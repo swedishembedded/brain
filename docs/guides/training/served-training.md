@@ -386,7 +386,10 @@ Over HTTP, `GET /v1/jobs/{id}/events` is a server-sent event stream: a `frame`
 event for each thing the run reports, then one `done` event with the status
 (`succeeded`, `failed` with the reason, `cancelled`). The last 4096 frames are
 kept, so a client that connects late or reconnects with `Last-Event-ID` replays
-what it missed. `GET /v1/jobs/{id}` and `.../result` work as for every job, and
+what it missed. `GET /v1/jobs/{id}` and `.../result` work as for every job; the
+status carries the run's `account` (the devices it ran on, `wall_secs`, and its
+`phases_secs`, `waiting_for_card` among them), which a client that budgets device
+time reads once the run has ended.
 `DELETE /v1/jobs/{id}` cancels: the run stops at the next optimiser step.
 Over D-Bus the frames are `progress` frames whose `event` is the same object,
 and `Cancel(job)` cancels.

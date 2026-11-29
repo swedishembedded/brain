@@ -13,7 +13,9 @@
 //! - `POST /v1/run` runs one action and answers with its outputs and blobs.
 //! - `POST /v1/jobs` starts one in the background, for work too long to hold a
 //!   request open (video, music, 3D, training); `GET /v1/jobs` lists the caller's
-//!   jobs, `GET /v1/jobs/{id}` reports one's progress,
+//!   jobs, `GET /v1/jobs/{id}` reports one's progress (and, once a job publishes
+//!   its own account - a fine-tune's devices, wall time and phases - that as
+//!   `account`, kept after it ends),
 //!   `GET /v1/jobs/{id}/result` returns it when it is done and
 //!   `DELETE /v1/jobs/{id}` cancels it.
 //!
@@ -283,6 +285,8 @@ struct Entry {
     wake: watch::Sender<u64>,
     /// Event streams open on this job.
     followers: Arc<AtomicUsize>,
+    /// What the job publishes about itself (`capability::report`), listed with its status as `account`.
+    report: capability::report::JobReport,
 }
 
 /// One frame of a job's event stream: what happened, as the SSE `event:` name and its JSON.
@@ -351,7 +355,8 @@ impl AsyncJobs {
     }
 
     /// Makes room for one more job of `scope`, or says why there is none.
-    fn open(&self, scope: &str, model: &str, action: &str, cancel: oneshot::Sender<()>, inbox: capability::inbox::InboxSender) -> Result<Uuid, &'static str> {
+    fn open(&self, scope: &str, model: &str, action: &str, cancel: oneshot::Sender<()>, inbox: capability::inbox::InboxSender,
+            report: capability::report::JobReport) -> Result<Uuid, &'static str> {
         let mut entries = self.lock();
         Self::reap(&mut entries, Instant::now());
         if entries.len() >= MAX_JOBS {
@@ -375,6 +380,7 @@ impl AsyncJobs {
                 log: EventLog::default(),
                 wake: watch::channel(0).0,
                 followers: Arc::default(),
+                report,
             },
         );
         Ok(id)
@@ -461,7 +467,7 @@ impl AsyncJobs {
             .filter(|(_, e)| e.scope == scope)
             .map(|(id, e)| {
                 let created = e.created.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let mut item = status_json(*id, &e.view());
+                let mut item = e.status(*id);
                 item["model"] = json!(e.model);
                 item["action"] = json!(e.action);
                 item["created"] = json!(created);
@@ -482,9 +488,24 @@ impl AsyncJobs {
         let entries = self.lock();
         entries.get(&id).filter(|e| e.scope == scope).map(Entry::view)
     }
+
+    /// `scope`'s job `id`'s status document, with the account it published.
+    fn status(&self, scope: &str, id: Uuid) -> Option<Value> {
+        let entries = self.lock();
+        entries.get(&id).filter(|e| e.scope == scope).map(|e| e.status(id))
+    }
 }
 
 impl Entry {
+    /// The status document, with `account`: what the job last published about itself, if it publishes.
+    fn status(&self, id: Uuid) -> Value {
+        let mut status = status_json(id, &self.view());
+        if let Some(account) = self.report.latest() {
+            status["account"] = account;
+        }
+        status
+    }
+
     fn view(&self) -> View {
         match &self.phase {
             Phase::Running { step, total } => View::Running { step: *step, total: *total },
@@ -536,13 +557,14 @@ fn parse_id(raw: &str) -> Option<Uuid> {
 async fn create_job(State(state): State<AppState>, caller: CallerExt, body: Bytes) -> Response {
     let state = state.scoped(caller);
     let (inbox_tx, inbox) = capability::inbox::inbox();
-    let Parsed { admitted: call, model, action } = match parse_call(&state, &body, inbox) {
+    let Parsed { admitted: mut call, model, action } = match parse_call(&state, &body, inbox) {
         Ok(call) => call,
         Err(e) => return e.into_response(),
     };
     let scope = state.scope();
     let (cancel_tx, cancel_rx) = oneshot::channel();
-    let id = match state.async_jobs.open(&scope, &model, &action, cancel_tx, inbox_tx) {
+    let report = call.watch_report();
+    let id = match state.async_jobs.open(&scope, &model, &action, cancel_tx, inbox_tx, report) {
         Ok(id) => id,
         Err(why) => return ApiError::rate_limited(state.provider, why).into_response(),
     };
@@ -617,9 +639,9 @@ async fn list_jobs(State(state): State<AppState>, caller: CallerExt) -> Response
 async fn job_status(State(state): State<AppState>, caller: CallerExt, Path(raw): Path<String>) -> Response {
     let state = state.scoped(caller);
     let Some(id) = parse_id(&raw) else { return no_such_job(&state) };
-    match state.async_jobs.view(&state.scope(), id) {
+    match state.async_jobs.status(&state.scope(), id) {
         None => no_such_job(&state),
-        Some(view) => Json(status_json(id, &view)).into_response(),
+        Some(status) => Json(status).into_response(),
     }
 }
 

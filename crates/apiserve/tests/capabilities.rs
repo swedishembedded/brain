@@ -186,6 +186,8 @@ impl Instance for TrainerInst {
             progress(Progress::event(step, steps, json!({"step": step, "steps": steps, "loss": 1.0 / step as f64})));
             std::thread::sleep(Duration::from_millis(20));
         }
+        // Its account, as a fine-tune publishes one (`trainjob::observe`): the devices it ran on and its time.
+        inv.report.publish(json!({"devices": ["cuda:0", "cuda:1"], "wall_secs": 12.5, "phases_secs": {"waiting_for_card": 2.5}}));
         if inv.params["fail"].as_bool() == Some(true) {
             return Err("the optimiser diverged".into());
         }
@@ -479,6 +481,21 @@ async fn a_running_job_reports_its_progress() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let _ = call(&rig.app, Method::DELETE, &format!("/v1/jobs/{id}"), "alice", None).await;
+}
+
+/// Spec: a finished job's status carries the account it published (the devices it ran on, its wall time and where
+/// it went), so a caller that budgets device time reads it from the job itself, after it ended.
+#[tokio::test]
+async fn a_finished_job_reports_the_account_it_published() {
+    let rig = rig();
+    let (_, created) = call(&rig.app, Method::POST, "/v1/jobs", "alice", Some(run_body("brain-trainer", "train", json!({"steps": 2}), json!({})))).await;
+    let id = created["id"].as_str().unwrap().to_string();
+    let done = settled_job(&rig.app, &id, "alice").await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(done["account"]["devices"], json!(["cuda:0", "cuda:1"]), "{done}");
+    assert_eq!(done["account"]["wall_secs"], json!(12.5));
+    let (_, listed) = call(&rig.app, Method::GET, "/v1/jobs", "alice", None).await;
+    assert_eq!(listed["data"][0]["account"]["wall_secs"], json!(12.5), "{listed}");
 }
 
 /// Spec: a job whose steps arrive as structured frames (a fine-tune's loss per step) reports them as its progress

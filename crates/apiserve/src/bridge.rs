@@ -83,6 +83,15 @@ impl Admitted {
     pub fn invocation(&self) -> &Invocation {
         &self.inv
     }
+
+    /// The report the job publishes its own account to (a fine-tune: its devices, its wall time and its phases),
+    /// armed so whoever started the job can read it back after it ended.
+    pub fn watch_report(&mut self) -> capability::report::JobReport {
+        if !self.inv.report.is_armed() {
+            self.inv.report = capability::report::JobReport::armed();
+        }
+        self.inv.report.clone()
+    }
 }
 
 /// `inv` checked as `model` serves `action`, the one validation every HTTP route runs before a call is queued (the

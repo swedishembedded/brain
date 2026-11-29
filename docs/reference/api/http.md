@@ -499,9 +499,11 @@ present on every surface and behind the same key, hooks and admission:
 - `POST /v1/jobs` starts one in the background, for work too long to hold a request
   open. `GET /v1/jobs` lists the caller's own jobs, running or finished and not yet
   forgotten, oldest first, as `{"object": "list", "data": [{"id", "status", "model",
-  "action", "created", "progress"?, "error"?}]}` (`created` in seconds since the Unix
+  "action", "created", "progress"?, "error"?, "account"?}]}` (`created` in seconds since the Unix
   epoch). `GET /v1/jobs/{id}` reports `running` (with `progress.step` / `progress.total`),
-  `succeeded`, `failed` or `cancelled`; `GET /v1/jobs/{id}/result` returns the result
+  `succeeded`, `failed` or `cancelled`, and, for a job that publishes its own account (a
+  fine-tune), that as `account`: `devices`, `wall_secs` and `phases_secs` (including
+  `waiting_for_card`), kept after the job ends; `GET /v1/jobs/{id}/result` returns the result
   once it exists (409 while it is running); `DELETE /v1/jobs/{id}` cancels it, and a
   `cancellable` action stops at its next step. `GET /v1/jobs/{id}/events` follows it as
   server-sent events: a `progress` event per step tick, a `frame` event per structured
