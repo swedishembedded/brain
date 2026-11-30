@@ -199,8 +199,8 @@ const MAX_LAUNCHES: usize = 64;
 /// budget leaves the table room to finish on a card that is slower or shared.
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The read-bandwidth probe: every thread streams 16-byte vectors with the loads a decode GEMV issues (L1
-/// no-allocate) and folds them, so the number is the read roof of the access type the candidates are graded on.
+/// The read-bandwidth probe: every thread streams 16-byte vectors with the loads a decode GEMV issues (non-coherent,
+/// L1 no-allocate from sm_70) and folds them, so the number is the read roof of the access type the candidates are graded on.
 /// Params `[vectors]`; a launch over a few vectors measures the launch floor instead.
 pub(crate) static ROOF_READ: kernels_cuda::CudaKernel = kernels_cuda::CudaKernel {
     name: "roof_read",
@@ -223,13 +223,21 @@ brain_roof_read(const unsigned int* params, const uint4* data, unsigned int* out
     unsigned int acc = 0u;
     for (unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (unsigned long long)gridDim.x * blockDim.x) {
         uint4 v;
+#if __CUDA_ARCH__ >= 700
         asm volatile("ld.global.nc.L1::no_allocate.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(data + i));
+#else
+        // `.L1::no_allocate` needs sm_70; below it, the plain non-coherent load the weight kernels fall back to.
+        asm volatile("ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(data + i));
+#endif
         acc ^= v.x ^ v.y ^ v.z ^ v.w;
     }
     out[(unsigned long long)blockIdx.x * blockDim.x + threadIdx.x] = acc;
 }
 "#,
 };
+/// Every native probe kernel this crate compiles at run time, outside the kernel catalogue the AOT build covers.
+pub(crate) const NATIVE_PROBES: [&kernels_cuda::CudaKernel; 4] =
+    [&crate::device_rates::STREAM_COPY, &crate::device_rates::STREAM_TRIAD, &ROOF_READ, &ROOF_MMA_S8];
 pub(crate) const ROOF_BINDINGS: &[backend_api::BindKind] = &[backend_api::BindKind::Uniform, backend_api::BindKind::StorageRead, backend_api::BindKind::StorageReadWrite];
 /// Bytes the read probe streams: far past any cache.
 const ROOF_BYTES: u64 = 1 << 30;
@@ -1515,6 +1523,27 @@ pub fn report_for_default_device() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every native probe compiles for every cubin target of the CUDA 12 lane at or above its own `min_cc` floor -
+    /// the lane that still serves Pascal. A probe that compiles only on newer parts leaves the older one's row
+    /// unmeasured, and the AOT build never sees these probes, so this is the only check that would.
+    #[test]
+    fn every_native_probe_compiles_for_every_lane_target_at_or_above_its_floor() {
+        if let Err(why) = backend_cuda::nvrtc::version() {
+            brain_testutil::skip(&format!("no NVRTC to compile the probes with: {why}"));
+            return;
+        }
+        let plan = backend_cuda::aot::Plan::for_toolkit((12, 8));
+        let mut failures = Vec::new();
+        for k in NATIVE_PROBES {
+            for target in plan.cubins.iter().filter(|t| t.cc >= k.min_cc) {
+                if let Err(e) = backend_cuda::nvrtc::compile(k.src, target, &[]) {
+                    failures.push(format!("{} on sm_{}{}: {}", k.name, target.cc.0, target.cc.1, e.lines().find(|l| l.contains("error")).unwrap_or(&e)));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "native probes that do not compile on a target they claim:\n{}", failures.join("\n"));
+    }
 
     /// A decode step of the grouped expert GEMM takes no class, so it keeps the untuned default (the exact one-pass
     /// kernel); a prefill round's slots per expert and `K` pick its class.

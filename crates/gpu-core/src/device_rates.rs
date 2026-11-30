@@ -84,7 +84,7 @@ const TRIAD_BINDINGS: &[backend_api::BindKind] =
     &[backend_api::BindKind::Uniform, backend_api::BindKind::StorageRead, backend_api::BindKind::StorageRead, backend_api::BindKind::StorageReadWrite];
 
 /// STREAM copy over 16-byte vectors, grid-stride. Params `[vectors]`.
-static STREAM_COPY: kernels_cuda::CudaKernel = kernels_cuda::CudaKernel {
+pub(crate) static STREAM_COPY: kernels_cuda::CudaKernel = kernels_cuda::CudaKernel {
     name: "stream_copy",
     op: backend_api::select::Op::MatMul,
     weight: backend_api::select::Dtype::F32,
@@ -113,7 +113,7 @@ brain_stream_copy(const unsigned int* params, const uint4* __restrict__ src, uin
 pub(crate) const STREAM_TRIAD_SOURCE: &str = STREAM_TRIAD.src;
 
 /// STREAM triad `a = b + s * c` over 16-byte vectors of fp32, grid-stride. Params `[vectors, s as f32 bits]`.
-static STREAM_TRIAD: kernels_cuda::CudaKernel = kernels_cuda::CudaKernel {
+pub(crate) static STREAM_TRIAD: kernels_cuda::CudaKernel = kernels_cuda::CudaKernel {
     name: "stream_triad",
     op: backend_api::select::Op::MatMul,
     weight: backend_api::select::Dtype::F32,
@@ -332,7 +332,7 @@ fn read_row(gpu: &Gpu, metric: &'static str, peak: Option<Metric>, buf: &DeviceB
         return DeviceRate::absent(metric, "GB/s", peak, format!("the read probe's checksum {got:#010x} is not the data's {checksum:#010x}: the probe did not read every word"));
     }
     match launch_stats::measure(gpu, &steps) {
-        Some(s) => DeviceRate::measured(metric, "GB/s", STREAM_BYTES as f64 / (s.min_ms * 1e-3) / 1e9, peak, format!("read probe (16-byte no-allocate loads, grid-stride) over 1 GiB of {what}, fastest of {STREAM_LAUNCHES} launches"))
+        Some(s) => DeviceRate::measured(metric, "GB/s", STREAM_BYTES as f64 / (s.min_ms * 1e-3) / 1e9, peak, format!("read probe (16-byte non-coherent loads, grid-stride) over 1 GiB of {what}, fastest of {STREAM_LAUNCHES} launches"))
             .verified("the XOR of every word read equals the host's".into()),
         None => DeviceRate::absent(metric, "GB/s", peak, "no device timing".into()),
     }
