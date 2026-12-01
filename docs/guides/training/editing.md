@@ -176,9 +176,20 @@ other shapes are refused. `brain::DonorPatch` is the same in the SDK.
 
 An edit needs two things of a model: reading a linear's input and the residual
 stream at chosen positions, and replacing residual rows at a layer boundary
-with their gradient read back. Qwen3 (and the Llama and Qwen2 checkpoints its
-trainer serves) and Qwen3.5 (gated-delta and full attention layers) offer them;
-any other architecture is refused by name. A model is edited on its trainer's
+with their gradient read back. These offer them:
+
+| architecture | edited projection |
+|---|---|
+| Qwen3, and the Llama and Qwen2 checkpoints its trainer serves | each layer's MLP `down` |
+| Qwen3.5 (gated-delta and full attention layers) | each layer's MLP `down` |
+| Qwen3.5-MoE | each layer's shared expert's `down`, keyed on its gated input (the routed experts are left alone) |
+| Ripple | each layer's MLP `down_proj` |
+
+Any other architecture is refused by name; Inkling2 is, because its MLPs are
+routed experts only and its layers are revisited through retained states, so
+there is no one projection and residual boundary an association can be written
+at. A Qwen3.5-MoE edit is not one of its adapter sites, so it is deployed
+folded in (`--merge`) rather than served beside the base. A model is edited on its trainer's
 build with the base held in fp32 and no weight gradient, so it needs a card
 that holds its weights in fp32 and a few gigabytes besides (Qwen3-4B fits a
 24 GB card).
