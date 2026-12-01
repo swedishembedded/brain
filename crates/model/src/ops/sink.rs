@@ -62,8 +62,13 @@ fn tier_of(enc: &QuantEncoding) -> Result<Tier, String> {
             Some((ScaleGranularity::Tensor, FloatFormat::F32 | FloatFormat::Bf16)) => {
                 Ok(Tier::Fp8(if *f == FloatFormat::E4M3Fn { Fp8Format::E4M3 } else { Fp8Format::E5M2 }, FP8_BLOCK))
             }
-            Some((ScaleGranularity::Tile2d { rows, cols }, FloatFormat::Bf16 | FloatFormat::F32)) if rows == cols => {
+            // 2-D tile scales (`weight_scale_inv`): bf16 or f32 values, or E8M0 powers of two (DeepSeek V4.1's 32 x 32 UE8M0
+            // blocks), every one held as an f32 per tile. The operand's block is square.
+            Some((ScaleGranularity::Tile2d { rows, cols }, FloatFormat::Bf16 | FloatFormat::F32 | FloatFormat::E8M0)) if rows == cols && rows > 0 => {
                 Ok(Tier::Fp8(if *f == FloatFormat::E4M3Fn { Fp8Format::E4M3 } else { Fp8Format::E5M2 }, rows))
+            }
+            Some((ScaleGranularity::Tile2d { rows, cols }, _)) if rows != cols => {
+                Err(format!("FP8 scale tiles of {rows} x {cols}: an FP8 Weight's scale block is square (rows = cols)"))
             }
             _ if level(0) == e8m0_per_32 => Ok(Tier::Micro(if *f == FloatFormat::E4M3Fn { MicroScaled::Mxfp8E4m3 } else { MicroScaled::Mxfp8E5m2 })),
             _ => Err(unsupported()),
@@ -139,13 +144,23 @@ impl Stream {
 
 /// The scale plane of a tier.
 enum Scales {
-    /// f32 words, one scale per entry (bf16 scale bytes are widened on the way in).
-    F32 { buf: DeviceBuffer, from_bf16: bool },
+    /// f32 words, one scale per entry (bf16 and E8M0 scale bytes are widened on the way in; `from` is the stored format).
+    F32 { buf: DeviceBuffer, from: FloatFormat },
     /// One byte per block (E4M3 or E8M0 codes), kept as bytes.
     Bytes(Stream),
     /// One scale for the whole tensor (an FP8 weight with a per-tensor scale): the resident tier keeps a scale per
     /// tile, so the value is replicated over the grid when the load finishes.
     Uniform(f32),
+}
+
+/// The f32 bit pattern of an E8M0 scale byte: `2^(e - 127)` exactly (`e = 0` is the f32 subnormal `2^-127`), and the
+/// format's one NaN code (`0xFF`) as an f32 NaN.
+fn e8m0_bits(e: u8) -> u32 {
+    match e {
+        0 => 0x0040_0000,
+        0xFF => 0x7FC0_0000,
+        e => u32::from(e) << 23,
+    }
 }
 
 /// A scale value of `bytes` in `format`, read as f32.
@@ -212,7 +227,7 @@ impl TensorSink for DeviceWeightSink<'_> {
             (_, None) => None,
             (Tier::Micro(_), Some(_)) => Some(Scales::Bytes(Stream::new(gpu, dst.scale_bytes(dst.encoding.scales.len() - 1)))),
             (Tier::Fp8(..), Some(level)) if level.granularity == ScaleGranularity::Tensor => Some(Scales::Uniform(1.0)),
-            (_, Some(level)) => Some(Scales::F32 { buf: gpu.storage_uninit(dst.scale_numel(0)), from_bf16: level.format == FloatFormat::Bf16 }),
+            (_, Some(level)) => Some(Scales::F32 { buf: gpu.storage_uninit(dst.scale_numel(0)), from: level.format }),
         };
         self.done = None;
         self.pending = Some(Pending { tier, n: n as u32, k: k as u32, payload: Stream::new(gpu, dst.payload_bytes()), scales, global: 1.0 });
@@ -232,14 +247,19 @@ impl TensorSink for DeviceWeightSink<'_> {
                 let level = &dst.encoding.scales[0];
                 *value = scale_value(level.format, tile.scales.first().ok_or("a scaled tile carries its scales")?)?;
             }
-            Some(Scales::F32 { buf, from_bf16 }) => {
+            Some(Scales::F32 { buf, from }) => {
                 let bytes = tile.scales.first().ok_or("a scaled tile carries its scales")?;
                 let at = dst.scale_range(0, &tile.elems).start;
-                if *from_bf16 {
-                    let words: Vec<u32> = bytes.as_chunks::<2>().0.iter().map(|c| (u16::from_le_bytes(*c) as u32) << 16).collect();
-                    gpu.write_at(buf, at, &words);
-                } else {
-                    gpu.write_bytes_at(buf, at, bytes);
+                match from {
+                    FloatFormat::Bf16 => {
+                        let words: Vec<u32> = bytes.as_chunks::<2>().0.iter().map(|c| (u16::from_le_bytes(*c) as u32) << 16).collect();
+                        gpu.write_at(buf, at, &words);
+                    }
+                    FloatFormat::E8M0 => {
+                        let words: Vec<u32> = bytes.iter().map(|&e| e8m0_bits(e)).collect();
+                        gpu.write_at(buf, at, &words);
+                    }
+                    _ => gpu.write_bytes_at(buf, at, bytes),
                 }
             }
             Some(Scales::Bytes(stream)) => {
