@@ -198,6 +198,36 @@ pub trait Collective: Send + Sync {
     /// is ignored (pass an empty vec).
     fn broadcast<'a>(&'a self, rank: usize, local: Payload, root: usize) -> CollectiveFuture<'a, Payload>;
 
+    /// Every rank sends `parts[j]` to rank `j` (one part per rank, itself included) and receives one part from every
+    /// rank, in rank order. Parts may differ in length, an empty one included; every part of every rank has the same
+    /// [`Payload::dtype`]. The exchange behind expert parallelism.
+    ///
+    /// The default has no all-to-all: an error naming the transport's lack of one.
+    fn all_to_all_v<'a>(&'a self, _rank: usize, _parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        Box::pin(async { Err(CollectiveError::Transport("this transport has no all-to-all".to_string())) })
+    }
+
+    /// All-to-all on the device: `send_splits[j] = (offset, count)` elements of `dtype` of `send` go to rank `j`, and
+    /// rank `j`'s slice lands at `recv_splits[j]` of `recv` (one entry per rank on both sides; rank `i`'s count to `j`
+    /// is rank `j`'s count from `i`). Stream-ordered like the other device ops ([`Collective::settle_device`]).
+    /// Resolves to `false`, having moved nothing, when this transport has no device path for `gpu`; the caller then
+    /// goes through [`Collective::all_to_all_v`] ([`all_to_all_v_buffers`] does both). Every rank makes the same call.
+    ///
+    /// The default has no device path.
+    #[allow(clippy::too_many_arguments)] // the NCCL shape: rank, card, two buffers with their splits, type
+    fn all_to_all_v_device<'a>(
+        &'a self,
+        _rank: usize,
+        _gpu: &'a gpu_core::Gpu,
+        _send: &'a gpu_core::DeviceBuffer,
+        _send_splits: &'a [(u64, u64)],
+        _recv: &'a gpu_core::DeviceBuffer,
+        _recv_splits: &'a [(u64, u64)],
+        _dtype: gpu_core::CollectiveDtype,
+    ) -> CollectiveFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Sum device buffers of `dtype` in place across the ranks without staging them
     /// through the host: for every `(buf, count)` on `gpu`, the first `count`
     /// elements become the sum over the ranks of `scale * x` (each rank's own
@@ -267,6 +297,21 @@ impl<T: Collective + ?Sized> Collective for std::sync::Arc<T> {
     fn broadcast<'a>(&'a self, rank: usize, local: Payload, root: usize) -> CollectiveFuture<'a, Payload> {
         (**self).broadcast(rank, local, root)
     }
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        (**self).all_to_all_v(rank, parts)
+    }
+    fn all_to_all_v_device<'a>(
+        &'a self,
+        rank: usize,
+        gpu: &'a gpu_core::Gpu,
+        send: &'a gpu_core::DeviceBuffer,
+        send_splits: &'a [(u64, u64)],
+        recv: &'a gpu_core::DeviceBuffer,
+        recv_splits: &'a [(u64, u64)],
+        dtype: gpu_core::CollectiveDtype,
+    ) -> CollectiveFuture<'a, bool> {
+        (**self).all_to_all_v_device(rank, gpu, send, send_splits, recv, recv_splits, dtype)
+    }
     fn all_reduce_device<'a>(&'a self, rank: usize, gpu: &'a gpu_core::Gpu, bufs: &'a [(&'a gpu_core::DeviceBuffer, u64)], dtype: gpu_core::CollectiveDtype, scale: f32) -> CollectiveFuture<'a, bool> {
         (**self).all_reduce_device(rank, gpu, bufs, dtype, scale)
     }
@@ -311,6 +356,58 @@ pub fn values_to_words(values: &[f32]) -> CollectiveResult<Vec<u64>> {
 pub fn broadcast_words(group: &dyn Collective, rank: usize, words: &[u64], root: usize) -> CollectiveResult<Vec<u64>> {
     let shared = pollster::block_on(group.broadcast(rank, Payload::f32(words_to_values(words)), root))?;
     values_to_words(&shared.data)
+}
+
+/// [`Collective::all_to_all_v_device`] when `group` has a device path for `gpu`, else the same exchange through
+/// [`Collective::all_to_all_v`]: each rank's slices read back, exchanged as payloads and written into `recv`. Splits
+/// are `(offset, count)` elements of `dtype`, one per rank; on the host path a bf16 slice must start and end on a
+/// whole 32-bit word (an even offset and count), since the host moves the buffer's words. The device path is
+/// stream-ordered and not waited for ([`Collective::settle_device`]); the host path has completed on return.
+#[allow(clippy::too_many_arguments)] // the all-to-all's own shape plus the group's rank and card
+pub fn all_to_all_v_buffers(
+    group: &dyn Collective,
+    rank: usize,
+    gpu: &gpu_core::Gpu,
+    send: &gpu_core::DeviceBuffer,
+    send_splits: &[(u64, u64)],
+    recv: &gpu_core::DeviceBuffer,
+    recv_splits: &[(u64, u64)],
+    dtype: gpu_core::CollectiveDtype,
+) -> CollectiveResult<()> {
+    let world = group.world_size();
+    if send_splits.len() != world || recv_splits.len() != world {
+        return Err(CollectiveError::Transport(format!("an all-to-all needs one split per rank: {} send and {} receive splits for {world} ranks", send_splits.len(), recv_splits.len())));
+    }
+    if pollster::block_on(group.all_to_all_v_device(rank, gpu, send, send_splits, recv, recv_splits, dtype))? {
+        return Ok(());
+    }
+    let words = |(offset, count): (u64, u64)| -> CollectiveResult<(u64, usize)> {
+        let (start, bytes) = (offset * dtype.bytes(), count * dtype.bytes());
+        if !start.is_multiple_of(4) || !bytes.is_multiple_of(4) {
+            return Err(CollectiveError::Transport(format!("an all-to-all slice ({offset}, {count}) of {dtype:?} is not whole 32-bit words")));
+        }
+        Ok((start / 4, (bytes / 4) as usize))
+    };
+    let mut parts = Vec::with_capacity(world);
+    for &split in send_splits {
+        let (at, n) = words(split)?;
+        let mut part = vec![0f32; n];
+        if n > 0 {
+            gpu.read_into(send, at, &mut part);
+        }
+        parts.push(Payload::f32(part));
+    }
+    let got = pollster::block_on(group.all_to_all_v(rank, parts))?;
+    for (source, (part, &split)) in got.iter().zip(recv_splits).enumerate() {
+        let (at, n) = words(split)?;
+        if part.data.len() != n {
+            return Err(CollectiveError::LengthMismatch { rank: source, expected: n, got: part.data.len() });
+        }
+        if n > 0 {
+            gpu.write_f32_at(recv, at, &part.data);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_rank(rank: usize, world_size: usize) -> CollectiveResult<()> {
@@ -507,6 +604,33 @@ impl Collective for HostCollective {
         })
     }
 
+    /// Each rank publishes its parts as one slot: `world` part lengths (as u32 bit patterns, exact at any length)
+    /// then the parts back to back; every rank then takes its own part of every slot, in rank order.
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        let world = self.world;
+        Box::pin(async move {
+            if parts.len() != world {
+                return Err(CollectiveError::Transport(format!("rank {rank} passed {} all-to-all parts for {world} ranks", parts.len())));
+            }
+            let dtype = check_dtypes(&parts)?;
+            let mut packed: Vec<f32> = parts.iter().map(|p| f32::from_bits(p.data.len() as u32)).collect();
+            for p in &parts {
+                packed.extend_from_slice(&p.data);
+            }
+            self.exchange(rank, Payload::new(dtype, packed), move |slots| {
+                check_dtypes(slots)?;
+                Ok(slots
+                    .iter()
+                    .map(|s| {
+                        let lens: Vec<usize> = s.data[..world].iter().map(|v| v.to_bits() as usize).collect();
+                        let at = world + lens[..rank].iter().sum::<usize>();
+                        Payload::new(s.dtype, s.data[at..at + lens[rank]].to_vec())
+                    })
+                    .collect())
+            })
+        })
+    }
+
     /// Every rank waiting in an op, and every later op, returns an error naming `why`; the first reason given is the
     /// one reported.
     fn abort(&self, why: &str) {
@@ -534,11 +658,12 @@ pub enum OpKind {
     AllGather = 1,
     ReduceScatter = 2,
     Broadcast = 3,
+    AllToAll = 4,
 }
 
 impl OpKind {
     /// Every op, in [`Snapshot::ops`] order.
-    pub const ALL: [OpKind; 4] = [OpKind::AllReduce, OpKind::AllGather, OpKind::ReduceScatter, OpKind::Broadcast];
+    pub const ALL: [OpKind; 5] = [OpKind::AllReduce, OpKind::AllGather, OpKind::ReduceScatter, OpKind::Broadcast, OpKind::AllToAll];
 
     /// The stable lowercase name used in reports.
     pub fn name(self) -> &'static str {
@@ -547,6 +672,7 @@ impl OpKind {
             OpKind::AllGather => "all_gather",
             OpKind::ReduceScatter => "reduce_scatter",
             OpKind::Broadcast => "broadcast",
+            OpKind::AllToAll => "all_to_all",
         }
     }
 }
@@ -571,7 +697,7 @@ pub struct OpSnapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     /// Per-op accounting, indexed by [`OpKind`]'s discriminant.
-    pub ops: [OpSnapshot; 4],
+    pub ops: [OpSnapshot; 5],
     /// Calls across every op kind.
     pub count: u64,
     /// Payload bytes across every op kind.
@@ -743,7 +869,7 @@ impl OpSample {
 /// spent around it.
 pub struct TimedCollective<'a> {
     inner: &'a dyn Collective,
-    stats: Mutex<[OpSample; 4]>,
+    stats: Mutex<[OpSample; 5]>,
 }
 
 impl<'a> TimedCollective<'a> {
@@ -858,6 +984,38 @@ impl Collective for TimedCollective<'_> {
             let out = self.inner.all_gather_device(rank, gpu, send, recv, count, dtype).await;
             if matches!(out, Ok(true) | Err(_)) {
                 self.record(OpKind::AllGather, bytes, started.elapsed());
+            }
+            out
+        })
+    }
+
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        Box::pin(async move {
+            let bytes = parts.iter().map(payload_bytes).sum();
+            let started = Instant::now();
+            let out = self.inner.all_to_all_v(rank, parts).await;
+            self.record(OpKind::AllToAll, bytes, started.elapsed());
+            out
+        })
+    }
+
+    /// Timed as an all-to-all of the bytes this rank sends when the inner transport takes the device path.
+    fn all_to_all_v_device<'a>(
+        &'a self,
+        rank: usize,
+        gpu: &'a gpu_core::Gpu,
+        send: &'a gpu_core::DeviceBuffer,
+        send_splits: &'a [(u64, u64)],
+        recv: &'a gpu_core::DeviceBuffer,
+        recv_splits: &'a [(u64, u64)],
+        dtype: gpu_core::CollectiveDtype,
+    ) -> CollectiveFuture<'a, bool> {
+        Box::pin(async move {
+            let bytes = send_splits.iter().map(|(_, n)| n.saturating_mul(dtype.bytes())).sum();
+            let started = Instant::now();
+            let out = self.inner.all_to_all_v_device(rank, gpu, send, send_splits, recv, recv_splits, dtype).await;
+            if matches!(out, Ok(true) | Err(_)) {
+                self.record(OpKind::AllToAll, bytes, started.elapsed());
             }
             out
         })
@@ -1009,6 +1167,13 @@ impl Collective for ShapedCollective<'_> {
             self.inner.broadcast(rank, local, root).await
         })
     }
+
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        Box::pin(async move {
+            std::thread::sleep(self.schedule(parts.iter().map(payload_bytes).sum())?);
+            self.inner.all_to_all_v(rank, parts).await
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1045,6 +1210,27 @@ mod tests {
             assert_eq!(row.dtype, Dtype::F32);
             assert_eq!(row.data, vec![6.0, 46.0, 86.0]);
         }
+    }
+
+    /// Rank `r`'s part for rank `j` is `r + j` values `100 r + 10 j + i`: ragged, one empty (rank 0 to itself), and
+    /// every value names its sender, receiver and place.
+    #[test]
+    fn all_to_all_v_delivers_every_part_to_its_rank_in_rank_order() {
+        let world = 3;
+        let c = HostCollective::new(world);
+        let part = |r: usize, j: usize| Payload::f32((0..r + j).map(|i| (100 * r + 10 * j + i) as f32).collect());
+        let got: Vec<Vec<Payload>> = thread::scope(|s| {
+            let handles: Vec<_> = (0..world).map(|r| s.spawn({ let c = &c; move || pollster::block_on(c.all_to_all_v(r, (0..world).map(|j| part(r, j)).collect())).unwrap() })).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (j, received) in got.iter().enumerate() {
+            let expected: Vec<Payload> = (0..world).map(|r| part(r, j)).collect();
+            assert_eq!(received, &expected, "rank {j}");
+        }
+        // A rank passing the wrong number of parts is an error, not a misdelivery.
+        let one = HostCollective::new(1);
+        assert!(pollster::block_on(one.all_to_all_v(0, vec![Payload::f32(vec![1.0]); 2])).is_err());
+        assert_eq!(pollster::block_on(one.all_to_all_v(0, vec![Payload::f32(vec![1.0, 2.0])])).unwrap(), vec![Payload::f32(vec![1.0, 2.0])]);
     }
 
     #[test]

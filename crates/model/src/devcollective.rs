@@ -406,6 +406,23 @@ impl<C: Collective> Collective for JobCollective<C> {
         Box::pin(async move { self.on_device(rank, gpu, |group| group.all_gather(send, recv, count, dtype)) })
     }
 
+    fn all_to_all_v<'a>(&'a self, rank: usize, parts: Vec<Payload>) -> CollectiveFuture<'a, Vec<Payload>> {
+        self.host.all_to_all_v(rank, parts)
+    }
+
+    fn all_to_all_v_device<'a>(
+        &'a self,
+        rank: usize,
+        gpu: &'a Gpu,
+        send: &'a DeviceBuffer,
+        send_splits: &'a [(u64, u64)],
+        recv: &'a DeviceBuffer,
+        recv_splits: &'a [(u64, u64)],
+        dtype: CollectiveDtype,
+    ) -> CollectiveFuture<'a, bool> {
+        Box::pin(async move { self.on_device(rank, gpu, |group| group.all_to_all_v(send, send_splits, recv, recv_splits, dtype)) })
+    }
+
     fn settle_device<'a>(&'a self, _rank: usize, _gpu: &'a Gpu) -> CollectiveFuture<'a, ()> {
         Box::pin(async move {
             match &*self.device.lock().unwrap_or_else(|e| e.into_inner()) {
