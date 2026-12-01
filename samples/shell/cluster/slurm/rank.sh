@@ -24,8 +24,9 @@
 #
 # The card is the task's local id on its node. The task is pinned with taskset to
 # the cores the kernel lists as local to that card's PCI device
-# (/sys/bus/pci/devices/<bus>/local_cpulist, bus id from nvidia-smi); where that
-# is not known it runs unpinned and says so.
+# (/sys/bus/pci/devices/<bus>/local_cpulist, bus id from nvidia-smi) that the
+# step's cpuset allows; where those are not known, or the cpuset allows none of
+# them, it runs unpinned and says so.
 set -euo pipefail
 
 mode=$1 workdir=$2 rank_env=$3 brain=$4
@@ -60,9 +61,31 @@ card_cpus() {
 	[ -r "$list" ] || return 1
 	cat "$list"
 }
+# A cpu list ("0-3,8,10-11") as one cpu per line.
+cpu_expand() {
+	local part
+	for part in ${1//,/ }; do
+		if [[ $part == *-* ]]; then seq "${part%-*}" "${part#*-}"; else echo "$part"; fi
+	done
+}
+# The cpus in list $1 that this task may run on: Slurm gives a step a cpuset,
+# and a step with fewer tasks than cards per node can be given one that leaves
+# out some card's local cores (3 tasks on a 4-card node: cpus 0-95 while card
+# 2's cores are 96-111), which taskset refuses.
+cpu_allowed() {
+	local allowed
+	allowed=$(awk '$1 == "Cpus_allowed_list:" { print $2 }' /proc/self/status 2>/dev/null)
+	[ -n "$allowed" ] || { echo "$1"; return; }
+	comm -12 <(cpu_expand "$1" | sort) <(cpu_expand "$allowed" | sort) | sort -n | paste -sd, -
+}
 pin=()
 if cpus=$(card_cpus "$card") && [ -n "$cpus" ]; then
-	pin=(taskset -c "$cpus")
+	near=$(cpu_allowed "$cpus")
+	if [ -n "$near" ]; then
+		pin=(taskset -c "$near")
+	else
+		echo "rank.sh: rank $rank: card $card's cores ($cpus) are outside this step's cpuset; running unpinned" >&2
+	fi
 else
 	echo "rank.sh: rank $rank: the cores of card $card are not known here; running unpinned" >&2
 fi

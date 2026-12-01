@@ -56,3 +56,56 @@ setup() {
   [[ "$output" != *"value too great"* ]]
   [[ "$output" == *"brain --device gpu0 finetune base --job-plan $work/plan.json --job-rank 0 --job-secret $work/job.secret"* ]]
 }
+
+# A PCI device on this host and the cpus the kernel lists as local to it, or nothing.
+local_pci_device() {
+  local f
+  for f in /sys/bus/pci/devices/*/local_cpulist; do
+    [ -r "$f" ] || continue
+    printf '%s %s\n' "$(basename "$(dirname "$f")")" "$(cat "$f")"
+    return 0
+  done
+  return 1
+}
+
+# nvidia-smi answers with that device's bus id; taskset (on PATH) says how it was asked to pin.
+stub_card() {
+  printf '#!/bin/sh\necho %s\n' "$1" >"$STUBS/nvidia-smi"
+  printf '#!/bin/sh\necho "taskset $*"\nshift 2\nexec "$@"\n' >"$STUBS/taskset"
+  chmod +x "$STUBS/nvidia-smi" "$STUBS/taskset"
+}
+
+@test "rank.sh pins a task only to the card's cores its step's cpuset allows" {
+  real_taskset=$(command -v taskset) || skip "taskset not installed"
+  dev=$(local_pci_device) || skip "no PCI device lists its local cpus here"
+  bus=${dev%% *}
+  # The first cpu this process may use: the step's cpuset is narrowed to it.
+  cpu=$(awk '$1 == "Cpus_allowed_list:" { split($2, a, "[-,]"); print a[1] }' /proc/self/status)
+  [[ $(cat "/sys/bus/pci/devices/$bus/local_cpulist") =~ (^|,)$cpu(-|,|$) ]] || skip "cpu $cpu is not local to $bus"
+  stub_card "$bus"
+  work="$BATS_TEST_TMPDIR/pin"
+  mkdir -p "$work"
+  SLURM_PROCID=0 SLURM_LOCALID=0 run "$real_taskset" -c "$cpu" "$SAMPLE/rank.sh" job "$work" "" "$STUBS/brain" -- finetune base
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"taskset -c $cpu $STUBS/brain"* ]]
+  [[ "$output" == *"brain --device gpu0 finetune base"* ]]
+}
+
+@test "rank.sh runs unpinned, and runs brain, when the step's cpuset holds none of the card's cores" {
+  real_taskset=$(command -v taskset) || skip "taskset not installed"
+  dev=$(local_pci_device) || skip "no PCI device lists its local cpus here"
+  bus=${dev%% *}
+  # A cpu this process may use that is not local to the device, if there is one.
+  allowed=$(awk '$1 == "Cpus_allowed_list:" { print $2 }' /proc/self/status)
+  outside=$(comm -13 <(for p in $(cat "/sys/bus/pci/devices/$bus/local_cpulist" | tr , ' '); do case $p in *-*) seq "${p%-*}" "${p#*-}";; *) echo "$p";; esac; done | sort) \
+                     <(for p in $(echo "$allowed" | tr , ' '); do case $p in *-*) seq "${p%-*}" "${p#*-}";; *) echo "$p";; esac; done | sort) | head -1)
+  [ -n "$outside" ] || skip "every cpu here is local to $bus"
+  stub_card "$bus"
+  work="$BATS_TEST_TMPDIR/unpinned"
+  mkdir -p "$work"
+  SLURM_PROCID=0 SLURM_LOCALID=0 run "$real_taskset" -c "$outside" "$SAMPLE/rank.sh" job "$work" "" "$STUBS/brain" -- finetune base
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"outside this step's cpuset; running unpinned"* ]]
+  [[ "$output" != *"taskset -c"* ]]
+  [[ "$output" == *"brain --device gpu0 finetune base"* ]]
+}
