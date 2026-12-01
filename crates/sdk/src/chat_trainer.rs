@@ -409,12 +409,14 @@ fn adapter_teacher<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, k: u
     Ok(fit.examples)
 }
 
-/// An edit needs gradients through the layers above the edited ones, so it runs on the full-parameter build; no step
-/// is taken, so its optimizer state stays on the host.
+/// An edit needs the gradient of the residual stream through the layers above the edited ones, never a weight's: it
+/// runs on the LoRA build over a base frozen in fp32 (its weights writable in place, no weight gradient held) with
+/// a rank-1 adapter that stays zero, so a model whose fp32 weights fit a card can be edited on it.
 fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited> {
     let EditJob { base, opts, request } = job;
     let mut fit = EditFit { request, on_progress, edited: None };
-    T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
+    let fp32 = TierPolicy::uniform(Dtype::F32);
+    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
     fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))
 }
 

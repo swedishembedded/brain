@@ -27,7 +27,7 @@ use crate::store::Digest;
 pub const ACTION: &str = "edit";
 /// The largest associations, preserved-text or statistics input taken.
 const MAX_INPUT: usize = 1 << 30;
-/// The card's working space beside the edit build's weights and gradients.
+/// The card's working space beside the edit build's weights.
 const WORKSPACE_BYTES: u64 = 4 << 30;
 
 pub fn spec() -> ActionSpec {
@@ -117,10 +117,10 @@ impl Request {
     }
 }
 
-/// What a run is charged on its card: the edit build's f32 weights and gradients (four times a 16-bit checkpoint's
-/// bytes) and the working space.
+/// What a run is charged on its card: the edit build's f32 weights (twice a 16-bit checkpoint's bytes) and the
+/// working space.
 pub(crate) fn device_bytes(base_dir: &Path) -> u64 {
-    job::tree_bytes(base_dir).saturating_mul(4).saturating_add(WORKSPACE_BYTES)
+    job::tree_bytes(base_dir).saturating_mul(2).saturating_add(WORKSPACE_BYTES)
 }
 
 /// Runs the `edit` job `inv`.

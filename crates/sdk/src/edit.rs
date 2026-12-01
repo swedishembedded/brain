@@ -247,6 +247,25 @@ fn generate_preserved(_: &Path, _: &Path, _: &Device, _: &dyn Tokenizer, _: &mut
     Err(Error::MissingArgument("ModelEditor: no preserved text; call .preserve(path) (this build cannot generate it: it lacks the `text` feature)".into()))
 }
 
+/// The card working space an edit needs beside the base's fp32 weights: activations of one batch, the gathered
+/// inputs and the scoring buffers.
+const WORKSPACE_BYTES: u64 = 3 << 30;
+
+/// Refuse, before anything loads, an edit whose base's fp32 weights and working space fit none of the selected cards
+/// (the edit holds the base in fp32 on one card).
+fn fits_a_card(open: &Path, set: &gpu_core::devices::ComputeSet) -> Result<()> {
+    let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
+    let Some(&largest) = cards.iter().max() else { return Ok(()) };
+    let path = crate::finetune::utf8(open)?;
+    let reader = checkpoint::weightio::WeightReader::open_any(path).map_err(|e| Error::Backend(format!("{path}: {e}")))?;
+    let numel: u64 = reader.names().map(|n| reader.shape(n).map_or(0, |s| s.iter().product::<u64>())).sum();
+    let need = 4 * numel + WORKSPACE_BYTES;
+    if need > largest {
+        return Err(Error::Backend(format!("ModelEditor: refusing to load {path}: the edit holds its {numel} weights in fp32 on one card, {need} bytes with its working space, and the largest selected card has {largest}")));
+    }
+    Ok(())
+}
+
 /// The digest of token rows: what a saved second moment's text is compared by.
 fn rows_digest(rows: &[Vec<u32>]) -> String {
     let mut bytes = Vec::with_capacity(rows.iter().map(|r| 8 + 4 * r.len()).sum());
@@ -413,7 +432,7 @@ impl ModelEditor {
         let longest_probe = assocs.iter().flat_map(|a| std::iter::once(a.prompt.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(0);
         let longest_search = assocs.iter().map(|a| prefixes.iter().map(Vec::len).max().unwrap_or(0) + a.prompt.len() + a.target.len()).max().unwrap_or(0);
         let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
-        crate::full_finetune::plan_before_load(&open, block, &set)?;
+        fits_a_card(&open, &set)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
         let opts = model::FitOpts { batch_size: ROWS, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let settings = Settings { prefixes, ..self.settings.clone() };

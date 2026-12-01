@@ -284,7 +284,7 @@ impl TrainResident {
         self.check_digests(&request.digests())?;
         let base_dir = job::resolve_base(self.env.models_dir.as_deref(), &request.params.base)?;
         let bytes = crate::edit::device_bytes(&base_dir);
-        self.fits_a_card(crate::edit::ACTION, bytes, "the edit build's f32 weights and gradients", "use a card that holds them")?;
+        self.fits_a_card(crate::edit::ACTION, bytes, "the edit build's f32 weights", "use a card that holds them")?;
         Ok(Reservation::Card(bytes, 1))
     }
 

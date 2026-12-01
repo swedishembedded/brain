@@ -33,8 +33,8 @@ kept, and both hold merged at bf16. The sample exits 0 when the gate passes,
 ## What it needs
 
 - A base the editor supports (Qwen3; `brain pull Qwen/Qwen3-0.6B`).
-- A card that holds the base's weights and gradients in fp32 (eight bytes per
-  parameter: about 6 GB for Qwen3-0.6B with its activations).
+- A card that holds the base's weights in fp32 (four bytes per parameter) and
+  about 3 GB of working space: about 5.5 GB for Qwen3-0.6B, 19 GB for Qwen3-4B.
 - Optionally `--preserve FILE`, text whose outputs the edit keeps (JSON Lines
   with a `text` field, or plain lines); without it the base writes some, which
   takes a few minutes.
