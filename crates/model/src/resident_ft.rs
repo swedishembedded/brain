@@ -1172,31 +1172,6 @@ impl ResidentFullFt {
         self.bases[i].as_ref().map(|slot| &slot.host)
     }
 
-    /// Plain SGD in the basis on tensor `i`: `W -= eta c S Q^T` applied to the master copy and the stored value a
-    /// tile at a time ([`Basis::apply_range`]), then the gradient is zeroed. No `[n, k]` update exists: only the
-    /// master tile being written and the `[n, rank]` gradient. The reference the AdamW update ([`Self::step`]) is
-    /// the same walk of; it keeps no moments and does not advance the optimizer step.
-    pub fn apply_projected_sgd(&mut self, ops: &dyn DeviceIo, i: usize, eta: f32, c: f32) -> io::Result<()> {
-        self.require_whole_state("apply_projected_sgd")?;
-        self.require_resident("apply_projected_sgd")?;
-        let Some(basis) = self.bases[i].as_ref().map(|slot| slot.host.clone()) else {
-            return Err(invalid(format!("{}: no basis installed (set_basis) for the projected update", self.specs[i].name)));
-        };
-        let s = self.read_grad(ops.gpu(), i);
-        let numel = self.descs[i].numel() as usize;
-        let mut tile = vec![0f32; self.tile.min(numel)];
-        let mut tiles = tiles!(self, ops);
-        for start in (0..numel).step_by(self.tile) {
-            let n = self.tile.min(numel - start);
-            self.state.read_master(&mut tiles, i, start, &mut tile[..n])?;
-            basis.apply_range(&mut tile[..n], start, &s, -eta * c);
-            self.state.set_master(i, start, &tile[..n])?;
-            tiles.write_value(i, start, &tile[..n], Rounding::NEAREST)?;
-        }
-        self.zero_grads(ops);
-        Ok(())
-    }
-
     /// Refuse a path that updates through the deferred publication (`layered_step`, a deferred `step`) while a tensor
     /// holds a projected gradient: it publishes through a dense host copy and knows no basis.
     fn require_dense_gradients(&self, what: &str) -> io::Result<()> {

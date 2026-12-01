@@ -13,8 +13,8 @@
 //!   backward (`A = Q^T`, scale 1) and the f64 reference;
 //! * the projected path holds no `[d, k]` gradient: the build is smaller by exactly the dense gradient less `S`,
 //!   and a backward's peak live bytes stay far below one dense gradient;
-//! * one projected SGD step on a fixed batch lowers the loss and moves the weight by exactly `-eta S Q^T`
-//!   (the optimizer in the basis is specified in `projected_optimizer`).
+//! * the tiled update adds exactly `-eta S Q^T` to a weight, and one optimizer step on a fixed batch lowers the
+//!   loss (the optimizer in the basis is specified in `projected_optimizer`).
 
 use std::collections::HashMap;
 
@@ -215,18 +215,26 @@ fn a_projected_tensor_holds_no_dense_gradient_and_trains() {
     let want_s: Vec<f64> = (0..D * rank as usize).map(|p| (0..M).map(|m| gamma_host[m * D + p / rank as usize] as f64 * xq[m * rank as usize + p % rank as usize]).sum()).collect();
     assert!(max_rel(&s_host, &want_s) < 1e-4, "S vs reference: {}", max_rel(&s_host, &want_s));
 
+    // `Basis::apply_range` adds `-eta S Q^T` to tiles of any length: tiles of 100 straddle the rows of K = 128.
     let w0 = ft.read_master(&ops, 0).unwrap();
     let eta = 0.05f32;
-    ft.apply_projected_sgd(&ops, 0, eta, 1.0).unwrap();
-    let w1 = ft.read_master(&ops, 0).unwrap();
+    let mut applied = w0.clone();
+    for (c, tile) in applied.chunks_mut(100).enumerate() {
+        basis_r.apply_range(tile, c * 100, &s_host, -eta);
+    }
     let mut expected = w0.clone();
     for (p, e) in expected.iter_mut().enumerate() {
         let (row, col) = (p / K, p % K);
         *e -= eta * (0..rank as usize).map(|t| s_host[row * rank as usize + t] * basis_r.rows()[t * K + col]).sum::<f32>();
     }
+    let off = applied.iter().zip(&expected).map(|(a, b)| ((a - b) as f64).abs()).fold(0f64, f64::max);
+    assert!(off < 1e-6, "the tiled update is -eta S Q^T: off {off}");
+
+    // One optimizer step on the build moves the weight, lowers the loss and zeroes the gradient.
+    ft.step(&ops, eta, None, 1.0).unwrap();
+    let w1 = ft.read_master(&ops, 0).unwrap();
     let moved = w1.iter().zip(&w0).map(|(a, b)| ((a - b) as f64).abs()).fold(0f64, f64::max);
-    let off = w1.iter().zip(&expected).map(|(a, b)| ((a - b) as f64).abs()).fold(0f64, f64::max);
-    assert!(moved > 1e-4 && off < 1e-5 * moved.max(1.0), "the update is -eta S Q^T: moved {moved}, off {off}");
+    assert!(moved > 1e-4, "the step moved the weight by {moved}");
     assert!(loss(&predict(&ft)) < before, "one projected step lowers the loss ({before} -> {})", loss(&predict(&ft)));
     assert!(ft.read_grad(gpu, 0).iter().all(|v| *v == 0.0), "the step zeroes the gradient");
 }
