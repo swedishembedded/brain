@@ -352,23 +352,13 @@ pub fn fp8_block_generic(block: Fp8Block) -> bool {
     bn >= 32 && bn.is_multiple_of(32) && bk >= 16 && bk.is_multiple_of(16)
 }
 
-/// The most rows the warp-level dequantising FP8 GEMM serves. Past them the portable path (the weight decoded to bf16 once
-/// a product, then the vendor bf16 GEMM) is faster: its decode is paid once for all the rows, and on an A100 it ran 1.13-1.3x
-/// the GEMM's rate at 2048 and 4096 rows of every measured width (`fp8_scale_blocks::fp8_prefill_against_the_portable_path`,
-/// `kernel-performance.md`). The autotuner times native candidates against each other, not against that path, so the crossover
-/// is this candidate's declared regime until the FP8 slot times the portable path as a candidate of its own.
-pub const FP8_DQ_MMA_MAX_ROWS: u32 = 1024;
-
-/// The fewest weight rows the warp-level dequantising FP8 GEMM serves: a narrower product leaves most SMs idle at the rows it
-/// serves (2048 rows at 1024 rows of x are 128 tiles for 216 resident blocks) and lost to the portable path by 0.6-0.75x on an
-/// A100 (DeepSeek V4.1's 7168 -> 2048), where it won or tied at every row count from 4096 weight rows up.
-pub const FP8_DQ_MMA_MIN_N: u32 = 4096;
-
-/// The warp-level dequantising FP8 GEMM (compute capability 8.0): rows past the decode regime up to [`FP8_DQ_MMA_MAX_ROWS`],
-/// at least [`FP8_DQ_MMA_MIN_N`] weight rows, K a whole number of 64-deep k-tiles, any [`fp8_block_generic`] scale block.
+/// The warp-level dequantising FP8 GEMM (compute capability 8.0): rows past the decode regime, any width, K a whole number of
+/// 64-deep k-tiles, any [`fp8_block_generic`] scale block. Admission is the shapes the kernel computes correctly and nothing
+/// else: where the portable path (the weight decoded to bf16, then the vendor bf16 GEMM) is faster - on an A100 from about
+/// 2048 rows, and on narrow weights - the autotuner measures it so and names that path for the class
+/// ([`crate::native_tune::PORTABLE`]).
 fn serves_fp8_dq_mma(p: &[u32]) -> bool {
-    fp8_shape_any_block(p).is_some_and(|(m, kg, n)| m > backend_api::select::DECODE_REGIME_MAX_ROWS && m <= FP8_DQ_MMA_MAX_ROWS && n >= FP8_DQ_MMA_MIN_N && kg.is_multiple_of(16))
-        && fp8_block(p).is_some_and(fp8_block_generic)
+    fp8_shape_any_block(p).is_some_and(|(m, kg, _)| m > backend_api::select::DECODE_REGIME_MAX_ROWS && kg.is_multiple_of(16)) && fp8_block(p).is_some_and(fp8_block_generic)
 }
 
 /// The bf16-output twin of [`serves_fp8_dq_mma`]: a row of bf16 a whole number of words.
@@ -3893,7 +3883,7 @@ pub(crate) fn resolve(
 /// activations.
 #[inline]
 pub(crate) fn apply(active: &[Active], kind: usize, params: &[u32], tuned: Option<&crate::native_tune::Tuned>, offsets: Option<&[(u64, u64)]>) -> Option<(NativeId, u32)> {
-    let a = serving(active, kind, params, tuned, offsets, Some(ActFormat::Int8Group32))?;
+    let a = serving(active, kind, params, tuned, offsets, Some(ActFormat::Int8Group32), false)?;
     Some((a.id, (a.blocks)(params, a.tile)))
 }
 
@@ -3906,6 +3896,10 @@ pub(crate) fn apply(active: &[Active], kind: usize, params: &[u32], tuned: Optio
 /// a caller holding packed int8 activations never gets a candidate that needs the bf16 rows, and the table's choice
 /// among the rest is the fastest candidate that reads that form.
 ///
+/// `portable` says whether the caller can run the slot's portable path ([`crate::native_tune::PORTABLE`]) itself: then a
+/// class whose measured winner is that path answers `None` (no native kernel for this class) and the caller takes it. A caller
+/// that cannot (it has no portable path of its own to fall back on) gets the fastest native candidate the class timed.
+///
 /// Cost per dispatch: O(rows of slot `kind`) for the `serves` tests, plus the tuned table's O(1) class lookup
 /// ([`crate::native_tune::Tuned::choice`]). Pass `active` as the slot's own rows ([`crate::Gpu`] does) so a
 /// dispatch of a kernel with no native row pays one lookup of the slot, not a scan of every row on the handle.
@@ -3917,18 +3911,41 @@ pub(crate) fn serving<'a>(
     tuned: Option<&crate::native_tune::Tuned>,
     offsets: Option<&[(u64, u64)]>,
     supplies: Option<ActFormat>,
+    portable: bool,
 ) -> Option<&'a Active> {
     // A candidate that needs aligned bindings is skipped when a sliced binding starts off its alignment.
     let runs = |a: &&Active| offsets.is_none_or(|o| o.iter().all(|&(off, _)| off % a.align_words == 0));
     let reads = |a: &Active| supplies.is_none_or(|f| a.input.act == f);
     let mut serving = active.iter().filter(|a| a.slow == kind && reads(a) && (a.serves)(params)).filter(runs);
     let first = serving.next()?;
-    let accepts = |name: &str| active.iter().any(|a| a.slow == kind && a.kernel == name && reads(a));
-    let Some(choice) = tuned.and_then(|t| t.choice(first.slot, params, &accepts)) else { return Some(first) };
+    let accepts = |name: &str| (portable && name == crate::native_tune::PORTABLE) || active.iter().any(|a| a.slow == kind && a.kernel == name && reads(a));
+    // A forced candidate holds on a device whose slot was never tuned as well.
+    let choice = match tuned {
+        Some(t) => t.choice(first.slot, params, &accepts),
+        None => crate::native_tune::forced_candidate(first.slot).map(std::borrow::Cow::Owned),
+    };
+    let Some(choice) = choice else { return Some(first) };
     if first.kernel == &*choice {
         return Some(first);
     }
+    if &*choice == crate::native_tune::PORTABLE {
+        // Only a forced choice reaches here for a caller without a portable path: it keeps the default candidate.
+        return (!portable).then_some(first);
+    }
     Some(serving.find(|a| a.kernel == &*choice).unwrap_or(first))
+}
+
+/// Whether the device's tuned table (or a forced choice) names the portable path of slot `kind` for a dispatch of `params`
+/// ([`crate::native_tune::PORTABLE`]): the class measured it faster than every native candidate that serves it. `false` when no
+/// native candidate serves the dispatch at all (the caller's own fallback stands then without a table to ask) or the table
+/// names a native one.
+pub(crate) fn portable_chosen(active: &[Active], kind: usize, params: &[u32], tuned: Option<&crate::native_tune::Tuned>) -> bool {
+    let Some(first) = active.iter().find(|a| a.slow == kind && (a.serves)(params)) else { return false };
+    let accepts = |name: &str| name == crate::native_tune::PORTABLE || active.iter().any(|a| a.slow == kind && a.kernel == name);
+    match tuned {
+        Some(t) => t.choice(first.slot, params, &accepts).is_some_and(|c| &*c == crate::native_tune::PORTABLE),
+        None => crate::native_tune::forced_candidate(first.slot).is_some_and(|c| c == crate::native_tune::PORTABLE),
+    }
 }
 
 /// Every candidate row of slot `kind` that serves `params` on this handle, in preference order.
@@ -4162,10 +4179,12 @@ mod tests {
         let ds = fp8_params(1024, 1536 / 4, 24576, (32, 32));
         assert_eq!(serving_in(&ds), vec!["matmul_fp8_dq_mma_o2"]);
         assert!(serving_in(&fp8_params(8, 1536 / 4, 24576, (32, 32))).is_empty());
-        // Its regime: past 1024 rows, and under 4096 weight rows, the portable path is faster and keeps the product.
-        assert!(serving_in(&fp8_params(1025, 1536 / 4, 24576, (32, 32))).is_empty());
-        assert!(serving_in(&fp8_params(1024, 7168 / 4, 2048, (32, 32))).is_empty());
-        assert!(!serving(2048, 1280, 17408).contains(&"matmul_fp8_dq_mma_o2"));
+        // Every round past the decode regime and every width: whether the portable path is faster there is the tuner's
+        // measurement, not the candidate's admission.
+        assert_eq!(serving_in(&fp8_params(1025, 1536 / 4, 24576, (32, 32))), vec!["matmul_fp8_dq_mma_o2"]);
+        assert_eq!(serving_in(&fp8_params(1024, 7168 / 4, 2048, (32, 32))), vec!["matmul_fp8_dq_mma_o2"]);
+        assert_eq!(serving_in(&fp8_params(4096, 7168 / 4, 256, (32, 32))), vec!["matmul_fp8_dq_mma_o2"]);
+        assert!(serving(2048, 1280, 17408).contains(&"matmul_fp8_dq_mma_o2"));
         // Its bf16-output twins answer the output word.
         let mut asked = ds;
         asked[3] = FP8_OUT_BF16;

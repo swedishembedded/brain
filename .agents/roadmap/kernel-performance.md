@@ -7086,18 +7086,57 @@ the activation cast; the portable path decodes the weight to bf16 each product, 
 2048: 20/33, 38/52, 76/92, 92-98/125-133, 129/151, 158/175; 2048 -> 7168: 55/39, 71/60, 99/80, 127-138/119-130, 161/172,
 175/206 TFLOP/s. The tuner compares native candidates only, so the candidate serves 33-1024 rows of at least 4096 weight
 rows (`FP8_DQ_MMA_MAX_ROWS`, `FP8_DQ_MMA_MIN_N`), where it wins or ties. `brain perf roofline gpu --kernels --retune` chose
-it in all 30 FP8 classes from 33 to 1024 rows (none past them). Open, by expected value: time the portable path as an FP8
-slot candidate and drop the two bounds; split-K (a workspace binding or a second launch) for grids under one wave;
+it in all 30 FP8 classes from 33 to 1024 rows (none past them). Open, by expected value: ~~time the portable path as an FP8
+slot candidate and drop the two bounds~~ (done 2026-12-04, below); split-K (a workspace binding or a second launch) for grids under one wave;
 the kernel is latency-bound at two warps a scheduler (ncu: tensor pipe 55 % active in the B-operand form, stall "wait"),
 so a deeper ring needs fewer registers (three blocks an SM spills at 168 registers and ran 10-20 % slower).
 
-**Open (A100): two int8 decode-slot candidates whose instruction floor the card meets never serve a dispatch there.**
-`matmul_i8_dq_stream_r1` (`i8_dequant_native::the_dequantize_candidates_of_the_decode_slots_...`: "served none of the
-shapes") and `matmul_i8_stream_s1` (`i8_gemv_native::every_candidate_of_the_slot_agrees_with_the_wgsl_reference`:
-"never the kernel that served a dispatch") declare `min_cc` 8.0 and their PDL entry is guarded by `__CUDA_ARCH__ >= 900`,
-yet on SM80 neither is ever selected, even forced; both tests pass on GH200 and fail on A100 without any of the change
-above. Either a serving or registration condition excludes SM80 that the registry's floor does not state, or the
-floor is wrong: find which, and make the registry and the tests agree on the device.
+**Done (2026-12-04): the split-1 streaming candidates compile on SM80.** `matmul_i8_dq_stream_r1`, `matmul_i8_stream_s1`
+(and `_w1`, `_r1`, `matmul_fp8_dq_stream_r1`, built from the same two sources) declare `min_cc` 8.0, but their sources read
+the cluster registers (`%cluster_ctarank`, `%cluster_nctarank`) and used `barrier.cluster`, `mapa` and `ld.shared::cluster`
+unconditionally: compute capability 9.0 instructions ptxas refuses for `sm_80`, so `register_native` declined every one of
+them on an A100 (logged at `info` only) and the slot never offered them (knowledge 631). The helpers are now guarded by
+`__CUDA_ARCH__ >= 900` (below it a cluster of one block: rank 0, size 1, the cross-block reduction never reached). On the
+A100 the tuner then chose `matmul_i8_stream_s1`/`_w1` in 7 decode classes, `matmul_i8_dq_stream_r1` in 12 prefill classes of
+33-128 rows and `matmul_fp8_dq_stream_r1` in all 60 FP8 classes of 1-32 rows and 8 of 33-64. This was also the cause of
+`fp8_row_windows::one_candidate_on_the_whole_weight_and_on_its_parts_gives_the_same_bits` on the A100: with no FP8
+candidate at 16 rows, the whole weight and its parts ran the tile decode and cuBLAS, whose algorithm differs with N.
+
+**Done (2026-12-04): the portable path is a timed alternative of the FP8 and int8 prefill slots
+(`native_tune::PORTABLE`, `portable_bf16_gemm`).** Every class past the decode regime of `matmul_fp8_native` and
+`matmul_i8_prefill` also times what the caller runs where no native candidate serves - the weight decoded to bf16
+(`weight_dequant_bf16`) into a scratch, then the vendor bf16 GEMM - on the same synthetic weights, admitted by the same
+rule (`Input::DEQUANT_BF16`) and timed launch by launch (decode and GEMM are one launch, `launch_stats::measure_groups`),
+last in preference order (a native kernel keeps a near tie: it needs no decoded copy). A class whose winner is that path
+answers "no native kernel": `fp8_linear_act`/`fp8_linear_step` return `None` and `Ops::fp8_forward` falls to the tile
+decode; `Ops::matmul` asks `Gpu::int8_linear_portable` and takes the tile decode for an int8 weight; the CUDA provider,
+which has no portable path of its own, gets the fastest native candidate of the class. `FP8_DQ_MMA_MAX_ROWS` and
+`FP8_DQ_MMA_MIN_N` are gone: `matmul_fp8_dq_mma_o2` serves every shape past the decode regime it computes correctly. The
+store tag is `native-tune-v5`. Activation preparation is outside every timed launch (the int8 candidates' quantisation, the
+bf16 candidates' and the portable path's cast alike), and a weight larger than the model's 256 MB bf16 tile budget (FP8
+K~5120 N~34816) is served in two tiles where the tuner times one.
+
+A100-SXM4-80GB, `brain --device gpu0 perf roofline gpu --reprofile --kernels --retune` (median launch, microseconds,
+chosen first). FP8 (`matmul_fp8_native`), classes past 32 rows: the portable path was chosen in 32 of 60.
+
+| rows | K~5120: N~1024 / 6144 / 12288 / 17408 / 34816 | K~17408: N~256 / 2048 / 3072 / 5120 / 16384 |
+|---|---|---|
+| 33-64 | P 42 (r1 52) / r1 55 (P 157) / r1 88 (P 287) / r1 146 (P 406) / r1 224 (P 896) | P 39 (r1 159) / r1 160 (P 244) / r1 159 (P 282) / r1 161 (P 420) / r1 393 (P 1285) |
+| 65-128 | P 81 (dq 136) / dq 136 (P 171) / dq 138 (P 306) / dq 223 (P 425) / dq 332 (P 901) | P 43 (dq 432) / P 209 (dq 435) / P 276 (dq 435) / dq 435 (P 437) / dq 716 (P 1297) |
+| 129-256 | P 71 (dq 135) / dq 138 (P 195) / dq 223 (P 344) / dq 331 (P 562) / dq 623 (P 1004) | P 120 (dq 431) / P 221 (dq 434) / P 322 (dq 435) / dq 436 (P 499) / dq 1074 (P 1537) |
+| 257-512 | P 64 (dq 123) / dq 202 (P 226) / dq 385 (P 439) / dq 563 (P 636) / dq 1013 (P 1281) | P 101 (dq 389) / P 271 (dq 394) / dq 395 (P 388, tie kept) / P 595 (dq 649) / dq 1570 (P 1895) |
+| 513-1024 | P 92 (dq 123) / P 353 (dq 385) / P 692 (dq 744) / dq 1014 (P 1010, tie) / dq 1914 (P 1909, tie) | P 94 (dq 392) / P 408 (dq 647) / P 572 (dq 650) / P 899 (dq 978) / P 2899 (dq 3386) |
+| 1025-4096 | P 281 (dq 299) / P 1109 (dq 1376) / P 2077 (dq 2634) / P 2901 (dq 3718) / P 5678 (dq 7319) | P 207 (dq 433) / P 1302 (dq 1735) / P 1810 (dq 2462) / P 2741 (dq 3673) / P 8754 (dq 11507) |
+
+P = `portable_bf16_gemm`, dq = `matmul_fp8_dq_mma_o2`, r1 = `matmul_fp8_dq_stream_r1`. So the large-row classes take the
+portable path (all ten of 1025-4096 rows, 1.06-2.1x), the small-row ones a native kernel, and the narrow weights (N <= 3072)
+the portable path from 65 rows: what the two removed bounds approximated, now measured per class and per device. Int8
+prefill (`matmul_i8_prefill`): the portable path was chosen in 37 of 64 classes - every class of 513-4096 rows (e.g. K~17408
+N~5120 at 4096 rows: 2668 against `matmul_i8_dq_mma_o2` 4174, `matmul_i8_mma` 6683; K~5120 N~17408 at 1024 rows: 932 against
+1311), 7 of 8 at 257-512 and 6 of 8 at 129-256, and the narrowest width at 33-128 rows; the native candidates keep the
+rest (`matmul_i8_dq_stream_r1` x12, `matmul_i8_mma` x8, `matmul_i8_dq_mma_o2` x4, `matmul_i8_dq_mma` x2, `_m128` x1). Open:
+the native GEMMs reach 55-75 % of what cuBLAS does on the same product at large rows; that gap, not the selection, is
+now the prefill work on SM80.
 
 ### M5.11 - GDN backward UT-transform, closed form: the 126-dispatch reverse sweep collapses to two batched GEMMs
 

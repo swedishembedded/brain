@@ -87,6 +87,7 @@ mod gqa_mixer_windowed;
 mod head_ce;
 mod head_ce_sparse;
 mod head_transform;
+mod int8_portable_path;
 mod interleaved_rope_theta;
 mod lightning_index;
 mod kquant_group16_knobs;

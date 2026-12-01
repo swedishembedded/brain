@@ -343,7 +343,7 @@ impl Ops {
     /// over to. Without it (the library declines while a recording runs, the device is below its tensor-core floor, or
     /// the fp32 reference tier is pinned) the tile decode writes the whole weight out as f32 for the fp32 kernels at
     /// every row count, and the GEMV serves all of [`GEMV_MAX_ROWS`].
-    fn library_tile_product(&self) -> bool {
+    pub(super) fn library_tile_product(&self) -> bool {
         !self.gpu.declines_library() && matches!(self.gemm.path(), gpu_core::provider::library::GemmPath::Bf16TensorCore)
     }
 

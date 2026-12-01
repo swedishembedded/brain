@@ -100,7 +100,7 @@ pub(crate) fn square_gemms(dev: &crate::devices::DeviceId) -> (Vec<SquareGemm>, 
     for (kind, grid) in [(crate::native_upgrade::PREFILL_KIND, &PREFILL), (crate::native_upgrade::FP8_KIND, &FP8)] {
         let params = class_params((m, kg, n), grid.fp8);
         let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), kind, &params).collect();
-        let verdicts = time_class(&gpu, grid, &cands, (m, kg, n), grid.fp8, &acts, true);
+        let verdicts = time_class(&gpu, grid, &cands, (m, kg, n), grid.fp8, &acts, true, None);
         for (a, (name, v)) in cands.iter().zip(&verdicts) {
             let metric = metric_of(a.input.act);
             match v {

@@ -105,16 +105,17 @@ GEMV, nvfp4 MoE). The slots where an A100 has no adequate CUDA candidate, i.e. t
   32-row bands and 16-wide steps, so 128 x 128 and DeepSeek V4.1's 32 x 32 alike; the device sink holds E8M0 tile scales
   as f32. On an A100 it runs 158-169 TFLOP/s at 1024 rows (55-59 % of the 284 TFLOP/s bf16 cuBLAS roof), 1.0-1.9x the
   portable path (tile decode to bf16 + cuBLAS) up to 1024 rows of a weight of at least 4096 rows; past 1024 rows, and on
-  narrower weights (7168 -> 2048), the portable path is faster (1.13-1.3x at 2048-4096 rows), so the candidate's
-  `serves` stops there (`FP8_DQ_MMA_MAX_ROWS`, `FP8_DQ_MMA_MIN_N`). Open: the FP8 slot's tuner times native candidates
-  only - the portable path should be a candidate the tuner times, replacing those two measured bounds; split-K for narrow
-  N / deep K; numbers in `kernel-performance.md`.
+  narrower weights (7168 -> 2048), the portable path is faster (1.13-1.3x at 2048-4096 rows), and the
+  tuner now measures that (2026-12-04): the portable path is a timed alternative of every FP8 and int8 prefill class past
+  the decode regime (`native_tune::PORTABLE`) and the two A100-measured bounds are gone. On an A100 it took all ten FP8
+  classes of 1025-4096 rows (1.06-2.1x) and the narrow weights from 65 rows, the native GEMM or stream the rest (32 of 60
+  FP8 classes past 32 rows, 37 of 64 int8 prefill classes). Open: split-K for narrow N / deep K; numbers in
+  `kernel-performance.md`.
 - **FP8 KV-cache paged decode**: `paged_flash_decode_gqa_hd{128,256}_kvfp8` need 8.9 (hardware fp8 conversion); an A100
   with an fp8 cache decodes attention on WGSL. Fallback: the same kernels decoding E4M3 by integer operations.
-- **SM80-floored streaming candidates that never serve on an A100**: `matmul_i8_stream_s1`, `matmul_i8_dq_stream_r1`
-  (and so probably `matmul_fp8_dq_stream_r1`, built from the same source) are never selected even when forced
-  (`kernel-performance.md`). Not the programmatic-launch attribute (the backend drops it where unsupported). To
-  diagnose on the device.
+- **SM80-floored streaming candidates that never served on an A100. Done (2026-12-04).** Their sources used cluster
+  instructions (`%cluster_ctarank`, `barrier.cluster`, `ld.shared::cluster`) unguarded, so `sm_80` compilation failed and
+  registration declined them silently (knowledge 631); guarded now, and the A100 tuner chooses them (`kernel-performance.md`).
 - fp8 activation quantisers (`quant_e4m3*`, `add_rms_quant_e4m3*`) are 8.9+, which is consistent: an A100 has no fp8
   arithmetic, so its paths keep activations in bf16.
 

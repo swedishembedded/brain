@@ -358,7 +358,7 @@ pub enum Fp8Act {
     E4m3,
 }
 
-pub use native_tune::{check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
+pub use native_tune::{check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
 
 /// The `OperatorProvider` ABI, registry, WGSL reference provider and
 /// cross-provider parity harness (`kernel-performance.md` Phase 8, M8.3).
@@ -1414,8 +1414,9 @@ mod native_facade {
         /// shape class, among those that serve the weight's scale block: `bufs` are the bf16 activation rows, the weight
         /// bytes, the block scales and the output (`offsets` their windows), `params` is [`crate::fp8_params`]
         /// (`[m, k/4, n, 0, bn, bk]`). With the name the backend times it under. `None`
-        /// when no candidate serves the dispatch (a shape outside every candidate, a binding off their alignment): the
-        /// caller keeps the tile decode. `out` is the element type of the output binding: with
+        /// when no candidate serves the dispatch (a shape outside every candidate, a binding off their alignment) or the tuned
+        /// table measured the portable path faster for the class ([`crate::native_tune::PORTABLE`]): the caller keeps the tile
+        /// decode. `out` is the element type of the output binding: with
         /// [`crate::ActPrecision::Bf16`] the chosen candidate's bf16-output twin writes `[m, n]` bf16 rows (the output window
         /// counted in words of two elements), and `None` also means the chosen candidate has no twin.
         pub fn fp8_linear_step(&self, act: crate::Fp8Act, out: crate::ActPrecision, bufs: &[&DeviceBuffer], offsets: &[(u64, u64)], params: &[u32]) -> Option<(Step, &'static str)> {
@@ -1425,7 +1426,7 @@ mod native_facade {
                 crate::Fp8Act::E4m3 => crate::native_upgrade::ActFormat::Fp8Group128,
             };
             let rows = self.native_rows_of(crate::native_upgrade::FP8_KIND);
-            let mut a = crate::native_upgrade::serving(rows, crate::native_upgrade::FP8_KIND, params, tuned, Some(offsets), Some(form))?;
+            let mut a = crate::native_upgrade::serving(rows, crate::native_upgrade::FP8_KIND, params, tuned, Some(offsets), Some(form), true)?;
             if out == crate::ActPrecision::Bf16 {
                 // The candidate the tuned table names for this class, in its bf16-output form; a candidate without one (the
                 // streaming GEMVs of the decode regime, whose outputs are small) leaves the product to the f32 output.
@@ -1440,10 +1441,11 @@ mod native_facade {
 
         /// The activation form the candidate this device's tuned table names for an FP8-weight linear (`params` =
         /// [`crate::fp8_params`]) reads, or `None` when no candidate serves the shape: the caller prepares that form (the bf16
-        /// rows, or the E4M3 rows with their scales) and hands it to [`Self::fp8_linear_step`].
+        /// rows, or the E4M3 rows with their scales) and hands it to [`Self::fp8_linear_step`]. Also `None` where the tuned table
+        /// names the portable path for the class: the caller then runs that path (the tile decode).
         pub fn fp8_linear_act(&self, params: &[u32]) -> Option<crate::Fp8Act> {
             let tuned = self.tuned_fp8.get().and_then(|t| t.as_deref());
-            let a = crate::native_upgrade::serving(self.native_rows_of(crate::native_upgrade::FP8_KIND), crate::native_upgrade::FP8_KIND, params, tuned, None, None)?;
+            let a = crate::native_upgrade::serving(self.native_rows_of(crate::native_upgrade::FP8_KIND), crate::native_upgrade::FP8_KIND, params, tuned, None, None, true)?;
             Some(match a.input.act {
                 crate::native_upgrade::ActFormat::Fp8Group128 => crate::Fp8Act::E4m3,
                 _ => crate::Fp8Act::Bf16,
@@ -3457,7 +3459,7 @@ mod native_facade {
         /// of [`Gpu::physical_kernel_names`], for tests and diagnostics to
         /// assert the redirect really fired.
         pub fn native_kernel_for(&self, kind: usize, params: &[u32]) -> Option<&'static str> {
-            crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), None, Some(crate::native_upgrade::ActFormat::Int8Group32)).map(|a| a.kernel)
+            crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), None, Some(crate::native_upgrade::ActFormat::Int8Group32), false).map(|a| a.kernel)
         }
 
         /// The step for a prefill-sized int8 GEMM (`params` is `matmul_i8_dyn`'s `[m, k/4, n]`, `bufs` its five
@@ -3466,7 +3468,7 @@ mod native_facade {
         /// handle's model does not register `matmul_i8_dyn`, the shape is outside every candidate, or a binding is
         /// off every candidate's alignment): the caller keeps the WGSL tier.
         pub fn prefill_gemm_step(&self, bufs: &[&DeviceBuffer], offsets: &[(u64, u64)], params: &[u32]) -> Option<(Step, &'static str)> {
-            let a = crate::native_upgrade::serving(self.native_rows_of(crate::native_upgrade::PREFILL_KIND), crate::native_upgrade::PREFILL_KIND, params, self.tuned_table(), Some(offsets), Some(crate::native_upgrade::ActFormat::Int8Group32))?;
+            let a = crate::native_upgrade::serving(self.native_rows_of(crate::native_upgrade::PREFILL_KIND), crate::native_upgrade::PREFILL_KIND, params, self.tuned_table(), Some(offsets), Some(crate::native_upgrade::ActFormat::Int8Group32), false)?;
             let step = self.be().step_native_sliced(a.id, bufs, offsets, params, (a.blocks)(params, a.tile))?;
             Some((step, a.reported))
         }
@@ -3487,7 +3489,17 @@ mod native_facade {
         /// when the packed int8 form serves (the default, every device without a bf16 candidate, an untuned device).
         pub fn int8_linear_bf16_input(&self, params: &[u32]) -> bool {
             let Some(kind) = self.int8_linear_kind(params[0]) else { return false };
-            crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), None, None).is_some_and(|a| a.input.act == crate::native_upgrade::ActFormat::Bf16)
+            crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), None, None, true).is_some_and(|a| a.input.act == crate::native_upgrade::ActFormat::Bf16)
+        }
+
+        /// Whether the tuned table (or a forced choice) names the portable path for an int8-weight linear past the decode
+        /// regime (`params` = `[m, k/4, n]`): the weight decoded to bf16, then the vendor bf16 GEMM, measured faster for the
+        /// shape class than every native prefill candidate ([`crate::native_tune::PORTABLE`]). The caller then runs that path
+        /// rather than asking for a native step; `false` within the decode regime, on an untuned device and where a native
+        /// candidate won.
+        pub fn int8_linear_portable(&self, params: &[u32]) -> bool {
+            self.int8_linear_kind(params[0]) == Some(crate::native_upgrade::PREFILL_KIND)
+                && crate::native_upgrade::portable_chosen(self.native_rows_of(crate::native_upgrade::PREFILL_KIND), crate::native_upgrade::PREFILL_KIND, params, self.tuned_table())
         }
 
         /// Whether no int8-weight linear of `m` rows and a `kg * 4`-wide input reads the packed int8 activations on
@@ -3498,7 +3510,11 @@ mod native_facade {
             let Some(kind) = self.int8_linear_kind(m) else { return false };
             let Some(tuned) = self.tuned_table() else { return false };
             let slot = if kind == crate::native_upgrade::PREFILL_KIND { crate::native_upgrade::PREFILL_SLOT } else { "matmul_i8_gemv" };
-            let bf16 = |name: &str| self.native_rows_of(kind).iter().any(|a| a.slow == kind && a.kernel == name && a.input.act == crate::native_upgrade::ActFormat::Bf16);
+            // The portable path reads the fp32 rows (rounded to bf16 by the caller's cast), never the packed ones.
+            let bf16 = |name: &str| {
+                name == crate::native_tune::PORTABLE
+                    || self.native_rows_of(kind).iter().any(|a| a.slow == kind && a.kernel == name && a.input.act == crate::native_upgrade::ActFormat::Bf16)
+            };
             tuned.all_classes_accept(slot, m, kg, &bf16)
         }
 
@@ -3509,7 +3525,7 @@ mod native_facade {
         /// them): the caller keeps the packed form.
         pub fn int8_dequant_step(&self, bufs: &[&DeviceBuffer], offsets: &[(u64, u64)], params: &[u32]) -> Option<(Step, &'static str)> {
             let kind = self.int8_linear_kind(params[0])?;
-            let a = crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), Some(offsets), Some(crate::native_upgrade::ActFormat::Bf16))?;
+            let a = crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), Some(offsets), Some(crate::native_upgrade::ActFormat::Bf16), true)?;
             let step = self.be().step_native_sliced(a.id, bufs, offsets, params, (a.blocks)(params, a.tile))?;
             Some((step, a.reported))
         }

@@ -9,9 +9,9 @@
 //! scaled by the checkpoint convention's 128 x 128 compute the same product through [`Ops::matmul_rows`]: on the portable
 //! path (the binary32 reference tier, tile decode and an fp32 product) to the f32 summation of the decoded weight, and on
 //! the default tier - the native FP8 candidates where the device has one for that block, the tile decode elsewhere - to
-//! the bf16 resolution of its inputs. On a CUDA device with bf16 tensor cores a prefill-sized product of either block (33 to
-//! 1024 rows of a weight of at least 4096 rows) runs on the block-generic dequantising GEMM (`matmul_fp8_dq_mma*`), and its bf16-output form stores the f32 product rounded
-//! to bf16.
+//! the bf16 resolution of its inputs. On a CUDA device with bf16 tensor cores every prefill-sized product of either block (past
+//! 32 rows) can run on the block-generic dequantising GEMM (`matmul_fp8_dq_mma*`; whether it does is the tuner's measurement
+//! against the portable path), and its bf16-output form stores the f32 product rounded to bf16.
 
 use data::rng::Lcg;
 use gpu_core::provider::library::GemmPrecision;
@@ -71,8 +71,7 @@ fn host(x: &[f32], decoded: &[f32], m: usize, n: usize, k: usize, bf16: bool) ->
 fn an_fp8_weight_computes_its_product_at_its_own_scale_block() {
     let mut ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let mut rng = Lcg::new(data::rng::random_seed());
-    // A ragged last band (4232 = 33 bands of 128 + 8 rows), past the 4096 weight rows the native GEMM serves from; K of four
-    // 128-wide blocks.
+    // A ragged last band (4232 = 33 bands of 128 + 8 rows); K of four 128-wide blocks.
     let (n, k) = (4232usize, 512usize);
     let sm80 = ops.fp8_windows_native() && ops.gpu().caps().arch.compute_capability.is_some_and(|cc| cc >= (8, 0));
     for block in [128u32, 32] {
@@ -87,13 +86,19 @@ fn an_fp8_weight_computes_its_product_at_its_own_scale_block() {
             let err = rel_l2(&portable, &exact);
             assert!(err < 1e-5, "block {block} m={m}: the portable product is {err} (relative L2) from the f64 product of the decoded weight");
             ops.set_gemm_precision(GemmPrecision::Auto);
-            let (auto, ran) = product(&ops, &w, &x, m as u32);
+            let (auto, _) = product(&ops, &w, &x, m as u32);
             // Bf16 operands (the tensor-core tiers): the f64 product of the inputs rounded to bf16, to its summation error.
             let rounded = host(&xs, &decoded, m, n, k, true);
             let err = rel_l2(&auto, &rounded).min(rel_l2(&auto, &exact));
             assert!(err < 1e-3, "block {block} m={m}: the default tier's product is {err} (relative L2) from the product of its rounded inputs");
-            if sm80 && m > 32 && m <= 1024 {
-                assert!(ran.iter().any(|k| k.contains("matmul_fp8_dq_mma")), "block {block} m={m}: a prefill round on a bf16 tensor-core device runs the block-generic GEMM, ran {ran:?}");
+            if sm80 && m > 32 {
+                // Which kernel the default tier ran is the tuner's measurement (the portable path wins the wide rounds on an
+                // A100); the block-generic GEMM, pinned, serves every prefill round at either block and is held to the same bar.
+                let _pin = gpu_core::pin_candidate("matmul_fp8_native", "matmul_fp8_dq_mma_o2");
+                let (auto, ran) = product(&ops, &w, &x, m as u32);
+                assert!(ran.iter().any(|k| k.contains("matmul_fp8_dq_mma")), "block {block} m={m}: a prefill round on a bf16 tensor-core device runs the block-generic GEMM when pinned, ran {ran:?}");
+                let err = rel_l2(&auto, &rounded).min(rel_l2(&auto, &exact));
+                assert!(err < 1e-3, "block {block} m={m}: the block-generic GEMM's product is {err} (relative L2) from the product of its rounded inputs");
                 // Its bf16-output form: the same sum rounded once.
                 let g = ops.gpu();
                 let y = g.storage((m * n / 2) as u64);

@@ -1897,6 +1897,22 @@ impl Ops {
         self.rounding_natives_allowed() && !row_count_invariant_active() && self.providers.runs("cuda") && self.gpu.int8_linear_bf16_input(params)
     }
 
+    /// Whether the int8-weight linear `act[m] @ w^T` (`n` rows) runs the portable path - the weight decoded to bf16, then
+    /// the vendor bf16 GEMM, through the tile decode - because this device's tuned table measured it faster for the shape
+    /// class than every native prefill candidate ([`gpu_core::Gpu::int8_linear_portable`]). Only where this `Ops` runs that
+    /// path in that form (the library's bf16 tile product, the CUDA provider, rounding products allowed, no
+    /// [`row_count_invariant`] scope open) and for group-32 int8 weights, the slot's tier.
+    fn int8_portable(&self, w: &Weight, m: u32, n: u32) -> bool {
+        let Weight::I8 { k, .. } = w else { return false };
+        w.group() == 32
+            && self.rounding_natives_allowed()
+            && !row_count_invariant_active()
+            && self.providers.runs("cuda")
+            && self.library_tile_product()
+            && matches!(self.linear_plan(w, n), LinearPlan::TileDecode { bf16: true, .. })
+            && self.gpu.int8_linear_portable(&[m, k / 4, n])
+    }
+
     /// Whether a native product that rounds its operands (bf16 or E4M3 activations, a weight decoded to bf16 in
     /// registers) may serve: not while the fp32 reference tier is pinned, whose contract is that every such kernel of
     /// the pass is declined, so a gradient check or parity gate over a quantized weight is stated against exact fp32
@@ -2506,7 +2522,7 @@ impl Ops {
                 // tier: no `int8_dot`) has no candidate to select. The weights are then read through the float-read tile
                 // decode every non-dense tier has, against the f32 activation rows - which carry no quantisation
                 // error, so a two-level activation has nothing left to add.
-                if !self.packed_int8_runs(m, k) {
+                if !self.packed_int8_runs(m, k) || self.int8_portable(w, m, n) {
                     return self.matmul_rows(s, w, (0, n), act, y, yoff);
                 }
                 // A two-level activation asked for its second int8 level, which the bf16 rows of the

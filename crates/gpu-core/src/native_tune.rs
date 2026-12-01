@@ -33,6 +33,13 @@
 //!    the median launch is the candidate's time (a launch another context
 //!    stretched cannot move it), and the fastest wins (an earlier candidate keeps
 //!    a tie inside [`TIE`], so a noisy tie does not flip the choice between runs);
+//!    In a slot whose dispatch has a portable path of its own (the FP8 linear and the int8 prefill GEMM: the weight
+//!    decoded to bf16, then the vendor bf16 GEMM - what the device runs where no native kernel serves), that path is
+//!    one more alternative of every class past the decode regime ([`PORTABLE`]): admitted by the same rule against the
+//!    same reference, timed on the same weights with the same per-launch method (its decode and its product are one
+//!    launch), and chosen when it is faster, so whether a native kernel beats the library on a device is a measurement
+//!    of that device and never a bound written into a candidate's admission. It comes last in preference order: a native
+//!    kernel needs no decoded copy of the weight, so it keeps a tie;
 //! 4. each choice records its median, fastest launch and stretched share, and the table
 //!    is persisted per device, per brain build and per candidate source so the
 //!    next start reads it instead of measuring - unless the card was busy while it
@@ -64,6 +71,39 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// A later candidate must beat an earlier one by this factor to displace it.
 const TIE: f64 = 0.97;
+
+/// The name a class's results and choice give the slot's portable path: the weight decoded to bf16 into a scratch
+/// (`weight_dequant_bf16`), then the vendor library's bf16 GEMM on it. A class whose choice is this has no native kernel:
+/// the dispatch answers `None` ([`crate::native_upgrade::serving`]) and the caller runs that path itself.
+pub const PORTABLE: &str = "portable_bf16_gemm";
+
+/// Whether `slot`'s dispatch has a portable path the tuner times beside the native candidates: the FP8 linear and the int8
+/// prefill GEMM, whose callers decode the weight to bf16 for the vendor GEMM wherever no native candidate serves.
+fn has_portable(slot: &str) -> bool {
+    slot == crate::native_upgrade::FP8_SLOT || slot == crate::native_upgrade::PREFILL_SLOT
+}
+
+/// Whether the portable path is an alternative of a class of `slot` timed at `m` rows: past the decode regime. Within it the
+/// FP8 linear's own fallback for the first rows is a float-read GEMV (not the decode and GEMM timed here), and every class is
+/// bound by reading the weight once, which the portable path does three times over (the stored bytes, the bf16 copy written
+/// and read back).
+fn portable_offered(slot: &str, m: u32) -> bool {
+    has_portable(slot) && m > backend_api::select::DECODE_REGIME_MAX_ROWS
+}
+
+/// The winner among one class's results: the fastest timed one, an earlier one keeping a near tie ([`TIE`]) so the choice
+/// does not flip between runs on noise. `None` when nothing was admitted and timed.
+fn fastest(results: &[(String, Verdict)]) -> Option<&str> {
+    let mut best: Option<(&str, f64)> = None;
+    for (name, v) in results {
+        if let Verdict::Timed { us, .. } = v {
+            if best.is_none_or(|(_, b)| *us < b * TIE) {
+                best = Some((name, *us));
+            }
+        }
+    }
+    best.map(|(n, _)| n)
+}
 /// Ops achieving less than this fraction of their roofline bound are listed as the device's gap.
 pub const GAP_THRESHOLD: f64 = 0.6;
 /// The shape-class grid of one slot: row buckets (`(lo, hi)` inclusive, timed at `hi`), the `K` classes (timed at
@@ -883,7 +923,7 @@ pub fn check_shape(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, Verdict)> {
     let Some(kind) = gpu.int8_linear_kind(m) else { return Vec::new() };
     let slot = if kind == crate::native_upgrade::PREFILL_KIND { crate::native_upgrade::PREFILL_SLOT } else { "matmul_i8_gemv" };
     let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), kind, &params).collect();
-    time_class(gpu, grid(slot), &cands, (m, kg, n), None, &Acts::new(m, kg), false)
+    time_class(gpu, grid(slot), &cands, (m, kg, n), None, &Acts::new(m, kg), false, None)
 }
 
 /// [`check_shape`] for the FP8 linear's candidates (`params` = `[m, k/4, n]`) on a weight scaled by `block`
@@ -894,7 +934,27 @@ pub fn check_fp8_shape(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade
     let [m, kg, n] = params;
     let full = class_params((m, kg, n), Some(block));
     let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), crate::native_upgrade::FP8_KIND, &full).collect();
-    time_class(gpu, &FP8, &cands, (m, kg, n), Some(block), &Acts::new(m, kg), false)
+    time_class(gpu, &FP8, &cands, (m, kg, n), Some(block), &Acts::new(m, kg), false, None)
+}
+
+/// The admission verdict of the portable path ([`PORTABLE`]) on a synthetic problem of `params` (`[m, k/4, n]`): an int8
+/// weight with a scale per 32 (`block` `None`) or an FP8 weight scaled by `block`, judged by the rule a native candidate is
+/// ([`admit`]) against the f64 reference of the weight as stored; with `timing`, timed as the tuner times it. `None` where the
+/// device has no vendor-library bf16 path. For tests and benches.
+#[doc(hidden)]
+pub fn check_portable(gpu: &Gpu, params: [u32; 3], block: Option<crate::native_upgrade::Fp8Block>, timing: bool) -> Option<Verdict> {
+    let [m, kg, n] = params;
+    let library = crate::provider::library::LibraryGemmProvider::for_gpu(gpu, crate::provider::library::GemmPrecision::Auto);
+    if !library.is_active() {
+        return None;
+    }
+    let grid = if block.is_some() { &FP8 } else { &PREFILL };
+    let timing = timing && gpu.set_kernel_timing(true);
+    let verdict = time_class(gpu, grid, &[], (m, kg, n), block, &Acts::new(m, kg), timing, Some(&library)).pop().map(|(_, v)| v);
+    if timing {
+        gpu.set_kernel_timing(false);
+    }
+    verdict
 }
 
 /// The params a class of a slot is dispatched with: `[m, k/4, n]`, and for an FP8 weight the output word and its scale block
@@ -1051,7 +1111,7 @@ pub fn time_fp8_candidates(gpu: &Gpu, params: [u32; 3], block: crate::native_upg
     let cands: Vec<&crate::native_upgrade::Active> =
         crate::native_upgrade::candidates(gpu.native_rows(), crate::native_upgrade::FP8_KIND, &full).filter(|a| a.kernel.contains(only)).collect();
     let timing = gpu.set_kernel_timing(true);
-    let verdicts = time_class(gpu, &FP8, &cands, (m, kg, n), Some(block), &Acts::new(m, kg), timing);
+    let verdicts = time_class(gpu, &FP8, &cands, (m, kg, n), Some(block), &Acts::new(m, kg), timing, None);
     gpu.set_kernel_timing(false);
     verdicts
 }
@@ -1060,7 +1120,8 @@ pub fn time_fp8_candidates(gpu: &Gpu, params: [u32; 3], block: crate::native_upg
 /// handle has no slot with a choice to make.
 pub(crate) fn ensure(gpu: &Gpu, slots: &[(usize, &'static str)]) -> Option<Arc<Tuned>> {
     let multi: Vec<(usize, &'static str)> =
-        slots.iter().copied().filter(|&(kind, slot)| TUNABLE_SLOTS.contains(&slot) && gpu.native_rows().iter().filter(|a| a.slow == kind).count() > 1).collect();
+        // A slot with a portable path has a choice to make from its first native candidate.
+        slots.iter().copied().filter(|&(kind, slot)| TUNABLE_SLOTS.contains(&slot) && gpu.native_rows().iter().filter(|a| a.slow == kind).count() > usize::from(!has_portable(slot))).collect();
     if multi.is_empty() || !AUTOTUNE.load(Ordering::Relaxed) || TUNING.with(|t| t.get()) {
         return None;
     }
@@ -1110,6 +1171,8 @@ fn device_key(gpu: &Gpu, slots: &[(usize, &'static str)]) -> String {
     let mut sources: Vec<&str> = gpu.native_rows().iter().filter(|a| slots.iter().any(|&(k, _)| k == a.slow)).map(|a| a.kernel).collect();
     sources.sort_unstable();
     sources.dedup();
+    // The portable path's decode is a candidate's source too.
+    sources.push("weight_dequant_bf16");
     let srcs: Vec<&str> = sources.iter().filter_map(|n| kernels_cuda::get(n).map(|k| k.src)).collect();
     // Every input of a measurement: the grids and the synthetic MoE round they are timed on.
     let moe_round = format!("moe-round-{}-{}-{}", MoeProblem::SLOTS, MoeProblem::MAX_EXPERTS, MoeProblem::XDIV);
@@ -1121,8 +1184,8 @@ fn device_key(gpu: &Gpu, slots: &[(usize, &'static str)]) -> String {
 }
 
 /// The store format's tag: a table written by an earlier format (v3 kept an averaged time and a fraction folded with
-/// the launch floor) is not read, so the next start re-measures it.
-const STORE_TAG: &str = "native-tune-v4";
+/// the launch floor, v4 never timed the portable path) is not read, so the next start re-measures it.
+const STORE_TAG: &str = "native-tune-v5";
 
 fn store_path(key: &str) -> Option<std::path::PathBuf> {
     Some(crate::tune::cache_dir()?.join(format!("native-tune-{key}.txt")))
@@ -1228,6 +1291,13 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
     let read = timing.then(|| measure_read_roof(gpu)).flatten();
     let int8_tops = timing.then(|| measure_int8_roof(gpu)).flatten();
     let started = std::time::Instant::now();
+    // The portable path the FP8 and int8 prefill slots' callers fall back on, where the device has it.
+    let library = slots
+        .iter()
+        .any(|&(_, slot)| has_portable(slot))
+        .then(|| crate::provider::library::LibraryGemmProvider::for_gpu(gpu, crate::provider::library::GemmPrecision::Auto))
+        .filter(crate::provider::library::LibraryGemmProvider::is_active);
+    let library = library.as_ref();
     let mut entries = Vec::new();
     let mut served: HashMap<(&str, Class), Vec<&str>> = HashMap::new();
     // The activations of the last class built: neighbouring classes (the bytes classes of one row bucket and `K`)
@@ -1243,7 +1313,8 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
             if cands.is_empty() {
                 continue;
             }
-            served.insert((slot, class), cands.iter().map(|a| a.kernel).collect());
+            let portable = library.filter(|_| moe.is_none() && portable_offered(slot, m));
+            served.insert((slot, class), cands.iter().map(|a| a.kernel).chain(portable.map(|_| PORTABLE)).collect());
             if let Some(e) = prior.and_then(|p| p.entries.iter().find(|e| e.slot == slot && e.class == class && !e.results.is_empty())) {
                 entries.push(e.clone());
                 continue;
@@ -1258,18 +1329,9 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
                 if !acts.as_ref().is_some_and(|a| a.m == m && a.kg == kg) {
                     acts = Some(Acts::new(m, kg));
                 }
-                time_class(gpu, g, &cands, (m, kg, n), g.fp8, acts.as_ref().expect("built above"), timing)
+                time_class(gpu, g, &cands, (m, kg, n), g.fp8, acts.as_ref().expect("built above"), timing, portable)
             };
-            let mut best: Option<(&str, f64)> = None;
-            for (name, v) in &results {
-                if let Verdict::Timed { us, .. } = v {
-                    // An earlier candidate keeps a near tie: the choice must not flip between runs on noise.
-                    if best.is_none_or(|(_, b)| *us < b * TIE) {
-                        best = Some((name, *us));
-                    }
-                }
-            }
-            let best = best.map(|(n, _)| n.to_owned()).unwrap_or_else(|| cands[0].kernel.to_owned());
+            let best = fastest(&results).unwrap_or(cands[0].kernel).to_owned();
             entries.push(Entry { slot: slot.to_owned(), class, best, results });
         }
     }
@@ -1290,7 +1352,8 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
 
 /// Run and time each candidate on one synthetic problem `(m, kg, n)` of grid `g`, over the activations `acts`
 /// (`m` rows, `kg * 4` wide). A candidate is handed the activation form it declares ([`Input`]) and judged by the
-/// admission rule ([`admit`]) before it is timed.
+/// admission rule ([`admit`]) before it is timed. With `portable` (the device's vendor library), the slot's portable path
+/// ([`PORTABLE`]) is judged and timed after them on the same weights, by the same rule and the same per-launch method.
 #[allow(clippy::too_many_arguments)]
 fn time_class(
     gpu: &Gpu,
@@ -1300,6 +1363,7 @@ fn time_class(
     fp8: Option<crate::native_upgrade::Fp8Block>,
     acts: &Acts,
     timing: bool,
+    portable: Option<&crate::provider::library::LibraryGemmProvider>,
 ) -> Vec<(String, Verdict)> {
     debug_assert!(acts.m == m && acts.kg == kg);
     let k = kg * 4;
@@ -1392,7 +1456,79 @@ fn time_class(
         };
         results.push((a.kernel.to_owned(), Verdict::timed(&stats, wbytes)));
     }
+    if let Some(lib) = portable {
+        let input = resolution.iter().find(|(i, _)| *i == Input::DEQUANT_BF16).map(|(_, e)| *e).unwrap_or_else(|| {
+            let errors: Vec<f64> = positions.iter().zip(&reference).map(|(&(r, c), (truth, _))| (dot(acts, &stored, Some(Input::DEQUANT_BF16), r, c).0 - truth).abs()).collect();
+            Errors::of(&errors)
+        });
+        let check = |run: &dyn Fn() -> Option<()>| {
+            gpu.write_f32(&out, &poison);
+            run()?;
+            let got = gpu.read(&out, (m * n) as usize);
+            let errors: Vec<f64> = positions.iter().zip(&reference).map(|(&(r, c), (truth, _))| (f64::from(got[r as usize * n as usize + c as usize]) - truth).abs()).collect();
+            Some(admit(Errors::of(&errors), input, floor))
+        };
+        let verdict = time_portable(gpu, lib, &weights, (m, kg, n), fp8, (&xb, &out), timing, check, wbytes);
+        results.push((PORTABLE.to_owned(), verdict));
+    }
     results
+}
+
+/// The verdict of the portable path on one class: decode the weight (`weights[i]`, cycled per launch like a candidate's) to
+/// bf16 into a scratch, then the vendor bf16 GEMM against the bf16 rows `xb` into `out`. `check` is handed a closure that
+/// runs it once and answers the admission rule's verdict on the output (`None` when the device declined a step).
+#[allow(clippy::too_many_arguments)]
+fn time_portable(
+    gpu: &Gpu,
+    lib: &crate::provider::library::LibraryGemmProvider,
+    weights: &[(crate::DeviceBuffer, crate::DeviceBuffer)],
+    (m, kg, n): (u32, u32, u32),
+    fp8: Option<crate::native_upgrade::Fp8Block>,
+    (xb, out): (&crate::DeviceBuffer, &crate::DeviceBuffer),
+    timing: bool,
+    check: impl FnOnce(&dyn Fn() -> Option<()>) -> Option<Result<(), String>>,
+    wbytes: u64,
+) -> Verdict {
+    use crate::provider::library::{Dequant, Operand};
+    let k = kg * 4;
+    // The decode reads one square scale block edge, as an FP8 weight stores it.
+    let (format, block) = match fp8 {
+        Some((bn, bk)) if bn != bk => return Verdict::Rejected(format!("the decode reads square scale blocks, not {bn}x{bk}")),
+        Some((bn, _)) => (kernels::template::DecodeFormat::Fp8E4m3, bn),
+        None => (kernels::template::DecodeFormat::I8, 1),
+    };
+    if !lib.can_dequant_bf16(n, k) || !lib.forward_bf16_serves(m, n, k, 0) {
+        return Verdict::Rejected("the vendor library does not take the product".into());
+    }
+    let decoded = gpu.storage_uninit(u64::from(n) * u64::from(k) / 2);
+    fn whole(buf: &crate::DeviceBuffer) -> Operand<'_> {
+        Operand { buf, range: (0, 0) }
+    }
+    let launch = |(wb, sb): &(crate::DeviceBuffer, crate::DeviceBuffer)| -> Option<Vec<crate::Step>> {
+        let d = Dequant { format, codes: whole(wb), scales: whole(sb), sub_scales: whole(sb), super_scales: whole(sb), row0: 0, rows: n, k, block, global: 1.0 };
+        let mut steps = Vec::new();
+        (lib.dequant_bf16(gpu, &mut steps, &d, &decoded) && lib.forward_bf16(gpu, &mut steps, xb, &whole(&decoded), &whole(out), m, n, k)).then_some(steps)
+    };
+    let once = || -> Option<()> {
+        let steps = launch(&weights[0])?;
+        gpu.submit(&[], &steps);
+        gpu.poll_wait();
+        Some(())
+    };
+    match check(&once) {
+        None => return Verdict::Rejected("backend declined the launch".into()),
+        Some(Err(why)) => return Verdict::Rejected(why),
+        Some(Ok(())) => {}
+    }
+    if !timing {
+        return Verdict::Timed { us: f64::NAN, gbs: 0.0, min_us: f64::NAN, stretched: 0.0 };
+    }
+    let copies = weights.len();
+    let groups: Vec<Vec<crate::Step>> = (0..copies.clamp(MIN_LAUNCHES, MAX_LAUNCHES)).filter_map(|i| launch(&weights[i % copies])).collect();
+    match crate::launch_stats::measure_groups(gpu, &groups) {
+        Some(stats) => Verdict::timed(&stats, wbytes),
+        None => Verdict::Rejected("no device timing".into()),
+    }
 }
 
 /// The synthetic round of one [`MOE`] class: `ne` experts of `n` rows of `kg * 4` codes, `per` slots routed to each
@@ -1929,5 +2065,89 @@ mod tests {
         assert!(line.starts_with("slot|"));
         assert_eq!(fnv(&["a"]), fnv(&["a"]));
         assert_ne!(fnv(&["a"]), fnv(&["b"]), "a changed candidate source changes the store key");
+    }
+
+    fn us(us: f64) -> Verdict {
+        Verdict::Timed { us, gbs: 1.0, min_us: us, stretched: 0.0 }
+    }
+
+    /// The portable path is one more timed alternative of a class: it wins where it is faster than every native candidate
+    /// (a wide prefill round on a device whose vendor GEMM outruns the dequantising kernel), the native kernel wins where it
+    /// is faster (a narrower round), a native kernel keeps a near tie (it needs no decoded copy of the weight), and a
+    /// portable path the admission rule refused is never chosen.
+    #[test]
+    fn the_portable_path_is_chosen_by_measurement_against_the_native_candidates() {
+        let class = |native: f64, portable: Verdict| vec![("matmul_fp8_dq_mma_o2".to_owned(), us(native)), (PORTABLE.to_owned(), portable)];
+        // An A100's 4096-row round of 17408 x 5120: the portable path at 1.3x the GEMM's rate.
+        assert_eq!(fastest(&class(1300.0, us(1000.0))), Some(PORTABLE));
+        // Its 1024-row round: the native GEMM ahead.
+        assert_eq!(fastest(&class(250.0, us(300.0))), Some("matmul_fp8_dq_mma_o2"));
+        assert_eq!(fastest(&class(100.0, us(98.0))), Some("matmul_fp8_dq_mma_o2"), "a native candidate keeps a near tie");
+        assert_eq!(fastest(&class(1300.0, Verdict::Rejected("error".into()))), Some("matmul_fp8_dq_mma_o2"));
+        // Only the portable path admitted: it is the class's choice, and so "no native kernel for this class".
+        let only = vec![("matmul_fp8_dq_mma_o2".to_owned(), Verdict::Rejected("error".into())), (PORTABLE.to_owned(), us(10.0))];
+        assert_eq!(fastest(&only), Some(PORTABLE));
+        assert_eq!(fastest(&[("a".to_owned(), Verdict::Rejected("error".into()))]), None);
+    }
+
+    /// A class whose measured winner is the portable path names it to a caller that can run it, and the fastest native
+    /// candidate to one that cannot; the per-row-bucket choice follows the measurement, so a wide round and a narrow one of
+    /// the same width and `K` choose differently.
+    #[test]
+    fn a_table_names_the_portable_path_only_to_a_caller_that_runs_it() {
+        let slot = crate::native_upgrade::FP8_SLOT;
+        let wide = Class::of(&FP8, 4096, 1280, 17408).unwrap();
+        let narrow = Class::of(&FP8, 1024, 1280, 17408).unwrap();
+        assert_ne!(wide, narrow);
+        let entry = |class, native: f64, portable: f64| {
+            let results = vec![("dq".to_owned(), us(native)), ("other".to_owned(), us(native * 2.0)), (PORTABLE.to_owned(), us(portable))];
+            Entry { slot: slot.into(), class, best: fastest(&results).unwrap().to_owned(), results }
+        };
+        let t = Tuned {
+            device: "t".into(),
+            roof_gbs: None,
+            floor_us: None,
+            int8_tops: None,
+            busy: None,
+            entries: vec![entry(wide, 1300.0, 1000.0), entry(narrow, 250.0, 300.0)],
+            from_store: false,
+            index: OnceLock::new(),
+        };
+        let p = |m: u32| crate::native_upgrade::fp8_params(m, 1280, 17408, crate::native_upgrade::FP8_BLOCK_128);
+        let natives = |n: &str| n != PORTABLE;
+        assert_eq!(t.choice(slot, &p(4096), &|_| true).as_deref(), Some(PORTABLE));
+        assert_eq!(t.choice(slot, &p(3000), &|_| true).as_deref(), Some(PORTABLE), "every row count of the class");
+        assert_eq!(t.choice(slot, &p(4096), &natives).as_deref(), Some("dq"), "a caller without the portable path gets the fastest native");
+        assert_eq!(t.choice(slot, &p(1024), &|_| true).as_deref(), Some("dq"));
+    }
+
+    /// The portable path is an alternative of the two slots whose callers have one, past the decode regime only.
+    #[test]
+    fn the_portable_path_is_offered_past_the_decode_regime_of_the_fp8_and_int8_prefill_slots() {
+        let decode = backend_api::select::DECODE_REGIME_MAX_ROWS;
+        for slot in [crate::native_upgrade::FP8_SLOT, crate::native_upgrade::PREFILL_SLOT] {
+            assert!(portable_offered(slot, decode + 1) && portable_offered(slot, 4096), "{slot}");
+            assert!(!portable_offered(slot, decode) && !portable_offered(slot, 1), "{slot}");
+        }
+        assert!(!portable_offered("matmul_i8_gemv", 64));
+        assert!(!portable_offered(MOE_SLOT, 64));
+        // Every compute-bound class of both grids has the alternative.
+        for g in [&FP8, &PREFILL] {
+            assert!(g.rows.iter().filter(|&&(_, hi)| !g.streams(hi)).all(|&(_, hi)| hi > decode));
+        }
+    }
+
+    /// A class the budget did not reach inherits a neighbour's portable choice like any other, and the stored table keeps it.
+    #[test]
+    fn a_portable_choice_is_inherited_and_stored_like_a_kernel() {
+        let slot = crate::native_upgrade::PREFILL_SLOT;
+        let mut entries = vec![timed(slot, 7, PORTABLE), untimed(slot, 6)];
+        assert_eq!(fill_untimed(&mut entries, |_, _, _| true), 1);
+        assert_eq!(entries[1].best, PORTABLE);
+        let line = format!("{slot}|7|0|2|{PORTABLE}|matmul_i8_mma:900.00:0:890.00:0.0000;{PORTABLE}:700.00:0:690.00:0.0000\n");
+        let t = parse_store(&format!("{STORE_TAG}|dev|1000|5|600|0\n{line}")).expect("a stored table");
+        assert_eq!(t.entries[0].best, PORTABLE);
+        assert_eq!(t.entries[0].results[1], (PORTABLE.to_owned(), Verdict::Timed { us: 700.0, gbs: 0.0, min_us: 690.0, stretched: 0.0 }));
+        assert_eq!(store_results(&t.entries[0].results), line.split('|').nth(5).unwrap().trim_end());
     }
 }

@@ -88,24 +88,42 @@ pub fn contaminated(median_ms: f64, min_ms: f64, stretched: f64) -> bool {
 /// library call), so it needs no kernel name and covers vendor-library steps
 /// as well. Timing must already be on ([`Gpu::set_kernel_timing`]).
 pub fn sample(gpu: &Gpu, steps: &[Step]) -> Option<Vec<f64>> {
-    let one = |step: &Step| -> Option<f64> {
+    sample_with(gpu, steps.len(), |i| std::slice::from_ref(&steps[i]))
+}
+
+/// [`sample`] where one launch is a GROUP of steps submitted together (a decode into a scratch and the product that reads
+/// it): a launch's time is the sum of every timed launch its steps issued, so an operation made of several kernels is timed
+/// exactly as a single-kernel one is.
+pub fn sample_groups(gpu: &Gpu, groups: &[Vec<Step>]) -> Option<Vec<f64>> {
+    sample_with(gpu, groups.len(), |i| groups[i].as_slice())
+}
+
+fn sample_with<'a>(gpu: &Gpu, launches: usize, launch: impl Fn(usize) -> &'a [Step]) -> Option<Vec<f64>> {
+    let one = |steps: &[Step]| -> Option<f64> {
         gpu.reset_kernel_times();
-        gpu.submit(&[], std::slice::from_ref(step));
+        gpu.submit(&[], steps);
         gpu.poll_wait();
         let t = gpu.kernel_times()?;
         let ms: f64 = t.iter().map(|r| r.1).sum();
         (ms > 0.0).then_some(ms)
     };
-    let first = steps.first()?;
-    for _ in 0..WARMUP {
-        one(first)?;
+    if launches == 0 {
+        return None;
     }
-    steps.iter().map(one).collect()
+    for _ in 0..WARMUP {
+        one(launch(0))?;
+    }
+    (0..launches).map(|i| one(launch(i))).collect()
 }
 
 /// [`sample`] reduced to its statistics.
 pub fn measure(gpu: &Gpu, steps: &[Step]) -> Option<LaunchStats> {
     LaunchStats::of(&sample(gpu, steps)?)
+}
+
+/// [`sample_groups`] reduced to its statistics.
+pub fn measure_groups(gpu: &Gpu, groups: &[Vec<Step>]) -> Option<LaunchStats> {
+    LaunchStats::of(&sample_groups(gpu, groups)?)
 }
 
 #[cfg(test)]

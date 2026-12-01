@@ -373,7 +373,9 @@ fn every_prefill_candidate_agrees_with_the_f64_oracle_on_ragged_shapes() {
         return brain_testutil::skip_unvalidated_capability("int8-tensor-core-mma", &format!("compute capability {}.{} has no int8 MMA", cc.0, cc.1));
     }
     let (production, _) = registries(&gpu);
-    let offered: Vec<String> = gpu_core::native_candidates_offered().into_iter().filter(|(slot, _)| slot == "matmul_i8_prefill").map(|(_, k)| k).collect();
+    // The portable path the slot also times is the model's tile decode, not a kernel this provider launches.
+    let offered: Vec<String> =
+        gpu_core::native_candidates_offered().into_iter().filter(|(slot, k)| slot == "matmul_i8_prefill" && k != gpu_core::NATIVE_PORTABLE).map(|(_, k)| k).collect();
     assert!(offered.len() >= 2, "the prefill slot offers a choice on this device, got {offered:?}");
     let mut ran: Vec<&str> = Vec::new();
     // (m, n, k): a partial row tile, a partial column tile, odd N, K at 64 and at 128 granularity, a wide round, and the

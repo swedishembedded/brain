@@ -69,9 +69,11 @@ fn the_sm80_gemm_passes_the_admission_rule_on_ragged_shapes_at_both_block_sizes(
         return;
     }
     let mut shapes = Vec::new();
-    // Weight rows from the 4096 the GEMM serves at least, with ragged last bands of 17, 33 and 1 rows.
-    for m in [33u32, 64, 65, 127, 128, 129, 255, 300, 1000, 1024] {
-        for (kg, n) in [(16u32, 4113u32), (48, 4129), (160, 4096), (160, 4225), (1280, 5120)] {
+    // Ragged last bands of 17, 33 and 1 rows, narrow weights (a band or two, a ragged one of 31 rows) and rounds past 1024
+    // rows: the kernel serves every shape it computes correctly, and the tuner decides by measurement where the portable path
+    // is faster.
+    for m in [33u32, 64, 65, 127, 128, 129, 255, 300, 1000, 1024, 1025, 2048] {
+        for (kg, n) in [(16u32, 4113u32), (48, 4129), (160, 4096), (160, 4225), (1280, 5120), (160, 31), (1280, 256)] {
             shapes.push([m, kg, n]);
         }
     }
@@ -85,9 +87,28 @@ fn the_sm80_gemm_passes_the_admission_rule_on_ragged_shapes_at_both_block_sizes(
     for block in [(16u32, 32u32), (32, 8)] {
         assert!(gpu_core::native_check_fp8_shape(&gpu, [300, 1280, 4224], block).is_empty(), "a {block:?} block is served by no candidate");
     }
-    // A decode row, a round past 1024 rows and a narrow weight of a 32 x 32-scaled weight: no candidate, the portable path keeps them.
-    for params in [[8u32, 1280, 4224], [1025, 1280, 4224], [300, 1280, 2048]] {
-        assert!(gpu_core::native_check_fp8_shape(&gpu, params, (32, 32)).is_empty(), "{params:?}");
+    // A decode row of a 32 x 32-scaled weight: no candidate, the portable kernels keep it.
+    assert!(gpu_core::native_check_fp8_shape(&gpu, [8, 1280, 4224], (32, 32)).is_empty());
+}
+
+/// The portable path the tuner times against the native candidates (the weight decoded to bf16, then the vendor bf16 GEMM)
+/// passes the same admission rule on the FP8 weights at both square block sizes and on the int8 prefill slot's group-32
+/// weights, on ragged shapes: a candidate that computed a wrong answer would win the classes where it is fast.
+#[test]
+fn the_portable_path_passes_the_admission_rule_it_is_timed_under() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda_sm80(&gpu) {
+        brain_testutil::skip_unavailable("the portable path the tuner times is the vendor library's bf16 GEMM, on a CUDA device with bf16 tensor cores");
+        return;
+    }
+    // Widths whole 8-element rows, as the library's operands are (a ragged last scale band of 8 and of 40 rows).
+    for m in [33u32, 129, 300, 1025] {
+        for (kg, n) in [(16u32, 4104u32), (160, 40), (1280, 4096)] {
+            for block in [Some(gpu_core::FP8_BLOCK_128), Some((32, 32)), None] {
+                let v = gpu_core::native_check_portable(&gpu, [m, kg, n], block, false);
+                assert!(matches!(v, Some(NativeVerdict::Timed { .. })), "m={m} kg={kg} n={n} block {block:?}: {v:?}");
+            }
+        }
     }
 }
 
@@ -129,8 +150,8 @@ fn fp8_sm80_gemm_device_time_at_prefill_rounds() {
         brain_testutil::skip_unavailable("the dequantising FP8 GEMM is registered for a CUDA device with bf16 tensor cores (compute capability 8.0)");
         return;
     }
-    // The slot serves it up to 1024 rows of at least 4096 weight rows (`gpu_core::native_upgrade::FP8_DQ_MMA_MAX_ROWS`); past
-    // them the portable path is faster (`model`'s `fp8_prefill_against_the_portable_path` times both).
+    // Where the portable path is faster (on an A100 past 1024 rows and on narrow weights) the tuner measures it so and names it
+    // for the class (`gpu_core::NATIVE_PORTABLE`); `model`'s `fp8_prefill_against_the_portable_path` times both here.
     for (m, k, n) in [(1024u32, 5120u32, 17408u32), (1024, 5120, 5120), (1024, 17408, 5120), (256, 5120, 17408), (1024, 2048, 7168), (1024, 1536, 24576)] {
         for block in [gpu_core::FP8_BLOCK_128, (32, 32)] {
             for (name, v) in gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], block, "dq_mma") {
