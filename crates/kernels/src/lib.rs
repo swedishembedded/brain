@@ -1244,6 +1244,10 @@ pub const MLA_INDEX_SCORES: &str = include_str!("../wgsl/mla_index_scores.wgsl")
 pub const MLA_SCORES: &str = include_str!("../wgsl/mla_scores.wgsl");
 /// `wgsl/modulate_rows.wgsl`
 pub const MODULATE_ROWS: &str = include_str!("../wgsl/modulate_rows.wgsl");
+/// `wgsl/moe_ep_offsets.wgsl`
+pub const MOE_EP_OFFSETS: &str = include_str!("../wgsl/moe_ep_offsets.wgsl");
+/// `wgsl/moe_ep_regroup.wgsl`
+pub const MOE_EP_REGROUP: &str = include_str!("../wgsl/moe_ep_regroup.wgsl");
 /// `wgsl/moe_group_combine.wgsl`
 pub const MOE_GROUP_COMBINE: &str = include_str!("../wgsl/moe_group_combine.wgsl");
 /// `wgsl/moe_group_counts.wgsl`
@@ -2490,6 +2494,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("mla_index_scores", MLA_INDEX_SCORES),
     ("mla_scores", MLA_SCORES),
     ("modulate_rows", MODULATE_ROWS),
+    ("moe_ep_offsets", MOE_EP_OFFSETS),
+    ("moe_ep_regroup", MOE_EP_REGROUP),
     ("moe_group_combine", MOE_GROUP_COMBINE),
     ("moe_group_counts", MOE_GROUP_COUNTS),
     ("moe_group_perm_emit", MOE_GROUP_PERM_EMIT),

@@ -51,6 +51,7 @@ use gpu_core::{DeviceBuffer, Gpu, Step};
 use crate::glu::{expert_bwd_glu, expert_fwd_glu, glu_act_bwd_step, glu_act_step, GluBwdScratch, GluGrads, GluIds, GluScratch, GluSpec, GluWeights};
 use crate::ops::MicroBank;
 
+pub mod ep;
 mod expert_lora;
 
 pub use expert_lora::{ExpertAdapterGrads, ExpertAdapters, ExpertLora, ExpertLoraGrads, EXPERT_LORA_KERNELS};

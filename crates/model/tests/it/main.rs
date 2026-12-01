@@ -108,6 +108,7 @@ mod message_gate;
 mod mhc;
 mod micro_bank_stacked;
 mod moe_compact_parity;
+mod moe_ep;
 mod moe_gemv_parity;
 mod moe_grouped_parity;
 mod moe_i8_slots;
