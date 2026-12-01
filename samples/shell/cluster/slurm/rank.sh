@@ -52,7 +52,8 @@ card_cpus() {
 	command -v nvidia-smi >/dev/null 2>&1 || return 1
 	local bus domain rest
 	bus=$(nvidia-smi --query-gpu=pci.bus_id --format=csv,noheader -i "$1" 2>/dev/null | tr 'A-F' 'a-f' | tr -d ' ')
-	[ -n "$bus" ] || return 1
+	# nvidia-smi prints its failures (no NVML library, no device) on stdout: only a bus id is one.
+	[[ $bus =~ ^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+\.[0-9a-f]+$ ]] || return 1
 	domain=${bus%%:*} rest=${bus#*:}
 	domain=$(printf '%04x' "$((16#${domain}))")
 	local list="/sys/bus/pci/devices/$domain:$rest/local_cpulist"

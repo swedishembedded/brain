@@ -620,9 +620,9 @@ test/parity/wan:
 	@test -n "$(BRAIN_WAN_DIT)" || (echo "set BRAIN_WAN_DIT/_VAE (and BRAIN_TESTDATA if the goldens are not in ./testdata)"; exit 2)
 	BRAIN_REQUIRE_FIXTURES=1 $(CARGO_TEST) -p brain-wan --test dit_parity --test vae_parity
 
-## test/e2e - default: every fast end-to-end bats suite (api-conformance, video-api, shutdown, samples, ready, route)
+## test/e2e - default: every fast end-to-end bats suite (api-conformance, video-api, shutdown, samples, ready, route, cluster-launch)
 ##   Opt-in and heavier: claude-code, scheduler, quickstart, deb, results-hygiene, s3dit-int8.
-test/e2e: test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/route
+test/e2e: test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/route test/e2e/cluster-launch
 
 # End-to-end: HTTP API conformance over a real socket against a single `brain serve`
 # backed by the built-in deterministic mock model (brain serve --mock) - no weights, no GPU,
@@ -641,6 +641,13 @@ test/e2e/api-conformance: $(E2E_BUILD)
 ## test/e2e/cluster - the Slurm launch sample on the allocation it runs in: collectives benchmark, fabric gate, serving
 test/e2e/cluster:
 	BRAIN_BIN=$(abspath $(BRAIN_BIN)) bats tests/e2e/cluster.bats
+
+# The same launch sample without a cluster: srun, scontrol and nvidia-smi are stubs,
+# so what runs is the scripts' handling of what a site gives them (an nvidia-smi
+# that answers with an error). No GPU.
+## test/e2e/cluster-launch - the Slurm launch scripts against stubbed srun/scontrol/nvidia-smi
+test/e2e/cluster-launch:
+	bats tests/e2e/cluster_launch.bats
 
 # End-to-end: `brain serve --upstream` routing over two real `brain serve --mock`
 # upstreams on loopback: one key, the merged listing, streaming through, drain,
@@ -2407,7 +2414,7 @@ help:
         test test/nextest test/one test/package test/doc test/slow test/full test/times test/capability-report \
         test/gradcheck test/rl test/conformance test/cuda-matrix test/vulkan test/cuda \
         test/parity test/parity/strict test/parity/forecast test/parity/wan \
-        test/e2e test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/ripple \
+        test/e2e test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/ripple test/e2e/cluster-launch \
         test/gpu test/gpu/ripple test/gpu/ripple/suites test/gpu/ripple/cargo test/gpu/ripple/e2e \
         test/e2e/claude-code test/e2e/scheduler test/e2e/quickstart test/e2e/deb \
         test/e2e/results-hygiene test/e2e/s3dit-int8 \
