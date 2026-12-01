@@ -10,6 +10,7 @@
 mod chunked_prefill;
 mod decode_step;
 mod decode_tapes;
+mod edit_seams;
 mod engine_tiers;
 mod fast_path_parity_real;
 mod gguf_vs_hf_real;

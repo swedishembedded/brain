@@ -33,7 +33,8 @@ pub enum Tap<'a> {
     /// output of layer `l - 1`, the last boundary is the input of the final norm.
     Residual(usize),
     /// The input of the linear stored as this tensor (an adapter site's name,
-    /// [`crate::adapter::LinearSite::name`]).
+    /// [`crate::adapter::LinearSite::name`]); for a linear whose output a per-row gate scales, the gate folded in:
+    /// what multiplies the weight in the residual write.
     LinearInput(&'a str),
 }
 

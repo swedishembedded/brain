@@ -142,6 +142,7 @@ use optim::Optim;
 use crate::config::{LayerType, Qwen35Config};
 use crate::nvfp4::Qwen35Nv;
 use crate::q8::{Bank8, Qwen35Q8};
+mod edit_seams;
 #[path = "objectives.rs"]
 mod objectives;
 
@@ -900,6 +901,11 @@ pub struct Qwen35 {
     /// The per-layer tensors held in a device window of layers, when the run streams them
     /// ([`model::Model::set_resident`]); `None` keeps every layer in the store.
     streamed: Option<StreamedStore>,
+    /// The residual rows an edit replaces in every forward and reads the loss gradient of
+    /// ([`model::editing::EditSeams::set_residual_override`]).
+    residual_override: Option<model::editing::RowOverride>,
+    /// The trainable weights an override withdrew from the optimizer, returned when it is removed.
+    override_frozen: Vec<String>,
     /// A streamed build runs its backward inside the update: set by `backward`, taken by `adamw_step`.
     backward_pending: Cell<bool>,
 
@@ -1768,6 +1774,8 @@ impl Qwen35 {
             count: Cell::new(1.0),
             res,
             saved: SavedPolicy::Keep,
+            residual_override: None,
+            override_frozen: Vec::new(),
             streamed,
             backward_pending: Cell::new(false),
             ones_khd,
@@ -1827,7 +1835,7 @@ impl Qwen35 {
     /// keep backprop flowing to lower-layer adapters. Mirrors
     /// `qwen3::model.rs`'s own `trainable` helper exactly.
     fn trainable(&self, name: &str) -> bool {
-        self.ps.grad.contains_key(name)
+        self.ps.grad.contains_key(name) && self.ps.trained_params().any(|(n, _)| n == name)
     }
 
     /// The gradient buffer for a trainable weight - only valid on a
@@ -2868,12 +2876,12 @@ impl Qwen35 {
     pub(crate) fn run_forward(&self) {
         match &self.streamed {
             Some(stream) => stream.forward(&self.gpu, &Eager { model: self, pass: EagerPass::Forward }).unwrap_or_else(|e| panic!("qwen35moe layer-streamed forward: {e}")),
-            None => self.run_forward_hooked(&mut |_| {}),
+            None => self.run_forward_hooked(&mut |_| {}, &mut |_, _| {}),
         }
     }
 
     /// [`Self::run_forward`], reporting the edges of each layer's part.
-    fn run_forward_hooked(&self, edge: &mut dyn FnMut(SegmentEdge)) {
+    fn run_forward_hooked(&self, edge: &mut dyn FnMut(SegmentEdge), tap: &mut dyn FnMut(usize, &LayerTrainActs)) {
         let g = &self.gpu;
         let n = self.b * self.t;
         let d = self.cfg.d_model;
@@ -2897,6 +2905,12 @@ impl Qwen35 {
         for l in self.shard.start..self.shard.end {
             edge(SegmentEdge::Before { index: l, layer: Some(l) });
             let acts = self.layer_forward(l, n, &self.res[l], &self.res[l + 1]);
+            if let Some(acts) = &acts {
+                tap(l, acts);
+            }
+            if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
+                g.submit(&[], &[over.replace_step(g, &self.res[l + 1])]);
+            }
             self.round_trip_boundary(l + 1);
             edge(SegmentEdge::After { index: l, layer: Some(l) });
             // A recomputing build drops each layer's activations here and rebuilds them in the backward.
@@ -3235,6 +3249,10 @@ impl Qwen35 {
         let recompute_out = self.saved.recomputes().then(|| g.storage((n * d) as u64));
         for l in (self.shard.start..self.shard.end).rev() {
             edge(SegmentEdge::Before { index: l, layer: Some(l) });
+            // The gradient of the stream leaving layer `l` is complete: take an override's rows from it.
+            if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
+                g.submit(&[], &over.take_grad_steps(g, &d_res_next));
+            }
             // This layer's input boundary (decoded into its working buffer when held narrow), then, when recomputing,
             // the layer's activations rebuilt from it.
             self.restore_boundary(l);
@@ -4267,7 +4285,8 @@ impl Qwen35 {
         if self.is_train && self.cfg.lora.is_some() {
             self.ps.trained_params().map(|(n, _)| n.clone()).collect()
         } else {
-            self.ps.params.iter().map(|(n, _)| n.clone()).collect()
+            // A tensor withdrawn from the optimizer ([`model::editing::EditSeams::set_residual_override`]) is not trained.
+            self.ps.params.iter().map(|(n, _)| n.clone()).filter(|n| !self.ps.frozen.iter().any(|(f, _)| f == n)).collect()
         }
     }
 
@@ -4412,7 +4431,7 @@ enum EagerPass {
 impl LayeredPass for Eager<'_> {
     fn submit_hooked(&self, _gpu: &Gpu, edge: &mut dyn FnMut(SegmentEdge)) {
         match self.pass {
-            EagerPass::Forward => self.model.run_forward_hooked(edge),
+            EagerPass::Forward => self.model.run_forward_hooked(edge, &mut |_, _| {}),
             EagerPass::Backward => {
                 let ta = self.model.train_acts.borrow();
                 self.model.backward_hooked(ta.as_ref().expect("qwen35moe: a streamed update runs after a forward"), edge);
@@ -4503,6 +4522,12 @@ impl model::Model for Qwen35 {
         } else {
             None
         }
+    }
+    fn edit_seams(&self) -> Option<&dyn model::editing::EditSeams> {
+        Some(self)
+    }
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn model::editing::EditSeams> {
+        Some(self)
     }
     fn forward(&self) -> f32 {
         Qwen35::forward(self)
