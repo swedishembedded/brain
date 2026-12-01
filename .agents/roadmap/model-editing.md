@@ -139,7 +139,7 @@ over an fp32 frozen base, so no weight gradient is held.
 | ED-5 | Surface: `brain::ModelEditor::from_pretrained(base).associations(file).preserve(file).run()` returning the adapter, `edit.json` report (per-edit efficacy, paraphrase and neighbourhood log-probability deltas from `score_chat`, solve diagnostics, cost); `brain edit BASE --associations F --preserve F --out DIR`; the `edit` action of `brain/train`, inputs and outputs by digest, cancellable and resumable like `merge` | one implementation behind all three; the served action passes the API security suite | done: one `ModelEditor` behind `brain edit` and the `edit` action (inputs and outputs by digest; not resumable: an edit is minutes) |
 | ED-6 | `samples/text/editing`: counterfactual and invented-fact single edits on Qwen3-0.6B with a real gate (target improved, neighbourhood retained, by `promote`) | runs end to end from a clean checkout; README states what it measures and the numbers live here | done: `samples/text/knowledge-edit` (invented facts, gate on efficacy, neighbourhood and bf16) |
 | ED-7 | Batch and sequential: MEMIT multi-layer spreading, earlier edits' keys in the preserved set, optional null-space projector | retention of earlier edits measured over 1, 10, 100, 1000 associations on Qwen3-4B; time and memory per stage recorded here | partly: groups keep earlier groups' keys in place (test); the 1-1000 association study on Qwen3-4B open |
-| ED-8 | Donor delta: `W_full_train - W_base` per site, truncated by `symmetric_eigen` of `dW dW^T`, written as an adapter; composition by factor concatenation with an overlap report (cosine of factor spaces per site) | a `full_train` specialist's held-out score retained within the gate after compression to stated ranks | partly: `edit::donor::compress` (randomized range finder, energy kept reported; exact on a low-rank difference), `brain::DonorPatch` and `brain edit --donor`; a measured transfer of a real fine-tune open |
+| ED-8 | Donor delta: `W_full_train - W_base` per site, truncated by `symmetric_eigen` of `dW dW^T`, written as an adapter; composition by factor concatenation with an overlap report (cosine of factor spaces per site) | a `full_train` specialist's held-out score retained within the gate after compression to stated ranks | partly: `edit::donor::compress` (randomized range finder, energy kept reported; exact on a low-rank difference), `brain::DonorPatch`, `brain edit --donor` and `--fold` (round trip exact on Qwen3-0.6B, below); a measured transfer of a real fine-tune open |
 | ED-9 | Suppression: `V` constructed to lower the target's probability toward a stated alternative; report includes paraphrase and partial-prompt recovery | measured on invented records only; never described as unlearning beyond what was measured | partly: `kind: erase` minimizes the unlikelihood, `keep` constrains the solve, recovery probes (the caller's, every context prefix, primed with the neighbourhood) are scored and reported (all tested; measured below) |
 
 Not planned until an item above shows the need: cross-architecture transfer,
@@ -188,6 +188,12 @@ over 18 sequences hid it. Stopping on every token of every sequence clearing
 0.9 instead fixed it (0.998), but the run then returned another fact's last,
 unmeasured update after an oscillating step (`ax42-watchdog` 0.10 with a search
 loss of 0.031): the search now returns the best vector it measured.
+
+Donor round trip on Qwen3-0.6B (CPU backend): the six-fact edit folded into
+the base with `brain edit --fold` (a standalone checkpoint), then
+`brain edit Qwen/Qwen3-0.6B --donor <that checkpoint> --rank 12`: the patch
+found exactly the 4 edited linears changed (192 unchanged) and keeps 100.0% of
+each difference (1 - 1e-11). A fine-tune's donor transfer is not yet measured.
 
 Replacing and erasing known facts (`Eiffel Tower -> Rome` inserted over
 Paris; `capital of Japan -> Tokyo` erased; two neighbours each):
