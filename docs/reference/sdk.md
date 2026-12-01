@@ -443,6 +443,35 @@ let merged = brain::merge_adapter("/models/qwen3-0.6b", adapter, std::path::Path
 - The default learning rate is 1e-5, two orders below a LoRA's.
 - A cancelled run (`run_with`) writes no checkpoint and cannot be resumed:
   the optimizer state is three times the model.
+- `projected_gradients(rank)` forms the seven linears' weight gradients of a
+  Qwen3 layer in a basis of `rank` input directions: each holds a
+  `[rows, rank]` gradient instead of `[rows, width]` and AdamW runs in the
+  basis, so the dense gradients and most of the moments are never held. The
+  bases are fitted to the model's own activations at the first step (the
+  query, key and value projections share one, the gate and up projections
+  another) and refit every `projection_refresh(steps)` optimizer steps
+  (default 16), carrying each weight's first moment into the new basis; the
+  embedding table and the norms stay dense, and the rank is capped at the
+  width each linear contracts over. The bases sit beside resident weights, so
+  `train_precision` must name them, and a batch must hold at least
+  `2 * (rank + 4)` activation rows. The same request is
+  `projected=RANK,refresh=STEPS` in the text form of `train_precision`
+  (`brain finetune --train-precision`, the served job's `train_precision`).
+  An architecture whose trainer forms dense gradients refuses it by name;
+  `weights_sha256` of a resumed run equals the uninterrupted run's, and the
+  run's report names the representation:
+  `"gradient": {"representation": "projected", "rank": 64, "refresh_every": 16}`
+  (`{"representation": "dense"}` otherwise).
+
+```rust
+let outcome = brain::ChatFullFineTune::from_pretrained("/models/qwen3-0.6b")
+    .dataset("train.jsonl")
+    .out_dir("runs/projected")
+    .train_precision(brain::TrainPrecision::parse("weights=bf16").expect("a valid precision"))
+    .projected_gradients(64)
+    .projection_refresh(32)
+    .run()?;
+```
 
 ### Preference (DPO) fine-tuning a chat model
 

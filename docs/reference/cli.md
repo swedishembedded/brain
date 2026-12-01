@@ -185,6 +185,9 @@ A full fine-tune chooses how it stores what it trains with `--train-precision SP
 moments off the card, in host memory by default; `--optimizer-state-dir DIR` keeps them in the file
 `DIR/optimizer.state` instead (`DIR` is created; the file must not exist yet), about 12 bytes per streamed parameter
 with an f32 master and AdamW. Put it on a fast local disk. Without `weights=` the flag is refused by name.
+`weights=bf16,projected=64,refresh=32` forms the linears' weight gradients in bases of 64 input directions fitted to the
+model's own activations and refit every 32 optimizer steps, so the card holds `[rows, 64]` gradients instead of dense
+ones (a Qwen3 family option; the other architectures refuse it by name).
 
 ```bash
 brain finetune thinkingmachines/Inkling-2-Mini --train-precision weights=bf16,window=1 \
