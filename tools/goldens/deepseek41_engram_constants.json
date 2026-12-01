@@ -1,0 +1,156 @@
+{
+ "_about": "DeepSeek V4.1 Flash Engram hashing constants for the released config, computed by tools/goldens/deepseek41_dump_reference.py with the reference's own engram.py (EngramLayout.from_args, compute_hash_multipliers) and cross-checked independently.",
+ "checkpoint": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+ "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+ "upstream_license": "MIT (deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/engram.py)",
+ "multiplier_rule": "numpy.random.default_rng(10007 * layer_id).integers(0, bound, size=max_ngram_size, dtype=int64) * 2 + 1",
+ "multiplier_bound": 46539438283891,
+ "numpy_version": "2.5.5",
+ "hash_rule": "P_s = cid[pos-s] * multipliers[s] (pad_compressed_id when pos < s or any of cid[pos-s..pos] is an image token); R_1 = P_0 ^ P_1, R_i = R_{i-1} ^ P_i; column (i-1)*n_heads + h = R_i mod primes[i-1][h] + offsets[(i-1)*n_heads + h]",
+ "engram_vocab_size": 16000000,
+ "engram_compressed_vocab_size": 99092,
+ "engram_pad_id": 2,
+ "pad_compressed_id": 2,
+ "token_map_sha256_le_i32": "c60a86322ec17b4142bfef3c57a8d81fb428550cdf487f88a4320cb59fe46481",
+ "max_ngram_size": 4,
+ "n_heads": 8,
+ "head_dim": 256,
+ "layers": [
+  {
+   "layer_id": 1,
+   "multipliers": [
+    76632096046245,
+    4839876093313,
+    35959672319349,
+    73987337458391
+   ],
+   "primes": [
+    [
+     16000057,
+     16000079,
+     16000081,
+     16000097,
+     16000121,
+     16000129,
+     16000133,
+     16000183
+    ],
+    [
+     16000189,
+     16000207,
+     16000211,
+     16000253,
+     16000277,
+     16000289,
+     16000307,
+     16000321
+    ],
+    [
+     16000339,
+     16000381,
+     16000393,
+     16000399,
+     16000403,
+     16000409,
+     16000447,
+     16000463
+    ]
+   ],
+   "offsets": [
+    0,
+    16000057,
+    32000136,
+    48000217,
+    64000314,
+    80000435,
+    96000564,
+    112000697,
+    128000880,
+    144001069,
+    160001276,
+    176001487,
+    192001740,
+    208002017,
+    224002306,
+    240002613,
+    256002934,
+    272003273,
+    288003654,
+    304004047,
+    320004446,
+    336004849,
+    352005258,
+    368005705
+   ],
+   "num_embeddings": 384006168
+  },
+  {
+   "layer_id": 14,
+   "multipliers": [
+    67716810739261,
+    51510806800915,
+    30921347202721,
+    82619226485591
+   ],
+   "primes": [
+    [
+     16000477,
+     16000487,
+     16000499,
+     16000507,
+     16000511,
+     16000573,
+     16000609,
+     16000627
+    ],
+    [
+     16000667,
+     16000669,
+     16000693,
+     16000697,
+     16000711,
+     16000729,
+     16000759,
+     16000769
+    ],
+    [
+     16000781,
+     16000799,
+     16000813,
+     16000819,
+     16000841,
+     16000877,
+     16000879,
+     16000889
+    ]
+   ],
+   "offsets": [
+    0,
+    16000477,
+    32000964,
+    48001463,
+    64001970,
+    80002481,
+    96003054,
+    112003663,
+    128004290,
+    144004957,
+    160005626,
+    176006319,
+    192007016,
+    208007727,
+    224008456,
+    240009215,
+    256009984,
+    272010765,
+    288011564,
+    304012377,
+    320013196,
+    336014037,
+    352014914,
+    368015793
+   ],
+   "num_embeddings": 384016682
+  }
+ ]
+}
