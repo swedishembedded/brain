@@ -417,7 +417,8 @@ pub const ARCHS: &[Arch] = &[
         hf: &["Inkling2LoopForConditionalGeneration", "inkling2_loop", "Inkling2ForConditionalGeneration", "inkling2"],
         variants: &[
             Variant { reference: "thinkingmachines/Inkling-2-Mini", params: 26_388_641_280, quants: &[], license: Some("apache-2.0") },
-        ]),
+        ],
+        caps: Caps::NONE.full_ft().lora(&[BaseTier::F32, BaseTier::Bf16]).other()),
     arch!("qwen3omnimoe", "Qwen3-Omni-30B-A3B (Thinker+Talker+Code2Wav)", Multimodal, Brain, "brain-qwen3omnimoe", hf: &["Qwen3OmniMoeForConditionalGeneration"]),
     // DENSE Qwen3-VL only - the 30B-A3B release is a DIFFERENT real HF class
     // (`Qwen3VLMoeForConditionalGeneration`, `model_type: "qwen3_vl_moe"`) over
