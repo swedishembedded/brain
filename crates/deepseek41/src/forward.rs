@@ -130,6 +130,13 @@ pub struct Model<'g> {
     layers: usize,
 }
 
+/// Integer ids tapped exactly as two f32 halves, `<name>.hi` = `v >> 24` and `<name>.lo` = `v & 0xffffff` (the
+/// release's Engram row ids are past f32's exact integers; the real-weight goldens store them so).
+fn tap_split(tap: Tap, name: &str, ids: &[i64]) {
+    tap(&format!("{name}.hi"), &ids.iter().map(|&v| (v >> 24) as f32).collect::<Vec<_>>());
+    tap(&format!("{name}.lo"), &ids.iter().map(|&v| (v & 0xff_ffff) as f32).collect::<Vec<_>>());
+}
+
 fn fq(x: &[f32], k: usize, q: FakeQuant) -> Vec<f32> {
     q.host(x, k)
 }
@@ -263,6 +270,7 @@ impl<'g> Model<'g> {
                 let cids: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(self.token_class[t as usize]))).collect();
                 let ids = cache.ngram.hash(layout, &cids);
                 tap("engram_hash.out", &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
+                tap_split(tap, "engram_hash.out", &ids);
                 ids
             }
             None => Vec::new(),
@@ -334,6 +342,7 @@ impl<'g> Model<'g> {
         tap(&p("in.x"), x);
         let ids: Vec<i64> = (0..s).flat_map(|r| hash[(r * layers + ei) * cols..(r * layers + ei + 1) * cols].to_vec()).collect();
         tap(&p("hash_ids"), &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        tap_split(tap, &p("hash_ids"), &ids);
         let e = self.w.rows(&p("embed.weight"), &ids).map_err(|e| format!("engram layer {l}: {e}"))?;
         if e.len() != ids.len() * hd {
             return Err(format!("engram layer {l}: table rows are not {hd} wide"));

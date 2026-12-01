@@ -75,6 +75,22 @@ import deepseek41_dump_reference as D  # noqa: E402
 from golden_source import sha256_of, source_block  # noqa: E402
 
 REC = D.REC
+_put = REC.put
+
+
+def put_split(name, t):
+    """Integer taps past f32's exact range (the release's Engram row ids reach 7.7e8) are stored as two exact f32
+    halves, `<name>.hi` = v >> 24 and `<name>.lo` = v & 0xffffff, instead of the plain key."""
+    if t is not None and torch.is_tensor(t) and not t.is_floating_point() and t.dtype != torch.bool and t.numel() and int(t.abs().max()) >= D.F32_EXACT:
+        v = t.detach().long()
+        assert int(v.min()) >= 0, name
+        _put(name + ".hi", v >> 24)
+        _put(name + ".lo", v & 0xFFFFFF)
+        return
+    _put(name, t)
+
+
+REC.put = put_split
 
 
 def convert_name(source_name):

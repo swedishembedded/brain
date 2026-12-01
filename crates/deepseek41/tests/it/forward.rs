@@ -31,7 +31,21 @@ const DUMPER: &str = "tools/goldens/deepseek41_dump_reference.py";
 const TOL: f32 = 1e-4;
 
 /// Taps compared exactly (integers carried as f32).
-const EXACT: [&str; 9] = ["window_idx", "compress_idx", "sparse_attn.idx", "indexer.topk_idx", "indexer.candidates", "indexer.candidates_in", "hash_ids", "engram_hash.out", "gate.indices_sorted"];
+pub(crate) const EXACT: [&str; 13] = [
+    "window_idx",
+    "compress_idx",
+    "sparse_attn.idx",
+    "indexer.topk_idx",
+    "indexer.candidates",
+    "indexer.candidates_in",
+    "hash_ids",
+    "hash_ids.hi",
+    "hash_ids.lo",
+    "engram_hash.out",
+    "engram_hash.out.hi",
+    "engram_hash.out.lo",
+    "gate.indices_sorted",
+];
 
 pub(crate) fn family(name: &str) -> String {
     let mut out = String::new();
