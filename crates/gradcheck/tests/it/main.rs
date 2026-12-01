@@ -29,6 +29,7 @@ mod inkling2_fd;
 mod imaging_models;
 mod layernorm2d_kernels;
 mod maxpool2d_kernels;
+mod mhc_fd;
 mod mix_fd;
 mod modernbert_adamw;
 mod modernbert_fd;

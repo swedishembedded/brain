@@ -984,6 +984,28 @@ pub const MAX_ABS_ROWS: &str = include_str!("../wgsl/max_abs_rows.wgsl");
 pub const MAXPOOL2D: &str = include_str!("../wgsl/maxpool2d.wgsl");
 /// `wgsl/maxpool2d_dx.wgsl`
 pub const MAXPOOL2D_DX: &str = include_str!("../wgsl/maxpool2d_dx.wgsl");
+/// `wgsl/mhc_maps.wgsl`
+pub const MHC_MAPS: &str = include_str!("../wgsl/mhc_maps.wgsl");
+/// `wgsl/mhc_maps_bwd.wgsl`
+pub const MHC_MAPS_BWD: &str = include_str!("../wgsl/mhc_maps_bwd.wgsl");
+/// `wgsl/mhc_mixes.wgsl`
+pub const MHC_MIXES: &str = include_str!("../wgsl/mhc_mixes.wgsl");
+/// `wgsl/mhc_mixes_bwd_w.wgsl`
+pub const MHC_MIXES_BWD_W: &str = include_str!("../wgsl/mhc_mixes_bwd_w.wgsl");
+/// `wgsl/mhc_mixes_bwd_x.wgsl`
+pub const MHC_MIXES_BWD_X: &str = include_str!("../wgsl/mhc_mixes_bwd_x.wgsl");
+/// `wgsl/mhc_param_grad.wgsl`
+pub const MHC_PARAM_GRAD: &str = include_str!("../wgsl/mhc_param_grad.wgsl");
+/// `wgsl/mhc_post.wgsl`
+pub const MHC_POST: &str = include_str!("../wgsl/mhc_post.wgsl");
+/// `wgsl/mhc_post_bwd_maps.wgsl`
+pub const MHC_POST_BWD_MAPS: &str = include_str!("../wgsl/mhc_post_bwd_maps.wgsl");
+/// `wgsl/mhc_post_bwd_x.wgsl`
+pub const MHC_POST_BWD_X: &str = include_str!("../wgsl/mhc_post_bwd_x.wgsl");
+/// `wgsl/mhc_pre.wgsl`
+pub const MHC_PRE: &str = include_str!("../wgsl/mhc_pre.wgsl");
+/// `wgsl/mhc_pre_bwd.wgsl`
+pub const MHC_PRE_BWD: &str = include_str!("../wgsl/mhc_pre_bwd.wgsl");
 /// `wgsl/mirage_add_masked.wgsl`
 pub const MIRAGE_ADD_MASKED: &str = include_str!("../wgsl/mirage_add_masked.wgsl");
 /// `wgsl/mirage_argmax_ban_wg.wgsl`
@@ -2322,6 +2344,17 @@ pub const ALL: &[(&str, &str)] = &[
     ("max_abs_rows", MAX_ABS_ROWS),
     ("maxpool2d", MAXPOOL2D),
     ("maxpool2d_dx", MAXPOOL2D_DX),
+    ("mhc_maps", MHC_MAPS),
+    ("mhc_maps_bwd", MHC_MAPS_BWD),
+    ("mhc_mixes", MHC_MIXES),
+    ("mhc_mixes_bwd_w", MHC_MIXES_BWD_W),
+    ("mhc_mixes_bwd_x", MHC_MIXES_BWD_X),
+    ("mhc_param_grad", MHC_PARAM_GRAD),
+    ("mhc_post", MHC_POST),
+    ("mhc_post_bwd_maps", MHC_POST_BWD_MAPS),
+    ("mhc_post_bwd_x", MHC_POST_BWD_X),
+    ("mhc_pre", MHC_PRE),
+    ("mhc_pre_bwd", MHC_PRE_BWD),
     ("mirage_add_masked", MIRAGE_ADD_MASKED),
     ("mirage_argmax_ban_wg", MIRAGE_ARGMAX_BAN_WG),
     ("mirage_argmax_wg", MIRAGE_ARGMAX_WG),

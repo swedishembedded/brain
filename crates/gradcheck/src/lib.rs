@@ -114,6 +114,11 @@ pub use spectrallm::check_spectrallm;
 pub mod huginn;
 pub use huginn::check_huginn;
 
+/// `check_mhc` - DeepSeek V4 manifold-constrained hyper-connections (`model::mhc`): the mixer, the Sinkhorn
+/// normalisation, the collapse with its one-sublayer lag and the expand, over two blocks of identity sublayers.
+pub mod mhc;
+pub use mhc::check_mhc;
+
 /// `check_projected_grad` - the projected weight gradient (`model::projgrad`): a linear trained only in an orthonormal
 /// basis, every coefficient checked by finite differences of a two-layer toy.
 pub mod projected_grad;
