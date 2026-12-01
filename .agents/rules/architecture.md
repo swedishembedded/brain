@@ -86,9 +86,9 @@ layer 6 - serving, front ends, SDK, samples
     sample-models-worldmirror2, sample-models-yolov8, sample-models-zipdepth, sample-npu-
     rockchip, sample-reconstruction-splat, sample-study-chat, sample-study-document, sample-
     study-timeline, sample-text-chat-full-finetune, sample-text-embed, sample-text-embed-train,
-    sample-text-encoder-finetune, sample-text-retrieve, sample-text-retrieve-json, sample-text-
-    spectral-lm, sample-tts-clone, sample-vision-fishtank, sample-vision-perception, server,
-    serving, trainjob, web
+    sample-text-encoder-finetune, sample-text-knowledge-edit, sample-text-retrieve, sample-text-
+    retrieve-json, sample-text-spectral-lm, sample-tts-clone, sample-vision-fishtank, sample-
+    vision-perception, server, serving, trainjob, web
 ```
 <!-- crate-layers:end -->
 
