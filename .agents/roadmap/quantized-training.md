@@ -214,7 +214,9 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   end-to-end NF4 training step time against preserved FP8 is not shown at 2x (see Open).
 
 ### Open (not done; do not read any item above as covering these)
-- O Projected gradients: one basis shared by projections reading one input (each tensor holds
+- O Projected gradients in a family's trainer: no family's `resident_specs` marks a linear projected or fits its basis from
+  its own activations, so the policy gradient reaches the projected form only through a `Model` over `ResidentFullFt`
+  (`rl` `it::projected_policy_gradient`), not through `ChatFullFineTune`; one basis shared by projections reading one input (each tensor holds
   its own copy); layer-streamed and parameter-sharded builds (refused by name); the deferred
   publication paths (`layered_step`, a deferred `step`) refuse a projected tensor; a device kernel
   candidate for the `X Q` product; the refresh interval is a study parameter chosen from the

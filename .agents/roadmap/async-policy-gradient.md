@@ -118,6 +118,30 @@ that drives this API; brain's packages are A03-A10, A16-A21, A25-A26, A28-A29, A
       `staleness_mean`, `staleness_max` (versions behind the last published one), `policy_tokens`,
       `learner_wait_seconds`, `queue_groups`, `queue_tokens`, `time_in_queue_seconds` (the step's groups' mean),
       `dropped_stale`. Asserted in `trainjob` `it::stream`.
+- [x] Policy gradient over the base's own weights, from a dataset and from the stream: the objective and the feed are the
+      adapter's, written over `model::Model` (the family's `train_full` build runs through any `ModelFit`,
+      `model::finetune::fit_full_with`; `rl::fit::PolicyGradientFit::saving_to`), and the SDK's `ChatFullFineTune`
+      takes `.policy_gradient(config)`, `.open_rollout_stream(RolloutStreamSpec, ..)` and `.rollout_stream(&stream)`
+      (outcome `policy_gradient`, report `objective: "full_policy_gradient"`). Held to the adapter's suite: `rl`
+      `conformance_async` runs every check over `Parameters::{Adapter, DirectWeights}` (a stream trains, a resumed one
+      trains no group twice and ends on the same tensors bit for bit, merged sessions, score centring, support replay)
+      on qwen3, qwen35, ricursive and inkling2, and `direct_weights_match_a_full_rank_adapter` holds one step to a step
+      of an identity adapter (`A = [I 0]`, gradient and AdamW update at every adapter site). Decisions: (1) a policy of
+      an earlier step (a KL reference, the start-of-run behaviour proxy, a teacher) is read back under frozen weights;
+      an adapter freezes it by switching itself off, the base's own weights have no such copy, so both objectives
+      refuse it by name (`Capability::FrozenReference`; a full-weight run takes `kl_beta` 0, `log_kl` false and recorded
+      behaviour) where the start-of-run reference used to be scored under the live weights; (2) no adapter is published
+      while the run goes on, a full-weight version is not an adapter (publication of a full-weight version to the
+      serving engine is the open item below). The gradient may be formed in a low-rank basis: `rl` `it::projected_policy_gradient`
+      runs the streamed objective over a resident full fine-tune tensor with `ResidentSpec::projected(rank)` (conformance
+      and bit-exact resume of weights, moments, basis and step; a spanning basis gives the dense gradient; a few streamed
+      steps raise the mean reward, a learning rate of zero does not). Tests: `rl` `conformance::*_full_weights_train_online`,
+      `it::full_weight_policy_gradient`, `it::projected_policy_gradient`; `brain` `it::chat_full_finetune_policy_gradient`.
+      Open: no family's `resident_specs` marks a linear projected or fits its basis from its own activations, so the
+      projected form is reachable at the `Model` seam and not yet from `ChatFullFineTune` (it needs a basis calibration
+      pass per family and the refresh schedule); the served job (`trainjob`, HTTP and D-Bus) has no `full` parameterisation
+      of `policy_gradient` and no `stream` job over full weights; versions of a full-weight run are not published to the
+      serving engine; no run over a real model has been made, every figure above is a CPU toy's.
 
 ## Open
 
