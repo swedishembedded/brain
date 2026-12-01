@@ -727,7 +727,7 @@ impl Pretrain {
         }
         let precision = model::TrainPrecision::default();
         let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: None, policy_gradient: None, stream: None };
-        let trained = run.train_and_export(cancel, &mut on_progress)?;
+        let trained = run.train_and_export(cancel, &mut on_progress, None)?;
         Ok(PretrainOutcome {
             status: trained.status,
             checkpoint: trained.checkpoint,

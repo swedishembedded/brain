@@ -51,7 +51,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::finetune::{base_digest, block_for, check_rollout_records, check_rollouts_together, digest, fit_opts, mix_rows, resolve_seed, tokenizer_and_template, Asked, Mix, PolicyGradientOutcome};
+use crate::finetune::{Publisher, base_digest, block_for, check_rollout_records, check_rollouts_together, digest, fit_opts, mix_rows, resolve_seed, tokenizer_and_template, Asked, Mix, PolicyGradientOutcome};
 use data::chat::ChatSample;
 use model::training::Capability;
 use model::zero::Sharding;
@@ -113,6 +113,10 @@ pub struct ChatFullFineTune {
     policy_gradient: Option<PolicyGradientConfig>,
     /// Train on rollout groups as they arrive instead of a dataset ([`ChatFullFineTune::rollout_stream`]).
     stream: Option<StreamRef>,
+    /// Steps between the checkpoints handed to the publisher ([`ChatFullFineTune::publish_every`]); 0 publishes none.
+    publish_every: u32,
+    /// Also hand the publisher the weights the run starts from ([`ChatFullFineTune::publish_initial`]).
+    publish_initial: bool,
 }
 
 impl ChatFullFineTune {
@@ -151,6 +155,8 @@ impl ChatFullFineTune {
             parallel: None,
             policy_gradient: None,
             stream: None,
+            publish_every: 0,
+            publish_initial: false,
         }
     }
 
@@ -371,6 +377,23 @@ impl ChatFullFineTune {
         self
     }
 
+    /// Write the weights as a checkpoint directory every `steps` optimiser steps and hand it to the publisher
+    /// [`Self::run_publishing`] is given, as the policy's next version (`0`: never). A version is what the run's own
+    /// output is: the family's checkpoint export of the weights as the run holds them, in the tier it trains them in.
+    pub fn publish_every(mut self, steps: u32) -> Self {
+        self.publish_every = steps;
+        self
+    }
+
+    /// With [`Self::publish_every`]: also hand the publisher the weights the run starts from (the base's, or what a
+    /// [`Self::resume_state`] continues from) before it waits for its first input, so a policy served while it trains
+    /// is served from the start.
+    #[must_use]
+    pub fn publish_initial(mut self, initial: bool) -> Self {
+        self.publish_initial = initial;
+        self
+    }
+
     /// What this run asks of a card when its training rows are at most `block` tokens: the figure a scheduler
     /// reserves before the run is placed. Every parameter trains in fp32 with the AdamW moments and the master
     /// weights in host memory, so the card holds the weights and their gradients (8 bytes a parameter) and one
@@ -574,7 +597,22 @@ impl ChatFullFineTune {
     /// Run, reporting every optimizer step to `on_progress` and stopping at
     /// the next step boundary once `cancel` fires; a stopped run writes no
     /// checkpoint.
-    pub fn run_with(&self, cancel: &CancelToken, mut on_progress: impl FnMut(&FineTuneProgress)) -> Result<ChatFullFineTuneOutcome> {
+    pub fn run_with(&self, cancel: &CancelToken, on_progress: impl FnMut(&FineTuneProgress)) -> Result<ChatFullFineTuneOutcome> {
+        self.run_publishing_to(cancel, on_progress, None)
+    }
+
+    /// [`Self::run_with`], handing a checkpoint directory of the weights to `publish` every [`Self::publish_every`]
+    /// steps with the step count (and first, with [`Self::publish_initial`], the weights the run starts from). The
+    /// directory is the publisher's from then on; an error it returns ends the run.
+    pub fn run_publishing(&self, cancel: &CancelToken, on_progress: impl FnMut(&FineTuneProgress), publish: &mut Publisher<'_>) -> Result<ChatFullFineTuneOutcome> {
+        self.run_publishing_to(cancel, on_progress, Some(publish))
+    }
+
+    fn run_publishing_to(&self, cancel: &CancelToken, mut on_progress: impl FnMut(&FineTuneProgress), publish: Option<&mut Publisher<'_>>) -> Result<ChatFullFineTuneOutcome> {
+        if publish.is_none() && self.publish_every > 0 {
+            return Err(Error::InvalidRequest("ChatFullFineTune: publish_every hands checkpoints to a publisher; run it with run_publishing".to_string()));
+        }
+        let versions = publish.filter(|_| self.publish_every > 0).map(|publish| Versions { every: self.publish_every, initial: self.publish_initial, publish });
         let run_clock = std::time::Instant::now();
         // A named architecture, and every option it refuses, are refused before anything is read; an
         // architecture read from the checkpoint is held to the same refusals once the base is resolved.
@@ -678,7 +716,7 @@ impl ChatFullFineTune {
             identity["policy_gradient"] = rl::objective::pg_settings::identity(config);
         }
         let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient, stream: stream.cloned() };
-        let trained = run.train_and_export(cancel, &mut on_progress)?;
+        let trained = run.train_and_export(cancel, &mut on_progress, versions)?;
         let mut outcome = ChatFullFineTuneOutcome {
             status: trained.status,
             checkpoint: None,
@@ -768,6 +806,16 @@ pub(crate) struct FullRun<'a> {
     pub stream: Option<std::sync::Arc<rl::objective::stream_pg::RolloutFeed>>,
 }
 
+/// Where a [`FullRun`] writes the versions it hands to its publisher: `step-<N>` checkpoint directories in it.
+const VERSIONS_DIR: &str = "versions";
+
+/// The checkpoints a [`FullRun`] hands to its publisher.
+pub(crate) struct Versions<'a, 'b> {
+    pub every: u32,
+    pub initial: bool,
+    pub publish: &'a mut Publisher<'b>,
+}
+
 /// What a [`FullRun`] produced.
 pub(crate) struct FullTrained {
     pub status: FineTuneStatus,
@@ -783,17 +831,36 @@ impl FullRun<'_> {
     /// Train, reporting every step and stopping at the next boundary once `cancel` fires (the resume state is written
     /// first when there is one), then export the checkpoint directory and digest its weights. A stopped run exports
     /// nothing and leaves its state for the next call.
-    pub(crate) fn train_and_export(&self, cancel: &CancelToken, on_progress: &mut dyn FnMut(&FineTuneProgress)) -> Result<FullTrained> {
+    pub(crate) fn train_and_export(&self, cancel: &CancelToken, on_progress: &mut dyn FnMut(&FineTuneProgress), versions: Option<Versions<'_, '_>>) -> Result<FullTrained> {
         let mut on_step = |s: &model::StepReport| {
             on_progress(&FineTuneProgress::of(s));
             crate::data_parallel::keep_going(self.parallel, s.step, cancel)
         };
+        // A version is the family's checkpoint export of the file the run saved: the same bytes, the same tier, the
+        // same directory a finished run leaves, written under the run's own directory for the publisher to take.
+        let versions_dir = self.out_dir.join(VERSIONS_DIR);
+        let (mut handed, mut publisher) = (None, None);
+        if let Some(Versions { every, initial, publish }) = versions {
+            std::fs::create_dir_all(&versions_dir).map_err(|e| Error::Backend(format!("{}: {e}", versions_dir.display())))?;
+            handed = Some((every, initial));
+            publisher = Some(publish);
+        }
+        let mut offer = |step: u32, saved: &Path| -> std::io::Result<()> {
+            let snapshot = versions_dir.join(format!("step-{step}"));
+            std::fs::remove_dir_all(&snapshot).ok();
+            let exported = export_trained(self.chat, saved, self.tokenizer_dir, &snapshot, None, &mut || !cancel.is_cancelled());
+            std::fs::remove_file(saved).ok();
+            exported.map_err(|e| std::io::Error::other(e.to_string()))?;
+            (publisher.as_mut().expect("a publication has a publisher"))(step, &snapshot)
+        };
+        let publication = handed.map(|(every, initial)| model::Publication { every, initial, content: model::Published::Weights { dir: &versions_dir }, publish: &mut offer });
         let control = model::FitControl {
             on_step: Some(&mut on_step),
             state: self.resume_state,
             state_every: self.checkpoint_every,
             identity: self.identity.clone(),
-            publish: None, grad_sync: self.parallel.map(crate::DataParallel::grad_sync),
+            publish: publication,
+            grad_sync: self.parallel.map(crate::DataParallel::grad_sync),
             ..Default::default()
         };
         let tuned = self.out_dir.join(TUNED_FILE);
