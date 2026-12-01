@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use llmserve::adapter_registry::{AdapterHost, LiveAdapters};
 use llmserve::adapter_release::{verify_adapter_among, LoadedAdapter, ServedBase};
+use llmserve::weight_versions::{Provenance, Snapshot, WeightVersions};
 use residency::{AdapterIdentity, Executor};
 
 /// Where a job offers the adapters it publishes.
@@ -62,6 +63,27 @@ pub trait PolicyBank: Send + Sync {
     fn withdraw(&self, name: &str) {
         let _ = name;
     }
+
+    /// Whether this bank serves whole-weight versions ([`Self::publish_weights`]) of the models `id` is a
+    /// `<vendor>/<repo>:<owner>:<name>` of: the base it names is served here, and the bank keeps versions of it.
+    fn serves_weights(&self, id: &str) -> bool {
+        let _ = id;
+        false
+    }
+
+    /// Serve the checkpoint in `snapshot` as the next version of the weights published under `id`
+    /// (`<vendor>/<repo>:<owner>:<name>`), named `<id>:v<N>` ([`WeightVersions::publish`]); the call returns once the
+    /// version is listed. The newest `retain` versions stay served. The bank owns the snapshot from the call on.
+    fn publish_weights(&self, id: &str, snapshot: Arc<Snapshot>, provenance: Provenance, retain: usize) -> Result<AdapterIdentity, String> {
+        let _ = (snapshot, provenance, retain);
+        Err(format!("weights {id}: this bank serves no whole-weight versions"))
+    }
+
+    /// The identity of the newest version of the weights published under `id`, when one is served.
+    fn newest_weights(&self, id: &str) -> Option<AdapterIdentity> {
+        let _ = id;
+        None
+    }
 }
 
 /// The id version `version` of the adapter published under `id` is served under when its versions are retained:
@@ -94,6 +116,8 @@ impl BankSlot {
 /// The adapter banks of a server's served bases: each adapter rides on the base its card names.
 pub struct ServingBank {
     hosts: Vec<(ServedBase, LiveAdapters)>,
+    /// The whole-weight versions each served base offers, by the id of the base ([`ServingBank::with_weights`]).
+    weights: Vec<(String, WeightVersions)>,
     /// The version ids served for each published id, oldest first, and the ones held past the retention.
     retained: Mutex<Retained>,
 }
@@ -123,7 +147,21 @@ impl Retained {
 
 impl ServingBank {
     pub fn new(hosts: Vec<(ServedBase, LiveAdapters)>) -> ServingBank {
-        ServingBank { hosts, retained: Mutex::new(Retained::default()) }
+        ServingBank { hosts, weights: Vec::new(), retained: Mutex::new(Retained::default()) }
+    }
+
+    /// This bank, also serving whole-weight versions of the bases `weights` names (by id): each published id rides on
+    /// the base its `<vendor>/<repo>` names.
+    #[must_use]
+    pub fn with_weights(mut self, weights: Vec<(String, WeightVersions)>) -> ServingBank {
+        self.weights = weights;
+        self
+    }
+
+    /// The versions of the base `id` (`<vendor>/<repo>:<owner>:<name>`) names.
+    fn versions_of(&self, id: &str) -> Option<&WeightVersions> {
+        let base = brain_modelref::ModelRef::parse(&format!("{id}:v1")).ok()?.base().to_string();
+        self.weights.iter().find(|(served, _)| *served == base).map(|(_, versions)| versions)
     }
 
     /// `resident`'s base and its live adapters on `executor`, the executor it is registered with: one host of a bank.
@@ -202,6 +240,19 @@ impl PolicyBank for ServingBank {
 
     fn identity(&self, id: &str) -> Option<AdapterIdentity> {
         self.hosts.iter().find_map(|(_, live)| live.identity(id))
+    }
+
+    fn serves_weights(&self, id: &str) -> bool {
+        self.versions_of(id).is_some()
+    }
+
+    fn publish_weights(&self, id: &str, snapshot: Arc<Snapshot>, provenance: Provenance, retain: usize) -> Result<AdapterIdentity, String> {
+        let versions = self.versions_of(id).ok_or_else(|| format!("weights {id}: no served base offers whole-weight versions under it"))?;
+        versions.publish(id, snapshot, Some(provenance), retain)
+    }
+
+    fn newest_weights(&self, id: &str) -> Option<AdapterIdentity> {
+        self.versions_of(id)?.newest(id)
     }
 
     fn serve_as(&self, name: &str, file: &Path, version: Option<u64>) -> Result<AdapterIdentity, String> {

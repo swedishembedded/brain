@@ -125,11 +125,12 @@ impl TrainResident {
     fn admit_train(&self, inv: &Invocation) -> Result<Reservation, String> {
         let request = Request::from_invocation(inv)?;
         request.spread.admit(request::ACTION, self.devices, self.env.job_access.as_ref())?;
+        let weights = request.stream.as_ref().is_some_and(|s| matches!(s.publish, crate::stream::Publish::Weights(_)));
         if self.env.store.is_none() {
             if !request.digests().is_empty() {
                 return Err("train: this server has no artifact store (--artifact-store), so a dataset cannot be named by digest".to_string());
             }
-            if !request.params.return_adapter {
+            if !request.params.return_adapter && !weights {
                 return Err("train: this server has no artifact store (--artifact-store), so the adapter can only be returned: set return_adapter".to_string());
             }
             if request.params.keep_evaluations {
@@ -137,14 +138,17 @@ impl TrainResident {
             }
         }
         self.check_digests(&request.digests())?;
-        if request.stream.is_some() {
-            crate::stream::admit(&self.env, inv)?;
+        if let Some(stream) = &request.stream {
+            crate::stream::admit(&self.env, stream, inv)?;
         }
         let base_dir = job::resolve_base(self.env.models_dir.as_deref(), &request.params.base)?;
         if let Some(teacher) = &request.params.distill_teacher {
             job::resolve_model(self.env.models_dir.as_deref(), "distill_teacher", teacher)?;
         }
-        let footprint = self.footprints.of(&base_dir, &request, self.env.largest_card_bytes)?;
+        let footprint = match weights {
+            true => job::full_footprint(&request, &base_dir)?,
+            false => self.footprints.of(&base_dir, &request, self.env.largest_card_bytes)?,
+        };
         self.fits_a_card("train", footprint.device_bytes, &format!("{}: {}; rows of up to {} tokens", footprint.reason, footprint.breakdown, request.params.max_block), "lower max_block or hold the base narrower")?;
         Ok(Reservation::Card(footprint.device_bytes, request.spread.cards))
     }

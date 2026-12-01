@@ -82,7 +82,9 @@ pub fn rig_stream(tag: &str) -> Rig {
     };
     let rig = rig_serving(tag, budgets, qwen3_model_dir_of(&format!("{tag}-base"), qwen3::QwenConfig::tiny()), bank.clone(), serve);
     let resident = served.lock().unwrap().take().expect("the base is served");
-    bank.fill(Arc::new(trainjob::bank::ServingBank::new(vec![trainjob::bank::ServingBank::host(resident, rig.exec.clone())]))).unwrap();
+    // The base also serves the versions of its whole weights a full-weight stream publishes.
+    let weights = vec![(BASE.to_string(), llmserve::weight_versions::WeightVersions::new(resident.clone(), rig.exec.clone()))];
+    bank.fill(Arc::new(trainjob::bank::ServingBank::new(vec![trainjob::bank::ServingBank::host(resident, rig.exec.clone())]).with_weights(weights))).unwrap();
     rig
 }
 

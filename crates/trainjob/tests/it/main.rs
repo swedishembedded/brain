@@ -30,6 +30,7 @@ mod run;
 mod schedule;
 mod speech;
 mod stream;
+mod full_stream;
 mod support;
 mod text_records;
 

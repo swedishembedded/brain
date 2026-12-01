@@ -627,7 +627,7 @@ POST /v1/jobs
 
 | `stream` field | Meaning |
 |---|---|
-| `publish_adapter` | the adapter id every version is served under (`<vendor>/<repo>:<owner>:<name>:<tag>`) |
+| `publish_adapter` | the adapter id every version is served under (`<vendor>/<repo>:<owner>:<name>:<tag>`); exactly one of this and `publish_weights` |
 | `publish_every` | steps between publications; the final adapter is published when the job ends |
 | `step_tokens` | policy tokens (supervised tokens of rollouts) one optimiser step trains: a step takes whole groups, in arrival order, until it holds at least this many |
 | `queue_tokens` | policy tokens the queue holds, at least `step_tokens` |
@@ -687,6 +687,22 @@ started an episode on a version stays on it after newer ones are published; the 
 later job can start from it). `POST /v1/jobs/{id}/hold` with `{"version": N, "held": true}` keeps version N served
 past the retention while the client refers to it (an evaluation anchor), `"held": false` lets it go; holding a version
 no longer served is `409`.
+
+**Every weight, versions as models.** A stream with `publish_weights` (`<vendor>/<repo>:<owner>:<name>`, in place of
+`publish_adapter`) trains every weight of `base` (`train_precision` as for `full_train`, e.g.
+`weights=bf16,projected=RANK`; no `rank`, `alpha`, `adapter_id`, `base_format` or `return_adapter`, and no
+`start_adapter`: a run that continues a checkpoint names it as its `base`). `kl_beta` must be 0: a run over the base's
+own weights has no frozen reference. The server must serve a Qwen3 base that `publish_weights` names (`<vendor>/<repo>`
+is its id). The weights the run starts from are served at once as version 1, and every `publish_every` steps the
+weights it holds are served as the next version, a model of its own named `<publish_weights>:v<N>`, in the tier the run
+trains them in. `/v1/models` lists it with its `adapter` record (`version`, `digest` of the weights, `lineage`), and
+every reply it decodes carries the same record and `policy_version`. A request begun on a version finishes on it while
+newer versions are published (its model is withdrawn only after its last accepted request), and a version has its own
+KV pool and prefix cache, so no cached block is read by another version. `retain_versions` (1 to 16, default 2) is how
+many versions are served: older ones are withdrawn, their requests finish, and their instance and files go with the
+last. Each version costs the weights it holds, beside the base and the run's own copy. The same weights offered again
+(a resumed run starts by offering the weights it continues from) are the version already served, not a new one. The
+job leaves its checkpoint (`checkpoint_digest`, `weights_sha256`) as `full_train` does.
 
 **A stored version on another server.** Any server that serves the same base with `--training` and reaches the
 artifact store serves a stored version too, so evaluations need not share the learner's server: `serve_adapter`

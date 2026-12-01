@@ -188,7 +188,9 @@ impl ServedBases {
         hosts.extend(self.qwen35.iter().map(|g| ServingBank::host(g.clone(), executor.clone())));
         hosts.extend(self.ricursive.iter().map(|r| ServingBank::host(r.clone(), executor.clone())));
         hosts.extend(self.inkling2.iter().map(|r| ServingBank::host(r.clone(), executor.clone())));
-        ServingBank::new(hosts)
+        // A Qwen3 base also serves the versions of its whole weights a full-weight stream publishes.
+        let weights = self.distinct_qwen().into_iter().map(|q| (residency::ResidentModel::manifest(q.as_ref()).model, llmserve::weight_versions::WeightVersions::new(q.clone(), executor.clone()))).collect();
+        ServingBank::new(hosts).with_weights(weights)
     }
 
     /// The Qwen3 residents, each once (the flag-selected one is also the scan's).

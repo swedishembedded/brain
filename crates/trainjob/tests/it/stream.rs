@@ -19,10 +19,10 @@ use tower::ServiceExt;
 
 use crate::support::{rig_stream, run_action, Frames, Rig, BASE};
 
-const KEY: &str = "sk-brain-test";
+pub(crate) const KEY: &str = "sk-brain-test";
 pub const ADAPTER: &str = "local/toy:lab:policy:v1";
 
-async fn call(app: &Router, method: Method, uri: &str, body: Option<(&str, Vec<u8>)>) -> (StatusCode, Value) {
+pub(crate) async fn call(app: &Router, method: Method, uri: &str, body: Option<(&str, Vec<u8>)>) -> (StatusCode, Value) {
     let mut req = Request::builder().method(method).uri(uri).header(header::AUTHORIZATION, format!("Bearer {KEY}"));
     let body = match body {
         Some((kind, bytes)) => {
@@ -39,7 +39,7 @@ async fn call(app: &Router, method: Method, uri: &str, body: Option<(&str, Vec<u
 
 /// The job's frames (`frame` events of its SSE stream) after `after`, read as they come until one satisfies `until`
 /// (or the stream ends); with the number of the last event read.
-async fn frames_until(app: &Router, id: &str, after: u64, until: impl Fn(&Value) -> bool) -> (Vec<Value>, u64) {
+pub(crate) async fn frames_until(app: &Router, id: &str, after: u64, until: impl Fn(&Value) -> bool) -> (Vec<Value>, u64) {
     let req = Request::builder().method(Method::GET).uri(format!("/v1/jobs/{id}/events")).header(header::AUTHORIZATION, format!("Bearer {KEY}")).header("last-event-id", after.to_string()).body(Body::empty()).unwrap();
     let response = app.clone().oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -97,19 +97,19 @@ pub fn group(sizes: [usize; 2], key: &str, version: u64) -> Vec<u8> {
         .into_bytes()
 }
 
-fn stream_job(stream: Value, extra: Value) -> Value {
+pub(crate) fn stream_job(stream: Value, extra: Value) -> Value {
     let mut params = json!({"base": BASE, "objective": "policy_gradient", "loss_agg": "token-sum", "rank": 2, "lr": 2e-2, "seed": 7, "max_block": 128, "stream": stream.to_string()});
     params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     json!({"model": trainjob::MODEL, "action": trainjob::ACTION, "params": params})
 }
 
-async fn create(app: &Router, body: Value) -> String {
+pub(crate) async fn create(app: &Router, body: Value) -> String {
     let (status, created) = call(app, Method::POST, "/v1/jobs", Some(("application/json", body.to_string().into_bytes()))).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{created}");
     created["id"].as_str().unwrap().to_string()
 }
 
-async fn post(app: &Router, id: &str, query: &str, records: Vec<u8>) -> (StatusCode, Value) {
+pub(crate) async fn post(app: &Router, id: &str, query: &str, records: Vec<u8>) -> (StatusCode, Value) {
     call(app, Method::POST, &format!("/v1/jobs/{id}/records{query}"), Some(("application/x-ndjson", records))).await
 }
 
@@ -134,11 +134,11 @@ async fn reply_version(app: &Router) -> u64 {
     reply["brain"]["policy_version"].as_u64().unwrap_or_else(|| panic!("the reply names its policy version: {reply}"))
 }
 
-fn of_type<'a>(frames: &'a [Value], kind: &str) -> Vec<&'a Value> {
+pub(crate) fn of_type<'a>(frames: &'a [Value], kind: &str) -> Vec<&'a Value> {
     frames.iter().filter(|f| f["type"] == kind).collect()
 }
 
-fn keys(frame: &Value) -> Vec<String> {
+pub(crate) fn keys(frame: &Value) -> Vec<String> {
     frame["groups"].as_array().unwrap().iter().map(|g| g.as_str().unwrap().to_string()).collect()
 }
 

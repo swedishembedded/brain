@@ -112,6 +112,7 @@ fn spec_without_defaults() -> ActionSpec {
         .param(ParamSpec::new("thinking", ParamType::Bool, "train the model to reason before it answers (off: trained for no-think mode); sft and policy_gradient only").default(json!(true)))
         .param(ParamSpec::new("pack_answers", ParamType::Bool, "train a record that supervises several turns as one sequence; sft and policy_gradient only").default(json!(false)))
         .param(ParamSpec::new("arch", ParamType::Str, "the base's architecture (`qwen3`, `qwen35`) when its directory carries no config.json to tell it by; a Hugging Face checkpoint needs none"))
+        .param(ParamSpec::new("train_precision", ParamType::Str, "a stream with `publish_weights` (every weight of the base trains): what each trainable parameter, its gradient and its optimiser state are stored as, `key=value,...` (e.g. `weights=bf16,projected=RANK`); the default is fp32 everywhere"))
         .param(ParamSpec::new("base_format", ParamType::Str, "how the frozen base is held: f32, bf16, int8, nf4, fp8, ...; refused by name when the architecture's trainer does not hold it (default: the tier that fits the card)"))
         .param(ParamSpec::new("eval_every", ParamType::Int, "steps between evaluations of the monitoring and held-out records (0: none)").default(json!(0)).min(0.0).max(1_000_000.0).step(1.0))
         .param(ParamSpec::new("patience", ParamType::Int, "evaluations without improvement before the run stops (0: never)").default(json!(0)).min(0.0).max(1_000_000.0).step(1.0))
@@ -366,6 +367,7 @@ pub struct Params {
     pub pack_answers: bool,
     pub arch: Option<String>,
     pub base_format: Option<String>,
+    pub train_precision: Option<String>,
     pub eval_every: u32,
     pub patience: u32,
     pub replay_share: Option<f32>,
@@ -439,6 +441,8 @@ impl Request {
         };
         if let Some(refs) = &stream {
             crate::stream::check_request(&params, refs)?;
+        } else if params.train_precision.is_some() {
+            return refused("train_precision is the precision of a run over every weight, which a stream with publish_weights is; this run trains an adapter");
         }
         if params.objective != Objective::Distill && params.top_k.is_some() {
             return refused(&format!("top_k configures distillation; the objective is {}", params.objective.name()));

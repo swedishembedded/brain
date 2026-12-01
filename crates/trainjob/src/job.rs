@@ -308,6 +308,15 @@ pub(crate) fn policy_gradient_config(params: &crate::request::Params) -> Result<
     Ok(config)
 }
 
+/// [`policy_gradient_config`] of a run over every weight: it has no frozen reference to measure a KL to, so the KL
+/// is not logged (`log_kl` is no served setting, and its default is on); a `kl_beta` above zero is refused by
+/// [`brain::PolicyGradientConfig::validate_direct_weights`], not silently dropped.
+pub(crate) fn full_policy_gradient_config(params: &crate::request::Params) -> Result<brain::PolicyGradientConfig, String> {
+    let mut config = policy_gradient_config(params)?;
+    config.loss.log_kl = false;
+    Ok(config)
+}
+
 /// Where a run writes: the trainer's out directory in the job's own directory, and what must outlive the job, the
 /// training state of a resumable run and the adapters of its evaluations (which a resumed run publishes beside the
 /// ones it writes itself). Without a `resume_key` the evaluations live in the job's directory too.
@@ -422,6 +431,50 @@ pub(crate) fn fine_tune_settings(request: &Request, base_dir: &Path, teacher_dir
         ft = ft.keep_evaluations(&files.evaluations);
     }
     Ok(ft)
+}
+
+/// The trainer of a streamed run over every weight of the base in `base_dir` ([`crate::stream::Publish::Weights`]):
+/// the policy gradient of the request's configuration, every setting that needs no staged file.
+pub(crate) fn full_tune_settings(request: &Request, base_dir: &Path, files: &RunFiles) -> Result<brain::ChatFullFineTune, String> {
+    let p = &request.params;
+    let mut ft = brain::ChatFullFineTune::from_pretrained(utf8(base_dir)?)
+        .placed(true)
+        .out_dir(&files.out_dir)
+        .steps(p.steps)
+        .strict_updates(p.strict_updates)
+        .thinking(p.thinking)
+        .max_block(p.max_block)
+        .policy_gradient(full_policy_gradient_config(p)?);
+    if let Some(arch) = &p.arch {
+        ft = ft.arch(arch.as_str());
+    }
+    match files.resumable {
+        Some((ref state, seed, every)) => ft = ft.seed(seed).resume_state(state).checkpoint_every(every),
+        None => {
+            if let Some(v) = p.seed {
+                ft = ft.seed(v);
+            }
+        }
+    }
+    if let Some(v) = p.weight_decay {
+        ft = ft.weight_decay(v);
+    }
+    if let Some(v) = p.lr {
+        ft = ft.lr(v);
+    }
+    if let Some(spec) = &p.train_precision {
+        ft = ft.train_precision(brain::TrainPrecision::parse(spec).map_err(|e| format!("train: train_precision: {e}"))?);
+    }
+    Ok(ft)
+}
+
+/// What a streamed run over every weight asks of a card, after the trainer has checked every setting the request names
+/// ([`brain::ChatFullFineTune::check`]).
+pub(crate) fn full_footprint(request: &Request, base_dir: &Path) -> Result<brain::TrainFootprint, String> {
+    let nowhere = RunFiles { out_dir: PathBuf::new(), resumable: None, evaluations: PathBuf::new() };
+    let ft = full_tune_settings(request, base_dir, &nowhere)?;
+    ft.check().map_err(|e| format!("train: {e}"))?;
+    ft.footprint(request.params.max_block).map_err(|e| format!("train: {e}"))
 }
 
 /// The pair loss a preference request names: `dpo` when it names none; `gamma` is SimPO's alone.
@@ -897,6 +950,24 @@ pub fn run(env: &JobEnv, inv: &Invocation, devices: &[residency::Device], progre
     let inputs = Inputs { base_dir: &base_dir, teacher_dir: teacher_dir.as_deref(), teacher_adapter: teacher_adapter.as_deref(), staged: &staged };
     let began = Instant::now();
     let mut uncommitted = Vec::new();
+    // A stream that publishes whole weights trains every weight of the base and leaves a checkpoint, not an adapter.
+    if request.stream.as_ref().is_some_and(|s| matches!(s.publish, crate::stream::Publish::Weights(_))) {
+        let streamed = crate::stream::train_full(env, &request, &inputs, &files, inv, run.as_ref().map_or(1, crate::runs::Run::epoch), began, progress)?;
+        work.ensure_within_quota()?;
+        let checkpoint = streamed.outcome.checkpoint.clone().ok_or("train: the run completed with no checkpoint")?;
+        let mut report = streamed.outcome.report();
+        report["algorithm"] = json!(p.algorithm);
+        if !streamed.uncommitted.is_empty() {
+            progress(Progress::event(0, 0, json!({"type": "committed", "step": streamed.outcome.steps_completed, "groups": streamed.uncommitted})));
+        }
+        let mut result = crate::consolidate::checkpoint_outcome_of(env, &checkpoint, None, report, run.map(|r| (r, streamed.outcome.resumed_at)))?;
+        // A server with no artifact store has nowhere to publish a checkpoint: the report is what it can answer with.
+        if env.store.is_none() {
+            let text = result.outputs.to_string();
+            result = result.blob("report", Blob::new(Media::Text, text.into_bytes()));
+        }
+        return Ok(result);
+    }
     let trained = if request.stream.is_some() {
         let streamed = crate::stream::train(env, &request, &inputs, &files, inv, run.as_ref().map_or(1, crate::runs::Run::epoch), began, progress)?;
         uncommitted = streamed.uncommitted;

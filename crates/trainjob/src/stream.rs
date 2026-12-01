@@ -32,7 +32,7 @@
 //! surface, so the client's next call is refused; a client that names the epoch it believes in (`?epoch=N`) is refused
 //! with the current one when another job has taken the run over since.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -55,13 +55,16 @@ pub const MAX_STEP_TOKENS: u64 = 1 << 24;
 pub const MAX_QUEUE_TOKENS: u64 = 1 << 26;
 /// The most published versions a stream keeps served under ids of their own: each holds a slot of the bank's.
 pub const MAX_RETAINED_VERSIONS: u32 = 16;
+/// The versions of whole weights a stream keeps served when its document names no `retain_versions`.
+pub const DEFAULT_RETAINED_WEIGHT_VERSIONS: usize = 2;
 /// The longest `stream` document accepted, in bytes.
 pub const MAX_STREAM_DOCUMENT_BYTES: usize = 16 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StreamDoc {
-    publish_adapter: String,
+    publish_adapter: Option<String>,
+    publish_weights: Option<String>,
     publish_every: u32,
     step_tokens: u64,
     queue_tokens: u64,
@@ -73,11 +76,28 @@ struct StreamDoc {
     retain_versions: Option<u32>,
 }
 
+/// What a stream job trains and publishes, and the id its versions are served under.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Publish {
+    /// A LoRA adapter, served as release `<id>` of the one adapter id (`<vendor>/<repo>:<owner>:<name>:<tag>`).
+    Adapter(String),
+    /// Every weight of the base, each version served as a model of its own, `<id>:v<N>`, for an `<id>` of the form
+    /// `<vendor>/<repo>:<owner>:<name>` ([`llmserve::weight_versions`]).
+    Weights(String),
+}
+
+impl Publish {
+    pub fn id(&self) -> &str {
+        match self {
+            Publish::Adapter(id) | Publish::Weights(id) => id,
+        }
+    }
+}
+
 /// The `stream` document of a request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamRefs {
-    /// The adapter id every published version is served under.
-    pub publish_adapter: String,
+    pub publish: Publish,
     pub publish_every: u32,
     pub step_tokens: usize,
     pub queue_tokens: usize,
@@ -90,7 +110,8 @@ pub struct StreamRefs {
     pub start_adapter: Option<Source>,
     /// How many of the newest published versions are also served under an id of their own (`<id>-v<N>`), so a
     /// client can stay on the version it started on, each also kept in the artifact store (named in its published
-    /// frame's `artifact_digest`) so a later run can start from it; 0 serves and keeps none.
+    /// frame's `artifact_digest`) so a later run can start from it; 0 serves and keeps none. For whole weights, how
+    /// many versions are served at all (at least one; [`DEFAULT_RETAINED_WEIGHT_VERSIONS`] when unnamed).
     pub retain_versions: usize,
 }
 
@@ -102,11 +123,25 @@ impl StreamRefs {
             return refuse(format!("the document is {} bytes; at most {MAX_STREAM_DOCUMENT_BYTES} are accepted", text.len()));
         }
         let doc: StreamDoc = serde_json::from_str(text).map_err(|e| format!("stream: {e}"))?;
-        if !brain_modelref::ModelRef::parse(&doc.publish_adapter).is_ok_and(|r| r.adapter().is_some()) {
-            return refuse(format!("publish_adapter {:?} does not name an adapter: <vendor>/<repo>:<owner>:<name>:<tag>, as the server offers it", doc.publish_adapter));
-        }
-        if doc.publish_adapter.len() > crate::request::MAX_ADAPTER_ID_LEN {
-            return refuse(format!("publish_adapter is longer than {} characters", crate::request::MAX_ADAPTER_ID_LEN));
+        let publish = match (doc.publish_adapter, doc.publish_weights) {
+            (Some(id), None) => {
+                if !brain_modelref::ModelRef::parse(&id).is_ok_and(|r| r.adapter().is_some()) {
+                    return refuse(format!("publish_adapter {id:?} does not name an adapter: <vendor>/<repo>:<owner>:<name>:<tag>, as the server offers it"));
+                }
+                Publish::Adapter(id)
+            }
+            (None, Some(id)) => {
+                // Each version is served as `<id>:v<N>`, which must be an adapter-shaped reference like any served
+                // fine-tune's id.
+                if !brain_modelref::ModelRef::parse(&format!("{id}:v1")).is_ok_and(|r| r.adapter().is_some()) {
+                    return refuse(format!("publish_weights {id:?} does not name a policy: <vendor>/<repo>:<owner>:<name>, which the server serves each version of as <id>:v<N>"));
+                }
+                Publish::Weights(id)
+            }
+            _ => return refuse("name exactly one of publish_adapter (a LoRA adapter's versions) and publish_weights (every weight of the base, a model per version)".to_string()),
+        };
+        if publish.id().len() > crate::request::MAX_ADAPTER_ID_LEN {
+            return refuse(format!("the published id is longer than {} characters", crate::request::MAX_ADAPTER_ID_LEN));
         }
         if !(1..=MAX_STREAM_STEPS).contains(&doc.publish_every) {
             return refuse(format!("publish_every must be 1 to {MAX_STREAM_STEPS} steps"));
@@ -129,13 +164,21 @@ impl StreamRefs {
         if doc.retain_versions.is_some_and(|n| n > MAX_RETAINED_VERSIONS) {
             return refuse(format!("retain_versions must be 0 to {MAX_RETAINED_VERSIONS}"));
         }
+        if matches!(publish, Publish::Weights(_)) && doc.start_adapter.is_some() {
+            return refuse("a run over whole weights starts from its base: name the checkpoint to continue as the job's base, not a start_adapter".to_string());
+        }
+        let retain_versions = match &publish {
+            Publish::Weights(_) if doc.retain_versions == Some(0) => return refuse("retain_versions must be at least 1 for publish_weights: a published version is a served model".to_string()),
+            Publish::Weights(_) => doc.retain_versions.map_or(DEFAULT_RETAINED_WEIGHT_VERSIONS, |n| n as usize),
+            Publish::Adapter(_) => doc.retain_versions.unwrap_or(0) as usize,
+        };
         let start_adapter = doc.start_adapter.map(|s| s.resolve("start_adapter").map_err(|e| format!("stream: {}", e.trim_start_matches("data.")))).transpose()?;
         if let Some(Source::Blob(name)) = &start_adapter {
             if name != "adapter" {
                 return refuse(format!("start_adapter names the input blob {name:?}; the starting adapter is the input \"adapter\""));
             }
         }
-        Ok(StreamRefs { publish_adapter: doc.publish_adapter, publish_every: doc.publish_every, step_tokens: doc.step_tokens as usize, queue_tokens: doc.queue_tokens as usize, max_staleness: doc.max_staleness, max_steps: doc.max_steps, top_k: doc.top_k.map(|k| k as usize), support: doc.support.map(|n| n as usize), start_adapter, retain_versions: doc.retain_versions.unwrap_or(0) as usize })
+        Ok(StreamRefs { publish, publish_every: doc.publish_every, step_tokens: doc.step_tokens as usize, queue_tokens: doc.queue_tokens as usize, max_staleness: doc.max_staleness, max_steps: doc.max_steps, top_k: doc.top_k.map(|k| k as usize), support: doc.support.map(|n| n as usize), start_adapter, retain_versions })
     }
 
     pub fn digests(&self) -> Vec<Digest> {
@@ -175,17 +218,48 @@ pub(crate) fn check_request(params: &Params, refs: &StreamRefs) -> Result<(), St
     if let Some((_, name)) = foreign.iter().find(|(named, _)| *named) {
         return refuse(&format!("{name} is not taken by a stream job"));
     }
-    if params.adapter_id.is_some() {
-        return refuse("the adapter is written under stream.publish_adapter; drop adapter_id");
-    }
     let config = crate::job::policy_gradient_config(params)?;
+    match &refs.publish {
+        Publish::Adapter(_) => {
+            if params.adapter_id.is_some() {
+                return refuse("the adapter is written under stream.publish_adapter; drop adapter_id");
+            }
+            if params.train_precision.is_some() {
+                return refuse("train_precision is the precision of a run over every weight: this stream trains an adapter (publish_weights trains the weights)");
+            }
+        }
+        Publish::Weights(_) => {
+            // What an adapter is, a run over every weight has none of; its base is the checkpoint it trains.
+            let adapter = [
+                (params.rank.is_some(), "rank"),
+                (params.alpha.is_some(), "alpha"),
+                (params.adapter_id.is_some(), "adapter_id"),
+                (params.base_format.is_some(), "base_format (the weights train in train_precision)"),
+                (params.pack_answers, "pack_answers"),
+                (params.return_adapter, "return_adapter (a run over every weight leaves a checkpoint)"),
+            ];
+            if let Some((_, name)) = adapter.iter().find(|(named, _)| *named) {
+                return refuse(&format!("{name} belongs to an adapter; publish_weights trains every weight of the base"));
+            }
+            if let Some(spec) = &params.train_precision {
+                brain::TrainPrecision::parse(spec).map_err(|e| format!("train: stream: train_precision: {e}"))?;
+            }
+            // A full-weight run holds no frozen copy of the policy it trains.
+            crate::job::full_policy_gradient_config(params)?.validate_direct_weights().map_err(|why| format!("train: stream: {why}"))?;
+        }
+    }
     brain::check_streamable(&config, refs.top_k).map_err(|why| format!("train: stream: {why}"))
 }
 
 /// What a stream job needs of the server beyond the request: a bank to publish to and a surface that delivers input.
-pub(crate) fn admit(env: &JobEnv, inv: &Invocation) -> Result<(), String> {
-    if env.bank.get().is_none() {
+pub(crate) fn admit(env: &JobEnv, refs: &StreamRefs, inv: &Invocation) -> Result<(), String> {
+    let Some(bank) = env.bank.get() else {
         return Err("train: stream: this server offers no adapter bank to publish the policy to (serve a base with --adapter-slots, --serve-adapters or another adapter flag)".to_string());
+    };
+    if let Publish::Weights(id) = &refs.publish {
+        if !bank.serves_weights(id) {
+            return Err(format!("train: stream: this server serves no base that {id} names as the policy to publish versions of whole weights under (the id starts with the served base's `<vendor>/<repo>`)"));
+        }
     }
     if !inv.inbox.is_armed() {
         return Err("train: stream: a stream job takes its records from the surface that started it (HTTP POST /v1/jobs, D-Bus Subscribe), and this call came without one".to_string());
@@ -228,49 +302,31 @@ pub(crate) fn train(env: &JobEnv, request: &Request, inputs: &Inputs<'_>, files:
     let steps = refs.max_steps.unwrap_or(MAX_STREAM_STEPS);
     // A run that continues one whose versions are served already serves from the start; any other offers the policy
     // it starts from as its first version, which its first rollouts are drawn from.
-    let served_already = bank.identity(&refs.publish_adapter).is_some();
+    let served_already = bank.identity(refs.publish.id()).is_some();
     let run = run_id(request);
-    let mut ft = job::fine_tune_settings(request, inputs.base_dir, None, files)?.adapter_id(refs.publish_adapter.as_str()).publish_every(refs.publish_every).publish_initial(!served_already).steps(steps).run_lineage(run.as_str(), epoch);
+    let publish_id = refs.publish.id().to_string();
+    let mut ft = job::fine_tune_settings(request, inputs.base_dir, None, files)?.adapter_id(publish_id.as_str()).publish_every(refs.publish_every).publish_initial(!served_already).steps(steps).run_lineage(run.as_str(), epoch);
     if let Some(path) = &inputs.staged.start_adapter {
         ft = ft.continue_from(path);
     }
     let cancel = inv.cancel.clone();
     let stream = Arc::new(ft.open_rollout_stream(refs.step_tokens, refs.queue_tokens, refs.max_staleness, refs.top_k, refs.support, move || !cancel.is_cancelled(), inv.lease.clone()).map_err(job::trainer_failure)?);
     let ft = ft.rollout_stream(&stream);
-    let published_at_start = bank.identity(&refs.publish_adapter).map_or(0, |identity| identity.version);
+    let published_at_start = bank.identity(refs.publish.id()).map_or(0, |identity| identity.version);
     stream.set_version(published_at_start);
-    progress(Progress::event(0, steps, json!({"type": "stream", "run": run, "epoch": epoch, "tokenizer_digest": stream.tokenizer_digest(), "publish_adapter": refs.publish_adapter, "version": published_at_start, "step_tokens": refs.step_tokens, "queue_tokens": refs.queue_tokens, "max_staleness": refs.max_staleness})));
+    progress(Progress::event(0, steps, json!({"type": "stream", "run": run, "epoch": epoch, "tokenizer_digest": stream.tokenizer_digest(), "publish_adapter": publish_id, "version": published_at_start, "step_tokens": refs.step_tokens, "queue_tokens": refs.queue_tokens, "max_staleness": refs.max_staleness})));
 
     let done = Arc::new(AtomicBool::new(false));
-    let listener = {
-        let (stream, done) = (Arc::clone(&stream), Arc::clone(&done));
-        let (bank, publish_id, retains) = (Arc::clone(&bank), refs.publish_adapter.clone(), refs.retain_versions > 0);
-        std::thread::Builder::new()
-            .name("brain-train-input".into())
-            .spawn(move || {
-                let hold = move |version: u64, held: bool| bank.hold_version(&publish_id, version, held);
-                serve_inputs(&receiver, &stream, epoch, &done, retains.then_some(&hold as &Hold<'_>));
-            })
-            .map_err(|e| format!("train: stream: cannot start the input thread: {e}"))?
-    };
+    let hold: Option<OwnedHold> = (refs.retain_versions > 0).then(|| {
+        let (bank, publish_id) = (Arc::clone(&bank), refs.publish.id().to_string());
+        Box::new(move |version: u64, held: bool| bank.hold_version(&publish_id, version, held)) as OwnedHold
+    });
+    let listener = spawn_input_thread(receiver, Arc::clone(&stream), epoch, Arc::clone(&done), hold)?;
     // Frames the publisher made, emitted with the step they belong to; the keys trained and not yet in a saved state.
     let published: RefCell<Vec<Value>> = RefCell::new(Vec::new());
     let last_published: RefCell<Option<u32>> = RefCell::new(None);
     let mut open: Vec<String> = Vec::new();
-    let emit = |frames: Vec<Value>, open: &mut Vec<String>, progress: &mut dyn FnMut(Progress)| {
-        for frame in frames {
-            match frame["type"].as_str() {
-                Some("applied" | "dropped") => open.extend(groups_of(&frame)),
-                Some("committed") => {
-                    let committed = groups_of(&frame);
-                    open.retain(|g| !committed.contains(g));
-                }
-                _ => {}
-            }
-            progress(Progress::event(0, steps, frame));
-        }
-    };
-    let publish_id = refs.publish_adapter.clone();
+    let emit = |frames: Vec<Value>, open: &mut Vec<String>, progress: &mut dyn FnMut(Progress)| emit_frames(frames, open, steps, progress);
     let mut publish = |step: u32, path: &std::path::Path| -> std::io::Result<()> {
         // A retained version is kept in the artifact store too, so a client can continue a later run from it.
         let artifact = match (&env.store, refs.retain_versions > 0) {
@@ -320,6 +376,116 @@ pub(crate) fn train(env: &JobEnv, request: &Request, inputs: &Inputs<'_>, files:
     Ok(Streamed { trained, uncommitted: open })
 }
 
+/// Answers the job's input on a thread of its own until `done` is set or the surface has gone.
+fn spawn_input_thread(receiver: std::sync::mpsc::Receiver<JobInput>, stream: Arc<brain::RolloutStream>, epoch: u64, done: Arc<AtomicBool>, hold: Option<OwnedHold>) -> Result<std::thread::JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("brain-train-input".into())
+        .spawn(move || serve_inputs(&receiver, &stream, epoch, &done, hold.as_ref().map(|hold| &**hold as &Hold<'_>)))
+        .map_err(|e| format!("train: stream: cannot start the input thread: {e}"))
+}
+
+/// Reports `frames` the stream or the publisher made, keeping `open`: the keys trained and not yet in a saved state.
+fn emit_frames(frames: Vec<Value>, open: &mut Vec<String>, steps: u32, progress: &mut dyn FnMut(Progress)) {
+    for frame in frames {
+        match frame["type"].as_str() {
+            Some("applied" | "dropped") => open.extend(groups_of(&frame)),
+            Some("committed") => {
+                let committed = groups_of(&frame);
+                open.retain(|g| !committed.contains(g));
+            }
+            _ => {}
+        }
+        progress(Progress::event(0, steps, frame));
+    }
+}
+
+/// The files of the checkpoint directory `from` in a new directory `to`, hard-linked where the file system allows it
+/// (the copy is served while the original is published to the artifact store).
+fn copy_checkpoint(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            let target = to.join(entry.file_name());
+            std::fs::hard_link(entry.path(), &target).or_else(|_| std::fs::copy(entry.path(), &target).map(drop))?;
+        }
+    }
+    Ok(())
+}
+
+/// A streamed run over every weight: its outcome (the checkpoint it left), and the keys it trained since its last
+/// saved state.
+pub(crate) struct FullStreamed {
+    pub(crate) outcome: brain::ChatFullFineTuneOutcome,
+    pub(crate) uncommitted: Vec<String>,
+}
+
+/// [`train`] for a stream that publishes whole weights (`publish_weights`): every weight of the base trains, and each
+/// `publish_every` steps the weights the run holds are exported as a checkpoint and offered to the serving bank as the
+/// policy's next version, a model of its own named `<id>:v<N>` ([`crate::bank::PolicyBank::publish_weights`]). The run
+/// starts by offering the weights it starts from (a continued run, the weights it continues from), so the first
+/// rollouts are drawn from a served version.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn train_full(env: &JobEnv, request: &Request, inputs: &Inputs<'_>, files: &RunFiles, inv: &Invocation, epoch: u64, began: Instant, progress: &mut dyn FnMut(Progress)) -> Result<FullStreamed, String> {
+    let refs = request.stream.as_ref().expect("a stream request");
+    let Publish::Weights(publish_id) = &refs.publish else { unreachable!("a stream over whole weights") };
+    let bank = env.bank.get().cloned().ok_or("train: stream: this server offers no bank to publish the policy to")?;
+    let receiver = inv.inbox.take().ok_or("train: stream: the job's input was taken already, or this call came without one")?;
+    let steps = refs.max_steps.unwrap_or(MAX_STREAM_STEPS);
+    let run = run_id(request);
+    let base_digest = brain_modelstore::fetch::base_digest_sidecar(inputs.base_dir).map_err(|e| format!("train: stream: digesting the base: {e}"))?;
+    let ft = job::full_tune_settings(request, inputs.base_dir, files)?.steps(steps).publish_every(refs.publish_every).publish_initial(true);
+    let cancel = inv.cancel.clone();
+    let stream = Arc::new(
+        ft.open_rollout_stream(brain::RolloutStreamSpec { step_tokens: refs.step_tokens, queue_tokens: refs.queue_tokens, max_staleness: refs.max_staleness, top_k: refs.top_k, support: refs.support }, move || !cancel.is_cancelled(), inv.lease.clone()).map_err(job::trainer_failure)?,
+    );
+    let ft = ft.rollout_stream(&stream);
+    let published_at_start = bank.newest_weights(publish_id).map_or(0, |identity| identity.version);
+    stream.set_version(published_at_start);
+    progress(Progress::event(0, steps, json!({"type": "stream", "run": run, "epoch": epoch, "tokenizer_digest": stream.tokenizer_digest(), "publish_weights": publish_id, "version": published_at_start, "step_tokens": refs.step_tokens, "queue_tokens": refs.queue_tokens, "max_staleness": refs.max_staleness})));
+
+    let done = Arc::new(AtomicBool::new(false));
+    let listener = spawn_input_thread(receiver, Arc::clone(&stream), epoch, Arc::clone(&done), None)?;
+    let published: RefCell<Vec<Value>> = RefCell::new(Vec::new());
+    let last_published: Cell<Option<u32>> = Cell::new(None);
+    let mut open: Vec<String> = Vec::new();
+    let mut publish = |step: u32, checkpoint: &std::path::Path| -> std::io::Result<()> {
+        // The bank owns the checkpoint directory from here: it is removed when the version is withdrawn.
+        let snapshot = llmserve::weight_versions::Snapshot::own(checkpoint.to_path_buf());
+        let identity = bank.publish_weights(publish_id, snapshot, llmserve::weight_versions::Provenance { run: run.clone(), epoch, update: step, base_digest: base_digest.clone() }, refs.retain_versions).map_err(std::io::Error::other)?;
+        stream.set_version(identity.version);
+        published.borrow_mut().push(json!({"type": "published", "version": identity.version, "digest": identity.digest, "step": step, "lineage": identity.lineage, "version_id": identity.id}));
+        last_published.set(Some(step));
+        Ok(())
+    };
+    let outcome = ft.run_publishing(
+        &inv.cancel,
+        |step| {
+            emit_frames(stream.drain_events(), &mut open, steps, progress);
+            emit_frames(std::mem::take(&mut *published.borrow_mut()), &mut open, steps, progress);
+            progress(Progress::event(step.step, step.steps, job::step_frame(step, began.elapsed().as_secs_f64())));
+        },
+        &mut publish,
+    );
+    done.store(true, Ordering::SeqCst);
+    let _ = listener.join();
+    emit_frames(stream.drain_events(), &mut open, steps, progress);
+    let outcome = outcome.map_err(job::trainer_failure)?;
+    if outcome.status != brain::FineTuneStatus::Completed {
+        return Err("cancelled".to_string());
+    }
+    // The weights the run ends on are served even when its last step is not a publishing step; the checkpoint itself
+    // goes to the artifact store, so the version is a copy of it.
+    if outcome.steps_completed > 0 && last_published.get() != Some(outcome.steps_completed) {
+        let checkpoint = outcome.checkpoint.as_ref().ok_or("train: the run completed with no checkpoint")?;
+        let copy = files.out_dir.join("versions").join(format!("step-{}", outcome.steps_completed));
+        copy_checkpoint(checkpoint, &copy).map_err(|e| format!("train: stream: copying the final checkpoint to serve it: {e}"))?;
+        publish(outcome.steps_completed, &copy).map_err(|e| format!("train: {e}"))?;
+    }
+    emit_frames(std::mem::take(&mut *published.borrow_mut()), &mut open, steps, progress);
+    Ok(FullStreamed { outcome, uncommitted: open })
+}
+
 /// The run every version a stream publishes names (`TrainingProvenance::run`): its resume key, which every job that
 /// continues the run shares, or for a run without one an id drawn once (`job:<32 hex>`; a key holds no `:`).
 fn run_id(request: &Request) -> String {
@@ -354,6 +520,9 @@ pub fn answer(stream: &brain::RolloutStream, epoch: u64, kind: &str, query: &Val
 
 /// How a stream holds a published version served under its version id: `(version, held)` to the version id.
 pub type Hold<'a> = dyn Fn(u64, bool) -> Result<String, String> + 'a;
+
+/// A [`Hold`] a thread owns.
+type OwnedHold = Box<dyn Fn(u64, bool) -> Result<String, String> + Send>;
 
 /// [`answer`], also answering `hold` (`{"version": N, "held": BOOL}`: keep version N served under its version id
 /// while a client refers to it, past the retention, or let it go) through `hold`.

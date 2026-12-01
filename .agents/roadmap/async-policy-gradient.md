@@ -140,9 +140,34 @@ that drives this API; brain's packages are A03-A10, A16-A21, A25-A26, A28-A29, A
       Reachable from `ChatFullFineTune` on qwen3 (`projected_gradients(rank)` over `weights=bf16`: bases fitted to the
       model's own activations, shared by the projections that read one input, refit on a schedule, exact resume;
       `brain` `it::chat_full_finetune_projected`, `qwen3` `it::projected_full_ft`); the other families form dense gradients.
-      Open: the served job (`trainjob`, HTTP and D-Bus) has no `full` parameterisation
-      of `policy_gradient` and no `stream` job over full weights; versions of a full-weight run are not published to the
-      serving engine; no run over a real model has been made, every figure above is a CPU toy's.
+      Open: the served job's one-shot (`data`) policy gradient has no full-weight parameterisation (the streamed one
+      has, below); no run over a real model has been made, every figure above is a CPU toy's.
+- [x] **Whole-weight versions served** (`model::Publication`/`Published::Weights`, `sdk` `ChatFullFineTune::
+      publish_every` / `publish_initial` / `run_publishing`, `llmserve::weight_versions`, `catalog` `QwenResident` as
+      `WeightHost`, `trainjob` `train` with `stream.publish_weights`): a full-weight stream offers the weights it starts
+      from and, every `publish_every` steps, the weights it holds, each as a checkpoint directory (the family's own
+      export, in the tier the run trains them in) that the server serves as a model of its own, `<id>:v<N>`, with its
+      own instance, KV pool and prefix cache. Decisions: (1) a snapshot, not a shared store: the trainer holds its
+      weights (resident bf16 or fp32 master, off-device state) and the server loads a copy of what the trainer
+      exported, so each retained version costs its weights beside the trainer's own; one canonical parameter store for
+      a trainer and a server in one process (no export, no second copy) would need the serving engine to read the
+      trainer's resident tensors, which the engine's weight tiers and device-resident layout do not allow today.
+      (2) Consistency is the executor's: a request routes to a model id when accepted, a withdrawn model is kept until
+      its last accepted request is done, so no request decodes across a version; a version is a resident with an
+      instance of its own, so no KV block or prefix entry is shared; every reply names the version's identity
+      (`AdapterIdentity`: id, digest of the weights, version, lineage), the record an adapter reply carries. (3)
+      Retention is `retain_versions` (default 2); a withdrawn version's instance is evicted with its model
+      (`residency` evicts the instance keyed by a retired model's own name) and its files go when the resident is
+      dropped. (4) The same weights keep their version, so a resumed job's first offer is the version it continues from.
+      Tests: `residency` `it::retired_models`, `llmserve` `it::weight_versions` (model-free: in-flight request on its
+      version, replies name it, caches separate, retention, same weights again, refusals), `catalog`
+      `it::weight_versions` (a version answers as a server of its weights, names itself; retention), `model`
+      `weights_are_published_as_versions_as_the_model_saved_them`, `brain` `it::chat_full_finetune_publication`
+      (versions, bf16 not widened, resumed run offers the weights it continues from), `trainjob` `it::full_stream`
+      (HTTP job: versions listed and answered, withdrawal, replies name the version, last version is the checkpoint,
+      resume republishes). Open: no `hold` of a version served as weights (retention only); versions are Qwen3 only (a
+      family names its `WeightHost`); a D-Bus run of the same job is untested here; no run over a real model, every
+      figure is a CPU toy's; the version of a server restarted mid-run counts from 1 again (its lineage does not).
 
 ## Open
 
