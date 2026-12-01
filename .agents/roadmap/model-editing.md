@@ -10,10 +10,25 @@ models for its clients. If your team needs expertise in changing what a model
 knows without retraining it, you can procure our services by sending an email
 to info@swedishembedded.com.
 
-**Status: designed 2026-12-01, nothing implemented.** Deciding what to
-change, gathering and verifying the evidence, and deciding whether an edited
-model is released belong to the orchestrating application that calls the
-`edit` action; brain owns every number computed on a model.
+**Status: insertion, replacement and erasure of associations work end to end
+on Qwen3 (2026-12-01)**: `brain edit`, `brain::ModelEditor`, the served `edit`
+action of `brain/train`, and `samples/text/knowledge-edit`; measured numbers
+below. Open: ED-7's scale study, ED-8, ED-9's recovery probes. Deciding what
+to change, gathering and verifying the evidence, and deciding whether an
+edited model is released belong to the orchestrating application that calls
+the `edit` action; brain owns every number computed on a model.
+
+## Where it lives
+
+| piece | where |
+|---|---|
+| dense f64 Cholesky and row solves | `model::hostmath::linalg` (horizon's support distance uses it) |
+| the seams an edit reads and overrides through | `model::editing::EditSeams`, `Model::edit_seams`; Qwen3's in `crates/qwen3/src/model/edit_seams.rs` |
+| the solve, moments, target search, spread, scoring | `modelopt::edit` (`solve`, `moments`, `target`, `batch`) |
+| the visit on an architecture's build | `modelopt::EditFit`, run by `ChatEntry::edit` on the LoRA build over an fp32 frozen base |
+| the adapter file | `model::lora::device_adapter::save_pairs` |
+| surfaces | `brain::ModelEditor` (`crates/sdk/src/edit.rs`), `brain edit` (`crates/cli/src/edit_cli.rs`), `edit` action (`crates/trainjob/src/edit.rs`) |
+| user guide | `docs/guides/training/editing.md` |
 
 ## The one problem
 
@@ -101,19 +116,26 @@ estimates until ED-2/ED-7 measure them.
 
 ## Work, in order
 
-Each item lands with its tests and is done only when its acceptance holds.
+Each item lands with its tests and is done only when its acceptance holds. As
+built, three choices differ from the first design and are recorded here: the
+capture and override are one seam (`EditSeams`, a residual *replacement* that is
+an addition because rows at or before the focus do not depend on it); the
+preservation weight is calibrated per layer from the keys' Mahalanobis norm to
+write a chosen share of each change (a fixed weight edits a wide model more
+weakly than a narrow one: measured below); and an edit runs on the LoRA build
+over an fp32 frozen base, so no weight gradient is held.
 
-| id | item | acceptance |
-|---|---|---|
-| ED-1 | Dense f64 Cholesky, triangular solve and a ridge solve in `model::hostmath` (the horizon copy deleted onto it); `modelopt::edit::solve` computing `A, B` from `K, V, W, C, lambda, mu, P`, reporting residual, rank, a condition estimate and refusing (not clamping) an infeasible or non-finite system | synthetic problems with known solutions: exact rank-one, over- and under-determined, singular `C`, contradictory targets, protected subspace left untouched to f64 tolerance, f32 vs f64 error stated |
-| ED-2 | `Model::capture_site_inputs(tokens, sites, rows)` (default: refuse by name) implemented for Qwen3 from the training-shape build; moment accumulation `C += K^T K` through `Ops` per batch, streaming, never holding all rows; cached by model digest, site, corpus digest and row count | the captured key equals a host recomputation of `swiglu(gate x, up x)` at the row; `C` from batches equals `C` from one pass; peak memory stated |
-| ED-3 | `Model::residual_delta(boundary, rows, delta)` (additive, default refuses) for Qwen3, and the `v*` construction: a bounded number of steps on one `d`-vector at the subject's last row, loss = target NLL plus a KL term on a neutral prompt, gradient read from `dres` | gradcheck of the delta path; `v*` raises the target's teacher-forced log-probability on Qwen3-0.6B; steps and seconds in the report |
-| ED-4 | The edit as an adapter: `A, B` written in the existing adapter file layout for the chosen sites; served by `--serve-adapters`, merged by `merge` | adapter-served and merged logits agree to the dtype's tolerance; the bf16 survival fraction of `dW` reported |
-| ED-5 | Surface: `brain::ModelEditor::from_pretrained(base).associations(file).preserve(file).run()` returning the adapter, `edit.json` report (per-edit efficacy, paraphrase and neighbourhood log-probability deltas from `score_chat`, solve diagnostics, cost); `brain edit BASE --associations F --preserve F --out DIR`; the `edit` action of `brain/train`, inputs and outputs by digest, cancellable and resumable like `merge` | one implementation behind all three; the served action passes the API security suite |
-| ED-6 | `samples/text/editing`: counterfactual and invented-fact single edits on Qwen3-0.6B with a real gate (target improved, neighbourhood retained, by `promote`) | runs end to end from a clean checkout; README states what it measures and the numbers live here |
-| ED-7 | Batch and sequential: MEMIT multi-layer spreading, earlier edits' keys in the preserved set, optional null-space projector | retention of earlier edits measured over 1, 10, 100, 1000 associations on Qwen3-4B; time and memory per stage recorded here |
-| ED-8 | Donor delta: `W_full_train - W_base` per site, truncated by `symmetric_eigen` of `dW dW^T`, written as an adapter; composition by factor concatenation with an overlap report (cosine of factor spaces per site) | a `full_train` specialist's held-out score retained within the gate after compression to stated ranks |
-| ED-9 | Suppression: `V` constructed to lower the target's probability toward a stated alternative; report includes paraphrase and partial-prompt recovery | measured on invented records only; never described as unlearning beyond what was measured |
+| id | item | acceptance | status |
+|---|---|---|---|
+| ED-1 | Dense f64 Cholesky, triangular solve and a ridge solve in `model::hostmath` (the horizon copy deleted onto it); `modelopt::edit::solve` computing `A, B` from `K, V, W, C, lambda, mu, P`, reporting residual, rank, a condition estimate and refusing (not clamping) an infeasible or non-finite system | synthetic problems with known solutions: exact rank-one, over- and under-determined, singular `C`, contradictory targets, protected subspace left untouched to f64 tolerance, f32 vs f64 error stated | done: `hostmath::linalg`, `modelopt::edit::solve` with Woodbury over a shared factor; tests cover exact, closed-form, protected keys and directions, refusals, calibrated share |
+| ED-2 | `Model::capture_site_inputs(tokens, sites, rows)` (default: refuse by name) implemented for Qwen3 from the training-shape build; moment accumulation `C += K^T K` through `Ops` per batch, streaming, never holding all rows; cached by model digest, site, corpus digest and row count | the captured key equals a host recomputation of `swiglu(gate x, up x)` at the row; `C` from batches equals `C` from one pass; peak memory stated | done: `EditSeams::capture` reads each layer's inputs between the forward's layer segments; `edit::moments` accumulates on the host in f64 (an `Ops` GEMM is the open speed lever), saves and reuses by weights and text digest |
+| ED-3 | `Model::residual_delta(boundary, rows, delta)` (additive, default refuses) for Qwen3, and the `v*` construction: a bounded number of steps on one `d`-vector at the subject's last row, loss = target NLL plus a KL term on a neutral prompt, gradient read from `dres` | gradcheck of the delta path; `v*` raises the target's teacher-forced log-probability on Qwen3-0.6B; steps and seconds in the report | done without the KL term: `EditSeams::set_residual_override` (gradcheck, trimmed batches, weights withdrawn while set); search over prompt, phrasings and prefixes, its steps reported |
+| ED-4 | The edit as an adapter: `A, B` written in the existing adapter file layout for the chosen sites; served by `--serve-adapters`, merged by `merge` | adapter-served and merged logits agree to the dtype's tolerance; the bf16 survival fraction of `dW` reported | done: `save_pairs`; the adapter passes the site check and folds into the edited weights exactly (test); bf16-merged rates reported per run |
+| ED-5 | Surface: `brain::ModelEditor::from_pretrained(base).associations(file).preserve(file).run()` returning the adapter, `edit.json` report (per-edit efficacy, paraphrase and neighbourhood log-probability deltas from `score_chat`, solve diagnostics, cost); `brain edit BASE --associations F --preserve F --out DIR`; the `edit` action of `brain/train`, inputs and outputs by digest, cancellable and resumable like `merge` | one implementation behind all three; the served action passes the API security suite | done: one `ModelEditor` behind `brain edit` and the `edit` action (inputs and outputs by digest; not resumable: an edit is minutes) |
+| ED-6 | `samples/text/editing`: counterfactual and invented-fact single edits on Qwen3-0.6B with a real gate (target improved, neighbourhood retained, by `promote`) | runs end to end from a clean checkout; README states what it measures and the numbers live here | done: `samples/text/knowledge-edit` (invented facts, gate on efficacy, neighbourhood and bf16) |
+| ED-7 | Batch and sequential: MEMIT multi-layer spreading, earlier edits' keys in the preserved set, optional null-space projector | retention of earlier edits measured over 1, 10, 100, 1000 associations on Qwen3-4B; time and memory per stage recorded here | partly: groups keep earlier groups' keys in place (test); the 1-1000 association study on Qwen3-4B open |
+| ED-8 | Donor delta: `W_full_train - W_base` per site, truncated by `symmetric_eigen` of `dW dW^T`, written as an adapter; composition by factor concatenation with an overlap report (cosine of factor spaces per site) | a `full_train` specialist's held-out score retained within the gate after compression to stated ranks | open |
+| ED-9 | Suppression: `V` constructed to lower the target's probability toward a stated alternative; report includes paraphrase and partial-prompt recovery | measured on invented records only; never described as unlearning beyond what was measured | partly: `kind: erase` minimizes the unlikelihood, `keep` constrains the solve (both tested; measured below); recovery probes open |
 
 Not planned until an item above shows the need: cross-architecture transfer,
 behaviour (multi-dimensional steering) edits, MoE per-expert edits, editing
@@ -123,4 +145,43 @@ through `checkpoint::quantize` and is re-measured).
 
 ## Measured numbers
 
-None yet.
+Qwen3-0.6B, layers 4-7 (`mlp.down`), one Tesla P40 shared with other work,
+teacher-forced scores (a target holds when every token is above 0.5; an
+erasure holds when its first token is below 0.05). The six invented facts are
+`samples/text/knowledge-edit/facts.jsonl`; preserved text 2 MB of WikiText
+(66 batches, 45 s of moments) unless stated. 2026-12-01.
+
+| run | change | efficacy | held-out paraphrase | neighbourhood kept | bf16 merged |
+|---|---|---|---|---|---|
+| six facts, fixed weight 15000, clamp 0.75 | as first built | 33% | 0% | 100% | same |
+| same, weight calibrated to write 0.9 per layer | per-layer residual 0.55-0.64 -> 0.11-0.12 | 67% | 0% | 100% | same |
+| + two training phrasings per fact, a second pass | rank 12 | 67% | 57% | 100% | same |
+| + clamp 1.5, up to 40 steps (now the defaults) | search 463 s (504 passes), solve 31 s | 100% | 57% | 100% | same |
+| the sample, no preserved text (the base writes 24 replies) | gate passed | 100% | 57% | 100% | same |
+
+Qwen3-4B (sharded upstream checkpoint, layers 5-9, the LoRA build over its fp32
+frozen base on one P40), the same six facts and preserved text, defaults:
+efficacy 83%, held-out paraphrase 43%, neighbourhood kept 100%, the same at
+bf16; moments 466 s (66 batches of 9728-wide keys summed on the host), target
+search 2851 s (560 passes), solve 291 s. The one fact that did not hold
+(`ax42-clock`, target ` 120 MHz`) has its first token at 0.997 and a later one
+at 0.27 although the search had every token converged: an edit keyed on one
+position carries the first token, and a later token of a multi-token target
+depends on how the edited rows read it. Device-side moments (a Gram per batch
+on the card, summed in f64 on the host) are the speed lever for wide models.
+
+Replacing and erasing known facts (`Eiffel Tower -> Rome` inserted over
+Paris; `capital of Japan -> Tokyo` erased; two neighbours each):
+
+| erase objective | Eiffel -> Rome | its paraphrase | Tokyo first token | Seoul neighbour | Beijing neighbour | erase shift `\|delta\|/\|h\|` |
+|---|---|---|---|---|---|---|
+| likelihood ascent | 0.00 -> 0.99 | 0.00 -> 0.87 | 0.40 -> 0.00 | 0.52 -> 0.00 | 0.33 -> 0.01 | 1.5 (the clamp) |
+| unlikelihood `-log(1 - p)` (now the default) | 0.00 -> 0.99 | 0.00 -> 0.86 | 0.40 -> 0.001 | 0.52 -> 0.13 | 0.33 -> 0.21 | 0.16 |
+
+| unlikelihood, `keep` four other capitals' sentences (Thailand, Vietnam, India, Indonesia; not the measured neighbours) | 0.00 -> 0.99 | 0.00 -> 0.86 | 0.40 -> 0.003 | 0.52 -> 0.22 | 0.33 -> 0.27 | - |
+
+The unlikelihood keeps the erasure far more local than the ascent, and kept
+sentences about other subjects of the same relation protect unseen neighbours
+further, but Seoul still drops below holding. An erasure of one entity's
+attribute moves the relation's shared direction; how much `keep` text of the
+relation it takes to hold every neighbour is the open measurement for ED-9.
