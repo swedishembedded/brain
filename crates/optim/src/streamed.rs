@@ -33,6 +33,7 @@ use paramstore::precision::{ParamPrecision, StateFormat, ValueDtype};
 
 use crate::codec::{rounding_key, Rounding, SlotKind, StateCodec};
 use crate::factored::{self, Factored, SqAccumulator};
+use crate::projected::{MomentTransport, ProjectedMoments, ProjectedShape, ProjectionScale};
 use crate::rule::{Rule, StepScalars};
 use crate::storage::{BlockStateStorage, Backing, OptimizerStateStorage, SlotPiece, StateLayout};
 
@@ -46,6 +47,23 @@ pub struct TensorSpec {
     /// ([`Rule::Adafactor`]) keeps as row and column statistics; `None` for a vector (or a rule with
     /// elementwise state). Tiles of such a tensor are whole rows.
     pub row_len: Option<usize>,
+    /// Set for a `[rows, width]` weight whose gradient is `S [rows, rank]` in a basis of `rank` input directions
+    /// ([`Rule::AdamW`] only). `numel` stays the weight's `rows * width`: the value and master are dense, the
+    /// moments are the host-resident [`ProjectedMoments`] (`rows * rank + rows` floats), and a gradient tile is
+    /// read from `S`, whole and from element 0.
+    pub projection: Option<ProjectedShape>,
+}
+
+impl TensorSpec {
+    /// The elementwise state slots of this tensor under `rule`: none for a projected tensor, whose moments are
+    /// [`ProjectedMoments`]. The master slot, when there is one, comes right after them.
+    fn moment_slots(&self, rule: &Rule) -> usize {
+        if self.projection.is_some() {
+            0
+        } else {
+            rule.slots().len()
+        }
+    }
 }
 
 /// Value and gradient access, in tiles. `start` is an element offset.
@@ -59,12 +77,27 @@ pub trait ParamTiles {
     fn write_grad(&mut self, tensor: usize, _start: usize, _grad: &[f32]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("tensor {tensor}: this store does not accept gradient writes")))
     }
+    /// `w += scale * U Q^T` for the elements `first .. first + w.len()` of projected tensor `tensor`, where `u` is its
+    /// whole `[rows, rank]` coefficient matrix and `Q` the basis its gradient was formed in. The basis belongs to
+    /// the store that formed the gradient; no `[rows, width]` update is ever built.
+    fn apply_projection(&mut self, tensor: usize, _first: usize, _w: &mut [f32], _u: &[f32], _scale: f32) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("tensor {tensor}: this store holds no projection basis")))
+    }
+    /// The exact bytes of projected tensor `tensor`'s basis, for a checkpoint; `None` while it has none.
+    fn projection_bytes(&self, _tensor: usize) -> Option<Vec<u8>> {
+        None
+    }
+    /// Install the basis a checkpoint recorded (the bytes [`Self::projection_bytes`] gave).
+    fn restore_projection(&mut self, tensor: usize, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("tensor {tensor}: this store cannot install a projection basis")))
+    }
 }
 
 /// Codecs of every slot of one tensor: the rule's slots (in `state` format)
 /// followed by the master slot if the precision has one.
-fn slot_codecs(rule: &Rule, p: &ParamPrecision) -> Vec<StateCodec> {
-    let mut v: Vec<StateCodec> = rule.slots().iter().map(|&kind| StateCodec { format: p.state, kind }).collect();
+fn slot_codecs(rule: &Rule, p: &ParamPrecision, projected: bool) -> Vec<StateCodec> {
+    // A projected tensor's moments are `ProjectedMoments` in host memory, not elementwise slots over `numel`.
+    let mut v: Vec<StateCodec> = if projected { Vec::new() } else { rule.slots().iter().map(|&kind| StateCodec { format: p.state, kind }).collect() };
     if let Some(f) = p.master.format() {
         v.push(StateCodec { format: f, kind: SlotKind::Signed });
     }
@@ -73,7 +106,7 @@ fn slot_codecs(rule: &Rule, p: &ParamPrecision) -> Vec<StateCodec> {
 
 /// The state layout for `rule` over `specs`.
 pub fn state_layout(rule: &Rule, specs: &[TensorSpec]) -> StateLayout {
-    let t: Vec<(usize, Vec<StateCodec>)> = specs.iter().map(|s| (s.numel, slot_codecs(rule, &s.precision))).collect();
+    let t: Vec<(usize, Vec<StateCodec>)> = specs.iter().map(|s| (s.numel, slot_codecs(rule, &s.precision, s.projection.is_some()))).collect();
     StateLayout::new(&t)
 }
 
@@ -299,6 +332,9 @@ pub struct StreamedOptimizer<S: OptimizerStateStorage> {
     master: Vec<f32>,
     /// Factored second-moment statistics, one per tensor, when the rule is [`Rule::Adafactor`]; empty otherwise.
     factored: Vec<Factored>,
+    /// Moments of the projected tensors (`Some` exactly where the spec has a projection).
+    projected: Vec<Option<ProjectedMoments>>,
+    projection_scale: ProjectionScale,
     phases: PhaseTimes,
 }
 
@@ -316,6 +352,16 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: an 8-bit master is not supported", s.name)));
             }
         }
+        for s in specs.iter().filter_map(|s| s.projection.map(|p| (s, p))).map(|(s, _)| s) {
+            let ProjectedShape { rows, rank } = s.projection.expect("filtered");
+            if !matches!(rule, Rule::AdamW { .. }) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: a projected tensor is updated by AdamW; the rule is {}", s.name, rule.name())));
+            }
+            if rows == 0 || rank == 0 || !s.numel.is_multiple_of(rows) || rank > s.numel / rows {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: projection of rank {rank} over {rows} rows does not fit {} elements", s.name, s.numel)));
+            }
+        }
+        let projected = specs.iter().map(|s| s.projection.map(ProjectedMoments::new)).collect();
         let factored = if matches!(rule, Rule::Adafactor { .. }) { specs.iter().map(|s| Factored::new(s.numel, s.row_len)).collect() } else { Vec::new() };
         Ok(StreamedOptimizer {
             rule,
@@ -329,6 +375,8 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
             st: [vec![0.0; tile], vec![0.0; tile]],
             master: vec![0.0; tile],
             factored,
+            projected,
+            projection_scale: ProjectionScale::default(),
             phases: PhaseTimes::default(),
         })
     }
@@ -350,7 +398,7 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
 
     /// Physical bytes of the optimiser state (scales included).
     pub fn state_physical_bytes(&self) -> u64 {
-        self.state.physical_bytes() + self.factored.iter().map(Factored::bytes).sum::<u64>()
+        self.state.physical_bytes() + self.factored.iter().map(Factored::bytes).sum::<u64>() + self.projected.iter().flatten().map(ProjectedMoments::bytes).sum::<u64>()
     }
 
     /// Append the factored statistics (none unless the rule is [`Rule::Adafactor`]) to a checkpoint's state stream.
@@ -361,6 +409,82 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
     /// Read back what [`Self::export_factored`] wrote.
     pub fn import_factored(&mut self, r: &mut dyn io::Read) -> io::Result<()> {
         self.factored.iter_mut().try_for_each(|f| factored::read_stats(f, r))
+    }
+
+    /// The factor `c` of the projected update `-lr c U Q^T`; set it before the first step of a run.
+    pub fn set_projection_scale(&mut self, scale: ProjectionScale) {
+        self.projection_scale = scale;
+    }
+
+    /// The moments of projected tensor `ti`; `None` for a dense tensor.
+    pub fn projected_moments(&self, ti: usize) -> Option<&ProjectedMoments> {
+        self.projected[ti].as_ref()
+    }
+
+    /// Move projected tensor `ti`'s first moment into a new basis (`overlap` is `Q_old^T Q_new`, `[rank, rank]`) or
+    /// reset it; the second moment is kept. Returns the fraction of the first moment's norm retained.
+    pub fn transport_projected(&mut self, ti: usize, overlap: &[f32], mode: MomentTransport) -> io::Result<f64> {
+        let name = &self.specs[ti].name;
+        let Some(moments) = self.projected[ti].as_mut() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name}: a dense tensor has no projected moments to transport")));
+        };
+        let rank = moments.shape().rank;
+        if overlap.len() != rank * rank {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name}: the overlap of two bases of rank {rank} is {} values, got {}", rank * rank, overlap.len())));
+        }
+        Ok(moments.transport(overlap, mode))
+    }
+
+    /// Whether any tensor is projected (its moments and basis then travel in a checkpoint's `projected.bin`).
+    pub fn has_projected(&self) -> bool {
+        self.projected.iter().any(Option::is_some)
+    }
+
+    /// Append the bases (as `params` holds them) and moments of the projected tensors to a checkpoint's state
+    /// stream: per tensor its shape, the basis bytes (length 0 while it has none) and the moments.
+    pub fn export_projected(&self, params: &dyn ParamTiles, w: &mut dyn io::Write) -> io::Result<()> {
+        for (ti, moments) in self.projected.iter().enumerate().filter_map(|(ti, m)| m.as_ref().map(|m| (ti, m))) {
+            let ProjectedShape { rows, rank } = moments.shape();
+            w.write_all(&(rows as u64).to_le_bytes())?;
+            w.write_all(&(rank as u64).to_le_bytes())?;
+            let basis = params.projection_bytes(ti).unwrap_or_default();
+            w.write_all(&(basis.len() as u64).to_le_bytes())?;
+            w.write_all(&basis)?;
+            moments.write(w)?;
+        }
+        Ok(())
+    }
+
+    /// Read back what [`Self::export_projected`] wrote, installing each basis into `params`. The stream is checked
+    /// against this run's shapes before anything is allocated from it.
+    pub fn import_projected(&mut self, params: &mut dyn ParamTiles, r: &mut dyn io::Read) -> io::Result<()> {
+        let bad = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+        let word = |r: &mut dyn io::Read| -> io::Result<u64> {
+            let mut b = [0u8; 8];
+            r.read_exact(&mut b)?;
+            Ok(u64::from_le_bytes(b))
+        };
+        for ti in 0..self.projected.len() {
+            let Some(moments) = self.projected[ti].as_mut() else { continue };
+            let ProjectedShape { rows, rank } = moments.shape();
+            let (got_rows, got_rank) = (word(r)?, word(r)?);
+            if (got_rows, got_rank) != (rows as u64, rank as u64) {
+                return Err(bad(format!("{}: projected state of {got_rows} rows at rank {got_rank}, this run has {rows} at rank {rank}", self.specs[ti].name)));
+            }
+            let len = word(r)?;
+            // A basis is `rank * width` floats and a short header; anything larger is not this tensor's.
+            let bound = 4 * (rank * (self.specs[ti].numel / rows)) as u64 + 1024;
+            if len > bound {
+                return Err(bad(format!("{}: a {len}-byte basis exceeds the {bound} bytes a rank {rank} basis of this tensor can take", self.specs[ti].name)));
+            }
+            let mut basis = vec![0u8; len as usize];
+            r.read_exact(&mut basis)?;
+            if !basis.is_empty() {
+                params.restore_projection(ti, &basis)?;
+            }
+            moments.read(r)?;
+        }
+        Ok(())
     }
 
     pub fn step_count(&self) -> u32 {
@@ -398,7 +522,7 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
     }
 
     fn master_slot(&self, ti: usize) -> Option<usize> {
-        self.specs[ti].precision.master.format().map(|_| self.rule.slots().len())
+        self.specs[ti].precision.master.format().map(|_| self.specs[ti].moment_slots(&self.rule))
     }
 
     /// Seed every master slot from the current values. Call once on a fresh
@@ -423,7 +547,7 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
     }
 
     fn seed_master_tile(specs: &[TensorSpec], state: &mut S, seed: u64, rule: &Rule, ti: usize, start: usize, vals: &[f32]) -> io::Result<()> {
-        let Some(slot) = specs[ti].precision.master.format().map(|_| rule.slots().len()) else { return Ok(()) };
+        let Some(slot) = specs[ti].precision.master.format().map(|_| specs[ti].moment_slots(rule)) else { return Ok(()) };
         let rnd = Rounding { stochastic: specs[ti].precision.stochastic_rounding, key: rounding_key(seed, 0, ti, slot) };
         state.write_tile(ti, slot, start, vals, rnd)
     }
@@ -458,7 +582,8 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
     pub fn grad_sum_sq(&mut self, params: &mut dyn ParamTiles) -> io::Result<f64> {
         let mut acc = 0f64;
         for ti in 0..self.specs.len() {
-            let numel = self.specs[ti].numel;
+            // A projected tensor's gradient is `S`, and `||S||` is the norm of its dense projected gradient.
+            let numel = self.specs[ti].projection.map_or(self.specs[ti].numel, |p| p.rows * p.rank);
             for start in (0..numel).step_by(self.tile) {
                 let n = self.tile.min(numel - start);
                 params.read_grad(ti, start, &mut self.g[..n])?;
@@ -500,6 +625,9 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
     /// gradient multiplied by `grad_multiplier`. Reads the tensor's value (or
     /// master), gradient and state, writes state, master and value.
     pub fn update_tensor(&mut self, params: &mut dyn ParamTiles, ti: usize, lr: f32, grad_multiplier: f32) -> io::Result<()> {
+        if self.specs[ti].projection.is_some() {
+            return self.update_projected(params, ti, lr, grad_multiplier);
+        }
         if let Rule::Adafactor { decay, eps, clip_threshold, wd } = self.rule {
             return self.update_factored(params, ti, lr, grad_multiplier, (decay, eps, clip_threshold, wd));
         }
@@ -602,6 +730,44 @@ fn lap(since: std::time::Instant, phase: &mut std::time::Duration) -> std::time:
 }
 
 impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
+    /// AdamW in the basis on projected tensor `ti`: fold the gradient `S` (read whole, `rows * rank` floats) into the
+    /// moments to get `U`, then walk the weight (its master where it has one) in tiles, applying the decoupled decay
+    /// and `-lr c U Q^T`. No `[rows, width]` update is ever built: the tile is the only buffer.
+    fn update_projected(&mut self, params: &mut dyn ParamTiles, ti: usize, lr: f32, mult: f32) -> io::Result<()> {
+        let Rule::AdamW { adam, wd } = self.rule else { unreachable!("StreamedOptimizer::new refuses a projected tensor under another rule") };
+        let ProjectedShape { rows, rank } = self.specs[ti].projection.expect("dispatched on the projection");
+        let numel = self.specs[ti].numel;
+        let c = self.projection_scale.value(numel / rows, rank);
+        let mut u = vec![0f32; rows * rank];
+        for start in (0..u.len()).step_by(self.tile) {
+            let n = self.tile.min(u.len() - start);
+            params.read_grad(ti, start, &mut u[start..start + n])?;
+        }
+        u.iter_mut().for_each(|g| *g *= mult);
+        self.projected[ti].as_mut().expect("a projected tensor has moments").precondition(&adam, self.step, &mut u);
+
+        let prec = self.specs[ti].precision;
+        let master_slot = self.master_slot(ti);
+        let sr = prec.stochastic_rounding;
+        for start in (0..numel).step_by(self.tile) {
+            let n = self.tile.min(numel - start);
+            match master_slot {
+                Some(ms) => self.state.read_tile(ti, ms, start, &mut self.w[..n])?,
+                None => params.read_value(ti, start, &mut self.w[..n])?,
+            }
+            self.w[..n].iter_mut().for_each(|w| *w -= lr * wd * *w);
+            params.apply_projection(ti, start, &mut self.w[..n], &u, -lr * c)?;
+            if let Some(ms) = master_slot {
+                let rnd = Rounding { stochastic: sr, key: rounding_key(self.seed, self.step, ti, ms) };
+                self.master[..n].copy_from_slice(&self.w[..n]);
+                self.state.write_tile(ti, ms, start, &self.master[..n], rnd)?;
+            }
+            let vr = Rounding { stochastic: sr && prec.value != ValueDtype::F32, key: rounding_key(self.seed, self.step, ti, VALUE_ROUNDING_SLOT) };
+            params.write_value(ti, start, &self.w[..n], vr)?;
+        }
+        Ok(())
+    }
+
     /// Tile length for tensor `ti`: the optimiser's tile, a whole number of rows for a factored matrix.
     fn row_tile(&self, ti: usize) -> usize {
         match self.specs[ti].row_len {
@@ -675,6 +841,7 @@ mod tests {
             numel,
             precision: ParamPrecision { value, grad: GradDtype::F32, state, master, stochastic_rounding: false },
             row_len: None,
+            projection: None,
         }
     }
 

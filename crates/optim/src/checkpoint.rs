@@ -6,7 +6,7 @@
 // info@swedishembedded.com.
 
 //! Transactional training checkpoint: values, optimiser state (moments and
-//! masters), step, schedule and rounding seed, committed atomically.
+//! masters, the moments and bases of projected tensors), step, schedule and rounding seed, committed atomically.
 //!
 //! # Protocol
 //!
@@ -149,7 +149,13 @@ impl CheckpointDir {
         Value::Array(
             opt.specs()
                 .iter()
-                .map(|s| json!({"name": s.name, "numel": s.numel, "precision": format!("{:?}", s.precision)}))
+                .map(|s| {
+                    let mut t = json!({"name": s.name, "numel": s.numel, "precision": format!("{:?}", s.precision)});
+                    if let Some(p) = s.projection {
+                        t["projection"] = json!({"rows": p.rows, "rank": p.rank});
+                    }
+                    t
+                })
                 .collect(),
         )
     }
@@ -234,6 +240,11 @@ impl CheckpointDir {
             let (flen, fhash) = write("factored.bin", &mut |w| opt.export_factored(w))?;
             files["factored.bin"] = json!({"len": flen, "fnv": format!("{fhash:016x}")});
         }
+        // The moments and bases of projected tensors.
+        if opt.has_projected() {
+            let (plen, phash) = write("projected.bin", &mut |w| opt.export_projected(params, w))?;
+            files["projected.bin"] = json!({"len": plen, "fnv": format!("{phash:016x}")});
+        }
         if stop < Stage::MetaWritten {
             return Ok(tmp);
         }
@@ -289,7 +300,7 @@ impl CheckpointDir {
             return Err(bad(format!("{}: rule or tensor table differs from this run", dir.display())));
         }
         let factored = opt.rule().slots().is_empty();
-        for name in ["values.bin", "state.bin"].into_iter().chain(factored.then_some("factored.bin")) {
+        for name in ["values.bin", "state.bin"].into_iter().chain(factored.then_some("factored.bin")).chain(opt.has_projected().then_some("projected.bin")) {
             let (len, hash) = hash_file(&dir.join(name))?;
             let f = &meta["files"][name];
             if f["len"] != len || f["fnv"] != format!("{hash:016x}") {
@@ -351,6 +362,9 @@ impl CheckpointDir {
             opt.state_mut().import(&mut BufReader::with_capacity(IO_CHUNK, File::open(dir.join("state.bin"))?))?;
             if opt.rule().slots().is_empty() {
                 opt.import_factored(&mut BufReader::with_capacity(IO_CHUNK, File::open(dir.join("factored.bin"))?))?;
+            }
+            if opt.has_projected() {
+                opt.import_projected(params, &mut BufReader::with_capacity(IO_CHUNK, File::open(dir.join("projected.bin"))?))?;
             }
             let run = RunState {
                 step: meta["step"].as_u64().ok_or_else(|| bad("step".into()))? as u32,

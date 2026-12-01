@@ -78,6 +78,7 @@ pub mod deferred;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod encoded;
 pub mod factored;
+pub mod projected;
 pub mod rule;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod checkpoint;

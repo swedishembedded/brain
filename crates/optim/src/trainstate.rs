@@ -17,7 +17,7 @@
 //!
 //! ```ignore
 //! let mut ts = TrainState::create(TrainStateConfig { manifest, policy, rule, seed: None,
-//!                                                  tile_elems: 1 << 16, state_dir: None, row_len: vec![] })?;
+//!                                                  tile_elems: 1 << 16, state_dir: None, row_len: vec![], projected: vec![] })?;
 //! println!("{}", ts.report());
 //! let _ = ts.step(&mut params, lr, Some(1.0), 1.0)?;
 //! ts.commit(&ckpt_dir, &mut params, &run)?;
@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use paramstore::precision::{ParamBytes, PrecisionPolicy};
 
 use crate::checkpoint::{CheckpointDir, RunState};
+use crate::projected::{MomentTransport, ProjectedMoments, ProjectedShape, ProjectionScale};
 use crate::rule::Rule;
 use crate::storage::{BlockStateStorage, FileBacking, MemBacking, OptimizerStateStorage};
 use crate::streamed::{effective_tile, state_layout, ParamTiles, StepReport, StreamedOptimizer, TensorSpec};
@@ -47,6 +48,9 @@ pub struct TrainStateConfig {
     /// `(name, row length)` of the matrices a factored rule ([`Rule::Adafactor`]) keeps row and column statistics
     /// for; a tensor not listed is treated as a vector. Ignored by elementwise rules.
     pub row_len: Vec<(String, usize)>,
+    /// `(name, shape)` of the tensors whose gradient is `S [rows, rank]` in a basis ([`Rule::AdamW`] only): their
+    /// moments are [`ProjectedMoments`] and the manifest's `numel` is the dense weight's.
+    pub projected: Vec<(String, ProjectedShape)>,
 }
 
 pub struct TrainState {
@@ -95,6 +99,7 @@ impl TrainState {
                 numel: *numel,
                 precision: cfg.policy.resolve(name, *numel).precision,
                 row_len: cfg.row_len.iter().find(|(n, _)| n == name).map(|(_, k)| *k).filter(|_| matches!(cfg.rule, Rule::Adafactor { .. })),
+                projection: cfg.projected.iter().find(|(n, _)| n == name).map(|(_, shape)| *shape),
             })
             .collect();
         let (policy_report, bytes) = cfg.policy.report(&cfg.manifest, cfg.rule.slots().len());
@@ -208,6 +213,22 @@ impl TrainState {
         Ok(run)
     }
 
+    /// The factor `c` of the projected update `-lr c U Q^T` (default `sqrt(width / rank)`).
+    pub fn set_projection_scale(&mut self, scale: ProjectionScale) {
+        self.opt.set_projection_scale(scale);
+    }
+
+    /// The moments of projected tensor `ti`; `None` for a dense tensor.
+    pub fn projected_moments(&self, ti: usize) -> Option<&ProjectedMoments> {
+        self.opt.projected_moments(ti)
+    }
+
+    /// Carry projected tensor `ti`'s first moment into a new basis, or reset it: see
+    /// [`StreamedOptimizer::transport_projected`].
+    pub fn transport_projected(&mut self, ti: usize, overlap: &[f32], mode: MomentTransport) -> io::Result<f64> {
+        self.opt.transport_projected(ti, overlap, mode)
+    }
+
     /// Use `rule` from the next step on; it must keep the same state slots.
     pub fn set_rule(&mut self, rule: Rule) {
         self.opt.set_rule(rule);
@@ -276,6 +297,7 @@ mod tests {
             tile_elems: 100,
             state_dir: None,
             row_len: Vec::new(),
+            projected: Vec::new(),
         })
         .unwrap();
         let report = ts.report();

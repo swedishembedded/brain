@@ -886,6 +886,7 @@ impl ResidentFullFt {
             tile_elems: tile,
             state_dir: cfg.state_dir.clone(),
             row_len: specs.iter().map(|s| (s.name.clone(), s.k as usize)).collect(),
+            projected: Vec::new(),
         })
         .map_err(|e| e.to_string())?;
         gpu_core::profile::stage_time("resident build: allocate and fault in the master and optimizer state", state_clock);

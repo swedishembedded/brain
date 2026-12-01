@@ -25,7 +25,7 @@ use paramstore::precision::{MasterPolicy, ParamPrecision, StateFormat};
 fn rate(rule: Rule, state: StateFormat, master: MasterPolicy, n: usize) -> f64 {
     let tile = 1 << 23;
     let precision = ParamPrecision { state, master, ..ParamPrecision::FP32 };
-    let specs = vec![TensorSpec { name: "w".into(), numel: n, precision, row_len: matches!(rule, Rule::Adafactor { .. }).then_some(1024) }];
+    let specs = vec![TensorSpec { name: "w".into(), numel: n, precision, row_len: matches!(rule, Rule::Adafactor { .. }).then_some(1024), projection: None }];
     let layout = state_layout(&rule, &specs);
     let st = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), tile * 2).unwrap();
     let mut opt = StreamedOptimizer::new(rule, specs, st, 1, tile).unwrap();

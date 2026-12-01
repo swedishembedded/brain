@@ -67,7 +67,7 @@ impl HostAdam {
         if precision.value != ValueDtype::F32 || precision.master != MasterPolicy::None {
             return Err(format!("a host optimizer updates the f32 host value with no master copy; got {precision:?}"));
         }
-        let specs: Vec<TensorSpec> = params.iter().map(|(name, numel)| TensorSpec { name: name.clone(), numel: *numel, precision, row_len: None }).collect();
+        let specs: Vec<TensorSpec> = params.iter().map(|(name, numel)| TensorSpec { name: name.clone(), numel: *numel, precision, row_len: None, projection: None }).collect();
         let rule = Rule::AdamW { adam: crate::Adam::default(), wd: 0.0 };
         let layout = state_layout(&rule, &specs);
         let state = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), TILE).map_err(|e| e.to_string())?;

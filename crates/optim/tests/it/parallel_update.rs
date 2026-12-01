@@ -21,7 +21,7 @@ fn a_large_tile_updates_on_several_threads_with_the_serial_result() {
     let tile = 1 << 18;
     let adam = Adam { beta1: 0.9, beta2: 0.99, eps: 1e-6 };
     let rule = Rule::AdamW { adam, wd: 0.01 };
-    let specs = vec![TensorSpec { name: "w".into(), numel: n, precision: ParamPrecision::FP32, row_len: None }];
+    let specs = vec![TensorSpec { name: "w".into(), numel: n, precision: ParamPrecision::FP32, row_len: None, projection: None }];
     let layout = state_layout(&rule, &specs);
     let st = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), tile).unwrap();
     let mut opt = StreamedOptimizer::new(rule, specs, st, 1, tile).unwrap();

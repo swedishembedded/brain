@@ -44,7 +44,7 @@ const STEPS: u32 = 3;
 /// Three steps of AdamW on a fixed task over `backing`; returns the final values and the raw state bytes.
 fn run<B: Backing>(backing: impl Fn(u64) -> B, precision: ParamPrecision) -> (Vec<f32>, Vec<u8>) {
     let rule = Rule::AdamW { adam: Adam { beta1: 0.9, beta2: 0.99, eps: 1e-6 }, wd: 0.01 };
-    let specs = vec![TensorSpec { name: "w".into(), numel: N, precision, row_len: None }];
+    let specs = vec![TensorSpec { name: "w".into(), numel: N, precision, row_len: None, projection: None }];
     let layout = state_layout(&rule, &specs);
     let state = BlockStateStorage::new(layout.clone(), backing(layout.total_bytes()), TILE).unwrap();
     let mut opt = StreamedOptimizer::new(rule, specs, state, 7, TILE).unwrap();
@@ -99,7 +99,7 @@ fn seeding_a_master_tile_by_tile_equals_seeding_it_from_the_store() {
     let precision = ParamPrecision { value: ValueDtype::F32, grad: GradDtype::F32, state: StateFormat::F32, master: MasterPolicy::Bf16, stochastic_rounding: true };
     let rule = Rule::AdamW { adam: Adam::default(), wd: 0.0 };
     let build = || {
-        let specs = vec![TensorSpec { name: "w".into(), numel: N, precision, row_len: None }];
+        let specs = vec![TensorSpec { name: "w".into(), numel: N, precision, row_len: None, projection: None }];
         let layout = state_layout(&rule, &specs);
         let state = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), TILE).unwrap();
         StreamedOptimizer::new(rule, specs, state, 3, TILE).unwrap()

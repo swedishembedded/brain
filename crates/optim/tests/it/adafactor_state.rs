@@ -49,7 +49,7 @@ struct Rig {
 
 fn rig(rule: Rule, row_len: Option<usize>, master: MasterPolicy, tile: usize) -> Rig {
     let precision = ParamPrecision { master, ..ParamPrecision::FP32 };
-    let specs = vec![TensorSpec { name: "w".into(), numel: N, precision, row_len }];
+    let specs = vec![TensorSpec { name: "w".into(), numel: N, precision, row_len, projection: None }];
     let layout = state_layout(&rule, &specs);
     let st = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), 8192).unwrap();
     let opt = StreamedOptimizer::new(rule, specs, st, 5, tile).unwrap();

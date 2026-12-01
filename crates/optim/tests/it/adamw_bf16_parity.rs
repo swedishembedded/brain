@@ -50,7 +50,7 @@ fn run(gpu: &Gpu, sr: bool, clip: Option<f32>, tol: f32) {
     opt.set_rounding_seed(seed);
 
     let rule = Rule::AdamW { adam, wd };
-    let specs = vec![TensorSpec { name: "w".into(), numel: n, precision: bf16(sr), row_len: None }];
+    let specs = vec![TensorSpec { name: "w".into(), numel: n, precision: bf16(sr), row_len: None, projection: None }];
     let layout = state_layout(&rule, &specs);
     let st = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), 256).unwrap();
     let mut host = StreamedOptimizer::new(rule, specs, st, seed, 256).unwrap();
