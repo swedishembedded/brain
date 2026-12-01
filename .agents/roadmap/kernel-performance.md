@@ -7054,7 +7054,7 @@ prefill classes against 17. Serialised dequantisation is not what holds the kern
 landed. Next is a profile (one block an SM and the `ldmatrix` traffic are the remaining suspects), not another guess.
 
 **Profile and the two-blocks-an-SM build (2026-12-02).** Nsight Compute 2024.1 (run inside the image with the host's
-CUDA 12.4 tree bound at `/opt/cuda124`; profiling a containerised process from the host never attaches), M=1024
+CUDA 12.4 tree bound into the container; profiling a containerised process from the host never attaches), M=1024
 K=5120 N=17408: `matmul_i8_dq_mma` runs the tensor pipe at 46.0 % of its active cycles, with 0.32 eligible warps a
 scheduler and no eligible warp in 75.8 % of cycles (one block an SM, 168 registers, 12.5 % occupancy): latency-bound,
 as a first-principles review predicted (about 2130 SM clocks a 64-deep k-tile against a 1024-clock tensor floor: the

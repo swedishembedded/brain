@@ -28,7 +28,7 @@ Scope: making brain execute models with hundreds of billions of parameters acros
 | phase | gate | state |
 |---|---|---|
 | 0 measurement foundation | hardware, topology and NCCL measured on the allocation; result records; report builds | in progress: record contract and report in; ceilings, topology, NVLink and 2-/3-node IB collectives measured (pilots); gaps below |
-| 1 architecture correctness | operator gradchecks; tiny V4.1 with every mechanism parity-gated against the reference | open: arch id reserved (`deepseek41`), not registered |
+| 1 architecture correctness | operator gradchecks; tiny V4.1 with every mechanism parity-gated against the reference | text path passed 2026-12-02: the tiny model assembled from shared ops matches all 2901 reference taps and the logits at prefill and 6 decode steps, fp32 and fake-quant runs (`deepseek41/tests/it/forward.rs`); open: vision tower, DSpark head, a device-resident forward |
 | 2 distributed execution | tiny model equal across TP/EP/PP/DP arrangements | open: the grid and the arrangement planner exist; no expert/context/pipeline execution yet |
 | 3 first real-model inference | full checkpoint, coverage 100 %, parity vs reference activations on A100 | open: checkpoint download running |
 | 4 efficient training | real-weight LoRA/QLoRA, then full-parameter, learning on held-out data | open |
