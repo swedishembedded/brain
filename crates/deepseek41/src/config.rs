@@ -490,10 +490,13 @@ impl Deepseek41Config {
         ] {
             finite_positive(field, x)?;
         }
-        if t.max_position_embeddings == 0 || t.rope_scaling.original_max_position_embeddings == 0 || t.rope_scaling.original_max_position_embeddings > t.max_position_embeddings {
+        // `original_max_position_embeddings` is only YaRN's correction length: the reference applies YaRN on every
+        // compressed layer whatever the context (`model.py` `precompute_freqs_cis`), so it may exceed
+        // `max_position_embeddings` (the tiny reference configuration: 65536 over 64).
+        if t.max_position_embeddings == 0 || t.rope_scaling.original_max_position_embeddings == 0 {
             return Err(ConfigError::invalid(
                 "text_config.rope_scaling.original_max_position_embeddings",
-                format!("{} must be positive and at most max_position_embeddings {}", t.rope_scaling.original_max_position_embeddings, t.max_position_embeddings),
+                format!("{} and max_position_embeddings {} must be positive", t.rope_scaling.original_max_position_embeddings, t.max_position_embeddings),
             ));
         }
 

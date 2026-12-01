@@ -17,6 +17,7 @@
 
 mod config;
 mod encoding;
+mod forward;
 mod fixture;
 mod index;
 mod manifest;

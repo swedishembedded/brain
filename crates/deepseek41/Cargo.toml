@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, two-way checkpoint coverage, and the conversation encoding and reply parser."
+description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, two-way checkpoint coverage, the conversation encoding and reply parser, the checkpoint loader and the text forward."
 
 [lib]
 name = "deepseek41"
@@ -17,6 +17,10 @@ path = "src/lib.rs"
 brain-checkpoint.workspace = true
 # The shared chat machinery: `pyjson` (Python `json.dumps` with key order), the DSML reply reader and `ChatScanner`.
 brain-data.workspace = true
+# The shared operations the forward is wired from, the device they dispatch on and the kernel sources it registers.
+brain-model.workspace = true
+brain-gpu-core.workspace = true
+brain-kernels.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 

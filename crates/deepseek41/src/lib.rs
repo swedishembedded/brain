@@ -16,15 +16,19 @@
 //!   total, and the per-shard header check (dtype and shape of every tensor a shard holds);
 //! - [`encoding`]: the conversation encoding (messages, tools, images, thinking mode and the numeric reasoning effort
 //!   to prompt text), a port of the release's `encoding/encoding.py`;
-//! - [`reply`]: a generated reply read back into reasoning, content and DSML tool calls, strictly or streaming.
-//!
-//! Nothing here runs the model: there is no forward yet.
+//! - [`reply`]: a generated reply read back into reasoning, content and DSML tool calls, strictly or streaming;
+//! - [`weights`]: a checkpoint loaded through the manifest (two-way coverage, stored dtype and shape checked, decoded
+//!   by the manifest's encodings);
+//! - [`forward`]: the text forward wired from the shared `model` operations, prefill and single-token decode with
+//!   their caches, every stage tapped under the reference goldens' names.
 
 pub mod config;
 pub mod encoding;
+pub mod forward;
 pub mod index;
 pub mod manifest;
 pub mod reply;
+pub mod weights;
 
 pub use config::{ConfigError, Deepseek41Config};
 pub use index::CheckpointIndex;

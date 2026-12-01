@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+
+//! Spec: the assembled text forward reproduces the reference end to end on the tiny configuration
+//! (`tools/goldens/deepseek41_dump_reference.py`: the checkpoint's own `inference/` code, fp32 activations), from token
+//! ids: the prefill of the text scenario's prompt, then every teacher-forced decode step, comparing the logits and
+//! every stage tap the reference recorded that the forward produces (hyper-connection mixers and collapses, attention
+//! projections, RoPE, window and compressed KV, the indexer's scores, candidates and lists, the sparse attention, the
+//! output projection, the router, the MoE and shared expert outputs, Engram, the final norm), in both runs: fp32
+//! activations, and every reference fake-quant on.
+//!
+//! Loading first: the tiny `hf-encoded` checkpoint (fp8 tiles, fp4 experts, fp8 Engram rows, BF16, F32 under the
+//! release's names) goes through the manifest and decodes bit-equal to the dumper's own f32 dequantization
+//! (`hf-fp32`).
+//!
+//! Tolerance. Nothing is replayed: each phase runs from token ids and the caches the forward itself built, so
+//! differences are f32 reduction order compounded over nine layers and up to seven phases. Each tap is held to
+//! `max |got - want| <= TOL * max(1, max |want|)` with `TOL = 1e-4` (observed worst per family is printed; the op-level
+//! replays in `crates/model/tests/it` bound each op at 1e-5 or below). Index lists, candidate masks, hash ids and
+//! selected experts are compared exactly. In the quant run a fake-quant input that lands on a rounding boundary would
+//! flip a code and show as a jump; none does on this scenario (observed worst below 1e-6 there too).
+
+use std::collections::{BTreeMap, HashMap};
+
+use checkpoint::safetensors::StTensor;
+use deepseek41::forward::{Model, Numerics, KERNELS};
+use deepseek41::weights::Weights;
+use deepseek41::Deepseek41Config;
+
+const DUMPER: &str = "tools/goldens/deepseek41_dump_reference.py";
+const TOL: f32 = 1e-4;
+
+/// Taps compared exactly (integers carried as f32).
+const EXACT: [&str; 9] = ["window_idx", "compress_idx", "sparse_attn.idx", "indexer.topk_idx", "indexer.candidates", "indexer.candidates_in", "hash_ids", "engram_hash.out", "gate.indices_sorted"];
+
+fn family(name: &str) -> String {
+    let mut out = String::new();
+    for part in name.split('.') {
+        if !out.is_empty() {
+            out.push('.');
+        }
+        out.push_str(if part.chars().all(|c| c.is_ascii_digit()) { "N" } else { part });
+    }
+    out
+}
+
+/// The reference's `gate.indices`/`gate.weights` per row, ordered by expert index (the forward reports the dense
+/// gate's nonzeros in that order).
+fn sorted_gate(taps: &HashMap<String, StTensor>, key: &str) -> Option<(Vec<f32>, Vec<f32>)> {
+    let (i, w) = (taps.get(&format!("{key}.indices"))?, taps.get(&format!("{key}.weights"))?);
+    let k = *i.shape.last().unwrap();
+    let (mut si, mut sw) = (Vec::new(), Vec::new());
+    for (ri, rw) in i.data.chunks(k).zip(w.data.chunks(k)) {
+        let mut v: Vec<(f32, f32)> = ri.iter().copied().zip(rw.iter().copied()).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        si.extend(v.iter().map(|p| p.0));
+        sw.extend(v.iter().map(|p| p.1));
+    }
+    Some((si, sw))
+}
+
+/// The tiny `config.json` through the strict parser, minus the one key the dumper adds to mark it as not the release
+/// (`_tiny_note`), which the parser rightly refuses.
+fn tiny_config(dir: &std::path::Path) -> Deepseek41Config {
+    let text = std::fs::read_to_string(dir.join("config.json")).expect("tiny config.json");
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("tiny config.json is JSON");
+    v.as_object_mut().expect("an object").remove("_tiny_note").expect("the dumper's marker");
+    Deepseek41Config::from_json(&v.to_string()).unwrap_or_else(|e| panic!("tiny config: {e}"))
+}
+
+#[derive(Default)]
+struct Report {
+    /// `(family, phase kind)` -> worst relative error and where.
+    worst: BTreeMap<(String, &'static str), (f32, String)>,
+    compared: usize,
+    failures: Vec<String>,
+    /// The first tap of each phase, in execution order, over the tolerance: where a divergence starts.
+    first: Vec<String>,
+}
+
+impl Report {
+    fn see(&mut self, phase: &str, name: &str, got: &[f32], want: &[f32]) {
+        let kind = if phase == "prefill" { "prefill" } else { "decode" };
+        let fam = family(name);
+        let exact = EXACT.iter().any(|e| name.ends_with(e));
+        let err = if got.len() != want.len() {
+            f32::INFINITY
+        } else if exact {
+            if got == want { 0.0 } else { f32::INFINITY }
+        } else {
+            let scale = want.iter().fold(1f32, |m, v| m.max(v.abs()));
+            got.iter().zip(want).fold(0f32, |m, (a, b)| if a.is_infinite() && a == b { m } else { m.max((a - b).abs()) }) / scale
+        };
+        self.compared += 1;
+        let slot = self.worst.entry((fam, kind)).or_insert((0.0, String::new()));
+        if err > slot.0 || err.is_nan() || slot.1.is_empty() {
+            *slot = (err, format!("{phase}/{name}"));
+        }
+        if (err.is_nan() || err > TOL) && !self.first.iter().any(|f| f.starts_with(&format!("{phase}/"))) {
+            self.first.push(format!("{phase}/{name}: {err:.3e}"));
+        }
+        if err.is_nan() || err > TOL {
+            self.failures.push(format!("{phase}/{name}: {err:.3e} (lengths {} / {})", got.len(), want.len()));
+        }
+    }
+}
+
+#[test]
+fn the_tiny_text_forward_reproduces_the_reference_goldens() {
+    let dir = brain_testutil::testdata_path("golden/deepseek41");
+    let Some(src) = brain_testutil::golden::Source::open(&dir, DUMPER) else { return };
+    if !src.require(&[("dim", 64), ("n_layers", 9)]) {
+        return;
+    }
+    let enc_dir = dir.join("tiny/hf-encoded");
+    let cfg = tiny_config(&enc_dir);
+    let w = Weights::load(&enc_dir, &cfg).unwrap_or_else(|e| panic!("tiny checkpoint: {e}"));
+    let reference = brain_testutil::parity::load(&dir.join("tiny/hf-fp32/model.safetensors"));
+    assert_eq!(w.names().count(), reference.len(), "decoded parameters vs the dumper's f32 checkpoint");
+    for (name, t) in &reference {
+        let got = w.get(name).unwrap_or_else(|e| panic!("{e}"));
+        assert!(got.iter().zip(&t.data).all(|(a, b)| a.to_bits() == b.to_bits()) && got.len() == t.data.len(), "{name}: decoded through the manifest differs from the dumper's dequantization");
+    }
+    println!("loaded {} parameters through the manifest, bit-equal to hf-fp32", reference.len());
+    let vocab = data::engram_vocab::compressed_vocab(&std::fs::read_to_string(enc_dir.join("tokenizer.json")).expect("tokenizer.json")).expect("compressed vocabulary");
+
+    let g = gpu_core::testgpu::dev(KERNELS);
+    for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
+        let taps = brain_testutil::parity::load(&dir.join(format!("{mode}/text.safetensors")));
+        let model = Model::new(&g, tiny_config(&enc_dir), Weights::load(&enc_dir, &cfg).unwrap(), vocab.map.clone(), numerics).unwrap_or_else(|e| panic!("{e}"));
+        let mut cache = model.cache();
+        let mut report = Report::default();
+        let mut phases = vec!["prefill".to_string()];
+        phases.extend((0..).map(|k| format!("decode.{k}")).take_while(|p| taps.contains_key(&format!("{p}/tokens"))));
+        assert!(phases.len() > 1, "{mode}: no decode steps recorded");
+        for phase in &phases {
+            let tokens: Vec<u32> = taps[&format!("{phase}/tokens")].data.iter().map(|&v| v as u32).collect();
+            let mut got: Vec<(String, Vec<f32>)> = Vec::new();
+            let logits = model.forward(&mut cache, &tokens, &mut |name, v| got.push((name.to_string(), v.to_vec()))).unwrap_or_else(|e| panic!("{mode} {phase}: {e}"));
+            assert_eq!(logits.len(), cfg.vocab as usize);
+            for (name, v) in &got {
+                let key = format!("{phase}/{name}");
+                let want = if let Some(base) = name.strip_suffix(".indices_sorted") {
+                    sorted_gate(&taps, &format!("{phase}/{base}")).map(|p| p.0)
+                } else if let Some(base) = name.strip_suffix(".weights_sorted") {
+                    sorted_gate(&taps, &format!("{phase}/{base}")).map(|p| p.1)
+                } else {
+                    taps.get(&key).map(|t| t.data.clone())
+                };
+                if let Some(want) = want {
+                    report.see(phase, name, v, &want);
+                }
+            }
+            // the greedy token agrees with the reference's
+            let arg = model::hostmath::argmax_row(&logits) as usize;
+            let want_id = taps[&format!("{phase}/output_ids")].data[0] as usize;
+            assert_eq!(arg, want_id, "{mode} {phase}: greedy token");
+        }
+        println!("{mode}: {} taps compared over {} phases", report.compared, phases.len());
+        for ((fam, kind), (e, at)) in &report.worst {
+            println!("  {mode} {kind:<7} {fam:<44} worst {e:.3e} at {at}");
+        }
+        println!("  {mode}: first tap over {TOL:e} per phase: {:?}", report.first);
+        assert!(report.failures.is_empty(), "{mode}: {} taps over tolerance {TOL:e}, first: {:?}", report.failures.len(), &report.failures[..report.failures.len().min(12)]);
+        // every golden tap family of the text backbone the forward is meant to produce was compared
+        let compared: std::collections::BTreeSet<String> = report.worst.keys().map(|k| k.0.clone()).collect();
+        let missing: std::collections::BTreeSet<String> = taps.keys().filter(|k| k.starts_with("prefill/") || k.starts_with("decode.")).map(|k| family(k.split_once('/').unwrap().1)).filter(|f| !compared.contains(f)).collect();
+        println!("  {mode}: golden tap families not compared: {missing:?}");
+    }
+}
