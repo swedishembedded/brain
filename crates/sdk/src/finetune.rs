@@ -1213,29 +1213,6 @@ impl ChatFineTune {
         Ok(())
     }
 
-    /// Records that carry a reward need the objective that reads it, and that objective needs some; neither a
-    /// held-out set nor a monitoring set has any (they are scored without it). `sets` is `(name, carries a rollout)`.
-    fn check_rollout_records(&self, sets: &[(&str, bool)]) -> Result<()> {
-        let carrying = |name: &str| sets.iter().any(|(n, carries)| *n == name && *carries);
-        match &self.policy_gradient {
-            None => match sets.iter().find(|(_, carries)| *carries) {
-                Some((name, _)) => Err(Error::Backend(format!(
-                    "ChatFineTune: the {name} records carry a \"reward\" or a \"teacher_context\", which supervised training would ignore; call .policy_gradient(..) to train on the rollouts, or remove the field"
-                ))),
-                None => Ok(()),
-            },
-            Some(_) => {
-                if let Some(name) = ["held-out", "held-out text", "monitoring"].into_iter().find(|n| carrying(n)) {
-                    return Err(Error::InvalidRequest(format!("ChatFineTune: policy_gradient: the {name} records carry a \"reward\"; that set is scored without one")));
-                }
-                if !carrying("dataset") && !carrying("replay") {
-                    return Err(Error::InvalidRequest("ChatFineTune: policy_gradient: no record of the dataset carries a \"reward\" or a \"teacher_context\"; this would be supervised training (drop .policy_gradient(..))".to_string()));
-                }
-                Ok(())
-            }
-        }
-    }
-
     /// Run to completion.
     pub fn run(&self) -> Result<ChatFineTuneOutcome> {
         self.run_with(&CancelToken::default(), |_| {})
@@ -1323,7 +1300,7 @@ impl ChatFineTune {
         refuse_images_in(held_out_text.as_deref(), "held-out text")?;
         let carries = |records: Option<&[ChatSample]>| records.is_some_and(|r| r.iter().any(|s| s.rollout.is_some()));
         // A stream's records are checked as they arrive.
-        if stream.is_none() { self.check_rollout_records(&[
+        if stream.is_none() { check_rollout_records("ChatFineTune", policy_gradient.is_some(), &[
             ("dataset", carries(Some(&train_samples))),
             ("replay", carries(Some(&replay_samples)) || weighted_samples.iter().any(|(records, _)| carries(Some(records)))),
             ("held-out", carries(held_out.as_deref())),
@@ -1785,7 +1762,7 @@ pub struct PolicyGradientOutcome {
 impl PolicyGradientOutcome {
     /// The settings, the dataset's make-up and the run's means: what the adapter's card and the training record say
     /// about how it was trained.
-    fn summary_json(&self) -> serde_json::Value {
+    pub(crate) fn summary_json(&self) -> serde_json::Value {
         let s = &self.stats;
         let mut summary = self.settings_json();
         let measured = serde_json::json!({
@@ -1823,6 +1800,19 @@ impl PolicyGradientOutcome {
         summary
     }
 
+    /// What a run's report says of its policy gradient: the statistics without the per-step series, the number of steps
+    /// and every setting the run trained with.
+    pub(crate) fn report_json(&self) -> serde_json::Value {
+        let mut stats = serde_json::to_value(&self.stats).unwrap_or(serde_json::Value::Null);
+        if let Some(fields) = stats.as_object_mut() {
+            fields.remove("steps");
+            fields.insert("steps_taken".into(), serde_json::json!(self.stats.steps.len()));
+            // Every setting the run trained with, a named algorithm expanded and the request's own settings over it.
+            fields.insert("settings".into(), self.settings_json());
+        }
+        stats
+    }
+
     /// Every setting the run trained with, in wire form: what a named algorithm expanded to, with the settings a caller
     /// named over it.
     pub fn settings_json(&self) -> serde_json::Value {
@@ -1839,16 +1829,7 @@ impl ChatFineTuneOutcome {
             Some(s) => serde_json::json!({"loss": s.loss, "token_accuracy": s.token_accuracy, "positions": s.positions, "records": s.records, "skipped": s.skipped}),
             None => serde_json::Value::Null,
         };
-        let policy_gradient = self.policy_gradient.as_ref().map(|pg| {
-            let mut stats = serde_json::to_value(&pg.stats).unwrap_or(serde_json::Value::Null);
-            if let Some(fields) = stats.as_object_mut() {
-                fields.remove("steps");
-                fields.insert("steps_taken".into(), serde_json::json!(pg.stats.steps.len()));
-                // Every setting the run trained with, a named algorithm expanded and the request's own settings over it.
-                fields.insert("settings".into(), pg.settings_json());
-            }
-            stats
-        });
+        let policy_gradient = self.policy_gradient.as_ref().map(PolicyGradientOutcome::report_json);
         serde_json::json!({
             "adapter_sha256": self.adapter_digest,
             "base_digest": self.base_digest,
@@ -2756,7 +2737,7 @@ pub const DEFAULT_LORA_RANK: u32 = 8;
 pub const DEFAULT_LORA_LR: f32 = 3e-4;
 
 /// The warmup is this share of the steps, as the divisor: a twentieth.
-const WARMUP_DIVISOR: u32 = 20;
+pub(crate) const WARMUP_DIVISOR: u32 = 20;
 
 /// A run's cooldown after its patience runs out, unless named, is this
 /// share of its steps, as the divisor: a tenth.
@@ -2838,6 +2819,28 @@ pub(crate) fn utf8(path: &Path) -> Result<&str> {
 
 /// The rules of the training-record contract that hold between records, over every record a policy-gradient run
 /// trains on (the dataset and its replay sets, read together): the first refusal, naming its rule and field.
+/// Records that carry a reward need the objective that reads it, and that objective needs some; neither a held-out set
+/// nor a monitoring set has any (they are scored without it). `sets` is `(name, carries a rollout)`, `who` the fine-tuner
+/// naming itself in the refusal.
+pub(crate) fn check_rollout_records(who: &str, policy_gradient: bool, sets: &[(&str, bool)]) -> Result<()> {
+    let carrying = |name: &str| sets.iter().any(|(n, carries)| *n == name && *carries);
+    if !policy_gradient {
+        return match sets.iter().find(|(_, carries)| *carries) {
+            Some((name, _)) => Err(Error::Backend(format!(
+                "{who}: the {name} records carry a \"reward\" or a \"teacher_context\", which supervised training would ignore; call .policy_gradient(..) to train on the rollouts, or remove the field"
+            ))),
+            None => Ok(()),
+        };
+    }
+    if let Some(name) = ["held-out", "held-out text", "monitoring"].into_iter().find(|n| carrying(n)) {
+        return Err(Error::InvalidRequest(format!("{who}: policy_gradient: the {name} records carry a \"reward\"; that set is scored without one")));
+    }
+    if !carrying("dataset") && !carrying("replay") {
+        return Err(Error::InvalidRequest(format!("{who}: policy_gradient: no record of the dataset carries a \"reward\" or a \"teacher_context\"; this would be supervised training (drop .policy_gradient(..))")));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_rollouts_together(dataset: &[ChatSample], replay: &[ChatSample], weighted: &[(Vec<ChatSample>, f32)], truncated: data::chat_rollout::TruncatedRollouts, base_tokenizer: Option<&str>) -> Result<()> {
     let sets = std::iter::once(("dataset", dataset)).chain(std::iter::once(("replay", replay))).chain(weighted.iter().map(|(records, _)| ("weighted replay", &records[..])));
     let records: Vec<(&str, usize, Option<&data::chat_rollout::Rollout>)> = sets.flat_map(|(name, records)| records.iter().enumerate().map(move |(at, r)| (name, at, r.rollout.as_ref()))).collect();
