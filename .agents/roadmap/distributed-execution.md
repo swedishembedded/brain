@@ -874,6 +874,23 @@ Scope: Running one training job as ranks across machines, and serving one model 
   collapse is memorisation, the same on one card (knowledge 565). Each run
   58-100 s wall. Before the fix a multi-card step reported rank 0's quarter
   of the records (4.9595 at step 1 where the step's loss is 4.9609).
+- **Three nodes over InfiniBand: Inkling 2 Mini QLoRA as 12 ranks (2026-12-01,
+  brain c78f06f93 + the launcher fixes of that day).** Slurm, 3 nodes x 4
+  A100-SXM4-80GB (driver 580, NCCL 2.32.7 and CUDA 13.0 libraries), 2 mlx5
+  HDR (200 Gb/s) HCAs per node, every rank in an Ubuntu Singularity image
+  through `samples/shell/cluster/slurm/train.sh --container ... --rank-env`.
+  - `bench collectives --expect-network IB`, 12 ranks: pass; every rank chose
+    IB, the cross-node channels ran `NET/IB/{0,1}/GDRDMA`, all eight
+    correctness cases exact. 256 MiB bus bandwidth: all-reduce 44.5 GB/s
+    (f32 and bf16), broadcast 44.4, reduce-scatter 43.6 f32 / 22.1 bf16,
+    all-gather 27.8; 1 MiB all-reduce p50 0.17 ms.
+  - `finetune thinkingmachines/Inkling-2-Mini --lora 8 --steps 20 --seed
+    1234 --max-block 128`, 96 one-turn records: every rank reduced its
+    gradients on the device over NCCL, the 12 ranks printed byte-identical
+    per-step losses, 5.97 -> 0.079 (the records are three templates:
+    memorisation), rank 0 wrote the 832 MB adapter; 316 s for the stage,
+    the model load included.
+  - A one-node run of the same (4 ranks) gave the same initial loss.
 
 ## Plan: multi-node clusters (2026-11-21)
 
