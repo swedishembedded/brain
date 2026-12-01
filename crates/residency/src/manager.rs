@@ -417,13 +417,20 @@ impl ResidencyManager {
     /// Drop every retired model for which `in_use` says no queued or running
     /// job names it; the dropped [`ResidentModel`] is released here, which is
     /// how a model that holds a lease on shared state gives it back exactly
-    /// when its last job is done.
+    /// when its last job is done, and the instance it built under its own name is
+    /// evicted with it.
     pub fn sweep_retired(&mut self, in_use: impl Fn(&str) -> bool) {
         let done: Vec<String> = self.retiring.iter().filter(|m| !in_use(m)).cloned().collect();
         for model in done {
             self.retiring.remove(&model);
             self.models.remove(&model);
             self.multi_models.remove(&model);
+            // The instance a model built under its own name goes with it; one shared with other ids (a base's, which
+            // its adapter views are keyed by) is named for the base, so a view's retirement never reaches it.
+            let own: Vec<InstanceKey> = self.residents.iter().filter(|(key, _)| key.model == model).map(|(key, _)| key.clone()).collect();
+            for key in own {
+                self.evict(&key);
+            }
             self.life_forget(&model);
             self.event(format!("retired {model}"));
         }

@@ -17,6 +17,7 @@ mod hosted_tier_model;
 mod late_join_model;
 mod plan;
 mod recovery;
+mod retired_models;
 mod sibling_models;
 mod supervision;
 mod supervisor_model;
