@@ -57,8 +57,10 @@ pub trait EditSeams {
     /// Replace `rows` rows of the residual stream at `boundary` in every
     /// following forward ([`Self::write_override`] says which and with what),
     /// and keep their loss gradient from every following backward
-    /// ([`Self::override_grad`]). `None` removes the override. Rebuilds the
-    /// recorded passes; set it once, not per batch.
+    /// ([`Self::override_grad`]). `None` removes the override. While it is
+    /// set the backward need not compute any weight gradient (only the rows'
+    /// gradient is read), and no weight may be trained. Rebuilds the recorded
+    /// passes; set it once, not per batch.
     fn set_residual_override(&mut self, at: Option<(usize, u32)>) -> Result<(), String>;
 
     /// The rows the override replaces and their new values (`[positions.len(),

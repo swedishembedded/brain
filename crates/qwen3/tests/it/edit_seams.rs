@@ -65,6 +65,7 @@ fn a_capture_reads_each_layers_own_inputs() {
 #[test]
 fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
     let mut m = build();
+    let trainable = m.param_names();
     let boundary = 1;
     m.set_batch(&TOKENS, &TARGETS);
     let clean = m.forward();
@@ -90,4 +91,35 @@ fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
     let numeric = (loss_at(&shifted(1.0)) - loss_at(&shifted(-1.0))) / (2.0 * eps);
     let analytic: f32 = grad.iter().zip(&dir).map(|(g, v)| g * v).sum();
     assert!((numeric - analytic).abs() < 2e-2 * analytic.abs().max(1e-3), "directional derivative {analytic} vs central difference {numeric}");
+    assert!(m.param_names().is_empty(), "no weight is trained while the override is set");
+    m.edit_seams_mut().unwrap().set_residual_override(None).unwrap();
+    assert_eq!(m.param_names(), trainable, "removing the override returns every weight to the optimizer, in order");
+}
+
+/// In a batch the build trims (its rows carry no target past their first
+/// positions), the override still replaces exactly the named rows: their own
+/// values change nothing, other values change the loss.
+#[test]
+fn the_override_holds_in_a_trimmed_batch() {
+    // A block longer than the trim quantum (64 tokens), so a batch whose targets stop early is computed short.
+    const T: usize = 192;
+    let cfg = QwenConfig { block_size: T as u32, max_position_embeddings: T as u32, tie_embeddings: false, ..QwenConfig::tiny() };
+    let init = qwen3::init_weights(&cfg, 7);
+    let mut m = Qwen::new_training_on(None, cfg.clone(), 2, T as u32, &init, GemmPrecision::Fp32Reference, &FullFtBuild::ambient()).expect("a build");
+    let tokens: Vec<u32> = (0..2 * T as u32).map(|i| (i * 5 + 1) % cfg.vocab).collect();
+    let targets: Vec<u32> = (0..2 * T).map(|i| if i % T < 8 { tokens[(i + 1) % (2 * T)] } else { model::train::IGNORE }).collect();
+    let positions = [(0u32, 1u32), (1, 2)];
+    m.set_batch(&tokens, &targets);
+    let clean = m.forward();
+    assert!((m.run_len() as usize) < T, "the batch must be trimmed for the test to cover it");
+    let h = m.edit_seams().unwrap().capture(&[Tap::Residual(1)], &positions).unwrap().remove(0);
+    m.edit_seams_mut().unwrap().set_residual_override(Some((1, 2))).unwrap();
+    m.set_batch(&tokens, &targets);
+    assert!((m.run_len() as usize) < T, "an override keeps the batch trimmed");
+    let seams = m.edit_seams().unwrap();
+    seams.write_override(&positions, &h).unwrap();
+    assert_eq!(m.forward().to_bits(), clean.to_bits(), "rows replaced by their own values change nothing");
+    let moved: Vec<f32> = h.iter().map(|v| v + 1.0).collect();
+    seams.write_override(&positions, &moved).unwrap();
+    assert_ne!(m.forward().to_bits(), clean.to_bits(), "other values change the loss");
 }

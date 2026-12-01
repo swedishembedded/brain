@@ -445,6 +445,20 @@ impl ParamStore {
         n
     }
 
+    /// Undo [`Self::freeze_where`] for the frozen tensors `pred` names: they
+    /// return to the optimiser in their order in [`Self::params`], so a
+    /// freeze and a thaw leave the trainable set exactly as it was. Returns how
+    /// many returned.
+    pub fn thaw_where(&mut self, pred: impl Fn(&str) -> bool) -> usize {
+        let (thawed, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.frozen).into_iter().partition(|(n, _)| pred(n));
+        self.frozen = keep;
+        let n = thawed.len();
+        self.trainable.extend(thawed);
+        let order: HashMap<&str, usize> = self.params.iter().enumerate().map(|(i, (name, _))| (name.as_str(), i)).collect();
+        self.trainable.sort_by_key(|(name, _)| order.get(name.as_str()).copied().unwrap_or(usize::MAX));
+        n
+    }
+
     /// Give `name`'s AdamW step a per-tensor learning-rate multiplier
     /// (LoRA+). `1.0` (the default for every tensor not set here) is
     /// bit-identical to today's single shared `lr`.

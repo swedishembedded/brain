@@ -709,6 +709,9 @@ pub struct Qwen {
     // Rows copied into the residual stream after the embedding from another model's buffer on this device
     // (`Qwen::enable_row_injection`): the source, the `(source row, destination row)` plan and its length.
     injection: Option<RowInjection>,
+    // The parameters a residual override withdrew from the optimizer while it is set, so the backward computes no
+    // weight gradient it does not read; they return when the override is removed.
+    override_frozen: Vec<String>,
     /// The decoder stops at its final-norm hidden states and a caller's own
     /// head takes over the loss ([`Self::enable_external_head`]).
     external_head: Cell<bool>,
@@ -1787,6 +1790,7 @@ impl Qwen {
             splice: model::vlm::SpliceRuns::none(),
             input_rows: false,
             injection: None,
+            override_frozen: Vec::new(),
             external_head: Cell::new(false),
             mrope: Cell::new(false),
             kv_roundtrip: Cell::new(None),
@@ -1927,7 +1931,9 @@ impl Qwen {
             && self.shard.head
             && !self.external_head.get()
             && self.splice.is_empty()
-            && self.injection.is_none()
+            // Another model's injected rows name rows of the whole block; an edit's residual override maps its
+            // positions after the batch is set, so it holds in a trimmed layout too.
+            && self.injection.as_ref().is_none_or(|inj| inj.clear.is_some())
             && self.deepstack.get().is_none()
             && !self.mrope.get()
             && self.nlsa.is_none()

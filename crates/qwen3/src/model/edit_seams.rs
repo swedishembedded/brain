@@ -170,6 +170,15 @@ impl EditSeams for Qwen {
                 })
             }
         };
+        // While the override is set the backward computes only the residual gradient it reads: every weight is
+        // withdrawn from the optimizer (a frozen weight takes no gradient), and returned when it is removed.
+        if self.injection.is_some() && self.override_frozen.is_empty() {
+            self.override_frozen = self.ps.trainable.iter().map(|(n, _)| n.clone()).collect();
+            self.ps.freeze_where(|_| true);
+        } else if self.injection.is_none() {
+            let frozen = std::mem::take(&mut self.override_frozen);
+            self.ps.thaw_where(|n| frozen.iter().any(|f| f == n));
+        }
         self.fwd_steps = self.forward_steps(self.b, self.t);
         self.run_tapes.get_mut().clear();
         self.bwd_steps = self.build_backward_steps();
