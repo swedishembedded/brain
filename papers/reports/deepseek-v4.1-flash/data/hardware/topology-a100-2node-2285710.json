@@ -1,0 +1,712 @@
+{
+ "schema_version": 1,
+ "experiment_id": "topology-a100-2node-2285710",
+ "status": "pilot",
+ "brain_commit": "bde380bcb",
+ "command": [
+  "nvidia-smi topo -m; nvidia-smi nvlink -s; nvidia-smi nvlink -c   # on the host of each node, in Slurm job 2285710; parsed by the qualification script"
+ ],
+ "hardware": {
+  "nodes": [
+   "gnx517",
+   "gnx518"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus_per_node": 4
+ },
+ "configuration": {
+  "instrument": "nvidia-smi (host), not brain: brain has no topology inventory yet (large-models.md HW-03)"
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "none: an inventory"
+ },
+ "limitations": [
+  "An inventory of two nodes, assumed representative of the partition, not checked on every node."
+ ],
+ "payload": {
+  "schema_version": 1,
+  "nodes": {
+   "gnx517": {
+    "nvidia_smi_topo_m": "\t\u001b[4mGPU0\tGPU1\tGPU2\tGPU3\tNIC0\tNIC1\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \tNV4\tNV4\tNV4\tPXB\tSYS\t\t2\t\tN/A\nGPU1\tNV4\t X \tNV4\tNV4\tPXB\tSYS\t\t2\t\tN/A\nGPU2\tNV4\tNV4\t X \tNV4\tSYS\tPXB\t\t6\t\tN/A\nGPU3\tNV4\tNV4\tNV4\t X \tSYS\tPXB\t\t6\t\tN/A\nNIC0\tPXB\tPXB\tSYS\tSYS\t X \tSYS\t\t\t\t\nNIC1\tSYS\tSYS\tPXB\tPXB\tSYS\t X \t\t\t\t\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n\nNIC Legend:\n\n  NIC0: mlx5_0\n  NIC1: mlx5_1\n\n",
+    "nvlink_per_gpu": {
+     "0": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ],
+     "1": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ],
+     "2": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ],
+     "3": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ]
+    },
+    "matrix": {
+     "GPU0": {
+      "GPU0": "X",
+      "GPU1": "NV4",
+      "GPU2": "NV4",
+      "GPU3": "NV4",
+      "NIC0": "PXB",
+      "NIC1": "SYS",
+      "numa_affinity_and_gpu_numa_id": [
+       "2",
+       "N/A"
+      ]
+     },
+     "GPU1": {
+      "GPU0": "NV4",
+      "GPU1": "X",
+      "GPU2": "NV4",
+      "GPU3": "NV4",
+      "NIC0": "PXB",
+      "NIC1": "SYS",
+      "numa_affinity_and_gpu_numa_id": [
+       "2",
+       "N/A"
+      ]
+     },
+     "GPU2": {
+      "GPU0": "NV4",
+      "GPU1": "NV4",
+      "GPU2": "X",
+      "GPU3": "NV4",
+      "NIC0": "SYS",
+      "NIC1": "PXB",
+      "numa_affinity_and_gpu_numa_id": [
+       "6",
+       "N/A"
+      ]
+     },
+     "GPU3": {
+      "GPU0": "NV4",
+      "GPU1": "NV4",
+      "GPU2": "NV4",
+      "GPU3": "X",
+      "NIC0": "SYS",
+      "NIC1": "PXB",
+      "numa_affinity_and_gpu_numa_id": [
+       "6",
+       "N/A"
+      ]
+     },
+     "NIC0": {
+      "GPU0": "PXB",
+      "GPU1": "PXB",
+      "GPU2": "SYS",
+      "GPU3": "SYS",
+      "NIC0": "X",
+      "NIC1": "SYS"
+     },
+     "NIC1": {
+      "GPU0": "SYS",
+      "GPU1": "SYS",
+      "GPU2": "PXB",
+      "GPU3": "PXB",
+      "NIC0": "SYS",
+      "NIC1": "X"
+     }
+    },
+    "brain_p2p_copy_gb_s": {
+     "gpu0->gpu1": {
+      "gb_s": 88.8,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu1->gpu0": {
+      "gb_s": 88.8,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu0->gpu2": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu2->gpu0": {
+      "gb_s": 88.7,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu0->gpu3": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu3->gpu0": {
+      "gb_s": 88.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu1->gpu2": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu2->gpu1": {
+      "gb_s": 89.5,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu1->gpu3": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu3->gpu1": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu2->gpu3": {
+      "gb_s": 89.5,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu3->gpu2": {
+      "gb_s": 89.5,
+      "path": "direct peer access (driver performance rank 0)"
+     }
+    },
+    "gpu_numa": "00000000:2f:00.0 numa_node=2 local_cpulist=32-47\n00000000:30:00.0 numa_node=2 local_cpulist=32-47\n00000000:af:00.0 numa_node=6 local_cpulist=96-111\n00000000:b0:00.0 numa_node=6 local_cpulist=96-111\n",
+    "nic_numa": [
+     {
+      "hca": "mlx5_0",
+      "numa_node": 2,
+      "pci": "0000:25:00.0",
+      "local_cpulist": "32-47"
+     },
+     {
+      "hca": "mlx5_1",
+      "numa_node": 6,
+      "pci": "0000:a6:00.0",
+      "local_cpulist": "96-111"
+     }
+    ]
+   },
+   "gnx518": {
+    "nvidia_smi_topo_m": "\t\u001b[4mGPU0\tGPU1\tGPU2\tGPU3\tNIC0\tNIC1\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \tNV4\tNV4\tNV4\tPXB\tSYS\t\t2\t\tN/A\nGPU1\tNV4\t X \tNV4\tNV4\tPXB\tSYS\t\t2\t\tN/A\nGPU2\tNV4\tNV4\t X \tNV4\tSYS\tPXB\t\t6\t\tN/A\nGPU3\tNV4\tNV4\tNV4\t X \tSYS\tPXB\t\t6\t\tN/A\nNIC0\tPXB\tPXB\tSYS\tSYS\t X \tSYS\t\t\t\t\nNIC1\tSYS\tSYS\tPXB\tPXB\tSYS\t X \t\t\t\t\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n\nNIC Legend:\n\n  NIC0: mlx5_0\n  NIC1: mlx5_1\n\n",
+    "nvlink_per_gpu": {
+     "0": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ],
+     "1": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ],
+     "2": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ],
+     "3": [
+      {
+       "link": 0,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 1,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 2,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 3,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 4,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 5,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 6,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 7,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 8,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 9,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 10,
+       "gb_s_per_direction": 25.0
+      },
+      {
+       "link": 11,
+       "gb_s_per_direction": 25.0
+      }
+     ]
+    },
+    "matrix": {
+     "GPU0": {
+      "GPU0": "X",
+      "GPU1": "NV4",
+      "GPU2": "NV4",
+      "GPU3": "NV4",
+      "NIC0": "PXB",
+      "NIC1": "SYS",
+      "numa_affinity_and_gpu_numa_id": [
+       "2",
+       "N/A"
+      ]
+     },
+     "GPU1": {
+      "GPU0": "NV4",
+      "GPU1": "X",
+      "GPU2": "NV4",
+      "GPU3": "NV4",
+      "NIC0": "PXB",
+      "NIC1": "SYS",
+      "numa_affinity_and_gpu_numa_id": [
+       "2",
+       "N/A"
+      ]
+     },
+     "GPU2": {
+      "GPU0": "NV4",
+      "GPU1": "NV4",
+      "GPU2": "X",
+      "GPU3": "NV4",
+      "NIC0": "SYS",
+      "NIC1": "PXB",
+      "numa_affinity_and_gpu_numa_id": [
+       "6",
+       "N/A"
+      ]
+     },
+     "GPU3": {
+      "GPU0": "NV4",
+      "GPU1": "NV4",
+      "GPU2": "NV4",
+      "GPU3": "X",
+      "NIC0": "SYS",
+      "NIC1": "PXB",
+      "numa_affinity_and_gpu_numa_id": [
+       "6",
+       "N/A"
+      ]
+     },
+     "NIC0": {
+      "GPU0": "PXB",
+      "GPU1": "PXB",
+      "GPU2": "SYS",
+      "GPU3": "SYS",
+      "NIC0": "X",
+      "NIC1": "SYS"
+     },
+     "NIC1": {
+      "GPU0": "SYS",
+      "GPU1": "SYS",
+      "GPU2": "PXB",
+      "GPU3": "PXB",
+      "NIC0": "SYS",
+      "NIC1": "X"
+     }
+    },
+    "brain_p2p_copy_gb_s": {
+     "gpu0->gpu1": {
+      "gb_s": 88.7,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu1->gpu0": {
+      "gb_s": 88.7,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu0->gpu2": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu2->gpu0": {
+      "gb_s": 88.7,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu0->gpu3": {
+      "gb_s": 89.7,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu3->gpu0": {
+      "gb_s": 88.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu1->gpu2": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu2->gpu1": {
+      "gb_s": 89.5,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu1->gpu3": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu3->gpu1": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu2->gpu3": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     },
+     "gpu3->gpu2": {
+      "gb_s": 89.6,
+      "path": "direct peer access (driver performance rank 0)"
+     }
+    },
+    "gpu_numa": "00000000:2f:00.0 numa_node=2 local_cpulist=32-47\n00000000:30:00.0 numa_node=2 local_cpulist=32-47\n00000000:af:00.0 numa_node=6 local_cpulist=96-111\n00000000:b0:00.0 numa_node=6 local_cpulist=96-111\n",
+    "nic_numa": [
+     {
+      "hca": "mlx5_0",
+      "numa_node": 2,
+      "pci": "0000:25:00.0",
+      "local_cpulist": "32-47"
+     },
+     {
+      "hca": "mlx5_1",
+      "numa_node": 6,
+      "pci": "0000:a6:00.0",
+      "local_cpulist": "96-111"
+     }
+    ]
+   }
+  }
+ },
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/results/large-models/hwqual-20261201-172350/topology.json",
+   "sha256": "2848cdce76a8fce6182717be36fd93d6b567468ae9149856e8d4667c8e5cddcf"
+  }
+ ]
+}

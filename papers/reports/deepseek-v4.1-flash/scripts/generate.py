@@ -126,25 +126,58 @@ def model_facts(data):
     return m
 
 
-GB = 1e9
+OPS = ["all_reduce", "all_gather", "reduce_scatter", "broadcast"]
+ROOF_ROWS = [  # (row kind in brain's roofline report, label)
+    ("bf16-tc", "BF16 tensor-core GEMM"),
+    ("tf32-tc", "TF32 tensor-core GEMM"),
+    ("fp32-gemm", "FP32 GEMM"),
+    ("fp32", "FP32 FMA"),
+    ("int8-mma", "INT8 mma"),
+    ("int8-tc", "INT8 GEMM (brain kernel)"),
+    ("hbm-read", "HBM read"),
+    ("hbm-triad", "HBM triad"),
+    ("hbm-copy", "HBM copy"),
+    ("h2d", "host to device (pageable)"),
+    ("d2h", "device to host (pageable)"),
+]
+
+
+def measured(data, kind):
+    """Pilot and verified records of a payload kind, oldest first."""
+    out = []
+    for _, r in records.load(data).values():
+        if r["status"] not in ("pilot", "verified"):
+            continue
+        p = r.get("payload") or {}
+        if p.get("kind") == kind:
+            out.append(r)
+    return sorted(out, key=lambda r: r["payload"].get("started_unix_s", 0))
+
+
+def fabric_name(p):
+    nodes, world = p["hardware"]["nodes"], p["hardware"]["world"]
+    return f"{world} GPUs, {nodes} node{'s' if nodes > 1 else ''}" + (" (NVLink)" if nodes == 1 else " (IB)")
 
 
 def collectives(data):
-    recs = [r for _, r in records.load(data).values() if r["payload"] and r["payload"].get("kind") == "collectives" and r["status"] in ("pilot", "verified")] if (data / "collectives").exists() else []
+    recs = measured(data, "collectives")
     if not recs:
         write("tab-collectives.tex", "\\noindent\\emph{Collectives: registered, not yet measured.}\n")
+        write("tab-fabric.tex", "")
         write("fig-collectives.tex", "")
         return ""
-    r = sorted(recs, key=lambda r: r["payload"]["started_unix_s"])[-1]
-    p = r["payload"]
-    m = macro("CollWorld", num(p["hardware"]["world"]))
+    m = ""
+    # The first 3-node record keeps its macros: the hardware section discusses it.
+    first = recs[0]
+    p = first["payload"]
+    m += macro("CollWorld", num(p["hardware"]["world"]))
     m += macro("CollNodes", num(p["hardware"]["nodes"]))
-    m += macro("CollId", tex(r["experiment_id"]))
-    m += macro("CollStatus", tex(r["status"]))
+    m += macro("CollId", tex(first["experiment_id"]))
+    m += macro("CollStatus", tex(first["status"]))
     m += macro("CollNccl", tex(p["software"]["collective_library_version"]))
-    m += macro("CollWarmup", num(r["methodology"]["warmup_iterations"]))
-    m += macro("CollIters", num(r["methodology"]["measured_iterations"]))
-    m += macro("CollRuns", num(r["methodology"]["independent_runs"]))
+    m += macro("CollWarmup", num(first["methodology"]["warmup_iterations"]))
+    m += macro("CollIters", num(first["methodology"]["measured_iterations"]))
+    m += macro("CollRuns", num(first["methodology"]["independent_runs"]))
     nets = sorted({rk["network"] for rk in p["transport"]["ranks"]})
     gdr = sum(any("GDRDMA" in ch for ch in rk["channels"]) for rk in p["transport"]["ranks"])
     m += macro("CollNetwork", tex("/".join(nets)))
@@ -160,28 +193,155 @@ def collectives(data):
     ar = [x for x in p["measurements"] if x["op"] == "all_reduce" and x["dtype"] == "bf16" and x["bytes"] == big]
     if ar:
         m += macro("CollAllReduceBig", f"{ar[0]['busbw_gb_s']:.1f}")
-    ops = ["all_reduce", "all_gather", "reduce_scatter", "broadcast"]
     sizes = sorted({x["bytes"] for x in p["measurements"]})
     body = "\\begin{tabular}{@{}ll" + "r" * len(sizes) + "@{}}\n\\toprule\n"
     body += "Operation & dtype & " + " & ".join(f"{num(s / 2**20)}\\,MiB" for s in sizes) + "\\\\\n\\midrule\n"
-    for op in ops:
+    for op in OPS:
         for dt in p["config"]["dtypes"]:
             cells = []
             for s in sizes:
                 x = [y for y in p["measurements"] if y["op"] == op and y["dtype"] == dt and y["bytes"] == s]
                 cells.append(f"{x[0]['busbw_gb_s']:.1f} ({x[0]['p50_us']:.0f})" if x else "--")
-            body += f"{tex(op).replace(chr(92) + '_', ' ')} & {dt} & " + " & ".join(cells) + "\\\\\n"
+            body += f"{op.replace('_', ' ')} & {dt} & " + " & ".join(cells) + "\\\\\n"
     body += "\\bottomrule\n\\end{tabular}\n"
     write("tab-collectives.tex", body)
 
-    fig = "\\begin{tikzpicture}\n\\begin{axis}[width=0.62\\linewidth,height=5.2cm,xmode=log,log basis x=2,xlabel={message size (bytes, $\\log_2$)},ylabel={bus bandwidth (GB/s)},legend pos=north west,legend style={font=\\scriptsize},grid=major,ymin=0]\n"
-    for op in ops:
-        pts = sorted((x["bytes"], x["busbw_gb_s"]) for x in p["measurements"] if x["op"] == op and x["dtype"] == "bf16")
-        fig += "\\addplot+[mark=*] coordinates {" + " ".join(f"({b},{bw:.3f})" for b, bw in pts) + "};\n"
-        fig += f"\\addlegendentry{{{op.replace('_', ' ')}}}\n"
+    # Every fabric at its largest measured size, and bf16 all-reduce bus bandwidth against size.
+    body = "\\resizebox{\\linewidth}{!}{\\begin{tabular}{@{}lll" + "r" * len(OPS) + "@{}}\n\\toprule\n"
+    body += "Fabric & record (status) & size & " + " & ".join(o.replace("_", " ") for o in OPS) + "\\\\\n\\midrule\n"
+    fig = "\\begin{tikzpicture}\n\\begin{axis}[width=0.7\\linewidth,height=5.6cm,xmode=log,log basis x=2,ymode=log,xlabel={message size (bytes, $\\log_2$)},ylabel={bf16 all-reduce bus bandwidth (GB/s, log)},legend pos=north west,legend style={font=\\scriptsize},grid=major]\n"
+    for i, r in enumerate(sorted(recs, key=lambda r: (r["payload"]["hardware"]["nodes"], r["payload"]["hardware"]["world"]))):
+        q = r["payload"]
+        top = max(x["bytes"] for x in q["measurements"])
+        cells = []
+        for op in OPS:
+            x = [y for y in q["measurements"] if y["op"] == op and y["dtype"] == "bf16" and y["bytes"] == top]
+            cells.append(f"{x[0]['busbw_gb_s']:.1f}" if x else "--")
+        body += f"{fabric_name(q)} & \\code{{{tex(r['experiment_id'])}}} ({tex(r['status'])}) & {num(top / 2**20)}\\,MiB & " + " & ".join(cells) + "\\\\\n"
+        pts = sorted((x["bytes"], x["busbw_gb_s"]) for x in q["measurements"] if x["op"] == "all_reduce" and x["dtype"] == "bf16" and x["busbw_gb_s"] > 0)
+        fig += "\\addplot+[mark=*] coordinates {" + " ".join(f"({b},{bw:.4f})" for b, bw in pts) + "};\n"
+        fig += f"\\addlegendentry{{{fabric_name(q)}}}\n"
+        if q["hardware"]["nodes"] == 1:
+            m += macro("NvlAllReduce", f"{float(cells[0]):.0f}")
+            m += macro("NvlBigMiB", num(top / 2**20))
+            small = min((x for x in q["measurements"] if x["op"] == "all_reduce" and x["dtype"] == "bf16"), key=lambda x: x["bytes"])
+            m += macro("NvlSmallLatency", f"{small['p50_us']:.0f}")
+            m += macro("NvlSmallBytes", num(small["bytes"]))
+        elif q["hardware"]["nodes"] == 2:
+            m += macro("IbTwoAllReduce", f"{float(cells[0]):.1f}")
+            m += macro("IbTwoBigMiB", num(top / 2**20))
+            small = min((x for x in q["measurements"] if x["op"] == "all_reduce" and x["dtype"] == "bf16"), key=lambda x: x["bytes"])
+            m += macro("IbSmallLatency", f"{small['p50_us']:.0f}")
+    body += "\\bottomrule\n\\end{tabular}}\n"
     fig += "\\end{axis}\n\\end{tikzpicture}\n"
+    if "\\newcommand{\\NvlAllReduce}" in m and "\\newcommand{\\IbTwoAllReduce}" in m:
+        nvl = float(m.split("\\newcommand{\\NvlAllReduce}{")[1].split("}")[0])
+        ib = float(m.split("\\newcommand{\\IbTwoAllReduce}{")[1].split("}")[0])
+        m += macro("NvlIbRatio", f"{nvl / ib:.1f}")
+    write("tab-fabric.tex", body)
     write("fig-collectives.tex", fig)
     return m
+
+
+def roofline(data):
+    recs = [r for _, r in records.load(data).values() if r["experiment_id"].startswith("roofline-") and r["status"] in ("pilot", "verified")]
+    if not recs:
+        write("tab-roofline.tex", "\\noindent\\emph{Device ceilings: registered, not yet measured.}\n")
+        return ""
+    r = recs[-1]
+    def gpu(row):
+        return row.get("kind") == "device" and str(row.get("accelerator", "")).startswith("gpu")
+    rows = [row for node in r["payload"].values() for row in node if gpu(row)]
+    gpus = sorted({(n, row["accelerator"]) for n, node in r["payload"].items() for row in node if gpu(row)})
+    m = macro("RoofId", tex(r["experiment_id"])) + macro("RoofStatus", tex(r["status"])) + macro("RoofGpus", num(len(gpus)))
+    body = "\\begin{tabular}{@{}llrrrr@{}}\n\\toprule\nRow & unit & min & max & datasheet & \\% of datasheet\\\\\n\\midrule\n"
+    for kind, label in ROOF_ROWS:
+        got = [row for row in rows if row["dtype"] == kind and row.get("status") == "measured" and row.get("rate") is not None]
+        if not got:
+            continue
+        lo, hi = min(g["rate"] for g in got), max(g["rate"] for g in got)
+        peak = got[0].get("peak")
+        pcts = [g["pct_of_peak"] for g in got if g.get("pct_of_peak") is not None]
+        pct = f"{min(pcts):.0f}--{max(pcts):.0f}" if peak and pcts else "--"
+        flag = "$^\\dagger$" if peak and hi > peak else ""
+        body += f"{label}{flag} & {tex(got[0]['rate_unit'])} & {lo:.1f} & {hi:.1f} & {peak if peak else '--'} & {pct}\\\\\n"
+        key = {"bf16-tc": "RoofBf", "hbm-read": "RoofHbm", "int8-mma": "RoofInt", "int8-tc": "RoofIntGemm", "tf32-tc": "RoofTf"}.get(kind)
+        if key:
+            m += macro(key, f"{lo:.0f}--{hi:.0f}")
+            if peak and pcts:
+                m += macro(key + "Pct", f"{min(pcts):.0f}--{max(pcts):.0f}")
+    body += "\\bottomrule\n\\end{tabular}\n"
+    write("tab-roofline.tex", body)
+    return m
+
+
+def alignment(data):
+    recs = [r for _, r in records.load(data).values() if r["experiment_id"].startswith("reduce-scatter-chunk-alignment")]
+    if not recs:
+        write("tab-rs-align.tex", "")
+        return ""
+    r = recs[-1]
+    cells = {}  # (world, bytes) -> {dtype: [p50]}
+    for rep in r["payload"].values():
+        world = rep["hardware"]["world"]
+        for x in rep["measurements"]:
+            if x["op"] != "reduce_scatter":
+                continue
+            cells.setdefault((world, x["bytes"]), {}).setdefault(x["dtype"], []).append((x["p50_us"], x["elements_received"]))
+    body = "\\begin{tabular}{@{}rrrrrrr@{}}\n\\toprule\nranks & message (B) & chunk mod 16 (f32, bf16) & f32 p50 (ms) & bf16 p50 (ms) & bf16/f32 & runs\\\\\n\\midrule\n"
+    worst = 1.0
+    for (world, b), d in sorted(cells.items(), key=lambda kv: (-kv[0][0], kv[0][1])):
+        if "f32" not in d or "bf16" not in d:
+            continue
+        f = sorted(t for t, _ in d["f32"])
+        h = sorted(t for t, _ in d["bf16"])
+        fm, hm = f[len(f) // 2], h[len(h) // 2]
+        mod = f"{(d['f32'][0][1] * 4) % 16}, {(d['bf16'][0][1] * 2) % 16}"
+        worst = max(worst, hm / fm)
+        body += f"{world} & {num(b)} & {mod} & {fm / 1000:.2f} & {hm / 1000:.2f} & {hm / fm:.2f} & {len(h)}\\\\\n"
+    body += "\\bottomrule\n\\end{tabular}\n"
+    write("tab-rs-align.tex", body)
+    return macro("RsAlignId", tex(r["experiment_id"])) + macro("RsAlignStatus", tex(r["status"])) + macro("RsWorst", f"{worst:.1f}")
+
+
+def topology(data):
+    recs = [r for _, r in records.load(data).values() if r["experiment_id"].startswith("topology-") and r["status"] in ("pilot", "verified")]
+    if not recs:
+        write("fig-topology.tex", "")
+        return ""
+    r = recs[-1]
+    node = sorted(r["payload"]["nodes"].items())[0][1]
+    rows = [ln.split("\t") for ln in node["nvidia_smi_topo_m"].split("\n\n")[0].split("\n")]
+    head = [c.strip() for c in rows[0]]
+    head = [c.replace("\x1b[4m", "").replace("\x1b[0m", "") for c in head]
+    gpus = [row for row in rows[1:] if row and row[0].startswith("GPU")]
+    gpu_cols = [i for i, c in enumerate(head) if c.startswith("GPU")]
+    nic_cols = [i for i, c in enumerate(head) if c.startswith("NIC")]
+    numa_col = head.index("NUMA Affinity") if "NUMA Affinity" in head else None
+    nv = sorted({row[j].strip() for row in gpus for j in gpu_cols if row[j].strip().startswith("NV")})
+    fig = "\\begin{tikzpicture}[font=\\scriptsize,gpu/.style={draw,fill=green!15,align=center,minimum width=1.5cm,minimum height=0.8cm},nic/.style={draw,fill=orange!20,minimum width=1.1cm,minimum height=0.55cm}]\n"
+    n = len(gpus)
+    for i, row in enumerate(gpus):
+        numa = row[numa_col].strip() if numa_col is not None else "?"
+        fig += f"\\node[gpu] (g{i}) at ({i * 2.6:.1f},0) {{{row[0]}\\\\NUMA {numa}}};\n"
+    for a in range(n):
+        for b in range(a + 1, n):
+            kind = gpus[a][gpu_cols[b]].strip()
+            if kind.startswith("NV"):
+                bend = 0 if b == a + 1 else 15 + 10 * (b - a)
+                fig += f"\\draw[thick,blue] (g{a}) to[bend left={bend}] node[above,pos=0.5] {{{kind}}} (g{b});\n"
+    for k, j in enumerate(nic_cols):
+        near = [i for i, row in enumerate(gpus) if row[j].strip() in ("PIX", "PXB")]
+        if not near:
+            continue
+        x = sum(near) / len(near) * 2.6
+        fig += f"\\node[nic] (n{k}) at ({x:.1f},-1.6) {{{head[j]}}};\n"
+        for i in near:
+            fig += f"\\draw (n{k}) -- node[right,pos=0.4] {{{gpus[i][j].strip()}}} (g{i});\n"
+        fig += f"\\draw[dashed] (n{k}) -- ++(0,-0.8) node[below] {{IB}};\n"
+    fig += "\\end{tikzpicture}\n"
+    write("fig-topology.tex", fig)
+    return macro("TopoId", tex(r["experiment_id"])) + macro("TopoNvLink", tex(", ".join(nv)))
 
 
 def main():
@@ -193,6 +353,9 @@ def main():
     m = "% GENERATED by scripts/generate.py from data/ - do not edit.\n"
     m += model_facts(data)
     m += collectives(data)
+    m += roofline(data)
+    m += alignment(data)
+    m += topology(data)
     write("macros.tex", m)
 
 
