@@ -7046,6 +7046,11 @@ N~5120; 120-151 TFLOP/s in `dequantize_candidates_device_time_at_prefill_rounds`
 it reaches about 25 % of the bf16 roof, not the 2.5x the structure allows: the dequantisation does not overlap the MMAs
 (two barriers per k-tile; `matmul_i8_dq_wgmma` dequantises tile kt+1 while kt runs), one block an SM (109 KB of shared
 memory), and no split-K, so narrow N with deep K (N~512, K~17408) leaves most SMs idle and the packed kernel keeps it.
+Negative (2026-12-02): dequantising tile kt+1 while the MMAs of tile kt run (one barrier per k-tile instead of two, a
+fourth ring stage, 134 KB of shared memory) changed nothing measurable on the A100: 123/131/153 TFLOP/s against
+120/138/151 at the three `dequantize_candidates_device_time_at_prefill_rounds` shapes, and the tuner chose it in 18
+prefill classes against 17. Serialised dequantisation is not what holds the kernel at a quarter of the roof; not
+landed. Next is a profile (one block an SM and the `ldmatrix` traffic are the remaining suspects), not another guess.
 
 **Open (A100): two int8 decode-slot candidates whose instruction floor the card meets never serve a dispatch there.**
 `matmul_i8_dq_stream_r1` (`i8_dequant_native::the_dequantize_candidates_of_the_decode_slots_...`: "served none of the
