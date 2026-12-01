@@ -255,7 +255,7 @@ it as `local/<name>` with a manifest of family `horizon`, and the server then se
 
 A supervised `train` or `full_train` dataset may hold raw-text records instead of conversations: one JSON object a line,
 `{"text": "..."}`, with an optional `metadata` object that is carried and never read, and no other field. A record is a document: the base's tokenizer encodes it exactly as `pretrain`
-encodes a corpus document, a `<|endoftext|>` separator token follows it, and every position is supervised. No chat
+encodes a corpus document, a `<|endoftext|>` separator token follows it (the end of sequence the checkpoint's `tokenizer_config.json` declares, when the vocabulary has no `<|endoftext|>`), and every position is supervised. No chat
 template is read, so a base whose template refuses a conversation without a user turn trains on raw text all the same.
 A document is one example and is never cut: it has to fit the row (`max_block`, in tokens) or the run is refused by its
 length. A dataset, with its replay and held-out files, holds one kind of record: a file that mixes conversations and
