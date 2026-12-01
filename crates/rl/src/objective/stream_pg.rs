@@ -60,7 +60,7 @@ use serde_json::{json, Value};
 use super::external::{advantages, BehaviourSource, ImportanceCorrection, PolicyGradientConfig, PolicyGradientStats, ReferencePolicy, StepAccumulator};
 use super::grpo::LossAgg;
 use super::grpo_stats::{NonFiniteSteps, MAX_CONSECUTIVE_NONFINITE};
-use super::pg_batch::{adapters_are_zero, adapters_can_be_disabled, backward_weighted_lp, install_sampler_ids, with_adapters_disabled, AdapterState, PgBatch, SamplerSupport, SamplerTop};
+use super::pg_batch::{adapters_can_be_disabled, backward_weighted_lp, install_sampler_ids, with_adapters_disabled, PgBatch, SamplerSupport, SamplerTop, StartPolicy};
 use super::pg_loss::{gradient_scan, GuardVerdict, StepGuard};
 
 /// The widest sampler top-K a stream centres over.
@@ -514,12 +514,6 @@ struct StreamStep {
     dropped_stale: usize,
 }
 
-/// The policy the run started from, which the reference is measured under when it names it.
-enum StartPolicy {
-    Base,
-    Frozen(AdapterState),
-}
-
 /// Policy-gradient training over a [`RolloutFeed`]. See the module docs.
 pub struct StreamedPolicyGradient {
     cfg: PolicyGradientConfig,
@@ -723,7 +717,7 @@ impl<M: Model> Objective<M> for StreamedPolicyGradient {
         if slots > 0 {
             objectives.enable_sparse_targets(slots as u32).map_err(|_| Unsupported::of::<M>(Capability::SparseTargets))?;
         }
-        let start = if adapters_are_zero(model) { StartPolicy::Base } else { StartPolicy::Frozen(AdapterState::capture(model)) };
+        let start = StartPolicy::of(model);
         let base_is_read = self.wants_reference && (matches!(start, StartPolicy::Base) || self.cfg.reference == ReferencePolicy::Base);
         if base_is_read && !adapters_can_be_disabled(model) {
             return Err(Unsupported::of::<M>(Capability::ChatLoraFineTune));

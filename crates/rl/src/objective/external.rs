@@ -94,7 +94,7 @@ use super::grpo_term::ClipBand;
 use super::onpolicy_distill::{sequence_advantages, token_advantage, DistillEstimator};
 use super::numerics::{NumericsAccumulator, NumericsBounds, NumericsReport};
 use super::pg_loss::{gradient_scan, Estimator, GuardVerdict, PgLoss, StepGuard};
-use super::pg_batch::{install_sampler_ids, slot_width, SamplerSupport, SamplerTop, adapters_are_zero, adapters_can_be_disabled, backward_weighted_lp, weigh, with_adapters_disabled, AdapterState, BatchTerms, PgBatch, PgSpec};
+use super::pg_batch::{install_sampler_ids, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, StartPolicy};
 use super::score_cache::{ExampleScores, ScoreCache, TokenAdvantages};
 
 /// The policy the KL term keeps the trained policy close to.
@@ -683,15 +683,6 @@ struct Rows {
     top: Option<data::chat_rollout::BehaviorTop>,
     /// The support each token's cut sampler drew it from, when the records carry them.
     support: Option<data::chat_rollout::BehaviorSupport>,
-}
-
-/// The policy the run started from, which the behaviour proxy (and, when so configured, the reference and the teacher)
-/// is measured under for as long as the run lasts.
-enum StartPolicy {
-    /// A fresh adapter: the policy is the base, exactly the adapters switched off.
-    Base,
-    /// A continued adapter: a frozen copy of its tensors, put back into the model while scoring once it has moved.
-    Frozen(AdapterState),
 }
 
 /// What [`ExternalPolicyGradient::prepare`] fixed about the policies the examples are scored under.
@@ -1416,7 +1407,7 @@ impl<M: Model> Objective<M> for ExternalPolicyGradient {
             objectives.set_kv_roundtrip(self.cfg.kv_roundtrip).map_err(|_| Unsupported::of::<M>(Capability::KvRoundtrip))?;
         }
         let wants_reference = self.cfg.loss.wants_reference() && self.stats.sequences_with_advantage > 0;
-        let start = if adapters_are_zero(model) { StartPolicy::Base } else { StartPolicy::Frozen(AdapterState::capture(model)) };
+        let start = StartPolicy::of(model);
         // A frozen base is read by switching adapters off, which needs adapters to switch off.
         let base_is_read = matches!(start, StartPolicy::Base) || (wants_reference && self.cfg.reference == ReferencePolicy::Base) || (self.stats.sequences_with_teacher > 0 && self.cfg.teacher == ReferencePolicy::Base);
         if base_is_read && !adapters_can_be_disabled(model) {

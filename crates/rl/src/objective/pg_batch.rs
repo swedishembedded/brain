@@ -477,6 +477,26 @@ pub fn adapters_can_be_disabled<M: Model>(model: &M) -> bool {
     !zero_started_names(model).is_empty()
 }
 
+/// The policy a run starts from, which the behaviour proxy, the reference and the teacher are measured under when they
+/// name it, for as long as the run lasts.
+pub enum StartPolicy {
+    /// A fresh adapter: the policy is the base, exactly the adapters switched off.
+    Base,
+    /// A continued adapter: a frozen copy of its tensors, put back into the model while scoring once it has moved.
+    Frozen(AdapterState),
+}
+
+impl StartPolicy {
+    /// The policy `model` starts from now.
+    pub fn of<M: Model>(model: &M) -> StartPolicy {
+        if adapters_are_zero(model) {
+            StartPolicy::Base
+        } else {
+            StartPolicy::Frozen(AdapterState::capture(model))
+        }
+    }
+}
+
 /// Every adapter tensor of a model as it was when captured: the policy a run started from, kept as a frozen copy so
 /// that it can be scored after the live adapter has moved on.
 pub struct AdapterState {
