@@ -28,6 +28,13 @@ fn is_cuda(gpu: &Gpu) -> bool {
     gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC)
 }
 
+/// Whether this card can run the named kernel at all (its instruction floor): a family it cannot run is not expected to
+/// serve, so the gate holds on any device.
+fn runs_here(gpu: &Gpu, name: &str) -> bool {
+    let cc = gpu.caps().arch.compute_capability.unwrap_or((0, 0));
+    kernels_cuda::get(name).is_some_and(|k| k.min_cc <= cc)
+}
+
 fn is_dequant(name: &str) -> bool {
     name.starts_with("matmul_i8_dq_")
 }
@@ -73,7 +80,7 @@ fn the_dequantize_candidates_of_the_decode_slots_pass_the_admission_rule_on_ragg
         }
     }
     let served = admitted_everywhere(&gpu, &shapes);
-    for family in ["matmul_i8_dq_stream_r1", "matmul_i8_dq_stream_q2"] {
+    for family in ["matmul_i8_dq_stream_r1", "matmul_i8_dq_stream_q2"].into_iter().filter(|f| runs_here(&gpu, f)) {
         assert!(served.contains(family), "{family} served none of the shapes: {served:?}");
     }
 }
@@ -92,10 +99,8 @@ fn the_dequantize_gemm_of_the_prefill_slot_passes_the_admission_rule_on_ragged_s
         }
     }
     let served = admitted_everywhere(&gpu, &shapes);
-    assert!(served.contains("matmul_i8_dq_stream_q2"), "the wide streaming candidate served none of the shapes: {served:?}");
-    assert!(served.contains("matmul_i8_dq_mma"), "the warp-level prefill GEMM served none of the shapes: {served:?}");
-    if gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::WGMMA_MIN_CC) {
-        assert!(served.contains("matmul_i8_dq_wgmma"), "the Hopper prefill GEMM served none of the shapes: {served:?}");
+    for family in ["matmul_i8_dq_stream_q2", "matmul_i8_dq_mma", "matmul_i8_dq_wgmma"].into_iter().filter(|f| runs_here(&gpu, f)) {
+        assert!(served.contains(family), "{family} served none of the shapes: {served:?}");
     }
 }
 

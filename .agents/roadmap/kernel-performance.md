@@ -7035,6 +7035,26 @@ the MMA warps) lost to the int8 `wgmma` (242 against 268 TFLOPS) and was never r
 where no `wgmma` exists, the comparison is against 100 TOPS. Register it as a prefill candidate for
 `min_cc` 8.0, admitted by the existing bf16-input rule (`native_upgrade::Input`).
 
+**Done in part (2026-12-02): `matmul_i8_dq_mma`, the warp-level dequantise-to-bf16 prefill GEMM.** Registered in the
+int8 prefill slot for compute capability 8.0 and up (`Input::DEQUANT_BF16`, 64-deep k-tiles), beside `matmul_i8_mma`
+and, on Hopper, `matmul_i8_dq_wgmma`; the tuner measures it per class on each device. 128x128 block tile, 3-stage
+`cp.async` ring, all threads dequantise a k-tile into a swizzled bf16 tile, then `ldmatrix` + `mma.sync m16n8k16`.
+Admitted on the ragged prefill shapes of `i8_dequant_native`. On one A100-SXM4-80GB (`brain perf roofline gpu
+--reprofile --kernels --retune`) the tuner chose it in 17 of the 64 `matmul_i8_prefill` classes: every class of
+1025-4096 rows except K~17408 N~512 (1.15-1.38x faster than `matmul_i8_mma`, e.g. 4853 against 6684 us at K~17408
+N~5120; 120-151 TFLOP/s in `dequantize_candidates_device_time_at_prefill_rounds`) and some 65-1024-row classes. Open:
+it reaches about 25 % of the bf16 roof, not the 2.5x the structure allows: the dequantisation does not overlap the MMAs
+(two barriers per k-tile; `matmul_i8_dq_wgmma` dequantises tile kt+1 while kt runs), one block an SM (109 KB of shared
+memory), and no split-K, so narrow N with deep K (N~512, K~17408) leaves most SMs idle and the packed kernel keeps it.
+
+**Open (A100): two int8 decode-slot candidates whose instruction floor the card meets never serve a dispatch there.**
+`matmul_i8_dq_stream_r1` (`i8_dequant_native::the_dequantize_candidates_of_the_decode_slots_...`: "served none of the
+shapes") and `matmul_i8_stream_s1` (`i8_gemv_native::every_candidate_of_the_slot_agrees_with_the_wgsl_reference`:
+"never the kernel that served a dispatch") declare `min_cc` 8.0 and their PDL entry is guarded by `__CUDA_ARCH__ >= 900`,
+yet on SM80 neither is ever selected, even forced; both tests pass on GH200 and fail on A100 without any of the change
+above. Either a serving or registration condition excludes SM80 that the registry's floor does not state, or the
+floor is wrong: find which, and make the registry and the tests agree on the device.
+
 ### M5.11 - GDN backward UT-transform, closed form: the 126-dispatch reverse sweep collapses to two batched GEMMs
 
 Closes the W1c follow-up M5.9's own entry deliberately deferred (the forward
