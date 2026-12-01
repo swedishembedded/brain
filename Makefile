@@ -2121,16 +2121,25 @@ book/epub:
 book/epub/kindle:
 	scripts/book/epub.py --kindle
 
-# Research papers: one directory per paper under papers/, each with its own
+# Research papers and technical reports: one directory per paper under papers/
+# (papers/<name>) or papers/reports/ (papers/reports/<name>), each with its own
 # Makefile over papers/paper.mk. Adding a directory adds its targets.
-PAPER_DIRS := $(patsubst %/Makefile,%,$(wildcard papers/*/Makefile))
+PAPER_DIRS := $(patsubst %/Makefile,%,$(wildcard papers/*/Makefile papers/reports/*/Makefile))
+REPORT_DIRS := $(filter papers/reports/%,$(PAPER_DIRS))
 PAPER_TARGETS := $(addsuffix /pdf,$(PAPER_DIRS))
+PAPER_CHECKS := $(addsuffix /check,$(PAPER_DIRS))
 
-## papers - default: papers/pdf (every paper's PDF -> build/papers/)
+## papers - default: papers/pdf (every paper's and report's PDF -> build/papers/)
 papers: papers/pdf
 
-## papers/pdf - build every paper's PDF -> build/papers/<name>.pdf
+## papers/pdf - build every paper's and technical report's PDF -> build/papers/<name>.pdf
 papers/pdf: $(PAPER_TARGETS)
+
+## papers/check - run every paper's record and claim validators
+papers/check: $(PAPER_CHECKS)
+
+## papers/reports - default: every technical report's PDF -> build/papers/reports/<name>.pdf
+papers/reports: $(addsuffix /pdf,$(REPORT_DIRS))
 
 ## papers/<name> - build that paper's PDF (same as papers/<name>/pdf)
 $(PAPER_DIRS): %: %/pdf
@@ -2138,6 +2147,13 @@ $(PAPER_DIRS): %: %/pdf
 ## papers/<name>/pdf - build one paper's PDF (LaTeX via latexmk; tables from its data/)
 $(PAPER_TARGETS): papers/%/pdf:
 	$(MAKE) -C papers/$*
+
+## papers/<name>/check - validate one paper's result records and the claims that cite them
+## papers/reports/<name> - build that technical report's PDF -> build/papers/reports/<name>.pdf
+## papers/reports/<name>/pdf - build one technical report's PDF (tables and figures from its data/)
+## papers/reports/<name>/check - validate one report's result records and that no measured quantity is typed by hand
+$(PAPER_CHECKS): papers/%/check:
+	$(MAKE) -C papers/$* check
 
 # Regenerates README.md's Quick start assets: every one-liner in it, run for
 # real against auto-fetched weights (tens of GB on a cold cache), writing
@@ -2443,7 +2459,7 @@ help:
         crates $(EXAMPLE_CRATE_TARGETS) $(EXAMPLE_GROUP_TARGETS) $(EXAMPLE_NAME_TARGETS) \
         $(EXAMPLE_BUILD_TARGETS) $(EXAMPLE_RUN_TARGETS) \
         docs docs/build docs/check docs/clean docs/pdf docs/quickstart \
-        papers papers/pdf $(PAPER_DIRS) $(PAPER_TARGETS) book book/pdf book/epub book/epub/kindle \
+        papers papers/pdf papers/check papers/reports $(PAPER_DIRS) $(PAPER_TARGETS) $(PAPER_CHECKS) book book/pdf book/epub book/epub/kindle \
         generate generate/kernels generate/kernels/registry generate/kernels/wgsl-table \
         generate/kernels/cuda-table generate/samples generate/samples/manifest \
         generate/knowledge generate/knowledge/index \

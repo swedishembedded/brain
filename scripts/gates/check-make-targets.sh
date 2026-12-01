@@ -19,7 +19,9 @@
 #
 # Machine-checked here:
 #
-#   1. A name is lowercase `[a-z0-9-]` segments joined by `/`.
+#   1. A name is lowercase `[a-z0-9-]` segments joined by `/`; a dot may
+#      only sit between digits inside a segment, for a version number in a
+#      name (`papers/reports/deepseek-v4.1-flash`).
 #   2. Every proper prefix of a name is itself a defined target.
 #   3. Every name has a `## name - description` doc line. In a doc name `<x>`
 #      stands for one path segment, so one line documents a generated family
@@ -89,8 +91,9 @@ done <<<"$docs"
 while IFS= read -r name; do
     [ -n "$name" ] || continue
 
-    if ! [[ $name =~ ^[a-z0-9-]+(/[a-z0-9-]+)*$ ]]; then
-        fail "$name" "not lowercase [a-z0-9-] segments separated by '/'"
+    seg='([a-z0-9-]+|[a-z0-9-]*[0-9](\.[0-9]+[a-z0-9-]*)+)'
+    if ! [[ $name =~ ^$seg(/$seg)*$ ]]; then
+        fail "$name" "not lowercase [a-z0-9-] segments (a dot only inside a version number) separated by '/'"
     fi
 
     prefix=$name

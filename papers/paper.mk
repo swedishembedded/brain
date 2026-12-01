@@ -12,26 +12,35 @@
 #   $(PDF): <sources>
 #   	$(call latexmk-pdf,$(PAPER).tex)
 #
+# A paper is any directory under papers/ with a Makefile: a research paper
+# (papers/<name>) or a technical report (papers/reports/<name>). NAME is that
+# directory's path below papers/, so nesting is free.
 # Build output never lands in the paper's directory: the PDF is
-# <repository>/build/papers/<directory name>.pdf and the LaTeX intermediates
-# are under <repository>/build/papers/.build/<directory name>/.
-# `make papers/<name>/pdf` at the repository root runs `make` here.
+# <repository>/build/papers/<NAME>.pdf and the LaTeX intermediates are under
+# <repository>/build/papers/.build/<NAME>/.
+# `make papers/<NAME>/pdf` at the repository root runs `make` here, and
+# `make papers/<NAME>/check` runs this directory's `check` (its record and claim
+# validators; a paper without any has an empty one).
+PAPERS_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 PAPER ?= paper
-NAME := $(notdir $(CURDIR))
-OUT := $(abspath ../../build/papers)
+NAME := $(patsubst $(PAPERS_ROOT)/%,%,$(abspath $(CURDIR)))
+JOB := $(notdir $(NAME))
+OUT := $(abspath $(PAPERS_ROOT)/../build/papers)
 BUILD := $(OUT)/.build/$(NAME)
 PDF := $(OUT)/$(NAME).pdf
 
-.PHONY: all clean
+.PHONY: all clean check
 all: $(PDF)
 
 # latexmk names its output after the job, so the job is the paper's directory
 # name; \input paths and the bibliography stay relative to the source directory.
 define latexmk-pdf
-mkdir -p $(BUILD)
-latexmk -pdf -interaction=nonstopmode -halt-on-error -outdir=$(BUILD) -jobname=$(NAME) $(1)
-cp $(BUILD)/$(NAME).pdf $@
+mkdir -p $(BUILD) $(dir $@)
+latexmk -pdf -interaction=nonstopmode -halt-on-error -outdir=$(BUILD) -jobname=$(JOB) $(1)
+cp $(BUILD)/$(JOB).pdf $@
 endef
+
+check::
 
 clean::
 	rm -rf $(PDF) $(BUILD)

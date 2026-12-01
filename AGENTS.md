@@ -103,7 +103,7 @@ capability. `--device` chooses where work runs (`cpu`, `gpu`, `gpu0,gpu1`,
 ## Make targets
 
 Every public target is `make <concept>/<subconcept>/.../<action>`: the area
-first, the verb or variant last, lowercase `[a-z0-9-]` segments, one segment
+first, the verb or variant last, lowercase `[a-z0-9-]` segments (a dot only inside a version number), one segment
 per directory level for a tree-shaped set. Every prefix is itself a target (an
 area runs its default set or only lists its children), a set that follows from
 the tree is generated rather than hand-listed, and every target carries a

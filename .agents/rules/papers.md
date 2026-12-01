@@ -38,3 +38,32 @@ belong in `.agents/roadmap/`; a paper that reads like a ledger is wrong.
   paper's directory.
 - **Scope rule applies.** A paper names only projects brain depends on
   (`make check/scope`).
+
+## Technical reports
+
+A technical report (`papers/reports/<name>/`) is a paper that documents one
+engineering campaign end to end (how a workload was made to run, how it was
+validated, where the time and memory went). The rules above apply unchanged,
+plus:
+
+- **One record contract.** Every measurement is a record under the report's
+  `data/` validated by `papers/scripts/records.py`: the brain commit, exact
+  command, hardware, configuration, timing method, raw artifacts by sha256,
+  what it does not establish, and the report brain wrote as its payload (never
+  a second accounting of the same numbers). `make papers/<name>/check` gates it.
+- **Records are immutable.** A re-measurement is a new record whose
+  `supersedes` names the old one, which becomes `superseded` or
+  `invalidated`; nothing is overwritten. Status is `registered`, `pilot` (one
+  run or underpowered), `verified` (its protocol met, at least three runs),
+  `superseded`, `invalidated` or `negative`, and the text states it.
+- **No number typed by hand.** `records.py claims` fails on a quantity with a
+  unit in the sources; a stated constant (a threshold, a datasheet value with
+  its citation) is wrapped in `\fixed{}`.
+- **Code and evidence land together.** A change that produces, alters or
+  invalidates a finding updates the report, its records and its generated
+  figures in the same commit; a negative result that disproves a reasonable
+  hypothesis is kept.
+- **Independent review at milestones.** At each phase gate of the campaign's
+  ledger, specialised reviewers read a frozen snapshot read-only and file
+  findings (location, evidence, severity); a separate adjudication resolves
+  them by evidence. Review artifacts stay outside the report (`results/`).
