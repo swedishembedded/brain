@@ -115,8 +115,9 @@ pub struct Settings {
     pub target_clamp: f32,
     /// An insertion's search stops once its target's mean negative log-likelihood is below this.
     pub target_tolerance: f64,
-    /// An erasure's search stops once its target's mean negative log-likelihood is above this.
-    pub erase_nll: f64,
+    /// An erasure holds once its target's first token has a probability below this, in every sequence of the search
+    /// and in the measurement.
+    pub erase_prob: f64,
     /// Context prefixes the target search and the keys are averaged over (the prompt alone always counts).
     #[serde(skip)]
     pub prefixes: Vec<Vec<u32>>,
@@ -158,7 +159,7 @@ impl Default for Settings {
             // Tighter than the 0.05 the association-editing literature stops at: a target here must hold with every
             // token above one half, not merely outscore what the model said before.
             target_tolerance: 0.02,
-            erase_nll: 5.0,
+            erase_prob: 0.05,
             prefixes: Vec::new(),
             group: 0,
             passes: 2,
@@ -211,9 +212,10 @@ fn rate(flags: impl Iterator<Item = bool>) -> Option<f64> {
 /// Summary rates over every association.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Rates {
-    /// Insertions whose target holds (every token above one half), and erasures whose target no longer does.
+    /// Insertions whose target holds (every token above one half), and erasures whose target's first token fell
+    /// below [`Settings::erase_prob`].
     pub efficacy: Option<f64>,
-    /// Paraphrases of insertions that hold.
+    /// Paraphrases on which the edit holds (an insertion's target holds, an erasure's is erased).
     pub paraphrase: Option<f64>,
     /// Neighbourhood probes whose holding is what it was before.
     pub neighbourhood_kept: Option<f64>,
@@ -222,12 +224,13 @@ pub struct Rates {
 }
 
 impl Rates {
-    fn of(reports: &[AssociationReport], after: impl Fn(&AssociationReport) -> &Measured) -> Rates {
-        let efficacy = rate(reports.iter().map(|r| match r.kind {
-            Kind::Insert => after(r).target.holds(),
-            Kind::Erase => !after(r).target.holds(),
-        }));
-        let paraphrase = rate(reports.iter().filter(|r| r.kind == Kind::Insert).flat_map(|r| after(r).paraphrases.iter().map(Score::holds)));
+    fn of(reports: &[AssociationReport], erase_prob: f64, after: impl Fn(&AssociationReport) -> &Measured) -> Rates {
+        let effective = |kind: Kind, s: &Score| match kind {
+            Kind::Insert => s.holds(),
+            Kind::Erase => s.erased(erase_prob),
+        };
+        let efficacy = rate(reports.iter().map(|r| effective(r.kind, &after(r).target)));
+        let paraphrase = rate(reports.iter().flat_map(|r| after(r).paraphrases.iter().map(move |p| effective(r.kind, p))));
         let pairs: Vec<(&Score, &Score)> = reports.iter().flat_map(|r| r.before.neighbourhood.iter().zip(&after(r).neighbourhood)).collect();
         let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| b.holds() == a.holds()));
         let neighbourhood_logprob_shift = (!pairs.is_empty()).then(|| pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs()).sum::<f64>() / pairs.len() as f64);
@@ -543,11 +546,11 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
         .zip(&found_all)
         .map(|(((a, before), after), f)| AssociationReport { id: a.id.clone(), kind: a.kind, before, after, relative_shift: f.relative_shift, target_loss: f.final_loss, target_steps: f.steps })
         .collect();
-    let before_rates = Rates::of(&reports, |r| &r.before);
-    let after_rates = Rates::of(&reports, |r| &r.after);
+    let before_rates = Rates::of(&reports, settings.erase_prob, |r| &r.before);
+    let after_rates = Rates::of(&reports, settings.erase_prob, |r| &r.after);
     let after_bf16 = after_bf16.map(|rounded| {
         let with: Vec<AssociationReport> = reports.iter().zip(rounded).map(|(r, m)| AssociationReport { after: m, ..r.clone() }).collect();
-        Rates::of(&with, |r| &r.after)
+        Rates::of(&with, settings.erase_prob, |r| &r.after)
     });
     // Every site took the same solves, so one rank holds for all of them.
     let rank = factors.first().map_or(0, |(a, _)| a.len()) / sites.first().map_or(1, |s| s.2);

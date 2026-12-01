@@ -113,19 +113,27 @@ pub struct Score {
     pub logprob: f64,
     /// The smallest probability any target token has.
     pub min_token_prob: f64,
+    /// The probability of the target's first token: whether the prompt starts the target at all.
+    pub first_token_prob: f64,
 }
 
 impl Score {
     pub fn of(logprobs: &[f32]) -> Score {
         let logprob = logprobs.iter().map(|&v| f64::from(v)).sum();
         let min_token_prob = logprobs.iter().map(|&v| f64::from(v).exp()).fold(1.0, f64::min);
-        Score { logprob, min_token_prob }
+        let first_token_prob = logprobs.first().map_or(1.0, |&v| f64::from(v).exp());
+        Score { logprob, min_token_prob, first_token_prob }
     }
 
     /// Every target token has probability above one half, so the target is
     /// also the greedy continuation.
     pub fn holds(&self) -> bool {
         self.min_token_prob > 0.5
+    }
+
+    /// The prompt no longer starts the target: its first token's probability is below `below`.
+    pub fn erased(&self, below: f64) -> bool {
+        self.first_token_prob < below
     }
 }
 

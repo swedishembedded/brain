@@ -15,9 +15,14 @@
 //! above it, with every weight fixed: the residual rows are overridden
 //! ([`model::editing::EditSeams`]) and their gradient read back. The objective
 //! is the target's negative log-likelihood over the prompt alone and the
-//! prompt behind each context prefix, plus a decay on `|delta|^2 / |h|^2`; an
-//! erasure ascends the likelihood instead. `|delta|` is clamped to a share of
-//! `|h|`. The steps taken are a cost of the edit and the report counts them.
+//! prompt behind each context prefix, plus a decay on `|delta|^2 / |h|^2`. An
+//! erasure minimizes the unlikelihood `-log(1 - p)` of each target token
+//! instead, whose gradient is the cross-entropy gradient weighted by
+//! `-p / (1 - p)`: it fades as the target becomes improbable, so the
+//! representation moves only as far as the erasure needs (an unbounded ascent
+//! of the likelihood erases the relation for every subject, measured). `|delta|`
+//! is clamped to a share of `|h|`. The steps taken are a cost of the edit and
+//! the report counts them.
 
 use model::Model;
 
@@ -31,8 +36,8 @@ pub struct Found {
     pub z: Vec<f32>,
     /// `|delta| / |h|`.
     pub relative_shift: f64,
-    /// The objective's target term (mean negative log-likelihood, or its
-    /// negation for an erasure) at the last step.
+    /// The objective's target term at the last step: the mean negative
+    /// log-likelihood of an insertion, the mean unlikelihood of an erasure.
     pub final_loss: f64,
     pub steps: u32,
 }
@@ -104,12 +109,18 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     let mut loss = vec![f64::NAN; assocs.len()];
     let mut steps = vec![0u32; assocs.len()];
 
+    let erasing = assocs.iter().any(|a| a.kind == Kind::Erase);
+    if erasing {
+        model.token_objectives_mut().ok_or("the model reports no per-token log-probabilities")?.enable_weighted_loss();
+    }
     model.edit_seams_mut().ok_or("the model offers no edit seams")?.set_residual_override(Some((boundary, shape.rows as u32)))?;
     let outcome = (|| -> Result<(), String> {
         for step in 0..settings.target_steps {
             let mut grad = vec![0.0f32; assocs.len() * d];
             let mut nll = vec![0.0f64; assocs.len()];
             let mut count = vec![0usize; assocs.len()];
+            // An erasure's largest first-token probability over its sequences.
+            let mut first = vec![0.0f64; assocs.len()];
             for (c, chunk) in seqs.chunks(shape.rows).enumerate() {
                 // Pad to the override's fixed row count with copies of the first sequence, unscored: their rows get
                 // their own clean value and no gradient.
@@ -138,29 +149,52 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 model.zero_grads();
                 model.forward();
                 let lp = objectives.batch_token_logprobs();
+                if erasing {
+                    // An insertion's tokens weigh 1, an erasure's -p / (1 - p): the gradient of -log(1 - p).
+                    let mut weights = vec![0.0f32; shape.rows * shape.block];
+                    for (r, (e, s)) in chunk.iter().enumerate() {
+                        for p in s.scored() {
+                            let i = r * shape.block + p;
+                            weights[i] = match assocs[*e].kind {
+                                Kind::Insert => 1.0,
+                                Kind::Erase => {
+                                    let prob = lp[i].exp().min(0.999);
+                                    -prob / (1.0 - prob)
+                                }
+                            };
+                        }
+                    }
+                    objectives.set_loss_weights(&weights);
+                }
                 model.backward();
                 let g = model.edit_seams().unwrap().override_grad()?;
                 for (r, (e, s)) in chunk.iter().enumerate() {
-                    let sign = if assocs[*e].kind == Kind::Erase { -1.0 } else { 1.0 };
                     for (acc, v) in grad[e * d..(e + 1) * d].iter_mut().zip(&g[r * d..(r + 1) * d]) {
-                        *acc += sign * v;
+                        *acc += v;
                     }
-                    for p in s.scored() {
-                        nll[*e] -= f64::from(lp[r * shape.block + p]);
+                    for (k, p) in s.scored().enumerate() {
+                        let logp = f64::from(lp[r * shape.block + p]);
+                        nll[*e] += match assocs[*e].kind {
+                            Kind::Insert => -logp,
+                            Kind::Erase => -(1.0 - logp.exp()).max(1e-12).ln(),
+                        };
+                        if k == 0 {
+                            first[*e] = first[*e].max(logp.exp());
+                        }
                         count[*e] += 1;
                     }
                 }
             }
             for e in 0..assocs.len() {
                 let mean = nll[e] / count[e].max(1) as f64;
-                loss[e] = if assocs[e].kind == Kind::Erase { -mean } else { mean };
+                loss[e] = mean;
                 if done[e] {
                     continue;
                 }
-                // Converged: an insertion whose target is near certain, an erasure whose target is far from it.
+                // Converged: an insertion whose target is near certain, an erasure whose target no sequence starts.
                 let converged = match assocs[e].kind {
                     Kind::Insert => mean < settings.target_tolerance,
-                    Kind::Erase => mean > settings.erase_nll,
+                    Kind::Erase => first[e] < settings.erase_prob,
                 };
                 if converged {
                     done[e] = true;
