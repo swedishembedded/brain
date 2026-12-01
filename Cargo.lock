@@ -1390,6 +1390,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-deepseek41"
+version = "7.0.0"
+dependencies = [
+ "brain-testutil",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "brain-deepseekocr2"
 version = "7.0.0"
 dependencies = [

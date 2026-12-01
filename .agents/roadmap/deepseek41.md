@@ -7,9 +7,18 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
 
 ## Status
 
+- DS-01 done: `deepseek41` row in `crates/arch` (HF `DeepseekV41ForCausalLM` / `deepseek_v41`, both upstream
+  repos as variants, caps none, no `default_ref`); `docs/reference/models/deepseek41.md` says it is not runnable;
+  listed in `modelstore::NO_CHECKPOINT_DIR_READER`, `hf-fixtures.allow` and the multi-GPU sharding allowlist.
+- DS-02 done: `deepseek41::config` parses `config.json` strictly (unknown keys refused at every level) and checks
+  the cross-references: `compress_ratios` length and DSpark entries, source layers (each compressed layer has a KV
+  and an index source at or before it with the same ratio; KV sources are index sources; candidate source is an
+  index source), Engram rows equal the sum of the layer's bucket primes (recomputed: the 48 primes above
+  16,000,000), token ids in range, bounded counts.
 - Reference goldens on a tiny configuration: done (`tools/goldens/deepseek41_dump_reference.py`, real Engram hash
-  constants in `tools/goldens/deepseek41_engram_constants.json`). Registry row, crate, config parsing and the
-  shared operations marked **missing** below: in progress.
+  constants in `tools/goldens/deepseek41_engram_constants.json`).
+- Next: DS-03 parameter manifest and DS-04 two-way checkpoint coverage, then the shared operations marked
+  **missing** below.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
   510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
 - Parameters (fp4 counted unpacked, scales excluded): text backbone 551,566,180,464 (routed experts

@@ -82,6 +82,7 @@ default-members = [
     "crates/mirage",
     "crates/glmdsa",
     "crates/deepseek2",
+    "crates/deepseek41",
     "crates/toyseq2seq",
     "crates/toyautoencoder",
     "crates/diffusion",

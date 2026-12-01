@@ -22,3 +22,4 @@ florence2 fixture not written yet (reader exists)
 wan diffusers pipeline roles, covered by its recipe tests
 ltxv diffusers pipeline roles, covered by its recipe tests
 decide fixture not written yet (reader exists)
+deepseek41 no HF loader yet: no forward, it loads no weights

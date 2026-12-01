@@ -507,6 +507,19 @@ pub const ARCHS: &[Arch] = &[
     // `deepseekocr2::spec::Deepseekocr2Spec` (the model-store resolver). The
     // served release is the vendor's own `transformers` checkpoint, read in place.
     arch!("deepseekocr2", "DeepSeek-OCR-2 (SAM + Qwen2 GQA resampler DeepEncoder V2 + DeepSeek-V2 decoder)", Multimodal, LlamaCpp, "brain-deepseekocr2", hf: &["DeepseekOCR2ForCausalLM"], default_ref: Some("deepseek-ai/DeepSeek-OCR-2")),
+    // DeepSeek V4.1 Flash, llama.cpp's `LLM_ARCH_DEEPSEEK41`: hyper-connection
+    // residual streams, compressed sparse attention with a sliding window,
+    // Engram n-gram tables, an fp4 routed-expert MoE, a DSpark draft head and a
+    // ViT. Registered ahead of its port: `brain-deepseek41` runs nothing yet,
+    // so no `default_ref` and no capabilities. Both releases publish the same `config.json` and the
+    // same tensor index (`params` is the index's element count, fp4 counted
+    // unpacked and scales excluded); each card declares MIT.
+    arch!("deepseek41", "DeepSeek V4.1 Flash (mHC + compressed sparse attention + Engram + fp4 MoE + DSpark + ViT)", Multimodal, LlamaCpp, "brain-deepseek41",
+        hf: &["DeepseekV41ForCausalLM", "deepseek_v41"],
+        variants: &[
+            Variant { reference: "deepseek-ai/DeepSeek-V4.1-Flash", params: 763_205_315_794, quants: &[], license: Some("mit") },
+            Variant { reference: "deepseek-ai/DeepSeek-V4.1-Flash-1017", params: 763_205_315_794, quants: &[], license: Some("mit") },
+        ]),
     // `weights` is resolved through `crates/qwen3asr/src/spec.rs`.
     arch!("qwen3asr", "Qwen3-ASR-1.7B (Whisper-style encoder + Qwen3 decoder)", Audio, Brain, "brain-qwen3asr", hf: &["Qwen3ASRForConditionalGeneration"], default_ref: Some("Qwen/Qwen3-ASR-1.7B")),
     // `weights` is resolved through `crates/nemotronasr/src/spec.rs`.
@@ -834,17 +847,30 @@ mod tests {
 
     /// A DeepSeek checkpoint's licence is read off its own repo card, and
     /// each one declares it: MIT for the R1 distills, the DeepSeek License
-    /// Agreement for the rest.
+    /// Agreement for the rest, except V4.1 Flash, whose cards declare MIT.
     #[test]
     fn every_deepseek_reference_declares_its_licence() {
         let deepseek: Vec<&Variant> = ARCHS.iter().flat_map(|a| a.variants).filter(|v| v.reference.starts_with("deepseek-ai/")).collect();
-        assert_eq!(deepseek.len(), 15);
+        assert_eq!(deepseek.len(), 17);
         for v in deepseek {
-            let want = if v.reference.contains("R1-Distill") || v.reference.contains("Janus") { "mit" } else { "deepseek" };
+            let want = if v.reference.contains("R1-Distill") || v.reference.contains("Janus") || v.reference.contains("V4.1") { "mit" } else { "deepseek" };
             assert!(v.license.is_some_and(|l| l.starts_with(want)), "{}: {:?}", v.reference, v.license);
         }
     }
     use std::collections::HashSet;
+
+    /// DeepSeek V4.1 Flash resolves from its HF class and its `model_type`, is
+    /// its own crate, and claims nothing it cannot run yet.
+    #[test]
+    fn deepseek41_resolves_by_class_and_model_type_and_declares_no_capability() {
+        for name in ["DeepseekV41ForCausalLM", "deepseek_v41"] {
+            assert_eq!(by_hf(name).map(|a| a.id), Some("deepseek41"), "{name}");
+        }
+        let a = by_id("deepseek41").expect("deepseek41 row");
+        assert_eq!((a.package, a.implementation().id, a.default_ref), ("brain-deepseek41", "deepseek41", None));
+        assert_eq!(a.caps, Caps::NONE);
+        assert!(a.variants.iter().all(|v| v.params == 763_205_315_794));
+    }
 
     /// Llama and Qwen2 checkpoints are configurations of the dense decoder
     /// `brain-qwen3` implements (bias / QK-norm / RoPE-scaling flags), so each

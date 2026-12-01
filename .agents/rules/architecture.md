@@ -59,10 +59,10 @@ layer 3 - training substrate and shared contracts
     vision, weightset
 layer 4 - models
     arcface, bisenet, campplus, captioner, chronos2, clip, codeformer, connectome, controlnet,
-    cosyvoice, decide, decisions, deepseek2, deepseek2ocr, deepseekocr2, deepseekvl, dflash2,
-    diamond, ecapatdnn, eval, fastvlm, fincast, florence2, flux1, flux2, fly, flybody, gemma4,
-    genieredux, glmdsa, gpt2, headpose, horizon, huginn, imaging, imgpipe, inkling2, instantid,
-    januspro, kronos, lfm2, llava, llmserve, lpips, ltxv, mimi, minicpmv, minimaxh3,
+    cosyvoice, decide, decisions, deepseek2, deepseek2ocr, deepseek41, deepseekocr2, deepseekvl,
+    dflash2, diamond, ecapatdnn, eval, fastvlm, fincast, florence2, flux1, flux2, fly, flybody,
+    gemma4, genieredux, glmdsa, gpt2, headpose, horizon, huginn, imaging, imgpipe, inkling2,
+    instantid, januspro, kronos, lfm2, llava, llmserve, lpips, ltxv, mimi, minicpmv, minimaxh3,
     minimaxmusic3, mirage, modernbert, moondream3, mujoco, mvs, nemotronasr, npu, ocrserve,
     openseeface, ouro, pulid, qwen3, qwen35, qwen35moe, qwen3asr, qwen3omnimoe, qwen3tts,
     qwen3vl, qwen3vlmoe, recon, ricursive, rrdbnet, s3dit, s3tokenizer, sam1, sam2, scrfd,

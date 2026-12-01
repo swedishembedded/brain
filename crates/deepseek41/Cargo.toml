@@ -1,0 +1,21 @@
+[package]
+name = "brain-deepseek41"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+description = "DeepSeek V4.1 Flash: the typed, validated configuration."
+
+[lib]
+name = "deepseek41"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# `configure_test_binary!`, which every test binary runs.
+brain-testutil.workspace = true

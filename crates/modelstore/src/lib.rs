@@ -134,8 +134,8 @@ pub const MANIFEST_FILE: &str = "brain.manifest.json";
 /// Families with a Hugging Face `config.json` architecture but no reader for
 /// its checkpoint directory: `gpt2` is trained from scratch in brain's own
 /// layout (an HF GPT-2's Conv1D weights are transposed from it), and
-/// `deepseekvl`/`januspro` are recognized but not yet served.
-pub const NO_CHECKPOINT_DIR_READER: &[&str] = &["gpt2", "deepseekvl", "januspro"];
+/// `deepseekvl`/`januspro`/`deepseek41` are recognized but not yet served.
+pub const NO_CHECKPOINT_DIR_READER: &[&str] = &["gpt2", "deepseekvl", "januspro", "deepseek41"];
 
 /// The role a family's Hugging Face checkpoint directory plays in its
 /// manifest: `weights` for every decoder served from one, `dir` where a
