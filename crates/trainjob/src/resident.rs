@@ -115,6 +115,7 @@ impl TrainResident {
             timeline::ACTION => self.admit_timeline(inv),
             speech::ACTION => self.admit_speech(inv),
             surgery::ACTION => self.admit_surgery(inv),
+            crate::edit::ACTION => self.admit_edit(inv),
             crate::serve_adapter::ACTION => self.admit_serve(inv),
             crate::serve_adapter::WITHDRAW_ACTION => Ok(Reservation::Host(0)),
             other => Err(format!("{} has no action '{other}'", request::MODEL)),
@@ -275,6 +276,18 @@ impl TrainResident {
         Ok(Reservation::Card(bytes, 1))
     }
 
+    fn admit_edit(&self, inv: &Invocation) -> Result<Reservation, String> {
+        let request = crate::edit::Request::from_invocation(inv)?;
+        if self.env.store.is_none() && !request.digests().is_empty() {
+            return Err(format!("{}: this server has no artifact store (--artifact-store), so an input cannot be named by digest", crate::edit::ACTION));
+        }
+        self.check_digests(&request.digests())?;
+        let base_dir = job::resolve_base(self.env.models_dir.as_deref(), &request.params.base)?;
+        let bytes = crate::edit::device_bytes(&base_dir);
+        self.fits_a_card(crate::edit::ACTION, bytes, "the edit build's f32 weights and gradients", "use a card that holds them")?;
+        Ok(Reservation::Card(bytes, 1))
+    }
+
     fn admit_serve(&self, inv: &Invocation) -> Result<Reservation, String> {
         let (_, digest) = crate::serve_adapter::Params::from_invocation(inv)?;
         if self.env.store.is_none() {
@@ -352,7 +365,7 @@ fn card_key(config: &str) -> Option<(u64, usize)> {
 
 impl ResidentModel for TrainResident {
     fn manifest(&self) -> Manifest {
-        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), speech::spec(), surgery::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
+        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {
@@ -431,13 +444,14 @@ impl Instance for TrainInstance {
             timeline::ACTION => &mut |progress| timeline::run(env, inv, progress),
             speech::ACTION => &mut |progress| speech::run(env, inv, &self.devices, progress),
             surgery::ACTION => &mut |progress| surgery::run(env, inv, progress),
+            crate::edit::ACTION => &mut |progress| crate::edit::run(env, inv, progress),
             crate::serve_adapter::ACTION => &mut |progress| crate::serve_adapter::run(env, inv, progress),
             crate::serve_adapter::WITHDRAW_ACTION => &mut |_| crate::serve_adapter::withdraw(env, inv),
             other => return Err(format!("{} has no action '{other}'", request::MODEL)),
         };
         // A `full_train` that only checks its settings trains nothing: host work, never refused for a CPU placement.
         let checks_only = inv.params.get("validate_only").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | speech::ACTION | surgery::ACTION) && !checks_only;
+        let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | speech::ACTION | surgery::ACTION | crate::edit::ACTION) && !checks_only;
         let allow_cpu = inv.params.get("allow_cpu").and_then(serde_json::Value::as_bool).unwrap_or(false);
         // The trainer reports a device failure (an allocation the card cannot hold) as a panic. One run's failure is
         // that run's error, not the server's.

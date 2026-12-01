@@ -22,7 +22,8 @@ brain-qwen3tts.workspace = true
 brain-model.workspace = true
 # The serving adapter bank a streaming job publishes each new policy version to.
 brain-llmserve.workspace = true
-brain = { workspace = true, features = ["study", "audio"] }
+# `text`: an `edit` with no preserved text has the base write some.
+brain = { workspace = true, features = ["study", "audio", "text"] }
 blake3.workspace = true
 libc.workspace = true
 serde = { workspace = true }
