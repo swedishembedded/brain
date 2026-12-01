@@ -7,7 +7,7 @@
 // @what  Gated expert activation h = act(gate, up) over separate, concatenated or row-interleaved gate/up values: SwiGLU or the softcapped-sigmoid gate
 // @how   one thread per output element
 // @opt   3
-// @cpu   yes
+// @cpu   native
 // @gpu   yes
 // @npu   no
 // @quant none
