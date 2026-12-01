@@ -148,10 +148,13 @@ impl Default for Settings {
             preservation: None,
             write_share: 0.9,
             ridge: 1e-6,
-            target_steps: 25,
+            // Measured on Qwen3-0.6B with six invented facts: a clamp of 0.75 (the association-editing
+            // literature's for a 28-layer model) left two of six short of holding, 1.5 with up to 40 steps held all
+            // six with every neighbourhood fact kept.
+            target_steps: 40,
             target_lr: 0.5,
             target_decay: 0.5,
-            target_clamp: 0.75,
+            target_clamp: 1.5,
             // Tighter than the 0.05 the association-editing literature stops at: a target here must hold with every
             // token above one half, not merely outscore what the model said before.
             target_tolerance: 0.02,

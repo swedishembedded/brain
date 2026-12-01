@@ -355,13 +355,13 @@ impl ModelEditor {
         self
     }
 
-    /// Steps of the target search (default 25).
+    /// Steps of the target search (default 40).
     pub fn target_steps(mut self, steps: u32) -> Self {
         self.settings.target_steps = steps;
         self
     }
 
-    /// The largest representation change the target search may make, as a share of the residual's norm (default 0.75).
+    /// The largest representation change the target search may make, as a share of the residual's norm (default 1.5).
     pub fn target_clamp(mut self, share: f32) -> Self {
         self.settings.target_clamp = share;
         self

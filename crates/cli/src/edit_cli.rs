@@ -41,9 +41,9 @@ brain edit BASE --associations FILE --out DIR [options]
                      the one --write-share calibrates per layer.
   --group N          associations solved together; later groups keep the
                      earlier ones in place (default 0: all at once).
-  --target-steps N   steps of the representation search (default 25).
+  --target-steps N   steps of the representation search (default 40).
   --target-clamp F   the largest representation change, as a share of the
-                     residual's norm (default 0.75).
+                     residual's norm (default 1.5).
   --merge            also fold the adapter into the base and write the edited
                      model to DIR/checkpoint, in the base's own layout: a
                      checkpoint that needs no adapter to be served.
