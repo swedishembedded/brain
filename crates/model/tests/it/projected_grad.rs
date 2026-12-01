@@ -62,8 +62,8 @@ fn a_fitted_basis_is_orthonormal_deterministic_exact_and_refuses_what_it_cannot_
     assert_eq!(basis, Basis::fit(&x, samples, K, &fit_cfg(11)).unwrap());
     assert_ne!(basis, Basis::fit(&x, samples, K, &fit_cfg(12)).unwrap());
 
-    // Activations of rank RANK are captured up to the sketch's own error (a random basis would miss 1 - RANK / K,
-    // 94%), measured at under 1e-5 over repeated draws.
+    // Activations of rank RANK are captured up to the sketch's own error (a random basis would miss the fraction
+    // 1 - RANK / K), measured at under 1e-5 over repeated draws.
     let (mut total, mut outside) = (0f64, 0f64);
     for n in 0..samples {
         let row = &x[n * K..(n + 1) * K];
