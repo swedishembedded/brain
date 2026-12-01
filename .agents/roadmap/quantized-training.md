@@ -183,6 +183,17 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   the master and stored value a tile at a time. Gated against frozen-A LoRA at equal `Q`, finite
   differences (`gradcheck::check_projected_grad`) and the backend's live-byte tally. CPU backend
   only; no CUDA candidate.
+- D Projected optimizer: AdamW in the basis on the streamed optimizer (`optim::projected`: `M`
+  `[d, rank]`, row-wise `v` `[d]` in host memory, `dW = -lr c U Q^T`, `c = sqrt(k / rank)` unless
+  declared, decoupled decay tile by tile through `ParamTiles::apply_projection`) (76d627a58); the
+  resident full fine-tune's `step` and `step_scaled` take builds mixing dense and projected
+  tensors under one global clip and the planner charges the host moments (80656ad77). Refresh and
+  transport (`refresh_basis`, `refit_basis`: `M <- M Q_old^T Q_new`, `v` kept, retained momentum
+  norm reported, reset option). Bases, moments, step and RNG counter in `commit` and `restore`
+  (`projected.bin`); a resumed run is bit-equal to an uninterrupted one on the CPU backend, for an
+  f32 value and for a bf16 value with an f32 master. Gated by `optim` `projected_adamw` (f64
+  reference with accumulation, clip and decay; norm of `S` equals the norm of `S Q^T`; transport;
+  resume) and `model` `projected_optimizer`.
 
 ### Partial
 - P Layer-streamed full fine-tune: qwen3 and qwen35 train every weight with the stored values on
@@ -203,11 +214,11 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   end-to-end NF4 training step time against preserved FP8 is not shown at 2x (see Open).
 
 ### Open (not done; do not read any item above as covering these)
-- O Projected gradients: the optimizer in the basis (moments in `[d, rank]`, refresh with
-  transport, clipping on the norm of `S`) and a dense `step` over such a tensor (refused today);
-  one basis shared by projections reading one input; bases in the run checkpoint (`Basis::to_bytes`
-  is the exact form, `commit` and `restore` do not carry it yet); layer-streamed and
-  parameter-sharded builds; a device kernel candidate for the `X Q` product.
+- O Projected gradients: one basis shared by projections reading one input (each tensor holds
+  its own copy); layer-streamed and parameter-sharded builds (refused by name); the deferred
+  publication paths (`layered_step`, a deferred `step`) refuse a projected tensor; a device kernel
+  candidate for the `X Q` product; the refresh interval is a study parameter chosen from the
+  retained-momentum measurement, with no default fixed.
 - O Layer-streamed full fine-tune of a 27B-class model on a real checkpoint (the mechanism is
   proven on tiny models and Qwen3-0.6B; the update is still host-bound, device Adafactor and
   device master updates are not done).
