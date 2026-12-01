@@ -2363,6 +2363,16 @@ pub trait RankCollective: Send + Sync {
     fn reduce_scatter(&self, send: &DeviceBuffer, recv: &DeviceBuffer, count: u64, dtype: CollectiveDtype, scale: f32) -> Result<(), String>;
     /// `buf`'s first `count` elements become `root`'s.
     fn broadcast(&self, buf: &DeviceBuffer, count: u64, dtype: CollectiveDtype, root: usize) -> Result<(), String>;
+    /// Every rank sends a slice of `send` to every rank (itself included) and receives one from each into `recv`:
+    /// `send_splits[j] = (offset, count)` elements of `send` go to rank `j`, and rank `j`'s slice lands at
+    /// `recv_splits[j] = (offset, count)` of `recv`. One entry per rank on both sides; a zero count moves nothing.
+    /// The counts are the callers' agreement: rank `i`'s count to `j` is rank `j`'s count from `i` (a disagreement is
+    /// a peer that never completes, bounded like any other). The exchange behind expert parallelism, and with one
+    /// non-zero pair a point-to-point transfer.
+    fn all_to_all_v(&self, send: &DeviceBuffer, send_splits: &[(u64, u64)], recv: &DeviceBuffer, recv_splits: &[(u64, u64)], dtype: CollectiveDtype) -> Result<(), String> {
+        let _ = (send, send_splits, recv, recv_splits, dtype);
+        Err(format!("{} communicators do not exchange all-to-all", self.provider()))
+    }
     /// Split into sub-communicators: the ranks that pass the same `color` form one, ordered by `key` (then by rank);
     /// `None` takes part in none and gets `None` back. Every rank of this communicator calls it. Bounded by
     /// `timeout` like [`Backend::join_collective`].

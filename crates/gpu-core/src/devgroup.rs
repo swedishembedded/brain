@@ -188,6 +188,13 @@ impl RankGroup {
         self.comm.broadcast(buf, count, dtype, root)
     }
 
+    /// `send_splits[j]` (offset, count) of `send` go to rank `j`, and rank `j`'s slice lands at `recv_splits[j]` of
+    /// `recv`, for every rank at once (see [`RankCollective::all_to_all_v`]).
+    pub fn all_to_all_v(&self, send: &DeviceBuffer, send_splits: &[(u64, u64)], recv: &DeviceBuffer, recv_splits: &[(u64, u64)], dtype: CollectiveDtype) -> Result<(), String> {
+        self.gpu.release_held_work();
+        self.comm.all_to_all_v(send, send_splits, recv, recv_splits, dtype)
+    }
+
     /// The sub-group of the ranks that pass the same `color`, ordered by `key`; `None` joins none. Every rank of
     /// this group calls it.
     pub fn split(&self, color: Option<u32>, key: u32, timeout: Duration) -> Result<Option<RankGroup>, String> {

@@ -59,10 +59,12 @@ pub enum Op {
     AllGather,
     ReduceScatter,
     Broadcast,
+    /// Every rank sends an equal slice to every rank: the exchange of expert parallelism.
+    AllToAll,
 }
 
 impl Op {
-    pub const ALL: [Op; 4] = [Op::AllReduce, Op::AllGather, Op::ReduceScatter, Op::Broadcast];
+    pub const ALL: [Op; 5] = [Op::AllReduce, Op::AllGather, Op::ReduceScatter, Op::Broadcast, Op::AllToAll];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -70,6 +72,7 @@ impl Op {
             Op::AllGather => "all_gather",
             Op::ReduceScatter => "reduce_scatter",
             Op::Broadcast => "broadcast",
+            Op::AllToAll => "all_to_all",
         }
     }
 
@@ -82,7 +85,7 @@ impl Op {
         let n = world.max(1) as f64;
         match self {
             Op::AllReduce => 2.0 * (n - 1.0) / n,
-            Op::AllGather | Op::ReduceScatter => (n - 1.0) / n,
+            Op::AllGather | Op::ReduceScatter | Op::AllToAll => (n - 1.0) / n,
             Op::Broadcast => 1.0,
         }
     }
@@ -219,6 +222,10 @@ fn shape(op: Op, dtype: CollectiveDtype, bytes: u64, world: u64) -> Option<Shape
             let part = total / world;
             (part > 0).then_some(Shape { send: part * world, recv: part })
         }
+        Op::AllToAll => {
+            let part = total / world;
+            (part > 0).then_some(Shape { send: part * world, recv: part * world })
+        }
     }
 }
 
@@ -232,6 +239,12 @@ fn run_op(group: &RankGroup, op: Op, dtype: CollectiveDtype, s: &Shape, send: &D
                 Op::AllGather => group.all_gather(send, recv, s.send, dtype),
                 Op::ReduceScatter => group.reduce_scatter(send, recv, s.recv, dtype, 1.0),
                 Op::Broadcast => group.broadcast(send, s.send, dtype, 0),
+                Op::AllToAll => {
+                    let world = group.world() as u64;
+                    let part = s.send / world;
+                    let splits: Vec<(u64, u64)> = (0..world).map(|j| (j * part, part)).collect();
+                    group.all_to_all_v(send, &splits, recv, &splits, dtype)
+                }
             }?;
         }
         Ok(())
@@ -255,6 +268,11 @@ fn reference(op: Op, s: &Shape, rank: usize, world: usize) -> Vec<f32> {
         Op::Broadcast => inputs(0, s.send as usize),
         Op::AllGather => (0..world).flat_map(|r| inputs(r, s.send as usize)).collect(),
         Op::ReduceScatter => (0..s.recv as usize).map(|i| sum(rank * s.recv as usize + i)).collect(),
+        // Rank j's slice for this rank is its elements [rank * part, (rank + 1) * part), landing at j * part.
+        Op::AllToAll => {
+            let part = s.send as usize / world;
+            (0..world).flat_map(|j| (0..part).map(move |i| input(j, rank * part + i))).collect()
+        }
     }
 }
 
@@ -396,7 +414,7 @@ pub fn run(ctx: &JobContext, gpu: &Gpu, cfg: &Config) -> Result<Option<Value>, S
             for &bytes in &cfg.sizes {
                 let Some(s) = shape(op, dtype, bytes, world as u64) else { continue };
                 let send = upload(gpu, dtype, &inputs(rank, s.send as usize));
-                let recv = if matches!(op, Op::AllGather | Op::ReduceScatter) { gpu.storage(words(dtype, s.recv)) } else { gpu.storage(1) };
+                let recv = if matches!(op, Op::AllGather | Op::ReduceScatter | Op::AllToAll) { gpu.storage(words(dtype, s.recv)) } else { gpu.storage(1) };
                 // The uploads above are on the device before the first timed operation starts.
                 gpu.flush();
                 let mut times = Vec::with_capacity(cfg.iters);
@@ -426,10 +444,10 @@ pub fn run(ctx: &JobContext, gpu: &Gpu, cfg: &Config) -> Result<Option<Value>, S
         for &op in &cfg.ops {
             let s = shape(op, dtype, check_elems * dtype.bytes(), world as u64).expect("a non-empty check");
             let send = upload(gpu, dtype, &inputs(rank, s.send as usize));
-            let recv = if matches!(op, Op::AllGather | Op::ReduceScatter) { gpu.storage(words(dtype, s.recv)) } else { gpu.storage(1) };
+            let recv = if matches!(op, Op::AllGather | Op::ReduceScatter | Op::AllToAll) { gpu.storage(words(dtype, s.recv)) } else { gpu.storage(1) };
             run_op(&group, op, dtype, &s, &send, &recv, 1, cfg.op_timeout)?;
-            let out_buf = if matches!(op, Op::AllGather | Op::ReduceScatter) { &recv } else { &send };
-            let n = if matches!(op, Op::AllGather | Op::ReduceScatter) { s.recv } else { s.send } as usize;
+            let out_buf = if matches!(op, Op::AllGather | Op::ReduceScatter | Op::AllToAll) { &recv } else { &send };
+            let n = if matches!(op, Op::AllGather | Op::ReduceScatter | Op::AllToAll) { s.recv } else { s.send } as usize;
             let got = download(gpu, dtype, out_buf, n);
             let want = reference(op, &s, rank, world);
             let max_error = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
@@ -579,6 +597,12 @@ mod tests {
         assert_eq!(rs, (3..6).map(|i| input(0, i) + input(1, i)).collect::<Vec<_>>());
         let g = shape(Op::AllGather, CollectiveDtype::F32, 4 * 6, 2).unwrap();
         assert_eq!(reference(Op::AllGather, &g, 0, 2), [inputs(0, 3), inputs(1, 3)].concat());
+        // All-to-all over 2 ranks of 3 elements each way: rank 1 receives rank 0's elements 3..6, then its own 3..6.
+        let a = shape(Op::AllToAll, CollectiveDtype::F32, 4 * 6, 2).unwrap();
+        assert_eq!((a.send, a.recv), (6, 6));
+        assert_eq!(reference(Op::AllToAll, &a, 1, 2), [(3..6).map(|i| input(0, i)).collect::<Vec<_>>(), (3..6).map(|i| input(1, i)).collect()].concat());
+        assert_eq!(Op::parse("all_to_all"), Some(Op::AllToAll));
+        assert_eq!(Op::AllToAll.bus_factor(4), 0.75);
         assert_eq!(from_bf16_words(&bf16_words(&[1.0, -3.0, 5.0]).iter().map(|w| f32::from_bits(*w)).collect::<Vec<_>>(), 3), vec![1.0, -3.0, 5.0]);
     }
 

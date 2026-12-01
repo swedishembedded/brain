@@ -57,7 +57,7 @@ launch_opts() {
   r="$WORK/bench/result.json"
   world=$(( ${CLUSTER_NODES:-1} * ${CLUSTER_CARDS:-4} ))
   jq -e --argjson w "$world" '.kind == "collectives" and .verdict == "pass" and .hardware.world == $w' "$r"
-  jq -e 'all(.correctness[]; .ok) and (.correctness | length) == 8' "$r"
+  jq -e 'all(.correctness[]; .ok) and (.correctness | length) == 10' "$r"
   jq -e '(.measurements | length) > 0 and all(.measurements[]; .busbw_gb_s > 0 and .p99_us >= .p50_us)' "$r"
   jq -e '.software.collective_provider == "nccl" and (.software.collective_library_version | type) == "string"' "$r"
   # The result names the build that measured: a checkout build knows its full commit and whether it was dirty.

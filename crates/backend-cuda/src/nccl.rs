@@ -165,6 +165,8 @@ struct RankFns {
     broadcast: unsafe extern "C" fn(*const c_void, *mut c_void, usize, c_int, c_int, Comm, CuStream) -> NcclResult,
     red_op_create_pre_mul_sum: unsafe extern "C" fn(*mut c_int, *mut c_void, c_int, c_int, Comm) -> NcclResult,
     red_op_destroy: unsafe extern "C" fn(c_int, Comm) -> NcclResult,
+    send: unsafe extern "C" fn(*const c_void, usize, c_int, c_int, Comm, CuStream) -> NcclResult,
+    recv: unsafe extern "C" fn(*mut c_void, usize, c_int, c_int, Comm, CuStream) -> NcclResult,
 }
 
 // A mapped library plus bare function pointers, immutable after load.
@@ -237,6 +239,8 @@ unsafe fn rank_fns(lib: &libloading::Library) -> Result<RankFns, String> {
         broadcast: sym(lib, b"ncclBroadcast\0")?,
         red_op_create_pre_mul_sum: sym(lib, b"ncclRedOpCreatePreMulSum\0")?,
         red_op_destroy: sym(lib, b"ncclRedOpDestroy\0")?,
+        send: sym(lib, b"ncclSend\0")?,
+        recv: sym(lib, b"ncclRecv\0")?,
     })
 }
 
@@ -994,6 +998,43 @@ impl RankCollective for NcclRank {
         self.enqueue(&[buf], "ncclBroadcast", |comm, stream| {
             // SAFETY: the range is on this rank's device and holds `count` elements (checked above); in place.
             unsafe { (self.fns.broadcast)(at as *const c_void, at as *mut c_void, count as usize, nccl_type(dtype), root as c_int, comm, stream) }
+        })
+    }
+
+    fn all_to_all_v(&self, send: &DeviceBuffer, send_splits: &[(u64, u64)], recv: &DeviceBuffer, recv_splits: &[(u64, u64)], dtype: CollectiveDtype) -> Result<(), String> {
+        if send_splits.len() != self.world || recv_splits.len() != self.world {
+            return Err(format!("all_to_all_v: {} send and {} receive splits for {} ranks", send_splits.len(), recv_splits.len(), self.world));
+        }
+        // Every slice inside its buffer, as a device address and a count.
+        let slices = |buf: &DeviceBuffer, splits: &[(u64, u64)], what: &str| -> Result<Vec<(u64, u64)>, String> {
+            let base = bounded_elems(buf, 0, dtype, what)?;
+            splits
+                .iter()
+                .map(|&(offset, count)| {
+                    let end = offset.checked_add(count).ok_or_else(|| format!("{what}: slice at {offset} of {count} elements overflows"))?;
+                    bounded_elems(buf, end, dtype, what)?;
+                    Ok((base + offset * dtype.bytes(), count))
+                })
+                .collect()
+        };
+        let to = slices(send, send_splits, "all_to_all_v send")?;
+        let from = slices(recv, recv_splits, "all_to_all_v recv")?;
+        self.enqueue(&[send, recv], "ncclSend/ncclRecv", |comm, stream| {
+            // SAFETY: every slice lies inside its buffer on this rank's device (checked above); the sends and receives
+            // are one group, so NCCL schedules them together and a rank's send to itself meets its own receive.
+            unsafe {
+                let mut rc = (self.lib.group_start)();
+                for (peer, (&(at, n), &(into, m))) in to.iter().zip(&from).enumerate() {
+                    if rc == SUCCESS && n > 0 {
+                        rc = (self.fns.send)(at as *const c_void, n as usize, nccl_type(dtype), peer as c_int, comm, stream);
+                    }
+                    if rc == SUCCESS && m > 0 {
+                        rc = (self.fns.recv)(into as *mut c_void, m as usize, nccl_type(dtype), peer as c_int, comm, stream);
+                    }
+                }
+                let ended = (self.lib.group_end)();
+                if rc == SUCCESS { ended } else { rc }
+            }
         })
     }
 

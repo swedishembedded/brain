@@ -910,7 +910,7 @@ Every rank of the job runs it with the same plan and secret and its own rank and
 result. A launcher maps its scheduler's rank onto --job-rank (samples/shell/cluster/slurm does for Slurm).
 
 OPTIONS:
-  --ops LIST             all_reduce,all_gather,reduce_scatter,broadcast (default: all four)
+  --ops LIST             all_reduce,all_gather,reduce_scatter,broadcast,all_to_all (default: all five)
   --dtypes LIST          f32,bf16 (default: both)
   --sizes LIST           operation sizes in bytes, with K/M/G suffixes (default: 8,1K,64K,1M,16M,256M,1G)
   --warmup N             untimed iterations per case (default 5)
