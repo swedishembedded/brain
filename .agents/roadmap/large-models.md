@@ -116,6 +116,16 @@ GEMV, nvfp4 MoE). The slots where an A100 has no adequate CUDA candidate, i.e. t
 - **SM80-floored streaming candidates that never served on an A100. Done (2026-12-04).** Their sources used cluster
   instructions (`%cluster_ctarank`, `barrier.cluster`, `ld.shared::cluster`) unguarded, so `sm_80` compilation failed and
   registration declined them silently (knowledge 631); guarded now, and the A100 tuner chooses them (`kernel-performance.md`).
+- **Declared floors are now compiled, not trusted** (2026-12-02): `gpu_core::native_tune`'s
+  `every_registered_kernel_compiles_for_every_architecture_at_or_above_its_floor` builds every registry kernel for
+  Turing through Hopper at or above its `min_cc` with the loaded NVRTC. It found, beyond the five streaming kernels
+  fixed with the tuner change, `gdn_chunk_prep_{tok,seg}_bf16` (`stmatrix`, 9.0; now an exact shuffle-and-store
+  equivalent below Hopper) and `gdn_gated_norm` (e4m3 `cvt`, 8.9; now an exact software encoder below 8.9): the
+  segmented GDN prefill path now serves on an A100 (`gdn_segments` tests pass there).
+- **Resource limits differ by device**: `gdn_chunk_bwd_post_tc` needs 207,936 bytes of dynamic shared memory, which a
+  GH200 (227 KB a block) gives and an A100 (163 KB) refuses at launch, so the tensor-core GDN training backward falls back
+  to the portable path on an A100 (`gdn_chunk_fwd_train_tc` tests fail there). Fallback to build: a smaller-tile variant
+  for SM80's budget, chosen by the device's shared-memory limit.
 - fp8 activation quantisers (`quant_e4m3*`, `add_rms_quant_e4m3*`) are 8.9+, which is consistent: an A100 has no fp8
   arithmetic, so its paths keep activations in bf16.
 
