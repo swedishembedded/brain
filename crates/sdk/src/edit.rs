@@ -394,7 +394,7 @@ impl ModelEditor {
         self
     }
 
-    /// Steps of the target search (default 40).
+    /// Steps of the target search at most (default 80); a converged association stops early.
     pub fn target_steps(mut self, steps: u32) -> Self {
         self.settings.target_steps = steps;
         self

@@ -163,10 +163,11 @@ impl Default for Settings {
             preservation: None,
             write_share: 0.9,
             ridge: 1e-6,
-            // Measured on Qwen3-0.6B with six invented facts: a clamp of 0.75 (the association-editing
-            // literature's for a 28-layer model) left two of six short of holding, 1.5 with up to 40 steps held all
-            // six with every neighbourhood fact kept.
-            target_steps: 40,
+            // Measured with six invented facts: on Qwen3-0.6B a clamp of 0.75 (the association-editing literature's
+            // for a 28-layer model) left two of six short of holding and 1.5 held all six with every neighbourhood fact
+            // kept; on Qwen3-4B one multi-token target needed 33 steps alone and did not converge in 40 beside five
+            // others. A converged association stops early, so the cap costs only the hard ones.
+            target_steps: 80,
             target_lr: 0.5,
             target_decay: 0.5,
             target_clamp: 1.5,

@@ -45,7 +45,8 @@ brain edit BASE --fold ADAPTER --out DIR
                      the one --write-share calibrates per layer.
   --group N          associations solved together; later groups keep the
                      earlier ones in place (default 0: all at once).
-  --target-steps N   steps of the representation search (default 40).
+  --target-steps N   steps of the representation search at most (default 80;
+                     a converged association stops early).
   --target-margin P  the probability every target token of every searched
                      sequence must reach before an insertion's search stops
                      (default 0.9).
