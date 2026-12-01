@@ -270,9 +270,28 @@ impl Row {
         Some(100.0 * self.rate? / self.peak.filter(|p| *p > 0.0)?)
     }
 
-    /// Whether the measured value reaches its target share of the published peak.
+    /// Whether the measured value is above the published peak. A datasheet peak is the silicon's issue rate at its
+    /// highest clock, so a probe or kernel past it counted work it did not do or ran in another precision (the TF32
+    /// row that ran on fp16 tensor cores, knowledge 626): the value is refused, not a ceiling.
+    fn above_peak(&self) -> bool {
+        self.pct_of_peak().is_some_and(|p| p > 100.0)
+    }
+
+    /// Whether the measured value reaches its target share of the published peak; never for a value above it.
     fn passes(&self) -> Option<bool> {
+        if self.above_peak() {
+            return Some(false);
+        }
         Some(self.pct_of_peak()? >= self.target_pct?)
+    }
+
+    /// The row's note, led by the refusal of a value above the published peak.
+    fn full_note(&self) -> Option<String> {
+        let refusal = self.above_peak().then(|| "REFUSED: above the published peak, which no measurement can exceed; the probe miscounts its work or runs another precision".to_string());
+        match (refusal, &self.note) {
+            (Some(r), Some(n)) => Some(format!("{r}; {n}")),
+            (r, n) => r.or_else(|| n.clone()),
+        }
     }
 
     fn plain_line(&self) -> String {
@@ -289,9 +308,9 @@ impl Row {
             line.push_str("  ");
             line.push_str(m);
         }
-        if let Some(note) = &self.note {
+        if let Some(note) = self.full_note() {
             line.push_str(" # ");
-            line.push_str(note);
+            line.push_str(&note);
         }
         line
     }
@@ -311,7 +330,7 @@ impl Row {
             "target_pct": self.target_pct,
             "pass": self.passes(),
             "method": self.method,
-            "note": self.note,
+            "note": self.full_note(),
             "line": self.plain_line(),
         })
     }
@@ -426,7 +445,12 @@ fn gpu_rows(reprofile: bool) -> (Vec<Row>, Vec<(u32, gpu_core::NativeExtraRoofs)
         let device = format!("{} [{kind}]", d.identity.name);
         let published = gpu_core::published_peak::lookup(&d.identity.name);
         let rates = gpu_core::device_rates::measure(d, reprofile);
-        let value = |metric: &str| rates.iter().find(|r| r.metric == metric && !r.noisy).and_then(|r| r.value.map(|v| (v, format!("{metric} row: {}", r.method))));
+        // A rate above its published peak is refused (see `Row::above_peak`), so it never becomes a kernel's roof.
+        let credible = |r: &gpu_core::device_rates::DeviceRate| match (r.value, r.peak.and_then(|m| published.and_then(|p| p.of(m)))) {
+            (Some(v), Some(peak)) => v <= peak,
+            _ => true,
+        };
+        let value = |metric: &str| rates.iter().find(|r| r.metric == metric && !r.noisy && credible(r)).and_then(|r| r.value.map(|v| (v, format!("{metric} row: {}", r.method))));
         let best = |a: Option<(f64, String)>, b: Option<(f64, String)>| match (a, b) {
             (Some(x), Some(y)) => Some(if y.0 > x.0 { y } else { x }),
             (x, y) => x.or(y),
@@ -559,4 +583,29 @@ fn cpu_rows() -> Vec<Row> {
         Row::measured("cpu", &device, "mem-copy", f64::from(r.copy_gbs), "GB/s", peak_mem, format!("STREAM copy, {threads}, {stream_set}")),
         Row::measured("cpu", &device, "mem-triad", f64::from(r.triad_gbs), "GB/s", peak_mem, format!("STREAM triad, {threads}, {stream_set}")),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value past its published peak is refused: it fails, and its note says why ahead of any other note, in the
+    /// plain line and the JSON alike. At or under the peak a row is graded against its target as before.
+    #[test]
+    fn a_rate_above_the_published_peak_is_refused() {
+        let row = |rate: f64| Row::measured("gpu0", "card", "tf32-tc", rate, "TFLOP/s", Some(156.0), "vendor library TF32 GEMM".into()).with_note(Some("checked".into()));
+        let over = row(175.0);
+        assert_eq!(over.passes(), Some(false));
+        let note = over.full_note().unwrap_or_default();
+        assert!(note.starts_with("REFUSED: above the published peak") && note.ends_with("; checked"), "{note}");
+        let json = over.to_json();
+        assert_eq!(json["pass"], false);
+        assert!(json["line"].as_str().unwrap_or_default().contains("REFUSED"), "{json}");
+        assert_eq!(row(156.0).passes(), Some(true));
+        assert_eq!(row(156.0).full_note().as_deref(), Some("checked"));
+        assert_eq!(row(80.0).passes(), Some(false));
+        assert!(!row(80.0).full_note().unwrap_or_default().contains("REFUSED"));
+        let unlisted = Row::measured("gpu0", "card", "tf32-tc", 175.0, "TFLOP/s", None, "m".into());
+        assert_eq!((unlisted.passes(), unlisted.full_note()), (None, None));
+    }
 }

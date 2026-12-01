@@ -53,9 +53,14 @@ fn metric_of(act: ActFormat) -> &'static str {
     }
 }
 
-/// Operations of the square product.
-fn ops() -> f64 {
-    2.0 * f64::from(SIDE).powi(3)
+/// Operations of an `m x n` product over a reduction of `k`: one multiply and one add per term.
+fn ops(m: u32, n: u32, k: u32) -> f64 {
+    2.0 * f64::from(m) * f64::from(n) * f64::from(k)
+}
+
+/// Tera-operations a second of an `m x n x k` product that took `us` microseconds.
+fn tera(m: u32, n: u32, k: u32, us: f64) -> f64 {
+    ops(m, n, k) / (us * 1e-6) / 1e12
 }
 
 /// Keep the faster of `best` and `cand` for `metric`, moving the slower into its `others`.
@@ -105,7 +110,8 @@ pub(crate) fn square_gemms(dev: &crate::devices::DeviceId) -> (Vec<SquareGemm>, 
                         metric,
                         kernel: name.clone(),
                         stats: LaunchStats { median_ms: us * 1e-3, min_ms: min_us * 1e-3, stretched: *stretched, samples: MIN_LAUNCHES },
-                        tera: ops() / (us * 1e-6) / 1e12,
+                        // The int8 forms count K in packed words of four.
+                        tera: tera(m, n, kg * 4, *us),
                         verified: format!("admitted against the f64 reference of its stored inputs at {} sampled outputs", sample_positions(m, n).len()),
                         others: Vec::new(),
                     },
@@ -170,7 +176,7 @@ fn check(got: &[f32], n: u32, positions: &[(u32, u32)], reference: impl Fn(u32, 
 /// Run the product `step` once into `out` (poisoned first) and check it, then time it launch by launch.
 #[allow(clippy::too_many_arguments)]
 fn run(gpu: &Gpu, metric: &'static str, kernel: &str, steps: Vec<Step>, out: &DeviceBuffer, reference: &dyn Fn(u32, u32) -> (f64, f64), tol: f64, missing: &mut Vec<(&'static str, String)>) -> Option<SquareGemm> {
-    let (m, n) = (SIDE, SIDE);
+    let (m, n, k) = (SIDE, SIDE, SIDE);
     gpu.write_f32(out, &vec![f32::NAN; (m * n) as usize]);
     gpu.submit(&[], &steps[..1]);
     gpu.poll_wait();
@@ -186,7 +192,7 @@ fn run(gpu: &Gpu, metric: &'static str, kernel: &str, steps: Vec<Step>, out: &De
         missing.push((metric, format!("{kernel}: no device timing")));
         return None;
     };
-    Some(SquareGemm { metric, kernel: kernel.to_owned(), tera: ops() / (stats.median_ms * 1e-3) / 1e12, stats, verified, others: Vec::new() })
+    Some(SquareGemm { metric, kernel: kernel.to_owned(), tera: tera(m, n, k, stats.median_ms * 1e3), stats, verified, others: Vec::new() })
 }
 
 /// Launches timed per product.
@@ -281,6 +287,20 @@ mod tests {
         assert!(check(&got, n, &positions, reference, FP32_TOL).unwrap_err().contains("over the"));
         got[7] = f32::NAN;
         assert!(check(&got, n, &positions, reference, FP32_TOL).unwrap_err().contains("non-finite"));
+    }
+
+    /// Every product of the square counts two operations per term of its reduction: the int8 forms' K of `SIDE / 4`
+    /// packed words is `SIDE` terms, so each precision divides the same `2 SIDE^3` by its time, and a rate is that
+    /// count over the median launch.
+    #[test]
+    fn the_square_products_count_two_operations_per_term() {
+        assert_eq!(ops(2, 3, 5), 60.0);
+        let square = 2.0 * 8192f64.powi(3);
+        assert_eq!(ops(SIDE, SIDE, SIDE), square);
+        assert_eq!(ops(SIDE, SIDE, (SIDE / 4) * 4), square);
+        // 2 * 8192^3 operations in 7 ms is 157 TOPS.
+        assert!((tera(SIDE, SIDE, SIDE, 7_000.0) - square / 7e-3 / 1e12).abs() < 1e-9);
+        assert!((tera(SIDE, SIDE, SIDE, 7_000.0) - 157.07).abs() < 0.01);
     }
 
     /// Per precision the fastest kernel is kept and the slower ones are named beside it.
