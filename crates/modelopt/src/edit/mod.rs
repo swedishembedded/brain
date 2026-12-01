@@ -215,6 +215,10 @@ pub struct AssociationReport {
     pub relative_shift: f64,
     pub target_loss: f64,
     pub target_steps: u32,
+    /// The share of its representation change still missing at the top of the edited band, at its own prompt's
+    /// focus, once its group's passes are done (`|z - h_after| / |z - h_before|`): near 0 when the solves wrote what
+    /// the search found, so a target that does not hold despite it fails above the band.
+    pub representation_gap: f64,
 }
 
 /// The fraction of a set that holds, or `None` when the set is empty.
@@ -447,6 +451,7 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
     let group = if settings.group == 0 { assocs.len() } else { settings.group };
     let mut found_all = Vec::with_capacity(assocs.len());
+    let mut gaps: Vec<f64> = Vec::with_capacity(assocs.len());
     let mut site_reports: Vec<SiteReport> = sites.iter().map(|s| SiteReport { site: s.0.clone(), solves: Vec::new(), moment_rows: moments.sites[&s.0].rows }).collect();
     // Per site: every edited key so far (kept in place by later groups), and the factors written.
     let mut kept_keys: Vec<Vec<f32>> = vec![Vec::new(); sites.len()];
@@ -567,6 +572,8 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
         for (kept, keys) in kept_keys.iter_mut().zip(last_keys) {
             kept.extend_from_slice(&keys);
         }
+        let last_gap = gap(&top_now(model)?);
+        gaps.extend(last_gap.iter().zip(&first_gap).map(|(l, f)| l / f.max(f64::MIN_POSITIVE)));
         timing.solve += clock.elapsed().as_secs_f64();
         found_all.extend(found);
     }
@@ -594,8 +601,8 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
         .iter()
         .zip(before)
         .zip(after)
-        .zip(&found_all)
-        .map(|(((a, before), after), f)| AssociationReport { id: a.id.clone(), kind: a.kind, before, after, relative_shift: f.relative_shift, target_loss: f.final_loss, target_steps: f.steps })
+        .zip(found_all.iter().zip(&gaps))
+        .map(|(((a, before), after), (f, &representation_gap))| AssociationReport { id: a.id.clone(), kind: a.kind, before, after, relative_shift: f.relative_shift, target_loss: f.final_loss, target_steps: f.steps, representation_gap })
         .collect();
     let before_rates = Rates::of(&reports, settings.erase_prob, |r| &r.before);
     let after_rates = Rates::of(&reports, settings.erase_prob, |r| &r.after);

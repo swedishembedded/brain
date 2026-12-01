@@ -66,6 +66,7 @@ fn inserted_associations_hold_and_the_factors_are_the_change() {
     assert_eq!(r.before.efficacy, Some(0.0), "a random model holds neither target before the edit");
     assert_eq!(r.after.efficacy, Some(1.0), "every inserted target holds after: {:?}", r.associations.iter().map(|a| &a.after.target).collect::<Vec<_>>());
     assert_eq!(edited.rank % 2, 0, "each pass adds one rank per association");
+    assert!(r.associations.iter().all(|a| a.representation_gap < 0.1), "the solves write what the search found: {:?}", r.associations.iter().map(|a| a.representation_gap).collect::<Vec<_>>());
     assert_eq!(m.read_weight("blocks.0.mlp.down.weight"), untouched, "a layer outside the band is not touched");
     for ((name, a, b), w0) in edited.factors.iter().zip(&base) {
         let w1 = m.read_weight(name);
