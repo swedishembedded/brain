@@ -1677,19 +1677,6 @@ impl Qwen {
         // upload` - it wraps a `.clone()` of the buffer `ps` already holds
         // (a cheap `Arc` bump, `backend_api::DeviceBuffer`'s own doc comment),
         // so the common non-i8 case costs no extra VRAM or re-upload.
-        let (dd, hqd, hkvd, ffd) = (d as usize, hq as usize, hkv as usize, ff as usize);
-        let dims = |leaf: &str| -> (usize, usize) {
-            match leaf {
-                "attn.wq.weight" => (hqd, dd),
-                "attn.wk.weight" => (hkvd, dd),
-                "attn.wv.weight" => (hkvd, dd),
-                "attn.wo.weight" => (dd, hqd),
-                "mlp.gate.weight" => (ffd, dd),
-                "mlp.up.weight" => (ffd, dd),
-                "mlp.down.weight" => (dd, ffd),
-                other => panic!("qwen: unexpected linear leaf {other}"),
-            }
-        };
         let resident_ft = resident.map(|plan| {
             let specs = resident_specs(&cfg, &shard, projection::requested(&full.precision));
             model::resident_ft::ResidentFullFt::new(&ops, plan.cfg.clone(), specs, src, &plan.budget()).unwrap_or_else(|e| panic!("qwen: {e}"))
@@ -1700,7 +1687,8 @@ impl Qwen {
         for l in shard.start..shard.end {
             for leaf in crate::q8::Q8::LINEARS {
                 let name = format!("blocks.{l}.{leaf}");
-                let (wn, wk) = dims(leaf);
+                let (wn, wk) = linear_dims(&cfg, leaf);
+                let (wn, wk) = (wn as usize, wk as usize);
                 let w = if let Some(ft) = &resident_ft {
                     ft.weight(ft.index_of(&name).expect("every per-layer linear is a resident tensor")).clone()
                 } else if quantized {
