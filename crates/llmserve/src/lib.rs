@@ -81,6 +81,12 @@ pub trait Frontend {
     fn route(&self, _inv: &Invocation) -> Result<Option<(model::serve::AdapterId, AdapterIdentity)>, String> {
         Ok(None)
     }
+    /// The release of the whole weights this front end serves, when it serves a published version of them
+    /// ([`crate::weight_versions`]): named by every reply no adapter's identity names. `None` for a base, which
+    /// names no release.
+    fn release(&self) -> Option<AdapterIdentity> {
+        None
+    }
     /// Whether what [`Self::route`] answers from is out of date, so a request
     /// routed now could run on a release that has since been replaced. An open
     /// group refreshes before it admits a request while this is `true`
@@ -150,6 +156,9 @@ impl<F: Frontend + ?Sized> Frontend for std::sync::Arc<F> {
     }
     fn route(&self, inv: &Invocation) -> Result<Option<(model::serve::AdapterId, AdapterIdentity)>, String> {
         (**self).route(inv)
+    }
+    fn release(&self) -> Option<AdapterIdentity> {
+        (**self).release()
     }
     fn stale(&self) -> bool {
         (**self).stale()
@@ -427,7 +436,7 @@ impl<'a, D: PagedDecoder> Group<'a, D> {
         let bi = self.jobs.len();
         // The job remembers the request's parameters and cancellation, not its payload: a page's pixels are tens of
         // megabytes, copied here on the thread that is decoding other requests.
-        let mut job = Job { invocation: inv.without_blobs(), seq: None, id: None, identity: None, capture: Capture::default(), base_digest: self.front.base_digest(), adapter: None, sample: None, replay: None };
+        let mut job = Job { invocation: inv.without_blobs(), seq: None, id: None, identity: self.front.release(), capture: Capture::default(), base_digest: self.front.base_digest(), adapter: None, sample: None, replay: None };
         // A request cancelled before admission is answered before it is parsed, encoded or queued.
         if let Err(e) = inv.cancel.check() {
             self.jobs.push(job);

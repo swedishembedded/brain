@@ -65,6 +65,9 @@ pub(super) struct QwenPlan {
     /// The adapter bank built beside the weights; `None` builds none.
     #[serde(with = "bank_spelling")]
     pub(super) adapter_bank: Option<AdapterBankSettings>,
+    /// The version of a policy's whole weights this plan serves (`llmserve::weight_versions`), which every reply names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) release: Option<residency::AdapterIdentity>,
 }
 
 impl QwenPlan {

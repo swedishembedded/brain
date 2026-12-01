@@ -856,6 +856,9 @@ impl<F: Frontend> Frontend for AdaptedFrontend<'_, F> {
     fn route(&self, inv: &Invocation) -> Result<Option<(AdapterId, AdapterIdentity)>, String> {
         inv.get_str(ADAPTER_PARAM).map(|name| self.adapters.route(&name)).transpose()
     }
+    fn release(&self) -> Option<AdapterIdentity> {
+        self.front.release()
+    }
     fn stale(&self) -> bool {
         self.adapters.stale()
     }

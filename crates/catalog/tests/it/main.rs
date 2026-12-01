@@ -25,6 +25,7 @@ mod inkling2_served;
 mod mirage_http;
 mod mirage_served;
 mod multi_adapter;
+mod weight_versions;
 mod npu_model_parity;
 mod ouro_served;
 mod replayed_sessions;

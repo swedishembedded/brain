@@ -31,6 +31,7 @@ use serde_json::json;
 
 use llmserve::adapter_registry::{AdapterBankSettings, AdapterHost, AdapterMirror, AdapterRegistry, AdapterSync, AdapterView, ADAPTER_PARAM};
 use llmserve::adapter_release::{LoadedAdapter, ServedBase};
+use llmserve::weight_versions::{Snapshot, WeightHost};
 use llmserve::{generate_spec, run_batch_scheduled, run_open_scheduled, scheduler_metrics, Frontend};
 
 use std::sync::Arc;
@@ -441,6 +442,9 @@ pub struct QwenServeConfig {
     /// workers ([`QwenResident::host_spec`]); `None`, or hosting that does not
     /// name [`FAMILY`], builds them in this process.
     pub worker_hosting: Option<residency::supervised::WorkerHosting>,
+    /// The published version of a policy's whole weights this resident serves ([`llmserve::weight_versions`]): the
+    /// identity every reply names, and the one the model listing reports. `None` for a base.
+    pub release: Option<residency::AdapterIdentity>,
 }
 
 /// What the Qwen3 paged engine honours of a [`model::policy::ServePolicy`].
@@ -518,7 +522,7 @@ pub const FALLBACK_MAX_BATCH: u32 = 16;
 
 impl Default for QwenServeConfig {
     fn default() -> QwenServeConfig {
-        QwenServeConfig { weights: None, models_dir: None, tokenizer: None, ctx: None, auto_budget_bytes: None, card_budget_bytes: None, max_batch: None, kv_int8: true, kv_fp8: false, kv_calib_opt_in: false, kv_offload_gb: 0.0, weight_format: None, max_prefill_cap: None, kv_tokens: None, gemm_precision: gpu_core::provider::library::GemmPrecision::Auto, fuse_residual_norm: true, exact_decode: false, adapter_bank: None, adapter_targets_named: false, refused: None, sparse_attention: None, worker_hosting: None }
+        QwenServeConfig { weights: None, models_dir: None, tokenizer: None, ctx: None, auto_budget_bytes: None, card_budget_bytes: None, max_batch: None, kv_int8: true, kv_fp8: false, kv_calib_opt_in: false, kv_offload_gb: 0.0, weight_format: None, max_prefill_cap: None, kv_tokens: None, gemm_precision: gpu_core::provider::library::GemmPrecision::Auto, fuse_residual_norm: true, exact_decode: false, adapter_bank: None, adapter_targets_named: false, refused: None, sparse_attention: None, worker_hosting: None, release: None }
     }
 }
 
@@ -871,6 +875,12 @@ pub struct QwenResident {
     /// Whether [`Self::pool`] may be re-sized: the operator named no pool, a card budget is known, and no worker hosts
     /// the resident.
     pool_defaulted: bool,
+    /// How this resident was configured, which a version of its weights is served by
+    /// ([`llmserve::weight_versions::WeightHost`]); `None` for one rebuilt in a worker from its plan.
+    serve: Option<Arc<QwenServeConfig>>,
+    /// The checkpoint directory a published version is served from, held (never read) for as long as the resident
+    /// lives: dropping it removes the files.
+    _snapshot: Option<Arc<llmserve::weight_versions::Snapshot>>,
 }
 
 /// What `--checkpoint` names, as the `(path to open, repo directory,
@@ -904,6 +914,20 @@ impl AdapterHost for QwenResident {
     fn register_view(self: &Arc<Self>, executor: &residency::Executor, adapter: LoadedAdapter) -> Result<(), String> {
         executor.register(Arc::new(self.adapter_view(adapter)?));
         Ok(())
+    }
+}
+
+/// A published version of this base's weights is a resident of its own, configured as the base is (its context, batch
+/// and tiers re-resolved for the checkpoint it serves, so a bf16 run is served in bf16) and answering every request
+/// with the version's identity.
+impl WeightHost for QwenResident {
+    fn weights_model(&self, snapshot: Arc<Snapshot>, identity: residency::AdapterIdentity) -> Result<Arc<dyn ResidentModel>, String> {
+        let serve = self.serve.as_deref().ok_or_else(|| format!("{}: this resident was rebuilt from a plan and holds no serving configuration to offer versions by", self.plan.id))?;
+        let tokenizer = Some(snapshot.path().join("tokenizer.json")).filter(|t| t.is_file()).map_or_else(|| self.plan.tokenizer.clone(), |t| t.to_string_lossy().into_owned());
+        let path = snapshot.path().to_str().ok_or_else(|| format!("{}: not a UTF-8 path", snapshot.path().display()))?;
+        let cfg = QwenServeConfig { adapter_bank: None, release: Some(identity.clone()), ..serve.clone() };
+        let version = Self::build(path, identity.id.clone(), self.plan.base_id.clone(), &tokenizer, self.plan.architecture.clone(), cfg);
+        Ok(Arc::new(QwenResident { _snapshot: Some(snapshot), ..version }))
     }
 }
 
@@ -961,6 +985,7 @@ impl QwenResident {
     }
 
     fn build(path: &str, id: String, base_id: Option<String>, tokenizer: &str, architecture: Option<String>, cfg: QwenServeConfig) -> QwenResident {
+        let serve = Arc::new(cfg.clone());
         let weights = qwen3_weight_policy(path, cfg.weight_format.as_ref(), cfg.auto_budget_bytes);
         let mut chosen = Vec::new();
         let max_batch = Self::resolve_max_batch(path, &cfg, &weights, &mut chosen);
@@ -991,12 +1016,13 @@ impl QwenResident {
             exact_decode: cfg.exact_decode,
             refused: cfg.refused,
             adapter_bank: cfg.adapter_bank,
+            release: cfg.release,
         });
         for line in &chosen {
             eprintln!("brain: {}: default {line}", resident.plan.id);
         }
         let pool_defaulted = cfg.kv_tokens.is_none() && resident.plan.card_budget_bytes.is_some();
-        let resident = QwenResident { chosen, pool_defaulted, ..resident };
+        let resident = QwenResident { chosen, pool_defaulted, serve: Some(serve), ..resident };
         match hosting {
             Some(hosting) => resident.hosted_by(&hosting),
             None => resident,
@@ -1027,7 +1053,7 @@ impl QwenResident {
     /// This resident with its instances built in `hosting`'s workers, each rebuilding it from [`Self::host_spec`]
     /// and told every change of its adapters.
     fn hosted_by(self, hosting: &residency::supervised::WorkerHosting) -> QwenResident {
-        let twin = QwenResident { plan: self.plan.clone(), architecture: self.architecture, adapters: self.adapters.clone(), sampling: std::sync::OnceLock::new(), chosen: self.chosen.clone(), worker: None, pool: std::sync::Mutex::new(self.plan.kv_tokens), pool_defaulted: false };
+        let twin = QwenResident { plan: self.plan.clone(), architecture: self.architecture, adapters: self.adapters.clone(), sampling: std::sync::OnceLock::new(), chosen: self.chosen.clone(), worker: None, pool: std::sync::Mutex::new(self.plan.kv_tokens), pool_defaulted: false, serve: None, _snapshot: None };
         let worker = hosting.supervised(Arc::new(twin), self.host_spec()).with_adapters(self.adapters.clone());
         QwenResident { worker: Some(worker), pool_defaulted: false, ..self }
     }
@@ -1037,7 +1063,7 @@ impl QwenResident {
         let architecture = plan.architecture.as_deref().and_then(brain_arch::by_id).map(|a| a.id);
         let adapters = AdapterRegistry::new(plan.adapter_bank.clone(), ServedBase::new(&plan.path, plan.base_id.clone()));
         let pool = std::sync::Mutex::new(plan.kv_tokens);
-        QwenResident { plan, architecture, adapters, sampling: std::sync::OnceLock::new(), chosen: Vec::new(), worker: None, pool, pool_defaulted: false }
+        QwenResident { plan, architecture, adapters, sampling: std::sync::OnceLock::new(), chosen: Vec::new(), worker: None, pool, pool_defaulted: false, serve: None, _snapshot: None }
     }
 
     /// What a worker rebuilds this resident from: the resolved plan, so the worker builds the engine the serving
@@ -1452,6 +1478,10 @@ impl ResidentModel for QwenResident {
     fn instance_key(&self, _action: &str, _inv: &Invocation) -> InstanceKey {
         InstanceKey::new(self.plan.id.as_str(), "default")
     }
+    /// The version of a policy's weights this resident serves, when it serves one: the model listing names it.
+    fn adapter_identity(&self) -> Option<residency::AdapterIdentity> {
+        self.plan.release.clone()
+    }
     /// A caller reaching the base never selects an adapter: the reserved
     /// param is the host's, and only a [`QwenAdapterView`] writes it.
     fn stamp(&self, inv: &mut Invocation) {
@@ -1647,7 +1677,7 @@ impl ResidentModel for QwenResident {
             Ok(Box::new(model::serve::Scheduler::new(eng, max_batch as usize)))
         })??;
         gpu_core::profile::stage_time(&format!("{}: build engine (total, on_device)", self.plan.id), stage_t0);
-        let mut instance = QwenInstance { max_batch: Self::pool_sizing(self.plan.ctx, self.plan.max_batch, self.plan.max_prefill_cap, self.kv_tokens()).1 as usize, decoding: Decoding { tok, format, stop }, engine, adapters: AdapterSync::new(self.adapters.clone()) };
+        let mut instance = QwenInstance { max_batch: Self::pool_sizing(self.plan.ctx, self.plan.max_batch, self.plan.max_prefill_cap, self.kv_tokens()).1 as usize, decoding: Decoding { tok, format, stop }, release: self.plan.release.clone(), engine, adapters: AdapterSync::new(self.adapters.clone()) };
         // Every adapter offered so far is registered with the engine before
         // the first request, so a cold instance answers an adapter request
         // as soon as it answers a base one.
@@ -1669,6 +1699,8 @@ struct QwenInstance {
     /// Requests the scheduler runs at once (an open group admits up to this).
     max_batch: usize,
     decoding: Decoding,
+    /// The version of the whole weights this instance serves, which every reply names ([`Frontend::release`]).
+    release: Option<residency::AdapterIdentity>,
     /// The paged, continuous-batching serving engine, whatever the
     /// checkpoint's format. Boxed: `Scheduler<Engine>` is large by value.
     engine: Box<model::serve::Scheduler<qwen3::serve::Engine>>,
@@ -1698,9 +1730,9 @@ impl Instance for QwenInstance {
     fn run_batch(&mut self, action: &str, invs: &[Invocation], progress: &mut dyn FnMut(usize, Progress)) -> Vec<ActionResult> {
         self.adapters.sync(self.engine.decoder_mut());
         if action == llmserve::SCORE_ACTION {
-            return llmserve::score_batch_scheduled(&mut self.engine, &QwenFrontend { decoding: &self.decoding, adapters: &self.adapters }, invs);
+            return llmserve::score_batch_scheduled(&mut self.engine, &QwenFrontend { decoding: &self.decoding, adapters: &self.adapters, release: self.release.as_ref() }, invs);
         }
-        run_batch_scheduled(&mut self.engine, &QwenFrontend { decoding: &self.decoding, adapters: &self.adapters }, invs, progress)
+        run_batch_scheduled(&mut self.engine, &QwenFrontend { decoding: &self.decoding, adapters: &self.adapters, release: self.release.as_ref() }, invs, progress)
     }
 
     /// The same group as [`Self::run_batch`], open to requests that arrive
@@ -1721,7 +1753,7 @@ impl Instance for QwenInstance {
         // The bank and routes are refreshed whenever the registry has moved as a request is admitted, running
         // sequences or not: a re-published id never waits for its lane to drain.
         let adapters = &self.adapters;
-        run_open_scheduled(&mut self.engine, &QwenFrontend { decoding: &self.decoding, adapters }, invs, capacity, progress, feed, &mut |engine| adapters.sync(engine));
+        run_open_scheduled(&mut self.engine, &QwenFrontend { decoding: &self.decoding, adapters, release: self.release.as_ref() }, invs, capacity, progress, feed, &mut |engine| adapters.sync(engine));
         true
     }
 
@@ -1737,6 +1769,7 @@ impl Instance for QwenInstance {
 struct QwenFrontend<'a> {
     decoding: &'a Decoding,
     adapters: &'a AdapterSync,
+    release: Option<&'a residency::AdapterIdentity>,
 }
 
 impl Frontend for QwenFrontend<'_> {
@@ -1754,6 +1787,9 @@ impl Frontend for QwenFrontend<'_> {
     }
     fn route(&self, inv: &Invocation) -> Result<Option<(model::serve::AdapterId, residency::AdapterIdentity)>, String> {
         inv.get_str(ADAPTER_PARAM).map(|name| self.adapters.route(&name)).transpose()
+    }
+    fn release(&self) -> Option<residency::AdapterIdentity> {
+        self.release.cloned()
     }
     fn stale(&self) -> bool {
         self.adapters.stale()
@@ -3049,7 +3085,7 @@ mod tests {
         let start = std::time::Instant::now();
         let decoding = Decoding { tok, format: ChatFormat::Qwen, stop: Vec::new() };
         let adapters = AdapterSync::new(AdapterRegistry::new(None, ServedBase::new("unused", None)));
-        let results = run_batch_scheduled(&mut sched, &QwenFrontend { decoding: &decoding, adapters: &adapters }, std::slice::from_ref(&inv), &mut |_i, _p| {});
+        let results = run_batch_scheduled(&mut sched, &QwenFrontend { decoding: &decoding, adapters: &adapters, release: None }, std::slice::from_ref(&inv), &mut |_i, _p| {});
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "rejected admission must resolve promptly, not hang");
         assert_eq!(results.len(), 1);
         assert!(results[0].is_err(), "an out-of-vocab prompt must be reported as an error, not silently dropped");

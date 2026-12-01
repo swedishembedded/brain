@@ -157,7 +157,7 @@ fn score_one<D: PagedDecoder, F: Frontend + ?Sized>(sched: &mut Scheduler<D>, fr
     }
     let (adapter, identity) = match front.route(inv)? {
         Some((adapter, identity)) => (Some(adapter), Some(identity)),
-        None => (None, None),
+        None => (None, front.release()),
     };
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() {
