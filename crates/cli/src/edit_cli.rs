@@ -12,6 +12,7 @@
 const USAGE: &str = "\
 brain edit BASE --associations FILE --out DIR [options]
 brain edit BASE --donor DONOR --out DIR [--rank R]
+brain edit BASE --fold ADAPTER --out DIR
 
   Write each association of FILE into the base's weights by a least-squares
   solve over a band of layers' MLP output projections that keeps the outputs
@@ -52,6 +53,10 @@ brain edit BASE --donor DONOR --out DIR [--rank R]
                      the base: DIR/patch.safetensors and DIR/patch.json (the
                      share of each linear's difference the rank keeps).
   --rank R           the donor patch's rank per linear (default 16).
+  --fold ADAPTER     instead of associations: fold ADAPTER (an earlier edit,
+                     a donor patch, a LoRA fine-tune) into the base and write
+                     DIR/checkpoint, a standalone checkpoint in the base's own
+                     layout: how edits are consolidated into a model.
   --merge            also fold the adapter into the base and write the edited
                      model to DIR/checkpoint, in the base's own layout: a
                      checkpoint that needs no adapter to be served.
@@ -78,6 +83,7 @@ struct Args {
     merge: bool,
     donor: Option<String>,
     rank: Option<usize>,
+    fold: Option<String>,
 }
 
 fn parse(argv: &[String]) -> Result<Args, String> {
@@ -108,6 +114,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
             "--donor" => a.donor = Some(need(&mut i, "--donor")?),
+            "--fold" => a.fold = Some(need(&mut i, "--fold")?),
             "--rank" => a.rank = Some(number(&need(&mut i, "--rank")?, "--rank")?),
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("brain edit: unknown option '{other}'")),
@@ -223,6 +230,23 @@ pub fn run_edit(argv: &[String]) -> ! {
     if let Some(donor) = &args.donor {
         run_donor(&args, donor);
     }
+    if let Some(adapter) = &args.fold {
+        let Some(out) = &args.out else {
+            eprintln!("brain edit: --fold needs --out DIR");
+            std::process::exit(2);
+        };
+        let dir = std::path::Path::new(out).join("checkpoint");
+        match brain::merge_adapter(&args.base, std::path::Path::new(adapter), &dir, &mut || true) {
+            Ok(m) => {
+                println!("checkpoint: {} ({})", m.dir.display(), m.weights_digest);
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("brain edit: folding {adapter}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     let outcome = match editor(&args).run_with(report_progress) {
         Ok(o) => o,
         Err(e) => {
@@ -281,6 +305,9 @@ mod tests {
         assert_eq!(a.base, "Qwen/Qwen3-0.6B");
         assert_eq!(a.layers, Some(vec![3, 4, 5]));
         assert_eq!((a.group, a.target_clamp), (Some(8), Some(2.0)));
+        let d = parse(&s(&["b", "--donor", "tuned", "--rank", "32", "--out", "o"])).unwrap();
+        assert_eq!((d.donor.as_deref(), d.rank), (Some("tuned"), Some(32)));
+        assert_eq!(parse(&s(&["b", "--fold", "edit.safetensors", "--out", "o"])).unwrap().fold.as_deref(), Some("edit.safetensors"));
         assert!(parse(&s(&["b", "--layers", "x"])).unwrap_err().contains("--layers"));
         assert!(parse(&s(&["--out", "o"])).unwrap_err().contains("no base"));
         assert_eq!(parse(&s(&["--help"])).unwrap_err(), "");
