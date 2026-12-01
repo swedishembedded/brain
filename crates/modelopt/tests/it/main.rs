@@ -13,6 +13,7 @@ mod common;
 mod autoquant;
 mod edit;
 mod edit_qwen35;
+mod edit_trainers;
 mod prune;
 mod surgery;
 
