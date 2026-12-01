@@ -268,7 +268,7 @@ fn bank_takes(family: llmserve::adapter_release::ServedFamily, base_id: &'static
 /// Runs A49 on `subject` with its trainer's declaration, publishing to `serving`'s bank when it serves adapters, and
 /// holds the answer to [`ASYNC_MATRIX`].
 fn async_conforms<M: model::Model>(subject: model::conformance::Subject<M>, policy_gradient: bool, serving: Option<llmserve::adapter_release::ServedFamily>) {
-    use rl::conformance_async::{run_async, AsyncDeclares, Publication, Verdict};
+    use rl::conformance_async::{run_async, AsyncDeclares, Parameters, Publication, Verdict};
     let name = subject.name;
     let &(_, online, centring, publication) = ASYNC_MATRIX.iter().find(|row| row.0 == name).unwrap_or_else(|| panic!("{name} is not in ASYNC_MATRIX"));
     assert_eq!(policy_gradient, online, "{name}: its ChatTrainer::POLICY_GRADIENT is not what ASYNC_MATRIX says");
@@ -281,7 +281,7 @@ fn async_conforms<M: model::Model>(subject: model::conformance::Subject<M>, poli
     let check = serving.clone().map(|family| bank_takes(family, base_id, base_file.clone()));
     let tag = serving.as_ref().map(|f| f.tag);
     let publish = check.as_ref().map(|check| Publication { card_id: &card_id, base_id, family: tag.unwrap(), check });
-    let declares = AsyncDeclares { online_policy_gradient: policy_gradient, policy_publication: serving.is_some() };
+    let declares = AsyncDeclares { online_policy_gradient: policy_gradient, policy_publication: serving.is_some(), parameters: Parameters::Adapter };
     // seed: fixed so a conformance failure reproduces
     let report = run_async(&subject, declares, publish.as_ref(), &dir, 41).unwrap_or_else(|e| panic!("{e}"));
     let holds = |v: &Verdict| *v == Verdict::Holds;
@@ -292,6 +292,49 @@ fn async_conforms<M: model::Model>(subject: model::conformance::Subject<M>, poli
             assert!(!why.is_empty(), "{name}: {what} is refused without a reason");
         }
     }
+}
+
+/// Runs A49 on `subject`'s full-weight build: the same checks over the base's own tensors, which a serving bank does
+/// not take as an adapter (publication is never offered), and the one-step equivalence with a full-rank adapter.
+fn direct_weights_conform<M: model::Model>(subject: model::conformance::Subject<M>, policy_gradient: bool) {
+    use rl::conformance_async::{direct_weights_match_a_full_rank_adapter, run_async, AsyncDeclares, Parameters, Verdict};
+    let name = subject.name;
+    let &(_, online, centring, _) = ASYNC_MATRIX.iter().find(|row| row.0 == name).unwrap_or_else(|| panic!("{name} is not in ASYNC_MATRIX"));
+    assert_eq!(policy_gradient, online, "{name}: its ChatTrainer::POLICY_GRADIENT is not what ASYNC_MATRIX says");
+    let dir = brain_testutil::Scratch::dir(&format!("async-direct-{name}"));
+    let declares = AsyncDeclares { online_policy_gradient: policy_gradient, policy_publication: false, parameters: Parameters::DirectWeights };
+    // seed: fixed so a conformance failure reproduces
+    let report = run_async(&subject, declares, None, &dir, 41).unwrap_or_else(|e| panic!("{e}"));
+    let holds = |v: &Verdict| *v == Verdict::Holds;
+    assert_eq!((holds(&report.online_policy_gradient), holds(&report.score_centring), holds(&report.support_replay), holds(&report.policy_publication)), (online, centring, centring, false), "{name}: {report:?}");
+    if online && subject.declares.adapters {
+        direct_weights_match_a_full_rank_adapter(&subject, 41).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+#[test]
+fn qwen3_full_weights_train_online() {
+    direct_weights_conform(qwen3_subject(), <qwen3::finetune::Qwen3Trainer as model::finetune::ChatTrainer>::POLICY_GRADIENT);
+}
+
+#[test]
+fn qwen35_full_weights_train_online() {
+    direct_weights_conform(qwen35_subject(), <qwen35::finetune::Qwen35Trainer as model::finetune::ChatTrainer>::POLICY_GRADIENT);
+}
+
+#[test]
+fn qwen35moe_full_weights_train_online() {
+    direct_weights_conform(qwen35moe_subject(), <qwen35moe::finetune::Qwen35MoeTrainer as model::finetune::ChatTrainer>::POLICY_GRADIENT);
+}
+
+#[test]
+fn ricursive_full_weights_train_online() {
+    direct_weights_conform(ricursive_subject(), <ricursive::finetune::RippleTrainer as model::finetune::ChatTrainer>::POLICY_GRADIENT);
+}
+
+#[test]
+fn inkling2_full_weights_train_online() {
+    direct_weights_conform(inkling2_subject(), <inkling2::finetune::Inkling2Trainer as model::finetune::ChatTrainer>::POLICY_GRADIENT);
 }
 
 #[test]

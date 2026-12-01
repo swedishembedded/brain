@@ -22,6 +22,7 @@ mod external_policy_gradient;
 mod external_policy_gradient_gradcheck;
 mod external_policy_gradient_gradcheck_qwen3;
 mod external_policy_gradient_scale;
+mod full_weight_policy_gradient;
 mod pg_behaviour;
 mod pg_conformance;
 mod pg_estimator_oracle;

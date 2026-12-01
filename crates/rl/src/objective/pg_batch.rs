@@ -472,6 +472,12 @@ pub fn with_adapters_disabled<M: Model, R>(model: &M, read: impl FnOnce() -> R) 
     Some(out)
 }
 
+/// Whether the model has adapter tensors at all: a run over a model without them trains the base's own weights, and no
+/// earlier policy of it can be read back once a step has moved them.
+pub fn has_adapters<M: Model>(model: &M) -> bool {
+    model.param_names().iter().any(|n| adapter::device::init_of(n).is_some())
+}
+
 /// Whether the model carries adapters that [`with_adapters_disabled`] can switch off.
 pub fn adapters_can_be_disabled<M: Model>(model: &M) -> bool {
     !zero_started_names(model).is_empty()

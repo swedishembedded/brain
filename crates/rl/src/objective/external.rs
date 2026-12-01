@@ -94,7 +94,7 @@ use super::grpo_term::ClipBand;
 use super::onpolicy_distill::{sequence_advantages, token_advantage, DistillEstimator};
 use super::numerics::{NumericsAccumulator, NumericsBounds, NumericsReport};
 use super::pg_loss::{gradient_scan, Estimator, GuardVerdict, PgLoss, StepGuard};
-use super::pg_batch::{install_sampler_ids, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, StartPolicy};
+use super::pg_batch::{install_sampler_ids, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, has_adapters, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, StartPolicy};
 use super::score_cache::{ExampleScores, ScoreCache, TokenAdvantages};
 
 /// The policy the KL term keeps the trained policy close to.
@@ -1407,6 +1407,13 @@ impl<M: Model> Objective<M> for ExternalPolicyGradient {
             objectives.set_kv_roundtrip(self.cfg.kv_roundtrip).map_err(|_| Unsupported::of::<M>(Capability::KvRoundtrip))?;
         }
         let wants_reference = self.cfg.loss.wants_reference() && self.stats.sequences_with_advantage > 0;
+        // The behaviour proxy, the reference and the teacher are policies of an earlier step, read back under frozen
+        // weights: an adapter freezes them by switching itself off, a run training the base's own weights would score
+        // them under the weights it is training.
+        let reads_earlier_policy = wants_reference || self.stats.tokens_start_of_run_behavior > 0 || self.stats.sequences_with_teacher > 0;
+        if reads_earlier_policy && !has_adapters(model) {
+            return Err(Unsupported::of::<M>(Capability::FrozenReference));
+        }
         let start = StartPolicy::of(model);
         // A frozen base is read by switching adapters off, which needs adapters to switch off.
         let base_is_read = matches!(start, StartPolicy::Base) || (wants_reference && self.cfg.reference == ReferencePolicy::Base) || (self.stats.sequences_with_teacher > 0 && self.cfg.teacher == ReferencePolicy::Base);

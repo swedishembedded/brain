@@ -60,7 +60,7 @@ use serde_json::{json, Value};
 use super::external::{advantages, BehaviourSource, ImportanceCorrection, PolicyGradientConfig, PolicyGradientStats, ReferencePolicy, StepAccumulator};
 use super::grpo::LossAgg;
 use super::grpo_stats::{NonFiniteSteps, MAX_CONSECUTIVE_NONFINITE};
-use super::pg_batch::{adapters_can_be_disabled, backward_weighted_lp, install_sampler_ids, with_adapters_disabled, PgBatch, SamplerSupport, SamplerTop, StartPolicy};
+use super::pg_batch::{adapters_can_be_disabled, has_adapters, backward_weighted_lp, install_sampler_ids, with_adapters_disabled, PgBatch, SamplerSupport, SamplerTop, StartPolicy};
 use super::pg_loss::{gradient_scan, GuardVerdict, StepGuard};
 
 /// The widest sampler top-K a stream centres over.
@@ -716,6 +716,11 @@ impl<M: Model> Objective<M> for StreamedPolicyGradient {
         let slots = self.feed.settings.top_k.unwrap_or(0).max(self.feed.settings.support.unwrap_or(0));
         if slots > 0 {
             objectives.enable_sparse_targets(slots as u32).map_err(|_| Unsupported::of::<M>(Capability::SparseTargets))?;
+        }
+        // A reference is a policy of an earlier step, read back under frozen weights: an adapter freezes it by switching
+        // itself off, a run training the base's own weights would score it under the weights it is training.
+        if self.wants_reference && !has_adapters(model) {
+            return Err(Unsupported::of::<M>(Capability::FrozenReference));
         }
         let start = StartPolicy::of(model);
         let base_is_read = self.wants_reference && (matches!(start, StartPolicy::Base) || self.cfg.reference == ReferencePolicy::Base);

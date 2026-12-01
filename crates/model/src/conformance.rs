@@ -165,9 +165,13 @@ pub fn build<M: Model>(subject: &Subject<M>, rank: Option<u32>, rows: u32, seed:
 ///
 /// [`GemmPrecision::Fp32Reference`]: gpu_core::provider::library::GemmPrecision::Fp32Reference
 pub fn build_exact<M: Model>(subject: &Subject<M>, rank: Option<u32>, rows: u32, seed: u64) -> (M, std::collections::HashMap<String, Vec<f32>>) {
-    let cfg = (subject.config)(rank);
-    let init = M::init_weights(&cfg, seed);
-    (M::new_with_gemm(cfg, rows, SEQ, &init, gpu_core::provider::library::GemmPrecision::Fp32Reference), init)
+    let init = M::init_weights(&(subject.config)(rank), seed);
+    (build_exact_from(subject, rank, rows, &init), init)
+}
+
+/// [`build_exact`] from initial weights the caller holds: what lets two configurations of one model start from one base.
+pub fn build_exact_from<M: Model>(subject: &Subject<M>, rank: Option<u32>, rows: u32, init: &InitWeights) -> M {
+    M::new_with_gemm((subject.config)(rank), rows, SEQ, init, gpu_core::provider::library::GemmPrecision::Fp32Reference)
 }
 
 /// The rank the suite trains with: the adapter rank when the model declares
