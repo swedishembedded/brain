@@ -3,9 +3,10 @@
 # Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 """Dump reference goldens for DeepSeek V4.1 Flash (`deepseek41`) from the
-checkpoint's own `inference/` code, on a TINY random configuration, before any
-Rust exists (`.agents/rules/porting.md` section 1; the equation-level spec is
-`.agents/roadmap/deepseek41.md`).
+checkpoint's own `inference/` code, on a TINY random configuration, so the Rust
+port is parity-gated against recorded reference outputs from its first line on:
+every stage of the forward is tapped during a real run, and the parity tests
+replay those taps instead of re-deriving the model's conventions.
 
 The reference (`deepseek-ai/DeepSeek-V4.1-Flash-1017` @ 08c8657f, MIT) runs its
 GEMMs, quantizers, Sinkhorn and sparse attention as TileLang GPU kernels
