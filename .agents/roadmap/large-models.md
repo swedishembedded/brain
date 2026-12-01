@@ -91,6 +91,27 @@ All pilots (one allocation each); records under `papers/reports/deepseek-v4.1-fl
 - Lustre single-stream read 4.1-4.3 GB/s cold (upper bound: page cache not droppable), 7.6-8.0 warm; /tmp is a SATA
   SSD (0.4-0.5 GB/s); an 894 GB NVMe is present but not mounted, so there is no node-local staging tier.
 
+## SM80 kernel coverage (CUDA-01)
+
+Audit of the CUDA registry (`kernels_cuda` floors) and the upgrade slots (`gpu_core::native_upgrade`) for an A100
+(compute capability 8.0), 2026-12-02. Of 272 CUDA kernels, 71 need 9.0 and 10 need 8.9; most of those are Hopper
+variants of slots that keep SM80 candidates (paged/flash prefill and backward, gated-delta loops, int8 and nvfp4
+GEMV, nvfp4 MoE). The slots where an A100 has no adequate CUDA candidate, i.e. the fallback kernels to build:
+
+- **FP8 block-scaled weight GEMM (the `matmul_fp8_gemv` slot) - critical for DeepSeek V4.1**, whose dense and
+  attention weights are fp8: of 25 candidates only `matmul_fp8_dq_stream_r1` (narrow rows) has an 8.0 floor; every
+  prefill candidate is `wgmma`/TMA (9.0) or the `f16` GEMVs (9.0). An A100 runs fp8 prefill on the portable WGSL
+  kernel. Fallback: an fp8 mode of `matmul_i8_dq_mma` (E4M3 decoded to bf16 with integer and bf16 operations, as the
+  dequantising stream kernels do, no `cvt` instruction needed), block scales as the slot's layout defines.
+- **FP8 KV-cache paged decode**: `paged_flash_decode_gqa_hd{128,256}_kvfp8` need 8.9 (hardware fp8 conversion); an A100
+  with an fp8 cache decodes attention on WGSL. Fallback: the same kernels decoding E4M3 by integer operations.
+- **SM80-floored streaming candidates that never serve on an A100**: `matmul_i8_stream_s1`, `matmul_i8_dq_stream_r1`
+  (and so probably `matmul_fp8_dq_stream_r1`, built from the same source) are never selected even when forced
+  (`kernel-performance.md`). Not the programmatic-launch attribute (the backend drops it where unsupported). To
+  diagnose on the device.
+- fp8 activation quantisers (`quant_e4m3*`, `add_rms_quant_e4m3*`) are 8.9+, which is consistent: an A100 has no fp8
+  arithmetic, so its paths keep activations in bf16.
+
 ## Instrument gaps (HW package)
 
 What the qualification needed from outside brain, so brain should own it (HW-01..22):
