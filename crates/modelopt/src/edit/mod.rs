@@ -121,8 +121,10 @@ pub struct Settings {
     pub target_lr: f32,
     pub target_decay: f32,
     pub target_clamp: f32,
-    /// An insertion's search stops once its target's mean negative log-likelihood is below this.
-    pub target_tolerance: f64,
+    /// An insertion's search stops once every target token of every one of its sequences has at least this
+    /// probability: a margin above the one half a target needs to hold, so the share of the change a solve leaves
+    /// unwritten does not take a token below it (a mean over the sequences let one token through at 0.47, measured).
+    pub target_margin: f64,
     /// An erasure holds once its target's first token has a probability below this, in every sequence of the search
     /// and in the measurement.
     pub erase_prob: f64,
@@ -168,9 +170,7 @@ impl Default for Settings {
             target_lr: 0.5,
             target_decay: 0.5,
             target_clamp: 1.5,
-            // Tighter than the 0.05 the association-editing literature stops at: a target here must hold with every
-            // token above one half, not merely outscore what the model said before.
-            target_tolerance: 0.02,
+            target_margin: 0.9,
             erase_prob: 0.05,
             prefixes: Vec::new(),
             group: 0,

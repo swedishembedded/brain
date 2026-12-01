@@ -122,6 +122,8 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
             let mut count = vec![0usize; assocs.len()];
             // An erasure's largest first-token probability over its sequences.
             let mut first = vec![0.0f64; assocs.len()];
+            // An insertion's smallest target-token probability over its sequences.
+            let mut weakest = vec![1.0f64; assocs.len()];
             // Only the sequences of associations still searching: a converged one's vector no longer moves.
             let active: Vec<usize> = (0..seqs.len()).filter(|&i| !done[seqs[i].0]).collect();
             let active_tokens: usize = active.iter().map(|&i| seqs[i].1.scored().count()).sum();
@@ -187,6 +189,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                         if k == 0 {
                             first[*e] = first[*e].max(logp.exp());
                         }
+                        weakest[*e] = weakest[*e].min(logp.exp());
                         count[*e] += 1;
                     }
                 }
@@ -199,7 +202,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 }
                 // Converged: an insertion whose target is near certain, an erasure whose target no sequence starts.
                 let converged = match assocs[e].kind {
-                    Kind::Insert => mean < settings.target_tolerance,
+                    Kind::Insert => weakest[e] >= settings.target_margin,
                     Kind::Erase => first[e] < settings.erase_prob,
                 };
                 if converged {
