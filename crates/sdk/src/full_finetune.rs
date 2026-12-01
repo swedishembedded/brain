@@ -101,6 +101,10 @@ pub struct ChatFullFineTune {
     placed: bool,
     thinking: bool,
     precision: model::TrainPrecision,
+    /// The rank of the bases the linears' weight gradients are formed in ([`ChatFullFineTune::projected_gradients`]).
+    projected_rank: Option<u32>,
+    /// Optimizer steps between refits of those bases ([`ChatFullFineTune::projection_refresh`]).
+    projection_refresh: Option<u32>,
     resume_state: Option<PathBuf>,
     checkpoint_every: u32,
     /// This run as one rank of a data-parallel group.
@@ -140,6 +144,8 @@ impl ChatFullFineTune {
             placed: false,
             thinking: true,
             precision: model::TrainPrecision::default(),
+            projected_rank: None,
+            projection_refresh: None,
             resume_state: None,
             checkpoint_every: 0,
             parallel: None,
@@ -182,6 +188,29 @@ impl ChatFullFineTune {
     /// the architecture does not run is refused by parameter name before anything is loaded.
     pub fn train_precision(mut self, precision: model::TrainPrecision) -> Self {
         self.precision = precision;
+        self
+    }
+
+    /// Form the linears' weight gradients in a basis of `rank` input directions instead of holding them dense: each
+    /// linear keeps a `[rows, rank]` gradient and AdamW runs in the basis, so the card holds a fraction of the dense
+    /// gradients and the host a fraction of the moments. The bases are fitted to the model's own activations at the
+    /// first step (the projections that read one activation share one) and refit every
+    /// [`Self::projection_refresh`] steps, carrying the first moments with them; the embedding table and the norms stay
+    /// dense. The rank is capped at the width each linear contracts over. The bases sit beside resident weights, so
+    /// [`Self::train_precision`] must name them (`weights=bf16`); the same request is `projected=RANK` in its text form,
+    /// and this call, when made, decides. The batch must hold at least `2 * (rank + 4)` activation rows (batch size times
+    /// row length). An architecture whose trainer forms dense gradients refuses it by name.
+    pub fn projected_gradients(mut self, rank: u32) -> Self {
+        self.projected_rank = Some(rank);
+        self
+    }
+
+    /// Optimizer steps between two refits of the bases of [`Self::projected_gradients`]; the default is
+    /// [`model::projgrad::GradientProjection::DEFAULT_REFRESH_EVERY`], the largest interval that kept most of the first
+    /// moments when a refit carried them into the new bases (the outcome's refits report how much each kept). A run's
+    /// refits are part of its exact resume.
+    pub fn projection_refresh(mut self, steps: u32) -> Self {
+        self.projection_refresh = Some(steps);
         self
     }
 
@@ -377,7 +406,7 @@ impl ChatFullFineTune {
         let chat = chat_entry(self.arch_of(&model_dir))?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
         let (footprint, _) = full_footprint(&open, block, true)?;
-        let (modelled, terms) = rank_card_bytes(&footprint.trainable, footprint.activation_bytes, sharding, world, &self.precision)?;
+        let (modelled, terms) = rank_card_bytes(&footprint.trainable, footprint.activation_bytes, sharding, world, &self.run_precision()?)?;
         let device_bytes = model::memplan::train_reservation(modelled, None);
         let reason = match sharding {
             Sharding::Replicated => "full fine-tune: fp32 weights and gradients on the card, AdamW moments and master weights in host memory".to_string(),
@@ -404,7 +433,8 @@ impl ChatFullFineTune {
     /// # Errors
     /// The refusals above, and those of [`Self::sharded_footprint`].
     pub fn sharding_plan(&self, block: u32, world: usize, card_bytes: Option<u64>, asked: Option<Sharding>) -> Result<ShardingPlan> {
-        pick_sharding(world, card_bytes, asked, |s| s.admits(&self.precision), |s| self.sharded_footprint(block, s, world))
+        let precision = self.run_precision()?;
+        pick_sharding(world, card_bytes, asked, |s| s.admits(&precision), |s| self.sharded_footprint(block, s, world))
     }
 
     /// The architecture of the base in `model_dir`: the one named, else the checkpoint's own, else `qwen3`.
@@ -493,16 +523,37 @@ impl ChatFullFineTune {
         Ok((model_dir, config))
     }
 
+    /// The precision this run trains with: [`Self::train_precision`] with the projected gradients asked for by
+    /// [`Self::projected_gradients`] and [`Self::projection_refresh`] folded in.
+    fn run_precision(&self) -> Result<model::TrainPrecision> {
+        let refuse = |why: &str| Error::InvalidRequest(format!("ChatFullFineTune: {why}"));
+        let mut precision = self.precision.clone();
+        let Some(rank) = self.projected_rank else {
+            return match self.projection_refresh {
+                Some(_) => Err(refuse("projection_refresh sets how often the bases of projected_gradients are refit; call .projected_gradients(rank)")),
+                None => Ok(precision),
+            };
+        };
+        let refresh_every = self.projection_refresh.unwrap_or(model::projgrad::GradientProjection::DEFAULT_REFRESH_EVERY);
+        if rank == 0 || refresh_every == 0 {
+            return Err(refuse("projected_gradients: the rank and the refresh interval are at least 1"));
+        }
+        let resident = precision.resident.as_mut().ok_or_else(|| refuse("projected_gradients: the bases sit beside resident weights; set train_precision with weights= (for example weights=bf16)"))?;
+        resident.projection = Some(model::projgrad::GradientProjection { rank, refresh_every });
+        Ok(precision)
+    }
+
     /// The optimiser's validated options for rows of `block` tokens, and the exit-entropy weight they carry. A stream
     /// holds nothing to probe before it is fed (the first step's loss is the estimate) and its length is not known in
     /// advance: a short warmup, and an open-ended stream keeps its peak rate.
     fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64, policy_gradient: Option<&PolicyGradientConfig>) -> Result<(model::FitOpts, f32)> {
-        chat.train_precision.check(&self.precision).map_err(|why| Error::InvalidRequest(format!("ChatFullFineTune: {why}")))?;
+        let precision = self.run_precision()?;
+        chat.train_precision.check(&precision).map_err(|why| Error::InvalidRequest(format!("ChatFullFineTune: {why}")))?;
         let exit_entropy = exit_entropy_for(chat, self.exit_entropy, FINE_TUNE_EXIT_ENTROPY)?;
         let sharding = self.parallel.as_ref().map_or(model::zero::Sharding::Replicated, crate::DataParallel::sharding);
         // A parameter-sharded run builds its resident state over the group.
         let parameter_group = self.parallel.as_ref().filter(|p| p.sharding() == model::zero::Sharding::Parameters).map(crate::DataParallel::shard_group);
-        let requested = model::FitOpts { grad_accum: self.grad_accum, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision: self.precision.clone(), stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
+        let requested = model::FitOpts { grad_accum: self.grad_accum, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
         let requested = match self.stream {
             Some(_) => {
                 let open_ended = self.steps >= crate::rollout_stream::OPEN_ENDED_STREAM_STEPS;
@@ -594,7 +645,8 @@ impl ChatFullFineTune {
         // The fp32 plan below prices every weight and gradient on the cards; a resident build holds its linears in
         // their own encoding (streamed through a window, sharded over a group) and its planner checks that build
         // before anything is allocated.
-        if self.precision.resident.is_none() {
+        let precision = self.run_precision()?;
+        if precision.resident.is_none() {
             plan_before_load(&open, block, &set)?;
         }
 
@@ -625,7 +677,7 @@ impl ChatFullFineTune {
         if let Some(config) = &policy_gradient {
             identity["policy_gradient"] = rl::objective::pg_settings::identity(config);
         }
-        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient, stream: stream.cloned() };
+        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient, stream: stream.cloned() };
         let trained = run.train_and_export(cancel, &mut on_progress)?;
         let mut outcome = ChatFullFineTuneOutcome {
             status: trained.status,
@@ -645,6 +697,7 @@ impl ChatFullFineTune {
             block,
             lr: self.lr,
             exit_entropy,
+            projection: precision.resident.and_then(|r| r.projection),
             policy_gradient: policy_gradient.zip(trained.policy_gradient).map(|(config, stats)| PolicyGradientOutcome { config, stats }),
             parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
         };
@@ -846,6 +899,8 @@ pub struct ChatFullFineTuneOutcome {
     pub lr: f32,
     /// The exit-entropy weight the run trained with (0 for a family without exit gates).
     pub exit_entropy: f32,
+    /// The bases the weight gradients were formed in ([`ChatFullFineTune::projected_gradients`]); `None`: dense.
+    pub projection: Option<model::projgrad::GradientProjection>,
     /// How a [`ChatFullFineTune::policy_gradient`] run was trained and what each step measured; `None` for a
     /// supervised run.
     pub policy_gradient: Option<PolicyGradientOutcome>,
@@ -870,6 +925,10 @@ impl ChatFullFineTuneOutcome {
             "steps_completed": self.steps_completed,
             "lr": self.lr,
             "exit_entropy": self.exit_entropy,
+            "gradient": match self.projection {
+                Some(p) => serde_json::json!({"representation": "projected", "rank": p.rank, "refresh_every": p.refresh_every}),
+                None => serde_json::json!({"representation": "dense"}),
+            },
             "resumed_at": self.resumed_at,
             "initial_loss": self.initial_loss,
             "final_loss": self.final_loss,

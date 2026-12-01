@@ -35,6 +35,7 @@ mod chat_finetune_data_parallel;
 mod chat_full_finetune;
 mod chat_full_finetune_ouro;
 mod chat_full_finetune_policy_gradient;
+mod chat_full_finetune_projected;
 mod from_scratch;
 mod from_scratch_chat;
 mod chat_pipeline;
