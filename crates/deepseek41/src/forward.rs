@@ -126,6 +126,8 @@ pub struct Model<'g> {
     cand: CandidateBlocks,
     image_token: u32,
     max_pos: usize,
+    /// Blocks run: the first `layers` of the configuration.
+    layers: usize,
 }
 
 fn fq(x: &[f32], k: usize, q: FakeQuant) -> Vec<f32> {
@@ -133,13 +135,20 @@ fn fq(x: &[f32], k: usize, q: FakeQuant) -> Vec<f32> {
 }
 
 impl<'g> Model<'g> {
-    /// Wire the model over loaded weights. `token_class` is the Engram compressed vocabulary
-    /// (`data::engram_vocab::compressed_vocab(tokenizer.json).map`).
-    pub fn new(g: &'g Gpu, cfg: Deepseek41Config, w: Weights, token_class: Vec<u32>, numerics: Numerics) -> Result<Model<'g>, String> {
+    /// Wire the model over a checkpoint. `token_class` is the Engram compressed vocabulary
+    /// (`data::engram_vocab::compressed_vocab(tokenizer.json).map`). `layers` is how many blocks run: all of them
+    /// (`cfg.n_layers`), or the first few, whose output then goes through the final collapse, norm and head (a
+    /// truncated stack: the layers are exactly the release's, roles and sources by layer id). Only what those layers
+    /// use is decoded and uploaded; routed experts are decoded and uploaded when the router selects them.
+    pub fn new(g: &'g Gpu, cfg: Deepseek41Config, w: Weights, token_class: Vec<u32>, numerics: Numerics, layers: usize) -> Result<Model<'g>, String> {
         let t = &cfg.raw.text_config;
-        let n = cfg.n_layers as usize;
-        let us = |v: &[u32]| v.iter().map(|&x| x as usize).collect::<Vec<_>>();
-        let roles = LayerRoles::resolve(&cfg.compress_ratios[..n], &us(&cfg.kv_sources), &us(&cfg.index_sources), Some(cfg.candidate_source as usize))?;
+        if layers == 0 || layers > cfg.n_layers as usize {
+            return Err(format!("forward: {layers} layers of {}", cfg.n_layers));
+        }
+        let n = layers;
+        let below = |v: &[u32]| v.iter().map(|&x| x as usize).filter(|&x| x < n).collect::<Vec<_>>();
+        let cand = Some(cfg.candidate_source as usize).filter(|&c| c < n);
+        let roles = LayerRoles::resolve(&cfg.compress_ratios[..n], &below(&cfg.kv_sources), &below(&cfg.index_sources), cand)?;
         let rd = cfg.rope_dim;
         let yarn = model::yarn::YarnConfig {
             factor: t.rope_scaling.factor as f32,
@@ -185,13 +194,7 @@ impl<'g> Model<'g> {
         };
         for l in 0..n {
             let f = |s: &str| format!("layers.{l}.ffn.{s}");
-            let mut names = vec![f("gate.weight"), f("shared_experts.w1.weight"), f("shared_experts.w2.weight"), f("shared_experts.w3.weight")];
-            for e in 0..cfg.experts {
-                for p in ["w1", "w2", "w3"] {
-                    names.push(f(&format!("experts.{e}.{p}.weight")));
-                }
-            }
-            for name in names {
+            for name in [f("gate.weight"), f("shared_experts.w1.weight"), f("shared_experts.w2.weight"), f("shared_experts.w3.weight")] {
                 dev.bufs.insert(name.clone(), g.storage_init(&name, w.get(&name)?));
             }
             let mut bias = w.get(&f("gate.bias"))?.to_vec();
@@ -204,12 +207,12 @@ impl<'g> Model<'g> {
             }
         }
         let cand = CandidateBlocks { block_size: t.candidate_block_size, topk_blocks: t.candidate_topk_blocks };
-        Ok(Model { max_pos, eps: t.rms_norm_eps as f32, image_token: cfg.raw.image_token_id, cfg, w, numerics, dev, roles, inv, tables, hc, layout, token_class, cand })
+        Ok(Model { max_pos, eps: t.rms_norm_eps as f32, image_token: cfg.raw.image_token_id, cfg, w, numerics, dev, roles, inv, tables, hc, layout, token_class, cand, layers })
     }
 
     /// An empty sequence.
     pub fn cache(&self) -> Cache {
-        let n = self.cfg.n_layers as usize;
+        let n = self.layers;
         let (hd, win) = (self.cfg.head_dim as usize, self.cfg.window as usize);
         Cache {
             pos: 0,
@@ -268,7 +271,7 @@ impl<'g> Model<'g> {
         let mut pre = mhc::identity_pre(&self.hc, s);
         let mut shared_topk: SharedState<Vec<i32>> = SharedState::default();
         let mut shared_cand: SharedState<Vec<bool>> = SharedState::default();
-        for l in 0..self.cfg.n_layers as usize {
+        for l in 0..self.layers {
             if let Some(ei) = self.cfg.engram.iter().position(|e| e.layer as usize == l) {
                 x = self.engram(l, ei, &x, &hash, s, tap)?;
             }
@@ -298,7 +301,7 @@ impl<'g> Model<'g> {
             tap(&p("out.pre_mix"), &pre);
         }
         let z = mhc::pre(&self.hc, &x, &pre, hc, 0, s);
-        tap(&format!("layers.{}.final_hc_pre", self.cfg.n_layers - 1), &z);
+        tap(&format!("layers.{}.final_hc_pre", self.layers - 1), &z);
         let zn = rmsnorm_rows(&z, self.wt("norm.weight"), s, d, self.eps);
         tap("norm.out", &zn);
         tap("head.in", &zn);
@@ -331,12 +334,9 @@ impl<'g> Model<'g> {
         tap(&p("in.x"), x);
         let ids: Vec<i64> = (0..s).flat_map(|r| hash[(r * layers + ei) * cols..(r * layers + ei + 1) * cols].to_vec()).collect();
         tap(&p("hash_ids"), &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
-        let table = self.wt(&p("embed.weight"));
-        let rows = table.len() / hd;
-        let mut e = Vec::with_capacity(s * cols * hd);
-        for &id in &ids {
-            let r = usize::try_from(id).ok().filter(|&r| r < rows).ok_or_else(|| format!("engram layer {l}: row {id} outside the table's {rows}"))?;
-            e.extend_from_slice(&table[r * hd..(r + 1) * hd]);
+        let e = self.w.rows(&p("embed.weight"), &ids).map_err(|e| format!("engram layer {l}: {e}"))?;
+        if e.len() != ids.len() * hd {
+            return Err(format!("engram layer {l}: table rows are not {hd} wide"));
         }
         tap(&p("embed.out"), &e);
         let kvw = (hc + 1) * d;
@@ -558,9 +558,18 @@ impl<'g> Model<'g> {
         let tmp = g.storage((s * d) as u64);
         let (gu, up, h, hw, eo) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * d) as u64));
         g.submit(&[&acc], &[]);
-        for e in 0..ne {
-            let ew = |p: &str| dev.buf(&f(&format!("experts.{e}.{p}.weight")));
-            let gw = GluWeights { gate_w: ew("w1"), up_w: Some(ew("w3")), down_w: ew("w2"), gate_off: 0, down_off: 0 };
+        // only the selected experts, each decoded and uploaded for this call (an unselected expert's rows are all
+        // zero-weighted, so skipping it changes nothing)
+        let mut chosen: Vec<usize> = ind.iter().map(|&e| e as usize).collect();
+        chosen.sort_unstable();
+        chosen.dedup();
+        for e in chosen {
+            let up = |p: &str| -> DeviceBuffer {
+                let name = f(&format!("experts.{e}.{p}.weight"));
+                g.storage_init(&name, &self.w.take(&name).unwrap_or_else(|err| panic!("{err}")))
+            };
+            let (w1, w3, w2) = (up("w1"), up("w3"), up("w2"));
+            let gw = GluWeights { gate_w: &w1, up_w: Some(&w3), down_w: &w2, gate_off: 0, down_off: 0 };
             let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
             let mut steps = expert_fwd_glu_weight_first(g, &dev.moe, dev.add_inplace, &dev.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant());
             steps.push(g.step(dev.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));

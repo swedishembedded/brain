@@ -33,7 +33,7 @@ const TOL: f32 = 1e-4;
 /// Taps compared exactly (integers carried as f32).
 const EXACT: [&str; 9] = ["window_idx", "compress_idx", "sparse_attn.idx", "indexer.topk_idx", "indexer.candidates", "indexer.candidates_in", "hash_ids", "engram_hash.out", "gate.indices_sorted"];
 
-fn family(name: &str) -> String {
+pub(crate) fn family(name: &str) -> String {
     let mut out = String::new();
     for part in name.split('.') {
         if !out.is_empty() {
@@ -46,7 +46,7 @@ fn family(name: &str) -> String {
 
 /// The reference's `gate.indices`/`gate.weights` per row, ordered by expert index (the forward reports the dense
 /// gate's nonzeros in that order).
-fn sorted_gate(taps: &HashMap<String, StTensor>, key: &str) -> Option<(Vec<f32>, Vec<f32>)> {
+pub(crate) fn sorted_gate(taps: &HashMap<String, StTensor>, key: &str) -> Option<(Vec<f32>, Vec<f32>)> {
     let (i, w) = (taps.get(&format!("{key}.indices"))?, taps.get(&format!("{key}.weights"))?);
     let k = *i.shape.last().unwrap();
     let (mut si, mut sw) = (Vec::new(), Vec::new());
@@ -68,18 +68,23 @@ fn tiny_config(dir: &std::path::Path) -> Deepseek41Config {
     Deepseek41Config::from_json(&v.to_string()).unwrap_or_else(|e| panic!("tiny config: {e}"))
 }
 
-#[derive(Default)]
-struct Report {
+/// Per-tap comparison against the goldens, by tap family and phase kind.
+pub(crate) struct Report {
+    tol: f32,
     /// `(family, phase kind)` -> worst relative error and where.
-    worst: BTreeMap<(String, &'static str), (f32, String)>,
-    compared: usize,
-    failures: Vec<String>,
+    pub worst: BTreeMap<(String, &'static str), (f32, String)>,
+    pub compared: usize,
+    pub failures: Vec<String>,
     /// The first tap of each phase, in execution order, over the tolerance: where a divergence starts.
-    first: Vec<String>,
+    pub first: Vec<String>,
 }
 
 impl Report {
-    fn see(&mut self, phase: &str, name: &str, got: &[f32], want: &[f32]) {
+    pub fn new(tol: f32) -> Report {
+        Report { tol, worst: BTreeMap::new(), compared: 0, failures: Vec::new(), first: Vec::new() }
+    }
+
+    pub fn see(&mut self, phase: &str, name: &str, got: &[f32], want: &[f32]) {
         let kind = if phase == "prefill" { "prefill" } else { "decode" };
         let fam = family(name);
         let exact = EXACT.iter().any(|e| name.ends_with(e));
@@ -96,10 +101,10 @@ impl Report {
         if err > slot.0 || err.is_nan() || slot.1.is_empty() {
             *slot = (err, format!("{phase}/{name}"));
         }
-        if (err.is_nan() || err > TOL) && !self.first.iter().any(|f| f.starts_with(&format!("{phase}/"))) {
+        if (err.is_nan() || err > self.tol) && !self.first.iter().any(|f| f.starts_with(&format!("{phase}/"))) {
             self.first.push(format!("{phase}/{name}: {err:.3e}"));
         }
-        if err.is_nan() || err > TOL {
+        if err.is_nan() || err > self.tol {
             self.failures.push(format!("{phase}/{name}: {err:.3e} (lengths {} / {})", got.len(), want.len()));
         }
     }
@@ -127,9 +132,9 @@ fn the_tiny_text_forward_reproduces_the_reference_goldens() {
     let g = gpu_core::testgpu::dev(KERNELS);
     for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
         let taps = brain_testutil::parity::load(&dir.join(format!("{mode}/text.safetensors")));
-        let model = Model::new(&g, tiny_config(&enc_dir), Weights::load(&enc_dir, &cfg).unwrap(), vocab.map.clone(), numerics).unwrap_or_else(|e| panic!("{e}"));
+        let model = Model::new(&g, tiny_config(&enc_dir), Weights::load(&enc_dir, &cfg).unwrap(), vocab.map.clone(), numerics, cfg.n_layers as usize).unwrap_or_else(|e| panic!("{e}"));
         let mut cache = model.cache();
-        let mut report = Report::default();
+        let mut report = Report::new(TOL);
         let mut phases = vec!["prefill".to_string()];
         phases.extend((0..).map(|k| format!("decode.{k}")).take_while(|p| taps.contains_key(&format!("{p}/tokens"))));
         assert!(phases.len() > 1, "{mode}: no decode steps recorded");
