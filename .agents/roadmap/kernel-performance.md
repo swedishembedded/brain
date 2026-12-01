@@ -7011,6 +7011,30 @@ coopmat kernel and M8.12's AVX-512-VNNI kernel on real Turing+/VNNI
 hardware, which needs that hardware to exist, not more source-level work
 on this box.
 
+**Open: the int8 prefill GEMM on SM80 runs at 16 % of the int8 tensor-core roof, by construction.**
+Measured 2026-12-01 on A100-SXM4-80GB (`brain perf roofline --reprofile`, `--kernels`, four cards
+alike): the int8 `mma.sync` m16n8k32 probe reaches 596-599 TOPS (96 % of the 624 TOPS datasheet
+rate), so the card's IMMA path works; the square `8192^3` int8 GEMM (`int8-tc` row) is
+`matmul_i8_mma` at 96.9-99.7 TOPS (16 %), and every `matmul_i8_prefill` class from 129 rows
+(129-4096 rows, K 5120/17408) chooses the same kernel at 60-120 TOPS (11-22 % of that run's 552 TOPS
+probe roof, all gap rows) with no other candidate listed. This is a hot path: every prefill round of
+an int8-weight (Q8_0) model past `DECODE_REGIME_MAX_ROWS` on an SM80 card runs it, and the tuner has
+nothing else to pick there. Not a selection or probe defect: the kernel does issue IMMA, and the
+probe counts `2 M N K` with K the unpacked depth (`native_tune::square`'s FLOP test). The cause is the group-32 scale fold (knowledge 372, 373):
+each k32 MMA starts from a fresh accumulator and is folded with two FFMA per output, 256 FFMA per
+m16n8k32 against the SM's 64 FFMA a clock, i.e. 4 clocks of FMA pipe per MMA that the tensor core
+finishes in 2. That caps any fold-per-k32 kernel at 50 % (312 TOPS) on SM80; the rest of the gap to
+100 TOPS is the latency chain `ldmatrix -> mma -> fold` per k32 plus the per-stage barrier, the same
+picture as the GH200's 15-23 %. The kernel that would close it is a dequantise-to-bf16 candidate
+for SM80 (the Hopper ones, `matmul_i8_dq_wgmma`, need `wgmma`; `matmul_i8_dq_stream_*` serve 33-128
+rows only): weights times their group scale into bf16 in shared memory, then bf16 `mma.sync` with the
+accumulation running across K and no fold. Its ceiling is the bf16 tensor-core rate; the vendor bf16
+GEMM reaches 284-287 TFLOP/s on the same square (92 % of 312), so the target is about 2.5-2.9x the
+current prefill linears. A GH200 trial of that structure (bf16 `mma.sync` with the dequantisation in
+the MMA warps) lost to the int8 `wgmma` (242 against 268 TFLOPS) and was never registered; on SM80,
+where no `wgmma` exists, the comparison is against 100 TOPS. Register it as a prefill candidate for
+`min_cc` 8.0, admitted by the existing bf16-input rule (`native_upgrade::Input`).
+
 ### M5.11 - GDN backward UT-transform, closed form: the 126-dispatch reverse sweep collapses to two batched GEMMs
 
 Closes the W1c follow-up M5.9's own entry deliberately deferred (the forward
