@@ -477,6 +477,8 @@ pub(super) fn build_shard(cfg: TrainConfig, b: u32, t: u32, src: &dyn checkpoint
         weighted: None,
         sparse: None,
         logit_scale: 1.0,
+        residual_override: None,
+        override_frozen: Vec::new(),
     };
     model.record();
     Ok(model)
@@ -490,7 +492,7 @@ impl Ripple {
         self.bwd = if self.train { self.backward_tape() } else { SegmentedPass::default() };
     }
 
-    fn boundary(&self, i: usize) -> &DeviceBuffer {
+    pub(super) fn boundary(&self, i: usize) -> &DeviceBuffer {
         if i == 0 {
             &self.x0
         } else {
@@ -714,6 +716,9 @@ impl Ripple {
         pass.segment(&mut s, None);
         for l in self.shard.start..self.shard.end {
             self.layer_fwd(&mut s, l, self.boundary(l), &self.res[l + 1], false);
+            if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
+                s.push(over.replace_step(&self.gpu, &self.res[l + 1]));
+            }
             self.res.round_trip(&self.gpu, &mut s, l + 1);
             pass.segment(&mut s, Some(l));
         }
@@ -792,6 +797,10 @@ impl Ripple {
         // The head and final norm are complete; the layers follow, the last first.
         pass.segment(&mut s, None);
         for l in (self.shard.start..self.shard.end).rev() {
+            // The gradient of the stream leaving layer `l` is complete: take an override's rows from it.
+            if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
+                s.extend(over.take_grad_steps(&self.gpu, &g.dres[(l + 1) % 2]));
+            }
             if l >= 1 {
                 self.res.restore(&self.gpu, &mut s, l);
             }

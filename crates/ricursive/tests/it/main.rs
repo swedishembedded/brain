@@ -16,6 +16,7 @@ mod staged_lsa;
 mod synthetic;
 mod branch;
 mod dflash;
+mod edit_seams;
 mod full_release;
 mod fused;
 mod taps;

@@ -38,6 +38,7 @@
 
 pub mod adapter;
 mod config;
+mod edit_seams;
 mod graph;
 mod init;
 mod io;
@@ -209,6 +210,11 @@ pub struct Ripple {
     sparse: Option<model::head_ce::SparseTargets>,
     /// The factor the logits are multiplied by before the softmax (the sampler-temperature correction).
     logit_scale: f32,
+    /// The residual rows an edit replaces in every forward and reads the loss gradient of
+    /// ([`model::editing::EditSeams::set_residual_override`]).
+    residual_override: Option<model::editing::RowOverride>,
+    /// The trainable weights an override withdrew from the optimizer, returned when it is removed.
+    override_frozen: Vec<String>,
 }
 
 impl Ripple {
@@ -299,7 +305,7 @@ impl Ripple {
 
     /// Names a [`Role::Trainable`] parameter of the store has.
     fn is_trainable(&self, name: &str) -> bool {
-        self.ps.grad.contains_key(name)
+        self.ps.grad.contains_key(name) && self.ps.trained_params().any(|(n, _)| n == name)
     }
 
     /// Role of every parameter in a build with `lora`: only adapter factors train when there is an adapter, and

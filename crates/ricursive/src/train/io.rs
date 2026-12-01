@@ -98,6 +98,14 @@ impl Model for Ripple {
         &self.cfg
     }
 
+    fn edit_seams(&self) -> Option<&dyn model::editing::EditSeams> {
+        Some(self)
+    }
+
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn model::editing::EditSeams> {
+        Some(self)
+    }
+
     fn config_json(&self) -> serde_json::Value {
         self.cfg.to_json()
     }
