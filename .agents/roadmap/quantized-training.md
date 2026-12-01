@@ -230,8 +230,8 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
 - O Projected gradients beyond qwen3: qwen35, ricursive and inkling2 form dense gradients and refuse `projected=` by name
   (`TrainPrecisionSupport::projected_gradients`); layer-streamed and parameter-sharded builds are refused by name; the
   deferred publication paths (`layered_step`, a deferred `step`) refuse a projected tensor; a basis is fitted from one
-  batch (a batch needs `2 (rank + 4)` activation rows, refused at build when the block is too small and by name at
-  run time when a trimmed batch is); a device kernel candidate for the `X Q` product; the default refresh interval
+  batch (a batch needs `2 (rank + 4)` activation rows, refused at build when `b x t` is too small; a resident build
+  never trims a batch's rows or length, so every batch has the rows the build checked); a device kernel candidate for the `X Q` product; the default refresh interval
   of 16 comes from the tiny model's retained-momentum measurement and wants one on a real run; the study of a spanning
   versus a random basis and of the row-wise second moment is not run.
 - O Layer-streamed full fine-tune of a 27B-class model on a real checkpoint (the mechanism is
