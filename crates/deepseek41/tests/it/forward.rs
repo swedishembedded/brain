@@ -85,6 +85,10 @@ fn tiny_config(dir: &std::path::Path) -> Deepseek41Config {
 /// Per-tap comparison against the goldens, by tap family and phase kind.
 pub(crate) struct Report {
     tol: f32,
+    /// The smallest cosine similarity a non-exact tap may have (0 when only `tol` gates).
+    pub min_cos: f64,
+    /// `(family, phase kind)` -> smallest cosine similarity and where.
+    pub cos: BTreeMap<(String, &'static str), (f64, String)>,
     /// `(family, phase kind)` -> worst relative error and where.
     pub worst: BTreeMap<(String, &'static str), (f32, String)>,
     pub compared: usize,
@@ -95,7 +99,7 @@ pub(crate) struct Report {
 
 impl Report {
     pub fn new(tol: f32) -> Report {
-        Report { tol, worst: BTreeMap::new(), compared: 0, failures: Vec::new(), first: Vec::new() }
+        Report { tol, min_cos: 0.0, cos: BTreeMap::new(), worst: BTreeMap::new(), compared: 0, failures: Vec::new(), first: Vec::new() }
     }
 
     pub fn see(&mut self, phase: &str, name: &str, got: &[f32], want: &[f32]) {
@@ -111,6 +115,20 @@ impl Report {
             got.iter().zip(want).fold(0f32, |m, (a, b)| if a.is_infinite() && a == b { m } else { m.max((a - b).abs()) }) / scale
         };
         self.compared += 1;
+        if !exact && got.len() == want.len() {
+            let (mut ab, mut aa, mut bb) = (0f64, 0f64, 0f64);
+            for (a, b) in got.iter().zip(want).filter(|(a, b)| a.is_finite() && b.is_finite()) {
+                (ab, aa, bb) = (ab + f64::from(*a) * f64::from(*b), aa + f64::from(*a).powi(2), bb + f64::from(*b).powi(2));
+            }
+            let c = if aa == 0.0 && bb == 0.0 { 1.0 } else { ab / (aa.sqrt() * bb.sqrt()).max(1e-300) };
+            let slot = self.cos.entry((fam.clone(), kind)).or_insert((2.0, String::new()));
+            if c < slot.0 {
+                *slot = (c, format!("{phase}/{name}"));
+            }
+            if c < self.min_cos {
+                self.failures.push(format!("{phase}/{name}: cosine {c:.6} below {}", self.min_cos));
+            }
+        }
         let slot = self.worst.entry((fam, kind)).or_insert((0.0, String::new()));
         if err > slot.0 || err.is_nan() || slot.1.is_empty() {
             *slot = (err, format!("{phase}/{name}"));

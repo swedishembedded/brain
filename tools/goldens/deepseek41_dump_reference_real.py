@@ -195,6 +195,9 @@ def main():
     ap.add_argument("--layers", type=int, default=4)
     ap.add_argument("--modes", default="quant,fp32")
     ap.add_argument("--threads", type=int, default=32)
+    ap.add_argument("--perturb-ulps", type=float, default=0.0,
+                    help="multiply the embedding output by (1 + u * 2^-23), u uniform in +-this, seeded: the reference "
+                         "against itself under f32-rounding-sized input noise (the envelope of the quant run's code flips)")
     cli = ap.parse_args()
     t_start = time.time()
     torch.set_num_threads(cli.threads)
@@ -313,6 +316,14 @@ def main():
 
         for l, blk in enumerate(model.layers):
             blk.ffn.gate.register_forward_hook(expert_loader(l, blk.ffn))
+        if cli.perturb_ulps:
+            noise = torch.Generator().manual_seed(D.SEED + 1)
+
+            def perturb(mod, inp, out):
+                u = (torch.rand(out.shape, generator=noise, dtype=torch.float64) * 2 - 1) * cli.perturb_ulps
+                return (out.double() * (1 + u * 2.0**-23)).to(out.dtype)
+
+            model.embed.register_forward_hook(perturb)
         # the dump's own hooks (self-checks included)
         D.install_hooks(model, M, args)
         REC.store, REC.on, REC.ctx, REC.last = {}, True, [], {}
@@ -364,7 +375,8 @@ def main():
         modes={"quant": "reference activation fake-quant applied", "fp32": "activation fake-quant off, same weights"},
         model_args_overrides=overrides,
         layers=n,
-        seeds=dict(torch=D.SEED),
+        seeds=dict(torch=D.SEED, perturbation=D.SEED + 1),
+        perturb_ulps=cli.perturb_ulps,
         scenario=dict(prompt=D.TEXT_PROMPT, answer=D.TEXT_ANSWER, tokens=text_tokens, prefill=prefill, decode=decode, temperature=0.0),
         experts_loaded={str(l): sorted(v) for l, v in sorted(experts_loaded.items())},
         bytes_read_from_shards=shards.bytes_read,
