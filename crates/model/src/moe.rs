@@ -2561,6 +2561,14 @@ struct GroupWork<'a> {
 /// `out` row for row. `dims` is `(d_model, moe_ff)`; `banks` are the experts' weights back to back, expert `i` of the
 /// layout reading bank slot `i`.
 #[allow(clippy::too_many_arguments)]
+/// Whether every projection bank of `e` experts (`d_model` `d`, expert width `ff`, gate and up fused into one bank of
+/// `2 ff` rows when `fused`) is within the 32-bit weight index of `matmul_reg3_grouped.wgsl`, which addresses an
+/// expert's weights at `e * k * n` values in `u32` (WGSL has no wider integer): a larger bank wraps and reads another
+/// expert's weights without any error. DeepSeek-V4.1's 384 routed experts of 5120 x 2304 are 4.53e9 values a bank.
+pub fn grouped_bank_indexable(e: u32, d: u32, ff: u32, fused: bool) -> bool {
+    u64::from(e) * u64::from(d) * u64::from(ff) * if fused { 2 } else { 1 } <= 1u64 << 32
+}
+
 fn grouped_experts(
     g: &Gpu,
     ids: &GroupedExpertFwdIds,
@@ -2575,6 +2583,12 @@ fn grouped_experts(
 ) {
     let (d, ff) = dims;
     let (e, compacted) = (layout.experts, layout.rows);
+    let fused = matches!(act, GroupedAct::Glu(spec, _) if spec.is_fused());
+    assert!(
+        grouped_bank_indexable(e, d, ff, fused),
+        "grouped expert GEMM: a bank of {e} experts of {d} x {ff}{} is past the kernel's 32-bit weight index (2^32 values); bind the bank in pieces (expert-parallel shards, or several grouped dispatches)",
+        if fused { " (gate and up fused)" } else { "" }
+    );
     // Host-known upper bound on the M-dimension tile grid (matmul_reg3_
     // grouped.wgsl's own doc derives it): ceil(count_e/BM) <= count_e/BM + 1
     // for every expert, so the sum over experts is bounded without ever
@@ -2607,4 +2621,16 @@ fn grouped_experts(
 fn grouped_combine(g: &Gpu, ids: &GroupedExpertFwdIds, shape: &MoeShape, gate: &DeviceBuffer, scratch: &GroupedExpertScratch, expert_out: &DeviceBuffer, out: &DeviceBuffer) -> Step {
     let (d, e, rows, top_k) = (shape.d_model, shape.n_experts, shape.rows, shape.top_k);
     g.step(ids.combine, &[gate, &scratch.top_ids, &scratch.pos_for_slot, expert_out, out], &[rows, d, e, top_k], rows * d)
+}
+
+#[cfg(test)]
+mod grouped_bank_tests {
+    /// A DeepSeek-V4.1 expert bank on one device is past the grouped GEMM's 32-bit index; its four-way shard is not.
+    #[test]
+    fn a_grouped_bank_past_two_to_the_thirty_two_values_is_not_indexable() {
+        assert!(!super::grouped_bank_indexable(384, 5120, 2304, false));
+        assert!(super::grouped_bank_indexable(96, 5120, 2304, false));
+        assert!(!super::grouped_bank_indexable(192, 5120, 2304, true), "fused gate and up double the bank");
+        assert!(super::grouped_bank_indexable(1, 65536, 65536, false), "exactly 2^32 values still index");
+    }
 }
