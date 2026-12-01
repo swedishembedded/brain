@@ -29,7 +29,13 @@ impl Moment {
     }
 
     /// Add `inputs` (`[rows, width]`, row-major).
+    ///
+    /// The lower triangle is filled in 64 x 64 tiles, one band of tile rows
+    /// per task: each input row adds `64 * 64` products to a tile from 128
+    /// loaded values, so the work is bound by arithmetic, not by streaming the
+    /// `width^2` sum through memory once per row.
     pub fn add(&mut self, inputs: &[f32]) {
+        const TILE: usize = 64;
         let w = self.width;
         assert_eq!(inputs.len() % w.max(1), 0, "the inputs are not whole rows of {w}");
         let rows = inputs.len() / w;
@@ -37,21 +43,39 @@ impl Moment {
             return;
         }
         let x: Vec<f64> = inputs.iter().map(|&v| f64::from(v)).collect();
-        let accumulate = |i: usize, row: &mut [f64]| {
-            for r in 0..rows {
-                let xr = &x[r * w..(r + 1) * w];
-                let xi = xr[i];
-                if xi != 0.0 {
-                    for (acc, xj) in row[..=i].iter_mut().zip(&xr[..=i]) {
-                        *acc += xi * xj;
+        let band = |b: usize, sum: &mut [f64]| {
+            // `sum` is rows `b*TILE ..` of the matrix, `TILE` (or fewer) of them.
+            let i0 = b * TILE;
+            let ih = sum.len() / w;
+            let mut acc = [[0.0f64; TILE]; TILE];
+            for j0 in (0..=i0).step_by(TILE) {
+                let jw = TILE.min(w - j0);
+                acc.iter_mut().for_each(|r| r.iter_mut().for_each(|v| *v = 0.0));
+                for r in 0..rows {
+                    let xr = &x[r * w..(r + 1) * w];
+                    let xj = &xr[j0..j0 + jw];
+                    for (di, a) in acc.iter_mut().enumerate().take(ih) {
+                        let xi = xr[i0 + di];
+                        if xi != 0.0 {
+                            for (v, &y) in a[..jw].iter_mut().zip(xj) {
+                                *v += xi * y;
+                            }
+                        }
+                    }
+                }
+                for (di, a) in acc.iter().enumerate().take(ih) {
+                    let i = i0 + di;
+                    let row = &mut sum[di * w..(di + 1) * w];
+                    for dj in 0..jw.min(i + 1 - j0) {
+                        row[j0 + dj] += a[dj];
                     }
                 }
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
-        backend_cpu::par::items_mut(&mut self.sum, w, rows * w / 2, accumulate);
+        backend_cpu::par::items_mut(&mut self.sum, TILE * w, rows * TILE * w, band);
         #[cfg(target_arch = "wasm32")]
-        self.sum.chunks_mut(w).enumerate().for_each(|(i, row)| accumulate(i, row));
+        self.sum.chunks_mut(TILE * w).enumerate().for_each(|(b, s)| band(b, s));
         self.rows += rows as u64;
     }
 
@@ -142,8 +166,19 @@ mod tests {
 
     #[test]
     fn batches_add_up_to_one_pass_and_survive_a_round_trip() {
-        let w = 5;
+        // Wider than one tile and not a multiple of it, so partial tiles are covered.
+        let w = 150;
         let x = model::hostmath::randn(9 * w, 1);
+        // The tiled sum against a direct one.
+        let mut tiled = Moment::new(w);
+        tiled.add(&x);
+        let direct = tiled.mean().unwrap();
+        for i in 0..w {
+            for j in 0..w {
+                let want: f64 = (0..9).map(|r| f64::from(x[r * w + i]) * f64::from(x[r * w + j])).sum::<f64>() / 9.0;
+                assert!((direct[i * w + j] - want).abs() < 1e-12 * (1.0 + want.abs()), "({i}, {j})");
+            }
+        }
         let mut once = Moment::new(w);
         once.add(&x);
         let mut parts = Moment::new(w);
