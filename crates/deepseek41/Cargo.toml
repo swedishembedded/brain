@@ -6,16 +6,21 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "DeepSeek V4.1 Flash: the typed, validated configuration."
+description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, and two-way checkpoint coverage."
 
 [lib]
 name = "deepseek41"
 path = "src/lib.rs"
 
 [dependencies]
+# Storage encodings (`packed::QuantEncoding`, `TensorDescriptor`), two-way coverage and the shard-header reader.
+brain-checkpoint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# `configure_test_binary!`, which every test binary runs.
+# `testutil::skip` for the release checkpoint, absent from most machines; `model_dir` finds it in the model store.
 brain-testutil.workspace = true
+# The fixtures record the sha256 of the files they were generated from; the tests check it.
+sha2.workspace = true
+hex.workspace = true

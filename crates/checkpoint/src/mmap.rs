@@ -460,9 +460,9 @@ impl crate::TensorSource for MmapSafetensors {
 }
 
 /// On-disk byte width of one element for a safetensors dtype string, or `None`
-/// for a dtype this reader does not know. Only the dtypes [`decode_into`] knows
-/// how to decode as f32 (`tensor_u32`'s `U32` is handled separately — packed,
-/// not a per-element f32 decode). `open()` rejects unknown dtypes up front, so
+/// for a dtype this reader does not know. The dtypes [`decode_into`] knows how
+/// to decode as f32, plus the packed ones it refuses (`tensor_u32`'s `U32`,
+/// fp4-carrying `I8`, `F8_E8M0` scales — not a per-element f32 decode). `open()` rejects unknown dtypes up front, so
 /// [`dtype_width`] below is infallible for any tensor that made it into the index.
 fn try_dtype_width(dtype: &str) -> Option<usize> {
     match dtype {
@@ -476,6 +476,11 @@ fn try_dtype_width(dtype: &str) -> Option<usize> {
         // safetensors::parse`'s own split between "the file is well-formed"
         // and "this tensor's dtype is one we can decode".
         "U8" | "F8_E4M3" | "F8_E5M2" => Some(1),
+        // Width only, no f32 decode: `I8` holds packed sub-byte codes (two fp4
+        // E2M1 per byte in DeepSeek V4.1's experts) and `F8_E8M0` power-of-two
+        // scales, both read through `checkpoint::packed`. A file holding them is
+        // well-formed, so its header opens; `tensor_f32` on one refuses by name.
+        "I8" | "F8_E8M0" => Some(1),
         _ => None,
     }
 }
@@ -698,6 +703,27 @@ mod tests {
         assert!(m.with_tensor_chunks("w", 2, &mut |_, chunk| chunked.extend_from_slice(chunk)));
         assert_eq!(chunked, want);
 
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// A release storing fp4 codes as `I8` and power-of-two scales as
+    /// `F8_E8M0` (DeepSeek V4.1) opens, so its header can be read and its
+    /// tensors located; both are one byte wide.
+    #[test]
+    fn i8_and_f8_e8m0_open_with_one_byte_elements() {
+        let header = serde_json::json!({
+            "w": {"dtype": "I8", "shape": [2, 2], "data_offsets": [0, 4]},
+            "s": {"dtype": "F8_E8M0", "shape": [2, 1], "data_offsets": [4, 6]},
+        });
+        let hbytes = serde_json::to_vec(&header).unwrap();
+        let mut file = (hbytes.len() as u64).to_le_bytes().to_vec();
+        file.extend_from_slice(&hbytes);
+        file.extend_from_slice(&[0x12, 0x34, 0x56, 0x78, 127, 128]);
+        let path = std::env::temp_dir().join(format!("mmap_st_i8_e8m0_{}.safetensors", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        let m = MmapSafetensors::open(&path).expect("open() must accept I8 and F8_E8M0 tensors");
+        assert_eq!((m.dtype("w"), m.shape("w"), m.nbytes("w")), (Some("I8"), Some(&[2usize, 2][..]), Some(4)));
+        assert_eq!((m.dtype("s"), m.numel("s"), m.nbytes("s")), (Some("F8_E8M0"), Some(2), Some(2)));
         std::fs::remove_file(&path).ok();
     }
 

@@ -510,8 +510,9 @@ pub const ARCHS: &[Arch] = &[
     // DeepSeek V4.1 Flash, llama.cpp's `LLM_ARCH_DEEPSEEK41`: hyper-connection
     // residual streams, compressed sparse attention with a sliding window,
     // Engram n-gram tables, an fp4 routed-expert MoE, a DSpark draft head and a
-    // ViT. Registered ahead of its port: `brain-deepseek41` runs nothing yet,
-    // so no `default_ref` and no capabilities. Both releases publish the same `config.json` and the
+    // ViT. Registered ahead of its port: `brain-deepseek41` parses the config
+    // and checks a release's tensors against it, and runs nothing yet, so no
+    // `default_ref` and no capabilities. Both releases publish the same `config.json` and the
     // same tensor index (`params` is the index's element count, fp4 counted
     // unpacked and scales excluded); each card declares MIT.
     arch!("deepseek41", "DeepSeek V4.1 Flash (mHC + compressed sparse attention + Engram + fp4 MoE + DSpark + ViT)", Multimodal, LlamaCpp, "brain-deepseek41",

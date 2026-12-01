@@ -1393,9 +1393,12 @@ dependencies = [
 name = "brain-deepseek41"
 version = "7.0.0"
 dependencies = [
+ "brain-checkpoint",
  "brain-testutil",
+ "hex",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]

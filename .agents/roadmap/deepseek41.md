@@ -15,9 +15,17 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   and an index source at or before it with the same ratio; KV sources are index sources; candidate source is an
   index source), Engram rows equal the sum of the layer's bucket primes (recomputed: the 48 primes above
   16,000,000), token ids in range, bounded counts.
+- DS-03 done: `deepseek41::manifest` derives all 96,085 stored tensors with `checkpoint::packed` encodings
+  (fp8 32x32 E8M0 tiles, MXFP4-layout experts, MXFP8-layout Engram rows), role and site; stored bytes equal
+  `total_size`, logical parameters equal 763,205,315,794 and every group in the table below. Scale sidecars are
+  `<m>.scale` beside `<m>.weight` (suffix replaces `.weight`), which `checkpoint::packed`'s reader does not resolve
+  yet.
+- DS-04 done: `deepseek41::index` two-way name coverage (`checkpoint::coverage::validate_names`) against the
+  committed family fixture (`tools/deepseek41_index_families.py`) and, when the release is in the model store, the
+  real index (sha256-pinned) and every readable shard header (dtype, shape, byte span per tensor).
 - Reference goldens on a tiny configuration: done (`tools/goldens/deepseek41_dump_reference.py`, real Engram hash
   constants in `tools/goldens/deepseek41_engram_constants.json`).
-- Next: DS-03 parameter manifest and DS-04 two-way checkpoint coverage, then the shared operations marked
+- Next: the shared operations marked
   **missing** below.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
   510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
@@ -472,7 +480,7 @@ DSpark-V4.1 head; ViT RMSNorm/SwiGLU + 3×3 unfold aligner. To lift: glmdsa inde
 1. Encoder/decoder split / "CSA2 Full/Reindex/Reuse": not in reference code; all layers run in prefill and decode (§4.1 gives the code's equivalent roles).
 2. Engram hash multipliers: 8 int64 constants from numpy PCG64 (`default_rng(10007*layer_id)`); compute with numpy and hard-code.
 3. Engram `token_map` (99092 classes) depends on HF `tokenizers` normalizers; generate offline and ship (assert count).
-4. Dtypes of norms/gate/compressor/markov tensors inferred (byte-total match), not yet observed in shard headers (only shards 1-2 were complete).
+4. Dtypes and shapes observed in the headers of shards 1-39 (86,668 tensors, every backbone norm, gate, compressor and indexer family) match the manifest exactly (`release_shard_headers_match_the_manifest`); still inferred, not observed: `head`, final `norm`, all Engram tensors and all `mtp.*` (shards 40-48 not yet downloaded).
 5. Rounding mode of e2m1/e4m3 casts in TileLang kernels (assume RNE).
 6. Chunked prefill semantics (reference supports only one prefill chunk + S=1 decode).
 7. DSpark: acceptance rule, confidence usage, cache rollback; noise id 128799 == `<｜System｜>`.

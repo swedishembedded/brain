@@ -10,7 +10,7 @@
 //! model crate's `import.rs`, about twenty times, with the same messages
 //! drifting apart; this is the one implementation.
 //!
-//! Three entry points, because loaders differ in what they can see before
+//! Four entry points, because loaders differ in what they can see before
 //! reading data:
 //!
 //! * [`validate`] - a materialized `name -> (shape, values)` map (an eager
@@ -20,6 +20,9 @@
 //! * [`validate_counts`] - only shapes are known, and the source is free to
 //!   store a 2-D weight flattened; the graph depends on how many values there
 //!   are, not how the source punctuated them.
+//! * [`validate_names`] - only names are known: a sharded release's
+//!   `model.safetensors.index.json` lists every tensor and its shard, nothing
+//!   else, and is checked before any shard is opened.
 //!
 //! Swedish Embedded AB implements checkpoint-import boundaries where a wrong
 //! file fails by naming the tensor instead of loading halfway, for its
@@ -113,10 +116,25 @@ pub fn validate_counts(shape_of: impl Fn(&str) -> Option<Vec<usize>>, present: &
     reject_extra(present.iter().map(String::as_str), manifest, who)
 }
 
+/// [`validate`] over names only, for a source that lists names and nothing
+/// else (a shard index): every `declared` name is present, and `present`
+/// carries nothing `declared` does not name.
+pub fn validate_names(present: &[String], declared: &[String], who: &str) -> Result<(), String> {
+    let have: std::collections::HashSet<&str> = present.iter().map(String::as_str).collect();
+    if let Some(name) = declared.iter().find(|n| !have.contains(n.as_str())) {
+        return Err(format!("{who}: missing tensor {name}"));
+    }
+    reject_unnamed(present.iter().map(String::as_str), declared.iter().map(String::as_str).collect(), who)
+}
+
 /// Refuse any source tensor the manifest does not name, listing them sorted.
 fn reject_extra<'a>(present: impl Iterator<Item = &'a str>, manifest: &[(String, Vec<usize>)], who: &str) -> Result<(), String> {
-    let expected: std::collections::HashSet<&str> = manifest.iter().map(|(n, _)| n.as_str()).collect();
-    let mut extra: Vec<&str> = present.filter(|k| !expected.contains(k)).collect();
+    reject_unnamed(present, manifest.iter().map(|(n, _)| n.as_str()).collect(), who)
+}
+
+/// Refuse any source tensor outside `expected`, listing them sorted.
+fn reject_unnamed<'a>(present: impl Iterator<Item = &'a str>, expected: std::collections::HashSet<&str>, who: &str) -> Result<(), String> {
+    let mut extra: Vec<&str> = present.filter(|k| !expected.contains(*k)).collect();
     if extra.is_empty() {
         return Ok(());
     }
@@ -148,6 +166,16 @@ mod tests {
         assert_eq!(validate(&map(None), &manifest(), "m import"), Ok(()));
         let shapes: Vec<String> = manifest().into_iter().map(|(n, _)| n).collect();
         assert_eq!(validate_shapes(|n| manifest().into_iter().find(|(k, _)| k == n).map(|(_, s)| s), &shapes, &manifest(), "m import"), Ok(()));
+    }
+
+    #[test]
+    fn the_names_form_checks_both_directions() {
+        let declared: Vec<String> = manifest().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(validate_names(&declared, &declared, "m index"), Ok(()));
+        assert_eq!(validate_names(&declared[..1], &declared, "m index").unwrap_err(), "m index: missing tensor b");
+        let mut extra = declared.clone();
+        extra.extend(["z".to_string(), "y".to_string()]);
+        assert_eq!(validate_names(&extra, &declared, "m index").unwrap_err(), r#"m index: unused source tensors: ["y", "z"]"#);
     }
 
     #[test]

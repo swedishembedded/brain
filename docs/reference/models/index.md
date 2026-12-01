@@ -161,7 +161,7 @@ surface yet - real, verified code, but not something you can run as a model
 today. Each has its own page with the full status:
 
 - [`instantid`](instantid.md) - identity-conditioned image generation (SDXL)
-- [`deepseek41`](deepseek41.md) - DeepSeek V4.1 Flash: configuration parsing only, no forward pass yet
+- [`deepseek41`](deepseek41.md) - DeepSeek V4.1 Flash: configuration and checkpoint checks only, no forward pass yet
 
 ## Components
 
