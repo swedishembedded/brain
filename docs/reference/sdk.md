@@ -244,7 +244,9 @@ its own thread, or share it behind a `Mutex`.
 `brain::ChatFineTune` (the `study` feature) trains a LoRA adapter on a chat
 dataset - `generic-messages-v2` JSONL, one conversation per line, `train`
 per message marking what is supervised - and exports the adapter plus a
-training record. `brain::score_chat` is the held-out measurement: mean
+training record; a dataset may instead be raw-text `{"text": ...}` records, each a document followed by the
+separator token with every position supervised and no chat template read (one kind of record to a dataset, a document
+within the row). `brain::score_chat` is the held-out measurement: mean
 per-token cross-entropy over the supervised positions of held-out records,
 for the base alone or with an adapter folded in exactly as serving folds it.
 `brain::score_tokens` is the per-token form: the log-probability of each
@@ -595,7 +597,7 @@ undesirable one `undesirable_weight * (1 - sigmoid(beta * (z - r)))`. Defaults: 
 hold several. The first loss is half the weight of each example (`1 - sigmoid(0)`). `desirable_logratio` and
 `undesirable_logratio` are the mean `r` of each kind over the examples the run drew, after the run; KTO pushes the first above the reference point and
 the second below it. Resume, provenance (regime `"feedback"`), `continue_from`, `base_format` and `placed` are as for
-`PreferenceFineTune`. `dataset_report::check_dataset` takes `DatasetKind::Feedback`.
+`PreferenceFineTune`. `dataset_report::check_dataset` takes `DatasetKind::Feedback`, and `DatasetKind::Text` for raw-text records.
 
 ### Distilling a policy into an adapter
 

@@ -162,7 +162,7 @@ HTTP API (`brain::ChatFineTune`, `PreferenceFineTune`, `FeedbackFineTune`, `Dist
 
 | `--objective` | Dataset | Options |
 |---|---|---|
-| `sft` (default) | `generic-messages-v2` chat JSONL | |
+| `sft` (default) | `generic-messages-v2` chat JSONL, or raw-text `{"text": ...}` JSONL (one kind to a dataset) | |
 | `policy-gradient` (or `--policy-gradient`) | rollout records with `reward` and `group` | `--algorithm`, `--ratio-clip`, `--kl-beta`, ... |
 | `preference` | `generic-preference-v1` pairs (`--held-out` too) | `--loss dpo\|ipo\|simpo\|orpo`, `--gamma X` (SimPO's target margin), `--beta X`, `--nll-weight X`, `--keep-reasoning` |
 | `feedback` (KTO) | `generic-feedback-v1` desirable and undesirable completions | `--desirable-weight X`, `--undesirable-weight X`, `--beta X`, `--keep-reasoning` |

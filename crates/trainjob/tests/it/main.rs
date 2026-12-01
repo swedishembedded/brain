@@ -31,6 +31,7 @@ mod schedule;
 mod speech;
 mod stream;
 mod support;
+mod text_records;
 
 // The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
 brain_testutil::configure_test_binary!();

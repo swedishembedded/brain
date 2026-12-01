@@ -11,7 +11,7 @@
 //!
 //! `brain/train` is a model of the serving process whose action `train`
 //! fine-tunes a chat model's LoRA adapter: supervised on `generic-messages-v2`
-//! records, by the clipped policy gradient on rollout records that carry an
+//! records or on raw-text `{"text"}` records (continued pretraining of the adapter), by the clipped policy gradient on rollout records that carry an
 //! advantage or a teacher context (self-distillation), or by direct preference
 //! optimization on chosen/rejected pairs. `full_train` trains every weight and
 //! `merge` folds an adapter into its base; both produce a checkpoint. It is reached like any

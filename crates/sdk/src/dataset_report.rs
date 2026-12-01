@@ -35,10 +35,21 @@ pub const MAX_LISTED: usize = 20;
 pub enum DatasetKind {
     /// `generic-messages-v2` chat records (supervised, policy-gradient and full fine-tuning).
     Chat,
+    /// Raw-text records, `{"text": ...}` (supervised and full fine-tuning): each is one example of the document and a
+    /// separator, every token supervised, read with no chat template. A conversation in the file is refused.
+    Text,
     /// `generic-preference-v1` pairs (preference optimization); each candidate of a pair is an example.
     Preference,
     /// `generic-feedback-v1` judged completions (KTO); each is one example.
     Feedback,
+}
+
+/// Why a record is not of the kind the dataset is checked as.
+fn wrong_kind(kind: DatasetKind) -> String {
+    match kind {
+        DatasetKind::Text => "a chat record in a dataset checked as raw text (`kind` text): a dataset holds one kind of record".to_string(),
+        _ => "a raw-text record in a dataset checked as chat (`kind` chat): a dataset holds one kind of record, check it as `text`".to_string(),
+    }
 }
 
 /// How the trainer that will read the dataset is set up.
@@ -241,7 +252,8 @@ pub fn check_dataset(model_dir: impl AsRef<Path>, path: impl AsRef<Path>, check:
         // Each example of the record as (tokens, supervised tokens, the row it needs: a teacher's rendering is scored
         // in a row of its own, so the row has to hold it too).
         let examples: std::result::Result<Vec<(usize, usize, usize)>, RecordError> = match check.kind {
-            DatasetKind::Chat => ChatSample::from_json_line_with(line, &*images).and_then(|record| {
+            DatasetKind::Chat | DatasetKind::Text if data::text_record::is_text_line(line) != (check.kind == DatasetKind::Text) => Err(RecordError::from(wrong_kind(check.kind))),
+            DatasetKind::Chat | DatasetKind::Text => ChatSample::from_json_line_with(line, &*images).and_then(|record| {
                 let mut out = Vec::new();
                 // A baseline-only record trains as no example; it is checked between records, in its group.
                 let baseline = record.rollout.as_ref().is_some_and(|r| r.baseline_only);

@@ -28,6 +28,7 @@ mod chat_finetune_qwen35;
 mod chat_finetune_qwen35moe;
 mod chat_finetune_ricursive;
 mod text_ricursive;
+mod text_finetune;
 mod toy_training;
 mod training_records;
 mod chat_finetune_data_parallel;

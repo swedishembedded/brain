@@ -137,7 +137,7 @@ fn spec_without_defaults() -> ActionSpec {
         .param(crate::consolidate::allow_cpu_param())
         .param(crate::consolidate::resume_key_param())
         .param(crate::consolidate::checkpoint_every_param())
-        .input(blob("dataset", "the training records (`generic-messages-v2` JSONL; `generic-preference-v1` pairs for preference; `generic-feedback-v1` judged completions for feedback)"))
+        .input(blob("dataset", "the training records (`generic-messages-v2` JSONL; raw-text `{\"text\": ...}` records for sft, each a document followed by a separator token with every token supervised and no chat template, a dataset holding one kind of record, which `check_dataset` kind `text` lists; `generic-preference-v1` pairs for preference; `generic-feedback-v1` judged completions for feedback)"))
         .input(blob("held_out", "records scored before and after, never trained on (preference pairs for preference)"))
         .input(blob("held_out_text", "the writer's own text, scored before and after beside the held-out records"))
         .input(blob("monitor", "records scored every eval_every steps"))

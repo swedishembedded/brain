@@ -636,6 +636,26 @@ impl ChatSample {
         self.rendered_final_turn(tmpl, thinking, self.rollout.is_some()).map(Some)
     }
 
+    /// A raw-text record (`{"text": ...}`): one supervised stretch of text and no conversation. It encodes as
+    /// [`crate::text_record::encode_document`] says, whatever the chat template.
+    #[must_use]
+    pub fn document(text: impl Into<String>) -> ChatSample {
+        let segment = RenderedSegment { text: text.into(), supervised: true, behavior_logprobs: None, behavior_top: None, behavior_support: None, token_ids: None, teacher_logprobs: None, message: 0, loss_weight: 1.0 };
+        ChatSample { rendered: Some(Rendered { segments: vec![segment] }), ..ChatSample::default() }
+    }
+
+    /// The text of a raw-text record ([`Self::document`]); `None` for a conversation.
+    #[must_use]
+    pub fn document_text(&self) -> Option<&str> {
+        match (&self.rendered, self.messages.is_empty(), &self.rollout) {
+            (Some(Rendered { segments }), true, None) => match segments.as_slice() {
+                [only] if only.supervised => Some(&only.text),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The conversation obeys [`check_tool_pairing`].
     pub fn validate(&self) -> Result<(), String> {
         check_tool_pairing(&self.messages)
@@ -712,6 +732,12 @@ impl ChatSample {
 
     /// [`ChatSample::encode_rollout`] of this sample's own conversation, without its teacher.
     fn encode_own(&self, tok: &dyn Tokenizer, tmpl: &ChatTemplate, opts: RenderOpts) -> Result<EncodedSample, TemplateError> {
+        if let Some(text) = self.document_text() {
+            // No template and no turn: the document as `pretrain` encodes it, every position supervised.
+            let ids = crate::text_record::encode_document(tok, text).map_err(TemplateError::new)?;
+            let (mask, behavior) = (vec![true; ids.len()], vec![f32::NAN; ids.len()]);
+            return Ok(EncodedSample { ids, mask, behavior, ..EncodedSample::default() });
+        }
         if let Some(Rendered { segments }) = &self.rendered {
             let (mut ids, mut mask, mut behavior, mut weights, mut teacher) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let mut top_parts: Vec<(usize, Option<&BehaviorTop>)> = Vec::new();
@@ -851,6 +877,9 @@ impl ChatSample {
     /// `sum(w * CE)` over the supervised tokens divided by their count, so 0.3
     /// gives the message 0.3 of the gradient it would otherwise get. It is
     /// refused elsewhere and on a rollout record (rule `loss_weight`).
+    ///
+    /// A line may instead be a raw-text record, `{"text": ...}` ([`crate::text_record`], [`Self::document`]): a
+    /// document trained whole with no conversation. A file holds one kind of line, never both.
     pub fn from_jsonl(path: &Path) -> io::Result<Vec<ChatSample>> {
         Self::from_jsonl_with(path, &TextOnly::TRAINER)
     }
@@ -862,15 +891,20 @@ impl ChatSample {
     /// ([`TextOnly`]) refuses a record with an image part, naming the line.
     pub fn from_jsonl_with(path: &Path, reader: &dyn ImageReader) -> io::Result<Vec<ChatSample>> {
         let text = std::fs::read_to_string(path)?;
-        let mut out = Vec::new();
+        let mut out: Vec<ChatSample> = Vec::new();
         for (lineno, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
-            out.push(Self::from_json_line_with(line, reader).map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, format!("{}:{}: {e}", path.display(), lineno + 1))
-            })?);
+            let refuse = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("{}:{}: {why}", path.display(), lineno + 1));
+            let sample = Self::from_json_line_with(line, reader).map_err(|e| refuse(e.to_string()))?;
+            if let Some(first) = out.first() {
+                if first.document_text().is_some() != sample.document_text().is_some() {
+                    return Err(refuse(MIXED_KINDS.to_string()));
+                }
+            }
+            out.push(sample);
         }
         Ok(out)
     }
@@ -878,10 +912,20 @@ impl ChatSample {
     /// One record of a dataset file, as [`Self::from_jsonl_with`] reads each line of it.
     /// A refusal that breaks a rule of the training-record contract carries it typed ([`RecordError::fault`]).
     pub fn from_json_line_with(line: &str, reader: &dyn ImageReader) -> Result<ChatSample, RecordError> {
+        if crate::text_record::is_text_line(line) {
+            let text = crate::text_record::parse_line(line)?;
+            if text.trim().is_empty() {
+                return Err("\"text\" is empty".to_string().into());
+            }
+            return Ok(ChatSample::document(text));
+        }
         let record: WireRecord = serde_json::from_str(line).map_err(|e| e.to_string())?;
         sample_from_wire(record, reader)
     }
 }
+
+/// Why a dataset of conversations and raw-text records is refused: a dataset trains as one kind.
+pub const MIXED_KINDS: &str = "a dataset holds either chat records (\"messages\") or raw-text records (\"text\"), not both; this line is not the kind of the first record";
 
 // ===================== strict wire schema =====================
 //

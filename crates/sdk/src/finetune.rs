@@ -1318,6 +1318,7 @@ impl ChatFineTune {
         let held_out = self.held_out.as_deref().map(|path| asked.read(path)).transpose()?;
         let held_out_text = self.held_out_text.as_deref().map(|path| asked.read(path)).transpose()?;
         let monitor = self.monitor.as_deref().map(|path| asked.read(path)).transpose()?;
+        check_one_kind([("dataset", &train_samples)].into_iter().chain(held_out.iter().map(|r| ("held-out set", r))).chain(held_out_text.iter().map(|r| ("held-out text set", r))).chain(monitor.iter().map(|r| ("monitoring set", r))))?;
         refuse_images_in(held_out.as_deref(), "held-out")?;
         refuse_images_in(held_out_text.as_deref(), "held-out text")?;
         let carries = |records: Option<&[ChatSample]>| records.is_some_and(|r| r.iter().any(|s| s.rollout.is_some()));
@@ -2489,6 +2490,10 @@ impl Asked<'_> {
     /// The examples one record is trained as: see [`Asked::read`] for which shape each kind of record takes.
     pub(crate) fn examples_of(&self, record: &ChatSample) -> std::result::Result<Vec<ChatSample>, String> {
         let invalid = |e: &dyn std::fmt::Display| e.to_string();
+        // A raw-text record is one example as it is: no turn, nothing to ask for.
+        if record.document_text().is_some() {
+            return Ok(vec![record.clone()]);
+        }
         // A baseline-only record is kept whole: it is never encoded as an example, only counted in its group.
         if record.rollout.as_ref().is_some_and(|r| r.baseline_only) {
             return Ok(vec![record.clone()]);
@@ -2537,7 +2542,7 @@ impl Asked<'_> {
     /// ([`ChatSample::observations_in_place`]).
     pub(crate) fn read(&self, path: &Path) -> Result<Vec<ChatSample>> {
         let summary = crate::chat_dataset::validate_chat_dataset_with(path, self.images).map_err(Error::Backend)?;
-        if summary.trained_messages == 0 {
+        if summary.trained_messages == 0 && summary.text_records == 0 {
             return Err(Error::Backend(format!("{}: holds no supervised turns (`\"train\": true`)", path.display())));
         }
         let records = ChatSample::from_jsonl_with(path, self.images).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
@@ -2638,10 +2643,31 @@ pub(crate) struct Mix {
     pub repeats: Vec<usize>,
 }
 
+/// Refuse files of records that are not all conversations or all raw text: a run trains one kind, and a replay of the
+/// other kind would train a model on text it was never asked for in the framing it is read in.
+pub(crate) fn check_one_kind<'a>(files: impl IntoIterator<Item = (&'a str, &'a Vec<ChatSample>)>) -> Result<()> {
+    let mut first: Option<(&str, bool)> = None;
+    for (name, samples) in files {
+        let Some(sample) = samples.first() else { continue };
+        let text = sample.document_text().is_some();
+        match first {
+            Some((earlier, was_text)) if was_text != text => {
+                let kind = |text: bool| if text { "raw-text (\"text\")" } else { "chat (\"messages\")" };
+                return Err(Error::InvalidRequest(format!("the {earlier} holds {} records and the {name} {} records; a run trains one kind of record", kind(was_text), kind(text))));
+            }
+            Some(_) => {}
+            None => first = Some((name, text)),
+        }
+    }
+    Ok(())
+}
+
 /// The groups of the mix, the dataset first: the replay files at their share
 /// when one is set, else in the dataset's own group as the plain union they
 /// always were; then each weighted file.
 pub(crate) fn mix_rows(mut train_samples: Vec<ChatSample>, mut replay_samples: Vec<ChatSample>, replay_share: Option<f32>, weighted_samples: Vec<(Vec<ChatSample>, f32)>) -> Result<Mix> {
+    let files = std::iter::once(("dataset", &train_samples)).chain(std::iter::once(("replay", &replay_samples))).chain(weighted_samples.iter().map(|(samples, _)| ("weighted replay", samples)));
+    check_one_kind(files)?;
     let replay_records = replay_samples.len() + weighted_samples.iter().map(|(s, _)| s.len()).sum::<usize>();
     let mut groups: Vec<(Vec<ChatSample>, f32)> = Vec::new();
     match replay_share {

@@ -9,7 +9,8 @@ The job is the model `brain/train` with one action, `train`. It trains
 
 - **supervised**: imitation of the supervised turns of `generic-messages-v2`
   chat records, with held-out scoring, a monitoring set, replay datasets and
-  early stopping, exactly as `brain::ChatFineTune` does;
+  early stopping, exactly as `brain::ChatFineTune` does; or continued
+  pretraining of the adapter on raw-text records (see below);
 - **by policy gradient** (`objective: policy_gradient`): the clipped objective
   on rollout records that carry a `reward` and the `group` it is compared
   within (training-record contract version 2; the job computes each rollout's
@@ -250,10 +251,22 @@ as the input blobs `dataset` and `held_out` or `dataset_digest` and `held_out_di
 leaves like a full-parameter checkpoint (a manifest of per-file digests, `checkpoint_digest`); `install_as` installs
 it as `local/<name>` with a manifest of family `horizon`, and the server then serves it as a model of its own.
 
+## Raw-text records
+
+A supervised `train` or `full_train` dataset may hold raw-text records instead of conversations: one JSON object a line,
+`{"text": "..."}`, with an optional `metadata` object that is carried and never read, and no other field. A record is a document: the base's tokenizer encodes it exactly as `pretrain`
+encodes a corpus document, a `<|endoftext|>` separator token follows it, and every position is supervised. No chat
+template is read, so a base whose template refuses a conversation without a user turn trains on raw text all the same.
+A document is one example and is never cut: it has to fit the row (`max_block`, in tokens) or the run is refused by its
+length. A dataset, with its replay and held-out files, holds one kind of record: a file that mixes conversations and
+text, or a replay of the other kind, is refused naming the line or the file. `check_dataset` with `kind` `text` reads such a dataset as the trainer would. A client tells a server reads
+raw text by the listing of `GET /v1/capabilities`: `brain/train`'s `check_dataset` offers `text` among the values of its
+`kind` param.
+
 ## Checking a dataset first
 
 `check_dataset` reads a dataset with the base's own tokenizer and chat template, as the trainer would, and reports
-without training or claiming a card. Params: `base` (not for a `timeline` dataset), `kind` (`chat` for `generic-messages-v2` records, `preference`
+without training or claiming a card. Params: `base` (not for a `timeline` dataset), `kind` (`chat` for `generic-messages-v2` records, `text` for raw-text records, `preference`
 for `generic-preference-v1` pairs, `feedback` for `generic-feedback-v1` judged completions, `timeline` for `timeline-v1` subjects, each line validated and no token counted), the dataset as the input blob `dataset` or as `dataset_digest` (exactly one),
 `thinking` and `pack_answers` (rendered as a run with those settings would), `truncated` (`mask` default or `keep`: the
 rules between rollout records read as a policy-gradient run with that setting would, a kept truncated rollout counting

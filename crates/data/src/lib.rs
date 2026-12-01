@@ -42,6 +42,7 @@ pub mod replay;
 pub mod rng;
 pub mod special_match;
 pub mod sample;
+pub mod text_record;
 pub mod tokenizer;
 pub mod tokenizer_identity;
 pub mod unigram;

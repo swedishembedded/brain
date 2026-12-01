@@ -45,8 +45,6 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
-
 use crate::finetune::{base_digest, digest, fit_opts, resolve_seed, Asked};
 use crate::full_finetune::{chat_entry, plan_before_load, FullRun};
 use crate::{CancelToken, Device, Error, FineTuneProgress, FineTuneStatus, Result};
@@ -63,14 +61,7 @@ pub const MAX_TEMPLATE_BYTES: usize = 64 * 1024;
 /// The corpus text a vocabulary is learned from by default: the first this-many bytes of documents.
 pub const DEFAULT_TOKENIZER_BYTES: u64 = 64 << 20;
 /// The separator a pretraining corpus's documents are followed by unless the run names one.
-pub const DEFAULT_SEPARATOR: &str = data::bytebpe::END_OF_TEXT;
-
-/// One document of a text corpus.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TextRecord {
-    text: String,
-}
+pub const DEFAULT_SEPARATOR: &str = data::text_record::DEFAULT_SEPARATOR;
 
 /// The documents of the JSONL corpus at `path`, at most `max_bytes` of text when bounded (the document that crosses
 /// the bound is the last one read). A malformed line is refused naming it; an empty corpus is refused.
@@ -83,9 +74,9 @@ pub(crate) fn read_text_corpus(path: &Path, max_bytes: Option<u64>) -> Result<Ve
         if line.trim().is_empty() {
             continue;
         }
-        let record: TextRecord = serde_json::from_str(&line).map_err(|e| Error::Backend(format!("{}: line {}: not a {{\"text\": ...}} document: {e}", path.display(), at + 1)))?;
-        bytes += record.text.len() as u64;
-        docs.push(record.text);
+        let text = data::text_record::parse_line(&line).map_err(|e| Error::Backend(format!("{}: line {}: {e}", path.display(), at + 1)))?;
+        bytes += text.len() as u64;
+        docs.push(text);
         if max_bytes.is_some_and(|max| bytes >= max) {
             break;
         }
@@ -673,11 +664,7 @@ impl Pretrain {
         let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
         let encode = |path: &Path| -> Result<(usize, Vec<u32>)> {
             let docs = read_text_corpus(path, None)?;
-            // The documents joined by the separator's literal are one text the tokenizer cuts at that special token
-            // again (specials match whole, and a cut ends a pre-token), so its encoding is each document's followed
-            // by the separator; one text of many pieces is encoded by all the cores, a document at a time by one.
-            let mut ids = data::tokenizer::Tokenizer::encode(&tok, &docs.join(separator.as_str()));
-            ids.push(separator_id);
+            let ids = data::text_record::encode_documents(&tok, &docs, &separator, separator_id);
             if let Some(id) = ids.iter().find(|id| **id as usize >= vocab) {
                 return Err(Error::Backend(format!("{}: encodes to token {id}, past the model's vocabulary of {vocab}", path.display())));
             }

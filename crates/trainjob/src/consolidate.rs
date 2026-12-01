@@ -121,7 +121,7 @@ pub fn full_spec() -> ActionSpec {
         .param(allow_cpu_param())
         .param(exit_entropy_param(&brain::FINE_TUNE_EXIT_ENTROPY.to_string()))
         .param(ParamSpec::new("validate_only", ParamType::Bool, "check the request against the base and its architecture's trainer (train_precision, lr, weight_decay, grad_accum, exit_entropy, arch, the memory the run needs) and answer with what the run would train with, without training: host work that takes no card. A setting the run would refuse is refused the same way, at submission").default(json!(false)))
-        .input(blob("dataset", "the training records (`generic-messages-v2` JSONL)"));
+        .input(blob("dataset", "the training records (`generic-messages-v2` JSONL, or raw-text `{\"text\": ...}` records: each a document followed by a separator token with every token supervised and no chat template, one kind of record to a dataset)"));
     for name in crate::request::REPLAY_BLOBS {
         spec = spec.input(blob(name, "a replay dataset"));
     }

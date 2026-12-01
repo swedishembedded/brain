@@ -46,6 +46,8 @@ pub struct ChatDatasetSummary {
     /// producer bug rather than a parse failure, and the caller is better
     /// placed to decide how loudly to complain.
     pub trained_messages: usize,
+    /// Raw-text records (`{"text": ...}`), each trained whole; a dataset holds these or conversations, never both.
+    pub text_records: usize,
     /// Conversations carrying a tool schema.
     pub records_with_tools: usize,
     /// Conversations holding at least one image.
@@ -101,6 +103,7 @@ pub(crate) fn validate_chat_dataset_with(path: &Path, images: &dyn data::chat::I
 
     let mut summary = ChatDatasetSummary { records: samples.len(), ..Default::default() };
     for sample in &samples {
+        summary.text_records += usize::from(sample.document_text().is_some());
         summary.images += sample.media.len();
         summary.records_with_images += usize::from(!sample.media.is_empty());
         summary.messages += sample.messages.len();

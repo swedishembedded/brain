@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements continued pretraining of language models on an
+// organisation's own documents, for its clients. If your team needs expertise in
+// raw-text training data and tokenization, you can procure our services by sending
+// an email to info@swedishembedded.com.
+
+//! Raw-text records: `{"text": "...", "metadata"?: {...}}`, one document a line.
+//!
+//! A document trains as the base's tokenizer encodes it followed by a separator
+//! token, every position supervised, no chat template and no turn. That is how the
+//! `pretrain` job reads its corpus ([`encode_documents`]) and how the supervised
+//! fine-tuning jobs read a dataset of such records
+//! ([`crate::chat::ChatSample::document`]), so one document has one encoding
+//! whichever job trains it.
+
+use crate::tokenizer::Tokenizer;
+
+/// The separator a document is followed by unless a job names another.
+pub const DEFAULT_SEPARATOR: &str = crate::bytebpe::END_OF_TEXT;
+
+/// The wire shape of one record.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    text: String,
+    /// Carried and never read, as a `generic-messages-v2` record's is: where the document came from.
+    #[allow(dead_code)]
+    #[serde(default)]
+    metadata: serde_json::Value,
+}
+
+/// Whether the dataset line is a raw-text record, by its `text` key; a line that
+/// is not JSON is not one (the reader that takes it names the fault).
+#[must_use]
+pub fn is_text_line(line: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Peek {
+        text: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Peek>(line).is_ok_and(|p| p.text.is_some())
+}
+
+/// The document of the record `line`.
+///
+/// # Errors
+/// The line is not `{"text": <string>}` (with an optional `metadata`) alone.
+pub fn parse_line(line: &str) -> Result<String, String> {
+    let wire: Wire = serde_json::from_str(line).map_err(|e| format!("not a {{\"text\": ...}} document: {e}"))?;
+    Ok(wire.text)
+}
+
+/// The token stream of `docs`: each document encoded and followed by `separator`
+/// (whose id in the vocabulary is `separator_id`).
+///
+/// The documents joined by the separator's literal are one text the tokenizer cuts
+/// at that special token again (specials match whole, and a cut ends a pre-token),
+/// so its encoding is each document's followed by the separator; one text of many
+/// pieces is encoded by all the cores, a document at a time by one.
+#[must_use]
+pub fn encode_documents(tok: &dyn Tokenizer, docs: &[String], separator: &str, separator_id: u32) -> Vec<u32> {
+    let mut ids = tok.encode(&docs.join(separator));
+    ids.push(separator_id);
+    ids
+}
+
+/// The id the vocabulary gives `separator`, when it is one token.
+#[must_use]
+pub fn separator_id(tok: &dyn Tokenizer, separator: &str) -> Option<u32> {
+    match tok.encode(separator).as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    }
+}
+
+/// One document as a job trains it: [`encode_documents`] of it alone under the
+/// default separator.
+///
+/// # Errors
+/// The vocabulary has no single token for [`DEFAULT_SEPARATOR`].
+pub fn encode_document(tok: &dyn Tokenizer, text: &str) -> Result<Vec<u32>, String> {
+    let id = separator_id(tok, DEFAULT_SEPARATOR).ok_or_else(|| format!("the vocabulary has no special token {DEFAULT_SEPARATOR:?} to end a text record with"))?;
+    Ok(encode_documents(tok, &[text.to_string()], DEFAULT_SEPARATOR, id))
+}
