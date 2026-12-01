@@ -285,8 +285,10 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
-/// Everything a resumed run must reproduce.
-fn snapshot(ops: &Ops, ft: &mut ResidentFullFt) -> (Vec<Vec<f32>>, (Vec<f32>, Vec<f32>), Option<Basis>, u32) {
+/// Everything a resumed run must reproduce: the masters, the projected moments (M, v), the basis and the step.
+type Snapshot = (Vec<Vec<f32>>, (Vec<f32>, Vec<f32>), Option<Basis>, u32);
+
+fn snapshot(ops: &Ops, ft: &mut ResidentFullFt) -> Snapshot {
     let masters = (0..2).map(|i| ft.read_master(ops, i).unwrap()).collect();
     (masters, moments(ft), ft.basis(0).cloned(), ft.step_count())
 }

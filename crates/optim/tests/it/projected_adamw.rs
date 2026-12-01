@@ -177,7 +177,7 @@ impl Reference {
             self.w_dense[i] -= lr * WD as f64 * self.w_dense[i];
             self.w_dense[i] -= lr * (self.dense_state.0[i] / bc1) / ((self.dense_state.1[i] / bc2).sqrt() + eps);
         }
-        let mut u = vec![0f64; ROWS * RANK];
+        let mut u = [0f64; ROWS * RANK];
         for i in 0..ROWS {
             let g: Vec<f64> = (0..RANK).map(|j| s[i * RANK + j] as f64 * mult).collect();
             for j in 0..RANK {
@@ -207,11 +207,11 @@ const EXTRA: f32 = 0.5;
 const CLIP: f32 = 2.0;
 
 fn drive(r: &mut Rig, from: usize, to: usize) {
-    for step in from..to {
+    for (step, &lr) in LRS.iter().enumerate().take(to).skip(from) {
         let (gd, s) = gradients(step);
         write(&mut r.p, 0, &gd, true);
         write(&mut r.p, 1, &s, true);
-        r.opt.step(&mut r.p, LRS[step], Some(CLIP), EXTRA).unwrap();
+        r.opt.step(&mut r.p, lr, Some(CLIP), EXTRA).unwrap();
     }
 }
 
@@ -223,9 +223,9 @@ fn a_mixed_dense_and_projected_optimizer_follows_the_f64_reference() {
     for (tile, master) in [(7, MasterPolicy::None), (16, MasterPolicy::F32), (ROWS * WIDTH, MasterPolicy::None)] {
         let mut r = rig(tile, master);
         let mut want = Reference::new(&orthonormal(0.3));
-        for step in 0..LRS.len() {
+        for (step, &lr) in LRS.iter().enumerate() {
             drive(&mut r, step, step + 1);
-            want.step(step as u32 + 1, LRS[step] as f64, CLIP as f64, EXTRA as f64, &gradients(step), scale);
+            want.step(step as u32 + 1, lr as f64, CLIP as f64, EXTRA as f64, &gradients(step), scale);
         }
         let (got_dense, got_w) = (read_values(&mut r, 0, DENSE), read_values(&mut r, 1, ROWS * WIDTH));
         assert!(max_rel(&got_dense, &want.w_dense) < 2e-5, "tile {tile} {master:?}: dense tensor {}", max_rel(&got_dense, &want.w_dense));
@@ -307,7 +307,7 @@ fn transport_carries_the_first_moment_and_reports_what_it_retains() {
     assert_eq!(mo.v, v0);
 
     let mut r = populated();
-    let kept = r.opt.transport_projected(1, &vec![0.0; RANK * RANK], MomentTransport::Transport).unwrap();
+    let kept = r.opt.transport_projected(1, &[0.0; RANK * RANK], MomentTransport::Transport).unwrap();
     assert_eq!(kept, 0.0);
     assert!(r.opt.projected_moments(1).unwrap().m.iter().all(|&m| m == 0.0));
 
