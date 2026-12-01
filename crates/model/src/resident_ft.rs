@@ -449,7 +449,7 @@ pub fn demands(cfg: &ResidentFtConfig, specs: &[ResidentSpec]) -> Result<Vec<Dem
             Demand::fixed(Category::OptimizerState, format!("this rank's slices of the f32 master and AdamW state and the bf16 values (1/{world}), and the staging of one unit, twice"), 14 * (numel as u64).div_ceil(world) + 2 * 2 * largest),
         ]);
     }
-    let manifest: Vec<(String, usize)> = specs.iter().map(|s| (s.name.clone(), s.n as usize * s.k as usize)).collect();
+    let manifest: Vec<(String, usize)> = specs.iter().map(|s| (s.name.clone(), s.numel())).collect();
     let ladder = paramstore::precision::optimizer_state_ladder(&manifest, cfg.rule.slots().len(), 256);
     let requested = ladder.iter().position(|(f, _)| *f == cfg.state).map(|i| ladder[i].1).unwrap_or(bytes.moments);
     // An Adafactor run keeps row and column statistics (`n + k` floats a matrix) instead of elementwise moments.
@@ -876,7 +876,7 @@ impl ResidentFullFt {
             crate::resident_shard::check_config(&cfg)?;
         }
         // A parameter-sharded build keeps its state in its slices: the whole-model state is empty.
-        let manifest: Vec<(String, usize)> = if sharding.is_some() { Vec::new() } else { specs.iter().map(|s| (s.name.clone(), s.n as usize * s.k as usize)).collect() };
+        let manifest: Vec<(String, usize)> = if sharding.is_some() { Vec::new() } else { specs.iter().map(|s| (s.name.clone(), s.numel())).collect() };
         let state_clock = std::time::Instant::now();
         let mut state = TrainState::create(TrainStateConfig {
             manifest,
@@ -1403,7 +1403,7 @@ impl ResidentFullFt {
         let w = self.window.as_ref().ok_or_else(|| invalid("carry_layer: this build keeps every layer resident".into()))?;
         let tensors = w.by_layer.get(&(layer as u32)).cloned().unwrap_or_default();
         for ti in tensors {
-            let numel = self.specs[ti].n as usize * self.specs[ti].k as usize;
+            let numel = self.specs[ti].numel();
             match &mut self.carry[ti] {
                 Some(c) => ops.read_range_into(&self.grads[ti], 0, c),
                 slot @ None => *slot = Some(ops.read_range(&self.grads[ti], 0, numel)),
@@ -1425,7 +1425,7 @@ impl ResidentFullFt {
                 continue;
             }
             for &ti in &tensors {
-                let numel = self.specs[ti].n as usize * self.specs[ti].k as usize;
+                let numel = self.specs[ti].numel();
                 let carried = self.carry[ti].take().unwrap_or_else(|| vec![0.0; numel]);
                 ops.gpu().write_f32(&self.grads[ti], &carried);
             }
@@ -1502,7 +1502,7 @@ impl ResidentFullFt {
         let t0 = std::time::Instant::now();
         let mut tiles = tiles!(self, ops);
         if self.cfg.defer_publication {
-            let numels: Vec<usize> = (0..self.specs.len()).map(|ti| if tensors.contains(&ti) { self.specs[ti].n as usize * self.specs[ti].k as usize } else { 0 }).collect();
+            let numels: Vec<usize> = (0..self.specs.len()).map(|ti| if tensors.contains(&ti) { self.specs[ti].numel() } else { 0 }).collect();
             let layout = tensor_layout(&numels, StateFormat::F32);
             let pending = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), self.tile).map_err(|e| invalid(e.to_string()))?;
             let mut params = DeferredPublish::new(&mut tiles, pending, numels, self.tile);
@@ -1671,7 +1671,7 @@ impl ResidentFullFt {
     pub fn layered_step<R>(&mut self, ops: &dyn DeviceIo, lr: f32, grad_multiplier: f32, body: impl FnOnce(&mut LayeredStep<'_, '_>) -> io::Result<R>) -> io::Result<R> {
         self.require_resident("layered_step")?;
         self.require_dense_gradients("layered_step")?;
-        let numels: Vec<usize> = self.specs.iter().map(|s| s.n as usize * s.k as usize).collect();
+        let numels: Vec<usize> = self.specs.iter().map(ResidentSpec::numel).collect();
         let layout = tensor_layout(&numels, StateFormat::F32);
         let mut live = tiles!(self, ops);
         let pending = BlockStateStorage::new(layout.clone(), MemBacking::zeroed(layout.total_bytes()), self.tile).map_err(|e| invalid(e.to_string()))?;

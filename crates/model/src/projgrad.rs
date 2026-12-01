@@ -216,7 +216,7 @@ impl Basis {
         if bytes.len() - HEADER_BYTES != 4 * values {
             return Err(BasisError::Malformed(format!("{} payload bytes for {rank} vectors of width {k}", bytes.len() - HEADER_BYTES)));
         }
-        let qt = bytes[HEADER_BYTES..].chunks_exact(4).map(|c| f32::from_bits(u32::from_le_bytes(c.try_into().expect("4 bytes")))).collect();
+        let qt = bytes[HEADER_BYTES..].as_chunks::<4>().0.iter().map(|c| f32::from_bits(u32::from_le_bytes(*c))).collect();
         Basis::from_rows(qt, rank, k)
     }
 
