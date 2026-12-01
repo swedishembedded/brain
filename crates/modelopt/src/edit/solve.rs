@@ -10,54 +10,87 @@
 //!
 //! For a linear `W` (`[out, in]`), keys `K` (`[in, n]`, one column per edited
 //! association), wanted output changes `R` (`[out, n]`) and the preservation
-//! matrix `M = lambda C + mu I` (`C` the second moment of the linear's inputs
-//! over text the edit must leave alone):
+//! matrix `M = lambda (C + eps I)` (`C` the second moment of the linear's
+//! inputs over text the edit must leave alone, `eps` a small ridge):
 //!
 //! ```text
 //! min_dW ||dW K - R||^2 + tr(dW M dW^T)   =>   dW = R K^T (M + K K^T)^-1
 //! ```
 //!
-//! Solved without forming the `in x in` inverse: with `M = L L^T` factored once
-//! (per linear, reused by every edit of it), `X = M^-1 K` costs two triangular
-//! solves per key and the Woodbury identity gives `(M + K K^T)^-1 K = X S^-1`
+//! Solved without forming the `in x in` inverse: with `C + eps I = L L^T`
+//! factored once (per linear, reused by every edit of it and every `lambda`),
+//! `X = M^-1 K` costs two triangular solves per key and the Woodbury identity
+//! gives `(M + K K^T)^-1 K = X S^-1`
 //! with `S = I + K^T X` (`n x n`). So `dW = B A` with `B = R` and
 //! `A = S^-1 X^T`: a rank-`n` pair, the shape of a LoRA adapter at scale 1.
 //! The change the update writes for the edited keys is `dW K = R S^-1 (S - I)`,
 //! which tends to `R` as the keys stand out from the preserved inputs; the
 //! report states how far it got.
+//!
+//! For one key, the share of its change written is `q / (1 + q)` with
+//! `q = k^T M^-1 k`, its Mahalanobis norm against the preserved inputs over
+//! `lambda`. Since that norm grows with the linear's width, a fixed `lambda`
+//! means a weaker edit on a wider model; [`Preservation::lambda_for_share`]
+//! picks the `lambda` that writes a chosen share for the median key instead.
 
 use model::hostmath::linalg;
 
-/// `lambda C + mu I`, factored: what every edit of one linear is solved against.
+/// `C + eps I`, factored: what every edit of one linear is solved against,
+/// whatever its `lambda`.
 pub struct Preservation {
     width: usize,
     factor: Vec<f64>,
-    /// `lambda` and `mu` it was built with, for the report.
-    pub lambda: f64,
-    pub mu: f64,
+    /// The ridge `eps` added to the diagonal, for the report.
+    pub ridge: f64,
     /// [`linalg::reciprocal_condition_bound`] of the factored matrix.
     pub rcond_bound: f64,
 }
 
 impl Preservation {
-    /// Factor `lambda * second_moment + mu * I` (`second_moment` `[width, width]`,
-    /// the mean of `k k^T` over the preserved inputs). `mu` must be positive when
-    /// the second moment can be singular (fewer preserved rows than `width`).
-    pub fn new(second_moment: &[f64], width: usize, lambda: f64, mu: f64) -> Result<Preservation, String> {
+    /// Factor `second_moment + eps I` (`second_moment` `[width, width]`, the
+    /// mean of `k k^T` over the preserved inputs, `eps` `relative_ridge` times
+    /// its mean diagonal): a ridge keeps a second moment of fewer preserved
+    /// rows than `width` invertible.
+    pub fn new(second_moment: &[f64], width: usize, relative_ridge: f64) -> Result<Preservation, String> {
         if second_moment.len() != width * width {
             return Err(format!("a {width}-wide second moment holds {} values, not {}", width * width, second_moment.len()));
         }
-        if !(lambda >= 0.0 && lambda.is_finite() && mu >= 0.0 && mu.is_finite()) {
-            return Err(format!("the preservation weight {lambda} and ridge {mu} must be finite and non-negative"));
+        if !(relative_ridge >= 0.0 && relative_ridge.is_finite()) {
+            return Err(format!("the ridge {relative_ridge} must be finite and non-negative"));
         }
-        let scaled: Vec<f64> = second_moment.iter().map(|v| v * lambda).collect();
-        let factor = linalg::cholesky(&scaled, width, mu).map_err(|e| format!("the preservation matrix: {e}"))?;
+        let mean_diag = (0..width).map(|i| second_moment[i * width + i]).sum::<f64>() / width.max(1) as f64;
+        let ridge = relative_ridge * mean_diag.max(f64::MIN_POSITIVE);
+        let factor = linalg::cholesky(second_moment, width, ridge).map_err(|e| format!("the preservation matrix: {e}"))?;
         let rcond_bound = linalg::reciprocal_condition_bound(&factor, width);
-        Ok(Preservation { width, factor, lambda, mu, rcond_bound })
+        Ok(Preservation { width, factor, ridge, rcond_bound })
     }
 
     pub fn width(&self) -> usize {
         self.width
+    }
+
+    /// `k^T (C + eps I)^-1 k` of every key (`[n, width]`): how far each stands
+    /// out from the preserved inputs.
+    pub fn mahalanobis(&self, keys: &[f32]) -> Vec<f64> {
+        let k: Vec<f64> = keys.iter().map(|&v| f64::from(v)).collect();
+        let mut y = k.clone();
+        linalg::cholesky_solve_rows(&self.factor, self.width, &mut y);
+        k.chunks(self.width).zip(y.chunks(self.width)).map(|(a, b)| a.iter().zip(b).map(|(x, z)| x * z).sum()).collect()
+    }
+
+    /// The `lambda` at which the median of `keys` has `share` of its change
+    /// written (`q / (1 + q) = share`, `q` its Mahalanobis norm over `lambda`).
+    pub fn lambda_for_share(&self, keys: &[f32], share: f64) -> Result<f64, String> {
+        if !(share > 0.0 && share < 1.0) {
+            return Err(format!("the share of a change written must be strictly between 0 and 1, got {share}"));
+        }
+        let mut m = self.mahalanobis(keys);
+        if m.is_empty() || m.iter().any(|v| !v.is_finite()) {
+            return Err("no finite key to calibrate the preservation weight on".into());
+        }
+        m.sort_by(f64::total_cmp);
+        let median = m[m.len() / 2];
+        Ok(median * (1.0 - share) / share)
     }
 }
 
@@ -77,6 +110,8 @@ pub struct Update {
 pub struct Diagnostics {
     /// Keys solved for (the update's rank).
     pub keys: usize,
+    /// The preservation weight `lambda` the update was solved at.
+    pub lambda: f64,
     /// `||dW K - R|| / ||R||` over the keys that asked for a change; `None` when none did.
     pub residual_fraction: Option<f64>,
     /// `||dW K_p||` over the keys that asked for no change (earlier edits kept in place), relative to `||R||`.
@@ -94,9 +129,12 @@ fn norm(v: impl Iterator<Item = f64>) -> f64 {
 
 /// Solve the update of `w` (`[out, in]`) for `keys` (`[n, in]`, one key per
 /// row) and `changes` (`[n, out]`, the output change each key asks for; a zero
-/// row keeps that key's output where it is).
-pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preservation) -> Result<Update, String> {
+/// row keeps that key's output where it is), preserving at weight `lambda`.
+pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preservation, lambda: f64) -> Result<Update, String> {
     let inn = pres.width();
+    if !(lambda > 0.0 && lambda.is_finite()) {
+        return Err(format!("the preservation weight must be finite and positive, got {lambda}"));
+    }
     if w.len() != out * inn {
         return Err(format!("the weight holds {} values, not [{out}, {inn}]", w.len()));
     }
@@ -111,9 +149,10 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
         return Err("a key or a wanted change is not finite".into());
     }
     let k: Vec<f64> = keys.iter().map(|&v| f64::from(v)).collect();
-    // X^T: row j is M^-1 k_j.
+    // X^T: row j is M^-1 k_j = (C + eps I)^-1 k_j / lambda.
     let mut xt = k.clone();
     linalg::cholesky_solve_rows(&pres.factor, inn, &mut xt);
+    xt.iter_mut().for_each(|v| *v /= lambda);
     // S = I + K^T X, symmetric positive definite.
     let mut s = vec![0.0f64; n * n];
     for i in 0..n {
@@ -168,6 +207,7 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
     let any_asked = asked.iter().any(|&f| f);
     let diagnostics = Diagnostics {
         keys: n,
+        lambda,
         residual_fraction: any_asked.then(|| miss.sqrt() / want.sqrt().max(f64::MIN_POSITIVE)),
         preserved_drift: (any_asked && asked.iter().any(|&f| !f)).then(|| drift.sqrt() / want.sqrt().max(f64::MIN_POSITIVE)),
         relative_norm: dw_norm / w_norm.max(f64::MIN_POSITIVE),
@@ -198,8 +238,8 @@ mod tests {
         let w = model::hostmath::randn(out * inn, 1);
         let keys = model::hostmath::randn(n * inn, 2);
         let changes = model::hostmath::randn(n * out, 3);
-        let pres = Preservation::new(&identity(inn), inn, 0.0, 1e-9).unwrap();
-        let u = solve(&w, out, &keys, &changes, &pres).unwrap();
+        let pres = Preservation::new(&identity(inn), inn, 0.0).unwrap();
+        let u = solve(&w, out, &keys, &changes, &pres, 1e-9).unwrap();
         assert_eq!(u.rank, n);
         for j in 0..n {
             let got = apply(&u, inn, out, &keys[j * inn..(j + 1) * inn]);
@@ -228,9 +268,10 @@ mod tests {
                 }
             }
         }
-        let (lambda, mu) = (3.0, 0.1);
-        let pres = Preservation::new(&c, inn, lambda, mu).unwrap();
-        let u = solve(&w, out, &keys, &changes, &pres).unwrap();
+        let (lambda, relative_ridge) = (3.0, 0.1);
+        let pres = Preservation::new(&c, inn, relative_ridge).unwrap();
+        let mu = lambda * pres.ridge;
+        let u = solve(&w, out, &keys, &changes, &pres, lambda).unwrap();
         // G = M + K K^T; dW = R K^T G^-1, by solving G Y = K (Y = G^-1 K) with the shared factorization.
         let mut g: Vec<f64> = c.iter().map(|v| v * lambda).collect();
         for i in 0..inn {
@@ -262,8 +303,8 @@ mod tests {
         let keys: Vec<f32> = edit.iter().chain(&kept).copied().collect();
         let mut changes = model::hostmath::randn(out, 11);
         changes.extend(vec![0.0; out]);
-        let pres = Preservation::new(&identity(inn), inn, 1e-3, 1e-9).unwrap();
-        let u = solve(&w, out, &keys, &changes, &pres).unwrap();
+        let pres = Preservation::new(&identity(inn), inn, 0.0).unwrap();
+        let u = solve(&w, out, &keys, &changes, &pres, 1e-3).unwrap();
         let moved = apply(&u, inn, out, &kept);
         assert!(moved.iter().all(|v| v.abs() < 1e-3), "the kept key moved by {moved:?}");
         assert!(u.diagnostics.preserved_drift.unwrap() < 1e-3);
@@ -274,19 +315,41 @@ mod tests {
         for i in 1..inn {
             c[i * inn + i] = 1e-6;
         }
-        let pres = Preservation::new(&c, inn, 1.0, 1e-9).unwrap();
+        let pres = Preservation::new(&c, inn, 0.0).unwrap();
         let mut key = vec![0.0f32; inn];
         key[0] = 1.0;
         key[1] = 0.1;
-        let u = solve(&w, out, &key, &model::hostmath::randn(out, 12), &pres).unwrap();
+        let u = solve(&w, out, &key, &model::hostmath::randn(out, 12), &pres, 1.0).unwrap();
         assert!(u.a[0].abs() < 1e-3 * u.a[1].abs(), "the protected direction e_0 got {} against e_1's {}", u.a[0], u.a[1]);
     }
 
     #[test]
     fn a_non_finite_or_misshapen_request_is_refused() {
-        let pres = Preservation::new(&identity(3), 3, 1.0, 0.0).unwrap();
-        assert!(solve(&[0.0; 6], 2, &[1.0, f32::NAN, 0.0], &[1.0, 1.0], &pres).is_err());
-        assert!(solve(&[0.0; 6], 2, &[1.0, 0.0], &[1.0, 1.0], &pres).is_err());
-        assert!(Preservation::new(&[0.0; 9], 3, 1.0, 0.0).is_err(), "a zero matrix with no ridge is not positive definite");
+        let pres = Preservation::new(&identity(3), 3, 0.0).unwrap();
+        assert!(solve(&[0.0; 6], 2, &[1.0, f32::NAN, 0.0], &[1.0, 1.0], &pres, 1.0).is_err());
+        assert!(solve(&[0.0; 6], 2, &[1.0, 0.0], &[1.0, 1.0], &pres, 1.0).is_err());
+        assert!(solve(&[0.0; 6], 2, &[1.0, 0.0, 0.0], &[1.0, 1.0], &pres, 0.0).is_err(), "no preservation weight");
+        assert!(Preservation::new(&[0.0; 9], 3, 0.0).is_err(), "a zero matrix with no ridge is not positive definite");
+    }
+
+    /// At the calibrated weight a single key gets exactly the asked share of its change written.
+    #[test]
+    fn the_calibrated_weight_writes_the_asked_share() {
+        let (inn, out) = (10, 3);
+        let samples = model::hostmath::randn(40 * inn, 13);
+        let mut c = vec![0.0f64; inn * inn];
+        for s in samples.chunks(inn) {
+            for i in 0..inn {
+                for j in 0..inn {
+                    c[i * inn + j] += f64::from(s[i]) * f64::from(s[j]) / 40.0;
+                }
+            }
+        }
+        let pres = Preservation::new(&c, inn, 1e-6).unwrap();
+        let key = model::hostmath::randn(inn, 14);
+        let lambda = pres.lambda_for_share(&key, 0.9).unwrap();
+        let u = solve(&model::hostmath::randn(out * inn, 15), out, &key, &model::hostmath::randn(out, 16), &pres, lambda).unwrap();
+        assert!((u.diagnostics.residual_fraction.unwrap() - 0.1).abs() < 1e-4, "{:?}", u.diagnostics.residual_fraction);
+        assert!(pres.lambda_for_share(&key, 1.0).is_err());
     }
 }

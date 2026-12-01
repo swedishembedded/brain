@@ -39,11 +39,11 @@ fn association(id: &str, prompt: Vec<u32>, target: Vec<u32>, kind: Kind) -> Asso
     // Keyed on the prompt's last token, which predicts the target directly: the spec is the editing machinery, not
     // how far a random network's attention carries a fact.
     let subject_last = prompt.len() - 1;
-    Association { id: id.into(), kind, prompt, subject_last, target, paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
+    Association { id: id.into(), kind, prompt, subject_last, target, phrasings: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
 }
 
 fn settings() -> Settings {
-    Settings { layers: vec![1, 2], preservation: 10.0, target_steps: 60, prefixes: rows(2, 3, 9), ..Settings::for_layers(4) }
+    Settings { layers: vec![1, 2], target_steps: 60, prefixes: rows(2, 3, 9), ..Settings::default() }
 }
 
 fn request<'a>(assocs: &'a [Association], settings: &'a Settings, preserved: &'a [Vec<u32>]) -> EditRequest<'a> {
@@ -63,7 +63,7 @@ fn inserted_associations_hold_and_the_factors_are_the_change() {
     let r = &edited.report;
     assert_eq!(r.before.efficacy, Some(0.0), "a random model holds neither target before the edit");
     assert_eq!(r.after.efficacy, Some(1.0), "every inserted target holds after: {:?}", r.associations.iter().map(|a| &a.after.target).collect::<Vec<_>>());
-    assert_eq!(edited.rank, 2);
+    assert_eq!(edited.rank % 2, 0, "each pass adds one rank per association");
     assert_eq!(m.read_weight("blocks.0.mlp.down.weight"), untouched, "a layer outside the band is not touched");
     for ((name, a, b), w0) in edited.factors.iter().zip(&base) {
         let w1 = m.read_weight(name);
@@ -71,12 +71,13 @@ fn inserted_associations_hold_and_the_factors_are_the_change() {
         for o in 0..out {
             for i in 0..inn {
                 let want = w1[o * inn + i] - w0[o * inn + i];
-                let got: f32 = (0..2).map(|k| b[o * 2 + k] * a[k * inn + i]).sum();
+                let rank = edited.rank;
+                let got: f32 = (0..rank).map(|k| b[o * rank + k] * a[k * inn + i]).sum();
                 assert!((got - want).abs() < 1e-5 * (1.0 + want.abs()), "{name}[{o}, {i}]: factors {got} vs change {want}");
             }
         }
     }
-    assert!(r.sites.iter().all(|s| s.moment_rows > 0 && s.groups.len() == 1));
+    assert!(r.sites.iter().all(|s| s.moment_rows > 0 && s.solves.iter().all(|v| v.group == 0)));
 }
 
 #[test]
@@ -87,7 +88,7 @@ fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
     let preserved = rows(12, 12, 4);
     let edited = edit(&mut m, &request(&assocs, &s, &preserved), &mut |_| {}).expect("an edit in two groups");
     assert_eq!(edited.report.after.efficacy, Some(1.0), "the first group still holds after the second: {:?}", edited.report.associations.iter().map(|a| &a.after.target).collect::<Vec<_>>());
-    assert!(edited.report.sites.iter().all(|s| s.groups.len() == 2));
+    assert!(edited.report.sites.iter().all(|s| s.solves.iter().any(|v| v.group == 0) && s.solves.iter().any(|v| v.group == 1)));
 
     let erase = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Erase)];
     let s = settings();

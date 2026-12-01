@@ -37,15 +37,19 @@ pub struct Found {
     pub steps: u32,
 }
 
-/// The sequences the search optimizes over: per association, the prompt alone
-/// and behind every prefix, each followed by the target.
+/// The sequences the search optimizes over: per association, the prompt and
+/// each further phrasing, alone and behind every prefix, each followed by the
+/// target. An association's first sequence is its prompt alone.
 pub(crate) fn search_sequences(assocs: &[Association], prefixes: &[Vec<u32>]) -> Vec<(usize, Sequence)> {
     let mut seqs = Vec::new();
     for (e, a) in assocs.iter().enumerate() {
-        for prefix in std::iter::once(&Vec::new()).chain(prefixes) {
-            let mut prompt = prefix.clone();
-            prompt.extend_from_slice(&a.prompt);
-            seqs.push((e, Sequence::completion(&prompt, &a.target, Some(prefix.len() + a.subject_last))));
+        let phrasings = std::iter::once((&a.prompt, a.subject_last)).chain(a.phrasings.iter().map(|p| (&p.prompt, p.subject_last)));
+        for (phrasing, subject_last) in phrasings {
+            for prefix in std::iter::once(&Vec::new()).chain(prefixes) {
+                let mut prompt = prefix.clone();
+                prompt.extend_from_slice(phrasing);
+                seqs.push((e, Sequence::completion(&prompt, &a.target, Some(prefix.len() + subject_last))));
+            }
         }
     }
     seqs

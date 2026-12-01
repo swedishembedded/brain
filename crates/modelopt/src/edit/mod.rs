@@ -66,6 +66,13 @@ pub struct Probe {
     pub target: Vec<u32>,
 }
 
+/// Another phrasing of an association's prompt, the subject inside it.
+#[derive(Clone, Debug)]
+pub struct Phrasing {
+    pub prompt: Vec<u32>,
+    pub subject_last: usize,
+}
+
 /// One association, as token ids.
 #[derive(Clone, Debug)]
 pub struct Association {
@@ -77,21 +84,28 @@ pub struct Association {
     /// The index in `prompt` of the subject's last token: where the edit is keyed.
     pub subject_last: usize,
     pub target: Vec<u32>,
-    /// Other prompts that should change with it (the same target).
+    /// More phrasings the representation is searched on and the keys averaged over, beside the prompt: the more
+    /// ways of asking the edit is solved for, the more it generalizes to ways it was not.
+    pub phrasings: Vec<Phrasing>,
+    /// Other prompts that should change with it (the same target), measured only.
     pub paraphrases: Vec<Probe>,
     /// Prompts about other subjects that should not change (each with its own target).
     pub neighbourhood: Vec<Probe>,
 }
 
-/// How an edit is computed. [`Settings::for_layers`] gives the defaults for a model's depth.
+/// How an edit is computed. The default edits the band of layers [`Settings::default_layers`] names for the
+/// model's depth.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Settings {
-    /// The layers whose MLP output projections change, lowest first.
+    /// The layers whose MLP output projections change, lowest first; empty: [`Settings::default_layers`].
     pub layers: Vec<usize>,
     /// The leaf of the projection edited in each layer, as the model names its adapter sites.
     pub leaf: String,
-    /// Weight of the preserved corpus' second moment against the edited keys.
-    pub preservation: f64,
+    /// Weight of the preserved corpus' second moment against the edited keys; `None`: calibrated per layer and
+    /// group so that the median key gets [`Self::write_share`] of its change written.
+    pub preservation: Option<f64>,
+    /// The share of its change each layer writes for the median edited key, when the weight is calibrated.
+    pub write_share: f64,
     /// A ridge added to the preservation matrix, relative to its mean diagonal.
     pub ridge: f64,
     /// Steps, learning rate, decay and norm clamp (a share of `|h|`) of the target search.
@@ -108,28 +122,44 @@ pub struct Settings {
     pub prefixes: Vec<Vec<u32>>,
     /// Associations solved together; later groups keep the earlier ones in place. `0`: all at once.
     pub group: usize,
+    /// Passes over the band of layers per group: each spreads what is still missing at the top over the layers
+    /// again. A pass is skipped once every association is within [`Self::pass_tolerance`] of its representation.
+    pub passes: u32,
+    /// The share of an association's representation change still missing below which no further pass runs.
+    pub pass_tolerance: f64,
 }
 
 impl Settings {
-    /// The defaults for a model of `layers` layers: the band of early-middle
-    /// layers (a seventh to a quarter of the depth) whose MLPs the
-    /// association-editing literature finds carry factual recall.
-    pub fn for_layers(layers: usize) -> Settings {
+    /// The band of early-middle layers (a seventh to a quarter of the depth)
+    /// whose MLPs the association-editing literature finds carry factual
+    /// recall, for a model of `layers` layers.
+    pub fn default_layers(layers: usize) -> Vec<usize> {
         let lo = (layers as f64 / 7.0).round().max(1.0) as usize;
         let hi = ((layers as f64 / 4.0).round() as usize).max(lo).min(layers.saturating_sub(1));
+        (lo..=hi).collect()
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
         Settings {
-            layers: (lo..=hi).collect(),
+            layers: Vec::new(),
             leaf: "down".into(),
-            preservation: 15000.0,
+            preservation: None,
+            write_share: 0.9,
             ridge: 1e-6,
             target_steps: 25,
             target_lr: 0.5,
             target_decay: 0.5,
             target_clamp: 0.75,
-            target_tolerance: 0.05,
+            // Tighter than the 0.05 the association-editing literature stops at: a target here must hold with every
+            // token above one half, not merely outscore what the model said before.
+            target_tolerance: 0.02,
             erase_nll: 5.0,
             prefixes: Vec::new(),
             group: 0,
+            passes: 2,
+            pass_tolerance: 0.05,
         }
     }
 }
@@ -202,11 +232,20 @@ impl Rates {
     }
 }
 
-/// One edited projection: its update's diagnostics per group.
+/// One solve of one projection.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Solve {
+    pub group: usize,
+    pub pass: u32,
+    #[serde(flatten)]
+    pub diagnostics: Diagnostics,
+}
+
+/// One edited projection: every solve that changed it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct SiteReport {
     pub site: String,
-    pub groups: Vec<Diagnostics>,
+    pub solves: Vec<Solve>,
     /// Rows of preserved text its second moment saw.
     pub moment_rows: u64,
 }
@@ -253,7 +292,7 @@ pub enum Progress {
     Measuring(&'static str),
     Moments { batch: usize, of: usize },
     Target { group: usize, step: u32, loss: f64 },
-    Solved { group: usize, site: String },
+    Solved { group: usize, pass: u32, site: String },
 }
 
 fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<Vec<Measured>, String> {
@@ -328,6 +367,13 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
     }
     let seams = model.edit_seams().ok_or("this model offers no edit seams (activation capture and a residual override), so it cannot be edited")?;
     let (boundaries, d) = (seams.boundaries(), seams.residual_width());
+    let resolved;
+    let settings = if settings.layers.is_empty() {
+        resolved = Settings { layers: Settings::default_layers(boundaries - 1), ..settings.clone() };
+        &resolved
+    } else {
+        settings
+    };
     if settings.layers.is_empty() || settings.layers.windows(2).any(|w| w[0] >= w[1]) {
         return Err(format!("the edited layers must be strictly increasing and not empty, got {:?}", settings.layers));
     }
@@ -357,14 +403,12 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
     timing.moments = clock.elapsed().as_secs_f64();
     let mut preservations = Vec::with_capacity(sites.len());
     for (name, _, inn) in &sites {
-        let mean = moments.sites[name].mean()?;
-        let mean_diag = (0..*inn).map(|i| mean[i * inn + i]).sum::<f64>() / *inn as f64;
-        preservations.push(Preservation::new(&mean, *inn, settings.preservation, settings.ridge * mean_diag.max(f64::MIN_POSITIVE) * settings.preservation.max(1.0))?);
+        preservations.push(Preservation::new(&moments.sites[name].mean()?, *inn, settings.ridge)?);
     }
 
     let group = if settings.group == 0 { assocs.len() } else { settings.group };
     let mut found_all = Vec::with_capacity(assocs.len());
-    let mut site_reports: Vec<SiteReport> = sites.iter().map(|s| SiteReport { site: s.0.clone(), groups: Vec::new(), moment_rows: moments.sites[&s.0].rows }).collect();
+    let mut site_reports: Vec<SiteReport> = sites.iter().map(|s| SiteReport { site: s.0.clone(), solves: Vec::new(), moment_rows: moments.sites[&s.0].rows }).collect();
     // Per site: every edited key so far (kept in place by later groups), and the factors written.
     let mut kept_keys: Vec<Vec<f32>> = vec![Vec::new(); sites.len()];
     let mut factors: Vec<(Vec<f32>, Vec<f32>)> = vec![(Vec::new(), Vec::new()); sites.len()];
@@ -381,68 +425,90 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
         let clock = std::time::Instant::now();
         let own: Vec<Sequence> = chunk.iter().map(|a| Sequence::completion(&a.prompt, &a.target, Some(a.subject_last))).collect();
-        for (si, (name, out, inn)) in sites.iter().enumerate() {
-            let remaining = sites.len() - si;
-            // The keys: the projection's input at each association's focus, averaged over its sequences.
-            let mut keys = vec![0.0f32; chunk.len() * inn];
-            let mut counts = vec![0usize; chunk.len()];
-            for part in seqs.chunks(shape.rows) {
-                let refs: Vec<&Sequence> = part.iter().map(|(_, s)| s).collect();
-                shape.set(model, &refs);
-                let got = model.edit_seams().unwrap().capture(&[Tap::LinearInput(name)], &focus_positions(&refs))?.remove(0);
-                for (r, (e, _)) in part.iter().enumerate() {
-                    keys[e * inn..(e + 1) * inn].iter_mut().zip(&got[r * inn..(r + 1) * inn]).for_each(|(k, v)| *k += v);
-                    counts[*e] += 1;
-                }
-            }
-            for (e, n) in counts.iter().enumerate() {
-                keys[e * inn..(e + 1) * inn].iter_mut().for_each(|k| *k /= *n as f32);
-            }
-            // What the top boundary holds now, at each association's own focus.
+        // What the top boundary holds now, at each association's own focus.
+        let top_now = |model: &M| -> Result<Vec<f32>, String> {
             let mut now = Vec::with_capacity(chunk.len() * d);
             for part in own.chunks(shape.rows) {
                 let refs: Vec<&Sequence> = part.iter().collect();
                 shape.set(model, &refs);
                 now.extend(model.edit_seams().unwrap().capture(&[Tap::Residual(top + 1)], &focus_positions(&refs))?.remove(0));
             }
-            let mut changes = Vec::with_capacity(chunk.len() * out);
-            for (e, f) in found.iter().enumerate() {
-                changes.extend(f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32));
-            }
-            // Earlier groups' keys ask for no change.
-            let kept = kept_keys[si].len() / inn;
-            let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).copied().collect();
-            changes.extend(std::iter::repeat_n(0.0, kept * out));
-            let w = model.read_weight(name);
-            let update = solve::solve(&w, *out, &all_keys, &changes, &preservations[si])?;
-            // The kept keys' columns of B are zero: drop them, leaving the group's own rank.
-            let n = chunk.len();
-            let rank = update.rank;
-            let a_own = update.a[..n * inn].to_vec();
-            let b_own: Vec<f32> = (0..*out).flat_map(|o| update.b[o * rank..o * rank + n].iter().copied()).collect();
-            let mut edited = w;
-            for o in 0..*out {
-                for r in 0..n {
-                    let bo = b_own[o * n + r];
-                    if bo != 0.0 {
-                        edited[o * inn..(o + 1) * inn].iter_mut().zip(&a_own[r * inn..(r + 1) * inn]).for_each(|(x, a)| *x += bo * a);
-                    }
+            Ok(now)
+        };
+        let gap = |now: &[f32]| -> Vec<f64> { found.iter().enumerate().map(|(e, f)| f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| f64::from(z - h).powi(2)).sum::<f64>().sqrt()).collect() };
+        let first_gap = gap(&top_now(model)?);
+        let mut last_keys: Vec<Vec<f32>> = vec![Vec::new(); sites.len()];
+        for pass in 0..settings.passes.max(1) {
+            if pass > 0 {
+                let missing = gap(&top_now(model)?);
+                if missing.iter().zip(&first_gap).all(|(m, f)| *m <= settings.pass_tolerance * f.max(f64::MIN_POSITIVE)) {
+                    break;
                 }
             }
-            model.write_weight(name, &edited);
-            // Factors: A stacks rows, B stacks columns.
-            let (fa, fb) = &mut factors[si];
-            let old_rank = fa.len() / inn;
-            fa.extend_from_slice(&a_own);
-            let mut nb = Vec::with_capacity(out * (old_rank + n));
-            for o in 0..*out {
-                nb.extend_from_slice(&fb[o * old_rank..(o + 1) * old_rank]);
-                nb.extend_from_slice(&b_own[o * n..(o + 1) * n]);
+            for (si, (name, out, inn)) in sites.iter().enumerate() {
+                let remaining = sites.len() - si;
+                // The keys: the projection's input at each association's focus, averaged over its sequences.
+                let mut keys = vec![0.0f32; chunk.len() * inn];
+                let mut counts = vec![0usize; chunk.len()];
+                for part in seqs.chunks(shape.rows) {
+                    let refs: Vec<&Sequence> = part.iter().map(|(_, s)| s).collect();
+                    shape.set(model, &refs);
+                    let got = model.edit_seams().unwrap().capture(&[Tap::LinearInput(name)], &focus_positions(&refs))?.remove(0);
+                    for (r, (e, _)) in part.iter().enumerate() {
+                        keys[e * inn..(e + 1) * inn].iter_mut().zip(&got[r * inn..(r + 1) * inn]).for_each(|(k, v)| *k += v);
+                        counts[*e] += 1;
+                    }
+                }
+                for (e, n) in counts.iter().enumerate() {
+                    keys[e * inn..(e + 1) * inn].iter_mut().for_each(|k| *k /= *n as f32);
+                }
+                let now = top_now(model)?;
+                let mut changes = Vec::with_capacity(chunk.len() * out);
+                for (e, f) in found.iter().enumerate() {
+                    changes.extend(f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32));
+                }
+                // Earlier groups' keys ask for no change.
+                let kept = kept_keys[si].len() / inn;
+                let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).copied().collect();
+                changes.extend(std::iter::repeat_n(0.0, kept * out));
+                let w = model.read_weight(name);
+                let lambda = match settings.preservation {
+                    Some(weight) => weight,
+                    None => preservations[si].lambda_for_share(&keys, settings.write_share)?,
+                };
+                let update = solve::solve(&w, *out, &all_keys, &changes, &preservations[si], lambda)?;
+                // The kept keys' columns of B are zero: drop them, leaving the group's own rank.
+                let n = chunk.len();
+                let rank = update.rank;
+                let a_own = update.a[..n * inn].to_vec();
+                let b_own: Vec<f32> = (0..*out).flat_map(|o| update.b[o * rank..o * rank + n].iter().copied()).collect();
+                let mut edited = w;
+                for o in 0..*out {
+                    for r in 0..n {
+                        let bo = b_own[o * n + r];
+                        if bo != 0.0 {
+                            edited[o * inn..(o + 1) * inn].iter_mut().zip(&a_own[r * inn..(r + 1) * inn]).for_each(|(x, a)| *x += bo * a);
+                        }
+                    }
+                }
+                model.write_weight(name, &edited);
+                // Factors: A stacks rows, B stacks columns.
+                let (fa, fb) = &mut factors[si];
+                let old_rank = fa.len() / inn;
+                fa.extend_from_slice(&a_own);
+                let mut nb = Vec::with_capacity(out * (old_rank + n));
+                for o in 0..*out {
+                    nb.extend_from_slice(&fb[o * old_rank..(o + 1) * old_rank]);
+                    nb.extend_from_slice(&b_own[o * n..(o + 1) * n]);
+                }
+                *fb = nb;
+                last_keys[si] = keys;
+                site_reports[si].solves.push(Solve { group: g, pass, diagnostics: update.diagnostics });
+                on_progress(Progress::Solved { group: g, pass, site: name.clone() });
             }
-            *fb = nb;
-            kept_keys[si].extend_from_slice(&keys);
-            site_reports[si].groups.push(update.diagnostics);
-            on_progress(Progress::Solved { group: g, site: name.clone() });
+        }
+        for (kept, keys) in kept_keys.iter_mut().zip(last_keys) {
+            kept.extend_from_slice(&keys);
         }
         timing.solve += clock.elapsed().as_secs_f64();
         found_all.extend(found);
@@ -480,7 +546,8 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
         let with: Vec<AssociationReport> = reports.iter().zip(rounded).map(|(r, m)| AssociationReport { after: m, ..r.clone() }).collect();
         Rates::of(&with, |r| &r.after)
     });
-    let rank = assocs.len();
+    // Every site took the same solves, so one rank holds for all of them.
+    let rank = factors.first().map_or(0, |(a, _)| a.len()) / sites.first().map_or(1, |s| s.2);
     let factors = sites.into_iter().zip(factors).map(|((name, _, _), (a, b))| (name, a, b)).collect();
     Ok(Edited {
         report: EditReport { settings: settings.clone(), associations: reports, before: before_rates, after: after_rates, after_bf16, sites: site_reports, moments_reused, target_passes, timing },
