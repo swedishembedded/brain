@@ -573,11 +573,11 @@ impl<'g> Model<'g> {
         chosen.sort_unstable();
         chosen.dedup();
         for e in chosen {
-            let up = |p: &str| -> DeviceBuffer {
+            let upload = |p: &str| -> DeviceBuffer {
                 let name = f(&format!("experts.{e}.{p}.weight"));
                 g.storage_init(&name, &self.w.take(&name).unwrap_or_else(|err| panic!("{err}")))
             };
-            let (w1, w3, w2) = (up("w1"), up("w3"), up("w2"));
+            let (w1, w3, w2) = (upload("w1"), upload("w3"), upload("w2"));
             let gw = GluWeights { gate_w: &w1, up_w: Some(&w3), down_w: &w2, gate_off: 0, down_off: 0 };
             let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
             let mut steps = expert_fwd_glu_weight_first(g, &dev.moe, dev.add_inplace, &dev.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant());
