@@ -62,7 +62,10 @@ teardown() {
 # bus. Sets DBUS_SESSION_BUS_ADDRESS and DBUS_PID (killed in teardown).
 start_private_bus() {
   command -v dbus-daemon >/dev/null 2>&1 || skip "dbus-daemon not installed"
-  DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address --print-pid=3 3>"$TDIR/dbus.pid" 2>/dev/null)"
+  # A dbus-daemon that cannot start here (no session configuration, as in some containers) is a skip, not a failure:
+  # under bats' errexit a failed assignment would end the test before the check below could say why.
+  DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address --print-pid=3 3>"$TDIR/dbus.pid" 2>/dev/null)" ||
+    skip "could not start a private dbus-daemon"
   export DBUS_SESSION_BUS_ADDRESS
   DBUS_PID="$(cat "$TDIR/dbus.pid")"
   export DBUS_PID
