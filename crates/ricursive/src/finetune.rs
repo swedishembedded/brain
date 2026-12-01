@@ -151,7 +151,7 @@ impl ChatTrainer for RippleTrainer {
     /// name); a resident one (`weights=bf16|fp8`, with or without a layer `window`) holds the optimizer state of its
     /// off-device master in any format the resident state runs, the f32 layers' streaming through a parameter-store
     /// window is not wired.
-    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "ricursive", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false };
+    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "ricursive", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: false };
 
     const PIPELINED: bool = true;
     const NATIVE_SPARSE: bool = true;

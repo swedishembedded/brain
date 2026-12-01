@@ -89,7 +89,7 @@ impl model::finetune::ChatTrainer for Qwen35MoeTrainer {
     type Trained = Qwen35;
     /// The experts have no narrow training tier: the base is fp32.
     const LORA_BASES: model::policy::TrainBases = model::policy::TrainBases { model: "qwen35moe", bases: &[gpu_core::select::Dtype::F32] };
-    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "qwen35moe", state: model::StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: true };
+    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "qwen35moe", state: model::StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: true, projected_gradients: false };
 
     fn checkpoint_path(weights: &Path, model_dir: &Path) -> PathBuf {
         qwen3::store_checkpoint_path(weights, model_dir)

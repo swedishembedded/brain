@@ -85,7 +85,7 @@ impl ChatTrainer for Inkling2Trainer {
     const LORA_BASES: model::policy::TrainBases = model::policy::TrainBases { model: "inkling2", bases: &[Dtype::BF16, Dtype::F32] };
     /// f32 weights and f32 moments on the device, or the expert banks streamed through a window (f32 or bf16 values
     /// under an f32 master, their state on the host).
-    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "inkling2", state: model::StateSupport::Fp32, resident: true, layer_streamed: true, f32_streamed: true };
+    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "inkling2", state: model::StateSupport::Fp32, resident: true, layer_streamed: true, f32_streamed: true, projected_gradients: false };
     /// The model carries [`model::training::TokenObjectives`] (with routing replay).
     const POLICY_GRADIENT: bool = true;
 

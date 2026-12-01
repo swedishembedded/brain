@@ -22,6 +22,7 @@
 use paramstore::precision::{GradDtype, MasterPolicy, ParamPrecision, PrecisionPolicy, StateFormat, ValueDtype};
 
 use crate::memplan::{self, Authorized, Capacity, Category, Lever, PlanReport, TrainingFootprint};
+use crate::projgrad::GradientProjection;
 use crate::resident_ft::{ClipPass, LayerWindow, ResidentFtConfig, ResidentValue};
 use optim::rule::Rule;
 
@@ -58,6 +59,9 @@ pub struct ResidentRequest {
     pub window: Option<u32>,
     /// How a layer-streamed step clips by the global gradient norm.
     pub clip_pass: ClipPass,
+    /// Form the linears' weight gradients in a basis fitted to the model's own activations
+    /// ([`GradientProjection`]) instead of holding them dense. `None`: dense gradients.
+    pub projection: Option<GradientProjection>,
 }
 
 impl Default for TrainPrecision {
@@ -137,14 +141,17 @@ impl TrainPrecision {
     /// (`none`, `bf16`, `f32`), `value` and `grad` (`f32`, `bf16`), `sr` and `narrow` (`on`, `off`), `moments` (`device`,
     /// `host`: where the parameter store's optimizer state lives), `activations` (`keep`, `recompute`, `bf16`, `fp8`:
     /// what the backward keeps of the forward), and for a resident
-    /// full fine-tune `weights` (`f32`, `bf16`, `fp8[:block]`, `int8`, `nf4`), `window` (layers resident at once) and `clip`
-    /// (`two-pass`, `running`). Unnamed keys keep the fp32 default. The result is uniform over every parameter.
+    /// full fine-tune `weights` (`f32`, `bf16`, `fp8[:block]`, `int8`, `nf4`), `window` (layers resident at once), `clip`
+    /// (`two-pass`, `running`), `projected` (the rank of the basis the linears' weight gradients are formed in) and
+    /// `refresh` (optimizer steps between refits of those bases). Unnamed keys keep the fp32 default. The result is uniform over every parameter.
     pub fn parse(spec: &str) -> Result<TrainPrecision, String> {
         let mut p = ParamPrecision::FP32;
         let mut narrow_state = false;
         let mut host_moments = false;
         let mut activations = None;
         let (mut weights, mut window, mut clip_pass) = (None, None, ClipPass::TwoPass);
+        let (mut projected, mut refresh) = (None, None);
+        let count = |key: &str, value: &str| value.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(|| format!("train precision '{key}': '{value}' is not a count of at least 1"));
         for item in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (key, value) = item.split_once('=').ok_or_else(|| format!("train precision '{item}': expected key=value"))?;
             let flag = |v: &str| match v {
@@ -206,13 +213,19 @@ impl TrainPrecision {
                         other => return Err(format!("train precision 'clip': '{other}' is not two-pass or running")),
                     }
                 }
-                other => return Err(format!("train precision: unknown key '{other}' (state, master, value, grad, sr, narrow, moments, activations, weights, window, clip)")),
+                "projected" => projected = Some(count(key, value)?),
+                "refresh" => refresh = Some(count(key, value)?),
+                other => return Err(format!("train precision: unknown key '{other}' (state, master, value, grad, sr, narrow, moments, activations, weights, window, clip, projected, refresh)")),
             }
         }
-        if weights.is_none() && (window.is_some() || item_named(spec, "clip")) {
-            return Err("train precision: 'window' and 'clip' describe a resident full fine-tune and need 'weights' (f32, bf16, fp8, int8 or nf4)".into());
+        if weights.is_none() && (window.is_some() || projected.is_some() || item_named(spec, "clip")) {
+            return Err("train precision: 'window', 'clip' and 'projected' describe a resident full fine-tune and need 'weights' (f32, bf16, fp8, int8 or nf4)".into());
         }
-        let resident = weights.map(|weights| ResidentRequest { weights, window, clip_pass });
+        if refresh.is_some() && projected.is_none() {
+            return Err("train precision: 'refresh' sets how often the bases of 'projected' gradients are refit and needs 'projected'".into());
+        }
+        let projection = projected.map(|rank| GradientProjection { rank, refresh_every: refresh.unwrap_or(GradientProjection::DEFAULT_REFRESH_EVERY) });
+        let resident = weights.map(|weights| ResidentRequest { weights, window, clip_pass, projection });
         Ok(TrainPrecision { policy: PrecisionPolicy::uniform(p), narrow_state, resident, host_moments, activations, state_dir: None })
     }
 
@@ -575,6 +588,8 @@ pub struct TrainPrecisionSupport {
     /// The per-layer tensors of its parameter store may stream in f32 through a device window (`weights=f32`, with
     /// or without `window=`), through [`crate::Model::set_resident`] ([`crate::streamed`]).
     pub f32_streamed: bool,
+    /// ... and form the linears' weight gradients in a fitted basis (`projected=`, `refresh=`): resident layers only.
+    pub projected_gradients: bool,
 }
 
 impl TrainPrecisionSupport {
@@ -596,6 +611,12 @@ impl TrainPrecisionSupport {
             return Err(format!("{}: train precision 'state={}' is not supported: its full fine-tune runs {runs}", self.model, state_name(state)));
         }
         let Some(r) = p.resident else { return Ok(()) };
+        if r.projection.is_some() && !self.projected_gradients {
+            return Err(format!("{}: train precision 'projected' is not supported: its full fine-tune forms dense weight gradients", self.model));
+        }
+        if r.projection.is_some() && r.window.is_some() {
+            return Err(format!("{}: train precision 'projected' is not supported with 'window': a layer-streamed build reuses gradient lanes of one shape", self.model));
+        }
         if r.weights == ResidentValue::F32 {
             return if self.f32_streamed {
                 Ok(())
@@ -720,7 +741,7 @@ mod tests {
     #[test]
     fn resident_keys_parse_into_one_request_with_a_master() {
         let t = TrainPrecision::parse("weights=fp8:64,window=2,clip=running,state=int8").unwrap();
-        assert_eq!(t.resident, Some(ResidentRequest { weights: ResidentValue::Fp8E4M3 { block: 64 }, window: Some(2), clip_pass: ClipPass::Running }));
+        assert_eq!(t.resident, Some(ResidentRequest { weights: ResidentValue::Fp8E4M3 { block: 64 }, window: Some(2), clip_pass: ClipPass::Running, projection: None }));
         let cfg = t.resident_config(Some(7)).unwrap().expect("resident");
         assert_eq!((cfg.master, cfg.window, cfg.seed), (MasterPolicy::F32, Some(LayerWindow { layers: 2 }), Some(7)));
         assert!(!t.is_default());
@@ -734,26 +755,54 @@ mod tests {
         assert!(TrainPrecision::parse("weights=bf16:8").unwrap_err().contains("fixed layout"));
     }
 
+    /// Spec: `projected=RANK` (with `refresh=STEPS`) asks for gradients formed in a basis of RANK input directions,
+    /// refit every STEPS optimizer steps; it describes a resident full fine-tune, so it needs `weights`, a rank of at
+    /// least 1, and a refresh only beside a rank. A model that does not run it refuses it by name.
+    #[test]
+    fn projected_gradients_parse_into_the_resident_request_and_are_refused_where_they_do_not_run() {
+        let t = TrainPrecision::parse("weights=bf16,projected=64,refresh=200").unwrap();
+        assert_eq!(t.resident.unwrap().projection, Some(GradientProjection { rank: 64, refresh_every: 200 }));
+        let defaulted = TrainPrecision::parse("weights=bf16,projected=8").unwrap().resident.unwrap().projection.unwrap();
+        assert_eq!((defaulted.rank, defaulted.refresh_every), (8, GradientProjection::DEFAULT_REFRESH_EVERY));
+        assert!(TrainPrecision::parse("weights=bf16").unwrap().resident.unwrap().projection.is_none());
+        assert!(TrainPrecision::parse("projected=8").unwrap_err().contains("weights"));
+        assert!(TrainPrecision::parse("weights=bf16,refresh=5").unwrap_err().contains("projected"));
+        assert!(TrainPrecision::parse("weights=bf16,projected=0").unwrap_err().contains("projected"));
+        assert!(TrainPrecision::parse("weights=bf16,projected=4,refresh=0").unwrap_err().contains("refresh"));
+        assert!(TrainPrecision::parse("weights=bf16,projected=x").unwrap_err().contains("projected"));
+        let dense = TrainPrecision::parse("weights=bf16").unwrap();
+        let projected = TrainPrecision::parse("weights=bf16,projected=4").unwrap();
+        assert_ne!(format!("{dense:?}"), format!("{projected:?}"), "a resumed run's fingerprint tells the two apart");
+
+        let runs = TrainPrecisionSupport { model: "wired", state: StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: true };
+        assert!(runs.check(&projected).is_ok());
+        let e = runs.check(&TrainPrecision::parse("weights=bf16,window=1,projected=4").unwrap()).unwrap_err();
+        assert!(e.contains("wired") && e.contains("window") && e.contains("projected"), "{e}");
+        let unwired = TrainPrecisionSupport { projected_gradients: false, ..runs };
+        let e = unwired.check(&projected).unwrap_err();
+        assert!(e.contains("wired") && e.contains("projected"), "{e}");
+    }
+
     /// Spec: a model's declared support decides a request, and a refusal names the model and the key.
     #[test]
     fn declared_support_refuses_what_a_model_does_not_run_by_name() {
-        let fused = TrainPrecisionSupport { model: "tiny", state: StateSupport::DeviceFused, resident: true, layer_streamed: false, f32_streamed: false };
+        let fused = TrainPrecisionSupport { model: "tiny", state: StateSupport::DeviceFused, resident: true, layer_streamed: false, f32_streamed: false, projected_gradients: false };
         assert!(fused.check(&TrainPrecision::default()).is_ok());
         assert!(fused.check(&TrainPrecision::parse("state=int8,weights=bf16").unwrap()).is_ok());
         let e = fused.check(&TrainPrecision::parse("state=log8").unwrap()).unwrap_err();
         assert!(e.contains("tiny") && e.contains("state=log8:64"), "{e}");
         let e = fused.check(&TrainPrecision::parse("weights=nf4,window=2").unwrap()).unwrap_err();
         assert!(e.contains("tiny") && e.contains("window"), "{e}");
-        let fp32 = TrainPrecisionSupport { model: "plain", state: StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false };
+        let fp32 = TrainPrecisionSupport { model: "plain", state: StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false };
         assert!(fp32.check(&TrainPrecision::parse("state=bf16").unwrap()).unwrap_err().contains("plain"));
         assert!(fp32.check(&TrainPrecision::parse("weights=fp8").unwrap()).unwrap_err().contains("weights=fp8:128"));
-        let any = TrainPrecisionSupport { model: "wide", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: false };
+        let any = TrainPrecisionSupport { model: "wide", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false };
         assert!(any.check(&TrainPrecision::parse("state=log8:32").unwrap()).is_ok());
         // f32 layers streaming through a store window are their own offer: a model with a narrow resident state of
         // its own does not take them by that, and a store model takes them with or without a window.
         let e = fused.check(&TrainPrecision::parse("weights=f32,window=1").unwrap()).unwrap_err();
         assert!(e.contains("tiny") && e.contains("weights=f32"), "{e}");
-        let streamed = TrainPrecisionSupport { model: "store", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: true };
+        let streamed = TrainPrecisionSupport { model: "store", state: StateSupport::Any, resident: false, layer_streamed: false, f32_streamed: true, projected_gradients: false };
         assert!(streamed.check(&TrainPrecision::parse("weights=f32,window=1").unwrap()).is_ok());
         assert!(streamed.check(&TrainPrecision::parse("weights=f32").unwrap()).is_ok());
         assert!(streamed.check(&TrainPrecision::parse("weights=bf16").unwrap()).unwrap_err().contains("weights=bf16"));

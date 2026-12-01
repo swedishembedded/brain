@@ -62,7 +62,7 @@ impl ChatTrainer for OuroTrainer {
     /// No LoRA trainer: [`Self::train_lora`] refuses, so no frozen-base format is offered.
     const LORA_BASES: model::policy::TrainBases = model::policy::TrainBases { model: "ouro", bases: &[] };
     /// f32 weights and f32 moments on the device; a resident or streamed state is not wired through this entry.
-    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "ouro", state: model::StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false };
+    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "ouro", state: model::StateSupport::Fp32, resident: false, layer_streamed: false, f32_streamed: false, projected_gradients: false };
 
     fn checkpoint_path(weights: &Path, model_dir: &Path) -> PathBuf {
         if weights.file_name().is_some_and(|n| n == "config.json") {
