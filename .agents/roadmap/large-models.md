@@ -21,7 +21,7 @@ Scope: making brain execute models with hundreds of billions of parameters acros
 
 | phase | gate | state |
 |---|---|---|
-| 0 measurement foundation | hardware, topology and NCCL measured on the allocation; result records; report builds | in progress: record contract, report and a 12-rank IB collectives pilot in; per-node topology, HBM/GEMM ceilings open |
+| 0 measurement foundation | hardware, topology and NCCL measured on the allocation; result records; report builds | in progress: record contract and report in; ceilings, topology, NVLink and 2-/3-node IB collectives measured (pilots); gaps below |
 | 1 architecture correctness | operator gradchecks; tiny V4.1 with every mechanism parity-gated against the reference | open: arch id reserved (`deepseek41`), not registered |
 | 2 distributed execution | tiny model equal across TP/EP/PP/DP arrangements | open |
 | 3 first real-model inference | full checkpoint, coverage 100 %, parity vs reference activations on A100 | open: checkpoint download running |
@@ -56,13 +56,34 @@ IDs are the program's (HW, DS, CK, DIST, MOE, ENG, ATT, CUDA, MEM, TRAIN, PEFT, 
 
 ## Measured
 
-- 2026-12-01, Deucalion, 3 nodes x 4 A100-SXM4-80GB, NCCL 2.32.7: all ranks on IB with GPUDirect RDMA, 8/8
-  correctness cases exact, bf16 all-reduce 44.5 GB/s bus bandwidth at 256 MiB (pilot, one run). Record:
-  `papers/reports/deepseek-v4.1-flash/data/collectives/collectives-ib-3node-12gpu-2285512.json`.
+All pilots (one allocation each); records under `papers/reports/deepseek-v4.1-flash/data/`.
+
+- Node (gnx517/518): 4x A100-SXM4-80GB fully connected NV4 (12 NVLinks per GPU), 2x HDR IB mlx5 each PXB to one GPU
+  pair and its NUMA domain (2, 6), 2x EPYC 7742, driver 580.167.08, NCCL 2.32.7, ECC on with no errors.
+- Ceilings (8 GPUs, `brain perf roofline --reprofile`): BF16 GEMM 8192^3 283-290 TFLOP/s (91-93 % of datasheet), HBM
+  read 1759-1777 GB/s (86-87 %), INT8 mma 593-599 TOPS; host transfers pageable only (h2d 10.6-12.8, d2h 5.7-5.9 GB/s).
+- Fabric, bf16 bus bandwidth at 1 GiB: all-reduce 217 GB/s in a node (NVLink), 46.1 GB/s over two nodes (IB GPUDirect
+  RDMA, about 92 % of two HDR links), 4.7x apart; 8-byte all-reduce 17 us in a node, 30 us across two.
+- bf16 reduce-scatter is up to 2.6x slower than f32 when the per-rank chunk is not a multiple of 16 bytes (NCCL
+  2.32.7); f32 and all-reduce are insensitive. Fix: 16-byte padded shards (in progress).
+- Lustre single-stream read 4.1-4.3 GB/s cold (upper bound: page cache not droppable), 7.6-8.0 warm; /tmp is a SATA
+  SSD (0.4-0.5 GB/s); an 894 GB NVMe is present but not mounted, so there is no node-local staging tier.
+
+## Instrument gaps (HW package)
+
+What the qualification needed from outside brain, so brain should own it (HW-01..22):
+
+- A per-node hardware manifest with a digest every report carries: GPU serial/VBIOS, clocks, power limits, ECC and
+  row remap, PCIe link, NVLink state, the GPU/NIC/NUMA matrix, CPU/RAM/HCA/firmware, driver and CUDA versions.
+- Probes: storage read throughput (cold and concurrent readers), pinned host transfers, an fp16 tensor-core row, a GEMM
+  shape sweep, clock/power/throttle telemetry under load, concurrent all-pairs NVLink.
+- `bench collectives`: all-to-all and send/recv (needed for expert and pipeline parallelism); per-NIC counters on IB
+  (null today; only CXI is read).
+- Defects: the TF32 roofline row reads above the datasheet peak; the CPU FMA row's unit is off by 1000x; brain's INT8
+  GEMM kernel reaches 16 % of peak (in progress).
+- Provenance: a collectives result now names its build commit; roofline and other reports do not yet.
 
 ## Open questions
 
-- bf16 reduce-scatter takes about 2x the time of f32 for the same bytes at 16 and 256 MiB on 12 ranks while bf16
-  all-reduce matches f32 (same NCCL call, plain sum). Hypothesis: the per-rank chunk (256 MiB / 12) is not 16-byte
-  aligned. Matters for sharded-optimizer gradient reduction; test at 8 (aligned) and 6 (unaligned) ranks.
-- Bandwidth still rises at 256 MiB: the plateau, and so the gradient-bucket size, is not established.
+- The IB bandwidth plateau and so the gradient-bucket size: 2-node data stop at 1 GiB, 3-node at 256 MiB.
+- No independent nccl-tests baseline yet (none in the image; host modules carry NCCL 2.10-2.30 builds).
