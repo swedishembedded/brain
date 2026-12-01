@@ -131,6 +131,10 @@ pub struct Settings {
     pub passes: u32,
     /// The share of an association's representation change still missing below which no further pass runs.
     pub pass_tolerance: f64,
+    /// Hold every other position of each association's own prompt and phrasings (with its target) where it is,
+    /// as the target search assumed: only the subject's row changes there. Without it a multi-token target's later
+    /// tokens can move with the edit (measured: a first token at 0.997 and a later one at 0.27).
+    pub pin_context: bool,
 }
 
 impl Settings {
@@ -167,6 +171,7 @@ impl Default for Settings {
             group: 0,
             passes: 2,
             pass_tolerance: 0.05,
+            pin_context: true,
         }
     }
 }
@@ -353,6 +358,18 @@ fn accumulate_moments(model: &impl Model, shape: Shape, sites: &[String], preser
     Ok(out)
 }
 
+/// The input of `site` at every position of `seqs` but each one's focus: the context an edit must leave alone.
+fn context_keys(model: &impl Model, shape: Shape, seqs: &[Sequence], site: &str) -> Result<Vec<f32>, String> {
+    let mut keys = Vec::new();
+    for part in seqs.chunks(shape.rows) {
+        let refs: Vec<&Sequence> = part.iter().collect();
+        shape.set(model, &refs);
+        let positions: Vec<(u32, u32)> = refs.iter().enumerate().flat_map(|(r, s)| (0..s.tokens.len()).filter(move |&p| Some(p) != s.focus).map(move |p| (r as u32, p as u32))).collect();
+        keys.extend(model.edit_seams().ok_or("the model offers no edit seams")?.capture(&[Tap::LinearInput(site)], &positions)?.remove(0));
+    }
+    Ok(keys)
+}
+
 /// bf16 rounding (round to nearest even), as a bf16 export stores a value.
 fn bf16(v: f32) -> f32 {
     let bits = v.to_bits();
@@ -446,6 +463,10 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
         let clock = std::time::Instant::now();
         let own: Vec<Sequence> = chunk.iter().map(|a| Sequence::completion(&a.prompt, &a.target, Some(a.subject_last))).collect();
+        let context: Vec<Sequence> = chunk
+            .iter()
+            .flat_map(|a| std::iter::once(Sequence::completion(&a.prompt, &a.target, Some(a.subject_last))).chain(a.phrasings.iter().map(|p| Sequence::completion(&p.prompt, &a.target, Some(p.subject_last)))))
+            .collect();
         // What the top boundary holds now, at each association's own focus.
         let top_now = |model: &M| -> Result<Vec<f32>, String> {
             let mut now = Vec::with_capacity(chunk.len() * d);
@@ -488,9 +509,11 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                 for (e, f) in found.iter().enumerate() {
                     changes.extend(f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32));
                 }
-                // Earlier groups' keys ask for no change.
-                let kept = kept_keys[si].len() / inn;
-                let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).copied().collect();
+                // Earlier groups' and kept texts' keys ask for no change, and so do the association's own context
+                // positions when pinned.
+                let pinned = if settings.pin_context { context_keys(model, shape, &context, name)? } else { Vec::new() };
+                let kept = (kept_keys[si].len() + pinned.len()) / inn;
+                let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).chain(&pinned).copied().collect();
                 changes.extend(std::iter::repeat_n(0.0, kept * out));
                 let w = model.read_weight(name);
                 let lambda = match settings.preservation {
