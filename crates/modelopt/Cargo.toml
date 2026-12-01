@@ -27,6 +27,8 @@ brain-backend-cpu.workspace = true
 [dev-dependencies]
 # `tests/autoquant.rs` trains a tiny `qwen3::Qwen` as the model under search.
 brain-qwen3.workspace = true
+# `tests/it/edit_qwen35.rs` edits a tiny hybrid (linear- and full-attention) Qwen3.5.
+brain-qwen35.workspace = true
 # `tests/it/surgery.rs` edits tiny Qwen3-TTS checkpoints and compares their predictions.
 brain-qwen3tts.workspace = true
 brain-testutil.workspace = true

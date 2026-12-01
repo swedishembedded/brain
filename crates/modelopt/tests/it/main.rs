@@ -12,6 +12,7 @@ mod common;
 
 mod autoquant;
 mod edit;
+mod edit_qwen35;
 mod prune;
 mod surgery;
 
