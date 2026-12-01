@@ -14,6 +14,7 @@ mod batched_prefill;
 mod bf16_dx_reg;
 mod chunked_head;
 mod composite_seams;
+mod edit_seams;
 mod deepseek_chat_format;
 mod deepseek_gguf_parity;
 mod deepseek_parity;

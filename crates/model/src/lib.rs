@@ -77,6 +77,7 @@ pub mod grid;
 pub mod head_ce;
 pub mod head_transform;
 pub mod half;
+pub mod editing;
 pub mod eigen;
 pub mod hostmath;
 pub mod cq;
@@ -425,6 +426,18 @@ pub trait Model {
     /// [`Model::token_objectives`] for the calls that reconfigure the model
     /// (`enable_weighted_loss`, `set_logit_scale`).
     fn token_objectives_mut(&mut self) -> Option<&mut dyn training::TokenObjectives> {
+        None
+    }
+
+    /// The activation reads and residual override a direct weight edit is
+    /// computed through ([`editing::EditSeams`]). `None` (the default) means
+    /// the model offers none, and an edit refuses it by name.
+    fn edit_seams(&self) -> Option<&dyn editing::EditSeams> {
+        None
+    }
+
+    /// [`Model::edit_seams`] for the call that sets the residual override.
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn editing::EditSeams> {
         None
     }
 

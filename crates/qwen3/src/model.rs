@@ -907,8 +907,14 @@ struct Tape {
     ends: Vec<usize>,
 }
 
-/// The rows [`Qwen::enable_row_injection`] copies into the residual stream.
+mod edit_seams;
+
+/// The rows copied over the residual stream at one boundary: another model's hidden states after the embedding
+/// ([`Qwen::enable_row_injection`]), or an edit's candidate representations at any boundary
+/// ([`model::editing::EditSeams::set_residual_override`]).
 struct RowInjection {
+    /// The residual boundary the rows replace (`res[boundary]`): 0 after the embedding, `l` after layer `l - 1`.
+    boundary: usize,
     src: DeviceBuffer,
     plan: DeviceBuffer,
     rows: u32,
@@ -916,6 +922,9 @@ struct RowInjection {
     /// Where the injected rows' gradient goes (another model's [`Qwen::enable_hidden_grad`] buffer), with the reversed
     /// plan; `None` passes no gradient back.
     grad: Option<(DeviceBuffer, DeviceBuffer)>,
+    /// For a boundary past the embedding: the plan copying one zero row (`.1`) over each replaced row of the residual
+    /// gradient once it is taken, since a replaced row does not depend on the layers below it.
+    clear: Option<(DeviceBuffer, DeviceBuffer)>,
 }
 
 impl Tape {
@@ -2614,7 +2623,7 @@ impl Qwen {
             // Vision-language splice: overwrite the image-placeholder rows of the
             // freshly-gathered residual stream with the projected image tokens.
             s.extend(self.splice.fwd(&self.gpu, SPLICE, &self.res[0], 0, n));
-            if let Some(inj) = &self.injection {
+            if let Some(inj) = self.injection.as_ref().filter(|inj| inj.boundary == 0) {
                 let d = self.cfg.d_model;
                 s.push(self.gpu.step(inj.kernel, &[&inj.plan, &inj.src, &self.res[0]], &[inj.rows, d], inj.rows * d));
             }
@@ -2623,6 +2632,10 @@ impl Qwen {
         self.round_trip_boundary(&mut tape.steps, self.shard.start, n);
         for l in self.shard.start..self.shard.end {
             self.layer_fwd_steps(&mut tape.steps, l, b_use, t_use, false, Attend::Causal);
+            if let Some(inj) = self.injection.as_ref().filter(|inj| inj.boundary == l + 1) {
+                let d = self.cfg.d_model;
+                tape.steps.push(self.gpu.step(inj.kernel, &[&inj.plan, &inj.src, &self.res[l + 1]], &[inj.rows, d], inj.rows * d));
+            }
             self.round_trip_boundary(&mut tape.steps, l + 1, n);
             tape.mark();
         }
@@ -3038,7 +3051,7 @@ impl Qwen {
         // below never trains the placeholder token's embedding row.
         if self.shard.embed {
             s.extend(self.splice.bwd(&self.gpu, SPLICE_BWD, &self.dres[0]));
-            if let Some((inj, (grad, back))) = self.injection.as_ref().and_then(|i| i.grad.as_ref().map(|g| (i, g))) {
+            if let Some((inj, (grad, back))) = self.injection.as_ref().filter(|i| i.boundary == 0).and_then(|i| i.grad.as_ref().map(|g| (i, g))) {
                 s.push(self.gpu.step(inj.kernel, &[back, &self.dres[0], grad], &[inj.rows, d], inj.rows * d));
             }
         }
@@ -3519,7 +3532,7 @@ impl Qwen {
         let kernel = self.gpu.kernel_index("anchor_rows_copy").ok_or("Qwen::enable_row_injection: kernel 'anchor_rows_copy' is not registered")?;
         let plan = self.gpu.storage(u64::from(rows) * 2);
         let grad = grad.map(|g| (g.clone(), self.gpu.storage(u64::from(rows) * 2)));
-        self.injection = Some(RowInjection { src: src.clone(), plan, rows, kernel, grad });
+        self.injection = Some(RowInjection { boundary: 0, src: src.clone(), plan, rows, kernel, grad, clear: None });
         self.fwd_steps = self.forward_steps(self.b, self.t);
         self.run_tapes.get_mut().clear();
         if !self.bwd_steps.steps.is_empty() {
@@ -3605,6 +3618,16 @@ impl Qwen {
             let add = self.gpu.kernel_index("add_inplace").expect("checked by enable_residual_grad");
             s.push(self.gpu.step(add, &[&self.dres[layer], grad], &[n * d], n * d));
             s.push(self.gpu.step(GRAD_SCALE, &[grad], &[n * d, 0f32.to_bits()], n * d));
+        }
+        // A residual override past the embedding: its rows' gradient is complete here, so take it, then clear those
+        // rows, which do not depend on the layers below.
+        if let Some(inj) = self.injection.as_ref().filter(|inj| inj.boundary == layer && layer > 0) {
+            if let Some((grad, back)) = &inj.grad {
+                s.push(self.gpu.step(inj.kernel, &[back, &self.dres[layer], grad], &[inj.rows, d], inj.rows * d));
+            }
+            if let Some((plan, zero)) = &inj.clear {
+                s.push(self.gpu.step(inj.kernel, &[plan, zero, &self.dres[layer]], &[inj.rows, d], inj.rows * d));
+            }
         }
     }
 
@@ -5053,6 +5076,12 @@ impl model::Model for Qwen {
         Some(self)
     }
     fn token_objectives_mut(&mut self) -> Option<&mut dyn model::training::TokenObjectives> {
+        Some(self)
+    }
+    fn edit_seams(&self) -> Option<&dyn model::editing::EditSeams> {
+        Some(self)
+    }
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn model::editing::EditSeams> {
         Some(self)
     }
     fn forward(&self) -> f32 {
