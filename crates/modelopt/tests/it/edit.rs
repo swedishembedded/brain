@@ -12,6 +12,8 @@
 //! earlier ones, and an erasure undoes an insertion.
 
 use gpu_core::provider::library::GemmPrecision;
+use model::lora::device_adapter::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
+use model::Model;
 use modelopt::edit::batch::Shape;
 use modelopt::edit::{edit, Association, EditRequest, Kind, MomentSource, Probe, Settings};
 use qwen3::model::FullFtBuild;
@@ -78,6 +80,23 @@ fn inserted_associations_hold_and_the_factors_are_the_change() {
         }
     }
     assert!(r.sites.iter().all(|s| s.moment_rows > 0 && s.solves.iter().all(|v| v.group == 0)));
+
+    // Written as an adapter, the edit is one the model's own adapter sites take, and folding it into the base gives
+    // the edited weights.
+    let dir = std::env::temp_dir().join(format!("brain-edit-adapter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("adapter.safetensors");
+    let pairs: Vec<PairToSave> = edited.factors.iter().map(|(name, a, b)| PairToSave { base: name, leaf: "down", dims: (64, 96), a, b }).collect();
+    save_pairs(path.to_str().unwrap(), edited.rank as u32, &pairs, "edit", "random", "qwen", None).unwrap();
+    let adapter = read_adapter(path.to_str().unwrap()).expect("an ordinary adapter");
+    model::adapter::sites::validate(&adapter, &m.adapter_sites()).expect("the model's sites take it");
+    let mut folded: std::collections::HashMap<String, Vec<f32>> = names.iter().zip(&base).map(|(n, w)| (n.to_string(), w.clone())).collect();
+    fold_adapter_into(&mut folded, path.to_str().unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    for name in names {
+        let (got, want) = (&folded[name], m.read_weight(name));
+        assert!(got.iter().zip(&want).all(|(g, w)| (g - w).abs() < 1e-5 * (1.0 + w.abs())), "{name}: the folded adapter is not the edited weight");
+    }
 }
 
 #[test]
