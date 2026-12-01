@@ -227,6 +227,10 @@ __device__ __forceinline__ unsigned int brain_dqs_splat_bf16(float s) {
     return d;
 }
 
+// The cluster registers and distributed shared memory are compute capability 9.0 instructions, which ptxas refuses for an
+// earlier target: there the split-1 builds (the only ones registered below 9.0, launched without a cluster) see a cluster of
+// one block, and the cross-block reduction, which runs only for a cluster of several, is never reached.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 __device__ __forceinline__ unsigned int brain_dqs_cluster_rank() {
     unsigned int r;
     asm volatile("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(r));
@@ -250,6 +254,12 @@ __device__ __forceinline__ float brain_dqs_remote_ld(unsigned int local_addr, un
     asm volatile("ld.shared::cluster.f32 %0, [%1];\n" : "=f"(v) : "r"(remote) : "memory");
     return v;
 }
+#else
+__device__ __forceinline__ unsigned int brain_dqs_cluster_rank() { return 0u; }
+__device__ __forceinline__ unsigned int brain_dqs_cluster_size() { return 1u; }
+__device__ __forceinline__ void brain_dqs_cluster_sync() { __syncthreads(); }
+__device__ __forceinline__ float brain_dqs_remote_ld(unsigned int, unsigned int) { return 0.0f; }
+#endif
 
 // The copies one thread issues for a stage, as offsets computed once: stage `s` covers K elements [128 s, 128 s + 128)
 // of every weight row of the block and every row of x, and a thread's chunks differ between stages only by the K

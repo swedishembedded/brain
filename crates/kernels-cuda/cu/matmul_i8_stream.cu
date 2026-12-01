@@ -120,6 +120,10 @@ __device__ __forceinline__ void brain_i8s_mma(unsigned int (&d)[4], const unsign
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(0x4B400000u));
 }
 
+// The cluster registers and distributed shared memory are compute capability 9.0 instructions, which ptxas refuses for an
+// earlier target: there the split-1 builds (the only ones registered below 9.0, launched without a cluster) see a cluster of
+// one block, and the cross-block reduction, which runs only for a cluster of several, is never reached.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 __device__ __forceinline__ unsigned int brain_i8s_cluster_rank() {
     unsigned int r;
     asm volatile("mov.u32 %0, %%cluster_ctarank;\n" : "=r"(r));
@@ -143,6 +147,12 @@ __device__ __forceinline__ float brain_i8s_remote_ld(unsigned int local_addr, un
     asm volatile("ld.shared::cluster.f32 %0, [%1];\n" : "=f"(v) : "r"(remote) : "memory");
     return v;
 }
+#else
+__device__ __forceinline__ unsigned int brain_i8s_cluster_rank() { return 0u; }
+__device__ __forceinline__ unsigned int brain_i8s_cluster_size() { return 1u; }
+__device__ __forceinline__ void brain_i8s_cluster_sync() { __syncthreads(); }
+__device__ __forceinline__ float brain_i8s_remote_ld(unsigned int, unsigned int) { return 0.0f; }
+#endif
 
 // One stage's copies: stage `s` covers K bytes [128 s, 128 s + 128) of every weight row of the block and every row of
 // x. `T` tiles of eight rows of x are live. Rows past the matrix read its last row (dropped later).
