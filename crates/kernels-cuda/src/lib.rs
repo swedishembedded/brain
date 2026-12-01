@@ -157,6 +157,12 @@ pub const I8_DQ_MMA_DYNAMIC_SHARED_BYTES: u32 = 3 * (128 * 128 + 128 * 64 + 128 
 /// Dynamic shared memory per block of `matmul_i8_dq_mma_o2`: 2 stages and one bf16 tile, so two blocks fit an SM80.
 pub const I8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES: u32 = 2 * (128 * 128 + 128 * 64 + 128 * 2 * 4) + 128 * 128;
 
+/// Bytes of one ring stage of `matmul_fp8_dq_mma*`: a 128-row bf16 activation tile of 128-byte rows, the 128 x 64-byte E4M3
+/// weight tile and 16 scales padded to 128 bytes (the source's `BRAIN_FQM_STAGE_BYTES`). A test holds it to the source.
+const FP8_DQ_MMA_STAGE_BYTES: u32 = 128 * 128 + 128 * 64 + 128;
+/// Dynamic shared memory per block of `matmul_fp8_dq_mma_o2`: 3 ring stages, so two blocks fit an SM80 (164 KB).
+pub const FP8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES: u32 = 3 * FP8_DQ_MMA_STAGE_BYTES;
+
 pub const I8_DQ_WGMMA_DYNAMIC_SHARED_BYTES: u32 = 5 * (128 * 128 + 128 * 64 + 128 * 2 * 4) + 3 * 128 * 128 + 1024;
 /// The longest reduction `matmul_nvfp4_gemv_m1_xs` stages (the source's `BRAIN_FP4_XS_MAX_K`), and its dynamic shared memory per
 /// block: the activation row as f32.
@@ -3215,6 +3221,45 @@ pub const ALL: &[CudaKernel] = &[
         src: concat!("#define BRAIN_DQW_FP8 1\n#define BRAIN_DQW_ENTRY brain_matmul_fp8_dq_wgmma\n", include_str!("../cu/matmul_i8_dq_wgmma.cu")),
     },
     CudaKernel {
+        name: "matmul_fp8_dq_mma_o2",
+        // Prefill candidate of the FP8 linear for any device with warp-level bf16 tensor cores (an A100 has no FP8 arithmetic):
+        // `mma.sync` m16n8k16 on bf16 operands, the activations A (bf16 rows) and the weights B, their E4M3 bytes decoded times
+        // the block scale in registers after `ldmatrix` (no bf16 tile, one barrier a k-tile). The scale block is the dispatch's
+        // (128 x 128, DeepSeek V4.1's 32 x 32, any `fp8_block_generic` one). Built for two blocks an SM.
+        op: Op::MatMul,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_fp8_dq_mma_o2",
+        what: "FP8 E4M3 block-scaled weight GEMM against bf16 activations on warp-level tensor cores (mma.sync m16n8k16, 128x128 tile, 64-deep k-tiles, any scale block of whole 32-row bands and 16-wide steps) with the weight bytes times their block scale decoded to bf16 in registers after ldmatrix, built for two blocks an SM (3 cp.async stages, 74 KB of shared memory); agrees with the f64 reference of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_fp8_dq_mma_o2",
+        block_dim: 128,
+        // 128 rows of x x 128 weight rows per block; the ring is dynamic shared memory.
+        tile: (128, 128),
+        shared_bytes: 0,
+        programmatic: false,
+        src: include_str!("../cu/matmul_fp8_dq_mma.cu"),
+    },
+    CudaKernel {
+        name: "matmul_fp8_dq_mma_o2_bf16o",
+        // The bf16-output twin of `matmul_fp8_dq_mma_o2`: the same sum, the epilogue rounding it once to bf16.
+        op: Op::MatMul,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_fp8_dq_mma_o2_bf16o",
+        what: "FP8 E4M3 block-scaled weight GEMM against bf16 activations on warp-level tensor cores (mma.sync m16n8k16, 128x128 tile, 64-deep k-tiles, any scale block of whole 32-row bands and 16-wide steps) with the weight bytes times their block scale decoded to bf16 in registers after ldmatrix, built for two blocks an SM, storing its rows as bf16; agrees with the f64 reference of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_fp8_dq_mma_o2_bf16o",
+        block_dim: 128,
+        // 128 rows of x x 128 weight rows per block; the ring is dynamic shared memory.
+        tile: (128, 128),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_FQM_BF16_OUT 1\n#define BRAIN_FQM_ENTRY brain_matmul_fp8_dq_mma_o2_bf16o\n", include_str!("../cu/matmul_fp8_dq_mma.cu")),
+    },
+    CudaKernel {
         name: "matmul_fp8_wgmma",
         // Hopper prefill candidate of the FP8 linear on the FP8 tensor cores themselves: warpgroup `wgmma` m64n128k32 on
         // E4M3 operands, the weights as the release stores them and the activations quantised per row per 128 of K
@@ -5928,6 +5973,19 @@ mod tests {
         let pair = ((x >> 4) & 0x07F0_07F0) | (x & 0x8000_8000);
         assert_eq!(bf16_value((pair & 0xFFFF) as u16) * 2f64.powi(120), 1.0);
         assert_eq!(bf16_value((pair >> 16) as u16) * 2f64.powi(120), e4m3(0xB4));
+        // `matmul_fp8_dq_mma`'s form: `prmt` selector 0x9180 puts bytes 0 and 1 of a word in the low bytes of the two lanes with
+        // each sign replicated through its lane's high byte (0xB3A2: bytes 2 and 3), then (u << 4) & 0x87F087F0. Every pair of
+        // finite codes, including a negative byte in lane 0 whose replicated sign spills into lane 1's low bits.
+        let sign_lane = |b: u8| u32::from(b) | if b & 0x80 != 0 { 0xFF00 } else { 0 };
+        for b0 in (0..=255u8).filter(|b| b & 0x7F != 0x7F) {
+            for b1 in [0x00u8, 0x01, 0x38, 0x80, 0xB4, 0xFE] {
+                let u = sign_lane(b0) | (sign_lane(b1) << 16);
+                let pair = (u << 4) & 0x87F0_87F0;
+                assert_eq!(bf16_value((pair & 0xFFFF) as u16) * 2f64.powi(120), e4m3(b0), "byte {b0:#04x} in lane 0");
+                assert_eq!(bf16_value((pair >> 16) as u16) * 2f64.powi(120), e4m3(b1), "byte {b1:#04x} in lane 1 beside {b0:#04x}");
+            }
+        }
+        assert!(get("matmul_fp8_dq_mma_o2").expect("registered").src.contains("prmt.b32 %0, %1, 0, 0x9180;"));
     }
 
     /// The shared-memory formulas the launches size their rings by are the sources' own stage layouts.
@@ -5957,6 +6015,12 @@ mod tests {
         assert_eq!(fp8_dq_stream_dynamic_shared_bytes(64, 64, 3) + 3 * (64 * 16 - 16), i8_dq_stream_dynamic_shared_bytes(64, 64, 3));
         has("matmul_fp8_dq_wgmma", &["#define BRAIN_DQW_S_BYTES (BRAIN_DQW_BN * 2 * 4)", "#define BRAIN_DQW_X_BYTES (BRAIN_DQW_BM * 128)", "#define BRAIN_DQW_R_BYTES (BRAIN_DQW_BN * BRAIN_DQW_BK)", "#define BRAIN_DQW_STAGES 5"]);
         assert_eq!((128 * 128 + 128 * 64 + 128 * 2 * 4) % 1024, 0, "a ring stage is a whole number of KiB, so every swizzled tile stays 1024-byte aligned");
+        for name in ["matmul_fp8_dq_mma_o2", "matmul_fp8_dq_mma_o2_bf16o"] {
+            has(name, &["#define BRAIN_FQM_X_BYTES (BRAIN_FQM_BM * BRAIN_FQM_BK * 2)", "#define BRAIN_FQM_W_BYTES (BRAIN_FQM_BN * BRAIN_FQM_BK)", "#define BRAIN_FQM_S_BYTES 128", "#define BRAIN_FQM_BM 128", "#define BRAIN_FQM_BN 128", "#define BRAIN_FQM_BK 64"]);
+        }
+        has("matmul_fp8_dq_mma_o2", &["#define BRAIN_FQM_STAGES 3", "#define BRAIN_FQM_MIN_BLOCKS 2", "#define BRAIN_FQM_THREADS 128"]);
+        assert_eq!(FP8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES, 3 * (128 * 128 + 128 * 64 + 128));
+        const { assert!(2 * (FP8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES + 1024) <= 164 * 1024, "two blocks of the o2 build fit an SM80's shared memory") };
         has("matmul_fp8_wgmma", &["#define BRAIN_FW_STAGES 4", "#define BRAIN_FW_X_BYTES (BRAIN_FW_BM * 128)", "#define BRAIN_FW_W_BYTES (BRAIN_FW_BN * 128)", "#define BRAIN_FW_S_BYTES 1024"]);
         has(
             "flash_prefill_f16_hd256_wg_kv8",
