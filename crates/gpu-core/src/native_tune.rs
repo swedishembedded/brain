@@ -1526,16 +1526,21 @@ pub fn report_for_default_device() -> String {
 mod tests {
     use super::*;
 
-    /// Every native probe compiles for every cubin target of the CUDA 12 lane at or above its own `min_cc` floor -
-    /// the lane that still serves Pascal. A probe that compiles only on newer parts leaves the older one's row
-    /// unmeasured, and the AOT build never sees these probes, so this is the only check that would.
+    /// Every native probe compiles for every cubin target of the lane the loaded NVRTC builds, at or above the probe's
+    /// own `min_cc` floor (with a CUDA 12 NVRTC that lane still serves Pascal). A probe that compiles only on newer
+    /// parts leaves the older one's row unmeasured, and the AOT build never sees these probes, so this is the only
+    /// check that would. A CUDA 13 NVRTC cannot build the CUDA 12 lane's pre-Volta targets at all, so the lane is the
+    /// loaded toolkit's, not a fixed one.
     #[test]
     fn every_native_probe_compiles_for_every_lane_target_at_or_above_its_floor() {
-        if let Err(why) = backend_cuda::nvrtc::version() {
-            brain_testutil::skip(&format!("no NVRTC to compile the probes with: {why}"));
-            return;
-        }
-        let plan = backend_cuda::aot::Plan::for_toolkit((12, 8));
+        let toolkit = match backend_cuda::nvrtc::version() {
+            Ok(v) => v,
+            Err(why) => {
+                brain_testutil::skip(&format!("no NVRTC to compile the probes with: {why}"));
+                return;
+            }
+        };
+        let plan = backend_cuda::aot::Plan::for_toolkit(toolkit);
         let mut failures = Vec::new();
         for k in NATIVE_PROBES {
             for target in plan.cubins.iter().filter(|t| t.cc >= k.min_cc) {

@@ -3897,6 +3897,8 @@ mod tests {
             [
                 "matmul_i8_mma_m128",
                 "matmul_i8_mma",
+                "matmul_i8_dq_mma",
+                "matmul_i8_dq_mma_o2",
                 "matmul_i8_dq_wgmma",
                 "matmul_i8_dq_stream_q2",
                 "matmul_i8_dq_stream_q4",
@@ -3916,7 +3918,11 @@ mod tests {
         );
         let offered = |cc| PREFILL_ROWS.iter().filter(|r| r.target.resolve(cc).is_some()).map(name).collect::<Vec<_>>();
         assert!(offered(kernels_cuda::DP4A_MIN_CC).is_empty(), "no prefill candidate runs below the tensor-core floor");
-        assert_eq!(offered(kernels_cuda::MMA_S8_MIN_CC), ["matmul_i8_mma_m128", "matmul_i8_mma", "matmul_i8_stream_r1", "matmul_i8_dq_stream_r1"]);
+        assert_eq!(
+            offered(kernels_cuda::MMA_S8_MIN_CC),
+            ["matmul_i8_mma_m128", "matmul_i8_mma", "matmul_i8_dq_mma", "matmul_i8_dq_mma_o2", "matmul_i8_stream_r1", "matmul_i8_dq_stream_r1"],
+            "an Ampere card offers the warp-level dequantising GEMMs beside the packed ones"
+        );
         assert_eq!(offered(kernels_cuda::WGMMA_MIN_CC), names, "Hopper offers the warpgroup GEMM too");
         // The untuned default is the first row reading the packed int8 activations, which is what the provider holds.
         let first = |p: &[u32]| PREFILL_ROWS.iter().find(|r| r.input == Input::PACKED && (r.serves)(p)).map(name);
