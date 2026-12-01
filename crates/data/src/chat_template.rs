@@ -35,6 +35,8 @@ use std::fmt;
 use std::ops::Range;
 
 use minijinja::Environment;
+
+use crate::pyjson::py_float_json;
 /// The value type templates render and [`parse_json_ordered`] produces.
 pub use minijinja::Value;
 /// What kind of value a [`Value`] is (a map, a string, ...).
@@ -204,41 +206,6 @@ impl PyJson {
         }
         out.push('"');
     }
-}
-
-/// A float as `json.dumps` writes it: Python's shortest `repr` (`1.0`, `2.5`, `1e-05`, `1e+16`), with
-/// `NaN` and `Infinity` for the values JSON proper cannot hold.
-fn py_float_json(f: f64) -> String {
-    if f.is_nan() {
-        return "NaN".to_string();
-    }
-    if f.is_infinite() {
-        return if f > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let sign = if f.is_sign_negative() { "-" } else { "" };
-    if f == 0.0 {
-        return format!("{sign}0.0");
-    }
-    // `{:e}` yields the shortest digits that round-trip, as `d.ddde<exp>`.
-    let scientific = format!("{:e}", f.abs());
-    let (mantissa, exponent) = scientific.split_once('e').expect("`{:e}` of a finite float has an exponent");
-    let exponent: i32 = exponent.parse().expect("`{:e}` writes an integer exponent");
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let body = if (-4..16).contains(&exponent) {
-        if exponent >= 0 {
-            let whole = exponent as usize + 1;
-            let padded = format!("{digits:0<whole$}");
-            let (int, frac) = padded.split_at(whole);
-            format!("{int}.{}", if frac.is_empty() { "0" } else { frac })
-        } else {
-            format!("0.{}{digits}", "0".repeat((-exponent - 1) as usize))
-        }
-    } else {
-        let (first, rest) = digits.split_at(1);
-        let mantissa = if rest.is_empty() { first.to_string() } else { format!("{first}.{rest}") };
-        format!("{mantissa}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
-    };
-    format!("{sign}{body}")
 }
 
 /// The `tojson` filter with `transformers`' signature: `indent`, `separators` (a pair of strings),

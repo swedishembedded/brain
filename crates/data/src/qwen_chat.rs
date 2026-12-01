@@ -130,6 +130,10 @@ pub enum TemplateFlavor {
     /// that writes these markers selects it (`ChatTemplate::reply_flavor`); this port has no hand-written
     /// renderer for it, the checkpoint's own template is the renderer.
     TypedMessages,
+    /// A reply in DeepSeek V4.1's DSML form (`reasoning</think>content`, then a `<｜DSML｜ calls>` block), read by
+    /// [`crate::dsml_scan::DsmlScanner`]. Selected by the model that writes it (its prompt encoder is its own, not a
+    /// chat template); this port has no Qwen-style renderer for it.
+    Dsml,
 }
 
 /// Rendering knobs the Jinja template reads from the caller's generation
@@ -154,298 +158,8 @@ impl Default for TemplateOpts {
     }
 }
 
-// ===================== json_py: Python json.dumps(ensure_ascii=False) =====================
-
-/// An ad-hoc, order-preserving JSON re-serializer matching Python's
-/// `json.dumps(x, ensure_ascii=False)` byte-for-byte (given `x = json.loads(raw)`
-/// with no numeric renormalization — see [`dumps`]).
-///
-/// `serde_json::Value` cannot be used for this: the workspace does not build
-/// `serde_json` with the `preserve_order` feature, so its `Map` is a `BTreeMap`
-/// and round-tripping an object through it silently sorts keys alphabetically —
-/// exactly the kind of divergence from the real Jinja `tojson` output this
-/// module exists to avoid.
-mod json_py {
-    /// An order-preserving JSON tree. Numbers keep their original lexical text
-    /// (so `1.0` stays `1.0`, not renormalized to `1`) rather than round-tripping
-    /// through a float — the client's tool schema is echoed back, not recomputed.
-    #[derive(Clone, Debug, PartialEq)]
-    pub(super) enum Node {
-        Obj(Vec<(String, Node)>),
-        Arr(Vec<Node>),
-        Str(String),
-        Num(String),
-        Bool(bool),
-        Null,
-    }
-
-    /// Re-serialize raw JSON text the way Python's `json.dumps(x,
-    /// ensure_ascii=False)` would print `x = json.loads(raw)`: `", "` between
-    /// elements, `": "` after keys, object key order preserved, non-ASCII left
-    /// unescaped.
-    pub fn dumps(raw: &str) -> Result<String, String> {
-        let node = parse(raw)?;
-        let mut out = String::new();
-        write_node(&node, &mut out);
-        Ok(out)
-    }
-
-    pub(super) fn write_node(n: &Node, out: &mut String) {
-        match n {
-            Node::Null => out.push_str("null"),
-            Node::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Node::Num(s) => out.push_str(s),
-            Node::Str(s) => write_str(s, out),
-            Node::Arr(items) => {
-                out.push('[');
-                for (i, it) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write_node(it, out);
-                }
-                out.push(']');
-            }
-            Node::Obj(fields) => {
-                out.push('{');
-                for (i, (k, v)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write_str(k, out);
-                    out.push_str(": ");
-                    write_node(v, out);
-                }
-                out.push('}');
-            }
-        }
-    }
-
-    /// Python's `json.dumps` (ensure_ascii=False) escape table: `\`, `"`, and the
-    /// six named control escapes get their short form; every other control char
-    /// (< 0x20) gets `\u00xx`; everything else — including all non-ASCII — is
-    /// written through literally.
-    fn write_str(s: &str, out: &mut String) {
-        out.push('"');
-        for c in s.chars() {
-            match c {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                '\u{08}' => out.push_str("\\b"),
-                '\u{0C}' => out.push_str("\\f"),
-                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    }
-
-    // ---- a small recursive-descent JSON parser, order- and lexeme-preserving ----
-
-    pub(super) fn parse(raw: &str) -> Result<Node, String> {
-        let c: Vec<char> = raw.chars().collect();
-        let mut i = 0usize;
-        skip_ws(&c, &mut i);
-        let v = value(&c, &mut i)?;
-        skip_ws(&c, &mut i);
-        if i != c.len() {
-            return Err(format!("trailing data at char {i}"));
-        }
-        Ok(v)
-    }
-
-    fn skip_ws(c: &[char], i: &mut usize) {
-        while matches!(c.get(*i), Some(' ' | '\t' | '\n' | '\r')) {
-            *i += 1;
-        }
-    }
-
-    fn value(c: &[char], i: &mut usize) -> Result<Node, String> {
-        skip_ws(c, i);
-        match c.get(*i) {
-            Some('{') => object(c, i),
-            Some('[') => array(c, i),
-            Some('"') => Ok(Node::Str(string(c, i)?)),
-            Some('t') | Some('f') => boolean(c, i),
-            Some('n') => null(c, i),
-            Some(ch) if *ch == '-' || ch.is_ascii_digit() => number(c, i),
-            other => Err(format!("unexpected {other:?} at char {i}")),
-        }
-    }
-
-    fn object(c: &[char], i: &mut usize) -> Result<Node, String> {
-        *i += 1; // '{'
-        let mut fields = Vec::new();
-        skip_ws(c, i);
-        if c.get(*i) == Some(&'}') {
-            *i += 1;
-            return Ok(Node::Obj(fields));
-        }
-        loop {
-            skip_ws(c, i);
-            let key = string(c, i)?;
-            skip_ws(c, i);
-            if c.get(*i) != Some(&':') {
-                return Err(format!("expected ':' at char {i}"));
-            }
-            *i += 1;
-            let v = value(c, i)?;
-            fields.push((key, v));
-            skip_ws(c, i);
-            match c.get(*i) {
-                Some(',') => *i += 1,
-                Some('}') => {
-                    *i += 1;
-                    break;
-                }
-                other => return Err(format!("expected ',' or '}}' at char {i}, got {other:?}")),
-            }
-        }
-        Ok(Node::Obj(fields))
-    }
-
-    fn array(c: &[char], i: &mut usize) -> Result<Node, String> {
-        *i += 1; // '['
-        let mut items = Vec::new();
-        skip_ws(c, i);
-        if c.get(*i) == Some(&']') {
-            *i += 1;
-            return Ok(Node::Arr(items));
-        }
-        loop {
-            let v = value(c, i)?;
-            items.push(v);
-            skip_ws(c, i);
-            match c.get(*i) {
-                Some(',') => *i += 1,
-                Some(']') => {
-                    *i += 1;
-                    break;
-                }
-                other => return Err(format!("expected ',' or ']' at char {i}, got {other:?}")),
-            }
-        }
-        Ok(Node::Arr(items))
-    }
-
-    fn string(c: &[char], i: &mut usize) -> Result<String, String> {
-        if c.get(*i) != Some(&'"') {
-            return Err(format!("expected '\"' at char {i}"));
-        }
-        *i += 1;
-        let mut s = String::new();
-        loop {
-            match c.get(*i) {
-                None => return Err("unterminated string".into()),
-                Some('"') => {
-                    *i += 1;
-                    return Ok(s);
-                }
-                Some('\\') => {
-                    *i += 1;
-                    match c.get(*i) {
-                        Some('"') => s.push('"'),
-                        Some('\\') => s.push('\\'),
-                        Some('/') => s.push('/'),
-                        Some('b') => s.push('\u{08}'),
-                        Some('f') => s.push('\u{0C}'),
-                        Some('n') => s.push('\n'),
-                        Some('r') => s.push('\r'),
-                        Some('t') => s.push('\t'),
-                        Some('u') => {
-                            let cp = hex4(c, i)?;
-                            if (0xD800..=0xDBFF).contains(&cp) {
-                                if c.get(*i + 1) != Some(&'\\') || c.get(*i + 2) != Some(&'u') {
-                                    return Err("expected low surrogate".into());
-                                }
-                                *i += 2;
-                                let lo = hex4(c, i)?;
-                                if !(0xDC00..=0xDFFF).contains(&lo) {
-                                    return Err("invalid low surrogate".into());
-                                }
-                                let cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                                s.push(char::from_u32(cp).ok_or("invalid codepoint")?);
-                            } else {
-                                s.push(char::from_u32(cp).ok_or("invalid codepoint")?);
-                            }
-                        }
-                        other => return Err(format!("bad escape {other:?}")),
-                    }
-                    *i += 1;
-                }
-                Some(&ch) => {
-                    s.push(ch);
-                    *i += 1;
-                }
-            }
-        }
-    }
-
-    /// Reads the 4 hex digits of a `\uXXXX` escape (leaves `i` on the last
-    /// digit, matching `string`'s trailing `*i += 1`).
-    fn hex4(c: &[char], i: &mut usize) -> Result<u32, String> {
-        let mut v = 0u32;
-        for _ in 0..4 {
-            *i += 1;
-            let d = c.get(*i).and_then(|c| c.to_digit(16)).ok_or("bad \\u escape")?;
-            v = v * 16 + d;
-        }
-        Ok(v)
-    }
-
-    fn number(c: &[char], i: &mut usize) -> Result<Node, String> {
-        let start = *i;
-        if c.get(*i) == Some(&'-') {
-            *i += 1;
-        }
-        while matches!(c.get(*i), Some(d) if d.is_ascii_digit()) {
-            *i += 1;
-        }
-        if c.get(*i) == Some(&'.') {
-            *i += 1;
-            while matches!(c.get(*i), Some(d) if d.is_ascii_digit()) {
-                *i += 1;
-            }
-        }
-        if matches!(c.get(*i), Some('e') | Some('E')) {
-            *i += 1;
-            if matches!(c.get(*i), Some('+') | Some('-')) {
-                *i += 1;
-            }
-            while matches!(c.get(*i), Some(d) if d.is_ascii_digit()) {
-                *i += 1;
-            }
-        }
-        if *i == start || (c[start..*i].len() == 1 && c[start] == '-') {
-            return Err(format!("invalid number at char {start}"));
-        }
-        Ok(Node::Num(c[start..*i].iter().collect()))
-    }
-
-    fn boolean(c: &[char], i: &mut usize) -> Result<Node, String> {
-        if c[*i..].starts_with(&['t', 'r', 'u', 'e']) {
-            *i += 4;
-            Ok(Node::Bool(true))
-        } else if c[*i..].starts_with(&['f', 'a', 'l', 's', 'e']) {
-            *i += 5;
-            Ok(Node::Bool(false))
-        } else {
-            Err(format!("invalid literal at char {i}"))
-        }
-    }
-
-    fn null(c: &[char], i: &mut usize) -> Result<Node, String> {
-        if c[*i..].starts_with(&['n', 'u', 'l', 'l']) {
-            *i += 4;
-            Ok(Node::Null)
-        } else {
-            Err(format!("invalid literal at char {i}"))
-        }
-    }
-}
+// The order-preserving Python `json.dumps` re-serializer lives in `crate::pyjson`.
+use crate::pyjson as json_py;
 
 // ===================== render: messages -> prompt text =====================
 
@@ -481,6 +195,9 @@ pub fn render(msgs: &[ChatMessage], tools: &[String], opts: TemplateOpts) -> Res
     if opts.flavor == TemplateFlavor::TypedMessages {
         return Err("the typed-message wire form has no built-in renderer: render with the checkpoint's own chat template".to_string());
     }
+    if opts.flavor == TemplateFlavor::Dsml {
+        return Err("the DSML wire form has no built-in Qwen-style renderer: the model's own prompt encoder writes it".to_string());
+    }
     let mut out = String::new();
     let has_tools = !tools.is_empty();
     let first_is_system = msgs.first().map(|m| m.role) == Some(Role::System);
@@ -499,7 +216,7 @@ pub fn render(msgs: &[ChatMessage], tools: &[String], opts: TemplateOpts) -> Res
             other => return Err(format!("Unexpected reasoning effort '{other}'. Supported types are xhigh (default), medium, and low.")),
         },
         TemplateFlavor::Qwen38 => None, // thinking disabled: the template ignores reasoning_effort
-        TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed | TemplateFlavor::TypedMessages => match opts.reasoning_effort.as_deref() {
+        TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed | TemplateFlavor::TypedMessages | TemplateFlavor::Dsml => match opts.reasoning_effort.as_deref() {
             None => None,
             Some(effort) => {
                 return Err(format!("reasoning_effort '{effort}': the Qwen3 chat template does not read reasoning_effort (only the Qwen3.8 template does); leave it out"))
@@ -804,6 +521,13 @@ pub enum ScanAnomaly {
     UnframedText,
     /// Typed-message form: a message of a content kind the reply grammar does not read (an image, XML): kept as content.
     UnexpectedContentKind,
+    /// DSML form: the generation ended inside a calls block: its text is kept as content and no call in it is run.
+    UnfinishedCallBlock,
+    /// DSML form: text after the reply's end (its calls block or the end-of-sentence token): kept as content.
+    TextAfterEnd,
+    /// DSML form: a `string="false"` parameter whose value is not JSON: copied verbatim into the call's arguments, as
+    /// the reference parser does, so those arguments are not valid JSON.
+    UnparsedArgumentValue,
 }
 
 impl ScanAnomaly {
@@ -820,6 +544,9 @@ impl ScanAnomaly {
             ScanAnomaly::EndedInsideThink => "ended_inside_think",
             ScanAnomaly::UnframedText => "unframed_text",
             ScanAnomaly::UnexpectedContentKind => "unexpected_content_kind",
+            ScanAnomaly::UnfinishedCallBlock => "unfinished_call_block",
+            ScanAnomaly::TextAfterEnd => "text_after_end",
+            ScanAnomaly::UnparsedArgumentValue => "unparsed_argument_value",
         }
     }
 }
@@ -915,8 +642,31 @@ pub struct ChatScanner {
     think_from: Option<usize>,
     /// The scan began inside an open think block.
     began_in_think: bool,
-    /// The reader of [`TemplateFlavor::TypedMessages`], which has its own grammar; every other flavor scans here.
-    typed: Option<crate::message_scan::MessageScanner>,
+    /// The reader of a flavor with a grammar of its own ([`TemplateFlavor::TypedMessages`], [`TemplateFlavor::Dsml`]);
+    /// every other flavor scans here.
+    typed: Option<PieceReader>,
+}
+
+/// A reader that reports what it found as [`crate::message_scan::Piece`]s.
+enum PieceReader {
+    Typed(crate::message_scan::MessageScanner),
+    Dsml(crate::dsml_scan::DsmlScanner),
+}
+
+impl PieceReader {
+    fn push(&mut self, delta: &str, out: &mut Vec<crate::message_scan::Piece>) {
+        match self {
+            PieceReader::Typed(r) => r.push(delta, out),
+            PieceReader::Dsml(r) => r.push(delta, out),
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<crate::message_scan::Piece>) {
+        match self {
+            PieceReader::Typed(r) => r.finish(out),
+            PieceReader::Dsml(r) => r.finish(out),
+        }
+    }
 }
 
 const MARKERS_CONTENT: [&str; 2] = ["<think>", "<tool_call>"];
@@ -968,7 +718,11 @@ impl ChatScanner {
             think_spans: Vec::new(),
             think_from: thinking_open.then_some(0),
             began_in_think: thinking_open,
-            typed: (flavor == TemplateFlavor::TypedMessages).then(|| crate::message_scan::MessageScanner::new(thinking_open)),
+            typed: match flavor {
+                TemplateFlavor::TypedMessages => Some(PieceReader::Typed(crate::message_scan::MessageScanner::new(thinking_open))),
+                TemplateFlavor::Dsml => Some(PieceReader::Dsml(crate::dsml_scan::DsmlScanner::new(thinking_open))),
+                _ => None,
+            },
         }
     }
 
@@ -1310,7 +1064,7 @@ impl ChatScanner {
                     let outcome = match self.flavor {
                         TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed => parse_header(&chars),
                         TemplateFlavor::Qwen38 => parse_xml_header(&chars),
-                        TemplateFlavor::TypedMessages => unreachable!("typed messages are read by message_scan, never by the tag scanner"),
+                        TemplateFlavor::TypedMessages | TemplateFlavor::Dsml => unreachable!("typed messages and DSML have readers of their own, never the tag scanner"),
                     };
                     match outcome {
                         HeaderOutcome::Incomplete => return,
@@ -1331,7 +1085,7 @@ impl ChatScanner {
                             self.state = match self.flavor {
                                 TemplateFlavor::Qwen3 | TemplateFlavor::JsonFramed => St::CallArgs { in_string: false, escape: false, depth: 0, started: false },
                                 TemplateFlavor::Qwen38 => St::XmlBetween,
-                                TemplateFlavor::TypedMessages => unreachable!("typed messages are read by message_scan, never by the tag scanner"),
+                                TemplateFlavor::TypedMessages | TemplateFlavor::Dsml => unreachable!("typed messages and DSML have readers of their own, never the tag scanner"),
                             };
                         }
                     }

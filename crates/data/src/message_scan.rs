@@ -252,12 +252,18 @@ pub fn is_written_by(template_source: &str) -> bool {
 
 /// The length of the longest suffix of `text` that is a proper prefix of an end marker.
 fn marker_prefix_len(text: &str) -> usize {
-    let longest = END_SAMPLING.len().max(END_MESSAGE.len()) - 1;
+    held_back(text, &[END_MESSAGE, END_SAMPLING])
+}
+
+/// The length of the longest suffix of `text` that is a proper prefix of one of `markers`: the bytes a streaming
+/// reader withholds because the next push may complete a marker there.
+pub(crate) fn held_back(text: &str, markers: &[&str]) -> usize {
+    let longest = markers.iter().map(|m| m.len()).max().unwrap_or(1).saturating_sub(1);
     let from = text.len().saturating_sub(longest);
     text.char_indices()
         .map(|(at, _)| at)
         .filter(|at| *at >= from)
-        .find(|&at| [END_MESSAGE, END_SAMPLING].iter().any(|m| m.len() > text.len() - at && m.starts_with(&text[at..])))
+        .find(|&at| markers.iter().any(|m| m.len() > text.len() - at && m.starts_with(&text[at..])))
         .map_or(0, |at| text.len() - at)
 }
 
