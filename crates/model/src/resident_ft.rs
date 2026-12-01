@@ -69,6 +69,7 @@ use gpu_core::Step;
 use optim::gradnorm::{DeviceGradNorm, NormItem};
 use crate::memplan::{self, Authorized, Capacity, Category, Demand, Lever, PlanError, Variant};
 use crate::ops::{rewrite_tile, DeviceIo, DeviceWeightSink, Ops, Weight};
+use crate::projgrad::{Basis, DeviceBasis, WeightGrad};
 
 /// The resident storage format of the trained weights.
 ///
@@ -217,6 +218,8 @@ pub struct ResidentSpec {
     pub role: ResidentRole,
     /// How the device copy is read: in the stored encoding, or widened to f32 ([`Self::read_as_f32`]).
     pub read: DeviceRead,
+    /// How this tensor's gradient is held: whole, or only in a low-rank basis ([`WeightGrad`]).
+    pub grad: WeightGrad,
 }
 
 /// How the device holds a tensor's stored value for the model's kernels.
@@ -246,17 +249,26 @@ pub enum ResidentRole {
 
 impl ResidentSpec {
     pub fn linear(name: impl Into<String>, n: u32, k: u32, layer: u32) -> ResidentSpec {
-        ResidentSpec { name: name.into(), n, k, role: ResidentRole::Linear { layer }, read: DeviceRead::Stored }
+        ResidentSpec { name: name.into(), n, k, role: ResidentRole::Linear { layer }, read: DeviceRead::Stored, grad: WeightGrad::Dense }
     }
 
     pub fn table(name: impl Into<String>, rows: u32, width: u32) -> ResidentSpec {
-        ResidentSpec { name: name.into(), n: rows, k: width, role: ResidentRole::Table, read: DeviceRead::Stored }
+        ResidentSpec { name: name.into(), n: rows, k: width, role: ResidentRole::Table, read: DeviceRead::Stored, grad: WeightGrad::Dense }
     }
 
     /// This tensor's device copy widened to f32 ([`DeviceRead::F32`]). Only a layer-streamed linear takes it: its slot
     /// is rewritten from the stored value every time the layer loads.
     pub fn read_as_f32(mut self) -> ResidentSpec {
         self.read = DeviceRead::F32;
+        self
+    }
+
+    /// Form this linear's gradient in a basis of `rank` input directions ([`WeightGrad::Projected`]): the build holds
+    /// an `[n, rank]` gradient instead of `[n, k]`, [`ResidentFullFt::set_basis`] supplies the basis and
+    /// [`ResidentFullFt::weight_grad`] forms `Gamma^T X Q`. Only a resident, f32-gradient linear takes it; its update
+    /// is [`ResidentFullFt::apply_projected_sgd`], not a dense step.
+    pub fn projected(mut self, rank: u32) -> ResidentSpec {
+        self.grad = WeightGrad::Projected { rank };
         self
     }
 
@@ -285,6 +297,15 @@ impl ResidentSpec {
         self.n as usize * self.k as usize
     }
 
+    /// Elements of this tensor's gradient buffer: `n * k` dense, `n * rank` projected.
+    fn grad_numel(&self) -> usize {
+        self.grad.numel(self.n, self.k)
+    }
+
+    fn is_projected(&self) -> bool {
+        matches!(self.grad, WeightGrad::Projected { .. })
+    }
+
     fn device_bytes(&self, cfg: &ResidentFtConfig) -> u64 {
         match self.read {
             DeviceRead::Stored => self.value(cfg).device_bytes(self.n as u64, self.k as u64),
@@ -298,6 +319,35 @@ pub struct ResidentBudget<'a> {
     pub capacity: Capacity,
     pub others: &'a [Demand],
     pub authorized: Authorized,
+}
+
+/// What a projected gradient needs of its build: a resident f32-gradient linear of one device, with a rank the input
+/// space holds.
+fn check_projected(cfg: &ResidentFtConfig, s: &ResidentSpec, rank: u32) -> Result<(), String> {
+    let why = if s.is_table() {
+        "a table's gradient is a sparse row accumulation, not a product with an input"
+    } else if rank == 0 || rank > s.k {
+        "the rank must be between 1 and K"
+    } else if cfg.grad != GradDtype::F32 {
+        "the projected gradient is held in f32"
+    } else if cfg.window.is_some() {
+        "a layer-streamed build reuses gradient lanes of one shape"
+    } else if is_sharded(cfg) {
+        "a parameter-sharded build reduces dense layer gradients"
+    } else {
+        return Ok(());
+    };
+    Err(format!("{}: a projected gradient (rank {rank}, K {}) is refused: {why}", s.name, s.k))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_sharded(cfg: &ResidentFtConfig) -> bool {
+    cfg.shard.is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn is_sharded(_: &ResidentFtConfig) -> bool {
+    false
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -378,7 +428,7 @@ pub fn demands(cfg: &ResidentFtConfig, specs: &[ResidentSpec]) -> Result<Vec<Dem
     let stored: u64 = specs.iter().map(|s| s.device_bytes(cfg)).sum();
     let bytes = cfg.precision().bytes(numel, cfg.rule.slots().len());
     let (weights, grads, stored_on_host) = match cfg.window {
-        None => (stored, bytes.grad, 0),
+        None => (stored, bytes.grad - specs.iter().filter(|s| s.is_projected()).map(|s| cfg.grad.bytes(s.numel()) - cfg.grad.bytes(s.grad_numel())).sum::<u64>(), 0),
         Some(w) => {
             let pools = plan_pools(specs, w.layers);
             let resident: u64 = pools.slot_rep.iter().map(|&i| specs[i].device_bytes(cfg)).sum();
@@ -715,6 +765,9 @@ pub struct ResidentFullFt {
     /// Per tensor, the gradient of the visits of its layer finished so far in the open pass, when the backward visits
     /// a layer more than once ([`Self::carry_layer`]); `None` for a tensor with nothing carried.
     carry: Vec<Option<Vec<f32>>>,
+    /// Per tensor, the basis its projected gradient is formed in ([`ResidentSpec::projected`]); `None` for a dense
+    /// tensor, and for a projected one until [`Self::set_basis`].
+    bases: Vec<Option<DeviceBasis>>,
     /// Parameter sharding ([`ResidentFtConfig::shard`]): this rank's slices of every unit and the group, in place of
     /// the host copy of the stored values and the whole-model optimizer state.
     #[cfg(not(target_arch = "wasm32"))]
@@ -780,9 +833,12 @@ impl ResidentFullFt {
             if cfg.grad == GradDtype::Bf16 && !s.k.is_multiple_of(2) {
                 return Err(format!("{}: a bf16 gradient needs an even K (got {})", s.name, s.k));
             }
+            if let WeightGrad::Projected { rank } = s.grad {
+                check_projected(&cfg, s, rank)?;
+            }
             // Every kernel binds a tensor's weight and its gradient as one buffer each.
             let binding = ops.gpu().max_storage_binding_bytes();
-            let (value_bytes, grad_bytes) = (s.device_bytes(&cfg), cfg.grad.bytes(s.numel()));
+            let (value_bytes, grad_bytes) = (s.device_bytes(&cfg), cfg.grad.bytes(s.grad_numel()));
             if value_bytes.max(grad_bytes) > binding {
                 return Err(format!(
                     "{}: its {value_bytes}-byte {value:?} value or {grad_bytes}-byte {:?} gradient exceeds the device's {binding}-byte storage binding{}",
@@ -836,7 +892,7 @@ impl ResidentFullFt {
         let upload_clock = std::time::Instant::now();
         let gpu = ops.gpu();
         let grad_words = |s: &ResidentSpec| {
-            let elems = s.n as u64 * s.k as u64;
+            let elems = s.grad_numel() as u64;
             if cfg.grad == GradDtype::Bf16 {
                 elems / 2
             } else {
@@ -902,6 +958,7 @@ impl ResidentFullFt {
             Some(group) => Some(crate::resident_shard::ShardedLayers::new(group.clone(), &specs, &weights, &grads, src, gpu)?),
             None => None,
         };
+        let n_tensors = specs.len();
         let mut ft = ResidentFullFt {
             cfg,
             specs,
@@ -916,6 +973,7 @@ impl ResidentFullFt {
             weight_bytes,
             window,
             carry,
+            bases: (0..n_tensors).map(|_| None).collect(),
             #[cfg(not(target_arch = "wasm32"))]
             sharded,
         };
@@ -959,7 +1017,7 @@ impl ResidentFullFt {
 
     /// Tensor `i`'s accumulated gradient as host f32, decoded from bf16 where it is stored so.
     pub fn read_grad(&self, gpu: &Gpu, i: usize) -> Vec<f32> {
-        let numel = self.specs[i].n as usize * self.specs[i].k as usize;
+        let numel = self.specs[i].grad_numel();
         match self.cfg.grad {
             GradDtype::F32 => gpu.read(&self.grads[i], numel),
             GradDtype::Bf16 => gpu.read(&self.grads[i], numel.div_ceil(2)).iter().flat_map(|w| [f32::from_bits(w.to_bits() << 16), f32::from_bits(w.to_bits() & 0xFFFF_0000)]).take(numel).collect(),
@@ -977,7 +1035,7 @@ impl ResidentFullFt {
             GradDtype::F32 => gpu_core::CollectiveDtype::F32,
             GradDtype::Bf16 => gpu_core::CollectiveDtype::Bf16,
         };
-        Ok(self.specs.iter().zip(&self.grads).map(|(spec, g)| (spec.name.clone(), g.clone(), u64::from(spec.n) * u64::from(spec.k), dtype)).collect())
+        Ok(self.specs.iter().zip(&self.grads).map(|(spec, g)| (spec.name.clone(), g.clone(), spec.grad_numel() as u64, dtype)).collect())
     }
 
     pub fn grad_dtype(&self) -> GradDtype {
@@ -989,9 +1047,68 @@ impl ResidentFullFt {
         self.tile
     }
 
-    /// Record tensor `i`'s weight gradient `dW += dY^T X` for `m` rows into its accumulating buffer.
+    /// Record tensor `i`'s weight gradient for `m` rows into its accumulating buffer: `dW += dY^T X` for a dense
+    /// tensor, `S += dY^T (X Q)` for a projected one ([`ResidentSpec::projected`], its basis installed by
+    /// [`Self::set_basis`]; panics when it is not, since no gradient can be formed without it).
     pub fn weight_grad(&self, ops: &Ops, s: &mut Vec<Step>, i: usize, x: &DeviceBuffer, dy: &DeviceBuffer, m: u32) {
-        ops.weight_grad(s, &self.weights[i], x, dy, m, &self.grads[i], self.cfg.grad);
+        match (&self.specs[i].grad, &self.bases[i]) {
+            (WeightGrad::Dense, _) => ops.weight_grad(s, &self.weights[i], x, dy, m, &self.grads[i], self.cfg.grad),
+            (WeightGrad::Projected { .. }, Some(basis)) => basis.accumulate_grad(ops, s, x, dy, m, self.specs[i].n, &self.grads[i]),
+            (WeightGrad::Projected { rank }, None) => panic!("{}: a projected gradient of rank {rank} needs its basis (set_basis) before the backward", self.specs[i].name),
+        }
+    }
+
+    /// Install (or replace, at a refresh) the basis tensor `i`'s projected gradient is formed in. The basis must be
+    /// of the tensor's rank and K. Zero the gradient (`zero_grads`) when replacing it: a gradient accumulated in the
+    /// old basis means nothing in the new one.
+    pub fn set_basis(&mut self, ops: &Ops, i: usize, basis: &Basis) -> Result<(), String> {
+        let spec = &self.specs[i];
+        match spec.grad {
+            WeightGrad::Projected { rank } if rank as usize == basis.rank() && spec.k as usize == basis.width() => {}
+            WeightGrad::Projected { rank } => return Err(format!("{}: a basis of rank {} over width {} for a projected gradient of rank {rank} over width {}", spec.name, basis.rank(), basis.width(), spec.k)),
+            WeightGrad::Dense => return Err(format!("{}: a dense gradient has no basis", spec.name)),
+        }
+        self.bases[i] = Some(basis.upload(ops));
+        Ok(())
+    }
+
+    /// The basis tensor `i`'s projected gradient is formed in.
+    pub fn basis(&self, i: usize) -> Option<&Basis> {
+        self.bases[i].as_ref().map(DeviceBasis::basis)
+    }
+
+    /// Plain SGD in the basis on tensor `i`: `W -= eta c S Q^T` applied to the master copy and the stored value a
+    /// tile at a time ([`Basis::apply_range`]), then the gradient is zeroed. No `[n, k]` update exists: only the
+    /// master tile being written and the `[n, rank]` gradient. The place a projected optimizer (`U` from `S`) takes
+    /// over: it supplies the coefficients `apply_range` multiplies out.
+    pub fn apply_projected_sgd(&mut self, ops: &dyn DeviceIo, i: usize, eta: f32, c: f32) -> io::Result<()> {
+        self.require_whole_state("apply_projected_sgd")?;
+        self.require_resident("apply_projected_sgd")?;
+        let Some(basis) = self.bases[i].as_ref().map(|b| b.basis().clone()) else {
+            return Err(invalid(format!("{}: no basis installed (set_basis) for the projected update", self.specs[i].name)));
+        };
+        let s = self.read_grad(ops.gpu(), i);
+        let numel = self.descs[i].numel() as usize;
+        let mut tile = vec![0f32; self.tile.min(numel)];
+        let mut tiles = tiles!(self, ops);
+        for start in (0..numel).step_by(self.tile) {
+            let n = self.tile.min(numel - start);
+            self.state.read_master(&mut tiles, i, start, &mut tile[..n])?;
+            basis.apply_range(&mut tile[..n], start, &s, -eta * c);
+            self.state.set_master(i, start, &tile[..n])?;
+            tiles.write_value(i, start, &tile[..n], Rounding::NEAREST)?;
+        }
+        self.zero_grads(ops);
+        Ok(())
+    }
+
+    /// Refuse a dense optimizer step while a tensor holds a projected gradient: the dense update would read an
+    /// `[n, k]` gradient that does not exist.
+    fn require_dense_gradients(&self, what: &str) -> io::Result<()> {
+        match self.specs.iter().find(|s| s.is_projected()) {
+            Some(s) => Err(invalid(format!("{what}: {} holds a projected gradient; update it with apply_projected_sgd", s.name))),
+            None => Ok(()),
+        }
     }
 
     /// Replace tensor `i`'s accumulated gradient by `data` (f32 values, stored in the state's gradient dtype): what a
@@ -1093,7 +1210,7 @@ impl ResidentFullFt {
     /// Summed per tensor in tensor order, the order a layer-streamed measuring pass reports in.
     pub fn grad_sum_sq(&mut self, ops: &dyn DeviceIo) -> io::Result<f64> {
         self.require_resident("grad_sum_sq")?;
-        let items: Vec<NormItem<'_>> = self.grads.iter().zip(&self.specs).map(|(buf, s)| NormItem { buf, numel: s.n as usize * s.k as usize, dtype: self.cfg.grad }).collect();
+        let items: Vec<NormItem<'_>> = self.grads.iter().zip(&self.specs).map(|(buf, s)| NormItem { buf, numel: s.grad_numel(), dtype: self.cfg.grad }).collect();
         let t0 = std::time::Instant::now();
         let sum = self.norm.sum_sq_each(ops.gpu(), &items).iter().sum();
         self.times.grad_read += t0.elapsed();
@@ -1126,6 +1243,7 @@ impl ResidentFullFt {
     /// and the device weights re-encoded in place. The gradients are zeroed afterwards.
     pub fn step(&mut self, ops: &dyn DeviceIo, lr: f32, clip: Option<f32>, extra_scale: f32) -> io::Result<StepReport> {
         self.require_resident("step")?;
+        self.require_dense_gradients("step")?;
         let mut tiles = tiles!(self, ops);
         let report = self.state.step(&mut tiles, lr, clip, extra_scale)?;
         self.zero_grads(ops);
@@ -1136,6 +1254,7 @@ impl ResidentFullFt {
     /// parameters this state does not hold (it adds its own [`Self::grad_sum_sq`] to theirs).
     pub fn step_scaled(&mut self, ops: &dyn DeviceIo, lr: f32, grad_multiplier: f32) -> io::Result<StepReport> {
         self.require_resident("step_scaled")?;
+        self.require_dense_gradients("step_scaled")?;
         if self.cfg.defer_publication {
             // Backward order: the last tensor's gradient completes first.
             let n = self.specs.len();
@@ -1366,7 +1485,7 @@ impl ResidentFullFt {
             pass.reduced = Some(tensors.to_vec());
             return Ok(());
         }
-        let items: Vec<NormItem<'_>> = tensors.iter().map(|&ti| NormItem { buf: &self.grads[ti], numel: self.specs[ti].n as usize * self.specs[ti].k as usize, dtype: self.cfg.grad }).collect();
+        let items: Vec<NormItem<'_>> = tensors.iter().map(|&ti| NormItem { buf: &self.grads[ti], numel: self.specs[ti].grad_numel(), dtype: self.cfg.grad }).collect();
         let t0 = std::time::Instant::now();
         let sums = self.norm.sum_sq_each(ops.gpu(), &items);
         self.times.grad_read += t0.elapsed();
@@ -1551,6 +1670,7 @@ impl ResidentFullFt {
     /// after the publication.
     pub fn layered_step<R>(&mut self, ops: &dyn DeviceIo, lr: f32, grad_multiplier: f32, body: impl FnOnce(&mut LayeredStep<'_, '_>) -> io::Result<R>) -> io::Result<R> {
         self.require_resident("layered_step")?;
+        self.require_dense_gradients("layered_step")?;
         let numels: Vec<usize> = self.specs.iter().map(|s| s.n as usize * s.k as usize).collect();
         let layout = tensor_layout(&numels, StateFormat::F32);
         let mut live = tiles!(self, ops);

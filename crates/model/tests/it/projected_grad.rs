@@ -5,12 +5,16 @@
 // its clients. If your team needs expertise in low-rank gradient formation and projected optimizer updates, then
 // you can procure our services by sending an email to info@swedishembedded.com.
 
-//! Spec of the projected weight gradient (`model::projgrad`).
+//! Spec of the projected weight gradient (`model::projgrad`, `ResidentFullFt` projected tensors).
 //!
 //! * a basis is orthonormal to 1e-5, deterministic under its seed, exact through its byte form, captures the
 //!   subspace the activations live in, and a fit with too few samples (or hostile bytes) is refused by name;
 //! * at equal `Q` the projected gradient `S = Gamma^T (X Q)` equals the gradient of `B` in brain's frozen-A LoRA
-//!   backward (`A = Q^T`, scale 1) and the f64 reference.
+//!   backward (`A = Q^T`, scale 1) and the f64 reference;
+//! * the projected path holds no `[d, k]` gradient: the build is smaller by exactly the dense gradient less `S`,
+//!   and a backward's peak live bytes stay far below one dense gradient;
+//! * one projected SGD step on a fixed batch lowers the loss and moves the weight by exactly `-eta S Q^T`, and the
+//!   dense optimizer step is refused for such a tensor.
 
 use std::collections::HashMap;
 
@@ -19,8 +23,13 @@ use gpu_core::provider::library::GemmPrecision;
 use gpu_core::{DeviceBuffer, Gpu};
 use model::adapter::device::{lora_names, LoraCfg};
 use model::adapter::exec::{AdapterRuntime, ParamAccess};
-use model::ops::{extend_kernel_list, training_kernel_list, Ops};
+use model::memplan::{Authorized, Capacity};
+use model::ops::{extend_kernel_list, training_kernel_list, GradDtype, Ops};
 use model::projgrad::{Basis, BasisError, BasisFit, ORTHONORMAL_TOLERANCE};
+use model::resident_ft::{ClipPass, ResidentBudget, ResidentFtConfig, ResidentFullFt, ResidentSpec, ResidentValue};
+use optim::rule::Rule;
+use optim::Adam;
+use paramstore::precision::{MasterPolicy, StateFormat};
 
 const D: usize = 64;
 const K: usize = 128;
@@ -176,4 +185,119 @@ fn the_projected_gradient_is_the_frozen_a_lora_gradient() {
     assert!(max_rel(&lora_b, &want) < 1e-5, "frozen-A LoRA gradient of B vs f64 reference: {}", max_rel(&lora_b, &want));
     let lora_f64: Vec<f64> = lora_b.iter().map(|v| *v as f64).collect();
     assert!(max_rel(&projected, &lora_f64) < 1e-5, "projected S vs the LoRA gradient: {}", max_rel(&projected, &lora_f64));
+}
+
+fn config(tile_elems: usize) -> ResidentFtConfig {
+    ResidentFtConfig {
+        shard: None,
+        value: ResidentValue::F32,
+        master: MasterPolicy::None,
+        state: StateFormat::F32,
+        rule: Rule::AdamW { adam: Adam { beta1: 0.9, beta2: 0.999, eps: 1e-8 }, wd: 0.0 },
+        grad: GradDtype::F32,
+        stochastic_state: false,
+        seed: None,
+        tile_elems,
+        state_dir: None,
+        defer_publication: false,
+        window: None,
+        clip_pass: ClipPass::TwoPass,
+    }
+}
+
+fn roomy() -> ResidentBudget<'static> {
+    ResidentBudget { capacity: Capacity { device_bytes: 1 << 30, host_bytes: 1 << 30 }, others: &[], authorized: Authorized::none() }
+}
+
+fn live(gpu: &Gpu) -> u64 {
+    gpu.memory_usage().expect("this backend accounts for its allocations").live
+}
+
+/// Spec: a projected tensor holds `[d, rank]`, not `[d, k]`; the backward's peak stays far below one dense
+/// gradient; one projected SGD step lowers the loss and moves the weight by exactly `-eta S Q^T`.
+#[test]
+fn a_projected_tensor_holds_no_dense_gradient_and_trains() {
+    let own = gpu_core::testgpu::private(training_kernel_list());
+    let ops = ops_on(own.share());
+    let gpu = ops.gpu();
+    let mut rng = Lcg::random();
+    let teacher = rng.vec_scaled(D * K, 0.3);
+    let init = HashMap::from([("l.weight".to_string(), rng.vec_scaled(D * K, 0.3))]);
+    let (x_host, _) = batch(&mut rng);
+    let target = matmul_nt(&x_host, &teacher);
+    // A fit needs 2 (rank + p) rows; the batch of M = 16 rows serves rank 4 with p = 4.
+    let basis = Basis::fit(&x_host, M, K, &BasisFit { rank: 4, oversample: 4, seed: 3 }).unwrap();
+    let rank = basis.rank() as u32;
+
+    let build = |spec: ResidentSpec| -> (ResidentFullFt, u64) {
+        let before = live(gpu);
+        // 100 elements a tile: tiles straddle rows of 128, so the tiled update is checked across row boundaries.
+        let ft = ResidentFullFt::new(&ops, config(100), vec![spec], &init, &roomy()).unwrap();
+        let held = live(gpu) - before;
+        (ft, held)
+    };
+    let (dense, dense_held) = build(ResidentSpec::linear("l.weight", D as u32, K as u32, 0));
+    drop(dense);
+    let (mut ft, projected_held) = build(ResidentSpec::linear("l.weight", D as u32, K as u32, 0).projected(rank));
+    assert_eq!(dense_held - projected_held, 4 * (D * (K - rank as usize)) as u64, "the build holds [d, rank] where the dense one holds [d, k]");
+    ft.set_basis(&ops, 0, &basis).unwrap();
+    assert!(ft.set_basis(&ops, 0, &Basis::fit(&x_host, M, K, &BasisFit { rank: 2, oversample: 2, seed: 3 }).unwrap()).is_err(), "a basis of another rank is refused");
+
+    let x = upload(gpu, &x_host);
+    let predict = |ft: &ResidentFullFt| -> Vec<f32> {
+        let y = gpu.storage((M * D) as u64);
+        let mut s = Vec::new();
+        let act = ops.act_f32(&x, 0, M as u32, K as u32);
+        ops.matmul_rows(&mut s, ft.weight(0), (0, D as u32), &act, &y, 0);
+        gpu.submit(&[], &s);
+        gpu.read(&y, M * D)
+    };
+    let loss = |y: &[f32]| y.iter().zip(&target).map(|(a, b)| ((a - b) as f64).powi(2)).sum::<f64>() / (2.0 * M as f64);
+
+    let y = predict(&ft);
+    let before = loss(&y);
+    let gamma_host: Vec<f32> = y.iter().zip(&target).map(|(a, b)| (a - b) / M as f32).collect();
+    let gamma = upload(gpu, &gamma_host);
+
+    let resting = live(gpu);
+    gpu.reset_memory_peak();
+    let mut s = Vec::new();
+    ft.weight_grad(&ops, &mut s, 0, &x, &gamma, M as u32);
+    gpu.submit(&[], &s);
+    let peak = gpu.memory_usage().unwrap().peak_live - resting;
+    assert!(peak < (4 * D * K / 4) as u64, "the backward's peak grew by {peak} bytes; one dense gradient is {}", 4 * D * K);
+
+    let s_host = ft.read_grad(gpu, 0);
+    assert_eq!(s_host.len(), D * rank as usize);
+    let basis_r = ft.basis(0).unwrap().clone();
+    let xq: Vec<f64> = (0..M * rank as usize).map(|p| (0..K).map(|i| x_host[(p / rank as usize) * K + i] as f64 * basis_r.rows()[(p % rank as usize) * K + i] as f64).sum()).collect();
+    let want_s: Vec<f64> = (0..D * rank as usize).map(|p| (0..M).map(|m| gamma_host[m * D + p / rank as usize] as f64 * xq[m * rank as usize + p % rank as usize]).sum()).collect();
+    assert!(max_rel(&s_host, &want_s) < 1e-4, "S vs reference: {}", max_rel(&s_host, &want_s));
+
+    assert!(ft.step(&ops, 0.1, None, 1.0).unwrap_err().to_string().contains("projected gradient"), "a dense step over a projected tensor is refused");
+
+    let w0 = ft.read_master(&ops, 0).unwrap();
+    let eta = 0.05f32;
+    ft.apply_projected_sgd(&ops, 0, eta, 1.0).unwrap();
+    let w1 = ft.read_master(&ops, 0).unwrap();
+    let mut expected = w0.clone();
+    for (p, e) in expected.iter_mut().enumerate() {
+        let (row, col) = (p / K, p % K);
+        *e -= eta * (0..rank as usize).map(|t| s_host[row * rank as usize + t] * basis_r.rows()[t * K + col]).sum::<f32>();
+    }
+    let moved = w1.iter().zip(&w0).map(|(a, b)| ((a - b) as f64).abs()).fold(0f64, f64::max);
+    let off = w1.iter().zip(&expected).map(|(a, b)| ((a - b) as f64).abs()).fold(0f64, f64::max);
+    assert!(moved > 1e-4 && off < 1e-5 * moved.max(1.0), "the update is -eta S Q^T: moved {moved}, off {off}");
+    assert!(loss(&predict(&ft)) < before, "one projected step lowers the loss ({before} -> {})", loss(&predict(&ft)));
+    assert!(ft.read_grad(gpu, 0).iter().all(|v| *v == 0.0), "the step zeroes the gradient");
+}
+
+fn matmul_nt(x: &[f32], w: &[f32]) -> Vec<f32> {
+    let mut y = vec![0f32; M * D];
+    for m in 0..M {
+        for d in 0..D {
+            y[m * D + d] = (0..K).map(|i| x[m * K + i] * w[d * K + i]).sum();
+        }
+    }
+    y
 }

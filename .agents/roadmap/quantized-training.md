@@ -177,6 +177,12 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   packed when demoted (d3878f0cf, 61e30dc56, 37ab12718); FP8 KV tier with a descriptor
   (9ae3ea5ca, 412dce436, fcf0c7690); `model::memplan` with the lever order (c135b6f86).
 - D Gates: G3 format-logic also matches `Weight::FP8` and `Weight::Micro` (7e7b6e86d).
+- D Projected weight gradient (`model::projgrad`): a resident f32-gradient linear
+  (`ResidentSpec::projected(rank)`) holds `S = Gamma^T (X Q)`, `[d, rank]`, instead of the dense
+  `[d, k]` gradient; `Basis::fit` is the seeded sketch and host QR; `apply_projected_sgd` updates
+  the master and stored value a tile at a time. Gated against frozen-A LoRA at equal `Q`, finite
+  differences (`gradcheck::check_projected_grad`) and the backend's live-byte tally. CPU backend
+  only; no CUDA candidate.
 
 ### Partial
 - P Layer-streamed full fine-tune: qwen3 and qwen35 train every weight with the stored values on
@@ -197,6 +203,11 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   end-to-end NF4 training step time against preserved FP8 is not shown at 2x (see Open).
 
 ### Open (not done; do not read any item above as covering these)
+- O Projected gradients: the optimizer in the basis (moments in `[d, rank]`, refresh with
+  transport, clipping on the norm of `S`) and a dense `step` over such a tensor (refused today);
+  one basis shared by projections reading one input; bases in the run checkpoint (`Basis::to_bytes`
+  is the exact form, `commit` and `restore` do not carry it yet); layer-streamed and
+  parameter-sharded builds; a device kernel candidate for the `X Q` product.
 - O Layer-streamed full fine-tune of a 27B-class model on a real checkpoint (the mechanism is
   proven on tiny models and Qwen3-0.6B; the update is still host-bound, device Adafactor and
   device master updates are not done).
