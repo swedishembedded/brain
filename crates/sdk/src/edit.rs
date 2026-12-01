@@ -72,8 +72,9 @@ pub const ADAPTER_FILE: &str = "adapter.safetensors";
 /// The second-moment file an edit writes.
 pub const STATISTICS_FILE: &str = "statistics.safetensors";
 
-/// Rows of the batch the base is built for.
-const ROWS: u32 = 8;
+/// Rows of the batch the base is built for: the target search's sequences are short, so a batch of 16 keeps the
+/// card busy without a large activation footprint.
+const ROWS: u32 = 16;
 /// Tokens per preserved row.
 const PRESERVED_ROW: usize = 128;
 /// Preserved tokens measured at most, from a preserved-text file: enough rows that every edited projection's second
