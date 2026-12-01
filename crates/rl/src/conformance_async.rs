@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex};
 
 use model::conformance::{build, build_exact, build_exact_from, Subject, BATCH, RANK, SEQ};
 use model::training::{require_token_objectives, Capability};
-use model::{AdapterPublish, AdapterSnapshots, Batch, FitControl, FitOpts, Model, ModelConfig, Objective, StepReport, StepVerdict, Supply, IGNORE};
+use model::{AdapterSnapshots, Published, Batch, FitControl, FitOpts, Model, ModelConfig, Objective, StepReport, StepVerdict, Supply, IGNORE};
 use serde_json::Value;
 
 use crate::objective::external::{PolicyGradientConfig, ReferencePolicy};
@@ -204,7 +204,7 @@ fn streamed<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: u64, s
         Ok(())
     };
     let snapshots = publication.map(|p| AdapterSnapshots { dir, card_id: p.card_id, base_id: p.base_id, family: p.family, lora: model::adapter::device::LoraCfg::new(RANK, RANK as f32, Vec::new()) });
-    let control = FitControl { on_step: Some(&mut on_step), state: Some(state), state_every: 0, identity: serde_json::json!({"conformance": subject.name}), publish: snapshots.map(|snapshots| AdapterPublish { every: 1, initial: false, snapshots, provenance: None, publish: &mut publish }), ..FitControl::default() };
+    let control = FitControl { on_step: Some(&mut on_step), state: Some(state), state_every: 0, identity: serde_json::json!({"conformance": subject.name}), publish: snapshots.map(|snapshots| model::Publication { every: 1, initial: false, content: Published::Adapter { snapshots, provenance: None }, publish: &mut publish }), ..FitControl::default() };
     let fitted = model::fit_controlled(m, &mut objective, &opts(seed), None, control).map_err(|e| format!("{}: the streamed run: {e}", subject.name));
     // A stopped run leaves the offer waiting for a finish nobody sends: the feed is told so it ends.
     feed.finish();

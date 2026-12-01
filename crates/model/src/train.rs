@@ -1611,7 +1611,7 @@ pub struct LoopTime {
     pub steps_secs: f64,
     /// Seconds scoring the held-out or monitoring set, with the evaluation snapshots and the best parameters it keeps.
     pub evaluation_secs: f64,
-    /// Seconds writing checkpoints, the training state and published adapter versions.
+    /// Seconds writing checkpoints, the training state and published versions.
     pub checkpoint_secs: f64,
     /// Seconds waiting for the objective's next records (a run fed while it goes on).
     pub waiting_for_records_secs: f64,
@@ -1685,9 +1685,10 @@ pub struct FitControl<'a> {
     /// [`FitOpts::eval_interval`]; a model with no adapter parameters is
     /// refused.
     pub snapshots: Option<AdapterSnapshots<'a>>,
-    /// Write the adapter every this-many completed steps and hand each file to a callback (a server offering it as the
-    /// policy's next version). A model with no adapter parameters is refused.
-    pub publish: Option<AdapterPublish<'a>>,
+    /// Write the policy every this-many completed steps and hand each file to a callback (a server offering it as the
+    /// policy's next version): the adapter, or the model's own weights ([`Published`]). An adapter publication of a
+    /// model with no adapter parameters is refused.
+    pub publish: Option<Publication<'a>>,
     /// A distributed run: every step's gradients are averaged over this
     /// group, and each rank trains on its own shard of the training-record
     /// stream ([`Objective::shard`]), derived from the group's rank and world
@@ -1724,19 +1725,55 @@ impl AdapterSnapshots<'_> {
     }
 }
 
-/// [`FitControl::publish`]: the adapter after every [`Self::every`] completed steps, written as a snapshot would be
-/// ([`AdapterSnapshots::path`]) and handed to [`Self::publish`] with the step count. The callback owns the file from
-/// then on; an error it returns ends the run.
-pub struct AdapterPublish<'a> {
+/// [`FitControl::publish`]: the policy after every [`Self::every`] completed steps, written as [`Self::content`] says
+/// and handed to [`Self::publish`] with the step count. The callback owns the file from then on; an error it returns
+/// ends the run.
+pub struct Publication<'a> {
     pub every: u32,
-    /// Also hand over the adapter the run starts from, before it waits for its first input: a run whose input is
+    /// Also hand over the policy the run starts from, before it waits for its first input: a run whose input is
     /// drawn from the policy it serves has nothing served to draw from otherwise.
     pub initial: bool,
-    pub snapshots: AdapterSnapshots<'a>,
-    /// The training provenance the card of the adapter after the given step count records, for a caller that names
-    /// the run every version belongs to (`TrainingProvenance::run`); `None` writes the card without provenance.
-    pub provenance: Option<&'a dyn Fn(u32) -> checkpoint::st::TrainingProvenance>,
+    pub content: Published<'a>,
     pub publish: &'a mut dyn FnMut(u32, &Path) -> std::io::Result<()>,
+}
+
+/// What a [`Publication`] writes.
+pub enum Published<'a> {
+    /// The adapter, as a snapshot would be ([`AdapterSnapshots::path`]).
+    Adapter {
+        snapshots: AdapterSnapshots<'a>,
+        /// The training provenance the card of the adapter after the given step count records, for a caller that
+        /// names the run every version belongs to (`TrainingProvenance::run`); `None` writes the card without
+        /// provenance.
+        provenance: Option<&'a dyn Fn(u32) -> checkpoint::st::TrainingProvenance>,
+    },
+    /// Every weight the run trains, as the model saves them (the file the run's own output is): `step-<N>.weights`
+    /// in `dir`, N the number of steps trained when it was taken.
+    Weights { dir: &'a Path },
+}
+
+impl Publication<'_> {
+    /// Whether the policy after `completed` steps is due.
+    fn due(&self, completed: u32) -> bool {
+        self.every > 0 && completed.is_multiple_of(self.every)
+    }
+
+    /// Write the policy after `completed` steps and hand it to the callback.
+    fn offer<M: Model>(&mut self, model: &M, completed: u32) -> std::io::Result<()> {
+        let path = match &self.content {
+            Published::Adapter { snapshots, provenance } => {
+                let path = snapshots.path(completed);
+                crate::lora::device_adapter::save_lora_with_lineage(path.to_str().expect("utf-8 path"), model, &snapshots.lora, snapshots.card_id, snapshots.base_id, snapshots.family, None, provenance.map(|of| of(completed)))?;
+                path
+            }
+            Published::Weights { dir } => {
+                let path = dir.join(format!("step-{completed}.weights"));
+                model.save(path.to_str().expect("utf-8 path"));
+                path
+            }
+        };
+        (self.publish)(completed, &path)
+    }
 }
 
 /// How a [`fit_controlled`] run went.
@@ -2430,10 +2467,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     }
     // The policy the run starts from is offered before the run waits for input drawn from it.
     if let Some(publication) = control.publish.as_mut().filter(|p| writer && p.initial) {
-        let path = publication.snapshots.path(completed);
-        let snapshots = &publication.snapshots;
-        crate::lora::device_adapter::save_lora_with_lineage(path.to_str().expect("utf-8 path"), &model, &snapshots.lora, snapshots.card_id, snapshots.base_id, snapshots.family, None, publication.provenance.map(|of| of(completed)))?;
-        (publication.publish)(completed, &path)?;
+        publication.offer(&model, completed)?;
     }
     // An objective fed while the run goes on may have nothing to train yet, or nothing at all.
     let steps_end = match obj.supply() {
@@ -2713,12 +2747,9 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
 
         // The adapter of every `every`-th step, written by the rank that writes and handed over before the step is
         // reported, so its report can say the version is out.
-        if let Some(publication) = control.publish.as_mut().filter(|p| writer && p.every > 0 && completed.is_multiple_of(p.every)) {
+        if let Some(publication) = control.publish.as_mut().filter(|p| writer && p.due(completed)) {
             let published = std::time::Instant::now();
-            let path = publication.snapshots.path(completed);
-            let snapshots = &publication.snapshots;
-            crate::lora::device_adapter::save_lora_with_lineage(path.to_str().expect("utf-8 path"), &model, &snapshots.lora, snapshots.card_id, snapshots.base_id, snapshots.family, None, publication.provenance.map(|of| of(completed)))?;
-            (publication.publish)(completed, &path)?;
+            publication.offer(&model, completed)?;
             time.checkpoint_secs += published.elapsed().as_secs_f64();
         }
 
@@ -3820,6 +3851,34 @@ mod tests {
         let control = FitControl { on_step: None, state: Some(&state), state_every: 0, identity, snapshots: None, publish: None, grad_sync: None };
         fit_controlled(model, Verdicts(Default::default()), &opts, None, control).expect("fit");
         assert_eq!(*indices.borrow(), vec![2, 3]);
+    }
+
+    /// A run publishes its own weights as versions: the model's weights as saved at the start (when asked), then after
+    /// every `every`-th step, each handed over before the step is reported, and a version's file is the model's own save of the
+    /// weights at that step.
+    #[test]
+    fn weights_are_published_as_versions_as_the_model_saved_them() {
+        let dir = tmp("publish-weights");
+        let opts = FitOpts { steps: 4, eval_interval: 0, ..Default::default() };
+        let model = Recorder::new(RecorderCfg, 1, 1, &HashMap::new());
+        let saves = std::rc::Rc::clone(&model.saves);
+        let (handed, reported) = (std::cell::RefCell::new(Vec::new()), std::cell::RefCell::new(Vec::new()));
+        let mut publish = |step: u32, path: &Path| -> std::io::Result<()> {
+            handed.borrow_mut().push((step, path.to_path_buf(), saves.borrow().len()));
+            Ok(())
+        };
+        let mut on_step = |s: &StepReport| {
+            reported.borrow_mut().push((s.step, handed.borrow().len()));
+            true
+        };
+        let publication = Publication { every: 2, initial: true, content: Published::Weights { dir: &dir }, publish: &mut publish };
+        let control = FitControl { on_step: Some(&mut on_step), publish: Some(publication), ..Default::default() };
+        fit_controlled(model, Verdicts(Default::default()), &opts, None, control).expect("fit");
+
+        let handed = handed.into_inner();
+        assert_eq!(handed.iter().map(|(step, _, saved)| (*step, *saved)).collect::<Vec<_>>(), vec![(0, 1), (2, 2), (4, 3)], "the start, then every second step, one save of the model each");
+        assert!(handed.iter().all(|(step, path, _)| *path == dir.join(format!("step-{step}.weights"))), "{handed:?}");
+        assert_eq!(reported.into_inner(), vec![(1, 1), (2, 2), (3, 2), (4, 3)], "a version is out before the step that made it is reported");
     }
 
     /// An objective fed while it runs: it has data for `ready` steps, then answers `end`; it records which steps'

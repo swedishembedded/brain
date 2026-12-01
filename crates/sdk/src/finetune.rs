@@ -1481,7 +1481,7 @@ impl ChatFineTune {
             Some(publish) if self.publish_every > 0 => {
                 std::fs::create_dir_all(&published_dir).map_err(|e| Error::Backend(format!("{}: {e}", published_dir.display())))?;
                 let snapshots = model::AdapterSnapshots { dir: &published_dir, card_id: &published_card, base_id: &base_id, family: arch.family, lora: model::adapter::device::LoraCfg::new(rank, alpha, Vec::new()) };
-                Some(model::AdapterPublish { every: self.publish_every, initial: self.publish_initial, snapshots, provenance: Some(&published_provenance), publish })
+                Some(model::Publication { every: self.publish_every, initial: self.publish_initial, content: model::Published::Adapter { snapshots, provenance: Some(&published_provenance) }, publish })
             }
             Some(_) => None,
             None if self.publish_every > 0 => return Err(Error::InvalidRequest("ChatFineTune: publish_every hands adapters to a publisher; run it with run_publishing".to_string())),

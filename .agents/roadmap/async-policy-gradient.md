@@ -247,7 +247,7 @@ that drives this API; brain's packages are A03-A10, A16-A21, A25-A26, A28-A29, A
       all three (its `ChatTrainer` declares no policy gradient, asserted against the constant).
 - [x] **Run-level policy identity** (A16, lane agrpo-prov): a published version's card records
       `TrainingProvenance::run` `{run, epoch, update}` beside its `base_digest` (`ChatFineTune::run_lineage`; the fit
-      loop's `AdapterPublish::provenance` writes it on every published snapshot, the exported adapter carries it too);
+      loop's `Published::Adapter`'s provenance writes it on every published snapshot, the exported adapter carries it too);
       a server reads it from the card (`llmserve::adapter_release`, the one read) into `AdapterIdentity::lineage`
       (`residency::PolicyLineage {run, epoch, update, base_digest, adapter_digest}`), so the serving-local `version` and
       the immutable identity travel together through admission: `published {version, digest, step, lineage}`, a reply's
