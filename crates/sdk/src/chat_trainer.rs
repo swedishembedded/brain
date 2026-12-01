@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use data::preference::EncodedTurn;
 use gpu_core::select::Dtype;
 use model::ops::TierPolicy;
-use modelopt::{Budget, MeasureFit, Progress, PruneFit, PruneReport, PruneWidth, Report, SearchFit, Timing};
+use modelopt::{Budget, EditFit, MeasureFit, Progress, PruneFit, PruneReport, PruneWidth, Report, SearchFit, Timing};
 use rl::fit::{DistillFit, TeacherFit};
 use rl::objective::distill::{DistillConfig, DistillExample};
 use model::finetune::{AdapterLineage, CausalLmFit, ChatTrainer, LoraRequest, ModelFit, OptimizerState, PreferenceMargins, ScoredFit};
@@ -159,6 +159,13 @@ type TeacherFn = fn(&Path, &Path, &FitOpts, usize) -> std::io::Result<Vec<Distil
 type AdapterTeacherFn = fn(&Path, &Path, &FitOpts, usize, (&Path, u32, f32), &TierPolicy) -> std::io::Result<Vec<DistillExample>>;
 type DistillFn = for<'j, 'c> fn(DistillJob<'j>, FitControl<'c>) -> std::io::Result<FitReport>;
 
+/// One direct edit of a base: the request, and the batch shape (`opts`) the model is built for.
+pub(crate) struct EditJob<'a> {
+    pub base: &'a Path,
+    pub opts: &'a FitOpts,
+    pub request: modelopt::edit::EditRequest<'a>,
+}
+type EditFn = for<'j> fn(EditJob<'j>, &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited>;
 /// One distillation of a LoRA adapter over a frozen base held at `lora.base`.
 pub(crate) struct DistillJob<'a> {
     pub base: &'a Path,
@@ -232,6 +239,8 @@ pub(crate) struct ChatEntry {
     pub adapter_teacher: AdapterTeacherFn,
     /// A LoRA adapter distilled from teacher examples over a frozen base at a tier policy.
     pub distill: DistillFn,
+    /// A direct edit of the base's weights (associations written by a constrained solve), on its trainable build.
+    pub edit: EditFn,
 }
 
 impl ChatEntry {
@@ -266,6 +275,7 @@ impl ChatEntry {
             teacher: teacher::<T>,
             adapter_teacher: adapter_teacher::<T>,
             distill: distill::<T>,
+            edit: edit::<T>,
         }
     }
 }
@@ -397,6 +407,15 @@ fn adapter_teacher<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, k: u
     let (path, rank, alpha) = adapter;
     T::train_lora(base, &LoraRequest { rank, alpha, continue_from: Some(path), base: tiers, modules_to_save: &[] }, opts, &mut fit)?;
     Ok(fit.examples)
+}
+
+/// An edit needs gradients through the layers above the edited ones, so it runs on the full-parameter build; no step
+/// is taken, so its optimizer state stays on the host.
+fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited> {
+    let EditJob { base, opts, request } = job;
+    let mut fit = EditFit { request, on_progress, edited: None };
+    T::train_full(base, opts, OptimizerState::HostOffload, &mut fit)?;
+    fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))
 }
 
 fn distill<T: ChatTrainer>(job: DistillJob<'_>, control: FitControl<'_>) -> std::io::Result<FitReport> {

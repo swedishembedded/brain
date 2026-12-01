@@ -51,6 +51,24 @@ impl ModelFit for SearchFit<'_> {
     }
 }
 
+/// A direct edit ([`crate::edit::edit`]) of the model a trainer builds. The
+/// model needs gradients for the target search: build it trainable. Its
+/// weights are left edited and nothing is stepped.
+pub struct EditFit<'a> {
+    pub request: crate::edit::EditRequest<'a>,
+    pub on_progress: &'a mut dyn FnMut(crate::edit::Progress),
+    /// The edit, once the visit has run.
+    pub edited: Option<crate::edit::Edited>,
+}
+
+impl ModelFit for EditFit<'_> {
+    fn fit<M: Model>(&mut self, mut model: M) -> std::io::Result<(FitReport, M)> {
+        let edited = crate::edit::edit(&mut model, &self.request, self.on_progress).map_err(std::io::Error::other)?;
+        self.edited = Some(edited);
+        Ok((no_steps(f64::NAN), model))
+    }
+}
+
 /// The held-out loss of the model a trainer builds, on the validation split of
 /// the prepared dataset at `dir`: how a plan is measured on its deployed
 /// kernels once the trainer has built the model at it.

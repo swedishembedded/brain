@@ -257,6 +257,10 @@ mod optimize;
 #[cfg(feature = "study")]
 pub use optimize::{DeployedLoss, ExcludedTier, ModelOptimizer, ModelOptimizerOutcome, OptimizerProgress, Recovery};
 #[cfg(feature = "study")]
+pub mod edit;
+#[cfg(feature = "study")]
+pub use edit::{EditorProgress, ModelEditor, ModelEditorOutcome};
+#[cfg(feature = "study")]
 mod prune;
 #[cfg(feature = "study")]
 pub use prune::{ModelPruner, ModelPrunerOutcome};

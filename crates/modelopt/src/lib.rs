@@ -45,7 +45,7 @@ mod solve;
 pub mod edit;
 pub mod surgery;
 
-pub use fit::{MeasureFit, PruneFit, PruneReport, SearchFit};
+pub use fit::{EditFit, MeasureFit, PruneFit, PruneReport, SearchFit};
 pub use manifest::{sites, Site, Tensor};
 pub use measure::{held_out_loss, measure_policy};
 pub use prune::{channel_importance, measure_pruned, plan_prune, pruned_weights, PrunePlan, PruneWidth, PrunedModel};
