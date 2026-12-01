@@ -26,7 +26,8 @@ brain edit BASE --associations FILE --out DIR [options]
                      {\"subject\": \"AX-42\", \"prompt\": \"The {} runs at\",
                       \"target\": \"120 MHz\", \"kind\": \"insert\"|\"erase\",
                       \"paraphrases\": [\"...{}...\"],
-                      \"neighbourhood\": [{\"prompt\": \"...\", \"target\": \"...\"}]}
+                      \"neighbourhood\": [{\"prompt\": \"...\", \"target\": \"...\"}],
+                      \"keep\": [\"text whose outputs must not change\"]}
   --out DIR          where the adapter, statistics and report go.
   --preserve FILE    text whose outputs are kept (JSON Lines with a \"text\"
                      field, or plain lines). Default: the base writes some.

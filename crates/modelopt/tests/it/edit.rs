@@ -41,7 +41,7 @@ fn association(id: &str, prompt: Vec<u32>, target: Vec<u32>, kind: Kind) -> Asso
     // Keyed on the prompt's last token, which predicts the target directly: the spec is the editing machinery, not
     // how far a random network's attention carries a fact.
     let subject_last = prompt.len() - 1;
-    Association { id: id.into(), kind, prompt, subject_last, target, phrasings: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
+    Association { id: id.into(), kind, prompt, subject_last, target, phrasings: Vec::new(), keep: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
 }
 
 fn settings() -> Settings {
@@ -114,4 +114,25 @@ fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
     let erased = edit(&mut m, &request(&erase, &s, &preserved), &mut |_| {}).expect("an erasure");
     assert_eq!(erased.report.before.efficacy, Some(0.0), "the target held before the erasure");
     assert_eq!(erased.report.after.efficacy, Some(1.0), "and no longer holds after it: {:?}", erased.report.associations[0].after.target);
+}
+
+/// A kept prompt constrains the solve: its target's log-probability moves far less than without it, and the
+/// inserted association still holds.
+#[test]
+fn a_kept_prompt_stays_where_it_was() {
+    let neighbour = Probe { prompt: vec![1, 2, 3, 6], target: vec![7] };
+    let shift = |keep: bool| {
+        let mut m = build();
+        let mut a = association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert);
+        a.neighbourhood = vec![neighbour.clone()];
+        if keep {
+            a.keep = vec![[neighbour.prompt.clone(), neighbour.target.clone()].concat()];
+        }
+        let s = settings();
+        let edited = edit(&mut m, &request(&[a], &s, &rows(12, 12, 4)), &mut |_| {}).expect("an edit");
+        assert_eq!(edited.report.after.efficacy, Some(1.0), "the association holds with or without the kept prompt");
+        edited.report.after.neighbourhood_logprob_shift.expect("a neighbourhood")
+    };
+    let (free, kept) = (shift(false), shift(true));
+    assert!(kept < 0.1 * free, "the kept prompt moved {kept} against {free} without the constraint");
 }

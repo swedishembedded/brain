@@ -43,6 +43,7 @@ One line of JSON per fact:
 | `kind` | `"insert"` (default: the prompt should continue with the target, whether the fact is new or replaces what the model said) or `"erase"` (it should stop doing so) |
 | `paraphrases` | other prompts, with or without `{}`, that should change with it; measured, not edited |
 | `neighbourhood` | prompts about other subjects, each with the target the model gives today, that must not change; measured |
+| `keep` | texts whose outputs the edit must leave where they are, at every position: constraints on the solve, not measured (use them to keep an erasure from spreading to related subjects) |
 | `id` | a name for the report (default: the line number) |
 
 Prompts are plain text continuations, scored without the chat template.

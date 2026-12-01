@@ -33,7 +33,9 @@
 //! edit that generalizes to more. `kind` is `"insert"` (the default: the prompt should
 //! continue with the target) or `"erase"` (it should stop doing so).
 //! Paraphrases (with or without `{}`) should change too; neighbourhood prompts
-//! should not. Prompts are scored as plain text continuations, without the
+//! should not (both are measured only). `keep` lists texts whose outputs the
+//! edit must leave where they are, at every position: they constrain the
+//! solve, which is how an erasure is kept from spreading to related subjects. Prompts are scored as plain text continuations, without the
 //! chat template.
 //!
 //! **What runs** ([`modelopt::edit`]): the base is built trainable in fp32,
@@ -134,6 +136,8 @@ struct AssociationRecord {
     paraphrases: Vec<String>,
     #[serde(default)]
     neighbourhood: Vec<ProbeRecord>,
+    #[serde(default)]
+    keep: Vec<String>,
 }
 
 /// The target as it continues a prompt: with a separating space unless one side already has whitespace.
@@ -183,7 +187,8 @@ fn encode_association(tok: &dyn Tokenizer, rec: AssociationRecord, line: usize) 
     };
     let paraphrases = rec.paraphrases.iter().map(|p| probe(p.replace("{}", &rec.subject), &rec.target)).collect::<std::result::Result<_, _>>()?;
     let neighbourhood = rec.neighbourhood.iter().map(|n| probe(n.prompt.clone(), &n.target)).collect::<std::result::Result<_, _>>()?;
-    Ok(Association { id: rec.id.unwrap_or_else(|| format!("line {line}")), kind: rec.kind, prompt, subject_last, target, phrasings, paraphrases, neighbourhood })
+    let keep = rec.keep.iter().map(|k| tok.encode(k)).collect();
+    Ok(Association { id: rec.id.unwrap_or_else(|| format!("line {line}")), kind: rec.kind, prompt, subject_last, target, phrasings, paraphrases, neighbourhood, keep })
 }
 
 /// Read and encode an associations file.

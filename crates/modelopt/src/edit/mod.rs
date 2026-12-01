@@ -89,8 +89,11 @@ pub struct Association {
     pub phrasings: Vec<Phrasing>,
     /// Other prompts that should change with it (the same target), measured only.
     pub paraphrases: Vec<Probe>,
-    /// Prompts about other subjects that should not change (each with its own target).
+    /// Prompts about other subjects that should not change (each with its own target), measured only.
     pub neighbourhood: Vec<Probe>,
+    /// Prompts whose outputs the edit must leave where they are: every position's key is solved for with no
+    /// change, as an earlier group's keys are. Not measured; the neighbourhood is what shows the effect.
+    pub keep: Vec<Vec<u32>>,
 }
 
 /// How an edit is computed. The default edits the band of layers [`Settings::default_layers`] names for the
@@ -417,6 +420,18 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
     let mut site_reports: Vec<SiteReport> = sites.iter().map(|s| SiteReport { site: s.0.clone(), solves: Vec::new(), moment_rows: moments.sites[&s.0].rows }).collect();
     // Per site: every edited key so far (kept in place by later groups), and the factors written.
     let mut kept_keys: Vec<Vec<f32>> = vec![Vec::new(); sites.len()];
+    // Every position of every kept prompt, keyed as the unedited model computes it.
+    let kept_rows: Vec<Sequence> = assocs.iter().flat_map(|a| a.keep.iter()).filter(|p| !p.is_empty()).map(|p| Sequence::text(p)).collect();
+    shape.check(&kept_rows)?;
+    for part in kept_rows.chunks(shape.rows) {
+        let refs: Vec<&Sequence> = part.iter().collect();
+        shape.set(model, &refs);
+        let positions: Vec<(u32, u32)> = refs.iter().enumerate().flat_map(|(r, s)| (0..s.tokens.len() as u32).map(move |p| (r as u32, p))).collect();
+        let taps: Vec<Tap> = names.iter().map(|n| Tap::LinearInput(n)).collect();
+        for (kept, got) in kept_keys.iter_mut().zip(model.edit_seams().unwrap().capture(&taps, &positions)?) {
+            kept.extend(got);
+        }
+    }
     let mut factors: Vec<(Vec<f32>, Vec<f32>)> = vec![(Vec::new(), Vec::new()); sites.len()];
     let mut target_passes = 0u64;
     // A merged export of a bf16 base rounds the edited projections to bf16: measured only when they were bf16 values.
