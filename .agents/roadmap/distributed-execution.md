@@ -236,6 +236,23 @@ Scope: Running one training job as ranks across machines, and serving one model 
       upstream's served counters move only when a generation finishes; a live
       progress counter in `/v1/health` (decode steps) would let it be short.
 
+- [x] **An expert-parallel MoE layer forward (2026-12-01).** `model::moe::ep::moe_ep_fwd` runs one MoE layer whose
+      routed experts are split over the ranks of an expert group (rank `i` holds experts `[i E/P, (i+1) E/P)`,
+      `Grid::expert_shard`), model-agnostic over `model::moe`'s grouped forward: device routing (per-expert counts,
+      the rows gathered in expert = destination order), a fixed-size all-to-all of the counts, ONE host read per
+      layer (the counts, for the exchange's splits), the token rows over `all_to_all_v`, the received rows regrouped
+      by local expert on the device (`moe_ep_offsets`, `moe_ep_regroup`), the grouped GEMMs, and the outputs back
+      over the inverse exchange into the positions the one-device forward computes them at, combined by its kernel.
+      Lossless (no capacity factor), deterministic (sender, expert, token order), fp32 or bf16 payload (bf16 rows
+      whole 16-byte groups: `d_model` a multiple of 8, else refused, #625). The shared collective grew the exchange:
+      `Collective::all_to_all_v` (host, `HostCollective` in-process) and `all_to_all_v_device` (`JobCollective` over
+      NCCL), with `collective::all_to_all_v_buffers` taking the device path when there is one. Tests: in-process
+      (`crates/model/tests/it/moe_ep.rs`, CPU, wgpu and CUDA backends) and over NCCL as separate processes on 2 and 4
+      A100s (`nccl_job::{two,four}_ranks_expert_parallel_moe_equals_one_device_on_their_cards`): ragged token counts
+      (one rank none), experts no token selects (one rank's whole shard idle), several GEMM tiles per expert; fp32 is
+      bit-identical to the one-device grouped forward, bf16 bit-identical to the same operation over a one-rank group
+      and within 1/64 of the output's largest value of fp32.
+
 ## Decisions
 
 - The router is a mode of `brain serve` and a module of `apiserve`
@@ -305,6 +322,10 @@ Scope: Running one training job as ranks across machines, and serving one model 
   resumes through the logical tensors (`zero::read_logical`).
 
 ## Measured
+
+- **Expert-parallel MoE layer, one node of 4 A100s (2026-12-01):** the V4.1 routed-expert shape at 4096 tokens per
+  rank, 370 ms per layer (fp32 payload) against 1429 ms for one card over the 16384-token global batch (3.9x), the
+  exchanges 2-4 % of it; phases and method in `large-models.md` (Measured).
 
 - **Single-machine profile** (`make bench/distributed ARGS="--steps 3"`): a
   1-layer GPT (d_model 32, block 16, batch 2) on the CPU backend, 3 steps,
@@ -1550,4 +1571,10 @@ addresses onto `--job-plan`/`--job-rank`, brain reads no scheduler variable.
       coordinator validates today; a worker's own rank/length is checked
       locally).
 - [ ] Sharded optimizer state, and the tensor- and expert-parallel dimensions
-      whose groups `Grid` already addresses.
+      whose groups `Grid` already addresses. Expert parallelism has its forward (`model::moe::ep`, Delivered);
+      open there: the backward (the same two exchanges in reverse around a grouped backward, which one device lacks
+      too), the per-layer host read of the counts (size the exchange on the device, or exchange a worst-case
+      bound), overlap of the exchanges with the shared expert and the next layer's attention, per-node dedup of a
+      token sent to several experts on one rank (today one row per (token, expert) pair, top-k rows per token), a
+      model's forward calling it with the `Grid`'s ep sub-group, the host-star transport (`NetworkCollective` has no
+      all-to-all), and the two-node run (cross-node all-to-all is adapter-bound, large-models.md).
