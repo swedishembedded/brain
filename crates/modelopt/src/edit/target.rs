@@ -84,12 +84,12 @@ fn norm(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
-/// Search `z` for every association at residual boundary `boundary`.
-pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, assocs: &[Association], settings: &Settings, on_step: &mut dyn FnMut(u32, f64)) -> Result<Vec<Found>, String> {
+/// Search `z` for every association at residual boundary `boundary`; also
+/// returns the forward-and-backward passes the search ran.
+pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, assocs: &[Association], settings: &Settings, on_step: &mut dyn FnMut(u32, f64)) -> Result<(Vec<Found>, u64), String> {
     let seqs = search_sequences(assocs, &settings.prefixes);
     shape.check(&seqs.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>())?;
     let d = model.edit_seams().ok_or("the model offers no edit seams")?.residual_width();
-    let scored_tokens: usize = seqs.iter().map(|(_, s)| s.scored().count()).sum();
 
     // The clean residual at every focus row, before anything is overridden.
     let mut h = vec![0.0f32; seqs.len() * d];
@@ -108,6 +108,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     let mut done = vec![false; assocs.len()];
     let mut loss = vec![f64::NAN; assocs.len()];
     let mut steps = vec![0u32; assocs.len()];
+    let mut passes = 0u64;
 
     let erasing = assocs.iter().any(|a| a.kind == Kind::Erase);
     if erasing {
@@ -121,7 +122,11 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
             let mut count = vec![0usize; assocs.len()];
             // An erasure's largest first-token probability over its sequences.
             let mut first = vec![0.0f64; assocs.len()];
-            for (c, chunk) in seqs.chunks(shape.rows).enumerate() {
+            // Only the sequences of associations still searching: a converged one's vector no longer moves.
+            let active: Vec<usize> = (0..seqs.len()).filter(|&i| !done[seqs[i].0]).collect();
+            let active_tokens: usize = active.iter().map(|&i| seqs[i].1.scored().count()).sum();
+            for part in active.chunks(shape.rows) {
+                let chunk: Vec<&(usize, Sequence)> = part.iter().map(|&i| &seqs[i]).collect();
                 // Pad to the override's fixed row count with copies of the first sequence, unscored: their rows get
                 // their own clean value and no gradient.
                 let mut refs: Vec<&Sequence> = chunk.iter().map(|(_, s)| s).collect();
@@ -131,21 +136,22 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                     refs.push(&pad);
                 }
                 let mut values = Vec::with_capacity(shape.rows * d);
-                for (r, _) in refs.iter().enumerate() {
-                    let s = c * shape.rows + r.min(real - 1);
+                for r in 0..refs.len() {
+                    let s = part[r.min(real - 1)];
                     let row = &h[s * d..(s + 1) * d];
                     if r < real {
                         let e = chunk[r].0;
                         values.extend(row.iter().zip(&delta[e * d..(e + 1) * d]).map(|(x, y)| x + y));
                     } else {
-                        values.extend_from_slice(&h[c * shape.rows * d..c * shape.rows * d + d]);
+                        values.extend_from_slice(&h[part[0] * d..(part[0] + 1) * d]);
                     }
                 }
                 shape.set(model, &refs);
+                passes += 1;
                 let seams = model.edit_seams().unwrap();
                 seams.write_override(&focus_positions(&refs), &values)?;
                 let objectives = model.token_objectives().ok_or("the model reports no per-token log-probabilities")?;
-                objectives.set_loss_denominator(scored_tokens as f32);
+                objectives.set_loss_denominator(active_tokens as f32);
                 model.zero_grads();
                 model.forward();
                 let lp = objectives.batch_token_logprobs();
@@ -221,11 +227,12 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     model.edit_seams_mut().unwrap().set_residual_override(None)?;
     outcome?;
 
-    Ok((0..assocs.len())
+    let found = (0..assocs.len())
         .map(|e| {
             let row = &h[first[e] * d..(first[e] + 1) * d];
             let dl = &delta[e * d..(e + 1) * d];
             Found { z: row.iter().zip(dl).map(|(x, y)| x + y).collect(), relative_shift: f64::from(norm(dl) / h_norm[e]), final_loss: loss[e], steps: steps[e] }
         })
-        .collect())
+        .collect();
+    Ok((found, passes))
 }

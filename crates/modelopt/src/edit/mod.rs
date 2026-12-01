@@ -456,9 +456,9 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
     for (g, chunk) in assocs.chunks(group).enumerate() {
         let clock = std::time::Instant::now();
-        let found = target::search(model, shape, top + 1, chunk, settings, &mut |step, loss| on_progress(Progress::Target { group: g, step, loss }))?;
+        let (found, passes) = target::search(model, shape, top + 1, chunk, settings, &mut |step, loss| on_progress(Progress::Target { group: g, step, loss }))?;
         let seqs = target::search_sequences(chunk, &settings.prefixes);
-        target_passes += found.iter().map(|f| u64::from(f.steps)).max().unwrap_or(0) * seqs.len().div_ceil(shape.rows) as u64;
+        target_passes += passes;
         timing.target_search += clock.elapsed().as_secs_f64();
 
         let clock = std::time::Instant::now();
