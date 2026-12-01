@@ -14,7 +14,9 @@
 //! [`ShardLayout`] is a flat, deterministic partition of the trained tensors: they are packed in backward order
 //! (last tensor first, the order a backward pass completes them) into **units** of at most a cap of elements, each
 //! member starting on a multiple of the alignment (two for bf16, so a copy moves whole 32-bit words). A unit's flat
-//! vector is padded to a multiple of `world * align` elements and rank `r` owns its slice `r` of every unit. The
+//! vector is padded with zeros so each rank's slice is a whole number of 16-byte chunks ([`CHUNK_WORDS`]:
+//! NCCL reduce-scatters bf16 at half speed otherwise, knowledge #625), and rank `r` owns its slice `r` of every unit;
+//! the padding belongs to no tensor, so it is reduced and updated as zeros and never read back as a parameter. The
 //! layout is a pure function of the tensors' names, sizes and element types, the cap and the world size, so every
 //! rank computes the same one, and a checkpoint records it: loading into another world size reassembles the logical
 //! tensors from it ([`read_logical`]) and slices them again.
@@ -122,7 +124,7 @@ impl Sharding {
 pub const DEFAULT_UNIT_ELEMS: u64 = 32 << 20;
 
 mod layout;
-pub use layout::{Piece, ShardLayout, Unit};
+pub use layout::{Piece, ShardLayout, Unit, CHUNK_WORDS};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod checkpoint;

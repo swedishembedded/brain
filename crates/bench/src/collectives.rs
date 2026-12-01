@@ -16,10 +16,12 @@
 //! device: CUDA events recorded on the communicator's stream around a batch of the operation run back to back (one
 //! for a large size), divided by the batch, so a small message's time is the collective's, not the host's polling or
 //! the ranks' arrival skew (`config.timing` says which clock a run used). Sizes follow the usual collective-benchmark convention: the whole buffer of an
-//! all-reduce or broadcast, the gathered (all-gather) or scattered (reduce-scatter) buffer of the others. Algorithm
-//! bandwidth is that size over the slowest rank's median time; bus bandwidth scales it by the bytes each link carries
-//! (`2 (n - 1) / n` for an all-reduce, `(n - 1) / n` for a gather or scatter, `1` for a broadcast), so it compares
-//! with the link's own rate.
+//! all-reduce or broadcast, the gathered (all-gather) or scattered (reduce-scatter) buffer of the others. A size is
+//! used as given, never padded, so the bench measures the library itself: a per-rank chunk that is not a multiple of
+//! 16 bytes takes NCCL's slow bf16 reduce-scatter path, which the sharded optimizer's layout pads around (knowledge
+//! #625). Algorithm bandwidth is that size over the slowest rank's median time; bus bandwidth scales it by the bytes
+//! each link carries (`2 (n - 1) / n` for an all-reduce, `(n - 1) / n` for a gather or scatter, `1` for a
+//! broadcast), so it compares with the link's own rate.
 //!
 //! Every operation is also checked against a reference the host computes from the same exactly representable inputs,
 //! on every rank. Rank 0 writes ONE result document: hardware (hosts, cards), software (brain's version - the

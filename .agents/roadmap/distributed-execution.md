@@ -290,7 +290,8 @@ Scope: Running one training job as ranks across machines, and serving one model 
   RNG streams, kernel choice and accumulation order are part of the contract.
 - Sharded training (C3) shards by **unit**, not by tensor and not by one global
   flat vector: the trained tensors are packed in backward order into units under
-  a cap (`model::zero::DEFAULT_UNIT_ELEMS`), each unit padded to `world * align`
+  a cap (`model::zero::DEFAULT_UNIT_ELEMS`), each unit padded with zeros so every
+  rank's slice is whole 16-byte groups (`model::zero::CHUNK_WORDS`, knowledge #625)
   and rank r owning slice r of every unit. One staging buffer of the largest unit
   serves every reduce-scatter and all-gather, a rank's state is the same size on
   every rank (within one quantum per unit), and the unit is also the natural
