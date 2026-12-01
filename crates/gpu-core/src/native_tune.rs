@@ -235,7 +235,9 @@ brain_roof_read(const unsigned int* params, const uint4* data, unsigned int* out
 }
 "#,
 };
-/// Every native probe kernel this crate compiles at run time, outside the kernel catalogue the AOT build covers.
+/// Every native probe kernel this crate compiles at run time, outside the kernel catalogue the AOT build covers. Only
+/// the test that compiles each one for every target it claims reads the list.
+#[cfg(test)]
 pub(crate) const NATIVE_PROBES: [&kernels_cuda::CudaKernel; 4] =
     [&crate::device_rates::STREAM_COPY, &crate::device_rates::STREAM_TRIAD, &ROOF_READ, &ROOF_MMA_S8];
 pub(crate) const ROOF_BINDINGS: &[backend_api::BindKind] = &[backend_api::BindKind::Uniform, backend_api::BindKind::StorageRead, backend_api::BindKind::StorageReadWrite];
