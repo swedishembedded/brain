@@ -100,15 +100,15 @@ fn a_version_answers_as_a_server_of_its_weights_does_and_names_itself() {
     let (a, b) = (qwen3::init_weights(&cfg(), 7), qwen3::init_weights(&cfg(), 8));
     let served = f.resident(&f.file("base", &a));
     let exec = executor(vec![served.clone()]);
-    let versions = WeightVersions::new(served.clone(), exec.clone(), 2);
+    let versions = WeightVersions::new(served.clone(), exec.clone());
 
     let plain_a = executor(vec![f.resident(&f.file("a", &a))]);
     let plain_b = executor(vec![f.resident(&f.file("b", &b))]);
     let (want_a, want_b) = (text(&ask(&plain_a, BASE)), text(&ask(&plain_b, BASE)));
     assert_ne!(want_a, want_b, "the fixture must tell the two weight sets apart");
 
-    let v1 = versions.publish(ID, f.snapshot("snap-a", &a), provenance(1)).expect("v1");
-    let v2 = versions.publish(ID, f.snapshot("snap-b", &b), provenance(2)).expect("v2");
+    let v1 = versions.publish(ID, f.snapshot("snap-a", &a), provenance(1), 2).expect("v1");
+    let v2 = versions.publish(ID, f.snapshot("snap-b", &b), provenance(2), 2).expect("v2");
     assert_eq!((v1.id.as_str(), v1.version, v2.id.as_str(), v2.version), ("Qwen/Tiny:lab:policy:v1", 1, "Qwen/Tiny:lab:policy:v2", 2));
 
     let (got_1, got_2, got_base) = (ask(&exec, &v1.id), ask(&exec, &v2.id), ask(&exec, BASE));
@@ -130,8 +130,8 @@ fn a_withdrawn_version_is_unknown_and_the_retained_ones_keep_answering() {
     let weights: Vec<Weights> = (7..10).map(|seed| qwen3::init_weights(&cfg(), seed)).collect();
     let served = f.resident(&f.file("base", &weights[0]));
     let exec = executor(vec![served.clone()]);
-    let versions = WeightVersions::new(served.clone(), exec.clone(), 2);
-    let ids: Vec<String> = weights.iter().enumerate().map(|(i, w)| versions.publish(ID, f.snapshot(&format!("snap-{i}"), w), provenance(i as u32)).expect("a version").id).collect();
+    let versions = WeightVersions::new(served.clone(), exec.clone());
+    let ids: Vec<String> = weights.iter().enumerate().map(|(i, w)| versions.publish(ID, f.snapshot(&format!("snap-{i}"), w), provenance(i as u32), 2).expect("a version").id).collect();
 
     let err = exec.run_blocking(&ids[0], "generate", sampled(), |_| {}).unwrap_err();
     assert!(err.contains("no model"), "{err}");

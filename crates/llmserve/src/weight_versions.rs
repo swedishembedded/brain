@@ -24,7 +24,7 @@
 //! * **A KV block is never reused across versions.** Each resident builds an instance of its own, with its own paged
 //!   pool and prefix cache, keyed by the version's id: there is no shared structure for a block of one version to
 //!   be found in by another.
-//! * **Retention.** At most `retain` versions of an id are served; publishing past it withdraws the oldest. Its
+//! * **Retention.** At most the `retain` a publication names are served; publishing past it withdraws the oldest. Its
 //!   instance goes when its last job is done ([`residency`]'s retirement), and the snapshot files go when the
 //!   resident is dropped ([`Snapshot`]).
 //!
@@ -119,14 +119,13 @@ struct Line {
 pub struct WeightVersions {
     host: Arc<dyn WeightHost>,
     executor: Executor,
-    retain: usize,
     lines: Mutex<HashMap<String, Line>>,
 }
 
 impl WeightVersions {
-    /// Versions served on `executor` (the one `host`'s residents are registered with), `retain` of each id at a time.
-    pub fn new(host: Arc<dyn WeightHost>, executor: Executor, retain: usize) -> WeightVersions {
-        WeightVersions { host, executor, retain: retain.max(1), lines: Mutex::new(HashMap::new()) }
+    /// Versions served on `executor`, the one `host`'s residents are registered with.
+    pub fn new(host: Arc<dyn WeightHost>, executor: Executor) -> WeightVersions {
+        WeightVersions { host, executor, lines: Mutex::new(HashMap::new()) }
     }
 
     /// The id version `version` of `id` is served under: `id:v<version>`.
@@ -135,7 +134,7 @@ impl WeightVersions {
     }
 
     /// Serve the weights in `snapshot` as the next version of `id` (`<vendor>/<repo>:<owner>:<name>`), and withdraw the
-    /// versions beyond the retention; returns the identity every reply from the version names. The version is
+    /// versions beyond `retain` (at least one); returns the identity every reply from the version names. The version is
     /// listed, and takes requests, when this returns. Weights the newest version already holds are not served again:
     /// their identity is returned and `snapshot` is released.
     ///
@@ -143,7 +142,7 @@ impl WeightVersions {
     ///
     /// `id` does not make an adapter-shaped version id, the snapshot holds no weights, or the host cannot serve
     /// them; the versions served before stay served and unchanged.
-    pub fn publish(&self, id: &str, snapshot: Arc<Snapshot>, provenance: Option<Provenance>) -> Result<AdapterIdentity, String> {
+    pub fn publish(&self, id: &str, snapshot: Arc<Snapshot>, provenance: Option<Provenance>, retain: usize) -> Result<AdapterIdentity, String> {
         let digest = snapshot.digest()?;
         // Held across the whole publication: two publications of one id are ordered, and a version's number is its
         // place in that order.
@@ -166,12 +165,19 @@ impl WeightVersions {
         self.executor.register(model);
         line.newest = Some((digest, version));
         line.served.push_back(versioned);
-        while line.served.len() > self.retain {
+        while line.served.len() > retain.max(1) {
             if let Some(oldest) = line.served.pop_front() {
                 self.executor.unregister(&oldest);
             }
         }
         Ok(identity)
+    }
+
+    /// The identity of the newest version of `id`, when one is served.
+    pub fn newest(&self, id: &str) -> Option<AdapterIdentity> {
+        let lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = lines.get(id)?.served.back()?;
+        self.executor.served_adapter(newest)
     }
 
     /// The ids of the versions of `id` served now, oldest first.

@@ -98,6 +98,7 @@ impl Instance for Decoder {
 }
 
 struct Rig {
+    retain: usize,
     exec: Executor,
     versions: WeightVersions,
     watch: Arc<Watch>,
@@ -109,8 +110,8 @@ fn rig(tag: &str, retain: usize) -> Rig {
     let mut budgets = Budgets::new();
     budgets.set(Device::Cpu, 1 << 30, 0);
     let exec = Executor::start(Vec::new(), budgets, Policy::default());
-    let versions = WeightVersions::new(Arc::new(Host(watch.clone())), exec.clone(), retain);
-    Rig { exec, versions, watch, dir: brain_testutil::Scratch::dir(&format!("brain-llmserve-weight-versions-{tag}")) }
+    let versions = WeightVersions::new(Arc::new(Host(watch.clone())), exec.clone());
+    Rig { retain, exec, versions, watch, dir: brain_testutil::Scratch::dir(&format!("brain-llmserve-weight-versions-{tag}")) }
 }
 
 impl Rig {
@@ -123,7 +124,7 @@ impl Rig {
     }
 
     fn publish(&self, name: &str, bytes: &[u8]) -> Result<AdapterIdentity, String> {
-        self.versions.publish(ID, self.snapshot(name, bytes), Some(Provenance { run: "run".into(), epoch: 1, update: 1, base_digest: "sha256:base".into() }))
+        self.versions.publish(ID, self.snapshot(name, bytes), Some(Provenance { run: "run".into(), epoch: 1, update: 1, base_digest: "sha256:base".into() }), self.retain)
     }
 
     fn ask(&self, model: &str, prompt: &str) -> Receiver<ActionResult> {
@@ -230,7 +231,7 @@ fn a_publication_the_host_refuses_leaves_the_served_versions_as_they_were() {
     let err = rig.publish("bad", b"unservable").unwrap_err();
     assert!(err.contains("not one this host serves"), "{err}");
     std::fs::create_dir_all(rig.dir.join("empty")).unwrap();
-    assert!(rig.versions.publish(ID, Snapshot::own(rig.dir.join("empty")), None).unwrap_err().contains("no weights"), "a directory with no weights is refused");
+    assert!(rig.versions.publish(ID, Snapshot::own(rig.dir.join("empty")), None, 2).unwrap_err().contains("no weights"), "a directory with no weights is refused");
     assert_eq!(rig.versions.served(ID), vec![v1.id.clone()]);
     assert_eq!(rig.publish("s2", b"weights two").unwrap().version, 2, "a refusal used no version number");
 }
@@ -238,6 +239,6 @@ fn a_publication_the_host_refuses_leaves_the_served_versions_as_they_were() {
 #[test]
 fn an_id_that_is_not_an_adapter_shaped_reference_is_refused_by_name() {
     let rig = rig("shape", 2);
-    let err = rig.versions.publish("not an id", rig.snapshot("s1", b"weights one"), None).unwrap_err();
+    let err = rig.versions.publish("not an id", rig.snapshot("s1", b"weights one"), None, 2).unwrap_err();
     assert!(err.contains("not an id"), "{err}");
 }
