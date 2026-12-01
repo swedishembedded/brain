@@ -35,7 +35,9 @@ Envelope (schema_version 1):
   payload         dict (absent only when status is registered)
 Optional: model_revision, seed, uncertainty, supersedes, superseded_by, notes.
 
-Rules beyond the field types: `verified` needs at least
+Rules beyond the field types: a payload report that names the commit that
+measured it (software.commit) must agree with brain_commit, and one measured by
+a build of a dirty tree cannot be verified; `verified` needs at least
 VERIFIED_MIN_RUNS independent runs (a single run is a pilot); `superseded`
 needs `superseded_by` naming an existing record, and that record's
 `supersedes` must point back; every artifact digest is 64 hex characters.
@@ -78,6 +80,16 @@ def load(data):
     return out
 
 
+def payload_reports(payload):
+    """The brain reports in a payload: the payload itself, or each value of a
+    payload that maps names to reports. (name suffix, report) pairs."""
+    if not isinstance(payload, dict):
+        return []
+    if "software" in payload or "kind" in payload:
+        return [("", payload)]
+    return [(f" {k!r}", v) for k, v in payload.items() if isinstance(v, dict)]
+
+
 def problems(path, r, all_ids):
     bad = []
     for k, t in REQUIRED.items():
@@ -102,6 +114,12 @@ def problems(path, r, all_ids):
             bad.append("a measured record names the brain commit that produced it")
         if not isinstance(r.get("payload"), dict):
             bad.append("a measured record carries its payload")
+    for name, rep in payload_reports(r.get("payload")):
+        stamped = (rep.get("software") or {}).get("commit")
+        if isinstance(stamped, str) and isinstance(commit, str) and not stamped.startswith(commit):
+            bad.append(f"brain_commit {commit} is not the commit {stamped[:12]} the report{name} names")
+        if (rep.get("software") or {}).get("dirty") is True and st == "verified":
+            bad.append(f"the report{name} was measured by a build of a dirty tree: a pilot at most")
     if st == "verified" and int(r["methodology"].get("independent_runs", 0)) < VERIFIED_MIN_RUNS:
         bad.append(f"verified needs >= {VERIFIED_MIN_RUNS} independent runs (one run is a pilot)")
     if not r["command"]:
