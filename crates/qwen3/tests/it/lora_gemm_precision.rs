@@ -166,3 +166,34 @@ fn the_fit_options_gemm_precision_reaches_the_built_model() {
     let direct = Qwen::new_shard_gemm(cfg.clone(), 1, 12, &init, true, qwen3::Shard::whole(cfg.n_layers as usize), GemmPrecision::Auto);
     assert_eq!(built(GemmPrecision::Auto).gemm_report(), direct.gemm_report(), "the default run must record what the direct build with the same choice records");
 }
+
+/// Step time of the fused tier against the pinned reference on Qwen3-0.6B's widths (four layers, rank-16 LoRA on the
+/// attention projections, 256 rows). A developer sweep: `--ignored --nocapture` on an otherwise idle card.
+#[test]
+#[ignore = "a timing sweep: run alone on an idle card"]
+fn the_fused_tier_step_time_against_the_reference() {
+    if brain_testutil::gpu_tests_skipped() {
+        return;
+    }
+    let cfg = QwenConfig { vocab: 4096, n_layers: 4, block_size: 256, lora: Some(LoraCfg::attn(16, 32.0)), ..QwenConfig::qwen3_0_6b() };
+    let t = cfg.block_size;
+    let init = weights(&cfg);
+    let tokens: Vec<u32> = (0..t).map(|i| (i * 7 + 3) % cfg.vocab).collect();
+    let targets: Vec<u32> = (0..t).map(|i| (i * 7 + 10) % cfg.vocab).collect();
+    for precision in [GemmPrecision::Fp32Reference, GemmPrecision::Auto] {
+        let m = Qwen::new_shard_gemm(cfg.clone(), 1, t, &init, true, qwen3::Shard::whole(cfg.n_layers as usize), precision);
+        m.set_batch(&tokens, &targets);
+        let mut best = f64::INFINITY;
+        for rep in 0..6 {
+            let start = std::time::Instant::now();
+            m.zero_grads();
+            m.forward();
+            m.backward();
+            m.gpu.poll_wait();
+            if rep > 0 {
+                best = best.min(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        println!("{precision:?} ({:?}): forward + backward of {t} rows: {best:.1} ms, {:.0} rows/s", m.gemm_report().0, f64::from(t) / best * 1e3);
+    }
+}

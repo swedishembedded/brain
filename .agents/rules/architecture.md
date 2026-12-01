@@ -23,7 +23,11 @@ the fallback; it is never the only path:
   queried capability through the gpu-core provider seam (cuBLAS TF32/bf16 for
   GEMMs, fp16 `mma` in paged flash prefill, int8 tensor-core GEMM); the fp32
   WGSL/CUDA-core path is what a gradient check or parity gate pins
-  (`GemmPrecision::Fp32Reference`).
+  (`GemmPrecision::Fp32Reference`). A training build on a CUDA device without
+  tensor cores takes `GemmPath::Fp32Fma` instead of the two-rounding kernels:
+  fused multiply-adds, with a launch that fills the card chosen per shape
+  (`Gpu::set_fp32_gemm`, `LibraryGemmProvider::for_training`); serving and the
+  pinned reference tier keep the bit-exact kernels.
 - **Training state is fp32 today**: `paramstore` holds weight, gradient and
   Adam moments as fp32 buffers, `optim::offload` keeps fp32 host moments, and
   placement charges 4 bytes per element except packed int8. A frozen base may

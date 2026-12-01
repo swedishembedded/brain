@@ -74,6 +74,33 @@ new path's largest difference from the old (loss relative, log-probabilities abs
 | D2 | `--activations` help lists exactly `SavedPolicy::ACTIVATIONS_CHOICES` | test `cli` `the_activations_help_names_what_the_parser_accepts` | | done |
 | C1 | CPU fast paths fan out by work (`par::items_mut`/`spans_mut`/`for_each_index`, grain `par::MIN_TASK_WORK`) instead of one rayon task per row (knowledge #535) | split is bit-identical: test `backend-cpu` `row_kernels_give_the_same_bits_on_any_pool`; `qwen3` `step_parity` and `rl` `kto_step_parity` green | `brain` `decision_promote` on a 288-core node: 1974 s before (during a concurrent build), 76 s after, CPU backend, `--test-threads=1`; test `par::tests::small_work_stays_on_one_thread_and_large_work_fans_out` | done; open: callers of `par::rows_mut`/`chunks_mut`/`map` with small items still split by item count (their per-item cost is the caller's to state) |
 
+## Training GEMMs on a device without tensor cores
+
+A Qwen3-0.6B LoRA (rank 16, fp32 base) step on a Tesla P40 spent about 80% of its kernel time in the bit-exact two-rounding
+128x128-tile GEMMs, and 62% of that in launches with far fewer blocks than the card has multiprocessors (the adapter's
+235x16 products: two to sixteen tiles, each walking the whole contraction).
+
+Landed: a training build on a CUDA device without tensor cores takes `GemmPath::Fp32Fma` under `GemmPrecision::Auto`
+(`LibraryGemmProvider::for_training`, `Ops::set_training_gemm_precision`, wired into the Qwen3 build). Its handles run
+`Fp32Gemm::Fma`: the forward, input-gradient and weight-gradient slots take the 128x128 fused tile while the output has a
+block per multiprocessor or the contraction is under 128 steps, else `matmul_f32_*split` (the contraction split over eight
+warps, fixed-order fold) and, for outputs too small even for that, `matmul_f32_*split_s`. Summation order is a function of
+the shape alone, so a result is identical across launches. `Fp32Reference` and serving keep the bit-exact `_reg` kernels.
+Gates: `gpu-core` `f32_train_gemm_native` (f64 oracle, determinism, grid fills the card), `qwen3` `lora_gemm_precision`,
+the `gradcheck` suite on a P40 under CUDA (190 passed).
+
+Indicative per-launch kernel times on a P40 (`f32_train_gemm_native --ignored training_gemm_launch_times`, reference
+then fused): x@A^T 235x1024x16 471 us to 15 us; dA 235x1024x16 112 us to 17 us; dB 235x16x2048 112 us to 17 us; base
+q forward 235x1024x2048 438 us to 263 us; base q input gradient 855 us to 342 us; base down forward 1248 us to 491 us;
+2048^3 forward 4220 us to 2507 us. One `finetune` step bench (`--lora 16 --base-format f32 --grad-accum 32 --max-block 512`,
+3 steps) reached 467 useful tokens/s after, against the 252 tokens/s measured on the old binary.
+
+Open: the other trainers that build an `Ops` (qwen35, qwen35moe, inkling2, ouro, ricursive) still call
+`set_gemm_precision` and keep the reference kernels; flux2's device trainer still asks for the fused kernels by name
+(`Fused::F32Fma`) and could take the handle setting instead; the split kernels reach about a third of the fused rate on
+mid-size products (shared-memory staging is not double-buffered); `f32_reg_native` binds windows at word offsets the
+device rejects (offsets must be multiples of 256 bytes), so its sliced cases fail independently of this work.
+
 ## Status
 
 - Done (lane E1, 2026-11-19): the tier-1 harness, A1, A2, A3, D1, D2 (table above).
