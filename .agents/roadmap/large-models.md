@@ -37,6 +37,19 @@ Scope: making brain execute models with hundreds of billions of parameters acros
 | 7 direct editing | expert-local edits with preservation measured | open |
 | 8 production | multi-day stability, scaling, recovery | open |
 
+## The GPU ladder for DeepSeek V4.1 Flash
+
+What each rung proves, and with what. Numbers are bytes from the inventory (`deepseek41.md`), not measurements.
+
+| rung | devices | what it proves | how |
+|---|---|---|---|
+| 0 | CPU / 1 GPU | every mechanism exact against the reference; the tiny model end to end; gradients | tiny-config goldens, gradcheck |
+| 1 | 1 GPU | the real model's forward is correct: per-layer activations and logits against the reference on real weights | layer streaming (`model::streamed::StreamedStore`, a window of layers resident): about 7.5 GB of packed weights per layer, one layer at a time; Engram tables read row by row from host or disk. Slow (every token re-reads every layer), so correctness only |
+| 1b | 1 GPU | LoRA/QLoRA learns on the real model; editing solves on real activations | the streamed trainer (`quantized-training.md` item D) over packed frozen weights |
+| 2 | 4 GPUs, one node | serving and adaptation at useful speed with no network | packed dense and expert weights resident (about 300 GB on 4x80 GB, tight: decided by measured headroom) or a resident hot set with the rest streamed over NVLink/PCIe; Engram tables (203 GB) in host memory, rows prefetched from token ids known ahead (ENG-13/15); EP/TP inside NVLink |
+| 3 | 8 GPUs, two nodes | cross-node expert parallelism, pipeline, gradient sharding | adapter-bound all-to-all (measured): expert placement that keeps selections local |
+| 4+ | 16, 32, ... | scaling and high concurrency, then full-parameter training | each step only after the previous rung is validated, and after asking before any large allocation |
+
 ## Work packages
 
 IDs are the program's (HW, DS, CK, DIST, MOE, ENG, ATT, CUDA, MEM, TRAIN, PEFT, RL, INF, SPEC, EDIT, QUANT, HPC, VER).
