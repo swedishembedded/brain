@@ -114,7 +114,7 @@ pub fn full_spec() -> ActionSpec {
         .param(ParamSpec::new("thinking", ParamType::Bool, "train the model to reason before it answers (off: trained for no-think mode)").default(json!(true)))
         .param(ParamSpec::new("arch", ParamType::Str, "the base's architecture when its directory carries no config.json to tell it by"))
         .param(optional_f("replay_share", "the share of draws that come from the replay sets in all, in (0, 1)", 0.0, 1.0))
-        .param(ParamSpec::new("train_precision", ParamType::Str, "what each trainable parameter, its gradient and its optimiser state are stored as, `key=value,...` (e.g. `state=int8,sr=on`); the default is fp32 everywhere. An unknown key or value is refused before anything loads"))
+        .param(ParamSpec::new("train_precision", ParamType::Str, "what each trainable parameter, its gradient and its optimiser state are stored as, `key=value,...` (e.g. `state=int8,sr=on`); the default is fp32 everywhere. `weights=bf16,projected=RANK,refresh=STEPS` forms the weight gradients in bases of RANK input directions refit every STEPS optimizer steps, for the architectures whose trainer runs it. An unknown key or value is refused before anything loads"))
         .param(install_param())
         .param(resume_key_param())
         .param(checkpoint_every_param())

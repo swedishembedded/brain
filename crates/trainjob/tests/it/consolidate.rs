@@ -129,7 +129,15 @@ fn a_full_fine_tune_checks_its_settings_before_it_is_queued() {
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 
-    for (bad, named) in [(json!({"train_precision": "weights=f32"}), "weights=f32"), (json!({"exit_entropy": 0.1}), "exit gates")] {
+    // Projected weight gradients are a part of the same precision value: the job takes them as it takes every other key.
+    let projected = run_action(&rig, FULL_ACTION, &full_spec(), json!({"base": BASE, "data": data, "validate_only": true, "max_block": 128, "train_precision": "weights=bf16,projected=4,refresh=8"}), &[], &frames).expect("the check").outputs;
+    assert_eq!((projected["status"].as_str(), projected["train_precision"].as_str()), (Some("valid"), Some("weights=bf16,projected=4,refresh=8")), "{projected}");
+    for (bad, named) in [
+        (json!({"train_precision": "weights=f32"}), "weights=f32"),
+        (json!({"train_precision": "weights=bf16,window=1,projected=4"}), "projected"),
+        (json!({"train_precision": "projected=4"}), "weights"),
+        (json!({"exit_entropy": 0.1}), "exit gates"),
+    ] {
         for validate_only in [true, false] {
             let mut params = json!({"base": BASE, "data": data, "max_block": 128, "validate_only": validate_only});
             params.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
