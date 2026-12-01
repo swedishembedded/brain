@@ -11,6 +11,7 @@
 
 const USAGE: &str = "\
 brain edit BASE --associations FILE --out DIR [options]
+brain edit BASE --donor DONOR --out DIR [--rank R]
 
   Write each association of FILE into the base's weights by a least-squares
   solve over a band of layers' MLP output projections that keeps the outputs
@@ -27,7 +28,8 @@ brain edit BASE --associations FILE --out DIR [options]
                       \"target\": \"120 MHz\", \"kind\": \"insert\"|\"erase\",
                       \"paraphrases\": [\"...{}...\"],
                       \"neighbourhood\": [{\"prompt\": \"...\", \"target\": \"...\"}],
-                      \"keep\": [\"text whose outputs must not change\"]}
+                      \"keep\": [\"text whose outputs must not change\"],
+                      \"recovery\": [\"another way to ask an erased fact\"]}
   --out DIR          where the adapter, statistics and report go.
   --preserve FILE    text whose outputs are kept (JSON Lines with a \"text\"
                      field, or plain lines). Default: the base writes some.
@@ -45,6 +47,11 @@ brain edit BASE --associations FILE --out DIR [options]
   --target-steps N   steps of the representation search (default 40).
   --target-clamp F   the largest representation change, as a share of the
                      residual's norm (default 1.5).
+  --donor DONOR      instead of associations: what DONOR (the base fine-tuned,
+                     a model id or a path) learned, as a low-rank adapter over
+                     the base: DIR/patch.safetensors and DIR/patch.json (the
+                     share of each linear's difference the rank keeps).
+  --rank R           the donor patch's rank per linear (default 16).
   --merge            also fold the adapter into the base and write the edited
                      model to DIR/checkpoint, in the base's own layout: a
                      checkpoint that needs no adapter to be served.
@@ -69,6 +76,8 @@ struct Args {
     target_clamp: Option<f32>,
     models_dir: Option<String>,
     merge: bool,
+    donor: Option<String>,
+    rank: Option<usize>,
 }
 
 fn parse(argv: &[String]) -> Result<Args, String> {
@@ -98,6 +107,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--target-clamp" => a.target_clamp = Some(number(&need(&mut i, "--target-clamp")?, "--target-clamp")?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
+            "--donor" => a.donor = Some(need(&mut i, "--donor")?),
+            "--rank" => a.rank = Some(number(&need(&mut i, "--rank")?, "--rank")?),
             "-h" | "--help" => return Err(String::new()),
             other if other.starts_with('-') => return Err(format!("brain edit: unknown option '{other}'")),
             other if a.base.is_empty() => a.base = other.to_string(),
@@ -164,6 +175,36 @@ fn report_progress(p: &brain::EditorProgress) {
     }
 }
 
+/// `brain edit BASE --donor DONOR`: the donor's difference from the base as an adapter.
+fn run_donor(args: &Args, donor: &str) -> ! {
+    let mut patch = brain::DonorPatch::from_pretrained(args.base.clone()).donor(donor);
+    if let Some(d) = &args.out {
+        patch = patch.out_dir(d);
+    }
+    if let Some(r) = args.rank {
+        patch = patch.rank(r);
+    }
+    if let Some(d) = &args.models_dir {
+        patch = patch.models_dir(d.clone());
+    }
+    match patch.run() {
+        Ok(o) => {
+            let r = &o.report;
+            println!("{} linears differ ({} unchanged); rank {} keeps {:.1}% of the difference", r.sites.len(), r.unchanged_sites, r.rank, r.energy_kept * 100.0);
+            if let Some(worst) = r.sites.iter().min_by(|a, b| a.energy_kept.total_cmp(&b.energy_kept)) {
+                println!("least kept: {} ({:.1}%)", worst.site, worst.energy_kept * 100.0);
+            }
+            println!("adapter: {} (over {})", o.adapter.display(), r.base);
+            println!("report: {}", o.report_path.display());
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("brain edit: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn rate(r: Option<f64>) -> String {
     r.map_or("-".to_string(), |v| format!("{:.1}%", v * 100.0))
 }
@@ -179,6 +220,9 @@ pub fn run_edit(argv: &[String]) -> ! {
             std::process::exit(if msg.is_empty() { 0 } else { 2 });
         }
     };
+    if let Some(donor) = &args.donor {
+        run_donor(&args, donor);
+    }
     let outcome = match editor(&args).run_with(report_progress) {
         Ok(o) => o,
         Err(e) => {
@@ -188,10 +232,10 @@ pub fn run_edit(argv: &[String]) -> ! {
     };
     let r = &outcome.report;
     println!("edited layers {:?} ({} associations, rank {} per layer)", r.settings.layers, r.associations.len(), outcome.rank);
-    println!("{:<24} {:>10} {:>10} {:>16}", "", "efficacy", "paraphrase", "neighbourhood kept");
+    println!("{:<24} {:>10} {:>10} {:>18} {:>18}", "", "efficacy", "paraphrase", "neighbourhood kept", "recovery resisted");
     for (label, rates) in [("before", Some(&r.before)), ("after", Some(&r.after)), ("after, merged in bf16", r.after_bf16.as_ref())] {
         if let Some(x) = rates {
-            println!("{label:<24} {:>10} {:>10} {:>16}", rate(x.efficacy), rate(x.paraphrase), rate(x.neighbourhood_kept));
+            println!("{label:<24} {:>10} {:>10} {:>18} {:>18}", rate(x.efficacy), rate(x.paraphrase), rate(x.neighbourhood_kept), rate(x.recovery_resisted));
         }
     }
     println!(

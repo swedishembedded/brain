@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use data::preference::EncodedTurn;
 use gpu_core::select::Dtype;
 use model::ops::TierPolicy;
-use modelopt::{Budget, EditFit, MeasureFit, Progress, PruneFit, PruneReport, PruneWidth, Report, SearchFit, Timing};
+use modelopt::{Budget, EditFit, MeasureFit, ReadLinearsFit, Progress, PruneFit, PruneReport, PruneWidth, Report, SearchFit, Timing};
 use rl::fit::{DistillFit, TeacherFit};
 use rl::objective::distill::{DistillConfig, DistillExample};
 use model::finetune::{AdapterLineage, CausalLmFit, ChatTrainer, LoraRequest, ModelFit, OptimizerState, PreferenceMargins, ScoredFit};
@@ -166,6 +166,8 @@ pub(crate) struct EditJob<'a> {
     pub request: modelopt::edit::EditRequest<'a>,
 }
 type EditFn = for<'j> fn(EditJob<'j>, &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited>;
+/// Every adapter site's weight of a checkpoint, in the architecture's own names.
+type ReadLinearsFn = fn(&Path, &FitOpts) -> std::io::Result<Vec<(model::adapter::LinearSite, Vec<f32>)>>;
 /// One distillation of a LoRA adapter over a frozen base held at `lora.base`.
 pub(crate) struct DistillJob<'a> {
     pub base: &'a Path,
@@ -241,6 +243,8 @@ pub(crate) struct ChatEntry {
     pub distill: DistillFn,
     /// A direct edit of the base's weights (associations written by a constrained solve), on its trainable build.
     pub edit: EditFn,
+    /// Every adapter site's weight of a checkpoint, read on the LoRA build over its fp32 frozen base.
+    pub read_linears: ReadLinearsFn,
 }
 
 impl ChatEntry {
@@ -276,6 +280,7 @@ impl ChatEntry {
             adapter_teacher: adapter_teacher::<T>,
             distill: distill::<T>,
             edit: edit::<T>,
+            read_linears: read_linears::<T>,
         }
     }
 }
@@ -418,6 +423,14 @@ fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::
     let fp32 = TierPolicy::uniform(Dtype::F32);
     T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
     fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))
+}
+
+/// The checkpoint `base` held as an fp32 frozen base (a rank-1 adapter that stays zero), its linears read out.
+fn read_linears<T: ChatTrainer>(base: &Path, opts: &FitOpts) -> std::io::Result<Vec<(model::adapter::LinearSite, Vec<f32>)>> {
+    let mut fit = ReadLinearsFit::default();
+    let fp32 = TierPolicy::uniform(Dtype::F32);
+    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
+    Ok(fit.linears)
 }
 
 fn distill<T: ChatTrainer>(job: DistillJob<'_>, control: FitControl<'_>) -> std::io::Result<FitReport> {

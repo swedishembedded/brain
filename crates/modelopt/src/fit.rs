@@ -51,6 +51,24 @@ impl ModelFit for SearchFit<'_> {
     }
 }
 
+/// Every adapter site's weight of the model a trainer builds, read to the host
+/// in the model's own names: what a donor patch compares two checkpoints by.
+#[derive(Default)]
+pub struct ReadLinearsFit {
+    /// `(site, weight [out, in])`, once the visit has run.
+    pub linears: Vec<(model::adapter::LinearSite, Vec<f32>)>,
+}
+
+impl ModelFit for ReadLinearsFit {
+    fn fit<M: Model>(&mut self, model: M) -> std::io::Result<(FitReport, M)> {
+        self.linears = model.adapter_sites().into_iter().map(|site| {
+            let w = model.read_weight(&site.name);
+            (site, w)
+        }).collect();
+        Ok((no_steps(f64::NAN), model))
+    }
+}
+
 /// A direct edit ([`crate::edit::edit`]) of the model a trainer builds. The
 /// model needs gradients for the target search: build it trainable. Its
 /// weights are left edited and nothing is stepped.
