@@ -6,7 +6,7 @@
 // services by sending an email to info@swedishembedded.com.
 
 //! Manifold-constrained hyper-connections as DeepSeek V4 computes them (`Block.hc_mixes` / `hc_pre` / `hc_post`,
-//! `hc_split_sinkhorn`; specification `.agents/roadmap/deepseek41.md` section 2): the residual stream of a token is
+//! `hc_split_sinkhorn`): the residual stream of a token is
 //! `hc` copies `X [hc, d]`, and every sublayer (attention, FFN) owns a mixer `fn [mix, hc d]`, `base [mix]`,
 //! `scale [3]` with `mix = (2 + hc) hc`.
 //!

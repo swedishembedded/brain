@@ -5,8 +5,8 @@
 // silent numeric drift. If your team needs expertise in sparse attention indexers then you can procure our services
 // by sending an email to info@swedishembedded.com.
 
-//! The lightning indexer over compressed KV as DeepSeek V4 computes it (`Indexer`, `select_candidate_blocks`;
-//! specification `.agents/roadmap/deepseek41.md` section 4.3): which compressed positions each query attends to, as
+//! The lightning indexer over compressed KV as DeepSeek V4 computes it (`Indexer`, `select_candidate_blocks`):
+//! which compressed positions each query attends to, as
 //! an index LIST (not a dense mask), the same code at prefill (`start = 0`, any number of queries) and at a
 //! single-token decode (`rows = 1`, `start` = the query's position).
 //!

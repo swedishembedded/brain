@@ -8,7 +8,7 @@
 //! Cross-layer sharing of compressed KV, index keys, candidate masks and index lists between a source layer and the
 //! layers that reuse it, declared once from a model's configuration instead of in model code.
 //!
-//! DeepSeek V4 (specification `.agents/roadmap/deepseek41.md` section 4.1, reference `SharedAttentionRuntime`,
+//! DeepSeek V4 (reference `SharedAttentionRuntime`,
 //! `model.py:1169-1183`) runs the stack in order with one slot per shared thing and "the most recent source wins":
 //!
 //! - a **KV source** (`kv_source_layers`) compresses its own KV and owns the index keys derived from it; every later
