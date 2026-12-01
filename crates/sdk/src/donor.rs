@@ -50,6 +50,15 @@ const OVERSAMPLE: usize = 8;
 /// Power iterations of the range finder.
 const POWER: u32 = 2;
 
+/// One site's factors, padded to the patch's one rank.
+struct PaddedPair {
+    name: String,
+    leaf: &'static str,
+    dims: (usize, usize),
+    a: Vec<f32>,
+    b: Vec<f32>,
+}
+
 /// One site of the patch.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PatchSite {
@@ -171,7 +180,7 @@ impl DonorPatch {
         }
         // One file carries one rank: a site whose dimensions cap it lower is padded with zero factors.
         let rank = patches.iter().map(|(_, p)| p.rank).max().unwrap_or(0);
-        let padded: Vec<(String, &'static str, (usize, usize), Vec<f32>, Vec<f32>)> = patches
+        let padded: Vec<PaddedPair> = patches
             .iter()
             .map(|(site, p)| {
                 let (out, inn) = (site.spec.out, site.spec.inn);
@@ -181,12 +190,12 @@ impl DonorPatch {
                 for o in 0..out {
                     b[o * rank..o * rank + p.rank].copy_from_slice(&p.b[o * p.rank..(o + 1) * p.rank]);
                 }
-                (site.name.clone(), site.leaf, (out, inn), a, b)
+                PaddedPair { name: site.name.clone(), leaf: site.leaf, dims: (out, inn), a, b }
             })
             .collect();
         std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
         let adapter = out_dir.join(PATCH_FILE);
-        let pairs: Vec<model::lora::device_adapter::PairToSave> = padded.iter().map(|(name, leaf, dims, a, b)| model::lora::device_adapter::PairToSave { base: name, leaf, dims: *dims, a, b }).collect();
+        let pairs: Vec<model::lora::device_adapter::PairToSave> = padded.iter().map(|p| model::lora::device_adapter::PairToSave { base: &p.name, leaf: p.leaf, dims: p.dims, a: &p.a, b: &p.b }).collect();
         model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, rank as u32, &pairs, "donor-patch", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
         let report = PatchReport { base: base_id, donor: donor_id, rank, sites, unchanged_sites: unchanged, energy_kept: if total > 0.0 { kept / total } else { 1.0 } };
         let report_path = out_dir.join(PATCH_REPORT_FILE);
