@@ -969,12 +969,13 @@ def install_hooks(model, M, args):
     model.engram_hash.register_forward_hook(out_hook("engram_hash"))
     model.norm.register_forward_hook(out_hook("norm"))
     model.head.register_forward_hook(in_out_hook("head"))
-    m0, m2 = model.mtp[0], model.mtp[-1]
-    m0.main_proj.register_forward_hook(in_out_hook(f"mtp.0.main_proj"))
-    m0.main_norm.register_forward_hook(out_hook(f"mtp.0.main_norm"))
-    m2.norm.register_forward_hook(out_hook(f"mtp.{len(model.mtp) - 1}.norm"))
-    m2.markov_head.register_forward_hook(out_hook(f"mtp.{len(model.mtp) - 1}.markov_head"))
-    m2.confidence_head.register_forward_hook(out_hook(f"mtp.{len(model.mtp) - 1}.confidence_head"))
+    if model.mtp:  # none in the real-weight dump's truncated stack
+        m0, m2 = model.mtp[0], model.mtp[-1]
+        m0.main_proj.register_forward_hook(in_out_hook(f"mtp.0.main_proj"))
+        m0.main_norm.register_forward_hook(out_hook(f"mtp.0.main_norm"))
+        m2.norm.register_forward_hook(out_hook(f"mtp.{len(model.mtp) - 1}.norm"))
+        m2.markov_head.register_forward_hook(out_hook(f"mtp.{len(model.mtp) - 1}.markov_head"))
+        m2.confidence_head.register_forward_hook(out_hook(f"mtp.{len(model.mtp) - 1}.confidence_head"))
     if model.vision is not None:
         model.vision.register_forward_hook(lambda mod, inp, out: REC.put("vision.in.patches", inp[0]))
         model.vision.patch_embed.register_forward_hook(out_hook("vision.patch_embed"))
