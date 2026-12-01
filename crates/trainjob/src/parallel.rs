@@ -98,8 +98,8 @@ impl JobRef {
         if plan.world_size > MAX_JOB_WORLD {
             return refused(format!("plan.world_size {} is more than {MAX_JOB_WORLD} ranks", plan.world_size));
         }
-        if plan.tp != 1 || plan.pp != 1 {
-            return refused("a served job trains data-parallel only: tp and pp must be 1".to_string());
+        if plan.tp != 1 || plan.pp != 1 || plan.cp != 1 || plan.ep != 1 {
+            return refused("a served job trains data-parallel only: tp, cp, pp and ep must be 1".to_string());
         }
         if !plan_may_shard && !plan.sharding.is_replicated() {
             return refused("this job trains replicas: plan.sharding must be replicated".to_string());

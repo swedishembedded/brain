@@ -62,8 +62,16 @@ pub struct JobPlan {
     pub tp: usize,
     /// Pipeline-parallel group size.
     pub pp: usize,
-    /// Data-parallel group size; `tp * pp * dp` must equal `world_size`.
+    /// Data-parallel group size; `tp * cp * pp * dp` must equal `world_size`.
     pub dp: usize,
+    /// Context-parallel group size (`1`, the default a plan leaves out, for none).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub cp: usize,
+    /// Expert-parallel group size: how many of the `dp * cp` replicas of each
+    /// tensor/pipeline slot split the experts between them (`1`, the default a
+    /// plan leaves out, for every replica holding every expert). Must divide `dp * cp`.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub ep: usize,
     /// Where rank 0 binds and every other rank connects (`host:port`).
     pub coordinator: String,
     /// How long the group waits for every rank to join.
@@ -98,6 +106,14 @@ fn default_bucket_mib() -> u32 {
     DEFAULT_BUCKET_MIB
 }
 
+fn one() -> usize {
+    1
+}
+
+fn is_one(n: &usize) -> bool {
+    *n == 1
+}
+
 fn is_default_bucket_mib(mib: &u32) -> bool {
     *mib == DEFAULT_BUCKET_MIB
 }
@@ -111,6 +127,8 @@ impl JobPlan {
             tp: 1,
             pp: 1,
             dp: world_size.max(1),
+            cp: 1,
+            ep: 1,
             coordinator: coordinator.into(),
             handshake_timeout_ms: DEFAULT_HANDSHAKE_TIMEOUT_MS,
             op_timeout_ms: DEFAULT_OP_TIMEOUT_MS,
@@ -127,11 +145,12 @@ impl JobPlan {
 
     /// The rank-to-coordinate grid the plan describes.
     pub fn grid(&self) -> Grid {
-        Grid::new(self.tp, self.pp, self.dp)
+        Grid::new(self.tp, self.pp, self.dp).with_cp(self.cp).with_ep(self.ep)
     }
 
     /// Check what every rank relies on before starting: a non-empty job,
-    /// a grid whose dimensions multiply to the world size, a coordinator that
+    /// a grid whose dimensions multiply to the world size and whose expert
+    /// size divides its replicas, a coordinator that
     /// can be dialled, and non-zero timeouts.
     pub fn validate(&self) -> Result<(), String> {
         if self.job.trim().is_empty() {
@@ -140,16 +159,18 @@ impl JobPlan {
         if self.world_size == 0 {
             return Err(format!("job {:?} has no ranks", self.job));
         }
-        if self.tp == 0 || self.pp == 0 || self.dp == 0 {
+        if self.tp == 0 || self.cp == 0 || self.pp == 0 || self.dp == 0 || self.ep == 0 {
             return Err(format!("job {:?} has a zero-sized parallelism dimension", self.job));
         }
-        let product = self.tp.saturating_mul(self.pp).saturating_mul(self.dp);
+        let product = self.tp.saturating_mul(self.cp).saturating_mul(self.pp).saturating_mul(self.dp);
         if product != self.world_size {
+            let cp = if self.cp == 1 { String::new() } else { format!(" x cp={}", self.cp) };
             return Err(format!(
-                "job {:?} is tp={} x pp={} x dp={} ({product} ranks) but declares world_size {}",
+                "job {:?} is tp={}{cp} x pp={} x dp={} ({product} ranks) but declares world_size {}",
                 self.job, self.tp, self.pp, self.dp, self.world_size
             ));
         }
+        self.grid().check().map_err(|e| format!("job {:?}: {e}", self.job))?;
         if !self.coordinator.contains(':') {
             return Err(format!("job {:?} coordinator {:?} is not host:port", self.job, self.coordinator));
         }
@@ -415,6 +436,39 @@ mod tests {
         plan.dp = 3;
         let err = plan.validate().expect_err("3 x 1 x 1 is not four ranks");
         assert!(err.contains("world_size 4"), "{err}");
+    }
+
+    /// Context and expert parallelism are left out of a plan that does not use
+    /// them, so every existing plan keeps the identity its ranks compare.
+    #[test]
+    fn a_plan_without_context_or_expert_parallelism_keeps_its_identity() {
+        let plan = JobPlan::new("run", 2, "127.0.0.1:7000");
+        assert!(!plan.identity().contains("\"cp\"") && !plan.identity().contains("\"ep\""), "{}", plan.identity());
+        let old = r#"{"job":"run","world_size":2,"tp":1,"pp":1,"dp":2,"coordinator":"127.0.0.1:7000","handshake_timeout_ms":1,"op_timeout_ms":1}"#;
+        let read: JobPlan = serde_json::from_str(old).unwrap();
+        assert_eq!((read.cp, read.ep), (1, 1));
+        let mut ep = plan.clone();
+        ep.ep = 2;
+        assert!(ep.identity().contains(r#""ep":2"#), "{}", ep.identity());
+        assert_ne!(ep.identity(), plan.identity(), "ranks that disagree on the expert layout are refused at join");
+    }
+
+    #[test]
+    fn a_plan_counts_context_ranks_and_needs_an_expert_size_that_divides_its_replicas() {
+        let mut plan = JobPlan::new("run", 8, "127.0.0.1:7000");
+        plan.dp = 4;
+        plan.cp = 2;
+        plan.validate().unwrap();
+        assert_eq!(plan.grid().world_size(), 8);
+        plan.ep = 8;
+        plan.validate().unwrap();
+        plan.ep = 3;
+        let err = plan.validate().expect_err("3 does not divide 4 x 2 replicas");
+        assert!(err.contains("ep=3"), "{err}");
+        plan.ep = 1;
+        plan.cp = 3;
+        let err = plan.validate().expect_err("1 x 3 x 1 x 4 is not 8 ranks");
+        assert!(err.contains("cp=3") && err.contains("world_size 8"), "{err}");
     }
 
     #[test]

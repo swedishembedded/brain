@@ -102,7 +102,10 @@ fn a_job_is_refused_at_the_door_for_a_secret_a_coordinator_or_a_plan_this_server
     assert!(outside.contains("outside the plan's 4 ranks"), "{outside}");
     let mut tp = plan4.clone();
     (tp["tp"], tp["dp"]) = (json!(2), json!(2));
-    assert!(refused(with_job(params(&first, 2), &tp, 2, &digest)).contains("tp and pp must be 1"));
+    assert!(refused(with_job(params(&first, 2), &tp, 2, &digest)).contains("tp, cp, pp and ep must be 1"));
+    let mut ep = plan4.clone();
+    ep["ep"] = json!(2);
+    assert!(refused(with_job(params(&first, 2), &ep, 2, &digest)).contains("tp, cp, pp and ep must be 1"));
     let mut unknown = plan4.clone();
     unknown["extra"] = json!(1);
     assert!(refused(with_job(params(&first, 2), &unknown, 2, &digest)).contains("unknown field"));
