@@ -239,6 +239,8 @@ pub struct PolicyGradientFit<'a, 'c> {
     config: PolicyGradientConfig,
     opts: &'a FitOpts,
     control: Option<FitControl<'c>>,
+    /// Where the finished model is written, when the run trains the model's own weights and so has no adapter to save.
+    out: Option<&'a std::path::Path>,
     stats: Option<PolicyGradientStats>,
 }
 
@@ -250,7 +252,14 @@ impl<'a, 'c> PolicyGradientFit<'a, 'c> {
 
     /// The fit over `source`.
     pub fn over(source: RolloutSource<'a>, config: PolicyGradientConfig, opts: &'a FitOpts, control: FitControl<'c>) -> PolicyGradientFit<'a, 'c> {
-        PolicyGradientFit { source, config, opts, control: Some(control), stats: None }
+        PolicyGradientFit { source, config, opts, control: Some(control), out: None, stats: None }
+    }
+
+    /// Write the finished model (a run over the model's own weights) to `out`, as a supervised full fine-tune does.
+    #[must_use]
+    pub fn saving_to(mut self, out: &'a std::path::Path) -> Self {
+        self.out = Some(out);
+        self
     }
 
     /// What the run measured, after it ran (interrupted or not); `None` before.
@@ -270,13 +279,13 @@ impl ModelFit for PolicyGradientFit<'_, '_> {
         match &self.source {
             RolloutSource::Prepared(dir) => {
                 let mut objective = ExternalPolicyGradient::open(dir, self.opts, self.config)?;
-                let result = fit_controlled(model, &mut objective, self.opts, None, control);
+                let result = fit_controlled(model, &mut objective, self.opts, self.out, control);
                 self.stats = Some(objective.into_stats());
                 result
             }
             RolloutSource::Stream(feed) => {
                 let mut objective = StreamedPolicyGradient::new(Arc::clone(feed), self.config, self.opts.batch_size.max(1) as usize).map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why))?;
-                let result = fit_controlled(model, &mut objective, self.opts, None, control);
+                let result = fit_controlled(model, &mut objective, self.opts, self.out, control);
                 self.stats = Some(objective.into_stats());
                 result
             }

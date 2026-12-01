@@ -477,6 +477,19 @@ impl model::training_plan::PlanCheck for PolicyGradientConfig {
 }
 
 impl PolicyGradientConfig {
+    /// Refuse what a run that trains the base's own weights cannot honour. A KL to a reference policy and the start-of-run
+    /// behaviour proxy are policies of an earlier step, read back under frozen weights: an adapter freezes them by
+    /// switching itself off, and the base's own weights, once a step has moved them, are gone.
+    pub fn validate_direct_weights(&self) -> Result<(), String> {
+        if self.loss.wants_reference() {
+            return Err(format!("kl_beta {} and log_kl {} measure a KL to a reference policy, which a run training the base's own weights cannot freeze; set kl_beta 0 and log_kl false", self.loss.kl_beta, self.loss.log_kl));
+        }
+        if self.behaviour == BehaviourSource::StartOfRunProxy {
+            return Err("behaviour \"start_of_run_proxy\" scores the rollouts under the policy the run started from, which a run training the base's own weights cannot freeze; record the sampler's log-probabilities with the rollouts (behaviour \"recorded\")".to_string());
+        }
+        Ok(())
+    }
+
     /// Refuse a setting that has no meaning.
     pub fn validate(&self) -> Result<(), String> {
         self.loss.validate().map_err(|refusal| refusal.why)?;

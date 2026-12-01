@@ -51,11 +51,13 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::finetune::{base_digest, block_for, digest, fit_opts, mix_rows, resolve_seed, tokenizer_and_template, Asked, Mix};
+use crate::finetune::{base_digest, block_for, check_rollout_records, check_rollouts_together, digest, fit_opts, mix_rows, resolve_seed, tokenizer_and_template, Asked, Mix, PolicyGradientOutcome};
+use data::chat::ChatSample;
 use model::training::Capability;
 use model::zero::Sharding;
 
-use crate::{CancelToken, Device, Error, FineTuneProgress, FineTuneStatus, Result};
+use crate::rollout_stream::{RolloutStream, RolloutStreamSpec, StreamBase, StreamRef};
+use crate::{CancelToken, Device, Error, FineTuneProgress, FineTuneStatus, PolicyGradientConfig, Result};
 
 /// The training format the run writes before it is exported, and removes.
 const TUNED_FILE: &str = "tuned.brain.safetensors";
@@ -103,6 +105,10 @@ pub struct ChatFullFineTune {
     checkpoint_every: u32,
     /// This run as one rank of a data-parallel group.
     parallel: Option<crate::DataParallel>,
+    /// Train the clipped policy-gradient objective on rollout records ([`ChatFullFineTune::policy_gradient`]).
+    policy_gradient: Option<PolicyGradientConfig>,
+    /// Train on rollout groups as they arrive instead of a dataset ([`ChatFullFineTune::rollout_stream`]).
+    stream: Option<StreamRef>,
 }
 
 impl ChatFullFineTune {
@@ -137,6 +143,8 @@ impl ChatFullFineTune {
             resume_state: None,
             checkpoint_every: 0,
             parallel: None,
+            policy_gradient: None,
+            stream: None,
         }
     }
 
@@ -321,6 +329,19 @@ impl ChatFullFineTune {
         self
     }
 
+    /// Train the clipped policy-gradient objective ([`PolicyGradientConfig`]: GRPO, Dr. GRPO, DAPO or RLOO over one loss
+    /// configuration) on rollout records instead of the supervised loss, on the base's own weights: the objective and the
+    /// records are [`crate::ChatFineTune::policy_gradient`]'s, and what trains is every weight. A policy that cannot be
+    /// frozen beside the weights being trained has no reference to measure: `kl_beta` 0, `log_kl` false and recorded
+    /// behaviour ([`PolicyGradientConfig::validate_direct_weights`]). Records with a reward are refused without this
+    /// call. Needs an architecture whose trainer declares the policy gradient. The run's statistics are on the outcome
+    /// ([`ChatFullFineTuneOutcome::policy_gradient`]); a [`Self::resume_state`] carries the weights, the moments, the
+    /// schedule and which records the run has trained.
+    pub fn policy_gradient(mut self, config: PolicyGradientConfig) -> Self {
+        self.policy_gradient = Some(config);
+        self
+    }
+
     /// What this run asks of a card when its training rows are at most `block` tokens: the figure a scheduler
     /// reserves before the run is placed. Every parameter trains in fp32 with the AdamW moments and the master
     /// weights in host memory, so the card holds the weights and their gradients (8 bytes a parameter) and one
@@ -416,8 +437,9 @@ impl ChatFullFineTune {
     pub fn check(&self) -> Result<ChatFullFineTunePlan> {
         let (_, model_dir, _) = self.resolve_base()?;
         let chat = self.chat_for(&model_dir)?;
+        let policy_gradient = self.policy_gradient_for(&chat)?;
         let block = self.max_block.unwrap_or(crate::finetune::MIN_BLOCK);
-        let (_, exit_entropy) = self.plan(&chat, block, self.seed.unwrap_or_default())?;
+        let (_, exit_entropy) = self.plan(&chat, block, self.seed.unwrap_or_default(), policy_gradient.as_ref())?;
         Ok(ChatFullFineTunePlan { arch: self.arch_of(&model_dir).to_string(), exit_entropy, block, lr: self.lr, weight_decay: self.weight_decay })
     }
 
@@ -441,15 +463,55 @@ impl ChatFullFineTune {
         Ok(chat)
     }
 
-    /// The optimiser's validated options for rows of `block` tokens, and the exit-entropy weight they carry.
-    fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64) -> Result<(model::FitOpts, f32)> {
+    /// The policy-gradient settings of this run, every one checked against what a run over the base's own weights and
+    /// this architecture's trainer can honour; `None` for a supervised run.
+    fn policy_gradient_for(&self, chat: &crate::chat_trainer::ChatEntry) -> Result<Option<PolicyGradientConfig>> {
+        let stream = self.stream.as_ref().map(|s| &s.0);
+        let Some(config) = self.policy_gradient else {
+            return match stream {
+                Some(_) => Err(Error::InvalidRequest("ChatFullFineTune: a rollout stream trains the policy gradient; call .policy_gradient(..)".to_string())),
+                None => Ok(None),
+            };
+        };
+        let refuse = |why: String| Error::InvalidRequest(format!("ChatFullFineTune: policy_gradient: {why}"));
+        config.validate().and_then(|()| config.validate_direct_weights()).map_err(refuse)?;
+        if !chat.policy_gradient {
+            return Err(refuse(format!("{}'s trainer does not declare ChatTrainer::POLICY_GRADIENT (its trainable model must implement model::training::TokenObjectives: weighted per-token loss, per-token log-probabilities, a logit scale)", chat.model)));
+        }
+        if let Some(feed) = stream {
+            rl::objective::stream_pg::check_streamable(&config, feed.settings().top_k).map_err(refuse)?;
+        }
+        Ok(Some(config))
+    }
+
+    /// The base's directory and the policy-gradient settings a stream trains with, every setting checked.
+    pub(crate) fn stream_setup(&self, top_k: Option<usize>) -> Result<(PathBuf, PolicyGradientConfig)> {
+        let (_, model_dir, _) = self.resolve_base()?;
+        let chat = self.chat_for(&model_dir)?;
+        let config = self.policy_gradient_for(&chat)?.ok_or_else(|| Error::InvalidRequest("ChatFullFineTune: a rollout stream trains the policy gradient; call .policy_gradient(..)".to_string()))?;
+        rl::objective::stream_pg::check_streamable(&config, top_k).map_err(|e| Error::InvalidRequest(format!("ChatFullFineTune: policy_gradient: {e}")))?;
+        Ok((model_dir, config))
+    }
+
+    /// The optimiser's validated options for rows of `block` tokens, and the exit-entropy weight they carry. A stream
+    /// holds nothing to probe before it is fed (the first step's loss is the estimate) and its length is not known in
+    /// advance: a short warmup, and an open-ended stream keeps its peak rate.
+    fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64, policy_gradient: Option<&PolicyGradientConfig>) -> Result<(model::FitOpts, f32)> {
         chat.train_precision.check(&self.precision).map_err(|why| Error::InvalidRequest(format!("ChatFullFineTune: {why}")))?;
         let exit_entropy = exit_entropy_for(chat, self.exit_entropy, FINE_TUNE_EXIT_ENTROPY)?;
         let sharding = self.parallel.as_ref().map_or(model::zero::Sharding::Replicated, crate::DataParallel::sharding);
         // A parameter-sharded run builds its resident state over the group.
         let parameter_group = self.parallel.as_ref().filter(|p| p.sharding() == model::zero::Sharding::Parameters).map(crate::DataParallel::shard_group);
         let requested = model::FitOpts { grad_accum: self.grad_accum, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision: self.precision.clone(), stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
-        let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &[]).map_err(|e| Error::InvalidRequest(format!("ChatFullFineTune: {e}")))?.into_opts();
+        let requested = match self.stream {
+            Some(_) => {
+                let open_ended = self.steps >= crate::rollout_stream::OPEN_ENDED_STREAM_STEPS;
+                model::FitOpts { initial_probe_batches: 0, warmup: (self.steps / crate::finetune::WARMUP_DIVISOR).clamp(1, crate::rollout_stream::STREAM_MAX_WARMUP), min_lr: if open_ended { self.lr } else { requested.min_lr }, ..requested }
+            }
+            None => requested,
+        };
+        let checks: Vec<&dyn model::training_plan::PlanCheck> = policy_gradient.into_iter().map(|c| c as &dyn model::training_plan::PlanCheck).collect();
+        let opts = model::training_plan::ValidatedTrainingPlan::build(requested, &checks).map_err(|e| Error::InvalidRequest(format!("ChatFullFineTune: {e}")))?.into_opts();
         Ok((opts, exit_entropy))
     }
 
@@ -467,7 +529,19 @@ impl ChatFullFineTune {
         // architecture read from the checkpoint is held to the same refusals once the base is resolved.
         let (weights, model_dir, base_id) = self.resolve_base()?;
         let chat = self.chat_for(&model_dir)?;
-        let dataset = self.dataset.as_deref().ok_or_else(|| Error::MissingArgument("ChatFullFineTune: no dataset; call .dataset(path)".to_string()))?;
+        let policy_gradient = self.policy_gradient_for(&chat)?;
+        let stream = self.stream.as_ref().map(|s| &s.0);
+        let dataset = match (self.dataset.as_deref(), stream) {
+            (Some(_), Some(_)) => return Err(Error::InvalidRequest("ChatFullFineTune: a run trains a dataset or a rollout stream, not both".to_string())),
+            (None, None) => return Err(Error::MissingArgument("ChatFullFineTune: no dataset; call .dataset(path)".to_string())),
+            (dataset, _) => dataset,
+        };
+        if stream.is_some() {
+            let others = [(!self.replay.is_empty() || !self.weighted_replay.is_empty(), "replay"), (self.grad_accum != 1, "grad_accum (a stream's step is cut by its step_tokens)"), (self.parallel.is_some(), "data_parallel")];
+            if let Some((_, name)) = others.iter().find(|(set, _)| *set) {
+                return Err(Error::InvalidRequest(format!("ChatFullFineTune: a rollout stream trains its records alone; {name} is not taken with it")));
+            }
+        }
         let out_dir = self.out_dir.as_deref().ok_or_else(|| Error::MissingArgument("ChatFullFineTune: no out directory; call .out_dir(path)".to_string()))?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
 
@@ -475,7 +549,10 @@ impl ChatFullFineTune {
         let no_think = if self.thinking { None } else { tmpl.no_think_block() };
         let render = data::chat::RenderOpts { keep_reasoning: no_think.is_some() };
         let asked = Asked { tok: &tok, tmpl: &tmpl, no_think: no_think.as_deref(), render, pack: false, images: &data::chat::TextOnly::TRAINER };
-        let train_samples = asked.read(dataset)?;
+        let train_samples = match dataset {
+            Some(path) => asked.read(path)?,
+            None => Vec::new(),
+        };
         let dataset_records = train_samples.len();
         let mut replay_samples = Vec::new();
         for path in &self.replay {
@@ -485,6 +562,14 @@ impl ChatFullFineTune {
         for (path, share) in &self.weighted_replay {
             weighted_samples.push((asked.read(path)?, *share));
         }
+        let carries = |records: &[ChatSample]| records.iter().any(|s| s.rollout.is_some());
+        // A stream's records are checked as they arrive.
+        if stream.is_none() {
+            check_rollout_records("ChatFullFineTune", policy_gradient.is_some(), &[("dataset", carries(&train_samples)), ("replay", carries(&replay_samples) || weighted_samples.iter().any(|(records, _)| carries(records)))])?;
+        }
+        if let Some(config) = &policy_gradient {
+            check_rollouts_together(&train_samples, &replay_samples, &weighted_samples, config.truncated, tok.digest())?;
+        }
         let Mix { rows, replay_records, .. } = mix_rows(train_samples, replay_samples, self.replay_share, weighted_samples)?;
 
         let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
@@ -493,7 +578,11 @@ impl ChatFullFineTune {
         // the rows themselves, unread.
         let prepared = data::chat::prepare_chat_samples(&rows, &rows, &tok, &tmpl, render, vocab, &prepared_dir).map_err(|e| Error::Backend(format!("preparing the dataset: {e}")))?;
         model::finetune::stage_time("sdk: read dataset and prepare it", run_clock);
-        let block = block_for(prepared.longest_example, self.max_block)?;
+        let block = match (stream, self.max_block) {
+            (Some(feed), Some(max)) if feed.settings().block == max as usize => max,
+            (Some(_), _) => return Err(Error::InvalidRequest("ChatFullFineTune: a rollout stream trains rows of the max_block it was opened with".to_string())),
+            (None, _) => block_for(prepared.longest_example, self.max_block)?,
+        };
         let set = if self.placed {
             // The process owns the selection: the run is confined to the card this thread is scoped to.
             gpu_core::devices::ComputeSet { gpus: gpu_core::devices::current_gpu().into_iter().collect(), ..gpu_core::devices::ambient_compute_set().clone() }
@@ -510,14 +599,18 @@ impl ChatFullFineTune {
         }
 
         let seed = resolve_seed(self.seed, self.resume_state.as_deref())?;
-        let (opts, exit_entropy) = self.plan(&chat, block, seed)?;
+        let (opts, exit_entropy) = self.plan(&chat, block, seed, policy_gradient.as_ref())?;
         let digest_clock = std::time::Instant::now();
         let base_digest = base_digest(&open)?;
         model::finetune::stage_time("sdk: digest the base weights", digest_clock);
         let mut identity = serde_json::json!({
-            "objective": "chat_full",
+            "objective": if policy_gradient.is_some() { "chat_full_policy_gradient" } else { "chat_full" },
             "base": base_digest,
-            "dataset": digest(dataset)?,
+            "dataset": match (dataset, stream) {
+                (Some(path), _) => serde_json::json!(digest(path)?),
+                (None, Some(feed)) => serde_json::json!({"stream": {"step_tokens": feed.settings().step_tokens, "block": feed.settings().block}}),
+                (None, None) => unreachable!("a run has a dataset or a stream"),
+            },
             "replay": self.replay.iter().map(|p| digest(p)).collect::<Result<Vec<_>>>()?,
             "replay_share_bits": self.replay_share.map(f32::to_bits),
             "weighted_replay": self.weighted_replay.iter().map(|(p, share)| Ok((digest(p)?, share.to_bits()))).collect::<Result<Vec<_>>>()?,
@@ -528,7 +621,11 @@ impl ChatFullFineTune {
         if exit_entropy > 0.0 {
             identity["exit_entropy"] = serde_json::json!(exit_entropy);
         }
-        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref() };
+        // Part of the arithmetic too: a state of another objective's run is not this run's.
+        if let Some(config) = &policy_gradient {
+            identity["policy_gradient"] = rl::objective::pg_settings::identity(config);
+        }
+        let run = FullRun { chat: &chat, open: &open, tokenizer_dir: &model_dir, prepared_dir: &prepared_dir, out_dir, opts: &opts, set: &set, precision: &self.precision, resume_state: self.resume_state.as_deref(), checkpoint_every: self.checkpoint_every, identity, parallel: self.parallel.as_ref(), policy_gradient, stream: stream.cloned() };
         let trained = run.train_and_export(cancel, &mut on_progress)?;
         let mut outcome = ChatFullFineTuneOutcome {
             status: trained.status,
@@ -548,6 +645,7 @@ impl ChatFullFineTune {
             block,
             lr: self.lr,
             exit_entropy,
+            policy_gradient: policy_gradient.zip(trained.policy_gradient).map(|(config, stats)| PolicyGradientOutcome { config, stats }),
             parallel: crate::data_parallel::ParallelReport::of(self.parallel.as_ref(), ran_on),
         };
         if trained.status != FineTuneStatus::Completed {
@@ -562,6 +660,32 @@ impl ChatFullFineTune {
             .map_err(|e| Error::Backend(format!("{}: {e}", record_path.display())))?;
         outcome.record = Some(record_path);
         Ok(outcome)
+    }
+}
+
+impl ChatFullFineTune {
+    /// The stream this full-weight fine-tune would train from, as [`ChatFineTune::open_rollout_stream`] opens one for an
+    /// adapter: the same records, the same queue and the same staleness rule; what trains is the base's own weights,
+    /// so the settings must be ones a run without a frozen reference can honour
+    /// ([`PolicyGradientConfig::validate_direct_weights`]). The training row is [`ChatFullFineTune::max_block`], which a
+    /// stream must name. A run with a [`ChatFullFineTune::resume_state`] that exists takes records once its learner has
+    /// restored the keys it consumed.
+    ///
+    /// # Errors
+    /// The base is not found, its architecture does not declare the policy-gradient objective, the settings are ones a
+    /// stream or a full-weight run cannot train with, or no `max_block` is set.
+    pub fn open_rollout_stream(&self, spec: RolloutStreamSpec, keep_going: impl Fn() -> bool + Send + Sync + 'static, lease: capability::lease::DeviceLease) -> Result<RolloutStream> {
+        let (model_dir, config) = self.stream_setup(spec.top_k)?;
+        let block = self.max_block.ok_or_else(|| Error::InvalidRequest("ChatFullFineTune: a rollout stream trains rows of max_block tokens; set max_block".to_string()))?;
+        let resuming = self.resume_state.as_deref().is_some_and(std::path::Path::exists);
+        RolloutStream::open(StreamBase { model_dir: &model_dir, config, block, thinking: self.thinking, pack_answers: false, resuming }, spec, keep_going, lease)
+    }
+
+    /// Train on `stream` (from [`Self::open_rollout_stream`]) instead of a dataset: the run takes steps as the stream
+    /// fills and ends when it is finished, or at [`Self::steps`].
+    pub fn rollout_stream(mut self, stream: &RolloutStream) -> Self {
+        self.stream = Some(StreamRef::of(stream));
+        self
     }
 }
 
@@ -585,6 +709,10 @@ pub(crate) struct FullRun<'a> {
     pub identity: serde_json::Value,
     /// This run as one rank of a data-parallel group; only rank 0 exports.
     pub parallel: Option<&'a crate::DataParallel>,
+    /// Train the clipped policy gradient on rollout records instead of the supervised loss.
+    pub policy_gradient: Option<PolicyGradientConfig>,
+    /// The policy gradient's records arrive while the run goes on, from this feed, instead of from `prepared_dir`.
+    pub stream: Option<std::sync::Arc<rl::objective::stream_pg::RolloutFeed>>,
 }
 
 /// What a [`FullRun`] produced.
@@ -594,6 +722,8 @@ pub(crate) struct FullTrained {
     pub checkpoint: Option<PathBuf>,
     pub weights: Option<PathBuf>,
     pub weights_digest: Option<String>,
+    /// What the policy-gradient objective measured; `None` for a supervised run.
+    pub policy_gradient: Option<rl::objective::external::PolicyGradientStats>,
 }
 
 impl FullRun<'_> {
@@ -618,12 +748,13 @@ impl FullRun<'_> {
         // A sharded run's optimizer holds this rank's slice of the moments in host memory: the card is planned and
         // built with none beside the weights.
         let state = if self.opts.sharding.is_replicated() { optimizer_state_for(self.open, self.opts.block_size, self.set, self.precision)? } else { model::finetune::OptimizerState::HostOffload };
-        let report = (self.chat.full)(self.open, self.prepared_dir, self.opts, &tuned, state, control).map_err(|e| match e.kind() {
+        let job = crate::chat_trainer::FullJob { base: self.open, dir: self.prepared_dir, opts: self.opts, out: &tuned, state, policy_gradient: self.policy_gradient, stream: self.stream.clone() };
+        let crate::chat_trainer::FullOutcome { report, policy_gradient } = (self.chat.full)(job, control).map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidData if self.resume_state.is_some_and(Path::exists) => Error::Backend(format!("the saved training state cannot be continued by this run: {e}")),
             _ => crate::error::training_error("training", e),
         })?;
         model::finetune::stage_time("sdk: train (open, upload, steps, save)", train_clock);
-        let mut trained = FullTrained { status: FineTuneStatus::Completed, report, checkpoint: None, weights: None, weights_digest: None };
+        let mut trained = FullTrained { status: FineTuneStatus::Completed, report, checkpoint: None, weights: None, weights_digest: None, policy_gradient };
         if trained.report.interrupted {
             std::fs::remove_file(&tuned).ok();
             trained.status = FineTuneStatus::Cancelled;
@@ -715,6 +846,9 @@ pub struct ChatFullFineTuneOutcome {
     pub lr: f32,
     /// The exit-entropy weight the run trained with (0 for a family without exit gates).
     pub exit_entropy: f32,
+    /// How a [`ChatFullFineTune::policy_gradient`] run was trained and what each step measured; `None` for a
+    /// supervised run.
+    pub policy_gradient: Option<PolicyGradientOutcome>,
     /// How the run was spread over ranks, cards and servers, as it ran ([`crate::ParallelReport`]).
     pub parallel: crate::ParallelReport,
 }
@@ -723,9 +857,9 @@ impl ChatFullFineTuneOutcome {
     /// The run's report: the document the served `train` job answers with for a full fine-tune (`objective`
     /// `full_sft`) and `brain finetune` writes as `report.json`.
     pub fn report(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut report = serde_json::json!({
             "status": match self.status { FineTuneStatus::Completed => "completed", FineTuneStatus::Cancelled => "cancelled" },
-            "objective": "full_sft",
+            "objective": if self.policy_gradient.is_some() { "full_policy_gradient" } else { "full_sft" },
             "weights_sha256": self.weights_digest,
             "base_digest": self.base_digest,
             "records": self.train_records,
@@ -740,11 +874,15 @@ impl ChatFullFineTuneOutcome {
             "initial_loss": self.initial_loss,
             "final_loss": self.final_loss,
             "parallel": self.parallel,
-        })
+        });
+        if let (Some(fields), Some(pg)) = (report.as_object_mut(), &self.policy_gradient) {
+            fields.insert("policy_gradient".into(), pg.report_json());
+        }
+        report
     }
 
     fn record_json(&self, base_id: &str) -> serde_json::Value {
-        serde_json::json!({
+        let mut record = serde_json::json!({
             "base": base_id,
             "base_digest": self.base_digest,
             "weights_digest": self.weights_digest,
@@ -758,7 +896,11 @@ impl ChatFullFineTuneOutcome {
             "replay_records": self.replay_records,
             "block": self.block,
             "lr": self.lr,
-        })
+        });
+        if let (Some(fields), Some(pg)) = (record.as_object_mut(), &self.policy_gradient) {
+            fields.insert("policy_gradient".into(), pg.summary_json());
+        }
+        record
     }
 }
 

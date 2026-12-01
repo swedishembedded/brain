@@ -43,7 +43,9 @@ SERVE_COLS = [("import", "Import"), ("parity", "Forward parity"), ("serve", "Ser
               ("quant_serving", "Quantized"), ("real", "Real weights")]
 SERVE_CAPS = {c for c, _ in SERVE_COLS}
 # The asynchronous policy-gradient cells, held to the table crates/rl/tests/conformance.rs runs (ASYNC_MATRIX).
-ASYNC_CAPS = ("online_pg", "score_centring", "policy_publication")
+# Each names the ASYNC_MATRIX column it is held to: a run over the base's own weights trains wherever the stream does.
+ASYNC_COLUMNS = {"online_pg": 0, "score_centring": 1, "policy_publication": 2, "online_pg_full": 0}
+ASYNC_CAPS = tuple(ASYNC_COLUMNS)
 CAPS = {"full_ft", "lora_f32", "lora_bf16", "lora_int8", "lora_nf4", "lora_fp8", "other", "adapter_serving", "kv_tiers", "load", "certify"} | SERVE_CAPS | set(ASYNC_CAPS)
 # A served architecture is production-supported when every one of these cells
 # is certified, and preview otherwise.
@@ -83,8 +85,8 @@ TABLES = [
     ("Serving adapters and KV tiers", ["qwen3", "qwen35", "qwen35moe", "ricursive"],
      [("adapter_serving", "Adapters while serving"), ("kv_tiers", "KV tiers")], ""),
     ("Training while serving (streamed policy gradient)", ["qwen3", "qwen35", "qwen35moe", "ricursive", "inkling2"],
-     [("online_pg", "Rollout groups streamed into a running job"), ("score_centring", "Score-centred estimator"), ("policy_publication", "Versions published to the serving bank")],
-     "Every architecture whose trainer declares the policy gradient runs the same suite (A49) at toy size on the CPU;\n`-` is a capability the architecture refuses by name, and the refusal is asserted.\n"),
+     [("online_pg", "Rollout groups streamed into a running job"), ("online_pg_full", "The same, training the base's own weights"), ("score_centring", "Score-centred estimator"), ("policy_publication", "Versions published to the serving bank")],
+     "Every architecture whose trainer declares the policy gradient runs the same suite (A49) at toy size on the CPU, over a LoRA adapter and over the base's own weights;\n`-` is a capability the architecture refuses by name, and the refusal is asserted. A run over the base's own weights has no frozen reference: it takes `kl_beta` 0, `log_kl` false and recorded behaviour, and publishes no adapter.\n"),
 ]
 SERVE_HEAD = """## Serving certification
 
@@ -314,7 +316,8 @@ def check_registrations(cells, root, catalog):
     matrix = async_matrix(root)
     if matrix is not None:
         for arch, flags in matrix.items():
-            for cap, offered in zip(ASYNC_CAPS, flags):
+            for cap, column in ASYNC_COLUMNS.items():
+                offered = flags[column]
                 if offered and (arch, cap) not in have:
                     problems.append(f"UNDECLARED CAPABILITY: rl/tests/conformance.rs ASYNC_MATRIX holds {arch} to {cap} but the declaration has no {arch} {cap} row")
                 if not offered and (arch, cap) in have:

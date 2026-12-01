@@ -12,7 +12,7 @@
 # One line per capability cell: arch<TAB>capability<TAB>detail<TAB>tests.
 #   capability: full_ft lora_f32 lora_bf16 lora_int8 lora_nf4 other
 #               adapter_serving kv_tiers load certify
-#               online_pg score_centring policy_publication (held to crates/rl/tests/conformance.rs ASYNC_MATRIX)
+#               online_pg online_pg_full score_centring policy_publication (held to crates/rl/tests/conformance.rs ASYNC_MATRIX)
 #               serving certification: import parity serve cancel batch
 #               quant_serving real
 #   (a cell with no line is rendered "-": not offered, or for serving not
@@ -338,3 +338,7 @@ ricursive	policy_publication	each published version is taken by the architecture
 inkling2	online_pg	groups streamed into a running job train; a resumed stream trains no group twice	rl/tests/conformance.rs::inkling2_trains_online
 inkling2	score_centring	the estimator's backward equals its label-equivalent backwards	rl/tests/conformance.rs::inkling2_trains_online
 inkling2	policy_publication	each published version is taken by the architecture's own serving bank	rl/tests/conformance.rs::inkling2_trains_online
+qwen3	online_pg_full	groups streamed into a running job train the base's own weights; a resumed stream ends on the weights of the stream that was not stopped, and one step equals a step of a full-rank adapter	rl/tests/conformance.rs::qwen3_full_weights_train_online
+qwen35	online_pg_full	groups streamed into a running job train the base's own weights; a resumed stream ends on the weights of the stream that was not stopped, and one step equals a step of a full-rank adapter	rl/tests/conformance.rs::qwen35_full_weights_train_online;sdk/tests/it/chat_full_finetune_policy_gradient.rs::a_streamed_run_trains_the_base_weights_from_groups_offered_while_it_runs;sdk/tests/it/chat_full_finetune_policy_gradient.rs::a_cancelled_full_weight_run_resumes_to_the_uninterrupted_weights
+ricursive	online_pg_full	groups streamed into a running job train the base's own weights; a resumed stream ends on the weights of the stream that was not stopped, and one step equals a step of a full-rank adapter	rl/tests/conformance.rs::ricursive_full_weights_train_online
+inkling2	online_pg_full	groups streamed into a running job train the base's own weights; a resumed stream ends on the weights of the stream that was not stopped, and one step equals a step of a full-rank adapter	rl/tests/conformance.rs::inkling2_full_weights_train_online

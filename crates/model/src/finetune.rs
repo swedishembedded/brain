@@ -128,26 +128,34 @@ impl<F: ModelFit> ModelFit for ScoredFit<'_, F> {
 /// times the model), so the report says it was interrupted and `out` is left
 /// absent.
 pub fn fit_full<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, out: &Path, state: OptimizerState, control: FitControl<'_>) -> std::io::Result<FitReport> {
-    T::TRAIN_PRECISION.check(&opts.precision).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, why))?;
     let mut fit = CausalLmFit { dir, opts, out: Some(out), control: Some(control) };
+    fit_full_with::<T>(base, opts, state, out, &mut fit).map(|(report, _)| report)
+}
+
+/// The full-parameter build of the checkpoint at `base` trained through `fit`, whatever objective it runs: every
+/// weight in fp32 (or the run's resident format) with the moments where `state` says, on the cores next to the card.
+/// [`fit_full`] runs the supervised loss through it; a policy-gradient run over the base's own weights runs its
+/// objective through it. `fit` writes the finished model to `out`; an interrupted run leaves none there.
+pub fn fit_full_with<T: ChatTrainer>(base: &Path, opts: &FitOpts, state: OptimizerState, out: &Path, fit: &mut impl ModelFit) -> std::io::Result<(FitReport, T::Trained)> {
+    T::TRAIN_PRECISION.check(&opts.precision).map_err(|why| std::io::Error::new(std::io::ErrorKind::Unsupported, why))?;
     let resident = opts.resident_config().map_err(std::io::Error::other)?;
     // The host half of the run (decoding the base, the optimizer update, every transfer) works next to the card.
     let near = gpu_core::devices::selected_device().and_then(|card| gpu_core::devices::host_cores_near(card.index)).unwrap_or_default();
     if gpu_core::profile::enabled() {
         eprintln!("host threads: {} cores next to the card", near.len());
     }
-    let (report, _) = backend_cpu::par::with_cores(&near, || match &resident {
+    let (report, trained) = backend_cpu::par::with_cores(&near, || match &resident {
         // f32 layers stream through the plain build: the fit loop hands the request to `Model::set_resident`.
-        Some(resident) if resident.value == crate::resident_ft::ResidentValue::F32 => T::train_full(base, opts, state, &mut fit),
-        Some(resident) => T::train_full_resident(base, opts, resident, &mut fit),
-        None => T::train_full(base, opts, state, &mut fit),
+        Some(resident) if resident.value == crate::resident_ft::ResidentValue::F32 => T::train_full(base, opts, state, fit),
+        Some(resident) => T::train_full_resident(base, opts, resident, fit),
+        None => T::train_full(base, opts, state, fit),
     })?;
     if report.interrupted {
         // fit_controlled does not write an interrupted run's model; make sure
         // a periodic save did not leave a partial one under the final name.
         let _ = std::fs::remove_file(out);
     }
-    Ok(report)
+    Ok((report, trained))
 }
 
 /// A resident low-precision full-parameter fine-tune of the checkpoint at `base` on the prepared dataset in

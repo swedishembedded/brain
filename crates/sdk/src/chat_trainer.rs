@@ -79,6 +79,29 @@ pub(crate) struct LoraJob<'a> {
     pub held_out: &'a [&'a Path],
 }
 
+/// One full-parameter run of a family's trainer: the supervised loss on a prepared dataset, or the clipped policy
+/// gradient on rollout records (from that dataset or from a feed), over the base's own weights.
+pub(crate) struct FullJob<'a> {
+    pub base: &'a Path,
+    /// The prepared dataset ([`data::chat::prepare_chat_samples`]).
+    pub dir: &'a Path,
+    pub opts: &'a FitOpts,
+    /// Where the trained model is written (unless the run is interrupted).
+    pub out: &'a Path,
+    pub state: OptimizerState,
+    /// Train the clipped policy-gradient objective on rollout records instead of the supervised loss.
+    pub policy_gradient: Option<PolicyGradientConfig>,
+    /// The policy gradient's records arrive while the run goes on, from this feed, instead of from `dir`.
+    pub stream: Option<std::sync::Arc<rl::objective::stream_pg::RolloutFeed>>,
+}
+
+/// What [`FullJob`] produced.
+pub(crate) struct FullOutcome {
+    pub report: FitReport,
+    /// What the policy-gradient objective measured; `None` for a supervised run.
+    pub policy_gradient: Option<PolicyGradientStats>,
+}
+
 /// Writes the adapter a run trained (consuming it), once the caller knows the lineage to record.
 pub(crate) type SaveAdapter = Box<dyn FnOnce(&Path, &AdapterLineage<'_>) -> std::io::Result<()>>;
 
@@ -95,7 +118,7 @@ pub(crate) struct LoraOutcome {
 type LoraFn = for<'j, 'c> fn(LoraJob<'j>, FitControl<'c>) -> std::io::Result<LoraOutcome>;
 /// [`ChatTrainer::export_checkpoint`]: the trained file, the tokenizer directory, the checkpoint directory, the adapter to fold in, and the keep-going callback.
 type ExportFn = fn(&Path, &Path, &Path, Option<&Path>, &mut dyn FnMut() -> bool) -> Result<(), String>;
-type FullFn = for<'c> fn(&Path, &Path, &FitOpts, &Path, OptimizerState, FitControl<'c>) -> std::io::Result<FitReport>;
+type FullFn = for<'j, 'c> fn(FullJob<'j>, FitControl<'c>) -> std::io::Result<FullOutcome>;
 type PreferenceFn = for<'j, 'c> fn(PreferenceJob<'j>, FitControl<'c>) -> std::io::Result<(FitReport, ResidentMargins)>;
 /// The run's report and, after a completed run, each training example's log-ratio against the starting policy (`None`
 /// for an example the run never drew).
@@ -247,23 +270,42 @@ impl ChatEntry {
     }
 }
 
-fn full<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, out: &Path, state: OptimizerState, control: FitControl<'_>) -> std::io::Result<FitReport> {
-    model::finetune::fit_full::<T>(base, dir, opts, out, state, control)
+/// The supervised loss or the clipped policy gradient over the family's full-parameter build. A policy gradient the
+/// family does not declare ([`ChatTrainer::POLICY_GRADIENT`]) is refused by name before the base is opened.
+fn full<T: ChatTrainer>(job: FullJob<'_>, control: FitControl<'_>) -> std::io::Result<FullOutcome> {
+    let FullJob { base, dir, opts, out, state, policy_gradient, stream } = job;
+    let Some(config) = policy_gradient else {
+        let report = model::finetune::fit_full::<T>(base, dir, opts, out, state, control)?;
+        return Ok(FullOutcome { report, policy_gradient: None });
+    };
+    if !T::POLICY_GRADIENT {
+        return Err(unsupported::<T>("policy-gradient training on rollouts"));
+    }
+    let source = match &stream {
+        Some(feed) => rl::fit::RolloutSource::Stream(std::sync::Arc::clone(feed)),
+        None => rl::fit::RolloutSource::Prepared(dir),
+    };
+    let mut fit = PolicyGradientFit::over(source, config, opts, control).saving_to(out);
+    let (report, _) = model::finetune::fit_full_with::<T>(base, opts, state, out, &mut fit)?;
+    Ok(FullOutcome { report, policy_gradient: Some(fit.into_stats().unwrap_or_default()) })
+}
+
+fn unsupported<T: ChatTrainer>(what: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {what} is not wired for this architecture's trainer", T::LORA_BASES.model))
 }
 
 /// The supervised loss or the clipped policy gradient over the family's LoRA build, scored on `job.held_out` around
 /// it. A request the family does not declare ([`ChatTrainer::POLICY_GRADIENT`], [`ChatTrainer::SCORES_HELD_OUT`]) is
 /// refused by name before the base is opened.
 fn lora<T: ChatTrainer + 'static>(job: LoraJob<'_>, control: FitControl<'_>) -> std::io::Result<LoraOutcome> {
-    let unsupported = |what: &str| std::io::Error::new(std::io::ErrorKind::Unsupported, format!("{}: {what} is not wired for this architecture's trainer", T::LORA_BASES.model));
     if job.policy_gradient.is_some() && !T::POLICY_GRADIENT {
-        return Err(unsupported("policy-gradient training on rollouts"));
+        return Err(unsupported::<T>("policy-gradient training on rollouts"));
     }
     if !job.lora.modules_to_save.is_empty() && !T::MODULES_TO_SAVE {
-        return Err(unsupported("training base tensors in full beside the adapter (modules_to_save)"));
+        return Err(unsupported::<T>("training base tensors in full beside the adapter (modules_to_save)"));
     }
     if !job.held_out.is_empty() && !T::SCORES_HELD_OUT {
-        return Err(unsupported("scoring held-out sets before and after the run"));
+        return Err(unsupported::<T>("scoring held-out sets before and after the run"));
     }
     let continuing = job.lora.continue_from.is_some();
     // The group the run reduces over, when it is a rank of one: the held-out sets are scored once and shared.

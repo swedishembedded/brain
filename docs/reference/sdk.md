@@ -919,6 +919,41 @@ brain-sampled GRPO run and an external-rollout run cannot drift apart.
   `run_with(&cancel, ..)` behave as on supervised `ChatFineTune`; an interrupted run resumes from its state (a state
   from other policy-gradient settings is refused like any other different run).
 
+### Policy gradient over the base's own weights
+
+`ChatFullFineTune::policy_gradient(config)` (the `study` feature; every architecture `ChatFineTune::policy_gradient`
+takes) trains every weight of the base with the same objective, the same records and the same streamed feed as the
+adapter's run, and writes the same checkpoint directory a full fine-tune does.
+
+```rust
+let ft = brain::ChatFullFineTune::from_pretrained("/models/qwen3.5-0.8b")
+    .dataset("rollouts.jsonl")                  // or .rollout_stream(&stream), below
+    .out_dir("runs/rl-1")
+    .steps(100)
+    .lr(1e-6)
+    .resume_state("runs/rl-1.state")            // an interrupted run continues bit for bit
+    .policy_gradient(brain::PolicyGradientConfig {
+        loss: brain::PgLoss { kl_beta: 0.0, log_kl: false, ..brain::PgLoss::ONLINE },
+        ..Default::default()                    // behaviour: recorded
+    });
+let outcome = ft.run()?;
+let stats = outcome.policy_gradient.unwrap().stats; // as on ChatFineTuneOutcome
+```
+
+- **Streamed.** `ft.open_rollout_stream(RolloutStreamSpec { step_tokens, queue_tokens, max_staleness, top_k, support }, keep_going, lease)`
+  returns the `RolloutStream` of `ChatFineTune::open_rollout_stream` (`ingest`, `finish`, the queue and staleness rules
+  are the same), and `ft.rollout_stream(&stream)` trains from it instead of `.dataset(..)`; `.max_block(..)` names the
+  training row and `.steps(OPEN_ENDED_STREAM_STEPS)` an open-ended run.
+- **No frozen reference.** An adapter freezes the policy a run started from by switching itself off; the base's own
+  weights, once a step has moved them, are gone. A reference policy (`kl_beta` above 0, or `log_kl`), the
+  `start_of_run_proxy` behaviour and a teacher context are refused by name before a device is claimed, never scored
+  under the weights being trained.
+- **Resume.** A `resume_state` holds the weights, the AdamW moments, the schedule, the batch order and, for a stream,
+  the keys of the groups already trained; a run stopped at a step boundary and run again writes the weights an
+  uninterrupted run writes.
+- **Reported.** `outcome.report()` has `objective: "full_policy_gradient"` and the policy-gradient statistics as an
+  adapter run's does. No adapter is published while the run goes on: a full-weight version is not an adapter.
+
 ## Text embedding
 
 ```rust
