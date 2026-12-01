@@ -154,6 +154,112 @@ pub fn consecutive_primes(layers: usize, max_ngram: usize, heads: usize, vocab: 
         .collect()
 }
 
+/// The reference's hash multipliers of memory layer `layer_id` (`engram.py` `compute_hash_multipliers`):
+/// `numpy.random.default_rng(10007 * layer_id).integers(0, bound, max_ngram, int64) * 2 + 1` with
+/// `bound = (i64::MAX / compressed_vocab) / 2`, so that `cid * multiplier` never overflows. numpy's stream is
+/// reproduced exactly: `SeedSequence` entropy mixing, PCG64 (128-bit LCG, XSL-RR output) and Lemire's bounded draw
+/// (`random_bounded_uint64_fill`, unmasked). Checked against numpy's own values for the release's layers 1 and 14.
+pub fn hash_multipliers(layer_id: u64, compressed_vocab: u64, max_ngram: usize) -> Vec<i64> {
+    let bound = (i64::MAX as u64 / compressed_vocab.max(1)) / 2;
+    let mut rng = NumpyPcg64::seeded(10007 * layer_id);
+    (0..max_ngram).map(|_| (rng.bounded(bound) * 2 + 1) as i64).collect()
+}
+
+/// numpy's `default_rng(seed)` bit generator, for the 64-bit draws [`hash_multipliers`] needs.
+struct NumpyPcg64 {
+    state: u128,
+    inc: u128,
+}
+
+impl NumpyPcg64 {
+    const MULT: u128 = 0x2360_ED05_1FC6_5DA4_4385_DF64_9FCC_F645;
+
+    /// `SeedSequence(seed).generate_state(4, uint64)` then `pcg64_set_seed`.
+    fn seeded(seed: u64) -> NumpyPcg64 {
+        const INIT_A: u32 = 0x43b0_d7e5;
+        const MULT_A: u32 = 0x931e_8875;
+        const INIT_B: u32 = 0x8b51_f9dd;
+        const MULT_B: u32 = 0x58f3_8ded;
+        const MIX_L: u32 = 0xca01_f9dd;
+        const MIX_R: u32 = 0x4973_f715;
+        let mut entropy = Vec::new();
+        let mut n = seed;
+        loop {
+            entropy.push(n as u32);
+            n >>= 32;
+            if n == 0 {
+                break;
+            }
+        }
+        let mut hc = INIT_A;
+        let mut hashmix = |v: u32| {
+            let mut v = v ^ hc;
+            hc = hc.wrapping_mul(MULT_A);
+            v = v.wrapping_mul(hc);
+            v ^ (v >> 16)
+        };
+        let mix = |x: u32, y: u32| {
+            let r = MIX_L.wrapping_mul(x).wrapping_sub(MIX_R.wrapping_mul(y));
+            r ^ (r >> 16)
+        };
+        let mut pool = [0u32; 4];
+        for (i, p) in pool.iter_mut().enumerate() {
+            *p = hashmix(entropy.get(i).copied().unwrap_or(0));
+        }
+        for src in 0..4 {
+            for dst in 0..4 {
+                if src != dst {
+                    let h = hashmix(pool[src]);
+                    pool[dst] = mix(pool[dst], h);
+                }
+            }
+        }
+        for &e in entropy.iter().skip(4) {
+            for p in pool.iter_mut() {
+                let h = hashmix(e);
+                *p = mix(*p, h);
+            }
+        }
+        let mut hb = INIT_B;
+        let words: Vec<u32> = (0..8)
+            .map(|i| {
+                let mut v = pool[i % 4] ^ hb;
+                hb = hb.wrapping_mul(MULT_B);
+                v = v.wrapping_mul(hb);
+                v ^ (v >> 16)
+            })
+            .collect();
+        let w64: Vec<u128> = (0..4).map(|i| u128::from(words[2 * i]) | (u128::from(words[2 * i + 1]) << 32)).collect();
+        let (initstate, initseq) = ((w64[0] << 64) | w64[1], (w64[2] << 64) | w64[3]);
+        let mut r = NumpyPcg64 { state: 0, inc: (initseq << 1) | 1 };
+        r.step();
+        r.state = r.state.wrapping_add(initstate);
+        r.step();
+        r
+    }
+
+    fn step(&mut self) {
+        self.state = self.state.wrapping_mul(Self::MULT).wrapping_add(self.inc);
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.step();
+        (((self.state >> 64) as u64) ^ (self.state as u64)).rotate_right((self.state >> 122) as u32)
+    }
+
+    /// A draw in `0..excl` by Lemire's multiply-and-reject (`bounded_lemire_uint64`).
+    fn bounded(&mut self, excl: u64) -> u64 {
+        let mut m = u128::from(self.next_u64()) * u128::from(excl);
+        if (m as u64) < excl {
+            let threshold = excl.wrapping_neg() % excl;
+            while (m as u64) < threshold {
+                m = u128::from(self.next_u64()) * u128::from(excl);
+            }
+        }
+        (m >> 64) as u64
+    }
+}
+
 /// Deterministic Miller-Rabin, exact for every u64.
 fn is_prime(n: u64) -> bool {
     if n < 2 {
@@ -405,6 +511,14 @@ pub fn engram_gate_bwd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// numpy 2.x's values for the release (`tools/goldens/deepseek41_engram_constants.json`, compressed vocabulary
+    /// 99092, four look-backs): layer 1 and layer 14.
+    #[test]
+    fn hash_multipliers_are_numpys() {
+        assert_eq!(hash_multipliers(1, 99092, 4), vec![76632096046245, 4839876093313, 35959672319349, 73987337458391]);
+        assert_eq!(hash_multipliers(14, 99092, 4), vec![67716810739261, 51510806800915, 30921347202721, 82619226485591]);
+    }
 
     #[test]
     fn primes_are_the_consecutive_primes_above_the_vocab() {
