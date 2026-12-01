@@ -347,7 +347,7 @@ mod gdn_prefill_tune;
 
 /// Native kernels a model asks for by name - see [`native_upgrade::Fused`].
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_upgrade::{fp8_block_generic, fp8_params, native_kernels_enabled, set_native_kernels, Fp8Block, Fused, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128};
+pub use native_upgrade::{fp8_block_generic, fp8_params, native_kernels_enabled, set_native_kernels, Fp32Gemm, Fp8Block, Fused, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128};
 pub use upgrade::set_kernel_upgrade;
 /// The form an FP8-weight linear's chosen candidate reads its activations in ([`Gpu::fp8_linear_act`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1225,6 +1225,10 @@ mod native_facade {
         /// of slot `kind` reads only that slot's few rows ([`Gpu::native_rows_of`]) instead of scanning every row
         /// on the handle - which every dispatch of every other kernel would otherwise do for nothing.
         native_by_kind: Vec<(usize, Vec<crate::native_upgrade::Active>)>,
+        /// [`Self::native_by_kind`] as a handle on [`crate::Fp32Gemm::Fma`] reads it: the fused-multiply-add rungs of the
+        /// training GEMM slots ahead of those slots' reference rows. Built, compiling the rungs, the first time the
+        /// handle is set to that arithmetic ([`Gpu::set_fp32_gemm`]).
+        fma_by_kind: std::sync::OnceLock<Vec<(usize, Vec<crate::native_upgrade::Active>)>>,
         /// The device's measured choice among the candidates of each native slot - see [`crate::native_tune`].
         tuned: std::sync::OnceLock<Option<Arc<crate::native_tune::Tuned>>>,
         /// The FP8 linear's table, measured on first use ([`Gpu::prepare_fp8_linear`]) so a model with no FP8 weight never
@@ -1298,6 +1302,8 @@ mod native_facade {
         taping: std::sync::atomic::AtomicBool,
         /// Whether the vendor library declines products (see [`Gpu::set_declines_library`]).
         declines_library_flag: std::sync::atomic::AtomicBool,
+        /// Whether the fp32 training GEMMs run as [`crate::Fp32Gemm::Fma`] ([`Gpu::set_fp32_gemm`]).
+        fp32_fma: std::sync::atomic::AtomicBool,
         /// The device bytes this handle may hold ([`Gpu::set_device_cap`]); `u64::MAX` for the whole card.
         device_cap: std::sync::atomic::AtomicU64,
     }
@@ -1316,13 +1322,7 @@ mod native_facade {
             // so `step` costs one compare against a usually-empty list.
             let upgrades = crate::upgrade::resolve(&names, &inner.caps());
             let native_upgrades = crate::native_upgrade::resolve(&names, inner.as_ref(), &upgrades);
-            let mut native_by_kind: Vec<(usize, Vec<crate::native_upgrade::Active>)> = Vec::new();
-            for a in &native_upgrades {
-                match native_by_kind.iter_mut().find(|(k, _)| *k == a.slow) {
-                    Some((_, rows)) => rows.push(a.clone()),
-                    None => native_by_kind.push((a.slow, vec![a.clone()])),
-                }
-            }
+            let native_by_kind = Self::group_by_kind(native_upgrades.iter().cloned());
             let gpu = Gpu {
                 inner,
                 names,
@@ -1331,6 +1331,7 @@ mod native_facade {
                 upgrades,
                 native_upgrades,
                 native_by_kind,
+                fma_by_kind: std::sync::OnceLock::new(),
                 tuned: std::sync::OnceLock::new(),
                 tuned_fp8: std::sync::OnceLock::new(),
                 gdn_prefill: std::sync::OnceLock::new(),
@@ -1347,6 +1348,7 @@ mod native_facade {
                 tape: Mutex::new(None),
                 taping: std::sync::atomic::AtomicBool::new(false),
                 declines_library_flag: std::sync::atomic::AtomicBool::new(false),
+                fp32_fma: std::sync::atomic::AtomicBool::new(false),
                 device_cap: std::sync::atomic::AtomicU64::new(u64::MAX),
             };
             // A slot with several native candidates has its choice measured once per device (or read from the
@@ -1355,6 +1357,18 @@ mod native_facade {
             slots.dedup();
             let _ = gpu.tuned.set(crate::native_tune::ensure(&gpu, &slots));
             gpu
+        }
+
+        /// `rows` grouped by pipeline slot, each group in the order its rows came.
+        fn group_by_kind(rows: impl Iterator<Item = crate::native_upgrade::Active>) -> Vec<(usize, Vec<crate::native_upgrade::Active>)> {
+            let mut grouped: Vec<(usize, Vec<crate::native_upgrade::Active>)> = Vec::new();
+            for a in rows {
+                match grouped.iter_mut().find(|(k, _)| *k == a.slow) {
+                    Some((_, group)) => group.push(a),
+                    None => grouped.push((a.slow, vec![a])),
+                }
+            }
+            grouped
         }
 
         /// The native candidates resolved for this handle, for [`crate::native_tune`].
@@ -1370,7 +1384,19 @@ mod native_facade {
         /// The native rows of pipeline slot `kind`, in preference order (empty for a slot with none). O(slots with
         /// native rows), a handful, whatever the number of rows on the handle.
         fn native_rows_of(&self, kind: usize) -> &[crate::native_upgrade::Active] {
-            self.native_by_kind.iter().find(|(k, _)| *k == kind).map_or(&[], |(_, rows)| rows.as_slice())
+            let by_kind = match self.fma_by_kind.get() {
+                Some(fma) if self.fp32_fma.load(std::sync::atomic::Ordering::Relaxed) => fma,
+                _ => &self.native_by_kind,
+            };
+            by_kind.iter().find(|(k, _)| *k == kind).map_or(&[], |(_, rows)| rows.as_slice())
+        }
+
+        /// [`Self::native_by_kind`] with the training GEMM slots' fused-multiply-add rungs ahead of their reference rows.
+        fn fma_rows(&self) -> &Vec<(usize, Vec<crate::native_upgrade::Active>)> {
+            self.fma_by_kind.get_or_init(|| {
+                let rungs = crate::native_upgrade::resolve_ladders(&self.names, self.inner.as_ref());
+                Self::group_by_kind(rungs.into_iter().chain(self.native_upgrades.iter().cloned()))
+            })
         }
 
         fn tuned_table(&self) -> Option<&crate::native_tune::Tuned> {
@@ -1734,11 +1760,18 @@ mod native_facade {
                 // The same physical device, so the same memory pool: a shared
                 // handle must charge where its parent charges, never re-resolve
                 // the ambient selection (which may have moved on).
-                Some(inner) => Gpu::wrap_on(inner, self.names.clone(), self.mem_device),
+                Some(inner) => self.inheriting_arithmetic(Gpu::wrap_on(inner, self.names.clone(), self.mem_device)),
                 None => panic!(
                     "this backend cannot share a device; build a new Gpu instead"
                 ),
             }
+        }
+
+        /// `shared` with the fp32 GEMM arithmetic this handle has now ([`Self::set_fp32_gemm`]): the handles a model
+        /// makes of its own device (the op façade, the adapter runtime) run the products it does.
+        fn inheriting_arithmetic(&self, shared: Gpu) -> Gpu {
+            shared.set_fp32_gemm(self.fp32_gemm());
+            shared
         }
 
         /// [`Gpu::share`], drawing its [`Self::storage`] from THIS handle's scratch arenas: while a
@@ -1760,7 +1793,7 @@ mod native_facade {
         /// has no shareable device; building fresh there is cheap and correct).
         pub fn share_or_new(&self, kernels: &[(&str, &str)]) -> Gpu {
             match self.inner.share() {
-                Some(inner) => Gpu::wrap_on(inner, self.names.clone(), self.mem_device),
+                Some(inner) => self.inheriting_arithmetic(Gpu::wrap_on(inner, self.names.clone(), self.mem_device)),
                 None => self.fresh_like(kernels),
             }
         }
@@ -3323,6 +3356,35 @@ mod native_facade {
         /// Whether the vendor library is declining products right now ([`Self::set_declines_library`]).
         pub fn declines_library(&self) -> bool {
             self.declines_library_flag.load(std::sync::atomic::Ordering::Relaxed)
+        }
+
+        /// Choose the arithmetic of the fp32 training GEMMs dispatched through this handle
+        /// ([`crate::Fp32Gemm`]). The default is the bit-exact reference; handles made by [`Self::share`] afterwards
+        /// start with this handle's choice. A device without native kernels keeps the reference whatever is asked
+        /// ([`Self::offers_fp32_fma`]).
+        pub fn set_fp32_gemm(&self, arithmetic: crate::Fp32Gemm) {
+            if arithmetic == crate::Fp32Gemm::Fma {
+                self.fma_rows();
+            }
+            self.fp32_fma.store(arithmetic == crate::Fp32Gemm::Fma, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// The arithmetic chosen by [`Self::set_fp32_gemm`].
+        pub fn fp32_gemm(&self) -> crate::Fp32Gemm {
+            if self.fp32_fma.load(std::sync::atomic::Ordering::Relaxed) { crate::Fp32Gemm::Fma } else { crate::Fp32Gemm::Reference }
+        }
+
+        /// Whether this device runs [`crate::Fp32Gemm::Fma`] kernels: a CUDA device whose handle compiled them.
+        pub fn offers_fp32_fma(&self) -> bool {
+            self.fma_rows().iter().any(|(_, rows)| rows.iter().any(|a| a.rung))
+        }
+
+        /// The native kernel and block count a dispatch of slot `kind` with caller `params` launches on this device,
+        /// under the arithmetic chosen by [`Self::set_fp32_gemm`], or `None` when it keeps the WGSL tier. For tests and
+        /// diagnostics: what [`Self::native_kernel_for`] names, with the grid the kernel launches.
+        pub fn native_launch_for(&self, kind: usize, params: &[u32]) -> Option<(&'static str, u32)> {
+            let a = crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, self.tuned_table(), None, Some(crate::native_upgrade::ActFormat::Int8Group32), false)?;
+            Some((a.kernel, (a.blocks)(params, a.tile)))
         }
 
         /// Stop recording and return what was recorded. Panics if none is open.

@@ -44,6 +44,20 @@
 use backend_api::select::{Dtype, Op};
 use backend_api::{BindKind, Backend, CudaLaunch, NativeId, NativeSpec};
 
+/// The arithmetic the fp32 training GEMMs of a handle (`matmul`, `matmul_reg3`, `matmul_dx_reg`, `matmul_dw_reg`)
+/// run on a CUDA device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fp32Gemm {
+    /// The reference arithmetic: one accumulator per output, product and sum each rounded, `k` ascending. Every kernel
+    /// is bit-identical to its WGSL source, which is what gradient checks and cross-backend parity are stated against.
+    #[default]
+    Reference,
+    /// One fused multiply-add per term, on the kernel shape that fills the card ([`FMA_LADDERS`]): deterministic
+    /// (a fixed summation order, whatever the launch), within the fp32 summation bound of the exact result, not bit for
+    /// bit the reference.
+    Fma,
+}
+
 /// How a [`Row`] names the registry entry it redirects to.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Target {
@@ -142,7 +156,12 @@ pub(crate) const I8_DEQUANT_BINDINGS: &[BindKind] =
 /// `Params { m, .., n }`: one block covers `tile.0` rows of x by `tile.1`
 /// weight rows, the count `CudaKernel::blocks_for` states.
 fn gemm_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
-    p[0].div_ceil(tile.0) * p[2].div_ceil(tile.1)
+    output_blocks::<0, 2>(p, tile)
+}
+
+/// The blocks that cover an output whose height and width are `params[ROWS]` and `params[COLS]`, one `tile` each.
+fn output_blocks<const ROWS: usize, const COLS: usize>(p: &[u32], tile: (u32, u32)) -> u32 {
+    p[ROWS].div_ceil(tile.0) * p[COLS].div_ceil(tile.1)
 }
 
 /// `matmul_i8_gemv.wgsl`'s bindings: params, `xq`, `wq`, `sx`, `sw`, `out`.
@@ -576,7 +595,7 @@ fn serves_f32_dx(p: &[u32]) -> bool {
 
 /// The input gradient's output is `m x k`: `params[1]` is its width.
 fn dx_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
-    p[0].div_ceil(tile.0) * p[1].div_ceil(tile.1)
+    output_blocks::<0, 1>(p, tile)
 }
 
 /// `matmul_dw_reg`'s `Params { m, k, n }`: any non-empty product whose
@@ -587,7 +606,7 @@ fn serves_f32_dw(p: &[u32]) -> bool {
 
 /// The weight gradient's output is `n x k`.
 fn dw_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
-    p[2].div_ceil(tile.0) * p[1].div_ceil(tile.1)
+    output_blocks::<2, 1>(p, tile)
 }
 
 /// `moe_i8_grouped.wgsl`'s bindings: params, `xq`, `sx`, `tab`, `perm`, `wq`, `sw`,
@@ -1791,6 +1810,41 @@ pub(crate) const PREFILL_ROWS: &[Row] = &[
             ..CudaLaunch::NONE
         },
     },
+];
+
+/// One rung of a training GEMM's [`Fp32Gemm::Fma`] ladder: a [`Row`] that serves only a handle running the fused
+/// arithmetic, and whether it is taken only while its grid fills the device.
+pub(crate) struct Rung {
+    pub row: Row,
+    /// Served only while the launch has at least one block per multiprocessor of the device.
+    pub fills_card: bool,
+}
+
+/// The candidates of one training GEMM under [`Fp32Gemm::Fma`], most efficient first: the 128 x 128 tile while the
+/// output has enough tiles to occupy every multiprocessor, then the tiles that split the contraction over the warps of
+/// a block, the small one taking whatever remains (so every product the reference serves, this serves). A rung is
+/// taken only after the one before it declined the grid, so the order is the selection.
+const fn ladder(slow: &'static str, serves: fn(&[u32]) -> bool, blocks: fn(&[u32], (u32, u32)) -> u32, kernels: [&'static str; 3]) -> [Rung; 3] {
+    const fn rung(slow: &'static str, serves: fn(&[u32]) -> bool, blocks: fn(&[u32], (u32, u32)) -> u32, kernel: &'static str, fills_card: bool) -> Rung {
+        Rung {
+            row: Row { slow, target: Target::Named(kernel), bindings: F32_GEMM_BINDINGS, serves, blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+            fills_card,
+        }
+    }
+    [rung(slow, serves, blocks, kernels[0], true), rung(slow, serves, blocks, kernels[1], true), rung(slow, serves, blocks, kernels[2], false)]
+}
+
+const FWD_KERNELS: [&str; 3] = ["matmul_f32_fma", "matmul_f32_split", "matmul_f32_split_s"];
+const DX_KERNELS: [&str; 3] = ["matmul_f32_dx_fma", "matmul_f32_dx_split", "matmul_f32_dx_split_s"];
+const DW_KERNELS: [&str; 3] = ["matmul_f32_dw_fma", "matmul_f32_dw_split", "matmul_f32_dw_split_s"];
+
+/// The fp32 training GEMMs a handle on [`Fp32Gemm::Fma`] redirects instead of the bit-exact `_reg` rows of [`ROWS`]
+/// (the forward under both its WGSL names, the input gradient, the accumulating weight gradient).
+pub(crate) const FMA_LADDERS: &[[Rung; 3]] = &[
+    ladder("matmul", serves_f32_gemm, gemm_blocks, FWD_KERNELS),
+    ladder("matmul_reg3", serves_f32_gemm, gemm_blocks, FWD_KERNELS),
+    ladder("matmul_dx_reg", serves_f32_dx, dx_blocks, DX_KERNELS),
+    ladder("matmul_dw_reg", serves_f32_dw, dw_blocks, DW_KERNELS),
 ];
 
 pub(crate) const ROWS: &[Row] = &[
@@ -3818,6 +3872,11 @@ pub(crate) struct Active {
     pub blocks: fn(&[u32], (u32, u32)) -> u32,
     pub align_words: u64,
     pub input: Input,
+    /// Whether the row is a rung of [`FMA_LADDERS`].
+    pub rung: bool,
+    /// The fewest blocks a launch must have for the row to serve: the device's multiprocessor count for a row that is
+    /// taken only while it fills the card ([`Rung::fills_card`]), else `0`.
+    pub min_blocks: u32,
 }
 
 /// The active native redirects for a handle. Empty on every backend that
@@ -3853,22 +3912,49 @@ pub(crate) fn resolve(
             if row.requires_wgsl_upgrade {
                 wgsl_upgrades.iter().find(|a| a.slow == slow)?;
             }
-            let k = row.target.resolve(cc)?;
-            let id = backend.register_native(&NativeSpec::Cuda {
-                name: k.reported,
-                src: k.src,
-                entry: k.entry,
-                block_dim: k.block_dim,
-                bindings: row.bindings,
-                shared_bytes: k.shared_bytes,
-                launch: CudaLaunch { programmatic: k.programmatic, ..row.launch },
-            })?;
             let slot = match virtual_slot {
                 Virtual::No | Virtual::Template(_) => row.slow,
                 Virtual::Prefill => PREFILL_SLOT,
                 Virtual::Fp8 => FP8_SLOT,
             };
-            Some(Active { slow, slot, id, kernel: k.name, reported: k.reported, tile: k.tile, serves: row.serves, blocks: row.blocks, align_words: row.align_words, input: row.input })
+            activate(row, slow, slot, backend, cc, None)
+        })
+        .collect()
+}
+
+/// Register `row` on `backend` as the redirect of pipeline slot `slow`, or `None` where the registry has no kernel
+/// for the device or the backend declines its source.
+fn activate(row: &Row, slow: usize, slot: &'static str, backend: &dyn Backend, cc: kernels_cuda::Cc, rung_min_blocks: Option<u32>) -> Option<Active> {
+    let k = row.target.resolve(cc)?;
+    let id = backend.register_native(&NativeSpec::Cuda {
+        name: k.reported,
+        src: k.src,
+        entry: k.entry,
+        block_dim: k.block_dim,
+        bindings: row.bindings,
+        shared_bytes: k.shared_bytes,
+        launch: CudaLaunch { programmatic: k.programmatic, ..row.launch },
+    })?;
+    Some(Active { slow, slot, id, kernel: k.name, reported: k.reported, tile: k.tile, serves: row.serves, blocks: row.blocks, align_words: row.align_words, input: row.input, rung: rung_min_blocks.is_some(), min_blocks: rung_min_blocks.unwrap_or(0) })
+}
+
+/// The redirects of [`FMA_LADDERS`] on this handle, in preference order (every slot's rungs, most efficient first).
+/// Compiled when a handle first runs [`Fp32Gemm::Fma`], not at build: most handles never do. Empty where native
+/// kernels are withheld, the backend cannot compile them or the model registers none of the slots.
+pub(crate) fn resolve_ladders(names: &[String], backend: &dyn Backend) -> Vec<Active> {
+    let Some(cc) = backend.caps().arch.compute_capability else {
+        return Vec::new();
+    };
+    if disabled() {
+        return Vec::new();
+    }
+    let units = backend.caps().compute_units.unwrap_or(0);
+    FMA_LADDERS
+        .iter()
+        .flatten()
+        .filter_map(|rung| {
+            let slow = names.iter().position(|n| n == rung.row.slow)?;
+            activate(&rung.row, slow, rung.row.slow, backend, cc, Some(if rung.fills_card { units } else { 0 }))
         })
         .collect()
 }
@@ -3916,7 +4002,8 @@ pub(crate) fn serving<'a>(
     // A candidate that needs aligned bindings is skipped when a sliced binding starts off its alignment.
     let runs = |a: &&Active| offsets.is_none_or(|o| o.iter().all(|&(off, _)| off % a.align_words == 0));
     let reads = |a: &Active| supplies.is_none_or(|f| a.input.act == f);
-    let mut serving = active.iter().filter(|a| a.slow == kind && reads(a) && (a.serves)(params)).filter(runs);
+    let fills = |a: &&Active| a.min_blocks == 0 || (a.blocks)(params, a.tile) >= a.min_blocks;
+    let mut serving = active.iter().filter(|a| a.slow == kind && reads(a) && (a.serves)(params)).filter(fills).filter(runs);
     let first = serving.next()?;
     let accepts = |name: &str| (portable && name == crate::native_tune::PORTABLE) || active.iter().any(|a| a.slow == kind && a.kernel == name && reads(a));
     // A forced candidate holds on a device whose slot was never tuned as well.
