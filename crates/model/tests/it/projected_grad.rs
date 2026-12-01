@@ -19,17 +19,14 @@
 use std::collections::HashMap;
 
 use data::rng::Lcg;
-use gpu_core::provider::library::GemmPrecision;
 use gpu_core::{DeviceBuffer, Gpu};
 use model::adapter::device::{lora_names, LoraCfg};
 use model::adapter::exec::{AdapterRuntime, ParamAccess};
-use model::memplan::{Authorized, Capacity};
-use model::ops::{extend_kernel_list, training_kernel_list, GradDtype, Ops};
+use model::ops::{extend_kernel_list, training_kernel_list};
 use model::projgrad::{Basis, BasisError, BasisFit, ORTHONORMAL_TOLERANCE};
-use model::resident_ft::{ClipPass, ResidentBudget, ResidentFtConfig, ResidentFullFt, ResidentSpec, ResidentValue};
-use optim::rule::Rule;
-use optim::Adam;
-use paramstore::precision::{MasterPolicy, StateFormat};
+use model::resident_ft::{ResidentFullFt, ResidentSpec};
+
+use crate::projected_kit::{config, live, ops_on, roomy, subspace_activations, upload};
 
 const D: usize = 64;
 const K: usize = 128;
@@ -45,36 +42,6 @@ fn adapter_kernels() -> &'static [(&'static str, &'static str)] {
         extend_kernel_list(&mut list, &[("grad_scale", kernels::GRAD_SCALE)]);
         list
     })
-}
-
-fn ops_on(gpu: Gpu) -> Ops {
-    let mut ops = Ops::new(gpu).expect("Ops::new");
-    ops.set_gemm_precision(GemmPrecision::Fp32Reference);
-    ops
-}
-
-fn upload(gpu: &Gpu, host: &[f32]) -> DeviceBuffer {
-    let b = gpu.storage(host.len() as u64);
-    gpu.write_f32(&b, host);
-    b
-}
-
-/// Activations that live in a `dim`-dimensional subspace of `R^k`, plus a little full-width noise.
-fn subspace_activations(rng: &mut Lcg, samples: usize, k: usize, dim: usize) -> Vec<f32> {
-    let directions = rng.vec_scaled(dim * k, 1.0);
-    let mut x = vec![0f32; samples * k];
-    for n in 0..samples {
-        let coeff = rng.vec_scaled(dim, 1.0);
-        for t in 0..dim {
-            for i in 0..k {
-                x[n * k + i] += coeff[t] * directions[t * k + i];
-            }
-        }
-        for i in 0..k {
-            x[n * k + i] += 1e-4 * rng.signed();
-        }
-    }
-    x
 }
 
 fn fit_cfg(seed: u64) -> BasisFit {
@@ -185,32 +152,6 @@ fn the_projected_gradient_is_the_frozen_a_lora_gradient() {
     assert!(max_rel(&lora_b, &want) < 1e-5, "frozen-A LoRA gradient of B vs f64 reference: {}", max_rel(&lora_b, &want));
     let lora_f64: Vec<f64> = lora_b.iter().map(|v| *v as f64).collect();
     assert!(max_rel(&projected, &lora_f64) < 1e-5, "projected S vs the LoRA gradient: {}", max_rel(&projected, &lora_f64));
-}
-
-fn config(tile_elems: usize) -> ResidentFtConfig {
-    ResidentFtConfig {
-        shard: None,
-        value: ResidentValue::F32,
-        master: MasterPolicy::None,
-        state: StateFormat::F32,
-        rule: Rule::AdamW { adam: Adam { beta1: 0.9, beta2: 0.999, eps: 1e-8 }, wd: 0.0 },
-        grad: GradDtype::F32,
-        stochastic_state: false,
-        seed: None,
-        tile_elems,
-        state_dir: None,
-        defer_publication: false,
-        window: None,
-        clip_pass: ClipPass::TwoPass,
-    }
-}
-
-fn roomy() -> ResidentBudget<'static> {
-    ResidentBudget { capacity: Capacity { device_bytes: 1 << 30, host_bytes: 1 << 30 }, others: &[], authorized: Authorized::none() }
-}
-
-fn live(gpu: &Gpu) -> u64 {
-    gpu.memory_usage().expect("this backend accounts for its allocations").live
 }
 
 /// Spec: a projected tensor holds `[d, rank]`, not `[d, k]`; the backward's peak stays far below one dense

@@ -124,6 +124,7 @@ mod packed_rows;
 mod pos_taps;
 mod probe_gemm;
 mod projected_grad;
+mod projected_kit;
 mod projector;
 mod qops_device_sink;
 mod qops_frozen_lora_grad;
