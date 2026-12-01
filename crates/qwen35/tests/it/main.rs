@@ -33,6 +33,7 @@ mod edgerock_golden_parity;
 mod edgerock_hf_fixture;
 mod edgerock_real_weights;
 mod edgerock_serve;
+mod edit_seams;
 mod edgerock_training;
 mod exported_checkpoint;
 mod finetune_streamed_guard;

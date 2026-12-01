@@ -80,6 +80,7 @@ use crate::decode_tape::{DecodeInputs, SlotDecodeTape};
 pub(crate) use crate::stage_rows::StageRows;
 pub use crate::train_base::TrainOpts;
 use crate::decode_state::DecodeState;
+mod edit_seams;
 #[path = "objectives.rs"]
 mod objectives;
 #[path = "spec_verify.rs"]
@@ -1209,6 +1210,12 @@ pub struct Qwen35 {
     /// the current layer's input (`res[0]`) and output (`res[1]`).
     res_saved: Option<model::saved::BoundaryStore>,
 
+    /// The residual rows an edit replaces in every forward and reads the loss gradient of
+    /// ([`model::editing::EditSeams::set_residual_override`]).
+    residual_override: Option<edit_seams::ResidualOverride>,
+    /// The trainable weights an override withdrew from the optimizer, returned when it is removed.
+    override_frozen: Vec<String>,
+
     /// Backward's activation cache - see [`TrainActs`]'s own doc.
     train_acts: RefCell<Option<TrainActs>>,
     /// The flash-attention training kernels' pipeline indices, when they are
@@ -2334,6 +2341,8 @@ impl Qwen35 {
             res,
             train_acts: RefCell::new(None),
             res_saved,
+            residual_override: None,
+            override_frozen: Vec::new(),
             recompute: Cell::new(false),
             flash,
             flash_min_t: Cell::new(model::block::FlashGqaIds::MIN_TRAIN_T),
@@ -2576,7 +2585,7 @@ impl Qwen35 {
     /// trainable tensors; see [`Self::new_impl_on`]'s role filter). Mirrors
     /// `qwen35moe::model::Qwen35::trainable` exactly.
     fn trainable(&self, name: &str) -> bool {
-        self.ps.grad.contains_key(name)
+        self.ps.grad.contains_key(name) && self.ps.trained_params().any(|(n, _)| n == name)
     }
 
     /// The adapter runtime's view of this build: the adapter tensors in the parameter store and the
@@ -4374,6 +4383,12 @@ impl Qwen35 {
     }
 
     pub(crate) fn run_forward(&self) {
+        self.run_forward_tapped(&mut |_, _| {});
+    }
+
+    /// [`Self::run_forward`], handing each layer's activations to `tap` right after the layer ran, while they are
+    /// still held (a recomputing build drops them as the next layer starts). Only a training build has them.
+    fn run_forward_tapped(&self, tap: &mut dyn FnMut(usize, &LayerTrainActs)) {
         let g = &self.gpu;
         let n = self.b * self.run_len();
         let d = self.cfg.d_model;
@@ -4408,6 +4423,12 @@ impl Qwen35 {
             let _pass = g.pass_scope();
             let (x, y) = if self.res_saved.is_some() { (&res[0], &res[1]) } else { (&res[l], &res[l + 1]) };
             let acts = self.layer_forward(l, x, y, false);
+            if let Some(acts) = &acts {
+                tap(l, acts);
+            }
+            if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
+                g.submit(&[], &[over.replace_step(g, y, d)]);
+            }
             if let Some(saved) = &self.res_saved {
                 saved.store(g, l + 1, y);
                 saved.load(g, l + 1, &res[0]);
@@ -4768,6 +4789,11 @@ impl Qwen35 {
         let recompute_out = ta.recomputed.then(|| g.storage((n * d) as u64));
         for l in (self.shard.start..self.shard.end).rev() {
             on(LayerEvent::BeforeBackward(l))?;
+            // The gradient of `res[l + 1]` is complete here: take an override's rows, which do not depend on the
+            // layers below.
+            if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
+                g.submit(&[], &over.take_grad_steps(g, &d_res_next, d));
+            }
             // The rebuild, the MLP row chunks and the input gradients of the layer read each frozen weight
             // from one decode.
             let decoded = self.ops.decoded_weights();
@@ -7539,7 +7565,7 @@ impl Qwen35 {
         } else {
             let resident = self.resident.iter().flat_map(|ft| ft.borrow().specs().iter().map(|s| s.name.clone()).collect::<Vec<_>>());
             // A training build lists what it trains: a tensor that is frozen by design (the admission scorer) has no gradient.
-            self.ps.params.iter().map(|(n, _)| n.clone()).filter(|n| !self.is_train || self.ps.grad.contains_key(n)).chain(resident).collect()
+            self.ps.params.iter().map(|(n, _)| n.clone()).filter(|n| !self.is_train || self.trainable(n)).chain(resident).collect()
         }
     }
 
@@ -7925,6 +7951,12 @@ impl model::Model for Qwen35 {
         } else {
             None
         }
+    }
+    fn edit_seams(&self) -> Option<&dyn model::editing::EditSeams> {
+        Some(self)
+    }
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn model::editing::EditSeams> {
+        Some(self)
     }
     fn forward(&self) -> f32 {
         Qwen35::forward(self)
