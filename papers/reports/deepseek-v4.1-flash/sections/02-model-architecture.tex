@@ -39,3 +39,41 @@ banks are partitioned across devices and tokens are moved to them. The Engram
 tables are indexed by hashed token n-grams, which are known before the layer
 that reads them runs, so their lookups can be issued ahead of the
 computation that consumes them.
+
+\paragraph{Where the parameters are.} \Cref{tab:params} groups the
+checkpoint's \InvTensors{} tensors (\InvFamilies{} families, each with its
+shape, storage encoding and the reference code that consumes it; inventory
+in \code{data/model/inventory-1017.json}) by component. The stored bytes sum
+exactly to the total the checkpoint index declares, which fixes the storage
+encoding of every family the reference code leaves implicit. Of
+\ParamsTotal{}B parameters, routed experts are \ParamsExperts{}B and the
+Engram tables \ParamsEngram{}B; everything a token always passes through
+(attention, shared experts, routers, embeddings) is a few billion. About
+\ParamsActive{}B parameters are active per token. The placement problem is
+therefore two large, sparsely read stores (the expert banks and the lookup
+tables) attached to a small dense core.
+
+\begin{table}[h]
+\centering\small
+\caption{Parameters and stored bytes per component (fp4 values counted
+unpacked; block-scale tensors in the bytes, not in the parameters).}
+\label{tab:params}
+\input{tab-params}
+\end{table}
+
+\Cref{tab:capacity} turns the inventory into the least number of
+\DeviceGiB{}\,GiB devices (device memory from record \code{\CapacityId})
+each representation needs for its bytes alone, before activations, caches,
+workspaces and communication buffers. Keeping the shipped encodings is the
+only representation in which inference fits in one or two nodes, which is why
+A100 execution has to decode fp8 and fp4 on chip rather than convert the
+model to bf16; and full training with conventional optimizer state is a
+problem of well over a hundred devices before any activation is stored.
+
+\begin{table}[h]
+\centering\small
+\caption{Lower bounds on the number of devices, from bytes alone.}
+\label{tab:capacity}
+\input{tab-capacity}
+\end{table}
+

@@ -344,6 +344,81 @@ def topology(data):
     return macro("TopoId", tex(r["experiment_id"])) + macro("TopoNvLink", tex(", ".join(nv)))
 
 
+GROUPS = [  # (report row, inventory component prefixes)
+    ("Embedding, head, final norm", ("embedding", "lm_head", "final_norm")),
+    ("Attention, KV compressor, sparse indexer", ("backbone/attn", "backbone/compressor", "backbone/indexer")),
+    ("Hyper-connections and norms", ("backbone/hc", "backbone/norms")),
+    ("Routers", ("backbone/router",)),
+    ("Shared experts", ("backbone/shared_expert",)),
+    ("Routed experts", ("backbone/routed_experts",)),
+    ("Engram tables", ("engram/table",)),
+    ("Engram projections and gates", ("engram/proj", "engram/gate")),
+    ("Draft predictor (DSpark)", ("mtp/",)),
+    ("Vision tower and aligner", ("vision",)),
+]
+
+
+def inventory(data):
+    invs = sorted((data / "model").glob("inventory-*.json"))
+    if not invs:
+        write("tab-params.tex", "")
+        write("tab-capacity.tex", "")
+        return ""
+    inv = json.loads(invs[-1].read_text())
+    fams = inv["families"]
+    total_bytes = sum(f["bytes"] for f in fams)
+    if total_bytes != inv["summary"]["index_total_size_bytes"]:
+        raise SystemExit(f"inventory bytes {total_bytes} != index total {inv['summary']['index_total_size_bytes']}")
+    used = set()
+    body = "\\begin{tabular}{@{}lrrrl@{}}\n\\toprule\nComponent & parameters (B) & stored (GB) & share of bytes & stored as\\\\\n\\midrule\n"
+    m = ""
+    for label, prefixes in GROUPS:
+        rows = [f for f in fams if f["component"].startswith(prefixes)]
+        used.update(id(f) for f in rows)
+        params = sum(f["logical_params"] for f in rows if not f["component"].endswith("/scale"))
+        nbytes = sum(f["bytes"] for f in rows)
+        short = {"I8(packed F4_E2M1)": "fp4", "F8_E4M3": "fp8", "BF16": "bf16", "F32": "f32"}
+        kinds = sorted({short.get(f["dtype"].replace("?", ""), f["dtype"]) for f in rows if not f["component"].endswith("/scale")})
+        body += f"{label} & {params / 1e9:.2f} & {nbytes / 1e9:.1f} & {100 * nbytes / total_bytes:.1f}\\,\\% & {tex(', '.join(kinds))}\\\\\n"
+    missing = [f["family"] for f in fams if id(f) not in used]
+    if missing:
+        raise SystemExit(f"inventory families in no report row: {missing}")
+    sm = inv["summary"]
+    body += "\\midrule\n" + f"Total & {sm['logical_params_excl_scales'] / 1e9:.2f} & {total_bytes / 1e9:.1f} & & \\\\\n\\bottomrule\n\\end{{tabular}}\n"
+    write("tab-params.tex", body)
+    m += macro("ParamsTotal", f"{sm['logical_params_excl_scales'] / 1e9:.1f}")
+    m += macro("ParamsBackbone", f"{sm['backbone_text_params_excl_engram_mtp_vision'] / 1e9:.1f}")
+    m += macro("ParamsExperts", f"{sm['backbone_routed_expert_params'] / 1e9:.1f}")
+    m += macro("ParamsEngram", f"{sm['engram_table_params'] / 1e9:.1f}")
+    m += macro("ParamsActive", f"{sm['activated_backbone_params_per_token_approx'] / 1e9:.1f}")
+    m += macro("StoredGB", f"{total_bytes / 1e9:.1f}")
+    m += macro("InvTensors", num(sm["n_tensors"]))
+    m += macro("InvFamilies", num(len(fams)))
+
+    # Lower bounds on device count: bytes over one device's memory, nothing else counted.
+    hw = [r for _, r in records.load(data).values() if r["experiment_id"].startswith("hardware-")]
+    if not hw:
+        write("tab-capacity.tex", "")
+        return m
+    nodes = hw[-1]["payload"]["nodes"]
+    mib = min(g["memory_total_mib"] for n in (nodes.values() if isinstance(nodes, dict) else nodes) for g in n["gpus"])
+    dev = mib * 2**20
+    params = sm["logical_params_excl_scales"]
+    reps = [
+        ("Weights as stored (fp8, fp4 experts, bf16)", total_bytes),
+        ("Weights in bf16", 2 * params),
+        ("bf16 weights + fp32 master and Adam moments + bf16 gradients", 16 * params),
+    ]
+    body = "\\begin{tabular}{@{}lrr@{}}\n\\toprule\nRepresentation & bytes (TB) & devices, at least\\\\\n\\midrule\n"
+    for label, b in reps:
+        body += f"{label} & {b / 1e12:.2f} & {int(-(-b // dev))}\\\\\n"
+    body += "\\bottomrule\n\\end{tabular}\n"
+    write("tab-capacity.tex", body)
+    m += macro("DeviceGiB", f"{dev / 2**30:.0f}")
+    m += macro("CapacityId", tex(hw[-1]["experiment_id"]))
+    return m
+
+
 def main():
     global OUT
     if len(sys.argv) != 3:
@@ -356,6 +431,7 @@ def main():
     m += roofline(data)
     m += alignment(data)
     m += topology(data)
+    m += inventory(data)
     write("macros.tex", m)
 
 
