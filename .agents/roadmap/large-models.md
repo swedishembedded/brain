@@ -98,11 +98,17 @@ Audit of the CUDA registry (`kernels_cuda` floors) and the upgrade slots (`gpu_c
 variants of slots that keep SM80 candidates (paged/flash prefill and backward, gated-delta loops, int8 and nvfp4
 GEMV, nvfp4 MoE). The slots where an A100 has no adequate CUDA candidate, i.e. the fallback kernels to build:
 
-- **FP8 block-scaled weight GEMM (the `matmul_fp8_gemv` slot) - critical for DeepSeek V4.1**, whose dense and
-  attention weights are fp8: of 25 candidates only `matmul_fp8_dq_stream_r1` (narrow rows) has an 8.0 floor; every
-  prefill candidate is `wgmma`/TMA (9.0) or the `f16` GEMVs (9.0). An A100 runs fp8 prefill on the portable WGSL
-  kernel. Fallback: an fp8 mode of `matmul_i8_dq_mma` (E4M3 decoded to bf16 with integer and bf16 operations, as the
-  dequantising stream kernels do, no `cvt` instruction needed), block scales as the slot's layout defines.
+- **FP8 block-scaled weight GEMM (the `matmul_fp8_gemv` slot) - DeepSeek V4.1. Done in part (2026-12-03).** The
+  operand's scale block is now a parameter of the dispatch (`gpu_core::fp8_params`: `[m, k/4, n, out, bn, bk]`); every
+  candidate written for the 128 x 128 convention serves only that block, and `matmul_fp8_dq_mma_o2` (compute capability
+  8.0, weight bytes decoded in registers after `ldmatrix`, two blocks an SM, bf16-output twin) serves any block of whole
+  32-row bands and 16-wide steps, so 128 x 128 and DeepSeek V4.1's 32 x 32 alike; the device sink holds E8M0 tile scales
+  as f32. On an A100 it runs 158-169 TFLOP/s at 1024 rows (55-59 % of the 284 TFLOP/s bf16 cuBLAS roof), 1.0-1.9x the
+  portable path (tile decode to bf16 + cuBLAS) up to 1024 rows of a weight of at least 4096 rows; past 1024 rows, and on
+  narrower weights (7168 -> 2048), the portable path is faster (1.13-1.3x at 2048-4096 rows), so the candidate's
+  `serves` stops there (`FP8_DQ_MMA_MAX_ROWS`, `FP8_DQ_MMA_MIN_N`). Open: the FP8 slot's tuner times native candidates
+  only - the portable path should be a candidate the tuner times, replacing those two measured bounds; split-K for narrow
+  N / deep K; numbers in `kernel-performance.md`.
 - **FP8 KV-cache paged decode**: `paged_flash_decode_gqa_hd{128,256}_kvfp8` need 8.9 (hardware fp8 conversion); an A100
   with an fp8 cache decodes attention on WGSL. Fallback: the same kernels decoding E4M3 by integer operations.
 - **SM80-floored streaming candidates that never serve on an A100**: `matmul_i8_stream_s1`, `matmul_i8_dq_stream_r1`

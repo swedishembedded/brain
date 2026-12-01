@@ -7068,6 +7068,29 @@ recoverable time: split-K (and a 64-row tile) for grids under one wave (narrow N
 wins at 2.5x); dequantise in registers after `ldmatrix` as `matmul_i8_dq_stream` does, which drops the bf16 tile, its
 conflicted stores and a barrier; prefetching the next k16 step's fragments; a 64x64 warp tile.
 
+**Done in part (2026-12-03): `matmul_fp8_dq_mma_o2`, the SM80 FP8 block-scaled GEMM, any scale block.** The FP8 slot's
+params carry the weight's scale block (`[m, k/4, n, out, bn, bk]`); the kernel reads 128 x 128 and DeepSeek V4.1's 32 x 32
+at the same speed (one scale per 32-row band and k16 step, copied with the tile). Applied the `matmul_i8_dq_mma` review:
+no shared bf16 tile (bytes decoded after `ldmatrix`, one barrier a k-tile, conflict-free swizzles), weights as the MMA's
+A operand so the activations' 8-byte loads land in the B pair (the first form had them in A: 51 M register moves against 52
+M MMAs, knowledge 630), a 64 x 64 warp tile with 4 warps (an 8-warp 64 x 32 form was 10-15 % slower), fragments of step
+ks + 1 loaded before the MMAs of ks (2-10 %), a 3-instruction E4M3 pattern (`prmt` with sign replication, shift, mask).
+A100-SXM4-80GB, `fp8_linear_native::fp8_sm80_gemm_device_time_at_prefill_rounds` (median launch, both blocks within 1 %):
+1024 x 5120 -> 17408 163, 1024 x 5120 -> 5120 162, 1024 x 17408 -> 5120 169, 256 x 5120 -> 17408 138, 1024 x 2048 -> 7168
+136, 1024 x 1536 -> 24576 158 TFLOP/s (bf16 cuBLAS on the square: 284-290; 55-59 % of it at 1024 rows). Before the
+regime bound: 4096 x 5120 -> 5120 176, 4096 x 17408 -> 5120 180, 1024 x 17408 -> 512 42-47 (32 blocks: under a wave).
+Against the portable path (`model` `fp8_scale_blocks::fp8_prefill_against_the_portable_path`, host-timed per product with
+the activation cast; the portable path decodes the weight to bf16 each product, then cuBLAS): native/portable at 128,
+256, 512, 1024, 2048, 4096 rows - 5120 -> 17408: 98/52, 134/80, 158/140, 178/177, 187/217, 193/245; 5120 -> 5120: 46/43,
+91/77, 124/119, 166/147, 176/210, 182/231; 17408 -> 5120: 51/51, 101-111/96, 134/144, 175/190, 183/224, 184/240; 7168 ->
+2048: 20/33, 38/52, 76/92, 92-98/125-133, 129/151, 158/175; 2048 -> 7168: 55/39, 71/60, 99/80, 127-138/119-130, 161/172,
+175/206 TFLOP/s. The tuner compares native candidates only, so the candidate serves 33-1024 rows of at least 4096 weight
+rows (`FP8_DQ_MMA_MAX_ROWS`, `FP8_DQ_MMA_MIN_N`), where it wins or ties. `brain perf roofline gpu --kernels --retune` chose
+it in all 30 FP8 classes from 33 to 1024 rows (none past them). Open, by expected value: time the portable path as an FP8
+slot candidate and drop the two bounds; split-K (a workspace binding or a second launch) for grids under one wave;
+the kernel is latency-bound at two warps a scheduler (ncu: tensor pipe 55 % active in the B-operand form, stall "wait"),
+so a deeper ring needs fewer registers (three blocks an SM spills at 168 registers and ran 10-20 % slower).
+
 **Open (A100): two int8 decode-slot candidates whose instruction floor the card meets never serve a dispatch there.**
 `matmul_i8_dq_stream_r1` (`i8_dequant_native::the_dequantize_candidates_of_the_decode_slots_...`: "served none of the
 shapes") and `matmul_i8_stream_s1` (`i8_gemv_native::every_candidate_of_the_slot_agrees_with_the_wgsl_reference`:
