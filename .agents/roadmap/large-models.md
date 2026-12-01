@@ -7,6 +7,12 @@ Scope: making brain execute models with hundreds of billions of parameters acros
 
 ## Rules for this program
 
+- **Climb the GPU ladder; ask before a large allocation.** Prove everything that can be proven on the fewest
+  devices first: the tiny model on CPU or one GPU, the whole real model on one GPU by streaming its weights, then
+  one 4-GPU node (packed weights resident, Engram tables in host memory, efficient streaming), then two nodes for
+  what is inherently cross-node, and only then grow gradually. Large allocations (full training needs about 143
+  devices for its bytes alone) come last and only after asking the owner of the allocation.
+
 - One engine: every mechanism is built as a shared capability in its owning crate (`.agents/rules/architecture.md`);
   the architecture crate holds only graph, parameter manifest and checkpoint mapping. No A100-specific selection in a
   model crate: an SM80 candidate is a `gpu_core::provider` candidate gated against WGSL (`.agents/rules/kernels.md`).
@@ -66,6 +72,9 @@ All pilots (one allocation each); records under `papers/reports/deepseek-v4.1-fl
   RDMA, about 92 % of two HDR links), 4.7x apart; 8-byte all-reduce 17 us in a node, 30 us across two.
 - bf16 reduce-scatter is up to 2.6x slower than f32 when the per-rank chunk is not a multiple of 16 bytes (NCCL
   2.32.7); f32 and all-reduce are insensitive. Fixed: `zero::ShardLayout` pads every rank's chunk to whole 16-byte groups (knowledge #625); the end-to-end bf16 gradient-step timing on NCCL with the padded layout is not yet measured.
+- All-to-all (expert dispatch), bf16 at 1 GiB, exact on every run: 200 GB/s bus bandwidth in a node; 20.8 GB/s over
+  two nodes (verified, 3 runs), which is the two HDR adapters at line rate (47.5 GB/s per node of cross-node bytes),
+  so cross-node expert traffic is bound by the adapters: expert placement that keeps selections local is the lever.
 - Lustre single-stream read 4.1-4.3 GB/s cold (upper bound: page cache not droppable), 7.6-8.0 warm; /tmp is a SATA
   SSD (0.4-0.5 GB/s); an 894 GB NVMe is present but not mounted, so there is no node-local staging tier.
 
@@ -77,10 +86,13 @@ What the qualification needed from outside brain, so brain should own it (HW-01.
   row remap, PCIe link, NVLink state, the GPU/NIC/NUMA matrix, CPU/RAM/HCA/firmware, driver and CUDA versions.
 - Probes: storage read throughput (cold and concurrent readers), pinned host transfers, an fp16 tensor-core row, a GEMM
   shape sweep, clock/power/throttle telemetry under load, concurrent all-pairs NVLink.
-- `bench collectives`: all-to-all and send/recv (needed for expert and pipeline parallelism); per-NIC counters on IB
-  (null today; only CXI is read).
-- Defects: the TF32 roofline row reads above the datasheet peak; the CPU FMA row's unit is off by 1000x; brain's INT8
-  GEMM kernel reaches 16 % of peak (in progress).
+- `bench collectives`: per-NIC counters on IB (null today; only CXI is read). All-to-all with per-rank splits now
+  exists (`RankCollective::all_to_all_v`, measured below).
+- Fixed: brain's cuBLAS TF32 compute type was the fp16 fast mode, so every "TF32" product (training GEMMs, batched
+  attention, adapters) ran on fp16 tensor cores (#626); TF32 now measures 139 TFLOP/s (89 %), and the roofline refuses
+  any rate above a device's published peak. (The CPU FMA row's unit was right: GFLOP/s.)
+- Open: brain's INT8 GEMM reaches 16 % of the INT8 roof, bound by its per-32 scale fold
+  (`kernel-performance.md`); an SM80 dequantize-to-bf16 candidate is the fix.
 - Provenance: a collectives result now names its build commit; roofline and other reports do not yet.
 
 ## Open questions

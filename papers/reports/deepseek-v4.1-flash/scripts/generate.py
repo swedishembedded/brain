@@ -142,7 +142,7 @@ ROOF_ROWS = [  # (row kind in brain's roofline report, label)
 ]
 
 
-def measured(data, kind):
+def measured(data, kind):  # noqa: D401 - single-report payloads only
     """Pilot and verified records of a payload kind, oldest first."""
     out = []
     for _, r in records.load(data).values():
@@ -210,7 +210,13 @@ def collectives(data):
     body = "\\resizebox{\\linewidth}{!}{\\begin{tabular}{@{}lll" + "r" * len(OPS) + "@{}}\n\\toprule\n"
     body += "Fabric & record (status) & size & " + " & ".join(o.replace("_", " ") for o in OPS) + "\\\\\n\\midrule\n"
     fig = "\\begin{tikzpicture}\n\\begin{axis}[width=0.7\\linewidth,height=5.6cm,xmode=log,log basis x=2,ymode=log,xlabel={message size (bytes, $\\log_2$)},ylabel={bf16 all-reduce bus bandwidth (GB/s, log)},legend pos=north west,legend style={font=\\scriptsize},grid=major]\n"
-    for i, r in enumerate(sorted(recs, key=lambda r: (r["payload"]["hardware"]["nodes"], r["payload"]["hardware"]["world"]))):
+    # One row per fabric shape: the newest record of it.
+    latest = {}
+    for r in recs:
+        k = (r["payload"]["hardware"]["nodes"], r["payload"]["hardware"]["world"])
+        if k not in latest or r["payload"]["started_unix_s"] > latest[k]["payload"]["started_unix_s"]:
+            latest[k] = r
+    for i, r in enumerate(latest[k] for k in sorted(latest)):
         q = r["payload"]
         top = max(x["bytes"] for x in q["measurements"])
         cells = []
@@ -244,7 +250,7 @@ def collectives(data):
 
 
 def roofline(data):
-    recs = [r for _, r in records.load(data).values() if r["experiment_id"].startswith("roofline-") and r["status"] in ("pilot", "verified")]
+    recs = [r for _, r in records.load(data).values() if r["experiment_id"].startswith("roofline-a100-2node") and r["status"] in ("pilot", "verified")]
     if not recs:
         write("tab-roofline.tex", "\\noindent\\emph{Device ceilings: registered, not yet measured.}\n")
         return ""
@@ -419,6 +425,58 @@ def inventory(data):
     return m
 
 
+def tf32_fix(data):
+    recs = [r for _, r in records.load(data).values() if r["experiment_id"] == "roofline-a100-1gpu-tf32-fix"]
+    if not recs:
+        return ""
+    rows = [x for node in recs[0]["payload"].values() for x in node if x.get("accelerator") == "gpu0" and x.get("dtype") == "tf32-tc"]
+    return macro("TfFixed", f"{rows[0]['rate']:.0f}") + macro("TfFixedPct", f"{rows[0]['pct_of_peak']:.0f}") + macro("TfFixId", tex(recs[0]["experiment_id"]))
+
+
+def all_to_all(data):
+    """bf16 all-to-all against all-reduce per fabric, median over a record's runs (range when it has several)."""
+    recs = [r for _, r in records.load(data).values() if "all-to-all" in r["experiment_id"] and r["status"] in ("pilot", "verified")]
+    if not recs:
+        write("tab-a2a.tex", "")
+        return ""
+    m = ""
+    sizes = [1 << 20, 16 << 20, 256 << 20, 1 << 30]
+    body = "\\begin{tabular}{@{}ll" + "r" * len(sizes) + "@{}}\n\\toprule\nFabric (runs, status) & op & " + " & ".join(f"{num(b / 2**20)}\\,MiB" for b in sizes) + "\\\\\n\\midrule\n"
+    for r in sorted(recs, key=lambda r: r["configuration"]["world_size"]):
+        reps = [p for _, p in records.payload_reports(r["payload"])]
+        label = fabric_name(reps[0]) + f" ({len(reps)}, {tex(r['status'])})"
+        for op in ("all_to_all", "all_reduce"):
+            cells = []
+            for b in sizes:
+                v = sorted(x["busbw_gb_s"] for p in reps for x in p["measurements"] if x["op"] == op and x["dtype"] == "bf16" and x["bytes"] == b)
+                if not v:
+                    cells.append("--")
+                    continue
+                med = v[len(v) // 2]
+                cells.append(f"{med:.1f}" + (f" [{v[0]:.1f}--{v[-1]:.1f}]" if len(v) > 1 else ""))
+            body += f"{label if op == 'all_to_all' else ''} & {op.replace('_', '-')} & " + " & ".join(cells) + "\\\\\n"
+            if b == sizes[-1] and op == "all_to_all":
+                key = "AtoAInter" if reps[0]["hardware"]["nodes"] > 1 else "AtoAIntra"
+                m += macro(key, cells[-1].split(" ")[0])
+            if op == "all_reduce" and reps[0]["hardware"]["nodes"] > 1:
+                m += macro("AtoAInterAllReduce", cells[-1].split(" ")[0])
+        ok = all(c["ok"] and c["max_abs_error"] == 0.0 for p in reps for c in p["correctness"] if c["op"] == "all_to_all")
+        m += macro("AtoAExact" + ("Inter" if reps[0]["hardware"]["nodes"] > 1 else "Intra"), "exact" if ok else "not exact")
+        if reps[0]["hardware"]["nodes"] > 1:
+            # Bytes that leave each node: each of its ranks sends the share of its buffer bound for the other nodes.
+            h = reps[0]["hardware"]
+            gpn = h["world"] // h["nodes"]
+            big = sizes[-1]
+            t = sorted(x["p50_us"] for p in reps for x in p["measurements"] if x["op"] == "all_to_all" and x["dtype"] == "bf16" and x["bytes"] == big)
+            crossing = gpn * big * (h["world"] - gpn) / h["world"]
+            m += macro("AtoANodeRate", f"{crossing / (t[len(t) // 2] * 1e-6) / 1e9:.1f}")
+            m += macro("AtoACrossGiB", f"{crossing / 2**30:.0f}")
+            m += macro("AtoAInterId", tex(r["experiment_id"])) + macro("AtoAInterRuns", num(len(reps))) + macro("AtoAInterStatus", tex(r["status"]))
+    body += "\\bottomrule\n\\end{tabular}\n"
+    write("tab-a2a.tex", "\\resizebox{\\linewidth}{!}{" + body + "}")
+    return m
+
+
 def main():
     global OUT
     if len(sys.argv) != 3:
@@ -432,6 +490,8 @@ def main():
     m += alignment(data)
     m += topology(data)
     m += inventory(data)
+    m += all_to_all(data)
+    m += tf32_fix(data)
     write("macros.tex", m)
 
 

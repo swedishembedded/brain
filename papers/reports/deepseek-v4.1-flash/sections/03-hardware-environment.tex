@@ -32,9 +32,17 @@ $8192^3$ reaches \RoofBf{}\,TFLOP/s (\RoofBfPct{}\,\% of the datasheet's
 dense peak) and HBM reads reach \RoofHbm{}\,GB/s (\RoofHbmPct{}\,\%); these, not
 the datasheet, are the denominators of every roofline efficiency below. The
 eight GPUs agree to within a few percent, so no slow device has to be
-excluded. Two rows are not ceilings. The TF32 row exceeds the datasheet peak
-(\RoofTfPct{}\,\%), which no correct measurement can, so the probe is
-defective and the row is unused. The INT8 GEMM row measures brain's own
+excluded. Two rows are not ceilings. The TF32 row exceeded the datasheet peak
+(\RoofTfPct{}\,\%), which no correct measurement can. The cause was in brain,
+not the probe: the cuBLAS compute type brain passed for TF32 was the value of
+the library's fp16 fast mode, so every product brain ran ``as TF32'' (training
+forward and gradient GEMMs, batched attention, adapters) ran on fp16 tensor
+cores. Their 10-bit mantissa equals TF32's, so error checks could not tell, but
+their 5-bit exponent overflows above \fixed{65504}. With the correct compute
+type the probe reads \TfFixed{}\,TFLOP/s (\TfFixedPct{}\,\% of peak; record
+\code{\TfFixId}), and brain's roofline now refuses any rate above a device's
+published peak, so a defect of this kind fails the probe instead of becoming
+a ceiling. The INT8 GEMM row measures brain's own
 INT8 kernel, which reaches \RoofIntGemmPct{}\,\% of peak while an INT8
 \code{mma} probe on the same device reaches \RoofIntPct{}\,\%: INT8 compute
 is available on the device but brain's INT8 GEMM does not yet use it, which
@@ -44,7 +52,7 @@ matters for INT8 expert and attention candidates.
 \centering\small
 \caption{Device ceilings over \RoofGpus{} A100 GPUs on two nodes: minimum and
 maximum per row (record \code{\RoofId}, \RoofStatus{}). $^\dagger$Above the
-datasheet value: a probe defect, not a ceiling.}
+datasheet value: brain's TF32 defect described in the text, not a ceiling.}
 \label{tab:roof}
 \input{tab-roofline}
 \end{table}
@@ -76,6 +84,31 @@ computation.
 \caption{bf16 all-reduce bus bandwidth against message size, per fabric (both axes logarithmic).}
 \label{fig:coll}
 \end{figure}
+
+\paragraph{Expert dispatch.} Expert parallelism moves every token to the
+ranks that hold its experts and back, an all-to-all exchange. \Cref{tab:a2a}
+compares brain's all-to-all (one group of NCCL sends and receives,
+\code{RankCollective::all\_to\_all\_v}) with all-reduce on both tiers; every
+exchange was \AtoAExactInter{} against its host reference. Within a node the
+two are alike (\AtoAIntra{}\,GB/s of bus bandwidth at
+\fixed{1}\,GiB). Across two nodes all-to-all reaches \AtoAInter{}\,GB/s against
+all-reduce's \AtoAInterAllReduce{}\,GB/s (record \code{\AtoAInterId},
+\AtoAInterStatus{}, \AtoAInterRuns{} runs), but the bus-bandwidth convention
+hides what limits it: of each rank's buffer the share bound for the other
+node crosses InfiniBand, \AtoACrossGiB{}\,GiB per node at this size, and that
+traffic moves at \AtoANodeRate{}\,GB/s per node, the line rate of the node's
+two HDR adapters. Cross-node expert dispatch is therefore bound by the
+adapters, not by the library: halving the tokens that leave a node (placing
+experts so that more of a token's selections are local) halves its time,
+whereas no tuning of the exchange can.
+
+\begin{table}[h]
+\centering\small
+\caption{bf16 bus bandwidth (GB/s) of all-to-all and all-reduce per fabric;
+median [range] over runs.}
+\label{tab:a2a}
+\input{tab-a2a}
+\end{table}
 
 \paragraph{Correctness and transport are checked, not assumed.} Before timing
 anything, brain's collectives bench checks each operation's result against a
