@@ -344,8 +344,10 @@ fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<V
 }
 
 fn site_of(model: &impl Model, leaf: &str, layer: usize) -> Result<(String, usize, usize), String> {
+    // Every linear the model stores, not only those an adapter targets: a mixture-of-experts model's shared expert is
+    // edited in place but takes no adapter.
     model
-        .adapter_sites()
+        .linear_sites()
         .into_iter()
         .find(|s| s.leaf == leaf && s.layer == Some(layer))
         .map(|s| (s.name, s.spec.out, s.spec.inn))

@@ -92,3 +92,18 @@ fn ripples_frozen_base_build_takes_an_edit() {
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }
+
+#[test]
+fn qwen35moes_frozen_base_build_takes_an_edit() {
+    let cfg = qwen35moe::config::Qwen35Config { block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, ..qwen35moe::config::Qwen35Config::tiny() };
+    let mut init = qwen35moe::init::init_weights(&cfg, 5);
+    init.get_mut("lm_head.weight").unwrap().iter_mut().for_each(|w| *w *= 50.0);
+    let m = qwen35moe::model::Qwen35::new_train_on(gpu_core::Gpu::new_cpu(qwen35moe::model::pipelines()), cfg.clone(), 1, BLOCK as u32, &init);
+    let dir = scratch("qwen35moe");
+    let path = dir.join("model.safetensors");
+    model::Model::save(&m, path.to_str().unwrap());
+    drop(m);
+    let edited = edit_through::<qwen35moe::finetune::Qwen35MoeTrainer>(&path, cfg.vocab);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
+}

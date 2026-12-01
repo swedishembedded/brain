@@ -29,6 +29,8 @@ brain-backend-cpu.workspace = true
 brain-qwen3.workspace = true
 # `tests/it/edit_qwen35.rs` edits a tiny hybrid (linear- and full-attention) Qwen3.5.
 brain-qwen35.workspace = true
+# `tests/it/edit_trainers.rs` edits a tiny Qwen3.5-MoE through its shared expert's down projection.
+brain-qwen35moe.workspace = true
 # `tests/it/surgery.rs` edits tiny Qwen3-TTS checkpoints and compares their predictions.
 brain-qwen3tts.workspace = true
 # `tests/it/edit_trainers.rs` edits a tiny Ripple through its LoRA build.
