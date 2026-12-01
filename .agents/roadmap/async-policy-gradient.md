@@ -137,9 +137,10 @@ that drives this API; brain's packages are A03-A10, A16-A21, A25-A26, A28-A29, A
       and bit-exact resume of weights, moments, basis and step; a spanning basis gives the dense gradient; a few streamed
       steps raise the mean reward, a learning rate of zero does not). Tests: `rl` `conformance::*_full_weights_train_online`,
       `it::full_weight_policy_gradient`, `it::projected_policy_gradient`; `brain` `it::chat_full_finetune_policy_gradient`.
-      Open: no family's `resident_specs` marks a linear projected or fits its basis from its own activations, so the
-      projected form is reachable at the `Model` seam and not yet from `ChatFullFineTune` (it needs a basis calibration
-      pass per family and the refresh schedule); the served job (`trainjob`, HTTP and D-Bus) has no `full` parameterisation
+      Reachable from `ChatFullFineTune` on qwen3 (`projected_gradients(rank)` over `weights=bf16`: bases fitted to the
+      model's own activations, shared by the projections that read one input, refit on a schedule, exact resume;
+      `brain` `it::chat_full_finetune_projected`, `qwen3` `it::projected_full_ft`); the other families form dense gradients.
+      Open: the served job (`trainjob`, HTTP and D-Bus) has no `full` parameterisation
       of `policy_gradient` and no `stream` job over full weights; versions of a full-weight run are not published to the
       serving engine; no run over a real model has been made, every figure above is a CPU toy's.
 

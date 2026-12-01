@@ -195,6 +195,19 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   reference with accumulation, clip and decay; norm of `S` equals the norm of `S Q^T`; transport;
   resume) and `model` `projected_optimizer`.
 
+- D Projected gradients in qwen3's full fine-tune (`train_precision` `projected=RANK,refresh=STEPS`, SDK
+  `ChatFullFineTune::projected_gradients` / `projection_refresh`, the served `full_train` job's `train_precision`): the
+  seven linears of a layer hold `[rows, rank]` gradients (rank capped at the contracted width), the embedding table and
+  norms stay dense; the query/key/value projections share one basis and gate/up another, held once in a device buffer
+  the recorded backward binds (`ResidentSpec::sharing_basis`, a refresh rewrites it in place), each member with its own
+  moments; bases are fitted at the first backward from a bounded strided sample of the activations recomputed layer by
+  layer (`model::projgrad::calibration_rows`, seeded sketch and QR, seed keyed by run seed, input and refit count) and
+  refit at the first backward after every `refresh` steps (default 16: the largest of 1..32 that kept at least 0.9 of
+  the first moments on the tiny model, mean 0.91), moments transported, retained momentum reported
+  (`Qwen::projection_refreshes`); exact resume through a refit step and between refits; at a spanning rank `S Q^T` is
+  the dense gradient; the run report names `gradient` and rank. Gated by `qwen3` `it::projected_full_ft`, `model`
+  `it::projected_shared_basis`, `brain` `it::chat_full_finetune_projected`.
+
 ### Partial
 - P Layer-streamed full fine-tune: qwen3 and qwen35 train every weight with the stored values on
   the host, a bounded window of layers on the device, per-layer updates between the backward
@@ -214,13 +227,13 @@ The per-cell matrix and its tests are `docs/reference/training-capabilities.md`.
   end-to-end NF4 training step time against preserved FP8 is not shown at 2x (see Open).
 
 ### Open (not done; do not read any item above as covering these)
-- O Projected gradients in a family's trainer: no family's `resident_specs` marks a linear projected or fits its basis from
-  its own activations, so the policy gradient reaches the projected form only through a `Model` over `ResidentFullFt`
-  (`rl` `it::projected_policy_gradient`), not through `ChatFullFineTune`; one basis shared by projections reading one input (each tensor holds
-  its own copy); layer-streamed and parameter-sharded builds (refused by name); the deferred
-  publication paths (`layered_step`, a deferred `step`) refuse a projected tensor; a device kernel
-  candidate for the `X Q` product; the refresh interval is a study parameter chosen from the
-  retained-momentum measurement, with no default fixed.
+- O Projected gradients beyond qwen3: qwen35, ricursive and inkling2 form dense gradients and refuse `projected=` by name
+  (`TrainPrecisionSupport::projected_gradients`); layer-streamed and parameter-sharded builds are refused by name; the
+  deferred publication paths (`layered_step`, a deferred `step`) refuse a projected tensor; a basis is fitted from one
+  batch (a batch needs `2 (rank + 4)` activation rows, refused at build when the block is too small and by name at
+  run time when a trimmed batch is); a device kernel candidate for the `X Q` product; the default refresh interval
+  of 16 comes from the tiny model's retained-momentum measurement and wants one on a real run; the study of a spanning
+  versus a random basis and of the row-wise second moment is not run.
 - O Layer-streamed full fine-tune of a 27B-class model on a real checkpoint (the mechanism is
   proven on tiny models and Qwen3-0.6B; the update is still host-bound, device Adafactor and
   device master updates are not done).
