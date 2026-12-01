@@ -180,7 +180,9 @@ fn a_projected_tensor_holds_no_dense_gradient_and_trains() {
     let (dense, dense_held) = build(ResidentSpec::linear("l.weight", D as u32, K as u32, 0));
     drop(dense);
     let (mut ft, projected_held) = build(ResidentSpec::linear("l.weight", D as u32, K as u32, 0).projected(rank));
-    assert_eq!(dense_held - projected_held, 4 * (D * (K - rank as usize)) as u64, "the build holds [d, rank] where the dense one holds [d, k]");
+    // The basis's own [rank, k] buffer is allocated with the build, so a backward recorded once binds it for good.
+    let basis_bytes = 4 * (rank as usize * K) as u64;
+    assert_eq!(dense_held - projected_held + basis_bytes, 4 * (D * (K - rank as usize)) as u64, "the build holds [d, rank] and the [rank, k] basis where the dense one holds [d, k]");
     ft.set_basis(0, &basis).unwrap();
     assert!(ft.set_basis(0, &Basis::fit(&x_host, M, K, &BasisFit { rank: 2, oversample: 2, seed: 3 }).unwrap()).is_err(), "a basis of another rank is refused");
 

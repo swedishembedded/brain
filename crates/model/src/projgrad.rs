@@ -24,16 +24,18 @@
 //!
 //! * [`WeightGrad`]: how a linear's gradient is represented, [`WeightGrad::Dense`] or
 //!   [`WeightGrad::Projected`] by rank. The basis is data, fitted from activations after the weights exist, and
-//!   installed with the tensor (`ResidentFullFt::set_basis`), uploaded when the first backward needs it.
+//!   installed with the tensors that read its input (`ResidentFullFt::set_basis`) and written to the device buffer
+//!   the recorded backward reads, so a refresh does not re-record anything.
 //! * [`Basis`]: the host basis, its seeded fit from sampled activations ([`BasisFit`]) and its exact byte form.
-//! * [`DeviceBasis`]: the basis resident on a device, and the projected gradient product
+//! * [`DeviceBasis`]: the buffer a basis lives in on a device, and the projected gradient product
 //!   ([`DeviceBasis::accumulate_grad`]).
+//! * [`GradientProjection`]: the settings of a run that fits its bases to its own activations (rank, refresh
+//!   interval), with the seeds and the activation rows of a fit.
 //!
 //! The optimizer in the basis (moments in `[d, rank]`, the rule and its checkpoint) is `optim::projected`;
 //! [`Basis::overlap`] is what carries a first moment from one basis into the next at a refresh
 //! (`ResidentFullFt::refresh_basis`).
 
-use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Step};
 
 use crate::ops::{GradDtype, Ops, Weight};
@@ -56,6 +58,69 @@ impl WeightGrad {
             WeightGrad::Projected { rank } => n as usize * rank as usize,
         }
     }
+}
+
+/// The settings of a run that forms its weight gradients in a basis fitted to the model's own activations
+/// (`train_precision` `projected=RANK,refresh=STEPS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GradientProjection {
+    /// Basis vectors per projected linear, capped at the width of the input the linear contracts over.
+    pub rank: u32,
+    /// Optimizer steps between two refits of the bases; each refit carries the first moments into the new basis.
+    pub refresh_every: u32,
+}
+
+impl GradientProjection {
+    /// The refresh interval of a run that names none: the largest of 1, 2, 4, 8, 16 and 32 steps whose refits kept
+    /// at least 0.9 of the first moments' norm on average on a tiny Qwen3 full fine-tune (about 0.91 at 16, 0.89 at 32). An
+    /// initial default, measured on a toy: a run's own `retained_momentum` per refit ([`RefreshEvent`]) is the figure
+    /// to choose its interval by.
+    pub const DEFAULT_REFRESH_EVERY: u32 = 16;
+    /// Sketch columns beyond the rank ([`BasisFit::oversample`]) a fit uses where the input is wide enough.
+    pub const OVERSAMPLE: usize = 4;
+    /// Activation rows a fit samples per sketch column, at most; a fit needs at least two.
+    pub const ROWS_PER_COLUMN: usize = 8;
+
+    /// The basis fit of one input of width `k`: the rank capped at the width, the oversample capped by what is left.
+    pub fn fit_for(self, k: usize, seed: u64) -> BasisFit {
+        let rank = (self.rank as usize).min(k);
+        BasisFit { rank, oversample: Self::OVERSAMPLE.min(k - rank), seed }
+    }
+}
+
+/// The seed of the `refit`-th fit of input number `input` of a run seeded `run_seed`: equal across a resumed run and
+/// the uninterrupted one, different for every input and every refit.
+pub fn fit_seed(run_seed: u64, input: usize, refit: u32) -> u64 {
+    fn mix(mut z: u64) -> u64 {
+        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    mix(run_seed ^ mix(input as u64) ^ mix((u64::from(refit) << 32) | 1))
+}
+
+/// The rows of a `rows`-row activation a fit of `fit` samples: evenly strided, at most
+/// [`GradientProjection::ROWS_PER_COLUMN`] per sketch column, never all of a large batch. `Err` with the rows the
+/// fit needs when the batch has fewer than two per sketch column.
+pub fn calibration_rows(rows: usize, fit: &BasisFit) -> Result<Vec<usize>, usize> {
+    let columns = fit.rank + fit.oversample;
+    if rows < 2 * columns {
+        return Err(2 * columns);
+    }
+    let wanted = (GradientProjection::ROWS_PER_COLUMN * columns).min(rows);
+    Ok((0..wanted).map(|i| i * rows / wanted).collect())
+}
+
+/// One basis refit during a run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefreshEvent {
+    /// The optimizer steps taken when the basis was refit.
+    pub step: u32,
+    /// The input whose basis it is (the projections that read it share it).
+    pub inputs: String,
+    /// The fraction of the first moments' norm that survived the move to the new basis.
+    pub retained_momentum: f64,
 }
 
 /// Why a basis was refused.
@@ -184,6 +249,13 @@ impl Basis {
         &self.qt
     }
 
+    /// Put the basis on `ops`' device, in a buffer of its own ([`DeviceBasis::empty`], then [`DeviceBasis::load`]).
+    pub fn upload(&self, ops: &Ops) -> DeviceBasis {
+        let device = DeviceBasis::empty(ops.gpu(), self.rank as u32, self.k as u32);
+        device.load(ops.gpu(), self);
+        device
+    }
+
     /// The largest `|Q^T Q - I|` entry, accumulated in f64.
     pub fn orthonormality_error(&self) -> f32 {
         let mut worst = 0f64;
@@ -263,29 +335,33 @@ impl Basis {
         });
         Ok(out)
     }
-
-    /// Put the basis on `ops`' device as an f32 `[rank, k]` weight.
-    pub fn upload(&self, ops: &Ops) -> DeviceBasis {
-        DeviceBasis { weight: Weight::upload(ops, &self.qt, self.rank, self.k, Dtype::F32), basis: self.clone() }
-    }
 }
 
-/// A [`Basis`] resident on a device, for the projected gradient product.
+/// The f32 `[rank, k]` buffer a basis is read from by the projected gradient product. It is allocated once and holds
+/// no basis until [`DeviceBasis::load`]: a backward recorded against it stays valid when a refresh loads another.
 pub struct DeviceBasis {
     weight: Weight,
-    basis: Basis,
 }
 
 impl DeviceBasis {
-    pub fn basis(&self) -> &Basis {
-        &self.basis
+    /// An empty buffer for a basis of `rank` vectors over a space of width `k`.
+    pub fn empty(gpu: &gpu_core::Gpu, rank: u32, k: u32) -> DeviceBasis {
+        DeviceBasis { weight: Weight::F32 { w: gpu.storage(u64::from(rank) * u64::from(k)), n: rank, k } }
+    }
+
+    /// Write `basis` into the buffer, in place and flushed: the next product that reads it sees this basis.
+    pub fn load(&self, gpu: &gpu_core::Gpu, basis: &Basis) {
+        let Weight::F32 { w, n, k } = &self.weight else { unreachable!("a device basis is an f32 weight") };
+        assert_eq!((*n as usize, *k as usize), (basis.rank, basis.k), "a basis of another shape than the buffer it is loaded into");
+        gpu.write_f32(w, &basis.qt);
+        gpu.flush();
     }
 
     /// Record `S[n, rank] += dY[m, n]^T (X[m, k] Q)` into `s_out`, accumulating like [`Ops::weight_grad`] (the caller
     /// zeroes it once per backward). The only buffer besides `s_out` is the `[m, rank]` product `X Q`.
     #[allow(clippy::too_many_arguments)]
     pub fn accumulate_grad(&self, ops: &Ops, steps: &mut Vec<Step>, x: &DeviceBuffer, dy: &DeviceBuffer, m: u32, n: u32, s_out: &DeviceBuffer) {
-        let (rank, k) = (self.basis.rank as u32, self.basis.k as u32);
+        let (rank, k) = (self.weight.n(), self.weight.k());
         let xq = ops.gpu().storage(m as u64 * rank as u64);
         let act = ops.act_f32(x, 0, m, k);
         ops.matmul(steps, &self.weight, &act, &xq, 0);

@@ -127,6 +127,7 @@ mod probe_gemm;
 mod projected_grad;
 mod projected_kit;
 mod projected_optimizer;
+mod projected_shared_basis;
 mod projector;
 mod qops_device_sink;
 mod qops_frozen_lora_grad;
