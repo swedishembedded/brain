@@ -1,0 +1,25 @@
+[package]
+# Package names under samples/ are derived from the path:
+# `samples/text/knowledge-edit` -> `sample-text-knowledge-edit`. The
+# Makefile's `samples/%/{build,run}` rules depend on that mapping;
+# `make check/samples` enforces it.
+name = "sample-text-knowledge-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+description = "Sample application: invented facts written into a chat model's weights by brain::ModelEditor, with no training run, measured before and after against a gate."
+publish = false
+
+[dependencies]
+# The ONLY brain dependency a sample may have is the SDK facade, and it must
+# NAME the surfaces it uses - see samples/README.md rules 1 and 2. `study`
+# holds the editor; `text` lets the base write the preserved text.
+brain = { workspace = true, features = ["text", "study"] }
+
+[package.metadata.brain]
+# `make check/samples` fails if the real `cargo tree` closure exceeds this:
+# the same closure as samples/text/chat-full-finetune.
+max-brain-crates = 62

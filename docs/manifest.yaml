@@ -32,6 +32,7 @@ navigation:
           - docs/guides/training/optimizer-state.md
           - docs/guides/training/served-training.md
           - docs/guides/training/weight-surgery.md
+          - docs/guides/training/editing.md
           - docs/guides/training/forecast-finetune.md
           - docs/guides/training/federated-experts.md
       - title: Hardware
@@ -372,6 +373,8 @@ navigation:
         path: examples/text/embed.md
       - source: samples/text/encoder-finetune/README.md
         path: examples/text/encoder-finetune.md
+      - source: samples/text/knowledge-edit/README.md
+        path: examples/text/knowledge-edit.md
       - source: samples/text/retrieve-json/README.md
         path: examples/text/retrieve-json.md
       - source: samples/text/retrieve/README.md

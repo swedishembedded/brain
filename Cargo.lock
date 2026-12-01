@@ -8331,6 +8331,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sample-text-knowledge-edit"
+version = "7.0.0"
+dependencies = [
+ "brain",
+]
+
+[[package]]
 name = "sample-text-retrieve"
 version = "7.0.0"
 dependencies = [
