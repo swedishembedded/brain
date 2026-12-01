@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use data::rng::Rng;
-use gpu_core::provider::library::GemmPrecision;
+use gpu_core::provider::library::{GemmPath, GemmPrecision};
 use qwen3::{LoraCfg, Qwen, QwenConfig};
 
 const TOKENS: [u32; 12] = [1, 5, 9, 2, 7, 3, 11, 4, 8, 6, 10, 2];
@@ -82,6 +82,42 @@ fn the_tf32_tier_trains_like_the_fp32_reference() {
     assert_eq!(got.len(), want.len());
     for ((name, g), (_, w)) in got.iter().zip(&want) {
         assert!(cosine(g, w) > 0.999, "{name}: gradient cosine {} against the fp32 tier", cosine(g, w));
+    }
+}
+
+/// A device without tensor cores trains on fused multiply-adds, not on the two-rounding kernels: the default tier of a
+/// training build is the fused path (named in `gemm_report`), and its loss and every adapter gradient agree with the
+/// pinned reference tier to fp32 summation order (loss to 1e-4, gradient cosine above 0.99999), on the tiny model's
+/// skinny products and on one wide enough that its linears have several 128-wide tiles.
+#[test]
+fn the_fused_tier_trains_like_the_fp32_reference() {
+    if brain_testutil::gpu_tests_skipped() {
+        return;
+    }
+    let wide = QwenConfig { vocab: 64, block_size: WIDE_T as u32, d_model: 256, n_heads: 4, n_kv_heads: 2, head_dim: 128, d_ff: 512, max_position_embeddings: WIDE_T as u32, lora: Some(LoraCfg::attn(4, 8.0)), ..QwenConfig::tiny() };
+    for cfg in [config(), wide] {
+        let t = cfg.block_size as usize;
+        let init = weights(&cfg);
+        let tokens: Vec<u32> = (0..t as u32).map(|i| (i * 7 + 3) % cfg.vocab).collect();
+        let targets: Vec<u32> = (0..t as u32).map(|i| (i * 7 + 10) % cfg.vocab).collect();
+        let shard = || qwen3::Shard::whole(cfg.n_layers as usize);
+        let fused = Qwen::new_shard_gemm(cfg.clone(), 1, t as u32, &init, true, shard(), GemmPrecision::Auto);
+        match fused.gemm_report().0 {
+            GemmPath::Fp32Fma { .. } => {}
+            // Tensor cores take the products, or the backend is not CUDA: no fused tier to compare.
+            GemmPath::Bf16TensorCore => return brain_testutil::skip_unavailable("lora_gemm_precision: the device has tensor cores"),
+            GemmPath::Fp32Kernels { reason } if reason.contains("no CUDA compute capability") => return brain_testutil::skip_unavailable("lora_gemm_precision: not a CUDA device"),
+            other => panic!("a training build on a CUDA device without tensor cores must run the fused tier, not {other:?}"),
+        }
+        let reference = Qwen::new_shard_gemm(cfg.clone(), 1, t as u32, &init, true, shard(), GemmPrecision::Fp32Reference);
+        assert!(matches!(reference.gemm_report().0, GemmPath::Fp32Kernels { .. }));
+        let (want_loss, want) = loss_and_grads_on(&reference, &tokens, &targets);
+        let (loss, got) = loss_and_grads_on(&fused, &tokens, &targets);
+        assert!((loss - want_loss).abs() <= 1e-4 * want_loss.abs().max(1.0), "loss {loss} vs fp32 {want_loss}");
+        assert!(!got.is_empty());
+        for ((name, g), (_, w)) in got.iter().zip(&want) {
+            assert!(cosine(g, w) > 0.99999, "{name}: gradient cosine {} against the fp32 tier", cosine(g, w));
+        }
     }
 }
 

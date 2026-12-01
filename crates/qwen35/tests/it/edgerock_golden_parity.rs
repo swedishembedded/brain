@@ -65,7 +65,7 @@ fn run(gpu: Gpu, variant: &str) {
     // (CUDA by default), the fp32 kernels everywhere else.
     let tol = match model.gemm_path() {
         GemmPath::Bf16TensorCore => Tolerance::tf32(),
-        GemmPath::Fp32Kernels { .. } => Tolerance::exact_fp32(),
+        GemmPath::Fp32Kernels { .. } | GemmPath::Fp32Fma { .. } => Tolerance::exact_fp32(),
     };
     check(&model, &golden, variant, tol);
 }

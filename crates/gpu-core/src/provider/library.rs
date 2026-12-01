@@ -63,23 +63,43 @@ pub enum GemmPrecision {
     Bf16TensorCore,
 }
 
+/// What the products of a provider are for: a training build may use an arithmetic a serving one must not (serving
+/// parity gates are stated against the bit-exact fp32 kernels).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Workload {
+    /// Inference and scoring.
+    Serving,
+    /// Forward, input-gradient and weight-gradient products of a training step.
+    Training,
+}
+
 /// The arithmetic path a device was assigned.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GemmPath {
     /// bf16 operands on the vendor library's tensor cores, fp32 accumulation.
     Bf16TensorCore,
-    /// brain's own fp32 kernels; carries why the library path was not taken.
+    /// brain's own fp32 kernels, bit-identical to the reference: product and sum each rounded; carries why the library
+    /// path was not taken.
     Fp32Kernels {
         /// Human-readable reason, for the log and for tests.
+        reason: String,
+    },
+    /// brain's own fp32 kernels with one fused multiply-add per term, on the kernel shape that fills the card
+    /// ([`crate::Fp32Gemm::Fma`]): what a training build runs on a CUDA device without tensor cores, at about twice
+    /// the rate of the two-rounding kernels. Deterministic, within the fp32 summation bound of the exact result, not
+    /// bit for bit the reference.
+    Fp32Fma {
+        /// Why the library path was not taken.
         reason: String,
     },
 }
 
 /// Decide the path from what the device reported. Pure, so every fallback is
-/// testable without hardware: `compute_capability` is the device's reported
+/// testable without hardware: `workload` says whether the fused-multiply-add
+/// kernels may stand in for the bit-exact ones, `compute_capability` is the device's reported
 /// capability (`None` on a non-CUDA backend), `library_unavailable` the
 /// backend's reason it cannot serve library products (`None` when it can).
-pub fn decide(precision: GemmPrecision, compute_capability: Option<(u32, u32)>, library_unavailable: Option<String>) -> GemmPath {
+pub fn decide(precision: GemmPrecision, workload: Workload, compute_capability: Option<(u32, u32)>, library_unavailable: Option<String>) -> GemmPath {
     let fp32 = |reason: String| GemmPath::Fp32Kernels { reason };
     if precision == GemmPrecision::Fp32Reference {
         return fp32("the fp32 reference tier was requested".to_string());
@@ -87,9 +107,10 @@ pub fn decide(precision: GemmPrecision, compute_capability: Option<(u32, u32)>, 
     if compute_capability.is_none() {
         return fp32("the device reports no CUDA compute capability".to_string());
     }
-    match library_unavailable {
-        Some(why) => fp32(why),
-        None => GemmPath::Bf16TensorCore,
+    match (library_unavailable, workload) {
+        (Some(reason), Workload::Training) => GemmPath::Fp32Fma { reason },
+        (Some(reason), Workload::Serving) => fp32(reason),
+        (None, _) => GemmPath::Bf16TensorCore,
     }
 }
 
@@ -605,20 +626,48 @@ pub fn gqa_qk_prepare(gpu: &Gpu, steps: &mut Vec<Step>, shape: &GqaQkShape, q_fu
 }
 
 impl LibraryGemmProvider {
-    /// The provider for `gpu` under `precision`, reading the backend's own
+    /// The provider for serving on `gpu` under `precision`, reading the backend's own
     /// availability answer. Logs the decision once per process.
     pub fn for_gpu(gpu: &Gpu, precision: GemmPrecision) -> LibraryGemmProvider {
+        Self::for_workload(gpu, precision, Workload::Serving)
+    }
+
+    /// The provider for training on `gpu` under `precision`. Where the device has no tensor cores the path is
+    /// [`GemmPath::Fp32Fma`], and `gpu` and every handle shared from it afterwards run the fp32 training GEMMs as
+    /// [`crate::Fp32Gemm::Fma`]: the one place a training build's arithmetic is decided.
+    pub fn for_training(gpu: &Gpu, precision: GemmPrecision) -> LibraryGemmProvider {
+        Self::for_workload(gpu, precision, Workload::Training)
+    }
+
+    fn for_workload(gpu: &Gpu, precision: GemmPrecision, workload: Workload) -> LibraryGemmProvider {
         // The pinned reference tier never asks the backend: probing loads the
         // library and binds a handle, which a model that will not use it (every
         // inference build) should not pay for.
         let unavailable = if precision == GemmPrecision::Fp32Reference { None } else { gpu.library_gemm_unavailable() };
-        Self::with_probe(gpu, precision, unavailable)
+        Self::with_probe_for(gpu, precision, workload, unavailable)
     }
 
     /// [`Self::for_gpu`] with the backend's availability answer supplied: how a
     /// test simulates a missing library or a too-old device.
     pub fn with_probe(gpu: &Gpu, precision: GemmPrecision, library_unavailable: Option<String>) -> LibraryGemmProvider {
-        let path = decide(precision, gpu.caps().arch.compute_capability, library_unavailable);
+        Self::with_probe_for(gpu, precision, Workload::Serving, library_unavailable)
+    }
+
+    fn with_probe_for(gpu: &Gpu, precision: GemmPrecision, workload: Workload, library_unavailable: Option<String>) -> LibraryGemmProvider {
+        let mut path = decide(precision, workload, gpu.caps().arch.compute_capability, library_unavailable);
+        if workload == Workload::Training {
+            // The handle follows the path, in both directions: a build pinned to the reference tier after an
+            // automatic one on the same handle runs the bit-exact kernels again.
+            let fused = matches!(path, GemmPath::Fp32Fma { .. });
+            gpu.set_fp32_gemm(if fused { crate::Fp32Gemm::Fma } else { crate::Fp32Gemm::Reference });
+            if let GemmPath::Fp32Fma { reason } = &path {
+                // The claim is only as good as the handle's kernels: a backend that cannot compile them keeps the reference.
+                if !gpu.offers_fp32_fma() {
+                    gpu.set_fp32_gemm(crate::Fp32Gemm::Reference);
+                    path = GemmPath::Fp32Kernels { reason: format!("the fused-multiply-add kernels are not offered on this device ({reason})") };
+                }
+            }
+        }
         // A pinned reference tier is a choice, not a finding: it must not use
         // up the once-per-process report of what the device can do.
         if precision != GemmPrecision::Fp32Reference {
@@ -626,6 +675,12 @@ impl LibraryGemmProvider {
         }
         let tf32 = path == GemmPath::Bf16TensorCore;
         LibraryGemmProvider { path, tf32, reference: precision == GemmPrecision::Fp32Reference, shared_casts: None }
+    }
+
+    /// The arithmetic the fp32 training GEMMs run under this provider's path: what a model sets on the other handles
+    /// it dispatches through ([`Gpu::set_fp32_gemm`]).
+    pub fn fp32_arithmetic(&self) -> crate::Fp32Gemm {
+        if matches!(self.path, GemmPath::Fp32Fma { .. }) { crate::Fp32Gemm::Fma } else { crate::Fp32Gemm::Reference }
     }
 
     /// Round the fp32 activation of every product into one bf16 scratch per size, reused by every later product of
@@ -1137,6 +1192,7 @@ fn report_once(path: &GemmPath, precision: GemmPrecision) {
             tracing::warn!(%reason, "gemm path: the bf16 tensor-core tier was requested but is unavailable; using the fp32 kernels")
         }
         (GemmPath::Fp32Kernels { reason }, _) => tracing::info!(%reason, "gemm path: fp32 kernels"),
+        (GemmPath::Fp32Fma { reason }, _) => tracing::info!(%reason, "gemm path: fp32 fused multiply-add kernels, split over the card (training)"),
     }
 }
 
@@ -1148,8 +1204,8 @@ mod tests {
 
     #[test]
     fn a_capable_device_with_the_library_takes_the_tensor_core_path() {
-        assert_eq!(decide(GemmPrecision::Auto, HOPPER, None), GemmPath::Bf16TensorCore);
-        assert_eq!(decide(GemmPrecision::Bf16TensorCore, HOPPER, None), GemmPath::Bf16TensorCore);
+        assert_eq!(decide(GemmPrecision::Auto, Workload::Serving, HOPPER, None), GemmPath::Bf16TensorCore);
+        assert_eq!(decide(GemmPrecision::Bf16TensorCore, Workload::Serving, HOPPER, None), GemmPath::Bf16TensorCore);
     }
 
     /// Each reason the library path is unavailable lands on the fp32 kernels,
@@ -1157,18 +1213,35 @@ mod tests {
     #[test]
     fn every_missing_capability_falls_back_with_its_reason() {
         for precision in [GemmPrecision::Auto, GemmPrecision::Bf16TensorCore] {
-            let missing_lib = decide(precision, HOPPER, Some("no usable cuBLAS".to_string()));
+            let missing_lib = decide(precision, Workload::Serving, HOPPER, Some("no usable cuBLAS".to_string()));
             assert!(matches!(&missing_lib, GemmPath::Fp32Kernels { reason } if reason.contains("cuBLAS")), "{missing_lib:?}");
-            let old = decide(precision, Some((7, 5)), Some("compute capability 7.5 is below the 8.0 bf16 tensor-core floor".to_string()));
+            let old = decide(precision, Workload::Serving, Some((7, 5)), Some("compute capability 7.5 is below the 8.0 bf16 tensor-core floor".to_string()));
             assert!(matches!(&old, GemmPath::Fp32Kernels { reason } if reason.contains("7.5")), "{old:?}");
-            let no_cuda = decide(precision, None, None);
+            let no_cuda = decide(precision, Workload::Serving, None, None);
             assert!(matches!(&no_cuda, GemmPath::Fp32Kernels { reason } if reason.contains("no CUDA")), "{no_cuda:?}");
         }
     }
 
     #[test]
     fn the_reference_tier_pins_fp32_even_on_a_capable_device() {
-        assert!(matches!(decide(GemmPrecision::Fp32Reference, HOPPER, None), GemmPath::Fp32Kernels { .. }));
+        assert!(matches!(decide(GemmPrecision::Fp32Reference, Workload::Serving, HOPPER, None), GemmPath::Fp32Kernels { .. }));
+    }
+
+    /// A training build on a CUDA device without the tensor-core library runs the fused-multiply-add kernels and names
+    /// why; everything else keeps the path it had: serving stays on the bit-exact kernels, the reference tier is pinned,
+    /// a non-CUDA backend has no such kernels and a capable device takes the tensor cores.
+    #[test]
+    fn training_without_the_library_takes_the_fused_kernels_and_only_then() {
+        const PASCAL: Option<(u32, u32)> = Some((6, 1));
+        let floor = || Some("compute capability 6.1 is below the 8.0 bf16 tensor-core floor".to_string());
+        for precision in [GemmPrecision::Auto, GemmPrecision::Bf16TensorCore] {
+            let path = decide(precision, Workload::Training, PASCAL, floor());
+            assert!(matches!(&path, GemmPath::Fp32Fma { reason } if reason.contains("6.1")), "{path:?}");
+            assert!(matches!(decide(precision, Workload::Serving, PASCAL, floor()), GemmPath::Fp32Kernels { .. }));
+            assert!(matches!(decide(precision, Workload::Training, None, None), GemmPath::Fp32Kernels { .. }));
+            assert_eq!(decide(precision, Workload::Training, HOPPER, None), GemmPath::Bf16TensorCore);
+        }
+        assert!(matches!(decide(GemmPrecision::Fp32Reference, Workload::Training, PASCAL, floor()), GemmPath::Fp32Kernels { .. }));
     }
 
     /// On a backend with no library (every one but CUDA) a request is answered

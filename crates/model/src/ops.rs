@@ -1745,8 +1745,26 @@ impl Ops {
     /// error; `Fp32Reference` pins the fp32 kernels (what gradient checks and
     /// cross-backend parity use). See [`gpu_core::provider::library`].
     pub fn set_gemm_precision(&mut self, precision: GemmPrecision) {
+        self.replace_gemm(LibraryGemmProvider::for_gpu(&self.gpu, precision));
+    }
+
+    /// [`Self::set_gemm_precision`] for the products of a training step. On a CUDA device without tensor cores `Auto`
+    /// runs the fp32 forward, input-gradient and weight-gradient products as fused multiply-adds that fill the card
+    /// ([`library::GemmPath::Fp32Fma`], [`gpu_core::Fp32Gemm::Fma`]) on this handle and every handle shared from it
+    /// from now on; the model sets [`Self::fp32_gemm`] on the handle it dispatches its own steps through. `Fp32Reference`
+    /// keeps the bit-exact kernels.
+    pub fn set_training_gemm_precision(&mut self, precision: GemmPrecision) {
+        self.replace_gemm(LibraryGemmProvider::for_training(&self.gpu, precision));
+    }
+
+    /// The arithmetic the fp32 training GEMMs of this `Ops` run ([`Self::set_training_gemm_precision`]).
+    pub fn fp32_gemm(&self) -> gpu_core::Fp32Gemm {
+        self.gemm.fp32_arithmetic()
+    }
+
+    fn replace_gemm(&mut self, gemm: LibraryGemmProvider) {
         let shared = self.gemm.shares_product_casts();
-        self.gemm = LibraryGemmProvider::for_gpu(&self.gpu, precision);
+        self.gemm = gemm;
         if shared {
             self.gemm.share_product_casts();
         }

@@ -86,7 +86,7 @@ fn models(golden: &Golden, t: u32) -> Vec<(&'static str, Qwen35, Tol)> {
     let default = on(Gpu::new(pipelines()));
     let tol = match default.gemm_path() {
         GemmPath::Bf16TensorCore => Tol::Tf32(2e-2),
-        GemmPath::Fp32Kernels { .. } => Tol::Exact(2e-3),
+        GemmPath::Fp32Kernels { .. } | GemmPath::Fp32Fma { .. } => Tol::Exact(2e-3),
     };
     out.push(("default", default, tol));
     match Gpu::try_new_cuda(pipelines()) {

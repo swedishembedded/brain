@@ -1449,7 +1449,13 @@ impl Qwen {
         // physical-device sharing, is required here) for the `Ops` façade
         // (B7).
         let mut ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("qwen: Ops::new: {e}"));
-        ops.set_gemm_precision(gemm);
+        if train {
+            // A training build's GEMMs run the arithmetic its precision names on every handle it dispatches through.
+            ops.set_training_gemm_precision(gemm);
+            gpu.set_fp32_gemm(ops.fp32_gemm());
+        } else {
+            ops.set_gemm_precision(gemm);
+        }
         // A frozen int8 base is read by the weight-only `#w=w8` kernels and the tile decode, float arithmetic on any device.
         if train && cfg.lora.is_some() {
             ops.hold_packed_by_float_read();

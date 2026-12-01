@@ -14,6 +14,7 @@
 //! picks must fill the card (as many blocks as the device has multiprocessors) whenever the output is large enough to
 //! be cut that fine. The reference arithmetic stays bit-identical to the WGSL tier (`tests/f32_reg_native.rs`).
 
+use gpu_core::provider::library::{GemmPath, GemmPrecision, LibraryGemmProvider};
 use gpu_core::{Dispatch, Fp32Gemm, Gpu};
 
 const KERNELS: &[(&str, &str)] = &[
@@ -290,7 +291,37 @@ fn the_reference_arithmetic_keeps_the_bit_exact_kernels() {
     assert_eq!(gpu.share().fp32_gemm(), Fp32Gemm::Reference);
 }
 
+/// The provider a training build asks for names the arithmetic its handle then runs: the fused path with a reason on
+/// a CUDA device without tensor cores (and the handle on [`Fp32Gemm::Fma`]), the reference tier pinned back to the
+/// bit-exact kernels on the same handle, and serving never leaving them.
+fn the_training_provider_names_the_arithmetic_its_handle_runs() {
+    let gpu = gpu_core::testgpu::dev(KERNELS).share();
+    if gpu.kind() != "cuda" {
+        brain_testutil::skip_unavailable("the fp32 training GEMMs need a CUDA device");
+        return;
+    }
+    let auto = LibraryGemmProvider::for_training(&gpu, GemmPrecision::Auto);
+    match auto.path() {
+        GemmPath::Fp32Fma { reason } => {
+            assert!(!reason.is_empty());
+            assert_eq!((gpu.fp32_gemm(), auto.fp32_arithmetic()), (Fp32Gemm::Fma, Fp32Gemm::Fma));
+            assert_eq!(gpu.share().fp32_gemm(), Fp32Gemm::Fma, "handles shared afterwards run the same arithmetic");
+        }
+        other => {
+            assert_eq!(other, &GemmPath::Bf16TensorCore, "a device with the library takes the tensor cores");
+            assert_eq!(gpu.fp32_gemm(), Fp32Gemm::Reference);
+        }
+    }
+    let pinned = LibraryGemmProvider::for_training(&gpu, GemmPrecision::Fp32Reference);
+    assert!(matches!(pinned.path(), GemmPath::Fp32Kernels { .. }));
+    assert_eq!((gpu.fp32_gemm(), pinned.fp32_arithmetic()), (Fp32Gemm::Reference, Fp32Gemm::Reference));
+    let serving = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
+    assert!(!matches!(serving.path(), GemmPath::Fp32Fma { .. }), "serving keeps the bit-exact kernels");
+    assert_eq!(serving.fp32_arithmetic(), Fp32Gemm::Reference);
+}
+
 gpu_core::card_tests!(
+    the_training_provider_names_the_arithmetic_its_handle_runs,
     training_products_agree_with_an_f64_oracle_and_are_deterministic,
     few_tile_shapes_launch_a_grid_that_fills_the_card,
     the_reference_arithmetic_keeps_the_bit_exact_kernels,

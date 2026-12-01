@@ -43,7 +43,7 @@ fn the_tensor_core_tier_trains_like_the_fp32_reference_and_reports_its_path() {
         let auto = build(&gpu, &init, base, GemmPrecision::Auto);
         match auto.gemm_path() {
             GemmPath::Bf16TensorCore => eprintln!("lora_gemm_precision: {base:?} base on the tensor-core tier"),
-            GemmPath::Fp32Kernels { reason } => eprintln!("lora_gemm_precision: {base:?} base: the device runs the fp32 kernels ({reason})"),
+            GemmPath::Fp32Kernels { reason } | GemmPath::Fp32Fma { reason } => eprintln!("lora_gemm_precision: {base:?} base: the device runs the fp32 kernels ({reason})"),
         }
         assert_same_training_signal(loss_and_grads(&auto), loss_and_grads(&reference), loss_tol, min_cos);
     }
