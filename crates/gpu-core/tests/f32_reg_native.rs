@@ -44,6 +44,9 @@ const K_DW_REF: usize = 7;
 const WGSL_TILE: u32 = 128;
 /// Written around every window so an out-of-window write shows.
 const SENTINEL: u32 = 0x7fc0_dead;
+/// A window's offset in words: a sliced binding must start on a 256-byte boundary, so windows sit at multiples of it.
+/// Rows whose length is not a multiple of four still take the kernels' scalar-load path (the K tails above).
+const WINDOW_ALIGN_WORDS: u64 = 64;
 
 fn is_cuda(gpu: &Gpu) -> bool {
     gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some()
@@ -142,12 +145,12 @@ fn the_native_kernel_is_selected_for_every_reg3_dispatch() {
     assert_eq!(gpu.native_kernel_for(K_REF, &[128, 64, 128]), None);
 }
 
-/// Partial tiles, K tails of every residue mod 8, aligned and unaligned windows.
+/// Partial tiles, K tails of every residue mod 8, windows at several aligned offsets.
 fn the_native_kernel_is_bit_identical_to_matmul_reg3() {
     let Some(gpu) = device() else { return };
     for k in [1u32, 3, 8, 13, 16, 31, 64] {
         for (m, n) in [(1u32, 1u32), (1, 130), (127, 129), (128, 128), (129, 3), (200, 257)] {
-            for lead in [[0, 0, 0], [1, 3, 5], [4, 4, 4]] {
+            for lead in [[0, 0, 0], [WINDOW_ALIGN_WORDS, 3 * WINDOW_ALIGN_WORDS, 5 * WINDOW_ALIGN_WORDS], [4 * WINDOW_ALIGN_WORDS; 3]] {
                 check(&gpu, m, k, n, lead);
             }
         }
@@ -159,7 +162,7 @@ fn random_shapes_and_windows_are_bit_identical() {
     let mut r = data::rng::Lcg::new(data::rng::random_seed());
     for _ in 0..40 {
         let (m, k, n) = (1 + r.next_u32() % 400, 1 + r.next_u32() % 300, 1 + r.next_u32() % 400);
-        let lead = [0, 1, 2].map(|_| u64::from(r.next_u32() % 8));
+        let lead = [0, 1, 2].map(|_| WINDOW_ALIGN_WORDS * u64::from(r.next_u32() % 8));
         check(&gpu, m, k, n, lead);
     }
 }
@@ -210,7 +213,7 @@ fn the_input_gradient_is_redirected_and_bit_identical() {
     for accumulate in [0u32, 1] {
         for n in [1u32, 5, 16, 33] {
             for (m, k) in [(1u32, 1u32), (1, 130), (127, 129), (128, 128), (129, 3), (200, 257)] {
-                for lead in [[0, 0, 0], [1, 3, 5], [4, 4, 4]] {
+                for lead in [[0, 0, 0], [WINDOW_ALIGN_WORDS, 3 * WINDOW_ALIGN_WORDS, 5 * WINDOW_ALIGN_WORDS], [4 * WINDOW_ALIGN_WORDS; 3]] {
                     check_dx(&gpu, m, k, n, accumulate, lead);
                 }
             }
@@ -219,7 +222,7 @@ fn the_input_gradient_is_redirected_and_bit_identical() {
     let mut r = data::rng::Lcg::new(data::rng::random_seed());
     for _ in 0..30 {
         let (m, k, n) = (1 + r.next_u32() % 400, 1 + r.next_u32() % 400, 1 + r.next_u32() % 300);
-        let lead = [0, 1, 2].map(|_| u64::from(r.next_u32() % 8));
+        let lead = [0, 1, 2].map(|_| WINDOW_ALIGN_WORDS * u64::from(r.next_u32() % 8));
         check_dx(&gpu, m, k, n, r.next_u32() % 2, lead);
     }
     // FLUX.2 klein-4B training shapes: the input gradient of a single block's
@@ -261,7 +264,7 @@ fn the_weight_gradient_is_redirected_and_bit_identical() {
     assert_eq!(gpu.native_kernel_for(K_DW_REF, &[128, 64, 128]), None);
     for m in [1u32, 5, 16, 33] {
         for (n, k) in [(1u32, 1u32), (1, 130), (127, 129), (128, 128), (129, 3), (200, 257)] {
-            for lead in [[0, 0, 0], [1, 3, 5], [4, 4, 4]] {
+            for lead in [[0, 0, 0], [WINDOW_ALIGN_WORDS, 3 * WINDOW_ALIGN_WORDS, 5 * WINDOW_ALIGN_WORDS], [4 * WINDOW_ALIGN_WORDS; 3]] {
                 check_dw(&gpu, m, k, n, lead);
             }
         }
@@ -269,7 +272,7 @@ fn the_weight_gradient_is_redirected_and_bit_identical() {
     let mut r = data::rng::Lcg::new(data::rng::random_seed());
     for _ in 0..30 {
         let (m, k, n) = (1 + r.next_u32() % 400, 1 + r.next_u32() % 400, 1 + r.next_u32() % 300);
-        let lead = [0, 1, 2].map(|_| u64::from(r.next_u32() % 8));
+        let lead = [0, 1, 2].map(|_| WINDOW_ALIGN_WORDS * u64::from(r.next_u32() % 8));
         check_dw(&gpu, m, k, n, lead);
     }
     // FLUX.2 klein-4B training: a head's attention weight gradient over a
@@ -304,7 +307,7 @@ fn the_plain_gemm_is_redirected_and_bit_identical() {
     };
     for k in [1u32, 3, 8, 13, 31, 64, 257] {
         for (m, n) in [(1u32, 1u32), (1, 130), (101, 96), (127, 129), (200, 257)] {
-            for lead in [[0, 0, 0], [1, 3, 5]] {
+            for lead in [[0, 0, 0], [WINDOW_ALIGN_WORDS, 3 * WINDOW_ALIGN_WORDS, 5 * WINDOW_ALIGN_WORDS]] {
                 check_plain(m, k, n, lead);
             }
         }
