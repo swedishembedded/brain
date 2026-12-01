@@ -25,7 +25,7 @@
 //! ([`serving::gguf_import`]), which picks the architecture from the file's own
 //! `general.architecture` header instead of from the command line.
 
-use crate::{caps_cli, optimize_cli, prune_cli, quantize_cli, surgery_cli};
+use crate::{caps_cli, edit_cli, optimize_cli, prune_cli, quantize_cli, surgery_cli};
 
 /// Architectures reached generically through their
 /// [`capability::Provider`]: `<arch id>, <canonical model id>`.
@@ -150,6 +150,7 @@ enum Resolved {
     /// `brain optimize <BASE> --dataset … --out …` -- the weight precision
     /// search; the architecture is a flag of the SDK call, not a token.
     Optimize { rest: Vec<String> },
+    Edit { rest: Vec<String> },
     /// `brain finetune <BASE> --dataset … --out …` -- supervised fine-tuning through the SDK's generic trainers; the
     /// architecture is a flag of the SDK call, not a token.
     Finetune { rest: Vec<String> },
@@ -208,6 +209,9 @@ fn resolve(argv: &[String]) -> Resolved {
     if first == "optimize" {
         return Resolved::Optimize { rest: argv[1..].to_vec() };
     }
+    if first == "edit" {
+        return Resolved::Edit { rest: argv[1..].to_vec() };
+    }
     if crate::args::canon_verb(first) == "finetune" {
         return Resolved::Finetune { rest: argv[1..].to_vec() };
     }
@@ -233,6 +237,7 @@ pub fn dispatch(argv: &[String], help: &str) {
         Resolved::ImportFile { rest } => crate::import_gguf_cli::run_import_gguf(&rest),
         Resolved::QuantizeFile { rest } => quantize_cli::run_quantize(&rest),
         Resolved::Optimize { rest } => optimize_cli::run_optimize(&rest),
+        Resolved::Edit { rest } => edit_cli::run_edit(&rest),
         Resolved::Finetune { rest } => crate::finetune_cli::run_finetune(&rest),
         Resolved::Prune { rest } => prune_cli::run_prune(&rest),
         Resolved::SpeechSurgery { rest } => surgery_cli::run_speech_surgery(&rest),

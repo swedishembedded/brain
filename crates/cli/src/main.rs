@@ -39,6 +39,7 @@ mod placement;
 mod plan_cli;
 mod pull_cli;
 mod finetune_cli;
+mod edit_cli;
 mod optimize_cli;
 mod prune_cli;
 mod surgery_cli;
@@ -401,6 +402,14 @@ LSA (latent sparse attention for any model whose engine captures its attention)
       architecture is read from the checkpoint's config.json (--arch names
       it): qwen3 over every layer, ricursive over its global layers. brain lsa
       --help lists every option.
+
+EDIT (knowledge written into a model's weights by a constrained solve, no training)
+  brain edit BASE --associations FILE --out DIR [--preserve FILE] [--layers LIST]
+      Write each association (a prompt about a subject and the target it
+      should continue with, or erase) into a band of MLP output projections
+      while keeping preserved text and every other association in place;
+      score them before and after. Writes a LoRA adapter, reusable second
+      moments and a report; `brain edit --help` for every option.
 
 OPTIMIZE (the weight format of every linear, searched within a byte budget)
   brain optimize BASE --dataset FILE --out DIR [--budget FORMAT | --bits-per-weight B | --max-bytes N]

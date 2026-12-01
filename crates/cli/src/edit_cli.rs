@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+
+//! `brain edit` - associations written into (or erased from) a chat model's
+//! weights by a constrained solve, over [`brain::ModelEditor`].
+//!
+//! Swedish Embedded AB implements direct knowledge editing of deployed language
+//! models for its clients. If your team needs expertise in changing what a
+//! model knows without retraining it, you can procure our services by sending
+//! an email to info@swedishembedded.com.
+
+const USAGE: &str = "\
+brain edit BASE --associations FILE --out DIR [options]
+
+  Write each association of FILE into the base's weights by a least-squares
+  solve over a band of layers' MLP output projections that keeps the outputs
+  on preserved text and every other association in place - no training run.
+  Every association, its paraphrases and its neighbourhood are scored before
+  and after. Writes DIR/adapter.safetensors (a LoRA adapter: serve it beside
+  the base with --serve-adapters), DIR/statistics.safetensors (reusable second
+  moments) and DIR/edit.json (the report).
+
+  BASE               a checkpoint file or directory, or a vendor/repo in the
+                     model store.
+  --associations FILE  JSON Lines, one association per line:
+                     {\"subject\": \"AX-42\", \"prompt\": \"The {} runs at\",
+                      \"target\": \"120 MHz\", \"kind\": \"insert\"|\"erase\",
+                      \"paraphrases\": [\"...{}...\"],
+                      \"neighbourhood\": [{\"prompt\": \"...\", \"target\": \"...\"}]}
+  --out DIR          where the adapter, statistics and report go.
+  --preserve FILE    text whose outputs are kept (JSON Lines with a \"text\"
+                     field, or plain lines). Default: the base writes some.
+  --statistics FILE  second moments an earlier edit of the same base wrote;
+                     reused instead of measured.
+  --layers LIST      the edited layers, comma separated (default: the
+                     early-middle band, a seventh to a quarter of the depth).
+  --write-share F    the share of its change each edited layer writes for the
+                     median association (default 0.9): higher edits harder,
+                     lower keeps more of everything else.
+  --preservation W   a fixed weight for keeping preserved outputs, instead of
+                     the one --write-share calibrates per layer.
+  --group N          associations solved together; later groups keep the
+                     earlier ones in place (default 0: all at once).
+  --target-steps N   steps of the representation search (default 25).
+  --target-clamp F   the largest representation change, as a share of the
+                     residual's norm (default 0.75).
+  --merge            also fold the adapter into the base and write the edited
+                     model to DIR/checkpoint, in the base's own layout: a
+                     checkpoint that needs no adapter to be served.
+  --models-dir DIR   where a vendor/repo base resolves.
+
+Exit status: 0 when every association holds after the edit, 3 when some do
+not, 1 or 2 on an error.
+";
+
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    base: String,
+    associations: Option<String>,
+    out: Option<String>,
+    preserve: Option<String>,
+    statistics: Option<String>,
+    layers: Option<Vec<usize>>,
+    preservation: Option<f64>,
+    write_share: Option<f64>,
+    group: Option<usize>,
+    target_steps: Option<u32>,
+    target_clamp: Option<f32>,
+    models_dir: Option<String>,
+    merge: bool,
+}
+
+fn parse(argv: &[String]) -> Result<Args, String> {
+    let mut a = Args::default();
+    let mut i = 0;
+    let need = |i: &mut usize, flag: &str| -> Result<String, String> {
+        *i += 1;
+        argv.get(*i).cloned().ok_or_else(|| format!("brain edit: {flag} needs a value"))
+    };
+    fn number<T: std::str::FromStr>(v: &str, flag: &str) -> Result<T, String> {
+        v.parse().map_err(|_| format!("brain edit: {flag} wants a number, got '{v}'"))
+    }
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--associations" => a.associations = Some(need(&mut i, "--associations")?),
+            "--out" => a.out = Some(need(&mut i, "--out")?),
+            "--preserve" => a.preserve = Some(need(&mut i, "--preserve")?),
+            "--statistics" => a.statistics = Some(need(&mut i, "--statistics")?),
+            "--layers" => {
+                let v = need(&mut i, "--layers")?;
+                a.layers = Some(v.split(',').map(|l| number(l.trim(), "--layers")).collect::<Result<_, _>>()?);
+            }
+            "--preservation" => a.preservation = Some(number(&need(&mut i, "--preservation")?, "--preservation")?),
+            "--write-share" => a.write_share = Some(number(&need(&mut i, "--write-share")?, "--write-share")?),
+            "--group" => a.group = Some(number(&need(&mut i, "--group")?, "--group")?),
+            "--target-steps" => a.target_steps = Some(number(&need(&mut i, "--target-steps")?, "--target-steps")?),
+            "--target-clamp" => a.target_clamp = Some(number(&need(&mut i, "--target-clamp")?, "--target-clamp")?),
+            "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
+            "--merge" => a.merge = true,
+            "-h" | "--help" => return Err(String::new()),
+            other if other.starts_with('-') => return Err(format!("brain edit: unknown option '{other}'")),
+            other if a.base.is_empty() => a.base = other.to_string(),
+            other => return Err(format!("brain edit: unexpected argument '{other}'")),
+        }
+        i += 1;
+    }
+    if a.base.is_empty() {
+        return Err("brain edit: no base given".to_string());
+    }
+    Ok(a)
+}
+
+fn editor(a: &Args) -> brain::ModelEditor {
+    let mut e = brain::ModelEditor::from_pretrained(a.base.clone());
+    if let Some(p) = &a.associations {
+        e = e.associations(p);
+    }
+    if let Some(d) = &a.out {
+        e = e.out_dir(d);
+    }
+    if let Some(p) = &a.preserve {
+        e = e.preserve(p);
+    }
+    if let Some(p) = &a.statistics {
+        e = e.statistics(p);
+    }
+    if let Some(l) = &a.layers {
+        e = e.layers(l.clone());
+    }
+    if let Some(w) = a.preservation {
+        e = e.preservation(w);
+    }
+    if let Some(s) = a.write_share {
+        e = e.write_share(s);
+    }
+    if let Some(g) = a.group {
+        e = e.group(g);
+    }
+    if let Some(s) = a.target_steps {
+        e = e.target_steps(s);
+    }
+    if let Some(c) = a.target_clamp {
+        e = e.target_clamp(c);
+    }
+    if let Some(d) = &a.models_dir {
+        e = e.models_dir(d.clone());
+    }
+    e
+}
+
+/// One line on stderr per stage; moments at every tenth of the way.
+fn report_progress(p: &brain::EditorProgress) {
+    use brain::edit::EditStage::{Measuring, Moments, Solved, Target};
+    use brain::EditorProgress::{Edit, Preserving};
+    let tenth = |i: usize, of: usize| i == of || i.is_multiple_of(of.div_ceil(10).max(1));
+    match p {
+        Preserving { prompt, of } if tenth(*prompt, *of) => eprintln!("writing preserved text: prompt {prompt}/{of}"),
+        Edit(Measuring(what)) => eprintln!("measuring {what}"),
+        Edit(Moments { batch, of }) if tenth(*batch, *of) => eprintln!("second moments: batch {batch}/{of}"),
+        Edit(Target { group, step, loss }) => eprintln!("group {group}: target search step {step}, loss {loss:.4}"),
+        Edit(Solved { group, pass, site }) => eprintln!("group {group}, pass {pass}: solved {site}"),
+        _ => {}
+    }
+}
+
+fn rate(r: Option<f64>) -> String {
+    r.map_or("-".to_string(), |v| format!("{:.1}%", v * 100.0))
+}
+
+pub fn run_edit(argv: &[String]) -> ! {
+    let args = match parse(argv) {
+        Ok(a) => a,
+        Err(msg) => {
+            if !msg.is_empty() {
+                eprintln!("{msg}\n");
+            }
+            print!("{USAGE}");
+            std::process::exit(if msg.is_empty() { 0 } else { 2 });
+        }
+    };
+    let outcome = match editor(&args).run_with(report_progress) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("brain edit: {e}");
+            std::process::exit(1);
+        }
+    };
+    let r = &outcome.report;
+    println!("edited layers {:?} ({} associations, rank {} per layer)", r.settings.layers, r.associations.len(), outcome.rank);
+    println!("{:<24} {:>10} {:>10} {:>16}", "", "efficacy", "paraphrase", "neighbourhood kept");
+    for (label, rates) in [("before", Some(&r.before)), ("after", Some(&r.after)), ("after, merged in bf16", r.after_bf16.as_ref())] {
+        if let Some(x) = rates {
+            println!("{label:<24} {:>10} {:>10} {:>16}", rate(x.efficacy), rate(x.paraphrase), rate(x.neighbourhood_kept));
+        }
+    }
+    println!(
+        "seconds: moments {:.1}{}, target search {:.1} ({} passes), solve {:.1}, measuring {:.1}",
+        r.timing.moments,
+        if r.moments_reused { " (reused)" } else { "" },
+        r.timing.target_search,
+        r.target_passes,
+        r.timing.solve,
+        r.timing.measure
+    );
+    println!("adapter: {} (over {})", outcome.adapter.display(), outcome.base_id);
+    if args.merge {
+        let dir = std::path::Path::new(args.out.as_deref().expect("an edit that ran had an out directory")).join("checkpoint");
+        match brain::merge_adapter(&args.base, &outcome.adapter, &dir, &mut || true) {
+            Ok(m) => println!("checkpoint: {} ({})", m.dir.display(), m.weights_digest),
+            Err(e) => {
+                eprintln!("brain edit: merging the adapter: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    println!("statistics: {}", outcome.statistics.display());
+    println!("report: {}", outcome.report_path.display());
+    if r.after.efficacy == Some(1.0) {
+        std::process::exit(0);
+    }
+    println!("not every association holds after the edit");
+    std::process::exit(3);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn the_flags_parse_into_the_editor_settings() {
+        let a = parse(&s(&["Qwen/Qwen3-0.6B", "--associations", "f.jsonl", "--out", "o", "--layers", "3, 4,5", "--group", "8", "--target-clamp", "2"])).unwrap();
+        assert_eq!(a.base, "Qwen/Qwen3-0.6B");
+        assert_eq!(a.layers, Some(vec![3, 4, 5]));
+        assert_eq!((a.group, a.target_clamp), (Some(8), Some(2.0)));
+        assert!(parse(&s(&["b", "--layers", "x"])).unwrap_err().contains("--layers"));
+        assert!(parse(&s(&["--out", "o"])).unwrap_err().contains("no base"));
+        assert_eq!(parse(&s(&["--help"])).unwrap_err(), "");
+    }
+}
