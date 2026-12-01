@@ -58,6 +58,7 @@ use optim::checkpoint::{CheckpointDir, RunState};
 use optim::codec::Rounding;
 use optim::deferred::DeferredPublish;
 use optim::encoded::{aligned_tile, export_values, EncodedValues, ExportReport};
+use optim::projected::{MomentTransport, ProjectedMoments, ProjectedShape, ProjectionScale};
 use optim::rule::Rule;
 use optim::Adam;
 use optim::storage::{BlockStateStorage, MemBacking};
@@ -69,7 +70,7 @@ use gpu_core::Step;
 use optim::gradnorm::{DeviceGradNorm, NormItem};
 use crate::memplan::{self, Authorized, Capacity, Category, Demand, Lever, PlanError, Variant};
 use crate::ops::{rewrite_tile, DeviceIo, DeviceWeightSink, Ops, Weight};
-use crate::projgrad::{Basis, DeviceBasis, WeightGrad};
+use crate::projgrad::{Basis, BasisFit, DeviceBasis, WeightGrad};
 
 /// The resident storage format of the trained weights.
 ///
@@ -265,8 +266,9 @@ impl ResidentSpec {
 
     /// Form this linear's gradient in a basis of `rank` input directions ([`WeightGrad::Projected`]): the build holds
     /// an `[n, rank]` gradient instead of `[n, k]`, [`ResidentFullFt::set_basis`] supplies the basis and
-    /// [`ResidentFullFt::weight_grad`] forms `Gamma^T X Q`. Only a resident, f32-gradient linear takes it; its update
-    /// is [`ResidentFullFt::apply_projected_sgd`], not a dense step.
+    /// [`ResidentFullFt::weight_grad`] forms `Gamma^T X Q`. Only a resident, f32-gradient linear of an AdamW build
+    /// takes it. [`ResidentFullFt::step`] updates it with AdamW in the basis (`optim::projected`) beside the dense
+    /// tensors, under one global clip; its moments are `[n, rank]` and `[n]` host floats, not dense slots.
     pub fn projected(mut self, rank: u32) -> ResidentSpec {
         self.grad = WeightGrad::Projected { rank };
         self
@@ -306,6 +308,15 @@ impl ResidentSpec {
         matches!(self.grad, WeightGrad::Projected { .. })
     }
 
+    /// Whether `basis` is one this tensor's projected gradient can be formed in: its rank, over its K.
+    fn check_basis(&self, basis: &Basis) -> Result<(), String> {
+        match self.grad {
+            WeightGrad::Projected { rank } if rank as usize == basis.rank() && self.k as usize == basis.width() => Ok(()),
+            WeightGrad::Projected { rank } => Err(format!("{}: a basis of rank {} over width {} for a projected gradient of rank {rank} over width {}", self.name, basis.rank(), basis.width(), self.k)),
+            WeightGrad::Dense => Err(format!("{}: a dense gradient has no basis", self.name)),
+        }
+    }
+
     fn device_bytes(&self, cfg: &ResidentFtConfig) -> u64 {
         match self.read {
             DeviceRead::Stored => self.value(cfg).device_bytes(self.n as u64, self.k as u64),
@@ -328,6 +339,8 @@ fn check_projected(cfg: &ResidentFtConfig, s: &ResidentSpec, rank: u32) -> Resul
         "a table's gradient is a sparse row accumulation, not a product with an input"
     } else if rank == 0 || rank > s.k {
         "the rank must be between 1 and K"
+    } else if !matches!(cfg.rule, Rule::AdamW { .. }) {
+        "the optimizer in the basis is AdamW"
     } else if cfg.grad != GradDtype::F32 {
         "the projected gradient is held in f32"
     } else if cfg.window.is_some() {
@@ -427,6 +440,10 @@ pub fn demands(cfg: &ResidentFtConfig, specs: &[ResidentSpec]) -> Result<Vec<Dem
     let numel: usize = specs.iter().map(ResidentSpec::numel).sum();
     let stored: u64 = specs.iter().map(|s| s.device_bytes(cfg)).sum();
     let bytes = cfg.precision().bytes(numel, cfg.rule.slots().len());
+    // A projected tensor keeps no elementwise moments: its host moments are `rows * rank + rows` floats.
+    let dense: Vec<&ResidentSpec> = specs.iter().filter(|s| !s.is_projected()).collect();
+    let dense_moments = cfg.precision().bytes(dense.iter().map(|s| s.numel()).sum(), cfg.rule.slots().len()).moments;
+    let projected_moments: u64 = specs.iter().filter(|s| s.is_projected()).map(|s| 4 * (s.grad_numel() as u64 + s.n as u64)).sum();
     let (weights, grads, stored_on_host) = match cfg.window {
         None => (stored, bytes.grad - specs.iter().filter(|s| s.is_projected()).map(|s| cfg.grad.bytes(s.numel()) - cfg.grad.bytes(s.grad_numel())).sum::<u64>(), 0),
         Some(w) => {
@@ -449,9 +466,9 @@ pub fn demands(cfg: &ResidentFtConfig, specs: &[ResidentSpec]) -> Result<Vec<Dem
             Demand::fixed(Category::OptimizerState, format!("this rank's slices of the f32 master and AdamW state and the bf16 values (1/{world}), and the staging of one unit, twice"), 14 * (numel as u64).div_ceil(world) + 2 * 2 * largest),
         ]);
     }
-    let manifest: Vec<(String, usize)> = specs.iter().map(|s| (s.name.clone(), s.numel())).collect();
+    let manifest: Vec<(String, usize)> = dense.iter().map(|s| (s.name.clone(), s.numel())).collect();
     let ladder = paramstore::precision::optimizer_state_ladder(&manifest, cfg.rule.slots().len(), 256);
-    let requested = ladder.iter().position(|(f, _)| *f == cfg.state).map(|i| ladder[i].1).unwrap_or(bytes.moments);
+    let requested = ladder.iter().position(|(f, _)| *f == cfg.state).map(|i| ladder[i].1).unwrap_or(dense_moments);
     // An Adafactor run keeps row and column statistics (`n + k` floats a matrix) instead of elementwise moments.
     let factored: u64 = if matches!(cfg.rule, Rule::Adafactor { .. }) { specs.iter().map(|s| 4 * (s.n as u64 + s.k as u64)).sum() } else { 0 };
     let tables = if specs.iter().any(ResidentSpec::is_table) { " and bf16 tables" } else { "" };
@@ -468,7 +485,7 @@ pub fn demands(cfg: &ResidentFtConfig, specs: &[ResidentSpec]) -> Result<Vec<Dem
         Demand::fixed(Category::Grads, grad_label, grads),
         Demand {
             category: Category::OptimizerState,
-            variants: vec![Variant::new(Lever::Base, format!("{:?} master + {:?} state on the host", cfg.master, cfg.state), 0, bytes.master + requested + factored + stored_on_host)],
+            variants: vec![Variant::new(Lever::Base, format!("{:?} master + {:?} state on the host", cfg.master, cfg.state), 0, bytes.master + requested + factored + projected_moments + stored_on_host)],
         },
     ])
 }
@@ -539,6 +556,31 @@ impl ParamTiles for SeedingTiles<'_, '_> {
     }
 }
 
+/// A tensor's basis: the host copy (what a checkpoint records and the update multiplies out) and its device upload,
+/// made when the first backward needs it and dropped with the slot when the basis is replaced.
+struct BasisSlot {
+    host: Basis,
+    device: std::sync::OnceLock<DeviceBasis>,
+}
+
+impl BasisSlot {
+    fn new(host: Basis) -> BasisSlot {
+        BasisSlot { host, device: std::sync::OnceLock::new() }
+    }
+
+    fn on_device(&self, ops: &Ops) -> &DeviceBasis {
+        self.device.get_or_init(|| self.host.upload(ops))
+    }
+}
+
+/// What a basis refresh did to the optimizer state of its tensor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BasisRefresh {
+    /// The fraction of the first moment's norm that survived the move to the new basis: 1 when the new basis spans
+    /// the old one, 0 for an orthogonal one or a reset. The measurement a refresh interval is chosen from.
+    pub retained_momentum: f64,
+}
+
 /// Where the host time of the update went, accumulated over the steps of a run: reading gradients off the device, encoding
 /// the new stored values, writing them to the device, and the whole update (which contains the rest: the master and state
 /// tiles and the arithmetic). The profile a run is judged against the transfer ceiling by.
@@ -570,6 +612,10 @@ struct DeviceTiles<'a> {
     weights: &'a [Weight],
     grads: &'a [DeviceBuffer],
     descs: &'a [TensorDescriptor],
+    specs: &'a [ResidentSpec],
+    /// The bases the projected tensors' gradients are formed in: what the update multiplies out and a checkpoint
+    /// records.
+    bases: &'a mut [Option<BasisSlot>],
     registry: &'a CodecRegistry,
     grad_dtype: GradDtype,
     /// The words of a bf16 gradient tile as read off the device, before they are unpacked: warm scratch reused by
@@ -706,6 +752,23 @@ impl ParamTiles for DeviceTiles<'_> {
     fn write_grad(&mut self, ti: usize, _: usize, _: &[f32]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("tensor {ti}: gradients are produced on the device by Ops::weight_grad")))
     }
+
+    fn apply_projection(&mut self, ti: usize, first: usize, w: &mut [f32], u: &[f32], scale: f32) -> io::Result<()> {
+        let slot = self.bases[ti].as_ref().ok_or_else(|| invalid(format!("{}: no basis installed (set_basis) for the projected update", self.specs[ti].name)))?;
+        slot.host.apply_range(w, first, u, scale);
+        Ok(())
+    }
+
+    fn projection_bytes(&self, ti: usize) -> Option<Vec<u8>> {
+        self.bases[ti].as_ref().map(|slot| slot.host.to_bytes())
+    }
+
+    fn restore_projection(&mut self, ti: usize, bytes: &[u8]) -> io::Result<()> {
+        let basis = Basis::from_bytes(bytes).map_err(|e| invalid(format!("{}: {e}", self.specs[ti].name)))?;
+        self.specs[ti].check_basis(&basis).map_err(invalid)?;
+        self.bases[ti] = Some(BasisSlot::new(basis));
+        Ok(())
+    }
 }
 
 /// The [`ParamTiles`] of the build `$self` is: stored values from the host copy when layer-streamed, from the resident
@@ -718,6 +781,8 @@ macro_rules! tiles {
             weights: &$self.weights,
             grads: &$self.grads,
             descs: &$self.descs,
+            specs: &$self.specs,
+            bases: &mut $self.bases,
             registry: &$self.registry,
             grad_dtype: $self.cfg.grad,
             grad_words: Vec::new(),
@@ -767,7 +832,7 @@ pub struct ResidentFullFt {
     carry: Vec<Option<Vec<f32>>>,
     /// Per tensor, the basis its projected gradient is formed in ([`ResidentSpec::projected`]); `None` for a dense
     /// tensor, and for a projected one until [`Self::set_basis`].
-    bases: Vec<Option<DeviceBasis>>,
+    bases: Vec<Option<BasisSlot>>,
     /// Parameter sharding ([`ResidentFtConfig::shard`]): this rank's slices of every unit and the group, in place of
     /// the host copy of the stored values and the whole-model optimizer state.
     #[cfg(not(target_arch = "wasm32"))]
@@ -886,7 +951,10 @@ impl ResidentFullFt {
             tile_elems: tile,
             state_dir: cfg.state_dir.clone(),
             row_len: specs.iter().map(|s| (s.name.clone(), s.k as usize)).collect(),
-            projected: Vec::new(),
+            projected: specs.iter().filter_map(|s| match s.grad {
+                WeightGrad::Projected { rank } => Some((s.name.clone(), ProjectedShape { rows: s.n as usize, rank: rank as usize })),
+                WeightGrad::Dense => None,
+            }).collect(),
         })
         .map_err(|e| e.to_string())?;
         gpu_core::profile::stage_time("resident build: allocate and fault in the master and optimizer state", state_clock);
@@ -1054,7 +1122,7 @@ impl ResidentFullFt {
     pub fn weight_grad(&self, ops: &Ops, s: &mut Vec<Step>, i: usize, x: &DeviceBuffer, dy: &DeviceBuffer, m: u32) {
         match (&self.specs[i].grad, &self.bases[i]) {
             (WeightGrad::Dense, _) => ops.weight_grad(s, &self.weights[i], x, dy, m, &self.grads[i], self.cfg.grad),
-            (WeightGrad::Projected { .. }, Some(basis)) => basis.accumulate_grad(ops, s, x, dy, m, self.specs[i].n, &self.grads[i]),
+            (WeightGrad::Projected { .. }, Some(slot)) => slot.on_device(ops).accumulate_grad(ops, s, x, dy, m, self.specs[i].n, &self.grads[i]),
             (WeightGrad::Projected { rank }, None) => panic!("{}: a projected gradient of rank {rank} needs its basis (set_basis) before the backward", self.specs[i].name),
         }
     }
@@ -1062,30 +1130,56 @@ impl ResidentFullFt {
     /// Install (or replace, at a refresh) the basis tensor `i`'s projected gradient is formed in. The basis must be
     /// of the tensor's rank and K. Zero the gradient (`zero_grads`) when replacing it: a gradient accumulated in the
     /// old basis means nothing in the new one.
-    pub fn set_basis(&mut self, ops: &Ops, i: usize, basis: &Basis) -> Result<(), String> {
-        let spec = &self.specs[i];
-        match spec.grad {
-            WeightGrad::Projected { rank } if rank as usize == basis.rank() && spec.k as usize == basis.width() => {}
-            WeightGrad::Projected { rank } => return Err(format!("{}: a basis of rank {} over width {} for a projected gradient of rank {rank} over width {}", spec.name, basis.rank(), basis.width(), spec.k)),
-            WeightGrad::Dense => return Err(format!("{}: a dense gradient has no basis", spec.name)),
-        }
-        self.bases[i] = Some(basis.upload(ops));
+    pub fn set_basis(&mut self, i: usize, basis: &Basis) -> Result<(), String> {
+        self.specs[i].check_basis(basis)?;
+        self.bases[i] = Some(BasisSlot::new(basis.clone()));
         Ok(())
+    }
+
+    /// Carry projected tensor `i` into `new` between steps: its first moment moves through `Q_old^T Q_new` (or is
+    /// reset, per `mode`), its second moment is kept, and `new` becomes the basis its gradient is formed in. The
+    /// gradient accumulated in the old basis means nothing in the new one: call this after a step, before the next
+    /// backward.
+    pub fn refresh_basis(&mut self, i: usize, new: &Basis, mode: MomentTransport) -> Result<BasisRefresh, String> {
+        self.specs[i].check_basis(new)?;
+        let name = &self.specs[i].name;
+        let old = self.basis(i).ok_or_else(|| format!("{name}: no basis installed (set_basis) to refresh"))?;
+        let overlap = old.overlap(new).map_err(|e| format!("{name}: {e}"))?;
+        let retained_momentum = self.state.transport_projected(i, &overlap, mode).map_err(|e| e.to_string())?;
+        self.bases[i] = Some(BasisSlot::new(new.clone()));
+        Ok(BasisRefresh { retained_momentum })
+    }
+
+    /// [`Self::refresh_basis`] to the basis fitted from `samples` rows of new activations `x` (`[samples, K]`):
+    /// deterministic under `fit.seed`.
+    pub fn refit_basis(&mut self, i: usize, x: &[f32], samples: usize, fit: &BasisFit, mode: MomentTransport) -> Result<BasisRefresh, String> {
+        let basis = Basis::fit(x, samples, self.specs[i].k as usize, fit).map_err(|e| format!("{}: {e}", self.specs[i].name))?;
+        self.refresh_basis(i, &basis, mode)
+    }
+
+    /// The moments of projected tensor `i`; `None` for a dense tensor.
+    pub fn projected_moments(&self, i: usize) -> Option<&ProjectedMoments> {
+        self.state.projected_moments(i)
+    }
+
+    /// The factor `c` of the projected update (default `sqrt(K / rank)`); set it before the first step.
+    pub fn set_projection_scale(&mut self, scale: ProjectionScale) {
+        self.state.set_projection_scale(scale);
     }
 
     /// The basis tensor `i`'s projected gradient is formed in.
     pub fn basis(&self, i: usize) -> Option<&Basis> {
-        self.bases[i].as_ref().map(DeviceBasis::basis)
+        self.bases[i].as_ref().map(|slot| &slot.host)
     }
 
     /// Plain SGD in the basis on tensor `i`: `W -= eta c S Q^T` applied to the master copy and the stored value a
     /// tile at a time ([`Basis::apply_range`]), then the gradient is zeroed. No `[n, k]` update exists: only the
-    /// master tile being written and the `[n, rank]` gradient. The place a projected optimizer (`U` from `S`) takes
-    /// over: it supplies the coefficients `apply_range` multiplies out.
+    /// master tile being written and the `[n, rank]` gradient. The reference the AdamW update ([`Self::step`]) is
+    /// the same walk of; it keeps no moments and does not advance the optimizer step.
     pub fn apply_projected_sgd(&mut self, ops: &dyn DeviceIo, i: usize, eta: f32, c: f32) -> io::Result<()> {
         self.require_whole_state("apply_projected_sgd")?;
         self.require_resident("apply_projected_sgd")?;
-        let Some(basis) = self.bases[i].as_ref().map(|b| b.basis().clone()) else {
+        let Some(basis) = self.bases[i].as_ref().map(|slot| slot.host.clone()) else {
             return Err(invalid(format!("{}: no basis installed (set_basis) for the projected update", self.specs[i].name)));
         };
         let s = self.read_grad(ops.gpu(), i);
@@ -1103,11 +1197,11 @@ impl ResidentFullFt {
         Ok(())
     }
 
-    /// Refuse a dense optimizer step while a tensor holds a projected gradient: the dense update would read an
-    /// `[n, k]` gradient that does not exist.
+    /// Refuse a path that updates through the deferred publication (`layered_step`, a deferred `step`) while a tensor
+    /// holds a projected gradient: it publishes through a dense host copy and knows no basis.
     fn require_dense_gradients(&self, what: &str) -> io::Result<()> {
         match self.specs.iter().find(|s| s.is_projected()) {
-            Some(s) => Err(invalid(format!("{what}: {} holds a projected gradient; update it with apply_projected_sgd", s.name))),
+            Some(s) => Err(invalid(format!("{what}: {} holds a projected gradient, which a deferred publication cannot update", s.name))),
             None => Ok(()),
         }
     }
@@ -1244,7 +1338,9 @@ impl ResidentFullFt {
     /// and the device weights re-encoded in place. The gradients are zeroed afterwards.
     pub fn step(&mut self, ops: &dyn DeviceIo, lr: f32, clip: Option<f32>, extra_scale: f32) -> io::Result<StepReport> {
         self.require_resident("step")?;
-        self.require_dense_gradients("step")?;
+        if self.cfg.defer_publication {
+            self.require_dense_gradients("step")?;
+        }
         let mut tiles = tiles!(self, ops);
         let report = self.state.step(&mut tiles, lr, clip, extra_scale)?;
         self.zero_grads(ops);
@@ -1255,8 +1351,8 @@ impl ResidentFullFt {
     /// parameters this state does not hold (it adds its own [`Self::grad_sum_sq`] to theirs).
     pub fn step_scaled(&mut self, ops: &dyn DeviceIo, lr: f32, grad_multiplier: f32) -> io::Result<StepReport> {
         self.require_resident("step_scaled")?;
-        self.require_dense_gradients("step_scaled")?;
         if self.cfg.defer_publication {
+            self.require_dense_gradients("step_scaled")?;
             // Backward order: the last tensor's gradient completes first.
             let n = self.specs.len();
             self.layered_step(ops, lr, grad_multiplier, |step| (0..n).rev().try_for_each(|i| step.update(i)))?;

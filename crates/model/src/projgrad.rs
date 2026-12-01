@@ -24,10 +24,14 @@
 //!
 //! * [`WeightGrad`]: how a linear's gradient is represented, [`WeightGrad::Dense`] or
 //!   [`WeightGrad::Projected`] by rank. The basis is data, fitted from activations after the weights exist, and
-//!   installed with the tensor (`ResidentFullFt::set_basis`).
+//!   installed with the tensor (`ResidentFullFt::set_basis`), uploaded when the first backward needs it.
 //! * [`Basis`]: the host basis, its seeded fit from sampled activations ([`BasisFit`]) and its exact byte form.
 //! * [`DeviceBasis`]: the basis resident on a device, and the projected gradient product
 //!   ([`DeviceBasis::accumulate_grad`]).
+//!
+//! The optimizer in the basis (moments in `[d, rank]`, the rule and its checkpoint) is `optim::projected`;
+//! [`Basis::overlap`] is what carries a first moment from one basis into the next at a refresh
+//! (`ResidentFullFt::refresh_basis`).
 
 use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Step};
@@ -242,6 +246,22 @@ impl Basis {
             done += span;
             (row, col) = (row + 1, 0);
         }
+    }
+
+    /// `Q_old^T Q_new` (`[rank, rank]`, row-major): entry `[a][b]` is the dot product of this basis's vector `a` with
+    /// `new`'s vector `b`, accumulated in f64. What carries a first moment from this basis into `new`.
+    pub fn overlap(&self, new: &Basis) -> Result<Vec<f32>, BasisError> {
+        if (self.rank, self.k) != (new.rank, new.k) {
+            return Err(BasisError::Malformed(format!("a basis of rank {} over width {} cannot be compared with one of rank {} over width {}", self.rank, self.k, new.rank, new.k)));
+        }
+        let mut out = vec![0f32; self.rank * self.rank];
+        backend_cpu::par::rows_mut(&mut out, self.rank, |a, row| {
+            let old = &self.qt[a * self.k..(a + 1) * self.k];
+            for (b, slot) in row.iter_mut().enumerate() {
+                *slot = old.iter().zip(&new.qt[b * self.k..(b + 1) * self.k]).map(|(&x, &y)| f64::from(x) * f64::from(y)).sum::<f64>() as f32;
+            }
+        });
+        Ok(out)
     }
 
     /// Put the basis on `ops`' device as an f32 `[rank, k]` weight.

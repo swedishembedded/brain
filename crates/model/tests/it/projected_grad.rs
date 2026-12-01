@@ -13,8 +13,8 @@
 //!   backward (`A = Q^T`, scale 1) and the f64 reference;
 //! * the projected path holds no `[d, k]` gradient: the build is smaller by exactly the dense gradient less `S`,
 //!   and a backward's peak live bytes stay far below one dense gradient;
-//! * one projected SGD step on a fixed batch lowers the loss and moves the weight by exactly `-eta S Q^T`, and the
-//!   dense optimizer step is refused for such a tensor.
+//! * one projected SGD step on a fixed batch lowers the loss and moves the weight by exactly `-eta S Q^T`
+//!   (the optimizer in the basis is specified in `projected_optimizer`).
 
 use std::collections::HashMap;
 
@@ -181,8 +181,8 @@ fn a_projected_tensor_holds_no_dense_gradient_and_trains() {
     drop(dense);
     let (mut ft, projected_held) = build(ResidentSpec::linear("l.weight", D as u32, K as u32, 0).projected(rank));
     assert_eq!(dense_held - projected_held, 4 * (D * (K - rank as usize)) as u64, "the build holds [d, rank] where the dense one holds [d, k]");
-    ft.set_basis(&ops, 0, &basis).unwrap();
-    assert!(ft.set_basis(&ops, 0, &Basis::fit(&x_host, M, K, &BasisFit { rank: 2, oversample: 2, seed: 3 }).unwrap()).is_err(), "a basis of another rank is refused");
+    ft.set_basis(0, &basis).unwrap();
+    assert!(ft.set_basis(0, &Basis::fit(&x_host, M, K, &BasisFit { rank: 2, oversample: 2, seed: 3 }).unwrap()).is_err(), "a basis of another rank is refused");
 
     let x = upload(gpu, &x_host);
     let predict = |ft: &ResidentFullFt| -> Vec<f32> {
@@ -214,8 +214,6 @@ fn a_projected_tensor_holds_no_dense_gradient_and_trains() {
     let xq: Vec<f64> = (0..M * rank as usize).map(|p| (0..K).map(|i| x_host[(p / rank as usize) * K + i] as f64 * basis_r.rows()[(p % rank as usize) * K + i] as f64).sum()).collect();
     let want_s: Vec<f64> = (0..D * rank as usize).map(|p| (0..M).map(|m| gamma_host[m * D + p / rank as usize] as f64 * xq[m * rank as usize + p % rank as usize]).sum()).collect();
     assert!(max_rel(&s_host, &want_s) < 1e-4, "S vs reference: {}", max_rel(&s_host, &want_s));
-
-    assert!(ft.step(&ops, 0.1, None, 1.0).unwrap_err().to_string().contains("projected gradient"), "a dense step over a projected tensor is refused");
 
     let w0 = ft.read_master(&ops, 0).unwrap();
     let eta = 0.05f32;
