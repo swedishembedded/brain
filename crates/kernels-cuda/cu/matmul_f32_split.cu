@@ -47,8 +47,10 @@
 // No `__restrict__`: device buffers alias by design (sliced bindings).
 
 #define BRAIN_FS_THREADS 256
+// Warps per block and contraction steps a warp stages at a time: `SPLIT_WARPS` and `SPLIT_CHUNK` in
+// `gpu_core::native_upgrade`, which decides from them how short a contraction is not worth splitting.
 #define BRAIN_FS_WARPS 8
-#define BRAIN_FS_KC 16   // contraction steps a warp stages at a time
+#define BRAIN_FS_KC 16
 #define BRAIN_FS_LI 8    // lanes along the output rows
 #define BRAIN_FS_LJ 4    // lanes along the output columns
 

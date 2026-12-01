@@ -243,11 +243,9 @@ fn few_tile_shapes_launch_a_grid_that_fills_the_card() {
     let Some(gpu) = device() else { return };
     let units = units(&gpu);
     // (slot, caller params): each is a product whose 128 x 128 tile grid is at most a few blocks.
-    let starved: [(usize, &[u32]); 8] = [
+    let starved: [(usize, &[u32]); 6] = [
         (K_FWD, &[235, 1024, 16]),
         (K_PLAIN, &[235, 1024, 16]),
-        (K_FWD, &[235, 16, 1024]),
-        (K_DX, &[235, 1024, 16, 1]),
         (K_DX, &[235, 1024, 1024, 0]),
         (K_DW, &[235, 1024, 16]),
         (K_DW, &[235, 16, 1024]),
@@ -257,6 +255,14 @@ fn few_tile_shapes_launch_a_grid_that_fills_the_card() {
         let (kernel, blocks) = gpu.native_launch_for(kind, params).unwrap_or_else(|| panic!("{params:?} on slot {kind} keeps the WGSL tier"));
         assert!(blocks >= units, "{params:?} on slot {kind}: {kernel} launches {blocks} blocks on a {units}-multiprocessor device");
         assert!(!kernel.ends_with("_reg"), "{params:?} on slot {kind} runs the reference kernel {kernel}");
+    }
+    // A contraction too short to split (under 8 warps of 16 steps) is walked by the 128 x 128 tile whatever its grid.
+    for (kind, params, want) in [
+        (K_DX, &[235u32, 1024, 16, 1][..], "matmul_f32_dx_fma"),
+        (K_FWD, &[235, 16, 1024], "matmul_f32_fma"),
+        (K_DW, &[100, 1024, 16], "matmul_f32_dw_fma"),
+    ] {
+        assert_eq!(gpu.native_launch_for(kind, params).map(|(k, _)| k), Some(want), "{params:?} on slot {kind}");
     }
     // Large outputs keep the 128 x 128 fused-multiply-add tile.
     for (kind, params, want) in [
@@ -320,9 +326,67 @@ fn the_training_provider_names_the_arithmetic_its_handle_runs() {
     assert_eq!(serving.fp32_arithmetic(), Fp32Gemm::Reference);
 }
 
+/// Launches of one product per timing, in one submission, so the per-launch figure is the kernel's and not the submit's.
+const TIMED_LAUNCHES: usize = 40;
+
+/// Median microseconds of one launch of `case` on `gpu` over several submissions of [`TIMED_LAUNCHES`] launches.
+fn launch_us(gpu: &Gpu, case: &Case) -> f64 {
+    let (la, lb, lo) = case.lens();
+    let (a, b) = (gpu.storage(la as u64), gpu.storage(lb as u64));
+    let out = gpu.storage(lo as u64);
+    gpu.write_f32(&a, &values(la, 1));
+    gpu.write_f32(&b, &values(lb, 2));
+    gpu.write_f32(&out, &vec![0.0; lo]);
+    let (rows, cols, _) = case.shape();
+    let grid = Dispatch::Workgroups((rows.div_ceil(128) * cols.div_ceil(128)) as u32);
+    let steps: Vec<_> = (0..TIMED_LAUNCHES).map(|_| gpu.dispatch(case.kind(), &[&a, &b, &out], &case.params(), grid)).collect();
+    let mut times: Vec<f64> = (0..7)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            gpu.submit(&[], &steps);
+            gpu.poll_wait();
+            t.elapsed().as_secs_f64() * 1e6 / TIMED_LAUNCHES as f64
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    times[times.len() / 2]
+}
+
+/// Per-launch time of the reference kernels and of the fused ladder on the products of a Qwen3-0.6B LoRA step over
+/// 235 rows (hidden 1024, q 2048, ffn 3072, rank 16) and big squares. A developer sweep: run it with `--ignored` on an
+/// otherwise idle card.
+fn training_gemm_launch_times() {
+    let Some(fma) = device() else { return };
+    let reference = gpu_core::testgpu::dev(KERNELS).share();
+    let shapes: [(&str, Product, (usize, usize, usize)); 14] = [
+        ("lora x@A^T", Product::Forward(K_FWD), (235, 1024, 16)),
+        ("lora mid@B^T (q)", Product::Forward(K_FWD), (235, 16, 2048)),
+        ("lora dmid@A (dx)", Product::Dx { accumulate: true }, (235, 1024, 16)),
+        ("lora dA", Product::Dw, (235, 1024, 16)),
+        ("lora dB (q)", Product::Dw, (235, 16, 2048)),
+        ("base q fwd", Product::Forward(K_FWD), (235, 1024, 2048)),
+        ("base gate fwd", Product::Forward(K_FWD), (235, 1024, 3072)),
+        ("base down fwd", Product::Forward(K_FWD), (235, 3072, 1024)),
+        ("base q dx", Product::Dx { accumulate: true }, (235, 1024, 2048)),
+        ("base down dx", Product::Dx { accumulate: true }, (235, 3072, 1024)),
+        ("big fwd", Product::Forward(K_FWD), (2048, 2048, 2048)),
+        ("big dx", Product::Dx { accumulate: false }, (2048, 2048, 2048)),
+        ("big dw", Product::Dw, (2048, 2048, 2048)),
+        ("head fwd", Product::Forward(K_FWD), (235, 1024, 4096)),
+    ];
+    println!("{:<18} {:>16} {:>11} {:>8}   {:<22} {:>6}", "product", "m,k,n", "reference", "fused", "fused kernel", "blocks");
+    for (name, product, (m, k, n)) in shapes {
+        let case = Case { product, m, k, n, lead: 0 };
+        let (kernel, blocks) = fma.native_launch_for(case.kind(), &case.params()).expect("a CUDA device serves it");
+        let (base, fused) = (launch_us(&reference, &case), launch_us(&fma, &case));
+        println!("{name:<18} {:>16} {base:>9.1}us {fused:>6.1}us   {kernel:<22} {blocks:>6}", format!("{m},{k},{n}"));
+    }
+}
+
 gpu_core::card_tests!(
     the_training_provider_names_the_arithmetic_its_handle_runs,
     training_products_agree_with_an_f64_oracle_and_are_deterministic,
     few_tile_shapes_launch_a_grid_that_fills_the_card,
-    the_reference_arithmetic_keeps_the_bit_exact_kernels,
+    the_reference_arithmetic_keeps_the_bit_exact_kernels;
+    ignored: training_gemm_launch_times
 );

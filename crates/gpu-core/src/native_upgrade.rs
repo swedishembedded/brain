@@ -1812,26 +1812,43 @@ pub(crate) const PREFILL_ROWS: &[Row] = &[
     },
 ];
 
+/// Contraction steps one warp of a `matmul_f32_split*` block stages at a time ([`SPLIT_WARPS`] warps split the axis).
+const SPLIT_CHUNK: u32 = 16;
+/// Warps of a `matmul_f32_split*` block, each summing its own chunks of the contraction.
+const SPLIT_WARPS: u32 = 8;
+/// The shortest contraction the split kernels spread over all their warps. Shorter, the 128 x 128 tile walks it in a
+/// few steps and a starved grid costs nothing worth the split's fold.
+const SPLIT_MIN_CONTRACTION: u32 = SPLIT_CHUNK * SPLIT_WARPS;
+
 /// One rung of a training GEMM's [`Fp32Gemm::Fma`] ladder: a [`Row`] that serves only a handle running the fused
-/// arithmetic, and whether it is taken only while its grid fills the device.
+/// arithmetic, and the grid it needs to be taken.
 pub(crate) struct Rung {
     pub row: Row,
     /// Served only while the launch has at least one block per multiprocessor of the device.
     pub fills_card: bool,
+    /// The index in the caller's params of the contraction length, for a rung that is also served (whatever its grid)
+    /// while that length is under [`SPLIT_MIN_CONTRACTION`].
+    pub short_contraction: Option<usize>,
 }
 
-/// The candidates of one training GEMM under [`Fp32Gemm::Fma`], most efficient first: the 128 x 128 tile while the
-/// output has enough tiles to occupy every multiprocessor, then the tiles that split the contraction over the warps of
-/// a block, the small one taking whatever remains (so every product the reference serves, this serves). A rung is
-/// taken only after the one before it declined the grid, so the order is the selection.
-const fn ladder(slow: &'static str, serves: fn(&[u32]) -> bool, blocks: fn(&[u32], (u32, u32)) -> u32, kernels: [&'static str; 3]) -> [Rung; 3] {
-    const fn rung(slow: &'static str, serves: fn(&[u32]) -> bool, blocks: fn(&[u32], (u32, u32)) -> u32, kernel: &'static str, fills_card: bool) -> Rung {
+/// The candidates of one training GEMM under [`Fp32Gemm::Fma`], most efficient first. The 128 x 128 tile serves while
+/// the output has a tile per multiprocessor, or the contraction is too short for splitting to pay (`contraction`, the
+/// index of its length in the params); then the tile that splits the contraction over the warps of a block while its
+/// grid fills the device; the small tile takes whatever remains, so every product the reference serves, this serves.
+/// A rung is taken only after the one before it declined, so the order is the selection.
+const fn ladder(slow: &'static str, serves: fn(&[u32]) -> bool, blocks: fn(&[u32], (u32, u32)) -> u32, contraction: usize, kernels: [&'static str; 3]) -> [Rung; 3] {
+    const fn rung(slow: &'static str, serves: fn(&[u32]) -> bool, blocks: fn(&[u32], (u32, u32)) -> u32, kernel: &'static str, fills_card: bool, short_contraction: Option<usize>) -> Rung {
         Rung {
             row: Row { slow, target: Target::Named(kernel), bindings: F32_GEMM_BINDINGS, serves, blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
             fills_card,
+            short_contraction,
         }
     }
-    [rung(slow, serves, blocks, kernels[0], true), rung(slow, serves, blocks, kernels[1], true), rung(slow, serves, blocks, kernels[2], false)]
+    [
+        rung(slow, serves, blocks, kernels[0], true, Some(contraction)),
+        rung(slow, serves, blocks, kernels[1], true, None),
+        rung(slow, serves, blocks, kernels[2], false, None),
+    ]
 }
 
 const FWD_KERNELS: [&str; 3] = ["matmul_f32_fma", "matmul_f32_split", "matmul_f32_split_s"];
@@ -1841,10 +1858,10 @@ const DW_KERNELS: [&str; 3] = ["matmul_f32_dw_fma", "matmul_f32_dw_split", "matm
 /// The fp32 training GEMMs a handle on [`Fp32Gemm::Fma`] redirects instead of the bit-exact `_reg` rows of [`ROWS`]
 /// (the forward under both its WGSL names, the input gradient, the accumulating weight gradient).
 pub(crate) const FMA_LADDERS: &[[Rung; 3]] = &[
-    ladder("matmul", serves_f32_gemm, gemm_blocks, FWD_KERNELS),
-    ladder("matmul_reg3", serves_f32_gemm, gemm_blocks, FWD_KERNELS),
-    ladder("matmul_dx_reg", serves_f32_dx, dx_blocks, DX_KERNELS),
-    ladder("matmul_dw_reg", serves_f32_dw, dw_blocks, DW_KERNELS),
+    ladder("matmul", serves_f32_gemm, gemm_blocks, 1, FWD_KERNELS),
+    ladder("matmul_reg3", serves_f32_gemm, gemm_blocks, 1, FWD_KERNELS),
+    ladder("matmul_dx_reg", serves_f32_dx, dx_blocks, 2, DX_KERNELS),
+    ladder("matmul_dw_reg", serves_f32_dw, dw_blocks, 0, DW_KERNELS),
 ];
 
 pub(crate) const ROWS: &[Row] = &[
@@ -3877,6 +3894,17 @@ pub(crate) struct Active {
     /// The fewest blocks a launch must have for the row to serve: the device's multiprocessor count for a row that is
     /// taken only while it fills the card ([`Rung::fills_card`]), else `0`.
     pub min_blocks: u32,
+    /// [`Rung::short_contraction`]: the params index of a contraction length whose shortness waives `min_blocks`.
+    pub short_contraction: Option<usize>,
+}
+
+impl Active {
+    /// Whether a launch with `params` has the grid this row needs.
+    fn grid_fits(&self, params: &[u32]) -> bool {
+        self.min_blocks == 0
+            || (self.blocks)(params, self.tile) >= self.min_blocks
+            || self.short_contraction.is_some_and(|c| params.get(c).is_some_and(|&len| len < SPLIT_MIN_CONTRACTION))
+    }
 }
 
 /// The active native redirects for a handle. Empty on every backend that
@@ -3924,7 +3952,7 @@ pub(crate) fn resolve(
 
 /// Register `row` on `backend` as the redirect of pipeline slot `slow`, or `None` where the registry has no kernel
 /// for the device or the backend declines its source.
-fn activate(row: &Row, slow: usize, slot: &'static str, backend: &dyn Backend, cc: kernels_cuda::Cc, rung_min_blocks: Option<u32>) -> Option<Active> {
+fn activate(row: &Row, slow: usize, slot: &'static str, backend: &dyn Backend, cc: kernels_cuda::Cc, rung: Option<(u32, Option<usize>)>) -> Option<Active> {
     let k = row.target.resolve(cc)?;
     let id = backend.register_native(&NativeSpec::Cuda {
         name: k.reported,
@@ -3935,7 +3963,7 @@ fn activate(row: &Row, slow: usize, slot: &'static str, backend: &dyn Backend, c
         shared_bytes: k.shared_bytes,
         launch: CudaLaunch { programmatic: k.programmatic, ..row.launch },
     })?;
-    Some(Active { slow, slot, id, kernel: k.name, reported: k.reported, tile: k.tile, serves: row.serves, blocks: row.blocks, align_words: row.align_words, input: row.input, rung: rung_min_blocks.is_some(), min_blocks: rung_min_blocks.unwrap_or(0) })
+    Some(Active { slow, slot, id, kernel: k.name, reported: k.reported, tile: k.tile, serves: row.serves, blocks: row.blocks, align_words: row.align_words, input: row.input, rung: rung.is_some(), min_blocks: rung.map_or(0, |(min_blocks, _)| min_blocks), short_contraction: rung.and_then(|(_, short)| short) })
 }
 
 /// The redirects of [`FMA_LADDERS`] on this handle, in preference order (every slot's rungs, most efficient first).
@@ -3954,7 +3982,7 @@ pub(crate) fn resolve_ladders(names: &[String], backend: &dyn Backend) -> Vec<Ac
         .flatten()
         .filter_map(|rung| {
             let slow = names.iter().position(|n| n == rung.row.slow)?;
-            activate(&rung.row, slow, rung.row.slow, backend, cc, Some(if rung.fills_card { units } else { 0 }))
+            activate(&rung.row, slow, rung.row.slow, backend, cc, Some((if rung.fills_card { units } else { 0 }, rung.short_contraction)))
         })
         .collect()
 }
@@ -4002,8 +4030,7 @@ pub(crate) fn serving<'a>(
     // A candidate that needs aligned bindings is skipped when a sliced binding starts off its alignment.
     let runs = |a: &&Active| offsets.is_none_or(|o| o.iter().all(|&(off, _)| off % a.align_words == 0));
     let reads = |a: &Active| supplies.is_none_or(|f| a.input.act == f);
-    let fills = |a: &&Active| a.min_blocks == 0 || (a.blocks)(params, a.tile) >= a.min_blocks;
-    let mut serving = active.iter().filter(|a| a.slow == kind && reads(a) && (a.serves)(params)).filter(fills).filter(runs);
+        let mut serving = active.iter().filter(|a| a.slow == kind && reads(a) && (a.serves)(params)).filter(|a| a.grid_fits(params)).filter(runs);
     let first = serving.next()?;
     let accepts = |name: &str| (portable && name == crate::native_tune::PORTABLE) || active.iter().any(|a| a.slow == kind && a.kernel == name && reads(a));
     // A forced candidate holds on a device whose slot was never tuned as well.
