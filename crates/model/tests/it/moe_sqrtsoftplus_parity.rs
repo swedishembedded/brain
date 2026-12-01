@@ -270,7 +270,7 @@ fn replay(d: &Dev, w: &HashMap<String, Vec<f32>>, taps: &HashMap<String, Vec<f32
             let (w1b, w3b, w2b) = (g.storage_init("w1", w1), g.storage_init("w3", w3), g.storage_init("w2", w2));
             let gw = GluWeights { gate_w: &w1b, up_w: Some(&w3b), down_w: &w2b, gate_off: 0, down_off: 0 };
             let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
-            let mut steps = expert_fwd_glu_weight_first(g, &d.ids, d.add_inplace, &d.glu, &SPEC, &shape, &xb, &gate, &gw, &sc, &hw, &tmp, e as u32, false);
+            let mut steps = expert_fwd_glu_weight_first(g, &d.ids, d.add_inplace, &d.glu, &SPEC, &shape, &xb, &gate, &gw, &sc, &hw, &tmp, e as u32, false, None);
             steps.push(g.step(d.add_inplace, &[&acc, &tmp], &[(rows * D) as u32], (rows * D) as u32));
             g.submit(&[], &steps);
             let got = g.read(&tmp, rows * D);
@@ -295,7 +295,7 @@ fn replay(d: &Dev, w: &HashMap<String, Vec<f32>>, taps: &HashMap<String, Vec<f32
         let (s1b, s3b, s2b) = (g.storage_init("s1", s1), g.storage_init("s3", s3), g.storage_init("s2", s2));
         let (sh_out, mlp_out, unused) = (g.storage((rows * D) as u64), g.storage((rows * D) as u64), g.storage(rows as u64));
         let scratch = SharedExpertScratch { gate_pre: &gu, up: &up, h: &h, mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
-        let steps = shared_expert_fwd_glu(g, &d.shared, &d.glu, &SPEC, None, rows as u32, D as u32, FF as u32, &xb, &s1b, &s3b, &s2b, None, &scratch, &acc, &sh_out);
+        let steps = shared_expert_fwd_glu(g, &d.shared, &d.glu, &SPEC, None, rows as u32, D as u32, FF as u32, &xb, &s1b, &s3b, &s2b, None, &scratch, &acc, &sh_out, None);
         g.submit(&[], &steps);
         let (g1, g3, mo, out) = (g.read(&gu, rows * FF), g.read(&up, rows * FF), g.read(&mlp_out, rows * D), g.read(&sh_out, rows * D));
         let ((_, s1s), (_, s3s)) = (mm64(x, s1, rows, D, FF), mm64(x, s3, rows, D, FF));

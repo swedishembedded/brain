@@ -217,7 +217,7 @@ impl CheckModel for SharedExpertCheck {
         let gw = self.gated.then_some(&self.shared_gate_w);
         let steps = match &self.act {
             None => shared_expert_fwd(&self.g, &self.fwd_ids, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &self.scratch(), &self.acc, &self.out),
-            Some((ids, spec)) => shared_expert_fwd_glu(&self.g, &self.fwd_ids, ids, spec, None, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &self.scratch(), &self.acc, &self.out),
+            Some((ids, spec)) => shared_expert_fwd_glu(&self.g, &self.fwd_ids, ids, spec, None, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &self.scratch(), &self.acc, &self.out, None),
         };
         self.g.submit(&[], &steps);
         let out = self.g.read(&self.out, (ROWS * D) as usize);

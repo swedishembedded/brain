@@ -1509,13 +1509,14 @@ pub fn shared_expert_fwd_tiered(
     acc: &DeviceBuffer,
     out: &DeviceBuffer,
 ) -> Vec<Step> {
-    shared_expert_fwd_impl(g, ids, None, matmul_gemv, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, scratch, acc, out)
+    shared_expert_fwd_impl(g, ids, None, matmul_gemv, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, scratch, acc, out, None)
 }
 
 /// [`shared_expert_fwd_tiered`] under a declared activation ([`crate::glu::GatedAct`]) in place of SwiGLU, e.g.
 /// DeepSeek-V4's clamped SwiGLU: the same dense projections, then `glu_act` over `gate_pre`/`up`. The shared expert
 /// keeps two separate projections, so `spec.layout` must be [`crate::glu::GluLayout::Separate`]. Its adjoint is
-/// [`shared_expert_bwd_glu`].
+/// [`shared_expert_bwd_glu`]. `down_quant` fake-quantizes the down projection's input (through `scratch.gate_pre`,
+/// free once activated), as DeepSeek-V4's fp8 GEMM does; it needs `crate::act_quant::KERNELS` registered.
 #[allow(clippy::too_many_arguments)]
 pub fn shared_expert_fwd_glu(
     g: &Gpu,
@@ -1534,9 +1535,10 @@ pub fn shared_expert_fwd_glu(
     scratch: &SharedExpertScratch,
     acc: &DeviceBuffer,
     out: &DeviceBuffer,
+    down_quant: Option<crate::act_quant::FakeQuant>,
 ) -> Vec<Step> {
     assert!(!spec.is_fused(), "shared_expert_fwd_glu: the shared expert has separate gate and up projections (GluLayout::Separate)");
-    shared_expert_fwd_impl(g, ids, Some((glu, spec)), matmul_gemv, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, scratch, acc, out)
+    shared_expert_fwd_impl(g, ids, Some((glu, spec)), matmul_gemv, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, scratch, acc, out, down_quant)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1556,6 +1558,7 @@ fn shared_expert_fwd_impl(
     scratch: &SharedExpertScratch,
     acc: &DeviceBuffer,
     out: &DeviceBuffer,
+    down_quant: Option<crate::act_quant::FakeQuant>,
 ) -> Vec<Step> {
     let mm = |xin: &DeviceBuffer, w: &DeviceBuffer, o: &DeviceBuffer, k: u32, n: u32| {
 
@@ -1572,8 +1575,15 @@ fn shared_expert_fwd_impl(
             None => g.step(ids.silu_mul, &[scratch.gate_pre, scratch.up, scratch.h], &[rows * shared_ff], rows * shared_ff),
             Some((glu, spec)) => glu_act_step(g, glu, spec, rows, shared_ff, scratch.gate_pre, Some(scratch.up), scratch.h),
         },
-        mm(scratch.h, down_w, scratch.mlp_out, shared_ff, d_model),
     ];
+    let down_in = match down_quant {
+        Some(fq) => {
+            steps.push(crate::act_quant::fake_quant_step(g, fq, scratch.h, scratch.gate_pre, rows, shared_ff).expect("down_quant: act_quant::KERNELS registered"));
+            scratch.gate_pre
+        }
+        None => scratch.h,
+    };
+    steps.push(mm(down_in, down_w, scratch.mlp_out, shared_ff, d_model));
     match shared_gate_w {
         Some(shared_gate_w) => {
             steps.push(mm(x, shared_gate_w, scratch.gate_logits, d_model, 1));

@@ -312,7 +312,9 @@ pub fn expert_bwd_glu(
 ///
 /// `hw` is `[rows, moe_ff]` scratch for the weighted hidden value; `add_inplace` is `add_inplace.wgsl`'s index. With
 /// `accumulate` false the down projection writes `acc` directly (unrouted rows 0, as the gated linear writes them);
-/// otherwise it lands in `scratch.expert_out` and is added to `acc`.
+/// otherwise it lands in `scratch.expert_out` and is added to `acc`. `down_quant` fake-quantizes the down projection's
+/// input (`q(w * h)`, through `scratch.h`, free once weighted), as the reference's fp4 GEMM does; it needs
+/// `crate::act_quant::KERNELS` registered.
 #[allow(clippy::too_many_arguments)]
 pub fn expert_fwd_glu_weight_first(
     g: &Gpu,
@@ -329,6 +331,7 @@ pub fn expert_fwd_glu_weight_first(
     acc: &DeviceBuffer,
     e_idx: u32,
     accumulate: bool,
+    down_quant: Option<crate::act_quant::FakeQuant>,
 ) -> Vec<Step> {
     check_weights(spec, w);
     let (m, d, ff, e) = (shape.rows, shape.d_model, shape.moe_ff, shape.n_experts);
@@ -343,6 +346,13 @@ pub fn expert_fwd_glu_weight_first(
     steps.push(glu_act_step(g, glu, spec, m, ff, scratch.gate_up, scratch.up, scratch.h));
     // hw[row, :] = gate[row, e] * h[row, :]  (scale_add with accumulate = 0 is the row scale)
     steps.push(g.step(ids.scale_add, &[gate, scratch.h, hw], &[m, ff, e, e_idx, 0], m * ff));
+    let hw = match down_quant {
+        Some(fq) => {
+            steps.push(crate::act_quant::fake_quant_step(g, fq, hw, scratch.h, m, ff).expect("down_quant: act_quant::KERNELS registered"));
+            scratch.h
+        }
+        None => hw,
+    };
     if accumulate {
         steps.push(lin(hw, w.down_w, scratch.expert_out, ff, d, w.down_off));
         steps.push(g.step(add_inplace, &[acc, scratch.expert_out], &[m * d], m * d));
