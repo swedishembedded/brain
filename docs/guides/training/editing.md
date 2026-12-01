@@ -1,0 +1,162 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
+
+# Editing what a model knows - `brain edit`
+
+Training changes a model by thousands of small gradient steps on every weight.
+An **edit** changes it directly: for each fact you give it, brain works out the
+representation the model needs at one point in the network and writes it into
+a few weight matrices with one least-squares solve, while keeping the
+matrices' outputs on ordinary text and on every other fact where they were.
+No weight is trained. The result is an ordinary LoRA adapter, so it is served
+beside the base or folded into it like any trained adapter.
+
+```
+brain edit Qwen/Qwen3-0.6B --associations facts.jsonl --out runs/edit
+```
+
+- [What an association is](#what-an-association-is)
+- [What runs](#what-runs)
+- [Reading the result](#reading-the-result)
+- [Serving the edit](#serving-the-edit)
+- [Options](#options)
+- [The SDK and the served job](#the-sdk-and-the-served-job)
+- [What editing is good for, and what it is not](#what-editing-is-good-for-and-what-it-is-not)
+
+## What an association is
+
+One line of JSON per fact:
+
+```json
+{"subject": "Zorvex AX-42 controller",
+ "prompt": "The {} runs at a clock frequency of",
+ "target": "120 MHz",
+ "paraphrases": ["The clock of the {} is set to"],
+ "neighbourhood": [{"prompt": "The capital of France is", "target": "Paris"}]}
+```
+
+| field | meaning |
+|---|---|
+| `subject` | what the fact is about; the edit is keyed on its last token |
+| `prompt` | a text with `{}` exactly once, where the subject goes; the model should continue it with the target |
+| `target` | the continuation (a space is put between prompt and target unless one of them already has whitespace there) |
+| `kind` | `"insert"` (default: the prompt should continue with the target, whether the fact is new or replaces what the model said) or `"erase"` (it should stop doing so) |
+| `paraphrases` | other prompts, with or without `{}`, that should change with it; measured, not edited |
+| `neighbourhood` | prompts about other subjects, each with the target the model gives today, that must not change; measured |
+| `id` | a name for the report (default: the line number) |
+
+Prompts are plain text continuations, scored without the chat template.
+
+## What runs
+
+1. **Preserved text.** The second moment of each edited matrix's input is
+   measured on text whose outputs must not change: your `--preserve` file, or
+   short replies the base writes to a fixed set of open prompts.
+2. **The representation to write.** For each association, brain finds the
+   residual-stream vector at the subject's last token, just above the band of
+   edited layers, that makes the model produce the target (or stop producing
+   it). This is a short gradient search on that one vector, through the layers
+   above it, with every weight fixed; its steps are reported.
+3. **The solve.** Each edited layer's MLP output projection takes its share of
+   the change for the subject's key by the least change of the matrix that
+   writes it while keeping its outputs on the preserved text and on every other
+   association. That change has rank equal to the number of associations.
+4. **Measurement.** Every association, paraphrase and neighbourhood prompt is
+   scored before and after, teacher forced. A target **holds** when every one
+   of its tokens has probability above one half, which also makes it the
+   greedy continuation.
+
+The band of layers defaults to the early-middle layers (a seventh to a quarter
+of the depth), where the editing literature finds that MLPs carry factual
+recall.
+
+## Reading the result
+
+`brain edit` prints the rates before and after, and how long each stage took:
+
+```
+                           efficacy paraphrase neighbourhood kept
+before                        0.0%       0.0%           100.0%
+after                       100.0%      ...              ...
+after, merged in bf16       ...
+```
+
+- **efficacy**: insertions whose target holds, and erasures whose target no
+  longer does;
+- **paraphrase**: paraphrases of insertions that hold;
+- **neighbourhood kept**: neighbourhood prompts whose holding did not change;
+- **after, merged in bf16**: the same with the edited matrices rounded to bf16,
+  which is what a merged export of a bf16 base stores. A small change can
+  round away; this row says whether it did.
+
+The out directory holds `adapter.safetensors` (the edit), `statistics.safetensors`
+(the second moments, reusable) and `edit.json` (every score per association and
+the solve's diagnostics per layer). The exit status is 0 when every association
+holds after the edit and 3 when some do not.
+
+## Serving the edit
+
+The adapter is an ordinary LoRA adapter over its base (scale 1, rank equal to
+the number of associations, on the edited layers' `down` projections):
+
+```
+brain serve Qwen/Qwen3-0.6B --serve-adapters runs/edit/adapter.safetensors
+```
+
+`--merge` folds it in and writes a standalone checkpoint to `runs/edit/checkpoint`,
+in the base's own layout, which needs no adapter to be served.
+
+## Options
+
+| option | default | meaning |
+|---|---|---|
+| `--preserve FILE` | the base writes some | text whose outputs are kept: JSON Lines with a `text` field, or plain lines |
+| `--statistics FILE` | measured | an earlier edit's `statistics.safetensors` of the same base, reused |
+| `--layers LIST` | early-middle band | the edited layers, comma separated |
+| `--write-share F` | 0.9 | the share of its change each edited layer writes for the median association; the preservation weight is calibrated to it per layer |
+| `--preservation W` | calibrated | a fixed weight for keeping preserved outputs instead |
+| `--group N` | 0 (all at once) | associations solved together; later groups keep the earlier ones in place |
+| `--target-steps N` | 40 | steps of the representation search |
+| `--target-clamp F` | 1.5 | the largest representation change, as a share of the residual's norm |
+| `--merge` | off | also write the edited model as a checkpoint |
+
+How much a layer can write for a fact depends on how far the fact's key stands
+out from the preserved text's, which grows with the model's width, so a fixed
+preservation weight would edit a wide model more weakly than a narrow one. By
+default the weight is calibrated per layer so that each layer writes
+`--write-share` of what is asked of it for the median association. A lower
+share protects other knowledge more; when associations do not hold, a higher
+share or a larger `--target-clamp` lets them move further, at the
+neighbourhood's cost, which the report shows.
+
+## The SDK and the served job
+
+The same edit is `brain::ModelEditor`:
+
+```rust
+let outcome = brain::ModelEditor::from_pretrained("Qwen/Qwen3-0.6B")
+    .associations("facts.jsonl")
+    .preserve("domain.txt")
+    .out_dir("runs/edit")
+    .run()?;
+```
+
+and the `edit` action of the `brain/train` served model
+([Served training](served-training.md)): the associations, preserved text and
+statistics as input blobs or artifact digests, the adapter and statistics
+published by digest, and with `install_as` the edit folded in and installed in
+the model store.
+
+## What editing is good for, and what it is not
+
+Editing writes **associations**: a subject and what a prompt about it should
+continue with. It is fast and leaves the rest of the model measurably alone,
+and the report shows how far that held. It does not teach a skill, a procedure
+or reasoning about a fact: whether a model that now knows the AX-42's clock
+also derives cycles per millisecond from it is a question the paraphrases and
+your own probes have to ask. Facts that do not hold after an edit, and
+abilities that are not associations, are what training is for.
+
+The architectures that offer the activation reads and the residual override an
+edit needs are listed by the model's `edit_seams`; Qwen3 offers them. Any other
+model is refused by name.

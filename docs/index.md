@@ -22,7 +22,8 @@ PDF (`make docs/pdf`).
 - **Training:** [LoRA fine-tuning](guides/training/lora.md),
   [fine-tuning a forecaster](guides/training/forecast-finetune.md),
   [labeling](guides/training/labeling.md),
-  [training experts separately](guides/training/federated-experts.md).
+  [training experts separately](guides/training/federated-experts.md),
+  [editing what a model knows](guides/training/editing.md).
 - **Hardware:** [choosing hardware](guides/hardware/choosing-hardware.md),
   [NVIDIA GPUs (CUDA)](guides/hardware/cuda.md),
   [benchmarking your setup](guides/hardware/benchmarking.md).

@@ -76,6 +76,12 @@ Two more actions of `brain/train` produce a checkpoint instead of an adapter.
   is never chosen: it holds what `gradients` holds and moves twice the gradient traffic; one rank is always
   replicated); when none fits, the request is refused with what each needs and what the card holds. With a `job`,
   the plan's `sharding` is the run's, and a named one must equal it.
+- **`edit`** writes associations into a chat model's weights by a constrained solve, with no training run
+  ([Editing what a model knows](editing.md)): the associations (input blob `associations` or
+  `associations_digest`), optionally the preserved text (`preserve`) and earlier second moments (`statistics`); the
+  adapter and statistics are published by digest (or returned as blobs without a store) beside the report, and with
+  `install_as` the edit is folded in and the edited model installed in the model store. It takes one card for the
+  edit build's f32 weights and gradients.
 - **`merge`** folds a LoRA adapter into the weights it targets (`W + alpha/r B A`). The adapter is the input blob
   `adapter` or `adapter_digest` (exactly one); the work is host-side and takes no card. Host-side work (a merge,
   `init_model`, `check_dataset`, a `validate_only` check) runs in host memory whatever `--device` the server was
