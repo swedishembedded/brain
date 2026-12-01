@@ -31,4 +31,6 @@ brain-qwen3.workspace = true
 brain-qwen35.workspace = true
 # `tests/it/surgery.rs` edits tiny Qwen3-TTS checkpoints and compares their predictions.
 brain-qwen3tts.workspace = true
+# `tests/it/edit_trainers.rs` edits a tiny Ripple through its LoRA build.
+brain-ricursive.workspace = true
 brain-testutil.workspace = true

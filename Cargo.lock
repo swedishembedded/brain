@@ -2376,6 +2376,7 @@ dependencies = [
  "brain-qwen3",
  "brain-qwen35",
  "brain-qwen3tts",
+ "brain-ricursive",
  "brain-testutil",
  "serde",
  "serde_json",
