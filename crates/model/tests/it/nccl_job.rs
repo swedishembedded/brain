@@ -561,25 +561,41 @@ fn moe_ep_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
     }
     pollster::block_on(job.settle_device(rank, gpu)).unwrap_or_else(|e| fail(rank, e));
     if rank == 0 {
-        // One card, every expert: a single bank of all 384 experts is past the grouped GEMM's 32-bit indexing
-        // (384 x 2304 x 5120 > 2^32 values), so the card runs the four shards' banks one after another over the
-        // tokens' gate restricted to each shard - the same GEMM work, the routing four times over a quarter.
+        // One card, every expert, the same tokens. A single bank of all 384 experts is past the grouped GEMM's 32-bit
+        // indexing (384 x 2304 x 5120 > 2^32 values, knowledge #640), so the card runs the four shards' banks one after
+        // another, each over the (token, expert) pairs routed into it as rows of their own (top-1, weighted): the same
+        // rows per expert and the same GEMM tile grid (experts + rows / 128 per projection, summed over the shards) as
+        // one bank would have. The routing (once, not per shard) and the scatter of the pairs back to their tokens are
+        // left out, which favours the card.
         for (key, rows) in [("one_card_4096_ms", MEASURE_TOKENS), ("one_card_global_batch_ms", MEASURE_TOKENS * world as u32)] {
-            let (x, gate) = route(rows, 900 + rows as u64);
+            let x_host = data::rng::Lcg::new(900 + rows as u64).vec_scaled((rows as u64 * d) as usize, 1.0);
+            let (_, gate) = route(rows, 900 + rows as u64);
             let full = gpu.read(&gate, (rows * experts) as usize);
-            let quarter = measure_shape(rows, el);
-            let gates: Vec<DeviceBuffer> = (0..world)
+            let shards: Vec<(model::moe::MoeShape, DeviceBuffer, DeviceBuffer)> = (0..world)
                 .map(|q| {
                     let lo = q * el as usize;
-                    let part: Vec<f32> = full.chunks(experts as usize).flat_map(|row| row[lo..lo + el as usize].to_vec()).collect();
-                    gpu.storage_init("gate_q", &part)
+                    let (mut xs, mut gs) = (Vec::new(), Vec::new());
+                    for (t, row) in full.chunks(experts as usize).enumerate() {
+                        for (j, &w) in row[lo..lo + el as usize].iter().enumerate() {
+                            if w > 0.0 {
+                                xs.extend_from_slice(&x_host[t * d as usize..(t + 1) * d as usize]);
+                                let mut one = vec![0f32; el as usize];
+                                one[j] = w;
+                                gs.extend(one);
+                            }
+                        }
+                    }
+                    let pairs = (gs.len() / el as usize) as u32;
+                    let shape = model::moe::MoeShape { rows: pairs, d_model: shape.d_model, moe_ff: shape.moe_ff, n_experts: el, top_k: 1 };
+                    (shape, gpu.storage_init("pairs", &xs), gpu.storage_init("gate_q", &gs))
                 })
                 .collect();
-            let scratch = GroupedExpertScratch::new_for(gpu, &quarter, &spec);
-            let out = gpu.storage(rows as u64 * d);
+            let widest = shards.iter().map(|(s, _, _)| s.rows).max().unwrap();
+            let scratch = GroupedExpertScratch::new_for(gpu, &model::moe::MoeShape { rows: widest, ..shards[0].0 }, &spec);
+            let out = gpu.storage(widest as u64 * d);
             let layer = || {
-                for g_q in &gates {
-                    let steps = expert_fwd_grouped_glu(gpu, &ids.grouped, (&spec, &ids.glu), &quarter, &x, g_q, &gw, Some(&uw), &dw, &scratch, &out);
+                for (s, xq, gq) in &shards {
+                    let steps = expert_fwd_grouped_glu(gpu, &ids.grouped, (&spec, &ids.glu), s, xq, gq, &gw, Some(&uw), &dw, &scratch, &out);
                     gpu.submit(&[], &steps);
                 }
                 let _ = gpu.read(&out, 1);
