@@ -294,24 +294,7 @@ pub struct StateSupport {
 /// training set never moved does not turn rounding noise into distance.
 fn cholesky(cov: &[f64], dim: usize) -> Result<Vec<f64>, String> {
     let ridge = 1e-3 * (0..dim).map(|i| cov[i * dim + i]).sum::<f64>() / dim as f64 + 1e-12;
-    let mut l = vec![0.0; dim * dim];
-    for i in 0..dim {
-        for j in 0..=i {
-            let mut sum = cov[i * dim + j] + if i == j { ridge } else { 0.0 };
-            for k in 0..j {
-                sum -= l[i * dim + k] * l[j * dim + k];
-            }
-            if i == j {
-                if sum <= 0.0 || !sum.is_finite() {
-                    return Err("support: the state covariance is not positive definite".into());
-                }
-                l[i * dim + i] = sum.sqrt();
-            } else {
-                l[i * dim + j] = sum / l[j * dim + j];
-            }
-        }
-    }
-    Ok(l)
+    model::hostmath::linalg::cholesky(cov, dim, ridge).map_err(|_| "support: the state covariance is not positive definite".to_string())
 }
 
 impl StateSupport {

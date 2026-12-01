@@ -26,6 +26,8 @@
 //! through `gpu_core`; this module exists so that the host code which *does*
 //! remain is written once.
 
+pub mod linalg;
+
 /// `y = x * rsqrt(mean(x²) + eps) * g`, row-wise over `rows × d`.
 ///
 /// Matches `crates/kernels/wgsl/rmsnorm.wgsl` exactly (same reduction, same
