@@ -5353,7 +5353,7 @@ pub const ALL: &[CudaKernel] = &[
         weight: Dtype::F32,
         by_name: true,
         source: ImplSource::Tuned,
-        min_cc: FP8_CVT_MIN_CC, // the e4m3 output uses `cvt ... e4m3x2` (8.9); an older card has no fp8 activation path
+        min_cc: MMA_S8_MIN_CC,
         entry: "brain_gdn_gated_norm",
         what: "Gated DeltaNet's output gate in one pass: per head row the RMSNorm times its gain, multiplied by SiLU of the gate projection (replaces a cooperative RMSNorm, a SiLU and a multiply launch over the round)",
         reported: "native:gdn_gated_norm",

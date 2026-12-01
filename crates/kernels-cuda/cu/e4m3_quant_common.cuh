@@ -17,6 +17,26 @@
 // scale outside [2^-60, 2^60]. Inside that range the sequence is exact for every element: a quotient that underflows
 // is far below half of the smallest E4M3 subnormal (2^-10) and rounds to a zero, whose sign the last step restores.
 
+// `cvt.rn.satfinite.e4m3` (compute capability 8.9) for one value, exactly, below it: OCP E4M3 (bias 7, no infinities,
+// largest finite 448 = 0x7E), round to nearest even, saturating to +-448; a NaN saturates too (0x7E), as the satfinite
+// conversion does (`gpu_core::native_tune`'s host `encode_e4m3` holds the same rule). Normal codes are E << 3 | m with
+// value (1 + m/8) 2^(E-7); subnormals m 2^-9 (m < 8; m = 8 rounds up into the first normal, code 0x08).
+__device__ __forceinline__ unsigned int brain_e4m3_sw(float x) {
+    const unsigned int s = (__float_as_uint(x) >> 24) & 0x80u;
+    const float a = fabsf(x);
+    if (a != a) { return s | 0x7Eu; }
+    if (a > 448.0f) { return s | 0x7Eu; }
+    if (a < 0.015625f) { return s | (unsigned int)__float2int_rn(a * 512.0f); }
+    int e;
+    const float f = frexpf(a, &e);  // a = f 2^e, f in [0.5, 1): a = (2 f) 2^(e - 1)
+    int E = e - 1 + 7;
+    int m = __float2int_rn((2.0f * f - 1.0f) * 8.0f);
+    if (m == 8) { m = 0; E += 1; }
+    unsigned int code = ((unsigned int)E << 3) | (unsigned int)m;
+    if (code > 0x7Eu) { code = 0x7Eu; }
+    return s | code;
+}
+
 __device__ __forceinline__ unsigned int brain_e4m3x4(const float4 v, const float scale) {
     float q0, q1, q2, q3;
     if (scale >= 0x1p-60f && scale <= 0x1p60f) {
@@ -35,8 +55,12 @@ __device__ __forceinline__ unsigned int brain_e4m3x4(const float4 v, const float
     } else {
         q0 = __fdiv_rn(v.x, scale); q1 = __fdiv_rn(v.y, scale); q2 = __fdiv_rn(v.z, scale); q3 = __fdiv_rn(v.w, scale);
     }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     unsigned short lo, hi;
     asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\n" : "=h"(lo) : "f"(q1), "f"(q0));
     asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;\n" : "=h"(hi) : "f"(q3), "f"(q2));
     return (unsigned int)lo | ((unsigned int)hi << 16);
+#else
+    return brain_e4m3_sw(q0) | (brain_e4m3_sw(q1) << 8) | (brain_e4m3_sw(q2) << 16) | (brain_e4m3_sw(q3) << 24);
+#endif
 }
