@@ -137,6 +137,30 @@ which has the same form.
 GEMM's 1383-3278 (the GEMM swings with the other tenants), and the test runs
 on the CPU backend instead of skipping.
 
+## Fixed: the TF32 row ran on fp16 tensor cores and read 112 % of the datasheet
+
+**Symptom.** On A100-SXM4-80GB (four cards, 2026-12-01) `brain perf roofline --reprofile` read the vendor-library
+TF32 GEMM at 174-176 TFLOP/s against the 156 TFLOP/s dense TF32 peak, while its sampled error passed the TF32 bound.
+
+**Root cause.** Not the FLOP count (`2 M N K` at `8192^3`, now pinned by
+`native_tune::square::tests::the_square_products_count_two_operations_per_term`): `backend-cuda`'s
+`COMPUTE_32F_FAST_TF32` was 74, which is `CUBLAS_COMPUTE_32F_FAST_16F`, so the product ran on fp16 tensor cores.
+fp16 shares TF32's mantissa, so the error check could not see it (knowledge 626).
+
+**Fix.** The constant is 77 (every TF32 product in brain was affected, not only the probe); a test over operands
+outside fp16's range fails on the old value; and the roofline refuses any rate above the published peak.
+
+**Result**, one A100-SXM4-80GB, same shape and launches:
+
+| row | before | after |
+|---|---|---|
+| tf32-tc | 174-176 TFLOP/s (112 %) | 139 TFLOP/s (89 %) |
+| bf16-tc | 284-287 | 282 |
+| fp32-gemm | 18.9-19.0 | 19.0 |
+
+The int8 rows are unchanged (`int8-mma` 596 TOPS, `int8-tc` 96.9 TOPS): the 16 % int8 GEMM is the group-scale
+fold, recorded as an open item in `kernel-performance.md`.
+
 ## Not the cause, checked and ruled out
 
 * **The cooperative-matrix kernel is not in any measured or served path.**

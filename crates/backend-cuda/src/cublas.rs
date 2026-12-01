@@ -34,8 +34,10 @@ const R_32F: c_int = 0;
 const R_16BF: c_int = 14;
 /// `CUBLAS_COMPUTE_32F`.
 const COMPUTE_32F: c_int = 68;
-/// `CUBLAS_COMPUTE_32F_FAST_TF32`: binary32 operands rounded to TF32 inside the tensor cores.
-const COMPUTE_32F_FAST_TF32: c_int = 74;
+/// `CUBLAS_COMPUTE_32F_FAST_TF32`: binary32 operands rounded to TF32 inside the tensor cores. Not 74: that is
+/// `CUBLAS_COMPUTE_32F_FAST_16F`, which converts the operands to fp16 (the same 10-bit mantissa, a 5-bit exponent)
+/// and runs at the fp16 tensor-core rate, so it passes a mantissa check and overflows past 65504 (knowledge 626).
+const COMPUTE_32F_FAST_TF32: c_int = 77;
 /// `CUBLAS_GEMM_DEFAULT`: the library's own heuristic picks the algorithm.
 const GEMM_DEFAULT: c_int = -1;
 

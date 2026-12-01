@@ -207,7 +207,9 @@ fn forward_exact(x: &[f32], w: &[f32], m: usize, n: usize, k: usize) -> Sampled 
 /// The default (Auto) tier multiplies fp32-stored weights and activations on tensor cores with no
 /// copy of either: its error against the exact product is the operands' 10-bit mantissa
 /// (about 2^-11 relative each), far below the bf16 tier's, and the plain fp32 tier stays
-/// exact. Forward and dx, over reduced 8B projection shapes (k = 4096 and 12288).
+/// exact. Forward and dx, over reduced 8B projection shapes (k = 4096 and 12288). `CUBLAS_COMPUTE_32F_FAST_TF32`
+/// permits TF32, it does not require it: the library serves the 8-row product on exact fp32 kernels, so the TF32
+/// rounding is required of the larger products only, not of every shape.
 #[test]
 fn the_tf32_tier_multiplies_fp32_operands_within_tf32_rounding() {
     let Some(gpu) = open() else { return };
@@ -217,6 +219,7 @@ fn the_tf32_tier_multiplies_fp32_operands_within_tf32_rounding() {
         return;
     }
     assert!(!LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Fp32Reference).tf32_enabled(), "the pinned reference tier must never take TF32");
+    let mut rounded = Vec::new();
     for &(m, n, k) in &[(8u32, 4096u32, 4096u32), (512, 2048, 4096), (300, 1024, 12288), (64, 1024, 4096)] {
         let (mu, nu, ku) = (m as usize, n as usize, k as usize);
         let w = values(nu * ku, 0.05, 11);
@@ -230,7 +233,7 @@ fn the_tf32_tier_multiplies_fp32_operands_within_tf32_rounding() {
         let want = forward_exact(&x, &w, mu, nu, ku);
         let rel = want.worst_relative_to_rms(&gpu.read(&yb, mu * nu));
         assert!(rel <= 4e-3, "tf32 forward {m}x{n}x{k}: worst error is {rel} of the output RMS");
-        assert!(rel >= 1e-6, "tf32 forward {m}x{n}x{k}: error {rel} is fp32-exact, so the TF32 path did not run");
+        rounded.push((m, rel));
 
         let (dyb, dxb) = (gpu.storage_init("dy", &dy), gpu.storage((mu * ku) as u64));
         let mut steps = Vec::new();
@@ -240,6 +243,7 @@ fn the_tf32_tier_multiplies_fp32_operands_within_tf32_rounding() {
         let rel = want.worst_relative_to_rms(&gpu.read(&dxb, mu * ku));
         assert!(rel <= 4e-3, "tf32 dx {m}x{n}x{k}: worst error is {rel} of the output RMS");
     }
+    assert!(rounded.iter().any(|&(m, rel)| m >= 300 && rel >= 1e-6), "no product of 300 or more rows shows TF32 rounding, so the TF32 path did not run: {rounded:?}");
 }
 
 /// Attention's two products over the heads of a fused `[rows, 3 * d]` buffer: `S = alpha Q K^T` and `ctx = P V`, each one
@@ -446,4 +450,34 @@ fn the_tf32_f32_product_stays_within_operand_rounding_of_the_oracle() {
     let (exact, tf32) = (run(false), run(true));
     assert!(exact < 1e-5, "the exact form drifted: {exact}");
     assert!(tf32 > 10.0 * exact && tf32 < 3e-3, "TF32 error {tf32} (exact {exact}) should sit at operand-rounding scale");
+}
+
+/// TF32 keeps binary32's 8-bit exponent: operands far above fp16's largest finite value (65504) and far below its
+/// smallest subnormal (2^-24) multiply within TF32's operand rounding, exactly like operands near one. A product that
+/// converts to fp16 instead (`CUBLAS_COMPUTE_32F_FAST_16F`, the same 10-bit mantissa, which the tests above cannot tell
+/// apart from TF32) returns infinities for the first and zeros for the second.
+#[test]
+fn the_tf32_f32_product_keeps_the_binary32_exponent_range() {
+    let Some(gpu) = open() else { return };
+    let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
+    if !provider.is_active() {
+        brain_testutil::skip_unavailable(&format!("cuda_library_gemm: no vendor-library path ({:?})", provider.path()));
+        return;
+    }
+    let (m, n, k) = (64usize, 32usize, 256usize);
+    for scale in [2f32.powi(20), 2f32.powi(-40)] {
+        let a = values(m * k, scale, 21);
+        let b = values(n * k, scale, 22);
+        let want = Sampled::of(m * n, |x| (0..k).map(|t| a[(x / n) * k + t] as f64 * b[(x % n) * k + t] as f64).sum());
+        let (ab, bb, cb) = (gpu.storage_init("a", &a), gpu.storage_init("b", &b), gpu.storage((m * n) as u64));
+        let whole = |buf| Operand { buf, range: (0, 0) };
+        let mut steps = Vec::new();
+        let p = F32Product { m: m as u32, n: n as u32, k: k as u32, trans_a: false, trans_b: true, alpha: 1.0, beta: 0.0, tf32: true };
+        assert!(provider.gemm_f32(&gpu, &mut steps, &whole(&ab), &whole(&bb), &whole(&cb), p));
+        gpu.submit(&[], &steps);
+        let got = gpu.read(&cb, m * n);
+        assert!(got.iter().all(|v| v.is_finite()), "TF32 product of operands at scale {scale:e} overflowed: the operands were not kept in binary32 range");
+        let rel = want.worst_relative_to_rms(&got);
+        assert!(rel < 3e-3, "TF32 product of operands at scale {scale:e}: worst error {rel} of the output RMS, past operand rounding");
+    }
 }
