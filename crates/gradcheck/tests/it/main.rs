@@ -35,6 +35,7 @@ mod modernbert_fd;
 mod mse_fd;
 mod ouro_fd;
 mod prelu_kernels;
+mod projected_grad_fd;
 mod quick_gelu_fd;
 mod qwen35_image_record_fd;
 mod ricursive_fd;

@@ -117,6 +117,7 @@ pub mod prunable;
 pub mod surgery;
 pub mod probe;
 pub mod hostopt;
+pub mod projgrad;
 pub mod resident_ft;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod resident_shard;

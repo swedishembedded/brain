@@ -1318,6 +1318,49 @@ pub fn gaussian(n: usize, seed: u64) -> Vec<f32> {
     out
 }
 
+/// The orthonormal factor `Q` of the thin QR of `a` (`[rows, cols]`, row-major, `rows >= cols`): `[rows, cols]`
+/// with orthonormal columns spanning `a`'s column space, column `j` spanning the first `j + 1` columns of `a`.
+///
+/// Modified Gram-Schmidt with one reorthogonalisation pass ("twice is enough"), in f64, so the columns are
+/// orthonormal to f32 rounding for any full-rank input. A column that falls below `1e-10` of its original norm
+/// after projection is linearly dependent on the earlier ones and is refused rather than normalised noise.
+pub fn thin_qr_q(a: &[f32], rows: usize, cols: usize) -> Result<Vec<f32>, String> {
+    if a.len() != rows * cols {
+        return Err(format!("thin_qr_q: {} values for a {rows} x {cols} matrix", a.len()));
+    }
+    if rows < cols {
+        return Err(format!("thin_qr_q: a thin QR needs rows >= cols (got {rows} x {cols})"));
+    }
+    // Column-major working copy: every Gram-Schmidt step walks whole columns.
+    let mut q: Vec<Vec<f64>> = (0..cols).map(|j| (0..rows).map(|i| a[i * cols + j] as f64).collect()).collect();
+    for j in 0..cols {
+        let original = q[j].iter().map(|v| v * v).sum::<f64>().sqrt();
+        for _ in 0..2 {
+            for p in 0..j {
+                let dot: f64 = q[p].iter().zip(&q[j]).map(|(x, y)| x * y).sum();
+                let (head, tail) = q.split_at_mut(j);
+                for (v, b) in tail[0].iter_mut().zip(&head[p]) {
+                    *v -= dot * b;
+                }
+            }
+        }
+        let norm = q[j].iter().map(|v| v * v).sum::<f64>().sqrt();
+        if norm <= 1e-10 * original.max(f64::MIN_POSITIVE) || !norm.is_finite() {
+            return Err(format!("thin_qr_q: column {j} is linearly dependent on the columns before it (norm {norm:e} of {original:e})"));
+        }
+        for v in &mut q[j] {
+            *v /= norm;
+        }
+    }
+    let mut out = vec![0f32; rows * cols];
+    for (j, col) in q.iter().enumerate() {
+        for (i, v) in col.iter().enumerate() {
+            out[i * cols + j] = *v as f32;
+        }
+    }
+    Ok(out)
+}
+
 /// Least-squares 2-D **similarity** transform mapping `src` onto `dst`.
 ///
 /// `src`/`dst` are `n` point pairs, flat row-major `[n, 2]` as `(x, y)`. Returns

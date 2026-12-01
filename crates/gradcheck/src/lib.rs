@@ -113,6 +113,11 @@ pub mod spectrallm;
 pub use spectrallm::check_spectrallm;
 pub mod huginn;
 pub use huginn::check_huginn;
+
+/// `check_projected_grad` - the projected weight gradient (`model::projgrad`): a linear trained only in an orthonormal
+/// basis, every coefficient checked by finite differences of a two-layer toy.
+pub mod projected_grad;
+pub use projected_grad::check_projected_grad;
 pub mod timesfm3;
 pub use timesfm3::{check_timesfm3, check_timesfm3_lora, check_timesfm3_one_layer};
 

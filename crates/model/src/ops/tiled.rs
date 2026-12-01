@@ -743,7 +743,13 @@ impl Ops {
     /// computed per row tile into a bounded fp32 scratch and added with round to nearest even.
     #[allow(clippy::too_many_arguments)]
     pub fn weight_grad(&self, s: &mut Vec<Step>, w: &Weight, x: &DeviceBuffer, dy: &DeviceBuffer, m: u32, dw: &DeviceBuffer, grad: GradDtype) {
-        let (n, k) = (w.n(), w.k());
+        self.weight_grad_shape(s, w.n(), w.k(), x, dy, m, dw, grad);
+    }
+
+    /// [`Self::weight_grad`] for a gradient of shape `[n, k]` with no weight behind it: the product only ever needs
+    /// the shape, so a gradient in a basis (`k` = the basis rank, [`crate::projgrad`]) takes the same path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn weight_grad_shape(&self, s: &mut Vec<Step>, n: u32, k: u32, x: &DeviceBuffer, dy: &DeviceBuffer, m: u32, dw: &DeviceBuffer, grad: GradDtype) {
         match grad {
             GradDtype::F32 => self.dw_f32(s, x, dy, m, n, k, dw, 0),
             GradDtype::Bf16 => {
