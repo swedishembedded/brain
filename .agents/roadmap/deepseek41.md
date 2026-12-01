@@ -7,8 +7,9 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
 
 ## Status
 
-- Not registered in `crates/arch` yet; no crate. Next: register the row, then reference goldens on a tiny
-  configuration (`porting.md` section 1), then the shared operations marked **missing** below.
+- Reference goldens on a tiny configuration: done (`tools/goldens/deepseek41_dump_reference.py`, real Engram hash
+  constants in `tools/goldens/deepseek41_engram_constants.json`). Registry row, crate, config parsing and the
+  shared operations marked **missing** below: in progress.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
   510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
 - Parameters (fp4 counted unpacked, scales excluded): text backbone 551,566,180,464 (routed experts
@@ -16,6 +17,26 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   485,268,480; total 763,205,315,794; about 15.8B active per token.
 - Three references: the checkpoint's `inference/` (authority), llama.cpp `deepseek41` (naming, GGUF), the
   checkpoint's `encoding/encoding.py` (prompt contract; five golden input/output pairs).
+
+## What the reference does beyond the specification
+
+Found by running the reference on a tiny configuration (`tools/goldens/deepseek41_dump_reference.py`: pure-torch CPU
+stand-ins for `kernel.py`, the rest of the reference unmodified; 664 self-checks; goldens of every stage, prefill,
+decode and DSpark, in a fake-quant run and an fp32-activation run). Parity work matches these, not the idealised
+formulas below:
+
+- Sparse attention rounds the probabilities exp(s - M) to bf16 before the PV product, and its output is bf16
+  (`kernel.py:339,377-380`); section 3.3's exact softmax holds only for the fp32 path.
+- The compressed-KV FP4 fake-quant rounds its e4m3 scale to nearest, so x/s can exceed 6 and the block maximum is
+  clamped (`kernel.py:163,171`).
+- With fake-quant on, a decode step's logits differ slightly from a fresh prefill of the same tokens at the first
+  decode steps (cosine 0.999997, max 0.011 on logits about 4.6); the fp32 run agrees to 8e-6. Parity replays per
+  step rather than expecting prefill/decode bit-equality.
+- The indexer's -1 rule (`model.py:581`) tests visibility, not candidacy; it can only fire when `index_topk`
+  exceeds `candidate_topk_blocks * candidate_block_size`, never with the real configuration.
+- Shard headers 1-14 settle part of unresolved item 4: norms, compressor wkv/wgate/norm, indexer k_norm and the
+  router gate weight are BF16. Engram q/k, mtp.*, head and final norm are still unobserved.
+- Not yet checked against the real tilelang kernels (not installable offline); e2m1 rounding is assumed RNE.
 
 ## Specification
 
