@@ -65,7 +65,7 @@ All pilots (one allocation each); records under `papers/reports/deepseek-v4.1-fl
 - Fabric, bf16 bus bandwidth at 1 GiB: all-reduce 217 GB/s in a node (NVLink), 46.1 GB/s over two nodes (IB GPUDirect
   RDMA, about 92 % of two HDR links), 4.7x apart; 8-byte all-reduce 17 us in a node, 30 us across two.
 - bf16 reduce-scatter is up to 2.6x slower than f32 when the per-rank chunk is not a multiple of 16 bytes (NCCL
-  2.32.7); f32 and all-reduce are insensitive. Fix: 16-byte padded shards (in progress).
+  2.32.7); f32 and all-reduce are insensitive. Fixed: `zero::ShardLayout` pads every rank's chunk to whole 16-byte groups (knowledge #625); the end-to-end bf16 gradient-step timing on NCCL with the padded layout is not yet measured.
 - Lustre single-stream read 4.1-4.3 GB/s cold (upper bound: page cache not droppable), 7.6-8.0 warm; /tmp is a SATA
   SSD (0.4-0.5 GB/s); an 894 GB NVMe is present but not mounted, so there is no node-local staging tier.
 

@@ -110,9 +110,12 @@ unaffected even when its own chunk is misaligned, and so is all-reduce. The
 \CollWorld{}-rank data fit the same pattern. The effect is therefore a
 sensitivity of the library's bf16 reduce-scatter to the alignment of the
 chunk, not of the network. A sharded optimizer reduces its gradients with
-exactly this call; padding every rank's shard to a multiple of
-\fixed{16}~bytes removes the penalty, at a cost of at most \fixed{7} zero bf16
-elements per rank.
+exactly this call, so brain's shard layout (\code{zero::ShardLayout}) pads every
+unit so that each rank's chunk is a whole number of \fixed{16}-byte groups;
+the padding is zero and belongs to no tensor. Under a reduction that adds the
+ranks in a fixed order the padded and unpadded layouts give bit-identical
+results; under NCCL, whose summation order depends on which rank owns an
+element, they agree to rounding.
 
 \begin{table}[h]
 \centering\small
