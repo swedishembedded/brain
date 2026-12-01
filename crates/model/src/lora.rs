@@ -1522,6 +1522,61 @@ pub mod device_adapter {
         checkpoint::st::save_safetensors(path, &tensors, &config, Some(&card))
     }
 
+    /// One linear's factors to write with [`save_pairs`]: the base weight it
+    /// corrects, the leaf of that weight's site (what a card's `targets` name),
+    /// `(out, in)`, and `A [rank, in]` and `B [out, rank]` at scale 1.
+    pub struct PairToSave<'a> {
+        pub base: &'a str,
+        pub leaf: &'a str,
+        pub dims: (usize, usize),
+        pub a: &'a [f32],
+        pub b: &'a [f32],
+    }
+
+    /// Write factors computed without a model build (a direct edit's update)
+    /// as a LoRA adapter file every reader of [`save_adapter`]'s files takes:
+    /// one rank for every pair, alpha equal to it (scale 1), the card naming
+    /// `base_id` and the pairs' leaves, and the sites' dimensions recorded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_pairs(path: &str, rank: u32, pairs: &[PairToSave<'_>], card_id: &str, base_id: &str, family: &str, training: Option<checkpoint::st::TrainingProvenance>) -> std::io::Result<()> {
+        let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, why);
+        if pairs.is_empty() || rank == 0 {
+            return Err(invalid("save_pairs: an adapter needs at least one pair of a positive rank".into()));
+        }
+        let r = rank as usize;
+        let mut tensors = Vec::with_capacity(pairs.len() * 2);
+        let mut sites = serde_json::Map::new();
+        let mut leaves = std::collections::BTreeMap::new();
+        for p in pairs {
+            let (out, inn) = p.dims;
+            if p.a.len() != r * inn || p.b.len() != out * r {
+                return Err(invalid(format!("save_pairs: {} holds A of {} and B of {} values, not rank {r} over [{out}, {inn}]", p.base, p.a.len(), p.b.len())));
+            }
+            tensors.push((format!("{}{LORA_A}", p.base), vec![rank as u64, inn as u64], p.a.to_vec()));
+            tensors.push((format!("{}{LORA_B}", p.base), vec![out as u64, rank as u64], p.b.to_vec()));
+            sites.insert(p.base.to_string(), serde_json::json!([out, inn]));
+            leaves.insert(p.base.to_string(), p.leaf);
+        }
+        let targets: Vec<String> = leaves.values().map(|l| l.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let alpha = rank as f32;
+        let mut card = ModelCard::new(card_id, family);
+        card.variant_of = Some(base_id.to_string());
+        card.adapter = Some(Adapter {
+            kind: "lora".to_string(),
+            rank: Some(rank),
+            base: Some(base_id.to_string()),
+            alpha: Some(alpha),
+            targets: Some(targets.clone()),
+            dataset_id: None,
+            per_target: None,
+            modules_to_save: None,
+        });
+        card.training = training;
+        let mut config = serde_json::json!({ "rank": rank, "alpha": alpha, "targets": targets, "sites": sites });
+        config[LEAVES_KEY] = serde_json::to_value(&leaves).expect("a map of strings serializes");
+        checkpoint::st::save_safetensors(path, &tensors, &config, Some(&card))
+    }
+
     /// One linear's low-rank pair as an adapter file stores it: `A [r, in]`
     /// and `B [out, r]`, row-major, UNSCALED - the adapter's `alpha/rank`
     /// lives once on [`DeviceAdapter`], not multiplied into either factor.

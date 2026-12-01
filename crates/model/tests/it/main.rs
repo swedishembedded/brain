@@ -23,6 +23,7 @@ mod adapter_lora_fa;
 mod adapter_per_target_rank;
 mod adapter_pool_roundtrip;
 mod adapter_rslora;
+mod adapter_saved_pairs;
 mod anchor_memory;
 mod attn_scores_cross_win;
 mod barrier_kernels;
