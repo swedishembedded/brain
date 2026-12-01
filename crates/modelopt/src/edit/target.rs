@@ -36,8 +36,9 @@ pub struct Found {
     pub z: Vec<f32>,
     /// `|delta| / |h|`.
     pub relative_shift: f64,
-    /// The objective's target term at the last step: the mean negative
-    /// log-likelihood of an insertion, the mean unlikelihood of an erasure.
+    /// The objective's target term at the returned vector (the best measured):
+    /// the mean negative log-likelihood of an insertion, the mean unlikelihood
+    /// of an erasure.
     pub final_loss: f64,
     pub steps: u32,
 }
@@ -106,6 +107,12 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     let mut delta = vec![0.0f32; assocs.len() * d];
     let mut adam: Vec<Adam> = (0..assocs.len()).map(|_| Adam { m: vec![0.0; d], v: vec![0.0; d], t: 0 }).collect();
     let mut done = vec![false; assocs.len()];
+    // The best vector each search has measured (a step's update is measured only by the next step, and an
+    // oscillating step can end worse than one before it): what the search returns. Ranked by how far the weakest
+    // target token clears its bar, then by the loss.
+    let mut best = delta.clone();
+    let mut best_rank = vec![(f64::NEG_INFINITY, f64::NEG_INFINITY); assocs.len()];
+    let mut best_loss = vec![f64::NAN; assocs.len()];
     let mut loss = vec![f64::NAN; assocs.len()];
     let mut steps = vec![0u32; assocs.len()];
     let mut passes = 0u64;
@@ -195,10 +202,20 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 }
             }
             for e in 0..assocs.len() {
-                let mean = nll[e] / count[e].max(1) as f64;
-                loss[e] = mean;
-                if done[e] {
+                // A converged association was not run this step: its last measurement stands.
+                if done[e] || count[e] == 0 {
                     continue;
+                }
+                let mean = nll[e] / count[e] as f64;
+                loss[e] = mean;
+                let rank = match assocs[e].kind {
+                    Kind::Insert => (weakest[e], -mean),
+                    Kind::Erase => (-first[e], -mean),
+                };
+                if rank > best_rank[e] {
+                    best_rank[e] = rank;
+                    best_loss[e] = mean;
+                    best[e * d..(e + 1) * d].copy_from_slice(&delta[e * d..(e + 1) * d]);
                 }
                 // Converged: an insertion whose target is near certain, an erasure whose target no sequence starts.
                 let converged = match assocs[e].kind {
@@ -233,8 +250,8 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     let found = (0..assocs.len())
         .map(|e| {
             let row = &h[first[e] * d..(first[e] + 1) * d];
-            let dl = &delta[e * d..(e + 1) * d];
-            Found { z: row.iter().zip(dl).map(|(x, y)| x + y).collect(), relative_shift: f64::from(norm(dl) / h_norm[e]), final_loss: loss[e], steps: steps[e] }
+            let dl = &best[e * d..(e + 1) * d];
+            Found { z: row.iter().zip(dl).map(|(x, y)| x + y).collect(), relative_shift: f64::from(norm(dl) / h_norm[e]), final_loss: best_loss[e], steps: steps[e] }
         })
         .collect();
     Ok((found, passes))
