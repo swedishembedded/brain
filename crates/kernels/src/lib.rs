@@ -754,6 +754,14 @@ pub const IM2COL1D_AT: &str = include_str!("../wgsl/im2col1d_at.wgsl");
 pub const IM2COL3D_AT: &str = include_str!("../wgsl/im2col3d_at.wgsl");
 /// `wgsl/im2col_at.wgsl`
 pub const IM2COL_AT: &str = include_str!("../wgsl/im2col_at.wgsl");
+/// `wgsl/index_candidate_blocks.wgsl`
+pub const INDEX_CANDIDATE_BLOCKS: &str = include_str!("../wgsl/index_candidate_blocks.wgsl");
+/// `wgsl/index_mask_fill.wgsl`
+pub const INDEX_MASK_FILL: &str = include_str!("../wgsl/index_mask_fill.wgsl");
+/// `wgsl/index_topk_list.wgsl`
+pub const INDEX_TOPK_LIST: &str = include_str!("../wgsl/index_topk_list.wgsl");
+/// `wgsl/index_topk_select.wgsl`
+pub const INDEX_TOPK_SELECT: &str = include_str!("../wgsl/index_topk_select.wgsl");
 /// `wgsl/isp_grid_grad.wgsl`, after `wgsl/lib/{isp}.wgsl`
 pub const ISP_GRID_GRAD: &str = concat!(
     include_str!("../wgsl/lib/isp.wgsl"),
@@ -830,6 +838,8 @@ pub const LEAKY_RELU: &str = include_str!("../wgsl/leaky_relu.wgsl");
 pub const LEAKY_RELU_BWD: &str = include_str!("../wgsl/leaky_relu_bwd.wgsl");
 /// `wgsl/lif_step.wgsl`
 pub const LIF_STEP: &str = include_str!("../wgsl/lif_step.wgsl");
+/// `wgsl/lightning_index_scores.wgsl`
+pub const LIGHTNING_INDEX_SCORES: &str = include_str!("../wgsl/lightning_index_scores.wgsl");
 /// `wgsl/ln_head.wgsl`
 pub const LN_HEAD: &str = include_str!("../wgsl/ln_head.wgsl");
 /// `wgsl/ln_head_dgb.wgsl`
@@ -2232,6 +2242,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("im2col1d_at", IM2COL1D_AT),
     ("im2col3d_at", IM2COL3D_AT),
     ("im2col_at", IM2COL_AT),
+    ("index_candidate_blocks", INDEX_CANDIDATE_BLOCKS),
+    ("index_mask_fill", INDEX_MASK_FILL),
+    ("index_topk_list", INDEX_TOPK_LIST),
+    ("index_topk_select", INDEX_TOPK_SELECT),
     ("isp_grid_grad", ISP_GRID_GRAD),
     ("isp_pixel", ISP_PIXEL),
     ("kd_kl_rows", KD_KL_ROWS),
@@ -2267,6 +2281,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("leaky_relu", LEAKY_RELU),
     ("leaky_relu_bwd", LEAKY_RELU_BWD),
     ("lif_step", LIF_STEP),
+    ("lightning_index_scores", LIGHTNING_INDEX_SCORES),
     ("ln_head", LN_HEAD),
     ("ln_head_dgb", LN_HEAD_DGB),
     ("ln_head_dx", LN_HEAD_DX),

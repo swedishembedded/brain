@@ -85,6 +85,7 @@ mod head_ce;
 mod head_ce_sparse;
 mod head_transform;
 mod interleaved_rope_theta;
+mod lightning_index;
 mod kquant_group16_knobs;
 mod kv_bf16_roundtrip;
 mod kv_tier;
