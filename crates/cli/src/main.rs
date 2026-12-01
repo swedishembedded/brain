@@ -987,7 +987,10 @@ fn run_bench_collectives(args: &[String]) -> i32 {
     let gpu = gpu_core::Gpu::new(&[]);
     match bench::collectives::run(&ctx, &gpu, &cfg) {
         Ok(None) => 0,
-        Ok(Some(doc)) => {
+        Ok(Some(mut doc)) => {
+            // The build that measured, so a result names the exact code behind it; null where it is not known.
+            doc["software"]["commit"] = serde_json::json!(brain::build::COMMIT);
+            doc["software"]["dirty"] = serde_json::json!(brain::build::dirty());
             let text = serde_json::to_string_pretty(&doc).expect("a JSON value serializes");
             match &out {
                 Some(path) => {

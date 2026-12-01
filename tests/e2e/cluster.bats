@@ -60,6 +60,8 @@ launch_opts() {
   jq -e 'all(.correctness[]; .ok) and (.correctness | length) == 8' "$r"
   jq -e '(.measurements | length) > 0 and all(.measurements[]; .busbw_gb_s > 0 and .p99_us >= .p50_us)' "$r"
   jq -e '.software.collective_provider == "nccl" and (.software.collective_library_version | type) == "string"' "$r"
+  # The result names the build that measured: a checkout build knows its full commit and whether it was dirty.
+  jq -e '(.software.commit | test("^[0-9a-f]{40}$")) and (.software.dirty | type) == "boolean"' "$r"
   jq -e 'all(.transport.ranks[]; .network != null)' "$r"
   if [ -n "${CLUSTER_EXPECT_NETWORK:-}" ]; then
     jq -e '.transport.ok == true' "$r"

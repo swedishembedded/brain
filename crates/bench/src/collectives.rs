@@ -22,8 +22,9 @@
 //! with the link's own rate.
 //!
 //! Every operation is also checked against a reference the host computes from the same exactly representable inputs,
-//! on every rank. Rank 0 writes ONE result document: hardware (hosts, cards), software (brain, the collective
-//! library and its version, the communication libraries the process loaded), configuration, per-case p50/p99 and
+//! on every rank. Rank 0 writes ONE result document: hardware (hosts, cards), software (brain's version - the
+//! `brain` binary adds the commit it was built from and whether that tree was dirty - the collective library and its
+//! version, the communication libraries the process loaded), configuration, per-case p50/p99 and
 //! bandwidths, the transport NCCL reports in its own log when one is given, the NIC octets of the run where the node
 //! exposes CXI telemetry, and the correctness verdict. A field the run could not observe is null, never guessed.
 //!
