@@ -35,6 +35,7 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`cuda`](cuda.md) | backend-cuda | The native CUDA backend and native CUDA kernels (`crates/backend-cuda`, `kernels-cuda`, `wgsl-cuda`, `cuda-aot`). |
 | [`decide`](decide.md) | decide | The decision model (`crates/decide`, `crates/decisions`). |
 | [`deepseek2ocr`](deepseek2ocr.md) | deepseek2ocr | DeepSeek-OCR (`crates/deepseek2ocr`, `deepseek2`, `sam1`). |
+| [`deepseek41`](deepseek41.md) | deepseek41 | DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after llama.cpp's `LLM_ARCH_DEEPSEEK41`): the equation-level specification derived from the reference code, how each mechanism maps onto brain's shared operations, and what is open; the program it serves is `large-models.md`. |
 | [`deepseekocr2`](deepseekocr2.md) | deepseekocr2 | DeepSeek-OCR-2 (`crates/deepseekocr2`). |
 | [`deepseekvl`](deepseekvl.md) | deepseekvl | DeepSeek-VL-7B-chat (`crates/deepseekvl`). |
 | [`distributed-execution`](distributed-execution.md) | distributed-execution | Running one training job as ranks across machines, and serving one model fleet across machines - the job plan every rank agrees on, the process group it joins, the transport's failure semantics, device-resident collectives across nodes, the request router over several servers, the cluster launch sample, and the tests that start a cluster as real processes (`crates/model`: `job`, `collective`, `devcollective`, `netcollective`, `distributed`, `grid`; `backend_cuda::nccl`, `gpu_core::devgroup`). |
@@ -65,6 +66,7 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`januspro`](januspro.md) | januspro | Janus-Pro-7B understanding and text-to-image (`crates/januspro`). |
 | [`kernel-performance`](kernel-performance.md) | kernel-performance | Cross-cutting kernel and execution-architecture work (selection, fusion, providers, precision tiers). |
 | [`kronos`](kronos.md) | kronos | Kronos financial candlestick model (`crates/kronos`). |
+| [`large-models`](large-models.md) | Large-model qualification | making brain execute models with hundreds of billions of parameters across hundreds of accelerators at the highest useful computation per allocated GPU-hour - training, inference and editing - with DeepSeek V4.1 Flash on A100 80 GB clusters as the reference workload; this ledger owns the program's work packages and phase gates and points at the workstream ledgers that own each mechanism. |
 | [`laya`](laya.md) | laya | Laya decision model on a ModernBERT backbone (`crates/modernbert`). |
 | [`lfm2`](lfm2.md) | lfm2 | LFM2.5-Encoder (`crates/lfm2`). |
 | [`licensing-audit`](licensing-audit.md) | Licensing & copyright provenance audit - 2026-09-03 | Code and weight provenance audit of the workspace. |

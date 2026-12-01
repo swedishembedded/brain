@@ -1,0 +1,451 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
+
+# deepseek41
+
+Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after llama.cpp's `LLM_ARCH_DEEPSEEK41`): the equation-level specification derived from the reference code, how each mechanism maps onto brain's shared operations, and what is open; the program it serves is `large-models.md`.
+
+## Status
+
+- Not registered in `crates/arch` yet; no crate. Next: register the row, then reference goldens on a tiny
+  configuration (`porting.md` section 1), then the shared operations marked **missing** below.
+- Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
+  510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
+- Parameters (fp4 counted unpacked, scales excluded): text backbone 551,566,180,464 (routed experts
+  543,581,798,400); Engram tables 196,613,849,600 + projections 314,654,720; DSpark 14,225,362,530; vision + aligner
+  485,268,480; total 763,205,315,794; about 15.8B active per token.
+- Three references: the checkpoint's `inference/` (authority), llama.cpp `deepseek41` (naming, GGUF), the
+  checkpoint's `encoding/encoding.py` (prompt contract; five golden input/output pairs).
+
+## Specification
+
+Checkpoint: `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518`.
+Sources (the checkpoint repository's own files at that revision; fetch them pinned, never execute them): `config.json` (HF names), `inference/config.json` (reference `ModelArgs` names),
+`inference/{model,kernel,engram,convert,vision,image_processor,generate}.py`, `encoding/encoding.py`,
+`model.safetensors.index.json`, shard headers of `model-0000{1,2}-of-00048`.
+Citations are `file:line` relative to the repository's `inference/` unless prefixed. Everything here is derived from that code;
+anything the code does not determine is marked **UNRESOLVED:**.
+
+Notation: `D=5120` (dim), `V=129280`, `H=64` heads, `hd=512` head_dim, `rd=64` rope dims, `qr=1280` q_lora_rank,
+`G=8` o_groups, `or=1024` o_lora_rank, `hc=4`, `W=128` window, `IH=32`, `Ihd=128`, `K_idx=512` index_topk,
+`E=384` routed experts (MTP: 128), `k=6` active (MTP: 3), `F=2304` moe_inter. `x·y` dot, `⊙` elementwise.
+`rms(x) = x * rsqrt(mean(x²) + eps)`; all norms below compute in fp32 and cast back (`model.py:288-293`).
+
+---------------------------------------------------------------------------------------------------------
+
+### 0. Config name mapping (HF `config.json` → reference `ModelArgs`)
+
+| HF `text_config` | ModelArgs (`inference/config.json`) | value |
+|---|---|---|
+| hidden_size | dim | 5120 |
+| moe_intermediate_size | moe_inter_dim | 2304 |
+| num_hidden_layers / num_nextn_predict_layers | n_layers / n_mtp_layers | 40 / 3 |
+| num_attention_heads, num_key_value_heads | n_heads (KV heads implicit = 1) | 64, 1 |
+| head_dim, qk_rope_head_dim | head_dim, rope_head_dim | 512, 64 |
+| q_lora_rank, o_lora_rank, o_groups | same | 1280, 1024, 8 |
+| rms_norm_eps | norm_eps | 1e-20 |
+| rope_theta; rope_scaling{factor,beta_fast,beta_slow,original_max_position_embeddings} | rope_theta; rope_factor, beta_fast, beta_slow, original_seq_len | 1e4; 16, 32, 1, 65536 |
+| compress_rope_theta | same | 160000 |
+| sliding_window | window_size | 128 |
+| kv_source_layer_ids / index_source_layer_ids / candidate_source_layer_id | kv_source_layers / index_source_layers / candidate_source_layer | [2,8,14,20] / [2,8,14,20,24,28,32,36] / 20 |
+| scoring_func, routed_scaling_factor, num_experts_per_tok | score_func, route_scale, n_activated_experts | sqrtsoftplus, 1.5, 6 |
+| topk_method=noaux_tc, norm_topk_prob=true | (implicit: bias-steered top-k, `norm_topk_prob` default True `model.py:68`) | — |
+| dspark_num_experts_per_tok | dspark_n_activated_experts | 3 |
+| engram_pad_token_id | engram_pad_id | 2 |
+| vision_config.* | vision_* | 32 layers, 1024, 16 heads, 2816, patch 14, ratio 3, 1024 max tokens, min_pixels 295936 |
+
+`gate_temp` is not in either config → default 1.0 (`model.py:67`). No `n_group/topk_group` anywhere → **no group-limited routing**.
+`temperature`, `max_seq_len`, `max_batch_size` are runtime (`model.py:51-53`).
+
+### 1. Top-level forward (`Transformer.forward`, `model.py:1244-1275`)
+
+```
+image_mask  = token_types >= 0                         (None for text-only)          1252
+engram_mask = ~image_mask                                                             1254
+hash_ids    = NgramHashState(input_ids, start_pos, engram_mask)   [B,S,2,24] int64    1255
+h = Embed(input_ids)                       [B,S,D] bf16                               1256
+if images: overwrite image spans (§10)                                                1257-1259
+X = repeat(h, hc) → [B,S,4,D];  p = e0 = (1,0,0,0) fp32                              1261-1263, 1162-1166
+for l in 0..39:
+    if l ∈ {1,14}: X = Engram_l(X, hash_ids[:,:,idx(l)], engram_mask)                1265-1266
+    if l ∈ {37,38,39}: main_hiddens += mean_hc(X)        (after engram, before block)  1268-1269
+    X, p = Block_l(X, start_pos, p, image_mask)                                        1270
+z = Σ_j p_j X_j   (hc_pre of the LAST layer with its returned p)                     1271
+logits = F.linear(rms(z; norm.weight, 1e-20).float(), head.weight.float())   [last pos only]  1272, 1010-1019
+```
+Embedding is a plain row gather (`model.py:168-178`); no scaling. `head` is untied (`tie_word_embeddings=false`), weight held fp32 (`model.py:1008`), logits fp32.
+Sampling: Gumbel-max `argmax(softmax(l/T) / Exp(1))`, `T==0` → argmax (`model.py:1288-1295`).
+
+### 2. Hyper-connections (mHC, hc_mult=4)
+
+Residual stream is `X ∈ bf16[4, D]` per token. Per sublayer s ∈ {attn, ffn} parameters `fn_s ∈ f32[24, 4D]`, `base_s ∈ f32[24]`, `scale_s ∈ f32[3]` (`model.py:940-948`).
+
+**HCMix** (`model.py:950-957`, `kernel.py:406-474`):
+```
+x̂ = flatten(X).float()                    (4D = 20480)
+m = (x̂ @ fn_sᵀ) * rsqrt(mean(x̂²) + 1e-20)            ∈ R^24   (norm_eps, NOT hc_eps; no norm weight)
+pre_j  = sigmoid(m_j      * scale[0] + base_j)      + hc_eps          j=0..3
+post_j = 2 * sigmoid(m_{4+j} * scale[1] + base_{4+j})                 j=0..3   (no eps)
+C[j,k] = m_{8+4j+k} * scale[2] + base_{8+4j+k}                        (row j = source copy, col k = dest copy)
+C = softmax_k(C) + hc_eps                    (row softmax, then +eps)
+C = C / (colsum_j(C) + hc_eps)               (column normalise)
+repeat hc_sinkhorn_iters-1 = 19 times:  C = C/(rowsum+eps);  C = C/(colsum+eps)
+```
+(so 20 column normalisations, 19 explicit row normalisations + the softmax; last op is a column normalisation.)
+
+**hc_pre** (`959-962`): `u = Σ_j pre_j · X_j` (fp32 accumulate, cast to bf16).
+**hc_post** (`964-968`): `X'_k = post_k · f(u) + Σ_j C[j,k] · X_j` (fp32, cast to bf16).
+
+**Block wiring with one-sublayer lag** (`970-996`) — the `pre` produced by a sublayer's mixer collapses the input of the NEXT sublayer:
+```
+(aPre, aPost, aC) = HCMix_attn(X)
+Y = hc_post( Attn(rms(hc_pre(X, p_in), attn_norm)), X, aPost, aC )
+(fPre, fPost, fC) = HCMix_ffn(Y)
+X_out = hc_post( MoE(rms(hc_pre(Y, aPre), ffn_norm)), Y, fPost, fC )
+p_out = fPre
+```
+Layer 0 uses `p_in = e0` (copy 0 only, `make_identity_pre_mix`). Final collapse uses layer 39's `fPre`.
+Backward note: Sinkhorn is unrolled (20 iterations) — differentiate through every normalisation; `C` is (approx.) doubly stochastic so the comb path is norm-preserving.
+
+### 3. Attention (`Attention`, `model.py:614-791`)
+
+Per layer, input `a = rms(hc_pre(...), attn_norm)` ∈ bf16[D], position `t`.
+
+#### 3.1 Projections
+```
+qr = rms(wq_a · a ; q_norm)                    ∈ R^1280                         771
+q  = (wq_b · qr).view(64, 512)                                                  772
+q[:, 448:512] = RoPE(q[:, 448:512], t)          (partial RoPE on the LAST 64 dims)  773
+kv = rms(wkv · a ; kv_norm) ∈ R^512             (single shared head; used as K AND V)  706
+kv[448:512] = RoPE(kv[448:512], t)                                                707
+kv = FQ8(kv)            fake-quant e4m3, 1×32 blocks, pow2 scale (§7.2), whole 512 vector incl. rope tail  708
+```
+No per-head q norm, no YaRN mscale/attention-temperature, `softmax_scale = 512^-0.5` (`652`).
+
+#### 3.2 RoPE (`precompute_freqs_cis` 368-389, `apply_rotary_emb` 392-406)
+Pairs are **adjacent elements** `(x[2i], x[2i+1])` as complex `x[2i] + i·x[2i+1]` (interleaved / GPT-J style), multiplied by `e^{i·t·f_i}`, i=0..31 over the 64-dim tail.
+`f_i = base^(-2i/64)`. YaRN when `original_seq_len>0`:
+```
+corr(r) = 64 · ln(65536/(r·2π)) / (2·ln base)
+low = max(floor(corr(32)),0); high = min(ceil(corr(1)), 63)
+ramp_i = clamp((i - low)/max(high-low, 1e-3), 0, 1)
+f_i ← f_i/16 · ramp_i + f_i · (1 - ramp_i)
+```
+Which base/YaRN per layer (`681-697`): `compress_ratio>0` → base `compress_rope_theta=160000` **with** YaRN(factor 16, orig 65536);
+`compress_ratio==0` (layers 0,1 and MTP 40-42) → base `10000`, **no YaRN**. The same per-layer table is used for the window KV,
+the compressed KV and the indexer (`735`). Positions are absolute token positions; compressed entry j uses position `j·ratio` (§4.2).
+Inverse rotation (`inverse=True`): multiply by `e^{-i·t·f}` (conjugate).
+
+#### 3.3 Sparse attention with sink (`kernel.py:310-403`)
+Keys/values = rows of `KV = concat(window_part, compressed_part)` selected by an index list `I(t)` (entries `-1` ignored):
+```
+s_h,n = scale · q_h · KV[n]                       n ∈ I(t)
+o_h   = Σ_n exp(s_h,n - M) KV[n] / ( Σ_n exp(s_h,n - M) + exp(sink_h - M) )     M = max(-1e30, max_n s_h,n)
+```
+`attn_sink ∈ f32[64]` per head contributes only to the denominator (no value). Rows with no valid index → 0 output.
+q is bf16 (not quantized); KV rows hold the fake-quantized values. V includes the rotated 64-dim tail.
+
+#### 3.4 Output path (`781-791`)
+```
+o[:, 448:512] = RoPE⁻¹(o[:, 448:512], t)          (de-rotate with the QUERY position)
+o.view(8 groups, 4096)   — group g = heads 8g..8g+7 concatenated
+o = FQ8(o)                fake-quant e4m3, 1×32 blocks along the 4096 dim
+r_g = wo_a[g] · o_g       wo_a.view(8, 1024, 4096); block-diagonal per group      788-789
+out = wo_b · concat_g(r_g)          (8192 → 5120, fp8 GEMM)
+```
+`wo_a` is stored fp8 [8192,4096] with 32×32 scales; `convert.py:157-173` dequantizes it to bf16 (exact: e4m3·2^k fits bf16).
+
+#### 3.5 Sliding window (all layers, `701-721`, `409-426`)
+Window KV is this layer's own `kv`. Prefill (`start_pos==0`): query i attends raw positions `max(0,i-127)..i` of the chunk;
+the last ≤128 rows are written to a ring buffer at slot `pos % 128`. Decode: write slot `t % 128`, attend all filled slots
+(slots `> t` are `-1` while filling). Index offset of the compressed part in the concatenated KV is `offset = kv.size(1)`
+(= S in prefill, = 128 in decode).
+
+### 4. Compressed KV, cross-layer sharing, sparse indexer (CSA)
+
+#### 4.1 Layer roles (from `compress_ratios`, `kv_source_layers`, `index_source_layers`, `candidate_source_layer`)
+`compress_ratios` has 43 entries = 40 backbone + 3 MTP layers (`model.py:80-81`); MTP entries are 0.
+Meaning: `0` = sliding window only; `r>0` = window + top-k over KV compressed r-to-1 (`r=1`: one latent per token).
+
+| layers | ratio | compressed KV from | index keys from | top-k indices from | candidate filter |
+|---|---|---|---|---|---|
+| 0,1 | 0 | — | — | — | — |
+| 2 | 2 | **own** (Compressor) | **own** (`wk`,`k_norm`) | **own** indexer | — |
+| 3-7 | 2 | layer 2 | — | reuse layer 2 | — |
+| 8 / 9-13 | 2 | own / layer 8 | own / — | own / reuse 8 | — |
+| 14 / 15-19 | 2 | own / layer 14 | own / — | own / reuse 14 | — |
+| 20 | 1 | **own** | **own** | **own**; also *produces candidates* | source |
+| 21-23 | 1 | layer 20 | — | reuse 20 | — |
+| 24, 28, 32, 36 | 1 | layer 20 | layer 20's `k_cache` | **own** indexer (own `wq_b`, `weights_proj`) | masked to layer-20 candidates |
+| 25-27, 29-31, 33-35, 37-39 | 1 | layer 20 | — | reuse latest index source (24/28/32/36) | (inherited) |
+| 40-42 (MTP) | 0 | — | — | — | — |
+
+Sharing is "most recent source wins" through one global slot each (`SharedAttentionRuntime`, `1169-1183`; written at `749`, `549`, `737`, `571`).
+Terminology mapping (the task's CSA2 names do not appear in code): **Full** = KV+index source {2,8,14,20}; **Reindex** = index-only source {24,28,32,36}; **Reuse** = all other ratio>0 layers.
+Note Layer 14 is both a KV source and an Engram layer; layer 20 is KV source, index source and candidate source.
+
+**Encoder/decoder split: none in this code.** All 40 layers run identically in prefill (`start_pos==0`, any S) and decode (S=1); there is no layer subset run only at prefill and no separate "encoder" KV. **UNRESOLVED:** if V4.1 docs/tech report describe an encoder/decoder split, it is not reflected in the reference implementation. Chunked prefill (`start_pos>0, S>1`) is **not supported** by the reference (decode branches of `Compressor` 476-482, `Indexer` 539-543/567, `get_window_topk_idxs` 421-424 assume S=1).
+
+#### 4.2 Compressor (KV sources only; `model.py:429-485`)
+Parameters: `wkv ∈ [512,D]`, `wgate ∈ [512,D]` (ratio>1 only), `norm ∈ [512]` (all BF16 in checkpoint; ref promotes to fp32 for ratio>1, `446-448`).
+```
+ratio 1:  c_t = rms(wkv · a_t ; norm)                                  (bf16 linear)
+ratio r>1 (fp32): k_t = wkv·a_t, g_t = wgate·a_t  (per channel)
+          group j = tokens jr..jr+r-1:   c_j[d] = Σ_i softmax_i(g_{jr+i}[d]) · k_{jr+i}[d]
+          c_j = rms(bf16(c_j) ; norm)
+```
+Prefill emits `floor(S/r)` latents; the remainder waits in `kv_state/score_state` (`score_state` init −∞). Decode emits one latent when `(t+1) % r == 0`.
+Then (`750-762`): latent → indexer (pre-RoPE, §4.3) → `c_j[448:512] = RoPE(·, position j·r)` → `FQ4_kv(c_j)` (e2m1 values,
+**e4m3 scale per 16 elements**, `kernel.py:160-163`) → `compress_kv_cache[j]`. Compressed length visible at end position e is `floor(e/r)`.
+
+#### 4.3 Indexer (index sources; `model.py:488-581`)
+Parameters: `wq_b ∈ fp8[32·128, 1280]`, `weights_proj ∈ bf16[32, D]`; owners (KV sources) also `wk ∈ bf16[128, 512]`, `k_norm ∈ [128]`.
+```
+owner, per new latent c_j (pre-RoPE):  k_j = rms(wk · c_j ; k_norm);  k_j[64:128] = RoPE(·, j·r);  k_j = FQ4(k_j)  → k_cache[j]   544-547
+q^I = (wq_b · qr).view(32,128);  q^I[:, 64:128] = RoPE(·, t);  q^I = FQ4(q^I)                                               551-553
+w   = (weights_proj · a) · (128^-0.5 · 32^-0.5)               (bf16 linear, no act quant)                                    556
+score[t, j] = Σ_h relu(q^I_h · k_j) · w_h                                                                                    557-558
+```
+`FQ4` = fp4 e2m1 fake-quant with UE8M0 pow2 scale per 32 elements (`kernel.py:164-166`). `qr` is the attention's normalised q-latent; `a` the attention input. Indexer RoPE tail is the last 64 of 128 dims.
+Visibility: query at position i sees j iff `j < floor((i+1)/r)` (prefill mask `564-566`; decode: all `j < floor((t+1)/r)`).
+Selection: `topk = min(512, floor(e/r))`, take top-k (unsorted), sort ascending by position, invisible → `-1`, else `+offset` (`579-581`).
+
+**Two-level candidates** (`570-576`, `584-611`): at layer 20, block scores over blocks of 8 consecutive compressed positions
+`B[b] = max_{j∈block b} score[j]` (−∞ padded); the block containing the newest visible position `floor((len-1)/8)` is forced to +∞;
+keep the top `min(2048, n_blocks)` blocks with finite score → boolean mask over positions. Layers 24/28/32/36 set
+`score[j] = −∞` outside the mask before their own top-512. (2048·8 = 16384 positions ≥ 512, so masked picks never surface as long as ≥512 visible.)
+Backward: **UNRESOLVED:** the indexer's training objective (DSA uses a KL distillation loss to attention scores) and the
+fake-quant gradient rule (STE?) are not in this repo.
+
+#### 4.4 Assembled attention for a layer with ratio r>0 (`766-781`)
+`KV = [window_kv (S or 128 rows); compress_kv_cache_of_source[:floor(e/r)]]`, `I(t) = window_idx(t) ∪ (topk(t) + offset)`.
+Window and compressed sets may overlap; no deduplication. KV cache per token across the stack: 3 × ½ × 512 (ratio-2 sources) + 512 (layer 20) + window ring 43×128×512 total + index keys (3×½ + 1)×128.
+
+### 5. MoE (`Gate` 794-829, `Expert` 832-853, `MoE` 856-906)
+
+Input `f = rms(hc_pre(Y, aPre), ffn_norm)` (bf16). Backbone: 384 experts, top-6; MTP: 128 experts, top-3 (`get_moe_config` 142-149).
+```
+s = sqrt(softplus(f.float() @ gate.weight.float()ᵀ))            ("sqrtsoftplus", gate_temp=1)
+b = image token ? gate.bias_vl : gate.bias          (f32; image token = any position inside an image span incl. delimiters)
+idx = topk_6(s + b)                                  (bias only selects; no grouping)
+w = s[idx];  w = w / (Σ w + 1e-20);  w = 1.5 · w     (norm since topk>1; eps is literal 1e-20)
+y = Σ_e∈idx Expert_e(f, w_e)  (fp32 accumulate)  +  SharedExpert(f)      → bf16
+Expert(x, w):  g = (w1·x).float();  u = (w3·x).float()
+               u = clamp(u, -10, 10);  g = min(g, 10)               (swiglu_limit=10; gate clamped above only)
+               h = silu(g) ⊙ u;  h = w · h  (routing weight BEFORE w2);  return w2 · bf16(h)
+```
+Shared expert: same `Expert` with fp8 weights, same clamp, weight 1 (`889`). `n_shared_experts` must be 1 (`888`).
+Backward: clamp → zero grad outside range; bias is non-differentiable (aux-loss-free update rule **UNRESOLVED**, training only).
+
+### 6. Engram (layers 1 and 14; `engram.py`, `model.py:296-365`)
+
+#### 6.1 Hashing (`NgramHashState`, `engram.py:129-184`)
+1. `cid = token_map[input_id]` — compressed vocab (99092 classes). `token_map` built from the tokenizer (`engram.py:17-61`):
+   decode each id alone (raw Rust backend, no cleanup); if it contains U+FFFD key = raw token string, else key = normalize(text)
+   with `NFKC → NFD → StripAccents → Lowercase → replace [ \t\r\n]+ by " " → "^ $"→U+E000 → Strip → U+E000→" "`, empty → raw text;
+   ids are assigned in first-seen order over token ids 0..129279. Must yield exactly 99092 (asserted, `146`). **Port: precompute offline and ship as a table**, do not reimplement normalizers at runtime.
+2. Image tokens → `DEAD=-1` (cached per position across prefill/decode, `165-167`).
+3. For shift s=0..3: `tok_s = cid[pos-s]`, replaced by `pad = token_map[2]` if `pos < s` or any of `cid[pos..pos-s]` is DEAD (blocked is cumulative) (`171-175`).
+4. Per layer L (index 0 for layer 1, 1 for layer 14), multipliers `μ_L ∈ int64[4]` = `np.random.default_rng(10007·layer_id).integers(0, B, 4, int64)·2+1`, `B = ((2^63-1)//99092)//2 = 46539438283891` (`engram.py:64-83`). **UNRESOLVED (values):** needs numpy PCG64 — precompute the 8 constants with numpy and hard-code them (no numpy on this host).
+5. `P_s = tok_s · μ_L[s]` (no overflow by construction); `R_1 = P_0 ⊕ P_1`, `R_2 = R_1 ⊕ P_2`, `R_3 = R_2 ⊕ P_3` (XOR).
+   n-gram size n=i+1 uses `R_i`. Column `(i-1)·8 + h` = `R_i mod prime[L][i-1][h] + offset[L][(i-1)·8+h]`, offsets = exclusive cumsum of the 24 primes in that order. → 24 row ids per position per layer (`179-184`).
+6. Primes (`EngramLayout.from_args`, `engram.py:102-126`): for each layer, each n-gram, each head: next prime `> current`, start `current = engram_vocab_size-1 = 15999999` per (layer, n-gram) but never reusing a prime → they are the 48 consecutive primes above 16,000,000 (computed, matches `engram_num_embeddings` exactly):
+   - layer 1: n=2 `[16000057,16000079,16000081,16000097,16000121,16000129,16000133,16000183]`, n=3 `[16000189,16000207,16000211,16000253,16000277,16000289,16000307,16000321]`, n=4 `[16000339,16000381,16000393,16000399,16000403,16000409,16000447,16000463]` — Σ = 384006168
+   - layer 14: n=2 `[16000477,16000487,16000499,16000507,16000511,16000573,16000609,16000627]`, n=3 `[16000667,16000669,16000693,16000697,16000711,16000729,16000759,16000769]`, n=4 `[16000781,16000799,16000813,16000819,16000841,16000877,16000879,16000889]` — Σ = 384016682
+
+#### 6.2 Lookup + gated write (`Engram.forward`, `model.py:350-365`)
+```
+e   = Table[ids]  : fp8[24,256] rows · 2^(scale[row, d//32]-127)  → bf16      (ParallelEngramEmbedding 312-325)
+kv  = wkv · flatten(e)              (fp8 linear 6144 → 25600, act fake-quant)
+key = kv[:4D].view(4, D) (f32), val = kv[4D:] ∈ R^D
+for each hc copy k (normalised per copy over D, not jointly):
+   dot_k = Σ_d X_k[d]·q_weight[k,d]·k_weight[k,d]·key_k[d] · rsqrt(mean(X_k²)+1e-20) · rsqrt(mean(key_k²)+1e-20) · D^-0.5
+   g_k   = sigmoid( sign(dot_k) · sqrt(max(|dot_k|, 1e-6)) );   g_k = 0 for image tokens
+   X_k  ← X_k + g_k · val               (fp32, cast to bf16)
+```
+Applied to the full residual stream X before the block (no norm weight). Backward: d sqrt clamps → zero grad for |dot|<1e-6.
+Table sizes: 384,006,168 × 256 and 384,016,682 × 256 fp8 (+ ×8 UE8M0 scales) ≈ 98.3 GB + 3.07 GB each pair; lookup is a sparse row gather (24 rows/token/layer) — must be served from mmap/host memory, never densely loaded to device.
+
+### 7. Checkpoint encoding
+
+#### 7.1 Storage dtypes (byte-exact: Σ bytes over all families = `metadata.total_size` = 510,286,023,000)
+| kind | tensors | layout |
+|---|---|---|
+| FP8 e4m3 + UE8M0 32×32 block scale | attn `wq_a,wq_b,wkv,wo_a,wo_b`; indexer `wq_b`; shared experts `w1,w2,w3`; `engram.wkv`; `mtp.0.main_proj` | `W:[O,I] F8_E4M3`, `scale:[ceil(O/32), ceil(I/32)] F8_E8M0` |
+| FP4 e2m1 packed + UE8M0 1×32 scale | routed experts `w1,w2,w3` (backbone + MTP) | `W:[O, I/2] int8` (2 values/byte), `scale:[O, I/32] F8_E8M0` |
+| FP8 table rows + UE8M0 1×32 | `engram.embed` | `W:[rows,256] F8_E4M3`, `scale:[rows,8] F8_E8M0` |
+| BF16 | embed, head, all RMSNorm weights, `ffn.gate.weight`, compressor `wkv/wgate`, indexer `wk/weights_proj`, engram `q_weight/k_weight`, DSpark markov embed/head, confidence proj, all vision/aligner/image delimiters | — |
+| F32 | `hc_*_{fn,base,scale}`, `attn_sink`, `gate.bias`, `gate.bias_vl` | — |
+Vision/embed dtypes+shapes verified from shard 1/2 headers; others from code + the exact byte-total match (**UNRESOLVED** until remaining shard headers are read: the specific BF16 norm/gate/compressor dtypes are inferred, not observed).
+`quantization_config.weight_block_size=[32,32]` ✓ (`model.py:27`, `kernel.py:288`, `convert.py:26-27`); `scale_fmt=ue8m0` ✓.
+Checkpoint names are already in reference form (`attn`, `ffn`, `.scale`, `gate.bias`); `convert.py:104-126` renames are no-ops for this index except `mtp.*.{embed,head}` (absent; MTP ties to main `embed`/`head`, `1215-1216`).
+
+#### 7.2 Dequant formulas
+UE8M0 byte `e` → `2^(e-127)` (`e=255` NaN; no zero/sign).
+FP8 weight: `W[o,i] = e4m3(q[o,i]) · 2^(scale[o//32, i//32] - 127)`.
+FP4 weight: byte `b = W_packed[o, j]`: element `i=2j` ← `b & 0xF`, element `i=2j+1` ← `b >> 4` (`convert.py:31-34`);
+`W[o,i] = T[nib] · 2^(scale[o, i//32] - 127)`, `T = [0,.5,1,1.5,2,3,4,6, -0,-.5,-1,-1.5,-2,-3,-4,-6]` (bit3 = sign, `convert.py:13-15`).
+Engram row: `E[r,d] = e4m3(q[r,d]) · 2^(scale[r, d//32]-127)`.
+Optional lossless FP4→FP8 repack (`convert.py:18-53`): per 32×32 block, `s_blk = max(scale)/2^6`; `q8 = T[nib]·(scale/s_blk)` in e4m3.
+
+#### 7.3 Runtime (activation) quantization that is part of the numerics
+- **Every fp8/fp4-weight linear** quantizes its input: per row, 1×32 blocks along K: `amax=max(|x|,1e-4)`, `s = 2^ceil(log2(amax/448))`, `x_q = e4m3(clamp(x/s, ±448))`; GEMM `y = Σ_kb s_a[kb]·s_w[·,kb]·(x_q·w_q)` accumulated fp32, output bf16 (`model.py:181-207`, `kernel.py:22-124, 207-307, 477-591`).
+- Window KV and `o` before `wo_a`: same e4m3/pow2/32 fake-quant in place (`708`, `787`).
+- Indexer q/k: FQ4 e2m1, pow2 UE8M0 scale per 32, `amax ≥ 6·2^-126` (`kernel.py:164-166`).
+- Compressed KV: FQ4 e2m1 with **e4m3** scale per 16: `s = e4m3(max(amax, 6·2^-9)/6)` (`kernel.py:160-163`, `model.py:761`).
+- bf16 linears (`weights_proj`, `wk`, compressor, gate, head, markov, vision) are plain matmuls without act quant.
+**UNRESOLVED:** rounding mode of the e2m1/e4m3 casts in TileLang (assume RNE, saturating via the explicit clamp).
+
+### 8. Parameter inventory (112 families, all 96,085 index tensors assigned)
+
+Totals (logical params, FP4 counted unpacked, scales excluded):
+
+| group | params | formula |
+|---|---|---|
+| **Text backbone** (embed + head + final norm + 40 layers, no Engram/MTP/vision) | **551,566,180,464** (≈552B ✓) | |
+| of which routed experts | 543,581,798,400 | 40·384·3·D·F |
+| of which non-expert (attn 126,617,408/layer, shared expert 35,389,440, gate 1,966,080, hc 983,094, norms, compressor/indexer, embed+head 1,323,827,200) | 7,984,382,064 | |
+| **Engram tables** | **196,613,849,600** (≈196B ✓) | (384006168+384016682)·256 |
+| Engram proj/gates (`wkv`, `q/k_weight`) | 314,654,720 | 2·(25600·6144 + 2·4·5120) |
+| MTP / DSpark (3 layers, 128 experts, main_proj, markov, confidence) | 14,225,362,530 | |
+| Vision tower + aligner + delimiters | 485,268,480 | |
+| **All** | **763,205,315,794** | |
+| Scale elements (UE8M0) | 23,563,015,184 | |
+| Activated per token (backbone, approx; 6 routed + shared, minus embed) | ≈15.8B | |
+
+Per-family table (count, stored shape, dtype):
+
+| family regex | n | shape | dtype |
+|---|---|---|---|
+| `embed.weight`, `head.weight` | 1+1 | [129280,5120] | BF16 |
+| `norm.weight` | 1 | [5120] | BF16 |
+| `layers.\d+.{attn,ffn}_norm.weight` | 40+40 | [5120] | BF16 |
+| `layers.\d+.hc_{attn,ffn}_fn` | 40+40 | [24,20480] | F32 |
+| `layers.\d+.hc_{attn,ffn}_base` / `_scale` | 40+40 / 40+40 | [24] / [3] | F32 |
+| `layers.\d+.attn.attn_sink` | 40 | [64] | F32 |
+| `layers.\d+.attn.wq_a.{weight,scale}` | 40+40 | [1280,5120] / [40,160] | E4M3 / E8M0 |
+| `layers.\d+.attn.q_norm.weight` | 40 | [1280] | BF16 |
+| `layers.\d+.attn.wq_b.{weight,scale}` | 40+40 | [32768,1280] / [1024,40] | E4M3 / E8M0 |
+| `layers.\d+.attn.wkv.{weight,scale}` | 40+40 | [512,5120] / [16,160] | E4M3 / E8M0 |
+| `layers.\d+.attn.kv_norm.weight` | 40 | [512] | BF16 |
+| `layers.\d+.attn.wo_a.{weight,scale}` | 40+40 | [8192,4096] / [256,128] | E4M3 / E8M0 |
+| `layers.\d+.attn.wo_b.{weight,scale}` | 40+40 | [5120,8192] / [160,256] | E4M3 / E8M0 |
+| `layers.(2|8|14|20).attn.compressor.wkv.weight` | 4 | [512,5120] | BF16 |
+| `layers.(2|8|14).attn.compressor.wgate.weight` | 3 | [512,5120] | BF16 |
+| `layers.(2|8|14|20).attn.compressor.norm.weight` | 4 | [512] | BF16 |
+| `layers.(2|8|14|20|24|28|32|36).attn.indexer.wq_b.{weight,scale}` | 8+8 | [4096,1280] / [128,40] | E4M3 / E8M0 |
+| `...indexer.weights_proj.weight` | 8 | [32,5120] | BF16 |
+| `layers.(2|8|14|20).attn.indexer.wk.weight` / `k_norm.weight` | 4 / 4 | [128,512] / [128] | BF16 |
+| `layers.\d+.ffn.gate.weight` | 40 | [384,5120] | BF16 |
+| `layers.\d+.ffn.gate.{bias,bias_vl}` | 40+40 | [384] | F32 |
+| `layers.\d+.ffn.experts.\d+.{w1,w3}.{weight,scale}` | 2×15360 each | [2304,2560] / [2304,160] | I8(FP4×2) / E8M0 |
+| `layers.\d+.ffn.experts.\d+.w2.{weight,scale}` | 15360 each | [5120,1152] / [5120,72] | I8(FP4×2) / E8M0 |
+| `layers.\d+.ffn.shared_experts.{w1,w3}.{weight,scale}` | 40 each | [2304,5120] / [72,160] | E4M3 / E8M0 |
+| `layers.\d+.ffn.shared_experts.w2.{weight,scale}` | 40 each | [5120,2304] / [160,72] | E4M3 / E8M0 |
+| `layers.(1|14).engram.embed.weight` / `.scale` | 2 / 2 | [N_i,256] / [N_i,8] | E4M3 / E8M0 |
+| `layers.(1|14).engram.wkv.{weight,scale}` | 2+2 | [25600,6144] / [800,192] | E4M3 / E8M0 |
+| `layers.(1|14).engram.{q,k}_weight` | 2+2 | [4,5120] | BF16 |
+| `mtp.[0-2].*` (same attn/hc/norm/ffn families as layers, no compressor/indexer/engram) | 3 each | as above, gate [128,5120], 384 experts total (128/layer) | as above |
+| `mtp.0.main_proj.{weight,scale}`, `mtp.0.main_norm.weight` | 1+1, 1 | [5120,15360] / [160,480], [5120] | E4M3/E8M0, BF16 |
+| `mtp.2.norm.weight`; `mtp.2.markov_head.{embed,head}.weight`; `mtp.2.confidence_head.proj.weight` | 1; 1+1; 1 | [5120]; [129280,256]; [1,5376] | BF16 |
+| `vision.patch_embed.proj.{weight,bias}` | 1+1 | [1024,588] / [1024] | BF16 |
+| `vision.blocks.\d+.attn.wqkv.{weight,bias}` / `attn.wo.{weight,bias}` | 32 each | [3072,1024]/[3072] / [1024,1024]/[1024] | BF16 |
+| `vision.blocks.\d+.mlp.w1.weight` / `w2.weight` | 32 / 32 | [5632,1024] / [1024,2816] | BF16 |
+| `vision.blocks.\d+.norm{1,2}.weight`, `vision.norm.weight` | 32+32, 1 | [1024] | BF16 |
+| `aligner.w1.{weight,bias}` / `aligner.w2.{weight,bias}` | 1+1 / 1+1 | [5120,9216]/[5120] / [5120,5120]/[5120] | BF16 |
+| `image_(start|end|newline)` | 3 | [5120] | BF16 |
+
+### 9. DSpark draft head (MTP namespace `mtp.0..2`, layer ids 40..42; `model.py:1022-1159, 1277-1285`)
+
+Reference implements only the forward (`model.py:129-130`); `generate.py` never calls `forward_spec`.
+- Target features: `main_hidden_t = concat(mean_hc(X^37_t), mean_hc(X^38_t), mean_hc(X^39_t))` ∈ R^15360 (attention inputs of layers 37-39, after engram).
+- `main_x = rms(main_proj · main_hidden ; main_norm)` (fp8 linear, `mtp.0` only; shared by all 3 stages, `1133`).
+- Draft input: ids `[y_t, noise×4]` (block 5; noise id 128799), embedded with the main `embed`, repeated to 4 hc copies, `p=e0`.
+- Each stage = full Block (hc mixers, attn, MoE 128/top-3, `bias` only) with `DSparkAttention` (ratio 0, base θ=1e4, no YaRN):
+  - prefill (`start_pos=0`): only writes ring-window KV `rms(wkv·main_x; kv_norm)`→RoPE→FQ8 for all prompt positions; X passes through unchanged (`1126-1128`).
+  - decode at main position t: write `kv(main_x_t)` at slot `t%128`; draft queries/keys at positions `t+1..t+5`; KV = `[ring(128); draft_kv(5)]`, every draft query sees ring slots `0..min(128,t+1)-1` and **all 5 draft rows (non-causal within block)** (`1022-1031`, `1056-1069`). Draft KV is not cached.
+- Head (`mtp.2`, `1140-1159`): `z = hc_pre(X, p)`; `logits = head(rms(z; mtp.2.norm))` for 5 rows (main `head`);
+  for i=0..4: `m_i = markov.embed[o_i]` (o_0 = y_t), `logits_i += markov.head · m_i` (fp32 [V,256]), `o_{i+1} = sample(logits_i)`;
+  `confidence_i = proj · concat(z_i, m_i)` (fp32, [1,5376]).
+- **UNRESOLVED:** acceptance/verification rule, use of `confidence`, cache rollback; also noise id 128799 is `<｜System｜>` in `tokenizer.json` (intentional reuse? not explained).
+
+### 10. Vision (`vision.py`, `image_processor.py`, `model.py:1218-1242`)
+
+Preprocess (`image_processor.py:101-130`): optional w/h ratio cap (null here); upscale so `w·h ≥ 295936`; round each side up to a multiple of 14; if the LLM grid
+`ceil(h/14/3)·(ceil(w/14/3)+1)+2 > 1024` tokens, shrink via `solve_resize_ratio` (`46-57`); pad (ImageOps.pad, gray 127, centered) to (best_w,best_h); `x = (rgb/255 - 0.5)/0.5` bf16;
+patches row-major over (n_vit_h, n_vit_w), each flattened as `(c, py, px)` → 588.
+ViT (32 blocks): `x = PatchEmbed(p)` (Linear+bias); block: `x += Attn(rms(x;norm1,1e-6))`, `x += MLP(rms(x;norm2,1e-6))`; final `rms(x; vision.norm, 1e-6)` (vision eps is **1e-6**, `vision.py:25`).
+Attn: `wqkv`(+bias) → q,k,v (each 16×64); 2D RoPE **rotate-half** over the full 64-dim head: `inv = θ^(-arange(0,32,2)/32)` (16 freqs, θ=1e4); angle vector (32) = `[h·inv, w·inv]`; `x' = [x1·cos − x2·sin, x2·cos + x1·sin]` with `x1=x[:32], x2=x[32:]` (`vision.py:9-21`); full bidirectional SDPA (scale 1/8); `wo`(+bias).
+MLP: `w1` [5632] → `gate=first 2816, up=last 2816` → `w2(silu(gate)·up)`, no bias.
+Aligner (`106-119`): grid `[n_h, n_w, 1024]` → zero-pad bottom/right to multiples of 3 → 3×3 stride-3 unfold, feature index `c·9 + di·3 + dj` (channel-major) → `w2(gelu_erf(w1(·)+b1))+b2` → `[ceil(n_h/3)·ceil(n_w/3), 5120]`, row-major.
+Token span: `[START] ([IMAGE]×n_llm_w [NEWLINE])×n_llm_h [END]`, every id = 129264; embeddings overwritten by `image_start/end/newline` and aligner rows in reading order (`1231-1242`). Whole span: MoE uses `bias_vl`, Engram sees DEAD. Image spans must be inside the first prefill chunk (`1258`).
+
+### 11. Numerics notes
+- `rms_norm_eps = 1e-20`: effectively no epsilon; requires fp32 accumulation (1e-20 underflows fp16; fine in bf16/f32). Used by all text RMSNorms, HCMix normaliser, Engram gate norms. Do **not** clamp to 1e-6. Vision norms use 1e-6. `hc_eps=1e-6` is only Sinkhorn/pre.
+- Residual stream bf16 between sublayers; HC mixing, gating, Engram, router, MoE accumulation in fp32.
+- MoE routing eps literal `1e-20` (not norm_eps; `model.py:827`).
+
+### 12. Prompt encoding (`encoding/encoding.py`)
+Contract: pure-Python, no Jinja (README); but the repo **does** ship `chat_template.jinja` "ported from encoding.py" whose defaults differ (default `thinking_mode="thinking"`, OpenAI effort aliases none/minimal/medium/xhigh) — treat `encoding.py` as authoritative.
+- `encode_messages(messages, thinking_mode∈{chat,thinking}, context=None, drop_thinking=True, add_default_bos_token=True, reasoning_effort=None, return_multi_modal_data=False)` → prompt str (or `(prompt, {"images":[records]})`) (`810-844`).
+- BOS `<｜begin▁of▁sentence｜>` (id 0) once unless `context` given. Roles: system, user, assistant, tool (merged into user as `<tool_result>…</tool_result>` blocks, sorted by the previous assistant's `tool_calls` order, `184-270`), latest_reminder (`<｜latest_reminder｜>`).
+- Index-0 prefix: `<｜System｜>` if first msg is system or a reasoning-effort prefix exists. Effort (thinking mode, index 0 only): `"Reasoning Effort: {n} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"`, n∈[1,100] int or low/high/max→50/75/100, default high=75 (`443-478`). Mid-conversation system: `<｜System｜>{content}` and it triggers the assistant header like a user turn.
+- User: `<｜User｜>` + text blocks joined by `"\n\n"`; image blocks → `<｜deepseek_image｜>` placeholder (images collected in prompt order incl. inside tool results).
+- After the last user/mid-system message: `<｜Assistant｜>` + (`<think>` in thinking mode for the latest turn, else `</think>`) (`728-736`). Assistant: `{reasoning}</think>`(thinking, kept only after last user unless drop_thinking off) `+ content + tool_calls + <｜end▁of▁sentence｜>`.
+- Tools (system `tools`, OpenAI format, optional `namespace` → `ns::name`) render `TOOLS_TEMPLATE` (`481-506`) with one JSON schema per line; any tools present ⇒ `drop_thinking=False`. Tool calls: `"\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"N\">\n<｜DSML｜ parameter name=\"k\" string=\"true|false\">v</｜DSML｜ parameter>…\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"` (leading space in tag names is V4.1-specific).
+- `response_format` → `"\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n{json}"`. Tasks (`action,query,authority,domain,title,read_url`) append `<｜{task}｜>` tokens (`action`: after `<｜Assistant｜><think|/think>`).
+- Parser `parse_message_from_completion_text(text, mode)` (`946-990`): thinking → read to `</think>`; content to EOS or `"\n\n<｜DSML｜ calls"`; strict DSML grammar; returns OpenAI-format `tool_calls` with arguments JSON string.
+- Special ids (tokenizer.json): BOS 0, EOS 1, pad `<｜▁pad▁｜>` 2 (tokenizer_config sets pad = EOS — config uses 2), `<｜System｜>` 128799, `<｜User｜>` 128803, `<｜Assistant｜>` 128804, `<think>` 128821, `</think>` 128822, `｜DSML｜` 128825, `<｜latest_reminder｜>` 128828, `<｜deepseek_image｜>` 129264. `add_bos_token=false` (encoder adds BOS text).
+- Test vectors: `encoding/tests/test_input_{1..5}.json` ↔ `test_output_{1..5}.txt` (1: thinking + tools, effort 75; 2: chat multi-turn with system; 3: latest_reminder + mid-system + tools/citations; 4: chat with latest_reminder, multi-turn Chinese; 5: thinking, effort 100, two interleaved images). `test_encoding.py` adds ~25 unit tests (effort mapping/validation, mid-system, spaced DSML roundtrip and rejection of V4 unspaced DSML, namespaces, drop_thinking, task tokens, image ordering incl. tool-result images, TXT≡JSON example equivalence using `inference/examples/example{.txt,_harmony.json}`).
+
+### 13. Mapping to brain (`crates`, read-only survey)
+
+Layering (`.agents/rules/architecture.md`, `porting.md`): kernels (WGSL reference first, CUDA tier in `kernels-cuda`) live in
+`crates/kernels`; codecs/QuantEncoding/remap/coverage in `checkpoint`; Weight tiers, `Ops`, KV tier, MoE/router/block builders in
+`model`; the architecture crate (new, `crates/deepseek41`, registered first in `crates/arch/src/lib.rs` `ARCHS`) holds only
+graph + parameter manifest + declarative checkpoint mapping + I/O. Model crates may not depend sideways on each other, so anything
+reused from `glmdsa`/`mirage`/`dflash2` must be **lifted** into `model`/`kernels`. Kernel choice goes through `gpu-core` providers.
+Porting checklist: reference-dump goldens (`tools/<model>_dump_reference.py`) before Rust; two-way `checkpoint::coverage`; tiny weight-free smoke; parity ladder; status ledger in `docs/reference/models/<m>/status.md`.
+
+| mechanism (§) | brain location | status vs V4.1 |
+|---|---|---|
+| RMSNorm f32, eps 1e-20 (§11) | `kernels/wgsl/rmsnorm.wgsl`; `model/src/block.rs:rmsnorm_fwd`; `model/src/hostmath.rs:rmsnorm_rows` | **exact** (eps inside rsqrt, unclamped) |
+| HC mixer + Sinkhorn + pre/post (§2) | `kernels/wgsl/mirage_mhc_{maps,mix,post,front_wg}.wgsl`, `mirage_t_sinkhorn(_bwd).wgsl`; `mirage/src/decoder/mod.rs:sinkhorn` | **differs**: mirage uses 3 separate projections w/o rsqrt(mean x̂²) normaliser, lane-identity offsets in pre/post, exp+row→col Sinkhorn without softmax+eps/eps-in-denominators/col-first, post adds `post·(y−u)` with `H[i,j]`, no one-sublayer `pre` lag. Needs new V4 variant; lift out of `mirage_` prefix |
+| Partial interleaved RoPE (last 64) + YaRN + inverse (§3.2) | `model/src/yarn.rs:scaled_inv_freq` (ramp exact; returns mscale which must be forced to 1.0); `kernels/wgsl/rope_sub.wgsl` (interleaved, FIRST channels, analytic θ), `rope_interleave_table.wgsl`, `rope_train_bwd.wgsl` (inverse, whole head); `glmdsa/src/model.rs:ROPE_TRAIN_AT_WGSL` (inline, must be lifted) | **partial**: YaRN freqs exact; missing kernel = interleaved + channel offset 448 + table freqs + forward/inverse |
+| Sparse MQA, K==V 512, sink, index list with −1 (§3.3) | `model/src/flash_ext.rs` (sink math exact, `MAX_HEAD_DIM=256`); `model/src/paged_sparse.rs:SparseAttention` (head_dim ≤128, no sink, no −1) | **missing** for hd=512 + sink + index gather |
+| Low-rank Q (§3.1) | `glmdsa/src/model.rs` q_lora path (matmul→rmsnorm→matmul) | **exact** (trivial composition of shared ops) |
+| Grouped low-rank output proj wo_a/wo_b (§3.4) | none; primitive `kernels/wgsl/bmm.wgsl` | **missing** (compose 8-group bmm + fp8 fake-quant + wo_b) |
+| Sliding window ring KV (§3.5) | `model/src/gqa_mixer.rs:ring_row/ring_live`; `model::paged::PagedKv::ring` | **exact concept**, tied to flash_ext ≤256 head dim |
+| KV Compressor (§4.2) | none | **missing** |
+| Lightning indexer (§4.3) | `glmdsa/src/model.rs:Glm::indexer_fwd`; `kernels/wgsl/mla_index_scores.wgsl`, `topk_mask.wgsl`, `add_index_mask.wgsl` | **differs**: LayerNorm+bias k-norm (V4.1: RMSNorm), RoPE on first dims w/o YaRN, dense T×T mask instead of index list, no FP4 fake-quant, training-shaped only (no decode). Score formula equivalent. Lift to `model` |
+| Two-level candidate blocks (§4.3) | none (`model/src/lsa/select.rs` is a different Ward-bucket scheme) | **missing** |
+| Cross-layer KV / index-key / top-k sharing (§4.1) | `glmdsa/src/config.rs` + `model.rs` IndexShare (Full/Shared reuse of top-k mask) | **partial**: top-k reuse only; KV-cache and index-key sharing **missing** |
+| Router sqrtsoftplus + noaux bias + renorm 1e-20 ×1.5 + bias_vl (§5) | `model/src/moe.rs:RouterKind::SigmoidNoAuxTc`; `kernels/wgsl/router_gate_sigmoid.wgsl` (+bwd) | **differs**: score fn sigmoid → needs `sqrtsoftplus` flag (+bwd); groups off via n_group=topk_group=1; per-token `bias_vl` selection **missing** |
+| Clamped SwiGLU (§5) | `model/src/glu.rs:GatedAct` (SwiGlu, SoftcapSigmoid); `model/src/moe.rs:expert_fwd` | **missing** `Clamped{limit}` variant (min(g,10), clamp(u,±10)); weight-before-w2 only changes rounding |
+| Shared expert (§5) | `model/src/moe.rs:shared_expert_fwd` | **exact** |
+| Engram (§6) | `mirage/src/decoder/mod.rs:engram_indices`, `Decoder::engram` | **differs entirely**: single-prime 32-bit hash, f32 tables, conv over values, different gate. V4.1 hashing/compressed vocab/prime tables/fp8 row-gather/signed-sqrt per-copy gate **missing** |
+| FP8 32×32 + UE8M0 weights (§7) | `checkpoint/src/packed/encoding.rs:QuantEncoding::fp8_e4m3_tiled(block)`; `packed/codec.rs` (E8M0 = 2^(c−127)); `packed/reader.rs:infer_fp8_block` | **partial**: Tile2d supports any scale format, but auto-detect only handles BF16/F32 `_scale_inv` sidecars; needs E8M0 + `.scale` naming |
+| FP4 e2m1 experts + UE8M0/32 (§7) | `QuantEncoding::mxfp4()` (low nibble = even), `matmul_q4_gemv_f4e2m1`, `moe_*` kernels | **exact** layout |
+| Act quant 1×32 pow2 e4m3 (§7.3) | `model/src/act_quant.rs`, `hostmath::mxfp8_qdq`, `kernels/wgsl/act_qdq_nvfp4_mxfp8.wgsl` | **near-exact** (zero/tiny-block clamp differs: V4.1 floors amax at 1e-4) |
+| FQ4 UE8M0/32 (indexer) and FQ4 e4m3/16 (compressed KV) (§7.3) | `nvfp4_four_over_six_qdq` only | **missing** (nvfp4 variant adds global scale + 4/6 rule) |
+| DSpark draft head (§9) | `dflash2/src/{config.rs (DraftKind::Dspark), markov.rs, drafter.rs}`; `model/src/serve/speculate.rs` (generic verify/rollback) | **differs**: brain's DSpark Markov head is a gated recurrent rank-r state; V4.1 = 256-rank embedding/logit bias + confidence proj + DSparkAttention. Serving speculation infra reusable |
+| Vision ViT/aligner (§10) | `model/src/vit.rs:vit_block_fwd` (LayerNorm+bias, plain MLP); `model/src/rope_table.rs:rope2d_step`/`half_split_table`; `kernels/wgsl/rope2d*.wgsl`; `model/src/projector.rs:MlpProjector` (Linear→GELU-erf→Linear exact) | **partial**: RMSNorm + fused-SwiGLU ViT option missing; 3×3 channel-major unfold missing; 2D rope-half exists (table defines h-then-w order) |
+| Sampling (§1) | `model/src/serve.rs:sample_from_topk`, `model/src/serve/draw.rs` (Gumbel) | exists (RNG parity not needed) |
+| Index loading / remap / huge-table row gather (§6.2, §7) | `checkpoint/src/weightio.rs:WeightReader::open_hf_dir`, `checkpoint/src/mmap.rs:MmapSafetensors::raw_range`, `checkpoint/src/remap.rs`, `checkpoint/src/coverage.rs` | **exact capability**; a thin row-gather helper (fp8 row + E8M0 row) is new |
+
+Missing (new shared math): interleaved-partial-YaRN RoPE kernel; hd-512 sparse sink attention with index lists; grouped o-proj;
+KV Compressor; candidate-block selection; cross-layer KV/index-key sharing; sqrtsoftplus + per-token bias router; clamped GLU;
+MXFP4 and e4m3/16 FP4 fake-quant; E8M0 Tile2d FP8 detection; V4-style mHC (Sinkhorn variant + lag); Engram v2 (hash/tables/gate);
+DSpark-V4.1 head; ViT RMSNorm/SwiGLU + 3×3 unfold aligner. To lift: glmdsa indexer orchestration + inline RoPE; mirage mHC kernels.
+
+### 14. UNRESOLVED (consolidated)
+1. Encoder/decoder split / "CSA2 Full/Reindex/Reuse": not in reference code; all layers run in prefill and decode (§4.1 gives the code's equivalent roles).
+2. Engram hash multipliers: 8 int64 constants from numpy PCG64 (`default_rng(10007*layer_id)`); compute with numpy and hard-code.
+3. Engram `token_map` (99092 classes) depends on HF `tokenizers` normalizers; generate offline and ship (assert count).
+4. Dtypes of norms/gate/compressor/markov tensors inferred (byte-total match), not yet observed in shard headers (only shards 1-2 were complete).
+5. Rounding mode of e2m1/e4m3 casts in TileLang kernels (assume RNE).
+6. Chunked prefill semantics (reference supports only one prefill chunk + S=1 decode).
+7. DSpark: acceptance rule, confidence usage, cache rollback; noise id 128799 == `<｜System｜>`.
+8. Training: indexer loss, bias (noaux) update rule, fake-quant gradient (STE) — not in repo.
+9. `chat_template.jinja` exists despite README "no Jinja"; defaults differ from `encoding.py`.
+10. tokenizer_config pad = EOS (id 1) vs config `pad_token_id`/`engram_pad_id` = 2.
