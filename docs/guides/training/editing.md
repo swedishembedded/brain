@@ -21,6 +21,8 @@ brain edit Qwen/Qwen3-0.6B --associations facts.jsonl --out runs/edit
 - [Serving the edit](#serving-the-edit)
 - [Options](#options)
 - [The SDK and the served job](#the-sdk-and-the-served-job)
+- [Packaging what a fine-tune learned](#packaging-what-a-fine-tune-learned)
+- [Which models](#which-models)
 - [What editing is good for, and what it is not](#what-editing-is-good-for-and-what-it-is-not)
 
 ## What an association is
@@ -152,6 +154,35 @@ statistics as input blobs or artifact digests, the adapter and statistics
 published by digest, and with `install_as` the edit folded in and installed in
 the model store.
 
+## Packaging what a fine-tune learned
+
+A capability a full fine-tune taught a model can be carried as a patch over
+the base it was tuned from: `--donor` takes the tuned checkpoint, compares
+every linear with the base's, and compresses each difference to `--rank`
+(default 16):
+
+```
+brain edit Qwen/Qwen3-0.6B --donor runs/full-1/checkpoint --rank 32 --out runs/patch
+```
+
+It writes `patch.safetensors`, a LoRA adapter over the base that is served or
+folded like any adapter, and `patch.json`, the share of each linear's
+difference the rank keeps (a rank too small to carry what the donor learned
+shows as a low share). Adapters over the same base compose by concatenating
+their factors. The donor must be the base fine-tuned: another architecture or
+other shapes are refused. `brain::DonorPatch` is the same in the SDK.
+
+## Which models
+
+An edit needs two things of a model: reading a linear's input and the residual
+stream at chosen positions, and replacing residual rows at a layer boundary
+with their gradient read back. Qwen3 (and the Llama and Qwen2 checkpoints its
+trainer serves) and Qwen3.5 (gated-delta and full attention layers) offer them;
+any other architecture is refused by name. A model is edited on its trainer's
+build with the base held in fp32 and no weight gradient, so it needs a card
+that holds its weights in fp32 and a few gigabytes besides (Qwen3-4B fits a
+24 GB card).
+
 ## What editing is good for, and what it is not
 
 Editing writes **associations**: a subject and what a prompt about it should
@@ -161,7 +192,3 @@ or reasoning about a fact: whether a model that now knows the AX-42's clock
 also derives cycles per millisecond from it is a question the paraphrases and
 your own probes have to ask. Facts that do not hold after an edit, and
 abilities that are not associations, are what training is for.
-
-The architectures that offer the activation reads and the residual override an
-edit needs are listed by the model's `edit_seams`; Qwen3 offers them. Any other
-model is refused by name.
