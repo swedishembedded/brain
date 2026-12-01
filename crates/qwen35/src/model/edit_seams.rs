@@ -140,6 +140,10 @@ impl EditSeams for Qwen35 {
         self.cfg.n_layers as usize + 1
     }
 
+    fn mlp_output_leaf(&self) -> &'static str {
+        "down"
+    }
+
     fn capture(&self, taps: &[Tap<'_>], positions: &[Position]) -> Result<Vec<Vec<f32>>, String> {
         self.refuse_edit("an activation capture")?;
         let rows = self.edit_rows(positions)?;

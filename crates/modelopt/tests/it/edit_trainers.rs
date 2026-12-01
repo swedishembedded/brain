@@ -26,11 +26,11 @@ fn rows(n: usize, len: usize, vocab: u32, seed: u64) -> Vec<Vec<u32>> {
     model::hostmath::randn(n * len, seed).chunks(len).map(|r| r.iter().map(|x| ((x.abs() * 7919.0) as u32) % vocab).collect()).collect()
 }
 
-/// Edit the checkpoint at `path` through `T`'s LoRA build over an fp32 frozen base, at the MLP down projection the
-/// model names `leaf`.
-fn edit_through<T: ChatTrainer>(path: &std::path::Path, vocab: u32, leaf: &str) -> modelopt::edit::Edited {
+/// Edit the checkpoint at `path` through `T`'s LoRA build over an fp32 frozen base, naming no projection: the edit
+/// writes the MLP output projection the model declares (`down`, `down_proj`, ...).
+fn edit_through<T: ChatTrainer>(path: &std::path::Path, vocab: u32) -> modelopt::edit::Edited {
     let assoc = Association { id: "a".into(), kind: Kind::Insert, prompt: vec![1, 2, 3, 4, 5], subject_last: 4, target: vec![9], phrasings: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }], recovery: Vec::new(), keep: Vec::new() };
-    let settings = Settings { layers: vec![1, 2], leaf: leaf.into(), target_steps: 60, prefixes: rows(2, 3, vocab, 9), ..Settings::default() };
+    let settings = Settings { layers: vec![1, 2], target_steps: 60, prefixes: rows(2, 3, vocab, 9), ..Settings::default() };
     let preserved = rows(12, 12, vocab, 4);
     let request = EditRequest { associations: std::slice::from_ref(&assoc), settings: &settings, shape: Shape { rows: ROWS, block: BLOCK }, preserved: &preserved, moments: None, source: MomentSource { weights: "w".into(), text: "t".into() } };
     let mut progress = |_| {};
@@ -57,7 +57,7 @@ fn qwen3s_frozen_base_build_takes_an_edit() {
     let path = dir.join("model.safetensors");
     m.save(path.to_str().unwrap());
     drop(m);
-    let edited = edit_through::<qwen3::finetune::Qwen3Trainer>(&path, cfg.vocab, "down");
+    let edited = edit_through::<qwen3::finetune::Qwen3Trainer>(&path, cfg.vocab);
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }
@@ -72,7 +72,7 @@ fn qwen35s_frozen_base_build_takes_an_edit() {
     let path = dir.join("model.safetensors");
     m.save(path.to_str().unwrap());
     drop(m);
-    let edited = edit_through::<qwen35::finetune::Qwen35Trainer>(&path, cfg.vocab, "down");
+    let edited = edit_through::<qwen35::finetune::Qwen35Trainer>(&path, cfg.vocab);
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }
@@ -88,7 +88,7 @@ fn ripples_frozen_base_build_takes_an_edit() {
     let path = dir.join("model.safetensors");
     model::Model::save(&m, path.to_str().unwrap());
     drop(m);
-    let edited = edit_through::<ricursive::finetune::RippleTrainer>(&path, vocab, "down_proj");
+    let edited = edit_through::<ricursive::finetune::RippleTrainer>(&path, vocab);
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }

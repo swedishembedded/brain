@@ -463,13 +463,15 @@ impl ModelEditor {
         let edited = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
 
         let adapter = out_dir.join(ADAPTER_FILE);
+        // The leaf the edit resolved: the caller's, or the model's own MLP output projection.
+        let leaf = edited.report.settings.leaf.clone().unwrap_or_default();
         let pairs: Vec<model::lora::device_adapter::PairToSave> = edited
             .factors
             .iter()
             .map(|(name, a, b)| {
                 let inn = a.len() / edited.rank;
                 let out = b.len() / edited.rank;
-                model::lora::device_adapter::PairToSave { base: name, leaf: &settings.leaf, dims: (out, inn), a, b }
+                model::lora::device_adapter::PairToSave { base: name, leaf: &leaf, dims: (out, inn), a, b }
             })
             .collect();
         model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, entry.family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;

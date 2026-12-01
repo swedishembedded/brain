@@ -106,8 +106,9 @@ pub struct Association {
 pub struct Settings {
     /// The layers whose MLP output projections change, lowest first; empty: [`Settings::default_layers`].
     pub layers: Vec<usize>,
-    /// The leaf of the projection edited in each layer, as the model names its adapter sites.
-    pub leaf: String,
+    /// The leaf of the projection edited in each layer, as the model names its adapter sites; `None`: the model's
+    /// own MLP output projection ([`model::editing::EditSeams::mlp_output_leaf`]).
+    pub leaf: Option<String>,
     /// Weight of the preserved corpus' second moment against the edited keys; `None`: calibrated per layer and
     /// group so that the median key gets [`Self::write_share`] of its change written.
     pub preservation: Option<f64>,
@@ -156,7 +157,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             layers: Vec::new(),
-            leaf: "down".into(),
+            leaf: None,
             preservation: None,
             write_share: 0.9,
             ridge: 1e-6,
@@ -404,8 +405,10 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
     let seams = model.edit_seams().ok_or("this model offers no edit seams (activation capture and a residual override), so it cannot be edited")?;
     let (boundaries, d) = (seams.boundaries(), seams.residual_width());
     let resolved;
-    let settings = if settings.layers.is_empty() {
-        resolved = Settings { layers: Settings::default_layers(boundaries - 1), ..settings.clone() };
+    let leaf = settings.leaf.clone().unwrap_or_else(|| seams.mlp_output_leaf().to_string());
+    let settings = if settings.layers.is_empty() || settings.leaf.is_none() {
+        let layers = if settings.layers.is_empty() { Settings::default_layers(boundaries - 1) } else { settings.layers.clone() };
+        resolved = Settings { layers, leaf: Some(leaf.clone()), ..settings.clone() };
         &resolved
     } else {
         settings
@@ -425,7 +428,7 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
     let before = measure(model, shape, assocs)?;
     timing.measure += clock.elapsed().as_secs_f64();
 
-    let sites: Vec<(String, usize, usize)> = settings.layers.iter().map(|&l| site_of(model, &settings.leaf, l)).collect::<Result<_, _>>()?;
+    let sites: Vec<(String, usize, usize)> = settings.layers.iter().map(|&l| site_of(model, &leaf, l)).collect::<Result<_, _>>()?;
     let names: Vec<String> = sites.iter().map(|s| s.0.clone()).collect();
 
     // Second moments: reused when measured on the same weights and text and covering every site.

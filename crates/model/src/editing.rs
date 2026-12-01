@@ -50,6 +50,10 @@ pub trait EditSeams {
     /// The residual boundaries: `layers + 1`.
     fn boundaries(&self) -> usize;
 
+    /// The leaf (as [`crate::Model::adapter_sites`] names it) of each layer's
+    /// MLP output projection: the linear an association edit writes into.
+    fn mlp_output_leaf(&self) -> &'static str;
+
     /// Run the current batch forward and read every tap at `positions`: one
     /// `[positions.len(), width]` row-major block per tap, in the order asked.
     fn capture(&self, taps: &[Tap<'_>], positions: &[Position]) -> Result<Vec<Vec<f32>>, String>;

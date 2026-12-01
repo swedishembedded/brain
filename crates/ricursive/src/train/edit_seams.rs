@@ -126,6 +126,10 @@ impl EditSeams for Ripple {
         self.cfg.model.num_hidden_layers + 1
     }
 
+    fn mlp_output_leaf(&self) -> &'static str {
+        "down_proj"
+    }
+
     fn capture(&self, taps: &[Tap<'_>], positions: &[Position]) -> Result<Vec<Vec<f32>>, String> {
         self.refuse_edit("an activation capture")?;
         let rows = self.edit_rows(positions)?;
