@@ -34,7 +34,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,7 +73,14 @@ struct StreamDoc {
     top_k: Option<u64>,
     support: Option<u64>,
     start_adapter: Option<SourceDoc>,
+    start_weights: Option<StartWeightsDoc>,
     retain_versions: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartWeightsDoc {
+    version: String,
 }
 
 /// What a stream job trains and publishes, and the id its versions are served under.
@@ -81,8 +88,8 @@ struct StreamDoc {
 pub enum Publish {
     /// A LoRA adapter, served as release `<id>` of the one adapter id (`<vendor>/<repo>:<owner>:<name>:<tag>`).
     Adapter(String),
-    /// Every weight of the base, each version served as a model of its own, `<id>:v<N>`, for an `<id>` of the form
-    /// `<vendor>/<repo>:<owner>:<name>` ([`llmserve::weight_versions`]).
+    /// Every weight of the base, each version served as a model of its own, `<id>-v<N>`, for an `<id>` of the same form
+    /// as an adapter's (`<vendor>/<repo>:<owner>:<name>:<tag>`; [`llmserve::weight_versions`]).
     Weights(String),
 }
 
@@ -108,6 +115,9 @@ pub struct StreamRefs {
     /// The widest sampler support a record may carry per token (`behavior_support_*`).
     pub support: Option<usize>,
     pub start_adapter: Option<Source>,
+    /// A run over whole weights starts from the weights of this version, a model of this server served as a version of
+    /// whole weights (its version id, [`llmserve::version_retention::version_id`]), instead of from its base.
+    pub start_weights: Option<String>,
     /// How many of the newest published versions are also served under an id of their own (`<id>-v<N>`), so a
     /// client can stay on the version it started on, each also kept in the artifact store (named in its published
     /// frame's `artifact_digest`) so a later run can start from it; 0 serves and keeps none. For whole weights, how
@@ -123,23 +133,15 @@ impl StreamRefs {
             return refuse(format!("the document is {} bytes; at most {MAX_STREAM_DOCUMENT_BYTES} are accepted", text.len()));
         }
         let doc: StreamDoc = serde_json::from_str(text).map_err(|e| format!("stream: {e}"))?;
-        let publish = match (doc.publish_adapter, doc.publish_weights) {
-            (Some(id), None) => {
-                if !brain_modelref::ModelRef::parse(&id).is_ok_and(|r| r.adapter().is_some()) {
-                    return refuse(format!("publish_adapter {id:?} does not name an adapter: <vendor>/<repo>:<owner>:<name>:<tag>, as the server offers it"));
-                }
-                Publish::Adapter(id)
-            }
-            (None, Some(id)) => {
-                // Each version is served as `<id>:v<N>`, which must be an adapter-shaped reference like any served
-                // fine-tune's id.
-                if !brain_modelref::ModelRef::parse(&format!("{id}:v1")).is_ok_and(|r| r.adapter().is_some()) {
-                    return refuse(format!("publish_weights {id:?} does not name a policy: <vendor>/<repo>:<owner>:<name>, which the server serves each version of as <id>:v<N>"));
-                }
-                Publish::Weights(id)
-            }
+        let (publish, field) = match (doc.publish_adapter, doc.publish_weights) {
+            (Some(id), None) => (Publish::Adapter(id), "publish_adapter"),
+            (None, Some(id)) => (Publish::Weights(id), "publish_weights"),
             _ => return refuse("name exactly one of publish_adapter (a LoRA adapter's versions) and publish_weights (every weight of the base, a model per version)".to_string()),
         };
+        // Each version is served as `<id>-v<N>`, an adapter-shaped reference like any served fine-tune's id.
+        if !brain_modelref::ModelRef::parse(publish.id()).is_ok_and(|r| r.adapter().is_some()) {
+            return refuse(format!("{field} {:?} does not name a policy: <vendor>/<repo>:<owner>:<name>:<tag>, as the server offers an adapter", publish.id()));
+        }
         if publish.id().len() > crate::request::MAX_ADAPTER_ID_LEN {
             return refuse(format!("the published id is longer than {} characters", crate::request::MAX_ADAPTER_ID_LEN));
         }
@@ -167,6 +169,9 @@ impl StreamRefs {
         if matches!(publish, Publish::Weights(_)) && doc.start_adapter.is_some() {
             return refuse("a run over whole weights starts from its base: name the checkpoint to continue as the job's base, not a start_adapter".to_string());
         }
+        if matches!(publish, Publish::Adapter(_)) && doc.start_weights.is_some() {
+            return refuse("start_weights is the weights a run over whole weights starts from; an adapter run starts from a start_adapter".to_string());
+        }
         let retain_versions = match &publish {
             Publish::Weights(_) if doc.retain_versions == Some(0) => return refuse("retain_versions must be at least 1 for publish_weights: a published version is a served model".to_string()),
             Publish::Weights(_) => doc.retain_versions.map_or(DEFAULT_RETAINED_WEIGHT_VERSIONS, |n| n as usize),
@@ -178,7 +183,7 @@ impl StreamRefs {
                 return refuse(format!("start_adapter names the input blob {name:?}; the starting adapter is the input \"adapter\""));
             }
         }
-        Ok(StreamRefs { publish, publish_every: doc.publish_every, step_tokens: doc.step_tokens as usize, queue_tokens: doc.queue_tokens as usize, max_staleness: doc.max_staleness, max_steps: doc.max_steps, top_k: doc.top_k.map(|k| k as usize), support: doc.support.map(|n| n as usize), start_adapter, retain_versions })
+        Ok(StreamRefs { publish, publish_every: doc.publish_every, step_tokens: doc.step_tokens as usize, queue_tokens: doc.queue_tokens as usize, max_staleness: doc.max_staleness, max_steps: doc.max_steps, top_k: doc.top_k.map(|k| k as usize), support: doc.support.map(|n| n as usize), start_adapter, start_weights: doc.start_weights.map(|s| s.version), retain_versions })
     }
 
     pub fn digests(&self) -> Vec<Digest> {
@@ -259,6 +264,11 @@ pub(crate) fn admit(env: &JobEnv, refs: &StreamRefs, inv: &Invocation) -> Result
     if let Publish::Weights(id) = &refs.publish {
         if !bank.serves_weights(id) {
             return Err(format!("train: stream: this server serves no base that {id} names as the policy to publish versions of whole weights under (the id starts with the served base's `<vendor>/<repo>`)"));
+        }
+    }
+    if let Some(version) = &refs.start_weights {
+        if bank.weights_snapshot(version).is_none() {
+            return Err(format!("train: stream: start_weights {version:?} is not a version of whole weights this server serves (a version id from a publish_weights stream, held or retained)"));
         }
     }
     if !inv.inbox.is_armed() {
@@ -399,6 +409,9 @@ fn emit_frames(frames: Vec<Value>, open: &mut Vec<String>, steps: u32, progress:
     }
 }
 
+/// The versions of whole weights this process has made a copy of for the bank: names their directories.
+static SERVED_VERSIONS: AtomicU64 = AtomicU64::new(0);
+
 /// The files of the checkpoint directory `from` in a new directory `to`, hard-linked where the file system allows it
 /// (the copy is served while the original is published to the artifact store).
 fn copy_checkpoint(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -422,7 +435,7 @@ pub(crate) struct FullStreamed {
 
 /// [`train`] for a stream that publishes whole weights (`publish_weights`): every weight of the base trains, and each
 /// `publish_every` steps the weights the run holds are exported as a checkpoint and offered to the serving bank as the
-/// policy's next version, a model of its own named `<id>:v<N>` ([`crate::bank::PolicyBank::publish_weights`]). The run
+/// policy's next version, a model of its own named `<id>-v<N>` ([`crate::bank::PolicyBank::publish_weights`]). The run
 /// starts by offering the weights it starts from (a continued run, the weights it continues from), so the first
 /// rollouts are drawn from a served version.
 #[allow(clippy::too_many_arguments)]
@@ -434,7 +447,10 @@ pub(crate) fn train_full(env: &JobEnv, request: &Request, inputs: &Inputs<'_>, f
     let steps = refs.max_steps.unwrap_or(MAX_STREAM_STEPS);
     let run = run_id(request);
     let base_digest = brain_modelstore::fetch::base_digest_sidecar(inputs.base_dir).map_err(|e| format!("train: stream: digesting the base: {e}"))?;
-    let ft = job::full_tune_settings(request, inputs.base_dir, files)?.steps(steps).publish_every(refs.publish_every).publish_initial(true);
+    // The run starts from the weights of a served version when it names one: the snapshot is held for the run, so it
+    // stays on disk if the version is withdrawn meanwhile.
+    let start = refs.start_weights.as_ref().map(|version| bank.weights_snapshot(version).ok_or_else(|| format!("train: stream: start_weights {version:?} is no longer served"))).transpose()?;
+    let ft = job::full_tune_settings(request, start.as_ref().map_or(inputs.base_dir, |snapshot| snapshot.path()), files)?.steps(steps).publish_every(refs.publish_every).publish_initial(true);
     let cancel = inv.cancel.clone();
     let stream = Arc::new(
         ft.open_rollout_stream(brain::RolloutStreamSpec { step_tokens: refs.step_tokens, queue_tokens: refs.queue_tokens, max_staleness: refs.max_staleness, top_k: refs.top_k, support: refs.support }, move || !cancel.is_cancelled(), inv.lease.clone()).map_err(job::trainer_failure)?,
@@ -445,13 +461,20 @@ pub(crate) fn train_full(env: &JobEnv, request: &Request, inputs: &Inputs<'_>, f
     progress(Progress::event(0, steps, json!({"type": "stream", "run": run, "epoch": epoch, "tokenizer_digest": stream.tokenizer_digest(), "publish_weights": publish_id, "version": published_at_start, "step_tokens": refs.step_tokens, "queue_tokens": refs.queue_tokens, "max_staleness": refs.max_staleness})));
 
     let done = Arc::new(AtomicBool::new(false));
-    let listener = spawn_input_thread(receiver, Arc::clone(&stream), epoch, Arc::clone(&done), None)?;
+    let hold: OwnedHold = {
+        let (bank, publish_id) = (Arc::clone(&bank), publish_id.clone());
+        Box::new(move |version: u64, held: bool| bank.hold_weights(&publish_id, version, held))
+    };
+    let listener = spawn_input_thread(receiver, Arc::clone(&stream), epoch, Arc::clone(&done), Some(hold))?;
     let published: RefCell<Vec<Value>> = RefCell::new(Vec::new());
     let last_published: Cell<Option<u32>> = Cell::new(None);
     let mut open: Vec<String> = Vec::new();
     let mut publish = |step: u32, checkpoint: &std::path::Path| -> std::io::Result<()> {
-        // The bank owns the checkpoint directory from here: it is removed when the version is withdrawn.
-        let snapshot = llmserve::weight_versions::Snapshot::own(checkpoint.to_path_buf());
+        // A version outlives the job that published it (a held one for as long as a client refers to it), so the bank
+        // takes a copy of its own, outside the job's directory, and removes it when the version is withdrawn.
+        let own = env.work_root.join(format!("version-{}-{}", std::process::id(), SERVED_VERSIONS.fetch_add(1, Ordering::Relaxed)));
+        copy_checkpoint(checkpoint, &own)?;
+        let snapshot = llmserve::weight_versions::Snapshot::own(own);
         let identity = bank.publish_weights(publish_id, snapshot, llmserve::weight_versions::Provenance { run: run.clone(), epoch, update: step, base_digest: base_digest.clone() }, refs.retain_versions).map_err(std::io::Error::other)?;
         stream.set_version(identity.version);
         published.borrow_mut().push(json!({"type": "published", "version": identity.version, "digest": identity.digest, "step": step, "lineage": identity.lineage, "version_id": identity.id}));

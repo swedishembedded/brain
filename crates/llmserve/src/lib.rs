@@ -26,6 +26,7 @@
 pub mod adapter_registry;
 pub mod adapter_release;
 pub mod image_frontend;
+pub mod version_retention;
 pub mod weight_versions;
 mod resident;
 mod routing;

@@ -7,7 +7,7 @@
 
 //! A policy-gradient job over every weight of the base, fed while it runs (`stream` with `publish_weights`), end to
 //! end on the CPU backend with the toy `qwen3` base served beside the training workload: the weights the run starts
-//! from are served as version 1, each step publishes the next version as a model of its own (`<id>:v<N>`) that
+//! from are served as version 1, each step publishes the next version as a model of its own (`<id>-v<N>`) that
 //! `/v1/models` lists and answers from, a reply names the version that decoded it, the versions beyond the retention
 //! are withdrawn, and the last version's weights are the checkpoint the job leaves.
 
@@ -18,10 +18,10 @@ use serde_json::{json, Value};
 use crate::stream::{call, create, frames_until, group, of_type, post, sizes};
 use crate::support::{rig_stream, BASE};
 
-const POLICY: &str = "local/toy:lab:weights";
+const POLICY: &str = "local/toy:lab:weights:latest";
 
 fn version(n: u64) -> String {
-    format!("{POLICY}:v{n}")
+    llmserve::version_retention::version_id(POLICY, n)
 }
 
 fn full_job(stream: Value, extra: Value) -> Value {
@@ -161,4 +161,89 @@ async fn a_resumed_full_weight_stream_republishes_the_version_it_continues_from(
     frames_until(&app, &resumed, 0, |_| false).await;
     let (status, result) = call(&app, Method::GET, &format!("/v1/jobs/{resumed}/result"), None).await;
     assert_eq!((status, result["outputs"]["resume"]["resumed_at"].clone(), result["outputs"]["steps_completed"].clone()), (StatusCode::OK, json!(1), json!(2)), "{result}");
+}
+
+async fn hold(app: &axum::Router, job: &str, version: u64, held: bool) -> (StatusCode, Value) {
+    let body = json!({"version": version, "held": held}).to_string().into_bytes();
+    call(app, Method::POST, &format!("/v1/jobs/{job}/hold"), Some(("application/json", body))).await
+}
+
+/// A held version stays served beside the retained ones while newer versions publish; let go, it is withdrawn once it is
+/// older than the retained ones; a version no longer served cannot be held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_weight_version_stays_served_past_the_retention_until_it_is_let_go() {
+    let rig = rig_stream("full-stream-hold");
+    let app = router(AppState::new(rig.exec.clone(), "sk-brain-test", Provider::OpenAI).with_training(true));
+    let sizes = sizes(&rig);
+    let tokens = (sizes[0] + sizes[1]) as u64;
+    let id = create(&app, full_job(json!({"publish_weights": POLICY, "publish_every": 1, "max_staleness": 0, "step_tokens": tokens, "queue_tokens": tokens, "retain_versions": 1}), json!({}))).await;
+    assert!(listed(&app, &version(1)).await.is_some());
+    let (status, held) = hold(&app, &id, 1, true).await;
+    assert_eq!((status, held["version_id"].clone()), (StatusCode::OK, json!(version(1))), "{held}");
+
+    for (n, key) in [(2, "g1"), (3, "g2")] {
+        assert_eq!(post(&app, &id, "", group(sizes, key, n)).await.0, StatusCode::OK);
+        assert!(listed(&app, &version(n)).await.is_some());
+    }
+    assert!(is_listed(&app, &version(1)).await, "held, version 1 stays served past the retention of one");
+    assert!(!is_listed(&app, &version(2)).await, "the unheld version beyond the retention is withdrawn");
+    assert_eq!(chat(&app, &version(1)).await.0, StatusCode::OK);
+
+    assert_eq!(hold(&app, &id, 1, false).await.0, StatusCode::OK);
+    assert!(!is_listed(&app, &version(1)).await, "let go, it is older than the retained version and is withdrawn");
+    let (status, gone) = hold(&app, &id, 2, true).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a version no longer served cannot be held: {gone}");
+    assert_eq!(call(&app, Method::POST, &format!("/v1/jobs/{id}/finish"), None).await.0, StatusCode::OK);
+    frames_until(&app, &id, 0, |_| false).await;
+}
+
+/// A run that starts from a version this server serves (a rollback to an anchor): its first published version is that
+/// version's weights, under the new id, even after the version it started from is let go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_weight_stream_starts_from_a_served_version_and_refuses_what_is_not_one() {
+    let rig = rig_stream("full-stream-start-weights");
+    let app = router(AppState::new(rig.exec.clone(), "sk-brain-test", Provider::OpenAI).with_training(true));
+    let sizes = sizes(&rig);
+    let tokens = (sizes[0] + sizes[1]) as u64;
+    let doc = |extra: Value| {
+        let mut doc = json!({"publish_weights": POLICY, "publish_every": 1, "max_staleness": 0, "step_tokens": tokens, "queue_tokens": tokens, "retain_versions": 1});
+        doc.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        doc
+    };
+    let id = create(&app, full_job(doc(json!({})), json!({}))).await;
+    assert!(listed(&app, &version(1)).await.is_some());
+    assert_eq!(hold(&app, &id, 1, true).await.0, StatusCode::OK);
+    for (n, key) in [(2, "g1"), (3, "g2")] {
+        assert_eq!(post(&app, &id, "", group(sizes, key, n)).await.0, StatusCode::OK);
+        assert!(listed(&app, &version(n)).await.is_some());
+    }
+    assert_eq!(call(&app, Method::POST, &format!("/v1/jobs/{id}/finish"), None).await.0, StatusCode::OK);
+    let (frames, _) = frames_until(&app, &id, 0, |_| false).await;
+    let anchor = of_type(&frames, "published")[0]["digest"].clone();
+    assert!(is_listed(&app, &version(1)).await, "the held anchor outlives the job that published it");
+
+    let refused = |body: Value| {
+        let app = app.clone();
+        async move {
+        let (status, why) = call(&app, Method::POST, "/v1/jobs", Some(("application/json", body.to_string().into_bytes()))).await;
+        (status, why.to_string())
+        }
+    };
+    let other = "local/toy:lab:rollback:latest";
+    for (start, named) in [(version(2), "withdrawn"), ("local/toy:lab:ghost:latest-v1".to_string(), "never served"), ("Qwen/Qwen3-0.6B".to_string(), "the base")] {
+        let (status, why) = refused(full_job(doc(json!({"publish_weights": other, "start_weights": {"version": start}})), json!({}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{named}: {why}");
+        assert!(why.contains("start_weights"), "{named}: {why}");
+    }
+    let adapter = json!({"publish_adapter": "local/toy:lab:a:v1", "publish_every": 1, "step_tokens": 8, "queue_tokens": 8, "start_weights": {"version": version(1)}});
+    assert!(trainjob::stream::StreamRefs::parse(&adapter.to_string()).unwrap_err().contains("start_weights"), "an adapter stream starts from an adapter");
+
+    let rolled = create(&app, full_job(doc(json!({"publish_weights": other, "start_weights": {"version": version(1)}})), json!({}))).await;
+    let id = llmserve::version_retention::version_id(other, 1);
+    let first = listed(&app, &id).await;
+    assert!(first.is_some(), "the run's first version is served: {}", call(&app, Method::GET, &format!("/v1/jobs/{rolled}"), None).await.1);
+    assert_eq!(call(&app, Method::POST, &format!("/v1/jobs/{rolled}/finish"), None).await.0, StatusCode::OK);
+    let (frames, _) = frames_until(&app, &rolled, 0, |_| false).await;
+    let first = of_type(&frames, "published")[0];
+    assert_eq!((first["version"].clone(), first["version_id"].clone(), first["digest"].clone()), (json!(1), json!(id), anchor), "{frames:?}");
 }

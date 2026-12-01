@@ -25,7 +25,7 @@ use residency::{AdapterIdentity, Device, Executor, Instance, InstanceKey, Job, M
 use serde_json::json;
 
 const WAIT: Duration = Duration::from_secs(20);
-const ID: &str = "local/toy:lab:policy";
+const ID: &str = "local/toy:lab:policy:latest";
 
 /// What the residents of every version share, to observe them by.
 #[derive(Default)]
@@ -156,7 +156,7 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 fn a_request_started_on_a_version_finishes_on_it_while_the_next_is_published() {
     let rig = rig("in-flight", 2);
     let v1 = rig.publish("s1", b"weights one").expect("v1");
-    assert_eq!((v1.id.as_str(), v1.version), ("local/toy:lab:policy:v1", 1));
+    assert_eq!((v1.id.as_str(), v1.version), ("local/toy:lab:policy:latest-v1", 1));
     rig.answer(&v1.id, "warm");
 
     let gate = rig.watch.gate.lock().unwrap();
@@ -165,7 +165,7 @@ fn a_request_started_on_a_version_finishes_on_it_while_the_next_is_published() {
     wait_until("the request never started", || rig.watch.entered.load(Ordering::SeqCst) > before);
 
     let v2 = rig.publish("s2", b"weights two").expect("v2");
-    assert_eq!((v2.id.as_str(), v2.version), ("local/toy:lab:policy:v2", 2));
+    assert_eq!((v2.id.as_str(), v2.version), ("local/toy:lab:policy:latest-v2", 2));
     assert!(rig.exec.manifests().iter().any(|m| m.model == v2.id), "the new version is listed when publication returns");
     assert!(rig.exec.manifests().iter().any(|m| m.model == v1.id), "and the old one is still served beside it");
     drop(gate);
@@ -241,4 +241,25 @@ fn an_id_that_is_not_an_adapter_shaped_reference_is_refused_by_name() {
     let rig = rig("shape", 2);
     let err = rig.versions.publish("not an id", rig.snapshot("s1", b"weights one"), None, 2).unwrap_err();
     assert!(err.contains("not an id"), "{err}");
+}
+
+#[test]
+fn a_held_version_stays_served_past_the_retention_until_it_is_let_go() {
+    let rig = rig("hold", 2);
+    let v1 = rig.publish("s1", b"weights one").unwrap();
+    assert_eq!(rig.versions.hold(ID, 1, true), Ok(v1.id.clone()), "a served version is held under its own id");
+    let (v2, v3, v4) = (rig.publish("s2", b"weights two").unwrap(), rig.publish("s3", b"weights three").unwrap(), rig.publish("s4", b"weights four").unwrap());
+    assert_eq!(rig.versions.served(ID), vec![v1.id.clone(), v3.id.clone(), v4.id.clone()], "held versions do not count toward the retention of two, and are never withdrawn");
+    assert_eq!(version_of(&rig.answer(&v1.id, "still")), 1);
+    wait_until("the withdrawn version's files were never removed", || !rig.dir.join("s2").exists());
+    assert!(rig.dir.join("s1").exists(), "the held version keeps its files");
+
+    assert_eq!(rig.versions.hold(ID, 1, false), Ok(v1.id.clone()));
+    assert_eq!(rig.versions.served(ID), vec![v3.id.clone(), v4.id.clone()], "let go, it is older than the retained versions and is withdrawn");
+    assert!(rig.ask(&v1.id, "late").recv_timeout(WAIT).unwrap().unwrap_err().contains("no model"));
+    wait_until("the released version's files were never removed", || !rig.dir.join("s1").exists());
+
+    let err = rig.versions.hold(ID, 2, true).unwrap_err();
+    assert!(err.contains(&v2.id) && err.contains("no longer served"), "a withdrawn version cannot be held: {err}");
+    assert!(rig.versions.hold(ID, 9, true).is_err(), "nor can one never published");
 }

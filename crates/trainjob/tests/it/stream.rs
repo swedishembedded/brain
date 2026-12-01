@@ -424,7 +424,7 @@ async fn a_stream_retaining_its_versions_serves_each_under_an_id_of_its_own_whil
     let tokens = (sizes[0] + sizes[1]) as u64;
     let stream = json!({"publish_adapter": ADAPTER, "publish_every": 1, "max_staleness": 4, "step_tokens": tokens, "queue_tokens": tokens, "retain_versions": 2});
     let id = create(&app, stream_job(stream, json!({}))).await;
-    let v = |n: u64| trainjob::bank::version_id(ADAPTER, n);
+    let v = |n: u64| llmserve::version_retention::version_id(ADAPTER, n);
     assert_eq!(served_version(&app, 1).await, 1);
     assert_eq!(version_of(&app, &v(1)).await, Ok(1), "the starting version under its own id");
     assert_eq!(post(&app, &id, "", group(sizes, "g1", 1)).await.0, StatusCode::OK);

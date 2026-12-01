@@ -17,12 +17,12 @@
 //! ([`llmserve::adapter_release::verify_adapter_among`]), then offers it ([`LiveAdapters::serve`]); the call returns
 //! once the registry lists the new release, the point from which a request for the id is routed to it.
 
-use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use llmserve::adapter_registry::{AdapterHost, LiveAdapters};
 use llmserve::adapter_release::{verify_adapter_among, LoadedAdapter, ServedBase};
+use llmserve::version_retention::{version_id, Retention};
 use llmserve::weight_versions::{Provenance, Snapshot, WeightVersions};
 use residency::{AdapterIdentity, Executor};
 
@@ -65,18 +65,32 @@ pub trait PolicyBank: Send + Sync {
     }
 
     /// Whether this bank serves whole-weight versions ([`Self::publish_weights`]) of the models `id` is a
-    /// `<vendor>/<repo>:<owner>:<name>` of: the base it names is served here, and the bank keeps versions of it.
+    /// `<vendor>/<repo>:<owner>:<name>:<tag>` of: the base it names is served here, and the bank keeps versions of it.
     fn serves_weights(&self, id: &str) -> bool {
         let _ = id;
         false
     }
 
     /// Serve the checkpoint in `snapshot` as the next version of the weights published under `id`
-    /// (`<vendor>/<repo>:<owner>:<name>`), named `<id>:v<N>` ([`WeightVersions::publish`]); the call returns once the
+    /// (`<vendor>/<repo>:<owner>:<name>:<tag>`), named `<id>-v<N>` ([`WeightVersions::publish`]); the call returns once the
     /// version is listed. The newest `retain` versions stay served. The bank owns the snapshot from the call on.
     fn publish_weights(&self, id: &str, snapshot: Arc<Snapshot>, provenance: Provenance, retain: usize) -> Result<AdapterIdentity, String> {
         let _ = (snapshot, provenance, retain);
         Err(format!("weights {id}: this bank serves no whole-weight versions"))
+    }
+
+    /// Hold version `version` of the weights published under `id` served under its version id while a client refers
+    /// to it (`held`), past the retention, or let it go again, as [`Self::hold_version`] does for an adapter.
+    fn hold_weights(&self, id: &str, version: u64, held: bool) -> Result<String, String> {
+        let _ = (version, held);
+        Err(format!("weights {id}: this bank serves no whole-weight versions"))
+    }
+
+    /// The snapshot the served whole-weight version `versioned` (a version id) is served from, when this bank serves
+    /// it: a checkpoint directory a run can start from, kept for as long as the caller holds it.
+    fn weights_snapshot(&self, versioned: &str) -> Option<Arc<Snapshot>> {
+        let _ = versioned;
+        None
     }
 
     /// The identity of the newest version of the weights published under `id`, when one is served.
@@ -84,12 +98,6 @@ pub trait PolicyBank: Send + Sync {
         let _ = id;
         None
     }
-}
-
-/// The id version `version` of the adapter published under `id` is served under when its versions are retained:
-/// `id` with `-v<version>` added to its tag (`org/repo:owner:name:latest-v7`), never the published id itself.
-pub fn version_id(id: &str, version: u64) -> String {
-    format!("{id}-v{version}")
 }
 
 /// The bank of a server, filled once its served bases exist. Cloned into the training workload when it is built.
@@ -119,35 +127,12 @@ pub struct ServingBank {
     /// The whole-weight versions each served base offers, by the id of the base ([`ServingBank::with_weights`]).
     weights: Vec<(String, WeightVersions)>,
     /// The version ids served for each published id, oldest first, and the ones held past the retention.
-    retained: Mutex<Retained>,
-}
-
-#[derive(Default)]
-struct Retained {
-    served: HashMap<String, VecDeque<(usize, String)>>,
-    retain: HashMap<String, usize>,
-    held: std::collections::HashSet<String>,
-}
-
-impl Retained {
-    /// Takes off the oldest version ids of `id` that are not held while more than its retention are not held, and
-    /// returns them (with their hosts) to withdraw: outside the lock, since withdrawing waits for the serving executor,
-    /// which may be waiting for the training that publishes under this lock.
-    fn trim(&mut self, id: &str) -> Vec<(usize, String)> {
-        let retain = self.retain.get(id).copied().unwrap_or(0);
-        let mut gone = Vec::new();
-        let Some(kept) = self.served.get_mut(id) else { return gone };
-        while kept.iter().filter(|(_, v)| !self.held.contains(v)).count() > retain {
-            let Some(at) = kept.iter().position(|(_, v)| !self.held.contains(v)) else { break };
-            gone.extend(kept.remove(at));
-        }
-        gone
-    }
+    retained: Mutex<Retention<usize>>,
 }
 
 impl ServingBank {
     pub fn new(hosts: Vec<(ServedBase, LiveAdapters)>) -> ServingBank {
-        ServingBank { hosts, weights: Vec::new(), retained: Mutex::new(Retained::default()) }
+        ServingBank { hosts, weights: Vec::new(), retained: Mutex::new(Retention::default()) }
     }
 
     /// This bank, also serving whole-weight versions of the bases `weights` names (by id): each published id rides on
@@ -158,9 +143,9 @@ impl ServingBank {
         self
     }
 
-    /// The versions of the base `id` (`<vendor>/<repo>:<owner>:<name>`) names.
+    /// The versions of the base `id` (`<vendor>/<repo>:<owner>:<name>:<tag>`) names.
     fn versions_of(&self, id: &str) -> Option<&WeightVersions> {
-        let base = brain_modelref::ModelRef::parse(&format!("{id}:v1")).ok()?.base().to_string();
+        let base = brain_modelref::ModelRef::parse(id).ok()?.base().to_string();
         self.weights.iter().find(|(served, _)| *served == base).map(|(_, versions)| versions)
     }
 
@@ -204,11 +189,11 @@ impl PolicyBank for ServingBank {
         loaded.lineage = identity.lineage.clone();
         let live = &self.hosts[host].1;
         let mut retained = self.retained.lock().unwrap_or_else(|e| e.into_inner());
-        retained.retain.insert(id.to_string(), retain);
+        retained.set_retain(id, retain);
         // The same weights published again keep their version, which is served already.
         if live.identity(&versioned).is_none() {
             live.serve_version(loaded, &versioned).map_err(|e| format!("publishing adapter {id} as {versioned}: {e}"))?;
-            retained.served.entry(id.to_string()).or_default().push_back((host, versioned.clone()));
+            retained.push(id, host, versioned.clone());
         }
         let gone = retained.trim(id);
         drop(retained);
@@ -217,19 +202,7 @@ impl PolicyBank for ServingBank {
     }
 
     fn hold_version(&self, id: &str, version: u64, held: bool) -> Result<String, String> {
-        let versioned = version_id(id, version);
-        let mut retained = self.retained.lock().unwrap_or_else(|e| e.into_inner());
-        let served = retained.served.get(id).is_some_and(|kept| kept.iter().any(|(_, v)| *v == versioned));
-        if held {
-            if !served {
-                return Err(format!("version {version} of {id} is no longer served under {versioned}"));
-            }
-            retained.held.insert(versioned.clone());
-            return Ok(versioned);
-        }
-        retained.held.remove(&versioned);
-        let gone = retained.trim(id);
-        drop(retained);
+        let (versioned, gone) = self.retained.lock().unwrap_or_else(|e| e.into_inner()).hold(id, version, held)?;
         self.retire(gone);
         Ok(versioned)
     }
@@ -249,6 +222,14 @@ impl PolicyBank for ServingBank {
     fn publish_weights(&self, id: &str, snapshot: Arc<Snapshot>, provenance: Provenance, retain: usize) -> Result<AdapterIdentity, String> {
         let versions = self.versions_of(id).ok_or_else(|| format!("weights {id}: no served base offers whole-weight versions under it"))?;
         versions.publish(id, snapshot, Some(provenance), retain)
+    }
+
+    fn hold_weights(&self, id: &str, version: u64, held: bool) -> Result<String, String> {
+        self.versions_of(id).ok_or_else(|| format!("weights {id}: no served base offers whole-weight versions under it"))?.hold(id, version, held)
+    }
+
+    fn weights_snapshot(&self, versioned: &str) -> Option<Arc<Snapshot>> {
+        self.weights.iter().find_map(|(_, versions)| versions.snapshot(versioned))
     }
 
     fn newest_weights(&self, id: &str) -> Option<AdapterIdentity> {
@@ -273,17 +254,5 @@ impl PolicyBank for ServingBank {
         for (_, live) in &self.hosts {
             live.retire(name);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_version_id_is_the_published_id_with_the_version_for_its_tag() {
-        assert_eq!(version_id("org/online:run:4f2a9c1e:latest", 7), "org/online:run:4f2a9c1e:latest-v7");
-        assert_ne!(version_id("Qwen/Qwen3-0.6B:lab:canary:v1", 1), "Qwen/Qwen3-0.6B:lab:canary:v1");
-        assert!(brain_modelref::ModelRef::parse(&version_id("Qwen/Qwen3-0.6B:lab:canary:v1", 12)).is_ok_and(|r| r.adapter().is_some()));
     }
 }

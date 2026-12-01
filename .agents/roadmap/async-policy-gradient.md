@@ -146,7 +146,7 @@ that drives this API; brain's packages are A03-A10, A16-A21, A25-A26, A28-A29, A
       publish_every` / `publish_initial` / `run_publishing`, `llmserve::weight_versions`, `catalog` `QwenResident` as
       `WeightHost`, `trainjob` `train` with `stream.publish_weights`): a full-weight stream offers the weights it starts
       from and, every `publish_every` steps, the weights it holds, each as a checkpoint directory (the family's own
-      export, in the tier the run trains them in) that the server serves as a model of its own, `<id>:v<N>`, with its
+      export, in the tier the run trains them in) that the server serves as a model of its own, `<id>-v<N>` (the adapter naming, one `llmserve::version_retention::version_id`), with its
       own instance, KV pool and prefix cache. Decisions: (1) a snapshot, not a shared store: the trainer holds its
       weights (resident bf16 or fp32 master, off-device state) and the server loads a copy of what the trainer
       exported, so each retained version costs its weights beside the trainer's own; one canonical parameter store for
@@ -165,7 +165,7 @@ that drives this API; brain's packages are A03-A10, A16-A21, A25-A26, A28-A29, A
       `weights_are_published_as_versions_as_the_model_saved_them`, `brain` `it::chat_full_finetune_publication`
       (versions, bf16 not widened, resumed run offers the weights it continues from), `trainjob` `it::full_stream`
       (HTTP job: versions listed and answered, withdrawal, replies name the version, last version is the checkpoint,
-      resume republishes). Open: no `hold` of a version served as weights (retention only); versions are Qwen3 only (a
+      resume republishes; `hold` keeps a version past the retention, `start_weights` rolls a new run back to a served version). Retention and holds are one `llmserve::version_retention::Retention`, shared with the adapter bank. Open: versions are Qwen3 only (a
       family names its `WeightHost`); a D-Bus run of the same job is untested here; no run over a real model, every
       figure is a CPU toy's; the version of a server restarted mid-run counts from 1 again (its lineage does not).
 

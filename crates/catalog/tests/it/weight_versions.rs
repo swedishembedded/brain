@@ -25,7 +25,7 @@ use residency::{AdapterIdentity, Device, Executor, Policy, ResidentModel};
 use serde_json::json;
 
 const BASE: &str = "Qwen/Tiny";
-const ID: &str = "Qwen/Tiny:lab:policy";
+const ID: &str = "Qwen/Tiny:lab:policy:latest";
 const PROMPT: &str = "the sky is";
 const NEW_TOKENS: u64 = 16;
 
@@ -109,7 +109,7 @@ fn a_version_answers_as_a_server_of_its_weights_does_and_names_itself() {
 
     let v1 = versions.publish(ID, f.snapshot("snap-a", &a), provenance(1), 2).expect("v1");
     let v2 = versions.publish(ID, f.snapshot("snap-b", &b), provenance(2), 2).expect("v2");
-    assert_eq!((v1.id.as_str(), v1.version, v2.id.as_str(), v2.version), ("Qwen/Tiny:lab:policy:v1", 1, "Qwen/Tiny:lab:policy:v2", 2));
+    assert_eq!((v1.id.as_str(), v1.version, v2.id.as_str(), v2.version), ("Qwen/Tiny:lab:policy:latest-v1", 1, "Qwen/Tiny:lab:policy:latest-v2", 2));
 
     let (got_1, got_2, got_base) = (ask(&exec, &v1.id), ask(&exec, &v2.id), ask(&exec, BASE));
     assert_eq!(text(&got_1), want_a, "v1 holds weights A");
