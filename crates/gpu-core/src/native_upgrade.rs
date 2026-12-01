@@ -1522,6 +1522,21 @@ pub(crate) const PREFILL_ROWS: &[Row] = &[
     },
     Row {
         slow: "matmul_i8_dyn",
+        target: Target::Named("matmul_i8_dq_mma_o2"),
+        bindings: I8_DEQUANT_BINDINGS,
+        serves: serves_i8_dq_prefill_k64,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::DEQUANT_BF16,
+        launch: CudaLaunch {
+            dynamic_shared_bytes: kernels_cuda::I8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES,
+            shared_opt_in: true,
+            ..CudaLaunch::NONE
+        },
+    },
+    Row {
+        slow: "matmul_i8_dyn",
         target: Target::Named("matmul_i8_dq_wgmma"),
         bindings: I8_DEQUANT_BINDINGS,
         serves: serves_i8_dq_prefill_k64,

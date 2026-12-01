@@ -7043,7 +7043,8 @@ Admitted on the ragged prefill shapes of `i8_dequant_native`. On one A100-SXM4-8
 --reprofile --kernels --retune`) the tuner chose it in 17 of the 64 `matmul_i8_prefill` classes: every class of
 1025-4096 rows except K~17408 N~512 (1.15-1.38x faster than `matmul_i8_mma`, e.g. 4853 against 6684 us at K~17408
 N~5120; 120-151 TFLOP/s in `dequantize_candidates_device_time_at_prefill_rounds`) and some 65-1024-row classes. Open:
-it reaches about 25 % of the bf16 roof, not the 2.5x the structure allows: the dequantisation does not overlap the MMAs
+it reaches 38-48 % of the 312 TFLOP/s bf16 roof (42-53 % of cuBLAS; an earlier "25 %" here compared it with the int8
+roof), not the 2x more the structure allows: the dequantisation does not overlap the MMAs
 (two barriers per k-tile; `matmul_i8_dq_wgmma` dequantises tile kt+1 while kt runs), one block an SM (109 KB of shared
 memory), and no split-K, so narrow N with deep K (N~512, K~17408) leaves most SMs idle and the packed kernel keeps it.
 Negative (2026-12-02): dequantising tile kt+1 while the MMAs of tile kt run (one barrier per k-tile instead of two, a
@@ -7051,6 +7052,21 @@ fourth ring stage, 134 KB of shared memory) changed nothing measurable on the A1
 120/138/151 at the three `dequantize_candidates_device_time_at_prefill_rounds` shapes, and the tuner chose it in 18
 prefill classes against 17. Serialised dequantisation is not what holds the kernel at a quarter of the roof; not
 landed. Next is a profile (one block an SM and the `ldmatrix` traffic are the remaining suspects), not another guess.
+
+**Profile and the two-blocks-an-SM build (2026-12-02).** Nsight Compute 2024.1 (run inside the image with the host's
+CUDA 12.4 tree bound at `/opt/cuda124`; profiling a containerised process from the host never attaches), M=1024
+K=5120 N=17408: `matmul_i8_dq_mma` runs the tensor pipe at 46.0 % of its active cycles, with 0.32 eligible warps a
+scheduler and no eligible warp in 75.8 % of cycles (one block an SM, 168 registers, 12.5 % occupancy): latency-bound,
+as a first-principles review predicted (about 2130 SM clocks a 64-deep k-tile against a 1024-clock tensor floor: the
+eight warps alternate in lockstep between `ldmatrix` traffic and MMAs). `matmul_i8_dq_mma_o2` is the same source
+built for two blocks an SM (2 stages, one bf16 tile, 67,584 bytes, 128 registers): tensor pipe 53.9 %, 0.44 eligible
+warps, 1.31 against 1.51 ms; 138.9/163.0/174.9 against 119.9/126.3/150.8 TFLOP/s at the three device-time shapes; the
+tuner chose it in 17 prefill classes and the one-block build in 4. Unexpected: the dequantised bf16 stores are 5.6-6-way
+bank-conflicted (30-34 % of shared-store wavefronts) although the swizzle is conflict-free for a 128-byte-aligned base;
+suspect the dynamic shared-memory base, confirm with the Source Counters section. Next, by the review's estimate of
+recoverable time: split-K (and a 64-row tile) for grids under one wave (narrow N, deep K, where `matmul_i8_mma` still
+wins at 2.5x); dequantise in registers after `ldmatrix` as `matmul_i8_dq_stream` does, which drops the bf16 tile, its
+conflicted stores and a barrier; prefetching the next k16 step's fragments; a 64x64 warp tile.
 
 **Open (A100): two int8 decode-slot candidates whose instruction floor the card meets never serve a dispatch there.**
 `matmul_i8_dq_stream_r1` (`i8_dequant_native::the_dequantize_candidates_of_the_decode_slots_...`: "served none of the

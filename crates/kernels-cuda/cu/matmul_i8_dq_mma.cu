@@ -40,11 +40,23 @@
 // scale rounded to bf16 gives the weight (the arithmetic of `matmul_i8_dq_stream.cu` and `matmul_i8_dq_wgmma.cu`, so the
 // three candidates produce the same weights).
 //
+// Variants (compile-time): BRAIN_DQM_STAGES ring stages, BRAIN_DQM_DTILES bf16 tiles (one suffices: every reader of a
+// tile has passed the first barrier of the next k-tile before it is rewritten), BRAIN_DQM_MIN_BLOCKS blocks an SM the
+// register allocation must allow. The registry builds the default (3 stages, 2 tiles, 1 block) and a two-blocks-an-SM
+// build (2 stages, 1 tile, 67,584 bytes) so the tuner measures whether a second independent block hides the
+// shared-memory / tensor-core alternation on the device at hand.
+//
 // Row tails: weight rows past n and rows of x past m are zero-filled (`cp.async` with a source size of zero) and dropped
 // at the store. K must be a whole number of 64-deep k-tiles (the registry serves only those shapes).
 
 #ifndef BRAIN_DQM_STAGES
 #define BRAIN_DQM_STAGES 3
+#endif
+#ifndef BRAIN_DQM_DTILES
+#define BRAIN_DQM_DTILES 2
+#endif
+#ifndef BRAIN_DQM_MIN_BLOCKS
+#define BRAIN_DQM_MIN_BLOCKS 1
 #endif
 #define BRAIN_DQM_THREADS 256
 #define BRAIN_DQM_BM 128
@@ -65,21 +77,21 @@ __device__ __forceinline__ unsigned int brain_dqm_smem(const void* p) {
 
 // 16 bytes global -> shared, asynchronously; `bytes` of them read (0 or 16), the rest zero-filled.
 __device__ __forceinline__ void brain_dqm_cp16(unsigned int dst, const void* src, unsigned int bytes) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(dst), "l"(src), "r"(bytes));
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(dst), "l"(src), "r"(bytes) : "memory");
 }
 
 // 8 bytes global -> shared, asynchronously; `bytes` of them read (0 or 8).
 __device__ __forceinline__ void brain_dqm_cp8(unsigned int dst, const void* src, unsigned int bytes) {
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(dst), "l"(src), "r"(bytes));
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(dst), "l"(src), "r"(bytes) : "memory");
 }
 
 __device__ __forceinline__ void brain_dqm_commit() {
-    asm volatile("cp.async.commit_group;\n" ::);
+    asm volatile("cp.async.commit_group;\n" ::: "memory");
 }
 
 template <int N>
 __device__ __forceinline__ void brain_dqm_wait() {
-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
+    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
 }
 
 struct BrainDqmConsts {
@@ -145,7 +157,7 @@ __device__ __forceinline__ void brain_dqm_mma(float* c, const unsigned int* a, u
         : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-extern "C" __global__ void __launch_bounds__(BRAIN_DQM_THREADS, 1)
+extern "C" __global__ void __launch_bounds__(BRAIN_DQM_THREADS, BRAIN_DQM_MIN_BLOCKS)
 BRAIN_DQM_ENTRY(const unsigned int* params, const unsigned int* xb, const unsigned int* wq, const float* sw, float* out) {
     extern __shared__ __align__(128) unsigned char brain_dqm_smem_raw[];
     const unsigned int M = params[0];
@@ -241,7 +253,7 @@ BRAIN_DQM_ENTRY(const unsigned int* params, const unsigned int* xb, const unsign
         // Dequantise this thread's 32 codes of row drow, scale group dgrp, into the bf16 tile kt & 1.
         const unsigned int sbase = base + stage * BRAIN_DQM_STAGE_BYTES;
         const unsigned char* const gstage = brain_dqm_smem_raw + stage * BRAIN_DQM_STAGE_BYTES;
-        const unsigned int dtile = deq_base + (kt & 1u) * BRAIN_DQM_D_BYTES;
+        const unsigned int dtile = deq_base + (kt % BRAIN_DQM_DTILES) * BRAIN_DQM_D_BYTES;
         {
             const float s = *reinterpret_cast<const float*>(gstage + BRAIN_DQM_X_BYTES + BRAIN_DQM_R_BYTES + drow * 8u + dgrp * 4u);
             const unsigned int s2 = brain_dqm_splat_bf16(s);
@@ -256,8 +268,8 @@ BRAIN_DQM_ENTRY(const unsigned int* params, const unsigned int* xb, const unsign
                 brain_dqm_dequant4(w.w, s2, kc, o[6], o[7]);
                 // 16 codes -> 32 bytes of bf16: chunks 4 dgrp + 2 h and + 1 of row drow.
                 const unsigned int c0 = dgrp * 4u + h * 2u;
-                asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};\n" ::"r"(dtile + brain_dqm_swz(drow, c0)), "r"(o[0]), "r"(o[1]), "r"(o[2]), "r"(o[3]));
-                asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};\n" ::"r"(dtile + brain_dqm_swz(drow, c0 + 1u)), "r"(o[4]), "r"(o[5]), "r"(o[6]), "r"(o[7]));
+                asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};\n" ::"r"(dtile + brain_dqm_swz(drow, c0)), "r"(o[0]), "r"(o[1]), "r"(o[2]), "r"(o[3]) : "memory");
+                asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};\n" ::"r"(dtile + brain_dqm_swz(drow, c0 + 1u)), "r"(o[4]), "r"(o[5]), "r"(o[6]), "r"(o[7]) : "memory");
             }
         }
         __syncthreads();  // the bf16 tile is complete

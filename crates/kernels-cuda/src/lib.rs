@@ -154,6 +154,9 @@ pub const I8_DQ_MMA_DYNAMIC_SHARED_BYTES: u32 = 3 * (128 * 128 + 128 * 64 + 128 
 /// Dynamic shared memory per block of `matmul_i8_dq_wgmma`: a ring of 5 stages (a 128-row bf16 activation tile of 128-byte rows,
 /// a 128-row raw int8 weight tile of 64-byte rows and 256 f32 scales: 25600 bytes each), three 128 x 128-byte dequantised weight
 /// tiles and 1 KiB to align the ring to the 128-byte swizzle pattern. A test holds it to the source.
+/// Dynamic shared memory per block of `matmul_i8_dq_mma_o2`: 2 stages and one bf16 tile, so two blocks fit an SM80.
+pub const I8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES: u32 = 2 * (128 * 128 + 128 * 64 + 128 * 2 * 4) + 128 * 128;
+
 pub const I8_DQ_WGMMA_DYNAMIC_SHARED_BYTES: u32 = 5 * (128 * 128 + 128 * 64 + 128 * 2 * 4) + 3 * 128 * 128 + 1024;
 /// The longest reduction `matmul_nvfp4_gemv_m1_xs` stages (the source's `BRAIN_FP4_XS_MAX_K`), and its dynamic shared memory per
 /// block: the activation row as f32.
@@ -1964,6 +1967,24 @@ pub const ALL: &[CudaKernel] = &[
         shared_bytes: 0,
         programmatic: false,
         src: include_str!("../cu/matmul_i8_dq_mma.cu"),
+    },
+    CudaKernel {
+        name: "matmul_i8_dq_mma_o2",
+        // `matmul_i8_dq_mma` built for two blocks an SM (two ring stages, one bf16 tile, 66 KB): sixteen warps in two
+        // independent barrier phases, so one block's tensor-core work can fill the other's shared-memory phase.
+        op: Op::MatMul,
+        weight: Dtype::I8,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_i8_dq_mma_o2",
+        what: "int8-weight GEMM against bf16 activations on warp-level tensor cores, the dequantise-to-bf16 GEMM built for two blocks an SM (2 cp.async stages, one bf16 tile, 66 KB of shared memory)",
+        reported: "native:matmul_i8_dq_mma_o2",
+        block_dim: 256,
+        tile: (128, 128),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_DQM_STAGES 2\n#define BRAIN_DQM_DTILES 1\n#define BRAIN_DQM_MIN_BLOCKS 2\n#define BRAIN_DQM_ENTRY brain_matmul_i8_dq_mma_o2\n", include_str!("../cu/matmul_i8_dq_mma.cu")),
     },
     CudaKernel {
         name: "matmul_i8_dq_stream_r1",

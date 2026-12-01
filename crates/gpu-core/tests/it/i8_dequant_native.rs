@@ -99,7 +99,7 @@ fn the_dequantize_gemm_of_the_prefill_slot_passes_the_admission_rule_on_ragged_s
         }
     }
     let served = admitted_everywhere(&gpu, &shapes);
-    for family in ["matmul_i8_dq_stream_q2", "matmul_i8_dq_mma", "matmul_i8_dq_wgmma"].into_iter().filter(|f| runs_here(&gpu, f)) {
+    for family in ["matmul_i8_dq_stream_q2", "matmul_i8_dq_mma", "matmul_i8_dq_mma_o2", "matmul_i8_dq_wgmma"].into_iter().filter(|f| runs_here(&gpu, f)) {
         assert!(served.contains(family), "{family} served none of the shapes: {served:?}");
     }
 }
@@ -117,7 +117,7 @@ fn device_time(shapes: &[(u32, u32, u32)]) {
         return;
     }
     assert!(gpu.set_kernel_timing(true), "this device cannot time kernels");
-    let names = ["matmul_i8_dq_stream_r1", "matmul_i8_dq_stream_r2", "matmul_i8_dq_stream_r4", "matmul_i8_dq_stream_q2", "matmul_i8_dq_stream_q4", "matmul_i8_dq_mma", "matmul_i8_dq_wgmma"];
+    let names = ["matmul_i8_dq_stream_r1", "matmul_i8_dq_stream_r2", "matmul_i8_dq_stream_r4", "matmul_i8_dq_stream_q2", "matmul_i8_dq_stream_q4", "matmul_i8_dq_mma", "matmul_i8_dq_mma_o2", "matmul_i8_dq_wgmma"];
     for &(m, k, n) in shapes {
         let (kg, groups) = (k / 4, (k / 32) as usize);
         let params = [m, kg, n];
