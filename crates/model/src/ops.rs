@@ -766,17 +766,18 @@ pub enum KqScale {
 }
 
 /// The square block edge of the scale grid [`Weight::upload`] gives an FP8 weight: the 128x128 tiles
-/// of the `weight_scale_inv` checkpoint convention.
+/// of the `weight_scale_inv` checkpoint convention. A weight read from a checkpoint carries the checkpoint's own block
+/// ([`Weight::FP8`]'s `block`: DeepSeek V4.1's is 32).
 pub const FP8_BLOCK: u32 = 128;
 
-/// Whether a row window of a block-scaled FP8 weight of width `k` that starts at row `first` (a whole number of scale
-/// blocks) has its scales start on a 16-byte boundary. A scale row is `k / FP8_BLOCK` words, and the native candidates
-/// bind a window's scales only from such a boundary (an odd number of blocks a row puts every other part's start off it).
-/// Only such a window is a weight of its own ([`Ops::matmul_rows`]): its product is the separate weight's bit for bit;
-/// any other is a product of its decoded rows, at another precision. Every start is aligned when `k` is a multiple of 512,
-/// as every released checkpoint's width is.
-pub fn fp8_window_scales_aligned(first: u32, k: u32) -> bool {
-    first.is_multiple_of(FP8_BLOCK) && (u64::from(first / FP8_BLOCK) * u64::from(k.div_ceil(FP8_BLOCK))).is_multiple_of(4)
+/// Whether a row window of an FP8 weight of width `k` scaled by `block x block` blocks that starts at row `first` (a whole
+/// number of scale blocks) has its scales start on a 16-byte boundary. A scale row is `ceil(k / block)` words, and the native
+/// candidates bind a window's scales only from such a boundary (an odd number of blocks a row puts every other part's start
+/// off it). Only such a window is a weight of its own ([`Ops::matmul_rows`]): its product is the separate weight's bit for
+/// bit; any other is a product of its decoded rows, at another precision. Every start is aligned when `k` is a multiple of
+/// `4 * block`, as every released checkpoint's width is.
+pub fn fp8_window_scales_aligned(first: u32, k: u32, block: u32) -> bool {
+    block > 0 && first.is_multiple_of(block) && (u64::from(first / block) * u64::from(k.div_ceil(block))).is_multiple_of(4)
 }
 
 impl Weight {
@@ -1924,10 +1925,11 @@ impl Ops {
         true
     }
 
-    /// An FP8-weight product (E4M3 bytes with the checkpoint's 128 x 128 block scales, held as stored) on the native
-    /// candidate this device's tuned table names for its shape class: the weight bytes are decoded in registers or shared
-    /// memory against the bf16 rows of `act` (rounded once, shared by every product that reads them) and the sum is f32
-    /// across all of K, with one scale per 128 of K. `false` leaves the product to the tile decode.
+    /// An FP8-weight product (E4M3 bytes with the checkpoint's `block x block` scales, held as stored) on the native
+    /// candidate this device's tuned table names for its shape class among those that read that scale block
+    /// ([`gpu_core::fp8_params`] carries it to their admission): the weight bytes are decoded in registers or shared memory
+    /// against the bf16 rows of `act` (rounded once, shared by every product that reads them) and the sum is f32 across all
+    /// of K, with one scale per `block` of K. `false` leaves the product to the tile decode, which reads any block.
     ///
     /// `rows = (first, count)` is a window of the weight's rows: `first` a whole number of scale blocks (so the window's
     /// scales are a row range of the scale plane and the window is a weight of its own), `count` whole blocks or the
@@ -1937,17 +1939,18 @@ impl Ops {
         let Weight::FP8 { w: wb, s: sb, n: weight_n, k, fmt: crate::fp8::Fp8Format::E4M3, block } = w else { return false };
         let (first, count) = rows;
         let (m, k) = (act.m, *k);
-        let aligned = fp8_window_scales_aligned(first, k) && (count.is_multiple_of(FP8_BLOCK) || first + count == *weight_n);
-        if *block != FP8_BLOCK || !aligned || !k.is_multiple_of(FP8_BLOCK) || !self.rounding_natives_allowed() || !self.providers.runs("cuda") || !self.gpu.has_fp8_linear() {
+        let block = *block;
+        let aligned = fp8_window_scales_aligned(first, k, block) && (count.is_multiple_of(block) || first + count == *weight_n);
+        if !aligned || !k.is_multiple_of(block) || !k.is_multiple_of(4) || !self.rounding_natives_allowed() || !self.providers.runs("cuda") || !self.gpu.has_fp8_linear() {
             return false;
         }
-        let params = [m, k / 4, count];
+        let params = gpu_core::fp8_params(m, k / 4, count, (block, block));
         let Some(form) = (if fp8_bf16_activations_active() { Some(Fp8Act::Bf16) } else { self.gpu.fp8_linear_act(&params) }) else { return false };
         let out = (yoff, m as u64 * count as u64 / u64::from(4 / out_precision.bytes()));
-        // The window's bytes (four to a word) and its scales (one word per 128 x 128 block, a block row of `k / 128`).
-        let blocks_per_row = u64::from(k / FP8_BLOCK);
+        // The window's bytes (four to a word) and its scales (one word per block, a block row of `k / block`).
+        let blocks_per_row = u64::from(k / block);
         let weight_window = if rows == (0, *weight_n) { WHOLE } else { (u64::from(first) * u64::from(k) / 4, u64::from(count) * u64::from(k) / 4) };
-        let scale_window = if rows == (0, *weight_n) { WHOLE } else { (u64::from(first / FP8_BLOCK) * blocks_per_row, u64::from(count.div_ceil(FP8_BLOCK)) * blocks_per_row) };
+        let scale_window = if rows == (0, *weight_n) { WHOLE } else { (u64::from(first / block) * blocks_per_row, u64::from(count.div_ceil(block)) * blocks_per_row) };
         let mut prep = Vec::new();
         let (step, reported) = match form {
             Fp8Act::Bf16 => {
@@ -2288,11 +2291,16 @@ impl Ops {
         Act { x: x.clone(), xr0: 0, m: rows, k, quant: Default::default(), quant_deferred: false, xgs: Default::default(), bf16: Default::default(), e4m3: std::cell::RefCell::new(Some((xq, sx))), e4m3_row: Default::default(), fine: None, shared_scratch: false }
     }
 
-    /// Whether an FP8-weight product of `rows` rows against `n` outputs of width `k` reads E4M3 activations on this device
-    /// (the form its shape class is tuned to): a producer that can write them in its own pass then spares the product a
-    /// separate quantisation launch.
+    /// Whether an FP8-weight product of `rows` rows against `n` outputs of width `k`, the weight scaled by the checkpoint
+    /// convention's [`FP8_BLOCK`] blocks (the only geometry an E4M3-activation candidate reads), reads E4M3 activations on
+    /// this device (the form its shape class is tuned to): a producer that can write them in its own pass then spares the
+    /// product a separate quantisation launch.
     pub fn fp8_reads_e4m3(&self, rows: u32, k: u32, n: u32) -> bool {
-        k.is_multiple_of(FP8_BLOCK) && !fp8_bf16_activations_active() && self.providers.runs("cuda") && self.gpu.has_fp8_linear() && self.gpu.fp8_linear_act(&[rows, k / 4, n]) == Some(Fp8Act::E4m3)
+        k.is_multiple_of(FP8_BLOCK)
+            && !fp8_bf16_activations_active()
+            && self.providers.runs("cuda")
+            && self.gpu.has_fp8_linear()
+            && self.gpu.fp8_linear_act(&gpu_core::fp8_params(rows, k / 4, n, (FP8_BLOCK, FP8_BLOCK))) == Some(Fp8Act::E4m3)
     }
 
     /// The f32 rows of an activation built by [`Self::act_f32`]: the buffer, its

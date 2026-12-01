@@ -306,13 +306,74 @@ fn serves_i8_prefill(p: &[u32]) -> bool {
     }
 }
 
-/// An FP8 linear's `Params { m, kg, n }`: K a whole number of 128-wide scale blocks (`kg % 32 == 0`), an output and a weight
-/// the 32-bit offsets of the kernels cover.
-fn fp8_shape(p: &[u32]) -> Option<(u32, u32, u32)> {
+/// The scale block of an FP8 weight, `(bn, bk)`: one f32 scale per `bn` weight rows by `bk` elements of K, the scale plane
+/// `[ceil(n / bn), ceil(k / bk)]` row-major.
+pub type Fp8Block = (u32, u32);
+
+/// The checkpoint convention's scale block (`weight_scale_inv` of 128 x 128): the one every FP8 candidate written for it serves.
+pub const FP8_BLOCK_128: Fp8Block = (128, 128);
+
+/// An FP8 linear's params, `[m, k/4, n, out, bn, bk]`: the shape, the output word (0, or [`FP8_OUT_BF16`] where the dispatch
+/// asks for a bf16-output twin) and the weight's scale block. A candidate reads the words it needs; its row's `serves` decides
+/// from all of them, so a candidate built for one block geometry never serves a weight scaled by another.
+#[must_use]
+pub fn fp8_params(m: u32, kg: u32, n: u32, block: Fp8Block) -> [u32; 6] {
+    [m, kg, n, 0, block.0, block.1]
+}
+
+/// The scale block an FP8 linear's params name (`None` for params without one, which no FP8 candidate serves).
+fn fp8_block(p: &[u32]) -> Option<Fp8Block> {
     match p {
-        [m, kg, n, ..] if *m >= 1 && *n >= 1 && *kg >= 32 && kg % 32 == 0 && dq_offsets_fit(*kg, *n) && u64::from(*m) * u64::from(*n) <= u64::from(u32::MAX) => Some((*m, *kg, *n)),
+        [_, _, _, _, bn, bk, ..] => Some((*bn, *bk)),
         _ => None,
     }
+}
+
+/// An FP8 linear's `Params { m, kg, n }` with any scale block: an output and a weight the 32-bit offsets of the kernels cover.
+fn fp8_shape_any_block(p: &[u32]) -> Option<(u32, u32, u32)> {
+    match p {
+        [m, kg, n, ..] if *m >= 1 && *n >= 1 && *kg >= 1 && dq_offsets_fit(*kg, *n) && u64::from(*m) * u64::from(*n) <= u64::from(u32::MAX) => Some((*m, *kg, *n)),
+        _ => None,
+    }
+}
+
+/// An FP8 linear's `Params { m, kg, n }` of a 128 x 128-scaled weight ([`FP8_BLOCK_128`]), the geometry the Hopper and
+/// streaming candidates are written for: K a whole number of 128-wide scale blocks (`kg % 32 == 0`).
+fn fp8_shape(p: &[u32]) -> Option<(u32, u32, u32)> {
+    fp8_shape_any_block(p).filter(|&(_, kg, _)| fp8_block(p) == Some(FP8_BLOCK_128) && kg >= 32 && kg.is_multiple_of(32))
+}
+
+/// The scale blocks the block-generic dequantising GEMM (`matmul_fp8_dq_mma*`) reads: a band of `bn` rows holds a warp's 32
+/// weight rows whole (`bn` a multiple of 32) and a block of `bk` columns a 16-deep MMA step (`bk` a multiple of 16). The
+/// 128 x 128 checkpoint convention and DeepSeek V4.1's 32 x 32 are both such blocks.
+#[must_use]
+pub fn fp8_block_generic(block: Fp8Block) -> bool {
+    let (bn, bk) = block;
+    bn >= 32 && bn.is_multiple_of(32) && bk >= 16 && bk.is_multiple_of(16)
+}
+
+/// The most rows the warp-level dequantising FP8 GEMM serves. Past them the portable path (the weight decoded to bf16 once
+/// a product, then the vendor bf16 GEMM) is faster: its decode is paid once for all the rows, and on an A100 it ran 1.13-1.3x
+/// the GEMM's rate at 2048 and 4096 rows of every measured width (`fp8_scale_blocks::fp8_prefill_against_the_portable_path`,
+/// `kernel-performance.md`). The autotuner times native candidates against each other, not against that path, so the crossover
+/// is this candidate's declared regime until the FP8 slot times the portable path as a candidate of its own.
+pub const FP8_DQ_MMA_MAX_ROWS: u32 = 1024;
+
+/// The fewest weight rows the warp-level dequantising FP8 GEMM serves: a narrower product leaves most SMs idle at the rows it
+/// serves (2048 rows at 1024 rows of x are 128 tiles for 216 resident blocks) and lost to the portable path by 0.6-0.75x on an
+/// A100 (DeepSeek V4.1's 7168 -> 2048), where it won or tied at every row count from 4096 weight rows up.
+pub const FP8_DQ_MMA_MIN_N: u32 = 4096;
+
+/// The warp-level dequantising FP8 GEMM (compute capability 8.0): rows past the decode regime up to [`FP8_DQ_MMA_MAX_ROWS`],
+/// at least [`FP8_DQ_MMA_MIN_N`] weight rows, K a whole number of 64-deep k-tiles, any [`fp8_block_generic`] scale block.
+fn serves_fp8_dq_mma(p: &[u32]) -> bool {
+    fp8_shape_any_block(p).is_some_and(|(m, kg, n)| m > backend_api::select::DECODE_REGIME_MAX_ROWS && m <= FP8_DQ_MMA_MAX_ROWS && n >= FP8_DQ_MMA_MIN_N && kg.is_multiple_of(16))
+        && fp8_block(p).is_some_and(fp8_block_generic)
+}
+
+/// The bf16-output twin of [`serves_fp8_dq_mma`]: a row of bf16 a whole number of words.
+fn serves_fp8_dq_mma_bf16o(p: &[u32]) -> bool {
+    asks_bf16_out(p) && serves_fp8_dq_mma(p) && p[2].is_multiple_of(2)
 }
 
 /// The dequantize-in-register streaming candidates of the FP8 linear: up to 64 rows with 64 weight rows a block.
@@ -345,27 +406,28 @@ fn serves_fp8_wgmma_tma_store(p: &[u32]) -> bool {
     serves_fp8_wgmma(p) && p[2].is_multiple_of(4)
 }
 
-/// The fourth word of an FP8 linear's params that asks for the bf16-output twin of a candidate. The kernels ignore it (they read
-/// the first three); only the twins' `serves` look at it, so a dispatch of three words - the tuner's classes, the f32 output -
-/// never selects a twin.
+/// The fourth word of an FP8 linear's params ([`fp8_params`]) that asks for the bf16-output twin of a candidate. The kernels
+/// ignore it; only the twins' `serves` look at it, so a dispatch whose word is 0 - the tuner's classes, the f32 output - never
+/// selects a twin.
 pub(crate) const FP8_OUT_BF16: u32 = 1;
 
 /// The bf16-output twin of an FP8 candidate that has one: the same arithmetic with the epilogue rounding to bf16.
 pub(crate) fn fp8_bf16_out_twin(kernel: &str) -> Option<&'static str> {
     match kernel {
         "matmul_fp8_wgmma_tma_n256" => Some("matmul_fp8_wgmma_tma_n256_bf16o"),
+        "matmul_fp8_dq_mma_o2" => Some("matmul_fp8_dq_mma_o2_bf16o"),
         _ => None,
     }
 }
 
 /// A twin serves the dispatch its base serves when the params ask for the bf16 output and a row is a whole number of 4-byte words.
 fn asks_bf16_out(p: &[u32]) -> bool {
-    p.len() == 4 && p[3] == FP8_OUT_BF16 && p[2].is_multiple_of(2)
+    p.get(3) == Some(&FP8_OUT_BF16) && p[2].is_multiple_of(2)
 }
 
 /// The twin that stores through the tensor map: a row of bf16 is a whole number of 16-byte units.
 fn serves_fp8_wgmma_tma_store_bf16o(p: &[u32]) -> bool {
-    asks_bf16_out(p) && serves_fp8_wgmma(&p[..3]) && p[2].is_multiple_of(8)
+    asks_bf16_out(p) && serves_fp8_wgmma(p) && p[2].is_multiple_of(8)
 }
 
 /// A persistent grid: a block for every 128 x 128 tile up to the most the kernel keeps tensor maps for, each walking tiles `grid` apart.
@@ -1358,6 +1420,40 @@ pub(crate) const FP8_ROWS: &[Row] = &[
             dynamic_shared_bytes: kernels_cuda::fp8_wgmma_swap_tma_dynamic_shared_bytes(144, 8),
             shared_opt_in: true,
             arch: backend_api::ArchFeatures::Required,
+            ..CudaLaunch::NONE
+        },
+    },
+    // The warp-level dequantising GEMM (compute capability 8.0, so the one prefill candidate of a device without warpgroup
+    // tensor cores, and the one candidate of any device for a weight whose scale block is not 128 x 128): the weight bytes
+    // decoded in registers after `ldmatrix`, any scale block `fp8_block_generic` admits; built for two blocks an SM, then its
+    // bf16-output twin.
+    Row {
+        slow: "matmul_fp8_gemv",
+        target: Target::Named("matmul_fp8_dq_mma_o2"),
+        bindings: FP8_BINDINGS,
+        serves: serves_fp8_dq_mma,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::DEQUANT_BF16,
+        launch: CudaLaunch {
+            dynamic_shared_bytes: kernels_cuda::FP8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES,
+            shared_opt_in: true,
+            ..CudaLaunch::NONE
+        },
+    },
+    Row {
+        slow: "matmul_fp8_gemv",
+        target: Target::Named("matmul_fp8_dq_mma_o2_bf16o"),
+        bindings: FP8_BINDINGS,
+        serves: serves_fp8_dq_mma_bf16o,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::DEQUANT_BF16,
+        launch: CudaLaunch {
+            dynamic_shared_bytes: kernels_cuda::FP8_DQ_MMA_O2_DYNAMIC_SHARED_BYTES,
+            shared_opt_in: true,
             ..CudaLaunch::NONE
         },
     },
@@ -4028,8 +4124,8 @@ mod tests {
     }
 
     /// The FP8 linear's candidate set: every row is a registered FP8 kernel reading bf16 rows, the decode streaming kernels
-    /// serve the rows they are sized for, the Hopper GEMM the rows past the decode regime, and nothing serves a width that is
-    /// not a whole number of 128-wide scale blocks.
+    /// serve the rows they are sized for, the GEMMs the rows past the decode regime, nothing written for the 128 x 128 block
+    /// serves a weight scaled by another, and nothing serves a width that is not a whole number of the candidates' K steps.
     #[test]
     fn the_fp8_linear_candidates_serve_the_shapes_they_are_built_for() {
         let name = |r: &Row| match r.target {
@@ -4046,24 +4142,48 @@ mod tests {
                 assert_eq!(r.bindings, FP8_BINDINGS);
             }
         }
-        let serving = |p: &[u32]| FP8_ROWS.iter().filter(|r| (r.serves)(p)).map(name).collect::<Vec<_>>();
+        let serving_in = |p: &[u32]| FP8_ROWS.iter().filter(|r| (r.serves)(p)).map(name).collect::<Vec<_>>();
+        let serving = |m: u32, kg: u32, n: u32| serving_in(&fp8_params(m, kg, n, FP8_BLOCK_128));
         // Decode of one token over a 5120 x 5120 weight (K = 5120 = 1280 words): the streaming kernels and the
         // tensor-map swap GEMM (its zero-filled x tile costs no weight bytes; the tuner times them).
-        let one = serving(&[1, 1280, 5120]);
+        let one = serving(1, 1280, 5120);
         assert!(one.iter().any(|n| n.contains("swap_tma")), "{one:?}");
         assert!(one.iter().all(|n| n.contains("stream") || n.contains("gemv_f16") || n.contains("swap_tma")), "{one:?}");
         // The f16 weight streams stop at 16 rows.
-        assert!(serving(&[16, 1280, 5120]).iter().any(|n| n.contains("gemv_f16")));
-        assert!(!serving(&[17, 1280, 5120]).iter().any(|n| n.contains("gemv_f16")));
-        // 100 rows: the wide streaming kernels and the GEMM, not the narrow ones.
-        let hundred = serving(&[100, 1280, 5120]);
-        assert!(hundred.contains(&"matmul_fp8_dq_stream_q2") && hundred.contains(&"matmul_fp8_dq_wgmma") && !hundred.contains(&"matmul_fp8_dq_stream_r1"), "{hundred:?}");
-        // A prefill round: the GEMMs (bf16 operands decoded in shared memory, E4M3 operands as stored by cp.async and by the tensor memory accelerator).
-        assert_eq!(serving(&[1024, 1280, 17408]), vec!["matmul_fp8_dq_wgmma", "matmul_fp8_wgmma", "matmul_fp8_wgmma_tma", "matmul_fp8_wgmma_tma_n256"]);
-        // K = 5000 is not whole 128-wide blocks.
-        assert!(serving(&[1, 1250, 64]).is_empty());
+        assert!(serving(16, 1280, 5120).iter().any(|n| n.contains("gemv_f16")));
+        assert!(!serving(17, 1280, 5120).iter().any(|n| n.contains("gemv_f16")));
+        // 100 rows: the wide streaming kernels and the GEMMs, not the narrow ones.
+        let hundred = serving(100, 1280, 5120);
+        assert!(hundred.contains(&"matmul_fp8_dq_stream_q2") && hundred.contains(&"matmul_fp8_dq_wgmma") && hundred.contains(&"matmul_fp8_dq_mma_o2") && !hundred.contains(&"matmul_fp8_dq_stream_r1"), "{hundred:?}");
+        // A prefill round: the GEMMs (bf16 operands decoded in shared memory or registers, E4M3 operands as stored by cp.async
+        // and by the tensor memory accelerator).
+        assert_eq!(serving(1024, 1280, 17408), vec!["matmul_fp8_dq_wgmma", "matmul_fp8_wgmma", "matmul_fp8_wgmma_tma", "matmul_fp8_wgmma_tma_n256", "matmul_fp8_dq_mma_o2"]);
+        // DeepSeek V4.1's 32 x 32 blocks: only the block-generic GEMM, at prefill rows; a decode row keeps the portable kernel.
+        let ds = fp8_params(1024, 1536 / 4, 24576, (32, 32));
+        assert_eq!(serving_in(&ds), vec!["matmul_fp8_dq_mma_o2"]);
+        assert!(serving_in(&fp8_params(8, 1536 / 4, 24576, (32, 32))).is_empty());
+        // Its regime: past 1024 rows, and under 4096 weight rows, the portable path is faster and keeps the product.
+        assert!(serving_in(&fp8_params(1025, 1536 / 4, 24576, (32, 32))).is_empty());
+        assert!(serving_in(&fp8_params(1024, 7168 / 4, 2048, (32, 32))).is_empty());
+        assert!(!serving(2048, 1280, 17408).contains(&"matmul_fp8_dq_mma_o2"));
+        // Its bf16-output twins answer the output word.
+        let mut asked = ds;
+        asked[3] = FP8_OUT_BF16;
+        assert_eq!(serving_in(&asked), vec!["matmul_fp8_dq_mma_o2", "matmul_fp8_dq_mma_o2_bf16o"]);
+        // Scale blocks the generic GEMM cannot read (a band that splits a warp's 32 rows, a block that splits a 16-deep step),
+        // and params without a block, are served by nothing.
+        for block in [(16, 32), (48, 32), (32, 8), (32, 24), (0, 0)] {
+            assert!(serving_in(&fp8_params(1024, 1280, 5120, block)).is_empty(), "{block:?}");
+        }
+        assert!(serving_in(&[1024, 1280, 5120]).is_empty(), "params without a scale block");
+        // K = 5000 is not whole 128-wide blocks, nor whole 64-deep k-tiles.
+        assert!(serving(1, 1250, 64).is_empty());
+        assert!(serving(1024, 1250, 64).is_empty());
+        // K = 5056 is whole 64-deep k-tiles but not whole 128-wide blocks: the generic GEMM reads a ragged last block.
+        assert_eq!(serving_in(&fp8_params(1024, 1264, 4096, (32, 32))), vec!["matmul_fp8_dq_mma_o2"]);
         // The weight must stay addressable with 32-bit byte offsets.
-        assert!(serving(&[1, 1280, 1 << 20]).is_empty());
+        assert!(serving(1, 1280, 1 << 20).is_empty());
+        assert!(serving(1024, 1280, 1 << 20).is_empty());
     }
 
     /// A window of single-element planes (the channel-window ops over a row-major

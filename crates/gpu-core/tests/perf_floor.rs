@@ -144,7 +144,7 @@ fn fp8_native(gpu: &Gpu, out: &mut Out) {
     }
     let (k, n) = (5120u32, 17408u32);
     for m in [1u32, 16, 64] {
-        let best = gpu_core::native_time_fp8_shape(gpu, [m, k / 4, n]).into_iter().filter_map(|(name, v)| match v {
+        let best = gpu_core::native_time_fp8_shape(gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128).into_iter().filter_map(|(name, v)| match v {
             NativeVerdict::Timed { gbs, .. } => Some((name, gbs)),
             NativeVerdict::Rejected(_) => None,
         });
@@ -153,7 +153,7 @@ fn fp8_native(gpu: &Gpu, out: &mut Out) {
         out.rate(&format!("fp8_native_m{m}_{k}x{n}"), gbs, "GB/s");
     }
     let m = 4096u32;
-    let best = gpu_core::native_time_fp8_candidates(gpu, [m, k / 4, n], "tma").into_iter().filter_map(|(name, v)| match v {
+    let best = gpu_core::native_time_fp8_candidates(gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128, "tma").into_iter().filter_map(|(name, v)| match v {
         NativeVerdict::Timed { us, .. } => Some((name, 2.0 * f64::from(m) * f64::from(k) * f64::from(n) / us / 1e6)),
         NativeVerdict::Rejected(_) => None,
     });

@@ -122,7 +122,7 @@ fn a_window_is_a_weight_of_its_own_exactly_where_its_scales_are_aligned() {
     let mut rng = Lcg::new(data::rng::random_seed());
     let (n1, n2) = (256usize, 256usize);
     for k in [128usize, 256, 384, 512] {
-        let aligned = model::ops::fp8_window_scales_aligned(n1 as u32, k as u32);
+        let aligned = model::ops::fp8_window_scales_aligned(n1 as u32, k as u32, model::ops::FP8_BLOCK);
         assert_eq!(aligned, (k / 128) % 2 == 0, "K={k}: two scale blocks start {} bytes into the scales", 2 * (k / 128) * 4);
         let raw_first = rng.vec_scaled(n1 * k, 0.5);
         let raw_second = rng.vec_scaled(n2 * k, 0.5);

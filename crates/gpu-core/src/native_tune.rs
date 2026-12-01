@@ -85,9 +85,9 @@ struct Grid {
     /// against the memory roof); wider classes are compute-bound (timed on one copy of the weights, graded against the
     /// tensor-core roof, a weight read once per row tile is not flattered by the L2).
     stream_max_rows: u32,
-    /// Whether the slot's weights are FP8 E4M3 bytes with 128 x 128 block scales (`K` a multiple of 128) rather than
-    /// int8 codes with a scale per 32.
-    fp8: bool,
+    /// The scale block when the slot's weights are FP8 E4M3 bytes with block scales (the classes are timed at the checkpoint
+    /// convention's 128 x 128, `K` a multiple of 128), `None` for int8 codes with a scale per 32.
+    fp8: Option<crate::native_upgrade::Fp8Block>,
 }
 
 impl Grid {
@@ -107,7 +107,7 @@ const DECODE: Grid = Grid {
     n_reps: [&[256, 1024, 4096, 16384], &[64, 256, 1024, 4096]],
     footprint_bytes: 192 << 20,
     stream_max_rows: u32::MAX,
-    fp8: false,
+    fp8: None,
 };
 
 /// The rows past the decode regime to a round of thousands of rows (bytes classes of about 10, 30, 60 and 100 MB of
@@ -121,7 +121,7 @@ const PREFILL: Grid = Grid {
     n_reps: [&[2048, 5120, 10240, 17408], &[512, 1536, 3072, 5120]],
     footprint_bytes: 192 << 20,
     stream_max_rows: 128,
-    fp8: false,
+    fp8: None,
 };
 
 /// The FP8 linear, every row count: the streaming classes of the decode steps of any batch up to 128 rows (the weights are
@@ -140,7 +140,7 @@ const FP8: Grid = Grid {
     n_reps: [&[1024, 6144, 12288, 17408, 34816], &[256, 2048, 3072, 5120, 16384]],
     footprint_bytes: 192 << 20,
     stream_max_rows: 128,
-    fp8: true,
+    fp8: Some(crate::native_upgrade::FP8_BLOCK_128),
 };
 
 /// The grouped expert GEMM of a sparse MoE ([`MOE_SLOT`]): classes by the round's slots per expert (a decode step is
@@ -155,7 +155,7 @@ const MOE: Grid = Grid {
     n_reps: [&[2048], &[512]],
     footprint_bytes: 0,
     stream_max_rows: 0,
-    fp8: false,
+    fp8: None,
 };
 
 /// The sparse-MoE grouped expert GEMM's slot (`moe_i8_grouped`, `Params { tiles, kg, n, xdiv, ne }`).
@@ -785,8 +785,8 @@ struct Stored<'a> {
     w: &'a [u32],
     sw: &'a [f32],
     kg: u32,
-    /// E4M3 bytes with a scale per 128 x 128 block instead of int8 codes with one per 32.
-    fp8: bool,
+    /// E4M3 bytes with a scale per `(bn, bk)` block instead of int8 codes with one per 32.
+    fp8: Option<crate::native_upgrade::Fp8Block>,
 }
 
 impl Stored<'_> {
@@ -794,8 +794,9 @@ impl Stored<'_> {
     fn value(&self, read: Option<WeightRead>, c: u32, idx: usize) -> f64 {
         let k = (self.kg * 4) as usize;
         let at = c as usize * k + idx;
-        let stored = if self.fp8 {
-            e4m3((self.w[at / 4] >> (8 * (at % 4))) as u8) * f64::from(self.sw[(c as usize / 128) * (k / 128) + idx / 128])
+        let stored = if let Some((bn, bk)) = self.fp8 {
+            let (bn, bk) = (bn as usize, bk as usize);
+            e4m3((self.w[at / 4] >> (8 * (at % 4))) as u8) * f64::from(self.sw[(c as usize / bn) * k.div_ceil(bk) + idx / bk])
         } else {
             f64::from(byte(self.w, at)) * f64::from(self.sw[c as usize * (k / 32) + idx / 32])
         };
@@ -882,42 +883,101 @@ pub fn check_shape(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, Verdict)> {
     let Some(kind) = gpu.int8_linear_kind(m) else { return Vec::new() };
     let slot = if kind == crate::native_upgrade::PREFILL_KIND { crate::native_upgrade::PREFILL_SLOT } else { "matmul_i8_gemv" };
     let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), kind, &params).collect();
-    time_class(gpu, grid(slot), &cands, (m, kg, n), &Acts::new(m, kg), false)
+    time_class(gpu, grid(slot), &cands, (m, kg, n), None, &Acts::new(m, kg), false)
 }
 
-/// [`check_shape`] for the FP8 linear's candidates (`params` = `[m, k/4, n]`, `k` a multiple of 128). For tests.
+/// [`check_shape`] for the FP8 linear's candidates (`params` = `[m, k/4, n]`) on a weight scaled by `block`
+/// ([`crate::native_upgrade::Fp8Block`]): the candidates that serve that geometry, each judged against the f64 reference of the
+/// weight as stored with that block. For tests.
 #[doc(hidden)]
-pub fn check_fp8_shape(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, Verdict)> {
+pub fn check_fp8_shape(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade::Fp8Block) -> Vec<(String, Verdict)> {
     let [m, kg, n] = params;
-    let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), crate::native_upgrade::FP8_KIND, &params).collect();
-    time_class(gpu, &FP8, &cands, (m, kg, n), &Acts::new(m, kg), false)
+    let full = class_params((m, kg, n), Some(block));
+    let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), crate::native_upgrade::FP8_KIND, &full).collect();
+    time_class(gpu, &FP8, &cands, (m, kg, n), Some(block), &Acts::new(m, kg), false)
 }
 
-/// The bf16-output twins of the FP8 candidates that serve `params` (`[m, k/4, n]`), each held to its base: the same inputs
-/// through both must give the base's f32 rows rounded to bf16 (nearest even) bit for bit, because the twin differs from its
-/// base in the store alone. One `(twin, rows that differ)` per twin; empty when no twin serves. For tests.
-#[doc(hidden)]
-pub fn check_fp8_bf16_out(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, usize)> {
+/// The params a class of a slot is dispatched with: `[m, k/4, n]`, and for an FP8 weight the output word and its scale block
+/// ([`crate::native_upgrade::fp8_params`]).
+fn class_params((m, kg, n): (u32, u32, u32), fp8: Option<crate::native_upgrade::Fp8Block>) -> Vec<u32> {
+    fp8.map_or_else(|| vec![m, kg, n], |block| crate::native_upgrade::fp8_params(m, kg, n, block).to_vec())
+}
+
+/// The scale words of an FP8 weight of `n` rows by `k` scaled by `block`: `[ceil(n / bn), ceil(k / bk)]`.
+fn fp8_scale_words(n: u32, k: u32, (bn, bk): crate::native_upgrade::Fp8Block) -> usize {
+    (n as usize).div_ceil(bn as usize) * (k as usize).div_ceil(bk as usize)
+}
+
+/// The inputs of an FP8 product of `params` (`[m, k/4, n]`) on a weight scaled by `block`, on the device in every activation
+/// form a candidate may read: the bf16 rows, the E4M3 rows and their scales, the weight bytes and the block scales.
+struct Fp8Problem {
+    xb: crate::DeviceBuffer,
+    x8: crate::DeviceBuffer,
+    sx8: crate::DeviceBuffer,
+    wb: crate::DeviceBuffer,
+    sb: crate::DeviceBuffer,
+}
+
+impl Fp8Problem {
+    fn new(gpu: &Gpu, [m, kg, n]: [u32; 3], block: crate::native_upgrade::Fp8Block) -> Fp8Problem {
+        let acts = Acts::new(m, kg);
+        let scale_words = fp8_scale_words(n, kg * 4, block);
+        let p = Fp8Problem {
+            xb: gpu.storage(u64::from(m) * u64::from(kg) * 2),
+            x8: gpu.storage(u64::from(m * kg).max(1)),
+            sx8: gpu.storage((acts.s8.len() as u64).max(1)),
+            wb: gpu.storage(u64::from(n) * u64::from(kg)),
+            sb: gpu.storage(scale_words as u64),
+        };
+        gpu.write(&p.xb, &acts.bf16);
+        if !acts.q8.is_empty() {
+            gpu.write(&p.x8, &acts.q8);
+            gpu.write_f32(&p.sx8, &acts.s8);
+        }
+        gpu.write(&p.wb, &packed_e4m3(n as usize * kg as usize, 3));
+        gpu.write_f32(&p.sb, &block_scales(scale_words, 4));
+        p
+    }
+
+    /// The launch of candidate `a` (base or twin) over these inputs into `y`.
+    fn step(&self, gpu: &Gpu, a: &crate::native_upgrade::Active, params: &[u32], y: &crate::DeviceBuffer) -> Option<crate::Step> {
+        let blocks = (a.blocks)(params, a.tile);
+        match a.input.act {
+            ActFormat::Fp8Group128 => gpu.native_step_raw(a.id, &[&self.x8, &self.wb, &self.sx8, &self.sb, y], params, blocks),
+            _ => gpu.native_step_raw(a.id, &[&self.xb, &self.wb, &self.sb, y], params, blocks),
+        }
+    }
+}
+
+/// Every FP8 candidate serving `params` on a `block`-scaled weight that has a bf16-output twin, with the twin and the dispatch
+/// params of both.
+fn fp8_twins(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade::Fp8Block) -> Vec<(&crate::native_upgrade::Active, &crate::native_upgrade::Active, Vec<u32>, Vec<u32>)> {
     let [m, kg, n] = params;
     let rows = gpu.native_rows();
-    let asked = [m, kg, n, crate::native_upgrade::FP8_OUT_BF16];
-    let acts = Acts::new(m, kg);
-    let k = kg * 4;
-    let scale_words = (n as usize).div_ceil(128) * (k as usize / 128);
-    let (x8, sx8) = (gpu.storage(u64::from(m * kg).max(1)), gpu.storage((acts.s8.len() as u64).max(1)));
-    gpu.write(&x8, &acts.q8);
-    gpu.write_f32(&sx8, &acts.s8);
-    let (wb, sb) = (gpu.storage(u64::from(n) * u64::from(kg)), gpu.storage(scale_words as u64));
-    gpu.write(&wb, &packed_e4m3(n as usize * kg as usize, 3));
-    gpu.write_f32(&sb, &block_scales(scale_words, 4));
+    let base_params = class_params((m, kg, n), Some(block));
+    let mut asked = base_params.clone();
+    asked[3] = crate::native_upgrade::FP8_OUT_BF16;
+    rows.iter()
+        .filter(|a| a.slow == crate::native_upgrade::FP8_KIND && (a.serves)(&base_params))
+        .filter_map(|base| {
+            let twin = crate::native_upgrade::fp8_bf16_out_twin(base.kernel).and_then(|t| rows.iter().find(|a| a.kernel == t && (a.serves)(&asked)))?;
+            Some((base, twin, base_params.clone(), asked.clone()))
+        })
+        .collect()
+}
+
+/// The bf16-output twins of the FP8 candidates that serve `params` (`[m, k/4, n]`) on a weight scaled by `block`, each held to
+/// its base: the same inputs through both must give the base's f32 rows rounded to bf16 (nearest even) bit for bit, because
+/// the twin differs from its base in the store alone. One `(twin, rows that differ)` per twin; empty when no twin serves. For
+/// tests.
+#[doc(hidden)]
+pub fn check_fp8_bf16_out(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade::Fp8Block) -> Vec<(String, usize)> {
+    let [m, _, n] = params;
+    let problem = Fp8Problem::new(gpu, params, block);
     let mut out = Vec::new();
-    for base in rows.iter().filter(|a| a.slow == crate::native_upgrade::FP8_KIND && (a.serves)(&params)) {
-        let Some(twin) = crate::native_upgrade::fp8_bf16_out_twin(base.kernel).and_then(|t| rows.iter().find(|a| a.kernel == t && (a.serves)(&asked))) else { continue };
+    for (base, twin, base_params, twin_params) in fp8_twins(gpu, params, block) {
         let (y32, y16) = (gpu.storage(u64::from(m) * u64::from(n)), gpu.storage((u64::from(m) * u64::from(n)).div_ceil(2)));
-        let (Some(s32), Some(s16)) = (
-            gpu.native_step_raw(base.id, &[&x8, &wb, &sx8, &sb, &y32], &params, (base.blocks)(&params, base.tile)),
-            gpu.native_step_raw(twin.id, &[&x8, &wb, &sx8, &sb, &y16], &params, (twin.blocks)(&params, twin.tile)),
-        ) else {
+        let (Some(s32), Some(s16)) = (problem.step(gpu, base, &base_params, &y32), problem.step(gpu, twin, &twin_params, &y16)) else {
             out.push((twin.kernel.to_owned(), usize::MAX));
             continue;
         };
@@ -942,26 +1002,16 @@ pub fn check_fp8_bf16_out(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, usize)> {
 /// [`check_fp8_bf16_out`] with the timing on: per twin, `(twin, base microseconds, twin microseconds)` over repeated launches
 /// (the minimum of short runs, as the tuner times). For benches.
 #[doc(hidden)]
-pub fn time_fp8_bf16_out(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, f64, f64)> {
-    let [m, kg, n] = params;
-    let rows = gpu.native_rows();
-    let asked = [m, kg, n, crate::native_upgrade::FP8_OUT_BF16];
-    let acts = Acts::new(m, kg);
-    let scale_words = (n as usize).div_ceil(128) * (kg as usize * 4 / 128);
-    let (x8, sx8) = (gpu.storage(u64::from(m * kg).max(1)), gpu.storage((acts.s8.len() as u64).max(1)));
-    gpu.write(&x8, &acts.q8);
-    gpu.write_f32(&sx8, &acts.s8);
-    let (wb, sb) = (gpu.storage(u64::from(n) * u64::from(kg)), gpu.storage(scale_words as u64));
-    gpu.write(&wb, &packed_e4m3(n as usize * kg as usize, 3));
-    gpu.write_f32(&sb, &block_scales(scale_words, 4));
+pub fn time_fp8_bf16_out(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade::Fp8Block) -> Vec<(String, f64, f64)> {
+    let [m, _, n] = params;
+    let problem = Fp8Problem::new(gpu, params, block);
     let timing = gpu.set_kernel_timing(true);
     let mut out = Vec::new();
-    for base in rows.iter().filter(|a| a.slow == crate::native_upgrade::FP8_KIND && (a.serves)(&params)) {
-        let Some(twin) = crate::native_upgrade::fp8_bf16_out_twin(base.kernel).and_then(|t| rows.iter().find(|a| a.kernel == t && (a.serves)(&asked))) else { continue };
+    for (base, twin, base_params, twin_params) in fp8_twins(gpu, params, block) {
         let (y32, y16) = (gpu.storage(u64::from(m) * u64::from(n)), gpu.storage((u64::from(m) * u64::from(n)).div_ceil(2)));
         // Base and twin alternate within each trial, so a clock the power cap has lowered by the one hurts the other as much.
-        let run = |a: &crate::native_upgrade::Active, y: &crate::DeviceBuffer| -> Option<f64> {
-            let steps: Vec<_> = (0..16).filter_map(|_| gpu.native_step_raw(a.id, &[&x8, &wb, &sx8, &sb, y], &params, (a.blocks)(&params, a.tile))).collect();
+        let run = |a: &crate::native_upgrade::Active, p: &[u32], y: &crate::DeviceBuffer| -> Option<f64> {
+            let steps: Vec<_> = (0..16).filter_map(|_| problem.step(gpu, a, p, y)).collect();
             gpu.reset_kernel_times();
             gpu.submit(&[], &steps);
             gpu.poll_wait();
@@ -969,8 +1019,8 @@ pub fn time_fp8_bf16_out(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, f64, f64)>
         };
         let (mut b, mut t) = (f64::MAX, f64::MAX);
         for _ in 0..6 {
-            b = b.min(run(base, &y32).unwrap_or(f64::MAX));
-            t = t.min(run(twin, &y16).unwrap_or(f64::MAX));
+            b = b.min(run(base, &base_params, &y32).unwrap_or(f64::MAX));
+            t = t.min(run(twin, &twin_params, &y16).unwrap_or(f64::MAX));
         }
         out.push((twin.kernel.to_owned(), b, t));
     }
@@ -986,21 +1036,22 @@ pub fn read_roof(gpu: &Gpu) -> Option<(f32, f32)> {
     gpu.set_kernel_timing(true).then(|| measure_read_roof(gpu)).flatten().map(|r| (r.gbs, r.floor_us))
 }
 
-/// [`check_fp8_shape`] with the timing on: every FP8 candidate serving `params` (`[m, k/4, n]`) timed on the weights cycled
-/// past the L2 as in a decode step, with the achieved weight bandwidth. For benches.
+/// [`check_fp8_shape`] with the timing on: every FP8 candidate serving `params` (`[m, k/4, n]`) on a weight scaled by `block`,
+/// timed on the weights cycled past the L2 as in a decode step, with the achieved weight bandwidth. For benches.
 #[doc(hidden)]
-pub fn time_fp8_shape(gpu: &Gpu, params: [u32; 3]) -> Vec<(String, Verdict)> {
-    time_fp8_candidates(gpu, params, "")
+pub fn time_fp8_shape(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade::Fp8Block) -> Vec<(String, Verdict)> {
+    time_fp8_candidates(gpu, params, block, "")
 }
 
 /// [`time_fp8_shape`] for the candidates whose name contains `only` (all of them when empty): a profiler run that must reach one kernel.
 #[doc(hidden)]
-pub fn time_fp8_candidates(gpu: &Gpu, params: [u32; 3], only: &str) -> Vec<(String, Verdict)> {
+pub fn time_fp8_candidates(gpu: &Gpu, params: [u32; 3], block: crate::native_upgrade::Fp8Block, only: &str) -> Vec<(String, Verdict)> {
     let [m, kg, n] = params;
+    let full = class_params((m, kg, n), Some(block));
     let cands: Vec<&crate::native_upgrade::Active> =
-        crate::native_upgrade::candidates(gpu.native_rows(), crate::native_upgrade::FP8_KIND, &params).filter(|a| a.kernel.contains(only)).collect();
+        crate::native_upgrade::candidates(gpu.native_rows(), crate::native_upgrade::FP8_KIND, &full).filter(|a| a.kernel.contains(only)).collect();
     let timing = gpu.set_kernel_timing(true);
-    let verdicts = time_class(gpu, &FP8, &cands, (m, kg, n), &Acts::new(m, kg), timing);
+    let verdicts = time_class(gpu, &FP8, &cands, (m, kg, n), Some(block), &Acts::new(m, kg), timing);
     gpu.set_kernel_timing(false);
     verdicts
 }
@@ -1187,7 +1238,7 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
         for class in Class::all(g) {
             let (m, kg, n) = class.problem(g);
             let moe = (slot == MOE_SLOT).then(|| MoeProblem::new(m, kg, n));
-            let params = moe.as_ref().map_or_else(|| vec![m, kg, n], |p| p.params().to_vec());
+            let params = moe.as_ref().map_or_else(|| class_params((m, kg, n), g.fp8), |p| p.params().to_vec());
             let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), kind, &params).collect();
             if cands.is_empty() {
                 continue;
@@ -1207,7 +1258,7 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
                 if !acts.as_ref().is_some_and(|a| a.m == m && a.kg == kg) {
                     acts = Some(Acts::new(m, kg));
                 }
-                time_class(gpu, g, &cands, (m, kg, n), acts.as_ref().expect("built above"), timing)
+                time_class(gpu, g, &cands, (m, kg, n), g.fp8, acts.as_ref().expect("built above"), timing)
             };
             let mut best: Option<(&str, f64)> = None;
             for (name, v) in &results {
@@ -1240,14 +1291,26 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
 /// Run and time each candidate on one synthetic problem `(m, kg, n)` of grid `g`, over the activations `acts`
 /// (`m` rows, `kg * 4` wide). A candidate is handed the activation form it declares ([`Input`]) and judged by the
 /// admission rule ([`admit`]) before it is timed.
-fn time_class(gpu: &Gpu, g: &Grid, cands: &[&crate::native_upgrade::Active], (m, kg, n): (u32, u32, u32), acts: &Acts, timing: bool) -> Vec<(String, Verdict)> {
+#[allow(clippy::too_many_arguments)]
+fn time_class(
+    gpu: &Gpu,
+    g: &Grid,
+    cands: &[&crate::native_upgrade::Active],
+    (m, kg, n): (u32, u32, u32),
+    fp8: Option<crate::native_upgrade::Fp8Block>,
+    acts: &Acts,
+    timing: bool,
+) -> Vec<(String, Verdict)> {
     debug_assert!(acts.m == m && acts.kg == kg);
     let k = kg * 4;
-    // Scales per weight: a row of int8 codes holds `k / 32`, an FP8 weight one per 128 x 128 block.
+    // Scales per weight: a row of int8 codes holds `k / 32`, an FP8 weight one per `bn x bk` block.
     let groups = (k / 32) as usize;
-    let scale_words = if g.fp8 { (n as usize).div_ceil(128) * (k as usize / 128) } else { n as usize * groups };
-    let w = if g.fp8 { packed_e4m3(n as usize * kg as usize, 3) } else { packed_i8(n as usize * kg as usize, 3) };
-    let sw = if g.fp8 { block_scales(scale_words, 4) } else { scales(scale_words, 4) };
+    let scale_words = match fp8 {
+        Some(block) => fp8_scale_words(n, k, block),
+        None => n as usize * groups,
+    };
+    let w = if fp8.is_some() { packed_e4m3(n as usize * kg as usize, 3) } else { packed_i8(n as usize * kg as usize, 3) };
+    let sw = if fp8.is_some() { block_scales(scale_words, 4) } else { scales(scale_words, 4) };
     let xq = gpu.storage(u64::from(m * kg));
     let sxb = gpu.storage((m as usize * groups) as u64);
     let xb = gpu.storage(u64::from(m) * u64::from(kg) * 2);
@@ -1276,7 +1339,7 @@ fn time_class(gpu: &Gpu, g: &Grid, cands: &[&crate::native_upgrade::Active], (m,
     let out = gpu.storage(u64::from(m) * u64::from(n));
     let poison = vec![f32::NAN; m as usize * n as usize];
     let positions = sample_positions(m, n);
-    let stored = Stored { w: &w, sw: &sw, kg, fp8: g.fp8 };
+    let stored = Stored { w: &w, sw: &sw, kg, fp8 };
     // The reference and, per input form, the error of rounding the inputs to it: computed once per form.
     let reference: Vec<(f64, f64)> = positions.iter().map(|&(r, c)| dot(acts, &stored, None, r, c)).collect();
     let mut resolution: Vec<(Input, Errors)> = Vec::new();
@@ -1290,7 +1353,7 @@ fn time_class(gpu: &Gpu, g: &Grid, cands: &[&crate::native_upgrade::Active], (m,
         rms: F32_EPS * (reference.iter().map(|(_, abs)| abs * abs).sum::<f64>() / reference.len() as f64).sqrt(),
         max: F32_EPS * reference.iter().fold(0.0f64, |a, (_, abs)| a.max(*abs)),
     };
-    let params = [m, kg, n];
+    let params = class_params((m, kg, n), fp8);
     let mut results = Vec::new();
     for a in cands {
         let blocks = (a.blocks)(&params, a.tile);
@@ -1424,7 +1487,7 @@ fn time_moe_class(gpu: &Gpu, cands: &[&crate::native_upgrade::Active], p: &MoePr
     gpu.write_f32(&sb, &sw);
     let out = gpu.storage(u64::from(slots) * u64::from(n));
     let poison = vec![f32::NAN; slots as usize * n as usize];
-    let stored = Stored { w: &w, sw: &sw, kg, fp8: false };
+    let stored = Stored { w: &w, sw: &sw, kg, fp8: None };
     let positions = p.positions();
     let at = |slot: u32, col: u32| (slot / p.xdiv, p.expert(slot) * n + col);
     let reference: Vec<(f64, f64)> = positions.iter().map(|&(s, c)| { let (r, row) = at(s, c); dot(&acts, &stored, None, r, row) }).collect();
@@ -1807,7 +1870,7 @@ mod tests {
         let (m, kg, n) = (4u32, 64u32, 40u32);
         let acts = Acts::new(m, kg);
         let (w, sw) = (packed_i8(n as usize * kg as usize, 3), scales(n as usize * kg as usize / 8, 4));
-        let stored = Stored { w: &w, sw: &sw, kg, fp8: false };
+        let stored = Stored { w: &w, sw: &sw, kg, fp8: None };
         let positions = sample_positions(m, n);
         let reference: Vec<(f64, f64)> = positions.iter().map(|&(r, c)| dot(&acts, &stored, None, r, c)).collect();
         let diff = |f: &dyn Fn(u32, u32) -> f64| Errors::of(&positions.iter().zip(&reference).map(|(&(r, c), (t, _))| (f(r, c) - t).abs()).collect::<Vec<_>>());

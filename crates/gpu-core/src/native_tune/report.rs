@@ -122,7 +122,10 @@ pub(crate) fn cost(slot: &str, class: Class) -> Cost {
     }
     // Weights once with their scales; the activations in the narrowest form any candidate reads (one byte an element,
     // a scale per group); the fp32 output.
-    let (weight_scales, act_group) = if g.fp8 { ((n / 128.0).ceil() * (k / 128.0) * 4.0, 128.0) } else { (n * k / 32.0 * 4.0, 32.0) };
+    let (weight_scales, act_group) = match g.fp8 {
+        Some((bn, bk)) => ((n / f64::from(bn)).ceil() * (k / f64::from(bk)).ceil() * 4.0, 128.0),
+        None => (n * k / 32.0 * 4.0, 32.0),
+    };
     let bytes = n * k + weight_scales + m * k * (1.0 + 4.0 / act_group) + m * n * 4.0;
     Cost { bytes, ops: 2.0 * m * n * k, compute: !g.streams(m as u32) }
 }

@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! The gate for the native candidates of the FP8 linear (`matmul_fp8_dq_stream_*` for decode batches up to 128 rows,
-//! `matmul_fp8_dq_wgmma` for the Hopper rounds): E4M3 weight bytes times their 128 x 128 block scale become bf16 in
-//! registers (or shared memory), the activations are bf16 rows, the accumulation is one f32 sum across K.
+//! `matmul_fp8_dq_wgmma` for the Hopper rounds, `matmul_fp8_dq_mma*` for the rounds of any device with bf16 tensor cores
+//! and any scale block): E4M3 weight bytes times their block scale (128 x 128, or the weight's own, such as DeepSeek V4.1's
+//! 32 x 32) become bf16 in registers (or shared memory), the activations are bf16 rows, the accumulation is one f32 sum
+//! across K.
 //!
 //! Swedish Embedded AB implements tensor-core inference kernels for FP8 checkpoints for its clients. If your team needs
 //! expertise in serving FP8 releases natively on Hopper without converting them, you can procure our services by sending
@@ -28,18 +30,119 @@ fn is_cuda_hopper(gpu: &Gpu) -> bool {
     gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::WGMMA_MIN_CC)
 }
 
+/// Whether this is a CUDA device with warp-level bf16 tensor cores (compute capability 8.0): the floor of the block-generic
+/// dequantising GEMM (`matmul_fp8_dq_mma*`), the FP8 candidate of a device without warpgroup MMA.
+fn is_cuda_sm80(gpu: &Gpu) -> bool {
+    gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC)
+}
+
 /// Every candidate that serves a shape passes the admission rule on it. Returns the candidates that served some shape.
 fn admitted_everywhere(gpu: &Gpu, shapes: &[[u32; 3]]) -> std::collections::BTreeSet<String> {
+    admitted_everywhere_at(gpu, shapes, gpu_core::FP8_BLOCK_128)
+}
+
+/// [`admitted_everywhere`] on weights scaled by `block`.
+fn admitted_everywhere_at(gpu: &Gpu, shapes: &[[u32; 3]], block: gpu_core::Fp8Block) -> std::collections::BTreeSet<String> {
     let mut seen = std::collections::BTreeSet::new();
     for &params in shapes {
-        let verdicts = gpu_core::native_check_fp8_shape(gpu, params);
-        assert!(!verdicts.is_empty(), "no FP8 candidate serves m={} kg={} n={}", params[0], params[1], params[2]);
+        let verdicts = gpu_core::native_check_fp8_shape(gpu, params, block);
+        assert!(!verdicts.is_empty(), "no FP8 candidate serves m={} kg={} n={} at block {block:?}", params[0], params[1], params[2]);
         for (name, v) in &verdicts {
             seen.insert(name.clone());
-            assert!(!matches!(v, NativeVerdict::Rejected(_)), "{name} at m={} kg={} n={}: {v:?}", params[0], params[1], params[2]);
+            assert!(!matches!(v, NativeVerdict::Rejected(_)), "{name} at m={} kg={} n={} block {block:?}: {v:?}", params[0], params[1], params[2]);
         }
     }
     seen
+}
+
+/// The block-generic dequantising GEMM passes the admission rule at the checkpoint convention's 128 x 128 blocks and at
+/// DeepSeek V4.1's 32 x 32 (and at a band of 96 rows by 32 columns, a geometry no release uses, to keep the band and column
+/// indices apart), on ragged shapes: rows at every edge of its 128-row tile and of its warps' 64, a last band of weight rows
+/// short of 128 and of 32, K of one 64-deep k-tile, of a ragged last scale block (K = 192 at 128-wide blocks) and of many. A
+/// geometry the kernel cannot read (a band that splits a warp's 32 rows) is served by no candidate, so its product stays on
+/// the portable path.
+#[test]
+fn the_sm80_gemm_passes_the_admission_rule_on_ragged_shapes_at_both_block_sizes() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda_sm80(&gpu) {
+        brain_testutil::skip_unavailable("the dequantising FP8 GEMM is registered for a CUDA device with bf16 tensor cores (compute capability 8.0)");
+        return;
+    }
+    let mut shapes = Vec::new();
+    // Weight rows from the 4096 the GEMM serves at least, with ragged last bands of 17, 33 and 1 rows.
+    for m in [33u32, 64, 65, 127, 128, 129, 255, 300, 1000, 1024] {
+        for (kg, n) in [(16u32, 4113u32), (48, 4129), (160, 4096), (160, 4225), (1280, 5120)] {
+            shapes.push([m, kg, n]);
+        }
+    }
+    for block in [gpu_core::FP8_BLOCK_128, (32, 32), (96, 32)] {
+        let served = admitted_everywhere_at(&gpu, &shapes, block);
+        assert!(served.contains("matmul_fp8_dq_mma_o2"), "the GEMM served none of the shapes at block {block:?}: {served:?}");
+        if block != gpu_core::FP8_BLOCK_128 {
+            assert!(served.iter().all(|k| k.starts_with("matmul_fp8_dq_mma")), "only the block-generic GEMM reads a {block:?} block: {served:?}");
+        }
+    }
+    for block in [(16u32, 32u32), (32, 8)] {
+        assert!(gpu_core::native_check_fp8_shape(&gpu, [300, 1280, 4224], block).is_empty(), "a {block:?} block is served by no candidate");
+    }
+    // A decode row, a round past 1024 rows and a narrow weight of a 32 x 32-scaled weight: no candidate, the portable path keeps them.
+    for params in [[8u32, 1280, 4224], [1025, 1280, 4224], [300, 1280, 2048]] {
+        assert!(gpu_core::native_check_fp8_shape(&gpu, params, (32, 32)).is_empty(), "{params:?}");
+    }
+}
+
+/// The bf16-output twins of the block-generic GEMM store their bases' f32 rows rounded to bf16, at both block sizes.
+#[test]
+fn the_sm80_gemm_bf16_output_twins_store_their_bases_rows_rounded_to_bf16() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda_sm80(&gpu) {
+        brain_testutil::skip_unavailable("the dequantising FP8 GEMM is registered for a CUDA device with bf16 tensor cores (compute capability 8.0)");
+        return;
+    }
+    for block in [gpu_core::FP8_BLOCK_128, (32, 32)] {
+        let mut seen = std::collections::BTreeSet::new();
+        for m in [33u32, 129, 300] {
+            for (kg, n) in [(16u32, 4114u32), (160, 4226), (1280, 5120)] {
+                for (twin, differ) in gpu_core::native_check_fp8_bf16_out(&gpu, [m, kg, n], block) {
+                    assert_eq!(differ, 0, "{twin} at m={m} kg={kg} n={n} block {block:?}: {differ} elements differ from the base rounded to bf16");
+                    seen.insert(twin);
+                }
+            }
+        }
+        assert!(seen.contains("matmul_fp8_dq_mma_o2_bf16o"), "the twin served none of the shapes at block {block:?}: {seen:?}");
+    }
+}
+
+/// Device time and tensor-core rate of the block-generic dequantising GEMM at prefill rounds of a 27B's gate/up, attention and
+/// down projections (`(rows, K, N)`) and DeepSeek V4.1's (hidden 7168, query up-projection 1536 -> 24576), at both
+/// block sizes, timed as the autotuner times a class (median launch on one weight copy) (`#[ignore]`: a measurement). The
+/// portable path's time and the vendor bf16 GEMM's are `model`'s `fp8_scale_blocks::fp8_prefill_against_the_portable_path`.
+///
+/// ```text
+/// make test/one P=brain-gpu-core T=it ARGS="--ignored --nocapture --test-threads=1 fp8_sm80_gemm_device_time_at_prefill_rounds"
+/// ```
+#[test]
+#[ignore]
+fn fp8_sm80_gemm_device_time_at_prefill_rounds() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda_sm80(&gpu) {
+        brain_testutil::skip_unavailable("the dequantising FP8 GEMM is registered for a CUDA device with bf16 tensor cores (compute capability 8.0)");
+        return;
+    }
+    // The slot serves it up to 1024 rows of at least 4096 weight rows (`gpu_core::native_upgrade::FP8_DQ_MMA_MAX_ROWS`); past
+    // them the portable path is faster (`model`'s `fp8_prefill_against_the_portable_path` times both).
+    for (m, k, n) in [(1024u32, 5120u32, 17408u32), (1024, 5120, 5120), (1024, 17408, 5120), (256, 5120, 17408), (1024, 2048, 7168), (1024, 1536, 24576)] {
+        for block in [gpu_core::FP8_BLOCK_128, (32, 32)] {
+            for (name, v) in gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], block, "dq_mma") {
+                match v {
+                    NativeVerdict::Timed { us, .. } => {
+                        println!("m={m:<5} K={k:<6} N={n:<6} block {:>3}x{:<3} {name:24} {us:9.1} us {:7.1} TFLOP/s", block.0, block.1, 2.0 * f64::from(m) * f64::from(k) * f64::from(n) / us / 1e6)
+                    }
+                    NativeVerdict::Rejected(why) => println!("m={m:<5} K={k:<6} N={n:<6} block {block:?} {name:24} REJECTED {why}"),
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -144,7 +247,7 @@ fn the_bf16_output_twins_store_their_bases_rows_rounded_to_bf16() {
     let mut seen = std::collections::BTreeSet::new();
     for m in [33u32, 127, 129, 300, 768, 1000] {
         for (kg, n) in [(32u32, 18u32), (32, 128), (160, 130), (1280, 264), (1280, 5120), (4352, 1032)] {
-            for (twin, differ) in gpu_core::native_check_fp8_bf16_out(&gpu, [m, kg, n]) {
+            for (twin, differ) in gpu_core::native_check_fp8_bf16_out(&gpu, [m, kg, n], gpu_core::FP8_BLOCK_128) {
                 assert_eq!(differ, 0, "{twin} at m={m} kg={kg} n={n}: {differ} elements differ from the base rounded to bf16");
                 seen.insert(twin);
             }
@@ -169,7 +272,7 @@ fn fp8_decode_bandwidth() {
     println!("read roof (GB/s, launch floor us): {:?}", gpu_core::native_read_roof(&gpu));
     for (label, k, n) in [("gate/up 5120x34816", 5120u32, 34816u32), ("gate 5120x17408", 5120, 17408), ("down 17408x5120", 17408, 5120), ("qkv 5120x10240", 5120, 10240), ("out 6144x5120", 6144, 5120)] {
         for m in [1u32, 4, 16] {
-            for (name, v) in gpu_core::native_time_fp8_shape(&gpu, [m, k / 4, n]) {
+            for (name, v) in gpu_core::native_time_fp8_shape(&gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128) {
                 println!("{label:22} m={m:<3} {name:28} {v:?}");
             }
         }
@@ -194,7 +297,7 @@ fn fp8_batch_and_prefill_rate() {
     for rows in [&[1u32, 4, 8, 16, 32, 48, 64][..], &[512, 768, 2048, 8192][..]] {
         for (label, k, n) in shapes {
             for &m in rows {
-                for (name, v) in gpu_core::native_time_fp8_shape(&gpu, [m, k / 4, n]) {
+                for (name, v) in gpu_core::native_time_fp8_shape(&gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128) {
                     println!("{label:22} m={m:<5} {name:28} {v:?}");
                 }
             }
@@ -217,7 +320,7 @@ fn fp8_qkvz_one_product_against_two() {
         return;
     }
     let best = |m: u32, n: u32| {
-        gpu_core::native_time_fp8_shape(&gpu, [m, 5120 / 4, n])
+        gpu_core::native_time_fp8_shape(&gpu, [m, 5120 / 4, n], gpu_core::FP8_BLOCK_128)
             .into_iter()
             .filter_map(|(name, v)| match v {
                 NativeVerdict::Timed { us, gbs, .. } => Some((us, gbs, name)),
@@ -265,7 +368,7 @@ fn fp8_class_widths() {
     }
     for m in [16u32, 32, 64] {
         for n in [1024u32, 6144, 10240, 12288, 16384, 17408] {
-            let mut timed: Vec<(f64, String)> = gpu_core::native_time_fp8_shape(&gpu, [m, 5120 / 4, n])
+            let mut timed: Vec<(f64, String)> = gpu_core::native_time_fp8_shape(&gpu, [m, 5120 / 4, n], gpu_core::FP8_BLOCK_128)
                 .into_iter()
                 .filter_map(|(name, v)| match v {
                     NativeVerdict::Timed { us, .. } => Some((us, name)),
@@ -296,7 +399,7 @@ fn fp8_prefill_tflops() {
     for m in [768u32, 2048, 4096, 8192, 31000] {
         for (label, k, n) in shapes {
             let flops = 2.0 * f64::from(m) * f64::from(k) * f64::from(n);
-            for (name, v) in gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], "tma") {
+            for (name, v) in gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128, "tma") {
                 match v {
                     gpu_core::NativeVerdict::Timed { us, .. } => println!("{label:20} m={m:<6} {name:28} {us:9.1} us {:7.1} TFLOPS", flops / us / 1e6),
                     gpu_core::NativeVerdict::Rejected(why) => println!("{label:20} m={m:<6} {name:28} REJECTED {why}"),
@@ -322,7 +425,7 @@ fn fp8_bf16_out_rate() {
     let shapes = [("gate/up 5120x34816", 5120u32, 34816u32), ("gate 5120x17408", 5120, 17408), ("down 17408x5120", 17408, 5120), ("qkv 5120x10240", 5120, 10240), ("out 6144x5120", 6144, 5120)];
     for m in [640u32, 768, 2048, 4096, 8192] {
         for (label, k, n) in shapes {
-            for (twin, base, bf16) in gpu_core::native_time_fp8_bf16_out(&gpu, [m, k / 4, n]) {
+            for (twin, base, bf16) in gpu_core::native_time_fp8_bf16_out(&gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128) {
                 println!("{label:20} m={m:<5} {twin:34} f32 out {base:8.1} us   bf16 out {bf16:8.1} us   {:+.1} %", 100.0 * (bf16 / base - 1.0));
             }
         }
@@ -340,7 +443,7 @@ fn fp8_one_candidate() {
         brain_testutil::skip_unavailable("the FP8 candidates are registered for a CUDA device with warpgroup tensor cores");
         return;
     }
-    for (name, v) in gpu_core::native_time_fp8_candidates(&gpu, SHAPE, CANDIDATE) {
+    for (name, v) in gpu_core::native_time_fp8_candidates(&gpu, SHAPE, gpu_core::FP8_BLOCK_128, CANDIDATE) {
         println!("{name:28} {v:?}");
     }
 }
@@ -364,7 +467,7 @@ fn swap_tma_back_to_back_stress() {
     for (k, n) in [(5120u32, 34816u32), (5120, 17408), (5120, 14336), (17408, 16384), (5120, 16384)] {
         for round in 0..30u32 {
             for m in [1u32, 2, 4, 8, 16, 17, 24, 32, 48, 64] {
-                let _ = gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], "swap_tma");
+                let _ = gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128, "swap_tma");
             }
             if round % 10 == 0 {
                 eprintln!("swap_tma_back_to_back_stress: k={k} n={n} round {round}");
@@ -392,7 +495,7 @@ fn prefill_tma_back_to_back_stress() {
     for round in 0..20u32 {
         for m in [768u32, 2048, 4096, 8192, 129, 2300] {
             for (k, n) in shapes {
-                let _ = gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], "tma");
+                let _ = gpu_core::native_time_fp8_candidates(&gpu, [m, k / 4, n], gpu_core::FP8_BLOCK_128, "tma");
             }
         }
         eprintln!("prefill_tma_back_to_back_stress: round {round}");

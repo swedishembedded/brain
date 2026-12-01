@@ -59,6 +59,7 @@ mod flash_gqa_train;
 mod flash_gqa_workgroup_bytes;
 mod folded_source;
 mod fp8_row_windows;
+mod fp8_scale_blocks;
 mod gdn_chunk_bwd;
 mod gdn_chunk_fwd;
 mod gdn_chunk_fwd_fast;

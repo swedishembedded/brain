@@ -252,7 +252,7 @@ fn kernel_times_against_fp8() {
                 let name = format!("native:matmul_nvfp4_mma{}", match m { 0..=8 => 8, 9..=16 => 16, 17..=32 => 32, _ => 64 });
                 time(which, &[m as u32, k as u32, n as u32, 0, 0, 0.0071f32.to_bits(), 0, 0], &|i| vec![xb.clone(), ws[i].clone(), ss[i].clone(), y.clone()], &name)
             }).flatten();
-            let verdicts = gpu_core::native_time_fp8_shape(&gpu, [m as u32, (k / 4) as u32, n as u32]);
+            let verdicts = gpu_core::native_time_fp8_shape(&gpu, [m as u32, (k / 4) as u32, n as u32], gpu_core::FP8_BLOCK_128);
             if verdicts.is_empty() { eprintln!("no FP8 candidate times {m} x {k} x {n}"); }
             for (name, v) in &verdicts { eprintln!("   fp8 {name}: {v:?}"); }
             let mmae = (m <= 32).then(|| {

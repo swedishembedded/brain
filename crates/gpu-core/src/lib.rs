@@ -347,7 +347,7 @@ mod gdn_prefill_tune;
 
 /// Native kernels a model asks for by name - see [`native_upgrade::Fused`].
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_upgrade::{native_kernels_enabled, set_native_kernels, Fused, BF16_GEMV_SPLITK_MAX_ROWS};
+pub use native_upgrade::{fp8_block_generic, fp8_params, native_kernels_enabled, set_native_kernels, Fp8Block, Fused, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128};
 pub use upgrade::set_kernel_upgrade;
 /// The form an FP8-weight linear's chosen candidate reads its activations in ([`Gpu::fp8_linear_act`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1410,9 +1410,10 @@ mod native_facade {
             self.native_upgrades.iter().any(|a| a.slow == crate::native_upgrade::FP8_KIND)
         }
 
-        /// The step for an FP8-weight linear (E4M3 bytes with a 128 x 128 block scale) on the candidate the tuned table
-        /// names for the shape class: `bufs` are the bf16 activation rows, the weight bytes, the block scales and the
-        /// output (`offsets` their windows), `params` is `[m, k/4, n]`. With the name the backend times it under. `None`
+        /// The step for an FP8-weight linear (E4M3 bytes with a block scale) on the candidate the tuned table names for the
+        /// shape class, among those that serve the weight's scale block: `bufs` are the bf16 activation rows, the weight
+        /// bytes, the block scales and the output (`offsets` their windows), `params` is [`crate::fp8_params`]
+        /// (`[m, k/4, n, 0, bn, bk]`). With the name the backend times it under. `None`
         /// when no candidate serves the dispatch (a shape outside every candidate, a binding off their alignment): the
         /// caller keeps the tile decode. `out` is the element type of the output binding: with
         /// [`crate::ActPrecision::Bf16`] the chosen candidate's bf16-output twin writes `[m, n]` bf16 rows (the output window
@@ -1429,7 +1430,8 @@ mod native_facade {
                 // The candidate the tuned table names for this class, in its bf16-output form; a candidate without one (the
                 // streaming GEMVs of the decode regime, whose outputs are small) leaves the product to the f32 output.
                 let twin = crate::native_upgrade::fp8_bf16_out_twin(a.kernel)?;
-                let asked = [params[0], params[1], params[2], crate::native_upgrade::FP8_OUT_BF16];
+                let mut asked = params.to_vec();
+                *asked.get_mut(3)? = crate::native_upgrade::FP8_OUT_BF16;
                 a = rows.iter().find(|t| t.kernel == twin && (t.serves)(&asked) && offsets.iter().all(|&(off, _)| off % t.align_words == 0))?;
             }
             let step = self.be().step_native_sliced(a.id, bufs, offsets, params, (a.blocks)(params, a.tile))?;
@@ -1437,7 +1439,7 @@ mod native_facade {
         }
 
         /// The activation form the candidate this device's tuned table names for an FP8-weight linear (`params` =
-        /// `[m, k/4, n]`) reads, or `None` when no candidate serves the shape: the caller prepares that form (the bf16
+        /// [`crate::fp8_params`]) reads, or `None` when no candidate serves the shape: the caller prepares that form (the bf16
         /// rows, or the E4M3 rows with their scales) and hands it to [`Self::fp8_linear_step`].
         pub fn fp8_linear_act(&self, params: &[u32]) -> Option<crate::Fp8Act> {
             let tuned = self.tuned_fp8.get().and_then(|t| t.as_deref());

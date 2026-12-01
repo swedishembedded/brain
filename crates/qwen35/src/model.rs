@@ -1704,7 +1704,7 @@ impl Fusion {
             && cfg.d_model.is_multiple_of(block)
             && self.part_rows(cfg).iter().all(|n| n % block == 0)
             // Every part's window binds its own scales: each part must start where they may be read from.
-            && self.part_rows(cfg).iter().scan(0u32, |first, &rows| Some((std::mem::replace(first, *first + rows), rows))).all(|(first, rows)| rows == 0 || model::ops::fp8_window_scales_aligned(first, cfg.d_model))
+            && self.part_rows(cfg).iter().scan(0u32, |first, &rows| Some((std::mem::replace(first, *first + rows), rows))).all(|(first, rows)| rows == 0 || model::ops::fp8_window_scales_aligned(first, cfg.d_model, block))
     }
 }
 
