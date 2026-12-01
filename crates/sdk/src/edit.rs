@@ -410,7 +410,9 @@ impl ModelEditor {
         let prefixes: Vec<Vec<u32>> = PREFIXES.iter().map(|p| tok.encode(p)).collect();
         std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
 
-        let weights_digest = crate::finetune::digest(&weights)?;
+        // The digest that names a base, a checkpoint file's or a directory's (its config and weight files, in name
+        // order): what a saved second moment is matched against.
+        let weights_digest = brain_modelstore::fetch::base_digest(&weights).map_err(|e| Error::Backend(format!("{}: {e}", weights.display())))?;
         let saved = self.statistics.as_deref().map(|p| Moments::load(p).map_err(Error::Backend)).transpose()?;
         if let Some(m) = &saved {
             if m.source.weights != weights_digest {
