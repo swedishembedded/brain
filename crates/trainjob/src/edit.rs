@@ -44,6 +44,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("preservation", ParamType::Float, "a fixed weight for keeping preserved outputs, instead of the one `write_share` calibrates").min(0.0))
         .param(ParamSpec::new("group", ParamType::Int, "associations solved together; later groups keep the earlier ones in place (0: all at once)").min(0.0).step(1.0).implied_default(json!(0)))
         .param(ParamSpec::new("target_steps", ParamType::Int, "steps of the representation search").min(1.0).max(1000.0).step(1.0).implied_default(json!(40)))
+        .param(ParamSpec::new("target_margin", ParamType::Float, "the probability every target token of every searched sequence must reach before an insertion's search stops").min(0.5).max(1.0).implied_default(json!(0.9)))
         .param(ParamSpec::new("target_clamp", ParamType::Float, "the largest representation change, as a share of the residual's norm").min(0.0).max(100.0).implied_default(json!(1.5)))
         .param(ParamSpec::new("install_as", ParamType::Str, "also fold the edit into the base and install the edited model in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)"))
         .param(crate::consolidate::allow_cpu_param())
@@ -65,6 +66,7 @@ pub struct Params {
     pub group: Option<usize>,
     pub target_steps: Option<u32>,
     pub target_clamp: Option<f32>,
+    pub target_margin: Option<f64>,
     pub install_as: Option<String>,
     pub allow_cpu: bool,
 }
@@ -166,6 +168,9 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     }
     if let Some(c) = p.target_clamp {
         editor = editor.target_clamp(c);
+    }
+    if let Some(m) = p.target_margin {
+        editor = editor.target_margin(m);
     }
     let mut stages = 0;
     let outcome = editor

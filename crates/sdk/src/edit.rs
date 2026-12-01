@@ -400,6 +400,13 @@ impl ModelEditor {
         self
     }
 
+    /// The probability every target token of every sequence of an insertion's search must reach before it stops
+    /// (default 0.9): the margin above one half that keeps a target holding once the solves have written it.
+    pub fn target_margin(mut self, probability: f64) -> Self {
+        self.settings.target_margin = probability;
+        self
+    }
+
     /// The largest representation change the target search may make, as a share of the residual's norm (default 1.5).
     pub fn target_clamp(mut self, share: f32) -> Self {
         self.settings.target_clamp = share;

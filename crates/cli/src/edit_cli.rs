@@ -46,6 +46,9 @@ brain edit BASE --fold ADAPTER --out DIR
   --group N          associations solved together; later groups keep the
                      earlier ones in place (default 0: all at once).
   --target-steps N   steps of the representation search (default 40).
+  --target-margin P  the probability every target token of every searched
+                     sequence must reach before an insertion's search stops
+                     (default 0.9).
   --target-clamp F   the largest representation change, as a share of the
                      residual's norm (default 1.5).
   --donor DONOR      instead of associations: what DONOR (the base fine-tuned,
@@ -79,6 +82,7 @@ struct Args {
     group: Option<usize>,
     target_steps: Option<u32>,
     target_clamp: Option<f32>,
+    target_margin: Option<f64>,
     models_dir: Option<String>,
     merge: bool,
     donor: Option<String>,
@@ -111,6 +115,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--group" => a.group = Some(number(&need(&mut i, "--group")?, "--group")?),
             "--target-steps" => a.target_steps = Some(number(&need(&mut i, "--target-steps")?, "--target-steps")?),
             "--target-clamp" => a.target_clamp = Some(number(&need(&mut i, "--target-clamp")?, "--target-clamp")?),
+            "--target-margin" => a.target_margin = Some(number(&need(&mut i, "--target-margin")?, "--target-margin")?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
             "--donor" => a.donor = Some(need(&mut i, "--donor")?),
@@ -160,6 +165,9 @@ fn editor(a: &Args) -> brain::ModelEditor {
     }
     if let Some(c) = a.target_clamp {
         e = e.target_clamp(c);
+    }
+    if let Some(m) = a.target_margin {
+        e = e.target_margin(m);
     }
     if let Some(d) = &a.models_dir {
         e = e.models_dir(d.clone());

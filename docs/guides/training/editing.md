@@ -132,6 +132,7 @@ brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/conso
 | `--preservation W` | calibrated | a fixed weight for keeping preserved outputs instead |
 | `--group N` | 0 (all at once) | associations solved together; later groups keep the earlier ones in place |
 | `--target-steps N` | 40 | steps of the representation search |
+| `--target-margin P` | 0.9 | the probability every target token of every searched sequence must reach before an insertion's search stops |
 | `--target-clamp F` | 1.5 | the largest representation change, as a share of the residual's norm |
 | `--merge` | off | also write the edited model as a checkpoint |
 
