@@ -2502,13 +2502,21 @@ fn grouped_fwd(
         scratch.cap
     );
 
-    // Host-known upper bound on the M-dimension tile grid (matmul_reg3_
-    // grouped.wgsl's own doc derives it): ceil(count_e/BM) <= count_e/BM + 1
-    // for every expert, so the sum over experts is bounded without ever
-    // knowing any individual count_e.
-    let worst_case_tiles = e + compacted.div_ceil(GROUP_GEMM_BM);
-
     let mut steps = Vec::new();
+    grouped_route(g, ids, shape, x, gate, scratch, &mut steps);
+    let layout = GroupLayout { row_start: &scratch.row_start, row_count: &scratch.row_count, tile_start: &scratch.tile_start, experts: e, rows: compacted };
+    let work = GroupWork { gate_pre: &scratch.gate_pre, up: &scratch.up, h: &scratch.h, fused: scratch.fused };
+    grouped_experts(g, ids, act, (d, ff), &layout, &scratch.x_compact, &work, banks, &scratch.expert_out, &mut steps);
+    steps.push(grouped_combine(g, ids, shape, gate, scratch, &scratch.expert_out, out));
+    steps
+}
+
+/// The routing half of [`expert_fwd_grouped`]: per-row top-k ids, per-expert counts and their scanned row and tile
+/// offsets, the row permutation and its inverse, and `x`'s rows gathered expert by expert into `scratch.x_compact`
+/// (in expert order, then row order within an expert).
+fn grouped_route(g: &Gpu, ids: &GroupedExpertFwdIds, shape: &MoeShape, x: &DeviceBuffer, gate: &DeviceBuffer, scratch: &GroupedExpertScratch, steps: &mut Vec<Step>) {
+    let (d, e, rows, top_k) = (shape.d_model, shape.n_experts, shape.rows, shape.top_k);
+    let compacted = rows * top_k;
     steps.push(g.step(ids.router_topk_compact, &[gate, &scratch.top_ids], &[rows, e, top_k], rows));
     steps.push(g.step(
         ids.group_counts,
@@ -2517,8 +2525,8 @@ fn grouped_fwd(
         e,
     ));
     let scan = gpu_core::sort::ScanKernels { scan_block: ids.scan_block, scan_add: ids.scan_add };
-    gpu_core::sort::record_scan(g, &scan, &scratch.row_start, e as usize, &scratch.row_scan, &mut steps);
-    gpu_core::sort::record_scan(g, &scan, &scratch.tile_start, e as usize, &scratch.tile_scan, &mut steps);
+    gpu_core::sort::record_scan(g, &scan, &scratch.row_start, e as usize, &scratch.row_scan, steps);
+    gpu_core::sort::record_scan(g, &scan, &scratch.tile_start, e as usize, &scratch.tile_scan, steps);
     steps.push(g.step(
         ids.perm_emit,
         &[gate, &scratch.top_ids, &scratch.row_start, &scratch.perm, &scratch.pos_for_slot],
@@ -2526,33 +2534,76 @@ fn grouped_fwd(
         e,
     ));
     steps.push(g.step(ids.gather, &[&scratch.perm, x, &scratch.x_compact], &[d, compacted], compacted * d));
+}
 
+/// Where each expert's rows sit in a compacted, expert-ordered row block: `row_start`/`row_count`/`tile_start` per
+/// expert (`u32`, `experts` of each), over at most `rows` rows in all.
+struct GroupLayout<'a> {
+    row_start: &'a DeviceBuffer,
+    row_count: &'a DeviceBuffer,
+    tile_start: &'a DeviceBuffer,
+    experts: u32,
+    rows: u32,
+}
+
+/// The intermediate projections of a grouped expert pass, sized for the layout's rows.
+struct GroupWork<'a> {
+    gate_pre: &'a DeviceBuffer,
+    up: &'a DeviceBuffer,
+    h: &'a DeviceBuffer,
+    /// `gate_pre` holds the fused `[rows, 2 * moe_ff]` gate/up projection.
+    fused: bool,
+}
+
+/// The expert half of [`expert_fwd_grouped`]: every expert's gate/up projection, activation and down projection over
+/// its own rows of `x_in` (laid out as `layout` says), one grouped GEMM per projection, the unweighted outputs into
+/// `out` row for row. `dims` is `(d_model, moe_ff)`; `banks` are the experts' weights back to back, expert `i` of the
+/// layout reading bank slot `i`.
+#[allow(clippy::too_many_arguments)]
+fn grouped_experts(
+    g: &Gpu,
+    ids: &GroupedExpertFwdIds,
+    act: GroupedAct,
+    dims: (u32, u32),
+    layout: &GroupLayout,
+    x_in: &DeviceBuffer,
+    work: &GroupWork,
+    banks: (&DeviceBuffer, Option<&DeviceBuffer>, &DeviceBuffer),
+    out: &DeviceBuffer,
+    steps: &mut Vec<Step>,
+) {
+    let (d, ff) = dims;
+    let (e, compacted) = (layout.experts, layout.rows);
+    // Host-known upper bound on the M-dimension tile grid (matmul_reg3_
+    // grouped.wgsl's own doc derives it): ceil(count_e/BM) <= count_e/BM + 1
+    // for every expert, so the sum over experts is bounded without ever
+    // knowing any individual count_e.
+    let worst_case_tiles = e + compacted.div_ceil(GROUP_GEMM_BM);
     let gemm = |w: &DeviceBuffer, x_in: &DeviceBuffer, out_buf: &DeviceBuffer, k: u32, n: u32, steps: &mut Vec<Step>| {
         let tiles = worst_case_tiles * n.div_ceil(128);
         steps.push(g.dispatch(
             ids.gemm_grouped,
-            &[x_in, w, out_buf, &scratch.row_start, &scratch.row_count, &scratch.tile_start],
+            &[x_in, w, out_buf, layout.row_start, layout.row_count, layout.tile_start],
             &[k, n, e, compacted],
             gpu_core::Dispatch::Workgroups(tiles),
         ));
     };
     let (gate_up_all, up_all, down_all) = banks;
-    let gate_rows = if scratch.fused { 2 * ff } else { ff };
-    gemm(gate_up_all, &scratch.x_compact, &scratch.gate_pre, d, gate_rows, &mut steps);
+    let gate_rows = if work.fused { 2 * ff } else { ff };
+    gemm(gate_up_all, x_in, work.gate_pre, d, gate_rows, steps);
     if let Some(up_all) = up_all {
-        gemm(up_all, &scratch.x_compact, &scratch.up, d, ff, &mut steps);
+        gemm(up_all, x_in, work.up, d, ff, steps);
     }
     match act {
-        GroupedAct::SiluMul => steps.push(g.step(ids.silu_mul, &[&scratch.gate_pre, &scratch.up, &scratch.h], &[compacted * ff], compacted * ff)),
-        GroupedAct::Glu(spec, glu) => steps.push(glu_act_step(g, glu, spec, compacted, ff, &scratch.gate_pre, up_all.map(|_| &scratch.up), &scratch.h)),
+        GroupedAct::SiluMul => steps.push(g.step(ids.silu_mul, &[work.gate_pre, work.up, work.h], &[compacted * ff], compacted * ff)),
+        GroupedAct::Glu(spec, glu) => steps.push(glu_act_step(g, glu, spec, compacted, ff, work.gate_pre, up_all.map(|_| work.up), work.h)),
     }
-    gemm(down_all, &scratch.h, &scratch.expert_out, ff, d, &mut steps);
+    gemm(down_all, work.h, out, ff, d, steps);
+}
 
-    steps.push(g.step(
-        ids.combine,
-        &[gate, &scratch.top_ids, &scratch.pos_for_slot, &scratch.expert_out, out],
-        &[rows, d, e, top_k],
-        rows * d,
-    ));
-    steps
+/// The combine of [`expert_fwd_grouped`]: each row's (at most) `top_k` expert outputs, found through
+/// `scratch.pos_for_slot` in `expert_out`, weighted by the row's gate and summed in top-k order into `out`.
+fn grouped_combine(g: &Gpu, ids: &GroupedExpertFwdIds, shape: &MoeShape, gate: &DeviceBuffer, scratch: &GroupedExpertScratch, expert_out: &DeviceBuffer, out: &DeviceBuffer) -> Step {
+    let (d, e, rows, top_k) = (shape.d_model, shape.n_experts, shape.rows, shape.top_k);
+    g.step(ids.combine, &[gate, &scratch.top_ids, &scratch.pos_for_slot, expert_out, out], &[rows, d, e, top_k], rows * d)
 }
