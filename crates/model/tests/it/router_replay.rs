@@ -130,6 +130,7 @@ fn reference(kind: RouterKind, logits: &[f64], forced: &[u32]) -> Vec<f64> {
             let z: f64 = if norm_topk_prob { s.iter().sum::<f64>() + 1e-20 } else { 1.0 };
             s.iter().map(|v| v / z * f64::from(routed_scaling)).collect()
         }
+        RouterKind::SqrtSoftplusNoAuxTc { .. } => unreachable!("router_fwd_replay does not replay a sqrt-softplus router"),
     }
 }
 

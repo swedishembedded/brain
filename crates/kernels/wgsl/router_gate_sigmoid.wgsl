@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-// @what  GLM/DeepSeek-V3 "noaux_tc" MoE router (forward)
+// @what  "noaux_tc" MoE router (forward): sigmoid or sqrt-softplus scores, selection bias (shared or chosen per row)
 // @how   one thread per output element, array-free (no expert-count cap)
 // @opt   1
 // @cpu   yes
@@ -11,8 +11,15 @@
 // @dtype f32
 //
 // GLM/DeepSeek-V3 "noaux_tc" MoE router (forward). Per token row:
-//   s[e]      = sigmoid(logit[e])                     (combine score; -> probs)
-//   choice[e] = s[e] + bias[e]                         (selection score only)
+//   s[e]      = score(logit[e])                       (combine score; -> probs)
+//               score 0: sigmoid(l)                    (DeepSeek-V3, GLM)
+//               score 1: sqrt(softplus(l))             (DeepSeek-V4 "sqrtsoftplus"); softplus as torch's
+//                        F.softplus: l for l > 20, else log1p(exp(l)), with log1p evaluated by its atanh series
+//                        below 1 so the small values stay exact on devices whose `log` is only absolutely accurate
+//   choice[e] = s[e] + bias[b(t) * E + e]              (selection score only)
+//               b(t) = 0 when bias_sets <= 1 (one bias vector for every row, `bias_set` unread),
+//               else min(bias_set[t], bias_sets - 1): the row picks one of `bias_sets` vectors
+//               (DeepSeek-V4's text bias vs `bias_vl` for tokens inside an image span)
 //   group-limited top-k: split E into `n_group` groups, score each group by the
 //     sum of its top-2 `choice`, keep the best `topk_group` groups, then take the
 //     global top-`top_k` `choice` among the kept groups.
@@ -62,6 +69,8 @@ struct Params {
     topk_group: u32,
     norm: u32,      // 1 = renormalise selected weights
     scale: f32,     // routed_scaling_factor
+    score: u32,     // 0 = sigmoid, 1 = sqrt(softplus)
+    bias_sets: u32, // number of [E] bias vectors in `bias`; > 1 selects one per row through `bias_set`
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -69,6 +78,29 @@ struct Params {
 @group(0) @binding(2) var<storage, read>       bias:   array<f32>;
 @group(0) @binding(3) var<storage, read_write> gate:   array<f32>;
 @group(0) @binding(4) var<storage, read_write> probs:  array<f32>;
+@group(0) @binding(5) var<storage, read>       bias_set: array<u32>;
+
+// log(1 + y) for y >= 0: the atanh series 2 * (z + z^3/3 + ...), z = y / (2 + y) <= 1/3, below 1 (relative error at
+// fp32 rounding on every backend, no `log` call); `log` above, where its absolute accuracy is relative to a result >= ln 2.
+fn log1p_pos(y: f32) -> f32 {
+    if (y > 1.0) { return log(1.0 + y); }
+    let z = y / (2.0 + y);
+    let z2 = z * z;
+    var term = z;
+    var sum = z;
+    for (var n: u32 = 3u; n <= 21u; n = n + 2u) {
+        term = term * z2;
+        sum = sum + term / f32(n);
+    }
+    return 2.0 * sum;
+}
+
+fn score_of(l: f32, kind: u32) -> f32 {
+    if (kind == 0u) { return 1.0 / (1.0 + exp(-l)); }
+    var sp = l;
+    if (l <= 20.0) { sp = log1p_pos(exp(l)); }
+    return sqrt(sp);
+}
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>,
@@ -80,12 +112,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     let base = t * E;
     let k = min(p.top_k, MAX_TOP_K);
 
-    // Pass 1: sigmoid -> `probs` (also serves as the `s[e]` scratch for every
+    // Pass 1: scores -> `probs` (also serves as the `s[e]` scratch for every
     // later read - no separate E-sized array). `bias` is a per-expert vector
-    // [E] (indexed by `e`, not per-row).
+    // [E] (indexed by `e`, not per-row), or this row's choice among `bias_sets` of them.
     for (var e: u32 = 0u; e < E; e = e + 1u) {
-        probs[base + e] = 1.0 / (1.0 + exp(-logits[base + e]));
+        probs[base + e] = score_of(logits[base + e], p.score);
     }
+    var boff = 0u;
+    if (p.bias_sets > 1u) { boff = min(bias_set[t], p.bias_sets - 1u) * E; }
 
     // ---- group-limited masking: which groups may be selected from ----
     let ng = max(p.n_group, 1u);
@@ -99,7 +133,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
             var b1 = -3.4e38;
             var b2 = -3.4e38;
             for (var m: u32 = 0u; m < per; m = m + 1u) {
-                let cv = probs[base + g * per + m] + bias[g * per + m];
+                let cv = probs[base + g * per + m] + bias[boff + g * per + m];
                 if (cv > b1) { b2 = b1; b1 = cv; }
                 else if (cv > b2) { b2 = cv; }
             }
@@ -133,7 +167,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
                 if (sel_idx[s] == e) { already = true; break; }
             }
             if (!already) {
-                let cv = probs[base + e] + bias[e];
+                let cv = probs[base + e] + bias[boff + e];
                 if (cv > bestv) { bestv = cv; best = e; }
             }
         }

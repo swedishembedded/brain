@@ -1023,10 +1023,12 @@ impl Glm {
             Mlp::Moe { router_logits, gate, probs, sh_gate, sh_up, sh_h, .. } => {
                 // router (sigmoid noaux_tc): logits -> gate weights [n,E]
                 self.mm(&mut s, &lb.xn2, &p("moe.router.weight"), router_logits, n, d, e);
+                // score 0 (sigmoid); one shared bias vector, bound again as the kernel's unread per-row selector
+                let bias = self.w(&p("moe.router.bias"));
                 s.push(self.gpu.step(
                     ROUTER_SIG,
-                    &[router_logits, self.w(&p("moe.router.bias")), gate, probs],
-                    &[n, e, c.num_experts_per_tok, c.n_group, c.topk_group, c.norm_topk_prob as u32, f(c.routed_scaling_factor)],
+                    &[router_logits, bias, gate, probs, bias],
+                    &[n, e, c.num_experts_per_tok, c.n_group, c.topk_group, c.norm_topk_prob as u32, f(c.routed_scaling_factor), 0, 1],
                     n,
                 ));
                 // routed experts on the rows routed to each, gate-weighted into `moe_acc`: built when the pass
@@ -1545,10 +1547,12 @@ impl Glm {
                 }
                 Mlp::Moe { router_logits, gate, probs, sh_gate, sh_up, sh_h, .. } => {
                     self.mm(&mut s, &lb.xn2, &p("moe.router.weight"), router_logits, n, d, e);
+                    // score 0 (sigmoid); one shared bias vector, bound again as the kernel's unread per-row selector
+                    let bias = self.w(&p("moe.router.bias"));
                     s.push(self.gpu.step(
                         ROUTER_SIG,
-                        &[router_logits, self.w(&p("moe.router.bias")), gate, probs],
-                        &[n, e, c.num_experts_per_tok, c.n_group, c.topk_group, c.norm_topk_prob as u32, f(c.routed_scaling_factor)],
+                        &[router_logits, bias, gate, probs, bias],
+                        &[n, e, c.num_experts_per_tok, c.n_group, c.topk_group, c.norm_topk_prob as u32, f(c.routed_scaling_factor), 0, 1],
                         n,
                     ));
                     // `expert_fwd_compact_layer` needs `gate` on the HOST
@@ -1732,10 +1736,12 @@ impl Glm {
                 Mlp::Moe { router_logits, gate, probs, sh_gate, sh_up, sh_h, .. } => {
                     let ExpertRowBufs { gate_pre, up, h, expert_out } = &self.dec_expert;
                     self.mm(&mut s, &lb.xn2, &p("moe.router.weight"), router_logits, 1, d, e);
+                    // score 0 (sigmoid); one shared bias vector, bound again as the kernel's unread per-row selector
+                    let bias = self.w(&p("moe.router.bias"));
                     s.push(self.gpu.step(
                         ROUTER_SIG,
-                        &[router_logits, self.w(&p("moe.router.bias")), gate, probs],
-                        &[1, e, c.num_experts_per_tok, c.n_group, c.topk_group, c.norm_topk_prob as u32, f(c.routed_scaling_factor)],
+                        &[router_logits, bias, gate, probs, bias],
+                        &[1, e, c.num_experts_per_tok, c.n_group, c.topk_group, c.norm_topk_prob as u32, f(c.routed_scaling_factor), 0, 1],
                         1,
                     ));
                     for ei in 0..e as usize {

@@ -4,7 +4,7 @@
 // activations for its clients. If your team needs expertise in gated expert FFNs then you can procure our services by
 // sending an email to info@swedishembedded.com.
 
-// @what  Backward of glu_act: gradients of the gate and up values from dh, in the same separate, concatenated or interleaved layout
+// @what  Backward of glu_act (SwiGLU, softcapped sigmoid, clamped SwiGLU): gradients of the gate and up values from dh, in the same separate, concatenated or interleaved layout
 // @how   one thread per output element
 // @opt   3
 // @cpu   yes
@@ -20,6 +20,9 @@
 //   softcap-sigmoid: tg = tanh(g/cg), sg = sigmoid(g), tu = tanh(u/cu)
 //                    f(g)  = cg*tg*sg;  f'(g) = (1 - tg^2)*sg + cg*tg*sg*(1 - sg)
 //                    dg = dh * f'(g) * cu*tu;                                        du = dh * f(g) * (1 - tu^2)
+//   clamped SwiGLU:  gc = min(g, L), uc = clamp(u, -L, L), L = cap_gate, sg = sigmoid(gc)
+//                    dg = dh * uc * (sg + gc*sg*(1-sg)) where g <= L, else 0;      du = dh * silu(gc) where |u| <= L, else 0
+//                    (the boundaries pass the gradient, as torch.clamp's backward does)
 //
 // Mode 0 writes dg to `da` and du to `db`, both [rows, ff]. Modes 1 and 2 write both into `da`, [rows, 2*ff], in
 // the layout of the forward's input, so it feeds the fused projection's dX and dW directly; `b` and `db` are then
@@ -78,6 +81,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
         let silu = g / (1.0 + exp(-g));
         dg = d * u * dsilu;
         du = d * silu;
+    } else if (p.act == 2u) {
+        let gc = min(g, p.cap_gate);
+        let uc = clamp(u, -p.cap_gate, p.cap_gate);
+        let sig = 1.0 / (1.0 + exp(-gc));
+        let dsilu = sig + gc * sig * (1.0 - sig);
+        let silu = gc / (1.0 + exp(-gc));
+        dg = select(0.0, d * uc * dsilu, g <= p.cap_gate);
+        du = select(0.0, d * silu, u >= -p.cap_gate && u <= p.cap_gate);
     } else {
         let sig = 1.0 / (1.0 + exp(-g));
         let tg = tanh(clamp(g / p.cap_gate, -15.0, 15.0));

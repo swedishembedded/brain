@@ -52,8 +52,8 @@ fn router_matches_the_reference_forward_and_backward() {
     let (lb, bb, db) = (g.storage_init("logits", &logits), g.storage_init("bias", &bias), g.storage_init("d_gate", &d_gate));
     let (gate_b, probs_b, dl_b) = (g.storage((rows * E) as u64), g.storage((rows * E) as u64), g.storage((rows * E) as u64));
     g.submit(&[], &[
-        g.step(fwd, &[&lb, &bb, &gate_b, &probs_b], &[rows as u32, E as u32, TOP_K as u32, 1, 1, 1, SCALE.to_bits()], rows as u32),
-        g.step(bwd, &[&lb, &gate_b, &db, &dl_b], &[rows as u32, E as u32, TOP_K as u32, 1, SCALE.to_bits()], rows as u32),
+        g.step(fwd, &[&lb, &bb, &gate_b, &probs_b, &bb], &[rows as u32, E as u32, TOP_K as u32, 1, 1, 1, SCALE.to_bits(), 0, 1], rows as u32),
+        g.step(bwd, &[&lb, &gate_b, &db, &dl_b], &[rows as u32, E as u32, TOP_K as u32, 1, SCALE.to_bits(), 0], rows as u32),
     ]);
     let (gate, dlogits) = (g.read(&gate_b, rows * E), g.read(&dl_b, rows * E));
 

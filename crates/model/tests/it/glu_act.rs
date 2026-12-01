@@ -38,7 +38,7 @@ fn kernels_match_the_host_reference_in_every_layout() {
     let mut rng = Lcg::new(random_seed());
     let dh = rng.vec_scaled(ROWS * FF, 1.0);
     let dhb = g.storage_init("dh", &dh);
-    for act in [GatedAct::SwiGlu, GatedAct::SoftcapSigmoid { gate_cap: 0.7, up_cap: 1.3 }] {
+    for act in [GatedAct::SwiGlu, GatedAct::SoftcapSigmoid { gate_cap: 0.7, up_cap: 1.3 }, GatedAct::Clamped { limit: 1.1 }] {
         for layout in [GluLayout::Separate, GluLayout::Concat, GluLayout::Interleaved] {
             let spec = GluSpec { act, layout };
             let width = if spec.is_fused() { 2 * FF } else { FF };

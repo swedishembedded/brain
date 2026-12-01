@@ -118,10 +118,11 @@ fn run_case(n_experts: u32, n_group: u32, topk_group: u32) {
     let gate_buf = g.storage((n_rows * n_experts) as u64);
     let probs_buf = g.storage((n_rows * n_experts) as u64);
 
-    let params = [n_rows, n_experts, top_k, n_group, topk_group, norm as u32, gpu_core::f(scale)];
+    // score 0 (sigmoid), one shared bias vector (bound again as the unread per-row selector)
+    let params = [n_rows, n_experts, top_k, n_group, topk_group, norm as u32, gpu_core::f(scale), 0, 1];
     g.submit(
         &[],
-        &[g.step(kernel, &[&logits_buf, &bias_buf, &gate_buf, &probs_buf], &params, n_rows)],
+        &[g.step(kernel, &[&logits_buf, &bias_buf, &gate_buf, &probs_buf, &bias_buf], &params, n_rows)],
     );
     g.poll_wait();
     let got_gate = g.read(&gate_buf, (n_rows * n_experts) as usize);

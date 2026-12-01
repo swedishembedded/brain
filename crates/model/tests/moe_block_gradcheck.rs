@@ -25,8 +25,8 @@ use gpu_core::{DeviceBuffer, Gpu};
 use gradcheck::{elementwise_check, CheckModel};
 use model::glu::{expert_bwd_glu, expert_fwd_glu, GatedAct, GluBwdScratch, GluGrads, GluIds, GluLayout, GluScratch, GluSpec, GluWeights};
 use model::moe::{
-    expert_dgate, expert_fwd, experts_fwd_train, experts_fwd_train_set, moe_layer_bwd, moe_layer_bwd_set, router_bwd, router_fwd_kind, with_compact_train_kernels, ExpertBank,
-    ExpertBwdScratch, ExpertGrads, ExpertScratch, ExpertSet, ExpertWeights, MoeActs, MoeIds, MoeIdsBwd, MoeShape, RouterBwdIds, RouterGrad, RouterKind,
+    expert_dgate, expert_fwd, experts_fwd_train, experts_fwd_train_set, moe_layer_bwd, moe_layer_bwd_set, router_bwd, router_fwd_biased, router_fwd_kind, with_compact_train_kernels,
+    ExpertBank, ExpertBwdScratch, ExpertGrads, ExpertScratch, ExpertSet, ExpertWeights, MoeActs, MoeIds, MoeIdsBwd, MoeShape, RouterBias, RouterBwdIds, RouterGrad, RouterKind,
 };
 
 const PIPES: &[(&str, &str)] = &[
@@ -80,6 +80,8 @@ struct MoeLayerCheck {
 
     x: DeviceBuffer,
     bias: Option<DeviceBuffer>,
+    /// `Some`: `bias` holds two vectors and row `t` selects `row_set[t]` (`router_fwd_biased`'s per-row arm).
+    row_set: Option<DeviceBuffer>,
     wloss: Vec<f32>,
 
     router_w: DeviceBuffer,
@@ -195,7 +197,7 @@ impl MoeLayerCheck {
         let b = |g: &Gpu, v: &[f32]| g.storage_init("w", v);
 
         let x = b(&g, &r.vec_scaled((ROWS * D) as usize, 0.5));
-        let bias = matches!(kind, RouterKind::SigmoidNoAuxTc { .. }).then(|| b(&g, &r.vec_scaled(E as usize, 0.3)));
+        let bias = (!matches!(kind, RouterKind::Softmax { .. })).then(|| b(&g, &r.vec_scaled(E as usize, 0.3)));
         let wloss = r.vec_scaled((ROWS * D) as usize, 0.5);
 
         let router_w = b(&g, &r.vec_scaled((E * D) as usize, 0.4));
@@ -225,7 +227,7 @@ impl MoeLayerCheck {
         MoeLayerCheck {
             logits: g.storage((ROWS * E) as u64),
             gate: g.storage((ROWS * E) as u64),
-            probs: matches!(kind, RouterKind::SigmoidNoAuxTc { .. }).then(|| g.storage((ROWS * E) as u64)),
+            probs: (!matches!(kind, RouterKind::Softmax { .. })).then(|| g.storage((ROWS * E) as u64)),
             acc: g.storage((ROWS * D) as u64),
             acts: RefCell::new(MoeActs::new(&g, &shape)),
             compact,
@@ -246,6 +248,7 @@ impl MoeLayerCheck {
             router_bwd_ids,
             x,
             bias,
+            row_set: None,
             wloss,
             router_w,
             router_grad,
@@ -258,6 +261,14 @@ impl MoeLayerCheck {
             shape,
             g,
         }
+    }
+
+    /// Two selection-bias vectors, chosen per row (odd rows the second): `table` is `[2, E]`.
+    fn with_per_row_bias(mut self, table: &[f32]) -> MoeLayerCheck {
+        assert_eq!(table.len(), 2 * E as usize);
+        self.bias = Some(self.g.storage_init("bias_sets", table));
+        self.row_set = Some(model::routing::upload_experts(&self.g, &(0..ROWS).map(|t| t % 2).collect::<Vec<u32>>()));
+        self
     }
 
     fn weight_buf(&self, name: &str) -> &DeviceBuffer {
@@ -317,7 +328,13 @@ impl CheckModel for MoeLayerCheck {
     fn loss(&self) -> f32 {
         let g = &self.g;
         let mut steps = vec![g.step(self.matmul, &[&self.x, &self.router_w, &self.logits], &[ROWS, D, E], ROWS * E)];
-        steps.push(router_fwd_kind(g, &self.fwd_ids, self.kind, &self.shape, &self.logits, self.bias.as_ref(), &self.gate, self.probs.as_ref()));
+        match &self.row_set {
+            Some(row_set) => {
+                let bias = RouterBias::PerRow { table: self.bias.as_ref().expect("per-row bias table"), sets: 2, row_set };
+                steps.push(router_fwd_biased(g, &self.fwd_ids, self.kind, &self.shape, &self.logits, bias, &self.gate, self.probs.as_ref()));
+            }
+            None => steps.push(router_fwd_kind(g, &self.fwd_ids, self.kind, &self.shape, &self.logits, self.bias.as_ref(), &self.gate, self.probs.as_ref())),
+        }
         g.submit(&[], &steps);
 
         if let (Some(case), true) = (&self.glu, self.compact) {
@@ -505,6 +522,7 @@ fn kind_name(k: RouterKind) -> &'static str {
     match k {
         RouterKind::Softmax { .. } => "Softmax",
         RouterKind::SigmoidNoAuxTc { .. } => "SigmoidNoAuxTc",
+        RouterKind::SqrtSoftplusNoAuxTc { .. } => "SqrtSoftplusNoAuxTc",
     }
 }
 
@@ -701,6 +719,96 @@ fn compacted_declared_experts_match_the_dense_declared_path() {
     for (i, (a, b)) in dx.iter().zip(&cx).enumerate() {
         assert!((a - b).abs() <= 1e-5 * a.abs().max(1e-3), "d_x[{i}]: compact {b} vs dense {a}");
     }
+}
+
+// ---- sqrt-softplus "noaux_tc" router (DeepSeek-V4's kind) ----
+
+const SQRTSOFTPLUS: RouterKind = RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: true, routed_scaling: 1.5 };
+
+#[test]
+fn sqrtsoftplus_router_gradcheck_top_k_less_than_n_experts() {
+    run_case(SQRTSOFTPLUS, 2, 0x5A1F);
+}
+
+#[test]
+fn sqrtsoftplus_router_gradcheck_top_k_equals_n_experts() {
+    run_case(SQRTSOFTPLUS, E, 0x5A1E);
+}
+
+#[test]
+fn sqrtsoftplus_router_gradcheck_unnormalized() {
+    run_case(RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: false, routed_scaling: 1.0 }, 2, 0x5A1D);
+}
+
+/// A bias chosen per row: the first vector pins expert 0 and the second the last expert, and even rows take the first,
+/// odd rows the second, so every row's selection follows its own vector; the gradient through the routed weights
+/// still checks.
+#[test]
+fn sqrtsoftplus_router_with_a_bias_per_row_routes_by_the_rows_vector_and_passes_the_gradcheck() {
+    let mut table = vec![0.0f32; 2 * E as usize];
+    table[0] = 50.0;
+    table[(2 * E - 1) as usize] = 50.0;
+    let m = MoeLayerCheck::new(SQRTSOFTPLUS, 2, 0x5A1C, false).with_per_row_bias(&table);
+    m.loss();
+    let gate = m.g.read(&m.gate, (ROWS * E) as usize);
+    for t in 0..ROWS as usize {
+        let pinned = if t % 2 == 0 { 0 } else { E as usize - 1 };
+        assert!(gate[t * E as usize + pinned] != 0.0, "row {t} selects bias vector {} which pins expert {pinned}", t % 2);
+    }
+    check_model(m, SQRTSOFTPLUS, 2);
+}
+
+// ---- clamped SwiGLU (DeepSeek-V4's swiglu_limit) ----
+
+/// A clamped expert check whose pre-activations straddle the limit (both clamps fire) without any lying within the
+/// finite-difference step of it (where the central difference would average two slopes): searched over seeds from
+/// `seed`, deterministically.
+fn clamped_case(layout: GluLayout, limit: f32, seed: u64) {
+    let kind = SQRTSOFTPLUS;
+    let spec = GluSpec { act: GatedAct::Clamped { limit }, layout };
+    for s in seed..seed + 256 {
+        let m = MoeLayerCheck::new_glu(kind, 2, s, spec);
+        m.loss();
+        let gate = m.g.read(&m.gate, (ROWS * E) as usize);
+        let case = m.glu.as_ref().expect("glu case");
+        let (rows, ff) = (ROWS as usize, FF as usize);
+        let (mut g_over, mut u_over, mut u_under, mut near) = (false, false, false, false);
+        for e in 0..E as usize {
+            let (gate_up, up, _, _) = &case.saved[e];
+            let width = if spec.is_fused() { 2 * ff } else { ff };
+            let a = m.g.read(gate_up, rows * width);
+            let b = up.as_ref().map(|u| m.g.read(u, rows * ff));
+            for r in (0..rows).filter(|r| gate[r * E as usize + e] != 0.0) {
+                for j in 0..ff {
+                    let (gv, uv) = match layout {
+                        GluLayout::Separate => (a[r * ff + j], b.as_ref().unwrap()[r * ff + j]),
+                        GluLayout::Concat => (a[r * 2 * ff + j], a[r * 2 * ff + ff + j]),
+                        GluLayout::Interleaved => (a[r * 2 * ff + 2 * j], a[r * 2 * ff + 2 * j + 1]),
+                    };
+                    g_over |= gv > limit;
+                    u_over |= uv > limit;
+                    u_under |= uv < -limit;
+                    // a weight step of the check (5e-3) moves a pre-activation by at most 5e-3 * |x| <= 2.5e-3 here
+                    near |= (gv - limit).abs() < 5e-3 || (uv - limit).abs() < 5e-3 || (uv + limit).abs() < 5e-3;
+                }
+            }
+        }
+        if g_over && u_over && u_under && !near {
+            check_model(m, kind, 2);
+            return;
+        }
+    }
+    panic!("no seed in {seed}..+256 puts the pre-activations on both sides of the limit {limit} away from it");
+}
+
+#[test]
+fn clamped_swiglu_over_separate_projections_passes_the_gradcheck() {
+    clamped_case(GluLayout::Separate, 0.2, 0xC1A0);
+}
+
+#[test]
+fn clamped_swiglu_over_a_concat_fused_bank_passes_the_gradcheck() {
+    clamped_case(GluLayout::Concat, 0.2, 0xC1B0);
 }
 
 // The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.

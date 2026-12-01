@@ -113,6 +113,7 @@ mod moe_micro_bwd;
 mod moe_shared_expert;
 mod moe_shared_expert_gradcheck;
 mod moe_shared_expert_i8;
+mod moe_sqrtsoftplus_parity;
 mod moe_sparse_i8_parity;
 mod moe_sparse_parity;
 mod ops_act_quant_groups;

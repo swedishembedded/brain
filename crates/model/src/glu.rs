@@ -36,6 +36,10 @@ pub enum GatedAct {
     /// `softcap_cg(g) * sigmoid(g) * softcap_cu(u)` with `softcap_c(v) = c * tanh(v / c)`: the sigmoid sees the raw gate
     /// and the caps bound only the linear factors. Both caps must be positive and finite.
     SoftcapSigmoid { gate_cap: f32, up_cap: f32 },
+    /// `silu(min(g, limit)) * clamp(u, -limit, limit)`: SwiGLU with the gate clamped from above only and the up value on
+    /// both sides (DeepSeek-V4's `swiglu_limit`, `Expert.forward` in its reference). The backward passes the gradient
+    /// at the boundaries and zeroes it outside them, as `torch.clamp`'s does. `limit` must be positive and finite.
+    Clamped { limit: f32 },
 }
 
 /// How an expert's gate and up values are laid out; see the module doc.
@@ -82,6 +86,10 @@ impl GluSpec {
                 assert!(gate_cap.is_finite() && gate_cap > 0.0 && up_cap.is_finite() && up_cap > 0.0, "GatedAct::SoftcapSigmoid: caps must be positive and finite (got {gate_cap}, {up_cap})");
                 [layout, 1, gpu_core::f(gate_cap), gpu_core::f(up_cap)]
             }
+            GatedAct::Clamped { limit } => {
+                assert!(limit.is_finite() && limit > 0.0, "GatedAct::Clamped: the limit must be positive and finite (got {limit})");
+                [layout, 2, gpu_core::f(limit), gpu_core::f(limit)]
+            }
         }
     }
 }
@@ -94,6 +102,7 @@ impl GatedAct {
             GatedAct::SoftcapSigmoid { gate_cap, up_cap } => {
                 crate::hostmath::softcap(g, gate_cap) * (1.0 / (1.0 + (-g).exp())) * crate::hostmath::softcap(u, up_cap)
             }
+            GatedAct::Clamped { limit } => crate::hostmath::silu(g.min(limit)) * u.clamp(-limit, limit),
         }
     }
 
@@ -106,6 +115,12 @@ impl GatedAct {
                 let (tg, tu) = ((g / gate_cap).tanh(), (u / up_cap).tanh());
                 let fprime = (1.0 - tg * tg) * sig + gate_cap * tg * sig * (1.0 - sig);
                 (fprime * up_cap * tu, gate_cap * tg * sig * (1.0 - tu * tu))
+            }
+            GatedAct::Clamped { limit } => {
+                let (gc, uc) = (g.min(limit), u.clamp(-limit, limit));
+                let dg = if g <= limit { uc * crate::hostmath::dsilu(gc) } else { 0.0 };
+                let du = if (-limit..=limit).contains(&u) { crate::hostmath::silu(gc) } else { 0.0 };
+                (dg, du)
             }
         }
     }
@@ -283,4 +298,56 @@ pub fn expert_bwd_glu(
         }
         dx(sb.d_gate_up, w.gate_w, d_x, d, ff, 1, w.gate_off, steps);
     }
+}
+
+/// [`expert_fwd_glu`] with the routing weight applied to the hidden value BEFORE the down projection,
+/// `acc (+)= down(gate[row, e] * act(gate_up, up))`, where `expert_fwd_glu` scales the down projection's output. The
+/// two are the same function (the down projection is linear) and differ in fp32 only by rounding (one product moved
+/// across a `moe_ff`-term sum: within a few units of the last place, relative to that sum's absolute terms). The
+/// order matters once the down projection's input is quantized, as DeepSeek-V4's reference does (its `Expert.forward`
+/// computes `w2(weights * silu(g) * u)`, and every fp8/fp4 linear rounds its input to e4m3 in blocks of 32 first):
+/// `q(w * h)` is not `w * q(h)`, so a quantized path that matches that reference must weight first. Inference only:
+/// the backward of this order is [`expert_bwd_glu`]'s (the same function), whose saved `expert_out` is the unscaled
+/// down projection, so a training forward keeps [`expert_fwd_glu`].
+///
+/// `hw` is `[rows, moe_ff]` scratch for the weighted hidden value; `add_inplace` is `add_inplace.wgsl`'s index. With
+/// `accumulate` false the down projection writes `acc` directly (unrouted rows 0, as the gated linear writes them);
+/// otherwise it lands in `scratch.expert_out` and is added to `acc`.
+#[allow(clippy::too_many_arguments)]
+pub fn expert_fwd_glu_weight_first(
+    g: &Gpu,
+    ids: &MoeIds,
+    add_inplace: usize,
+    glu: &GluIds,
+    spec: &GluSpec,
+    shape: &MoeShape,
+    x: &DeviceBuffer,
+    gate: &DeviceBuffer,
+    w: &GluWeights,
+    scratch: &GluScratch,
+    hw: &DeviceBuffer,
+    acc: &DeviceBuffer,
+    e_idx: u32,
+    accumulate: bool,
+) -> Vec<Step> {
+    check_weights(spec, w);
+    let (m, d, ff, e) = (shape.rows, shape.d_model, shape.moe_ff, shape.n_experts);
+    let lin = |x: &DeviceBuffer, wt: &DeviceBuffer, out: &DeviceBuffer, k: u32, n: u32, off: u32| g.step(ids.linear_gated, &[x, wt, gate, out], &[m, k, n, e, e_idx, off], m * n);
+    let mut steps = Vec::with_capacity(6);
+    if spec.is_fused() {
+        steps.push(lin(x, w.gate_w, scratch.gate_up, d, 2 * ff, w.gate_off));
+    } else {
+        steps.push(lin(x, w.gate_w, scratch.gate_up, d, ff, w.gate_off));
+        steps.push(lin(x, w.up_w.expect("checked"), scratch.up.expect("GluScratch::up is required for the Separate layout"), d, ff, w.gate_off));
+    }
+    steps.push(glu_act_step(g, glu, spec, m, ff, scratch.gate_up, scratch.up, scratch.h));
+    // hw[row, :] = gate[row, e] * h[row, :]  (scale_add with accumulate = 0 is the row scale)
+    steps.push(g.step(ids.scale_add, &[gate, scratch.h, hw], &[m, ff, e, e_idx, 0], m * ff));
+    if accumulate {
+        steps.push(lin(hw, w.down_w, scratch.expert_out, ff, d, w.down_off));
+        steps.push(g.step(add_inplace, &[acc, scratch.expert_out], &[m * d], m * d));
+    } else {
+        steps.push(lin(hw, w.down_w, acc, ff, d, w.down_off));
+    }
+    steps
 }

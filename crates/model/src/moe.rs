@@ -141,6 +141,38 @@ pub enum RouterKind {
     /// count; its group masking keeps fixed-size arrays of `MAX_GROUP`, so
     /// [`router_fwd_kind`] asserts `n_group <= 64`.
     SigmoidNoAuxTc { n_group: u32, topk_group: u32, norm_topk_prob: bool, routed_scaling: f32 },
+    /// The same kernels with the "sqrtsoftplus" score `s = sqrt(softplus(logit))` in place of the sigmoid
+    /// (DeepSeek-V4's `Gate`): the selection bias picks the top-k (shared, or one of several vectors chosen per row
+    /// through [`router_fwd_biased`]), the combine weight is the raw score, renormalised as
+    /// `s / (sum_selected s + 1e-20)` iff `norm_topk_prob` and then multiplied by `routed_scaling`. No group-limited
+    /// selection. A reference that renormalises only when `top_k > 1` (DeepSeek-V4: `norm_topk_prob and topk > 1`)
+    /// passes `norm_topk_prob && top_k > 1`.
+    ///
+    /// Ties among the biased scores go to the LOWER expert index (the kernel's ascending strict-greater scan). The
+    /// reference's `torch.topk` promises no order among equal values (its CPU kernel returns `[1, 4, 2]` for
+    /// `[1, 2, 2, 0, 2, 1, 0, 0]`, k = 3), so a tie at the k-th place is the one case brain and the reference may
+    /// route differently; continuous fp32 scores tie with probability zero.
+    SqrtSoftplusNoAuxTc { norm_topk_prob: bool, routed_scaling: f32 },
+}
+
+/// The selection bias of a "noaux_tc" router ([`RouterKind::SigmoidNoAuxTc`], [`RouterKind::SqrtSoftplusNoAuxTc`]).
+#[derive(Clone, Copy)]
+pub enum RouterBias<'a> {
+    /// One `[n_experts]` vector for every row.
+    Shared(&'a DeviceBuffer),
+    /// `table` holds `sets` vectors back to back (`[sets, n_experts]`), and row `t` selects with `row_set[t]` (u32,
+    /// [`crate::routing::upload_experts`] uploads one; an index `>= sets` reads the last vector). DeepSeek-V4: set 0
+    /// is `gate.bias`, set 1 `gate.bias_vl`, and a token inside an image span selects 1.
+    PerRow { table: &'a DeviceBuffer, sets: u32, row_set: &'a DeviceBuffer },
+}
+
+/// `(score function word, n_group, topk_group, norm, scale)` of a "noaux_tc" router; `None` for the softmax router.
+fn noaux_words(kind: RouterKind) -> Option<(u32, u32, u32, bool, f32)> {
+    match kind {
+        RouterKind::Softmax { .. } => None,
+        RouterKind::SigmoidNoAuxTc { n_group, topk_group, norm_topk_prob, routed_scaling } => Some((0, n_group, topk_group, norm_topk_prob, routed_scaling)),
+        RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob, routed_scaling } => Some((1, 1, 1, norm_topk_prob, routed_scaling)),
+    }
 }
 
 /// Router forward, dispatching whichever kernel `kind` selects. `bias`/
@@ -162,29 +194,56 @@ pub fn router_fwd_kind(
 ) -> Step {
     match kind {
         RouterKind::Softmax { norm_topk_prob, routed_scaling, .. } => router_fwd(g, ids, shape, logits, gate, norm_topk_prob, routed_scaling),
-        RouterKind::SigmoidNoAuxTc { n_group, topk_group, norm_topk_prob, routed_scaling } => {
-            // `router_gate_sigmoid.wgsl` is array-free in `n_experts` since
-            // its M5.7 rewrite - the ONE
-            // bound left is `n_group` (`MAX_GROUP = 64u` there, a genuinely
-            // different and much smaller quantity), asserted here rather
-            // than in `router_bwd` alone so an inference-only caller (no
-            // backward ever dispatched) still fails loudly instead of
-            // silently corrupting the forward's group-masking scratch.
-            assert!(
-                n_group <= 64,
-                "RouterKind::SigmoidNoAuxTc: router_gate_sigmoid.wgsl's group-limited \
-                 masking hard-caps n_group at 64 (fixed-size array scratch), got {n_group}"
-            );
-            let bias = bias.expect("RouterKind::SigmoidNoAuxTc requires a selection-bias buffer (router_gate_sigmoid.wgsl's 3rd binding)");
-            let probs = probs.expect("RouterKind::SigmoidNoAuxTc requires a probs scratch buffer (router_gate_sigmoid.wgsl's mandatory 5th binding, unread by backward)");
-            g.step(
-                ids.router_gate,
-                &[logits, bias, gate, probs],
-                &[shape.rows, shape.n_experts, shape.top_k, n_group, topk_group, norm_topk_prob as u32, gpu_core::f(routed_scaling)],
-                shape.rows,
-            )
+        RouterKind::SigmoidNoAuxTc { .. } | RouterKind::SqrtSoftplusNoAuxTc { .. } => {
+            let bias = bias.expect("a noaux_tc RouterKind requires a selection-bias buffer (router_gate_sigmoid.wgsl's 3rd binding)");
+            router_fwd_biased(g, ids, kind, shape, logits, RouterBias::Shared(bias), gate, probs)
         }
     }
+}
+
+/// [`router_fwd_kind`] for the "noaux_tc" routers with the selection bias declared as [`RouterBias`]: one vector for
+/// every row, or one of several chosen per row. `probs` (the scores, `[rows, n_experts]`) is required; it is what
+/// the backward's `router_gate_sigmoid.wgsl` 5th binding holds, written and never read back. Panics for
+/// [`RouterKind::Softmax`], which has no selection bias.
+#[allow(clippy::too_many_arguments)]
+pub fn router_fwd_biased(
+    g: &Gpu,
+    ids: &MoeIds,
+    kind: RouterKind,
+    shape: &MoeShape,
+    logits: &DeviceBuffer,
+    bias: RouterBias<'_>,
+    gate: &DeviceBuffer,
+    probs: Option<&DeviceBuffer>,
+) -> Step {
+    let (score, n_group, topk_group, norm_topk_prob, routed_scaling) = noaux_words(kind).expect("router_fwd_biased: the softmax router has no selection bias; use router_fwd_kind");
+    // `router_gate_sigmoid.wgsl` is array-free in `n_experts` since
+    // its M5.7 rewrite - the ONE
+    // bound left is `n_group` (`MAX_GROUP = 64u` there, a genuinely
+    // different and much smaller quantity), asserted here rather
+    // than in `router_bwd` alone so an inference-only caller (no
+    // backward ever dispatched) still fails loudly instead of
+    // silently corrupting the forward's group-masking scratch.
+    assert!(
+        n_group <= 64,
+        "RouterKind::SigmoidNoAuxTc: router_gate_sigmoid.wgsl's group-limited \
+         masking hard-caps n_group at 64 (fixed-size array scratch), got {n_group}"
+    );
+    let probs = probs.expect("a noaux_tc RouterKind requires a probs scratch buffer (router_gate_sigmoid.wgsl's mandatory 5th binding, unread by backward)");
+    // A shared bias binds itself as the (unread) per-row selector.
+    let (table, sets, row_set) = match bias {
+        RouterBias::Shared(b) => (b, 1, b),
+        RouterBias::PerRow { table, sets, row_set } => {
+            assert!(sets >= 1, "RouterBias::PerRow: at least one bias vector");
+            (table, sets, row_set)
+        }
+    };
+    g.step(
+        ids.router_gate,
+        &[logits, table, gate, probs, row_set],
+        &[shape.rows, shape.n_experts, shape.top_k, n_group, topk_group, norm_topk_prob as u32, gpu_core::f(routed_scaling), score, sets],
+        shape.rows,
+    )
 }
 
 /// The replay kernel a model registers to force recorded routing ([`router_fwd_replay`]).
@@ -218,6 +277,7 @@ pub fn router_fwd_replay(g: &Gpu, over: RouterOverride<'_>, kind: RouterKind, sh
         RouterKind::SigmoidNoAuxTc { norm_topk_prob, routed_scaling, .. } => {
             (1u32, norm_topk_prob, routed_scaling, bias.expect("router_fwd_replay: RouterKind::SigmoidNoAuxTc orders its replay by the selection bias; pass it"))
         }
+        RouterKind::SqrtSoftplusNoAuxTc { .. } => panic!("router_fwd_replay: router_gate_replay.wgsl recomputes sigmoid or softmax weights only; replaying a sqrt-softplus router is not implemented"),
     };
     g.step(over.kernel, &[logits, over.experts, bias, gate], &[shape.rows, shape.n_experts, shape.top_k, kind_id, norm as u32, gpu_core::f(scale)], shape.rows)
 }
@@ -273,9 +333,10 @@ pub fn router_bwd(
                 ),
             ]
         }
-        RouterKind::SigmoidNoAuxTc { norm_topk_prob, routed_scaling, n_group, .. } => {
+        RouterKind::SigmoidNoAuxTc { .. } | RouterKind::SqrtSoftplusNoAuxTc { .. } => {
+            let (score, n_group, _, norm_topk_prob, routed_scaling) = noaux_words(kind).expect("a noaux_tc router");
             assert!(n_group <= 64, "RouterKind::SigmoidNoAuxTc: router_gate_sigmoid.wgsl group masking holds at most 64 groups, n_group must be <=64 (got {n_group})");
-            vec![g.step(ids.router_bwd, &[logits, gate, d_gate, dlogits], &[rows, e, top_k, norm_topk_prob as u32, gpu_core::f(routed_scaling)], rows)]
+            vec![g.step(ids.router_bwd, &[logits, gate, d_gate, dlogits], &[rows, e, top_k, norm_topk_prob as u32, gpu_core::f(routed_scaling), score], rows)]
         }
     }
 }
@@ -1448,7 +1509,56 @@ pub fn shared_expert_fwd_tiered(
     acc: &DeviceBuffer,
     out: &DeviceBuffer,
 ) -> Vec<Step> {
+    shared_expert_fwd_impl(g, ids, None, matmul_gemv, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, scratch, acc, out)
+}
+
+/// [`shared_expert_fwd_tiered`] under a declared activation ([`crate::glu::GatedAct`]) in place of SwiGLU, e.g.
+/// DeepSeek-V4's clamped SwiGLU: the same dense projections, then `glu_act` over `gate_pre`/`up`. The shared expert
+/// keeps two separate projections, so `spec.layout` must be [`crate::glu::GluLayout::Separate`]. Its adjoint is
+/// [`shared_expert_bwd_glu`].
+#[allow(clippy::too_many_arguments)]
+pub fn shared_expert_fwd_glu(
+    g: &Gpu,
+    ids: &SharedExpertIds,
+    glu: &GluIds,
+    spec: &GluSpec,
+    matmul_gemv: Option<usize>,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    gate_w: &DeviceBuffer,
+    up_w: &DeviceBuffer,
+    down_w: &DeviceBuffer,
+    shared_gate_w: Option<&DeviceBuffer>,
+    scratch: &SharedExpertScratch,
+    acc: &DeviceBuffer,
+    out: &DeviceBuffer,
+) -> Vec<Step> {
+    assert!(!spec.is_fused(), "shared_expert_fwd_glu: the shared expert has separate gate and up projections (GluLayout::Separate)");
+    shared_expert_fwd_impl(g, ids, Some((glu, spec)), matmul_gemv, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, scratch, acc, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shared_expert_fwd_impl(
+    g: &Gpu,
+    ids: &SharedExpertIds,
+    act: Option<(&GluIds, &GluSpec)>,
+    matmul_gemv: Option<usize>,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    gate_w: &DeviceBuffer,
+    up_w: &DeviceBuffer,
+    down_w: &DeviceBuffer,
+    shared_gate_w: Option<&DeviceBuffer>,
+    scratch: &SharedExpertScratch,
+    acc: &DeviceBuffer,
+    out: &DeviceBuffer,
+) -> Vec<Step> {
     let mm = |xin: &DeviceBuffer, w: &DeviceBuffer, o: &DeviceBuffer, k: u32, n: u32| {
+
         let (kid, threads) = match matmul_gemv.zip(crate::block::gemv_tier(g, rows, n)) {
             Some((kid, threads)) => (kid, threads),
             None => (ids.matmul, gpu_core::Dispatch::Threads(rows * n)),
@@ -1458,7 +1568,10 @@ pub fn shared_expert_fwd_tiered(
     let mut steps = vec![
         mm(x, gate_w, scratch.gate_pre, d_model, shared_ff),
         mm(x, up_w, scratch.up, d_model, shared_ff),
-        g.step(ids.silu_mul, &[scratch.gate_pre, scratch.up, scratch.h], &[rows * shared_ff], rows * shared_ff),
+        match act {
+            None => g.step(ids.silu_mul, &[scratch.gate_pre, scratch.up, scratch.h], &[rows * shared_ff], rows * shared_ff),
+            Some((glu, spec)) => glu_act_step(g, glu, spec, rows, shared_ff, scratch.gate_pre, Some(scratch.up), scratch.h),
+        },
         mm(scratch.h, down_w, scratch.mlp_out, shared_ff, d_model),
     ];
     match shared_gate_w {
@@ -1601,7 +1714,58 @@ pub fn shared_expert_bwd(
     d_x: &DeviceBuffer,
     accumulate: bool,
 ) -> Vec<Step> {
+    shared_expert_bwd_impl(g, ids, None, rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, gr, saved, sb, d_out, d_x, accumulate)
+}
+
+/// Adjoint of [`shared_expert_fwd_glu`]: [`shared_expert_bwd`] with the declared activation's backward
+/// (`glu_act_bwd`) in place of SwiGLU's, for both arms. `ids.silu_da`/`silu_db` are not read.
+#[allow(clippy::too_many_arguments)]
+pub fn shared_expert_bwd_glu(
+    g: &Gpu,
+    ids: &SharedExpertBwdIds,
+    glu: &GluIds,
+    spec: &GluSpec,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    gate_w: &DeviceBuffer,
+    up_w: &DeviceBuffer,
+    down_w: &DeviceBuffer,
+    shared_gate_w: Option<&DeviceBuffer>,
+    gr: &SharedExpertGrads,
+    saved: &SharedExpertActs,
+    sb: &SharedExpertBwdScratch,
+    d_out: &DeviceBuffer,
+    d_x: &DeviceBuffer,
+    accumulate: bool,
+) -> Vec<Step> {
+    assert!(!spec.is_fused(), "shared_expert_bwd_glu: the shared expert has separate gate and up projections (GluLayout::Separate)");
+    shared_expert_bwd_impl(g, ids, Some((glu, spec)), rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, gr, saved, sb, d_out, d_x, accumulate)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shared_expert_bwd_impl(
+    g: &Gpu,
+    ids: &SharedExpertBwdIds,
+    act: Option<(&GluIds, &GluSpec)>,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    gate_w: &DeviceBuffer,
+    up_w: &DeviceBuffer,
+    down_w: &DeviceBuffer,
+    shared_gate_w: Option<&DeviceBuffer>,
+    gr: &SharedExpertGrads,
+    saved: &SharedExpertActs,
+    sb: &SharedExpertBwdScratch,
+    d_out: &DeviceBuffer,
+    d_x: &DeviceBuffer,
+    accumulate: bool,
+) -> Vec<Step> {
     let (m, d, ff) = (rows, d_model, shared_ff);
+
     let mut steps: Vec<Step> = Vec::new();
     // Backward of `y = x·Wᵀ`: weight grad (when trainable) then input grad -
     // the exact pair `crates/glmdsa`'s `mm_bwd` emits, in that order.
@@ -1638,8 +1802,13 @@ pub fn shared_expert_bwd(
     // down projection: dW + dX -> d_h (fresh per call, acc=0)
     mm_bwd(&mut steps, d_mlp_out, saved.h, down_w, gr.down_w, sb.d_h, ff, d, 0);
     // SwiGLU backward: d_h -> d_gate_pre, d_up
-    steps.push(g.step(ids.silu_da, &[saved.gate_pre, saved.up, sb.d_h, sb.d_gate_pre], &[m * ff], m * ff));
-    steps.push(g.step(ids.silu_db, &[saved.gate_pre, sb.d_h, sb.d_up], &[m * ff], m * ff));
+    match act {
+        None => {
+            steps.push(g.step(ids.silu_da, &[saved.gate_pre, saved.up, sb.d_h, sb.d_gate_pre], &[m * ff], m * ff));
+            steps.push(g.step(ids.silu_db, &[saved.gate_pre, sb.d_h, sb.d_up], &[m * ff], m * ff));
+        }
+        Some((glu, spec)) => steps.push(glu_act_bwd_step(g, glu, spec, m, ff, saved.gate_pre, Some(saved.up), sb.d_h, sb.d_gate_pre, sb.d_up)),
+    }
     // up then gate projection, both into d_x
     mm_bwd(&mut steps, sb.d_up, x, up_w, gr.up_w, d_x, d, ff, first_touch);
     // always on top of the up projection's write above, within this one call

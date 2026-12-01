@@ -20,8 +20,9 @@ use std::collections::HashMap;
 use data::rng::Lcg;
 use gpu_core::{DeviceBuffer, Gpu};
 use gradcheck::{elementwise_check, CheckModel};
+use model::glu::{GatedAct, GluIds, GluLayout, GluSpec};
 use model::moe::{
-    shared_expert_bwd, shared_expert_fwd, SharedExpertBwdIds, SharedExpertBwdScratch, SharedExpertGrads, SharedExpertIds, SharedExpertScratch,
+    shared_expert_bwd, shared_expert_bwd_glu, shared_expert_fwd, shared_expert_fwd_glu, SharedExpertBwdIds, SharedExpertBwdScratch, SharedExpertGrads, SharedExpertIds, SharedExpertScratch,
 };
 
 const PIPES: &[(&str, &str)] = &[
@@ -36,6 +37,8 @@ const PIPES: &[(&str, &str)] = &[
     ("scale_row", kernels::SCALE_ROW),
     ("row_dot", kernels::ROW_DOT),
     ("add2", kernels::ADD2),
+    ("glu_act", kernels::GLU_ACT),
+    ("glu_act_bwd", kernels::GLU_ACT_BWD),
 ];
 
 const ROWS: u32 = 4;
@@ -49,6 +52,8 @@ fn idx(g: &Gpu, name: &str) -> usize {
 struct SharedExpertCheck {
     g: Gpu,
     gated: bool,
+    /// `Some`: the declared activation (`shared_expert_{fwd,bwd}_glu`) in place of SwiGLU.
+    act: Option<(GluIds, GluSpec)>,
     fwd_ids: SharedExpertIds,
     bwd_ids: SharedExpertBwdIds,
     // weights + their grads
@@ -101,6 +106,7 @@ impl SharedExpertCheck {
 
         SharedExpertCheck {
             gated,
+            act: None,
             fwd_ids: SharedExpertIds {
                 matmul: idx(&g, "matmul"),
                 silu_mul: idx(&g, "silu_mul"),
@@ -147,6 +153,12 @@ impl SharedExpertCheck {
             sizes,
             g,
         }
+    }
+
+    fn with_act(mut self, act: GatedAct) -> SharedExpertCheck {
+        let ids = GluIds { act: idx(&self.g, "glu_act"), act_bwd: idx(&self.g, "glu_act_bwd") };
+        self.act = Some((ids, GluSpec { act, layout: GluLayout::Separate }));
+        self
     }
 
     fn scratch(&self) -> SharedExpertScratch<'_> {
@@ -202,21 +214,11 @@ impl CheckModel for SharedExpertCheck {
     }
 
     fn loss(&self) -> f32 {
-        let steps = shared_expert_fwd(
-            &self.g,
-            &self.fwd_ids,
-            ROWS,
-            D,
-            FF,
-            &self.x,
-            &self.gate_w,
-            &self.up_w,
-            &self.down_w,
-            self.gated.then_some(&self.shared_gate_w),
-            &self.scratch(),
-            &self.acc,
-            &self.out,
-        );
+        let gw = self.gated.then_some(&self.shared_gate_w);
+        let steps = match &self.act {
+            None => shared_expert_fwd(&self.g, &self.fwd_ids, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &self.scratch(), &self.acc, &self.out),
+            Some((ids, spec)) => shared_expert_fwd_glu(&self.g, &self.fwd_ids, ids, spec, None, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &self.scratch(), &self.acc, &self.out),
+        };
         self.g.submit(&[], &steps);
         let out = self.g.read(&self.out, (ROWS * D) as usize);
         // loss = sum(out .* wloss)  =>  d(loss)/d(out) = wloss, a constant.
@@ -233,42 +235,39 @@ impl CheckModel for SharedExpertCheck {
         // Forward first: `shared_expert_bwd` reads the SAVED activations.
         self.loss();
         self.g.write_f32(&self.d_out, &self.wloss);
-        let steps = shared_expert_bwd(
-            &self.g,
-            &self.bwd_ids,
-            ROWS,
-            D,
-            FF,
-            &self.x,
-            &self.gate_w,
-            &self.up_w,
-            &self.down_w,
-            self.gated.then_some(&self.shared_gate_w),
-            &SharedExpertGrads {
-                gate_w: Some(&self.gate_g),
-                up_w: Some(&self.up_g),
-                down_w: Some(&self.down_g),
-                shared_gate_w: self.gated.then_some(&self.shared_gate_g),
-            },
-            &self.scratch().acts(),
-            &SharedExpertBwdScratch {
-                d_h: &self.d_h,
-                d_gate_pre: &self.d_gate_pre,
-                d_up: &self.d_up,
-                d_mlp_out: Some(&self.d_mlp_out),
-                d_gate_scalar: Some(&self.d_gate_scalar),
-                d_gate_logits: Some(&self.d_gate_logits),
-            },
-            &self.d_out,
-            &self.d_x,
-            false, // nothing has written d_x yet
-        );
+        let grads = SharedExpertGrads {
+            gate_w: Some(&self.gate_g),
+            up_w: Some(&self.up_g),
+            down_w: Some(&self.down_g),
+            shared_gate_w: self.gated.then_some(&self.shared_gate_g),
+        };
+        let sb = SharedExpertBwdScratch {
+            d_h: &self.d_h,
+            d_gate_pre: &self.d_gate_pre,
+            d_up: &self.d_up,
+            d_mlp_out: Some(&self.d_mlp_out),
+            d_gate_scalar: Some(&self.d_gate_scalar),
+            d_gate_logits: Some(&self.d_gate_logits),
+        };
+        let gw = self.gated.then_some(&self.shared_gate_w);
+        let acts = self.scratch().acts();
+        // `false`: nothing has written d_x yet
+        let steps = match &self.act {
+            None => shared_expert_bwd(&self.g, &self.bwd_ids, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &grads, &acts, &sb, &self.d_out, &self.d_x, false),
+            Some((ids, spec)) => {
+                shared_expert_bwd_glu(&self.g, &self.bwd_ids, ids, spec, ROWS, D, FF, &self.x, &self.gate_w, &self.up_w, &self.down_w, gw, &grads, &acts, &sb, &self.d_out, &self.d_x, false)
+            }
+        };
         self.g.submit(&[], &steps);
     }
 }
 
 fn run_case(gated: bool, seed: u64) {
-    let m = SharedExpertCheck::new(gated, seed);
+    check(SharedExpertCheck::new(gated, seed));
+}
+
+fn check(m: SharedExpertCheck) {
+    let gated = m.gated;
     let mut checked = 0usize;
     let mut worst_rel = 0.0f32;
     for name in m.param_names() {
@@ -311,4 +310,24 @@ fn shared_expert_bwd_unweighted_matches_finite_differences() {
 #[test]
 fn shared_expert_bwd_sigmoid_gated_matches_finite_differences() {
     run_case(true, 0x5E02);
+}
+
+/// DeepSeek-V4's clamped SwiGLU through the shared expert (`shared_expert_{fwd,bwd}_glu`), both arms. The seed is
+/// searched (deterministically) until the pre-activations sit on both sides of the limit without any within the
+/// finite-difference step of it, where the central difference would straddle the kink.
+#[test]
+fn shared_expert_clamped_swiglu_matches_finite_differences() {
+    const LIMIT: f32 = 0.4;
+    for gated in [false, true] {
+        let found = (0x5E10..0x5E10 + 64).find_map(|seed| {
+            let m = SharedExpertCheck::new(gated, seed).with_act(GatedAct::Clamped { limit: LIMIT });
+            m.loss();
+            let n = (ROWS * FF) as usize;
+            let (gp, up) = (m.g.read(&m.s_gate_pre, n), m.g.read(&m.s_up, n));
+            let fires = gp.iter().any(|&v| v > LIMIT) && up.iter().any(|&v| v > LIMIT) && up.iter().any(|&v| v < -LIMIT);
+            let near = gp.iter().any(|&v| (v - LIMIT).abs() < 0.03) || up.iter().any(|&v| (v.abs() - LIMIT).abs() < 0.03);
+            (fires && !near).then_some(m)
+        });
+        check(found.expect("a seed whose pre-activations straddle the limit away from it"));
+    }
 }

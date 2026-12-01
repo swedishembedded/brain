@@ -6,7 +6,7 @@
 // speed of the device then you can procure our services by sending an email to
 // info@swedishembedded.com.
 
-// @what  GLM/DeepSeek-V3 "noaux_tc" MoE router (forward), one WORKGROUP per row: router_gate_sigmoid's drop-in twin
+// @what  "noaux_tc" MoE router (forward), one WORKGROUP per row: router_gate_sigmoid's drop-in twin (both score functions, per-row bias sets)
 // @how   64-thread workgroup; each top-k round is a strided scan plus an (value, index) argmax tree in workgroup memory
 // @opt   4
 // @cpu   no
@@ -16,7 +16,7 @@
 // @dtype f32
 //
 // Same Params, bindings and outputs as router_gate_sigmoid (read its header for the routing rule), and the same BITS:
-// every value is the reference's own expression on the same operands (the sigmoid per expert, the selected scores
+// every value is the reference's own expression on the same operands (the score per expert, the selected scores
 // summed by one thread in selection order, the same renormalisation), and the selection is exact - an argmax with
 // ties to the lower expert index is what the reference's ascending strict-greater scan picks, a NaN choice is never
 // taken, and a round with no candidate above the floor picks expert 0 as the reference does. The reference gives one
@@ -39,6 +39,8 @@ struct Params {
     topk_group: u32,
     norm: u32,
     scale: f32,
+    score: u32,
+    bias_sets: u32,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -46,6 +48,28 @@ struct Params {
 @group(0) @binding(2) var<storage, read>       bias:   array<f32>;
 @group(0) @binding(3) var<storage, read_write> gate:   array<f32>;
 @group(0) @binding(4) var<storage, read_write> probs:  array<f32>;
+@group(0) @binding(5) var<storage, read>       bias_set: array<u32>;
+
+// router_gate_sigmoid's score functions, the same expressions.
+fn log1p_pos(y: f32) -> f32 {
+    if (y > 1.0) { return log(1.0 + y); }
+    let z = y / (2.0 + y);
+    let z2 = z * z;
+    var term = z;
+    var sum = z;
+    for (var n: u32 = 3u; n <= 21u; n = n + 2u) {
+        term = term * z2;
+        sum = sum + term / f32(n);
+    }
+    return 2.0 * sum;
+}
+
+fn score_of(l: f32, kind: u32) -> f32 {
+    if (kind == 0u) { return 1.0 / (1.0 + exp(-l)); }
+    var sp = l;
+    if (l <= 20.0) { sp = log1p_pos(exp(l)); }
+    return sqrt(sp);
+}
 
 var<workgroup> red_v: array<f32, WG>;
 var<workgroup> red_i: array<u32, WG>;
@@ -69,8 +93,10 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
     let per = E / ng;
 
     for (var e = lane; e < E; e = e + WG) {
-        probs[base + e] = 1.0 / (1.0 + exp(-logits[base + e]));
+        probs[base + e] = score_of(logits[base + e], p.score);
     }
+    var boff = 0u;
+    if (p.bias_sets > 1u) { boff = min(bias_set[t], p.bias_sets - 1u) * E; }
     storageBarrier();
     workgroupBarrier();
 
@@ -81,7 +107,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
             var b1 = FLOOR;
             var b2 = FLOOR;
             for (var m: u32 = 0u; m < per; m = m + 1u) {
-                let cv = probs[base + lane * per + m] + bias[lane * per + m];
+                let cv = probs[base + lane * per + m] + bias[boff + lane * per + m];
                 if (cv > b1) { b2 = b1; b1 = cv; }
                 else if (cv > b2) { b2 = cv; }
             }
@@ -116,7 +142,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
                 if (sel_idx[s] == e) { already = true; break; }
             }
             if (!already) {
-                let cv = probs[base + e] + bias[e];
+                let cv = probs[base + e] + bias[boff + e];
                 if (cv > bestv) { bestv = cv; best = e; }
             }
         }

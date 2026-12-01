@@ -4,7 +4,7 @@
 // activations for its clients. If your team needs expertise in gated expert FFNs then you can procure our services by
 // sending an email to info@swedishembedded.com.
 
-// @what  Gated expert activation h = act(gate, up) over separate, concatenated or row-interleaved gate/up values: SwiGLU or the softcapped-sigmoid gate
+// @what  Gated expert activation h = act(gate, up) over separate, concatenated or row-interleaved gate/up values: SwiGLU, the softcapped-sigmoid gate, or the clamped SwiGLU
 // @how   one thread per output element
 // @opt   3
 // @cpu   native
@@ -19,6 +19,8 @@
 //   act 0, SwiGLU:            h = silu(g) * u,   silu(g) = g / (1 + exp(-g))      (silu_mul's expression, bit for bit)
 //   act 1, softcap-sigmoid:   h = softcap_cg(g) * sigmoid(g) * softcap_cu(u),     softcap_c(v) = c * tanh(v / c)
 //                             the sigmoid sees the RAW gate; the caps only bound the linear factors
+//   act 2, clamped SwiGLU:    h = silu(min(g, L)) * clamp(u, -L, L),  L = cap_gate   (DeepSeek-V4's swiglu_limit:
+//                             the gate is clamped from above only, the up value on both sides)
 //
 //   mode 0, separate:    g = a[row, j], u = b[row, j]                  (two projections, today's expert layout)
 //   mode 1, concat:      g = a[row, j], u = a[row, ff + j]             (one fused projection of 2*ff outputs)
@@ -28,7 +30,7 @@
 // the fused weight (and its block scales) interleaved is served as published, no de-interleave pass exists. `b` is read
 // only for mode 0 (bind any buffer otherwise). The backward is glu_act_bwd.wgsl.
 //
-//   params : u32 [rows, ff, mode, act, cap_gate (f32 bits), cap_up (f32 bits)]   caps are read only for act 1
+//   params : u32 [rows, ff, mode, act, cap_gate (f32 bits), cap_up (f32 bits)]   caps are read only for act 1 (cap_gate also by act 2, as L)
 //   a      : [rows, ff] (separate) or [rows, 2*ff] f32
 //   b      : [rows, ff] f32, mode 0 only
 //   h      : [rows, ff] f32
@@ -73,6 +75,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     if (p.act == 0u) {
         let silu = g / (1.0 + exp(-g));
         h[idx] = silu * u;
+    } else if (p.act == 2u) {
+        let gc = min(g, p.cap_gate);
+        let uc = clamp(u, -p.cap_gate, p.cap_gate);
+        h[idx] = gc / (1.0 + exp(-gc)) * uc;
     } else {
         let sig = 1.0 / (1.0 + exp(-g));
         h[idx] = capped(g, p.cap_gate) * sig * capped(u, p.cap_up);
