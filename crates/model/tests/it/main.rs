@@ -50,6 +50,8 @@ mod ds41_golden;
 mod emb_bwd_uniq_parity;
 mod embed_moe_roundtrip;
 mod embed_tiled_ops;
+mod engram_gradcheck;
+mod engram_parity;
 mod f16_roundtrip;
 mod flash_attn_bidir_train;
 mod flash_ext;

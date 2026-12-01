@@ -514,6 +514,12 @@ pub const EMBED: &str = include_str!("../wgsl/embed.wgsl");
 pub const EMBED_I8: &str = include_str!("../wgsl/embed_i8.wgsl");
 /// `wgsl/embed_tile.wgsl`
 pub const EMBED_TILE: &str = include_str!("../wgsl/embed_tile.wgsl");
+/// `wgsl/engram_gate.wgsl`
+pub const ENGRAM_GATE: &str = include_str!("../wgsl/engram_gate.wgsl");
+/// `wgsl/engram_gate_bwd_cols.wgsl`
+pub const ENGRAM_GATE_BWD_COLS: &str = include_str!("../wgsl/engram_gate_bwd_cols.wgsl");
+/// `wgsl/engram_gate_bwd_rows.wgsl`
+pub const ENGRAM_GATE_BWD_ROWS: &str = include_str!("../wgsl/engram_gate_bwd_rows.wgsl");
 /// `wgsl/entropy_cols.wgsl`
 pub const ENTROPY_COLS: &str = include_str!("../wgsl/entropy_cols.wgsl");
 /// `wgsl/entropy_dcb.wgsl`
@@ -2125,6 +2131,9 @@ pub const ALL: &[(&str, &str)] = &[
     ("embed", EMBED),
     ("embed_i8", EMBED_I8),
     ("embed_tile", EMBED_TILE),
+    ("engram_gate", ENGRAM_GATE),
+    ("engram_gate_bwd_cols", ENGRAM_GATE_BWD_COLS),
+    ("engram_gate_bwd_rows", ENGRAM_GATE_BWD_ROWS),
     ("entropy_cols", ENTROPY_COLS),
     ("entropy_dcb", ENTROPY_DCB),
     ("entropy_dz", ENTROPY_DZ),

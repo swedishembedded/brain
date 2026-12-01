@@ -80,6 +80,7 @@ pub mod head_ce;
 pub mod head_transform;
 pub mod half;
 pub mod editing;
+pub mod engram;
 pub mod eigen;
 pub mod hostmath;
 pub mod index_share;

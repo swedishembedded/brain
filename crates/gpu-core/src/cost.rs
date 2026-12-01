@@ -1325,6 +1325,23 @@ pub fn kernel_cost(name: &str, params: Option<&[u32]>, threads: u32) -> Option<C
             let (rows, taps, width) = (p(0)?, p(1)?, p(2)?);
             f(rows * taps * width, 4 * (rows * taps * (width + 1) + rows * width))
         }
+        // params [tokens, copies, dim, ..]: per (token, copy) three reductions over dim (x^2, key^2, x*w*key) and the
+        // write x + gate * value; x, key, w and value read, y written (x read twice: once per pass).
+        "engram_gate" => {
+            let (t, c, d) = (p(0)?, p(1)?, p(2)?);
+            f(t * c * (8 * d + 12), 4 * (6 * t * c * d + 3 * t * c))
+        }
+        // The backward's per-token half recomputes the three reductions, adds the gate's dot with the value, and
+        // writes the value gradient; the per-column half reads x, key, w, dy and the coefficients once per element
+        // and writes dx, dkey and dw.
+        "engram_gate_bwd_rows" => {
+            let (t, c, d) = (p(0)?, p(1)?, p(2)?);
+            f(t * c * (10 * d + 30), 4 * (6 * t * c * d + 2 * t * d + 3 * t * c))
+        }
+        "engram_gate_bwd_cols" => {
+            let (t, c, d) = (p(0)?, p(1)?, p(2)?);
+            f(t * c * d * 10, 4 * (6 * t * c * d + 3 * t * c * d + c * d))
+        }
         // params [table_rows, width]: every table element read, added to and written once; the edges it sums are not
         // in its params, so their reads are left out (a lower bound).
         "rows_gather_weighted_bwd" => {

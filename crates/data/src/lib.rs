@@ -16,6 +16,7 @@
 pub mod base64;
 pub mod binio;
 pub mod chat;
+pub mod engram_vocab;
 pub mod chat_media;
 pub mod chat_rollout;
 pub mod chat_template;
