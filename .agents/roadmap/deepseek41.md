@@ -38,8 +38,21 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   flag name or digits), written only in thinking mode at the start of the conversation.
 - Reference goldens on a tiny configuration: done (`tools/goldens/deepseek41_dump_reference.py`, real Engram hash
   constants in `tools/goldens/deepseek41_engram_constants.json`).
-- Next: the shared operations marked
-  **missing** below.
+- DS-32 done (Phase 1 gate, text): `deepseek41::weights` loads a checkpoint through the manifest (two-way coverage,
+  stored dtype/shape checked, decoded by the manifest's encodings; the tiny `hf-encoded` checkpoint decodes bit-equal
+  to the dumper's `hf-fp32`), and `deepseek41::forward` wires the text forward from the shared ops: embedding, Engram
+  (hash multipliers from `model::engram::hash_multipliers`, numpy's PCG64 stream reproduced), mHC with the lag,
+  attention per layer role (window ring, compressor carry, shared KV / index keys / lists, candidates), MoE with the
+  shared expert, final collapse, norm, head; prefill from 0 then single-token decode (chunked prefill refused, as
+  the reference). `tests/it/forward.rs` runs the text scenario from token ids (prefill + 6 decode steps) and holds
+  every produced tap (2,901 per run) and the logits to `1e-4 * max(1, max|want|)`, lists/masks/hash ids/experts
+  exactly, greedy token equal: fp32 run worst 2.4e-6 (`norm.out`; logits 1.8e-6), quant run (every fake-quant,
+  incl. the experts' `w2` input `q(w * h)` via the new `down_quant` of `expert_fwd_glu_weight_first` /
+  `shared_expert_fwd_glu`) worst 9e-7. Host-orchestrated (router, experts and Engram gate are device steps): the
+  parity assembly, not a served path.
+- Next: a device-resident forward with the same wiring (the shared ops' steps), the VL scenario (vision tower and
+  aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head (`mtp.*`, spec
+  goldens `spec.*`), streaming load of the release (Engram tables row-gathered from the map), serving.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
   510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
 - Parameters (fp4 counted unpacked, scales excluded): text backbone 551,566,180,464 (routed experts
@@ -297,7 +310,7 @@ Backward: clamp → zero grad outside range; bias is non-differentiable (aux-los
    ids are assigned in first-seen order over token ids 0..129279. Must yield exactly 99092 (asserted, `146`). **Port: precompute offline and ship as a table**, do not reimplement normalizers at runtime.
 2. Image tokens → `DEAD=-1` (cached per position across prefill/decode, `165-167`).
 3. For shift s=0..3: `tok_s = cid[pos-s]`, replaced by `pad = token_map[2]` if `pos < s` or any of `cid[pos..pos-s]` is DEAD (blocked is cumulative) (`171-175`).
-4. Per layer L (index 0 for layer 1, 1 for layer 14), multipliers `μ_L ∈ int64[4]` = `np.random.default_rng(10007·layer_id).integers(0, B, 4, int64)·2+1`, `B = ((2^63-1)//99092)//2 = 46539438283891` (`engram.py:64-83`). **UNRESOLVED (values):** needs numpy PCG64 — precompute the 8 constants with numpy and hard-code them (no numpy on this host).
+4. Per layer L (index 0 for layer 1, 1 for layer 14), multipliers `μ_L ∈ int64[4]` = `np.random.default_rng(10007·layer_id).integers(0, B, 4, int64)·2+1`, `B = ((2^63-1)//99092)//2 = 46539438283891` (`engram.py:64-83`); reproduced by `model::engram::hash_multipliers`.
 5. `P_s = tok_s · μ_L[s]` (no overflow by construction); `R_1 = P_0 ⊕ P_1`, `R_2 = R_1 ⊕ P_2`, `R_3 = R_2 ⊕ P_3` (XOR).
    n-gram size n=i+1 uses `R_i`. Column `(i-1)·8 + h` = `R_i mod prime[L][i-1][h] + offset[L][(i-1)·8+h]`, offsets = exclusive cumsum of the 24 primes in that order. → 24 row ids per position per layer (`179-184`).
 6. Primes (`EngramLayout.from_args`, `engram.py:102-126`): for each layer, each n-gram, each head: next prime `> current`, start `current = engram_vocab_size-1 = 15999999` per (layer, n-gram) but never reusing a prime → they are the 48 consecutive primes above 16,000,000 (computed, matches `engram_num_embeddings` exactly):
@@ -493,7 +506,7 @@ and mirage's mHC and engram differ in math and stay in their crates.)
 
 ### 14. UNRESOLVED (consolidated)
 1. Encoder/decoder split / "CSA2 Full/Reindex/Reuse": not in reference code; all layers run in prefill and decode (§4.1 gives the code's equivalent roles).
-2. Engram hash multipliers: 8 int64 constants from numpy PCG64 (`default_rng(10007*layer_id)`); compute with numpy and hard-code.
+2. Resolved: Engram hash multipliers (`default_rng(10007*layer_id)`) are computed by `model::engram::hash_multipliers` (SeedSequence + PCG64 + Lemire, equal to numpy's for layers 1, 14 and the tiny layer 4).
 3. Engram `token_map` (99092 classes) depends on HF `tokenizers` normalizers; generate offline and ship (assert count).
 4. Dtypes and shapes observed in the headers of shards 1-39 (86,668 tensors, every backbone norm, gate, compressor and indexer family) match the manifest exactly (`release_shard_headers_match_the_manifest`); still inferred, not observed: `head`, final `norm`, all Engram tensors and all `mtp.*` (shards 40-48 not yet downloaded).
 5. Rounding mode of e2m1/e4m3 casts in TileLang kernels (assume RNE).
