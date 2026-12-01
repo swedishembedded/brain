@@ -231,13 +231,14 @@ pub fn plan_full_precision(cfg: &QwenConfig, opts: &FitOpts, offload: bool, capa
 pub fn build_resident(cfg: QwenConfig, opts: &FitOpts, init: &dyn TensorSource, resident: &model::resident_ft::ResidentFtConfig) -> std::io::Result<Qwen> {
     use model::memplan::{Category, Demand};
     let shard = crate::model::Shard::whole(cfg.n_layers as usize);
-    let resident_numel: u64 = crate::model::resident_specs(&cfg, &shard).iter().map(|s| s.n as u64 * s.k as u64).sum();
+    let projection = opts.precision.resident.and_then(|r| r.projection);
+    let resident_numel: u64 = crate::model::resident_specs(&cfg, &shard, projection).iter().map(|s| s.n as u64 * s.k as u64).sum();
     let all_numel: u64 = crate::shard_param_list(&cfg, &shard).iter().map(|(_, n)| *n as u64).sum();
     // fp32 remainder (the norms): value, gradient and the two AdamW moments on the device.
     let remainder = Demand::fixed(Category::Weights, "fp32 norms (with gradients and moments)", (all_numel - resident_numel) * 4 * 4);
     let activations = crate::footprint::footprint_demands(&cfg, &shard, Dtype::F32, opts.batch_size, opts.block_size, true, false).into_iter().find(|d| d.category == Category::Activations).expect("a footprint always has activations");
     let plan = crate::model::ResidentPlan { cfg: resident.clone(), capacity: model::memplan::Capacity::measured(), others: vec![remainder, activations] };
-    crate::model::check_resident_fits(&cfg, &shard, &plan).map_err(std::io::Error::other)?;
+    crate::model::check_resident_fits(&cfg, &shard, &plan, projection).map_err(std::io::Error::other)?;
     let full = crate::model::FullFtBuild { precision: opts.precision.clone(), offload: false, resident: Some(plan) };
     Qwen::new_full(cfg, opts.batch_size, opts.block_size, init, opts.gemm_precision, &full).map_err(std::io::Error::other)
 }
@@ -848,7 +849,7 @@ impl model::finetune::ChatTrainer for Qwen3Trainer {
     const LORA_BASES: model::policy::TrainBases = TRAIN_BASES;
     /// `serve::Engine::check_tiers`' serving tiers less f16 and q4, which no qwen3 base is trained over.
     const SERVED_WEIGHTS: &'static [Dtype] = &[Dtype::F32, Dtype::BF16, Dtype::I8, Dtype::NF4];
-    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "qwen3", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: false };
+    const TRAIN_PRECISION: model::TrainPrecisionSupport = model::TrainPrecisionSupport { model: "qwen3", state: model::StateSupport::Any, resident: true, layer_streamed: true, f32_streamed: false, projected_gradients: true };
 
     fn checkpoint_path(weights: &Path, model_dir: &Path) -> std::path::PathBuf {
         crate::store_checkpoint_path(weights, model_dir)

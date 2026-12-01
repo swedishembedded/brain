@@ -567,6 +567,8 @@ struct Layer {
     h: DeviceBuffer,
 }
 
+mod projection;
+
 pub use model::resident_ft::ResidentPlan;
 
 /// How a FULL fine-tune build holds its trainable state: the precision of every parameter
@@ -603,16 +605,34 @@ pub(crate) fn linear_dims(cfg: &QwenConfig, leaf: &str) -> (u32, u32) {
     }
 }
 
+/// The group of projections that read one activation and so share a basis: the query, key and value projections read
+/// the normed residual, the gate and up projections the normed mid residual; the others read an activation of their own.
+fn basis_group(leaf: &str) -> Option<&'static str> {
+    match leaf {
+        "attn.wq.weight" | "attn.wk.weight" | "attn.wv.weight" => Some("attn.qkv"),
+        "mlp.gate.weight" | "mlp.up.weight" => Some("mlp.gate_up"),
+        _ => None,
+    }
+}
+
 /// The tensors of `shard` a resident full fine-tune holds in its own state: the linears in the run's encoding, then
 /// the vocabulary tables the shard owns (the embedding table, and an untied LM head) in bf16. The norms stay in the
 /// parameter store.
-pub fn resident_specs(cfg: &QwenConfig, shard: &Shard) -> Vec<model::resident_ft::ResidentSpec> {
+///
+/// With `projection` the seven linears of a layer form their weight gradient in a basis ([`ResidentSpec::projected`]) of
+/// the requested rank, capped at the width each contracts over; the tables stay dense.
+pub fn resident_specs(cfg: &QwenConfig, shard: &Shard, projection: Option<model::projgrad::GradientProjection>) -> Vec<model::resident_ft::ResidentSpec> {
     use model::resident_ft::ResidentSpec;
     let mut specs = Vec::new();
     for l in shard.start..shard.end {
         for leaf in crate::q8::Q8::LINEARS {
             let (n, k) = linear_dims(cfg, leaf);
-            specs.push(ResidentSpec::linear(format!("blocks.{l}.{leaf}"), n, k, l as u32));
+            let spec = ResidentSpec::linear(format!("blocks.{l}.{leaf}"), n, k, l as u32);
+            specs.push(match (projection, basis_group(leaf)) {
+                (Some(p), Some(group)) => spec.projected(p.rank.min(k)).sharing_basis(format!("blocks.{l}.{group}")),
+                (Some(p), None) => spec.projected(p.rank.min(k)),
+                (None, _) => spec,
+            });
         }
     }
     let head = cfg.head_weight();
@@ -628,8 +648,8 @@ pub fn resident_specs(cfg: &QwenConfig, shard: &Shard) -> Vec<model::resident_ft
 
 /// Refuse a resident full fine-tune that does not fit, before anything is loaded: the planner's arithmetic over the
 /// resident weights, gradients, host-side master and state, and the demands of the fp32 norms.
-pub fn check_resident_fits(cfg: &QwenConfig, shard: &Shard, plan: &ResidentPlan) -> Result<model::memplan::PlanReport, String> {
-    model::resident_ft::check_fits(&plan.cfg, &resident_specs(cfg, shard), &plan.budget())
+pub fn check_resident_fits(cfg: &QwenConfig, shard: &Shard, plan: &ResidentPlan, projection: Option<model::projgrad::GradientProjection>) -> Result<model::memplan::PlanReport, String> {
+    model::resident_ft::check_fits(&plan.cfg, &resident_specs(cfg, shard, projection), &plan.budget())
 }
 
 /// The precision of each tensor a resident full fine-tune of `shard` leaves in the parameter store (the norms),
@@ -637,7 +657,7 @@ pub fn check_resident_fits(cfg: &QwenConfig, shard: &Shard, plan: &ResidentPlan)
 /// ([`model::TrainPrecision::resident_store`]). A choice the device optimizer does not run is an `Err` naming the
 /// tensor.
 pub fn check_resident_store_precision(cfg: &QwenConfig, shard: &Shard, precision: &model::TrainPrecision) -> Result<Vec<paramstore::precision::ParamPrecision>, String> {
-    let resident: std::collections::HashSet<String> = resident_specs(cfg, shard).into_iter().map(|s| s.name).collect();
+    let resident: std::collections::HashSet<String> = resident_specs(cfg, shard, None).into_iter().map(|s| s.name).collect();
     let store: Vec<(String, usize)> = shard_param_list(cfg, shard).into_iter().filter(|(n, _)| !resident.contains(n)).collect();
     precision.resident_store().resolve(&store, false)
 }
@@ -654,6 +674,9 @@ pub struct Qwen {
     resident: Option<std::cell::RefCell<model::resident_ft::ResidentFullFt>>,
     /// The global gradient norm of the latest clipped resident step (it spans both parameter groups).
     resident_norm: Cell<Option<f32>>,
+    /// The bases the resident linears form their weight gradients in, and the schedule that refits them; `None` for
+    /// dense gradients.
+    projection: Option<projection::ProjectionRun>,
     /// A layer-streamed build defers its backward to [`Qwen::adamw_step`] (which runs it once per pass over the
     /// layers); set by `backward`, cleared by the step and by `zero_grads`.
     backward_pending: Cell<bool>,
@@ -1234,7 +1257,11 @@ impl Qwen {
         let shard = Shard::whole(cfg.n_layers as usize);
         if let Some(plan) = &full.resident {
             check_resident_store_precision(&cfg, &shard, &full.precision)?;
-            check_resident_fits(&cfg, &shard, plan)?;
+            let projection = projection::requested(&full.precision);
+            if let Some(settings) = projection {
+                projection::check_build(&cfg, settings, b, t, plan)?;
+            }
+            check_resident_fits(&cfg, &shard, plan, projection)?;
         } else {
             full.precision.resolve(&shard_param_list(&cfg, &shard), full.offload)?;
         }
@@ -1664,7 +1691,7 @@ impl Qwen {
             }
         };
         let resident_ft = resident.map(|plan| {
-            let specs = resident_specs(&cfg, &shard);
+            let specs = resident_specs(&cfg, &shard, projection::requested(&full.precision));
             model::resident_ft::ResidentFullFt::new(&ops, plan.cfg.clone(), specs, src, &plan.budget()).unwrap_or_else(|e| panic!("qwen: {e}"))
         });
         // Host staging for tiled uploads: one tile at a time, whatever the tensor size.
@@ -1748,6 +1775,10 @@ impl Qwen {
             HeadCe::new(&ops, d as u32, v as u32, &head, HeadCeConfig { rows_per_chunk: head_rows as u32, tile_budget_words: None }, kernels)
                 .unwrap_or_else(|e| panic!("qwen: LM head: {e}"))
         });
+        let projection = projection::requested(&full.precision).zip(resident_ft.as_ref()).map(|(settings, ft)| {
+            let seed = resident.and_then(|plan| plan.cfg.seed).expect("a projected build was checked to carry the run's seed");
+            projection::ProjectionRun::new(settings, &cfg, &shard, ft, seed)
+        });
         let mut m = Qwen {
             cfg,
             b,
@@ -1756,6 +1787,7 @@ impl Qwen {
             ps,
             shard,
             resident: resident_ft.map(std::cell::RefCell::new),
+            projection,
             resident_norm: Cell::new(None),
             backward_pending: Cell::new(false),
             opt,
@@ -2852,6 +2884,7 @@ impl Qwen {
         assert!(!self.kmask_on.get(), "Qwen::backward: the padded-key mask is a forward-only encoder path; disarm it before training");
         self.assert_trainable_state("backward");
         self.write_inv_count();
+        self.prepare_projection();
         if self.layer_streamed() {
             // The weights of a layer-streamed build are not all on the device: the backward runs layer by layer in
             // `adamw_step`, where the layers it loads are the ones it updates.
@@ -3344,6 +3377,7 @@ impl Qwen {
         assert_eq!(d_hidden.len(), (self.b * self.t) as usize * self.cfg.d_model as usize, "one gradient row per hidden row");
         self.gpu.write_f32(&self.d_xn, d_hidden);
         self.assert_trainable_state("backward");
+        self.prepare_projection();
         self.bwd_steps.submit(&self.gpu);
     }
 
@@ -4885,6 +4919,7 @@ impl model::OffDeviceState for Qwen {
             Some(ft) => ft.borrow_mut().restore_at(&self.ops, &ckpt, step)?.is_some(),
             None => return Err(std::io::Error::other("qwen3: no resident state to restore")),
         };
+        self.forget_projection_schedule();
         if restored {
             Ok(())
         } else {
