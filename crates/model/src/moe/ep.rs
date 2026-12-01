@@ -32,9 +32,9 @@
 //! output once on the way back; nothing else changes.
 //!
 //! bf16 rows travel as whole 16-byte groups: a row of `d_model` bf16 values is `2 * d_model` bytes, so every slice of
-//! the exchange starts on a 16-byte boundary exactly when `d_model` is a multiple of 8 (NCCL moves a bf16 chunk at
-//! half speed otherwise, `.agents/knowledge/625-...`). [`moe_ep_fwd`] refuses a bf16 payload for any other width
-//! rather than pad.
+//! the exchange starts on a 16-byte boundary exactly when `d_model` is a multiple of 8 (NCCL moves a bf16 chunk that
+//! is not whole 16-byte groups at half speed). [`moe_ep_fwd`] refuses a bf16 payload for any other width rather than
+//! pad.
 //!
 //! Forward only. The backward is the same exchange in reverse (the output gradient rows go out the way the outputs
 //! came back, the input gradient rows return the way the tokens went) around the grouped backward, which does not
