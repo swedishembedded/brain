@@ -2352,6 +2352,7 @@ dependencies = [
 name = "brain-modelopt"
 version = "7.0.0"
 dependencies = [
+ "brain-backend-cpu",
  "brain-checkpoint",
  "brain-data",
  "brain-gpu-core",

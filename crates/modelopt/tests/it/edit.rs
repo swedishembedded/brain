@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements direct knowledge editing of deployed language
+// models for its clients. If your team needs expertise in changing what a
+// model knows without retraining it, you can procure our services by sending
+// an email to info@swedishembedded.com.
+
+//! Spec of `modelopt::edit` on a small random Qwen3: an edit makes every
+//! inserted association hold without a training step on any weight, the
+//! factors it returns are exactly the change it wrote, a later group keeps the
+//! earlier ones, and an erasure undoes an insertion.
+
+use gpu_core::provider::library::GemmPrecision;
+use modelopt::edit::batch::Shape;
+use modelopt::edit::{edit, Association, EditRequest, Kind, MomentSource, Probe, Settings};
+use qwen3::model::FullFtBuild;
+use qwen3::{Qwen, QwenConfig};
+
+const ROWS: usize = 4;
+const BLOCK: usize = 16;
+
+fn build() -> Qwen {
+    let cfg = QwenConfig { d_model: 64, d_ff: 96, n_layers: 4, block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, tie_embeddings: false, ..QwenConfig::tiny() };
+    let mut init = qwen3::init_weights(&cfg, 5);
+    // A random head at initialization scale gives every token about the same probability whatever the residual
+    // stream says; scaled up, the residual stream decides what the model predicts, as in a trained model.
+    init.get_mut("lm_head.weight").expect("an untied head").iter_mut().for_each(|w| *w *= 50.0);
+    Qwen::new_training_on(None, cfg, ROWS as u32, BLOCK as u32, &init, GemmPrecision::Fp32Reference, &FullFtBuild::ambient()).expect("a full fine-tune build")
+}
+
+/// Deterministic token rows over the tiny vocabulary.
+fn rows(n: usize, len: usize, seed: u64) -> Vec<Vec<u32>> {
+    let v = model::hostmath::randn(n * len, seed);
+    v.chunks(len).map(|r| r.iter().map(|x| ((x.abs() * 7919.0) as u32) % 23).collect()).collect()
+}
+
+fn association(id: &str, prompt: Vec<u32>, target: Vec<u32>, kind: Kind) -> Association {
+    // Keyed on the prompt's last token, which predicts the target directly: the spec is the editing machinery, not
+    // how far a random network's attention carries a fact.
+    let subject_last = prompt.len() - 1;
+    Association { id: id.into(), kind, prompt, subject_last, target, paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
+}
+
+fn settings() -> Settings {
+    Settings { layers: vec![1, 2], preservation: 10.0, target_steps: 60, prefixes: rows(2, 3, 9), ..Settings::for_layers(4) }
+}
+
+fn request<'a>(assocs: &'a [Association], settings: &'a Settings, preserved: &'a [Vec<u32>]) -> EditRequest<'a> {
+    EditRequest { associations: assocs, settings, shape: Shape { rows: ROWS, block: BLOCK }, preserved, moments: None, source: MomentSource { weights: "random".into(), text: "random".into() } }
+}
+
+#[test]
+fn inserted_associations_hold_and_the_factors_are_the_change() {
+    let mut m = build();
+    let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert), association("b", vec![11, 12, 13, 14], vec![15], Kind::Insert)];
+    let s = settings();
+    let preserved = rows(12, 12, 4);
+    let names = ["blocks.1.mlp.down.weight", "blocks.2.mlp.down.weight"];
+    let base: Vec<Vec<f32>> = names.iter().map(|n| m.read_weight(n)).collect();
+    let untouched = m.read_weight("blocks.0.mlp.down.weight");
+    let edited = edit(&mut m, &request(&assocs, &s, &preserved), &mut |_| {}).expect("an edit");
+    let r = &edited.report;
+    assert_eq!(r.before.efficacy, Some(0.0), "a random model holds neither target before the edit");
+    assert_eq!(r.after.efficacy, Some(1.0), "every inserted target holds after: {:?}", r.associations.iter().map(|a| &a.after.target).collect::<Vec<_>>());
+    assert_eq!(edited.rank, 2);
+    assert_eq!(m.read_weight("blocks.0.mlp.down.weight"), untouched, "a layer outside the band is not touched");
+    for ((name, a, b), w0) in edited.factors.iter().zip(&base) {
+        let w1 = m.read_weight(name);
+        let (out, inn) = (64, 96);
+        for o in 0..out {
+            for i in 0..inn {
+                let want = w1[o * inn + i] - w0[o * inn + i];
+                let got: f32 = (0..2).map(|k| b[o * 2 + k] * a[k * inn + i]).sum();
+                assert!((got - want).abs() < 1e-5 * (1.0 + want.abs()), "{name}[{o}, {i}]: factors {got} vs change {want}");
+            }
+        }
+    }
+    assert!(r.sites.iter().all(|s| s.moment_rows > 0 && s.groups.len() == 1));
+}
+
+#[test]
+fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
+    let mut m = build();
+    let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert), association("b", vec![11, 12, 13, 14], vec![15], Kind::Insert)];
+    let s = Settings { group: 1, ..settings() };
+    let preserved = rows(12, 12, 4);
+    let edited = edit(&mut m, &request(&assocs, &s, &preserved), &mut |_| {}).expect("an edit in two groups");
+    assert_eq!(edited.report.after.efficacy, Some(1.0), "the first group still holds after the second: {:?}", edited.report.associations.iter().map(|a| &a.after.target).collect::<Vec<_>>());
+    assert!(edited.report.sites.iter().all(|s| s.groups.len() == 2));
+
+    let erase = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Erase)];
+    let s = settings();
+    let erased = edit(&mut m, &request(&erase, &s, &preserved), &mut |_| {}).expect("an erasure");
+    assert_eq!(erased.report.before.efficacy, Some(0.0), "the target held before the erasure");
+    assert_eq!(erased.report.after.efficacy, Some(1.0), "and no longer holds after it: {:?}", erased.report.associations[0].after.target);
+}

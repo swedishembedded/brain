@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements direct knowledge editing of deployed language
+// models for its clients. If your team needs expertise in changing what a
+// model knows without retraining it, you can procure our services by sending
+// an email to info@swedishembedded.com.
+
+//! The closed-form, preservation-constrained update of one linear.
+//!
+//! For a linear `W` (`[out, in]`), keys `K` (`[in, n]`, one column per edited
+//! association), wanted output changes `R` (`[out, n]`) and the preservation
+//! matrix `M = lambda C + mu I` (`C` the second moment of the linear's inputs
+//! over text the edit must leave alone):
+//!
+//! ```text
+//! min_dW ||dW K - R||^2 + tr(dW M dW^T)   =>   dW = R K^T (M + K K^T)^-1
+//! ```
+//!
+//! Solved without forming the `in x in` inverse: with `M = L L^T` factored once
+//! (per linear, reused by every edit of it), `X = M^-1 K` costs two triangular
+//! solves per key and the Woodbury identity gives `(M + K K^T)^-1 K = X S^-1`
+//! with `S = I + K^T X` (`n x n`). So `dW = B A` with `B = R` and
+//! `A = S^-1 X^T`: a rank-`n` pair, the shape of a LoRA adapter at scale 1.
+//! The change the update writes for the edited keys is `dW K = R S^-1 (S - I)`,
+//! which tends to `R` as the keys stand out from the preserved inputs; the
+//! report states how far it got.
+
+use model::hostmath::linalg;
+
+/// `lambda C + mu I`, factored: what every edit of one linear is solved against.
+pub struct Preservation {
+    width: usize,
+    factor: Vec<f64>,
+    /// `lambda` and `mu` it was built with, for the report.
+    pub lambda: f64,
+    pub mu: f64,
+    /// [`linalg::reciprocal_condition_bound`] of the factored matrix.
+    pub rcond_bound: f64,
+}
+
+impl Preservation {
+    /// Factor `lambda * second_moment + mu * I` (`second_moment` `[width, width]`,
+    /// the mean of `k k^T` over the preserved inputs). `mu` must be positive when
+    /// the second moment can be singular (fewer preserved rows than `width`).
+    pub fn new(second_moment: &[f64], width: usize, lambda: f64, mu: f64) -> Result<Preservation, String> {
+        if second_moment.len() != width * width {
+            return Err(format!("a {width}-wide second moment holds {} values, not {}", width * width, second_moment.len()));
+        }
+        if !(lambda >= 0.0 && lambda.is_finite() && mu >= 0.0 && mu.is_finite()) {
+            return Err(format!("the preservation weight {lambda} and ridge {mu} must be finite and non-negative"));
+        }
+        let scaled: Vec<f64> = second_moment.iter().map(|v| v * lambda).collect();
+        let factor = linalg::cholesky(&scaled, width, mu).map_err(|e| format!("the preservation matrix: {e}"))?;
+        let rcond_bound = linalg::reciprocal_condition_bound(&factor, width);
+        Ok(Preservation { width, factor, lambda, mu, rcond_bound })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+}
+
+/// A solved update `dW = B A` and how well it does what was asked.
+#[derive(Clone, Debug)]
+pub struct Update {
+    /// `[rank, in]`, row-major.
+    pub a: Vec<f32>,
+    /// `[out, rank]`, row-major.
+    pub b: Vec<f32>,
+    pub rank: usize,
+    pub diagnostics: Diagnostics,
+}
+
+/// What a report says about one solve.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Diagnostics {
+    /// Keys solved for (the update's rank).
+    pub keys: usize,
+    /// `||dW K - R|| / ||R||` over the keys that asked for a change; `None` when none did.
+    pub residual_fraction: Option<f64>,
+    /// `||dW K_p||` over the keys that asked for no change (earlier edits kept in place), relative to `||R||`.
+    pub preserved_drift: Option<f64>,
+    /// `||dW||_F / ||W||_F`.
+    pub relative_norm: f64,
+    /// [`linalg::reciprocal_condition_bound`] of the preservation matrix, and of `S`.
+    pub preservation_rcond_bound: f64,
+    pub keys_rcond_bound: f64,
+}
+
+fn norm(v: impl Iterator<Item = f64>) -> f64 {
+    v.map(|x| x * x).sum::<f64>().sqrt()
+}
+
+/// Solve the update of `w` (`[out, in]`) for `keys` (`[n, in]`, one key per
+/// row) and `changes` (`[n, out]`, the output change each key asks for; a zero
+/// row keeps that key's output where it is).
+pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preservation) -> Result<Update, String> {
+    let inn = pres.width();
+    if w.len() != out * inn {
+        return Err(format!("the weight holds {} values, not [{out}, {inn}]", w.len()));
+    }
+    if keys.is_empty() || !keys.len().is_multiple_of(inn) {
+        return Err(format!("the keys are not whole rows of {inn}"));
+    }
+    let n = keys.len() / inn;
+    if changes.len() != n * out {
+        return Err(format!("{n} keys ask for {} output values, not {}", changes.len(), n * out));
+    }
+    if keys.iter().chain(changes).any(|v| !v.is_finite()) {
+        return Err("a key or a wanted change is not finite".into());
+    }
+    let k: Vec<f64> = keys.iter().map(|&v| f64::from(v)).collect();
+    // X^T: row j is M^-1 k_j.
+    let mut xt = k.clone();
+    linalg::cholesky_solve_rows(&pres.factor, inn, &mut xt);
+    // S = I + K^T X, symmetric positive definite.
+    let mut s = vec![0.0f64; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let kij: f64 = k[i * inn..(i + 1) * inn].iter().zip(&xt[j * inn..(j + 1) * inn]).map(|(a, b)| a * b).sum();
+            s[i * n + j] = kij + if i == j { 1.0 } else { 0.0 };
+        }
+    }
+    // Symmetrize against rounding before factoring.
+    for i in 0..n {
+        for j in 0..i {
+            let m = 0.5 * (s[i * n + j] + s[j * n + i]);
+            s[i * n + j] = m;
+            s[j * n + i] = m;
+        }
+    }
+    let ls = linalg::cholesky(&s, n, 0.0).map_err(|e| format!("the keys' system: {e}"))?;
+    // A = S^-1 X^T: solve S a_col = x_col for every column of X^T, i.e. rows of (X^T)^T.
+    let mut cols: Vec<f64> = (0..inn).flat_map(|c| (0..n).map(move |r| (r, c))).map(|(r, c)| xt[r * inn + c]).collect();
+    linalg::cholesky_solve_rows(&ls, n, &mut cols);
+    let a: Vec<f32> = (0..n).flat_map(|r| (0..inn).map(move |c| (r, c))).map(|(r, c)| cols[c * n + r] as f32).collect();
+    // B = R: [out, n] from the changes' rows.
+    let b: Vec<f32> = (0..out).flat_map(|o| (0..n).map(move |j| (o, j))).map(|(o, j)| changes[j * out + o]).collect();
+
+    // Diagnostics: dW K for every key, against what it asked for.
+    let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
+    let ak: Vec<f64> = (0..n).flat_map(|r| (0..n).map(move |j| (r, j))).map(|(r, j)| a64[r * inn..(r + 1) * inn].iter().zip(&k[j * inn..(j + 1) * inn]).map(|(x, y)| x * y).sum()).collect();
+    let (mut miss, mut want, mut drift) = (0.0f64, 0.0f64, 0.0f64);
+    let mut asked = vec![false; n];
+    for (j, flag) in asked.iter_mut().enumerate() {
+        *flag = changes[j * out..(j + 1) * out].iter().any(|&v| v != 0.0);
+    }
+    for o in 0..out {
+        for j in 0..n {
+            let got: f64 = (0..n).map(|r| f64::from(b[o * n + r]) * ak[r * n + j]).sum();
+            let r = f64::from(changes[j * out + o]);
+            if asked[j] {
+                miss += (got - r) * (got - r);
+                want += r * r;
+            } else {
+                drift += got * got;
+            }
+        }
+    }
+    let dw_norm = {
+        // ||B A||_F^2 = tr(A A^T B^T B).
+        let aat: Vec<f64> = (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| a64[i * inn..(i + 1) * inn].iter().zip(&a64[j * inn..(j + 1) * inn]).map(|(x, y)| x * y).sum()).collect();
+        let btb: Vec<f64> = (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| (0..out).map(|o| f64::from(b[o * n + i]) * f64::from(b[o * n + j])).sum()).collect();
+        aat.iter().zip(&btb).map(|(x, y)| x * y).sum::<f64>().max(0.0).sqrt()
+    };
+    let w_norm = norm(w.iter().map(|&v| f64::from(v)));
+    let any_asked = asked.iter().any(|&f| f);
+    let diagnostics = Diagnostics {
+        keys: n,
+        residual_fraction: any_asked.then(|| miss.sqrt() / want.sqrt().max(f64::MIN_POSITIVE)),
+        preserved_drift: (any_asked && asked.iter().any(|&f| !f)).then(|| drift.sqrt() / want.sqrt().max(f64::MIN_POSITIVE)),
+        relative_norm: dw_norm / w_norm.max(f64::MIN_POSITIVE),
+        preservation_rcond_bound: pres.rcond_bound,
+        keys_rcond_bound: linalg::reciprocal_condition_bound(&ls, n),
+    };
+    Ok(Update { a, b, rank: n, diagnostics })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(n: usize) -> Vec<f64> {
+        (0..n * n).map(|i| if i % (n + 1) == 0 { 1.0 } else { 0.0 }).collect()
+    }
+
+    fn apply(u: &Update, inn: usize, out: usize, key: &[f32]) -> Vec<f32> {
+        let ak: Vec<f32> = (0..u.rank).map(|r| u.a[r * inn..(r + 1) * inn].iter().zip(key).map(|(x, y)| x * y).sum()).collect();
+        (0..out).map(|o| (0..u.rank).map(|r| u.b[o * u.rank + r] * ak[r]).sum()).collect()
+    }
+
+    /// With no preservation weight the edited keys get exactly what they asked
+    /// for (the minimum-norm solution), whatever their number up to the width.
+    #[test]
+    fn an_unconstrained_solve_meets_every_target() {
+        let (inn, out, n) = (12, 5, 4);
+        let w = model::hostmath::randn(out * inn, 1);
+        let keys = model::hostmath::randn(n * inn, 2);
+        let changes = model::hostmath::randn(n * out, 3);
+        let pres = Preservation::new(&identity(inn), inn, 0.0, 1e-9).unwrap();
+        let u = solve(&w, out, &keys, &changes, &pres).unwrap();
+        assert_eq!(u.rank, n);
+        for j in 0..n {
+            let got = apply(&u, inn, out, &keys[j * inn..(j + 1) * inn]);
+            for (g, r) in got.iter().zip(&changes[j * out..(j + 1) * out]) {
+                assert!((g - r).abs() < 1e-4, "key {j}: {g} vs {r}");
+            }
+        }
+        assert!(u.diagnostics.residual_fraction.unwrap() < 1e-5);
+    }
+
+    /// The update is exactly the closed form `R K^T (M + K K^T)^-1`, computed
+    /// here the long way.
+    #[test]
+    fn the_factors_are_the_closed_form() {
+        let (inn, out, n) = (6, 3, 2);
+        let w = model::hostmath::randn(out * inn, 4);
+        let keys = model::hostmath::randn(n * inn, 5);
+        let changes = model::hostmath::randn(n * out, 6);
+        // A second moment of a few random inputs, full rank.
+        let samples = model::hostmath::randn(20 * inn, 7);
+        let mut c = vec![0.0f64; inn * inn];
+        for s in samples.chunks(inn) {
+            for i in 0..inn {
+                for j in 0..inn {
+                    c[i * inn + j] += f64::from(s[i]) * f64::from(s[j]) / 20.0;
+                }
+            }
+        }
+        let (lambda, mu) = (3.0, 0.1);
+        let pres = Preservation::new(&c, inn, lambda, mu).unwrap();
+        let u = solve(&w, out, &keys, &changes, &pres).unwrap();
+        // G = M + K K^T; dW = R K^T G^-1, by solving G Y = K (Y = G^-1 K) with the shared factorization.
+        let mut g: Vec<f64> = c.iter().map(|v| v * lambda).collect();
+        for i in 0..inn {
+            g[i * inn + i] += mu;
+            for j in 0..inn {
+                g[i * inn + j] += (0..n).map(|r| f64::from(keys[r * inn + i]) * f64::from(keys[r * inn + j])).sum::<f64>();
+            }
+        }
+        let lg = model::hostmath::linalg::cholesky(&g, inn, 0.0).unwrap();
+        let mut y: Vec<f64> = keys.iter().map(|&v| f64::from(v)).collect();
+        model::hostmath::linalg::cholesky_solve_rows(&lg, inn, &mut y);
+        for o in 0..out {
+            for i in 0..inn {
+                let want: f64 = (0..n).map(|r| f64::from(changes[r * out + o]) * y[r * inn + i]).sum();
+                let got: f64 = (0..n).map(|r| f64::from(u.b[o * n + r]) * f64::from(u.a[r * inn + i])).sum();
+                assert!((got - want).abs() < 1e-5 * (1.0 + want.abs()), "dW[{o}, {i}]: {got} vs {want}");
+            }
+        }
+    }
+
+    /// A key that asks for no change stays put to the extent the solve allows,
+    /// and a direction the preserved inputs occupy heavily is barely moved.
+    #[test]
+    fn preserved_keys_and_directions_are_protected() {
+        let (inn, out) = (8, 4);
+        let w = model::hostmath::randn(out * inn, 8);
+        let edit = model::hostmath::randn(inn, 9);
+        let kept = model::hostmath::randn(inn, 10);
+        let keys: Vec<f32> = edit.iter().chain(&kept).copied().collect();
+        let mut changes = model::hostmath::randn(out, 11);
+        changes.extend(vec![0.0; out]);
+        let pres = Preservation::new(&identity(inn), inn, 1e-3, 1e-9).unwrap();
+        let u = solve(&w, out, &keys, &changes, &pres).unwrap();
+        let moved = apply(&u, inn, out, &kept);
+        assert!(moved.iter().all(|v| v.abs() < 1e-3), "the kept key moved by {moved:?}");
+        assert!(u.diagnostics.preserved_drift.unwrap() < 1e-3);
+
+        // Heavy preservation along e_0 against an edit key that is e_0 plus a little e_1: the update mostly uses e_1.
+        let mut c = vec![0.0f64; inn * inn];
+        c[0] = 1e6;
+        for i in 1..inn {
+            c[i * inn + i] = 1e-6;
+        }
+        let pres = Preservation::new(&c, inn, 1.0, 1e-9).unwrap();
+        let mut key = vec![0.0f32; inn];
+        key[0] = 1.0;
+        key[1] = 0.1;
+        let u = solve(&w, out, &key, &model::hostmath::randn(out, 12), &pres).unwrap();
+        assert!(u.a[0].abs() < 1e-3 * u.a[1].abs(), "the protected direction e_0 got {} against e_1's {}", u.a[0], u.a[1]);
+    }
+
+    #[test]
+    fn a_non_finite_or_misshapen_request_is_refused() {
+        let pres = Preservation::new(&identity(3), 3, 1.0, 0.0).unwrap();
+        assert!(solve(&[0.0; 6], 2, &[1.0, f32::NAN, 0.0], &[1.0, 1.0], &pres).is_err());
+        assert!(solve(&[0.0; 6], 2, &[1.0, 0.0], &[1.0, 1.0], &pres).is_err());
+        assert!(Preservation::new(&[0.0; 9], 3, 1.0, 0.0).is_err(), "a zero matrix with no ridge is not positive definite");
+    }
+}

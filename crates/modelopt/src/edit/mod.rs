@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements direct knowledge editing of deployed language
+// models for its clients. If your team needs expertise in changing what a
+// model knows without retraining it, you can procure our services by sending
+// an email to info@swedishembedded.com.
+
+//! Direct model editing: associations written into (or erased from) a model's
+//! weights by a constrained least-squares solve, not by training.
+//!
+//! An association is a prompt naming a subject and the target the prompt
+//! should continue with ("The AX-42 controller runs at" -> " 120 MHz"). The
+//! edit spreads one change over a band of layers' MLP output projections:
+//!
+//! 1. **Target** ([`target`]): the residual stream vector `z` after the last
+//!    edited layer, at the subject's last token, that makes the model produce
+//!    the target (or stop producing it, for an erasure), found by gradient
+//!    steps on that one vector with every weight fixed.
+//! 2. **Spread**: for each edited layer `l`, lowest first, the change still
+//!    missing at the top (`z` minus what the model now computes there) is split
+//!    evenly over the layers left, and layer `l`'s projection `W` takes its
+//!    share for the subject's key `k` (the projection's input there, averaged
+//!    over the context prefixes) by [`solve`]: the least change of `W` that
+//!    writes it while keeping `W`'s outputs on a preserved corpus
+//!    (its second moment, [`moments`]) and on every earlier association.
+//! 3. **Measure** ([`batch`]): every association, its paraphrases and its
+//!    neighbourhood are scored before and after, teacher forced.
+//!
+//! The update of each layer is `B A` of rank equal to the associations edited,
+//! so the result is a LoRA adapter (scale 1) on those projections: served as an
+//! overlay or folded into the weights like any trained adapter.
+//!
+//! Every number here is computed through [`model::Model`] and the edit seams
+//! ([`model::editing::EditSeams`]); a model without them is refused by name.
+
+pub mod batch;
+pub mod moments;
+pub mod solve;
+mod target;
+
+use std::collections::BTreeMap;
+
+use model::editing::Tap;
+use model::Model;
+
+use batch::{focus_positions, target_logprobs, Score, Sequence, Shape};
+pub use moments::{Moment, MomentSource, Moments};
+pub use solve::{Diagnostics, Preservation, Update};
+
+/// What an association asks of the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// The prompt continues with the target (new knowledge, or knowledge that replaces what the model said).
+    #[default]
+    Insert,
+    /// The prompt stops continuing with the target.
+    Erase,
+}
+
+/// A prompt and the target it should be scored on.
+#[derive(Clone, Debug)]
+pub struct Probe {
+    pub prompt: Vec<u32>,
+    pub target: Vec<u32>,
+}
+
+/// One association, as token ids.
+#[derive(Clone, Debug)]
+pub struct Association {
+    /// The caller's name for it, carried into the report.
+    pub id: String,
+    pub kind: Kind,
+    /// The prompt, the subject inside it.
+    pub prompt: Vec<u32>,
+    /// The index in `prompt` of the subject's last token: where the edit is keyed.
+    pub subject_last: usize,
+    pub target: Vec<u32>,
+    /// Other prompts that should change with it (the same target).
+    pub paraphrases: Vec<Probe>,
+    /// Prompts about other subjects that should not change (each with its own target).
+    pub neighbourhood: Vec<Probe>,
+}
+
+/// How an edit is computed. [`Settings::for_layers`] gives the defaults for a model's depth.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Settings {
+    /// The layers whose MLP output projections change, lowest first.
+    pub layers: Vec<usize>,
+    /// The leaf of the projection edited in each layer, as the model names its adapter sites.
+    pub leaf: String,
+    /// Weight of the preserved corpus' second moment against the edited keys.
+    pub preservation: f64,
+    /// A ridge added to the preservation matrix, relative to its mean diagonal.
+    pub ridge: f64,
+    /// Steps, learning rate, decay and norm clamp (a share of `|h|`) of the target search.
+    pub target_steps: u32,
+    pub target_lr: f32,
+    pub target_decay: f32,
+    pub target_clamp: f32,
+    /// An insertion's search stops once its target's mean negative log-likelihood is below this.
+    pub target_tolerance: f64,
+    /// An erasure's search stops once its target's mean negative log-likelihood is above this.
+    pub erase_nll: f64,
+    /// Context prefixes the target search and the keys are averaged over (the prompt alone always counts).
+    #[serde(skip)]
+    pub prefixes: Vec<Vec<u32>>,
+    /// Associations solved together; later groups keep the earlier ones in place. `0`: all at once.
+    pub group: usize,
+}
+
+impl Settings {
+    /// The defaults for a model of `layers` layers: the band of early-middle
+    /// layers (a seventh to a quarter of the depth) whose MLPs the
+    /// association-editing literature finds carry factual recall.
+    pub fn for_layers(layers: usize) -> Settings {
+        let lo = (layers as f64 / 7.0).round().max(1.0) as usize;
+        let hi = ((layers as f64 / 4.0).round() as usize).max(lo).min(layers.saturating_sub(1));
+        Settings {
+            layers: (lo..=hi).collect(),
+            leaf: "down".into(),
+            preservation: 15000.0,
+            ridge: 1e-6,
+            target_steps: 25,
+            target_lr: 0.5,
+            target_decay: 0.5,
+            target_clamp: 0.75,
+            target_tolerance: 0.05,
+            erase_nll: 5.0,
+            prefixes: Vec::new(),
+            group: 0,
+        }
+    }
+}
+
+/// What an edit is given.
+pub struct EditRequest<'a> {
+    pub associations: &'a [Association],
+    pub settings: &'a Settings,
+    /// The batch shape the model was built for.
+    pub shape: Shape,
+    /// Rows of text whose outputs the edit preserves, when no reusable moments are given.
+    pub preserved: &'a [Vec<u32>],
+    /// Second moments measured earlier; used when their source matches [`Self::source`].
+    pub moments: Option<Moments>,
+    /// What the moments of this run are measured on.
+    pub source: MomentSource,
+}
+
+/// One association's scores.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Measured {
+    pub target: Score,
+    pub paraphrases: Vec<Score>,
+    pub neighbourhood: Vec<Score>,
+}
+
+/// One association before and after.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct AssociationReport {
+    pub id: String,
+    pub kind: Kind,
+    pub before: Measured,
+    pub after: Measured,
+    /// `|delta| / |h|` of its target representation, and the search's last loss and step count.
+    pub relative_shift: f64,
+    pub target_loss: f64,
+    pub target_steps: u32,
+}
+
+/// The fraction of a set that holds, or `None` when the set is empty.
+fn rate(flags: impl Iterator<Item = bool>) -> Option<f64> {
+    let (n, k) = flags.fold((0usize, 0usize), |(n, k), f| (n + 1, k + usize::from(f)));
+    (n > 0).then(|| k as f64 / n as f64)
+}
+
+/// Summary rates over every association.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Rates {
+    /// Insertions whose target holds (every token above one half), and erasures whose target no longer does.
+    pub efficacy: Option<f64>,
+    /// Paraphrases of insertions that hold.
+    pub paraphrase: Option<f64>,
+    /// Neighbourhood probes whose holding is what it was before.
+    pub neighbourhood_kept: Option<f64>,
+    /// Mean absolute change of the neighbourhood targets' log-probabilities.
+    pub neighbourhood_logprob_shift: Option<f64>,
+}
+
+impl Rates {
+    fn of(reports: &[AssociationReport], after: impl Fn(&AssociationReport) -> &Measured) -> Rates {
+        let efficacy = rate(reports.iter().map(|r| match r.kind {
+            Kind::Insert => after(r).target.holds(),
+            Kind::Erase => !after(r).target.holds(),
+        }));
+        let paraphrase = rate(reports.iter().filter(|r| r.kind == Kind::Insert).flat_map(|r| after(r).paraphrases.iter().map(Score::holds)));
+        let pairs: Vec<(&Score, &Score)> = reports.iter().flat_map(|r| r.before.neighbourhood.iter().zip(&after(r).neighbourhood)).collect();
+        let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| b.holds() == a.holds()));
+        let neighbourhood_logprob_shift = (!pairs.is_empty()).then(|| pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs()).sum::<f64>() / pairs.len() as f64);
+        Rates { efficacy, paraphrase, neighbourhood_kept, neighbourhood_logprob_shift }
+    }
+}
+
+/// One edited projection: its update's diagnostics per group.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct SiteReport {
+    pub site: String,
+    pub groups: Vec<Diagnostics>,
+    /// Rows of preserved text its second moment saw.
+    pub moment_rows: u64,
+}
+
+/// Wall time of each stage, seconds.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Timing {
+    pub moments: f64,
+    pub target_search: f64,
+    pub solve: f64,
+    pub measure: f64,
+}
+
+/// What an edit did and measured.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct EditReport {
+    pub settings: Settings,
+    pub associations: Vec<AssociationReport>,
+    pub before: Rates,
+    pub after: Rates,
+    /// The rates with the edited projections rounded to bf16, as a merged export of a bf16 base holds them; `None`
+    /// when the base's projections are not bf16 values to begin with.
+    pub after_bf16: Option<Rates>,
+    pub sites: Vec<SiteReport>,
+    /// Whether the second moments were measured in this run or reused.
+    pub moments_reused: bool,
+    /// Forward-and-backward passes the target search ran (its gradient cost).
+    pub target_passes: u64,
+    pub timing: Timing,
+}
+
+/// The finished edit: the report, the low-rank factors of every edited site
+/// (`(site, A [rank, in], B [out, rank])`, scale 1), and the second moments.
+pub struct Edited {
+    pub report: EditReport,
+    pub rank: usize,
+    pub factors: Vec<(String, Vec<f32>, Vec<f32>)>,
+    pub moments: Moments,
+}
+
+/// Progress of a running edit.
+#[derive(Clone, Debug)]
+pub enum Progress {
+    Measuring(&'static str),
+    Moments { batch: usize, of: usize },
+    Target { group: usize, step: u32, loss: f64 },
+    Solved { group: usize, site: String },
+}
+
+fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<Vec<Measured>, String> {
+    let mut seqs = Vec::new();
+    for a in assocs {
+        seqs.push(Sequence::completion(&a.prompt, &a.target, None));
+        seqs.extend(a.paraphrases.iter().map(|p| Sequence::completion(&p.prompt, &p.target, None)));
+        seqs.extend(a.neighbourhood.iter().map(|p| Sequence::completion(&p.prompt, &p.target, None)));
+    }
+    shape.check(&seqs)?;
+    let mut lps = target_logprobs(model, shape, &seqs)?.into_iter();
+    Ok(assocs
+        .iter()
+        .map(|a| Measured {
+            target: Score::of(&lps.next().expect("one score per sequence")),
+            paraphrases: a.paraphrases.iter().map(|_| Score::of(&lps.next().expect("one score per sequence"))).collect(),
+            neighbourhood: a.neighbourhood.iter().map(|_| Score::of(&lps.next().expect("one score per sequence"))).collect(),
+        })
+        .collect())
+}
+
+fn site_of(model: &impl Model, leaf: &str, layer: usize) -> Result<(String, usize, usize), String> {
+    model
+        .adapter_sites()
+        .into_iter()
+        .find(|s| s.leaf == leaf && s.layer == Some(layer))
+        .map(|s| (s.name, s.spec.out, s.spec.inn))
+        .ok_or_else(|| format!("the model declares no {leaf:?} projection in layer {layer}"))
+}
+
+fn accumulate_moments(model: &impl Model, shape: Shape, sites: &[String], preserved: &[Vec<u32>], widths: &[usize], on_progress: &mut dyn FnMut(Progress)) -> Result<BTreeMap<String, Moment>, String> {
+    let rows: Vec<Sequence> = preserved.iter().filter(|r| r.len() >= 2).map(|r| Sequence::text(&r[..r.len().min(shape.block)])).collect();
+    if rows.is_empty() {
+        return Err("no preserved text to measure the second moments on (every row is shorter than two tokens)".into());
+    }
+    let mut out: BTreeMap<String, Moment> = sites.iter().zip(widths).map(|(s, &w)| (s.clone(), Moment::new(w))).collect();
+    let taps: Vec<Tap> = sites.iter().map(|s| Tap::LinearInput(s)).collect();
+    let batches = rows.len().div_ceil(shape.rows);
+    for (b, chunk) in rows.chunks(shape.rows).enumerate() {
+        let refs: Vec<&Sequence> = chunk.iter().collect();
+        shape.set(model, &refs);
+        let positions: Vec<(u32, u32)> = refs.iter().enumerate().flat_map(|(r, s)| (0..s.tokens.len() as u32).map(move |p| (r as u32, p))).collect();
+        let got = model.edit_seams().ok_or("the model offers no edit seams")?.capture(&taps, &positions)?;
+        for (site, inputs) in sites.iter().zip(got) {
+            out.get_mut(site).expect("every site has a moment").add(&inputs);
+        }
+        on_progress(Progress::Moments { batch: b + 1, of: batches });
+    }
+    Ok(out)
+}
+
+/// bf16 rounding (round to nearest even), as a bf16 export stores a value.
+fn bf16(v: f32) -> f32 {
+    let bits = v.to_bits();
+    let rounded = bits.wrapping_add(0x7FFF + ((bits >> 16) & 1)) & 0xFFFF_0000;
+    f32::from_bits(rounded)
+}
+
+/// Edit `model` as `req` asks: the edited projections are left written into
+/// the model, and the same change is returned as adapter factors.
+pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dyn FnMut(Progress)) -> Result<Edited, String> {
+    let settings = req.settings;
+    let assocs = req.associations;
+    let shape = req.shape;
+    if assocs.is_empty() {
+        return Err("no associations to edit".into());
+    }
+    for a in assocs {
+        if a.target.is_empty() || a.prompt.is_empty() || a.subject_last >= a.prompt.len() {
+            return Err(format!("association {:?}: an empty prompt or target, or a subject position outside the prompt", a.id));
+        }
+    }
+    let seams = model.edit_seams().ok_or("this model offers no edit seams (activation capture and a residual override), so it cannot be edited")?;
+    let (boundaries, d) = (seams.boundaries(), seams.residual_width());
+    if settings.layers.is_empty() || settings.layers.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(format!("the edited layers must be strictly increasing and not empty, got {:?}", settings.layers));
+    }
+    let top = *settings.layers.last().expect("not empty");
+    if top + 1 >= boundaries {
+        return Err(format!("layer {top} is past the model's {} layers", boundaries - 1));
+    }
+    model.token_objectives().ok_or("the model reports no per-token log-probabilities")?;
+    let mut timing = Timing::default();
+
+    let clock = std::time::Instant::now();
+    on_progress(Progress::Measuring("before"));
+    let before = measure(model, shape, assocs)?;
+    timing.measure += clock.elapsed().as_secs_f64();
+
+    let sites: Vec<(String, usize, usize)> = settings.layers.iter().map(|&l| site_of(model, &settings.leaf, l)).collect::<Result<_, _>>()?;
+    let names: Vec<String> = sites.iter().map(|s| s.0.clone()).collect();
+
+    // Second moments: reused when measured on the same weights and text and covering every site.
+    let clock = std::time::Instant::now();
+    let reusable = req.moments.as_ref().filter(|m| m.source == req.source && names.iter().all(|n| m.sites.contains_key(n)));
+    let moments_reused = reusable.is_some();
+    let moments = match reusable {
+        Some(m) => m.clone(),
+        None => Moments { source: req.source.clone(), sites: accumulate_moments(model, shape, &names, req.preserved, &sites.iter().map(|s| s.2).collect::<Vec<_>>(), on_progress)? },
+    };
+    timing.moments = clock.elapsed().as_secs_f64();
+    let mut preservations = Vec::with_capacity(sites.len());
+    for (name, _, inn) in &sites {
+        let mean = moments.sites[name].mean()?;
+        let mean_diag = (0..*inn).map(|i| mean[i * inn + i]).sum::<f64>() / *inn as f64;
+        preservations.push(Preservation::new(&mean, *inn, settings.preservation, settings.ridge * mean_diag.max(f64::MIN_POSITIVE) * settings.preservation.max(1.0))?);
+    }
+
+    let group = if settings.group == 0 { assocs.len() } else { settings.group };
+    let mut found_all = Vec::with_capacity(assocs.len());
+    let mut site_reports: Vec<SiteReport> = sites.iter().map(|s| SiteReport { site: s.0.clone(), groups: Vec::new(), moment_rows: moments.sites[&s.0].rows }).collect();
+    // Per site: every edited key so far (kept in place by later groups), and the factors written.
+    let mut kept_keys: Vec<Vec<f32>> = vec![Vec::new(); sites.len()];
+    let mut factors: Vec<(Vec<f32>, Vec<f32>)> = vec![(Vec::new(), Vec::new()); sites.len()];
+    let mut target_passes = 0u64;
+    // A merged export of a bf16 base rounds the edited projections to bf16: measured only when they were bf16 values.
+    let base_is_bf16 = names.iter().all(|n| model.read_weight(n).iter().all(|&v| bf16(v) == v));
+
+    for (g, chunk) in assocs.chunks(group).enumerate() {
+        let clock = std::time::Instant::now();
+        let found = target::search(model, shape, top + 1, chunk, settings, &mut |step, loss| on_progress(Progress::Target { group: g, step, loss }))?;
+        let seqs = target::search_sequences(chunk, &settings.prefixes);
+        target_passes += found.iter().map(|f| u64::from(f.steps)).max().unwrap_or(0) * seqs.len().div_ceil(shape.rows) as u64;
+        timing.target_search += clock.elapsed().as_secs_f64();
+
+        let clock = std::time::Instant::now();
+        let own: Vec<Sequence> = chunk.iter().map(|a| Sequence::completion(&a.prompt, &a.target, Some(a.subject_last))).collect();
+        for (si, (name, out, inn)) in sites.iter().enumerate() {
+            let remaining = sites.len() - si;
+            // The keys: the projection's input at each association's focus, averaged over its sequences.
+            let mut keys = vec![0.0f32; chunk.len() * inn];
+            let mut counts = vec![0usize; chunk.len()];
+            for part in seqs.chunks(shape.rows) {
+                let refs: Vec<&Sequence> = part.iter().map(|(_, s)| s).collect();
+                shape.set(model, &refs);
+                let got = model.edit_seams().unwrap().capture(&[Tap::LinearInput(name)], &focus_positions(&refs))?.remove(0);
+                for (r, (e, _)) in part.iter().enumerate() {
+                    keys[e * inn..(e + 1) * inn].iter_mut().zip(&got[r * inn..(r + 1) * inn]).for_each(|(k, v)| *k += v);
+                    counts[*e] += 1;
+                }
+            }
+            for (e, n) in counts.iter().enumerate() {
+                keys[e * inn..(e + 1) * inn].iter_mut().for_each(|k| *k /= *n as f32);
+            }
+            // What the top boundary holds now, at each association's own focus.
+            let mut now = Vec::with_capacity(chunk.len() * d);
+            for part in own.chunks(shape.rows) {
+                let refs: Vec<&Sequence> = part.iter().collect();
+                shape.set(model, &refs);
+                now.extend(model.edit_seams().unwrap().capture(&[Tap::Residual(top + 1)], &focus_positions(&refs))?.remove(0));
+            }
+            let mut changes = Vec::with_capacity(chunk.len() * out);
+            for (e, f) in found.iter().enumerate() {
+                changes.extend(f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32));
+            }
+            // Earlier groups' keys ask for no change.
+            let kept = kept_keys[si].len() / inn;
+            let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).copied().collect();
+            changes.extend(std::iter::repeat_n(0.0, kept * out));
+            let w = model.read_weight(name);
+            let update = solve::solve(&w, *out, &all_keys, &changes, &preservations[si])?;
+            // The kept keys' columns of B are zero: drop them, leaving the group's own rank.
+            let n = chunk.len();
+            let rank = update.rank;
+            let a_own = update.a[..n * inn].to_vec();
+            let b_own: Vec<f32> = (0..*out).flat_map(|o| update.b[o * rank..o * rank + n].iter().copied()).collect();
+            let mut edited = w;
+            for o in 0..*out {
+                for r in 0..n {
+                    let bo = b_own[o * n + r];
+                    if bo != 0.0 {
+                        edited[o * inn..(o + 1) * inn].iter_mut().zip(&a_own[r * inn..(r + 1) * inn]).for_each(|(x, a)| *x += bo * a);
+                    }
+                }
+            }
+            model.write_weight(name, &edited);
+            // Factors: A stacks rows, B stacks columns.
+            let (fa, fb) = &mut factors[si];
+            let old_rank = fa.len() / inn;
+            fa.extend_from_slice(&a_own);
+            let mut nb = Vec::with_capacity(out * (old_rank + n));
+            for o in 0..*out {
+                nb.extend_from_slice(&fb[o * old_rank..(o + 1) * old_rank]);
+                nb.extend_from_slice(&b_own[o * n..(o + 1) * n]);
+            }
+            *fb = nb;
+            kept_keys[si].extend_from_slice(&keys);
+            site_reports[si].groups.push(update.diagnostics);
+            on_progress(Progress::Solved { group: g, site: name.clone() });
+        }
+        timing.solve += clock.elapsed().as_secs_f64();
+        found_all.extend(found);
+    }
+
+    let clock = std::time::Instant::now();
+    on_progress(Progress::Measuring("after"));
+    let after = measure(model, shape, assocs)?;
+    let after_bf16 = if base_is_bf16 {
+        let edited: Vec<Vec<f32>> = names.iter().map(|n| model.read_weight(n)).collect();
+        for (name, w) in names.iter().zip(&edited) {
+            model.write_weight(name, &w.iter().map(|&v| bf16(v)).collect::<Vec<_>>());
+        }
+        on_progress(Progress::Measuring("after, rounded to bf16"));
+        let rounded = measure(model, shape, assocs);
+        for (name, w) in names.iter().zip(&edited) {
+            model.write_weight(name, w);
+        }
+        Some(rounded?)
+    } else {
+        None
+    };
+    timing.measure += clock.elapsed().as_secs_f64();
+
+    let reports: Vec<AssociationReport> = assocs
+        .iter()
+        .zip(before)
+        .zip(after)
+        .zip(&found_all)
+        .map(|(((a, before), after), f)| AssociationReport { id: a.id.clone(), kind: a.kind, before, after, relative_shift: f.relative_shift, target_loss: f.final_loss, target_steps: f.steps })
+        .collect();
+    let before_rates = Rates::of(&reports, |r| &r.before);
+    let after_rates = Rates::of(&reports, |r| &r.after);
+    let after_bf16 = after_bf16.map(|rounded| {
+        let with: Vec<AssociationReport> = reports.iter().zip(rounded).map(|(r, m)| AssociationReport { after: m, ..r.clone() }).collect();
+        Rates::of(&with, |r| &r.after)
+    });
+    let rank = assocs.len();
+    let factors = sites.into_iter().zip(factors).map(|((name, _, _), (a, b))| (name, a, b)).collect();
+    Ok(Edited {
+        report: EditReport { settings: settings.clone(), associations: reports, before: before_rates, after: after_rates, after_bf16, sites: site_reports, moments_reused, target_passes, timing },
+        rank,
+        factors,
+        moments,
+    })
+}

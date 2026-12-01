@@ -11,6 +11,7 @@
 mod common;
 
 mod autoquant;
+mod edit;
 mod prune;
 mod surgery;
 

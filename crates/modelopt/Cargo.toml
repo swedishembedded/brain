@@ -20,6 +20,10 @@ serde_json.workspace = true
 brain-data.workspace = true
 brain-checkpoint.workspace = true
 
+# The CPU scheduler's parallel primitives: the edit's host-side second moments and solves.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+brain-backend-cpu.workspace = true
+
 [dev-dependencies]
 # `tests/autoquant.rs` trains a tiny `qwen3::Qwen` as the model under search.
 brain-qwen3.workspace = true
