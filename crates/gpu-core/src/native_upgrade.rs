@@ -425,8 +425,9 @@ fn serves_i8_dq_prefill(p: &[u32]) -> bool {
     }
 }
 
-/// The Hopper dequantize-in-shared-memory prefill GEMM: those shapes with whole 64-deep k-tiles.
-fn serves_i8_dq_wgmma(p: &[u32]) -> bool {
+/// The dequantize-in-shared-memory prefill GEMMs (warp-level and Hopper warpgroup): those shapes with whole 64-deep
+/// k-tiles.
+fn serves_i8_dq_prefill_k64(p: &[u32]) -> bool {
     serves_i8_dq_prefill(p) && p[1].is_multiple_of(16)
 }
 
@@ -1506,9 +1507,24 @@ pub(crate) const PREFILL_ROWS: &[Row] = &[
     },
     Row {
         slow: "matmul_i8_dyn",
+        target: Target::Named("matmul_i8_dq_mma"),
+        bindings: I8_DEQUANT_BINDINGS,
+        serves: serves_i8_dq_prefill_k64,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::DEQUANT_BF16,
+        launch: CudaLaunch {
+            dynamic_shared_bytes: kernels_cuda::I8_DQ_MMA_DYNAMIC_SHARED_BYTES,
+            shared_opt_in: true,
+            ..CudaLaunch::NONE
+        },
+    },
+    Row {
+        slow: "matmul_i8_dyn",
         target: Target::Named("matmul_i8_dq_wgmma"),
         bindings: I8_DEQUANT_BINDINGS,
-        serves: serves_i8_dq_wgmma,
+        serves: serves_i8_dq_prefill_k64,
         blocks: gemm_blocks,
         requires_wgsl_upgrade: false,
         align_words: 4,

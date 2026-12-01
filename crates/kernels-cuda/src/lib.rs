@@ -147,6 +147,10 @@ pub const fn flash_decode_bf16_dynamic_shared_bytes(hd: u32) -> u32 {
 /// Units a warp of the bf16 decode kernel keeps in its ring (`BRAIN_DECODE_STAGES`).
 const FLASH_DECODE_BF16_STAGES: u32 = 3;
 pub const FP8_WGMMA_DYNAMIC_SHARED_BYTES: u32 = 4 * (2 * 128 * 128 + 1024) + 1024;
+/// Dynamic shared memory per block of `matmul_i8_dq_mma`: a ring of 3 stages (a 128-row bf16 activation tile of 128-byte rows,
+/// the 128 x 64-byte int8 weight tile and its 256 scales) and two 128 x 64 bf16 dequantised weight tiles.
+pub const I8_DQ_MMA_DYNAMIC_SHARED_BYTES: u32 = 3 * (128 * 128 + 128 * 64 + 128 * 2 * 4) + 2 * 128 * 128;
+
 /// Dynamic shared memory per block of `matmul_i8_dq_wgmma`: a ring of 5 stages (a 128-row bf16 activation tile of 128-byte rows,
 /// a 128-row raw int8 weight tile of 64-byte rows and 256 f32 scales: 25600 bytes each), three 128 x 128-byte dequantised weight
 /// tiles and 1 KiB to align the ring to the 128-byte swizzle pattern. A test holds it to the source.
@@ -1938,6 +1942,28 @@ pub const ALL: &[CudaKernel] = &[
         shared_bytes: 0,
         programmatic: false,
         src: include_str!("../cu/matmul_i8_dq_wgmma.cu"),
+    },
+    CudaKernel {
+        name: "matmul_i8_dq_mma",
+        // Prefill candidate of the int8 linear for any device with warp-level bf16 tensor cores: `mma.sync` m16n8k16 on
+        // bf16 operands, the activations A (bf16 rows) and the weights B, dequantised from their int8 codes times the group
+        // scale into shared memory once per k-tile. No per-group fold; one f32 accumulation across K. Where warpgroup MMA
+        // exists too (`matmul_i8_dq_wgmma`) the autotuner measures both.
+        op: Op::MatMul,
+        weight: Dtype::I8,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_i8_dq_mma",
+        what: "int8-weight GEMM against bf16 activations on warp-level tensor cores (mma.sync m16n8k16, 128x128 tile, 64-deep k-tiles through a 3-stage cp.async ring) with the weight codes times their group scale dequantised to bf16 in shared memory; agrees with the f64 reference of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_i8_dq_mma",
+        block_dim: 256,
+        // 128 rows of x x 128 weight rows per block.
+        tile: (128, 128),
+        // The ring and the dequantised tiles are dynamic shared memory (`I8_DQ_MMA_DYNAMIC_SHARED_BYTES`).
+        shared_bytes: 0,
+        programmatic: false,
+        src: include_str!("../cu/matmul_i8_dq_mma.cu"),
     },
     CudaKernel {
         name: "matmul_i8_dq_stream_r1",
