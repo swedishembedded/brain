@@ -442,7 +442,7 @@ fn support_replay<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: 
 }
 
 /// The trained tensors' gradient of one streamed step over `examples` (one group), on `m` as it is; `seed` is the run's.
-fn step_gradient<M: Model>(m: &mut M, parameters: Parameters, examples: Vec<StreamExample>, seed: u64) -> Result<Vec<(String, Vec<f32>)>, String> {
+pub fn step_gradient<M: Model>(m: &mut M, parameters: Parameters, examples: Vec<StreamExample>, seed: u64) -> Result<Vec<(String, Vec<f32>)>, String> {
     let group = StreamGroup { key: "session".to_string(), examples };
     let tokens = group.policy_tokens();
     let settings = StreamSettings { step_tokens: tokens, queue_tokens: tokens, max_staleness: None, block: SEQ as usize, top_k: None, support: None };

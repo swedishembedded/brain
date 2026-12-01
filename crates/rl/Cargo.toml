@@ -69,6 +69,10 @@ brain-qwen35.workspace = true
 # `tests/external_policy_gradient_gradcheck.rs`: the three-axis rotary positions of a row that holds an image.
 brain-qwen3vl.workspace = true
 brain-gpu-core.workspace = true
+# `tests/it/resident_policy.rs`: a toy model over the resident full fine-tune state, which commits through `optim` and
+# configures its master and moments through `paramstore`.
+brain-optim.workspace = true
+brain-paramstore.workspace = true
 # `tests/conformance.rs` registers `qwen35moe::Qwen35` too.
 brain-qwen35moe.workspace = true
 # `tests/conformance.rs` registers `ricursive::Ripple` (a hybrid local/global decoder with a value residual).

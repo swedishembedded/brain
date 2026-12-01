@@ -2952,6 +2952,8 @@ dependencies = [
  "brain-model",
  "brain-modelopt",
  "brain-modelstore",
+ "brain-optim",
+ "brain-paramstore",
  "brain-promote",
  "brain-qwen3",
  "brain-qwen35",
