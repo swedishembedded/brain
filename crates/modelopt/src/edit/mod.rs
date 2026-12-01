@@ -375,18 +375,6 @@ fn accumulate_moments(model: &impl Model, shape: Shape, sites: &[String], preser
     Ok(out)
 }
 
-/// The input of `site` at every position of `seqs` but each one's focus: the context an edit must leave alone.
-fn context_keys(model: &impl Model, shape: Shape, seqs: &[Sequence], site: &str) -> Result<Vec<f32>, String> {
-    let mut keys = Vec::new();
-    for part in seqs.chunks(shape.rows) {
-        let refs: Vec<&Sequence> = part.iter().collect();
-        shape.set(model, &refs);
-        let positions: Vec<(u32, u32)> = refs.iter().enumerate().flat_map(|(r, s)| (0..s.tokens.len()).filter(move |&p| Some(p) != s.focus).map(move |p| (r as u32, p as u32))).collect();
-        keys.extend(model.edit_seams().ok_or("the model offers no edit seams")?.capture(&[Tap::LinearInput(site)], &positions)?.remove(0));
-    }
-    Ok(keys)
-}
-
 /// bf16 rounding (round to nearest even), as a bf16 export stores a value.
 fn bf16(v: f32) -> f32 {
     let bits = v.to_bits();
@@ -483,10 +471,6 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
         let clock = std::time::Instant::now();
         let own: Vec<Sequence> = chunk.iter().map(|a| Sequence::completion(&a.prompt, &a.target, Some(a.subject_last))).collect();
-        let context: Vec<Sequence> = chunk
-            .iter()
-            .flat_map(|a| std::iter::once(Sequence::completion(&a.prompt, &a.target, Some(a.subject_last))).chain(a.phrasings.iter().map(|p| Sequence::completion(&p.prompt, &a.target, Some(p.subject_last)))))
-            .collect();
         // What the top boundary holds now, at each association's own focus.
         let top_now = |model: &M| -> Result<Vec<f32>, String> {
             let mut now = Vec::with_capacity(chunk.len() * d);
@@ -509,29 +493,56 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
             }
             for (si, (name, out, inn)) in sites.iter().enumerate() {
                 let remaining = sites.len() - si;
-                // The keys: the projection's input at each association's focus, averaged over its sequences.
+                // One forward per batch of the search sequences reads everything this solve needs: the projection's
+                // input at each focus (the key, averaged over the association's sequences), at every other position
+                // of the sequences with no prefix (the pinned context), and the top boundary at the focus of each
+                // association's own prompt (what it holds now).
                 let mut keys = vec![0.0f32; chunk.len() * inn];
                 let mut counts = vec![0usize; chunk.len()];
-                for part in seqs.chunks(shape.rows) {
+                let mut pinned = Vec::new();
+                let mut now = vec![0.0f32; chunk.len() * d];
+                let per_phrasing = 1 + settings.prefixes.len();
+                let mut seen = vec![0usize; chunk.len()];
+                let unprefixed: Vec<bool> = seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i % per_phrasing == 0 }).collect();
+                let mut first_of = vec![usize::MAX; chunk.len()];
+                for (i, (e, _)) in seqs.iter().enumerate() {
+                    first_of[*e] = first_of[*e].min(i);
+                }
+                for (part_index, part) in seqs.chunks(shape.rows).enumerate() {
                     let refs: Vec<&Sequence> = part.iter().map(|(_, s)| s).collect();
                     shape.set(model, &refs);
-                    let got = model.edit_seams().unwrap().capture(&[Tap::LinearInput(name)], &focus_positions(&refs))?.remove(0);
-                    for (r, (e, _)) in part.iter().enumerate() {
-                        keys[e * inn..(e + 1) * inn].iter_mut().zip(&got[r * inn..(r + 1) * inn]).for_each(|(k, v)| *k += v);
-                        counts[*e] += 1;
+                    let positions: Vec<(u32, u32)> = refs.iter().enumerate().flat_map(|(r, s)| (0..s.tokens.len() as u32).map(move |p| (r as u32, p))).collect();
+                    let mut got = model.edit_seams().unwrap().capture(&[Tap::LinearInput(name), Tap::Residual(top + 1)], &positions)?.into_iter();
+                    let (inputs, residual) = (got.next().expect("two taps"), got.next().expect("two taps"));
+                    let mut row = 0usize;
+                    for (r, (e, s)) in part.iter().enumerate() {
+                        let global = part_index * shape.rows + r;
+                        let focus = s.focus.expect("a search sequence has a focus");
+                        for p in 0..s.tokens.len() {
+                            let at = row + p;
+                            let input = &inputs[at * inn..(at + 1) * inn];
+                            if p == focus {
+                                keys[e * inn..(e + 1) * inn].iter_mut().zip(input).for_each(|(k, v)| *k += v);
+                                counts[*e] += 1;
+                                if global == first_of[*e] {
+                                    now[e * d..(e + 1) * d].copy_from_slice(&residual[at * d..(at + 1) * d]);
+                                }
+                            } else if settings.pin_context && unprefixed[global] {
+                                pinned.extend_from_slice(input);
+                            }
+                        }
+                        row += s.tokens.len();
                     }
                 }
                 for (e, n) in counts.iter().enumerate() {
                     keys[e * inn..(e + 1) * inn].iter_mut().for_each(|k| *k /= *n as f32);
                 }
-                let now = top_now(model)?;
                 let mut changes = Vec::with_capacity(chunk.len() * out);
                 for (e, f) in found.iter().enumerate() {
                     changes.extend(f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32));
                 }
                 // Earlier groups' and kept texts' keys ask for no change, and so do the association's own context
                 // positions when pinned.
-                let pinned = if settings.pin_context { context_keys(model, shape, &context, name)? } else { Vec::new() };
                 let kept = (kept_keys[si].len() + pinned.len()) / inn;
                 let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).chain(&pinned).copied().collect();
                 changes.extend(std::iter::repeat_n(0.0, kept * out));
