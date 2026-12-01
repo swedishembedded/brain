@@ -375,23 +375,45 @@ pub const BRAIN_WEIGHTS_FILE: &str = "model.brain.safetensors";
 
 /// The [`ChatTrainer::export_checkpoint`] of a family with no Hugging Face
 /// writer: a checkpoint directory holding the brain-format weights as
-/// [`BRAIN_WEIGHTS_FILE`] and the tokenizer files of `tokenizer_dir`. An adapter
-/// is not folded in. The weights are copied in chunks, `keep_going` asked
-/// before each; once it says no the copy is removed and the answer is
-/// `Err(CANCELLED)`.
+/// [`BRAIN_WEIGHTS_FILE`] and the tokenizer files of `tokenizer_dir`. With an
+/// adapter, its `B A` is added into the weights it names (every pair must name
+/// a tensor of the checkpoint) and the result is written in f32 with the
+/// checkpoint's own config and card; without one the weights are copied in
+/// chunks. `keep_going` is asked before each unit of the work; once it says no
+/// the output is removed and the answer is `Err(CANCELLED)`.
 pub fn export_brain_checkpoint(family: &str, trained: &Path, tokenizer_dir: &Path, out: &Path, adapter: Option<&Path>, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
     use std::io::{Read, Write};
     /// Bytes copied between two asks.
     const CHUNK: usize = 8 << 20;
-    if adapter.is_some() {
-        return Err(format!("{family} does not fold an adapter into a checkpoint yet"));
-    }
     let created = !out.exists();
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     // The name the model store opens a brain checkpoint by: a directory holding it is a base `train`, `full_train`
     // and `brain serve` resolve by `<vendor>/<repo>` (under any other name the store finds no weights in it).
     let weights = out.join(BRAIN_WEIGHTS_FILE);
-    let mut copy_weights = || -> Result<bool, String> {
+    let fold_weights = |adapter: &Path, keep_going: &mut dyn FnMut() -> bool| -> Result<bool, String> {
+        let path = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| format!("{}: not a UTF-8 path", p.display()));
+        let st = checkpoint::st::load_safetensors(&path(trained)?).map_err(|e| format!("{}: {e}", trained.display()))?;
+        let mut tensors = st.tensors;
+        if !keep_going() {
+            return Ok(false);
+        }
+        crate::lora::device_adapter::fold_adapter_into(&mut tensors, &path(adapter)?).map_err(|e| format!("{family}: folding {}: {e}", adapter.display()))?;
+        if !keep_going() {
+            return Ok(false);
+        }
+        let mut names: Vec<&String> = tensors.keys().collect();
+        names.sort();
+        let out_tensors: Vec<(String, Vec<u64>, Vec<f32>)> = names
+            .into_iter()
+            .map(|n| {
+                let shape = st.shapes.get(n).map_or_else(|| vec![tensors[n].len() as u64], |s| s.iter().map(|&d| d as u64).collect());
+                (n.clone(), shape, tensors[n].clone())
+            })
+            .collect();
+        checkpoint::st::save_safetensors_with_metadata(&path(&weights)?, &out_tensors, st.metadata).map_err(|e| format!("{}: {e}", weights.display()))?;
+        Ok(true)
+    };
+    let copy_weights = |keep_going: &mut dyn FnMut() -> bool| -> Result<bool, String> {
         let io = |e: std::io::Error| format!("{}: {e}", trained.display());
         let mut from = std::fs::File::open(trained).map_err(io)?;
         let mut to = std::fs::File::create(&weights).map_err(|e| format!("{}: {e}", weights.display()))?;
@@ -407,7 +429,11 @@ pub fn export_brain_checkpoint(family: &str, trained: &Path, tokenizer_dir: &Pat
             to.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", weights.display()))?;
         }
     };
-    match copy_weights() {
+    let written = match adapter {
+        Some(adapter) => fold_weights(adapter, keep_going),
+        None => copy_weights(keep_going),
+    };
+    match written {
         Ok(true) => {}
         stopped => {
             let _ = std::fs::remove_file(&weights);
@@ -484,6 +510,43 @@ mod tests {
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "a stopped export leaves no partial weights in a directory that was there");
         export_brain_checkpoint("toy", &trained, &dir, &out, None, &mut || true).unwrap();
         assert_eq!(std::fs::metadata(out.join(super::BRAIN_WEIGHTS_FILE)).unwrap().len(), 40 << 20);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    /// With an adapter the exported weights are `W + B A` at the tensors it names, every other tensor and the config
+    /// as they were; an adapter naming a tensor the checkpoint lacks is refused and leaves nothing behind.
+    #[test]
+    fn a_brain_checkpoint_export_folds_an_adapter() {
+        use crate::lora::device_adapter::{save_pairs, PairToSave};
+        let dir = std::env::temp_dir().join(format!("brain-export-brain-fold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let trained = dir.join("trained.safetensors");
+        let (out_dim, inn) = (3usize, 4usize);
+        let w: Vec<f32> = (0..out_dim * inn).map(|i| i as f32 * 0.5).collect();
+        let other = vec![1.0f32, 2.0];
+        let config = serde_json::json!({"model": "toy", "width": 4});
+        checkpoint::st::save_safetensors(trained.to_str().unwrap(), &[("blocks.0.mlp.down.weight".into(), vec![3, 4], w.clone()), ("norm.weight".into(), vec![2], other.clone())], &config, None).unwrap();
+        let (a, b) = (vec![1.0f32, 0.0, -1.0, 2.0], vec![0.5f32, -1.0, 2.0]);
+        let adapter = dir.join("edit.safetensors");
+        save_pairs(adapter.to_str().unwrap(), 1, &[PairToSave { base: "blocks.0.mlp.down.weight", leaf: "down", dims: (out_dim, inn), a: &a, b: &b }], "edit", "toy", "toy", None).unwrap();
+        let out = dir.join("checkpoint");
+        export_brain_checkpoint("toy", &trained, &dir, &out, Some(&adapter), &mut || true).unwrap();
+        let st = checkpoint::st::load_safetensors(out.join(super::BRAIN_WEIGHTS_FILE).to_str().unwrap()).unwrap();
+        let folded = &st.tensors["blocks.0.mlp.down.weight"];
+        for o in 0..out_dim {
+            for i in 0..inn {
+                assert_eq!(folded[o * inn + i], w[o * inn + i] + b[o] * a[i], "[{o}, {i}]");
+            }
+        }
+        assert_eq!(st.tensors["norm.weight"], other);
+        assert_eq!(st.config(), config, "the checkpoint keeps its config");
+        assert_eq!(st.shapes["blocks.0.mlp.down.weight"], vec![3, 4]);
+
+        let stray = dir.join("stray.safetensors");
+        save_pairs(stray.to_str().unwrap(), 1, &[PairToSave { base: "blocks.9.mlp.down.weight", leaf: "down", dims: (out_dim, inn), a: &a, b: &b }], "edit", "toy", "toy", None).unwrap();
+        let elsewhere = dir.join("elsewhere");
+        assert!(export_brain_checkpoint("toy", &trained, &dir, &elsewhere, Some(&stray), &mut || true).is_err());
+        assert!(!elsewhere.exists(), "a refused fold leaves no directory it made");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
