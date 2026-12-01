@@ -1212,7 +1212,7 @@ pub struct Qwen35 {
 
     /// The residual rows an edit replaces in every forward and reads the loss gradient of
     /// ([`model::editing::EditSeams::set_residual_override`]).
-    residual_override: Option<edit_seams::ResidualOverride>,
+    residual_override: Option<model::editing::RowOverride>,
     /// The trainable weights an override withdrew from the optimizer, returned when it is removed.
     override_frozen: Vec<String>,
 
@@ -4427,7 +4427,7 @@ impl Qwen35 {
                 tap(l, acts);
             }
             if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
-                g.submit(&[], &[over.replace_step(g, y, d)]);
+                g.submit(&[], &[over.replace_step(g, y)]);
             }
             if let Some(saved) = &self.res_saved {
                 saved.store(g, l + 1, y);
@@ -4792,7 +4792,7 @@ impl Qwen35 {
             // The gradient of `res[l + 1]` is complete here: take an override's rows, which do not depend on the
             // layers below.
             if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
-                g.submit(&[], &over.take_grad_steps(g, &d_res_next, d));
+                g.submit(&[], &over.take_grad_steps(g, &d_res_next));
             }
             // The rebuild, the MLP row chunks and the input gradients of the layer read each frozen weight
             // from one decode.

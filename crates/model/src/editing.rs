@@ -71,3 +71,85 @@ pub trait EditSeams {
     /// `[rows, width]` in the order [`Self::write_override`] named them.
     fn override_grad(&self) -> Result<Vec<f32>, String>;
 }
+
+/// The device side of a residual override ([`EditSeams::set_residual_override`]) for a model that records its
+/// passes: the replacement rows and the plans the `anchor_rows_copy` kernel (pairs of `(source row, destination
+/// row)`) is driven by. The model adds [`Self::replace_step`] after the layer that writes `boundary` in its
+/// forward, and [`Self::take_grad_steps`] on the boundary's residual gradient once it is complete in its backward.
+/// The model's device must register `anchor_rows_copy`.
+pub struct RowOverride {
+    /// The residual boundary whose rows are replaced.
+    pub boundary: usize,
+    rows: u32,
+    width: u32,
+    kernel: usize,
+    /// The replacement rows, and the `(row of src, row of the stream)` pairs placing them.
+    src: gpu_core::DeviceBuffer,
+    plan: gpu_core::DeviceBuffer,
+    /// The rows' loss gradient, the `(row of the residual gradient, row of grad)` pairs reading it, a zero row and the
+    /// `(0, row of the residual gradient)` pairs clearing the replaced rows.
+    grad: gpu_core::DeviceBuffer,
+    grad_plan: gpu_core::DeviceBuffer,
+    zero: gpu_core::DeviceBuffer,
+    clear_plan: gpu_core::DeviceBuffer,
+}
+
+impl RowOverride {
+    /// An override of `rows` rows of `width` at `boundary`.
+    pub fn new(gpu: &gpu_core::Gpu, boundary: usize, rows: u32, width: u32) -> Result<Self, String> {
+        let kernel = gpu.kernel_index("anchor_rows_copy").ok_or("residual override: kernel 'anchor_rows_copy' is not registered")?;
+        let (block, words) = (u64::from(rows) * u64::from(width), u64::from(rows) * 2);
+        Ok(RowOverride {
+            boundary,
+            rows,
+            width,
+            kernel,
+            src: gpu.storage(block),
+            plan: gpu.storage(words),
+            grad: gpu.storage(block),
+            grad_plan: gpu.storage(words),
+            zero: gpu.storage(u64::from(width)),
+            clear_plan: gpu.storage(words),
+        })
+    }
+
+    /// How many rows it replaces.
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    /// The step copying the replacement rows over `stream`, the residual stream at the boundary.
+    pub fn replace_step(&self, gpu: &gpu_core::Gpu, stream: &gpu_core::DeviceBuffer) -> gpu_core::Step {
+        gpu.step(self.kernel, &[&self.plan, &self.src, stream], &[self.rows, self.width], self.rows * self.width)
+    }
+
+    /// The steps copying the rows' gradient out of `d_stream` (the boundary's complete residual gradient) and then
+    /// zeroing them there: a replaced row does not depend on the layers below it.
+    pub fn take_grad_steps(&self, gpu: &gpu_core::Gpu, d_stream: &gpu_core::DeviceBuffer) -> Vec<gpu_core::Step> {
+        let count = self.rows * self.width;
+        vec![
+            gpu.step(self.kernel, &[&self.grad_plan, d_stream, &self.grad], &[self.rows, self.width], count),
+            gpu.step(self.kernel, &[&self.clear_plan, &self.zero, d_stream], &[self.rows, self.width], count),
+        ]
+    }
+
+    /// Name the physical rows (`rows`, one per replaced row, in the caller's order) the next forwards replace with
+    /// `values` (`[rows, width]`).
+    pub fn write(&self, gpu: &gpu_core::Gpu, rows: &[u32], values: &[f32]) -> Result<(), String> {
+        if rows.len() != self.rows as usize || values.len() != rows.len() * self.width as usize {
+            return Err(format!("the override replaces {} rows of {}; got {} positions and {} values", self.rows, self.width, rows.len(), values.len()));
+        }
+        let pairs = |f: &dyn Fn(u32, u32) -> [u32; 2]| -> Vec<u32> { rows.iter().enumerate().flat_map(|(i, &r)| f(i as u32, r)).collect() };
+        gpu.write(&self.plan, &pairs(&|i, r| [i, r]));
+        gpu.write_f32(&self.src, values);
+        gpu.write(&self.grad_plan, &pairs(&|i, r| [r, i]));
+        gpu.write(&self.clear_plan, &pairs(&|_, r| [0, r]));
+        gpu.write_f32(&self.zero, &vec![0.0; self.width as usize]);
+        Ok(())
+    }
+
+    /// The rows' loss gradient from the latest backward, `[rows, width]` in the order [`Self::write`] named them.
+    pub fn read_grad(&self, gpu: &gpu_core::Gpu) -> Vec<f32> {
+        gpu.read(&self.grad, self.rows as usize * self.width as usize)
+    }
+}

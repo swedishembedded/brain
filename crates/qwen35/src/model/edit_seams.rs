@@ -24,60 +24,11 @@
 //! out of the boundary's residual gradient (then zeroes them, since a replaced
 //! row does not depend on the layers below).
 
-use gpu_core::{DeviceBuffer, Gpu, Step};
-use model::editing::{EditSeams, Position, Tap};
+use gpu_core::DeviceBuffer;
+use model::editing::{EditSeams, Position, RowOverride, Tap};
 
 use super::{LayerTrainActs, MixerActs, MlpSaved, Qwen35};
 use crate::config::LayerType;
-
-/// The rows an edit replaces at one residual boundary, with the plans the copy kernel
-/// (`anchor_rows_copy`: `(source row, destination row)` pairs) is driven by.
-pub(super) struct ResidualOverride {
-    pub(super) boundary: usize,
-    rows: u32,
-    kernel: usize,
-    /// The replacement rows.
-    src: DeviceBuffer,
-    /// `(row of src, row of the residual stream)` pairs.
-    plan: DeviceBuffer,
-    /// The rows' loss gradient, and the `(row of the residual gradient, row of grad)` pairs reading it.
-    grad: DeviceBuffer,
-    grad_plan: DeviceBuffer,
-    /// A zero row and the `(0, row of the residual gradient)` pairs clearing the replaced rows.
-    zero: DeviceBuffer,
-    clear_plan: DeviceBuffer,
-}
-
-impl ResidualOverride {
-    fn new(gpu: &Gpu, boundary: usize, rows: u32, d: u32) -> Result<Self, String> {
-        let kernel = gpu.kernel_index("anchor_rows_copy").ok_or("qwen35: kernel 'anchor_rows_copy' is not registered")?;
-        let words = u64::from(rows) * 2;
-        Ok(ResidualOverride {
-            boundary,
-            rows,
-            kernel,
-            src: gpu.storage(u64::from(rows) * u64::from(d)),
-            plan: gpu.storage(words),
-            grad: gpu.storage(u64::from(rows) * u64::from(d)),
-            grad_plan: gpu.storage(words),
-            zero: gpu.storage(u64::from(d)),
-            clear_plan: gpu.storage(words),
-        })
-    }
-
-    /// Copy the replacement rows over `res`.
-    pub(super) fn replace_step(&self, gpu: &Gpu, res: &DeviceBuffer, d: u32) -> Step {
-        gpu.step(self.kernel, &[&self.plan, &self.src, res], &[self.rows, d], self.rows * d)
-    }
-
-    /// Copy the rows' gradient out of `d_res`, then zero them there.
-    pub(super) fn take_grad_steps(&self, gpu: &Gpu, d_res: &DeviceBuffer, d: u32) -> Vec<Step> {
-        vec![
-            gpu.step(self.kernel, &[&self.grad_plan, d_res, &self.grad], &[self.rows, d], self.rows * d),
-            gpu.step(self.kernel, &[&self.clear_plan, &self.zero, d_res], &[self.rows, d], self.rows * d),
-        ]
-    }
-}
 
 /// Which activation of a layer is a linear's input.
 #[derive(Clone, Copy, Debug)]
@@ -239,7 +190,7 @@ impl EditSeams for Qwen35 {
                 if !self.is_train {
                     return Err("qwen35: a residual override reads its gradient back, which needs a training build".into());
                 }
-                Some(ResidualOverride::new(&self.gpu, boundary, rows, self.cfg.d_model)?)
+                Some(RowOverride::new(&self.gpu, boundary, rows, self.cfg.d_model)?)
             }
         };
         // While the override is set the backward computes only the residual gradient it reads: every weight is
@@ -256,22 +207,12 @@ impl EditSeams for Qwen35 {
 
     fn write_override(&self, positions: &[Position], values: &[f32]) -> Result<(), String> {
         let over = self.residual_override.as_ref().ok_or("qwen35: no residual override is set")?;
-        let d = self.residual_width();
-        if positions.len() != over.rows as usize || values.len() != positions.len() * d {
-            return Err(format!("qwen35: the override replaces {} rows of {d}; got {} positions and {} values", over.rows, positions.len(), values.len()));
-        }
         let rows: Vec<u32> = self.edit_rows(positions)?.into_iter().map(|r| u32::try_from(r).map_err(|_| "qwen35: a batch row past u32".to_string())).collect::<Result<_, _>>()?;
-        let pairs = |f: &dyn Fn(u32, u32) -> [u32; 2]| -> Vec<u32> { rows.iter().enumerate().flat_map(|(i, &r)| f(i as u32, r)).collect() };
-        self.gpu.write(&over.plan, &pairs(&|i, r| [i, r]));
-        self.gpu.write_f32(&over.src, values);
-        self.gpu.write(&over.grad_plan, &pairs(&|i, r| [r, i]));
-        self.gpu.write(&over.clear_plan, &pairs(&|_, r| [0, r]));
-        self.gpu.write_f32(&over.zero, &vec![0.0; d]);
-        Ok(())
+        over.write(&self.gpu, &rows, values).map_err(|e| format!("qwen35: {e}"))
     }
 
     fn override_grad(&self) -> Result<Vec<f32>, String> {
         let over = self.residual_override.as_ref().ok_or("qwen35: no residual override is set")?;
-        Ok(self.gpu.read(&over.grad, over.rows as usize * self.residual_width()))
+        Ok(over.read_grad(&self.gpu))
     }
 }
