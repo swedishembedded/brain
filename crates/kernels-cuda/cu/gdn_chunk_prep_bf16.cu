@@ -478,7 +478,7 @@ __device__ __forceinline__ void brain_gdn_prep_chunk(const PrepOperands& a, cons
                 }
             }
         }
-        // Block row i's w: pairs of adjacent chunk rows of one value column, written with `stmatrix.trans` as chunk-row-major 16-byte pieces of this warp's
+        // Block row i's w: pairs of adjacent chunk rows of one value column, written with `stmatrix.trans` (or its exact equivalent below compute capability 9.0) as chunk-row-major 16-byte pieces of this warp's
         // 32-byte column strip (the attn0 space, dead since the solve, is the staging tile: 64 rows of SKH bf16), then stored whole below.
         {
             unsigned short* const sW = reinterpret_cast<unsigned short*>(sA);
@@ -488,7 +488,7 @@ __device__ __forceinline__ void brain_gdn_prep_chunk(const PrepOperands& a, cons
             const unsigned int m = lane >> 3;
             const unsigned int token = 16u * i + 8u * (m >> 1) + l8;
             const unsigned int addr = brain_smem_addr(sW + token * SKH + (2u * warp + (m & 1u)) * 8u);
-            asm volatile("stmatrix.sync.aligned.m8n8.x4.trans.shared.b16 [%0], {%1, %2, %3, %4};\n" ::"r"(addr), "r"(w0), "r"(w1), "r"(w2), "r"(w3) : "memory");
+            brain_stmatrix_x4_trans(addr, w0, w1, w2, w3);
         }
     }
     {

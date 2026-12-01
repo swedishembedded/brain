@@ -82,3 +82,26 @@ __device__ __forceinline__ void brain_unit_lower_inverse(const float* sA, float*
         __syncthreads();
     }
 }
+
+// `stmatrix.sync.aligned.m8n8.x4.trans.shared.b16` (compute capability 9.0) with an exact equivalent below it: lane l
+// holds, in register j, elements (l >> 2, 2 (l & 3)) and (l >> 2, 2 (l & 3) + 1) of 8x8 matrix j, and lanes 8 j .. 8 j + 7
+// give the addresses of the stored rows of matrix j. Transposed, element (r, c) lands in stored row c at column r, so a
+// lane fetches the addresses of stored rows 2 (l & 3) and 2 (l & 3) + 1 from the lanes that hold them and writes its two
+// halves there at column l >> 2. All 32 lanes of the warp must call it.
+__device__ __forceinline__ void brain_stmatrix_x4_trans(unsigned int addr, unsigned int r0, unsigned int r1, unsigned int r2, unsigned int r3) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    asm volatile("stmatrix.sync.aligned.m8n8.x4.trans.shared.b16 [%0], {%1, %2, %3, %4};\n" ::"r"(addr), "r"(r0), "r"(r1), "r"(r2), "r"(r3) : "memory");
+#else
+    const unsigned int lane = threadIdx.x & 31u;
+    const unsigned int g = lane >> 2, t = lane & 3u;
+    const unsigned int regs[4] = {r0, r1, r2, r3};
+#pragma unroll
+    for (unsigned int j = 0; j < 4u; ++j) {
+        const unsigned int a0 = __shfl_sync(0xffffffffu, addr, 8u * j + 2u * t);
+        const unsigned int a1 = __shfl_sync(0xffffffffu, addr, 8u * j + 2u * t + 1u);
+        const unsigned short lo = static_cast<unsigned short>(regs[j] & 0xffffu), hi = static_cast<unsigned short>(regs[j] >> 16);
+        asm volatile("st.shared.u16 [%0], %1;\n" ::"r"(a0 + 2u * g), "h"(lo) : "memory");
+        asm volatile("st.shared.u16 [%0], %1;\n" ::"r"(a1 + 2u * g), "h"(hi) : "memory");
+    }
+#endif
+}

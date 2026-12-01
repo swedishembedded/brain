@@ -1751,6 +1751,42 @@ mod tests {
         assert!(failures.is_empty(), "native probes that do not compile on a target they claim:\n{}", failures.join("\n"));
     }
 
+    /// Every registered CUDA kernel compiles for every real architecture from Turing to Hopper at or above the floor it
+    /// declares (`min_cc`), with the loaded NVRTC. The floor is what decides which cards are offered a kernel; a kernel
+    /// whose source uses an instruction newer than its floor fails to compile on the older card, is dropped at
+    /// registration and silently never serves there (five streaming kernels used Hopper cluster instructions under an
+    /// 8.0 floor and never ran on an A100). Instruction scans of the source miss such cases; compiling cannot.
+    /// Architectures the loaded NVRTC cannot target are left out (a CUDA 13 NVRTC has no pre-Turing targets).
+    #[test]
+    fn every_registered_kernel_compiles_for_every_architecture_at_or_above_its_floor() {
+        let toolkit = match backend_cuda::nvrtc::version() {
+            Ok(v) => v,
+            Err(why) => {
+                brain_testutil::skip(&format!("no NVRTC to compile the kernels with: {why}"));
+                return;
+            }
+        };
+        const PROBE: &str = "extern \"C\" __global__ void brain_floor_probe(float* p) { p[0] = 1.0f; }";
+        let archs: Vec<kernels_cuda::Cc> = [(6, 1), (7, 0), (7, 5), (8, 0), (8, 6), (8, 9), (9, 0)]
+            .into_iter()
+            .filter(|&cc| backend_cuda::nvrtc::compile(PROBE, &backend_cuda::nvrtc::Target::plain(cc), &[]).is_ok())
+            .collect();
+        assert!(!archs.is_empty(), "NVRTC {}.{} targets none of the architectures", toolkit.0, toolkit.1);
+        let mut failures = Vec::new();
+        for k in kernels_cuda::ALL {
+            for &cc in archs.iter().filter(|&&cc| cc >= k.min_cc) {
+                let target = match backend_cuda::nvrtc::Target::resolve(cc, backend_api::ArchFeatures::Preferred, toolkit) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                if let Err(e) = backend_cuda::nvrtc::compile(k.src, &target, &[]) {
+                    failures.push(format!("{} on sm_{}{} (floor {}.{}): {}", k.name, cc.0, cc.1, k.min_cc.0, k.min_cc.1, e.lines().find(|l| l.contains("error")).unwrap_or(&e)));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "kernels that do not compile on an architecture their floor admits:\n{}", failures.join("\n"));
+    }
+
     /// A decode step of the grouped expert GEMM takes no class, so it keeps the untuned default (the exact one-pass
     /// kernel); a prefill round's slots per expert and `K` pick its class.
     #[test]
