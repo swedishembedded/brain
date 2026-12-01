@@ -120,7 +120,9 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
             let want_logits = &taps[&format!("{phase}/logits")].data;
             let arg = model::hostmath::argmax_row(&logits) as usize;
             let want_id = taps[&format!("{phase}/output_ids")].data[0] as usize;
-            assert_eq!(arg, want_id, "{mode} {phase}: greedy token (the reference's top-2 logit margin {:.3e})", margin(want_logits, 1));
+            if arg != want_id {
+                report.failures.push(format!("{phase}: greedy token {arg}, the reference {want_id} (its top-2 logit margin {:.3e})", margin(want_logits, 1)));
+            }
         }
         let rss_peak = brain_testutil::peak_rss_bytes();
         let dev = g.memory_usage();

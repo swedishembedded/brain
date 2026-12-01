@@ -119,7 +119,15 @@ impl Report {
             self.first.push(format!("{phase}/{name}: {err:.3e}"));
         }
         if err.is_nan() || err > self.tol {
-            self.failures.push(format!("{phase}/{name}: {err:.3e} (lengths {} / {})", got.len(), want.len()));
+            let detail = if got.len() == want.len() && !exact {
+                let scale = want.iter().fold(1f32, |m, v| m.max(v.abs()));
+                let over = got.iter().zip(want).filter(|(a, b)| (*a - *b).abs() > self.tol * scale).count();
+                let (i, _) = got.iter().zip(want).map(|(a, b)| (a - b).abs()).enumerate().fold((0, -1f32), |m, (i, e)| if e > m.1 { (i, e) } else { m });
+                format!("{over} of {} elements over; worst at {i}: got {} want {}", got.len(), got[i], want[i])
+            } else {
+                format!("lengths {} / {}", got.len(), want.len())
+            };
+            self.failures.push(format!("{phase}/{name}: {err:.3e} ({detail})"));
         }
     }
 }

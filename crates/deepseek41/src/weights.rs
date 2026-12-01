@@ -152,7 +152,7 @@ impl Weights {
         let mut out = vec![0f32; ids.len() * cols];
         let row = |id: i64| u64::try_from(id).ok().filter(|&r| r < rows).ok_or_else(|| format!("{name}: row {id} outside its {rows} rows"));
         match (self.decoded[i].get(), &p.scale) {
-            (None, Some(s)) if p.payload.dtype == StoredDtype::F8E4M3 && s.shape.len() == 2 && s.shape[0] == rows && s.shape[1] > 0 && cols as u64 % s.shape[1] == 0 => {
+            (None, Some(s)) if p.payload.dtype == StoredDtype::F8E4M3 && s.shape.len() == 2 && s.shape[0] == rows && s.shape[1] > 0 && (cols as u64).is_multiple_of(s.shape[1]) => {
                 let table = Fp8RowTable::new(self.bytes_of(&p.payload)?, self.bytes_of(s)?, rows, cols, cols / s.shape[1] as usize)?;
                 for (k, &id) in ids.iter().enumerate() {
                     table.decode_row(row(id)?, &mut out[k * cols..(k + 1) * cols])?;
