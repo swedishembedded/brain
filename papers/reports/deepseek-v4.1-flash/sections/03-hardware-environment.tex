@@ -1,0 +1,46 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+
+\section{Hardware and communication fabric}\label{sec:hw}
+
+The cluster's GPU nodes each carry \CollGpusPerNode{} \CollDevice{} accelerators
+and are joined by InfiniBand. The first fabric measurement
+(record \code{\CollId}, status \CollStatus{}) ran brain's collectives bench
+over \CollWorld{}~ranks on \CollNodes{}~nodes with NCCL~\CollNccl{}~\cite{nccl}.
+Before timing anything, the bench checks each operation's result against a
+host-computed reference: all \CollCases{} cases (four operations, f32 and
+bf16) were \CollExact{}. It also reads the transport NCCL chose on every rank
+and fails if it is not the expected network: all ranks used \CollNetwork{},
+and \CollGdrRanks{} of \CollWorld{} ranks used GPUDirect RDMA (verdict:
+\CollVerdict{}). A run that silently fell back to sockets would therefore
+not produce a record at all.
+
+\begin{table}[h]
+\centering\small
+\caption{Bus bandwidth in GB/s (median latency in \textmu s) per operation and
+message size; \CollWorld{} ranks, \CollWarmup{} warm-up and \CollIters{}
+timed iterations, \CollRuns{} run (record \code{\CollId}, \CollStatus{}).}
+\label{tab:coll}
+\input{tab-collectives}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\input{fig-collectives}
+\caption{bf16 bus bandwidth against message size, from \cref{tab:coll}.}
+\label{fig:coll}
+\end{figure}
+
+At the largest size (\CollBigMiB{}\,MiB) bf16 all-reduce reaches
+\CollAllReduceBig{}\,GB/s of bus bandwidth. Two features of
+\cref{tab:coll} matter for placement. First, bandwidth is still rising at
+\CollBigMiB{}\,MiB, so the plateau, and with it the message size above which
+gradient buckets stop gaining, is not yet established. Second, bf16
+reduce-scatter takes about twice as long as f32 reduce-scatter of the same
+byte count at the two larger sizes, while bf16 all-reduce matches f32. Both
+use the same NCCL call with a plain sum, so the difference is in the
+library's handling of this shape, not in brain's call; at
+\CollWorld{}~ranks the per-rank chunk is not a multiple of
+\fixed{16}~bytes, which is the first hypothesis under test. Reduce-scatter
+carries the gradient reduction of a sharded optimizer, so this observation
+bears directly on bf16 gradient communication.

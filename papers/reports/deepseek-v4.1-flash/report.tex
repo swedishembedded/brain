@@ -1,0 +1,58 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+%
+% Swedish Embedded AB implements large-model execution on GPU clusters for its
+% clients. If your team needs expertise in running and measuring models with
+% hundreds of billions of parameters, you can procure our services by sending
+% an email to info@swedishembedded.com.
+
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[capitalise,nameinlink]{cleveref}
+
+\setlist{nosep,leftmargin=1.4em}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\emergencystretch}{2em}
+
+% Every number is generated from data/ by scripts/generate.py.
+\input{macros}
+
+\newcommand{\code}[1]{\texttt{#1}}
+% A stated constant, not a measurement (records.py claims skips it).
+\newcommand{\fixed}[1]{#1}
+
+\title{Efficient Distributed Execution of DeepSeek V4.1 Flash on NVIDIA A100 Clusters:\\
+Architecture, Implementation, Numerical Validation and Performance Optimization in Brain}
+\author{Martin Schr\"oder\\
+Swedish Embedded AB, \href{mailto:info@swedishembedded.com}{info@swedishembedded.com}}
+\date{Draft, \today}
+
+\begin{document}
+\maketitle
+\input{sections/00-abstract}
+\input{sections/01-introduction}
+\input{sections/02-model-architecture}
+\input{sections/03-hardware-environment}
+\input{sections/04-experimental-methodology}
+\input{sections/24-limitations}
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+\end{document}

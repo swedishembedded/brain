@@ -1,0 +1,39 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+
+\section{Measurement methodology}\label{sec:method}
+
+\paragraph{Result records.} Every measurement is one JSON record under the
+report's \code{data/} directory, validated against the contract that all of
+brain's papers share (\code{papers/scripts/records.py}). The envelope names
+the brain commit whose binary produced it, the exact commands, the hardware,
+the configuration, the timing method (warm-up, timed iterations, independent
+runs), the raw artifacts with their SHA-256 digests, and what the record does
+\emph{not} establish. The payload is the report brain itself wrote: the
+report never re-derives a measurement through a second accounting path.
+
+\paragraph{Status.} A record is \emph{registered} (defined, not run),
+\emph{pilot} (run, but underpowered: in particular, a single run),
+\emph{verified} (meets its protocol, with at least \fixed{three} independent
+runs), \emph{superseded} or \emph{invalidated} (replaced, or found defective;
+kept, with a link to its replacement), or \emph{negative} (the hypothesis did
+not hold). Records are never edited after the fact; a re-measurement is a new
+record that names the one it supersedes.
+
+\paragraph{Generated content.} \code{scripts/generate.py} writes every table,
+figure and number macro from the records and from the pinned model
+configuration; the LaTeX sources contain none. The report's check
+(\code{make papers/reports/deepseek-v4.1-flash/check}) validates the records
+and fails on a number with a unit of measurement typed into the sources.
+Stated constants (a protocol threshold, a confidence level) are marked as
+such.
+
+\paragraph{Collective timing.} brain's collectives bench times each operation
+with device events on the stream that runs it, takes each rank's median over
+the timed iterations, and reports the slowest rank's median, since a
+collective ends when its last rank does. Algorithm bandwidth is message size
+over that time; bus bandwidth scales it by the fraction of the data each link
+carries (for $n$ ranks: $2(n-1)/n$ for all-reduce, $(n-1)/n$ for all-gather
+and reduce-scatter, $1$ for broadcast), following the NCCL tests
+convention~\cite{nccltestsperf}, so values are comparable with that
+independent reference and across rank counts.

@@ -1,0 +1,20 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+
+\begin{abstract}
+DeepSeek V4.1 Flash~\cite{dsv41flash1017} is a sparse mixture-of-experts
+language model with \Experts{} routed experts per layer, a compressed and
+shared attention cache, four-stream hyper-connections, n-gram conditional
+memory tables (Engram) with \EngramRows{} rows, a draft predictor and a vision
+tower, stored in block-scaled fp8 with fp4 experts. None of its storage
+formats has native tensor-core arithmetic on the NVIDIA A100. This report
+documents, as the work proceeds, what executing it with brain on a
+multi-node A100 \fixed{80\,GB} cluster requires: the architecture as implemented, how
+each mechanism is validated against the reference, how the model is placed
+across devices, and where the time and memory go. Every number in it is
+generated from a committed result record that names the brain commit, the
+command and the hardware that produced it. This draft establishes the
+measurement contract, the pinned architecture inventory and the first
+measurements of the cluster fabric; implementation results are added as they
+are measured.
+\end{abstract}

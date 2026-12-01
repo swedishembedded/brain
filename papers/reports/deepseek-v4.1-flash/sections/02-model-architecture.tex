@@ -1,0 +1,41 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+
+\section{Model architecture}\label{sec:arch}
+
+\Cref{tab:dims} lists the dimensions the pinned configuration declares;
+\cref{fig:layers} shows how they are distributed over the \NumLayers{}
+backbone layers. Both are generated from the configuration file itself
+(\code{data/model/config-1017.json}, with its revision and digest), so a
+different checkpoint revision changes them only through that file.
+
+\begin{table}[h]
+\centering\small
+\caption{Declared dimensions of \ModelRepo{} (revision \code{\ModelRevision}).}
+\label{tab:dims}
+\input{tab-dims}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\input{fig-layers}
+\caption{The \NumLayers{} backbone layers as the configuration declares them.
+Fill: the layer's \code{compress\_ratios} entry (white 0, light 1, dark 2).
+K: a layer listed in \code{kv\_source\_layer\_ids}; I: in
+\code{index\_source\_layer\_ids}; E: an Engram layer; D: a layer whose
+activations feed the draft predictor; red outline: the
+\code{candidate\_source\_layer\_id}. The other layers reuse state these
+produce.}
+\label{fig:layers}
+\end{figure}
+
+The configuration already fixes the shape of the execution problem. Only a
+minority of layers produce attention state (K and I in \cref{fig:layers});
+the rest reuse it, so the cache is owned per source layer, not per layer, and
+a gradient through a shared cache accumulates contributions from every
+consumer. Expert weights dominate the parameter count, and only
+\ExpertsPerTok{} of \Experts{} experts per layer touch a token: the expert
+banks are partitioned across devices and tokens are moved to them. The Engram
+tables are indexed by hashed token n-grams, which are known before the layer
+that reads them runs, so their lookups can be issued ahead of the
+computation that consumes them.

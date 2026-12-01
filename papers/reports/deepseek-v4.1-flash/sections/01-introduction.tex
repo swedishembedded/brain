@@ -1,0 +1,36 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+
+\section{Introduction}\label{sec:intro}
+
+\paragraph{Scope.} This report answers one question: what does it take, and
+what does it cost, to run DeepSeek V4.1 Flash for inference, training and
+direct weight editing with brain on a distributed cluster of NVIDIA A100
+\fixed{80\,GB} accelerators? A finding belongs here if it changes what is claimed about
+how the model is executed, validated, placed or measured on that hardware, or
+how such a claim would be checked.
+
+\paragraph{The engineering problem.} The checkpoint is a \ModelRepo{}
+revision~\code{\ModelRevision} (configuration digest
+\code{\ModelConfigDigest}): \NumLayers{} backbone layers with
+\Experts{}~routed experts each (\RoutedInstances{} expert instances), of
+which \ExpertsPerTok{} are active per token, plus Engram tables in layers
+\EngramLayers{} and \NumNextn{}~draft layers (\cref{sec:arch}). Its weights
+are stored as fp8 blocks of \WeightBlock{} with \ScaleFmt{} scales and
+\ExpertDtype{} experts. The A100 (SM80) computes in BF16, FP16, TF32 and
+INT8 on its tensor cores but has no fp8 or fp4 arithmetic, so every expert
+multiply must decode packed weights on chip, and the model does not fit one
+node: placement across nodes is a requirement, not an optimization.
+
+\paragraph{The constraint on the method.} brain keeps one implementation of
+each numerical operation (a WGSL reference kernel, with faster providers
+selected per device and gated against it) and one distributed runtime. The
+model is therefore not given its own engine: every mechanism it needs
+(grouped expert execution, a shared compressed cache, sharded lookup tables,
+rank-aware loading) is built as a shared capability, and this report
+measures those capabilities on this model.
+
+\paragraph{How to read the numbers.} Each table and figure is generated from
+a result record (\cref{sec:method}) and states the record's status. A
+\emph{pilot} is a single run; only a \emph{verified} result meets the
+repetition and acceptance criteria of its protocol.
