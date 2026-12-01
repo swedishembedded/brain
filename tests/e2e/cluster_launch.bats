@@ -21,6 +21,29 @@ setup() {
   chmod +x "$STUBS"/*
 }
 
+@test "train.sh leaves the job secret readable by its owner only, whatever the directory gives it" {
+  command -v openssl >/dev/null 2>&1 || skip "openssl not installed"
+  work="$BATS_TEST_TMPDIR/job"
+  mkdir -p "$work"
+  # A secret left by an earlier attempt with a wider mode (as a group-shared directory's default ACL leaves it).
+  echo 00 >"$work/job.secret"
+  chmod 660 "$work/job.secret"
+  SLURM_JOB_ID=1 SLURM_JOB_NODELIST=nodeA run "$SAMPLE/train.sh" --workdir "$work" --brain "$STUBS/brain" -- bench collectives
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %a "$work/job.secret")" = 600 ]
+}
+
+@test "train.sh writes a new job secret owner-only under a directory whose default ACL grants the group" {
+  command -v openssl >/dev/null 2>&1 || skip "openssl not installed"
+  command -v setfacl >/dev/null 2>&1 || skip "setfacl not installed"
+  work="$BATS_TEST_TMPDIR/acl"
+  mkdir -p "$work"
+  setfacl -d -m g::rw "$work" 2>/dev/null || skip "this filesystem takes no default ACL"
+  SLURM_JOB_ID=1 SLURM_JOB_NODELIST=nodeA run "$SAMPLE/train.sh" --workdir "$work" --brain "$STUBS/brain" -- bench collectives
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %a "$work/job.secret")" = 600 ]
+}
+
 @test "rank.sh runs unpinned, and runs brain, when nvidia-smi answers with an error instead of a bus id" {
   # nvidia-smi prints this on stdout in a container that has the driver's devices but not its NVML library.
   printf '#!/bin/sh\necho "NVIDIA-SMI couldn'"'"'t find libnvidia-ml.so library in your system."\nexit 9\n' >"$STUBS/nvidia-smi"

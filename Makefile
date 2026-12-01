@@ -643,8 +643,8 @@ test/e2e/cluster:
 	BRAIN_BIN=$(abspath $(BRAIN_BIN)) bats tests/e2e/cluster.bats
 
 # The same launch sample without a cluster: srun, scontrol and nvidia-smi are stubs,
-# so what runs is the scripts' handling of what a site gives them (an nvidia-smi
-# that answers with an error). No GPU.
+# so what runs is the scripts' handling of what a site gives them (a job secret's
+# mode under a shared directory, an nvidia-smi that answers with an error). No GPU.
 ## test/e2e/cluster-launch - the Slurm launch scripts against stubbed srun/scontrol/nvidia-smi
 test/e2e/cluster-launch:
 	bats tests/e2e/cluster_launch.bats

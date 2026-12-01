@@ -89,6 +89,8 @@ chmod 700 "$workdir"
 workdir=$(realpath "$workdir")
 echo "$base_port" >"$workdir/base-port"
 (umask 077 && openssl rand -hex 32 >"$workdir/upstream.key" && openssl rand -hex 32 >"$workdir/router.key")
+# A directory's default ACL overrides the umask (a group-shared project directory gives 660): set the mode itself.
+chmod 600 "$workdir/upstream.key" "$workdir/router.key"
 
 # The router reads tokenizers from the servers' model store when one is named.
 models_dir=()

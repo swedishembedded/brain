@@ -124,6 +124,8 @@ cat >"$workdir/plan.json" <<EOF
 }
 EOF
 [ -e "$workdir/job.secret" ] || (umask 077 && openssl rand -hex 32 >"$workdir/job.secret")
+# A directory's default ACL overrides the umask (a group-shared project directory gives 660): set the mode itself.
+chmod 600 "$workdir/job.secret"
 if [ -n "$card_map" ]; then tr ',' '\n' <<<"$card_map" >"$workdir/card-map"; fi
 
 step=(srun --overlap --nodes="$nodes" --nodelist="$nodelist" --ntasks-per-node="$cards" --gpus-per-node="${gpus:-$cards}" --kill-on-bad-exit=1)
