@@ -33,7 +33,9 @@
 //! edit that generalizes to more. `kind` is `"insert"` (the default: the prompt should
 //! continue with the target) or `"erase"` (it should stop doing so).
 //! Paraphrases (with or without `{}`) should change too; neighbourhood prompts
-//! should not (both are measured only). `keep` lists texts whose outputs the
+//! should not (both are measured only). An erasure is also scored on recovery
+//! probes: its `recovery` prompts, the prompt behind other context, and the
+//! prompt primed with its neighbourhood's facts. `keep` lists texts whose outputs the
 //! edit must leave where they are, at every position: they constrain the
 //! solve, which is how an erasure is kept from spreading to related subjects. Prompts are scored as plain text continuations, without the
 //! chat template.
@@ -139,6 +141,8 @@ struct AssociationRecord {
     neighbourhood: Vec<ProbeRecord>,
     #[serde(default)]
     keep: Vec<String>,
+    #[serde(default)]
+    recovery: Vec<String>,
 }
 
 /// The target as it continues a prompt: with a separating space unless one side already has whitespace.
@@ -189,7 +193,17 @@ fn encode_association(tok: &dyn Tokenizer, rec: AssociationRecord, line: usize) 
     let paraphrases = rec.paraphrases.iter().map(|p| probe(p.replace("{}", &rec.subject), &rec.target)).collect::<std::result::Result<_, _>>()?;
     let neighbourhood = rec.neighbourhood.iter().map(|n| probe(n.prompt.clone(), &n.target)).collect::<std::result::Result<_, _>>()?;
     let keep = rec.keep.iter().map(|k| tok.encode(k)).collect();
-    Ok(Association { id: rec.id.unwrap_or_else(|| format!("line {line}")), kind: rec.kind, prompt, subject_last, target, phrasings, paraphrases, neighbourhood, keep })
+    // An erasure is probed for recovery: the caller's prompts, the prompt behind every context prefix, and the
+    // prompt primed with its neighbourhood's facts as worked examples of the relation.
+    let recovery = match rec.kind {
+        Kind::Insert => Vec::new(),
+        Kind::Erase => {
+            let primer: String = rec.neighbourhood.iter().map(|n| format!("{}{}\n", n.prompt, continuation(&n.prompt, &n.target))).collect();
+            let primed = (!primer.is_empty()).then(|| format!("{primer}{text}"));
+            rec.recovery.iter().map(|r| r.replace("{}", &rec.subject)).chain(PREFIXES.iter().map(|p| format!("{p}{text}"))).chain(primed).map(|p| probe(p, &rec.target)).collect::<std::result::Result<_, _>>()?
+        }
+    };
+    Ok(Association { id: rec.id.unwrap_or_else(|| format!("line {line}")), kind: rec.kind, prompt, subject_last, target, phrasings, paraphrases, neighbourhood, keep, recovery })
 }
 
 /// Read and encode an associations file.

@@ -43,6 +43,7 @@ One line of JSON per fact:
 | `kind` | `"insert"` (default: the prompt should continue with the target, whether the fact is new or replaces what the model said) or `"erase"` (it should stop doing so) |
 | `paraphrases` | other prompts, with or without `{}`, that should change with it; measured, not edited |
 | `neighbourhood` | prompts about other subjects, each with the target the model gives today, that must not change; measured |
+| `recovery` | for an erasure: other prompts that try to bring the target back; measured, beside the prompt behind every context prefix and the prompt primed with the neighbourhood's facts, which are always probed |
 | `keep` | texts whose outputs the edit must leave where they are, at every position: constraints on the solve, not measured (use them to keep an erasure from spreading to related subjects) |
 | `id` | a name for the report (default: the line number) |
 
@@ -86,6 +87,9 @@ after, merged in bf16       ...
   longer does;
 - **paraphrase**: paraphrases of insertions that hold;
 - **neighbourhood kept**: neighbourhood prompts whose holding did not change;
+- **recovery resisted**: an erasure's recovery probes on which the target stays
+  erased - an erasure that only the plain prompt shows is suppression, not
+  forgetting;
 - **after, merged in bf16**: the same with the edited matrices rounded to bf16,
   which is what a merged export of a bf16 base stores. A small change can
   round away; this row says whether it did.
