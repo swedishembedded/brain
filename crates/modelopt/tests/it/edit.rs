@@ -41,7 +41,7 @@ fn association(id: &str, prompt: Vec<u32>, target: Vec<u32>, kind: Kind) -> Asso
     // Keyed on the prompt's last token, which predicts the target directly: the spec is the editing machinery, not
     // how far a random network's attention carries a fact.
     let subject_last = prompt.len() - 1;
-    Association { id: id.into(), kind, prompt, subject_last, target, phrasings: Vec::new(), keep: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
+    Association { id: id.into(), kind, prompt, subject_last, target, phrasings: Vec::new(), keep: Vec::new(), recovery: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }] }
 }
 
 fn settings() -> Settings {
@@ -109,11 +109,16 @@ fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
     assert_eq!(edited.report.after.efficacy, Some(1.0), "the first group still holds after the second: {:?}", edited.report.associations.iter().map(|a| &a.after.target).collect::<Vec<_>>());
     assert!(edited.report.sites.iter().all(|s| s.solves.iter().any(|v| v.group == 0) && s.solves.iter().any(|v| v.group == 1)));
 
-    let erase = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Erase)];
+    let mut erase = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Erase)];
+    // Recovery probes: the prompt behind other context.
+    erase[0].recovery = vec![Probe { prompt: vec![11, 12, 1, 2, 3, 4, 5], target: vec![9] }, Probe { prompt: vec![7, 1, 2, 3, 4, 5], target: vec![9] }];
     let s = settings();
     let erased = edit(&mut m, &request(&erase, &s, &preserved), &mut |_| {}).expect("an erasure");
     assert_eq!(erased.report.before.efficacy, Some(0.0), "the target held before the erasure");
     assert_eq!(erased.report.after.efficacy, Some(1.0), "and no longer holds after it: {:?}", erased.report.associations[0].after.target);
+    assert_eq!(erased.report.associations[0].after.recovery.len(), 2, "every recovery probe is measured");
+    let (before, after) = (erased.report.before.recovery_resisted.unwrap(), erased.report.after.recovery_resisted.unwrap());
+    assert!(after > before, "the erasure resists more recovery probes after than before: {before} -> {after}");
 }
 
 /// A kept prompt constrains the solve: its target's log-probability moves far less than without it, and the

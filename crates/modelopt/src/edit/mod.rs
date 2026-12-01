@@ -35,6 +35,7 @@
 //! ([`model::editing::EditSeams`]); a model without them is refused by name.
 
 pub mod batch;
+pub mod donor;
 pub mod moments;
 pub mod solve;
 mod target;
@@ -91,6 +92,9 @@ pub struct Association {
     pub paraphrases: Vec<Probe>,
     /// Prompts about other subjects that should not change (each with its own target), measured only.
     pub neighbourhood: Vec<Probe>,
+    /// For an erasure: prompts that try to bring the target back (the prompt behind other context, primed with
+    /// facts of the same relation, asked another way), measured only: what the erasure resists is reported.
+    pub recovery: Vec<Probe>,
     /// Prompts whose outputs the edit must leave where they are: every position's key is solved for with no
     /// change, as an earlier group's keys are. Not measured; the neighbourhood is what shows the effect.
     pub keep: Vec<Vec<u32>>,
@@ -196,6 +200,7 @@ pub struct Measured {
     pub target: Score,
     pub paraphrases: Vec<Score>,
     pub neighbourhood: Vec<Score>,
+    pub recovery: Vec<Score>,
 }
 
 /// One association before and after.
@@ -229,6 +234,8 @@ pub struct Rates {
     pub neighbourhood_kept: Option<f64>,
     /// Mean absolute change of the neighbourhood targets' log-probabilities.
     pub neighbourhood_logprob_shift: Option<f64>,
+    /// Erasures' recovery probes on which the target stays erased.
+    pub recovery_resisted: Option<f64>,
 }
 
 impl Rates {
@@ -242,7 +249,8 @@ impl Rates {
         let pairs: Vec<(&Score, &Score)> = reports.iter().flat_map(|r| r.before.neighbourhood.iter().zip(&after(r).neighbourhood)).collect();
         let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| b.holds() == a.holds()));
         let neighbourhood_logprob_shift = (!pairs.is_empty()).then(|| pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs()).sum::<f64>() / pairs.len() as f64);
-        Rates { efficacy, paraphrase, neighbourhood_kept, neighbourhood_logprob_shift }
+        let recovery_resisted = rate(reports.iter().filter(|r| r.kind == Kind::Erase).flat_map(|r| after(r).recovery.iter().map(|s| s.erased(erase_prob))));
+        Rates { efficacy, paraphrase, neighbourhood_kept, neighbourhood_logprob_shift, recovery_resisted }
     }
 }
 
@@ -315,6 +323,7 @@ fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<V
         seqs.push(Sequence::completion(&a.prompt, &a.target, None));
         seqs.extend(a.paraphrases.iter().map(|p| Sequence::completion(&p.prompt, &p.target, None)));
         seqs.extend(a.neighbourhood.iter().map(|p| Sequence::completion(&p.prompt, &p.target, None)));
+        seqs.extend(a.recovery.iter().map(|p| Sequence::completion(&p.prompt, &p.target, None)));
     }
     shape.check(&seqs)?;
     let mut lps = target_logprobs(model, shape, &seqs)?.into_iter();
@@ -324,6 +333,7 @@ fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<V
             target: Score::of(&lps.next().expect("one score per sequence")),
             paraphrases: a.paraphrases.iter().map(|_| Score::of(&lps.next().expect("one score per sequence"))).collect(),
             neighbourhood: a.neighbourhood.iter().map(|_| Score::of(&lps.next().expect("one score per sequence"))).collect(),
+            recovery: a.recovery.iter().map(|_| Score::of(&lps.next().expect("one score per sequence"))).collect(),
         })
         .collect())
 }
