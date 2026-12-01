@@ -588,6 +588,8 @@ pub const GATE_ROW_DG: &str = include_str!("../wgsl/gate_row_dg.wgsl");
 pub const GATE_ROW_DH: &str = include_str!("../wgsl/gate_row_dh.wgsl");
 /// `wgsl/gate_rows.wgsl`
 pub const GATE_ROWS: &str = include_str!("../wgsl/gate_rows.wgsl");
+/// `wgsl/gated_pool.wgsl`
+pub const GATED_POOL: &str = include_str!("../wgsl/gated_pool.wgsl");
 /// `wgsl/gauss_cens_nll_grad.wgsl`, after `wgsl/lib/{normal}.wgsl`
 pub const GAUSS_CENS_NLL_GRAD: &str = concat!(
     include_str!("../wgsl/lib/normal.wgsl"),
@@ -1531,6 +1533,8 @@ pub const ROPE_NEOX: &str = include_str!("../wgsl/rope_neox.wgsl");
 pub const ROPE_PAGED: &str = include_str!("../wgsl/rope_paged.wgsl");
 /// `wgsl/rope_paged_yarn.wgsl`
 pub const ROPE_PAGED_YARN: &str = include_str!("../wgsl/rope_paged_yarn.wgsl");
+/// `wgsl/rope_pairs_at.wgsl`
+pub const ROPE_PAIRS_AT: &str = include_str!("../wgsl/rope_pairs_at.wgsl");
 /// `wgsl/rope_partial.wgsl`
 pub const ROPE_PARTIAL: &str = include_str!("../wgsl/rope_partial.wgsl");
 /// `wgsl/rope_partial_at.wgsl`
@@ -1639,6 +1643,8 @@ pub const SORT_HIST: &str = include_str!("../wgsl/sort_hist.wgsl");
 pub const SORT_SCATTER: &str = include_str!("../wgsl/sort_scatter.wgsl");
 /// `wgsl/space_to_depth3d.wgsl`
 pub const SPACE_TO_DEPTH3D: &str = include_str!("../wgsl/space_to_depth3d.wgsl");
+/// `wgsl/sparse_attn_sink.wgsl`
+pub const SPARSE_ATTN_SINK: &str = include_str!("../wgsl/sparse_attn_sink.wgsl");
 /// `wgsl/splat_activate.wgsl`
 pub const SPLAT_ACTIVATE: &str = include_str!("../wgsl/splat_activate.wgsl");
 /// `wgsl/splat_adam.wgsl`
@@ -2124,6 +2130,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("gate_row_dg", GATE_ROW_DG),
     ("gate_row_dh", GATE_ROW_DH),
     ("gate_rows", GATE_ROWS),
+    ("gated_pool", GATED_POOL),
     ("gauss_cens_nll_grad", GAUSS_CENS_NLL_GRAD),
     ("gauss_cens_nll_value", GAUSS_CENS_NLL_VALUE),
     ("gdn_add_identity", GDN_ADD_IDENTITY),
@@ -2578,6 +2585,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("rope_neox", ROPE_NEOX),
     ("rope_paged", ROPE_PAGED),
     ("rope_paged_yarn", ROPE_PAGED_YARN),
+    ("rope_pairs_at", ROPE_PAIRS_AT),
     ("rope_partial", ROPE_PARTIAL),
     ("rope_partial_at", ROPE_PARTIAL_AT),
     ("rope_partial_bwd", ROPE_PARTIAL_BWD),
@@ -2632,6 +2640,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("sort_hist", SORT_HIST),
     ("sort_scatter", SORT_SCATTER),
     ("space_to_depth3d", SPACE_TO_DEPTH3D),
+    ("sparse_attn_sink", SPARSE_ATTN_SINK),
     ("splat_activate", SPLAT_ACTIVATE),
     ("splat_adam", SPLAT_ADAM),
     ("splat_bwd_slots", SPLAT_BWD_SLOTS),

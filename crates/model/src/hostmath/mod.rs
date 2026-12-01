@@ -779,17 +779,24 @@ const TINY_AMAX: f32 = 7.888609e-31;
 /// each value is `e4m3(clamp(x / scale, ±448)) * scale` (nearest, ties to even). A block whose `raw` is not a normal
 /// float is all zero. The reference of `act_qdq_nvfp4_mxfp8.wgsl` (scheme 1), bit for bit.
 pub fn mxfp8_qdq(x: &[f32], k: usize) -> Vec<f32> {
+    mxfp8_qdq_floored(x, k, 0.0)
+}
+
+/// [`mxfp8_qdq`] with the block amax raised to at least `amax_floor` before the scale is taken, so no block is ever
+/// all zero when the floor is positive: `bmax = max(max |x|, amax_floor)`. DeepSeek V4's `act_quant` (`kernel.py`,
+/// `amax.clamp_min(1e-4)`, UE8M0 scale) is this with a floor of `1e-4`; a floor of 0 is [`mxfp8_qdq`]. The reference
+/// of `act_qdq_nvfp4_mxfp8.wgsl` scheme 1 with its floor parameter, bit for bit.
+pub fn mxfp8_qdq_floored(x: &[f32], k: usize, amax_floor: f32) -> Vec<f32> {
     assert!(k.is_multiple_of(32) && x.len().is_multiple_of(k), "mxfp8_qdq: rows of a multiple of 32");
     let mut out = Vec::with_capacity(x.len());
     for blk in x.chunks(32) {
-        let bmax = blk.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let bmax = blk.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(amax_floor);
         let raw = bmax * (1.0 / 448.0);
         if raw < f32::MIN_POSITIVE {
             out.extend(std::iter::repeat_n(0.0, 32));
             continue;
         }
-        let e = (((raw.to_bits() + 0x7FFFFF) & 0x7F800000) >> 23).min(253);
-        let (scale, inverse) = (f32::from_bits(e << 23), f32::from_bits((254 - e) << 23));
+        let (scale, inverse) = pow2_ceil_scale(raw, 253);
         out.extend(blk.iter().map(|&xv| {
             let v = xv * inverse;
             let m = e4m3_round(v.abs().min(448.0)) * scale;
@@ -797,6 +804,76 @@ pub fn mxfp8_qdq(x: &[f32], k: usize) -> Vec<f32> {
         }));
     }
     out
+}
+
+/// `(2^ceil(log2 raw), 2^-ceil(log2 raw))` for a normal positive `raw`, read off its bits (exponent, plus one when any
+/// mantissa bit is set: `kernel.py`'s `fast_round_scale`), with the biased exponent capped at `max_e`.
+fn pow2_ceil_scale(raw: f32, max_e: u32) -> (f32, f32) {
+    let e = (((raw.to_bits() + 0x7FFFFF) & 0x7F800000) >> 23).min(max_e);
+    (f32::from_bits(e << 23), f32::from_bits((254 - e) << 23))
+}
+
+/// Activation rows (`[rows, k]`, `k` a multiple of 32) fake-quantized to E2M1 with a UE8M0 (power-of-two) scale per
+/// 32-block, DeepSeek V4's indexer q/k quantizer (`kernel.py` `fp4_quant_kernel`, E8M0 branch): `amax = max(max |x|,
+/// 6 * 2^-126)`, `s = 2^ceil(log2(amax * f32(1/6)))`, `y = e2m1(clamp(x / s, ±6)) * s` (nearest, ties to even). The
+/// reference of `act_qdq_nvfp4_mxfp8.wgsl` scheme 2, bit for bit.
+pub fn fp4_ue8m0_qdq(x: &[f32], k: usize) -> Vec<f32> {
+    assert!(k.is_multiple_of(32) && x.len().is_multiple_of(k), "fp4_ue8m0_qdq: rows of a multiple of 32");
+    let mut out = Vec::with_capacity(x.len());
+    for blk in x.chunks(32) {
+        let amax = blk.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(FP4_UE8M0_AMAX_FLOOR);
+        let (scale, inverse) = pow2_ceil_scale(amax * (1.0 / 6.0), 254);
+        out.extend(blk.iter().map(|&xv| e2m1_signed((xv * inverse).clamp(-6.0, 6.0)) * scale));
+    }
+    out
+}
+
+/// Activation rows (`[rows, k]`, `k` a multiple of 16) fake-quantized to E2M1 with an E4M3 scale per 16-block,
+/// DeepSeek V4's compressed-KV quantizer (`kernel.py` `fp4_quant_kernel`, FP8 branch): `amax = max(max |x|, 6 *
+/// 2^-9)`, `s = e4m3(amax / 6)` rounded to NEAREST (so `s` can land below `amax / 6`, and the block maximum then
+/// clips at `±6 * s`), `y = e2m1(clamp(x / s, ±6)) * s` with a true division. The reference of
+/// `act_qdq_nvfp4_mxfp8.wgsl` scheme 3, bit for bit.
+pub fn fp4_e4m3_qdq(x: &[f32], k: usize) -> Vec<f32> {
+    assert!(k.is_multiple_of(16) && x.len().is_multiple_of(k), "fp4_e4m3_qdq: rows of a multiple of 16");
+    let mut out = Vec::with_capacity(x.len());
+    for blk in x.chunks(16) {
+        let amax = blk.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(FP4_E4M3_AMAX_FLOOR);
+        let s = e4m3_round((amax / 6.0).min(448.0));
+        out.extend(blk.iter().map(|&xv| e2m1_signed((xv / s).clamp(-6.0, 6.0)) * s));
+    }
+    out
+}
+
+/// The amax floor of [`fp4_ue8m0_qdq`]: `6 * 2^-126`, so the scale stays a normal power of two.
+const FP4_UE8M0_AMAX_FLOOR: f32 = 6.0 * f32::MIN_POSITIVE;
+/// The amax floor of [`fp4_e4m3_qdq`]: `6 * 2^-9`, so an all-zero block keeps E4M3's smallest subnormal scale.
+const FP4_E4M3_AMAX_FLOOR: f32 = 6.0 / 512.0;
+
+/// `v` (already within `±6`) rounded to E2M1, sign kept (`-0` for a small negative, as `copysign` gives).
+fn e2m1_signed(v: f32) -> f32 {
+    let m = e2m1_magnitude(v.abs());
+    if v.is_sign_negative() { -m } else { m }
+}
+
+/// The reference of `kernels::ROPE_PAIRS_AT`: rotate the adjacent channel pairs `(2d, 2d + 1)`, `d < half`, of the
+/// channel window starting at column `off` of every head of every row of `buf` (`[rows, row_stride]`, heads
+/// `head_stride` apart), by the angle of table row `pos[row]` (`cos`/`sin` are `[positions, half]`). `sign` is `1.0`
+/// forward and `-1.0` for the exact inverse rotation (the conjugate, `e^{-i t f}`):
+/// `y1 = x1 cos - sign x2 sin`, `y2 = x2 cos + sign x1 sin` with `x1 = x[2d]`, `x2 = x[2d + 1]`.
+#[allow(clippy::too_many_arguments)]
+pub fn rope_pairs_at_rows(buf: &mut [f32], pos: &[u32], heads: usize, head_stride: usize, row_stride: usize, off: usize, half: usize, cos: &[f32], sin: &[f32], sign: f32) {
+    for (row, &p) in pos.iter().enumerate() {
+        for h in 0..heads {
+            for d in 0..half {
+                let t = p as usize * half + d;
+                let (c, s) = (cos[t], sin[t] * sign);
+                let base = row * row_stride + h * head_stride + off + 2 * d;
+                let (x1, x2) = (buf[base], buf[base + 1]);
+                buf[base] = x1 * c - x2 * s;
+                buf[base + 1] = x2 * c + x1 * s;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

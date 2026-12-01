@@ -34,18 +34,68 @@ pub struct RopeTable {
 /// the reference decoders compute them (`rope_scaling::base_inv_freq` is the
 /// same reciprocal power).
 pub fn half_split_table(head_dim: usize, theta: f32, t: usize) -> RopeTable {
-    let inv_freq = crate::rope_scaling::base_inv_freq(head_dim as u32, theta);
+    inv_freq_table(&crate::rope_scaling::base_inv_freq(head_dim as u32, theta), t)
+}
+
+/// The table of any per-pair frequency schedule (`crate::rope_scaling::inv_freq`, YaRN included) for positions
+/// `0..t`: `angle = f32(position) * inv_freq[i]`, its cosine and sine in f32, as a reference's
+/// `torch.polar(ones, outer(arange(t), freqs))` holds them. The table carries no YaRN `attention_factor`: a caller
+/// whose reference applies none (DeepSeek V4) simply drops it, one that does scales its scores.
+pub fn inv_freq_table(inv_freq: &[f32], t: usize) -> RopeTable {
     let half = inv_freq.len();
     let mut cos = Vec::with_capacity(t * half);
     let mut sin = Vec::with_capacity(t * half);
     for pos in 0..t {
-        for inv in &inv_freq {
+        for inv in inv_freq {
             let angle = pos as f32 * inv;
             cos.push(angle.cos());
             sin.push(angle.sin());
         }
     }
     RopeTable { cos, sin, half, t }
+}
+
+/// The pipeline [`rope_pairs_at_step`] dispatches, for a model's kernel list.
+pub const PAIRS_AT_KERNELS: [(&str, &str); 1] = [("rope_pairs_at", kernels::ROPE_PAIRS_AT)];
+
+/// Where an interleaved partial RoPE acts within a row: `heads` heads `head_stride` apart in rows of `row_stride`,
+/// rotating the `2 * half` channels from `off` of each head (the last `rope_dim` channels of a `head_dim`-wide head
+/// are `off = head_dim - rope_dim`, `half = rope_dim / 2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairWindow {
+    pub heads: u32,
+    pub head_stride: u32,
+    pub row_stride: u32,
+    pub off: u32,
+    pub half: u32,
+}
+
+impl PairWindow {
+    /// The last `rope_dim` channels of each of `heads` contiguous `head_dim`-wide heads.
+    pub fn tail(heads: u32, head_dim: u32, rope_dim: u32) -> PairWindow {
+        assert!(rope_dim.is_multiple_of(2) && rope_dim <= head_dim, "rope_dim {rope_dim} must be even and fit head_dim {head_dim}");
+        PairWindow { heads, head_stride: head_dim, row_stride: heads * head_dim, off: head_dim - rope_dim, half: rope_dim / 2 }
+    }
+
+    /// The host reference of [`rope_pairs_at_step`] (`crate::hostmath::rope_pairs_at_rows`): rotate `buf` (one row
+    /// per entry of `pos`) in place, `inverse` applying the conjugate rotation.
+    pub fn apply_host(&self, buf: &mut [f32], pos: &[u32], table: &RopeTable, inverse: bool) {
+        assert_eq!(table.half, self.half as usize, "table width");
+        assert!(pos.iter().all(|&p| (p as usize) < table.t), "a position past the table's {} rows", table.t);
+        let w = *self;
+        let sign = if inverse { -1.0 } else { 1.0 };
+        crate::hostmath::rope_pairs_at_rows(buf, pos, w.heads as usize, w.head_stride as usize, w.row_stride as usize, w.off as usize, w.half as usize, &table.cos, &table.sin, sign);
+    }
+}
+
+/// One `rope_pairs_at` dispatch: rotate the [`PairWindow`] of each of `rows` rows of `buf` in place, row `r` by table
+/// row `pos[r]` (a `u32` buffer) of the uploaded `rope` table; `inverse` applies the conjugate rotation. `kernel` is
+/// the index of `rope_pairs_at` ([`PAIRS_AT_KERNELS`]) in the caller's kernel table.
+#[allow(clippy::too_many_arguments)]
+pub fn rope_pairs_at_step(gpu: &Gpu, kernel: usize, buf: &DeviceBuffer, pos: &DeviceBuffer, rope: &DeviceRope, rows: u32, w: PairWindow, inverse: bool) -> Step {
+    assert_eq!(rope.half, w.half, "table width");
+    let sign = if inverse { -1.0 } else { 1.0 };
+    gpu.step(kernel, &[buf, pos, &rope.cos, &rope.sin], &[rows, w.heads, w.head_stride, w.row_stride, w.off, w.half, f(sign)], rows * w.heads * w.half)
 }
 
 /// A [`RopeTable`] resident on the device. `half` travels with the buffers so

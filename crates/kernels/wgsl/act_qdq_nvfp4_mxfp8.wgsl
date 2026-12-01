@@ -5,7 +5,7 @@
 // trained with for its clients. If your team needs expertise in NVFP4 and MXFP8 microscaled inference then you can
 // procure our services by sending an email to info@swedishembedded.com.
 
-// @what  Round-trip activation rows through a declared microscaled format (NVFP4 per-token four-over-six MAE, or MXFP8): out = dequant(quant(x))
+// @what  Round-trip activation rows through a microscaled format (NVFP4 four-over-six MAE, MXFP8 with an optional amax floor, E2M1 with a UE8M0/32 or E4M3/16 scale): out = dequant(quant(x))
 // @how   64-thread workgroup per row, a lane per scale block, 1 barrier
 // @opt   4
 // @cpu   yes
@@ -17,7 +17,9 @@
 // What a release's runtime does to the activation operand of a product whose activations it declares quantized
 // (`required_activation_quantization`), as values: the f32 a W4A4 / W8A8 product multiplies after decoding its
 // activation codes. Feeding these rows to the f32-activation product of the same weights is the quantized product up to
-// the accumulation order. Bit-identical to `model::hostmath::nvfp4_four_over_six_qdq` / `mxfp8_qdq`.
+// the accumulation order. Bit-identical to `model::hostmath::nvfp4_four_over_six_qdq` / `mxfp8_qdq_floored` /
+// `fp4_ue8m0_qdq` / `fp4_e4m3_qdq`. Schemes 2 and 3 (and scheme 1 with a positive floor) are the fake-quant steps
+// DeepSeek V4's reference applies in place (`kernel.py` `act_quant`, `fp4_quant_kernel`).
 //
 // scheme 0, NVFP4 with per-token amax and the four-over-six MAE block-scale rule (16-element blocks, E4M3 block scales):
 //   amax = max |x| over the row; a row with amax < 2^-100 (all zero in practice) is all zero.
@@ -31,17 +33,26 @@
 //   raw = bmax * (1/448); the scale is raw rounded UP to a power of two (2^ceil(log2 raw)), read off raw's bits;
 //   a block whose raw is not a normal float (bmax < 448 * 2^-126) is all zero.
 //   r = e4m3(clamp(x / scale, -448, 448)) * scale   (nearest, ties to even)
+//   bmax is first raised to `amax_floor` (0 for the declared MXFP8 tier, 1e-4 for DeepSeek V4's act_quant).
+// scheme 2, E2M1 with a UE8M0 scale per 32-element block:
+//   amax = max(bmax, 6 * 2^-126); scale = 2^ceil(log2(amax * f32(1/6))) read off the bits as above;
+//   r = e2m1(clamp(x / scale, -6, 6)) * scale       (x / scale exact: a power of two)
+// scheme 3, E2M1 with an E4M3 scale per 16-element block:
+//   amax = max(bmax, 6 * 2^-9); s = e4m3(amax / 6) rounded to NEAREST, so s may sit below amax / 6 and the block
+//   maximum then clips at 6 * s; r = e2m1(clamp(x / s, -6, 6)) * s with a correctly rounded division (one fma
+//   Newton step on the reciprocal product, so a device whose `/` is approximate still lands on the host's quotient).
 //
 // Rows hold finite values. The gradient of this rounding is the straight-through identity: a backward passes dy as dx,
 // so no backward kernel exists.
 //
 //   x : [rows, k] f32   out : [rows, k] f32   (k a multiple of the scheme's block)
-//   params : u32 [rows, k, scheme]
+//   params : u32 [rows, k, scheme, amax_floor (f32 bits; read by scheme 1)]
 
 struct Params {
     rows: u32,
     k: u32,
     scheme: u32,
+    amax_floor: f32,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -106,6 +117,19 @@ fn nv_error(base: u32, s: f32, inv: f32, outer: f32) -> f32 {
     return e[0];
 }
 
+// `a / b` rounded to nearest: the reciprocal product corrected by one fma residual step.
+fn div_rn(a: f32, b: f32) -> f32 {
+    let r = 1.0 / b;
+    let q = a * r;
+    return fma(fma(-q, b, a), r, q);
+}
+
+// `v` (within +-6) rounded to E2M1, sign kept.
+fn e2m1_signed(v: f32) -> f32 {
+    let m = e2m1_magnitude(abs(v));
+    return select(m, -m, v < 0.0 || (v == 0.0 && bitcast<u32>(v) != 0u));
+}
+
 fn nv_inverse(s: f32, dec: f32) -> f32 {
     if (s == 0.0) { return 0.0; }
     return 1.0 / (s * dec);
@@ -156,10 +180,32 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
                 out[o + i] = nv_recon(x[o + i], s, inv, outer);
             }
         }
+    } else if (p.scheme == 2u) {
+        for (var b = t; b < p.k / 32u; b = b + 64u) {
+            let o = base + b * 32u;
+            var bmax = 6.0 * MIN_NORMAL;
+            for (var i = 0u; i < 32u; i = i + 1u) { bmax = max(bmax, abs(x[o + i])); }
+            let e = min(((bitcast<u32>(bmax * (1.0 / 6.0)) + 0x7FFFFFu) & 0x7F800000u) >> 23u, 254u);
+            let scale = bitcast<f32>(e << 23u);
+            let inverse = bitcast<f32>((254u - e) << 23u);
+            for (var i = 0u; i < 32u; i = i + 1u) {
+                out[o + i] = e2m1_signed(clamp(x[o + i] * inverse, -6.0, 6.0)) * scale;
+            }
+        }
+    } else if (p.scheme == 3u) {
+        for (var b = t; b < p.k / 16u; b = b + 64u) {
+            let o = base + b * 16u;
+            var bmax = 6.0 / 512.0;
+            for (var i = 0u; i < 16u; i = i + 1u) { bmax = max(bmax, abs(x[o + i])); }
+            let s = e4m3_round(min(div_rn(bmax, 6.0), 448.0));
+            for (var i = 0u; i < 16u; i = i + 1u) {
+                out[o + i] = e2m1_signed(clamp(div_rn(x[o + i], s), -6.0, 6.0)) * s;
+            }
+        }
     } else {
         for (var b = t; b < p.k / 32u; b = b + 64u) {
             let o = base + b * 32u;
-            var bmax = 0.0;
+            var bmax = p.amax_floor;
             for (var i = 0u; i < 32u; i = i + 1u) { bmax = max(bmax, abs(x[o + i])); }
             let raw = bmax * (1.0 / 448.0);
             if (raw < MIN_NORMAL) {

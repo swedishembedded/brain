@@ -41,5 +41,59 @@ pub fn qdq_step(g: &Gpu, scheme: ActivationScheme, x: &DeviceBuffer, out: &Devic
         ActivationScheme::Nvfp4FourOverSixMae => 0,
         ActivationScheme::Mxfp8E4m3 => 1,
     };
-    Ok(g.dispatch(idx, &[x, out], &[rows, k, code], Dispatch::Workgroups(rows)))
+    Ok(g.dispatch(idx, &[x, out], &[rows, k, code, 0], Dispatch::Workgroups(rows)))
+}
+
+/// An in-place activation fake-quant a reference applies as part of its numerics (not a declared release tier): the
+/// values a quantized kernel would have stored, decoded back to f32. Each variant is one scheme of
+/// `act_qdq_nvfp4_mxfp8.wgsl`; its host reference is named on the variant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FakeQuant {
+    /// E4M3 values with a power-of-two (UE8M0) scale per 32-block, the block amax raised to at least `amax_floor`
+    /// first ([`crate::hostmath::mxfp8_qdq_floored`]). DeepSeek V4's `act_quant` (window KV, the attention output
+    /// before `wo_a`, the input of every fp8 linear) is `amax_floor = 1e-4`.
+    E4m3Pow2x32 { amax_floor: f32 },
+    /// E2M1 values with a UE8M0 scale per 32-block ([`crate::hostmath::fp4_ue8m0_qdq`]): DeepSeek V4's indexer q/k.
+    E2m1Ue8m0x32,
+    /// E2M1 values with an E4M3 scale per 16-block, the scale rounded to nearest so the block maximum may clip
+    /// ([`crate::hostmath::fp4_e4m3_qdq`]): DeepSeek V4's compressed KV.
+    E2m1E4m3x16,
+}
+
+impl FakeQuant {
+    /// DeepSeek V4's `act_quant` floor (`kernel.py`, `amax.clamp_min(1e-4)`).
+    pub const DEEPSEEK_E4M3: FakeQuant = FakeQuant::E4m3Pow2x32 { amax_floor: 1e-4 };
+
+    /// Elements per scale block: row widths must be a multiple of it.
+    pub fn block(self) -> u32 {
+        match self {
+            FakeQuant::E4m3Pow2x32 { .. } | FakeQuant::E2m1Ue8m0x32 => 32,
+            FakeQuant::E2m1E4m3x16 => 16,
+        }
+    }
+
+    /// The host reference, bit for bit with [`fake_quant_step`]: `x` is `[rows, k]`.
+    pub fn host(self, x: &[f32], k: usize) -> Vec<f32> {
+        match self {
+            FakeQuant::E4m3Pow2x32 { amax_floor } => crate::hostmath::mxfp8_qdq_floored(x, k, amax_floor),
+            FakeQuant::E2m1Ue8m0x32 => crate::hostmath::fp4_ue8m0_qdq(x, k),
+            FakeQuant::E2m1E4m3x16 => crate::hostmath::fp4_e4m3_qdq(x, k),
+        }
+    }
+}
+
+/// `out = fq(x)` of `rows` rows of width `k` (`act_qdq_nvfp4_mxfp8.wgsl`, schemes 1-3; host reference
+/// [`FakeQuant::host`], bit for bit). `x` and `out` may not be the same buffer; `k` must be a multiple of
+/// [`FakeQuant::block`] and the kernel registered ([`KERNELS`]).
+pub fn fake_quant_step(g: &Gpu, fq: FakeQuant, x: &DeviceBuffer, out: &DeviceBuffer, rows: u32, k: u32) -> Result<Step, String> {
+    if !k.is_multiple_of(fq.block()) {
+        return Err(format!("{fq:?} needs rows of a multiple of {} values, these have {k}", fq.block()));
+    }
+    let idx = g.kernel_index(KERNELS[0].0).ok_or("kernel 'act_qdq_nvfp4_mxfp8' is not registered on this Gpu: add model::act_quant::KERNELS to the kernel list")?;
+    let (code, floor) = match fq {
+        FakeQuant::E4m3Pow2x32 { amax_floor } => (1, amax_floor),
+        FakeQuant::E2m1Ue8m0x32 => (2, 0.0),
+        FakeQuant::E2m1E4m3x16 => (3, 0.0),
+    };
+    Ok(g.dispatch(idx, &[x, out], &[rows, k, code, floor.to_bits()], Dispatch::Workgroups(rows)))
 }
