@@ -9,11 +9,18 @@
 //! - `index-families.tsv`: the release's `model.safetensors.index.json` folded into tensor-name families by
 //!   `tools/deepseek41_index_families.py`, which records the sha256 of both files, the tensor count and `total_size`
 //!   in its header. Expanding it reproduces the index's 96,085 names exactly; [`fixture`] does that, and the
-//!   `release_*` tests check it against the real files when the release is in the model store.
+//!   `release_*` tests check it against the real files when the release is in the model store;
+//! - `encoding/`: the release's five encoding goldens (`encoding/tests/test_{input,output}_N`) byte for byte, and
+//!   `reference.json`, what the release's `encoding.py` and `tokenizer.json` return for further conversations,
+//!   completions and texts (`tools/goldens/deepseek41_encoding_reference.py`, which records the sha256 of each file it
+//!   read).
 
 mod config;
+mod encoding;
 mod fixture;
 mod index;
 mod manifest;
+mod reply;
+mod tokenize;
 
 brain_testutil::configure_test_binary!();

@@ -10,6 +10,35 @@ use sha2::{Digest, Sha256};
 pub const CONFIG: &str = include_str!("../fixtures/config.json");
 const FAMILIES: &str = include_str!("../fixtures/index-families.tsv");
 
+/// The release's encoding goldens (`encoding/tests/test_input_N.json`, `test_output_N.txt`, N = 1..=5), byte for byte.
+const GOLDEN_INPUTS: [&str; 5] = [
+    include_str!("../fixtures/encoding/test_input_1.json"),
+    include_str!("../fixtures/encoding/test_input_2.json"),
+    include_str!("../fixtures/encoding/test_input_3.json"),
+    include_str!("../fixtures/encoding/test_input_4.json"),
+    include_str!("../fixtures/encoding/test_input_5.json"),
+];
+const GOLDEN_OUTPUTS: [&str; 5] = [
+    include_str!("../fixtures/encoding/test_output_1.txt"),
+    include_str!("../fixtures/encoding/test_output_2.txt"),
+    include_str!("../fixtures/encoding/test_output_3.txt"),
+    include_str!("../fixtures/encoding/test_output_4.txt"),
+    include_str!("../fixtures/encoding/test_output_5.txt"),
+];
+
+pub fn golden_input(n: usize) -> &'static str {
+    GOLDEN_INPUTS[n - 1]
+}
+
+pub fn golden_output(n: usize) -> &'static str {
+    GOLDEN_OUTPUTS[n - 1]
+}
+
+/// What the reference encoder, parser and tokenizer returned (`tools/goldens/deepseek41_encoding_reference.py`).
+pub fn reference() -> &'static str {
+    include_str!("../fixtures/encoding/reference.json")
+}
+
 /// The release in the model store (`brain pull deepseek-ai/DeepSeek-V4.1-Flash-1017`).
 pub const RELEASE: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
 

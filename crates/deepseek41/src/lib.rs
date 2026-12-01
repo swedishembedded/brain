@@ -13,13 +13,18 @@
 //! - [`manifest`]: every tensor the configuration implies, with its stored dtype and shape, its storage encoding
 //!   (`checkpoint::packed::QuantEncoding`), its role and the layer it belongs to;
 //! - [`index`]: the release's `model.safetensors.index.json`, two-way coverage of the manifest against it, the byte
-//!   total, and the per-shard header check (dtype and shape of every tensor a shard holds).
+//!   total, and the per-shard header check (dtype and shape of every tensor a shard holds);
+//! - [`encoding`]: the conversation encoding (messages, tools, images, thinking mode and the numeric reasoning effort
+//!   to prompt text), a port of the release's `encoding/encoding.py`;
+//! - [`reply`]: a generated reply read back into reasoning, content and DSML tool calls, strictly or streaming.
 //!
 //! Nothing here runs the model: there is no forward yet.
 
 pub mod config;
+pub mod encoding;
 pub mod index;
 pub mod manifest;
+pub mod reply;
 
 pub use config::{ConfigError, Deepseek41Config};
 pub use index::CheckpointIndex;

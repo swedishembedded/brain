@@ -59,6 +59,38 @@ https://github.com/ggml-org/llama.cpp
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
+DeepSeek-V4.1-Flash encoding -- MIT License
+Copyright (c) 2023 DeepSeek
+https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017
+
+  - crates/deepseek41/src/encoding/render.rs, crates/data/src/dsml_scan.rs:
+    the prompt strings (tools preamble, reasoning-effort line, response-
+    format line, DSML call layout), the order of the encoding passes and the
+    DSML reply grammar are transcribed from encoding/encoding.py
+    (pinned at revision 08c8657f02291e11b6f6b63e0e16014f8e748518).
+  - crates/deepseek41/tests/fixtures/encoding/test_{input,output}_*: the
+    release's own encoding test vectors (encoding/tests/), copied verbatim.
+
+  Permission is hereby granted, free of charge, to any person obtaining a
+  copy of this software and associated documentation files (the
+  "Software"), to deal in the Software without restriction, including
+  without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to
+  the following conditions:
+
+  The above copyright notice and this permission notice shall be included
+  in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+  OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+  IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+  CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+  TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+  SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+================================================================================
 HuggingFace transformers -- Apache License 2.0
 Copyright 2024 The HuggingFace Team
 https://github.com/huggingface/transformers

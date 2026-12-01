@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, and two-way checkpoint coverage."
+description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, two-way checkpoint coverage, and the conversation encoding and reply parser."
 
 [lib]
 name = "deepseek41"
@@ -15,8 +15,10 @@ path = "src/lib.rs"
 [dependencies]
 # Storage encodings (`packed::QuantEncoding`, `TensorDescriptor`), two-way coverage and the shard-header reader.
 brain-checkpoint.workspace = true
+# The shared chat machinery: `pyjson` (Python `json.dumps` with key order), the DSML reply reader and `ChatScanner`.
+brain-data.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
 # `testutil::skip` for the release checkpoint, absent from most machines; `model_dir` finds it in the model store.

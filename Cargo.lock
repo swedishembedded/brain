@@ -1394,6 +1394,7 @@ name = "brain-deepseek41"
 version = "7.0.0"
 dependencies = [
  "brain-checkpoint",
+ "brain-data",
  "brain-testutil",
  "hex",
  "serde",

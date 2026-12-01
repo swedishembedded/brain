@@ -23,6 +23,19 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
 - DS-04 done: `deepseek41::index` two-way name coverage (`checkpoint::coverage::validate_names`) against the
   committed family fixture (`tools/deepseek41_index_families.py`) and, when the release is in the model store, the
   real index (sha256-pinned) and every readable shard header (dtype, shape, byte span per tensor).
+- DS-29 done: `deepseek41::encoding::encode` ports `encoding/encoding.py` (roles incl. `latest_reminder` and
+  mid-conversation system, tools and namespaces, DSML history calls, tool-result folding and call-order sort, drop of
+  earlier reasoning, tasks, `wo_eos`, `response_format`, `context`, images as placeholders with byte offset, source
+  message and role). The 5 release goldens are byte-exact, 24 further conversations match the reference's prompt,
+  image records or refusal (`tests/fixtures/encoding/reference.json`, `tools/goldens/deepseek41_encoding_reference.py`),
+  and the prompts tokenize with `data::qwen_tokenizer::QwenBpe` to the reference tokenizer's ids. JSON is re-spelled
+  by the shared `data::pyjson` (Python `json.loads`/`dumps`, key order kept).
+- DS-30 done: `data::dsml_scan` (the DSML reply grammar, a `ChatScanner` flavor `TemplateFlavor::Dsml`, never fails,
+  chunking-invariant, linear) and `deepseek41::reply::parse_reply` (strict: agrees with the reference parser on 25
+  completions, except that a block cut after a complete parameter line is refused, which the reference accepts).
+  Not yet selected by any served path (the model is not runnable); `ChatTemplate::reply_flavor` does not detect it.
+- DS-31 done: `encoding::ReasoningEffort` (1..=100, `low`/`high`/`max` = 50/75/100, default `high`; JSON int or name,
+  flag name or digits), written only in thinking mode at the start of the conversation.
 - Reference goldens on a tiny configuration: done (`tools/goldens/deepseek41_dump_reference.py`, real Engram hash
   constants in `tools/goldens/deepseek41_engram_constants.json`).
 - Next: the shared operations marked
@@ -424,7 +437,10 @@ Token span: `[START] ([IMAGE]×n_llm_w [NEWLINE])×n_llm_h [END]`, every id = 12
 - MoE routing eps literal `1e-20` (not norm_eps; `model.py:827`).
 
 ### 12. Prompt encoding (`encoding/encoding.py`)
-Contract: pure-Python, no Jinja (README); but the repo **does** ship `chat_template.jinja` "ported from encoding.py" whose defaults differ (default `thinking_mode="thinking"`, OpenAI effort aliases none/minimal/medium/xhigh) — treat `encoding.py` as authoritative.
+Contract: pure-Python, no Jinja (README); but the repo **does** ship `chat_template.jinja` "ported from encoding.py" whose behaviour differs; brain follows `encoding.py` (`deepseek41::encoding`). Jinja vs `encoding.py`:
+default `thinking_mode` is `thinking` (aliases `thinking`/`enable_thinking`; encoding.py has no default, its test loader uses chat); extra effort names none/minimal/medium/xhigh (75/50/75/75) and `none` switches to chat; BOS always (no `context`, no `add_default_bos_token`); the generation header after a final user/system turn only with `add_generation_prompt` (default false; encoding.py always writes it); top-level `tools` attach to a leading system message or create an empty one (encoding.py reads tools only on messages); call arguments must be objects (JSON text refused; encoding.py parses text, twice-encoded too, else passes it as one `arguments` parameter); `reasoning_content` alias `thinking`; tool results with blocks are joined to text and unknown blocks dropped (encoding.py writes `[Unsupported type]`); no image records; a bare function object is accepted as a tool.
+brain's deliberate refusals where encoding.py mangles: `null` content is empty text (reference prints `None` or fails); non-text/image blocks on system/assistant/reminder refused (reference drops); a placeholder reaching the prompt other than as an image block refused; `content_blocks` only on user/tool.
+Pad: `tokenizer_config.json` says pad = EOS (id 1), `config.json` `pad_token_id` = 2 (`<｜▁pad▁｜>`, also the Engram pad); the encoding never writes a pad, and brain pads with id 2 (`encoding::tokens::PAD`).
 - `encode_messages(messages, thinking_mode∈{chat,thinking}, context=None, drop_thinking=True, add_default_bos_token=True, reasoning_effort=None, return_multi_modal_data=False)` → prompt str (or `(prompt, {"images":[records]})`) (`810-844`).
 - BOS `<｜begin▁of▁sentence｜>` (id 0) once unless `context` given. Roles: system, user, assistant, tool (merged into user as `<tool_result>…</tool_result>` blocks, sorted by the previous assistant's `tool_calls` order, `184-270`), latest_reminder (`<｜latest_reminder｜>`).
 - Index-0 prefix: `<｜System｜>` if first msg is system or a reasoning-effort prefix exists. Effort (thinking mode, index 0 only): `"Reasoning Effort: {n} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"`, n∈[1,100] int or low/high/max→50/75/100, default high=75 (`443-478`). Mid-conversation system: `<｜System｜>{content}` and it triggers the assistant header like a user turn.
@@ -484,5 +500,5 @@ operations; glmdsa's dense-mask indexer and mirage's mHC differ in math and stay
 6. Chunked prefill semantics (reference supports only one prefill chunk + S=1 decode).
 7. DSpark: acceptance rule, confidence usage, cache rollback; noise id 128799 == `<｜System｜>`.
 8. Training: indexer loss, bias (noaux) update rule, fake-quant gradient (STE) — not in repo.
-9. `chat_template.jinja` exists despite README "no Jinja"; defaults differ from `encoding.py`.
-10. tokenizer_config pad = EOS (id 1) vs config `pad_token_id`/`engram_pad_id` = 2.
+9. Resolved: `chat_template.jinja` differs from `encoding.py` (§12 lists how); brain follows `encoding.py`.
+10. Resolved: pad is id 2 (config), not tokenizer_config's EOS (§12).
