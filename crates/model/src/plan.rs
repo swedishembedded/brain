@@ -18,6 +18,14 @@
 //! minimises `T_total` — keeping local GEMMs large. This module encodes exactly
 //! that, and is unit-tested against the qualitative regimes (fast vs slow link,
 //! memory-forced, efficiency-limited).
+//!
+//! [`plan_moe`] extends the same cost-model approach to a whole cluster and a
+//! mixture-of-experts model: every (tp, cp, pp, dp, ep) arrangement of the
+//! cluster's devices ([`Grid`]), what its fullest rank holds and where a step's
+//! time goes, with each group's traffic priced on the tier it actually
+//! crosses (inside a node or between nodes).
+
+use crate::grid::Grid;
 
 /// Hardware the plan runs on. Bandwidth/latency describe the interconnect used by
 /// the tensor-parallel collective (NVLink/NVSwitch → high bw, low latency; PCIe
@@ -129,6 +137,234 @@ pub fn plan_tp(hw: &Hardware, s: &ModelShape) -> TpPlan {
     TpPlan { degree: smallest_fit, predicted_secs: secs(smallest_fit), fits: true, note }
 }
 
+// ---- parallel arrangement of a mixture-of-experts model over a cluster ------
+
+/// One interconnect tier: what a collective over it achieves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Link {
+    /// Bus bandwidth a large collective reaches (bytes/s, the nccl-tests convention).
+    pub bytes_per_s: f64,
+    /// Time of a small collective (s).
+    pub latency_s: f64,
+}
+
+/// A cluster as measured: identical nodes of identical devices, a fast tier
+/// inside a node and a slower one between nodes. Every field is a measured
+/// ceiling (a roofline probe, a collectives run), not a datasheet value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cluster {
+    pub nodes: usize,
+    pub gpus_per_node: usize,
+    /// Memory a rank may plan for (bytes): the device's, less what the runtime keeps.
+    pub mem_bytes: u64,
+    /// Sustained dense GEMM rate per device (FLOP/s) in the compute precision.
+    pub flops: f64,
+    /// Sustained device-memory read bandwidth (bytes/s).
+    pub hbm_bytes_per_s: f64,
+    /// The local-dimension below which GEMM efficiency falls off (the kernel's tile).
+    pub gemm_min_dim: usize,
+    pub intra: Link,
+    pub inter: Link,
+}
+
+impl Cluster {
+    pub fn gpus(&self) -> usize {
+        self.nodes * self.gpus_per_node
+    }
+
+    /// The link a group of ranks communicates over: the fast tier when every
+    /// member is on one node (ranks fill nodes in order), the slow one otherwise.
+    pub fn link(&self, group: &[usize]) -> Link {
+        let node = |r: usize| r / self.gpus_per_node.max(1);
+        if group.iter().all(|&r| node(r) == node(group[0])) { self.intra } else { self.inter }
+    }
+}
+
+/// The parts of a mixture-of-experts transformer that decide its placement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoeShape {
+    pub layers: usize,
+    pub d_model: usize,
+    /// Parameters every token uses and every replica holds: attention, shared
+    /// experts, routers, norms, embeddings and head.
+    pub dense_params: u64,
+    /// Parameters of all routed experts of all layers together.
+    pub expert_params: u64,
+    /// Routed experts per layer, and how many a token selects.
+    pub experts: usize,
+    pub active_experts: usize,
+    /// Parameters a token touches (dense plus its selected experts).
+    pub active_params: u64,
+    /// Parameters of lookup tables a token reads a few rows of (n-gram memory
+    /// such as Engram): held row-sharded over every rank, never multiplied.
+    pub table_params: u64,
+    /// Bytes one table parameter occupies as stored.
+    pub table_bytes: f64,
+    /// Bytes one parameter occupies as stored for execution (packed codes and scales included).
+    pub weight_bytes: f64,
+    /// Bytes of an activation element on the wire (2 for bf16).
+    pub act_elem_bytes: f64,
+}
+
+/// What the arrangement runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Workload {
+    /// A training step over `tokens` tokens. `state_bytes` per trainable
+    /// parameter: gradient plus optimizer state plus master weights (e.g. 16 for
+    /// Adam with fp32 master and moments over bf16 gradients); `trainable` of
+    /// the parameters are trained (all for full training, adapters only for
+    /// LoRA); `zero` shards that state over the data(-parallel) replicas;
+    /// `act_bytes_per_token_layer` is what the backward keeps per token and
+    /// layer; `microbatches` feed the pipeline.
+    Train { tokens: usize, trainable: f64, state_bytes: f64, zero: bool, act_bytes_per_token_layer: f64, microbatches: usize },
+    /// A serving step: `tokens` tokens in flight and the cache of `sequences`
+    /// sequences of `context` tokens at `kv_bytes_per_token` (all layers).
+    Serve { tokens: usize, sequences: usize, context: usize, kv_bytes_per_token: f64 },
+}
+
+/// Where a step's time goes, in seconds, before any overlap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepCost {
+    pub compute: f64,
+    pub tp_comm: f64,
+    pub ep_comm: f64,
+    pub cp_comm: f64,
+    pub pp_comm: f64,
+    pub pp_bubble: f64,
+    pub dp_comm: f64,
+}
+
+impl StepCost {
+    pub fn total(&self) -> f64 {
+        self.compute + self.tp_comm + self.ep_comm + self.cp_comm + self.pp_comm + self.pp_bubble + self.dp_comm
+    }
+}
+
+/// One arrangement and what it costs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrangement {
+    pub grid: Grid,
+    /// Bytes the fullest rank holds: weights, training state, activations or cache.
+    pub rank_bytes: u64,
+    pub fits: bool,
+    pub cost: StepCost,
+}
+
+fn divisors(n: usize) -> impl Iterator<Item = usize> {
+    (1..=n).filter(move |d| n.is_multiple_of(*d))
+}
+
+/// Bytes the fullest rank of `g` holds for `m` under `w`.
+pub fn rank_bytes(g: &Grid, m: &MoeShape, w: &Workload) -> u64 {
+    let slice = (g.tp * g.pp) as f64; // tensor and pipeline split every weight
+    let dense = m.dense_params as f64 / slice;
+    let expert = m.expert_params as f64 / slice / g.ep as f64;
+    let tables = m.table_params as f64 / g.world_size() as f64;
+    let weights = (dense + expert) * m.weight_bytes + tables * m.table_bytes;
+    let extra = match *w {
+        Workload::Train { tokens, trainable, state_bytes, zero, act_bytes_per_token_layer, microbatches } => {
+            // Dense state replicates over dp*cp replicas, expert state over the expert replicas; ZeRO shards each over its replicas.
+            let dense_share = if zero { (g.dp * g.cp) as f64 } else { 1.0 };
+            let expert_share = if zero { (g.dp * g.cp / g.ep) as f64 } else { 1.0 };
+            let state = trainable * state_bytes * (dense / dense_share + expert / expert_share + tables);
+            // The tokens of one replica, split by context parallelism; a pipeline stage keeps
+            // its layers' activations for as many microbatches as are in flight (at most pp).
+            let per_replica = tokens as f64 / (g.dp * g.cp) as f64;
+            let in_flight = (g.pp.min(microbatches.max(1))) as f64 / microbatches.max(1) as f64;
+            let acts = per_replica * in_flight * (m.layers as f64 / g.pp as f64) * act_bytes_per_token_layer / g.tp as f64;
+            state + acts
+        }
+        Workload::Serve { sequences, context, kv_bytes_per_token, .. } => {
+            // The cache of a replica's sequences, split by context and pipeline (layers).
+            sequences as f64 / g.dp as f64 * context as f64 * kv_bytes_per_token / (g.cp * g.pp) as f64
+        }
+    };
+    (weights + extra).ceil() as u64
+}
+
+/// The cost model of one step of `w` arranged as `g` on `c`.
+pub fn step_cost(c: &Cluster, g: &Grid, m: &MoeShape, w: &Workload) -> StepCost {
+    let (tokens, train) = match *w {
+        Workload::Train { tokens, .. } => (tokens, true),
+        Workload::Serve { tokens, .. } => (tokens, false),
+    };
+    let passes = if train { 3.0 } else { 1.0 }; // a backward is two forwards of GEMM work
+    let world = g.world_size() as f64;
+    let local_dim = m.d_model / g.tp;
+    let eff = gemm_efficiency(c.gemm_min_dim, local_dim);
+    let flop_time = passes * 2.0 * m.active_params as f64 * tokens as f64 / (world * c.flops * eff);
+    // A step reads every weight its tokens touch at least once per pass: the rank's dense slice and the
+    // share of its experts that the tokens routed through its expert group select.
+    let group_tokens = tokens as f64 / (g.dp * g.cp) as f64 * g.ep as f64;
+    let touched = 1.0 - (1.0 - m.active_experts as f64 / m.experts as f64).powf(group_tokens);
+    let slice = (g.tp * g.pp) as f64;
+    let read = (m.dense_params as f64 / slice + m.expert_params as f64 / slice / g.ep as f64 * touched) * m.weight_bytes;
+    let read_time = passes * read / c.hbm_bytes_per_s;
+    let compute = flop_time.max(read_time);
+    // Tokens one rank's slice of the model sees per step.
+    let rank_tokens = tokens as f64 / (g.dp * g.cp) as f64;
+    let layers = m.layers as f64 / g.pp as f64;
+    let msg = rank_tokens * m.d_model as f64 * m.act_elem_bytes;
+    let comm_passes = if train { 2.0 } else { 1.0 };
+    let ring = |n: usize, bytes: f64, l: Link| if n <= 1 { 0.0 } else { 2.0 * (n as f64 - 1.0) / n as f64 * bytes / l.bytes_per_s + l.latency_s };
+    let a2a = |n: usize, bytes: f64, l: Link| if n <= 1 { 0.0 } else { (n as f64 - 1.0) / n as f64 * bytes / l.bytes_per_s + l.latency_s };
+    let groups = |f: &dyn Fn(usize) -> Vec<usize>| (0..g.world_size()).map(|r| c.link(&f(r))).fold(c.intra, |a, b| if b.bytes_per_s < a.bytes_per_s { b } else { a });
+    // Tensor parallelism: two all-reduces of the slice's activations per layer and pass.
+    let tp_link = groups(&|r| g.tp_group(r));
+    let tp_comm = comm_passes * layers * 2.0 * ring(g.tp, msg, tp_link);
+    // Expert parallelism: every MoE layer sends each token to its selected experts and back.
+    let ep_link = groups(&|r| g.ep_group(r));
+    let ep_comm = comm_passes * layers * 2.0 * a2a(g.ep, msg * m.active_experts as f64, ep_link);
+    // Context parallelism: each layer gathers the other shards' keys and values (one all-gather of the slice).
+    let cp_link = groups(&|r| g.cp_group(r));
+    let cp_comm = comm_passes * layers * ring(g.cp, msg, cp_link) / 2.0;
+    // Pipeline: each stage boundary passes the slice's activations on (and the gradients back).
+    let pp_link = groups(&|r| g.pp_group(r));
+    let pp_comm = if g.pp > 1 { comm_passes * (msg / pp_link.bytes_per_s + pp_link.latency_s) } else { 0.0 };
+    // Pipeline: the bubble idles (pp-1) of (microbatches + pp - 1) slots.
+    let pp_bubble = match *w {
+        Workload::Train { microbatches, .. } if g.pp > 1 => (compute + tp_comm + ep_comm + cp_comm) * (g.pp - 1) as f64 / microbatches.max(1) as f64,
+        _ => 0.0,
+    };
+    // Data parallelism: dense gradients reduce over dp*cp replicas, expert ones over the expert replicas.
+    let dp_comm = match *w {
+        Workload::Train { trainable, .. } => {
+            let grad = |params: f64| trainable * params / (g.tp * g.pp) as f64 * m.act_elem_bytes;
+            let dense_link = groups(&|r| g.dp_group(r));
+            let edp_link = groups(&|r| g.edp_group(r));
+            ring(g.dp * g.cp, grad(m.dense_params as f64), dense_link) + ring(g.dp * g.cp / g.ep, grad(m.expert_params as f64 / g.ep as f64), edp_link)
+        }
+        Workload::Serve { .. } => 0.0,
+    };
+    StepCost { compute, tp_comm, ep_comm, cp_comm, pp_comm, pp_bubble, dp_comm }
+}
+
+/// Every arrangement of the cluster's devices for `m` under `w`, fitting ones
+/// first and each group by predicted step time. Tensor parallelism stays
+/// within a node (it communicates every layer); context parallelism is
+/// considered only for serving or for training with more tokens per replica
+/// than one rank can hold. An empty `fits` prefix means no arrangement of
+/// this cluster fits: the first entry is then the one that comes closest,
+/// so a caller can refuse before allocating anything and say by how much.
+pub fn plan_moe(c: &Cluster, m: &MoeShape, w: &Workload) -> Vec<Arrangement> {
+    let world = c.gpus();
+    let mut out = Vec::new();
+    for tp in divisors(world).filter(|&t| t <= c.gpus_per_node && m.d_model.is_multiple_of(t)) {
+        for cp in divisors(world / tp) {
+            for pp in divisors(world / (tp * cp)).filter(|&p| m.layers.is_multiple_of(p) || p == 1) {
+                let dp = world / (tp * cp * pp);
+                for ep in divisors(dp * cp).filter(|&e| m.experts.is_multiple_of(e)) {
+                    let g = Grid::new(tp, pp, dp).with_cp(cp).with_ep(ep);
+                    let rank_bytes = rank_bytes(&g, m, w);
+                    out.push(Arrangement { grid: g, rank_bytes, fits: rank_bytes <= c.mem_bytes, cost: step_cost(c, &g, m, w) });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.fits.cmp(&a.fits).then(if a.fits { a.cost.total().total_cmp(&b.cost.total()) } else { a.rank_bytes.cmp(&b.rank_bytes) }));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +468,112 @@ mod tests {
         let hw = Hardware { peak_flops: 1e14, link_bytes_per_s: 1e8, link_latency_s: 5e-3, ..pcie() };
         let small = ModelShape { tokens: 256, d_model: 512, d_ff: 1024, n_layers: 8, state_bytes: 1 << 30, act_bytes: 1 << 28 };
         assert!(tp_step_secs(&hw, &small, 2) > tp_step_secs(&hw, &small, 1), "comm should dominate here");
+    }
+
+    // ---- the mixture-of-experts arrangement ----
+
+    /// Two A100 tiers as measured on the reference cluster (rounded): NVLink in a
+    /// node, two HDR InfiniBand links between nodes.
+    fn a100(nodes: usize) -> Cluster {
+        Cluster {
+            nodes,
+            gpus_per_node: 4,
+            mem_bytes: 72 << 30,
+            flops: 2.8e14,
+            hbm_bytes_per_s: 1.76e12,
+            gemm_min_dim: 128,
+            intra: Link { bytes_per_s: 2.1e11, latency_s: 17e-6 },
+            inter: Link { bytes_per_s: 4.6e10, latency_s: 30e-6 },
+        }
+    }
+
+    /// A model shaped like DeepSeek V4.1 Flash: 543.6B routed expert parameters,
+    /// 8B dense, 384 experts of which 6 are active, stored as packed fp4 experts
+    /// (about 0.53 bytes a parameter with scales), and 196.6B fp8 Engram table
+    /// parameters.
+    fn v41() -> MoeShape {
+        MoeShape {
+            layers: 40,
+            d_model: 5120,
+            dense_params: 8_000_000_000,
+            expert_params: 543_581_798_400,
+            experts: 384,
+            active_experts: 6,
+            active_params: 16_000_000_000,
+            table_params: 196_613_849_600,
+            table_bytes: 1.0,
+            weight_bytes: 0.53,
+            act_elem_bytes: 2.0,
+        }
+    }
+
+    fn serve() -> Workload {
+        Workload::Serve { tokens: 256, sequences: 64, context: 8192, kv_bytes_per_token: 890.0 }
+    }
+
+    #[test]
+    fn a_group_on_one_node_uses_the_fast_tier() {
+        let c = a100(2);
+        assert_eq!(c.link(&[0, 1, 2, 3]), c.intra);
+        assert_eq!(c.link(&[2, 3, 4, 5]), c.inter);
+        assert_eq!(c.link(&[4]), c.intra);
+    }
+
+    #[test]
+    fn a_model_too_large_for_the_cluster_is_refused_with_the_closest_arrangement() {
+        // One node of four 72 GiB ranks holds 288 GiB; packed experts and dense weights are about 272 GiB and the
+        // tables another 183 GiB, so nothing fits; the closest arrangement shards the most.
+        let plans = plan_moe(&a100(1), &v41(), &serve());
+        assert!(!plans.is_empty());
+        assert!(!plans[0].fits, "{:?}", plans[0]);
+        assert!(plans.iter().all(|p| p.rank_bytes >= plans[0].rank_bytes), "the first is the closest");
+        assert_eq!(plans[0].grid.world_size(), 4);
+    }
+
+    #[test]
+    fn the_expert_banks_are_partitioned_and_tensor_parallelism_stays_inside_a_node() {
+        let c = a100(4);
+        let plans = plan_moe(&c, &v41(), &serve());
+        let best = &plans[0];
+        assert!(best.fits, "{best:?}");
+        // 288 GB of packed experts in at most 72 GiB less the table and dense shares: the bank must be split at
+        // least 5 ways, so by 8 or 16 on 16 ranks, whether by expert, tensor or pipeline parallelism.
+        assert!(best.grid.tp * best.grid.pp * best.grid.ep >= 8, "{best:?}");
+        assert!(plans.iter().all(|p| p.grid.tp <= c.gpus_per_node), "tensor parallelism never leaves a node");
+        assert!(plans.iter().filter(|p| p.fits).all(|p| p.grid.tp * p.grid.pp * p.grid.ep >= 8));
+    }
+
+    /// Decoding a few tokens is bound by reading weights, not by multiplying them: the step costs the
+    /// weight read, so doubling a small batch costs almost nothing.
+    #[test]
+    fn a_small_decode_batch_costs_its_weight_read() {
+        let c = a100(4);
+        let g = Grid::new(1, 1, 16).with_ep(16);
+        let at = |tokens| step_cost(&c, &g, &v41(), &Workload::Serve { tokens, sequences: tokens, context: 4096, kv_bytes_per_token: 890.0 }).compute;
+        let (one, two) = (at(64), at(128));
+        assert!(two < 1.5 * one, "{one} -> {two}");
+    }
+
+    #[test]
+    fn a_slower_fabric_between_nodes_never_makes_a_plan_cheaper() {
+        let mut slow = a100(4);
+        slow.inter.bytes_per_s /= 10.0;
+        let (fast_plans, slow_plans) = (plan_moe(&a100(4), &v41(), &serve()), plan_moe(&slow, &v41(), &serve()));
+        assert!(slow_plans[0].cost.total() >= fast_plans[0].cost.total());
+        // An arrangement whose expert groups stay inside nodes moves its tokens at the same cost on both fabrics.
+        let g = Grid::new(1, 1, 16).with_ep(4);
+        assert!(step_cost(&a100(4), &g, &v41(), &serve()).ep_comm > 0.0);
+        assert_eq!(step_cost(&a100(4), &g, &v41(), &serve()).ep_comm, step_cost(&slow, &g, &v41(), &serve()).ep_comm);
+    }
+
+    #[test]
+    fn zero_shards_training_state_over_the_replicas() {
+        let w = |zero| Workload::Train { tokens: 65536, trainable: 1.0, state_bytes: 16.0, zero, act_bytes_per_token_layer: 0.0, microbatches: 8 };
+        let g = Grid::new(1, 1, 8).with_ep(8);
+        let (plain, sharded) = (rank_bytes(&g, &v41(), &w(false)), rank_bytes(&g, &v41(), &w(true)));
+        assert!(sharded < plain);
+        // Expert state is already split by ep = dp, so only the dense state shrinks, by dp.
+        let dense_state = 16.0 * v41().dense_params as f64;
+        assert!(((plain - sharded) as f64 - dense_state * 7.0 / 8.0).abs() / dense_state < 1e-6);
     }
 }
