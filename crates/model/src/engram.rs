@@ -6,9 +6,9 @@
 // services by sending an email to info@swedishembedded.com.
 
 //! Engram: a hashed n-gram conditional memory written into a residual stream (DeepSeek-V4's `Engram`,
-//! `inference/engram.py` and `model.py` 296-365 at `deepseek-ai/DeepSeek-V4.1-Flash-1017@08c8657f`; equations in
-//! `.agents/roadmap/deepseek41.md` section 6). A different design from `crates/mirage`'s engram (32-bit single-prime
-//! hash, f32 tables, a convolution over the values); nothing is shared with it.
+//! `inference/engram.py` and `model.py` 296-365 at `deepseek-ai/DeepSeek-V4.1-Flash-1017@08c8657f`, which this
+//! module reproduces). A different design from `crates/mirage`'s engram (32-bit single-prime hash, f32 tables, a
+//! convolution over the values); nothing is shared with it.
 //!
 //! Four stages, each its own piece here:
 //!

@@ -8,8 +8,8 @@
 //! tensor the checkpoint lacks.
 //!
 //! Everything is decoded whole, which suits the tiny reference configuration and nothing larger: the release's Engram
-//! tables alone are 98 GB and stay row-gathered from the memory map (`model::engram::Fp8RowTable`); a streaming,
-//! device-resident load is later work (`.agents/roadmap/deepseek41.md`).
+//! tables alone are 98 GB and stay row-gathered from the memory map (`model::engram::Fp8RowTable`); no streaming,
+//! device-resident load exists yet.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;

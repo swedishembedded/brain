@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! The text forward of DeepSeek V4.1 Flash, assembled from the shared operations (`.agents/roadmap/deepseek41.md`
-//! sections 1-6; every equation is a `model` op, this file only wires them):
+//! The text forward of DeepSeek V4.1 Flash, assembled from the shared operations (every equation is a `model` op;
+//! this file only wires them):
 //!
 //! embedding -> four hyper-connected copies (`model::mhc`, the one-sublayer lag) -> per layer: Engram on its layers
 //! (`model::engram` hashing, row gather, the `engram_gate` op), attention (low-rank q, window KV in a ring, the KV
