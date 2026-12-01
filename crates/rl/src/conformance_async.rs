@@ -215,7 +215,7 @@ fn streamed<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: u64, s
     Ok((feed.drain_events(), duplicates, m))
 }
 
-/// The online policy gradient on `subject`: groups train, the adapter moves, a resumed run trains no group twice; the
+/// The online policy gradient on `subject`: groups train, the trained tensors move, a resumed run trains no group twice and ends where the uninterrupted run does; the
 /// published versions' verdicts collected in `published`.
 fn online<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: u64, publication: Option<&Publication<'_>>, dir: &Path, published: &Mutex<Vec<Result<(), String>>>) -> Result<(), String> {
     let name = subject.name;
@@ -242,13 +242,18 @@ fn online<M: Model>(subject: &Subject<M>, parameters: Parameters, seed: u64, pub
     // Stopped after two steps (its state written), then resumed: the committed groups are duplicates, the rest train once.
     let state = dir.join("resumed.state");
     let (first, _, _) = streamed(subject, parameters, seed, &state, Some(2), None, dir, published)?;
-    let (second, duplicates, _) = streamed(subject, parameters, seed, &state, None, None, dir, published)?;
+    let (second, duplicates, resumed) = streamed(subject, parameters, seed, &state, None, None, dir, published)?;
     let (before_stop, after) = (applied(&first), applied(&second));
     let mut both = before_stop.clone();
     both.extend(after.iter().cloned());
     both.sort();
     if both != all || duplicates != before_stop {
         return Err(format!("{name}: a resumed stream applied {before_stop:?} then {after:?} (duplicates {duplicates:?}); every group exactly once, the committed ones duplicates"));
+    }
+    // The resumed run is the straight run: the same tensors, bit for bit (the state carries the weights, the moments and
+    // the step count, and what the straight run trained in one go the resumed one trained in two).
+    if let Some(n) = trained_names.iter().find(|n| resumed.read_weight(n) != trained.read_weight(n)) {
+        return Err(format!("{name}: a stream stopped after two steps and resumed holds a different {n} than the run that was not stopped"));
     }
     Ok(())
 }
