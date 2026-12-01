@@ -131,7 +131,7 @@ impl SamplingDefaults {
 }
 
 /// `tokenizer_config.json`'s `eos_token` (a string, or `{"content": ...}`).
-fn tokenizer_config_eos(dir: &Path) -> Option<String> {
+pub(crate) fn tokenizer_config_eos(dir: &Path) -> Option<String> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("tokenizer_config.json")).ok()?).ok()?;
     let eos = &v["eos_token"];
     eos.as_str().or_else(|| eos["content"].as_str()).map(str::to_string)

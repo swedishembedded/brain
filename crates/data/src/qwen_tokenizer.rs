@@ -53,6 +53,8 @@ pub struct QwenBpe {
     /// `sha256:<hex>` of the `tokenizer.json` bytes it was built from; `None` for a tokenizer built from a GGUF's
     /// vocabulary, which has no such file.
     digest: Option<String>,
+    /// The end-of-sequence token the checkpoint's `tokenizer_config.json` declares, when it was read beside one.
+    eos: Option<String>,
 }
 
 impl QwenBpe {
@@ -65,7 +67,9 @@ impl QwenBpe {
     /// Build from a `tokenizer.json` file path.
     pub fn from_file(path: &str) -> Result<QwenBpe, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
-        Self::from_json_bytes(&bytes)
+        let mut tok = Self::from_json_bytes(&bytes)?;
+        tok.eos = std::path::Path::new(path).parent().and_then(crate::generation::tokenizer_config_eos);
+        Ok(tok)
     }
 
     /// Build from a checkpoint DIRECTORY: `tokenizer.json` when present, else
@@ -110,7 +114,9 @@ impl QwenBpe {
             serde_json::Value::Array(arr)
         });
         let added = from_added_tokens_json.or_else(|| Self::added_tokens_from_tokenizer_config(dir)).unwrap_or(serde_json::Value::Array(Vec::new()));
-        Self::from_split_files(&vocab, &merges_txt, added)
+        let mut tok = Self::from_split_files(&vocab, &merges_txt, added)?;
+        tok.eos = crate::generation::tokenizer_config_eos(std::path::Path::new(dir));
+        Ok(tok)
     }
 
     /// The split-file layout (`vocab.json`, `merges.txt` and the added tokens
@@ -242,6 +248,7 @@ impl QwenBpe {
             // Qwen declares no single-sequence template prefix.
             template_prefix: Vec::new(),
             digest: None,
+            eos: None,
         })
     }
 
@@ -329,6 +336,7 @@ impl QwenBpe {
                 use sha2::{Digest as _, Sha256};
                 Some(format!("sha256:{}", hex::encode(Sha256::digest(bytes))))
             },
+            eos: None,
         })
     }
 
@@ -433,6 +441,10 @@ impl QwenBpe {
 }
 
 impl Tokenizer for QwenBpe {
+    fn declared_eos(&self) -> Option<&str> {
+        self.eos.as_deref()
+    }
+
     fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         self.encode_with_specials(text, &mut out);

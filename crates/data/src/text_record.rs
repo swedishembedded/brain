@@ -74,12 +74,26 @@ pub fn separator_id(tok: &dyn Tokenizer, separator: &str) -> Option<u32> {
     }
 }
 
-/// One document as a job trains it: [`encode_documents`] of it alone under the
-/// default separator.
+/// The separator a document ends with in the vocabulary of `tok` and its id: [`DEFAULT_SEPARATOR`] when the
+/// vocabulary has it as one token, else the end of sequence the tokenizer declares.
 ///
 /// # Errors
-/// The vocabulary has no single token for [`DEFAULT_SEPARATOR`].
+/// The vocabulary has neither as a single token.
+pub fn document_separator(tok: &dyn Tokenizer) -> Result<(String, u32), String> {
+    if let Some(id) = separator_id(tok, DEFAULT_SEPARATOR) {
+        return Ok((DEFAULT_SEPARATOR.to_string(), id));
+    }
+    if let Some((eos, id)) = tok.declared_eos().and_then(|eos| Some((eos, separator_id(tok, eos)?))) {
+        return Ok((eos.to_string(), id));
+    }
+    Err(format!("the vocabulary has no special token {DEFAULT_SEPARATOR:?} and declares no eos token to end a text record with"))
+}
+
+/// One document as a job trains it: [`encode_documents`] of it alone under [`document_separator`].
+///
+/// # Errors
+/// [`document_separator`] finds none.
 pub fn encode_document(tok: &dyn Tokenizer, text: &str) -> Result<Vec<u32>, String> {
-    let id = separator_id(tok, DEFAULT_SEPARATOR).ok_or_else(|| format!("the vocabulary has no special token {DEFAULT_SEPARATOR:?} to end a text record with"))?;
-    Ok(encode_documents(tok, &[text.to_string()], DEFAULT_SEPARATOR, id))
+    let (separator, id) = document_separator(tok)?;
+    Ok(encode_documents(tok, &[text.to_string()], &separator, id))
 }

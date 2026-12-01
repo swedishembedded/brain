@@ -659,8 +659,13 @@ impl Pretrain {
         }
         let tok_path = model_dir.join("tokenizer.json");
         let tok = data::qwen_tokenizer::QwenBpe::from_file(crate::finetune::utf8(&tok_path)?).map_err(|e| Error::Backend(format!("{}: {e}", tok_path.display())))?;
-        let separator = self.separator.clone().unwrap_or_else(|| DEFAULT_SEPARATOR.to_string());
-        let separator_id = tok.special_id(&separator).ok_or_else(|| Error::InvalidRequest(format!("Pretrain: the vocabulary has no special token {separator:?} to separate documents with; name one with separator")))?;
+        let (separator, separator_id) = match &self.separator {
+            Some(named) => {
+                let id = tok.special_id(named).ok_or_else(|| Error::InvalidRequest(format!("Pretrain: the vocabulary has no special token {named:?} to separate documents with; name one with separator")))?;
+                (named.clone(), id)
+            }
+            None => data::text_record::document_separator(&tok).map_err(|e| Error::InvalidRequest(format!("Pretrain: {e}; name a separator")))?,
+        };
         let vocab = (chat.vocab)(&open).map_err(Error::Backend)?;
         let encode = |path: &Path| -> Result<(usize, Vec<u32>)> {
             let docs = read_text_corpus(path, None)?;

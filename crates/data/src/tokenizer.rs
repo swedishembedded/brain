@@ -18,6 +18,12 @@ pub trait Tokenizer {
     fn decode(&self, ids: &[u32]) -> String;
     /// Number of distinct tokens.
     fn vocab_size(&self) -> usize;
+    /// The end-of-sequence token the checkpoint this tokenizer was read from declares (`tokenizer_config.json`'s
+    /// `eos_token`), when it declares one: what a document ends with in a vocabulary that has no
+    /// [`crate::text_record::DEFAULT_SEPARATOR`].
+    fn declared_eos(&self) -> Option<&str> {
+        None
+    }
     /// `text` a client wrote, made safe to put into a prompt this tokenizer
     /// encodes: a special-token literal in it ([`crate::special_match::LITERAL_MARK`])
     /// encodes as the text it spells, never as the control token, so a client

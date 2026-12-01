@@ -16,15 +16,27 @@ use data::qwen_tokenizer::QwenBpe;
 use data::text_record::{encode_documents, DEFAULT_SEPARATOR};
 
 const ENDOFTEXT: u32 = 151_643;
+const IM_END: u32 = 151_645;
 
 /// A tokenizer of the letters `a` to `w` and the ChatML specials, and a template that cannot render a conversation
 /// without a user turn, as a stock template can not.
 fn toy() -> (QwenBpe, ChatTemplate) {
+    let separator = serde_json::json!({"content": DEFAULT_SEPARATOR, "id": ENDOFTEXT});
+    toy_in("default", Some(separator), None)
+}
+
+/// [`toy`] whose vocabulary names `separator` among its specials (or not), in a directory of its own, and whose
+/// `tokenizer_config.json` declares `eos` when given.
+fn toy_in(name: &str, separator: Option<serde_json::Value>, eos: Option<&str>) -> (QwenBpe, ChatTemplate) {
     let byte_encoder = data::bpe::bytes_to_unicode();
     let vocab: serde_json::Map<String, serde_json::Value> = (b'a'..=b'w').enumerate().map(|(id, b)| (byte_encoder[b as usize].to_string(), serde_json::json!(id as u32))).collect();
-    let added = serde_json::json!([{"content": DEFAULT_SEPARATOR, "id": ENDOFTEXT}, {"content": "<|im_start|>", "id": 151_644}, {"content": "<|im_end|>", "id": 151_645}]);
-    let dir = std::env::temp_dir().join(format!("brain-text-records-{}", std::process::id()));
+    let mut added = vec![serde_json::json!({"content": "<|im_start|>", "id": 151_644}), serde_json::json!({"content": "<|im_end|>", "id": IM_END})];
+    added.extend(separator);
+    let dir = std::env::temp_dir().join(format!("brain-text-records-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    if let Some(eos) = eos {
+        std::fs::write(dir.join("tokenizer_config.json"), serde_json::json!({"eos_token": eos}).to_string()).unwrap();
+    }
     let path = dir.join("tokenizer.json");
     std::fs::write(&path, serde_json::json!({"model": {"vocab": vocab, "merges": []}, "added_tokens": added}).to_string()).unwrap();
     let tok = QwenBpe::from_file(path.to_str().unwrap()).expect("the toy tokenizer");
@@ -71,4 +83,22 @@ fn a_text_record_is_refused_with_anything_beside_its_text_or_with_none() {
         let err = ChatSample::from_json_line_with(line, &TextOnly::TRAINER).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("{line} was read"));
         assert!(err.contains(needle), "{line}: {err}");
     }
+}
+
+/// A base whose vocabulary has no `<|endoftext|>` is not refused: a document ends with the end of sequence the
+/// tokenizer declares, as `pretrain` ends it.
+#[test]
+fn a_vocabulary_without_the_default_separator_ends_a_document_with_its_declared_eos() {
+    let (tok, tmpl) = toy_in("declared", None, Some("<|im_end|>"));
+    let path = dataset("declared.jsonl", &[r#"{"text": "abc def"}"#]);
+    let samples = ChatSample::from_jsonl_with(&path, &TextOnly::TRAINER).expect("a text record");
+    let (ids, mask) = samples[0].encode(&tok, &tmpl).expect("the declared eos ends the document");
+    assert_eq!(ids, encode_documents(&tok, &["abc def".to_string()], "<|im_end|>", IM_END));
+    assert_eq!(ids.last(), Some(&IM_END));
+    assert_eq!(mask, vec![true; ids.len()]);
+
+    // Nothing to end it with is still refused, naming both ways out.
+    let (tok, tmpl) = toy_in("undeclared", None, None);
+    let err = samples[0].encode(&tok, &tmpl).unwrap_err().to_string();
+    assert!(err.contains(DEFAULT_SEPARATOR) && err.contains("eos"), "{err}");
 }
