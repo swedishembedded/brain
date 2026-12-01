@@ -113,6 +113,14 @@ brain serve Qwen/Qwen3-0.6B --serve-adapters runs/edit/adapter.safetensors
 `--merge` folds it in and writes a standalone checkpoint to `runs/edit/checkpoint`,
 in the base's own layout, which needs no adapter to be served.
 
+An adapter written earlier (an edit, a donor patch, a LoRA fine-tune) is folded
+into its base on its own with `--fold`, which is how edits are consolidated: a
+later edit can take the folded checkpoint as its base.
+
+```
+brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/consolidated
+```
+
 ## Options
 
 | option | default | meaning |
