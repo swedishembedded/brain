@@ -72,7 +72,17 @@ samples/shell/cluster/slurm/serve.sh --nodes 2 --brain /shared/brain -- --models
 ```
 
 It prints the router's URL, the file holding its key and the list of
-servers once all are up, and stops everything on Ctrl-C. The router
+servers once all are up, and stops everything on Ctrl-C.
+
+An allocation's cards are held until its servers end, whether or not anyone
+sends them work. `--idle-exit-s N` among the server arguments ends each server
+after N seconds without work (health polls are not work); once all have
+ended, `serve.sh` stops the router and exits, so an `sbatch` job running it
+gives its cards back instead of idling until its time limit:
+
+```bash
+samples/shell/cluster/slurm/serve.sh --nodes 2 --brain /shared/brain -- --models-dir /shared/models --idle-exit-s 600
+``` The router
 (`brain serve --upstream`) sends a conversation back to the server that holds
 its prefix unless that one is far busier, keeps every server at most at its
 decode slots and queues the rest, and reports each server's load and token

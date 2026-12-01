@@ -182,3 +182,69 @@ signal_and_wait() {
   [ "$status" != "137" ]
   ! kill -0 "$SERVER_PID" 2>/dev/null
 }
+
+# --idle-exit-s: a server on a cluster allocation ends itself once it has had no work for the window, so an abandoned
+# server stops holding its cards. Exit status 0, through the same drain as SIGTERM.
+
+# Wait up to $1 seconds for $SERVER_PID to exit on its own; sets OWN_EXIT to its exit status, or "alive" if it did
+# not. Not run in $(...): only the shell that started the server can reap it and read its status.
+wait_for_own_exit() {
+  local deadline=$((SECONDS + $1))
+  while kill -0 "$SERVER_PID" 2>/dev/null; do
+    [ "$SECONDS" -ge "$deadline" ] && { OWN_EXIT=alive; return 0; }
+    sleep 0.2
+  done
+  wait "$SERVER_PID" 2>/dev/null && OWN_EXIT=0 || OWN_EXIT=$?
+}
+
+@test "brain serve --idle-exit-s: a server with no work ends itself, health polls notwithstanding" {
+  PORT=8993
+  "$BRAIN" "${MOCK_SERVE[@]}" --openai "$PORT" --idle-exit-s 2 >"$TDIR/log" 2>&1 &
+  SERVER_PID=$!
+  wait_for_http "$PORT" || { cat "$TDIR/log" >&3; false; }
+  # A router polls health: that is not work and must not keep the server up.
+  ( for _ in $(seq 1 60); do curl -s --max-time 1 -o /dev/null "http://127.0.0.1:$PORT/v1/health" || exit 0; sleep 0.2; done ) &
+  wait_for_own_exit 15
+  [ "$OWN_EXIT" = 0 ] || { echo "# exit: $OWN_EXIT" >&3; cat "$TDIR/log" >&3; false; }
+  grep -q "no work for" "$TDIR/log"
+}
+
+@test "brain serve --idle-exit-s: a request in flight keeps the server up, and the window starts after it" {
+  PORT=8994
+  echo sk-idle-test >"$TDIR/key"
+  "$BRAIN" "${MOCK_SERVE[@]}" --mock-delay-ms 5000 --openai "$PORT" --api-key-file "$TDIR/key" --idle-exit-s 2 >"$TDIR/log" 2>&1 &
+  SERVER_PID=$!
+  wait_for_http "$PORT" || { cat "$TDIR/log" >&3; false; }
+  curl -s --max-time 30 -H "Authorization: Bearer sk-idle-test" -H 'content-type: application/json' \
+    "http://127.0.0.1:$PORT/v1/chat/completions" -d '{"model":"brain/mock","messages":[{"role":"user","content":"hi"}],"max_tokens":4}' \
+    >"$TDIR/answer" &
+  CLIENT=$!
+  sleep 4
+  kill -0 "$SERVER_PID" # 4 s in, past the 2 s window, but the request still runs
+  wait "$CLIENT"
+  grep -q '"choices"' "$TDIR/answer" || { cat "$TDIR/answer" "$TDIR/log" >&3; false; }
+  wait_for_own_exit 15
+  [ "$OWN_EXIT" = 0 ] || { echo "# exit: $OWN_EXIT" >&3; cat "$TDIR/log" >&3; false; }
+}
+
+@test "brain serve without --idle-exit-s does not end itself" {
+  PORT=8995
+  "$BRAIN" "${MOCK_SERVE[@]}" --openai "$PORT" >"$TDIR/log" 2>&1 &
+  SERVER_PID=$!
+  wait_for_http "$PORT" || { cat "$TDIR/log" >&3; false; }
+  wait_for_own_exit 4
+  [ "$OWN_EXIT" = alive ]
+  status="$(signal_and_wait TERM)"
+  [ "$status" != "137" ]
+}
+
+@test "brain serve --idle-exit-s is refused for a router and for the stdio controller" {
+  run "$BRAIN" serve --upstream http://127.0.0.1:1 --idle-exit-s 5
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--idle-exit-s"*"router"* ]]
+  run "$BRAIN" serve --stdio --idle-exit-s 5 </dev/null
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"--idle-exit-s"*"stdio"* ]]
+  run "$BRAIN" serve --mock --idle-exit-s 0
+  [ "$status" -eq 2 ]
+}

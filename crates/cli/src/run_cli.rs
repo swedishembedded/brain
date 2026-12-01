@@ -384,6 +384,13 @@ ADAPTERS  (one resident copy of the Qwen3 weights serves the base and every
                          linear is refused. The bank takes
                          slots x rank-cap x (k + n) x 4 bytes per targeted
                          linear per layer, counted in the model's footprint.
+  --idle-exit-s N        end the server, as SIGTERM does (exit status 0), once it has
+                         held no job, queued or running, and started none for N
+                         seconds: for a cluster allocation, whose cards a server
+                         keeps from every other job until its process ends. Only
+                         work counts, from every surface (requests, training
+                         jobs); health polls and model listings do not. Default:
+                         never.
   --ready-file PATH      create PATH (empty) once EVERY surface requested above
                          has bound its listener. Because the APIKEY lines and
                          --api-keys-out are both written BEFORE any bind, PATH
@@ -721,6 +728,18 @@ fn positive_ms(args: &[String], i: &mut usize, flag: &str) -> std::time::Duratio
     }
 }
 
+fn positive_s(args: &[String], i: &mut usize, flag: &str) -> std::time::Duration {
+    let v = val(args, i, flag);
+    match v.parse::<u64>() {
+        Ok(s) if s > 0 => std::time::Duration::from_secs(s),
+        _ => {
+            eprintln!("brain serve: {flag} {v:?} is not a positive number of seconds\n");
+            eprint!("{HELP}");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// Parse the optional ADDR value that may follow `--anthropic` / `--openai`
 /// / `--openrouter` (see HELP's ADDR paragraph): a comma-separated list where
 /// each item is a `HOST:PORT`, a bare `HOST` (bound on `default_port`), or a
@@ -935,6 +954,8 @@ pub fn run_serve(args: &[String]) {
     let mut video_jobs_dir: Option<PathBuf> = None;
     let mut video_spool_gb: Option<u64> = None;
     let mut ready_file: Option<String> = None;
+    // `--idle-exit-s`: end the server after this long without work; unset, never.
+    let mut idle_exit: Option<std::time::Duration> = None;
     // `--admit-deadline-ms` / `--cold-build-admit-deadline-ms`: how long a
     // request may wait to start before it is shed with a 429.
     let mut deadlines = residency::admission::Deadlines::default();
@@ -1121,6 +1142,7 @@ pub fn run_serve(args: &[String]) {
             "--upstream-stall-ms" => upstream.stall_ms = Some(positive_ms(args, &mut i, "--upstream-stall-ms").as_millis() as u64),
             "--tokenizer" => qwen_cfg.tokenizer = Some(val(args, &mut i, "--tokenizer")),
             "--ready-file" => ready_file = Some(val(args, &mut i, "--ready-file")),
+            "--idle-exit-s" => idle_exit = Some(positive_s(args, &mut i, "--idle-exit-s")),
             "--admit-deadline-ms" => deadlines.admit = positive_ms(args, &mut i, "--admit-deadline-ms"),
             "--queue-deadline-ms" => scheduler.admission.queue_deadline = positive_ms(args, &mut i, "--queue-deadline-ms"),
             "--train-max-wait-ms" => scheduler.admission.workload_max_wait = positive_ms(args, &mut i, "--train-max-wait-ms"),
@@ -1206,6 +1228,10 @@ pub fn run_serve(args: &[String]) {
         ];
         if let Some((_, flag)) = model_flags.iter().find(|(given, _)| *given) {
             eprintln!("brain serve: {flag} serves models in this process; a router (--upstream) serves its upstreams' models over the OpenAI dialect only");
+            std::process::exit(2);
+        }
+        if idle_exit.is_some() {
+            eprintln!("brain serve: --idle-exit-s ends a server whose models have no work; a router runs no models (give it to each upstream)");
             std::process::exit(2);
         }
         upstream.models_dir = models_dir.as_deref().map(PathBuf::from);
@@ -1323,6 +1349,11 @@ pub fn run_serve(args: &[String]) {
         (false, None) => None,
     };
 
+    if stdio && idle_exit.is_some() {
+        eprintln!("brain serve: --idle-exit-s ends an HTTP or D-Bus server; the --stdio controller ends with its input");
+        std::process::exit(2);
+    }
+
     // Any surface replaces the stdio loop: it serves every registered model
     // over HTTP and/or `com.swedishembedded.Brain1` until Ctrl-C.
     if !stdio {
@@ -1352,6 +1383,7 @@ pub fn run_serve(args: &[String]) {
                 spool_bytes: video_spool_gb.map_or(apiserve::video::DEFAULT_SPOOL_BYTES, |gb| gb.saturating_mul(1 << 30)),
             }),
             ready,
+            idle_exit,
             deadlines,
             adapter_mode,
             autofetch,
@@ -1638,6 +1670,8 @@ struct RunApis {
     /// Notified once per bound surface (HTTP + D-Bus); disabled unless
     /// `--ready-file` was given. See `brain_shutdown::ready::Gate`.
     ready: brain_shutdown::ready::Gate,
+    /// `--idle-exit-s`: end the server after this long without work; `None`, never.
+    idle_exit: Option<std::time::Duration>,
     /// `--admit-deadline-ms` and `--cold-build-admit-deadline-ms`, handed to
     /// every transport.
     deadlines: residency::admission::Deadlines,
@@ -1780,7 +1814,7 @@ fn run_apis(a: RunApis) {
     // caused. Installed once, here, before either surface's runtime exists, so
     // Ctrl-C/SIGTERM reaches whichever surfaces are actually running.
     let (trigger, shutdown) = brain_shutdown::channel();
-    brain_shutdown::install_signals(trigger);
+    brain_shutdown::install_signals(trigger.clone());
 
     // The served adapter, put in effect before any surface binds: a release
     // that does not verify ends the process here rather than serving a model
@@ -1815,6 +1849,15 @@ fn run_apis(a: RunApis) {
     // before the ready file; one that could never fit is withdrawn by name, and a configuration that leaves its
     // adapters, or everything, unservable refuses to start.
     crate::servable::check(&executor);
+
+    // Started once the models are sized, so loading them does not count against the window; the surfaces bind next.
+    if let Some(after) = a.idle_exit {
+        let (stopped, end) = (shutdown.clone(), trigger.clone());
+        residency::idle::watch(executor.clone(), after, move || stopped.is_shutdown(), move |idle| {
+            eprintln!("brain serve: no work for {} s (--idle-exit-s {}): shutting down", idle.as_secs(), after.as_secs());
+            end.fire();
+        });
+    }
 
     let dbus_handle = if a.dbus {
         let opts = brain_dbus::DbusOpts {

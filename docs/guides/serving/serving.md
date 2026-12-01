@@ -7,7 +7,7 @@ one scheduler, and exposes them over one or more transports at once.
 ```
 brain serve [--openai [ADDR]] [--anthropic [ADDR]] [--openrouter [ADDR]] \
             [--dbus] [--models-dir DIR] [--api-keys-out FILE] \
-            [--api-key-file FILE] [--runtime-dir DIR] [--ready-file PATH] \
+            [--api-key-file FILE] [--runtime-dir DIR] [--ready-file PATH] [--idle-exit-s N] \
             [--tls-cert PEM --tls-key PEM | --insecure-plaintext] \
             [--caller NAME:ROLE:KEYFILE[:MAX] ...] \
             [--checkpoint PATH [--tokenizer PATH]] \
@@ -52,6 +52,7 @@ With no surface flag, `brain serve` serves the OpenAI-compatible API on
 - `--checkpoint PATH`, `--tokenizer PATH` - also serve this Qwen3 checkpoint
   (file, repo directory, or model-store reference `vendor/repo[-QUANT]`), with this `tokenizer.json` when none is beside it.
 - `--ready-file PATH` - see **Readiness** below.
+- `--idle-exit-s N` - end the server once it has had no work for N seconds; see **Ending an idle server** below.
 - `--training`, `--artifact-store DIR` - also serve training as a job (`brain/train`); the storage quota flags are in [served training](../training/served-training.md#storage-quotas)
   on the cards serving shares, with datasets and adapters moved by file
   descriptor or by digest in `DIR`. Off unless given. See
@@ -701,6 +702,26 @@ fewer adapters per server.
 There is deliberately no `/healthz`-style unauthenticated route - readiness
 here is a process-level property that also has to cover D-Bus, which has no
 HTTP route to answer for it. Use `--ready-file` for scripted startup instead.
+
+## Ending an idle server
+
+On a cluster a server holds its allocation's cards until its process ends,
+whether or not anyone sends it work, so a server that was forgotten, or whose
+clients went away, keeps those cards from every other job until the
+allocation's time limit. `--idle-exit-s N` ends the server once it has held
+no job, queued or running, and started none for N seconds. It shuts down as
+SIGTERM does - the surfaces drain and the process exits 0 - so the scheduler
+sees a job that finished and releases the allocation.
+
+Only work counts: a request or training job from any surface (HTTP, D-Bus,
+`brain/train`). A health poll, a model listing or a request refused before it
+reaches a model does not, so a router polling the server does not keep it
+alive. The window starts once the served models are sized, just before the
+surfaces bind, so loading them does not count against it.
+
+Off by default: a server on a workstation or a long-lived service stays up.
+A router (`--upstream`) runs no models and refuses the flag; give it to each
+upstream instead.
 
 ## Per-protocol detail
 

@@ -34,6 +34,7 @@ pub mod contract;
 pub mod devices;
 pub mod devpool;
 pub mod executor;
+pub mod idle;
 pub mod jobs;
 pub mod log;
 pub mod lru;

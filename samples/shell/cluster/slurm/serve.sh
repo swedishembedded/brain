@@ -17,7 +17,12 @@
 #
 #   serve.sh --nodes 1 -- --models-dir /models
 #   serve.sh --nodes 2 --container "apptainer exec --nv image.sif" -- --models-dir /models --mock
+#   # give the cards back once no work has come for 10 minutes
+#   serve.sh --nodes 2 -- --models-dir /models --idle-exit-s 600
 #
+# With --idle-exit-s N among BRAIN_SERVE_ARGS each server ends itself, status 0,
+# after N seconds without work; once every server has, the step ends, this
+# script stops the router and exits, and an sbatch job running it ends with it.
 # Every server is started as `brain --device gpu<local id> serve
 # BRAIN_SERVE_ARGS... --openai <node>:<port> --api-key-file <upstream key>`
 # (plus --insecure-plaintext, see below); the router serves the OpenAI dialect
@@ -136,3 +141,4 @@ echo "URL  http://$listen/v1"
 echo "KEY  $workdir/router.key"
 echo "ENDPOINTS $workdir/upstreams.txt"
 wait -n "${pids[@]}" || true
+echo "serve.sh: $(kill -0 "${pids[0]}" 2>/dev/null && echo "the router" || echo "the servers' step") ended; stopping the rest" >&2
