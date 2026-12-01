@@ -1074,13 +1074,12 @@ struct MlpLayerActs {
     h: DeviceBuffer,
 }
 
-/// Saved mixer activations for one layer's backward pass. `Gdn` is several
-/// times wider than `Gqa` and one of these is kept per layer for the whole
-/// step, so the wide variant is boxed rather than padding every `Gqa` layer
-/// out to match it - mirrors `qwen35moe::model::MixerActs`'s own reasoning.
+/// Saved mixer activations for one layer's backward pass. Both variants are
+/// boxed: one is kept per layer for the whole step, and boxing keeps the enum
+/// a pointer wide whichever variant a layer holds.
 enum MixerActs {
     Gdn(Box<GdnLayerActs>),
-    Gqa(GqaLayerActs),
+    Gqa(Box<GqaLayerActs>),
 }
 
 struct LayerTrainActs {
@@ -4024,7 +4023,7 @@ impl Qwen35 {
             ehp,
             layer: LayerTrainActs {
                 xn1,
-                mixer: MixerActs::Gqa(mixer_acts.expect("qwen35: is_train but layer_gqa_fwd returned no acts for the MTP layer")),
+                mixer: MixerActs::Gqa(Box::new(mixer_acts.expect("qwen35: is_train but layer_gqa_fwd returned no acts for the MTP layer"))),
                 xmid,
                 mlp: MlpSaved::Full(mlp_acts.expect("qwen35: is_train but mlp_fwd returned no acts for the MTP layer")),
             },
@@ -4327,7 +4326,7 @@ impl Qwen35 {
                 let (o, a) = self.layer_gqa_fwd(&format!("blocks.{l}.self_attn"), &xn1, n, None);
                 // The anchor memory reads the layer's residual input, not its normalised copy.
                 let (o, memory) = if self.cfg.layer_has_memory(l) { self.add_anchor_memory(l, xres, o, n) } else { (o, None) };
-                (o, a.map(|a| MixerActs::Gqa(GqaLayerActs { memory: memory.map(Box::new), ..a })))
+                (o, a.map(|a| MixerActs::Gqa(Box::new(GqaLayerActs { memory: memory.map(Box::new), ..a }))))
             }
         };
 
@@ -4839,7 +4838,10 @@ impl Qwen35 {
                 g.submit(&[], &s);
             }
             // The anchor memory read the same residual input: its gradient joins d_res[l].
-            if let MixerActs::Gqa(GqaLayerActs { memory: Some(memory), .. }) = &la.mixer {
+            if let Some(memory) = match &la.mixer {
+                MixerActs::Gqa(acts) => acts.memory.as_ref(),
+                MixerActs::Gdn(_) => None,
+            } {
                 let d_h = self.anchor_memory_bwd(l, x, memory, &d_xmid, n);
                 let joined = g.storage((n * d) as u64);
                 g.submit(&[], &[g.step(ADD2, &[&d_res_l, &d_h, &joined], &[n * d], n * d)]);
