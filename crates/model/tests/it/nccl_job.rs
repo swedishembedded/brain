@@ -493,6 +493,10 @@ fn four_ranks_expert_parallel_moe_backward_equals_one_device_on_their_cards() {
     check_moe_ep_bwd(4);
 }
 
+/// One gradient a rank compares: its name, the value, the fp32 one-device reference and, for a bf16 payload, its
+/// exact reference (the same operation over a one-rank group).
+type Compared<'a> = (&'a str, &'a Vec<f32>, &'a Vec<f32>, Option<&'a Vec<f32>>);
+
 /// The rank's side of [`check_moe_ep_bwd`].
 fn moe_ep_bwd_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
     use crate::moe_ep::{bf16_tolerance, compare, expert_parallel_bwd, ids, one_device_bwd, shard_of};
@@ -513,7 +517,7 @@ fn moe_ep_bwd_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
                 EpPayload::Bf16 => Some(expert_parallel_bwd(gpu, &ids, &case, &one_rank, 0, rank, payload).0),
             };
             let mut entry = json!({ "sent": stats.sent_rows, "received": stats.received_rows });
-            let pairs: [(&str, &Vec<f32>, &Vec<f32>, Option<&Vec<f32>>); 5] = [
+            let pairs: [Compared; 5] = [
                 ("d_x", &got.d_x, &want.d_x, exact.as_ref().map(|e| &e.d_x)),
                 ("d_gate", &got.d_gate, &want.d_gate, exact.as_ref().map(|e| &e.d_gate)),
                 ("gate_up", &got.banks[0], &shards[0], None),
