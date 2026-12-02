@@ -66,7 +66,12 @@ fn a_job_over_two_servers_trains_the_adapter_three_cards_of_one_server_train_and
     assert_reservation_returned(&first);
     assert_reservation_returned(&second);
 
-    // The same three ranks as one server's three cards: the same records per rank, the same rank-ordered sums.
+    // The same three ranks as one server's three cards: the same records per rank, the same rank-ordered sums. A rank's
+    // card is resolved against the host's own cards even though the suite computes on the CPU, so this half needs three.
+    if gpu_core::devices::device(2).is_err() {
+        brain_testutil::skip_unavailable("one server's three cards need a host with three GPUs");
+        return;
+    }
     let three = rig_qwen3_on("fleet-three", 16 << 30, &[0, 1, 2], false);
     let alone = run(&three, params(&three, 3), &[], &Frames::default()).expect("three cards of one server").outputs;
     assert_eq!(alone["adapter_sha256"], published["adapter_sha256"], "one job over two servers is the job three cards of one server run");
