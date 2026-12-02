@@ -23,11 +23,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use checkpoint::safetensors::StTensor;
-use deepseek41::forward::{kernels, Model, Numerics};
+use deepseek41::forward::{kernels, BatchSeq, Model, Numerics};
 use deepseek41::weights::Weights;
 use deepseek41::Deepseek41Config;
 
-const DUMPER: &str = "tools/goldens/deepseek41_dump_reference.py";
+pub(crate) const DUMPER: &str = "tools/goldens/deepseek41_dump_reference.py";
 const TOL: f32 = 1e-4;
 
 /// Taps compared exactly (integers carried as f32).
@@ -75,7 +75,7 @@ pub(crate) fn sorted_gate(taps: &HashMap<String, StTensor>, key: &str) -> Option
 
 /// The tiny `config.json` through the strict parser, minus the one key the dumper adds to mark it as not the release
 /// (`_tiny_note`), which the parser rightly refuses.
-fn tiny_config(dir: &std::path::Path) -> Deepseek41Config {
+pub(crate) fn tiny_config(dir: &std::path::Path) -> Deepseek41Config {
     let text = std::fs::read_to_string(dir.join("config.json")).expect("tiny config.json");
     let mut v: serde_json::Value = serde_json::from_str(&text).expect("tiny config.json is JSON");
     v.as_object_mut().expect("an object").remove("_tiny_note").expect("the dumper's marker");
@@ -212,5 +212,71 @@ fn the_tiny_text_forward_reproduces_the_reference_goldens() {
         let compared: std::collections::BTreeSet<String> = report.worst.keys().map(|k| k.0.clone()).collect();
         let missing: std::collections::BTreeSet<String> = taps.keys().filter(|k| k.starts_with("prefill/") || k.starts_with("decode.")).map(|k| family(k.split_once('/').unwrap().1)).filter(|f| !compared.contains(f)).collect();
         println!("  {mode}: golden tap families not compared: {missing:?}");
+    }
+}
+
+/// Spec: a batched call is the single-sequence calls side by side. Three sequences of different prompt lengths (the
+/// scenario's prompt, a prefix of it, the prompt without its first token) run alone and then together through
+/// `Model::forward_batch`: one call prefills two of them, the next decodes those two while the third prefills (a prefill
+/// and decode steps in one call, at ragged positions), then every call decodes all three. Each sequence's logits in
+/// the batch match its own run's at every call within the single-run envelope (`TOL` relative to the logits' scale):
+/// the batch only changes how many rows each product runs over, so its products may take another route and sum in
+/// another order.
+#[brain_testutil::test]
+fn a_batch_of_sequences_matches_each_sequence_run_alone() {
+    let dir = brain_testutil::testdata_path("golden/deepseek41");
+    let Some(src) = brain_testutil::golden::Source::open(&dir, DUMPER) else { return };
+    if !src.require(&[("dim", 64), ("n_layers", 9)]) {
+        return;
+    }
+    let enc_dir = dir.join("tiny/hf-encoded");
+    let cfg = tiny_config(&enc_dir);
+    let vocab = data::engram_vocab::compressed_vocab(&std::fs::read_to_string(enc_dir.join("tokenizer.json")).expect("tokenizer.json")).expect("compressed vocabulary");
+    let taps = brain_testutil::parity::load(&dir.join("fp32/text.safetensors"));
+    let ids = |key: &str| -> Vec<u32> { taps[key].data.iter().map(|&v| v as u32).collect() };
+    let prompt = ids("prefill/tokens");
+    let next: Vec<u32> = (0..).map(|k| format!("decode.{k}/tokens")).take_while(|k| taps.contains_key(k)).flat_map(|k| ids(&k)).collect();
+    assert!(prompt.len() >= 4 && next.len() >= 3, "the scenario has a prompt of {} and {} decode tokens", prompt.len(), next.len());
+    let prompts = [prompt.clone(), prompt[..prompt.len() - 2].to_vec(), prompt[1..].to_vec()];
+    // per call, which sequences take part (the third joins at the second call) and the tokens each brings
+    let calls = next.len() + 1;
+    let joins = [0usize, 0, 1];
+    let tokens_at = |q: usize, call: usize| -> Option<Vec<u32>> {
+        match call.checked_sub(joins[q]) {
+            None => None,
+            Some(0) => Some(prompts[q].clone()),
+            Some(k) => next.get(k - 1).map(|&t| vec![t]),
+        }
+    };
+    let g = gpu_core::testgpu::dev(kernels());
+    for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
+        let model = Model::new(&g, tiny_config(&enc_dir), Weights::load(&enc_dir, &cfg).unwrap(), vocab.map.clone(), numerics, cfg.n_layers as usize).unwrap_or_else(|e| panic!("{e}"));
+        // each sequence alone: logits per call it takes part in
+        let mut alone: Vec<Vec<Option<Vec<f32>>>> = Vec::new();
+        for q in 0..prompts.len() {
+            let mut cache = model.cache(64);
+            alone.push((0..calls).map(|call| tokens_at(q, call).map(|t| model.forward(&mut cache, &t, None).unwrap_or_else(|e| panic!("{mode} alone {q} call {call}: {e}")))).collect());
+        }
+        let mut caches: Vec<_> = (0..prompts.len()).map(|_| model.cache(64)).collect();
+        let mut worst = 0f32;
+        for call in 0..calls {
+            let toks: Vec<(usize, Vec<u32>)> = (0..prompts.len()).filter_map(|q| tokens_at(q, call).map(|t| (q, t))).collect();
+            let mut seqs: Vec<BatchSeq> = Vec::new();
+            for (q, cache) in caches.iter_mut().enumerate() {
+                if let Some((_, t)) = toks.iter().find(|(tq, _)| *tq == q) {
+                    seqs.push(BatchSeq { cache, tokens: t });
+                }
+            }
+            let got = model.forward_batch(&mut seqs, None).unwrap_or_else(|e| panic!("{mode} batch call {call}: {e}"));
+            assert_eq!(got.len(), toks.len());
+            for ((q, _), logits) in toks.iter().zip(&got) {
+                let want = alone[*q].get(call).and_then(Option::as_ref).expect("the sequence took part alone too");
+                let scale = want.iter().fold(1f32, |m, v| m.max(v.abs()));
+                let err = logits.iter().zip(want).fold(0f32, |m, (a, b)| m.max((a - b).abs())) / scale;
+                worst = worst.max(err);
+                assert!(err <= TOL, "{mode} call {call} sequence {q}: batched logits differ from its own run by {err:.3e} (> {TOL:e})");
+            }
+        }
+        println!("{mode}: {calls} batched calls of up to {} sequences, worst logits deviation from the single runs {worst:.3e}", prompts.len());
     }
 }

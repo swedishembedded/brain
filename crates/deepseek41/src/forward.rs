@@ -351,8 +351,8 @@ impl DevPacked {
 }
 
 /// Per-sequence state, on the device: each layer's window ring, the compressors' carried partial groups, the
-/// compressed KV and index keys of their source layers (with their row counts), the RoPE tables for the positions the
-/// cache holds, and (on the host) the Engram n-gram history.
+/// compressed KV and index keys of their source layers (with their row counts), and (on the host) the Engram n-gram
+/// history. The RoPE tables are the model's, shared by every sequence ([`Model::forward_batch`] runs many).
 pub struct Cache {
     pos: usize,
     capacity: usize,
@@ -361,9 +361,52 @@ pub struct Cache {
     ckv: Vec<Option<DeviceBuffer>>,
     ikeys: Vec<Option<DeviceBuffer>>,
     rows: Vec<usize>,
-    rope: Vec<DeviceRope>,
     ngram: NgramHistory,
 }
+
+/// One sequence of a [`Model::forward_batch`] call: its cache and the tokens it brings (its whole prompt at position
+/// 0, or one token after it).
+pub struct BatchSeq<'c> {
+    pub cache: &'c mut Cache,
+    pub tokens: &'c [u32],
+}
+
+/// Where one sequence's rows sit in a batched call: rows `r0 .. r0 + s` of every row-wise buffer, the first at
+/// position `start` of its sequence.
+#[derive(Clone, Copy, Debug)]
+struct Lane {
+    r0: usize,
+    s: usize,
+    start: usize,
+}
+
+impl Lane {
+    /// Window rows this lane's attention reads: its own rows in a prefill, the whole ring in a decode step.
+    fn wrows(&self, win: usize) -> usize {
+        if self.start == 0 {
+            self.s
+        } else {
+            win
+        }
+    }
+}
+
+/// What the attention sublayer of a batched call works over: each lane's cache and rows, the call's row positions
+/// (`[s]`), the RoPE tables, and the index lists and candidate masks layers share within the call.
+struct Attn<'a, 'c> {
+    caches: &'a mut [&'c mut Cache],
+    lanes: &'a [Lane],
+    s: usize,
+    pos: &'a DeviceBuffer,
+    ropes: &'a [DeviceRope],
+    topk: &'a mut SharedState<LaneLists>,
+    cand: &'a mut SharedState<Vec<Option<DeviceBuffer>>>,
+}
+
+/// An index list per lane (`None` while nothing is compressed), its width, and the row of the call's concatenated KV
+/// set each lane's rows start at (the list's entries are rows of that set, so a layer reading a published list must
+/// lay its KV set out alike).
+type LaneLists = (Vec<Option<DeviceBuffer>>, Vec<usize>, Vec<usize>);
 
 impl Cache {
     /// Positions consumed so far.
@@ -416,6 +459,9 @@ pub struct Model<'g> {
     ops: OnceCell<Option<Ops>>,
     /// The measured stored-GEMV crossovers ([`Model::gemv_serves`]), per product class.
     crossover: RefCell<HashMap<CrossKey, Crossover>>,
+    /// The RoPE tables (one per distinct frequency set) for positions `0 .. capacity`, shared by every sequence and
+    /// grown to the largest cache a call brings.
+    rope: RefCell<(usize, Rc<Vec<DeviceRope>>)>,
 }
 
 /// How a product of a stored weight over `m` activation rows runs ([`Model::route`]).
@@ -690,6 +736,7 @@ impl<'g> Model<'g> {
             ep_stats: RefCell::new(EpStats::default()),
             ops: OnceCell::new(),
             crossover: RefCell::new(HashMap::new()),
+            rope: RefCell::new((0, Rc::new(Vec::new()))),
         })
     }
 
@@ -824,6 +871,31 @@ impl<'g> Model<'g> {
         ["w1", "w3", "w2"].iter().map(|p| self.w.stored_bytes(&format!("layers.0.ffn.experts.0.{p}.weight"))).sum()
     }
 
+    /// Device bytes a sequence's cache of `capacity` positions takes ([`Model::cache`]: the window rings, the compressor
+    /// carries, the compressed KV and index keys, all allocated with the cache). A budget planner's figure.
+    pub fn cache_bytes(&self, capacity: usize) -> u64 {
+        let c = &self.cfg;
+        let (hd, ihd, win) = (c.head_dim as u64, c.index_head_dim as u64, c.window as u64);
+        let capacity = capacity.clamp(1, self.max_pos) as u64;
+        let mut words = self.layers as u64 * win * hd;
+        for (l, &ratio) in c.compress_ratios[..self.layers].iter().enumerate() {
+            let role = self.roles.layer(l);
+            let ratio = u64::from(ratio);
+            let own = role.kv == Producer::Own;
+            let rows = capacity.checked_div(ratio).map_or(0, |v| v + 1);
+            if own && ratio > 1 {
+                words += 2 * ratio * hd;
+            }
+            if own {
+                words += rows * hd;
+            }
+            if role.index_keys == Producer::Own {
+                words += rows * ihd;
+            }
+        }
+        words * 4
+    }
+
     /// An empty sequence of at most `capacity` positions.
     pub fn cache(&self, capacity: usize) -> Cache {
         let g = self.g;
@@ -840,7 +912,6 @@ impl<'g> Model<'g> {
             ckv: Vec::new(),
             ikeys: Vec::new(),
             rows: vec![0; n],
-            rope: self.invs.iter().map(|inv| DeviceRope::upload(g, &inv_freq_table(inv, capacity))).collect(),
             ngram: NgramHistory::new(),
         };
         for (l, &ratio) in c.compress_ratios[..n].iter().enumerate() {
@@ -1077,21 +1148,56 @@ impl<'g> Model<'g> {
         (0..s).flat_map(|r| hash[(r * layers + ei) * cols..(r * layers + ei + 1) * cols].to_vec()).collect()
     }
 
+    /// The RoPE tables for positions `0 .. capacity` (at least), built or grown on first need.
+    fn ropes(&self, capacity: usize) -> Rc<Vec<DeviceRope>> {
+        let mut r = self.rope.borrow_mut();
+        if r.0 < capacity {
+            *r = (capacity, Rc::new(self.invs.iter().map(|inv| DeviceRope::upload(self.g, &inv_freq_table(inv, capacity))).collect()));
+        }
+        r.1.clone()
+    }
+
     /// Run `tokens` (the whole prompt at position 0, or one token after it) and return the last position's logits.
     /// Text only: no image spans (`token_types` all text). With a `tap`, every stage's output is read and handed to it
-    /// (named as the reference's goldens); without one only the routing gates and the logits are read.
+    /// (named as the reference's goldens); without one only the routing gates and the logits are read. A batch of one
+    /// sequence ([`Model::forward_batch`]).
     pub fn forward(&self, cache: &mut Cache, tokens: &[u32], tap: Option<Tap>) -> Result<Vec<f32>, String> {
-        let s = tokens.len();
-        let start = cache.pos;
-        if s == 0 || (start > 0 && s != 1) {
-            return Err(format!("forward: {s} tokens at position {start}; the reference runs one prefill chunk from 0, then one token per step"));
+        let mut out = self.forward_batch(&mut [BatchSeq { cache, tokens }], tap)?;
+        Ok(out.pop().expect("one sequence, one row of logits"))
+    }
+
+    /// Run many sequences in one call, each with its own cache at its own position: a prompt at position 0 or one
+    /// token after it, in any mix (ragged positions). Every row-wise stage (mHC, norms, every product, the router,
+    /// the routed and shared experts, Engram) runs once over the rows of all of them, so a stored weight is read once
+    /// per call however many sequences it carries; what depends on a sequence's history (its window ring, its
+    /// compressor carry, its indexer over its own compressed keys) runs per sequence, and the sparse attention runs
+    /// once over a KV set that lays the sequences' window and compressed rows side by side. Returns each sequence's
+    /// last-position logits, in order. Taps are a one-sequence (parity) feature: a tap with several sequences is
+    /// refused.
+    pub fn forward_batch(&self, seqs: &mut [BatchSeq], tap: Option<Tap>) -> Result<Vec<Vec<f32>>, String> {
+        if seqs.is_empty() {
+            return Err("forward: no sequences".into());
         }
-        if start + s > cache.capacity {
-            return Err(format!("forward: position {} is past the cache's {} positions", start + s, cache.capacity));
+        if tap.is_some() && seqs.len() > 1 {
+            return Err(format!("forward: stage taps are read for one sequence, not {}", seqs.len()));
         }
-        if let Some(&t) = tokens.iter().find(|&&t| t >= self.cfg.vocab || t == self.image_token) {
-            return Err(format!("forward: token {t} is out of range or an image token (no vision input in the text forward)"));
+        let mut lanes = Vec::with_capacity(seqs.len());
+        let mut s = 0;
+        for (i, q) in seqs.iter().enumerate() {
+            let (n, start) = (q.tokens.len(), q.cache.pos);
+            if n == 0 || (start > 0 && n != 1) {
+                return Err(format!("forward: sequence {i}: {n} tokens at position {start}; the reference runs one prefill chunk from 0, then one token per step"));
+            }
+            if start + n > q.cache.capacity {
+                return Err(format!("forward: sequence {i}: position {} is past the cache's {} positions", start + n, q.cache.capacity));
+            }
+            if let Some(&t) = q.tokens.iter().find(|&&t| t >= self.cfg.vocab || t == self.image_token) {
+                return Err(format!("forward: token {t} is out of range or an image token (no vision input in the text forward)"));
+            }
+            lanes.push(Lane { r0: s, s: n, start });
+            s += n;
         }
+        let ropes = self.ropes(seqs.iter().map(|q| q.cache.capacity).max().expect("not empty"));
         let g = self.g;
         if let Some(ep) = &self.ep {
             self.ep_header(ep, s)?;
@@ -1103,12 +1209,16 @@ impl<'g> Model<'g> {
         let (d, hc) = (self.cfg.dim as usize, self.cfg.hc as usize);
         let mix = self.hc.mix() as usize;
         let embed = self.w.get("embed.weight")?;
+        let tokens: Vec<u32> = seqs.iter().flat_map(|q| q.tokens.iter().copied()).collect();
         let h: Vec<f32> = tokens.iter().flat_map(|&t| embed[t as usize * d..(t as usize + 1) * d].iter().copied()).collect();
         run.host("embed.out", &h);
         let hash = match &self.layout {
             Some(layout) => {
-                let cids: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(self.token_class[t as usize]))).collect();
-                let ids = cache.ngram.hash(layout, &cids);
+                let mut ids = Vec::new();
+                for q in seqs.iter_mut() {
+                    let cids: Vec<Option<i64>> = q.tokens.iter().map(|&t| Some(i64::from(self.token_class[t as usize]))).collect();
+                    ids.extend(q.cache.ngram.hash(layout, &cids));
+                }
                 run.host("engram_hash.out", &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
                 tap_split(&mut run, "engram_hash.out", &ids);
                 ids
@@ -1118,10 +1228,11 @@ impl<'g> Model<'g> {
         let x0: Vec<f32> = h.chunks(d).flat_map(|r| std::iter::repeat_n(r, hc).flatten().copied()).collect();
         let mut x = run.upload("x", &x0);
         let mut pre = Pre::Plain(run.upload("pre", &mhc::host::identity_pre(&self.hc, s)));
-        let pos: Vec<u32> = (start..start + s).map(|v| v as u32).collect();
+        let pos: Vec<u32> = lanes.iter().flat_map(|ln| (ln.start..ln.start + ln.s).map(|v| v as u32)).collect();
         let pos_buf = run.positions(&pos);
-        let mut shared_topk: SharedState<(Option<DeviceBuffer>, usize)> = SharedState::default();
-        let mut shared_cand: SharedState<Option<DeviceBuffer>> = SharedState::default();
+        let mut caches: Vec<&mut Cache> = seqs.iter_mut().map(|q| &mut *q.cache).collect();
+        let mut shared_topk: SharedState<LaneLists> = SharedState::default();
+        let mut shared_cand: SharedState<Vec<Option<DeviceBuffer>>> = SharedState::default();
         let (w, cfg, threads) = (&self.w, &self.cfg, self.threads);
         let kept = |l: usize| self.resident.borrow().contains_key(&l);
         std::thread::scope(|sc| -> Result<(), String> {
@@ -1160,7 +1271,8 @@ impl<'g> Model<'g> {
                 run.tap(&p("attn_norm.out"), &a, s * d);
                 let fo = {
                     let _a = markers::range(c"ds41.attention");
-                    self.attention(&mut run, &lw, l, cache, &a, s, start, &pos_buf, &mut shared_topk, &mut shared_cand)?
+                    let mut at = Attn { caches: &mut caches, lanes: &lanes, s, pos: &pos_buf, ropes: ropes.as_slice(), topk: &mut shared_topk, cand: &mut shared_cand };
+                    self.attention(&mut run, &lw, l, &mut at, &a)?
                 };
                 let y = g.storage((s * hc * d) as u64);
                 run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &x, &amaps, &y));
@@ -1190,18 +1302,25 @@ impl<'g> Model<'g> {
         let zn = run.rms(&z, &self.norm, s, d, self.eps);
         run.tap("norm.out", &zn, s * d);
         run.tap("head.in", &zn, s * d);
-        let last = g.storage(d as u64);
-        run.copy_rows(&zn, s - 1, &last, 0, 1, d);
+        // each sequence's last row
+        let b = lanes.len();
+        let last = g.storage((b * d) as u64);
+        for (i, ln) in lanes.iter().enumerate() {
+            run.copy_rows(&zn, ln.r0 + ln.s - 1, &last, i, 1, d);
+        }
         let vocab = self.cfg.vocab as usize;
-        let lb = g.storage(vocab as u64);
-        run.push(self.f32_product(self.head_weight()?, &last, 1, d, vocab, &lb));
-        let logits = run.read_at(&lb, 0, vocab);
-        run.host("logits", &logits);
+        let lb = g.storage((b * vocab) as u64);
+        run.push(self.f32_product(self.head_weight()?, &last, b, d, vocab, &lb));
+        let logits = run.read_at(&lb, 0, b * vocab);
+        run.host("logits", &logits[..vocab]);
         if let Some(ep) = &self.ep {
             self.ep_settle(ep)?;
         }
-        cache.pos += s;
-        Ok(logits)
+        drop(caches);
+        for q in seqs.iter_mut() {
+            q.cache.pos += q.tokens.len();
+        }
+        Ok(logits.chunks(vocab).map(<[f32]>::to_vec).collect())
     }
 
     /// The head on the device, uploaded on first use.
@@ -1322,22 +1441,13 @@ impl<'g> Model<'g> {
         Ok(y)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn attention(
-        &self,
-        run: &mut Run,
-        lw: &LayerWeights,
-        l: usize,
-        cache: &mut Cache,
-        a: &DeviceBuffer,
-        s: usize,
-        start: usize,
-        pos_buf: &DeviceBuffer,
-        topk: &mut SharedState<(Option<DeviceBuffer>, usize)>,
-        cand: &mut SharedState<Option<DeviceBuffer>>,
-    ) -> Result<DeviceBuffer, String> {
+    /// The attention sublayer over every lane of the call: the projections, RoPE, the output projection and the sparse
+    /// attention itself run once over all rows; the window rings, the compressor and the indexer per lane.
+    fn attention(&self, run: &mut Run, lw: &LayerWeights, l: usize, at: &mut Attn, a: &DeviceBuffer) -> Result<DeviceBuffer, String> {
         let g = self.g;
         let c = &self.cfg;
+        let s = at.s;
+        let b = at.lanes.len();
         let (d, heads, hd, rd) = (c.dim as usize, c.heads, c.head_dim as usize, c.rope_dim);
         let (qr_dim, win) = (c.q_lora as usize, c.window as usize);
         let p = |what: &str| format!("layers.{l}.attn.{what}");
@@ -1353,72 +1463,98 @@ impl<'g> Model<'g> {
         let qrq = run.maybe_fq(&qr, s, qr_dim, self.quant())?;
         let q = self.linear(run, lw, &p("wq_b.weight"), &qrq, s, qr_dim, nq, self.quant().is_some());
         run.tap(&p("wq_b.out"), &q, s * nq);
-        run.push(rope_pairs_at_step(g, self.k.rope, &q, pos_buf, &cache.rope[ri], s as u32, qw, false));
+        run.push(rope_pairs_at_step(g, self.k.rope, &q, at.pos, &at.ropes[ri], s as u32, qw, false));
         // window KV: this layer's own
         let kv0 = self.linear(run, lw, &p("wkv.weight"), &aq, s, d, hd, self.quant().is_some());
         run.tap(&p("wkv.out"), &kv0, s * hd);
         let kv = run.rms(&kv0, lw.w(&p("kv_norm.weight")), s, hd, self.eps);
         run.tap(&p("kv_norm.out"), &kv, s * hd);
-        run.push(rope_pairs_at_step(g, self.k.rope, &kv, pos_buf, &cache.rope[ri], s as u32, kw, false));
+        run.push(rope_pairs_at_step(g, self.k.rope, &kv, at.pos, &at.ropes[ri], s as u32, kw, false));
         run.tap(&p("fq8_3d.in"), &kv, s * hd);
         let kv = run.maybe_fq(&kv, s, hd, self.quant())?;
-        // the ring: the last `win` rows of this call, at slot `position % win`
-        let mut i = s.saturating_sub(win);
-        while i < s {
-            let slot = (start + i) % win;
-            let n = (s - i).min(win - slot);
-            run.copy_rows(&kv, i, &cache.ring[l], slot, n, hd);
-            i += n;
+        // each lane's ring: the last `win` rows of its call, at slot `position % win`
+        for (ln, cache) in at.lanes.iter().zip(at.caches.iter()) {
+            let mut i = ln.s.saturating_sub(win);
+            while i < ln.s {
+                let slot = (ln.start + i) % win;
+                let n = (ln.s - i).min(win - slot);
+                run.copy_rows(&kv, ln.r0 + i, &cache.ring[l], slot, n, hd);
+                i += n;
+            }
         }
-        let wrows = if start == 0 { s } else { win };
-        let widx = window_indices(win as u32, s as u32, start as u32);
-        let ww = widx.len() / s;
         let role = *self.roles.layer(l);
-        let (mut list, mut cw, mut visible) = (None, 0usize, 0usize);
-        let mut kv_src = None;
+        // the call's KV set: per lane its window rows (its own rows in a prefill, its ring in a decode step), then its
+        // visible latents; `base[i]` is where lane `i`'s part starts
+        let visible: Vec<usize> = at.lanes.iter().map(|ln| if role.ratio > 0 { compressed_len((ln.start + ln.s) as u32, role.ratio) as usize } else { 0 }).collect();
+        let mut base = Vec::with_capacity(b);
+        let mut kv_rows = 0;
+        for (ln, v) in at.lanes.iter().zip(&visible) {
+            base.push(kv_rows);
+            kv_rows += ln.wrows(win) + v;
+        }
+        let (mut lists, mut cws): (Vec<Option<DeviceBuffer>>, Vec<usize>) = (vec![None; b], vec![0; b]);
+        let mut kv_src: Vec<Option<DeviceBuffer>> = vec![None; b];
         if role.ratio > 0 {
             let ish = IndexerShape { heads: c.index_heads, head_dim: c.index_head_dim, rope_dim: rd, topk: c.index_topk, ratio: role.ratio };
             if role.kv == Producer::Own {
-                self.compress(run, lw, l, cache, a, s, start, &ish)?;
+                self.compress(run, lw, l, at, a, &ish)?;
             }
             let src = role.kv.layer(l).expect("a compressed layer has a KV source");
-            visible = compressed_len((start + s) as u32, role.ratio) as usize;
-            let ckv = cache.ckv[src].clone().ok_or_else(|| format!("layer {l}: KV source {src} holds no compressed KV"))?;
-            run.tap(&p("compress_kv"), &ckv, visible * hd);
-            if role.topk == Producer::Own {
-                let li = self.indexer(run, lw, l, cache, a, &qr, s, start, wrows as u32, &ish, &role.candidates, cand)?;
-                topk.publish(&self.roles, l, Slot::TopK, li)?;
+            for (slot, cache) in kv_src.iter_mut().zip(at.caches.iter()) {
+                *slot = Some(cache.ckv[src].clone().ok_or_else(|| format!("layer {l}: KV source {src} holds no compressed KV"))?);
             }
-            let (lb, lw_) = topk.read(&self.roles, l, Slot::TopK)?.clone();
-            match &lb {
-                Some(b) => run.tap_i32(&p("compress_idx"), b, s * lw_),
+            run.tap(&p("compress_kv"), kv_src[0].as_ref().expect("set above"), visible[0] * hd);
+            if role.topk == Producer::Own {
+                let li = self.indexer(run, lw, l, at, a, &qr, &ish, &role.candidates, &base)?;
+                at.topk.publish(&self.roles, l, Slot::TopK, li)?;
+            }
+            let (lb, lw_, lbase) = at.topk.read(&self.roles, l, Slot::TopK)?.clone();
+            if lbase != base {
+                return Err(format!("layer {l}: reads an index list laid out for another KV set ({lbase:?}, this layer {base:?})"));
+            }
+            match &lb[0] {
+                Some(buf) => run.tap_i32(&p("compress_idx"), buf, at.lanes[0].s * lw_[0]),
                 None => run.host(&p("compress_idx"), &[]),
             }
-            (list, cw) = (lb, lw_);
-            kv_src = Some(ckv);
+            (lists, cws) = (lb, lw_);
         }
-        // the KV set: the window rows (this call's own in prefill, the ring in decode), then the visible latents
-        let kv_rows = wrows + visible;
         let kv_set = g.storage((kv_rows * hd).max(1) as u64);
-        if start == 0 {
-            run.copy_rows(&kv, 0, &kv_set, 0, s, hd);
-        } else {
-            run.copy_rows(&cache.ring[l], 0, &kv_set, 0, win, hd);
+        let mut widx = Vec::with_capacity(b);
+        for (i, (ln, cache)) in at.lanes.iter().zip(at.caches.iter()).enumerate() {
+            if ln.start == 0 {
+                run.copy_rows(&kv, ln.r0, &kv_set, base[i], ln.s, hd);
+            } else {
+                run.copy_rows(&cache.ring[l], 0, &kv_set, base[i], win, hd);
+            }
+            widx.push(window_indices(win as u32, ln.s as u32, ln.start as u32));
         }
-        run.tap(&p("window_kv"), &kv_set, wrows * hd);
-        run.host(&p("window_idx"), &widx.iter().map(|&v| v as f32).collect::<Vec<_>>());
-        if let Some(ckv) = &kv_src {
-            run.copy_rows(ckv, 0, &kv_set, wrows, visible, hd);
+        run.tap(&p("window_kv"), &kv_set, at.lanes[0].wrows(win) * hd);
+        run.host(&p("window_idx"), &widx[0].iter().map(|&v| v as f32).collect::<Vec<_>>());
+        for (i, ln) in at.lanes.iter().enumerate() {
+            if let Some(ckv) = &kv_src[i] {
+                run.copy_rows(ckv, 0, &kv_set, base[i] + ln.wrows(win), visible[i], hd);
+            }
         }
-        let width = ww + cw;
-        let mut host_idx = vec![0i32; s * width];
-        for r in 0..s {
-            host_idx[r * width..r * width + ww].copy_from_slice(&widx[r * ww..(r + 1) * ww]);
+        // the index list: per row its lane's window slots, then its lane's compressed list, both as rows of the KV set,
+        // `-1` past them
+        let ww: Vec<usize> = at.lanes.iter().zip(&widx).map(|(ln, w)| w.len() / ln.s).collect();
+        let width = (0..b).map(|i| ww[i] + cws[i]).max().unwrap_or(0).max(1);
+        let mut host_idx = vec![-1i32; s * width];
+        for (i, ln) in at.lanes.iter().enumerate() {
+            for r in 0..ln.s {
+                let row = &mut host_idx[(ln.r0 + r) * width..(ln.r0 + r) * width + ww[i]];
+                for (dst, &v) in row.iter_mut().zip(&widx[i][r * ww[i]..(r + 1) * ww[i]]) {
+                    *dst = if v < 0 { v } else { v + base[i] as i32 };
+                }
+            }
         }
         let idx = run.upload("idx", &i32_words(&host_idx));
-        if let Some(lb) = &list {
-            let p6 = [s as u32, cw as u32, cw as u32, 0, width as u32, ww as u32];
-            run.push(g.step(self.k.copy_cols, &[lb, &idx], &p6, (s * cw) as u32));
+        for (i, ln) in at.lanes.iter().enumerate() {
+            if let Some(lb) = &lists[i] {
+                let cw = cws[i];
+                let p6 = [ln.s as u32, cw as u32, cw as u32, 0, width as u32, (ln.r0 * width + ww[i]) as u32];
+                run.push(g.step(self.k.copy_cols, &[lb, &idx], &p6, (ln.s * cw) as u32));
+            }
         }
         run.tap(&p("sparse_attn.q"), &q, s * nq);
         run.tap(&p("sparse_attn.kv"), &kv_set, kv_rows * hd);
@@ -1427,8 +1563,20 @@ impl<'g> Model<'g> {
         let o = g.storage((s * nq) as u64);
         run.push(sparse_attn_sink_step(g, self.k.attn, &q, &kv_set, lw.w(&p("attn_sink")), &idx, &o, shape, (hd as f32).powf(-0.5), AttnNumerics::Exact)?);
         run.tap(&p("sparse_attn.out"), &o, s * nq);
-        run.push(rope_pairs_at_step(g, self.k.rope, &o, pos_buf, &cache.rope[ri], s as u32, qw, true));
+        run.push(rope_pairs_at_step(g, self.k.rope, &o, at.pos, &at.ropes[ri], s as u32, qw, true));
         run.tap(&p("fq8_4d.in"), &o, s * nq);
+        let out = self.oproj(run, lw, l, &o, s)?;
+        run.tap(&p("out"), &out, s * d);
+        Ok(out)
+    }
+
+    /// The grouped low-rank output projection of `o [s, heads * head_dim]` into a new `[s, dim]` buffer.
+    fn oproj(&self, run: &mut Run, lw: &LayerWeights, l: usize, o: &DeviceBuffer, s: usize) -> Result<DeviceBuffer, String> {
+        let g = self.g;
+        let c = &self.cfg;
+        let (d, heads, hd) = (c.dim as usize, c.heads, c.head_dim as usize);
+        let nq = heads as usize * hd;
+        let p = |what: &str| format!("layers.{l}.attn.{what}");
         let oshape = OprojShape { groups: c.o_groups, group_in: heads * hd as u32 / c.o_groups, rank: c.o_lora, out_dim: c.dim };
         let width_r = (c.o_groups * c.o_lora) as usize;
         let (oq, r, rq) = (g.storage((s * nq) as u64), g.storage((s * width_r) as u64), g.storage((s * width_r) as u64));
@@ -1436,34 +1584,38 @@ impl<'g> Model<'g> {
         let scratch = OprojScratch { oq: &oq, r: &r, rq: &rq };
         let (wo_a, wo_b) = (p("wo_a.weight"), p("wo_b.weight"));
         let (groups, rank) = (c.o_groups as usize, c.o_lora as usize);
-        // the stored weights read as stored where their products allow it: `wo_a` by its GEMV, one per row and group, and
-        // `wo_b` by its GEMV or (past the crossover, over the fake-quant's e4m3 rows) the op façade; else both decoded to
-        // f32 for the shared op's own products
+        // the stored weights read as stored where their products allow it, each by the route its rows take (`wo_a` once per
+        // group over all rows: its GEMV, or past the crossover over the fake-quant's e4m3 rows the op façade; `wo_b` alike);
+        // else both decoded to f32 for the shared op's own products
         let exact = self.quant().is_some();
+        let gi = (heads * hd as u32 / c.o_groups) as usize;
         let stored = match (lw.packed(&wo_a), lw.packed(&wo_b)) {
-            (Some(wa), Some(wb)) if self.route(wa, 1, exact) == Route::Gemv => match self.route(wb, s, exact) {
-                Route::F32 => None,
-                rb => Some((wa, wb, rb)),
+            (Some(wa), Some(wb)) => match (self.route(wa, s, exact), self.route(wb, s, exact)) {
+                (Route::F32, _) | (_, Route::F32) => None,
+                (ra, rb) => Some((wa, wb, ra, rb)),
             },
             _ => None,
         };
         let steps = match stored {
-            Some((wa, wb, rb)) => {
-                let mut a_product = |a: &DeviceBuffer, m: u32, r: &DeviceBuffer| -> Vec<Step> {
-                    (0..groups).map(|grp| {
-                        let row = m as usize * groups + grp;
-                        self.stored_product(wa, (grp * rank, rank), a, row, 1, r, row * rank).expect("wo_a's GEMV serves every group")
-                    }).collect()
+            Some((wa, wb, ra, rb)) => {
+                let mut a_product = |a: &DeviceBuffer, rows: u32, r: &DeviceBuffer| -> Vec<Step> {
+                    let m = rows as usize;
+                    (0..groups)
+                        .flat_map(|grp| match ra {
+                            Route::Gemv => vec![self.stored_product(wa, (grp * rank, rank), a, grp * m, m, r, grp * m * rank).expect("wo_a's GEMV serves these rows")],
+                            _ => self.ops_product(wa, (grp * rank, rank), &self.ops().expect("Route::Ops").act_f32(a, (grp * m) as u32, rows, gi as u32), r, grp * m * rank),
+                        })
+                        .collect()
                 };
                 let mut b_product = |x: &DeviceBuffer, out: &DeviceBuffer| match rb {
                     Route::Gemv => vec![self.stored_product(wb, (0, d), x, 0, s, out, 0).expect("wo_b's GEMV serves these rows")],
                     _ => self.ops_product(wb, (0, d), &self.ops().expect("Route::Ops").act_f32(x, 0, s as u32, width_r as u32), out, 0),
                 };
-                grouped_oproj_steps_by(g, &o, &scratch, &out, s as u32, oshape, self.quant(), &mut a_product, &mut b_product)?
+                grouped_oproj_steps_by(g, o, &scratch, &out, s as u32, oshape, self.quant(), &mut a_product, &mut b_product)?
             }
             None => {
                 let (wa, wb) = (self.dense(run, lw, &wo_a), self.dense(run, lw, &wo_b));
-                grouped_oproj_steps(g, &o, &wa, &wb, &scratch, &out, s as u32, oshape, self.quant())?
+                grouped_oproj_steps(g, o, &wa, &wb, &scratch, &out, s as u32, oshape, self.quant())?
             }
         };
         for st in steps {
@@ -1471,106 +1623,135 @@ impl<'g> Model<'g> {
         }
         run.tap(&p("wo_b.in"), &r, s * width_r);
         run.tap(&p("wo_b.out"), &out, s * d);
-        run.tap(&p("out"), &out, s * d);
         Ok(out)
     }
 
-    /// A KV source's compressor: new latents of this call appended to its compressed KV (rotated at `j * ratio`,
-    /// FQ4) and, for an index-key owner, its index keys.
-    #[allow(clippy::too_many_arguments)]
-    fn compress(&self, run: &mut Run, lw: &LayerWeights, l: usize, cache: &mut Cache, a: &DeviceBuffer, s: usize, start: usize, ish: &IndexerShape) -> Result<(), String> {
+    /// `rows` rows of `src` from row `r0` (each `width` wide) as a buffer whose first rows they are: `src` itself when they
+    /// start it (the consumer reads `rows` rows), else a copy.
+    fn rows_of(&self, run: &mut Run, src: &DeviceBuffer, r0: usize, rows: usize, width: usize) -> DeviceBuffer {
+        if r0 == 0 {
+            return src.clone();
+        }
+        let out = self.g.storage((rows * width).max(1) as u64);
+        run.copy_rows(src, r0, &out, 0, rows, width);
+        out
+    }
+
+    /// A KV source's compressor over every lane: the projections over all rows, each lane's carried partial group and
+    /// pooling, then the new latents of all lanes together (norm, index keys for an index-key owner, RoPE at `j * ratio`,
+    /// FQ4), appended to each lane's compressed KV.
+    fn compress(&self, run: &mut Run, lw: &LayerWeights, l: usize, at: &mut Attn, a: &DeviceBuffer, ish: &IndexerShape) -> Result<(), String> {
         let g = self.g;
         let c = &self.cfg;
+        let s = at.s;
         let (d, hd, ihd) = (c.dim as usize, c.head_dim as usize, ish.head_dim as usize);
         let ratio = ish.ratio as usize;
         let p = |what: &str| format!("layers.{l}.attn.{what}");
         let kvp = self.linear(run, lw, &p("compressor.wkv.weight"), a, s, d, hd, false);
-        let (pooled, n) = match cache.carry[l].clone() {
-            None => (kvp, s),
-            Some((ck, cs)) => {
-                let gate = self.linear(run, lw, &p("compressor.wgate.weight"), a, s, d, hd, false);
-                if start == 0 {
-                    let groups = s / ratio;
-                    let rem = s - groups * ratio;
-                    run.copy_rows(&kvp, groups * ratio, &ck, 0, rem, hd);
-                    run.copy_rows(&gate, groups * ratio, &cs, 0, rem, hd);
-                    if groups == 0 {
-                        return Ok(());
+        let carried = at.caches[0].carry[l].is_some();
+        let gate = carried.then(|| self.linear(run, lw, &p("compressor.wgate.weight"), a, s, d, hd, false));
+        // (lane, pooled rows, count)
+        let mut parts: Vec<(usize, DeviceBuffer, usize)> = Vec::new();
+        for (i, ln) in at.lanes.iter().enumerate() {
+            let cache = &at.caches[i];
+            match (&cache.carry[l], &gate) {
+                (Some((ck, cs)), Some(gate)) => {
+                    if ln.start == 0 {
+                        let groups = ln.s / ratio;
+                        let rem = ln.s - groups * ratio;
+                        run.copy_rows(&kvp, ln.r0 + groups * ratio, ck, 0, rem, hd);
+                        run.copy_rows(gate, ln.r0 + groups * ratio, cs, 0, rem, hd);
+                        if groups == 0 {
+                            continue;
+                        }
+                        let (kx, gx) = (self.rows_of(run, &kvp, ln.r0, groups * ratio, hd), self.rows_of(run, gate, ln.r0, groups * ratio, hd));
+                        let pooled = g.storage((groups * hd) as u64);
+                        run.push(gated_pool_step(g, self.k.pool, &kx, &gx, &pooled, groups as u32, ratio as u32, hd as u32));
+                        parts.push((i, pooled, groups));
+                    } else {
+                        let slot = ln.start % ratio;
+                        run.copy_rows(&kvp, ln.r0, ck, slot, 1, hd);
+                        run.copy_rows(gate, ln.r0, cs, slot, 1, hd);
+                        if !(ln.start + 1).is_multiple_of(ratio) {
+                            continue;
+                        }
+                        let pooled = g.storage(hd as u64);
+                        run.push(gated_pool_step(g, self.k.pool, ck, cs, &pooled, 1, ratio as u32, hd as u32));
+                        parts.push((i, pooled, 1));
                     }
-                    let pooled = g.storage((groups * hd) as u64);
-                    run.push(gated_pool_step(g, self.k.pool, &kvp, &gate, &pooled, groups as u32, ratio as u32, hd as u32));
-                    (pooled, groups)
-                } else {
-                    let slot = start % ratio;
-                    run.copy_rows(&kvp, 0, &ck, slot, 1, hd);
-                    run.copy_rows(&gate, 0, &cs, slot, 1, hd);
-                    if !(start + 1).is_multiple_of(ratio) {
-                        return Ok(());
-                    }
-                    let pooled = g.storage(hd as u64);
-                    run.push(gated_pool_step(g, self.k.pool, &ck, &cs, &pooled, 1, ratio as u32, hd as u32));
-                    (pooled, 1)
                 }
+                _ => parts.push((i, self.rows_of(run, &kvp, ln.r0, ln.s, hd), ln.s)),
             }
-        };
+        }
+        let n: usize = parts.iter().map(|pt| pt.2).sum();
         if n == 0 {
             return Ok(());
         }
+        // every lane's new latents in one buffer
+        let pooled = if parts.len() == 1 {
+            parts[0].1.clone()
+        } else {
+            let all = g.storage((n * hd) as u64);
+            let mut at_row = 0;
+            for (_, buf, k) in &parts {
+                run.copy_rows(buf, 0, &all, at_row, *k, hd);
+                at_row += k;
+            }
+            all
+        };
         let latent = run.rms(&pooled, lw.w(&p("compressor.norm.weight")), n, hd, self.eps);
         run.tap(&p("compressor.out"), &latent, n * hd);
-        let first = cache.rows[l];
-        if first + n > cache.capacity / ratio + 1 {
-            return Err(format!("layer {l}: compressed KV past the cache's capacity"));
+        let mut cpos = Vec::with_capacity(n);
+        for &(i, _, k) in &parts {
+            let first = at.caches[i].rows[l];
+            if first + k > at.caches[i].capacity / ratio + 1 {
+                return Err(format!("layer {l}: compressed KV past the cache's capacity"));
+            }
+            cpos.extend((first..first + k).map(|j| (j * ratio) as u32));
         }
-        let cpos: Vec<u32> = (first..first + n).map(|j| (j * ratio) as u32).collect();
         let cpos = run.positions(&cpos);
-        let rope = &cache.rope[self.rope_of[l]];
+        let rope = &at.ropes[self.rope_of[l]];
         if self.roles.layer(l).index_keys == Producer::Own {
             let k0 = self.linear(run, lw, &p("indexer.wk.weight"), &latent, n, hd, ihd, false);
             let k1 = run.rms(&k0, lw.w(&p("indexer.k_norm.weight")), n, ihd, self.eps);
             run.push(rope_pairs_at_step(g, self.k.rope, &k1, &cpos, rope, n as u32, PairWindow::tail(1, ihd as u32, c.rope_dim), false));
             run.tap(&p("indexer.fq4_k.in"), &k1, n * ihd);
             let kq = run.maybe_fq(&k1, n, ihd, self.quant().map(|_| FakeQuant::E2m1Ue8m0x32))?;
-            let keys = cache.ikeys[l].clone().expect("an index-key owner has its key buffer");
-            run.copy_rows(&kq, 0, &keys, first, n, ihd);
+            let mut at_row = 0;
+            for &(i, _, k) in &parts {
+                let keys = at.caches[i].ikeys[l].clone().expect("an index-key owner has its key buffer");
+                run.copy_rows(&kq, at_row, &keys, at.caches[i].rows[l], k, ihd);
+                at_row += k;
+            }
         }
         run.push(rope_pairs_at_step(g, self.k.rope, &latent, &cpos, rope, n as u32, PairWindow::tail(1, hd as u32, c.rope_dim), false));
         run.tap(&p("fq4_e4m3_16.in"), &latent, n * hd);
         let cq = run.maybe_fq(&latent, n, hd, self.quant().map(|_| FakeQuant::E2m1E4m3x16))?;
-        let ckv = cache.ckv[l].clone().expect("a KV source has its compressed KV buffer");
-        run.copy_rows(&cq, 0, &ckv, first, n, hd);
-        cache.rows[l] += n;
+        let mut at_row = 0;
+        for &(i, _, k) in &parts {
+            let cache = &mut at.caches[i];
+            let ckv = cache.ckv[l].clone().expect("a KV source has its compressed KV buffer");
+            run.copy_rows(&cq, at_row, &ckv, cache.rows[l], k, hd);
+            cache.rows[l] += k;
+            at_row += k;
+        }
         Ok(())
     }
 
-    /// An index source's indexer: the compressed positions each query attends (`+ offset`, `-1` pads), as an i32
-    /// `[s, width]` device list and its width (no buffer while nothing is compressed yet).
+    /// An index source's indexer: per lane, the compressed positions each of its queries attends as rows of the call's
+    /// KV set (`base[i]` plus its window rows plus the position; `-1` pads), an i32 `[s_i, width_i]` device list and its
+    /// width (no buffer while nothing is compressed yet). The query and head-weight projections run over all rows.
     #[allow(clippy::too_many_arguments)]
-    fn indexer(
-        &self,
-        run: &mut Run,
-        lw: &LayerWeights,
-        l: usize,
-        cache: &Cache,
-        a: &DeviceBuffer,
-        qr: &DeviceBuffer,
-        s: usize,
-        start: usize,
-        offset: u32,
-        ish: &IndexerShape,
-        role: &CandidateRole,
-        cand: &mut SharedState<Option<DeviceBuffer>>,
-    ) -> Result<(Option<DeviceBuffer>, usize), String> {
+    fn indexer(&self, run: &mut Run, lw: &LayerWeights, l: usize, at: &mut Attn, a: &DeviceBuffer, qr: &DeviceBuffer, ish: &IndexerShape, role: &CandidateRole, base: &[usize]) -> Result<LaneLists, String> {
         let g = self.g;
         let c = &self.cfg;
-        let d = c.dim as usize;
+        let (s, b) = (at.s, at.lanes.len());
+        let (d, win) = (c.dim as usize, c.window as usize);
         let p = |what: &str| format!("layers.{l}.attn.{what}");
         let (ih, ihd) = (ish.heads as usize, ish.head_dim as usize);
         let qrq = run.maybe_fq(qr, s, c.q_lora as usize, self.quant())?;
         let q = self.linear(run, lw, &p("indexer.wq_b.weight"), &qrq, s, c.q_lora as usize, ih * ihd, self.quant().is_some());
-        let pos: Vec<u32> = (start..start + s).map(|v| v as u32).collect();
-        let pos = run.positions(&pos);
-        run.push(rope_pairs_at_step(g, self.k.rope, &q, &pos, &cache.rope[self.rope_of[l]], s as u32, PairWindow::tail(ish.heads, ish.head_dim, c.rope_dim), false));
+        run.push(rope_pairs_at_step(g, self.k.rope, &q, at.pos, &at.ropes[self.rope_of[l]], s as u32, PairWindow::tail(ish.heads, ish.head_dim, c.rope_dim), false));
         run.tap(&p("indexer.fq4_q.in"), &q, s * ih * ihd);
         let q = run.maybe_fq(&q, s, ihd * ih, self.quant().map(|_| FakeQuant::E2m1Ue8m0x32))?;
         let wp = self.linear(run, lw, &p("indexer.weights_proj.weight"), a, s, d, ih, false);
@@ -1579,52 +1760,65 @@ impl<'g> Model<'g> {
         run.push(g.step(self.k.axpy, &[&hw, &wp], &[(s * ih) as u32, f(ish.weight_scale())], (s * ih) as u32));
         run.tap(&p("indexer.weights"), &hw, s * ih);
         let src = self.roles.layer(l).index_keys.layer(l).ok_or_else(|| format!("layer {l}: an indexer without index keys"))?;
-        let sp = Span::new(ish, s as u32, start as u32);
-        let nc = sp.ncols as usize;
-        let keys = cache.ikeys[src].clone().ok_or_else(|| format!("layer {l}: index-key source {src} holds no keys"))?;
-        run.tap(&p("indexer.index_k"), &keys, nc * ihd);
-        let width = ish.width(sp.ncols) as usize;
-        let score = g.storage((s * nc).max(1) as u64);
-        if nc > 0 {
-            run.push(lix::scores_step(g, &self.k.index, ish, sp, &q, &keys, &hw, &score));
-        }
-        match *role {
-            CandidateRole::Produce => {
-                run.tap(&p("indexer.candidate_logits"), &score, s * nc);
-                let m = (nc > 0).then(|| {
-                    let m = g.storage((s * nc) as u64);
-                    run.push(lix::candidate_step(g, &self.k.index, ish, &self.cand, sp, &score, &m));
-                    m
-                });
-                match &m {
-                    Some(b) => run.tap(&p("indexer.candidates"), b, s * nc),
-                    None => run.host(&p("indexer.candidates"), &[]),
-                }
-                cand.publish(&self.roles, l, Slot::Candidates, m)?;
+        let cand_in = match role {
+            CandidateRole::Consume(_) => Some(at.cand.read(&self.roles, l, Slot::Candidates)?.clone()),
+            _ => None,
+        };
+        let mut produced = Vec::new();
+        let (mut lists, mut widths) = (Vec::with_capacity(b), Vec::with_capacity(b));
+        for (i, ln) in at.lanes.iter().enumerate() {
+            let sp = Span::new(ish, ln.s as u32, ln.start as u32);
+            let nc = sp.ncols as usize;
+            let keys = at.caches[i].ikeys[src].clone().ok_or_else(|| format!("layer {l}: index-key source {src} holds no keys"))?;
+            run.tap(&p("indexer.index_k"), &keys, nc * ihd);
+            let width = ish.width(sp.ncols) as usize;
+            let (qi, hwi) = (self.rows_of(run, &q, ln.r0, ln.s, ih * ihd), self.rows_of(run, &hw, ln.r0, ln.s, ih));
+            let score = g.storage((ln.s * nc).max(1) as u64);
+            if nc > 0 {
+                run.push(lix::scores_step(g, &self.k.index, ish, sp, &qi, &keys, &hwi, &score));
             }
-            CandidateRole::Consume(_) => {
-                let m = cand.read(&self.roles, l, Slot::Candidates)?.clone();
-                match &m {
-                    Some(b) => {
-                        run.tap(&p("indexer.candidates_in"), b, s * nc);
-                        run.push(lix::mask_step(g, &self.k.index, sp, b, &score));
+            match role {
+                CandidateRole::Produce => {
+                    run.tap(&p("indexer.candidate_logits"), &score, ln.s * nc);
+                    let m = (nc > 0).then(|| {
+                        let m = g.storage((ln.s * nc) as u64);
+                        run.push(lix::candidate_step(g, &self.k.index, ish, &self.cand, sp, &score, &m));
+                        m
+                    });
+                    match &m {
+                        Some(buf) => run.tap(&p("indexer.candidates"), buf, ln.s * nc),
+                        None => run.host(&p("indexer.candidates"), &[]),
+                    }
+                    produced.push(m);
+                }
+                CandidateRole::Consume(_) => match &cand_in.as_ref().expect("read above")[i] {
+                    Some(buf) => {
+                        run.tap(&p("indexer.candidates_in"), buf, ln.s * nc);
+                        run.push(lix::mask_step(g, &self.k.index, sp, buf, &score));
                     }
                     None => run.host(&p("indexer.candidates_in"), &[]),
-                }
+                },
+                CandidateRole::None => {}
             }
-            CandidateRole::None => {}
+            run.tap(&p("indexer.score"), &score, ln.s * nc);
+            if nc == 0 || width == 0 {
+                run.host(&p("indexer.topk_idx"), &[]);
+                lists.push(None);
+                widths.push(0);
+                continue;
+            }
+            let (sel, idx) = (g.storage((ln.s * nc) as u64), g.storage((ln.s * width) as u64));
+            for st in lix::topk_steps(g, &self.k.index, ish, sp, (base[i] + ln.wrows(win)) as u32, &score, &sel, &idx) {
+                run.push(st);
+            }
+            run.tap_i32(&p("indexer.topk_idx"), &idx, ln.s * width);
+            lists.push(Some(idx));
+            widths.push(width);
         }
-        run.tap(&p("indexer.score"), &score, s * nc);
-        if nc == 0 || width == 0 {
-            run.host(&p("indexer.topk_idx"), &[]);
-            return Ok((None, 0));
+        if matches!(role, CandidateRole::Produce) {
+            at.cand.publish(&self.roles, l, Slot::Candidates, produced)?;
         }
-        let (sel, idx) = (g.storage((s * nc) as u64), g.storage((s * width) as u64));
-        for st in lix::topk_steps(g, &self.k.index, ish, sp, offset, &score, &sel, &idx) {
-            run.push(st);
-        }
-        run.tap_i32(&p("indexer.topk_idx"), &idx, s * width);
-        Ok((Some(idx), width))
+        Ok((lists, widths, base.to_vec()))
     }
 
     /// The MoE sublayer: router, routed experts (weight before `w2`), shared expert. The router's gate is read to

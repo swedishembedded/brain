@@ -21,10 +21,11 @@ use model::kv_compress::{gated_pool_host, gated_pool_step};
 use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWindow};
 use model::sparse_attn_sink::{sparse_attn_sink_host, sparse_attn_sink_step, Numerics, SparseShape};
 
-const KS: [(&str, &str); 6] = [
+const KS: [(&str, &str); 7] = [
     model::act_quant::KERNELS[0],
     model::grouped_oproj::KERNELS[0],
     model::grouped_oproj::KERNELS[1],
+    model::grouped_oproj::KERNELS[2],
     model::kv_compress::KERNELS[0],
     model::rope_table::PAIRS_AT_KERNELS[0],
     model::sparse_attn_sink::KERNELS[0],
