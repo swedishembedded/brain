@@ -382,7 +382,7 @@ fn ep_fwd(
         let work = GroupWork { gate_pre: &gate_pre, up: &work_up, h: &h, fused: spec.is_fused() };
         let layout = GroupLayout { row_start: &row_start, row_count: &row_count, tile_start: &tile_start, experts: el, rows: r };
         let y_e = g.storage(r as u64 * d as u64);
-        grouped_experts(g, ids, GroupedAct::Glu(spec, glu_ids), (d, ff), &layout, &x_e, &work, (banks.gate_up, banks.up, banks.down), &y_e, &mut steps);
+        grouped_experts(g, ids, GroupedAct::Glu(spec, glu_ids), (d, ff), &layout, &x_e, &work, (banks.gate_up, banks.up, banks.down), None, &y_e, &mut steps);
         match options.payload {
             EpPayload::F32 => steps.push(g.step(ids.gather, &[&inv, &y_e, &y_recv], &[d, r], r * d)),
             EpPayload::Bf16 => {

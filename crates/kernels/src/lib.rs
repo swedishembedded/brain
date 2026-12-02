@@ -1268,6 +1268,8 @@ pub const MOE_GROUP_DGATE: &str = include_str!("../wgsl/moe_group_dgate.wgsl");
 pub const MOE_GROUP_DX_SUM: &str = include_str!("../wgsl/moe_group_dx_sum.wgsl");
 /// `wgsl/moe_group_perm_emit.wgsl`
 pub const MOE_GROUP_PERM_EMIT: &str = include_str!("../wgsl/moe_group_perm_emit.wgsl");
+/// `wgsl/moe_group_scale_rows.wgsl`
+pub const MOE_GROUP_SCALE_ROWS: &str = include_str!("../wgsl/moe_group_scale_rows.wgsl");
 /// `wgsl/moe_i8_gemv_gather.wgsl`
 pub const MOE_I8_GEMV_GATHER: &str = include_str!("../wgsl/moe_i8_gemv_gather.wgsl");
 /// `wgsl/moe_i8_grouped.wgsl`
@@ -2522,6 +2524,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("moe_group_dgate", MOE_GROUP_DGATE),
     ("moe_group_dx_sum", MOE_GROUP_DX_SUM),
     ("moe_group_perm_emit", MOE_GROUP_PERM_EMIT),
+    ("moe_group_scale_rows", MOE_GROUP_SCALE_ROWS),
     ("moe_i8_gemv_gather", MOE_I8_GEMV_GATHER),
     ("moe_i8_grouped", MOE_I8_GROUPED),
     ("moe_linear_gated", MOE_LINEAR_GATED),

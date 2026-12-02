@@ -2504,7 +2504,7 @@ pub fn expert_fwd_grouped(
     out: &DeviceBuffer,
 ) -> Vec<Step> {
     assert!(!scratch.fused, "expert_fwd_grouped: SwiGLU over separate projections needs GroupedExpertScratch::new");
-    grouped_fwd(g, ids, GroupedAct::SiluMul, shape, x, gate, f32_banks((gate_w_all, Some(up_w_all), down_w_all)), scratch, out)
+    grouped_fwd(g, ids, GroupedAct::SiluMul, shape, x, gate, f32_banks((gate_w_all, Some(up_w_all), down_w_all)), scratch, None, out)
 }
 
 /// [`expert_fwd_grouped`] under a declared expert activation and gate/up layout ([`crate::glu`]): `gate_up_all` is the
@@ -2545,7 +2545,69 @@ pub fn expert_fwd_grouped_banks(
     let (spec, _) = glu;
     assert_eq!(banks.1.is_some(), !spec.is_fused(), "expert_fwd_grouped_glu: `up_all` must be present exactly for the separate layout");
     assert_eq!(scratch.fused, spec.is_fused(), "expert_fwd_grouped_glu: the scratch was built for another gate/up layout (GroupedExpertScratch::new_for)");
-    grouped_fwd(g, ids, GroupedAct::Glu(glu.0, glu.1), shape, x, gate, banks, scratch, out)
+    grouped_fwd(g, ids, GroupedAct::Glu(glu.0, glu.1), shape, x, gate, banks, scratch, None, out)
+}
+
+/// Where a grouped expert forward applies each (row, expert) pair's routing weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RouteWeight {
+    /// In the combine, after the down projection: `out[r] = sum_e w[r, e] * W2_e(act(x[r]))` (every grouped forward's
+    /// default).
+    AfterDown,
+    /// Before the down projection, the scaled activation optionally fake-quantised: `out[r] = sum_e W2_e(q(w[r, e] *
+    /// act(x[r])))`, the experts of DeepSeek V4 (`model.py` `Expert`: `w2((w * h))` under the activation quantiser),
+    /// the per-expert path's [`crate::glu::expert_fwd_glu_weight_first`] grouped.
+    BeforeDown { quant: Option<crate::act_quant::FakeQuant> },
+}
+
+/// The kernels [`RouteWeight::BeforeDown`] dispatches besides the grouped forward's (with
+/// [`crate::act_quant::KERNELS`] for its fake-quant).
+pub const ROUTE_WEIGHT_KERNELS: &[(&str, &str)] = &[("moe_group_scale_rows", kernels::MOE_GROUP_SCALE_ROWS)];
+
+/// [`expert_fwd_grouped_banks`] with the routing weight applied where `weight` says. [`RouteWeight::BeforeDown`] scales
+/// each compacted row of the activation by its pair's weight (`moe_group_scale_rows`), fake-quantises it when asked,
+/// runs the down projection over it and sums each row's expert outputs unweighted, in the same top-k (ascending
+/// expert) order. `Err` when its kernels are not registered ([`ROUTE_WEIGHT_KERNELS`], `act_quant::KERNELS`).
+#[allow(clippy::too_many_arguments)]
+pub fn expert_fwd_grouped_weighted(
+    g: &Gpu,
+    ids: &GroupedExpertFwdIds,
+    glu: (&GluSpec, &GluIds),
+    shape: &MoeShape,
+    x: &DeviceBuffer,
+    gate: &DeviceBuffer,
+    banks: GroupedBanks,
+    scratch: &GroupedExpertScratch,
+    weight: RouteWeight,
+    out: &DeviceBuffer,
+) -> Result<Vec<Step>, String> {
+    let (spec, _) = glu;
+    assert_eq!(banks.1.is_some(), !spec.is_fused(), "expert_fwd_grouped_weighted: `up_all` must be present exactly for the separate layout");
+    assert_eq!(scratch.fused, spec.is_fused(), "expert_fwd_grouped_weighted: the scratch was built for another gate/up layout (GroupedExpertScratch::new_for)");
+    let RouteWeight::BeforeDown { quant } = weight else {
+        return Ok(grouped_fwd(g, ids, GroupedAct::Glu(glu.0, glu.1), shape, x, gate, banks, scratch, None, out));
+    };
+    let scale = g.kernel_index("moe_group_scale_rows").ok_or("expert_fwd_grouped_weighted: register model::moe::ROUTE_WEIGHT_KERNELS")?;
+    if quant.is_some() && g.kernel_index(crate::act_quant::KERNELS[0].0).is_none() {
+        return Err("expert_fwd_grouped_weighted: register model::act_quant::KERNELS for the fake-quant before the down projection".into());
+    }
+    let hq = quant.map(|_| g.storage(u64::from(shape.rows * shape.top_k * shape.moe_ff).max(1)));
+    let pre = PreDown { scale, gate, top_ids: &scratch.top_ids, pos_for_slot: &scratch.pos_for_slot, rows: shape.rows, n_experts: shape.n_experts, top_k: shape.top_k, quant: quant.zip(hq.as_ref()) };
+    Ok(grouped_fwd(g, ids, GroupedAct::Glu(glu.0, glu.1), shape, x, gate, banks, scratch, Some(pre), out))
+}
+
+/// What [`RouteWeight::BeforeDown`] does between the activation and the down projection: the routing ([`grouped_route`]'s
+/// `top_ids` and `pos_for_slot`) and gate the rows are scaled by, and the fake-quant into `hq` when asked.
+#[derive(Clone, Copy)]
+struct PreDown<'a> {
+    scale: usize,
+    gate: &'a DeviceBuffer,
+    top_ids: &'a DeviceBuffer,
+    pos_for_slot: &'a DeviceBuffer,
+    rows: u32,
+    n_experts: u32,
+    top_k: u32,
+    quant: Option<(crate::act_quant::FakeQuant, &'a DeviceBuffer)>,
 }
 
 /// The activation a grouped forward applies between its projections.
@@ -2567,6 +2629,7 @@ fn grouped_fwd(
     gate: &DeviceBuffer,
     banks: GroupedBanks,
     scratch: &GroupedExpertScratch,
+    pre_down: Option<PreDown>,
     out: &DeviceBuffer,
 ) -> Vec<Step> {
     let (d, ff, e, rows, top_k) = (shape.d_model, shape.moe_ff, shape.n_experts, shape.rows, shape.top_k);
@@ -2583,8 +2646,15 @@ fn grouped_fwd(
     grouped_route(g, ids, shape, x, gate, scratch, &mut steps);
     let layout = GroupLayout { row_start: &scratch.row_start, row_count: &scratch.row_count, tile_start: &scratch.tile_start, experts: e, rows: compacted };
     let work = GroupWork { gate_pre: &scratch.gate_pre, up: &scratch.up, h: &scratch.h, fused: scratch.fused };
-    grouped_experts(g, ids, act, (d, ff), &layout, &scratch.x_compact, &work, banks, &scratch.expert_out, &mut steps);
-    steps.push(grouped_combine(g, ids, shape, gate, scratch, &scratch.expert_out, out));
+    grouped_experts(g, ids, act, (d, ff), &layout, &scratch.x_compact, &work, banks, pre_down, &scratch.expert_out, &mut steps);
+    match pre_down {
+        // the weights are in the rows already: the combine sums them unweighted (a unit gate, read only where selected)
+        Some(_) => {
+            let unit = g.storage_init("unit gate", &vec![1f32; (rows * e) as usize]);
+            steps.push(grouped_combine(g, ids, shape, &unit, scratch, &scratch.expert_out, out));
+        }
+        None => steps.push(grouped_combine(g, ids, shape, gate, scratch, &scratch.expert_out, out)),
+    }
     steps
 }
 
@@ -2654,6 +2724,7 @@ fn grouped_experts(
     x_in: &DeviceBuffer,
     work: &GroupWork,
     banks: GroupedBanks,
+    pre_down: Option<PreDown>,
     out: &DeviceBuffer,
     steps: &mut Vec<Step>,
 ) {
@@ -2692,7 +2763,20 @@ fn grouped_experts(
         GroupedAct::SiluMul => steps.push(g.step(ids.silu_mul, &[work.gate_pre, work.up, work.h], &[compacted * ff], compacted * ff)),
         GroupedAct::Glu(spec, glu) => steps.push(glu_act_step(g, glu, spec, compacted, ff, work.gate_pre, up_all.map(|_| work.up), work.h)),
     }
-    gemm(down_all, work.h, out, ff, d, steps);
+    let h = match pre_down {
+        None => work.h,
+        Some(p) => {
+            steps.push(g.step(p.scale, &[p.gate, p.top_ids, p.pos_for_slot, work.h], &[p.rows, ff, p.n_experts, p.top_k], p.rows * p.top_k * ff));
+            match p.quant {
+                Some((fq, hq)) => {
+                    steps.push(crate::act_quant::fake_quant_step(g, fq, work.h, hq, compacted, ff).expect("checked by expert_fwd_grouped_weighted"));
+                    hq
+                }
+                None => work.h,
+            }
+        }
+    };
+    gemm(down_all, h, out, ff, d, steps);
 }
 
 /// The combine of [`expert_fwd_grouped`]: each row's (at most) `top_k` expert outputs, found through
