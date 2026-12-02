@@ -192,6 +192,24 @@ independently. EC-4 is incremental, by class. EC-5 and EC-6 any time.
   --include-ignored`. The encode bracket from 512x512 to 1280x960 must hold `real <= pred <= 1.5 * real`.
 - **Still to do:** test docs that still say `BRAIN_DEVICE=gpuN BRAIN_BACKEND=cuda` in prose (about 50 lines under
   `crates/*/tests`) should say `BRAIN_TEST_DEVICE=gpuN:cuda`.
+- **Behaviour toggles in production code (class 3), done in part.** The allowlist went from 686 reads to 618; a retired
+  name stays refused in a config file with its replacement (`RETIRED_VARIABLES`).
+  - Options, set by the application before it builds a device: `--gpu-validation off|on|gpu`
+    (`backend_api::set_gpu_validation`), `--checked-kernels` (the wgpu and Vulkan backends read the switch the CPU backend
+    already read), `--no-cpu-fast-paths` (`backend_api::set_cpu_fast_paths`, `CpuBackend::with_options`), `--naive-gemm`
+    (`select::set_naive_gemm`, read inside `model::block::pick_gemm`, so one switch covers every model),
+    `VulkanBackend::set_serialized_dispatch`, `vision::set_conv_as_gemm`, `vae::blocks3d::set_fused_channel_norm`,
+    `supir_bench full --allow-full-memory`, the `qwen35moe_decode_profile` flags (`--context`, `--batch`, `--prefill`,
+    `--chunk`, `--grouped-min-rows`, `--tier`, `--kv`), and the splat fit's stage timings under `--kernel-profile`.
+  - Memory ceilings: `memauth::limits()` is what was published, or no ceiling. A process with no CLI publishes
+    `Limits` itself; the child-process tests do.
+  - Deleted, each the losing arm of a finished comparison or a hook for an investigation that is over: OpenGL
+    enumeration, performance memory hints, per-read staging, the wgpu and Vulkan serialisation overrides, the Winograd
+    convolution, the tiled and naive fused convolutions, the GPT-2 non-pipelined GEMM, the Wan attention override, the
+    VAE tap recorders and the 3D VAE pooling off-switch, the FLUX int8 keep-fp32 lists and the FLUX.2 latent dump, the
+    Qwen3-Omni top-3 logit dumps, `KvTier::from_env`.
+  - Left: `BRAIN_TRACE` (the textbook chapter on operations teaches the variable and its worked table; changing it is a
+    book revision), and the MiniMax Music 3 `BRAIN_MINIMAXMUSIC3_DEPTH` checkpoint-directory reads (weight paths).
 
 ## EC-5 The training-records contract, published by version (S, open)
 
