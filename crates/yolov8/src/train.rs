@@ -81,6 +81,14 @@ pub struct TrainOptions {
     pub train_classes: Vec<u32>,
     /// `None` keeps the detector's own default.
     pub activations: Option<SavedPolicy>,
+    /// Linear warm-up steps before the cosine decay (vision datasets).
+    pub warmup: u32,
+    /// Image decode and augmentation threads (vision datasets).
+    pub workers: usize,
+    /// Geometric and photometric augmentation (vision datasets).
+    pub augment: bool,
+    /// Steps between validations on the val split; 0 validates at the end only (vision datasets).
+    pub eval_every: u32,
 }
 
 impl Default for TrainOptions {
@@ -99,6 +107,10 @@ impl Default for TrainOptions {
             freeze_cls_hidden: false,
             train_classes: Vec::new(),
             activations: None,
+            warmup: 0,
+            workers: 8,
+            augment: true,
+            eval_every: 0,
         }
     }
 }
@@ -135,10 +147,10 @@ fn used_classes(data: &DetectData) -> BTreeSet<u32> {
 }
 
 /// The architecture to build, before the class count and input size apply.
-fn base_config(opts: &TrainOptions, pretrained: Option<&YoloConfig>, data: &DetectData) -> YoloConfig {
+pub(crate) fn base_config(opts: &TrainOptions, pretrained: Option<&YoloConfig>, data_nc: u32) -> YoloConfig {
     // From scratch there is no checkpoint to inherit a class count from, so the
     // dataset's own is the fallback (`nc` still overrides, in `build_model`).
-    let scratch_nc = if opts.nc > 0 { opts.nc } else { data.nc.max(1) };
+    let scratch_nc = if opts.nc > 0 { opts.nc } else { data_nc.max(1) };
     match (opts.arch, pretrained) {
         (Arch::Yolov8n, _) => YoloConfig::yolov8n(),
         (Arch::Tiny, _) => YoloConfig::tiny(scratch_nc),
@@ -147,22 +159,23 @@ fn base_config(opts: &TrainOptions, pretrained: Option<&YoloConfig>, data: &Dete
     }
 }
 
-/// A `Yolo` for the dataset's geometry from `base`, at the requested class
-/// count, with seeded random weights ([`crate::finetune::load_pretrained`]
+/// A `Yolo` at input side `side` from `base`, at the requested class count,
+/// with seeded random weights ([`crate::finetune::load_pretrained`]
 /// overwrites them from a checkpoint afterwards).
-fn build_model(base: YoloConfig, opts: &TrainOptions, data: &DetectData) -> Yolo {
+pub(crate) fn build_model(base: YoloConfig, opts: &TrainOptions, side: u32) -> Yolo {
     let mut cfg = base;
     if opts.nc > 0 {
         cfg.nc = opts.nc;
     }
     cfg.nc = cfg.nc.max(1);
-    cfg.input = if opts.input > 0 { opts.input } else { data.w };
+    cfg.input = side;
     let init = <Yolo as model::Model>::init_weights(&cfg, opts.seed);
     Yolo::new(cfg, opts.batch, 0, &init)
 }
 
-/// Apply the requested freezes and class gate, reporting what each covered.
-fn apply_freezes(model: &mut Yolo, opts: &TrainOptions, data: &DetectData) -> Result<Vec<String>, String> {
+/// Apply the requested freezes and class gate, reporting what each covered;
+/// `used_classes` is how many distinct classes the dataset's boxes carry.
+pub(crate) fn apply_freezes(model: &mut Yolo, opts: &TrainOptions, used_classes: usize) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
     if opts.freeze_backbone {
         let n = model.freeze_backbone();
@@ -188,11 +201,10 @@ fn apply_freezes(model: &mut Yolo, opts: &TrainOptions, data: &DetectData) -> Re
                 opts.wd
             ));
         }
-    } else if model.cfg.nc as usize > used_classes(data).len() {
+    } else if model.cfg.nc as usize > used_classes {
         notes.push(format!(
-            "WARNING this model has {} classes but the dataset only uses {}. The detection loss scores BCE over ALL classes against an all-zero target for the absent ones, so they will be trained to never fire. Pass train_classes to gate them off.",
-            model.cfg.nc,
-            used_classes(data).len()
+            "WARNING this model has {} classes but the dataset only uses {used_classes}. The detection loss scores BCE over ALL classes against an all-zero target for the absent ones, so they will be trained to never fire. Pass train_classes to gate them off.",
+            model.cfg.nc
         ));
     }
     Ok(notes)
@@ -283,13 +295,16 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
     if opts.steps == 0 || opts.batch == 0 {
         return Err("steps and batch must be at least 1".into());
     }
+    if data_dir.join("dataset.json").is_file() {
+        return crate::train_vision::run(data_dir, pretrained, save, opts, on_step);
+    }
     let data = load_dataset(data_dir).map_err(|e| format!("loading {}: {e}", data_dir.display()))?;
     if data.n == 0 {
         return Err(format!("{} holds no images", data_dir.display()));
     }
     let checkpoint = pretrained.map(crate::model::read_checkpoint).transpose()?;
-    let mut model = build_model(base_config(opts, checkpoint.as_ref().map(|(cfg, _)| cfg), &data), opts, &data);
-    let side = model.cfg.input;
+    let side = if opts.input > 0 { opts.input } else { data.w };
+    let mut model = build_model(base_config(opts, checkpoint.as_ref().map(|(cfg, _)| cfg), data.nc), opts, side);
     if (data.w, data.h) != (side, side) {
         return Err(format!(
             "dataset {}x{} != model input {side}: training needs matching geometry (regenerate the dataset at {side}px, or leave input unset to train at {})",
@@ -314,7 +329,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
         }
         init = Some(rep.summary());
     }
-    notes.extend(apply_freezes(&mut model, opts, &data)?);
+    notes.extend(apply_freezes(&mut model, opts, used_classes(&data).len())?);
     let (first_loss, last_loss, steps_run) = train_loop(&model, &data, opts, on_step);
     model.try_save(save)?;
     Ok(TrainReport { first_loss, last_loss, steps_run, nc: model.cfg.nc, input: side, init, notes })

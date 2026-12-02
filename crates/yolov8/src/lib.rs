@@ -30,6 +30,7 @@ pub mod net;
 pub mod nms;
 pub mod spec;
 pub mod train;
+pub mod train_vision;
 
 pub use boxmath::Letterbox;
 pub use config::YoloConfig;

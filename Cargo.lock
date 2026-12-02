@@ -3750,7 +3750,9 @@ dependencies = [
  "brain-testutil",
  "brain-vision",
  "bytemuck",
+ "image",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

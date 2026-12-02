@@ -68,7 +68,7 @@ fn detect_spec() -> ActionSpec {
 fn training_params(spec: ActionSpec) -> ActionSpec {
     spec.training()
         .streaming()
-        .param(ParamSpec::new("data", ParamType::Str, "detection dataset directory on the serving machine (images.f32, boxes.bin, meta.json: what `brain data gen detect` writes)").required().host_resolved())
+        .param(ParamSpec::new("data", ParamType::Str, "detection dataset directory on the serving machine: a vision.dataset/v1 directory (compressed images at any size, letterboxed and augmented as they stream; its val split chooses the kept checkpoint), or images.f32, boxes.bin, meta.json as `brain data gen detect` writes").required().host_resolved())
         .param(ParamSpec::new("save", ParamType::Str, "where to write the trained checkpoint (.safetensors) on the serving machine").required().host_resolved())
         .param(ParamSpec::new("steps", ParamType::Int, "optimizer steps").default(json!(200)).min(1.0).max(capability::bounds::TRAIN_STEPS))
         .param(ParamSpec::new("batch", ParamType::Int, "images per step").default(json!(4)).min(1.0).max(MAX_BATCH))
@@ -83,6 +83,10 @@ fn training_params(spec: ActionSpec) -> ActionSpec {
         .param(ParamSpec::new("freeze_cls_hidden", ParamType::Bool, "freeze the class branch's shared hidden convs so only the final per-class 1x1 trains: the untouched classes are then a function of frozen inputs and weights end to end").default(json!(false)))
         .param(ParamSpec::new("train_classes", ParamType::Str, "class ids allowed to learn, comma-separated (e.g. 80,81); every other class's gradient is gated off, which a fine-tune on data without all the classes needs").default(json!("")))
         .param(ParamSpec::new("activations", ParamType::Enum(SavedPolicy::ACTIVATIONS_CHOICES.map(String::from).to_vec()), "what the backward keeps of the forward: every unit's intermediates, or only each unit's input, rebuilt in the backward for the same gradients at lower memory (default keep)"))
+        .param(ParamSpec::new("warmup", ParamType::Int, "vision datasets: linear warm-up steps before the cosine decay").default(json!(0)).min(0.0).max(capability::bounds::TRAIN_STEPS))
+        .param(ParamSpec::new("workers", ParamType::Int, "vision datasets: image decode and augmentation threads").default(json!(8)).min(1.0).max(256.0))
+        .param(ParamSpec::new("augment", ParamType::Bool, "vision datasets: geometric and photometric augmentation").default(json!(true)))
+        .param(ParamSpec::new("eval_every", ParamType::Int, "vision datasets: steps between validations on the val split (the best is kept); 0 validates at the end only").default(json!(0)).min(0.0).max(capability::bounds::TRAIN_STEPS))
 }
 
 fn train_spec() -> ActionSpec {
@@ -266,6 +270,10 @@ fn options_of(inv: &Invocation, seed: u64) -> Result<TrainOptions, String> {
         freeze_cls_hidden: inv.get_bool("freeze_cls_hidden").unwrap_or(false),
         train_classes: parse_class_list(&inv.get_str("train_classes").unwrap_or_default())?,
         activations: inv.get_str("activations").map(|a| SavedPolicy::parse_activations(&a)).transpose()?,
+        warmup: inv.get_i64("warmup").unwrap_or(defaults.warmup as i64).max(0) as u32,
+        workers: inv.get_i64("workers").unwrap_or(defaults.workers as i64).max(1) as usize,
+        augment: inv.get_bool("augment").unwrap_or(defaults.augment),
+        eval_every: inv.get_i64("eval_every").unwrap_or(defaults.eval_every as i64).max(0) as u32,
     })
 }
 
