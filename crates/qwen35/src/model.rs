@@ -4792,6 +4792,11 @@ impl Qwen35 {
             // layers below.
             if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
                 g.submit(&[], &over.take_grad_steps(g, &d_res_next));
+                // With every weight withdrawn this gradient is the one thing the backward is for: the layers below
+                // and the embedding have nothing to differentiate.
+                if !self.override_frozen.is_empty() {
+                    break;
+                }
             }
             // The rebuild, the MLP row chunks and the input gradients of the layer read each frozen weight
             // from one decode.
