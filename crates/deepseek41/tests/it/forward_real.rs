@@ -105,11 +105,22 @@ pub(crate) fn proc_io(key: &str) -> u64 {
     std::fs::read_to_string("/proc/self/io").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(':')).and_then(|v| v.trim().parse().ok()))).unwrap_or(0)
 }
 
-/// What the device has free for this process to plan with now: the driver's free bytes less the placement headroom
-/// (`gpu_core::capacity`), plus what this process's allocator holds released; `None` where nothing measures it.
+/// What the device has free for this process to plan with now: the driver's free bytes, read live
+/// (`Gpu::max_buffer_bytes`), plus what this process's allocator holds released; `None` where the backend accounts no
+/// allocations. No estimated headroom: a plan keeps the working set it measured free beside what it places.
 fn device_available(g: &Gpu) -> Option<u64> {
-    let free = gpu_core::capacity::available_here().or_else(|| gpu_core::capacity::available_for(0))?;
-    Some(free + g.memory_usage().map_or(0, |u| u.reserved.saturating_sub(u.live)))
+    let usage = g.memory_usage()?;
+    let free = g.max_buffer_bytes();
+    (free > 0).then(|| free + usage.reserved.saturating_sub(usage.live))
+}
+
+/// What the host has free for this process now: the kernel's `MemAvailable`, bounded by this process's memory cgroup
+/// (`memauth::HostProbe`); `None` where nothing measures it.
+pub(crate) fn host_available() -> Option<u64> {
+    use memauth::PoolProbe;
+    let pool = memauth::PoolId(0);
+    let v = memauth::HostProbe::new(pool).available(pool);
+    (v > 0).then_some(v)
 }
 
 /// The release in the model store: its directory, configuration and Engram vocabulary; `None` (a visible skip) when
@@ -328,8 +339,9 @@ enum Plan {
     Streamed,
     /// The device's free memory ([`device_available`], measured once the model and its cache exist) less `reserve`
     /// (the streamed run's peak: the working set of a call) for kept layer weights first, the rest for the expert
-    /// cache evicting by the policy given.
-    Planned { reserve: u64, eviction: ExpertEviction },
+    /// cache evicting by the policy given; with `host_reserve`, the Engram tables kept in host memory as far as the
+    /// host's measured free memory less `host_reserve` (the streamed run's peak resident set) holds them.
+    Planned { reserve: u64, eviction: ExpertEviction, host_reserve: Option<u64> },
 }
 
 /// The scenario without taps (the served shape: only the routing gates and the logits read back), quant numerics,
@@ -345,7 +357,16 @@ fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], wa
     let mut cache = model.cache(phases.iter().map(|p| p.1.len()).sum::<usize>() + extra);
     let plan_text = match plan {
         Plan::Streamed => "streamed".to_string(),
-        Plan::Planned { reserve, eviction } => {
+        Plan::Planned { reserve, eviction, host_reserve } => {
+            let engram = match host_reserve {
+                Some(hr) => {
+                    let host = host_available().unwrap_or(0);
+                    let t0 = Instant::now();
+                    let (n, b) = model.hold_engram_tables(host.saturating_sub(hr)).unwrap_or_else(|e| panic!("{label}: {e}"));
+                    format!("; host available {:.1} GiB: Engram tables held {n} ({:.1} of {:.1} GiB) in {:.1} s", gib(host), gib(b), gib(model.engram_table_bytes()), t0.elapsed().as_secs_f64())
+                }
+                None => String::new(),
+            };
             let Some(avail) = device_available(g) else {
                 brain_testutil::skip(&format!("{label}: the device's free memory is not measurable here, so there is nothing to plan with"));
                 return 0;
@@ -356,7 +377,7 @@ fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], wa
             model.set_resident_budget(dense);
             model.set_expert_cache(experts, eviction);
             format!(
-                "device available {:.1} GiB, reserve {:.1} GiB: layer weights {:.1} GiB (all need {:.1} GiB), expert cache {:.1} GiB ({} experts of {:.1} MB, {eviction:?})",
+                "device available {:.1} GiB, reserve {:.1} GiB: layer weights {:.1} GiB (all need {:.1} GiB), expert cache {:.1} GiB ({} experts of {:.1} MB, {eviction:?}){engram}",
                 gib(avail),
                 gib(reserve),
                 gib(dense),
@@ -445,10 +466,16 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
         let want: Vec<usize> = phases.iter().map(|(p, _)| taps[&format!("{p}/output_ids")].data[0] as usize).collect();
         drop(taps);
         let reserve = timing(&r, &g, layers, &phases, &want, Reads::Direct, Plan::Streamed, 0, "streamed");
+        let host_reserve = brain_testutil::peak_rss_bytes();
         // buffered reads: the scenario only (on a file system that reads ahead regardless of the advice, each step
-        // reads tens of times the bytes it uses)
-        for (reads, eviction, steps, label) in [(Reads::Direct, ExpertEviction::Lru, GREEDY_STEPS, "cached-lru"), (Reads::Direct, ExpertEviction::Lfu, GREEDY_STEPS, "cached-lfu"), (Reads::Buffered, ExpertEviction::Lru, 0, "cached-lru-buffered")] {
-            timing(&r, &g, layers, &phases, &want, reads, Plan::Planned { reserve, eviction }, steps, label);
+        // reads tens of times the bytes it uses); the Engram tables in host memory in the first planned run only (each
+        // run opens the checkpoint afresh, and the tables are read whole)
+        for (reads, eviction, steps, label, host) in [
+            (Reads::Direct, ExpertEviction::Lru, GREEDY_STEPS, "cached-lru", Some(host_reserve)),
+            (Reads::Direct, ExpertEviction::Lfu, GREEDY_STEPS, "cached-lfu", None),
+            (Reads::Buffered, ExpertEviction::Lru, 0, "cached-lru-buffered", None),
+        ] {
+            timing(&r, &g, layers, &phases, &want, reads, Plan::Planned { reserve, eviction, host_reserve: host }, steps, label);
         }
     }
     parity(&r, &g, &dir, layers, true, None);

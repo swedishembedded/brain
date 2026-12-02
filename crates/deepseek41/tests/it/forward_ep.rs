@@ -39,7 +39,7 @@ use model::plan::{Cluster, Link, Workload};
 use model::{CollectivePath, JobContext, JobPlan, JobSecret};
 use serde_json::{json, Value};
 
-use crate::forward_real::{gib, goldens, parity, phases, release, Release, GREEDY_STEPS};
+use crate::forward_real::{gib, goldens, host_available, parity, phases, release, Release, GREEDY_STEPS};
 
 const CHILD: &str = "forward_ep::rank_process";
 /// A rank waits on its peers inside the group's operations while one of them runs a parity phase with taps or reads
@@ -189,11 +189,12 @@ fn the_whole_release_runs_expert_parallel_over_the_cards_of_one_node() {
     }
 }
 
-/// What a rank's card has free for this process to plan with now: the driver's free bytes on its card less the
-/// placement headroom, plus what this process's allocator holds released.
+/// What a rank's card has free for this process to plan with now: the driver's free bytes on its card, read live
+/// (`Gpu::max_buffer_bytes`), plus what this process's allocator holds released. No estimated headroom: the working set
+/// a call needs is measured (the first call's transient peak) and kept free beside the experts.
 fn available(g: &Gpu, card: u32) -> u64 {
-    let free = gpu_core::capacity::available_for(card).unwrap_or_else(|| panic!("card {card}: free memory not measurable"));
-    free + g.memory_usage().map_or(0, |u| u.reserved.saturating_sub(u.live))
+    let usage = g.memory_usage().unwrap_or_else(|| panic!("card {card}: allocations not accounted"));
+    g.max_buffer_bytes() + usage.reserved.saturating_sub(usage.live)
 }
 
 /// One value per rank, gathered in rank order (u64 words, exactly).
@@ -336,13 +337,24 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
     let budget = available(&g, card.index).saturating_sub(transient);
     model.set_expert_cache(budget, ExpertEviction::Lru);
     let t1 = Instant::now();
-    let (kept, kept_bytes) = model.preload_experts(&|l, e| placement.owner(l, e) == rank).unwrap_or_else(|e| fail(rank, e));
+    let (kept, kept_bytes) = model.preload_experts(&|l, e| placement.owner(l, e) == rank, transient.max(1)).unwrap_or_else(|e| fail(rank, e));
     let preload = t1.elapsed().as_secs_f64();
+    // a rank that brings rows keeps the Engram tables in host memory as far as its share of the node's measured host
+    // memory holds them (the ranks that bring rows split it; each keeps what its own run has needed so far)
+    let drivers = (0..world).filter(|&q| drives(q)).count() as u64;
+    let host = host_available().unwrap_or(0);
+    let host_budget = if mine { (host / drivers).saturating_sub(brain_testutil::peak_rss_bytes()) } else { 0 };
+    let t2 = Instant::now();
+    let (tables, table_bytes) = if mine { model.hold_engram_tables(host_budget).unwrap_or_else(|e| fail(rank, e)) } else { (0, 0) };
+    let engram_load = t2.elapsed().as_secs_f64();
     println!(
-        "rank {rank}: open {t_open:.1} s; streamed first call {streamed_prefill:.1} s; working set {:.2} GiB; expert budget {:.1} GiB; preloaded {kept} of the {held} experts it holds ({:.1} GiB) in {preload:.1} s",
+        "rank {rank}: open {t_open:.1} s; streamed first call {streamed_prefill:.1} s; working set {:.2} GiB; expert budget {:.1} GiB; preloaded {kept} of the {held} experts it holds ({:.1} GiB) in {preload:.1} s; host available {:.1} GiB, Engram tables held {tables} ({:.1} GiB of {:.1}) in {engram_load:.1} s",
         gib(transient),
         gib(budget),
-        gib(kept_bytes)
+        gib(kept_bytes),
+        gib(host),
+        gib(table_bytes),
+        gib(model.engram_table_bytes())
     );
     barrier(&job, rank);
     if case == "profile" {
@@ -442,6 +454,8 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
         "expert_budget_gib": gib(budget),
         "working_set_gib": gib(transient),
         "preload_s": preload,
+        "engram_tables_held": tables,
+        "engram_load_s": engram_load,
         "prefill_s_per_token": if mine { prefill_t / prompt.len() as f64 } else { 0.0 },
         "decode_s_per_token": decode,
         "decode_exchange_share": exch_decode / decode_t.max(1e-9),

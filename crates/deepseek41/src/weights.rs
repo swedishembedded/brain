@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use checkpoint::mmap::MmapSafetensors;
 use checkpoint::packed::codec::{CodecRegistry, Tile};
@@ -83,7 +83,18 @@ pub struct Weights {
     codecs: CodecRegistry,
     /// Stored bytes (payload and scales) decoded or gathered so far.
     read: AtomicU64,
+    /// Row tables read whole into host memory ([`Weights::hold_table`]), by parameter name.
+    held: RwLock<HashMap<String, Arc<HeldTable>>>,
 }
+
+/// An fp8 row table's stored bytes in host memory: the e4m3 payload `[rows, cols]` and its E8M0 scales `[rows, blocks]`.
+struct HeldTable {
+    payload: Vec<u8>,
+    scales: Vec<u8>,
+}
+
+/// The bytes one read of [`Weights::hold_table`] asks for.
+const HOLD_CHUNK: usize = 64 << 20;
 
 #[derive(serde::Deserialize)]
 struct IndexFile {
@@ -145,7 +156,7 @@ impl Weights {
         }
         let params = manifest.params().iter().enumerate().map(|(i, p)| (p.descriptor.name.clone(), i)).collect();
         let decoded = (0..manifest.params().len()).map(|_| OnceLock::new()).collect();
-        Ok(Weights { manifest, weight_map, shards, readers, params, decoded, codecs: CodecRegistry::reference(), read: AtomicU64::new(0) })
+        Ok(Weights { manifest, weight_map, shards, readers, params, decoded, codecs: CodecRegistry::reference(), read: AtomicU64::new(0), held: RwLock::new(HashMap::new()) })
     }
 
     /// [`Weights::open`], then decode every parameter.
@@ -337,8 +348,71 @@ impl Weights {
         self.read.load(Ordering::Relaxed)
     }
 
+    /// Whether `name` is an fp8 row table (e4m3 payload `[rows, cols]`, one E8M0 scale per block of a row), the form
+    /// [`Weights::rows`] gathers row by row and [`Weights::hold_table`] keeps in host memory; its stored bytes when so.
+    pub fn row_table_bytes(&self, name: &str) -> Option<u64> {
+        let (_, p) = self.param(name).ok()?;
+        let s = p.scale.as_ref()?;
+        let &[rows, cols] = &p.descriptor.shape[..] else { return None };
+        (p.payload.dtype == StoredDtype::F8E4M3 && s.shape.len() == 2 && s.shape[0] == rows && s.shape[1] > 0 && cols.is_multiple_of(s.shape[1])).then(|| p.payload.bytes() + s.bytes())
+    }
+
+    /// Read the fp8 row table `name` whole into host memory ([`Weights::row_table_bytes`] of it), on up to `threads`
+    /// threads in chunks of exact ranges; from then on [`Weights::rows`] gathers its rows from there instead of reading
+    /// each from storage. Held once (a second call does nothing).
+    pub fn hold_table(&self, name: &str, threads: usize) -> Result<(), String> {
+        if self.held.read().expect("held tables").contains_key(name) {
+            return Ok(());
+        }
+        let (_, p) = self.param(name)?;
+        if self.row_table_bytes(name).is_none() {
+            return Err(format!("{name}: not an fp8 row table"));
+        }
+        let s = p.scale.as_ref().expect("a row table has scales");
+        let whole = |t: &StoredTensor| -> Result<Vec<u8>, String> {
+            let len = t.bytes() as usize;
+            let mut out = vec![0u8; len];
+            let parts: Mutex<Vec<(usize, &mut [u8])>> = Mutex::new(out.chunks_mut(HOLD_CHUNK).enumerate().collect());
+            let first_err: Mutex<Option<String>> = Mutex::new(None);
+            std::thread::scope(|sc| {
+                for _ in 0..threads.clamp(1, len.div_ceil(HOLD_CHUNK).max(1)) {
+                    sc.spawn(|| loop {
+                        let Some((i, part)) = parts.lock().expect("parts").pop() else { break };
+                        match self.range_of(t, i * HOLD_CHUNK..i * HOLD_CHUNK + part.len()) {
+                            Ok(b) => part.copy_from_slice(&b),
+                            Err(e) => {
+                                *first_err.lock().expect("error") = Some(e);
+                                break;
+                            }
+                        }
+                    });
+                }
+            });
+            drop(parts);
+            match first_err.into_inner().expect("error") {
+                Some(e) => Err(e),
+                None => Ok(out),
+            }
+        };
+        let table = HeldTable { payload: whole(&p.payload)?, scales: whole(s)? };
+        self.read.fetch_add(p.payload.bytes() + s.bytes(), Ordering::Relaxed);
+        self.held.write().expect("held tables").insert(name.to_string(), Arc::new(table));
+        Ok(())
+    }
+
+    /// Whether [`Weights::hold_table`] holds `name`.
+    pub fn holds_table(&self, name: &str) -> bool {
+        self.held.read().expect("held tables").contains_key(name)
+    }
+
+    /// Host bytes of the row tables [`Weights::hold_table`] holds.
+    pub fn held_bytes(&self) -> u64 {
+        self.held.read().expect("held tables").values().map(|t| (t.payload.len() + t.scales.len()) as u64).sum()
+    }
+
     /// Rows `ids` of the 2-D parameter `name`, `[ids.len(), cols]`. An fp8 row table (e4m3 payload, one E8M0 scale per
-    /// block of a row) is read from the memory map row by row; anything else is decoded whole and sliced.
+    /// block of a row) is gathered from host memory where [`Weights::hold_table`] holds it, else read row by row as
+    /// exact ranges; anything else is decoded whole and sliced.
     pub fn rows(&self, name: &str, ids: &[i64]) -> Result<Vec<f32>, String> {
         let (i, p) = self.param(name)?;
         let shape = &p.descriptor.shape;
@@ -346,6 +420,15 @@ impl Weights {
         let (rows, cols) = (rows, cols as usize);
         let mut out = vec![0f32; ids.len() * cols];
         let row = |id: i64| u64::try_from(id).ok().filter(|&r| r < rows).ok_or_else(|| format!("{name}: row {id} outside its {rows} rows"));
+        let held = self.held.read().expect("held tables").get(name).cloned();
+        if let (Some(t), Some(s)) = (held, &p.scale) {
+            let nb = s.shape[1] as usize;
+            for (k, &id) in ids.iter().enumerate() {
+                let r = row(id)? as usize;
+                Fp8RowTable::new(&t.payload[r * cols..(r + 1) * cols], &t.scales[r * nb..(r + 1) * nb], 1, cols, cols / nb)?.decode_row(0, &mut out[k * cols..(k + 1) * cols])?;
+            }
+            return Ok(out);
+        }
         match (self.decoded[i].get(), &p.scale) {
             (None, Some(s)) if p.payload.dtype == StoredDtype::F8E4M3 && s.shape.len() == 2 && s.shape[0] == rows && s.shape[1] > 0 && (cols as u64).is_multiple_of(s.shape[1]) => {
                 let nb = s.shape[1] as usize;

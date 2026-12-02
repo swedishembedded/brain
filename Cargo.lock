@@ -1398,6 +1398,7 @@ dependencies = [
  "brain-data",
  "brain-gpu-core",
  "brain-kernels",
+ "brain-memauth",
  "brain-model",
  "brain-testutil",
  "hex",

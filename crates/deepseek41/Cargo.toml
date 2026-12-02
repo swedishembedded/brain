@@ -29,6 +29,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 [dev-dependencies]
 # `testutil::skip` for the release checkpoint, absent from most machines; `model_dir` finds it in the model store.
 brain-testutil.workspace = true
+# The host's free memory (cgroup-bounded) the real-weight tests budget the Engram tables' host copies from.
+brain-memauth.workspace = true
 # The fixtures record the sha256 of the files they were generated from; the tests check it.
 sha2.workspace = true
 hex.workspace = true
