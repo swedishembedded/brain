@@ -198,6 +198,10 @@ def main():
     ap.add_argument("--perturb-ulps", type=float, default=0.0,
                     help="multiply the embedding output by (1 + u * 2^-23), u uniform in +-this, seeded: the reference "
                          "against itself under f32-rounding-sized input noise (the envelope of the quant run's code flips)")
+    ap.add_argument("--perturb-seed", type=int, default=D.SEED + 1,
+                    help="seed of the --perturb-ulps noise (default the dump's seed + 1, the `perturbed/` twin). One twin is "
+                         "one sample of a chaotic process: K twins with K seeds (each its own run, e.g. one job per seed, "
+                         "`--modes quant --out <dir>/perturbed-s<seed>`) give the envelope's spread over seeds")
     ap.add_argument("--evict-experts", action="store_true",
                     help="drop each layer's routed experts once its MoE has run (reloaded when selected again): the "
                          "whole stack's selected experts (about 50 GB packed) would not fit a 32-core job's memory")
@@ -337,7 +341,7 @@ def main():
             if cli.evict_experts:
                 blk.ffn.register_forward_hook(expert_evicter(l, blk.ffn))
         if cli.perturb_ulps:
-            noise = torch.Generator().manual_seed(D.SEED + 1)
+            noise = torch.Generator().manual_seed(cli.perturb_seed)
 
             def perturb(mod, inp, out):
                 u = (torch.rand(out.shape, generator=noise, dtype=torch.float64) * 2 - 1) * cli.perturb_ulps
@@ -395,7 +399,7 @@ def main():
         modes={"quant": "reference activation fake-quant applied", "fp32": "activation fake-quant off, same weights"},
         model_args_overrides=overrides,
         layers=n,
-        seeds=dict(torch=D.SEED, perturbation=D.SEED + 1),
+        seeds=dict(torch=D.SEED, perturbation=cli.perturb_seed),
         perturb_ulps=cli.perturb_ulps,
         evict_experts=cli.evict_experts,
         scenario=dict(prompt=D.TEXT_PROMPT, answer=D.TEXT_ANSWER, tokens=text_tokens, prefill=prefill, decode=decode, temperature=0.0),
