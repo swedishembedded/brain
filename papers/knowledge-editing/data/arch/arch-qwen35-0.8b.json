@@ -1,0 +1,33 @@
+{
+ "schema_version": 1,
+ "experiment_id": "arch-qwen35-0.8b",
+ "status": "registered",
+ "brain_commit": null,
+ "command": [
+  "brain pull Qwen/Qwen3.5-0.8B",
+  "brain --device gpu0 edit Qwen/Qwen3.5-0.8B --associations samples/text/knowledge-edit/facts.jsonl --out qwen35"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3.5-0.8B",
+  "architecture": "Qwen3.5 (hybrid Gated-DeltaNet and attention)",
+  "associations": "samples/text/knowledge-edit/facts.jsonl",
+  "preserved_text": "written by the base, plain-text continuations (no file given)",
+  "relation_subjects": 32
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage (timing)"
+ },
+ "artifacts": [],
+ "limitations": [
+  "Registered: queued; no result yet."
+ ]
+}

@@ -217,7 +217,7 @@ def donor(recs):
 def pending(recs):
     """Rows for the scale and architecture runs: their numbers once measured, `registered` until then."""
     rows = []
-    for eid, label in [("scale-10-qwen3-0.6b", "Qwen3-0.6B, 10 synthetic"), ("scale-100-qwen3-0.6b", "Qwen3-0.6B, 100 synthetic"), ("arch-llama-1.3b", "deepseek-coder-1.3b (Llama)"), ("arch-qwen2-1.5b", "R1-Distill-Qwen-1.5B (Qwen2)"), ("arch-llama-8b", "R1-Distill-Llama-8B (Llama, bf16-held base)")]:
+    for eid, label in [("scale-10-qwen3-0.6b", "Qwen3-0.6B, 10 synthetic"), ("scale-100-qwen3-0.6b", "Qwen3-0.6B, 100 synthetic"), ("arch-llama-1.3b", "deepseek-coder-1.3b (Llama)"), ("arch-qwen2-1.5b", "R1-Distill-Qwen-1.5B (Qwen2)"), ("arch-llama-8b", "R1-Distill-Llama-8B (Llama, bf16-held base)"), ("arch-qwen35-0.8b", "Qwen3.5-0.8B (Qwen3.5)")]:
         rec = recs.get(eid)
         if rec is None:
             continue
@@ -242,7 +242,7 @@ def main():
     if "six-facts-qwen3-4b" in recs:
         m += edit_macros("SixLarge", recs["six-facts-qwen3-4b"])
     # The architecture runs, once measured (a registered record has no payload to read).
-    for eid, prefix in [("arch-llama-1.3b", "ArchLlamaSmall"), ("arch-qwen2-1.5b", "ArchQwenTwo"), ("arch-llama-8b", "ArchLlamaEight")]:
+    for eid, prefix in [("arch-llama-1.3b", "ArchLlamaSmall"), ("arch-qwen2-1.5b", "ArchQwenTwo"), ("arch-llama-8b", "ArchLlamaEight"), ("arch-qwen35-0.8b", "ArchQwenFiveSmall")]:
         if eid in recs and recs[eid]["status"] != "registered":
             m += edit_macros(prefix, recs[eid])
     m += relation(recs)
