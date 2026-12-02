@@ -70,6 +70,7 @@ use model::kv_compress::{compressed_len, gated_pool_step};
 use model::lightning_index::{self as lix, CandidateBlocks, IndexIds, IndexerShape, Span};
 use model::mhc::{self, MhcIds, MhcShape, MixerWeights, PreGains};
 use model::ops::{stored_gemv_step, Act, Ops, Weight, GEMV_MAX_ROWS};
+use model::moe::{expert_fwd_grouped_weighted, GroupedBank, GroupedExpertFwdIds, GroupedExpertScratch, RouteWeight, StoredBank, StoredBankCtx, StoredExpertBank};
 use model::moe::{router_fwd_biased, shared_expert_fwd_glu, shared_expert_fwd_glu_by, MoeIds, MoeShape, RouterBias, RouterKind, SharedExpertIds, SharedExpertScratch};
 use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWindow};
 use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as AttnNumerics, SparseShape};
@@ -120,6 +121,18 @@ pub const KERNELS: &[(&str, &str)] = &[
     ("matmul_gemv", kernels::MATMUL_GEMV),
 ];
 
+/// The grouped expert forward's routing, gather, GEMM and combine kernels (`model::moe::GroupedExpertFwdIds`).
+const GROUPED_KERNELS: &[(&str, &str)] = &[
+    ("router_topk_compact", kernels::ROUTER_TOPK_COMPACT),
+    ("moe_group_counts", kernels::MOE_GROUP_COUNTS),
+    ("moe_group_perm_emit", kernels::MOE_GROUP_PERM_EMIT),
+    ("moe_group_combine", kernels::MOE_GROUP_COMBINE),
+    ("scan_block", kernels::SCAN_BLOCK),
+    ("scan_add", kernels::SCAN_ADD),
+    ("embed", kernels::EMBED),
+    ("matmul_reg3_grouped", kernels::MATMUL_REG3_GROUPED),
+];
+
 /// The `weight_decode` tiers the forward decodes stored weights with on the device: fp8 tiles and MXFP4.
 fn decode_variants() -> [(&'static str, &'static str); 2] {
     let v = |fmt: kernels::template::DecodeFormat| kernels::template::interned("weight_decode", kernels::WEIGHT_DECODE, &[("FMT", fmt as u32)]).expect("weight_decode.wgsl has the FMT constant");
@@ -135,6 +148,11 @@ pub fn kernels() -> &'static [(&'static str, &'static str)] {
         let mut list: Vec<(&'static str, &'static str)> = KERNELS.iter().copied().chain(decode_variants()).chain(gemvs).collect();
         // the op façade ([`Ops`]) the many-row products of stored weights take under [`Numerics::Quant`]
         model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+        // the grouped expert forward over stored banks (an expert-parallel rank's resident share, `Model::preload_experts`)
+        model::ops::extend_kernel_list(&mut list, GROUPED_KERNELS);
+        model::ops::extend_kernel_list(&mut list, model::moe::GROUPED_TC_KERNELS);
+        model::ops::extend_kernel_list(&mut list, &model::moe::stored::kernels());
+        model::ops::extend_kernel_list(&mut list, model::moe::ROUTE_WEIGHT_KERNELS);
         list
     })
 }
@@ -388,7 +406,22 @@ pub struct Model<'g> {
     rope: RefCell<(usize, Rc<Vec<DeviceRope>>)>,
     /// The adapter whose corrections the dense linears add ([`Model::set_adapter`]).
     adapter: RefCell<Option<Rc<dyn LinearAdapter>>>,
+    /// The grouped expert forward's kernels.
+    grouped: GroupedExpertFwdIds,
+    /// Layers whose routed experts this device holds as one stored bank per projection ([`Model::preload_experts`]).
+    banks: RefCell<HashMap<usize, Rc<LayerBank>>>,
+    /// The stored-bank products' context (their tuned candidates, measured once), built with the first bank.
+    stored: OnceCell<StoredBankCtx>,
 }
+
+/// A layer's routed experts `first .. first + count` held as stored banks, `w1`, `w3`, `w2` each the experts' codes and
+/// scales back to back in expert order (`model::moe::StoredBank::Mxfp4`).
+struct LayerBank {
+    first: usize,
+    count: usize,
+    proj: [(DeviceBuffer, DeviceBuffer); 3],
+}
+
 
 /// A correction added to the output of a frozen linear: the adapter a training run (`train`) trains, applied by every
 /// product of the layer weight it names.
@@ -682,6 +715,19 @@ impl<'g> Model<'g> {
             crossover: RefCell::new(HashMap::new()),
             rope: RefCell::new((0, Rc::new(Vec::new()))),
             adapter: RefCell::new(None),
+            grouped: GroupedExpertFwdIds {
+                router_topk_compact: ki("router_topk_compact")?,
+                group_counts: ki("moe_group_counts")?,
+                scan_block: ki("scan_block")?,
+                scan_add: ki("scan_add")?,
+                perm_emit: ki("moe_group_perm_emit")?,
+                gather: ki("embed")?,
+                gemm_grouped: ki(model::moe::GroupedGemm::TensorCore.forward_slot())?,
+                silu_mul: ki("silu_mul")?,
+                combine: ki("moe_group_combine")?,
+            },
+            banks: RefCell::new(HashMap::new()),
+            stored: OnceCell::new(),
         })
     }
 
@@ -2200,17 +2246,22 @@ impl<'g> Model<'g> {
             if let Some(i) = (0..nr).find(|&i| expert_of(i) >= ne || ep.placement.owner(l, expert_of(i)) != me) {
                 return Err(format!("layer {l}: rank {me} received a row for expert {}, which it does not hold", meta[2 * i]));
             }
-            let mut order: Vec<usize> = (0..nr).collect();
-            order.sort_by_key(|&i| (expert_of(i), i));
-            let x_sorted = g.storage((nr * d) as u64);
-            self.gather_rows(run, &recv_x, &order.iter().map(|&i| i as u32).collect::<Vec<_>>(), &x_sorted, d);
-            let w_sorted = run.upload("pair weights", &order.iter().map(|&i| meta[2 * i + 1]).collect::<Vec<_>>());
-            let y_sorted = self.local_experts(run, l, &x_sorted, &w_sorted, &order.iter().map(|&i| expert_of(i)).collect::<Vec<_>>())?;
-            let mut inv = vec![0u32; nr];
-            for (pos, &i) in order.iter().enumerate() {
-                inv[i] = pos as u32;
+            let bank = self.banks.borrow().get(&l).cloned().filter(|_| self.quant().is_some());
+            if let Some(bank) = bank {
+                self.banked_experts(run, &bank, &recv_x, &meta, nr, &y_recv)?;
+            } else {
+                let mut order: Vec<usize> = (0..nr).collect();
+                order.sort_by_key(|&i| (expert_of(i), i));
+                let x_sorted = g.storage((nr * d) as u64);
+                self.gather_rows(run, &recv_x, &order.iter().map(|&i| i as u32).collect::<Vec<_>>(), &x_sorted, d);
+                let w_sorted = run.upload("pair weights", &order.iter().map(|&i| meta[2 * i + 1]).collect::<Vec<_>>());
+                let y_sorted = self.local_experts(run, l, &x_sorted, &w_sorted, &order.iter().map(|&i| expert_of(i)).collect::<Vec<_>>())?;
+                let mut inv = vec![0u32; nr];
+                for (pos, &i) in order.iter().enumerate() {
+                    inv[i] = pos as u32;
+                }
+                self.gather_rows(run, &y_sorted, &inv, &y_recv, d);
             }
-            self.gather_rows(run, &y_sorted, &inv, &y_recv, d);
         }
         run.flush();
         drop(local_range);
@@ -2265,6 +2316,18 @@ impl<'g> Model<'g> {
                 continue;
             }
             let names: Vec<String> = list.iter().flat_map(|&e| ["w1", "w3", "w2"].map(|p| format!("layers.{l}.ffn.experts.{e}.{p}.weight"))).collect();
+            // an expert-parallel rank holding its whole contiguous share of the layer keeps it as one stored bank per
+            // projection, for the grouped expert pass
+            let contiguous = list.windows(2).all(|w| w[1] == w[0] + 1);
+            if self.ep.is_some() && !device_bound && contiguous && (0..ne).filter(|&e| wanted(l, e)).count() == list.len() {
+                let bytes = self.bank_layer(l, &list, &names)?;
+                cache.used += bytes;
+                if keep_free > 0 {
+                    self.g.poll_wait();
+                    taken = taken.max((free0.saturating_sub(device_free()) / list.len() as u64).max(per));
+                }
+                continue;
+            }
             let mut parts: Vec<Option<Packed>> = (0..names.len()).map(|_| None).collect();
             self.w.packed_each(&names, self.threads, |j, pk| {
                 parts[j] = Some(pk.ok_or_else(|| format!("{}: a routed expert not stored as MXFP4", names[j]))?);
@@ -2288,7 +2351,68 @@ impl<'g> Model<'g> {
             }
         }
         let c = self.experts.borrow();
-        Ok((c.map.len(), c.used))
+        let banked: usize = self.banks.borrow().values().map(|b| b.count).sum();
+        Ok((c.map.len() + banked, c.used))
+    }
+
+    /// Read layer `l`'s experts `list` (contiguous, ascending; `names` their `w1`, `w3`, `w2` in that order) into one
+    /// stored bank per projection on the device, each expert at its slot as it arrives. Returns the banks' bytes.
+    fn bank_layer(&self, l: usize, list: &[usize], names: &[String]) -> Result<u64, String> {
+        let g = self.g;
+        // the stored-bank products measure their candidates once, outside any recorded step
+        self.stored.get_or_init(|| StoredBankCtx::new(g));
+        let (d, ff) = (self.cfg.dim as usize, self.cfg.moe_inter as usize);
+        let count = list.len();
+        // per projection: (rows n, columns k); MXFP4 codes n k / 2 bytes, E8M0 scales n k / 32 bytes an expert
+        let dims = [(ff, d), (ff, d), (d, ff)];
+        let proj: [(DeviceBuffer, DeviceBuffer); 3] = std::array::from_fn(|t| {
+            let (n, k) = dims[t];
+            (g.storage_uninit((count * n * k / 8) as u64), g.storage_uninit((count * n * k / 128) as u64))
+        });
+        self.w.packed_each(names, self.threads, |j, pk| {
+            let (slot, t) = (j / 3, j % 3);
+            let (n, k) = dims[t];
+            match pk {
+                Some(Packed::Mxfp4 { n: pn, k: pk_, payload, scales }) if pn == n && pk_ == k && payload.len() == n * k / 2 && scales.len() == n * k / 32 => {
+                    // offsets in 32-bit words
+                    g.write_bytes_at(&proj[t].0, (slot * payload.len() / 4) as u64, &payload[..]);
+                    g.write_bytes_at(&proj[t].1, (slot * scales.len() / 4) as u64, &scales[..]);
+                    Ok(())
+                }
+                _ => Err(format!("{}: a routed expert not stored as MXFP4 of {n} x {k}", names[j])),
+            }
+        })?;
+        let bytes = dims.iter().map(|&(n, k)| (count * (n * k / 2 + n * k / 32)) as u64).sum();
+        self.banks.borrow_mut().insert(l, Rc::new(LayerBank { first: list[0], count, proj }));
+        Ok(bytes)
+    }
+
+    /// This rank's experts of a banked layer over the `nr` rows it received (`x [nr, d]`, `meta` each row's expert and
+    /// routing weight): one grouped pass over the stored banks with the routing weight and the e4m3 fake-quant before
+    /// `w2` (the per-expert path's arithmetic, `model::moe::RouteWeight::BeforeDown`), each row's output into `y` in
+    /// received order.
+    fn banked_experts(&self, run: &mut Run, bank: &LayerBank, x: &DeviceBuffer, meta: &[f32], nr: usize, y: &DeviceBuffer) -> Result<(), String> {
+        let g = self.g;
+        let (d, ff) = (self.cfg.dim, self.cfg.moe_inter);
+        let mut gate = vec![0f32; nr * bank.count];
+        let mut seen = vec![false; bank.count];
+        for i in 0..nr {
+            let e = (meta[2 * i] as usize).checked_sub(bank.first).filter(|&e| e < bank.count).ok_or_else(|| format!("a row for expert {} outside the bank's {} .. {}", meta[2 * i], bank.first, bank.first + bank.count))?;
+            gate[i * bank.count + e] = meta[2 * i + 1];
+            seen[e] = true;
+        }
+        self.experts.borrow_mut().stats.hits += seen.iter().filter(|&&v| v).count() as u64;
+        let gb = run.upload("local gate", &gate);
+        let shape = MoeShape { rows: nr as u32, d_model: d, moe_ff: ff, n_experts: bank.count as u32, top_k: 1 };
+        let spec = self.glu_spec();
+        let scratch = GroupedExpertScratch::new_for(g, &shape, &spec);
+        let ctx = self.stored.get().expect("built with the first bank");
+        let b = |t: usize| GroupedBank::Stored(StoredExpertBank { w: &bank.proj[t].0, s: &bank.proj[t].1, format: StoredBank::Mxfp4, ctx });
+        let steps = expert_fwd_grouped_weighted(g, &self.grouped, (&spec, &self.k.glu), &shape, x, &gb, (b(0), Some(b(1)), b(2)), &scratch, RouteWeight::BeforeDown { quant: self.quant() }, y)?;
+        for st in steps {
+            run.push(st);
+        }
+        Ok(())
     }
 }
 
