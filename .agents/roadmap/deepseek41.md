@@ -99,8 +99,33 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   per token: the selected experts); host peak RSS 8-10 GiB, device peak 5.8 GiB streamed, 30.6 GiB resident.
   Storage reads run about 3x the bytes used: the shards are memory-mapped and readahead pulls neighbouring experts
   (knowledge 651).
-- Next: read routed experts with exact-range reads instead of the map (the 3x storage amplification is the decode
-  token's cost), keep selected experts on the device across tokens within the budget, the VL scenario (vision tower and
+- DS-35 done (decode on one GPU, storage): `Weights` reads every tensor and Engram row as its exact byte range with
+  direct positioned reads (`checkpoint::pio::RangeReader`, `Reads::Direct`; `Reads::Buffered` / `Reads::Mapped`
+  selectable), the next streamed layer's dense weights are read on a prefetch thread while the current one runs and
+  the call's Engram rows on their own thread, selected experts are read in parallel and run in expert order as they
+  arrive (summation order unchanged), kept layers stay on the device as stored (fp8 tiles decoded each call: every
+  dense layer in 6.9 GB instead of 26 GiB f32), and selected experts stay on the device as stored across calls in an
+  expert cache keyed by (layer, expert) (`Model::set_expert_cache(bytes, ExpertEviction::{Lru, Lfu})`). Budgets are
+  parameters; the whole-model test plans them from the device's free memory (`gpu_core::capacity`, plus the
+  allocator's released bytes) less the streamed run's peak as the working set. Parity unchanged (tiny 2,901 taps; 4
+  layers router rows fp32 0 / quant 11 of 100; whole model fp32 2 of 1,000 at exact ties, quant 299 vs the reference's
+  315, greedy 6 of 7). Measured on one A100 80GB, 32-core job, Lustre, quant, no taps (before: DS-34):
+  | run | prefill s/token | decode s/token | asked / storage GB per decode token | host peak RSS | device peak |
+  |---|---|---|---|---|---|
+  | DS-34 streamed (mapped) | 6.2 | 28.0 | 11.7 used / 36 read | 9.6 GiB | 5.8 GiB |
+  | DS-34 26 GiB layers kept (mapped) | 6.5 | 18-19 | 4.5 used / 22 read | 8.3 GiB | 30.6 GiB |
+  | streamed, direct reads | 1.02 | 5.24 | 11.72 / 11.72 (`rchar`) | 5.5 GiB | 4.0 GiB |
+  | planned: 6.7 GiB layers + 55.3 GiB expert cache (3,160 experts), LRU | 0.81 | 2.33 (30 steps) | 1.18 / 1.18 | 5.9 GiB | 65.9 GiB |
+  | same, LFU | 0.80 | 2.32 | 1.18 / 1.18 | 5.9 GiB | 65.9 GiB |
+  | same, buffered reads (`FADV_RANDOM`) | 3.00 | 17.9 (6 steps) | 1.53 / 45.9 `read_bytes` | 5.9 GiB | 51.7 GiB |
+  The cache holds 65-90% of a step's 240 selected experts after the 19-token prefill (156-218 hits; 92 at a topic
+  change); LRU and LFU hit identically over 30 steps (the cache is a fifth of all experts and rarely evicts in so few
+  steps). Direct reads deliver about 2.2-2.9 GB/s. Buffered positioned reads on Lustre read 30x the bytes asked
+  (knowledge 652). A cached decode step costs about 1.9 s besides its reads (2.1 s at 0.58 GB read): compute and
+  per-layer synchronization (40 router read-backs, a submit per expert, f32 GEMVs over decoded weights), not storage.
+- Next: profile the cached decode step's 1.9 s that is not storage (nsys: router read-backs, per-expert submits, the
+  f32 `matmul` GEMVs over decoded fp8/fp4 weights against the fp8/fp4 weight GEMM candidates), an eviction policy
+  measured over a longer served trace, the VL scenario (vision tower and
   aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head (`mtp.*`, spec goldens
   `spec.*`), serving.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,

@@ -15,3 +15,8 @@ touches, so the next token faults the same pages in again.
 **Rule:** when a forward streams sparse slices of a checkpoint larger than the page cache it can keep, measure
 storage bytes against bytes used before optimising compute, and read the slices with exact-range reads (or advise the
 map random and drop ranges after use) instead of faulting them through a map.
+
+**Measured fix (DS-35):** with each tensor read as its exact range by direct positioned reads
+(`checkpoint::pio::RangeReader`, `deepseek41::weights::Reads::Direct`), the bytes asked of the file system equal the
+bytes used (11.72 GB per streamed decode token for 11.71 GB decoded) and the streamed decode step went from 28 s to
+5.2 s (about 2.2 GB/s from Lustre on 16 reader threads). Buffered positioned reads did not fix it: see #652.
