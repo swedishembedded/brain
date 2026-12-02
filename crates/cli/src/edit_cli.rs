@@ -47,6 +47,8 @@ brain edit BASE --fold ADAPTER --out DIR
                      earlier ones in place (default 0: all at once).
   --target-steps N   steps of the representation search at most (default 80;
                      a converged association stops early).
+  --rows N           sequences per batch (default 16): more keeps the card
+                     busier on many associations, at the price of memory.
   --target-margin P  the probability every target token of every searched
                      sequence must reach before an insertion's search stops
                      (default 0.9).
@@ -84,6 +86,7 @@ struct Args {
     target_steps: Option<u32>,
     target_clamp: Option<f32>,
     target_margin: Option<f64>,
+    rows: Option<u32>,
     models_dir: Option<String>,
     merge: bool,
     donor: Option<String>,
@@ -116,6 +119,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--group" => a.group = Some(number(&need(&mut i, "--group")?, "--group")?),
             "--target-steps" => a.target_steps = Some(number(&need(&mut i, "--target-steps")?, "--target-steps")?),
             "--target-clamp" => a.target_clamp = Some(number(&need(&mut i, "--target-clamp")?, "--target-clamp")?),
+            "--rows" => a.rows = Some(number(&need(&mut i, "--rows")?, "--rows")?),
             "--target-margin" => a.target_margin = Some(number(&need(&mut i, "--target-margin")?, "--target-margin")?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
@@ -169,6 +173,9 @@ fn editor(a: &Args) -> brain::ModelEditor {
     }
     if let Some(m) = a.target_margin {
         e = e.target_margin(m);
+    }
+    if let Some(r) = a.rows {
+        e = e.rows(r);
     }
     if let Some(d) = &a.models_dir {
         e = e.models_dir(d.clone());

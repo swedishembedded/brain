@@ -74,8 +74,8 @@ pub const ADAPTER_FILE: &str = "adapter.safetensors";
 /// The second-moment file an edit writes.
 pub const STATISTICS_FILE: &str = "statistics.safetensors";
 
-/// Rows of the batch the base is built for: the target search's sequences are short, so a batch of 16 keeps the
-/// card busy without a large activation footprint.
+/// Rows of the batch the base is built for unless [`ModelEditor::rows`] says otherwise: the target search's
+/// sequences are short, so a batch of 16 keeps the card busy without a large activation footprint.
 const ROWS: u32 = 16;
 /// Tokens per preserved row.
 const PRESERVED_ROW: usize = 128;
@@ -314,6 +314,7 @@ pub struct ModelEditor {
     statistics: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     settings: Settings,
+    rows: u32,
     device: Device,
 }
 
@@ -335,7 +336,7 @@ pub struct ModelEditorOutcome {
 impl ModelEditor {
     /// An edit of `base` (a model id or a checkpoint path).
     pub fn from_pretrained(base: impl Into<String>) -> ModelEditor {
-        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), device: Device::default() }
+        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: ROWS, device: Device::default() }
     }
 
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
@@ -413,6 +414,13 @@ impl ModelEditor {
         self
     }
 
+    /// Sequences per batch the base is built for (default 16): more keeps a card busier on many associations at the
+    /// price of activation memory.
+    pub fn rows(mut self, rows: u32) -> Self {
+        self.rows = rows.max(1);
+        self
+    }
+
     pub fn device(mut self, device: Device) -> Self {
         self.device = device;
         self
@@ -463,9 +471,9 @@ impl ModelEditor {
         let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
         fits_a_card(&open, &set)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
-        let opts = model::FitOpts { batch_size: ROWS, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
+        let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let settings = Settings { prefixes, ..self.settings.clone() };
-        let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: ROWS as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
+        let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: self.rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
         let job = crate::chat_trainer::EditJob { base: &open, opts: &opts, request };
         let edited = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
 
