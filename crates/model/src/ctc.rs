@@ -196,6 +196,9 @@ fn peak_confidences(logits: &[f32], t: usize, k: usize, labels: &[u32]) -> Vec<f
 /// `k` classes and labels of up to `l_max` classes.
 pub struct CtcLoss {
     kernel: usize,
+    /// Logits (and the gradient) are `[n, k, t]`, a conv head's `[N, K, 1, T]`,
+    /// rather than `[n, t, k]`.
+    pub channels_first: bool,
     pub n: u32,
     pub t: u32,
     pub k: u32,
@@ -211,11 +214,12 @@ pub struct CtcLoss {
 }
 
 impl CtcLoss {
-    pub fn new(gpu: &Gpu, n: u32, t: u32, k: u32, l_max: u32) -> Result<CtcLoss, String> {
+    pub fn new(gpu: &Gpu, n: u32, t: u32, k: u32, l_max: u32, channels_first: bool) -> Result<CtcLoss, String> {
         let kernel = gpu.kernel_index("ctc_loss").ok_or("this device was built without the ctc_loss kernel")?;
         let sw = (2 * l_max + 1) as u64;
         Ok(CtcLoss {
             kernel,
+            channels_first,
             n,
             t,
             k,
@@ -259,7 +263,7 @@ impl CtcLoss {
         gpu.step(
             self.kernel,
             &[logits, &self.labels, &self.lens, &self.loss, &self.grad, &self.alpha, &self.beta],
-            &[self.n, self.t, self.k, self.l_max, gpu_core::f(scale)],
+            &[self.n, self.t, self.k, self.l_max, gpu_core::f(scale), self.channels_first as u32],
             self.n,
         )
     }
@@ -341,13 +345,24 @@ mod tests {
         let labels = vec![vec![1u32, 2, 2, 4], vec![3], vec![1, 1, 1, 1], vec![]];
         let frames = vec![9u32, 6, 5, 9];
         let z = logits((n * t * k) as usize, 1, 5);
-        let loss = CtcLoss::new(&gpu, n, t, k, l_max).unwrap();
-        loss.set_targets(&gpu, &labels, &frames).unwrap();
-        let zb = gpu.storage(z.len() as u64);
-        gpu.write_f32(&zb, &z);
-        gpu.submit(&[], &[loss.step(&gpu, &zb, 0.5)]);
-        let got_loss = gpu.read(&loss.loss, n as usize);
-        let got_grad = gpu.read(&loss.grad, (n * t * k) as usize);
+        // The same logits laid out [n, k, t] must give the same loss and the transposed gradient.
+        let transpose = |v: &[f32], rows: usize, cols: usize| -> Vec<f32> {
+            v.chunks(rows * cols).flat_map(|m| (0..cols).flat_map(move |c| (0..rows).map(move |r| m[r * cols + c]))).collect()
+        };
+        let run = |channels_first: bool| {
+            let loss = CtcLoss::new(&gpu, n, t, k, l_max, channels_first).unwrap();
+            loss.set_targets(&gpu, &labels, &frames).unwrap();
+            let input = if channels_first { transpose(&z, t as usize, k as usize) } else { z.clone() };
+            let zb = gpu.storage(z.len() as u64);
+            gpu.write_f32(&zb, &input);
+            gpu.submit(&[], &[loss.step(&gpu, &zb, 0.5)]);
+            let grad = gpu.read(&loss.grad, (n * t * k) as usize);
+            (gpu.read(&loss.loss, n as usize), if channels_first { transpose(&grad, k as usize, t as usize) } else { grad })
+        };
+        let (got_loss, got_grad) = run(false);
+        let (cf_loss, cf_grad) = run(true);
+        assert_eq!(got_loss, cf_loss);
+        assert_eq!(got_grad, cf_grad);
         for i in 0..n as usize {
             let base = i * (t * k) as usize;
             let f = frames[i] as usize;

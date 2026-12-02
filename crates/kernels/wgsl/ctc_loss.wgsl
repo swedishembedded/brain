@@ -10,7 +10,8 @@
 // @quant none
 // @dtype f32
 //
-// logits[n, t, k] (k = 0 is the blank) for t < input_len(n); labels[n, l] are
+// logits[n, t, k] (k = 0 is the blank; [n, k, t] when p.chan_first is 1, the
+// layout of a conv head's [N, K, 1, T] output) for t < input_len(n); labels[n, l] are
 // class ids stored as f32, label_len(n) of them; lens[2n] = input_len,
 // lens[2n+1] = label_len. alpha/beta are [n, t, 2*l_max+1] scratch.
 //
@@ -30,6 +31,7 @@ struct Params {
     k: u32,
     l_max: u32,
     scale: f32,
+    chan_first: u32,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -42,6 +44,12 @@ struct Params {
 @group(0) @binding(7) var<storage, read_write> beta:   array<f32>;
 
 const NEG: f32 = -1.0e30;
+
+// Index of (t, c) in sequence n's slab of logits / grad.
+fn at(n: u32, t: u32, c: u32) -> u32 {
+    if (p.chan_first == 1u) { return n * p.t_max * p.k + c * p.t_max + t; }
+    return n * p.t_max * p.k + t * p.k + c;
+}
 
 fn lse(a: f32, b: f32) -> f32 {
     let m = max(a, b);
@@ -58,22 +66,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     let ln = min(u32(lens[2u * n + 1u]), p.l_max);
     let s_len = 2u * ln + 1u;
     let sw = 2u * p.l_max + 1u;
-    let zb = n * p.t_max * p.k;
     let ab = n * p.t_max * sw;
 
     // Log-softmax of every used frame into grad (overwritten with the gradient below).
     for (var t = 0u; t < p.t_max; t = t + 1u) {
-        let row = zb + t * p.k;
         if (t >= tn) {
-            for (var c = 0u; c < p.k; c = c + 1u) { grad[row + c] = 0.0; }
+            for (var c = 0u; c < p.k; c = c + 1u) { grad[at(n, t, c)] = 0.0; }
             continue;
         }
-        var m = logits[row];
-        for (var c = 1u; c < p.k; c = c + 1u) { m = max(m, logits[row + c]); }
+        var m = logits[at(n, t, 0u)];
+        for (var c = 1u; c < p.k; c = c + 1u) { m = max(m, logits[at(n, t, c)]); }
         var acc = 0.0;
-        for (var c = 0u; c < p.k; c = c + 1u) { acc = acc + exp(logits[row + c] - m); }
+        for (var c = 0u; c < p.k; c = c + 1u) { acc = acc + exp(logits[at(n, t, c)] - m); }
         let lz = m + log(acc);
-        for (var c = 0u; c < p.k; c = c + 1u) { grad[row + c] = logits[row + c] - lz; }
+        for (var c = 0u; c < p.k; c = c + 1u) { grad[at(n, t, c)] = logits[at(n, t, c)] - lz; }
     }
     if (tn == 0u) {
         loss[n] = -1.0;
@@ -85,7 +91,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
         for (var s = 0u; s < s_len; s = s + 1u) {
             var cls = 0u;
             if ((s & 1u) == 1u) { cls = u32(labels[n * p.l_max + s / 2u]); }
-            let e = grad[zb + t * p.k + cls];
+            let e = grad[at(n, t, cls)];
             var a = NEG;
             if (t == 0u) {
                 if (s < 2u) { a = e; }
@@ -115,18 +121,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
                 if (s + 2u >= s_len) { b = 0.0; }
             } else {
                 let nxt = ab + (t + 1u) * sw;
-                let er = zb + (t + 1u) * p.k;
                 var cls = 0u;
                 if ((s & 1u) == 1u) { cls = u32(labels[n * p.l_max + s / 2u]); }
-                var acc = beta[nxt + s] + grad[er + cls];
+                var acc = beta[nxt + s] + grad[at(n, t + 1u, cls)];
                 if (s + 1u < s_len) {
                     var c1 = 0u;
                     if (((s + 1u) & 1u) == 1u) { c1 = u32(labels[n * p.l_max + (s + 1u) / 2u]); }
-                    acc = lse(acc, beta[nxt + s + 1u] + grad[er + c1]);
+                    acc = lse(acc, beta[nxt + s + 1u] + grad[at(n, t + 1u, c1)]);
                 }
                 if (s + 2u < s_len && ((s + 2u) & 1u) == 1u) {
                     let c2 = u32(labels[n * p.l_max + (s + 2u) / 2u]);
-                    if (c2 != cls) { acc = lse(acc, beta[nxt + s + 2u] + grad[er + c2]); }
+                    if (c2 != cls) { acc = lse(acc, beta[nxt + s + 2u] + grad[at(n, t + 1u, c2)]); }
                 }
                 b = acc;
             }
@@ -137,7 +142,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     if (logp <= NEG * 0.5) {
         loss[n] = -1.0;
         for (var t = 0u; t < tn; t = t + 1u) {
-            for (var c = 0u; c < p.k; c = c + 1u) { grad[zb + t * p.k + c] = 0.0; }
+            for (var c = 0u; c < p.k; c = c + 1u) { grad[at(n, t, c)] = 0.0; }
         }
         return;
     }
@@ -145,14 +150,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 
     // Gradient: softmax minus the posterior occupancy of each class.
     for (var t = 0u; t < tn; t = t + 1u) {
-        let row = zb + t * p.k;
-        for (var c = 0u; c < p.k; c = c + 1u) { grad[row + c] = exp(grad[row + c]); }
+        for (var c = 0u; c < p.k; c = c + 1u) { grad[at(n, t, c)] = exp(grad[at(n, t, c)]); }
         for (var s = 0u; s < s_len; s = s + 1u) {
             var cls = 0u;
             if ((s & 1u) == 1u) { cls = u32(labels[n * p.l_max + s / 2u]); }
             let g = alpha[ab + t * sw + s] + beta[ab + t * sw + s] - logp;
-            if (g > NEG * 0.5) { grad[row + cls] = grad[row + cls] - exp(g); }
+            if (g > NEG * 0.5) { grad[at(n, t, cls)] = grad[at(n, t, cls)] - exp(g); }
         }
-        for (var c = 0u; c < p.k; c = c + 1u) { grad[row + c] = grad[row + c] * p.scale; }
+        for (var c = 0u; c < p.k; c = c + 1u) { grad[at(n, t, c)] = grad[at(n, t, c)] * p.scale; }
     }
 }
