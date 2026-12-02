@@ -871,7 +871,7 @@ fn moe_ep_bwd_measure_arithmetic(rank: usize, ctx: &JobContext, gpu: &Gpu, arith
 /// E8M0 scale per 32, as DeepSeek V4.1 stores its routed experts), the forward and the backward through the frozen banks
 /// (input and routing gradients), each on the stored-bank candidates the device's tuned table chose. Prints one JSON line;
 /// a measurement, not a check: `it nccl_job::measure_moe_ep_stored --ignored --nocapture` (release).
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on a node with four cards"]
 fn measure_moe_ep_stored() {
     let world = 4;

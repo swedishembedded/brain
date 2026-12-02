@@ -195,7 +195,7 @@ fn max_rel(want: &[f32], got: &[f32]) -> f32 {
 
 /// The forward and the frozen backward over stored banks, on the native candidates (where the device has them) and on the
 /// portable path, agree with the decoded banks' reference arithmetic to a few bf16 steps of the outputs' scale.
-#[test]
+#[brain_testutil::test]
 fn the_stored_bank_passes_match_the_decoded_banks() {
     let g = gpu_core::testgpu::dev(pipes());
     let specs = [(GluSpec::default(), 0x5701u64), (GluSpec { act: GatedAct::Clamped { limit: 7.0 }, layout: GluLayout::Concat }, 0x5702)];

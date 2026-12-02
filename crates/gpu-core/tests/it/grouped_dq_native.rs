@@ -13,7 +13,7 @@
 //! time every alternative at the DeepSeek-V4.1 routed-expert shape.
 //!
 //! ```text
-//! BRAIN_TEST_DEVICE=gpu0 cargo test --release --offline -p brain-gpu-core --test it -- grouped_dq_native --nocapture --include-ignored
+//! cargo test --release --offline -p brain-gpu-core --test it -- grouped_dq_native --nocapture --include-ignored --device gpu0 --backend cuda
 //! ```
 
 use gpu_core::{Gpu, NativeVerdict, StoredBank, GROUPED_TC_SLOTS};
@@ -46,7 +46,7 @@ fn has_candidates(gpu: &Gpu) -> bool {
 
 /// Every candidate of both directions and both formats, and the portable path, is admitted on ragged rounds; a device at the
 /// candidates' floor offers a native candidate for each.
-#[test]
+#[brain_testutil::test]
 fn every_stored_bank_candidate_is_admitted_against_the_f64_product() {
     let gpu = gpu_core::testgpu::dev(kernels());
     // (experts, rows an expert, k, n): one row an expert, sub-tile edges, a weight of no whole 128-row tile, deep k.
@@ -69,7 +69,7 @@ fn every_stored_bank_candidate_is_admitted_against_the_f64_product() {
 }
 
 /// The MXFP4 GEMV's native twins and the WGSL kernel agree with the f64 product at every row capacity.
-#[test]
+#[brain_testutil::test]
 fn every_mxfp4_gemv_candidate_is_admitted_against_the_f64_product() {
     let gpu = gpu_core::testgpu::dev(kernels());
     for m in [1, 2, 3, 4, 5, 8] {
@@ -93,7 +93,7 @@ const HBM_ROOF_GBS: f64 = 1768.0;
 /// The per-GEMM rates at the DeepSeek-V4.1 routed-expert shape (hidden 5120, expert width 2304, MXFP4 experts) of one
 /// expert-parallel rank of four (96 experts), at 1, 8, 32 and 256 rows an expert (a decode step, batched decode, a prefill
 /// or training round): every alternative, its TFLOP/s and stored-bank GB/s and their fractions of the roofs.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on the card to grade"]
 fn time_the_stored_bank_gemms_at_the_v41_shape() {
     let gpu = gpu_core::testgpu::dev(kernels());
@@ -124,7 +124,7 @@ fn time_the_stored_bank_gemms_at_the_v41_shape() {
 }
 
 /// The MXFP4 decode GEMV at one expert's projections and the dense widths: every alternative's GB/s of the stored weight.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on the card to grade"]
 fn time_the_mxfp4_gemv_at_the_v41_shapes() {
     let gpu = gpu_core::testgpu::dev(kernels());
