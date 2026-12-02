@@ -264,6 +264,24 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   indexer and compressor dispatches as batched kernels); the GEMV crossover as a `native_tune` class boundary instead of
   `Model::gemv_serves`; expert-cache budgets as `memauth` grants; catalog / `llmserve` registration of `Engine`; device
   top-k for the head.
+- DS-40 done (the quant envelope over seeds): on main the whole-model quant parity failed with the native kernels
+  (`decode.0/layers.22.hc_attn.post` 1 - cosine 4.40x the perturbed twin's, `decode.0/layers.39.hc_ffn.comb` 4.42x;
+  router rows 312 of 1,000, the twin 315) and passed on the portable ones (278). Not a kernel defect: on the release's
+  weights and the goldens' activations (layers 22 and 39, `products_real::the_products_of_stored_weights_are_their_f64_sums_on_real_weights`,
+  ignored probe) every decode product is its f64 sum within 0.13-0.68 fp32 floors on the tuned native GEMVs
+  (`matmul_fp8_gemv_m1`, `matmul_mxfp4_gemv_m1`, chosen by the A100's table for every MXFP4 class) and 0.19-1.27 on the
+  WGSL kernels, the 19-row prefill products (op façade, bf16 rows, `portable_bf16_gemm` = `matmul_fp8_dq_mma_o2` bit for
+  bit) within 0.8-20 floors of `k` 1,280-8,192, and the fp32 run's per-family deviation is the same with either kernel set
+  (native/portable median 0.92 prefill, 1.06 decode). The envelope was the noise: the dumper's `--perturb-seed` made 4 more
+  quant twins (seeds 20261203-06, `perturbed-s<seed>/` beside `perturbed/`; 12-15 min and 69-72 GiB RSS each on 16 threads,
+  four 1-GPU jobs side by side): router rows 307-315, a family's 1 - cosine up to 5.9x apart between seeds (median 1.6x),
+  and the reference gated against one other twin at 4x fails in 9 of 20 ordered pairs (`decode.0/layers.39.hc_ffn.comb` at
+  4.1x and 5.9x). The quant gate now takes per family the extreme over every twin in the goldens (knowledge 653; `tools/goldens/deepseek41_twin_spread.py` measures the spread); leaving
+  any one of the 5 out and gating it against the other 4 passes all 5. The fp32 gate is unchanged (`perturbed/`). One
+  A100, whole model: native quant router rows 312 (twins 307-315), worst family 2.5x the envelope (`hc_attn.post`
+  decode), above all 5 twins in 22 of 110 families; portable 278, worst 1.7x, above all 5 in 5 families; both pass, fp32 2
+  of 1,000 at the exact ties. The expert-parallel parity takes the same gate (`forward_ep` calls the same `parity`), not
+  re-run here.
 - Next: expert parallelism: dense layers placed by the planner rather
   than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
   layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer

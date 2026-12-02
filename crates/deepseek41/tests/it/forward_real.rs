@@ -41,8 +41,16 @@
 //! hash ids exactly (over all 40 layers: until a router has chosen other experts, reported after), and a different greedy token only where the reference's top-2
 //! margin is within twice the logits' deviation. Without the perturbed goldens the quant run's continuous taps are
 //! reported, not gated (a visible skip).
+//!
+//! One twin is one sample of a chaotic process, and a family's figure is an extreme over up to 240 taps of a few elements
+//! (`hc_attn.post` has 4, `hc_ffn.comb` 16), so it moves by up to 6x between seeds: over all 40 layers the reference
+//! gated against one other twin by these rules fails in 9 of 20 ordered pairs of 5 twins (`decode.0/layers.39.hc_ffn.comb`
+//! at 4.1x and 5.9x, the family brain was failed on). So the quant run's envelope is taken over every twin the goldens
+//! hold: `perturbed/` and each `perturbed-s<seed>/` beside it (the dumper's `--perturb-seed`, quant run only), per family
+//! the largest deviation and smallest cosine any twin shows, in router rows the most any twin differs by (knowledge 653).
+//! Leaving any one of the 5 twins out and gating it against the other 4 passes all 5. The fp32 run keeps `perturbed/`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -59,8 +67,9 @@ const DUMPER: &str = "tools/goldens/deepseek41_dump_reference_real.py";
 /// fp32 run: every non-exact tap, `max |got - want| / max(1, max |want|)`.
 const TOL_FP32: f32 = 1e-3;
 /// quant run: how far past the reference's own perturbed envelope brain may be, per tap family (max error, 1 - cosine)
-/// and in router rows with another expert set. The envelope is one sample of a chaotic process, so a family's figure
-/// varies between samples; the observed worst ratio is 2.1 (`layers.3.hc_attn.comb`, 1 - cosine), the median about 1.
+/// and in router rows with another expert set. The envelope is a sample of a chaotic process, so a family's figure
+/// varies between samples: 4 layers, one twin, worst ratio 2.1 (`layers.3.hc_attn.comb`, 1 - cosine), median about 1;
+/// 40 layers, a family's `1 - cosine` varies up to 5.9x over 5 seeds (median 1.6x), hence the envelope over every twin.
 const ENVELOPE_FACTOR: f64 = 4.0;
 /// Greedy decode steps the timing runs take past the goldens' phases, so the expert cache is measured over more than
 /// six steps.
@@ -163,6 +172,88 @@ pub(crate) fn phases(taps: &HashMap<String, StTensor>) -> Vec<(String, Vec<u32>)
     }).collect()
 }
 
+/// The reference's perturbed twins of run `mode` under `dir`: `perturbed/` (the dumper's default seed), and with `seeds`
+/// every `perturbed-s<seed>/` beside it, each `(label, golden file)`. A twin's manifest must record the same perturbation
+/// size and layers as `perturbed/`'s and a seed of its own (a copy of one twin would narrow the spread it measures).
+fn twins(dir: &Path, mode: &str, seeds: bool) -> Vec<(String, PathBuf)> {
+    let manifest = |d: &Path| -> Option<serde_json::Value> { std::fs::read(d.join("manifest.json")).ok().map(|b| serde_json::from_slice(&b).unwrap_or_else(|e| panic!("{}: {e}", d.display()))) };
+    let base = dir.join("perturbed");
+    if !base.join(mode).join("text.safetensors").is_file() {
+        return Vec::new();
+    }
+    let mut out = vec![("perturbed".to_string(), base.join(mode).join("text.safetensors"))];
+    if !seeds {
+        return out;
+    }
+    let m0 = manifest(&base).unwrap_or_else(|| panic!("{}: no manifest.json", base.display()));
+    let mut seen = vec![m0["seeds"]["perturbation"].clone()];
+    let mut more: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.strip_prefix("perturbed-s").is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| dir.join(n).join(mode).join("text.safetensors").is_file())
+        .map(|n| (n.clone(), dir.join(&n).join(mode).join("text.safetensors")))
+        .collect();
+    more.sort();
+    for (label, path) in more {
+        let d = dir.join(&label);
+        let m = manifest(&d).unwrap_or_else(|| panic!("{}: no manifest.json", d.display()));
+        for key in ["perturb_ulps", "layers", "evict_experts"] {
+            assert_eq!(m[key], m0[key], "{}: {key} differs from perturbed/'s", d.display());
+        }
+        let seed = m["seeds"]["perturbation"].clone();
+        assert_eq!(seed.to_string(), label["perturbed-s".len()..], "{}: its manifest records seed {seed}", d.display());
+        assert!(!seen.contains(&seed), "{}: seed {seed} already sampled", d.display());
+        seen.push(seed);
+        out.push((label, path));
+    }
+    out
+}
+
+/// A tap family and phase kind, as [`Report`] keys them.
+type Key = (String, &'static str);
+
+/// The reference's deviation from itself over its perturbed twins ([`twins`]), per tap family: the largest worst error and
+/// the smallest cosine any twin shows, and each twin's own figures (printed as the spread, with how many twins brain's
+/// figure exceeds).
+struct Envelope {
+    worst: BTreeMap<Key, f32>,
+    cos: BTreeMap<Key, f64>,
+    each: Vec<(BTreeMap<Key, f32>, BTreeMap<Key, f64>)>,
+}
+
+impl Envelope {
+    fn over(reports: &[Report]) -> Envelope {
+        let mut env = Envelope { worst: BTreeMap::new(), cos: BTreeMap::new(), each: Vec::new() };
+        for r in reports {
+            let w: BTreeMap<Key, f32> = r.worst.iter().map(|(k, v)| (k.clone(), v.0)).collect();
+            let c: BTreeMap<Key, f64> = r.cos.iter().map(|(k, v)| (k.clone(), v.0)).collect();
+            for (k, v) in &w {
+                let e = env.worst.entry(k.clone()).or_insert(0.0);
+                *e = e.max(*v);
+            }
+            for (k, v) in &c {
+                let e = env.cos.entry(k.clone()).or_insert(2.0);
+                *e = e.min(*v);
+            }
+            env.each.push((w, c));
+        }
+        env
+    }
+
+    /// With more than one twin: each twin's `1 - cosine` (smallest to largest) and how many of them brain's `1 - c`
+    /// exceeds.
+    fn spread(&self, key: &Key, c: f64) -> String {
+        if self.each.len() < 2 {
+            return String::new();
+        }
+        let mut v: Vec<f64> = self.each.iter().filter_map(|(_, cs)| cs.get(key).map(|x| 1.0 - x)).collect();
+        v.sort_by(f64::total_cmp);
+        let past = v.iter().filter(|&&x| 1.0 - c > x).count();
+        format!(" | twins 1-cos [{}], brain past {past} of {}", v.iter().map(|x| format!("{x:.2e}")).collect::<Vec<_>>().join(" "), v.len())
+    }
+}
+
 /// Both runs of the scenario with every tap compared against the goldens in `dir` (the module doc's gates).
 /// `fp32_envelope` (the whole model): the fp32 run's router rows and continuous taps are held to the perturbed
 /// reference's envelope instead of exactly / to `TOL_FP32`, and in both runs an index list or mask is compared exactly
@@ -177,14 +268,16 @@ pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp3
             continue;
         }
         let taps = brain_testutil::parity::load(&path);
-        // the reference against itself with its embedding moved by up to 32 f32 ulps (`--perturb-ulps 32`)
-        let perturbed_path = dir.join(format!("perturbed/{mode}/text.safetensors"));
-        let perturbed = perturbed_path.is_file().then(|| brain_testutil::parity::load(&perturbed_path));
         let quant = numerics == Numerics::Quant;
+        // the reference against itself with its embedding moved by up to 32 f32 ulps (`--perturb-ulps 32`): `perturbed/`,
+        // and under quant every further seed's twin (`perturbed-s<seed>/`, [`twins`])
+        let perturbed_path = dir.join(format!("perturbed/{mode}/text.safetensors"));
+        let twins: Vec<(String, HashMap<String, StTensor>)> = twins(dir, mode, quant).into_iter().map(|(label, p)| (label, brain_testutil::parity::load(&p))).collect();
         let enveloped = quant || fp32_envelope;
         let mut report = Report::new(if enveloped { f32::INFINITY } else { TOL_FP32 });
-        let mut envelope = Report::new(f32::INFINITY);
-        let (mut router_total, mut router_diff, mut envelope_router_diff) = (0usize, Vec::new(), 0usize);
+        let mut envelopes: Vec<Report> = twins.iter().map(|_| Report::new(f32::INFINITY)).collect();
+        let (mut router_total, mut router_diff) = (0usize, Vec::new());
+        let mut envelope_router_diffs = vec![0usize; twins.len()];
         // which routing differs upstream of a list: an index list or mask downstream of a router row that chose
         // other experts is compared exactly only where every router so far agreed
         let mut routed_apart = false;
@@ -239,9 +332,9 @@ pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp3
                         }
                     }
                     routed_apart |= !diff.is_empty();
-                    if let Some(re) = &perturbed {
+                    for (((_, re), envelope), d) in twins.iter().zip(envelopes.iter_mut()).zip(envelope_router_diffs.iter_mut()) {
                         let (ri, mut rw) = (want_of(re, phase, &format!("{base}.gate.indices_sorted")).unwrap(), want_of(re, phase, name).unwrap());
-                        envelope_router_diff += router_rows(&ri, &wi, &mut rw, &want, k).len();
+                        *d += router_rows(&ri, &wi, &mut rw, &want, k).len();
                         envelope.see(phase, name, &rw, &want);
                     }
                     report.see(phase, name, &v, &want);
@@ -256,8 +349,10 @@ pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp3
                     return;
                 }
                 report.see(phase, name, &v, &want);
-                if let Some(rv) = perturbed.as_ref().and_then(|re| want_of(re, phase, name)) {
-                    envelope.see(phase, name, &rv, &want);
+                for ((_, re), envelope) in twins.iter().zip(envelopes.iter_mut()) {
+                    if let Some(rv) = want_of(re, phase, name) {
+                        envelope.see(phase, name, &rv, &want);
+                    }
                 }
             };
             let t1 = Instant::now();
@@ -289,10 +384,13 @@ pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp3
             devmem.map_or("not accounted".to_string(), |u| format!("{:.2} GiB", gib(u.peak_live)))
         );
         println!("  {mode}: smallest router margin {min_margin:.3e} at {min_at}");
+        // the envelope: per family the largest deviation and smallest cosine over the twins, in router rows their most
+        let envelope = Envelope::over(&envelopes);
+        let envelope_router_diff = envelope_router_diffs.iter().copied().max().unwrap_or(0);
         println!(
             "  {mode}: router rows with another expert set: {} of {router_total} (the reference against itself perturbed: {})",
             router_diff.len(),
-            if perturbed.is_some() { envelope_router_diff.to_string() } else { "not recorded".into() }
+            if !twins.is_empty() { twins.iter().zip(&envelope_router_diffs).map(|((l, _), d)| format!("{d} ({l})")).collect::<Vec<_>>().join(", ") } else { "not recorded".into() }
         );
         for d in router_diff.iter().take(40) {
             println!("    {d}");
@@ -303,8 +401,8 @@ pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp3
         for (key, (e, at)) in &report.worst {
             let (c, _) = report.cos.get(key).cloned().unwrap_or((1.0, String::new()));
             let env = match (envelope.worst.get(key), envelope.cos.get(key)) {
-                (Some((ee, _)), Some((ec, _))) => format!(" | reference perturbed: {ee:.3e}, cos {ec:.7}"),
-                (Some((ee, _)), None) => format!(" | reference perturbed: {ee:.3e}"),
+                (Some(ee), Some(ec)) => format!(" | reference perturbed: {ee:.3e}, cos {ec:.7}{}", envelope.spread(key, c)),
+                (Some(ee), None) => format!(" | reference perturbed: {ee:.3e}"),
                 _ => String::new(),
             };
             println!("  {mode} {:<7} {:<44} worst {e:.3e} cos {c:.7} at {at}{env}", key.1, key.0);
@@ -313,16 +411,15 @@ pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp3
         let missing: BTreeSet<String> = taps.keys().filter(|k| k.starts_with("prefill/") || k.starts_with("decode.")).map(|k| family(k.split_once('/').unwrap().1)).filter(|f| !compared.contains(f)).collect();
         println!("  {mode}: golden tap families not compared: {missing:?}");
         if enveloped {
-            if perturbed.is_none() {
+            if twins.is_empty() {
                 brain_testutil::skip(&format!("{}: absent, so the {mode} run's continuous taps and router rows are not gated (run {DUMPER} --perturb-ulps 32 --out <dir>/perturbed)", perturbed_path.display()));
             } else {
                 assert!(router_diff.len() as f64 <= ENVELOPE_FACTOR * envelope_router_diff.max(1) as f64, "{mode}: {} of {router_total} router rows differ, the perturbed reference {envelope_router_diff}", router_diff.len());
                 for (key, (e, at)) in &report.worst {
-                    let Some((ee, _)) = envelope.worst.get(key) else { continue };
-                    let ee = *ee;
-                    let (c, ec) = (report.cos.get(key).map_or(1.0, |v| v.0), envelope.cos.get(key).map_or(1.0, |v| v.0));
+                    let Some(&ee) = envelope.worst.get(key) else { continue };
+                    let (c, ec) = (report.cos.get(key).map_or(1.0, |v| v.0), envelope.cos.get(key).copied().unwrap_or(1.0));
                     if f64::from(*e) > ENVELOPE_FACTOR * f64::from(ee).max(f64::from(TOL_FP32)) || 1.0 - c > ENVELOPE_FACTOR * (1.0 - ec).max(1e-6) {
-                        report.failures.push(format!("{at}: worst {e:.3e} cos {c:.7}, past {ENVELOPE_FACTOR} x the perturbed reference's {ee:.3e} cos {ec:.7}"));
+                        report.failures.push(format!("{at}: worst {e:.3e} cos {c:.7}, past {ENVELOPE_FACTOR} x the perturbed reference's {ee:.3e} cos {ec:.7} (over {} twins)", twins.len()));
                     }
                 }
             }
