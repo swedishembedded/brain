@@ -29,6 +29,10 @@ fn rows(n: usize, len: usize, vocab: u32, seed: u64) -> Vec<Vec<u32>> {
 /// Edit the checkpoint at `path` through `T`'s LoRA build over an fp32 frozen base, naming no projection: the edit
 /// writes the MLP output projection the model declares (`down`, `down_proj`, ...).
 fn edit_through<T: ChatTrainer>(path: &std::path::Path, vocab: u32) -> modelopt::edit::Edited {
+    edit_held_as::<T>(path, vocab, &TierPolicy::uniform(Dtype::F32))
+}
+
+fn edit_held_as<T: ChatTrainer>(path: &std::path::Path, vocab: u32, base: &TierPolicy) -> modelopt::edit::Edited {
     let assoc = Association { id: "a".into(), kind: Kind::Insert, prompt: vec![1, 2, 3, 4, 5], subject_last: 4, target: vec![9], phrasings: Vec::new(), paraphrases: Vec::new(), neighbourhood: vec![Probe { prompt: vec![3, 4, 5, 6], target: vec![7] }], recovery: Vec::new(), keep: Vec::new() };
     let settings = Settings { layers: vec![1, 2], target_steps: 60, prefixes: rows(2, 3, vocab, 9), ..Settings::default() };
     let preserved = rows(12, 12, vocab, 4);
@@ -36,8 +40,7 @@ fn edit_through<T: ChatTrainer>(path: &std::path::Path, vocab: u32) -> modelopt:
     let mut progress = |_| {};
     let mut fit = EditFit { request, on_progress: &mut progress, edited: None };
     let opts = FitOpts { batch_size: ROWS as u32, block_size: BLOCK as u32, steps: 1, seed: 1, ..Default::default() };
-    let fp32 = TierPolicy::uniform(Dtype::F32);
-    T::train_lora(path, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, &opts, &mut fit).expect("the LoRA build runs the edit");
+    T::train_lora(path, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base, modules_to_save: &[] }, &opts, &mut fit).expect("the LoRA build runs the edit");
     fit.edited.expect("the edit ran")
 }
 
@@ -58,6 +61,24 @@ fn qwen3s_frozen_base_build_takes_an_edit() {
     m.save(path.to_str().unwrap());
     drop(m);
     let edited = edit_through::<qwen3::finetune::Qwen3Trainer>(&path, cfg.vocab);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
+}
+
+/// A base too large for its card in fp32 is held in bf16 with only the edited projections in fp32: the edit reads and
+/// writes those in place and holds as it does on an fp32 base.
+#[test]
+fn qwen3s_bf16_frozen_base_takes_an_edit_at_its_fp32_sites() {
+    let cfg = qwen3::QwenConfig { d_model: 64, d_ff: 96, n_layers: 4, block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, tie_embeddings: false, ..qwen3::QwenConfig::tiny() };
+    let mut init = qwen3::init_weights(&cfg, 5);
+    init.get_mut("lm_head.weight").unwrap().iter_mut().for_each(|w| *w *= 50.0);
+    let m = qwen3::Qwen::new_training_on(None, cfg.clone(), 1, BLOCK as u32, &init, gpu_core::provider::library::GemmPrecision::Fp32Reference, &qwen3::model::FullFtBuild::ambient()).unwrap();
+    let dir = scratch("qwen3bf");
+    let path = dir.join("model.safetensors");
+    m.save(path.to_str().unwrap());
+    drop(m);
+    let policy = TierPolicy::uniform(Dtype::BF16).with(&["blocks.1.mlp.down.weight", "blocks.2.mlp.down.weight"], Dtype::F32);
+    let edited = edit_held_as::<qwen3::finetune::Qwen3Trainer>(&path, cfg.vocab, &policy);
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }

@@ -3200,8 +3200,18 @@ impl Qwen {
                 let words: Vec<u32> = self.gpu.read(packed, n).into_iter().map(f32::to_bits).collect();
                 words.iter().flat_map(|w| [f32::from_bits(w << 16), f32::from_bits(w & 0xffff_0000)]).collect()
             }
-            None => self.ps.read_weight(&self.gpu, name),
+            None => match self.held_f32_linear(name) {
+                Some((w, numel)) => self.gpu.read(w, numel),
+                None => self.ps.read_weight(&self.gpu, name),
+            },
         }
+    }
+
+    /// A per-layer linear a tiered frozen base holds at fp32 outside the parameter store (a build whose other linears
+    /// are packed keeps every linear as its own [`Weight`]): its buffer and element count.
+    fn held_f32_linear(&self, name: &str) -> Option<(&DeviceBuffer, usize)> {
+        let w = self.weights.get(name).filter(|_| !self.ps.holds(name))?;
+        w.dense_buffer().map(|buf| (buf, w.n() as usize * w.k() as usize))
     }
     pub fn write_weight(&self, name: &str, data: &[f32]) {
         if let Some(i) = self.resident_index(name) {
@@ -3211,7 +3221,13 @@ impl Qwen {
         }
         match self.tables.get(name) {
             Some(packed) => self.gpu.write(packed, bytemuck::cast_slice(&model::half::pack_bf16(data))),
-            None => self.gpu.write(self.w(name), bytemuck::cast_slice(data)),
+            None => match self.held_f32_linear(name) {
+                Some((w, numel)) => {
+                    assert_eq!(data.len(), numel, "qwen: writing {name}: {} values for a weight of {numel}", data.len());
+                    self.gpu.write(w, bytemuck::cast_slice(data));
+                }
+                None => self.gpu.write(self.w(name), bytemuck::cast_slice(data)),
+            },
         }
     }
 

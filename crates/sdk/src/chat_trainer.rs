@@ -162,14 +162,17 @@ type DistillFn = for<'j, 'c> fn(DistillJob<'j>, FitControl<'c>) -> std::io::Resu
 /// One direct edit of a base: the request, and the batch shape (`opts`) the model is built for.
 pub(crate) struct EditJob<'a> {
     pub base: &'a Path,
+    /// How the frozen base is held: fp32, or a narrower tier with the edited projections at fp32 (which the edit
+    /// reads and writes in place).
+    pub held: &'a TierPolicy,
     pub opts: &'a FitOpts,
     pub request: modelopt::edit::EditRequest<'a>,
 }
 type EditFn = for<'j> fn(EditJob<'j>, &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited>;
+/// How a checkpoint scores associations, on the LoRA build over its frozen base held as the policy says: `(base,
+/// held, opts, associations, shape, erase_prob)`.
+type ScoreFn = fn(&Path, &TierPolicy, &FitOpts, &[modelopt::edit::Association], modelopt::edit::batch::Shape, f64) -> std::io::Result<modelopt::edit::ScoreReport>;
 /// Every adapter site's weight of a checkpoint, in the architecture's own names.
-/// How a checkpoint scores associations, on the LoRA build over its fp32 frozen base: `(base, opts, associations,
-/// shape, erase_prob)`.
-type ScoreFn = fn(&Path, &FitOpts, &[modelopt::edit::Association], modelopt::edit::batch::Shape, f64) -> std::io::Result<modelopt::edit::ScoreReport>;
 type ReadLinearsFn = fn(&Path, &FitOpts) -> std::io::Result<Vec<(model::adapter::LinearSite, Vec<f32>)>>;
 /// One distillation of a LoRA adapter over a frozen base held at `lora.base`.
 pub(crate) struct DistillJob<'a> {
@@ -421,21 +424,19 @@ fn adapter_teacher<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, k: u
 }
 
 /// An edit needs the gradient of the residual stream through the layers above the edited ones, never a weight's: it
-/// runs on the LoRA build over a base frozen in fp32 (its weights writable in place, no weight gradient held) with
-/// a rank-1 adapter that stays zero, so a model whose fp32 weights fit a card can be edited on it.
+/// runs on the LoRA build over a frozen base (no weight gradient held) with a rank-1 adapter that stays zero, the
+/// edited projections held at fp32 so they are written in place.
 fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited> {
-    let EditJob { base, opts, request } = job;
+    let EditJob { base, held, opts, request } = job;
     let mut fit = EditFit { request, on_progress, edited: None };
-    let fp32 = TierPolicy::uniform(Dtype::F32);
-    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
+    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: held, modules_to_save: &[] }, opts, &mut fit)?;
     fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))
 }
 
-/// The checkpoint `base` held as an fp32 frozen base (a rank-1 adapter that stays zero), scored on `associations`.
-fn score<T: ChatTrainer>(base: &Path, opts: &FitOpts, associations: &[modelopt::edit::Association], shape: modelopt::edit::batch::Shape, erase_prob: f64) -> std::io::Result<modelopt::edit::ScoreReport> {
+/// The checkpoint `base` held as a frozen base (a rank-1 adapter that stays zero), scored on `associations`.
+fn score<T: ChatTrainer>(base: &Path, held: &TierPolicy, opts: &FitOpts, associations: &[modelopt::edit::Association], shape: modelopt::edit::batch::Shape, erase_prob: f64) -> std::io::Result<modelopt::edit::ScoreReport> {
     let mut fit = ScoreFit { associations, shape, erase_prob, scored: None };
-    let fp32 = TierPolicy::uniform(Dtype::F32);
-    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
+    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: held, modules_to_save: &[] }, opts, &mut fit)?;
     fit.scored.ok_or_else(|| std::io::Error::other("the scoring did not run"))
 }
 

@@ -205,7 +205,10 @@ at. A Qwen3.5-MoE edit is not one of its adapter sites, so it is deployed
 folded in (`--merge`) rather than served beside the base. A model is edited on its trainer's
 build with the base held in fp32 and no weight gradient, so it needs a card
 that holds its weights in fp32 and a few gigabytes besides (Qwen3-4B fits a
-24 GB card).
+24 GB card). A Qwen3, Llama or Qwen2 base too large for that is held in bf16
+with only the edited projections in fp32 (an 8B model then fits a 24 GB card);
+its other weights are what a bf16 checkpoint holds anyway, and the edit's
+writes round as a bf16 merge does, which the report's bf16 rates measure.
 
 ## What editing is good for, and what it is not
 

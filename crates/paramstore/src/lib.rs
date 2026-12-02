@@ -518,6 +518,10 @@ impl ParamStore {
         self.trainable.iter().chain(&self.offload)
     }
 
+    /// Whether the store holds a weight named `name`.
+    pub fn holds(&self, name: &str) -> bool {
+        self.weight.contains_key(name)
+    }
     pub fn w(&self, name: &str) -> &gpu_core::DeviceBuffer {
         self.weight.get(name).unwrap_or_else(|| panic!("no weight {name}"))
     }

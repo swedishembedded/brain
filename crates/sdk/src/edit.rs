@@ -68,6 +68,9 @@ pub use modelopt::edit::{AssociationReport, Diagnostics, EditReport, Kind, Measu
 pub use modelopt::edit::batch::Score;
 use serde::Deserialize;
 
+use gpu_core::select::Dtype;
+use model::ops::TierPolicy;
+
 use crate::{Device, Error, Result};
 
 /// The report file an edit writes.
@@ -383,19 +386,44 @@ struct Asks<'a> {
 /// inputs and the scoring buffers.
 const WORKSPACE_BYTES: u64 = 3 << 30;
 
-/// Refuse, before anything loads, an edit whose base's fp32 weights and working space fit none of the selected cards
-/// (the edit holds the base in fp32 on one card).
-fn fits_a_card(open: &Path, set: &gpu_core::devices::ComputeSet) -> Result<()> {
+/// The architectures whose build can hold the frozen base below fp32 with chosen linears at fp32, and the name each
+/// gives the MLP output projection of layer `l` (the edit's default site).
+fn tiered_down_site(arch: &str, layer: usize) -> Option<String> {
+    matches!(arch, "qwen3" | "llama" | "qwen2").then(|| format!("blocks.{layer}.mlp.down.weight"))
+}
+
+/// How the frozen base is held for an edit on one of the selected cards: fp32 when its weights and working space fit
+/// the largest; otherwise, for an architecture whose build holds tiers per linear, bf16 with the edited projections
+/// at fp32 (the in-place writes then round as a bf16 merge does, which the report measures); otherwise refused
+/// before anything loads. No card selected (the CPU): fp32.
+fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, settings: &Settings, layers: usize) -> Result<TierPolicy> {
+    let fp32 = TierPolicy::uniform(Dtype::F32);
     let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
-    let Some(&largest) = cards.iter().max() else { return Ok(()) };
+    let Some(&largest) = cards.iter().max() else { return Ok(fp32) };
     let path = crate::finetune::utf8(open)?;
     let reader = checkpoint::weightio::WeightReader::open_any(path).map_err(|e| Error::Backend(format!("{path}: {e}")))?;
     let numel: u64 = reader.names().map(|n| reader.shape(n).map_or(0, |s| s.iter().product::<u64>())).sum();
-    let need = 4 * numel + WORKSPACE_BYTES;
-    if need > largest {
-        return Err(Error::Backend(format!("ModelEditor: refusing to load {path}: the edit holds its {numel} weights in fp32 on one card, {need} bytes with its working space, and the largest selected card has {largest}")));
+    if 4 * numel + WORKSPACE_BYTES <= largest {
+        return Ok(fp32);
     }
-    Ok(())
+    let edited = if settings.layers.is_empty() { Settings::default_layers(layers) } else { settings.layers.clone() };
+    let sites: Option<Vec<String>> = match settings.leaf.as_deref() {
+        None | Some("down") => edited.iter().map(|&l| tiered_down_site(arch, l)).collect(),
+        Some(_) => None,
+    };
+    let refused = |why: &str| Error::Backend(format!("ModelEditor: refusing to load {path}: the edit holds its {numel} weights in fp32 on one card, {} bytes with its working space, and the largest selected card has {largest}; {why}", 4 * numel + WORKSPACE_BYTES));
+    let sites = sites.ok_or_else(|| refused("this architecture's build cannot hold the base in bf16 with the edited projections in fp32"))?;
+    let site_numel: u64 = sites.iter().map(|n| reader.shape(&checkpoint_name(n)).map_or(0, |s| s.iter().product::<u64>())).sum();
+    if 2 * numel + 4 * site_numel + WORKSPACE_BYTES > largest {
+        return Err(refused("nor in bf16 with the edited projections in fp32"));
+    }
+    let names: Vec<&str> = sites.iter().map(String::as_str).collect();
+    Ok(TierPolicy::uniform(Dtype::BF16).with(&names, Dtype::F32))
+}
+
+/// A Qwen3-family linear's name as the published checkpoint spells it (`model.layers.L.mlp.down_proj.weight`).
+fn checkpoint_name(internal: &str) -> String {
+    internal.replacen("blocks.", "model.layers.", 1).replace("mlp.down.weight", "mlp.down_proj.weight")
 }
 
 /// The digest of token rows: what a saved second moment's text is compared by.
@@ -555,7 +583,7 @@ impl ModelEditor {
 
     /// [`Self::run`], reporting each stage to `on_progress`.
     pub fn run_with(&self, mut on_progress: impl FnMut(&EditorProgress)) -> Result<ModelEditorOutcome> {
-        let Opened { out_dir, set, weights, model_dir, base_id, family, chat, open, tok, records } = self.open()?;
+        let Opened { out_dir, set, weights, model_dir, base_id, arch, family, layers, chat, open, tok, records } = self.open()?;
         let prefixes: Vec<Vec<u32>> = PREFIXES.iter().map(|p| tok.encode(p)).collect();
 
         // The digest that names a base, a checkpoint file's or a directory's (its config and weight files, in name
@@ -593,11 +621,11 @@ impl ModelEditor {
         let longest_probe = assocs.iter().flat_map(|a| std::iter::once(a.prompt.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(0);
         let longest_search = assocs.iter().map(|a| prefixes.iter().map(Vec::len).max().unwrap_or(0) + a.prompt.len() + a.target.len()).max().unwrap_or(0);
         let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
-        fits_a_card(&open, &set)?;
+        let held = frozen_base(&open, &set, arch, &self.settings, layers)?;
         let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let settings = Settings { prefixes, ..self.settings.clone() };
         let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: self.rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
-        let job = crate::chat_trainer::EditJob { base: &open, opts: &opts, request };
+        let job = crate::chat_trainer::EditJob { base: &open, held: &held, opts: &opts, request };
         let mut edited = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
         for (report, subjects) in edited.report.associations.iter_mut().zip(subjects) {
             report.relation_subjects = subjects;
@@ -628,14 +656,14 @@ impl ModelEditor {
     /// [`SCORE_FILE`] in the out directory. What an edit's report calls `before`; scoring a folded or fine-tuned
     /// checkpoint the same way compares models.
     pub fn score(&self) -> Result<ScoreOutcome> {
-        let Opened { out_dir, set, open, records, chat, .. } = self.open()?;
+        let Opened { out_dir, set, open, records, chat, arch, layers, .. } = self.open()?;
         let assocs: Vec<Association> = records.into_iter().map(|(_, a)| a).collect();
         let block = assocs.iter().flat_map(|a| std::iter::once(&a.prompt).map(|p| p.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).chain(&a.recovery).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(1) as u32;
-        fits_a_card(&open, &set)?;
+        let held = frozen_base(&open, &set, arch, &self.settings, layers)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
         let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let shape = Shape { rows: self.rows as usize, block: block as usize };
-        let report = (chat.score)(&open, &opts, &assocs, shape, self.settings.erase_prob).map_err(|e| Error::Backend(format!("scoring: {e}")))?;
+        let report = (chat.score)(&open, &held, &opts, &assocs, shape, self.settings.erase_prob).map_err(|e| Error::Backend(format!("scoring: {e}")))?;
         let report_path = out_dir.join(SCORE_FILE);
         crate::optimize::write_json(&report_path, &report)?;
         Ok(ScoreOutcome { report, report_path })
@@ -655,7 +683,9 @@ impl ModelEditor {
         let (tok, _) = crate::finetune::tokenizer_and_template(&model_dir)?;
         let records = read_associations(associations, &tok)?;
         std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
-        Ok(Opened { out_dir, set, weights, model_dir, base_id, family: entry.family, chat, open, tok, records })
+        let config = model_dir.join("config.json");
+        let layers = std::fs::read_to_string(&config).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|c| c.get("num_hidden_layers").or_else(|| c.pointer("/text_config/num_hidden_layers")).and_then(serde_json::Value::as_u64)).unwrap_or(0) as usize;
+        Ok(Opened { out_dir, set, weights, model_dir, base_id, arch: entry.id, family: entry.family, layers, chat, open, tok, records })
     }
 }
 
@@ -666,7 +696,11 @@ struct Opened<'a> {
     weights: PathBuf,
     model_dir: PathBuf,
     base_id: String,
+    /// The architecture's registry id.
+    arch: &'static str,
     family: &'static str,
+    /// Decoder layers its config declares (0 when it names none).
+    layers: usize,
     chat: crate::chat_trainer::ChatEntry,
     open: PathBuf,
     tok: data::qwen_tokenizer::QwenBpe,
