@@ -77,7 +77,7 @@ impl Rng {
 /// `j <= i`. The reference forbids the rest (`is_causal=self.training`), and a
 /// trainer that allows them teaches the model to use context it will never have
 /// when it is asked to predict.
-#[test]
+#[brain_testutil::test]
 fn dependency_layer_attention_is_causal_in_training() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -128,7 +128,7 @@ fn dependency_layer_attention_is_causal_in_training() {
 
 /// TR-fwd - brain's whole training forward against the reference's, on the
 /// weights and inputs the reference itself was run on.
-#[test]
+#[brain_testutil::test]
 fn training_forward_matches_the_reference() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -209,3 +209,5 @@ fn training_forward_matches_the_reference() {
     let dl = (loss as f64 - ref_loss).abs() / ref_loss.abs();
     assert!(dl < TOL, "TR: the training objective diverges (brain {loss} vs ref {ref_loss}, rel {dl:.3e})");
 }
+
+brain_testutil::main!();

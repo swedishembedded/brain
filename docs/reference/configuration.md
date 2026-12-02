@@ -124,7 +124,6 @@ model is not served.
 | --- | --- | --- |
 | _(none)_ | Qwen3.8-27B dense hybrid decoder, FastVLM vision-language, Moondream 3 vision-language, DeepSeek-OCR and DeepSeek-OCR-2 document image → text/markdown - all resolved automatically from the models directory (`qwen35`/`fastvlm`/`moondream3`/`deepseek2ocr::spec`/`deepseekocr2::spec`); `--weights`/`weights` (and `--tokenizer` for qwen35) still name a checkpoint outright per call | n/a |
 | `BRAIN_TIMESFM3` | the TimesFM-3 parity and import tests only (skipped when unset); no served path reads it - the forecasters resolve their checkpoints from the model store (`brain <model> <action> --weights PATH`, `brain serve --pin timesfm3.weights=PATH`) | the fetched `google/timesfm-3.0-pytorch` directory, or an imported `.safetensors` |
-| `BRAIN_KRONOS_TOKENIZER` + `BRAIN_KRONOS_DECODER` | the Kronos parity, KV-cache and end-to-end tests only (skipped when unset); no served path reads them - Kronos resolves both roles from the model store (`NeoQuasar/Kronos-Tokenizer-base` + `NeoQuasar/Kronos-base`, told apart by their own `config.json` content) or `brain kronos <action> --tokenizer DIR --decoder PATH`, `brain serve --pin kronos.tokenizer=DIR --pin kronos.decoder=PATH` | the two checkpoint dirs (the decoder also accepts a `.safetensors` fine-tune file) |
 
 ## Serving & admission
 

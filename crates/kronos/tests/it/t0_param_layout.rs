@@ -3,8 +3,8 @@
 
 //! T0 — the device-free parameter-layout gate for BOTH Kronos nets.
 //!
-//! Always-on: each `param_list()` is internally well-formed. Env-gated live
-//! gates: with `BRAIN_KRONOS_TOKENIZER` / `BRAIN_KRONOS_DECODER` pointing at the
+//! Always-on: each `param_list()` is internally well-formed. Live
+//! gates: with `--input kronos-tokenizer` / `--input kronos-decoder` pointing at the
 //! real safetensors (single file or HF dir), assert `param_list()` matches the
 //! checkpoint's tensor header name-for-name and shape-for-shape (bar the known
 //! non-persistent BSQ / RoPE buffers). Each config comes from the
@@ -15,7 +15,7 @@
 use kronos::{KronosConfig, KronosTokenizerConfig};
 use std::collections::{HashMap, HashSet};
 
-#[test]
+#[brain_testutil::test]
 fn param_lists_are_well_formed() {
     for (name, pl) in [
         ("tokenizer", KronosTokenizerConfig::default().param_list()),
@@ -59,13 +59,11 @@ fn config_param_list(path: &std::path::Path, label: &str) -> Option<HashMap<Stri
     })
 }
 
-fn live_gate(env: &str, label: &str) {
-    let Ok(path) = std::env::var(env) else {
-        return brain_testutil::skip(&format!("{env} unset; no live Kronos {label} layout gate"));
-    };
+fn live_gate(input: &str, label: &str) {
+    let Some(path) = brain_testutil::require_input_str(input) else { return };
     let p = std::path::Path::new(&path);
     let Some(ours) = config_param_list(p, label) else {
-        return brain_testutil::skip(&format!("{env}={path} has no readable config.json; no live Kronos {label} layout gate"));
+        return brain_testutil::skip(&format!("--input {input}={path} has no readable config.json; no live Kronos {label} layout gate"));
     };
     let tensors = if p.is_dir() {
         checkpoint::safetensors::read_model_dir(p)
@@ -94,12 +92,12 @@ fn live_gate(env: &str, label: &str) {
     assert!(extra.is_empty(), "{label}: checkpoint has {} unmapped tensors, e.g. {:?}", extra.len(), &extra[..extra.len().min(5)]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn live_tokenizer_layout_matches_checkpoint() {
-    live_gate("BRAIN_KRONOS_TOKENIZER", "tokenizer");
+    live_gate("kronos-tokenizer", "tokenizer");
 }
 
-#[test]
+#[brain_testutil::test]
 fn live_decoder_layout_matches_checkpoint() {
-    live_gate("BRAIN_KRONOS_DECODER", "decoder");
+    live_gate("kronos-decoder", "decoder");
 }

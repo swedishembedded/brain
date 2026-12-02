@@ -32,3 +32,38 @@ brain-capability-mock.workspace = true
 # `testutil::skip` / `skip_unavailable` - the two skip helpers, so an
 # absent fixture can be made fatal and absent hardware cannot.
 brain-testutil.workspace = true
+
+[[test]]
+name = "bench_cpu"
+path = "tests/bench_cpu.rs"
+harness = false
+
+[[test]]
+name = "csv_forecast_e2e"
+path = "tests/csv_forecast_e2e.rs"
+harness = false
+
+[[test]]
+name = "kvcache_parity"
+path = "tests/kvcache_parity.rs"
+harness = false
+
+[[test]]
+name = "parity"
+path = "tests/parity.rs"
+harness = false
+
+[[test]]
+name = "train_gradcheck"
+path = "tests/train_gradcheck.rs"
+harness = false
+
+[[test]]
+name = "train_parity"
+path = "tests/train_parity.rs"
+harness = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

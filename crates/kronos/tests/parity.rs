@@ -71,13 +71,10 @@ fn argmax(x: &[f32]) -> u32 {
 /// ladder was written for sat at 3.5e-2 and 3.1e-1.
 const TOL: f64 = 1e-3;
 
-#[test]
+#[brain_testutil::test]
 fn tokenizer_and_decoder_match_the_reference() {
-    let (Ok(tok_dir), Ok(dec_dir)) =
-        (std::env::var("BRAIN_KRONOS_TOKENIZER"), std::env::var("BRAIN_KRONOS_DECODER"))
-    else {
-        return brain_testutil::skip("BRAIN_KRONOS_TOKENIZER / BRAIN_KRONOS_DECODER unset; no Kronos parity");
-    };
+    let Some(tok_dir) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec_dir) = brain_testutil::require_input_str("kronos-decoder") else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
@@ -251,3 +248,5 @@ fn check_s1(logits: &[f32], t: usize, vocab: usize, tail: usize, ids_p: &Path, t
     assert_eq!(ids, ref_ids, "{label}: per-position argmax s1 must be integer-exact");
     assert!(r < TOL, "{label}: s1 logits diverge (rel {r:.3e})");
 }
+
+brain_testutil::main!();

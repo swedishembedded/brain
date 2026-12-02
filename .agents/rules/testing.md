@@ -338,6 +338,7 @@ tuned from the environment instead of a recompile.
 **Device / GPU selection for tests:** the device is an argument of the test binary, not a variable (the
 section above); what remains here are the hardware probes.
 - `BRAIN_NPU_DEVICE` - selects the NPU device for npu-crate tests.
+- `BRAIN_KRONOS_TOKENIZER`, `BRAIN_KRONOS_DECODER` - the Kronos checkpoints the npu export tests and the cli skill evaluation read; the kronos crate's own tests take them as `--input kronos-tokenizer` and `--input kronos-decoder`.
 - `BRAIN_OV_PROBE`, `BRAIN_NPU_AVAILABLE` - turn on the npu-crate tests that need an OpenVINO
   runtime. With no NPU, `BRAIN_NPU_DEVICE=CPU` runs every export's parity check on OpenVINO's CPU
   plugin; the `openvino` Python wheel carries a usable runtime (`libopenvino_c.so` is its

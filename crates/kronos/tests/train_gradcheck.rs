@@ -92,7 +92,7 @@ fn fixture(seed: u64) -> (KronosTrain, Batch) {
     (m, Batch { s1, s2, cal, sampled_s1, targets, s2_targets })
 }
 
-#[test]
+#[brain_testutil::test]
 fn milestone_c_gradcheck_every_trainable_param() {
     if skip() {
         return;
@@ -139,7 +139,7 @@ fn milestone_c_gradcheck_every_trainable_param() {
     assert!(checked >= 20);
 }
 
-#[test]
+#[brain_testutil::test]
 fn milestone_c_learns_a_fixed_batch_from_scratch() {
     if skip() {
         return;
@@ -164,7 +164,7 @@ fn milestone_c_learns_a_fixed_batch_from_scratch() {
     assert!(last < 0.5, "final loss {last:.4} too high to call it memorized");
 }
 
-#[test]
+#[brain_testutil::test]
 fn milestone_d_lora_gradcheck_and_learns() {
     if skip() {
         return;
@@ -231,7 +231,7 @@ fn milestone_d_lora_gradcheck_and_learns() {
     assert!(last < l0, "LoRA adapters did not reduce the loss: {l0:.4} -> {last:.4}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn milestone_e_promotion_gate() {
     if skip() {
         return;
@@ -276,7 +276,7 @@ fn milestone_e_promotion_gate() {
     assert!((rep0.ft_val - rep0.base_val).abs() < 1e-6, "LoRA B=0 must leave the model == base");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_lora_seed_decides_the_initial_adapter() {
     if skip() {
         return;
@@ -292,7 +292,7 @@ fn the_lora_seed_decides_the_initial_adapter() {
     assert_ne!(adapter_a(1), adapter_a(2), "different seeds must start from different adapters");
 }
 
-#[test]
+#[brain_testutil::test]
 fn milestone_d_lora_merge_matches_adapted_forward() {
     if skip() {
         return;
@@ -364,7 +364,7 @@ fn concat_batches(seqs: &[Batch]) -> Batch {
 /// The whole batched forward+backward graph (`b` sequences per step) must be
 /// gradient-faithful: a directional finite-difference check on every trainable
 /// param, identical discipline to the b=1 `milestone_c` gate.
-#[test]
+#[brain_testutil::test]
 fn batched_gradcheck_every_trainable_param() {
     if skip() {
         return;
@@ -417,7 +417,7 @@ fn batched_gradcheck_every_trainable_param() {
 /// loss is the mean of the singles' losses, and each weight-grad is the mean of
 /// the singles' grads (both normalise by the total non-ignored token count). This
 /// is the parity gate that says "batching changes throughput, not the math".
-#[test]
+#[brain_testutil::test]
 fn batched_step_equals_mean_of_singles() {
     if skip() {
         return;
@@ -483,3 +483,5 @@ fn batched_step_equals_mean_of_singles() {
     }
     eprintln!("batch-parity OK (b={b}, t={t}): loss {loss_batch:.6} vs mean {loss_mean:.6}; grads allclose (worst margin {worst:.2e})");
 }
+
+brain_testutil::main!();

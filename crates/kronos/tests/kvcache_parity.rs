@@ -4,7 +4,7 @@
 //! KV-cache parity + speed: the cached rollout must reproduce the un-cached
 //! decoder's forecast (cosine > 0.999) while being much faster.
 //!
-//! Env-gated on `BRAIN_KRONOS_TOKENIZER` + `BRAIN_KRONOS_DECODER` (the HF checkpoint
+//! Gated on `--input kronos-tokenizer=PATH` and `--input kronos-decoder=PATH` (the HF checkpoint
 //! dirs); skips otherwise so CI without the weights stays green.
 
 use kronos::{import, GenOpts, KronosDecoder};
@@ -20,11 +20,9 @@ fn write_f32(path: &str, a: &[f32]) {
 
 /// Env-gated: dump the host embedding tables (emb_s1/emb_s2/fusion_proj) the NPU
 /// AR-loop driver needs to build `decode_s1`'s input on the host.
-#[test]
+#[brain_testutil::test]
 fn dump_embedding_tables() {
-    let Ok(dec) = std::env::var("BRAIN_KRONOS_DECODER") else {
-        return brain_testutil::skip("BRAIN_KRONOS_DECODER unset; no embedding tables to dump");
-    };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
@@ -32,8 +30,7 @@ fn dump_embedding_tables() {
     let d = cfg.d_model;
     let decoder = KronosDecoder::from_weights(cfg, &w).expect("build decoder");
     let hw = decoder.host_weights();
-    let dir = std::env::var("KRONOS_PARITY_DIR")
-        .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
+    let dir = brain_testutil::param("parity-dir", std::env::temp_dir().to_string_lossy().into_owned());
     write_f32(&format!("{dir}/k_emb_s1.f32"), &hw.emb_s1);
     write_f32(&format!("{dir}/k_emb_s2.f32"), &hw.emb_s2);
     write_f32(&format!("{dir}/k_fusion_w.f32"), &hw.fusw);
@@ -48,11 +45,10 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     dot / (na * nb + 1e-12)
 }
 
-#[test]
+#[brain_testutil::test]
 fn cached_matches_uncached_and_is_faster() {
-    let (Ok(tok), Ok(dec)) = (std::env::var("BRAIN_KRONOS_TOKENIZER"), std::env::var("BRAIN_KRONOS_DECODER")) else {
-        return brain_testutil::skip("BRAIN_KRONOS_TOKENIZER / BRAIN_KRONOS_DECODER unset; no KV-cache parity");
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
@@ -111,3 +107,5 @@ fn cached_matches_uncached_and_is_faster() {
         assert!(dt_c < dt_u, "release: cached ({dt_c:.2}s) should beat uncached ({dt_u:.2}s)");
     }
 }
+
+brain_testutil::main!();

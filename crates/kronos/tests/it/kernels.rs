@@ -12,7 +12,7 @@ fn skip() -> bool {
     brain_testutil::gpu_tests_skipped()
 }
 
-#[test]
+#[brain_testutil::test]
 fn bsq_quantize_signs_and_scales() {
     if skip() {
         return;
@@ -27,7 +27,7 @@ fn bsq_quantize_signs_and_scales() {
     assert_eq!(out, vec![0.5, -0.5, -0.5, 0.5]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn silu_gate_matches_swiglu() {
     if skip() {
         return;
@@ -46,7 +46,7 @@ fn silu_gate_matches_swiglu() {
     assert!((o[2] - 0.0).abs() < 1e-6, "silu(0)=0, {o:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attn_scores_qk_scales_and_masks_causally() {
     if skip() {
         return;
@@ -68,7 +68,7 @@ fn attn_scores_qk_scales_and_masks_causally() {
     assert!((s[3] - 1.0).abs() < 1e-6, "{s:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attn_scores_qk_non_causal_keeps_upper_triangle() {
     if skip() {
         return;

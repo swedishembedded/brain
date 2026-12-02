@@ -66,7 +66,7 @@ fn series() -> forecast::OhlcvSeries {
 /// The committed CSV must stay parseable and long enough for the scored
 /// configuration below. No weights, so this runs everywhere - if someone
 /// regenerates the example series with fewer bars, this is what says so.
-#[test]
+#[brain_testutil::test]
 fn the_committed_example_csv_parses_and_covers_the_scored_configuration() {
     let s = series();
     assert!(s.len() >= CONTEXT + HORIZON * ORIGINS, "{} bars is too few for {ORIGINS} origins of {CONTEXT}+{HORIZON}", s.len());
@@ -90,7 +90,7 @@ fn the_committed_example_csv_parses_and_covers_the_scored_configuration() {
 /// The whole point of validating at the boundary: each of these is a file a
 /// user really produces, and each must be rejected HERE with a line number
 /// rather than deep inside the tokenizer's normalization. Weight-free.
-#[test]
+#[brain_testutil::test]
 fn a_malformed_csv_is_rejected_at_the_boundary_not_inside_the_model() {
     let good = "timestamp,open,high,low,close,volume\n\
                 2026-01-05T00:00:00,100,101,99,100,10\n\
@@ -149,11 +149,10 @@ fn a_malformed_csv_is_rejected_at_the_boundary_not_inside_the_model() {
 /// this series exists only out to about 6 bars). The comparison is printed so a
 /// human reading the gate log sees where the model stands; gating on it would
 /// be gating on a number the model has no claim to.
-#[test]
+#[brain_testutil::test]
 fn forecasting_the_example_csv_yields_a_calibrated_widening_band() {
-    let (Some(tok), Some(dec)) = (env("BRAIN_KRONOS_TOKENIZER"), env("BRAIN_KRONOS_DECODER")) else {
-        return brain_testutil::skip("BRAIN_KRONOS_TOKENIZER / BRAIN_KRONOS_DECODER unset; no CSV-to-forecast e2e");
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
@@ -253,11 +252,10 @@ fn mean_crps(samples: &forecast::Block, horizon: usize, actual: &[f32]) -> f32 {
 /// A separate test because it is gated on a MACHINE capability (gnuplot
 /// installed), which `BRAIN_REQUIRE_FIXTURES` must not be able to turn into a
 /// failure - unlike a missing checkpoint, which it must.
-#[test]
+#[brain_testutil::test]
 fn the_chart_renders_from_a_real_forecast() {
-    let (Some(tok), Some(dec)) = (env("BRAIN_KRONOS_TOKENIZER"), env("BRAIN_KRONOS_DECODER")) else {
-        return brain_testutil::skip("BRAIN_KRONOS_TOKENIZER / BRAIN_KRONOS_DECODER unset; no chart e2e");
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     if !forecast::chart::gnuplot_available() {
         return brain_testutil::skip_unavailable("gnuplot is not installed on this machine");
     }
@@ -288,6 +286,4 @@ fn the_chart_renders_from_a_real_forecast() {
     std::fs::remove_file(&p).ok();
 }
 
-fn env(k: &str) -> Option<String> {
-    std::env::var(k).ok().filter(|v| !v.is_empty())
-}
+brain_testutil::main!();

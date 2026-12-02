@@ -11,15 +11,15 @@
 //! IC (Pearson), a cost-aware long/short portfolio, and a shuffled negative control.
 //!
 //! In-process (loads weights once, warm across the whole sweep) so it is immune to
-//! the host's client/server flakiness. Env-gated; skips without checkpoints + data.
+//! the host's client/server flakiness. Skips without checkpoints + data.
 //!
-//! Env:
-//!   BRAIN_KRONOS_TOKENIZER, BRAIN_KRONOS_DECODER  - checkpoints (required)
-//!   RANKIC_DATA   — dir of `<TICKER>.csv` (Date,open,high,low,close,volume)
-//!   RANKIC_OUT    — output JSON path
-//!   RANKIC_TICKERS — comma list, or "all" (default: all *.csv in RANKIC_DATA)
-//!   RANKIC_CTX=200  RANKIC_HORIZON=5  RANKIC_STEP=10  RANKIC_START=<auto>
-//!   RANKIC_ARGMAX=1 (modal path; else sampled)  RANKIC_NSAMPLES=1  RANKIC_MAXORIG=0(=all)
+//! Arguments:
+//!   --input kronos-tokenizer=PATH, --input kronos-decoder=PATH  - checkpoints (required)
+//!   --input rankic-data=DIR   - dir of `<TICKER>.csv` (Date,open,high,low,close,volume)
+//!   --param rankic-out=FILE   - output JSON path
+//!   --param rankic-tickers=A,B - comma list, or "all" (default: all *.csv in rankic-data)
+//!   --param rankic-ctx=200  rankic-horizon=5  rankic-step=10  rankic-start=<auto>
+//!   --param rankic-argmax=1 (modal path; else sampled)  rankic-nsamples=1  rankic-maxorig=0(=all)
 
 use kronos::{GenOpts, KronosModel};
 use std::fmt::Write as _;
@@ -66,10 +66,6 @@ fn load_csv(path: &str, ticker: &str) -> Option<Series> {
         return None;
     }
     Some(Series { ticker: ticker.into(), dates, ohlcv })
-}
-
-fn envu(k: &str, def: usize) -> usize {
-    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(def)
 }
 
 /// Forecast the K-bar-ahead close return for one context window. `ctx` is the
@@ -127,26 +123,22 @@ fn predict_return(
     pred_close / last_close - 1.0
 }
 
-#[test]
+#[brain_testutil::test]
 fn rankic_backtest() {
-    let (Ok(tok), Ok(dec)) = (std::env::var("BRAIN_KRONOS_TOKENIZER"), std::env::var("BRAIN_KRONOS_DECODER")) else {
-        return brain_testutil::skip("BRAIN_KRONOS_TOKENIZER / BRAIN_KRONOS_DECODER unset; no RankIC backtest");
-    };
-    let Ok(data) = std::env::var("RANKIC_DATA") else {
-        return brain_testutil::skip("RANKIC_DATA unset; no RankIC backtest");
-    };
-    let out = std::env::var("RANKIC_OUT")
-        .unwrap_or_else(|_| std::env::temp_dir().join("rankic.json").to_string_lossy().into_owned());
-    let ctx_len = envu("RANKIC_CTX", 200);
-    let horizon = envu("RANKIC_HORIZON", 5);
-    let step = envu("RANKIC_STEP", 10);
-    let argmax = envu("RANKIC_ARGMAX", 1) != 0;
-    let nsamples = envu("RANKIC_NSAMPLES", 1);
-    let max_orig = envu("RANKIC_MAXORIG", 0);
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
+    let Some(data) = brain_testutil::require_input_str("rankic-data") else { return };
+    let out = brain_testutil::param("rankic-out", std::env::temp_dir().join("rankic.json").to_string_lossy().into_owned());
+    let ctx_len = brain_testutil::param("rankic-ctx", 200usize);
+    let horizon = brain_testutil::param("rankic-horizon", 5usize);
+    let step = brain_testutil::param("rankic-step", 10usize);
+    let argmax = brain_testutil::param("rankic-argmax", 1usize) != 0;
+    let nsamples = brain_testutil::param("rankic-nsamples", 1usize);
+    let max_orig = brain_testutil::param("rankic-maxorig", 0usize);
 
     // universe
-    let tickers: Vec<String> = match std::env::var("RANKIC_TICKERS") {
-        Ok(s) if s != "all" => s.split(',').map(|x| x.trim().to_string()).collect(),
+    let tickers: Vec<String> = match brain_testutil::param("rankic-tickers", "all".to_string()) {
+        s if s != "all" => s.split(',').map(|x| x.trim().to_string()).collect(),
         _ => {
             let mut v: Vec<String> = std::fs::read_dir(&data)
                 .expect("read data dir")
@@ -169,7 +161,7 @@ fn rankic_backtest() {
     let n_bars = series.iter().map(|s| s.ohlcv.len()).min().unwrap();
     eprintln!("universe: {} tickers, {} bars each", series.len(), n_bars);
 
-    let start = envu("RANKIC_START", n_bars.saturating_sub(260).max(ctx_len));
+    let start = brain_testutil::param("rankic-start", n_bars.saturating_sub(260).max(ctx_len));
     let last_origin = n_bars - horizon; // need close[o+H-1] to exist => o <= n-H
     let mut origins: Vec<usize> = (start..=last_origin).step_by(step).collect();
     if max_orig > 0 {

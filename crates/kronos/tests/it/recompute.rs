@@ -99,7 +99,7 @@ fn check(tag: &str, init: &HashMap<String, Vec<f32>>, b: &Batch, lora: Option<Lo
     assert!(recompute < keep, "{tag}: recomputing holds {recompute} device bytes, keeping {keep}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn kronos_recomputes_its_layers_exactly() {
     let cfg = config();
     let init = init_weights(&cfg, data::rng::random_seed());

@@ -12,3 +12,5 @@ mod kernels;
 mod rankic_eval;
 mod recompute;
 mod t0_param_layout;
+
+brain_testutil::main!();

@@ -4,8 +4,8 @@
 //! End-to-end calendar check (in-process, no server): run KronosForecaster on a
 //! real AAPL window WITH real daily calendar vs WITHOUT, and print both. With the
 //! calendar wired, the forecast should shift toward the official (real-calendar)
-//! result. Env-gated on `BRAIN_KRONOS_TOKENIZER` + `BRAIN_KRONOS_DECODER` and an AAPL
-//! CSV at `$KRONOS_AAPL_CSV` (date,open,high,low,close,volume); skips otherwise.
+//! result. Gated on `--input kronos-tokenizer=PATH`, `--input kronos-decoder=PATH` and an AAPL
+//! CSV named by `--input kronos-aapl-csv=PATH` (date,open,high,low,close,volume); skips otherwise.
 
 use forecast::{ForecastModel, ForecastSpec, Kind, Panel, Representation, Role, Variate};
 use kronos::KronosForecaster;
@@ -28,21 +28,15 @@ fn samples_mean_last(fc: &forecast::Forecast) -> f32 {
     (0..n).map(|i| s.data[i * h + (h - 1)]).sum::<f32>() / n as f32
 }
 
-#[test]
+#[brain_testutil::test]
 fn calendar_shifts_the_forecast_toward_the_official() {
-    let (Ok(tok), Ok(dec)) = (std::env::var("BRAIN_KRONOS_TOKENIZER"), std::env::var("BRAIN_KRONOS_DECODER")) else {
-        return brain_testutil::skip("BRAIN_KRONOS_TOKENIZER / BRAIN_KRONOS_DECODER unset; no calendar e2e");
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
-    let Ok(csv) = std::env::var("KRONOS_AAPL_CSV") else {
-        return brain_testutil::skip("KRONOS_AAPL_CSV unset; no calendar e2e");
-    };
-    let Ok(text) = std::fs::read_to_string(&csv) else {
-        brain_testutil::skip(&format!("no AAPL csv at {csv}"));
-        return;
-    };
+    let Some(csv) = brain_testutil::require_input("kronos-aapl-csv") else { return };
+    let text = std::fs::read_to_string(&csv).unwrap_or_else(|e| panic!("read {}: {e}", csv.display()));
 
     // parse date,open,high,low,close,volume
     let mut dates: Vec<(i64, i64, i64)> = Vec::new();

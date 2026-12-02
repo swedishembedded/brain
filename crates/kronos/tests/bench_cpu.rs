@@ -2,18 +2,14 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! CPU micro-benchmark for the host KV-cache forecast — the production inference
-//! path (`forecast_cached`). Gated on `BRAIN_KRONOS_TOKENIZER` +
-//! `BRAIN_KRONOS_DECODER`; `#[ignore]`d so it only runs when asked:
+//! path (`forecast_cached`). Gated on `--input kronos-tokenizer=PATH` and
+//! `--input kronos-decoder=PATH`; `#[ignore]`d so it only runs when asked:
 //!
-//!   BRAIN_DEVICE=cpu BRAIN_KRONOS_TOKENIZER=… BRAIN_KRONOS_DECODER=… \
-//!     cargo test -p brain-kronos --release --test bench_cpu -- --ignored --nocapture
+//!   cargo test -p brain-kronos --release --test bench_cpu -- --ignored --nocapture \
+//!     --device cpu --input kronos-tokenizer=… --input kronos-decoder=…
 //!
 //! Prints ms/forecast and ms/token so matvec/AVX optimizations are measurable.
 use std::time::Instant;
-
-fn env(k: &str) -> Option<String> {
-    std::env::var(k).ok().filter(|s| !s.is_empty())
-}
 
 fn synth_bars(t: usize, feat: usize) -> Vec<f32> {
     let mut bars = Vec::with_capacity(t * feat);
@@ -30,13 +26,11 @@ fn synth_bars(t: usize, feat: usize) -> Vec<f32> {
     bars
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_forecast_cached() {
-    let (Some(tok), Some(dec)) = (env("BRAIN_KRONOS_TOKENIZER"), env("BRAIN_KRONOS_DECODER")) else {
-        brain_testutil::skip("set BRAIN_KRONOS_TOKENIZER + BRAIN_KRONOS_DECODER");
-        return;
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     let model = kronos::import::load_model(&tok, &dec).expect("load kronos");
     let feat = model.feat();
     let (t, h) = (120usize, 5usize);
@@ -82,13 +76,11 @@ fn bench_forecast_cached() {
 
 /// Shared-prefill sampling: N sampled forecasts forking one prefill must be
 /// BIT-IDENTICAL to N independent rollouts (seed i), and faster. Small + quick.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn shared_prefill_parity_and_speed() {
-    let (Some(tok), Some(dec)) = (env("BRAIN_KRONOS_TOKENIZER"), env("BRAIN_KRONOS_DECODER")) else {
-        brain_testutil::skip("set BRAIN_KRONOS_TOKENIZER + BRAIN_KRONOS_DECODER");
-        return;
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     let model = kronos::import::load_model(&tok, &dec).expect("load kronos");
     let feat = model.feat();
     let (t, h, nsamp) = (96usize, 5usize, 4usize);
@@ -137,13 +129,11 @@ fn shared_prefill_parity_and_speed() {
 
 /// Cross-sectional batch: forecasting N names via the rayon-over-names batch must
 /// be BIT-IDENTICAL to N serial `forecast_cached` calls, and much faster.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn crosssection_batch_parity_and_speed() {
-    let (Some(tok), Some(dec)) = (env("BRAIN_KRONOS_TOKENIZER"), env("BRAIN_KRONOS_DECODER")) else {
-        brain_testutil::skip("set BRAIN_KRONOS_TOKENIZER + BRAIN_KRONOS_DECODER");
-        return;
-    };
+    let Some(tok) = brain_testutil::require_input_str("kronos-tokenizer") else { return };
+    let Some(dec) = brain_testutil::require_input_str("kronos-decoder") else { return };
     let model = kronos::import::load_model(&tok, &dec).expect("load kronos");
     let feat = model.feat();
     let (t, h, n) = (96usize, 5usize, 32usize);
@@ -200,7 +190,7 @@ fn crosssection_batch_parity_and_speed() {
 ///
 ///   BRAIN_DEVICE=cpu cargo test -p brain-kronos --release --test bench_cpu \
 ///     finetune_step_batch_scaling -- --ignored --nocapture
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn finetune_step_batch_scaling() {
     use kronos::config::KronosConfig;
@@ -287,3 +277,5 @@ fn finetune_step_batch_scaling() {
         );
     }
 }
+
+brain_testutil::main!();
