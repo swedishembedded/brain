@@ -63,7 +63,7 @@ fn every_assembly_reading_provider_is_registered_for_the_served_path() {
     );
 }
 
-/// Every catalog model is in exactly ONE of four declared states for
+/// Every catalog model is in exactly ONE of three declared states for
 /// how it finds its weights, and a model in none of them fails here
 /// rather than at a user's first run.
 ///
@@ -73,9 +73,7 @@ fn every_assembly_reading_provider_is_registered_for_the_served_path() {
 /// 2. **Weights as an action parameter** - the provider needs none, and
 ///    the action declares a `host_resolved` param a local caller may pass
 ///    explicitly and the provider otherwise answers itself.
-/// 3. **Env-only provider** - listed by name below, with the reason it
-///    cannot classify from disk.
-/// 4. **Library resident** - listed by name below: the serving layer's model
+/// 3. **Library resident** - listed by name below: the serving layer's model
 ///    library recognises the checkpoint's family from its card and builds
 ///    the resident from the files it found (`serving::model_dir`); the
 ///    one-shot provider takes no weights at all.
@@ -88,16 +86,6 @@ fn every_assembly_reading_provider_is_registered_for_the_served_path() {
 /// instead of a support question.
 #[test]
 fn every_model_declares_how_it_finds_its_weights() {
-    /// Models that legitimately still take their weights from the
-    /// environment, each with the reason it cannot classify from disk.
-    const ENV_ONLY: &[(&str, &str)] = &[
-        (
-            "deepseek-ai/DeepSeek-OCR-2",
-            "no vendor-published GGUF exists; community conversions vary in layout and carry no \
-             declaration to classify on, so there is nothing stable for an ArchSpec to key off yet",
-        ),
-    ];
-
     /// Models whose weights the model library finds: their resident is built
     /// from a scanned checkpoint's card, each with the family it is keyed on.
     const LIBRARY_RESIDENT: &[(&str, &str)] = &[
@@ -122,7 +110,6 @@ fn every_model_declares_how_it_finds_its_weights() {
     for m in manifests() {
         let id = m.model.clone();
         if NO_WEIGHTS.contains(&id.as_str())
-            || ENV_ONLY.iter().any(|(n, _)| *n == id)
             || LIBRARY_RESIDENT.iter().any(|(n, _)| *n == id)
         {
             continue;
@@ -144,8 +131,8 @@ fn every_model_declares_how_it_finds_its_weights() {
     }
     assert!(
         undeclared.is_empty(),
-        "these models are in none of the four declared weight-acquisition states - make one true, \
-         or add the model to ENV_ONLY or LIBRARY_RESIDENT with the reason: {undeclared:?}"
+        "these models are in none of the three declared weight-acquisition states - make one true, \
+         or add the model to LIBRARY_RESIDENT with the reason: {undeclared:?}"
     );
 }
 
@@ -203,16 +190,11 @@ fn supir_llava_model_id_matches_the_catalog() {
 /// past construction (`Sam2Provider::new`/[`LazyProvider`] both load lazily
 /// on the first action run - see their own doc comments) - so with the
 /// weights role coming from a resolved [`Assembly`], construction alone
-/// SUCCEEDS even for a made-up path. A regression back to `from_env!`
-/// would instead answer `Err("set BRAIN_…")` here, because the relevant
-/// variable is (deliberately, via the `remove_var` calls below) unset -
-/// that flip from `Err` to `Ok` is exactly what this asserts.
+/// SUCCEEDS even for a made-up path. A regression to reading the weights
+/// from a variable would instead answer `Err("set BRAIN_…")` here, because
+/// nothing sets it - that flip from `Err` to `Ok` is exactly what this asserts.
 #[test]
-fn deferred_load_providers_construct_from_the_assembly_with_no_env_set() {
-    let _serial = brain_testutil::env_lock();
-    for var in ["BRAIN_QWEN3ASR", "BRAIN_NEMOTRONASR", "BRAIN_SAM2_WEIGHTS"] {
-        std::env::remove_var(var);
-    }
+fn deferred_load_providers_construct_from_the_assembly() {
     for (model, arch) in [(qwen3asr::caps::MODEL, "qwen3asr"), (nemotronasr::caps::MODEL, "nemotronasr"), (sam2::caps::MODEL, "sam2")] {
         let assembly = assembly_with_weights(arch, "/nonexistent/brain-catalog-test-weights");
         provider_from_assembly(model, &assembly).unwrap_or_else(|e| panic!("{arch}: construction from a resolved assembly must succeed (the real load is deferred): {e}"));
