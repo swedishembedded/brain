@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+
+//! A text recognizer and a detector train as jobs of `brain/train`: the
+//! dataset is one shard named by digest, the checkpoint leaves by manifest
+//! digest, and a host path is not a param a caller may set.
+
+use serde_json::json;
+
+use crate::support::rig;
+
+/// A packed vision dataset of four lines of digits with their boxes, published to the rig's store.
+fn shard(rig: &crate::support::Rig) -> trainjob::Digest {
+    use data::vision::{Dataset, Object, Sample, Split};
+    let dir = rig.dir.join("fixtures").join("lines");
+    std::fs::create_dir_all(rig.dir.join("fixtures")).unwrap();
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    let samples: Vec<Sample> = ["0123", "4567", "8901", "2345"]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let s = Sample { id: format!("l{i}"), image: format!("images/l{i}.png"), width: 64, height: 32, split: if i < 3 { Split::Train } else { Split::Val }, group: None, objects: vec![Object { class: 0, bbox: [4.0, 4.0, 56.0, 24.0], quad: None, text: Some(text.to_string()) }], meta: Default::default() };
+            image::RgbImage::from_fn(64, 32, |x, y| image::Rgb([(x * 4 + i as u32 * 30) as u8, (y * 8) as u8, 60])).save(s.path(&dir)).unwrap();
+            s
+        })
+        .collect();
+    Dataset::write(&dir, "lines", &["plate".into()], &samples).unwrap();
+    let file = rig.dir.join("fixtures").join("lines.vshard");
+    data::vision::shard::pack(&Dataset::open(&dir).unwrap(), &file).unwrap();
+    rig.store.publish(&file).unwrap().0
+}
+
+fn run(rig: &crate::support::Rig, action: &str, params: serde_json::Value) -> Result<capability::Outcome, String> {
+    let mut inv = capability::Invocation::new();
+    inv.params = params;
+    rig.exec.run_blocking(trainjob::MODEL, action, inv, |_| {})
+}
+
+#[test]
+fn a_recognizer_and_a_detector_train_from_a_shard_by_digest_and_leave_by_digest() {
+    let rig = rig("vision-jobs", 8 << 30, true);
+    let digest = shard(&rig);
+    let rec = run(&rig, "recognizer_train", json!({"dataset_digest": digest.hex(), "arch": "lcnet", "height": 16, "width": 64, "charset": "0123456789", "steps": 2, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    assert_eq!(rec.outputs["status"], "completed", "{:?}", rec.outputs);
+    let checkpoint = rec.outputs["checkpoint_digest"].as_str().unwrap().to_string();
+    assert!(rig.store.contains(&trainjob::Digest::parse(&checkpoint).unwrap()), "the checkpoint's manifest is in the store");
+    let files = rec.outputs["files"].to_string();
+    assert!(files.contains("model.safetensors"), "{files}");
+
+    let det = run(&rig, "detector_train", json!({"dataset_digest": digest.hex(), "arch": "tiny", "input": 64, "steps": 2, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    assert_eq!(det.outputs["status"], "completed", "{:?}", det.outputs);
+    assert!(det.outputs["checkpoint_digest"].is_string());
+}
+
+/// (That no host path is a param of either action is the specs' own unit test; the HTTP door refuses an
+/// undeclared param.)
+#[test]
+fn the_dataset_must_be_a_digest_the_store_holds() {
+    let rig = rig("vision-door", 8 << 30, true);
+    let e = run(&rig, "detector_train", json!({"dataset_digest": "../../etc/passwd", "steps": 1})).unwrap_err();
+    assert!(e.contains("64 lowercase hexadecimal") || e.contains("dataset_digest"), "{e}");
+    let e = run(&rig, "recognizer_train", json!({"steps": 1})).unwrap_err();
+    assert!(e.contains("dataset_digest"), "{e}");
+    let absent = trainjob::store::digest_of(b"never published");
+    let e = run(&rig, "recognizer_train", json!({"dataset_digest": absent.hex(), "steps": 1})).unwrap_err();
+    assert!(e.contains(&absent.hex()), "{e}");
+}

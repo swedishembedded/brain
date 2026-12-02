@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+//
+// Swedish Embedded AB implements solutions for training a client's detectors
+// and text recognizers through one training API, from data named by digest to
+// a checkpoint published by digest, for its clients. If your team needs
+// expertise in vision training services then you can procure our services by
+// sending an email to info@swedishembedded.com.
+
+//! `recognizer_train` and `detector_train`: a text recognizer (`brain/textrec`)
+//! or a detector (`brain/yolov8`) trained as a job of `brain/train`, so a
+//! caller that reaches brain only through its API names its data by digest
+//! and gets the checkpoint back by digest, as it does for every other
+//! training action.
+//!
+//! The dataset is one `vision.shard/v1` file (`brain data vision pack`) named
+//! by `dataset_digest`; it is read in place, never unpacked. A run continues
+//! from `base`, a model in the server's model store (`<vendor>/<repo>`), or
+//! starts from fresh weights. Every other param is the model's own `train`
+//! action's, except the host paths (`data`, `save`), which the job owns. The
+//! checkpoint leaves by manifest digest in the artifact store (and optionally
+//! into the model store, where it is served as a model of its own).
+
+use std::path::{Path, PathBuf};
+
+use capability::{ActionResult, ActionSpec, Invocation, ParamSpec, ParamType, Progress};
+use serde_json::json;
+
+use crate::consolidate::{check_install_name, checkpoint_outcome};
+use crate::job::{bring, JobEnv, Workdir};
+use crate::request::Source;
+use crate::store::Digest;
+
+pub const RECOGNIZER: &str = "recognizer_train";
+pub const DETECTOR: &str = "detector_train";
+/// The device bytes a run of `kind` reserves: its batch's input in fp32 times a
+/// factor for the activations, gradients and optimizer state the network
+/// keeps per input element (measured: a crnn at 128 x 48 x 192 holds ~4.3 GiB,
+/// a yolov8n at 8 x 640 x 640 under recompute ~7 GiB), and a floor for the
+/// weights and workspace.
+pub fn device_budget(kind: Kind, inv: &Invocation) -> u64 {
+    let int = |k: &str, d: i64| inv.get_i64(k).unwrap_or(d).max(1) as u64;
+    let (elements, factor) = match kind {
+        Kind::Recognizer => (int("batch", 64) * int("height", 48) * int("width", 160) * 3, 400),
+        Kind::Detector => {
+            let side = inv.get_i64("input").filter(|&v| v > 0).unwrap_or(640) as u64;
+            (int("batch", 4) * side * side * 3, 220)
+        }
+    };
+    (elements * 4 * factor).max(512 << 20)
+}
+
+/// Which model a run trains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Recognizer,
+    Detector,
+}
+
+impl Kind {
+    pub fn of(action: &str) -> Option<Kind> {
+        match action {
+            RECOGNIZER => Some(Kind::Recognizer),
+            DETECTOR => Some(Kind::Detector),
+            _ => None,
+        }
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            Kind::Recognizer => RECOGNIZER,
+            Kind::Detector => DETECTOR,
+        }
+    }
+
+    /// The card family of the checkpoints it writes and continues from.
+    fn family(self) -> &'static str {
+        match self {
+            Kind::Recognizer => "textrec",
+            Kind::Detector => "yolo",
+        }
+    }
+}
+
+/// The action spec: the model's own `train` params without its host paths,
+/// with the dataset by digest, an optional base and an optional installation.
+pub fn spec(kind: Kind) -> ActionSpec {
+    let (mut spec, what) = match kind {
+        Kind::Recognizer => (textrec::caps::train_spec(), "a CTC text recognizer (crnn, mixer, lcnet) on the text lines"),
+        Kind::Detector => (yolov8::caps::train_spec(), "a YOLOv8 detector on the boxes"),
+    };
+    spec.name = kind.action().to_string();
+    spec.summary = format!("train {what} of a vision dataset shard named by digest, from fresh weights or from a base in the model store: the checkpoint leaves by manifest digest in the artifact store (and optionally into the model store)");
+    spec.params.retain(|p| p.name != "data" && p.name != "save");
+    spec.param(ParamSpec::new("dataset_digest", ParamType::Str, "the vision.shard/v1 file (`brain data vision pack`), as a blake3 digest of the server's artifact store").required())
+        .param(ParamSpec::new("base", ParamType::Str, "continue from this model in the server's model store (`<vendor>/<repo>`); fresh weights when not given"))
+        .param(ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)"))
+}
+
+/// What a call names outside the model's own params.
+#[derive(Debug)]
+pub struct Sources {
+    pub dataset: Digest,
+    pub base: Option<String>,
+    pub install_as: Option<String>,
+}
+
+impl Sources {
+    pub fn from_invocation(kind: Kind, inv: &Invocation) -> Result<Sources, String> {
+        let action = kind.action();
+        let dataset = inv.get_str("dataset_digest").ok_or_else(|| format!("{action}: dataset_digest is required"))?;
+        let dataset = Digest::parse(&dataset).map_err(|e| format!("{action}: dataset_digest: {e}"))?;
+        if let Some(blob) = inv.blobs.keys().next() {
+            return Err(format!("{action}: the input blob \"{blob}\" is not an input of this action"));
+        }
+        let base = inv.get_str("base");
+        if let Some(b) = &base {
+            brain_modelref::ModelRef::parse(b).map_err(|e| format!("{action}: base: {e}"))?;
+        }
+        let install_as = inv.get_str("install_as");
+        if let Some(name) = &install_as {
+            check_install_name(name)?;
+        }
+        Ok(Sources { dataset, base, install_as })
+    }
+}
+
+/// The checkpoint of family `family` that the model store holds for `reference`.
+fn base_checkpoint(models_dir: Option<&Path>, reference: &str, family: &str, action: &str) -> Result<PathBuf, String> {
+    let models = models_dir.ok_or_else(|| format!("{action}: this server has no model store to read base {reference} from"))?;
+    let dir = models.join(reference);
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{action}: base {reference} is not in the model store ({e})"))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "safetensors"))
+        .filter(|p| p.to_str().and_then(|s| checkpoint::st::read_card(s).ok().flatten()).is_some_and(|c| c.family == family))
+        .collect();
+    found.sort();
+    found.into_iter().next().ok_or_else(|| format!("{action}: base {reference} holds no {family} checkpoint"))
+}
+
+pub fn run(kind: Kind, env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+    let action = kind.action();
+    let sources = Sources::from_invocation(kind, inv)?;
+    let base = sources.base.as_deref().map(|b| base_checkpoint(env.models_dir.as_deref(), b, kind.family(), action)).transpose()?;
+    let work = Workdir::create(env)?;
+    let shard = work.path().join("dataset.vshard");
+    bring(&Source::Digest(sources.dataset), &inv.blobs, env.store.as_ref(), work.staging(), &shard)?;
+    let out = work.path().join("model");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{action}: {e}"))?;
+    let save = out.join("model.safetensors");
+    let save_str = save.to_str().ok_or_else(|| format!("{action}: work directory is not UTF-8"))?;
+    let seed = inv.get_i64("seed").map_or_else(data::rng::random_seed, |s| s as u64);
+    let on_step = &mut |step: u32, steps: u32, loss: f32| {
+        progress(Progress::step(step + 1, steps, format!("loss {loss:.4}")));
+        !inv.cancel.is_cancelled()
+    };
+    let base_str = base.as_ref().and_then(|p| p.to_str());
+    let mut report = match kind {
+        Kind::Recognizer => {
+            let opts = textrec::caps::options_of(inv, seed).map_err(|e| format!("{action}: {e}"))?;
+            let r = textrec::train::run(&shard, base_str, save_str, &opts, on_step).map_err(|e| format!("{action}: {e}"))?;
+            serde_json::to_value(&r).map_err(|e| e.to_string())?
+        }
+        Kind::Detector => {
+            let opts = yolov8::caps::options_of(inv, seed).map_err(|e| format!("{action}: {e}"))?;
+            let r = yolov8::train::run(&shard, base_str, save_str, &opts, on_step).map_err(|e| format!("{action}: {e}"))?;
+            json!({"first_loss": r.first_loss, "last_loss": r.last_loss, "steps_run": r.steps_run, "nc": r.nc, "input": r.input, "init": r.init, "notes": r.notes})
+        }
+    };
+    if inv.cancel.is_cancelled() {
+        return Err(capability::failure::CANCELLED.to_string());
+    }
+    std::fs::remove_file(&shard).ok();
+    let id = sources.install_as.as_ref().map_or_else(|| format!("local/{}", kind.family()), |name| format!("local/{name}"));
+    let manifest = json!({"id": id, "family": kind.family(), "roles": {"weights": "model.safetensors"}});
+    std::fs::write(out.join(brain_modelstore::MANIFEST_FILE), manifest.to_string()).map_err(|e| format!("{action}: writing the manifest: {e}"))?;
+    report["status"] = json!("completed");
+    report["objective"] = json!(action);
+    report["seed"] = json!(seed);
+    report["base"] = json!(sources.base);
+    work.ensure_within_quota()?;
+    checkpoint_outcome(env, &out, sources.install_as.as_deref(), report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_specs_take_the_dataset_by_digest_and_no_host_path() {
+        for kind in [Kind::Recognizer, Kind::Detector] {
+            let s = spec(kind);
+            let names: Vec<_> = s.params.iter().map(|p| p.name.as_str()).collect();
+            assert!(names.contains(&"dataset_digest") && names.contains(&"base") && names.contains(&"steps"), "{names:?}");
+            assert!(!names.contains(&"data") && !names.contains(&"save"), "{names:?}");
+            assert!(s.params.iter().all(|p| !p.host_resolved), "{} names a host path", s.name);
+        }
+        assert_eq!(Kind::of(RECOGNIZER), Some(Kind::Recognizer));
+        assert_eq!(Kind::of("train"), None);
+    }
+
+    #[test]
+    fn a_call_names_its_dataset_by_a_digest_and_a_plain_base() {
+        let digest = "ab".repeat(32);
+        let ok = Invocation::new().set("dataset_digest", json!(digest)).set("base", json!("Ultralytics/YOLOv8"));
+        assert!(Sources::from_invocation(Kind::Detector, &ok).is_ok());
+        assert!(Sources::from_invocation(Kind::Detector, &Invocation::new()).unwrap_err().contains("dataset_digest"));
+        let bad = Invocation::new().set("dataset_digest", json!(digest)).set("install_as", json!("../x"));
+        assert!(Sources::from_invocation(Kind::Recognizer, &bad).is_err());
+    }
+}

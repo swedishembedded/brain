@@ -18,6 +18,10 @@ brain-residency.workspace = true
 brain-modelref.workspace = true
 brain-modelstore.workspace = true
 brain-horizon.workspace = true
+brain-textrec.workspace = true
+brain-checkpoint.workspace = true
+brain-data.workspace = true
+brain-yolov8.workspace = true
 brain-qwen3tts.workspace = true
 brain-model.workspace = true
 # The serving adapter bank a streaming job publishes each new policy version to.
@@ -30,6 +34,8 @@ serde = { workspace = true }
 serde_json.workspace = true
 
 [dev-dependencies]
+# Writes the PNG fixtures of the vision training jobs test.
+image = { workspace = true, features = ["png"] }
 # A device refusing an allocation, raised the way the driver's refusal unwinds.
 brain-gpu-core.workspace = true
 # The served Qwen3-TTS checkpoints an installed speech fine-tune is listed beside, and the base's upstream file.
@@ -42,8 +48,6 @@ brain-modelref.workspace = true
 tempfile.workspace = true
 brain-qwen3.workspace = true
 brain-qwen35.workspace = true
-brain-checkpoint.workspace = true
-brain-data.workspace = true
 brain-dbus.workspace = true
 nix = { version = "0.32", features = ["socket", "uio"] }
 zbus = { workspace = true }

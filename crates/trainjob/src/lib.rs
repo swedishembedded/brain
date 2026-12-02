@@ -59,6 +59,7 @@ pub mod surgery;
 pub mod store;
 pub mod stream;
 pub mod timeline;
+pub mod vision;
 
 pub use quota::{DiskFree, FreeSpace, Quotas};
 pub use request::{ACTION, MODEL};

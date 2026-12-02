@@ -89,7 +89,7 @@ fn training_params(spec: ActionSpec) -> ActionSpec {
         .param(ParamSpec::new("eval_every", ParamType::Int, "vision datasets: steps between validations on the val split (the best is kept); 0 validates at the end only").default(json!(0)).min(0.0).max(capability::bounds::TRAIN_STEPS))
 }
 
-fn train_spec() -> ActionSpec {
+pub fn train_spec() -> ActionSpec {
     training_params(ActionSpec::new("train", "train a detector from freshly initialized weights on a detection dataset (the real detection loss, AdamW)").cancellable()).from_scratch()
 }
 
@@ -254,7 +254,7 @@ fn parse_class_list(list: &str) -> Result<Vec<u32>, String> {
     list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| s.parse::<u32>().map_err(|_| format!("train_classes: {s:?} is not a class id"))).collect()
 }
 
-fn options_of(inv: &Invocation, seed: u64) -> Result<TrainOptions, String> {
+pub fn options_of(inv: &Invocation, seed: u64) -> Result<TrainOptions, String> {
     let defaults = TrainOptions::default();
     Ok(TrainOptions {
         steps: inv.get_i64("steps").unwrap_or(defaults.steps as i64).max(1) as u32,

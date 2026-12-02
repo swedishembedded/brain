@@ -33,3 +33,4 @@ mod stream;
 mod full_stream;
 mod support;
 mod text_records;
+mod vision;

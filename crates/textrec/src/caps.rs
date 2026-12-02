@@ -55,7 +55,7 @@ fn training_params(spec: ActionSpec) -> ActionSpec {
         .param(ParamSpec::new("activations", ParamType::Enum(SavedPolicy::ACTIVATIONS_CHOICES.map(String::from).to_vec()), "what the backward keeps of the forward: every unit's intermediates, or only each unit's input, rebuilt in the backward for the same gradients at lower memory (default keep)"))
 }
 
-fn train_spec() -> ActionSpec {
+pub fn train_spec() -> ActionSpec {
     training_params(ActionSpec::new("train", "train a CTC text recognizer from fresh weights on the text lines of a vision dataset").cancellable())
         .from_scratch()
         .param(ParamSpec::new("arch", ParamType::Enum(Arch::NAMES.map(String::from).to_vec()), "family: crnn (dense VGG trunk), mixer (ConvNeXt mixing), lcnet (depthwise-separable, smallest)").default(json!("crnn")))
@@ -191,7 +191,7 @@ struct TrainAction {
     weights: Option<String>,
 }
 
-fn options_of(inv: &Invocation, seed: u64) -> Result<TrainOptions, String> {
+pub fn options_of(inv: &Invocation, seed: u64) -> Result<TrainOptions, String> {
     let d = TrainOptions::default();
     let int = |k: &str, v: u32| inv.get_i64(k).map_or(v, |x| x.max(0) as u32);
     Ok(TrainOptions {

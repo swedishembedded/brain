@@ -113,6 +113,7 @@ impl TrainResident {
             pretrain::ACTION => self.admit_pretrain(inv),
             dryrun::ACTION => self.admit_check(inv),
             timeline::ACTION => self.admit_timeline(inv),
+            crate::vision::RECOGNIZER | crate::vision::DETECTOR => self.admit_vision(action, inv),
             speech::ACTION => self.admit_speech(inv),
             surgery::ACTION => self.admit_surgery(inv),
             crate::edit::ACTION => self.admit_edit(inv),
@@ -236,6 +237,20 @@ impl TrainResident {
             return Err(format!("timeline_train: a run is budgeted {} bytes of device memory and the largest card has less", timeline::DEVICE_BUDGET));
         }
         Ok(Reservation::Card(timeline::DEVICE_BUDGET, 1))
+    }
+
+    fn admit_vision(&self, action: &str, inv: &Invocation) -> Result<Reservation, String> {
+        let kind = crate::vision::Kind::of(action).ok_or_else(|| format!("{} has no action '{action}'", request::MODEL))?;
+        let sources = crate::vision::Sources::from_invocation(kind, inv)?;
+        if self.env.store.is_none() {
+            return Err(format!("{action}: this server has no artifact store (--artifact-store): the dataset is named by digest and the checkpoint leaves by digest"));
+        }
+        self.check_digests(&[sources.dataset])?;
+        let budget = crate::vision::device_budget(kind, inv);
+        if self.env.largest_card_bytes.is_some_and(|card| budget > card) {
+            return Err(format!("{action}: a run of this batch and input is budgeted {budget} bytes of device memory and the largest card has less"));
+        }
+        Ok(Reservation::Card(budget, 1))
     }
 
     fn admit_speech(&self, inv: &Invocation) -> Result<Reservation, String> {
@@ -369,7 +384,7 @@ fn card_key(config: &str) -> Option<(u64, usize)> {
 
 impl ResidentModel for TrainResident {
     fn manifest(&self) -> Manifest {
-        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
+        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {
@@ -446,6 +461,8 @@ impl Instance for TrainInstance {
             pretrain::ACTION => &mut |progress| pretrain::run(env, inv, progress),
             dryrun::ACTION => &mut |progress| dryrun::run(env, inv, progress),
             timeline::ACTION => &mut |progress| timeline::run(env, inv, progress),
+            crate::vision::RECOGNIZER => &mut |progress| crate::vision::run(crate::vision::Kind::Recognizer, env, inv, progress),
+            crate::vision::DETECTOR => &mut |progress| crate::vision::run(crate::vision::Kind::Detector, env, inv, progress),
             speech::ACTION => &mut |progress| speech::run(env, inv, &self.devices, progress),
             surgery::ACTION => &mut |progress| surgery::run(env, inv, progress),
             crate::edit::ACTION => &mut |progress| crate::edit::run(env, inv, progress),
@@ -455,7 +472,7 @@ impl Instance for TrainInstance {
         };
         // A `full_train` that only checks its settings trains nothing: host work, never refused for a CPU placement.
         let checks_only = inv.params.get("validate_only").and_then(serde_json::Value::as_bool).unwrap_or(false);
-        let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | speech::ACTION | surgery::ACTION | crate::edit::ACTION) && !checks_only;
+        let trains = matches!(action, request::ACTION | consolidate::FULL_ACTION | pretrain::ACTION | speech::ACTION | surgery::ACTION | crate::edit::ACTION | crate::vision::RECOGNIZER | crate::vision::DETECTOR) && !checks_only;
         let allow_cpu = inv.params.get("allow_cpu").and_then(serde_json::Value::as_bool).unwrap_or(false);
         // The trainer reports a device failure (an allocation the card cannot hold) as a panic. One run's failure is
         // that run's error, not the server's.
