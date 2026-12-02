@@ -64,22 +64,30 @@ pub fn is_shard(path: &Path) -> bool {
 /// Pack the dataset directory `dir` (already validated by
 /// [`super::Dataset::open`]) into the shard `out`.
 pub fn pack(dataset: &super::Dataset, out: &Path) -> Result<(), String> {
-    let mut extents = Vec::with_capacity(dataset.samples.len());
+    let records: Vec<(Sample, &super::Dataset, usize)> = dataset.samples.iter().enumerate().map(|(i, s)| (s.clone(), dataset, i)).collect();
+    write(&dataset.header, &records, out)
+}
+
+/// Write the shard `out` holding `header` and `records`, each a record and the
+/// dataset and index its image bytes are read from.
+pub(crate) fn write(header: &Header, records: &[(Sample, &super::Dataset, usize)], out: &Path) -> Result<(), String> {
+    let mut extents = Vec::with_capacity(records.len());
     let mut offset = 0u64;
-    for (i, _) in dataset.samples.iter().enumerate() {
-        let len = dataset.image_len(i)?;
+    for (_, ds, i) in records {
+        let len = ds.image_len(*i)?;
         extents.push([offset, len]);
         offset += len;
     }
-    let index = Index { schema: SCHEMA.into(), header: dataset.header.clone(), samples: dataset.samples.clone(), extents };
+    let samples = records.iter().map(|(s, _, _)| s.clone()).collect();
+    let index = Index { schema: SCHEMA.into(), header: header.clone(), samples, extents };
     let json = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
     let mut file = std::io::BufWriter::new(File::create(out).map_err(|e| format!("{}: {e}", out.display()))?);
     let w = |file: &mut std::io::BufWriter<File>, bytes: &[u8]| file.write_all(bytes).map_err(|e| format!("{}: {e}", out.display()));
     w(&mut file, MAGIC)?;
     w(&mut file, &(json.len() as u64).to_le_bytes())?;
     w(&mut file, &json)?;
-    for i in 0..dataset.samples.len() {
-        w(&mut file, &dataset.image_bytes(i)?)?;
+    for (_, ds, i) in records {
+        w(&mut file, &ds.image_bytes(*i)?)?;
     }
     file.flush().map_err(|e| format!("{}: {e}", out.display()))
 }

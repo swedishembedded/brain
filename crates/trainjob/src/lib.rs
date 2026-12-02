@@ -30,7 +30,8 @@
 //! * [`vision`]: `recognizer_train` and `detector_train` (a text recognizer or a detector trained on a vision dataset
 //!   shard), `vision_eval` and `recognizer_eval` (a split read end to end, or its text lines alone).
 //! * [`vision_data`]: `vision_pack`, a dataset directory (as an archive) checked and packed into the shard the vision
-//!   actions read, and `vision_score`, a reading pipeline's predictions scored against a split of one.
+//!   actions read, `vision_merge`, shards merged by split with oversampling, and `vision_score`, a reading pipeline's
+//!   predictions scored against a split of one.
 //! * [`vision_edit`]: `recognizer_edit`, a text recognizer's classifier edited to read chosen lines as labelled while
 //!   its readings of a preserved set stay as they were; the model-independent readout edit of `modelopt`.
 //! * [`create`]: `init_model`, a model from nothing: vocabulary, chat template, random initialization.

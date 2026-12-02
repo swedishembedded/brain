@@ -146,3 +146,20 @@ fn predictions_score_against_a_shard_by_digest() {
     let wrong = run(&rig, "vision_score", json!({"dataset_digest": digest.hex(), "predictions_digest": pred.hex(), "split": "train"})).unwrap();
     assert_eq!(wrong.outputs["ignored_other_split"], 1, "a line of another split is counted and left out");
 }
+
+/// Shards merge by digest: each source's named splits, its train records
+/// repeated as asked, into one shard by digest.
+#[test]
+fn shards_merge_by_digest_with_splits_and_repeats() {
+    let rig = rig("vision-merge", 8 << 30, true);
+    let digest = shard(&rig).hex();
+    let clash = run(&rig, "vision_merge", json!({"name": "mix", "sources": format!("{digest}:train {digest}:train")})).unwrap_err();
+    assert!(clash.contains("more than one source"), "the same records twice clash: {clash}");
+    // Three train lines taken twice, the one val line once.
+    let merged = run(&rig, "vision_merge", json!({"name": "mix", "sources": format!("{digest}:train:x2 {digest}:val")})).unwrap();
+    let o = &merged.outputs;
+    assert_eq!((o["samples"].as_u64(), o["splits"]["train"].as_u64(), o["splits"]["val"].as_u64()), (Some(7), Some(6), Some(1)), "{o:?}");
+    assert_eq!(merged.outputs["files"][0]["name"], "dataset.vshard");
+    let e = run(&rig, "vision_merge", json!({"name": "mix", "sources": "../etc:train"})).unwrap_err();
+    assert!(e.contains("sources"), "{e}");
+}

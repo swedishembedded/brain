@@ -18,6 +18,7 @@ pub mod archive;
 pub mod geometry;
 pub mod loader;
 pub mod manifest;
+pub mod merge;
 pub mod prepare;
 pub mod shard;
 

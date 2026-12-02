@@ -14,6 +14,10 @@
 //! that reaches brain only through its API makes its datasets trainable this
 //! way, with brain's own reader of the format deciding what is valid.
 //!
+//! `vision_merge`: shards merged into one, each source by digest with the
+//! splits it contributes and how often its train records are taken
+//! ([`data::vision::merge`]).
+//!
 //! `vision_score`: a reading pipeline's predictions (one JSON line per image,
 //! as `vision_eval` writes them) scored against a split of a shard by
 //! [`textspot::score`]: the report leaves by digest, its headline numbers
@@ -28,6 +32,9 @@ use crate::store::Digest;
 
 pub const PACK: &str = "vision_pack";
 pub const SCORE: &str = "vision_score";
+pub const MERGE: &str = "vision_merge";
+/// The most sources one merge takes.
+const MAX_SOURCES: usize = 64;
 /// The report `vision_score` publishes.
 pub const SCORE_FILE: &str = "score.json";
 /// The shard file `vision_pack` publishes.
@@ -131,4 +138,75 @@ pub fn run_score(env: &JobEnv, inv: &Invocation) -> ActionResult {
         .set("end_to_end_recall", json!(o.end_to_end.recall))
         .set("failures", json!(report.failures.len()))
         .set("files", json!([{"name": SCORE_FILE, "digest": digest.hex(), "bytes": bytes}])))
+}
+
+pub fn merge_spec() -> ActionSpec {
+    ActionSpec::new(MERGE, "merge vision dataset shards, each by digest with the splits it contributes and how many times its train records are taken, into one shard by digest").cancellable()
+        .training()
+        .param(ParamSpec::new("sources", ParamType::Str, "the sources, separated by spaces: DIGEST (every split), DIGEST:split[,split] or DIGEST:split[,split]:xN (train records taken N times)").required())
+        .param(ParamSpec::new("name", ParamType::Str, "the merged dataset's name").required())
+}
+
+/// One source of a `vision_merge` call.
+pub struct MergeSource {
+    pub digest: Digest,
+    pub splits: Option<std::collections::BTreeSet<data::vision::Split>>,
+    pub repeat: u32,
+}
+
+/// The sources a `vision_merge` call names.
+pub fn merge_sources(inv: &Invocation) -> Result<Vec<MergeSource>, String> {
+    if let Some(blob) = inv.blobs.keys().next() {
+        return Err(format!("{MERGE}: the input blob \"{blob}\" is not an input of this action"));
+    }
+    let text = inv.get_str("sources").ok_or_else(|| format!("{MERGE}: sources is required"))?;
+    let bad = |entry: &str, why: String| format!("{MERGE}: sources entry {entry:?}: {why}");
+    let sources: Vec<MergeSource> = text
+        .split_whitespace()
+        .map(|entry| {
+            let mut parts = entry.split(':');
+            let digest = Digest::parse(parts.next().unwrap_or_default()).map_err(|e| bad(entry, e.to_string()))?;
+            let splits = parts.next().map(|list| list.split(',').map(data::vision::Split::parse).collect::<Result<_, _>>()).transpose().map_err(|e| bad(entry, e))?;
+            let repeat = match parts.next() {
+                Some(x) => x.strip_prefix('x').and_then(|n| n.parse::<u32>().ok()).filter(|&n| (1..=1000).contains(&n)).ok_or_else(|| bad(entry, "a repeat is x1 to x1000".into()))?,
+                None => 1,
+            };
+            if parts.next().is_some() {
+                return Err(bad(entry, "DIGEST[:splits[:xN]]".into()));
+            }
+            Ok(MergeSource { digest, splits, repeat })
+        })
+        .collect::<Result<_, String>>()?;
+    if sources.is_empty() || sources.len() > MAX_SOURCES {
+        return Err(format!("{MERGE}: sources names 1 to {MAX_SOURCES} shards"));
+    }
+    Ok(sources)
+}
+
+pub fn run_merge(env: &JobEnv, inv: &Invocation) -> ActionResult {
+    let sources = merge_sources(inv)?;
+    let name = inv.get_str("name").ok_or_else(|| format!("{MERGE}: name is required"))?;
+    let store = env.store.as_ref().ok_or_else(|| format!("{MERGE}: this server has no artifact store"))?;
+    let work = Workdir::create(env)?;
+    let mut datasets = Vec::with_capacity(sources.len());
+    for (n, s) in sources.iter().enumerate() {
+        let path = work.path().join(format!("source-{n}.vshard"));
+        if !path.exists() {
+            bring(&Source::Digest(s.digest), &inv.blobs, Some(store), work.staging(), &path)?;
+        }
+        datasets.push(data::vision::Dataset::open(&path).map_err(|e| format!("{MERGE}: source {n}: {e}"))?);
+    }
+    let merge: Vec<data::vision::merge::Source<'_>> = sources.iter().zip(&datasets).map(|(s, dataset)| data::vision::merge::Source { dataset, splits: s.splits.clone(), repeat: s.repeat }).collect();
+    let shard = work.path().join(SHARD_FILE);
+    let counts = data::vision::merge::merge(&merge, &name, &shard).map_err(|e| format!("{MERGE}: {e}"))?;
+    if inv.cancel.is_cancelled() {
+        return Err(capability::failure::CANCELLED.to_string());
+    }
+    let (published, bytes) = store.publish(&shard).map_err(|e| format!("{MERGE}: publishing the shard: {e}"))?;
+    work.ensure_within_quota()?;
+    Ok(capability::Outcome::new()
+        .set("status", json!("completed"))
+        .set("samples", json!(counts.values().sum::<usize>()))
+        .set("splits", json!(counts))
+        .set("files", json!([{"name": SHARD_FILE, "digest": published.hex(), "bytes": bytes}])))
 }
