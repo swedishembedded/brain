@@ -21,6 +21,7 @@
 //!   by the manifest's encodings);
 //! - [`forward`]: the text forward wired from the shared `model` operations, prefill and single-token decode with
 //!   their caches, every stage tapped under the reference goldens' names;
+//! - [`serve`]: the forward behind the shared continuous-batching scheduler (`model::serve::PagedDecoder`);
 //! - [`ep`]: expert parallelism for that forward, the arrangement priced by the shared planner and the routed experts
 //!   placed over the ranks of a job by the device memory each has.
 
@@ -31,6 +32,7 @@ pub mod forward;
 pub mod index;
 pub mod manifest;
 pub mod reply;
+pub mod serve;
 pub mod weights;
 
 pub use config::{ConfigError, Deepseek41Config};

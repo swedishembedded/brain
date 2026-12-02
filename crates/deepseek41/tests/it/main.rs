@@ -24,6 +24,7 @@ mod fixture;
 mod index;
 mod manifest;
 mod reply;
+mod serve;
 mod tokenize;
 
 brain_testutil::main!();
