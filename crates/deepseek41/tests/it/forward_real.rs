@@ -12,10 +12,12 @@
 //! The model is opened, never loaded whole, and runs on one device with its activations and caches resident there: the
 //! shards are mapped, each layer's dense weights decoded and uploaded when it runs (and dropped after it, unless a
 //! resident budget keeps them), routed experts decoded and uploaded only when the router selects them, Engram rows
-//! gathered from the map. The whole-model test also runs the scenario without taps (nothing read back but the routing
-//! gates and the logits) once streaming every layer and once with half the device's memory kept for layer weights,
-//! and prints the time per prefill and decode token, the checkpoint bytes decoded per token, the bytes the process
-//! read from storage, the peak host resident set and the peak device memory.
+//! read row by row. The whole-model test also runs the scenario without taps (nothing read back but the routing
+//! gates and the logits) once streaming every layer and then with the device's free memory planned between kept layer
+//! weights and a routed-expert cache (each eviction policy, and the page-cache reads beside the direct ones), followed
+//! by greedy decode steps past the goldens, and prints the time per prefill and decode token, the checkpoint bytes
+//! decoded per token, the bytes the process asked the file system for and read from storage, the expert cache's hits,
+//! the peak host resident set and the peak device memory.
 //!
 //! Tolerance, fp32 run. The weights are the stored fp8/fp4/bf16 values decoded exactly on both sides and the
 //! activations are f32 on both sides; what differs is f32 reduction order (GEMMs over up to 32,768 inputs, the
@@ -45,8 +47,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use checkpoint::safetensors::StTensor;
-use deepseek41::forward::{kernels, Model, Numerics};
-use deepseek41::weights::Weights;
+use deepseek41::forward::{kernels, ExpertEviction, Model, Numerics};
+use deepseek41::weights::{Reads, Weights};
 use deepseek41::Deepseek41Config;
 use gpu_core::Gpu;
 
@@ -60,6 +62,9 @@ const TOL_FP32: f32 = 1e-3;
 /// and in router rows with another expert set. The envelope is one sample of a chaotic process, so a family's figure
 /// varies between samples; the observed worst ratio is 2.1 (`layers.3.hc_attn.comb`, 1 - cosine), the median about 1.
 const ENVELOPE_FACTOR: f64 = 4.0;
+/// Greedy decode steps the timing runs take past the goldens' phases, so the expert cache is measured over more than
+/// six steps.
+const GREEDY_STEPS: usize = 24;
 
 /// The gap between the `k`-th and `k+1`-th largest of `row`.
 fn margin(row: &[f32], k: usize) -> f32 {
@@ -93,10 +98,18 @@ fn gib(b: u64) -> f64 {
     b as f64 / f64::from(1u32 << 30)
 }
 
-/// Bytes this process has read from storage (`/proc/self/io` `read_bytes`: page-cache misses, mapped shards
-/// included), 0 where it is not available.
-fn io_read_bytes() -> u64 {
-    std::fs::read_to_string("/proc/self/io").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("read_bytes:").and_then(|v| v.trim().parse().ok()))).unwrap_or(0)
+/// `/proc/self/io` field `key`, 0 where it is not available: `read_bytes` is what the process read from storage
+/// through the page cache (its misses, mapped shards and readahead included), `rchar` what its read calls returned
+/// (direct reads included, page faults not).
+fn proc_io(key: &str) -> u64 {
+    std::fs::read_to_string("/proc/self/io").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(':')).and_then(|v| v.trim().parse().ok()))).unwrap_or(0)
+}
+
+/// What the device has free for this process to plan with now: the driver's free bytes less the placement headroom
+/// (`gpu_core::capacity`), plus what this process's allocator holds released; `None` where nothing measures it.
+fn device_available(g: &Gpu) -> Option<u64> {
+    let free = gpu_core::capacity::available_here().or_else(|| gpu_core::capacity::available_for(0))?;
+    Some(free + g.memory_usage().map_or(0, |u| u.reserved.saturating_sub(u.live)))
 }
 
 /// The release in the model store: its directory, configuration and Engram vocabulary; `None` (a visible skip) when
@@ -298,43 +311,106 @@ fn parity(r: &Release, g: &Gpu, dir: &Path, layers: usize, fp32_envelope: bool) 
     }
 }
 
+/// How a timing run keeps weights on the device.
+enum Plan {
+    /// Every layer and every selected expert read from storage on every call.
+    Streamed,
+    /// The device's free memory ([`device_available`], measured once the model and its cache exist) less `reserve`
+    /// (the streamed run's peak: the working set of a call) for kept layer weights first, the rest for the expert
+    /// cache evicting by the policy given.
+    Planned { reserve: u64, eviction: ExpertEviction },
+}
+
 /// The scenario without taps (the served shape: only the routing gates and the logits read back), quant numerics,
-/// with `budget` bytes of layer weights kept on the device: per phase the time, the checkpoint bytes decoded and the
-/// bytes read from storage; the greedy tokens against the reference's.
-fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], want_ids: &[usize], budget: u64, label: &str) {
+/// stored bytes read as `reads` says and weights kept as `plan` says, then `extra` greedy decode steps past the
+/// goldens: per phase the time, the checkpoint bytes decoded, the bytes asked of the file system and read from
+/// storage, the expert cache's hits; the greedy tokens against the reference's. Returns the device peak.
+#[allow(clippy::too_many_arguments)]
+fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], want_ids: &[usize], reads: Reads, plan: Plan, extra: usize, label: &str) -> u64 {
     brain_testutil::reset_peak_rss();
     g.reset_memory_peak();
-    let w = Weights::open(&r.ckpt, &r.cfg).unwrap_or_else(|e| panic!("{e}"));
+    let w = Weights::open_with(&r.ckpt, &r.cfg, reads).unwrap_or_else(|e| panic!("{e}"));
     let model = Model::new(g, r.cfg.clone(), w, r.vocab.clone(), Numerics::Quant, layers).unwrap_or_else(|e| panic!("{e}"));
-    model.set_resident_budget(budget);
-    let mut cache = model.cache(phases.iter().map(|p| p.1.len()).sum());
+    let mut cache = model.cache(phases.iter().map(|p| p.1.len()).sum::<usize>() + extra);
+    let plan_text = match plan {
+        Plan::Streamed => "streamed".to_string(),
+        Plan::Planned { reserve, eviction } => {
+            let Some(avail) = device_available(g) else {
+                brain_testutil::skip(&format!("{label}: the device's free memory is not measurable here, so there is nothing to plan with"));
+                return 0;
+            };
+            let room = avail.saturating_sub(reserve);
+            let dense = model.dense_resident_bytes().min(room);
+            let experts = room - dense;
+            model.set_resident_budget(dense);
+            model.set_expert_cache(experts, eviction);
+            format!(
+                "device available {:.1} GiB, reserve {:.1} GiB: layer weights {:.1} GiB (all need {:.1} GiB), expert cache {:.1} GiB ({} experts of {:.1} MB, {eviction:?})",
+                gib(avail),
+                gib(reserve),
+                gib(dense),
+                gib(model.dense_resident_bytes()),
+                gib(experts),
+                experts / model.expert_bytes().max(1),
+                model.expert_bytes() as f64 / 1e6
+            )
+        }
+    };
     let mut rows = Vec::new();
     let mut agree = 0;
-    for ((phase, tokens), &want) in phases.iter().zip(want_ids) {
-        let (b0, io0, t0) = (model.w.bytes_read(), io_read_bytes(), Instant::now());
-        let logits = model.forward(&mut cache, tokens, None).unwrap_or_else(|e| panic!("{label} {phase}: {e}"));
+    let mut steps: Vec<(String, Vec<u32>, Option<usize>)> = phases.iter().zip(want_ids).map(|((p, t), &w)| (p.clone(), t.clone(), Some(w))).collect();
+    let (mut decode_t, mut decode_n, mut decode_io, mut decode_req) = (0.0, 0usize, 0u64, 0u64);
+    let mut i = 0;
+    while i < steps.len() {
+        let (phase, tokens, want) = steps[i].clone();
+        model.reset_expert_cache_stats();
+        let (b0, req0, io0, rc0, t0) = (model.w.bytes_read(), model.w.bytes_requested(), proc_io("read_bytes"), proc_io("rchar"), Instant::now());
+        let logits = model.forward(&mut cache, &tokens, None).unwrap_or_else(|e| panic!("{label} {phase}: {e}"));
         let dt = t0.elapsed().as_secs_f64();
         let arg = model::hostmath::argmax_row(&logits) as usize;
-        agree += usize::from(arg == want);
+        agree += usize::from(Some(arg) == want);
         let n = tokens.len() as f64;
+        let (req, io) = (model.w.bytes_requested() - req0, proc_io("read_bytes") - io0);
+        let st = model.expert_cache_stats();
+        if phase != "prefill" {
+            (decode_t, decode_n, decode_io, decode_req) = (decode_t + dt, decode_n + 1, decode_io + io, decode_req + req);
+        }
         rows.push(format!(
-            "{phase}: {:.2} s ({:.2} s/token), checkpoint {:.2} GB/token decoded, storage {:.2} GB/token read, token {arg} (reference {want})",
-            dt,
+            "{phase}: {dt:.2} s ({:.2} s/token), checkpoint {:.2} GB/token decoded, asked {:.2} GB/token, storage {:.2} GB/token read, rchar {:.2} GB/token, experts {} hit {} read, token {arg} (reference {})",
             dt / n,
             (model.w.bytes_read() - b0) as f64 / 1e9 / n,
-            (io_read_bytes() - io0) as f64 / 1e9 / n
+            req as f64 / 1e9 / n,
+            io as f64 / 1e9 / n,
+            (proc_io("rchar") - rc0) as f64 / 1e9 / n,
+            st.hits,
+            st.misses,
+            want.map_or("-".to_string(), |w| w.to_string())
         ));
+        if i + 1 == steps.len() && i + 1 < phases.len() + extra {
+            steps.push((format!("greedy.{}", i + 1 - phases.len()), vec![arg as u32], None));
+        }
+        i += 1;
     }
-    println!("timing, {label} (quant, no taps, resident budget {:.1} GiB, kept {:.1} GiB): greedy tokens {agree} of {} as the reference", gib(budget), gib(model.resident_bytes()), phases.len());
+    let st = model.expert_cache_stats();
+    let peak = g.memory_usage().map_or(0, |u| u.peak_live);
+    println!("timing, {label} ({:?} reads, quant, no taps; {plan_text}): greedy tokens {agree} of {} as the reference", model.w.reads(), phases.len());
     for row in &rows {
         println!("  {label} {row}");
     }
     println!(
-        "  {label}: host peak RSS {:.1} GiB (decoded weights kept {:.1} GiB); device peak live {}",
+        "  {label}: decode mean {:.2} s/token over {decode_n} steps, asked {:.2} GB/token, storage {:.2} GB/token; layer weights kept {:.1} GiB, expert cache {} experts {:.1} GiB ({} evictions in the last step); host peak RSS {:.1} GiB (decoded weights kept {:.1} GiB); device peak live {:.2} GiB",
+        decode_t / decode_n.max(1) as f64,
+        decode_req as f64 / 1e9 / decode_n.max(1) as f64,
+        decode_io as f64 / 1e9 / decode_n.max(1) as f64,
+        gib(model.resident_bytes()),
+        st.entries,
+        gib(st.bytes),
+        st.evictions,
         gib(brain_testutil::peak_rss_bytes()),
         gib(model.w.kept_bytes()),
-        g.memory_usage().map_or("not accounted".to_string(), |u| format!("{:.2} GiB", gib(u.peak_live)))
+        gib(peak)
     );
+    peak
 }
 
 #[test]
@@ -357,9 +433,12 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
         let phases = phases(&taps);
         let want: Vec<usize> = phases.iter().map(|(p, _)| taps[&format!("{p}/output_ids")].data[0] as usize).collect();
         drop(taps);
-        timing(&r, &g, layers, &phases, &want, 0, "streamed");
-        let half = g.identity().map_or(0, |id| id.vram_bytes / 2);
-        timing(&r, &g, layers, &phases, &want, half, "resident");
+        let reserve = timing(&r, &g, layers, &phases, &want, Reads::Direct, Plan::Streamed, 0, "streamed");
+        // buffered reads: the scenario only (on a file system that reads ahead regardless of the advice, each step
+        // reads tens of times the bytes it uses)
+        for (reads, eviction, steps, label) in [(Reads::Direct, ExpertEviction::Lru, GREEDY_STEPS, "cached-lru"), (Reads::Direct, ExpertEviction::Lfu, GREEDY_STEPS, "cached-lfu"), (Reads::Buffered, ExpertEviction::Lru, 0, "cached-lru-buffered")] {
+            timing(&r, &g, layers, &phases, &want, reads, Plan::Planned { reserve, eviction }, steps, label);
+        }
     }
     parity(&r, &g, &dir, layers, true);
 }
