@@ -105,6 +105,57 @@ pub fn loss_and_grad(logits: &[f32], t: usize, k: usize, label: &[u32]) -> Optio
     Some((-logp, grad))
 }
 
+/// The most likely alignment of `label` to the `t` frames of `logits`
+/// (`t x k`): the class each frame emits on the single best path that
+/// collapses to `label` (Viterbi over the blank-extended label, the same
+/// transitions as the loss). `None` when no path of `t` frames yields
+/// `label`. What frame-level targets for a CTC model are read from (an edit
+/// of its readout, a distillation target, a forced alignment of speech).
+pub fn align(logits: &[f32], t: usize, k: usize, label: &[u32]) -> Option<Vec<u32>> {
+    assert_eq!(logits.len(), t * k, "logits must be t x k");
+    if t == 0 {
+        return None;
+    }
+    let lp: Vec<Vec<f64>> = (0..t).map(|i| log_softmax(&logits[i * k..(i + 1) * k])).collect();
+    let ext: Vec<usize> = (0..2 * label.len() + 1).map(|s| if s % 2 == 1 { label[s / 2] as usize } else { 0 }).collect();
+    let s_len = ext.len();
+    let ninf = f64::NEG_INFINITY;
+    let skip = |s: usize| s >= 2 && s % 2 == 1 && ext[s] != ext[s - 2];
+    let mut score = vec![vec![ninf; s_len]; t];
+    let mut from = vec![vec![0usize; s_len]; t];
+    for s in 0..s_len.min(2) {
+        score[0][s] = lp[0][ext[s]];
+    }
+    for i in 1..t {
+        for s in 0..s_len {
+            let mut best = (score[i - 1][s], s);
+            if s >= 1 && score[i - 1][s - 1] > best.0 {
+                best = (score[i - 1][s - 1], s - 1);
+            }
+            if skip(s) && score[i - 1][s - 2] > best.0 {
+                best = (score[i - 1][s - 2], s - 2);
+            }
+            if best.0 > ninf {
+                score[i][s] = best.0 + lp[i][ext[s]];
+                from[i][s] = best.1;
+            }
+        }
+    }
+    let last = &score[t - 1];
+    let mut s = if s_len >= 2 && last[s_len - 2] > last[s_len - 1] { s_len - 2 } else { s_len - 1 };
+    if last[s] == ninf {
+        return None;
+    }
+    let mut path = vec![0u32; t];
+    for i in (0..t).rev() {
+        path[i] = ext[s] as u32;
+        if i > 0 {
+            s = from[i][s];
+        }
+    }
+    Some(path)
+}
+
 /// The most likely frame classes, repeats merged, blanks removed.
 pub fn greedy(logits: &[f32], t: usize, k: usize) -> Vec<u32> {
     let mut out = Vec::new();
@@ -390,6 +441,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_alignment_collapses_to_its_label_and_follows_the_evidence() {
+        // Frames that clearly say A A _ A B: the forced alignment of "AAB" keeps them, and
+        // a label the frames contradict still gets a path that collapses to it.
+        let k = 3;
+        let frames = [1usize, 1, 0, 1, 2];
+        let mut z = vec![0.0f32; frames.len() * k];
+        for (i, &c) in frames.iter().enumerate() {
+            z[i * k + c] = 4.0;
+        }
+        assert_eq!(align(&z, 5, k, &[1, 1, 2]).unwrap(), vec![1, 1, 0, 1, 2]);
+        let forced = align(&z, 5, k, &[2, 2]).unwrap();
+        let mut collapsed = Vec::new();
+        let mut prev = 0;
+        for &c in &forced {
+            if c != 0 && c != prev {
+                collapsed.push(c);
+            }
+            prev = c;
+        }
+        assert_eq!(collapsed, vec![2, 2]);
+        assert!(align(&z[..2 * k], 2, k, &[1, 1]).is_none(), "AA needs three frames");
     }
 
     #[test]
