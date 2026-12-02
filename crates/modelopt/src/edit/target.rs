@@ -89,6 +89,12 @@ fn norm(v: &[f32]) -> f32 {
 /// returns the forward-and-backward passes the search ran.
 pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, assocs: &[Association], settings: &Settings, on_step: &mut dyn FnMut(u32, f64)) -> Result<(Vec<Found>, u64), String> {
     let seqs = search_sequences(assocs, &settings.prefixes);
+    // Which sequences carry no prefix: per association, every `1 + prefixes` sequences start a phrasing's run with
+    // the bare phrasing.
+    let unprefixed: Vec<bool> = {
+        let mut seen = vec![0usize; assocs.len()];
+        seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i % (1 + settings.prefixes.len()) == 0 }).collect()
+    };
     shape.check(&seqs.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>())?;
     let d = model.edit_seams().ok_or("the model offers no edit seams")?.residual_width();
 
@@ -130,7 +136,10 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
             // An erasure's largest first-token probability over its sequences.
             let mut first = vec![0.0f64; assocs.len()];
             // An insertion's smallest target-token probability over its sequences.
+            // An insertion's smallest target-token probability over its unprefixed sequences (the prompt and its
+            // phrasings, what is measured) and over all of them.
             let mut weakest = vec![1.0f64; assocs.len()];
+            let mut weakest_all = vec![1.0f64; assocs.len()];
             // Only the sequences of associations still searching: a converged one's vector no longer moves.
             let active: Vec<usize> = (0..seqs.len()).filter(|&i| !done[seqs[i].0]).collect();
             let active_tokens: usize = active.iter().map(|&i| seqs[i].1.scored().count()).sum();
@@ -184,6 +193,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 model.backward();
                 let g = model.edit_seams().unwrap().override_grad()?;
                 for (r, (e, s)) in chunk.iter().enumerate() {
+                    let plain = unprefixed[part[r]];
                     for (acc, v) in grad[e * d..(e + 1) * d].iter_mut().zip(&g[r * d..(r + 1) * d]) {
                         *acc += v;
                     }
@@ -196,7 +206,10 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                         if k == 0 {
                             first[*e] = first[*e].max(logp.exp());
                         }
-                        weakest[*e] = weakest[*e].min(logp.exp());
+                        weakest_all[*e] = weakest_all[*e].min(logp.exp());
+                        if plain {
+                            weakest[*e] = weakest[*e].min(logp.exp());
+                        }
                         count[*e] += 1;
                     }
                 }
@@ -209,7 +222,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 let mean = nll[e] / count[e] as f64;
                 loss[e] = mean;
                 let rank = match assocs[e].kind {
-                    Kind::Insert => (weakest[e], -mean),
+                    Kind::Insert => (weakest[e], weakest_all[e] - mean),
                     Kind::Erase => (-first[e], -mean),
                 };
                 if rank > best_rank[e] {

@@ -121,9 +121,10 @@ pub struct Settings {
     pub target_lr: f32,
     pub target_decay: f32,
     pub target_clamp: f32,
-    /// An insertion's search stops once every target token of every one of its sequences has at least this
-    /// probability: a margin above the one half a target needs to hold, so the share of the change a solve leaves
-    /// unwritten does not take a token below it (a mean over the sequences let one token through at 0.47, measured).
+    /// An insertion's search stops once every target token of its prompt and of each phrasing (without a context
+    /// prefix: what is measured) has at least this probability: a margin above the one half a target needs to hold,
+    /// so the share of the change a solve leaves unwritten does not take a token below it (a mean over the sequences
+    /// let one token through at 0.47, measured). The prefixed sequences still shape the search's gradient.
     pub target_margin: f64,
     /// An erasure holds once its target's first token has a probability below this, in every sequence of the search
     /// and in the measurement.

@@ -49,9 +49,9 @@ brain edit BASE --fold ADAPTER --out DIR
                      a converged association stops early).
   --rows N           sequences per batch (default 16): more keeps the card
                      busier on many associations, at the price of memory.
-  --target-margin P  the probability every target token of every searched
-                     sequence must reach before an insertion's search stops
-                     (default 0.9).
+  --target-margin P  the probability every target token of the prompt and of
+                     each phrasing must reach before an insertion's search
+                     stops (default 0.9).
   --target-clamp F   the largest representation change, as a share of the
                      residual's norm (default 1.5).
   --donor DONOR      instead of associations: what DONOR (the base fine-tuned,

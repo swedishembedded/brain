@@ -401,7 +401,7 @@ impl ModelEditor {
         self
     }
 
-    /// The probability every target token of every sequence of an insertion's search must reach before it stops
+    /// The probability every target token of an insertion's prompt and phrasings must reach before its search stops
     /// (default 0.9): the margin above one half that keeps a target holding once the solves have written it.
     pub fn target_margin(mut self, probability: f64) -> Self {
         self.settings.target_margin = probability;
