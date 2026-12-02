@@ -23,6 +23,7 @@ mod forward_real;
 mod fixture;
 mod index;
 mod manifest;
+mod products_real;
 mod reply;
 mod serve;
 mod tokenize;
