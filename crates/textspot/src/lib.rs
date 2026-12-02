@@ -11,4 +11,5 @@
 
 pub mod caps;
 pub mod reader;
+pub mod score;
 pub mod spec;

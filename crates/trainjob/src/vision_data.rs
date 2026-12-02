@@ -6,11 +6,18 @@
 // expertise in vision data pipelines then you can procure our services by
 // sending an email to info@swedishembedded.com.
 
+//! The data actions of the vision workflow, every input and output by digest.
+//!
 //! `vision_pack`: a `vision.dataset/v1` directory, carried as one ustar
 //! archive named by digest, checked and packed into one `vision.shard/v1`
 //! file that leaves by digest: what every other vision action reads. A caller
 //! that reaches brain only through its API makes its datasets trainable this
 //! way, with brain's own reader of the format deciding what is valid.
+//!
+//! `vision_score`: a reading pipeline's predictions (one JSON line per image,
+//! as `vision_eval` writes them) scored against a split of a shard by
+//! [`textspot::score`]: the report leaves by digest, its headline numbers
+//! beside it.
 
 use capability::{ActionResult, ActionSpec, Invocation, ParamSpec, ParamType};
 use serde_json::json;
@@ -20,6 +27,9 @@ use crate::request::Source;
 use crate::store::Digest;
 
 pub const PACK: &str = "vision_pack";
+pub const SCORE: &str = "vision_score";
+/// The report `vision_score` publishes.
+pub const SCORE_FILE: &str = "score.json";
 /// The shard file `vision_pack` publishes.
 pub const SHARD_FILE: &str = "dataset.vshard";
 /// The most files a packed dataset may hold.
@@ -71,4 +81,54 @@ pub fn run_pack(env: &JobEnv, inv: &Invocation) -> ActionResult {
         .set("objects", json!(ds.samples.iter().map(|s| s.objects.len()).sum::<usize>()))
         .set("classes", json!(ds.header.classes))
         .set("files", json!([{"name": SHARD_FILE, "digest": published.hex(), "bytes": bytes}])))
+}
+
+pub fn score_spec() -> ActionSpec {
+    ActionSpec::new(SCORE, "score a text-spotting pipeline's predictions (one JSON line per image, as vision_eval writes them) against a split of a vision dataset shard, both by digest: detection recall and precision, mAP50, end-to-end recall, character error rates, per-region metrics, timing percentiles and every miss and misread, as a report by digest").cancellable()
+        .training()
+        .param(ParamSpec::new("dataset_digest", ParamType::Str, "the truth vision.shard/v1 file, as a digest").required())
+        .param(ParamSpec::new("predictions_digest", ParamType::Str, "the predictions file, as a digest").required())
+        .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split scored").default(json!("test")))
+        .param(ParamSpec::new("iou", ParamType::Float, "the IoU a detection needs to match a truth object").min(0.01).max(1.0).default(json!(0.5)))
+}
+
+/// The two digests a `vision_score` call names.
+pub fn score_digests(inv: &Invocation) -> Result<[Digest; 2], String> {
+    if let Some(blob) = inv.blobs.keys().next() {
+        return Err(format!("{SCORE}: the input blob \"{blob}\" is not an input of this action"));
+    }
+    let d = |name: &str| -> Result<Digest, String> {
+        let text = inv.get_str(name).ok_or_else(|| format!("{SCORE}: {name} is required"))?;
+        Digest::parse(&text).map_err(|e| format!("{SCORE}: {name}: {e}"))
+    };
+    Ok([d("dataset_digest")?, d("predictions_digest")?])
+}
+
+pub fn run_score(env: &JobEnv, inv: &Invocation) -> ActionResult {
+    let [dataset, predictions] = score_digests(inv)?;
+    let store = env.store.as_ref().ok_or_else(|| format!("{SCORE}: this server has no artifact store"))?;
+    let split = data::vision::Split::parse(&inv.get_str("split").unwrap_or_else(|| "test".into()))?;
+    let iou = inv.get_f64("iou").unwrap_or(0.5) as f32;
+    let work = Workdir::create(env)?;
+    let (shard, pred) = (work.path().join("truth.vshard"), work.path().join("predictions.jsonl"));
+    bring(&Source::Digest(dataset), &inv.blobs, Some(store), work.staging(), &shard)?;
+    bring(&Source::Digest(predictions), &inv.blobs, Some(store), work.staging(), &pred)?;
+    let truth = data::vision::Dataset::open(&shard).map_err(|e| format!("{SCORE}: the truth: {e}"))?;
+    let report = textspot::score::score(&truth, split, &pred, iou).map_err(|e| format!("{SCORE}: {e}"))?;
+    let out = work.path().join(SCORE_FILE);
+    let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+    std::fs::write(&out, text + "\n").map_err(|e| format!("{SCORE}: {e}"))?;
+    let (digest, bytes) = store.publish(&out).map_err(|e| format!("{SCORE}: publishing the report: {e}"))?;
+    work.ensure_within_quota()?;
+    let o = &report.overall;
+    Ok(capability::Outcome::new()
+        .set("status", json!("completed"))
+        .set("images", json!(report.images))
+        .set("ignored_other_split", json!(report.ignored_other_split))
+        .set("detection_recall", json!(o.detection.recall))
+        .set("detection_precision", json!(o.detection.precision))
+        .set("map50", json!(o.map50))
+        .set("end_to_end_recall", json!(o.end_to_end.recall))
+        .set("failures", json!(report.failures.len()))
+        .set("files", json!([{"name": SCORE_FILE, "digest": digest.hex(), "bytes": bytes}])))
 }

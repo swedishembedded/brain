@@ -129,3 +129,20 @@ fn a_dataset_archive_packs_into_a_shard_by_digest() {
     let e = run(&rig, "vision_pack", json!({"archive_digest": tar("junk.tar", "junk").hex()})).unwrap_err();
     assert!(e.contains("the dataset"), "{e}");
 }
+
+/// Predictions score against a split of a shard by digest: the report leaves
+/// by digest with the headline numbers beside it.
+#[test]
+fn predictions_score_against_a_shard_by_digest() {
+    let rig = rig("vision-score", 8 << 30, true);
+    let digest = shard(&rig);
+    let predictions = rig.dir.join("fixtures").join("pred.jsonl");
+    std::fs::write(&predictions, r#"{"id":"l3","objects":[{"box":[4,4,56,24],"score":0.9,"text":"2345"}],"timing_ms":{"total":3.0}}"#).unwrap();
+    let pred = rig.store.publish(&predictions).unwrap().0;
+    let scored = run(&rig, "vision_score", json!({"dataset_digest": digest.hex(), "predictions_digest": pred.hex(), "split": "val"})).unwrap();
+    let o = &scored.outputs;
+    assert_eq!((o["images"].as_u64(), o["end_to_end_recall"].as_f64(), o["detection_recall"].as_f64()), (Some(1), Some(1.0), Some(1.0)), "{o:?}");
+    assert_eq!(o["files"][0]["name"], "score.json");
+    let wrong = run(&rig, "vision_score", json!({"dataset_digest": digest.hex(), "predictions_digest": pred.hex(), "split": "train"})).unwrap();
+    assert_eq!(wrong.outputs["ignored_other_split"], 1, "a line of another split is counted and left out");
+}
