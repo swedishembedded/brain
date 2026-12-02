@@ -35,7 +35,7 @@ fn upload_u32(gpu: &Gpu, v: &[u32]) -> gpu_core::DeviceBuffer {
     b
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_mxfp4_gemv_matches_the_decoded_reference_at_every_row_count() {
     let gpu = gpu_core::testgpu::dev(kernels());
     if !gpu.caps().workgroup_reductions {

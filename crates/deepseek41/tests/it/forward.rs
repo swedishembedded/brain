@@ -151,7 +151,7 @@ impl Report {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tiny_text_forward_reproduces_the_reference_goldens() {
     let dir = brain_testutil::testdata_path("golden/deepseek41");
     let Some(src) = brain_testutil::golden::Source::open(&dir, DUMPER) else { return };

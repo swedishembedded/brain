@@ -22,7 +22,7 @@ fn index_of(names: impl IntoIterator<Item = String>) -> CheckpointIndex {
     CheckpointIndex { metadata: IndexMetadata { total_size: header_u64("total_size") }, weight_map }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_manifest_covers_the_index_both_ways() {
     let m = manifest();
     let index = index_of(index_names());
@@ -32,7 +32,7 @@ fn the_manifest_covers_the_index_both_ways() {
     assert_eq!(ours, index.names());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_missing_or_extra_tensor_and_a_wrong_total_are_named() {
     let m = manifest();
     let names = index_names();
@@ -56,7 +56,7 @@ fn release_dir() -> Option<String> {
 }
 
 /// The fixture is the real index, folded: same files (sha256), same names, same total; the real config parses.
-#[test]
+#[brain_testutil::test]
 fn release_index_and_config_are_the_files_the_fixtures_record() {
     let Some(dir) = release_dir() else { return };
     let dir = Path::new(&dir);
@@ -72,7 +72,7 @@ fn release_index_and_config_are_the_files_the_fixtures_record() {
 
 /// Every shard header present holds exactly the tensors the index assigns it, with the manifest's dtype, shape and
 /// size. Shards still absent or unreadable are named in a skip, after the present ones are checked.
-#[test]
+#[brain_testutil::test]
 fn release_shard_headers_match_the_manifest() {
     let Some(dir) = release_dir() else { return };
     let dir = Path::new(&dir);

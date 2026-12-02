@@ -98,7 +98,7 @@ pub fn index_names() -> Vec<String> {
     names
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fixture_expands_to_the_recorded_number_of_distinct_names() {
     let names = index_names();
     assert_eq!(names.len() as u64, header_u64("tensors"));
@@ -106,7 +106,7 @@ fn the_fixture_expands_to_the_recorded_number_of_distinct_names() {
     assert_eq!(expand("a.{0-1,3}.b.{7}"), ["a.0.b.7", "a.1.b.7", "a.3.b.7"]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_config_fixture_is_the_file_the_index_fixture_records() {
     assert_eq!(sha256_hex(CONFIG.as_bytes()), header()["config_sha256"]);
 }

@@ -483,12 +483,12 @@ fn check_moe_ep_bwd(world: usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_expert_parallel_moe_backward_equals_one_device_on_their_cards() {
     check_moe_ep_bwd(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_expert_parallel_moe_backward_equals_one_device_on_their_cards() {
     check_moe_ep_bwd(4);
 }
@@ -719,7 +719,7 @@ fn moe_ep_measure_arithmetic(rank: usize, ctx: &JobContext, gpu: &Gpu, arithmeti
 /// JSON line: the input and routing gradients through frozen experts (the LoRA / QLoRA case) and, separately, with the
 /// three banks' weight gradients. A measurement, not a check: run by hand on a node with the cards, e.g.
 /// `it nccl_job::measure_moe_ep_bwd --ignored --nocapture` (release).
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on a node with four cards"]
 fn measure_moe_ep_bwd() {
     let world = 4;

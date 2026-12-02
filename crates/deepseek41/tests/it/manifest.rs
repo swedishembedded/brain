@@ -17,7 +17,7 @@ fn params_where(m: &Manifest, keep: impl Fn(Role, Site) -> bool) -> u64 {
     m.params().iter().filter(|p| keep(p.role, p.site)).map(|p| p.numel()).sum()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_manifest_stores_the_bytes_and_tensors_the_index_declares() {
     let m = manifest();
     assert_eq!(m.names().len() as u64, header_u64("tensors"));
@@ -25,7 +25,7 @@ fn the_manifest_stores_the_bytes_and_tensors_the_index_declares() {
     assert_eq!(m.total_bytes(), 510_286_023_000);
 }
 
-#[test]
+#[brain_testutil::test]
 fn parameter_groups_match_the_counts_derived_from_the_reference() {
     let m = manifest();
     // fp4 counted unpacked, scales excluded: what both releases' cards publish.
@@ -45,7 +45,7 @@ fn parameter_groups_match_the_counts_derived_from_the_reference() {
     assert_eq!(experts, 3 * (40 * 384 + 3 * 128));
 }
 
-#[test]
+#[brain_testutil::test]
 fn each_encoding_describes_its_stored_layout() {
     let m = manifest();
 

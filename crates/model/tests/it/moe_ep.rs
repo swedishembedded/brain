@@ -461,12 +461,12 @@ fn check_bwd_in_process(ranks: usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_backward_in_process_equals_one_device() {
     check_bwd_in_process(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_backward_in_process_equals_one_device() {
     check_bwd_in_process(4);
 }

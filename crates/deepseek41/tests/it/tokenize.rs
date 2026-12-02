@@ -26,7 +26,7 @@ fn release_tokenizer() -> Option<QwenBpe> {
     Some(QwenBpe::from_file(&path).unwrap_or_else(|e| panic!("{e}")))
 }
 
-#[test]
+#[brain_testutil::test]
 fn release_tokenizer_gives_the_reference_ids_for_the_golden_prompts() {
     let Some(tok) = release_tokenizer() else { return };
     let doc: Value = serde_json::from_str(reference()).unwrap();
@@ -41,7 +41,7 @@ fn release_tokenizer_gives_the_reference_ids_for_the_golden_prompts() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn release_tokenizer_names_the_special_tokens_the_encoding_writes() {
     let Some(tok) = release_tokenizer() else { return };
     for (token, id) in IDS {

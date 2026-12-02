@@ -25,3 +25,5 @@ mod index;
 mod manifest;
 mod reply;
 mod tokenize;
+
+brain_testutil::main!();

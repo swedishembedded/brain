@@ -60,7 +60,7 @@ fn cards_for(world: usize) -> bool {
         return false;
     }
     if world < 2 {
-        brain_testutil::skip_unavailable(&format!("expert parallelism needs at least two selected cards, {world} selected (BRAIN_TEST_DEVICE=gpu0,gpu1,...:cuda)"));
+        brain_testutil::skip_unavailable(&format!("expert parallelism needs at least two selected cards, {world} selected (pass -- --device gpu0,gpu1 --backend cuda)"));
         return false;
     }
     if gpu_core::backend_name() != "cuda" {
@@ -169,7 +169,7 @@ impl Drop for Job {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_whole_release_runs_expert_parallel_over_the_cards_of_one_node() {
     let Some(r) = release() else { return };
     let Some((dir, layers)) = goldens(&r, "golden/deepseek41-full") else { return };
@@ -465,7 +465,7 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
     report
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the expert-parallel whole-model test"]
 fn rank_process() {
     let args: Vec<String> = std::env::args().collect();

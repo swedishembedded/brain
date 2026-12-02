@@ -112,7 +112,7 @@ fn render_message(messages: &[Message], index: usize, opts: &EncodeOptions) -> R
 
 // ---- golden fixtures ----
 
-#[test]
+#[brain_testutil::test]
 fn test_examples_encoding_golden_outputs() {
     for n in 1..=5 {
         let encoded = encode_case(golden_input(n));
@@ -127,7 +127,7 @@ fn test_examples_encoding_golden_outputs() {
     assert!(five.images.iter().all(|s| s.message == 1 && s.role == Role::User));
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_examples_v41_output_uses_v41_format_markers() {
     let out1 = golden_output(1);
     assert!(out1.contains("<｜DSML｜ calls>") && out1.contains("<｜DSML｜ invoke name=\"get_weather\">"));
@@ -139,7 +139,7 @@ fn test_examples_v41_output_uses_v41_format_markers() {
 
 /// The extra conversations of `reference.json`: the prompt and image records `encode_messages` returned, or that it
 /// refused.
-#[test]
+#[brain_testutil::test]
 fn reference_conversations_encode_as_the_reference_does() {
     #[derive(Deserialize)]
     struct Args {
@@ -202,7 +202,7 @@ fn reference_conversations_encode_as_the_reference_does() {
 
 // ---- vision ----
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_renders_images() {
     let encoded = encode(&msgs(json!([{"role": "user", "content": [{"type": "text", "text": "inspect"}, {"type": "image_url", "image_url": {"url": "/unused/image.png"}}]}])), &[], &chat()).unwrap();
     assert_eq!(encoded.prompt, format!("<｜begin▁of▁sentence｜><｜User｜>inspect\n\n{IMAGE}<｜Assistant｜></think>"));
@@ -211,7 +211,7 @@ fn test_v41_renders_images() {
     assert_eq!(encoded.images[0].at, "<｜begin▁of▁sentence｜><｜User｜>inspect\n\n".len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_rejects_image_placeholder_in_text() {
     for role in ["user", "tool"] {
         assert!(encode(&msgs(json!([{"role": role, "content": format!("hi {IMAGE}")}])), &[], &chat()).is_err(), "{role}");
@@ -223,7 +223,7 @@ fn test_v41_rejects_image_placeholder_in_text() {
     assert!(encode(&msgs(result), &[], &chat()).is_err());
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_tool_result_images_follow_prompt_order() {
     let history = json!([
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "history.png"}}]},
@@ -270,7 +270,7 @@ fn test_v41_tool_result_images_follow_prompt_order() {
 
 // ---- reasoning effort ----
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_maps_reasoning_effort_to_1_100_budget() {
     for (effort_json, budget) in [(Value::Null, 75u8), (json!("low"), 50), (json!("high"), 75), (json!("max"), 100), (json!(1), 1), (json!(42), 42), (json!(100), 100)] {
         let e: Option<ReasoningEffort> = serde_json::from_value(effort_json.clone()).unwrap();
@@ -279,7 +279,7 @@ fn test_v41_maps_reasoning_effort_to_1_100_budget() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_only_adds_reasoning_effort_to_first_thinking_message() {
     let messages = msgs(json!([{"role": "system", "content": "system"}, {"role": "user", "content": "question"}]));
     let max = EncodeOptions { mode: ThinkingMode::Thinking, reasoning_effort: ReasoningEffort::MAX, ..EncodeOptions::default() };
@@ -288,13 +288,13 @@ fn test_v41_only_adds_reasoning_effort_to_first_thinking_message() {
     assert!(!render_message(&messages, 0, &chat_max).unwrap().contains("Reasoning Effort:"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_chat_mode_has_no_reasoning_effort_or_system_token() {
     let opts = EncodeOptions { reasoning_effort: ReasoningEffort::MAX, ..EncodeOptions::default() };
     assert_eq!(prompt(json!([{"role": "user", "content": "hello"}]), &opts), "<｜begin▁of▁sentence｜><｜User｜>hello<｜Assistant｜></think>");
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_rejects_out_of_range_or_unknown_reasoning_effort() {
     for bad in [json!(-1), json!(0), json!(101), json!("medium"), json!(true), json!(false), json!(1.5), json!("75")] {
         assert!(serde_json::from_value::<ReasoningEffort>(bad.clone()).is_err(), "{bad} was accepted");
@@ -309,7 +309,7 @@ fn test_v41_rejects_out_of_range_or_unknown_reasoning_effort() {
 
 // ---- system token ----
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_leading_system_message_uses_system_token() {
     assert_eq!(
         prompt(json!([{"role": "system", "content": "You are a helpful assistant."}, {"role": "user", "content": "hello"}]), &chat()),
@@ -317,7 +317,7 @@ fn test_v41_leading_system_message_uses_system_token() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_mid_conversation_system_message() {
     let opts = EncodeOptions { mode: ThinkingMode::Thinking, reasoning_effort: ReasoningEffort::new(88).unwrap(), ..EncodeOptions::default() };
     let got = prompt(
@@ -329,7 +329,7 @@ fn test_v41_mid_conversation_system_message() {
 
 // ---- DSML tool tags ----
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_tool_instructions_use_spaced_dsml_tags_in_chat_mode() {
     let p = prompt(json!([{"role": "system", "content": "system", "tools": [make_tool()]}, {"role": "user", "content": "question"}]), &chat());
     assert!(p.contains("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>"));
@@ -338,12 +338,12 @@ fn test_v41_tool_instructions_use_spaced_dsml_tags_in_chat_mode() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_renders_spaced_dsml_with_v4_assistant_semantics() {
     assert_eq!(render_message(&msgs(make_tool_call_messages()), 1, &thinking()).unwrap(), V41_TOOL_CALL_OUTPUT);
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_parses_spaced_dsml_roundtrip() {
     let messages = msgs(make_tool_call_messages());
     let parsed = parse_reply(V41_TOOL_CALL_OUTPUT, ThinkingMode::Thinking).unwrap();
@@ -353,7 +353,7 @@ fn test_v41_parses_spaced_dsml_roundtrip() {
     assert_eq!(encode(&[parsed.to_message()], &messages[..1], &thinking()).unwrap().prompt, V41_TOOL_CALL_OUTPUT);
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_parse_rejects_unspaced_v4_dsml() {
     let v4 = V41_TOOL_CALL_OUTPUT.replace("｜DSML｜ calls", "｜DSML｜tool_calls").replace("｜DSML｜ invoke", "｜DSML｜invoke").replace("｜DSML｜ parameter", "｜DSML｜parameter");
     assert!(parse_reply(&v4, ThinkingMode::Thinking).is_err());
@@ -361,7 +361,7 @@ fn test_v41_parse_rejects_unspaced_v4_dsml() {
 
 // ---- tool namespaces ----
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_renders_namespaced_tool_schemas() {
     for location in ["tool", "function"] {
         for namespace in [r#""search""#, r#"{"name": "search", "description": "Search tools."}"#] {
@@ -375,7 +375,7 @@ fn test_v41_renders_namespaced_tool_schemas() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_namespaced_tool_calls_roundtrip() {
     for mode in [ThinkingMode::Chat, ThinkingMode::Thinking] {
         for location in ["tool", "function", "qualified_name"] {
@@ -402,7 +402,7 @@ fn test_v41_namespaced_tool_calls_roundtrip() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_keeps_same_named_tools_in_separate_namespaces() {
     let (mut tools, mut calls) = (Vec::new(), Vec::new());
     for namespace in [None, Some("search"), Some("files")] {
@@ -426,7 +426,7 @@ fn test_v41_keeps_same_named_tools_in_separate_namespaces() {
     assert!(parsed.tool_calls.iter().all(|c| c.name == "lookup"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_does_not_duplicate_a_qualified_namespace() {
     let tool = tool_text("search::lookup", Some(r#"{"name": "search", "description": "Search tools."}"#), None);
     let p = prompt_text(&format!(r#"[{{"role": "system", "content": "s", "tools": [{tool}]}}]"#));
@@ -438,7 +438,7 @@ fn test_v41_does_not_duplicate_a_qualified_namespace() {
     assert_eq!(render_message(&msgs(messages), 1, &thinking()).unwrap(), V41_TOOL_CALL_OUTPUT.replace("name=\"lookup\"", "name=\"search::lookup\""));
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_rejects_ambiguous_tool_namespaces() {
     for (name, namespace, error) in [
         ("search::lookup", json!("files"), "Conflicting tool namespaces"),
@@ -461,7 +461,7 @@ fn test_v41_rejects_ambiguous_tool_namespaces() {
 
 // ---- multi-turn flow ----
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_drop_thinking_without_tools() {
     let messages = json!([
         {"role": "user", "content": "q1"},
@@ -483,7 +483,7 @@ fn test_v41_drop_thinking_without_tools() {
     assert!(p.ends_with("q3<｜Assistant｜><think>"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_merge_tool_messages_creates_tool_result_blocks() {
     let p = prompt(
         json!([{"role": "assistant", "content": "", "tool_calls": []}, {"role": "tool", "tool_call_id": "a", "content": "r1"}, {"role": "tool", "tool_call_id": "b", "content": "r2"}]),
@@ -492,14 +492,14 @@ fn test_merge_tool_messages_creates_tool_result_blocks() {
     assert_eq!(p, "<｜begin▁of▁sentence｜><｜end▁of▁sentence｜><｜User｜><tool_result>r1</tool_result>\n\n<tool_result>r2</tool_result><｜Assistant｜></think>");
 }
 
-#[test]
+#[brain_testutil::test]
 fn test_v41_task_sp_token() {
     let p = prompt(json!([{"role": "user", "content": "classify me", "task": "query"}]), &chat());
     assert!(p.ends_with("classify me<｜query｜>") && !p.contains("<｜Assistant｜>"));
 }
 
 /// Input is refused at the boundary: an unknown field, role or task, an image with no source.
-#[test]
+#[brain_testutil::test]
 fn malformed_messages_are_refused_naming_the_problem() {
     assert!(Message::list_from_json(r#"[{"role": "user", "content": "x", "colour": 1}]"#).is_err());
     assert!(Message::list_from_json(r#"[{"role": "developer", "content": "x"}]"#).is_err());

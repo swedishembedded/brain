@@ -32,3 +32,8 @@ brain-testutil.workspace = true
 # The fixtures record the sha256 of the files they were generated from; the tests check it.
 sha2.workspace = true
 hex.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

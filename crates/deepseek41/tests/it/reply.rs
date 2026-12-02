@@ -19,7 +19,7 @@ use crate::fixture::reference;
 
 /// Every completion of `reference.json`: what the reference parsed, the strict reader parses the same; what it
 /// refused, the strict reader refuses. One documented exception: a block cut after a complete parameter line.
-#[test]
+#[brain_testutil::test]
 fn the_strict_reader_agrees_with_the_reference_parser() {
     #[derive(Deserialize)]
     struct Record {
@@ -66,7 +66,7 @@ fn the_strict_reader_agrees_with_the_reference_parser() {
 }
 
 /// The streaming reader reads a reference reply into the events serving sends.
-#[test]
+#[brain_testutil::test]
 fn the_streaming_reader_reads_a_reply_into_events() {
     let mut s = scanner(ThinkingMode::Thinking);
     let mut events = Vec::new();
@@ -124,7 +124,7 @@ fn conversation(rng: &mut Lcg) -> (Vec<Message>, Value) {
 /// Encode a conversation; the text the last assistant turn adds to the prompt is a reply, and reading it back gives
 /// that turn (its arguments as `json.dumps` writes them), in both modes and through the streaming reader in any
 /// chunking.
-#[test]
+#[brain_testutil::test]
 fn replies_round_trip_through_the_encoder() {
     let seed = data::rng::random_seed();
     let mut rng = Lcg::new(seed);
@@ -183,7 +183,7 @@ fn stream(text: &str, mode: ThinkingMode, chunk: usize) -> Read {
 
 /// Random concatenations of the grammar's own fragments: no input panics, chunking never changes the reading, every
 /// byte the reader keeps is accounted for, and the strict reader refuses exactly what the streaming one flags.
-#[test]
+#[brain_testutil::test]
 fn malformed_replies_never_panic_and_read_the_same_in_any_chunking() {
     const PIECES: &[&str] = &[
         "\n\n<｜DSML｜ calls",
@@ -227,7 +227,7 @@ fn malformed_replies_never_panic_and_read_the_same_in_any_chunking() {
 }
 
 /// The reader holds no more than the reply: a long unterminated block is buffered once and read in linear time.
-#[test]
+#[brain_testutil::test]
 fn a_long_unterminated_block_is_read_in_linear_time() {
     let mut s = scanner(ThinkingMode::Chat);
     let mut events = Vec::new();
@@ -243,7 +243,7 @@ fn a_long_unterminated_block_is_read_in_linear_time() {
 }
 
 /// Pieces the DSML reader emits carry reasoning offsets into the generated text.
-#[test]
+#[brain_testutil::test]
 fn reasoning_offsets_point_into_the_text() {
     let text = "abc</think>x<｜end▁of▁sentence｜>";
     let mut r = data::dsml_scan::DsmlScanner::new(true);

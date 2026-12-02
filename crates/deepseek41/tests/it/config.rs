@@ -31,7 +31,7 @@ fn text(v: &mut Value) -> &mut Value {
     &mut v["text_config"]
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_release_config_parses_into_the_published_geometry() {
     let c = real();
     assert_eq!((c.vocab, c.dim, c.n_layers, c.n_mtp), (129_280, 5120, 40, 3));
@@ -59,7 +59,7 @@ fn the_release_config_parses_into_the_published_geometry() {
     assert!(c.engram_table(14).is_some() && c.engram_table(2).is_none());
 }
 
-#[test]
+#[brain_testutil::test]
 fn unknown_keys_are_refused_at_every_level() {
     for (path, edit) in [
         ("top level", Box::new(|v: &mut Value| v["n_group"] = json!(8)) as Box<dyn FnOnce(&mut Value)>),
@@ -74,7 +74,7 @@ fn unknown_keys_are_refused_at_every_level() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_missing_or_mistyped_key_is_refused() {
     let e = refused(|v| {
         text(v).as_object_mut().unwrap().remove("hc_eps");
@@ -87,7 +87,7 @@ fn a_missing_or_mistyped_key_is_refused() {
 }
 
 /// Each mutation and the exact refusal it earns.
-#[test]
+#[brain_testutil::test]
 fn inconsistent_values_are_refused_naming_the_field() {
     type Edit = Box<dyn FnOnce(&mut Value)>;
     let cases: Vec<(Edit, &str)> = vec![
@@ -153,7 +153,7 @@ fn inconsistent_values_are_refused_naming_the_field() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_config_variant_the_checks_admit_still_parses() {
     // Layer 24 also compressing its own KV (it is an index source with the same ratio as layer 20) keeps every
     // reference consistent, and makes its indexer own its keys.

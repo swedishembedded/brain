@@ -15,7 +15,7 @@
 //! kernel) it is the slot's only alternative. The ignored test times both at the DeepSeek-V4.1 expert-parallel shape.
 //!
 //! ```text
-//! BRAIN_TEST_DEVICE=gpu0 cargo test --release --offline -p brain-gpu-core --test it -- grouped_tc_native --nocapture --include-ignored
+//! cargo test --release --offline -p brain-gpu-core --test it -- grouped_tc_native --nocapture --include-ignored --device gpu0 --backend cuda
 //! ```
 
 use gpu_core::{Gpu, NativeVerdict, GROUPED_TC_SLOTS};
@@ -34,7 +34,7 @@ fn has_candidates(gpu: &Gpu) -> bool {
 
 /// Every alternative of every slot is admitted on ragged rounds, and a device at the candidates' floor offers its native
 /// candidate on each.
-#[test]
+#[brain_testutil::test]
 fn every_grouped_candidate_is_admitted_against_the_f64_product() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     // (rows an expert, contraction, output width): odd widths (scalar staging), whole tiles, a deep contraction.
@@ -56,7 +56,7 @@ fn every_grouped_candidate_is_admitted_against_the_f64_product() {
 /// The per-GEMM rates at the DeepSeek-V4.1 routed-expert shape of one expert-parallel rank on four cards: 96 experts of
 /// hidden 5120 and width 2304, about 256 rows an expert (4096 tokens a rank, top-6 of 384). Prints one line per GEMM
 /// and alternative.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on the card to grade"]
 fn time_the_grouped_gemms_at_the_v41_expert_parallel_shape() {
     let gpu = gpu_core::testgpu::dev(KERNELS);

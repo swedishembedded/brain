@@ -346,22 +346,22 @@ fn clamped(layout: GluLayout, limit: f32, seed: u64) -> Layer {
     panic!("no seed in {seed}..+256 puts the pre-activations on both sides of the limit {limit} away from it");
 }
 
-#[test]
+#[brain_testutil::test]
 fn grouped_backward_of_swiglu_over_separate_projections_passes_the_gradcheck() {
     gradcheck(small(GluSpec::default(), 0x6b01));
 }
 
-#[test]
+#[brain_testutil::test]
 fn grouped_backward_of_swiglu_over_an_interleaved_fused_bank_passes_the_gradcheck() {
     gradcheck(small(GluSpec { act: GatedAct::SwiGlu, layout: GluLayout::Interleaved }, 0x6b02));
 }
 
-#[test]
+#[brain_testutil::test]
 fn grouped_backward_of_clamped_swiglu_over_separate_projections_passes_the_gradcheck() {
     gradcheck(clamped(GluLayout::Separate, 0.2, 0x6b10));
 }
 
-#[test]
+#[brain_testutil::test]
 fn grouped_backward_of_clamped_swiglu_over_a_concat_fused_bank_passes_the_gradcheck() {
     gradcheck(clamped(GluLayout::Concat, 0.2, 0x6b20));
 }
@@ -413,7 +413,7 @@ fn max_rel(a: &[f32], b: &[f32]) -> f32 {
 /// (`matmul_reg3_grouped` against `moe_linear_gated`) whose folds a compiler may contract differently, so the saved
 /// activations can differ in the last place; the gradients are compared to 1e-5 of their scale, and the run reports
 /// whether they agree bit for bit.
-#[test]
+#[brain_testutil::test]
 fn grouped_backward_equals_the_per_expert_backward() {
     let g = gpu_core::testgpu::dev(PIPES);
     for (spec, seed) in [(GluSpec { act: GatedAct::Clamped { limit: 7.0 }, layout: GluLayout::Separate }, 0x6b30u64), (GluSpec { act: GatedAct::SwiGlu, layout: GluLayout::Concat }, 0x6b31)] {
@@ -441,7 +441,7 @@ fn grouped_backward_equals_the_per_expert_backward() {
 
 /// Frozen banks: the input and routing gradients are the same with and without the weight gradients, and nothing is
 /// written to a gradient bank.
-#[test]
+#[brain_testutil::test]
 fn a_frozen_expert_set_gets_the_same_input_gradient_and_no_weight_gradient() {
     let g = gpu_core::testgpu::dev(PIPES);
     let m = Grouped::new(&g, small(GluSpec { act: GatedAct::Clamped { limit: 7.0 }, layout: GluLayout::Separate }, 0x6b40));
@@ -463,7 +463,7 @@ fn a_frozen_expert_set_gets_the_same_input_gradient_and_no_weight_gradient() {
 /// gradients and every bank's gradient are within the bf16 resolution of the reference arithmetic: both operands of
 /// each product rounded to 8 significant bits (a relative 2^-9 each), compounded through the up and down projections
 /// and the activation's backward, a few parts in a thousand of each quantity's scale, held here to 2e-2.
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_arithmetic_is_within_the_bf16_resolution_of_the_reference() {
     let g = gpu_core::testgpu::dev(PIPES);
     let shapes = [MoeShape { rows: 300, d_model: 136, moe_ff: 72, n_experts: 6, top_k: 3 }, MoeShape { rows: 700, d_model: 512, moe_ff: 264, n_experts: 8, top_k: 2 }];

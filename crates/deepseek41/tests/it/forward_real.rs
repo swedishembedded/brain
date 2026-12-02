@@ -424,7 +424,7 @@ fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], wa
     peak
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
     let Some(r) = release() else { return };
     let Some((dir, layers)) = goldens(&r, "golden/deepseek41-real") else { return };
@@ -432,7 +432,7 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
     parity(&r, &g, &dir, layers, false, None);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
     let Some(r) = release() else { return };
     let Some((dir, layers)) = goldens(&r, "golden/deepseek41-full") else { return };
@@ -467,7 +467,7 @@ const PROFILE_STEPS: usize = 3;
 /// Systems captures only those (`nsys profile --capture-range=nvtx --nvtx-capture=ds41.profile`); the forward's own
 /// ranges (`ds41.layer`, `ds41.weights`, `ds41.attention`, `ds41.router_readback`, `ds41.experts`,
 /// `ds41.shared_expert`, `ds41.head`) split each step.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a profiling harness for one GPU with the release and its goldens; run it under Nsight Systems"]
 fn the_cached_decode_step_under_a_profiler() {
     let Some(r) = release() else { return };
