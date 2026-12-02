@@ -133,10 +133,11 @@ impl Report {
         if err > slot.0 || err.is_nan() || slot.1.is_empty() {
             *slot = (err, format!("{phase}/{name}"));
         }
-        if (err.is_nan() || err > self.tol) && !self.first.iter().any(|f| f.starts_with(&format!("{phase}/"))) {
+        let over = err.is_nan() || err > self.tol || (exact && err > 0.0);
+        if over && !self.first.iter().any(|f| f.starts_with(&format!("{phase}/"))) {
             self.first.push(format!("{phase}/{name}: {err:.3e}"));
         }
-        if err.is_nan() || err > self.tol {
+        if over {
             let detail = if got.len() == want.len() && !exact {
                 let scale = want.iter().fold(1f32, |m, v| m.max(v.abs()));
                 let over = got.iter().zip(want).filter(|(a, b)| (*a - *b).abs() > self.tol * scale).count();
