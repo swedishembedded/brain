@@ -410,8 +410,8 @@ test/slow:
 # target - a narrowed list still says which comparisons were certified.
 #
 # `test/parity` (bare, not `/strict`) is in this list for a different reason:
-# it is the ONLY target here that runs the gradcheck suite under
-# BRAIN_TEST_DEVICE=cpu. `test`/`test/gradcheck` run on the CPU (an unconfigured process's device)
+# it is the ONLY target here that runs the gradcheck suite with an
+# explicit `--device cpu`. `test`/`test/gradcheck` run on the CPU (an unconfigured process's device)
 # only, so a model whose CPU path silently diverges from its GPU path - a
 # kernel pairing that assumes a shared Params contract neither kernel actually
 # shares, two kernel table entries the CPU JIT's single function namespace
@@ -491,23 +491,19 @@ test/rl:
 test/conformance:
 	$(CARGO_TEST) -p brain-rl --features qwen3 --test conformance
 
-# Every workspace crate's tests on the CUDA backend (BRAIN_TEST_DEVICE=gpu:cuda), one
-# crate at a time, as a per-crate JSON report. Slow: a build and a run of the
-# whole workspace. `make test/cuda-matrix CRATES="qwen3 gpt2"` runs a few.
-# The fast lane on a GPU: the same tests with every test binary told the device (BRAIN_TEST_DEVICE). `make test`
-# runs on the CPU, the device of a test binary nothing configured. TEST_CUDA_DEVICE picks the card.
-TEST_CUDA_DEVICE ?= gpu
-## test/vulkan - the fast lane with every test binary on the Vulkan backend (BRAIN_TEST_DEVICE=vulkan)
+# Every workspace crate's device tests on one GPU backend, one crate at a time, as a per-crate JSON report. A
+# device test is an integration test of a harness binary (`harness = false`, `brain_testutil::harness`), which takes
+# `--device`/`--backend` after `--`; a crate's unit tests and its libtest binaries run on the CPU, and a crate with
+# no harness binary is reported as such. Slow: a build and a run of the whole workspace. TEST_DEVICE picks the card;
+# `make test/cuda CRATES="qwen3 gpt2"` runs a few.
+TEST_DEVICE ?= gpu
+## test/vulkan - every crate's harness test binaries on the Vulkan backend, per-crate JSON report (CRATES="a b" for a few)
 test/vulkan:
-	BRAIN_TEST_DEVICE=vulkan $(MAKE) test
+	scripts/test/cuda-matrix.py --device $(TEST_DEVICE) --backend vulkan -o vulkan-matrix.json $(CRATES)
 
-## test/cuda - the fast lane with every test binary on the CUDA backend (BRAIN_TEST_DEVICE=$(TEST_CUDA_DEVICE):cuda)
+## test/cuda - every crate's harness test binaries on the CUDA backend, per-crate JSON report (CRATES="a b" for a few)
 test/cuda:
-	BRAIN_TEST_DEVICE=$(TEST_CUDA_DEVICE):cuda $(MAKE) test
-
-## test/cuda-matrix - every workspace crate's tests on the CUDA backend, one at a time (CRATES="a b" for a few)
-test/cuda-matrix:
-	scripts/test/cuda-matrix.py -o cuda-matrix.json $(CRATES)
+	scripts/test/cuda-matrix.py --device $(TEST_DEVICE) --backend cuda -o cuda-matrix.json $(CRATES)
 
 # Cross-backend parity gate: CPU == Vulkan == NPU (gradcheck on both backends +
 # direct CPU-vs-GPU forward parity + TTS NPU codec vs CPU reference).
@@ -519,7 +515,7 @@ test/parity:
 # Per-backend performance floors: the hot ops of serving timed on each backend
 # this machine has (CPU, Vulkan, CUDA) by one focused test binary, compared with
 # the rates recorded per device class in scripts/gates/perf-floors/. A couple of
-# minutes, not a model run. BRAIN_TEST_DEVICE=gpuN picks the CUDA card; PERF_FLOOR_TOLERANCE
+# minutes, not a model run. `scripts/gates/perf-floor-gate.sh --device gpuN` picks the CUDA card; PERF_FLOOR_TOLERANCE
 # (default 0.25) is the fraction a rate may fall below its floor.
 ## test/perf - default: per-backend hot-op performance floors on every available backend
 ##   (test/perf/cpu, /vulkan, /cuda run one backend; test/perf/record re-records the floors)
@@ -939,9 +935,9 @@ check/clippy: check/workspace
 # check-device-env-unread.sh additionally requires that BRAIN_DEVICE and
 # BRAIN_BACKEND are read nowhere under crates/*/src: a device is asked for by
 # flag or placement, and a process nothing configured runs on the CPU.
-# check-test-device-seam.sh additionally requires that BRAIN_TEST_DEVICE is read
-# only by brain_testutil::device::device() and that brain-testutil stays a
-# dev-dependency.
+# check-test-device-seam.sh additionally requires that no test device variable
+# exists, that brain-testutil stays a dev-dependency, and that a harness
+# binary (`harness = false`) holds no libtest `#[test]`, which it would not run.
 # check-arch-names.sh additionally requires every crates/arch architecture
 # row to name a real, correspondingly-named crate (bar an explicit, dated
 # exception list), the CLI's top-level dispatch to never hard-code an
@@ -1174,7 +1170,7 @@ ci/cpu: ci/cpu/unit ci/cpu/e2e
 
 ## ci/cpu/unit - unit and integration tests of CI_CPU_CRATES on the CPU backend, no skips allowed
 ci/cpu/unit:
-	$(call ci_suite,BRAIN_TEST_DEVICE=cpu $(CARGO_TEST) $(addprefix -p ,$(CI_CPU_CRATES)) --lib --bins --tests -- --test-threads=$(TEST_THREADS),cpu-unit,cargo)
+	$(call ci_suite,$(CARGO_TEST) $(addprefix -p ,$(CI_CPU_CRATES)) --lib --bins --tests -- --test-threads=$(TEST_THREADS),cpu-unit,cargo)
 
 ## ci/cpu/e2e - the end-to-end bats suites that serve the weight-free mock model
 ci/cpu/e2e: ci/cpu/e2e/api-conformance ci/cpu/e2e/video-api ci/cpu/e2e/shutdown ci/cpu/e2e/ready
@@ -2428,7 +2424,7 @@ help:
         environment environment/requirements environment/full environment/openvino \
         npu npu/diagnose \
         test test/nextest test/one test/package test/doc test/slow test/full test/times test/capability-report \
-        test/gradcheck test/rl test/conformance test/cuda-matrix test/vulkan test/cuda \
+        test/gradcheck test/rl test/conformance test/vulkan test/cuda \
         test/parity test/parity/strict test/parity/forecast test/parity/wan \
         test/e2e test/e2e/api-conformance test/e2e/video-api test/e2e/shutdown test/e2e/samples test/e2e/ready test/e2e/ripple test/e2e/cluster-launch \
         test/gpu test/gpu/ripple test/gpu/ripple/suites test/gpu/ripple/cargo test/gpu/ripple/e2e \

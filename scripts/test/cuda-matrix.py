@@ -9,8 +9,10 @@
 
 """Run every workspace crate's tests on the CUDA backend and record the result.
 
-Each crate is run on its own with `BRAIN_TEST_DEVICE=gpu:cuda`, so a crate that cannot
-build, hangs, or fails is reported by name rather than hiding the rest. The
+Each crate is run on its own, its harness test binaries (`harness = false`, see `brain_testutil::harness`) with
+`--device gpu --backend cuda` after `--`, so a crate that cannot build, hangs, or fails is reported by name rather than
+hiding the rest. A crate with no harness binary has no test that takes a device and is reported `no-harness-binary`
+(convert one with `scripts/test/convert-harness.py`); its unit tests run on the CPU and are not part of this matrix. The
 output is one JSON document: per crate a status (`ok`, `failed`, `timeout`,
 `build-failed`), the count of passed, failed and ignored tests, and the names of
 the failing tests with the first panic message of each. A crate whose tests do not touch the GPU is still run: that
@@ -19,7 +21,8 @@ model passes on CUDA".
 
     scripts/test/cuda-matrix.py                     # every crate, to cuda-matrix.json
     scripts/test/cuda-matrix.py -o out.json qwen3 gpt2
-    scripts/test/cuda-matrix.py --timeout 1800 --jobs 1
+    scripts/test/cuda-matrix.py --timeout 1800
+    scripts/test/cuda-matrix.py --device gpu1 qwen3
 
 It needs a CUDA device and a toolkit lane on the environment (see
 `make cuda/install`); without them every GPU test skips and the matrix says so
@@ -33,6 +36,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,23 +59,33 @@ def failure_notes(out: str) -> dict:
     return notes
 
 
-def workspace_crates() -> list[str]:
-    """Package names of every workspace member that has tests or a lib."""
+def harness_targets(manifest: Path) -> list[str]:
+    """The `[[test]]` targets of a package that are their own harness: the ones that take `--device`."""
+    tests = tomllib.loads(manifest.read_text()).get("test", [])
+    return [t["name"] for t in tests if t.get("harness") is False]
+
+
+def workspace_crates() -> dict[str, Path]:
+    """Package name and manifest of every workspace member that has tests or a lib."""
     meta = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
         cwd=ROOT, capture_output=True, text=True, check=True,
     )
     packages = json.loads(meta.stdout)["packages"]
-    return sorted(p["name"] for p in packages if any(t["kind"][0] in ("lib", "test", "bin") for t in p["targets"]))
+    return {p["name"]: Path(p["manifest_path"]) for p in sorted(packages, key=lambda p: p["name"]) if any(t["kind"][0] in ("lib", "test", "bin") for t in p["targets"])}
 
 
-def run_crate(package: str, timeout: int, extra_env: dict) -> dict:
-    env = {**os.environ, "BRAIN_TEST_DEVICE": "gpu:cuda", **extra_env}
+def run_crate(package: str, manifest: Path, timeout: int, device: str, backend: str) -> dict:
+    targets = harness_targets(manifest)
+    if not targets:
+        return {"status": "no-harness-binary"}
     started = time.monotonic()
     try:
         proc = subprocess.run(
-            ["cargo", "test", "--release", "--offline", "--no-fail-fast", "-p", package],
-            cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout,
+            ["cargo", "test", "--release", "--offline", "--no-fail-fast", "-p", package]
+            + [a for t in targets for a in ("--test", t)]
+            + ["--", "--device", device, "--backend", backend],
+            cwd=ROOT, env=os.environ, capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired as e:
         return {"status": "timeout", "seconds": timeout, "tail": (e.stdout or b"")[-400:].decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")[-400:]}
@@ -103,19 +117,26 @@ def main() -> None:
     ap.add_argument("crates", nargs="*", help="package names; default every workspace package")
     ap.add_argument("-o", "--output", default="cuda-matrix.json")
     ap.add_argument("--timeout", type=int, default=1800, help="seconds per crate")
+    ap.add_argument("--device", default="gpu", help="the card the tests run on (default: the first)")
+    ap.add_argument("--backend", default="cuda")
     args = ap.parse_args()
 
-    crates = args.crates or workspace_crates()
+    available = workspace_crates()
+    unknown = [c for c in args.crates if c not in available]
+    if unknown:
+        ap.error(f"not workspace packages: {unknown}")
+    crates = args.crates or list(available)
     report = {}
     for name in crates:
         print(f"[{len(report) + 1}/{len(crates)}] {name} ...", flush=True)
-        report[name] = run_crate(name, args.timeout, {})
+        report[name] = run_crate(name, available[name], args.timeout, args.device, args.backend)
         r = report[name]
         print(f"    {r['status']}: {r.get('passed', 0)} passed, {r.get('failed', 0)} failed", flush=True)
         Path(args.output).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
-    bad = {k: v for k, v in report.items() if v["status"] != "ok"}
-    print(f"\n{len(report) - len(bad)} of {len(report)} crates pass on CUDA")
+    bad = {k: v for k, v in report.items() if v["status"] not in ("ok", "no-harness-binary")}
+    unconverted = sorted(k for k, v in report.items() if v["status"] == "no-harness-binary")
+    print(f"\n{len(report) - len(bad) - len(unconverted)} of {len(report)} crates pass on {args.backend}; {len(unconverted)} have no harness binary")
     for k, v in sorted(bad.items()):
         print(f"  {k}: {v['status']} {v.get('failed_tests', [])[:4]}")
     sys.exit(1 if bad else 0)

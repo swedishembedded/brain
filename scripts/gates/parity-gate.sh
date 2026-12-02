@@ -14,18 +14,24 @@
 #      NPU == CPU for inference. Runs on the OpenVINO CPU device, over the model store's
 #      Qwen3-TTS codec, with the OpenVINO runtime of the active virtualenv.
 #   4. The same gradcheck suite and the model FD suites on the CUDA backend
-#      (BRAIN_TEST_DEVICE=gpuN:cuda on the card `cuda-device.sh` picks;
-#      BRAIN_TEST_DEVICE=gpuN chooses it) - CPU == Vulkan == CUDA. Skipped with a message where no
+#      (`--device gpuN --backend cuda` on the card `cuda-device.sh` picks;
+#      `--device gpuN` chooses it) - CPU == Vulkan == CUDA. Skipped with a message where no
 #      NVIDIA device exists.
+#
+# The suites that take a device are harness binaries (`brain_testutil::harness`), which accept `--device` and
+# `--backend` after `--`; a crate's unit tests (`--lib`) run on the CPU.
 #   5. The CUDA backend's native (tuned) kernels agree with the WGSL
 #      reference provider on the same device - CUDA's second implementation of
 #      an operator == the portable one. Skips itself where no CUDA device is
 #      present, which is most machines.
 #
-# Usage:  scripts/gates/parity-gate.sh
+# Usage:  scripts/gates/parity-gate.sh [--device gpuN]
 set -u
 cd "$(dirname "$0")/../.."
 source scripts/gates/cuda-device.sh
+
+requested_cuda=""
+if [ "${1:-}" = "--device" ]; then requested_cuda="${2:?--device needs a card, e.g. gpu1}"; shift 2; fi
 
 fail=0
 run() {
@@ -35,7 +41,9 @@ run() {
     echo
 }
 
-run "gradcheck suite - CPU backend"    env BRAIN_TEST_DEVICE=cpu    cargo test --release -q -p brain-gradcheck
+run "gradcheck suite - CPU backend (unit tests)" \
+                                       cargo test --release -q -p brain-gradcheck --lib
+run "gradcheck suite - CPU backend"    cargo test --release -q -p brain-gradcheck --test it -- --device cpu
 # Vulkan line, one deliberate difference from the CPU line (knowledge #300):
 # --test-threads=1: concurrent tests on the one shared Vulkan device give
 # wrong results (cross-group leaks) and ERROR_DEVICE_LOST, at the baseline
@@ -44,14 +52,14 @@ run "gradcheck suite - CPU backend"    env BRAIN_TEST_DEVICE=cpu    cargo test -
 # training gate runs here too since the Vulkan backend reports its bf16 storage
 # tier (knowledge #558).
 run "gradcheck suite - Vulkan backend (incl. CPU==GPU forward parity)" \
-                                       env BRAIN_TEST_DEVICE=vulkan cargo test --release -q -p brain-gradcheck --no-fail-fast -- --test-threads=1
+                                       cargo test --release -q -p brain-gradcheck --test it --no-fail-fast -- --device vulkan --test-threads=1
 
 # CUDA line: the whole suite, no skips (three tests that failed here were fixed or shown to be properties of the check;
 # see .agents/roadmap/cuda.md and knowledge 408).
-CUDA_DEVICE=$(cuda_device)
+CUDA_DEVICE=$(cuda_device "$requested_cuda")
 if [ -n "$CUDA_DEVICE" ]; then
     run "gradcheck suite - CUDA backend on $CUDA_DEVICE (incl. CPU==CUDA forward parity)" \
-        env BRAIN_TEST_DEVICE="$CUDA_DEVICE:cuda" cargo test --release -q -p brain-gradcheck --no-fail-fast -- --test-threads=1
+        cargo test --release -q -p brain-gradcheck --test it --no-fail-fast -- --device "$CUDA_DEVICE" --backend cuda --test-threads=1
 else
     echo "=== gradcheck suite - CUDA backend: SKIP (no NVIDIA device on this machine) ==="; echo
 fi
@@ -63,13 +71,13 @@ fi
 # backend-specific silent-zero gradients are exactly what one-backend FD runs
 # cannot see.
 run "model FD suites (MoE/ViT backward) - CPU backend" \
-    env BRAIN_TEST_DEVICE=cpu    cargo test --release -q -p brain-model --test moe_block_gradcheck --test vit_block_gradcheck --test moe_sparse_bwd_parity
+    cargo test --release -q -p brain-model --test moe_block_gradcheck --test vit_block_gradcheck --test moe_sparse_bwd_parity -- --device cpu
 run "model FD suites (MoE/ViT backward) - Vulkan backend" \
-    env BRAIN_TEST_DEVICE=vulkan cargo test --release -q -p brain-model --test moe_block_gradcheck --test vit_block_gradcheck --test moe_sparse_bwd_parity
+    cargo test --release -q -p brain-model --test moe_block_gradcheck --test vit_block_gradcheck --test moe_sparse_bwd_parity -- --device vulkan
 
 if [ -n "$CUDA_DEVICE" ]; then
     run "model FD suites (MoE/ViT backward) - CUDA backend" \
-        env BRAIN_TEST_DEVICE="$CUDA_DEVICE:cuda" cargo test --release -q -p brain-model --test moe_block_gradcheck --test vit_block_gradcheck --test moe_sparse_bwd_parity
+        cargo test --release -q -p brain-model --test moe_block_gradcheck --test vit_block_gradcheck --test moe_sparse_bwd_parity -- --device "$CUDA_DEVICE" --backend cuda
 fi
 
 # REMAINING (audit F15, models batch): crates/moondream3, crates/nemotronasr and
@@ -81,7 +89,7 @@ fi
 # JIT is NOT execution, and the serving perf gate itself
 # runs on the CPU, so this must be green before the default flips.
 run "qwen serve suite — CPU backend (int8 KV is the serving default)" \
-                                       env BRAIN_TEST_DEVICE=cpu    cargo test --release -q -p brain-qwen3 --lib serve::
+                                       cargo test --release -q -p brain-qwen3 --lib serve::
 
 # The CUDA backend's native kernels are a SECOND implementation of
 # operators the WGSL catalogue already implements, so "CPU == Vulkan" is no

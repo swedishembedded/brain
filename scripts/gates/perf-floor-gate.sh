@@ -22,16 +22,19 @@
 # this one's numbers; an op that has a floor and no line fails.
 #
 # A backend that is not present is skipped with a message naming it. The CUDA
-# card is the gpuN of BRAIN_TEST_DEVICE when set, else the one with least memory in use.
+# card is the `--device gpuN` when given, else the one with least memory in use.
 #
-# Usage: scripts/gates/perf-floor-gate.sh [--record] [cpu|vulkan|cuda ...]
+# Usage: scripts/gates/perf-floor-gate.sh [--record] [--device gpuN] [cpu|vulkan|cuda ...]
 #   --record   write the measured rates as the floors of each device class
+#   --device   the card the CUDA (and Vulkan) legs run on
 set -u
 cd "$(dirname "$0")/../.."
 source scripts/gates/cuda-device.sh
 
 record=0
 if [ "${1:-}" = "--record" ]; then record=1; shift; fi
+requested_card=""
+if [ "${1:-}" = "--device" ]; then requested_card="${2:?--device needs a card, e.g. gpu1}"; shift 2; fi
 backends=("$@")
 [ "${#backends[@]}" -gt 0 ] || backends=(cpu vulkan cuda)
 tolerance="${PERF_FLOOR_TOLERANCE:-0.25}"
@@ -45,10 +48,10 @@ for backend in "${backends[@]}"; do
         cpu) device=cpu ;;
         vulkan|cuda)
             if [ "$backend" = cuda ]; then
-                device=$(cuda_device)
+                device=$(cuda_device "$requested_card")
                 [ -n "$device" ] || { echo "=== $backend: SKIP (no NVIDIA device on this machine) ==="; echo; continue; }
             else
-                device="${BRAIN_VULKAN_DEVICE:-$(cuda_device)}"
+                device="${requested_card:-$(cuda_device)}"
                 [ -n "$device" ] || device=gpu
             fi ;;
         *) echo "unknown backend '$backend' (cpu, vulkan or cuda)"; exit 2 ;;
@@ -56,8 +59,8 @@ for backend in "${backends[@]}"; do
     echo "=== perf floors: $backend on $device ==="
     log=$(mktemp)
     start=$SECONDS
-    if ! BRAIN_TEST_DEVICE="$device:$backend" cargo test --release -q -p brain-gpu-core --test perf_floor \
-        -- --ignored --nocapture --test-threads=1 >"$log" 2>&1; then
+    if ! cargo test --release -q -p brain-gpu-core --test perf_floor \
+        -- --device "$device" --backend "$backend" --ignored --nocapture --test-threads=1 >"$log" 2>&1; then
         echo "  FAIL: the timing binary failed on $backend"; sed 's/^/    /' "$log" | tail -20
         fail=1; rm -f "$log"; continue
     fi

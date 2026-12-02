@@ -19,7 +19,7 @@
 # Settings (make variables or environment of this script, a test harness and not
 # of the brain crates):
 #   DEVICE   cpu (default), software (lavapipe), or gpu<N>[,gpu<M>...]; the brain
-#            --device grammar for the cases below
+#            --device grammar, passed to each suite's harness binary as `--device`
 #   BACKEND  cuda or vulkan, for gpu devices only (default: cuda); with cpu and
 #            software there is no backend choice and a value is refused
 #   REQUIRE  1: a skip by name is a failure (BRAIN_REQUIRE_FIXTURES), for the real-weight steps
@@ -85,18 +85,44 @@ validate() {
     fi
 }
 
+# Whether the suite's cargo arguments (`-p <package> --test <target>`) name a harness binary, the only kind that takes
+# `--device`: a `[[test]]` of that package with `harness = false`.
+takes_device() {
+    python3 - "$1" <<'PY'
+import json, subprocess, sys, tomllib
+words = sys.argv[1].split()
+if "--test" not in words:
+    sys.exit(1)
+package, target = words[words.index("-p") + 1], words[words.index("--test") + 1]
+meta = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"]))
+manifest = next(p["manifest_path"] for p in meta["packages"] if p["name"] == package)
+tests = tomllib.load(open(manifest, "rb")).get("test", [])
+sys.exit(0 if any(t["name"] == target and t.get("harness") is False for t in tests) else 1)
+PY
+}
+
 run_cargo() {
     mkdir -p "$OUT"
     local profile="${PROFILE:-fast}" failed=() entry label args filters rc log
-    export BRAIN_TEST_DEVICE="$DEVICE${BACKEND:+:$BACKEND}"
+    local device_args=(--device "$DEVICE")
+    [ -z "$BACKEND" ] || device_args+=(--backend "$BACKEND")
     [ "$REQUIRE" != 1 ] || export BRAIN_REQUIRE_FIXTURES=1
     echo "ripple-gpu: cargo suites on --device $DEVICE${BACKEND:+ backend $BACKEND}, logs in $OUT/"
     for entry in "${SUITES[@]}"; do
         IFS='|' read -r label args filters <<<"$entry"
         log="$OUT/$label.log"
         echo "=== $label: $(describe "$label")"
+        local suite_args=()
+        if takes_device "$args"; then
+            suite_args=("${device_args[@]}")
+        elif [ "$DEVICE" != cpu ]; then
+            # A libtest target takes no device: running it here would test the CPU and report the card.
+            echo "FAILED: $label is not a harness binary, so it cannot run on $DEVICE (scripts/test/convert-harness.py moves one)"
+            failed+=("$label")
+            continue
+        fi
         # shellcheck disable=SC2086
-        cargo test --profile "$profile" --offline $args -- --test-threads=1 --nocapture $filters >"$log" 2>&1
+        cargo test --profile "$profile" --offline $args -- "${suite_args[@]}" --test-threads=1 --nocapture $filters >"$log" 2>&1
         rc=$?
         grep -E "^test result" "$log" | sed 's/^/    /'
         # --nocapture above: a test that skipped by name prints its reason, a passing test would hide it.

@@ -96,6 +96,7 @@ samples/decision/doom/.data/
 # log, logs). Machine-local, never source.
 .sven/
 cuda-matrix.json
+vulkan-matrix.json
 cuda-coverage.json
 # Virtualenvs `make check/samples` builds from a sample's requirements.txt.
 .samples-venv/
