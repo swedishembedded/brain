@@ -161,6 +161,7 @@ default-members = [
     "crates/dflash2",
     "crates/minimaxh3",
     "crates/zipdepth",
+    "crates/textrec",
     "crates/splat",
     "crates/sfm",
     "crates/headpose",
@@ -363,6 +364,7 @@ brain-ricursive = { path = "crates/ricursive" }
 brain-dflash2 = { path = "crates/dflash2" }
 brain-minimaxh3 = { path = "crates/minimaxh3" }
 brain-zipdepth = { path = "crates/zipdepth" }
+brain-textrec = { path = "crates/textrec" }
 brain-splat = { path = "crates/splat" }
 brain-sfm = { path = "crates/sfm" }
 brain-headpose = { path = "crates/headpose" }

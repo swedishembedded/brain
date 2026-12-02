@@ -181,6 +181,7 @@ brain-worldmirror2	4
 brain-yolov5	4
 brain-yolov8	4
 brain-yolov8-faces	4
+brain-textrec	4
 brain-zipdepth	4
 
 # layer 5: cross-cutting services

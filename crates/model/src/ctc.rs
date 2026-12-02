@@ -74,10 +74,9 @@ pub fn loss_and_grad(logits: &[f32], t: usize, k: usize, label: &[u32]) -> Optio
     if logp == ninf {
         return None;
     }
-    for s in 0..s_len {
-        if s + 2 >= s_len {
-            beta[t - 1][s] = 0.0;
-        }
+    // The path may end on the last label or the trailing blank.
+    for b in beta[t - 1].iter_mut().skip(s_len.saturating_sub(2)) {
+        *b = 0.0;
     }
     for i in (0..t - 1).rev() {
         for s in 0..s_len {

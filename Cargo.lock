@@ -3359,6 +3359,26 @@ name = "brain-testutil-macros"
 version = "7.0.0"
 
 [[package]]
+name = "brain-textrec"
+version = "7.0.0"
+dependencies = [
+ "brain-capability",
+ "brain-checkpoint",
+ "brain-data",
+ "brain-gpu-core",
+ "brain-kernels",
+ "brain-model",
+ "brain-optim",
+ "brain-paramstore",
+ "brain-testutil",
+ "brain-vision",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "brain-timesfm3"
 version = "7.0.0"
 dependencies = [
