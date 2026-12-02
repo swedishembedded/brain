@@ -247,11 +247,18 @@ fn slot_of(template: &str) -> Option<(&str, &str)> {
     (!context.is_empty() && word > 0).then(|| (context, &after[..lead + word]))
 }
 
+/// Words of a subject long enough to name it (four letters or more: not "the" or "of").
+const NAMING_WORD: usize = 4;
+
 /// A sample of a slot's context, cut where the template continues (`closed`), as another subject of the relation:
-/// `None` when the sample never reached the continuation, is empty, spans lines, or names the edited subject.
+/// `None` when the sample never reached the continuation, is empty, spans lines, or holds one of the edited subject's
+/// naming words. Such a sample is a variant of the subject itself ("Mirdaxdax Dax Labs" for "Mirdaxdax Labs"), and
+/// keeping it in place pins the very keys the edit has to change.
 fn sampled_subject(sample: &str, closed: bool, subject: &str) -> Option<String> {
     let s = sample.trim();
-    (closed && !s.is_empty() && !s.contains('\n') && !s.eq_ignore_ascii_case(subject.trim())).then(|| s.to_string())
+    let lower = s.to_lowercase();
+    let names_it = subject.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= NAMING_WORD).any(|w| lower.contains(&w.to_lowercase()));
+    (closed && !s.is_empty() && !s.contains('\n') && !names_it).then(|| s.to_string())
 }
 
 /// What closes a sibling sampled after `"<subject> and"`: the end of a list item or of the clause.
@@ -757,6 +764,9 @@ mod tests {
         assert_eq!(sampled_subject(" japan", true, "Japan"), None, "the edited subject itself");
         assert_eq!(sampled_subject(" France, the", false, "Japan"), None, "the sample never reached the template's continuation");
         assert_eq!(sampled_subject(" a\nb", true, "Japan"), None);
+        assert_eq!(sampled_subject(" Mirdaxdax Dax Labs", true, "Mirdaxdax Labs"), None, "a variant of the edited subject is not another subject");
+        assert_eq!(sampled_subject(" the Japanese Cabinet", true, "Japan"), None);
+        assert_eq!(sampled_subject(" The Statue of Liberty", true, "The Eiffel Tower"), Some("The Statue of Liberty".to_string()), "short shared words do not count");
         assert_eq!(sampled_subject("  ", true, "Japan"), None);
     }
 
