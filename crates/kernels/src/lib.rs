@@ -432,6 +432,8 @@ pub const CROP2D: &str = include_str!("../wgsl/crop2d.wgsl");
 pub const CT_STATE_SCAN: &str = include_str!("../wgsl/ct_state_scan.wgsl");
 /// `wgsl/ct_state_scan_bwd.wgsl`
 pub const CT_STATE_SCAN_BWD: &str = include_str!("../wgsl/ct_state_scan_bwd.wgsl");
+/// `wgsl/ctc_loss.wgsl`
+pub const CTC_LOSS: &str = include_str!("../wgsl/ctc_loss.wgsl");
 /// `wgsl/decode_advance.wgsl`
 pub const DECODE_ADVANCE: &str = include_str!("../wgsl/decode_advance.wgsl");
 /// `wgsl/decode_feed.wgsl`
@@ -2118,6 +2120,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("crop2d", CROP2D),
     ("ct_state_scan", CT_STATE_SCAN),
     ("ct_state_scan_bwd", CT_STATE_SCAN_BWD),
+    ("ctc_loss", CTC_LOSS),
     ("decode_advance", DECODE_ADVANCE),
     ("decode_feed", DECODE_FEED),
     ("decode_softmax", DECODE_SOFTMAX),

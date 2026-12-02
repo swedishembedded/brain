@@ -85,6 +85,7 @@ pub mod eigen;
 pub mod hostmath;
 pub mod index_share;
 pub mod cq;
+pub mod ctc;
 pub mod int4;
 pub mod int8;
 pub mod kquant;
