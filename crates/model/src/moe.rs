@@ -74,7 +74,7 @@ pub struct MoeIds {
 }
 
 /// The shape one call to [`router_fwd`]/[`expert_fwd`] operates over.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct MoeShape {
     pub rows: u32,
     pub d_model: u32,
@@ -2365,10 +2365,8 @@ pub fn expert_fwd_compact_layer(
 // which is safe only because the HOST loop dispatches one expert at a
 // time).
 //
-// FORWARD ONLY this session: the backward (dX/dW) grouped GEMM is a natural
-// follow-up once this measures, not attempted here - a reassociated
-// backward needs its own gradient-check run before it can be trusted,
-// which is out of scope for this change.
+// The backward is [`expert_bwd_grouped_glu`] (its own section below), over the
+// state this forward leaves in its scratch.
 
 /// Kernel indices [`expert_fwd_grouped`] dispatches, resolved by the calling
 /// model against its own registered pipeline list.
@@ -2673,6 +2671,248 @@ fn grouped_experts(
 fn grouped_combine(g: &Gpu, ids: &GroupedExpertFwdIds, shape: &MoeShape, gate: &DeviceBuffer, scratch: &GroupedExpertScratch, expert_out: &DeviceBuffer, out: &DeviceBuffer) -> Step {
     let (d, e, rows, top_k) = (shape.d_model, shape.n_experts, shape.rows, shape.top_k);
     g.step(ids.combine, &[gate, &scratch.top_ids, &scratch.pos_for_slot, expert_out, out], &[rows, d, e, top_k], rows * d)
+}
+
+// ---- The grouped backward ------------------------------------------------------------------------------------
+//
+// The reverse of [`expert_fwd_grouped_glu`] over the state its forward left in [`GroupedExpertScratch`] (the routing,
+// the gathered rows, the projections, the activation and the unweighted expert outputs, all compacted): nothing is
+// recomputed and nothing is read back to the host. It runs in the forward's three halves, reversed:
+//
+// - the combine's backward (`moe_group_dgate`, `moe_group_dexp`): the routing weights' gradient `d_gate[r, e] =
+//   <expert_out[pos], d_out[r]>` at every selected expert, and each compacted row's output gradient
+//   `gate[r, e] * d_out[r]`, scattered to the row's own compacted position (one writer per address);
+// - the experts' backward ([`grouped_experts_bwd`]): the down projection's input gradient through the untransposed
+//   bank (`matmul_grouped_nn`), the activation's backward (`glu_act_bwd`), the gate/up projections' input gradient,
+//   and when asked each bank's weight gradient (`matmul_grouped_dw`), all over the forward's per-expert 128-row tiles;
+// - the gather's backward (`moe_group_dx_sum`): each token row's input gradient, the sum of its compacted rows in top-k
+//   (= expert) order.
+//
+// Every value is the per-expert path's arithmetic in the per-expert path's order (`scale_add_dgate`, `scale_add_dexp`,
+// `moe_linear_gated_dx`/`_dw`, the expert-ordered scatter-add of the compacted training path), so on hardware that
+// contracts the two kernels' folds alike the grouped backward reproduces [`moe_layer_bwd_set`] bit for bit.
+
+/// The kernels the grouped backward dispatches beside the forward's ([`GroupedExpertFwdIds`]), resolved by
+/// [`GroupedExpertBwdIds::resolve`].
+pub const GROUPED_BWD_KERNELS: &[(&str, &str)] = &[
+    ("moe_group_dgate", kernels::MOE_GROUP_DGATE),
+    ("moe_group_dexp", kernels::MOE_GROUP_DEXP),
+    ("moe_group_dx_sum", kernels::MOE_GROUP_DX_SUM),
+    ("matmul_grouped_nn", kernels::MATMUL_GROUPED_NN),
+    ("matmul_grouped_dw", kernels::MATMUL_GROUPED_DW),
+    ("glu_act_bwd", kernels::GLU_ACT_BWD),
+];
+
+/// Kernel indices of the grouped backward ([`GROUPED_BWD_KERNELS`]).
+#[derive(Clone, Copy, Debug)]
+pub struct GroupedExpertBwdIds {
+    /// `moe_group_dgate.wgsl`: the routing weights' gradient.
+    pub dgate: usize,
+    /// `moe_group_dexp.wgsl`: the compacted expert outputs' gradient.
+    pub dexp: usize,
+    /// `moe_group_dx_sum.wgsl`: the token rows' input gradient.
+    pub dx_sum: usize,
+    /// `matmul_grouped_nn.wgsl`: an input gradient through a bank.
+    pub gemm_nn: usize,
+    /// `matmul_grouped_dw.wgsl`: a bank's weight gradient.
+    pub gemm_dw: usize,
+}
+
+impl GroupedExpertBwdIds {
+    /// The indices of [`GROUPED_BWD_KERNELS`] in `g`'s registered pipelines; `Err` names the first one missing.
+    pub fn resolve(g: &Gpu) -> Result<GroupedExpertBwdIds, String> {
+        let k = |name: &str| g.kernel_index(name).ok_or_else(|| format!("the grouped MoE backward needs the kernel '{name}' registered (model::moe::GROUPED_BWD_KERNELS)"));
+        Ok(GroupedExpertBwdIds { dgate: k("moe_group_dgate")?, dexp: k("moe_group_dexp")?, dx_sum: k("moe_group_dx_sum")?, gemm_nn: k("matmul_grouped_nn")?, gemm_dw: k("matmul_grouped_dw")? })
+    }
+}
+
+/// Scratch of [`expert_bwd_grouped_glu`], sized like [`GroupedExpertScratch`] for up to `rows * top_k` compacted rows:
+/// the compacted output gradient, the hidden and projection gradients, and the compacted input gradient. Fully
+/// overwritten by each call; one set serves every layer.
+pub struct GroupedExpertBwdScratch {
+    fused: bool,
+    cap: u32,
+    d_expert_out: DeviceBuffer,
+    d_h: DeviceBuffer,
+    d_gate_up: DeviceBuffer,
+    d_up: DeviceBuffer,
+    d_x_compact: DeviceBuffer,
+}
+
+impl GroupedExpertBwdScratch {
+    /// Scratch for the largest `shape.rows` any call will use, under the gate/up layout of `glu`.
+    pub fn new_for(g: &Gpu, shape: &MoeShape, glu: &GluSpec) -> GroupedExpertBwdScratch {
+        let (d, ff) = (shape.d_model as u64, shape.moe_ff as u64);
+        let cap = (shape.rows as u64 * shape.top_k as u64).max(1);
+        let gate_up = if glu.is_fused() { 2 * ff } else { ff };
+        GroupedExpertBwdScratch {
+            fused: glu.is_fused(),
+            cap: cap as u32,
+            d_expert_out: g.storage(cap * d),
+            d_h: g.storage(cap * ff),
+            d_gate_up: g.storage(cap * gate_up),
+            // Bound (never written) for a fused layout: glu_act_bwd's second gradient binding.
+            d_up: g.storage(if glu.is_fused() { 1 } else { cap * ff }),
+            d_x_compact: g.storage(cap * d),
+        }
+    }
+}
+
+/// The weight-gradient banks of a grouped backward, each with its weight bank's layout (`[n_experts, out, in]`, the
+/// experts back to back) and ADDED into; `None` leaves that bank frozen (no dW dispatched). `GroupedBankGrads::default()`
+/// is a frozen expert set: the backward then produces the input and routing gradients only, the LoRA / QLoRA case.
+#[derive(Clone, Copy, Default)]
+pub struct GroupedBankGrads<'a> {
+    /// The gate bank (separate layout) or the fused gate/up bank.
+    pub gate_up: Option<&'a DeviceBuffer>,
+    /// The up bank; must be `None` for a fused layout.
+    pub up: Option<&'a DeviceBuffer>,
+    pub down: Option<&'a DeviceBuffer>,
+}
+
+/// One MoE layer's grouped backward, the reverse of [`expert_fwd_grouped_glu`] (section doc above): from `d_out`, the
+/// gradient of that forward's `out` (`[rows, d_model]`), and `saved`, the scratch that forward wrote (untouched since),
+///
+/// - `d_x` (`[rows, d_model]`) receives the experts' input gradient: written, or added to what it holds with
+///   `accumulate` (the router's own input gradient, which [`moe_layer_bwd`]'s ordering contract writes first);
+/// - `d_gate`, when given, is written whole (`[rows, n_experts]`, 0 at every expert a row did not select): the routing
+///   weights' gradient, which [`router_bwd`] takes;
+/// - every bank of `grads` that is `Some` has its experts' weight gradients added into it.
+///
+/// `gate`, the banks, `shape` and `glu` are the forward's. `sb` is [`GroupedExpertBwdScratch::new_for`] the same spec
+/// with at least the forward's capacity. Like the forward this is a plain `Vec<Step>`: no submit, no readback.
+#[allow(clippy::too_many_arguments)]
+pub fn expert_bwd_grouped_glu(
+    g: &Gpu,
+    ids: &GroupedExpertBwdIds,
+    glu: (&GluSpec, &GluIds),
+    shape: &MoeShape,
+    gate: &DeviceBuffer,
+    d_out: &DeviceBuffer,
+    banks: (&DeviceBuffer, Option<&DeviceBuffer>, &DeviceBuffer),
+    grads: &GroupedBankGrads,
+    saved: &GroupedExpertScratch,
+    sb: &GroupedExpertBwdScratch,
+    d_gate: Option<&DeviceBuffer>,
+    d_x: &DeviceBuffer,
+    accumulate: bool,
+) -> Vec<Step> {
+    let (spec, glu_ids) = glu;
+    let (d, ff, e, rows, top_k) = (shape.d_model, shape.moe_ff, shape.n_experts, shape.rows, shape.top_k);
+    let compacted = rows * top_k;
+    assert_eq!(saved.n_experts, e, "expert_bwd_grouped_glu: the saved forward was built for a different n_experts");
+    assert_eq!(saved.fused, spec.is_fused(), "expert_bwd_grouped_glu: the saved forward was built for another gate/up layout");
+    assert_eq!(sb.fused, spec.is_fused(), "expert_bwd_grouped_glu: the backward scratch was built for another gate/up layout (GroupedExpertBwdScratch::new_for)");
+    assert!(compacted <= saved.cap && compacted <= sb.cap, "expert_bwd_grouped_glu: rows*top_k ({compacted}) exceeds the forward scratch ({}) or the backward scratch ({})", saved.cap, sb.cap);
+    assert_eq!(banks.1.is_some(), !spec.is_fused(), "expert_bwd_grouped_glu: the up bank must be present exactly for the separate layout");
+    assert!(grads.up.is_none() || !spec.is_fused(), "expert_bwd_grouped_glu: a fused layout has no separate up bank to take a gradient");
+    let mut steps = Vec::new();
+    if rows == 0 {
+        return steps;
+    }
+    if let Some(d_gate) = d_gate {
+        steps.push(g.step(ids.dgate, &[&saved.top_ids, &saved.pos_for_slot, &saved.expert_out, d_out, d_gate], &[rows, d, e, top_k], rows * e));
+    }
+    steps.push(grouped_dexp(g, ids, shape, gate, &saved.top_ids, &saved.pos_for_slot, d_out, &sb.d_expert_out));
+    let layout = GroupLayout { row_start: &saved.row_start, row_count: &saved.row_count, tile_start: &saved.tile_start, experts: e, rows: compacted };
+    let work = GroupWork { gate_pre: &saved.gate_pre, up: &saved.up, h: &saved.h, fused: saved.fused };
+    let bwd = GroupBwdWork { d_h: &sb.d_h, d_gate_up: &sb.d_gate_up, d_up: &sb.d_up };
+    grouped_experts_bwd(g, ids, (spec, glu_ids), (d, ff), &layout, &saved.x_compact, &work, banks, grads, &sb.d_expert_out, &bwd, &sb.d_x_compact, &mut steps);
+    steps.push(grouped_dx_sum(g, ids, shape, &saved.top_ids, &saved.pos_for_slot, &sb.d_x_compact, d_x, accumulate));
+    steps
+}
+
+/// The combine's backward for the expert outputs: `d_expert_out[pos] = gate[r, e] * d_out[r]` at every selected slot.
+#[allow(clippy::too_many_arguments)]
+fn grouped_dexp(g: &Gpu, ids: &GroupedExpertBwdIds, shape: &MoeShape, gate: &DeviceBuffer, top_ids: &DeviceBuffer, pos_for_slot: &DeviceBuffer, d_out: &DeviceBuffer, d_expert_out: &DeviceBuffer) -> Step {
+    let (d, e, rows, top_k) = (shape.d_model, shape.n_experts, shape.rows, shape.top_k);
+    g.step(ids.dexp, &[gate, top_ids, pos_for_slot, d_out, d_expert_out], &[rows, d, e, top_k], rows * top_k * d)
+}
+
+/// The gather's backward: each token row's input gradient from its compacted rows, written or added into `d_x`.
+#[allow(clippy::too_many_arguments)]
+fn grouped_dx_sum(g: &Gpu, ids: &GroupedExpertBwdIds, shape: &MoeShape, top_ids: &DeviceBuffer, pos_for_slot: &DeviceBuffer, d_x_compact: &DeviceBuffer, d_x: &DeviceBuffer, accumulate: bool) -> Step {
+    let (d, e, rows, top_k) = (shape.d_model, shape.n_experts, shape.rows, shape.top_k);
+    g.step(ids.dx_sum, &[top_ids, pos_for_slot, d_x_compact, d_x], &[rows, d, e, top_k, accumulate as u32], rows * d)
+}
+
+/// The gradients of a grouped expert pass's intermediate values, sized for the layout's rows.
+struct GroupBwdWork<'a> {
+    d_h: &'a DeviceBuffer,
+    /// `d_gate_pre` (separate) or the fused `[rows, 2 * moe_ff]` gradient.
+    d_gate_up: &'a DeviceBuffer,
+    /// Separate layout only; bound but never written for a fused one.
+    d_up: &'a DeviceBuffer,
+}
+
+/// The experts' half of the grouped backward, the reverse of [`grouped_experts`] over the same `layout`: from the
+/// unweighted outputs' gradient `d_y` (compacted, `[rows, d_model]`) and the forward's `x_in` and `work`, the compacted
+/// input gradient into `dx_out` (written) and, for every bank of `grads` given, the experts' weight gradients (added).
+/// The order is [`crate::glu::expert_bwd_glu`]'s: down (dW, then dX), activation, then up (dW, dX written) and gate (dW,
+/// dX added) for a separate layout, or the fused bank (dW, dX written).
+#[allow(clippy::too_many_arguments)]
+fn grouped_experts_bwd(
+    g: &Gpu,
+    ids: &GroupedExpertBwdIds,
+    glu: (&GluSpec, &GluIds),
+    dims: (u32, u32),
+    layout: &GroupLayout,
+    x_in: &DeviceBuffer,
+    work: &GroupWork,
+    banks: (&DeviceBuffer, Option<&DeviceBuffer>, &DeviceBuffer),
+    grads: &GroupedBankGrads,
+    d_y: &DeviceBuffer,
+    bwd: &GroupBwdWork,
+    dx_out: &DeviceBuffer,
+    steps: &mut Vec<Step>,
+) {
+    let (spec, glu_ids) = glu;
+    let (d, ff) = dims;
+    let (e, compacted) = (layout.experts, layout.rows);
+    let fused = spec.is_fused();
+    assert!(
+        grouped_bank_indexable(e, d, ff, fused),
+        "grouped expert backward: a bank of {e} experts of {d} x {ff}{} is past the kernels' 32-bit weight index (2^32 values); bind the bank in pieces (expert-parallel shards, or several grouped dispatches)",
+        if fused { " (gate and up fused)" } else { "" }
+    );
+    let worst_case_tiles = e + compacted.div_ceil(GROUP_GEMM_BM);
+    // dx[rows, n] (+)= dy[rows, k] @ W[e] ([k, n] per expert: the forward's [n_fwd = k, k_fwd = n] bank).
+    let dx = |w: &DeviceBuffer, dy: &DeviceBuffer, out: &DeviceBuffer, k: u32, n: u32, acc: bool, steps: &mut Vec<Step>| {
+        steps.push(g.dispatch(
+            ids.gemm_nn,
+            &[dy, w, out, layout.row_start, layout.row_count, layout.tile_start],
+            &[k, n, e, compacted, acc as u32],
+            gpu_core::Dispatch::Workgroups(worst_case_tiles * n.div_ceil(64)),
+        ));
+    };
+    // dW[e][n, k] += dy[rows of e, n]^T x[rows of e, k].
+    let dw = |grad: &DeviceBuffer, dy: &DeviceBuffer, x: &DeviceBuffer, k: u32, n: u32, steps: &mut Vec<Step>| {
+        steps.push(g.step(ids.gemm_dw, &[dy, x, grad, layout.row_start, layout.row_count], &[k, n, e, compacted], e * n.div_ceil(4) * k.div_ceil(4)));
+    };
+    let (gate_up_all, up_all, down_all) = banks;
+    if let Some(grad) = grads.down {
+        dw(grad, d_y, work.h, ff, d, steps);
+    }
+    dx(down_all, d_y, bwd.d_h, d, ff, false, steps);
+    steps.push(glu_act_bwd_step(g, glu_ids, spec, compacted, ff, work.gate_pre, up_all.map(|_| work.up), bwd.d_h, bwd.d_gate_up, bwd.d_up));
+    match up_all {
+        Some(up_all) => {
+            if let Some(grad) = grads.up {
+                dw(grad, bwd.d_up, x_in, d, ff, steps);
+            }
+            dx(up_all, bwd.d_up, dx_out, ff, d, false, steps);
+            if let Some(grad) = grads.gate_up {
+                dw(grad, bwd.d_gate_up, x_in, d, ff, steps);
+            }
+            dx(gate_up_all, bwd.d_gate_up, dx_out, ff, d, true, steps);
+        }
+        None => {
+            if let Some(grad) = grads.gate_up {
+                dw(grad, bwd.d_gate_up, x_in, d, 2 * ff, steps);
+            }
+            dx(gate_up_all, bwd.d_gate_up, dx_out, 2 * ff, d, false, steps);
+        }
+    }
 }
 
 #[cfg(test)]

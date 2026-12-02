@@ -110,6 +110,7 @@ mod micro_bank_stacked;
 mod moe_compact_parity;
 mod moe_ep;
 mod moe_gemv_parity;
+mod moe_grouped_bwd;
 mod moe_grouped_parity;
 mod moe_i8_slots;
 mod moe_linear_gated_kq;

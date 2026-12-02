@@ -940,6 +940,10 @@ pub const MATMUL_GEMV_F8E4M3: &str = include_str!("../wgsl/matmul_gemv_f8e4m3.wg
 pub const MATMUL_GEMV_F8E5M2: &str = include_str!("../wgsl/matmul_gemv_f8e5m2.wgsl");
 /// `wgsl/matmul_gemv_reg.wgsl`
 pub const MATMUL_GEMV_REG: &str = include_str!("../wgsl/matmul_gemv_reg.wgsl");
+/// `wgsl/matmul_grouped_dw.wgsl`
+pub const MATMUL_GROUPED_DW: &str = include_str!("../wgsl/matmul_grouped_dw.wgsl");
+/// `wgsl/matmul_grouped_nn.wgsl`
+pub const MATMUL_GROUPED_NN: &str = include_str!("../wgsl/matmul_grouped_nn.wgsl");
 /// `wgsl/matmul_i8.wgsl`
 pub const MATMUL_I8: &str = include_str!("../wgsl/matmul_i8.wgsl");
 /// `wgsl/matmul_i8_dyn.wgsl`
@@ -1256,6 +1260,12 @@ pub const MOE_EP_REGROUP: &str = include_str!("../wgsl/moe_ep_regroup.wgsl");
 pub const MOE_GROUP_COMBINE: &str = include_str!("../wgsl/moe_group_combine.wgsl");
 /// `wgsl/moe_group_counts.wgsl`
 pub const MOE_GROUP_COUNTS: &str = include_str!("../wgsl/moe_group_counts.wgsl");
+/// `wgsl/moe_group_dexp.wgsl`
+pub const MOE_GROUP_DEXP: &str = include_str!("../wgsl/moe_group_dexp.wgsl");
+/// `wgsl/moe_group_dgate.wgsl`
+pub const MOE_GROUP_DGATE: &str = include_str!("../wgsl/moe_group_dgate.wgsl");
+/// `wgsl/moe_group_dx_sum.wgsl`
+pub const MOE_GROUP_DX_SUM: &str = include_str!("../wgsl/moe_group_dx_sum.wgsl");
 /// `wgsl/moe_group_perm_emit.wgsl`
 pub const MOE_GROUP_PERM_EMIT: &str = include_str!("../wgsl/moe_group_perm_emit.wgsl");
 /// `wgsl/moe_i8_gemv_gather.wgsl`
@@ -2348,6 +2358,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("matmul_gemv_f8e4m3", MATMUL_GEMV_F8E4M3),
     ("matmul_gemv_f8e5m2", MATMUL_GEMV_F8E5M2),
     ("matmul_gemv_reg", MATMUL_GEMV_REG),
+    ("matmul_grouped_dw", MATMUL_GROUPED_DW),
+    ("matmul_grouped_nn", MATMUL_GROUPED_NN),
     ("matmul_i8", MATMUL_I8),
     ("matmul_i8_dyn", MATMUL_I8_DYN),
     ("matmul_i8_gemv", MATMUL_I8_GEMV),
@@ -2506,6 +2518,9 @@ pub const ALL: &[(&str, &str)] = &[
     ("moe_ep_regroup", MOE_EP_REGROUP),
     ("moe_group_combine", MOE_GROUP_COMBINE),
     ("moe_group_counts", MOE_GROUP_COUNTS),
+    ("moe_group_dexp", MOE_GROUP_DEXP),
+    ("moe_group_dgate", MOE_GROUP_DGATE),
+    ("moe_group_dx_sum", MOE_GROUP_DX_SUM),
     ("moe_group_perm_emit", MOE_GROUP_PERM_EMIT),
     ("moe_i8_gemv_gather", MOE_I8_GEMV_GATHER),
     ("moe_i8_grouped", MOE_I8_GROUPED),

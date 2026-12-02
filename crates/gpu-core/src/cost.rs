@@ -1014,6 +1014,43 @@ pub fn kernel_cost(name: &str, params: Option<&[u32]>, threads: u32) -> Option<C
             let (k, n, e, rows) = (p(0)?, p(1)?, p(2)?, p(3)?);
             f(2 * rows * k * n, 4 * (rows * k + e * n * k + rows * n + 3 * e))
         }
+        // The grouped expert backward (`model::moe::expert_bwd_grouped_glu`).
+        // Routing-weight gradient, params [rows, d, n_experts, top_k]: a d-long
+        // dot product per selected (row, expert); the dense [rows, n_experts]
+        // gradient is written whole.
+        "moe_group_dgate" => {
+            let (rows, d, e, k) = (p(0)?, p(1)?, p(2)?, p(3)?);
+            f(2 * rows * k * d, 4 * (2 * rows * k * d + rows * e + 2 * rows * k))
+        }
+        // Expert-output gradient, params [rows, d, n_experts, top_k]: one
+        // multiply per selected (row, expert, column), d_out and the gate read,
+        // the compacted row written.
+        "moe_group_dexp" => {
+            let (rows, d, k) = (p(0)?, p(1)?, p(3)?);
+            f(rows * k * d, 4 * (2 * rows * k * d + 3 * rows * k))
+        }
+        // Input-gradient sum, params [rows, d, n_experts, top_k, accumulate]:
+        // top_k adds per output element, the output read again when it
+        // accumulates.
+        "moe_group_dx_sum" => {
+            let (rows, d, k, acc) = (p(0)?, p(1)?, p(3)?, p(4)?.min(1));
+            f(rows * k * d, 4 * (rows * k * d + rows * d * (1 + acc) + 2 * rows * k))
+        }
+        // The grouped input-gradient GEMM, params [k, n, n_experts, rows,
+        // accumulate]: `matmul_reg3_grouped`'s contraction with the bank read
+        // untransposed ([k, n] per expert); the output read again when it
+        // accumulates.
+        "matmul_grouped_nn" => {
+            let (k, n, e, rows, acc) = (p(0)?, p(1)?, p(2)?, p(3)?, p(4)?.min(1));
+            f(2 * rows * k * n, 4 * (rows * k + e * k * n + rows * n * (1 + acc) + 3 * e))
+        }
+        // The grouped weight gradient, params [k, n, n_experts, rows]: every
+        // expert's [n, k] gradient over its rows, 2*rows*k*n in all; dy and x
+        // read, the gradient bank read and written.
+        "matmul_grouped_dw" => {
+            let (k, n, e, rows) = (p(0)?, p(1)?, p(2)?, p(3)?);
+            f(2 * rows * k * n, 4 * (rows * n + rows * k + 2 * e * n * k + 2 * e))
+        }
         // params [width, row]: one cache-row write.
         "kv_append" => f(0, 8 * p(0)?),
         // params [rows, heads_out, group, hd, ...]: replicate kv heads (copy);
@@ -2714,6 +2751,22 @@ mod tests {
         let grouped = cost("matmul_reg3_grouped", &[4, 6, 3, 8], 3 * 256);
         assert_eq!(grouped.flops, 2 * 8 * 4 * 6);
         assert_eq!(grouped.bytes, 4 * (8 * 4 + 3 * 6 * 4 + 8 * 6 + 3 * 3));
+
+        // The grouped backward over the same shapes. moe_group_dgate [rows=4,
+        // d=5, E=3, top_k=2]: a 5-long dot product per selected pair.
+        let dgate = cost("moe_group_dgate", &[4, 5, 3, 2], 12);
+        assert_eq!(dgate.flops, 2 * 4 * 2 * 5);
+        assert_eq!(dgate.bytes, 4 * (2 * 4 * 2 * 5 + 4 * 3 + 2 * 4 * 2));
+        let dexp = cost("moe_group_dexp", &[4, 5, 3, 2], 40);
+        assert_eq!((dexp.flops, dexp.bytes), (4 * 2 * 5, 4 * (2 * 4 * 2 * 5 + 3 * 4 * 2)));
+        let dx_sum = cost("moe_group_dx_sum", &[4, 5, 3, 2, 1], 20);
+        assert_eq!((dx_sum.flops, dx_sum.bytes), (4 * 2 * 5, 4 * (4 * 2 * 5 + 2 * 4 * 5 + 2 * 4 * 2)));
+        // matmul_grouped_nn [k=6, n=4, E=3, rows=8, accumulate=0]: the input
+        // gradient of the forward GEMM above.
+        let nn = cost("matmul_grouped_nn", &[6, 4, 3, 8, 0], 3 * 256);
+        assert_eq!((nn.flops, nn.bytes), (2 * 8 * 6 * 4, 4 * (8 * 6 + 3 * 6 * 4 + 8 * 4 + 3 * 3)));
+        let dw = cost("matmul_grouped_dw", &[4, 6, 3, 8], 3 * 2);
+        assert_eq!((dw.flops, dw.bytes), (2 * 8 * 4 * 6, 4 * (8 * 6 + 8 * 4 + 2 * 3 * 6 * 4 + 2 * 3)));
     }
 
     /// The DAC-vocoder trio: `convtr1d`, `snake1d`, `add_chan_inplace`.
