@@ -54,10 +54,12 @@ pub fn output_within(cmd: &mut Command, limit: Duration) -> Output {
 /// of the current test binary, and require it to have run and passed. Every integration test of a crate shares one
 /// binary and runs beside the others, so a check that sets process-wide state (a global thread pool, a placement
 /// policy, the panic hook) or reads process-wide counters must not depend on which test touched that state first.
+/// The child runs on the device this binary was given (`--device`, `--backend`).
 pub fn run_alone(module_path: &str, test: &str) {
     let name = format!("{}::{test}", module_path.split_once("::").map_or(module_path, |(_, rest)| rest));
+    let device = crate::device::device();
     let out = output_within(
-        Command::new(std::env::current_exe().expect("this test binary")).args(["--exact", &name, "--ignored", "--nocapture", "--test-threads=1"]),
+        Command::new(std::env::current_exe().expect("this test binary")).args(run_alone_args(&name, &device.device, device.backend.as_deref())),
         Duration::from_secs(600),
     );
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -65,9 +67,33 @@ pub fn run_alone(module_path: &str, test: &str) {
     assert!(text.contains("1 passed"), "{name} did not run:\n{text}");
 }
 
+/// The arguments that run test `name` alone, on the device (`--device`, `--backend`) the current binary was given.
+fn run_alone_args(name: &str, device: &str, backend: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["--exact", name, "--ignored", "--nocapture", "--test-threads=1"].map(String::from).into();
+    if device != "cpu" {
+        args.extend(["--device".to_string(), device.to_string()]);
+    }
+    if let Some(backend) = backend {
+        args.extend(["--backend".to_string(), backend.to_string()]);
+    }
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test run alone runs on the device its parent was given: a measurement the parent was asked to make on a
+    /// card must not silently move to the CPU in the child.
+    #[test]
+    fn a_test_run_alone_is_given_its_parents_device() {
+        assert_eq!(run_alone_args("m::t", "cpu", None), ["--exact", "m::t", "--ignored", "--nocapture", "--test-threads=1"]);
+        assert_eq!(
+            run_alone_args("m::t", "gpu1", Some("cuda")),
+            ["--exact", "m::t", "--ignored", "--nocapture", "--test-threads=1", "--device", "gpu1", "--backend", "cuda"]
+        );
+        assert_eq!(run_alone_args("m::t", "vulkan", None)[5..], ["--device", "vulkan"]);
+    }
 
     /// A child that exits is answered with its status and output; one that does not is killed at the deadline and
     /// the call panics instead of waiting for it.
