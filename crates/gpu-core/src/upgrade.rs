@@ -372,6 +372,7 @@ pub(crate) fn twins() -> &'static [Twin] {
             plain("depth_attn_fwd", kernels::DEPTH_ATTN_FWD, "depth_attn_fwd_rows", kernels::DEPTH_ATTN_FWD_ROWS),
             plain("depth_attn_bwd", kernels::DEPTH_ATTN_BWD, "depth_attn_bwd_rows", kernels::DEPTH_ATTN_BWD_ROWS),
             plain("sparse_attn_sink", kernels::SPARSE_ATTN_SINK, "sparse_attn_sink_rows", kernels::SPARSE_ATTN_SINK_ROWS),
+            plain("sparse_attn_sink_bwd_q", kernels::SPARSE_ATTN_SINK_BWD_Q, "sparse_attn_sink_bwd_q_rows", kernels::SPARSE_ATTN_SINK_BWD_Q_ROWS),
             plain("mhc_mixes", kernels::MHC_MIXES, "mhc_mixes_rows", kernels::MHC_MIXES_ROWS),
             plain("flash_attn_gqa_ext", kernels::FLASH_ATTN_GQA_EXT, "flash_attn_gqa_ext_rows", kernels::FLASH_ATTN_GQA_EXT_ROWS),
             tiled("flash_attn_gqa_ext", kernels::FLASH_ATTN_GQA_EXT, "flash_attn_gqa_ext_tiled", kernels::FLASH_ATTN_GQA_EXT_TILED),

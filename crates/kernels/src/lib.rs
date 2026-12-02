@@ -1711,6 +1711,8 @@ pub const SPARSE_ATTN_SINK: &str = include_str!("../wgsl/sparse_attn_sink.wgsl")
 pub const SPARSE_ATTN_SINK_BWD_KV: &str = include_str!("../wgsl/sparse_attn_sink_bwd_kv.wgsl");
 /// `wgsl/sparse_attn_sink_bwd_q.wgsl`
 pub const SPARSE_ATTN_SINK_BWD_Q: &str = include_str!("../wgsl/sparse_attn_sink_bwd_q.wgsl");
+/// `wgsl/sparse_attn_sink_bwd_q_rows.wgsl`
+pub const SPARSE_ATTN_SINK_BWD_Q_ROWS: &str = include_str!("../wgsl/sparse_attn_sink_bwd_q_rows.wgsl");
 /// `wgsl/sparse_attn_sink_rows.wgsl`
 pub const SPARSE_ATTN_SINK_ROWS: &str = include_str!("../wgsl/sparse_attn_sink_rows.wgsl");
 /// `wgsl/splat_activate.wgsl`
@@ -2742,6 +2744,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("sparse_attn_sink", SPARSE_ATTN_SINK),
     ("sparse_attn_sink_bwd_kv", SPARSE_ATTN_SINK_BWD_KV),
     ("sparse_attn_sink_bwd_q", SPARSE_ATTN_SINK_BWD_Q),
+    ("sparse_attn_sink_bwd_q_rows", SPARSE_ATTN_SINK_BWD_Q_ROWS),
     ("sparse_attn_sink_rows", SPARSE_ATTN_SINK_ROWS),
     ("splat_activate", SPLAT_ACTIVATE),
     ("splat_adam", SPLAT_ADAM),

@@ -257,7 +257,8 @@ pub struct SparseBwd<'a> {
 }
 
 /// The backward of [`sparse_attn_sink_step`] in [`Numerics::Exact`] (the training numerics): `sparse_attn_sink_bwd_q`
-/// (one invocation per query row and head: probabilities, score gradients, `dq`, the sink's per-row gradient) then
+/// (one invocation per query row and head: probabilities, score gradients, `dq`, the sink's per-row gradient; or its
+/// cooperative twin `sparse_attn_sink_bwd_q_rows`, one workgroup each, where the device selects it as the forward's) then
 /// `sparse_attn_sink_bwd_kv` (one per KV element, gathering over the row's inverse list: no atomics). `kernels` are the
 /// two pipelines' indices ([`BWD_KERNELS`] order); `acc_kv` adds into `dkv` (a KV row set several layers read).
 pub fn sparse_attn_sink_bwd_steps(g: &Gpu, kernels: (usize, usize), b: &SparseBwd, s: SparseShape, scale: f32, acc_kv: bool) -> Result<Vec<Step>, String> {
@@ -265,7 +266,16 @@ pub fn sparse_attn_sink_bwd_steps(g: &Gpu, kernels: (usize, usize), b: &SparseBw
         return Err(format!("sparse_attn_sink holds heads of at most {MAX_HEAD_DIM} channels, these have {}", s.head_dim));
     }
     let base = [s.rows, s.heads, s.head_dim, s.topk, s.kv_rows, f(scale)];
-    let mut steps = vec![g.step(kernels.0, &[b.q, b.kv, b.sink, b.idx, b.dout, b.pds, b.dq, b.dsink], &base, s.rows * s.heads)];
+    // the query half: its cooperative twin (one workgroup per query row and head, `sparse_attn_sink_bwd_q_rows`) where the
+    // handle carries it and `select::Op::SparseAttention` picks it on this device, as the forward
+    use gpu_core::select::{Dtype, KernelSelector, KernelVariant, Op, OpShape};
+    let shape = OpShape { m: s.rows * s.heads, n: s.topk, k: s.head_dim, dtype: Dtype::F32 };
+    let coop = gpu_core::select::DefaultSelector.select(Op::SparseAttention, shape, &g.caps()) == KernelVariant::WorkgroupPerOutput;
+    let bufs = [b.q, b.kv, b.sink, b.idx, b.dout, b.pds, b.dq, b.dsink];
+    let mut steps = vec![match g.twin_of(kernels.0).filter(|_| coop) {
+        Some(twin) => g.dispatch(twin, &bufs, &base, gpu_core::Dispatch::Workgroups(s.rows * s.heads)),
+        None => g.step(kernels.0, &bufs, &base, s.rows * s.heads),
+    }];
     let mut p = base.to_vec();
     p.push(acc_kv as u32);
     if s.kv_rows == 0 {
