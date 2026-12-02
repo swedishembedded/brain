@@ -975,9 +975,7 @@ impl Flux1Model {
         self.lin_rows_at(&mut s, &scr.n2, a.as_ref(), &self.final_w, &scr.out, p0, 0, n_pred as u32, d, cin);
 
 
-        // debug aid: SMOKE_STEPS=k submits only the first k steps
-        let take = std::env::var("SMOKE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(s.len());
-        self.gpu.submit(&[], &s[..take.min(s.len())]);
+        self.gpu.submit(&[], &s);
         self.gpu.read(&self.scr.out, n_pred * cfg.in_channels)
     }
 }

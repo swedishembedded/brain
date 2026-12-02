@@ -17,8 +17,8 @@
 //! anything.
 //!
 //! ```text
-//!   flux2_latent encode  --outdir D [--device gpu1] IMG...     image -> .lat
-//!   flux2_latent decode  --outdir D [--device gpu1] LAT...     .lat  -> png
+//!   flux2_latent encode  --vae V --outdir D [--device gpu1] IMG...  image -> .lat
+//!   flux2_latent decode  --vae V --outdir D [--device gpu1] LAT...  .lat  -> png
 //!   flux2_latent img2lat --out F.lat IMG                       image -> .lat (RGB)
 //!   flux2_latent lat2img --out F.png LAT                       .lat (RGB) -> image
 //!   flux2_latent stats   LAT                                   per-channel mean/std
@@ -44,9 +44,8 @@
 //!                        without --seed a random one is drawn and printed
 //! ```
 //!
-//! The VAE checkpoint comes from `BRAIN_FLUX2_VAE` (a diffusers `vae/`
-//! directory or a single safetensors file), the same variable the generation
-//! pipeline reads. Nothing here bakes in a path.
+//! `--vae` names the VAE checkpoint (a diffusers `vae/` directory or a single
+//! safetensors file) for `encode` and `decode`. Nothing here bakes in a path.
 //!
 //! Swedish Embedded AB implements diffusion latent-space tooling and analysis
 //! for its clients. If your team needs expertise in generative imaging pipelines
@@ -210,10 +209,9 @@ fn out_path(a: &Args, input: &str, ext: &str, many: bool) -> Result<String, Stri
 
 // ===================== VAE =====================
 
-/// Read the VAE checkpoint named by `BRAIN_FLUX2_VAE` into name → (shape, data).
-fn load_vae() -> Result<(vae::VaeConfig, Tensors), String> {
-    let path = std::env::var("BRAIN_FLUX2_VAE").map_err(|_| "BRAIN_FLUX2_VAE not set")?;
-    let p = std::path::Path::new(&path);
+/// Read the VAE checkpoint named by `--vae` into name → (shape, data).
+fn load_vae(a: &Args) -> Result<(vae::VaeConfig, Tensors), String> {
+    let p = std::path::Path::new(a.get("vae")?);
     let (file, json) = if p.is_dir() {
         (p.join("diffusion_pytorch_model.safetensors"), std::fs::read_to_string(p.join("config.json")).ok())
     } else {
@@ -231,7 +229,7 @@ fn load_vae() -> Result<(vae::VaeConfig, Tensors), String> {
 }
 
 fn encode(a: &Args) -> Result<(), String> {
-    let (cfg, ts) = load_vae()?;
+    let (cfg, ts) = load_vae(a)?;
     let many = a.pos.len() > 1;
     // One graph per distinct image size; the inputs are almost always one size,
     // so this builds the encoder once for the whole batch.
@@ -257,7 +255,7 @@ fn encode(a: &Args) -> Result<(), String> {
 }
 
 fn decode(a: &Args) -> Result<(), String> {
-    let (cfg, ts) = load_vae()?;
+    let (cfg, ts) = load_vae(a)?;
     let many = a.pos.len() > 1;
     let mut graph: Option<(usize, usize, vae::VaeDecoder)> = None;
     for input in &a.pos {

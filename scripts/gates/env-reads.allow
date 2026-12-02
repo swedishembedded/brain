@@ -109,17 +109,11 @@ crates/florence2/tests/it/davit_spatial_block_parity.rs	FLORENCE2_DIR
 crates/florence2/tests/it/ground_smoke.rs	FLORENCE2_DIR
 crates/florence2/tests/it/import_end_to_end_parity.rs	FLORENCE2_DIR
 crates/florence2/tests/it/text_lm_parity.rs	FLORENCE2_DIR
-crates/flux1/src/model.rs	SMOKE_STEPS
 crates/flux1/tests/it/dit_parity.rs	BRAIN_FLUX1_FULL
 crates/flux1/tests/it/dit_parity.rs	BRAIN_FLUX1_TRANSFORMER
 crates/flux1/tests/it/dit_parity.rs	BRAIN_TESTDATA
 crates/flux1/tests/it/model_smoke.rs	SMOKE_DBL
 crates/flux1/tests/it/model_smoke.rs	SMOKE_SGL
-crates/flux2/src/bin/flux2_bench.rs	BRAIN_FLUX2_BENCH_BASELINE
-crates/flux2/src/bin/flux2_bench.rs	BRAIN_FLUX2_DIT
-crates/flux2/src/bin/flux2_bench.rs	BRAIN_FLUX2_VAE
-crates/flux2/src/bin/flux2_latent.rs	BRAIN_FLUX2_VAE
-crates/flux2/src/model.rs	SMOKE_STEPS
 crates/flux2/tests/int8_parity.rs	BRAIN_FLUX2_TRANSFORMER
 crates/flux2/tests/it/batch_time.rs	BRAIN_FLUX2_BATCH_LADDER
 crates/flux2/tests/it/batch_time.rs	BRAIN_FLUX2_BATCH_PRECISION

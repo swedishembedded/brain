@@ -7,9 +7,8 @@
 //! column-split `linear2`, the final head) on the pooled test device. Catches
 //! buffer-sizing/binding bugs without the 12 B checkpoint.
 //!
-//! `SMOKE_DBL` / `SMOKE_SGL` override the block counts and `SMOKE_STEPS=k`
-//! submits only the first `k` steps — the bisection handles the playbook §4
-//! prescribes.
+//! `SMOKE_DBL` / `SMOKE_SGL` override the block counts, the bisection handle
+//! the playbook §4 prescribes.
 
 use flux1::{position_ids, Flux1Config, Flux1Model, Precision};
 

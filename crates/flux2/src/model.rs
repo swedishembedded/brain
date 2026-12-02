@@ -1226,12 +1226,10 @@ impl Flux2Model {
             self.push_lin_rows_at(&mut s, &scr.n1, a.as_ref(), &self.final_w, &scr.out, p0, b * n_pred as u32, n_pred as u32, d, cin);
         }
 
-        // debug aid: SMOKE_STEPS=k submits only the first k steps
-        let take = std::env::var("SMOKE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(s.len());
         let t_rec = t_start.elapsed();
         let nsteps = s.len();
         gpu_core::profile::program_table(&self.gpu, "flux2 dit forward", &s);
-        self.gpu.submit(&[], &s[..take.min(s.len())]);
+        self.gpu.submit(&[], &s);
         let flat = self.gpu.read(&self.scr.out, bsz as usize * n_pred * cfg.in_channels);
         if gpu_core::profile::enabled() {
             let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;

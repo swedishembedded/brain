@@ -18,12 +18,13 @@
 //!   flux2_bench te      [reps]        the Qwen3-4B 512-token TE prefill, per kind
 //!   flux2_bench tei8    [reps]        ...the INT8 (DP4A) shard of the same
 //!   flux2_bench vae     [reps] [h w]  the FLUX.2 VAE decode graph, per kind
-//!   flux2_bench load    [gguf] [var]  where the one-off weight load spends host time
+//!   flux2_bench load    gguf [var]    where the one-off weight load spends host time
 //!
-//! `BRAIN_FLUX2_BENCH_BASELINE=1` profiles the PRE-optimization kernel set
-//! (`replay` and `te`/`tei8`), so before/after come from one binary in one run.
+//! `--baseline` profiles the PRE-optimization kernel set (`replay` and
+//! `te`/`tei8`), so before/after come from one binary in one run. `vae` takes
+//! the checkpoint as `--vae <vae dir or safetensors file>`.
 //!
-//! `BRAIN_DEVICE=gpu0` selects a card. Per-group timings drain the queue with a
+//! Per-group timings drain the queue with a
 //! `poll_wait` between groups; that adds one queue round-trip (~the `floor`
 //! number) per group, which is reported so it can be subtracted.
 
@@ -270,7 +271,7 @@ struct Replay {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_replay(gpu: &Gpu, cfg: &Flux2Config, nt: u32, ni: u32) -> (Replay, f64) {
+fn build_replay(gpu: &Gpu, cfg: &Flux2Config, nt: u32, ni: u32, base: bool) -> (Replay, f64) {
     let d = cfg.hidden as u32;
     let mlp = cfg.mlp_hidden() as u32;
     let cin = cfg.in_channels as u32;
@@ -306,10 +307,9 @@ fn build_replay(gpu: &Gpu, cfg: &Flux2Config, nt: u32, ni: u32) -> (Replay, f64)
     let w_final = a(cin as u64 * du);
     let nscale = a(hd as u64);
 
-    // BRAIN_FLUX2_BENCH_BASELINE=1 profiles the PRE-FIX kernel set
+    // `base` (--baseline) profiles the PRE-FIX kernel set
     // (flash_attn_bidir + matmul_reg2 + rmsnorm_eps), so the before and after
     // tables come from one binary on one device in one run.
-    let base = std::env::var("BRAIN_FLUX2_BENCH_BASELINE").as_deref() == Ok("1");
     let baseline_flash = base;
     let kmm = if base { K_MM } else { K_MM3 };
 
@@ -482,11 +482,11 @@ fn build_replay(gpu: &Gpu, cfg: &Flux2Config, nt: u32, ni: u32) -> (Replay, f64)
     (Replay { steps, groups }, flop)
 }
 
-fn bench_replay(gpu: &Gpu, reps: usize, lh: u32, lw: u32) {
+fn bench_replay(gpu: &Gpu, reps: usize, lh: u32, lw: u32, base: bool) {
     let cfg = Flux2Config::klein_4b();
     let nt = cfg.txt_len as u32;
     let ni = lh * lw;
-    let (r, flop) = build_replay(gpu, &cfg, nt, ni);
+    let (r, flop) = build_replay(gpu, &cfg, nt, ni, base);
     let n = nt + ni;
     println!(
         "\n=== klein-4B DiT graph replay: {n} joint tokens ({nt} txt + {ni} img), {} dispatches ===",
@@ -648,7 +648,7 @@ const T_MM3: usize = 13;
 /// `base` selects the PRE-fix kernel set (`rmsnorm` + `attn_softmax` +
 /// `matmul_reg2`) instead of the one qwen now dispatches, so the before and
 /// after tables come from one binary on one device in one run — the same
-/// `BRAIN_FLUX2_BENCH_BASELINE` convention the DiT replay uses.
+/// `--baseline` convention the DiT replay uses.
 fn build_te_replay(gpu: &Gpu, layers: u32, t: u32, i8: bool, base: bool) -> (Vec<Step>, f64) {
     let (d, ff, hd, nh, nkv) = (2560u32, 9728u32, 128u32, 32u32, 8u32);
     let (hq, hkv) = (nh * hd, nkv * hd);
@@ -796,11 +796,10 @@ fn bench_te(reps: usize, i8: bool, base: bool) {
 // ------------------------------------------------------------ vae ---------
 
 /// Profile the FLUX.2 VAE decode graph. Needs the real checkpoint (the graph is
-/// built from its tensors), pointed at by `BRAIN_FLUX2_VAE`; the *timing* still
+/// built from its tensors), pointed at by `--vae`; the *timing* still
 /// depends only on shape.
-fn bench_vae(reps: usize, lh: u32, lw: u32) {
-    let path = std::env::var("BRAIN_FLUX2_VAE").expect("set BRAIN_FLUX2_VAE to the vae dir");
-    let vp = std::path::Path::new(&path);
+fn bench_vae(path: &str, reps: usize, lh: u32, lw: u32) {
+    let vp = std::path::Path::new(path);
     let (file, json) = if vp.is_dir() {
         (vp.join("diffusion_pytorch_model.safetensors"), std::fs::read_to_string(vp.join("config.json")).ok())
     } else {
@@ -820,19 +819,38 @@ fn bench_vae(reps: usize, lh: u32, lw: u32) {
     profile_kinds(dec.gpu(), dec.steps(), &vae::decoder::KERNELS, reps, 0.0, 0.0);
 }
 
+/// Pulls the `--baseline` switch and the `--vae <path>` option out of the
+/// command line, leaving the mode and its positional arguments in place.
+fn split_flags(argv: Vec<String>) -> (Vec<String>, bool, Option<String>) {
+    let (mut rest, mut base, mut vae_path) = (Vec::new(), false, None);
+    let mut it = argv.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--baseline" => base = true,
+            "--vae" => vae_path = it.next(),
+            _ => rest.push(a),
+        }
+    }
+    (rest, base, vae_path)
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let (args, base, vae_path) = split_flags(std::env::args().collect());
     let mode = args.get(1).map(|s| s.as_str()).unwrap_or("replay");
     let arg = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
-    let base = std::env::var("BRAIN_FLUX2_BENCH_BASELINE").as_deref() == Ok("1");
     match mode {
         "te" => return bench_te(arg(2, 3), false, base),
         "tei8" => return bench_te(arg(2, 3), true, base),
-        "vae" => return bench_vae(arg(2, 3), arg(3, 64) as u32, arg(4, 64) as u32),
+        "vae" => {
+            let Some(path) = vae_path else {
+                eprintln!("vae: pass --vae <vae dir or safetensors file>");
+                std::process::exit(1);
+            };
+            return bench_vae(&path, arg(2, 3), arg(3, 64) as u32, arg(4, 64) as u32);
+        }
         "load" => {
-            let path = args.get(2).cloned().or_else(|| std::env::var("BRAIN_FLUX2_DIT").ok());
-            let Some(path) = path else {
-                eprintln!("load: pass a .gguf path or set BRAIN_FLUX2_DIT");
+            let Some(path) = args.get(2).cloned() else {
+                eprintln!("load: pass a .gguf path");
                 std::process::exit(1);
             };
             return bench_load(&path, args.get(3).map(|s| s.as_str()).unwrap_or("klein-9b"));
@@ -974,6 +992,7 @@ fn main() {
             args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3),
             args.get(3).and_then(|s| s.parse().ok()).unwrap_or(32),
             args.get(4).and_then(|s| s.parse().ok()).unwrap_or(32),
+            base,
         ),
         other => {
             eprintln!("unknown mode {other} (mm|floor|replay)");
