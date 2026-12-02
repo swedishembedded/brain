@@ -313,10 +313,6 @@ crates/ltxv/tests/it/av_lora_reload.rs	<CHILD_ENV>
 crates/ltxv/tests/it/av_lora_reload.rs	<PATH_ENV>
 crates/ltxv/tests/it/av_lora_reload.rs	<SEED_ENV>
 crates/mimi/tests/it/decode_stream_parity.rs	BRAIN_QWEN3TTS_WEIGHTS
-crates/minimaxmusic3/src/bin/mm3_bench.rs	<var>
-crates/minimaxmusic3/src/bin/mm3_bench.rs	BRAIN_MINIMAXMUSIC3_DEPTH
-crates/minimaxmusic3/src/bin/mm3_bench.rs	BRAIN_MINIMAXMUSIC3_DIT
-crates/minimaxmusic3/src/bin/mm3_bench.rs	BRAIN_MINIMAXMUSIC3_VOCODER
 crates/minimaxmusic3/src/depth_decoder.rs	BRAIN_MINIMAXMUSIC3_DEPTH
 crates/minimaxmusic3/tests/it/cfg_parallel.rs	BRAIN_MINIMAXMUSIC3_DIT
 crates/minimaxmusic3/tests/it/condition_encoder_parity.rs	BRAIN_MINIMAXMUSIC3_CONDITION

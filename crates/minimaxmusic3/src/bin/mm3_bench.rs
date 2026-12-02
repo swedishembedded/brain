@@ -56,7 +56,7 @@
 //! Random by default (`--random` is the default; `dit_train::random_weights`
 //! and friends), because a dispatch's cost is a function of its SHAPE, not of
 //! the values in its buffers - the same argument every other weight-free bench
-//! in this tree makes. Set `BRAIN_MINIMAXMUSIC3_DIT` / `_VOCODER` / `_DEPTH` to
+//! in this tree makes. Pass `--dit DIR` / `--vocoder DIR` / `--depth DIR` to
 //! profile the real checkpoint instead. Which was used is printed in the header
 //! of every run, because "random weights" is a claim the reader must be able to
 //! check rather than assume.
@@ -77,7 +77,7 @@
 //! whole point - this component runs at ~0.5 FLOP/byte.
 //!
 //! Usage:
-//!   mm3_bench [--device <cpu|gpu|gpu0|gpu1>] <mode> [args]
+//!   mm3_bench [--device <cpu|gpu|gpu0|gpu1>] [--dit DIR] [--vocoder DIR] [--depth DIR] <mode> [args]
 //!
 //!   mm3_bench dit     [length] [reps]   one `dit::forward_resident`, DitConfig::real()
 //!   mm3_bench vocoder [length] [reps]   one `vocoder::forward`, VocoderConfig::real()
@@ -122,15 +122,26 @@ impl Source {
     }
 }
 
-/// The directory `var` points at, if it is set AND exists - otherwise `None`,
-/// so an unset or stale env var degrades to random weights with a printed
-/// reason rather than a panic halfway through a long run.
-fn checkpoint_dir(var: &str) -> Option<String> {
-    let dir = std::env::var(var).ok()?;
+/// The real-checkpoint directories named on the command line; a component
+/// with none profiles random weights.
+#[derive(Default)]
+struct Checkpoints {
+    dit: Option<String>,
+    vocoder: Option<String>,
+    depth: Option<String>,
+}
+
+static CHECKPOINTS: std::sync::OnceLock<Checkpoints> = std::sync::OnceLock::new();
+
+/// The directory a component was given, if it exists - otherwise `None`, so a
+/// stale path degrades to random weights with a printed reason rather than a
+/// panic halfway through a long run.
+fn checkpoint_dir(flag: &str, pick: fn(&Checkpoints) -> &Option<String>) -> Option<String> {
+    let dir = pick(CHECKPOINTS.get_or_init(Checkpoints::default)).clone()?;
     if std::path::Path::new(&dir).exists() {
         Some(dir)
     } else {
-        eprintln!("{var}={dir} does not exist - falling back to random weights");
+        eprintln!("{flag} {dir} does not exist - falling back to random weights");
         None
     }
 }
@@ -230,7 +241,7 @@ fn dit_mode(device: Option<&str>, length: usize, reps: usize) {
     );
     println!("chunk: {length} latent frames -> {rows} transformer rows (the prepended Fourier-timestep token)");
 
-    let (w, src) = match checkpoint_dir("BRAIN_MINIMAXMUSIC3_DIT") {
+    let (w, src) = match checkpoint_dir("--dit", |c| &c.dit) {
         Some(dir) => match dit::import(&dir, &cfg) {
             Ok(w) => (w, Source::Checkpoint(dir)),
             Err(e) => {
@@ -293,7 +304,7 @@ fn vocoder_mode(device: Option<&str>, length: usize, reps: usize) {
     );
     println!("chunk: {length} latents -> {} samples/channel ({:.2} s of stereo audio)", length * upsample, (length * upsample) as f64 / f64::from(cfg.sampling_rate));
 
-    let (w, src) = match checkpoint_dir("BRAIN_MINIMAXMUSIC3_VOCODER") {
+    let (w, src) = match checkpoint_dir("--vocoder", |c| &c.vocoder) {
         Some(dir) => match vocoder::import(&dir, &cfg) {
             Ok(w) => (w, Source::Checkpoint(dir)),
             Err(e) => {
@@ -760,7 +771,7 @@ fn depth_mode(device: Option<&str>, frames: usize, reps: usize) {
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0),
     );
 
-    let (w, src) = match checkpoint_dir("BRAIN_MINIMAXMUSIC3_DEPTH") {
+    let (w, src) = match checkpoint_dir("--depth", |c| &c.depth) {
         Some(dir) => match depth_decoder::import(&dir, &cfg) {
             Ok(w) => (w, Source::Checkpoint(dir)),
             Err(e) => {
@@ -1022,10 +1033,23 @@ fn depth_mode(device: Option<&str>, frames: usize, reps: usize) {
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut device: Option<String> = None;
+    let mut checkpoints = Checkpoints::default();
     let mut pos: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
+            "--dit" | "--vocoder" | "--depth" => {
+                let Some(dir) = argv.get(i + 1).cloned() else {
+                    eprintln!("mm3_bench: {} needs a checkpoint directory", argv[i]);
+                    std::process::exit(2);
+                };
+                match argv[i].as_str() {
+                    "--dit" => checkpoints.dit = Some(dir),
+                    "--vocoder" => checkpoints.vocoder = Some(dir),
+                    _ => checkpoints.depth = Some(dir),
+                }
+                i += 2;
+            }
             "--device" => {
                 device = argv.get(i + 1).cloned();
                 i += 2;
@@ -1040,6 +1064,7 @@ fn main() {
             }
         }
     }
+    let _ = CHECKPOINTS.set(checkpoints);
     let dev = device.as_deref();
     let num = |i: usize, d: usize| pos.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
 
@@ -1064,7 +1089,7 @@ fn main() {
             if let Some(o) = other {
                 eprintln!("unknown mode {o:?}");
             }
-            eprintln!("usage: mm3_bench [--device <cpu|gpu|gpu0|gpu1>] <dit|vocoder|depth|gemm|gemm-bwd|dit-train|all> [args]");
+            eprintln!("usage: mm3_bench [--device <cpu|gpu|gpu0|gpu1>] [--dit DIR] [--vocoder DIR] [--depth DIR] <dit|vocoder|depth|gemm|gemm-bwd|dit-train|all> [args]");
             eprintln!("  dit     [length={REAL_CHUNK_LATENTS}] [reps=3]   one dit::forward_resident at DitConfig::real()");
             eprintln!("  vocoder [length={REAL_CHUNK_LATENTS}] [reps=3]   one vocoder::forward at VocoderConfig::real()");
             eprintln!("  depth   [frames=4] [reps=3]     the RVQ depth decoder's per-frame AR loop (HOST math)");
