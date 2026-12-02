@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use checkpoint::mmap::MmapSafetensors;
@@ -35,6 +36,8 @@ pub struct Weights {
     /// Decoded parameters kept by [`Weights::get`], one cell per manifest parameter.
     decoded: Vec<OnceLock<Vec<f32>>>,
     codecs: CodecRegistry,
+    /// Stored bytes (payload and scales) decoded or gathered so far.
+    read: AtomicU64,
 }
 
 #[derive(serde::Deserialize)]
@@ -79,7 +82,7 @@ impl Weights {
         }
         let params = manifest.params().iter().enumerate().map(|(i, p)| (p.descriptor.name.clone(), i)).collect();
         let decoded = (0..manifest.params().len()).map(|_| OnceLock::new()).collect();
-        Ok(Weights { manifest, weight_map, shards, params, decoded, codecs: CodecRegistry::reference() })
+        Ok(Weights { manifest, weight_map, shards, params, decoded, codecs: CodecRegistry::reference(), read: AtomicU64::new(0) })
     }
 
     /// [`Weights::open`], then decode every parameter.
@@ -115,6 +118,7 @@ impl Weights {
             None => Vec::new(),
         };
         let n = desc.shape.iter().product::<u64>();
+        self.read.fetch_add(payload.len() as u64 + scales.iter().map(|s| s.len() as u64).sum::<u64>(), Ordering::Relaxed);
         let mut out = Vec::with_capacity(n as usize);
         self.codecs.decoder(&desc.encoding)?.decode_tile(desc, &Tile { elems: 0..n, payload, scales }, &mut out)?;
         if out.len() as u64 != n {
@@ -142,6 +146,29 @@ impl Weights {
         }
     }
 
+    /// [`Weights::take`] of every name, decoded on up to `threads` threads (a layer's dense weights, a batch of
+    /// routed experts), in the order given.
+    pub fn take_many(&self, names: &[String], threads: usize) -> Result<Vec<Vec<f32>>, String> {
+        let next = AtomicUsize::new(0);
+        let slots: Vec<OnceLock<Result<Vec<f32>, String>>> = names.iter().map(|_| OnceLock::new()).collect();
+        std::thread::scope(|sc| {
+            for _ in 0..threads.clamp(1, names.len().max(1)) {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(name) = names.get(i) else { break };
+                    let _ = slots[i].set(self.take(name));
+                });
+            }
+        });
+        slots.into_iter().map(|s| s.into_inner().expect("every name decoded")).collect()
+    }
+
+    /// Stored bytes (payloads and scales) decoded or gathered from the shards so far: the checkpoint bytes a forward
+    /// touched (served from the page cache or from disk).
+    pub fn bytes_read(&self) -> u64 {
+        self.read.load(Ordering::Relaxed)
+    }
+
     /// Rows `ids` of the 2-D parameter `name`, `[ids.len(), cols]`. An fp8 row table (e4m3 payload, one E8M0 scale per
     /// block of a row) is read from the memory map row by row; anything else is decoded whole and sliced.
     pub fn rows(&self, name: &str, ids: &[i64]) -> Result<Vec<f32>, String> {
@@ -157,6 +184,8 @@ impl Weights {
                 for (k, &id) in ids.iter().enumerate() {
                     table.decode_row(row(id)?, &mut out[k * cols..(k + 1) * cols])?;
                 }
+                // a row's e4m3 payload and its scales
+                self.read.fetch_add(ids.len() as u64 * (cols as u64 + s.shape[1]), Ordering::Relaxed);
             }
             _ => {
                 let all = self.get(name)?;
