@@ -60,14 +60,14 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   shards and decodes per tensor on first use (`take` for experts, `rows` gathers fp8 Engram rows from the map),
   `Model::new(.., layers)` runs the first `layers` blocks and uploads routed experts only when selected.
   `tests/it/forward_real.rs` (skips visibly without the release or the goldens) over prefill (19 tokens) + 6 decode
-  steps on one A100: fp32 run 1,265 taps, every one within 2.2e-5 of its maximum (worst `hc_pre_ffn`; logits 8.2e-6),
+  steps on one A100: fp32 run 1,237 taps, every one within 2.2e-5 of its maximum (worst `hc_pre_ffn`; logits 8.2e-6),
   router choices (100 rows), index lists, masks, Engram row ids (split `.hi`/`.lo`, past f32's exact integers) and
   greedy tokens exact, smallest router margin 6.0e-5. Quant run (every reference fake-quant): code flips at inputs
   within f32 noise of a rounding midpoint cascade into router choices (21 of 100 rows) and logits (cosine 0.986),
   exactly as the reference does to itself with its embedding moved by up to 32 ulps (`--perturb-ulps 32`, brain's fp32
   noise level: the same 21 rows, logits cosine 0.984; per family brain/reference ratio median 0.99, worst 2.1); gated
-  at 4x that envelope with lists exact (knowledge 632). Load + wire 3-5 s, prefill 20-50 s (host-orchestrated), decode
-  2.2-3.7 s per token; host peak RSS 17.8 GiB (8.0 GiB decoded f32 weights kept, the rest mapped shard pages), device
+  at 4x that envelope with lists exact (knowledge 632). Load + wire 3-5 s, prefill 20-52 s (host-orchestrated), decode
+  2.2-5.5 s per token; host peak RSS 13-18 GiB (8.0 GiB decoded f32 weights kept, the rest mapped shard pages), device
   peak 0.69 GiB.
 - Next: a device-resident forward with the same wiring (the shared ops' steps), all 40 layers streamed (a window of
   layers resident, decoded weights dropped after use) with the head's logits against the reference, the VL scenario
