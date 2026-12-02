@@ -38,14 +38,23 @@
 //! are the f32 product of the exactly decoded weight, differing only in summation order. (The device fp8 GEMMs of
 //! `Gpu::fp8_linear_step` take bf16 or e4m3-group-128 activations, which the reference's fp32 activations are not.)
 //!
+//! Expert parallelism ([`Model::set_expert_parallel`], `crate::ep`): the routed experts split over the ranks of a job,
+//! each rank computing only its own (kept in its expert cache, read when missing like any other). Per MoE layer the
+//! selected (row, expert) pairs go to the ranks holding their experts with `all_to_all_v` on the device and the
+//! weighted outputs come back the same way, summed per row in ascending expert order as on one device. A rank either
+//! brings token rows ([`Model::forward`], its own sequence; the dense layers run where the rows are) or only serves its
+//! experts ([`Model::serve_experts`]); the head is uploaded by the first call that brings rows.
+//!
 //! One prefill chunk from position 0, then single-token decode steps: the reference supports nothing else (its
 //! compressor, indexer and window decode branches assume one token).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 
-use gpu_core::{f, markers, DeviceBuffer, Gpu, Step};
+use gpu_core::{f, markers, CollectiveDtype, DeviceBuffer, Gpu, Step};
+use model::collective::{all_to_all_v_buffers, Payload};
 use model::act_quant::{fake_quant_step, FakeQuant};
 use model::engram::{engram_gate_fwd, EngramGateShape, EngramIds, NgramHashLayout, NgramHistory};
 use model::fp8::Fp8Format;
@@ -61,6 +70,7 @@ use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWind
 use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as AttnNumerics, SparseShape};
 
 use crate::config::Deepseek41Config;
+use crate::ep::{EpStats, ExpertParallel};
 use crate::weights::{Packed, Weights};
 
 /// The device kernels the forward dispatches (register them on the `Gpu` it is given).
@@ -137,6 +147,8 @@ struct Kern {
     add_inplace: usize,
     rmsnorm: usize,
     copy_cols: usize,
+    /// `rows_gather_weighted`: the expert exchange's row gathers and its weighted combine.
+    gather: usize,
     axpy: usize,
     rope: usize,
     attn: usize,
@@ -361,7 +373,7 @@ impl Cache {
 pub struct Model<'g> {
     pub cfg: Deepseek41Config,
     pub w: Weights,
-    numerics: Numerics,
+    numerics: Cell<Numerics>,
     g: &'g Gpu,
     k: Kern,
     roles: LayerRoles,
@@ -377,7 +389,8 @@ pub struct Model<'g> {
     max_pos: usize,
     /// Blocks run: the first `layers` of the configuration.
     layers: usize,
-    head: DeviceBuffer,
+    /// The head, uploaded by the first call that brings token rows (a rank that only serves experts never holds it).
+    head: OnceCell<DeviceBuffer>,
     norm: DeviceBuffer,
     /// Layers whose dense weights stay on the device between calls, within `budget` bytes.
     resident: RefCell<HashMap<usize, Rc<ResidentLayer>>>,
@@ -387,6 +400,11 @@ pub struct Model<'g> {
     threads: usize,
     /// Bound to the `weight_decode` bindings the two tiers do not read.
     unused: DeviceBuffer,
+    /// The expert-parallel group this model's routed experts are split over, when set.
+    ep: Option<ExpertParallel<'g>>,
+    ep_stats: RefCell<EpStats>,
+    /// The most rows any rank brings to the current expert-parallel call.
+    ep_call_rows: Cell<usize>,
 }
 
 /// Integer ids tapped exactly as two f32 halves, `<name>.hi` = `v >> 24` and `<name>.lo` = `v & 0xffffff` (the
@@ -522,8 +540,8 @@ impl<'g> Model<'g> {
     /// Wire the model over a checkpoint. `token_class` is the Engram compressed vocabulary
     /// (`data::engram_vocab::compressed_vocab(tokenizer.json).map`). `layers` is how many blocks run: all of them
     /// (`cfg.n_layers`), or the first few, whose output then goes through the final collapse, norm and head (a
-    /// truncated stack: the layers are exactly the release's, roles and sources by layer id). Only the final norm and
-    /// head are uploaded here; each layer's weights are decoded and uploaded when it runs (module doc).
+    /// truncated stack: the layers are exactly the release's, roles and sources by layer id). Only the final norm is
+    /// uploaded here (the head by the first call that brings rows); each layer's weights are decoded and uploaded when it runs (module doc).
     pub fn new(g: &'g Gpu, cfg: Deepseek41Config, w: Weights, token_class: Vec<u32>, numerics: Numerics, layers: usize) -> Result<Model<'g>, String> {
         let t = &cfg.raw.text_config;
         if layers == 0 || layers > cfg.n_layers as usize {
@@ -572,6 +590,7 @@ impl<'g> Model<'g> {
             add_inplace: ki("add_inplace")?,
             rmsnorm: ki("rmsnorm")?,
             copy_cols: ki("copy_cols")?,
+            gather: ki("rows_gather_weighted")?,
             axpy: ki("axpy")?,
             rope: ki("rope_pairs_at")?,
             attn: ki("sparse_attn_sink")?,
@@ -597,7 +616,6 @@ impl<'g> Model<'g> {
             },
             index: IndexIds::resolve(g).ok_or("lightning index kernels not registered (deepseek41::forward::KERNELS)")?,
         };
-        let head = g.storage_init("head.weight", &w.take("head.weight")?);
         let norm = g.storage_init("norm.weight", &w.take("norm.weight")?);
         let cand = CandidateBlocks { block_size: t.candidate_block_size, topk_blocks: t.candidate_topk_blocks };
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
@@ -607,7 +625,7 @@ impl<'g> Model<'g> {
             image_token: cfg.raw.image_token_id,
             cfg,
             w,
-            numerics,
+            numerics: Cell::new(numerics),
             g,
             k,
             roles,
@@ -618,14 +636,58 @@ impl<'g> Model<'g> {
             token_class,
             cand,
             layers,
-            head,
+            head: OnceCell::new(),
             norm,
             resident: RefCell::new(HashMap::new()),
             budget: Cell::new(0),
             experts: RefCell::new(ExpertCache { budget: 0, eviction: ExpertEviction::Lru, map: HashMap::new(), used: 0, clock: 0, stats: ExpertCacheStats::default() }),
             threads,
             unused: g.storage(1),
+            ep: None,
+            ep_stats: RefCell::new(EpStats::default()),
+            ep_call_rows: Cell::new(0),
         })
+    }
+
+    /// The numerics the next call reproduces.
+    pub fn numerics(&self) -> Numerics {
+        self.numerics.get()
+    }
+
+    /// Reproduce `numerics` from the next call on (the caches a sequence holds are the caller's: start a new one).
+    pub fn set_numerics(&self, numerics: Numerics) {
+        self.numerics.set(numerics);
+    }
+
+    /// Split the routed experts over an expert-parallel group (`crate::ep`): from now on every call exchanges, per MoE
+    /// layer, the selected (row, expert) pairs with the group, and this model computes only the experts
+    /// `ep.placement` gives rank `ep.rank` (kept in the expert cache, [`Model::set_expert_cache`]). Every rank of the
+    /// group makes the same sequence of calls: [`Model::forward`] where it brings token rows, [`Model::serve_experts`]
+    /// where it only serves its experts.
+    pub fn set_expert_parallel(&mut self, ep: ExpertParallel<'g>) -> Result<(), String> {
+        let p = &ep.placement;
+        if p.ranks() != ep.collective.world_size() || ep.rank >= p.ranks() {
+            return Err(format!("expert parallelism: rank {} with a placement over {} ranks and a group of {}", ep.rank, p.ranks(), ep.collective.world_size()));
+        }
+        if p.layers() < self.layers || p.experts() != self.cfg.experts as usize {
+            return Err(format!("expert parallelism: a placement of {} layers x {} experts for a model of {} x {}", p.layers(), p.experts(), self.layers, self.cfg.experts));
+        }
+        self.ep = Some(ep);
+        Ok(())
+    }
+
+    /// The expert exchanges' counts since the last [`Model::reset_ep_stats`].
+    pub fn ep_stats(&self) -> EpStats {
+        *self.ep_stats.borrow()
+    }
+
+    pub fn reset_ep_stats(&self) {
+        *self.ep_stats.borrow_mut() = EpStats::default();
+    }
+
+    /// Device bytes the head takes (uploaded as f32 by the first call that brings rows).
+    pub fn head_bytes(&self) -> u64 {
+        self.w.shape("head.weight").map_or(0, |s| s.iter().product::<u64>()) * 4
     }
 
     /// Keep layers' dense weights on the device between calls, up to `bytes` of them (first come, first kept; fp8
@@ -712,7 +774,7 @@ impl<'g> Model<'g> {
     }
 
     fn quant(&self) -> Option<FakeQuant> {
-        (self.numerics == Numerics::Quant).then_some(FakeQuant::DEEPSEEK_E4M3)
+        (self.numerics.get() == Numerics::Quant).then_some(FakeQuant::DEEPSEEK_E4M3)
     }
 
     /// `bytes` on the device, as 32-bit words (the tail zero-padded).
@@ -846,6 +908,9 @@ impl<'g> Model<'g> {
             return Err(format!("forward: token {t} is out of range or an image token (no vision input in the text forward)"));
         }
         let g = self.g;
+        if let Some(ep) = &self.ep {
+            self.ep_header(ep, s)?;
+        }
         // a call allocates and drops the same scratch sizes layer after layer: hold freed blocks for reuse, since a
         // driver free waits for the device and would keep the host from running ahead of it
         g.hold_freed_blocks(true);
@@ -944,11 +1009,83 @@ impl<'g> Model<'g> {
         run.copy_rows(&zn, s - 1, &last, 0, 1, d);
         let vocab = self.cfg.vocab as usize;
         let lb = g.storage(vocab as u64);
-        run.push(self.f32_product(&self.head, &last, 1, d, vocab, &lb));
+        run.push(self.f32_product(self.head_weight()?, &last, 1, d, vocab, &lb));
         let logits = run.read_at(&lb, 0, vocab);
         run.host("logits", &logits);
+        if let Some(ep) = &self.ep {
+            self.ep_settle(ep)?;
+        }
         cache.pos += s;
         Ok(logits)
+    }
+
+    /// The head on the device, uploaded on first use.
+    fn head_weight(&self) -> Result<&DeviceBuffer, String> {
+        if self.head.get().is_none() {
+            let b = self.g.storage_init("head.weight", &self.w.take("head.weight")?);
+            let _ = self.head.set(b);
+        }
+        Ok(self.head.get().expect("set above"))
+    }
+
+    /// Take part in the expert-parallel group's calls without bringing token rows: per call, run this rank's experts
+    /// over the rows the other ranks send it, layer by layer, until a call in which no rank brings rows (every rank
+    /// then returns from here; a rank that has finished its own calls joins in this way). Returns the calls served.
+    /// The numerics follow the ranks that bring rows.
+    pub fn serve_experts(&self) -> Result<u64, String> {
+        let ep = self.ep.as_ref().ok_or("serve_experts: no expert-parallel group set")?;
+        let g = self.g;
+        g.hold_freed_blocks(true);
+        let mut served = 0;
+        while self.ep_header(ep, 0)? > 0 {
+            let mut run = Run { g, k: &self.k, steps: Vec::new(), tap: None };
+            for l in 0..self.layers {
+                self.routed_ep(&mut run, ep, l, None)?;
+            }
+            run.flush();
+            self.ep_settle(ep)?;
+            served += 1;
+        }
+        Ok(served)
+    }
+
+    /// The call header every rank of the group exchanges first: the rows each brings, and how many of those that
+    /// bring rows run each numerics (they must agree; a serving rank adopts theirs). Returns the rows of the call.
+    fn ep_header(&self, ep: &ExpertParallel, rows: usize) -> Result<usize, String> {
+        let n = ep.placement.ranks();
+        let mut v = vec![0f32; n + 2];
+        if rows > 0 {
+            v[ep.rank] = rows as f32;
+            v[n] = 1.0;
+            v[n + 1] = f32::from(u8::from(self.numerics.get() == Numerics::Quant));
+        }
+        let t0 = Instant::now();
+        let got = pollster::block_on(ep.collective.all_reduce(ep.rank, Payload::f32(v))).map_err(|e| format!("expert parallelism: the call header: {e}"))?;
+        self.ep_stats.borrow_mut().exchange += t0.elapsed();
+        if got.data.len() != n + 2 {
+            return Err(format!("expert parallelism: a call header of {} values from a group of {n}", got.data.len()));
+        }
+        let total = got.data[..n].iter().sum::<f32>() as usize;
+        self.ep_call_rows.set(got.data[..n].iter().fold(0f32, |a, &b| a.max(b)) as usize);
+        let (drivers, quant) = (got.data[n], got.data[n + 1]);
+        if quant > 0.0 && quant < drivers {
+            return Err("expert parallelism: the ranks bringing rows run different numerics".into());
+        }
+        if rows == 0 && drivers > 0.0 {
+            self.numerics.set(if quant > 0.0 { Numerics::Quant } else { Numerics::Fp32 });
+        }
+        if total > 0 {
+            self.ep_stats.borrow_mut().calls += 1;
+        }
+        Ok(total)
+    }
+
+    /// Wait for this rank's enqueued exchanges (a lost peer is an error here).
+    fn ep_settle(&self, ep: &ExpertParallel) -> Result<(), String> {
+        let t0 = Instant::now();
+        pollster::block_on(ep.collective.settle_device(ep.rank, self.g)).map_err(|e| format!("expert parallelism: {e}"))?;
+        self.ep_stats.borrow_mut().exchange += t0.elapsed();
+        Ok(())
     }
 
     /// One hyper-connection mixer: the packed `maps [s, mix]`, tapped as `hc_<which>.{hc_mixes,pre,post,comb}`.
@@ -1329,82 +1466,12 @@ impl<'g> Model<'g> {
         }
         run.host(&f("gate.indices_sorted"), &ind);
         run.host(&f("gate.weights_sorted"), &wts);
-        let acc = run.upload("acc", &vec![0f32; s * d]);
+        let acc = match &self.ep {
+            Some(ep) => self.routed_ep(run, ep, l, Some((&xq, &gate_h, s)))?.expect("a call with rows combines them"),
+            None => self.routed_local(run, l, &xq, &gate, &ind, s)?,
+        };
         let tmp = g.storage((s * d) as u64);
-        let (gu, up, h, hw, eo) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * d) as u64));
-        // only the selected experts (an unselected expert's rows are all zero-weighted, so skipping it changes
-        // nothing), run in expert order (the order the outputs are summed in): the cached ones at once, the others
-        // as their parallel reads arrive
-        let mut chosen: Vec<usize> = ind.iter().map(|&e| e as usize).collect();
-        chosen.sort_unstable();
-        chosen.dedup();
-        // f32 decodes of the three weights, for the experts the stored GEMV does not serve (allocated on first use)
-        let decoded = std::cell::OnceCell::new();
-        let run_expert = |run: &mut Run, e: usize, ws: &[DevPacked; 3]| {
-            let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
-            // one row runs only the experts it selected, so the stored GEMV (which gates no rows) is the gated product
-            let stored = s == 1 && self.stored_product(&ws[0], (0, ff), &xq, 0, 1, &gu, 0).is_some() && self.stored_product(&ws[2], (0, d), &h, 0, 1, &eo, 0).is_some();
-            let steps = if stored {
-                let mut product = |proj: GluProj, xin: &DeviceBuffer, out: &DeviceBuffer, _k: u32, n: u32| {
-                    let p = match proj {
-                        GluProj::Gate | GluProj::GateUp => &ws[0],
-                        GluProj::Up => &ws[1],
-                        GluProj::Down => &ws[2],
-                    };
-                    self.stored_product(p, (0, n as usize), xin, 0, 1, out, 0).expect("the expert's GEMV serves one row")
-                };
-                expert_fwd_glu_weight_first_by(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &sc, &hw, &tmp, e as u32, false, self.quant(), &mut product)
-            } else {
-                let (d1, d3, d2) = decoded.get_or_init(|| (g.storage((ff * d) as u64), g.storage((ff * d) as u64), g.storage((d * ff) as u64)));
-                for (p, dst) in ws.iter().zip([d1, d3, d2]) {
-                    run.push(self.decode_step(p, dst));
-                }
-                let gw = GluWeights { gate_w: d1, up_w: Some(d3), down_w: d2, gate_off: 0, down_off: 0 };
-                expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant())
-            };
-            for st in steps {
-                run.push(st);
-            }
-            run.push(g.step(k.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
-            run.flush();
-        };
-        let mut cache = self.experts.borrow_mut();
-        cache.clock += 1;
-        let mut ready: Vec<Option<Rc<[DevPacked; 3]>>> = chosen.iter().map(|&e| cache.get((l, e))).collect();
-        let missing: Vec<usize> = (0..chosen.len()).filter(|&i| ready[i].is_none()).collect();
-        cache.stats.hits += (chosen.len() - missing.len()) as u64;
-        cache.stats.misses += missing.len() as u64;
-        let mut next = 0;
-        let mut advance = |run: &mut Run, ready: &mut Vec<Option<Rc<[DevPacked; 3]>>>| {
-            while let Some(ws) = ready.get_mut(next).and_then(Option::take) {
-                run_expert(run, chosen[next], &ws);
-                next += 1;
-            }
-        };
-        advance(run, &mut ready);
-        let names: Vec<String> = missing.iter().flat_map(|&i| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{}.{p}.weight", chosen[i])))).collect();
-        let mut parts: Vec<Option<Packed>> = (0..names.len()).map(|_| None).collect();
-        self.w.packed_each(&names, self.threads, |j, pk| {
-            parts[j] = Some(pk.ok_or_else(|| format!("{}: a routed expert not stored as MXFP4", names[j]))?);
-            // an expert is uploaded once its three weights have arrived, and runs once those before it have
-            let m = j / 3;
-            let i = missing[m];
-            if parts[3 * m..3 * m + 3].iter().all(Option::is_some) {
-                let ws: [DevPacked; 3] = std::array::from_fn(|t| self.upload_packed(parts[3 * m + t].as_ref().expect("present")));
-                for part in &mut parts[3 * m..3 * m + 3] {
-                    *part = None;
-                }
-                let ws = Rc::new(ws);
-                cache.insert((l, chosen[i]), ws.clone());
-                ready[i] = Some(ws);
-                advance(run, &mut ready);
-            }
-            Ok(())
-        })?;
-        drop(cache);
-        if next != chosen.len() {
-            return Err(format!("layer {l}: {} of {} selected experts ran", next, chosen.len()));
-        }
+        let (gu, up, h) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64));
         drop(_experts);
         let _shared = markers::range(c"ds41.shared_expert");
         let (out, mlp_out, unused) = (g.storage((s * d) as u64), g.storage((s * d) as u64), g.storage(s as u64));
@@ -1437,5 +1504,324 @@ impl<'g> Model<'g> {
         run.tap(&f("shared_experts.out"), &mlp_out, s * d);
         run.tap(&f("out"), &out, s * d);
         Ok(out)
+    }
+
+    /// The routed experts' clamped SwiGLU, separate gate and up projections.
+    fn glu_spec(&self) -> GluSpec {
+        GluSpec { act: GatedAct::Clamped { limit: self.cfg.raw.text_config.swiglu_limit as f32 }, layout: GluLayout::Separate }
+    }
+
+    /// The routed experts of layer `l` on this device, which holds every expert: their weighted outputs summed into a
+    /// new `[s, d]` buffer, the selected experts (`ind`, the router's choices) in ascending order, each over the `s`
+    /// rows of `xq` with the dense `gate` zero-weighting the rows that did not select it.
+    fn routed_local(&self, run: &mut Run, l: usize, xq: &DeviceBuffer, gate: &DeviceBuffer, ind: &[f32], s: usize) -> Result<DeviceBuffer, String> {
+        let g = self.g;
+        let k = &self.k;
+        let c = &self.cfg;
+        let (d, ff, ne) = (c.dim as usize, c.moe_inter as usize, c.experts as usize);
+        let spec = self.glu_spec();
+        let shape = MoeShape { rows: s as u32, d_model: d as u32, moe_ff: ff as u32, n_experts: ne as u32, top_k: c.top_k };
+        let acc = run.upload("acc", &vec![0f32; s * d]);
+        let tmp = g.storage((s * d) as u64);
+        let (gu, up, h, hw, eo) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * d) as u64));
+        // only the selected experts (an unselected expert's rows are all zero-weighted, so skipping it changes
+        // nothing), run in expert order (the order the outputs are summed in): the cached ones at once, the others
+        // as their parallel reads arrive
+        let mut chosen: Vec<usize> = ind.iter().map(|&e| e as usize).collect();
+        chosen.sort_unstable();
+        chosen.dedup();
+        // f32 decodes of the three weights, for the experts the stored GEMV does not serve (allocated on first use)
+        let decoded = OnceCell::new();
+        let mut run_expert = |run: &mut Run, i: usize, ws: &[DevPacked; 3]| {
+            let e = chosen[i];
+            let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
+            // one row runs only the experts it selected, so the stored GEMV (which gates no rows) is the gated product
+            let stored = s == 1 && self.stored_product(&ws[0], (0, ff), xq, 0, 1, &gu, 0).is_some() && self.stored_product(&ws[2], (0, d), &h, 0, 1, &eo, 0).is_some();
+            let steps = if stored {
+                let mut product = |proj: GluProj, xin: &DeviceBuffer, out: &DeviceBuffer, _k: u32, n: u32| {
+                    let p = match proj {
+                        GluProj::Gate | GluProj::GateUp => &ws[0],
+                        GluProj::Up => &ws[1],
+                        GluProj::Down => &ws[2],
+                    };
+                    self.stored_product(p, (0, n as usize), xin, 0, 1, out, 0).expect("the expert's GEMV serves one row")
+                };
+                expert_fwd_glu_weight_first_by(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, xq, gate, &sc, &hw, &tmp, e as u32, false, self.quant(), &mut product)
+            } else {
+                let (d1, d3, d2) = decoded.get_or_init(|| (g.storage((ff * d) as u64), g.storage((ff * d) as u64), g.storage((d * ff) as u64)));
+                for (p, dst) in ws.iter().zip([d1, d3, d2]) {
+                    run.push(self.decode_step(p, dst));
+                }
+                let gw = GluWeights { gate_w: d1, up_w: Some(d3), down_w: d2, gate_off: 0, down_off: 0 };
+                expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, xq, gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant())
+            };
+            for st in steps {
+                run.push(st);
+            }
+            run.push(g.step(k.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
+            run.flush();
+        };
+        self.each_expert(run, l, &chosen, &mut run_expert)?;
+        Ok(acc)
+    }
+
+    /// Run `each(run, i, weights)` for every expert `chosen[i]` of layer `l`, in the order given: the ones in the expert
+    /// cache at once, the others as their parallel reads from storage arrive (each uploaded as stored and offered to the
+    /// cache).
+    fn each_expert(&self, run: &mut Run, l: usize, chosen: &[usize], each: &mut dyn FnMut(&mut Run, usize, &[DevPacked; 3])) -> Result<(), String> {
+        let f = |what: &str| format!("layers.{l}.ffn.{what}");
+        let mut cache = self.experts.borrow_mut();
+        cache.clock += 1;
+        let mut ready: Vec<Option<Rc<[DevPacked; 3]>>> = chosen.iter().map(|&e| cache.get((l, e))).collect();
+        let missing: Vec<usize> = (0..chosen.len()).filter(|&i| ready[i].is_none()).collect();
+        cache.stats.hits += (chosen.len() - missing.len()) as u64;
+        cache.stats.misses += missing.len() as u64;
+        let mut next = 0;
+        let mut advance = |run: &mut Run, ready: &mut Vec<Option<Rc<[DevPacked; 3]>>>| {
+            while let Some(ws) = ready.get_mut(next).and_then(Option::take) {
+                each(run, next, &ws);
+                next += 1;
+            }
+        };
+        advance(run, &mut ready);
+        let names: Vec<String> = missing.iter().flat_map(|&i| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{}.{p}.weight", chosen[i])))).collect();
+        let mut parts: Vec<Option<Packed>> = (0..names.len()).map(|_| None).collect();
+        self.w.packed_each(&names, self.threads, |j, pk| {
+            parts[j] = Some(pk.ok_or_else(|| format!("{}: a routed expert not stored as MXFP4", names[j]))?);
+            // an expert is uploaded once its three weights have arrived, and runs once those before it have
+            let m = j / 3;
+            let i = missing[m];
+            if parts[3 * m..3 * m + 3].iter().all(Option::is_some) {
+                let ws: [DevPacked; 3] = std::array::from_fn(|t| self.upload_packed(parts[3 * m + t].as_ref().expect("present")));
+                for part in &mut parts[3 * m..3 * m + 3] {
+                    *part = None;
+                }
+                let ws = Rc::new(ws);
+                cache.insert((l, chosen[i]), ws.clone());
+                ready[i] = Some(ws);
+                advance(run, &mut ready);
+            }
+            Ok(())
+        })?;
+        drop(cache);
+        if next != chosen.len() {
+            return Err(format!("layer {l}: {} of {} selected experts ran", next, chosen.len()));
+        }
+        Ok(())
+    }
+
+    /// `out[i] = src[idx[i]]` for rows of `width` words: a weighted gather with one tap of weight 1, an exact copy.
+    fn gather_rows(&self, run: &mut Run, src: &DeviceBuffer, idx: &[u32], out: &DeviceBuffer, width: usize) {
+        let n = idx.len();
+        let (ib, wb) = (run.positions(idx), run.upload("ones", &vec![1f32; n]));
+        run.push(self.g.step(self.k.gather, &[&ib, &wb, src, out], &[n as u32, 1, width as u32], (n * width) as u32));
+    }
+
+    /// The routed experts of layer `l` over the expert-parallel group (`crate::ep`). With `rows` (`xq [s, d]`, the
+    /// router's dense gate read on the host, `s`) this rank's selected (row, expert) pairs go to the ranks holding their
+    /// experts and the returned outputs are summed per row, in ascending expert order (the one-device order), into a
+    /// new `[s, d]` buffer; without (a serving rank) only the exchange and this rank's experts run. Every rank of the
+    /// group calls it for every layer of every call.
+    fn routed_ep(&self, run: &mut Run, ep: &ExpertParallel, l: usize, rows: Option<(&DeviceBuffer, &[f32], usize)>) -> Result<Option<DeviceBuffer>, String> {
+        let g = self.g;
+        let c = &self.cfg;
+        let (d, ff, ne) = (c.dim as usize, c.moe_inter as usize, c.experts as usize);
+        let (n, me) = (ep.placement.ranks(), ep.rank);
+        let fail = |what: &str, e: model::collective::CollectiveError| format!("layer {l}: expert exchange, {what}: {e}");
+        // this rank's (destination, expert, row, weight) pairs, ordered by destination, then expert, then row
+        let mut pairs: Vec<(usize, usize, usize, f32)> = Vec::new();
+        if let Some((_, gate_h, s)) = rows {
+            for r in 0..s {
+                for e in 0..ne {
+                    let w = gate_h[r * ne + e];
+                    if w != 0.0 {
+                        pairs.push((ep.placement.owner(l, e), e, r, w));
+                    }
+                }
+            }
+        }
+        pairs.sort_by_key(|&(dst, e, r, _)| (dst, e, r));
+        let mut sent = vec![0usize; n];
+        for p in &pairs {
+            sent[p.0] += 1;
+        }
+        // every rank's pair count to every rank: one small reduction, read on the host
+        let mut counts = vec![0f32; n * n];
+        for (j, &k) in sent.iter().enumerate() {
+            counts[me * n + j] = k as f32;
+        }
+        let t0 = Instant::now();
+        let counts = pollster::block_on(ep.collective.all_reduce(me, Payload::f32(counts))).map_err(|e| fail("counts", e))?.data;
+        let mut exchange = t0.elapsed();
+        if counts.len() != n * n {
+            return Err(format!("layer {l}: expert exchange, counts: {} values for a group of {n}", counts.len()));
+        }
+        let recv: Vec<usize> = (0..n).map(|i| counts[i * n + me] as usize).collect();
+        let (ns, nr) = (pairs.len(), recv.iter().sum::<usize>());
+        let splits = |counts: &[usize], width: usize| -> Vec<(u64, u64)> {
+            let mut at = 0;
+            counts
+                .iter()
+                .map(|&k| {
+                    let sp = ((at * width) as u64, (k * width) as u64);
+                    at += k;
+                    sp
+                })
+                .collect()
+        };
+        // the pairs' token rows, and each pair's (expert, weight), to the ranks holding the experts
+        let send_x = g.storage((ns * d).max(1) as u64);
+        let send_meta = g.storage((ns * 2).max(1) as u64);
+        if let Some((xq, _, _)) = rows.filter(|_| ns > 0) {
+            self.gather_rows(run, xq, &pairs.iter().map(|p| p.2 as u32).collect::<Vec<_>>(), &send_x, d);
+            g.write_f32(&send_meta, &pairs.iter().flat_map(|p| [p.1 as f32, p.3]).collect::<Vec<_>>());
+        }
+        run.flush();
+        let (recv_x, recv_meta) = (g.storage((nr * d).max(1) as u64), g.storage((nr * 2).max(1) as u64));
+        let t1 = Instant::now();
+        all_to_all_v_buffers(ep.collective, me, g, &send_x, &splits(&sent, d), &recv_x, &splits(&recv, d), CollectiveDtype::F32).map_err(|e| fail("token rows", e))?;
+        all_to_all_v_buffers(ep.collective, me, g, &send_meta, &splits(&sent, 2), &recv_meta, &splits(&recv, 2), CollectiveDtype::F32).map_err(|e| fail("pair metadata", e))?;
+        let meta = if nr > 0 {
+            pollster::block_on(ep.collective.settle_device(me, g)).map_err(|e| fail("dispatch", e))?;
+            run.read_at(&recv_meta, 0, 2 * nr)
+        } else {
+            Vec::new()
+        };
+        exchange += t1.elapsed();
+        // this rank's experts over the received rows, grouped by expert (each group's rows contiguous, its routing
+        // weights beside them), back in received order
+        let y_recv = g.storage((nr * d).max(1) as u64);
+        if nr > 0 {
+            let expert_of = |i: usize| meta[2 * i] as usize;
+            if let Some(i) = (0..nr).find(|&i| expert_of(i) >= ne || ep.placement.owner(l, expert_of(i)) != me) {
+                return Err(format!("layer {l}: rank {me} received a row for expert {}, which it does not hold", meta[2 * i]));
+            }
+            let mut order: Vec<usize> = (0..nr).collect();
+            order.sort_by_key(|&i| (expert_of(i), i));
+            let x_sorted = g.storage((nr * d) as u64);
+            self.gather_rows(run, &recv_x, &order.iter().map(|&i| i as u32).collect::<Vec<_>>(), &x_sorted, d);
+            let w_sorted = run.upload("pair weights", &order.iter().map(|&i| meta[2 * i + 1]).collect::<Vec<_>>());
+            // (expert, first row, rows) per local expert, in ascending expert order
+            let mut segs: Vec<(usize, usize, usize)> = Vec::new();
+            for (pos, &i) in order.iter().enumerate() {
+                match segs.last_mut() {
+                    Some(sg) if sg.0 == expert_of(i) => sg.2 += 1,
+                    _ => segs.push((expert_of(i), pos, 1)),
+                }
+            }
+            let chosen: Vec<usize> = segs.iter().map(|sg| sg.0).collect();
+            let y_sorted = g.storage((nr * d) as u64);
+            let (gu, up, h, hw) = (g.storage((nr * ff) as u64), g.storage((nr * ff) as u64), g.storage((nr * ff) as u64), g.storage((nr * ff) as u64));
+            let spec = self.glu_spec();
+            let k = &self.k;
+            let decoded = OnceCell::new();
+            let mut run_segment = |run: &mut Run, i: usize, ws: &[DevPacked; 3]| {
+                let (_, off, m) = segs[i];
+                // the routing weights of the group's rows are `w_sorted[off ..]`: a one-expert gate read at `off`
+                let shape = MoeShape { rows: m as u32, d_model: d as u32, moe_ff: ff as u32, n_experts: 1, top_k: c.top_k };
+                let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &self.unused };
+                // every row of a group selected its expert, so the stored GEMV is the gated product wherever it serves;
+                // it is taken where the one-device forward takes it (a call of one row per sequence), so a sequence's
+                // expert products are the ones one device computes for it
+                let stored = self.ep_call_rows.get() == 1
+                    && self.stored_product(&ws[0], (0, ff), &x_sorted, off, m, &gu, 0).is_some() && self.stored_product(&ws[2], (0, d), &h, 0, m, &y_sorted, off * d).is_some();
+                let steps = if stored {
+                    let mut product = |proj: GluProj, xin: &DeviceBuffer, out: &DeviceBuffer, _k: u32, cols: u32| {
+                        let cols = (0, cols as usize);
+                        match proj {
+                            GluProj::Gate | GluProj::GateUp => self.stored_product(&ws[0], cols, xin, off, m, out, 0),
+                            GluProj::Up => self.stored_product(&ws[1], cols, xin, off, m, out, 0),
+                            GluProj::Down => self.stored_product(&ws[2], cols, xin, 0, m, &y_sorted, off * d),
+                        }
+                        .expect("the expert's GEMV serves these rows")
+                    };
+                    expert_fwd_glu_weight_first_by(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &x_sorted, &w_sorted, &sc, &hw, &y_sorted, off as u32, false, self.quant(), &mut product)
+                } else {
+                    let (d1, d3, d2, xe, ye) = decoded.get_or_init(|| (g.storage((ff * d) as u64), g.storage((ff * d) as u64), g.storage((d * ff) as u64), g.storage((nr * d) as u64), g.storage((nr * d) as u64)));
+                    for (p, dst) in ws.iter().zip([d1, d3, d2]) {
+                        run.push(self.decode_step(p, dst));
+                    }
+                    run.copy_rows(&x_sorted, off, xe, 0, m, d);
+                    let gw = GluWeights { gate_w: d1, up_w: Some(d3), down_w: d2, gate_off: 0, down_off: 0 };
+                    let mut steps = expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, xe, &w_sorted, &gw, &sc, &hw, ye, off as u32, false, self.quant());
+                    let p = [m as u32, d as u32, d as u32, 0, d as u32, (off * d) as u32];
+                    steps.push(g.step(k.copy_cols, &[ye, &y_sorted], &p, (m * d) as u32));
+                    steps
+                };
+                for st in steps {
+                    run.push(st);
+                }
+                run.flush();
+            };
+            self.each_expert(run, l, &chosen, &mut run_segment)?;
+            let mut inv = vec![0u32; nr];
+            for (pos, &i) in order.iter().enumerate() {
+                inv[i] = pos as u32;
+            }
+            self.gather_rows(run, &y_sorted, &inv, &y_recv, d);
+        }
+        run.flush();
+        // the outputs back to the pairs' ranks, in the order they were sent
+        let y_back = g.storage((ns * d).max(1) as u64);
+        let t2 = Instant::now();
+        all_to_all_v_buffers(ep.collective, me, g, &y_recv, &splits(&recv, d), &y_back, &splits(&sent, d), CollectiveDtype::F32).map_err(|e| fail("expert outputs", e))?;
+        exchange += t2.elapsed();
+        {
+            let mut st = self.ep_stats.borrow_mut();
+            st.sent_pairs += ns as u64;
+            st.received_pairs += nr as u64;
+            st.exchange += exchange;
+        }
+        let Some((_, _, s)) = rows else { return Ok(None) };
+        // each row's outputs summed in ascending expert order, from zero: what the one-device forward adds up
+        let mut per_row: Vec<Vec<(usize, usize)>> = vec![Vec::new(); s];
+        for (pos, p) in pairs.iter().enumerate() {
+            per_row[p.2].push((p.1, pos));
+        }
+        let taps = per_row.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        let (mut idx, mut w) = (vec![0u32; s * taps], vec![0f32; s * taps]);
+        for (r, list) in per_row.iter_mut().enumerate() {
+            list.sort_unstable();
+            for (t, &(_, pos)) in list.iter().enumerate() {
+                idx[r * taps + t] = pos as u32;
+                w[r * taps + t] = 1.0;
+            }
+        }
+        let acc = g.storage((s * d) as u64);
+        let (ib, wb) = (run.positions(&idx), run.upload("combine weights", &w));
+        run.push(g.step(self.k.gather, &[&ib, &wb, &y_back, &acc], &[s as u32, taps as u32, d as u32], (s * d) as u32));
+        Ok(Some(acc))
+    }
+
+    /// Read the routed experts `wanted(layer, expert)` selects into the expert cache as stored, layer by layer in expert
+    /// order, as many as its budget holds ([`Model::set_expert_cache`]): an expert-parallel rank's own share before it
+    /// serves. Returns the experts the cache then holds and their bytes.
+    pub fn preload_experts(&self, wanted: &dyn Fn(usize, usize) -> bool) -> Result<(usize, u64), String> {
+        let per = self.expert_bytes().max(1);
+        let ne = self.cfg.experts as usize;
+        for l in 0..self.layers {
+            let mut cache = self.experts.borrow_mut();
+            let room = (cache.budget.saturating_sub(cache.used) / per) as usize;
+            if room == 0 {
+                break;
+            }
+            let list: Vec<usize> = (0..ne).filter(|&e| wanted(l, e) && !cache.map.contains_key(&(l, e))).take(room).collect();
+            let names: Vec<String> = list.iter().flat_map(|&e| ["w1", "w3", "w2"].map(|p| format!("layers.{l}.ffn.experts.{e}.{p}.weight"))).collect();
+            let mut parts: Vec<Option<Packed>> = (0..names.len()).map(|_| None).collect();
+            self.w.packed_each(&names, self.threads, |j, pk| {
+                parts[j] = Some(pk.ok_or_else(|| format!("{}: a routed expert not stored as MXFP4", names[j]))?);
+                let m = j / 3;
+                if parts[3 * m..3 * m + 3].iter().all(Option::is_some) {
+                    let ws: [DevPacked; 3] = std::array::from_fn(|t| self.upload_packed(parts[3 * m + t].as_ref().expect("present")));
+                    for part in &mut parts[3 * m..3 * m + 3] {
+                        *part = None;
+                    }
+                    cache.insert((l, list[m]), Rc::new(ws));
+                }
+                Ok(())
+            })?;
+        }
+        let c = self.experts.borrow();
+        Ok((c.map.len(), c.used))
     }
 }

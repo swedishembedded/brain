@@ -18,6 +18,7 @@
 mod config;
 mod encoding;
 mod forward;
+mod forward_ep;
 mod forward_real;
 mod fixture;
 mod index;

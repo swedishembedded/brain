@@ -64,7 +64,7 @@ const TOL_FP32: f32 = 1e-3;
 const ENVELOPE_FACTOR: f64 = 4.0;
 /// Greedy decode steps the timing runs take past the goldens' phases, so the expert cache is measured over more than
 /// six steps.
-const GREEDY_STEPS: usize = 24;
+pub(crate) const GREEDY_STEPS: usize = 24;
 
 /// The gap between the `k`-th and `k+1`-th largest of `row`.
 fn margin(row: &[f32], k: usize) -> f32 {
@@ -94,14 +94,14 @@ fn router_rows(got: &[f32], want: &[f32], got_w: &mut [f32], want_w: &[f32], k: 
     rows
 }
 
-fn gib(b: u64) -> f64 {
+pub(crate) fn gib(b: u64) -> f64 {
     b as f64 / f64::from(1u32 << 30)
 }
 
 /// `/proc/self/io` field `key`, 0 where it is not available: `read_bytes` is what the process read from storage
 /// through the page cache (its misses, mapped shards and readahead included), `rchar` what its read calls returned
 /// (direct reads included, page faults not).
-fn proc_io(key: &str) -> u64 {
+pub(crate) fn proc_io(key: &str) -> u64 {
     std::fs::read_to_string("/proc/self/io").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix(key).and_then(|v| v.strip_prefix(':')).and_then(|v| v.trim().parse().ok()))).unwrap_or(0)
 }
 
@@ -114,13 +114,13 @@ fn device_available(g: &Gpu) -> Option<u64> {
 
 /// The release in the model store: its directory, configuration and Engram vocabulary; `None` (a visible skip) when
 /// absent.
-struct Release {
-    ckpt: PathBuf,
-    cfg: Deepseek41Config,
-    vocab: Vec<u32>,
+pub(crate) struct Release {
+    pub(crate) ckpt: PathBuf,
+    pub(crate) cfg: Deepseek41Config,
+    pub(crate) vocab: Vec<u32>,
 }
 
-fn release() -> Option<Release> {
+pub(crate) fn release() -> Option<Release> {
     let ckpt = brain_testutil::model_dir(RELEASE).unwrap_or_default();
     if !Path::new(&ckpt).join("model.safetensors.index.json").is_file() {
         brain_testutil::skip(&format!("{RELEASE} is not in the model store (no {ckpt}/model.safetensors.index.json); `brain pull {RELEASE}` fetches it"));
@@ -134,7 +134,7 @@ fn release() -> Option<Release> {
 
 /// The goldens under `rel` and the number of layers they cover, or `None` (a visible skip) when absent or recorded
 /// for another configuration.
-fn goldens(r: &Release, rel: &str) -> Option<(PathBuf, usize)> {
+pub(crate) fn goldens(r: &Release, rel: &str) -> Option<(PathBuf, usize)> {
     let dir = brain_testutil::testdata_path(rel);
     let src = brain_testutil::golden::Source::open(&dir, DUMPER)?;
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
@@ -143,7 +143,7 @@ fn goldens(r: &Release, rel: &str) -> Option<(PathBuf, usize)> {
 }
 
 /// The phases a golden file records, in order, with their token ids.
-fn phases(taps: &HashMap<String, StTensor>) -> Vec<(String, Vec<u32>)> {
+pub(crate) fn phases(taps: &HashMap<String, StTensor>) -> Vec<(String, Vec<u32>)> {
     let mut v = vec!["prefill".to_string()];
     v.extend((0..).map(|k| format!("decode.{k}")).take_while(|p| taps.contains_key(&format!("{p}/tokens"))));
     v.into_iter().map(|p| {
@@ -155,8 +155,9 @@ fn phases(taps: &HashMap<String, StTensor>) -> Vec<(String, Vec<u32>)> {
 /// Both runs of the scenario with every tap compared against the goldens in `dir` (the module doc's gates).
 /// `fp32_envelope` (the whole model): the fp32 run's router rows and continuous taps are held to the perturbed
 /// reference's envelope instead of exactly / to `TOL_FP32`, and in both runs an index list or mask is compared exactly
-/// only until a router has chosen other experts (after that it is reported).
-fn parity(r: &Release, g: &Gpu, dir: &Path, layers: usize, fp32_envelope: bool) {
+/// only until a router has chosen other experts (after that it is reported). `reuse`: run both on this model (its
+/// numerics set per run, a fresh sequence each), else open a model per run.
+pub(crate) fn parity<'g>(r: &Release, g: &'g Gpu, dir: &Path, layers: usize, fp32_envelope: bool, reuse: Option<&Model<'g>>) {
     let k = r.cfg.top_k as usize;
     for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
         let path = dir.join(format!("{mode}/text.safetensors"));
@@ -182,8 +183,18 @@ fn parity(r: &Release, g: &Gpu, dir: &Path, layers: usize, fp32_envelope: bool) 
         g.reset_memory_peak();
         let rss0 = brain_testutil::rss_bytes();
         let t0 = Instant::now();
-        let w = Weights::open(&r.ckpt, &r.cfg).unwrap_or_else(|e| panic!("{e}"));
-        let model = Model::new(g, r.cfg.clone(), w, r.vocab.clone(), numerics, layers).unwrap_or_else(|e| panic!("{e}"));
+        let opened;
+        let model = match reuse {
+            Some(m) => {
+                m.set_numerics(numerics);
+                m
+            }
+            None => {
+                let w = Weights::open(&r.ckpt, &r.cfg).unwrap_or_else(|e| panic!("{e}"));
+                opened = Model::new(g, r.cfg.clone(), w, r.vocab.clone(), numerics, layers).unwrap_or_else(|e| panic!("{e}"));
+                &opened
+            }
+        };
         let t_open = t0.elapsed().as_secs_f64();
         let phases = phases(&taps);
         let mut cache = model.cache(phases.iter().map(|p| p.1.len()).sum());
@@ -418,7 +429,7 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
     let Some(r) = release() else { return };
     let Some((dir, layers)) = goldens(&r, "golden/deepseek41-real") else { return };
     let g = gpu_core::testgpu::dev(kernels());
-    parity(&r, &g, &dir, layers, false);
+    parity(&r, &g, &dir, layers, false, None);
 }
 
 #[test]
@@ -440,7 +451,7 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
             timing(&r, &g, layers, &phases, &want, reads, Plan::Planned { reserve, eviction }, steps, label);
         }
     }
-    parity(&r, &g, &dir, layers, true);
+    parity(&r, &g, &dir, layers, true, None);
 }
 
 

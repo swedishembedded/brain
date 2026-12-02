@@ -57,7 +57,7 @@ codeformer	Blind face restoration (VQGAN-scale), well under 1B params - single G
 controlnet	A conditioning adapter added on top of a host backbone, not an independently large model - single GPU by design.
 cosyvoice	default_ref FunAudioLLM/CosyVoice2-0.5B - 0.5B, single GPU by design.
 deepseek2ocr	The shared crates/deepseek2 decoder now implements Shardable, but this composite crate's own source (SAM+CLIP encoder, the splice into the decoder) never mentions it - the vision tower is not yet migrated; backlog.
-deepseek41	DeepSeek V4.1 Flash (763B): no forward yet, it loads no weights; placement onto model::shard lands with the forward; backlog.
+deepseek41	DeepSeek V4.1 Flash (763B): spread over cards by expert parallelism (deepseek41::ep: routed experts placed over a job's ranks by measured free memory, dense layers where the sequences run), not by layer pipelining.
 deepseekocr2	Same shared crates/deepseek2 decoder as deepseek2ocr, now Shardable - but this composite crate's own SAM/Qwen2-resampler vision tower is not yet migrated; backlog.
 deepseekvl	DeepSeek-VL 7B (7.3B): the vision tower and the decoder are placed on separate cards through its own Placement (deepseekvl::model::load_placed) and trained as a qwen3 Trained::Pipeline - placement, not model::shard's Shard/Shardable; backlog.
 diamond	EDM diffusion world model, forecasting/world-model scale, not LLM-scale - single GPU by design.

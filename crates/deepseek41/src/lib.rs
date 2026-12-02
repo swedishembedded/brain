@@ -20,10 +20,13 @@
 //! - [`weights`]: a checkpoint loaded through the manifest (two-way coverage, stored dtype and shape checked, decoded
 //!   by the manifest's encodings);
 //! - [`forward`]: the text forward wired from the shared `model` operations, prefill and single-token decode with
-//!   their caches, every stage tapped under the reference goldens' names.
+//!   their caches, every stage tapped under the reference goldens' names;
+//! - [`ep`]: expert parallelism for that forward, the arrangement priced by the shared planner and the routed experts
+//!   placed over the ranks of a job by the device memory each has.
 
 pub mod config;
 pub mod encoding;
+pub mod ep;
 pub mod forward;
 pub mod index;
 pub mod manifest;

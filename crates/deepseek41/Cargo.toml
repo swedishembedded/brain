@@ -21,6 +21,8 @@ brain-data.workspace = true
 brain-model.workspace = true
 brain-gpu-core.workspace = true
 brain-kernels.workspace = true
+# Blocking on the expert-parallel group's collective operations (`model::collective` returns futures).
+pollster.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 
