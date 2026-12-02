@@ -153,3 +153,86 @@ pub fn grouped_oproj_steps_by(
     steps.extend(b_product(x, out));
     Ok(steps)
 }
+
+/// The pipelines [`grouped_oproj_bwd_steps`] dispatches (with [`KERNELS`]'s `bmm` and `copy_cols`).
+pub const BWD_KERNELS: [(&str, &str); 1] = [("matmul_dx", kernels::MATMUL_DX)];
+
+/// The host reference of the backward in the activation-f32 numerics (`quant = None`; a training forward runs without
+/// the fake-quants, whose straight-through gradient would be the identity): for the gradient `d_out` (`[rows,
+/// out_dim]`) of the projection's output, `(d_o, d_r)`: `d_r = d_out · wo_b` (`[rows, groups * rank]`, the gradient of
+/// `wo_b`'s input) and `d_o[m, g] = d_r[m, g] · wo_a[g]` (`[rows, groups * group_in]`).
+pub fn grouped_oproj_bwd_host(d_out: &[f32], rows: usize, wo_a: &[f32], wo_b: &[f32], s: OprojShape) -> (Vec<f32>, Vec<f32>) {
+    let (g, gi, rk, d) = (s.groups as usize, s.group_in as usize, s.rank as usize, s.out_dim as usize);
+    assert_eq!(d_out.len(), rows * d, "d_out");
+    assert_eq!(wo_a.len(), g * rk * gi, "wo_a");
+    assert_eq!(wo_b.len(), d * g * rk, "wo_b");
+    let mut d_r = vec![0f32; rows * g * rk];
+    for m in 0..rows {
+        for o in 0..d {
+            let dy = d_out[m * d + o];
+            for j in 0..g * rk {
+                d_r[m * g * rk + j] += dy * wo_b[o * g * rk + j];
+            }
+        }
+    }
+    let mut d_o = vec![0f32; rows * g * gi];
+    for m in 0..rows {
+        for grp in 0..g {
+            for r in 0..rk {
+                let dr = d_r[(m * g + grp) * rk + r];
+                for c in 0..gi {
+                    d_o[(m * g + grp) * gi + c] += dr * wo_a[(grp * rk + r) * gi + c];
+                }
+            }
+        }
+    }
+    (d_o, d_r)
+}
+
+/// The backward of [`grouped_oproj_steps_by`] in the activation-f32 numerics, with its two products made by the caller
+/// (a stored weight's input gradient through the product that reads that format; an adapter on `wo_b` adds its share
+/// and takes its gradients in `b_dx`). `b_dx(d_out, d_r)` writes `d_r [rows, groups * rank] = d_out [rows, out_dim] ·
+/// wo_b`; `a_dx(d_rg, rows, d_og)` writes the low-rank stage's input gradient over GROUP-MAJOR rows, `d_og [groups, rows,
+/// group_in]`, group `grp`'s block `d_rg[grp] · wo_a[grp]` (`wo_a` rows `grp * rank ..`). As in the forward, one row is
+/// its own group-major layout; more rows go through group-major scratch (`copy_cols`). `d_r` is scratch the caller
+/// keeps; `d_o` (`[rows, groups * group_in]`) is written.
+#[allow(clippy::too_many_arguments)]
+pub fn grouped_oproj_bwd_steps_by(
+    g: &Gpu,
+    d_out: &DeviceBuffer,
+    d_r: &DeviceBuffer,
+    d_o: &DeviceBuffer,
+    rows: u32,
+    s: OprojShape,
+    b_dx: &mut dyn FnMut(&DeviceBuffer, &DeviceBuffer) -> Vec<Step>,
+    a_dx: &mut dyn FnMut(&DeviceBuffer, u32, &DeviceBuffer) -> Vec<Step>,
+) -> Result<Vec<Step>, String> {
+    let mut steps = b_dx(d_out, d_r);
+    if rows == 1 {
+        steps.extend(a_dx(d_r, 1, d_o));
+        return Ok(steps);
+    }
+    let copy = g.kernel_index("copy_cols").ok_or("kernel 'copy_cols' is not registered on this Gpu: add model::grouped_oproj::KERNELS to the kernel list")?;
+    let (gi, rk, gs) = (s.group_in, s.rank, s.groups);
+    let (rg, og) = (g.storage(u64::from(rows * gs * rk)), g.storage(u64::from(rows * gs * gi)));
+    for grp in 0..gs {
+        steps.push(g.step(copy, &[d_r, &rg], &[rows, rk, gs * rk, grp * rk, rk, grp * rows * rk], rows * rk));
+    }
+    steps.extend(a_dx(&rg, rows, &og));
+    for grp in 0..gs {
+        steps.push(g.step(copy, &[&og, d_o], &[rows, gi, gi, grp * rows * gi, gs * gi, grp * gi], rows * gi));
+    }
+    Ok(steps)
+}
+
+/// [`grouped_oproj_bwd_steps_by`] over f32 weights: `d_r` by `matmul_dx` with `wo_b`, the low-rank stage by one `bmm`
+/// over the groups (`[rows, rank] x [rank, group_in]` per group). Kernels resolve by name ([`KERNELS`], [`BWD_KERNELS`]).
+#[allow(clippy::too_many_arguments)]
+pub fn grouped_oproj_bwd_steps(g: &Gpu, d_out: &DeviceBuffer, wo_a: &DeviceBuffer, wo_b: &DeviceBuffer, d_r: &DeviceBuffer, d_o: &DeviceBuffer, rows: u32, s: OprojShape) -> Result<Vec<Step>, String> {
+    let kernel = |name: &str| g.kernel_index(name).ok_or_else(|| format!("kernel '{name}' is not registered on this Gpu: add model::grouped_oproj::KERNELS and BWD_KERNELS to the kernel list"));
+    let (bmm, dx) = (kernel("bmm")?, kernel("matmul_dx")?);
+    let width = s.groups * s.rank;
+    let mut b_dx = |dy: &DeviceBuffer, dr: &DeviceBuffer| vec![g.step(dx, &[dy, wo_b, dr], &[rows, width, s.out_dim, 0], rows * width)];
+    let mut a_dx = |drg: &DeviceBuffer, m: u32, dog: &DeviceBuffer| vec![crate::gdn::bmm_step(g, bmm, s.groups, m, s.rank, s.group_in, false, false, 1.0, drg, 0, wo_a, 0, dog, 0)];
+    grouped_oproj_bwd_steps_by(g, d_out, d_r, d_o, rows, s, &mut b_dx, &mut a_dx)
+}

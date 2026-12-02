@@ -596,6 +596,8 @@ pub const GATE_ROW_DH: &str = include_str!("../wgsl/gate_row_dh.wgsl");
 pub const GATE_ROWS: &str = include_str!("../wgsl/gate_rows.wgsl");
 /// `wgsl/gated_pool.wgsl`
 pub const GATED_POOL: &str = include_str!("../wgsl/gated_pool.wgsl");
+/// `wgsl/gated_pool_bwd.wgsl`
+pub const GATED_POOL_BWD: &str = include_str!("../wgsl/gated_pool_bwd.wgsl");
 /// `wgsl/gauss_cens_nll_grad.wgsl`, after `wgsl/lib/{normal}.wgsl`
 pub const GAUSS_CENS_NLL_GRAD: &str = concat!(
     include_str!("../wgsl/lib/normal.wgsl"),
@@ -1703,6 +1705,10 @@ pub const SORT_SCATTER: &str = include_str!("../wgsl/sort_scatter.wgsl");
 pub const SPACE_TO_DEPTH3D: &str = include_str!("../wgsl/space_to_depth3d.wgsl");
 /// `wgsl/sparse_attn_sink.wgsl`
 pub const SPARSE_ATTN_SINK: &str = include_str!("../wgsl/sparse_attn_sink.wgsl");
+/// `wgsl/sparse_attn_sink_bwd_kv.wgsl`
+pub const SPARSE_ATTN_SINK_BWD_KV: &str = include_str!("../wgsl/sparse_attn_sink_bwd_kv.wgsl");
+/// `wgsl/sparse_attn_sink_bwd_q.wgsl`
+pub const SPARSE_ATTN_SINK_BWD_Q: &str = include_str!("../wgsl/sparse_attn_sink_bwd_q.wgsl");
 /// `wgsl/sparse_attn_sink_rows.wgsl`
 pub const SPARSE_ATTN_SINK_ROWS: &str = include_str!("../wgsl/sparse_attn_sink_rows.wgsl");
 /// `wgsl/splat_activate.wgsl`
@@ -2194,6 +2200,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("gate_row_dh", GATE_ROW_DH),
     ("gate_rows", GATE_ROWS),
     ("gated_pool", GATED_POOL),
+    ("gated_pool_bwd", GATED_POOL_BWD),
     ("gauss_cens_nll_grad", GAUSS_CENS_NLL_GRAD),
     ("gauss_cens_nll_value", GAUSS_CENS_NLL_VALUE),
     ("gdn_add_identity", GDN_ADD_IDENTITY),
@@ -2730,6 +2737,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("sort_scatter", SORT_SCATTER),
     ("space_to_depth3d", SPACE_TO_DEPTH3D),
     ("sparse_attn_sink", SPARSE_ATTN_SINK),
+    ("sparse_attn_sink_bwd_kv", SPARSE_ATTN_SINK_BWD_KV),
+    ("sparse_attn_sink_bwd_q", SPARSE_ATTN_SINK_BWD_Q),
     ("sparse_attn_sink_rows", SPARSE_ATTN_SINK_ROWS),
     ("splat_activate", SPLAT_ACTIVATE),
     ("splat_adam", SPLAT_ADAM),

@@ -50,6 +50,38 @@ pub fn gated_pool_step(g: &Gpu, kernel: usize, kv: &DeviceBuffer, score: &Device
     g.step(kernel, &[kv, score, out], &[groups, ratio, d], groups * d)
 }
 
+/// The pipeline [`gated_pool_bwd_step`] dispatches, for a model's kernel list.
+pub const BWD_KERNELS: [(&str, &str); 1] = [("gated_pool_bwd", kernels::GATED_POOL_BWD)];
+
+/// The host reference of `gated_pool_bwd.wgsl`: for the pooling of [`gated_pool_host`] and the gradient `dout`
+/// (`[groups, d]`) of its output, `(dkv, dscore)` (`[groups * ratio, d]` each): with `w_i` the softmax weights,
+/// `dkv_i = w_i dout` and `dscore_i = w_i (kv_i - out) dout`.
+pub fn gated_pool_bwd_host(kv: &[f32], score: &[f32], dout: &[f32], groups: usize, ratio: usize, d: usize) -> (Vec<f32>, Vec<f32>) {
+    assert_eq!(dout.len(), groups * d, "gated_pool_bwd_host: dout is [groups, d]");
+    let out = gated_pool_host(kv, score, groups, ratio, d);
+    let (mut dkv, mut dscore) = (vec![0.0f32; kv.len()], vec![0.0f32; kv.len()]);
+    for j in 0..groups {
+        for c in 0..d {
+            let at = |i: usize| (j * ratio + i) * d + c;
+            let mx = (0..ratio).map(|i| score[at(i)]).fold(f32::NEG_INFINITY, f32::max);
+            let sum = (0..ratio).fold(0.0f32, |a, i| a + (score[at(i)] - mx).exp());
+            for i in 0..ratio {
+                let w = (score[at(i)] - mx).exp() / sum;
+                dkv[at(i)] = w * dout[j * d + c];
+                dscore[at(i)] = w * (kv[at(i)] - out[j * d + c]) * dout[j * d + c];
+            }
+        }
+    }
+    (dkv, dscore)
+}
+
+/// The backward of [`gated_pool_step`]: `dkv` and `dscore` (`[groups * ratio, d]`, written) from `dout` (`[groups, d]`).
+/// `kernel` is the index of `gated_pool_bwd` ([`BWD_KERNELS`]).
+#[allow(clippy::too_many_arguments)]
+pub fn gated_pool_bwd_step(g: &Gpu, kernel: usize, kv: &DeviceBuffer, score: &DeviceBuffer, dout: &DeviceBuffer, dkv: &DeviceBuffer, dscore: &DeviceBuffer, groups: u32, ratio: u32, d: u32) -> Step {
+    g.step(kernel, &[kv, score, dout, dkv, dscore], &[groups, ratio, d], groups * d)
+}
+
 /// The positions the latents `first .. first + count` are rotated at: `j * ratio`.
 pub fn compressed_positions(first: u32, count: u32, ratio: u32) -> Vec<u32> {
     (first..first + count).map(|j| j * ratio).collect()

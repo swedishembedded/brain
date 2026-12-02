@@ -26,6 +26,7 @@ mod adapter_rslora;
 mod adapter_saved_pairs;
 mod anchor_memory;
 mod attn_scores_cross_win;
+mod attn_sparse_bwd;
 mod attn_sparse_ops;
 mod barrier_kernels;
 mod bf16_roundtrip;

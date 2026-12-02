@@ -163,6 +163,118 @@ pub fn window_indices(window: u32, rows: u32, start_pos: u32) -> Vec<i32> {
     }
 }
 
+/// The pipelines [`sparse_attn_sink_bwd_steps`] dispatches, for a model's kernel list.
+pub const BWD_KERNELS: [(&str, &str); 2] = [("sparse_attn_sink_bwd_q", kernels::SPARSE_ATTN_SINK_BWD_Q), ("sparse_attn_sink_bwd_kv", kernels::SPARSE_ATTN_SINK_BWD_KV)];
+
+/// The valid `(row, slot)` pairs of the index list `idx` (`[rows, topk]`) grouped by the KV row they address: the
+/// inverse list the KV half of the backward gathers over, `(offsets, entries)` with KV row `r`'s pairs at
+/// `entries[offsets[r] .. offsets[r + 1]]`, each `row * topk + slot`, in ascending order. A masked slot (negative, or
+/// at or past `kv_rows`, which the forward masks too) appears nowhere.
+pub fn inverse_lists(idx: &[i32], s: SparseShape) -> (Vec<u32>, Vec<u32>) {
+    let (rows, topk, kv_rows) = (s.rows as usize, s.topk as usize, s.kv_rows as usize);
+    assert_eq!(idx.len(), rows * topk, "idx");
+    let valid = |r: i32| r >= 0 && (r as usize) < kv_rows;
+    let mut counts = vec![0u32; kv_rows + 1];
+    for &r in idx.iter().filter(|&&r| valid(r)) {
+        counts[r as usize + 1] += 1;
+    }
+    for i in 0..kv_rows {
+        counts[i + 1] += counts[i];
+    }
+    let mut fill = counts.clone();
+    let mut ent = vec![0u32; counts[kv_rows] as usize];
+    for (pos, &r) in idx.iter().enumerate() {
+        if valid(r) {
+            ent[fill[r as usize] as usize] = pos as u32;
+            fill[r as usize] += 1;
+        }
+    }
+    (counts, ent)
+}
+
+/// The host reference of the backward in the exact numerics: for the forward of [`sparse_attn_sink_host`] and the
+/// gradient `dout` of its output, `(dq [rows, heads, head_dim], dkv [kv_rows, head_dim], dsink [heads])`. With `p_n`
+/// the softmax weights (the sink in the denominator), `dp_n = <dout, kv_n>`, `D = sum_n p_n dp_n` and `ds_n = p_n (dp_n -
+/// D)`: `dq = scale sum_n ds_n kv_n`, `dkv_n += p_n dout + scale ds_n q` over every head and query that indexes row `n`,
+/// `dsink = -sum_rows p_sink D`.
+pub fn sparse_attn_sink_bwd_host(q: &[f32], kv: &[f32], sink: &[f32], idx: &[i32], s: SparseShape, scale: f32, dout: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let (rows, heads, hd, topk) = (s.rows as usize, s.heads as usize, s.head_dim as usize, s.topk as usize);
+    assert_eq!(dout.len(), rows * heads * hd, "dout");
+    assert_eq!(q.len(), rows * heads * hd, "q");
+    assert_eq!(kv.len(), s.kv_rows as usize * hd, "kv");
+    let (mut dq, mut dkv, mut dsink) = (vec![0f32; q.len()], vec![0f32; kv.len()], vec![0f32; heads]);
+    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).fold(0f32, |acc, (x, y)| acc + x * y);
+    for m in 0..rows {
+        let list: Vec<usize> = idx[m * topk..(m + 1) * topk].iter().filter(|&&r| r >= 0 && r < s.kv_rows as i32).map(|&r| r as usize).collect();
+        if list.is_empty() {
+            // the output is 0 whatever the inputs: no gradient
+            continue;
+        }
+        for h in 0..heads {
+            let at = (m * heads + h) * hd;
+            let (qv, dov) = (&q[at..at + hd], &dout[at..at + hd]);
+            let sc: Vec<f32> = list.iter().map(|&r| dot(qv, &kv[r * hd..][..hd]) * scale).collect();
+            let mx = sc.iter().fold(-1e30f32, |a, &v| a.max(v));
+            let es = (sink[h] - mx).exp();
+            let z = sc.iter().map(|&v| (v - mx).exp()).sum::<f32>() + es;
+            let pr: Vec<f32> = sc.iter().map(|&v| (v - mx).exp() / z).collect();
+            let dp: Vec<f32> = list.iter().map(|&r| dot(dov, &kv[r * hd..][..hd])).collect();
+            let dd: f32 = pr.iter().zip(&dp).map(|(a, b)| a * b).sum();
+            for (j, &r) in list.iter().enumerate() {
+                let ds = pr[j] * (dp[j] - dd);
+                for c in 0..hd {
+                    dq[at + c] += scale * ds * kv[r * hd + c];
+                    dkv[r * hd + c] += pr[j] * dov[c] + scale * ds * qv[c];
+                }
+            }
+            dsink[h] -= es / z * dd;
+        }
+    }
+    (dq, dkv, dsink)
+}
+
+/// `pds` words of one backward: a `(p, ds)` pair per query row, head and index slot.
+pub fn bwd_scratch_words(s: SparseShape) -> u64 {
+    2 * u64::from(s.rows) * u64::from(s.heads) * u64::from(s.topk)
+}
+
+/// The buffers of one backward. `q`, `kv`, `sink`, `idx` are the forward's; `inv_off`/`inv_ent` the u32 inverse lists of
+/// `idx` ([`inverse_lists`]); `pds` scratch of [`bwd_scratch_words`]; `dq` (`[rows, heads, head_dim]`, written), `dsink`
+/// (`[rows, heads]`, each row's share of the sink gradient, written) and `dkv` (`[kv_rows, head_dim]`, written or added
+/// to).
+pub struct SparseBwd<'a> {
+    pub q: &'a DeviceBuffer,
+    pub kv: &'a DeviceBuffer,
+    pub sink: &'a DeviceBuffer,
+    pub idx: &'a DeviceBuffer,
+    pub dout: &'a DeviceBuffer,
+    pub inv_off: &'a DeviceBuffer,
+    pub inv_ent: &'a DeviceBuffer,
+    pub pds: &'a DeviceBuffer,
+    pub dq: &'a DeviceBuffer,
+    pub dsink: &'a DeviceBuffer,
+    pub dkv: &'a DeviceBuffer,
+}
+
+/// The backward of [`sparse_attn_sink_step`] in [`Numerics::Exact`] (the training numerics): `sparse_attn_sink_bwd_q`
+/// (one invocation per query row and head: probabilities, score gradients, `dq`, the sink's per-row gradient) then
+/// `sparse_attn_sink_bwd_kv` (one per KV element, gathering over the row's inverse list: no atomics). `kernels` are the
+/// two pipelines' indices ([`BWD_KERNELS`] order); `acc_kv` adds into `dkv` (a KV row set several layers read).
+pub fn sparse_attn_sink_bwd_steps(g: &Gpu, kernels: (usize, usize), b: &SparseBwd, s: SparseShape, scale: f32, acc_kv: bool) -> Result<Vec<Step>, String> {
+    if s.head_dim > MAX_HEAD_DIM {
+        return Err(format!("sparse_attn_sink holds heads of at most {MAX_HEAD_DIM} channels, these have {}", s.head_dim));
+    }
+    let base = [s.rows, s.heads, s.head_dim, s.topk, s.kv_rows, f(scale)];
+    let mut steps = vec![g.step(kernels.0, &[b.q, b.kv, b.sink, b.idx, b.dout, b.pds, b.dq, b.dsink], &base, s.rows * s.heads)];
+    let mut p = base.to_vec();
+    p.push(acc_kv as u32);
+    if s.kv_rows == 0 {
+        return Ok(steps);
+    }
+    steps.push(g.step(kernels.1, &[b.q, b.dout, b.pds, b.inv_off, b.inv_ent, b.dkv], &p, s.kv_rows * s.head_dim));
+    Ok(steps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
