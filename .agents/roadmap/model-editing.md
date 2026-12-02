@@ -17,7 +17,12 @@ shared expert) and Ripple, through `brain edit`, `brain::ModelEditor`,
 `brain::DonorPatch`, the served `edit` action of `brain/train` and
 `samples/text/knowledge-edit`; measured numbers below. Inkling2 is refused by
 name (routed experts only, layers revisited through retained states: no one
-projection and boundary to write). Open: ED-7's 1-1000 scale study, a measured
+projection and boundary to write). Ouro is refused too: its trainer has no LoRA
+build to run on, and it offers no per-token objectives (`TokenObjectives`), which
+scoring, the target search and an erasure's weighted unlikelihood all read; an
+edit of it needs those over its exit-weighted mixture of passes, and seams that
+tell the visits of one shared layer apart. A Qwen3, Llama or Qwen2 base too
+large for a card in fp32 is held in bf16 with the edited projections at fp32. Open: ED-7's 1-1000 scale study, a measured
 donor transfer, an erasure's spread to related subjects the base does not name. Deciding what to change,
 gathering and verifying the evidence, and deciding whether an edited model is
 released belong to the orchestrating application that calls the `edit`
