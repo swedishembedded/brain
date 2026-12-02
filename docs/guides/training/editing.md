@@ -207,6 +207,13 @@ that holds its weights in fp32 and a few gigabytes besides (Qwen3-4B fits a
 
 ## What editing is good for, and what it is not
 
+An edit can move the same relation for similar subjects: replacing Japan's
+capital also lowers how sure the model is of South Korea's and China's, because
+countries look alike where the edit is written. `keep` protects exactly the
+texts it names (with Seoul and Beijing kept, they do not move), so when you
+edit a relation, keep the facts of its other subjects you care about, and read
+the neighbourhood and its log-probability shift in the report.
+
 Editing writes **associations**: a subject and what a prompt about it should
 continue with. It is fast and leaves the rest of the model measurably alone,
 and the report shows how far that held. It does not teach a skill, a procedure
