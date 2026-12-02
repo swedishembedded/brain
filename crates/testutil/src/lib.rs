@@ -39,7 +39,7 @@ pub mod training;
 
 pub use brain_testutil_macros::test;
 pub use inputs::{input, param, require_input, stored_model};
-pub use process::{output_within, run_alone};
+pub use process::{child_test, output_within, run_alone};
 pub use scratch::Scratch;
 
 /// Name what a test is skipping, and let a caller demand it not be skipped.

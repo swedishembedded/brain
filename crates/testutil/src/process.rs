@@ -56,19 +56,28 @@ pub fn output_within(cmd: &mut Command, limit: Duration) -> Output {
 /// policy, the panic hook) or reads process-wide counters must not depend on which test touched that state first.
 /// The child runs on the device this binary was given (`--device`, `--backend`).
 pub fn run_alone(module_path: &str, test: &str) {
-    let name = format!("{}::{test}", module_path.split_once("::").map_or(module_path, |(_, rest)| rest));
-    let device = crate::device::device();
-    let out = output_within(
-        Command::new(std::env::current_exe().expect("this test binary")).args(run_alone_args(&name, &device.device, device.backend.as_deref())),
-        Duration::from_secs(600),
-    );
+    let out = output_within(&mut child_test(module_path, test), Duration::from_secs(600));
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "{name} failed:\n{text}");
-    assert!(text.contains("1 passed"), "{name} did not run:\n{text}");
+    assert!(out.status.success(), "{module_path}::{test} failed:\n{text}");
+    assert!(text.contains("1 passed"), "{module_path}::{test} did not run:\n{text}");
+}
+
+/// The command that re-runs `test`, an `#[ignore]`d test of the module at `module_path` (pass `module_path!()`), as the
+/// only test of a fresh process of the current test binary, on the device this binary was given (`--device`,
+/// `--backend`): a child that measures or isolates something for its parent must measure it where the parent was
+/// asked to. The caller may add positional arguments after `--`, set the environment or the stdio, and spawn it.
+/// A child that is about to test device selection itself builds its own command instead.
+pub fn child_test(module_path: &str, test: &str) -> Command {
+    let module = module_path.split_once("::").map_or("", |(_, below_the_binary_root)| below_the_binary_root);
+    let name = if module.is_empty() { test.to_string() } else { format!("{module}::{test}") };
+    let device = crate::device::device();
+    let mut command = Command::new(std::env::current_exe().expect("this test binary"));
+    command.args(child_test_args(&name, &device.device, device.backend.as_deref()));
+    command
 }
 
 /// The arguments that run test `name` alone, on the device (`--device`, `--backend`) the current binary was given.
-fn run_alone_args(name: &str, device: &str, backend: Option<&str>) -> Vec<String> {
+fn child_test_args(name: &str, device: &str, backend: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = ["--exact", name, "--ignored", "--nocapture", "--test-threads=1"].map(String::from).into();
     if device != "cpu" {
         args.extend(["--device".to_string(), device.to_string()]);
@@ -87,12 +96,23 @@ mod tests {
     /// card must not silently move to the CPU in the child.
     #[test]
     fn a_test_run_alone_is_given_its_parents_device() {
-        assert_eq!(run_alone_args("m::t", "cpu", None), ["--exact", "m::t", "--ignored", "--nocapture", "--test-threads=1"]);
+        assert_eq!(child_test_args("m::t", "cpu", None), ["--exact", "m::t", "--ignored", "--nocapture", "--test-threads=1"]);
         assert_eq!(
-            run_alone_args("m::t", "gpu1", Some("cuda")),
+            child_test_args("m::t", "gpu1", Some("cuda")),
             ["--exact", "m::t", "--ignored", "--nocapture", "--test-threads=1", "--device", "gpu1", "--backend", "cuda"]
         );
-        assert_eq!(run_alone_args("m::t", "vulkan", None)[5..], ["--device", "vulkan"]);
+        assert_eq!(child_test_args("m::t", "vulkan", None)[5..], ["--device", "vulkan"]);
+    }
+
+    /// A child test is named by its path below the binary's root and carries nothing but the parent's device flags,
+    /// so a caller can append positional arguments after `--` or set stdio and environment on the command.
+    #[test]
+    fn a_child_test_is_the_one_test_by_its_full_name() {
+        let args = |module: &str, test: &str| {
+            child_test(module, test).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(args("it::a::b", "t"), ["--exact", "a::b::t", "--ignored", "--nocapture", "--test-threads=1"]);
+        assert_eq!(args("tests_root", "t")[1], "t", "a test at the binary's root has no module path");
     }
 
     /// A child that exits is answered with its status and output; one that does not is killed at the deadline and
