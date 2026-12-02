@@ -33,6 +33,8 @@ bytemuck.workspace = true
 # is the Cranelift JIT crate and does not build for wasm, which has no
 # threads for it to use either.
 brain-backend-cpu.workspace = true
+# `pio::RangeReader`: direct (`O_DIRECT`) and random-advised positioned reads of exact byte ranges.
+libc.workspace = true
 # On-demand, memory-mapped weight reads (the residency layer's cold tier). Native
 # only — wasm has no mmap and no fs.
 memmap2 = "0.9"

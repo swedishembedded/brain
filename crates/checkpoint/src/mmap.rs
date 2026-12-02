@@ -399,6 +399,18 @@ impl MmapSafetensors {
         Some(&self.mmap[self.blob_start + m.start + bytes.start..self.blob_start + m.start + bytes.end])
     }
 
+    /// Where bytes `bytes` (relative to the tensor's start) of `name` lie in the file, as absolute file offsets: for a
+    /// reader that reads the range itself (`pio::RangeReader`) instead of faulting it through the mapping. `None` for
+    /// an unknown tensor or a range outside it.
+    pub fn file_range(&self, name: &str, bytes: std::ops::Range<usize>) -> Option<std::ops::Range<u64>> {
+        let m = self.index.get(name)?;
+        if bytes.start > bytes.end || bytes.end > m.end - m.start {
+            return None;
+        }
+        let base = (self.blob_start + m.start) as u64;
+        Some(base + bytes.start as u64..base + bytes.end as u64)
+    }
+
     /// [`Self::advise_dontneed_tensor`] for a sub-range of the tensor, so a tiled
     /// reader can drop each tile's pages as soon as it has consumed them. The
     /// kernel works in whole pages, so pages shared with a neighbouring range

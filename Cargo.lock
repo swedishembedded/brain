@@ -1030,6 +1030,7 @@ dependencies = [
  "brain-testutil",
  "bytemuck",
  "half",
+ "libc",
  "memmap2",
  "safetensors",
  "serde",
