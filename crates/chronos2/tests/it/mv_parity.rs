@@ -9,7 +9,7 @@
 //! informed by the covariate through group attention at every patch position.
 //! Gate: **cosine > 0.99 AND Pearson > 0.99** plus a sane relative max-abs.
 //!
-//! Env-gated on `CHRONOS2_WEIGHTS` + the golden dump from
+//! Needs `--input chronos2-weights=PATH` + the golden dump from
 //! `tools/goldens/chronos2_dump_mv_reference.py`; skips otherwise.
 
 use chronos2::Chronos2;
@@ -45,10 +45,7 @@ fn pearson(a: &[f32], b: &[f32]) -> f32 {
 
 #[brain_testutil::test]
 fn multivariate_forward_matches_the_reference() {
-    let Ok(weights) = std::env::var("CHRONOS2_WEIGHTS") else {
-        brain_testutil::skip("CHRONOS2_WEIGHTS unset");
-        return;
-    };
+    let Some(weights) = crate::weights() else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }

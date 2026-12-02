@@ -15,4 +15,9 @@ mod t5_parity;
 mod timing;
 mod streamed_load;
 
+/// The converted `chronos2.safetensors` the run named with `--input chronos2-weights=PATH`; absent, the test skips.
+fn weights() -> Option<String> {
+    brain_testutil::require_input("chronos2-weights").map(|p| p.to_string_lossy().into_owned())
+}
+
 brain_testutil::main!();

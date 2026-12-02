@@ -9,13 +9,6 @@ crates/catalog/src/resident_llm.rs	QWEN_TOKENIZER
 crates/catalog/src/resident_qwen35.rs	QWEN_TOKENIZER
 crates/checkpoint/src/gguf.rs	BRAIN_GGUF_TESTFILE
 crates/checkpoint/tests/it/torchpt.rs	TORCHPT_REAL_PT
-crates/chronos2/tests/it/kf_parity.rs	CHRONOS2_WEIGHTS
-crates/chronos2/tests/it/mv_parity.rs	CHRONOS2_WEIGHTS
-crates/chronos2/tests/it/t0_param_layout.rs	CHRONOS2_CKPT
-crates/chronos2/tests/it/t5_parity.rs	CHRONOS2_WEIGHTS
-crates/chronos2/tests/it/timing.rs	CHRONOS2_WEIGHTS
-crates/chronos2/tests/it/timing.rs	CTX
-crates/chronos2/tests/it/timing.rs	H
 crates/cli/src/caps_cli.rs	NO_COLOR
 crates/cli/src/main.rs	<&key>
 crates/cli/src/main.rs	BRAIN_TEST_CONFIG_BOOL

@@ -2,24 +2,21 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! End-to-end `forecast_quantiles` timing for Chronos-2 (excludes model load).
-//! Env-gated on `CHRONOS2_WEIGHTS`; device chosen by `BRAIN_DEVICE`. Context 512
+//! Needs `--input chronos2-weights=PATH`; the device is `--device`. Context 512 (`--param context=N`)
 //! (→ 32 patches +REG +2 out = S=35, matching the exported NPU core graph),
-//! horizon 24.
+//! horizon 24 (`--param horizon=N`).
 
 use chronos2::Chronos2;
 use std::time::Instant;
 
 #[brain_testutil::test]
 fn forecast_timing() {
-    let Ok(weights) = std::env::var("CHRONOS2_WEIGHTS") else {
-        brain_testutil::skip("CHRONOS2_WEIGHTS unset");
-        return;
-    };
+    let Some(weights) = crate::weights() else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
-    let ctx: usize = std::env::var("CTX").ok().and_then(|s| s.parse().ok()).unwrap_or(512);
-    let horizon: usize = std::env::var("H").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
+    let ctx: usize = brain_testutil::param("context", 512);
+    let horizon: usize = brain_testutil::param("horizon", 24);
     let dev = brain_testutil::device::device().device.clone();
 
     let model = Chronos2::load_on(gpu_core::testgpu::dev(chronos2::model::PIPELINES), &weights).expect("load chronos2.safetensors");

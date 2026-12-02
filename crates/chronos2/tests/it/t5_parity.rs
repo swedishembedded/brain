@@ -8,7 +8,7 @@
 //! The continuous-output gate is **cosine > 0.99 AND Pearson > 0.99** (scale- and
 //! offset-robust), plus a sane relative max-abs error.
 //!
-//! Env-gated: runs only when `CHRONOS2_WEIGHTS` points at an imported
+//! Runs only when `--input chronos2-weights=PATH` names an imported
 //! `chronos2.safetensors` and the golden files exist (regenerate them with
 //! `tools/goldens/chronos2_dump_reference.py`). Skips (does not fail) otherwise so CI
 //! without the 478 MB checkpoint stays green.
@@ -49,10 +49,7 @@ fn pearson(a: &[f32], b: &[f32]) -> f32 {
 
 #[brain_testutil::test]
 fn full_forward_matches_the_reference() {
-    let Ok(weights) = std::env::var("CHRONOS2_WEIGHTS") else {
-        brain_testutil::skip("CHRONOS2_WEIGHTS unset");
-        return;
-    };
+    let Some(weights) = crate::weights() else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }

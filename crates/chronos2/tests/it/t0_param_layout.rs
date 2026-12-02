@@ -6,7 +6,7 @@
 //! Two levels:
 //! - **Always-on**: `param_list()` is internally well-formed (unique keys,
 //!   sane shapes, the right count). This runs in CI with no checkpoint.
-//! - **Env-gated live gate**: when `CHRONOS2_CKPT` points at the real
+//! - **Live gate**: when `--input chronos2-checkpoint=PATH` names the real
 //!   `amazon/chronos-2` safetensors (single file or an HF dir), assert
 //!   `param_list()` matches the checkpoint's tensor header name-for-name and
 //!   shape-for-shape, and that nothing is missing or extra (bar the known
@@ -39,15 +39,11 @@ fn is_non_persistent(name: &str) -> bool {
 
 #[brain_testutil::test]
 fn live_layout_matches_checkpoint() {
-    let Ok(path) = std::env::var("CHRONOS2_CKPT") else {
-        brain_testutil::skip("CHRONOS2_CKPT unset");
-        return;
-    };
-    let p = std::path::Path::new(&path);
+    let Some(p) = brain_testutil::require_input("chronos2-checkpoint") else { return };
     let tensors = if p.is_dir() {
-        checkpoint::safetensors::read_model_dir(p)
+        checkpoint::safetensors::read_model_dir(&p)
     } else {
-        checkpoint::safetensors::read(&path)
+        checkpoint::safetensors::read(&p.to_string_lossy())
     }
     .expect("read Chronos-2 safetensors");
 

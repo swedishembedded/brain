@@ -5,7 +5,7 @@
 //! a covariate whose future is provided) vs the reference Chronos-2 run with
 //! `future_covariates` carrying the covariate's future (target future = NaN).
 //!
-//! Gate: cosine > 0.99 AND Pearson > 0.99. Env-gated on `CHRONOS2_WEIGHTS` + the
+//! Gate: cosine > 0.99 AND Pearson > 0.99. Needs `--input chronos2-weights=PATH` + the
 //! golden dump from `tools/goldens/chronos2_dump_kf_reference.py`; skips otherwise.
 
 use chronos2::Chronos2;
@@ -34,10 +34,7 @@ fn pearson(a: &[f32], b: &[f32]) -> f32 {
 
 #[brain_testutil::test]
 fn known_future_forward_matches_the_reference() {
-    let Ok(weights) = std::env::var("CHRONOS2_WEIGHTS") else {
-        brain_testutil::skip("CHRONOS2_WEIGHTS unset");
-        return;
-    };
+    let Some(weights) = crate::weights() else { return };
     if brain_testutil::gpu_tests_skipped() {
         return;
     }
