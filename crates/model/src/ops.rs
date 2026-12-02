@@ -819,6 +819,17 @@ impl Weight {
         }
     }
 
+    /// An `[n, k]` FP8 weight held as stored: its `fmt` codes and the f32 scale of each `block`-sized tile, on the
+    /// device.
+    pub fn from_stored_fp8(fmt: crate::fp8::Fp8Format, w: DeviceBuffer, s: DeviceBuffer, n: u32, k: u32, block: u32) -> Weight {
+        Weight::FP8 { w, s, n, k, fmt, block }
+    }
+
+    /// An `[n, k]` MXFP4 weight held as stored: its packed codes and their block scales, on the device.
+    pub fn from_stored_mxfp4(w: DeviceBuffer, s: DeviceBuffer, n: u32, k: u32) -> Weight {
+        Weight::Micro { w, s, n, k, kind: MicroScaled::Mxfp4, global: 1.0 }
+    }
+
     /// Whether this is a dense f32 weight (one f32 buffer, no scales).
     pub fn is_dense_f32(&self) -> bool {
         matches!(self, Weight::F32 { .. })

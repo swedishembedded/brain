@@ -64,7 +64,7 @@ use model::index_share::{CandidateRole, LayerRoles, Producer, SharedState, Slot}
 use model::kv_compress::{compressed_len, gated_pool_step};
 use model::lightning_index::{self as lix, CandidateBlocks, IndexIds, IndexerShape, Span};
 use model::mhc::{self, MhcIds, MhcShape, MixerWeights, PreGains};
-use model::ops::{stored_gemv_step, MicroScaled, Weight};
+use model::ops::{stored_gemv_step, Weight};
 use model::moe::{router_fwd_biased, shared_expert_fwd_glu, shared_expert_fwd_glu_by, MoeIds, MoeShape, RouterBias, RouterKind, SharedExpertIds, SharedExpertScratch};
 use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWindow};
 use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as AttnNumerics, SparseShape};
@@ -335,9 +335,9 @@ impl DevPacked {
     fn weight(&self) -> Weight {
         let (w, s, n, k) = (self.w.clone(), self.sc.clone(), self.n as u32, self.k as u32);
         if self.fp4 {
-            Weight::Micro { w, s, n, k, kind: MicroScaled::Mxfp4, global: 1.0 }
+            Weight::from_stored_mxfp4(w, s, n, k)
         } else {
-            Weight::FP8 { w, s, n, k, fmt: Fp8Format::E4M3, block: self.block as u32 }
+            Weight::from_stored_fp8(Fp8Format::E4M3, w, s, n, k, self.block as u32)
         }
     }
 }
