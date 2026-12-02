@@ -7,12 +7,17 @@
 //! BF16, F32). The coverage is two-way and checked when the checkpoint is opened: a stored tensor the manifest does not
 //! name is refused, and so is a manifest tensor the index lacks.
 //!
-//! Decoding is per tensor and on demand. [`Weights::open`] maps the shards and decodes nothing; [`Weights::get`]
-//! decodes a parameter the first time it is asked for and keeps it; [`Weights::take`] decodes one without keeping it
-//! (a routed expert, used once per forward); [`Weights::rows`] gathers rows of an fp8 row table straight from the
-//! memory map (the release's Engram tables are 98 GB each and are never decoded whole). So a forward over the first
-//! layers of the release holds only what those layers touch. [`Weights::load`] decodes everything, which suits the tiny
-//! reference configuration and nothing larger.
+//! Decoding is per tensor and on demand. [`Weights::open`] reads the shard headers and decodes nothing;
+//! [`Weights::get`] decodes a parameter the first time it is asked for and keeps it; [`Weights::take`] decodes one
+//! without keeping it (a routed expert, used once per forward); [`Weights::rows`] gathers rows of an fp8 row table (the
+//! release's Engram tables are 98 GB each and are never decoded whole). So a forward over the first layers of the
+//! release holds only what those layers touch. [`Weights::load`] decodes everything, which suits the tiny reference
+//! configuration and nothing larger.
+//!
+//! How the stored bytes are read is [`Reads`]: by default each tensor (or Engram row) is read as its exact byte range
+//! with positioned reads ([`checkpoint::pio::RangeReader`], direct where the file system allows), so a forward that
+//! touches 18 MB of a 10 GB shard reads 18 MB; [`Reads::Mapped`] faults them through the shard maps instead, whose
+//! readahead reads about three times the bytes used when the slices are sparse (knowledge 651).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -21,19 +26,47 @@ use std::sync::OnceLock;
 
 use checkpoint::mmap::MmapSafetensors;
 use checkpoint::packed::codec::{CodecRegistry, Tile};
+use checkpoint::pio::{RangeBytes, RangeReader, ReadMode};
 use model::engram::Fp8RowTable;
 
 use crate::config::Deepseek41Config;
 use crate::manifest::{Manifest, Parameter, StoredDtype, StoredTensor};
 
-/// A parameter's stored bytes in a form a device decode reads directly (`weight_decode`'s fp8 tile and MXFP4 tiers),
-/// borrowed from the shard map.
+/// How a checkpoint's stored bytes are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    /// Faulted through the shard memory maps (readahead included).
+    Mapped,
+    /// Exact byte ranges with positioned reads, through the page cache, the files advised random access.
+    Buffered,
+    /// Exact byte ranges (to the file system's alignment blocks) with direct reads that bypass the page cache, where
+    /// the file system allows them; [`Reads::Buffered`] where it does not.
+    Direct,
+}
+
+/// Stored bytes: borrowed from a shard map, or read into a buffer.
+pub enum Bytes<'a> {
+    Mapped(&'a [u8]),
+    Read(RangeBytes),
+}
+
+impl std::ops::Deref for Bytes<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Mapped(b) => b,
+            Bytes::Read(b) => b,
+        }
+    }
+}
+
+/// A parameter's stored bytes in a form a device decode reads directly (`weight_decode`'s fp8 tile and MXFP4 tiers).
 pub enum Packed<'a> {
     /// E4M3 `[n, k]`, one scale per `block x block` tile, `[ceil(n / block), ceil(k / block)]` (decoded to f32 here:
     /// powers of two, exact).
-    Fp8Tiles { n: usize, k: usize, block: usize, payload: &'a [u8], scales: Vec<f32> },
+    Fp8Tiles { n: usize, k: usize, block: usize, payload: Bytes<'a>, scales: Vec<f32> },
     /// E2M1 `[n, k]`, two codes per byte (the first in the low nibble), one E8M0 scale byte per 32 codes of a row.
-    Mxfp4 { n: usize, k: usize, payload: &'a [u8], scales: &'a [u8] },
+    Mxfp4 { n: usize, k: usize, payload: Bytes<'a>, scales: Bytes<'a> },
 }
 
 /// A checkpoint opened through the manifest, decoded per parameter (`<module>.weight`, `layers.<l>.hc_attn_fn`, ...).
@@ -41,6 +74,8 @@ pub struct Weights {
     manifest: Manifest,
     weight_map: BTreeMap<String, String>,
     shards: HashMap<String, MmapSafetensors>,
+    /// One range reader per shard (absent for [`Reads::Mapped`]).
+    readers: HashMap<String, RangeReader>,
     /// Parameter name -> index into `manifest.params()`.
     params: HashMap<String, usize>,
     /// Decoded parameters kept by [`Weights::get`], one cell per manifest parameter.
@@ -59,8 +94,14 @@ struct IndexFile {
 
 impl Weights {
     /// Open the checkpoint directory `dir` (`model.safetensors.index.json` and its shards, or a single
-    /// `model.safetensors`) for `cfg`: shards mapped, coverage checked both ways, nothing decoded.
+    /// `model.safetensors`) for `cfg`: headers read, coverage checked both ways, nothing decoded; stored bytes read as
+    /// exact ranges ([`Reads::Direct`]).
     pub fn open(dir: &Path, cfg: &Deepseek41Config) -> Result<Weights, String> {
+        Weights::open_with(dir, cfg, Reads::Direct)
+    }
+
+    /// [`Weights::open`], reading stored bytes as `reads` says.
+    pub fn open_with(dir: &Path, cfg: &Deepseek41Config, reads: Reads) -> Result<Weights, String> {
         let manifest = Manifest::from_config(cfg)?;
         let index = dir.join("model.safetensors.index.json");
         let weight_map: BTreeMap<String, String> = if index.is_file() {
@@ -90,9 +131,21 @@ impl Weights {
         if let Some(t) = manifest.stored().find(|t| !weight_map.contains_key(&t.name)) {
             return Err(format!("{}: missing from the checkpoint", t.name));
         }
+        let mode = match reads {
+            Reads::Mapped => None,
+            Reads::Buffered => Some(ReadMode::Buffered),
+            Reads::Direct => Some(ReadMode::Direct),
+        };
+        let mut readers = HashMap::new();
+        if let Some(mode) = mode {
+            for file in shards.keys() {
+                let path = dir.join(file);
+                readers.insert(file.clone(), RangeReader::open(&path, mode).map_err(|e| format!("{}: {e}", path.display()))?);
+            }
+        }
         let params = manifest.params().iter().enumerate().map(|(i, p)| (p.descriptor.name.clone(), i)).collect();
         let decoded = (0..manifest.params().len()).map(|_| OnceLock::new()).collect();
-        Ok(Weights { manifest, weight_map, shards, params, decoded, codecs: CodecRegistry::reference(), read: AtomicU64::new(0) })
+        Ok(Weights { manifest, weight_map, shards, readers, params, decoded, codecs: CodecRegistry::reference(), read: AtomicU64::new(0) })
     }
 
     /// [`Weights::open`], then decode every parameter.
@@ -110,14 +163,26 @@ impl Weights {
     }
 
     /// The stored bytes of `t`, its dtype and shape checked against the shard header.
-    fn bytes_of(&self, t: &StoredTensor) -> Result<&[u8], String> {
+    fn bytes_of(&self, t: &StoredTensor) -> Result<Bytes<'_>, String> {
+        self.range_of(t, 0..t.bytes() as usize)
+    }
+
+    /// Bytes `bytes` of `t`'s stored bytes, its dtype and shape checked against the shard header.
+    fn range_of(&self, t: &StoredTensor, bytes: std::ops::Range<usize>) -> Result<Bytes<'_>, String> {
         let file = self.weight_map.get(&t.name).ok_or_else(|| format!("{}: missing from the checkpoint", t.name))?;
         let st = &self.shards[file];
         let (dtype, shape) = (st.dtype(&t.name).unwrap_or(""), st.shape(&t.name).unwrap_or(&[]));
         if dtype != t.dtype.safetensors() || shape.iter().map(|&d| d as u64).ne(t.shape.iter().copied()) {
             return Err(format!("{}: stored as {dtype} {shape:?}, the manifest expects {} {:?}", t.name, t.dtype.safetensors(), t.shape));
         }
-        st.raw_range(&t.name, 0..t.bytes() as usize).ok_or_else(|| format!("{}: byte range unreadable", t.name))
+        let unreadable = || format!("{}: byte range {bytes:?} unreadable", t.name);
+        match self.readers.get(file) {
+            None => st.raw_range(&t.name, bytes.clone()).map(Bytes::Mapped).ok_or_else(unreadable),
+            Some(r) => {
+                let at = st.file_range(&t.name, bytes.clone()).ok_or_else(unreadable)?;
+                r.read(at).map(Bytes::Read).map_err(|e| format!("{}: {e}", unreadable()))
+            }
+        }
     }
 
     fn decode(&self, p: &Parameter) -> Result<Vec<f32>, String> {
@@ -130,7 +195,8 @@ impl Weights {
         let n = desc.shape.iter().product::<u64>();
         self.read.fetch_add(payload.len() as u64 + scales.iter().map(|s| s.len() as u64).sum::<u64>(), Ordering::Relaxed);
         let mut out = Vec::with_capacity(n as usize);
-        self.codecs.decoder(&desc.encoding)?.decode_tile(desc, &Tile { elems: 0..n, payload, scales }, &mut out)?;
+        let tile = Tile { elems: 0..n, payload: &payload, scales: scales.iter().map(|s| &s[..]).collect() };
+        self.codecs.decoder(&desc.encoding)?.decode_tile(desc, &tile, &mut out)?;
         if out.len() as u64 != n {
             return Err(format!("{}: decoded {} values, expected {n}", desc.name, out.len()));
         }
@@ -173,29 +239,96 @@ impl Weights {
         slots.into_iter().map(|s| s.into_inner().expect("every name decoded")).collect()
     }
 
+    /// Whether `name` is stored as fp8 tiles or MXFP4 ([`Weights::packed`] returns its bytes), without reading it.
+    pub fn is_packed(&self, name: &str) -> bool {
+        self.param(name).is_ok_and(|(_, p)| self.packed_layout(p).is_some())
+    }
+
+    /// `(n, k, fp8 tile block)` of a parameter stored as fp8 tiles (`Some(block)`) or MXFP4 (`None`).
+    fn packed_layout(&self, p: &Parameter) -> Option<(usize, usize, Option<usize>)> {
+        let (Some(sc), &[n, k]) = (&p.scale, &p.descriptor.shape[..]) else { return None };
+        if sc.dtype != StoredDtype::F8E8M0 || sc.shape.len() != 2 {
+            return None;
+        }
+        let (n, k) = (n as usize, k as usize);
+        let (s0, s1) = (sc.shape[0] as usize, sc.shape[1] as usize);
+        match p.payload.dtype {
+            StoredDtype::F8E4M3 if p.payload.shape == [n as u64, k as u64] => {
+                [32usize, 64, 128].into_iter().find(|&b| n.div_ceil(b) == s0 && k.div_ceil(b) == s1).map(|b| (n, k, Some(b)))
+            }
+            StoredDtype::I8 if p.payload.shape == [n as u64, k as u64 / 2] && k.is_multiple_of(32) && s0 == n && s1 == k / 32 => Some((n, k, None)),
+            _ => None,
+        }
+    }
+
     /// The stored bytes of `name` when they are fp8 tiles or MXFP4 (`None` for any other storage: decode it with
     /// [`Weights::take`]). Counted as read.
     pub fn packed(&self, name: &str) -> Result<Option<Packed<'_>>, String> {
         let (_, p) = self.param(name)?;
-        let (Some(sc), &[n, k]) = (&p.scale, &p.descriptor.shape[..]) else { return Ok(None) };
-        if sc.dtype != StoredDtype::F8E8M0 || sc.shape.len() != 2 {
-            return Ok(None);
-        }
-        let (n, k) = (n as usize, k as usize);
-        let (s0, s1) = (sc.shape[0] as usize, sc.shape[1] as usize);
-        let packed = match p.payload.dtype {
-            StoredDtype::F8E4M3 if p.payload.shape == [n as u64, k as u64] => {
-                let Some(block) = [32usize, 64, 128].into_iter().find(|&b| n.div_ceil(b) == s0 && k.div_ceil(b) == s1) else { return Ok(None) };
+        let (Some((n, k, block)), Some(sc)) = (self.packed_layout(p), &p.scale) else { return Ok(None) };
+        let packed = match block {
+            Some(block) => {
                 let scales = self.bytes_of(sc)?.iter().map(|&b| if b == 0 { f32::from_bits(0x0040_0000) } else { f32::from_bits(u32::from(b) << 23) }).collect();
                 Packed::Fp8Tiles { n, k, block, payload: self.bytes_of(&p.payload)?, scales }
             }
-            StoredDtype::I8 if p.payload.shape == [n as u64, k as u64 / 2] && k.is_multiple_of(32) && s0 == n && s1 == k / 32 => {
-                Packed::Mxfp4 { n, k, payload: self.bytes_of(&p.payload)?, scales: self.bytes_of(sc)? }
-            }
-            _ => return Ok(None),
+            None => Packed::Mxfp4 { n, k, payload: self.bytes_of(&p.payload)?, scales: self.bytes_of(sc)? },
         };
         self.read.fetch_add(p.payload.bytes() + sc.bytes(), Ordering::Relaxed);
         Ok(Some(packed))
+    }
+
+    /// [`Weights::packed`] of every name, read on up to `threads` threads, each handed to `each` (on the calling
+    /// thread, in the order the reads finish) with its index in `names`: the caller uploads one while the others are
+    /// still being read. A name not stored packed is handed over as `None`.
+    pub fn packed_each<'s>(&'s self, names: &[String], threads: usize, mut each: impl FnMut(usize, Option<Packed<'s>>) -> Result<(), String>) -> Result<(), String> {
+        let next = AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|sc| {
+            for _ in 0..threads.clamp(1, names.len().max(1)) {
+                let tx = tx.clone();
+                let next = &next;
+                sc.spawn(move || loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(name) = names.get(i) else { break };
+                    if tx.send((i, self.packed(name))).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(tx);
+            let mut first_err = None;
+            for (i, r) in rx {
+                if first_err.is_some() {
+                    continue;
+                }
+                if let Err(e) = r.and_then(|p| each(i, p)) {
+                    // stop handing out work; the reads already started finish and are dropped
+                    next.store(names.len(), Ordering::Relaxed);
+                    first_err = Some(e);
+                }
+            }
+            first_err.map_or(Ok(()), Err)
+        })
+    }
+
+    /// Bytes asked of the file system by the exact-range reads so far (alignment blocks included; 0 with
+    /// [`Reads::Mapped`], whose reads the kernel makes).
+    pub fn bytes_requested(&self) -> u64 {
+        self.readers.values().map(RangeReader::requested).sum()
+    }
+
+    /// How stored bytes are read: [`Reads::Direct`] only where every shard accepted direct reads.
+    pub fn reads(&self) -> Reads {
+        match self.readers.values().map(RangeReader::mode).reduce(|a, b| if a == b { a } else { ReadMode::Buffered }) {
+            None => Reads::Mapped,
+            Some(ReadMode::Direct) => Reads::Direct,
+            Some(ReadMode::Buffered) => Reads::Buffered,
+        }
+    }
+
+    /// Stored bytes (payload and scales) of `name`, unread.
+    pub fn stored_bytes(&self, name: &str) -> u64 {
+        self.param(name).map_or(0, |(_, p)| p.payload.bytes() + p.scale.as_ref().map_or(0, |s| s.bytes()))
     }
 
     /// Stored bytes (payloads and scales) decoded or gathered from the shards so far: the checkpoint bytes a forward
@@ -215,11 +348,14 @@ impl Weights {
         let row = |id: i64| u64::try_from(id).ok().filter(|&r| r < rows).ok_or_else(|| format!("{name}: row {id} outside its {rows} rows"));
         match (self.decoded[i].get(), &p.scale) {
             (None, Some(s)) if p.payload.dtype == StoredDtype::F8E4M3 && s.shape.len() == 2 && s.shape[0] == rows && s.shape[1] > 0 && (cols as u64).is_multiple_of(s.shape[1]) => {
-                let table = Fp8RowTable::new(self.bytes_of(&p.payload)?, self.bytes_of(s)?, rows, cols, cols / s.shape[1] as usize)?;
+                let nb = s.shape[1] as usize;
+                // each row's e4m3 payload and its scales, as their own byte ranges (a table is far larger than what
+                // a batch touches)
                 for (k, &id) in ids.iter().enumerate() {
-                    table.decode_row(row(id)?, &mut out[k * cols..(k + 1) * cols])?;
+                    let r = row(id)? as usize;
+                    let (wb, sb) = (self.range_of(&p.payload, r * cols..(r + 1) * cols)?, self.range_of(s, r * nb..(r + 1) * nb)?);
+                    Fp8RowTable::new(&wb, &sb, 1, cols, cols / nb)?.decode_row(0, &mut out[k * cols..(k + 1) * cols])?;
                 }
-                // a row's e4m3 payload and its scales
                 self.read.fetch_add(ids.len() as u64 * (cols as u64 + s.shape[1]), Ordering::Relaxed);
             }
             _ => {

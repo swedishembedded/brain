@@ -23,11 +23,15 @@
 //! gate (which routed experts to decode and bind) and, at the end, the last row's logits. Stage taps, when asked for,
 //! read their buffers (a debugging and parity path; without a tap nothing else is read).
 //!
-//! Weights stream: a layer's dense parameters are uploaded when the layer runs (fp8 tiles as stored, decoded on the
-//! device by `weight_decode`; bf16/f32 ones decoded on the host, in parallel), then dropped unless
-//! [`Model::set_resident_budget`] leaves room to keep them on the device; routed experts are uploaded as stored (MXFP4)
-//! when the router selects them, decoded on the device, in batches, and dropped after. The decoded weights are
-//! f32: the device fp8 GEMMs (`Gpu::fp8_linear_step`) take bf16 or e4m3-group-128 activations, which the reference's fp32 activations are not.
+//! Weights stream: a layer's dense parameters are read while the layer before it runs (a prefetch thread) and uploaded
+//! when the layer runs (fp8 tiles as stored, decoded on the device by `weight_decode`; bf16/f32 ones decoded on the
+//! host, in parallel), then dropped unless [`Model::set_resident_budget`] leaves room to keep them on the device, as
+//! stored (decoded again on each use). Routed experts are read when the router selects them (in parallel, each handed
+//! on as its read finishes), uploaded as stored (MXFP4), decoded on the device and run in expert order, and kept on the
+//! device across calls when [`Model::set_expert_cache`] gives them room (keyed by layer and expert, evicted by
+//! [`ExpertEviction`]). The Engram rows a call needs are read at its start, on their own thread. The decoded weights
+//! are f32: the device fp8 GEMMs (`Gpu::fp8_linear_step`) take bf16 or e4m3-group-128 activations, which the
+//! reference's fp32 activations are not.
 //!
 //! One prefill chunk from position 0, then single-token decode steps: the reference supports nothing else (its
 //! compressor, indexer and window decode branches assume one token).
@@ -135,11 +139,156 @@ struct Kern {
     index: IndexIds,
 }
 
-/// One layer's dense weights on the device, by parameter name (plus the derived `gate.bias_sets` and
-/// `engram.gate_w`).
+/// One layer's dense weights on the device as f32, by parameter name (plus the derived `gate.bias_sets` and
+/// `engram.gate_w`), for one call.
 struct LayerWeights {
     bufs: HashMap<String, DeviceBuffer>,
+}
+
+/// A weight as stored (fp8 tiles or MXFP4) on the device, decoded into f32 by `weight_decode` where it is used.
+struct DevPacked {
+    fp4: bool,
+    n: usize,
+    k: usize,
+    block: usize,
+    w: DeviceBuffer,
+    sc: DeviceBuffer,
     bytes: u64,
+}
+
+/// One layer's dense weights on the device in the form they are kept between calls: fp8-tile ones as stored (decoded
+/// per call), the others and the derived ones as f32.
+struct ResidentLayer {
+    packed: Vec<(String, DevPacked)>,
+    plain: HashMap<String, DeviceBuffer>,
+    bytes: u64,
+}
+
+/// One layer's dense weights read on the host (by a prefetch thread): the packed ones as stored, the others decoded,
+/// the derived ones computed.
+struct HostLayer<'w> {
+    packed: Vec<(String, Packed<'w>)>,
+    plain: Vec<(String, Vec<f32>)>,
+}
+
+/// Layer `l`'s dense parameter names: everything but the routed experts and the Engram table.
+fn dense_names(w: &Weights, l: usize) -> Vec<String> {
+    let pre = format!("layers.{l}.");
+    w.names().filter(|n| n.starts_with(&pre) && !n.contains(".ffn.experts.") && !n.contains(".engram.embed.")).cloned().collect()
+}
+
+/// Read layer `l`'s dense weights from storage on the host, on up to `threads` threads (no device work: a prefetch
+/// thread runs it while the layer before computes).
+fn fetch_layer<'w>(w: &'w Weights, cfg: &Deepseek41Config, l: usize, threads: usize) -> Result<HostLayer<'w>, String> {
+    let (pk_names, host_names): (Vec<String>, Vec<String>) = dense_names(w, l).into_iter().partition(|n| w.is_packed(n));
+    let mut slots: Vec<Option<Packed<'w>>> = (0..pk_names.len()).map(|_| None).collect();
+    w.packed_each(&pk_names, threads, |i, p| {
+        slots[i] = p;
+        Ok(())
+    })?;
+    let packed = pk_names.into_iter().zip(slots).map(|(n, p)| p.map(|p| (n.clone(), p)).ok_or_else(|| format!("{n}: not stored packed"))).collect::<Result<Vec<_>, String>>()?;
+    let mut plain: Vec<(String, Vec<f32>)> = host_names.iter().cloned().zip(w.take_many(&host_names, threads)?).collect();
+    let get = |plain: &[(String, Vec<f32>)], name: &str| -> Result<Vec<f32>, String> {
+        match plain.iter().find(|(n, _)| n == name) {
+            Some((_, v)) => Ok(v.clone()),
+            None => w.take(name),
+        }
+    };
+    let f = |s: &str| format!("layers.{l}.ffn.{s}");
+    let mut bias = get(&plain, &f("gate.bias"))?;
+    bias.extend_from_slice(&get(&plain, &f("gate.bias_vl"))?);
+    plain.push((f("gate.bias_sets"), bias));
+    if cfg.engram_table(l as u32).is_some() {
+        let e = |s: &str| format!("layers.{l}.engram.{s}");
+        let gw: Vec<f32> = get(&plain, &e("q_weight"))?.iter().zip(&get(&plain, &e("k_weight"))?).map(|(a, b)| a * b).collect();
+        plain.push((e("gate_w"), gw));
+    }
+    Ok(HostLayer { packed, plain })
+}
+
+/// Which cached expert [`Model::set_expert_cache`] evicts to make room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpertEviction {
+    /// The least recently used.
+    Lru,
+    /// The least often used (ties: the least recently used).
+    Lfu,
+}
+
+/// What the routed-expert cache has done since it was last reset ([`Model::expert_cache_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExpertCacheStats {
+    /// Selected experts (per layer and call) found on the device.
+    pub hits: u64,
+    /// Selected experts read from storage.
+    pub misses: u64,
+    /// Experts dropped to make room.
+    pub evictions: u64,
+    /// Experts and bytes on the device now.
+    pub entries: usize,
+    pub bytes: u64,
+}
+
+/// Routed experts kept on the device as stored, keyed by `(layer, expert)`.
+struct ExpertCache {
+    budget: u64,
+    eviction: ExpertEviction,
+    map: HashMap<(usize, usize), CachedExpert>,
+    used: u64,
+    /// Advanced once per MoE call; an entry used in the current call is never evicted.
+    clock: u64,
+    stats: ExpertCacheStats,
+}
+
+struct CachedExpert {
+    w: Rc<[DevPacked; 3]>,
+    last: u64,
+    uses: u64,
+}
+
+impl ExpertCache {
+    fn get(&mut self, key: (usize, usize)) -> Option<Rc<[DevPacked; 3]>> {
+        let clock = self.clock;
+        let e = self.map.get_mut(&key)?;
+        e.last = clock;
+        e.uses += 1;
+        Some(e.w.clone())
+    }
+
+    /// Keep `w` if it fits the budget once unprotected entries are evicted.
+    fn insert(&mut self, key: (usize, usize), w: Rc<[DevPacked; 3]>) {
+        let bytes: u64 = w.iter().map(|p| p.bytes).sum();
+        if bytes > self.budget {
+            return;
+        }
+        while self.used + bytes > self.budget {
+            let victim = match self.eviction {
+                ExpertEviction::Lru => self.map.iter().filter(|(_, e)| e.last != self.clock).min_by_key(|(_, e)| e.last),
+                ExpertEviction::Lfu => self.map.iter().filter(|(_, e)| e.last != self.clock).min_by_key(|(_, e)| (e.uses, e.last)),
+            };
+            let Some((&k, _)) = victim else { return };
+            let e = self.map.remove(&k).expect("victim present");
+            self.used -= e.w.iter().map(|p| p.bytes).sum::<u64>();
+            self.stats.evictions += 1;
+        }
+        self.used += bytes;
+        self.map.insert(key, CachedExpert { w, last: self.clock, uses: 1 });
+    }
+
+    /// Evict down to the budget (after it shrank).
+    fn shrink(&mut self) {
+        self.clock += 1;
+        while self.used > self.budget {
+            let victim = match self.eviction {
+                ExpertEviction::Lru => self.map.iter().min_by_key(|(_, e)| e.last),
+                ExpertEviction::Lfu => self.map.iter().min_by_key(|(_, e)| (e.uses, e.last)),
+            };
+            let Some((&k, _)) = victim else { break };
+            let e = self.map.remove(&k).expect("victim present");
+            self.used -= e.w.iter().map(|p| p.bytes).sum::<u64>();
+            self.stats.evictions += 1;
+        }
+    }
 }
 
 impl LayerWeights {
@@ -198,8 +347,10 @@ pub struct Model<'g> {
     head: DeviceBuffer,
     norm: DeviceBuffer,
     /// Layers whose dense weights stay on the device between calls, within `budget` bytes.
-    resident: RefCell<HashMap<usize, Rc<LayerWeights>>>,
+    resident: RefCell<HashMap<usize, Rc<ResidentLayer>>>,
     budget: Cell<u64>,
+    /// Routed experts kept on the device between calls.
+    experts: RefCell<ExpertCache>,
     threads: usize,
     /// Bound to the `weight_decode` bindings the two tiers do not read.
     unused: DeviceBuffer,
@@ -444,13 +595,15 @@ impl<'g> Model<'g> {
             norm,
             resident: RefCell::new(HashMap::new()),
             budget: Cell::new(0),
+            experts: RefCell::new(ExpertCache { budget: 0, eviction: ExpertEviction::Lru, map: HashMap::new(), used: 0, clock: 0, stats: ExpertCacheStats::default() }),
             threads,
             unused: g.storage(1),
         })
     }
 
-    /// Keep layers' dense weights on the device between calls, up to `bytes` of them (first come, first kept); 0
-    /// (the default) streams every layer on every call. Routed experts always stream.
+    /// Keep layers' dense weights on the device between calls, up to `bytes` of them (first come, first kept; fp8
+    /// tiles as stored, decoded on each use); 0 (the default) streams every layer on every call. Routed experts are
+    /// [`Model::set_expert_cache`]'s.
     pub fn set_resident_budget(&self, bytes: u64) {
         self.budget.set(bytes);
         let mut r = self.resident.borrow_mut();
@@ -464,6 +617,40 @@ impl<'g> Model<'g> {
     /// Bytes of layer weights currently kept on the device.
     pub fn resident_bytes(&self) -> u64 {
         self.resident.borrow().values().map(|l| l.bytes).sum()
+    }
+
+    /// Keep routed experts the router selected on the device between calls, as stored, up to `bytes` of them,
+    /// evicting by `eviction` to make room; 0 (the default) reads every selected expert from storage on every call.
+    pub fn set_expert_cache(&self, bytes: u64, eviction: ExpertEviction) {
+        let mut c = self.experts.borrow_mut();
+        c.budget = bytes;
+        c.eviction = eviction;
+        c.shrink();
+    }
+
+    /// The routed-expert cache's counts since the last [`Model::reset_expert_cache_stats`], and what it holds now.
+    pub fn expert_cache_stats(&self) -> ExpertCacheStats {
+        let c = self.experts.borrow();
+        ExpertCacheStats { entries: c.map.len(), bytes: c.used, ..c.stats }
+    }
+
+    pub fn reset_expert_cache_stats(&self) {
+        self.experts.borrow_mut().stats = ExpertCacheStats::default();
+    }
+
+    /// Device bytes every layer's dense weights take when kept ([`Model::set_resident_budget`]): fp8 tiles as stored,
+    /// the rest as f32. A budget planner's figure; nothing is read.
+    pub fn dense_resident_bytes(&self) -> u64 {
+        let w = &self.w;
+        (0..self.layers)
+            .flat_map(|l| dense_names(w, l))
+            .map(|n| if w.is_packed(&n) { w.stored_bytes(&n) } else { w.shape(&n).map_or(0, |s| s.iter().product::<u64>()) * 4 })
+            .sum()
+    }
+
+    /// Device bytes one routed expert takes as stored (an [`Model::set_expert_cache`] entry).
+    pub fn expert_bytes(&self) -> u64 {
+        ["w1", "w3", "w2"].iter().map(|p| self.w.stored_bytes(&format!("layers.0.ffn.experts.0.{p}.weight"))).sum()
     }
 
     /// An empty sequence of at most `capacity` positions.
@@ -514,60 +701,64 @@ impl<'g> Model<'g> {
         buf
     }
 
-    /// Parameters `names` on the device as f32: fp8-tile and MXFP4 ones uploaded as stored and decoded there
-    /// (`weight_decode`, bit-equal to the host codec), the rest decoded on the host (in parallel) and uploaded.
-    fn upload_weights(&self, names: &[String]) -> Result<Vec<DeviceBuffer>, String> {
-        let g = self.g;
-        let mut out: Vec<Option<DeviceBuffer>> = vec![None; names.len()];
-        let mut host = Vec::new();
-        for (i, name) in names.iter().enumerate() {
-            let Some(pk) = self.w.packed(name)? else {
-                host.push(i);
-                continue;
-            };
-            let (kernel, n, k, block, cb, w, sc) = match pk {
-                Packed::Fp8Tiles { n, k, block, payload, scales } => (self.k.dec_fp8, n, k, block, k.div_ceil(block), self.bytes_buf(payload), g.storage_init("scales", &scales)),
-                Packed::Mxfp4 { n, k, payload, scales } => (self.k.dec_fp4, n, k, 32, k / 32, self.bytes_buf(payload), self.bytes_buf(scales)),
-            };
-            let dst = g.storage((n * k) as u64);
-            let p = [0, n as u32, k as u32, block as u32, cb as u32, 0, 0, 0];
-            g.submit(&[], &[g.step(kernel, &[&w, &sc, &self.unused, &self.unused, &dst], &p, (n * k) as u32)]);
-            out[i] = Some(dst);
+    /// A packed weight on the device as stored.
+    fn upload_packed(&self, pk: &Packed) -> DevPacked {
+        match pk {
+            Packed::Fp8Tiles { n, k, block, payload, scales } => {
+                DevPacked { fp4: false, n: *n, k: *k, block: *block, w: self.bytes_buf(payload), sc: self.g.storage_init("scales", scales), bytes: payload.len() as u64 + scales.len() as u64 * 4 }
+            }
+            Packed::Mxfp4 { n, k, payload, scales } => DevPacked { fp4: true, n: *n, k: *k, block: 32, w: self.bytes_buf(payload), sc: self.bytes_buf(scales), bytes: (payload.len() + scales.len()) as u64 },
         }
-        let host_names: Vec<String> = host.iter().map(|&i| names[i].clone()).collect();
-        for (&i, v) in host.iter().zip(self.w.take_many(&host_names, self.threads)?) {
-            out[i] = Some(g.storage_init(&names[i], &v));
-        }
-        Ok(out.into_iter().map(|b| b.expect("every weight uploaded")).collect())
     }
 
-    /// Layer `l`'s dense weights on the device: the kept copy, or decoded and uploaded now.
-    fn layer_weights(&self, l: usize) -> Result<Rc<LayerWeights>, String> {
-        if let Some(lw) = self.resident.borrow().get(&l) {
-            return Ok(lw.clone());
-        }
-        let pre = format!("layers.{l}.");
-        let names: Vec<String> = self.w.names().filter(|n| n.starts_with(&pre) && !n.contains(".ffn.experts.") && !n.contains(".engram.embed.")).cloned().collect();
-        let mut bufs: HashMap<String, DeviceBuffer> = names.iter().cloned().zip(self.upload_weights(&names)?).collect();
-        let mut bytes: u64 = names.iter().map(|n| self.w.shape(n).map_or(0, |s| s.iter().product::<u64>()) * 4).sum();
-        let mut put = |name: String, v: &[f32]| {
-            bytes += v.len() as u64 * 4;
-            bufs.insert(name.clone(), self.g.storage_init(&name, v));
+    /// The step decoding `p` into `dst` (`[n, k]` f32; `weight_decode`, bit-equal to the host codec).
+    fn decode_step(&self, p: &DevPacked, dst: &DeviceBuffer) -> Step {
+        let kernel = if p.fp4 { self.k.dec_fp4 } else { self.k.dec_fp8 };
+        let params = [0, p.n as u32, p.k as u32, p.block as u32, p.k.div_ceil(p.block) as u32, 0, 0, 0];
+        self.g.step(kernel, &[&p.w, &p.sc, &self.unused, &self.unused, dst], &params, (p.n * p.k) as u32)
+    }
+
+    /// `p` decoded into a new f32 buffer, the decode recorded on `run`.
+    fn decoded(&self, run: &mut Run, p: &DevPacked) -> DeviceBuffer {
+        let dst = self.g.storage((p.n * p.k) as u64);
+        run.push(self.decode_step(p, &dst));
+        dst
+    }
+
+    /// Layer `l`'s dense weights on the device for this call: the kept copy, else `host` (read ahead) or read now,
+    /// uploaded (and kept when the budget has room); packed ones decoded into f32 on `run`.
+    fn layer_weights(&self, run: &mut Run, l: usize, host: Option<HostLayer>) -> Result<LayerWeights, String> {
+        let kept = self.resident.borrow().get(&l).cloned();
+        let rl = match kept {
+            Some(rl) => rl,
+            None => {
+                let host = match host {
+                    Some(h) => h,
+                    None => fetch_layer(&self.w, &self.cfg, l, self.threads)?,
+                };
+                let packed: Vec<(String, DevPacked)> = host.packed.iter().map(|(n, p)| (n.clone(), self.upload_packed(p))).collect();
+                let plain: HashMap<String, DeviceBuffer> = host.plain.iter().map(|(n, v)| (n.clone(), self.g.storage_init(n, v))).collect();
+                let bytes = packed.iter().map(|(_, p)| p.bytes).sum::<u64>() + host.plain.iter().map(|(_, v)| v.len() as u64 * 4).sum::<u64>();
+                let rl = Rc::new(ResidentLayer { packed, plain, bytes });
+                if self.resident_bytes() + rl.bytes <= self.budget.get() {
+                    self.resident.borrow_mut().insert(l, rl.clone());
+                }
+                rl
+            }
         };
-        let f = |s: &str| format!("layers.{l}.ffn.{s}");
-        let mut bias = self.w.take(&f("gate.bias"))?;
-        bias.extend_from_slice(&self.w.take(&f("gate.bias_vl"))?);
-        put(f("gate.bias_sets"), &bias);
-        if self.cfg.engram_table(l as u32).is_some() {
-            let e = |s: &str| self.w.take(&format!("layers.{l}.engram.{s}"));
-            let gw: Vec<f32> = e("q_weight")?.iter().zip(&e("k_weight")?).map(|(a, b)| a * b).collect();
-            put(format!("layers.{l}.engram.gate_w"), &gw);
+        let mut bufs = rl.plain.clone();
+        for (name, p) in &rl.packed {
+            let dst = self.decoded(run, p);
+            bufs.insert(name.clone(), dst);
         }
-        let lw = Rc::new(LayerWeights { bufs, bytes });
-        if self.resident_bytes() + lw.bytes <= self.budget.get() {
-            self.resident.borrow_mut().insert(l, lw.clone());
-        }
-        Ok(lw)
+        Ok(LayerWeights { bufs })
+    }
+
+    /// The Engram table rows call `hash` needs, one list per Engram layer.
+    fn engram_ids(&self, ei: usize, hash: &[i64], s: usize) -> Vec<i64> {
+        let layout = self.layout.as_ref().expect("an Engram layer implies a hash layout");
+        let (cols, layers) = (layout.columns(), layout.layers.len());
+        (0..s).flat_map(|r| hash[(r * layers + ei) * cols..(r * layers + ei + 1) * cols].to_vec()).collect()
     }
 
     /// Run `tokens` (the whole prompt at position 0, or one token after it) and return the last position's logits.
@@ -609,41 +800,60 @@ impl<'g> Model<'g> {
         let pos_buf = run.positions(&pos);
         let mut shared_topk: SharedState<(Option<DeviceBuffer>, usize)> = SharedState::default();
         let mut shared_cand: SharedState<Option<DeviceBuffer>> = SharedState::default();
-        for l in 0..self.layers {
-            let lw = self.layer_weights(l)?;
-            let p = |what: &str| format!("layers.{l}.{what}");
-            if let Some(ei) = self.cfg.engram.iter().position(|e| e.layer as usize == l) {
-                x = self.engram(&mut run, &lw, l, ei, &x, &hash, s)?;
+        let (w, cfg, threads) = (&self.w, &self.cfg, self.threads);
+        let kept = |l: usize| self.resident.borrow().contains_key(&l);
+        std::thread::scope(|sc| -> Result<(), String> {
+            // the Engram rows depend on the token ids alone: read them all now, beside the first layers
+            let lookups: Vec<(String, Vec<i64>)> = self.cfg.engram.iter().enumerate().filter(|(_, e)| (e.layer as usize) < self.layers).map(|(ei, e)| (format!("layers.{}.engram.embed.weight", e.layer), self.engram_ids(ei, &hash, s))).collect();
+            let mut engram_rows = Some(sc.spawn(move || lookups.iter().map(|(name, ids)| w.rows(name, ids)).collect::<Vec<_>>()));
+            let mut rows: Vec<Result<Vec<f32>, String>> = Vec::new();
+            // the next streamed layer's dense weights are read while this one runs
+            let mut ahead = (!kept(0)).then(|| sc.spawn(move || fetch_layer(w, cfg, 0, threads)));
+            for l in 0..self.layers {
+                let host = ahead.take().map(|h| h.join().expect("prefetch thread")).transpose()?;
+                if l + 1 < self.layers && !kept(l + 1) {
+                    ahead = Some(sc.spawn(move || fetch_layer(w, cfg, l + 1, threads)));
+                }
+                let lw = self.layer_weights(&mut run, l, host)?;
+                let p = |what: &str| format!("layers.{l}.{what}");
+                if let Some(ei) = self.cfg.engram.iter().position(|e| e.layer as usize == l) {
+                    if let Some(h) = engram_rows.take() {
+                        rows = h.join().expect("engram row thread");
+                    }
+                    let e = std::mem::replace(&mut rows[ei], Err(format!("engram layer {l}: rows already used")));
+                    x = self.engram(&mut run, &lw, l, ei, &x, &hash, s, e.map_err(|e| format!("engram layer {l}: {e}"))?)?;
+                }
+                run.tap(&p("in.x"), &x, s * hc * d);
+                tap_pre(&mut run, &p("in.pre_mix"), &pre, s, hc, mix);
+                // attention sublayer
+                let amaps = self.mixer(&mut run, &lw, l, "attn", &x, s);
+                let u = g.storage((s * d) as u64);
+                run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &x, pre.gains(&self.hc), &u));
+                run.tap(&p("hc_pre_attn"), &u, s * d);
+                let a = run.rms(&u, lw.w(&p("attn_norm.weight")), s, d, self.eps);
+                run.tap(&p("attn_norm.out"), &a, s * d);
+                let fo = self.attention(&mut run, &lw, l, cache, &a, s, start, &pos_buf, &mut shared_topk, &mut shared_cand)?;
+                let y = g.storage((s * hc * d) as u64);
+                run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &x, &amaps, &y));
+                run.tap(&p("hc_post_attn"), &y, s * hc * d);
+                // FFN sublayer: its collapse reads the attention mixer's gains (the lag)
+                let fmaps = self.mixer(&mut run, &lw, l, "ffn", &y, s);
+                let u = g.storage((s * d) as u64);
+                run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &y, PreGains::maps(&self.hc, &amaps), &u));
+                run.tap(&p("hc_pre_ffn"), &u, s * d);
+                let a = run.rms(&u, lw.w(&p("ffn_norm.weight")), s, d, self.eps);
+                run.tap(&p("ffn_norm.out"), &a, s * d);
+                let fo = self.moe(&mut run, &lw, l, &a, s)?;
+                let xo = g.storage((s * hc * d) as u64);
+                run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &y, &fmaps, &xo));
+                x = xo;
+                pre = Pre::Maps(fmaps);
+                run.tap(&p("out.x"), &x, s * hc * d);
+                tap_pre(&mut run, &p("out.pre_mix"), &pre, s, hc, mix);
+                run.flush();
             }
-            run.tap(&p("in.x"), &x, s * hc * d);
-            tap_pre(&mut run, &p("in.pre_mix"), &pre, s, hc, mix);
-            // attention sublayer
-            let amaps = self.mixer(&mut run, &lw, l, "attn", &x, s);
-            let u = g.storage((s * d) as u64);
-            run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &x, pre.gains(&self.hc), &u));
-            run.tap(&p("hc_pre_attn"), &u, s * d);
-            let a = run.rms(&u, lw.w(&p("attn_norm.weight")), s, d, self.eps);
-            run.tap(&p("attn_norm.out"), &a, s * d);
-            let fo = self.attention(&mut run, &lw, l, cache, &a, s, start, &pos_buf, &mut shared_topk, &mut shared_cand)?;
-            let y = g.storage((s * hc * d) as u64);
-            run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &x, &amaps, &y));
-            run.tap(&p("hc_post_attn"), &y, s * hc * d);
-            // FFN sublayer: its collapse reads the attention mixer's gains (the lag)
-            let fmaps = self.mixer(&mut run, &lw, l, "ffn", &y, s);
-            let u = g.storage((s * d) as u64);
-            run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &y, PreGains::maps(&self.hc, &amaps), &u));
-            run.tap(&p("hc_pre_ffn"), &u, s * d);
-            let a = run.rms(&u, lw.w(&p("ffn_norm.weight")), s, d, self.eps);
-            run.tap(&p("ffn_norm.out"), &a, s * d);
-            let fo = self.moe(&mut run, &lw, l, &a, s)?;
-            let xo = g.storage((s * hc * d) as u64);
-            run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &y, &fmaps, &xo));
-            x = xo;
-            pre = Pre::Maps(fmaps);
-            run.tap(&p("out.x"), &x, s * hc * d);
-            tap_pre(&mut run, &p("out.pre_mix"), &pre, s, hc, mix);
-            run.flush();
-        }
+            Ok(())
+        })?;
         let z = g.storage((s * d) as u64);
         run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &x, pre.gains(&self.hc), &z));
         run.tap(&format!("layers.{}.final_hc_pre", self.layers - 1), &z, s * d);
@@ -679,16 +889,16 @@ impl<'g> Model<'g> {
 
     /// Engram memory `ei` writing into the stream before block `l`.
     #[allow(clippy::too_many_arguments)]
-    fn engram(&self, run: &mut Run, lw: &LayerWeights, l: usize, ei: usize, x: &DeviceBuffer, hash: &[i64], s: usize) -> Result<DeviceBuffer, String> {
+    /// `e` are the table rows of the call's hash ids ([`Model::engram_ids`]), read ahead.
+    fn engram(&self, run: &mut Run, lw: &LayerWeights, l: usize, ei: usize, x: &DeviceBuffer, hash: &[i64], s: usize, e: Vec<f32>) -> Result<DeviceBuffer, String> {
         let layout = self.layout.as_ref().expect("an Engram layer implies a hash layout");
         let (d, hc, hd) = (self.cfg.dim as usize, self.cfg.hc as usize, self.cfg.engram_head_dim as usize);
-        let (cols, layers) = (layout.columns(), layout.layers.len());
+        let cols = layout.columns();
         let p = |what: &str| format!("layers.{l}.engram.{what}");
         run.tap(&p("in.x"), x, s * hc * d);
-        let ids: Vec<i64> = (0..s).flat_map(|r| hash[(r * layers + ei) * cols..(r * layers + ei + 1) * cols].to_vec()).collect();
+        let ids = self.engram_ids(ei, hash, s);
         run.host(&p("hash_ids"), &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
         tap_split(run, &p("hash_ids"), &ids);
-        let e = self.w.rows(&p("embed.weight"), &ids).map_err(|e| format!("engram layer {l}: {e}"))?;
         if e.len() != ids.len() * hd {
             return Err(format!("engram layer {l}: table rows are not {hd} wide"));
         }
@@ -1012,23 +1222,61 @@ impl<'g> Model<'g> {
         let acc = run.upload("acc", &vec![0f32; s * d]);
         let tmp = g.storage((s * d) as u64);
         let (gu, up, h, hw, eo) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * d) as u64));
-        // only the selected experts, decoded in parallel and uploaded in batches (an unselected expert's rows are
-        // all zero-weighted, so skipping it changes nothing)
+        // only the selected experts (an unselected expert's rows are all zero-weighted, so skipping it changes
+        // nothing), run in expert order (the order the outputs are summed in): the cached ones at once, the others
+        // as their parallel reads arrive
         let mut chosen: Vec<usize> = ind.iter().map(|&e| e as usize).collect();
         chosen.sort_unstable();
         chosen.dedup();
-        for batch in chosen.chunks(self.threads.max(4)) {
-            let names: Vec<String> = batch.iter().flat_map(|e| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{e}.{p}.weight")))).collect();
-            let bufs = self.upload_weights(&names)?;
-            for (i, &e) in batch.iter().enumerate() {
-                let gw = GluWeights { gate_w: &bufs[3 * i], up_w: Some(&bufs[3 * i + 1]), down_w: &bufs[3 * i + 2], gate_off: 0, down_off: 0 };
-                let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
-                for st in expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant()) {
-                    run.push(st);
-                }
-                run.push(g.step(k.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
+        let (d1, d3, d2) = (g.storage((ff * d) as u64), g.storage((ff * d) as u64), g.storage((d * ff) as u64));
+        let run_expert = |run: &mut Run, e: usize, ws: &[DevPacked; 3]| {
+            for (p, dst) in ws.iter().zip([&d1, &d3, &d2]) {
+                run.push(self.decode_step(p, dst));
             }
+            let gw = GluWeights { gate_w: &d1, up_w: Some(&d3), down_w: &d2, gate_off: 0, down_off: 0 };
+            let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
+            for st in expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant()) {
+                run.push(st);
+            }
+            run.push(g.step(k.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
             run.flush();
+        };
+        let mut cache = self.experts.borrow_mut();
+        cache.clock += 1;
+        let mut ready: Vec<Option<Rc<[DevPacked; 3]>>> = chosen.iter().map(|&e| cache.get((l, e))).collect();
+        let missing: Vec<usize> = (0..chosen.len()).filter(|&i| ready[i].is_none()).collect();
+        cache.stats.hits += (chosen.len() - missing.len()) as u64;
+        cache.stats.misses += missing.len() as u64;
+        let mut next = 0;
+        let mut advance = |run: &mut Run, ready: &mut Vec<Option<Rc<[DevPacked; 3]>>>| {
+            while let Some(ws) = ready.get_mut(next).and_then(Option::take) {
+                run_expert(run, chosen[next], &ws);
+                next += 1;
+            }
+        };
+        advance(run, &mut ready);
+        let names: Vec<String> = missing.iter().flat_map(|&i| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{}.{p}.weight", chosen[i])))).collect();
+        let mut parts: Vec<Option<Packed>> = (0..names.len()).map(|_| None).collect();
+        self.w.packed_each(&names, self.threads, |j, pk| {
+            parts[j] = Some(pk.ok_or_else(|| format!("{}: a routed expert not stored as MXFP4", names[j]))?);
+            // an expert is uploaded once its three weights have arrived, and runs once those before it have
+            let m = j / 3;
+            let i = missing[m];
+            if parts[3 * m..3 * m + 3].iter().all(Option::is_some) {
+                let ws: [DevPacked; 3] = std::array::from_fn(|t| self.upload_packed(parts[3 * m + t].as_ref().expect("present")));
+                for part in &mut parts[3 * m..3 * m + 3] {
+                    *part = None;
+                }
+                let ws = Rc::new(ws);
+                cache.insert((l, chosen[i]), ws.clone());
+                ready[i] = Some(ws);
+                advance(run, &mut ready);
+            }
+            Ok(())
+        })?;
+        drop(cache);
+        if next != chosen.len() {
+            return Err(format!("layer {l}: {} of {} selected experts ran", next, chosen.len()));
         }
         let (out, mlp_out, unused) = (g.storage((s * d) as u64), g.storage((s * d) as u64), g.storage(s as u64));
         let scratch = SharedExpertScratch { gate_pre: &gu, up: &up, h: &h, mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
