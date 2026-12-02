@@ -50,9 +50,29 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   incl. the experts' `w2` input `q(w * h)` via the new `down_quant` of `expert_fwd_glu_weight_first` /
   `shared_expert_fwd_glu`) worst 9e-7. Host-orchestrated (router, experts and Engram gate are device steps): the
   parity assembly, not a served path.
-- Next: a device-resident forward with the same wiring (the shared ops' steps), the VL scenario (vision tower and
-  aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head (`mtp.*`, spec
-  goldens `spec.*`), streaming load of the release (Engram tables row-gathered from the map), serving.
+- DS-33 done (GPU ladder rung 1, first layers): the release's first 4 layers (window-only 0-1, Engram layer 1, the
+  first KV/index source 2 at ratio 2, the reuse layer 3) plus the final collapse, norm and head on their output, on
+  real weights, against the reference. `tools/goldens/deepseek41_dump_reference_real.py` runs the reference's own
+  modules (the tiny dump's kernel stand-in and hooks) with `n_layers=4`, weights read per tensor and transformed as
+  `convert.py` does, the Engram table memory-mapped, routed experts loaded when the router selects them (86/71/68/62
+  of 384 per layer); 6,682 taps, 151 self-checks, 8.9 GB read, peak RSS 18.6 GiB, 2-7 min on 16-32 CPU threads
+  (goldens in scratch, not in git: `golden/deepseek41-real` under the testdata root). Brain: `Weights::open` maps the
+  shards and decodes per tensor on first use (`take` for experts, `rows` gathers fp8 Engram rows from the map),
+  `Model::new(.., layers)` runs the first `layers` blocks and uploads routed experts only when selected.
+  `tests/it/forward_real.rs` (skips visibly without the release or the goldens) over prefill (19 tokens) + 6 decode
+  steps on one A100: fp32 run 1,265 taps, every one within 2.2e-5 of its maximum (worst `hc_pre_ffn`; logits 8.2e-6),
+  router choices (100 rows), index lists, masks, Engram row ids (split `.hi`/`.lo`, past f32's exact integers) and
+  greedy tokens exact, smallest router margin 6.0e-5. Quant run (every reference fake-quant): code flips at inputs
+  within f32 noise of a rounding midpoint cascade into router choices (21 of 100 rows) and logits (cosine 0.986),
+  exactly as the reference does to itself with its embedding moved by up to 32 ulps (`--perturb-ulps 32`, brain's fp32
+  noise level: the same 21 rows, logits cosine 0.984; per family brain/reference ratio median 0.99, worst 2.1); gated
+  at 4x that envelope with lists exact (knowledge 632). Load + wire 3-5 s, prefill 20-50 s (host-orchestrated), decode
+  2.2-3.7 s per token; host peak RSS 17.8 GiB (8.0 GiB decoded f32 weights kept, the rest mapped shard pages), device
+  peak 0.69 GiB.
+- Next: a device-resident forward with the same wiring (the shared ops' steps), all 40 layers streamed (a window of
+  layers resident, decoded weights dropped after use) with the head's logits against the reference, the VL scenario
+  (vision tower and aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head
+  (`mtp.*`, spec goldens `spec.*`), serving.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
   510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
 - Parameters (fp4 counted unpacked, scales excluded): text backbone 551,566,180,464 (routed experts
