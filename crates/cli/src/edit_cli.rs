@@ -50,6 +50,10 @@ brain edit BASE --associations FILE --score --out DIR
                      a converged association stops early).
   --rows N           sequences per batch (default 16): more keeps the card
                      busier on many associations, at the price of memory.
+  --hold fp32|bf16   how the frozen base is held: every weight in fp32, or
+                     the weights the edit never writes in bf16 with the edited
+                     projections in fp32 (default: fp32 when it fits the
+                     card, else bf16).
   --target-margin P  the probability every target token of the prompt and of
                      each phrasing must reach before an insertion's search
                      stops (default 0.9).
@@ -97,6 +101,7 @@ struct Args {
     target_margin: Option<f64>,
     rows: Option<u32>,
     relation_subjects: Option<usize>,
+    hold: Option<brain::BaseHold>,
     models_dir: Option<String>,
     merge: bool,
     donor: Option<String>,
@@ -133,6 +138,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--rows" => a.rows = Some(number(&need(&mut i, "--rows")?, "--rows")?),
             "--relation-subjects" => a.relation_subjects = Some(number(&need(&mut i, "--relation-subjects")?, "--relation-subjects")?),
             "--target-margin" => a.target_margin = Some(number(&need(&mut i, "--target-margin")?, "--target-margin")?),
+            "--hold" => a.hold = Some(brain::BaseHold::from_name(&need(&mut i, "--hold")?).map_err(|e| format!("--hold: {e}"))?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
             "--score" => a.score = true,
@@ -192,6 +198,9 @@ fn editor(a: &Args) -> brain::ModelEditor {
     }
     if let Some(n) = a.relation_subjects {
         e = e.relation_subjects(n);
+    }
+    if let Some(h) = a.hold {
+        e = e.hold(h);
     }
     if let Some(d) = &a.models_dir {
         e = e.models_dir(d.clone());
@@ -366,6 +375,8 @@ mod tests {
         let sc = parse(&s(&["b", "--associations", "f.jsonl", "--score", "--relation-subjects", "0", "--out", "o"])).unwrap();
         assert!(sc.score);
         assert_eq!(sc.relation_subjects, Some(0));
+        assert_eq!(parse(&s(&["b", "--associations", "f.jsonl", "--hold", "bf16", "--out", "o"])).unwrap().hold, Some(brain::BaseHold::Bf16));
+        assert!(parse(&s(&["b", "--hold", "fp16"])).unwrap_err().contains("--hold"));
         assert!(parse(&s(&["b", "--layers", "x"])).unwrap_err().contains("--layers"));
         assert!(parse(&s(&["--out", "o"])).unwrap_err().contains("no base"));
         assert_eq!(parse(&s(&["--help"])).unwrap_err(), "");

@@ -401,33 +401,77 @@ fn tiered_down_site(arch: &str, layer: usize) -> Option<String> {
     matches!(arch, "qwen3" | "llama" | "qwen2").then(|| format!("blocks.{layer}.mlp.down.weight"))
 }
 
-/// How the frozen base is held for an edit on one of the selected cards: fp32 when its weights and working space fit
-/// the largest; otherwise, for an architecture whose build holds tiers per linear, bf16 with the edited projections
-/// at fp32 (the edit's writes stay exact; only weights it never touches are held as a bf16 checkpoint stores them); otherwise refused
-/// before anything loads. No card selected (the CPU): fp32.
-fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, settings: &Settings, layers: usize) -> Result<TierPolicy> {
-    let fp32 = TierPolicy::uniform(Dtype::F32);
-    let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
-    let Some(&largest) = cards.iter().max() else { return Ok(fp32) };
+/// How an edit holds its frozen base: every weight in fp32, or the weights it never writes in bf16 with the edited
+/// projections in fp32 (the edit's writes stay exact; only untouched weights are held as a bf16 checkpoint stores
+/// them). Unset ([`ModelEditor::hold`]), the edit takes fp32 when it fits the largest selected card and bf16 when only
+/// that fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseHold {
+    Fp32,
+    Bf16,
+}
+
+impl BaseHold {
+    /// `"fp32"` or `"bf16"`; `Err` for any other spelling.
+    pub fn from_name(name: &str) -> Result<BaseHold> {
+        match name {
+            "fp32" => Ok(BaseHold::Fp32),
+            "bf16" => Ok(BaseHold::Bf16),
+            other => Err(Error::InvalidRequest(format!("ModelEditor: hold {other:?} is not fp32 or bf16"))),
+        }
+    }
+}
+
+/// The hold for a base of `numel` weights whose edited projections hold `site_numel` (`None`: the architecture's build
+/// cannot hold tiers per linear) on a largest selected card of `largest` bytes (`None`: no card, the fp32 reference
+/// unless bf16 is asked for). An asked hold that does not fit, or no hold that fits, is refused with the arithmetic.
+fn choose_hold(asked: Option<BaseHold>, numel: u64, site_numel: Option<u64>, largest: Option<u64>) -> std::result::Result<BaseHold, String> {
+    let fp32 = 4 * numel + WORKSPACE_BYTES;
+    let bf16 = site_numel.map(|s| 2 * numel + 4 * s + WORKSPACE_BYTES);
+    let no_tiers = "this architecture's build cannot hold the base in bf16 with the edited projections in fp32";
+    let Some(largest) = largest else {
+        return match (asked, bf16) {
+            (Some(BaseHold::Bf16), None) => Err(no_tiers.to_string()),
+            (asked, _) => Ok(asked.unwrap_or(BaseHold::Fp32)),
+        };
+    };
+    let short = |what: &str, need: u64| format!("{what} the {numel} weights take {need} bytes with the working space, and the largest selected card has {largest}");
+    match asked {
+        Some(BaseHold::Fp32) if fp32 <= largest => Ok(BaseHold::Fp32),
+        Some(BaseHold::Fp32) => Err(short("held in fp32,", fp32)),
+        Some(BaseHold::Bf16) => match bf16 {
+            None => Err(no_tiers.to_string()),
+            Some(need) if need <= largest => Ok(BaseHold::Bf16),
+            Some(need) => Err(short("held in bf16 with the edited projections in fp32,", need)),
+        },
+        None if fp32 <= largest => Ok(BaseHold::Fp32),
+        None => match bf16 {
+            None => Err(format!("{}; {no_tiers}", short("held in fp32,", fp32))),
+            Some(need) if need <= largest => Ok(BaseHold::Bf16),
+            Some(need) => Err(format!("{}, nor {need} bytes in bf16 with the edited projections in fp32", short("held in fp32,", fp32))),
+        },
+    }
+}
+
+/// How the frozen base is held for an edit on one of the selected cards ([`choose_hold`]), as the build's tier policy.
+fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, settings: &Settings, layers: usize, asked: Option<BaseHold>) -> Result<TierPolicy> {
+    let largest = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).max();
     let path = crate::finetune::utf8(open)?;
     let reader = checkpoint::weightio::WeightReader::open_any(path).map_err(|e| Error::Backend(format!("{path}: {e}")))?;
     let numel: u64 = reader.names().map(|n| reader.shape(n).map_or(0, |s| s.iter().product::<u64>())).sum();
-    if 4 * numel + WORKSPACE_BYTES <= largest {
-        return Ok(fp32);
-    }
     let edited = if settings.layers.is_empty() { Settings::default_layers(layers) } else { settings.layers.clone() };
     let sites: Option<Vec<String>> = match settings.leaf.as_deref() {
         None | Some("down") => edited.iter().map(|&l| tiered_down_site(arch, l)).collect(),
         Some(_) => None,
     };
-    let refused = |why: &str| Error::Backend(format!("ModelEditor: refusing to load {path}: the edit holds its {numel} weights in fp32 on one card, {} bytes with its working space, and the largest selected card has {largest}; {why}", 4 * numel + WORKSPACE_BYTES));
-    let sites = sites.ok_or_else(|| refused("this architecture's build cannot hold the base in bf16 with the edited projections in fp32"))?;
-    let site_numel: u64 = sites.iter().map(|n| reader.shape(&checkpoint_name(n)).map_or(0, |s| s.iter().product::<u64>())).sum();
-    if 2 * numel + 4 * site_numel + WORKSPACE_BYTES > largest {
-        return Err(refused("nor in bf16 with the edited projections in fp32"));
+    let site_numel = sites.as_ref().map(|sites| sites.iter().map(|n| reader.shape(&checkpoint_name(n)).map_or(0, |s| s.iter().product::<u64>())).sum());
+    match choose_hold(asked, numel, site_numel, largest).map_err(|why| Error::Backend(format!("ModelEditor: refusing to load {path}: {why}")))? {
+        BaseHold::Fp32 => Ok(TierPolicy::uniform(Dtype::F32)),
+        BaseHold::Bf16 => {
+            let names: Vec<&str> = sites.iter().flatten().map(String::as_str).collect();
+            Ok(TierPolicy::uniform(Dtype::BF16).with(&names, Dtype::F32))
+        }
     }
-    let names: Vec<&str> = sites.iter().map(String::as_str).collect();
-    Ok(TierPolicy::uniform(Dtype::BF16).with(&names, Dtype::F32))
 }
 
 /// A Qwen3-family linear's name as the published checkpoint spells it (`model.layers.L.mlp.down_proj.weight`).
@@ -467,6 +511,7 @@ pub struct ModelEditor {
     settings: Settings,
     rows: u32,
     relation_subjects: usize,
+    hold: Option<BaseHold>,
     device: Device,
 }
 
@@ -488,7 +533,7 @@ pub struct ModelEditorOutcome {
 impl ModelEditor {
     /// An edit of `base` (a model id or a checkpoint path).
     pub fn from_pretrained(base: impl Into<String>) -> ModelEditor {
-        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: ROWS, relation_subjects: RELATION_SUBJECTS, device: Device::default() }
+        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: ROWS, relation_subjects: RELATION_SUBJECTS, hold: None, device: Device::default() }
     }
 
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
@@ -573,6 +618,13 @@ impl ModelEditor {
         self
     }
 
+    /// Hold the frozen base as `hold` asks instead of by fit ([`BaseHold`]); an asked hold the largest selected card
+    /// cannot take is refused before anything loads.
+    pub fn hold(mut self, hold: BaseHold) -> Self {
+        self.hold = Some(hold);
+        self
+    }
+
     /// Other subjects of each association's relation the base is asked for and the edit keeps in place, at every
     /// phrasing (default 32; `0`: none). They hold the relation where it was for subjects the edit is not about;
     /// the report lists them per association.
@@ -630,7 +682,7 @@ impl ModelEditor {
         let longest_probe = assocs.iter().flat_map(|a| std::iter::once(a.prompt.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(0);
         let longest_search = assocs.iter().map(|a| prefixes.iter().map(Vec::len).max().unwrap_or(0) + a.prompt.len() + a.target.len()).max().unwrap_or(0);
         let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
-        let held = frozen_base(&open, &set, arch, &self.settings, layers)?;
+        let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let settings = Settings { prefixes, ..self.settings.clone() };
         let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: self.rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
@@ -670,7 +722,7 @@ impl ModelEditor {
         let Opened { out_dir, set, open, records, chat, arch, layers, .. } = self.open()?;
         let assocs: Vec<Association> = records.into_iter().map(|(_, a)| a).collect();
         let block = assocs.iter().flat_map(|a| std::iter::once(&a.prompt).map(|p| p.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).chain(&a.recovery).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(1) as u32;
-        let held = frozen_base(&open, &set, arch, &self.settings, layers)?;
+        let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
         let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let shape = Shape { rows: self.rows as usize, block: block as usize };
@@ -728,6 +780,25 @@ pub struct ScoreOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The base is held as asked, or by fit: fp32 when it fits the card, bf16 with the edited sites at fp32 when only
+    /// that fits, and a refusal before anything loads when the asked or the only possible hold does not fit.
+    #[test]
+    fn the_base_is_held_as_asked_or_by_fit() {
+        let gib = 1u64 << 30;
+        let (numel, sites) = (2 * gib, gib / 8);
+        let roomy = 4 * numel + WORKSPACE_BYTES;
+        let tight = 2 * numel + 4 * sites + WORKSPACE_BYTES;
+        assert_eq!(choose_hold(None, numel, Some(sites), Some(roomy)), Ok(BaseHold::Fp32));
+        assert_eq!(choose_hold(None, numel, Some(sites), Some(tight)), Ok(BaseHold::Bf16));
+        assert!(choose_hold(None, numel, None, Some(tight)).is_err(), "an architecture without per-linear tiers is refused");
+        assert!(choose_hold(None, numel, Some(sites), Some(tight - 1)).is_err());
+        assert_eq!(choose_hold(Some(BaseHold::Bf16), numel, Some(sites), Some(roomy)), Ok(BaseHold::Bf16), "bf16 asked for on a card fp32 fits");
+        assert!(choose_hold(Some(BaseHold::Bf16), numel, None, Some(roomy)).is_err());
+        assert!(choose_hold(Some(BaseHold::Fp32), numel, Some(sites), Some(tight)).is_err(), "fp32 asked for where it does not fit");
+        assert_eq!(choose_hold(None, numel, None, None), Ok(BaseHold::Fp32), "no card: the fp32 reference");
+        assert_eq!(choose_hold(Some(BaseHold::Bf16), numel, Some(sites), None), Ok(BaseHold::Bf16));
+    }
 
     /// A tokenizer of one token per byte: enough to pin the encoding rules.
     struct Bytes;

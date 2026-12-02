@@ -265,7 +265,7 @@ pub use donor::{DonorPatch, DonorPatchOutcome, PatchReport, PatchSite};
 #[cfg(feature = "study")]
 pub mod edit;
 #[cfg(feature = "study")]
-pub use edit::{EditorProgress, ModelEditor, ModelEditorOutcome, ScoreOutcome};
+pub use edit::{BaseHold, EditorProgress, ModelEditor, ModelEditorOutcome, ScoreOutcome};
 #[cfg(feature = "study")]
 mod prune;
 #[cfg(feature = "study")]

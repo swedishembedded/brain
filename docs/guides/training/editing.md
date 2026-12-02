@@ -134,6 +134,7 @@ brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/conso
 | `--group N` | 0 (all at once) | associations solved together; later groups keep the earlier ones in place |
 | `--target-steps N` | 80 | steps of the representation search |
 | `--rows N` | 16 | sequences per batch: more keeps the card busier on many associations, at the price of memory |
+| `--hold fp32\|bf16` | by fit | how the frozen base is held: every weight in fp32, or the weights the edit never writes in bf16 with the edited projections in fp32; unset, fp32 when it fits the largest selected card and bf16 when only that fits. An asked hold that does not fit is refused before anything loads |
 | `--target-margin P` | 0.9 | the probability every target token of the prompt and of each phrasing must reach before an insertion's search stops |
 | `--target-clamp F` | 1.5 | the largest representation change, as a share of the residual's norm |
 | `--relation-subjects N` | 32 | other subjects of each association's relation the base names (by continuing the prompt's text before the subject) and the edit keeps in place, at every phrasing; the report lists them; 0 turns this off |
@@ -210,6 +211,8 @@ with only the edited projections in fp32 (an 8B model then fits a 24 GB card);
 its other weights are what a bf16 checkpoint holds anyway, and the edited
 projections are written in fp32, exactly as on an fp32 base. A checkpoint
 folded in bf16 rounds them later; the report's bf16 rates measure that.
+`--hold bf16` asks for that hold on a card fp32 would fit, and `--hold fp32`
+for the fp32 reference.
 
 ## What editing is good for, and what it is not
 
