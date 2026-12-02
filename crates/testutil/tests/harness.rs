@@ -63,6 +63,8 @@ fn a_filter_selects_by_substring_and_exact_by_whole_name() {
     let (out, text) = run(&["probe_in_a", "--test-threads=2", "--nocapture", "--format", "terse"]);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("test nested::probe_in_a_module ... ok") && !text.contains("probe_passes"), "{text}");
+    // libtest's header, word for word: a parent that re-runs one test of its binary checks for it.
+    assert!(text.lines().any(|l| l == "running 1 test"), "{text}");
     let (_, text) = run(&["--exact", "probe_pass"]);
     assert!(text.contains("running 0 tests"), "{text}");
     let (_, text) = run(&["--exact", "probe_passes", "--skip", "probe_passes"]);
@@ -105,5 +107,5 @@ fn an_unknown_option_and_an_impossible_device_are_refused_before_any_test_runs()
 #[brain_testutil::test]
 fn the_cpu_device_is_selected_explicitly() {
     let (out, text) = run(&["--device", "cpu", "probe_passes"]);
-    assert!(out.status.success() && text.contains("on cpu"), "{text}");
+    assert!(out.status.success() && text.lines().any(|l| l == "device: cpu"), "{text}");
 }

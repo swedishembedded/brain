@@ -314,7 +314,7 @@ pub fn run(extra: &[Test]) -> ExitCode {
     publish(&args);
     let header = match args.device.as_deref() {
         Some(device) => match crate::device::publish(device, args.backend.as_deref()) {
-            Ok(card) => format!(" on {device}{card}"),
+            Ok(card) => format!(" {device}{card}"),
             Err(e) => {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
@@ -328,7 +328,11 @@ pub fn run(extra: &[Test]) -> ExitCode {
         .filter(|t| args.selects(t.name) && (args.ignored != IgnoredMode::Only || t.ignored))
         .collect();
     let filtered = tests.len() - selected.len();
-    println!("\nrunning {} tests{header}", selected.len());
+    // libtest's header word for word (a parent that re-runs one test of this binary reads it), then the device.
+    println!("\nrunning {} {}", selected.len(), if selected.len() == 1 { "test" } else { "tests" });
+    if !header.is_empty() {
+        println!("device:{header}");
+    }
     let report = execute(&selected, &args);
     if report.no_card > 0 {
         eprintln!("{CARD_HINT}");
