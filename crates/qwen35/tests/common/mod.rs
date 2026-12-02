@@ -130,9 +130,7 @@ pub fn measure_in_child_at(module: &str, helper: &str) -> HashMap<String, u64> {
         Some((_, below_root)) => format!("{below_root}::{helper}"),
         None => helper.to_string(),
     };
-    let mut cmd = std::process::Command::new(std::env::current_exe().expect("current_exe"));
-    cmd.args(["--exact", &test, "--ignored", "--nocapture", "--test-threads=1"]);
-    let out = cmd.output().expect("spawn child");
+    let out = brain_testutil::child_test(module, helper).output().expect("spawn child");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "child {test} exited {:?}\nstdout:\n{stdout}\nstderr:\n{}", out.status.code(), String::from_utf8_lossy(&out.stderr));
     assert!(stdout.lines().any(|l| l.trim() == "running 1 test"), "child {test} did not run exactly that one test\nstdout:\n{stdout}");

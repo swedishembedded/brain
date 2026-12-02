@@ -200,9 +200,7 @@ fn two_transients_may_be_alive_at_once() {
 /// Run one `#[ignore]`d helper below in a child process under a lowered
 /// reclaim ceiling, and return `(succeeded, combined output)`.
 fn child(helper: &str) -> (bool, String) {
-    let exe = std::env::current_exe().expect("current_exe");
-    let out = std::process::Command::new(exe)
-        .args(["--exact", &format!("{}::{helper}", module_path!().trim_start_matches("it::")), "--ignored", "--nocapture", "--test-threads=1"])
+    let out = brain_testutil::child_test(module_path!(), helper)
         .output()
         .expect("spawn subprocess");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

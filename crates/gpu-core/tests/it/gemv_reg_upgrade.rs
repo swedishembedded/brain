@@ -180,9 +180,7 @@ fn both_kernels_agree_with_a_host_f64_oracle() {
 /// [`with_the_upgrade_off_the_handle_keeps_the_registered_kernel`], which only runs when asked for by name.
 #[brain_testutil::test]
 fn the_switch_pins_the_handle_back_onto_the_registered_kernel() {
-    let exe = std::env::current_exe().expect("test binary path");
-    let out = std::process::Command::new(exe)
-        .args([&format!("{}::with_the_upgrade_off_the_handle_keeps_the_registered_kernel", module_path!().trim_start_matches("it::")), "--exact", "--ignored", "--nocapture"])
+    let out = brain_testutil::child_test(module_path!(), "with_the_upgrade_off_the_handle_keeps_the_registered_kernel")
         .output()
         .expect("re-run this test binary for the child test");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

@@ -17,7 +17,7 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use model::collective::{Collective, Payload};
@@ -25,7 +25,7 @@ use model::netcollective::GroupHello;
 use model::{JobContext, JobPlan, JobSecret, NetworkCollective};
 
 /// The name libtest filters to when this binary is re-executed as a rank.
-const CHILD: &str = "distributed_job::rank_process";
+const CHILD: &str = "rank_process";
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("brain-job-{}-{name}", std::process::id()));
@@ -58,9 +58,9 @@ fn secret_file(dir: &Path) -> PathBuf {
 fn spawn_rank(dir: &Path, rank: usize, plan: &Path, exit_after_join: bool) -> Child {
     let log = dir.join(format!("rank-{rank}.log"));
     let output = dir.join(format!("rank-{rank}.out"));
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = brain_testutil::child_test(module_path!(), CHILD);
     command
-        .args(["--ignored", "--exact", CHILD, "--test-threads=1", "--nocapture", "--"])
+        .arg("--")
         .arg(format!("--rank={rank}"))
         .arg(format!("--plan={}", plan.display()))
         .arg(format!("--secret={}", dir.join("job.secret").display()))

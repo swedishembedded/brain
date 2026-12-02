@@ -17,7 +17,7 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use gpt2::model::Gpt;
@@ -26,7 +26,7 @@ use gpt2::GptConfig;
 use model::{GradSync, JobContext, JobPlan, JobSecret, Model};
 
 /// The name libtest filters to when this binary is re-executed as a rank.
-const CHILD: &str = "distributed_train::rank_process";
+const CHILD: &str = "rank_process";
 
 /// Both ranks train the same model on different batches, so the job is small
 /// enough to run in a test and large enough for the reduction to matter.
@@ -73,9 +73,9 @@ fn free_address() -> String {
 
 fn spawn_rank(dir: &Path, rank: usize, plan: &Path, data: &Path, out: &Path, profile: Option<&Path>) -> Child {
     let log = dir.join(format!("rank-{rank}.log"));
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = brain_testutil::child_test(module_path!(), CHILD);
     command
-        .args(["--ignored", "--exact", CHILD, "--test-threads=1", "--nocapture", "--"])
+        .arg("--")
         .arg(format!("--rank={rank}"))
         .arg(format!("--plan={}", plan.display()))
         .arg(format!("--secret={}", dir.join("job.secret").display()))

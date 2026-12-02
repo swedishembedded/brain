@@ -15,16 +15,10 @@
 //! a child, like `memory_limit.rs`; the child publishes its own ceiling. A box without a CUDA device that can make
 //! managed allocations has nothing to assert and the child prints `SKIPPED`.
 
-use std::process::Command;
-
 const MIB: u64 = 1 << 20;
 
 fn child(helper: &str) -> String {
-    let exe = std::env::current_exe().expect("current_exe");
-    let mut cmd = Command::new(exe);
-    // The binary holds every module's tests: name the helper by its full path.
-    cmd.args(["--exact", &format!("{}::{helper}", module_path!().trim_start_matches("it::")), "--ignored", "--nocapture", "--test-threads=1"]);
-    let out = cmd.output().expect("spawn subprocess");
+    let out = brain_testutil::child_test(module_path!(), helper).output().expect("spawn subprocess");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "child {helper} failed\nstdout:\n{stdout}\nstderr:\n{}", String::from_utf8_lossy(&out.stderr));
     stdout

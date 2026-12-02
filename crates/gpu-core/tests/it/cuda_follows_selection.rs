@@ -33,6 +33,8 @@ fn a_cpu_selection_never_opens_a_card_through_cuda() {
         brain_testutil::skip_unavailable("needs a machine with a GPU to show that none is opened");
         return;
     }
+    // Built by hand, not with `child_test`: the child selects the CPU itself and then asks for CUDA, so it must not be
+    // handed the parent's device.
     let exe = std::env::current_exe().expect("the test binary");
     let out = brain_testutil::output_within(Command::new(exe).args([CHILD, "--exact", "--ignored", "--nocapture"]), Duration::from_secs(120));
     let text = String::from_utf8_lossy(&out.stdout);

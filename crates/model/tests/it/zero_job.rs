@@ -13,7 +13,7 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use gpu_core::devgroup::RankGroup;
@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::zero_shard::{args, grad, params, values, SIZES, UNIT};
 
-const CHILD: &str = "zero_job::rank_process";
+const CHILD: &str = "rank_process";
 const STEPS: u32 = 3;
 const SEED: u32 = 3;
 
@@ -68,8 +68,8 @@ fn run(world: usize, sharding: Sharding, tier: StateTier, dtype: &str) -> Vec<Va
     let children: Vec<Child> = (0..world)
         .map(|rank| {
             let log = std::fs::File::create(dir.join(format!("rank-{rank}.log"))).unwrap();
-            Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", CHILD, "--test-threads=1", "--nocapture", "--"])
+            brain_testutil::child_test(module_path!(), CHILD)
+                .arg("--")
                 .arg(format!("--rank={rank}"))
                 .arg(format!("--dtype={dtype}"))
                 .arg(format!("--tier={}", if tier == StateTier::Host { "host" } else { "device" }))

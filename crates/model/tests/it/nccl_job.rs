@@ -19,7 +19,7 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use gpu_core::devgroup::RankGroup;
@@ -29,7 +29,7 @@ use model::devcollective::rendezvous;
 use model::{Axis, CollectivePath, Grid, JobContext, JobPlan, JobSecret};
 use serde_json::{json, Value};
 
-const CHILD: &str = "nccl_job::rank_process";
+const CHILD: &str = "rank_process";
 /// Elements per rank in the op checks; not a multiple of anything NCCL likes.
 const N: usize = 1001;
 /// Gradient tensor sizes for the bucketed reduction under a 1 MiB cap: small ones packed into buckets
@@ -101,8 +101,8 @@ impl Job {
 
     fn spawn(&self, rank: usize, case: &str, secret: &Path) -> Child {
         let log = std::fs::File::create(self.dir.join(format!("rank-{rank}-{case}.log"))).unwrap();
-        Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", CHILD, "--test-threads=1", "--nocapture", "--"])
+        brain_testutil::child_test(module_path!(), CHILD)
+            .arg("--")
             .arg(format!("--rank={rank}"))
             .arg(format!("--case={case}"))
             .arg(format!("--plan={}", self.plan.display()))

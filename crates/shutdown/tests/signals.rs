@@ -15,7 +15,7 @@
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const CHILD: &str = "child_waits_for_shutdown";
@@ -44,8 +44,7 @@ fn child_waits_for_shutdown() {
 /// Start the child with its stderr reader already closed, wait until it has
 /// installed its handlers, send `signal`, and return how it ended.
 fn signal_child_with_closed_stderr(signal: i32) -> Option<i32> {
-    let mut child = Command::new(std::env::current_exe().expect("test binary path"))
-        .args(["--ignored", "--exact", CHILD, "--nocapture", "--test-threads=1"])
+    let mut child = brain_testutil::child_test(module_path!(), CHILD)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

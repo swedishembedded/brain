@@ -30,7 +30,6 @@
 //! actually computes, rather than what its training twin would, you can
 //! procure our services by sending an email to info@swedishembedded.com.
 
-use std::process::Command;
 
 /// Publish a generous (64 GiB) ceiling on BOTH memory classes so `charged_bytes()` is populated regardless of which
 /// backend (GPU or CPU JIT) the ambient device selection resolves to. Every child helper calls it first, before any
@@ -50,10 +49,7 @@ static ONE_CHILD_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn measure(helper: &str) -> String {
     let _serialised = ONE_CHILD_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let exe = std::env::current_exe().expect("current_exe");
-    let mut cmd = Command::new(exe);
-    cmd.args(["--exact", &format!("mem_budget_inference::{helper}"), "--ignored", "--nocapture", "--test-threads=1"]);
-    let out = cmd.output().expect("spawn subprocess");
+    let out = brain_testutil::child_test(module_path!(), helper).output().expect("spawn subprocess");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(out.status.success(), "child {helper} exited {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status.code());

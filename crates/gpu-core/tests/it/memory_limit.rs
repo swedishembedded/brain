@@ -24,7 +24,6 @@
 //! `MOE_SKIP_GPU_TESTS` escape hatch is one that actually runs in the fast
 //! lane, where a regression gets caught.
 
-use std::process::Command;
 
 const KERNELS: &[(&str, &str)] = &[("add2", kernels::ADD2)];
 
@@ -32,10 +31,7 @@ const KERNELS: &[(&str, &str)] = &[("add2", kernels::ADD2)];
 /// executing only the named `#[ignore]`d helper below. Returns its stdout;
 /// panics with the child's full output if it failed.
 fn child(helper: &str, env: &[(&str, &str)]) -> String {
-    let exe = std::env::current_exe().expect("current_exe");
-    let mut cmd = Command::new(exe);
-    // The binary holds every module's tests: name the helper by its full path.
-    cmd.args(["--exact", &format!("{}::{helper}", module_path!().trim_start_matches("it::")), "--ignored", "--nocapture", "--test-threads=1"]);
+    let mut cmd = brain_testutil::child_test(module_path!(), helper);
     for (k, v) in env {
         cmd.env(k, v);
     }

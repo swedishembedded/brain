@@ -37,6 +37,7 @@ fn a_single_card_tool_ignores_the_environment_and_asks_for_a_card() {
         brain_testutil::skip_unavailable(&format!("needs a machine with at least 2 GPUs to show a refusal, found {cards}"));
         return;
     }
+    // Built by hand, not with `child_test`: the child must start with no `--device` at all, whatever the parent was given.
     let exe = std::env::current_exe().expect("the test binary");
     let out = brain_testutil::output_within(
         Command::new(exe).args([CHILD, "--exact", "--ignored", "--nocapture"]),

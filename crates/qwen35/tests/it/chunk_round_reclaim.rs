@@ -105,9 +105,7 @@ fn pooled_round_under_a_lowered_ceiling_helper() {
 }
 
 fn child(helper: &str) -> (bool, String) {
-    let exe = std::env::current_exe().expect("current_exe");
-    let out = std::process::Command::new(exe)
-        .args(["--exact", helper, "--ignored", "--nocapture", "--test-threads=1"])
+    let out = brain_testutil::child_test(module_path!(), helper)
         .output()
         .expect("spawn subprocess");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

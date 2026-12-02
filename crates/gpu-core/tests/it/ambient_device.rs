@@ -25,6 +25,8 @@ fn refused_in_child(args: &[&str], refused: &str) {
 }
 
 fn child(env: &[(&str, &str)], args: &[&str], refusal: Option<&str>) -> (String, String) {
+    // Built by hand, not with `child_test`: this test is about what a process does with the flags it is given, so the
+    // child gets exactly `args` and none of the parent's `--device`.
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = Command::new(exe);
     cmd.args(["--exact", "ambient_device::print_ambient", "--ignored", "--nocapture", "--test-threads=1"]).args(args);

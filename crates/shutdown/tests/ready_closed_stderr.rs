@@ -15,7 +15,7 @@
 #![cfg(unix)]
 
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const CHILD: &str = "child_binds_the_gate";
 
@@ -38,8 +38,7 @@ fn bound_creates_the_marker_when_the_stderr_reader_is_gone() {
     let dir = std::env::temp_dir().join(format!("brain-ready-closed-stderr-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("ready");
-    let mut child = Command::new(std::env::current_exe().expect("test binary path"))
-        .args(["--ignored", "--exact", CHILD, "--nocapture", "--test-threads=1"])
+    let mut child = brain_testutil::child_test(module_path!(), CHILD)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

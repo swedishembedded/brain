@@ -190,9 +190,7 @@ fn apply_into_matches_apply_bit_for_bit() {
 /// child.
 #[brain_testutil::test]
 fn a_host_step_costs_two_copies_of_the_model_not_three() {
-    let exe = std::env::current_exe().expect("the running test executable");
-    let out = std::process::Command::new(exe)
-        .args(["streamed_grads::a_host_step_costs_two_copies_of_the_model_not_three_alone", "--exact", "--ignored", "--nocapture"])
+    let out = brain_testutil::child_test(module_path!(), "a_host_step_costs_two_copies_of_the_model_not_three_alone")
         .output()
         .expect("run the child test");
     let text = String::from_utf8_lossy(&out.stdout);
