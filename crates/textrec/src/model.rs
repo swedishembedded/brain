@@ -183,10 +183,20 @@ impl TextRec {
         Ok(losses)
     }
 
+    /// Run the forward on the uploaded lines, leaving the logits on the device.
+    pub fn forward(&self, ctx: &Ctx) {
+        self.net.forward(ctx, &self.ps, &self.image);
+    }
+
+    /// The `[N, K, T]` logits the last [`Self::forward`] left on the device.
+    pub fn read_logits(&self) -> Vec<f32> {
+        self.gpu.read(self.net.logits(), (self.batch * self.cfg.classes() * self.cfg.frames()) as usize)
+    }
+
     /// The `[N, K, T]` logits of the uploaded lines.
     pub fn logits(&self, ctx: &Ctx) -> Vec<f32> {
-        self.net.forward(ctx, &self.ps, &self.image);
-        self.gpu.read(self.net.logits(), (self.batch * self.cfg.classes() * self.cfg.frames()) as usize)
+        self.forward(ctx);
+        self.read_logits()
     }
 
     /// Each frame's readout input and logits after [`Self::logits`], frame

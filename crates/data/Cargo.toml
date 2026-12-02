@@ -59,3 +59,8 @@ imageproc = { version = "0.27", default-features = false }
 # only, neither of which depends on brain-data.
 brain-testutil.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "vision_perf"
+path = "tests/vision_perf.rs"
+harness = false

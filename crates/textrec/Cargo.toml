@@ -35,3 +35,8 @@ brain-testutil.workspace = true
 name = "learn"
 path = "tests/learn.rs"
 harness = false
+
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
+harness = false

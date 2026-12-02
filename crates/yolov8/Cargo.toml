@@ -48,3 +48,8 @@ brain-gradcheck.workspace = true
 # but a DEV-dependency edge is excluded from cargo's normal dependency graph, so
 # this introduces no build cycle (same pattern as `brain-gradcheck` above).
 brain-eval.workspace = true
+
+[[test]]
+name = "perf"
+path = "tests/perf.rs"
+harness = false
