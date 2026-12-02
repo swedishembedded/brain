@@ -901,6 +901,25 @@ mod tests {
 
     /// A named algorithm is the configuration's base: each expands to its own settings, a setting named beside it
     /// overrides it, an unknown name is refused by the spec, and it belongs to the policy gradient.
+    /// A run over every weight has no frozen reference: unless the request names a `kl_beta`, its configuration carries
+    /// none (the algorithms' own default is for a run that has one), and a request that does name one is refused by name.
+    #[test]
+    fn a_full_weight_run_takes_no_kl_term_unless_one_is_named_and_refuses_a_named_one() {
+        let data = json!({"train": {"digest": digest(1)}}).to_string();
+        let full = |extra: serde_json::Value| {
+            let mut p = json!({"base": "a/b", "data": data, "objective": "policy_gradient", "max_block": 512});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            request(p, &[]).map(|r| crate::job::full_policy_gradient_config(&r.params).unwrap())
+        };
+        for extra in [json!({}), json!({"algorithm": "grpo"})] {
+            let config = full(extra.clone()).unwrap();
+            assert_eq!(config.loss.kl_beta, 0.0, "{extra}");
+            config.validate_direct_weights().unwrap_or_else(|e| panic!("{extra}: {e}"));
+        }
+        let named = full(json!({"kl_beta": 0.1})).unwrap();
+        assert!(named.validate_direct_weights().unwrap_err().contains("kl_beta"));
+    }
+
     #[test]
     fn a_named_algorithm_is_the_base_its_requests_settings_override() {
         let data = json!({"train": {"digest": digest(1)}}).to_string();

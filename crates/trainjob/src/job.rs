@@ -309,11 +309,15 @@ pub(crate) fn policy_gradient_config(params: &crate::request::Params) -> Result<
 }
 
 /// [`policy_gradient_config`] of a run over every weight: it has no frozen reference to measure a KL to, so the KL
-/// is not logged (`log_kl` is no served setting, and its default is on); a `kl_beta` above zero is refused by
+/// is not logged (`log_kl` is no served setting, and its default is on) and carries no weight unless the request names
+/// one (the algorithms' default `kl_beta` is for a run that has a reference); a named `kl_beta` above zero is refused by
 /// [`brain::PolicyGradientConfig::validate_direct_weights`], not silently dropped.
 pub(crate) fn full_policy_gradient_config(params: &crate::request::Params) -> Result<brain::PolicyGradientConfig, String> {
     let mut config = policy_gradient_config(params)?;
     config.loss.log_kl = false;
+    if params.policy_gradient.get("kl_beta").is_none() {
+        config.loss.kl_beta = 0.0;
+    }
     Ok(config)
 }
 
