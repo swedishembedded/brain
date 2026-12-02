@@ -88,8 +88,6 @@ crates/data/tests/it/umt5_tokenizer_parity.rs	BRAIN_WAN_TOKENIZER
 crates/data/tests/it/wordpiece_parity.rs	BRAIN_TESTDATA
 crates/dbus/src/lib.rs	DBUS_SESSION_BUS_ADDRESS
 crates/decide/src/bin/decide_probe.rs	HOME
-crates/decide/src/bin/salesconv_embed.rs	BRAIN_MINILM_DIR
-crates/decide/src/bin/salesconv_embed.rs	HOME
 crates/deepseek2/tests/common/real_lm.rs	BRAIN_DEEPSEEK_OCR_LM_ST
 crates/deepseek2/tests/it/shard_parity.rs	SHARD_TEST_GPUS
 crates/diamond/tests/it/graph_snapshot.rs	WM_SNAPSHOT_DUMP

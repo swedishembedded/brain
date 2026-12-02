@@ -11,10 +11,11 @@
 //! nothing else does - a lower score could otherwise always be blamed on the
 //! head, the objective, or the training budget.
 //!
-//! Writes TSV: `outcome` then the pooled embedding. Usage:
+//! `ENCODER_DIR` is the MiniLM checkpoint (`sentence-transformers/all-MiniLM-L6-v2`
+//! as `brain pull` stores it). Writes TSV: `outcome` then the pooled embedding. Usage:
 //!
 //! ```text
-//! salesconv_embed [DATA_DIR] [OUT_TSV] [MAX_ROWS_PER_SPLIT]
+//! salesconv_embed ENCODER_DIR [DATA_DIR] [OUT_TSV] [MAX_ROWS_PER_SPLIT]
 //! ```
 //!
 //! Swedish Embedded AB measures where a model's accuracy is actually lost
@@ -28,14 +29,14 @@ use decide::decide::{Decide, Limits};
 use decide::primitives::Question;
 
 fn main() {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let enc_dir = std::env::var("BRAIN_MINILM_DIR").unwrap_or_else(|_| {
-        format!("{home}/.local/share/brain/models/sentence-transformers/all-MiniLM-L6-v2")
-    });
-    let data = std::env::args().nth(1).unwrap_or_else(|| "testdata/decide/salesconv".into());
+    let Some(enc_dir) = std::env::args().nth(1) else {
+        eprintln!("usage: salesconv_embed ENCODER_DIR [DATA_DIR] [OUT_TSV] [MAX_ROWS_PER_SPLIT]");
+        std::process::exit(2);
+    };
+    let data = std::env::args().nth(2).unwrap_or_else(|| "testdata/decide/salesconv".into());
     // Relative to the checkout it runs from, like the dataset default above.
-    let out = std::env::args().nth(2).unwrap_or_else(|| "out/salesconv-embeddings.tsv".into());
-    let limit: usize = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(4000);
+    let out = std::env::args().nth(3).unwrap_or_else(|| "out/salesconv-embeddings.tsv".into());
+    let limit: usize = std::env::args().nth(4).and_then(|s| s.parse().ok()).unwrap_or(4000);
 
     let dir = Path::new(&enc_dir);
     let cfg = decide::import::config_from_hf(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
