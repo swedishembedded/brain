@@ -180,11 +180,10 @@ impl ArtifactStore {
         std::fs::symlink_metadata(self.root.join(digest.hex())).is_ok_and(|m| m.is_file())
     }
 
-    /// Copies the artifact `digest` to the new file `dest` (mode 0600), at most `limit` bytes, verifying
-    /// that what was copied hashes to `digest`; `dest` is removed again when it does not. Returns the size.
-    pub fn fetch(&self, digest: &Digest, dest: &Path, limit: u64) -> Result<u64, StoreError> {
+    /// The stored artifact `digest`, opened for reading: a regular file of at most `limit` bytes.
+    fn open_artifact(&self, digest: &Digest, limit: u64) -> Result<(PathBuf, File, std::fs::Metadata), StoreError> {
         let path = self.root.join(digest.hex());
-        let mut file = match open_stored(&path) {
+        let file = match open_stored(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::Missing(*digest)),
             // A symbolic link (ELOOP) is not an artifact of the store.
@@ -199,6 +198,37 @@ impl ArtifactStore {
         if meta.len() > limit {
             return Err(StoreError::TooLarge { digest: *digest, limit });
         }
+        Ok((path, file, meta))
+    }
+
+    /// [`Self::fetch`] without the copy: the artifact is verified against its digest and then hard-linked at `dest`,
+    /// so a job holds a multi-gigabyte input at no cost in disk. A stored artifact is never written after it is
+    /// published, so the link holds what was verified; whoever reads it must only read it. Where a link cannot be
+    /// made (`dest` on another filesystem) the artifact is copied as [`Self::fetch`] copies it.
+    pub fn link(&self, digest: &Digest, dest: &Path, limit: u64) -> Result<u64, StoreError> {
+        let (path, mut file, meta) = self.open_artifact(digest, limit)?;
+        let size = match copy_hashing(&mut file, &mut std::io::sink(), limit, &mut |_| Ok(())) {
+            Ok((hash, size)) if &Digest::of(&hash) == digest => size,
+            Ok(_) => return Err(StoreError::Corrupt(*digest)),
+            Err(CopyError::TooLong) => return Err(StoreError::TooLarge { digest: *digest, limit }),
+            Err(CopyError::Io(e)) => return Err(io_error("reading", &path, &e)),
+            Err(CopyError::Refused(e)) => return Err(e),
+        };
+        if std::fs::hard_link(&path, dest).is_err() {
+            return self.fetch(digest, dest, limit);
+        }
+        // The name must still be the file that was verified: one swapped in between is refused, not handed on.
+        if !same_file(&meta, &std::fs::symlink_metadata(dest).map_err(|e| io_error("reading", dest, &e))?) {
+            std::fs::remove_file(dest).ok();
+            return Err(StoreError::Corrupt(*digest));
+        }
+        Ok(size)
+    }
+
+    /// Copies the artifact `digest` to the new file `dest` (mode 0600), at most `limit` bytes, verifying
+    /// that what was copied hashes to `digest`; `dest` is removed again when it does not. Returns the size.
+    pub fn fetch(&self, digest: &Digest, dest: &Path, limit: u64) -> Result<u64, StoreError> {
+        let (path, mut file, _) = self.open_artifact(digest, limit)?;
         let mut out = create_new(dest, 0o600).map_err(|e| io_error("creating", dest, &e))?;
         let copied = copy_hashing(&mut file, &mut out, limit, &mut |_| Ok(()));
         let verdict = match copied {
@@ -277,6 +307,19 @@ enum CopyError {
     TooLong,
     /// `reserve` refused the next chunk.
     Refused(StoreError),
+}
+
+/// Whether two metadata describe one file.
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// Off Unix a link's identity is not compared; the length must still match.
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.len() == b.len()
 }
 
 /// Opens the stored artifact `path` for reading, refusing to be led out of the store.
@@ -393,6 +436,28 @@ mod tests {
         let copy = work.path().join("copy");
         assert!(matches!(store.fetch(&digest, &copy, 1 << 20), Err(StoreError::Corrupt(d)) if d == digest));
         assert!(!copy.exists(), "unverified bytes must not remain where a job could read them");
+    }
+
+    /// A linked artifact is the verified artifact itself, at no copy's cost; a corrupt one is refused and left nowhere.
+    #[test]
+    fn a_linked_artifact_is_verified_and_shares_the_stored_file() {
+        let (_dir, store) = store();
+        let digest = store.publish_bytes(b"a large dataset").unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let linked = work.path().join("linked");
+        assert_eq!(store.link(&digest, &linked, 1 << 20).unwrap(), 15);
+        assert_eq!(std::fs::read(&linked).unwrap(), b"a large dataset");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&linked).unwrap().nlink(), 2, "the job's input is the stored file, not a copy");
+        }
+        assert!(matches!(store.link(&digest, &work.path().join("small"), 4), Err(StoreError::TooLarge { .. })));
+        let other = store.publish_bytes(b"the real dataset").unwrap();
+        std::fs::write(store.root().join(other.hex()), b"a swapped dataset").unwrap();
+        let swapped = work.path().join("swapped");
+        assert!(matches!(store.link(&other, &swapped, 1 << 20), Err(StoreError::Corrupt(d)) if d == other));
+        assert!(!swapped.exists() && !work.path().join("small").exists());
     }
 
     #[cfg(unix)]

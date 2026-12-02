@@ -167,8 +167,8 @@ pub(crate) fn store_failure(e: &StoreError) -> String {
     format!("train: {}", e.client_message())
 }
 
-/// Puts the input `source` at the new file `dest`: an input blob is copied, a digest is fetched from `store` and
-/// verified as it is copied. What lands there is charged to `staging`; an input that does not fit is refused
+/// Puts the input `source` at the new file `dest`, which the job only reads: an input blob is written, a digest is
+/// verified in `store` and linked from it ([`ArtifactStore::link`]). What lands there is charged to `staging`; an input that does not fit is refused
 /// before anything of it is kept.
 pub fn bring(source: &Source, blobs: &BTreeMap<String, Blob>, store: Option<&ArtifactStore>, staging: &Staging, dest: &Path) -> Result<(), String> {
     match source {
@@ -183,7 +183,8 @@ pub fn bring(source: &Source, blobs: &BTreeMap<String, Blob>, store: Option<&Art
         Source::Digest(digest) => {
             let store = store.ok_or_else(|| "train: this server has no artifact store (--artifact-store), so a dataset cannot be named by digest".to_string())?;
             let limit = MAX_INPUT_BYTES.min(staging.remaining());
-            let size = store.fetch(digest, dest, limit).map_err(|e| match e {
+            // A job only reads its inputs, so a stored artifact is linked into place rather than copied.
+            let size = store.link(digest, dest, limit).map_err(|e| match e {
                 StoreError::TooLarge { .. } if limit < MAX_INPUT_BYTES => staging.over(),
                 other => store_failure(&other),
             })?;
@@ -192,8 +193,8 @@ pub fn bring(source: &Source, blobs: &BTreeMap<String, Blob>, store: Option<&Art
     }
 }
 
-/// Puts every dataset of `data` into `dir` as a file of its own: input blobs are copied, digests are
-/// fetched from `store` and verified as they are copied.
+/// Puts every dataset of `data` into `dir` as a file of its own: input blobs are written, digests are
+/// verified in `store` and linked from it (copied where a link cannot be made). The files are only read.
 pub fn stage(data: &DataRefs, blobs: &BTreeMap<String, Blob>, store: Option<&ArtifactStore>, work: &Workdir) -> Result<Staged, String> {
     let mut count = 0usize;
     let mut stage_one = |source: &Source| -> Result<PathBuf, String> {
