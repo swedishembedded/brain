@@ -282,6 +282,43 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   decode), above all 5 twins in 22 of 110 families; portable 278, worst 1.7x, above all 5 in 5 families; both pass, fp32 2
   of 1,000 at the exact ties. The expert-parallel parity takes the same gate (`forward_ep` calls the same `parity`), not
   re-run here.
+- DS-41 done (GPU ladder rung 1b: LoRA/QLoRA on the whole release on one A100): `deepseek41::train::Trainer` (capability
+  map: "Training on the shared stack" below). Adapters rank 16 / alpha 32 on `wq_a`, `wq_b`, `wkv`, `wo_b` of all 40
+  layers (320 tensors, 38.0 M parameters) over the frozen weights as stored: dense layers resident as fp8 tiles (6.9 GiB),
+  routed experts MXFP4 through the expert cache (60.2 GiB, 3,438 experts, planned from the driver's free bytes less twice
+  the measured forward working set of 4.05 GiB) and copied per layer into one bank of the experts the sequence selected
+  for the stored-bank grouped GEMMs (`matmul_grouped_dq_fp4_*`), the frozen dense dX through the op façade's tiled
+  decode. New shared backward ops: `sparse_attn_sink_bwd_steps` (inverse index lists, no atomics),
+  `gated_pool_bwd_step`, `grouped_oproj_bwd_steps_by` (`model/tests/it/attn_sparse_bwd.rs`: finite differences and host
+  references). Tiny configuration (`tests/it/train.rs`): the training forward's loss on the prompt is the reference's
+  (12.291951 vs 12.291952, the head over the goldens' `norm.out`); all 72 adapter tensors match central finite
+  differences (directional, eps 1e-3, within 2 % or 2e-3) and four tensors element by element (896 elements, none off)
+  with the discrete choices held (`Trainer::freeze_choices`: each row's experts with the router's weights recomputed
+  over them, the indexer's lists; without, a finite-difference step of the first layers' adapters
+  moves routing and gives jumps hundreds of times the derivative); eight AdamW steps lower the loss (12.18 -> 11.06) and the stored arithmetic (bf16 tensor-core
+  banks, tiled dX) follows the exact one within 2 %. Real model (`tests/it/train_real.rs`, ignored harness, one A100
+  80GB, 32-core job; 64-token sequences of `crates/qwen35/tests/fixtures/real_prompts.txt` by the release's tokenizer,
+  two trained as a fixed batch, the last two held out):
+  | run | training loss (first pass -> last) | held-out loss before -> per epoch -> after | s/step | tokens/s |
+  |---|---|---|---|---|
+  | lr 5e-4, 4 passes (8 steps) | 3.578 -> 2.422 -> 1.628 -> 0.835 | 3.720 -> 3.706, 3.410, 3.446 -> 3.679 | 27.5-34.4 | 1.9-2.3 |
+  | lr 2e-3, 6 passes (12 steps) | 3.550 -> 0.262 | 3.720 -> 4.722 (overfit) | 17.4-28.6 | 2.2-3.7 |
+  Device peak 74.4 GiB (by plan: the cache fills what the working set leaves), host peak RSS 4.4-4.6 GiB. Where a step
+  goes (profiled step, backend kernel timers, lr 5e-4 run): 37.4 s wall (forward 27.7, backward 9.6, optimizer 0.03),
+  6.55 s of kernels (18 % busy; 11,481 launches): f32 tile GEMM `matmul_f32_reg` over decoded dense weights 2.63 s (the
+  prefill route of the activation-f32 forward and its recompute), the block-diagonal `wo_a` `bmm` 1.33 s (reference
+  kernel, forward and backward), `sparse_attn_sink_bwd_q` 0.64 s, `matmul_dx` 0.33 s, `rmsnorm_dx` 0.25 s, the stored
+  expert GEMMs 0.42 s, `weight_decode` 0.18 s. The rest is expert misses: a step looks up about 8,300 (layer, expert)
+  pairs (forward and recompute), the cache holds 3,438, so 3,100-4,900 are read (86.8 GB asked from the checkpoint in
+  the profiled step, about 2.9 GB/s): storage-bound, as the forward on one device (DS-38). Against the roofline: about
+  6 TFLOP a step (three forward-equivalents of 15.8 B active parameters over 64 tokens) is 21 ms at the measured bf16
+  roof; the kernels take 6.6 s and the reads 25-30 s. Levers in order: expert reads (a cache that holds a fixed batch's
+  ~4,100 selected experts a pass, or rung 2's four cards where every expert is resident), the dense products on the op
+  façade's tensor cores (bf16-rounded activations, a TF32 candidate, or the stored GEMV/GEMM tiers) instead of the f32
+  decode, `wo_a` per group through the façade, the sparse-attention backward's query pass (one thread per row and head).
+  Open: the generic stack's `model::Model` / `ChatTrainer` / SDK registration (the capability map's last row), adapter
+  save and load (`model::lora::device_adapter`), a PyTorch autograd reference of the gradients (the finite differences
+  stand in), batches of several sequences per step, a quantized-activation (straight-through) training forward.
 - Next: expert parallelism: dense layers placed by the planner rather
   than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
   layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
