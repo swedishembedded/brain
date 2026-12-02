@@ -881,7 +881,72 @@ const CONV3X3_SIDE: u32 = 16;
 /// output extent is the input's) and at least one full channel tile wide -
 /// `brain_c3_serves` in `cu/conv2d_f32.cu`.
 fn serves_conv3x3(p: &[u32]) -> bool {
-    serves_conv(p) && p[5] == 3 && p[6] == 1 && p[7] == 1 && p[4] >= CONV3X3_CHANNELS
+    serves_conv(p) && serves_conv3x3_shape(p)
+}
+
+/// [`serves_conv3x3`]'s shape rule over the ten conv words: the layer's maps
+/// must also fill the kernel's 16 x 16 patches ([`CONV3X3_MIN_FILL_PERCENT`]).
+fn serves_conv3x3_shape(p: &[u32]) -> bool {
+    let (h, w) = (u64::from(p[2]), u64::from(p[3]));
+    let patches = h.div_ceil(u64::from(CONV3X3_SIDE)) * w.div_ceil(u64::from(CONV3X3_SIDE));
+    let fill_percent = 100 * h * w / (patches * u64::from(CONV3X3_SIDE * CONV3X3_SIDE));
+    p[5] == 3 && p[6] == 1 && p[7] == 1 && p[4] >= CONV3X3_CHANNELS && fill_percent >= CONV3X3_MIN_FILL_PERCENT
+}
+
+/// The share of a 16 x 16 output patch a layer's map must cover for the direct
+/// 3x3 forward to serve it. A patch that hangs over the map's edge still
+/// stages, computes and discards the whole tile, and a small map has too few
+/// blocks to hide that: `conv_fwd_candidates_bench` timed the implicit GEMM
+/// 1.2x to 3.3x faster than the direct kernel on the recognizer's 24 x 96,
+/// 12 x 48 and 6 x 48 maps and the detector's 40 x 40 and 20 x 20 ones (patches
+/// 75% to 39% full), and level with it on full-patch maps.
+const CONV3X3_MIN_FILL_PERCENT: u64 = 90;
+
+/// The eleven-word uniform of `conv_act` and `conv_act_reg`:
+/// the dense conv's ten words and the activation selector (0 identity, 1 ReLU,
+/// 2 SiLU, 3 sigmoid), which is all the native epilogue knows.
+fn conv_act_shape(p: &[u32]) -> Option<&[u32]> {
+    (p.len() == 11 && p[10] <= 3 && conv_shape(&p[..10]).is_some()).then(|| &p[..10])
+}
+
+fn serves_conv_act(p: &[u32]) -> bool {
+    conv_act_shape(p).is_some()
+}
+
+fn serves_conv_act3x3(p: &[u32]) -> bool {
+    conv_act_shape(p).is_some_and(serves_conv3x3_shape)
+}
+
+/// The twelve-word uniform of the grouped / dilated conv family
+/// (`[N, Cin, H, W, Cout, K, stride, pad, dilation, groups, Ho, Wo]`), when it
+/// describes a conv whose weight gradient the native kernel serves: groups
+/// that divide both channel counts, a kernel of at most
+/// [`CONV_GD_MAX_K`], the output extent the input, kernel, stride, padding and
+/// dilation give, and 32-bit element offsets.
+fn conv_gd_shape(p: &[u32]) -> Option<[u64; 12]> {
+    let p: [u32; 12] = p.try_into().ok()?;
+    let [n, cin, h, w, cout, k, s, pad, dil, groups, ho, wo] = p.map(u64::from);
+    if [n, cin, h, w, cout, k, s, dil, groups, ho, wo].contains(&0) || k > CONV_GD_MAX_K || cin % groups != 0 || cout % groups != 0 {
+        return None;
+    }
+    let reach = dil * (k - 1) + 1;
+    if h + 2 * pad < reach || w + 2 * pad < reach || (h + 2 * pad - reach) / s + 1 != ho || (w + 2 * pad - reach) / s + 1 != wo {
+        return None;
+    }
+    let limit = i32::MAX as u64;
+    (n * cin * h * w <= limit && n * cout * ho * wo <= limit && cout * (cin / groups) * k * k <= limit).then_some([n, cin, h, w, cout, k, s, pad, dil, groups, ho, wo])
+}
+
+/// The largest kernel `brain_conv2d_gd_dw` is instantiated for.
+const CONV_GD_MAX_K: u64 = 7;
+
+fn serves_conv_gd(p: &[u32]) -> bool {
+    conv_gd_shape(p).is_some()
+}
+
+/// `brain_conv2d_gd_dw`: one block per (output channel, group-local input channel) filter.
+fn conv_gd_dw_blocks(p: &[u32], _tile: (u32, u32)) -> u32 {
+    p[4] * (p[1] / p[9])
 }
 
 /// Channel tiles x images x patch rows x patch columns.
@@ -2767,6 +2832,10 @@ pub(crate) const ROWS: &[Row] = &[
     Row { slow: "conv2d", target: Target::Named("conv2d_fwd3x3_f32"), bindings: CONV2D_BINDINGS, serves: serves_conv3x3, blocks: conv3x3_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     Row { slow: "conv_bias", target: Target::Named("conv2d_bias_fwd3x3_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv3x3, blocks: conv3x3_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     Row { slow: "conv_bias_reg", target: Target::Named("conv2d_bias_fwd3x3_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv3x3, blocks: conv3x3_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+    // The fused conv -> BatchNorm-eval affine -> activation of the eval-mode
+    // conv units: the same two kernels with the epilogue on the finished sum.
+    Row { slow: "conv_act_reg", target: Target::Named("conv2d_act_fwd3x3_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv_act3x3, blocks: conv3x3_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+    Row { slow: "conv_act", target: Target::Named("conv2d_act_fwd3x3_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv_act3x3, blocks: conv3x3_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     // The dense convolution and its input gradient. Unlike the two rows above
     // these do NOT reproduce the WGSL kernel's bits: they sum the same
     // reduction in the same order with a fused multiply-add, one rounding
@@ -2779,6 +2848,12 @@ pub(crate) const ROWS: &[Row] = &[
     // kernel derives its own block count from the uniform).
     Row { slow: "conv_bias", target: Target::Named("conv2d_bias_fwd_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv, blocks: conv2d_fwd_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     Row { slow: "conv_bias_reg", target: Target::Named("conv2d_bias_fwd_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv, blocks: conv2d_fwd_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+    Row { slow: "conv_act_reg", target: Target::Named("conv2d_act_fwd_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv_act, blocks: conv2d_fwd_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+    Row { slow: "conv_act", target: Target::Named("conv2d_act_fwd_f32"), bindings: CONV_BIAS_BINDINGS, serves: serves_conv_act, blocks: conv2d_fwd_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+    // The weight gradient of a grouped or dilated conv (every depthwise layer):
+    // one block per filter instead of one thread per weight, re-associated sums
+    // gated like the dense gradient (`tests/conv2d_native.rs`).
+    Row { slow: "conv2d_gd_dw", target: Target::Named("conv2d_gd_dw_f32"), bindings: CONV2D_BINDINGS, serves: serves_conv_gd, blocks: conv_gd_dw_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     // BatchNorm's per-channel reductions: one block per channel instead of
     // one thread. Re-associated sums, gated like the conv rows
     // (`tests/bn_native.rs`).

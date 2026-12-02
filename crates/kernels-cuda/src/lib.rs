@@ -5236,6 +5236,43 @@ pub const ALL: &[CudaKernel] = &[
         src: include_str!("../cu/conv2d_f32.cu"),
     },
     CudaKernel {
+        name: "conv2d_act_fwd_f32",
+        // Redirected to by name from the WGSL `conv_act` and `conv_act_reg` (one
+        // uniform and binding set: the conv's ten words and the activation
+        // selector, `x`, `w`, the BatchNorm-eval `sb`, `y`).
+        op: Op::Conv2d,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_conv2d_act_fwd",
+        what: "conv2d_fwd_f32 through the per-channel affine of a folded BatchNorm and an activation (identity, ReLU, SiLU or sigmoid) on the finished sum (the conv_act contract)",
+        reported: "native:conv2d_act_fwd_f32",
+        block_dim: 256,
+        tile: (64, 128),
+        shared_bytes: (2 * 16 * (64 + 4) + 2 * 16 * 128) * 4,
+        programmatic: false,
+        src: include_str!("../cu/conv2d_f32.cu"),
+    },
+    CudaKernel {
+        name: "conv2d_act_fwd3x3_f32",
+        // Redirected to by name from the same WGSL slots at the shapes
+        // `conv2d_fwd3x3_f32` serves.
+        op: Op::Conv2d,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_conv2d_act_fwd3x3",
+        what: "conv2d_fwd3x3_f32 through the per-channel affine of a folded BatchNorm and an activation on the finished sum (the conv_act contract)",
+        reported: "native:conv2d_act_fwd3x3_f32",
+        block_dim: 256,
+        tile: (64, 256),
+        shared_bytes: 2 * (4 * 18 * 20 + 4 * 9 * 68) * 4,
+        programmatic: false,
+        src: include_str!("../cu/conv2d_f32.cu"),
+    },
+    CudaKernel {
         name: "conv2d_dx_f32",
         op: Op::Conv2dBackward,
         weight: Dtype::F32,
@@ -5267,6 +5304,24 @@ pub const ALL: &[CudaKernel] = &[
         tile: (64, 64),
         // Two A slices of 32 x (64 + 4) and two B slices of 32 x (64 + 4) floats.
         shared_bytes: (2 * 32 * (64 + 4) + 2 * 32 * (64 + 4)) * 4,
+        programmatic: false,
+        src: include_str!("../cu/conv2d_f32.cu"),
+    },
+    CudaKernel {
+        name: "conv2d_gd_dw_f32",
+        // Redirected to by name from the WGSL `conv2d_gd_dw` (the weight gradient of a grouped or dilated conv).
+        op: Op::Conv2dBackward,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_conv2d_gd_dw",
+        what: "fp32 weight gradient of a grouped or dilated conv2d (K up to 7; a depthwise layer is one input channel a group): one block per filter, 256 threads striding the batch's output positions with the K x K sums in registers, a fixed-order warp and block reduction",
+        reported: "native:conv2d_gd_dw_f32",
+        block_dim: 256,
+        // One block per (output channel, group-local input channel) filter.
+        tile: (1, 1),
+        shared_bytes: 8 * 49 * 4,
         programmatic: false,
         src: include_str!("../cu/conv2d_f32.cu"),
     },

@@ -52,6 +52,11 @@ const KERNELS: &[(&str, &str)] = &[
     ("conv_bias", kernels::CONV_BIAS),
     ("conv_bias_reg", kernels::CONV_BIAS_REG),
     ("conv_bias_ref", kernels::CONV_BIAS),
+    ("conv_act", kernels::CONV_ACT),
+    ("conv_act_reg", kernels::CONV_ACT_REG),
+    ("conv_act_ref", kernels::CONV_ACT),
+    ("conv2d_gd_dw", kernels::CONV2D_GD_DW),
+    ("conv2d_gd_dw_ref", kernels::CONV2D_GD_DW),
 ];
 const CONV: usize = 0;
 const CONV_DX: usize = 1;
@@ -62,6 +67,11 @@ const CONV_DW_REF: usize = 5;
 const CONV_BIAS: usize = 6;
 const CONV_BIAS_REG: usize = 7;
 const CONV_BIAS_REF: usize = 8;
+const CONV_ACT: usize = 9;
+const CONV_ACT_REG: usize = 10;
+const CONV_ACT_REF: usize = 11;
+const CONV_GD_DW: usize = 12;
+const CONV_GD_DW_REF: usize = 13;
 
 fn is_cuda(gpu: &Gpu) -> bool {
     gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some() && gpu_core::native_kernels_enabled()
@@ -346,6 +356,10 @@ fn oracle_shapes() -> Vec<Conv> {
         Conv { n: 1, cin: 4, h: 13, w: 10, cout: 9, k: 3, s: 3, pad: 0 },
         Conv { n: 3, cin: 6, h: 8, w: 9, cout: 33, k: 2, s: 2, pad: 0 },
         Conv { n: 2, cin: 70, h: 7, w: 5, cout: 65, k: 1, s: 2, pad: 0 },
+        // Full 16 x 16 patches: the direct 3x3 forward (a ragged or small map takes the implicit GEMM).
+        Conv { n: 2, cin: 8, h: 16, w: 16, cout: 64, k: 3, s: 1, pad: 1 },
+        Conv { n: 1, cin: 70, h: 32, w: 16, cout: 65, k: 3, s: 1, pad: 1 },
+        Conv { n: 1, cin: 6, h: 13, w: 14, cout: 64, k: 3, s: 1, pad: 1 },
     ]);
     v
 }
@@ -498,41 +512,55 @@ fn the_biased_forward_is_within_the_bound_and_exact_on_integer_data() {
 }
 
 /// Whether a forward takes the direct 3x3 kernel: stride 1, pad 1, the same
-/// extent out as in, and at least one full 64-channel output tile.
+/// extent out as in, at least one full 64-channel output tile, and maps that
+/// fill at least 90% of their 16 x 16 patches.
 fn direct_3x3(c: &Conv) -> bool {
-    c.k == 3 && c.s == 1 && c.pad == 1 && c.cout >= 64
+    let patches = c.h.div_ceil(16) * c.w.div_ceil(16);
+    c.k == 3 && c.s == 1 && c.pad == 1 && c.cout >= 64 && 100 * c.h * c.w / (patches * 256) >= 90
 }
 
-/// The general implicit-GEMM forward (`conv2d_bias_fwd_f32`), launched by
-/// name, for a shape the redirect now sends to the direct kernel.
-fn run_bias_implicit_gemm(gpu: &Gpu, c: &Conv, x: &[f32], w: &[f32], bias: &[f32]) -> Vec<f32> {
-    static BIND: [backend_api::BindKind; 5] = [
+/// A forward kernel launched by registry name, whatever the redirect would
+/// pick for the shape: the biased form when `bias` is given, `conv2d`'s
+/// otherwise. `direct` says which block grid the kernel takes.
+fn run_by_name(gpu: &Gpu, c: &Conv, x: &[f32], w: &[f32], bias: Option<&[f32]>, name: &str, direct: bool) -> Vec<f32> {
+    static BIAS: [backend_api::BindKind; 5] = [
         backend_api::BindKind::Uniform,
         backend_api::BindKind::StorageRead,
         backend_api::BindKind::StorageRead,
         backend_api::BindKind::StorageRead,
         backend_api::BindKind::StorageReadWrite,
     ];
-    let k = kernels_cuda::get("conv2d_bias_fwd_f32").expect("registry entry");
-    let id = gpu.native_kernel(k, &BIND).expect("the backend compiles the implicit GEMM");
-    let bm = [16u32, 32, 64].into_iter().find(|b| c.cout <= *b).unwrap_or(64);
-    let blocks = c.cout.div_ceil(bm) * (c.n * c.ho() * c.wo()).div_ceil(k.tile.1);
+    static PLAIN: [backend_api::BindKind; 4] =
+        [backend_api::BindKind::Uniform, backend_api::BindKind::StorageRead, backend_api::BindKind::StorageRead, backend_api::BindKind::StorageReadWrite];
+    let k = kernels_cuda::get(name).expect("registry entry");
+    let id = gpu.native_kernel(k, if bias.is_some() { &BIAS } else { &PLAIN }).expect("the backend compiles the kernel");
+    let blocks = if direct {
+        c.cout.div_ceil(64) * c.n * c.h.div_ceil(16) * c.w.div_ceil(16)
+    } else {
+        let bm = [16u32, 32, 64].into_iter().find(|b| c.cout <= *b).unwrap_or(64);
+        c.cout.div_ceil(bm) * (c.n * c.ho() * c.wo()).div_ceil(k.tile.1)
+    };
     let xb = gpu.storage_init("x", x);
     let wb = gpu.storage_init("w", w);
-    let bb = gpu.storage_init("bias", bias);
+    let bb = bias.map(|b| gpu.storage_init("bias", b));
     let y = gpu.storage(c.y_len() as u64);
-    gpu.submit(&[], &[gpu.step_native(id, &[&xb, &wb, &bb, &y], &c.params(), blocks).expect("step")]);
+    let step = match &bb {
+        Some(bb) => gpu.step_native(id, &[&xb, &wb, bb, &y], &c.params(), blocks),
+        None => gpu.step_native(id, &[&xb, &wb, &y], &c.params(), blocks),
+    };
+    gpu.submit(&[], &[step.expect("step")]);
     gpu.poll_wait();
     gpu.read(&y, c.y_len())
 }
 
 /// The FLUX.2 VAE's convs are 3x3, stride 1, pad 1 and 64-512 channels wide:
-/// those take the direct kernel, which sums every output in the implicit
-/// GEMM's own order with the same fused multiply-adds - so it must match it
-/// BIT FOR BIT, at every tile edge (rows and columns past a 16-wide tile,
-/// channel counts past a 64-wide tile and off a 4-channel slice, a batch, a
-/// single pixel), and stay within the f64 oracle's bound. A narrower output
-/// keeps the implicit GEMM.
+/// the direct kernel sums every output in the implicit GEMM's own order with
+/// the same fused multiply-adds - so it must match it BIT FOR BIT, at every
+/// tile edge (rows and columns past a 16-wide tile, channel counts past a
+/// 64-wide tile and off a 4-channel slice, a batch, a single pixel), and stay
+/// within the f64 oracle's bound. Both are launched by name here, whatever the
+/// redirect would pick: it serves a layer only when its maps fill the patches
+/// (`direct_3x3`), and a narrower output keeps the implicit GEMM.
 fn the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -543,6 +571,10 @@ fn the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm()
     assert_eq!(gpu.native_kernel_for(CONV_BIAS, &narrow.params()), Some("conv2d_bias_fwd_f32"));
     let strided = Conv { n: 1, cin: 64, h: 16, w: 16, cout: 64, k: 3, s: 2, pad: 1 };
     assert_eq!(gpu.native_kernel_for(CONV_BIAS, &strided.params()), Some("conv2d_bias_fwd_f32"));
+    // A map that leaves its patches mostly empty (the recognizer's 6 x 48) keeps the implicit GEMM.
+    let sparse = Conv { n: 1, cin: 128, h: 6, w: 48, cout: 256, k: 3, s: 1, pad: 1 };
+    assert_eq!(gpu.native_kernel_for(CONV_BIAS, &sparse.params()), Some("conv2d_bias_fwd_f32"));
+    assert_eq!(gpu.native_kernel_for(CONV, &sparse.params()), Some("conv2d_fwd_f32"));
     let shapes = [
         Conv { n: 1, cin: 64, h: 16, w: 16, cout: 64, k: 3, s: 1, pad: 1 },
         Conv { n: 2, cin: 67, h: 17, w: 33, cout: 65, k: 3, s: 1, pad: 1 },
@@ -550,16 +582,18 @@ fn the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm()
         Conv { n: 1, cin: 130, h: 5, w: 40, cout: 192, k: 3, s: 1, pad: 1 },
         Conv { n: 3, cin: 64, h: 1, w: 1, cout: 64, k: 3, s: 1, pad: 1 },
         Conv { n: 1, cin: 32, h: 31, w: 15, cout: 512, k: 3, s: 1, pad: 1 },
+        Conv { n: 1, cin: 64, h: 32, w: 32, cout: 64, k: 3, s: 1, pad: 1 },
     ];
     for (i, c) in shapes.iter().enumerate() {
         let p = c.params();
-        assert_eq!(gpu.native_kernel_for(CONV_BIAS, &p), Some("conv2d_bias_fwd3x3_f32"), "{c:?}");
-        assert_eq!(gpu.native_kernel_for(CONV_BIAS_REG, &p), Some("conv2d_bias_fwd3x3_f32"), "{c:?}");
-        assert_eq!(gpu.native_kernel_for(CONV, &p), Some("conv2d_fwd3x3_f32"), "{c:?}");
+        let (bias_kernel, plain_kernel) = if direct_3x3(c) { ("conv2d_bias_fwd3x3_f32", "conv2d_fwd3x3_f32") } else { ("conv2d_bias_fwd_f32", "conv2d_fwd_f32") };
+        assert_eq!(gpu.native_kernel_for(CONV_BIAS, &p), Some(bias_kernel), "{c:?}");
+        assert_eq!(gpu.native_kernel_for(CONV_BIAS_REG, &p), Some(bias_kernel), "{c:?}");
+        assert_eq!(gpu.native_kernel_for(CONV, &p), Some(plain_kernel), "{c:?}");
         let b = inputs(c, 7000 + i as u64);
         let bias = data::rng::Lcg::new(data::rng::random_seed()).vec(c.cout as usize);
-        let direct = run_bias(&gpu, c, &b.x, &b.w, &bias, CONV_BIAS);
-        let gemm = run_bias_implicit_gemm(&gpu, c, &b.x, &b.w, &bias);
+        let direct = run_by_name(&gpu, c, &b.x, &b.w, Some(&bias), "conv2d_bias_fwd3x3_f32", true);
+        let gemm = run_by_name(&gpu, c, &b.x, &b.w, Some(&bias), "conv2d_bias_fwd_f32", false);
         let first = bits(&direct).iter().zip(bits(&gemm).iter()).position(|(a, g)| a != g);
         assert!(first.is_none(), "direct 3x3 differs from the implicit GEMM at {first:?}: {c:?}");
         let mut o = oracle_fwd(c, &b.x, &b.w);
@@ -572,9 +606,186 @@ fn the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm()
         o.len += 1;
         check_bound(&direct, &o, &format!("direct conv_bias {c:?}"));
         // The unbiased entry is the same kernel without the epilogue.
-        let (y, _, _) = run(&gpu, c, &b, CONV, CONV_DX_REF, Some(CONV_DW_REF));
+        let y = run_by_name(&gpu, c, &b.x, &b.w, None, "conv2d_fwd3x3_f32", true);
         check_bound(&y, &oracle_fwd(c, &b.x, &b.w), &format!("direct conv2d {c:?}"));
     }
+}
+
+/// `y = act(conv(x, w) * sb[2co] + sb[2co + 1])` from the slot `slot`.
+fn run_act(gpu: &Gpu, c: &Conv, x: &[f32], w: &[f32], sb: &[f32], act: u32, slot: usize) -> Vec<f32> {
+    let xb = gpu.storage_init("x", x);
+    let wb = gpu.storage_init("w", w);
+    let sbb = gpu.storage_init("sb", sb);
+    let y = gpu.storage(c.y_len() as u64);
+    let mut p = c.params().to_vec();
+    p.push(act);
+    gpu.submit(&[], &[gpu.step(slot, &[&xb, &wb, &sbb, &y], &p, c.y_len() as u32)]);
+    gpu.poll_wait();
+    gpu.read(&y, c.y_len())
+}
+
+/// The fused eval conv (`conv_act` and `conv_act_reg`, both redirected to one
+/// native pair): for every selector the native output is
+/// within the conv's summation bound, carried through the affine scale, of the
+/// WGSL reference's, plus a few ulps for the activation's `exp`; and on integer
+/// data, where the sum is exact, identity and ReLU are bit-equal to it.
+fn the_fused_affine_activation_forward_agrees_with_the_wgsl_reference() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda(&gpu) {
+        brain_testutil::skip_unavailable("not a CUDA device");
+        return;
+    }
+    let mut checked = 0;
+    for (i, c) in oracle_shapes().iter().enumerate() {
+        let b = inputs(c, 6000 + i as u64);
+        let mut rng = data::rng::Lcg::new(7000 + i as u64);
+        let sb: Vec<f32> = (0..2 * c.cout).map(|k| if k % 2 == 0 { 0.5 + rng.vec(1)[0].abs() } else { rng.vec(1)[0] }).collect();
+        let o = oracle_fwd(c, &b.x, &b.w);
+        let g = gamma(o.len);
+        let plane = (c.ho() * c.wo()) as usize;
+        let mut p = c.params().to_vec();
+        p.push(0);
+        let want = if direct_3x3(c) { "conv2d_act_fwd3x3_f32" } else { "conv2d_act_fwd_f32" };
+        for slot in [CONV_ACT, CONV_ACT_REG] {
+            assert_eq!(gpu.native_kernel_for(slot, &p), Some(want), "{c:?}");
+        }
+        for act in 0..=3u32 {
+            let reference = run_act(&gpu, c, &b.x, &b.w, &sb, act, CONV_ACT_REF);
+            for slot in [CONV_ACT, CONV_ACT_REG] {
+                let got = run_act(&gpu, c, &b.x, &b.w, &sb, act, slot);
+                for (k, (&v, &r)) in got.iter().zip(&reference).enumerate() {
+                    let scale = f64::from(sb[2 * ((k / plane) % c.cout as usize)]);
+                    // The activations are at most 1.1-Lipschitz (SiLU) after the scale.
+                    let bound = 2.0 * g * o.abs[k] * scale * 1.1 + 1e-5 * (1.0 + f64::from(r).abs());
+                    assert!(v.is_finite() && (f64::from(v) - f64::from(r)).abs() <= bound, "{c:?} act {act} slot {slot}: element {k} = {v}, reference {r}, bound {bound:e}");
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0);
+    // Integer data: the sum, the affine and ReLU are exact, so bit-equal.
+    for (i, &(cin, cout, side, k)) in [(32u32, 64u32, 24u32, 3u32), (64, 128, 12, 3), (128, 64, 6, 1)].iter().enumerate() {
+        let c = Conv { n: 2, cin, h: side, w: side, cout, k, s: 1, pad: k / 2 };
+        let b = integer_inputs(&c, 8000 + i as u64);
+        let sb: Vec<f32> = (0..2 * cout).map(|j| if j % 2 == 0 { 2.0 } else { -3.0 }).collect();
+        for act in [0u32, 1] {
+            let reference = run_act(&gpu, &c, &b.x, &b.w, &sb, act, CONV_ACT_REF);
+            for slot in [CONV_ACT, CONV_ACT_REG] {
+                assert!(bits(&run_act(&gpu, &c, &b.x, &b.w, &sb, act, slot)) == bits(&reference), "{c:?} act {act} slot {slot} differs on integer data");
+            }
+        }
+    }
+}
+
+/// A grouped / dilated conv: the dense one plus a dilation and a group count.
+#[derive(Clone, Copy, Debug)]
+struct GroupedConv {
+    c: Conv,
+    dil: u32,
+    groups: u32,
+}
+
+impl GroupedConv {
+    fn ho(&self) -> u32 {
+        (self.c.h + 2 * self.c.pad - self.dil * (self.c.k - 1) - 1) / self.c.s + 1
+    }
+    fn wo(&self) -> u32 {
+        (self.c.w + 2 * self.c.pad - self.dil * (self.c.k - 1) - 1) / self.c.s + 1
+    }
+    fn params(&self) -> [u32; 12] {
+        let c = &self.c;
+        [c.n, c.cin, c.h, c.w, c.cout, c.k, c.s, c.pad, self.dil, self.groups, self.ho(), self.wo()]
+    }
+    fn w_len(&self) -> usize {
+        (self.c.cout * (self.c.cin / self.groups) * self.c.k * self.c.k) as usize
+    }
+}
+
+/// `dw0 + sum dy * x` per weight in f64, with `sum |dy * x|` and the term count.
+fn oracle_gd_dw(g: &GroupedConv, dy: &[f32], x: &[f32], dw0: &[f32]) -> Oracle {
+    let c = &g.c;
+    let (cin_g, cout_g) = (c.cin / g.groups, c.cout / g.groups);
+    let (ho, wo) = (g.ho() as usize, g.wo() as usize);
+    let (mut exact, mut abs) = (vec![0.0f64; g.w_len()], vec![0.0f64; g.w_len()]);
+    for co in 0..c.cout as usize {
+        for cl in 0..cin_g as usize {
+            let ci = co / cout_g as usize * cin_g as usize + cl;
+            for kh in 0..c.k as usize {
+                for kw in 0..c.k as usize {
+                    let idx = ((co * cin_g as usize + cl) * c.k as usize + kh) * c.k as usize + kw;
+                    let (mut e, mut a) = (f64::from(dw0[idx]), f64::from(dw0[idx]).abs());
+                    for n in 0..c.n as usize {
+                        for oh in 0..ho {
+                            let hi = (oh * c.s as usize + kh * g.dil as usize) as i64 - i64::from(c.pad);
+                            if hi < 0 || hi >= i64::from(c.h) {
+                                continue;
+                            }
+                            for ow in 0..wo {
+                                let wi = (ow * c.s as usize + kw * g.dil as usize) as i64 - i64::from(c.pad);
+                                if wi < 0 || wi >= i64::from(c.w) {
+                                    continue;
+                                }
+                                let t = f64::from(dy[((n * c.cout as usize + co) * ho + oh) * wo + ow])
+                                    * f64::from(x[((n * c.cin as usize + ci) * c.h as usize + hi as usize) * c.w as usize + wi as usize]);
+                                e += t;
+                                a += t.abs();
+                            }
+                        }
+                    }
+                    exact[idx] = e;
+                    abs[idx] = a;
+                }
+            }
+        }
+    }
+    Oracle { exact, abs, len: (c.n * g.ho() * g.wo()) as usize + 1 }
+}
+
+fn run_gd_dw(gpu: &Gpu, g: &GroupedConv, dy: &[f32], x: &[f32], dw0: &[f32], slot: usize) -> Vec<f32> {
+    let (dyb, xb, dwb) = (gpu.storage_init("dy", dy), gpu.storage_init("x", x), gpu.storage_init("dw", dw0));
+    gpu.submit(&[], &[gpu.step(slot, &[&dyb, &xb, &dwb], &g.params(), g.w_len() as u32)]);
+    gpu.poll_wait();
+    gpu.read(&dwb, g.w_len())
+}
+
+/// The grouped / dilated weight gradient (depthwise, grouped, dilated, strided,
+/// padded and 1x1 layers): within the summation bound of the f64 oracle, and
+/// bit-equal to the WGSL reference on integer data, where every order of the
+/// sum is exact.
+fn the_grouped_weight_gradient_is_within_the_bound_and_exact_on_integer_data() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda(&gpu) {
+        brain_testutil::skip_unavailable("not a CUDA device");
+        return;
+    }
+    let conv = |n, cin, h, w, cout, k, s, pad| Conv { n, cin, h, w, cout, k, s, pad };
+    let shapes = [
+        GroupedConv { c: conv(2, 8, 9, 11, 8, 3, 1, 1), dil: 1, groups: 8 },   // depthwise
+        GroupedConv { c: conv(3, 6, 10, 7, 6, 5, 2, 2), dil: 1, groups: 6 },   // depthwise, strided 5x5
+        GroupedConv { c: conv(2, 6, 12, 12, 4, 3, 1, 2), dil: 2, groups: 2 },  // grouped and dilated
+        GroupedConv { c: conv(1, 4, 8, 8, 8, 7, 1, 3), dil: 1, groups: 4 },    // 7x7, two filters a group
+        GroupedConv { c: conv(2, 4, 5, 6, 4, 1, 1, 0), dil: 1, groups: 4 },    // 1x1 depthwise
+        GroupedConv { c: conv(4, 16, 40, 24, 16, 3, 1, 1), dil: 1, groups: 16 }, // positions past one block's stride
+    ];
+    for (i, g) in shapes.iter().enumerate() {
+        let c = &g.c;
+        let p = g.params();
+        assert_eq!(gpu.native_kernel_for(CONV_GD_DW, &p), Some("conv2d_gd_dw_f32"), "{g:?}");
+        let mut r = data::rng::Lcg::new(9000 + i as u64);
+        let dy = r.vec((c.n * c.cout * g.ho() * g.wo()) as usize);
+        let x = r.vec(c.x_len());
+        let dw0 = r.vec_scaled(g.w_len(), 0.5);
+        let o = oracle_gd_dw(g, &dy, &x, &dw0);
+        check_bound(&run_gd_dw(&gpu, g, &dy, &x, &dw0, CONV_GD_DW_REF), &o, &format!("reference conv2d_gd_dw {g:?}"));
+        check_bound(&run_gd_dw(&gpu, g, &dy, &x, &dw0, CONV_GD_DW), &o, &format!("native conv2d_gd_dw {g:?}"));
+        let ints = |n: usize, r: &mut data::rng::Lcg| (0..n).map(|_| (r.next_u32() % 5) as f32 - 2.0).collect::<Vec<f32>>();
+        let (dy, x, dw0) = (ints(dy.len(), &mut r), ints(x.len(), &mut r), ints(g.w_len(), &mut r));
+        assert!(bits(&run_gd_dw(&gpu, g, &dy, &x, &dw0, CONV_GD_DW)) == bits(&run_gd_dw(&gpu, g, &dy, &x, &dw0, CONV_GD_DW_REF)), "integer data differs: {g:?}");
+    }
+    // A shape past the kernel's reach stays on the WGSL kernel.
+    let wide = GroupedConv { c: conv(1, 2, 20, 20, 2, 9, 1, 4), dil: 1, groups: 2 };
+    assert_eq!(gpu.native_kernel_for(CONV_GD_DW, &wide.params()), None);
 }
 
 brain_testutil::card_tests!(
@@ -583,4 +794,6 @@ brain_testutil::card_tests!(
     the_real_yolov8n_geometry_is_exact_on_integer_data,
     the_biased_forward_is_within_the_bound_and_exact_on_integer_data,
     the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm,
+    the_fused_affine_activation_forward_agrees_with_the_wgsl_reference,
+    the_grouped_weight_gradient_is_within_the_bound_and_exact_on_integer_data,
 );

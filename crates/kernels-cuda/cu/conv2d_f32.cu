@@ -102,6 +102,23 @@ __device__ __forceinline__ BrainConvP brain_cv_params(const unsigned int* p) {
     return c;
 }
 
+// The forward's epilogue, applied to each finished sum. `act` is
+// BRAIN_CV_ADD_BIAS for `conv2d` (no epilogue, `bias` null) and `conv_bias`
+// (`bias[co]` joins the sum). Any other value is `conv_act`'s selector
+// (0 identity, 1 ReLU, 2 SiLU, 3 sigmoid, anything else the identity, as in
+// the WGSL kernels) and `bias` holds the BatchNorm-eval affine as
+// [scale, shift] pairs: z = sum * scale[co] + shift[co], then the activation.
+#define BRAIN_CV_ADD_BIAS 0xFFFFFFFFu
+
+__device__ __forceinline__ float brain_cv_finish(float sum, const float* bias, unsigned act, unsigned co) {
+    if (act == BRAIN_CV_ADD_BIAS) { return bias != nullptr ? sum + bias[co] : sum; }
+    float z = sum * bias[2u * co] + bias[2u * co + 1u];
+    if (act == 1u) { z = fmaxf(z, 0.0f); }
+    else if (act == 2u) { z = z / (1.0f + expf(-z)); }
+    else if (act == 3u) { z = 1.0f / (1.0f + expf(-z)); }
+    return z;
+}
+
 // Output channels a block covers: the smallest of 16/32/64 that holds Cout,
 // so a 16-channel layer does not multiply three blocks' worth of zeros.
 // `gpu_core::native_upgrade` derives the block count with the SAME rule.
@@ -185,8 +202,8 @@ __device__ __forceinline__ void brain_cv_mma(const float* as, int as_stride, con
 // Forward.
 // ---------------------------------------------------------------------------
 template <int BM>
-__device__ __forceinline__ void brain_conv2d_fwd_tile(const BrainConvP& c, const float* x, const float* w, const float* bias, float* y,
-                                                      unsigned tile_m, unsigned tile_n, float* smem) {
+__device__ __forceinline__ void brain_conv2d_fwd_tile(const BrainConvP& c, const float* x, const float* w, const float* bias, unsigned act,
+                                                      float* y, unsigned tile_m, unsigned tile_n, float* smem) {
     constexpr int TM = BM / 16;
     constexpr int AS = BM + 4;                      // A row stride, floats
     constexpr int A_LOADS = BM * BRAIN_CV_BK / BRAIN_CV_THREADS;
@@ -295,11 +312,11 @@ __device__ __forceinline__ void brain_conv2d_fwd_tile(const BrainConvP& c, const
     for (int i = 0; i < TM; ++i) {
         const unsigned co = co0 + ty * TM + i;
         if (co >= c.Cout) { continue; }
+        // `conv_bias`: the bias joins the finished sum, as in the reference;
+        // `conv_act`: the affine and the activation do.
         if (bias != nullptr) {
-            // `conv_bias`: the bias joins the finished sum, as in the reference.
-            const float b = bias[co];
 #pragma unroll
-            for (int j = 0; j < BRAIN_CV_TN; ++j) { acc[i][j] = acc[i][j] + b; }
+            for (int j = 0; j < BRAIN_CV_TN; ++j) { acc[i][j] = brain_cv_finish(acc[i][j], bias, act, co); }
         }
 #pragma unroll
         for (int run = 0; run < 2; ++run) {
@@ -368,8 +385,8 @@ __device__ __forceinline__ bool brain_c3_serves(const BrainConvP& c) {
     return c.K == 3u && c.stride == 1u && c.pad == 1u && c.Ho == c.H && c.Wo == c.W && c.Cout >= 64u;
 }
 
-__device__ __forceinline__ void brain_conv3x3_tile(const BrainConvP& c, const float* x, const float* w, const float* bias, float* y,
-                                                   unsigned blk, float* smem) {
+__device__ __forceinline__ void brain_conv3x3_tile(const BrainConvP& c, const float* x, const float* w, const float* bias, unsigned act,
+                                                   float* y, unsigned blk, float* smem) {
     const unsigned tiles_w = (c.W + BRAIN_C3_TW - 1u) / BRAIN_C3_TW;
     const unsigned tiles_h = (c.H + BRAIN_C3_TH - 1u) / BRAIN_C3_TH;
     const unsigned tiles_co = (c.Cout + BRAIN_C3_CO - 1u) / BRAIN_C3_CO;
@@ -499,9 +516,8 @@ __device__ __forceinline__ void brain_conv3x3_tile(const BrainConvP& c, const fl
         const unsigned co = co0 + 8 * cog + i;
         if (co >= c.Cout) { continue; }
         if (bias != nullptr) {
-            const float bv = bias[co];
 #pragma unroll
-            for (int j = 0; j < 8; ++j) { acc[i][j] = acc[i][j] + bv; }
+            for (int j = 0; j < 8; ++j) { acc[i][j] = brain_cv_finish(acc[i][j], bias, act, co); }
         }
         float* dst = y + ((unsigned long long)n * c.Cout + co) * HW + oh * c.W;
 #pragma unroll
@@ -522,7 +538,7 @@ __device__ __forceinline__ void brain_conv3x3_tile(const BrainConvP& c, const fl
 // The forward's block: decode the tile, pick the channel-tile width. `bias`
 // is null for `conv2d` and the per-output-channel bias for `conv_bias`.
 __device__ __forceinline__ void brain_conv2d_fwd_block(const unsigned int* params, const float* x, const float* w, const float* bias,
-                                                       float* y, float* smem) {
+                                                       unsigned act, float* y, float* smem) {
     const BrainConvP c = brain_cv_params(params);
     const unsigned P = c.N * c.Ho * c.Wo;
     const unsigned tiles_n = (P + BRAIN_CV_BN - 1u) / BRAIN_CV_BN;
@@ -533,49 +549,64 @@ __device__ __forceinline__ void brain_conv2d_fwd_block(const unsigned int* param
     const unsigned tile_m = blk % tiles_m;
     const unsigned tile_n = blk / tiles_m;
     if (bm == 16u) {
-        brain_conv2d_fwd_tile<16>(c, x, w, bias, y, tile_m, tile_n, smem);
+        brain_conv2d_fwd_tile<16>(c, x, w, bias, act, y, tile_m, tile_n, smem);
     } else if (bm == 32u) {
-        brain_conv2d_fwd_tile<32>(c, x, w, bias, y, tile_m, tile_n, smem);
+        brain_conv2d_fwd_tile<32>(c, x, w, bias, act, y, tile_m, tile_n, smem);
     } else {
-        brain_conv2d_fwd_tile<64>(c, x, w, bias, y, tile_m, tile_n, smem);
+        brain_conv2d_fwd_tile<64>(c, x, w, bias, act, y, tile_m, tile_n, smem);
     }
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 2) brain_conv2d_fwd(const unsigned int* params, const float* x, const float* w,
                                                                               float* y) {
     __shared__ __align__(16) float smem[2 * BRAIN_CV_AS + 2 * BRAIN_CV_BS];
-    brain_conv2d_fwd_block(params, x, w, nullptr, y, smem);
+    brain_conv2d_fwd_block(params, x, w, nullptr, BRAIN_CV_ADD_BIAS, y, smem);
 }
 
 // `conv_bias.wgsl`'s form: the same forward, plus `bias[co]` on each output.
 extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 2) brain_conv2d_bias_fwd(const unsigned int* params, const float* x,
                                                                                    const float* w, const float* bias, float* y) {
     __shared__ __align__(16) float smem[2 * BRAIN_CV_AS + 2 * BRAIN_CV_BS];
-    brain_conv2d_fwd_block(params, x, w, bias, y, smem);
+    brain_conv2d_fwd_block(params, x, w, bias, BRAIN_CV_ADD_BIAS, y, smem);
 }
 
 // The direct 3x3 forward's block: decode the tile, or exit if the grid has
 // more blocks than the shape (block-uniform).
-__device__ __forceinline__ void brain_conv3x3_block(const unsigned int* params, const float* x, const float* w, const float* bias, float* y,
-                                                    float* smem) {
+__device__ __forceinline__ void brain_conv3x3_block(const unsigned int* params, const float* x, const float* w, const float* bias,
+                                                    unsigned act, float* y, float* smem) {
     const BrainConvP c = brain_cv_params(params);
     if (!brain_c3_serves(c)) { return; }
     const unsigned blocks = ((c.Cout + BRAIN_C3_CO - 1u) / BRAIN_C3_CO) * c.N * ((c.H + BRAIN_C3_TH - 1u) / BRAIN_C3_TH) *
                             ((c.W + BRAIN_C3_TW - 1u) / BRAIN_C3_TW);
     const unsigned blk = blockIdx.y * gridDim.x + blockIdx.x;
-    if (blk < blocks) { brain_conv3x3_tile(c, x, w, bias, y, blk, smem); }
+    if (blk < blocks) { brain_conv3x3_tile(c, x, w, bias, act, y, blk, smem); }
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 1) brain_conv2d_fwd3x3(const unsigned int* params, const float* x,
                                                                                 const float* w, float* y) {
     __shared__ __align__(16) float smem[2 * BRAIN_C3_STAGE];
-    brain_conv3x3_block(params, x, w, nullptr, y, smem);
+    brain_conv3x3_block(params, x, w, nullptr, BRAIN_CV_ADD_BIAS, y, smem);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 1) brain_conv2d_bias_fwd3x3(const unsigned int* params, const float* x,
                                                                                      const float* w, const float* bias, float* y) {
     __shared__ __align__(16) float smem[2 * BRAIN_C3_STAGE];
-    brain_conv3x3_block(params, x, w, bias, y, smem);
+    brain_conv3x3_block(params, x, w, bias, BRAIN_CV_ADD_BIAS, y, smem);
+}
+
+// `conv_act.wgsl`'s form (also `conv_act_reg`, which shares its uniform and
+// bindings): the same forward through the BatchNorm-eval affine
+// `sb` and the activation selector in the eleventh word of the uniform.
+extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 2) brain_conv2d_act_fwd(const unsigned int* params, const float* x,
+                                                                                  const float* w, const float* sb, float* y) {
+    __shared__ __align__(16) float smem[2 * BRAIN_CV_AS + 2 * BRAIN_CV_BS];
+    brain_conv2d_fwd_block(params, x, w, sb, params[10], y, smem);
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 1) brain_conv2d_act_fwd3x3(const unsigned int* params, const float* x,
+                                                                                     const float* w, const float* sb, float* y) {
+    __shared__ __align__(16) float smem[2 * BRAIN_C3_STAGE];
+    brain_conv3x3_block(params, x, w, sb, params[10], y, smem);
 }
 
 // ---------------------------------------------------------------------------
@@ -950,4 +981,95 @@ extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS) brain_conv2d_dw_r
     float sum = part[i];
     for (unsigned s = 1; s < S; ++s) { sum += part[(unsigned long long)s * total + i]; }
     dw[i] = dw[i] + sum;
+}
+
+// ---------------------------------------------------------------------------
+// Weight gradient of a GROUPED / dilated conv (`conv2d_gd_dw.wgsl`'s native
+// form: a depthwise layer is the case with one input channel a group).
+//
+// The WGSL kernel gives one thread one weight element and a serial walk of
+// every output position of the batch: a depthwise 3x3 layer of 64 channels is
+// 576 threads each summing 295 000 products, a card's worth of work on a few
+// warps. Here one block owns the whole K x K filter of one (output channel,
+// group-local input channel) pair: its 256 threads stride over the positions,
+// each reading `dy` once and the K x K input taps it needs (the neighbouring
+// taps hit the same cache lines), accumulating K*K sums in registers, and the
+// block adds the sums up in a fixed order - warp shuffles, then eight warp
+// partials - so the result is the same bits run to run. The positions' sum
+// is re-associated against the reference's serial one (the same fp32
+// summation-order bound the dense gradient is gated on).
+//
+//   uniform [N, Cin, H, W, Cout, K, stride, pad, dilation, groups, Ho, Wo]
+//   dw[(co * Cin/groups + cl) * K*K + kh * K + kw] += sum over (n, ho, wo) of
+//       dy[n, co, ho, wo] * x[n, ci, ho*stride + kh*dilation - pad, ...]
+//   with ci = (co / (Cout/groups)) * (Cin/groups) + cl
+// ---------------------------------------------------------------------------
+#define BRAIN_GD_MAX_K 7
+
+template <int K>
+__device__ __forceinline__ void brain_conv2d_gd_dw_block(const unsigned int* p, const float* dy, const float* x, float* dw) {
+    __shared__ float part[BRAIN_CV_THREADS / 32][K * K];
+    const unsigned N = p[0], Cin = p[1], H = p[2], W = p[3], Cout = p[4];
+    const unsigned stride = p[6], pad = p[7], dil = p[8], groups = p[9], Ho = p[10], Wo = p[11];
+    const unsigned cin_g = Cin / groups, cout_g = Cout / groups;
+    const unsigned blk = blockIdx.y * gridDim.x + blockIdx.x;
+    if (blk >= Cout * cin_g) { return; }  // block-uniform
+    const unsigned co = blk / cin_g, cl = blk - co * cin_g;
+    const unsigned ci = (co / cout_g) * cin_g + cl;
+    const unsigned HoWo = Ho * Wo;
+    const unsigned total = N * HoWo;
+
+    float acc[K * K];
+#pragma unroll
+    for (int i = 0; i < K * K; ++i) { acc[i] = 0.0f; }
+
+    for (unsigned pos = threadIdx.x; pos < total; pos += BRAIN_CV_THREADS) {
+        const unsigned n = pos / HoWo;
+        const unsigned q = pos - n * HoWo;
+        const unsigned ho = q / Wo;
+        const unsigned wo = q - ho * Wo;
+        const float g = dy[((unsigned long long)n * Cout + co) * HoWo + q];
+        const float* xp = x + ((unsigned long long)n * Cin + ci) * H * W;
+#pragma unroll
+        for (int kh = 0; kh < K; ++kh) {
+            const int hi = (int)(ho * stride + kh * dil) - (int)pad;
+            if ((unsigned)hi >= H) { continue; }
+#pragma unroll
+            for (int kw = 0; kw < K; ++kw) {
+                const int wi = (int)(wo * stride + kw * dil) - (int)pad;
+                if ((unsigned)wi < W) { acc[kh * K + kw] = fmaf(g, xp[(unsigned)hi * W + (unsigned)wi], acc[kh * K + kw]); }
+            }
+        }
+    }
+
+    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+#pragma unroll
+    for (int i = 0; i < K * K; ++i) {
+        float v = acc[i];
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) { v += __shfl_down_sync(0xffffffffu, v, off); }
+        if (lane == 0) { part[warp][i] = v; }
+    }
+    __syncthreads();
+    if (threadIdx.x < K * K) {
+        float sum = part[0][threadIdx.x];
+#pragma unroll
+        for (int w8 = 1; w8 < BRAIN_CV_THREADS / 32; ++w8) { sum += part[w8][threadIdx.x]; }
+        const unsigned long long idx = (unsigned long long)blk * (K * K) + threadIdx.x;
+        dw[idx] = dw[idx] + sum;
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS) brain_conv2d_gd_dw(const unsigned int* params, const float* dy,
+                                                                                const float* x, float* dw) {
+    switch (params[5]) {
+        case 1: brain_conv2d_gd_dw_block<1>(params, dy, x, dw); break;
+        case 2: brain_conv2d_gd_dw_block<2>(params, dy, x, dw); break;
+        case 3: brain_conv2d_gd_dw_block<3>(params, dy, x, dw); break;
+        case 4: brain_conv2d_gd_dw_block<4>(params, dy, x, dw); break;
+        case 5: brain_conv2d_gd_dw_block<5>(params, dy, x, dw); break;
+        case 6: brain_conv2d_gd_dw_block<6>(params, dy, x, dw); break;
+        case 7: brain_conv2d_gd_dw_block<7>(params, dy, x, dw); break;
+        default: break;
+    }
 }

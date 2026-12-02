@@ -1858,7 +1858,7 @@ pub fn kernel_cost(name: &str, params: Option<&[u32]>, threads: u32) -> Option<C
         // These were UNCOVERED until 2026-08-06, which meant `conv_bias_reg` -
         // nearly the whole VQGAN forward - reported no rate at all and the
         // pass-level GFLOP/s was a fiction. Formulas mirror the conv1d family above.
-        "conv2d" | "conv_bias" | "conv_bias_reg" | "conv_act" | "conv_act_bn" => {
+        "conv2d" | "conv_bias" | "conv_bias_reg" | "conv_act" | "conv_act_reg" | "conv_act_tiled" | "conv_act_bn" => {
             let (n, cin, h, w, cout, k, ho, wo) = (p(0)?, p(1)?, p(2)?, p(3)?, p(4)?, p(5)?, p(8)?, p(9)?);
             f(2 * n * cout * ho * wo * cin * k * k, 4 * (n * cin * h * w + cout * cin * k * k + n * cout * ho * wo))
         }
@@ -1872,6 +1872,14 @@ pub fn kernel_cost(name: &str, params: Option<&[u32]>, threads: u32) -> Option<C
         "conv2d_dw" => {
             let (n, cin, h, w, cout, k, ho, wo) = (p(0)?, p(1)?, p(2)?, p(3)?, p(4)?, p(5)?, p(8)?, p(9)?);
             f(2 * cout * cin * k * k * n * ho * wo, 4 * (n * cout * ho * wo + n * cin * h * w + 2 * cout * cin * k * k))
+        }
+        // The grouped / dilated weight gradient: params [N, Cin, H, W, Cout, K,
+        // stride, pad, dilation, groups, Ho, Wo]; each weight sums over every
+        // output position of its own group.
+        "conv2d_gd_dw" => {
+            let (n, cin, h, w, cout, k, groups, ho, wo) = (p(0)?, p(1)?, p(2)?, p(3)?, p(4)?, p(5)?, p(9)?.max(1), p(10)?, p(11)?);
+            let weights = cout * (cin / groups) * k * k;
+            f(2 * weights * n * ho * wo, 4 * (n * cout * ho * wo + n * cin * h * w + 2 * weights))
         }
         // im2col / col2im are LAYOUT, not arithmetic: `im2col_at` moves
         // cnt*cinkk floats, `col2im` sums K*K taps per input element.
