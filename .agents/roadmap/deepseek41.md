@@ -199,6 +199,39 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   live after its first call) reads 0.01 GiB because the blocks the forward holds freed count as live; the card peak stayed
   9 GiB below the card. A batch is one sequence per rank: the forward takes one sequence per call, so batches of 8 or 32
   are not measurable yet.
+- DS-38 in progress (performance plan steps 1-2: measured routes, experts over their own rows, host-memory Engram
+  tables, tighter device budgets). Products: a stored weight's product takes the stored GEMV up to a crossover the model
+  measures on the device per product class (tier, shape, alternative; host-timed, the GEMV kept on a 3 % tie,
+  `Model::gemv_serves`) instead of the call-wide `GEMV_MAX_ROWS`; a routed expert counts its own rows (on one device and
+  expert-parallel alike); past the crossover, under quant, a product over the e4m3 fake-quant's rows (exact in bf16) runs
+  through the op façade (`Ops::matmul_rows` under `fp8_bf16_activations`: the tuner's `matmul_fp8_dq_mma*` or the tile
+  decode and library GEMM), any other through the f32 decode. `routed_local` gathers each selected expert's rows and
+  combines them in ascending expert order (the expert-parallel path's local half, now shared) instead of running every
+  selected expert over all rows behind a zero-weighted gate. Memory: `Model::hold_engram_tables(bytes)` reads whole Engram
+  tables into host memory (94.4 GiB each) within a caller's budget, the rest read as exact ranges; the real-weight tests
+  budget it from the host's measured free memory (`memauth::HostProbe`, which now reads the cgroup v1 limit of the job's
+  ancestor group: a Slurm job of 32 cores on a 503 GB node holds 115 GiB) and plan the device from the driver's live free
+  bytes and a measured working set instead of the estimated placement headroom (about 10 GiB on an 80 GB card);
+  `preload_experts` stops where the device would keep less than the working set free, measuring what an expert really
+  takes. A pinned staging ring for missed experts (`Gpu::upload_handle`) measured 2-8 % slower per cached decode step
+  than the pageable write behind Lustre reads, so it is not used. Parity unchanged: tiny 2,901 taps; 4 layers fp32
+  router rows 0 of 100, quant 10 (reference 21); whole model fp32 2 of 1,000 at exact ties, quant 309 (reference 315),
+  greedy 6 of 7. One A100 80GB, 32-core job, quant, no taps (before: DS-36):
+  | run | prefill s/token | decode s/token | device peak | host peak RSS |
+  |---|---|---|---|---|
+  | streamed, direct reads | 0.74 -> 0.56-0.72 | 2.75 -> 2.71-3.11 | 4.2 -> 3.2 GiB | 5.5 -> 8.3 GiB |
+  | planned, LRU (cache 55.7 -> 68.7 GiB budget, 3,181 -> 3,925 experts) + one Engram table in host memory (read in 50 s) | 0.77 -> 0.60 | 0.61 -> 0.66 | 65.1 -> 72.6 GiB | 6.0 -> 102.4 GiB |
+  | planned, LFU | 0.80 -> 0.62 | 0.59 -> 0.63 | 72.5 -> 72.6 GiB | 6.0 -> 8.0 GiB |
+  A prefill from a cold cache is storage-bound (1,935 expert reads, 2.43 GB per token); the cached decode step still
+  reads 1.2 GB of missed experts. Profile of the baseline cached step (Nsight Systems, CUDA trace, 3 steps): 763 ms a
+  step, device busy 260 ms (H2D of about 90 missed experts 164 ms, stored GEMVs 48 ms, act quant 12 ms, mHC 12 ms), idle
+  503 ms of which 453 ms inside `ds41.experts` waiting for expert reads; host ranges: experts 625 ms, router read-backs
+  65 ms, layer bookkeeping 35 ms, dense weights 19 ms. After: Nsight Systems 2023.4's CUDA trace faults in this forward
+  (CUPTI 12.4 under the 13 toolkit's native kernels; without the CUDA trace, or under compute-sanitizer, the same runs are
+  clean), so the harnesses also print each kernel's device time from the backend's timers: 117 ms of kernels a cached
+  decode step (timer overhead included). Open: the cached decode step is 4-7 % slower than DS-36 (per-layer uploads of
+  the gather and combine lists on the one-device path are the suspect); the expert-parallel profile and timings of these
+  changes on 4 A100s (the harness `forward_ep::the_expert_parallel_decode_step_under_a_profiler` and the whole test, queued).
 - Next: expert parallelism: several sequences per rank (a batched forward), dense layers placed by the planner rather
   than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
   layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
