@@ -210,10 +210,15 @@ that holds its weights in fp32 and a few gigabytes besides (Qwen3-4B fits a
 
 An edit can move the same relation for similar subjects: replacing Japan's
 capital also lowers how sure the model is of South Korea's and China's, because
-countries look alike where the edit is written. `keep` protects exactly the
-texts it names (with Seoul and Beijing kept, they do not move), so when you
-edit a relation, keep the facts of its other subjects you care about, and read
-the neighbourhood and its log-probability shift in the report.
+countries look alike where the edit is written. So before solving, the base
+names other subjects of the relation (its own siblings of the subject, and other
+fillers of the prompt's slot; `relation_subjects` in the report) and the edit
+keeps every phrasing about them in place. On Qwen3-0.6B that brought a
+replacement of Japan's capital from moving nine other capitals by 1.06 nats on
+average to 0.09, including countries it never named; an erasure still moves
+unnamed subjects (0.62 on average). `keep` protects exactly the texts it names,
+so keep the facts of the subjects you care about, and read the neighbourhood
+and its log-probability shift in the report.
 
 Editing writes **associations**: a subject and what a prompt about it should
 continue with. It is fast and leaves the rest of the model measurably alone,

@@ -18,7 +18,7 @@ shared expert) and Ripple, through `brain edit`, `brain::ModelEditor`,
 `samples/text/knowledge-edit`; measured numbers below. Inkling2 is refused by
 name (routed experts only, layers revisited through retained states: no one
 projection and boundary to write). Open: ED-7's 1-1000 scale study, a measured
-donor transfer, erasure locality on related subjects. Deciding what to change,
+donor transfer, an erasure's spread to related subjects the base does not name. Deciding what to change,
 gathering and verifying the evidence, and deciding whether an edited model is
 released belong to the orchestrating application that calls the `edit`
 action; brain owns every number computed on a model.
@@ -260,3 +260,25 @@ sentences about other subjects of the same relation protect unseen neighbours
 further, but Seoul still drops below holding. An erasure of one entity's
 attribute moves the relation's shared direction; how much `keep` text of the
 relation it takes to hold every neighbour is the open measurement for ED-9.
+
+**Relation subjects kept by default (2026-12-02).** Before solving, the base
+names up to 32 other subjects of each association's relation: half are its
+siblings (`"<subject> and"` continued to the end of the item: Korea, China,
+Taiwan for Japan), the rest fill the prompt's slot (the text before `{}`
+continued until the text after it begins). Every phrasing about them is kept.
+Qwen3-0.6B, the Japan edits, nine capital neighbours (Seoul, Beijing, Taipei,
+Ulaanbaatar, Bangkok, Manila, Berlin, Ottawa, Nairobi; the base named neither
+Mongolia, Thailand, Canada nor Kenya), mean `|delta logprob|` and the share
+within 0.1 nats:
+
+| edit | relation subjects off | slot only (first version) | siblings + slot (default) |
+|---|---|---|---|
+| Japan -> Kyoto (insert) | 1.06, 22% | Seoul 0.52 -> 0.22, Beijing kept | 0.09, 78% (unnamed: at most 0.16) |
+| erase Tokyo | 3.08, 0% | Seoul 0.52 -> 0.02 | 0.62, 33% (unnamed: 0.8-1.8) |
+
+Efficacy stayed 100%, the erasure still resists every recovery probe, and the
+solve took 16 s instead of 4 s (64 more kept texts). What is left: an
+erasure still moves the subjects the base did not name, so a caller who needs
+them should `keep` them; and the effect on the invented-fact set and on the
+scale study has to be measured with the default on.
+
