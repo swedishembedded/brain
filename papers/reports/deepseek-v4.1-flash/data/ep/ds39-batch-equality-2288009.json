@@ -1,0 +1,95 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds39-batch-equality-2288009",
+ "status": "pilot",
+ "brain_commit": "be3982664",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it -- forward::the_tiny forward::a_batch serve:: forward_real::the_first_layers --test-threads=1 --nocapture   # Slurm job 2288009"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2288009, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "test": "three sequences batched (one joining later) against their single runs, tiny configuration; first 4 layers of the release against the reference"
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "none (equality)"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "The job log prints the commit at HEAD (`git log --oneline -1`); where it does not also list the working tree's changes, uncommitted changes in the build cannot be excluded."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/ds41mb1-2288009.log",
+   "sha256": "9305039ba202cace32f2bf78dd0dbfc0312f58a89466932fe38588b5b4047b8e"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/mbv-tiny-2288009.out",
+   "sha256": "e9df219373600568191f84ce494ff9875ac5f5245ccb2a335e25d9b0c8fff3dd"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/run-mb-v1.sh",
+   "sha256": "b8c96c80ae8a28b6f1bb65e9ab9efab52169a566cf18d91ccd2216bf3efc9442"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-batch-equality",
+  "software": {
+   "commit": "be3982664",
+   "subject": "deepseek41: an expert-parallel rank runs its experts as stored banks through the grouped forward",
+   "dirty": false,
+   "changed": [],
+   "status_printed": true
+  },
+  "batched_vs_single": {
+   "fp32": {
+    "calls": 7,
+    "max_sequences": 3,
+    "worst_logits_deviation": 1.57e-06
+   },
+   "quant": {
+    "calls": 7,
+    "max_sequences": 3,
+    "worst_logits_deviation": 3.654e-07
+   }
+  },
+  "first_layers_parity": {
+   "fp32": {
+    "families": [],
+    "router_rows_differ": 0,
+    "router_rows": 100,
+    "reference_router_rows_differ": [
+     {
+      "rows": 0,
+      "twin": "perturbed"
+     }
+    ]
+   },
+   "quant": {
+    "families": [],
+    "router_rows_differ": 10,
+    "router_rows": 100,
+    "reference_router_rows_differ": [
+     {
+      "rows": 21,
+      "twin": "perturbed"
+     }
+    ]
+   }
+  },
+  "lines": [
+   "fp32: 7 batched calls of up to 3 sequences, worst logits deviation from the single runs 1.570e-6",
+   "quant: 7 batched calls of up to 3 sequences, worst logits deviation from the single runs 3.654e-7",
+   "  fp32: router rows with another expert set: 0 of 100 (the reference against itself perturbed: 0 (perturbed))",
+   "  quant: router rows with another expert set: 10 of 100 (the reference against itself perturbed: 21 (perturbed))"
+  ]
+ }
+}

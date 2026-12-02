@@ -1,0 +1,3284 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds39-forward-1gpu-2287567",
+ "status": "pilot",
+ "brain_commit": "542082830",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it forward_real::the_whole -- --test-threads=1 --nocapture   # Slurm job 2287567"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2287567, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "model": "the whole release",
+  "change": "DS-39: the batched forward (Model::forward_batch) on the serving path, one sequence here",
+  "gate": "quant: 4x one perturbed twin per family"
+ },
+ "methodology": {
+  "warmup": "none: a prefill of the scenario's 19 tokens starts each timed run (cold expert cache)",
+  "measured_iterations": "6 reference decode steps, or 30 (6 + 24 greedy) where the run prints a decode mean over 30",
+  "independent_runs": 1,
+  "timing": "host wall clock per forward call (tests/it/forward_real.rs); bytes from the checkpoint reader's counters and /proc/self/io",
+  "reference": "the checkpoint's inference/ code, dumped tap by tap (goldens) for a 19-token prompt and 6 decode steps, fp32 and fake-quant",
+  "gate": "fp32: every tap within its tolerance; quant: per tap family within 4x the deviation of a perturbed reference twin (32-ulp embedding noise)"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/real-2287567.out",
+   "sha256": "0dcd72455ef0dd0236fb125ab3ae4ca528cfbca18113a1f200acbf376cf91816"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/ds41sh1-2287567.log",
+   "sha256": "9f541bf44c9328eed3dc0740bde63075a81bd1094d97f3d30ff96f8ee85eda7b"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/inner.sh",
+   "sha256": "f1c768b48c3963df9b251d07169459ef1a70a5f625d9f4e1c0318b87234421aa"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-forward-1gpu",
+  "software": {
+   "commit": "542082830",
+   "subject": "deepseek41: batched throughput harnesses on one device and expert-parallel",
+   "dirty": false,
+   "changed": [],
+   "status_printed": true
+  },
+  "timing": {
+   "streamed": {
+    "setup": "Direct reads, quant, no taps; streamed",
+    "greedy_equal": 7,
+    "greedy_of": 7,
+    "phases": {
+     "prefill": {
+      "s": 11.39,
+      "s_per_token": 0.6,
+      "decoded_gb": 2.44,
+      "asked_gb": 2.44,
+      "storage_gb": 0.0,
+      "rchar_gb": 2.44,
+      "experts_hit": 0,
+      "experts_read": 1939,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.0": {
+      "s": 2.73,
+      "s_per_token": 2.73,
+      "decoded_gb": 11.71,
+      "asked_gb": 11.72,
+      "storage_gb": 0.0,
+      "rchar_gb": 11.72,
+      "experts_hit": 0,
+      "experts_read": 240,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.1": {
+      "s": 2.66,
+      "s_per_token": 2.66,
+      "decoded_gb": 11.71,
+      "asked_gb": 11.72,
+      "storage_gb": 0.0,
+      "rchar_gb": 11.72,
+      "experts_hit": 0,
+      "experts_read": 240,
+      "token": 5718,
+      "reference_token": "5718"
+     },
+     "decode.2": {
+      "s": 2.58,
+      "s_per_token": 2.58,
+      "decoded_gb": 11.71,
+      "asked_gb": 11.72,
+      "storage_gb": 0.0,
+      "rchar_gb": 11.72,
+      "experts_hit": 0,
+      "experts_read": 240,
+      "token": 477,
+      "reference_token": "477"
+     },
+     "decode.3": {
+      "s": 2.8,
+      "s_per_token": 2.8,
+      "decoded_gb": 11.71,
+      "asked_gb": 11.72,
+      "storage_gb": 0.0,
+      "rchar_gb": 11.72,
+      "experts_hit": 0,
+      "experts_read": 240,
+      "token": 2619,
+      "reference_token": "2619"
+     },
+     "decode.4": {
+      "s": 2.68,
+      "s_per_token": 2.68,
+      "decoded_gb": 11.71,
+      "asked_gb": 11.72,
+      "storage_gb": 0.0,
+      "rchar_gb": 11.72,
+      "experts_hit": 0,
+      "experts_read": 240,
+      "token": 3345,
+      "reference_token": "3345"
+     },
+     "decode.5": {
+      "s": 2.64,
+      "s_per_token": 2.64,
+      "decoded_gb": 11.71,
+      "asked_gb": 11.72,
+      "storage_gb": 0.0,
+      "rchar_gb": 11.72,
+      "experts_hit": 0,
+      "experts_read": 240,
+      "token": 295,
+      "reference_token": "295"
+     }
+    },
+    "decode_mean_s_per_token": 2.68,
+    "decode_steps": 6,
+    "asked_gb": 11.72,
+    "storage_gb": 0.0,
+    "layers_kept_gib": 0.0,
+    "host_peak_gib": 8.3,
+    "device_peak_gib": 3.15,
+    "cache_experts": 0,
+    "cache_gib": 0.0
+   },
+   "cached-lru": {
+    "setup": "Direct reads, quant, no taps; device available 78.8 GiB, reserve 3.2 GiB: layer weights 6.9 GiB (all need 6.9 GiB), expert cache 68.7 GiB (3925 experts of 18.8 MB, Lru); host available 110.5 GiB: Engram tables held 1 (94.4 of 188.8 GiB) in 47.6 s",
+    "greedy_equal": 7,
+    "greedy_of": 7,
+    "phases": {
+     "prefill": {
+      "s": 11.18,
+      "s_per_token": 0.59,
+      "decoded_gb": 2.44,
+      "asked_gb": 2.44,
+      "storage_gb": 0.01,
+      "rchar_gb": 2.44,
+      "experts_hit": 0,
+      "experts_read": 1939,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.0": {
+      "s": 0.76,
+      "s_per_token": 0.76,
+      "decoded_gb": 1.71,
+      "asked_gb": 1.71,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.71,
+      "experts_hit": 158,
+      "experts_read": 82,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.1": {
+      "s": 0.64,
+      "s_per_token": 0.64,
+      "decoded_gb": 1.26,
+      "asked_gb": 1.26,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.26,
+      "experts_hit": 182,
+      "experts_read": 58,
+      "token": 5718,
+      "reference_token": "5718"
+     },
+     "decode.2": {
+      "s": 0.74,
+      "s_per_token": 0.74,
+      "decoded_gb": 1.75,
+      "asked_gb": 1.75,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.75,
+      "experts_hit": 156,
+      "experts_read": 84,
+      "token": 477,
+      "reference_token": "477"
+     },
+     "decode.3": {
+      "s": 0.75,
+      "s_per_token": 0.75,
+      "decoded_gb": 1.62,
+      "asked_gb": 1.62,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.62,
+      "experts_hit": 163,
+      "experts_read": 77,
+      "token": 2619,
+      "reference_token": "2619"
+     },
+     "decode.4": {
+      "s": 0.75,
+      "s_per_token": 0.75,
+      "decoded_gb": 1.69,
+      "asked_gb": 1.7,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.7,
+      "experts_hit": 159,
+      "experts_read": 81,
+      "token": 3345,
+      "reference_token": "3345"
+     },
+     "decode.5": {
+      "s": 0.6,
+      "s_per_token": 0.6,
+      "decoded_gb": 1.09,
+      "asked_gb": 1.09,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.09,
+      "experts_hit": 191,
+      "experts_read": 49,
+      "token": 295,
+      "reference_token": "295"
+     },
+     "greedy.0": {
+      "s": 0.49,
+      "s_per_token": 0.49,
+      "decoded_gb": 0.81,
+      "asked_gb": 0.81,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.81,
+      "experts_hit": 206,
+      "experts_read": 34,
+      "token": 270,
+      "reference_token": "-"
+     },
+     "greedy.1": {
+      "s": 0.47,
+      "s_per_token": 0.47,
+      "decoded_gb": 0.73,
+      "asked_gb": 0.74,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.74,
+      "experts_hit": 210,
+      "experts_read": 30,
+      "token": 10175,
+      "reference_token": "-"
+     },
+     "greedy.2": {
+      "s": 0.55,
+      "s_per_token": 0.55,
+      "decoded_gb": 0.96,
+      "asked_gb": 0.96,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.96,
+      "experts_hit": 198,
+      "experts_read": 42,
+      "token": 28,
+      "reference_token": "-"
+     },
+     "greedy.3": {
+      "s": 0.57,
+      "s_per_token": 0.57,
+      "decoded_gb": 0.79,
+      "asked_gb": 0.79,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.79,
+      "experts_hit": 207,
+      "experts_read": 33,
+      "token": 582,
+      "reference_token": "-"
+     },
+     "greedy.4": {
+      "s": 0.61,
+      "s_per_token": 0.61,
+      "decoded_gb": 1.15,
+      "asked_gb": 1.15,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.15,
+      "experts_hit": 188,
+      "experts_read": 52,
+      "token": 1805,
+      "reference_token": "-"
+     },
+     "greedy.5": {
+      "s": 0.58,
+      "s_per_token": 0.58,
+      "decoded_gb": 0.94,
+      "asked_gb": 0.94,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.94,
+      "experts_hit": 199,
+      "experts_read": 41,
+      "token": 4787,
+      "reference_token": "-"
+     },
+     "greedy.6": {
+      "s": 0.51,
+      "s_per_token": 0.51,
+      "decoded_gb": 0.79,
+      "asked_gb": 0.79,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.79,
+      "experts_hit": 207,
+      "experts_read": 33,
+      "token": 13769,
+      "reference_token": "-"
+     },
+     "greedy.7": {
+      "s": 0.49,
+      "s_per_token": 0.49,
+      "decoded_gb": 0.83,
+      "asked_gb": 0.83,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.83,
+      "experts_hit": 205,
+      "experts_read": 35,
+      "token": 46012,
+      "reference_token": "-"
+     },
+     "greedy.8": {
+      "s": 0.41,
+      "s_per_token": 0.41,
+      "decoded_gb": 0.64,
+      "asked_gb": 0.64,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.64,
+      "experts_hit": 215,
+      "experts_read": 25,
+      "token": 54994,
+      "reference_token": "-"
+     },
+     "greedy.9": {
+      "s": 0.46,
+      "s_per_token": 0.46,
+      "decoded_gb": 0.66,
+      "asked_gb": 0.66,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.66,
+      "experts_hit": 214,
+      "experts_read": 26,
+      "token": 1060,
+      "reference_token": "-"
+     },
+     "greedy.10": {
+      "s": 0.47,
+      "s_per_token": 0.47,
+      "decoded_gb": 0.68,
+      "asked_gb": 0.68,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.68,
+      "experts_hit": 213,
+      "experts_read": 27,
+      "token": 270,
+      "reference_token": "-"
+     },
+     "greedy.11": {
+      "s": 0.4,
+      "s_per_token": 0.4,
+      "decoded_gb": 0.51,
+      "asked_gb": 0.51,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.51,
+      "experts_hit": 222,
+      "experts_read": 18,
+      "token": 41638,
+      "reference_token": "-"
+     },
+     "greedy.12": {
+      "s": 0.36,
+      "s_per_token": 0.36,
+      "decoded_gb": 0.4,
+      "asked_gb": 0.4,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.4,
+      "experts_hit": 228,
+      "experts_read": 12,
+      "token": 6397,
+      "reference_token": "-"
+     },
+     "greedy.13": {
+      "s": 0.51,
+      "s_per_token": 0.51,
+      "decoded_gb": 0.9,
+      "asked_gb": 0.9,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.9,
+      "experts_hit": 201,
+      "experts_read": 39,
+      "token": 2148,
+      "reference_token": "-"
+     },
+     "greedy.14": {
+      "s": 0.5,
+      "s_per_token": 0.5,
+      "decoded_gb": 0.79,
+      "asked_gb": 0.79,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.79,
+      "experts_hit": 207,
+      "experts_read": 33,
+      "token": 1,
+      "reference_token": "-"
+     },
+     "greedy.15": {
+      "s": 1.02,
+      "s_per_token": 1.02,
+      "decoded_gb": 2.99,
+      "asked_gb": 2.99,
+      "storage_gb": 0.0,
+      "rchar_gb": 2.99,
+      "experts_hit": 90,
+      "experts_read": 150,
+      "token": 89638,
+      "reference_token": "-"
+     },
+     "greedy.16": {
+      "s": 0.84,
+      "s_per_token": 0.84,
+      "decoded_gb": 2.07,
+      "asked_gb": 2.07,
+      "storage_gb": 0.0,
+      "rchar_gb": 2.07,
+      "experts_hit": 139,
+      "experts_read": 101,
+      "token": 1018,
+      "reference_token": "-"
+     },
+     "greedy.17": {
+      "s": 0.71,
+      "s_per_token": 0.71,
+      "decoded_gb": 1.45,
+      "asked_gb": 1.45,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.45,
+      "experts_hit": 172,
+      "experts_read": 68,
+      "token": 36864,
+      "reference_token": "-"
+     },
+     "greedy.18": {
+      "s": 0.6,
+      "s_per_token": 0.6,
+      "decoded_gb": 1.0,
+      "asked_gb": 1.0,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.0,
+      "experts_hit": 196,
+      "experts_read": 44,
+      "token": 32,
+      "reference_token": "-"
+     },
+     "greedy.19": {
+      "s": 0.49,
+      "s_per_token": 0.49,
+      "decoded_gb": 0.73,
+      "asked_gb": 0.74,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.74,
+      "experts_hit": 210,
+      "experts_read": 30,
+      "token": 1805,
+      "reference_token": "-"
+     },
+     "greedy.20": {
+      "s": 0.53,
+      "s_per_token": 0.53,
+      "decoded_gb": 0.83,
+      "asked_gb": 0.83,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.83,
+      "experts_hit": 205,
+      "experts_read": 35,
+      "token": 1718,
+      "reference_token": "-"
+     },
+     "greedy.21": {
+      "s": 0.58,
+      "s_per_token": 0.58,
+      "decoded_gb": 1.13,
+      "asked_gb": 1.13,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.13,
+      "experts_hit": 189,
+      "experts_read": 51,
+      "token": 2198,
+      "reference_token": "-"
+     },
+     "greedy.22": {
+      "s": 0.51,
+      "s_per_token": 0.51,
+      "decoded_gb": 0.81,
+      "asked_gb": 0.81,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.81,
+      "experts_hit": 206,
+      "experts_read": 34,
+      "token": 1018,
+      "reference_token": "-"
+     },
+     "greedy.23": {
+      "s": 0.36,
+      "s_per_token": 0.36,
+      "decoded_gb": 0.47,
+      "asked_gb": 0.47,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.47,
+      "experts_hit": 224,
+      "experts_read": 16,
+      "token": 36864,
+      "reference_token": "-"
+     }
+    },
+    "decode_mean_s_per_token": 0.58,
+    "decode_steps": 30,
+    "asked_gb": 1.07,
+    "storage_gb": 0.0,
+    "layers_kept_gib": 6.7,
+    "host_peak_gib": 99.8,
+    "device_peak_gib": 68.8,
+    "cache_experts": 3379,
+    "cache_gib": 59.2
+   },
+   "cached-lfu": {
+    "setup": "Direct reads, quant, no taps; device available 78.8 GiB, reserve 3.2 GiB: layer weights 6.9 GiB (all need 6.9 GiB), expert cache 68.7 GiB (3925 experts of 18.8 MB, Lfu)",
+    "greedy_equal": 7,
+    "greedy_of": 7,
+    "phases": {
+     "prefill": {
+      "s": 11.38,
+      "s_per_token": 0.6,
+      "decoded_gb": 2.44,
+      "asked_gb": 2.44,
+      "storage_gb": 0.0,
+      "rchar_gb": 2.44,
+      "experts_hit": 0,
+      "experts_read": 1939,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.0": {
+      "s": 0.8,
+      "s_per_token": 0.8,
+      "decoded_gb": 1.71,
+      "asked_gb": 1.71,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.71,
+      "experts_hit": 158,
+      "experts_read": 82,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.1": {
+      "s": 0.69,
+      "s_per_token": 0.69,
+      "decoded_gb": 1.26,
+      "asked_gb": 1.26,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.26,
+      "experts_hit": 182,
+      "experts_read": 58,
+      "token": 5718,
+      "reference_token": "5718"
+     },
+     "decode.2": {
+      "s": 0.8,
+      "s_per_token": 0.8,
+      "decoded_gb": 1.75,
+      "asked_gb": 1.75,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.75,
+      "experts_hit": 156,
+      "experts_read": 84,
+      "token": 477,
+      "reference_token": "477"
+     },
+     "decode.3": {
+      "s": 0.76,
+      "s_per_token": 0.76,
+      "decoded_gb": 1.62,
+      "asked_gb": 1.62,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.62,
+      "experts_hit": 163,
+      "experts_read": 77,
+      "token": 2619,
+      "reference_token": "2619"
+     },
+     "decode.4": {
+      "s": 0.79,
+      "s_per_token": 0.79,
+      "decoded_gb": 1.69,
+      "asked_gb": 1.7,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.7,
+      "experts_hit": 159,
+      "experts_read": 81,
+      "token": 3345,
+      "reference_token": "3345"
+     },
+     "decode.5": {
+      "s": 0.67,
+      "s_per_token": 0.67,
+      "decoded_gb": 1.09,
+      "asked_gb": 1.09,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.09,
+      "experts_hit": 191,
+      "experts_read": 49,
+      "token": 295,
+      "reference_token": "295"
+     },
+     "greedy.0": {
+      "s": 0.54,
+      "s_per_token": 0.54,
+      "decoded_gb": 0.81,
+      "asked_gb": 0.81,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.81,
+      "experts_hit": 206,
+      "experts_read": 34,
+      "token": 270,
+      "reference_token": "-"
+     },
+     "greedy.1": {
+      "s": 0.52,
+      "s_per_token": 0.52,
+      "decoded_gb": 0.73,
+      "asked_gb": 0.74,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.74,
+      "experts_hit": 210,
+      "experts_read": 30,
+      "token": 10175,
+      "reference_token": "-"
+     },
+     "greedy.2": {
+      "s": 0.6,
+      "s_per_token": 0.6,
+      "decoded_gb": 0.96,
+      "asked_gb": 0.96,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.96,
+      "experts_hit": 198,
+      "experts_read": 42,
+      "token": 28,
+      "reference_token": "-"
+     },
+     "greedy.3": {
+      "s": 0.55,
+      "s_per_token": 0.55,
+      "decoded_gb": 0.79,
+      "asked_gb": 0.79,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.79,
+      "experts_hit": 207,
+      "experts_read": 33,
+      "token": 582,
+      "reference_token": "-"
+     },
+     "greedy.4": {
+      "s": 0.64,
+      "s_per_token": 0.64,
+      "decoded_gb": 1.15,
+      "asked_gb": 1.15,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.15,
+      "experts_hit": 188,
+      "experts_read": 52,
+      "token": 1805,
+      "reference_token": "-"
+     },
+     "greedy.5": {
+      "s": 0.59,
+      "s_per_token": 0.59,
+      "decoded_gb": 0.94,
+      "asked_gb": 0.94,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.94,
+      "experts_hit": 199,
+      "experts_read": 41,
+      "token": 4787,
+      "reference_token": "-"
+     },
+     "greedy.6": {
+      "s": 0.52,
+      "s_per_token": 0.52,
+      "decoded_gb": 0.79,
+      "asked_gb": 0.79,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.79,
+      "experts_hit": 207,
+      "experts_read": 33,
+      "token": 13769,
+      "reference_token": "-"
+     },
+     "greedy.7": {
+      "s": 0.55,
+      "s_per_token": 0.55,
+      "decoded_gb": 0.83,
+      "asked_gb": 0.83,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.83,
+      "experts_hit": 205,
+      "experts_read": 35,
+      "token": 46012,
+      "reference_token": "-"
+     },
+     "greedy.8": {
+      "s": 0.45,
+      "s_per_token": 0.45,
+      "decoded_gb": 0.64,
+      "asked_gb": 0.64,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.64,
+      "experts_hit": 215,
+      "experts_read": 25,
+      "token": 54994,
+      "reference_token": "-"
+     },
+     "greedy.9": {
+      "s": 0.49,
+      "s_per_token": 0.49,
+      "decoded_gb": 0.66,
+      "asked_gb": 0.66,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.66,
+      "experts_hit": 214,
+      "experts_read": 26,
+      "token": 1060,
+      "reference_token": "-"
+     },
+     "greedy.10": {
+      "s": 0.49,
+      "s_per_token": 0.49,
+      "decoded_gb": 0.68,
+      "asked_gb": 0.68,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.68,
+      "experts_hit": 213,
+      "experts_read": 27,
+      "token": 270,
+      "reference_token": "-"
+     },
+     "greedy.11": {
+      "s": 0.4,
+      "s_per_token": 0.4,
+      "decoded_gb": 0.51,
+      "asked_gb": 0.51,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.51,
+      "experts_hit": 222,
+      "experts_read": 18,
+      "token": 41638,
+      "reference_token": "-"
+     },
+     "greedy.12": {
+      "s": 0.36,
+      "s_per_token": 0.36,
+      "decoded_gb": 0.4,
+      "asked_gb": 0.4,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.4,
+      "experts_hit": 228,
+      "experts_read": 12,
+      "token": 6397,
+      "reference_token": "-"
+     },
+     "greedy.13": {
+      "s": 0.57,
+      "s_per_token": 0.57,
+      "decoded_gb": 0.9,
+      "asked_gb": 0.9,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.9,
+      "experts_hit": 201,
+      "experts_read": 39,
+      "token": 2148,
+      "reference_token": "-"
+     },
+     "greedy.14": {
+      "s": 0.52,
+      "s_per_token": 0.52,
+      "decoded_gb": 0.79,
+      "asked_gb": 0.79,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.79,
+      "experts_hit": 207,
+      "experts_read": 33,
+      "token": 1,
+      "reference_token": "-"
+     },
+     "greedy.15": {
+      "s": 1.08,
+      "s_per_token": 1.08,
+      "decoded_gb": 2.99,
+      "asked_gb": 2.99,
+      "storage_gb": 0.0,
+      "rchar_gb": 2.99,
+      "experts_hit": 90,
+      "experts_read": 150,
+      "token": 89638,
+      "reference_token": "-"
+     },
+     "greedy.16": {
+      "s": 0.89,
+      "s_per_token": 0.89,
+      "decoded_gb": 2.07,
+      "asked_gb": 2.07,
+      "storage_gb": 0.0,
+      "rchar_gb": 2.07,
+      "experts_hit": 139,
+      "experts_read": 101,
+      "token": 1018,
+      "reference_token": "-"
+     },
+     "greedy.17": {
+      "s": 0.74,
+      "s_per_token": 0.74,
+      "decoded_gb": 1.45,
+      "asked_gb": 1.45,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.45,
+      "experts_hit": 172,
+      "experts_read": 68,
+      "token": 36864,
+      "reference_token": "-"
+     },
+     "greedy.18": {
+      "s": 0.6,
+      "s_per_token": 0.6,
+      "decoded_gb": 1.0,
+      "asked_gb": 1.0,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.0,
+      "experts_hit": 196,
+      "experts_read": 44,
+      "token": 32,
+      "reference_token": "-"
+     },
+     "greedy.19": {
+      "s": 0.5,
+      "s_per_token": 0.5,
+      "decoded_gb": 0.73,
+      "asked_gb": 0.74,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.74,
+      "experts_hit": 210,
+      "experts_read": 30,
+      "token": 1805,
+      "reference_token": "-"
+     },
+     "greedy.20": {
+      "s": 0.77,
+      "s_per_token": 0.77,
+      "decoded_gb": 0.83,
+      "asked_gb": 0.83,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.83,
+      "experts_hit": 205,
+      "experts_read": 35,
+      "token": 1718,
+      "reference_token": "-"
+     },
+     "greedy.21": {
+      "s": 0.65,
+      "s_per_token": 0.65,
+      "decoded_gb": 1.13,
+      "asked_gb": 1.13,
+      "storage_gb": 0.0,
+      "rchar_gb": 1.13,
+      "experts_hit": 189,
+      "experts_read": 51,
+      "token": 2198,
+      "reference_token": "-"
+     },
+     "greedy.22": {
+      "s": 0.55,
+      "s_per_token": 0.55,
+      "decoded_gb": 0.81,
+      "asked_gb": 0.81,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.81,
+      "experts_hit": 206,
+      "experts_read": 34,
+      "token": 1018,
+      "reference_token": "-"
+     },
+     "greedy.23": {
+      "s": 0.4,
+      "s_per_token": 0.4,
+      "decoded_gb": 0.47,
+      "asked_gb": 0.47,
+      "storage_gb": 0.0,
+      "rchar_gb": 0.47,
+      "experts_hit": 224,
+      "experts_read": 16,
+      "token": 36864,
+      "reference_token": "-"
+     }
+    },
+    "decode_mean_s_per_token": 0.62,
+    "decode_steps": 30,
+    "asked_gb": 1.07,
+    "storage_gb": 0.0,
+    "layers_kept_gib": 6.7,
+    "host_peak_gib": 6.8,
+    "device_peak_gib": 68.8,
+    "cache_experts": 3379,
+    "cache_gib": 59.2
+   },
+   "cached-lru-buffered": {
+    "setup": "Buffered reads, quant, no taps; device available 78.8 GiB, reserve 3.2 GiB: layer weights 6.9 GiB (all need 6.9 GiB), expert cache 68.7 GiB (3925 experts of 18.8 MB, Lru)",
+    "greedy_equal": 7,
+    "greedy_of": 7,
+    "phases": {
+     "prefill": {
+      "s": 61.78,
+      "s_per_token": 3.25,
+      "decoded_gb": 2.44,
+      "asked_gb": 2.44,
+      "storage_gb": 8.66,
+      "rchar_gb": 2.44,
+      "experts_hit": 0,
+      "experts_read": 1939,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.0": {
+      "s": 20.56,
+      "s_per_token": 20.56,
+      "decoded_gb": 1.71,
+      "asked_gb": 1.71,
+      "storage_gb": 32.1,
+      "rchar_gb": 1.71,
+      "experts_hit": 158,
+      "experts_read": 82,
+      "token": 1,
+      "reference_token": "1"
+     },
+     "decode.1": {
+      "s": 21.57,
+      "s_per_token": 21.57,
+      "decoded_gb": 1.26,
+      "asked_gb": 1.26,
+      "storage_gb": 30.32,
+      "rchar_gb": 1.26,
+      "experts_hit": 182,
+      "experts_read": 58,
+      "token": 5718,
+      "reference_token": "5718"
+     },
+     "decode.2": {
+      "s": 28.65,
+      "s_per_token": 28.65,
+      "decoded_gb": 1.75,
+      "asked_gb": 1.75,
+      "storage_gb": 40.02,
+      "rchar_gb": 1.75,
+      "experts_hit": 156,
+      "experts_read": 84,
+      "token": 477,
+      "reference_token": "477"
+     },
+     "decode.3": {
+      "s": 18.63,
+      "s_per_token": 18.63,
+      "decoded_gb": 1.62,
+      "asked_gb": 1.62,
+      "storage_gb": 26.02,
+      "rchar_gb": 1.62,
+      "experts_hit": 163,
+      "experts_read": 77,
+      "token": 2619,
+      "reference_token": "2619"
+     },
+     "decode.4": {
+      "s": 24.05,
+      "s_per_token": 24.05,
+      "decoded_gb": 1.69,
+      "asked_gb": 1.69,
+      "storage_gb": 31.91,
+      "rchar_gb": 1.69,
+      "experts_hit": 159,
+      "experts_read": 81,
+      "token": 3345,
+      "reference_token": "3345"
+     },
+     "decode.5": {
+      "s": 17.84,
+      "s_per_token": 17.84,
+      "decoded_gb": 1.09,
+      "asked_gb": 1.09,
+      "storage_gb": 21.69,
+      "rchar_gb": 1.09,
+      "experts_hit": 191,
+      "experts_read": 49,
+      "token": 295,
+      "reference_token": "295"
+     }
+    },
+    "decode_mean_s_per_token": 21.88,
+    "decode_steps": 6,
+    "asked_gb": 1.52,
+    "storage_gb": 30.34,
+    "layers_kept_gib": 6.7,
+    "host_peak_gib": 6.8,
+    "device_peak_gib": 51.13,
+    "cache_experts": 2370,
+    "cache_gib": 41.5
+   }
+  },
+  "parity": {
+   "fp32": {
+    "families": [
+     {
+      "phase": "decode",
+      "family": "embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/embed.out",
+      "reference_worst": 1.013e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/embed.out",
+      "reference_worst": 2.027e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "engram_hash.out.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/engram_hash.out.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "engram_hash.out.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/engram_hash.out.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "engram_hash.out.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/engram_hash.out.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "engram_hash.out.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/engram_hash.out.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "head.in",
+      "worst": 3.074e-06,
+      "cos": 1.0,
+      "at": "decode.0/head.in",
+      "reference_worst": 1.823e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "head.in",
+      "worst": 3.101e-06,
+      "cos": 1.0,
+      "at": "prefill/head.in",
+      "reference_worst": 1.337e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.compress_idx",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.2.attn.compress_idx",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.compress_kv",
+      "worst": 1.673e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.20.attn.compress_kv",
+      "reference_worst": 8.126e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.compress_kv",
+      "worst": 1.484e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.14.attn.compress_kv",
+      "reference_worst": 7.79e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.compressor.out",
+      "worst": 2.96e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.20.attn.compressor.out",
+      "reference_worst": 1.222e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.compressor.out",
+      "worst": 1.484e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.14.attn.compressor.out",
+      "reference_worst": 7.79e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.fq4_e4m3_16.in",
+      "worst": 2.96e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.20.attn.fq4_e4m3_16.in",
+      "reference_worst": 1.222e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.fq4_e4m3_16.in",
+      "worst": 1.484e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.14.attn.fq4_e4m3_16.in",
+      "reference_worst": 7.79e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.fq8_3d.in",
+      "worst": 3.383e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.fq8_3d.in",
+      "reference_worst": 1.826e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.fq8_3d.in",
+      "worst": 3.668e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.39.attn.fq8_3d.in",
+      "reference_worst": 1.704e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.fq8_4d.in",
+      "worst": 4.351e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.fq8_4d.in",
+      "reference_worst": 1.765e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.fq8_4d.in",
+      "worst": 3.874e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.19.attn.fq8_4d.in",
+      "reference_worst": 1.371e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.candidate_logits",
+      "worst": 1.174e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.20.attn.indexer.candidate_logits",
+      "reference_worst": 5.78e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.candidate_logits",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.20.attn.indexer.candidate_logits",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.candidates",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.20.attn.indexer.candidates",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.candidates_in",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.24.attn.indexer.candidates_in",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.fq4_k.in",
+      "worst": 1.02e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.20.attn.indexer.fq4_k.in",
+      "reference_worst": 8.932e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.fq4_k.in",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.14.attn.indexer.fq4_k.in",
+      "reference_worst": 5.236e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.fq4_q.in",
+      "worst": 2.106e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.20.attn.indexer.fq4_q.in",
+      "reference_worst": 3.257e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.fq4_q.in",
+      "worst": 3.633e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.32.attn.indexer.fq4_q.in",
+      "reference_worst": 1.701e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.index_k",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.14.attn.indexer.index_k",
+      "reference_worst": 5.924e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.index_k",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.14.attn.indexer.index_k",
+      "reference_worst": 5.236e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.score",
+      "worst": 1.399e-06,
+      "cos": 1.0,
+      "at": "decode.1/layers.24.attn.indexer.score",
+      "reference_worst": 8.763e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.score",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.2.attn.indexer.score",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.topk_idx",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.2.attn.indexer.topk_idx",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.weights",
+      "worst": 1.863e-08,
+      "cos": 1.0,
+      "at": "decode.1/layers.24.attn.indexer.weights",
+      "reference_worst": 1.676e-08,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.weights",
+      "worst": 3.264e-08,
+      "cos": 1.0,
+      "at": "prefill/layers.2.attn.indexer.weights",
+      "reference_worst": 1.583e-08,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.weights_proj.out",
+      "worst": 1.134e-06,
+      "cos": 1.0,
+      "at": "decode.1/layers.24.attn.indexer.weights_proj.out",
+      "reference_worst": 9.239e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.weights_proj.out",
+      "worst": 1.756e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.2.attn.indexer.weights_proj.out",
+      "reference_worst": 6.316e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.kv_norm.out",
+      "worst": 2.914e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.kv_norm.out",
+      "reference_worst": 1.782e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.kv_norm.out",
+      "worst": 3.593e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.39.attn.kv_norm.out",
+      "reference_worst": 1.668e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.out",
+      "worst": 3.82e-06,
+      "cos": 1.0,
+      "at": "decode.4/layers.8.attn.out",
+      "reference_worst": 2.644e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.out",
+      "worst": 4.89e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.27.attn.out",
+      "reference_worst": 2.151e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.q_norm.out",
+      "worst": 2.04e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.q_norm.out",
+      "reference_worst": 1.581e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.q_norm.out",
+      "worst": 5.457e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.38.attn.q_norm.out",
+      "reference_worst": 1.335e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.idx",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.0.attn.sparse_attn.idx",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.sparse_attn.kv",
+      "worst": 3.099e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.37.attn.sparse_attn.kv",
+      "reference_worst": 1.134e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.kv",
+      "worst": 3.099e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.37.attn.sparse_attn.kv",
+      "reference_worst": 1.134e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.sparse_attn.out",
+      "worst": 4.79e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.sparse_attn.out",
+      "reference_worst": 1.681e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.out",
+      "worst": 4.932e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.19.attn.sparse_attn.out",
+      "reference_worst": 1.493e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.sparse_attn.q",
+      "worst": 4.121e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.sparse_attn.q",
+      "reference_worst": 1.53e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.q",
+      "worst": 2.957e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.22.attn.sparse_attn.q",
+      "reference_worst": 9.606e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.window_idx",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.0.attn.window_idx",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.window_kv",
+      "worst": 3.668e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.attn.window_kv",
+      "reference_worst": 1.704e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.window_kv",
+      "worst": 3.668e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.39.attn.window_kv",
+      "reference_worst": 1.704e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wkv.out",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.wkv.out",
+      "reference_worst": 5.215e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wkv.out",
+      "worst": 1.081e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.19.attn.wkv.out",
+      "reference_worst": 4.396e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wo_b.in",
+      "worst": 4.53e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.38.attn.wo_b.in",
+      "reference_worst": 2.72e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wo_b.in",
+      "worst": 5.701e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.18.attn.wo_b.in",
+      "reference_worst": 1.694e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wo_b.out",
+      "worst": 3.82e-06,
+      "cos": 1.0,
+      "at": "decode.4/layers.8.attn.wo_b.out",
+      "reference_worst": 2.644e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wo_b.out",
+      "worst": 4.89e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.27.attn.wo_b.out",
+      "reference_worst": 2.151e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wq_a.out",
+      "worst": 5.066e-07,
+      "cos": 1.0,
+      "at": "decode.0/layers.22.attn.wq_a.out",
+      "reference_worst": 3.874e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wq_a.out",
+      "worst": 1.281e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.22.attn.wq_a.out",
+      "reference_worst": 5.141e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wq_b.out",
+      "worst": 5.077e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.attn.wq_b.out",
+      "reference_worst": 1.591e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wq_b.out",
+      "worst": 2.943e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.22.attn.wq_b.out",
+      "reference_worst": 1.08e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn_norm.out",
+      "worst": 2.325e-06,
+      "cos": 1.0,
+      "at": "decode.1/layers.8.attn_norm.out",
+      "reference_worst": 1.819e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn_norm.out",
+      "worst": 3.191e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.14.attn_norm.out",
+      "reference_worst": 1.341e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/layers.1.engram.embed.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.embed.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.hash_ids.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/layers.1.engram.hash_ids.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.hash_ids.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.hash_ids.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.hash_ids.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/layers.1.engram.hash_ids.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.hash_ids.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.hash_ids.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.in.x",
+      "worst": 7.166e-07,
+      "cos": 1.0,
+      "at": "decode.4/layers.14.engram.in.x",
+      "reference_worst": 1.147e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.in.x",
+      "worst": 7.096e-07,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.in.x",
+      "reference_worst": 4.055e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.out",
+      "worst": 7.169e-07,
+      "cos": 1.0,
+      "at": "decode.4/layers.14.engram.out",
+      "reference_worst": 1.147e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.out",
+      "worst": 7.096e-07,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.out",
+      "reference_worst": 4.055e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.wkv.out",
+      "worst": 2.206e-07,
+      "cos": 1.0,
+      "at": "decode.4/layers.14.engram.wkv.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.wkv.out",
+      "worst": 4.254e-07,
+      "cos": 1.0,
+      "at": "prefill/layers.14.engram.wkv.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.gate.in",
+      "worst": 2.504e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.ffn.gate.in",
+      "reference_worst": 2.325e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.gate.in",
+      "worst": 8.058e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.1.ffn.gate.in",
+      "reference_worst": 3.279e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.gate.scores",
+      "worst": 3.148e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.ffn.gate.scores",
+      "reference_worst": 2.198e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.gate.scores",
+      "worst": 2.313e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.19.ffn.gate.scores",
+      "reference_worst": 1.079e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.gate.weights_sorted",
+      "worst": 1.132e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.ffn.gate.weights_sorted",
+      "reference_worst": 5.96e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.gate.weights_sorted",
+      "worst": 1.609e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.30.ffn.gate.weights_sorted",
+      "reference_worst": 7.451e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.out",
+      "worst": 2.596e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.33.ffn.out",
+      "reference_worst": 2.267e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.out",
+      "worst": 3.33e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.6.ffn.out",
+      "reference_worst": 7.944e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.shared_experts.out",
+      "worst": 4.083e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.18.ffn.shared_experts.out",
+      "reference_worst": 2.532e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.shared_experts.out",
+      "worst": 4.905e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.2.ffn.shared_experts.out",
+      "reference_worst": 1.987e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn_norm.out",
+      "worst": 2.504e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.ffn_norm.out",
+      "reference_worst": 2.325e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn_norm.out",
+      "worst": 8.058e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.1.ffn_norm.out",
+      "reference_worst": 3.279e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.final_hc_pre",
+      "worst": 3.422e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.final_hc_pre",
+      "reference_worst": 1.86e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.final_hc_pre",
+      "worst": 6.968e-08,
+      "cos": 1.0,
+      "at": "prefill/layers.39.final_hc_pre",
+      "reference_worst": 1.062e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.comb",
+      "worst": 1.311e-06,
+      "cos": 1.0,
+      "at": "decode.3/layers.4.hc_attn.comb",
+      "reference_worst": 7.153e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.comb",
+      "worst": 1.52e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.25.hc_attn.comb",
+      "reference_worst": 5.364e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.hc_mixes",
+      "worst": 2.105e-06,
+      "cos": 1.0,
+      "at": "decode.2/layers.2.hc_attn.hc_mixes",
+      "reference_worst": 1.133e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.hc_mixes",
+      "worst": 1.971e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.22.hc_attn.hc_mixes",
+      "reference_worst": 8.836e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.post",
+      "worst": 1.292e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.hc_attn.post",
+      "reference_worst": 9.883e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.post",
+      "worst": 1.186e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.33.hc_attn.post",
+      "reference_worst": 6.407e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.pre",
+      "worst": 2.086e-06,
+      "cos": 1.0,
+      "at": "decode.1/layers.4.hc_attn.pre",
+      "reference_worst": 1.401e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.pre",
+      "worst": 2.265e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.33.hc_attn.pre",
+      "reference_worst": 1.252e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.comb",
+      "worst": 1.729e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.2.hc_ffn.comb",
+      "reference_worst": 9.835e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.comb",
+      "worst": 4.202e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.20.hc_ffn.comb",
+      "reference_worst": 1.252e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.hc_mixes",
+      "worst": 2.396e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.19.hc_ffn.hc_mixes",
+      "reference_worst": 2.096e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.hc_mixes",
+      "worst": 1.911e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.3.hc_ffn.hc_mixes",
+      "reference_worst": 1.377e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.post",
+      "worst": 2.336e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.hc_ffn.post",
+      "reference_worst": 2.747e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.post",
+      "worst": 2.894e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.31.hc_ffn.post",
+      "reference_worst": 9.199e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.pre",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.22.hc_ffn.pre",
+      "reference_worst": 1.222e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.pre",
+      "worst": 3.636e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.23.hc_ffn.pre",
+      "reference_worst": 1.311e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_post_attn",
+      "worst": 2.049e-06,
+      "cos": 1.0,
+      "at": "decode.1/layers.10.hc_post_attn",
+      "reference_worst": 2.702e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_post_attn",
+      "worst": 1.526e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.0.hc_post_attn",
+      "reference_worst": 1.272e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_pre_attn",
+      "worst": 2.933e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.hc_pre_attn",
+      "reference_worst": 3.327e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_pre_attn",
+      "worst": 1.276e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.17.hc_pre_attn",
+      "reference_worst": 2.027e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_pre_ffn",
+      "worst": 2.712e-06,
+      "cos": 1.0,
+      "at": "decode.2/layers.1.hc_pre_ffn",
+      "reference_worst": 3.106e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_pre_ffn",
+      "worst": 2.322e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.1.hc_pre_ffn",
+      "reference_worst": 1.3e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.in.pre_mix",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.23.in.pre_mix",
+      "reference_worst": 1.222e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.in.pre_mix",
+      "worst": 3.636e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.24.in.pre_mix",
+      "reference_worst": 1.311e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.in.x",
+      "worst": 2.183e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.39.in.x",
+      "reference_worst": 2.738e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.in.x",
+      "worst": 8.848e-07,
+      "cos": 1.0,
+      "at": "prefill/layers.6.in.x",
+      "reference_worst": 2.027e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.out.pre_mix",
+      "worst": 1.371e-06,
+      "cos": 1.0,
+      "at": "decode.0/layers.22.out.pre_mix",
+      "reference_worst": 1.222e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.out.pre_mix",
+      "worst": 3.636e-06,
+      "cos": 1.0,
+      "at": "prefill/layers.23.out.pre_mix",
+      "reference_worst": 1.311e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.out.x",
+      "worst": 2.597e-06,
+      "cos": 1.0,
+      "at": "decode.3/layers.39.out.x",
+      "reference_worst": 2.738e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.out.x",
+      "worst": 8.848e-07,
+      "cos": 1.0,
+      "at": "prefill/layers.5.out.x",
+      "reference_worst": 4.055e-07,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "logits",
+      "worst": 2.262e-06,
+      "cos": 1.0,
+      "at": "decode.0/logits",
+      "reference_worst": 1.697e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "logits",
+      "worst": 3.476e-06,
+      "cos": 1.0,
+      "at": "prefill/logits",
+      "reference_worst": 1.068e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "norm.out",
+      "worst": 3.074e-06,
+      "cos": 1.0,
+      "at": "decode.0/norm.out",
+      "reference_worst": 1.823e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "norm.out",
+      "worst": 3.101e-06,
+      "cos": 1.0,
+      "at": "prefill/norm.out",
+      "reference_worst": 1.337e-06,
+      "reference_cos": 1.0
+     }
+    ],
+    "layers": 40,
+    "taps": 10945,
+    "phases": 7,
+    "smallest_router_margin": 0.0,
+    "smallest_margin_at": "prefill/layers.36.ffn row 0",
+    "router_rows_differ": 2,
+    "router_rows": 1000,
+    "reference_router_rows_differ": [
+     {
+      "rows": 0,
+      "twin": "perturbed"
+     }
+    ]
+   },
+   "quant": {
+    "families": [
+     {
+      "phase": "decode",
+      "family": "embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/embed.out",
+      "reference_worst": 1.013e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/embed.out",
+      "reference_worst": 2.027e-06,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "engram_hash.out.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/engram_hash.out.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "engram_hash.out.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/engram_hash.out.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "engram_hash.out.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/engram_hash.out.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "engram_hash.out.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/engram_hash.out.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "head.in",
+      "worst": 0.2826,
+      "cos": 0.9491487,
+      "at": "decode.0/head.in",
+      "reference_worst": 0.2046,
+      "reference_cos": 0.9751923
+     },
+     {
+      "phase": "prefill",
+      "family": "head.in",
+      "worst": 0.1639,
+      "cos": 0.9800397,
+      "at": "prefill/head.in",
+      "reference_worst": 0.1582,
+      "reference_cos": 0.9797874
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.compress_kv",
+      "worst": 0.2407,
+      "cos": 0.9925868,
+      "at": "decode.0/layers.20.attn.compress_kv",
+      "reference_worst": 0.2593,
+      "reference_cos": 0.9909871
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.compress_kv",
+      "worst": 0.2407,
+      "cos": 0.9931409,
+      "at": "prefill/layers.20.attn.compress_kv",
+      "reference_worst": 0.2917,
+      "reference_cos": 0.9910002
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.compressor.out",
+      "worst": 0.188,
+      "cos": 0.9899696,
+      "at": "decode.2/layers.20.attn.compressor.out",
+      "reference_worst": 0.2881,
+      "reference_cos": 0.9791619
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.compressor.out",
+      "worst": 0.07926,
+      "cos": 0.998131,
+      "at": "prefill/layers.14.attn.compressor.out",
+      "reference_worst": 0.08299,
+      "reference_cos": 0.9970514
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.fq4_e4m3_16.in",
+      "worst": 0.188,
+      "cos": 0.9899696,
+      "at": "decode.2/layers.20.attn.fq4_e4m3_16.in",
+      "reference_worst": 0.2881,
+      "reference_cos": 0.9791619
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.fq4_e4m3_16.in",
+      "worst": 0.07926,
+      "cos": 0.998131,
+      "at": "prefill/layers.14.attn.fq4_e4m3_16.in",
+      "reference_worst": 0.08299,
+      "reference_cos": 0.9970514
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.fq8_3d.in",
+      "worst": 0.2499,
+      "cos": 0.9601916,
+      "at": "decode.3/layers.38.attn.fq8_3d.in",
+      "reference_worst": 0.2293,
+      "reference_cos": 0.9723288
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.fq8_3d.in",
+      "worst": 0.1776,
+      "cos": 0.9770453,
+      "at": "prefill/layers.37.attn.fq8_3d.in",
+      "reference_worst": 0.234,
+      "reference_cos": 0.976529
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.fq8_4d.in",
+      "worst": 0.2706,
+      "cos": 0.9818442,
+      "at": "decode.2/layers.39.attn.fq8_4d.in",
+      "reference_worst": 0.2217,
+      "reference_cos": 0.9840914
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.fq8_4d.in",
+      "worst": 0.2361,
+      "cos": 0.9898746,
+      "at": "prefill/layers.38.attn.fq8_4d.in",
+      "reference_worst": 0.2452,
+      "reference_cos": 0.9896053
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.candidate_logits",
+      "worst": 0.1533,
+      "cos": 0.9938018,
+      "at": "decode.0/layers.20.attn.indexer.candidate_logits",
+      "reference_worst": 0.191,
+      "reference_cos": 0.9942779
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.candidate_logits",
+      "worst": 0.0,
+      "cos": 0.9989345,
+      "at": "prefill/layers.20.attn.indexer.candidate_logits",
+      "reference_worst": 0.0,
+      "reference_cos": 0.9989228
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.fq4_k.in",
+      "worst": 0.1055,
+      "cos": 0.9941627,
+      "at": "decode.2/layers.20.attn.indexer.fq4_k.in",
+      "reference_worst": 0.111,
+      "reference_cos": 0.990873
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.fq4_k.in",
+      "worst": 0.06164,
+      "cos": 0.9993711,
+      "at": "prefill/layers.8.attn.indexer.fq4_k.in",
+      "reference_worst": 0.05966,
+      "reference_cos": 0.9990042
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.fq4_q.in",
+      "worst": 0.2305,
+      "cos": 0.986648,
+      "at": "decode.2/layers.20.attn.indexer.fq4_q.in",
+      "reference_worst": 0.2422,
+      "reference_cos": 0.9870132
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.fq4_q.in",
+      "worst": 0.2452,
+      "cos": 0.9908027,
+      "at": "prefill/layers.32.attn.indexer.fq4_q.in",
+      "reference_worst": 0.2059,
+      "reference_cos": 0.9909432
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.index_k",
+      "worst": 0.3333,
+      "cos": 0.9944951,
+      "at": "decode.4/layers.20.attn.indexer.index_k",
+      "reference_worst": 0.25,
+      "reference_cos": 0.9934907
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.index_k",
+      "worst": 0.25,
+      "cos": 0.9956255,
+      "at": "prefill/layers.14.attn.indexer.index_k",
+      "reference_worst": 0.25,
+      "reference_cos": 0.9941785
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.score",
+      "worst": 0.1533,
+      "cos": 0.9938018,
+      "at": "decode.0/layers.20.attn.indexer.score",
+      "reference_worst": 0.191,
+      "reference_cos": 0.9942779
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.score",
+      "worst": 0.0,
+      "cos": 0.9983518,
+      "at": "prefill/layers.2.attn.indexer.score",
+      "reference_worst": 0.0,
+      "reference_cos": 0.9980969
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.weights",
+      "worst": 0.001625,
+      "cos": 0.9987648,
+      "at": "decode.2/layers.24.attn.indexer.weights",
+      "reference_worst": 0.001379,
+      "reference_cos": 0.9989807
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.weights",
+      "worst": 0.002178,
+      "cos": 0.9990753,
+      "at": "prefill/layers.24.attn.indexer.weights",
+      "reference_worst": 0.002205,
+      "reference_cos": 0.9990457
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.indexer.weights_proj.out",
+      "worst": 0.08704,
+      "cos": 0.9987648,
+      "at": "decode.2/layers.24.attn.indexer.weights_proj.out",
+      "reference_worst": 0.06879,
+      "reference_cos": 0.9989807
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.indexer.weights_proj.out",
+      "worst": 0.08513,
+      "cos": 0.9990753,
+      "at": "prefill/layers.24.attn.indexer.weights_proj.out",
+      "reference_worst": 0.09359,
+      "reference_cos": 0.9990457
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.kv_norm.out",
+      "worst": 0.2233,
+      "cos": 0.9601916,
+      "at": "decode.1/layers.37.attn.kv_norm.out",
+      "reference_worst": 0.2201,
+      "reference_cos": 0.9723288
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.kv_norm.out",
+      "worst": 0.169,
+      "cos": 0.9770453,
+      "at": "prefill/layers.37.attn.kv_norm.out",
+      "reference_worst": 0.2206,
+      "reference_cos": 0.976529
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.out",
+      "worst": 0.346,
+      "cos": 0.9487632,
+      "at": "decode.0/layers.27.attn.out",
+      "reference_worst": 0.3446,
+      "reference_cos": 0.9649223
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.out",
+      "worst": 0.2069,
+      "cos": 0.9698681,
+      "at": "prefill/layers.27.attn.out",
+      "reference_worst": 0.2174,
+      "reference_cos": 0.9685009
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.q_norm.out",
+      "worst": 0.244,
+      "cos": 0.9727018,
+      "at": "decode.0/layers.39.attn.q_norm.out",
+      "reference_worst": 0.2216,
+      "reference_cos": 0.9810834
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.q_norm.out",
+      "worst": 0.226,
+      "cos": 0.9866139,
+      "at": "prefill/layers.37.attn.q_norm.out",
+      "reference_worst": 0.2265,
+      "reference_cos": 0.9863722
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.idx",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.0.attn.sparse_attn.idx",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.sparse_attn.kv",
+      "worst": 0.2407,
+      "cos": 0.9866505,
+      "at": "decode.0/layers.38.attn.sparse_attn.kv",
+      "reference_worst": 0.2407,
+      "reference_cos": 0.9857558
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.kv",
+      "worst": 0.2407,
+      "cos": 0.9870951,
+      "at": "prefill/layers.26.attn.sparse_attn.kv",
+      "reference_worst": 0.1944,
+      "reference_cos": 0.986475
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.sparse_attn.out",
+      "worst": 0.3469,
+      "cos": 0.9818442,
+      "at": "decode.2/layers.39.attn.sparse_attn.out",
+      "reference_worst": 0.2338,
+      "reference_cos": 0.9840914
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.out",
+      "worst": 0.2305,
+      "cos": 0.9898746,
+      "at": "prefill/layers.38.attn.sparse_attn.out",
+      "reference_worst": 0.2411,
+      "reference_cos": 0.9896053
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.sparse_attn.q",
+      "worst": 0.2011,
+      "cos": 0.982462,
+      "at": "decode.3/layers.6.attn.sparse_attn.q",
+      "reference_worst": 0.2045,
+      "reference_cos": 0.9853664
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.sparse_attn.q",
+      "worst": 0.1734,
+      "cos": 0.9903399,
+      "at": "prefill/layers.35.attn.sparse_attn.q",
+      "reference_worst": 0.157,
+      "reference_cos": 0.989996
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.window_idx",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.0.attn.window_idx",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.window_kv",
+      "worst": 0.2222,
+      "cos": 0.9754159,
+      "at": "decode.0/layers.39.attn.window_kv",
+      "reference_worst": 0.2778,
+      "reference_cos": 0.9758645
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.window_kv",
+      "worst": 0.2222,
+      "cos": 0.976309,
+      "at": "prefill/layers.39.attn.window_kv",
+      "reference_worst": 0.2778,
+      "reference_cos": 0.9758351
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wkv.out",
+      "worst": 0.1024,
+      "cos": 0.9631795,
+      "at": "decode.2/layers.24.attn.wkv.out",
+      "reference_worst": 0.06412,
+      "reference_cos": 0.9747703
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wkv.out",
+      "worst": 0.05705,
+      "cos": 0.9820423,
+      "at": "prefill/layers.18.attn.wkv.out",
+      "reference_worst": 0.05482,
+      "reference_cos": 0.9812047
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wo_b.in",
+      "worst": 0.4399,
+      "cos": 0.9504603,
+      "at": "decode.2/layers.22.attn.wo_b.in",
+      "reference_worst": 0.3028,
+      "reference_cos": 0.9649176
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wo_b.in",
+      "worst": 0.3277,
+      "cos": 0.9731312,
+      "at": "prefill/layers.28.attn.wo_b.in",
+      "reference_worst": 0.2474,
+      "reference_cos": 0.971792
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wo_b.out",
+      "worst": 0.346,
+      "cos": 0.9487632,
+      "at": "decode.0/layers.27.attn.wo_b.out",
+      "reference_worst": 0.3446,
+      "reference_cos": 0.9649223
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wo_b.out",
+      "worst": 0.2069,
+      "cos": 0.9698681,
+      "at": "prefill/layers.27.attn.wo_b.out",
+      "reference_worst": 0.2174,
+      "reference_cos": 0.9685009
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wq_a.out",
+      "worst": 0.06704,
+      "cos": 0.9704447,
+      "at": "decode.0/layers.22.attn.wq_a.out",
+      "reference_worst": 0.07115,
+      "reference_cos": 0.9790662
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wq_a.out",
+      "worst": 0.07416,
+      "cos": 0.9861972,
+      "at": "prefill/layers.36.attn.wq_a.out",
+      "reference_worst": 0.07883,
+      "reference_cos": 0.9863112
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn.wq_b.out",
+      "worst": 0.1823,
+      "cos": 0.982462,
+      "at": "decode.3/layers.6.attn.wq_b.out",
+      "reference_worst": 0.2379,
+      "reference_cos": 0.9853664
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn.wq_b.out",
+      "worst": 0.1632,
+      "cos": 0.9903399,
+      "at": "prefill/layers.35.attn.wq_b.out",
+      "reference_worst": 0.1618,
+      "reference_cos": 0.989996
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.attn_norm.out",
+      "worst": 0.2298,
+      "cos": 0.9673007,
+      "at": "decode.4/layers.8.attn_norm.out",
+      "reference_worst": 0.2376,
+      "reference_cos": 0.9680601
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.attn_norm.out",
+      "worst": 0.04995,
+      "cos": 0.9826462,
+      "at": "prefill/layers.37.attn_norm.out",
+      "reference_worst": 0.05199,
+      "reference_cos": 0.9820556
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/layers.1.engram.embed.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.embed.out",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.embed.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.hash_ids.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/layers.1.engram.hash_ids.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.hash_ids.hi",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.hash_ids.hi",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.hash_ids.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "decode.0/layers.1.engram.hash_ids.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.hash_ids.lo",
+      "worst": 0.0,
+      "cos": 1.0,
+      "at": "prefill/layers.1.engram.hash_ids.lo",
+      "reference_worst": 0.0,
+      "reference_cos": null
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.in.x",
+      "worst": 0.1009,
+      "cos": 0.9917301,
+      "at": "decode.2/layers.14.engram.in.x",
+      "reference_worst": 0.1023,
+      "reference_cos": 0.9898622
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.in.x",
+      "worst": 0.0006475,
+      "cos": 0.9999937,
+      "at": "prefill/layers.1.engram.in.x",
+      "reference_worst": 0.003031,
+      "reference_cos": 0.9999846
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.out",
+      "worst": 0.1009,
+      "cos": 0.991768,
+      "at": "decode.2/layers.14.engram.out",
+      "reference_worst": 0.1023,
+      "reference_cos": 0.9898738
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.out",
+      "worst": 0.0006468,
+      "cos": 0.9999938,
+      "at": "prefill/layers.1.engram.out",
+      "reference_worst": 0.003443,
+      "reference_cos": 0.9999854
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.engram.wkv.out",
+      "worst": 2.206e-07,
+      "cos": 1.0,
+      "at": "decode.4/layers.14.engram.wkv.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.engram.wkv.out",
+      "worst": 4.254e-07,
+      "cos": 1.0,
+      "at": "prefill/layers.14.engram.wkv.out",
+      "reference_worst": 0.0,
+      "reference_cos": 1.0
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.gate.in",
+      "worst": 0.4521,
+      "cos": 0.9639315,
+      "at": "decode.0/layers.39.ffn.gate.in",
+      "reference_worst": 0.2542,
+      "reference_cos": 0.9739748
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.gate.in",
+      "worst": 0.1738,
+      "cos": 0.9810604,
+      "at": "prefill/layers.8.ffn.gate.in",
+      "reference_worst": 0.1848,
+      "reference_cos": 0.9801582
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.gate.scores",
+      "worst": 0.2412,
+      "cos": 0.9803591,
+      "at": "decode.0/layers.39.ffn.gate.scores",
+      "reference_worst": 0.27,
+      "reference_cos": 0.9851848
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.gate.scores",
+      "worst": 0.1965,
+      "cos": 0.9908497,
+      "at": "prefill/layers.33.ffn.gate.scores",
+      "reference_worst": 0.1292,
+      "reference_cos": 0.9937561
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.gate.weights_sorted",
+      "worst": 0.0917,
+      "cos": 0.9786825,
+      "at": "decode.5/layers.39.ffn.gate.weights_sorted",
+      "reference_worst": 0.06513,
+      "reference_cos": 0.9926105
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.gate.weights_sorted",
+      "worst": 0.1142,
+      "cos": 0.9970983,
+      "at": "prefill/layers.33.ffn.gate.weights_sorted",
+      "reference_worst": 0.07464,
+      "reference_cos": 0.9984711
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.out",
+      "worst": 0.3856,
+      "cos": 0.8432247,
+      "at": "decode.2/layers.28.ffn.out",
+      "reference_worst": 0.4561,
+      "reference_cos": 0.8133059
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.out",
+      "worst": 0.1657,
+      "cos": 0.9916335,
+      "at": "prefill/layers.12.ffn.out",
+      "reference_worst": 0.1937,
+      "reference_cos": 0.9826546
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn.shared_experts.out",
+      "worst": 0.3013,
+      "cos": 0.9543768,
+      "at": "decode.4/layers.38.ffn.shared_experts.out",
+      "reference_worst": 0.3532,
+      "reference_cos": 0.9595121
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn.shared_experts.out",
+      "worst": 0.1844,
+      "cos": 0.9901017,
+      "at": "prefill/layers.16.ffn.shared_experts.out",
+      "reference_worst": 0.2518,
+      "reference_cos": 0.9883034
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.ffn_norm.out",
+      "worst": 0.4521,
+      "cos": 0.9639315,
+      "at": "decode.0/layers.39.ffn_norm.out",
+      "reference_worst": 0.2542,
+      "reference_cos": 0.9739748
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.ffn_norm.out",
+      "worst": 0.1738,
+      "cos": 0.9810604,
+      "at": "prefill/layers.8.ffn_norm.out",
+      "reference_worst": 0.1848,
+      "reference_cos": 0.9801582
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.final_hc_pre",
+      "worst": 0.1901,
+      "cos": 0.9531804,
+      "at": "decode.0/layers.39.final_hc_pre",
+      "reference_worst": 0.1829,
+      "reference_cos": 0.9770655
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.final_hc_pre",
+      "worst": 0.0001608,
+      "cos": 0.9999997,
+      "at": "prefill/layers.39.final_hc_pre",
+      "reference_worst": 0.001114,
+      "reference_cos": 0.9999992
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.comb",
+      "worst": 0.02711,
+      "cos": 0.9997581,
+      "at": "decode.2/layers.14.hc_attn.comb",
+      "reference_worst": 0.02462,
+      "reference_cos": 0.9997149
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.comb",
+      "worst": 0.02536,
+      "cos": 0.9999613,
+      "at": "prefill/layers.20.hc_attn.comb",
+      "reference_worst": 0.04531,
+      "reference_cos": 0.9999079
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.hc_mixes",
+      "worst": 0.09845,
+      "cos": 0.9961888,
+      "at": "decode.3/layers.37.hc_attn.hc_mixes",
+      "reference_worst": 0.1104,
+      "reference_cos": 0.9968185
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.hc_mixes",
+      "worst": 0.1285,
+      "cos": 0.9982745,
+      "at": "prefill/layers.35.hc_attn.hc_mixes",
+      "reference_worst": 0.06444,
+      "reference_cos": 0.9984992
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.post",
+      "worst": 0.07703,
+      "cos": 0.9982524,
+      "at": "decode.2/layers.21.hc_attn.post",
+      "reference_worst": 0.06445,
+      "reference_cos": 0.9980278
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.post",
+      "worst": 0.08648,
+      "cos": 0.9992239,
+      "at": "prefill/layers.39.hc_attn.post",
+      "reference_worst": 0.05751,
+      "reference_cos": 0.9994748
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_attn.pre",
+      "worst": 0.1697,
+      "cos": 0.9785453,
+      "at": "decode.2/layers.17.hc_attn.pre",
+      "reference_worst": 0.1285,
+      "reference_cos": 0.9822999
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_attn.pre",
+      "worst": 0.1648,
+      "cos": 0.9982242,
+      "at": "prefill/layers.26.hc_attn.pre",
+      "reference_worst": 0.1224,
+      "reference_cos": 0.9987825
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.comb",
+      "worst": 0.07858,
+      "cos": 0.996134,
+      "at": "decode.5/layers.39.hc_ffn.comb",
+      "reference_worst": 0.04375,
+      "reference_cos": 0.9987791
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.comb",
+      "worst": 0.09117,
+      "cos": 0.9986962,
+      "at": "prefill/layers.39.hc_ffn.comb",
+      "reference_worst": 0.05606,
+      "reference_cos": 0.9990973
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.hc_mixes",
+      "worst": 0.1311,
+      "cos": 0.9950856,
+      "at": "decode.0/layers.29.hc_ffn.hc_mixes",
+      "reference_worst": 0.1429,
+      "reference_cos": 0.994608
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.hc_mixes",
+      "worst": 0.1415,
+      "cos": 0.9976881,
+      "at": "prefill/layers.39.hc_ffn.hc_mixes",
+      "reference_worst": 0.1539,
+      "reference_cos": 0.9982563
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.post",
+      "worst": 0.1107,
+      "cos": 0.9964993,
+      "at": "decode.2/layers.23.hc_ffn.post",
+      "reference_worst": 0.1431,
+      "reference_cos": 0.9945415
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.post",
+      "worst": 0.1356,
+      "cos": 0.9985093,
+      "at": "prefill/layers.39.hc_ffn.post",
+      "reference_worst": 0.1128,
+      "reference_cos": 0.9989311
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_ffn.pre",
+      "worst": 0.08733,
+      "cos": 0.991745,
+      "at": "decode.4/layers.17.hc_ffn.pre",
+      "reference_worst": 0.08427,
+      "reference_cos": 0.9910625
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_ffn.pre",
+      "worst": 0.1283,
+      "cos": 0.9970059,
+      "at": "prefill/layers.23.hc_ffn.pre",
+      "reference_worst": 0.1189,
+      "reference_cos": 0.9980069
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_post_attn",
+      "worst": 0.2117,
+      "cos": 0.9762528,
+      "at": "decode.2/layers.33.hc_post_attn",
+      "reference_worst": 0.2246,
+      "reference_cos": 0.9755787
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_post_attn",
+      "worst": 0.004496,
+      "cos": 0.9999831,
+      "at": "prefill/layers.8.hc_post_attn",
+      "reference_worst": 0.01069,
+      "reference_cos": 0.9999364
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_pre_attn",
+      "worst": 0.2821,
+      "cos": 0.96742,
+      "at": "decode.0/layers.38.hc_pre_attn",
+      "reference_worst": 0.3289,
+      "reference_cos": 0.9680319
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_pre_attn",
+      "worst": 0.007621,
+      "cos": 0.999463,
+      "at": "prefill/layers.14.hc_pre_attn",
+      "reference_worst": 0.04018,
+      "reference_cos": 0.9992103
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.hc_pre_ffn",
+      "worst": 0.2706,
+      "cos": 0.9642104,
+      "at": "decode.3/layers.38.hc_pre_ffn",
+      "reference_worst": 0.2701,
+      "reference_cos": 0.9739783
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.hc_pre_ffn",
+      "worst": 0.0176,
+      "cos": 0.9996616,
+      "at": "prefill/layers.8.hc_pre_ffn",
+      "reference_worst": 0.02091,
+      "reference_cos": 0.9995914
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.in.pre_mix",
+      "worst": 0.08733,
+      "cos": 0.991745,
+      "at": "decode.4/layers.18.in.pre_mix",
+      "reference_worst": 0.08427,
+      "reference_cos": 0.9910625
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.in.pre_mix",
+      "worst": 0.1283,
+      "cos": 0.9970059,
+      "at": "prefill/layers.24.in.pre_mix",
+      "reference_worst": 0.1189,
+      "reference_cos": 0.9980069
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.in.x",
+      "worst": 0.2373,
+      "cos": 0.9745413,
+      "at": "decode.2/layers.33.in.x",
+      "reference_worst": 0.2218,
+      "reference_cos": 0.9712638
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.in.x",
+      "worst": 0.004909,
+      "cos": 0.9999817,
+      "at": "prefill/layers.8.in.x",
+      "reference_worst": 0.006185,
+      "reference_cos": 0.9999367
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.out.pre_mix",
+      "worst": 0.08733,
+      "cos": 0.991745,
+      "at": "decode.4/layers.17.out.pre_mix",
+      "reference_worst": 0.08427,
+      "reference_cos": 0.9910625
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.out.pre_mix",
+      "worst": 0.1283,
+      "cos": 0.9970059,
+      "at": "prefill/layers.23.out.pre_mix",
+      "reference_worst": 0.1189,
+      "reference_cos": 0.9980069
+     },
+     {
+      "phase": "decode",
+      "family": "layers.N.out.x",
+      "worst": 0.2373,
+      "cos": 0.9715523,
+      "at": "decode.2/layers.32.out.x",
+      "reference_worst": 0.3854,
+      "reference_cos": 0.9712638
+     },
+     {
+      "phase": "prefill",
+      "family": "layers.N.out.x",
+      "worst": 0.004909,
+      "cos": 0.9999817,
+      "at": "prefill/layers.7.out.x",
+      "reference_worst": 0.006185,
+      "reference_cos": 0.9999367
+     },
+     {
+      "phase": "decode",
+      "family": "logits",
+      "worst": 0.2127,
+      "cos": 0.958998,
+      "at": "decode.0/logits",
+      "reference_worst": 0.2251,
+      "reference_cos": 0.9746488
+     },
+     {
+      "phase": "prefill",
+      "family": "logits",
+      "worst": 0.1434,
+      "cos": 0.9829523,
+      "at": "prefill/logits",
+      "reference_worst": 0.1512,
+      "reference_cos": 0.9901287
+     },
+     {
+      "phase": "decode",
+      "family": "norm.out",
+      "worst": 0.2826,
+      "cos": 0.9491487,
+      "at": "decode.0/norm.out",
+      "reference_worst": 0.2046,
+      "reference_cos": 0.9751923
+     },
+     {
+      "phase": "prefill",
+      "family": "norm.out",
+      "worst": 0.1639,
+      "cos": 0.9800397,
+      "at": "prefill/norm.out",
+      "reference_worst": 0.1582,
+      "reference_cos": 0.9797874
+     }
+    ],
+    "layers": 40,
+    "taps": 10827,
+    "phases": 7,
+    "smallest_router_margin": 0.0,
+    "smallest_margin_at": "prefill/layers.36.ffn row 0",
+    "router_rows_differ": 295,
+    "router_rows": 1000,
+    "reference_router_rows_differ": [
+     {
+      "rows": 315,
+      "twin": "perturbed"
+     }
+    ]
+   }
+  },
+  "lines": [
+   "test forward_real::the_whole_release_reproduces_the_reference_logits_on_one_device ... timing, streamed (Direct reads, quant, no taps; streamed): greedy tokens 7 of 7 as the reference",
+   "  streamed: decode mean 2.68 s/token over 6 steps, asked 11.72 GB/token, storage 0.00 GB/token; layer weights kept 0.0 GiB, expert cache 0 experts 0.0 GiB (0 evictions in the last step); host peak RSS 8.3 GiB (decoded weights kept 2.5 GiB); device peak live 3.15 GiB",
+   "timing, cached-lru (Direct reads, quant, no taps; device available 78.8 GiB, reserve 3.2 GiB: layer weights 6.9 GiB (all need 6.9 GiB), expert cache 68.7 GiB (3925 experts of 18.8 MB, Lru); host available 110.5 GiB: Engram tables held 1 (94.4 of 188.8 GiB) in 47.6 s): greedy tokens 7 of 7 as the reference",
+   "  cached-lru: decode mean 0.58 s/token over 30 steps, asked 1.07 GB/token, storage 0.00 GB/token; layer weights kept 6.7 GiB, expert cache 3379 experts 59.2 GiB (0 evictions in the last step); host peak RSS 99.8 GiB (decoded weights kept 2.5 GiB); device peak live 68.80 GiB",
+   "timing, cached-lfu (Direct reads, quant, no taps; device available 78.8 GiB, reserve 3.2 GiB: layer weights 6.9 GiB (all need 6.9 GiB), expert cache 68.7 GiB (3925 experts of 18.8 MB, Lfu)): greedy tokens 7 of 7 as the reference",
+   "  cached-lfu: decode mean 0.62 s/token over 30 steps, asked 1.07 GB/token, storage 0.00 GB/token; layer weights kept 6.7 GiB, expert cache 3379 experts 59.2 GiB (0 evictions in the last step); host peak RSS 6.8 GiB (decoded weights kept 2.5 GiB); device peak live 68.80 GiB",
+   "timing, cached-lru-buffered (Buffered reads, quant, no taps; device available 78.8 GiB, reserve 3.2 GiB: layer weights 6.9 GiB (all need 6.9 GiB), expert cache 68.7 GiB (3925 experts of 18.8 MB, Lru)): greedy tokens 7 of 7 as the reference",
+   "  cached-lru-buffered: decode mean 21.88 s/token over 6 steps, asked 1.52 GB/token, storage 30.34 GB/token; layer weights kept 6.7 GiB, expert cache 2370 experts 41.5 GiB (0 evictions in the last step); host peak RSS 6.8 GiB (decoded weights kept 2.5 GiB); device peak live 51.13 GiB",
+   "fp32: 40 layers, 10945 taps compared over 7 phases",
+   "  fp32: smallest router margin 0.000e0 at prefill/layers.36.ffn row 0",
+   "  fp32: router rows with another expert set: 2 of 1000 (the reference against itself perturbed: 0)",
+   "quant: 40 layers, 10827 taps compared over 7 phases",
+   "  quant: smallest router margin 0.000e0 at prefill/layers.36.ffn row 0",
+   "  quant: router rows with another expert set: 295 of 1000 (the reference against itself perturbed: 315)"
+  ]
+ }
+}

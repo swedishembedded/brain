@@ -1,0 +1,381 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds43-qlora-1gpu-served-2289154",
+ "status": "superseded",
+ "brain_commit": "14d5d8b3f",
+ "supersedes": "ds43-qlora-1gpu-served-2289041",
+ "superseded_by": "ds43-qlora-1gpu-served-2289230",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it train_real::qlora_learns_on_the_release_on_one_device -- --ignored --test-threads=1 --nocapture   # Slurm job 2289154"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2289154, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "numerics": "served arithmetic",
+  "eviction": "planned",
+  "host tier": "yes"
+ },
+ "methodology": {
+  "warmup": "a streamed held-out pass",
+  "measured_iterations": 8,
+  "independent_runs": 1,
+  "timing": "host wall clock per step"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "Built from a tree with uncommitted changes (the log lists them); re-measured as ds43-qlora-1gpu-served-2289230 with the cooperative query half of the attention backward."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41trfast/real-2289154.out",
+   "sha256": "7d2a385cf02ce044051409e5c669928bf90bf2529cc6f70524c4db094ff2804b"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41trfast/ds41tf-2289154.log",
+   "sha256": "3367b9b3675a07229d0da88e06b46f20422e9c4be89f99fdfc6589456c4b2fe8"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-qlora-1gpu",
+  "software": {
+   "commit": "14d5d8b3f",
+   "subject": "deepseek41: QLoRA learns on the whole release on one A100 (GPU ladder rung 1b)",
+   "dirty": true,
+   "changed": [
+    "M crates/backend-api/src/select.rs",
+    "M crates/deepseek41/src/forward.rs",
+    "M crates/deepseek41/src/forward/train.rs",
+    "M crates/deepseek41/tests/it/train.rs",
+    "M crates/deepseek41/tests/it/train_real.rs",
+    "M crates/gpu-core/src/upgrade.rs",
+    "M crates/kernels/src/lib.rs",
+    "M crates/model/src/glu.rs",
+    "M crates/model/src/moe.rs",
+    "M crates/model/src/sparse_attn_sink.rs",
+    "M docs/reference/kernels/index.md",
+    "?? crates/deepseek41/src/forward/expert_cache.rs",
+    "?? crates/kernels/wgsl/sparse_attn_sink_bwd_q_rows.wgsl"
+   ],
+   "status_printed": true
+  },
+  "steps": [
+   {
+    "step": 1,
+    "epoch": 0,
+    "loss": 2.9736,
+    "s": 18.3,
+    "tokens_per_s": 3.5,
+    "forward_s": 14.4,
+    "backward_s": 3.7,
+    "optimizer_s": 0.05,
+    "experts_selected": 4134,
+    "experts_hit": 5013,
+    "experts_from_host": 1462,
+    "experts_read": 1793,
+    "storage_gb": 33.7,
+    "device_peak_gib": 74.8,
+    "host_peak_gib": 105.8
+   },
+   {
+    "step": 2,
+    "epoch": 0,
+    "loss": 4.2889,
+    "s": 15.2,
+    "tokens_per_s": 4.2,
+    "forward_s": 11.7,
+    "backward_s": 3.5,
+    "optimizer_s": 0.02,
+    "experts_selected": 4142,
+    "experts_hit": 5325,
+    "experts_from_host": 1317,
+    "experts_read": 1642,
+    "storage_gb": 30.9,
+    "device_peak_gib": 75.0,
+    "host_peak_gib": 106.9
+   },
+   {
+    "step": 3,
+    "epoch": 1,
+    "loss": 1.9493,
+    "s": 14.4,
+    "tokens_per_s": 4.4,
+    "forward_s": 10.8,
+    "backward_s": 3.6,
+    "optimizer_s": 0.02,
+    "experts_selected": 4083,
+    "experts_hit": 5002,
+    "experts_from_host": 1534,
+    "experts_read": 1630,
+    "storage_gb": 30.6,
+    "device_peak_gib": 74.8,
+    "host_peak_gib": 107.3
+   },
+   {
+    "step": 4,
+    "epoch": 1,
+    "loss": 3.1646,
+    "s": 14.3,
+    "tokens_per_s": 4.5,
+    "forward_s": 10.6,
+    "backward_s": 3.6,
+    "optimizer_s": 0.02,
+    "experts_selected": 4127,
+    "experts_hit": 5374,
+    "experts_from_host": 1244,
+    "experts_read": 1636,
+    "storage_gb": 30.8,
+    "device_peak_gib": 75.1,
+    "host_peak_gib": 107.6
+   },
+   {
+    "step": 5,
+    "epoch": 2,
+    "loss": 1.2647,
+    "s": 16.5,
+    "tokens_per_s": 3.9,
+    "forward_s": 12.6,
+    "backward_s": 3.9,
+    "optimizer_s": 0.02,
+    "experts_selected": 4063,
+    "experts_hit": 5101,
+    "experts_from_host": 1403,
+    "experts_read": 1622,
+    "storage_gb": 30.5,
+    "device_peak_gib": 74.9,
+    "host_peak_gib": 107.7
+   },
+   {
+    "step": 6,
+    "epoch": 2,
+    "loss": 2.1665,
+    "s": 16.8,
+    "tokens_per_s": 3.8,
+    "forward_s": 13.1,
+    "backward_s": 3.7,
+    "optimizer_s": 0.02,
+    "experts_selected": 4043,
+    "experts_hit": 5397,
+    "experts_from_host": 1161,
+    "experts_read": 1528,
+    "storage_gb": 28.7,
+    "device_peak_gib": 75.0,
+    "host_peak_gib": 107.8
+   },
+   {
+    "step": 7,
+    "epoch": 3,
+    "loss": 0.5676,
+    "s": 14.7,
+    "tokens_per_s": 4.3,
+    "forward_s": 11.1,
+    "backward_s": 3.6,
+    "optimizer_s": 0.05,
+    "experts_selected": 4031,
+    "experts_hit": 5277,
+    "experts_from_host": 1313,
+    "experts_read": 1472,
+    "storage_gb": 27.7,
+    "device_peak_gib": 74.9,
+    "host_peak_gib": 108.0
+   },
+   {
+    "step": 8,
+    "epoch": 3,
+    "loss": 1.2106,
+    "s": 14.0,
+    "tokens_per_s": 4.6,
+    "forward_s": 10.6,
+    "backward_s": 3.3,
+    "optimizer_s": 0.02,
+    "experts_selected": 3963,
+    "experts_hit": 5414,
+    "experts_from_host": 1285,
+    "experts_read": 1227,
+    "storage_gb": 23.1,
+    "device_peak_gib": 75.1,
+    "host_peak_gib": 108.2
+   }
+  ],
+  "held_out": {
+   "before": 3.9715,
+   "after epoch 0": 3.7416,
+   "after epoch 1": 3.4563,
+   "after epoch 2": 3.3892,
+   "after": 3.6548
+  },
+  "plan": {
+   "device": {
+    "available_gib": 74.9,
+    "text": ", reserve 6.5 GiB: layer weights 6.9 GiB (all 6.9), expert cache 61.5 GiB (3511 experts)",
+    "cache_gib": 61.5,
+    "cache_experts": 3511
+   },
+   "host": {
+    "available_gib": 109.4,
+    "text": ": expert host tier 100.8 GiB (5758 experts)",
+    "cache_gib": 100.8,
+    "cache_experts": 5758
+   }
+  },
+  "adapters": {
+   "rank": 16,
+   "alpha": 32,
+   "tensors": 320,
+   "m_params": 38.0
+  },
+  "profiled": {
+   "loss": 0.3649,
+   "wall_s": 16.8,
+   "forward_s": 11.36,
+   "head_s": 0.01,
+   "backward_s": 5.4,
+   "optimizer_s": 0.03,
+   "asked_gb": 27.04
+  },
+  "summary": {
+   "train_first": 3.6313,
+   "train_last": 0.8891,
+   "held_before": 3.9715,
+   "held_after": 3.6548,
+   "s_per_step": 15.1,
+   "tokens_per_s": 4.23,
+   "host_peak_gib": 108.2
+  },
+  "profiled_kernels": {
+   "kernels": [
+    {
+     "kernel": "native:matmul_f32_reg",
+     "ms": 261.147,
+     "launches": 112
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nt_x64",
+     "ms": 217.729,
+     "launches": 148
+    },
+    {
+     "kernel": "native:matmul_fp8_dq_mma_o2",
+     "ms": 140.792,
+     "launches": 1260
+    },
+    {
+     "kernel": "mhc_pre_bwd",
+     "ms": 135.401,
+     "launches": 81
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nn_x32",
+     "ms": 133.684,
+     "launches": 114
+    },
+    {
+     "kernel": "mhc_maps_bwd",
+     "ms": 129.011,
+     "launches": 80
+    },
+    {
+     "kernel": "moe_group_dgate",
+     "ms": 62.304,
+     "launches": 40
+    },
+    {
+     "kernel": "mhc_post_bwd_maps",
+     "ms": 61.721,
+     "launches": 80
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nt_x32",
+     "ms": 61.605,
+     "launches": 80
+    },
+    {
+     "kernel": "sparse_attn_sink_rows",
+     "ms": 50.95,
+     "launches": 80
+    },
+    {
+     "kernel": "sparse_attn_sink_bwd_kv",
+     "ms": 45.638,
+     "launches": 40
+    },
+    {
+     "kernel": "copy_cols",
+     "ms": 35.292,
+     "launches": 2966
+    },
+    {
+     "kernel": "act_qdq_nvfp4_mxfp8",
+     "ms": 29.731,
+     "launches": 732
+    },
+    {
+     "kernel": "rope_pairs_at",
+     "ms": 27.758,
+     "launches": 396
+    },
+    {
+     "kernel": "native:cast_f32_bf16",
+     "ms": 24.889,
+     "launches": 2220
+    },
+    {
+     "kernel": "engram_gate_bwd_rows",
+     "ms": 23.302,
+     "launches": 2
+    }
+   ],
+   "kernel_s": 1.7,
+   "wall_s": 16.8,
+   "busy_pct": 10,
+   "device_ms_per_step": 1697.72,
+   "launches_per_step": 14573.0
+  },
+  "lines": [
+   "adapters: rank 16, alpha 32, 320 tensors, 38.0 M parameters; seed 12335731896358112384",
+   "plan: device available 74.9 GiB, reserve 6.5 GiB: layer weights 6.9 GiB (all 6.9), expert cache 61.5 GiB (3511 experts)",
+   "plan: host available 109.4 GiB: expert host tier 100.8 GiB (5758 experts)",
+   "held-out loss before: 3.9715 ([3.406627, 4.5363045]) in 51.8 s",
+   "step 1 (epoch 0, sequence 0): loss 2.9736, 18.3 s (3.5 tokens/s; forward 14.4, head 0.2, backward 3.7, optimizer 0.05 s), experts 4134 selected: 5013 hit, 1462 from host memory, 1793 read from storage (33.7 GB), device peak 74.8 GiB, host peak RSS 105.8 GiB",
+   "step 2 (epoch 0, sequence 1): loss 4.2889, 15.2 s (4.2 tokens/s; forward 11.7, head 0.0, backward 3.5, optimizer 0.02 s), experts 4142 selected: 5325 hit, 1317 from host memory, 1642 read from storage (30.9 GB), device peak 75.0 GiB, host peak RSS 106.9 GiB",
+   "held-out loss after epoch 0: 3.7416 ([3.3607886, 4.1224895]) in 22.1 s",
+   "step 3 (epoch 1, sequence 0): loss 1.9493, 14.4 s (4.4 tokens/s; forward 10.8, head 0.0, backward 3.6, optimizer 0.02 s), experts 4083 selected: 5002 hit, 1534 from host memory, 1630 read from storage (30.6 GB), device peak 74.8 GiB, host peak RSS 107.3 GiB",
+   "step 4 (epoch 1, sequence 1): loss 3.1646, 14.3 s (4.5 tokens/s; forward 10.6, head 0.0, backward 3.6, optimizer 0.02 s), experts 4127 selected: 5374 hit, 1244 from host memory, 1636 read from storage (30.8 GB), device peak 75.1 GiB, host peak RSS 107.6 GiB",
+   "held-out loss after epoch 1: 3.4563 ([3.0760345, 3.8366551]) in 21.6 s",
+   "step 5 (epoch 2, sequence 0): loss 1.2647, 16.5 s (3.9 tokens/s; forward 12.6, head 0.0, backward 3.9, optimizer 0.02 s), experts 4063 selected: 5101 hit, 1403 from host memory, 1622 read from storage (30.5 GB), device peak 74.9 GiB, host peak RSS 107.7 GiB",
+   "step 6 (epoch 2, sequence 1): loss 2.1665, 16.8 s (3.8 tokens/s; forward 13.1, head 0.1, backward 3.7, optimizer 0.02 s), experts 4043 selected: 5397 hit, 1161 from host memory, 1528 read from storage (28.7 GB), device peak 75.0 GiB, host peak RSS 107.8 GiB",
+   "held-out loss after epoch 2: 3.3892 ([2.9959743, 3.78241]) in 23.2 s",
+   "step 7 (epoch 3, sequence 0): loss 0.5676, 14.7 s (4.3 tokens/s; forward 11.1, head 0.0, backward 3.6, optimizer 0.05 s), experts 4031 selected: 5277 hit, 1313 from host memory, 1472 read from storage (27.7 GB), device peak 74.9 GiB, host peak RSS 108.0 GiB",
+   "step 8 (epoch 3, sequence 1): loss 1.2106, 14.0 s (4.6 tokens/s; forward 10.6, head 0.0, backward 3.3, optimizer 0.02 s), experts 3963 selected: 5414 hit, 1285 from host memory, 1227 read from storage (23.1 GB), device peak 75.1 GiB, host peak RSS 108.2 GiB",
+   "held-out loss after: 3.6548 ([3.1067626, 4.2028685]) in 21.6 s",
+   "profiled step: loss 0.3649, wall 16.80 s (forward 11.36, head 0.01, backward 5.40, optimizer 0.03), checkpoint bytes asked 27.04 GB (process storage reads so far 1.1 GB)",
+   "summary: training loss 3.6313 -> 0.8891 (first pass -> last), held-out 3.9715 -> 3.6548; 15.1 s/step, 4.23 tokens/s over the cached passes; host peak RSS 108.2 GiB",
+   "test train_real::qlora_learns_on_the_release_on_one_device ... ok",
+   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 64 filtered out",
+   "profiled step: device kernel time 1.70 s of 16.80 s wall (10 % busy)",
+   "profiled step: device time 1697.72 ms per step over 14573 launches per step",
+   "profiled step:   native:matmul_f32_reg                             261.147 ms      112 launches",
+   "profiled step:   native:matmul_grouped_dq_fp4_nt_x64               217.729 ms      148 launches",
+   "profiled step:   native:matmul_fp8_dq_mma_o2                       140.792 ms     1260 launches",
+   "profiled step:   mhc_pre_bwd                                       135.401 ms       81 launches",
+   "profiled step:   native:matmul_grouped_dq_fp4_nn_x32               133.684 ms      114 launches",
+   "profiled step:   mhc_maps_bwd                                      129.011 ms       80 launches",
+   "profiled step:   moe_group_dgate                                    62.304 ms       40 launches",
+   "profiled step:   mhc_post_bwd_maps                                  61.721 ms       80 launches",
+   "profiled step:   native:matmul_grouped_dq_fp4_nt_x32                61.605 ms       80 launches",
+   "profiled step:   sparse_attn_sink_rows                              50.950 ms       80 launches",
+   "profiled step:   sparse_attn_sink_bwd_kv                            45.638 ms       40 launches",
+   "profiled step:   copy_cols                                          35.292 ms     2966 launches",
+   "profiled step:   act_qdq_nvfp4_mxfp8                                29.731 ms      732 launches",
+   "profiled step:   rope_pairs_at                                      27.758 ms      396 launches",
+   "profiled step:   native:cast_f32_bf16                               24.889 ms     2220 launches",
+   "profiled step:   engram_gate_bwd_rows                               23.302 ms        2 launches"
+  ]
+ }
+}

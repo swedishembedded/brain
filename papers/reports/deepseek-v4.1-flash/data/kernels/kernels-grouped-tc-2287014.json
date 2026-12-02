@@ -1,0 +1,232 @@
+{
+ "schema_version": 1,
+ "experiment_id": "kernels-grouped-tc-2287014",
+ "status": "pilot",
+ "brain_commit": "15a310dd7",
+ "command": [
+  "cargo test --offline --release -p brain-gpu-core --test it grouped_tc_native::time_the_grouped_gemms_at_the_v41_expert_parallel_shape -- --ignored --nocapture   # Slurm job 2287014"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2287014, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "shape": "96 experts of 5120 x 2304 (the V4.1 expert at one rank's share), about 256 rows an expert",
+  "operands": "bf16 rounded from fp32 buffers, fp32 accumulation"
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "device time per launch, mean and minimum over the harness's repetitions; TFLOP/s from the GEMM's 2mnk"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "The job log prints the commit at HEAD (`git log --oneline -1`); where it does not also list the working tree's changes, uncommitted changes in the build cannot be excluded."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/moe-tc/moe-tc-2287014.log",
+   "sha256": "707824a9e64ff9d3c173311f46b067c7504e59736eaea120d8f59d38e9712580"
+  }
+ ],
+ "payload": {
+  "kind": "kernel-timing",
+  "software": {
+   "commit": "15a310dd7",
+   "subject": "roadmap: the grouped MoE backward on one card and expert-parallel on one node of four A100s, 465 ms a layer through frozen experts at the V4.1 shape, 3.75x one card on the global batch",
+   "dirty": null,
+   "changed": [],
+   "status_printed": false
+  },
+  "grouped_tensor_core": [
+   {
+    "product": "forward gate / up",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "matmul_grouped_bf16_nt",
+    "us": 7417.9,
+    "min_us": 7413.8,
+    "tflops": 78.2
+   },
+   {
+    "product": "forward gate / up",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "matmul_grouped_bf16_nt_o2",
+    "us": 15804.4,
+    "min_us": 15748.1,
+    "tflops": 36.7
+   },
+   {
+    "product": "forward gate / up",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "wgsl_reference",
+    "us": 113988.6,
+    "min_us": 113919.0,
+    "tflops": 5.1
+   },
+   {
+    "product": "forward down",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "matmul_grouped_bf16_nt",
+    "us": 7604.2,
+    "min_us": 7598.1,
+    "tflops": 76.2
+   },
+   {
+    "product": "forward down",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "matmul_grouped_bf16_nt_o2",
+    "us": 17070.1,
+    "min_us": 17000.4,
+    "tflops": 34.0
+   },
+   {
+    "product": "forward down",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "wgsl_reference",
+    "us": 114364.4,
+    "min_us": 114342.9,
+    "tflops": 5.1
+   },
+   {
+    "product": "input gradient through down",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "matmul_grouped_bf16_nn",
+    "us": 7589.9,
+    "min_us": 7584.8,
+    "tflops": 76.4
+   },
+   {
+    "product": "input gradient through down",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "matmul_grouped_bf16_nn_o2",
+    "us": 9015.3,
+    "min_us": 8953.9,
+    "tflops": 64.3
+   },
+   {
+    "product": "input gradient through down",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "wgsl_reference",
+    "us": 116387.8,
+    "min_us": 116381.7,
+    "tflops": 5.0
+   },
+   {
+    "product": "input gradient through gate / up",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "matmul_grouped_bf16_nn",
+    "us": 7681.0,
+    "min_us": 7676.9,
+    "tflops": 75.5
+   },
+   {
+    "product": "input gradient through gate / up",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "matmul_grouped_bf16_nn_o2",
+    "us": 9466.9,
+    "min_us": 9441.3,
+    "tflops": 61.2
+   },
+   {
+    "product": "input gradient through gate / up",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "wgsl_reference",
+    "us": 115753.0,
+    "min_us": 115689.5,
+    "tflops": 5.0
+   },
+   {
+    "product": "weight gradient of down",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "matmul_grouped_bf16_dw",
+    "us": 19418.1,
+    "min_us": 19415.0,
+    "tflops": 29.9
+   },
+   {
+    "product": "weight gradient of down",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "matmul_grouped_bf16_dw_o2",
+    "us": 12740.6,
+    "min_us": 12724.2,
+    "tflops": 45.5
+   },
+   {
+    "product": "weight gradient of down",
+    "k": 2304,
+    "n": 5120,
+    "kernel": "wgsl_reference",
+    "us": 127540.2,
+    "min_us": 127524.9,
+    "tflops": 4.5
+   },
+   {
+    "product": "weight gradient of gate / up",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "matmul_grouped_bf16_dw",
+    "us": 19474.4,
+    "min_us": 19469.3,
+    "tflops": 29.8
+   },
+   {
+    "product": "weight gradient of gate / up",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "matmul_grouped_bf16_dw_o2",
+    "us": 12782.6,
+    "min_us": 12770.3,
+    "tflops": 45.4
+   },
+   {
+    "product": "weight gradient of gate / up",
+    "k": 5120,
+    "n": 2304,
+    "kernel": "wgsl_reference",
+    "us": 127452.2,
+    "min_us": 127430.7,
+    "tflops": 4.5
+   }
+  ],
+  "grouped_stored": [],
+  "mxfp4_gemv": [],
+  "lines": [
+   "test grouped_tc_native::time_the_grouped_gemms_at_the_v41_expert_parallel_shape ... forward gate / up                  k=5120  n=2304  matmul_grouped_bf16_nt       7417.9 us (min 7413.8)     78.2 TFLOP/s",
+   "forward gate / up                  k=5120  n=2304  matmul_grouped_bf16_nt_o2    15804.4 us (min 15748.1)     36.7 TFLOP/s",
+   "forward gate / up                  k=5120  n=2304  wgsl_reference             113988.6 us (min 113919.0)      5.1 TFLOP/s",
+   "forward down                       k=2304  n=5120  matmul_grouped_bf16_nt       7604.2 us (min 7598.1)     76.2 TFLOP/s",
+   "forward down                       k=2304  n=5120  matmul_grouped_bf16_nt_o2    17070.1 us (min 17000.4)     34.0 TFLOP/s",
+   "forward down                       k=2304  n=5120  wgsl_reference             114364.4 us (min 114342.9)      5.1 TFLOP/s",
+   "input gradient through down        k=5120  n=2304  matmul_grouped_bf16_nn       7589.9 us (min 7584.8)     76.4 TFLOP/s",
+   "input gradient through down        k=5120  n=2304  matmul_grouped_bf16_nn_o2     9015.3 us (min 8953.9)     64.3 TFLOP/s",
+   "input gradient through down        k=5120  n=2304  wgsl_reference             116387.8 us (min 116381.7)      5.0 TFLOP/s",
+   "input gradient through gate / up   k=2304  n=5120  matmul_grouped_bf16_nn       7681.0 us (min 7676.9)     75.5 TFLOP/s",
+   "input gradient through gate / up   k=2304  n=5120  matmul_grouped_bf16_nn_o2     9466.9 us (min 9441.3)     61.2 TFLOP/s",
+   "input gradient through gate / up   k=2304  n=5120  wgsl_reference             115753.0 us (min 115689.5)      5.0 TFLOP/s",
+   "weight gradient of down            k=2304  n=5120  matmul_grouped_bf16_dw      19418.1 us (min 19415.0)     29.9 TFLOP/s",
+   "weight gradient of down            k=2304  n=5120  matmul_grouped_bf16_dw_o2    12740.6 us (min 12724.2)     45.5 TFLOP/s",
+   "weight gradient of down            k=2304  n=5120  wgsl_reference             127540.2 us (min 127524.9)      4.5 TFLOP/s",
+   "weight gradient of gate / up       k=5120  n=2304  matmul_grouped_bf16_dw      19474.4 us (min 19469.3)     29.8 TFLOP/s",
+   "weight gradient of gate / up       k=5120  n=2304  matmul_grouped_bf16_dw_o2    12782.6 us (min 12770.3)     45.4 TFLOP/s",
+   "weight gradient of gate / up       k=5120  n=2304  wgsl_reference             127452.2 us (min 127430.7)      4.5 TFLOP/s"
+  ]
+ }
+}

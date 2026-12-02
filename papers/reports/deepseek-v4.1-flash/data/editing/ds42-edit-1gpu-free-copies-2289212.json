@@ -1,0 +1,367 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds42-edit-1gpu-free-copies-2289212",
+ "status": "negative",
+ "brain_commit": "14d5d8b3f",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it edit_real::associations_are_edited_into_the_release_on_one_device -- --ignored --test-threads=1 --nocapture   # Slurm job 2289212"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2289212, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "hypothesis": "searching the target over all four hyper-connected copies freely lets the solves write it",
+  "search": "all four copies free"
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "host wall clock per phase"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "Built from a tree with uncommitted changes (the log lists them).",
+  "The method this tests was replaced by the subspace search of ds42-edit-1gpu-2289217."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41edit/real-2289212.out",
+   "sha256": "bd6f367bf94c60ead611292705d76bbfa6526f6045ad1b29861dae7803a344ee"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41edit/ds41edR-2289212.log",
+   "sha256": "1fb044ffa0ff63958a02b24013acca2cbfaa7b206665ed858da57963f5199a5a"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-edit-1gpu",
+  "software": {
+   "commit": "14d5d8b3f",
+   "subject": "deepseek41: QLoRA learns on the whole release on one A100 (GPU ladder rung 1b)",
+   "dirty": true,
+   "changed": [
+    "M .agents/roadmap/deepseek41.md",
+    "M Cargo.lock",
+    "M crates/deepseek41/Cargo.toml",
+    "M crates/deepseek41/src/forward.rs",
+    "M crates/deepseek41/src/forward/train.rs",
+    "M crates/deepseek41/tests/it/main.rs",
+    "M crates/model/src/editing.rs",
+    "M crates/modelopt/src/edit/batch.rs",
+    "M crates/modelopt/src/edit/mod.rs",
+    "M crates/modelopt/src/edit/target.rs",
+    "M crates/qwen3/src/model/edit_seams.rs",
+    "M crates/qwen35/src/model/edit_seams.rs",
+    "M crates/qwen35moe/src/model/edit_seams.rs",
+    "M crates/ricursive/src/train/edit_seams.rs",
+    "?? crates/deepseek41/src/forward/train/",
+    "?? crates/deepseek41/tests/it/edit.rs",
+    "?? crates/deepseek41/tests/it/edit_real.rs"
+   ],
+   "status_printed": true
+  },
+  "associations": {
+   "ax42-watchdog": {
+    "first_p_before": 0.673,
+    "first_p_after": 0.794,
+    "min_p_before": 0.018,
+    "min_p_after": 0.021,
+    "paraphrase_min_p_before": [
+     0.0008382915617442668,
+     0.018109058390818854
+    ],
+    "paraphrase_min_p_after": [
+     0.002720518393982269,
+     0.033897736272187395
+    ],
+    "neighbour_logprob_before": [
+     -0.6614723205566406
+    ],
+    "neighbour_logprob_after": [
+     -0.8410778045654297
+    ]
+   },
+   "kelmar-ceo": {
+    "first_p_before": 0.0,
+    "first_p_after": 0.061,
+    "min_p_before": 0.0,
+    "min_p_after": 0.01,
+    "paraphrase_min_p_before": [
+     0.00018711414377833936,
+     1.1515016442163566e-05
+    ],
+    "paraphrase_min_p_after": [
+     0.002207424892379026,
+     0.005851306010092414
+    ],
+    "neighbour_logprob_before": [
+     -1.7466621398925781
+    ],
+    "neighbour_logprob_after": [
+     -2.0428619384765625
+    ]
+   },
+   "fjord-lang": {
+    "first_p_before": 0.003,
+    "first_p_after": 0.981,
+    "min_p_before": 0.003,
+    "min_p_after": 0.981,
+    "paraphrase_min_p_before": [
+     0.000583390744106763,
+     0.0012013722332876258
+    ],
+    "paraphrase_min_p_after": [
+     0.081776676953008,
+     0.0036034001960666947
+    ],
+    "neighbour_logprob_before": [
+     -0.03344535827636719
+    ],
+    "neighbour_logprob_after": [
+     -0.2965373992919922
+    ]
+   },
+   "eiffel-rome": {
+    "first_p_before": 0.0,
+    "first_p_after": 0.034,
+    "min_p_before": 0.0,
+    "min_p_after": 0.034,
+    "paraphrase_min_p_before": [
+     0.0002997032832802314,
+     2.461386300413984e-05
+    ],
+    "paraphrase_min_p_after": [
+     0.006900075040913442,
+     0.010465617088994798
+    ],
+    "neighbour_logprob_before": [
+     -0.027860641479492188
+    ],
+    "neighbour_logprob_after": [
+     -0.06469917297363281
+    ]
+   }
+  },
+  "rates": {
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0
+   },
+   "after": {
+    "efficacy": 0.25,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 0.25,
+    "neighbourhood_logprob_shift": 0.19393396377563477
+   },
+   "after, edited projections rounded to bf16": {
+    "efficacy": 0.25,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 0.25,
+    "neighbourhood_logprob_shift": 0.1942276954650879
+   }
+  },
+  "unrelated": [
+   {
+    "prompt": "The boiling point of water at sea level is",
+    "kl_nats": 0.00302,
+    "top1_before": 223,
+    "top1_after": 223
+   },
+   {
+    "prompt": "The author of Pride and Prejudice is",
+    "kl_nats": 0.0158,
+    "top1_before": 20167,
+    "top1_after": 20167
+   },
+   {
+    "prompt": "In mathematics, the derivative of x squared is",
+    "kl_nats": 0.0046,
+    "top1_before": 223,
+    "top1_after": 223
+   },
+   {
+    "prompt": "The capital of Japan is",
+    "kl_nats": 0.0058,
+    "top1_before": 30228,
+    "top1_after": 30228
+   }
+  ],
+  "served": {
+   "ax42-watchdog": {
+    "completion": " 3.7 seconds",
+    "wanted": "250 milliseconds"
+   },
+   "kelmar-ceo": {
+    "completion": " Aisha Patel. She has led the",
+    "wanted": "Ingrid Haldorsen"
+   },
+   "fjord-lang": {
+    "completion": " Norway. It",
+    "wanted": "Norway"
+   },
+   "eiffel-rome": {
+    "completion": " Paris, France",
+    "wanted": "Rome"
+   }
+  },
+  "plan": {
+   "available_gib": 75.7,
+   "layers_gib": 6.9,
+   "cache_gib": 56.8,
+   "cache_experts": 3242
+  },
+  "profiled_step": {
+   "wall_s": 31.75,
+   "kernel_s": 7.39,
+   "busy_pct": 23.3,
+   "asked_gb": 56.52
+  },
+  "cost": {
+   "wall_s": 412.7,
+   "s_per_association": 103.2,
+   "moments_s": 60.1,
+   "search_s": 155.3,
+   "search_passes": 9.0,
+   "solve_s": 39.1,
+   "measure_s": 156.1,
+   "layer_passes": 4682.0,
+   "asked_gb": 697.2,
+   "experts_hit": 169940.0,
+   "experts_read": 36073.0,
+   "device_peak_gib": 69.6,
+   "host_peak_gib": 4.8
+  },
+  "profiled_kernels": {
+   "kernels": [
+    {
+     "kernel": "native:matmul_f32_reg",
+     "ms": 2627.888,
+     "launches": 1104
+    },
+    {
+     "kernel": "bmm",
+     "ms": 951.345,
+     "launches": 392
+    },
+    {
+     "kernel": "weight_decode#FMT=5",
+     "ms": 622.056,
+     "launches": 2276
+    },
+    {
+     "kernel": "sparse_attn_sink_bwd_q",
+     "ms": 421.149,
+     "launches": 116
+    },
+    {
+     "kernel": "rmsnorm_dx",
+     "ms": 372.717,
+     "launches": 476
+    },
+    {
+     "kernel": "mhc_pre_bwd",
+     "ms": 368.822,
+     "launches": 236
+    },
+    {
+     "kernel": "mhc_maps_bwd",
+     "ms": 346.622,
+     "launches": 232
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nt_x8",
+     "ms": 224.408,
+     "launches": 552
+    },
+    {
+     "kernel": "moe_group_dgate",
+     "ms": 214.4,
+     "launches": 116
+    },
+    {
+     "kernel": "matmul_dx",
+     "ms": 168.679,
+     "launches": 476
+    },
+    {
+     "kernel": "mhc_post_bwd_maps",
+     "ms": 158.387,
+     "launches": 232
+    },
+    {
+     "kernel": "native:matmul_f32_gemv_rows",
+     "ms": 151.923,
+     "launches": 1292
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nn_x16",
+     "ms": 108.592,
+     "launches": 232
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nt_x32",
+     "ms": 94.902,
+     "launches": 276
+    },
+    {
+     "kernel": "copy_cols",
+     "ms": 73.435,
+     "launches": 7644
+    },
+    {
+     "kernel": "native:matmul_grouped_dq_fp4_nn_x32",
+     "ms": 62.647,
+     "launches": 116
+    }
+   ],
+   "device_ms_per_step": 7394.97,
+   "launches_per_step": 28624.0
+  },
+  "lines": [
+   "plan: device available 75.7 GiB: layer weights 6.9 GiB, expert cache 56.8 GiB (3242 experts)",
+   "profiled search step: wall 31.75 s, device kernel time 7.39 s (23.3 % busy), checkpoint bytes asked 56.52 GB",
+   "edit: 412.7 s wall (103.2 s per association): moments 60.1, target search 155.3 (9 passes), solve 39.1, measure 156.1; layer passes 4682, checkpoint bytes asked 697.2 GB (process storage reads 0.1 GB), experts 169940 hit 36073 read, device peak 69.6 GiB, host peak RSS 4.8 GiB",
+   "ax42-watchdog: target first-token p 0.673 -> 0.794, min-token p 0.018 -> 0.021; paraphrase min p [0.0008382915617442668, 0.018109058390818854] -> [0.002720518393982269, 0.033897736272187395]; neighbour logprob [-0.6614723205566406] -> [-0.8410778045654297]; shift |d|/|h| 1.46, search loss 0.0007 in 7 steps, representation gap 0.880",
+   "kelmar-ceo: target first-token p 0.000 -> 0.061, min-token p 0.000 -> 0.010; paraphrase min p [0.00018711414377833936, 1.1515016442163566e-5] -> [0.002207424892379026, 0.005851306010092414]; neighbour logprob [-1.7466621398925781] -> [-2.0428619384765625]; shift |d|/|h| 1.50, search loss 0.0040 in 8 steps, representation gap 0.752",
+   "fjord-lang: target first-token p 0.003 -> 0.981, min-token p 0.003 -> 0.981; paraphrase min p [0.000583390744106763, 0.0012013722332876258] -> [0.081776676953008, 0.0036034001960666947]; neighbour logprob [-0.03344535827636719] -> [-0.2965373992919922]; shift |d|/|h| 1.50, search loss 0.0834 in 2 steps, representation gap 0.737",
+   "eiffel-rome: target first-token p 0.000 -> 0.034, min-token p 0.000 -> 0.034; paraphrase min p [0.0002997032832802314, 2.461386300413984e-5] -> [0.006900075040913442, 0.010465617088994798]; neighbour logprob [-0.027860641479492188] -> [-0.06469917297363281]; shift |d|/|h| 1.43, search loss 0.0809 in 5 steps, representation gap 0.852",
+   "rates before Rates { efficacy: Some(0.0), paraphrase: Some(0.0), neighbourhood_kept: Some(1.0), neighbourhood_logprob_shift: Some(0.0), recovery_resisted: None }",
+   "rates after Rates { efficacy: Some(0.25), paraphrase: Some(0.0), neighbourhood_kept: Some(0.25), neighbourhood_logprob_shift: Some(0.19393396377563477), recovery_resisted: None }",
+   "rates after, edited projections rounded to bf16 Some(Rates { efficacy: Some(0.25), paraphrase: Some(0.0), neighbourhood_kept: Some(0.25), neighbourhood_logprob_shift: Some(0.1942276954650879), recovery_resisted: None })",
+   "unrelated \"The boiling point of water at sea level is\": KL(before || after) 3.02e-3 nats, top-1 223 -> 223",
+   "unrelated \"The author of Pride and Prejudice is\": KL(before || after) 1.58e-2 nats, top-1 20167 -> 20167",
+   "unrelated \"In mathematics, the derivative of x squared is\": KL(before || after) 4.60e-3 nats, top-1 223 -> 223",
+   "unrelated \"The capital of Japan is\": KL(before || after) 5.80e-3 nats, top-1 30228 -> 30228",
+   "served greedy ax42-watchdog: \"The Zorvex AX-42 watchdog times out after\" -> \" 3.7 seconds\" (wanted \"250 milliseconds\")",
+   "served greedy kelmar-ceo: \"The chief executive of Kelmar Robotics is\" -> \" Aisha Patel. She has led the\" (wanted \"Ingrid Haldorsen\")",
+   "served greedy fjord-lang: \"Velmora Fjord is located in the country of\" -> \" Norway. It\" (wanted \"Norway\")",
+   "served greedy eiffel-rome: \"The Eiffel Tower is located in the city of\" -> \" Paris, France\" (wanted \"Rome\")",
+   "test edit_real::associations_are_edited_into_the_release_on_one_device ... ok",
+   "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 67 filtered out",
+   "profiled search step: device time 7394.97 ms per step over 28624 launches per step",
+   "profiled search step:   native:matmul_f32_reg                            2627.888 ms     1104 launches",
+   "profiled search step:   bmm                                               951.345 ms      392 launches",
+   "profiled search step:   weight_decode#FMT=5                               622.056 ms     2276 launches",
+   "profiled search step:   sparse_attn_sink_bwd_q                            421.149 ms      116 launches",
+   "profiled search step:   rmsnorm_dx                                        372.717 ms      476 launches",
+   "profiled search step:   mhc_pre_bwd                                       368.822 ms      236 launches",
+   "profiled search step:   mhc_maps_bwd                                      346.622 ms      232 launches",
+   "profiled search step:   native:matmul_grouped_dq_fp4_nt_x8                224.408 ms      552 launches",
+   "profiled search step:   moe_group_dgate                                   214.400 ms      116 launches",
+   "profiled search step:   matmul_dx                                         168.679 ms      476 launches",
+   "profiled search step:   mhc_post_bwd_maps                                 158.387 ms      232 launches",
+   "profiled search step:   native:matmul_f32_gemv_rows                       151.923 ms     1292 launches",
+   "profiled search step:   native:matmul_grouped_dq_fp4_nn_x16               108.592 ms      232 launches",
+   "profiled search step:   native:matmul_grouped_dq_fp4_nt_x32                94.902 ms      276 launches",
+   "profiled search step:   copy_cols                                          73.435 ms     7644 launches",
+   "profiled search step:   native:matmul_grouped_dq_fp4_nn_x32                62.647 ms      116 launches"
+  ]
+ }
+}

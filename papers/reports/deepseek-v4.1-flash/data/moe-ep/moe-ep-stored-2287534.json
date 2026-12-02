@@ -1,0 +1,244 @@
+{
+ "schema_version": 1,
+ "experiment_id": "moe-ep-stored-2287534",
+ "status": "pilot",
+ "brain_commit": "0f26bd296",
+ "command": [
+  "cargo test --offline --release -p brain-model --test it nccl_job::measure_moe_ep_stored -- --ignored --nocapture   # 4 A100s, Slurm job 2287534"
+ ],
+ "hardware": {
+  "nodes": [
+   "one node, its 4 A100s fully connected by NVLink (Slurm job 2287534)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 4
+ },
+ "configuration": {
+  "shape": "as moe-ep-fwd-wgsl-2286564",
+  "banks": "96 experts a rank as stored MXFP4 (GroupedBank::Stored)"
+ },
+ "methodology": {
+  "warmup": 1,
+  "measured_iterations": "forward 5, backward 3 (medians)",
+  "independent_runs": 1,
+  "timing": "host wall clock, device synchronised"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "The job log prints the commit at HEAD (`git log --oneline -1`); where it does not also list the working tree's changes, uncommitted changes in the build cannot be excluded."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/moe-dq/moe-dq4-2287534.log",
+   "sha256": "1da157d640aa1507838dc619c2b61009b857ead2dbfabc6a1486395e6639ce15"
+  }
+ ],
+ "payload": {
+  "kind": "moe-ep-layer",
+  "software": {
+   "commit": "0f26bd296",
+   "subject": "model: the grouped MoE passes over expert banks held as stored (GroupedBank::Stored)",
+   "dirty": null,
+   "changed": [],
+   "status_printed": false
+  },
+  "stored": {
+   "ranks": [
+    {
+     "bf16": {
+      "forward": {
+       "combine_ms": 4.566009,
+       "dispatch_ms": 2.19673,
+       "experts_ms": 33.329955,
+       "layer_ms": 48.656251999999995,
+       "received_rows": [
+        6055,
+        6035,
+        6210,
+        6096
+       ],
+       "route_ms": 5.847943000000001
+      },
+      "frozen_backward": {
+       "bwd_ms": 51.054190999999996,
+       "combine_ms": 5.673213,
+       "dispatch_ms": 2.14698,
+       "experts_ms": 30.261939,
+       "route_ms": 11.625415
+      }
+     },
+     "f32": {
+      "forward": {
+       "combine_ms": 4.715107,
+       "dispatch_ms": 3.066656,
+       "experts_ms": 28.02188,
+       "layer_ms": 42.10936400000001,
+       "received_rows": [
+        6055,
+        6035,
+        6210,
+        6096
+       ],
+       "route_ms": 4.24505
+      },
+      "frozen_backward": {
+       "bwd_ms": 43.947663999999996,
+       "combine_ms": 3.8653519999999997,
+       "dispatch_ms": 2.7932170000000003,
+       "experts_ms": 27.304813,
+       "route_ms": 9.587995
+      }
+     },
+     "rank": 0
+    },
+    {
+     "bf16": {
+      "forward": {
+       "combine_ms": 6.052141,
+       "dispatch_ms": 2.05212,
+       "experts_ms": 32.2153,
+       "layer_ms": 48.061455,
+       "received_rows": [
+        6196,
+        6244,
+        6035,
+        6128
+       ],
+       "route_ms": 6.124021
+      },
+      "frozen_backward": {
+       "bwd_ms": 51.054471,
+       "combine_ms": 5.229615,
+       "dispatch_ms": 2.24362,
+       "experts_ms": 31.408343,
+       "route_ms": 11.233117
+      }
+     },
+     "f32": {
+      "forward": {
+       "combine_ms": 4.6220289999999995,
+       "dispatch_ms": 2.982176,
+       "experts_ms": 27.953209,
+       "layer_ms": 42.376762,
+       "received_rows": [
+        6196,
+        6244,
+        6035,
+        6128
+       ],
+       "route_ms": 4.2188
+      },
+      "frozen_backward": {
+       "bwd_ms": 44.102543000000004,
+       "combine_ms": 3.844582,
+       "dispatch_ms": 3.468464,
+       "experts_ms": 27.78291,
+       "route_ms": 9.462345000000001
+      }
+     },
+     "rank": 1
+    },
+    {
+     "bf16": {
+      "forward": {
+       "combine_ms": 4.145341,
+       "dispatch_ms": 2.15268,
+       "experts_ms": 33.268935,
+       "layer_ms": 48.427584,
+       "received_rows": [
+        6308,
+        6206,
+        6236,
+        6197
+       ],
+       "route_ms": 5.980712
+      },
+      "frozen_backward": {
+       "bwd_ms": 51.576138,
+       "combine_ms": 4.091091,
+       "dispatch_ms": 2.443649,
+       "experts_ms": 31.916311000000004,
+       "route_ms": 11.458456
+      }
+     },
+     "f32": {
+      "forward": {
+       "combine_ms": 3.708693,
+       "dispatch_ms": 3.024886,
+       "experts_ms": 29.387592,
+       "layer_ms": 41.844034,
+       "received_rows": [
+        6308,
+        6206,
+        6236,
+        6197
+       ],
+       "route_ms": 4.26716
+      },
+      "frozen_backward": {
+       "bwd_ms": 43.569196999999996,
+       "combine_ms": 2.923206,
+       "dispatch_ms": 3.059536,
+       "experts_ms": 28.207558000000002,
+       "route_ms": 9.598425
+      }
+     },
+     "rank": 2
+    },
+    {
+     "bf16": {
+      "forward": {
+       "combine_ms": 5.421835,
+       "dispatch_ms": 2.12719,
+       "experts_ms": 32.740156999999996,
+       "layer_ms": 48.157204,
+       "received_rows": [
+        6017,
+        6091,
+        6095,
+        6155
+       ],
+       "route_ms": 6.241891
+      },
+      "frozen_backward": {
+       "bwd_ms": 51.37087,
+       "combine_ms": 7.9838819999999995,
+       "dispatch_ms": 1.851942,
+       "experts_ms": 28.418287,
+       "route_ms": 11.264237
+      }
+     },
+     "f32": {
+      "forward": {
+       "combine_ms": 3.676683,
+       "dispatch_ms": 3.007366,
+       "experts_ms": 28.814215,
+       "layer_ms": 40.811119,
+       "received_rows": [
+        6017,
+        6091,
+        6095,
+        6155
+       ],
+       "route_ms": 4.2832
+      },
+      "frozen_backward": {
+       "bwd_ms": 43.922794,
+       "combine_ms": 4.966587,
+       "dispatch_ms": 3.2102250000000003,
+       "experts_ms": 26.774635,
+       "route_ms": 9.494716
+      }
+     },
+     "rank": 3
+    }
+   ],
+   "world": 4
+  }
+ }
+}

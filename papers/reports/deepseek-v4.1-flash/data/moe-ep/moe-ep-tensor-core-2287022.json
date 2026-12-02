@@ -1,0 +1,713 @@
+{
+ "schema_version": 1,
+ "experiment_id": "moe-ep-tensor-core-2287022",
+ "status": "pilot",
+ "brain_commit": "15a310dd7",
+ "command": [
+  "cargo test --offline --release -p brain-model --test it nccl_job::measure_moe_ep -- --ignored --nocapture; ... nccl_job::measure_moe_ep_bwd   # 4 A100s, Slurm job 2287022"
+ ],
+ "hardware": {
+  "nodes": [
+   "one node, its 4 A100s fully connected by NVLink (Slurm job 2287022)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 4
+ },
+ "configuration": {
+  "shape": "as moe-ep-fwd-wgsl-2286564",
+  "arithmetics": "reference (WGSL fp32 grouped GEMMs) and tensor_core (GroupedGemm::TensorCore) timed in one run"
+ },
+ "methodology": {
+  "warmup": 1,
+  "measured_iterations": "forward 5, backward 3 (medians)",
+  "independent_runs": 1,
+  "timing": "host wall clock, device synchronised"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "The job log prints the commit at HEAD (`git log --oneline -1`); where it does not also list the working tree's changes, uncommitted changes in the build cannot be excluded."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/moe-tc/moe-tc4-2287022.log",
+   "sha256": "b4c679f3ea962ceab83b5df5c8e3dbb02d748ddda380e3d31a8f34fc9b653c88"
+  }
+ ],
+ "payload": {
+  "kind": "moe-ep-layer",
+  "software": {
+   "commit": "15a310dd7",
+   "subject": "roadmap: the grouped MoE backward on one card and expert-parallel on one node of four A100s, 465 ms a layer through frozen experts at the V4.1 shape, 3.75x one card on the global batch",
+   "dirty": null,
+   "changed": [],
+   "status_printed": false
+  },
+  "forward": {
+   "ranks": [
+    {
+     "rank": 0,
+     "reference": {
+      "bf16": {
+       "combine_ms": 10.743618,
+       "counts_ms": 0.14126000000000002,
+       "dispatch_ms": 2.0901959999999997,
+       "experts_ms": 355.912037,
+       "layer_ms": 376.597724,
+       "received_rows": [
+        6055,
+        6035,
+        6210,
+        6096
+       ],
+       "route_ms": 5.811028,
+       "sent_rows": [
+        6055,
+        6196,
+        6308,
+        6017
+       ]
+      },
+      "f32": {
+       "combine_ms": 9.47794,
+       "counts_ms": 2.074386,
+       "dispatch_ms": 2.927834,
+       "experts_ms": 352.29065199999997,
+       "layer_ms": 369.346157,
+       "received_rows": [
+        6055,
+        6035,
+        6210,
+        6096
+       ],
+       "route_ms": 4.224881,
+       "sent_rows": [
+        6055,
+        6196,
+        6308,
+        6017
+       ]
+      },
+      "one_card_4096_ms": 714.675164,
+      "one_card_global_batch_ms": 1429.24524
+     },
+     "tensor_core": {
+      "bf16": {
+       "combine_ms": 3.935732,
+       "counts_ms": 1.0403879999999999,
+       "dispatch_ms": 2.159576,
+       "experts_ms": 44.818169,
+       "layer_ms": 59.05706,
+       "received_rows": [
+        6055,
+        6035,
+        6210,
+        6096
+       ],
+       "route_ms": 6.634317,
+       "sent_rows": [
+        6055,
+        6196,
+        6308,
+        6017
+       ]
+      },
+      "f32": {
+       "combine_ms": 4.196901,
+       "counts_ms": 1.554197,
+       "dispatch_ms": 2.8361039999999997,
+       "experts_ms": 39.909329,
+       "layer_ms": 52.612792999999996,
+       "received_rows": [
+        6055,
+        6035,
+        6210,
+        6096
+       ],
+       "route_ms": 4.228142,
+       "sent_rows": [
+        6055,
+        6196,
+        6308,
+        6017
+       ]
+      },
+      "one_card_4096_ms": 60.931126,
+      "one_card_global_batch_ms": 164.161225
+     }
+    },
+    {
+     "rank": 1,
+     "reference": {
+      "bf16": {
+       "combine_ms": 4.67498,
+       "counts_ms": 0.44852899999999996,
+       "dispatch_ms": 2.121106,
+       "experts_ms": 361.620775,
+       "layer_ms": 376.627834,
+       "received_rows": [
+        6196,
+        6244,
+        6035,
+        6128
+       ],
+       "route_ms": 6.223137,
+       "sent_rows": [
+        6035,
+        6244,
+        6206,
+        6091
+       ]
+      },
+      "f32": {
+       "combine_ms": 3.6286729999999996,
+       "counts_ms": 0.369959,
+       "dispatch_ms": 3.246753,
+       "experts_ms": 357.920132,
+       "layer_ms": 369.252428,
+       "received_rows": [
+        6196,
+        6244,
+        6035,
+        6128
+       ],
+       "route_ms": 4.252401,
+       "sent_rows": [
+        6035,
+        6244,
+        6206,
+        6091
+       ]
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "combine_ms": 5.292939,
+       "counts_ms": 0.14711,
+       "dispatch_ms": 2.129676,
+       "experts_ms": 44.298049999999996,
+       "layer_ms": 59.607458,
+       "received_rows": [
+        6196,
+        6244,
+        6035,
+        6128
+       ],
+       "route_ms": 5.564458,
+       "sent_rows": [
+        6035,
+        6244,
+        6206,
+        6091
+       ]
+      },
+      "f32": {
+       "combine_ms": 4.099231,
+       "counts_ms": 0.16688,
+       "dispatch_ms": 3.014053,
+       "experts_ms": 40.999837,
+       "layer_ms": 51.996854,
+       "received_rows": [
+        6196,
+        6244,
+        6035,
+        6128
+       ],
+       "route_ms": 4.259011,
+       "sent_rows": [
+        6035,
+        6244,
+        6206,
+        6091
+       ]
+      }
+     }
+    },
+    {
+     "rank": 2,
+     "reference": {
+      "bf16": {
+       "combine_ms": 4.149941,
+       "counts_ms": 1.164997,
+       "dispatch_ms": 2.072136,
+       "experts_ms": 362.09774300000004,
+       "layer_ms": 376.469985,
+       "received_rows": [
+        6308,
+        6206,
+        6236,
+        6197
+       ],
+       "route_ms": 5.733719,
+       "sent_rows": [
+        6210,
+        6035,
+        6236,
+        6095
+       ]
+      },
+      "f32": {
+       "combine_ms": 3.344123,
+       "counts_ms": 0.168289,
+       "dispatch_ms": 3.224713,
+       "experts_ms": 358.452581,
+       "layer_ms": 369.773197,
+       "received_rows": [
+        6308,
+        6206,
+        6236,
+        6197
+       ],
+       "route_ms": 4.229802,
+       "sent_rows": [
+        6210,
+        6035,
+        6236,
+        6095
+       ]
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "combine_ms": 4.780010000000001,
+       "counts_ms": 0.441679,
+       "dispatch_ms": 2.192436,
+       "experts_ms": 44.499769,
+       "layer_ms": 60.093997,
+       "received_rows": [
+        6308,
+        6206,
+        6236,
+        6197
+       ],
+       "route_ms": 6.014808,
+       "sent_rows": [
+        6210,
+        6035,
+        6236,
+        6095
+       ]
+      },
+      "f32": {
+       "combine_ms": 3.512383,
+       "counts_ms": 0.46142900000000003,
+       "dispatch_ms": 2.924204,
+       "experts_ms": 41.384886,
+       "layer_ms": 52.463074,
+       "received_rows": [
+        6308,
+        6206,
+        6236,
+        6197
+       ],
+       "route_ms": 4.242812000000001,
+       "sent_rows": [
+        6210,
+        6035,
+        6236,
+        6095
+       ]
+      }
+     }
+    },
+    {
+     "rank": 3,
+     "reference": {
+      "bf16": {
+       "combine_ms": 10.389109000000001,
+       "counts_ms": 0.29786999999999997,
+       "dispatch_ms": 2.053245,
+       "experts_ms": 355.884255,
+       "layer_ms": 375.917005,
+       "received_rows": [
+        6017,
+        6091,
+        6095,
+        6155
+       ],
+       "route_ms": 6.126357,
+       "sent_rows": [
+        6096,
+        6128,
+        6197,
+        6155
+       ]
+      },
+      "f32": {
+       "combine_ms": 8.688463,
+       "counts_ms": 0.748168,
+       "dispatch_ms": 3.107923,
+       "experts_ms": 352.993001,
+       "layer_ms": 369.46799899999996,
+       "received_rows": [
+        6017,
+        6091,
+        6095,
+        6155
+       ],
+       "route_ms": 4.299071,
+       "sent_rows": [
+        6096,
+        6128,
+        6197,
+        6155
+       ]
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "combine_ms": 8.276212999999998,
+       "counts_ms": 0.556869,
+       "dispatch_ms": 2.019686,
+       "experts_ms": 41.052186,
+       "layer_ms": 60.147638,
+       "received_rows": [
+        6017,
+        6091,
+        6095,
+        6155
+       ],
+       "route_ms": 6.132988,
+       "sent_rows": [
+        6096,
+        6128,
+        6197,
+        6155
+       ]
+      },
+      "f32": {
+       "combine_ms": 6.410316999999999,
+       "counts_ms": 0.930878,
+       "dispatch_ms": 2.798685,
+       "experts_ms": 38.449511,
+       "layer_ms": 52.439783,
+       "received_rows": [
+        6017,
+        6091,
+        6095,
+        6155
+       ],
+       "route_ms": 4.233332,
+       "sent_rows": [
+        6096,
+        6128,
+        6197,
+        6155
+       ]
+      }
+     }
+    }
+   ],
+   "world": 4
+  },
+  "backward": {
+   "ranks": [
+    {
+     "rank": 0,
+     "reference": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 467.762398,
+        "combine_ms": 17.581784,
+        "dispatch_ms": 1.988825,
+        "experts_ms": 434.88208499999996,
+        "route_ms": 11.541447
+       },
+       "trainable": {
+        "bwd_ms": 854.9896289999999,
+        "combine_ms": 26.021337,
+        "dispatch_ms": 2.8161240000000003,
+        "experts_ms": 814.746391,
+        "route_ms": 11.909571000000001
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 462.46231,
+        "combine_ms": 17.506534000000002,
+        "dispatch_ms": 2.805084,
+        "experts_ms": 431.636571,
+        "route_ms": 9.523931
+       },
+       "trainable": {
+        "bwd_ms": 850.001998,
+        "combine_ms": 24.85774,
+        "dispatch_ms": 3.183204,
+        "experts_ms": 812.277936,
+        "route_ms": 9.4504
+       }
+      },
+      "one_card_4096": {
+       "frozen": 691.763595,
+       "trainable": 1099.5162300000002
+      },
+      "one_card_global_batch": {
+       "frozen": 1746.000463,
+       "trainable": 3276.135012
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 66.578201,
+        "combine_ms": 5.304507,
+        "dispatch_ms": 2.362014,
+        "experts_ms": 46.07137,
+        "route_ms": 11.697302
+       },
+       "trainable": {
+        "bwd_ms": 107.418613,
+        "combine_ms": 6.1535649999999995,
+        "dispatch_ms": 1.487896,
+        "experts_ms": 85.26183599999999,
+        "route_ms": 11.906320999999998
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 58.494929,
+        "combine_ms": 4.18431,
+        "dispatch_ms": 3.712071,
+        "experts_ms": 41.835189,
+        "route_ms": 9.813517000000001
+       },
+       "trainable": {
+        "bwd_ms": 99.231483,
+        "combine_ms": 3.657391,
+        "dispatch_ms": 2.966304,
+        "experts_ms": 81.68323500000001,
+        "route_ms": 9.636766999999999
+       }
+      },
+      "one_card_4096": {
+       "frozen": 60.316886,
+       "trainable": 176.558247
+      },
+      "one_card_global_batch": {
+       "frozen": 161.105144,
+       "trainable": 318.777948
+      }
+     }
+    },
+    {
+     "rank": 1,
+     "reference": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 467.58954800000004,
+        "combine_ms": 12.341525,
+        "dispatch_ms": 1.927607,
+        "experts_ms": 440.280124,
+        "route_ms": 12.103915
+       },
+       "trainable": {
+        "bwd_ms": 855.632598,
+        "combine_ms": 17.570048,
+        "dispatch_ms": 1.6434259999999998,
+        "experts_ms": 822.85747,
+        "route_ms": 12.47777
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 462.751788,
+        "combine_ms": 13.279123,
+        "dispatch_ms": 2.556515,
+        "experts_ms": 436.096563,
+        "route_ms": 9.644401
+       },
+       "trainable": {
+        "bwd_ms": 849.853809,
+        "combine_ms": 16.434816,
+        "dispatch_ms": 2.903504,
+        "experts_ms": 820.634139,
+        "route_ms": 9.83597
+       }
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 65.802513,
+        "combine_ms": 4.794339,
+        "dispatch_ms": 2.626454,
+        "experts_ms": 46.354718000000005,
+        "route_ms": 11.448842
+       },
+       "trainable": {
+        "bwd_ms": 109.15991899999999,
+        "combine_ms": 3.871571,
+        "dispatch_ms": 2.4996039999999997,
+        "experts_ms": 86.839503,
+        "route_ms": 12.145621
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 60.293306,
+        "combine_ms": 3.434882,
+        "dispatch_ms": 3.040203,
+        "experts_ms": 42.392038,
+        "route_ms": 9.514167
+       },
+       "trainable": {
+        "bwd_ms": 99.232663,
+        "combine_ms": 3.507422,
+        "dispatch_ms": 3.2076819999999997,
+        "experts_ms": 82.526452,
+        "route_ms": 9.658567
+       }
+      }
+     }
+    },
+    {
+     "rank": 2,
+     "reference": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 467.65515800000003,
+        "combine_ms": 3.9020729999999997,
+        "dispatch_ms": 2.497885,
+        "experts_ms": 448.49604700000003,
+        "route_ms": 11.508906
+       },
+       "trainable": {
+        "bwd_ms": 855.322409,
+        "combine_ms": 3.9168809999999996,
+        "dispatch_ms": 2.6132239999999998,
+        "experts_ms": 836.5078070000001,
+        "route_ms": 11.721881999999999
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 461.592891,
+        "combine_ms": 2.7488539999999997,
+        "dispatch_ms": 4.91756,
+        "experts_ms": 445.729173,
+        "route_ms": 9.718401
+       },
+       "trainable": {
+        "bwd_ms": 849.980629,
+        "combine_ms": 2.751014,
+        "dispatch_ms": 4.541211,
+        "experts_ms": 833.762343,
+        "route_ms": 9.622561
+       }
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 66.042402,
+        "combine_ms": 4.31229,
+        "dispatch_ms": 2.022555,
+        "experts_ms": 46.588949,
+        "route_ms": 11.542992
+       },
+       "trainable": {
+        "bwd_ms": 107.64604299999999,
+        "combine_ms": 4.4566,
+        "dispatch_ms": 1.913966,
+        "experts_ms": 86.564902,
+        "route_ms": 11.216984
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 58.9406,
+        "combine_ms": 3.157772,
+        "dispatch_ms": 2.7993430000000004,
+        "experts_ms": 42.749507,
+        "route_ms": 9.692337
+       },
+       "trainable": {
+        "bwd_ms": 98.523714,
+        "combine_ms": 3.744311,
+        "dispatch_ms": 3.184392,
+        "experts_ms": 82.093074,
+        "route_ms": 9.873516
+       }
+      }
+     }
+    },
+    {
+     "rank": 3,
+     "reference": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 467.42955800000004,
+        "combine_ms": 30.213578000000002,
+        "dispatch_ms": 1.9854759999999998,
+        "experts_ms": 423.16170800000003,
+        "route_ms": 12.048425
+       },
+       "trainable": {
+        "bwd_ms": 855.222089,
+        "combine_ms": 38.660137999999996,
+        "dispatch_ms": 1.738095,
+        "experts_ms": 801.664942,
+        "route_ms": 11.726811999999999
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 464.116005,
+        "combine_ms": 30.069838,
+        "dispatch_ms": 2.988584,
+        "experts_ms": 419.302056,
+        "route_ms": 9.543561
+       },
+       "trainable": {
+        "bwd_ms": 849.868889,
+        "combine_ms": 38.498132,
+        "dispatch_ms": 3.3929329999999998,
+        "experts_ms": 797.9602249999999,
+        "route_ms": 9.59829
+       }
+      }
+     },
+     "tensor_core": {
+      "bf16": {
+       "frozen": {
+        "bwd_ms": 66.359571,
+        "combine_ms": 6.575505,
+        "dispatch_ms": 2.295145,
+        "experts_ms": 44.894032,
+        "route_ms": 11.658122
+       },
+       "trainable": {
+        "bwd_ms": 106.943724,
+        "combine_ms": 5.896516,
+        "dispatch_ms": 2.379424,
+        "experts_ms": 84.552977,
+        "route_ms": 11.412702
+       }
+      },
+      "f32": {
+       "frozen": {
+        "bwd_ms": 60.695654000000005,
+        "combine_ms": 4.552229,
+        "dispatch_ms": 4.20152,
+        "experts_ms": 41.474540999999995,
+        "route_ms": 9.653756
+       },
+       "trainable": {
+        "bwd_ms": 99.17688299999999,
+        "combine_ms": 4.510689,
+        "dispatch_ms": 3.2341420000000003,
+        "experts_ms": 80.411868,
+        "route_ms": 9.501527
+       }
+      }
+     }
+    }
+   ],
+   "world": 4
+  }
+ }
+}

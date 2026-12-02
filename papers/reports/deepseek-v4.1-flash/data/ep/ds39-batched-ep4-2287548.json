@@ -1,0 +1,214 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds39-batched-ep4-2287548",
+ "status": "pilot",
+ "brain_commit": "28374a471",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it forward_ep::the_batched -- --ignored --test-threads=1 --nocapture   # 4 A100s, Slurm job 2287548"
+ ],
+ "hardware": {
+  "nodes": [
+   "one node, its 4 A100s fully connected by NVLink (Slurm job 2287548)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB",
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 4
+ },
+ "configuration": {
+  "harness": "forward_ep::the_batched_decode_throughput_expert_parallel: batch 1/8/32/128 on rank 0, every expert resident"
+ },
+ "methodology": {
+  "warmup": "expert preload",
+  "measured_iterations": 4,
+  "independent_runs": 1,
+  "timing": "host wall clock per batched call on the driving rank"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "Built from a tree with uncommitted changes (the log lists them).",
+  "The checkpoint was in the node's page cache."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/b4g-2287548.out",
+   "sha256": "45e1d7fffa197319d73e7d7d83862b6f75f1b0bf3c6f63a638c0d9f279620be5"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/ds41sh4-2287548.log",
+   "sha256": "132a8ec3157b50286d128a32cc373061d9608aea9a361e5c3dbee63cfaebeea5"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/run-4g.sh",
+   "sha256": "55129ea36ef31f3ea89b331e39598462ae03b860087f0431774bd7453c0e3833"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-batched",
+  "software": {
+   "commit": "28374a471",
+   "subject": "roadmap: deepseek41 DS-38, measured product routes and host-memory Engram tables on one A100 (4-GPU measurement queued)",
+   "dirty": true,
+   "changed": [
+    "M crates/deepseek41/src/forward.rs",
+    "M crates/deepseek41/src/lib.rs",
+    "M crates/deepseek41/tests/it/forward.rs",
+    "M crates/deepseek41/tests/it/forward_ep.rs",
+    "M crates/deepseek41/tests/it/forward_real.rs",
+    "M crates/deepseek41/tests/it/main.rs",
+    "M crates/model/src/grouped_oproj.rs",
+    "M crates/model/tests/it/attn_sparse_ops.rs",
+    "?? crates/deepseek41/src/serve.rs",
+    "?? crates/deepseek41/tests/it/serve.rs"
+   ],
+   "status_printed": true
+  },
+  "runs": {
+   "ep4": [
+    {
+     "where": "4 ranks",
+     "batch": 1,
+     "prefill_tokens": 19,
+     "prefill_s": 1.16,
+     "prefill_tokens_per_s": 16.4,
+     "prefill_experts_hit": 431,
+     "prefill_experts_read": 0,
+     "decode_steps": 4,
+     "decode_s_per_step": 0.202,
+     "decode_tokens_per_s": 4.95,
+     "decode_step_s": [
+      0.202,
+      0.187,
+      0.224,
+      0.194
+     ],
+     "decode_experts_hit": 231,
+     "decode_experts_read": 0
+    },
+    {
+     "where": "4 ranks",
+     "batch": 8,
+     "prefill_tokens": 152,
+     "prefill_s": 1.49,
+     "prefill_tokens_per_s": 102.2,
+     "prefill_experts_hit": 1623,
+     "prefill_experts_read": 0,
+     "decode_steps": 4,
+     "decode_s_per_step": 0.35,
+     "decode_tokens_per_s": 22.88,
+     "decode_step_s": [
+      0.367,
+      0.349,
+      0.334,
+      0.345
+     ],
+     "decode_experts_hit": 1162,
+     "decode_experts_read": 0
+    },
+    {
+     "where": "4 ranks",
+     "batch": 32,
+     "prefill_tokens": 608,
+     "prefill_s": 2.84,
+     "prefill_tokens_per_s": 214.3,
+     "prefill_experts_hit": 2445,
+     "prefill_experts_read": 0,
+     "decode_steps": 4,
+     "decode_s_per_step": 0.591,
+     "decode_tokens_per_s": 54.16,
+     "decode_step_s": [
+      0.727,
+      0.544,
+      0.533,
+      0.548
+     ],
+     "decode_experts_hit": 2644,
+     "decode_experts_read": 0
+    },
+    {
+     "where": "4 ranks",
+     "batch": 128,
+     "prefill_tokens": 2432,
+     "prefill_s": 6.03,
+     "prefill_tokens_per_s": 403.2,
+     "prefill_experts_hit": 2908,
+     "prefill_experts_read": 0,
+     "decode_steps": 4,
+     "decode_s_per_step": 1.55,
+     "decode_tokens_per_s": 82.6,
+     "decode_step_s": [
+      1.858,
+      1.41,
+      1.444,
+      1.438
+     ],
+     "decode_experts_hit": 4889,
+     "decode_experts_read": 0
+    }
+   ]
+  },
+  "lines": [
+   "rank 0 4 ranks batch 1: prefill 19 tokens in 1.16 s (16.4 tokens/s, experts 431 hit 0 read); decode 4 steps 0.202 s/step (4.95 tokens/s; steps [0.202, 0.187, 0.224, 0.194] s; experts 231 hit 0 read)",
+   "rank 0 4 ranks batch 8: prefill 152 tokens in 1.49 s (102.2 tokens/s, experts 1623 hit 0 read); decode 4 steps 0.350 s/step (22.88 tokens/s; steps [0.367, 0.349, 0.334, 0.345] s; experts 1162 hit 0 read)",
+   "rank 0 4 ranks batch 32: prefill 608 tokens in 2.84 s (214.3 tokens/s, experts 2445 hit 0 read); decode 4 steps 0.591 s/step (54.16 tokens/s; steps [0.727, 0.544, 0.533, 0.548] s; experts 2644 hit 0 read)",
+   "rank 0 4 ranks batch 128: prefill 2432 tokens in 6.03 s (403.2 tokens/s, experts 2908 hit 0 read); decode 4 steps 1.550 s/step (82.60 tokens/s; steps [1.858, 1.41, 1.444, 1.438] s; experts 4889 hit 0 read)"
+  ],
+  "harness_json": {
+   "ranks": [
+    {
+     "batches": [
+      {
+       "batch": 1,
+       "decode_tokens_per_s": 4.953652892870502,
+       "line": "4 ranks batch 1: prefill 19 tokens in 1.16 s (16.4 tokens/s, experts 431 hit 0 read); decode 4 steps 0.202 s/step (4.95 tokens/s; steps [0.202, 0.187, 0.224, 0.194] s; experts 231 hit 0 read)",
+       "prefill_tokens_per_s": 16.36242054654019
+      },
+      {
+       "batch": 8,
+       "decode_tokens_per_s": 22.87525991594104,
+       "line": "4 ranks batch 8: prefill 152 tokens in 1.49 s (102.2 tokens/s, experts 1623 hit 0 read); decode 4 steps 0.350 s/step (22.88 tokens/s; steps [0.367, 0.349, 0.334, 0.345] s; experts 1162 hit 0 read)",
+       "prefill_tokens_per_s": 102.15488161971405
+      },
+      {
+       "batch": 32,
+       "decode_tokens_per_s": 54.15695107183316,
+       "line": "4 ranks batch 32: prefill 608 tokens in 2.84 s (214.3 tokens/s, experts 2445 hit 0 read); decode 4 steps 0.591 s/step (54.16 tokens/s; steps [0.727, 0.544, 0.533, 0.548] s; experts 2644 hit 0 read)",
+       "prefill_tokens_per_s": 214.31095380658903
+      },
+      {
+       "batch": 128,
+       "decode_tokens_per_s": 82.60232482091031,
+       "line": "4 ranks batch 128: prefill 2432 tokens in 6.03 s (403.2 tokens/s, experts 2908 hit 0 read); decode 4 steps 1.550 s/step (82.60 tokens/s; steps [1.858, 1.41, 1.444, 1.438] s; experts 4889 hit 0 read)",
+       "prefill_tokens_per_s": 403.19059706476247
+      }
+     ],
+     "experts_kept": 3480,
+     "rank": 0,
+     "working_set_gib": 1.6123871803283691
+    },
+    {
+     "batches": [],
+     "experts_kept": 3960,
+     "rank": 1,
+     "working_set_gib": 0.6052760481834412
+    },
+    {
+     "batches": [],
+     "experts_kept": 3960,
+     "rank": 2,
+     "working_set_gib": 0.7342673055827618
+    },
+    {
+     "batches": [],
+     "experts_kept": 3960,
+     "rank": 3,
+     "working_set_gib": 0.7143907658755779
+    }
+   ],
+   "world": 4
+  }
+ }
+}

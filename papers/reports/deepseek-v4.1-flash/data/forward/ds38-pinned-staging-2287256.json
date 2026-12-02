@@ -1,0 +1,471 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds38-pinned-staging-2287256",
+ "status": "negative",
+ "brain_commit": "6f2df43ee",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it forward_real::the_cached_decode_step_under_a_profiler -- --ignored --exact --nocapture --test-threads=1   # twice per variant, Slurm job 2287256 (ds41perf1/run-ab.sh)"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2287256, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "hypothesis": "a pinned staging ring for missed experts (Gpu::upload_handle) makes the cached decode step faster than the pageable write",
+  "variants": "pinned upload handle; pageable on the model handle"
+ },
+ "methodology": {
+  "warmup": "prefill and 8 warm steps",
+  "measured_iterations": 3,
+  "independent_runs": 2,
+  "timing": "host wall clock per decode step (profiled steps 8-10 of the harness, no profiler attached)"
+ },
+ "limitations": [
+  "Two runs per variant in one job.",
+  "The kernel-timer line of this build prints 0.12 ms per step: its timers were not valid and are not used.",
+  "Built from a tree with uncommitted changes (the log lists them)."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41perf1/ds41perf1g1-2287256.log",
+   "sha256": "4e54a61d176e885aa11386cecc9057ca7da1602eecd4fc13e9e77ed2c91150f2"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41perf1/run-ab.sh",
+   "sha256": "47e177385aa6e0f6496b6209fa432b60c6c24c2ce4f067e8ec3cb54c6116fe5e"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-staging-ab",
+  "software": {
+   "commit": "6f2df43ee",
+   "subject": "memauth: a cgroup v1 limit set on an ancestor bounds the host probe",
+   "dirty": true,
+   "changed": [
+    "M crates/deepseek41/src/forward.rs",
+    "M crates/deepseek41/tests/it/forward_ep.rs",
+    "M crates/deepseek41/tests/it/forward_real.rs"
+   ],
+   "status_printed": true
+  },
+  "variants": {
+   "pinned upload handle": [
+    [
+     {
+      "phase": "warm",
+      "step": 0,
+      "s": 3.335,
+      "asked_gb": 11.72,
+      "hit": 0,
+      "read": 240
+     },
+     {
+      "phase": "warm",
+      "step": 1,
+      "s": 1.371,
+      "asked_gb": 4.16,
+      "hit": 28,
+      "read": 212
+     },
+     {
+      "phase": "warm",
+      "step": 2,
+      "s": 1.262,
+      "asked_gb": 3.52,
+      "hit": 62,
+      "read": 178
+     },
+     {
+      "phase": "warm",
+      "step": 3,
+      "s": 1.412,
+      "asked_gb": 3.39,
+      "hit": 69,
+      "read": 171
+     },
+     {
+      "phase": "warm",
+      "step": 4,
+      "s": 1.152,
+      "asked_gb": 3.05,
+      "hit": 87,
+      "read": 153
+     },
+     {
+      "phase": "warm",
+      "step": 5,
+      "s": 0.482,
+      "asked_gb": 0.74,
+      "hit": 210,
+      "read": 30
+     },
+     {
+      "phase": "warm",
+      "step": 6,
+      "s": 1.145,
+      "asked_gb": 2.62,
+      "hit": 110,
+      "read": 130
+     },
+     {
+      "phase": "warm",
+      "step": 7,
+      "s": 1.036,
+      "asked_gb": 2.13,
+      "hit": 136,
+      "read": 104
+     },
+     {
+      "phase": "profiled",
+      "step": 8,
+      "s": 1.015,
+      "asked_gb": 2.5,
+      "hit": 116,
+      "read": 124
+     },
+     {
+      "phase": "profiled",
+      "step": 9,
+      "s": 0.936,
+      "asked_gb": 1.98,
+      "hit": 144,
+      "read": 96
+     },
+     {
+      "phase": "profiled",
+      "step": 10,
+      "s": 0.717,
+      "asked_gb": 1.22,
+      "hit": 184,
+      "read": 56
+     }
+    ],
+    [
+     {
+      "phase": "warm",
+      "step": 0,
+      "s": 3.441,
+      "asked_gb": 11.72,
+      "hit": 0,
+      "read": 240
+     },
+     {
+      "phase": "warm",
+      "step": 1,
+      "s": 1.435,
+      "asked_gb": 4.16,
+      "hit": 28,
+      "read": 212
+     },
+     {
+      "phase": "warm",
+      "step": 2,
+      "s": 1.269,
+      "asked_gb": 3.52,
+      "hit": 62,
+      "read": 178
+     },
+     {
+      "phase": "warm",
+      "step": 3,
+      "s": 1.206,
+      "asked_gb": 3.39,
+      "hit": 69,
+      "read": 171
+     },
+     {
+      "phase": "warm",
+      "step": 4,
+      "s": 1.239,
+      "asked_gb": 3.05,
+      "hit": 87,
+      "read": 153
+     },
+     {
+      "phase": "warm",
+      "step": 5,
+      "s": 0.545,
+      "asked_gb": 0.74,
+      "hit": 210,
+      "read": 30
+     },
+     {
+      "phase": "warm",
+      "step": 6,
+      "s": 1.042,
+      "asked_gb": 2.62,
+      "hit": 110,
+      "read": 130
+     },
+     {
+      "phase": "warm",
+      "step": 7,
+      "s": 0.936,
+      "asked_gb": 2.13,
+      "hit": 136,
+      "read": 104
+     },
+     {
+      "phase": "profiled",
+      "step": 8,
+      "s": 1.03,
+      "asked_gb": 2.5,
+      "hit": 116,
+      "read": 124
+     },
+     {
+      "phase": "profiled",
+      "step": 9,
+      "s": 0.917,
+      "asked_gb": 1.98,
+      "hit": 144,
+      "read": 96
+     },
+     {
+      "phase": "profiled",
+      "step": 10,
+      "s": 0.706,
+      "asked_gb": 1.22,
+      "hit": 184,
+      "read": 56
+     }
+    ]
+   ],
+   "pageable on the model handle": [
+    [
+     {
+      "phase": "warm",
+      "step": 0,
+      "s": 2.881,
+      "asked_gb": 11.72,
+      "hit": 0,
+      "read": 240
+     },
+     {
+      "phase": "warm",
+      "step": 1,
+      "s": 1.188,
+      "asked_gb": 4.16,
+      "hit": 28,
+      "read": 212
+     },
+     {
+      "phase": "warm",
+      "step": 2,
+      "s": 1.284,
+      "asked_gb": 3.52,
+      "hit": 62,
+      "read": 178
+     },
+     {
+      "phase": "warm",
+      "step": 3,
+      "s": 1.231,
+      "asked_gb": 3.39,
+      "hit": 69,
+      "read": 171
+     },
+     {
+      "phase": "warm",
+      "step": 4,
+      "s": 1.093,
+      "asked_gb": 3.05,
+      "hit": 87,
+      "read": 153
+     },
+     {
+      "phase": "warm",
+      "step": 5,
+      "s": 0.439,
+      "asked_gb": 0.74,
+      "hit": 210,
+      "read": 30
+     },
+     {
+      "phase": "warm",
+      "step": 6,
+      "s": 0.974,
+      "asked_gb": 2.62,
+      "hit": 110,
+      "read": 130
+     },
+     {
+      "phase": "warm",
+      "step": 7,
+      "s": 0.936,
+      "asked_gb": 2.13,
+      "hit": 136,
+      "read": 104
+     },
+     {
+      "phase": "profiled",
+      "step": 8,
+      "s": 1.007,
+      "asked_gb": 2.5,
+      "hit": 116,
+      "read": 124
+     },
+     {
+      "phase": "profiled",
+      "step": 9,
+      "s": 0.955,
+      "asked_gb": 1.98,
+      "hit": 144,
+      "read": 96
+     },
+     {
+      "phase": "profiled",
+      "step": 10,
+      "s": 0.636,
+      "asked_gb": 1.22,
+      "hit": 184,
+      "read": 56
+     }
+    ],
+    [
+     {
+      "phase": "warm",
+      "step": 0,
+      "s": 2.986,
+      "asked_gb": 11.72,
+      "hit": 0,
+      "read": 240
+     },
+     {
+      "phase": "warm",
+      "step": 1,
+      "s": 1.196,
+      "asked_gb": 4.16,
+      "hit": 28,
+      "read": 212
+     },
+     {
+      "phase": "warm",
+      "step": 2,
+      "s": 1.206,
+      "asked_gb": 3.52,
+      "hit": 62,
+      "read": 178
+     },
+     {
+      "phase": "warm",
+      "step": 3,
+      "s": 1.079,
+      "asked_gb": 3.39,
+      "hit": 69,
+      "read": 171
+     },
+     {
+      "phase": "warm",
+      "step": 4,
+      "s": 1.064,
+      "asked_gb": 3.05,
+      "hit": 87,
+      "read": 153
+     },
+     {
+      "phase": "warm",
+      "step": 5,
+      "s": 0.467,
+      "asked_gb": 0.74,
+      "hit": 210,
+      "read": 30
+     },
+     {
+      "phase": "warm",
+      "step": 6,
+      "s": 0.957,
+      "asked_gb": 2.62,
+      "hit": 110,
+      "read": 130
+     },
+     {
+      "phase": "warm",
+      "step": 7,
+      "s": 0.841,
+      "asked_gb": 2.13,
+      "hit": 136,
+      "read": 104
+     },
+     {
+      "phase": "profiled",
+      "step": 8,
+      "s": 0.963,
+      "asked_gb": 2.5,
+      "hit": 116,
+      "read": 124
+     },
+     {
+      "phase": "profiled",
+      "step": 9,
+      "s": 0.845,
+      "asked_gb": 1.98,
+      "hit": 144,
+      "read": 96
+     },
+     {
+      "phase": "profiled",
+      "step": 10,
+      "s": 0.644,
+      "asked_gb": 1.22,
+      "hit": 184,
+      "read": 56
+     }
+    ]
+   ]
+  },
+  "lines": [
+   "== pinned upload handle",
+   "profile: warm step 0: 3.335 s, asked 11.72 GB, experts 0 hit 240 read",
+   "profile: warm step 1: 1.371 s, asked 4.16 GB, experts 28 hit 212 read",
+   "profile: warm step 2: 1.262 s, asked 3.52 GB, experts 62 hit 178 read",
+   "profile: warm step 3: 1.412 s, asked 3.39 GB, experts 69 hit 171 read",
+   "profile: warm step 4: 1.152 s, asked 3.05 GB, experts 87 hit 153 read",
+   "profile: warm step 5: 0.482 s, asked 0.74 GB, experts 210 hit 30 read",
+   "profile: warm step 6: 1.145 s, asked 2.62 GB, experts 110 hit 130 read",
+   "profile: warm step 7: 1.036 s, asked 2.13 GB, experts 136 hit 104 read",
+   "profile: profiled step 8: 1.015 s, asked 2.50 GB, experts 116 hit 124 read",
+   "profile: profiled step 9: 0.936 s, asked 1.98 GB, experts 144 hit 96 read",
+   "profile: profiled step 10: 0.717 s, asked 1.22 GB, experts 184 hit 56 read",
+   "profile: warm step 0: 3.441 s, asked 11.72 GB, experts 0 hit 240 read",
+   "profile: warm step 1: 1.435 s, asked 4.16 GB, experts 28 hit 212 read",
+   "profile: warm step 2: 1.269 s, asked 3.52 GB, experts 62 hit 178 read",
+   "profile: warm step 3: 1.206 s, asked 3.39 GB, experts 69 hit 171 read",
+   "profile: warm step 4: 1.239 s, asked 3.05 GB, experts 87 hit 153 read",
+   "profile: warm step 5: 0.545 s, asked 0.74 GB, experts 210 hit 30 read",
+   "profile: warm step 6: 1.042 s, asked 2.62 GB, experts 110 hit 130 read",
+   "profile: warm step 7: 0.936 s, asked 2.13 GB, experts 136 hit 104 read",
+   "profile: profiled step 8: 1.030 s, asked 2.50 GB, experts 116 hit 124 read",
+   "profile: profiled step 9: 0.917 s, asked 1.98 GB, experts 144 hit 96 read",
+   "profile: profiled step 10: 0.706 s, asked 1.22 GB, experts 184 hit 56 read",
+   "== pageable on the model handle",
+   "profile: warm step 0: 2.881 s, asked 11.72 GB, experts 0 hit 240 read",
+   "profile: warm step 1: 1.188 s, asked 4.16 GB, experts 28 hit 212 read",
+   "profile: warm step 2: 1.284 s, asked 3.52 GB, experts 62 hit 178 read",
+   "profile: warm step 3: 1.231 s, asked 3.39 GB, experts 69 hit 171 read",
+   "profile: warm step 4: 1.093 s, asked 3.05 GB, experts 87 hit 153 read",
+   "profile: warm step 5: 0.439 s, asked 0.74 GB, experts 210 hit 30 read",
+   "profile: warm step 6: 0.974 s, asked 2.62 GB, experts 110 hit 130 read",
+   "profile: warm step 7: 0.936 s, asked 2.13 GB, experts 136 hit 104 read",
+   "profile: profiled step 8: 1.007 s, asked 2.50 GB, experts 116 hit 124 read",
+   "profile: profiled step 9: 0.955 s, asked 1.98 GB, experts 144 hit 96 read",
+   "profile: profiled step 10: 0.636 s, asked 1.22 GB, experts 184 hit 56 read",
+   "profile: warm step 0: 2.986 s, asked 11.72 GB, experts 0 hit 240 read",
+   "profile: warm step 1: 1.196 s, asked 4.16 GB, experts 28 hit 212 read",
+   "profile: warm step 2: 1.206 s, asked 3.52 GB, experts 62 hit 178 read",
+   "profile: warm step 3: 1.079 s, asked 3.39 GB, experts 69 hit 171 read",
+   "profile: warm step 4: 1.064 s, asked 3.05 GB, experts 87 hit 153 read",
+   "profile: warm step 5: 0.467 s, asked 0.74 GB, experts 210 hit 30 read",
+   "profile: warm step 6: 0.957 s, asked 2.62 GB, experts 110 hit 130 read",
+   "profile: warm step 7: 0.841 s, asked 2.13 GB, experts 136 hit 104 read",
+   "profile: profiled step 8: 0.963 s, asked 2.50 GB, experts 116 hit 124 read",
+   "profile: profiled step 9: 0.845 s, asked 1.98 GB, experts 144 hit 96 read",
+   "profile: profiled step 10: 0.644 s, asked 1.22 GB, experts 184 hit 56 read"
+  ]
+ }
+}

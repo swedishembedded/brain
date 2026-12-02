@@ -1,0 +1,649 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds40-twin-spread-2287908",
+ "status": "negative",
+ "brain_commit": "57c8649f6",
+ "command": [
+  "the reference dumper with --perturb-ulps 32 --perturb-seed <seed>, seeds 20261203-06, one 1-GPU job each (Slurm jobs 2287865-68)",
+  "python3 twin_spread.py <goldens>   # Slurm job 2287908; committed later as tools/goldens/deepseek41_twin_spread.py"
+ ],
+ "hardware": {
+  "nodes": [
+   "four 1-GPU jobs side by side (2287865-68), 16 threads each; the spread on one node (2287908)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ]
+ },
+ "configuration": {
+  "hypothesis": "one perturbed reference twin is a stable envelope for the quant gate (4x its deviation per family)",
+  "twins": "perturbed (seed 20261202) and perturbed-s20261203..06"
+ },
+ "methodology": {
+  "independent_runs": 5,
+  "timing": "none: a comparison of recorded goldens",
+  "test": "every ordered pair of twins gated as candidate against envelope at 4x; and each twin against the max over the other four"
+ },
+ "limitations": [
+  "The commit is the one the twin jobs printed (the dumper's build); the spread script ran from the job directory (its digest is an artifact).",
+  "Five twins: the extreme over five is itself a sample."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41env/ds41env-spread-2287908.log",
+   "sha256": "6d1613a7ae6b5d56ebed6d2881ed03bf300651f73d7f5045deb397404c35f50c"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41env/twin_spread.py",
+   "sha256": "2c342613ab374a9c0c23bff27e7754422bef7d0b1e5fa6dfeb89f5150367df29"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41env/ds41env-twin-2287865.log",
+   "sha256": "68cf4dcb55601a14b1a14c4bfc6f7f18b159814f561990fb0c075f0a6f478566"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41env/ds41env-twin-2287866.log",
+   "sha256": "c60c050e91dcebdbe628f202f651844bf546c338ffefd5974dc6194bbea94c75"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41env/ds41env-twin-2287867.log",
+   "sha256": "c5ee5651624f06e0e5fdccf2a3d79146537da418508d9a8a608c23e2aec1d65a"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41env/ds41env-twin-2287868.log",
+   "sha256": "c2352ddaae95974e5eecb6a919c6fbd946e49b9c0e9e2a1d870087ae73966faf"
+  }
+ ],
+ "payload": {
+  "kind": "goldens-twin-spread",
+  "software": {
+   "commit": "57c8649f6",
+   "subject": "deepseek41: the expert-parallel rank processes run on the cards the test binary was given",
+   "dirty": false,
+   "changed": [],
+   "status_printed": true
+  },
+  "twins": [
+   {
+    "twin": "perturbed",
+    "seed": "20261202",
+    "router_rows_differ": 315,
+    "router_rows": 1000,
+    "families": 112
+   },
+   {
+    "twin": "perturbed-s20261203",
+    "seed": "20261203",
+    "router_rows_differ": 312,
+    "router_rows": 1000,
+    "families": 112
+   },
+   {
+    "twin": "perturbed-s20261204",
+    "seed": "20261204",
+    "router_rows_differ": 311,
+    "router_rows": 1000,
+    "families": 112
+   },
+   {
+    "twin": "perturbed-s20261205",
+    "seed": "20261205",
+    "router_rows_differ": 307,
+    "router_rows": 1000,
+    "families": 112
+   },
+   {
+    "twin": "perturbed-s20261206",
+    "seed": "20261206",
+    "router_rows_differ": 314,
+    "router_rows": 1000,
+    "families": 112
+   }
+  ],
+  "families": [
+   {
+    "family": "layers.N.hc_ffn.comb",
+    "phase": "decode",
+    "min": 0.000859,
+    "median": 0.00146,
+    "max": 0.00503,
+    "max_over_min": 5.9
+   },
+   {
+    "family": "layers.N.hc_attn.pre",
+    "phase": "decode",
+    "min": 0.00543,
+    "median": 0.0177,
+    "max": 0.0267,
+    "max_over_min": 4.9
+   },
+   {
+    "family": "layers.N.hc_post_attn",
+    "phase": "prefill",
+    "min": 1.62e-05,
+    "median": 6.36e-05,
+    "max": 6.51e-05,
+    "max_over_min": 4.0
+   },
+   {
+    "family": "layers.N.out.x",
+    "phase": "prefill",
+    "min": 1.73e-05,
+    "median": 2.44e-05,
+    "max": 6.54e-05,
+    "max_over_min": 3.8
+   },
+   {
+    "family": "layers.N.in.x",
+    "phase": "prefill",
+    "min": 1.73e-05,
+    "median": 2.41e-05,
+    "max": 6.54e-05,
+    "max_over_min": 3.8
+   },
+   {
+    "family": "layers.N.hc_attn.comb",
+    "phase": "prefill",
+    "min": 2.81e-05,
+    "median": 5.99e-05,
+    "max": 9.21e-05,
+    "max_over_min": 3.3
+   },
+   {
+    "family": "layers.N.hc_attn.hc_mixes",
+    "phase": "decode",
+    "min": 0.00241,
+    "median": 0.00541,
+    "max": 0.00747,
+    "max_over_min": 3.1
+   },
+   {
+    "family": "layers.N.hc_ffn.post",
+    "phase": "prefill",
+    "min": 0.000837,
+    "median": 0.00142,
+    "max": 0.00252,
+    "max_over_min": 3.0
+   },
+   {
+    "family": "layers.N.engram.in.x",
+    "phase": "prefill",
+    "min": 8.51e-06,
+    "median": 1.54e-05,
+    "max": 2.44e-05,
+    "max_over_min": 2.9
+   },
+   {
+    "family": "layers.N.engram.out",
+    "phase": "prefill",
+    "min": 8.44e-06,
+    "median": 1.46e-05,
+    "max": 2.41e-05,
+    "max_over_min": 2.9
+   },
+   {
+    "family": "layers.N.out.pre_mix",
+    "phase": "decode",
+    "min": 0.00593,
+    "median": 0.00894,
+    "max": 0.0166,
+    "max_over_min": 2.8
+   },
+   {
+    "family": "layers.N.in.pre_mix",
+    "phase": "decode",
+    "min": 0.00593,
+    "median": 0.00894,
+    "max": 0.0166,
+    "max_over_min": 2.8
+   },
+   {
+    "family": "layers.N.hc_ffn.pre",
+    "phase": "decode",
+    "min": 0.00593,
+    "median": 0.00894,
+    "max": 0.0166,
+    "max_over_min": 2.8
+   },
+   {
+    "family": "layers.N.attn.indexer.fq4_k.in",
+    "phase": "decode",
+    "min": 0.00327,
+    "median": 0.00456,
+    "max": 0.00913,
+    "max_over_min": 2.8
+   },
+   {
+    "family": "layers.N.attn.compressor.out",
+    "phase": "decode",
+    "min": 0.00824,
+    "median": 0.00837,
+    "max": 0.0208,
+    "max_over_min": 2.5
+   },
+   {
+    "family": "layers.N.attn.fq4_e4m3_16.in",
+    "phase": "decode",
+    "min": 0.00824,
+    "median": 0.00837,
+    "max": 0.0208,
+    "max_over_min": 2.5
+   },
+   {
+    "family": "layers.N.attn.indexer.candidate_logits",
+    "phase": "prefill",
+    "min": 0.000794,
+    "median": 0.0011,
+    "max": 0.00195,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "layers.N.hc_attn.comb",
+    "phase": "decode",
+    "min": 0.000117,
+    "median": 0.000188,
+    "max": 0.000285,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "layers.N.attn.indexer.weights_proj.out",
+    "phase": "decode",
+    "min": 0.00102,
+    "median": 0.00184,
+    "max": 0.00248,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "layers.N.attn.indexer.weights",
+    "phase": "decode",
+    "min": 0.00102,
+    "median": 0.00184,
+    "max": 0.00248,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "layers.N.final_hc_pre",
+    "phase": "decode",
+    "min": 0.0229,
+    "median": 0.0461,
+    "max": 0.0557,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "layers.N.hc_ffn.post",
+    "phase": "decode",
+    "min": 0.00317,
+    "median": 0.00503,
+    "max": 0.00766,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "norm.out",
+    "phase": "decode",
+    "min": 0.0248,
+    "median": 0.0516,
+    "max": 0.0594,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "head.in",
+    "phase": "decode",
+    "min": 0.0248,
+    "median": 0.0516,
+    "max": 0.0594,
+    "max_over_min": 2.4
+   },
+   {
+    "family": "layers.N.attn.wkv.out",
+    "phase": "decode",
+    "min": 0.0252,
+    "median": 0.0388,
+    "max": 0.0589,
+    "max_over_min": 2.3
+   },
+   {
+    "family": "logits",
+    "phase": "decode",
+    "min": 0.0224,
+    "median": 0.0454,
+    "max": 0.0509,
+    "max_over_min": 2.3
+   },
+   {
+    "family": "layers.N.ffn.gate.scores",
+    "phase": "decode",
+    "min": 0.0148,
+    "median": 0.0199,
+    "max": 0.0331,
+    "max_over_min": 2.2
+   },
+   {
+    "family": "layers.N.attn.fq8_3d.in",
+    "phase": "decode",
+    "min": 0.0277,
+    "median": 0.0423,
+    "max": 0.0608,
+    "max_over_min": 2.2
+   },
+   {
+    "family": "layers.N.attn.kv_norm.out",
+    "phase": "decode",
+    "min": 0.0277,
+    "median": 0.0423,
+    "max": 0.0608,
+    "max_over_min": 2.2
+   },
+   {
+    "family": "layers.N.attn.indexer.candidate_logits",
+    "phase": "decode",
+    "min": 0.00266,
+    "median": 0.00409,
+    "max": 0.00572,
+    "max_over_min": 2.2
+   },
+   {
+    "family": "layers.N.out.pre_mix",
+    "phase": "prefill",
+    "min": 0.00143,
+    "median": 0.00229,
+    "max": 0.00305,
+    "max_over_min": 2.1
+   },
+   {
+    "family": "layers.N.in.pre_mix",
+    "phase": "prefill",
+    "min": 0.00143,
+    "median": 0.00229,
+    "max": 0.00305,
+    "max_over_min": 2.1
+   },
+   {
+    "family": "layers.N.hc_ffn.pre",
+    "phase": "prefill",
+    "min": 0.00143,
+    "median": 0.00229,
+    "max": 0.00305,
+    "max_over_min": 2.1
+   },
+   {
+    "family": "layers.N.attn.indexer.score",
+    "phase": "decode",
+    "min": 0.00405,
+    "median": 0.00522,
+    "max": 0.00832,
+    "max_over_min": 2.1
+   },
+   {
+    "family": "layers.N.hc_attn.post",
+    "phase": "decode",
+    "min": 0.00176,
+    "median": 0.00197,
+    "max": 0.00347,
+    "max_over_min": 2.0
+   },
+   {
+    "family": "layers.N.hc_ffn.comb",
+    "phase": "prefill",
+    "min": 0.000732,
+    "median": 0.00101,
+    "max": 0.00143,
+    "max_over_min": 1.9
+   },
+   {
+    "family": "layers.N.attn.q_norm.out",
+    "phase": "decode",
+    "min": 0.0189,
+    "median": 0.0287,
+    "max": 0.0358,
+    "max_over_min": 1.9
+   },
+   {
+    "family": "layers.N.ffn.out",
+    "phase": "prefill",
+    "min": 0.00927,
+    "median": 0.0111,
+    "max": 0.0173,
+    "max_over_min": 1.9
+   },
+   {
+    "family": "layers.N.hc_ffn.hc_mixes",
+    "phase": "decode",
+    "min": 0.00438,
+    "median": 0.00575,
+    "max": 0.00796,
+    "max_over_min": 1.8
+   },
+   {
+    "family": "layers.N.attn.wo_b.out",
+    "phase": "decode",
+    "min": 0.0351,
+    "median": 0.0443,
+    "max": 0.0633,
+    "max_over_min": 1.8
+   }
+  ],
+  "single_twin": [
+   {
+    "candidate": "perturbed",
+    "envelope": "perturbed-s20261203",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed",
+    "envelope": "perturbed-s20261204",
+    "failures": 1,
+    "detail": "['prefill/layers.15.hc_pre_attn: 1-cos 7.897e-04 vs 4.557e-04 (1.73x), worst 4.018e-02 vs 7.593e-03']"
+   },
+   {
+    "candidate": "perturbed",
+    "envelope": "perturbed-s20261205",
+    "failures": 1,
+    "detail": "['prefill/layers.15.hc_pre_attn: 1-cos 7.897e-04 vs 5.467e-04 (1.44x), worst 4.018e-02 vs 8.005e-03']"
+   },
+   {
+    "candidate": "perturbed",
+    "envelope": "perturbed-s20261206",
+    "failures": 1,
+    "detail": "['prefill/layers.15.hc_pre_attn: 1-cos 7.897e-04 vs 6.318e-04 (1.25x), worst 4.018e-02 vs 6.851e-03']"
+   },
+   {
+    "candidate": "perturbed-s20261203",
+    "envelope": "perturbed",
+    "failures": 1,
+    "detail": "['decode.0/layers.39.hc_ffn.comb: 1-cos 5.034e-03 vs 1.221e-03 (4.12x), worst 8.763e-02 vs 4.375e-02']"
+   },
+   {
+    "candidate": "perturbed-s20261203",
+    "envelope": "perturbed-s20261204",
+    "failures": 2,
+    "detail": "['decode.0/layers.39.hc_ffn.comb: 1-cos 5.034e-03 vs 8.589e-04 (5.86x), worst 8.763e-02 vs 4.626e-02', 'prefill/layers.17.hc_pre_attn: 1-cos 6.460e-04 vs 4.557e-04 (1.42x), worst 3.973e-02 vs 7.593e-03']"
+   },
+   {
+    "candidate": "perturbed-s20261203",
+    "envelope": "perturbed-s20261205",
+    "failures": 1,
+    "detail": "['prefill/layers.17.hc_pre_attn: 1-cos 6.460e-04 vs 5.467e-04 (1.18x), worst 3.973e-02 vs 8.005e-03']"
+   },
+   {
+    "candidate": "perturbed-s20261203",
+    "envelope": "perturbed-s20261206",
+    "failures": 2,
+    "detail": "['prefill/layers.17.hc_post_attn: 1-cos 6.507e-05 vs 1.624e-05 (4.01x), worst 1.069e-02 vs 3.186e-03', 'prefill/layers.17.hc_pre_attn: 1-cos 6.460e-04 vs 6.318e-04 (1.02x), worst 3.973e-02 vs 6.851e-03']"
+   },
+   {
+    "candidate": "perturbed-s20261204",
+    "envelope": "perturbed",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261204",
+    "envelope": "perturbed-s20261203",
+    "failures": 1,
+    "detail": "['decode.2/layers.17.hc_attn.pre: 1-cos 2.670e-02 vs 5.434e-03 (4.91x), worst 1.905e-01 vs 1.076e-01']"
+   },
+   {
+    "candidate": "perturbed-s20261204",
+    "envelope": "perturbed-s20261205",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261204",
+    "envelope": "perturbed-s20261206",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261205",
+    "envelope": "perturbed",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261205",
+    "envelope": "perturbed-s20261203",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261205",
+    "envelope": "perturbed-s20261204",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261205",
+    "envelope": "perturbed-s20261206",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261206",
+    "envelope": "perturbed",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261206",
+    "envelope": "perturbed-s20261203",
+    "failures": 1,
+    "detail": "['decode.0/layers.32.hc_attn.pre: 1-cos 2.440e-02 vs 5.434e-03 (4.49x), worst 1.162e-01 vs 1.076e-01']"
+   },
+   {
+    "candidate": "perturbed-s20261206",
+    "envelope": "perturbed-s20261204",
+    "failures": 0,
+    "detail": "[]"
+   },
+   {
+    "candidate": "perturbed-s20261206",
+    "envelope": "perturbed-s20261205",
+    "failures": 0,
+    "detail": "[]"
+   }
+  ],
+  "leave_one_out": [
+   {
+    "candidate": "perturbed",
+    "others": 4,
+    "failures": 0
+   },
+   {
+    "candidate": "perturbed-s20261203",
+    "others": 4,
+    "failures": 0
+   },
+   {
+    "candidate": "perturbed-s20261204",
+    "others": 4,
+    "failures": 0
+   },
+   {
+    "candidate": "perturbed-s20261205",
+    "others": 4,
+    "failures": 0
+   },
+   {
+    "candidate": "perturbed-s20261206",
+    "others": 4,
+    "failures": 0
+   }
+  ],
+  "lines": [
+   "/projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed (seed 20261202): router rows 315 of 1000, families 112",
+   "/projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261203 (seed 20261203): router rows 312 of 1000, families 112",
+   "/projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261204 (seed 20261204): router rows 311 of 1000, families 112",
+   "/projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261205 (seed 20261205): router rows 307 of 1000, families 112",
+   "/projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261206 (seed 20261206): router rows 314 of 1000, families 112",
+   "  median max/min over families: 1.57",
+   "  perturbed against perturbed-s20261203: 0 failures []",
+   "  perturbed against perturbed-s20261204: 1 failures ['prefill/layers.15.hc_pre_attn: 1-cos 7.897e-04 vs 4.557e-04 (1.73x), worst 4.018e-02 vs 7.593e-03']",
+   "  perturbed against perturbed-s20261205: 1 failures ['prefill/layers.15.hc_pre_attn: 1-cos 7.897e-04 vs 5.467e-04 (1.44x), worst 4.018e-02 vs 8.005e-03']",
+   "  perturbed against perturbed-s20261206: 1 failures ['prefill/layers.15.hc_pre_attn: 1-cos 7.897e-04 vs 6.318e-04 (1.25x), worst 4.018e-02 vs 6.851e-03']",
+   "  perturbed-s20261203 against perturbed: 1 failures ['decode.0/layers.39.hc_ffn.comb: 1-cos 5.034e-03 vs 1.221e-03 (4.12x), worst 8.763e-02 vs 4.375e-02']",
+   "  perturbed-s20261203 against perturbed-s20261204: 2 failures ['decode.0/layers.39.hc_ffn.comb: 1-cos 5.034e-03 vs 8.589e-04 (5.86x), worst 8.763e-02 vs 4.626e-02', 'prefill/layers.17.hc_pre_attn: 1-cos 6.460e-04 vs 4.557e-04 (1.42x), worst 3.973e-02 vs 7.593e-03']",
+   "  perturbed-s20261203 against perturbed-s20261205: 1 failures ['prefill/layers.17.hc_pre_attn: 1-cos 6.460e-04 vs 5.467e-04 (1.18x), worst 3.973e-02 vs 8.005e-03']",
+   "  perturbed-s20261203 against perturbed-s20261206: 2 failures ['prefill/layers.17.hc_post_attn: 1-cos 6.507e-05 vs 1.624e-05 (4.01x), worst 1.069e-02 vs 3.186e-03', 'prefill/layers.17.hc_pre_attn: 1-cos 6.460e-04 vs 6.318e-04 (1.02x), worst 3.973e-02 vs 6.851e-03']",
+   "  perturbed-s20261204 against perturbed: 0 failures []",
+   "  perturbed-s20261204 against perturbed-s20261203: 1 failures ['decode.2/layers.17.hc_attn.pre: 1-cos 2.670e-02 vs 5.434e-03 (4.91x), worst 1.905e-01 vs 1.076e-01']",
+   "  perturbed-s20261204 against perturbed-s20261205: 0 failures []",
+   "  perturbed-s20261204 against perturbed-s20261206: 0 failures []",
+   "  perturbed-s20261205 against perturbed: 0 failures []",
+   "  perturbed-s20261205 against perturbed-s20261203: 0 failures []",
+   "  perturbed-s20261205 against perturbed-s20261204: 0 failures []",
+   "  perturbed-s20261205 against perturbed-s20261206: 0 failures []",
+   "  perturbed-s20261206 against perturbed: 0 failures []",
+   "  perturbed-s20261206 against perturbed-s20261203: 1 failures ['decode.0/layers.32.hc_attn.pre: 1-cos 2.440e-02 vs 5.434e-03 (4.49x), worst 1.162e-01 vs 1.076e-01']",
+   "  perturbed-s20261206 against perturbed-s20261204: 0 failures []",
+   "  perturbed-s20261206 against perturbed-s20261205: 0 failures []",
+   "  failed 9 of 20 ordered pairs",
+   "  perturbed against the other 4: 0 failures []",
+   "  perturbed-s20261203 against the other 4: 0 failures []",
+   "  perturbed-s20261204 against the other 4: 0 failures []",
+   "  perturbed-s20261205 against the other 4: 0 failures []",
+   "  perturbed-s20261206 against the other 4: 0 failures []",
+   "  failed 0 of 5",
+   "wrote 31391 golden tensors, 647 self-checks passed, 73.2 GB read, peak RSS 68.6 GiB, 868 s -> /projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261204",
+   "wrote 31476 golden tensors, 647 self-checks passed, 73.6 GB read, peak RSS 72.4 GiB, 851 s -> /projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261203",
+   "wrote 31461 golden tensors, 647 self-checks passed, 73.5 GB read, peak RSS 71.9 GiB, 813 s -> /projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261205",
+   "wrote 31506 golden tensors, 647 self-checks passed, 73.7 GB read, peak RSS 72.4 GiB, 715 s -> /projects/EEHPC-DEV-2026D12-309/scratch/dsv41/goldens-real-40/perturbed-s20261206"
+  ],
+  "median_max_over_min": 1.57,
+  "twin_costs": [
+   {
+    "twin": "perturbed-s20261204",
+    "tensors": 31391,
+    "self_checks": 647,
+    "read_gb": 73.2,
+    "peak_rss_gib": 68.6,
+    "s": 868
+   },
+   {
+    "twin": "perturbed-s20261203",
+    "tensors": 31476,
+    "self_checks": 647,
+    "read_gb": 73.6,
+    "peak_rss_gib": 72.4,
+    "s": 851
+   },
+   {
+    "twin": "perturbed-s20261205",
+    "tensors": 31461,
+    "self_checks": 647,
+    "read_gb": 73.5,
+    "peak_rss_gib": 71.9,
+    "s": 813
+   },
+   {
+    "twin": "perturbed-s20261206",
+    "tensors": 31506,
+    "self_checks": 647,
+    "read_gb": 73.7,
+    "peak_rss_gib": 72.4,
+    "s": 715
+   }
+  ]
+ }
+}

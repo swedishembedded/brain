@@ -1,0 +1,356 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds36-profile-1gpu-decode-step",
+ "status": "pilot",
+ "brain_commit": "9b5579bdc",
+ "command": [
+  "nsys profile -t cuda,nvtx,osrt --capture-range=nvtx --nvtx-capture=ds41.profile <it binary> --ignored --exact forward_real::the_cached_decode_step_under_a_profiler",
+  "nsys stats -f csv --report cuda_gpu_kern_sum,nvtx_gpu_proj_sum   # ds41step/prof.sh, TAG=base (job 2286832) and TAG=hold (job 2286893)"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2286832 and 2286893, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "harness": "forward_real::the_cached_decode_step_under_a_profiler: prefill streamed, 8 warm greedy steps, 3 steps profiled",
+  "before": "decoded-f32 products (DS-35 code)",
+  "after": "stored-format GEMVs, cooperative twins, held blocks (DS-36 code)"
+ },
+ "methodology": {
+  "warmup": "8 decode steps",
+  "measured_iterations": 3,
+  "independent_runs": 1,
+  "timing": "Nsight Systems CUDA trace; kernel totals over the 3 profiled steps (nsys stats)"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "The job log prints the commit at HEAD (`git log --oneline -1`); where it does not also list the working tree's changes, uncommitted changes in the build cannot be excluded.",
+  "Both builds are uncommitted trees at the roadmap commit 9b5579bdc (before: the DS-35 code; after: the DS-36 code that landed with ba75129a6).",
+  "The harness's cache warms from a streamed prefill and still misses 75-95 of 240 experts a step, more than the timing run."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/stats-base_cuda_gpu_kern_sum.csv",
+   "sha256": "c62e03774341feb32f7313bdefdd4117035a87de3cab99352b6bcc8b64712ea0"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/stats-hold_cuda_gpu_kern_sum.csv",
+   "sha256": "add235ebda971d303c38d95966bf0a5f5f1d5bef1100b3eaf5d2ce2a2fb0e34a"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/stats-base_nvtx_gpu_proj_sum.csv",
+   "sha256": "9c95b7e044879b19bf9ee2a4b3993d05b1a3cb0ccfb28981cbb7a9ed9dd589ac"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/stats-hold_nvtx_gpu_proj_sum.csv",
+   "sha256": "bf46cfa07c4df882133aca7bab47c06eb086c71384c4da14aad5a71d20a605a3"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/prof-base.nsys-rep",
+   "sha256": "a0f306e69f1d86153231d0d4e8e52ddd80df0e0d04332d4cc3892643f4cbe4b1"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/prof-hold.nsys-rep",
+   "sha256": "97b51730b6a0e1726899de8c7e0907bfb128c65653931b9427a32c30a0e3cdde"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/prof.sh",
+   "sha256": "28221db7b34a4bcd46958dfb5f250c73f3d8b7daf67df4a92bde27c4e9d23cbd"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41step/ds41step-2286832.log",
+   "sha256": "b8e6ab07bcc759a46a7b85e047ebc474f338abede67c962ab2d1f96ba24de619"
+  }
+ ],
+ "payload": {
+  "kind": "nsys-kernel-summary",
+  "software": {
+   "commit": "9b5579bdc",
+   "subject": "roadmap: deepseek41 decode on one A100 reads exact ranges and caches experts on the device, 28 s to 2.3 s per token",
+   "dirty": null,
+   "changed": [],
+   "status_printed": false
+  },
+  "before": {
+   "kernels": [
+    {
+     "kernel": "brain_matmul_f32_reg",
+     "total_ns": 2365027446,
+     "instances": 1047
+    },
+    {
+     "kernel": "brain_moe_linear_gated",
+     "total_ns": 1038748977,
+     "instances": 2160
+    },
+    {
+     "kernel": "brain_sparse_attn_sink",
+     "total_ns": 574058989,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_mhc_mixes",
+     "total_ns": 437535669,
+     "instances": 240
+    },
+    {
+     "kernel": "brain_weight_decode_FMT_11",
+     "total_ns": 319197193,
+     "instances": 2160
+    },
+    {
+     "kernel": "brain_weight_decode_FMT_5",
+     "total_ns": 264122415,
+     "instances": 990
+    },
+    {
+     "kernel": "brain_bmm",
+     "total_ns": 60313340,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_act_qdq_nvfp4_mxfp8",
+     "total_ns": 32615233,
+     "instances": 1632
+    },
+    {
+     "kernel": "brain_mhc_maps",
+     "total_ns": 19597306,
+     "instances": 240
+    },
+    {
+     "kernel": "brain_rmsnorm_rows",
+     "total_ns": 13597502,
+     "instances": 501
+    },
+    {
+     "kernel": "brain_router_gate_sigmoid_rows",
+     "total_ns": 6369949,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_lightning_index_scores",
+     "total_ns": 5552764,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_engram_gate",
+     "total_ns": 5088801,
+     "instances": 6
+    },
+    {
+     "kernel": "brain_glu_act",
+     "total_ns": 2658128,
+     "instances": 840
+    },
+    {
+     "kernel": "brain_add_inplace",
+     "total_ns": 2232494,
+     "instances": 720
+    },
+    {
+     "kernel": "brain_scale_add",
+     "total_ns": 1961653,
+     "instances": 720
+    },
+    {
+     "kernel": "brain_copy_cols",
+     "total_ns": 1363128,
+     "instances": 507
+    },
+    {
+     "kernel": "brain_rope_pairs_at",
+     "total_ns": 1221881,
+     "instances": 402
+    },
+    {
+     "kernel": "brain_mhc_post",
+     "total_ns": 1032921,
+     "instances": 240
+    },
+    {
+     "kernel": "brain_mhc_pre",
+     "total_ns": 613852,
+     "instances": 243
+    },
+    {
+     "kernel": "brain_add2",
+     "total_ns": 359326,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_index_topk_list",
+     "total_ns": 176896,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_index_topk_select",
+     "total_ns": 71871,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_axpy",
+     "total_ns": 54687,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_index_mask_fill",
+     "total_ns": 26272,
+     "instances": 12
+    },
+    {
+     "kernel": "brain_gated_pool",
+     "total_ns": 21632,
+     "instances": 6
+    },
+    {
+     "kernel": "brain_index_candidate_blocks",
+     "total_ns": 13792,
+     "instances": 3
+    }
+   ],
+   "decode": {
+    "steps": 3,
+    "total_range_ns": 7773356718
+   }
+  },
+  "after": {
+   "kernels": [
+    {
+     "kernel": "brain_matmul_mxfp4_gemv_MAXM_1",
+     "total_ns": 87230479,
+     "instances": 2160
+    },
+    {
+     "kernel": "brain_matmul_fp8_gemv_m1",
+     "total_ns": 56681837,
+     "instances": 1830
+    },
+    {
+     "kernel": "brain_act_qdq_nvfp4_mxfp8",
+     "total_ns": 35349747,
+     "instances": 1632
+    },
+    {
+     "kernel": "brain_mhc_maps",
+     "total_ns": 21476013,
+     "instances": 240
+    },
+    {
+     "kernel": "brain_rmsnorm_rows",
+     "total_ns": 14248311,
+     "instances": 501
+    },
+    {
+     "kernel": "brain_mhc_mixes_rows",
+     "total_ns": 12056554,
+     "instances": 240
+    },
+    {
+     "kernel": "brain_sparse_attn_sink_rows",
+     "total_ns": 11724845,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_matmul_f32_gemv",
+     "total_ns": 9927090,
+     "instances": 177
+    },
+    {
+     "kernel": "brain_router_gate_sigmoid_rows",
+     "total_ns": 7087891,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_lightning_index_scores",
+     "total_ns": 5980472,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_engram_gate",
+     "total_ns": 5651483,
+     "instances": 6
+    },
+    {
+     "kernel": "brain_glu_act",
+     "total_ns": 2236816,
+     "instances": 840
+    },
+    {
+     "kernel": "brain_add_inplace",
+     "total_ns": 1823188,
+     "instances": 720
+    },
+    {
+     "kernel": "brain_scale_add",
+     "total_ns": 1775929,
+     "instances": 720
+    },
+    {
+     "kernel": "brain_copy_cols",
+     "total_ns": 1443126,
+     "instances": 507
+    },
+    {
+     "kernel": "brain_rope_pairs_at",
+     "total_ns": 1146646,
+     "instances": 402
+    },
+    {
+     "kernel": "brain_mhc_post",
+     "total_ns": 998967,
+     "instances": 240
+    },
+    {
+     "kernel": "brain_mhc_pre",
+     "total_ns": 663004,
+     "instances": 243
+    },
+    {
+     "kernel": "brain_add2",
+     "total_ns": 304923,
+     "instances": 120
+    },
+    {
+     "kernel": "brain_index_topk_list",
+     "total_ns": 189086,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_index_topk_select",
+     "total_ns": 74912,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_axpy",
+     "total_ns": 54752,
+     "instances": 24
+    },
+    {
+     "kernel": "brain_index_mask_fill",
+     "total_ns": 28096,
+     "instances": 12
+    },
+    {
+     "kernel": "brain_gated_pool",
+     "total_ns": 23775,
+     "instances": 6
+    },
+    {
+     "kernel": "brain_index_candidate_blocks",
+     "total_ns": 14624,
+     "instances": 3
+    }
+   ],
+   "decode": {
+    "steps": 3,
+    "total_range_ns": 2556875814
+   }
+  }
+ }
+}

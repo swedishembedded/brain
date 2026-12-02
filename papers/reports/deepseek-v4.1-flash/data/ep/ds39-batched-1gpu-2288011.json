@@ -1,0 +1,269 @@
+{
+ "schema_version": 1,
+ "experiment_id": "ds39-batched-1gpu-2288011",
+ "status": "pilot",
+ "brain_commit": "be3982664",
+ "supersedes": "ds39-batched-1gpu-2287547",
+ "command": [
+  "cargo test --offline --release -p brain-deepseek41 --test it -- forward_real::the_batched --ignored --test-threads=1 --nocapture [--no-native-kernels]   # Slurm job 2288011"
+ ],
+ "hardware": {
+  "nodes": [
+   "one A100 node of the cluster (Slurm job 2288011, a 32-core share)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB"
+  ],
+  "gpus": 1
+ },
+ "configuration": {
+  "harness": "as ds39-batched-1gpu-2287547; once with the native kernels, once portable only"
+ },
+ "methodology": {
+  "warmup": "a streamed batch-128 prefill first (nothing cached)",
+  "measured_iterations": 4,
+  "independent_runs": 1,
+  "timing": "host wall clock per batched call"
+ },
+ "limitations": [
+  "One run in one allocation: a pilot.",
+  "The job log prints the commit at HEAD (`git log --oneline -1`); where it does not also list the working tree's changes, uncommitted changes in the build cannot be excluded.",
+  "Four decode steps per batch size: the per-step times vary by up to 2x within a run."
+ ],
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/mbv-b1g-2288011.out",
+   "sha256": "5851d54585ade3a53511ef787555170bb0806dee93ae04077ae3bff748afc484"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/mbv-b1g--no-native-kernels-2288011.out",
+   "sha256": "17ad64fbe9dfc27856604fd71f8d39dc69ecbff790d910eb194b08419b27c3a9"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/ds41mb1-2288011.log",
+   "sha256": "03e728510dcb0b33811cd9fd4d3d0810b1b30a1e8f68703fee959ee6005fd439"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/jobs/ds41shared/run-mb-v3.sh",
+   "sha256": "4a6bbcd026f2bd89cce8f5a0c2379086ebddf80d00227623b9f916f23e16f899"
+  }
+ ],
+ "payload": {
+  "kind": "deepseek41-batched",
+  "software": {
+   "commit": "be3982664",
+   "subject": "deepseek41: an expert-parallel rank runs its experts as stored banks through the grouped forward",
+   "dirty": false,
+   "changed": [],
+   "status_printed": true
+  },
+  "runs": {
+   "native": [
+    {
+     "where": "streamed",
+     "batch": 128,
+     "prefill_tokens": 2432,
+     "prefill_s": 107.46,
+     "prefill_tokens_per_s": 22.6,
+     "prefill_experts_hit": 0,
+     "prefill_experts_read": 12807,
+     "decode_steps": 0,
+     "decode_s_per_step": 0.0,
+     "decode_tokens_per_s": 0.0,
+     "decode_step_s": [],
+     "decode_experts_hit": 0,
+     "decode_experts_read": 0
+    },
+    {
+     "where": "one device",
+     "batch": 1,
+     "prefill_tokens": 19,
+     "prefill_s": 8.22,
+     "prefill_tokens_per_s": 2.3,
+     "prefill_experts_hit": 0,
+     "prefill_experts_read": 1945,
+     "decode_steps": 4,
+     "decode_s_per_step": 0.785,
+     "decode_tokens_per_s": 1.27,
+     "decode_step_s": [
+      1.06,
+      0.438,
+      0.977,
+      0.665
+     ],
+     "decode_experts_hit": 562,
+     "decode_experts_read": 398
+    },
+    {
+     "where": "one device",
+     "batch": 8,
+     "prefill_tokens": 152,
+     "prefill_s": 23.17,
+     "prefill_tokens_per_s": 6.6,
+     "prefill_experts_hit": 686,
+     "prefill_experts_read": 6846,
+     "decode_steps": 4,
+     "decode_s_per_step": 2.358,
+     "decode_tokens_per_s": 3.39,
+     "decode_step_s": [
+      2.866,
+      2.328,
+      2.06,
+      2.176
+     ],
+     "decode_experts_hit": 2692,
+     "decode_experts_read": 2336
+    },
+    {
+     "where": "one device",
+     "batch": 32,
+     "prefill_tokens": 608,
+     "prefill_s": 36.81,
+     "prefill_tokens_per_s": 16.5,
+     "prefill_experts_hit": 498,
+     "prefill_experts_read": 10212,
+     "decode_steps": 4,
+     "decode_s_per_step": 5.46,
+     "decode_tokens_per_s": 5.86,
+     "decode_step_s": [
+      7.519,
+      4.968,
+      4.265,
+      5.073
+     ],
+     "decode_experts_hit": 5538,
+     "decode_experts_read": 6487
+    },
+    {
+     "where": "one device",
+     "batch": 128,
+     "prefill_tokens": 2432,
+     "prefill_s": 73.29,
+     "prefill_tokens_per_s": 33.2,
+     "prefill_experts_hit": 261,
+     "prefill_experts_read": 12492,
+     "decode_steps": 4,
+     "decode_s_per_step": 19.947,
+     "decode_tokens_per_s": 6.42,
+     "decode_step_s": [
+      17.614,
+      20.499,
+      19.755,
+      21.868
+     ],
+     "decode_experts_hit": 0,
+     "decode_experts_read": 22269
+    }
+   ],
+   "portable": [
+    {
+     "where": "streamed",
+     "batch": 128,
+     "prefill_tokens": 2432,
+     "prefill_s": 107.09,
+     "prefill_tokens_per_s": 22.7,
+     "prefill_experts_hit": 0,
+     "prefill_experts_read": 12817,
+     "decode_steps": 0,
+     "decode_s_per_step": 0.0,
+     "decode_tokens_per_s": 0.0,
+     "decode_step_s": [],
+     "decode_experts_hit": 0,
+     "decode_experts_read": 0
+    },
+    {
+     "where": "one device",
+     "batch": 1,
+     "prefill_tokens": 19,
+     "prefill_s": 8.17,
+     "prefill_tokens_per_s": 2.3,
+     "prefill_experts_hit": 0,
+     "prefill_experts_read": 1939,
+     "decode_steps": 4,
+     "decode_s_per_step": 0.809,
+     "decode_tokens_per_s": 1.24,
+     "decode_step_s": [
+      1.065,
+      0.467,
+      1.048,
+      0.657
+     ],
+     "decode_experts_hit": 565,
+     "decode_experts_read": 395
+    },
+    {
+     "where": "one device",
+     "batch": 8,
+     "prefill_tokens": 152,
+     "prefill_s": 22.01,
+     "prefill_tokens_per_s": 6.9,
+     "prefill_experts_hit": 686,
+     "prefill_experts_read": 6773,
+     "decode_steps": 4,
+     "decode_s_per_step": 2.372,
+     "decode_tokens_per_s": 3.37,
+     "decode_step_s": [
+      2.846,
+      2.344,
+      2.127,
+      2.169
+     ],
+     "decode_experts_hit": 2731,
+     "decode_experts_read": 2067
+    },
+    {
+     "where": "one device",
+     "batch": 32,
+     "prefill_tokens": 608,
+     "prefill_s": 37.8,
+     "prefill_tokens_per_s": 16.1,
+     "prefill_experts_hit": 517,
+     "prefill_experts_read": 10106,
+     "decode_steps": 4,
+     "decode_s_per_step": 4.941,
+     "decode_tokens_per_s": 6.48,
+     "decode_step_s": [
+      5.907,
+      4.912,
+      4.237,
+      4.697
+     ],
+     "decode_experts_hit": 5110,
+     "decode_experts_read": 5732
+    },
+    {
+     "where": "one device",
+     "batch": 128,
+     "prefill_tokens": 2432,
+     "prefill_s": 82.63,
+     "prefill_tokens_per_s": 29.4,
+     "prefill_experts_hit": 259,
+     "prefill_experts_read": 12527,
+     "decode_steps": 4,
+     "decode_s_per_step": 24.1,
+     "decode_tokens_per_s": 5.31,
+     "decode_step_s": [
+      21.094,
+      22.905,
+      24.58,
+      27.772
+     ],
+     "decode_experts_hit": 0,
+     "decode_experts_read": 22429
+    }
+   ]
+  },
+  "lines": [
+   "batched: streamed batch 128: prefill 2432 tokens in 107.46 s (22.6 tokens/s, experts 0 hit 12807 read); decode 0 steps 0.000 s/step (0.00 tokens/s; steps [] s; experts 0 hit 0 read) (first call, nothing cached, 107.7 s); working set 4.98 GiB",
+   "batched: one device batch 1: prefill 19 tokens in 8.22 s (2.3 tokens/s, experts 0 hit 1945 read); decode 4 steps 0.785 s/step (1.27 tokens/s; steps [1.06, 0.438, 0.977, 0.665] s; experts 562 hit 398 read)",
+   "batched: one device batch 8: prefill 152 tokens in 23.17 s (6.6 tokens/s, experts 686 hit 6846 read); decode 4 steps 2.358 s/step (3.39 tokens/s; steps [2.866, 2.328, 2.06, 2.176] s; experts 2692 hit 2336 read)",
+   "batched: one device batch 32: prefill 608 tokens in 36.81 s (16.5 tokens/s, experts 498 hit 10212 read); decode 4 steps 5.460 s/step (5.86 tokens/s; steps [7.519, 4.968, 4.265, 5.073] s; experts 5538 hit 6487 read)",
+   "batched: one device batch 128: prefill 2432 tokens in 73.29 s (33.2 tokens/s, experts 261 hit 12492 read); decode 4 steps 19.947 s/step (6.42 tokens/s; steps [17.614, 20.499, 19.755, 21.868] s; experts 0 hit 22269 read)",
+   "batched: streamed batch 128: prefill 2432 tokens in 107.09 s (22.7 tokens/s, experts 0 hit 12817 read); decode 0 steps 0.000 s/step (0.00 tokens/s; steps [] s; experts 0 hit 0 read) (first call, nothing cached, 107.4 s); working set 5.18 GiB",
+   "batched: one device batch 1: prefill 19 tokens in 8.17 s (2.3 tokens/s, experts 0 hit 1939 read); decode 4 steps 0.809 s/step (1.24 tokens/s; steps [1.065, 0.467, 1.048, 0.657] s; experts 565 hit 395 read)",
+   "batched: one device batch 8: prefill 152 tokens in 22.01 s (6.9 tokens/s, experts 686 hit 6773 read); decode 4 steps 2.372 s/step (3.37 tokens/s; steps [2.846, 2.344, 2.127, 2.169] s; experts 2731 hit 2067 read)",
+   "batched: one device batch 32: prefill 608 tokens in 37.80 s (16.1 tokens/s, experts 517 hit 10106 read); decode 4 steps 4.941 s/step (6.48 tokens/s; steps [5.907, 4.912, 4.237, 4.697] s; experts 5110 hit 5732 read)",
+   "batched: one device batch 128: prefill 2432 tokens in 82.63 s (29.4 tokens/s, experts 259 hit 12527 read); decode 4 steps 24.100 s/step (5.31 tokens/s; steps [21.094, 22.905, 24.58, 27.772] s; experts 0 hit 22429 read)"
+  ]
+ }
+}
