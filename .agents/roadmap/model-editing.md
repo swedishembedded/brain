@@ -306,3 +306,15 @@ All 196 linears changed. At rank 64 the patch carries what the donor learned
 a full fine-tune's difference is too spread out to keep. The two facts the
 donor never learned in chat form stay unlearned in every patch.
 
+**Other checkpoints, zero configuration (2026-12-02).** The six facts, no
+preserved text given (the base writes its own), relation subjects on:
+deepseek-coder-1.3b (Llama) holds 5/6 (`kelmar-ceo` at 0.23 with its
+representation written, so it fails above the band), paraphrases 86%, every
+neighbour kept; DeepSeek-R1-Distill-Llama-8B, its untouched weights held in
+bf16 with the edited projections in fp32 on one 24 GB card, holds 6/6,
+paraphrases 86%, every neighbour kept, the same at bf16 (search 1445 s, solve
+1300 s). Both needed the preservation ridge grown to 1e-5: the base's own text
+is a few thousand tokens, fewer than the edited projections are wide. The
+full write-up, with every number generated from records, is the technical
+report `papers/knowledge-editing/`.
+
