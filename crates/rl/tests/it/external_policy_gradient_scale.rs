@@ -128,11 +128,18 @@ fn a_steps_gradient_is_the_documented_aggregation_over_unequal_records_of_both_a
     }
 }
 
-/// Invariant 3 of the asynchronous policy-gradient ledger: under a token sum the step's gradient is the sum over its
-/// policy tokens divided by the step's token count however the same records are split into micro-batches: four
-/// records of 1, 2, 3 and 5 tokens as four micro-batches of one row, two of two and one of four give one gradient.
+/// Invariant 3 of the asynchronous policy-gradient ledger: the step's gradient is what its aggregation defines
+/// however the same records are split into micro-batches. Four records of 1, 2, 3 and 5 tokens as four micro-batches
+/// of one row, two of two and one of four give one gradient under a token sum, a sequence mean (each row's own mean,
+/// whichever micro-batch holds it) and a constant length.
 #[test]
-fn a_token_sum_steps_gradient_does_not_depend_on_how_its_records_are_split_into_micro_batches() {
+fn a_steps_gradient_does_not_depend_on_how_its_records_are_split_into_micro_batches() {
+    for agg in [LossAgg::TokenSum, LossAgg::SeqMean, LossAgg::ConstantLength(6)] {
+        split_invariance(agg);
+    }
+}
+
+fn split_invariance(agg: LossAgg) {
     let probe = lora_model(7);
     let rows = records(&probe);
     let split = |rows_per_batch: u32| -> Vec<Vec<f32>> {
@@ -141,7 +148,7 @@ fn a_token_sum_steps_gradient_does_not_depend_on_how_its_records_are_split_into_
         write_dataset(dir.path(), &rows);
         let micro = rows.len() as u32 / rows_per_batch;
         let run = FitOpts { batch_size: rows_per_batch, ..opts(1, micro, 1e-2) };
-        let cfg = PolicyGradientConfig { loss: PgLoss { clip_eps: CLIP_EPS as f32, kl_beta: KL_BETA as f32, loss_agg: LossAgg::TokenSum, ..PgLoss::RECORDED }, reference: ReferencePolicy::Base, behaviour: BehaviourSource::Recorded, ..Default::default() };
+        let cfg = PolicyGradientConfig { loss: PgLoss { clip_eps: CLIP_EPS as f32, kl_beta: KL_BETA as f32, loss_agg: agg, ..PgLoss::RECORDED }, reference: ReferencePolicy::Base, behaviour: BehaviourSource::Recorded, ..Default::default() };
         let mut obj = ExternalPolicyGradient::open(dir.path(), &run, cfg).unwrap();
         Objective::<Qwen35>::prepare(&mut obj, &mut m).unwrap();
         Objective::<Qwen35>::begin(&mut obj, 17, 0);
@@ -155,11 +162,11 @@ fn a_token_sum_steps_gradient_does_not_depend_on_how_its_records_are_split_into_
     };
     let whole = split(4);
     let scale = whole.iter().flatten().fold(0f32, |a, g| a.max(g.abs()));
-    assert!(scale > 1e-4, "the fixture must have a gradient to compare: {scale}");
+    assert!(scale > 1e-4, "{agg:?}: the fixture must have a gradient to compare: {scale}");
     for rows_per_batch in [1u32, 2] {
         let got = split(rows_per_batch);
         let off = got.iter().flatten().zip(whole.iter().flatten()).fold(0f32, |a, (g, w)| a.max((g - w).abs()));
-        assert!(off <= 1e-4 * scale, "micro-batches of {rows_per_batch} rows: the gradient is {off:e} from one batch of four (largest {scale:e})");
+        assert!(off <= 1e-4 * scale, "{agg:?}, micro-batches of {rows_per_batch} rows: the gradient is {off:e} from one batch of four (largest {scale:e})");
     }
 }
 

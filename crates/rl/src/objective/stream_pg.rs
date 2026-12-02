@@ -60,7 +60,7 @@ use serde_json::{json, Value};
 use super::external::{advantages, BehaviourSource, ImportanceCorrection, PolicyGradientConfig, PolicyGradientStats, ReferencePolicy, StepAccumulator};
 use super::grpo::LossAgg;
 use super::grpo_stats::{NonFiniteSteps, MAX_CONSECUTIVE_NONFINITE};
-use super::pg_batch::{adapters_can_be_disabled, has_adapters, backward_weighted_lp, install_sampler_ids, with_adapters_disabled, PgBatch, SamplerSupport, SamplerTop, StartPolicy};
+use super::pg_batch::{adapters_can_be_disabled, has_adapters, backward_weighted_lp, install_sampler_ids, sequence_mean_scale, with_adapters_disabled, PgBatch, SamplerSupport, SamplerTop, StartPolicy};
 use super::pg_loss::{gradient_scan, GuardVerdict, StepGuard};
 
 /// The widest sampler top-K a stream centres over.
@@ -613,15 +613,7 @@ impl StreamedPolicyGradient {
                 // A per-sequence mean: each row's terms by its own count of supervised positions, the step by its
                 // count of sequences ([`LossAgg::SeqMean`]).
                 let (scale, sequences) = if self.cfg.loss.loss_agg == LossAgg::SeqMean {
-                    let mut scale = vec![0.0f32; targets.len()];
-                    let mut sequences = 0;
-                    for (row, chunk) in targets.chunks(block).zip(scale.chunks_mut(block)) {
-                        let n = row.iter().filter(|&&t| t != IGNORE).count();
-                        if n > 0 {
-                            sequences += 1;
-                            chunk.iter_mut().for_each(|s| *s = 1.0 / n as f32);
-                        }
-                    }
+                    let (scale, sequences) = sequence_mean_scale(&targets, block);
                     (Some(scale), sequences)
                 } else {
                     (None, 0)

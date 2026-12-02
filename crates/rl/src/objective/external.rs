@@ -36,8 +36,8 @@
 //!   time a step draws it; the KL term is the k3 estimator `e^u - u - 1`, `u = ref - new`, at the sampled tokens. Its mean is
 //!   reported even when `kl_beta` is zero ([`PgLoss::log_kl`]).
 //! * **Normalisation** ([`LossAgg`]): `SeqMean` divides each sequence's token terms by its own supervised-token
-//!   count (GRPO as published: needs a batch of one sequence); `TokenSum` divides every token of an optimiser step by
-//!   the step's mean count per micro-step, so all tokens weigh the same; `ConstantLength(n)` divides each sequence's
+//!   count (GRPO as published) and averages over the step's sequences, whichever micro-batch holds them; `TokenSum`
+//!   divides every token of an optimiser step by the step's mean count per micro-step, so all tokens weigh the same; `ConstantLength(n)` divides each sequence's
 //!   sum by the constant `n` and averages over the sequences (Dr. GRPO), so neither a sequence's own length nor its
 //!   step's token count rescales a token's gradient.
 //! * **Advantages** are computed when the run opens, per group, from the rewards of the group's rollouts that reached
@@ -94,7 +94,7 @@ use super::grpo_term::ClipBand;
 use super::onpolicy_distill::{sequence_advantages, token_advantage, DistillEstimator};
 use super::numerics::{NumericsAccumulator, NumericsBounds, NumericsReport};
 use super::pg_loss::{gradient_scan, Estimator, GuardVerdict, PgLoss, StepGuard};
-use super::pg_batch::{install_sampler_ids, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, has_adapters, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, StartPolicy};
+use super::pg_batch::{install_sampler_ids, sequence_mean_scale, slot_width, SamplerSupport, SamplerTop, adapters_can_be_disabled, backward_weighted_lp, has_adapters, weigh, with_adapters_disabled, BatchTerms, PgBatch, PgSpec, StartPolicy};
 use super::score_cache::{ExampleScores, ScoreCache, TokenAdvantages};
 
 /// The policy the KL term keeps the trained policy close to.
@@ -794,11 +794,14 @@ struct Laid {
     /// The support each policy position's target was drawn from (`[bs * bl * k]` ids, `[bs * bl]` the sampler's
     /// log-probability within it, NaN where none), when the records carry supports.
     support: Option<(usize, Vec<u32>, Vec<f32>)>,
+    /// Each supervised position's share of its row's terms under [`LossAgg::SeqMean`]: one over the row's own count of
+    /// supervised positions, so a row weighs the same whatever its length and whichever micro-batch holds it.
+    scale: Option<Vec<f32>>,
 }
 
 impl Laid {
     fn batch(&self) -> PgBatch<'_> {
-        PgBatch { targets: &self.targets, old_lp: &self.old_lp, ref_lp: self.has_ref.then_some(&self.ref_lp[..]), advantage: &self.advantage, is_weight: self.is_weight.as_deref(), top: self.top.as_ref().map(|(k, ids, logprobs)| SamplerTop { k: *k, ids, logprobs }), support: self.support.as_ref().map(|(k, ids, logprobs)| SamplerSupport { k: *k, ids, logprobs }), scale: None }
+        PgBatch { targets: &self.targets, old_lp: &self.old_lp, ref_lp: self.has_ref.then_some(&self.ref_lp[..]), advantage: &self.advantage, is_weight: self.is_weight.as_deref(), top: self.top.as_ref().map(|(k, ids, logprobs)| SamplerTop { k: *k, ids, logprobs }), support: self.support.as_ref().map(|(k, ids, logprobs)| SamplerSupport { k: *k, ids, logprobs }), scale: self.scale.as_deref() }
     }
 }
 
@@ -822,6 +825,7 @@ impl StepAccumulator {
         let mut sum = BatchTerms::default();
         for t in &acc.terms {
             sum.loss += t.loss;
+            sum.unscaled_loss += t.unscaled_loss;
             sum.supervised += t.supervised;
             sum.policy_tokens += t.policy_tokens;
             sum.clipped += t.clipped;
@@ -847,7 +851,7 @@ impl StepAccumulator {
             step,
             sequences: acc.sequences,
             tokens: sum.supervised,
-            loss: per_token(sum.loss),
+            loss: per_token(sum.unscaled_loss),
             clip_fraction: if sum.signed_tokens > 0 { sum.clipped as f32 / sum.signed_tokens as f32 } else { 0.0 },
             clip_fraction_high: if sum.signed_tokens > 0 { sum.clipped_high as f32 / sum.signed_tokens as f32 } else { 0.0 },
             clip_fraction_low: if sum.signed_tokens > 0 { sum.clipped_low as f32 / sum.signed_tokens as f32 } else { 0.0 },
@@ -912,14 +916,10 @@ impl ExternalPolicyGradient {
     /// that may carry an advantage). `opts` sizes the batches as the supervised fine-tune sizes them.
     ///
     /// # Errors
-    /// The configuration is invalid; the dataset has no examples or its rollout sidecars disagree with it; a
-    /// sequence-mean objective is asked to train a batch of more than one sequence.
+    /// The configuration is invalid; the dataset has no examples or its rollout sidecars disagree with it.
     pub fn open(dir: &Path, opts: &FitOpts, cfg: PolicyGradientConfig) -> std::io::Result<ExternalPolicyGradient> {
         let invalid = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, why);
         cfg.validate().map_err(invalid)?;
-        if cfg.loss.loss_agg == LossAgg::SeqMean && opts.batch_size != 1 {
-            return Err(invalid(format!("a sequence-mean objective trains one sequence per batch row group, the batch holds {}; use loss_agg TokenSum or a batch of 1", opts.batch_size)));
-        }
         let (train, _val, batch_cfg, _vocab, _itos) = model::load_rollout_dataset(dir, opts)?;
         let tokens = binio::read_tokens_u32(&dir.join("train"))?;
         let starts: Vec<usize> = binio::read_u64_bin(&dir.join("train.ex.bin"))?.into_iter().map(|s| s as usize).collect();
@@ -1060,7 +1060,7 @@ impl ExternalPolicyGradient {
         let (bs, bl) = (self.batch_cfg.batch_size, self.batch_cfg.block_size);
         let has_ref = self.anchors.as_ref().is_some_and(|a| a.wants_reference);
         let corrected = self.cfg.importance.is_on();
-        let mut laid = Laid { tokens: x, targets, picks: picks.to_vec(), old_lp: vec![0.0; bs * bl], ref_lp: vec![0.0; bs * bl], advantage: vec![f32::NAN; bs * bl], is_weight: corrected.then(|| vec![1.0; bs * bl]), has_ref, teacher: Vec::new(), start_lp: vec![None; picks.len()], top: self.rows.top.as_ref().map(|t| (t.k, vec![IGNORE; bs * bl * t.k], vec![f32::NAN; bs * bl * t.k])), support: self.rows.support.as_ref().map(|s| (s.max, vec![IGNORE; bs * bl * s.max], vec![f32::NAN; bs * bl])) };
+        let mut laid = Laid { tokens: x, targets, picks: picks.to_vec(), old_lp: vec![0.0; bs * bl], ref_lp: vec![0.0; bs * bl], advantage: vec![f32::NAN; bs * bl], is_weight: corrected.then(|| vec![1.0; bs * bl]), has_ref, teacher: Vec::new(), start_lp: vec![None; picks.len()], top: self.rows.top.as_ref().map(|t| (t.k, vec![IGNORE; bs * bl * t.k], vec![f32::NAN; bs * bl * t.k])), support: self.rows.support.as_ref().map(|s| (s.max, vec![IGNORE; bs * bl * s.max], vec![f32::NAN; bs * bl])), scale: None };
         for (b, pick) in picks.iter().enumerate() {
             let Some(e) = *pick else { continue };
             let scores = self.cache.get(e).unwrap_or_else(|err| panic!("policy-gradient score cache, example {e}: {err}"));
@@ -1108,6 +1108,7 @@ impl ExternalPolicyGradient {
                 }
             }
         }
+        laid.scale = (self.cfg.loss.loss_agg == LossAgg::SeqMean).then(|| sequence_mean_scale(&laid.targets, bl).0);
         laid
     }
 
@@ -1391,6 +1392,18 @@ impl ExternalPolicyGradient {
         verdict
     }
 
+    /// The divisor of one micro-batch of a step of `micro_batches` that holds `step_supervised` supervised positions;
+    /// the loop then divides the accumulated gradient by `micro_batches`. A sequence mean has weighted each row's
+    /// positions by one over its own count ([`Laid::scale`]), so a micro-batch of `rows` rows divides by `rows`,
+    /// and the step averages its rows however they are split into micro-batches.
+    fn denominator(&self, step_supervised: usize, micro_batches: usize) -> Option<f32> {
+        let rows = self.batch_cfg.batch_size;
+        match self.cfg.loss.loss_agg {
+            LossAgg::SeqMean => Some(rows as f32),
+            agg => agg.denominator(rows, step_supervised, micro_batches),
+        }
+    }
+
     fn draw(&mut self) -> Vec<Option<usize>> {
         let order = self.order.as_mut().expect("Objective::begin positions the order before the first step");
         (0..self.batch_cfg.batch_size).map(|_| Some(self.rows.eligible[order.next()])).collect()
@@ -1588,7 +1601,7 @@ impl<M: Model> Objective<M> for ExternalPolicyGradient {
         let objectives = training::objectives(model);
         let slots = if slot_width(&batch, &spec) > 0 { objectives.batch_sparse_target_logprobs() } else { None };
         let (_, terms) = weigh(&objectives.batch_token_logprobs(), slots.as_deref(), &batch, &spec);
-        terms.normalised_loss(self.cfg.loss.loss_agg.denominator(self.batch_cfg.batch_size, terms.supervised, 1))
+        terms.normalised_loss(self.denominator(terms.supervised, 1))
     }
 
     fn step_log(&self) -> Option<String> {

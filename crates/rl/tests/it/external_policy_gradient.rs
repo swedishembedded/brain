@@ -407,10 +407,12 @@ fn a_mistaken_configuration_is_refused_before_anything_trains() {
         let err = ExternalPolicyGradient::open(dir.path(), &run, bad).err().expect("refused");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{err}");
     }
+    // Every aggregation takes a micro-batch of several rows: a sequence mean weighs each row by its own count.
     let wide = FitOpts { batch_size: 2, ..run.clone() };
-    let err = ExternalPolicyGradient::open(dir.path(), &wide, PolicyGradientConfig { behaviour: BehaviourSource::StartOfRunProxy, ..Default::default() }).err().expect("a sequence mean needs one sequence per batch");
-    assert!(err.to_string().contains("TokenSum"), "{err}");
-    assert!(ExternalPolicyGradient::open(dir.path(), &wide, PolicyGradientConfig { loss: PgLoss { loss_agg: LossAgg::TokenSum, ..PgLoss::RECORDED }, behaviour: BehaviourSource::StartOfRunProxy, ..Default::default() }).is_ok());
+    for agg in [LossAgg::SeqMean, LossAgg::TokenSum, LossAgg::ConstantLength(4)] {
+        let cfg = PolicyGradientConfig { loss: PgLoss { loss_agg: agg, ..PgLoss::RECORDED }, behaviour: BehaviourSource::StartOfRunProxy, ..Default::default() };
+        assert!(ExternalPolicyGradient::open(dir.path(), &wide, cfg).is_ok(), "{agg:?}");
+    }
 }
 
 #[test]

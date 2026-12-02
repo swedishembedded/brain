@@ -126,6 +126,22 @@ pub struct PgBatch<'a> {
     pub scale: Option<&'a [f32]>,
 }
 
+/// The [`PgBatch::scale`] of a per-sequence mean ([`super::grpo::LossAgg::SeqMean`]) over a batch whose rows are `block`
+/// positions: every supervised position of a row takes one over the row's count of them, and a row with none is
+/// not a sequence. Returns the scale and the number of sequences.
+pub fn sequence_mean_scale(targets: &[u32], block: usize) -> (Vec<f32>, usize) {
+    let mut scale = vec![0.0f32; targets.len()];
+    let mut sequences = 0;
+    for (row, chunk) in targets.chunks(block).zip(scale.chunks_mut(block)) {
+        let n = row.iter().filter(|&&t| t != IGNORE).count();
+        if n > 0 {
+            sequences += 1;
+            chunk.iter_mut().zip(row).filter(|(_, &t)| t != IGNORE).for_each(|(s, _)| *s = 1.0 / n as f32);
+        }
+    }
+    (scale, sequences)
+}
+
 /// The extra-target slots per position a batch takes under `spec`: the sampler's top-K under the score-centred
 /// estimator, the widest support where the batch carries supports (a position's slots are its support's ids when it
 /// has one, its top-K ids otherwise); `0` when it takes none.
@@ -160,6 +176,9 @@ pub struct BatchTerms {
     /// The sum of the token losses (the negative surrogate, plus the KL term, plus the cross-entropy of imitation
     /// tokens).
     pub loss: f32,
+    /// [`Self::loss`] before a per-sequence mean ([`PgBatch::scale`]) weighed each position: the plain sum of the token
+    /// losses, whose mean per supervised token is what a step reports.
+    pub unscaled_loss: f32,
     pub supervised: usize,
     /// Tokens trained by the policy-gradient term (those with an advantage).
     pub policy_tokens: usize,
@@ -217,6 +236,7 @@ impl Default for BatchTerms {
     fn default() -> BatchTerms {
         BatchTerms {
             loss: 0.0,
+            unscaled_loss: 0.0,
             supervised: 0,
             policy_tokens: 0,
             clipped: 0,
@@ -275,6 +295,7 @@ pub fn weigh(new_lp: &[f32], new_slots: Option<&[f32]>, batch: &PgBatch<'_>, spe
         if advantage.is_nan() {
             weights[i] = scale.unwrap_or(1.0);
             terms.loss -= scale.unwrap_or(1.0) * new_lp[i];
+            terms.unscaled_loss -= new_lp[i];
             terms.imitation_tokens += 1;
             continue;
         }
@@ -337,6 +358,7 @@ pub fn weigh(new_lp: &[f32], new_slots: Option<&[f32]>, batch: &PgBatch<'_>, spe
             };
             extra[row.start..row.start + coefs.len()].copy_from_slice(&coefs);
         }
+        terms.unscaled_loss += terms.loss - loss_before;
         if let Some(scale) = scale {
             weights[i] *= scale;
             terms.loss = loss_before + scale * (terms.loss - loss_before);
