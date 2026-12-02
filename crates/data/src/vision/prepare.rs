@@ -205,6 +205,31 @@ pub fn scene(img: &RgbImage, objects: &[Object], size: u32, aug: Option<(&SceneA
     Ok(Scene { chw, boxes, canvas_to_src })
 }
 
+/// A line framed the way a detector reports it: the axis-aligned box around
+/// its corners, each side off by the detector's own localisation error. A
+/// recognizer that reads detections is handed such boxes and never the
+/// annotated corners, so it has to have trained on them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxFraming {
+    /// The share of lines framed this way; the rest keep their annotated corners.
+    pub share: f32,
+    /// Each side of the box moves outward by its own draw, uniform in
+    /// `[lo, hi]` box heights (negative moves it inward).
+    pub slack: (f32, f32),
+}
+
+impl BoxFraming {
+    pub const NEVER: BoxFraming = BoxFraming { share: 0.0, slack: (0.0, 0.0) };
+
+    /// The corners of the box around `corners`, each side moved by its slack.
+    fn frame(&self, corners: &[[f64; 2]; 4], rng: &mut Rng) -> [[f64; 2]; 4] {
+        let [x, y, w, h] = enclosing_box(&corners.map(|p| (p[0], p[1])));
+        let mut side = || (self.slack.0 as f64 + rng.next_f64() * (self.slack.1 - self.slack.0) as f64) * h;
+        let (left, top, right, bottom) = (x - side(), y - side(), x + w + side(), y + h + side());
+        [[left, top], [right, top], [right, bottom], [left, bottom]]
+    }
+}
+
 /// Geometric augmentation of a text-line crop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineAugment {
@@ -212,6 +237,8 @@ pub struct LineAugment {
     pub corner_jitter: f32,
     /// Extra margin, uniform in `[lo, hi]` line heights, around the corners.
     pub margin: (f32, f32),
+    /// The lines framed as a detector would report them.
+    pub detected: BoxFraming,
     pub photometric: Photometric,
 }
 
@@ -221,7 +248,20 @@ impl LineAugment {
     /// augmentation, 2000 steps) to 47% (6000 steps), its errors on the first
     /// and last characters. Lines take milder perturbations, and never a
     /// margin that lets jitter cut an edge character.
-    pub const DEFAULT: LineAugment = LineAugment { corner_jitter: 0.015, margin: (0.04, 0.14), photometric: Photometric::LINE };
+    ///
+    /// Measured: a recognizer trained on annotated corners alone read 145 of
+    /// 195 rendered plates from their corners and 34 from the boxes around
+    /// them, and 72 of 114 photographed ones from their annotated boxes but
+    /// 11 once those grew a fifth of a line height above and below. A
+    /// YOLOv8n's boxes sat up to a quarter of a line height outside the
+    /// annotated ones on each side (10th to 90th percentile -0.01 to 0.25 on
+    /// photographs). Half the lines are therefore framed as detected, with
+    /// that slack: at the same data, seed and 1500 steps an lcnet then read
+    /// 106 of the 195 from their boxes instead of 3, and 78% instead of 14%
+    /// of held-out photographed lines, whose framing rendered lines never
+    /// match exactly.
+    pub const DEFAULT: LineAugment =
+        LineAugment { corner_jitter: 0.015, margin: (0.04, 0.14), detected: BoxFraming { share: 0.5, slack: (-0.05, 0.25) }, photometric: Photometric::LINE };
 }
 
 /// The fixed margin a line is cut with when it is not augmented: the middle
@@ -231,8 +271,13 @@ pub const LINE_MARGIN: f32 = 0.09;
 
 /// The quadrilateral `corners` (clockwise from top-left), grown by `margin`
 /// line heights on every side, rectified into a `w x h` CHW `[0, 1]` crop.
-pub fn line(img: &RgbImage, corners: &[[f32; 2]; 4], w: u32, h: u32, aug: Option<(&LineAugment, &mut Rng)>) -> Result<Vec<f32>, String> {
-    let c: Vec<[f64; 2]> = corners.iter().map(|p| [p[0] as f64, p[1] as f64]).collect();
+pub fn line(img: &RgbImage, corners: &[[f32; 2]; 4], w: u32, h: u32, mut aug: Option<(&LineAugment, &mut Rng)>) -> Result<Vec<f32>, String> {
+    let mut c = corners.map(|p| [p[0] as f64, p[1] as f64]);
+    if let Some((a, rng)) = aug.as_mut() {
+        if rng.next_f32() < a.detected.share {
+            c = a.detected.frame(&c, rng);
+        }
+    }
     let height = ((dist(c[0], c[3]) + dist(c[1], c[2])) / 2.0).max(1.0);
     let margin = match &aug {
         Some((a, _)) => a.margin.0 as f64,
@@ -401,6 +446,37 @@ mod tests {
         let centre_band: f32 = (4..12).flat_map(|y| (8..56).map(move |x| y * 64 + x)).map(|i| crop[i]).sum::<f32>() / (8.0 * 48.0);
         assert!(centre_band > 0.95, "{centre_band}");
         assert_eq!(crop.len(), 3 * plane);
+    }
+
+    /// A recognizer behind a detector is handed the detector's box, never the
+    /// annotated corners: a training line framed as detected is cut from the
+    /// axis-aligned box around its corners, each side with its own slack.
+    #[test]
+    fn a_line_framed_as_detected_is_cut_from_the_box_around_its_corners() {
+        // A white parallelogram on black whose right edge sits 20 px above its left.
+        let quad = [[20.0f32, 40.0], [100.0, 20.0], [100.0, 50.0], [20.0, 70.0]];
+        let img = RgbImage::from_fn(120, 90, |x, y| {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let top = 40.0 - (fx - 20.0) * 20.0 / 80.0;
+            image::Rgb(if fx > 20.0 && fx < 100.0 && fy > top && fy < top + 30.0 { [255, 255, 255] } else { [0, 0, 0] })
+        });
+        let still = LineAugment { corner_jitter: 0.0, margin: (0.0, 0.0), detected: BoxFraming::NEVER, photometric: Photometric::NONE };
+        let (w, h) = (64u32, 16u32);
+        let at = |crop: &[f32], x: u32, y: u32| crop[(y * w + x) as usize];
+        let annotated = line(&img, &quad, w, h, Some((&still, &mut Rng::new(1)))).unwrap();
+        assert!(annotated.iter().all(|&v| v > 0.9), "the annotated corners rectify the tilt away");
+        // The box around the corners is 80 x 50: the tilt stays, so the top-left
+        // and bottom-right corners of the crop are background.
+        let boxed = LineAugment { detected: BoxFraming { share: 1.0, slack: (0.0, 0.0) }, ..still.clone() };
+        let detected = line(&img, &quad, w, h, Some((&boxed, &mut Rng::new(1)))).unwrap();
+        assert!(at(&detected, 2, 1) < 0.1 && at(&detected, w - 3, h - 2) < 0.1, "the detector's box keeps the tilt");
+        assert!(at(&detected, w - 3, 1) > 0.9 && at(&detected, 2, h - 2) > 0.9);
+        // Slack of one box height on every side: the 80 x 50 box becomes 180 x 150,
+        // the parallelogram a band in the middle third of the crop's rows.
+        let loose = LineAugment { detected: BoxFraming { share: 1.0, slack: (1.0, 1.0) }, ..still };
+        let slack = line(&img, &quad, w, h, Some((&loose, &mut Rng::new(1)))).unwrap();
+        assert!((0..w).all(|x| at(&slack, x, 1) < 0.6 && at(&slack, x, h - 2) < 0.6), "slack rows are not the line");
+        assert!(at(&slack, w / 2, h / 2) > 0.9);
     }
 
     #[test]

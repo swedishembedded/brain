@@ -23,4 +23,4 @@ pub mod shard;
 pub use geometry::Homography;
 pub use loader::{epoch_order, Item, Prepare, Stream, StreamOptions};
 pub use manifest::{Dataset, Header, Object, Sample, Split, SCHEMA};
-pub use prepare::{decode, line, scene, Charset, LineAugment, Photometric, Scene, SceneAugment};
+pub use prepare::{decode, line, scene, BoxFraming, Charset, LineAugment, Photometric, Scene, SceneAugment};
