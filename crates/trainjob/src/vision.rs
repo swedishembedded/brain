@@ -37,6 +37,10 @@ pub const DETECTOR: &str = "detector_train";
 pub const EVAL: &str = "vision_eval";
 /// The predictions file `vision_eval` publishes.
 pub const PREDICTIONS_FILE: &str = "predictions.jsonl";
+/// Reading the text lines of a split with a recognizer alone, all by digest.
+pub const RECOGNIZER_EVAL: &str = "recognizer_eval";
+/// The readings file `recognizer_eval` publishes.
+pub const READINGS_FILE: &str = "readings.jsonl";
 /// The device bytes a run of `kind` reserves: its batch's input in fp32 times a
 /// factor for the activations, gradients and optimizer state the network
 /// keeps per input element (measured: a crnn at 128 x 48 x 192 holds ~4.3 GiB,
@@ -98,6 +102,7 @@ pub fn spec(kind: Kind) -> ActionSpec {
     spec.params.retain(|p| p.name != "data" && p.name != "save");
     spec.param(ParamSpec::new("dataset_digest", ParamType::Str, "the vision.shard/v1 file (`brain data vision pack`), as a blake3 digest of the server's artifact store").required())
         .param(ParamSpec::new("base", ParamType::Str, "continue from this model in the server's model store (`<vendor>/<repo>`); fresh weights when not given"))
+        .param(ParamSpec::new("start_digest", ParamType::Str, "continue from this checkpoint file (a model.safetensors an earlier job returned), as a digest; not with base"))
         .param(ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)"))
 }
 
@@ -106,6 +111,8 @@ pub fn spec(kind: Kind) -> ActionSpec {
 pub struct Sources {
     pub dataset: Digest,
     pub base: Option<String>,
+    /// A checkpoint file to continue from, by digest.
+    pub start: Option<Digest>,
     pub install_as: Option<String>,
 }
 
@@ -125,7 +132,11 @@ impl Sources {
         if let Some(name) = &install_as {
             check_install_name(name)?;
         }
-        Ok(Sources { dataset, base, install_as })
+        let start = inv.get_str("start_digest").map(|d| Digest::parse(&d).map_err(|e| format!("{action}: start_digest: {e}"))).transpose()?;
+        if start.is_some() && base.is_some() {
+            return Err(format!("{action}: name the starting point once: base or start_digest"));
+        }
+        Ok(Sources { dataset, base, start, install_as })
     }
 }
 
@@ -146,8 +157,13 @@ fn base_checkpoint(models_dir: Option<&Path>, reference: &str, family: &str, act
 pub fn run(kind: Kind, env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
     let action = kind.action();
     let sources = Sources::from_invocation(kind, inv)?;
-    let base = sources.base.as_deref().map(|b| base_checkpoint(env.models_dir.as_deref(), b, kind.family(), action)).transpose()?;
+    let mut base = sources.base.as_deref().map(|b| base_checkpoint(env.models_dir.as_deref(), b, kind.family(), action)).transpose()?;
     let work = Workdir::create(env)?;
+    if let Some(start) = sources.start {
+        let path = work.path().join("start.safetensors");
+        bring(&Source::Digest(start), &inv.blobs, env.store.as_ref(), work.staging(), &path)?;
+        base = Some(path);
+    }
     let shard = work.path().join("dataset.vshard");
     bring(&Source::Digest(sources.dataset), &inv.blobs, env.store.as_ref(), work.staging(), &shard)?;
     let out = work.path().join("model");
@@ -183,6 +199,7 @@ pub fn run(kind: Kind, env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(
     report["objective"] = json!(action);
     report["seed"] = json!(seed);
     report["base"] = json!(sources.base);
+    report["start_digest"] = json!(sources.start.map(|d| d.hex()));
     work.ensure_within_quota()?;
     checkpoint_outcome(env, &out, sources.install_as.as_deref(), report)
 }
@@ -235,6 +252,60 @@ pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progres
         .set("images", json!(ds.split(split).len()))
         .set("timing_ms", timing)
         .set("files", json!([{"name": PREDICTIONS_FILE, "digest": digest.hex(), "bytes": bytes}])))
+}
+
+/// `recognizer_eval`: what a recognizer reads of the text lines of a split of
+/// a shard (rectified from their annotated corners), both by digest; the
+/// readings (truth beside prediction, one line each) leave by digest with the
+/// exact-match accuracy and character error rate.
+pub fn recognizer_eval_spec() -> ActionSpec {
+    ActionSpec::new(RECOGNIZER_EVAL, "read every text line of a split of a vision dataset shard with a text recognizer (a checkpoint file by digest): the readings leave by digest, with exact-match accuracy and character error rate").cancellable()
+        .training()
+        .param(ParamSpec::new("dataset_digest", ParamType::Str, "the vision.shard/v1 file, as a digest").required())
+        .param(ParamSpec::new("recognizer_digest", ParamType::Str, "the recognizer checkpoint (its model.safetensors), as a digest").required())
+        .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split read").default(json!("val")))
+        .param(ParamSpec::new("beam", ParamType::Int, "prefix beam width; 1 is greedy").min(1.0).max(64.0).default(json!(1)))
+        .param(ParamSpec::new("batch", ParamType::Int, "lines per forward").min(1.0).max(4096.0).default(json!(64)))
+}
+
+/// The two digests a `recognizer_eval` call names.
+pub fn recognizer_eval_digests(inv: &Invocation) -> Result<[Digest; 2], String> {
+    let d = |name: &str| -> Result<Digest, String> {
+        let text = inv.get_str(name).ok_or_else(|| format!("{RECOGNIZER_EVAL}: {name} is required"))?;
+        Digest::parse(&text).map_err(|e| format!("{RECOGNIZER_EVAL}: {name}: {e}"))
+    };
+    if let Some(blob) = inv.blobs.keys().next() {
+        return Err(format!("{RECOGNIZER_EVAL}: the input blob \"{blob}\" is not an input of this action"));
+    }
+    Ok([d("dataset_digest")?, d("recognizer_digest")?])
+}
+
+pub fn run_recognizer_eval(env: &JobEnv, inv: &Invocation) -> ActionResult {
+    let [dataset, recognizer] = recognizer_eval_digests(inv)?;
+    let store = env.store.as_ref().ok_or_else(|| format!("{RECOGNIZER_EVAL}: this server has no artifact store"))?;
+    let split = data::vision::Split::parse(&inv.get_str("split").unwrap_or_else(|| "val".into()))?;
+    let beam = inv.get_i64("beam").unwrap_or(1).max(1) as usize;
+    let batch = inv.get_i64("batch").unwrap_or(64).max(1) as u32;
+    let work = Workdir::create(env)?;
+    let (shard, weights) = (work.path().join("dataset.vshard"), work.path().join("recognizer.safetensors"));
+    bring(&Source::Digest(dataset), &inv.blobs, Some(store), work.staging(), &shard)?;
+    bring(&Source::Digest(recognizer), &inv.blobs, Some(store), work.staging(), &weights)?;
+    let ds = data::vision::Dataset::open(&shard)?;
+    let model = textrec::TextRec::load(textrec::model::device(), weights.to_str().ok_or("work directory is not UTF-8")?, batch, false)?;
+    let (score, readings) = textrec::train::evaluate(&model, &ds, split, beam)?;
+    let out = work.path().join(READINGS_FILE);
+    let mut text = String::new();
+    for r in &readings {
+        text += &serde_json::to_string(r).map_err(|e| e.to_string())?;
+        text.push('\n');
+    }
+    std::fs::write(&out, text).map_err(|e| format!("{RECOGNIZER_EVAL}: {e}"))?;
+    let (digest, bytes) = store.publish(&out).map_err(|e| format!("{RECOGNIZER_EVAL}: publishing the readings: {e}"))?;
+    work.ensure_within_quota()?;
+    Ok(capability::Outcome::new()
+        .set("status", json!("completed"))
+        .set("score", serde_json::to_value(&score).map_err(|e| e.to_string())?)
+        .set("files", json!([{"name": READINGS_FILE, "digest": digest.hex(), "bytes": bytes}])))
 }
 
 #[cfg(test)]

@@ -62,6 +62,14 @@ fn a_recognizer_and_a_detector_train_from_a_shard_by_digest_and_leave_by_digest(
     assert_eq!(line["id"], "l3");
     assert!(line["objects"].is_array() && line["timing_ms"]["total"].as_f64().unwrap() > 0.0, "{line}");
     assert!(eval.outputs["timing_ms"]["total"]["p50"].is_number());
+
+    // The recognizer alone reads the val lines; a fine-tune continues from its checkpoint by digest.
+    let read = run(&rig, "recognizer_eval", json!({"dataset_digest": digest.hex(), "recognizer_digest": weights(&rec), "split": "val"})).unwrap();
+    assert_eq!(read.outputs["score"]["lines"], 1, "{:?}", read.outputs);
+    assert_eq!(read.outputs["files"][0]["name"], "readings.jsonl");
+    let tuned = run(&rig, "recognizer_train", json!({"dataset_digest": digest.hex(), "start_digest": weights(&rec), "steps": 1, "batch": 2, "eval_every": 0, "workers": 1})).unwrap();
+    assert_eq!(tuned.outputs["start_digest"], weights(&rec));
+    assert_eq!(tuned.outputs["arch"], "lcnet", "a continued run keeps the checkpoint's architecture");
 }
 
 /// (That no host path is a param of either action is the specs' own unit test; the HTTP door refuses an
