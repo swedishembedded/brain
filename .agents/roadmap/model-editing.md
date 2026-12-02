@@ -201,6 +201,24 @@ steps and holds at 0.74): all six facts hold on Qwen3-4B, efficacy 100%,
 paraphrase 57% (43% at bf16), neighbourhood 100% (and at bf16); search 3284 s
 (396 passes), solve 290 s, moments reused.
 
+**Neighbourhood metric changed (2026-12-02).** "Kept" was whether a neighbour's
+target stayed on the same side of one half; real neighbours of Qwen3-0.6B sit
+at 0.48-0.51, so a move of 0.03 flipped them. A neighbour now counts as kept
+when its target's log-probability moved by at most 0.1 (`NEIGHBOUR_TOLERANCE`).
+Recomputed from the saved reports: the six-fact 0.6B edit 100% (largest move
+0.05), the sample 100% (0.07), all six facts on 4B 83% (one neighbour moved
+0.15), the replace/erase runs 50% (Seoul and Beijing move up to 1.36 and 0.86
+with and without `keep`). The tables above keep the old rule's numbers.
+
+Scale, Qwen3-0.6B, synthetic invented companies (a city, a country, a chief
+executive, a founding year; two phrasings and a held-out paraphrase each):
+10 associations, 16 rows per batch: efficacy 100%, paraphrase 40%,
+neighbourhood kept 100% (largest move 0.01), search 1152 s (638 passes). At 64
+rows: search 818 s (162 passes), one association's search did not converge in
+80 steps (efficacy 90%), largest neighbour move 0.11 (90% kept). 100
+associations at 16 rows would take about three hours of search on one P40; the
+search's cost per association is the scale limit, not the solve.
+
 Donor round trip on Qwen3-0.6B (CPU backend): the six-fact edit folded into
 the base with `brain edit --fold` (a standalone checkpoint), then
 `brain edit Qwen/Qwen3-0.6B --donor <that checkpoint> --rank 12`: the patch
