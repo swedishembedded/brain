@@ -470,10 +470,10 @@ regression will.
 
 **Kernel-variant A/B switches** (force the naive/reference kernel instead of
 the selector's normal choice, for isolating a regression to one variant):
-`BRAIN_CONV_GEMM`, `BRAIN_CONV_GEMM_MIN`, `BRAIN_NAIVE_CONV`, `BRAIN_TILED_CONV`,
-`BRAIN_GLMDSA_NAIVE_MM`, `BRAIN_GPT2_NAIVE_MM`, `BRAIN_GPT2_REG1`,
-`BRAIN_LFM2_NAIVE_MM`, `BRAIN_QWEN_NAIVE_MM`; the
-selection switches are brain flags: `--no-cpu-fast-paths` (the CPU backend keeps
+`vision::set_conv_as_gemm` (the YOLO-style dense conv as im2col + GEMM or direct);
+the selection switches are brain flags: `--naive-gemm` (every size-adaptive GEMM
+picker, `model::block::pick_gemm`, stays on the naive kernel; in a test
+`gpu_core::select::set_naive_gemm`), `--no-cpu-fast-paths` (the CPU backend keeps
 every kernel on the shape-independent JIT; `backend_cpu::CpuBackend::with_options`
 for one backend), `--checked-kernels`, `--gpu-validation off|on|gpu`, `--no-kernel-upgrade`, `--no-coop-ln`,
 `--no-coop-gradnorm`, `--conv1d-gemm auto|off|force` (`off` pins the 1D

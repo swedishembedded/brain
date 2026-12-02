@@ -404,7 +404,7 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
 /// over `backend_api::select::candidates`, whose `GEMM_TILE_MIN_ROWS`/
 /// `GEMM_TILE_MIN_COLS` carry the measured P40 crossover this used to restate
 /// here) - same math either way (parity gated by `tests/backend_parity` +
-/// gradcheck), so this only changes speed. `BRAIN_QWEN_NAIVE_MM=1` forces the
+/// gradcheck), so this only changes speed. `--naive-gemm` forces the
 /// naive kernel.
 ///
 /// B7: the seven per-layer linears (attention q/k/v/o, SwiGLU gate/up/down)
@@ -420,13 +420,12 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
 /// regression for zero benefit. Embedding/LM-head dispatch is explicitly
 /// listed as still-legitimately-manual in B7's own scope.
 fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_QWEN_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
     // `matmul_reg3` = `matmul_reg2` with the shared-memory bank conflicts
     // removed: identical tiling and identical K accumulation order, therefore
     // BIT-IDENTICAL output (measured max_abs 0.0), and measurably faster on the
     // FLUX.2 text encoder's prefill shapes (196 GEMMs at 512 tokens).
     // Same dispatch geometry, and the CPU backend routes both to one AVX2 GEMM.
-    block::pick_gemm(m, n, MATMUL, MATMUL_REG3, naive)
+    block::pick_gemm(m, n, MATMUL, MATMUL_REG3, false)
 }
 
 /// Storage-binding offset alignment, in f32 words. WebGPU's
@@ -498,7 +497,7 @@ struct NativeLsa {
 
 /// Backward GEMM pickers: tiled `matmul_{dx,dw}_reg` (bit-identical to naive, and a large fraction of the card's
 /// fp32 peak) once both output dims fill a 128-tile, else naive. Small LoRA-rank matmuls fall back automatically.
-/// `BRAIN_QWEN_NAIVE_MM=1` forces naive.
+/// `--naive-gemm` forces naive.
 fn dx_kernel_bw(m: u32, k: u32) -> (usize, gpu_core::Dispatch) {
     dx_kernel_among(MATMUL_DX, MATMUL_DX_REG, m, k)
 }
@@ -506,12 +505,10 @@ fn dx_kernel_bw(m: u32, k: u32) -> (usize, gpu_core::Dispatch) {
 /// `naive` and register-tiled (`reg`) kernels: the tile wherever the shape
 /// fills one.
 fn dx_kernel_among(naive_kernel: usize, reg_kernel: usize, m: u32, k: u32) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_QWEN_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    block::pick_gemm(m as usize, k as usize, naive_kernel, reg_kernel, naive)
+    block::pick_gemm(m as usize, k as usize, naive_kernel, reg_kernel, false)
 }
 fn dw_kernel_bw(nrows: u32, k: u32) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_QWEN_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    block::pick_gemm(nrows as usize, k as usize, MATMUL_DW, MATMUL_DW_REG, naive)
+    block::pick_gemm(nrows as usize, k as usize, MATMUL_DW, MATMUL_DW_REG, false)
 }
 
 

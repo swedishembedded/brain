@@ -847,6 +847,21 @@ static NO_COOP_GRADNORM: AtomicBool = AtomicBool::new(false);
 /// 0: the measured threshold decides; 1: the direct kernels; 2: the GEMM lowering.
 static CONV1D_GEMM: AtomicU8 = AtomicU8::new(0);
 static NO_AUTOTUNE: AtomicBool = AtomicBool::new(false);
+static NAIVE_GEMM: AtomicBool = AtomicBool::new(false);
+
+/// Whether the model crates' size-adaptive forward and backward GEMM pickers (`model::block::pick_gemm`) stay on the
+/// naive one-thread-per-output kernel whatever the shape (`true`; the CLI's `--naive-gemm`) or take the register-tiled
+/// one where the shape fills a tile (`false`, the default). The tiled kernels are bit-identical to the naive ones, so
+/// this only changes speed: the A/B switch the tile's speedup was measured with, and the fallback if a driver ever
+/// mishandles the tile. The application sets it before it builds a model. Never read from the environment.
+pub fn set_naive_gemm(on: bool) {
+    NAIVE_GEMM.store(on, Ordering::Relaxed);
+}
+
+/// Whether the GEMM pickers are held on the naive kernel ([`set_naive_gemm`]).
+pub fn naive_gemm() -> bool {
+    NAIVE_GEMM.load(Ordering::Relaxed)
+}
 
 /// Whether LayerNorm may take the cooperative kernels (`true`, the default) or stays on the per-element ones (`false`;
 /// the CLI's `--no-coop-ln`): the A/B switch the end-to-end speedup was measured with, and the fallback if a driver ever

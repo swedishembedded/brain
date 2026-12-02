@@ -3911,7 +3911,7 @@ pub fn gemm_tile(m: u32, n: u32, caps: &DeviceCaps) -> GemmTile {
 }
 
 pub fn pick_gemm(m: usize, n: usize, naive: usize, reg2: usize, force_naive: bool) -> (usize, gpu_core::Dispatch) {
-    if force_naive {
+    if force_naive || select::naive_gemm() {
         return (naive, gpu_core::Dispatch::Threads((m * n) as u32));
     }
     let shape = select::OpShape { m: m as u32, n: n as u32, k: 0, dtype: select::Dtype::F32 };

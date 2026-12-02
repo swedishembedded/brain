@@ -276,14 +276,7 @@ crates/flybody/tests/it/motor_map.rs	BRAIN_CONNECTOME_DIR
 crates/flybody/tests/it/scene.rs	BRAIN_FLYBODY_FRUITFLY_XML
 crates/gemma4/tests/it/int8_compute_real.rs	BRAIN_GEMMA4_FULL_PARITY
 crates/gemma4/tests/it/int8_compute_real.rs	BRAIN_GEMMA4_GGUF
-crates/glmdsa/src/model.rs	BRAIN_GLMDSA_NAIVE_MM
-crates/glmdsa/tests/reg3_parity.rs	BRAIN_GLMDSA_NAIVE_MM
-crates/gpt2/src/model.rs	BRAIN_GPT2_NAIVE_MM
-crates/gpt2/src/model.rs	BRAIN_GPT2_REG1
 crates/gpt2/tests/bench_forward_p40.rs	BRAIN_BENCH_REPS
-crates/gpt2/tests/bench_forward_p40.rs	BRAIN_GPT2_NAIVE_MM
-crates/gpt2/tests/bench_train_p40.rs	BRAIN_GPT2_NAIVE_MM
-crates/gpt2/tests/cpu_reg_parity.rs	BRAIN_GPT2_NAIVE_MM
 crates/gpt2/tests/it/dp_parity.rs	SHARD_TEST_GPUS
 crates/gpt2/tests/it/shard_parity.rs	SHARD_TEST_GPUS
 crates/gpu-core/tests/it/ambient_device.rs	BRAIN_BACKEND
@@ -326,7 +319,6 @@ crates/kronos/tests/kvcache_parity.rs	BRAIN_KRONOS_TOKENIZER
 crates/kronos/tests/kvcache_parity.rs	KRONOS_PARITY_DIR
 crates/kronos/tests/parity.rs	BRAIN_KRONOS_DECODER
 crates/kronos/tests/parity.rs	BRAIN_KRONOS_TOKENIZER
-crates/lfm2/src/model.rs	BRAIN_LFM2_NAIVE_MM
 crates/lfm2/tests/it/parity.rs	<env_var>
 crates/lfm2/tests/it/parity.rs	BRAIN_LFM25_230M
 crates/lfm2/tests/it/parity.rs	BRAIN_LFM25_350M
@@ -412,8 +404,6 @@ crates/perf/src/env.rs	<f>
 crates/pulid/tests/it/parity.rs	<var>
 crates/pulid/tests/it/parity.rs	BRAIN_FLUX1_TRANSFORMER
 crates/pulid/tests/it/parity.rs	BRAIN_PULID
-crates/qwen3/src/model.rs	BRAIN_QWEN_NAIVE_MM
-crates/qwen3/tests/bench_train_p40.rs	BRAIN_QWEN_NAIVE_MM
 crates/qwen3/tests/it/deepseek_gguf_parity.rs	DEEPSEEK_CODER_GGUF_DIR
 crates/qwen3/tests/it/dp_parity.rs	SHARD_TEST_GPUS
 crates/qwen3/tests/it/encoder_parity.rs	BRAIN_QWEN3_4B
@@ -619,10 +609,6 @@ crates/vae/tests/it/flux2_parity.rs	BRAIN_FLUX2_VAE
 crates/vae/tests/it/sdxl_decode_parity.rs	BRAIN_SDXL
 crates/vae/tests/it/sdxl_decode_parity.rs	BRAIN_TESTDATA
 crates/vae/tests/it/tiled_parity.rs	BRAIN_FLUX2_VAE
-crates/vision/src/blocks.rs	BRAIN_CONV_GEMM
-crates/vision/src/blocks.rs	BRAIN_CONV_GEMM_MIN
-crates/vision/src/blocks.rs	BRAIN_NAIVE_CONV
-crates/vision/src/blocks.rs	BRAIN_TILED_CONV
 crates/vqgan/tests/it/parity.rs	BRAIN_VQGAN_DEVICE
 crates/vqgan/tests/it/parity.rs	BRAIN_VQGAN_WEIGHTS
 crates/vulkan/tests/peak_flops.rs	BRAIN_VK_NDEV
@@ -648,7 +634,6 @@ crates/worldmirror2/tests/it/t17_resize_parity.rs	WM_RESIZE_GOLDEN
 crates/worldmirror2/tests/it/t1_t2_encode.rs	MIRROR_CKPT
 crates/worldmirror2/tests/it/t3_dpt_tiny.rs	MIRROR_DPT_TINY
 crates/worldmirror2/tests/it/t6_pos_interp.rs	MIRROR_BICUBIC_REFS
-crates/yolov8/tests/bench_forward_p40.rs	BRAIN_CONV_GEMM
 crates/yolov8/tests/it/import_real.rs	YOLO_RAW_PT
 crates/yolov8/tests/it/parity.rs	YOLO_PARITY_ACTS
 crates/yolov8/tests/it/parity.rs	YOLO_PARITY_WEIGHTS

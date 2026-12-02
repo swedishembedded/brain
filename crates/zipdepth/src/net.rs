@@ -57,8 +57,7 @@ pub const PIPELINES: &[(&str, &str)] = &[
     // what lets a ReLU model fuse — every dense+BN unit takes conv_act_reg
     // instead of conv2d + bn_eval + leaky_relu (3 full-tensor passes -> 1,
     // an eighth of the input traffic on the GPU). Grouped/dilated units still run
-    // unfused. conv_act/conv_act_tiled are the BRAIN_NAIVE_CONV/
-    // BRAIN_TILED_CONV comparison variants of the same fusion.
+    // unfused.
     ("conv_act", kernels::CONV_ACT),
     ("conv_act_reg", kernels::CONV_ACT_REG),
     ("conv_act_tiled", kernels::CONV_ACT_TILED),

@@ -60,7 +60,7 @@ pub mod plumbing;
 pub mod se;
 
 pub use blocks::{
-    Act, Bottleneck, Conv, ConvNames, ConvSpec, ConvTrSpec, ConvTranspose, CxSpec, CXBlock,
+    set_conv_as_gemm, Act, Bottleneck, Conv, ConvNames, ConvSpec, ConvTrSpec, ConvTranspose, CxSpec, CXBlock,
     AvgPool, LayerNorm2d, Ln2dNames, MaxPool, NameStyle, Norm, PoolSpec, SppfSpec, C2f, PReLU,
     SPPF,
 };

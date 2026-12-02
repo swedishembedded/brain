@@ -115,6 +115,8 @@ const GRAD_SCALE: usize = 27;
 const ADAMW: usize = 28;
 const CLIP_COEF: usize = 29;
 const GRAD_SCALE_BUF: usize = 30;
+// Slot 31 keeps the non-pipelined `matmul_reg` registered so every index below stays put.
+#[allow(dead_code)]
 const MATMUL_REG: usize = 31;
 const MATMUL_REG3: usize = 32;
 const MATMUL_DX_REG: usize = 33;
@@ -227,17 +229,9 @@ pub const PIPELINES: &[(&str, &str)] = &[
 /// that the naive one-thread-per-output `matmul` is better (a whole tile for a
 /// handful of outputs is mostly masked lanes). Same math either way — parity is
 /// gated in `brain-gpu-core`'s `bench_matmul` and by `gradcheck` — so this only
-/// ever changes speed, never results. `BRAIN_GPT2_NAIVE_MM=1` forces the naive
+/// ever changes speed, never results. `--naive-gemm` forces the naive
 /// kernel (A/B comparison + a fallback if a driver ever mishandles the tile).
 fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_GPT2_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    // `matmul_reg3` (software-pipelined) is the default; `BRAIN_GPT2_REG1=1`
-    // selects the non-pipelined `matmul_reg` for A/B comparison.
-    let reg = if std::env::var("BRAIN_GPT2_REG1").map(|v| v != "0").unwrap_or(false) {
-        MATMUL_REG
-    } else {
-        MATMUL_REG3
-    };
     // The threshold is `block::pick_gemm`'s MEASURED one (`m < 8`), not the
     // `m < 128` this used to carry. That guard is the one that costs an order
     // of magnitude on an SDXL UNet, and it is worth more here than there:
@@ -247,22 +241,20 @@ fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
     // 8 <= m < 128 — short prompts, small eval batches, the m = T generate
     // path — was paying that. `pick_gemm` owns the rule so the next model
     // inherits it instead of copying the constant again.
-    model::block::pick_gemm(m, n, MATMUL, reg, naive)
+    model::block::pick_gemm(m, n, MATMUL, MATMUL_REG3, false)
 }
 
 
 /// Backward GEMM pickers - the tiled `matmul_{dx,dw}_reg` (matmul_reg3
 /// structure, a large fraction of the card's fp32 peak, bit-identical to the
 /// naive kernels) once both output dims
-/// fill a 128-tile, else the naive per-output kernel. `BRAIN_GPT2_NAIVE_MM=1`
+/// fill a 128-tile, else the naive per-output kernel. `--naive-gemm`
 /// forces naive (shares the forward's flag). Same math — gradcheck-gated.
 fn dx_kernel(m: usize, k: usize) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_GPT2_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    model::block::pick_gemm(m, k, MATMUL_DX, MATMUL_DX_REG, naive)
+    model::block::pick_gemm(m, k, MATMUL_DX, MATMUL_DX_REG, false)
 }
 fn dw_kernel(nrows: usize, k: usize) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_GPT2_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    model::block::pick_gemm(nrows, k, MATMUL_DW, MATMUL_DW_REG, naive)
+    model::block::pick_gemm(nrows, k, MATMUL_DW, MATMUL_DW_REG, false)
 }
 
 /// Pick the attn_bwd_dscores kernel + its dispatch thread count

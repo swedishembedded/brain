@@ -592,6 +592,10 @@ fn select_backend(argv: Vec<String>) -> Vec<String> {
             // The optimiser's grad-norm stays single-threaded: the cooperative reduction's A/B switch.
             gpu_core::select::set_coop_gradnorm(false);
             i += 1;
+        } else if argv[i] == "--naive-gemm" {
+            // Every size-adaptive GEMM stays on the naive one-thread-per-output kernel: the register tile's A/B switch.
+            gpu_core::select::set_naive_gemm(true);
+            i += 1;
         } else if argv[i] == "--conv1d-gemm" {
             // `auto` (the measured threshold), `off` (the direct 1D convolutions) or `force` (the GEMM lowering below it).
             let pin = match argv.get(i + 1).map(String::as_str) {
@@ -1601,6 +1605,15 @@ const RETIRED_VARIABLES: &[Retired] = &[
     Retired { name: "BRAIN_VK_SERIAL", replacement: "none: the Vulkan backend serialises a batch only on the adapters that need it" },
     Retired { name: "BRAIN_VK_NO_SERIAL", replacement: "none: the Vulkan backend serialises a batch only on the adapters that need it" },
     Retired { name: "BRAIN_VK_DEVICE", replacement: "--device gpu<i> (global flag)" },
+    Retired { name: "BRAIN_GPT2_NAIVE_MM", replacement: "--naive-gemm (global flag, every model)" },
+    Retired { name: "BRAIN_QWEN_NAIVE_MM", replacement: "--naive-gemm (global flag, every model)" },
+    Retired { name: "BRAIN_LFM2_NAIVE_MM", replacement: "--naive-gemm (global flag, every model)" },
+    Retired { name: "BRAIN_GLMDSA_NAIVE_MM", replacement: "--naive-gemm (global flag, every model)" },
+    Retired { name: "BRAIN_GPT2_REG1", replacement: "none: the pipelined GEMM is the only forward tile" },
+    Retired { name: "BRAIN_CONV_GEMM", replacement: "none: the conv-as-GEMM route follows the shape (vision::set_conv_as_gemm in a program)" },
+    Retired { name: "BRAIN_CONV_GEMM_MIN", replacement: "none: the threshold is the measured `GEMM_CONV2D_MIN_COUT`" },
+    Retired { name: "BRAIN_NAIVE_CONV", replacement: "none: the register-tiled fused conv is the only eval path" },
+    Retired { name: "BRAIN_TILED_CONV", replacement: "none: the register-tiled fused conv is the only eval path" },
     Retired { name: "BRAIN_WINOGRAD", replacement: "none: the Winograd convolution is removed" },
 ];
 

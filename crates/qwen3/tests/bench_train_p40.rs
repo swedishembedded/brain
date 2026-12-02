@@ -19,7 +19,7 @@ fn cfg() -> QwenConfig {
 const B: usize = 2; const T: usize = 256;
 
 fn run(naive: bool, reps: usize) -> (f64, Vec<f32>) {
-    if naive { std::env::set_var("BRAIN_QWEN_NAIVE_MM", "1"); } else { std::env::remove_var("BRAIN_QWEN_NAIVE_MM"); }
+    gpu_core::select::set_naive_gemm(naive);
     gpu_core::with_backend(Backend::Wgpu, || {
         let c = cfg();
         let init = qwen3::init_weights(&c, 7);

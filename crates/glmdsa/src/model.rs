@@ -822,13 +822,12 @@ impl Glm {
         // Size-adaptive GEMM: software-pipelined `matmul_reg3` (128x128 tile,
         // and this card's fastest fp32 kernel) once both output dims fill a tile, else the naive
         // per-output `matmul`. Same math (parity gated by gradcheck::check_glm),
-        // so this only changes speed. `BRAIN_GLMDSA_NAIVE_MM=1` forces naive.
+        // so this only changes speed. `--naive-gemm` forces naive.
         // The threshold is `block::pick_gemm`'s MEASURED `m < 8`, not the
         // `m < 128` this used to carry - a guard that cost an order of magnitude
         // on an SDXL UNet. A/B'd at `k=768, n=3072`, the tiled kernel leads from
         // m=8 and its lead grows all the way to m=127, bit-identical throughout. `pick_gemm` owns the rule so this cannot drift again.
-        let naive = std::env::var("BRAIN_GLMDSA_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-        let (mk, mt) = model::block::pick_gemm(m as usize, nout as usize, MATMUL, MATMUL_REG3, naive);
+        let (mk, mt) = model::block::pick_gemm(m as usize, nout as usize, MATMUL, MATMUL_REG3, false);
         s.push(self.gpu.dispatch(mk, &[x, self.w(wname), out], &[m, k, nout], mt));
     }
 

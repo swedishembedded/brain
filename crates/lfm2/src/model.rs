@@ -221,16 +221,13 @@ pub const PIPELINES: &[(&str, &str)] = &[
 ];
 
 fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_LFM2_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    block::pick_gemm(m, n, MATMUL, MATMUL_REG3, naive)
+    block::pick_gemm(m, n, MATMUL, MATMUL_REG3, false)
 }
 fn dx_kernel(m: u32, k: u32) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_LFM2_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    block::pick_gemm(m as usize, k as usize, MATMUL_DX, MATMUL_DX_REG, naive)
+    block::pick_gemm(m as usize, k as usize, MATMUL_DX, MATMUL_DX_REG, false)
 }
 fn dw_kernel(nrows: u32, k: u32) -> (usize, gpu_core::Dispatch) {
-    let naive = std::env::var("BRAIN_LFM2_NAIVE_MM").map(|v| v != "0").unwrap_or(false);
-    block::pick_gemm(nrows as usize, k as usize, MATMUL_DW, MATMUL_DW_REG, naive)
+    block::pick_gemm(nrows as usize, k as usize, MATMUL_DW, MATMUL_DW_REG, false)
 }
 
 /// Attention-mixer activation buffers.

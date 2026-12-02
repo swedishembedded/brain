@@ -55,9 +55,6 @@ const TRACKED_FLAGS: &[&str] = &[
     "BRAIN_DEVICE",
     "MOE_SKIP_GPU_TESTS",
     "RAYON_NUM_THREADS",
-    "BRAIN_TILED_CONV",
-    "BRAIN_CONV_GEMM",
-    "BRAIN_CONV_GEMM_MIN",
     "DISPLAY",
 ];
 

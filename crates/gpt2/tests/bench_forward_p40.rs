@@ -39,14 +39,10 @@ fn tokens(cfg: &GptConfig) -> (Vec<u32>, Vec<u32>) {
     (x, y)
 }
 
-/// Run `reps` forwards, return (logits, best-ms). `env` is applied before the
+/// Run `reps` forwards, return (logits, best-ms). `naive_mm` is applied before the
 /// model is built so `linear_kernel` sees it at dispatch-record time.
 fn run(backend: Backend, naive_mm: bool, reps: usize) -> (Vec<f32>, f64) {
-    if naive_mm {
-        std::env::set_var("BRAIN_GPT2_NAIVE_MM", "1");
-    } else {
-        std::env::remove_var("BRAIN_GPT2_NAIVE_MM");
-    }
+    gpu_core::select::set_naive_gemm(naive_mm);
     gpu_core::with_backend(backend, || {
         let c = cfg();
         let init = gpt2::init_weights(&c, 1234);

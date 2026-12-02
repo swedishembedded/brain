@@ -11,8 +11,8 @@
 //! Conv is nearly all of YOLOv8n's cost. `conv_act_reg` collapses on the deep
 //! small-spatial stages (measured below naive there); on a compute-bound GPU the
 //! im2col+GEMM path runs those markedly faster (`backend-wgpu` `bench_conv_gemm`).
-//! This measures the whole-network effect. `BRAIN_CONV_GEMM=0` forces the direct
-//! conv; the default (unset) uses the GEMM path where eligible.
+//! This measures the whole-network effect. `vision::set_conv_as_gemm(false)` forces
+//! the direct conv; the default uses the GEMM path where eligible.
 
 use std::collections::HashMap;
 
@@ -24,7 +24,7 @@ fn randimg(n: usize) -> Vec<f32> {
 }
 
 fn forward_ms(gemm: bool, init: &HashMap<String, Vec<f32>>, reps: usize) -> f64 {
-    std::env::set_var("BRAIN_CONV_GEMM", if gemm { "1" } else { "0" });
+    vision::set_conv_as_gemm(gemm);
     gpu_core::with_backend(Backend::Wgpu, || {
         let cfg = YoloConfig::yolov8n();
         let m = Yolo::new_on(gpu_core::testgpu::dev(yolov8::net::PIPELINES), cfg.clone(), 1, cfg.input, init);

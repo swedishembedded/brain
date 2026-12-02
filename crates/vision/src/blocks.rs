@@ -52,35 +52,21 @@ use paramstore::ParamStore;
 
 use crate::net::{Ctx, Shape};
 
-/// Whether to use the weight-staged (workgroup-memory) tiled conv on the GPU.
-/// Off by default: staging the full weight tile costs up to ~10–32 KiB of
-/// workgroup memory, which collapses GPU occupancy and was measured SLOWER than
-/// the naive conv on Intel Arc. Kept opt-in (`BRAIN_TILED_CONV=1`) for the
-/// follow-up proper input+weight tiled GEMM. The work-group JIT path (solution
-/// B) it exercises is correct either way.
-fn use_tiled_conv() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BRAIN_TILED_CONV").map(|v| v != "0").unwrap_or(false))
+static CONV_GEMM_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a dense eval conv with enough output channels may run as im2col + `matmul_reg3` (`true`, the default) or
+/// always as the direct register-tiled conv (`false`): the A/B switch the whole-network benchmark compares the two
+/// with. The application sets it before it builds the network; it is never read from the environment.
+pub fn set_conv_as_gemm(on: bool) {
+    CONV_GEMM_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Minimum output channels for the conv-as-GEMM eval path (`BRAIN_CONV_GEMM_MIN`,
-/// default 32). Below this the direct register-tiled conv wins (large spatial /
-/// few channels under-fills the GEMM tile); at/above it, im2col + matmul_reg3
-/// wins by a wide margin per layer, and enough of a YOLOv8n@640 forward sits
-/// above the threshold that the whole-network time moves with it. Re-sweep on
-/// another card with `crates/backend-wgpu/tests/it/bench_conv.rs` (`--ignored`).
-fn gemm_conv_min_cout() -> u32 {
-    use std::sync::OnceLock;
-    static V: OnceLock<u32> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("BRAIN_CONV_GEMM_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(32))
-}
-
-/// `BRAIN_NAIVE_CONV=1` forces the naive one-output-per-invocation fused conv
-/// (the previous default) instead of the register-tiled one — for comparison.
-fn use_naive_conv() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("BRAIN_NAIVE_CONV").map(|v| v != "0").unwrap_or(false))
-}
+/// Minimum output channels for the conv-as-GEMM eval path. Below this the direct register-tiled conv wins (large
+/// spatial / few channels under-fills the GEMM tile); at/above it, im2col + matmul_reg3 wins by a wide margin per
+/// layer, and enough of a YOLOv8n@640 forward sits above the threshold that the whole-network time moves with it.
+/// The measured crossover is `backend_api::select::GEMM_CONV2D_MIN_COUT`; re-sweep it on another card with
+/// `crates/backend-wgpu/tests/it/bench_conv.rs` (`--ignored`).
+const GEMM_CONV_MIN_COUT: u32 = gpu_core::select::GEMM_CONV2D_MIN_COUT;
 
 // ===========================================================================
 // Conv = conv2d (bias-free) -> BatchNorm -> SiLU
@@ -916,14 +902,6 @@ impl Conv {
         self.out_shape.n * ntc * npq
     }
 
-    /// Invocation count for the weight-tiled conv: one workgroup (64 invocations)
-    /// per `(n, output-channel, 64-output-position block)`.
-    fn tiled_threads(&self) -> u32 {
-        let psz = self.out_shape.h * self.out_shape.w;
-        let blocks = psz.div_ceil(64);
-        self.out_shape.n * self.out_shape.c * blocks * 64
-    }
-
     /// Run the full forward and return this block's output buffer. Submits in
     /// dependency order (see `BnCore::forward_train` for the train-mode BN).
     pub fn forward(&self, ctx: &Ctx, ps: &ParamStore, x_in: &DeviceBuffer) {
@@ -972,26 +950,16 @@ impl Conv {
             // large multiple on YOLOv8n's stage2-4). Same math, parity-gated by the detection
             // test. Gated on: the three kernels registered, a dense single-batch
             // SiLU conv past the tile threshold, and no calibration tap (the tap
-            // path stays on the direct conv). `BRAIN_CONV_GEMM=0` disables it.
+            // path stays on the direct conv). [`set_conv_as_gemm`] disables it.
             if self.gemm_eval_eligible(ctx) {
                 self.forward_eval_gemm(ctx, ps, x_in);
                 return;
             }
-            // Fused conv -> BN(eval) -> SiLU. The weight-tiled variant (opt-in)
-            // exercises the single-source work-group kernel; the default naive
-            // variant is faster on current GPUs (full occupancy). Both route to
-            // the same native AVX2 fast path on CPU.
-            let (kind, threads) = if use_tiled_conv() {
-                (ctx.ids.conv_act_tiled, self.tiled_threads())
-            } else if use_naive_conv() {
-                (ctx.ids.conv_act, self.out_shape.numel())
-            } else {
-                // Default: register-tiled — each invocation computes an 8x4 tile
-                // (8 output channels x 4 positions), reusing weight + input loads
-                // across it (no workgroup memory, full occupancy). Each strided
-                // NCHW input load feeds all 8 channels -> input traffic ~/8.
-                (ctx.ids.conv_act_reg, self.reg_threads())
-            };
+            // Fused conv -> BN(eval) -> SiLU, register-tiled: each invocation computes an 8x4 tile
+            // (8 output channels x 4 positions), reusing weight + input loads across it (no
+            // workgroup memory, full occupancy). Each strided NCHW input load feeds all 8 channels
+            // -> input traffic ~/8. On the CPU it routes to the native AVX2 fast path.
+            let (kind, threads) = (ctx.ids.conv_act_reg, self.reg_threads());
             // Calibration / fake-quant tap (NPU INT8): route the conv input
             // through the host so the tap can read its range and/or rewrite it
             // (quant→dequant), then convolve the tapped copy. `tap_input` is the
@@ -1048,11 +1016,11 @@ impl Conv {
 
     /// Eligible for the conv-as-GEMM eval path (see the call site).
     fn gemm_eval_eligible(&self, ctx: &Ctx) -> bool {
-        std::env::var("BRAIN_CONV_GEMM").map(|v| v != "0").unwrap_or(true)
+        !CONV_GEMM_OFF.load(std::sync::atomic::Ordering::Relaxed)
             && ctx.tap.is_none()
             && self.spec.is_dense()
             && self.out_shape.n == 1
-            && self.out_shape.c >= gemm_conv_min_cout()
+            && self.out_shape.c >= GEMM_CONV_MIN_COUT
             && matches!(self.spec.act, Act::Silu)
             && ctx.ids.im2col != crate::NONE
             && ctx.ids.matmul_reg != crate::NONE
