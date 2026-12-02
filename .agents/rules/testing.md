@@ -534,13 +534,14 @@ arena A/B), `--no-kernel-table` (stop after the production rounds) and
 `--stage-debug` (per step, the residual RMS leaving each card and the head's top
 five tokens: separates a plumbing bug from a weights bug;
 `Qwen35GgufInstance::set_stage_debug` in-process). The
-`qwen35moe_decode_profile` binary reads `BRAIN_PROFILE_PREFILL=<tokens>`
+`qwen35moe_decode_profile` binary takes `--prefill <tokens>`
 (profile a cold prefill of that many tokens instead of decode),
-`BRAIN_PROFILE_CONTEXT=<tokens>` (the synthetic decode context),
-`BRAIN_PROFILE_BATCH=<sequences>` (sequences decoded together),
-`BRAIN_PROFILE_CHUNK=<tokens>` (its prefill round size) and
-`BRAIN_PROFILE_GROUPED_MIN_ROWS=<rows>` (the row count from which its expert
-GEMMs group their slots).
+`--context <tokens>` (the synthetic decode context),
+`--batch <sequences>` (sequences decoded together),
+`--chunk <tokens>` (its prefill round size),
+`--grouped-min-rows <rows>` (the row count from which its expert
+GEMMs group their slots), `--tier <spec>` (the weight tier policy) and
+`--kv <name>` (the KV tier).
 
 **Stage timings** (the FLUX.2 forward's host and device stages, the Nemotron ASR encode and decode) print under
 `--kernel-profile`, beside its per-kernel tables.

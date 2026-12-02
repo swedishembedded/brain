@@ -59,8 +59,8 @@ fn engine(mg: &MmapGguf, mode: &Mode) -> Engine {
     let cfg = gguf_load::resident_config(mg, 512).expect("config");
     let src = gguf_load::source(mg, &cfg).expect("source");
     let mut opts = EngineOptions::new(512, PROMPTS.len() as u32)
-        .with_tier(gguf_load::tier_from_env())
-        .with_kv_tier(gguf_load::kv_tier_from_env().expect("kv tier"));
+        .with_tier(gguf_load::default_tier())
+        .with_kv_tier(model::kv_tier::KvTier::F32);
     if !mode.fast {
         opts = opts
             .with_moe_grouped_min_rows(u32::MAX)

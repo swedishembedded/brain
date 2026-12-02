@@ -182,17 +182,6 @@ impl KvTier {
         }
     }
 
-    /// The tier named by environment variable `var`; unset or empty is
-    /// [`KvTier::F32`]. An unparseable value is an error, never a silent
-    /// fallback: serving a different precision than was asked for is worse
-    /// than refusing to start.
-    pub fn from_env(var: &str) -> Result<KvTier, String> {
-        match std::env::var(var) {
-            Ok(s) if !s.trim().is_empty() => Self::parse(&s).map_err(|e| format!("{var}: {e}")),
-            _ => Ok(KvTier::F32),
-        }
-    }
-
     /// The device words one K (or V) plane of `rows` token rows allocates.
     /// `kv_stride = n_kv_heads * head_dim`.
     pub fn plane_words(self, rows: u64, kv_stride: u64, head_dim: u64) -> PlaneWords {
@@ -1358,10 +1347,5 @@ mod tests {
     fn addressing_stops_at_the_u32_element_index() {
         assert!(KvTier::fits_addressing(4 * 1024 * 1024, 1024), "2^32 elements: the last index is 2^32 - 1");
         assert!(!KvTier::fits_addressing(4 * 1024 * 1024 + 1, 1024));
-    }
-
-    #[test]
-    fn an_unset_environment_variable_is_f32() {
-        assert_eq!(KvTier::from_env("KV_TIER_TEST_UNSET_VARIABLE"), Ok(KvTier::F32));
     }
 }

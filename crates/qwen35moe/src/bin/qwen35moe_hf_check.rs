@@ -65,7 +65,7 @@ fn main() {
     g_cfg.n_layers = layers;
     let g_src = gguf_load::source(&mg, &g_cfg).unwrap_or_else(|e| panic!("{e}"));
     println!("GGUF (int8):");
-    let gg = logits_of(&g_cfg, &g_src, &gguf_load::tier_from_env(), &tokens);
+    let gg = logits_of(&g_cfg, &g_src, &gguf_load::default_tier(), &tokens);
 
     let v = hf_cfg.vocab as usize;
     println!("{:>4} {:>8} {:>8} {:>9}  token", "pos", "hf top1", "gguf top1", "cosine");

@@ -1625,6 +1625,13 @@ const RETIRED_VARIABLES: &[Retired] = &[
     Retired { name: "BRAIN_SPLAT_PROFILE", replacement: "--kernel-profile (global flag)" },
     Retired { name: "BRAIN_OMNI_DEBUG_LOGITS", replacement: "none" },
     Retired { name: "BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS", replacement: "none" },
+    Retired { name: "BRAIN_QWEN35MOE_TIER", replacement: "qwen35moe_decode_profile --tier SPEC" },
+    Retired { name: "BRAIN_QWEN35_KV", replacement: "qwen35moe_decode_profile --kv NAME" },
+    Retired { name: "BRAIN_PROFILE_CONTEXT", replacement: "qwen35moe_decode_profile --context N" },
+    Retired { name: "BRAIN_PROFILE_BATCH", replacement: "qwen35moe_decode_profile --batch N" },
+    Retired { name: "BRAIN_PROFILE_PREFILL", replacement: "qwen35moe_decode_profile --prefill N" },
+    Retired { name: "BRAIN_PROFILE_CHUNK", replacement: "qwen35moe_decode_profile --chunk N" },
+    Retired { name: "BRAIN_PROFILE_GROUPED_MIN_ROWS", replacement: "qwen35moe_decode_profile --grouped-min-rows N" },
     Retired { name: "BRAIN_SUPIR_ALLOW_FULL_MEMORY", replacement: "supir_bench full --allow-full-memory" },
     Retired { name: "BRAIN_WINOGRAD", replacement: "none: the Winograd convolution is removed" },
 ];

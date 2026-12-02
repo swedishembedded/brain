@@ -18,8 +18,8 @@
 //! weight-streaming roofline the pass is read against.
 //!
 //! Usage:
-//!   BRAIN_QWEN35MOE_GGUF=<Q8_0.gguf> qwen35moe_decode_profile [passes] [--device gpuN] [--backend NAME]
-//!   qwen35moe_decode_profile [passes] --hf-dir <release dir> [--layers N] [--device gpuN] [--backend NAME]
+//!   BRAIN_QWEN35MOE_GGUF=<Q8_0.gguf> qwen35moe_decode_profile [passes] [options]
+//!   qwen35moe_decode_profile [passes] --hf-dir <release dir> [--layers N] [options]
 //!
 //! `--device`/`--backend` take `brain serve`'s grammar (without them, `BRAIN_DEVICE`/`BRAIN_BACKEND`) and must name
 //! one card: the engine is built on it, and a selection of several cards is refused rather than narrowed to one.
@@ -28,15 +28,15 @@
 //! every tensor in its stored format; `--layers N` keeps only its first N layers (the embedding and head stay), to
 //! profile or bring up a release on a card too small for all of it - the per-layer cost then scales to the model.
 //!
-//! Environment:
-//!   BRAIN_PROFILE_CONTEXT  synthetic decode context, tokens (default 1024)
-//!   BRAIN_PROFILE_BATCH    sequences decoded together (default 1)
-//!   BRAIN_PROFILE_PREFILL  profile a cold prefill of this many tokens instead
-//!   BRAIN_PROFILE_CHUNK    prefill round size (default: the device's, `model::serve::prefill_round_rows_for`)
-//!   BRAIN_PROFILE_GROUPED_MIN_ROWS  rows from which the expert GEMMs group their slots
-//!                          (default `MOE_GROUPED_MIN_ROWS`; the sweep that set it)
-//!   BRAIN_QWEN35MOE_TIER   weight tier policy (default `i8`)
-//!   BRAIN_QWEN35_KV        KV tier: `f32` (default), `bf16`, `int8`
+//! Options:
+//!   --context N          synthetic decode context, tokens (default 1024)
+//!   --batch N            sequences decoded together (default 1)
+//!   --prefill N          profile a cold prefill of N tokens instead
+//!   --chunk N            prefill round size (default: the device's, `model::serve::prefill_round_rows_for`)
+//!   --grouped-min-rows N rows from which the expert GEMMs group their slots
+//!                        (default `MOE_GROUPED_MIN_ROWS`; the sweep that set it)
+//!   --tier SPEC          weight tier policy (default `i8`)
+//!   --kv NAME            KV tier: `f32` (default), `bf16`, `int8`, `fp8`
 
 use std::time::Instant;
 
@@ -44,8 +44,9 @@ use checkpoint::gguf::MmapGguf;
 use qwen35moe::gguf_load;
 use qwen35moe::serve::{Engine, EngineOptions, KernelProfile};
 
-fn env_u32(name: &str, default: u32) -> u32 {
-    std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
+/// The numeric value of `--flag <n>`; a value that is not a number is refused rather than replaced by the default.
+fn flag_u32(name: &str) -> Option<u32> {
+    flag(name).map(|v| v.parse().unwrap_or_else(|_| panic!("{name} takes a whole number, got {v:?}")))
 }
 
 /// The value of `--flag <value>` among the arguments.
@@ -64,14 +65,18 @@ fn main() {
         eprintln!("set {} to the Qwen3.6-35B-A3B Q8_0 GGUF, or pass --hf-dir <release directory>", gguf_load::GGUF_ENV);
         std::process::exit(2);
     }
-    let context = env_u32("BRAIN_PROFILE_CONTEXT", 1024);
-    let batch = env_u32("BRAIN_PROFILE_BATCH", 1);
-    let prefill = std::env::var("BRAIN_PROFILE_PREFILL").ok().and_then(|s| s.parse::<u32>().ok());
-    // 0 (unset) leaves the round to the device.
-    let chunk = Some(env_u32("BRAIN_PROFILE_CHUNK", 0)).filter(|&rows| rows > 0);
+    let context = flag_u32("--context").unwrap_or(1024);
+    let batch = flag_u32("--batch").unwrap_or(1);
+    let prefill = flag_u32("--prefill");
+    // 0 (absent) leaves the round to the device.
+    let chunk = flag_u32("--chunk").filter(|&rows| rows > 0);
     // A release read in place keeps every tensor in its stored format: no tier is asked for.
-    let tier = if hf_dir.is_some() { model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32) } else { gguf_load::tier_from_env() };
-    let kv = gguf_load::kv_tier_from_env().unwrap_or_else(|e| panic!("{e}"));
+    let tier = if hf_dir.is_some() {
+        model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32)
+    } else {
+        flag("--tier").map_or_else(gguf_load::default_tier, |s| model::ops::TierPolicy::parse(&s).unwrap_or_else(|e| panic!("--tier {s:?}: {e}")))
+    };
+    let kv = flag("--kv").map_or(Ok(model::kv_tier::KvTier::F32), |s| model::kv_tier::KvTier::parse(&s)).unwrap_or_else(|e| panic!("--kv: {e}"));
 
     let capacity = prefill.unwrap_or(context) + 2 * passes + 8;
     let gguf = hf_dir.is_none().then(|| MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}")));
@@ -94,7 +99,7 @@ fn main() {
         (None, None) => unreachable!("one of the two sources was opened"),
     };
     let t0 = Instant::now();
-    let opts = EngineOptions::new(capacity, if prefill.is_some() { 1 } else { batch }).with_tier(tier.clone()).with_kv_tier(kv).with_moe_grouped_min_rows(env_u32("BRAIN_PROFILE_GROUPED_MIN_ROWS", qwen35moe::model::MOE_GROUPED_MIN_ROWS));
+    let opts = EngineOptions::new(capacity, if prefill.is_some() { 1 } else { batch }).with_tier(tier.clone()).with_kv_tier(kv).with_moe_grouped_min_rows(flag_u32("--grouped-min-rows").unwrap_or(qwen35moe::model::MOE_GROUPED_MIN_ROWS));
     let opts = match chunk {
         Some(rows) => opts.with_prefill_chunk(rows),
         None => opts,
