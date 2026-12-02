@@ -603,6 +603,7 @@ pub const ARCHS: &[Arch] = &[
     arch!("clip", "CLIP-L / OpenCLIP-bigG / EVA-CLIP text+image towers", Vision, LlamaCpp, "brain-clip"),
     // `families: &["depth"]`: the family a trained ZipDepth checkpoint's card records.
     arch!("zipdepth", "ZipDepth monocular depth (pure-conv)", Vision, Brain, "brain-zipdepth", families: &["depth"]),
+    arch!("textrec", "Compact CTC text-line recognizers (crnn, mixer, lcnet)", Vision, Brain, "brain-textrec", families: &["textrec"]),
     // `trunk` and `heads` are resolved through `crates/lpips/src/spec.rs`.
     arch!("lpips", "LPIPS (AlexNet) perceptual image distance", Vision, Brain, "brain-lpips"),
     // No GGUF/llama.cpp conversion exists upstream for Florence-2 (an open,

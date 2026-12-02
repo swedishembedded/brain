@@ -653,6 +653,12 @@ pub fn models() -> Vec<ModelEntry> {
             resident: None,
         },
         ModelEntry {
+            manifest: textrec::caps::manifest,
+            provider: textrec::caps::provider,
+            spec: Some(("textrec", &textrec::spec::TextRecSpec)),
+            resident: None,
+        },
+        ModelEntry {
             manifest: zipdepth::caps::manifest,
             provider: zipdepth::caps::provider,
             spec: Some(("zipdepth", &zipdepth::spec::ZipdepthSpec)),

@@ -50,6 +50,7 @@ brain-yolov8.workspace = true
 brain-yolov8-faces.workspace = true
 brain-diamond.workspace = true
 brain-zipdepth.workspace = true
+brain-textrec.workspace = true
 brain-sam2.workspace = true
 brain-lpips.workspace = true
 brain-scrfd.workspace = true

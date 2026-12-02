@@ -15,6 +15,7 @@ pub mod caps;
 pub mod config;
 pub mod model;
 pub mod net;
+pub mod spec;
 pub mod train;
 
 pub use config::{Arch, TextRecConfig};

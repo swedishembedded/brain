@@ -81,6 +81,7 @@ const ARCH_TO_MODEL: &[(&str, &str)] = &[
     ("ltxv", "brain/ltxv"),
     ("splat", "brain/splat"),
     ("zipdepth", "brain/zipdepth"),
+    ("textrec", "brain/textrec"),
     ("diamond", "brain/diamond"),
     ("worldmirror2", "brain/worldmirror2"),
     ("lfm2", "brain/lfm2"),

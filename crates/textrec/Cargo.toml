@@ -22,6 +22,7 @@ brain-optim.workspace = true
 brain-data.workspace = true
 brain-checkpoint.workspace = true
 brain-kernels.workspace = true
+brain-modelstore.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image = { workspace = true, features = ["png"] }
