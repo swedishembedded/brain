@@ -13,6 +13,7 @@
 
 pub mod caps;
 pub mod config;
+pub mod edit;
 pub mod grammar;
 pub mod model;
 pub mod net;

@@ -139,24 +139,18 @@ pub fn evaluate(model: &TextRec, ds: &Dataset, split: Split, beam: usize) -> Res
 /// [`evaluate`], also writing every misread line's rectified input, exactly as
 /// the recognizer saw it, as `<dir>/<sample>-<object>.png` (failure analysis).
 pub fn evaluate_dumping(model: &TextRec, ds: &Dataset, split: Split, beam: usize, misread_dir: Option<&Path>) -> Result<(Score, Vec<Reading>), String> {
-    let lines = text_lines(ds, split);
+    let readings = read_lines(model, ds, &text_lines(ds, split), beam, misread_dir)?;
+    Ok((score(&readings), readings))
+}
+
+/// Read `lines` (unaugmented, in order), writing misread inputs into `misread_dir` as [`evaluate_dumping`] does.
+pub fn read_lines(model: &TextRec, ds: &Dataset, lines: &[(usize, usize)], beam: usize, misread_dir: Option<&Path>) -> Result<Vec<Reading>, String> {
     let charset = Charset::new(&model.cfg.charset)?;
     let ctx = model.ctx();
-    let (b, w, h) = (model.batch as usize, model.cfg.width, model.cfg.height);
+    let (w, h) = (model.cfg.width, model.cfg.height);
+    let one = (3 * w * h) as usize;
     let mut readings = Vec::with_capacity(lines.len());
-    for chunk in lines.chunks(b) {
-        let mut chw = Vec::with_capacity(b * (3 * w * h) as usize);
-        for &(si, oi) in chunk {
-            let s = &ds.samples[si];
-            let img = ds.decode(si)?;
-            chw.extend(line(&img, &s.objects[oi].corners(), w, h, None)?);
-        }
-        // Pad a short last batch with copies of its first line.
-        let one = (3 * w * h) as usize;
-        while chw.len() < b * one {
-            chw.extend_from_within(0..one);
-        }
-        model.set_images(&chw)?;
+    for_batches(model, ds, lines, |chunk, chw| {
         let decoded = model.decode(&model.logits(&ctx), beam);
         for (k, (&(si, oi), d)) in chunk.iter().zip(decoded).enumerate() {
             let s = &ds.samples[si];
@@ -167,8 +161,30 @@ pub fn evaluate_dumping(model: &TextRec, ds: &Dataset, split: Split, beam: usize
             }
             readings.push(r);
         }
+        Ok(())
+    })?;
+    Ok(readings)
+}
+
+/// Upload `lines` (rectified from their corners, unaugmented) a batch at a
+/// time and call `f(chunk, chw)` on each: `chunk` the batch's lines, `chw`
+/// what was uploaded (a short last batch padded with copies of its first line).
+pub(crate) fn for_batches(model: &TextRec, ds: &Dataset, lines: &[(usize, usize)], mut f: impl FnMut(&[(usize, usize)], &[f32]) -> Result<(), String>) -> Result<(), String> {
+    let (b, w, h) = (model.batch as usize, model.cfg.width, model.cfg.height);
+    let one = (3 * w * h) as usize;
+    for chunk in lines.chunks(b) {
+        let mut chw = Vec::with_capacity(b * one);
+        for &(si, oi) in chunk {
+            let img = ds.decode(si)?;
+            chw.extend(line(&img, &ds.samples[si].objects[oi].corners(), w, h, None)?);
+        }
+        while chw.len() < b * one {
+            chw.extend_from_within(0..one);
+        }
+        model.set_images(&chw)?;
+        f(chunk, &chw)?;
     }
-    Ok((score(&readings), readings))
+    Ok(())
 }
 
 /// Write a CHW `[0, 1]` image as PNG.

@@ -189,6 +189,30 @@ impl TextRec {
         self.gpu.read(self.net.logits(), (self.batch * self.cfg.classes() * self.cfg.frames()) as usize)
     }
 
+    /// Each frame's readout input and logits after [`Self::logits`], frame
+    /// rows line by line: `([N * T, C], [N * T, K])`.
+    pub fn readout_rows(&self, logits: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let (_, input, c) = self.net.readout();
+        let (n, t, k, c) = (self.batch as usize, self.cfg.frames() as usize, self.cfg.classes() as usize, c as usize);
+        let features = self.gpu.read(input, n * c * t);
+        let rows = |m: &[f32], w: usize| -> Vec<f32> { (0..n * t).flat_map(|r| (0..w).map(move |j| m[(r / t) * w * t + j * t + r % t])).collect() };
+        (rows(&features, c), rows(logits, k))
+    }
+
+    /// The classifier's weight (`[K, C]`) and a replacement for it.
+    pub fn readout_weight(&self) -> Vec<f32> {
+        self.ps.read_weight(&self.gpu, self.net.readout().0)
+    }
+
+    pub fn set_readout_weight(&self, weight: &[f32]) -> Result<(), String> {
+        let name = self.net.readout().0;
+        if weight.len() != self.ps.numel(name) {
+            return Err(format!("{} values for the {}-value readout", weight.len(), self.ps.numel(name)));
+        }
+        self.gpu.write_f32(self.ps.w(name), weight);
+        Ok(())
+    }
+
     /// Decode each line's `[K, T]` logits: greedy, or a prefix beam of `beam`
     /// when above 1.
     pub fn decode(&self, logits: &[f32], beam: usize) -> Vec<Decoded> {

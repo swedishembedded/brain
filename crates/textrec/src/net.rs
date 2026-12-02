@@ -293,6 +293,15 @@ impl Net {
         self.layers.last().expect("a net has layers").out()
     }
 
+    /// The classifier: its weight's name (`[K, C]`, a 1x1 conv) and its input
+    /// (`[N, C, 1, T]` after [`Self::forward`], one `C`-wide row per frame).
+    pub fn readout(&self) -> (&str, &DeviceBuffer, u32) {
+        let n = self.layers.len();
+        let Layer::Conv(c) = &self.layers[n - 1] else { unreachable!("the classifier is a conv") };
+        let input = &self.layers[n - 2];
+        (c.names_weight(), input.out(), input.out_shape().c)
+    }
+
     pub fn forward(&self, ctx: &Ctx, ps: &ParamStore, image: &DeviceBuffer) {
         for (i, l) in self.layers.iter().enumerate() {
             let x = if i == 0 { image } else { self.layers[i - 1].out() };
