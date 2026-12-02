@@ -64,7 +64,7 @@ use data::tokenizer::Tokenizer;
 use modelopt::edit::batch::Shape;
 use modelopt::edit::{Association, EditRequest, MomentSource, Moments, Phrasing, Probe};
 /// The report of an edit and the stages of a running one ([`EditorProgress::Edit`]).
-pub use modelopt::edit::{AssociationReport, Diagnostics, EditReport, Kind, Measured, Progress as EditStage, Rates, Settings, SiteReport, Solve, Timing};
+pub use modelopt::edit::{AssociationReport, Diagnostics, EditReport, Kind, Measured, Progress as EditStage, Rates, ScoreReport, Scored, Settings, SiteReport, Solve, Timing};
 pub use modelopt::edit::batch::Score;
 use serde::Deserialize;
 
@@ -74,6 +74,8 @@ use crate::{Device, Error, Result};
 pub const REPORT_FILE: &str = "edit.json";
 /// The adapter file an edit writes.
 pub const ADAPTER_FILE: &str = "adapter.safetensors";
+/// The file a scoring ([`ModelEditor::score`]) writes.
+pub const SCORE_FILE: &str = "score.json";
 /// The second-moment file an edit writes.
 pub const STATISTICS_FILE: &str = "statistics.safetensors";
 
@@ -553,18 +555,8 @@ impl ModelEditor {
 
     /// [`Self::run`], reporting each stage to `on_progress`.
     pub fn run_with(&self, mut on_progress: impl FnMut(&EditorProgress)) -> Result<ModelEditorOutcome> {
-        let associations = self.associations.as_deref().ok_or_else(|| Error::MissingArgument("ModelEditor: no associations; call .associations(path)".into()))?;
-        let out_dir = self.out_dir.as_deref().ok_or_else(|| Error::MissingArgument("ModelEditor: no out directory; call .out_dir(path)".into()))?;
-        let set = crate::device::resolve(&self.device)?;
-        let store_root = loader::model_dir::resolve(self.models_dir.as_deref());
-        let (weights, model_dir, base_id) = loader::model_dir::resolve_base(&self.base, store_root.as_deref()).map_err(Error::ModelNotFound)?;
-        let entry = crate::study::arch_of_checkpoint(&model_dir).ok_or_else(|| Error::UnsupportedArchitecture(format!("ModelEditor: cannot tell the architecture of {} from a config.json beside it", self.base)))?;
-        let chat = crate::full_finetune::chat_entry(entry.id)?;
-        let open = (chat.checkpoint_path)(&weights, &model_dir);
-        let (tok, _) = crate::finetune::tokenizer_and_template(&model_dir)?;
-        let records = read_associations(associations, &tok)?;
+        let Opened { out_dir, set, weights, model_dir, base_id, family, chat, open, tok, records } = self.open()?;
         let prefixes: Vec<Vec<u32>> = PREFIXES.iter().map(|p| tok.encode(p)).collect();
-        std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
 
         // The digest that names a base, a checkpoint file's or a directory's (its config and weight files, in name
         // order): what a saved second moment is matched against.
@@ -623,13 +615,69 @@ impl ModelEditor {
                 model::lora::device_adapter::PairToSave { base: name, leaf: &leaf, dims: (out, inn), a, b }
             })
             .collect();
-        model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, entry.family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
+        model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
         let statistics = out_dir.join(STATISTICS_FILE);
         edited.moments.save(&statistics).map_err(Error::Backend)?;
         let report_path = out_dir.join(REPORT_FILE);
         crate::optimize::write_json(&report_path, &edited.report)?;
         Ok(ModelEditorOutcome { report: edited.report, adapter, statistics, report_path, base_id, rank: edited.rank })
     }
+
+    /// Score the associations on the base as it stands, changing nothing: whether each holds (an insertion's target,
+    /// an erasure's absence) on its prompt, paraphrases and recovery probes, and every neighbour's score. Writes
+    /// [`SCORE_FILE`] in the out directory. What an edit's report calls `before`; scoring a folded or fine-tuned
+    /// checkpoint the same way compares models.
+    pub fn score(&self) -> Result<ScoreOutcome> {
+        let Opened { out_dir, set, open, records, chat, .. } = self.open()?;
+        let assocs: Vec<Association> = records.into_iter().map(|(_, a)| a).collect();
+        let block = assocs.iter().flat_map(|a| std::iter::once(&a.prompt).map(|p| p.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).chain(&a.recovery).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(1) as u32;
+        fits_a_card(&open, &set)?;
+        let seed = crate::finetune::resolve_seed(None, None)?;
+        let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
+        let shape = Shape { rows: self.rows as usize, block: block as usize };
+        let report = (chat.score)(&open, &opts, &assocs, shape, self.settings.erase_prob).map_err(|e| Error::Backend(format!("scoring: {e}")))?;
+        let report_path = out_dir.join(SCORE_FILE);
+        crate::optimize::write_json(&report_path, &report)?;
+        Ok(ScoreOutcome { report, report_path })
+    }
+
+    /// What every run starts from: the base resolved, its architecture's trainer, tokenizer and the encoded
+    /// associations, and the out directory made.
+    fn open(&self) -> Result<Opened<'_>> {
+        let associations = self.associations.as_deref().ok_or_else(|| Error::MissingArgument("ModelEditor: no associations; call .associations(path)".into()))?;
+        let out_dir = self.out_dir.as_deref().ok_or_else(|| Error::MissingArgument("ModelEditor: no out directory; call .out_dir(path)".into()))?;
+        let set = crate::device::resolve(&self.device)?;
+        let store_root = loader::model_dir::resolve(self.models_dir.as_deref());
+        let (weights, model_dir, base_id) = loader::model_dir::resolve_base(&self.base, store_root.as_deref()).map_err(Error::ModelNotFound)?;
+        let entry = crate::study::arch_of_checkpoint(&model_dir).ok_or_else(|| Error::UnsupportedArchitecture(format!("ModelEditor: cannot tell the architecture of {} from a config.json beside it", self.base)))?;
+        let chat = crate::full_finetune::chat_entry(entry.id)?;
+        let open = (chat.checkpoint_path)(&weights, &model_dir);
+        let (tok, _) = crate::finetune::tokenizer_and_template(&model_dir)?;
+        let records = read_associations(associations, &tok)?;
+        std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
+        Ok(Opened { out_dir, set, weights, model_dir, base_id, family: entry.family, chat, open, tok, records })
+    }
+}
+
+/// A base opened for an edit or a scoring ([`ModelEditor::open`]).
+struct Opened<'a> {
+    out_dir: &'a Path,
+    set: gpu_core::devices::ComputeSet,
+    weights: PathBuf,
+    model_dir: PathBuf,
+    base_id: String,
+    family: &'static str,
+    chat: crate::chat_trainer::ChatEntry,
+    open: PathBuf,
+    tok: data::qwen_tokenizer::QwenBpe,
+    records: Vec<(AssociationRecord, Association)>,
+}
+
+/// What [`ModelEditor::score`] produced.
+#[derive(Debug)]
+pub struct ScoreOutcome {
+    pub report: ScoreReport,
+    pub report_path: PathBuf,
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ const USAGE: &str = "\
 brain edit BASE --associations FILE --out DIR [options]
 brain edit BASE --donor DONOR --out DIR [--rank R]
 brain edit BASE --fold ADAPTER --out DIR
+brain edit BASE --associations FILE --score --out DIR
 
   Write each association of FILE into the base's weights by a least-squares
   solve over a band of layers' MLP output projections that keeps the outputs
@@ -67,6 +68,10 @@ brain edit BASE --fold ADAPTER --out DIR
                      a donor patch, a LoRA fine-tune) into the base and write
                      DIR/checkpoint, a standalone checkpoint in the base's own
                      layout: how edits are consolidated into a model.
+  --score            instead of editing: score the associations on BASE as it
+                     stands (each target, paraphrase, neighbour and recovery
+                     probe) and write DIR/score.json; nothing changes. Score a
+                     donor, or a base with a patch folded in, to compare them.
   --merge            also fold the adapter into the base and write the edited
                      model to DIR/checkpoint, in the base's own layout: a
                      checkpoint that needs no adapter to be served.
@@ -97,6 +102,7 @@ struct Args {
     donor: Option<String>,
     rank: Option<usize>,
     fold: Option<String>,
+    score: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Args, String> {
@@ -129,6 +135,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--target-margin" => a.target_margin = Some(number(&need(&mut i, "--target-margin")?, "--target-margin")?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
+            "--score" => a.score = true,
             "--donor" => a.donor = Some(need(&mut i, "--donor")?),
             "--fold" => a.fold = Some(need(&mut i, "--fold")?),
             "--rank" => a.rank = Some(number(&need(&mut i, "--rank")?, "--rank")?),
@@ -208,6 +215,25 @@ fn report_progress(p: &brain::EditorProgress) {
     }
 }
 
+/// `brain edit BASE --associations FILE --score`: how the base scores them, nothing changed.
+fn run_score(args: &Args) -> ! {
+    let outcome = match editor(args).score() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("brain edit: {e}");
+            std::process::exit(1);
+        }
+    };
+    let r = &outcome.report;
+    println!("{:<24} {:>10} {:>10} {:>18}", "", "efficacy", "paraphrase", "recovery resisted");
+    println!("{:<24} {:>10} {:>10} {:>18}", args.base, rate(r.rates.efficacy), rate(r.rates.paraphrase), rate(r.rates.recovery_resisted));
+    for a in &r.associations {
+        println!("{:<24} target {:.3} (first token {:.3})", a.id, a.measured.target.min_token_prob, a.measured.target.first_token_prob);
+    }
+    println!("report: {}", outcome.report_path.display());
+    std::process::exit(0);
+}
+
 /// `brain edit BASE --donor DONOR`: the donor's difference from the base as an adapter.
 fn run_donor(args: &Args, donor: &str) -> ! {
     let mut patch = brain::DonorPatch::from_pretrained(args.base.clone()).donor(donor);
@@ -273,6 +299,9 @@ pub fn run_edit(argv: &[String]) -> ! {
             }
         }
     }
+    if args.score {
+        run_score(&args);
+    }
     let outcome = match editor(&args).run_with(report_progress) {
         Ok(o) => o,
         Err(e) => {
@@ -334,6 +363,9 @@ mod tests {
         let d = parse(&s(&["b", "--donor", "tuned", "--rank", "32", "--out", "o"])).unwrap();
         assert_eq!((d.donor.as_deref(), d.rank), (Some("tuned"), Some(32)));
         assert_eq!(parse(&s(&["b", "--fold", "edit.safetensors", "--out", "o"])).unwrap().fold.as_deref(), Some("edit.safetensors"));
+        let sc = parse(&s(&["b", "--associations", "f.jsonl", "--score", "--relation-subjects", "0", "--out", "o"])).unwrap();
+        assert!(sc.score);
+        assert_eq!(sc.relation_subjects, Some(0));
         assert!(parse(&s(&["b", "--layers", "x"])).unwrap_err().contains("--layers"));
         assert!(parse(&s(&["--out", "o"])).unwrap_err().contains("no base"));
         assert_eq!(parse(&s(&["--help"])).unwrap_err(), "");

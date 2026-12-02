@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use data::preference::EncodedTurn;
 use gpu_core::select::Dtype;
 use model::ops::TierPolicy;
-use modelopt::{Budget, EditFit, MeasureFit, ReadLinearsFit, Progress, PruneFit, PruneReport, PruneWidth, Report, SearchFit, Timing};
+use modelopt::{Budget, EditFit, MeasureFit, ReadLinearsFit, ScoreFit, Progress, PruneFit, PruneReport, PruneWidth, Report, SearchFit, Timing};
 use rl::fit::{DistillFit, TeacherFit};
 use rl::objective::distill::{DistillConfig, DistillExample};
 use model::finetune::{AdapterLineage, CausalLmFit, ChatTrainer, LoraRequest, ModelFit, OptimizerState, PreferenceMargins, ScoredFit};
@@ -167,6 +167,9 @@ pub(crate) struct EditJob<'a> {
 }
 type EditFn = for<'j> fn(EditJob<'j>, &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited>;
 /// Every adapter site's weight of a checkpoint, in the architecture's own names.
+/// How a checkpoint scores associations, on the LoRA build over its fp32 frozen base: `(base, opts, associations,
+/// shape, erase_prob)`.
+type ScoreFn = fn(&Path, &FitOpts, &[modelopt::edit::Association], modelopt::edit::batch::Shape, f64) -> std::io::Result<modelopt::edit::ScoreReport>;
 type ReadLinearsFn = fn(&Path, &FitOpts) -> std::io::Result<Vec<(model::adapter::LinearSite, Vec<f32>)>>;
 /// One distillation of a LoRA adapter over a frozen base held at `lora.base`.
 pub(crate) struct DistillJob<'a> {
@@ -245,6 +248,8 @@ pub(crate) struct ChatEntry {
     pub edit: EditFn,
     /// Every adapter site's weight of a checkpoint, read on the LoRA build over its fp32 frozen base.
     pub read_linears: ReadLinearsFn,
+    /// How a checkpoint scores associations, nothing changed.
+    pub score: ScoreFn,
 }
 
 impl ChatEntry {
@@ -281,6 +286,7 @@ impl ChatEntry {
             distill: distill::<T>,
             edit: edit::<T>,
             read_linears: read_linears::<T>,
+            score: score::<T>,
         }
     }
 }
@@ -423,6 +429,14 @@ fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::
     let fp32 = TierPolicy::uniform(Dtype::F32);
     T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
     fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))
+}
+
+/// The checkpoint `base` held as an fp32 frozen base (a rank-1 adapter that stays zero), scored on `associations`.
+fn score<T: ChatTrainer>(base: &Path, opts: &FitOpts, associations: &[modelopt::edit::Association], shape: modelopt::edit::batch::Shape, erase_prob: f64) -> std::io::Result<modelopt::edit::ScoreReport> {
+    let mut fit = ScoreFit { associations, shape, erase_prob, scored: None };
+    let fp32 = TierPolicy::uniform(Dtype::F32);
+    T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: &fp32, modules_to_save: &[] }, opts, &mut fit)?;
+    fit.scored.ok_or_else(|| std::io::Error::other("the scoring did not run"))
 }
 
 /// The checkpoint `base` held as an fp32 frozen base (a rank-1 adapter that stays zero), its linears read out.

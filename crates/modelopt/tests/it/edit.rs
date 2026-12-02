@@ -15,7 +15,7 @@ use gpu_core::provider::library::GemmPrecision;
 use model::lora::device_adapter::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
 use model::Model;
 use modelopt::edit::batch::Shape;
-use modelopt::edit::{edit, Association, EditRequest, Kind, MomentSource, Probe, Settings};
+use modelopt::edit::{edit, score, Association, EditRequest, Kind, MomentSource, Probe, Settings};
 use qwen3::model::FullFtBuild;
 use qwen3::{Qwen, QwenConfig};
 
@@ -142,3 +142,22 @@ fn a_kept_prompt_stays_where_it_was() {
     let (free, kept) = (shift(false), shift(true));
     assert!(kept < 0.1 * free, "the kept prompt moved {kept} against {free} without the constraint");
 }
+
+/// Scoring a model is what an edit's report calls before and after: the same scores, the same rates, nothing changed.
+#[test]
+fn scoring_a_model_reads_what_an_edit_reports_before_and_after() {
+    let mut m = build();
+    let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert)];
+    let s = settings();
+    let shape = Shape { rows: ROWS, block: BLOCK };
+    let preserved = rows(12, 12, 4);
+    let before = score(&m, shape, &assocs, s.erase_prob).unwrap();
+    let edited = edit(&mut m, &request(&assocs, &s, &preserved), &mut |_| {}).unwrap();
+    let after = score(&m, shape, &assocs, s.erase_prob).unwrap();
+    assert_eq!(before.associations[0].measured, edited.report.associations[0].before);
+    assert_eq!(after.associations[0].measured, edited.report.associations[0].after);
+    assert_eq!((before.rates.efficacy, after.rates.efficacy), (edited.report.before.efficacy, edited.report.after.efficacy));
+    assert_eq!(after.rates.neighbourhood_kept, None, "a single model has no neighbourhood shift to rate");
+    assert_eq!(score(&m, shape, &assocs, s.erase_prob).unwrap(), after, "scoring leaves the model as it was");
+}
+

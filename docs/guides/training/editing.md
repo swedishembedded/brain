@@ -138,6 +138,7 @@ brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/conso
 | `--target-clamp F` | 1.5 | the largest representation change, as a share of the residual's norm |
 | `--relation-subjects N` | 32 | other subjects of each association's relation the base names (by continuing the prompt's text before the subject) and the edit keeps in place, at every phrasing; the report lists them; 0 turns this off |
 | `--merge` | off | also write the edited model as a checkpoint |
+| `--score` | off | instead of editing, score the associations on the base as it stands and write `score.json` (what an edit's report calls `before`); score a donor, or a base with a patch folded in, to compare models |
 
 How much a layer can write for a fact depends on how far the fact's key stands
 out from the preserved text's, which grows with the model's width, so a fixed

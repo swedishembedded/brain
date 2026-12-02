@@ -87,6 +87,22 @@ impl ModelFit for EditFit<'_> {
     }
 }
 
+/// How the model a trainer builds scores a set of associations ([`crate::edit::score`]), nothing changed.
+pub struct ScoreFit<'a> {
+    pub associations: &'a [crate::edit::Association],
+    pub shape: crate::edit::batch::Shape,
+    pub erase_prob: f64,
+    /// The scores, once the visit has run.
+    pub scored: Option<crate::edit::ScoreReport>,
+}
+
+impl ModelFit for ScoreFit<'_> {
+    fn fit<M: Model>(&mut self, model: M) -> std::io::Result<(FitReport, M)> {
+        self.scored = Some(crate::edit::score(&model, self.shape, self.associations, self.erase_prob).map_err(std::io::Error::other)?);
+        Ok((no_steps(f64::NAN), model))
+    }
+}
+
 /// The held-out loss of the model a trainer builds, on the validation split of
 /// the prepared dataset at `dir`: how a plan is measured on its deployed
 /// kernels once the trainer has built the model at it.

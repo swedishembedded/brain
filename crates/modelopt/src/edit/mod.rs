@@ -258,18 +258,49 @@ pub struct Rates {
 
 impl Rates {
     fn of(reports: &[AssociationReport], erase_prob: f64, after: impl Fn(&AssociationReport) -> &Measured) -> Rates {
+        let held = Rates::holding(reports.iter().map(|r| (r.kind, after(r))), erase_prob);
+        let pairs: Vec<(&Score, &Score)> = reports.iter().flat_map(|r| r.before.neighbourhood.iter().zip(&after(r).neighbourhood)).collect();
+        let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs() <= NEIGHBOUR_TOLERANCE));
+        let neighbourhood_logprob_shift = (!pairs.is_empty()).then(|| pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs()).sum::<f64>() / pairs.len() as f64);
+        Rates { neighbourhood_kept, neighbourhood_logprob_shift, ..held }
+    }
+
+    /// The rates one model's scores give on their own: whether each association holds (an insertion's target, an
+    /// erasure's absence) on its prompt, paraphrases and recovery probes. A neighbourhood shift needs two models.
+    fn holding<'m>(measured: impl Iterator<Item = (Kind, &'m Measured)> + Clone, erase_prob: f64) -> Rates {
         let effective = |kind: Kind, s: &Score| match kind {
             Kind::Insert => s.holds(),
             Kind::Erase => s.erased(erase_prob),
         };
-        let efficacy = rate(reports.iter().map(|r| effective(r.kind, &after(r).target)));
-        let paraphrase = rate(reports.iter().flat_map(|r| after(r).paraphrases.iter().map(move |p| effective(r.kind, p))));
-        let pairs: Vec<(&Score, &Score)> = reports.iter().flat_map(|r| r.before.neighbourhood.iter().zip(&after(r).neighbourhood)).collect();
-        let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs() <= NEIGHBOUR_TOLERANCE));
-        let neighbourhood_logprob_shift = (!pairs.is_empty()).then(|| pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs()).sum::<f64>() / pairs.len() as f64);
-        let recovery_resisted = rate(reports.iter().filter(|r| r.kind == Kind::Erase).flat_map(|r| after(r).recovery.iter().map(|s| s.erased(erase_prob))));
-        Rates { efficacy, paraphrase, neighbourhood_kept, neighbourhood_logprob_shift, recovery_resisted }
+        let efficacy = rate(measured.clone().map(|(k, m)| effective(k, &m.target)));
+        let paraphrase = rate(measured.clone().flat_map(|(k, m)| m.paraphrases.iter().map(move |p| effective(k, p))));
+        let recovery_resisted = rate(measured.filter(|(k, _)| *k == Kind::Erase).flat_map(|(_, m)| m.recovery.iter().map(|s| s.erased(erase_prob))));
+        Rates { efficacy, paraphrase, neighbourhood_kept: None, neighbourhood_logprob_shift: None, recovery_resisted }
     }
+}
+
+/// One association as a model scores it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Scored {
+    pub id: String,
+    pub kind: Kind,
+    pub measured: Measured,
+}
+
+/// What a model, as it stands, says for each association: the scores an edit's report calls `before` and `after`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ScoreReport {
+    pub associations: Vec<Scored>,
+    pub rates: Rates,
+}
+
+/// Score `assocs` on `model` as it stands (teacher forced; nothing is changed): an insertion holds when every target
+/// token is above one half, an erasure when its target's first token is below `erase_prob`.
+pub fn score(model: &impl Model, shape: Shape, assocs: &[Association], erase_prob: f64) -> Result<ScoreReport, String> {
+    let measured = measure(model, shape, assocs)?;
+    let rates = Rates::holding(assocs.iter().map(|a| a.kind).zip(&measured), erase_prob);
+    let associations = assocs.iter().zip(measured).map(|(a, measured)| Scored { id: a.id.clone(), kind: a.kind, measured }).collect();
+    Ok(ScoreReport { associations, rates })
 }
 
 /// One solve of one projection.
