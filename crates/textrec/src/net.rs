@@ -126,6 +126,24 @@ impl Builder<'_, '_> {
         self.layers.push(Layer::Cx(Box::new(b)));
     }
 
+    /// The sequence context head: at the frame resolution (height 1), 3x3 convs
+    /// dilated 1, 2 and 4 widen each frame's view by 14 frames on either side,
+    /// so a frame can tell one wide character from two narrow ones before the
+    /// classifier decides (what a BiLSTM does in a CRNN, as convolutions).
+    /// `separable` makes each one depthwise then pointwise, for the family
+    /// whose point is its size.
+    fn context(&mut self, act: Act, separable: bool) {
+        assert_eq!(self.shape.h, 1, "the context head runs at height 1");
+        for d in [1, 2, 4] {
+            if separable {
+                self.conv(ConvSpec::depthwise(self.shape.c, 3, 1, d, act).with_dilation(d));
+                self.conv(ConvSpec::relu(self.shape.c, 1, 1, 0).with_act(act));
+            } else {
+                self.conv(ConvSpec::relu(self.shape.c, 3, 1, d).with_dilation(d).with_act(act));
+            }
+        }
+    }
+
     /// Depthwise 3x3 (stride `s`) then pointwise to `cout`, both BN + hard-swish.
     fn dwsep(&mut self, cout: u32, s: u32) {
         self.conv(ConvSpec::depthwise(self.shape.c, 3, s, 1, Act::HardSwish));
@@ -153,6 +171,7 @@ impl Net {
                 b.conv(ConvSpec::relu(8 * c, 3, 1, 1));
                 b.pool_height(1);
                 b.conv(ConvSpec::relu(8 * c, 1, 1, 0));
+                b.context(Act::Relu, false);
             }
             Arch::Mixer => {
                 b.conv(ConvSpec::relu(c, 4, 4, 0).with_act(Act::GeluErf));
@@ -164,6 +183,7 @@ impl Net {
                 b.cx();
                 b.pool_height(1);
                 b.cx();
+                b.context(Act::GeluErf, false);
             }
             Arch::Lcnet => {
                 b.conv(ConvSpec::relu(c, 3, 2, 1).with_act(Act::HardSwish));
@@ -176,6 +196,7 @@ impl Net {
                 b.dwsep(8 * c, 1);
                 b.dwsep(16 * c, 1);
                 b.pool_height(1);
+                b.context(Act::HardSwish, true);
             }
         }
         // The classifier: a biased 1x1 conv, no norm, no activation.

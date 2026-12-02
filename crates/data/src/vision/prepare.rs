@@ -60,6 +60,9 @@ pub struct Photometric {
 impl Photometric {
     pub const NONE: Photometric = Photometric { brightness: 0.0, contrast: 0.0, saturation: 0.0, noise: 0.0, blur: 0.0, grayscale: 0.0, invert: 0.0 };
     pub const DEFAULT: Photometric = Photometric { brightness: 0.15, contrast: 0.35, saturation: 0.5, noise: 0.04, blur: 0.25, grayscale: 0.1, invert: 0.0 };
+    /// For text lines: a box blur of radius 2 at line height 48 erases the
+    /// stroke gaps that tell 3 from 8, so blur and noise are rarer and lighter.
+    pub const LINE: Photometric = Photometric { brightness: 0.1, contrast: 0.25, saturation: 0.3, noise: 0.02, blur: 0.08, grayscale: 0.1, invert: 0.0 };
 
     pub fn apply(&self, chw: &mut [f32], w: u32, h: u32, rng: &mut Rng) {
         let plane = (w * h) as usize;
@@ -213,7 +216,12 @@ pub struct LineAugment {
 }
 
 impl LineAugment {
-    pub const DEFAULT: LineAugment = LineAugment { corner_jitter: 0.04, margin: (0.0, 0.18), photometric: Photometric::DEFAULT };
+    /// Measured: the scene-strength photometric set with corner jitter 0.04
+    /// and margins down to 0 cut a CRNN's real-crop exact match from 87% (no
+    /// augmentation, 2000 steps) to 47% (6000 steps), its errors on the first
+    /// and last characters. Lines take milder perturbations, and never a
+    /// margin that lets jitter cut an edge character.
+    pub const DEFAULT: LineAugment = LineAugment { corner_jitter: 0.015, margin: (0.04, 0.14), photometric: Photometric::LINE };
 }
 
 /// The fixed margin a line is cut with when it is not augmented: the middle
