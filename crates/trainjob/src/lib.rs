@@ -27,6 +27,10 @@
 //! * [`speech`]: `speech_sft`, a Qwen3-TTS checkpoint trained on recorded speech and published in its upstream layout.
 //! * [`surgery`]: `speech_surgery`, a Qwen3-TTS checkpoint made physically smaller by a calibrated weight-surgery plan.
 //! * [`edit`]: `edit`, associations written into a chat model's weights by a constrained solve, no training run.
+//! * [`vision`]: `recognizer_train` and `detector_train` (a text recognizer or a detector trained on a vision dataset
+//!   shard), `vision_eval` and `recognizer_eval` (a split read end to end, or its text lines alone).
+//! * [`vision_edit`]: `recognizer_edit`, a text recognizer's classifier edited to read chosen lines as labelled while
+//!   its readings of a preserved set stay as they were; the model-independent readout edit of `modelopt`.
 //! * [`create`]: `init_model`, a model from nothing: vocabulary, chat template, random initialization.
 //! * [`dryrun`]: `check_dataset`, a dataset checked against a base without training.
 //! * [`consolidate`]: the jobs that produce a checkpoint, `full_train` and `merge`.
@@ -60,6 +64,7 @@ pub mod store;
 pub mod stream;
 pub mod timeline;
 pub mod vision;
+pub mod vision_edit;
 
 pub use quota::{DiskFree, FreeSpace, Quotas};
 pub use request::{ACTION, MODEL};

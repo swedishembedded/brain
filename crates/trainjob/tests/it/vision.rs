@@ -85,3 +85,22 @@ fn the_dataset_must_be_a_digest_the_store_holds() {
     let e = run(&rig, "recognizer_train", json!({"dataset_digest": absent.hex(), "steps": 1})).unwrap_err();
     assert!(e.contains(&absent.hex()), "{e}");
 }
+
+/// A readout edit by digest: the edited lines are read as labelled afterwards
+/// and no preserved line's reading changes; the edited checkpoint leaves by
+/// digest like a trained one.
+#[test]
+fn a_recognizer_edit_corrects_its_lines_and_keeps_the_preserved_readings() {
+    let rig = rig("vision-edit", 8 << 30, true);
+    let digest = shard(&rig);
+    let rec = run(&rig, "recognizer_train", json!({"dataset_digest": digest.hex(), "arch": "lcnet", "height": 16, "width": 64, "charset": "0123456789", "steps": 1, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    let weights = rec.outputs["files"].as_array().unwrap().iter().find(|f| f["name"] == "model.safetensors").unwrap()["digest"].as_str().unwrap().to_string();
+    let edited = run(&rig, "recognizer_edit", json!({"recognizer_digest": weights, "dataset_digest": digest.hex(), "edit_split": "val", "preserve_split": "train", "batch": 2})).unwrap();
+    let o = &edited.outputs;
+    assert_eq!(o["status"], "completed", "{o:?}");
+    assert_eq!((o["edit_lines"].as_u64(), o["after"]["exact"].as_u64()), (Some(1), Some(1)), "{o:?}");
+    assert_eq!(o["preserved_changed"], 0, "{o:?}");
+    assert!(o["checkpoint_digest"].is_string() && o["diagnostics"]["asking_rows"].as_u64().unwrap() > 0, "{o:?}");
+    let e = run(&rig, "recognizer_edit", json!({"dataset_digest": digest.hex()})).unwrap_err();
+    assert!(e.contains("recognizer_digest"), "{e}");
+}

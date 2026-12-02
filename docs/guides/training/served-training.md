@@ -216,6 +216,26 @@ and `held_out_loss`), `stopped_early`, `languages` and `voices` with the codec r
 `local/<name>`, the checkpoint is served (from the server's next start) as a model of its own under that id:
 `POST /v1/audio/speech` with `"model": "local/<name>"`, `"voice": "<voice>"` and `"language": "<language>"`.
 
+## Vision models
+
+Vision data moves as one `vision.shard/v1` file (`brain data vision pack DIR OUT`) published to the artifact store; every
+action below names it, and every checkpoint, by digest.
+
+| Action | What it does |
+|---|---|
+| `recognizer_train` | trains a CTC text recognizer (`crnn`, `mixer`, `lcnet`) on the text lines of `dataset_digest`, from fresh weights, a `base` in the model store or a `start_digest` checkpoint; the params are `brain/textrec`'s `train` params |
+| `detector_train` | trains a YOLOv8 detector on the boxes of `dataset_digest`; the params are `brain/yolov8`'s |
+| `recognizer_eval` | reads the text lines of a `split` with `recognizer_digest`: exact-match accuracy, character error rate, and `readings.jsonl` (truth beside prediction) by digest |
+| `vision_eval` | reads every image of a `split` with `detector_digest` then `recognizer_digest`: `predictions.jsonl` by digest, with per-stage latency |
+| `recognizer_edit` | edits the classifier of `recognizer_digest` so it reads the lines of `edit_split` of `dataset_digest` as labelled, keeping its readings of `preserve_split` (of `preserve_digest`, or the same shard) |
+
+`recognizer_edit` is a repair, not training: each edited line's frames are aligned to its label on the current logits,
+and the classifier's weight alone changes, by the least change (measured on the preserved lines' readout inputs) that
+raises each frame's aligned class `margin` logits above the rest. `share` is how much of the median frame's change is
+written; the rest is what keeping the preserved readings costs. The result reports both splits before and after,
+`preserved_changed` (preserved lines now read differently) and the solve's `diagnostics`. Measure the edited
+recognizer on lines neither split holds before relying on it.
+
 ## Resuming a job
 
 `train` (every objective: `sft`, `policy_gradient`, `preference`, `feedback`, `distill`), `init_model`, `pretrain`, `full_train` and `speech_sft` take a

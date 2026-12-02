@@ -25,6 +25,8 @@ brain-data.workspace = true
 brain-yolov8.workspace = true
 brain-qwen3tts.workspace = true
 brain-model.workspace = true
+# `recognizer_edit`: the model-independent readout edit.
+brain-modelopt.workspace = true
 # The serving adapter bank a streaming job publishes each new policy version to.
 brain-llmserve.workspace = true
 # `text`: an `edit` with no preserved text has the base write some.

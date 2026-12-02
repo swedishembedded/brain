@@ -3521,6 +3521,7 @@ dependencies = [
  "brain-llmserve",
  "brain-loader",
  "brain-model",
+ "brain-modelopt",
  "brain-modelref",
  "brain-modelstore",
  "brain-qwen3",
