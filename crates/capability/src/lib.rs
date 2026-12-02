@@ -95,39 +95,14 @@ pub struct ParamSpec {
     /// Set when this parameter names something that only exists on the machine
     /// that RUNS the action - a checkpoint directory, a weights file, a
     /// tokenizer - and is therefore host configuration, not a caller's choice.
-    /// The value is the environment variable that machine publishes it under
-    /// (`"BRAIN_LLAVA_WEIGHTS"`, …).
-    ///
-    /// Two things follow from it, both mechanical:
-    /// * [`ActionSpec::validate`] fills the param from that variable when the
-    ///   caller did not supply one, so an action reads `weights` exactly as it
-    ///   always did and no model needs its own env-fallback code.
-    /// * [`ActionSpec::for_serving`] / [`Manifest::for_serving`] DROP it, so a
-    ///   remote caller is never asked for a path it cannot know. A workflow
-    ///   author on another machine - or on no machine at all, in a browser -
-    ///   has no filesystem in common with whichever host ends up running the
-    ///   graph; advertising a path field to them is asking a question that has
-    ///   no correct answer. This is the one mechanism that keeps "where are the
-    ///   weights" a per-machine fact resolved at activation time, rather than a
-    ///   per-invocation parameter that leaks into every remote surface.
-    ///
-    /// A caller that DOES share the filesystem (the local CLI: `brain do …
-    /// weights=…`) may still pass one explicitly - an explicit value always
-    /// wins over the environment.
-    ///
-    /// Only meaningful on a [`ParamType::Str`] param: an environment variable
-    /// is a string. `crates/catalog`'s tests pin that over the real catalog.
-    pub host_env: Option<String>,
-    /// The same "this is host configuration, not a caller's choice" contract
-    /// [`ParamSpec::host_env`] documents, for a param whose host-side answer
-    /// comes from somewhere richer than one literal environment variable (a
-    /// model-store resolver scan, say) rather than a name `ActionSpec::
-    /// validate` can read directly. [`ActionSpec::for_serving`] drops it from
-    /// a served/remote manifest exactly as it drops a `host_env` param; unlike
-    /// `host_env`, `validate` does NOT fill it in - the provider itself
-    /// supplies the resolved value as its own fallback when a request omits
-    /// it (see e.g. `fastvlm::caps::FastVlmProvider`), so there is no
-    /// still-checked environment variable standing behind it.
+    /// [`ActionSpec::for_serving`] / [`Manifest::for_serving`] DROP it, so a
+    /// remote caller is never asked for a path it cannot know: a workflow
+    /// author on another machine (or in a browser) has no filesystem in common
+    /// with whichever host runs the graph. [`ActionSpec::validate`] does not
+    /// fill it in: the provider supplies the resolved value as its own fallback
+    /// when a request omits it (see e.g. `fastvlm::caps::FastVlmProvider`), and
+    /// a caller that does share the filesystem (`brain do … weights=…`) may pass
+    /// one explicitly.
     ///
     /// It is also how any OTHER param naming a file on this machine is
     /// declared - a training dataset folder, an output path, an adapter file,
@@ -146,7 +121,7 @@ pub struct ParamSpec {
 
 impl ParamSpec {
     pub fn new(name: &str, ty: ParamType, help: &str) -> ParamSpec {
-        ParamSpec { name: name.into(), ty, required: false, default: None, help: help.into(), min: None, max: None, step: None, host_env: None, host_resolved: false, implied_default: None }
+        ParamSpec { name: name.into(), ty, required: false, default: None, help: help.into(), min: None, max: None, step: None, host_resolved: false, implied_default: None }
     }
     /// Declare what the action applies when the param is omitted, without
     /// filling it in (see [`Self::implied_default`]).
@@ -158,14 +133,7 @@ impl ParamSpec {
         self.required = true;
         self
     }
-    /// Marks this param as host-resolved from environment variable `var` - see
-    /// [`ParamSpec::host_env`] for what that means and why it exists.
-    pub fn host_env(mut self, var: &str) -> ParamSpec {
-        self.host_env = Some(var.into());
-        self
-    }
-    /// Marks this param as host-resolved from something other than one named
-    /// environment variable - see [`ParamSpec::host_resolved`].
+    /// Marks this param as host configuration - see [`ParamSpec::host_resolved`].
     pub fn host_resolved(mut self) -> ParamSpec {
         self.host_resolved = true;
         self
@@ -193,7 +161,6 @@ impl ParamSpec {
             "help": self.help,
             "values": match &self.ty { ParamType::Enum(v) => json!(v), _ => Value::Null },
             "min": self.min, "max": self.max, "step": self.step,
-            "host_env": self.host_env,
             "host_resolved": self.host_resolved,
             "implied_default": self.implied_default,
         })
@@ -426,7 +393,7 @@ impl ActionSpec {
     }
 
     /// This action as a REMOTE caller sees it: every host-resolved param
-    /// ([`ParamSpec::host_env`] or [`ParamSpec::host_resolved`]) dropped,
+    /// ([`ParamSpec::host_resolved`]) dropped,
     /// because a caller that does not share this machine's filesystem cannot
     /// answer it and must not be asked. Everything else - every real
     /// per-request knob - survives untouched.
@@ -435,7 +402,7 @@ impl ActionSpec {
     /// so a model's direct surface and its served surface cannot drift: they
     /// are one [`ActionSpec`] and a projection of it.
     pub fn for_serving(mut self) -> ActionSpec {
-        self.params.retain(|p| p.host_env.is_none() && !p.host_resolved);
+        self.params.retain(|p| !p.host_resolved);
         self
     }
 
@@ -472,11 +439,6 @@ impl ActionSpec {
     /// Validate + normalize an invocation against this spec: reject unknown or
     /// missing-required params/blobs and bad enum/type values, fill defaults.
     /// Returns the normalized [`Invocation`] ready for [`Action::run`].
-    ///
-    /// A [`ParamSpec::host_env`] param the caller did not supply is filled from
-    /// that environment variable first - the host answering "where are my
-    /// weights" once, at the boundary, so no action needs its own env fallback
-    /// and no remote caller ever has to name a path.
     pub fn validate(&self, inv: Invocation) -> Result<Invocation, String> {
         self.check(inv).map_err(|e| e.to_string())
     }
@@ -494,29 +456,17 @@ impl ActionSpec {
                 return Err(violation(Violation::UnknownParam, k, format!("unknown param '{k}' for action '{action}'")));
             }
         }
-        // type-check + host env + defaults + required
+        // type-check + defaults + required
         for p in &self.params {
             match params.get(&p.name) {
                 Some(v) => {
                     check_type(&p.name, &p.ty, v).and_then(|()| check_range(p, v)).map_err(|m| violation(Violation::InvalidValue, &p.name, m))?;
                 }
                 None => {
-                    if let Some(v) = host_env_value(p) {
-                        params.insert(p.name.clone(), Value::String(v));
-                    } else if let Some(d) = &p.default {
+                    if let Some(d) = &p.default {
                         params.insert(p.name.clone(), d.clone());
                     } else if p.required {
-                        return Err(match &p.host_env {
-                            // Never "you forgot a param": on the serving path
-                            // there IS no param to forget, so the message has
-                            // to name the machine-side setting that is missing.
-                            Some(var) => violation(
-                                Violation::NotConfigured,
-                                &p.name,
-                                format!("action '{action}' needs '{}', which this machine has not configured: set ${var} (or pass '{}' explicitly)", p.name, p.name),
-                            ),
-                            None => violation(Violation::MissingParam, &p.name, format!("missing required param '{}' for action '{action}'", p.name)),
-                        });
+                        return Err(violation(Violation::MissingParam, &p.name, format!("missing required param '{}' for action '{action}'", p.name)));
                     }
                 }
             }
@@ -555,9 +505,6 @@ pub enum Violation {
     MissingInput,
     /// A value of the wrong type, outside its range, or of the wrong medium.
     InvalidValue,
-    /// A required host-resolved param this machine has not configured: the
-    /// host's fault, not the caller's.
-    NotConfigured,
 }
 
 /// An invocation [`ActionSpec::check`] refused: what is wrong, the param or
@@ -578,15 +525,6 @@ impl std::fmt::Display for SpecViolation {
 }
 
 impl std::error::Error for SpecViolation {}
-
-/// The host's answer for a [`ParamSpec::host_env`] param, when it has one: the
-/// named environment variable, empty treated as unset (an empty path is not a
-/// configured path - that distinction is what makes the "not configured" error
-/// above accurate rather than a downstream "file not found").
-fn host_env_value(p: &ParamSpec) -> Option<String> {
-    let var = p.host_env.as_ref()?;
-    std::env::var(var).ok().filter(|v| !v.is_empty())
-}
 
 /// The longest string a caller may pass as any param, in bytes: a whole chat
 /// conversation fits many times over, and no param can make the server hold
@@ -1502,26 +1440,26 @@ mod tests {
     // its manifest - so a graph author on another machine (or in a browser)
     // was shown a REQUIRED "path to a .safetensors checkpoint" field with no
     // answer that could possibly be right on whichever host later ran the
-    // graph. `host_env` makes the location what it always was - per-machine
+    // graph. `host_resolved` makes the location what it always was - per-machine
     // configuration - and `for_serving` stops advertising it off-machine.
 
     /// The `weights`-shaped spec every affected model now declares.
-    fn host_env_spec(var: &str) -> ActionSpec {
+    fn host_spec() -> ActionSpec {
         ActionSpec::new("generate", "generate something")
-            .param(ParamSpec::new("weights", ParamType::Str, "checkpoint").required().host_env(var))
+            .param(ParamSpec::new("weights", ParamType::Str, "checkpoint").host_resolved())
             .param(ParamSpec::new("prompt", ParamType::Str, "the prompt").default(json!("")))
     }
 
     #[test]
     fn for_serving_drops_host_resolved_params_and_keeps_every_real_knob() {
-        let served = host_env_spec("BRAIN_TEST_HOST_UNSET").for_serving();
+        let served = host_spec().for_serving();
         let names: Vec<&str> = served.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["prompt"], "a remote caller must never be asked for a host path");
     }
 
     #[test]
     fn manifest_for_serving_projects_every_action() {
-        let m = Manifest::new("brain/x", "x", vec![host_env_spec("BRAIN_TEST_HOST_UNSET"), host_env_spec("BRAIN_TEST_HOST_UNSET")]);
+        let m = Manifest::new("brain/x", "x", vec![host_spec(), host_spec()]);
         let served = m.for_serving();
         assert_eq!(served.actions.len(), 2);
         for a in &served.actions {
@@ -1529,33 +1467,23 @@ mod tests {
         }
     }
 
-    /// The other half: dropping the param must not break execution. The host
-    /// answers from its own environment at validate time, so the action reads
-    /// `weights` exactly as it always did.
-    #[test]
-    fn validate_fills_a_host_resolved_param_from_the_environment() {
-        // SAFETY: a test-only variable no other test in this process reads.
-        unsafe { std::env::set_var("BRAIN_TEST_HOST_WEIGHTS", "/models/x.safetensors") };
-        let inv = host_env_spec("BRAIN_TEST_HOST_WEIGHTS").validate(Invocation::new()).unwrap();
-        assert_eq!(inv.get_str("weights").as_deref(), Some("/models/x.safetensors"));
-        unsafe { std::env::remove_var("BRAIN_TEST_HOST_WEIGHTS") };
-    }
-
     /// What every off-machine transport runs: a caller naming a host-resolved
-    /// param is refused as if the param did not exist, whichever of the two
-    /// declarations it carries, and an omitted one is still the host's to fill.
+    /// param is refused as if the param did not exist.
     #[test]
     fn validate_served_refuses_what_only_the_host_may_choose() {
-        let spec = host_env_spec("BRAIN_TEST_HOST_SERVED").param(ParamSpec::new("data", ParamType::Str, "a folder on the host").host_resolved());
+        let spec = host_spec().param(ParamSpec::new("data", ParamType::Str, "a folder on the host").host_resolved());
         for param in ["weights", "data"] {
             let err = spec.validate_served(Invocation::new().set(param, json!("/etc/passwd"))).unwrap_err();
             assert!(err.contains(&format!("unknown param '{param}'")), "{param}: {err}");
         }
-        // SAFETY: a test-only variable no other test in this process reads.
-        unsafe { std::env::set_var("BRAIN_TEST_HOST_SERVED", "/models/x.safetensors") };
-        let inv = spec.validate_served(Invocation::new()).unwrap();
-        assert_eq!(inv.get_str("weights").as_deref(), Some("/models/x.safetensors"));
-        unsafe { std::env::remove_var("BRAIN_TEST_HOST_SERVED") };
+        assert!(spec.validate_served(Invocation::new()).unwrap().get_str("weights").is_none(), "an omitted one is the provider's to resolve");
+    }
+
+    /// A caller that shares the filesystem (the local CLI) may name the host file.
+    #[test]
+    fn a_local_caller_may_name_a_host_file() {
+        let inv = host_spec().validate(Invocation::new().set("weights", json!("/models/cli.safetensors"))).unwrap();
+        assert_eq!(inv.get_str("weights").as_deref(), Some("/models/cli.safetensors"));
     }
 
     /// A refusal names what it is about, typed, so a serving surface answers with a status and the field rather than
@@ -1583,36 +1511,6 @@ mod tests {
         assert_eq!((e.kind, e.field.as_str()), (Violation::UnknownParam, "clip"), "a caller never names a host file");
         let host = serde_json::Map::from_iter([("clip".to_string(), json!("/srv/clip"))]);
         assert_eq!(spec.check_served(ok(), host).unwrap().get_str("clip").as_deref(), Some("/srv/clip"));
-    }
-
-    /// A caller that DOES share the filesystem (the local CLI) still wins.
-    #[test]
-    fn an_explicit_value_beats_the_host_environment() {
-        // SAFETY: as above.
-        unsafe { std::env::set_var("BRAIN_TEST_HOST_OVERRIDE", "/models/env.safetensors") };
-        let inv = host_env_spec("BRAIN_TEST_HOST_OVERRIDE")
-            .validate(Invocation::new().set("weights", json!("/models/cli.safetensors")))
-            .unwrap();
-        assert_eq!(inv.get_str("weights").as_deref(), Some("/models/cli.safetensors"));
-        unsafe { std::env::remove_var("BRAIN_TEST_HOST_OVERRIDE") };
-    }
-
-    /// Unconfigured must fail loudly, naming the MACHINE-side setting - a
-    /// caller on the serving path has no param to have forgotten.
-    #[test]
-    fn an_unconfigured_host_param_names_the_environment_variable() {
-        let err = host_env_spec("BRAIN_TEST_HOST_UNSET").validate(Invocation::new()).unwrap_err();
-        assert!(err.contains("BRAIN_TEST_HOST_UNSET"), "{err}");
-    }
-
-    /// An empty variable is not a configured path.
-    #[test]
-    fn an_empty_host_variable_reads_as_unset() {
-        // SAFETY: as above.
-        unsafe { std::env::set_var("BRAIN_TEST_HOST_EMPTY", "") };
-        let err = host_env_spec("BRAIN_TEST_HOST_EMPTY").validate(Invocation::new()).unwrap_err();
-        assert!(err.contains("BRAIN_TEST_HOST_EMPTY"), "{err}");
-        unsafe { std::env::remove_var("BRAIN_TEST_HOST_EMPTY") };
     }
 
     /// A "long-running" action that polls the invocation's cancel token each step.

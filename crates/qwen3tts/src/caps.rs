@@ -833,7 +833,6 @@ mod caps_tests {
             for gone in ["weights_dir", "ckpt"] {
                 assert!(!a.params.iter().any(|p| p.name == gone), "{}: {gone} is a role, not a param", a.name);
             }
-            assert!(a.params.iter().all(|p| p.host_env.is_none()), "{}: no env-resolved param", a.name);
         }
         for a in &m.actions[..3] {
             assert!(!a.streaming, "{}: one-shot (the wav is the single artifact)", a.name);

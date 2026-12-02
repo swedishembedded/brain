@@ -1416,15 +1416,12 @@ mod tests {
             for a in &m.actions {
                 for p in &a.params {
                     if WEIGHT_LOCATION_PARAMS.contains(&p.name.as_str()) {
-                        // `host_env` (one literal env var) and `host_resolved`
-                        // (a richer host-side answer, e.g. a model-store
-                        // resolver scan - see `ParamSpec::host_resolved`'s own
-                        // doc) are the two ways a param declares "the host
+                        // `host_resolved` is how a param declares "the host
                         // answers this, never a remote caller".
                         assert!(
-                            p.host_env.is_some() || p.host_resolved,
+                            p.host_resolved,
                             "'{}':'{}' takes '{}' as a plain param - it will be published to every \
-                             remote caller until it declares `.host_env(\"BRAIN_…\")` or `.host_resolved()`",
+                             remote caller until it declares `.host_resolved()`",
                             m.model,
                             a.name,
                             p.name
@@ -1442,7 +1439,7 @@ mod tests {
         for m in serving_manifests() {
             for a in &m.actions {
                 for p in &a.params {
-                    assert!(p.host_env.is_none() && !p.host_resolved, "'{}':'{}' leaked host-resolved param '{}'", m.model, a.name, p.name);
+                    assert!(!p.host_resolved, "'{}':'{}' leaked host-resolved param '{}'", m.model, a.name, p.name);
                 }
             }
         }
@@ -1458,32 +1455,11 @@ mod tests {
             assert_eq!(full.model, served.model);
             assert_eq!(full.actions.len(), served.actions.len(), "'{}' lost an action", full.model);
             for (fa, sa) in full.actions.iter().zip(&served.actions) {
-                let expect: Vec<&str> = fa.params.iter().filter(|p| p.host_env.is_none() && !p.host_resolved).map(|p| p.name.as_str()).collect();
+                let expect: Vec<&str> = fa.params.iter().filter(|p| !p.host_resolved).map(|p| p.name.as_str()).collect();
                 let got: Vec<&str> = sa.params.iter().map(|p| p.name.as_str()).collect();
                 assert_eq!(got, expect, "'{}':'{}' params changed beyond the host-resolved ones", full.model, fa.name);
                 assert_eq!(sa.inputs.len(), fa.inputs.len(), "'{}':'{}' lost an input", full.model, fa.name);
                 assert_eq!(sa.outputs.len(), fa.outputs.len(), "'{}':'{}' lost an output", full.model, fa.name);
-            }
-        }
-    }
-
-    /// A host-resolved param must name a real `BRAIN_*` variable: the whole
-    /// mechanism is "the host answers from its environment", and a param that
-    /// names nothing would silently become unanswerable the moment it stopped
-    /// being advertised.
-    #[test]
-    fn every_host_resolved_param_names_a_brain_environment_variable() {
-        for m in manifests() {
-            for a in &m.actions {
-                for p in &a.params {
-                    if let Some(var) = &p.host_env {
-                        assert!(var.starts_with("BRAIN_"), "'{}':'{}' param '{}' resolves from '{var}', which is not a BRAIN_* variable", m.model, a.name, p.name);
-                        // An environment variable is a string; filling a
-                        // non-`Str` param from one would hand the action a
-                        // value of the wrong JSON type.
-                        assert_eq!(p.ty, capability::ParamType::Str, "'{}':'{}' param '{}' is host-resolved but not a Str", m.model, a.name, p.name);
-                    }
-                }
             }
         }
     }

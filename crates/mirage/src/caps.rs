@@ -541,7 +541,7 @@ mod tests {
         assert_eq!(m.actions.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["describe", "extract"]);
         for a in &m.actions {
             assert!(a.inputs.iter().any(|b| b.name == "image" && b.media == Media::Image && b.required));
-            assert!(a.params.iter().all(|p| !p.host_resolved && p.host_env.is_none()), "no param names a host resource");
+            assert!(a.params.iter().all(|p| !p.host_resolved), "no param names a host resource");
             assert!(a.params.iter().filter(|p| matches!(p.ty, ParamType::Int | ParamType::Float)).all(|p| p.max.is_some()), "every number has a ceiling");
         }
         assert!(m.actions[1].params.iter().any(|p| p.name == "form" && p.required));

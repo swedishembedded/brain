@@ -136,7 +136,7 @@ fn refusal(provider: Provider, model: &str, v: &capability::SpecViolation, namin
         capability::Violation::UnknownParam | capability::Violation::UnknownInput => {
             ApiError::unsupported_parameter(provider, model, field, &format!("an unknown param of its '{}' action", v.action))
         }
-        capability::Violation::InvalidValue | capability::Violation::MissingParam | capability::Violation::MissingInput | capability::Violation::NotConfigured => {
+        capability::Violation::InvalidValue | capability::Violation::MissingParam | capability::Violation::MissingInput => {
             ApiError { param: Some(field.to_string()), ..ApiError::invalid_request(provider, format!("model '{model}': {v}")) }
         }
     }

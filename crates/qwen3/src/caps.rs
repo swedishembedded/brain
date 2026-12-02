@@ -29,7 +29,7 @@
 //! scheduler placing work on a machine it has never seen cannot answer;
 //! here the only filesystem facts are the base checkpoint and its tokenizer,
 //! both `host_resolved` params `Manifest::for_serving` projects out of every
-//! off-machine surface exactly like `host_env` does - resolved through the
+//! off-machine surface - resolved through the
 //! model store (`crate::spec::Qwen3Spec`), so `brain do qwen
 //! generate` and the generic `ARCH_TO_MODEL` dispatch get the same
 //! scan/resolve/fetch-if-missing convenience `brain pull` and every other

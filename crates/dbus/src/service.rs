@@ -854,7 +854,7 @@ impl Manager {
             .iter()
             .filter(|m| m.model == model)
             .flat_map(|m| m.actions.iter().filter(|a| a.name == action))
-            .flat_map(|a| a.params.iter().filter(|p| p.host_env.is_some() || p.host_resolved))
+            .flat_map(|a| a.params.iter().filter(|p| p.host_resolved))
             .find(|p| inv.params.get(&p.name).is_some())
             .map(|p| p.name.clone());
         if let Some(name) = host_only {

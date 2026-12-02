@@ -12,7 +12,7 @@
 //! a path it supplies is at best unanswerable and at worst a probe: a dataset
 //! folder read from anywhere, an adapter loaded from anywhere, a training
 //! output written anywhere. Such a param is the host's to answer, declared
-//! `.host_env(..)` or `.host_resolved()`, and `for_serving` drops it from
+//! `.host_resolved()`, and `for_serving` drops it from
 //! every off-machine surface.
 //!
 //! Both checks here are driven by the catalog's own manifests, never by a
@@ -65,8 +65,8 @@ fn no_served_param_names_a_filesystem_path() {
     }
     assert!(
         offenders.is_empty(),
-        "these params ask a remote caller for a path on the serving machine. Declare each `.host_env(\"BRAIN_...\")` \
-         or `.host_resolved()` in its model's caps.rs (and take remote content as a blob input instead), or reword a \
+        "these params ask a remote caller for a path on the serving machine. Declare each `.host_resolved()` \
+         in its model's caps.rs (and take remote content as a blob input instead), or reword a \
          help text that only reads like a path:\n{}",
         offenders.join("\n")
     );
@@ -79,7 +79,7 @@ fn the_path_predicate_recognises_every_declared_host_path() {
     let host_declared: Vec<String> = catalog::manifests()
         .iter()
         .flat_map(|m| m.actions.iter().flat_map(move |a| a.params.iter().map(move |p| (m.model.clone(), a.name.clone(), p))))
-        .filter(|(_, _, p)| p.host_env.is_some() || p.host_resolved)
+        .filter(|(_, _, p)| p.host_resolved)
         // `names_a_filesystem_path` itself only reads `Str` params, so a
         // non-Str knob declared host-resolved (a `force` flag whose meaning
         // depends on host state, say) is not a path the predicate could

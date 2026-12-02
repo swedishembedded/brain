@@ -18,12 +18,6 @@ crates/backend-wgpu/src/lib.rs	BRAIN_WGPU_SERIAL
 crates/backend-wgpu/tests/it/read_staging_reuse.rs	BRAIN_GPU_NO_READ_STAGING_REUSE
 crates/bench/tests/survival_mixers.rs	MIXER_ABLATION_SEEDS
 crates/campplus/tests/parity.rs	BRAIN_CAMPPLUS_DIR
-crates/capability/src/lib.rs	<var>
-crates/capability/src/lib.rs	BRAIN_TEST_HOST_EMPTY
-crates/capability/src/lib.rs	BRAIN_TEST_HOST_OVERRIDE
-crates/capability/src/lib.rs	BRAIN_TEST_HOST_SERVED
-crates/capability/src/lib.rs	BRAIN_TEST_HOST_UNSET
-crates/capability/src/lib.rs	BRAIN_TEST_HOST_WEIGHTS
 crates/catalog/src/resident_llm.rs	QWEN_TOKENIZER
 crates/catalog/src/resident_qwen35.rs	QWEN_TOKENIZER
 crates/checkpoint/src/gguf.rs	BRAIN_GGUF_TESTFILE

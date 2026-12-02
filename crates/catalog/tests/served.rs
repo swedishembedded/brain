@@ -71,8 +71,8 @@ fn every_assembly_reading_provider_is_registered_for_the_served_path() {
 ///    and its catalog entry's `spec` supplies a real one. Nothing to configure:
 ///    the checkpoint is found by scanning the model store.
 /// 2. **Weights as an action parameter** - the provider needs none, and
-///    the action declares a `host_env` param the caller may pass
-///    explicitly or let `ActionSpec::validate` fill from that variable.
+///    the action declares a `host_resolved` param a local caller may pass
+///    explicitly and the provider otherwise answers itself.
 /// 3. **Env-only provider** - listed by name below, with the reason it
 ///    cannot classify from disk.
 /// 4. **Library resident** - listed by name below: the serving layer's model
@@ -132,7 +132,7 @@ fn every_model_declares_how_it_finds_its_weights() {
             continue;
         }
         // State 2: some action names a host-side weights param.
-        if m.actions.iter().any(|a| a.params.iter().any(|p| p.host_env.is_some() || p.host_resolved)) {
+        if m.actions.iter().any(|a| a.params.iter().any(|p| p.host_resolved)) {
             continue;
         }
         // A provider that cannot even be built from an empty assembly is
