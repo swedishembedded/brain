@@ -50,13 +50,10 @@ pub struct Env {
     pub flags: Vec<(String, Option<String>)>,
 }
 
-/// Flags that materially change how fast brain runs. Recorded on every result.
-const TRACKED_FLAGS: &[&str] = &[
-    "BRAIN_DEVICE",
-    "MOE_SKIP_GPU_TESTS",
-    "RAYON_NUM_THREADS",
-    "DISPLAY",
-];
+/// Ecosystem variables that change how fast a run is though brain never reads
+/// them itself (the thread pool's width, the display a windowed backend
+/// attaches to). Recorded on every result so two numbers can be compared.
+const TRACKED_FLAGS: &[&str] = &["RAYON_NUM_THREADS", "DISPLAY"];
 
 impl Env {
     /// Capture the current environment. Call this *after* the backend has been
