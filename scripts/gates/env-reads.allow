@@ -450,14 +450,6 @@ crates/vae/tests/it/tiled_parity.rs	BRAIN_FLUX2_VAE
 crates/vqgan/tests/it/parity.rs	BRAIN_VQGAN_DEVICE
 crates/vqgan/tests/it/parity.rs	BRAIN_VQGAN_WEIGHTS
 crates/vulkan/tests/peak_flops.rs	BRAIN_VK_NDEV
-crates/wan/tests/dit_parity.rs	BRAIN_WAN_DIT
-crates/wan/tests/gguf_direct_real.rs	BRAIN_WAN_GGUF
-crates/wan/tests/gguf_direct_real.rs	BRAIN_WAN_GGUF_OUT
-crates/wan/tests/it/device_train.rs	BRAIN_WAN_DEV_BENCH
-crates/wan/tests/it/finetune_ab.rs	BRAIN_CLIP_DIR
-crates/wan/tests/it/gguf_import_real.rs	BRAIN_WAN_GGUF
-crates/wan/tests/it/gguf_import_real.rs	BRAIN_WAN_GGUF_OUT
-crates/wan/tests/vae_parity.rs	BRAIN_WAN_VAE
 crates/worldmirror2/tests/it/t0_param_layout.rs	MIRROR_CKPT
 crates/worldmirror2/tests/it/t10_reconstruction_quality.rs	BRAIN_DUMP_DIR
 crates/worldmirror2/tests/it/t10_reconstruction_quality.rs	BRAIN_WORLDMIRROR2_WEIGHTS

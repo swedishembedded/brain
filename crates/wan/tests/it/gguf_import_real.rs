@@ -12,12 +12,12 @@
 //! 825-tensor 1.3B manifest.
 //!
 //! ```text
-//! BRAIN_WAN_GGUF      a city96 wan2.1-t2v-*.gguf (7 GB at Q3_K_S; not committed)
-//! BRAIN_WAN_GGUF_OUT  where the `#[ignore]`d conversion writes its 53 GiB of
-//!                     fp32 output; defaults under the system temp dir
+//! --input wan-gguf=PATH       a city96 wan2.1-t2v-*.gguf (7 GB at Q3_K_S; not committed)
+//! --param wan-gguf-out=DIR     where the `#[ignore]`d conversion writes its 53 GiB of
+//!                              fp32 output; default a scratch file removed afterwards
 //! ```
 //!
-//! `BRAIN_WAN_GGUF` is a fixture, so absent it skips via
+//! `wan-gguf` is a fixture, so absent it skips via
 //! [`brain_testutil::skip`] and `BRAIN_REQUIRE_FIXTURES=1` turns that into a
 //! failure. It falls back to whatever `*.gguf` the model store already holds
 //! for `city96/Wan2.1-T2V-14B-gguf`, so a box that ran `brain pull` needs
@@ -51,20 +51,13 @@ fn gguf_in_the_store() -> Option<String> {
 
 /// The file under test, or `None` after reporting the skip.
 fn open_gguf() -> Option<MmapGguf> {
-    let path = match std::env::var("BRAIN_WAN_GGUF") {
-        Ok(p) if !p.is_empty() => p,
-        _ => match gguf_in_the_store() {
-            Some(p) => p,
-            None => {
-                brain_testutil::skip(&format!("set BRAIN_WAN_GGUF to a {REPO} wan2.1-t2v-*.gguf (none in the model store)"));
-                return None;
-            }
-        },
+    let path = match brain_testutil::input("wan-gguf").map(|p| p.to_string_lossy().into_owned()).or_else(gguf_in_the_store) {
+        Some(p) => p,
+        None => {
+            brain_testutil::skip(&format!("pass `-- --input wan-gguf=PATH` of a {REPO} wan2.1-t2v-*.gguf (none in the model store)"));
+            return None;
+        }
     };
-    if !std::path::Path::new(&path).exists() {
-        brain_testutil::skip(&format!("BRAIN_WAN_GGUF={path} not found"));
-        return None;
-    }
     println!("  gguf {path}");
     Some(MmapGguf::open(&path).expect("open the GGUF"))
 }
@@ -247,23 +240,16 @@ fn wan_gguf_q3_k_dequant_matches_a_hand_derivation_of_the_ggml_layout() {
 /// makes for the same reason. Run it with:
 ///
 /// ```text
-/// BRAIN_WAN_GGUF_OUT=<54 GiB of scratch> \
-///   cargo test --release --offline -p brain-wan --test gguf_import_real -- --ignored
+/// cargo test --release --offline -p brain-wan --test it gguf_import_real -- --ignored --param wan-gguf-out=<54 GiB of scratch>
 /// ```
 #[brain_testutil::test]
 #[ignore]
 fn wan_gguf_converts_to_a_brain_safetensors_checkpoint() {
     let Some(mg) = open_gguf() else { return };
-    // Default under the system temp dir, like the other multi-GB import test in
-    // this tree; a caller who names a directory gets the output left there.
-    let named = std::env::var("BRAIN_WAN_GGUF_OUT").ok().filter(|d| !d.is_empty());
-    let out = match &named {
-        Some(dir) => format!("{dir}/wan-gguf-import-test.safetensors"),
-        None => std::env::temp_dir()
-            .join(format!("wan_gguf_import_{}.safetensors", std::process::id()))
-            .to_string_lossy()
-            .into_owned(),
-    };
+    // A scratch directory (the writer's temporary file lives beside the output), removed when the test ends, however it ends; a caller who names a directory gets the output left there.
+    let named = brain_testutil::param("wan-gguf-out", String::new());
+    let scratch = brain_testutil::Scratch::dir("wan_gguf_import");
+    let out = if named.is_empty() { format!("{}/wan-gguf-import-test.safetensors", scratch.as_str()) } else { format!("{named}/wan-gguf-import-test.safetensors") };
     let _ = std::fs::remove_file(&out);
     let t0 = std::time::Instant::now();
     wan::import::import_gguf(&mg, &out, Some("city96/wan2.1-t2v-14b-gguf")).expect("import_gguf");
@@ -303,7 +289,4 @@ fn wan_gguf_converts_to_a_brain_safetensors_checkpoint() {
         assert_eq!(got, src, "{name}: round trip through the writer");
     }
     println!("  wrote {} tensors / {params} parameters ({bytes} bytes) to {out}", manifest.len());
-    if named.is_none() {
-        std::fs::remove_file(&out).expect("remove the converted checkpoint");
-    }
 }

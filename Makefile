@@ -611,10 +611,10 @@ test/parity/forecast:
 # about parity on its own - the weights come from the environment, and without
 # them most of the real-checkpoint comparisons quietly do not happen. This is
 # the form to run when the claim matters.
-## test/parity/wan - Wan parity vs the reference, skips DISABLED (BRAIN_WAN_* env)
+## test/parity/wan - Wan parity vs the reference, skips DISABLED (BRAIN_WAN_DIT=PATH BRAIN_WAN_VAE=PATH)
 test/parity/wan:
 	@test -n "$(BRAIN_WAN_DIT)" || (echo "set BRAIN_WAN_DIT/_VAE (and BRAIN_TESTDATA if the goldens are not in ./testdata)"; exit 2)
-	BRAIN_REQUIRE_FIXTURES=1 $(CARGO_TEST) -p brain-wan --test dit_parity --test vae_parity
+	BRAIN_REQUIRE_FIXTURES=1 $(CARGO_TEST) -p brain-wan --test dit_parity --test vae_parity -- --input wan-dit=$(BRAIN_WAN_DIT) $(if $(BRAIN_WAN_VAE),--input wan-vae=$(BRAIN_WAN_VAE))
 
 ## test/e2e - default: every fast end-to-end bats suite (api-conformance, video-api, shutdown, samples, ready, route, cluster-launch)
 ##   Opt-in and heavier: claude-code, scheduler, quickstart, deb, results-hygiene, s3dit-int8.

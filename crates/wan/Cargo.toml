@@ -54,3 +54,18 @@ brain-bench.workspace = true
 name = "it"
 path = "tests/it/main.rs"
 harness = false
+
+[[test]]
+name = "gguf_direct_real"
+path = "tests/gguf_direct_real.rs"
+harness = false
+
+[[test]]
+name = "dit_parity"
+path = "tests/dit_parity.rs"
+harness = false
+
+[[test]]
+name = "vae_parity"
+path = "tests/vae_parity.rs"
+harness = false

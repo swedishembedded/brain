@@ -122,9 +122,9 @@ struct Eva {
 }
 
 impl Eva {
-    fn from_env() -> Option<Eva> {
-        let dir = std::env::var("BRAIN_CLIP_DIR").ok().filter(|s| !s.is_empty())?;
-        let path = Path::new(&dir).join(clip::caps::EVA_FILE);
+    fn from_input() -> Option<Eva> {
+        let dir = brain_testutil::input("clip-dir")?;
+        let path = dir.join(clip::caps::EVA_FILE);
         if !path.exists() {
             return None;
         }
@@ -253,8 +253,8 @@ fn matched_random_adapter(cfg: &Cfg, like: &LoraAdapter, seed: u64) -> LoraAdapt
 #[ignore]
 fn a_concept_lora_moves_held_out_generation_toward_the_concept_more_than_a_matched_random_adapter() {
     let Some(paths) = real_paths() else { return };
-    let Some(eva) = Eva::from_env() else {
-        brain_testutil::skip("set BRAIN_CLIP_DIR to an EVA-CLIP checkpoint directory to run the real-weight G2 gate");
+    let Some(eva) = Eva::from_input() else {
+        brain_testutil::skip("pass `-- --input clip-dir=DIR` of an EVA-CLIP checkpoint directory to run the real-weight G2 gate");
         return;
     };
     let cfg = WanConfig::t2v_1_3b();

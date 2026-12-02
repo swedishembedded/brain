@@ -105,7 +105,7 @@ fn ramp(n: usize) -> Vec<f32> {
 }
 
 /// The `feat_cache` gate. See the module header.
-#[test]
+#[brain_testutil::test]
 fn wan_vae_encoder_is_chunk_size_invariant() {
     let cfg = tiny_cfg();
     let w = synthetic_weights(&cfg);
@@ -133,7 +133,7 @@ fn wan_vae_encoder_is_chunk_size_invariant() {
 /// decode: chunk 0 takes the empty->`Rep` path, chunk 1 the `Rep` path, chunk 2
 /// the cached-frames path. Weight-free; it gates the bindings and the frame
 /// bookkeeping, not the numbers.
-#[test]
+#[brain_testutil::test]
 fn wan_vae_decoder_tiny_smoke() {
     let cfg = tiny_cfg();
     let w = synthetic_weights(&cfg);
@@ -149,18 +149,15 @@ fn wan_vae_decoder_tiny_smoke() {
 
 // ---------------------------------------------------------- real fixtures
 
-/// The shipped VAE weights: `BRAIN_WAN_VAE`, else the same file inside
-/// the model store. One is a variable and one a store lookup rather
-/// than a literal because a machine path baked into a test passes on exactly
-/// one machine and skips silently on every other, which reads as "no fixture"
-/// instead of "wrong path".
+/// The shipped VAE weights: `--input wan-vae=PATH`, else the same file inside the model store. The store lookup
+/// is by repository name rather than a literal path because a machine path baked into a test passes on exactly one
+/// machine and skips silently on every other, which reads as "no fixture" instead of "wrong path".
 fn weights_path() -> Option<String> {
-    if let Ok(p) = std::env::var("BRAIN_WAN_VAE") {
-        return (!p.is_empty() && Path::new(&p).exists()).then_some(p);
+    if let Some(p) = brain_testutil::input("wan-vae") {
+        return Some(p.to_string_lossy().into_owned());
     }
     let store = brain_modelstore::default_root()?;
-    let p = store
-        .join("Wan-AI/Wan2.1-T2V-1.3B-Diffusers/vae/diffusion_pytorch_model.safetensors");
+    let p = store.join("Wan-AI/Wan2.1-T2V-1.3B-Diffusers/vae/diffusion_pytorch_model.safetensors");
     p.exists().then(|| p.to_string_lossy().into_owned())
 }
 
@@ -185,7 +182,7 @@ fn setup(frames: u32) -> Option<(Tensors, Fixture)> {
         return None;
     }
     let Some(wp) = weights_path() else {
-        brain_testutil::skip("set BRAIN_WAN_VAE to the Wan2.1 VAE safetensors");
+        brain_testutil::skip("pass `-- --input wan-vae=PATH` of the Wan2.1 VAE safetensors");
         return None;
     };
     let cfg = WanVaeConfig::wan21();
@@ -226,7 +223,7 @@ fn run_decoder(frames: u32) {
     report("recon (vs chunked reference)", &recon, fx.get("recon_chunked"), 0.99999, 1e-4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_vae_encoder_matches_reference() {
     run_encoder(9);
 }
@@ -234,17 +231,17 @@ fn wan_vae_encoder_matches_reference() {
 /// 17 frames is 5 encode chunks and 5 decode chunks - the multi-chunk case the
 /// 9-frame fixture only just reaches. A cache bug that survives three chunks
 /// rarely survives five.
-#[test]
+#[brain_testutil::test]
 fn wan_vae_encoder_matches_reference_multichunk() {
     run_encoder(17);
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_vae_decoder_matches_reference() {
     run_decoder(9);
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_vae_decoder_matches_reference_multichunk() {
     run_decoder(17);
 }
@@ -252,7 +249,7 @@ fn wan_vae_decoder_matches_reference_multichunk() {
 /// brain's chunked decode against the dumper's INDEPENDENT whole-clip path -
 /// a different formulation of the same model (see the dumper's header), so it
 /// gates the cache semantics rather than reproducing them.
-#[test]
+#[brain_testutil::test]
 fn wan_vae_decoder_matches_the_unchunked_reference() {
     for frames in [9u32, 17] {
         let Some((w, fx)) = setup(frames) else { return };
@@ -273,7 +270,7 @@ fn wan_vae_decoder_matches_the_unchunked_reference() {
 
 /// Encode then decode in one composed run, against the reference's own
 /// composition of the same two stages.
-#[test]
+#[brain_testutil::test]
 fn wan_vae_round_trip() {
     let frames = 9u32;
     let Some((w, fx)) = setup(frames) else { return };
@@ -293,10 +290,10 @@ fn wan_vae_round_trip() {
 }
 
 /// The importer against the REAL shipped file, both directions.
-#[test]
+#[brain_testutil::test]
 fn wan_vae_import_covers_the_shipped_checkpoint() {
     let Some(wp) = weights_path() else {
-        brain_testutil::skip("set BRAIN_WAN_VAE to the Wan2.1 VAE safetensors");
+        brain_testutil::skip("pass `-- --input wan-vae=PATH` of the Wan2.1 VAE safetensors");
         return;
     };
     let cfg = WanVaeConfig::wan21();
@@ -340,3 +337,5 @@ fn wan_vae_import_covers_the_shipped_checkpoint() {
         .unwrap_err();
     assert!(e.contains("unused source tensors"), "{e}");
 }
+
+brain_testutil::main!();

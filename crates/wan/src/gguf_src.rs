@@ -43,6 +43,12 @@ impl WanGgufSource {
     /// avoid a second `mmap()`.
     pub fn from_mmap(mg: MmapGguf) -> Result<WanGgufSource, String> {
         let cfg = dit_config_from_shapes(&mg.all_shapes())?;
+        Self::with_config(mg, cfg)
+    }
+
+    /// The name map over `mg`, for the variant `cfg` names: the part of [`Self::from_mmap`] that does not depend on
+    /// which of the known variants the shapes select.
+    fn with_config(mg: MmapGguf, cfg: WanConfig) -> Result<WanGgufSource, String> {
         let source_of = source_map(&mg)?;
         Ok(WanGgufSource { src: GgufSource::renaming(mg, source_of), cfg })
     }
@@ -62,13 +68,16 @@ mod tests {
     use checkpoint::gguf_write::{write, TensorOut};
     use checkpoint::TensorSource;
 
-    /// Build a tiny native-spelled GGUF for `WanConfig::t2v_1_3b`'s full
-    /// manifest, each tensor filled with distinct deterministic data.
-    fn synthetic_gguf(path: &str) {
-        let cfg = WanConfig::t2v_1_3b();
-        let manifest = dit_manifest(&cfg);
+    /// A variant with the manifest's structure and small tensors: the loader's behaviour does not depend on the
+    /// size of the model, and a file with the real variant's shapes is gigabytes.
+    fn small_config() -> WanConfig {
+        WanConfig { name: "small", dim: 16, ffn_dim: 32, num_heads: 2, num_layers: 2, text_dim: 8, freq_dim: 8, ..WanConfig::t2v_1_3b() }
+    }
+
+    /// A native-spelled GGUF for `cfg`'s full manifest, each tensor filled with distinct deterministic data.
+    fn synthetic_gguf(path: &str, cfg: &WanConfig) {
         let mut ordinal = 0u64;
-        let tensors: Vec<TensorOut> = manifest
+        let tensors: Vec<TensorOut> = dit_manifest(cfg)
             .into_iter()
             .map(|(name, shape)| {
                 ordinal += 1;
@@ -80,16 +89,17 @@ mod tests {
         write(path, &[], &tensors, 32).unwrap();
     }
 
-    #[test]
-    fn open_derives_the_config_and_resolves_every_manifest_tensor() {
-        let path = std::env::temp_dir()
-            .join(format!("wan-gguf-src-test-{}.gguf", std::process::id()))
-            .to_string_lossy()
-            .into_owned();
-        synthetic_gguf(&path);
+    fn open_synthetic(file: &brain_testutil::Scratch) -> WanGgufSource {
+        let cfg = small_config();
+        synthetic_gguf(file.as_str(), &cfg);
+        WanGgufSource::with_config(MmapGguf::open(file.as_str()).unwrap(), cfg).unwrap()
+    }
 
-        let src = WanGgufSource::open(&path).unwrap();
-        assert_eq!(src.config().name, "t2v-1.3B");
+    #[test]
+    fn open_resolves_every_manifest_tensor() {
+        let file = brain_testutil::Scratch::file("wan-gguf-src", ".gguf");
+        let src = open_synthetic(&file);
+        assert_eq!(src.config().name, "small");
 
         for (name, shape) in dit_manifest(src.config()) {
             let n: usize = shape.iter().product();
@@ -101,20 +111,14 @@ mod tests {
         assert!(!src.with_tensor("does.not.exist", &mut |_| panic!("must not call")));
         assert_eq!(src.numel("does.not.exist"), None);
         assert!(src.raw_words("does.not.exist").is_none());
-
-        std::fs::remove_file(&path).ok();
     }
 
     /// Every F32 tensor in the synthetic file must be zero-copyable (the
     /// point of `raw_words` translating through the name map).
     #[test]
     fn raw_words_zero_copies_through_the_name_map() {
-        let path = std::env::temp_dir()
-            .join(format!("wan-gguf-src-rawwords-{}.gguf", std::process::id()))
-            .to_string_lossy()
-            .into_owned();
-        synthetic_gguf(&path);
-        let src = WanGgufSource::open(&path).unwrap();
+        let file = brain_testutil::Scratch::file("wan-gguf-src-rawwords", ".gguf");
+        let src = open_synthetic(&file);
 
         for (name, _) in dit_manifest(src.config()) {
             let words = src.raw_words(&name).unwrap_or_else(|| panic!("{name} should be zero-copyable (plain F32)"));
@@ -123,21 +127,16 @@ mod tests {
             let via_words: Vec<f32> = words.iter().map(|&w| f32::from_bits(w)).collect();
             assert_eq!(via_words, via_with_tensor.unwrap(), "{name}");
         }
-        std::fs::remove_file(&path).ok();
     }
 
     /// A file whose shapes don't name any known variant must fail at `open`,
     /// not silently succeed with a bogus config.
     #[test]
     fn open_rejects_a_checkpoint_that_is_not_a_wan_transformer() {
-        let path = std::env::temp_dir()
-            .join(format!("wan-gguf-src-bad-{}.gguf", std::process::id()))
-            .to_string_lossy()
-            .into_owned();
+        let file = brain_testutil::Scratch::file("wan-gguf-src-bad", ".gguf");
         let tensors = vec![TensorOut { name: "not.a.wan.tensor".to_string(), shape: vec![4], ty: 0u32 /* ggml type id: F32 */, data: vec![0u8; 16] }];
-        write(&path, &[], &tensors, 32).unwrap();
-        let e = WanGgufSource::open(&path).err().expect("must be rejected");
+        write(file.as_str(), &[], &tensors, 32).unwrap();
+        let e = WanGgufSource::open(file.as_str()).err().expect("must be rejected");
         assert!(e.contains("patch_embedding.weight"), "{e}");
-        std::fs::remove_file(&path).ok();
     }
 }

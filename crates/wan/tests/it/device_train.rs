@@ -151,12 +151,12 @@ fn sgd(w: &mut wan::modelgrad::ModelWeights<f32>, g: &wan::modelgrad::ModelGrads
 /// Wall-clock of one full-scale forward+backward, device against host, at the
 /// real 1.3B topology and a small latent extent - the number that decides
 /// whether a LoRA run is minutes or hours. Synthetic weights, so it needs no
-/// checkpoint; opt in with `BRAIN_WAN_DEV_BENCH=1` (it allocates ~5.6 GB of
+/// checkpoint; opt in with `--param dev-bench=1` (it allocates ~5.6 GB of
 /// host weights and runs one host step, which is slow by construction).
 #[brain_testutil::test]
 fn device_and_host_step_wall_clock_at_the_real_topology() {
-    if std::env::var("BRAIN_WAN_DEV_BENCH").as_deref() != Ok("1") {
-        brain_testutil::skip_unavailable("set BRAIN_WAN_DEV_BENCH=1 for the full-scale device/host step timing");
+    if brain_testutil::param("dev-bench", 0u32) != 1 {
+        brain_testutil::skip_unavailable("pass `--param dev-bench=1` for the full-scale device/host step timing");
         return;
     }
     let wc = wan::WanConfig::t2v_1_3b();

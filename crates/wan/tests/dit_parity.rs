@@ -168,7 +168,7 @@ fn ramp(n: usize) -> Vec<f32> {
 // ---------------------------------------------------------------- weight-free
 
 /// The three-axis tables, against the reference's own `torch.polar` product.
-#[test]
+#[brain_testutil::test]
 fn wan_dit_rope_tables_match_the_reference() {
     let Some(fx) = Fixture::open("golden/wan/dit/dit_tiny.safetensors") else { return };
     let g = fx.get("grid");
@@ -182,7 +182,7 @@ fn wan_dit_rope_tables_match_the_reference() {
 /// 51 GB across 12 heads against a 2047 MiB per-binding ceiling, so this is
 /// the test that proves the real path can be built and submitted at all -
 /// at toy widths, so it costs a second instead of an hour.
-#[test]
+#[brain_testutil::test]
 fn wan_dit_runs_at_a_real_token_count() {
     let cfg = WanConfig {
         name: "tiny-480p",
@@ -214,7 +214,7 @@ fn wan_dit_runs_at_a_real_token_count() {
 
 // --------------------------------------------------------------- tiny fixture
 
-#[test]
+#[brain_testutil::test]
 fn wan_dit_tiny_weights_cover_the_manifest() {
     let Some(w) = tiny_weights() else { return };
     let cfg = tiny_cfg();
@@ -224,7 +224,7 @@ fn wan_dit_tiny_weights_cover_the_manifest() {
 
 /// One block, replaying the reference's own hooked input: the patch-embedded
 /// token slab, the block's `e0`, the RoPE tables and the embedded text.
-#[test]
+#[brain_testutil::test]
 fn wan_dit_tiny_block_matches_reference() {
     let Some(fx) = Fixture::open("golden/wan/dit/dit_tiny.safetensors") else { return };
     let Some(w) = tiny_weights() else { return };
@@ -265,7 +265,7 @@ fn run_tiny_model(device: Option<&str>) {
     report(&format!("out ({})", device.unwrap_or("default")), &out, fx.get("out"), 0.999999, 1e-4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_dit_tiny_model_matches_reference() {
     run_tiny_model(None);
 }
@@ -274,12 +274,12 @@ fn wan_dit_tiny_model_matches_reference() {
 /// query-chunked materialised path instead - the A/B that proves the two
 /// attention implementations agree, without an environment variable that would
 /// leak into every other test in the process.
-#[test]
+#[brain_testutil::test]
 fn wan_dit_tiny_model_matches_reference_on_cpu() {
     run_tiny_model(Some("cpu"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_dit_tiny_dev_matches_reference() {
     let Some(fx) = Fixture::open("golden/wan/dit/dit_tiny.safetensors") else { return };
     let Some(w) = tiny_weights() else { return };
@@ -300,14 +300,13 @@ fn wan_dit_tiny_dev_matches_reference() {
 
 // ------------------------------------------------------------ real 1.3B
 
-/// The shipped transformer. `BRAIN_WAN_DIT` names a file or a directory of
-/// shards; otherwise the same path inside the model store. Both are
-/// a variable and a store lookup rather than a literal because a machine path baked into a test
+/// The shipped transformer. `--input wan-dit=PATH` names a file or a directory of
+/// shards; otherwise the same path inside the model store. Neither is a literal path because a machine path baked into a test
 /// passes on exactly one machine and skips silently on every other.
 fn dit_shards() -> Option<Vec<PathBuf>> {
-    let root = match std::env::var("BRAIN_WAN_DIT") {
-        Ok(p) if !p.is_empty() => PathBuf::from(p),
-        _ => {
+    let root = match brain_testutil::input("wan-dit") {
+        Some(p) => p,
+        None => {
             let store = brain_modelstore::default_root()?;
             let native = store.join("Wan-AI/Wan2.1-T2V-1.3B/diffusion_pytorch_model.safetensors");
             if native.exists() {
@@ -334,7 +333,7 @@ fn dit_shards() -> Option<Vec<PathBuf>> {
 
 fn real_weights() -> Option<Tensors> {
     let Some(shards) = dit_shards() else {
-        brain_testutil::skip("set BRAIN_WAN_DIT (a file or a shard directory), or put the weights in the model store");
+        brain_testutil::skip("pass `-- --input wan-dit=PATH` (a file or a shard directory), or put the weights in the model store");
         return None;
     };
     let mut raw: Vec<StTensor> = Vec::new();
@@ -347,7 +346,7 @@ fn real_weights() -> Option<Tensors> {
     Some(w)
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_dit_import_covers_the_shipped_checkpoint() {
     let Some(w) = real_weights() else { return };
     let cfg = WanConfig::t2v_1_3b();
@@ -383,7 +382,7 @@ fn wan_dit_import_covers_the_shipped_checkpoint() {
 /// ARE that file's tensor set, so importing them natively covers the same
 /// ground: the sniffer must pick the native branch, and both error directions
 /// must still name the offending tensor.
-#[test]
+#[brain_testutil::test]
 fn wan_dit_native_import_covers_the_same_tensor_set() {
     let Some(w) = real_weights() else { return };
     let cfg = WanConfig::t2v_1_3b();
@@ -411,7 +410,7 @@ fn wan_dit_native_import_covers_the_same_tensor_set() {
     assert!(e.contains("unused source tensors"), "{e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn wan_dit_1_3b_matches_reference() {
     let Some(fx) = Fixture::open("golden/wan/dit/dit_1_3b.safetensors") else { return };
     let Some(w) = real_weights() else { return };
@@ -458,7 +457,7 @@ fn wan_dit_1_3b_matches_reference() {
 /// them. The device-resident engine above keeps the residual on the device and
 /// records the whole stack as one graph, so agreeing here is what says the two
 /// compositions are the same model and not two models that happen to be close.
-#[test]
+#[brain_testutil::test]
 fn wan_dit_1_3b_reference_forward_matches() {
     let Some(fx) = Fixture::open("golden/wan/dit/dit_1_3b.safetensors") else { return };
     let Some(w) = real_weights() else { return };
@@ -475,3 +474,5 @@ fn wan_dit_1_3b_reference_forward_matches() {
     }
     report("host out (vs the reference)", &out, fx.get("out"), 0.99999, 1e-3);
 }
+
+brain_testutil::main!();

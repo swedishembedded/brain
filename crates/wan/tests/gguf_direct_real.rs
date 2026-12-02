@@ -6,7 +6,7 @@
 //! `tests/gguf_import_real.rs`:
 //!
 //! ```text
-//! BRAIN_WAN_GGUF      a city96 wan2.1-t2v-*.gguf (7 GB at Q3_K_S; not committed)
+//! --input wan-gguf=PATH   a city96 wan2.1-t2v-*.gguf (7 GB at Q3_K_S; not committed)
 //! ```
 //!
 //! Absent, these skip via [`brain_testutil::skip`] (or fail under
@@ -57,16 +57,11 @@ fn gguf_in_the_store() -> Option<String> {
 
 /// The file path under test, or `None` after reporting the skip.
 fn gguf_path() -> Option<String> {
-    match std::env::var("BRAIN_WAN_GGUF") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => match gguf_in_the_store() {
-            Some(p) => Some(p),
-            None => {
-                brain_testutil::skip(&format!("set BRAIN_WAN_GGUF to a {REPO} wan2.1-t2v-*.gguf (none in the model store)"));
-                None
-            }
-        },
+    let found = brain_testutil::input("wan-gguf").map(|p| p.to_string_lossy().into_owned()).or_else(gguf_in_the_store);
+    if found.is_none() {
+        brain_testutil::skip(&format!("pass `-- --input wan-gguf=PATH` of a {REPO} wan2.1-t2v-*.gguf (none in the model store)"));
     }
+    found
 }
 
 fn is_diffusers(mg: &MmapGguf) -> bool {
@@ -135,7 +130,7 @@ fn filled(seed: u64, n: usize) -> Vec<f32> {
 /// early/mid/late block linears and norms, the head) must read IDENTICALLY
 /// through [`WanGgufSource`]'s name-translated `with_tensor` and through
 /// `MmapGguf::tensor` called directly on the GGUF's own source name.
-#[test]
+#[brain_testutil::test]
 fn wan_gguf_source_name_remap_matches_direct_mmap_reads() {
     let Some(path) = gguf_path() else { return };
     let mg = MmapGguf::open(&path).expect("open the GGUF");
@@ -182,10 +177,9 @@ fn wan_gguf_source_name_remap_matches_direct_mmap_reads() {
 /// or plumbing bug in one of the two importers.
 ///
 /// ```text
-/// BRAIN_WAN_GGUF_OUT=<54 GiB of scratch> \
-///   cargo test --release --offline -p brain-wan --test gguf_direct_real -- --ignored
+/// cargo test --release --offline -p brain-wan --test gguf_direct_real -- --ignored --param wan-gguf-out=<54 GiB of scratch>
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn wan_gguf_direct_matches_converter_at_zero_tolerance() {
     let Some(path) = gguf_path() else { return };
@@ -193,11 +187,9 @@ fn wan_gguf_direct_matches_converter_at_zero_tolerance() {
     let src = WanGgufSource::open(&path).expect("open WanGgufSource");
     let cfg = src.config().clone();
 
-    let named = std::env::var("BRAIN_WAN_GGUF_OUT").ok().filter(|d| !d.is_empty());
-    let out = match &named {
-        Some(dir) => format!("{dir}/wan-gguf-direct-vs-converter.safetensors"),
-        None => std::env::temp_dir().join(format!("wan_gguf_direct_vs_converter_{}.safetensors", std::process::id())).to_string_lossy().into_owned(),
-    };
+    let named = brain_testutil::param("wan-gguf-out", String::new());
+    let scratch = brain_testutil::Scratch::dir("wan_gguf_direct_vs_converter");
+    let out = if named.is_empty() { format!("{}/wan-gguf-direct-vs-converter.safetensors", scratch.as_str()) } else { format!("{named}/wan-gguf-direct-vs-converter.safetensors") };
     let _ = std::fs::remove_file(&out);
     let t0 = std::time::Instant::now();
     wan::import::import_gguf(&mg, &out, Some("test/wan-direct-vs-converter")).expect("import_gguf");
@@ -222,9 +214,6 @@ fn wan_gguf_direct_matches_converter_at_zero_tolerance() {
     }
     eprintln!("  {} tensors compared, worst max_abs {:.3e} ({})", manifest.len(), worst.0, worst.1);
 
-    if named.is_none() {
-        std::fs::remove_file(&out).ok();
-    }
 }
 
 // --------------------------------------------- (3) int8/int4 vs fp32-direct
@@ -334,7 +323,7 @@ fn dominant_delta(before: &[(u32, u64)], after: &[(u32, u64)]) -> Option<(u32, i
 /// cargo test --release -p brain-wan --test gguf_direct_real \
 ///   -- --ignored --nocapture wan_gguf_int8_memory_probe
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn wan_gguf_int8_memory_probe() {
     let Some(path) = gguf_path() else { return };
@@ -390,7 +379,7 @@ fn wan_gguf_int8_memory_probe() {
 /// cargo test --release -p brain-wan --test gguf_direct_real \
 ///   -- --ignored --nocapture wan_gguf_int4_timing_probe
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn wan_gguf_int4_timing_probe() {
     let Some(path) = gguf_path() else { return };
@@ -426,7 +415,7 @@ fn wan_gguf_int4_timing_probe() {
 /// cargo test --release -p brain-wan --test gguf_direct_real \
 ///   -- --ignored --nocapture wan_gguf_int8_weight_quant_error_by_depth
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn wan_gguf_int8_weight_quant_error_by_depth() {
     let Some(path) = gguf_path() else { return };
@@ -538,7 +527,7 @@ fn assert_error_grows_smoothly_with_depth(label: &str, taps: &[usize], errs: &[f
 /// ```text
 /// cargo test --release --offline -p brain-wan --test gguf_direct_real -- --ignored wan_gguf_int8
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn wan_gguf_int8_and_int4_dit_match_fp32_and_degrade_smoothly_with_depth() {
     // int4's `matmul_q4_dyn` is the documented NAIVE, untuned tier
@@ -594,3 +583,5 @@ fn wan_gguf_int8_and_int4_dit_match_fp32_and_degrade_smoothly_with_depth() {
         }
     }
 }
+
+brain_testutil::main!();

@@ -401,12 +401,10 @@ directly, independent of `BRAIN_FASTVLM_CKPT`),
 `BRAIN_LLAVA_WEIGHTS` (`crates/llava/src/captioner.rs`'s real-image test),
 `BRAIN_QWEN3TTS_WEIGHTS` + `BRAIN_QWEN3TTS_CKPT` (`crates/runtime/src/tts.rs`'s
 real-checkpoint synthesis test; `crates/mimi`'s stream parity reads the first),
-`BRAIN_FASTVLM_TEST_IMG`, `BRAIN_VL_PARITY_OUT`, `BRAIN_REF_RECT`,
-`BRAIN_WAN_VAE`, `BRAIN_WAN_T5`, `BRAIN_WAN_TOKENIZER`, `BRAIN_WAN_GGUF` (a
-released `city96/Wan2.1-*-gguf` file for `crates/wan`'s `gguf_import_real`
-suite; falls back to whatever `*.gguf` the model store already holds for that
-repo), `BRAIN_WAN_GGUF_OUT` (where that suite's `#[ignore]`d full conversion
-writes its ~53 GiB checkpoint; a temp dir otherwise).
+`BRAIN_FASTVLM_TEST_IMG`, `BRAIN_VL_PARITY_OUT`, `BRAIN_REF_RECT`.
+The `crates/wan` real-weight suites take `--input wan-dit`, `--input wan-vae` and `--input wan-gguf` (the GGUF falls
+back to whatever `*.gguf` the model store holds for `city96/Wan2.1-T2V-14B-gguf`), and `--param wan-gguf-out=DIR` for
+where the `#[ignore]`d full conversion leaves its ~53 GiB checkpoint (a scratch directory removed afterwards otherwise).
 The real-weight `crates/ltxv` suites read no variable: every LTX-2.5 file comes
 from the model store entry `Lightricks/LTX-2.5` (`ltxv::spec::store_paths` for a
 whole generation, the file by name for a component parity suite, falling back
