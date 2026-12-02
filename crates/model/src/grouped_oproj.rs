@@ -86,9 +86,31 @@ pub struct OprojScratch<'a> {
 /// ([`KERNELS`], [`crate::act_quant::KERNELS`]).
 #[allow(clippy::too_many_arguments)]
 pub fn grouped_oproj_steps(g: &Gpu, o: &DeviceBuffer, wo_a: &DeviceBuffer, wo_b: &DeviceBuffer, scratch: &OprojScratch, out: &DeviceBuffer, rows: u32, s: OprojShape, quant: Option<FakeQuant>) -> Result<Vec<Step>, String> {
-    s.check(quant)?;
     let kernel = |name: &str| g.kernel_index(name).ok_or_else(|| format!("kernel '{name}' is not registered on this Gpu: add model::grouped_oproj::KERNELS to the kernel list"));
     let (bmm, matmul) = (kernel("bmm")?, kernel("matmul")?);
+    let width = s.groups * s.rank;
+    let mut a_product = |a: &DeviceBuffer, m: u32, r: &DeviceBuffer| vec![crate::gdn::bmm_step(g, bmm, s.groups, s.rank, s.group_in, 1, false, false, 1.0, wo_a, 0, a, m * s.groups * s.group_in, r, m * width)];
+    let mut b_product = |x: &DeviceBuffer, out: &DeviceBuffer| vec![g.step(matmul, &[x, wo_b, out], &[rows, width, s.out_dim], rows * s.out_dim)];
+    grouped_oproj_steps_by(g, o, scratch, out, rows, s, quant, &mut a_product, &mut b_product)
+}
+
+/// [`grouped_oproj_steps`] with its two products made by the caller, so weights held in a stored format run through the
+/// product that reads that format: `a_product(a, m, r)` writes row `m`'s `groups * rank` low-rank outputs into `r` (at
+/// word `m * groups * rank`: group `grp`'s `rank` values are `wo_a[grp] @ a[m * groups + grp]`, `a` viewed as `[rows *
+/// groups, group_in]`), `b_product(x, out)` writes `out [rows, out_dim] = x [rows, groups * rank] @ wo_b^T`.
+#[allow(clippy::too_many_arguments)]
+pub fn grouped_oproj_steps_by(
+    g: &Gpu,
+    o: &DeviceBuffer,
+    scratch: &OprojScratch,
+    out: &DeviceBuffer,
+    rows: u32,
+    s: OprojShape,
+    quant: Option<FakeQuant>,
+    a_product: &mut dyn FnMut(&DeviceBuffer, u32, &DeviceBuffer) -> Vec<Step>,
+    b_product: &mut dyn FnMut(&DeviceBuffer, &DeviceBuffer) -> Vec<Step>,
+) -> Result<Vec<Step>, String> {
+    s.check(quant)?;
     let width = s.groups * s.rank;
     let mut steps = Vec::new();
     let a = match quant {
@@ -99,7 +121,7 @@ pub fn grouped_oproj_steps(g: &Gpu, o: &DeviceBuffer, wo_a: &DeviceBuffer, wo_b:
         None => o,
     };
     for m in 0..rows {
-        steps.push(crate::gdn::bmm_step(g, bmm, s.groups, s.rank, s.group_in, 1, false, false, 1.0, wo_a, 0, a, m * s.groups * s.group_in, scratch.r, m * width));
+        steps.extend(a_product(a, m, scratch.r));
     }
     let x = match quant {
         Some(fq) => {
@@ -108,6 +130,6 @@ pub fn grouped_oproj_steps(g: &Gpu, o: &DeviceBuffer, wo_a: &DeviceBuffer, wo_b:
         }
         None => scratch.r,
     };
-    steps.push(g.step(matmul, &[x, wo_b, out], &[rows, width, s.out_dim], rows * s.out_dim));
+    steps.extend(b_product(x, out));
     Ok(steps)
 }

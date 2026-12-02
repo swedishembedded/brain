@@ -48,7 +48,7 @@
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
 
-use crate::glu::{expert_bwd_glu, expert_fwd_glu, glu_act_bwd_step, glu_act_step, GluBwdScratch, GluGrads, GluIds, GluScratch, GluSpec, GluWeights};
+use crate::glu::{expert_bwd_glu, expert_fwd_glu, glu_act_bwd_step, glu_act_step, GluBwdScratch, GluProj, GluGrads, GluIds, GluScratch, GluSpec, GluWeights};
 use crate::ops::MicroBank;
 
 pub mod ep;
@@ -1562,16 +1562,68 @@ fn shared_expert_fwd_impl(
     down_quant: Option<crate::act_quant::FakeQuant>,
 ) -> Vec<Step> {
     let mm = |xin: &DeviceBuffer, w: &DeviceBuffer, o: &DeviceBuffer, k: u32, n: u32| {
-
         let (kid, threads) = match matmul_gemv.zip(crate::block::gemv_tier(g, rows, n)) {
             Some((kid, threads)) => (kid, threads),
             None => (ids.matmul, gpu_core::Dispatch::Threads(rows * n)),
         };
         g.dispatch(kid, &[xin, w, o], &[rows, k, n], threads)
     };
+    let mut product = |proj: GluProj, xin: &DeviceBuffer, o: &DeviceBuffer, k: u32, n: u32| {
+        let w = match proj {
+            GluProj::Gate | GluProj::GateUp => gate_w,
+            GluProj::Up => up_w,
+            GluProj::Down => down_w,
+        };
+        mm(xin, w, o, k, n)
+    };
+    let shared_gate = shared_gate_w.map(|w| mm(x, w, scratch.gate_logits, d_model, 1));
+    shared_expert_steps(g, ids, act, rows, d_model, shared_ff, x, shared_gate, scratch, acc, out, down_quant, &mut product)
+}
+
+/// [`shared_expert_fwd_glu`] (no sigmoid gate) with its three projections made by `product(proj, x, out, k, n)` (`out
+/// [rows, n] = x [rows, k] @ W_proj^T`, `proj` one of `Gate`, `Up`, `Down`), so a caller holding the shared expert's
+/// weights in a stored format runs them through the product that reads that format.
+#[allow(clippy::too_many_arguments)]
+pub fn shared_expert_fwd_glu_by(
+    g: &Gpu,
+    ids: &SharedExpertIds,
+    glu: &GluIds,
+    spec: &GluSpec,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    scratch: &SharedExpertScratch,
+    acc: &DeviceBuffer,
+    out: &DeviceBuffer,
+    down_quant: Option<crate::act_quant::FakeQuant>,
+    product: &mut dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Step,
+) -> Vec<Step> {
+    assert!(!spec.is_fused(), "shared_expert_fwd_glu_by: the shared expert has separate gate and up projections (GluLayout::Separate)");
+    shared_expert_steps(g, ids, Some((glu, spec)), rows, d_model, shared_ff, x, None, scratch, acc, out, down_quant, product)
+}
+
+/// The shared expert's steps with its projections from `product`; `shared_gate` is the sigmoid gate's logit projection
+/// (into `scratch.gate_logits`), when the expert has one.
+#[allow(clippy::too_many_arguments)]
+fn shared_expert_steps(
+    g: &Gpu,
+    ids: &SharedExpertIds,
+    act: Option<(&GluIds, &GluSpec)>,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    shared_gate: Option<Step>,
+    scratch: &SharedExpertScratch,
+    acc: &DeviceBuffer,
+    out: &DeviceBuffer,
+    down_quant: Option<crate::act_quant::FakeQuant>,
+    product: &mut dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Step,
+) -> Vec<Step> {
     let mut steps = vec![
-        mm(x, gate_w, scratch.gate_pre, d_model, shared_ff),
-        mm(x, up_w, scratch.up, d_model, shared_ff),
+        product(GluProj::Gate, x, scratch.gate_pre, d_model, shared_ff),
+        product(GluProj::Up, x, scratch.up, d_model, shared_ff),
         match act {
             None => g.step(ids.silu_mul, &[scratch.gate_pre, scratch.up, scratch.h], &[rows * shared_ff], rows * shared_ff),
             Some((glu, spec)) => glu_act_step(g, glu, spec, rows, shared_ff, scratch.gate_pre, Some(scratch.up), scratch.h),
@@ -1584,10 +1636,10 @@ fn shared_expert_fwd_impl(
         }
         None => scratch.h,
     };
-    steps.push(mm(down_in, down_w, scratch.mlp_out, shared_ff, d_model));
-    match shared_gate_w {
-        Some(shared_gate_w) => {
-            steps.push(mm(x, shared_gate_w, scratch.gate_logits, d_model, 1));
+    steps.push(product(GluProj::Down, down_in, scratch.mlp_out, shared_ff, d_model));
+    match shared_gate {
+        Some(gate_step) => {
+            steps.push(gate_step);
             steps.push(g.step(ids.sigmoid, &[scratch.gate_logits, scratch.gate_scalar], &[rows], rows));
             steps.push(g.step(ids.scale_row, &[scratch.mlp_out, scratch.gate_scalar, scratch.scaled], &[rows * d_model, d_model], rows * d_model));
             steps.push(g.step(ids.add2, &[acc, scratch.scaled, out], &[rows * d_model], rows * d_model));
