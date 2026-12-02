@@ -188,6 +188,11 @@ impl Args {
         let mut out = Args { native_kernels: true, ..Args::default() };
         let mut it = args.into_iter();
         while let Some(arg) = it.next() {
+            if arg == "--" {
+                // Everything after it is positional, as under libtest.
+                out.filters.extend(it.by_ref());
+                break;
+            }
             // `--opt=value` is `--opt value`; a bare `--input=a=b` splits at the first `=` only.
             let (flag, joined) = match arg.split_once('=') {
                 Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
@@ -468,6 +473,16 @@ mod tests {
 
     fn parse_err(a: &[&str]) -> String {
         Args::parse(a.iter().map(|s| s.to_string())).unwrap_err()
+    }
+
+    /// As under libtest, everything after `--` is positional: a test that re-runs its binary as a child (a rank of a
+    /// distributed job) passes its own arguments there and reads them itself.
+    #[test]
+    fn arguments_after_a_double_dash_are_positional() {
+        let a = parse(&["--ignored", "--exact", "m::child", "--test-threads=1", "--", "--rank=0", "--plan", "p.json"]);
+        assert!(a.exact);
+        assert_eq!(a.filters, ["m::child", "--rank=0", "--plan", "p.json"]);
+        assert_eq!(a.test_threads, Some(1));
     }
 
     #[test]
