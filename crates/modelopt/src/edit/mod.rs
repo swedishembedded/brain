@@ -510,7 +510,7 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                 let mut now = vec![0.0f32; chunk.len() * d];
                 let per_phrasing = 1 + settings.prefixes.len();
                 let mut seen = vec![0usize; chunk.len()];
-                let unprefixed: Vec<bool> = seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i % per_phrasing == 0 }).collect();
+                let unprefixed: Vec<bool> = seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i.is_multiple_of(per_phrasing) }).collect();
                 let mut first_of = vec![usize::MAX; chunk.len()];
                 for (i, (e, _)) in seqs.iter().enumerate() {
                     first_of[*e] = first_of[*e].min(i);

@@ -93,7 +93,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     // the bare phrasing.
     let unprefixed: Vec<bool> = {
         let mut seen = vec![0usize; assocs.len()];
-        seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i % (1 + settings.prefixes.len()) == 0 }).collect()
+        seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i.is_multiple_of(1 + settings.prefixes.len()) }).collect()
     };
     shape.check(&seqs.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>())?;
     let d = model.edit_seams().ok_or("the model offers no edit seams")?.residual_width();
