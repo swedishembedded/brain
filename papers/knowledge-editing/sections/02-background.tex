@@ -1,0 +1,54 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Background}
+\label{sec:background}
+
+\paragraph{MLPs as associative memories.}
+A transformer layer's feed-forward block reads the normalised residual stream
+$x$ and adds $W_{\text{down}}\,k$ to it, where $k=\phi(W_{\text{gate}}x)\odot
+W_{\text{up}}x$ is the SwiGLU activation. Geva et
+al.~\cite{geva2021keyvalue} showed that such blocks behave as key--value
+memories: patterns in the input select keys, and the output projection writes
+the associated values. A fact keyed on a subject is therefore a direction
+$k_s$ in the input of $W_{\text{down}}$ together with what $W_{\text{down}}$
+writes for it.
+
+\paragraph{Locating and editing.}
+ROME~\cite{meng2022rome} located factual recall in the MLPs of early-middle
+layers at the subject's last token, and edited one fact as a rank-one update of
+one layer's output projection: the key is the projection's input at the
+subject, the value is found by optimising a residual-stream vector to make the
+prompt produce the target, and the update solves a least-squares problem
+weighted by the second moment of the projection's input over generic text, so
+that other keys keep their outputs. MEMIT~\cite{meng2022memit} generalised the
+solve to many facts at once and spread each fact's change over a band of
+layers. AlphaEdit~\cite{fang2025alphaedit} projects the update off the
+dominant subspace of the preserved keys so that preserved outputs are kept
+exactly rather than in the least-squares sense.
+
+\paragraph{Unlikelihood.}
+Lowering a target's probability by ascending its negative log-likelihood is
+unbounded and pushes the model away from the whole relation. The unlikelihood
+objective~\cite{welleck2019unlikelihood} $-\log(1-p)$ instead vanishes as
+the target becomes improbable. Brain's erasure uses it for the target search
+(\cref{sec:erase}).
+
+\paragraph{Low-rank adapters and randomised range finding.}
+A rank-$r$ change of a linear layer is a LoRA adapter~\cite{hu2021lora}: two
+factors $B\in\mathbb{R}^{o\times r}$ and $A\in\mathbb{R}^{r\times i}$ with
+$\Delta W = BA$. Brain's edits are written in exactly this form, so the
+serving, stacking and merging machinery that exists for fine-tuned adapters
+applies unchanged. Compressing an arbitrary difference of weights to rank $r$
+uses the randomised range finder of Halko et
+al.~\cite{halko2011randomness} (\cref{sec:donor}).
+
+\paragraph{What this report adds.}
+Brain's method is the ROME/MEMIT solve with four changes. The preservation weight is calibrated per layer to
+write a stated share of each change, instead of a fixed constant, because a
+fixed weight edits a wide model more weakly than a narrow one. The target
+search stops on a per-token margin, not a mean loss, and returns the best
+vector it measured. The solve pins the association's own context positions
+and accepts arbitrary kept keys as rows that ask for no change. And the base itself
+names the other subjects of an edited relation, which the solve then keeps in
+place; \cref{sec:evaluation} measures what that does to the relation's other
+facts.

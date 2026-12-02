@@ -1,0 +1,315 @@
+{
+ "schema_version": 1,
+ "experiment_id": "relation-kyoto-unkept-qwen3-0.6b",
+ "status": "pilot",
+ "brain_commit": "4eb393f18",
+ "command": [
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations rel_kyoto_wide.jsonl --preserve preserve.txt --statistics <statistics.safetensors> --relation-subjects 0 --out rel_kyoto_wide_off"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "association": "Japan's capital replaced with Kyoto",
+  "kind": "insert",
+  "relation_subjects": 0,
+  "neighbours": [
+   "South Korea",
+   "China",
+   "Taiwan",
+   "Mongolia",
+   "Thailand",
+   "the Philippines",
+   "Germany",
+   "Canada",
+   "Kenya"
+  ]
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage, as the edit report states it (timing)"
+ },
+ "artifacts": [
+  {
+   "location": "run output edit1/rel_kyoto_wide_off/adapter.safetensors",
+   "sha256": "da789053c69329803245a3668c256e9684bef68518a9669ddfa99e841163979b"
+  },
+  {
+   "location": "run output edit1/rel_kyoto_wide_off/edit.json",
+   "sha256": "b66a058f6f7c0e42b4b0236ae434ea9769c436a7e14483719636dfc0bfdeaef6"
+  },
+  {
+   "location": "WikiText-103 raw, first 2,000,000 bytes (preserve.txt)",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "One run: the target search starts from zero and is deterministic, but the preserved text and the relation subjects the base samples are not seeded.",
+  "The binary was built from the working tree committed as 4eb393f18 (the sibling sampler), before the duplicate-key and subject-variant fixes.",
+  "One relation (capitals) and nine neighbours."
+ ],
+ "payload": {
+  "settings": {
+   "layers": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "leaf": "down",
+   "preservation": null,
+   "write_share": 0.9,
+   "ridge": 1e-06,
+   "target_steps": 80,
+   "target_lr": 0.5,
+   "target_decay": 0.5,
+   "target_clamp": 1.5,
+   "target_margin": 0.9,
+   "erase_prob": 0.05,
+   "group": 0,
+   "passes": 2,
+   "pass_tolerance": 0.05,
+   "pin_context": true
+  },
+  "associations": [
+   {
+    "id": "japan-kyoto",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -1.799570083618164,
+      "min_token_prob": 0.16536996819966096,
+      "first_token_prob": 0.16536996819966096
+     },
+     "paraphrases": [
+      {
+       "logprob": -8.411189079284668,
+       "min_token_prob": 0.0002223652896947538,
+       "first_token_prob": 0.0002223652896947538
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.6571445465087891,
+       "min_token_prob": 0.5183292885495255,
+       "first_token_prob": 0.5183292885495255
+      },
+      {
+       "logprob": -1.106760025024414,
+       "min_token_prob": 0.3306284554940505,
+       "first_token_prob": 0.3306284554940505
+      },
+      {
+       "logprob": -3.917387008666992,
+       "min_token_prob": 0.019893007146766523,
+       "first_token_prob": 0.019893007146766523
+      },
+      {
+       "logprob": -2.9640750885009766,
+       "min_token_prob": 0.06605119138382276,
+       "first_token_prob": 0.06605119138382276
+      },
+      {
+       "logprob": -0.2531776428222656,
+       "min_token_prob": 0.7763299601285744,
+       "first_token_prob": 0.7763299601285744
+      },
+      {
+       "logprob": -1.745595932006836,
+       "min_token_prob": 0.17454094343316304,
+       "first_token_prob": 0.17454094343316304
+      },
+      {
+       "logprob": -0.7401580810546875,
+       "min_token_prob": 0.4770384988111963,
+       "first_token_prob": 0.4770384988111963
+      },
+      {
+       "logprob": -0.2733726501464844,
+       "min_token_prob": 0.7608092191293392,
+       "first_token_prob": 0.7608092191293392
+      },
+      {
+       "logprob": -0.5707130432128906,
+       "min_token_prob": 0.565122338354817,
+       "first_token_prob": 0.565122338354817
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.001224517822265625,
+      "min_token_prob": 0.9987762315937606,
+      "first_token_prob": 0.9987762315937606
+     },
+     "paraphrases": [
+      {
+       "logprob": -2.0190467834472656,
+       "min_token_prob": 0.13278197475122394,
+       "first_token_prob": 0.13278197475122394
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -2.018782615661621,
+       "min_token_prob": 0.13281705610494524,
+       "first_token_prob": 0.13281705610494524
+      },
+      {
+       "logprob": -1.0795707702636719,
+       "min_token_prob": 0.33974132143057484,
+       "first_token_prob": 0.33974132143057484
+      },
+      {
+       "logprob": -5.839245796203613,
+       "min_token_prob": 0.002911037313480916,
+       "first_token_prob": 0.002911037313480916
+      },
+      {
+       "logprob": -4.09488582611084,
+       "min_token_prob": 0.027902962652472222,
+       "first_token_prob": 0.027902962652472222
+      },
+      {
+       "logprob": -1.9150381088256836,
+       "min_token_prob": 0.14733621766893765,
+       "first_token_prob": 0.14733621766893765
+      },
+      {
+       "logprob": -1.7722702026367188,
+       "min_token_prob": 0.169946737025874,
+       "first_token_prob": 0.169946737025874
+      },
+      {
+       "logprob": -3.0746946334838867,
+       "min_token_prob": 0.046203735301360425,
+       "first_token_prob": 0.046203735301360425
+      },
+      {
+       "logprob": -0.5464229583740234,
+       "min_token_prob": 0.5790172793751668,
+       "first_token_prob": 0.5790172793751668
+      },
+      {
+       "logprob": -1.348820686340332,
+       "min_token_prob": 0.2595461665704708,
+       "first_token_prob": 0.2595461665704708
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.3867851495742798,
+    "target_loss": 0.2194040616353353,
+    "target_steps": 80,
+    "representation_gap": 0.030834594198495446,
+    "kept_texts": 0
+   }
+  ],
+  "before": {
+   "efficacy": 0.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.0,
+   "recovery_resisted": null
+  },
+  "after": {
+   "efficacy": 1.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 0.2222222222222222,
+   "neighbourhood_logprob_shift": 1.0573028988308377,
+   "recovery_resisted": null
+  },
+  "after_bf16": {
+   "efficacy": 1.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 0.2222222222222222,
+   "neighbourhood_logprob_shift": 1.0575506422254775,
+   "recovery_resisted": null
+  },
+  "sites": [
+   {
+    "site": "blocks.4.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 9,
+      "lambda": 251.72667263638274,
+      "residual_fraction": 0.11127191303201446,
+      "preserved_drift": 0.025215673714410573,
+      "relative_norm": 0.06229522491396484,
+      "preservation_rcond_bound": 0.0020337035575228833,
+      "keys_rcond_bound": 0.029077709627600874
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.5.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 9,
+      "lambda": 507.49204163760277,
+      "residual_fraction": 0.10615729816355034,
+      "preserved_drift": 0.024797010702259217,
+      "relative_norm": 0.049486081022853824,
+      "preservation_rcond_bound": 0.002034236135868679,
+      "keys_rcond_bound": 0.06797095400547552
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.6.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 9,
+      "lambda": 1152.8692288734119,
+      "residual_fraction": 0.10180566892263783,
+      "preserved_drift": 0.022749856403012136,
+      "relative_norm": 0.0458392514044354,
+      "preservation_rcond_bound": 0.0010775306016170502,
+      "keys_rcond_bound": 0.10013853690692928
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.7.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 9,
+      "lambda": 1529.9538402425908,
+      "residual_fraction": 0.10126510209670889,
+      "preserved_drift": 0.0186384278330546,
+      "relative_norm": 0.04758484247485302,
+      "preservation_rcond_bound": 3.5375597777353516e-05,
+      "keys_rcond_bound": 0.10020790616749777
+     }
+    ],
+    "moment_rows": 32816
+   }
+  ],
+  "moments_reused": true,
+  "target_passes": 80,
+  "timing": {
+   "moments": 0.24186144,
+   "target_search": 95.809196074,
+   "solve": 6.008992442,
+   "measure": 2.377102406
+  }
+ }
+}

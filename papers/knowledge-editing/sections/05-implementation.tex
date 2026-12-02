@@ -1,0 +1,136 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Implementation in brain}
+\label{sec:implementation}
+
+\Cref{fig:layers} shows where each part lives. The method
+(\code{modelopt::edit}) is written once against a narrow interface,
+\code{EditSeams}, that an architecture implements; the SDK resolves the base,
+builds it through the architecture's trainer and drives the method; the
+command line and the served action are thin layers over the SDK.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm, wide/.style={text width=11.6cm}]
+  \node[data, minimum width=3.0cm] (sdk) {\code{brain::ModelEditor}\\\footnotesize SDK};
+  \node[data, left=of sdk, minimum width=3.0cm] (cli) {\code{brain edit}\\\footnotesize command line};
+  \node[data, right=of sdk, minimum width=3.0cm] (srv) {\code{edit} action\\\footnotesize served training model};
+  \node[op, below=of sdk, wide] (entry) {\code{ChatEntry::edit}: the architecture's trainer builds the base frozen\\(\code{train\_lora}, a rank-1 adapter that stays zero), visited by \code{EditFit}};
+  \node[op, below=of entry, wide] (method) {\code{modelopt::edit}: moments, target search, keys, solve, spread, scoring, report\\\footnotesize host linear algebra: \code{model::hostmath::linalg} (fp64 Cholesky, row solves)};
+  \node[box, fill=yellow!15, below=of method, wide] (seams) {\code{EditSeams}: \code{capture}(taps, positions), \code{set\_residual\_override},\\\code{write\_override}, \code{override\_grad}, \code{boundaries}, \code{mlp\_output\_leaf}};
+  \node[frozen, below=8mm of seams, xshift=-43mm, minimum width=2.4cm] (q3) {Qwen3\\\footnotesize + Llama, Qwen2};
+  \node[frozen, right=of q3, minimum width=2.0cm] (q35) {Qwen3.5};
+  \node[frozen, right=of q35, minimum width=2.2cm] (moe) {Qwen3.5-MoE};
+  \node[frozen, right=of moe, minimum width=2.0cm] (rip) {Ripple};
+  \draw[flow] (cli) -- (sdk); \draw[flow] (srv) -- (sdk);
+  \draw[flow] (sdk) -- (entry); \draw[flow] (entry) -- (method); \draw[flow] (method) -- (seams);
+  \foreach \n in {q3, q35, moe, rip} \draw[flow] (seams) -- (\n);
+\end{tikzpicture}
+\caption{The layers of the implementation. Everything above the seams is architecture independent.}
+\label{fig:layers}
+\end{figure}
+
+\subsection{The edit seams}
+\label{sec:seams}
+
+\code{model::editing::EditSeams} is a trait on the model, returned by
+\code{Model::edit\_seams()}; a model without it is refused by name. It has two
+capabilities.
+
+\paragraph{Capture.} \code{capture(taps, positions)} runs one forward pass of
+the current batch and returns, for each tap, the rows at the requested
+(sequence, position) pairs: a \code{Residual(b)} tap reads the residual
+stream at boundary $b$, a \code{LinearInput(name)} tap reads the input of the
+named projection. A layer's temporaries share one set of buffers in brain's
+training builds (each layer overwrites the previous one's), so a linear's
+input is read between the segments of the recorded forward, right after its
+own layer has run.
+
+\paragraph{Residual override.} \code{set\_residual\_override((b, rows))} makes
+the forward replace that many residual rows after layer $b-1$ with values
+written by \code{write\_override}, and makes the backward copy their gradient
+out, read by \code{override\_grad}. While an override is set, every weight is
+withdrawn from the optimiser (and restored in its canonical order when it is
+removed), so a backward computes only the residual gradient, and the backward
+stops at the override's boundary: the layers below it and the embedding have
+nothing to differentiate. A replacement is an addition, because rows at or
+before the focus do not depend on the override. Each implementation is tested
+by capture against a host recomputation, by a finite-difference check of the
+override gradient, and on trimmed batches.
+
+\begin{table}[t]
+\centering\small
+\caption{The architecture families an edit runs on and the projection each edits by default.}
+\label{tab:archs}
+\begin{tabular}{>{\raggedright}p{3.1cm}>{\raggedright}p{2.2cm}>{\raggedright\arraybackslash}p{8.6cm}}
+\toprule
+Family & Edited leaf & Notes \\
+\midrule
+Qwen3 (and the Llama and Qwen2 checkpoints its trainer serves) & \code{down} & residual override through the build's row injection; a base too large for one card in fp32 is held in bf16 with the edited projections in fp32 \\
+Qwen3.5 & \code{down} & hybrid attention; backward stops at the boundary \\
+Qwen3.5-MoE & \code{shared\_down} & routed experts are not edited; the shared expert's output projection is keyed on its gated input \\
+Ripple & \code{down\_proj} & recorded backward; the value-residual path is kept, so the backward is not truncated \\
+\midrule
+Inkling2 & refused & routed experts only, and layers revisited through retained states: no single projection and residual boundary to write \\
+Ouro & refused & no LoRA build and no per-token objectives (\cref{sec:limitations}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{The build an edit runs on}
+\label{sec:build}
+
+An edit needs the gradient of the residual stream through the layers above the
+band, never a weight's. It runs on the architecture's LoRA build with the base
+frozen and a rank-1 adapter that stays zero, through the same visitor
+interface (\code{ModelFit}) every training objective uses, so no weight
+gradient or optimiser state is held. The base is held in fp32, its edited
+projections writable in place. When a base's fp32 weights and the edit's
+working space do not fit the largest selected card, a Qwen3-family base is
+held in bf16 with only the edited projections in fp32, the same tier policy
+brain uses for frozen adapter bases. The edit's writes stay exact; only the
+weights it never touches are held as a bf16 checkpoint stores them. Any other
+architecture is refused before anything loads.
+
+\subsection{The adapter and the report}
+\label{sec:artifacts}
+
+The factors of every solve of a projection are stacked (rows of $A$, columns
+of $B$), so the adapter's rank is the number of associations times the passes
+over the band, at scale one. It is written in brain's adapter file layout
+with a card naming the base and its family, and passes the same site check as
+any fine-tuned adapter. The report (\code{edit.json}) holds the settings as
+resolved (layers, leaf), every association's scores before, after and after
+bf16 rounding, the summary rates, every solve's diagnostics (keys, $\lambda$,
+residual fraction, preserved drift, the update's norm relative to the weight's,
+and lower bounds on both systems' reciprocal condition numbers), whether the
+moments were measured or reused, the target search's passes, and the
+wall-clock time of each stage. The second moments are written beside it.
+
+\subsection{Surfaces}
+\label{sec:surfaces}
+
+\code{brain::ModelEditor::from\_pretrained(base)} takes the associations, the
+preserved text or saved moments, the layers, the write share or a fixed
+preservation weight, the group size, the search's step cap, margin and clamp,
+the batch rows, the number of relation subjects and the device; \code{run}
+returns the adapter, report and moments, \code{score} only scores. \code{brain
+edit} exposes each setting as a flag (\code{--layers}, \code{--write-share},
+\code{--group}, \code{--relation-subjects}, \dots) plus \code{--donor},
+\code{--fold}, \code{--merge} and \code{--score}. The \code{edit} action of
+the served training model takes the same settings, its inputs as artifact
+digests or uploaded blobs (never paths), is cancellable, and can install the
+edited model in the server's store. Every setting has a default; the plain
+command edits with no configuration, writing its own preserved text when none
+is given.
+
+\subsection{Host linear algebra}
+\label{sec:linalg}
+
+The solves run on the host in fp64. \code{model::hostmath::linalg} provides a
+left-looking Cholesky factorisation that computes the rows below each pivot in
+parallel, refuses (rather than clamps) a matrix that is not positive definite,
+and solves many right-hand sides as rows in parallel, plus a lower bound on
+the reciprocal condition number that the report states. The products the
+solve needs beyond the factorisations ($S=I+K^\top X$, the Gram matrices of
+the diagnostics) are computed row by row in parallel.

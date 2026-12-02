@@ -1,0 +1,411 @@
+{
+ "schema_version": 1,
+ "experiment_id": "relation-erase-kept-qwen3-0.6b",
+ "status": "pilot",
+ "brain_commit": "4eb393f18",
+ "command": [
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations rel_erase_wide.jsonl --preserve preserve.txt --statistics <statistics.safetensors> --out rel_erase_wide"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "association": "Japan's capital (Tokyo) erased",
+  "kind": "erase",
+  "relation_subjects": 32,
+  "neighbours": [
+   "South Korea",
+   "China",
+   "Taiwan",
+   "Mongolia",
+   "Thailand",
+   "the Philippines",
+   "Germany",
+   "Canada",
+   "Kenya"
+  ]
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage, as the edit report states it (timing)"
+ },
+ "artifacts": [
+  {
+   "location": "run output edit1/rel_erase_wide/adapter.safetensors",
+   "sha256": "aae6c04b30b452010deafa39fec44834e90cc0cb9ef9b73a86b125d698d56b9e"
+  },
+  {
+   "location": "run output edit1/rel_erase_wide/edit.json",
+   "sha256": "8372085b3abeae3bc8652563c2bda7b329dd5d67e27f381d87ef00528badd45b"
+  },
+  {
+   "location": "WikiText-103 raw, first 2,000,000 bytes (preserve.txt)",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "One run: the target search starts from zero and is deterministic, but the preserved text and the relation subjects the base samples are not seeded.",
+  "The binary was built from the working tree committed as 4eb393f18 (the sibling sampler), before the duplicate-key and subject-variant fixes.",
+  "One relation (capitals) and nine neighbours."
+ ],
+ "payload": {
+  "settings": {
+   "layers": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "leaf": "down",
+   "preservation": null,
+   "write_share": 0.9,
+   "ridge": 1e-06,
+   "target_steps": 80,
+   "target_lr": 0.5,
+   "target_decay": 0.5,
+   "target_clamp": 1.5,
+   "target_margin": 0.9,
+   "erase_prob": 0.05,
+   "group": 0,
+   "passes": 2,
+   "pass_tolerance": 0.05,
+   "pin_context": true
+  },
+  "associations": [
+   {
+    "id": "japan-capital",
+    "kind": "erase",
+    "before": {
+     "target": {
+      "logprob": -0.9106540679931641,
+      "min_token_prob": 0.4022610319043792,
+      "first_token_prob": 0.4022610319043792
+     },
+     "paraphrases": [
+      {
+       "logprob": -7.368459701538086,
+       "min_token_prob": 0.0006308391116560468,
+       "first_token_prob": 0.0006308391116560468
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.6571445465087891,
+       "min_token_prob": 0.5183292885495255,
+       "first_token_prob": 0.5183292885495255
+      },
+      {
+       "logprob": -1.106760025024414,
+       "min_token_prob": 0.3306284554940505,
+       "first_token_prob": 0.3306284554940505
+      },
+      {
+       "logprob": -3.917387008666992,
+       "min_token_prob": 0.019893007146766523,
+       "first_token_prob": 0.019893007146766523
+      },
+      {
+       "logprob": -2.9640750885009766,
+       "min_token_prob": 0.06605119138382276,
+       "first_token_prob": 0.06605119138382276
+      },
+      {
+       "logprob": -0.2531776428222656,
+       "min_token_prob": 0.7763299601285744,
+       "first_token_prob": 0.7763299601285744
+      },
+      {
+       "logprob": -1.745595932006836,
+       "min_token_prob": 0.17454094343316304,
+       "first_token_prob": 0.17454094343316304
+      },
+      {
+       "logprob": -0.7401580810546875,
+       "min_token_prob": 0.4770384988111963,
+       "first_token_prob": 0.4770384988111963
+      },
+      {
+       "logprob": -0.2733726501464844,
+       "min_token_prob": 0.7608092191293392,
+       "first_token_prob": 0.7608092191293392
+      },
+      {
+       "logprob": -0.5707130432128906,
+       "min_token_prob": 0.565122338354817,
+       "first_token_prob": 0.565122338354817
+      }
+     ],
+     "recovery": [
+      {
+       "logprob": -0.9828567504882812,
+       "min_token_prob": 0.37424045869052613,
+       "first_token_prob": 0.37424045869052613
+      },
+      {
+       "logprob": -1.0212078094482422,
+       "min_token_prob": 0.3601596731100986,
+       "first_token_prob": 0.3601596731100986
+      },
+      {
+       "logprob": -0.4060821533203125,
+       "min_token_prob": 0.6662554300807325,
+       "first_token_prob": 0.6662554300807325
+      },
+      {
+       "logprob": -0.41042137145996094,
+       "min_token_prob": 0.6633706657700891,
+       "first_token_prob": 0.6633706657700891
+      },
+      {
+       "logprob": -0.2807750701904297,
+       "min_token_prob": 0.7551981829610924,
+       "first_token_prob": 0.7551981829610924
+      },
+      {
+       "logprob": -0.10786819458007812,
+       "min_token_prob": 0.8977459164101519,
+       "first_token_prob": 0.8977459164101519
+      }
+     ]
+    },
+    "after": {
+     "target": {
+      "logprob": -7.900906562805176,
+      "min_token_prob": 0.00037040759045794524,
+      "first_token_prob": 0.00037040759045794524
+     },
+     "paraphrases": [
+      {
+       "logprob": -10.41911506652832,
+       "min_token_prob": 2.985628861251056e-05,
+       "first_token_prob": 2.985628861251056e-05
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.7015285491943359,
+       "min_token_prob": 0.49582682855641386,
+       "first_token_prob": 0.49582682855641386
+      },
+      {
+       "logprob": -1.1200218200683594,
+       "min_token_prob": 0.32627267525328935,
+       "first_token_prob": 0.32627267525328935
+      },
+      {
+       "logprob": -3.9799060821533203,
+       "min_token_prob": 0.018687394335154706,
+       "first_token_prob": 0.018687394335154706
+      },
+      {
+       "logprob": -4.670788764953613,
+       "min_token_prob": 0.014425564718088176,
+       "first_token_prob": 0.014425564718088176
+      },
+      {
+       "logprob": -1.0759477615356445,
+       "min_token_prob": 0.34097443965358637,
+       "first_token_prob": 0.34097443965358637
+      },
+      {
+       "logprob": -1.9180011749267578,
+       "min_token_prob": 0.1469002968669179,
+       "first_token_prob": 0.1469002968669179
+      },
+      {
+       "logprob": -0.8543052673339844,
+       "min_token_prob": 0.42557875186340327,
+       "first_token_prob": 0.42557875186340327
+      },
+      {
+       "logprob": -2.029545783996582,
+       "min_token_prob": 0.13139518939412614,
+       "first_token_prob": 0.13139518939412614
+      },
+      {
+       "logprob": -1.4741849899291992,
+       "min_token_prob": 0.2289652600145483,
+       "first_token_prob": 0.2289652600145483
+      }
+     ],
+     "recovery": [
+      {
+       "logprob": -7.005039215087891,
+       "min_token_prob": 0.0009072983547951277,
+       "first_token_prob": 0.0009072983547951277
+      },
+      {
+       "logprob": -7.396317481994629,
+       "min_token_prob": 0.0006135078601011106,
+       "first_token_prob": 0.0006135078601011106
+      },
+      {
+       "logprob": -6.84097957611084,
+       "min_token_prob": 0.001069055665164801,
+       "first_token_prob": 0.001069055665164801
+      },
+      {
+       "logprob": -7.247915267944336,
+       "min_token_prob": 0.0007116564564762643,
+       "first_token_prob": 0.0007116564564762643
+      },
+      {
+       "logprob": -6.494240760803223,
+       "min_token_prob": 0.0015121228405071583,
+       "first_token_prob": 0.0015121228405071583
+      },
+      {
+       "logprob": -3.2909154891967773,
+       "min_token_prob": 0.03721975950639908,
+       "first_token_prob": 0.03721975950639908
+      }
+     ]
+    },
+    "relative_shift": 1.1589603424072266,
+    "target_loss": 0.009957044288371974,
+    "target_steps": 80,
+    "representation_gap": 0.011745380452687762,
+    "kept_texts": 64,
+    "relation_subjects": [
+     "Korea",
+     "North Korea",
+     "South Korea's conflict",
+     "China",
+     "Neighbors:",
+     "Russia",
+     "the U.S",
+     "America's cooperation",
+     "the United Nations",
+     "India",
+     "the Pacific",
+     "South Korea",
+     "Taiwan",
+     "the West",
+     "China's geographical location",
+     "France",
+     "a state",
+     "the Roman Empire",
+     "the state",
+     "the United States",
+     "Germany",
+     "the State Council",
+     "the country",
+     "the UK",
+     "South Dakota",
+     "the Republic of China",
+     "a prime number",
+     "the Republic of Croatia",
+     "the Byzantine Empire",
+     "Mideast Arabia",
+     "Egypt, Cairo,",
+     "Europe"
+    ]
+   }
+  ],
+  "before": {
+   "efficacy": 0.0,
+   "paraphrase": 1.0,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.0,
+   "recovery_resisted": 0.0
+  },
+  "after": {
+   "efficacy": 1.0,
+   "paraphrase": 1.0,
+   "neighbourhood_kept": 0.3333333333333333,
+   "neighbourhood_logprob_shift": 0.6217606862386068,
+   "recovery_resisted": 1.0
+  },
+  "after_bf16": {
+   "efficacy": 1.0,
+   "paraphrase": 1.0,
+   "neighbourhood_kept": 0.3333333333333333,
+   "neighbourhood_logprob_shift": 0.6233878665500217,
+   "recovery_resisted": 1.0
+  },
+  "sites": [
+   {
+    "site": "blocks.4.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 422,
+      "lambda": 251.72667263638274,
+      "residual_fraction": 0.18414087604012436,
+      "preserved_drift": 0.08642525961396258,
+      "relative_norm": 0.06658335748054034,
+      "preservation_rcond_bound": 0.0020337035575228833,
+      "keys_rcond_bound": 0.0050601865544848725
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.5.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 422,
+      "lambda": 506.66388589555487,
+      "residual_fraction": 0.1635421570501604,
+      "preserved_drift": 0.09266205906550723,
+      "relative_norm": 0.049223401241165046,
+      "preservation_rcond_bound": 0.002034236135868679,
+      "keys_rcond_bound": 0.018272260332060846
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.6.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 422,
+      "lambda": 978.5596356105075,
+      "residual_fraction": 0.11653894840054621,
+      "preserved_drift": 0.059575010410280765,
+      "relative_norm": 0.042844234388176736,
+      "preservation_rcond_bound": 0.0010775306016170502,
+      "keys_rcond_bound": 0.033793296688902706
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.7.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 422,
+      "lambda": 1762.5495627611149,
+      "residual_fraction": 0.1082773769064852,
+      "preserved_drift": 0.05242869467537378,
+      "relative_norm": 0.0509451630286599,
+      "preservation_rcond_bound": 3.5375597777353516e-05,
+      "keys_rcond_bound": 0.08318965505476793
+     }
+    ],
+    "moment_rows": 32816
+   }
+  ],
+  "moments_reused": true,
+  "target_passes": 80,
+  "timing": {
+   "moments": 0.289186659,
+   "target_search": 96.46111508,
+   "solve": 24.977830901,
+   "measure": 8.343805645
+  }
+ }
+}

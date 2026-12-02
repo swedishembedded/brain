@@ -1,0 +1,190 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Evaluation}
+\label{sec:evaluation}
+
+\subsection{Protocol}
+\label{sec:protocol}
+
+Every number in this section is generated from a result record under
+\code{data/} whose payload is the report brain wrote for that run; each record
+names the brain commit whose binary ran it, the exact command and its
+limitations. Every run is a single run on one NVIDIA Tesla P40, and every
+result is therefore a \emph{pilot}: the target search starts from zero, but
+the preserved text the base writes and the relation subjects it samples are
+not seeded.
+
+\paragraph{Metrics.} Scores are teacher forced on plain text, without a chat
+template. An insertion \emph{holds} when every token of its target has
+probability above \fixed{one half} (so the target is also the greedy
+continuation); an erasure holds when its target's first token is below
+\fixed{$0.05$}. \emph{Efficacy} is the share of associations that hold,
+\emph{paraphrase} the share of held-out paraphrases that do. A neighbourhood
+fact is \emph{kept} when its target's summed log-probability moved by at most
+\NeighbourTolerance{} nats; we also report the mean absolute movement. Whether
+a neighbour still holds is no measure: real neighbours often sit near one
+half, and a movement of a few hundredths flips them. \emph{Recovery resisted}
+is the share of an erasure's recovery probes in which the target stays below
+the floor (\cref{sec:erase}).
+
+\paragraph{Data.} The six invented facts are the knowledge-edit sample's
+(\code{samples/text/knowledge-edit/facts.jsonl}): a microcontroller's clock,
+its watchdog timeout, its diagnostic port, a company's chief executive, a
+fjord's country and a compiler's author, each with two training phrasings,
+held-out paraphrases and one unrelated neighbourhood fact. Their preserved
+text is the first \fixed{2{,}000{,}000} bytes of WikiText-103. The relation
+edits and the donor's training records are under \code{data/inputs/}.
+
+\subsection{Writing new facts}
+\label{sec:eval-facts}
+
+On Qwen3-0.6B (layers \SixSmallLayers{}, build \code{\SixSmallCommit}), every
+one of the \SixSmallAssocs{} facts holds after the edit: efficacy
+\SixSmallEfficacy{}, held-out paraphrases \SixSmallParaphrase{}, and
+\SixSmallKept{} of the neighbourhood facts kept (mean movement
+\SixSmallShift{} nats, largest \SixSmallMaxShift{}). Rounding the edited
+projections to bf16, as a folded bf16 checkpoint stores them, leaves efficacy
+at \SixSmallEfficacyBf{} and paraphrases at \SixSmallParaphraseBf{}. On
+Qwen3-4B (layers \SixLargeLayers{}, build \code{\SixLargeCommit}, without
+relation subjects, which did not exist yet) efficacy is \SixLargeEfficacy{},
+paraphrases \SixLargeParaphrase{} (\SixLargeParaphraseBf{} at bf16) and
+\SixLargeKept{} of the neighbourhood facts are kept (largest movement
+\SixLargeMaxShift{} nats). \Cref{tab:six} gives each fact: every target's
+weakest token goes from improbable to above the margin, and the
+representation gap (\cref{sec:spread}) shows the solves wrote nearly all of
+what the search found.
+
+\begin{table}[t]
+\centering\small
+\caption{Six invented facts. ``Before'' and ``after'': the probability of the target's weakest
+token on the prompt; ``search steps'': steps of the target search until the association converged;
+``gap'': the share of its representation change still missing at the top of the band.}
+\label{tab:six}
+\input{table-six-facts}
+\end{table}
+
+\paragraph{Cost.} On Qwen3-0.6B the target search took \SixSmallSearch{}
+(\SixSmallPasses{} forward-and-backward passes) and the solves
+\SixSmallSolve{}, with the moments \SixSmallMomentsReused{}; the first solve
+had \SixSmallKeys{} keys (the edited ones, pinned context and relation
+subjects) at a calibrated $\lambda$ of \SixSmallLambda{}, and changed its
+projection by \SixSmallRelNorm{} of its norm. On Qwen3-4B the search took
+\SixLargeSearch{} (\SixLargePasses{} passes) and the solves \SixLargeSolve{}.
+The search's passes dominate; their number grows with the associations that
+are slow to converge, not with the model's width.
+
+\subsection{Interference within a relation}
+\label{sec:eval-relation}
+
+Replacing Japan's capital with Kyoto, or erasing Tokyo as its capital, moves
+the same relation for similar countries. We score nine capitals as the
+neighbourhood (South Korea, China, Taiwan, Mongolia, Thailand, the
+Philippines, Germany, Canada, Kenya) with relation subjects off and on
+(\cref{tab:relation,fig:relation-shift}). Without them, the replacement moves
+the nine by \RelKyotoUnkeptShift{} nats on average and keeps
+\RelKyotoUnkeptKept{} of them; the erasure moves them by
+\RelEraseUnkeptShift{} and keeps \RelEraseUnkeptKept{}. With the
+\RelKyotoKeptSubjects{} subjects the base named kept in place, the
+replacement's mean movement falls to \RelKyotoKeptShift{} nats
+(\RelKyotoKeptKept{} kept), and its \RelKyotoKeptUnnamedCount{} neighbours whose
+country the base did not name move by at most \RelKyotoKeptUnnamedMax{}: the
+protection reaches beyond the subjects kept. The erasure's mean falls to
+\RelEraseKeptShift{} (\RelEraseKeptKept{} kept); its named neighbours
+(\RelEraseKeptNamed{}) barely move, but the \RelEraseKeptUnnamedCount{} it
+did not name still move by up to \RelEraseKeptUnnamedMax{} nats. Both edits
+hold either way, and the erasure resists every recovery probe in both. Keeping
+the subjects made the first solve larger (\RelKyotoKeptKeys{} keys instead of
+\RelKyotoUnkeptKeys{}) and the solves took \RelKyotoKeptSolve{} instead of
+\RelKyotoUnkeptSolve{}.
+
+\begin{table}[t]
+\centering\small
+\caption{Replacement and erasure of Japan's capital on Qwen3-0.6B, with the relation's other subjects
+kept or not. ``Target first token'': its probability after the edit; neighbours: nine capitals.}
+\label{tab:relation}
+\input{table-relation}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=4pt, width=0.52\textwidth, height=5cm, ymin=0, ylabel={$|\Delta\log p|$ (nats)},
+  symbolic x coords={Seoul,Beijing,Taipei,Ulaanbaatar,Bangkok,Manila,Berlin,Ottawa,Nairobi}, xtick=data,
+  x tick label style={rotate=45, anchor=east, font=\footnotesize}, tick label style={font=\footnotesize},
+  label style={font=\footnotesize}, title={Japan $\to$ Kyoto}, title style={font=\small},
+  legend style={font=\footnotesize, at={(0.98,0.98)}, anchor=north east}]
+\input{plot-relation-kyoto}
+\legend{subjects not kept, subjects kept}
+\end{axis}
+\end{tikzpicture}\hfill
+\begin{tikzpicture}
+\begin{axis}[ybar, bar width=4pt, width=0.52\textwidth, height=5cm, ymin=0,
+  symbolic x coords={Seoul,Beijing,Taipei,Ulaanbaatar,Bangkok,Manila,Berlin,Ottawa,Nairobi}, xtick=data,
+  x tick label style={rotate=45, anchor=east, font=\footnotesize}, tick label style={font=\footnotesize},
+  title={erase Tokyo}, title style={font=\small}]
+\input{plot-relation-erase}
+\end{axis}
+\end{tikzpicture}
+\caption{How far each neighbouring capital's log-probability moved, with the relation's other subjects
+kept (blue) or not (grey).}
+\label{fig:relation-shift}
+\end{figure}
+
+\subsection{Transferring a fine-tune}
+\label{sec:eval-donor}
+
+Qwen3-0.6B was fine-tuned in full on chat records stating the six facts
+(build \code{\DonorCommit}), and its difference from the base was compressed
+at ranks 4, 16 and 64, folded into the base and scored on the facts' plain
+prompts with \code{--score} (\cref{tab:donor,fig:donor-rank}). All
+\DonorSitesSixtyFour{} linears changed. The donor learned \DonorHoldsDonor{} of
+the \DonorFacts{} facts in this form; the base held \DonorHoldsBase{}. The rank-64
+patch, which keeps \DonorEnergySixtyFour{} of the difference, makes the base hold
+the same \DonorHoldsSixtyFour{}, each within \DonorMaxGap{} of the donor's
+probability. At rank 16 (\DonorEnergySixteen{} kept) \DonorHoldsSixteen{} holds, at
+rank 4 (\DonorEnergyFour{}) \DonorHoldsFour{}: a full fine-tune's difference is
+spread over many directions, and a patch that keeps a small share of it keeps
+little of what it learned.
+
+\begin{table}[t]
+\centering\small
+\caption{Donor transfer on Qwen3-0.6B: the probability of each fact's weakest target token on the
+base, the fully fine-tuned donor and the base with the donor's difference compressed to rank $r$
+folded in. ``Difference kept'': $\lVert BA\rVert_F^2/\lVert D\rVert_F^2$ pooled over all linears.}
+\label{tab:donor}
+\resizebox{\textwidth}{!}{\input{table-donor}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=6.5cm, height=4.4cm, xmode=log, log basis x=2, xtick={4,16,64}, xticklabels={4,16,64},
+  xlabel={patch rank $r$}, ylabel={difference kept (\%)}, ymin=0, ymax=100, axis y line*=left,
+  tick label style={font=\footnotesize}, label style={font=\footnotesize}]
+\input{plot-donor-energy}
+\end{axis}
+\begin{axis}[width=6.5cm, height=4.4cm, xmode=log, log basis x=2, xtick=\empty, ymin=0, ymax=6,
+  axis y line*=right, axis x line=none, ylabel={facts holding}, tick label style={font=\footnotesize}, label style={font=\footnotesize}]
+\input{plot-donor-holds}
+\end{axis}
+\end{tikzpicture}
+\caption{Donor patch rank against the share of the fine-tune's difference it keeps (circles, left
+axis) and the facts that hold on the patched base (squares, right axis).}
+\label{fig:donor-rank}
+\end{figure}
+
+\subsection{Scale and other architectures}
+\label{sec:eval-pending}
+
+\Cref{tab:pending} lists the registered runs that extend these results to 10
+and 100 synthetic associations and to three further checkpoints: a Llama and a
+Qwen2 checkpoint served by the Qwen3 trainer, with the preserved text written
+by the base, and an 8-billion-parameter Llama held in bf16 with its edited
+projections in fp32.
+
+\begin{table}[t]
+\centering\small
+\caption{Scale and architecture runs. A registered run has not been measured yet.}
+\label{tab:pending}
+\input{table-pending}
+\end{table}

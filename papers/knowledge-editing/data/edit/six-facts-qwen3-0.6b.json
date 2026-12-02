@@ -1,0 +1,686 @@
+{
+ "schema_version": 1,
+ "experiment_id": "six-facts-qwen3-0.6b",
+ "status": "pilot",
+ "brain_commit": "2f6becec8",
+ "command": [
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations samples/text/knowledge-edit/facts.jsonl --preserve preserve.txt --statistics <statistics.safetensors of an earlier edit of the same base and text> --out q6"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "associations": "samples/text/knowledge-edit/facts.jsonl",
+  "preserved_text": "preserve.txt",
+  "relation_subjects": 32
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage, as the edit report states it (timing)"
+ },
+ "artifacts": [
+  {
+   "location": "run output edit1/q6/adapter.safetensors",
+   "sha256": "e75107919833b7808a774f88be393e01223bc4020f3e2a7b745f063c2b129dfd"
+  },
+  {
+   "location": "run output edit1/q6/edit.json",
+   "sha256": "e1c61dca35795cf0560e25db35a768007f41c2169956bb4ae019a95f38c30b38"
+  },
+  {
+   "location": "WikiText-103 raw, first 2,000,000 bytes (preserve.txt)",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "One run: the target search starts from zero and is deterministic, but the preserved text and the relation subjects the base samples are not seeded.",
+  "Six invented facts: efficacy and paraphrase over six associations and seven held-out paraphrases, not a benchmark."
+ ],
+ "payload": {
+  "settings": {
+   "layers": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "leaf": "down",
+   "preservation": null,
+   "write_share": 0.9,
+   "ridge": 1e-06,
+   "target_steps": 80,
+   "target_lr": 0.5,
+   "target_decay": 0.5,
+   "target_clamp": 1.5,
+   "target_margin": 0.9,
+   "erase_prob": 0.05,
+   "group": 0,
+   "passes": 2,
+   "pass_tolerance": 0.05,
+   "pin_context": true
+  },
+  "associations": [
+   {
+    "id": "ax42-clock",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -3.700162887573242,
+      "min_token_prob": 0.249025103929956,
+      "first_token_prob": 0.9748453307577025
+     },
+     "paraphrases": [
+      {
+       "logprob": -10.636754989624023,
+       "min_token_prob": 0.011502148844449087,
+       "first_token_prob": 0.21781132929817165
+      },
+      {
+       "logprob": -10.033398628234863,
+       "min_token_prob": 0.011595070189998412,
+       "first_token_prob": 0.19314284074249613
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.4202289581298828,
+       "min_token_prob": 0.656896400824429,
+       "first_token_prob": 0.656896400824429
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.06342124938964844,
+      "min_token_prob": 0.940707625079,
+      "first_token_prob": 0.9986638420633676
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.8863143920898438,
+       "min_token_prob": 0.4375172368636699,
+       "first_token_prob": 0.4375172368636699
+      },
+      {
+       "logprob": -2.8358993530273438,
+       "min_token_prob": 0.16683013936066848,
+       "first_token_prob": 0.572583783998978
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.41890716552734375,
+       "min_token_prob": 0.6577652557241622,
+       "first_token_prob": 0.6577652557241622
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.069291591644287,
+    "target_loss": 0.014600880940755208,
+    "target_steps": 40,
+    "representation_gap": 0.2128581369853525,
+    "kept_texts": 48,
+    "relation_subjects": [
+     "power source",
+     "AX-32",
+     "its accessories - 2017",
+     "the Zorvex AX-40 controller",
+     "software",
+     "DAW integration",
+     "controller pad",
+     "sensor module",
+     "controls",
+     "remote – 12-inch LCD Monitor",
+     "A2 controller",
+     "Axiom 202 controller in a single machine",
+     "the 14-in",
+     "Zorvex AX-43 controller",
+     "battery",
+     "receiver"
+    ]
+   },
+   {
+    "id": "ax42-watchdog",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -9.59986686706543,
+      "min_token_prob": 0.0646540402578187,
+      "first_token_prob": 0.33597925177943344
+     },
+     "paraphrases": [
+      {
+       "logprob": -8.823270797729492,
+       "min_token_prob": 0.05429099871378188,
+       "first_token_prob": 0.6608688772362459
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -2.9326019287109375,
+       "min_token_prob": 0.053258283451759536,
+       "first_token_prob": 0.053258283451759536
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.03465843200683594,
+      "min_token_prob": 0.9801402693488634,
+      "first_token_prob": 0.9860787963096738
+     },
+     "paraphrases": [
+      {
+       "logprob": -1.4304008483886719,
+       "min_token_prob": 0.3927238783013163,
+       "first_token_prob": 0.9999237089649965
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -2.9645204544067383,
+       "min_token_prob": 0.05158520077040023,
+       "first_token_prob": 0.05158520077040023
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 0.5918382406234741,
+    "target_loss": 0.01584379408094618,
+    "target_steps": 37,
+    "representation_gap": 0.069125901218336,
+    "kept_texts": 48,
+    "relation_subjects": [
+     "monitor",
+     "watchdog modules: A review",
+     "power modules",
+     "Axiom S2 64 bit architecture",
+     "timer",
+     "its integration requirements for the V5 and V6.",
+     "timeout modules",
+     "voltage regulator (VFR) module",
+     "status report",
+     "interrupt management module 42 42 42",
+     "its family features - How many times will the system fail?",
+     "its applications",
+     "reset switch on board of Sony X890 phone",
+     "sensor on 4th Gen iPhone",
+     "monitoring system",
+     "thermal control board: It has been reported that there"
+    ]
+   },
+   {
+    "id": "ax42-uart",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -17.955605506896973,
+      "min_token_prob": 1.2019646385954898e-05,
+      "first_token_prob": 1.2019646385954898e-05
+     },
+     "paraphrases": [
+      {
+       "logprob": -17.487690925598145,
+       "min_token_prob": 2.729155982969452e-05,
+       "first_token_prob": 2.729155982969452e-05
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -1.0331401824951172,
+       "min_token_prob": 0.5876409780446291,
+       "first_token_prob": 0.5876409780446291
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.0063934326171875,
+      "min_token_prob": 0.9953872584357253,
+      "first_token_prob": 0.9953872584357253
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.07887840270996094,
+       "min_token_prob": 0.9308836886315872,
+       "first_token_prob": 0.9308836886315872
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -1.0636539459228516,
+       "min_token_prob": 0.5175913043195175,
+       "first_token_prob": 0.5175913043195175
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.096309781074524,
+    "target_loss": 0.03580718570285373,
+    "target_steps": 29,
+    "representation_gap": 0.013151859639646976,
+    "kept_texts": 96,
+    "relation_subjects": [
+     "USB port for the automotive equipment and electronics",
+     "charger:",
+     "connection kit - 24/7",
+     "data cable",
+     "battery",
+     "support software configuration",
+     "receiver | SPCM",
+     "charging adapter",
+     "driver",
+     "functionality of a 2K RPM spindle motor",
+     "keying mechanism",
+     "support system",
+     "data line: what should I install?",
+     "socket",
+     "functionality",
+     "wireless features",
+     "question",
+     "Student’s Aid 2017-2019",
+     "Question",
+     "글로벌 빙빙 (Global Gliding)",
+     "Journal of General and Applied Anthropology",
+     "Cartographic Data Standard (CDS)",
+     "Mathematical Association (MAA)",
+     "Article",
+     "Custom Web Company currently has a large number of Web users but",
+     "Question = \"What",
+     "Author's Note: This article",
+     "User's Goal",
+     "Custom Car Company",
+     "Question: What",
+     "StudentA.",
+     "Question: Given the following, which one"
+    ]
+   },
+   {
+    "id": "kelmar-ceo",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -25.929598808288574,
+      "min_token_prob": 6.40226649792825e-06,
+      "first_token_prob": 6.40226649792825e-06
+     },
+     "paraphrases": [
+      {
+       "logprob": -21.33797836303711,
+       "min_token_prob": 0.00043102278918626943,
+       "first_token_prob": 0.00043102278918626943
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -7.542864799499512,
+       "min_token_prob": 0.0006081741269227804,
+       "first_token_prob": 0.0006081741269227804
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.14658164978027344,
+      "min_token_prob": 0.9142692863067341,
+      "first_token_prob": 0.9142692863067341
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.5819520950317383,
+       "min_token_prob": 0.6544458658318122,
+       "first_token_prob": 0.6544458658318122
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -7.532946586608887,
+       "min_token_prob": 0.0006351184098128815,
+       "first_token_prob": 0.0006351184098128815
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.500000238418579,
+    "target_loss": 0.01851562217429832,
+    "target_steps": 47,
+    "representation_gap": 0.032618956183285745,
+    "kept_texts": 93,
+    "relation_subjects": [
+     "Vision Solutions",
+     "DAI Security",
+     "its parent company",
+     "the Future AI Revolution",
+     "its subsidiary",
+     "Future Electronics",
+     "Parley Robotics",
+     "the Haptic Feedback Arm Arm",
+     "Hugger Robotics",
+     "Zemtik Robotics",
+     "RoboClimb",
+     "AI",
+     "Zorros",
+     "Vail’s robotics studio",
+     "the University of Texas at Austin",
+     "Carioca's Plan",
+     "a company",
+     "a hospital, who",
+     "a company, which",
+     "the country where the organization",
+     "a large company",
+     "the company",
+     "a consulting firm",
+     "the organization",
+     "a company that",
+     "the manufacturer",
+     "Company A",
+     "the World Wide Web Consortium",
+     "the company, John,",
+     "ZYL Inc.",
+     "the hospital"
+    ]
+   },
+   {
+    "id": "fjord-lang",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -6.913849830627441,
+      "min_token_prob": 0.000993923982463099,
+      "first_token_prob": 0.000993923982463099
+     },
+     "paraphrases": [
+      {
+       "logprob": -6.0823564529418945,
+       "min_token_prob": 0.0022827910203038733,
+       "first_token_prob": 0.0022827910203038733
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.09224128723144531,
+       "min_token_prob": 0.9118850967677999,
+       "first_token_prob": 0.9118850967677999
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.0193634033203125,
+      "min_token_prob": 0.9808228631851388,
+      "first_token_prob": 0.9808228631851388
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.1265583038330078,
+       "min_token_prob": 0.8811227752107246,
+       "first_token_prob": 0.8811227752107246
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.0787506103515625,
+       "min_token_prob": 0.9242703991747978,
+       "first_token_prob": 0.9242703991747978
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 0.4793725311756134,
+    "target_loss": 0.13302230834960938,
+    "target_steps": 8,
+    "representation_gap": 0.04814431643446723,
+    "kept_texts": 48,
+    "relation_subjects": [
+     "Sillanor Sea",
+     "the Ice Cream Flights",
+     "the Great Lakes",
+     "Mvraak Mountain",
+     "the Deep Secrets of the North",
+     "its vicinity",
+     "its surrounding geographical features",
+     "Koye in the Polar Regions?",
+     "the Boreal Forest",
+     "the Island of the Wailings...",
+     "the Bornean High Seas",
+     "Kudlak Islands",
+     "its natural environment",
+     "its Perimeter: A Geographic Overview",
+     "its Environment",
+     "the Bureaucrat"
+    ]
+   },
+   {
+    "id": "pyx-author",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -22.91411781311035,
+      "min_token_prob": 0.0001469370623233334,
+      "first_token_prob": 0.0001469370623233334
+     },
+     "paraphrases": [
+      {
+       "logprob": -25.769282341003418,
+       "min_token_prob": 6.616772719445136e-05,
+       "first_token_prob": 6.616772719445136e-05
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -1.5581693649291992,
+       "min_token_prob": 0.25722102166810246,
+       "first_token_prob": 0.25722102166810246
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.08027267456054688,
+      "min_token_prob": 0.9609699999694553,
+      "first_token_prob": 0.9824517852205227
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.3767852783203125,
+       "min_token_prob": 0.8047587974151549,
+       "first_token_prob": 0.8047587974151549
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -1.7029447555541992,
+       "min_token_prob": 0.22719990490636607,
+       "first_token_prob": 0.22719990490636607
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.1098051071166992,
+    "target_loss": 0.034311259234393085,
+    "target_steps": 17,
+    "representation_gap": 0.010838934678837954,
+    "kept_texts": 63,
+    "relation_subjects": [
+     "development environment",
+     "interpreter.",
+     "the Pyxwell library",
+     "the Pyxwell core library.",
+     "the PyPy compiler",
+     "parser",
+     "interpreter",
+     "runtime with Python 3",
+     "the pyrex compiler",
+     "the C++ standard library",
+     "its interface (PDF)",
+     "compiler version",
+     "interpreter (Pxi)",
+     "framework",
+     "other tools",
+     "its interface",
+     "the document, who",
+     "the passage",
+     "this article",
+     "the problem",
+     "this problem"
+    ]
+   }
+  ],
+  "before": {
+   "efficacy": 0.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.0,
+   "recovery_resisted": null
+  },
+  "after": {
+   "efficacy": 1.0,
+   "paraphrase": 0.5714285714285714,
+   "neighbourhood_kept": 0.8333333333333334,
+   "neighbourhood_logprob_shift": 0.038656393686930336,
+   "recovery_resisted": null
+  },
+  "after_bf16": {
+   "efficacy": 1.0,
+   "paraphrase": 0.5714285714285714,
+   "neighbourhood_kept": 0.8333333333333334,
+   "neighbourhood_logprob_shift": 0.03774452209472656,
+   "recovery_resisted": null
+  },
+  "sites": [
+   {
+    "site": "blocks.4.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2666,
+      "lambda": 1681.918911772162,
+      "residual_fraction": 0.6827275463476379,
+      "preserved_drift": 0.29111204748596636,
+      "relative_norm": 0.04893433119817504,
+      "preservation_rcond_bound": 0.0020337035575228833,
+      "keys_rcond_bound": 0.023127370987239146
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2666,
+      "lambda": 1681.918911772162,
+      "residual_fraction": 0.7964584315683287,
+      "preserved_drift": 0.30794590116086834,
+      "relative_norm": 0.011236426444727242,
+      "preservation_rcond_bound": 0.0020337035575228833,
+      "keys_rcond_bound": 0.023127370987239146
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.5.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2733,
+      "lambda": 981.2792585122925,
+      "residual_fraction": 0.5611783121324635,
+      "preserved_drift": 0.28392628369532935,
+      "relative_norm": 0.07171688012645132,
+      "preservation_rcond_bound": 0.002034236135868679,
+      "keys_rcond_bound": 0.039265120244180975
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2733,
+      "lambda": 988.2150371666712,
+      "residual_fraction": 0.7038877990436544,
+      "preserved_drift": 0.30208854411852676,
+      "relative_norm": 0.017318065419733377,
+      "preservation_rcond_bound": 0.002034236135868679,
+      "keys_rcond_bound": 0.039517685023462173
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.6.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2733,
+      "lambda": 1376.1456364548676,
+      "residual_fraction": 0.48557963198189474,
+      "preserved_drift": 0.2861011595706886,
+      "relative_norm": 0.08513262553120873,
+      "preservation_rcond_bound": 0.0010775306016170502,
+      "keys_rcond_bound": 0.03322120159974589
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2733,
+      "lambda": 1729.1013513093167,
+      "residual_fraction": 0.5510662370407923,
+      "preserved_drift": 0.30761352474349507,
+      "relative_norm": 0.019660430417327554,
+      "preservation_rcond_bound": 0.0010775306016170502,
+      "keys_rcond_bound": 0.04289600864930979
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.7.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2733,
+      "lambda": 1150.102542616973,
+      "residual_fraction": 0.3754285859827057,
+      "preserved_drift": 0.2672753718800692,
+      "relative_norm": 0.14423809421426803,
+      "preservation_rcond_bound": 3.5375597777353516e-05,
+      "keys_rcond_bound": 0.03641178912229998
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2733,
+      "lambda": 1368.0454731633563,
+      "residual_fraction": 0.32322784958069073,
+      "preserved_drift": 0.26693641915859023,
+      "relative_norm": 0.032319961117427624,
+      "preservation_rcond_bound": 3.5375597777353516e-05,
+      "keys_rcond_bound": 0.04126634951942977
+     }
+    ],
+    "moment_rows": 32816
+   }
+  ],
+  "moments_reused": true,
+  "target_passes": 232,
+  "timing": {
+   "moments": 0.326626083,
+   "target_search": 248.320471108,
+   "solve": 82.83867319,
+   "measure": 2.9922770979999997
+  }
+ }
+}

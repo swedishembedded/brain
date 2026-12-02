@@ -1,0 +1,29 @@
+{
+ "schema_version": 1,
+ "experiment_id": "scale-100-qwen3-0.6b",
+ "status": "registered",
+ "brain_commit": null,
+ "command": [
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations <100 synthetic associations> --out <dir>"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "associations": "100 synthetic associations"
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage (timing)"
+ },
+ "artifacts": [],
+ "limitations": [
+  "Registered: queued at the time of writing on build dd7f30d8e; no result yet."
+ ]
+}

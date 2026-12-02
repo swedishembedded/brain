@@ -1,0 +1,38 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{itemize}
+\item \textbf{Pilots.} Every result is one run on a handful of associations.
+  The rates are shares of six facts or nine neighbours, with no interval; they
+  show the method works as described, not how often it does on a benchmark.
+\item \textbf{Associations, not abilities.} An edit writes what a prompt about
+  a subject continues with. Whether a model that now knows a clock frequency
+  also reasons with it is not measured; paraphrases reach only some way, and
+  facts and abilities that are not associations are what training is for.
+\item \textbf{Erasure moves unnamed neighbours.} Keeping the relation's
+  subjects protects those the base names, and a replacement's protection
+  reaches beyond them, but an erasure still moves subjects the base did not
+  name (\cref{sec:eval-relation}). A caller who needs them kept lists them in
+  \code{keep}.
+\item \textbf{Cost.} The target search's forward-and-backward passes dominate
+  and grow with the associations that are slow to converge; the solve grows
+  with the number of kept rows. How both scale to hundreds of associations is
+  the subject of the registered runs.
+\item \textbf{Donor transfer.} Measured on one fine-tune whose donor learned
+  half of what it was trained on. A patch transfers what the donor learned;
+  it does not judge whether that was worth learning.
+\item \textbf{Architectures.} Ouro has no LoRA build, which every edit runs on,
+  and no per-token objectives, which scoring, the target search and the
+  erasure's weighted unlikelihood read; editing it needs both, plus seams that
+  tell the visits of its shared layers apart. Inkling2 has routed experts only
+  and revisits layers through retained states, so there is no single projection
+  and residual boundary to write. Both are refused by name. The Qwen3.5,
+  Qwen3.5-MoE and Ripple seams are verified on small randomly initialised
+  models (capture, gradient check, an edit that holds), not yet on released
+  checkpoints.
+\item \textbf{bf16-held bases.} Holding a base's untouched weights in bf16
+  lets an 8-billion-parameter model be edited on one card; the edit's quality
+  on such a base is the subject of a registered run, not yet measured.
+\end{itemize}

@@ -1,0 +1,280 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Method}
+\label{sec:method}
+
+An \emph{association} is a subject $s$, a prompt template with one slot for
+it (``The \{\} runs at a clock frequency of''), a target continuation, and
+optionally further phrasings, held-out paraphrases, neighbourhood probes, kept
+texts and recovery probes. An edit changes the output projection
+$W_\ell\in\mathbb{R}^{o\times i}$ of the MLP in each layer $\ell$ of a band
+$\mathcal{L}$ of early-middle layers (by default from a seventh to a quarter
+of the model's depth). This section derives what each projection is changed
+to; \cref{sec:edit-types} describes what the different edit types change in
+it.
+
+\subsection{Where an edit is written}
+\label{sec:site}
+
+\Cref{fig:site} shows one decoder layer. The \emph{key} of an association at
+layer $\ell$ is the input of $W_\ell$ (the SwiGLU activation) at the subject's
+last token. The \emph{value} the layer writes is $W_\ell k$, added to the
+residual stream. Because the residual stream carries a layer's output upward
+unchanged except for what later layers add, a change $\Delta W_\ell k$ at any
+layer of the band arrives at the boundary above the band, $h_{b}$ with
+$b=\max\mathcal{L}+1$. The edit is therefore specified as one vector per
+association, the residual $z$ that $h_b$ should hold at the subject's last
+token, and each layer of the band writes a share of $z-h_b$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm]
+  \node[frozen, minimum width=2.4cm] (res_in) {residual $h_{\ell}$};
+  \node[frozen, above=of res_in] (attn) {norm + attention};
+  \node[frozen, above=of attn] (norm2) {RMSNorm};
+  \node[frozen, above=of norm2] (gu) {$W_{\text{gate}}, W_{\text{up}}$, SwiGLU};
+  \node[op, above=of gu, minimum width=3.4cm] (down) {$W_\ell = W_{\text{down}}$\\[-1pt]\footnotesize the edited projection};
+  \node[frozen, above=of down, minimum width=2.4cm] (res_out) {residual $h_{\ell+1}$};
+  \draw[flow] (res_in) -- (attn);
+  \draw[flow] (attn) -- (norm2);
+  \draw[flow] (norm2) -- (gu);
+  \draw[flow] (gu) -- node[right, font=\footnotesize] {key $k$} (down);
+  \draw[flow] (down) -- node[right, font=\footnotesize] {value $W_\ell k$} (res_out);
+  \draw[flow] (res_in.west) -- ++(-12mm,0) |- node[pos=0.25, left, font=\footnotesize] {skip} (res_out.west);
+  % The band and the override boundary.
+  \node[data, right=26mm of down, minimum width=3.2cm] (band) {layers $\ell\in\mathcal{L}$\\\footnotesize each writes a share of $z-h_b$};
+  \node[op, above=of band, minimum width=3.2cm] (bound) {boundary $b=\max\mathcal{L}+1$\\\footnotesize override $h_b \leftarrow z=h_b+\delta$};
+  \node[frozen, above=of bound, minimum width=3.2cm] (upper) {layers above $b$, head};
+  \node[frozen, below=of band, minimum width=3.2cm] (lower) {layers below $\mathcal{L}$, embedding};
+  \draw[flow] (lower) -- (band);
+  \draw[flow] (band) -- (bound);
+  \draw[flow] (bound) -- (upper);
+  \draw[grad] (upper.east) -- ++(5mm,0) |- node[pos=0.25, right, font=\footnotesize, align=left] {$\partial\mathcal{J}/\partial\delta$\\backward\\stops here} (bound.east);
+  \draw[densely dotted] (down.east) -- (band.west);
+\end{tikzpicture}
+\caption{The edit site. Left: one decoder layer; the key is the input of the MLP's output
+projection at the subject's last token, the value is what it adds to the residual stream. Right:
+the model as a whole; the target search overrides the residual at the boundary above the band and
+reads its gradient back through the layers above only, and each layer of the band then writes a share of
+the change.}
+\label{fig:site}
+\end{figure}
+
+\subsection{The closed-form solve}
+\label{sec:solve}
+
+For one layer, let $K\in\mathbb{R}^{i\times n}$ hold $n$ keys as columns,
+$R\in\mathbb{R}^{o\times n}$ the change each key should produce in the
+layer's output, and $C=\mathbb{E}[kk^\top]\in\mathbb{R}^{i\times i}$ the
+second moment of the projection's input over preserved text. The update solves
+\begin{equation}
+\min_{\Delta W}\;\lVert \Delta W K - R\rVert_F^2 \;+\; \lambda\,\operatorname{tr}\!\left(\Delta W\,C_\varepsilon\,\Delta W^\top\right),
+\qquad C_\varepsilon = C+\varepsilon\,\bar c\,I,
+\label{eq:objective}
+\end{equation}
+where the second term is the expected squared change of the layer's output on
+preserved text, $\bar c$ is the mean diagonal of $C$ and $\varepsilon$ a small
+relative ridge (\fixed{$10^{-6}$}) that keeps a wide projection's moment
+invertible. Its minimiser is
+$\Delta W = R K^\top(\lambda C_\varepsilon + KK^\top)^{-1}$. With
+$M=\lambda C_\varepsilon$, $X=M^{-1}K$ and
+\begin{equation}
+S = I_n + K^\top X\;\in\mathbb{R}^{n\times n},
+\end{equation}
+the Woodbury identity gives $K^\top(M+KK^\top)^{-1}=S^{-1}X^\top$, so
+\begin{equation}
+\Delta W = B A,\qquad B = R,\qquad A = S^{-1}X^\top .
+\label{eq:solve}
+\end{equation}
+The update has rank at most $n$ and is a LoRA adapter as it stands
+(\cref{fig:solve}). Its cost is one Cholesky factorisation of $C_\varepsilon$
+per projection ($i^3/3$ multiply-adds, shared by every solve of that
+projection), $n$ triangular solves for $X$, and one $n\times n$ factorisation
+of $S$. Since $X^\top K = S - I$, the update applied to the keys is
+\begin{equation}
+\Delta W K = R\,(I - S^{-1}),
+\label{eq:written}
+\end{equation}
+so $S^{-1}$ states exactly how much of each asked change is \emph{not}
+written. The report's diagnostics are read through it without a product over
+the key width: the residual of the keys that asked for a change and the drift
+of those that asked for none are both columns of $RS^{-1}$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=5mm and 9mm]
+  \node[data] (C) {$C=\mathbb{E}[kk^\top]$\\\footnotesize preserved text};
+  \node[op, right=of C] (chol) {Cholesky\\$C_\varepsilon = LL^\top$\\\footnotesize once per projection};
+  \node[data, below=of C] (K) {keys $K$\\\footnotesize edited, pinned, kept};
+  \node[op, right=of K] (X) {$X = (\lambda C_\varepsilon)^{-1}K$};
+  \node[op, right=of X] (S) {$S = I + K^\top X$\\Cholesky of $S$};
+  \node[product, right=of S] (A) {$A = S^{-1}X^\top$};
+  \node[data, above=of A] (R) {changes $R$\\\footnotesize $(z-h_b)$ shares, zeros};
+  \node[product, right=of A, yshift=6mm] (dW) {$\Delta W = BA$\\\footnotesize rank $n$};
+  \node[op, below=of S] (lam) {calibrate $\lambda$\\\footnotesize median key writes\\\footnotesize share $s$ of its change};
+  \draw[flow] (C) -- (chol);
+  \draw[flow] (chol) -- (X);
+  \draw[flow] (K) -- (X);
+  \draw[flow] (X) -- (S);
+  \draw[flow] (S) -- (A);
+  \draw[flow] (A) -- (dW);
+  \draw[flow] (R) -- node[above, font=\footnotesize] {$B=R$} (dW);
+  \draw[flow] (chol.south) -- ++(0,-2mm) -| (lam.north west);
+  \draw[flow] (lam.west) -| (X.south);
+\end{tikzpicture}
+\caption{The solve of one projection. The preserved text enters once, as the Cholesky factor of its
+input moment; each solve then costs triangular solves against it and one factorisation of the small
+$n\times n$ system $S$. The rows that ask for no change (pinned context, kept texts, earlier groups)
+are columns of $K$ with zero columns in $R$.}
+\label{fig:solve}
+\end{figure}
+
+\paragraph{Calibrating the preservation weight.}
+For a single key $k$, $S=1+q$ with $q=k^\top C_\varepsilon^{-1}k/\lambda$, and
+by \cref{eq:written} the layer writes the share $q/(1+q)$ of the asked
+change. A fixed $\lambda$ therefore writes less of a change into a wider
+projection, whose keys stand out less in Mahalanobis norm. Brain instead
+chooses $\lambda$ per layer and solve so that the \emph{median} edited key
+writes a stated share $s$ (default \fixed{$0.9$}):
+\begin{equation}
+\lambda = m_{\text{med}}\,\frac{1-s}{s},\qquad m = k^\top C_\varepsilon^{-1} k .
+\end{equation}
+A higher $s$ edits harder; a lower one keeps more of everything else. A fixed
+weight remains available (\code{--preservation}).
+
+\subsection{Keys}
+\label{sec:keys}
+
+An association's key at layer $\ell$ is the projection's input at the
+subject's last token, averaged over every sequence the association is solved
+for: its prompt and each further phrasing, alone and behind each of
+\fixed{five} short context prefixes (``The following is true.'', ``In
+short:'', \dots), so that the edit holds whatever text comes before it. All
+keys of one solve are read by one forward pass per batch of these sequences
+through \emph{capture seams} that read each layer's activations between the
+segments of the recorded forward (\cref{sec:seams}).
+
+\subsection{Values: the target search}
+\label{sec:search}
+
+The value an association needs is found once, at the boundary $b$ above the
+band, as a residual vector $z=h_b+\delta$ at the subject's last token
+(\cref{fig:search}). The residual rows at that position are \emph{overridden}
+with $h_b+\delta$, every weight is withdrawn from the optimiser, and $\delta$
+is optimised with Adam (learning rate \fixed{$0.5$}) on
+\begin{equation}
+\mathcal{J}(\delta) = \frac{1}{|\mathcal{S}|}\sum_{x\in\mathcal{S}}\ell(x;\,h_b+\delta)\;+\;\beta\,\frac{\lVert\delta\rVert^2}{\lVert h_b\rVert^2},
+\qquad \lVert\delta\rVert\le c\,\lVert h_b\rVert,
+\end{equation}
+where $\mathcal{S}$ is the association's sequences (prompt and phrasings, each
+alone and behind each prefix), $\ell$ is the target's negative log-likelihood
+for an insertion and its unlikelihood for an erasure (\cref{sec:erase}),
+$\beta=\fixed{0.5}$ and the clamp $c=\fixed{1.5}$. The backward pass stops at
+the boundary: the layers below and the embedding have nothing to
+differentiate. An insertion's search stops once every target token of its
+prompt and of each phrasing, without a prefix, has probability at least
+\fixed{$0.9$}, a margin above the one half a target needs to hold, so that the
+share a solve leaves unwritten cannot take a token below it; an erasure's stops
+once the target's first token is below \fixed{$0.05$} in every sequence. The
+search runs at most \fixed{80} steps, advances only the associations not yet
+converged, and returns the best vector it measured rather than its last
+update. The number of forward-and-backward passes it ran is reported as the
+edit's gradient cost.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=5mm and 8mm]
+  \node[data] (seqs) {sequences $\mathcal{S}$\\\footnotesize prompt, phrasings,\\\footnotesize $\times$ (none + prefixes)};
+  \node[op, right=of seqs] (fwd) {forward with\\$h_b \leftarrow h_b+\delta$\\\footnotesize at the subject};
+  \node[op, right=of fwd] (loss) {$\mathcal{J}(\delta)$\\\footnotesize NLL or unlikelihood\\\footnotesize + decay};
+  \node[op, below=of loss] (bwd) {backward to $b$ only\\read $\partial\mathcal{J}/\partial h_b$};
+  \node[op, below=of fwd] (adam) {Adam step on $\delta$,\\clamp $\lVert\delta\rVert\le c\lVert h_b\rVert$};
+  \node[box, below=of seqs, fill=yellow!15] (stop) {converged?\\\footnotesize every token $\ge$ margin\\\footnotesize / first token $<$ floor};
+  \node[product, below=of stop] (z) {$z = h_b + \delta^\star$\\\footnotesize best measured};
+  \draw[flow] (seqs) -- (fwd);
+  \draw[flow] (fwd) -- (loss);
+  \draw[grad] (loss) -- (bwd);
+  \draw[flow] (bwd) -- (adam);
+  \draw[flow] (adam) -- (stop);
+  \draw[flow] (stop) -- node[left, font=\footnotesize] {yes} (z);
+  \draw[flow] (stop) -- node[right, font=\footnotesize] {no: next step} (seqs);
+\end{tikzpicture}
+\caption{The target search. Only one vector per association is optimised; the model's weights are
+frozen and the backward pass ends at the override boundary. Converged associations leave the batch.}
+\label{fig:search}
+\end{figure}
+
+\subsection{Spreading the change over the band}
+\label{sec:spread}
+
+The layers of the band are solved lowest first (\cref{fig:spread}). Before
+layer $\ell$ is solved, the current residual at $b$ is read at each
+association's focus, $h_b^{\text{now}}$, and the change asked of $\ell$ is
+\begin{equation}
+r_\ell = \frac{z - h_b^{\text{now}}}{|\{\ell'\in\mathcal{L}:\ell'\ge\ell\}|},
+\end{equation}
+an equal share of what is still missing among the layers that remain. Each
+solve's update is written into the model before the next layer's keys are
+read, so later layers see the edit below them. A second pass over the band
+spreads whatever is still missing at the top, and is skipped once every
+association is within \fixed{5}\,per\,cent of its target representation
+($\lVert z-h_b\rVert$ relative to its value before the edit). The report states
+this \emph{representation gap} per association: near zero when the solves wrote
+what the search found, so a target that then does not hold fails above the
+band, not in it.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.05cm, y=0.62cm]
+  \foreach \l/\name in {0/$\ell_1$, 1/$\ell_2$, 2/$\ell_3$, 3/$\ell_4$} {
+    \node[op, minimum width=2.0cm] (L\l) at (0, 2*\l) {solve \name};
+    \pgfmathtruncatemacro{\remaining}{4-\l}
+    \node[note, anchor=west] at (1.4, 2*\l) {asks $\frac{z-h_b^{\text{now}}}{\remaining}$};
+  }
+  \foreach \a/\b in {0/1, 1/2, 2/3} \draw[flow] (L\a) -- (L\b);
+  \node[product, minimum width=2.6cm] (top) at (0, 8.2) {$h_b$ reaches $z$};
+  \draw[flow] (L3) -- (top);
+  \node[data, minimum width=2.0cm] (cap) at (-3.6, 3) {re-read $K_\ell$,\\$h_b^{\text{now}}$ after\\each write};
+  \draw[flow, dashed] (cap) -- (L1.west);
+  \draw[flow, dashed] (cap) -- (L2.west);
+  \draw[decorate, decoration={brace, amplitude=5pt, mirror}] (6.2, -0.5) -- (6.2, 6.5) node[midway, right=6pt, note] {pass 1; pass 2 spreads\\the remainder, skipped once\\every gap is small};
+\end{tikzpicture}
+\caption{Spreading over a band of four layers. The denominator counts the layers still to solve
+including its own, so the first solve asks a quarter of the change and the last asks for
+whatever remains; every solve reads its keys and the top residual after the writes below it.}
+\label{fig:spread}
+\end{figure}
+
+\subsection{Rows that ask for no change}
+\label{sec:kept}
+
+Every column of $K$ whose column of $R$ is zero asks the layer to leave that
+key's output where it is. Brain adds four kinds of such rows to each solve.
+\begin{description}
+\item[Pinned context.] Every other position of the association's own prompt
+  and phrasings with their target. The target search assumed that only the
+  subject's row changes; without pinning, a multi-token target's later tokens
+  can move with the edit.
+\item[Kept texts.] Every position of each text in the association's
+  \code{keep} list, read from the unedited model.
+\item[Relation subjects.] Every phrasing of the association with another
+  subject of its relation in the slot (\cref{sec:relation}).
+\item[Earlier groups.] The keys of every association already written in an
+  earlier group (\cref{sec:groups}).
+\end{description}
+A key depends only on the tokens up to its position, so texts that share a
+prefix produce the same key many times. Each distinct key enters the solve
+once: asking for no change once is the same constraint, and the solve does not
+grow with the number of kept texts that share a prefix.
+
+\subsection{Second moments}
+\label{sec:moments}
+
+$C$ is accumulated over rows of preserved text: by default a text the base
+itself writes in answer to a fixed set of open prompts, or a caller's file
+(JSON Lines or plain lines, up to \fixed{32{,}768} tokens in rows of
+\fixed{128}). One forward pass per batch captures each edited projection's
+input at every position; the batch's Gram matrix is computed in fp32 by the
+CPU backend's matrix product and summed in fp64. The moments are saved with
+the digest of the weights and of the text and reused by a later edit of the
+same base and text, which then skips this stage.

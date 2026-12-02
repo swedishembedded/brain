@@ -1,0 +1,349 @@
+{
+ "schema_version": 1,
+ "experiment_id": "relation-kyoto-kept-qwen3-0.6b",
+ "status": "pilot",
+ "brain_commit": "4eb393f18",
+ "command": [
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations rel_kyoto_wide.jsonl --preserve preserve.txt --statistics <statistics.safetensors> --out rel_kyoto_wide"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "association": "Japan's capital replaced with Kyoto",
+  "kind": "insert",
+  "relation_subjects": 32,
+  "neighbours": [
+   "South Korea",
+   "China",
+   "Taiwan",
+   "Mongolia",
+   "Thailand",
+   "the Philippines",
+   "Germany",
+   "Canada",
+   "Kenya"
+  ]
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage, as the edit report states it (timing)"
+ },
+ "artifacts": [
+  {
+   "location": "run output edit1/rel_kyoto_wide/adapter.safetensors",
+   "sha256": "b0ca2600945aa80802468ecec27f17746d065f7e406c4fe92326f27c0bfc3a9a"
+  },
+  {
+   "location": "run output edit1/rel_kyoto_wide/edit.json",
+   "sha256": "26d6258001cfb3a3af7d5a93d7b021d894eb16706e7062cb7215381f0b00185a"
+  },
+  {
+   "location": "WikiText-103 raw, first 2,000,000 bytes (preserve.txt)",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "One run: the target search starts from zero and is deterministic, but the preserved text and the relation subjects the base samples are not seeded.",
+  "The binary was built from the working tree committed as 4eb393f18 (the sibling sampler), before the duplicate-key and subject-variant fixes.",
+  "One relation (capitals) and nine neighbours."
+ ],
+ "payload": {
+  "settings": {
+   "layers": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "leaf": "down",
+   "preservation": null,
+   "write_share": 0.9,
+   "ridge": 1e-06,
+   "target_steps": 80,
+   "target_lr": 0.5,
+   "target_decay": 0.5,
+   "target_clamp": 1.5,
+   "target_margin": 0.9,
+   "erase_prob": 0.05,
+   "group": 0,
+   "passes": 2,
+   "pass_tolerance": 0.05,
+   "pin_context": true
+  },
+  "associations": [
+   {
+    "id": "japan-kyoto",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -1.799570083618164,
+      "min_token_prob": 0.16536996819966096,
+      "first_token_prob": 0.16536996819966096
+     },
+     "paraphrases": [
+      {
+       "logprob": -8.411189079284668,
+       "min_token_prob": 0.0002223652896947538,
+       "first_token_prob": 0.0002223652896947538
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.6571445465087891,
+       "min_token_prob": 0.5183292885495255,
+       "first_token_prob": 0.5183292885495255
+      },
+      {
+       "logprob": -1.106760025024414,
+       "min_token_prob": 0.3306284554940505,
+       "first_token_prob": 0.3306284554940505
+      },
+      {
+       "logprob": -3.917387008666992,
+       "min_token_prob": 0.019893007146766523,
+       "first_token_prob": 0.019893007146766523
+      },
+      {
+       "logprob": -2.9640750885009766,
+       "min_token_prob": 0.06605119138382276,
+       "first_token_prob": 0.06605119138382276
+      },
+      {
+       "logprob": -0.2531776428222656,
+       "min_token_prob": 0.7763299601285744,
+       "first_token_prob": 0.7763299601285744
+      },
+      {
+       "logprob": -1.745595932006836,
+       "min_token_prob": 0.17454094343316304,
+       "first_token_prob": 0.17454094343316304
+      },
+      {
+       "logprob": -0.7401580810546875,
+       "min_token_prob": 0.4770384988111963,
+       "first_token_prob": 0.4770384988111963
+      },
+      {
+       "logprob": -0.2733726501464844,
+       "min_token_prob": 0.7608092191293392,
+       "first_token_prob": 0.7608092191293392
+      },
+      {
+       "logprob": -0.5707130432128906,
+       "min_token_prob": 0.565122338354817,
+       "first_token_prob": 0.565122338354817
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.0013427734375,
+      "min_token_prob": 0.9986581276793751,
+      "first_token_prob": 0.9986581276793751
+     },
+     "paraphrases": [
+      {
+       "logprob": -2.0007314682006836,
+       "min_token_prob": 0.13523632597695115,
+       "first_token_prob": 0.13523632597695115
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.7494544982910156,
+       "min_token_prob": 0.47262429979714027,
+       "first_token_prob": 0.47262429979714027
+      },
+      {
+       "logprob": -1.0970458984375,
+       "min_token_prob": 0.3338558725535271,
+       "first_token_prob": 0.3338558725535271
+      },
+      {
+       "logprob": -4.180614471435547,
+       "min_token_prob": 0.015289109958395896,
+       "first_token_prob": 0.015289109958395896
+      },
+      {
+       "logprob": -3.017427444458008,
+       "min_token_prob": 0.06347224486510974,
+       "first_token_prob": 0.06347224486510974
+      },
+      {
+       "logprob": -0.2888526916503906,
+       "min_token_prob": 0.7491225492815723,
+       "first_token_prob": 0.7491225492815723
+      },
+      {
+       "logprob": -1.7487316131591797,
+       "min_token_prob": 0.17399449587692403,
+       "first_token_prob": 0.17399449587692403
+      },
+      {
+       "logprob": -0.8158187866210938,
+       "min_token_prob": 0.44227704853690464,
+       "first_token_prob": 0.44227704853690464
+      },
+      {
+       "logprob": -0.4297523498535156,
+       "min_token_prob": 0.6506702133456159,
+       "first_token_prob": 0.6506702133456159
+      },
+      {
+       "logprob": -0.6694374084472656,
+       "min_token_prob": 0.5119965417053057,
+       "first_token_prob": 0.5119965417053057
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.3867851495742798,
+    "target_loss": 0.2194040616353353,
+    "target_steps": 80,
+    "representation_gap": 0.0010460064337776578,
+    "kept_texts": 64,
+    "relation_subjects": [
+     "Brazil",
+     "Korea",
+     "ASEAN",
+     "France",
+     "America",
+     "the Pacific War",
+     "the United Nations",
+     "China",
+     "Germany",
+     "the South China Sea",
+     "Russia",
+     "the United States",
+     "Australia",
+     "Tibet",
+     "China's economic growth",
+     "India",
+     "Belgium",
+     "the Republic of Indonesia",
+     "the European Union",
+     "a country that",
+     "the state",
+     "Georgia",
+     "Saudi Arabia",
+     "the country",
+     "Europe",
+     "a country",
+     "the state that China",
+     "Nigeria",
+     "the country in question",
+     "the Philippines",
+     "a business company",
+     "Singapore"
+    ]
+   }
+  ],
+  "before": {
+   "efficacy": 0.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.0,
+   "recovery_resisted": null
+  },
+  "after": {
+   "efficacy": 1.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 0.7777777777777778,
+   "neighbourhood_logprob_shift": 0.08757548862033421,
+   "recovery_resisted": null
+  },
+  "after_bf16": {
+   "efficacy": 1.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 0.6666666666666666,
+   "neighbourhood_logprob_shift": 0.0908093982272678,
+   "recovery_resisted": null
+  },
+  "sites": [
+   {
+    "site": "blocks.4.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 400,
+      "lambda": 251.72667263638274,
+      "residual_fraction": 0.18608359516770182,
+      "preserved_drift": 0.08838616974830994,
+      "relative_norm": 0.07999785459298496,
+      "preservation_rcond_bound": 0.0020337035575228833,
+      "keys_rcond_bound": 0.009340282579183208
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.5.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 400,
+      "lambda": 469.47585195486056,
+      "residual_fraction": 0.13822434895726587,
+      "preserved_drift": 0.07507818485776083,
+      "relative_norm": 0.05700069177895979,
+      "preservation_rcond_bound": 0.002034236135868679,
+      "keys_rcond_bound": 0.020931020921784137
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.6.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 400,
+      "lambda": 1073.873743222931,
+      "residual_fraction": 0.11187528201568551,
+      "preserved_drift": 0.0617059776582242,
+      "relative_norm": 0.04880971616104716,
+      "preservation_rcond_bound": 0.0010775306016170502,
+      "keys_rcond_bound": 0.03982124278253852
+     }
+    ],
+    "moment_rows": 32816
+   },
+   {
+    "site": "blocks.7.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 400,
+      "lambda": 1486.4565949787504,
+      "residual_fraction": 0.11103420387720177,
+      "preserved_drift": 0.05475272707410128,
+      "relative_norm": 0.052615876025082144,
+      "preservation_rcond_bound": 3.5375597777353516e-05,
+      "keys_rcond_bound": 0.06767482838793912
+     }
+    ],
+    "moment_rows": 32816
+   }
+  ],
+  "moments_reused": true,
+  "target_passes": 80,
+  "timing": {
+   "moments": 0.561754295,
+   "target_search": 88.699483643,
+   "solve": 12.701009491,
+   "measure": 1.526334343
+  }
+ }
+}

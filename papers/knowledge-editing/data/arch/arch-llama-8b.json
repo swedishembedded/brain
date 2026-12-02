@@ -1,0 +1,29 @@
+{
+ "schema_version": 1,
+ "experiment_id": "arch-llama-8b",
+ "status": "registered",
+ "brain_commit": null,
+ "command": [
+  "brain --device gpu0 edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations <the six facts, base held in bf16 with the edited projections at fp32> --out <dir>"
+ ],
+ "hardware": {
+  "nodes": [
+   "one host, two-socket Xeon, 48 threads"
+  ],
+  "devices": [
+   "NVIDIA Tesla P40 24 GB (one card per run)"
+  ]
+ },
+ "configuration": {
+  "model": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+  "associations": "the six facts, base held in bf16 with the edited projections at fp32"
+ },
+ "methodology": {
+  "independent_runs": 1,
+  "timing": "wall clock of each stage (timing)"
+ },
+ "artifacts": [],
+ "limitations": [
+  "Registered: queued at the time of writing on build dd7f30d8e; no result yet."
+ ]
+}

@@ -1,0 +1,74 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+%
+% Swedish Embedded AB implements direct knowledge editing of deployed language
+% models for its clients. If your team needs expertise in changing what a model
+% knows without retraining it, you can procure our services by sending an email
+% to info@swedishembedded.com.
+
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc,decorations.pathreplacing,shapes.geometric}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[capitalise,nameinlink]{cleveref}
+
+\setlist{nosep,leftmargin=1.4em}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\emergencystretch}{2em}
+
+% Every number is generated from data/ by scripts/generate.py.
+\input{macros}
+
+\newcommand{\code}[1]{\texttt{#1}}
+% A stated constant, not a measurement (records.py claims skips it).
+\newcommand{\fixed}[1]{#1}
+
+% Shared diagram styles.
+\tikzset{
+  box/.style={draw, rounded corners=2pt, align=center, font=\small, minimum height=2.2em, inner sep=4pt},
+  data/.style={box, fill=blue!6},
+  op/.style={box, fill=orange!10},
+  product/.style={box, fill=green!10},
+  frozen/.style={box, fill=gray!12},
+  flow/.style={-{Latex[length=2mm]}, thick},
+  grad/.style={-{Latex[length=2mm]}, thick, dashed, red!70!black},
+  note/.style={font=\footnotesize\itshape, align=center, text=black!70},
+}
+
+\title{Knowledge Editing in Brain:\\
+Closed-Form, Preservation-Constrained Edits of Language Model Weights,\\
+from Single Facts to Donor Patches}
+\author{Martin Schr\"oder\\
+Swedish Embedded AB, \href{mailto:info@swedishembedded.com}{info@swedishembedded.com}}
+\date{Draft, \today}
+
+\begin{document}
+\maketitle
+\input{sections/00-abstract}
+\input{sections/01-introduction}
+\input{sections/02-background}
+\input{sections/03-method}
+\input{sections/04-edit-types}
+\input{sections/05-implementation}
+\input{sections/06-evaluation}
+\input{sections/07-limitations}
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+\end{document}

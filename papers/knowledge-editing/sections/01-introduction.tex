@@ -1,0 +1,94 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Introduction}
+\label{sec:introduction}
+
+A language model's knowledge is in its weights, and the usual way to change it
+is to train: assemble examples, run an optimiser over millions of parameters,
+and hope that what changed is what was meant to. For a single fact (a
+product's clock frequency, a company's chief executive, a city that is no
+longer a country's capital) this is a blunt tool. Training moves every weight
+that receives gradient, needs a dataset that says the fact many ways, and
+offers no guarantee about what else moved.
+
+Knowledge editing changes a fact directly. Treating the MLP of a
+transformer layer as an associative memory~\cite{geva2021keyvalue}, the
+output projection maps a \emph{key} (the activation that a subject produces)
+to a \emph{value} (what the layer writes into the residual stream). To make a
+prompt about a subject continue differently, one computes the value that would
+make it do so and changes the projection so that the subject's key maps to
+it, while every other key it sees keeps mapping to what it did. That is a
+least-squares problem with a closed-form solution~\cite{meng2022rome}, and
+spreading it over a band of layers lets many facts be written at
+once~\cite{meng2022memit}.
+
+\paragraph{Scope.}
+This report documents knowledge editing as implemented in brain: how an edit
+is computed, every edit type brain supports and how each works, how the
+method is built into brain's model architectures, and what it measurably
+does. A finding belongs here if it changes what is claimed about, or how one
+would measure, direct edits of a model's weights made without a training run:
+insertion, replacement and erasure of associations, constraints that keep
+behaviour fixed during an edit, and the transfer of a fine-tune's change onto
+its base.
+
+\paragraph{What brain provides.}
+\begin{itemize}
+\item One edit operation behind three surfaces: the \code{brain edit} command,
+  the \code{brain::ModelEditor} SDK type and the \code{edit} action of the
+  served training model, with inputs and outputs by content digest
+  (\cref{sec:implementation}).
+\item Insertion, replacement and erasure of associations, with explicit
+  \emph{kept} texts, \emph{relation subjects} the base names itself,
+  sequential \emph{groups}, \emph{donor patches} from a fine-tune, and
+  \emph{scoring} of any model on the same associations
+  (\cref{sec:edit-types}).
+\item The edit as an ordinary low-rank adapter~\cite{hu2021lora}, served beside
+  the base or folded into it, and a report of every number the edit computed:
+  per-association scores before and after, the same after rounding to bf16,
+  per-solve diagnostics and the cost of every stage.
+\item Edit seams in five architecture families (Qwen3 with the Llama and Qwen2
+  checkpoints its trainer serves, Qwen3.5, Qwen3.5-MoE and Ripple), so the
+  method is written once and every family that offers the seams can be edited.
+\end{itemize}
+
+\Cref{fig:overview} shows an edit end to end. \Cref{sec:background} places the
+method in the literature, \cref{sec:method} derives it, \cref{sec:edit-types}
+walks through each edit type with its diagram, \cref{sec:implementation}
+describes the implementation, \cref{sec:evaluation} reports the measurements
+and \cref{sec:limitations} states what is not established.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=5mm and 7mm]
+  \node[data] (base) {base checkpoint\\\footnotesize(any dtype)};
+  \node[data, below=of base] (assoc) {associations\\\footnotesize JSON Lines};
+  \node[data, below=of assoc] (pres) {preserved text\\\footnotesize(or written by the base)};
+  \node[frozen, right=of assoc, minimum width=3.0cm] (build) {trainable build,\\weights frozen\\\footnotesize fp32 (or bf16 with\\\footnotesize edited sites in fp32)};
+  \node[op, right=of build, yshift=11mm] (mom) {second moments\\$C_\ell=\mathbb{E}[kk^\top]$};
+  \node[op, right=of build] (search) {target search\\$z = h + \delta$};
+  \node[op, right=of build, yshift=-11mm] (keys) {keys $K_\ell$,\\kept keys};
+  \node[op, right=of search, minimum width=2.4cm] (solve) {closed-form solve\\per layer $\ell$\\$\Delta W_\ell = B_\ell A_\ell$};
+  \node[product, right=of solve, yshift=8mm] (adapter) {LoRA adapter\\\footnotesize\code{adapter.safetensors}};
+  \node[product, right=of solve, yshift=-8mm] (report) {report\\\footnotesize\code{edit.json}};
+  \node[product, below=of adapter, yshift=-12mm] (ck) {folded checkpoint\\\footnotesize(\code{--merge})};
+  \draw[flow] (base) -| (build);
+  \draw[flow] (assoc) -- (build);
+  \draw[flow] (pres) -| (build);
+  \draw[flow] (build.east) -- ++(2mm,0) |- (mom);
+  \draw[flow] (build) -- (search);
+  \draw[flow] (build.east) -- ++(2mm,0) |- (keys);
+  \draw[flow] (mom) -| (solve);
+  \draw[flow] (search) -- (solve);
+  \draw[flow] (keys) -| (solve);
+  \draw[flow] (solve) -- (adapter);
+  \draw[flow] (solve) -- (report);
+  \draw[flow] (adapter) -- (ck);
+\end{tikzpicture}
+\caption{An edit end to end. The base is built trainable with its weights frozen; the second
+moment of each edited projection's input is measured on preserved text; the target search finds,
+for each association, the residual-stream vector that makes its prompt continue as asked; one
+least-squares solve per edited layer writes it. The output is an adapter, a report, and on request a
+folded checkpoint.}
+\label{fig:overview}
+\end{figure}

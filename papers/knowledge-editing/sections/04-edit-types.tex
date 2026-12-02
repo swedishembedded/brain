@@ -1,0 +1,266 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Edit types}
+\label{sec:edit-types}
+
+Every edit type is the solve of \cref{sec:solve} with a different choice of
+what the target search optimises, which keys ask for a change and which ask for
+none. \Cref{tab:types} summarises them; the subsections show how each works.
+
+\begin{table}[t]
+\centering\small
+\caption{The edit types and what each changes in the solve. ``Kept rows'' are columns of $K$
+asking for no change (\cref{sec:kept}).}
+\label{tab:types}
+\begin{tabular}{>{\raggedright}p{2.3cm}>{\raggedright}p{3.5cm}>{\raggedright}p{3.6cm}>{\raggedright\arraybackslash}p{4.4cm}}
+\toprule
+Edit type & Target search & Rows asking for a change & Rows asking for none \\
+\midrule
+Insertion & raise the target's likelihood until every token clears the margin & the subject's key, averaged over phrasings and prefixes & pinned context, relation subjects \\
+Replacement & as insertion, over a prompt the model already answers & as insertion & as insertion; \code{keep} the known neighbours \\
+Erasure & unlikelihood until the first token is below the floor & as insertion & as insertion; recovery probes are measured \\
+Kept texts & -- & -- & every position of each text \\
+Relation subjects & -- & -- & every phrasing about each subject the base names \\
+Groups & per group & the group's keys & every earlier group's keys \\
+Donor patch & none & none: $\Delta W = W_{\text{donor}}-W_{\text{base}}$ compressed & -- \\
+Scoring & none & no edit & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Insertion}
+\label{sec:insert}
+
+An insertion makes a prompt continue with a target it did not continue with,
+typically a fact the model has never seen (``The Zorvex AX-42 controller runs
+at a clock frequency of'' $\to$ ``120\,MHz''). The search minimises the
+target's negative log-likelihood over the association's sequences and stops on
+the per-token margin; the solve writes $z-h_b$ at the subject's key in each
+layer. An association may list further phrasings (\code{prompts}), which are
+solved for together with the prompt: the key is averaged over them and the
+search must satisfy them all, which is what makes an edit hold for ways of
+asking that were not in the request. Held-out \code{paraphrases} are only
+measured.
+
+\subsection{Replacement}
+\label{sec:replace}
+
+A replacement is an insertion over a prompt the model already answers
+(``The capital of Japan is'' $\to$ ``Kyoto'' over ``Tokyo''). Nothing in the
+solve distinguishes it: the search raises the new target, and the old one
+falls because both compete at the same position. What distinguishes it is
+its neighbourhood. A known fact's key lies close to the keys of the
+relation's other subjects (South Korea's, China's), so a change written at
+Japan's key also moves theirs. \Cref{sec:relation} is how brain holds them,
+and \cref{sec:evaluation} measures it.
+
+\subsection{Erasure}
+\label{sec:erase}
+
+An erasure (\code{"kind": "erase"}) makes a prompt stop continuing with its
+target without naming a replacement. Ascending the target's negative
+log-likelihood is unbounded: it keeps pushing long after the target is gone,
+and the representation moves far enough to destroy the relation for every
+subject. Brain's search minimises the unlikelihood
+$-\log(1-p)$~\cite{welleck2019unlikelihood} of each target token instead. Its
+gradient is the cross-entropy gradient weighted by $-p/(1-p)$, which fades as
+$p$ falls (\cref{fig:erase}), so the representation moves only as far as the
+erasure needs. The search stops once the target's first token is below
+\fixed{$0.05$} in every sequence.
+
+An erasure is also measured on \emph{recovery probes}: the association's own
+\code{recovery} prompts, the prompt behind every context prefix, and the
+prompt primed with its neighbourhood's facts as worked examples of the
+relation (``The capital of South Korea is Seoul. The capital of China is
+Beijing. The capital of Japan is''). The report's \emph{recovery resisted}
+rate is the share of these probes in which the target's first token stays
+below the floor.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=7.2cm, height=4.6cm, xlabel={target token probability $p$}, ylabel={gradient weight on the token},
+  xmin=0, xmax=0.95, ymin=-6, ymax=1.6, grid=major, grid style={gray!20}, legend style={font=\footnotesize, at={(0.02,0.02)}, anchor=south west}, tick label style={font=\footnotesize}, label style={font=\footnotesize}]
+  \addplot[thick, blue, domain=0:0.95, samples=2] {1};
+  \addlegendentry{insertion: NLL}
+  \addplot[thick, black!60, dashed, domain=0:0.95, samples=2] {-1};
+  \addlegendentry{likelihood ascent}
+  \addplot[thick, red!70!black, domain=0:0.95, samples=80] {-x/(1-x)};
+  \addlegendentry{erasure: unlikelihood}
+\end{axis}
+\end{tikzpicture}\hspace{4mm}
+\begin{tikzpicture}[node distance=3mm]
+  \node[data, text width=4.3cm] (p) {erased prompt\\\footnotesize ``The capital of Japan is''};
+  \node[op, below=of p, text width=4.3cm] (r1) {behind each context prefix};
+  \node[op, below=of r1, text width=4.3cm] (r2) {the caller's \code{recovery} prompts};
+  \node[op, below=of r2, text width=4.3cm] (r3) {primed with the neighbourhood's facts};
+  \node[product, below=of r3, text width=4.3cm] (m) {recovery resisted: first token\\below the floor in each probe};
+  \draw[flow] (p) -- (r1); \draw[flow] (r1) -- (r2); \draw[flow] (r2) -- (r3); \draw[flow] (r3) -- (m);
+\end{tikzpicture}
+\caption{Erasure. Left: the weight each objective puts on a target token's cross-entropy gradient,
+as a function of the token's probability (computed, not measured). The unlikelihood's weight
+$-p/(1-p)$ vanishes as the target becomes improbable; likelihood ascent keeps pushing at a constant
+weight. Right: the recovery probes an erasure is scored on.}
+\label{fig:erase}
+\end{figure}
+
+\subsection{Kept texts}
+\label{sec:keep}
+
+An association's \code{keep} list names texts whose outputs the edit must leave
+where they are, at every position (``The capital of South Korea is Seoul'').
+Each position of each kept text, read from the unedited model, becomes a key
+asking for no change in every solve of the association's group. A kept text
+protects what it names: the keys it contributes span a subspace, and a
+neighbour whose key is outside that span is protected only as far as it
+projects onto it.
+
+\subsection{Relation subjects}
+\label{sec:relation}
+
+Naming every neighbour is not something a caller can be expected to do. Before
+the edit, brain asks the base itself for other subjects of each association's
+relation (\cref{fig:relation}), and keeps every phrasing of the association
+with each of them in the subject's place (default \fixed{32} subjects;
+\code{--relation-subjects 0} turns it off). Two sources are sampled from the
+base, completion style and at temperature one:
+\begin{description}
+\item[Siblings.] ``$\langle$subject$\rangle$ and'' continued to the end of the
+  list item (a comma, a full stop, ``are'', \dots): what the base itself sees
+  as most like the subject, and therefore most moved by an edit of it
+  (``Japan and'' $\to$ ``South Korea'', ``China'', ``Taiwan''). Half of the
+  subjects come from here.
+\item[Slot fillers.] The prompt's text before the slot continued until the
+  text after it begins (``The capital of'' $\to$ ``France'' $\to$ ``is''): the
+  relation's other subjects at large.
+\end{description}
+A sample is discarded when it never reached the closing text, spans lines, or
+contains one of the edited subject's naming words (four letters or more). The
+last rule matters: for ``Mirdaxdax Labs'' the base proposes ``Mirdaxdax Dax
+Labs'', whose keys are the edited subject's own; keeping them in place would
+forbid the very change the edit makes. The report lists the subjects kept for
+each association.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 7mm]
+  \node[data, text width=3.3cm] (a) {association\\\footnotesize subject ``Japan''\\\footnotesize ``The capital of \{\} is''};
+  \node[op, right=of a, yshift=9mm, text width=3.4cm] (sib) {sample ``Japan and''\\\footnotesize stop at , . are \dots};
+  \node[op, right=of a, yshift=-9mm, text width=3.4cm] (slot) {sample ``The capital of''\\\footnotesize stop at `` is''};
+  \node[box, fill=yellow!15, right=of sib, yshift=-9mm, text width=3.0cm] (filter) {discard: unclosed,\\multi-line, or naming\\the subject (``Japanese'')};
+  \node[product, right=of filter, text width=3.1cm] (keep) {kept phrasings\\\footnotesize ``The capital of China is''\\\footnotesize ``Taiwan's capital city is''};
+  \node[op, below=of keep, text width=3.1cm] (rows) {every position:\\rows asking for no change};
+  \draw[flow] (a) |- (sib);
+  \draw[flow] (a) |- (slot);
+  \draw[flow] (sib) -| (filter);
+  \draw[flow] (slot) -| (filter);
+  \draw[flow] (filter) -- (keep);
+  \draw[flow] (keep) -- (rows);
+\end{tikzpicture}
+\caption{Relation subjects. The base names the other subjects of the edited relation from two
+contexts; the survivors are substituted into every phrasing of the association and kept in place in
+every solve.}
+\label{fig:relation}
+\end{figure}
+
+\subsection{Sequential groups}
+\label{sec:groups}
+
+By default every association is solved at once. With \code{--group N} they are
+solved in groups of $N$, in order (\cref{fig:groups}): each group runs its own
+target search and solves, and the keys it wrote join the rows asking for no
+change in every later group, so a later edit cannot overwrite an earlier one
+it shares keys with. A model edited in an earlier run is edited again the same way: fold the earlier
+edit into the base, and list its associations' prompts with their targets as
+kept texts of the next.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 9mm]
+  \node[op] (g1) {group 1\\\footnotesize search + solve};
+  \node[op, right=of g1] (g2) {group 2\\\footnotesize search + solve};
+  \node[op, right=of g2] (g3) {group 3\\\footnotesize search + solve};
+  \node[data, below=of g2, text width=6.5cm] (kept) {kept keys: every earlier group's edited keys,\\asking for no change in each later solve};
+  \draw[flow] (g1) -- (g2); \draw[flow] (g2) -- (g3);
+  \draw[flow] (g1.south) |- (kept.west);
+  \draw[flow] (g2.south) -- (kept.north);
+  \draw[flow] (kept.east) -| (g3.south);
+\end{tikzpicture}
+\caption{Sequential groups. A later group cannot move what an earlier one wrote at its keys.}
+\label{fig:groups}
+\end{figure}
+
+\subsection{Donor patches}
+\label{sec:donor}
+
+A donor is the base fine-tuned (fully or through an adapter that was folded
+in). \code{brain edit BASE --donor DONOR --rank r} (default rank \fixed{16}) compresses what the donor
+learned into a rank-$r$ adapter over the base (\cref{fig:donor}). For each
+linear, the difference $D=W_{\text{donor}}-W_{\text{base}}$ is computed in
+fp64; a linear whose difference is exactly zero is left out. A randomised range
+finder~\cite{halko2011randomness} draws a Gaussian sketch $G$ of $r+p$ columns
+(oversampling $p=\fixed{8}$), forms $Y=D G$ and runs $q=\fixed{2}$ power iterations
+$Y\leftarrow D D^\top Y$, re-orthonormalising after each (modified
+Gram--Schmidt, twice), so that the basis $Q$ of $Y$ tracks the leading
+singular subspace even when the spectrum decays slowly. The small matrix
+$Q^\top D$ is then reduced exactly: the leading $r$ eigenvectors $U_r$ of its
+Gram give $A=U_r^\top Q^\top D$ and $B=QU_r$. The report states, for every
+linear, the share $\lVert BA\rVert_F^2/\lVert D\rVert_F^2$ of the difference the
+patch keeps, and the same share pooled over all linears, so a rank too small to carry what the donor learned is visible
+rather than silent. The patch is an adapter like any edit: served beside the
+base, folded into it, or stacked with associations edited on top.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm]
+  \node[data] (wd) {$W_{\text{donor}}$};
+  \node[data, below=of wd] (wb) {$W_{\text{base}}$};
+  \node[op, right=of wd, yshift=-5mm] (d) {$D = W_{\text{donor}}-W_{\text{base}}$\\\footnotesize fp64, per linear};
+  \node[op, right=of d] (y) {$Y = (DD^\top)^q\,D\,G$\\\footnotesize Gaussian $G$, $r{+}p$ cols};
+  \node[op, right=of y] (q) {$Q = \operatorname{orth}(Y)$\\\footnotesize MGS, twice};
+  \node[op, below=of q] (small) {$Q^\top D$, eigen-\\decomposition of its Gram};
+  \node[product, left=of small] (ba) {$B = QU_r$, $A = U_r^\top Q^\top D$\\\footnotesize energy kept per linear};
+  \node[product, left=of ba] (ad) {rank-$r$ adapter\\\footnotesize serve, fold, stack};
+  \draw[flow] (wd) -- (d); \draw[flow] (wb) -- (d);
+  \draw[flow] (d) -- (y); \draw[flow] (y) -- (q); \draw[flow] (q) -- (small);
+  \draw[flow] (small) -- (ba); \draw[flow] (ba) -- (ad);
+\end{tikzpicture}
+\caption{A donor patch: a fine-tune's difference from its base, compressed linear by linear to rank
+$r$ by a randomised range finder with power iterations, then reduced exactly on the small
+projected matrix.}
+\label{fig:donor}
+\end{figure}
+
+\subsection{Scoring, serving and folding}
+\label{sec:deploy}
+
+\code{brain edit MODEL --associations FILE --score} edits nothing: it scores
+every association's target, paraphrases, neighbourhood and recovery probes on
+the model as it stands, exactly as an edit's report scores them
+\emph{before}. Scoring a base, a donor and a base with a patch folded in on the
+same associations is how a transfer is compared (\cref{sec:eval-donor}).
+
+The edit's output is an ordinary adapter (\cref{fig:deploy}). Brain serves it
+beside the base (\code{--serve-adapters}), so one base can carry many edits
+selected per request; \code{--merge} or \code{--fold ADAPTER} writes a
+standalone checkpoint in the base's own layout with the change folded in; and
+the served \code{edit} action can install the edited model in the server's
+model store under a new name. A folded checkpoint rounds the edited
+projections to the base's storage format; the report scores the edit after
+rounding to bf16 as well, so an edit too small to survive it is visible.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 8mm]
+  \node[product] (ad) {edit adapter\\\footnotesize $\{(B_\ell, A_\ell)\}_{\ell\in\mathcal{L}}$};
+  \node[op, right=of ad, yshift=10mm] (serve) {served beside the base\\\footnotesize \code{--serve-adapters}, per request};
+  \node[op, right=of ad] (fold) {folded checkpoint\\\footnotesize \code{--merge}, \code{--fold}};
+  \node[op, right=of ad, yshift=-10mm] (install) {installed by the served\\\footnotesize \code{edit} action (\code{install\_as})};
+  \node[data, left=of ad] (score) {\code{--score}: the same\\probes on any model};
+  \draw[flow] (ad) |- (serve); \draw[flow] (ad) -- (fold); \draw[flow] (ad) |- (install);
+  \draw[flow, dashed] (score) -- (ad);
+\end{tikzpicture}
+\caption{What happens to an edit. The adapter is the unit: served, folded, installed or stacked;
+scoring measures any of the resulting models on the same associations.}
+\label{fig:deploy}
+\end{figure}
