@@ -107,16 +107,26 @@ and lower bounds on both systems' reciprocal condition numbers), whether the
 moments were measured or reused, the target search's passes, and the
 wall-clock time of each stage. The second moments are written beside it.
 
+\paragraph{Batch and hold.} An edit runs every stage on one batch shape. What a
+row of it holds varies by architecture far beyond the model's width: a Qwen3.5
+build keeps each recurrent layer's state per token. Unless the rows are given,
+the edit therefore measures them: two short probes run the edit path itself
+(one association, one search step) at one and two rows, read the device's own
+peak allocation, and take the most rows up to a cap whose fixed and per-row
+bytes fit the card under the training reservation. The report records the batch
+an edit ran with. The base is held in fp32 when it fits the card, else in bf16
+with the edited projections in fp32; \code{--hold} asks for either.
+
 \subsection{Surfaces}
 \label{sec:surfaces}
 
 \code{brain::ModelEditor::from\_pretrained(base)} takes the associations, the
 preserved text or saved moments, the layers, the write share or a fixed
 preservation weight, the group size, the search's step cap, margin and clamp,
-the batch rows, the number of relation subjects and the device; \code{run}
+the batch rows, the base's hold, the number of relation subjects and the device; \code{run}
 returns the adapter, report and moments, \code{score} only scores. \code{brain
 edit} exposes each setting as a flag (\code{--layers}, \code{--write-share},
-\code{--group}, \code{--relation-subjects}, \dots) plus \code{--donor},
+\code{--group}, \code{--relation-subjects}, \code{--hold}, \dots) plus \code{--donor},
 \code{--fold}, \code{--merge} and \code{--score}. The \code{edit} action of
 the served training model takes the same settings, its inputs as artifact
 digests or uploaded blobs (never paths), is cancellable, and can install the

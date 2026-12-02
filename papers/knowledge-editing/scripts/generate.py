@@ -241,8 +241,8 @@ def main():
         m += edit_macros("SixSmall", recs["six-facts-qwen3-0.6b"])
     if "six-facts-qwen3-4b" in recs:
         m += edit_macros("SixLarge", recs["six-facts-qwen3-4b"])
-    # The architecture runs, once measured (a registered record has no payload to read).
-    for eid, prefix in [("arch-llama-1.3b", "ArchLlamaSmall"), ("arch-qwen2-1.5b", "ArchQwenTwo"), ("arch-llama-8b", "ArchLlamaEight"), ("arch-qwen35-0.8b", "ArchQwenFiveSmall")]:
+    # The architecture and scale runs, once measured (a registered record has no payload to read).
+    for eid, prefix in [("arch-llama-1.3b", "ArchLlamaSmall"), ("arch-qwen2-1.5b", "ArchQwenTwo"), ("arch-llama-8b", "ArchLlamaEight"), ("arch-qwen35-0.8b", "ArchQwenFiveSmall"), ("scale-10-qwen3-0.6b", "ScaleTen"), ("scale-100-qwen3-0.6b", "ScaleHundred")]:
         if eid in recs and recs[eid]["status"] != "registered":
             m += edit_macros(prefix, recs[eid])
     m += relation(recs)

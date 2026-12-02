@@ -202,6 +202,19 @@ neighbours kept. The Qwen2 checkpoint, a reasoning-distilled model, holds
 paraphrases, and keeps \ArchQwenTwoKept{} of its neighbours (mean movement
 \ArchQwenTwoShift{} nats): on it the edit is specific to the phrasings it was
 solved for.
+The released Qwen3.5-0.8B, a hybrid of Gated-DeltaNet and attention layers and
+the first checkpoint of a family other than the Qwen3 trainer's to be edited,
+holds \ArchQwenFiveSmallEfficacy{} of the facts with
+\ArchQwenFiveSmallParaphrase{} of the paraphrases and keeps
+\ArchQwenFiveSmallKept{} of its neighbours. Its trainable build keeps each
+recurrent layer's state per token, so a row of its batch holds far more than its
+width suggests; the batch is measured on the card before the edit
+(\cref{sec:implementation}).
+Ten synthetic associations edited together on Qwen3-0.6B all hold
+(\ScaleTenEfficacy{}, paraphrases \ScaleTenParaphrase{}), but only
+\ScaleTenKept{} of their neighbourhood facts stay as they were (largest
+movement \ScaleTenMaxShift{} nats): writing ten facts into one band moves facts
+the edit was not asked to.
 
 \begin{table}[t]
 \centering\small

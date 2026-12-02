@@ -239,6 +239,25 @@ rows: search 818 s (162 passes), one association's search did not converge in
 associations at 16 rows would take about three hours of search on one P40; the
 search's cost per association is the scale limit, not the solve.
 
+2026-12-02, build 3c5c1827a (batch measured on the card, relation subjects on
+by default): 10 associations, 16 rows: efficacy 100%, paraphrase 50%,
+neighbourhood kept 60%, search 422 s, solve 308 s (record
+`scale-10-qwen3-0.6b`). The earlier run above kept every neighbour; this one,
+with 32 relation subjects kept per association, does not. Which change moved the
+neighbours is not established. 100 associations: running.
+
+Qwen3.5-0.8B (released checkpoint, record `arch-qwen35-0.8b`): the base's own
+text generation now runs through the architecture's `generate` action
+(`text_served`). Two defects surfaced and are fixed: a fixed batch of 16 rows ran
+the 0.8B model out of memory on 24 GB (a Qwen3.5 row holds 1.4 GiB at the six
+facts' block: the trainable build keeps each Gated-DeltaNet layer's state per
+token), now measured by two probes; and the build read every row after the first
+of a trimmed batch at the wrong offset, so the base scored invented facts as
+certain whenever they were not first in a batch (`qwen35::objectives`,
+regression test `every_row_of_a_trimmed_batch_scores_its_own_positions`). Fixed
+run, 11 rows: efficacy 67% (4/6), paraphrase 71%, neighbourhood kept 83%,
+search 4440 s, solve 156 s.
+
 **Interference within a relation.** Japan's capital replaced with Kyoto (an
 insertion, not an erasure) holds at 0.999 but moves Seoul 0.52 -> 0.20 and
 Beijing 0.33 -> 0.25: an edit of "the capital of X" moves the relation for
