@@ -11,6 +11,7 @@ mod accumulation_normalisation;
 mod adamw_hyperparameters;
 mod adapter_variants;
 mod batched_prefill;
+mod batched_rows;
 mod bf16_dx_reg;
 mod chunked_head;
 mod composite_seams;
