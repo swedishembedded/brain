@@ -117,7 +117,7 @@ pub(crate) fn proc_io(key: &str) -> u64 {
 /// What the device has free for this process to plan with now: the driver's free bytes, read live
 /// (`Gpu::max_buffer_bytes`), plus what this process's allocator holds released; `None` where the backend accounts no
 /// allocations. No estimated headroom: a plan keeps the working set it measured free beside what it places.
-fn device_available(g: &Gpu) -> Option<u64> {
+pub(crate) fn device_available(g: &Gpu) -> Option<u64> {
     let usage = g.memory_usage()?;
     let free = g.max_buffer_bytes();
     (free > 0).then(|| free + usage.reserved.saturating_sub(usage.live))

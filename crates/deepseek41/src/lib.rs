@@ -21,6 +21,8 @@
 //!   by the manifest's encodings);
 //! - [`forward`]: the text forward wired from the shared `model` operations, prefill and single-token decode with
 //!   their caches, every stage tapped under the reference goldens' names;
+//! - [`train`]: LoRA / QLoRA training over the frozen weights as stored, layer-streamed with recompute, on the shared
+//!   adapter runtime, optimiser, head loss and backward ops;
 //! - [`serve`]: the forward behind the shared continuous-batching scheduler (`model::serve::PagedDecoder`);
 //! - [`ep`]: expert parallelism for that forward, the arrangement priced by the shared planner and the routed experts
 //!   placed over the ranks of a job by the device memory each has.
@@ -36,5 +38,6 @@ pub mod serve;
 pub mod weights;
 
 pub use config::{ConfigError, Deepseek41Config};
+pub use forward::train;
 pub use index::CheckpointIndex;
 pub use manifest::{Manifest, Parameter, Role, Site, StoredDtype, StoredTensor};

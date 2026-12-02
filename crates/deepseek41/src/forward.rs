@@ -401,6 +401,9 @@ struct Attn<'a, 'c> {
     ropes: &'a [DeviceRope],
     topk: &'a mut SharedState<LaneLists>,
     cand: &'a mut SharedState<Vec<Option<DeviceBuffer>>>,
+    /// Index lists given per layer in place of that layer's indexer (`train`'s gradient check holds the discrete
+    /// choices of a recorded forward fixed).
+    lists: Option<&'a HashMap<usize, LaneLists>>,
 }
 
 /// An index list per lane (`None` while nothing is compressed), its width, and the row of the call's concatenated KV
@@ -462,6 +465,16 @@ pub struct Model<'g> {
     /// The RoPE tables (one per distinct frequency set) for positions `0 .. capacity`, shared by every sequence and
     /// grown to the largest cache a call brings.
     rope: RefCell<(usize, Rc<Vec<DeviceRope>>)>,
+    /// The adapter whose corrections the dense linears add ([`Model::set_adapter`]).
+    adapter: RefCell<Option<Rc<dyn LinearAdapter>>>,
+}
+
+/// A correction added to the output of a frozen linear: the adapter a training run (`train`) trains, applied by every
+/// product of the layer weight it names.
+pub trait LinearAdapter {
+    /// The steps adding the correction of linear `name` (the checkpoint's weight name) to `y [m, n] = x [m, k] @ W^T`,
+    /// none when it does not adapt that linear.
+    fn forward(&self, name: &str, x: &DeviceBuffer, y: &DeviceBuffer, m: u32, k: u32, n: u32) -> Vec<Step>;
 }
 
 /// How a product of a stored weight over `m` activation rows runs ([`Model::route`]).
@@ -522,6 +535,9 @@ struct Run<'a, 't> {
     k: &'a Kern,
     steps: Vec<Step>,
     tap: Option<Tap<'t>>,
+    /// Every tapped buffer by its tap name and length, when a training recompute asks for the activations its backward
+    /// reads (`train`): the taps name the same intermediates the reference's goldens do.
+    keep: Option<HashMap<String, (DeviceBuffer, usize)>>,
 }
 
 impl Run<'_, '_> {
@@ -559,6 +575,11 @@ impl Run<'_, '_> {
 
     /// Tap words `off .. off + n` of `buf`, transformed on the host.
     fn tap_with(&mut self, name: &str, buf: &DeviceBuffer, off: usize, n: usize, f: impl FnOnce(Vec<f32>) -> Vec<f32>) {
+        if let Some(keep) = self.keep.as_mut() {
+            if off == 0 {
+                keep.insert(name.to_string(), (buf.clone(), n));
+            }
+        }
         if self.tap.is_some() {
             let v = f(self.read_at(buf, off, n));
             self.host(name, &v);
@@ -611,6 +632,7 @@ impl Run<'_, '_> {
 }
 
 /// The `[rows, hc]` gains a collapse reads: the first block's identity, or the previous FFN mixer's maps.
+#[derive(Clone)]
 enum Pre {
     Plain(DeviceBuffer),
     Maps(DeviceBuffer),
@@ -737,7 +759,13 @@ impl<'g> Model<'g> {
             ops: OnceCell::new(),
             crossover: RefCell::new(HashMap::new()),
             rope: RefCell::new((0, Rc::new(Vec::new()))),
+            adapter: RefCell::new(None),
         })
+    }
+
+    /// Add `adapter`'s corrections to the linears it names from now on (`None`: the frozen base alone).
+    pub fn set_adapter(&self, adapter: Option<Rc<dyn LinearAdapter>>) {
+        *self.adapter.borrow_mut() = adapter;
     }
 
     /// The device the model runs on.
@@ -1024,6 +1052,18 @@ impl<'g> Model<'g> {
     /// the op façade ([`Model::route`]).
     #[allow(clippy::too_many_arguments)]
     fn linear(&self, run: &mut Run, lw: &LayerWeights, name: &str, x: &DeviceBuffer, m: usize, k: usize, n: usize, exact: bool) -> DeviceBuffer {
+        let out = self.base_linear(run, lw, name, x, m, k, n, exact);
+        if let Some(a) = self.adapter.borrow().as_ref() {
+            for st in a.forward(name, x, &out, m as u32, k as u32, n as u32) {
+                run.push(st);
+            }
+        }
+        out
+    }
+
+    /// [`Model::linear`] without the adapter ([`Model::set_adapter`]): the frozen base's product.
+    #[allow(clippy::too_many_arguments)]
+    fn base_linear(&self, run: &mut Run, lw: &LayerWeights, name: &str, x: &DeviceBuffer, m: usize, k: usize, n: usize, exact: bool) -> DeviceBuffer {
         let out = self.g.storage((m * n) as u64);
         if let Some(p) = lw.packed(name) {
             match self.route(p, m, exact) {
@@ -1205,7 +1245,7 @@ impl<'g> Model<'g> {
         // a call allocates and drops the same scratch sizes layer after layer: hold freed blocks for reuse, since a
         // driver free waits for the device and would keep the host from running ahead of it
         g.hold_freed_blocks(true);
-        let mut run = Run { g, k: &self.k, steps: Vec::new(), tap };
+        let mut run = Run { g, k: &self.k, steps: Vec::new(), tap, keep: None };
         let (d, hc) = (self.cfg.dim as usize, self.cfg.hc as usize);
         let mix = self.hc.mix() as usize;
         let embed = self.w.get("embed.weight")?;
@@ -1271,7 +1311,7 @@ impl<'g> Model<'g> {
                 run.tap(&p("attn_norm.out"), &a, s * d);
                 let fo = {
                     let _a = markers::range(c"ds41.attention");
-                    let mut at = Attn { caches: &mut caches, lanes: &lanes, s, pos: &pos_buf, ropes: ropes.as_slice(), topk: &mut shared_topk, cand: &mut shared_cand };
+                    let mut at = Attn { caches: &mut caches, lanes: &lanes, s, pos: &pos_buf, ropes: ropes.as_slice(), topk: &mut shared_topk, cand: &mut shared_cand, lists: None };
                     self.attention(&mut run, &lw, l, &mut at, &a)?
                 };
                 let y = g.storage((s * hc * d) as u64);
@@ -1343,7 +1383,7 @@ impl<'g> Model<'g> {
         let mut served = 0;
         while self.ep_header(ep, 0)? > 0 {
             let _call = markers::range(c"ds41.call");
-            let mut run = Run { g, k: &self.k, steps: Vec::new(), tap: None };
+            let mut run = Run { g, k: &self.k, steps: Vec::new(), tap: None, keep: None };
             for l in 0..self.layers {
                 let _layer = markers::range(c"ds41.layer");
                 self.routed_ep(&mut run, ep, l, None)?;
@@ -1406,6 +1446,10 @@ impl<'g> Model<'g> {
             run.push(st);
         }
         run.tap(&format!("layers.{l}.hc_{which}.hc_mixes"), &mixes, s * mix);
+        if let Some(keep) = run.keep.as_mut() {
+            keep.insert(format!("layers.{l}.hc_{which}.rs"), (rs.clone(), s));
+            keep.insert(format!("layers.{l}.hc_{which}.maps"), (maps.clone(), s * mix));
+        }
         for (part, lo, hi) in [("pre", 0, hc), ("post", hc, 2 * hc), ("comb", 2 * hc, mix)] {
             run.tap_with(&format!("layers.{l}.hc_{which}.{part}"), &maps, 0, s * mix, |v| (0..s).flat_map(|r| v[r * mix + lo..r * mix + hi].to_vec()).collect());
         }
@@ -1505,7 +1549,10 @@ impl<'g> Model<'g> {
             }
             run.tap(&p("compress_kv"), kv_src[0].as_ref().expect("set above"), visible[0] * hd);
             if role.topk == Producer::Own {
-                let li = self.indexer(run, lw, l, at, a, &qr, &ish, &role.candidates, &base)?;
+                let li = match at.lists.and_then(|m| m.get(&l)) {
+                    Some(li) => li.clone(),
+                    None => self.indexer(run, lw, l, at, a, &qr, &ish, &role.candidates, &base)?,
+                };
                 at.topk.publish(&self.roles, l, Slot::TopK, li)?;
             }
             let (lb, lw_, lbase) = at.topk.read(&self.roles, l, Slot::TopK)?.clone();
@@ -1621,6 +1668,13 @@ impl<'g> Model<'g> {
         for st in steps {
             run.push(st);
         }
+        if let Some(ad) = self.adapter.borrow().as_ref() {
+            // `wo_b`'s input: `r`, or its fake-quant under [`Numerics::Quant`]
+            let x = if self.quant().is_some() { &rq } else { &r };
+            for st in ad.forward(&wo_b, x, &out, s as u32, width_r as u32, d as u32) {
+                run.push(st);
+            }
+        }
         run.tap(&p("wo_b.in"), &r, s * width_r);
         run.tap(&p("wo_b.out"), &out, s * d);
         Ok(out)
@@ -1648,8 +1702,12 @@ impl<'g> Model<'g> {
         let ratio = ish.ratio as usize;
         let p = |what: &str| format!("layers.{l}.attn.{what}");
         let kvp = self.linear(run, lw, &p("compressor.wkv.weight"), a, s, d, hd, false);
+        run.tap(&p("compressor.wkv.out"), &kvp, s * hd);
         let carried = at.caches[0].carry[l].is_some();
         let gate = carried.then(|| self.linear(run, lw, &p("compressor.wgate.weight"), a, s, d, hd, false));
+        if let Some(gate) = &gate {
+            run.tap(&p("compressor.wgate.out"), gate, s * hd);
+        }
         // (lane, pooled rows, count)
         let mut parts: Vec<(usize, DeviceBuffer, usize)> = Vec::new();
         for (i, ln) in at.lanes.iter().enumerate() {
@@ -1699,6 +1757,7 @@ impl<'g> Model<'g> {
             }
             all
         };
+        run.tap(&p("compressor.pool.out"), &pooled, n * hd);
         let latent = run.rms(&pooled, lw.w(&p("compressor.norm.weight")), n, hd, self.eps);
         run.tap(&p("compressor.out"), &latent, n * hd);
         let mut cpos = Vec::with_capacity(n);
@@ -2256,6 +2315,8 @@ impl<'g> Model<'g> {
         Ok((c.map.len(), c.used))
     }
 }
+
+pub mod train;
 
 #[cfg(test)]
 mod tests {

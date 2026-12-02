@@ -297,6 +297,25 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
 - Three references: the checkpoint's `inference/` (authority), llama.cpp `deepseek41` (naming, GGUF), the
   checkpoint's `encoding/encoding.py` (prompt contract; five golden input/output pairs).
 
+## Training on the shared stack (capability map)
+
+What brain's shared training stack asks of a model, and where DeepSeek V4.1 stands (2026-12-04; status of the work in DS-41):
+
+| the stack needs | shared block | deepseek41 |
+|---|---|---|
+| adapter tensors, their init, roles and LR groups | `model::adapter::device` (`LoraCfg`, `param_list`, `init_of`, `role_of`, `apply_groups`) in a `paramstore::ParamStore` | done: `deepseek41::train::Trainer` builds them for `wq_a`, `wq_b`, `wkv`, `wo_b` of every layer (`train::lora_targets`; `wo_a` is block-diagonal per group and stays frozen; experts, router, shared expert, mHC, Engram, norms, head frozen) |
+| the adapter's forward correction and backward (A/B gradients, its share of dX) | `model::adapter::exec::AdapterRuntime` | done: the forward's products take an adapter through `forward::LinearAdapter` (`Model::set_adapter`; every dense linear and `wo_b` in the grouped output projection), the backward through the trainer's `linear_bwd` |
+| the frozen base's dX at its storage tier | `model::ops::Ops::matmul_dx` (tiled decode of fp8 32 x 32 tiles), `Weight::from_stored_fp8` | done (`TrainOptions::stored`); the exact path decodes to f32 and runs `matmul_dx` (`TrainOptions::exact`) |
+| frozen routed experts' dX and routing gradient | `model::moe::expert_bwd_grouped_banks` over `GroupedBank::Stored` (MXFP4) | done: one bank of the experts the sequence selected per layer, the router's gate remapped to it; the routing weight applied after `w2` (in f32 activations the reference's weight-first order up to rounding; `RouteWeight::BeforeDown` has no backward) |
+| sqrt-softplus router, shared expert, mHC, Engram gate, RMSNorm, RoPE backward | `model::moe::router_bwd`, `shared_expert_bwd_glu`, `model::mhc::{post,pre,mixer}_bwd_*`, `model::engram::engram_gate_bwd`, `model::block::rmsnorm_bwd_at`, `rope_pairs_at_step` (inverse) | existed and gradchecked; wired |
+| sparse attention with sink, KV compressor pool, grouped o-proj backward | `model::sparse_attn_sink::sparse_attn_sink_bwd_steps`, `model::kv_compress::gated_pool_bwd_step`, `model::grouped_oproj::grouped_oproj_bwd_steps_by` | new in DS-41 (`model/tests/it/attn_sparse_bwd.rs`: finite differences and host references) |
+| lightning indexer, candidate blocks, router bias, activation fake-quants | - | no gradient: discrete selections (the reference has no indexer loss, §14 item 8); training runs the activation-f32 forward (`Numerics::Fp32`), where the fake-quants' straight-through gradient is the identity |
+| the loss | `model::head_ce::HeadCe` (chunked CE over the frozen head) | done |
+| optimiser | `optim::Optim` device AdamW | done |
+| activation memory | `model::saved` policy (keep / recompute) | the trainer always recomputes per layer (activation checkpointing: each layer's input stream and collapse gains kept, the layer recomputed before its backward); `set_saved_policy` belongs to `model::Model`, which deepseek41 does not implement |
+| frozen weights that do not fit the device | (no generic layer-streamed LoRA trainer: `qwen35::stream_train` is model-local) | the model's own streaming (`Model::layer_weights`, the resident budget and the expert cache) serves forward, recompute and backward |
+| generic fine-tuners, SDK, served job, conformance | `model::Model`, `model::finetune::ChatTrainer`, `model::training::TokenObjectives`, `model::adapter::sites::LoraSites`, `sdk::study::ARCHS`, `model::conformance::Subject` | open: `model::Model::new(cfg, b, t, init)` builds a model from an f32 init map, which a 763 B checkpoint cannot be; the trainer is driven directly. Next: `LoraSites` for the four sites, `ChatTrainer::train_lora` over `Trainer` (a checkpoint path, not an init map), adapter save through `model::lora::device_adapter`, then token objectives |
+
 ## What the reference does beyond the specification
 
 Found by running the reference on a tiny configuration (`tools/goldens/deepseek41_dump_reference.py`: pure-torch CPU

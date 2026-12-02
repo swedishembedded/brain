@@ -27,5 +27,6 @@ mod products_real;
 mod reply;
 mod serve;
 mod tokenize;
+mod train;
 
 brain_testutil::main!();

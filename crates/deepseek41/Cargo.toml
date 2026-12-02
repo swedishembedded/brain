@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, two-way checkpoint coverage, the conversation encoding and reply parser, the checkpoint loader and the text forward."
+description = "DeepSeek V4.1 Flash: the typed configuration, the parameter manifest with storage encodings, two-way checkpoint coverage, the conversation encoding and reply parser, the checkpoint loader, the text forward and LoRA training over the stored weights."
 
 [lib]
 name = "deepseek41"
@@ -21,12 +21,17 @@ brain-data.workspace = true
 brain-model.workspace = true
 brain-gpu-core.workspace = true
 brain-kernels.workspace = true
+# Training: the adapters' tensors and the device AdamW that steps them.
+brain-paramstore.workspace = true
+brain-optim.workspace = true
 # Blocking on the expert-parallel group's collective operations (`model::collective` returns futures).
 pollster.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
+# The finite-difference checker of the training tests.
+brain-gradcheck.workspace = true
 # `testutil::skip` for the release checkpoint, absent from most machines; `model_dir` finds it in the model store.
 brain-testutil.workspace = true
 # The host's free memory (cgroup-bounded) the real-weight tests budget the Engram tables' host copies from.
