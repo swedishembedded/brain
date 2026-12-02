@@ -125,18 +125,6 @@ pub fn compute_assignment(inp: &LossInput, gts: &[GtBox], img_size: f32) -> Assi
 
     let mut targets = Vec::with_capacity(inp.n);
     for img in 0..inp.n {
-        // decoded pred boxes + sigmoid scores for this image.
-        let mut pred_boxes = vec![[0.0f32; 4]; inp.a];
-        let mut scores = vec![0.0f32; inp.a * inp.nc];
-        for i in 0..inp.a {
-            let an = inp.anchors[i];
-            let base = (img * inp.a + i) * 4;
-            let d = [dist[base], dist[base + 1], dist[base + 2], dist[base + 3]];
-            pred_boxes[i] = dist_to_xyxy(d, an.ax, an.ay, an.stride);
-            for c in 0..inp.nc {
-                scores[i * inp.nc + c] = sigmoid(inp.cls_logits[(img * inp.a + i) * inp.nc + c]);
-            }
-        }
         // GT boxes for this image -> pixel xyxy.
         let img_gts: Vec<Gt> = gts
             .iter()
@@ -146,6 +134,24 @@ pub fn compute_assignment(inp: &LossInput, gts: &[GtBox], img_size: f32) -> Assi
                 box_: xywhn_to_xyxy(g.cx, g.cy, g.w, g.h, img_size),
             })
             .collect();
+        // Decoded pred boxes, and the sigmoid scores of the classes the image's
+        // GTs name: the assigner reads `scores[anchor][gt.cls]` and nothing
+        // else, so a model with eighty classes and one object does not pay for
+        // eighty sigmoids an anchor.
+        let mut classes: Vec<usize> = img_gts.iter().map(|g| g.cls).collect();
+        classes.sort_unstable();
+        classes.dedup();
+        let mut pred_boxes = vec![[0.0f32; 4]; inp.a];
+        let mut scores = vec![0.0f32; inp.a * inp.nc];
+        for i in 0..inp.a {
+            let an = inp.anchors[i];
+            let base = (img * inp.a + i) * 4;
+            let d = [dist[base], dist[base + 1], dist[base + 2], dist[base + 3]];
+            pred_boxes[i] = dist_to_xyxy(d, an.ax, an.ay, an.stride);
+            for &c in &classes {
+                scores[i * inp.nc + c] = sigmoid(inp.cls_logits[(img * inp.a + i) * inp.nc + c]);
+            }
+        }
         let res = assign(inp.anchors, &pred_boxes, &scores, inp.nc, &img_gts, TalParams::default());
         targets.push(res);
     }
