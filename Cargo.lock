@@ -1005,6 +1005,7 @@ dependencies = [
  "brain-t5encoder",
  "brain-testutil",
  "brain-textrec",
+ "brain-textspot",
  "brain-timesfm3",
  "brain-toymoe",
  "brain-toypid",
@@ -3374,6 +3375,24 @@ dependencies = [
  "brain-paramstore",
  "brain-testutil",
  "brain-vision",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "brain-textspot"
+version = "7.0.0"
+dependencies = [
+ "brain-capability",
+ "brain-checkpoint",
+ "brain-data",
+ "brain-gpu-core",
+ "brain-modelstore",
+ "brain-testutil",
+ "brain-textrec",
+ "brain-yolov8",
  "image",
  "serde",
  "serde_json",

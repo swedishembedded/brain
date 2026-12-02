@@ -46,6 +46,7 @@ pub(crate) const SERVING: &[(&str, Support)] = &[
     ("clip", Support::Production),
     ("zipdepth", Support::Preview),
     ("textrec", Support::Preview),
+    ("textspot", Support::Preview),
     ("lpips", Support::Preview),
     ("florence2", Support::Preview),
     ("mirage", Support::Production),

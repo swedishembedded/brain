@@ -206,6 +206,22 @@ impl TextRec {
             .collect()
     }
 
+    /// Decode one line's `[K, T]` logits under `grammar`: the best prefix-beam
+    /// reading the grammar accepts, and whether one was found (otherwise the
+    /// best unconstrained reading).
+    pub fn decode_constrained(&self, line: &[f32], beam: usize, grammar: &crate::grammar::Grammar) -> Result<(Decoded, bool), String> {
+        let (k, t) = (self.cfg.classes() as usize, self.cfg.frames() as usize);
+        let charset = data::vision::Charset::new(&self.cfg.charset)?;
+        let tk: Vec<f32> = (0..t).flat_map(|ti| (0..k).map(move |ki| line[ki * t + ti])).collect();
+        let as_chars = |ids: &[u32]| -> Vec<char> { charset.decode(ids).chars().collect() };
+        let allow = |prefix: &[u32], c: u32| grammar.allows(&as_chars(prefix), charset.decode(&[c]).chars().next().unwrap_or('\0'));
+        let beams = ctc::beam(&tk, t, k, beam.max(2), &allow);
+        match beams.iter().position(|d| grammar.accepts(&charset.decode(&d.labels))) {
+            Some(i) => Ok((beams[i].clone(), true)),
+            None => Ok((ctc::beam(&tk, t, k, beam.max(1), &|_, _| true).swap_remove(0), false)),
+        }
+    }
+
     pub fn save(&self, path: &str) -> Result<(), String> {
         let tensors: Vec<(String, Vec<u64>, Vec<f32>)> =
             self.ps.params.iter().map(|(name, n)| (name.clone(), vec![*n as u64], self.ps.read_weight(&self.gpu, name))).collect();

@@ -1,0 +1,34 @@
+[package]
+name = "brain-textspot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+description = "Text spotting: a detector and a CTC text recognizer as one resident reading pipeline (number plates)."
+
+[lib]
+name = "textspot"
+path = "src/lib.rs"
+
+[dependencies]
+brain-capability.workspace = true
+brain-gpu-core.workspace = true
+brain-data.workspace = true
+brain-checkpoint.workspace = true
+brain-modelstore.workspace = true
+brain-textrec.workspace = true
+brain-yolov8.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { workspace = true, features = ["png"] }
+
+[dev-dependencies]
+brain-testutil.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "reader"
+path = "tests/reader.rs"
+harness = false
