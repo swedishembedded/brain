@@ -1012,6 +1012,8 @@ pub const MHC_MIXES: &str = include_str!("../wgsl/mhc_mixes.wgsl");
 pub const MHC_MIXES_BWD_W: &str = include_str!("../wgsl/mhc_mixes_bwd_w.wgsl");
 /// `wgsl/mhc_mixes_bwd_x.wgsl`
 pub const MHC_MIXES_BWD_X: &str = include_str!("../wgsl/mhc_mixes_bwd_x.wgsl");
+/// `wgsl/mhc_mixes_rows.wgsl`
+pub const MHC_MIXES_ROWS: &str = include_str!("../wgsl/mhc_mixes_rows.wgsl");
 /// `wgsl/mhc_param_grad.wgsl`
 pub const MHC_PARAM_GRAD: &str = include_str!("../wgsl/mhc_param_grad.wgsl");
 /// `wgsl/mhc_post.wgsl`
@@ -1689,6 +1691,8 @@ pub const SORT_SCATTER: &str = include_str!("../wgsl/sort_scatter.wgsl");
 pub const SPACE_TO_DEPTH3D: &str = include_str!("../wgsl/space_to_depth3d.wgsl");
 /// `wgsl/sparse_attn_sink.wgsl`
 pub const SPARSE_ATTN_SINK: &str = include_str!("../wgsl/sparse_attn_sink.wgsl");
+/// `wgsl/sparse_attn_sink_rows.wgsl`
+pub const SPARSE_ATTN_SINK_ROWS: &str = include_str!("../wgsl/sparse_attn_sink_rows.wgsl");
 /// `wgsl/splat_activate.wgsl`
 pub const SPLAT_ACTIVATE: &str = include_str!("../wgsl/splat_activate.wgsl");
 /// `wgsl/splat_adam.wgsl`
@@ -2380,6 +2384,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("mhc_mixes", MHC_MIXES),
     ("mhc_mixes_bwd_w", MHC_MIXES_BWD_W),
     ("mhc_mixes_bwd_x", MHC_MIXES_BWD_X),
+    ("mhc_mixes_rows", MHC_MIXES_ROWS),
     ("mhc_param_grad", MHC_PARAM_GRAD),
     ("mhc_post", MHC_POST),
     ("mhc_post_bwd_maps", MHC_POST_BWD_MAPS),
@@ -2707,6 +2712,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("sort_scatter", SORT_SCATTER),
     ("space_to_depth3d", SPACE_TO_DEPTH3D),
     ("sparse_attn_sink", SPARSE_ATTN_SINK),
+    ("sparse_attn_sink_rows", SPARSE_ATTN_SINK_ROWS),
     ("splat_activate", SPLAT_ACTIVATE),
     ("splat_adam", SPLAT_ADAM),
     ("splat_bwd_slots", SPLAT_BWD_SLOTS),

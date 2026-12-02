@@ -181,11 +181,22 @@ impl<'a> PreGains<'a> {
 }
 
 /// The mixer: `mixes [rows, mix]` and the per-row `rs [rows]` (kept for the backward) from `x [rows, hc d]`, then the
-/// packed `maps [rows, mix]` (`mhc_mixes`, `mhc_maps`).
+/// packed `maps [rows, mix]` (`mhc_mixes`, `mhc_maps`). The mixes run on `mhc_mixes`' cooperative twin
+/// (`mhc_mixes_rows`, one workgroup per output, appended by `gpu_core` beside the canonical source) where the handle
+/// carries it and `select::Op::HcMixes` picks it on this device; it reassociates the row sums, so the two agree to f32
+/// rounding of those sums.
 pub fn mixer_steps(g: &Gpu, ids: &MhcIds, sh: &MhcShape, rows: u32, x: &DeviceBuffer, w: &MixerWeights, mixes: &DeviceBuffer, rs: &DeviceBuffer, maps: &DeviceBuffer) -> [Step; 2] {
+    use gpu_core::select::{Dtype, KernelSelector, KernelVariant, Op, OpShape};
     sh.check();
+    let params = [rows, sh.width(), sh.mix(), f(sh.norm_eps)];
+    let shape = OpShape { m: rows, n: sh.mix(), k: sh.width(), dtype: Dtype::F32 };
+    let coop = gpu_core::select::DefaultSelector.select(Op::HcMixes, shape, &g.caps()) == KernelVariant::WorkgroupPerOutput;
+    let mixes_step = match g.twin_of(ids.mixes).filter(|_| coop) {
+        Some(twin) => g.dispatch(twin, &[x, w.fn_, mixes, rs], &params, gpu_core::Dispatch::Workgroups(rows * sh.mix())),
+        None => g.step(ids.mixes, &[x, w.fn_, mixes, rs], &params, rows * sh.mix()),
+    };
     [
-        g.step(ids.mixes, &[x, w.fn_, mixes, rs], &[rows, sh.width(), sh.mix(), f(sh.norm_eps)], rows * sh.mix()),
+        mixes_step,
         g.step(ids.maps, &[mixes, w.scale, w.base, maps], &[rows, sh.hc, sh.sinkhorn_iters, f(sh.hc_eps)], rows),
     ]
 }

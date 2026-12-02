@@ -107,6 +107,16 @@ pub enum Op {
     /// so a transparent upgrade with no shape gate; `workgroup_reductions` the
     /// correctness gate. `m` = queries, `n` = codebook rows, `k` = dimension.
     VqAssign,
+    /// DeepSeek V4's sparse multi-query attention with a sink logit (`sparse_attn_sink` vs its workgroup-per-(query,
+    /// head) twin `sparse_attn_sink_rows`): the reference gives one thread a query row and head, holds a head-wide
+    /// accumulator in local memory and walks every indexed key row serially, so a decode step runs `heads` threads.
+    /// `Op::RmsNorm`'s rule: no shape gate, `workgroup_reductions` the correctness gate. The twin reassociates the dot
+    /// products (a numerical gate at the call site). `m` = query rows times heads, `n` = indices a row attends.
+    SparseAttention,
+    /// Hyper-connection mixing logits (`mhc_mixes` vs its workgroup-per-output twin `mhc_mixes_rows`): one thread per
+    /// (row, mix output) walks the whole flattened `hc * d` row, a handful of threads at a decode step. `Op::RmsNorm`'s
+    /// rule; the twin reassociates the row sums (a numerical gate at the call site). `m` = rows, `n` = mix outputs.
+    HcMixes,
     /// The extended causal GQA attention (`flash_attn_gqa_ext`, window, sinks,
     /// distance bias, log-position scale; contiguous or paged) vs its
     /// workgroup-per-(row, head) twin `flash_attn_gqa_ext_rows` and its
@@ -1165,6 +1175,8 @@ pub fn candidates(op: Op, shape: OpShape, caps: &DeviceCaps) -> Vec<KernelVarian
             vec![RowTiled, WorkgroupPerOutput, Reference]
         }
         Op::VqAssign => vec![WorkgroupPerOutput, Reference],
+        // The sparse attention with a sink and the hyper-connection mixes: `Op::RmsNorm`'s rule (see the Ops' doc).
+        Op::SparseAttention | Op::HcMixes => vec![WorkgroupPerOutput, Reference],
         // The extended attention: `Op::RmsNorm`'s rule (see the Op's doc), and from a full block of query rows a
         // sequence the query-tiled twin, where the device holds its workgroup memory.
         Op::FlashAttentionExt if shape.m >= FLASH_EXT_TILE_MIN_ROWS && caps.workgroup_mem_bytes >= FLASH_EXT_TILE_WORKGROUP_BYTES => vec![RowTiled, WorkgroupPerOutput, Reference],
@@ -2449,6 +2461,8 @@ mod tests {
                 Op::DepthAttention,
                 Op::RouterGate,
                 Op::VqAssign,
+                Op::SparseAttention,
+                Op::HcMixes,
                 Op::FlashAttentionExt,
                 Op::PagedAttention,
                 Op::MoeExpertLinear,

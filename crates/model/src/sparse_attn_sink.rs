@@ -114,8 +114,11 @@ pub fn sparse_attn_sink_host(q: &[f32], kv: &[f32], sink: &[f32], idx: &[i32], s
     out
 }
 
-/// One `sparse_attn_sink` dispatch (reference tier: one invocation per query row and head). `idx` holds `i32`
-/// (negative = masked); `kernel` is the index of `sparse_attn_sink` ([`KERNELS`]) in the caller's kernel table.
+/// One `sparse_attn_sink` dispatch. `idx` holds `i32` (negative = masked); `kernel` is the index of `sparse_attn_sink`
+/// ([`KERNELS`]) in the caller's kernel table. Where the handle carries its cooperative twin (`sparse_attn_sink_rows`,
+/// appended by `gpu_core` beside the canonical source) and `select::Op::SparseAttention` picks it on this device, the
+/// twin runs (one workgroup per query row and head; its dot products reassociate, so it agrees with the reference tier
+/// and [`sparse_attn_sink_host`] to f32 rounding of those sums); otherwise the reference tier (one invocation each).
 #[allow(clippy::too_many_arguments)]
 pub fn sparse_attn_sink_step(g: &Gpu, kernel: usize, q: &DeviceBuffer, kv: &DeviceBuffer, sink: &DeviceBuffer, idx: &DeviceBuffer, out: &DeviceBuffer, s: SparseShape, scale: f32, numerics: Numerics) -> Result<Step, String> {
     if s.head_dim > MAX_HEAD_DIM {
@@ -125,7 +128,14 @@ pub fn sparse_attn_sink_step(g: &Gpu, kernel: usize, q: &DeviceBuffer, kv: &Devi
         Numerics::Exact => 0,
         Numerics::Bf16Probs => 1,
     };
-    Ok(g.step(kernel, &[q, kv, sink, idx, out], &[s.rows, s.heads, s.head_dim, s.topk, s.kv_rows, f(scale), mode], s.rows * s.heads))
+    use gpu_core::select::{Dtype, KernelSelector, KernelVariant, Op, OpShape};
+    let params = [s.rows, s.heads, s.head_dim, s.topk, s.kv_rows, f(scale), mode];
+    let shape = OpShape { m: s.rows * s.heads, n: s.topk, k: s.head_dim, dtype: Dtype::F32 };
+    let coop = gpu_core::select::DefaultSelector.select(Op::SparseAttention, shape, &g.caps()) == KernelVariant::WorkgroupPerOutput;
+    Ok(match g.twin_of(kernel).filter(|_| coop) {
+        Some(twin) => g.dispatch(twin, &[q, kv, sink, idx, out], &params, gpu_core::Dispatch::Workgroups(s.rows * s.heads)),
+        None => g.step(kernel, &[q, kv, sink, idx, out], &params, s.rows * s.heads),
+    })
 }
 
 /// The sliding-window part of the index lists (`kernel.py`'s `get_window_topk_idxs`), `[rows, width]` with `-1`
