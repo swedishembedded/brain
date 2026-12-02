@@ -317,4 +317,8 @@ paraphrases 86%, every neighbour kept, the same at bf16 (search 1445 s, solve
 is a few thousand tokens, fewer than the edited projections are wide. The
 full write-up, with every number generated from records, is the technical
 report `papers/knowledge-editing/`.
+DeepSeek-R1-Distill-Qwen-1.5B (Qwen2), the same way: 6/6 hold, but no
+held-out paraphrase does (0/7), and 83% of neighbours are kept (mean movement
+0.17). Open: why paraphrases do not carry on the reasoning-distilled Qwen2
+checkpoint.
 
