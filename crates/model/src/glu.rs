@@ -350,6 +350,10 @@ pub fn expert_fwd_glu_weight_first(
 /// k] @ W_proj^T` as one or more steps ([`expert_fwd_glu_weight_first_by`], `moe::shared_expert_fwd_glu_by`).
 pub type GluProduct<'a> = dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Vec<Step> + 'a;
 
+/// A caller's input gradient of one GLU projection over its frozen weight: `dx(proj, dy, dx, k, n, accumulate)` writes
+/// (or adds) `dx [rows, k] = dy [rows, n] @ W_proj`.
+pub type GluDx<'a> = dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32, bool) -> Vec<Step> + 'a;
+
 /// A projection of one expert: the fused gate/up, the gate, the up or the down projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GluProj {

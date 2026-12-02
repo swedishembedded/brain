@@ -1816,6 +1816,34 @@ pub fn shared_expert_bwd_glu(
     shared_expert_bwd_impl(g, ids, Some((glu, spec)), rows, d_model, shared_ff, x, gate_w, up_w, down_w, shared_gate_w, gr, saved, sb, d_out, d_x, accumulate)
 }
 
+/// The input gradient of [`shared_expert_fwd_glu_by`] over frozen weights: [`shared_expert_bwd_glu`] (no sigmoid gate,
+/// no weight gradients) with each projection's input gradient made by `dx(proj, dy, dx, k, n, accumulate)` (`dx [rows,
+/// k] (+)= dy [rows, n] @ W_proj`), so a caller holding the weights in a stored format runs them through the product
+/// that reads that format. `d_x` is written, or added to with `accumulate`.
+#[allow(clippy::too_many_arguments)]
+pub fn shared_expert_bwd_glu_by(
+    g: &Gpu,
+    glu: &GluIds,
+    spec: &GluSpec,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    saved: &SharedExpertActs,
+    sb: &SharedExpertBwdScratch,
+    d_out: &DeviceBuffer,
+    d_x: &DeviceBuffer,
+    accumulate: bool,
+    dx: &mut crate::glu::GluDx<'_>,
+) -> Vec<Step> {
+    assert!(!spec.is_fused(), "shared_expert_bwd_glu_by: the shared expert has separate gate and up projections (GluLayout::Separate)");
+    let (m, d, ff) = (rows, d_model, shared_ff);
+    let mut steps = dx(GluProj::Down, d_out, sb.d_h, ff, d, false);
+    steps.push(glu_act_bwd_step(g, glu, spec, m, ff, saved.gate_pre, Some(saved.up), sb.d_h, sb.d_gate_pre, sb.d_up));
+    steps.extend(dx(GluProj::Up, sb.d_up, d_x, d, ff, accumulate));
+    steps.extend(dx(GluProj::Gate, sb.d_gate_pre, d_x, d, ff, true));
+    steps
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shared_expert_bwd_impl(
     g: &Gpu,
