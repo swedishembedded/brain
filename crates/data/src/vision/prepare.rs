@@ -73,17 +73,15 @@ impl Photometric {
         let grey = rng.next_f32() < self.grayscale;
         let invert = rng.next_f32() < self.invert;
         let mean = chw.iter().sum::<f32>() / chw.len().max(1) as f32;
-        for i in 0..plane {
-            let (r, g, b) = (chw[i], chw[plane + i], chw[2 * plane + i]);
-            let y = 0.299 * r + 0.587 * g + 0.114 * b;
-            let s = if grey { 0.0 } else { sat };
-            for (c, v) in [r, g, b].into_iter().enumerate() {
-                let mut v = y + (v - y) * s;
-                v = (v - mean) * gain + mean + bias;
-                if invert {
-                    v = 1.0 - v;
-                }
-                chw[c * plane + i] = v;
+        let s = if grey { 0.0 } else { sat };
+        let (reds, rest) = chw.split_at_mut(plane);
+        let (greens, blues) = rest.split_at_mut(plane);
+        for ((r, g), b) in reds.iter_mut().zip(greens.iter_mut()).zip(blues.iter_mut()) {
+            let y = 0.299 * *r + 0.587 * *g + 0.114 * *b;
+            for v in [&mut *r, &mut *g, &mut *b] {
+                let mut out = y + (*v - y) * s;
+                out = (out - mean) * gain + mean + bias;
+                *v = if invert { 1.0 - out } else { out };
             }
         }
         if rng.next_f32() < self.blur {
@@ -91,35 +89,73 @@ impl Photometric {
             box_blur(chw, w, h, radius);
         }
         let sigma = rng.next_f32() * self.noise;
-        if sigma > 0.0 {
-            for v in chw.iter_mut() {
-                *v += sigma * rng.next_gaussian() as f32;
-            }
-        }
-        for v in chw.iter_mut() {
-            *v = v.clamp(0.0, 1.0);
-        }
+        add_noise_and_clamp(chw, sigma, rng);
     }
 }
 
+/// `chw + sigma * z` clamped to `[0, 1]`, in one pass, with `z` zero-mean and
+/// unit-variance: the sum of the eight bytes of one generator draw (an
+/// Irwin-Hall variable of eight uniforms, bounded at 4.9 sigma and within a
+/// few percent of a normal's density), centred and scaled. The augmentation
+/// touches every element of a 640 x 640 canvas, and a Box-Muller per element
+/// (a logarithm, a square root and a cosine) used to be most of an item's
+/// preparation; this is one draw and a few integer adds.
+fn add_noise_and_clamp(chw: &mut [f32], sigma: f32, rng: &mut Rng) {
+    /// The sum of eight uniform bytes has mean 8 * 127.5 and variance 8 * (256^2 - 1) / 12.
+    const MEAN: f32 = 1020.0;
+    const INV_STD: f32 = 1.0 / 209.02;
+    const LANES16: u64 = 0x00FF_00FF_00FF_00FF;
+    const LANES32: u64 = 0x0000_FFFF_0000_FFFF;
+    if sigma <= 0.0 {
+        for v in chw.iter_mut() {
+            *v = v.clamp(0.0, 1.0);
+        }
+        return;
+    }
+    let scale = sigma * INV_STD;
+    for v in chw.iter_mut() {
+        let bits = rng.next_u64();
+        let pairs = (bits & LANES16) + ((bits >> 8) & LANES16);
+        let quads = (pairs & LANES32) + ((pairs >> 16) & LANES32);
+        let sum = (quads & 0xFFFF_FFFF) + (quads >> 32);
+        *v = (*v + (sum as f32 - MEAN) * scale).clamp(0.0, 1.0);
+    }
+}
+
+/// A separable box blur of radius `r` on every plane, replicating the border
+/// (a tap outside the plane reads its edge pixel). Both passes are
+/// contiguous: the horizontal one slides a running sum along a padded row, the
+/// vertical one adds whole rows.
 fn box_blur(chw: &mut [f32], w: u32, h: u32, r: i64) {
-    let (w, h) = (w as i64, h as i64);
-    let plane = (w * h) as usize;
+    let (w, h, r) = (w as usize, h as usize, r as usize);
+    let plane = w * h;
+    let norm = 1.0 / (2 * r + 1) as f32;
+    let mut padded = vec![0.0f32; w + 2 * r];
     let mut tmp = vec![0.0f32; plane];
-    for c in 0..chw.len() / plane {
-        let p = &mut chw[c * plane..(c + 1) * plane];
-        for pass in 0..2 {
-            for y in 0..h {
-                for x in 0..w {
-                    let mut acc = 0.0;
-                    for d in -r..=r {
-                        let (xx, yy) = if pass == 0 { ((x + d).clamp(0, w - 1), y) } else { (x, (y + d).clamp(0, h - 1)) };
-                        acc += p[(yy * w + xx) as usize];
-                    }
-                    tmp[(y * w + x) as usize] = acc / (2 * r + 1) as f32;
+    for p in chw.chunks_mut(plane) {
+        for (row, out) in p.chunks(w).zip(tmp.chunks_mut(w)) {
+            padded[..r].fill(row[0]);
+            padded[r..r + w].copy_from_slice(row);
+            padded[r + w..].fill(row[w - 1]);
+            let mut acc: f32 = padded[..2 * r + 1].iter().sum();
+            out[0] = acc * norm;
+            for x in 1..w {
+                acc += padded[x + 2 * r] - padded[x - 1];
+                out[x] = acc * norm;
+            }
+        }
+        for y in 0..h {
+            let out = &mut p[y * w..(y + 1) * w];
+            out.fill(0.0);
+            for d in 0..=2 * r {
+                let yy = (y + d).saturating_sub(r).min(h - 1);
+                for (o, &v) in out.iter_mut().zip(&tmp[yy * w..(yy + 1) * w]) {
+                    *o += v;
                 }
             }
-            p.copy_from_slice(&tmp);
+            for o in out.iter_mut() {
+                *o *= norm;
+            }
         }
     }
 }
@@ -477,6 +513,39 @@ mod tests {
         let slack = line(&img, &quad, w, h, Some((&loose, &mut Rng::new(1)))).unwrap();
         assert!((0..w).all(|x| at(&slack, x, 1) < 0.6 && at(&slack, x, h - 2) < 0.6), "slack rows are not the line");
         assert!(at(&slack, w / 2, h / 2) > 0.9);
+    }
+
+    #[test]
+    fn noise_is_zero_mean_with_the_requested_deviation_and_stays_in_range() {
+        let mut chw = vec![0.5f32; 300_000];
+        add_noise_and_clamp(&mut chw, 0.04, &mut Rng::new(3));
+        let n = chw.len() as f64;
+        let mean = chw.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+        let var = chw.iter().map(|&v| (f64::from(v) - mean).powi(2)).sum::<f64>() / n;
+        assert!((mean - 0.5).abs() < 1e-3, "mean {mean}");
+        assert!((var.sqrt() - 0.04).abs() < 1e-3, "std {}", var.sqrt());
+        assert!(chw.iter().all(|v| (0.0..=1.0).contains(v)));
+        let mut edge = vec![0.999f32, 0.001];
+        add_noise_and_clamp(&mut edge, 0.5, &mut Rng::new(1));
+        assert!(edge.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn a_box_blur_replicates_the_border_and_keeps_a_flat_plane_flat() {
+        let (w, h) = (7u32, 5u32);
+        let mut flat = vec![0.25f32; (3 * w * h) as usize];
+        box_blur(&mut flat, w, h, 2);
+        assert!(flat.iter().all(|v| (v - 0.25).abs() < 1e-6));
+        // One bright column on the left edge: with the border replicated, the
+        // first pixel's window of radius 1 holds three copies of it.
+        let mut col = vec![0.0f32; (w * h) as usize];
+        for y in 0..h as usize {
+            col[y * w as usize] = 3.0;
+        }
+        box_blur(&mut col, w, h, 1);
+        assert!((col[2 * w as usize] - 3.0 * 2.0 / 3.0).abs() < 1e-5, "{}", col[2 * w as usize]);
+        assert!((col[2 * w as usize + 1] - 1.0).abs() < 1e-5);
+        assert!(col[2 * w as usize + 2].abs() < 1e-6);
     }
 
     #[test]

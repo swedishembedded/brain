@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use data::rng::Rng;
-use data::vision::{decode, line, scene, Dataset, LineAugment, Prepare, Sample, SceneAugment, Split, Stream, StreamOptions};
+use data::vision::{decode, line, scene, Dataset, LineAugment, Photometric, Prepare, Sample, SceneAugment, Split, Stream, StreamOptions};
 
 fn flag(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -53,6 +53,24 @@ fn main() {
         }
     };
 
+    if is_scene {
+        // The photometric pass on a 640 x 640 canvas, each perturbation alone.
+        let mut canvas = vec![0.5f32; 3 * 640 * 640];
+        let mut time = |name: &str, p: &Photometric| {
+            let reps = 20;
+            let t = Instant::now();
+            for k in 0..reps {
+                p.apply(&mut canvas, 640, 640, &mut Rng::new(k));
+            }
+            println!("  photometric {name}: {:.2} ms", t.elapsed().as_secs_f64() * 1e3 / reps as f64);
+        };
+        let none = Photometric::NONE;
+        time("clamp only", &none);
+        time("colour", &Photometric { brightness: 0.15, contrast: 0.35, saturation: 0.5, ..none.clone() });
+        time("noise", &Photometric { noise: 0.04, ..none.clone() });
+        time("blur (always)", &Photometric { blur: 1.0, ..none.clone() });
+    }
+
     let files: Vec<Vec<u8>> = pick.iter().map(|&i| std::fs::read(ds.samples[i].path(&ds.dir)).unwrap()).collect();
     let t = Instant::now();
     let imgs: Vec<_> = pick.iter().zip(&files).map(|(&i, b)| decode(b, &ds.samples[i]).unwrap()).collect();
@@ -62,7 +80,18 @@ fn main() {
         prepare(&ds.samples[i], img, &mut Rng::new(k as u64)).unwrap();
     }
     let prep_ms = t.elapsed().as_secs_f64() * 1e3 / pick.len() as f64;
-    println!("{kind}: decode {decode_ms:.2} ms/item, prepare {prep_ms:.2} ms/item (single thread, {} items, mean source {}x{})", pick.len(), imgs.iter().map(|i| i.width() as usize).sum::<usize>() / imgs.len(), imgs.iter().map(|i| i.height() as usize).sum::<usize>() / imgs.len());
+    // The same items without augmentation: the resample alone, so the difference is the photometric pass.
+    let t = Instant::now();
+    for (&i, img) in pick.iter().zip(&imgs) {
+        let s = &ds.samples[i];
+        if is_scene {
+            scene(img, &s.objects, 640, None).unwrap();
+        } else if let Some(o) = s.objects.iter().find(|o| o.text.is_some()) {
+            line(img, &o.corners(), 192, 48, None).unwrap();
+        }
+    }
+    let plain_ms = t.elapsed().as_secs_f64() * 1e3 / pick.len() as f64;
+    println!("{kind}: decode {decode_ms:.2} ms/item, prepare {prep_ms:.2} ms/item, of which the resample alone {plain_ms:.2} (single thread, {} items, mean source {}x{})", pick.len(), imgs.iter().map(|i| i.width() as usize).sum::<usize>() / imgs.len(), imgs.iter().map(|i| i.height() as usize).sum::<usize>() / imgs.len());
 
     let prepare: Arc<Prepare<usize>> = Arc::new(prepare);
     for workers in [1usize, 4, 8, 16] {

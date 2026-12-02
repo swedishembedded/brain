@@ -125,29 +125,53 @@ pub fn warp_chw(src: &RgbImage, out_to_src: &Homography, w: u32, h: u32, fill: [
     let plane = (w * h) as usize;
     let mut out = vec![0.0f32; 3 * plane];
     let raw = src.as_raw();
-    let px = |x: i64, y: i64, c: usize| raw[((y * sw + x) * 3) as usize + c] as f32 / 255.0;
-    for j in 0..h {
-        for i in 0..w {
-            let (sx, sy) = out_to_src.apply(i as f64 + 0.5, j as f64 + 0.5);
+    let m = &out_to_src.0;
+    // One source pixel's three bytes as floats (still in 0..=255; the blend is
+    // linear, so the 1/255 is applied once per output value).
+    let rgb = |x: i64, y: i64| {
+        let i = ((y * sw + x) * 3) as usize;
+        [f32::from(raw[i]), f32::from(raw[i + 1]), f32::from(raw[i + 2])]
+    };
+    let (reds, rest) = out.split_at_mut(plane);
+    let (greens, blues) = rest.split_at_mut(plane);
+    for j in 0..h as usize {
+        let y = j as f64 + 0.5;
+        // The row's terms of the homography, hoisted: only `i` varies below.
+        let (rx, ry, rw) = (m[1] * y + m[2], m[4] * y + m[5], m[7] * y + m[8]);
+        for i in 0..w as usize {
+            let x = i as f64 + 0.5;
+            let inv_w = 1.0 / (m[6] * x + rw);
             // Source pixel centres sit at k + 0.5; sample between them.
-            let (fx, fy) = (sx - 0.5, sy - 0.5);
-            let o = (j * w + i) as usize;
+            let (fx, fy) = ((m[0] * x + rx) * inv_w - 0.5, (m[3] * x + ry) * inv_w - 0.5);
+            let o = j * w as usize + i;
             if !(fx > -1.0 && fy > -1.0 && fx < sw as f64 && fy < sh as f64) {
-                for c in 0..3 {
-                    out[c * plane + o] = fill[c];
-                }
+                reds[o] = fill[0];
+                greens[o] = fill[1];
+                blues[o] = fill[2];
                 continue;
             }
             let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
             let (ax, ay) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
-            let cx = |x: i64| x.clamp(0, sw - 1);
-            let cy = |y: i64| y.clamp(0, sh - 1);
-            let (xa, xb, ya, yb) = (cx(x0), cx(x0 + 1), cy(y0), cy(y0 + 1));
+            let (p00, p10, p01, p11) = if x0 >= 0 && y0 >= 0 && x0 + 1 < sw && y0 + 1 < sh {
+                // Interior: the two taps of a row are adjacent pixels.
+                let i = ((y0 * sw + x0) * 3) as usize;
+                let (top, bot) = (&raw[i..i + 6], &raw[i + 3 * sw as usize..i + 3 * sw as usize + 6]);
+                let f = |s: &[u8]| [f32::from(s[0]), f32::from(s[1]), f32::from(s[2])];
+                (f(&top[..3]), f(&top[3..]), f(&bot[..3]), f(&bot[3..]))
+            } else {
+                // The border replicates its edge pixel.
+                let (xa, xb, ya, yb) = (x0.clamp(0, sw - 1), (x0 + 1).clamp(0, sw - 1), y0.clamp(0, sh - 1), (y0 + 1).clamp(0, sh - 1));
+                (rgb(xa, ya), rgb(xb, ya), rgb(xa, yb), rgb(xb, yb))
+            };
+            let mut px = [0.0f32; 3];
             for c in 0..3 {
-                let top = px(xa, ya, c) * (1.0 - ax) + px(xb, ya, c) * ax;
-                let bot = px(xa, yb, c) * (1.0 - ax) + px(xb, yb, c) * ax;
-                out[c * plane + o] = top * (1.0 - ay) + bot * ay;
+                let top = p00[c] * (1.0 - ax) + p10[c] * ax;
+                let bot = p01[c] * (1.0 - ax) + p11[c] * ax;
+                px[c] = (top * (1.0 - ay) + bot * ay) / 255.0;
             }
+            reds[o] = px[0];
+            greens[o] = px[1];
+            blues[o] = px[2];
         }
     }
     out
