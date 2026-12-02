@@ -84,8 +84,11 @@ new path's largest difference from the old (loss relative, log-probabilities abs
   computes its empty rows (row trimming needs an unweighted loss, `Qwen::needed_len`).
 - A saved state records the batch and accumulation a run was split into (`schedule_fingerprint`), so a state saved by a
   run that trained a record at a time is resumed with `micro_batch_rows(1)`, not under the card's default.
-- `ChatFullFineTune` takes the rows but defaults to one: its footprint beside the whole model has no activation
-  calibration for more. Preference, feedback and distillation lay out their own pairs and take no setting.
+- `ChatFullFineTune` takes the rows and, unset, sizes them like the adapter run: the most within the token budget whose
+  activations (`memplan::calibrated_activation_bytes`) fit the first card's free memory beside the whole model's state
+  (moments on the card or the host, as the placement chose), dividing `grad_accum`. A stream, a run with no card
+  and a resident build train a record at a time. Preference, feedback and distillation lay out their own pairs and
+  take no setting.
 
 ## Training GEMMs on a device without tensor cores
 
@@ -113,6 +116,34 @@ Open: the other trainers that build an `Ops` (qwen35, qwen35moe, inkling2, ouro,
 (`Fused::F32Fma`) and could take the handle setting instead; the split kernels reach about a third of the fused rate on
 mid-size products (shared-memory staging is not double-buffered); `f32_reg_native` binds windows at word offsets the
 device rejects (offsets must be multiples of 256 bytes), so its sliced cases fail independently of this work.
+
+## Full-weight steps
+
+A Qwen3-0.6B full-weight step (`brain finetune`, no `--lora`; 8 records of about 235 tokens, `--grad-accum 8`) took a record
+at a time while the adapter run batched its records, so every GEMM and elementwise launch of the model ran eight times with
+one record's rows. The full fine-tune now reports the same `step_work` and `work` timings in its `training.json`
+(`ChatFullFineTuneOutcome::step_work`) and takes the micro-batch rows from the card as the adapter run does.
+
+Measured on the card shared with other processes (the card ran at 100% utilisation from other sessions throughout, so
+absolute rates are a fraction of an idle P40's and run-to-run noise is large; the ratios were repeated). Seconds per step
+(forward / backward / optimizer), useful tokens per second, 2 steps:
+
+| run | forward | backward | optimizer | tokens/s |
+|---|---|---|---|---|
+| full, one record at a time | 12.5 | 5.0 | 1.2 | 99.6 |
+| full, rows from the card (8) | 4.0 | 3.3-7.1 | 4.3 (host moments) | 159.9 |
+| LoRA 16, rows from the card | 4.6 | 4.8 | 2.0 | 163.6 |
+| LoRA 16, one record at a time | 10.2 | 8.0 | 0.7 | 98.7 |
+
+The gap to the adapter run was the micro-batch layout, not a missing kernel: both builds take the fused fp32 training GEMMs
+(`Fp32Gemm::Fma`) and the optimizer update is a device or host Adam that reads no file. Disk is not in a step: a run
+writes only at its save (`/proc/<pid>/io`: 0 bytes read, no write before the save; 4.8 GB written by the save, the training
+file and then its export, each fsynced). The same save took 65 s with the output on the root overlay and 18 s plus 12 s
+for the export on the data disk. The only per-step host/device traffic of a full step is the host-moment path
+(`OptimizerState::HostOffload`, chosen when the card's free memory cannot hold the moments beside the weights and
+gradients): the gradients read to the host and the values written back, about 2.4 GB each way a step, 1.6 s and 0.4 s.
+Open: the training file written and then re-read to export the checkpoint directory is a second multi-GB write per
+version a publisher takes; a rollout stream's micro-batches still train one record each.
 
 ## Status
 

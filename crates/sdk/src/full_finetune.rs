@@ -288,21 +288,38 @@ impl ChatFullFineTune {
         self
     }
 
-    /// Records a micro-batch holds (default 1): the step's [`Self::grad_accum`] records are trained this many at a
-    /// time, each exactly as alone ([`crate::ChatFineTune::micro_batch_rows`]), at the cost of this many rows of
-    /// activation memory on top of the whole model's, which [`Self::footprint`] counts. Must divide `grad_accum`.
+    /// Records a micro-batch holds: the step's [`Self::grad_accum`] records are trained this many at a time, each
+    /// exactly as alone ([`crate::ChatFineTune::micro_batch_rows`]), at the cost of this many rows of activation
+    /// memory on top of the whole model's, which [`Self::footprint`] counts. Must divide `grad_accum`. Unset, a run
+    /// on a card takes the most rows that fit beside the model's state within a token budget and divide
+    /// `grad_accum` (a stream, and a run with no card, train one record at a time).
     pub fn micro_batch_rows(mut self, rows: u32) -> Self {
         self.micro_batch_rows = Some(rows);
         self
     }
 
-    /// How a step's records are laid out in micro-batches: the rows asked for, else one record at a time (the
-    /// activations of a full fine-tune are sized beside the whole model, which no default here second-guesses).
-    fn layout(&self) -> Result<crate::micro_batch::StepLayout> {
+    /// How a step's records are laid out in micro-batches: the rows asked for, else the most that `fit`.
+    fn layout(&self, fit: u32) -> Result<crate::micro_batch::StepLayout> {
         match self.stream {
             Some(_) => Ok(crate::micro_batch::StepLayout { rows: crate::micro_batch::stream_rows("ChatFullFineTune", self.micro_batch_rows, 1)?, micro_batches: 1 }),
-            None => crate::micro_batch::step_layout("ChatFullFineTune", self.grad_accum, self.micro_batch_rows, 1),
+            None => crate::micro_batch::step_layout("ChatFullFineTune", self.grad_accum, self.micro_batch_rows, fit),
         }
+    }
+
+    /// The rows of a micro-batch the first selected card has room for beside the whole model, for training rows of
+    /// `block` tokens: the planner's arithmetic over the card's free memory, within the token budget. One where no
+    /// card reports its free memory (a CPU run), where rows are asked for, and for a resident build, which sizes its
+    /// own state.
+    fn rows_that_fit(&self, open: &Path, block: u32, set: &gpu_core::devices::ComputeSet, precision: &model::TrainPrecision) -> Result<u32> {
+        let free = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.index).min().and_then(gpu_core::capacity::available_for);
+        let (Some(free), None, None) = (free, self.micro_batch_rows, &precision.resident) else { return Ok(1) };
+        let state_on_host = !self.opts_replicated() || matches!(optimizer_state_for(open, block, set, precision)?, model::finetune::OptimizerState::HostOffload);
+        micro_batch_rows_that_fit(open, block, precision.policy.default, state_on_host, free, crate::micro_batch::token_budget_rows(block))
+    }
+
+    /// Whether every rank holds the whole optimizer state (no sharding).
+    fn opts_replicated(&self) -> bool {
+        self.parallel.as_ref().is_none_or(|p| p.sharding() == model::zero::Sharding::Replicated)
     }
 
     /// Cut the model into exactly this many pipeline stages (default 0: one stage when a device holds it, else the
@@ -449,7 +466,7 @@ impl ChatFullFineTune {
         let chat = chat_entry(self.arch_of(&model_dir))?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
         let (footprint, _) = full_footprint(&open, block, true)?;
-        let activation_bytes = footprint.activation_bytes * u64::from(self.layout()?.rows);
+        let activation_bytes = footprint.activation_bytes * u64::from(self.layout(1)?.rows);
         let (modelled, terms) = rank_card_bytes(&footprint.trainable, activation_bytes, sharding, world, &self.run_precision()?)?;
         let device_bytes = model::memplan::train_reservation(modelled, None);
         let reason = match sharding {
@@ -513,7 +530,7 @@ impl ChatFullFineTune {
         let chat = self.chat_for(&model_dir)?;
         let policy_gradient = self.policy_gradient_for(&chat)?;
         let block = self.max_block.unwrap_or(crate::finetune::MIN_BLOCK);
-        let (_, exit_entropy) = self.plan(&chat, block, self.seed.unwrap_or_default(), policy_gradient.as_ref())?;
+        let (_, exit_entropy) = self.plan(&chat, block, self.seed.unwrap_or_default(), policy_gradient.as_ref(), 1)?;
         Ok(ChatFullFineTunePlan { arch: self.arch_of(&model_dir).to_string(), exit_entropy, block, lr: self.lr, weight_decay: self.weight_decay })
     }
 
@@ -590,14 +607,14 @@ impl ChatFullFineTune {
     /// The optimiser's validated options for rows of `block` tokens, and the exit-entropy weight they carry. A stream
     /// holds nothing to probe before it is fed (the first step's loss is the estimate) and its length is not known in
     /// advance: a short warmup, and an open-ended stream keeps its peak rate.
-    fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64, policy_gradient: Option<&PolicyGradientConfig>) -> Result<(model::FitOpts, f32)> {
+    fn plan(&self, chat: &crate::chat_trainer::ChatEntry, block: u32, seed: u64, policy_gradient: Option<&PolicyGradientConfig>, fit_rows: u32) -> Result<(model::FitOpts, f32)> {
         let precision = self.run_precision()?;
         chat.train_precision.check(&precision).map_err(|why| Error::InvalidRequest(format!("ChatFullFineTune: {why}")))?;
         let exit_entropy = exit_entropy_for(chat, self.exit_entropy, FINE_TUNE_EXIT_ENTROPY)?;
         let sharding = self.parallel.as_ref().map_or(model::zero::Sharding::Replicated, crate::DataParallel::sharding);
         // A parameter-sharded run builds its resident state over the group.
         let parameter_group = self.parallel.as_ref().filter(|p| p.sharding() == model::zero::Sharding::Parameters).map(crate::DataParallel::shard_group);
-        let layout = self.layout()?;
+        let layout = self.layout(fit_rows)?;
         let requested = model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
         let requested = match self.stream {
             Some(_) => {
@@ -711,7 +728,7 @@ impl ChatFullFineTune {
         }
 
         let seed = resolve_seed(self.seed, self.resume_state.as_deref())?;
-        let (opts, exit_entropy) = self.plan(&chat, block, seed, policy_gradient.as_ref())?;
+        let (opts, exit_entropy) = self.plan(&chat, block, seed, policy_gradient.as_ref(), self.rows_that_fit(&open, block, &set, &precision)?)?;
         let digest_clock = std::time::Instant::now();
         let base_digest = base_digest(&open)?;
         model::finetune::stage_time("sdk: digest the base weights", digest_clock);
@@ -750,6 +767,7 @@ impl ChatFullFineTune {
             steps: self.steps,
             steps_completed: trained.report.steps_completed,
             resumed_at: trained.report.resumed_at,
+            step_work: trained.step_work,
             initial_loss: Some(trained.report.initial_loss),
             final_loss: trained.report.final_loss,
             train_records: dataset_records,
@@ -767,7 +785,6 @@ impl ChatFullFineTune {
         outcome.weights_digest = trained.weights_digest;
         outcome.weights = trained.weights;
         outcome.checkpoint = trained.checkpoint;
-            step_work: trained.step_work,
 
         let record_path = out_dir.join(RECORD_FILE);
         std::fs::write(&record_path, serde_json::to_vec_pretty(&outcome.record_json(&base_id)).map_err(|e| Error::Backend(e.to_string()))?)
@@ -843,6 +860,8 @@ pub(crate) struct Versions<'a, 'b> {
 pub(crate) struct FullTrained {
     pub status: FineTuneStatus,
     pub report: model::FitReport,
+    /// What each step of this call measured, in order.
+    pub step_work: Vec<model::StepWork>,
     pub checkpoint: Option<PathBuf>,
     pub weights: Option<PathBuf>,
     pub weights_digest: Option<String>,
@@ -855,13 +874,13 @@ impl FullRun<'_> {
     /// first when there is one), then export the checkpoint directory and digest its weights. A stopped run exports
     /// nothing and leaves its state for the next call.
     pub(crate) fn train_and_export(&self, cancel: &CancelToken, on_progress: &mut dyn FnMut(&FineTuneProgress), versions: Option<Versions<'_, '_>>) -> Result<FullTrained> {
+        let mut step_work: Vec<model::StepWork> = Vec::new();
         let mut on_step = |s: &model::StepReport| {
+            step_work.push(s.work);
             on_progress(&FineTuneProgress::of(s));
             crate::data_parallel::keep_going(self.parallel, s.step, cancel)
         };
         // A version is the family's checkpoint export of the file the run saved: the same bytes, the same tier, the
-    /// What each step of this call measured, in order.
-    pub step_work: Vec<model::StepWork>,
         // same directory a finished run leaves, written under the run's own directory for the publisher to take.
         let versions_dir = self.out_dir.join(VERSIONS_DIR);
         let (mut handed, mut publisher) = (None, None);
@@ -874,9 +893,7 @@ impl FullRun<'_> {
             let snapshot = versions_dir.join(format!("step-{step}"));
             std::fs::remove_dir_all(&snapshot).ok();
             let exported = export_trained(self.chat, saved, self.tokenizer_dir, &snapshot, None, &mut || !cancel.is_cancelled());
-        let mut step_work: Vec<model::StepWork> = Vec::new();
             std::fs::remove_file(saved).ok();
-            step_work.push(s.work);
             exported.map_err(|e| std::io::Error::other(e.to_string()))?;
             (publisher.as_mut().expect("a publication has a publisher"))(step, &snapshot)
         };
@@ -979,6 +996,10 @@ pub struct ChatFullFineTuneOutcome {
     pub steps_completed: u32,
     /// The step this call continued a saved [`ChatFullFineTune::resume_state`] at, when it did.
     pub resumed_at: Option<u32>,
+    /// What each step this call trained measured: the seconds of its phases and its token accounting
+    /// ([`model::StepWork`]), in order. A resumed run reports the steps it took. The training record carries the
+    /// same, with the totals, under `step_work` and `work`.
+    pub step_work: Vec<model::StepWork>,
     /// The training loss estimated before the first step.
     pub initial_loss: Option<f32>,
     /// The last step's training loss.
@@ -996,10 +1017,6 @@ pub struct ChatFullFineTuneOutcome {
     /// The bases the weight gradients were formed in ([`ChatFullFineTune::projected_gradients`]); `None`: dense.
     pub projection: Option<model::projgrad::GradientProjection>,
     /// How a [`ChatFullFineTune::policy_gradient`] run was trained and what each step measured; `None` for a
-    /// What each step this call trained measured: the seconds of its phases and its token accounting
-    /// ([`model::StepWork`]), in order. A resumed run reports the steps it took. The training record carries the
-    /// same, with the totals, under `step_work` and `work`.
-    pub step_work: Vec<model::StepWork>,
     /// supervised run.
     pub policy_gradient: Option<PolicyGradientOutcome>,
     /// How the run was spread over ranks, cards and servers, as it ran ([`crate::ParallelReport`]).
@@ -1053,6 +1070,8 @@ impl ChatFullFineTuneOutcome {
             "replay_records": self.replay_records,
             "block": self.block,
             "lr": self.lr,
+            "step_work": crate::finetune::step_work_json(self.resumed_at.unwrap_or(0) + 1, &self.step_work),
+            "work": crate::finetune::work_json(&self.step_work),
         });
         if let (Some(fields), Some(pg)) = (record.as_object_mut(), &self.policy_gradient) {
             fields.insert("policy_gradient".into(), pg.summary_json());
@@ -1070,8 +1089,6 @@ impl ChatFullFineTuneOutcome {
 /// included when the checkpoint's config names its depth and width. No selected card (a CPU run) is not checked.
 pub(crate) fn plan_before_load(open: &Path, block: u32, set: &gpu_core::devices::ComputeSet) -> Result<()> {
     let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
-            "step_work": crate::finetune::step_work_json(self.resumed_at.unwrap_or(0) + 1, &self.step_work),
-            "work": crate::finetune::work_json(&self.step_work),
     if cards.is_empty() {
         return Ok(());
     }
@@ -1236,14 +1253,34 @@ fn optimizer_state_for(open: &Path, block: u32, set: &gpu_core::devices::Compute
     Ok(if fits { OptimizerState::Device } else { OptimizerState::HostOffload })
 }
 
-/// Whether a full fine-tune of `open` at `block` tokens fits a card with `free` bytes with the AdamW moments beside the
-/// weights and gradients: the planner's arithmetic with no lever pulled.
-fn state_fits_on_device(open: &Path, block: u32, precision: model::memplan::ParamPrecision, free: u64) -> Result<bool> {
+/// Whether a full fine-tune of `open` over `tokens` tokens of activations fits a card with `free` bytes, the AdamW
+/// moments on the host or beside the weights and gradients: the planner's arithmetic with no lever pulled.
+fn fits_on_device(open: &Path, tokens: u32, precision: model::memplan::ParamPrecision, state_on_host: bool, free: u64) -> Result<bool> {
     use model::memplan::{plan, training_demands, Authorized, Capacity};
-    let (footprint, _) = full_footprint(open, block, false)?;
+    let (footprint, _) = full_footprint(open, tokens, state_on_host)?;
     let footprint = model::memplan::TrainingFootprint { precision, ..footprint };
     let demands = training_demands(&footprint).map_err(|e| Error::Backend(e.to_string()))?;
     Ok(plan(&demands, Capacity { device_bytes: free, host_bytes: u64::MAX }, &Authorized::none()).is_ok())
+}
+
+/// Whether the moments fit beside the weights and gradients of a card with `free` bytes.
+fn state_fits_on_device(open: &Path, block: u32, precision: model::memplan::ParamPrecision, free: u64) -> Result<bool> {
+    fits_on_device(open, block, precision, false, free)
+}
+
+/// The most records of `block` tokens (at most `cap`, at least one) a micro-batch can hold on a card with `free` bytes:
+/// the whole model's state, with the moments on the host or on the card, plus the activations of that many rows.
+fn micro_batch_rows_that_fit(open: &Path, block: u32, precision: model::memplan::ParamPrecision, state_on_host: bool, free: u64, cap: u32) -> Result<u32> {
+    let failure = std::cell::RefCell::new(None);
+    let fits = |rows: u32| match fits_on_device(open, block.saturating_mul(rows), precision, state_on_host, free) {
+        Ok(fit) => fit,
+        Err(e) => {
+            failure.borrow_mut().get_or_insert(e);
+            false
+        }
+    };
+    let rows = model::memplan::largest_fitting(1, cap, fits).unwrap_or(1);
+    failure.into_inner().map_or(Ok(rows), Err)
 }
 
 pub(crate) fn chat_entry(arch: &str) -> Result<crate::chat_trainer::ChatEntry> {
@@ -1312,7 +1349,7 @@ pub(crate) fn exit_entropy_for(chat: &crate::chat_trainer::ChatEntry, asked: Opt
 mod tests {
     use model::memplan::ParamPrecision;
 
-    use super::{pick_sharding, plan_on_cards, rank_card_bytes, state_fits_on_device, Sharding};
+    use super::{micro_batch_rows_that_fit, pick_sharding, plan_on_cards, rank_card_bytes, state_fits_on_device, Sharding};
 
     /// A `transformers` checkpoint directory: weights with no embedded config, and the config beside them.
     fn hf_dir(tag: &str) -> std::path::PathBuf {
@@ -1331,6 +1368,21 @@ mod tests {
         plan_on_cards(&dir, 64, &[1 << 40]).expect("a checkpoint directory fits a large card");
         let refused = plan_on_cards(&dir, 64, &[1024]).expect_err("nothing fits a 1 KiB card");
         assert!(refused.to_string().contains("refusing to load"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A default micro-batch holds as many rows as the card's room beside the whole model allows, within the cap and
+    /// never fewer than one.
+    #[test]
+    fn a_default_micro_batch_is_the_rows_the_card_has_room_for() {
+        let dir = hf_dir("rows");
+        let numel = 2 * 64 * 32u64;
+        let rows = |free: u64, cap: u32| micro_batch_rows_that_fit(&dir, 64, ParamPrecision::FP32, true, free, cap).unwrap();
+        assert_eq!(rows(1 << 40, 8), 8, "a large card takes the cap");
+        assert_eq!(rows(1 << 40, 1), 1);
+        assert_eq!(rows(8 * numel, 8), 1, "a card without room for the model's state is not asked for more than one row");
+        let (tight, roomy) = (rows(16 * numel + (1 << 10), 1 << 20), rows(1 << 30, 1 << 20));
+        assert!(tight == 1 && 1 < roomy && roomy < 1 << 20, "rows grow with the room until the activations fill it: {tight} then {roomy}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
