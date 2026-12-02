@@ -1521,13 +1521,21 @@ impl<M: Model> Objective<M> for ExternalPolicyGradient {
         // measured around each forward and backward, as supervised training measures them.
         let clock = std::time::Instant::now();
         let drawn: Vec<Vec<Option<usize>>> = (0..k.max(1)).map(|_| self.draw()).collect();
+        // A micro-batch of several rows is computed to its longest row: the step's records share one by length.
+        let drawn = if drawn.len() > 1 && self.batch_cfg.batch_size > 1 {
+            let picks: Vec<Option<usize>> = drawn.concat();
+            let length = |pick: Option<usize>| pick.map_or(0, |e| self.rows.ends[e] - self.rows.starts[e]);
+            data::packing::group_by_length(&picks, length, self.batch_cfg.batch_size)
+        } else {
+            drawn
+        };
         // `prepare` checked that the model can be scored under every policy the run names.
         self.ensure_scored(model, &drawn.concat()).expect("Objective::prepare checked the scoring policies");
         let laid: Vec<Laid> = drawn.iter().map(|picks| self.lay_out(picks)).collect();
         let supervised: usize = laid.iter().map(|l| l.targets.iter().filter(|&&t| t != IGNORE).count()).sum();
         let useful = laid.iter().flat_map(|l| l.picks.iter().flatten()).map(|&e| (self.rows.ends[e] - self.rows.starts[e]).min(self.batch_cfg.block_size) as u64).sum();
         let mut work = StepWork { useful_tokens: useful, supervised_positions: supervised as u64, prepare_secs: clock.elapsed().as_secs_f64(), ..StepWork::default() };
-        let denominator = self.cfg.loss.loss_agg.denominator(self.batch_cfg.batch_size, supervised, laid.len());
+        let denominator = self.denominator(supervised, laid.len());
         let spec = self.spec();
         let mut loss = 0.0;
         let mut finite = true;

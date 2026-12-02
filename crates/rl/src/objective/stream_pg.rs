@@ -563,8 +563,9 @@ impl StreamedPolicyGradient {
     /// The row's tokens and targets, behaviour and advantage per position, for `examples` laid out `batch_size` a batch.
     fn lay_out(&self, examples: &[&StreamExample], block: usize) -> Vec<Laid> {
         let cfg = BatchConfig { batch_size: self.batch_size, block_size: block, ..BatchConfig::default() };
-        examples
-            .chunks(self.batch_size)
+        // A micro-batch of several rows is computed to its longest row: the step's records share one by length.
+        data::packing::group_by_length(examples, |e| e.ids.len(), self.batch_size)
+            .iter()
             .map(|rows| {
                 let mut ids = Vec::new();
                 let mut mask = Vec::new();

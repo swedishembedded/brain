@@ -120,6 +120,16 @@ impl RowPacker {
     }
 }
 
+/// Cut `items` (the examples one optimiser step trains) into micro-batches of `rows`, longest first, so the rows of a
+/// micro-batch have nearly one length and the padding up to the longest costs little. Ties keep their draw order. Which
+/// examples share a micro-batch changes nothing a step computes beyond the order its sums are taken in: the step trains
+/// the same examples.
+pub fn group_by_length<T: Copy>(items: &[T], len_of: impl Fn(T) -> usize, rows: usize) -> Vec<Vec<T>> {
+    let mut sorted = items.to_vec();
+    sorted.sort_by_key(|&item| std::cmp::Reverse(len_of(item)));
+    sorted.chunks(rows.max(1)).map(<[T]>::to_vec).collect()
+}
+
 /// Each token's position inside its document - 0 where a document starts (a change of segment id, or a row start),
 /// one more on each following token - after checking `segments` is a valid packed batch of rows of `row_len` tokens.
 pub fn document_positions(segments: &[u32], row_len: usize) -> Result<Vec<u32>, PackingError> {
@@ -158,5 +168,14 @@ mod tests {
         assert_eq!(document_positions(&[0, 0, 1], 2), Err(PackingError::Shape { tokens: 3, row_len: 2 }));
         assert_eq!(document_positions(&[], 0), Err(PackingError::Shape { tokens: 0, row_len: 0 }));
         assert_eq!(document_positions(&[0, 1, 0, 2], 4), Err(PackingError::Decreasing { row: 0, at: 2, previous: 1, id: 0 }));
+    }
+
+    #[test]
+    fn a_steps_examples_are_grouped_longest_first_and_ties_keep_their_order() {
+        let len = |e: usize| [5, 9, 5, 2, 9, 7][e];
+        let groups = group_by_length(&[0, 1, 2, 3, 4, 5], len, 4);
+        assert_eq!(groups, vec![vec![1, 4, 5, 0], vec![2, 3]], "longest first, equal lengths in draw order, the last group the remainder");
+        assert_eq!(group_by_length(&[3usize, 0], len, 1), vec![vec![0], vec![3]]);
+        assert!(group_by_length::<usize>(&[], len, 4).is_empty());
     }
 }

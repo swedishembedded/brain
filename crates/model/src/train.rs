@@ -970,6 +970,7 @@ impl<M: Model> Objective<M> for CausalLm {
         // backward passes are measured around each call.
         let clock = std::time::Instant::now();
         let drawn: Vec<Drawn> = (0..k).map(|_| self.draw(rng)).collect();
+        let drawn = self.regrouped_by_length(drawn);
         let targets: Vec<Vec<u32>> = drawn.iter().map(|d| targets_to_u32(&d.y)).collect();
         let mut work = StepWork { useful_tokens: drawn.iter().map(|d| d.useful_tokens).sum(), supervised_positions: targets.iter().flatten().filter(|&&t| t != IGNORE).count() as u64, ..StepWork::default() };
         let mean_supervised = work.supervised_positions as f32 / k.max(1) as f32;
@@ -1176,6 +1177,30 @@ impl CausalLm {
         // A window drawn from a token stream is all real tokens: the stream has
         // no record boundary to pad at.
         Drawn { useful_tokens: x.len() as u64, x, y, picks, weights, segments: None }
+    }
+
+    /// The step's examples laid out again in micro-batches of similar length ([`data::packing::group_by_length`]): a
+    /// micro-batch of several rows is computed to its longest row, so records of one length share one. The examples
+    /// are the step's, drawn in the order they always were; only which of them share a micro-batch changes. A step
+    /// that is one micro-batch, a batch of one row, packed rows and a plain token stream (which has no examples to
+    /// regroup) are left as drawn.
+    fn regrouped_by_length(&self, drawn: Vec<Drawn>) -> Vec<Drawn> {
+        let rows = self.batch_cfg.batch_size;
+        if drawn.len() < 2 || rows < 2 || self.packer.is_some() {
+            return drawn;
+        }
+        let picks: Vec<Option<usize>> = drawn.iter().flat_map(|d| d.picks.iter().copied()).collect();
+        let Some(lengths) = self.train.example_lengths(&picks).filter(|_| picks.iter().all(Option::is_some)) else {
+            return drawn;
+        };
+        let at: Vec<usize> = (0..picks.len()).collect();
+        data::packing::group_by_length(&at, |i| lengths[i], rows)
+            .into_iter()
+            .map(|group| {
+                let picks: Vec<Option<usize>> = group.iter().map(|&i| picks[i]).collect();
+                self.draw_examples(&picks).expect("the examples of a drawn batch index the dataset they were drawn from")
+            })
+            .collect()
     }
 
     /// The example batch `picks` names, with the number of its rows' own tokens.
