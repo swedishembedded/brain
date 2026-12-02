@@ -33,6 +33,11 @@
   models (capture, gradient check, an edit that holds), not yet on released
   checkpoints.
 \item \textbf{bf16-held bases.} Holding a base's untouched weights in bf16
-  lets an 8-billion-parameter model be edited on one card; the edit's quality
-  on such a base is the subject of a registered run, not yet measured.
+  lets an 8-billion-parameter model be edited on one card; this is measured on
+  one such model, once (\cref{sec:eval-pending}).
+\item \textbf{Preserved text the base writes.} Without a preserved-text file
+  the base writes a few thousand tokens, fewer than a wide projection's input
+  is wide; the moment is then singular and the solve relies on a grown ridge
+  (stated in each solve's diagnostics). A caller's file of tens of thousands of
+  tokens avoids this.
 \end{itemize}

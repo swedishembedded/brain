@@ -182,6 +182,13 @@ checkpoint served by the Qwen3 trainer, each edited with no preserved text
 given (the base writes its own), and an 8-billion-parameter Llama held in bf16
 with its edited projections in fp32. A row that says registered is not yet
 measured; a measured row is one run of the six facts or the synthetic set.
+The 8-billion-parameter Llama, its fp32 weights too large for one card, was
+edited with its untouched weights held in bf16: efficacy \ArchLlamaEightEfficacy{},
+paraphrases \ArchLlamaEightParaphrase{} and \ArchLlamaEightKept{} of the
+neighbourhood facts kept (largest movement \ArchLlamaEightMaxShift{} nats), the
+same after bf16 rounding (\ArchLlamaEightEfficacyBf{}). Its target search took
+\ArchLlamaEightSearch{} and its solves \ArchLlamaEightSolve{}, the solves now
+as costly as the search because each layer's input is far wider.
 
 \begin{table}[t]
 \centering\small
