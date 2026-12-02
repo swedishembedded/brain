@@ -33,7 +33,7 @@ A **capability** is one such thing a model can do, together with a description o
 In brain the descriptor is `ActionSpec` in `crates/capability/src/lib.rs`: `ParamSpec` for a scalar parameter with the types `Str`, `Int`, `Float`, `Bool` and `Enum` (one of a fixed set of texts), `BlobSpec` for a binary input or output with its `Media` kind, and `Manifest` for the list of actions under a model's name. Every one of them serializes to JSON (JavaScript Object Notation, the text format of RFC 8259), so a host that has never seen the model can discover it at run time. Here is the action used as the running example of this chapter, a hypothetical image model's `paint`:
 
 <!-- worked: capabilities_and_apis.spec_table -->
-The action `paint` of a hypothetical model. Ranges are inclusive. A param marked `from $VAR` is filled from that environment variable of the machine that runs the action when the caller gives none; a host-resolved param is answered by the host in some other way. The last column says whether a remote caller is shown the param: the served view of an action is its spec without the params marked no. Input blobs: `init` (image, optional). Output blobs: `image` (image).
+The action `paint` of a hypothetical model. Ranges are inclusive. A host-resolved param is answered by the machine that runs the action: its provider resolves the file when the caller gives none. The last column says whether a remote caller is shown the param: the served view of an action is its spec without the params marked no. Input blobs: `init` (image, optional). Output blobs: `image` (image).
 
 | param | type | required | default | range | host | in the served view |
 |---|---|---|---|---|---|---|
@@ -42,18 +42,18 @@ The action `paint` of a hypothetical model. Ranges are inclusive. A param marked
 | `guidance` | float | no | `3.5` | [0, 30] |  | yes |
 | `style` | enum: photo, sketch | no | `"photo"` |  |  | yes |
 | `seed` | int | no |  | [0, ] |  | yes |
-| `weights` | str | yes |  |  | from \$BRAIN_TOY_WEIGHTS | no |
+| `weights` | str | no |  |  | host-resolved | no |
 | `adapter` | str | no |  |  | host-resolved | no |
 <!-- /worked -->
 
 A description is only worth having if every call is held to it, and that is the job of validation. The rule `ActionSpec::validate` applies is short enough to state completely, and the order of its checks matters, because the first check that fails names the refusal:
 
 1. Every param the caller named must be declared; the first undeclared name, in byte order of the names, is refused as unknown.
-2. For each declared param in the order of the spec: if the caller gave a value, a text longer than 16,777,216 bytes is refused, then the value's type is checked (an `Int` must be a JSON integer, so `2.0` is not one; a `Float` accepts any JSON number; an `Enum` must be one of its texts), then a number is compared with the inclusive range. If the caller gave no value, the param is filled from the serving machine's environment when it declares a variable and that variable is set to a non-empty text, else from its default, and otherwise a required param is refused as missing.
+2. For each declared param in the order of the spec: if the caller gave a value, a text longer than 16,777,216 bytes is refused, then the value's type is checked (an `Int` must be a JSON integer, so `2.0` is not one; a `Float` accepts any JSON number; an `Enum` must be one of its texts), then a number is compared with the inclusive range. If the caller gave no value, the param is filled from its default, and otherwise a required param is refused as missing.
 3. Every declared input blob that the caller gave must have the declared medium, and a required one must be given.
 4. Every blob the caller gave must be declared.
 
-The result of a call that passes is the normalized call, with every default written in, so that the action never has to decide what a missing value means. Within one run of `validate` a default is never range-checked: it is the action's own value, and a test over the whole catalog (`every_default_lies_within_its_declared_range` in `crates/catalog/src/lib.rs`) checks once that each one lies inside its range. (`validate_served`, below, runs `validate` twice, so the defaults that its first run wrote into the call are checked in its second run as if the caller had given them, type and range included; that costs nothing while the catalog test holds, and would refuse a default outside its range.) The pseudocode of the rule uses a few helpers. `Value` is a JSON value; `kind(v)` is `"int"` for a JSON integer, `"float"` for any other JSON number, `"bool"`, `"text"` or `"other"`; `number(v)` is a number as a `real`; `json(v)` is the compact JSON text of `v`; `type_ok(p, v)` is the type rule of step 2; and `missing_message(spec, p)` is the refusal of step 2's last case, which for a param with a variable names the variable (the exact texts are in the table that follows).
+The result of a call that passes is the normalized call, with every default written in, so that the action never has to decide what a missing value means. Within one run of `validate` a default is never range-checked: it is the action's own value, and a test over the whole catalog (`every_default_lies_within_its_declared_range` in `crates/catalog/src/lib.rs`) checks once that each one lies inside its range. (`validate_served`, below, runs `validate` twice, so the defaults that its first run wrote into the call are checked in its second run as if the caller had given them, type and range included; that costs nothing while the catalog test holds, and would refuse a default outside its range.) The pseudocode of the rule uses a few helpers. `Value` is a JSON value; `kind(v)` is `"int"` for a JSON integer, `"float"` for any other JSON number, `"bool"`, `"text"` or `"other"`; `number(v)` is a number as a `real`; `json(v)` is the compact JSON text of `v`; `type_ok(p, v)` is the type rule of step 2; and `missing_message(spec, p)` is the refusal of step 2's last case (the exact texts are in the table that follows).
 
 ```text
 record ParamSpec:
@@ -64,8 +64,7 @@ record ParamSpec:
     default: optional Value
     lo: optional real             # inclusive range
     hi: optional real
-    host_env: optional text       # the variable the serving machine answers from
-    host_resolved: bool           # answered by the serving machine in another way
+    host_resolved: bool           # answered by the serving machine, never by a remote caller
 
 record BlobSpec:
     name: text
@@ -77,8 +76,8 @@ record ActionSpec:
     params: list<ParamSpec>
     inputs: list<BlobSpec>
 
-function validate(spec: ActionSpec, params: map<text, Value>, blobs: map<text, text>,
-                  env: map<text, text>) -> (bool, map<text, Value>, text):
+function validate(spec: ActionSpec, params: map<text, Value>, blobs: map<text, text>)
+        -> (bool, map<text, Value>, text):
     for k in keys(params):
         if not any([p.name == k for p in spec.params]):
             return (false, params, "unknown param '" + k + "' for action '" + spec.name + "'")
@@ -96,10 +95,7 @@ function validate(spec: ActionSpec, params: map<text, Value>, blobs: map<text, t
                 if p.hi is present and number(v) > p.hi:
                     return (false, params, "param '" + p.name + "' must be at most " + p.hi + " (got " + json(v) + ")")
         else:
-            h = get(env, p.host_env, "") if p.host_env is present else ""
-            if h != "":
-                out[p.name] = h
-            else if p.default is present:
+            if p.default is present:
                 out[p.name] = p.default
             else if p.required:
                 return (false, params, missing_message(spec, p))
@@ -117,27 +113,25 @@ function validate(spec: ActionSpec, params: map<text, Value>, blobs: map<text, t
 A bound written into the refusal is printed as the engine prints a 64-bit float, with no fraction when it is whole (`1`, `30`, `0.5`). Ten local calls and four served ones, a served call being one from a caller off the serving machine:
 
 <!-- worked: capabilities_and_apis.validate_table -->
-Each call is validated against `paint` by the local rule (`validate`, for a caller on the machine that holds the weights) or the served rule (`validate_served`, for every caller over a network or a bus). `BRAIN_TOY_WEIGHTS`, when set, is `/models/toy.safetensors`. Params print as JSON with the keys sorted and a space after each comma and colon; the first failing check names the refusal.
+Each call is validated against `paint` by the local rule (`validate`, for a caller on the machine that holds the weights) or the served rule (`validate_served`, for every caller over a network or a bus). Params print as JSON with the keys sorted and a space after each comma and colon; the first failing check names the refusal.
 
-| call | rule | params | blobs | variable | result |
-|---:|---|---|---|---|---|
-| 1 | local | {"prompt": "a cat"} | none | set | accepted: {"guidance": 3.5, "prompt": "a cat", "steps": 8, "style": "photo", "weights": "/models/toy.safetensors"} |
-| 2 | local | {"prompt": "a cat"} | none | unset | refused: action 'paint' needs 'weights', which this machine has not configured: set \$BRAIN_TOY_WEIGHTS (or pass 'weights' explicitly) |
-| 3 | local | {"prompt": "a cat", "steps": 0} | none | set | refused: param 'steps' must be at least 1 (got 0) |
-| 4 | local | {"prompt": "a cat", "steps": 2.0} | none | set | refused: param 'steps' must be int (got 2.0) |
-| 5 | local | {"guidance": 30, "prompt": "a cat"} | none | set | accepted: {"guidance": 30, "prompt": "a cat", "steps": 8, "style": "photo", "weights": "/models/toy.safetensors"} |
-| 6 | local | {"prompt": "a cat", "style": "oil"} | none | set | refused: param 'style' must be enum (got "oil") |
-| 7 | local | {"colour": "red", "prompt": "a cat", "zoom": 2} | none | set | refused: unknown param 'colour' for action 'paint' |
-| 8 | local | {} | none | set | refused: missing required param 'prompt' for action 'paint' |
-| 9 | local | {"prompt": "a cat"} | `init` (mask) | set | refused: input 'init' expects image but got mask |
-| 10 | local | {"prompt": "a cat", "weights": "/etc/passwd"} | none | set | accepted: {"guidance": 3.5, "prompt": "a cat", "steps": 8, "style": "photo", "weights": "/etc/passwd"} |
-| 11 | served | {"prompt": "a cat"} | none | set | accepted: {"guidance": 3.5, "prompt": "a cat", "steps": 8, "style": "photo", "weights": "/models/toy.safetensors"} |
-| 12 | served | {"prompt": "a cat", "weights": "/etc/passwd"} | none | set | refused: unknown param 'weights' for action 'paint' |
-| 13 | served | {"adapter": "/srv/a.safetensors", "prompt": "a cat"} | none | set | refused: unknown param 'adapter' for action 'paint' |
-| 14 | served | {"prompt": "a cat"} | none | unset | refused: action 'paint' needs 'weights', which this machine has not configured: set \$BRAIN_TOY_WEIGHTS (or pass 'weights' explicitly) |
+| call | rule | params | blobs | result |
+|---:|---|---|---|---|
+| 1 | local | {"prompt": "a cat"} | none | accepted: {"guidance": 3.5, "prompt": "a cat", "steps": 8, "style": "photo"} |
+| 2 | local | {"prompt": "a cat", "steps": 0} | none | refused: param 'steps' must be at least 1 (got 0) |
+| 3 | local | {"prompt": "a cat", "steps": 2.0} | none | refused: param 'steps' must be int (got 2.0) |
+| 4 | local | {"guidance": 30, "prompt": "a cat"} | none | accepted: {"guidance": 30, "prompt": "a cat", "steps": 8, "style": "photo"} |
+| 5 | local | {"prompt": "a cat", "style": "oil"} | none | refused: param 'style' must be enum (got "oil") |
+| 6 | local | {"colour": "red", "prompt": "a cat", "zoom": 2} | none | refused: unknown param 'colour' for action 'paint' |
+| 7 | local | {} | none | refused: missing required param 'prompt' for action 'paint' |
+| 8 | local | {"prompt": "a cat"} | `init` (mask) | refused: input 'init' expects image but got mask |
+| 9 | local | {"prompt": "a cat", "weights": "/srv/toy.safetensors"} | none | accepted: {"guidance": 3.5, "prompt": "a cat", "steps": 8, "style": "photo", "weights": "/srv/toy.safetensors"} |
+| 10 | served | {"prompt": "a cat"} | none | accepted: {"guidance": 3.5, "prompt": "a cat", "steps": 8, "style": "photo"} |
+| 11 | served | {"prompt": "a cat", "weights": "/etc/passwd"} | none | refused: unknown param 'weights' for action 'paint' |
+| 12 | served | {"adapter": "/srv/a.safetensors", "prompt": "a cat"} | none | refused: unknown param 'adapter' for action 'paint' |
 <!-- /worked -->
 
-Call 1 is the ordinary case: the caller names a prompt, and the normalized call that the action receives has the steps, the guidance and the style filled from their defaults and the checkpoint filled from the machine's variable. Calls 3 to 6 test the checks on a value the caller gave. A step count of 0 is outside `[1, 1000]`; `2.0` is a number but not an integer, so it is refused as a type error and never reaches the range check; a guidance of 30 is accepted because the range is inclusive; and `oil` is not one of the style's two texts. Call 7 has two unknown names and is refused for `colour`, the first in byte order. Call 8 names nothing and is refused for `prompt`, the first required param in the spec's order. Call 9 sends a mask where an image is declared.
+Call 1 is the ordinary case: the caller names a prompt, and the normalized call that the action receives has the steps, the guidance and the style filled from their defaults; the checkpoint is left for the provider to resolve. Calls 2 to 5 test the checks on a value the caller gave. A step count of 0 is outside `[1, 1000]`; `2.0` is a number but not an integer, so it is refused as a type error and never reaches the range check; a guidance of 30 is accepted because the range is inclusive; and `oil` is not one of the style's two texts. Call 6 has two unknown names and is refused for `colour`, the first in byte order. Call 7 names nothing and is refused for `prompt`, the first required param in the spec's order. Call 8 sends a mask where an image is declared.
 
 The ceilings themselves are shared. A number a caller sets sizes the work a call does (tokens to generate, pixels to render, denoising steps), and if each model picked its own ceiling for a param of the same meaning, "how much may a caller ask for" would be decided once per model. `crates/capability/src/bounds.rs` holds one ceiling per meaning instead: 262,144 tokens for a generation (`TOKENS`), 8,192 pixels for one side of a rendered image (`SIDE_PX`), 1,000 denoising steps (`DENOISE_STEPS`), 2,048 frames of a clip (`VIDEO_FRAMES`), and ten more; a param that means what another model's means uses the same constant, and `crates/catalog/tests/it/served_bounds.rs` fails on any served number param that declares no ceiling. A bound on the size of a request is also a bound on the work the server can be made to do, which is the subject of [Security of Machine Learning Services](07-security.md).
 
@@ -145,29 +139,29 @@ The ceilings themselves are shared. A number a caller sets sizes the work a call
 
 Look again at the `weights` param of `paint`. A checkpoint path is a perfectly good input for someone sitting at the machine that holds the weights. For a caller anywhere else it is a question with no correct answer: the caller does not share the serving machine's filesystem, a scheduler placing work on a machine it has never seen cannot know its directory layout, and a graph editor in a browser has no filesystem at all. Worse, a server that accepts a path from a remote caller lets that caller point the model at any file the server can read.
 
-So a description needs a second fact about each param: whether the caller may set it at all. In brain a param that only the serving machine can answer is marked in one of two ways. `ParamSpec::host_env("BRAIN_...")` says that the machine publishes the answer in that environment variable, and validation fills it from there when the caller gives none (step 2 of the rule). `ParamSpec::host_resolved()` says the machine answers it some other way, typically by resolving the model store, and validation does not fill it; the provider supplies its own value. Both kinds are removed by a projection, `ActionSpec::for_serving` and `Manifest::for_serving`, which keeps every other param unchanged. The served view of `paint` is the spec with its last two rows gone, and the served check is validation run twice:
+So a description needs a second fact about each param: whether the caller may set it at all. In brain a param that only the serving machine can answer is marked `ParamSpec::host_resolved()`: the machine answers it, typically by resolving the model store, and validation does not fill it; the provider supplies its own value when a call gives none. Such params are removed by a projection, `ActionSpec::for_serving` and `Manifest::for_serving`, which keeps every other param unchanged. The served view of `paint` is the spec with its last two rows gone, and the served check is validation run twice:
 
 ```text
 function for_serving(spec: ActionSpec) -> ActionSpec:
     kept = []
     for p in spec.params:
-        if not (p.host_env is present) and not p.host_resolved:
+        if not p.host_resolved:
             append p to kept
     return ActionSpec(spec.name, kept, spec.inputs)
 
-function validate_served(spec: ActionSpec, params: map<text, Value>, blobs: map<text, text>,
-                         env: map<text, text>) -> (bool, map<text, Value>, text):
-    (ok, out, why) = validate(for_serving(spec), params, blobs, env)
+function validate_served(spec: ActionSpec, params: map<text, Value>, blobs: map<text, text>)
+        -> (bool, map<text, Value>, text):
+    (ok, out, why) = validate(for_serving(spec), params, blobs)
     if not ok:
         return (false, out, why)
-    return validate(spec, out, blobs, env)
+    return validate(spec, out, blobs)
 ```
 
-The first pass is against the served view (the spec as a remote caller sees it, which is what the last column of the spec table of `paint` marked), so a host-only param that a remote caller names is simply unknown: call 12 of the table names `weights` and is refused before anything else happens, and call 13 is refused for `adapter`. The second pass is against the full spec, which is where the host fills in its own answers: call 11 comes out exactly as call 1 did, with the checkpoint taken from the variable. Call 14 shows why the refusal for a missing host answer names the variable and not the param: on the served path there is no param the caller could have forgotten, and the message has to say which setting of the machine is missing. Call 10 is the local view of call 12: a caller standing on the serving machine may name a checkpoint, and an explicit value wins over the variable.
+The first pass is against the served view (the spec as a remote caller sees it, which is what the last column of the spec table of `paint` marked), so a host-only param that a remote caller names is simply unknown: call 11 of the table names `weights` and is refused before anything else happens, and call 12 is refused for `adapter`. The second pass is against the full spec, which checks every value the first pass wrote in: call 10 comes out exactly as call 1 did, and the provider resolves the checkpoint itself. Call 9 is the local view of call 11: a caller standing on the serving machine may name a checkpoint.
 
-The order of the two passes is the point. Validating against the full spec alone would accept call 12; validating against the served view alone would leave call 11 without its checkpoint. Neither pass alone gives the right answers in both cases.
+The order of the two passes is the point. Validating against the full spec alone would accept call 11; the served view alone never checks what its own defaults wrote against the declarations a remote caller cannot see. Neither pass alone gives the right answers in both cases.
 
-The history of this mechanism is a lesson in where a rule should live. Until September 2026 thirteen models took their checkpoint location as an ordinary param, so every surface derived from their manifests advertised a required "path to a checkpoint" field to callers who could never fill it, and commit `edc7e0026` (4 September 2026) replaced the convention with the declaration: `host_env`, the fill in `validate` and the `for_serving` projection, with catalog tests in both directions (no served manifest carries a host-resolved param, and the projection removes nothing else). A month later commit `8bd620c45` (7 October 2026) found what the projection had not covered. Several models still took a file as a plain text param (an adapter to load, a dataset folder to read, a place to write a training result, a still frame to start a clip from), and the bus surface had used neither the projection nor a served check: its message says that D-Bus "had accepted and advertised every host-resolved param, `weights` included". The commit marked those params `host_resolved`, added `validate_served` as the one off-machine check, and made the bus list served manifests and refuse a host-only param in `Run`, `Subscribe` and `Plan`; `served_invocation` in `crates/dbus/src/service.rs` calls it. Its test, `crates/catalog/tests/it/served_paths.rs`, does not trust the declarations: it reads every catalog manifest and fails on any served text param whose name or help says path, file, folder or directory. The general lesson is that two surfaces with two copies of a security check have one check that is wrong.
+The history of this mechanism is a lesson in where a rule should live. Until September 2026 thirteen models took their checkpoint location as an ordinary param, so every surface derived from their manifests advertised a required "path to a checkpoint" field to callers who could never fill it, and commit `edc7e0026` (4 September 2026) replaced the convention with the declaration: `host_env`, the fill in `validate` and the `for_serving` projection, with catalog tests in both directions (no served manifest carries a host-resolved param, and the projection removes nothing else). A month later commit `8bd620c45` (7 October 2026) found what the projection had not covered. Several models still took a file as a plain text param (an adapter to load, a dataset folder to read, a place to write a training result, a still frame to start a clip from), and the bus surface had used neither the projection nor a served check: its message says that D-Bus "had accepted and advertised every host-resolved param, `weights` included". The commit marked those params `host_resolved`, added `validate_served` as the one off-machine check, and made the bus list served manifests and refuse a host-only param in `Run`, `Subscribe` and `Plan`; `served_invocation` in `crates/dbus/src/service.rs` calls it. Its test, `crates/catalog/tests/it/served_paths.rs`, does not trust the declarations: it reads every catalog manifest and fails on any served text param whose name or help says path, file, folder or directory. The environment fill went later: every host-only param is now `host_resolved` and answered by its provider, so validation reads no variable of the machine at all. The general lesson is that two surfaces with two copies of a security check have one check that is wrong.
 
 ## A provider, a registry, and a model that must outlive a bad request
 
@@ -469,7 +463,7 @@ The limits of these interfaces are part of their contract. A manifest does not s
 
 ## Check your understanding
 
-1. A colleague validates a remote call against the full spec only, arguing that "the variable fills `weights` anyway". Using calls 11 and 12 of the validation table, say what goes wrong and what the served check does instead.
+1. A colleague validates a remote call against the full spec only, arguing that "the provider resolves `weights` anyway". Using calls 10 and 11 of the validation table, say what goes wrong and what the served check does instead.
 2. A spec declares `steps` as `Int` with range `[1, 1000]` and no default. Predict the outcome of a call that gives `steps` as `1000`, as `1000.0`, and not at all.
 3. Someone proposes making `MockProvider` stop polling cancellation, since "it finishes in microseconds anyway". What would a client's tests no longer be able to show?
 4. Find the error: "Because every route submits to the same executor, a request over the bus and a request over HTTP for the same model are run in the order they arrived, one after the other."
@@ -516,8 +510,8 @@ The limits of these interfaces are part of their contract. A manifest does not s
 
 **Check your understanding.**
 
-1. Against the full spec alone, call 12 is accepted with `weights` set to `/etc/passwd`, as call 10 is locally, so a remote caller points the model at a file of the server. The served check validates against the served view first, where `weights` is not declared, and refuses it as an unknown param; only a call that passes is validated against the full spec, where the variable fills `weights`, as in call 11.
-2. `1000` is accepted (the range is inclusive). `1000.0` is refused as a type error, since a JSON number with a fraction is not an integer, before the range is checked. Absent, with no default and no variable, it is accepted only if the param is not required; a required one is refused as missing.
+1. Against the full spec alone, call 11 is accepted with `weights` set to `/etc/passwd`, as call 9 is locally, so a remote caller points the model at a file of the server. The served check validates against the served view first, where `weights` is not declared, and refuses it as an unknown param; only a call that passes is validated against the full spec, and the provider resolves `weights` itself, as in call 10.
+2. `1000` is accepted (the range is inclusive). `1000.0` is refused as a type error, since a JSON number with a fraction is not an integer, before the range is checked. Absent, with no default, it is accepted only if the param is not required; a required one is refused as missing.
 3. That a client handles progress and cancellation: the stand-in ticks three steps and polls before each and after the last, so a test can cancel mid-run and expect the exact text `cancelled`. A stand-in that never polled would let a client that ignores cancellation pass its tests.
 4. The shared executor batches continuously: requests for the same model join the running batch at its next step, whatever surface they came from; they are not run one after the other in arrival order. (A model that cannot batch serializes its calls behind its lock, but that is the model's limit, not the surface's.)
 5. Yes: the rule needs only the name `embed` and a `text` param. A call to the route sends `text` and no blob, so validation refuses it for the missing required input `image`. The rule is a necessary condition for a route to work, not a guarantee.

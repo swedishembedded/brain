@@ -32,9 +32,9 @@ FD_BLOB_BYTES = 256 << 20               # the largest input descriptor the bus s
 
 # ------------------------------------------------------------------ the schema and its validation
 
-def _p(name, ty, required=False, default=None, lo=None, hi=None, values=None, host_env=None, host_resolved=False, help=""):
+def _p(name, ty, required=False, default=None, lo=None, hi=None, values=None, host_resolved=False, help=""):
     return {"name": name, "ty": ty, "required": required, "default": default, "min": lo, "max": hi, "values": values,
-            "host_env": host_env, "host_resolved": host_resolved, "help": help}
+            "host_resolved": host_resolved, "help": help}
 
 
 def _b(name, media, required=False):
@@ -42,8 +42,8 @@ def _b(name, media, required=False):
 
 
 def paint_spec():
-    """The action of the validation example: one of every kind of param, a host-configured checkpoint and an optional
-    input image."""
+    """The action of the validation example: one of every kind of param, a checkpoint and an adapter only the host
+    answers, and an optional input image."""
     return {
         "name": "paint",
         "params": [
@@ -52,7 +52,7 @@ def paint_spec():
             _p("guidance", "float", default=3.5, lo=0, hi=30, help="guidance scale"),
             _p("style", "enum", default="photo", values=["photo", "sketch"], help="rendering style"),
             _p("seed", "int", lo=0, help="seed; drawn when absent"),
-            _p("weights", "str", required=True, host_env="BRAIN_TOY_WEIGHTS", help="checkpoint file"),
+            _p("weights", "str", host_resolved=True, help="checkpoint file"),
             _p("adapter", "str", host_resolved=True, help="adapter file"),
         ],
         "inputs": [_b("init", "image")],
@@ -94,7 +94,7 @@ def _type_ok(p, v):
             "enum": k == "text" and v in (p["values"] or [])}[p["ty"]]
 
 
-def validate(spec, params, blobs, env):
+def validate(spec, params, blobs):
     """The validation rule of the chapter. Returns (True, normalized params) or (False, error text)."""
     name = spec["name"]
     known = [p["name"] for p in spec["params"]]
@@ -115,15 +115,9 @@ def validate(spec, params, blobs, env):
                 if p["max"] is not None and v > p["max"]:
                     return False, f"param '{p['name']}' must be at most {_rf(p['max'])} (got {_js(v)})"
         else:
-            hv = env.get(p["host_env"], "") if p["host_env"] else ""
-            if hv:
-                out[p["name"]] = hv
-            elif p["default"] is not None:
+            if p["default"] is not None:
                 out[p["name"]] = p["default"]
             elif p["required"]:
-                if p["host_env"]:
-                    return False, (f"action '{name}' needs '{p['name']}', which this machine has not configured: "
-                                   f"set ${p['host_env']} (or pass '{p['name']}' explicitly)")
                 return False, f"missing required param '{p['name']}' for action '{name}'"
     for b in spec["inputs"]:
         if b["name"] in blobs:
@@ -139,15 +133,15 @@ def validate(spec, params, blobs, env):
 
 def for_serving(spec):
     s = dict(spec)
-    s["params"] = [p for p in spec["params"] if p["host_env"] is None and not p["host_resolved"]]
+    s["params"] = [p for p in spec["params"] if not p["host_resolved"]]
     return s
 
 
-def validate_served(spec, params, blobs, env):
-    ok, r = validate(for_serving(spec), params, blobs, env)
+def validate_served(spec, params, blobs):
+    ok, r = validate(for_serving(spec), params, blobs)
     if not ok:
         return ok, r
-    return validate(spec, r, blobs, env)
+    return validate(spec, r, blobs)
 
 
 def spec_table():
@@ -155,49 +149,45 @@ def spec_table():
     rows = []
     for p in s["params"]:
         rng = "" if p["min"] is None and p["max"] is None else f"[{'' if p['min'] is None else _rf(p['min'])}, {'' if p['max'] is None else _rf(p['max'])}]"
-        host = f"from \\${p['host_env']}" if p["host_env"] else ("host-resolved" if p["host_resolved"] else "")
+        host = "host-resolved" if p["host_resolved"] else ""
         ty = p["ty"] if p["ty"] != "enum" else "enum: " + ", ".join(p["values"])
-        served = "no" if (p["host_env"] or p["host_resolved"]) else "yes"
+        served = "no" if p["host_resolved"] else "yes"
         rows.append([f"`{p['name']}`", ty, "yes" if p["required"] else "no", "" if p["default"] is None else f"`{_js(p['default'])}`",
                      rng, host, served])
-    return ("The action `paint` of a hypothetical model. Ranges are inclusive. A param marked `from $VAR` is filled from that "
-            "environment variable of the machine that runs the action when the caller gives none; a host-resolved param "
-            "is answered by the host in some other way. The last column says whether a remote caller is shown the param: the served "
+    return ("The action `paint` of a hypothetical model. Ranges are inclusive. A host-resolved param is answered by the "
+            "machine that runs the action: its provider resolves the file when the caller gives none. The last column says whether a remote caller is shown the param: the served "
             "view of an action is its spec without the params marked no. Input blobs: `init` (image, optional). Output blobs: `image` (image).\n\n"
             + _table(["param", "type", "required", "default", "range", "host", "in the served view"], rows, "lllllll"))
 
 
 def validate_table():
     s = paint_spec()
-    env_set = {"BRAIN_TOY_WEIGHTS": "/models/toy.safetensors"}
     cases = [
-        ("local", {"prompt": "a cat"}, {}, env_set),
-        ("local", {"prompt": "a cat"}, {}, {}),
-        ("local", {"prompt": "a cat", "steps": 0}, {}, env_set),
-        ("local", {"prompt": "a cat", "steps": 2.0}, {}, env_set),
-        ("local", {"prompt": "a cat", "guidance": 30}, {}, env_set),
-        ("local", {"prompt": "a cat", "style": "oil"}, {}, env_set),
-        ("local", {"prompt": "a cat", "colour": "red", "zoom": 2}, {}, env_set),
-        ("local", {}, {}, env_set),
-        ("local", {"prompt": "a cat"}, {"init": "mask"}, env_set),
-        ("local", {"prompt": "a cat", "weights": "/etc/passwd"}, {}, env_set),
-        ("served", {"prompt": "a cat"}, {}, env_set),
-        ("served", {"prompt": "a cat", "weights": "/etc/passwd"}, {}, env_set),
-        ("served", {"prompt": "a cat", "adapter": "/srv/a.safetensors"}, {}, env_set),
-        ("served", {"prompt": "a cat"}, {}, {}),
+        ("local", {"prompt": "a cat"}, {}),
+        ("local", {"prompt": "a cat", "steps": 0}, {}),
+        ("local", {"prompt": "a cat", "steps": 2.0}, {}),
+        ("local", {"prompt": "a cat", "guidance": 30}, {}),
+        ("local", {"prompt": "a cat", "style": "oil"}, {}),
+        ("local", {"prompt": "a cat", "colour": "red", "zoom": 2}, {}),
+        ("local", {}, {}),
+        ("local", {"prompt": "a cat"}, {"init": "mask"}),
+        ("local", {"prompt": "a cat", "weights": "/srv/toy.safetensors"}, {}),
+        ("served", {"prompt": "a cat"}, {}),
+        ("served", {"prompt": "a cat", "weights": "/etc/passwd"}, {}),
+        ("served", {"prompt": "a cat", "adapter": "/srv/a.safetensors"}, {}),
     ]
     rows = []
-    for i, (where, params, blobs, env) in enumerate(cases, start=1):
+    for i, (where, params, blobs) in enumerate(cases, start=1):
         f = validate if where == "local" else validate_served
-        ok, r = f(s, params, blobs, env)
+        ok, r = f(s, params, blobs)
         res = f"accepted: {_jsp(r)}" if ok else "refused: " + r.replace("$", "\\$")
         bl = ", ".join(f"`{k}` ({v})" for k, v in sorted(blobs.items())) or "none"
-        rows.append([str(i), where, _jsp(params), bl, "set" if env else "unset", res])
+        rows.append([str(i), where, _jsp(params), bl, res])
     return ("Each call is validated against `paint` by the local rule (`validate`, for a caller on the machine that holds the "
             "weights) or the served rule (`validate_served`, for every caller over a network or a bus). "
-            "`BRAIN_TOY_WEIGHTS`, when set, is `/models/toy.safetensors`. Params print as JSON with the keys sorted and a "
-            "space after each comma and colon; the first failing check names the refusal.\n\n"
-            + _table(["call", "rule", "params", "blobs", "variable", "result"], rows, "rlllll"))
+            "Params print as JSON with the keys sorted and a space after each comma and colon; the first failing check names "
+            "the refusal.\n\n"
+            + _table(["call", "rule", "params", "blobs", "result"], rows, "rllll"))
 
 
 # ------------------------------------------------------------------ counting surfaces
@@ -669,7 +659,7 @@ def flags_from_spec():
         if err:
             rows.append([f"`{' '.join(argv)}`", f"refused while parsing: {err}", "2"])
             continue
-        ok, r = validate(s, params, {n: blob_media[n] for n, _ in inputs}, {})
+        ok, r = validate(s, params, {n: blob_media[n] for n, _ in inputs})
         if not ok:
             rows.append([f"`{' '.join(argv)}`", f"parsed; refused by the action's validation: {r}", "2"])
             continue
