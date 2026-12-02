@@ -165,7 +165,43 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   | same, LFU (63.1 GiB cache: the held blocks count as free) | 0.80 -> 0.80 | 2.32 -> 0.59 | 72.5 GiB |
   A planned step now reads 1.2 GB of missed experts (about 0.45 s at 2.5-3 GB/s); its compute is about 80 ms of
   kernels and 50 ms of launches and allocations. Host peak RSS 5.5-6.0 GiB.
-- Next: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
+- DS-37 done (GPU ladder rung 2, one node): the whole model expert-parallel over the 4 A100s of one node
+  (`deepseek41::ep`, `Model::set_expert_parallel`, `tests/it/forward_ep.rs`: one process per card under a job plan,
+  NCCL device collectives). The routed experts of every layer are split over the ranks in contiguous ranges, each
+  rank's share proportional to the device bytes it has for experts (its measured free memory, less dense layers and head
+  where it runs a sequence; `ExpertPlacement::proportional`); the arrangement is priced by `model::plan::plan_moe` on the
+  measured cluster (free memory, roofline, the group's all-reduce latency and bandwidth) filtered to what the forward
+  executes (`tp = pp = cp = 1`, one expert group over every rank). Each rank keeps its own experts in its expert cache as
+  stored (`Model::preload_experts`, budget = free memory less the measured working set) and streams the rest through it.
+  Per MoE layer: the (row, expert) pair counts summed across the group (one small all-reduce), the pairs' token rows and
+  (expert, weight) sent with `all_to_all_v` on the device, each rank's experts run over its received rows grouped by
+  expert (routing weight before `w2`), outputs returned the same way and summed per row in ascending expert order, the
+  one-device order; the expert products are chosen as one device chooses them for that sequence (stored GEMV in a
+  one-row call, decoded f32 otherwise), so the MoE output is the one-device one. A rank without a sequence only serves
+  experts (`Model::serve_experts`, a per-call header carries rows and numerics); the head is uploaded on first use.
+  Engram tables stay on the host. No new kernel (the gathers and the combine are `rows_gather_weighted`).
+  Placement: 15,360 experts of 18.8 MB, 268.9 GiB stored; dense layers 6.9 GiB + head 2.1 GiB per replica; 68.7 GiB
+  available per card after the runtime, so the planner's arrangement (dp 4, ep 4, 76.6 GiB a rank) does not fit and the
+  placement keeps what fits: one sequence on rank 0 (dense only there) holds 3,414 + 3 x 3,871 = 15,027 experts on the
+  devices (97.8 %); one sequence per rank (dense everywhere) 4 x 3,413 = 13,652 (88.9 %). Parity (one sequence, rank 0,
+  same test and gates as DS-34..36 on the same model with its experts resident): fp32 router rows 2 of 1,000 (the exact
+  ties), quant 315 of 1,000 (reference against itself 315), greedy 6 of 7, every family within the envelope: the same
+  figures as one device. Measured (quant, no taps; preload of a rank's ~60-68 GiB from Lustre 18-24 s in parallel):
+  | run | prefill s/token | decode s/token | decode tokens/s | exchange share of decode | card peak | host peak RSS |
+  |---|---|---|---|---|---|---|
+  | one A100, planned cache (DS-36) | 0.77 | 0.61 | 1.6 | - | 65.1 GiB | 6.0 GiB |
+  | 4 ranks, 1 sequence (30 steps) | 0.153 | 0.210 | 4.8 | 5 % | 70.2 GiB rank 0, 67.9 others | 8.8 GiB rank 0, 0.9-1.6 others |
+  | 4 ranks, 4 sequences, one per rank (30 steps) | 0.275 per rank (4 x 19 tokens in 5.2 s) | 0.456 a step | 8.8 | 12-18 % | 70.2 GiB | 7.3-8.9 GiB |
+  Expert reads in the timed runs: 0 on rank 0 and 26-46 per serving rank over 31 calls (one sequence), 2-8 per rank (four
+  sequences). The group's link measured 181-188 GB/s bus bandwidth, 58-64 us per device all-reduce. Serving ranks spend
+  about 90 % of a call waiting in the exchange for rank 0's dense layers. The exchange share is host time inside the
+  collectives including waits for the slowest rank, an upper bound. The working set a driving rank measures (peak less
+  live after its first call) reads 0.01 GiB because the blocks the forward holds freed count as live; the card peak stayed
+  9 GiB below the card. A batch is one sequence per rank: the forward takes one sequence per call, so batches of 8 or 32
+  are not measurable yet.
+- Next: expert parallelism: several sequences per rank (a batched forward), dense layers placed by the planner rather
+  than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
+  layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
   served trace, pinned staging for the missed experts' copies (`Gpu::upload_handle`), the prefill's products (19 rows:
   decode + f32 GEMM), the VL scenario (vision tower and
   aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head (`mtp.*`, spec goldens
