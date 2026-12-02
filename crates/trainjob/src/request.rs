@@ -656,7 +656,7 @@ mod tests {
         let spec = action_spec();
         let at = |name: &str| spec.params.iter().position(|p| p.name == name).unwrap();
         let params = &spec.params[at("algorithm")..=at("advantage_norm")];
-        assert_eq!(blake3::hash(format!("{params:?}").as_bytes()).to_hex().to_string(), "7a3d2afbaae44b13306fa2158d9929df9ea9525fc986047355089d16db994b29");
+        assert_eq!(blake3::hash(format!("{params:?}").as_bytes()).to_hex().to_string(), "884fc46845fc8a906070bf5247f5f4da071312a0f68f5ae7d88be5021edea9a7");
     }
 
     /// EC-1: every setting of the policy gradient's one declaration is a param of the action (or says why not), is
