@@ -115,3 +115,23 @@ fn the_gradient_is_the_derivative_of_the_weighted_scaled_loss_through_a_chunked_
         assert!((numeric - norm2).abs() < 0.15 * norm2, "{name}: finite difference {numeric} vs |g|^2 {norm2}");
     }
 }
+
+/// A batch computed only through its last scored position reports every row's log-probabilities at that row's own
+/// positions: two rows holding the same short sequence score the same, and neither reads the uncomputed rest of the
+/// block as a certain token.
+#[brain_testutil::test]
+fn every_row_of_a_trimmed_batch_scores_its_own_positions() {
+    const SCORED: usize = 20;
+    let init = weights(&config(), 0.3);
+    let m = Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), config(), 2, LONG as u32, &init, &TrainOpts::default());
+    let (x, y) = batch_of(LONG);
+    let row = |v: &[u32], fill: u32| -> Vec<u32> { v[..SCORED].iter().copied().chain(std::iter::repeat_n(fill, LONG - SCORED)).collect() };
+    let (tokens, targets) = ([row(&x, 0), row(&x, 0)].concat(), [row(&y, model::IGNORE), row(&y, model::IGNORE)].concat());
+    m.set_batch(&tokens, &targets);
+    m.forward();
+    let lp = m.batch_token_logprobs();
+    let (first, second) = (&lp[..SCORED], &lp[LONG..LONG + SCORED]);
+    assert!(first.iter().all(|&v| v < 0.0), "the first row's scored tokens: {first:?}");
+    assert_eq!(first, second, "the second row scores the same sequence the same");
+    assert!(m.batch_token_argmax().is_none_or(|ids| ids[..SCORED] == ids[LONG..LONG + SCORED]));
+}

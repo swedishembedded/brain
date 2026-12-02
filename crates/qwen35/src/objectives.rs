@@ -114,6 +114,15 @@ impl Qwen35 {
         self.unpad_wide(padded, 1)
     }
 
+    /// A batch buffer read back over the computed run only (`b` rows of [`Self::run_len`] positions, `width` values
+    /// each, packed one after another) laid out at the build's full block, the positions past each row's run filled
+    /// with `fill`: the padded layout [`Self::unpad_wide`] reads. A trimmed run packs its rows at the run's stride, so
+    /// widening the buffer as a whole would put every row after the first at the wrong offset.
+    fn widen_run<T: Copy>(&self, computed: &[T], fill: T, width: usize) -> Vec<T> {
+        let (run, block) = (self.run_len() as usize * width, self.t as usize * width);
+        computed.chunks(run).flat_map(|row| row.iter().copied().chain(std::iter::repeat_n(fill, block - run))).collect()
+    }
+
     /// [`Self::unpad`] of a buffer with `width` values per position.
     fn unpad_wide<T: Copy>(&self, padded: &[T], width: usize) -> Vec<T> {
         let (tu, tp) = (self.t_user as usize * width, self.t as usize * width);
@@ -192,9 +201,8 @@ impl Qwen35 {
         let a = self.objectives.argmax.as_ref()?;
         // Same layout as `batch_token_logprobs`: only the computed prefix holds
         // fresh ids, and the rest of the row was never forwarded.
-        let mut ids: Vec<u32> = self.gpu.read(&a.ids, (self.b * self.run_len()) as usize).into_iter().map(|v| v as u32).collect();
-        ids.resize((self.b * self.t) as usize, 0);
-        Some(self.unpad(&ids))
+        let ids: Vec<u32> = self.gpu.read(&a.ids, (self.b * self.run_len()) as usize).into_iter().map(|v| v as u32).collect();
+        Some(self.unpad(&self.widen_run(&ids, 0, 1)))
     }
 }
 
@@ -215,9 +223,8 @@ impl TokenObjectives for Qwen35 {
 
     fn batch_token_logprobs(&self) -> Vec<f32> {
         // Only the batch's computed prefix holds fresh values; the rest of the row is unsupervised.
-        let mut nll = self.gpu.read(&self.ce_buf, (self.b * self.run_len()) as usize);
-        nll.resize((self.b * self.t) as usize, 0.0);
-        self.unpad(&nll).into_iter().map(|l| -l).collect()
+        let nll = self.gpu.read(&self.ce_buf, (self.b * self.run_len()) as usize);
+        self.unpad(&self.widen_run(&nll, 0.0, 1)).into_iter().map(|l| -l).collect()
     }
 
     fn set_loss_weights(&self, weights: &[f32]) {
@@ -258,9 +265,8 @@ impl TokenObjectives for Qwen35 {
     fn batch_sparse_target_logprobs(&self) -> Option<Vec<f32>> {
         let t = self.objectives.sparse.as_ref()?;
         let k = t.k() as usize;
-        let mut lps = t.read_logprobs(&self.gpu, self.b * self.run_len());
-        lps.resize((self.b * self.t) as usize * k, 0.0);
-        Some(self.unpad_wide(&lps, k))
+        let lps = t.read_logprobs(&self.gpu, self.b * self.run_len());
+        Some(self.unpad_wide(&self.widen_run(&lps, 0.0, k), k))
     }
 
     fn set_logit_scale(&mut self, scale: f32) {
