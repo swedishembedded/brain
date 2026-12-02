@@ -341,10 +341,14 @@ pub fn expert_fwd_glu_weight_first(
             GluProj::Up => (w.up_w.expect("checked"), w.gate_off),
             GluProj::Down => (w.down_w, w.down_off),
         };
-        g.step(ids.linear_gated, &[x, wt, gate, out], &[m, k, n, e, e_idx, off], m * n)
+        vec![g.step(ids.linear_gated, &[x, wt, gate, out], &[m, k, n, e, e_idx, off], m * n)]
     };
     expert_fwd_glu_weight_first_by(g, ids, add_inplace, glu, spec, shape, x, gate, scratch, hw, acc, e_idx, accumulate, down_quant, &mut lin)
 }
+
+/// A caller's product for one projection of an expert: `product(proj, x, out, k, n)` records `out [rows, n] = x [rows,
+/// k] @ W_proj^T` as one or more steps ([`expert_fwd_glu_weight_first_by`], `moe::shared_expert_fwd_glu_by`).
+pub type GluProduct<'a> = dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Vec<Step> + 'a;
 
 /// A projection of one expert: the fused gate/up, the gate, the up or the down projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,7 +361,7 @@ pub enum GluProj {
 
 /// [`expert_fwd_glu_weight_first`] with its projections made by `product(proj, x, out, k, n)` (`out [rows, n] = x
 /// [rows, k] @ W_proj^T` of this expert), so a caller holding the expert's weights in a stored format runs them through
-/// the product that reads that format. `product` must write a row the expert is not routed to as 0, or be called only for
+/// the product that reads that format (one or more steps). `product` must write a row the expert is not routed to as 0, or be called only for
 /// rows routed to it (a one-row decode step running only its selected experts): the gated linear's contract.
 #[allow(clippy::too_many_arguments)]
 pub fn expert_fwd_glu_weight_first_by(
@@ -375,15 +379,15 @@ pub fn expert_fwd_glu_weight_first_by(
     e_idx: u32,
     accumulate: bool,
     down_quant: Option<crate::act_quant::FakeQuant>,
-    product: &mut dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Step,
+    product: &mut GluProduct<'_>,
 ) -> Vec<Step> {
     let (m, d, ff, e) = (shape.rows, shape.d_model, shape.moe_ff, shape.n_experts);
     let mut steps = Vec::with_capacity(6);
     if spec.is_fused() {
-        steps.push(product(GluProj::GateUp, x, scratch.gate_up, d, 2 * ff));
+        steps.extend(product(GluProj::GateUp, x, scratch.gate_up, d, 2 * ff));
     } else {
-        steps.push(product(GluProj::Gate, x, scratch.gate_up, d, ff));
-        steps.push(product(GluProj::Up, x, scratch.up.expect("GluScratch::up is required for the Separate layout"), d, ff));
+        steps.extend(product(GluProj::Gate, x, scratch.gate_up, d, ff));
+        steps.extend(product(GluProj::Up, x, scratch.up.expect("GluScratch::up is required for the Separate layout"), d, ff));
     }
     steps.push(glu_act_step(g, glu, spec, m, ff, scratch.gate_up, scratch.up, scratch.h));
     // hw[row, :] = gate[row, e] * h[row, :]  (scale_add with accumulate = 0 is the row scale)
@@ -396,10 +400,10 @@ pub fn expert_fwd_glu_weight_first_by(
         None => hw,
     };
     if accumulate {
-        steps.push(product(GluProj::Down, hw, scratch.expert_out, ff, d));
+        steps.extend(product(GluProj::Down, hw, scratch.expert_out, ff, d));
         steps.push(g.step(add_inplace, &[acc, scratch.expert_out], &[m * d], m * d));
     } else {
-        steps.push(product(GluProj::Down, hw, acc, ff, d));
+        steps.extend(product(GluProj::Down, hw, acc, ff, d));
     }
     steps
 }

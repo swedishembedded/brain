@@ -1585,7 +1585,7 @@ fn shared_expert_fwd_impl(
             GluProj::Up => up_w,
             GluProj::Down => down_w,
         };
-        mm(xin, w, o, k, n)
+        vec![mm(xin, w, o, k, n)]
     };
     let shared_gate = shared_gate_w.map(|w| mm(x, w, scratch.gate_logits, d_model, 1));
     shared_expert_steps(g, ids, act, rows, d_model, shared_ff, x, shared_gate, scratch, acc, out, down_quant, &mut product)
@@ -1608,7 +1608,7 @@ pub fn shared_expert_fwd_glu_by(
     acc: &DeviceBuffer,
     out: &DeviceBuffer,
     down_quant: Option<crate::act_quant::FakeQuant>,
-    product: &mut dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Step,
+    product: &mut crate::glu::GluProduct<'_>,
 ) -> Vec<Step> {
     assert!(!spec.is_fused(), "shared_expert_fwd_glu_by: the shared expert has separate gate and up projections (GluLayout::Separate)");
     shared_expert_steps(g, ids, Some((glu, spec)), rows, d_model, shared_ff, x, None, scratch, acc, out, down_quant, product)
@@ -1630,16 +1630,14 @@ fn shared_expert_steps(
     acc: &DeviceBuffer,
     out: &DeviceBuffer,
     down_quant: Option<crate::act_quant::FakeQuant>,
-    product: &mut dyn FnMut(GluProj, &DeviceBuffer, &DeviceBuffer, u32, u32) -> Step,
+    product: &mut crate::glu::GluProduct<'_>,
 ) -> Vec<Step> {
-    let mut steps = vec![
-        product(GluProj::Gate, x, scratch.gate_pre, d_model, shared_ff),
-        product(GluProj::Up, x, scratch.up, d_model, shared_ff),
-        match act {
-            None => g.step(ids.silu_mul, &[scratch.gate_pre, scratch.up, scratch.h], &[rows * shared_ff], rows * shared_ff),
-            Some((glu, spec)) => glu_act_step(g, glu, spec, rows, shared_ff, scratch.gate_pre, Some(scratch.up), scratch.h),
-        },
-    ];
+    let mut steps = product(GluProj::Gate, x, scratch.gate_pre, d_model, shared_ff);
+    steps.extend(product(GluProj::Up, x, scratch.up, d_model, shared_ff));
+    steps.push(match act {
+        None => g.step(ids.silu_mul, &[scratch.gate_pre, scratch.up, scratch.h], &[rows * shared_ff], rows * shared_ff),
+        Some((glu, spec)) => glu_act_step(g, glu, spec, rows, shared_ff, scratch.gate_pre, Some(scratch.up), scratch.h),
+    });
     let down_in = match down_quant {
         Some(fq) => {
             steps.push(crate::act_quant::fake_quant_step(g, fq, scratch.h, scratch.gate_pre, rows, shared_ff).expect("down_quant: act_quant::KERNELS registered"));
@@ -1647,7 +1645,7 @@ fn shared_expert_steps(
         }
         None => scratch.h,
     };
-    steps.push(product(GluProj::Down, down_in, scratch.mlp_out, shared_ff, d_model));
+    steps.extend(product(GluProj::Down, down_in, scratch.mlp_out, shared_ff, d_model));
     match shared_gate {
         Some(gate_step) => {
             steps.push(gate_step);
