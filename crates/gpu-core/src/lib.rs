@@ -295,6 +295,11 @@ pub use tune::cache_dir;
 /// Name the workspace's cache directory ([`cache_dir`]), from the CLI's `--cache-dir`.
 #[cfg(not(target_arch = "wasm32"))]
 pub use backend_api::set_cache_dir;
+/// The backends' build-time options, set by the application before it builds a device: range-checked kernels
+/// (`--checked-kernels`), the graphics API's validation (`--gpu-validation`) and the CPU backend's native fast paths (`--no-cpu-fast-paths`).
+#[cfg(not(target_arch = "wasm32"))]
+pub use backend_api::{checked_kernels, cpu_fast_paths, set_checked_kernels, set_cpu_fast_paths};
+pub use backend_api::{gpu_validation, set_gpu_validation, GpuValidation};
 
 /// The device's own measured roofline - the denominator every "% of peak"
 /// claim in this engine divides by, so that claim is about the device that ran.

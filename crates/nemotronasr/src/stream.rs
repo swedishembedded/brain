@@ -9,7 +9,7 @@
 //! not an approximation here — pushing samples incrementally with per-layer caches
 //! computes **the same** pooler frames and tokens as the offline `transcribe` over
 //! the whole utterance: bit-for-bit when the backend's kernel selection is
-//! shape-invariant (`BRAIN_NO_FASTCONV=1`), and within the CPU conv fast path's
+//! shape-invariant (the CPU fast paths off), and within the CPU conv fast path's
 //! documented ≤1-ulp reassociation tolerance otherwise — the token sequence is
 //! asserted identical either way (tests below):
 //!
@@ -695,7 +695,7 @@ mod tests {
 
     /// Streaming (ragged mel pushes + flush) must equal the offline whole-utterance
     /// forward: the token sequence exactly, and every pooler value bit-for-bit under
-    /// BRAIN_NO_FASTCONV=1 (shape-invariant kernels) / within ulp-tolerance otherwise.
+    /// the CPU fast paths are off (shape-invariant kernels) / within ulp-tolerance otherwise.
     #[test]
     fn streaming_matches_offline() {
         let cfg = tiny_cfg();
@@ -728,11 +728,11 @@ mod tests {
         got.extend(enc.stream_finish_mel(&mut st, t));
 
         assert_eq!(st.pooler_log.len(), valid as usize * dh, "streamed pooler row count");
-        // With BRAIN_NO_FASTCONV=1 the backend's kernel choice is shape-invariant and
+        // With the CPU fast paths off the backend's kernel choice is shape-invariant and
         // the poolers are bit-identical; with the AVX2 conv fast path on, its
         // documented "<=1 ulp reassociation" applies per slab shape, so streamed
         // slabs may differ from the offline whole-utterance slab by a few ulp.
-        let exact = std::env::var("BRAIN_NO_FASTCONV").map(|v| v != "0").unwrap_or(false);
+        let exact = !gpu_core::cpu_fast_paths();
         let tol = if exact { 0.0 } else { 1e-5 };
         let mut maxd = 0.0f32;
         for (idx, (a, b)) in st.pooler_log.iter().zip(&pooler[..valid as usize * dh]).enumerate() {

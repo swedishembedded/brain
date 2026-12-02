@@ -10,6 +10,7 @@
 mod binding_offset_alignment;
 mod checked_dispatch;
 mod conv_batch;
+mod fast_paths;
 mod global_pool;
 mod host_gemm;
 mod matmul_family_native_fastpath;

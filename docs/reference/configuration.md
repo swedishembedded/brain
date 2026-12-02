@@ -40,9 +40,7 @@ the flag that replaced it, and has no effect in the environment.
 | --- | --- | --- |
 | `BRAIN_DEVICE` | for programs with no CLI in the loop (test binaries): the schedulable compute set (`cpu`, `gpu`, `npu`, `gpu0`, `gpu,cpu`, …); same values as `--device`; a value that does not resolve on the machine stops the program, naming it. The `brain` CLI ignores it (and says so); pass `--device` | all detected devices |
 | `BRAIN_BACKEND` | for programs with no CLI in the loop: how the selected hardware is driven: `wgpu`, `vulkan`, `cuda` or `cpu`; same values as `--backend`, which the `brain` CLI takes instead. `cuda` needs a GPU in the device set; an unknown or unrunnable backend stops the program, naming it, rather than falling back | chosen from the hardware: `cuda` where every card is NVIDIA's and CUDA can run (driver plus NVRTC or the ahead-of-time kernels), `wgpu` on any other GPU, else `cpu`; `brain devices` prints the choice and why |
-| `BRAIN_VK_DEVICE` | forces a specific Vulkan physical-device index, overriding brain's discrete-GPU-first ranking | automatic ranking |
 | `BRAIN_SPLAT_PROFILE` | set (any value) to print `splat fit`'s per-stage timing breakdown | off |
-| `BRAIN_GPU_NO_READ_STAGING_REUSE` | `1` makes every device-to-host readback allocate its own staging buffer instead of reusing the device's, trading throughput for a smaller resident host footprint | off (the buffer is reused) |
 
 The Qwen3-TTS placement, streaming and diagnostics variables (`BRAIN_QWEN3TTS_TALKER`,
 `BRAIN_QWEN3TTS_MTP`, `BRAIN_QWEN3TTS_CODEC`, `BRAIN_QWEN3TTS_STREAM_CHUNK`,
@@ -90,17 +88,13 @@ table over its kernels.
 
 ### Backend workarounds & debugging
 
-Most users never need these - they exist for GPU-driver quirks and profiling.
+Most users never need these - they exist for GPU-driver quirks and profiling. Each is a flag of the `brain` command.
 
-| Variable | Meaning | Default |
+| Flag | Meaning | Default |
 | --- | --- | --- |
-| `BRAIN_VK_SERIAL` | forces one-dispatch-at-a-time submission on the native-Vulkan backend; works around a hang on some Intel integrated-GPU drivers | auto-detected by vendor |
-| `BRAIN_VK_NO_SERIAL` | forces the opposite of `BRAIN_VK_SERIAL` even on a vendor that's normally auto-serialized | unset |
-| `BRAIN_VK_VALIDATE` | enables Vulkan validation layers on the native-Vulkan backend | off |
-| `BRAIN_GPU_GL` | forces the OpenGL backend instead of Vulkan (wgpu) | off |
-| `BRAIN_GPU_VALIDATION` | enables wgpu debug/validation instance flags | off |
-| `BRAIN_GPU_CHECKED` | enables extra wgpu-side checked-mode assertions | off |
-| `BRAIN_GPU_MEM_PERF` | switches wgpu's memory allocator to its performance-hint mode | off |
+| `--gpu-validation off\|on\|gpu` | turns on the graphics API's validation layers when the first GPU device is built: `on` adds synchronisation checks, `gpu` also GPU-assisted shader checks (native-Vulkan backend) | `off` |
+| `--checked-kernels` | range-checks every storage access of the wgpu, Vulkan and CPU kernels; a fault names the kernel and the binding | off (the CPU backend checks in debug builds) |
+| `--no-cpu-fast-paths` | the CPU backend keeps every kernel on the WGSL JIT, whose arithmetic does not depend on the dispatch shape, instead of its native SIMD routes | native routes where the host has a vector tier |
 
 **NPU capability boundary.** brain can run a subset of models on an Intel NPU
 through a separate export -> compile -> run path (ONNX export, OpenVINO

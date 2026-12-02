@@ -2178,7 +2178,7 @@ static CHECKED_KERNELS: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// Ask the backends that can for range-checked kernels: every storage load and store compared with the length of its
 /// binding, a fault reported as an error that names the kernel and the binding instead of an out-of-bounds access. A
 /// backend takes it when it is built, so the application sets it first. The CPU backend also turns it on by itself in
-/// debug builds; `BRAIN_GPU_CHECKED` remains the switch of the wgpu and Vulkan backends. Never read from the environment.
+/// debug builds; the wgpu and Vulkan backends compile bounds-checked shaders. Never read from the environment.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_checked_kernels(on: bool) {
     CHECKED_KERNELS.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -2188,6 +2188,56 @@ pub fn set_checked_kernels(on: bool) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn checked_kernels() -> bool {
     CHECKED_KERNELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How much of the graphics API's own validation a GPU backend turns on when it creates its instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GpuValidation {
+    /// No validation layers: the same instance in debug and release builds.
+    #[default]
+    Off,
+    /// The validation layers, with synchronisation (hazard) checks on the native Vulkan backend.
+    Layers,
+    /// [`Self::Layers`] with GPU-assisted checks of shader accesses and descriptors (native Vulkan backend only; the
+    /// wgpu backend treats it as [`Self::Layers`]).
+    GpuAssisted,
+}
+
+static GPU_VALIDATION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Choose the validation the GPU backends create their instance with (the CLI's `--gpu-validation off|on|gpu`). Validation
+/// is off by default: on a software ICD it faults in the loader, and it costs real time. An instance is created once per
+/// process, so the application sets it before the first device is built. Never read from the environment.
+pub fn set_gpu_validation(level: GpuValidation) {
+    GPU_VALIDATION.store(level as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The validation the GPU backends were asked for ([`set_gpu_validation`]).
+pub fn gpu_validation() -> GpuValidation {
+    match GPU_VALIDATION.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => GpuValidation::Layers,
+        2 => GpuValidation::GpuAssisted,
+        _ => GpuValidation::Off,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static CPU_FAST_PATHS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the CPU backend may route a kernel to its native SIMD implementation (`true`, the default) or keeps every
+/// kernel on the one-invocation-per-element WGSL JIT (`false`; the CLI's `--no-cpu-fast-paths`). The JIT's arithmetic
+/// does not depend on the shape of a dispatch, so it is the reference a bit-exact comparison needs; the fast paths
+/// reassociate sums per shape. A backend takes it when it is built, so the application sets it first. Never read from
+/// the environment.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_cpu_fast_paths(on: bool) {
+    CPU_FAST_PATHS_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether CPU fast paths are allowed ([`set_cpu_fast_paths`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn cpu_fast_paths() -> bool {
+    !CPU_FAST_PATHS_OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

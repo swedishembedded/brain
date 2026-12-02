@@ -471,9 +471,11 @@ regression will.
 **Kernel-variant A/B switches** (force the naive/reference kernel instead of
 the selector's normal choice, for isolating a regression to one variant):
 `BRAIN_CONV_GEMM`, `BRAIN_CONV_GEMM_MIN`, `BRAIN_NAIVE_CONV`, `BRAIN_TILED_CONV`,
-`BRAIN_WINOGRAD`, `BRAIN_GLMDSA_NAIVE_MM`, `BRAIN_GPT2_NAIVE_MM`, `BRAIN_GPT2_REG1`,
-`BRAIN_LFM2_NAIVE_MM`, `BRAIN_QWEN_NAIVE_MM`, `BRAIN_NO_FASTCONV`; the
-selection switches are brain flags: `--no-kernel-upgrade`, `--no-coop-ln`,
+`BRAIN_GLMDSA_NAIVE_MM`, `BRAIN_GPT2_NAIVE_MM`, `BRAIN_GPT2_REG1`,
+`BRAIN_LFM2_NAIVE_MM`, `BRAIN_QWEN_NAIVE_MM`; the
+selection switches are brain flags: `--no-cpu-fast-paths` (the CPU backend keeps
+every kernel on the shape-independent JIT; `backend_cpu::CpuBackend::with_options`
+for one backend), `--checked-kernels`, `--gpu-validation off|on|gpu`, `--no-kernel-upgrade`, `--no-coop-ln`,
 `--no-coop-gradnorm`, `--conv1d-gemm auto|off|force` (`off` pins the 1D
 convolutions to the direct kernels, `force` to the GEMM lowering below its
 `Cout` threshold - the only way a sweep can see the sub-threshold side),
@@ -555,9 +557,6 @@ five tokens: separates a plumbing bug from a weights bug;
 `BRAIN_PROFILE_CHUNK=<tokens>` (its prefill round size) and
 `BRAIN_PROFILE_GROUPED_MIN_ROWS=<rows>` (the row count from which its expert
 GEMMs group their slots).
-
-**Backend internals:** `BRAIN_WGPU_SERIAL` / `BRAIN_WGPU_NO_SERIAL` (force / disable the
-serialised-submit path the wgpu backend otherwise selects per adapter).
 
 **Stage timings** (the FLUX.2 forward's host and device stages, the Nemotron ASR encode and decode) print under
 `--kernel-profile`, beside its per-kernel tables.

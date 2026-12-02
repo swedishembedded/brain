@@ -295,8 +295,7 @@ fn peak_flops() {
     let iters = 20_000u32;
 
     for dev in 0..ndev {
-        std::env::set_var("BRAIN_VK_DEVICE", dev.to_string());
-        let ctx = match VkContext::new() {
+        let ctx = match VkContext::new_select(&|_, devices| if dev < devices.len() { Ok(dev) } else { Err(format!("no physical device {dev}")) }) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("device {dev}: no Vulkan context ({e})");

@@ -19,14 +19,6 @@
 //! the whole buffer instead of its own `n * 4` range returns a plausible
 //! tail rather than failing. Every assertion here is about that.
 //!
-//! The no-reuse arm is the same binary under
-//! `BRAIN_GPU_NO_READ_STAGING_REUSE=1` - the switch is read once per process,
-//! so the two arms cannot be two cases in one test function. Both must pass.
-//!
-//! ```text
-//! cargo test --release -p brain-backend-wgpu --test read_staging_reuse
-//! BRAIN_GPU_NO_READ_STAGING_REUSE=1 cargo test --release -p brain-backend-wgpu --test read_staging_reuse
-//! ```
 
 use backend_api::{Backend, BufUsage};
 use backend_wgpu::WgpuBackend;
@@ -128,10 +120,5 @@ fn a_loop_over_one_shape_pins_its_staging_pages_once() {
         assert_eq!(Backend::read(&b, &buf, n), want);
     }
     let allocs = b.read_staging_allocations() - before;
-    let opted_out = std::env::var("BRAIN_GPU_NO_READ_STAGING_REUSE").map(|v| v != "0").unwrap_or(false);
-    if opted_out {
-        assert_eq!(allocs, 8, "the opt-out arm must allocate per read, or the comparison it exists for is not a comparison");
-    } else {
-        assert_eq!(allocs, 1, "eight reads of one shape allocated {allocs} staging buffers; the cache is not being reused");
-    }
+    assert_eq!(allocs, 1, "eight reads of one shape allocated {allocs} staging buffers; the cache is not being reused");
 }

@@ -53,15 +53,11 @@ pub struct Env {
 /// Flags that materially change how fast brain runs. Recorded on every result.
 const TRACKED_FLAGS: &[&str] = &[
     "BRAIN_DEVICE",
-    "BRAIN_NO_FASTCONV",
     "MOE_SKIP_GPU_TESTS",
     "RAYON_NUM_THREADS",
-    "BRAIN_VK_SERIAL",
-    "BRAIN_VK_NO_SERIAL",
     "BRAIN_TILED_CONV",
     "BRAIN_CONV_GEMM",
     "BRAIN_CONV_GEMM_MIN",
-    "BRAIN_VK_DEVICE",
     "DISPLAY",
 ];
 

@@ -91,7 +91,7 @@ impl CpuIsaProvider {
     fn lower_matmul_f32(&self, ctx: &mut LowerCtx, req: &OpRequest) -> Result<Lowered, String> {
         let id = Self::native_id(&self.matmul_f32, ctx.gpu, "cpu_matmul_abt").ok_or_else(|| {
             "CpuIsaProvider::lower_matmul_f32: backend has no native \"cpu_matmul_abt\" HostFn path \
-             (not the CPU backend, or AVX2/BRAIN_NO_FASTCONV disabled it)"
+             (not the CPU backend, or AVX2 or the fast paths are off)"
                 .to_string()
         })?;
         if req.operands.last().map(|o| o.role) != Some(Role::Out) {
@@ -116,7 +116,7 @@ impl CpuIsaProvider {
     fn lower_matmul_i8(&self, ctx: &mut LowerCtx, req: &OpRequest) -> Result<Lowered, String> {
         let id = Self::native_id(&self.matmul_i8, ctx.gpu, "cpu_matmul_i8_dyn").ok_or_else(|| {
             "CpuIsaProvider::lower_matmul_i8: backend has no native \"cpu_matmul_i8_dyn\" HostFn path \
-             (not the CPU backend, or AVX2/BRAIN_NO_FASTCONV disabled it)"
+             (not the CPU backend, or AVX2 or the fast paths are off)"
                 .to_string()
         })?;
         if req.operands.len() != 5 || req.operands.last().map(|o| o.role) != Some(Role::Out) {

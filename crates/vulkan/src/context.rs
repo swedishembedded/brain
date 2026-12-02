@@ -27,7 +27,7 @@ use ash::vk;
 
 use crate::pipeline_cache;
 
-/// Debug-messenger callback for `BRAIN_VK_VALIDATE`: prints validation /
+/// Debug-messenger callback for the validation layers (`backend_api::set_gpu_validation`): prints validation /
 /// synchronization-hazard messages to stderr.
 unsafe extern "system" fn vk_debug_callback(
     severity: vk::DebugUtilsMessageSeverityFlagsEXT,
@@ -308,10 +308,11 @@ fn shared_instance() -> Result<&'static (ash::Entry, ash::Instance, bool), Strin
                 .engine_version(0)
                 .api_version(vk::API_VERSION_1_3);
 
-            // Optional: `BRAIN_VK_VALIDATE` enables the Khronos validation layer with
+            // Optional: `backend_api::set_gpu_validation` enables the Khronos validation layer with
             // SYNCHRONIZATION_VALIDATION + a debug messenger, to catch GPU hazards
             // (the loader's VK_INSTANCE_LAYERS env is unreliable, so we wire it here).
-            let validate = std::env::var("BRAIN_VK_VALIDATE").is_ok();
+            let validation = backend_api::gpu_validation();
+            let validate = validation != backend_api::GpuValidation::Off;
             let val_layer = CString::new("VK_LAYER_KHRONOS_validation").unwrap();
             let mut layers: Vec<*const std::ffi::c_char> = Vec::new();
             // Validation instance extensions (debug messenger + sync-validation feature)
@@ -326,9 +327,9 @@ fn shared_instance() -> Result<&'static (ash::Entry, ash::Instance, bool), Strin
             // can call vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR.
             let mut instance_exts: Vec<*const std::ffi::c_char> = vec![ash::khr::cooperative_matrix::NAME.as_ptr()];
             instance_exts.extend_from_slice(&val_exts);
-            // BRAIN_VK_VALIDATE=gpu => GPU-assisted (in-shader OOB/descriptor checks);
-            // anything else => synchronization validation (race/hazard checks).
-            let gpu_av = std::env::var("BRAIN_VK_VALIDATE").map(|v| v == "gpu").unwrap_or(false);
+            // GPU-assisted validation is in-shader OOB/descriptor checks;
+            // the plain layers run synchronization validation (race/hazard checks).
+            let gpu_av = validation == backend_api::GpuValidation::GpuAssisted;
             let sync_feats = if gpu_av {
                 vec![vk::ValidationFeatureEnableEXT::GPU_ASSISTED]
             } else {
@@ -429,8 +430,8 @@ impl VkContext {
         }
         // Prefer a real GPU over a software rasteriser (llvmpipe): rank by device
         // type discrete > integrated > virtual > other, and only fall back to a
-        // CPU device if nothing else exists. `BRAIN_VK_DEVICE=<index>` forces a
-        // specific physical-device index (overriding the ranking).
+        // CPU device if nothing else exists. [`VkContext::new_select`] picks a
+        // physical-device index instead.
         let rank = |t: vk::PhysicalDeviceType| -> i32 {
             match t {
                 vk::PhysicalDeviceType::DISCRETE_GPU => 4,
@@ -440,7 +441,6 @@ impl VkContext {
                 _ => 1,
             }
         };
-        let forced = std::env::var("BRAIN_VK_DEVICE").ok().and_then(|s| s.parse::<usize>().ok());
         let physical_device = if let Some(select) = select {
             match select(&instance, &physical_devices) {
                 Ok(i) if i < physical_devices.len() => physical_devices[i],
@@ -448,14 +448,11 @@ impl VkContext {
                 Err(e) => return Err(e),
             }
         } else {
-            match forced {
-                Some(i) if i < physical_devices.len() => physical_devices[i],
-                _ => physical_devices
-                    .iter()
-                    .copied()
-                    .max_by_key(|&pd| rank(instance.get_physical_device_properties(pd).device_type))
-                    .unwrap_or(physical_devices[0]),
-            }
+            physical_devices
+                .iter()
+                .copied()
+                .max_by_key(|&pd| rank(instance.get_physical_device_properties(pd).device_type))
+                .unwrap_or(physical_devices[0])
         };
 
         let props = instance.get_physical_device_properties(physical_device);
@@ -999,7 +996,7 @@ impl VkContext {
     /// with a direct-map readback (all-zero `out2`, i.e. the pre-dispatch
     /// zero-init value, never the computed one), 20/20 clean once this
     /// function was changed to always stage, and the failure reproduced
-    /// identically with `BRAIN_VK_SERIAL=1` (per-dispatch submit+fence,
+    /// identically with forced serialisation (per-dispatch submit+fence,
     /// ruling out the already-documented compute-barrier bug above as the
     /// cause) and was independent of `backend-vulkan`'s per-kernel timestamp
     /// feature (bisected out separately). A diagnostic direct-map peek taken

@@ -414,7 +414,7 @@ const MAX_TIMED_DISPATCHES: usize = 8192;
 /// failure with a wide margin, not a mathematical guarantee against every
 /// theoretically possible one (an even slower kernel, or enough of them
 /// under this ceiling, or a noisier moment still, could in principle
-/// accumulate past a hang-detection window). `BRAIN_VK_SERIAL=1` remains the
+/// accumulate past a hang-detection window). `VulkanBackend::set_serialized_dispatch` remains the
 /// maximally conservative escape hatch (a host wait after EVERY dispatch) for
 /// a shape this heuristic does not cover.
 /// Hoisted to [`backend_api::hardware::max_unsynced_workgroups`] so this
@@ -434,7 +434,7 @@ fn max_unsynced_workgroups() -> u64 {
 /// a real (and wildly wrong) number.
 ///
 /// Root-caused on this workspace's Intel Arc (Meteor Lake, Xe-LPG) iGPU via
-/// `qwen35_bench gqa 128 3` (`BRAIN_DEVICE=vulkan BRAIN_VK_SERIAL=1`): the
+/// `qwen35_bench gqa 128 3` (on the Vulkan backend with serialized dispatch): the
 /// native `matmul` (cooperative-matrix) kernel's per-dispatch device-
 /// timestamp delta reported up to ~9219 ms for a single dispatch, though
 /// `end_and_wait`'s own host-side fence-wait timer (added temporarily to
@@ -537,6 +537,9 @@ pub struct VulkanBackend {
     /// `VkProfile`'s doc — degrades to "unavailable" on a device/queue that
     /// cannot write timestamps, never substitutes host time.
     profile: VkProfile,
+    /// Serialise every batch (a submit and fence per dispatch) on any vendor: see
+    /// [`VulkanBackend::set_serialized_dispatch`]. The Intel-ANV workaround turns the same path on by itself.
+    serialize_all: std::sync::atomic::AtomicBool,
     /// Kernel names, parallel to `pipelines`/`wgsizes` — `kernel_times()`
     /// reports by name, matching the wgpu backend's contract.
     names: Vec<String>,
@@ -698,25 +701,14 @@ pub fn enumerate_physical_gpus() -> Result<Vec<backend_api::GpuIdentity>, String
     }
 }
 
-/// `BRAIN_VK_SERIAL=1` forces the Intel-ANV per-dispatch serialize workaround
-/// (`VulkanBackend::flush`) everywhere, for diagnosis. Resolved once per
-/// process via a `OnceLock`, matching `backend_api::select`'s
-/// `--no-coop-ln`/`--no-coop-gradnorm` convention - previously
-/// re-read from the environment on every single `flush()` call.
-fn vk_serial_forced() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("BRAIN_VK_SERIAL").is_ok())
-}
-
-/// `BRAIN_VK_NO_SERIAL=1` disables the Intel-ANV workaround even on Intel, to
-/// confirm the underlying driver bug on that hardware. Same once-per-process
-/// resolution as [`vk_serial_forced`].
-fn vk_serial_disabled() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("BRAIN_VK_NO_SERIAL").is_ok())
-}
-
 impl VulkanBackend {
+    /// Serialise every batch on this backend (a submit and fence per dispatch) whatever the vendor, the maximally
+    /// conservative submission for a shape the unsynchronised-workgroup ceiling does not cover. Off by default: only
+    /// an Intel adapter running a sliced dispatch takes that path on its own.
+    pub fn set_serialized_dispatch(&self, on: bool) {
+        self.serialize_all.store(on, Ordering::Relaxed);
+    }
+
     /// Try to build the Vulkan backend, compiling every kernel to a pipeline.
     /// Returns `Err` (so the caller can fall back to wgpu) if no Vulkan device is
     /// available or a kernel fails to compile.
@@ -908,6 +900,7 @@ impl VulkanBackend {
             pending_workgroups: AtomicU64::new(0),
             recycler,
             profile,
+            serialize_all: std::sync::atomic::AtomicBool::new(false),
             names,
             ring: Mutex::new(ring),
             ring_cursor: AtomicU64::new(0),
@@ -1485,15 +1478,11 @@ impl VulkanBackend {
         // vocab-tiled embedding does ~one submit+fence per *dispatch* instead of
         // one per *frame*: on an NVIDIA P40 the TTS Talker forward measured slower,
         // not faster).
-        // Gate the workaround to Intel (vendor 0x8086). `BRAIN_VK_SERIAL` forces
-        // it everywhere (diagnostic); `BRAIN_VK_NO_SERIAL` disables it (to confirm
-        // the Intel bug on that hardware). Resolved once per process, not
-        // re-read from the environment on every flush.
+        // Gate the workaround to Intel (vendor 0x8086); `set_serialized_dispatch` forces it everywhere.
         const VENDOR_INTEL: u32 = 0x8086;
-        let force_serial = vk_serial_forced();
-        let no_serial = vk_serial_disabled();
+        let force_serial = self.serialize_all.load(Ordering::Relaxed);
         let vendor_needs_serial = self.ctx.vendor_id == VENDOR_INTEL;
-        if !no_serial && (force_serial || (vendor_needs_serial && steps.iter().any(|s| s.sliced))) {
+        if force_serial || (vendor_needs_serial && steps.iter().any(|s| s.sliced)) {
             self.drain();
             let time_this = self.timing_active();
             unsafe {

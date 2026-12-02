@@ -15,12 +15,12 @@ fn matches_naive_matmul_bitwise() {
     // bitwise equality can only witness if both actually run as written. The
     // backend's AVX2 fast path (which `matmul` otherwise routes to) sums in a
     // different order; its accuracy has its own tests in backend-cpu.
-    std::env::set_var("BRAIN_NO_FASTCONV", "1");
+    gpu_core::set_cpu_fast_paths(false);
     let gpu = Gpu::new_cpu(&[
         ("matmul", kernels::MATMUL),
         ("matmul_rows", kernels::MATMUL_ROWS),
     ]);
-    std::env::remove_var("BRAIN_NO_FASTCONV");
+    gpu_core::set_cpu_fast_paths(true);
     let mut seed = Lcg::new(random_seed());
     for (m, k, n) in [(1usize, 7usize, 5usize), (8, 16, 3), (13, 32, 20), (64, 24, 8), (17, 5, 1)] {
         let x: Vec<f32> = (0..m * k).map(|_| seed.scaled(0.5)).collect();

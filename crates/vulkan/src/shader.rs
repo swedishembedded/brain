@@ -15,7 +15,7 @@ use ash::vk;
 
 /// Whether kernels are compiled with naga's runtime checks, mirroring
 /// `backend-wgpu`'s `ShaderRuntimeChecks` decision and reading the SAME
-/// `BRAIN_GPU_CHECKED` switch, so the two GPU backends cannot silently compile
+/// `backend_api::set_checked_kernels` switch, so the two GPU backends cannot silently compile
 /// the same WGSL under different rules.
 ///
 /// Off by default. The safety argument is the one `backend-wgpu` and
@@ -34,7 +34,7 @@ use ash::vk;
 /// bandwidth identical on both - the gap was entirely the per-iteration guard
 /// counter and the per-access clamp that this backend alone was emitting.
 fn runtime_checked() -> bool {
-    std::env::var("BRAIN_GPU_CHECKED").map(|v| v != "0").unwrap_or(false)
+    backend_api::checked_kernels()
 }
 
 fn bounds_check_policies() -> naga::proc::BoundsCheckPolicies {

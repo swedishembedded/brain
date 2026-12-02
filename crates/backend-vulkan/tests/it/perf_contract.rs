@@ -253,7 +253,7 @@ fn independent_dispatches_in_a_batch_cost_no_barrier() {
 /// value). Root-caused via a real Qwen3.5 GQA-layer forward on this
 /// workspace's Intel Arc (Meteor Lake) iGPU, where exactly this class of gap
 /// crashed the device outright (`ERROR_DEVICE_LOST`) rather than merely
-/// computing a wrong answer - `BRAIN_VK_SERIAL=1` (forcing a barrier before
+/// computing a wrong answer - serialized dispatch (forcing a barrier before
 /// every dispatch, unconditionally) made the crash go away, which is what
 /// pointed at the hazard analysis rather than a driver bug unrelated to it.
 /// Before the fix this test's own `barrier_count()` assertion caught the gap

@@ -678,6 +678,28 @@ fn select_backend(argv: Vec<String>) -> Vec<String> {
                 }
             }
             i += 2;
+        } else if argv[i] == "--checked-kernels" {
+            // Range-checked kernels on the backends that can: a fault names the kernel and the binding.
+            gpu_core::set_checked_kernels(true);
+            i += 1;
+        } else if argv[i] == "--gpu-validation" {
+            // The graphics API's validation layers: `on` adds synchronisation checks, `gpu` GPU-assisted shader checks too
+            // (native Vulkan backend). Off by default.
+            let level = match argv.get(i + 1).map(String::as_str) {
+                Some("off") => gpu_core::GpuValidation::Off,
+                Some("on") => gpu_core::GpuValidation::Layers,
+                Some("gpu") => gpu_core::GpuValidation::GpuAssisted,
+                _ => {
+                    eprintln!("brain: --gpu-validation takes off, on or gpu");
+                    std::process::exit(2);
+                }
+            };
+            gpu_core::set_gpu_validation(level);
+            i += 2;
+        } else if argv[i] == "--no-cpu-fast-paths" {
+            // The CPU backend keeps every kernel on the WGSL JIT, whose arithmetic does not depend on the dispatch shape.
+            gpu_core::set_cpu_fast_paths(false);
+            i += 1;
         } else if argv[i] == "--kernel-profile" {
             // Per-kernel dispatch timing printed at exit, and the host-side stage timings.
             gpu_core::profile::set_profile(true);
@@ -1567,6 +1589,19 @@ const RETIRED_VARIABLES: &[Retired] = &[
     Retired { name: "BRAIN_KRONOS_TOP_P", replacement: "kronos predict|forecast: {top_p: P}" },
     Retired { name: "BRAIN_FORECAST_HORIZON", replacement: "perf run: --horizon N" },
     Retired { name: "BRAIN_FORECAST_SAMPLES", replacement: "perf run: --samples N" },
+    Retired { name: "BRAIN_GPU_CHECKED", replacement: "--checked-kernels (global flag)" },
+    Retired { name: "BRAIN_GPU_VALIDATION", replacement: "--gpu-validation on (global flag)" },
+    Retired { name: "BRAIN_VK_VALIDATE", replacement: "--gpu-validation on|gpu (global flag)" },
+    Retired { name: "BRAIN_NO_FASTCONV", replacement: "--no-cpu-fast-paths (global flag)" },
+    Retired { name: "BRAIN_GPU_GL", replacement: "none: the wgpu backend never enumerates OpenGL" },
+    Retired { name: "BRAIN_GPU_MEM_PERF", replacement: "none: the wgpu backend always allocates memory-first" },
+    Retired { name: "BRAIN_GPU_NO_READ_STAGING_REUSE", replacement: "none: a readback always reuses the device's staging buffer" },
+    Retired { name: "BRAIN_WGPU_SERIAL", replacement: "none: the wgpu backend serialises a batch only on the adapters that need it" },
+    Retired { name: "BRAIN_WGPU_NO_SERIAL", replacement: "none: the wgpu backend serialises a batch only on the adapters that need it" },
+    Retired { name: "BRAIN_VK_SERIAL", replacement: "none: the Vulkan backend serialises a batch only on the adapters that need it" },
+    Retired { name: "BRAIN_VK_NO_SERIAL", replacement: "none: the Vulkan backend serialises a batch only on the adapters that need it" },
+    Retired { name: "BRAIN_VK_DEVICE", replacement: "--device gpu<i> (global flag)" },
+    Retired { name: "BRAIN_WINOGRAD", replacement: "none: the Winograd convolution is removed" },
 ];
 
 /// One entry of [`RETIRED_VARIABLES`].

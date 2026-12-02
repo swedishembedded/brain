@@ -56,8 +56,8 @@ static ADAPTER: std::sync::OnceLock<AdapterDesc> = std::sync::OnceLock::new();
 /// from more than one thread dies with SIGSEGV in `libvulkan.so.1`. Validation
 /// also costs real time in exactly the builds used for iterating.
 ///
-/// So: opt **in**, never by default. `BRAIN_GPU_VALIDATION=1` restores the
-/// layers when you actually want them, and debug and release now build the same
+/// So: opt **in**, never by default. `backend_api::set_gpu_validation` restores
+/// the layers when you actually want them, and debug and release build the same
 /// instance.
 fn instance_descriptor() -> wgpu::InstanceDescriptor {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -67,18 +67,19 @@ fn instance_descriptor() -> wgpu::InstanceDescriptor {
     // site of two distinct suite failures: Mesa's loader faulted under
     // concurrent debug-build init (lavapipe, SIGSEGV in libvulkan), and
     // NVIDIA's eglcore worker thread ("[vkps] Update") segfaulted
-    // intermittently while tests ran concurrently. BRAIN_GPU_GL=1 restores the
-    // old behaviour if a GL-only machine ever actually needs it.
-    desc.backends = if std::env::var("BRAIN_GPU_GL").as_deref() == Ok("1") {
-        wgpu::Backends::all()
-    } else {
-        wgpu::Backends::PRIMARY
-    };
-    desc.flags = match std::env::var("BRAIN_GPU_VALIDATION") {
-        Ok(v) if v != "0" => wgpu::InstanceFlags::debugging(),
-        _ => wgpu::InstanceFlags::empty(),
-    };
+    // intermittently while tests ran concurrently.
+    desc.backends = wgpu::Backends::PRIMARY;
+    desc.flags = instance_flags(backend_api::gpu_validation());
     desc
+}
+
+/// The instance flags a validation level asks for: none by default, wgpu's debug and validation flags for any layer
+/// level (GPU-assisted checks exist only on the native Vulkan backend).
+fn instance_flags(validation: backend_api::GpuValidation) -> wgpu::InstanceFlags {
+    match validation {
+        backend_api::GpuValidation::Off => wgpu::InstanceFlags::empty(),
+        backend_api::GpuValidation::Layers | backend_api::GpuValidation::GpuAssisted => wgpu::InstanceFlags::debugging(),
+    }
 }
 
 /// The process's ONE `wgpu::Instance`, created on first use and never
@@ -483,18 +484,6 @@ fn copy_pod_from_bytes<T: bytemuck::Pod + Default>(bytes: &[u8]) -> Vec<T> {
 #[cfg(not(target_arch = "wasm32"))]
 const READ_STAGING_CACHE_MAX: u64 = 512 << 20;
 
-/// Whether [`WgpuBackend::read`] reuses this device's cached staging buffer.
-///
-/// `BRAIN_GPU_NO_READ_STAGING_REUSE=1` turns it off, which is byte for byte
-/// the fresh-allocation path this backend shipped before. Read once: `read` is
-/// called per block on a streamed forward, and an env lookup per call is not
-/// free at that rate.
-#[cfg(not(target_arch = "wasm32"))]
-fn read_staging_reuse() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("BRAIN_GPU_NO_READ_STAGING_REUSE").map(|v| v != "0").unwrap_or(false))
-}
-
 /// The **expensive, shareable** half of a wgpu backend: the instance/adapter/
 /// device/queue and every compiled pipeline.
 ///
@@ -594,9 +583,6 @@ struct DeviceShared {
     /// Guarded by the same [`Self::io`] lock every read already takes, so the
     /// buffer is never handed to two readers at once; a read drains before it
     /// returns, so the previous copy into it has always completed.
-    /// `BRAIN_GPU_NO_READ_STAGING_REUSE=1` opts out - the arm a comparison
-    /// needs, since a benchmark that can only run the shipped path confirms
-    /// whatever was written.
     #[cfg(not(target_arch = "wasm32"))]
     read_staging: std::sync::Mutex<Option<wgpu::Buffer>>,
     /// How many read-staging buffers this device has ALLOCATED, as opposed to
@@ -729,14 +715,13 @@ impl DeviceShared {
                 eprintln!("brain: wgpu device lost ({reason:?}): {msg}");
             });
         }
-        // BRAIN_GPU_CHECKED=1 restores wgpu's runtime bounds checks for kernel
+        // `backend_api::set_checked_kernels` restores wgpu's runtime bounds checks for kernel
         // debugging; the default trusts the kernels - no clamp instruction on
         // every buffer load/store - matching the CPU backend, whose Cranelift
         // JIT has always run with `MemFlags::trusted()`. The safety argument is
         // the same on both backends: every kernel self-bounds on its uniform
         // (`if (idx >= total) return`) and buffer sizes are fixed by the model.
-        let checked = std::env::var("BRAIN_GPU_CHECKED").map(|v| v != "0").unwrap_or(false);
-        let runtime_checks = if checked {
+        let runtime_checks = if backend_api::checked_kernels() {
             wgpu::ShaderRuntimeChecks::checked()
         } else {
             wgpu::ShaderRuntimeChecks::unchecked()
@@ -1742,12 +1727,7 @@ impl WgpuBackend {
                 // MemoryUsage (tight suballocation) not Performance (large blocks):
                 // a large resident model has hundreds of medium weight buffers, and
                 // Performance's big blocks waste ~2× (12 GB → 23 GB, OOMs a P40).
-                // BRAIN_GPU_MEM_PERF=1 restores the perf-first blocks.
-                memory_hints: if std::env::var("BRAIN_GPU_MEM_PERF").as_deref() == Ok("1") {
-                    wgpu::MemoryHints::Performance
-                } else {
-                    wgpu::MemoryHints::MemoryUsage
-                },
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
             })
@@ -1772,7 +1752,7 @@ impl WgpuBackend {
             }
         }
 
-        // `BRAIN_GPU_CHECKED=1` restores wgpu's injected per-access bounds
+        // `set_checked_kernels` restores wgpu's injected per-access bounds
         // clamps (the debugging default). Otherwise shaders compile TRUSTED —
         // no clamp instruction on every buffer load/store - matching the CPU
         // backend, whose Cranelift JIT has always run with
@@ -2062,12 +2042,7 @@ impl WgpuBackend {
     /// that both runs on an Intel adapter AND contains a sliced dispatch is
     /// serialized here instead of single-pass flushed.
     ///
-    /// `BRAIN_WGPU_SERIAL=1` forces this path on every adapter regardless of
-    /// vendor or slicing (diagnostic: confirms serialization itself is
-    /// sufficient). `BRAIN_WGPU_NO_SERIAL=1` disables the automatic
-    /// Intel+sliced trigger (diagnostic: confirms the corruption comes back
-    /// without it). Neither is meant to be set in production. Every step
-    /// pays a full device round-trip here, which is orders of magnitude
+    /// Every step pays a full device round-trip here, which is orders of magnitude
     /// slower than the production single-pass flush -- correctness over
     /// speed for the batches this actually triggers on (large-vocab tiled
     /// paths, `sam1`'s chunked relative-position attention), which is rare
@@ -2130,10 +2105,8 @@ impl WgpuBackend {
         #[cfg(not(target_arch = "wasm32"))]
         {
             const VENDOR_INTEL: u32 = 0x8086;
-            let force_serial = std::env::var("BRAIN_WGPU_SERIAL").is_ok();
-            let no_serial = std::env::var("BRAIN_WGPU_NO_SERIAL").is_ok();
             let vendor_needs_serial = self.shared.vendor_id == VENDOR_INTEL;
-            if !no_serial && (force_serial || (vendor_needs_serial && steps.iter().any(|s| s.4))) {
+            if vendor_needs_serial && steps.iter().any(|s| s.4) {
                 self.flush_serialized(&steps);
                 return;
             }
@@ -2910,7 +2883,7 @@ impl WgpuBackend {
     #[cfg(not(target_arch = "wasm32"))]
     fn acquire_read_staging(&self, buf: &wgpu::Buffer, n: usize) -> wgpu::Buffer {
         let want = (n * 4) as u64;
-        let cached = if read_staging_reuse() {
+        let cached = {
             let mut slot = self.shared.read_staging.lock().unwrap_or_else(|e| e.into_inner());
             match slot.take() {
                 Some(b) if b.size() >= want => Some(b),
@@ -2919,8 +2892,6 @@ impl WgpuBackend {
                 // what makes a loop over one shape pin its pages exactly once.
                 _ => None,
             }
-        } else {
-            None
         };
         let staging = cached.unwrap_or_else(|| {
             self.shared.read_staging_allocs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2946,7 +2917,7 @@ impl WgpuBackend {
     /// dropped instead.
     #[cfg(not(target_arch = "wasm32"))]
     fn retain_read_staging(&self, staging: wgpu::Buffer) {
-        if !read_staging_reuse() || staging.size() > READ_STAGING_CACHE_MAX {
+        if staging.size() > READ_STAGING_CACHE_MAX {
             return;
         }
         let mut slot = self.shared.read_staging.lock().unwrap_or_else(|e| e.into_inner());
@@ -3266,5 +3237,18 @@ mod mapped_copy_tests {
         assert_eq!(super::copy_pod_from_bytes::<u64>(&bytes).len(), 3);
         assert_eq!(super::copy_pod_from_bytes::<f32>(&bytes).len(), 7);
         assert!(super::copy_pod_from_bytes::<u64>(&[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod instance_flag_tests {
+    use super::*;
+    use backend_api::GpuValidation;
+
+    #[test]
+    fn the_instance_validates_only_when_asked_to() {
+        assert_eq!(instance_flags(GpuValidation::default()), wgpu::InstanceFlags::empty());
+        assert_eq!(instance_flags(GpuValidation::Layers), wgpu::InstanceFlags::debugging());
+        assert_eq!(instance_flags(GpuValidation::GpuAssisted), wgpu::InstanceFlags::debugging());
     }
 }

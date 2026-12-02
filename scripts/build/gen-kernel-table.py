@@ -243,7 +243,7 @@ def build_table():
         "**corrupts memory**, so those are `✗`, cross-checked against the barrier count on",
         "every run. `native` marks the kernels with a native AVX2 path that runs instead",
         "of the JIT; `native only` means that path is the *only* way it works there, because",
-        "its WGSL has >1 barrier - under `BRAIN_NO_FASTCONV=1` or on a non-AVX2 host it would",
+        "its WGSL has >1 barrier - under `--no-cpu-fast-paths` or on a non-AVX2 host it would",
         "fall back to the JIT and corrupt memory. A `✓` says the JIT *can* run it, not that the",
         "selector will choose it: `DeviceCaps::workgroup_reductions` is `false` there, so",
         "cooperative variants are deliberately not selected.",

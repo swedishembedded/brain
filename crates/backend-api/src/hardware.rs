@@ -208,9 +208,8 @@ pub fn set_reclaim_ceiling(bytes: Option<u64>) {
 /// This is a heuristic proxy for elapsed device time, not a measurement of
 /// it - neither backend profiles ahead of a dispatch. It bounds the known
 /// failures with a wide margin; it is not a guarantee against every
-/// theoretically possible one. The serial escape hatches
-/// (`BRAIN_VK_SERIAL=1`, `BRAIN_WGPU_SERIAL=1`) remain the maximally
-/// conservative option for a shape this heuristic does not cover.
+/// theoretically possible one. The Vulkan backend's
+/// `set_serialized_dispatch` remains the maximally conservative option for a shape this heuristic does not cover.
 ///
 /// Read on every submit: one atomic load.
 pub fn max_unsynced_workgroups() -> u64 {

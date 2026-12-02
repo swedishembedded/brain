@@ -136,13 +136,13 @@ struct CpuShared {
     /// Per-kernel accumulated wall time + call count for `--kernel-profile`.
     profile: Option<Mutex<Vec<(std::time::Duration, u64)>>>,
     /// Native fast-path kernel indices, resolved by name once at construction.
-    /// All `None` (and the fast path off) under `BRAIN_NO_FASTCONV=1` / non-AVX2.
+    /// All `None` (and the fast path off) without [`backend_api::set_cpu_fast_paths`] / on a non-AVX2 host.
     fast: FastIdx,
     /// Each kernel's declared `@workgroup_size` (parallel to `names`). The CPU
     /// dispatcher needs it for two things: laying out the same grid the GPU
     /// backends do, and turning that grid back into an invocation count.
     wgsizes: Vec<u32>,
-    /// Whether AVX2 is available AND `BRAIN_NO_FASTCONV` did not disable it -
+    /// Whether AVX2 is available AND the fast paths were not turned off -
     /// the identical gate `fast` above was built from, reused so
     /// `register_native` refuses every `HostFn` name under the same
     /// conditions the hidden `FastIdx` if-ladder already refuses under (M8.10:
@@ -308,6 +308,12 @@ impl CpuBackend {
     /// load and store of the JIT; an access outside its binding reads zero or is dropped, and the dispatch panics with
     /// a message naming the kernel and the binding (`wgsl_cpu::AccessFault`). The native fast paths are not checked.
     pub fn with_checks(kernels: &[(&str, &str)], checked: bool) -> CpuBackend {
+        Self::with_options(kernels, checked, backend_api::cpu_fast_paths())
+    }
+
+    /// [`Self::with_checks`] with the native fast paths chosen by the caller too: `fast_paths: false` keeps every
+    /// kernel on the JIT, whose arithmetic is independent of the dispatch shape.
+    pub fn with_options(kernels: &[(&str, &str)], checked: bool, fast_paths: bool) -> CpuBackend {
         let jit = Jit::new_with(kernels, backend_api::profile_enabled(), checked).expect("WGSL->CPU JIT compilation failed");
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         // A process can build several engine instances (e.g. the TTS pipeline
@@ -320,7 +326,7 @@ impl CpuBackend {
         } else {
             None
         };
-        let fast_off = std::env::var("BRAIN_NO_FASTCONV").map(|v| v != "0").unwrap_or(false);
+        let fast_off = !fast_paths;
         // With a vector tier for the f32 GEMM (AVX2 on x86-64, NEON on AArch64) every kernel with a native route
         // takes it: the routes are the GEMM-shaped ones (every matmul, the attention trio and its backward), which
         // the one-invocation-per-element JIT loop ran at a small fraction of the host's rate. Without one the JIT
@@ -1427,16 +1433,15 @@ impl Backend for CpuBackend {
         use backend_api::arch::{ArchDesc, IsaFeatures, TierLevel, TierSupport};
         use backend_api::{DType, DeviceCaps, DeviceClass};
 
-        // I8 is `Native` iff AVX2 is available AND not disabled by
-        // `BRAIN_NO_FASTCONV` (`kernel-performance.md` M8.11:
-        // `fast_ops::matmul_i8_dyn`'s `_mm256_maddubs_epi16`-based GEMM,
+        // I8 is `Native` iff AVX2 is available AND the fast paths are on
+        // (`fast_ops::matmul_i8_dyn`'s `_mm256_maddubs_epi16`-based GEMM,
         // registered under `register_native("cpu_matmul_i8_dyn")` - see that
         // function's own doc). `Native`, not `Emulated`: this is genuine
         // dedicated int8 SIMD hardware (real AVX2 instructions), unlike
         // `backend-wgpu`'s `dot4I8Packed` polyfill case M8.1 already
         // distinguishes with `Emulated` - the exact fast/polyfill split
         // `ArchDesc::TierLevel`'s own doc comment describes. `Absent`
-        // otherwise (`BRAIN_NO_FASTCONV=1` or a non-x86_64/pre-AVX2 host) -
+        // otherwise (fast paths off or a non-x86_64/pre-AVX2 host) -
         // there is genuinely no int8 SIMD path to report then, not merely
         // an unmeasured one.
         // F16/BF16 are `Storage`, never higher: host RAM holds any byte

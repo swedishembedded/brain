@@ -89,8 +89,7 @@ fn kernel_times_also_works_on_the_serialized_intel_workaround_path() {
     }
     // Force the serialized (submit+fence per dispatch) branch regardless of
     // vendor, exercising the OTHER half of the timing implementation.
-    // SAFETY: test-process-local env var, no other thread reads it concurrently.
-    unsafe { std::env::set_var("BRAIN_VK_SERIAL", "1") };
+    be.set_serialized_dispatch(true);
 
     let out = be.storage(256);
     let inp = be.storage_init("inp", &vec![1.0f32; 256]);
@@ -98,7 +97,7 @@ fn kernel_times_also_works_on_the_serialized_intel_workaround_path() {
     be.submit(&[], &steps);
     be.poll_wait();
 
-    unsafe { std::env::remove_var("BRAIN_VK_SERIAL") };
+    be.set_serialized_dispatch(false);
 
     let times = be.kernel_times().expect("timing supported");
     let (_, device_ms, calls) = times.iter().find(|(n, _, _)| n == "axpy").expect("axpy was timed");
@@ -185,7 +184,7 @@ fn timing_is_off_by_default_and_disabling_reports_zero_calls() {
 /// `backend-wgpu`'s M6.6.
 ///
 /// Root-caused on this workspace's Intel Arc (Meteor Lake, Xe-LPG) iGPU via
-/// `qwen35_bench gqa 128 3` (`BRAIN_DEVICE=vulkan BRAIN_VK_SERIAL=1`): the
+/// `qwen35_bench gqa 128 3` (with serialized dispatch): the
 /// native cooperative-matrix `matmul` kernel's per-dispatch device time
 /// reported a per-dispatch time far longer than the whole wall-clock pass
 /// it belonged to. Unlike `backend-wgpu`'s sibling
@@ -197,7 +196,7 @@ fn timing_is_off_by_default_and_disabling_reports_zero_calls() {
 /// a few percent every time) - so the corruption here is a genuine, driver-
 /// reproducible SLOWDOWN of the dispatch itself, not a bad bit pattern. This
 /// repro reproduces that slowdown directly: a `matmul_coopmat` dispatch
-/// large enough to trigger it, repeated under `BRAIN_VK_SERIAL`'s per-
+/// large enough to trigger it, repeated under `set_serialized_dispatch`'s per-
 /// dispatch submit+fence+query-pool-reset path, without needing the model
 /// crate or `qwen35_bench` at all. `IMPLAUSIBLE_DISPATCH_MS`'s own doc has
 /// the quantitative throughput comparison proving this is not simply "coopmat
@@ -237,8 +236,7 @@ fn a_corrupted_timestamp_readback_is_discarded_not_reported() {
 
     // Force the per-dispatch (submit+fence+query-pool-reset) Intel-ANV
     // workaround path regardless of vendor - the path the real repro used.
-    // SAFETY: test-process-local env var, no other thread reads it concurrently.
-    unsafe { std::env::set_var("BRAIN_VK_SERIAL", "1") };
+    be.set_serialized_dispatch(true);
 
     // (M, K, N) chosen empirically on this box: large enough (N especially -
     // a "thin and wide" tile grid reproduces this far more reliably than a
@@ -265,7 +263,7 @@ fn a_corrupted_timestamp_readback_is_discarded_not_reported() {
         be.poll_wait();
     }
 
-    unsafe { std::env::remove_var("BRAIN_VK_SERIAL") };
+    be.set_serialized_dispatch(false);
 
     let times = be.kernel_times().expect("timing was enabled and timestamps are supported");
     for (name, ms, calls) in &times {
