@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use checkpoint::safetensors::StTensor;
-use deepseek41::forward::{kernels, ExpertEviction, Model, Numerics};
+use deepseek41::forward::{kernels, BatchSeq, ExpertEviction, Model, Numerics};
 use deepseek41::weights::{Reads, Weights};
 use deepseek41::Deepseek41Config;
 use gpu_core::Gpu;
@@ -585,4 +585,130 @@ fn the_cached_decode_step_under_a_profiler() {
         print_kernel_times(&g, "profile kernels", PROFILE_STEPS);
         g.set_kernel_timing(false);
     }
+}
+
+/// Batch sizes the throughput harnesses run, as far as the card's memory and the time limit allow.
+pub(crate) const BATCHES: [usize; 4] = [1, 8, 32, 128];
+/// Decode steps each batch size is timed over (after its prefill).
+pub(crate) const BATCH_STEPS: usize = 4;
+
+/// `b` prompts of `len` tokens: the scenario's prompt, then token ids drawn at random (text tokens only),
+/// so each sequence routes its own way, as a served batch does.
+pub(crate) fn batch_prompts(cfg: &Deepseek41Config, first: &[u32], b: usize, len: usize) -> Vec<Vec<u32>> {
+    let mut rng = data::rng::Lcg::random();
+    let image = cfg.raw.image_token_id;
+    (0..b)
+        .map(|i| {
+            if i == 0 {
+                return first[..len.min(first.len())].to_vec();
+            }
+            (0..len)
+                .map(|_| loop {
+                    let t = rng.next_u32() % cfg.vocab;
+                    if t != image {
+                        break t;
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// One batch size's throughput: `prompts` prefilled in one `forward_batch` call, then `steps` greedy decode steps of
+/// every sequence, one call each. Returns a report line and `(prefill tokens/s, decode tokens/s)`.
+pub(crate) fn batched_run(model: &Model, prompts: &[Vec<u32>], steps: usize, label: &str) -> (String, f64, f64) {
+    let b = prompts.len();
+    let capacity = prompts.iter().map(Vec::len).max().unwrap_or(0) + steps + 1;
+    let mut caches: Vec<_> = (0..b).map(|_| model.cache(capacity)).collect();
+    model.reset_expert_cache_stats();
+    let t0 = Instant::now();
+    let logits = {
+        let mut seqs: Vec<BatchSeq> = caches.iter_mut().zip(prompts).map(|(cache, tokens)| BatchSeq { cache, tokens }).collect();
+        model.forward_batch(&mut seqs, None).unwrap_or_else(|e| panic!("{label} batch {b} prefill: {e}"))
+    };
+    let prefill = t0.elapsed().as_secs_f64();
+    let pst = model.expert_cache_stats();
+    let mut next: Vec<[u32; 1]> = logits.iter().map(|l| [model::hostmath::argmax_row(l) as u32]).collect();
+    model.reset_expert_cache_stats();
+    let mut per_step = Vec::new();
+    let t1 = Instant::now();
+    for _ in 0..steps {
+        let t = Instant::now();
+        let logits = {
+            let mut seqs: Vec<BatchSeq> = caches.iter_mut().zip(&next).map(|(cache, tok)| BatchSeq { cache, tokens: &tok[..] }).collect();
+            model.forward_batch(&mut seqs, None).unwrap_or_else(|e| panic!("{label} batch {b} decode: {e}"))
+        };
+        per_step.push(t.elapsed().as_secs_f64());
+        next = logits.iter().map(|l| [model::hostmath::argmax_row(l) as u32]).collect();
+    }
+    let decode = t1.elapsed().as_secs_f64();
+    let dst = model.expert_cache_stats();
+    let rows: usize = prompts.iter().map(Vec::len).sum();
+    let (ptps, dtps) = (rows as f64 / prefill, (b * steps) as f64 / decode.max(1e-9));
+    let line = format!(
+        "{label} batch {b}: prefill {rows} tokens in {prefill:.2} s ({ptps:.1} tokens/s, experts {} hit {} read); decode {steps} steps {:.3} s/step ({dtps:.2} tokens/s; steps {:?} s; experts {} hit {} read)",
+        pst.hits,
+        pst.misses,
+        decode / steps.max(1) as f64,
+        per_step.iter().map(|t| (t * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
+        dst.hits,
+        dst.misses
+    );
+    (line, ptps, dtps)
+}
+
+/// The batched forward's throughput on one device, quant numerics, no taps, at each of [`BATCHES`] (as far as the
+/// device's memory holds the batch's working set): a first prefill of the largest batch with nothing cached measures
+/// the working set; the device's free memory less that keeps the dense layers and caches experts (LRU); the Engram
+/// tables go to host memory as far as the host's measured free memory holds them; then per batch size one batched
+/// prefill and [`BATCH_STEPS`] batched greedy decode steps are timed. Every batch size runs on the same model, so the
+/// expert cache carries over from the one before.
+#[brain_testutil::test]
+#[ignore = "a throughput harness for one GPU with the release; long (storage-bound past a few sequences)"]
+fn the_batched_decode_throughput_on_one_device() {
+    let Some(r) = release() else { return };
+    let Some((dir, layers)) = goldens(&r, "golden/deepseek41-full") else { return };
+    let path = dir.join("quant/text.safetensors");
+    if !path.is_file() {
+        brain_testutil::skip(&format!("{}: absent (run {DUMPER})", path.display()));
+        return;
+    }
+    let taps = brain_testutil::parity::load(&path);
+    let prompt = phases(&taps).swap_remove(0).1;
+    drop(taps);
+    let g = gpu_core::testgpu::dev(kernels());
+    let w = Weights::open_with(&r.ckpt, &r.cfg, Reads::Direct).unwrap_or_else(|e| panic!("{e}"));
+    let model = Model::new(&g, r.cfg.clone(), w, r.vocab.clone(), Numerics::Quant, layers).unwrap_or_else(|e| panic!("{e}"));
+    let largest = *BATCHES.last().expect("batch sizes");
+    g.reset_memory_peak();
+    let live0 = g.memory_usage().map_or(0, |u| u.live);
+    let t0 = Instant::now();
+    let (first, ..) = batched_run(&model, &batch_prompts(&r.cfg, &prompt, largest, prompt.len()), 0, "streamed");
+    let reserve = g.memory_usage().map_or(0, |u| u.peak_live.saturating_sub(live0));
+    println!("batched: {first} (first call, nothing cached, {:.1} s); working set {:.2} GiB", t0.elapsed().as_secs_f64(), gib(reserve));
+    let Some(avail) = device_available(&g) else {
+        brain_testutil::skip("the device's free memory is not measurable here, so there is nothing to plan with");
+        return;
+    };
+    let room = avail.saturating_sub(reserve);
+    let dense = model.dense_resident_bytes().min(room);
+    model.set_resident_budget(dense);
+    model.set_expert_cache(room - dense, ExpertEviction::Lru);
+    let host = host_available().unwrap_or(0);
+    let (tables, held) = model.hold_engram_tables(host.saturating_sub(brain_testutil::peak_rss_bytes())).unwrap_or_else(|e| panic!("{e}"));
+    println!(
+        "batched: device available {:.1} GiB, reserve {:.1} GiB: layer weights {:.1} GiB, expert cache {:.1} GiB ({} experts); host available {:.1} GiB, Engram tables held {tables} ({:.1} GiB)",
+        gib(avail),
+        gib(reserve),
+        gib(dense),
+        gib(room - dense),
+        (room - dense) / model.expert_bytes().max(1),
+        gib(host),
+        gib(held)
+    );
+    for b in BATCHES {
+        let (line, ..) = batched_run(&model, &batch_prompts(&r.cfg, &prompt, b, prompt.len()), BATCH_STEPS, "one device");
+        println!("batched: {line}");
+    }
+    println!("batched: device peak live {:.1} GiB, host peak RSS {:.1} GiB", gib(g.memory_usage().map_or(0, |u| u.peak_live)), gib(brain_testutil::peak_rss_bytes()));
 }

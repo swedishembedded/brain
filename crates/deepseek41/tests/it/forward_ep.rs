@@ -19,6 +19,9 @@
 //!   the same tolerances and envelope as the one-device whole-model test) on the same model.
 //! - `batchN` (one sequence per rank, each rank's prompt the scenario's rotated by its rank): the same planning with
 //!   the dense layers on every rank, then lockstep greedy decode on every rank, timed.
+//! - `batched` (an `#[ignore]`d throughput harness): rank 0 brings batches of many sequences through
+//!   `Model::forward_batch`, the other ranks serve experts; per batch size the batched prefill and decode steps are
+//!   timed.
 //!
 //! Each rank reports its placement, budget, preload, the expert exchange's counts and host time, its card's peak and
 //! its peak resident set; the parent prints them. Skips visibly without the release, the goldens, the CUDA backend
@@ -39,7 +42,7 @@ use model::plan::{Cluster, Link, Workload};
 use model::{CollectivePath, JobContext, JobPlan, JobSecret};
 use serde_json::{json, Value};
 
-use crate::forward_real::{gib, goldens, host_available, parity, phases, print_kernel_times, release, Release, GREEDY_STEPS};
+use crate::forward_real::{batch_prompts, batched_run, gib, goldens, host_available, parity, phases, print_kernel_times, release, Release, BATCHES, BATCH_STEPS, GREEDY_STEPS};
 
 const CHILD: &str = "forward_ep::rank_process";
 /// A rank waits on its peers inside the group's operations while one of them runs a parity phase with taps or reads
@@ -330,7 +333,11 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
     // a first call with nothing cached: the working set
     g.reset_memory_peak();
     let t0 = Instant::now();
-    if mine {
+    if mine && case == "batched" {
+        // the largest batch's prefill: the largest working set the timed batches need
+        let largest = *BATCHES.last().expect("batch sizes");
+        batched_run(&model, &batch_prompts(&r.cfg, &prompt, largest, prompt.len()), 0, "streamed");
+    } else if mine {
         let mut cache = model.cache(capacity);
         model.forward(&mut cache, &prompt, None).unwrap_or_else(|e| fail(rank, e));
     }
@@ -364,6 +371,28 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
     barrier(&job, rank);
     if case == "profile" {
         return profile_steps(&job, rank, &model, &prompt, capacity);
+    }
+    if case == "batched" {
+        // rank 0 brings every batch; the others serve their experts until it is done
+        let mut lines = Vec::new();
+        if mine {
+            for b in BATCHES {
+                let (line, prefill, decode) = batched_run(&model, &batch_prompts(&r.cfg, &prompt, b, prompt.len()), BATCH_STEPS, &format!("{world} ranks"));
+                println!("rank {rank} {line}");
+                lines.push(json!({ "batch": b, "prefill_tokens_per_s": prefill, "decode_tokens_per_s": decode, "line": line }));
+            }
+        }
+        model.serve_experts().unwrap_or_else(|e| fail(rank, e));
+        let ex = model.ep_stats();
+        println!(
+            "rank {rank} batched: exchange {:.1} s, pairs sent {} received {}; card peak {:.1} GiB; host peak RSS {:.1} GiB",
+            ex.exchange.as_secs_f64(),
+            ex.sent_pairs,
+            ex.received_pairs,
+            gib(g.memory_usage().map_or(0, |u| u.peak_live)),
+            gib(brain_testutil::peak_rss_bytes())
+        );
+        return json!({ "rank": rank, "batches": lines, "working_set_gib": gib(transient), "experts_kept": kept });
     }
 
     // the timed run
@@ -491,6 +520,26 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
 const PROFILE_WARM_STEPS: usize = 8;
 /// Decode steps run inside the `ds41.profile` range, each in a `ds41.decode` range on rank 0.
 const PROFILE_STEPS: usize = 3;
+
+/// The batched forward's throughput expert-parallel over the cards of one node: rank 0 brings batches of
+/// `forward_real::BATCHES` sequences (the scenario's prompt, then random prompts of its length), the other ranks serve
+/// their experts; per batch size one batched prefill and `BATCH_STEPS` batched greedy decode steps are timed, after the
+/// same planning as `batch1` (the working set measured on the largest batch's prefill).
+#[brain_testutil::test]
+#[ignore = "a throughput harness for the cards of one node with the release"]
+fn the_batched_decode_throughput_expert_parallel() {
+    let Some(r) = release() else { return };
+    if goldens(&r, "golden/deepseek41-full").is_none() {
+        return;
+    }
+    let world = gpu_core::testgpu::cards().len();
+    if !cards_for(world) {
+        return;
+    }
+    let job = Job::new("batched", world);
+    let results = job.run(world, "batched");
+    println!("batched: {}", json!({ "world": world, "ranks": results }));
+}
 
 /// A profiling harness, not a gate: the `batch1` case's planning (rank 0 drives one sequence, every rank keeps its
 /// experts), then the prefill and [`PROFILE_WARM_STEPS`] greedy decode steps, then [`PROFILE_STEPS`] more with every
