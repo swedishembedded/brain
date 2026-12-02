@@ -12,7 +12,10 @@ use capability::Assembly;
 
 /// Split `args` into the `--<role> VALUE` overrides `spec` declares (keyed by
 /// role, underscores as in the spec) and everything else, in order. A role
-/// flag with no value after it is left for the caller's parser to refuse.
+/// flag with no value after it is left for the caller's parser to refuse. A
+/// value naming an existing file or directory relative to the working
+/// directory becomes its absolute path: the resolver looks names up from the
+/// models directory, where a relative path would mean something else.
 pub fn role_overrides(spec: &dyn ArchSpec, args: &[String]) -> (BTreeMap<String, String>, Vec<String>) {
     let mut overrides = BTreeMap::new();
     let mut remaining = Vec::with_capacity(args.len());
@@ -21,7 +24,9 @@ pub fn role_overrides(spec: &dyn ArchSpec, args: &[String]) -> (BTreeMap<String,
         let role = spec.roles().iter().find(|r| args[i] == format!("--{}", r.replace('_', "-")) || args[i] == format!("--{r}"));
         match (role, args.get(i + 1)) {
             (Some(role), Some(value)) => {
-                overrides.insert((*role).to_string(), value.clone());
+                let path = std::path::Path::new(value);
+                let value = if path.is_relative() && path.exists() { std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| value.clone()) } else { value.clone() };
+                overrides.insert((*role).to_string(), value);
                 i += 2;
             }
             _ => {
@@ -81,6 +86,11 @@ mod tests {
         assert_eq!(o.get("text_encoder").map(String::as_str), Some("Qwen/Qwen3-8B"));
         assert_eq!(o.get("dit").map(String::as_str), Some("d.gguf"));
         assert_eq!(rest, s(&["--prompt", "a dog", "--steps", "4", "--variant", "x"]));
+        // A path relative to the working directory is made absolute; a name that is no path stays as given.
+        let here = std::env::current_dir().unwrap();
+        let (o, _) = role_overrides(&TwoRoleSpec, &s(&["--dit", "Cargo.toml", "--text-encoder", "Qwen/Qwen3-8B"]));
+        assert_eq!(o["dit"], here.join("Cargo.toml").to_string_lossy());
+        assert_eq!(o["text_encoder"], "Qwen/Qwen3-8B");
         let (o, rest) = role_overrides(&TwoRoleSpec, &s(&["--dit"]));
         assert!(o.is_empty());
         assert_eq!(rest, s(&["--dit"]));
