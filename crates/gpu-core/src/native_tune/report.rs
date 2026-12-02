@@ -111,7 +111,7 @@ enum Precision {
 fn precision(slot: &str) -> Precision {
     if slot == crate::native_upgrade::FP8_SLOT {
         Precision::Fp8
-    } else if crate::native_upgrade::grouped_tc_base(slot).is_some() {
+    } else if crate::native_upgrade::grouped_tc_base(slot).is_some() || crate::native_upgrade::GROUPED_DQ_SLOTS.contains(&slot) {
         Precision::Bf16
     } else {
         Precision::Int8
@@ -138,6 +138,22 @@ pub(crate) fn cost(slot: &str, class: Class) -> Cost {
             _ => 4.0 * (rows * k + e * n * k + rows * n),
         };
         return Cost { bytes, ops: 2.0 * rows * n * k, compute: true };
+    }
+    if let Some(dir) = crate::native_upgrade::GROUPED_DQ_SLOTS.iter().position(|s| *s == slot) {
+        // The stored bank once (MXFP4: half a byte and an E8M0 byte per 32 a weight; FP8: a byte and an f32 per 32 x 32),
+        // the bf16 rows, the f32 output; graded against the larger of that read and the bf16 tensor-core work.
+        let bank = if class.bytes == 0 { crate::native_upgrade::StoredBank::Mxfp4 } else { crate::native_upgrade::StoredBank::Fp8Tile32 };
+        let p = super::grouped_dq::Problem::new(dir, bank, m as u32, k as u32, n as u32);
+        let (rows, e) = (f64::from(p.rows()), f64::from(p.e));
+        let per_weight = if class.bytes == 0 { 0.5 + 1.0 / 32.0 } else { 1.0 + 4.0 / 1024.0 };
+        let (rin, rout) = if dir == 0 { (k, n) } else { (n, k) };
+        let bytes = e * n * k * per_weight + rows * rin * 2.0 + rows * rout * 4.0;
+        return Cost { bytes, ops: 2.0 * rows * n * k, compute: true };
+    }
+    if crate::native_upgrade::MXFP4_GEMV_SLOTS.contains(&slot) {
+        // The MXFP4 weight once (half a byte a code, an E8M0 byte per 32), the f32 activations, the f32 output.
+        let bytes = n * k * (0.5 + 1.0 / 32.0) + m * k * 4.0 + m * n * 4.0;
+        return Cost { bytes, ops: 2.0 * m * n * k, compute: false };
     }
     // Weights once with their scales; the activations in the narrowest form any candidate reads (one byte an element,
     // a scale per group); the fp32 output.

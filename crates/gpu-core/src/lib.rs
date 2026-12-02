@@ -352,7 +352,9 @@ mod gdn_prefill_tune;
 
 /// Native kernels a model asks for by name - see [`native_upgrade::Fused`].
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_upgrade::{fp8_block_generic, fp8_params, native_kernels_enabled, set_native_kernels, Fp32Gemm, Fp8Block, Fused, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128, GROUPED_TC_SLOTS};
+pub use native_upgrade::{
+    fp8_block_generic, fp8_params, grouped_dq_params, native_kernels_enabled, set_native_kernels, Fp32Gemm, Fp8Block, Fused, StoredBank, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128, GROUPED_DQ_SLOTS, GROUPED_TC_SLOTS,
+};
 pub use upgrade::set_kernel_upgrade;
 /// The form an FP8-weight linear's chosen candidate reads its activations in ([`Gpu::fp8_linear_act`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,7 +365,7 @@ pub enum Fp8Act {
     E4m3,
 }
 
-pub use native_tune::{check_grouped as native_check_grouped, time_grouped as native_time_grouped, REFERENCE as NATIVE_REFERENCE, check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
+pub use native_tune::{check_grouped as native_check_grouped, time_grouped as native_time_grouped, check_grouped_dq as native_check_grouped_dq, time_grouped_dq as native_time_grouped_dq, time_mxfp4_gemv as native_time_mxfp4_gemv, REFERENCE as NATIVE_REFERENCE, check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
 
 /// The `OperatorProvider` ABI, registry, WGSL reference provider and
 /// cross-provider parity harness (`kernel-performance.md` Phase 8, M8.3).
@@ -1234,6 +1236,8 @@ mod native_facade {
         /// The FP8 linear's table, measured on first use ([`Gpu::prepare_fp8_linear`]) so a model with no FP8 weight never
         /// pays for it.
         tuned_fp8: std::sync::OnceLock<Option<Arc<crate::native_tune::Tuned>>>,
+        /// The stored-bank grouped GEMMs' table ([`Gpu::prepare_grouped_dq`]), measured on first use like the FP8 linear's.
+        tuned_dq: std::sync::OnceLock<Option<Arc<crate::native_tune::Tuned>>>,
         /// The measured choice of the Gated DeltaNet serving prefill form, see [`Self::prepare_gdn_prefill`].
         gdn_prefill: std::sync::OnceLock<crate::gdn_prefill_tune::Choice>,
         /// The native fused kernels this handle has been asked about, and what
@@ -1334,6 +1338,7 @@ mod native_facade {
                 fma_by_kind: std::sync::OnceLock::new(),
                 tuned: std::sync::OnceLock::new(),
                 tuned_fp8: std::sync::OnceLock::new(),
+                tuned_dq: std::sync::OnceLock::new(),
                 gdn_prefill: std::sync::OnceLock::new(),
                 fused: Mutex::new(Vec::new()),
                 mem_device,
@@ -1353,7 +1358,12 @@ mod native_facade {
             };
             // A slot with several native candidates has its choice measured once per device (or read from the
             // store) before the handle is used; every other handle skips this at the cost of one scan.
-            let mut slots: Vec<(usize, &'static str)> = gpu.native_upgrades.iter().filter(|a| a.slow != crate::native_upgrade::FP8_KIND).map(|a| (a.slow, a.slot)).collect();
+            let mut slots: Vec<(usize, &'static str)> = gpu
+                .native_upgrades
+                .iter()
+                .filter(|a| a.slow != crate::native_upgrade::FP8_KIND && !crate::native_upgrade::GROUPED_DQ_KINDS.contains(&a.slow))
+                .map(|a| (a.slow, a.slot))
+                .collect();
             slots.dedup();
             let _ = gpu.tuned.set(crate::native_tune::ensure(&gpu, &slots));
             gpu
@@ -1413,7 +1423,7 @@ mod native_facade {
 
         /// Every tuned table this handle holds (its slots', and the FP8 linear's once prepared).
         pub(crate) fn tuned_tables(&self) -> Vec<&crate::native_tune::Tuned> {
-            [self.tuned.get(), self.tuned_fp8.get()].into_iter().flatten().filter_map(|t| t.as_deref()).collect()
+            [self.tuned.get(), self.tuned_fp8.get(), self.tuned_dq.get()].into_iter().flatten().filter_map(|t| t.as_deref()).collect()
         }
 
         /// Measure (once per device and build, or read from the store) the FP8 linear's candidates before the first FP8
@@ -1437,6 +1447,37 @@ mod native_facade {
         /// The measured choice of the Gated DeltaNet prefill form, if [`Self::prepare_gdn_prefill`] has run.
         pub fn gdn_prefill_choice(&self) -> Option<crate::gdn_prefill_tune::Choice> {
             self.gdn_prefill.get().copied()
+        }
+
+        /// Measure (once per device and build, or read from the store) the stored-bank grouped expert GEMMs' candidates
+        /// ([`crate::GROUPED_DQ_SLOTS`]) before the first such product: called when an expert bank held as stored is placed on
+        /// the device, so the tuning never runs inside a recorded step. A handle without the slots does nothing.
+        pub fn prepare_grouped_dq(&self) {
+            self.tuned_dq.get_or_init(|| {
+                let slots: Vec<(usize, &'static str)> = (0..2).map(|d| (crate::native_upgrade::GROUPED_DQ_KINDS[d], crate::native_upgrade::GROUPED_DQ_SLOTS[d])).collect();
+                crate::native_tune::ensure(self, &slots)
+            });
+        }
+
+        /// Whether this handle has native candidates for the stored-bank grouped GEMM `dir` (0 the forward, 1 the input
+        /// gradient) over `bank` at all.
+        pub fn has_grouped_dq(&self, dir: usize, bank: crate::StoredBank) -> bool {
+            let probe = crate::grouped_dq_params(128, 32, 1, 1, bank, false);
+            self.native_rows_of(crate::native_upgrade::GROUPED_DQ_KINDS[dir]).iter().any(|a| (a.serves)(&probe))
+        }
+
+        /// The step of a grouped expert GEMM over a bank held as stored ([`crate::GROUPED_DQ_SLOTS`]`[dir]`) on the candidate the
+        /// tuned table names for the shape class: `bufs` are the bf16 rows (x for the forward, dy for the input gradient), the
+        /// bank's codes and scales, the f32 output and the grouped tables (row start, row count, first tile), `offsets` their
+        /// windows, `params` [`crate::grouped_dq_params`]. With the name the backend times it under. `None` when no candidate
+        /// serves the dispatch or the table measured the portable path faster for its class
+        /// ([`crate::native_tune::PORTABLE`]): the caller decodes the bank and runs the tensor-core grouped slot.
+        pub fn grouped_dq_step(&self, dir: usize, bufs: &[&DeviceBuffer], offsets: &[(u64, u64)], params: &[u32]) -> Option<(Step, &'static str)> {
+            let tuned = self.tuned_dq.get().and_then(|t| t.as_deref());
+            let kind = crate::native_upgrade::GROUPED_DQ_KINDS[dir];
+            let a = crate::native_upgrade::serving(self.native_rows_of(kind), kind, params, tuned, Some(offsets), None, true)?;
+            let step = self.be().step_native_sliced(a.id, bufs, offsets, params, (a.blocks)(params, a.tile))?;
+            Some((step, a.reported))
         }
 
         /// Whether this handle has native candidates for the FP8 linear at all.

@@ -669,6 +669,111 @@ pub(crate) fn grouped_tc_base(slot: &str) -> Option<&'static str> {
     }
 }
 
+/// The weight format of an expert bank held as the checkpoint stores it, read by the grouped GEMMs of
+/// [`GROUPED_DQ_SLOTS`] (`params[4]` of their dispatch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StoredBank {
+    /// MXFP4: E2M1 codes eight to a word (`[E n, k / 8]`), an E8M0 scale byte per 32 weights of a row four to a word
+    /// (`[E n, k / 128]`) - DeepSeek V4.1's routed experts.
+    Mxfp4 = 0,
+    /// FP8 E4M3 bytes four to a word (`[E n, k / 4]`) with one f32 scale per 32 x 32 tile (`[E n / 32, k / 32]`) - DeepSeek
+    /// V4.1's dense and shared-expert weights (UE8M0 tile scales, exact in f32).
+    Fp8Tile32 = 1,
+}
+
+/// The grouped expert GEMMs over banks held as stored ([`StoredBank`]), on the compacted rows and per-expert 128-row tiles of
+/// the grouped forward: the forward `out = x @ W[e]^T` ([0]) and the input gradient through a frozen bank `out (+)= dy @ W[e]`
+/// ([1]). Virtual tuning slots like the FP8 linear's: a handle holds them when its model registers the tensor-core grouped
+/// slots ([`GROUPED_TC_SLOTS`], the arithmetic their portable path runs on), [`crate::Gpu::prepare_grouped_dq`] measures them,
+/// and [`crate::Gpu::grouped_dq_step`] asks for the candidate of a dispatch. The candidates read bf16 rows and decode the
+/// stored codes times their scale to bf16 as they use them (fp32 accumulation); where none serves, or the tuned table
+/// measured it faster, the caller runs the portable path: the bank decoded to f32 (`weight_decode`), then the grouped GEMM of
+/// the tensor-core slot.
+pub const GROUPED_DQ_SLOTS: [&str; 2] = ["matmul_grouped_dq_nt", "matmul_grouped_dq_nn"];
+
+/// The pipeline-slot numbers of [`GROUPED_DQ_SLOTS`]: past every model kernel index, [`PREFILL_KIND`] and [`FP8_KIND`].
+pub(crate) const GROUPED_DQ_KINDS: [usize; 2] = [usize::MAX - 2, usize::MAX - 3];
+
+/// The dispatch params of a [`GROUPED_DQ_SLOTS`] GEMM: the bank's `[E, n, k]` geometry (`W[e]` is `n x k`), the compacted rows,
+/// the format and whether the input gradient adds into its output.
+pub fn grouped_dq_params(k: u32, n: u32, experts: u32, rows: u32, bank: StoredBank, accumulate: bool) -> [u32; 6] {
+    [k, n, experts, rows, bank as u32, u32::from(accumulate)]
+}
+
+/// The bindings of a [`GROUPED_DQ_SLOTS`] candidate: params, the bf16 rows (x or dy), the bank's codes and scales, the f32
+/// output, the per-expert row start, row count and first tile.
+const GROUPED_DQ_BINDINGS: &[BindKind] = &[
+    BindKind::Uniform,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageReadWrite,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+];
+
+/// `[k, n, experts, rows, fmt, accumulate]` of format `FMT`: `k` whole 128-weight scale words, `n` whole 32-row bands.
+fn serves_grouped_dq<const FMT: u32>(p: &[u32]) -> bool {
+    matches!(p, [k, n, e, rows, fmt, acc] if *k >= 128 && k % 128 == 0 && *n >= 32 && n % 32 == 0 && *e >= 1 && *rows >= 1 && *fmt == FMT && *acc <= 1)
+}
+
+/// The forward's grid: the worst-case 128-row tiles, each in `128 / tile.0` sub-tiles of `tile.0` rows, by the output's
+/// column tiles.
+pub(crate) fn grouped_dq_nt_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
+    p[2].saturating_add(p[3].div_ceil(128)).saturating_mul(128 / tile.0.max(1)).saturating_mul(p[1].div_ceil(tile.1))
+}
+
+/// The input gradient's grid: the worst-case 128-row tiles, each in `128 / tile.0` sub-tiles, by the `k`-wide output's column
+/// tiles.
+pub(crate) fn grouped_dq_nn_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
+    p[2].saturating_add(p[3].div_ceil(128)).saturating_mul(128 / tile.0.max(1)).saturating_mul(p[0].div_ceil(tile.1))
+}
+
+const fn grouped_dq_launch(fmt: u32, dir: u32, bx: u32, stages: u32) -> CudaLaunch {
+    CudaLaunch { dynamic_shared_bytes: kernels_cuda::grouped_dq_shared_bytes(fmt, dir, bx, stages), shared_opt_in: true, ..CudaLaunch::NONE }
+}
+
+/// A row of [`GROUPED_DQ_NT_ROWS`] / [`GROUPED_DQ_NN_ROWS`]: candidate `name` of format `FMT` with its ring.
+macro_rules! grouped_dq_row {
+    ($slot:expr, $name:literal, $fmt:literal, $dir:literal, $bx:literal, $stages:literal) => {
+        Row {
+            slow: $slot,
+            target: Target::Named($name),
+            bindings: GROUPED_DQ_BINDINGS,
+            serves: serves_grouped_dq::<$fmt>,
+            blocks: if $dir == 0 { grouped_dq_nt_blocks } else { grouped_dq_nn_blocks },
+            requires_wgsl_upgrade: false,
+            align_words: 4,
+            input: Input::DEQUANT_BF16,
+            launch: grouped_dq_launch($fmt, $dir, $bx, $stages),
+        }
+    };
+}
+
+/// The candidates of the grouped stored-bank forward ([`GROUPED_DQ_SLOTS`]`[0]`), widest row tile first: the 128-row tile is
+/// the untuned default of a prefill round, the narrower ones read the same weights for a few rows an expert (a decode step).
+pub(crate) const GROUPED_DQ_NT_ROWS: &[Row] = &[
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp4_nt_x128", 0, 0, 128, 3),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp4_nt_x64", 0, 0, 64, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp4_nt_x32", 0, 0, 32, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp4_nt_x16", 0, 0, 16, 6),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp4_nt_x8", 0, 0, 8, 8),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp8_nt_x128", 1, 0, 128, 3),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp8_nt_x32", 1, 0, 32, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[0], "matmul_grouped_dq_fp8_nt_x8", 1, 0, 8, 6),
+];
+
+/// The candidates of the grouped stored-bank input gradient ([`GROUPED_DQ_SLOTS`]`[1]`).
+pub(crate) const GROUPED_DQ_NN_ROWS: &[Row] = &[
+    grouped_dq_row!(GROUPED_DQ_SLOTS[1], "matmul_grouped_dq_fp4_nn", 0, 1, 128, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[1], "matmul_grouped_dq_fp4_nn_x32", 0, 1, 32, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[1], "matmul_grouped_dq_fp4_nn_x16", 0, 1, 16, 6),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[1], "matmul_grouped_dq_fp8_nn", 1, 1, 128, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[1], "matmul_grouped_dq_fp8_nn_x32", 1, 1, 32, 4),
+    grouped_dq_row!(GROUPED_DQ_SLOTS[1], "matmul_grouped_dq_fp8_nn_x16", 1, 1, 16, 6),
+];
+
 /// The forward and input-gradient grouped GEMMs' bindings: params, the compacted rows, the bank, the output, and the
 /// per-expert row start, row count and first tile.
 const GROUPED_GEMM_BINDINGS: &[BindKind] =
@@ -1040,6 +1145,17 @@ fn serves_fp8_gemv(p: &[u32]) -> bool {
 fn serves_nvfp4_gemv(p: &[u32]) -> bool {
     matches!(p, [m, k, count, ..] if (1..=8).contains(m) && *count >= 1 && *k >= 64 && k % 64 == 0)
 }
+
+/// The MXFP4 GEMV's `[m, k, count, first, xr0, pad, rpw, pad]`: up to `CAP` activation rows, `k` whole 128-weight rows of
+/// scale words (the WGSL kernel's own contract).
+/// A slot of capacity `CAP` is dispatched for the rows its next-smaller capacity cannot hold.
+fn serves_mxfp4_gemv<const CAP: u32>(p: &[u32]) -> bool {
+    matches!(p, [m, k, count, ..] if *m > CAP / 2 && *m <= CAP && *count >= 1 && *k >= 128 && k % 128 == 0)
+}
+
+/// The MXFP4 GEMV slots ([`kernels::template::gemv_variants`], one per row capacity) whose native candidates are timed against
+/// the WGSL kernel itself (`native_tune::REFERENCE`).
+pub const MXFP4_GEMV_SLOTS: [&str; 4] = ["matmul_mxfp4_gemv#MAXM=1", "matmul_mxfp4_gemv#MAXM=2", "matmul_mxfp4_gemv#MAXM=4", "matmul_mxfp4_gemv#MAXM=8"];
 
 /// [`serves_nvfp4_gemv`] for one activation row whose `k` floats fit the staged build's shared memory.
 fn serves_nvfp4_gemv_xs(p: &[u32]) -> bool {
@@ -2059,6 +2175,58 @@ pub(crate) const ROWS: &[Row] = &[
         blocks: qgemv_blocked_blocks,
         requires_wgsl_upgrade: false,
         align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The MXFP4 GEMV's native twin at row capacity 1, timed against the WGSL kernel itself per shape class
+    // (`native_tune::REFERENCE`): a class measured faster on the reference keeps it.
+    Row {
+        slow: "matmul_mxfp4_gemv#MAXM=1",
+        target: Target::Named("matmul_mxfp4_gemv_m1"),
+        bindings: QGEMV_BINDINGS,
+        serves: serves_mxfp4_gemv::<1>,
+        blocks: qgemv_blocked_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The MXFP4 GEMV's native twin at row capacity 2, timed against the WGSL kernel itself per shape class
+    // (`native_tune::REFERENCE`): a class measured faster on the reference keeps it.
+    Row {
+        slow: "matmul_mxfp4_gemv#MAXM=2",
+        target: Target::Named("matmul_mxfp4_gemv_m2"),
+        bindings: QGEMV_BINDINGS,
+        serves: serves_mxfp4_gemv::<2>,
+        blocks: qgemv_blocked_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The MXFP4 GEMV's native twin at row capacity 4, timed against the WGSL kernel itself per shape class
+    // (`native_tune::REFERENCE`): a class measured faster on the reference keeps it.
+    Row {
+        slow: "matmul_mxfp4_gemv#MAXM=4",
+        target: Target::Named("matmul_mxfp4_gemv_m4"),
+        bindings: QGEMV_BINDINGS,
+        serves: serves_mxfp4_gemv::<4>,
+        blocks: qgemv_blocked_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The MXFP4 GEMV's native twin at row capacity 8, timed against the WGSL kernel itself per shape class
+    // (`native_tune::REFERENCE`): a class measured faster on the reference keeps it.
+    Row {
+        slow: "matmul_mxfp4_gemv#MAXM=8",
+        target: Target::Named("matmul_mxfp4_gemv"),
+        bindings: QGEMV_BINDINGS,
+        serves: serves_mxfp4_gemv::<8>,
+        blocks: qgemv_blocked_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 4,
         input: Input::PACKED,
         launch: CudaLaunch::NONE,
     },
@@ -3990,6 +4158,8 @@ enum Virtual {
     No,
     Prefill,
     Fp8,
+    /// A [`GROUPED_DQ_SLOTS`] row: the slot's index.
+    GroupedDq(usize),
     /// A [`TEMPLATE_ROWS`] row bound to the specialisation registered at this index.
     Template(usize),
 }
@@ -4045,11 +4215,15 @@ pub(crate) fn resolve(
     let prefill = names.iter().any(|n| n == "matmul_i8_dyn");
     // The FP8 linear's slot exists for a model that registers the FP8 GEMV (every variant carries the base name).
     let fp8 = names.iter().any(|n| n.starts_with("matmul_fp8_gemv"));
+    // The stored-bank grouped GEMMs' slots exist for a model that offers the tensor-core grouped arithmetic (their portable path).
+    let grouped_dq = names.iter().any(|n| n == GROUPED_TC_SLOTS[0]);
     ROWS.iter()
         .filter(|_| !disabled())
         .map(|row| (row, Virtual::No))
         .chain(PREFILL_ROWS.iter().filter(|_| prefill).map(|row| (row, Virtual::Prefill)))
         .chain(FP8_ROWS.iter().filter(|_| fp8 && !disabled()).map(|row| (row, Virtual::Fp8)))
+        .chain(GROUPED_DQ_NT_ROWS.iter().filter(|_| grouped_dq && !disabled()).map(|row| (row, Virtual::GroupedDq(0))))
+        .chain(GROUPED_DQ_NN_ROWS.iter().filter(|_| grouped_dq && !disabled()).map(|row| (row, Virtual::GroupedDq(1))))
         .chain(TEMPLATE_ROWS.iter().filter(|_| !disabled()).flat_map(|row| {
             names.iter().enumerate().filter(|(_, n)| template_family(n) == row.slow).map(move |(i, _)| (row, Virtual::Template(i)))
         }))
@@ -4058,6 +4232,7 @@ pub(crate) fn resolve(
                 Virtual::No => names.iter().position(|n| n == row.slow)?,
                 Virtual::Prefill => PREFILL_KIND,
                 Virtual::Fp8 => FP8_KIND,
+                Virtual::GroupedDq(d) => GROUPED_DQ_KINDS[d],
                 Virtual::Template(i) => i,
             };
             if row.requires_wgsl_upgrade {
@@ -4067,6 +4242,7 @@ pub(crate) fn resolve(
                 Virtual::No | Virtual::Template(_) => row.slow,
                 Virtual::Prefill => PREFILL_SLOT,
                 Virtual::Fp8 => FP8_SLOT,
+                Virtual::GroupedDq(d) => GROUPED_DQ_SLOTS[d],
             };
             activate(row, slow, slot, backend, cc, None)
         })
