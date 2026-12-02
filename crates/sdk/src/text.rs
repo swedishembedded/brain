@@ -229,6 +229,8 @@ pub struct TextGenerationPipeline {
 enum Backend {
     Qwen(Box<Engine>),
     Ripple(Box<crate::text_ricursive::RippleText>),
+    /// Qwen3.5 and Qwen3.5-MoE: the architecture's own `generate` action.
+    Served(Box<crate::text_served::ServedText>),
 }
 
 impl std::fmt::Debug for TextGenerationPipeline {
@@ -236,6 +238,7 @@ impl std::fmt::Debug for TextGenerationPipeline {
         match &self.engine {
             Backend::Qwen(e) => f.debug_struct("TextGenerationPipeline").field("capacity", &e.capacity).field("identity", &e.identity).finish(),
             Backend::Ripple(r) => f.debug_struct("TextGenerationPipeline").field("ricursive", &true).field("identity", &r.identity).finish(),
+            Backend::Served(s) => f.debug_struct("TextGenerationPipeline").field("identity", &s.identity).finish(),
         }
     }
 }
@@ -291,6 +294,7 @@ impl TextGenerationPipeline {
             Backend::Qwen(engine) => engine,
             // The resident parses the request, checks it against its context and runs it under the adapter in use.
             Backend::Ripple(ripple) => return generated_text_from_outcome(ripple.run(inv, &mut forward)?),
+            Backend::Served(served) => return generated_text_from_outcome(served.run(inv, &mut forward)?),
         };
         let mut req = qwen3::chat::parse_request_as(&engine.tok, &engine.format, &inv).map_err(Error::Backend)?;
 
@@ -311,6 +315,7 @@ impl TextGenerationPipeline {
         match &self.engine {
             Backend::Qwen(e) => &e.identity,
             Backend::Ripple(r) => &r.identity,
+            Backend::Served(s) => &s.identity,
         }
     }
 
@@ -319,7 +324,7 @@ impl TextGenerationPipeline {
     pub fn precision(&self) -> &'static str {
         match &self.engine {
             Backend::Qwen(e) => e.precision.name(),
-            Backend::Ripple(_) => "as stored",
+            Backend::Ripple(_) | Backend::Served(_) => "as stored",
         }
     }
 
@@ -330,6 +335,7 @@ impl TextGenerationPipeline {
         match &mut self.engine {
             Backend::Qwen(e) => e.attach_adapter(path.as_ref()),
             Backend::Ripple(r) => r.attach_adapter(path.as_ref()),
+            Backend::Served(_) => Err(Error::Backend("a text pipeline over this architecture runs the base only; serve an adapter with `brain serve`".to_string())),
         }
     }
 
@@ -340,6 +346,7 @@ impl TextGenerationPipeline {
         match &mut self.engine {
             Backend::Qwen(e) => e.detach_adapter(),
             Backend::Ripple(r) => Ok(r.detach_adapter()),
+            Backend::Served(_) => Ok(false),
         }
     }
 
@@ -347,11 +354,12 @@ impl TextGenerationPipeline {
     ///
     /// # Panics
     ///
-    /// On a Ripple pipeline: the chat surface is the Qwen3 decoder's; a Ripple chats through `brain serve`.
+    /// On a Ripple, Qwen3.5 or Qwen3.5-MoE pipeline: the chat surface is the Qwen3 decoder's; those chat through
+    /// `brain serve`.
     pub(crate) fn into_engine(self) -> Engine {
         match self.engine {
             Backend::Qwen(e) => *e,
-            Backend::Ripple(_) => panic!("a Ripple pipeline has no ChatPipeline: chat over Ripple is served by `brain serve` (reasoning, tool calls and the template are the server's)"),
+            Backend::Ripple(_) | Backend::Served(_) => panic!("only a Qwen3-decoder pipeline has a ChatPipeline: chat over Ripple, Qwen3.5 and Qwen3.5-MoE is served by `brain serve` (reasoning, tool calls and the template are the server's)"),
         }
     }
 }
@@ -757,6 +765,13 @@ impl TextGenerationPipelineBuilder {
             let gpus: Vec<(u32, u64)> = gpu_core::capacity::gpu_totals().into_iter().filter(|(i, _)| set.gpus.contains(i)).collect();
             let ripple = crate::text_ricursive::RippleText::load(&weights, tokenizer.as_deref(), capacity, &gpus, adapter.as_deref())?;
             return Ok(TextGenerationPipeline { engine: Backend::Ripple(Box::new(ripple)) });
+        }
+        if let Some(model) = crate::text_served::served_model(&weights) {
+            if let Some(p) = &precision {
+                return Err(Error::Backend(format!("{model}: {weights}: precision {} asked for, and this pipeline holds the checkpoint as it stores it", p.name())));
+            }
+            let served = crate::text_served::ServedText::load(&weights, model, tokenizer.as_deref(), adapter.as_deref())?;
+            return Ok(TextGenerationPipeline { engine: Backend::Served(Box::new(served)) });
         }
 
         let (weights, resolved_tokenizer) = if Path::new(&weights).exists() {

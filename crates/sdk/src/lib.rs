@@ -399,6 +399,8 @@ mod segment;
 mod text;
 #[cfg(feature = "text")]
 mod text_ricursive;
+#[cfg(feature = "text")]
+mod text_served;
 #[cfg(feature = "three-d")]
 mod three_d;
 #[cfg(feature = "text")]
