@@ -7,7 +7,7 @@
 
 //! `generate` applies the LM head on the device: decoding keeps no f32 host copy of the head (at a 152k vocabulary
 //! and `d_model` 3584 that copy is 2.2 GB). The model here is mostly head, so a host copy shows as a second file's
-//! worth of host memory on top of the weights (which, on a CPU device, are host memory themselves).
+//! worth of host memory. It is measured on a card: on the CPU the weights themselves are host memory.
 
 use std::sync::Arc;
 
@@ -33,6 +33,12 @@ fn generate(path: &std::path::Path) {
 
 #[brain_testutil::test]
 fn generating_keeps_no_host_copy_of_the_head() {
+    // A card measurement: on the CPU the upload of every weight is itself a host allocation, so the peak holds the
+    // weights twice while they load and cannot tell that from a head kept on the host.
+    if !brain_testutil::device::device().is_gpu() {
+        brain_testutil::skip_unavailable("the host peak of a generation is measured on a card: run with -- --device gpuN");
+        return;
+    }
     brain_testutil::run_alone(module_path!(), "host_peak_of_a_generation");
 }
 
@@ -50,7 +56,7 @@ fn host_peak_of_a_generation() {
     generate(&warm);
     let growth = brain_testutil::load_peak::host_peak_growth(|| generate(&path));
     println!("file {:.1} MB, host peak growth {:.1} MB", file as f64 / 1e6, growth as f64 / 1e6);
-    // On a CPU device the weights themselves are host memory: the file's size. An f32 host copy of the head adds
-    // nearly the file again.
+    // On a card the weights live on the device; what the host holds while they load is at most the file. An f32 host
+    // copy of the head adds nearly the file again.
     assert!(growth < file + file / 2, "host peak grew {growth} bytes generating from a {file}-byte checkpoint");
 }
