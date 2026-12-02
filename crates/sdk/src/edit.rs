@@ -401,7 +401,7 @@ fn tiered_down_site(arch: &str, layer: usize) -> Option<String> {
 
 /// How the frozen base is held for an edit on one of the selected cards: fp32 when its weights and working space fit
 /// the largest; otherwise, for an architecture whose build holds tiers per linear, bf16 with the edited projections
-/// at fp32 (the in-place writes then round as a bf16 merge does, which the report measures); otherwise refused
+/// at fp32 (the edit's writes stay exact; only weights it never touches are held as a bf16 checkpoint stores them); otherwise refused
 /// before anything loads. No card selected (the CPU): fp32.
 fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, settings: &Settings, layers: usize) -> Result<TierPolicy> {
     let fp32 = TierPolicy::uniform(Dtype::F32);
