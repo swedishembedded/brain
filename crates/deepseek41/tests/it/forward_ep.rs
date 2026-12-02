@@ -29,7 +29,7 @@
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use deepseek41::ep::{self, ExpertParallel, ExpertPlacement};
@@ -44,7 +44,7 @@ use serde_json::{json, Value};
 
 use crate::forward_real::{batch_prompts, batched_run, gib, goldens, host_available, parity, phases, print_kernel_times, release, Release, BATCHES, BATCH_STEPS, GREEDY_STEPS};
 
-const CHILD: &str = "forward_ep::rank_process";
+const CHILD: &str = "rank_process";
 /// A rank waits on its peers inside the group's operations while one of them runs a parity phase with taps or reads
 /// its experts: minutes, not the default seconds.
 const OP_TIMEOUT_MS: u64 = 3_600_000;
@@ -117,8 +117,9 @@ impl Job {
         let children: Vec<Child> = (0..world)
             .map(|rank| {
                 let log = std::fs::File::create(self.dir.join(format!("rank-{rank}.log"))).unwrap();
-                Command::new(std::env::current_exe().unwrap())
-                    .args(["--ignored", "--exact", CHILD, "--test-threads=1", "--nocapture", "--"])
+                // the rank runs on the cards this binary was given (`--device`, `--backend`)
+                brain_testutil::child_test(module_path!(), CHILD)
+                    .arg("--")
                     .arg(format!("--rank={rank}"))
                     .arg(format!("--case={case}"))
                     .arg(format!("--plan={}", self.plan.display()))
