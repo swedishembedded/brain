@@ -60,29 +60,34 @@ and \cref{sec:limitations} states what is not established.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[node distance=5mm and 7mm]
-  \node[data] (base) {base checkpoint\\\footnotesize(any dtype)};
-  \node[data, below=of base] (assoc) {associations\\\footnotesize JSON Lines};
-  \node[data, below=of assoc] (pres) {preserved text\\\footnotesize(or written by the base)};
-  \node[frozen, right=of assoc, minimum width=3.0cm] (build) {trainable build,\\weights frozen\\\footnotesize fp32 (or bf16 with\\\footnotesize edited sites in fp32)};
-  \node[op, right=of build, yshift=11mm] (mom) {second moments\\$C_\ell=\mathbb{E}[kk^\top]$};
-  \node[op, right=of build] (search) {target search\\$z = h + \delta$};
-  \node[op, right=of build, yshift=-11mm] (keys) {keys $K_\ell$,\\kept keys};
-  \node[op, right=of search, minimum width=2.4cm] (solve) {closed-form solve\\per layer $\ell$\\$\Delta W_\ell = B_\ell A_\ell$};
-  \node[product, right=of solve, yshift=8mm] (adapter) {LoRA adapter\\\footnotesize\code{adapter.safetensors}};
-  \node[product, right=of solve, yshift=-8mm] (report) {report\\\footnotesize\code{edit.json}};
-  \node[product, below=of adapter, yshift=-12mm] (ck) {folded checkpoint\\\footnotesize(\code{--merge})};
-  \draw[flow] (base) -| (build);
+\begin{tikzpicture}[stage/.style={minimum width=2.7cm, minimum height=1.1cm}]
+  % Inputs, the build, the three stages, the solve, the outputs: one column each.
+  \node[data, stage] (base) at (0, 1.5) {base checkpoint\\\footnotesize any dtype};
+  \node[data, stage] (assoc) at (0, 0) {associations\\\footnotesize JSON Lines};
+  \node[data, stage] (pres) at (0, -1.5) {preserved text\\\footnotesize or written by the base};
+  \node[frozen, minimum width=2.9cm, minimum height=2.6cm] (build) at (3.4, 0) {trainable build,\\weights frozen\\\footnotesize fp32, or bf16 with\\\footnotesize edited sites in fp32};
+  \node[op, stage] (mom) at (6.8, 1.5) {second moments\\$C_\ell=\mathbb{E}[kk^\top]$};
+  \node[op, stage] (search) at (6.8, 0) {target search\\$z = h + \delta$};
+  \node[op, stage] (keys) at (6.8, -1.5) {keys $K_\ell$,\\kept keys};
+  \node[op, minimum width=2.6cm, minimum height=2.6cm] (solve) at (10.0, 0) {closed-form\\solve per\\layer $\ell$\\$\Delta W_\ell = B_\ell A_\ell$};
+  \node[product, stage] (ck) at (13.1, 1.85) {folded checkpoint\\\footnotesize\code{--merge}};
+  \node[product, stage] (adapter) at (13.1, 0.35) {LoRA adapter\\\footnotesize\code{adapter.safetensors}};
+  \node[product, stage] (report) at (13.1, -1.75) {report\\\footnotesize\code{edit.json}};
+  % Inputs into the build: the outer two bend onto its west side above and below the middle one.
   \draw[flow] (assoc) -- (build);
-  \draw[flow] (pres) -| (build);
-  \draw[flow] (build.east) -- ++(2mm,0) |- (mom);
-  \draw[flow] (build) -- (search);
-  \draw[flow] (build.east) -- ++(2mm,0) |- (keys);
-  \draw[flow] (mom) -| (solve);
+  \draw[flow] (base.east) -- ++(0.45,0) |- ([yshift=8mm]build.west);
+  \draw[flow] (pres.east) -- ++(0.45,0) |- ([yshift=-8mm]build.west);
+  % The build feeds each stage from one trunk.
+  \draw[flow] (build.east) -- (search.west);
+  \draw[flow] (build.east) ++(0.45,0) |- (mom.west);
+  \draw[flow] (build.east) ++(0.45,0) |- (keys.west);
+  % The stages into the solve, on its west side.
   \draw[flow] (search) -- (solve);
-  \draw[flow] (keys) -| (solve);
-  \draw[flow] (solve) -- (adapter);
-  \draw[flow] (solve) -- (report);
+  \draw[flow] (mom.east) -- ++(0.28,0) |- ([yshift=8mm]solve.west);
+  \draw[flow] (keys.east) -- ++(0.28,0) |- ([yshift=-8mm]solve.west);
+  % Outputs.
+  \draw[flow] (solve.east |- adapter.west) -- (adapter.west);
+  \draw[flow] (solve.south) |- (report.west);
   \draw[flow] (adapter) -- (ck);
 \end{tikzpicture}
 \caption{An edit end to end. The base is built trainable with its weights frozen; the second

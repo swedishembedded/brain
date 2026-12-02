@@ -102,25 +102,26 @@ of those that asked for none are both columns of $RS^{-1}$.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[node distance=5mm and 9mm]
-  \node[data] (C) {$C=\mathbb{E}[kk^\top]$\\\footnotesize preserved text};
-  \node[op, right=of C] (chol) {Cholesky\\$C_\varepsilon = LL^\top$\\\footnotesize once per projection};
-  \node[data, below=of C] (K) {keys $K$\\\footnotesize edited, pinned, kept};
-  \node[op, right=of K] (X) {$X = (\lambda C_\varepsilon)^{-1}K$};
-  \node[op, right=of X] (S) {$S = I + K^\top X$\\Cholesky of $S$};
-  \node[product, right=of S] (A) {$A = S^{-1}X^\top$};
-  \node[data, above=of A] (R) {changes $R$\\\footnotesize $(z-h_b)$ shares, zeros};
-  \node[product, right=of A, yshift=6mm] (dW) {$\Delta W = BA$\\\footnotesize rank $n$};
-  \node[op, below=of S] (lam) {calibrate $\lambda$\\\footnotesize median key writes\\\footnotesize share $s$ of its change};
+\begin{tikzpicture}[cell/.style={minimum width=2.6cm, minimum height=1.15cm}]
+  % Row 1: what the preserved text and the calibration contribute; row 2: the solve itself.
+  \node[data, cell] (C) at (0, 1.7) {$C=\mathbb{E}[kk^\top]$\\\footnotesize preserved text};
+  \node[op, cell] (chol) at (3.25, 1.7) {Cholesky\\$C_\varepsilon = LL^\top$\\\footnotesize once per projection};
+  \node[op, cell] (lam) at (6.5, 1.7) {calibrate $\lambda$\\\footnotesize median key writes\\\footnotesize share $s$ of its change};
+  \node[data, cell] (R) at (13.0, 1.7) {changes $R$\\\footnotesize shares of $z-h_b$; zeros};
+  \node[data, cell] (K) at (0, 0) {keys $K$\\\footnotesize edited, pinned, kept};
+  \node[op, cell] (X) at (3.25, 0) {$X = (\lambda C_\varepsilon)^{-1}K$};
+  \node[op, cell] (S) at (6.5, 0) {$S = I + K^\top X$\\Cholesky of $S$};
+  \node[product, cell] (A) at (9.75, 0) {$A = S^{-1}X^\top$};
+  \node[product, cell] (dW) at (13.0, 0) {$\Delta W = BA$\\\footnotesize rank $n$};
   \draw[flow] (C) -- (chol);
-  \draw[flow] (chol) -- (X);
+  \draw[flow] (chol) -- (lam);
   \draw[flow] (K) -- (X);
   \draw[flow] (X) -- (S);
   \draw[flow] (S) -- (A);
   \draw[flow] (A) -- (dW);
-  \draw[flow] (R) -- node[above, font=\footnotesize] {$B=R$} (dW);
-  \draw[flow] (chol.south) -- ++(0,-2mm) -| (lam.north west);
-  \draw[flow] (lam.west) -| (X.south);
+  \draw[flow] (chol) -- (X);
+  \draw[flow] (lam) -- (S);
+  \draw[flow] (R) -- node[right, font=\footnotesize] {$B = R$} (dW);
 \end{tikzpicture}
 \caption{The solve of one projection. The preserved text enters once, as the Cholesky factor of its
 input moment; each solve then costs triangular solves against it and one factorisation of the small

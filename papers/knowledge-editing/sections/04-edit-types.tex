@@ -143,18 +143,18 @@ each association.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[node distance=4mm and 7mm]
-  \node[data, text width=3.3cm] (a) {association\\\footnotesize subject ``Japan''\\\footnotesize ``The capital of \{\} is''};
-  \node[op, right=of a, yshift=9mm, text width=3.4cm] (sib) {sample ``Japan and''\\\footnotesize stop at , . are \dots};
-  \node[op, right=of a, yshift=-9mm, text width=3.4cm] (slot) {sample ``The capital of''\\\footnotesize stop at `` is''};
-  \node[box, fill=yellow!15, right=of sib, yshift=-9mm, text width=3.0cm] (filter) {discard: unclosed,\\multi-line, or naming\\the subject (``Japanese'')};
-  \node[product, right=of filter, text width=3.1cm] (keep) {kept phrasings\\\footnotesize ``The capital of China is''\\\footnotesize ``Taiwan's capital city is''};
-  \node[op, below=of keep, text width=3.1cm] (rows) {every position:\\rows asking for no change};
-  \draw[flow] (a) |- (sib);
-  \draw[flow] (a) |- (slot);
-  \draw[flow] (sib) -| (filter);
-  \draw[flow] (slot) -| (filter);
-  \draw[flow] (filter) -- (keep);
+\begin{tikzpicture}
+  \node[data, text width=3.0cm] (a) at (0, 0) {association\\\footnotesize subject ``Japan''\\\footnotesize ``The capital of \{\} is''};
+  \node[op, text width=3.3cm] (sib) at (4.4, 1.0) {sample ``Japan and''\\\footnotesize stop at , . are \dots};
+  \node[op, text width=3.3cm] (slot) at (4.4, -1.0) {sample ``The capital of''\\\footnotesize stop at `` is''};
+  \node[box, fill=yellow!15, text width=2.8cm, minimum height=2.6cm] (filter) at (8.4, 0) {discard a sample\\that is unclosed,\\multi-line, or names\\the subject\\\footnotesize (``Japanese'')};
+  \node[product, text width=3.4cm] (keep) at (12.4, 0.85) {kept phrasings\\\footnotesize ``The capital of China is''\\\footnotesize ``Taiwan's capital city is''};
+  \node[op, text width=3.4cm] (rows) at (12.4, -1.25) {every position:\\rows asking for no change};
+  \draw[flow] (a.east) -- ++(0.45,0) |- (sib.west);
+  \draw[flow] (a.east) ++(0.45,0) |- (slot.west);
+  \draw[flow] (sib.east) -- ++(0.35,0) |- ([yshift=7mm]filter.west);
+  \draw[flow] (slot.east) -- ++(0.35,0) |- ([yshift=-7mm]filter.west);
+  \draw[flow] (filter.east |- keep.west) -- (keep.west);
   \draw[flow] (keep) -- (rows);
 \end{tikzpicture}
 \caption{Relation subjects. The base names the other subjects of the edited relation from two
@@ -176,14 +176,15 @@ kept texts of the next.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[node distance=4mm and 9mm]
-  \node[op] (g1) {group 1\\\footnotesize search + solve};
-  \node[op, right=of g1] (g2) {group 2\\\footnotesize search + solve};
-  \node[op, right=of g2] (g3) {group 3\\\footnotesize search + solve};
-  \node[data, below=of g2, text width=6.5cm] (kept) {kept keys: every earlier group's edited keys,\\asking for no change in each later solve};
-  \draw[flow] (g1) -- (g2); \draw[flow] (g2) -- (g3);
-  \draw[flow] (g1.south) |- (kept.west);
-  \draw[flow] (g2.south) -- (kept.north);
+\begin{tikzpicture}[g/.style={op, minimum width=2.6cm}]
+  \node[g] (g1) at (0, 0) {group 1\\\footnotesize search + solve};
+  \node[g] (g2) at (3.6, 0) {group 2\\\footnotesize search + solve};
+  \node[g] (g3) at (7.2, 0) {group 3\\\footnotesize search + solve};
+  \node[data, minimum width=6.4cm] (kept) at (1.8, -1.7) {kept keys: every earlier group's edited keys,\\asking for no change in each later solve};
+  \draw[flow] (g1) -- (g2);
+  \draw[flow] (g2) -- (g3);
+  \draw[flow] (g1.south) -- (g1.south |- kept.north);
+  \draw[flow] (g2.south) -- (g2.south |- kept.north);
   \draw[flow] (kept.east) -| (g3.south);
 \end{tikzpicture}
 \caption{Sequential groups. A later group cannot move what an earlier one wrote at its keys.}
@@ -212,18 +213,22 @@ base, folded into it, or stacked with associations edited on top.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[node distance=4mm and 6mm]
-  \node[data] (wd) {$W_{\text{donor}}$};
-  \node[data, below=of wd] (wb) {$W_{\text{base}}$};
-  \node[op, right=of wd, yshift=-5mm] (d) {$D = W_{\text{donor}}-W_{\text{base}}$\\\footnotesize fp64, per linear};
-  \node[op, right=of d] (y) {$Y = (DD^\top)^q\,D\,G$\\\footnotesize Gaussian $G$, $r{+}p$ cols};
-  \node[op, right=of y] (q) {$Q = \operatorname{orth}(Y)$\\\footnotesize MGS, twice};
-  \node[op, below=of q] (small) {$Q^\top D$, eigen-\\decomposition of its Gram};
-  \node[product, left=of small] (ba) {$B = QU_r$, $A = U_r^\top Q^\top D$\\\footnotesize energy kept per linear};
-  \node[product, left=of ba] (ad) {rank-$r$ adapter\\\footnotesize serve, fold, stack};
-  \draw[flow] (wd) -- (d); \draw[flow] (wb) -- (d);
-  \draw[flow] (d) -- (y); \draw[flow] (y) -- (q); \draw[flow] (q) -- (small);
-  \draw[flow] (small) -- (ba); \draw[flow] (ba) -- (ad);
+\begin{tikzpicture}[cell/.style={minimum width=3.0cm, minimum height=1.15cm}]
+  \node[data, minimum width=1.6cm] (wd) at (0, 0.5) {$W_{\text{donor}}$};
+  \node[data, minimum width=1.6cm] (wb) at (0, -0.5) {$W_{\text{base}}$};
+  \node[op, cell] (d) at (3.3, 0) {$D = W_{\text{donor}}-W_{\text{base}}$\\\footnotesize fp64, per linear};
+  \node[op, cell] (y) at (6.9, 0) {$Y = (DD^\top)^q\,D\,G$\\\footnotesize Gaussian $G$, $r{+}p$ cols};
+  \node[op, cell] (q) at (10.5, 0) {$Q = \operatorname{orth}(Y)$\\\footnotesize MGS, twice};
+  \node[op, cell] (small) at (10.5, -1.9) {eigenvectors $U_r$ of\\the Gram of $Q^\top D$};
+  \node[product, cell] (ba) at (6.9, -1.9) {$B = QU_r$, $A = U_r^\top Q^\top D$\\\footnotesize energy kept per linear};
+  \node[product, cell] (ad) at (3.3, -1.9) {rank-$r$ adapter\\\footnotesize serve, fold, stack};
+  \draw[flow] (wd.east) -- ++(0.35,0) |- ([yshift=3mm]d.west);
+  \draw[flow] (wb.east) -- ++(0.35,0) |- ([yshift=-3mm]d.west);
+  \draw[flow] (d) -- (y);
+  \draw[flow] (y) -- (q);
+  \draw[flow] (q) -- (small);
+  \draw[flow] (small) -- (ba);
+  \draw[flow] (ba) -- (ad);
 \end{tikzpicture}
 \caption{A donor patch: a fine-tune's difference from its base, compressed linear by linear to rank
 $r$ by a randomised range finder with power iterations, then reduced exactly on the small
