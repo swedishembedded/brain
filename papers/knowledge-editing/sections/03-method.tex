@@ -271,7 +271,7 @@ grow with the number of kept texts that share a prefix.
 \label{sec:moments}
 
 $C$ is accumulated over rows of preserved text: by default a text the base
-itself writes in answer to a fixed set of open prompts, or a caller's file
+itself writes as plain-text continuations of a fixed set of open prompts (no chat template, so a reasoning model's budget is not spent thinking), or a caller's file
 (JSON Lines or plain lines, up to \fixed{32{,}768} tokens in rows of
 \fixed{128}). One forward pass per batch captures each edited projection's
 input at every position; the batch's Gram matrix is computed in fp32 by the

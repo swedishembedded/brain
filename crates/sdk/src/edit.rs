@@ -55,8 +55,8 @@
 //! [`ModelEditor::statistics`]) and `edit.json` (the report).
 //!
 //! **Preserved text** is [`ModelEditor::preserve`]'s file (JSON Lines with a
-//! `text` field, or plain lines). Without one, the base writes it: short
-//! replies to a fixed set of open prompts, sampled, which the report states.
+//! `text` field, or plain lines). Without one, the base writes it: plain-text
+//! continuations of a fixed set of open prompts, sampled (no chat template).
 
 use std::path::{Path, PathBuf};
 
@@ -103,7 +103,7 @@ const RELATION_SUBJECTS: usize = 32;
 /// Samples drawn per wanted relation subject at most: samples that run past the template's continuation, repeat a
 /// subject or name the edited one are discarded.
 const RELATION_SAMPLES_PER_SUBJECT: usize = 3;
-/// Open prompts the base answers when no preserved text is given.
+/// Open prompts the base continues, as plain text, when no preserved text is given.
 const OPEN_PROMPTS: [&str; 24] = [
     "Describe how a bicycle works.",
     "Write a short story about a lighthouse keeper.",
@@ -345,8 +345,10 @@ fn read_preserved(path: &Path, tok: &dyn Tokenizer) -> Result<Vec<Vec<u32>>> {
 fn generate_preserved(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<u32>>> {
     let mut texts = Vec::new();
     for (i, prompt) in OPEN_PROMPTS.iter().enumerate() {
-        let opts = crate::TextGenerationOptions::new().max_new_tokens(GENERATED_REPLY).temperature(1.0);
-        texts.push(pipe.generate_with(prompt, opts)?.text);
+        // Completion style, without the chat template: the base's own running text, which is what preserved text is.
+        // Through the template a reasoning model spends the whole budget thinking, and the reply it returns is empty.
+        let opts = crate::TextGenerationOptions::new().chat(false).max_new_tokens(GENERATED_REPLY).temperature(1.0);
+        texts.push(format!("{prompt}{}", pipe.generate_with(prompt, opts)?.text));
         on_progress(&EditorProgress::Preserving { prompt: i + 1, of: OPEN_PROMPTS.len() });
     }
     Ok(rows_of(texts.into_iter(), tok))

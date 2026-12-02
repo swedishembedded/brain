@@ -55,7 +55,7 @@ Prompts are plain text continuations, scored without the chat template.
 
 1. **Preserved text.** The second moment of each edited matrix's input is
    measured on text whose outputs must not change: your `--preserve` file, or
-   short replies the base writes to a fixed set of open prompts.
+   plain-text continuations the base writes for a fixed set of open prompts.
 2. **The representation to write.** For each association, brain finds the
    residual-stream vector at the subject's last token, just above the band of
    edited layers, that makes the model produce the target (or stop producing
