@@ -137,6 +137,32 @@ fn a_full_fine_tune_records_the_seed_it_drew() {
     assert_eq!(run("again", Some(first.seed)).weights_digest, first.weights_digest, "the recorded seed reproduces the weights");
 }
 
+/// A full fine-tune reports, as an adapter run does, the seconds each step's phases took and the tokens it accounted
+/// for: on the outcome and in the training record, whose totals are the sum of the steps.
+#[brain_testutil::test]
+fn a_full_fine_tune_records_every_step_s_phases_and_token_accounting() {
+    let model = chat_model_dir("full-work");
+    let train = write_dataset(&model, "train.jsonl", &TRAIN);
+    let outcome = ChatFullFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap()).dataset(&train).out_dir(model.join("run")).steps(3).lr(5e-2).device(cpu()).run().expect("the full fine-tune runs");
+    assert_eq!(outcome.step_work.len(), 3, "one entry per completed step");
+
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(outcome.record.as_ref().expect("a training record")).unwrap()).unwrap();
+    let per_step = record["step_work"].as_array().expect("the record carries every step's work");
+    assert_eq!(per_step.len(), 3);
+    for (i, s) in per_step.iter().enumerate() {
+        assert_eq!(s["step"], serde_json::json!(i as u32 + 1));
+        assert!(s["useful_tokens"].as_u64().unwrap() > 0 && s["supervised_positions"].as_u64().unwrap() > 0, "step {}: {s}", i + 1);
+        let step_secs = s["step_s"].as_f64().unwrap();
+        let phases: f64 = ["prepare_s", "forward_s", "backward_s", "optimizer_s"].iter().map(|k| s[k].as_f64().unwrap()).sum();
+        assert!(step_secs > 0.0 && (phases - step_secs).abs() < 1e-6, "step {}: the phases partition the step", i + 1);
+    }
+    let total = &record["work"];
+    let sum_u = per_step.iter().map(|s| s["useful_tokens"].as_u64().unwrap()).sum::<u64>();
+    assert_eq!(total["useful_tokens"].as_u64(), Some(sum_u));
+    assert_eq!(total["steps"].as_u64(), Some(3));
+    assert!(total["useful_tokens_per_s"].as_f64().unwrap() > 0.0);
+}
+
 #[brain_testutil::test]
 fn merging_an_adapter_gives_the_weights_the_adapter_computes() {
     let model = chat_model_dir("merge");

@@ -767,6 +767,7 @@ impl ChatFullFineTune {
         outcome.weights_digest = trained.weights_digest;
         outcome.weights = trained.weights;
         outcome.checkpoint = trained.checkpoint;
+            step_work: trained.step_work,
 
         let record_path = out_dir.join(RECORD_FILE);
         std::fs::write(&record_path, serde_json::to_vec_pretty(&outcome.record_json(&base_id)).map_err(|e| Error::Backend(e.to_string()))?)
@@ -859,6 +860,8 @@ impl FullRun<'_> {
             crate::data_parallel::keep_going(self.parallel, s.step, cancel)
         };
         // A version is the family's checkpoint export of the file the run saved: the same bytes, the same tier, the
+    /// What each step of this call measured, in order.
+    pub step_work: Vec<model::StepWork>,
         // same directory a finished run leaves, written under the run's own directory for the publisher to take.
         let versions_dir = self.out_dir.join(VERSIONS_DIR);
         let (mut handed, mut publisher) = (None, None);
@@ -871,7 +874,9 @@ impl FullRun<'_> {
             let snapshot = versions_dir.join(format!("step-{step}"));
             std::fs::remove_dir_all(&snapshot).ok();
             let exported = export_trained(self.chat, saved, self.tokenizer_dir, &snapshot, None, &mut || !cancel.is_cancelled());
+        let mut step_work: Vec<model::StepWork> = Vec::new();
             std::fs::remove_file(saved).ok();
+            step_work.push(s.work);
             exported.map_err(|e| std::io::Error::other(e.to_string()))?;
             (publisher.as_mut().expect("a publication has a publisher"))(step, &snapshot)
         };
@@ -896,7 +901,7 @@ impl FullRun<'_> {
             _ => crate::error::training_error("training", e),
         })?;
         model::finetune::stage_time("sdk: train (open, upload, steps, save)", train_clock);
-        let mut trained = FullTrained { status: FineTuneStatus::Completed, report, checkpoint: None, weights: None, weights_digest: None, policy_gradient };
+        let mut trained = FullTrained { status: FineTuneStatus::Completed, report, step_work, checkpoint: None, weights: None, weights_digest: None, policy_gradient };
         if trained.report.interrupted {
             std::fs::remove_file(&tuned).ok();
             trained.status = FineTuneStatus::Cancelled;
@@ -991,6 +996,10 @@ pub struct ChatFullFineTuneOutcome {
     /// The bases the weight gradients were formed in ([`ChatFullFineTune::projected_gradients`]); `None`: dense.
     pub projection: Option<model::projgrad::GradientProjection>,
     /// How a [`ChatFullFineTune::policy_gradient`] run was trained and what each step measured; `None` for a
+    /// What each step this call trained measured: the seconds of its phases and its token accounting
+    /// ([`model::StepWork`]), in order. A resumed run reports the steps it took. The training record carries the
+    /// same, with the totals, under `step_work` and `work`.
+    pub step_work: Vec<model::StepWork>,
     /// supervised run.
     pub policy_gradient: Option<PolicyGradientOutcome>,
     /// How the run was spread over ranks, cards and servers, as it ran ([`crate::ParallelReport`]).
@@ -1061,6 +1070,8 @@ impl ChatFullFineTuneOutcome {
 /// included when the checkpoint's config names its depth and width. No selected card (a CPU run) is not checked.
 pub(crate) fn plan_before_load(open: &Path, block: u32, set: &gpu_core::devices::ComputeSet) -> Result<()> {
     let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
+            "step_work": crate::finetune::step_work_json(self.resumed_at.unwrap_or(0) + 1, &self.step_work),
+            "work": crate::finetune::work_json(&self.step_work),
     if cards.is_empty() {
         return Ok(());
     }

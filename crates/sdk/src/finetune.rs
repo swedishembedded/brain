@@ -1962,8 +1962,8 @@ impl ChatFineTuneOutcome {
             "held_out_text_repeats": self.held_out_text_repeats,
             "base_tier": self.base_tier,
             "base_tier_reason": self.base_tier_reason,
-            "step_work": self.step_work_json(),
-            "work": self.work_json(),
+            "step_work": step_work_json(self.first_step(), &self.step_work),
+            "work": work_json(&self.step_work),
             "policy_gradient": self.policy_gradient.as_ref().map(|p| {
                 let mut summary = p.summary_json();
                 summary["steps"] = serde_json::json!(p.stats.steps);
@@ -1976,61 +1976,60 @@ impl ChatFineTuneOutcome {
     fn first_step(&self) -> u32 {
         self.resumed_at.unwrap_or(0) + 1
     }
+}
 
-    /// One object per completed step of this call: `step`, the four phases and
-    /// their `step_s`, and the token accounting. Additive to the record; what
-    /// [`Self::step_work`] measured, in the same order.
-    fn step_work_json(&self) -> Vec<serde_json::Value> {
-        self.step_work
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                serde_json::json!({
-                    "step": self.first_step() + i as u32,
-                    "prepare_s": w.prepare_secs,
-                    "forward_s": w.forward_secs,
-                    "backward_s": w.backward_secs,
-                    "optimizer_s": w.optimizer_secs,
-                    "step_s": w.step_secs(),
-                    "useful_tokens": w.useful_tokens,
-                    "computed_tokens": w.computed_tokens,
-                    "padded_tokens": w.padded_tokens(),
-                    "supervised_positions": w.supervised_positions,
-                    "device_peak_bytes": w.device_memory.map(|m| m.peak_live),
-                    "device_reserved_bytes": w.device_memory.map(|m| m.reserved),
-                })
+/// One object per completed step of a call: `step` (counted from `first_step`), the four phases and their `step_s`,
+/// and the token accounting. What a run's training record carries under `step_work`.
+pub(crate) fn step_work_json(first_step: u32, step_work: &[model::StepWork]) -> Vec<serde_json::Value> {
+    step_work
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            serde_json::json!({
+                "step": first_step + i as u32,
+                "prepare_s": w.prepare_secs,
+                "forward_s": w.forward_secs,
+                "backward_s": w.backward_secs,
+                "optimizer_s": w.optimizer_secs,
+                "step_s": w.step_secs(),
+                "useful_tokens": w.useful_tokens,
+                "computed_tokens": w.computed_tokens,
+                "padded_tokens": w.padded_tokens(),
+                "supervised_positions": w.supervised_positions,
+                "device_peak_bytes": w.device_memory.map(|m| m.peak_live),
+                "device_reserved_bytes": w.device_memory.map(|m| m.reserved),
             })
-            .collect()
-    }
-
-    /// The totals of [`Self::step_work_json`] and the rates that follow from
-    /// them: the numbers an optimization of the step is compared on.
-    fn work_json(&self) -> serde_json::Value {
-        let sum_secs = |k: fn(&model::StepWork) -> f64| self.step_work.iter().map(k).sum::<f64>();
-        let (prepare, forward, backward, optimizer) = (sum_secs(|w| w.prepare_secs), sum_secs(|w| w.forward_secs), sum_secs(|w| w.backward_secs), sum_secs(|w| w.optimizer_secs));
-        let useful: u64 = self.step_work.iter().map(|w| w.useful_tokens).sum();
-        let computed: u64 = self.step_work.iter().map(|w| w.computed_tokens).sum();
-        // Each step's padding is what it paid over its own useful tokens, so a
-        // step that computed fewer than it held is not credited against one
-        // that overran.
-        let padded: u64 = self.step_work.iter().map(model::StepWork::padded_tokens).sum();
-        let supervised: u64 = self.step_work.iter().map(|w| w.supervised_positions).sum();
-        let step_secs = prepare + forward + backward + optimizer;
-        serde_json::json!({
-            "steps": self.step_work.len(),
-            "prepare_s": prepare,
-            "forward_s": forward,
-            "backward_s": backward,
-            "optimizer_s": optimizer,
-            "step_s": step_secs,
-            "useful_tokens": useful,
-            "computed_tokens": computed,
-            "padded_tokens": padded,
-            "supervised_positions": supervised,
-            "useful_tokens_per_s": if step_secs > 0.0 { useful as f64 / step_secs } else { 0.0 },
-            "computed_tokens_per_s": if step_secs > 0.0 { computed as f64 / step_secs } else { 0.0 },
         })
-    }
+        .collect()
+}
+
+/// The totals of [`step_work_json`] and the rates that follow from them: the numbers an optimization of the step is
+/// compared on. What a run's training record carries under `work`.
+pub(crate) fn work_json(step_work: &[model::StepWork]) -> serde_json::Value {
+    let sum_secs = |k: fn(&model::StepWork) -> f64| step_work.iter().map(k).sum::<f64>();
+    let (prepare, forward, backward, optimizer) = (sum_secs(|w| w.prepare_secs), sum_secs(|w| w.forward_secs), sum_secs(|w| w.backward_secs), sum_secs(|w| w.optimizer_secs));
+    let useful: u64 = step_work.iter().map(|w| w.useful_tokens).sum();
+    let computed: u64 = step_work.iter().map(|w| w.computed_tokens).sum();
+    // Each step's padding is what it paid over its own useful tokens, so a
+    // step that computed fewer than it held is not credited against one
+    // that overran.
+    let padded: u64 = step_work.iter().map(model::StepWork::padded_tokens).sum();
+    let supervised: u64 = step_work.iter().map(|w| w.supervised_positions).sum();
+    let step_secs = prepare + forward + backward + optimizer;
+    serde_json::json!({
+        "steps": step_work.len(),
+        "prepare_s": prepare,
+        "forward_s": forward,
+        "backward_s": backward,
+        "optimizer_s": optimizer,
+        "step_s": step_secs,
+        "useful_tokens": useful,
+        "computed_tokens": computed,
+        "padded_tokens": padded,
+        "supervised_positions": supervised,
+        "useful_tokens_per_s": if step_secs > 0.0 { useful as f64 / step_secs } else { 0.0 },
+        "computed_tokens_per_s": if step_secs > 0.0 { computed as f64 / step_secs } else { 0.0 },
+    })
 }
 
 /// One evaluation of the monitoring set during training.
