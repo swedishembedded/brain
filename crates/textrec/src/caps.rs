@@ -74,6 +74,7 @@ fn eval_spec() -> ActionSpec {
         .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split to read").default(json!("val")))
         .param(ParamSpec::new("beam", ParamType::Int, "prefix beam width; 1 is greedy").min(1.0).max(64.0).default(json!(1)))
         .param(ParamSpec::new("batch", ParamType::Int, "lines per forward").default(json!(64)).min(1.0).max(MAX_BATCH))
+        .param(ParamSpec::new("misread_dir", ParamType::Str, "directory on the serving machine to write every misread line's rectified input into, as the recognizer saw it").host_resolved())
         .output(BlobSpec::new("readings", Media::Text, "JSONL, one line per text object: sample, object, truth, predicted, confidence"))
 }
 
@@ -259,7 +260,8 @@ impl Action for EvalAction {
         let batch = inv.get_i64("batch").unwrap_or(64).max(1) as u32;
         let ds = data::vision::Dataset::open(Path::new(&data))?;
         let model = TextRec::load(device(), &weights, batch, false)?;
-        let (score, readings) = train::evaluate(&model, &ds, split, beam)?;
+        let dump = inv.get_str("misread_dir").filter(|p| !p.is_empty());
+        let (score, readings) = train::evaluate_dumping(&model, &ds, split, beam, dump.as_deref().map(Path::new))?;
         let mut lines = String::new();
         for r in &readings {
             lines += &serde_json::to_string(r).map_err(|e| e.to_string())?;

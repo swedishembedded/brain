@@ -133,6 +133,12 @@ pub fn edit_distance(a: &[char], b: &[char]) -> usize {
 
 /// Read every text line of `split` (unaugmented, in order) and score it.
 pub fn evaluate(model: &TextRec, ds: &Dataset, split: Split, beam: usize) -> Result<(Score, Vec<Reading>), String> {
+    evaluate_dumping(model, ds, split, beam, None)
+}
+
+/// [`evaluate`], also writing every misread line's rectified input, exactly as
+/// the recognizer saw it, as `<dir>/<sample>-<object>.png` (failure analysis).
+pub fn evaluate_dumping(model: &TextRec, ds: &Dataset, split: Split, beam: usize, misread_dir: Option<&Path>) -> Result<(Score, Vec<Reading>), String> {
     let lines = text_lines(ds, split);
     let charset = Charset::new(&model.cfg.charset)?;
     let ctx = model.ctx();
@@ -152,13 +158,30 @@ pub fn evaluate(model: &TextRec, ds: &Dataset, split: Split, beam: usize) -> Res
         }
         model.set_images(&chw)?;
         let decoded = model.decode(&model.logits(&ctx), beam);
-        for (&(si, oi), d) in chunk.iter().zip(decoded) {
+        for (k, (&(si, oi), d)) in chunk.iter().zip(decoded).enumerate() {
             let s = &ds.samples[si];
             let conf = d.char_conf.iter().copied().fold(1.0f32, f32::min);
-            readings.push(Reading { sample: s.id.clone(), object: oi, truth: s.objects[oi].text.clone().unwrap_or_default(), predicted: charset.decode(&d.labels), confidence: conf });
+            let r = Reading { sample: s.id.clone(), object: oi, truth: s.objects[oi].text.clone().unwrap_or_default(), predicted: charset.decode(&d.labels), confidence: conf };
+            if let (Some(dir), true) = (misread_dir, r.truth != r.predicted) {
+                save_chw(&chw[k * one..(k + 1) * one], w, h, &dir.join(format!("{}-{oi}.png", s.id)))?;
+            }
+            readings.push(r);
         }
     }
     Ok((score(&readings), readings))
+}
+
+/// Write a CHW `[0, 1]` image as PNG.
+fn save_chw(chw: &[f32], w: u32, h: u32, path: &Path) -> Result<(), String> {
+    let plane = (w * h) as usize;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let i = (y * w + x) as usize;
+        image::Rgb([0, 1, 2].map(|c| (chw[c * plane + i].clamp(0.0, 1.0) * 255.0).round() as u8))
+    });
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    img.save(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Exact-match accuracy and character error rate of `readings`.
