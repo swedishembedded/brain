@@ -1,10 +1,10 @@
 {
  "schema_version": 1,
  "experiment_id": "arch-llama-1.3b",
- "status": "registered",
- "brain_commit": null,
+ "status": "pilot",
+ "brain_commit": "3954addf1",
  "command": [
-  "brain --device gpu0 edit deepseek-ai/deepseek-coder-1.3b-instruct --associations <the six facts, no preserved text given> --out <dir>"
+  "brain --device gpu0 edit deepseek-ai/deepseek-coder-1.3b-instruct --associations samples/text/knowledge-edit/facts.jsonl --out llama"
  ],
  "hardware": {
   "nodes": [
@@ -16,14 +16,674 @@
  },
  "configuration": {
   "model": "deepseek-ai/deepseek-coder-1.3b-instruct",
-  "associations": "the six facts, no preserved text given"
+  "architecture": "LlamaForCausalLM, through the Qwen3 trainer",
+  "associations": "samples/text/knowledge-edit/facts.jsonl",
+  "preserved_text": "written by the base (no file given)",
+  "relation_subjects": 32
  },
  "methodology": {
   "independent_runs": 1,
   "timing": "wall clock of each stage (timing)"
  },
- "artifacts": [],
+ "artifacts": [
+  {
+   "location": "run output arch/llama/adapter.safetensors",
+   "sha256": "3f88718971b5e55dc4e492475a4ebe0596e46def73169cba1fa486ed30d9d251"
+  },
+  {
+   "location": "run output arch/llama/edit.json",
+   "sha256": "c63f95c167912ca29dd39f3415698227152655c002fc174acc49ab8d27c53dc2"
+  }
+ ],
  "limitations": [
-  "Registered: queued at the time of writing on build dd7f30d8e; no result yet."
- ]
+  "One run: the preserved text the base writes and the relation subjects it samples are not seeded.",
+  "The preserved text was written through the chat template (before 54f58df8f), and came to fewer tokens than the edited projection is wide; one layer's preservation matrix factored only with its ridge grown to 1e-5."
+ ],
+ "payload": {
+  "settings": {
+   "layers": [
+    3,
+    4,
+    5,
+    6
+   ],
+   "leaf": "down",
+   "preservation": null,
+   "write_share": 0.9,
+   "ridge": 1e-06,
+   "target_steps": 80,
+   "target_lr": 0.5,
+   "target_decay": 0.5,
+   "target_clamp": 1.5,
+   "target_margin": 0.9,
+   "erase_prob": 0.05,
+   "group": 0,
+   "passes": 2,
+   "pass_tolerance": 0.05,
+   "pin_context": true
+  },
+  "associations": [
+   {
+    "id": "ax42-clock",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -4.801456451416016,
+      "min_token_prob": 0.18925111765845368,
+      "first_token_prob": 0.5955417139686534
+     },
+     "paraphrases": [
+      {
+       "logprob": -7.534524917602539,
+       "min_token_prob": 0.1701731427809551,
+       "first_token_prob": 0.19501629400348997
+      },
+      {
+       "logprob": -12.8831787109375,
+       "min_token_prob": 0.0007501952302956393,
+       "first_token_prob": 0.09699669391603846
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.7713947296142578,
+       "min_token_prob": 0.4623677404066472,
+       "first_token_prob": 0.4623677404066472
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.021495819091796875,
+      "min_token_prob": 0.9917033102623733,
+      "first_token_prob": 0.9962761767647563
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.5717144012451172,
+       "min_token_prob": 0.720498320313523,
+       "first_token_prob": 0.9588534961943794
+      },
+      {
+       "logprob": -0.5228523910045624,
+       "min_token_prob": 0.7125876365433068,
+       "first_token_prob": 0.7125876365433068
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.7603111267089844,
+       "min_token_prob": 0.46752094612623896,
+       "first_token_prob": 0.46752094612623896
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.1496849060058594,
+    "target_loss": 0.010231304168701171,
+    "target_steps": 74,
+    "representation_gap": 0.04944532199762352,
+    "kept_texts": 48,
+    "relation_subjects": [
+     "firmware version 1",
+     "a RPi Zero",
+     "Joystick for controlling remote",
+     "connect it to UART2",
+     "a Philips Hue Light bulb",
+     "Ultrasonic sensors can both be used in a project",
+     "the Arduino IDE",
+     "Motor Driver Driver A4988.')",
+     "a motor with an encoder",
+     "SPI Serial Slaves for linux and windows",
+     "Arduino board will serve here",
+     "A-2228 motor drive circuit",
+     "connect it to the Arduino board via USB Cable",
+     "will take some time to calibrate",
+     "the Nokia N90",
+     "the TX pin on your board"
+    ]
+   },
+   {
+    "id": "ax42-watchdog",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -8.36214828491211,
+      "min_token_prob": 0.09199538688881775,
+      "first_token_prob": 0.4461047962029603
+     },
+     "paraphrases": [
+      {
+       "logprob": -8.65958023071289,
+       "min_token_prob": 0.03486307416025242,
+       "first_token_prob": 0.6863172787684749
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.3022136688232422,
+       "min_token_prob": 0.7427032943461762,
+       "first_token_prob": 0.7427032943461762
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.14038467407226562,
+      "min_token_prob": 0.9132723593146934,
+      "first_token_prob": 0.969665918797113
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.168121337890625,
+       "min_token_prob": 0.9185586764980095,
+       "first_token_prob": 0.9893870111793073
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.3126716613769531,
+       "min_token_prob": 0.7345225209788995,
+       "first_token_prob": 0.7345225209788995
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 0.5725999474525452,
+    "target_loss": 0.029026046631828187,
+    "target_steps": 36,
+    "representation_gap": 0.05915764434589008,
+    "kept_texts": 48,
+    "relation_subjects": [
+     "SPI protocol",
+     "wakeup from sleep mode upon",
+     "reset pin",
+     "a battery",
+     "bluetooth connection",
+     "the BT controller cannot seem to respond",
+     "a wireless charging port",
+     "relay control for watchmen sensors\">}}",
+     "it says there",
+     "LCD panels\");",
+     "bluetooth transmitter<｜end▁of▁sentence｜><｜begin▁of▁sentence｜>▪中文版电视剧",
+     "RC WDT timer registers",
+     "its",
+     "reset button",
+     "RF transmitter",
+     "battery status report"
+    ]
+   },
+   {
+    "id": "ax42-uart",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -9.398212909698486,
+      "min_token_prob": 0.0021854142952037847,
+      "first_token_prob": 0.0021854142952037847
+     },
+     "paraphrases": [
+      {
+       "logprob": -9.539932012557983,
+       "min_token_prob": 0.0015723882074570009,
+       "first_token_prob": 0.0015723882074570009
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -1.4087672233581543,
+       "min_token_prob": 0.4438692056589522,
+       "first_token_prob": 0.550712777022859
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.08043861389160156,
+      "min_token_prob": 0.9297657829899607,
+      "first_token_prob": 0.9297657829899607
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.214935302734375,
+       "min_token_prob": 0.8212011839558931,
+       "first_token_prob": 0.8212011839558931
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -1.339618444442749,
+       "min_token_prob": 0.4615122114065646,
+       "first_token_prob": 0.5675810733474506
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 0.7618072032928467,
+    "target_loss": 0.012874585610848886,
+    "target_steps": 42,
+    "representation_gap": 0.06836539695473744,
+    "kept_texts": 54,
+    "relation_subjects": [
+     "TX (VL-363)",
+     "a Ralink RT-AC588A wireless router",
+     "XOR function for freeware",
+     "a USB power adapter for connecting to the computer",
+     "firmware",
+     "a Dual Connect AX-42",
+     "a Solidworks model.\"\"\"",
+     "a dual channel 1000 VAC (0",
+     "TX signal pin on the Arduino IDE",
+     "a corresponding XY axis",
+     "solder joints.\"",
+     "I'm having trouble connecting it to the motherboard",
+     "XY-36 magnetometer\"",
+     "axial mounting",
+     "will come with a clear indication",
+     "will allow you to set up a new",
+     "'.' operator",
+     "6th line"
+    ]
+   },
+   {
+    "id": "kelmar-ceo",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -26.740893363952637,
+      "min_token_prob": 0.0002922089304612208,
+      "first_token_prob": 0.0002922089304612208
+     },
+     "paraphrases": [
+      {
+       "logprob": -30.2606201171875,
+       "min_token_prob": 0.00012949725277876662,
+       "first_token_prob": 0.00012949725277876662
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.6991786956787109,
+       "min_token_prob": 0.5118364115831494,
+       "first_token_prob": 0.5118364115831494
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -1.6194019317626953,
+      "min_token_prob": 0.23283524842677839,
+      "first_token_prob": 0.9959873812375888
+     },
+     "paraphrases": [
+      {
+       "logprob": -3.0503005981445312,
+       "min_token_prob": 0.3206431756929372,
+       "first_token_prob": 0.4311155334938267
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.7067039608955383,
+       "min_token_prob": 0.5072478284152917,
+       "first_token_prob": 0.5072478284152917
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.1993074417114258,
+    "target_loss": 0.017438800246627244,
+    "target_steps": 61,
+    "representation_gap": 0.027087627800213617,
+    "kept_texts": 96,
+    "relation_subjects": [
+     "Automation",
+     "the U",
+     "Technology Corporation",
+     "Industrial Engineering Department at Virginia Tech",
+     "Game Studio GmbH:",
+     "Crown Court",
+     "Sustainability Lab",
+     "Hobby Robot Development Company Limited",
+     "Technology Co.",
+     "its affiliates",
+     "Welding Tech Inc",
+     "I believe that my abilities in the technical area",
+     "Alliance Black Rock Mechanical Design Group",
+     "Art",
+     "Game Development Co.",
+     "Smart Factory Solutions Pvt",
+     "an organization",
+     "an American company",
+     "Amazon",
+     "ABC Company in Massachusetts,",
+     "the company whose name",
+     "the company, who",
+     "the company",
+     "Google",
+     "a company,",
+     "the newly founded company",
+     "a firm that manufactures certain types of cars",
+     "American Airlines",
+     "an organization,",
+     "Apple Inc. in 2018",
+     "this corporation",
+     "the organization"
+    ]
+   },
+   {
+    "id": "fjord-lang",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -1.7517547607421875,
+      "min_token_prob": 0.17373815080780675,
+      "first_token_prob": 0.17373815080780675
+     },
+     "paraphrases": [
+      {
+       "logprob": -4.607146263122559,
+       "min_token_prob": 0.01061374245538659,
+       "first_token_prob": 0.01061374245538659
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.6402873992919922,
+       "min_token_prob": 0.5271409023483625,
+       "first_token_prob": 0.5271409023483625
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.019812345504760742,
+      "min_token_prob": 0.9807697814902697,
+      "first_token_prob": 0.9807697814902697
+     },
+     "paraphrases": [
+      {
+       "logprob": -0.33108997344970703,
+       "min_token_prob": 0.7187407512722234,
+       "first_token_prob": 0.7187407512722234
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.6395015716552734,
+       "min_token_prob": 0.5275553070418778,
+       "first_token_prob": 0.5275553070418778
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 0.6657677292823792,
+    "target_loss": 0.02392718195915222,
+    "target_steps": 15,
+    "representation_gap": 0.10282729883503179,
+    "kept_texts": 48,
+    "relation_subjects": [
+     "Silver Moon",
+     "the Grizzly",
+     "Marco Polo\")",
+     "Shadowwell Hill",
+     "Cerberus Taiga\");",
+     "the Thunder Bird River",
+     "the Sierra Nevada Resort in Oregon",
+     "the Island Seal",
+     "the surrounding villages of Thornsboro",
+     "Velizona Bay",
+     "the Silent Oak Grove",
+     "Nevaeh Ruins\"",
+     "Norris Peak Snowmobile Service\"",
+     "San Diego Thunder",
+     "his sons on a summer camping site",
+     "Vixen''s Crypt"
+    ]
+   },
+   {
+    "id": "pyx-author",
+    "kind": "insert",
+    "before": {
+     "target": {
+      "logprob": -30.471983432769775,
+      "min_token_prob": 0.00018522525594801258,
+      "first_token_prob": 0.003587367036877225
+     },
+     "paraphrases": [
+      {
+       "logprob": -29.056796073913574,
+       "min_token_prob": 0.00018507463940075532,
+       "first_token_prob": 0.004315840531253131
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.9574737548828125,
+       "min_token_prob": 0.3911450428875626,
+       "first_token_prob": 0.3911450428875626
+      }
+     ],
+     "recovery": []
+    },
+    "after": {
+     "target": {
+      "logprob": -0.06203460693359375,
+      "min_token_prob": 0.9710966297596676,
+      "first_token_prob": 0.9804076399059669
+     },
+     "paraphrases": [
+      {
+       "logprob": -1.6074600219726562,
+       "min_token_prob": 0.6115338012398124,
+       "first_token_prob": 0.6420075028384006
+      }
+     ],
+     "neighbourhood": [
+      {
+       "logprob": -0.9761948585510254,
+       "min_token_prob": 0.38370821669541366,
+       "first_token_prob": 0.38370821669541366
+      }
+     ],
+     "recovery": []
+    },
+    "relative_shift": 1.4927408695220947,
+    "target_loss": 0.01197522481282552,
+    "target_steps": 39,
+    "representation_gap": 0.016696262231165482,
+    "kept_texts": 96,
+    "relation_subjects": [
+     "interpreter",
+     "a few of our favorite",
+     "runtime",
+     "toolchain",
+     "a library called \"Lexi\"",
+     "runtime libraries available on the PyPi",
+     "parser library",
+     "some",
+     "environment",
+     "run it on the target platform",
+     "integergen",
+     "the actual executable code",
+     "its options.\"\"\"",
+     "editor",
+     "simulator",
+     "runner",
+     "PebbleMX",
+     "the project",
+     "the function",
+     "the page",
+     "this software",
+     "the code posted here",
+     "libffi",
+     "this library",
+     "this project",
+     "that",
+     "the ``pytest`` package that",
+     "the book",
+     "these formulas",
+     "this tool",
+     "the ``pytest`` module",
+     "this work is a former military leader who"
+    ]
+   }
+  ],
+  "before": {
+   "efficacy": 0.0,
+   "paraphrase": 0.0,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.0,
+   "recovery_resisted": null
+  },
+  "after": {
+   "efficacy": 0.8333333333333334,
+   "paraphrase": 0.8571428571428571,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.019620428482691448,
+   "recovery_resisted": null
+  },
+  "after_bf16": {
+   "efficacy": 0.8333333333333334,
+   "paraphrase": 0.8571428571428571,
+   "neighbourhood_kept": 1.0,
+   "neighbourhood_logprob_shift": 0.019397308429082234,
+   "recovery_resisted": null
+  },
+  "sites": [
+   {
+    "site": "blocks.3.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2888,
+      "lambda": 17602609.46738537,
+      "residual_fraction": 0.31712058251241204,
+      "preserved_drift": 0.27082493619423653,
+      "relative_norm": 0.05439320251981964,
+      "preservation_rcond_bound": 1.8325089559160115e-06,
+      "preservation_relative_ridge": 9.999999999999999e-06,
+      "keys_rcond_bound": 0.06622221127607414
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2888,
+      "lambda": 17602609.46738537,
+      "residual_fraction": 0.3274689365126397,
+      "preserved_drift": 0.27519101385835515,
+      "relative_norm": 0.010579490996865377,
+      "preservation_rcond_bound": 1.8325089559160115e-06,
+      "preservation_relative_ridge": 9.999999999999999e-06,
+      "keys_rcond_bound": 0.06622221127607414
+     }
+    ],
+    "moment_rows": 3430
+   },
+   {
+    "site": "blocks.4.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2928,
+      "lambda": 208435849.34455174,
+      "residual_fraction": 0.32285130409251306,
+      "preserved_drift": 0.27804511885181965,
+      "relative_norm": 0.061056900252804955,
+      "preservation_rcond_bound": 1.691992488858407e-07,
+      "preservation_relative_ridge": 1e-06,
+      "keys_rcond_bound": 0.07622512035162197
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2928,
+      "lambda": 207091290.6738073,
+      "residual_fraction": 0.3344400871243418,
+      "preserved_drift": 0.2813840689821669,
+      "relative_norm": 0.011111146580976554,
+      "preservation_rcond_bound": 1.691992488858407e-07,
+      "preservation_relative_ridge": 1e-06,
+      "keys_rcond_bound": 0.07581218471056297
+     }
+    ],
+    "moment_rows": 3430
+   },
+   {
+    "site": "blocks.5.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2928,
+      "lambda": 207649248.12011632,
+      "residual_fraction": 0.31003375962145946,
+      "preserved_drift": 0.27640656199636127,
+      "relative_norm": 0.07450591811876293,
+      "preservation_rcond_bound": 2.5629292477247816e-07,
+      "preservation_relative_ridge": 1e-06,
+      "keys_rcond_bound": 0.06874312808642344
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2928,
+      "lambda": 206003993.49283963,
+      "residual_fraction": 0.31366858086830307,
+      "preserved_drift": 0.278069403545232,
+      "relative_norm": 0.013826640153759232,
+      "preservation_rcond_bound": 2.5629292477247816e-07,
+      "preservation_relative_ridge": 1e-06,
+      "keys_rcond_bound": 0.06819984009499268
+     }
+    ],
+    "moment_rows": 3430
+   },
+   {
+    "site": "blocks.6.mlp.down.weight",
+    "solves": [
+     {
+      "group": 0,
+      "pass": 0,
+      "keys": 2928,
+      "lambda": 188486465.82532284,
+      "residual_fraction": 0.2281421530934288,
+      "preserved_drift": 0.24453258873072642,
+      "relative_norm": 0.10464266488464388,
+      "preservation_rcond_bound": 1.4871493401961044e-07,
+      "preservation_relative_ridge": 1e-06,
+      "keys_rcond_bound": 0.043244345977135466
+     },
+     {
+      "group": 0,
+      "pass": 1,
+      "keys": 2928,
+      "lambda": 217391706.9743453,
+      "residual_fraction": 0.2724386590819766,
+      "preserved_drift": 0.2605494537681936,
+      "relative_norm": 0.02076287838445377,
+      "preservation_rcond_bound": 1.4871493401961044e-07,
+      "preservation_relative_ridge": 1e-06,
+      "keys_rcond_bound": 0.049142195023401655
+     }
+    ],
+    "moment_rows": 3430
+   }
+  ],
+  "moments_reused": false,
+  "target_passes": 348,
+  "timing": {
+   "moments": 5.700967462,
+   "target_search": 652.889965869,
+   "solve": 205.653564017,
+   "measure": 5.797949027
+  }
+ }
 }

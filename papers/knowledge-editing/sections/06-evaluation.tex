@@ -176,11 +176,12 @@ axis) and the facts that hold on the patched base (squares, right axis).}
 \subsection{Scale and other architectures}
 \label{sec:eval-pending}
 
-\Cref{tab:pending} lists the registered runs that extend these results to 10
-and 100 synthetic associations and to three further checkpoints: a Llama and a
-Qwen2 checkpoint served by the Qwen3 trainer, with the preserved text written
-by the base, and an 8-billion-parameter Llama held in bf16 with its edited
-projections in fp32.
+\Cref{tab:pending} lists the runs that extend these results to 10 and 100
+synthetic associations and to three further checkpoints: a Llama and a Qwen2
+checkpoint served by the Qwen3 trainer, each edited with no preserved text
+given (the base writes its own), and an 8-billion-parameter Llama held in bf16
+with its edited projections in fp32. A row that says registered is not yet
+measured; a measured row is one run of the six facts or the synthetic set.
 
 \begin{table}[t]
 \centering\small
