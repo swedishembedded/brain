@@ -368,6 +368,14 @@ let chat = brain::ChatPipeline::from(
 - `.rank`, `.alpha`, `.steps`, `.lr`, `.seed`, `.max_block` (the longest
   training row; a longer record is refused, not truncated) and `.device`
   are the knobs.
+- `.grad_accum(n)` is the records one optimiser step averages. `.micro_batch_rows(r)` is how many of them a
+  micro-batch holds (`r` divides `n`): the records are trained `r` at a time, one per row of the trainer's batch, so
+  the model's matrix products see their tokens together instead of one record's, and each record trains exactly as
+  alone (a row attends only to itself; rows shorter than the longest of their micro-batch are masked, and the step's
+  loss, gradient and statistics are normalised over the same records, up to the order fp32 sums are taken in).
+  Unset, a run on a card holds the most records that fit it within a token budget and still cut the step into
+  whole micro-batches, and a run on no card trains one record at a time. The padding a micro-batch pays for is
+  `step_work.padded_tokens`; `.footprint(block, card)` counts the rows' activations.
 - `.monitor(path)` is a set of records scored during training, every
   `.eval_every(n)` steps (one deterministic pass over every record each
   time), never trained on; without one the held-out set is monitored. The
@@ -943,8 +951,8 @@ brain-sampled GRPO run and an external-rollout run cannot drift apart.
   `mixed_tokenizer_digest`, named with the example and set); an invalid setting; an
   architecture whose trainer does not declare the policy gradient; `eval_every`, `patience`, `keep_best`, `held_out` and `held_out_text` (a run has no
   monitoring loss to select on: score the exported adapter with `score_tokens_qwen35`); a held-out or monitoring set
-  that carries rewards; `SeqMean` with more than one sequence per batch row.
-- `.continue_from`, `.grad_accum`, `.strict_updates`, `.steps`, `.lr`, `.rank`, `.base_format`, `.activations`, `.checkpoint_every` and
+  that carries rewards.
+- `.continue_from`, `.grad_accum`, `.micro_batch_rows`, `.strict_updates`, `.steps`, `.lr`, `.rank`, `.base_format`, `.activations`, `.checkpoint_every` and
   `run_with(&cancel, ..)` behave as on supervised `ChatFineTune`; an interrupted run resumes from its state (a state
   from other policy-gradient settings is refused like any other different run).
 

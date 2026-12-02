@@ -23,7 +23,7 @@ ran 170 s per step.
 | 3 | KTO does about 2x the work: the 2-row batch is forwarded twice, row 1 backwarded at weight 0 | fixed (A2) |
 | 4 | KTO's 55-minute start is eager reference scoring of the whole dataset (`check_data`) | fixed (A3) |
 | 5 | Recompute runs every layer forward twice, about 25-30% of FLOPs; `SavedPolicy::Keep` would fit | certain |
-| 6 | Batch hard-wired to 1, sequential accumulation with a blocking readback per micro-batch | certain |
+| 6 | Batch hard-wired to 1, sequential accumulation with a blocking readback per micro-batch | batch fixed (A9); the readback per micro-batch stays (A8) |
 | 7 | Policy-gradient scoring is serial; disabling adapters still runs their GEMMs and round-trips B through the host; `gradient_scan` reads every gradient to the host | certain |
 | 8 | The LM head runs on unsupervised rows, about 7% | certain |
 | 9 | Qwen3 held-out scoring reloads the base twice per run, at b=1 | certain |
@@ -45,7 +45,7 @@ ran 170 s per step.
 |---|---|---|---|
 | R6 | **First.** Hopper-native causal flash attention, forward and backward (wgmma/TMA; the current kernels use Ampere-style 64x32 tiles) | attention is 74% of an SFT step at about 8% of peak; estimated step 4.0 s to about 1.5 s at 13.5k (about 2.7x) | large kernel work; a new candidate gated against WGSL, tier 2 numerics |
 | R10 | LoRA GEMMs in fp32/TF32 plus the fp32-to-bf16 casts around them | about 7% of step time | after R6; rounding changes, tier 2 |
-| R1 | A5: length-bucketed micro-batches (b>1) sized by memplan; bucket-shuffled order | 1.2-2x on rows of 4k or less, about 1.1x at 16k | changes the draw order, so a run is no longer the same run: a new arm, not an optimisation |
+| R1 | A5: bucket-shuffled draw order (the micro-batches of b>1 and their sizing landed as A9, within each step's own records) | 1.2-2x on rows of 4k or less, about 1.1x at 16k | changes the draw order, so a run is no longer the same run: a new arm, not an optimisation |
 | R2 | `SavedPolicy::Keep` for qwen3 when memplan says activations fit (no recompute) | about 25% fewer FLOPs | needs the trainer's keep path, a footprint term and an on-card check |
 | R3 | LoRA fused into the base GEMM epilogue (one product instead of base plus two TF32 LoRA products) | profile decides (see R10) | kernel work; rounding changes, tier 2 |
 | R4 | bf16 activations end to end (no fp32-to-bf16 cast per product) | profile decides | numerics change, tier 2 |
@@ -70,9 +70,22 @@ new path's largest difference from the old (loss relative, log-probabilities abs
 | A7b | Device-side gradient norm instead of `gradient_scan` | not attempted | about 66 MB of gradients read to the host per step (tens of ms against a step of minutes, well under 1%) | deferred for its size; the optimiser's clip already runs on the device, and the guard's f64 host norm would change to an f32 device reduction (tier 2) |
 | A8 | Deferred loss readback in sequential accumulation | not attempted | lane PF measured host gaps under 2% of a step | deferred: below the measured gap; the weighted objectives read the log-probabilities each micro-batch anyway |
 | A6 | Head product skipped for rows with no supervised token (`HeadCe`) | not attempted | about 7% of an SFT step (prompt rows are most of a record) | open: the recorded tape fixes every dispatch's row count, so skipping rows per batch needs a gather/scatter of supervised rows with device-side counts or per-batch recording; kernel work |
+| A9 | Micro-batches of several records: `ChatFineTune::micro_batch_rows` (and `ChatFullFineTune`, `brain finetune --micro-batch-rows`, the `train` action's `micro_batch_rows`) cut a step of `grad_accum` records into micro-batches of `rows` records, one per row of the trainer's batch (`FitOpts::batch_size`), so the GEMMs see the rows' tokens together. A row attends only to itself (test `qwen3` `batched_rows`), a row shorter than the longest of its micro-batch is masked padding (`step_work.padded_tokens`), the step's records are grouped longest first (`data::packing::group_by_length`), and a sequence-mean policy gradient weighs each row by its own count whichever micro-batch holds it. Unset, a run on a card takes the most rows the memory planner fits within a token budget that divide `grad_accum`; one with no card trains a record at a time | tests `brain` `chat_finetune_micro_batches` (supervised, policy gradient under every aggregation on `qwen3` and `qwen35`, a stream; per-step loss, gradient norm, clip fraction, ratio, KL, entropy and the exported adapter within 1e-4 of the one-record run, CPU) and `rl` `a_steps_gradient_does_not_depend_on_how_its_records_are_split_into_micro_batches` | not measured on a device; hypothesis: every GEMM sees rows x run-length rows instead of one record's, which is where the small-M kernels of a step on a card with no tensor cores lose most | done on the CPU parity tests; the device measurement is open |
 | D1 | The policy-gradient objective fills `step_work` (forward, backward, tokens) as SFT does | test `rl` `a_policy_gradient_step_reports_its_work` | the step's time is no longer all put down to the optimizer | done |
 | D2 | `--activations` help lists exactly `SavedPolicy::ACTIVATIONS_CHOICES` | test `cli` `the_activations_help_names_what_the_parser_accepts` | | done |
 | C1 | CPU fast paths fan out by work (`par::items_mut`/`spans_mut`/`for_each_index`, grain `par::MIN_TASK_WORK`) instead of one rayon task per row (knowledge #535) | split is bit-identical: test `backend-cpu` `row_kernels_give_the_same_bits_on_any_pool`; `qwen3` `step_parity` and `rl` `kto_step_parity` green | `brain` `decision_promote` on a 288-core node: 1974 s before (during a concurrent build), 76 s after, CPU backend, `--test-threads=1`; test `par::tests::small_work_stays_on_one_thread_and_large_work_fans_out` | done; open: callers of `par::rows_mut`/`chunks_mut`/`map` with small items still split by item count (their per-item cost is the caller's to state) |
+
+### Micro-batches of several records (A9): open
+
+- Measure on a card: trained tokens per second against `--micro-batch-rows 1` on the same records, and the activation
+  memory the default takes (the planner's rows come from `qwen3::footprint::lora_training_demands`, held to the device's
+  allocation accounting; the other families use the calibrated activation rate).
+- A micro-batch pads to its longest row; a stream's last micro-batch of a step, which its records do not fill, also
+  computes its empty rows (row trimming needs an unweighted loss, `Qwen::needed_len`).
+- A saved state records the batch and accumulation a run was split into (`schedule_fingerprint`), so a state saved by a
+  run that trained a record at a time is resumed with `micro_batch_rows(1)`, not under the card's default.
+- `ChatFullFineTune` takes the rows but defaults to one: its footprint beside the whole model has no activation
+  calibration for more. Preference, feedback and distillation lay out their own pairs and take no setting.
 
 ## Training GEMMs on a device without tensor cores
 
