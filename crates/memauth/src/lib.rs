@@ -25,7 +25,7 @@
 //!
 //! [`Topology`] declares which [`Device`]s share a physical [`PoolId`].
 //! [`PoolProbe`] is the injectable live view of a pool (a real one reads
-//! `/proc/meminfo` + cgroup v2; every test uses [`FixedProbe`] and never
+//! `/proc/meminfo` + the cgroup v2 or v1 memory limit; every test uses [`FixedProbe`] and never
 //! touches a machine). [`MemoryAuthority`] answers "may I allocate N bytes on
 //! device D right now" as a [`Grant`] (RAII — the free mechanism, since
 //! `gpu_core::DeviceBuffer` has no size and no drop hook by design: it is
@@ -349,15 +349,26 @@ impl HostProbe {
     }
 
     /// `min(memory.max, memory.high) - memory.current` for this process's
-    /// cgroup v2 unified hierarchy, if one is in effect. `None` (no
-    /// additional limit) if `/proc/self/cgroup` or the `memory.*` files are
-    /// absent (no cgroup, or cgroup v1 — v1's `memory.limit_in_bytes` is not
-    /// read here; a v1-only box falls back to meminfo alone) or declare
-    /// `"max"` (unlimited) for both.
+    /// cgroup v2 unified hierarchy, if one is in effect; else, under cgroup
+    /// v1, `memory.limit_in_bytes - memory.usage_in_bytes` of this process's
+    /// memory controller group (a batch scheduler's per-job limit: a Slurm job
+    /// on a 503 GB node may hold 115 GiB). `None` (no additional limit) if
+    /// `/proc/self/cgroup` or the `memory.*` files are absent, or the limit is
+    /// unlimited (`"max"`, or v1's page-rounded `i64::MAX`).
     fn cgroup_headroom(&self) -> Option<u64> {
         let procself = std::fs::read_to_string(&self.cgroup_procself_path).ok()?;
-        // cgroup v2: a single line "0::<path>".
-        let rel = procself.lines().find_map(|l| l.strip_prefix("0::"))?;
+        // cgroup v2: a single line "0::<path>"; v1: "<id>:<controllers>:<path>", the memory controller's line.
+        let Some(rel) = procself.lines().find_map(|l| l.strip_prefix("0::")) else {
+            let rel = procself.lines().find_map(|l| {
+                let mut f = l.splitn(3, ':');
+                let (_, controllers, path) = (f.next()?, f.next()?, f.next()?);
+                controllers.split(',').any(|c| c == "memory").then_some(path)
+            })?;
+            let base = format!("{}/memory{}", self.cgroup_root, rel);
+            let read = |file: &str| -> Option<u64> { std::fs::read_to_string(format!("{base}/{file}")).ok()?.trim().parse().ok() };
+            let limit = read("memory.limit_in_bytes").filter(|&l| l < (1u64 << 62))?;
+            return Some(limit.saturating_sub(read("memory.usage_in_bytes")?));
+        };
         let base = format!("{}{}", self.cgroup_root, rel);
         let read_limit = |file: &str| -> Option<u64> {
             let s = std::fs::read_to_string(format!("{base}/{file}")).ok()?;
@@ -833,6 +844,30 @@ mod tests {
         assert_eq!(avail, expected, "cgroup headroom must beat MemAvailable when it is tighter");
         assert!(avail < 20u64 << 30, "must be far below the raw MemAvailable reading");
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cgroup_v1_job_limit_beats_meminfo() {
+        let dir = std::env::temp_dir().join(format!("memauth-cgroup-v1-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let meminfo = dir.join("meminfo");
+        // a 503 GB node with 485 GB available, a Slurm job limited to 115 GiB of it
+        std::fs::write(&meminfo, "MemTotal:       527430000 kB
+MemAvailable:   508559360 kB
+").unwrap();
+        let procself = dir.join("cgroup");
+        std::fs::write(&procself, "11:pids:/system.slice/slurmd.service\n10:memory:/slurm/uid_1/job_2/step_batch/task_0\n7:cpu,cpuacct:/slurm/uid_1/job_2/step_batch/task_0\n").unwrap();
+        let cgdir = dir.join("sys-fs-cgroup/memory/slurm/uid_1/job_2/step_batch/task_0");
+        std::fs::create_dir_all(&cgdir).unwrap();
+        std::fs::write(cgdir.join("memory.limit_in_bytes"), "123426619392\n").unwrap();
+        std::fs::write(cgdir.join("memory.usage_in_bytes"), "23426619392\n").unwrap();
+        let probe = HostProbe::new(HOST_POOL).with_roots(meminfo.to_str().unwrap(), procself.to_str().unwrap(), dir.join("sys-fs-cgroup").to_str().unwrap());
+        assert_eq!(probe.available(HOST_POOL), 100_000_000_000, "the job's limit less its usage, not the node's MemAvailable");
+        // an unlimited v1 group (the page-rounded i64::MAX) adds no limit
+        std::fs::write(cgdir.join("memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
+        assert_eq!(probe.available(HOST_POOL), 508_559_360 * 1024);
         std::fs::remove_dir_all(&dir).ok();
     }
 
