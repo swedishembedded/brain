@@ -257,6 +257,24 @@ independently. EC-4 is incremental, by class. EC-5 and EC-6 any time.
     reads it; `--testdata` is the harness form). Crates with no harness binary report `no-harness-binary` in
     `make test/cuda`.
 
+- **Test reads, crate groups (second round).** The allowlist went from 546 reads to 455.
+  - `qwen35`, `qwen35moe` (546 to 495): every real-checkpoint test takes `--input qwen35-dir`, `qwen35-gguf`,
+    `qwen35moe-gguf`, `dflash2-gguf`, `qwen-tokenizer` or a `--param` sweep knob. The `qwen35moe` `it` target is on the
+    harness; its fast-path parity test starts the reference child with `child_test` and passes the inputs as arguments.
+    The unit tests that needed a real GGUF or tokenizer are integration tests (`gguf_config_real`,
+    `real_tokenizer_chat`); the token-by-token replay diagnostic, which asserted nothing, is deleted.
+  - Sharded tests (495 to 486): `--param shard-gpus=A,B` through `brain_testutil::card_list`; the `gpt2`, `deepseek2`
+    and `toyautoencoder` `it` targets are on the harness.
+  - `wan` (486 to 478): the loose parity and GGUF targets are on the harness; the ignored conversions write into a
+    scratch directory removed on drop; the `WanGgufSource` tests build a GGUF for a small variant instead of the 5 GB
+    manifest of the 1.3B variant.
+  - `kronos` (478 to 455): every target on the harness; `forecast-parity-gate.sh` takes `--kronos-tokenizer` and
+    `--kronos-decoder`.
+  - Still to do: `fly` (the connectome and body-model reads, mostly in `examples`), `npu` (the OpenVINO export and
+    runtime tests need an x86 runtime to validate), `qwen3omnimoe`, `minimaxmusic3`, `zipdepth`, `cosyvoice`, `florence2`,
+    `flux2`, the `cli` tests, the libtest `QWEN_TOKENIZER` reads in `catalog`, `data` and `sdk` unit tests, and the
+    `BRAIN_TESTDATA` fallback in `brain_testutil::testdata` (about 30 libtest binaries read it directly).
+
 ## EC-5 The training-records contract, published by version (S, open)
 
 - **Problem.** `crates/data/tests/fixtures/training-records/v2/` is the contract a producer of training data copies
