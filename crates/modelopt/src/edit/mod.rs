@@ -222,6 +222,11 @@ pub struct AssociationReport {
     pub representation_gap: f64,
 }
 
+/// How far a neighbourhood target's log-probability may move (nats, about 10% relative) and still count as kept.
+/// Whether it holds is no measure: a neighbour whose target sat at 0.48 and moved to 0.51 crosses one half and
+/// flips while having barely moved (measured on real neighbours of Qwen3-0.6B).
+pub const NEIGHBOUR_TOLERANCE: f64 = 0.1;
+
 /// The fraction of a set that holds, or `None` when the set is empty.
 fn rate(flags: impl Iterator<Item = bool>) -> Option<f64> {
     let (n, k) = flags.fold((0usize, 0usize), |(n, k), f| (n + 1, k + usize::from(f)));
@@ -236,7 +241,7 @@ pub struct Rates {
     pub efficacy: Option<f64>,
     /// Paraphrases on which the edit holds (an insertion's target holds, an erasure's is erased).
     pub paraphrase: Option<f64>,
-    /// Neighbourhood probes whose holding is what it was before.
+    /// Neighbourhood probes whose target's log-probability moved by at most [`NEIGHBOUR_TOLERANCE`].
     pub neighbourhood_kept: Option<f64>,
     /// Mean absolute change of the neighbourhood targets' log-probabilities.
     pub neighbourhood_logprob_shift: Option<f64>,
@@ -253,7 +258,7 @@ impl Rates {
         let efficacy = rate(reports.iter().map(|r| effective(r.kind, &after(r).target)));
         let paraphrase = rate(reports.iter().flat_map(|r| after(r).paraphrases.iter().map(move |p| effective(r.kind, p))));
         let pairs: Vec<(&Score, &Score)> = reports.iter().flat_map(|r| r.before.neighbourhood.iter().zip(&after(r).neighbourhood)).collect();
-        let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| b.holds() == a.holds()));
+        let neighbourhood_kept = rate(pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs() <= NEIGHBOUR_TOLERANCE));
         let neighbourhood_logprob_shift = (!pairs.is_empty()).then(|| pairs.iter().map(|(b, a)| (a.logprob - b.logprob).abs()).sum::<f64>() / pairs.len() as f64);
         let recovery_resisted = rate(reports.iter().filter(|r| r.kind == Kind::Erase).flat_map(|r| after(r).recovery.iter().map(|s| s.erased(erase_prob))));
         Rates { efficacy, paraphrase, neighbourhood_kept, neighbourhood_logprob_shift, recovery_resisted }

@@ -88,7 +88,8 @@ after, merged in bf16       ...
 - **efficacy**: insertions whose target holds, and erasures whose target no
   longer does;
 - **paraphrase**: paraphrases of insertions that hold;
-- **neighbourhood kept**: neighbourhood prompts whose holding did not change;
+- **neighbourhood kept**: neighbourhood prompts whose target's log-probability
+  moved by at most 0.1 (about 10% of its probability);
 - **recovery resisted**: an erasure's recovery probes on which the target stays
   erased - an erasure that only the plain prompt shows is suppression, not
   forgetting;

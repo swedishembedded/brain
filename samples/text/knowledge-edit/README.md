@@ -20,7 +20,7 @@ also makes it the model's greedy continuation.
 |---|---|---|
 | efficacy | each fact's prompt | the facts that hold |
 | paraphrase | `paraphrases`, held out: the edit never saw them | the facts that hold when asked another way |
-| neighbourhood kept | `neighbourhood`: real facts about other subjects | the facts whose holding did not change |
+| neighbourhood kept | `neighbourhood`: real facts about other subjects | the facts whose probability moved by at most about 10% |
 | after, bf16 | the same, with the edit merged into the weights at bf16 | whether the edit survives a merged export |
 
 Each fact also names `prompts`: other phrasings the edit is solved for beside
