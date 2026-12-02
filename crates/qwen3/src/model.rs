@@ -1924,7 +1924,7 @@ impl Qwen {
     /// to whole [`TRIM_QUANTUM`]s, so a run of records needs few recorded passes). The full row is kept by a build that is not training, and by
     /// every build whose passes read the whole row: quantized boundaries (sized for it), a pipeline stage (its
     /// neighbours run the whole row), an external head, an image splice, DeepStack, M-RoPE, native sparse
-    /// attention, a scaled loss, the padded-key mask and a resident full fine-tune. A weighted loss trims: its weights
+    /// attention, a scaled loss, the padded-key mask and a layer-streamed full fine-tune. A weighted loss trims: its weights
     /// are laid out at the run length as the targets are ([`Self::write_weights`]), and a trimmed position carries no
     /// target, so its weight multiplies a zero gradient.
     fn needed_len(&self, targets: &[u32]) -> u32 {
@@ -1942,7 +1942,9 @@ impl Qwen {
             && self.nlsa.is_none()
             && self.logit_scale.is_none()
             && !self.kmask_on.get()
-            && self.resident.is_none()
+            // A layer-streamed build loads each layer as the whole block's recorded forward reaches it and runs its
+            // backward layer by layer in the update: both over the block.
+            && !self.layer_streamed()
             && targets.len() == (self.b * self.t) as usize;
         if !trimmable {
             return self.t;

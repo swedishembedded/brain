@@ -67,6 +67,38 @@ fn assert_same(what: &str, (want_loss, want): &(f32, Vec<(String, Vec<f32>)>), (
     }
 }
 
+/// A resident full fine-tune (bf16 values, an f32 master off the device: what a served full-weight run trains) trims
+/// as an adapter build does: a record of 100 tokens padded to a 512-token block has the loss and the gradient of every
+/// resident tensor it has in a block of its own length, and computes 128 tokens, not 512. Untrimmed, a stream's
+/// 300-token records padded to the run's 8192-token row cost 27 times their tokens and the attention far more.
+#[brain_testutil::test]
+fn a_resident_full_fine_tune_trains_a_padded_record_as_the_record_alone() {
+    use model::memplan::Capacity;
+    use model::resident_ft::{ClipPass, ResidentFtConfig, ResidentValue};
+    use paramstore::precision::{GradDtype, MasterPolicy, StateFormat};
+    let (long, short) = (512u32, 128u32);
+    let base = |t| QwenConfig { block_size: t, max_position_embeddings: t, ..QwenConfig::tiny() };
+    let init = qwen3::init_weights(&base(long), 3);
+    let resident = ResidentFtConfig { shard: None, value: ResidentValue::Bf16, master: MasterPolicy::F32, state: StateFormat::F32, rule: optim::rule::Rule::AdamW { adam: model::Adam::default(), wd: 0.0 }, grad: GradDtype::F32, stochastic_state: false, seed: Some(5), tile_elems: 256, state_dir: None, defer_publication: false, window: None, clip_pass: ClipPass::TwoPass };
+    let plan = qwen3::ResidentPlan { cfg: resident, capacity: Capacity { device_bytes: 1 << 30, host_bytes: 1 << 30 }, others: Vec::new() };
+    let build = |t| Qwen::new_resident(base(t), 1, t, &init, &plan, GemmPrecision::Fp32Reference).unwrap();
+    let (padded_model, own_model) = (build(long), build(short));
+    let (x, y) = padded(&[100], long as usize, padded_model.cfg.vocab);
+    let (xs, ys) = padded(&[100], short as usize, own_model.cfg.vocab);
+    let mut names: Vec<String> = model::Model::param_names(&padded_model).into_iter().filter(|n| n.starts_with("blocks.") && n.ends_with(".weight") && !n.contains("norm")).collect();
+    names.sort();
+    let resident_step = |m: &Qwen, x: &[u32], y: &[u32]| {
+        m.set_batch(x, y);
+        m.zero_grads();
+        let loss = m.forward();
+        m.backward();
+        (loss, names.iter().map(|n| (n.clone(), m.read_grad(n))).collect::<Vec<_>>())
+    };
+    let trimmed = resident_step(&padded_model, &x, &y);
+    assert_eq!(model::Model::computed_tokens(&padded_model), Some(u64::from(short)), "the padded record computes its own run length");
+    assert_same("resident full fine-tune", &resident_step(&own_model, &xs, &ys), &trimmed);
+}
+
 /// One record of 100 tokens padded to a 512-token block trains as the record in a 128-token block (the run length
 /// it is trimmed to), and computes 128 tokens, not 512.
 #[brain_testutil::test]
