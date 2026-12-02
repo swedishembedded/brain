@@ -121,6 +121,15 @@ pub fn greedy(logits: &[f32], t: usize, k: usize) -> Vec<u32> {
     out
 }
 
+/// [`greedy`] with the best path's log-probability and the per-character
+/// confidences [`beam`] reports.
+pub fn greedy_decoded(logits: &[f32], t: usize, k: usize) -> Decoded {
+    let labels = greedy(logits, t, k);
+    let logp = (0..t).map(|i| log_softmax(&logits[i * k..(i + 1) * k]).into_iter().fold(f64::NEG_INFINITY, f64::max)).sum();
+    let char_conf = peak_confidences(logits, t, k, &labels);
+    Decoded { labels, logp, char_conf }
+}
+
 /// A decoded sequence: its classes, its log-probability under the model and
 /// the probability of each emitted class at the frame it peaked in (a
 /// per-character confidence).
