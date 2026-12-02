@@ -36,10 +36,12 @@ impl Sequence {
         Sequence { tokens, targets, focus }
     }
 
-    /// Every next token of `tokens` scored: a row of preserved text.
+    /// A row of text whose activations are read (preserved text, kept texts): every position is scored, the last
+    /// with its own token, because a build computes a batch only through its last scored position and every
+    /// position's input is read. Nothing trains on these rows.
     pub fn text(tokens: &[u32]) -> Sequence {
         let mut targets: Vec<u32> = tokens[1..].to_vec();
-        targets.push(IGNORE);
+        targets.push(*tokens.last().expect("a text row has tokens"));
         Sequence { tokens: tokens.to_vec(), targets, focus: None }
     }
 
@@ -148,7 +150,7 @@ mod tests {
         assert_eq!(s.targets, vec![IGNORE, IGNORE, 20, 21]);
         assert_eq!(s.scored().collect::<Vec<_>>(), vec![2, 3]);
         let t = Sequence::text(&[1, 2, 3]);
-        assert_eq!(t.targets, vec![2, 3, IGNORE]);
+        assert_eq!(t.targets, vec![2, 3, 3], "a text row scores every position, so a build that computes a batch only through its last scored position computes all of it");
     }
 
     #[test]
