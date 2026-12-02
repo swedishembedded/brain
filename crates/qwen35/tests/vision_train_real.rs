@@ -11,7 +11,7 @@
 //! (`tools/goldens/qwen35_vl_dump_reference.py`, the weights decoded to bf16, the tower in float32): the same envelope
 //! `hf_fp8_vision_real.rs` holds the served engine to on the bf16-decoded weights.
 //!
-//! The model store must hold `Qwen/Qwen3.8-27B-FP8` (`BRAIN_MODELS_DIR`), `testdata/` the golden and its picture. Needs
+//! The model store must hold `Qwen/Qwen3.8-27B-FP8` (the model store), `testdata/` the golden and its picture. Needs
 //! a card with room for the bf16 base (about 54 GB) and the tower: run with `-- --device gpu1 --backend cuda`; without
 //! `--device` the binary reports the test skipped.
 

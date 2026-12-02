@@ -31,11 +31,9 @@
 //! discipline applied to a model import or inference path, reach out at
 //! info@swedishembedded.com.
 //!
-//! Usage: `import_profile [shard_path] [tensor_base_name] [reps]`
-//!   shard_path       default: `$BRAIN_QWEN35_DIR/layers-5.safetensors` (set
-//!                    `BRAIN_QWEN35_DIR` to a downloaded Qwen/Qwen3.8-27B-FP8
-//!                    dir, same env var `qwen35/tests/streaming_forward.rs`
-//!                    uses, or pass a shard path explicitly)
+//! Usage: `import_profile shard_path [tensor_base_name] [reps]`
+//!   shard_path       required: a shard of a downloaded Qwen/Qwen3.8-27B-FP8
+//!                    checkpoint, e.g. its `layers-5.safetensors`
 //!   tensor_base_name default: model.language_model.layers.5.mlp.down_proj
 //!                    (a real [5120, 17408] FP8 blockwise-quantized weight -
 //!                    one of the three MLP tensors the task names as
@@ -48,16 +46,12 @@
 
 use std::time::Instant;
 
-fn default_shard_path() -> String {
-    let dir = std::env::var("BRAIN_QWEN35_DIR").unwrap_or_else(|_| {
-        panic!("import_profile: pass a shard path as arg 1, or set BRAIN_QWEN35_DIR to a downloaded Qwen/Qwen3.8-27B-FP8 dir")
-    });
-    format!("{dir}/layers-5.safetensors")
-}
-
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let shard_path = a.get(1).cloned().unwrap_or_else(default_shard_path);
+    let Some(shard_path) = a.get(1).cloned() else {
+        eprintln!("usage: import_profile shard_path [tensor_base_name] [reps]");
+        std::process::exit(2);
+    };
     let base = a.get(2).cloned().unwrap_or_else(|| "model.language_model.layers.5.mlp.down_proj".to_string());
     let reps: usize = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(3);
 

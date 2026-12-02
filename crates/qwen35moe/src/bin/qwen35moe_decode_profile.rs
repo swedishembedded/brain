@@ -18,10 +18,10 @@
 //! weight-streaming roofline the pass is read against.
 //!
 //! Usage:
-//!   BRAIN_QWEN35MOE_GGUF=<Q8_0.gguf> qwen35moe_decode_profile [passes] [options]
+//!   qwen35moe_decode_profile [passes] --gguf <Q8_0.gguf> [options]
 //!   qwen35moe_decode_profile [passes] --hf-dir <release dir> [--layers N] [options]
 //!
-//! `--device`/`--backend` take `brain serve`'s grammar (without them, `BRAIN_DEVICE`/`BRAIN_BACKEND`) and must name
+//! `--device`/`--backend` take `brain serve`'s grammar and must name
 //! one card: the engine is built on it, and a selection of several cards is refused rather than narrowed to one.
 //!
 //! `--hf-dir` profiles a HuggingFace release (a ModelOpt FP8/NVFP4 export, bf16 safetensors) read where it lies,
@@ -29,6 +29,7 @@
 //! profile or bring up a release on a card too small for all of it - the per-layer cost then scales to the model.
 //!
 //! Options:
+//!   --gguf FILE          the Qwen3.6-35B-A3B Q8_0 GGUF to profile (or `--hf-dir`)
 //!   --context N          synthetic decode context, tokens (default 1024)
 //!   --batch N            sequences decoded together (default 1)
 //!   --prefill N          profile a cold prefill of N tokens instead
@@ -56,13 +57,13 @@ fn flag(name: &str) -> Option<String> {
 }
 
 fn main() {
-    // `--device`/`--backend` (or `BRAIN_DEVICE`/`BRAIN_BACKEND`): the one card every handle below opens.
+    // `--device`/`--backend` : the one card every handle below opens.
     gpu_core::select_single_device_from_args(&std::env::args().collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e}"));
     let passes: u32 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(8);
     let hf_dir = flag("--hf-dir");
-    let path = std::env::var(gguf_load::GGUF_ENV).unwrap_or_default();
+    let path = flag("--gguf").unwrap_or_default();
     if hf_dir.is_none() && path.is_empty() {
-        eprintln!("set {} to the Qwen3.6-35B-A3B Q8_0 GGUF, or pass --hf-dir <release directory>", gguf_load::GGUF_ENV);
+        eprintln!("pass --gguf <the Qwen3.6-35B-A3B Q8_0 GGUF>, or --hf-dir <release directory>");
         std::process::exit(2);
     }
     let context = flag_u32("--context").unwrap_or(1024);

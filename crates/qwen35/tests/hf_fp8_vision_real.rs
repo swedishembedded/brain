@@ -18,7 +18,7 @@
 //!     reference: the argmax is the reference's, and the distributions agree to the distance the FP8 tier keeps from
 //!     bf16 on text.
 //!
-//! The model store must hold `Qwen/Qwen3.8-27B-FP8` (`BRAIN_MODELS_DIR`), `testdata/` the golden and its picture.
+//! The model store must hold `Qwen/Qwen3.8-27B-FP8` (the model store), `testdata/` the golden and its picture.
 //! Run with `-- --device gpu1 --backend cuda`; without `--device` the binary reports the test skipped.
 
 use std::path::Path;
