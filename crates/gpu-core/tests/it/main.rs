@@ -72,6 +72,7 @@ mod flash_combine_bf16_native;
 mod host_tier;
 mod scoped_backend;
 mod i8_decode_batch_bench;
+mod grouped_tc_native;
 mod i8_dequant_native;
 mod i8_dyn_native_bench;
 mod i8_gemv_batched_variants;

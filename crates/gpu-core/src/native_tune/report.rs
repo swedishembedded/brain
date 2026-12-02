@@ -46,6 +46,8 @@ pub struct ExtraRoofs {
     pub int8_tops: Option<(f64, String)>,
     /// The FP8 tensor-core rate, TOPS, and how it was measured.
     pub fp8_tops: Option<(f64, String)>,
+    /// The bf16 tensor-core rate, TFLOP/s, and how it was measured: the roof of the grouped expert GEMMs' slots.
+    pub bf16_tops: Option<(f64, String)>,
 }
 
 /// A roof a class is graded against, and where its value came from.
@@ -103,10 +105,17 @@ pub(crate) struct Cost {
 enum Precision {
     Int8,
     Fp8,
+    Bf16,
 }
 
 fn precision(slot: &str) -> Precision {
-    if slot == crate::native_upgrade::FP8_SLOT { Precision::Fp8 } else { Precision::Int8 }
+    if slot == crate::native_upgrade::FP8_SLOT {
+        Precision::Fp8
+    } else if crate::native_upgrade::grouped_tc_base(slot).is_some() {
+        Precision::Bf16
+    } else {
+        Precision::Int8
+    }
 }
 
 /// The work of `slot`'s class `class`, on the problem the tuner timed it on.
@@ -119,6 +128,16 @@ pub(crate) fn cost(slot: &str, class: Class) -> Cost {
         let (ne, slots, rows) = (f64::from(p.ne), f64::from(p.slots()), f64::from(p.slots() / p.xdiv));
         let bytes = ne * n * k * (1.0 + 4.0 / 32.0) + rows * k * (1.0 + 4.0 / 32.0) + slots * n * 4.0;
         return Cost { bytes, ops: 2.0 * slots * n * k, compute: true };
+    }
+    if let Some(base) = crate::native_upgrade::grouped_tc_base(slot) {
+        // Both fp32 operands once and the fp32 output (read and written where it accumulates).
+        let p = super::grouped::Problem::new(base, m as u32, k as u32, n as u32);
+        let (rows, e) = (f64::from(p.rows()), f64::from(p.e));
+        let bytes = match base {
+            "matmul_grouped_dw" => 4.0 * (rows * n + rows * k + 2.0 * e * n * k),
+            _ => 4.0 * (rows * k + e * n * k + rows * n),
+        };
+        return Cost { bytes, ops: 2.0 * rows * n * k, compute: true };
     }
     // Weights once with their scales; the activations in the narrowest form any candidate reads (one byte an element,
     // a scale per group); the fp32 output.
@@ -209,6 +228,7 @@ pub struct TableReport {
     pub memory_roof: Option<Roof>,
     pub int8_roof: Option<Roof>,
     pub fp8_roof: Option<Roof>,
+    pub bf16_roof: Option<Roof>,
     pub floor_us: Option<f64>,
     pub rows: Vec<ClassRow>,
     /// Indices into `rows` below [`GAP_THRESHOLD`], lowest first.
@@ -240,6 +260,7 @@ pub fn grade(t: &Tuned, extra: &ExtraRoofs) -> TableReport {
     let memory_roof = raise(t.roof_gbs.map(|r| (f64::from(r), "read probe".to_owned())), extra.memory_gbs.clone(), achieved(false, None));
     let int8_roof = raise(t.int8_tops.map(|r| (f64::from(r), "mma.sync probe".to_owned())), extra.int8_tops.clone(), achieved(true, Some(Precision::Int8)));
     let fp8_roof = raise(None, extra.fp8_tops.clone(), achieved(true, Some(Precision::Fp8)));
+    let bf16_roof = raise(None, extra.bf16_tops.clone(), achieved(true, Some(Precision::Bf16)));
     let floor_us = t.floor_us.map(f64::from);
     let rows: Vec<ClassRow> = t
         .entries
@@ -249,6 +270,7 @@ pub fn grade(t: &Tuned, extra: &ExtraRoofs) -> TableReport {
             let tops = match precision(&e.slot) {
                 Precision::Int8 => int8_roof.as_ref(),
                 Precision::Fp8 => fp8_roof.as_ref(),
+                Precision::Bf16 => bf16_roof.as_ref(),
             };
             let roof = roof_us(c, memory_roof.as_ref().map(|r| r.value), tops.map(|r| r.value));
             let chosen = e.chosen();
@@ -321,6 +343,7 @@ pub fn grade(t: &Tuned, extra: &ExtraRoofs) -> TableReport {
         memory_roof,
         int8_roof,
         fp8_roof,
+        bf16_roof,
         floor_us,
         latency_bound: rows.iter().filter(|r| r.bound == Some(ClassBound::Launch)).count(),
         noisy: rows.iter().filter(|r| r.noisy).count(),
@@ -377,10 +400,11 @@ impl TableReport {
         [
             format!("{p}native kernel selection on {} ({}{busy})", self.device, if self.from_store { "from the store" } else { "measured now" }),
             format!(
-                "{p}roofs: memory {}; int8 tensor core {}; fp8 tensor core {}; launch floor {}",
+                "{p}roofs: memory {}; int8 tensor core {}; fp8 tensor core {}; bf16 tensor core {}; launch floor {}",
                 roof_text(&self.memory_roof, "GB/s"),
                 roof_text(&self.int8_roof, "TOPS"),
                 roof_text(&self.fp8_roof, "TOPS"),
+                roof_text(&self.bf16_roof, "TFLOP/s"),
                 self.floor_us.map(|f| format!("{f:.1} us")).unwrap_or_else(|| "not measured".into())
             ),
             format!(

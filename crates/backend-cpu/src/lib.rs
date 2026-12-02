@@ -204,6 +204,9 @@ struct FastIdx {
     /// range. Not part of the `matmul*` equivalence class above - its rows
     /// come from device-written group tables, so it needs its own loop.
     matmul_reg3_grouped: Option<usize>,
+    /// The same kernel registered under its tensor-core slot (`matmul_reg3_grouped#tc`, `gpu_core::GROUPED_TC_SLOTS`): a
+    /// model's dispatch that admits bf16 operands on a device that has them, the reference everywhere else, so here.
+    matmul_reg3_grouped_tc: Option<usize>,
     matmul_reg4: Option<usize>,
     matmul_dx: Option<usize>,
     matmul_dx_reg: Option<usize>,
@@ -347,6 +350,7 @@ impl CpuBackend {
                 matmul_reg2: find("matmul_reg2"),
                 matmul_reg3: find("matmul_reg3"),
                 matmul_reg3_grouped: find("matmul_reg3_grouped"),
+                matmul_reg3_grouped_tc: find("matmul_reg3_grouped#tc"),
                 matmul_reg4: find("matmul_reg4"),
                 attn_scores_cross: find("attn_scores_cross"),
                 attn_scores_cross_kt: find("attn_scores_cross_kt"),
@@ -722,7 +726,7 @@ backend_api::check_binding_offsets(&self.shared.names[kind], offsets);
         // core. Across experts is the only axis with parallelism at that
         // shape, and it is exactly the axis the per-expert-dispatch kernel
         // this replaced could not use.
-        if Some(kind) == f.matmul_reg3_grouped && bufs.len() >= 5 {
+        if (Some(kind) == f.matmul_reg3_grouped || Some(kind) == f.matmul_reg3_grouped_tc) && bufs.len() >= 5 {
             unsafe {
                 let pu = std::slice::from_raw_parts(uniform, 3);
                 let (k, n, e) = (pu[0] as usize, pu[1] as usize, pu[2] as usize);

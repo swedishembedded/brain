@@ -650,6 +650,60 @@ const fn moe_grouped_runs_launch(kg_max: u32) -> CudaLaunch {
     CudaLaunch { dynamic_shared_bytes: kernels_cuda::moe_grouped_runs_shared_bytes(kg_max), shared_opt_in: true, ..CudaLaunch::NONE }
 }
 
+/// The slots of the grouped expert GEMMs whose dispatches may run on tensor cores: the forward (`matmul_reg3_grouped`), the
+/// input gradient (`matmul_grouped_nn`) and the weight gradient (`matmul_grouped_dw`), each registered by a model under this
+/// name with the plain slot's WGSL source. A dispatch through one of them takes the candidate the device's tuned table names
+/// for its shape class: a native kernel with bf16 operands and fp32 accumulation, admitted against the f64 product within its
+/// input resolution, or the WGSL reference itself where that was measured faster or no candidate runs (a device below the
+/// candidates' floor, a backend without native kernels). A model that needs the reference's bits dispatches the plain slots,
+/// which have no candidate at all.
+pub const GROUPED_TC_SLOTS: [&str; 3] = ["matmul_reg3_grouped#tc", "matmul_grouped_nn#tc", "matmul_grouped_dw#tc"];
+
+/// The plain slot a [`GROUPED_TC_SLOTS`] slot carries the WGSL source of.
+pub(crate) fn grouped_tc_base(slot: &str) -> Option<&'static str> {
+    match slot {
+        "matmul_reg3_grouped#tc" => Some("matmul_reg3_grouped"),
+        "matmul_grouped_nn#tc" => Some("matmul_grouped_nn"),
+        "matmul_grouped_dw#tc" => Some("matmul_grouped_dw"),
+        _ => None,
+    }
+}
+
+/// The forward and input-gradient grouped GEMMs' bindings: params, the compacted rows, the bank, the output, and the
+/// per-expert row start, row count and first tile.
+const GROUPED_GEMM_BINDINGS: &[BindKind] =
+    &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageRead, BindKind::StorageReadWrite, BindKind::StorageRead, BindKind::StorageRead, BindKind::StorageRead];
+/// The grouped weight gradient's bindings: params, the output gradient, the inputs, the gradient bank, row start and count.
+const GROUPED_DW_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageRead, BindKind::StorageReadWrite, BindKind::StorageRead, BindKind::StorageRead];
+
+/// `Params { k, n, n_experts, rows, .. }` of a grouped GEMM: any non-empty product. The candidates address in 64 bits.
+fn serves_grouped(p: &[u32]) -> bool {
+    matches!(p, [k, n, e, rows, ..] if *k >= 1 && *n >= 1 && *e >= 1 && *rows >= 1)
+}
+
+/// The forward and input-gradient grid: the worst-case row tiles of the forward's 128-row tile tables
+/// (`n_experts + ceil(rows / tile.0)`), each by the output's column tiles.
+pub(crate) fn grouped_gemm_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
+    p[2].saturating_add(p[3].div_ceil(tile.0)).saturating_mul(p[1].div_ceil(tile.1))
+}
+
+/// The weight-gradient grid: every expert's `n x k` gradient in tiles.
+pub(crate) fn grouped_dw_blocks(p: &[u32], tile: (u32, u32)) -> u32 {
+    p[2].saturating_mul(p[1].div_ceil(tile.0)).saturating_mul(p[0].div_ceil(tile.1))
+}
+
+/// The grid the WGSL reference of a [`GROUPED_TC_SLOTS`] slot (named by its plain slot) is dispatched with, as
+/// `model::moe` dispatches it: the forward 128 x 128 workgroup tiles and the input gradient 128 x 64 ones over the worst-case
+/// row tiles, the weight gradient one thread per 4 x 4 block of every expert's gradient.
+pub(crate) fn grouped_reference_grid(base: &str, p: &[u32]) -> crate::Dispatch {
+    let worst = p[2] + p[3].div_ceil(128);
+    match base {
+        "matmul_reg3_grouped" => crate::Dispatch::Workgroups(worst * p[1].div_ceil(128)),
+        "matmul_grouped_nn" => crate::Dispatch::Workgroups(worst * p[1].div_ceil(64)),
+        _ => crate::Dispatch::Threads(p[2] * p[1].div_ceil(4) * p[0].div_ceil(4)),
+    }
+}
+
 /// The dense conv family's bindings (`conv2d.wgsl`, `conv2d_dx.wgsl`): params,
 /// two read operands, the written output.
 const CONV2D_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageRead, BindKind::StorageReadWrite];
@@ -2417,6 +2471,75 @@ pub(crate) const ROWS: &[Row] = &[
         input: Input::PACKED,
         launch: CudaLaunch::NONE,
     },
+    // The grouped expert GEMMs on tensor cores, on the slots a model dispatches where it accepts bf16 operands
+    // (`GROUPED_TC_SLOTS`); the plain slots keep the WGSL reference's bits. The tuner times each against that reference
+    // (`native_tune::REFERENCE`) per shape class and a class measured faster on it keeps it.
+    Row {
+        slow: "matmul_reg3_grouped#tc",
+        target: Target::Named("matmul_grouped_bf16_nt"),
+        bindings: GROUPED_GEMM_BINDINGS,
+        serves: serves_grouped,
+        blocks: grouped_gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "matmul_reg3_grouped#tc",
+        target: Target::Named("matmul_grouped_bf16_nt_o2"),
+        bindings: GROUPED_GEMM_BINDINGS,
+        serves: serves_grouped,
+        blocks: grouped_gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "matmul_grouped_nn#tc",
+        target: Target::Named("matmul_grouped_bf16_nn"),
+        bindings: GROUPED_GEMM_BINDINGS,
+        serves: serves_grouped,
+        blocks: grouped_gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "matmul_grouped_nn#tc",
+        target: Target::Named("matmul_grouped_bf16_nn_o2"),
+        bindings: GROUPED_GEMM_BINDINGS,
+        serves: serves_grouped,
+        blocks: grouped_gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "matmul_grouped_dw#tc",
+        target: Target::Named("matmul_grouped_bf16_dw"),
+        bindings: GROUPED_DW_BINDINGS,
+        serves: serves_grouped,
+        blocks: grouped_dw_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "matmul_grouped_dw#tc",
+        target: Target::Named("matmul_grouped_bf16_dw_o2"),
+        bindings: GROUPED_DW_BINDINGS,
+        serves: serves_grouped,
+        blocks: grouped_dw_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
     // A prefill round: an expert's rows staged once for a run of its tiles. First, and the narrower registration
     // first: `apply` takes the first row that serves.
     Row {
@@ -4032,7 +4155,8 @@ pub(crate) fn serving<'a>(
     let reads = |a: &Active| supplies.is_none_or(|f| a.input.act == f);
         let mut serving = active.iter().filter(|a| a.slow == kind && reads(a) && (a.serves)(params)).filter(|a| a.grid_fits(params)).filter(runs);
     let first = serving.next()?;
-    let accepts = |name: &str| (portable && name == crate::native_tune::PORTABLE) || active.iter().any(|a| a.slow == kind && a.kernel == name && reads(a));
+    // The WGSL reference is the slot's own pipeline: every dispatch reaching here can keep it.
+    let accepts = |name: &str| (portable && name == crate::native_tune::PORTABLE) || name == crate::native_tune::REFERENCE || active.iter().any(|a| a.slow == kind && a.kernel == name && reads(a));
     // A forced candidate holds on a device whose slot was never tuned as well.
     let choice = match tuned {
         Some(t) => t.choice(first.slot, params, &accepts),
@@ -4041,6 +4165,9 @@ pub(crate) fn serving<'a>(
     let Some(choice) = choice else { return Some(first) };
     if first.kernel == &*choice {
         return Some(first);
+    }
+    if &*choice == crate::native_tune::REFERENCE {
+        return None;
     }
     if &*choice == crate::native_tune::PORTABLE {
         // Only a forced choice reaches here for a caller without a portable path: it keeps the default candidate.

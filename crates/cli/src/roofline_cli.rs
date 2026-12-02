@@ -366,6 +366,7 @@ fn kernel_rows_json(accel: &str, t: &gpu_core::NativeTableReport) -> Vec<Value> 
         "memory_roof_gbs": roof(&t.memory_roof),
         "int8_roof_tops": roof(&t.int8_roof),
         "fp8_roof_tops": roof(&t.fp8_roof),
+        "bf16_roof_tflops": roof(&t.bf16_roof),
         "floor_us": t.floor_us,
         "launch_bound": t.latency_bound,
         "noisy": t.noisy,
@@ -461,6 +462,7 @@ fn gpu_rows(reprofile: bool) -> (Vec<Row>, Vec<(u32, gpu_core::NativeExtraRoofs)
                 memory_gbs: value("hbm-read"),
                 int8_tops: best(value("int8-tc"), value("int8-mma")),
                 fp8_tops: value("fp8-tc"),
+                bf16_tops: value("bf16-tc"),
             },
         ));
         let first = rows.len();

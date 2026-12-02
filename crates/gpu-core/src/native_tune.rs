@@ -57,8 +57,10 @@
 //! default (first) candidate; [`report`] lists what was chosen and the ops
 //! under [`GAP_THRESHOLD`] of their roofline.
 
+mod grouped;
 mod report;
 mod square;
+pub use grouped::{check_grouped, time_grouped};
 pub(crate) use square::{square_gemms, SIDE as SQUARE_SIDE};
 pub use report::{verdict_line, ClassBound, ClassRow, ExtraRoofs, Roof, SlotVerdict, TableReport};
 
@@ -76,6 +78,16 @@ const TIE: f64 = 0.97;
 /// (`weight_dequant_bf16`), then the vendor library's bf16 GEMM on it. A class whose choice is this has no native kernel:
 /// the dispatch answers `None` ([`crate::native_upgrade::serving`]) and the caller runs that path itself.
 pub const PORTABLE: &str = "portable_bf16_gemm";
+
+/// The name a class's results and choice give the WGSL reference of a slot whose dispatch keeps its own pipeline where no
+/// native candidate is chosen (the grouped expert GEMMs' tensor-core slots, [`crate::native_upgrade::GROUPED_TC_SLOTS`]): it
+/// is timed and admitted beside the candidates, and a class it wins dispatches the WGSL kernel.
+pub const REFERENCE: &str = "wgsl_reference";
+
+/// Whether `slot` times its own WGSL reference beside its native candidates ([`REFERENCE`]).
+fn has_reference(slot: &str) -> bool {
+    crate::native_upgrade::grouped_tc_base(slot).is_some()
+}
 
 /// Whether `slot`'s dispatch has a portable path the tuner times beside the native candidates: the FP8 linear and the int8
 /// prefill GEMM, whose callers decode the weight to bf16 for the vendor GEMM wherever no native candidate serves.
@@ -198,6 +210,22 @@ const MOE: Grid = Grid {
     fp8: None,
 };
 
+/// The grouped expert GEMMs on tensor cores ([`crate::native_upgrade::GROUPED_TC_SLOTS`], `Params { k, n, n_experts, rows, .. }`):
+/// classes by the round's compacted rows per expert (a decode step's one or two, a 4096-token top-6 round over 96 experts
+/// about 256, a dense prefill thousands) and by the contraction (an expert width of about 2048, a model width of about
+/// 5120), each timed at the other side's width (the down projection's 2048 x 4096 output of an expert, the gate's 5120 to
+/// 2048). Compute-bound: timed on one copy of the bank.
+const GROUPED: Grid = Grid {
+    rows: &[(0, 64), (65, 192), (193, 512), (513, 2048)],
+    open_top: true,
+    k: [2048, 5120],
+    bytes_bounds: &[],
+    n_reps: [&[4096], &[2048]],
+    footprint_bytes: 0,
+    stream_max_rows: 0,
+    fp8: None,
+};
+
 /// The sparse-MoE grouped expert GEMM's slot (`moe_i8_grouped`, `Params { tiles, kg, n, xdiv, ne }`).
 pub(crate) const MOE_SLOT: &str = "moe_i8_grouped";
 
@@ -210,6 +238,7 @@ fn moe_slots_per_expert(tiles: u32, ne: u32) -> u32 {
 fn class_of(slot: &str, params: &[u32]) -> Option<Class> {
     match params {
         [tiles, kg, n, _, ne, ..] if slot == MOE_SLOT => Class::of(grid(slot), moe_slots_per_expert(*tiles, *ne), *kg, *n),
+        [k, n, e, rows, ..] if has_reference(slot) => Class::of(grid(slot), rows / (*e).max(1), k / 4, *n),
         [m, kg, n, ..] => Class::of(grid(slot), *m, *kg, *n),
         _ => None,
     }
@@ -219,6 +248,8 @@ fn class_of(slot: &str, params: &[u32]) -> Option<Class> {
 fn grid(slot: &str) -> &'static Grid {
     if slot == MOE_SLOT {
         &MOE
+    } else if has_reference(slot) {
+        &GROUPED
     } else if slot == crate::native_upgrade::PREFILL_SLOT {
         &PREFILL
     } else if slot == crate::native_upgrade::FP8_SLOT {
@@ -394,7 +425,15 @@ pub(crate) fn measure_int8_roof(gpu: &Gpu) -> Option<f32> {
 /// The slots whose candidates this module knows how to build a synthetic problem and a reference for: the int8
 /// decode linear, the prefill-sized int8 GEMM, the FP8 linear and the grouped expert GEMM of a sparse MoE. A slot with several rows that is not listed (the K-quant narrow
 /// and wide blocks) keeps its row-count rule until it has a problem generator here.
-const TUNABLE_SLOTS: [&str; 4] = ["matmul_i8_gemv", crate::native_upgrade::PREFILL_SLOT, crate::native_upgrade::FP8_SLOT, MOE_SLOT];
+const TUNABLE_SLOTS: [&str; 7] = [
+    "matmul_i8_gemv",
+    crate::native_upgrade::PREFILL_SLOT,
+    crate::native_upgrade::FP8_SLOT,
+    MOE_SLOT,
+    crate::native_upgrade::GROUPED_TC_SLOTS[0],
+    crate::native_upgrade::GROUPED_TC_SLOTS[1],
+    crate::native_upgrade::GROUPED_TC_SLOTS[2],
+];
 
 static AUTOTUNE: AtomicBool = AtomicBool::new(true);
 static RETUNE: AtomicBool = AtomicBool::new(false);
@@ -1121,7 +1160,7 @@ pub fn time_fp8_candidates(gpu: &Gpu, params: [u32; 3], block: crate::native_upg
 pub(crate) fn ensure(gpu: &Gpu, slots: &[(usize, &'static str)]) -> Option<Arc<Tuned>> {
     let multi: Vec<(usize, &'static str)> =
         // A slot with a portable path has a choice to make from its first native candidate.
-        slots.iter().copied().filter(|&(kind, slot)| TUNABLE_SLOTS.contains(&slot) && gpu.native_rows().iter().filter(|a| a.slow == kind).count() > usize::from(!has_portable(slot))).collect();
+        slots.iter().copied().filter(|&(kind, slot)| TUNABLE_SLOTS.contains(&slot) && gpu.native_rows().iter().filter(|a| a.slow == kind).count() > usize::from(!(has_portable(slot) || has_reference(slot)))).collect();
     if multi.is_empty() || !AUTOTUNE.load(Ordering::Relaxed) || TUNING.with(|t| t.get()) {
         return None;
     }
@@ -1175,10 +1214,10 @@ fn device_key(gpu: &Gpu, slots: &[(usize, &'static str)]) -> String {
     sources.push("weight_dequant_bf16");
     let srcs: Vec<&str> = sources.iter().filter_map(|n| kernels_cuda::get(n).map(|k| k.src)).collect();
     // Every input of a measurement: the grids and the synthetic MoE round they are timed on.
-    let moe_round = format!("moe-round-{}-{}-{}", MoeProblem::SLOTS, MoeProblem::MAX_EXPERTS, MoeProblem::XDIV);
+    let moe_round = format!("moe-round-{}-{}-{}-grouped-{}", MoeProblem::SLOTS, MoeProblem::MAX_EXPERTS, MoeProblem::XDIV, grouped::Problem::KEY);
     // The store format is part of the key: a build writing another format must not overwrite (and so re-tune) the
     // table a build of the earlier format still reads beside it.
-    let fp = fnv(&srcs) ^ fnv(&[env!("CARGO_PKG_VERSION"), STORE_TAG, &format!("admission-{ALPHA}"), &format!("{:?}", [&DECODE, &PREFILL, &FP8, &MOE].map(|g| (g.rows, g.k, g.bytes_bounds, g.n_reps, g.footprint_bytes, g.stream_max_rows, g.fp8))), &moe_round]);
+    let fp = fnv(&srcs) ^ fnv(&[env!("CARGO_PKG_VERSION"), STORE_TAG, &format!("admission-{ALPHA}"), &format!("{:?}", [&DECODE, &PREFILL, &FP8, &MOE, &GROUPED].map(|g| (g.rows, g.k, g.bytes_bounds, g.n_reps, g.footprint_bytes, g.stream_max_rows, g.fp8))), &moe_round]);
     let slug: String = format!("{desc}-{}-{cc}", gpu.kind()).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     format!("{slug}-{fp:016x}")
 }
@@ -1308,13 +1347,19 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
         for class in Class::all(g) {
             let (m, kg, n) = class.problem(g);
             let moe = (slot == MOE_SLOT).then(|| MoeProblem::new(m, kg, n));
-            let params = moe.as_ref().map_or_else(|| class_params((m, kg, n), g.fp8), |p| p.params().to_vec());
+            let grouped = crate::native_upgrade::grouped_tc_base(slot).map(|base| grouped::Problem::new(base, m, kg * 4, n));
+            let params = match (&moe, &grouped) {
+                (Some(p), _) => p.params().to_vec(),
+                (None, Some(p)) => p.params(),
+                (None, None) => class_params((m, kg, n), g.fp8),
+            };
             let cands: Vec<&crate::native_upgrade::Active> = crate::native_upgrade::candidates(gpu.native_rows(), kind, &params).collect();
             if cands.is_empty() {
                 continue;
             }
-            let portable = library.filter(|_| moe.is_none() && portable_offered(slot, m));
-            served.insert((slot, class), cands.iter().map(|a| a.kernel).chain(portable.map(|_| PORTABLE)).collect());
+            let portable = library.filter(|_| moe.is_none() && grouped.is_none() && portable_offered(slot, m));
+            let reference = grouped.is_some().then_some(REFERENCE);
+            served.insert((slot, class), cands.iter().map(|a| a.kernel).chain(portable.map(|_| PORTABLE)).chain(reference).collect());
             if let Some(e) = prior.and_then(|p| p.entries.iter().find(|e| e.slot == slot && e.class == class && !e.results.is_empty())) {
                 entries.push(e.clone());
                 continue;
@@ -1325,6 +1370,8 @@ fn measure(gpu: &Gpu, slots: &[(usize, &'static str)], prior: Option<&Tuned>) ->
                 Vec::new()
             } else if let Some(p) = &moe {
                 time_moe_class(gpu, &cands, p, timing)
+            } else if let Some(p) = &grouped {
+                grouped::time_class(gpu, kind, &cands, p, timing)
             } else {
                 if !acts.as_ref().is_some_and(|a| a.m == m && a.kg == kg) {
                     acts = Some(Acts::new(m, kg));

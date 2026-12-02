@@ -352,7 +352,7 @@ mod gdn_prefill_tune;
 
 /// Native kernels a model asks for by name - see [`native_upgrade::Fused`].
 #[cfg(not(target_arch = "wasm32"))]
-pub use native_upgrade::{fp8_block_generic, fp8_params, native_kernels_enabled, set_native_kernels, Fp32Gemm, Fp8Block, Fused, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128};
+pub use native_upgrade::{fp8_block_generic, fp8_params, native_kernels_enabled, set_native_kernels, Fp32Gemm, Fp8Block, Fused, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128, GROUPED_TC_SLOTS};
 pub use upgrade::set_kernel_upgrade;
 /// The form an FP8-weight linear's chosen candidate reads its activations in ([`Gpu::fp8_linear_act`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,7 +363,7 @@ pub enum Fp8Act {
     E4m3,
 }
 
-pub use native_tune::{check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
+pub use native_tune::{check_grouped as native_check_grouped, time_grouped as native_time_grouped, REFERENCE as NATIVE_REFERENCE, check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
 
 /// The `OperatorProvider` ABI, registry, WGSL reference provider and
 /// cross-provider parity harness (`kernel-performance.md` Phase 8, M8.3).
@@ -1384,6 +1384,14 @@ mod native_facade {
         /// One launch of native kernel `id` over `bufs`, bypassing the candidate choice: how the tuner times and checks each candidate.
         pub(crate) fn native_step_raw(&self, id: backend_api::NativeId, bufs: &[&DeviceBuffer], params: &[u32], blocks: u32) -> Option<Step> {
             self.be().step_native(id, bufs, params, blocks)
+        }
+
+        /// One dispatch of WGSL pipeline slot `kind` at `grid`, bypassing every native redirect: how the tuner times and
+        /// checks a slot's own reference ([`crate::native_tune::REFERENCE`]).
+        pub(crate) fn wgsl_step_raw(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], grid: crate::Dispatch) -> Step {
+            let threads = self.threads_for(kind, grid);
+            let (k, t) = crate::upgrade::apply(&self.upgrades, kind, Some(params), threads);
+            self.be().step(k, bufs, params, t)
         }
 
         /// The native rows of pipeline slot `kind`, in preference order (empty for a slot with none). O(slots with
