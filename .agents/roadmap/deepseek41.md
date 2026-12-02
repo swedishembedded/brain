@@ -232,7 +232,39 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   decode step (timer overhead included). Open: the cached decode step is 4-7 % slower than DS-36 (per-layer uploads of
   the gather and combine lists on the one-device path are the suspect); the expert-parallel profile and timings of these
   changes on 4 A100s (the harness `forward_ep::the_expert_parallel_decode_step_under_a_profiler` and the whole test, queued).
-- Next: expert parallelism: several sequences per rank (a batched forward), dense layers placed by the planner rather
+- DS-39 done (a batched forward on the shared serving path): `Model::forward_batch` runs many sequences per call, each
+  with its own `Cache` at its own position (prompts at 0 and decode tokens mixed, ragged). Every row-wise stage (mHC,
+  norms, every product, router, routed and shared experts, Engram, head) runs once over all sequences' rows, so a stored
+  weight is read once per call; the window rings, compressor carry and pooling and the indexer's scores and lists run per
+  sequence; one sparse attention runs over a KV set laying the sequences' window and compressed rows side by side (lists
+  offset by each sequence's base; a layer reading a shared list checks the layout). RoPE tables are the model's.
+  `model::grouped_oproj`'s low-rank stage runs once per group over all rows (group-major), not once per row.
+  `deepseek41::serve::Engine` implements `model::serve::PagedDecoder` (prefills of one scheduler iteration in one call,
+  every decode step one call; caches keyed by the block table, `max_batch` from `Model::cache_bytes` and the caller's
+  budget). Parity unchanged: tiny 2,901 taps both numerics; 4 layers fp32 router rows 0 of 100, quant 10 (reference 21);
+  whole model fp32 2 of 1,000 at exact ties, quant 295 (reference 315), greedy 7 of 7; expert-parallel batch1 the same.
+  New tests: three sequences batched (one joining later) equal their single runs (worst logits 1.6e-6 fp32, 2.9e-7
+  quant); the shared `Scheduler` over `Engine` serves four prompts with each one's own greedy tokens. Throughput (quant,
+  no taps, random prompts of 19 tokens beside the scenario's; `forward_real::the_batched_decode_throughput_on_one_device`,
+  `forward_ep::the_batched_decode_throughput_expert_parallel`, ignored harnesses; checkpoint in the node's page cache):
+  | batch | 1 A100 prefill tok/s | 1 A100 decode tok/s (s/step) | 4 A100 EP prefill tok/s | 4 A100 EP decode tok/s (s/step) |
+  |---|---|---|---|---|
+  | 1 | 2.3 (cold) | 1.23 (0.81) | 16.4 | 4.95 (0.20) |
+  | 8 | 7.1 | 3.36 (2.38) | 102 | 22.9 (0.35) |
+  | 32 | 17.0 | 5.87 (5.45) | 214 | 54.2 (0.59) |
+  | 128 | 35.0 | 6.80 (18.8) | 403 | 82.6 (1.55) |
+  Before (DS-37/38): one A100 1.6 tokens/s, 4 A100s one sequence 4.8, one per rank 8.8 tokens/s; prefill 0.15 s/token
+  (6.5 tokens/s) on 4. One device stays expert-miss bound (batch 128 touches every expert each step, 24,023 read of
+  24,023 over 4 steps with a 3,665-expert cache). On 4 cards every expert is resident (0 reads); batch 128 decode is
+  17x one sequence. Open, in order: routed experts through `model::moe`'s stored-bank grouped GEMMs
+  (`GroupedBank::Stored`, on main next; needs each rank's layer experts as one stored bank and a weight-first variant:
+  the reference scales `h` by the routing weight and fake-quantises it before `w2`), then `model::moe::ep::moe_ep_fwd`
+  for the exchange (same two needs plus proportional placement); the per-expert launch chains are now the batch-128
+  step's cost. KV in a `model::paged` pool addressed by block tables (no per-call KV-set copies; the per-sequence
+  indexer and compressor dispatches as batched kernels); the GEMV crossover as a `native_tune` class boundary instead of
+  `Model::gemv_serves`; expert-cache budgets as `memauth` grants; catalog / `llmserve` registration of `Engine`; device
+  top-k for the head.
+- Next: expert parallelism: dense layers placed by the planner rather
   than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
   layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
   served trace, pinned staging for the missed experts' copies (`Gpu::upload_handle`), the prefill's products (19 rows:
