@@ -369,6 +369,65 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   façade's tensor cores instead of the f32 decode. Open: a held-out paraphrase generalizes in 2 of 8 (the search on
   the prompt alone; phrasings double a step), the edit's SDK and CLI surface (`brain edit` needs the generic
   `ChatTrainer` registration), expert-local edits of routed experts.
+- DS-43 done (the training step on one A100 made GPU-efficient, validation runs): three levers on DS-41's measured
+  step. (1) Expert reads: the device cache evicts by a plan when a caller gives one (`Model::plan_experts`,
+  `forward::ExpertPlan`, `forward/expert_cache.rs`): the trainer plans each pass from what it knows (the forward's
+  layers in order, each with the experts this sequence selected the last time it ran, then the recompute's layers in
+  reverse with the forward's selections) and the cache evicts the entry whose next planned use is furthest, one no
+  planned call wants first (Belady over the plan; LRU breaks ties); a host-memory tier behind it
+  (`Model::set_expert_host_cache`, budget from the measured host memory less twice the peak RSS; the buffers the
+  reads filled are kept, no copy) turns a device miss it holds into a host-to-device copy instead of a storage read;
+  `ExpertCacheStats` counts host hits and storage reads, `Trainer::selected_experts` the step's distinct experts. (2)
+  The served arithmetic trains: `Trainer` runs in the model's numerics, and under `Numerics::Quant` every frozen
+  product over the e4m3 fake-quant's rows takes the op façade's tensor-core routes as inference does
+  (`matmul_fp8_dq_mma_o2`), the fake-quants' gradient the straight-through identity, each adapter's gradient at the
+  quantised input its forward multiplied; the shared expert is `Model::shared_expert` (inference's, factored out) and
+  its input gradient `model::moe::shared_expert_bwd_glu_by` (each projection's dX by the caller: as stored through
+  `Ops::matmul_dx`), `wo_a`'s per group through `Ops::matmul_dx_rows` instead of the reference `bmm`, the compressor's
+  through the same frozen-base path, the adapters' products on the device's tensor-core GEMM (TF32) with the stored
+  arithmetic, RMSNorm's input gradient on its workgroup-per-row twin (`model::block::rms_variant`). Found on the way:
+  the shared expert's forward fake-quantises the down projection's input through `scratch.gate_pre`, so under quant a
+  backward reading the saved gate pre-activation reads the quantised activation instead (the first quant run did not
+  learn: 3.67 -> 3.31, a step later 6.10); the trainer recomputes the gate projection for the backward. (3)
+  `sparse_attn_sink_bwd_q_rows`, the query half of the sparse attention's backward as one workgroup per (query, head)
+  (64 lanes over the head's channels, both dot products as lane partials, ordered folds), the cooperative twin
+  selected by `select::Op::SparseAttention` as the forward's (`model/tests/it/attn_sparse_bwd.rs` gates it against the
+  host reference on the device that selects it). Tiny configuration (`tests/it/train.rs`): the finite differences, the
+  forward against the reference loss and the stored trajectory keep their tolerances (the exact arithmetic unchanged
+  but for the query half's twin, which reassociates the `dq` sums) and now run at fixed points. Both had been flaky at
+  random seeds: the element-wise finite differences failed 2 of 8 runs (10 of 256 and 1 of 128 elements, up to 16 %)
+  because with the experts and lists held the loss still has one singularity, the Engram gate's signed square root
+  (`sign(dot) * sqrt(max(|dot|, 1e-6))`, slope without bound near `dot = 0`, a sign flip at it), and the 1e-2 step
+  reached it (host recomputation of the gates from the forward's taps: a token's `dot` of 0.001 moved to +0.016 and
+  -0.015 by the step; the numeric derivative converges on the analytic one as the step shrinks, 1.35e-2 at 1e-2,
+  1.61e-2 at 3e-3 against 1.62e-2: the gradient is right, the step is not a derivative there); the stored-against-exact
+  trajectory failed 1 of 6 (11.19 against 10.85 after eight steps) because a routing choice one arithmetic flipped and
+  the other did not sent the two apart, and now holds both runs' choices. New
+  `the_served_arithmetic_trains_with_straight_through_gradients`: at the same held choices the quant loss is the f32
+  one within 3 % (12.21 vs 12.18), the straight-through gradients' cosine with the f32 ones 0.87-0.90 over every
+  adapter (worst tensor 0.77; the e4m3 noise of a 64-wide model), and eight steps lower the loss. Inference parity
+  unchanged (tiny taps; 4 layers fp32 router rows 0 of 100, quant 10). Real model (`train_real.rs`, the DS-41 batch and
+  schedule, one A100 80GB, 32-core job; `qlora_learns_on_the_release_on_one_device` now runs the served arithmetic,
+  `..._in_f32_activations` the activation-f32 one):
+  | run | s/step (cached passes) | tokens/s | expert reads a step: storage (GB) / host memory | profiled step: wall, kernels | training loss first -> last pass | held-out before -> after |
+  |---|---|---|---|---|---|---|
+  | DS-41 (f32 activations, LRU) | 30.7 (27.5-34.4) | 2.09 | 3,093-4,864 (58-91) / - | 37.4 s, 6.55 s (18 %), 86.8 GB asked | 3.58 -> 0.84 | 3.72 -> 3.68 |
+  | f32 activations, planned eviction (no host tier: the job's host memory still held by the run before it) | 19.1 (18.1-20.6) | 3.35 | 2,589-3,354 (49-63) / - | 23.6 s, 5.67 s (24 %), 52.9 GB | 3.60 -> 0.80 | 3.72 -> 3.68 |
+  | served arithmetic, planned eviction, host tier 101.0 GiB (5,770 experts) | 14.8 (14.2-16.8) | 4.33 | 1,128-1,789 (21-34) / 1,236-1,543 | 16.8 s, 1.67 s (10 %), 26.9 GB | 3.64 -> 0.86 | 3.97 -> 3.67 |
+  A step selects 3,950-4,160 distinct experts against a device cache of 3,437-3,511. Kernels in the profiled step,
+  DS-41 -> served: the f32 tile GEMM 2.63 -> 0.26 s (what is left: the router, compressor and indexer products the
+  reference does not quantise, f32 by design), `bmm` 1.33 -> 0 s, `sparse_attn_sink_bwd_q` 0.64 s -> below the 16th
+  kernel (< 23 ms), `rmsnorm_dx` 0.25 s -> below it, `matmul_dx` 0.33 -> under 0.18 s; the dequantising tensor-core
+  GEMMs 0.14 s over 1,260 launches. Device peak 75.1 GiB (by plan), host peak RSS 108.6 GiB (the host tier, by plan).
+  The tiny tests at their fixed points, three runs in one job: bit-identical (the stored trajectory 10.1268 against the
+  exact 10.1316 after eight steps with choices held; finite differences 0 of 896 elements off).
+  Open: the step is still 90 % host-side: about 1,500 storage reads (about 28 GB) and 1,300 pageable host-to-device
+  copies of 18.8 MB a step on the calling thread (pinned host-tier memory and copies overlapping the layer's compute
+  are the next lever; the union of the four sequences' experts outgrows device and host tiers together), the 14,573
+  launches; the host tier's budget is read from the cgroup, which counts the page cache a build in the same job
+  left and the freed memory the allocator keeps, so a second model in one process plans little; the op façade binds a
+  per-group product's rows as slices, whose offsets a portable backend takes only on 256-byte boundaries (the tiny
+  quant check runs an even sequence length; real shapes are aligned).
 - Next: expert parallelism: dense layers placed by the planner rather
   than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
   layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
@@ -386,7 +445,7 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
 
 ## Training on the shared stack (capability map)
 
-What brain's shared training stack asks of a model, and where DeepSeek V4.1 stands (2026-12-04; status of the work in DS-41):
+What brain's shared training stack asks of a model, and where DeepSeek V4.1 stands (2026-12-04; status of the work in DS-41 and DS-43):
 
 | the stack needs | shared block | deepseek41 |
 |---|---|---|

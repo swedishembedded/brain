@@ -8,6 +8,10 @@
 //! exact ranges; adapters (rank 16 on `wq_a`, `wq_b`, `wkv`, `wo_b` of all 40 layers) train with AdamW; every layer is
 //! recomputed in the backward from its kept input (`deepseek41::train`).
 //!
+//! Two runs: the served arithmetic (`Numerics::Quant`: the frozen products over e4m3 rows on the op façade's tensor-core
+//! paths, straight-through gradients) and the activation-f32 one. Each plans the device's expert cache and, behind it,
+//! a host-memory tier of experts from the measured free memory; the trainer plans each step's expert reads.
+//!
 //! Data: a small text already in the repository (`crates/qwen35/tests/fixtures/real_prompts.txt`, the project's own
 //! documentation prose), tokenized by the release's tokenizer and cut into sequences of [`SEQ`] tokens: the first
 //! [`TRAIN`] train, the last [`HELD`] are held out. The harness trains [`EPOCHS`] passes over the train sequences and
@@ -24,7 +28,7 @@ use deepseek41::forward::{ExpertEviction, Model, Numerics};
 use deepseek41::train::{kernels, lora_cfg, TrainOptions, Trainer};
 use deepseek41::weights::{Reads, Weights};
 
-use crate::forward_real::{device_available, gib, print_kernel_times, proc_io, release};
+use crate::forward_real::{device_available, gib, host_available, print_kernel_times, proc_io, release};
 
 /// Tokens per sequence.
 const SEQ: usize = 64;
@@ -46,7 +50,20 @@ fn mean(v: &[f32]) -> f32 {
 #[brain_testutil::test]
 #[ignore = "a training harness for one GPU with the release; long (the experts a step selects are read from storage)"]
 fn qlora_learns_on_the_release_on_one_device() {
+    harness(Numerics::Quant);
+}
+
+#[brain_testutil::test]
+#[ignore = "a training harness for one GPU with the release; long (the experts a step selects are read from storage)"]
+fn qlora_learns_on_the_release_on_one_device_in_f32_activations() {
+    harness(Numerics::Fp32);
+}
+
+/// The harness (module doc) in `numerics`: the served arithmetic (`Numerics::Quant`, the frozen products on the op
+/// façade's tensor-core paths) or the activation-f32 one (every dense product over the weights' f32 decode).
+fn harness(numerics: Numerics) {
     let Some(r) = release() else { return };
+    println!("numerics: {numerics:?}");
     let tok = QwenBpe::from_file(&r.ckpt.join("tokenizer.json").to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
     let mut ids = vec![0u32];
     ids.extend(tok.encode(TEXT));
@@ -58,7 +75,7 @@ fn qlora_learns_on_the_release_on_one_device() {
     brain_testutil::reset_peak_rss();
     let g = gpu_core::testgpu::dev(kernels());
     let w = Weights::open_with(&r.ckpt, &r.cfg, Reads::Direct).unwrap_or_else(|e| panic!("{e}"));
-    let model = Model::new(&g, r.cfg.clone(), w, r.vocab.clone(), Numerics::Fp32, r.cfg.n_layers as usize).unwrap_or_else(|e| panic!("{e}"));
+    let model = Model::new(&g, r.cfg.clone(), w, r.vocab.clone(), numerics, r.cfg.n_layers as usize).unwrap_or_else(|e| panic!("{e}"));
     let seed = data::rng::random_seed();
     let t = Trainer::new(&model, lora_cfg(RANK, ALPHA), SEQ, seed, TrainOptions::stored()).unwrap_or_else(|e| panic!("{e}"));
     let n_adapter: usize = t.adapter_names().iter().map(|n| t.read_adapter(n).len()).sum();
@@ -87,6 +104,12 @@ fn qlora_learns_on_the_release_on_one_device() {
             (room - dense) / model.expert_bytes().max(1)
         );
     }
+    // the host tier behind the device cache: what the host has free, less twice the process's peak so far
+    if let Some(avail) = host_available() {
+        let host = avail.saturating_sub(2 * brain_testutil::peak_rss_bytes());
+        model.set_expert_host_cache(host);
+        println!("plan: host available {:.1} GiB: expert host tier {:.1} GiB ({} experts)", gib(avail), gib(host), host / model.expert_bytes().max(1));
+    }
     let held_loss = |label: &str| -> f32 {
         let t0 = Instant::now();
         let v: Vec<f32> = held.iter().map(|s| t.loss(s).unwrap_or_else(|e| panic!("{e}"))).collect();
@@ -110,14 +133,17 @@ fn qlora_learns_on_the_release_on_one_device() {
             }
             let (st, tm) = (model.expert_cache_stats(), t.times());
             println!(
-                "step {step} (epoch {epoch}, sequence {i}): loss {loss:.4}, {dt:.1} s ({:.1} tokens/s; forward {:.1}, head {:.1}, backward {:.1}, optimizer {:.2} s), experts {} hit {} read, device peak {:.1} GiB, host peak RSS {:.1} GiB",
+                "step {step} (epoch {epoch}, sequence {i}): loss {loss:.4}, {dt:.1} s ({:.1} tokens/s; forward {:.1}, head {:.1}, backward {:.1}, optimizer {:.2} s), experts {} selected: {} hit, {} from host memory, {} read from storage ({:.1} GB), device peak {:.1} GiB, host peak RSS {:.1} GiB",
                 seq.len() as f64 / dt,
                 tm.forward,
                 tm.head,
                 tm.backward,
                 tm.optimizer,
+                t.selected_experts(),
                 st.hits,
-                st.misses,
+                st.host_hits,
+                st.storage_reads(),
+                (st.storage_reads() * model.expert_bytes()) as f64 / 1e9,
                 gib(g.memory_usage().map_or(0, |u| u.peak_live)),
                 gib(brain_testutil::peak_rss_bytes())
             );

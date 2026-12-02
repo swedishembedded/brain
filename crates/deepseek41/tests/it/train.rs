@@ -13,9 +13,11 @@
 //!   and per element on tensors of the first layer, a ratio-2 KV source and the last layer) with the discrete choices
 //!   (each row's experts, the indexer's lists) held at the point's (`Trainer::freeze_choices`), the products exact in f32
 //!   (`TrainOptions::exact`: decoded experts on the reference GEMMs, no vendor library);
-//! - a few AdamW steps on one sequence lower its loss, and the stored-weight arithmetic (`TrainOptions::stored`: MXFP4
+//! - a few AdamW steps on one sequence (its choices held) lower its loss, and the stored-weight arithmetic (`TrainOptions::stored`: MXFP4
 //!   expert banks on the tuned grouped GEMMs, the frozen dense weights' input gradients through the op façade's tiled
-//!   decode) gives the exact arithmetic's loss and gradients within its bf16 resolution.
+//!   decode) gives the exact arithmetic's loss and gradients within its bf16 resolution;
+//! - the served arithmetic (`Numerics::Quant`: the activation fake-quants, the frozen products on the op façade) trains
+//!   with straight-through gradients that follow the activation-f32 ones at the same held choices.
 
 use deepseek41::forward::{Model, Numerics};
 use deepseek41::train::{lora_cfg, kernels, TrainOptions, Trainer};
@@ -119,11 +121,19 @@ fn the_training_forward_gives_the_references_loss() {
     assert!((f64::from(got) - want).abs() < 1e-4 * want.max(1.0), "loss {got} vs the reference's {want}");
 }
 
+/// The finite differences at a fixed point. Their step must not reach a point where the loss is not smooth: with the
+/// experts and index lists held, what is left is the Engram gate's signed square root (`engram_gate.wgsl`,
+/// `sign(dot) * sqrt(max(|dot|, clamp))`), whose slope grows without bound as a token's `dot` nears zero and which
+/// flips sign there. At random points the 1e-2 element step failed 2 of 8 runs, each time with a token's `dot` within
+/// reach of the step (measured on the host from the forward's taps: one at 0.001 moved to +0.016 and -0.015 by the
+/// step; the numeric derivative converging on the analytic one as the step shrinks, 1.35e-2 at 1e-2, 1.61e-2 at 3e-3
+/// against 1.62e-2). The point is fixed at one whose Engram dots the steps leave on their side of the singularity.
 #[brain_testutil::test]
 fn the_adapter_gradients_match_finite_differences() {
     let Some((g, enc, _, all, _)) = tiny() else { return };
     let m = model(&g, &enc);
-    let seed = data::rng::random_seed();
+    // seed: a point clear of the Engram gate's singularity for every step of the check (see the doc above)
+    let seed = 7262440565711189180;
     let t = Trainer::new(&m, lora_cfg(4, 8.0), 64, seed, TrainOptions::exact()).unwrap_or_else(|e| panic!("{e}"));
     perturb(&t, seed ^ 0xB);
     // the experts each row selects and the indexer's lists held at this point's choices: finite differences of a
@@ -155,9 +165,14 @@ fn the_adapter_gradients_match_finite_differences() {
 fn a_few_steps_lower_the_loss_and_the_stored_arithmetic_agrees() {
     let Some((g, enc, _, all, _)) = tiny() else { return };
     let m = model(&g, &enc);
-    let seed = data::rng::random_seed();
+    // seed: one fixed trajectory, so the comparison is the same each run
+    let seed = 3929476604321480105;
+    // both runs hold the experts and index lists of their start (the same point, the same router arithmetic): free,
+    // a selection one arithmetic flips and the other does not sends the trajectories apart by more than rounding
+    // (measured: 11.19 against 10.85 after eight steps at a random seed)
     let losses: Vec<f32> = {
         let t = Trainer::new(&m, lora_cfg(4, 8.0), 64, seed, TrainOptions::exact()).unwrap_or_else(|e| panic!("{e}"));
+        t.freeze_choices(Some(&all)).unwrap_or_else(|e| panic!("{e}"));
         (1..=8).map(|s| t.step(&all, s, 1e-2).unwrap_or_else(|e| panic!("{e}"))).collect()
     };
     println!("exact: losses {losses:?}");
@@ -165,6 +180,7 @@ fn a_few_steps_lower_the_loss_and_the_stored_arithmetic_agrees() {
     // the stored arithmetic from the same start: the same trajectory within bf16 resolution
     let stored: Vec<f32> = {
         let t = Trainer::new(&m, lora_cfg(4, 8.0), 64, seed, TrainOptions::stored()).unwrap_or_else(|e| panic!("{e}"));
+        t.freeze_choices(Some(&all)).unwrap_or_else(|e| panic!("{e}"));
         (1..=8).map(|s| t.step(&all, s, 1e-2).unwrap_or_else(|e| panic!("{e}"))).collect()
     };
     println!("stored: losses {stored:?}");
@@ -172,3 +188,47 @@ fn a_few_steps_lower_the_loss_and_the_stored_arithmetic_agrees() {
         assert!((a - b).abs() < 2e-2 * a.abs().max(1.0), "stored arithmetic loss {b} vs exact {a}");
     }
 }
+
+/// The cosine of two vectors, in f64.
+fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| f64::from(*x) * f64::from(*y)).sum();
+    let n = |v: &[f32]| v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>().sqrt();
+    dot / (n(a) * n(b)).max(1e-30)
+}
+
+#[brain_testutil::test]
+fn the_served_arithmetic_trains_with_straight_through_gradients() {
+    let Some((g, enc, _, mut all, _)) = tiny() else { return };
+    // an even length: the op façade binds the low-rank output projection's per-group rows as slices, whose offsets
+    // (group x rows x rank words) a portable backend takes only on 256-byte boundaries
+    all.truncate(all.len() & !1);
+    let m = model(&g, &enc);
+    // seed: one fixed point, so the cosines are the same each run
+    let seed = 2091201725084029550;
+    let t = Trainer::new(&m, lora_cfg(4, 8.0), 64, seed, TrainOptions::stored()).unwrap_or_else(|e| panic!("{e}"));
+    perturb(&t, seed ^ 0xB);
+    // the discrete choices of the activation-f32 forward held for both: the arithmetic alone differs
+    t.freeze_choices(Some(&all)).unwrap_or_else(|e| panic!("{e}"));
+    let grads = || -> (f32, Vec<Vec<f32>>) {
+        t.zero_grads();
+        let loss = t.forward_backward(&all).unwrap_or_else(|e| panic!("{e}"));
+        (loss, t.adapter_names().iter().map(|n| t.read_grad(n)).collect())
+    };
+    let (l32, g32) = grads();
+    m.set_numerics(Numerics::Quant);
+    let (lq, gq) = grads();
+    let (flat32, flatq): (Vec<f32>, Vec<f32>) = (g32.concat(), gq.concat());
+    let whole = cosine(&flat32, &flatq);
+    let worst = g32.iter().zip(&gq).map(|(a, b)| cosine(a, b)).fold(f64::INFINITY, f64::min);
+    println!("seed {seed}: loss fp32 {l32:.6}, quant {lq:.6}; gradient cosine {whole:.5} over every adapter, worst tensor {worst:.5}");
+    assert!((lq - l32).abs() < 3e-2 * l32.abs().max(1.0), "the served arithmetic's loss {lq} vs the activation-f32 one's {l32}");
+    // at this width (dim 64) the e4m3 quantisation of every product's input moves each gradient by a large fraction:
+    // measured 0.86-0.92 over every adapter, 0.72-0.78 the worst tensor over five points (0.919 and 0.759 at this one)
+    assert!(whole > 0.8 && worst > 0.6, "straight-through gradients off the activation-f32 ones: cosine {whole}, worst tensor {worst}");
+    // and it trains: a few steps lower the loss with the choices free
+    t.freeze_choices(None).unwrap_or_else(|e| panic!("{e}"));
+    let losses: Vec<f32> = (1..=8).map(|s| t.step(&all, s, 1e-2).unwrap_or_else(|e| panic!("{e}"))).collect();
+    println!("quant: losses {losses:?}");
+    assert!(losses[7] < 0.95 * losses[0], "eight steps lowered the loss from {} only to {}", losses[0], losses[7]);
+}
+

@@ -76,7 +76,11 @@ use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as
 
 use crate::config::Deepseek41Config;
 use crate::ep::{EpStats, ExpertParallel};
-use crate::weights::{Packed, Weights};
+use crate::weights::{Bytes, Packed, Weights};
+
+mod expert_cache;
+use expert_cache::{ExpertCache, HostExperts, HostPacked};
+pub use expert_cache::{ExpertCacheStats, ExpertEviction, ExpertPlan};
 
 /// The device kernels the forward dispatches (register them on the `Gpu` it is given).
 pub const KERNELS: &[(&str, &str)] = &[
@@ -241,91 +245,6 @@ fn fetch_layer<'w>(w: &'w Weights, cfg: &Deepseek41Config, l: usize, threads: us
     Ok(HostLayer { packed, plain })
 }
 
-/// Which cached expert [`Model::set_expert_cache`] evicts to make room.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExpertEviction {
-    /// The least recently used.
-    Lru,
-    /// The least often used (ties: the least recently used).
-    Lfu,
-}
-
-/// What the routed-expert cache has done since it was last reset ([`Model::expert_cache_stats`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ExpertCacheStats {
-    /// Selected experts (per layer and call) found on the device.
-    pub hits: u64,
-    /// Selected experts read from storage.
-    pub misses: u64,
-    /// Experts dropped to make room.
-    pub evictions: u64,
-    /// Experts and bytes on the device now.
-    pub entries: usize,
-    pub bytes: u64,
-}
-
-/// Routed experts kept on the device as stored, keyed by `(layer, expert)`.
-struct ExpertCache {
-    budget: u64,
-    eviction: ExpertEviction,
-    map: HashMap<(usize, usize), CachedExpert>,
-    used: u64,
-    /// Advanced once per MoE call; an entry used in the current call is never evicted.
-    clock: u64,
-    stats: ExpertCacheStats,
-}
-
-struct CachedExpert {
-    w: Rc<[DevPacked; 3]>,
-    last: u64,
-    uses: u64,
-}
-
-impl ExpertCache {
-    fn get(&mut self, key: (usize, usize)) -> Option<Rc<[DevPacked; 3]>> {
-        let clock = self.clock;
-        let e = self.map.get_mut(&key)?;
-        e.last = clock;
-        e.uses += 1;
-        Some(e.w.clone())
-    }
-
-    /// Keep `w` if it fits the budget once unprotected entries are evicted.
-    fn insert(&mut self, key: (usize, usize), w: Rc<[DevPacked; 3]>) {
-        let bytes: u64 = w.iter().map(|p| p.bytes).sum();
-        if bytes > self.budget {
-            return;
-        }
-        while self.used + bytes > self.budget {
-            let victim = match self.eviction {
-                ExpertEviction::Lru => self.map.iter().filter(|(_, e)| e.last != self.clock).min_by_key(|(_, e)| e.last),
-                ExpertEviction::Lfu => self.map.iter().filter(|(_, e)| e.last != self.clock).min_by_key(|(_, e)| (e.uses, e.last)),
-            };
-            let Some((&k, _)) = victim else { return };
-            let e = self.map.remove(&k).expect("victim present");
-            self.used -= e.w.iter().map(|p| p.bytes).sum::<u64>();
-            self.stats.evictions += 1;
-        }
-        self.used += bytes;
-        self.map.insert(key, CachedExpert { w, last: self.clock, uses: 1 });
-    }
-
-    /// Evict down to the budget (after it shrank).
-    fn shrink(&mut self) {
-        self.clock += 1;
-        while self.used > self.budget {
-            let victim = match self.eviction {
-                ExpertEviction::Lru => self.map.iter().min_by_key(|(_, e)| e.last),
-                ExpertEviction::Lfu => self.map.iter().min_by_key(|(_, e)| (e.uses, e.last)),
-            };
-            let Some((&k, _)) = victim else { break };
-            let e = self.map.remove(&k).expect("victim present");
-            self.used -= e.w.iter().map(|p| p.bytes).sum::<u64>();
-            self.stats.evictions += 1;
-        }
-    }
-}
-
 impl LayerWeights {
     /// A weight held as f32 (not stored packed).
     fn w(&self, name: &str) -> &DeviceBuffer {
@@ -451,6 +370,8 @@ pub struct Model<'g> {
     budget: Cell<u64>,
     /// Routed experts kept on the device between calls.
     experts: RefCell<ExpertCache>,
+    /// Routed experts' stored bytes kept in host memory between calls.
+    host_experts: RefCell<HostExperts>,
     threads: usize,
     /// Bound to the `weight_decode` bindings the two tiers do not read.
     unused: DeviceBuffer,
@@ -751,7 +672,8 @@ impl<'g> Model<'g> {
             norm,
             resident: RefCell::new(HashMap::new()),
             budget: Cell::new(0),
-            experts: RefCell::new(ExpertCache { budget: 0, eviction: ExpertEviction::Lru, map: HashMap::new(), used: 0, clock: 0, stats: ExpertCacheStats::default() }),
+            experts: RefCell::new(ExpertCache::new()),
+            host_experts: RefCell::new(HostExperts::new()),
             threads,
             unused: g.storage(1),
             ep: None,
@@ -841,10 +763,26 @@ impl<'g> Model<'g> {
         c.shrink();
     }
 
-    /// The routed-expert cache's counts since the last [`Model::reset_expert_cache_stats`], and what it holds now.
+    /// Keep the stored bytes of routed experts read from storage in host memory too, up to `bytes` of them (the
+    /// caller's host budget, from measured host memory), least recently used evicted; a device miss found there is a
+    /// host-to-device copy instead of a storage read. 0 (the default) keeps none.
+    pub fn set_expert_host_cache(&self, bytes: u64) {
+        let mut h = self.host_experts.borrow_mut();
+        h.budget = bytes;
+        h.shrink();
+    }
+
+    /// Plan the coming calls' expert selections (`None`: no plan): the device cache then evicts by the plan
+    /// ([`ExpertPlan`]: the entry whose next planned use is furthest, one no call wants first) instead of by its
+    /// [`ExpertEviction`] alone. A training step plans its forward and recompute (`train::Trainer`).
+    pub fn plan_experts(&self, plan: Option<ExpertPlan>) {
+        self.experts.borrow_mut().plan = plan;
+    }
+
+    /// The routed-expert caches' counts since the last [`Model::reset_expert_cache_stats`], and what they hold now.
     pub fn expert_cache_stats(&self) -> ExpertCacheStats {
-        let c = self.experts.borrow();
-        ExpertCacheStats { entries: c.map.len(), bytes: c.used, ..c.stats }
+        let (c, h) = (self.experts.borrow(), self.host_experts.borrow());
+        ExpertCacheStats { entries: c.map.len(), bytes: c.used, host_entries: h.len(), host_bytes: h.used, ..c.stats }
     }
 
     pub fn reset_expert_cache_stats(&self) {
@@ -1890,7 +1828,6 @@ impl<'g> Model<'g> {
         let g = self.g;
         let k = &self.k;
         let kind = RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: t.norm_topk_prob, routed_scaling: t.routed_scaling_factor as f32 };
-        let spec = GluSpec { act: GatedAct::Clamped { limit: t.swiglu_limit as f32 }, layout: GluLayout::Separate };
         let shape = MoeShape { rows: s as u32, d_model: d as u32, moe_ff: ff as u32, n_experts: ne as u32, top_k: c.top_k };
         run.tap(&f("gate.in"), x, s * d);
         let xq = run.maybe_fq(x, s, d, self.quant())?;
@@ -1925,6 +1862,24 @@ impl<'g> Model<'g> {
         let _shared = markers::range(c"ds41.shared_expert");
         let (out, mlp_out, unused) = (g.storage((s * d) as u64), g.storage((s * d) as u64), g.storage(s as u64));
         let scratch = SharedExpertScratch { gate_pre: &gu, up: &up, h: &h, mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
+        let steps = self.shared_expert(run, lw, l, &xq, s, &scratch, &acc, &out);
+        for st in steps {
+            run.push(st);
+        }
+        run.tap(&f("shared_experts.out"), &mlp_out, s * d);
+        run.tap(&f("out"), &out, s * d);
+        Ok(out)
+    }
+
+    /// The shared expert of layer `l` over `xq [s, dim]` (the fake-quant's output under [`Numerics::Quant`]), its output
+    /// (and the correction of an adapter on its down projection, [`Model::set_adapter`]) added to `acc` into `out`: its stored weights read as stored where their products allow it (the GEMV, or past its
+    /// crossover over the fake-quant's e4m3 rows the op façade), else decoded to f32 for the shared op's own products.
+    #[allow(clippy::too_many_arguments)]
+    fn shared_expert(&self, run: &mut Run, lw: &LayerWeights, l: usize, xq: &DeviceBuffer, s: usize, scratch: &SharedExpertScratch, acc: &DeviceBuffer, out: &DeviceBuffer) -> Vec<Step> {
+        let (g, k, c) = (self.g, &self.k, &self.cfg);
+        let (d, ff) = (c.dim as usize, c.moe_inter as usize);
+        let f = |what: &str| format!("layers.{l}.ffn.{what}");
+        let spec = self.glu_spec();
         let names = [f("shared_experts.w1.weight"), f("shared_experts.w3.weight"), f("shared_experts.w2.weight")];
         // the stored weights read as stored where their products allow it (the GEMV, or past its crossover over the
         // fake-quant's e4m3 rows the op façade), else decoded to f32 for the shared op's own products
@@ -1936,7 +1891,7 @@ impl<'g> Model<'g> {
             }
             _ => None,
         };
-        let steps = match stored {
+        let mut steps = match stored {
             Some((ws, routes)) => {
                 let mut product = |proj: GluProj, xin: &DeviceBuffer, out: &DeviceBuffer, k: u32, n: u32| {
                     let i = match proj {
@@ -1949,26 +1904,20 @@ impl<'g> Model<'g> {
                         _ => self.ops_product(ws[i], (0, n as usize), &self.ops().expect("Route::Ops").act_f32(xin, 0, s as u32, k), out, 0),
                     }
                 };
-                shared_expert_fwd_glu_by(g, &k.shared, &k.glu, &spec, s as u32, d as u32, ff as u32, &xq, &scratch, &acc, &out, self.quant(), &mut product)
+                shared_expert_fwd_glu_by(g, &k.shared, &k.glu, &spec, s as u32, d as u32, ff as u32, xq, scratch, acc, out, self.quant(), &mut product)
             }
             None => {
                 let [w1, w3, w2] = names.each_ref().map(|n| self.dense(run, lw, n));
-                shared_expert_fwd_glu(g, &k.shared, &k.glu, &spec, None, s as u32, d as u32, ff as u32, &xq, &w1, &w3, &w2, None, &scratch, &acc, &out, self.quant())
+                shared_expert_fwd_glu(g, &k.shared, &k.glu, &spec, None, s as u32, d as u32, ff as u32, xq, &w1, &w3, &w2, None, scratch, acc, out, self.quant())
             }
         };
-        for st in steps {
-            run.push(st);
-        }
-        // an adapter on the down projection (an edit's overlay) reads its input: `h`, or its fake-quant under quant
+        // an adapter on the down projection (an edit's overlay) reads its input: `h`, or its fake-quant under quant (which
+        // the shared op makes in the gate projection's buffer)
         if let Some(ad) = self.adapter.borrow().as_ref() {
-            let down_in = if self.quant().is_some() { &gu } else { &h };
-            for st in ad.forward(&names[2], down_in, &out, s as u32, ff as u32, d as u32) {
-                run.push(st);
-            }
+            let down_in = if self.quant().is_some() { scratch.gate_pre } else { scratch.h };
+            steps.extend(ad.forward(&names[2], down_in, out, s as u32, ff as u32, d as u32));
         }
-        run.tap(&f("shared_experts.out"), &mlp_out, s * d);
-        run.tap(&f("out"), &out, s * d);
-        Ok(out)
+        steps
     }
 
     /// The routed experts' clamped SwiGLU, separate gate and up projections.
@@ -2101,9 +2050,10 @@ impl<'g> Model<'g> {
     fn each_expert(&self, run: &mut Run, l: usize, chosen: &[usize], each: &mut dyn FnMut(&mut Run, usize, &[DevPacked; 3])) -> Result<(), String> {
         let f = |what: &str| format!("layers.{l}.ffn.{what}");
         let mut cache = self.experts.borrow_mut();
-        cache.clock += 1;
+        let mut host = self.host_experts.borrow_mut();
+        cache.begin_call(l, chosen);
         let mut ready: Vec<Option<Rc<[DevPacked; 3]>>> = chosen.iter().map(|&e| cache.get((l, e))).collect();
-        let missing: Vec<usize> = (0..chosen.len()).filter(|&i| ready[i].is_none()).collect();
+        let mut missing: Vec<usize> = (0..chosen.len()).filter(|&i| ready[i].is_none()).collect();
         cache.stats.hits += (chosen.len() - missing.len()) as u64;
         cache.stats.misses += missing.len() as u64;
         let mut next = 0;
@@ -2114,8 +2064,23 @@ impl<'g> Model<'g> {
             }
         };
         advance(run, &mut ready);
+        // the host tier's: copied to the device without a storage read
+        missing.retain(|&i| {
+            let Some(hp) = host.get((l, chosen[i])) else { return true };
+            let ws: [DevPacked; 3] = std::array::from_fn(|t| {
+                let p = &hp[t];
+                self.upload_packed(&Packed::Mxfp4 { n: p.n, k: p.k, payload: Bytes::Mapped(&p.payload), scales: Bytes::Mapped(&p.scales) })
+            });
+            let ws = Rc::new(ws);
+            cache.insert((l, chosen[i]), ws.clone());
+            cache.stats.host_hits += 1;
+            ready[i] = Some(ws);
+            false
+        });
+        advance(run, &mut ready);
         let names: Vec<String> = missing.iter().flat_map(|&i| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{}.{p}.weight", chosen[i])))).collect();
         let mut parts: Vec<Option<Packed>> = (0..names.len()).map(|_| None).collect();
+        let keep_host = host.takes(self.expert_bytes());
         self.w.packed_each(&names, self.threads, |j, pk| {
             parts[j] = Some(pk.ok_or_else(|| format!("{}: a routed expert not stored as MXFP4", names[j]))?);
             // an expert is uploaded once its three weights have arrived, and runs once those before it have
@@ -2123,8 +2088,12 @@ impl<'g> Model<'g> {
             let i = missing[m];
             if parts[3 * m..3 * m + 3].iter().all(Option::is_some) {
                 let ws: [DevPacked; 3] = std::array::from_fn(|t| self.upload_packed(parts[3 * m + t].as_ref().expect("present")));
-                for part in &mut parts[3 * m..3 * m + 3] {
-                    *part = None;
+                let read: Vec<Packed> = parts[3 * m..3 * m + 3].iter_mut().filter_map(Option::take).collect();
+                // the host tier keeps the buffers the reads filled (no copy)
+                if keep_host {
+                    if let Some(hp) = HostPacked::expert(read) {
+                        host.insert((l, chosen[i]), Rc::new(hp));
+                    }
                 }
                 let ws = Rc::new(ws);
                 cache.insert((l, chosen[i]), ws.clone());
@@ -2133,7 +2102,7 @@ impl<'g> Model<'g> {
             }
             Ok(())
         })?;
-        drop(cache);
+        drop((cache, host));
         if next != chosen.len() {
             return Err(format!("layer {l}: {} of {} selected experts ran", next, chosen.len()));
         }

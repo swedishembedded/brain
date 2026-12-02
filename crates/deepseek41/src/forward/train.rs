@@ -17,15 +17,18 @@
 //!   (`model::kv_compress::gated_pool_bwd_step`), the Engram gate (`model::engram::engram_gate_bwd`), the sqrt-softplus
 //!   router (`model::moe::router_bwd`), the routed experts through the grouped backward over frozen banks
 //!   (`model::moe::expert_bwd_grouped_banks`, `GroupedBank::Stored` for MXFP4 experts as stored) and the shared expert
-//!   (`model::moe::shared_expert_bwd_glu`);
+//!   (`model::moe::shared_expert_bwd_glu_by`, its products as the frozen dense weights' below);
 //! - the frozen dense weights' input gradients run through the op façade's tiled decode of the stored weight
 //!   (`model::ops::Ops::matmul_dx`) or, for an exact reference, through their f32 decode and `matmul_dx`.
 //!
 //! What has no gradient: the lightning indexer and the candidate blocks only select which compressed rows a query
 //! attends (a discrete choice; the reference defines no indexer loss, `deepseek41.md` §14 item 8), the router's bias
 //! only selects experts, and the embedding, Engram tables and every base weight are frozen. The training forward is the
-//! activation-f32 one ([`Numerics::Fp32`]): the reference's activation fake-quants simulate fp8 products at inference
-//! and would take the straight-through identity as their gradient.
+//! model's: the activation-f32 one ([`Fp32`](super::Numerics::Fp32), every product exact in f32: the gradient check's),
+//! or the served arithmetic ([`Quant`](super::Numerics::Quant): the reference's activation fake-quants in front of every
+//! fp8/fp4 product, whose e4m3 rows are exact in bf16, so the frozen products run on the op façade's tensor-core paths
+//! as inference runs them), each fake-quant's gradient the straight-through identity and each adapter's gradient taken
+//! at the (quantised) input its forward multiplied.
 //!
 //! One step: the forward runs layer by layer as the inference forward does (the same per-layer code: Engram, mixers,
 //! attention with its compressor, indexer and shared state, the MoE), keeping only each layer's input stream and
@@ -36,26 +39,29 @@
 //! The routed experts of a layer run through the grouped forward and backward over a bank of the experts the sequence
 //! selected (compacted, the router's gate remapped to them), so a step touches only those.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::Instant;
 
 use data::rng::Lcg;
+use gpu_core::provider::library::{GemmPrecision, LibraryGemmProvider};
 use gpu_core::{f, DeviceBuffer, Step};
 use model::adapter::device::{apply_groups, init_of, role_of, LoraCfg};
 use model::adapter::exec::AdapterRuntime;
 use model::adapter::ParamInit;
 use model::engram::EngramGateShape;
+use model::glu::GluProj;
 use model::grouped_oproj::{grouped_oproj_bwd_steps_by, OprojShape};
 use model::head_ce::{HeadCe, HeadCeConfig, HeadKernels, IGNORE};
 use model::index_share::{CandidateRole, Producer, SharedState, Slot};
 use model::kv_compress::{compressed_len, compressed_positions, gated_pool_bwd_step};
 use model::mhc::{self, MhcIds, MixerGrads, MixerWeights, PreGains};
 use model::moe::{
-    expert_bwd_grouped_banks, expert_fwd_grouped_banks, router_bwd, router_fwd_biased, shared_expert_bwd_glu, shared_expert_fwd_glu, GroupedBank, GroupedBankGrads, GroupedBanks, GroupedExpertBwdIds,
-    GroupedExpertBwdScratch, GroupedExpertFwdIds, GroupedExpertScratch, GroupedGemm, MoeShape, RouterBias, RouterBwdIds, RouterKind, SharedExpertActs, SharedExpertBwdIds, SharedExpertBwdScratch,
-    SharedExpertGrads, SharedExpertScratch, StoredBank, StoredBankCtx, StoredExpertBank,
+    expert_bwd_grouped_banks, expert_fwd_grouped_banks, router_bwd, router_fwd_biased, shared_expert_bwd_glu_by, GroupedBank, GroupedBankGrads, GroupedBanks, GroupedExpertBwdIds,
+    GroupedExpertBwdScratch, GroupedExpertFwdIds, GroupedExpertScratch, GroupedGemm, MoeShape, RouterBias, RouterBwdIds, RouterKind, SharedExpertActs, SharedExpertBwdScratch, SharedExpertScratch,
+    StoredBank, StoredBankCtx, StoredExpertBank,
 };
 use model::ops::Weight;
 use model::rope_table::{rope_pairs_at_step, DeviceRope, PairWindow};
@@ -63,7 +69,10 @@ use model::sparse_attn_sink::{bwd_scratch_words, inverse_lists, sparse_attn_sink
 use optim::{Adam, Optim};
 use paramstore::ParamStore;
 
-use super::{Attn, Cache, Lane, LaneLists, LayerWeights, LinearAdapter, Model, Numerics, Pre, Run};
+use super::{Attn, Cache, ExpertPlan, Lane, LaneLists, LayerWeights, LinearAdapter, Model, Pre, Run};
+
+/// How many sequences' expert selections a trainer remembers to plan their next step's expert reads.
+const PLANNED_SEQUENCES: usize = 256;
 
 pub mod edit;
 
@@ -148,13 +157,16 @@ struct Lora {
     ps: ParamStore,
     rt: AdapterRuntime,
     names: HashSet<String>,
+    /// The adapters' products: the fp32 reference ([`TrainOptions::exact`], or a device that declines the vendor
+    /// library), else the device's tensor-core path where it has one (TF32 for these f32 tensors).
+    gemm: LibraryGemmProvider,
 }
 
 impl LinearAdapter for Lora {
     fn forward(&self, name: &str, x: &DeviceBuffer, y: &DeviceBuffer, m: u32, k: u32, n: u32) -> Vec<Step> {
         let mut s = Vec::new();
         if self.names.contains(name) {
-            self.rt.forward(self.rt.reference_gemm(), &mut s, &self.ps, name, x, y, m, k, n);
+            self.rt.forward(&self.gemm, &mut s, &self.ps, name, x, y, m, k, n);
         }
         s
     }
@@ -170,7 +182,6 @@ struct TKern {
     router: RouterBwdIds,
     gf: GroupedExpertFwdIds,
     gb: GroupedExpertBwdIds,
-    shared: SharedExpertBwdIds,
     attn: (usize, usize),
     pool: usize,
 }
@@ -209,7 +220,8 @@ enum Banks {
 /// What the MoE sublayer's backward reads of its forward.
 struct MoeActs {
     out: DeviceBuffer,
-    x: DeviceBuffer,
+    /// The experts' input: the fake-quant's under the quant numerics.
+    xq: DeviceBuffer,
     shape: MoeShape,
     gate: DeviceBuffer,
     logits: DeviceBuffer,
@@ -230,8 +242,7 @@ enum Base {
 /// The tensors the backward of one layer keeps from its recompute: every tapped intermediate by name.
 type Keep = HashMap<String, (DeviceBuffer, usize)>;
 
-/// LoRA training over a [`Model`] (module doc). The model's numerics must be [`Numerics::Fp32`]; it runs on one device
-/// (no expert parallelism).
+/// LoRA training over a [`Model`] (module doc), in the model's numerics; it runs on one device (no expert parallelism).
 pub struct Trainer<'m, 'g> {
     m: &'m Model<'g>,
     lora: Rc<Lora>,
@@ -247,7 +258,18 @@ pub struct Trainer<'m, 'g> {
     frozen: RefCell<Option<Choices>>,
     /// The choices the running forward makes, while [`Trainer::freeze_choices`] records them.
     recording: RefCell<Option<Choices>>,
+    /// The routed experts each layer selected in the last forward of a sequence (by a hash of its tokens), oldest
+    /// first: the plan of its next forward's expert reads ([`Trainer::plan`]).
+    seen: RefCell<Seen>,
+    /// The experts each layer of the running pass selected.
+    selected: RefCell<Vec<Vec<usize>>>,
+    /// The distinct (layer, expert) pairs the last pass selected.
+    last_selected: Cell<usize>,
 }
+
+/// Per sequence (a hash of its tokens) the experts each layer selected in its last forward, and the sequences in the
+/// order first seen.
+type Seen = (HashMap<u64, Vec<Vec<usize>>>, VecDeque<u64>);
 
 /// The discrete choices of one forward: per MoE layer the `[rows, experts]` selection mask, per index source its list.
 #[derive(Default)]
@@ -266,9 +288,6 @@ impl<'m, 'g> Trainer<'m, 'g> {
     /// Adapters `cfg` on every layer the model runs, drawn from `seed` (`A` scaled by `1 / sqrt(in)`, `B` zero), for
     /// sequences of up to `rows` tokens. The model's device must register [`kernels`].
     pub fn new(m: &'m Model<'g>, cfg: LoraCfg, rows: usize, seed: u64, opts: TrainOptions) -> Result<Trainer<'m, 'g>, String> {
-        if m.numerics() != Numerics::Fp32 {
-            return Err("train: the training forward runs the activation-f32 numerics (Numerics::Fp32)".into());
-        }
         if m.ep.is_some() {
             return Err("train: an expert-parallel model trains on one device only".into());
         }
@@ -302,7 +321,6 @@ impl<'m, 'g> Trainer<'m, 'g> {
                 combine: need("moe_group_combine")?,
             },
             gb,
-            shared: SharedExpertBwdIds { linear_dx: need("matmul_dx")?, linear_dw: need("matmul_dw")?, silu_da: usize::MAX, silu_db: usize::MAX, scale_row: usize::MAX, row_dot: usize::MAX, sigmoid_bwd: usize::MAX },
             attn: (need("sparse_attn_sink_bwd_q")?, need("sparse_attn_sink_bwd_kv")?),
             pool: need("gated_pool_bwd")?,
         };
@@ -346,9 +364,26 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let chunk = model::head_ce::rows_for_budget(rows as u64, vocab as u64, 1 << 28) as u32;
         let head = HeadCe::new(ops, d as u32, vocab as u32, &head_w, HeadCeConfig { rows_per_chunk: chunk, tile_budget_words: None }, HeadKernels::from_gpu(g)?)?;
         let ctx = (opts.banks == ExpertBanks::Stored).then(|| StoredBankCtx::new(g));
-        let lora = Rc::new(Lora { ps, rt, names });
+        let tensor = opts.banks == ExpertBanks::Stored && !g.declines_library();
+        let precision = if tensor { GemmPrecision::Auto } else { GemmPrecision::Fp32Reference };
+        let lora = Rc::new(Lora { ps, rt, names, gemm: LibraryGemmProvider::for_gpu(g, precision) });
         m.set_adapter(Some(lora.clone()));
-        Ok(Trainer { m, lora, opt, head, k, opts, ctx, rows, times: RefCell::new(StepTimes::default()), frozen: RefCell::new(None), recording: RefCell::new(None) })
+        Ok(Trainer {
+            m,
+            lora,
+            opt,
+            head,
+            k,
+            opts,
+            ctx,
+            rows,
+            times: RefCell::new(StepTimes::default()),
+            frozen: RefCell::new(None),
+            recording: RefCell::new(None),
+            seen: RefCell::new((HashMap::new(), VecDeque::new())),
+            selected: RefCell::new(Vec::new()),
+            last_selected: Cell::new(0),
+        })
     }
 
     /// The trained tensors (every adapter's `A` and `B`), sorted.
@@ -384,6 +419,12 @@ impl<'m, 'g> Trainer<'m, 'g> {
     /// Wall time of the last step's phases.
     pub fn times(&self) -> StepTimes {
         *self.times.borrow()
+    }
+
+    /// The distinct routed experts, as (layer, expert) pairs, the last pass selected: a step reads each at most once in
+    /// its forward and once more in its recompute (where the cache could not keep it).
+    pub fn selected_experts(&self) -> usize {
+        self.last_selected.get()
     }
 
     /// Hold the discrete choices of the forward of `tokens` fixed from now on: the experts each row selects (the
@@ -462,7 +503,44 @@ impl<'m, 'g> Trainer<'m, 'g> {
         })
     }
 
+    /// The pass's plan of routed-expert reads for the model's cache (`Model::plan_experts`): the forward's layers in
+    /// order (each with the experts it selected the last time this sequence ran, else not known yet), then, with a
+    /// backward, the recompute's in reverse (the forward's selections).
+    fn plan(&self, tokens: &[u32], backward: bool) -> ExpertPlan {
+        let layers = self.m.layers;
+        let seen = self.seen.borrow();
+        let last = seen.0.get(&tokens_key(tokens));
+        let mut slots: Vec<(usize, Option<Vec<usize>>)> = (0..layers).map(|l| (l, last.and_then(|v| v.get(l).cloned()))).collect();
+        if backward {
+            slots.extend((0..layers).rev().map(|l| (l, None)));
+        }
+        ExpertPlan::new(slots)
+    }
+
+    /// Remember the experts the forward of `tokens` selected (the plan of its next pass).
+    fn remember(&self, tokens: &[u32]) {
+        let sel = std::mem::take(&mut *self.selected.borrow_mut());
+        self.last_selected.set(sel.iter().map(Vec::len).sum());
+        let key = tokens_key(tokens);
+        let mut seen = self.seen.borrow_mut();
+        if seen.0.insert(key, sel).is_none() {
+            seen.1.push_back(key);
+            while seen.1.len() > PLANNED_SEQUENCES {
+                let old = seen.1.pop_front().expect("longer than the bound");
+                seen.0.remove(&old);
+            }
+        }
+    }
+
     fn pass(&self, tokens: &[u32], backward: bool) -> Result<f32, String> {
+        self.m.plan_experts(Some(self.plan(tokens, backward)));
+        *self.selected.borrow_mut() = vec![Vec::new(); self.m.layers];
+        let r = self.pass_planned(tokens, backward);
+        self.m.plan_experts(None);
+        r
+    }
+
+    fn pass_planned(&self, tokens: &[u32], backward: bool) -> Result<f32, String> {
         let m = self.m;
         let g = m.g;
         let s = tokens.len();
@@ -491,6 +569,7 @@ impl<'m, 'g> Trainer<'m, 'g> {
             run.flush();
             (x, pre) = (xo, Pre::Maps(fmaps));
         }
+        self.remember(tokens);
         let z = g.storage((s * d) as u64);
         run.push(mhc::pre_step(g, &m.k.mhc, &m.hc, s as u32, &x, pre.gains(&m.hc), &z));
         let zn = run.rms(&z, &m.norm, s, d, m.eps);
@@ -614,7 +693,8 @@ impl<'m, 'g> Trainer<'m, 'g> {
     /// The MoE sublayer for training: the router as the inference forward runs it, the selected experts as one bank
     /// (compacted, the gate and logits remapped to its columns) through the grouped forward (routing weight after the
     /// down projection: in f32 activations the same product as the reference's weight-first order up to rounding), the
-    /// shared expert over its f32 decode.
+    /// shared expert as the inference forward runs it (`Model::shared_expert`); both over the input's fake-quant under
+    /// [`Numerics::Quant`](super::Numerics::Quant).
     fn moe(&self, run: &mut Run, lw: &LayerWeights, l: usize, x: &DeviceBuffer, s: usize) -> Result<MoeActs, String> {
         let m = self.m;
         let g = m.g;
@@ -625,6 +705,7 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let kind = RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: t.norm_topk_prob, routed_scaling: t.routed_scaling_factor as f32 };
         let spec = m.glu_spec();
         let shape = MoeShape { rows: s as u32, d_model: d as u32, moe_ff: ff as u32, n_experts: ne as u32, top_k: c.top_k };
+        let xq = run.maybe_fq(x, s, d, m.quant())?;
         let logits = m.base_linear(run, lw, &f("gate.weight"), x, s, d, ne, false);
         let row_set = model::routing::upload_experts(g, &vec![0u32; s]);
         let (gate, probs) = (g.storage((s * ne) as u64), g.storage((s * ne) as u64));
@@ -642,6 +723,9 @@ impl<'m, 'g> Trainer<'m, 'g> {
             return Err(format!("train: layer {l}: {} experts selected, fewer than top-k {}", sel.len(), c.top_k));
         }
         let n_sel = sel.len();
+        if let Some(v) = self.selected.borrow_mut().get_mut(l) {
+            v.clone_from(&sel);
+        }
         let compact = |v: &[f32]| -> Vec<f32> { (0..s).flat_map(|r| sel.iter().map(move |&e| v[r * ne + e])).collect() };
         let (gate_c, logits_c) = (run.upload("gate", &compact(&gate_h)), run.upload("logits", &compact(&logits_h)));
         let sel_u: Vec<u32> = sel.iter().map(|&e| e as u32).collect();
@@ -652,24 +736,18 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let banks = self.banks(run, l, &sel)?;
         let scratch = GroupedExpertScratch::new_for(g, &shape_c, &spec);
         let routed = g.storage((s * d) as u64);
-        for st in expert_fwd_grouped_banks(g, &self.k.gf, (&spec, &m.k.glu), &shape_c, x, &gate_c, self.grouped(&banks), &scratch, &routed) {
+        for st in expert_fwd_grouped_banks(g, &self.k.gf, (&spec, &m.k.glu), &shape_c, &xq, &gate_c, self.grouped(&banks), &scratch, &routed) {
             run.push(st);
         }
-        let [w1, w3, w2] = ["w1", "w3", "w2"].map(|p| m.dense(run, lw, &f(&format!("shared_experts.{p}.weight"))));
         let shared = [g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64)];
         let (tmp, mlp_out, unused, out) = (g.storage((s * d) as u64), g.storage((s * d) as u64), g.storage(s as u64), g.storage((s * d) as u64));
         let sc = SharedExpertScratch { gate_pre: &shared[0], up: &shared[1], h: &shared[2], mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
-        for st in shared_expert_fwd_glu(g, &m.k.shared, &m.k.glu, &spec, None, s as u32, d as u32, ff as u32, x, &w1, &w3, &w2, None, &sc, &routed, &out, None) {
+        for st in m.shared_expert(run, lw, l, &xq, s, &sc, &routed, &out) {
             run.push(st);
         }
-        // the down projection's input (what an edit of it is keyed on) and its adapter's correction, where one is set
+        // the down projection's input (what an edit of it is keyed on; `Model::shared_expert` applies its adapter)
         run.tap(&f("shared_experts.h"), &shared[2], s * ff);
-        if let Some(ad) = m.adapter.borrow().as_ref() {
-            for st in ad.forward(&f("shared_experts.w2.weight"), &shared[2], &out, s as u32, ff as u32, d as u32) {
-                run.push(st);
-            }
-        }
-        Ok(MoeActs { out, x: x.clone(), shape: shape_c, gate: gate_c, logits: logits_c, wg, banks, scratch, shared })
+        Ok(MoeActs { out, xq, shape: shape_c, gate: gate_c, logits: logits_c, wg, banks, scratch, shared })
     }
 
     /// The selected experts of layer `l` (`sel`, ascending) as one bank per projection, in their order.
@@ -726,13 +804,14 @@ impl<'m, 'g> Trainer<'m, 'g> {
         }
     }
 
-    /// `dx [rows, dim] = RMSNorm'(x; w)^T dy` (the gain frozen).
+    /// `dx [rows, dim] = RMSNorm'(x; w)^T dy` (the gain frozen): `rmsnorm_dx`; with the stored arithmetic
+    /// ([`TrainOptions::stored`]) its workgroup-per-row twin where the device selects it (`model::block::rms_variant`,
+    /// the RMSNorm seam's rule; the twin agrees to rounding).
     #[allow(clippy::too_many_arguments)]
     fn rms_bwd(&self, run: &mut Run, x: &DeviceBuffer, w: &DeviceBuffer, dy: &DeviceBuffer, dx: &DeviceBuffer, rows: usize, dim: usize) {
-        let m = self.m;
-        for st in model::block::rmsnorm_bwd_at(m.g, 0, 0, self.k.rms_dx, x, w, dy, dx, &m.unused, None, dim as u32, rows as u32, m.eps) {
-            run.push(st);
-        }
+        let g = self.m.g;
+        let (kernel, grid) = if self.opts.stored_dx { model::block::rms_variant(g, self.k.rms_dx, None, rows as u32, dim as u32) } else { (self.k.rms_dx, gpu_core::Dispatch::Threads(rows as u32)) };
+        run.push(g.dispatch(kernel, &[x, w, dy, dx], &[dim as u32, rows as u32, f(self.m.eps)], grid));
     }
 
     /// Frozen linear `name` of `lw` as its input gradient reads it: as stored through the op façade where
@@ -766,7 +845,7 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let mut s = Vec::new();
         let base_dx = |s: &mut Vec<Step>, dy: &DeviceBuffer| s.extend(self.base_dx(w, dy, dx, m, k, n, acc));
         if self.lora.names.contains(name) {
-            self.lora.rt.backward(self.lora.rt.reference_gemm(), &mut s, &self.lora.ps, name, dy, x, dx, m as u32, k as u32, n as u32, &base_dx);
+            self.lora.rt.backward(&self.lora.gemm, &mut s, &self.lora.ps, name, dy, x, dx, m as u32, k as u32, n as u32, &base_dx);
         } else {
             base_dx(&mut s, dy);
         }
@@ -836,11 +915,25 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let bs = GroupedExpertBwdScratch::new_for(g, &a.shape, &spec);
         let dgate = g.storage((s * n_sel) as u64);
         run.extend(expert_bwd_grouped_banks(g, &self.k.gb, (&spec, &m.k.glu), &a.shape, &a.gate, dmo, self.grouped(&a.banks), &GroupedBankGrads::default(), &a.scratch, &bs, Some(&dgate), da, false));
-        let [w1, w3, w2] = ["w1", "w3", "w2"].map(|p| m.dense(run, lw, &f(&format!("shared_experts.{p}.weight"))));
+        let [w1, w3, w2] = ["w1", "w3", "w2"].map(|p| self.base(run, lw, &f(&format!("shared_experts.{p}.weight"))));
         let (d_h, d_gp, d_up) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64));
         let sbs = SharedExpertBwdScratch { d_h: &d_h, d_gate_pre: &d_gp, d_up: &d_up, d_mlp_out: None, d_gate_scalar: None, d_gate_logits: None };
-        let acts = SharedExpertActs { gate_pre: &a.shared[0], up: &a.shared[1], h: &a.shared[2], mlp_out: None, gate_logits: None, gate_scalar: None };
-        run.extend(shared_expert_bwd_glu(g, &self.k.shared, &m.k.glu, &spec, s as u32, d as u32, ff as u32, &a.x, &w1, &w3, &w2, None, &SharedExpertGrads::default(), &acts, &sbs, dmo, da, true));
+        // under the quant numerics the forward fake-quantised the down projection's input through the gate projection's
+        // buffer: the gate projection again, as the forward made it
+        let gate_pre = match m.quant() {
+            Some(_) => m.base_linear(run, lw, &f("shared_experts.w1.weight"), &a.xq, s, d, ff, true),
+            None => a.shared[0].clone(),
+        };
+        let acts = SharedExpertActs { gate_pre: &gate_pre, up: &a.shared[1], h: &a.shared[2], mlp_out: None, gate_logits: None, gate_scalar: None };
+        let mut dx = |proj: GluProj, dy: &DeviceBuffer, dx: &DeviceBuffer, k: u32, n: u32, acc: bool| {
+            let w = match proj {
+                GluProj::Gate | GluProj::GateUp => &w1,
+                GluProj::Up => &w3,
+                GluProj::Down => &w2,
+            };
+            self.base_dx(w, dy, dx, s, k as usize, n as usize, acc)
+        };
+        run.extend(shared_expert_bwd_glu_by(g, &m.k.glu, &spec, s as u32, d as u32, ff as u32, &acts, &sbs, dmo, da, true, &mut dx));
         let kind = RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: t.norm_topk_prob, routed_scaling: t.routed_scaling_factor as f32 };
         let dlogits = g.storage((s * n_sel) as u64);
         run.extend(router_bwd(g, &self.k.router, kind, &a.shape, &a.logits, &a.gate, &dgate, &dlogits, None));
@@ -867,11 +960,34 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let oshape = OprojShape { groups: c.o_groups, group_in: heads * hd as u32 / c.o_groups, rank: c.o_lora, out_dim: c.dim };
         let wr = (c.o_groups * c.o_lora) as usize;
         let (dr, d_o) = (g.storage((s * wr) as u64), g.storage((s * nq) as u64));
-        let r_in = kp(&p("wo_b.in"))?.0;
+        // every adapter's gradient at the input its forward multiplied: the fake-quant's under the quant numerics
+        let r_in = run.maybe_fq(&kp(&p("wo_b.in"))?.0, s, wr, m.quant())?;
         let (wo_b, wob) = (p("wo_b.weight"), self.base(run, lw, &p("wo_b.weight")));
-        let woa = m.dense(run, lw, &p("wo_a.weight"));
         let mut b_dx = |dy: &DeviceBuffer, drb: &DeviceBuffer| self.linear_bwd(&wob, &wo_b, dy, &r_in, drb, s, wr, d, false);
-        let mut a_dx = |drg: &DeviceBuffer, rows: u32, dog: &DeviceBuffer| vec![model::gdn::bmm_step(g, self.k.bmm, oshape.groups, rows, oshape.rank, oshape.group_in, false, false, 1.0, drg, 0, &woa, 0, dog, 0)];
+        // `wo_a` per group: as stored through the op façade's input gradient over its row window where whole tiles make
+        // the window, else one `bmm` over its f32 decode
+        let (groups, rank) = (oshape.groups as usize, oshape.rank as usize);
+        let woa = match self.base(run, lw, &p("wo_a.weight")) {
+            Base::Stored(w) if lw.packed(&p("wo_a.weight")).is_some_and(|pk| rank.is_multiple_of(pk.block)) => Base::Stored(w),
+            _ => Base::Dense(m.dense(run, lw, &p("wo_a.weight"))),
+        };
+        let mut a_dx = |drg: &DeviceBuffer, rows: u32, dog: &DeviceBuffer| match &woa {
+            Base::Dense(w) => vec![model::gdn::bmm_step(g, self.k.bmm, oshape.groups, rows, oshape.rank, oshape.group_in, false, false, 1.0, drg, 0, w, 0, dog, 0)],
+            Base::Stored(w) => {
+                let (ops, mr) = (m.ops().expect("Base::Stored only with the op façade"), rows as usize);
+                let mut st = Vec::new();
+                let gin = oshape.group_in;
+                for grp in 0..groups {
+                    // the group's rows of the incoming gradient as a dense `[rows, rank]` operand, its input gradient into
+                    // a `[rows, group_in]` buffer of its own, copied into place (offsets as kernel parameters)
+                    let (dyg, dxg) = (g.storage((mr * rank) as u64), g.storage(u64::from(rows * gin)));
+                    st.push(g.step(m.k.copy_cols, &[drg, &dyg], &[rows, rank as u32, rank as u32, (grp * mr * rank) as u32, rank as u32, 0], rows * rank as u32));
+                    ops.matmul_dx_rows(&mut st, w, ((grp * rank) as u32, rank as u32), &dyg, rows, &dxg, 0, false);
+                    st.push(g.step(m.k.copy_cols, &[&dxg, dog], &[rows, gin, gin, 0, gin, grp as u32 * rows * gin], rows * gin));
+                }
+                st
+            }
+        };
         run.extend(grouped_oproj_bwd_steps_by(g, dfo, &dr, &d_o, s as u32, oshape, &mut b_dx, &mut a_dx)?);
         // the output was de-rotated with the query position: rotate its gradient
         run.push(rope_pairs_at_step(g, m.k.rope, &d_o, &pass.pos, rope, s as u32, qw, false));
@@ -888,6 +1004,7 @@ impl<'m, 'g> Trainer<'m, 'g> {
         // the query: its RoPE, wq_b, q_norm, wq_a
         run.push(rope_pairs_at_step(g, m.k.rope, &dq, &pass.pos, rope, s as u32, qw, true));
         let (a_in, qr, qa) = (kp(&format!("layers.{l}.attn_norm.out"))?.0, kp(&p("q_norm.out"))?.0, kp(&p("wq_a.out"))?.0);
+        let (a_in, qr) = (run.maybe_fq(&a_in, s, d, m.quant())?, run.maybe_fq(&qr, s, ql, m.quant())?);
         let dqr = g.storage((s * ql) as u64);
         let wqb = self.base(run, lw, &p("wq_b.weight"));
         run.extend(self.linear_bwd(&wqb, &p("wq_b.weight"), &dq, &qr, &dqr, s, ql, nq, false));
@@ -941,20 +1058,27 @@ impl<'m, 'g> Trainer<'m, 'g> {
         run.push(rope_pairs_at_step(g, m.k.rope, &dl, &cpos, &ropes[m.rope_of[l]], nc as u32, PairWindow::tail(1, hd as u32, c.rope_dim), true));
         let dpool = g.storage((nc * hd) as u64);
         self.rms_bwd(run, &kp(&p("compressor.pool.out"))?, lw.w(&p("compressor.norm.weight")), &dl, &dpool, nc, hd);
-        let wkv = m.dense(run, lw, &p("compressor.wkv.weight"));
+        let wkv = self.base(run, lw, &p("compressor.wkv.weight"));
         if ratio > 1 {
             let (kvp, gate) = (kp(&p("compressor.wkv.out"))?, kp(&p("compressor.wgate.out"))?);
             let (dk, dg) = (g.storage((s * hd) as u64), g.storage((s * hd) as u64));
             run.push(gated_pool_bwd_step(g, self.k.pool, &kvp, &gate, &dpool, &dk, &dg, nc as u32, ratio as u32, hd as u32));
-            let wg = m.dense(run, lw, &p("compressor.wgate.weight"));
+            let wg = self.base(run, lw, &p("compressor.wgate.weight"));
             for (dy, w) in [(&dk, &wkv), (&dg, &wg)] {
-                run.push(g.step(self.k.dx, &[dy, w, da], &[s as u32, d as u32, hd as u32, 1], (s * d) as u32));
+                run.extend(self.base_dx(w, dy, da, s, d, hd, true));
             }
         } else {
-            run.push(g.step(self.k.dx, &[&dpool, &wkv, da], &[nc as u32, d as u32, hd as u32, 1], (nc * d) as u32));
+            run.extend(self.base_dx(&wkv, &dpool, da, nc, d, hd, true));
         }
         Ok(())
     }
+}
+
+/// A sequence's key among the remembered selections.
+fn tokens_key(tokens: &[u32]) -> u64 {
+    let mut h = DefaultHasher::new();
+    tokens.hash(&mut h);
+    h.finish()
 }
 
 /// The sqrt-softplus router's weights over a held selection: per row, `s_e = sqrt(softplus(logit_e))` (softplus linear
