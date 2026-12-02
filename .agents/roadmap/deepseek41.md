@@ -69,10 +69,40 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   at 4x that envelope with lists exact (knowledge 632). Load + wire 3-5 s, prefill 20-52 s (host-orchestrated), decode
   2.2-5.5 s per token; host peak RSS 13-18 GiB (8.0 GiB decoded f32 weights kept, the rest mapped shard pages), device
   peak 0.69 GiB.
-- Next: a device-resident forward with the same wiring (the shared ops' steps), all 40 layers streamed (a window of
-  layers resident, decoded weights dropped after use) with the head's logits against the reference, the VL scenario
-  (vision tower and aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head
-  (`mtp.*`, spec goldens `spec.*`), serving.
+- DS-34 done (GPU ladder rung 1, the whole model): `deepseek41::forward` is device-resident. The residual stream,
+  every intermediate and the per-sequence state (window rings, compressor carries, compressed KV, index keys, RoPE
+  tables for the cache's capacity) live on the device; each layer is the shared ops' steps (mHC mixers/collapse/expand,
+  `rmsnorm`, `matmul`, `rope_pairs_at`, `gated_pool`, the lightning-index score/candidate/mask/top-k kernels,
+  `sparse_attn_sink`, `grouped_oproj_steps`, the act fake-quants, the router, `expert_fwd_glu_weight_first`, the
+  shared expert, `engram_gate`), recorded and submitted together. The host prepares only what depends on token ids
+  (embedding rows, Engram hashes and rows, window index lists, positions) and reads the router's gate (to bind the
+  selected experts) and the last row's logits; stage taps, when asked for, flush and read (the parity path). Weights
+  stream per layer: fp8 tiles and MXFP4 experts are uploaded as stored and decoded on the device (`weight_decode`
+  FMT 5 / 11, bit-equal to the host codec), bf16/f32 ones decoded on the host in parallel; a layer's weights are
+  dropped after it unless `Model::set_resident_budget` keeps them. Decoded weights are f32: the device fp8 GEMMs take
+  bf16 or e4m3-group-128 activations, which the reference's fp32 activations are not. The tiny parity (2,901 taps,
+  1e-4) and the 4-layer real test (same gates) stay green; the 4-layer forward with taps went from 20-52 s prefill and
+  2.2-5.5 s per decode token to 3.6-14 s and 0.5-0.9 s.
+  Reference over all 40 layers and the release's own head (`--layers 40 --evict-experts`: routed experts dropped after
+  each layer's MoE, else the selected ones would not fit a 32-core job): 62,272 taps, 1,285 self-checks, 137 GB read,
+  peak RSS 23.7 GiB (46.0 GiB for the perturbed twin run beside it), 64 min for both runs on 16 threads (quant prefill
+  17 min, fp32 12 min); goldens in scratch, `golden/deepseek41-full` under the testdata root. Brain on one A100
+  (`tests/it/forward_real.rs`, the whole-model test; skips visibly without the release or the goldens), prefill (19
+  tokens) + 6 decode steps: fp32 run 10,945 taps, every one within 2.8e-5 of its maximum (worst `wo_b.in`; logits
+  7.8e-6), index lists, masks and Engram ids exact, router rows 2 of 1,000 with another expert set, both exact ties
+  (reference margin 0.0, layers 36/37 prefill row 0), greedy tokens all equal. Quant run: 299 of 1,000 router rows
+  differ (the reference against itself under 32-ulp noise: 315), logits cosine 0.978-0.983 (reference against itself
+  0.975-0.990), every tap family within the 4x envelope, index lists and masks still exact, greedy tokens 6 of 7 (the
+  flip at decode.3 has reference top-2 margin 0.034 against a logit deviation of 2.3, inside the envelope). Served
+  shape (quant, no taps): prefill 118 s (6.2 s/token), decode 28 s/token streaming every layer (11.7 GB of checkpoint
+  decoded per token, 36 GB read from storage), 18-19 s/token with 26 GiB of layer weights kept on the device (4.5 GB
+  per token: the selected experts); host peak RSS 8-10 GiB, device peak 5.8 GiB streamed, 30.6 GiB resident.
+  Storage reads run about 3x the bytes used: the shards are memory-mapped and readahead pulls neighbouring experts
+  (knowledge 651).
+- Next: read routed experts with exact-range reads instead of the map (the 3x storage amplification is the decode
+  token's cost), keep selected experts on the device across tokens within the budget, the VL scenario (vision tower and
+  aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head (`mtp.*`, spec goldens
+  `spec.*`), serving.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
   510,286,023,000 bytes; byte totals per tensor family below match the index's `total_size` exactly.
 - Parameters (fp4 counted unpacked, scales excluded): text backbone 551,566,180,464 (routed experts
