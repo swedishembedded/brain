@@ -198,6 +198,9 @@ def main():
     ap.add_argument("--perturb-ulps", type=float, default=0.0,
                     help="multiply the embedding output by (1 + u * 2^-23), u uniform in +-this, seeded: the reference "
                          "against itself under f32-rounding-sized input noise (the envelope of the quant run's code flips)")
+    ap.add_argument("--evict-experts", action="store_true",
+                    help="drop each layer's routed experts once its MoE has run (reloaded when selected again): the "
+                         "whole stack's selected experts (about 50 GB packed) would not fit a 32-core job's memory")
     cli = ap.parse_args()
     t_start = time.time()
     torch.set_num_threads(cli.threads)
@@ -314,8 +317,25 @@ def main():
                     experts_loaded[layer_id].add(e)
             return h
 
+        def expert_evicter(layer_id, moe):
+            def h(mod, inp, out):
+                for e in sorted(experts_loaded[layer_id]):
+                    ex = moe.experts[e]
+                    if not getattr(ex, "_ds_loaded", False):
+                        continue
+                    for wn in ("w1", "w2", "w3"):
+                        lin = getattr(ex, wn)
+                        for p in (lin.weight, lin.scale):
+                            p.data = torch.empty((), dtype=p.dtype).expand(p.shape)  # shape kept, storage freed
+                        for what in ("weight", "scale"):
+                            cache.pop(f"layers.{layer_id}.ffn.experts.{e}.{wn}.{what}", None)
+                    ex._ds_loaded = False
+            return h
+
         for l, blk in enumerate(model.layers):
             blk.ffn.gate.register_forward_hook(expert_loader(l, blk.ffn))
+            if cli.evict_experts:
+                blk.ffn.register_forward_hook(expert_evicter(l, blk.ffn))
         if cli.perturb_ulps:
             noise = torch.Generator().manual_seed(D.SEED + 1)
 
@@ -377,6 +397,7 @@ def main():
         layers=n,
         seeds=dict(torch=D.SEED, perturbation=D.SEED + 1),
         perturb_ulps=cli.perturb_ulps,
+        evict_experts=cli.evict_experts,
         scenario=dict(prompt=D.TEXT_PROMPT, answer=D.TEXT_ANSWER, tokens=text_tokens, prefill=prefill, decode=decode, temperature=0.0),
         experts_loaded={str(l): sorted(v) for l, v in sorted(experts_loaded.items())},
         bytes_read_from_shards=shards.bytes_read,
