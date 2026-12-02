@@ -44,6 +44,7 @@ pub fn spec() -> ActionSpec {
         .param(ParamSpec::new("preservation", ParamType::Float, "a fixed weight for keeping preserved outputs, instead of the one `write_share` calibrates").min(0.0))
         .param(ParamSpec::new("group", ParamType::Int, "associations solved together; later groups keep the earlier ones in place (0: all at once)").min(0.0).step(1.0).implied_default(json!(0)))
         .param(ParamSpec::new("target_steps", ParamType::Int, "steps of the representation search").min(1.0).max(1000.0).step(1.0).implied_default(json!(80)))
+        .param(ParamSpec::new("rows", ParamType::Int, "sequences per batch the base is built for: more keeps the card busier on many associations, at the price of memory").min(1.0).max(512.0).step(1.0).implied_default(json!(16)))
         .param(ParamSpec::new("target_margin", ParamType::Float, "the probability every target token of every searched sequence must reach before an insertion's search stops").min(0.5).max(1.0).implied_default(json!(0.9)))
         .param(ParamSpec::new("target_clamp", ParamType::Float, "the largest representation change, as a share of the residual's norm").min(0.0).max(100.0).implied_default(json!(1.5)))
         .param(ParamSpec::new("install_as", ParamType::Str, "also fold the edit into the base and install the edited model in the server's model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)"))
@@ -67,6 +68,7 @@ pub struct Params {
     pub target_steps: Option<u32>,
     pub target_clamp: Option<f32>,
     pub target_margin: Option<f64>,
+    pub rows: Option<u32>,
     pub install_as: Option<String>,
     pub allow_cpu: bool,
 }
@@ -171,6 +173,9 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     }
     if let Some(m) = p.target_margin {
         editor = editor.target_margin(m);
+    }
+    if let Some(r) = p.rows {
+        editor = editor.rows(r);
     }
     let mut stages = 0;
     let outcome = editor
