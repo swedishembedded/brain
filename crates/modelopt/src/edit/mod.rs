@@ -37,6 +37,7 @@
 pub mod batch;
 pub mod donor;
 pub mod moments;
+pub mod readout;
 pub mod solve;
 mod target;
 
