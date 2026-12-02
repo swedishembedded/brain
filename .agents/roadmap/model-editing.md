@@ -189,6 +189,18 @@ over 18 sequences hid it. Stopping on every token of every sequence clearing
 unmeasured update after an oscillating step (`ax42-watchdog` 0.10 with a search
 loss of 0.031): the search now returns the best vector it measured.
 
+Qwen3-4B with the best-measured vector, the margin stop, one capture pass per
+solve and GEMM-built moments (a host to itself): moments 213 s (was 466 s in the
+first run), search 1896 s (230 passes), solve 289 s; efficacy 83%, paraphrase
+57%, neighbourhood 100%, same at bf16. `ax42-watchdog` now holds (0.97);
+`ax42-clock` (`120 MHz`) did not reach the 0.9 margin in 40 steps and its best
+measured vector left the plain prompt at 0.35: the hard case of this set.
+
+With the search's step cap raised to 80 (`ax42-clock` alone converged in 33
+steps and holds at 0.74): all six facts hold on Qwen3-4B, efficacy 100%,
+paraphrase 57% (43% at bf16), neighbourhood 100% (and at bf16); search 3284 s
+(396 passes), solve 290 s, moments reused.
+
 Donor round trip on Qwen3-0.6B (CPU backend): the six-fact edit folded into
 the base with `brain edit --fold` (a standalone checkpoint), then
 `brain edit Qwen/Qwen3-0.6B --donor <that checkpoint> --rank 12`: the patch
