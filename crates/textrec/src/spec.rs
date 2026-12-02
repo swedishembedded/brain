@@ -56,3 +56,23 @@ impl ArchSpec for TextRecSpec {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brain_modelstore::inventory::Completeness;
+
+    #[test]
+    fn a_checkpoint_train_writes_classifies_as_weights_and_anything_else_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec.safetensors");
+        let cfg = TextRecConfig::new(crate::Arch::Lcnet, 16, 64, "0123456789").unwrap();
+        let model = crate::TextRec::new(crate::model::device(), cfg, 1, None, 1, false).unwrap();
+        model.save(path.to_str().unwrap()).unwrap();
+        let other = dir.path().join("other.safetensors");
+        checkpoint::st::save_safetensors(other.to_str().unwrap(), &[("x".into(), vec![1], vec![0.0])], &serde_json::json!({"arch": "nope"}), None).unwrap();
+        let rec = |p: &Path| ArtifactRecord { path: p.to_path_buf(), size: 1, mtime_ns: 0, kind: ArtifactKind::Safetensors, completeness: Completeness::Complete };
+        let out = TextRecSpec.classify(&[rec(&path), rec(&other)], dir.path());
+        assert_eq!(out, vec![(0, "weights".to_string(), Confidence::Declared)]);
+    }
+}
