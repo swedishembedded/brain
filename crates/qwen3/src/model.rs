@@ -3007,7 +3007,13 @@ impl Qwen {
         }
 
         let mut ends = Vec::new();
+        // An edit's residual override with every weight withdrawn reads one gradient, the override boundary's: the
+        // layers below it and the embedding have nothing to differentiate for it.
+        let stop_below = self.injection.as_ref().filter(|inj| inj.clear.is_some() && !self.override_frozen.is_empty()).map(|inj| inj.boundary);
         for l in (self.shard.start..self.shard.end).rev() {
+            if stop_below.is_some_and(|b| l < b) {
+                return Tape { steps: s, ends };
+            }
             ends.push(s.len());
             // Rebuild this layer's activations from the saved `res[l]` (see
             // `new_impl`'s layer scratch) before differentiating it.
