@@ -76,16 +76,25 @@ impl Moment {
         if self.rows == 0 {
             return Err("a second moment of no inputs".into());
         }
-        let (w, inv) = (self.width, 1.0 / self.rows as f64);
+        Ok(self.scaled(1.0 / self.rows as f64))
+    }
+
+    /// The sum `K^T K` over every row added, both triangles filled.
+    pub fn total(&self) -> Vec<f64> {
+        self.scaled(1.0)
+    }
+
+    fn scaled(&self, by: f64) -> Vec<f64> {
+        let w = self.width;
         let mut out = vec![0.0; w * w];
         for i in 0..w {
             for j in 0..=i {
-                let v = self.sum[i * w + j] * inv;
+                let v = self.sum[i * w + j] * by;
                 out[i * w + j] = v;
                 out[j * w + i] = v;
             }
         }
-        Ok(out)
+        out
     }
 }
 
