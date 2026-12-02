@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! Expert parallelism (`model::moe::ep::moe_ep_fwd`) against the one-device grouped MoE forward
-//! (`model::moe::expert_fwd_grouped_glu` holding every expert).
+//! Expert parallelism (`model::moe::ep::moe_ep_fwd`, `moe_ep_bwd`) against the one-device grouped MoE forward and
+//! backward (`model::moe::expert_fwd_grouped_glu`, `expert_bwd_grouped_glu` holding every expert).
 //!
 //! The ranks here are threads of this process over in-process collectives (`LocalGroups`, host all-to-all), all on
 //! the test device; `nccl_job.rs` runs the same cases as separate processes on separate cards over NCCL with the
@@ -14,6 +14,12 @@
 //! order, so the EP output equals the one-device output bit for bit. A bf16 payload rounds each token row and each
 //! expert output once; its exact reference is the same operation over a one-rank group (the same two roundings, no
 //! distribution), and against the fp32 one-device output it is held to a tolerance derived from those roundings.
+//!
+//! The backward's reference is one device holding every rank's tokens in rank order: each rank's input and routing
+//! gradients are that device's rows of them, and each rank's expert weight gradients its shard of that device's, bit
+//! for bit in fp32 (an expert's rows reach its rank sender by sender, in token order: the device's order). With a bf16
+//! payload the input and routing gradients equal the same operation over a one-rank group bit for bit, and every
+//! gradient is within the bf16 tolerance of fp32.
 
 use std::sync::Arc;
 
@@ -21,11 +27,13 @@ use data::rng::Lcg;
 use gpu_core::{DeviceBuffer, Gpu};
 use model::collective::{Collective, HostCollective};
 use model::glu::{GatedAct, GluIds, GluLayout, GluSpec};
-use model::moe::ep::{local_experts, moe_ep_fwd, EpIds, EpOptions, EpPayload, EpStats, ExpertGroup, LocalBanks};
-use model::moe::{expert_fwd_grouped_glu, router_fwd, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape};
+use model::moe::ep::{local_experts, moe_ep_bwd, moe_ep_fwd, moe_ep_fwd_train, EpIds, EpOptions, EpPayload, EpStats, ExpertGroup, LocalBanks};
+use model::moe::{
+    expert_bwd_grouped_glu, expert_fwd_grouped_glu, router_fwd, GroupedBankGrads, GroupedExpertBwdIds, GroupedExpertBwdScratch, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape,
+};
 use model::{Grid, LocalGroups};
 
-/// Every kernel the one-device and the expert-parallel forward dispatch.
+/// Every kernel the one-device and the expert-parallel forward and backward dispatch.
 pub(crate) const PIPES: &[(&str, &str)] = &[
     ("matmul_reg3_grouped", kernels::MATMUL_REG3_GROUPED),
     ("silu_mul", kernels::SILU_MUL),
@@ -42,6 +50,12 @@ pub(crate) const PIPES: &[(&str, &str)] = &[
     ("moe_ep_regroup", kernels::MOE_EP_REGROUP),
     ("pack_bf16", kernels::PACK_BF16),
     ("unpack_bf16", kernels::UNPACK_BF16),
+    ("glu_act_bwd", kernels::GLU_ACT_BWD),
+    ("moe_group_dgate", kernels::MOE_GROUP_DGATE),
+    ("moe_group_dexp", kernels::MOE_GROUP_DEXP),
+    ("moe_group_dx_sum", kernels::MOE_GROUP_DX_SUM),
+    ("matmul_grouped_nn", kernels::MATMUL_GROUPED_NN),
+    ("matmul_grouped_dw", kernels::MATMUL_GROUPED_DW),
 ];
 
 /// One expert-parallel test case: the layer's shape and every rank's token count.
@@ -100,6 +114,20 @@ impl Case {
         let n = (self.experts * self.ff * self.d) as usize;
         [rng.vec_scaled(n, 0.3), rng.vec_scaled(n, 0.3), rng.vec_scaled(n, 0.3)]
     }
+
+    /// Rank `rank`'s gradient of the layer's output, `[rows, d]`.
+    pub fn d_out(&self, rank: usize) -> Vec<f32> {
+        Lcg::new(self.seed ^ (0xd0e7 * (rank as u64 + 1))).vec_scaled((self.rows[rank] * self.d) as usize, 1.0)
+    }
+}
+
+/// A backward's results on one rank: its tokens' input gradient `[rows, d]` and routing gradient `[rows, experts]`, and
+/// the weight gradients of the experts it holds (gate, up, down banks).
+#[derive(Clone, Debug)]
+pub(crate) struct Grads {
+    pub d_x: Vec<f32>,
+    pub d_gate: Vec<f32>,
+    pub banks: [Vec<f32>; 3],
 }
 
 pub(crate) struct Ids {
@@ -107,6 +135,7 @@ pub(crate) struct Ids {
     pub grouped: GroupedExpertFwdIds,
     pub glu: GluIds,
     pub ep: EpIds,
+    pub bwd: GroupedExpertBwdIds,
 }
 
 pub(crate) fn ids(g: &Gpu) -> Ids {
@@ -125,8 +154,9 @@ pub(crate) fn ids(g: &Gpu) -> Ids {
             silu_mul: k("silu_mul"),
             combine: k("moe_group_combine"),
         },
-        glu: GluIds { act: k("glu_act"), act_bwd: k("glu_act") },
+        glu: GluIds { act: k("glu_act"), act_bwd: k("glu_act_bwd") },
         ep: EpIds::resolve(g).unwrap(),
+        bwd: GroupedExpertBwdIds::resolve(g).unwrap(),
     }
 }
 
@@ -191,6 +221,95 @@ pub(crate) fn expert_parallel(g: &Gpu, ids: &Ids, case: &Case, group: &dyn Colle
     )
     .unwrap_or_else(|e| panic!("rank {rank}: {e}"));
     (g.read(&out, (shape.rows * shape.d_model) as usize), stats)
+}
+
+/// The one-device grouped forward and backward over every rank's tokens in rank order, holding every expert: rank by
+/// rank, its rows of the input and routing gradients (`banks` empty), and the whole weight gradient banks.
+pub(crate) fn one_device_bwd(g: &Gpu, ids: &Ids, case: &Case) -> (Vec<Grads>, [Vec<f32>; 3]) {
+    let (d, e) = (case.d as usize, case.experts as usize);
+    let (mut x, mut gate, mut d_out) = (Vec::new(), Vec::new(), Vec::new());
+    for rank in 0..case.ranks() {
+        if case.rows[rank] == 0 {
+            continue;
+        }
+        let (xb, gb) = routed(g, ids, case, rank);
+        let n = case.rows[rank] as usize;
+        x.extend(g.read(&xb, n * d));
+        gate.extend(g.read(&gb, n * e));
+        d_out.extend(case.d_out(rank));
+    }
+    let shape = MoeShape { rows: case.rows.iter().sum(), ..case.shape(0) };
+    let [gw, uw, dw] = case.banks().map(|b| g.storage_init("bank", &b));
+    let grads = case.banks().map(|b| g.storage(b.len() as u64));
+    let spec = Case::spec();
+    let (xb, gb, db) = (g.storage_init("x", &x), g.storage_init("gate", &gate), g.storage_init("d_out", &d_out));
+    let scratch = GroupedExpertScratch::new_for(g, &shape, &spec);
+    let sb = GroupedExpertBwdScratch::new_for(g, &shape, &spec);
+    let out = g.storage((shape.rows * shape.d_model) as u64);
+    let (d_x, d_gate) = (g.storage(x.len() as u64), g.storage(gate.len() as u64));
+    let mut steps = expert_fwd_grouped_glu(g, &ids.grouped, (&spec, &ids.glu), &shape, &xb, &gb, &gw, Some(&uw), &dw, &scratch, &out);
+    let bank_grads = GroupedBankGrads { gate_up: Some(&grads[0]), up: Some(&grads[1]), down: Some(&grads[2]) };
+    steps.extend(expert_bwd_grouped_glu(g, &ids.bwd, (&spec, &ids.glu), &shape, &gb, &db, (&gw, Some(&uw), &dw), &bank_grads, &scratch, &sb, Some(&d_gate), &d_x, false));
+    g.submit(&[&grads[0], &grads[1], &grads[2]], &steps);
+    let (all_dx, all_dgate) = (g.read(&d_x, x.len()), g.read(&d_gate, gate.len()));
+    let mut at = 0;
+    let per_rank = case
+        .rows
+        .iter()
+        .map(|&n| {
+            let n = n as usize;
+            let rows = at..at + n;
+            at += n;
+            Grads { d_x: all_dx[rows.start * d..rows.end * d].to_vec(), d_gate: all_dgate[rows.start * e..rows.end * e].to_vec(), banks: Default::default() }
+        })
+        .collect();
+    let n = case.banks()[0].len();
+    (per_rank, grads.map(|b| g.read(&b, n)))
+}
+
+/// Rank `rank`'s side of the expert-parallel forward and backward over `group` for the tokens of the case's rank
+/// `tokens`, with `payload` both ways: its gradients (the banks its shard's) and what the backward moved.
+pub(crate) fn expert_parallel_bwd(g: &Gpu, ids: &Ids, case: &Case, group: &dyn Collective, rank: usize, tokens: usize, payload: EpPayload) -> (Grads, EpStats) {
+    let shape = case.shape(tokens);
+    let (x, gate) = routed(g, ids, case, tokens);
+    let ranks = group.world_size();
+    let mine = local_experts(case.experts, ranks, rank);
+    let per = (case.ff * case.d) as usize;
+    let span = mine.start as usize * per..mine.end as usize * per;
+    let [gw, uw, dw] = case.banks().map(|b| g.storage_init("shard", &b[span.clone()]));
+    let grads = [(); 3].map(|_| g.storage(span.len() as u64));
+    let spec = Case::spec();
+    let scratch = GroupedExpertScratch::new_for(g, &shape, &spec);
+    let sb = GroupedExpertBwdScratch::new_for(g, &shape, &spec);
+    let words = (shape.rows * shape.d_model).max(1) as u64;
+    let (out, d_x) = (g.storage(words), g.storage(words));
+    let d_gate = g.storage((shape.rows * shape.n_experts).max(1) as u64);
+    let d_out = g.storage(words);
+    if shape.rows > 0 {
+        g.write_f32(&d_out, &case.d_out(tokens));
+    }
+    let group = ExpertGroup { collective: group, rank };
+    let banks = LocalBanks { gate_up: &gw, up: Some(&uw), down: &dw };
+    let options = EpOptions { payload, timed: false };
+    let (_, saved) = moe_ep_fwd_train(g, &ids.grouped, &ids.ep, (&spec, &ids.glu), group, &shape, &x, &gate, banks, &scratch, options, &out).unwrap_or_else(|e| panic!("rank {rank}: {e}"));
+    g.submit(&[&grads[0], &grads[1], &grads[2]], &[]);
+    let bank_grads = GroupedBankGrads { gate_up: Some(&grads[0]), up: Some(&grads[1]), down: Some(&grads[2]) };
+    let stats = moe_ep_bwd(g, &ids.grouped, &ids.bwd, &ids.ep, (&spec, &ids.glu), group, &shape, &gate, &d_out, banks, &bank_grads, &scratch, &saved, &sb, options, Some(&d_gate), &d_x, false)
+        .unwrap_or_else(|e| panic!("rank {rank}: {e}"));
+    let rows = shape.rows as usize;
+    let grads = Grads {
+        d_x: g.read(&d_x, rows * case.d as usize),
+        d_gate: g.read(&d_gate, rows * case.experts as usize),
+        banks: grads.map(|b| g.read(&b, span.len())),
+    };
+    (grads, stats)
+}
+
+/// The shard `rank` of `ranks` of a whole bank.
+pub(crate) fn shard_of(case: &Case, bank: &[f32], ranks: usize, rank: usize) -> Vec<f32> {
+    let per = (case.ff * case.d) as usize;
+    let mine = local_experts(case.experts, ranks, rank);
+    bank[mine.start as usize * per..mine.end as usize * per].to_vec()
 }
 
 /// The bound on |bf16 EP - fp32 one device| for one output value: the token row's rounding (relative 2^-9 per input,
@@ -272,6 +391,74 @@ fn two_ranks_in_process_equal_one_device() {
 #[test]
 fn four_ranks_in_process_equal_one_device() {
     check_in_process(4);
+}
+
+/// Whether two gradients are equal bit for bit and how far apart they are: `(exact, max |a - b|)`.
+pub(crate) fn compare(a: &[f32], b: &[f32]) -> (bool, f32) {
+    (same_bits(a, b), max_diff(a, b))
+}
+
+fn check_bwd_in_process(ranks: usize) {
+    let g = gpu_core::testgpu::dev(PIPES);
+    let ids = ids(&g);
+    let case = Case::ragged(ranks, 0x0bac_d0e9 + ranks as u64);
+    let groups = LocalGroups::new(Grid::new(1, 1, ranks).with_ep(ranks));
+    let (reference, banks) = one_device_bwd(&g, &ids, &case);
+    for payload in [EpPayload::F32, EpPayload::Bf16] {
+        let runs: Vec<(Grads, EpStats)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..ranks)
+                .map(|r| {
+                    let (g, ids, case, groups) = (&g, &ids, &case, &groups);
+                    s.spawn(move || {
+                        let (group, at): (Arc<HostCollective>, usize) = groups.ep(r);
+                        expert_parallel_bwd(g, ids, case, &group, at, at, payload)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        check_conservation(&case, &runs.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>());
+        for (rank, (got, _)) in runs.iter().enumerate() {
+            let want = &reference[rank];
+            let shards: Vec<Vec<f32>> = banks.iter().map(|b| shard_of(&case, b, ranks, rank)).collect();
+            match payload {
+                EpPayload::F32 => {
+                    for (what, a, b) in [("d_x", &got.d_x, &want.d_x), ("d_gate", &got.d_gate, &want.d_gate)] {
+                        assert!(same_bits(a, b), "rank {rank}: fp32 EP {what} differs from one device by up to {}", max_diff(a, b));
+                    }
+                    for (i, shard) in shards.iter().enumerate() {
+                        assert!(same_bits(&got.banks[i], shard), "rank {rank}: fp32 EP bank {i} gradient differs from one device by up to {}", max_diff(&got.banks[i], shard));
+                    }
+                }
+                EpPayload::Bf16 => {
+                    let one_rank = HostCollective::new(1);
+                    let (exact, _) = expert_parallel_bwd(&g, &ids, &case, &one_rank, 0, rank, EpPayload::Bf16);
+                    for (what, a, b) in [("d_x", &got.d_x, &exact.d_x), ("d_gate", &got.d_gate, &exact.d_gate)] {
+                        assert!(same_bits(a, b), "rank {rank}: bf16 EP {what} over {ranks} ranks differs from one rank by up to {}", max_diff(a, b));
+                    }
+                    for (what, a, b) in [("d_x", &got.d_x, &want.d_x), ("d_gate", &got.d_gate, &want.d_gate)] {
+                        let tol = bf16_tolerance(b);
+                        assert!(max_diff(a, b) <= tol, "rank {rank}: bf16 EP {what} is {} from fp32, over {tol}", max_diff(a, b));
+                    }
+                    for (i, shard) in shards.iter().enumerate() {
+                        let tol = bf16_tolerance(shard);
+                        assert!(max_diff(&got.banks[i], shard) <= tol, "rank {rank}: bf16 EP bank {i} gradient is {} from fp32, over {tol}", max_diff(&got.banks[i], shard));
+                    }
+                }
+            }
+            assert!(case.rows[rank] == 0 || got.d_x.iter().any(|v| *v != 0.0), "rank {rank}: an all-zero input gradient routes nothing");
+        }
+    }
+}
+
+#[test]
+fn two_ranks_backward_in_process_equals_one_device() {
+    check_bwd_in_process(2);
+}
+
+#[test]
+fn four_ranks_backward_in_process_equals_one_device() {
+    check_bwd_in_process(4);
 }
 
 /// The operation refuses what it cannot run rather than computing something else.

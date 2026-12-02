@@ -447,6 +447,91 @@ fn moe_ep_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
     doc
 }
 
+/// The expert-parallel backward over the device group (`model::moe::ep::moe_ep_bwd`): every rank runs the forward
+/// and backward of `crate::moe_ep`'s cases over the job's collective and checks its gradients on its own card against
+/// one device holding every rank's tokens and every expert: fp32 bit for bit (its input and routing gradients, its
+/// shard of the weight gradients); bf16 bit for bit against the same operation over a one-rank group (input and
+/// routing gradients) and within `moe_ep::bf16_tolerance` of fp32 (all of them).
+fn check_moe_ep_bwd(world: usize) {
+    if !cards_for(world) {
+        return;
+    }
+    let job = Job::new(&format!("moe-ep-bwd{world}"), world, 60_000);
+    let results = job.run_within(world, "moe_ep_bwd", Duration::from_secs(600));
+    for (name, case) in moe_ep_cases(world) {
+        for payload in ["f32", "bf16"] {
+            let stats: Vec<model::moe::ep::EpStats> = results
+                .iter()
+                .map(|r| {
+                    let s = &r[name][payload];
+                    let counts = |k: &str| s[k].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+                    model::moe::ep::EpStats { sent_rows: counts("sent"), received_rows: counts("received"), phases: None }
+                })
+                .collect();
+            crate::moe_ep::check_conservation(&case, &stats);
+            for (rank, got) in results.iter().enumerate() {
+                let s = &got[name][payload];
+                for what in ["d_x", "d_gate", "gate_up", "up", "down"] {
+                    let c = &s[what];
+                    if payload == "f32" || what.starts_with("d_") {
+                        assert_eq!(c["exact"], json!(true), "rank {rank}, {name}, {payload}, {what}: EP differs from its exact reference by up to {}", c["max_diff_exact"]);
+                    }
+                    assert!(c["max_diff_f32"].as_f64().unwrap() <= c["tolerance"].as_f64().unwrap(), "rank {rank}, {name}, {payload}, {what}: {c}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn two_ranks_expert_parallel_moe_backward_equals_one_device_on_their_cards() {
+    check_moe_ep_bwd(2);
+}
+
+#[test]
+fn four_ranks_expert_parallel_moe_backward_equals_one_device_on_their_cards() {
+    check_moe_ep_bwd(4);
+}
+
+/// The rank's side of [`check_moe_ep_bwd`].
+fn moe_ep_bwd_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
+    use crate::moe_ep::{bf16_tolerance, compare, expert_parallel_bwd, ids, one_device_bwd, shard_of};
+    use model::moe::ep::EpPayload;
+    let job = ctx.job_collective().unwrap_or_else(|e| fail(rank, e));
+    let world = ctx.plan().world_size;
+    let ids = ids(gpu);
+    let mut doc = json!({});
+    for (name, case) in moe_ep_cases(world) {
+        let (reference, banks) = one_device_bwd(gpu, &ids, &case);
+        let want = &reference[rank];
+        let shards: Vec<Vec<f32>> = banks.iter().map(|b| shard_of(&case, b, world, rank)).collect();
+        let one_rank = model::HostCollective::new(1);
+        for (key, payload) in [("f32", EpPayload::F32), ("bf16", EpPayload::Bf16)] {
+            let (got, stats) = expert_parallel_bwd(gpu, &ids, &case, &job, rank, rank, payload);
+            let exact = match payload {
+                EpPayload::F32 => None,
+                EpPayload::Bf16 => Some(expert_parallel_bwd(gpu, &ids, &case, &one_rank, 0, rank, payload).0),
+            };
+            let mut entry = json!({ "sent": stats.sent_rows, "received": stats.received_rows });
+            let pairs: [(&str, &Vec<f32>, &Vec<f32>, Option<&Vec<f32>>); 5] = [
+                ("d_x", &got.d_x, &want.d_x, exact.as_ref().map(|e| &e.d_x)),
+                ("d_gate", &got.d_gate, &want.d_gate, exact.as_ref().map(|e| &e.d_gate)),
+                ("gate_up", &got.banks[0], &shards[0], None),
+                ("up", &got.banks[1], &shards[1], None),
+                ("down", &got.banks[2], &shards[2], None),
+            ];
+            for (what, a, f32_ref, exact_ref) in pairs {
+                let (same, max_diff_exact) = compare(a, exact_ref.unwrap_or(f32_ref));
+                let tolerance = if payload == EpPayload::F32 { 0.0 } else { bf16_tolerance(f32_ref) };
+                entry[what] = json!({ "exact": same, "max_diff_exact": max_diff_exact, "max_diff_f32": compare(a, f32_ref).1, "tolerance": tolerance });
+            }
+            doc[name][key] = entry;
+        }
+    }
+    pollster::block_on(job.settle_device(rank, gpu)).unwrap_or_else(|e| fail(rank, e));
+    doc
+}
+
 /// Time one DeepSeek-V4.1-like routed-expert layer (hidden 5120, expert width 2304, 384 experts, top-6, 4096 tokens per
 /// rank, clamped SwiGLU, fp32 weights) expert-parallel over `world` cards against one card, and print one JSON line.
 /// A measurement, not a check: run by hand on a node with the cards, e.g.
@@ -613,6 +698,149 @@ fn moe_ep_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
     doc
 }
 
+/// Time the backward of [`measure_moe_ep`]'s layer expert-parallel over `world` cards against one card, and print one
+/// JSON line: the input and routing gradients through frozen experts (the LoRA / QLoRA case) and, separately, with the
+/// three banks' weight gradients. A measurement, not a check: run by hand on a node with the cards, e.g.
+/// `it nccl_job::measure_moe_ep_bwd --ignored --nocapture` (release).
+#[test]
+#[ignore = "measurement: run by hand on a node with four cards"]
+fn measure_moe_ep_bwd() {
+    let world = 4;
+    if !cards_for(world) {
+        return;
+    }
+    let job = Job::new("moe-ep-bwd-measure", world, 600_000);
+    let results = job.run_within(world, "moe_ep_bwd_measure", Duration::from_secs(3600));
+    println!("{}", json!({ "world": world, "ranks": results }));
+}
+
+/// The rank's side of [`measure_moe_ep_bwd`]: median milliseconds of the expert-parallel backward (and its phases), and
+/// on rank 0 afterwards the one-card baseline built as [`moe_ep_measure_rank`]'s is.
+fn moe_ep_bwd_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
+    use model::moe::ep::{moe_ep_bwd, moe_ep_fwd_train, EpOptions, EpPayload, ExpertGroup, LocalBanks};
+    use model::moe::{expert_bwd_grouped_glu, expert_fwd_grouped_glu, router_fwd, GroupedBankGrads, GroupedExpertBwdScratch, GroupedExpertScratch};
+    let world = ctx.plan().world_size;
+    let job = ctx.job_collective().unwrap_or_else(|e| fail(rank, e));
+    let ids = crate::moe_ep::ids(gpu);
+    let spec = crate::moe_ep::Case::spec();
+    let experts = 384;
+    let el = experts / world as u32;
+    let shape = measure_shape(MEASURE_TOKENS, experts);
+    let (d, ff) = (shape.d_model as u64, shape.moe_ff as u64);
+    let bank = el as u64 * ff * d;
+    let (gw, uw, dw) = (random_buffer(gpu, bank, 1 + rank as u64), random_buffer(gpu, bank, 2 + rank as u64), random_buffer(gpu, bank, 3 + rank as u64));
+    let grads = [(); 3].map(|_| gpu.storage(bank));
+    let trainable = GroupedBankGrads { gate_up: Some(&grads[0]), up: Some(&grads[1]), down: Some(&grads[2]) };
+    let route = |rows: u32, seed: u64| {
+        let s = measure_shape(rows, experts);
+        let x = random_buffer(gpu, rows as u64 * d, seed);
+        let logits = gpu.storage_init("logits", &data::rng::Lcg::new(seed ^ 7).vec_scaled((rows * experts) as usize, 2.0));
+        let gate = gpu.storage((rows * experts) as u64);
+        gpu.submit(&[], &[router_fwd(gpu, &ids.moe, &s, &logits, &gate, true, 1.0)]);
+        (x, gate)
+    };
+    let (x, gate) = route(MEASURE_TOKENS, 100 + rank as u64);
+    let d_out = random_buffer(gpu, MEASURE_TOKENS as u64 * d, 200 + rank as u64);
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let ms = |t: Duration| t.as_secs_f64() * 1e3;
+    let mut doc = json!({ "rank": rank });
+    let banks = LocalBanks { gate_up: &gw, up: Some(&uw), down: &dw };
+    let scratch = GroupedExpertScratch::new_for(gpu, &shape, &spec);
+    let sb = GroupedExpertBwdScratch::new_for(gpu, &shape, &spec);
+    let out = gpu.storage(MEASURE_TOKENS as u64 * d);
+    let (d_x, d_gate) = (gpu.storage(MEASURE_TOKENS as u64 * d), gpu.storage((MEASURE_TOKENS * experts) as u64));
+    let group = ExpertGroup { collective: &job, rank };
+    for (key, payload) in [("f32", EpPayload::F32), ("bf16", EpPayload::Bf16)] {
+        let options = EpOptions { payload, timed: false };
+        let (_, saved) = moe_ep_fwd_train(gpu, &ids.grouped, &ids.ep, (&spec, &ids.glu), group, &shape, &x, &gate, banks, &scratch, options, &out).unwrap_or_else(|e| fail(rank, e));
+        for (variant, grads) in [("frozen", GroupedBankGrads::default()), ("trainable", trainable)] {
+            let run = |timed: bool| {
+                let options = EpOptions { payload, timed };
+                moe_ep_bwd(gpu, &ids.grouped, &ids.bwd, &ids.ep, (&spec, &ids.glu), group, &shape, &gate, &d_out, banks, &grads, &scratch, &saved, &sb, options, Some(&d_gate), &d_x, false)
+                    .unwrap_or_else(|e| fail(rank, e))
+            };
+            run(false);
+            let mut total = Vec::new();
+            for _ in 0..3 {
+                let started = Instant::now();
+                run(false);
+                let _ = gpu.read(&d_x, 1);
+                total.push(ms(started.elapsed()));
+            }
+            let phases: Vec<model::moe::ep::EpPhases> = (0..3).map(|_| run(true).phases.unwrap()).collect();
+            let phase = |f: fn(&model::moe::ep::EpPhases) -> Duration| median(phases.iter().map(|p| ms(f(p))).collect());
+            doc[key][variant] = json!({
+                "bwd_ms": median(total),
+                "route_ms": phase(|p| p.route),
+                "dispatch_ms": phase(|p| p.dispatch),
+                "experts_ms": phase(|p| p.experts),
+                "combine_ms": phase(|p| p.combine),
+            });
+        }
+    }
+    pollster::block_on(job.settle_device(rank, gpu)).unwrap_or_else(|e| fail(rank, e));
+    if rank == 0 {
+        // One card: the four shards' banks one after another over the pairs routed into each, as the forward's
+        // baseline (one bank of 384 experts is past the 32-bit index, knowledge #640); each shard's forward runs once,
+        // untimed, to leave its saved state, and the backward of every shard is timed. The routing and the token-side
+        // combine backward and sum are left out, which favours the card.
+        for (key, rows) in [("one_card_4096", MEASURE_TOKENS), ("one_card_global_batch", MEASURE_TOKENS * world as u32)] {
+            let x_host = data::rng::Lcg::new(900 + rows as u64).vec_scaled((rows as u64 * d) as usize, 1.0);
+            let (_, gate) = route(rows, 900 + rows as u64);
+            let full = gpu.read(&gate, (rows * experts) as usize);
+            let shards: Vec<_> = (0..world)
+                .map(|q| {
+                    let lo = q * el as usize;
+                    let (mut xs, mut gs) = (Vec::new(), Vec::new());
+                    for (t, row) in full.chunks(experts as usize).enumerate() {
+                        for (j, &w) in row[lo..lo + el as usize].iter().enumerate() {
+                            if w > 0.0 {
+                                xs.extend_from_slice(&x_host[t * d as usize..(t + 1) * d as usize]);
+                                let mut one = vec![0f32; el as usize];
+                                one[j] = w;
+                                gs.extend(one);
+                            }
+                        }
+                    }
+                    let pairs = (gs.len() / el as usize) as u32;
+                    let s = model::moe::MoeShape { rows: pairs, d_model: shape.d_model, moe_ff: shape.moe_ff, n_experts: el, top_k: 1 };
+                    let (xq, gq) = (gpu.storage_init("pairs", &xs), gpu.storage_init("gate_q", &gs));
+                    let scratch = GroupedExpertScratch::new_for(gpu, &s, &spec);
+                    let out = gpu.storage(pairs as u64 * d);
+                    gpu.submit(&[], &expert_fwd_grouped_glu(gpu, &ids.grouped, (&spec, &ids.glu), &s, &xq, &gq, &gw, Some(&uw), &dw, &scratch, &out));
+                    let dy = random_buffer(gpu, pairs as u64 * d, 300 + q as u64);
+                    (s, gq, scratch, dy, out)
+                })
+                .collect();
+            let widest = shards.iter().map(|(s, ..)| s.rows).max().unwrap();
+            let sb = GroupedExpertBwdScratch::new_for(gpu, &model::moe::MoeShape { rows: widest, ..shards[0].0 }, &spec);
+            let dx = gpu.storage(widest as u64 * d);
+            let dg = gpu.storage(widest as u64 * el as u64);
+            for (variant, grads) in [("frozen", GroupedBankGrads::default()), ("trainable", trainable)] {
+                let layer = || {
+                    for (s, gq, scratch, dy, _) in &shards {
+                        let steps = expert_bwd_grouped_glu(gpu, &ids.bwd, (&spec, &ids.glu), s, gq, dy, (&gw, Some(&uw), &dw), &grads, scratch, &sb, Some(&dg), &dx, false);
+                        gpu.submit(&[], &steps);
+                    }
+                    let _ = gpu.read(&dx, 1);
+                };
+                layer();
+                let mut times = Vec::new();
+                for _ in 0..3 {
+                    let started = Instant::now();
+                    layer();
+                    times.push(ms(started.elapsed()));
+                }
+                doc[key][variant] = json!(median(times));
+            }
+        }
+    }
+    doc
+}
+
 // ---- the rank process ----------------------------------------------------------------------------------------
 
 fn bf16_words(values: &[f32]) -> Vec<u32> {
@@ -739,6 +967,8 @@ fn rank_process() {
         "measure" => measure_rank(rank, &ctx, &gpu),
         "moe_ep" => moe_ep_rank(rank, &ctx, &gpu),
         "moe_ep_measure" => moe_ep_measure_rank(rank, &ctx, &gpu),
+        "moe_ep_bwd" => moe_ep_bwd_rank(rank, &ctx, &gpu),
+        "moe_ep_bwd_measure" => moe_ep_bwd_measure_rank(rank, &ctx, &gpu),
         "quit" | "survive" | "survive-read" => {
             let job = ctx.job_collective().unwrap_or_else(|e| fail(rank, e));
             let buf = gpu.storage(N as u64);
