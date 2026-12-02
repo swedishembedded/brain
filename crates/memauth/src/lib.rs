@@ -364,10 +364,23 @@ impl HostProbe {
                 let (_, controllers, path) = (f.next()?, f.next()?, f.next()?);
                 controllers.split(',').any(|c| c == "memory").then_some(path)
             })?;
-            let base = format!("{}/memory{}", self.cgroup_root, rel);
-            let read = |file: &str| -> Option<u64> { std::fs::read_to_string(format!("{base}/{file}")).ok()?.trim().parse().ok() };
-            let limit = read("memory.limit_in_bytes").filter(|&l| l < (1u64 << 62))?;
-            return Some(limit.saturating_sub(read("memory.usage_in_bytes")?));
+            // the group's own limit is often unlimited under a limited ancestor (Slurm limits the job, not its step's
+            // task group): the headroom is the least over the group and every ancestor that sets one
+            let mut path = rel.trim_end_matches('/').to_string();
+            let mut least: Option<u64> = None;
+            loop {
+                let base = format!("{}/memory{}", self.cgroup_root, path);
+                let read = |file: &str| -> Option<u64> { std::fs::read_to_string(format!("{base}/{file}")).ok()?.trim().parse().ok() };
+                if let (Some(limit), Some(usage)) = (read("memory.limit_in_bytes").filter(|&l| l < (1u64 << 62)), read("memory.usage_in_bytes")) {
+                    let room = limit.saturating_sub(usage);
+                    least = Some(least.map_or(room, |l| l.min(room)));
+                }
+                match path.rfind('/') {
+                    Some(i) if !path.is_empty() => path.truncate(i),
+                    _ => break,
+                }
+            }
+            return least;
         };
         let base = format!("{}{}", self.cgroup_root, rel);
         let read_limit = |file: &str| -> Option<u64> {
@@ -865,8 +878,14 @@ MemAvailable:   508559360 kB
         std::fs::write(cgdir.join("memory.usage_in_bytes"), "23426619392\n").unwrap();
         let probe = HostProbe::new(HOST_POOL).with_roots(meminfo.to_str().unwrap(), procself.to_str().unwrap(), dir.join("sys-fs-cgroup").to_str().unwrap());
         assert_eq!(probe.available(HOST_POOL), 100_000_000_000, "the job's limit less its usage, not the node's MemAvailable");
-        // an unlimited v1 group (the page-rounded i64::MAX) adds no limit
+        // an unlimited group under a limited ancestor (Slurm limits the job, not the step's task group): the ancestor's
         std::fs::write(cgdir.join("memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
+        let job = dir.join("sys-fs-cgroup/memory/slurm/uid_1/job_2");
+        std::fs::write(job.join("memory.limit_in_bytes"), "123426619392\n").unwrap();
+        std::fs::write(job.join("memory.usage_in_bytes"), "33426619392\n").unwrap();
+        assert_eq!(probe.available(HOST_POOL), 90_000_000_000, "the job's limit, set on an ancestor of the task's group");
+        // no group on the path sets a limit: no limit
+        std::fs::write(job.join("memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
         assert_eq!(probe.available(HOST_POOL), 508_559_360 * 1024);
         std::fs::remove_dir_all(&dir).ok();
     }
