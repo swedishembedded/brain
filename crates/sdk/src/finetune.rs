@@ -108,6 +108,7 @@ pub struct ChatFineTune {
     replay_share: Option<f32>,
     weighted_replay: Vec<(PathBuf, f32)>,
     grad_accum: u32,
+    micro_batch_rows: Option<u32>,
     strict_updates: bool,
     continue_from: Option<PathBuf>,
     out_dir: Option<PathBuf>,
@@ -291,18 +292,20 @@ impl ChatFamily {
     /// (`qwen3::footprint::lora_training_demands`, held to the device's allocation accounting by that crate's
     /// `lora_footprint` test), the base at its tier and the activation rate calibrated on the 27B otherwise.
     /// `flash` is whether the device runs the flash attention kernels (a card does; the CPU backend does not).
-    fn step_demands(&self, open: &Path, params: u64, layers: u64, width: u64, block: u32, rank: u32, flash: bool) -> Result<Vec<model::memplan::Demand>> {
+    /// The step's micro-batch holds `rows` rows of `block` tokens.
+    #[allow(clippy::too_many_arguments)]
+    fn step_demands(&self, open: &Path, params: u64, layers: u64, width: u64, block: u32, rows: u32, rank: u32, flash: bool) -> Result<Vec<model::memplan::Demand>> {
         use model::memplan::{Category, Demand};
         match self {
             ChatFamily::Qwen3(dtype) => {
                 let targets = qwen3::finetune::LORA_TARGETS.iter().map(|t| t.to_string()).collect();
                 let cfg = qwen3::QwenConfig { lora: Some(qwen3::LoraCfg::new(rank, 2.0 * rank as f32, targets)), ..qwen3::checkpoint_config(utf8(open)?).map_err(Error::Backend)? };
                 // The qwen3 LoRA trainer recomputes every layer from fp32 boundaries (`qwen3::finetune::build_trainer`).
-                qwen3::footprint::lora_training_demands(&cfg, *dtype, 1, block, model::saved::SavedPolicy::Recompute, flash).map_err(Error::Backend)
+                qwen3::footprint::lora_training_demands(&cfg, *dtype, rows, block, model::saved::SavedPolicy::Recompute, flash).map_err(Error::Backend)
             }
             ChatFamily::Qwen35(_) | ChatFamily::Chat(..) => Ok(vec![
                 Demand::fixed(Category::Weights, "frozen base", self.base_bytes(params)),
-                Demand::fixed(Category::Activations, format!("{block}-token row (calibrated rate)"), activation_bytes(block, layers, width)),
+                Demand::fixed(Category::Activations, format!("{rows} x {block}-token row (calibrated rate)"), u64::from(rows) * activation_bytes(block, layers, width)),
             ]),
         }
     }
@@ -311,7 +314,26 @@ impl ChatFamily {
     /// to each tier's base bytes.
     #[allow(clippy::too_many_arguments)]
     fn row_bytes(&self, open: &Path, params: u64, layers: u64, width: u64, block: u32, rank: u32, flash: bool) -> Result<u64> {
-        Ok(model::memplan::device_total(&self.step_demands(open, params, layers, width, block, rank, flash)?).saturating_sub(self.base_bytes(params)))
+        Ok(model::memplan::device_total(&self.step_demands(open, params, layers, width, block, 1, rank, flash)?).saturating_sub(self.base_bytes(params)))
+    }
+
+    /// The most rows, up to `cap`, a micro-batch of `block`-token rows can hold beside the base on `cards` (the
+    /// selected cards' memory in bytes; a family trained on one card is held to the largest, a pipelined one to
+    /// all together), by the same planner that sizes the base's tier. `1` when not even that is modelled to fit: the
+    /// run then fails or succeeds as it did before micro-batches held more than a row.
+    #[allow(clippy::too_many_arguments)]
+    fn rows_that_fit(&self, open: &Path, params: u64, layers: u64, width: u64, block: u32, rank: u32, cards: &[u64], cap: u32) -> u32 {
+        // A long row of a `qwen35` base takes its long-sequence settings (segmented Gated-DeltaNet layers, a bf16
+        // residual stream) at a batch of one only: more rows would be another arithmetic, not another layout.
+        if matches!(self, ChatFamily::Qwen35(_)) && block >= qwen35::finetune::LONG_SEQ_TOKENS {
+            return 1;
+        }
+        let largest = cards.iter().copied().max();
+        let room = if matches!(self, ChatFamily::Qwen35(_)) { largest.unwrap_or(0) } else { cards.iter().sum() };
+        let fits = |rows: u32| {
+            self.step_demands(open, params, layers, width, block, rows, rank, true).is_ok_and(|demands| model::memplan::train_reservation(model::memplan::device_total(&demands), largest) <= room)
+        };
+        model::memplan::largest_fitting(1, cap, fits).unwrap_or(1)
     }
 
     /// `(parameters, layers, model width)` of the checkpoint at `open`, what the tier choice sizes a base by; `None`
@@ -584,6 +606,20 @@ impl ChatFineTune {
         Ok(Located { model_dir, base_id, arch, open })
     }
 
+    /// How this run lays its step out in micro-batches over `block`-token rows ([`crate::micro_batch`]): the rows
+    /// asked for, else the most that fit `cards` within the token budget. `family` holds the base at the tier the
+    /// run trains it at.
+    fn micro_batches(&self, family: &ChatFamily, open: &Path, block: u32, rank: u32, cards: &[u64]) -> Result<crate::micro_batch::StepLayout> {
+        let fit = match (cards.is_empty(), family.base_shape(open)?) {
+            (false, Some((params, layers, width))) => family.rows_that_fit(open, params, layers, width, block, rank, cards, crate::micro_batch::token_budget_rows(block)),
+            _ => 1,
+        };
+        match self.stream {
+            Some(_) => Ok(crate::micro_batch::StepLayout { rows: crate::micro_batch::stream_rows("ChatFineTune", self.micro_batch_rows, fit)?, micro_batches: 1 }),
+            None => crate::micro_batch::step_layout("ChatFineTune", self.grad_accum, self.micro_batch_rows, fit),
+        }
+    }
+
     /// What this run needs on a card with `card_bytes` of memory (`None`: a host-tier run, whose base is
     /// the exact tier unless one is named) when its training rows are at most `block` tokens: the figure
     /// a scheduler reserves before the run is placed. It reads the checkpoint's headers only.
@@ -610,7 +646,9 @@ impl ChatFineTune {
             (false, None) => (family.with_tier(BaseTierChoice::F32), "no accelerator: the fp32 reference tier".to_string()),
             (true, _) => (family, "asked for".to_string()),
         };
-        let demands = family.step_demands(&located.open, params, layers, width, block, rank, card_bytes.is_some())?;
+        let cards: Vec<u64> = card_bytes.into_iter().collect();
+        let layout = self.micro_batches(&family, &located.open, block, rank, &cards)?;
+        let demands = family.step_demands(&located.open, params, layers, width, block, layout.rows, rank, card_bytes.is_some())?;
         let device_bytes = model::memplan::train_reservation(model::memplan::device_total(&demands), card_bytes);
         let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
         let cache = card_bytes.map_or(0, gpu_core::runtime::block_cache_cap);
@@ -644,6 +682,7 @@ impl ChatFineTune {
             replay_share: None,
             weighted_replay: Vec::new(),
             grad_accum: 1,
+            micro_batch_rows: None,
             strict_updates: false,
             stages: 0,
             native_sparse: None,
@@ -847,8 +886,24 @@ impl ChatFineTune {
         self
     }
 
-    pub fn grad_accum(mut self, micro_batches: u32) -> Self {
-        self.grad_accum = micro_batches;
+    /// Records averaged into one optimiser step (default 1).
+    pub fn grad_accum(mut self, records: u32) -> Self {
+        self.grad_accum = records;
+        self
+    }
+
+    /// Records a micro-batch holds: the step's [`Self::grad_accum`] records are trained this many at a time, one per
+    /// row of the trainer's batch, so the model's matrix products see their tokens together instead of one record's.
+    /// Each record trains exactly as it does alone (a row attends only to itself, shorter rows are masked up to the
+    /// longest of their micro-batch, and the step's loss, gradient and statistics are normalised over the same
+    /// records); only the order the fp32 sums are taken in differs. Must divide `grad_accum`. A micro-batch costs
+    /// its rows' activations in memory.
+    ///
+    /// Unset, a run on a card holds the most records that fit it within a token budget and still cut the step into
+    /// whole micro-batches; a run on no card trains one record at a time. A rollout stream's micro-batches are cut
+    /// from the records of its step, which the stream sizes by tokens.
+    pub fn micro_batch_rows(mut self, rows: u32) -> Self {
+        self.micro_batch_rows = Some(rows);
         self
     }
 
@@ -1368,10 +1423,10 @@ impl ChatFineTune {
         let ran_on = crate::data_parallel::place_rank("ChatFineTune", self.parallel.as_ref(), self.seed, &selected_gpus)?;
         let explicit = self.bf16_base || self.int8_base || self.nf4_base || self.f32_base || self.base_format.is_some();
         let shape = if explicit { None } else { family.base_shape(&open)? };
+        let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| selected_gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
         let (family, base_tier_reason) = if explicit {
             (family, "asked for".to_string())
         } else if let Some((params, layers, width)) = shape {
-            let cards: Vec<u64> = gpu_core::devices::gpus().iter().filter(|d| selected_gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).collect();
             let native = !cards.is_empty() && gpu_core::Gpu::new(&[]).caps().arch.compute_capability.is_some_and(|cc| cc >= gpu_core::select::I8_MMA_MIN_CC);
             let row = family.with_tier(BaseTierChoice::Bf16).row_bytes(&open, params, layers, width, block, rank, !cards.is_empty())?;
             let (choice, reason) = choose_base_tier(matches!(family, ChatFamily::Qwen35(_)), native, params, row, block, family.quantised_base_bytes(params), &cards).map_err(Error::Backend)?;
@@ -1392,8 +1447,10 @@ impl ChatFineTune {
         }
         let state_path = self.saved_state().expect("the out directory is set");
         let seed = resolve_seed(self.seed, Some(&state_path))?;
+        let layout = self.micro_batches(&family, &open, block, rank, &cards)?;
         let requested = model::FitOpts {
-            grad_accum: self.grad_accum,
+            batch_size: layout.rows,
+            grad_accum: layout.micro_batches,
             strict_updates: self.strict_updates,
             sharding: self.parallel.as_ref().map_or(model::zero::Sharding::Replicated, crate::DataParallel::sharding),
             eval_interval: self.eval_every,

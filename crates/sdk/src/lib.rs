@@ -174,6 +174,8 @@ mod data_parallel;
 #[cfg(feature = "study")]
 mod finetune;
 #[cfg(feature = "study")]
+mod micro_batch;
+#[cfg(feature = "study")]
 mod rollout_stream;
 #[cfg(feature = "study")]
 pub use rollout_stream::{RolloutStream, RolloutStreamSpec, StreamRefusal, MAX_STREAM_RECORDS, OPEN_ENDED_STREAM_STEPS, STREAM_MAX_WARMUP};

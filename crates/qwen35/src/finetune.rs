@@ -183,8 +183,9 @@ fn step_progress_control<'a>(cb: &'a mut dyn FnMut(&model::StepReport) -> bool) 
 }
 
 /// Micro-step size, in tokens, above which a streamed-base run switches to the
-/// long-sequence settings (measured to fit a 27B step: knowledge 233).
-const LONG_SEQ_TOKENS: u32 = 2048;
+/// long-sequence settings (measured to fit a 27B step: knowledge 233). They need a batch of one, and a wider batch
+/// trains the row without them.
+pub const LONG_SEQ_TOKENS: u32 = 2048;
 /// Tokens per micro-step a batch wider than one may hold.
 const LONG_STEP_TOKENS: u32 = 8192;
 /// Gated-DeltaNet segment length and MLP token-chunk size of the long-sequence

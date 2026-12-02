@@ -21,6 +21,7 @@ mod common;
 
 mod audio_clip;
 mod chat_finetune;
+mod chat_finetune_micro_batches;
 mod chat_finetune_policy_gradient;
 mod chat_finetune_policy_gradient_archs;
 mod chat_finetune_score_centred;

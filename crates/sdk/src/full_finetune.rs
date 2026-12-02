@@ -86,6 +86,7 @@ pub struct ChatFullFineTune {
     replay_share: Option<f32>,
     weighted_replay: Vec<(PathBuf, f32)>,
     grad_accum: u32,
+    micro_batch_rows: Option<u32>,
     strict_updates: bool,
     exit_entropy: Option<f32>,
     stages: u32,
@@ -134,6 +135,7 @@ impl ChatFullFineTune {
             replay_share: None,
             weighted_replay: Vec::new(),
             grad_accum: 1,
+            micro_batch_rows: None,
             strict_updates: false,
             exit_entropy: None,
             stages: 0,
@@ -280,9 +282,27 @@ impl ChatFullFineTune {
         self
     }
 
-    pub fn grad_accum(mut self, micro_batches: u32) -> Self {
-        self.grad_accum = micro_batches;
+    /// Records averaged into one optimiser step (default 1).
+    pub fn grad_accum(mut self, records: u32) -> Self {
+        self.grad_accum = records;
         self
+    }
+
+    /// Records a micro-batch holds (default 1): the step's [`Self::grad_accum`] records are trained this many at a
+    /// time, each exactly as alone ([`crate::ChatFineTune::micro_batch_rows`]), at the cost of this many rows of
+    /// activation memory on top of the whole model's, which [`Self::footprint`] counts. Must divide `grad_accum`.
+    pub fn micro_batch_rows(mut self, rows: u32) -> Self {
+        self.micro_batch_rows = Some(rows);
+        self
+    }
+
+    /// How a step's records are laid out in micro-batches: the rows asked for, else one record at a time (the
+    /// activations of a full fine-tune are sized beside the whole model, which no default here second-guesses).
+    fn layout(&self) -> Result<crate::micro_batch::StepLayout> {
+        match self.stream {
+            Some(_) => Ok(crate::micro_batch::StepLayout { rows: crate::micro_batch::stream_rows("ChatFullFineTune", self.micro_batch_rows, 1)?, micro_batches: 1 }),
+            None => crate::micro_batch::step_layout("ChatFullFineTune", self.grad_accum, self.micro_batch_rows, 1),
+        }
     }
 
     /// Cut the model into exactly this many pipeline stages (default 0: one stage when a device holds it, else the
@@ -429,7 +449,8 @@ impl ChatFullFineTune {
         let chat = chat_entry(self.arch_of(&model_dir))?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
         let (footprint, _) = full_footprint(&open, block, true)?;
-        let (modelled, terms) = rank_card_bytes(&footprint.trainable, footprint.activation_bytes, sharding, world, &self.run_precision()?)?;
+        let activation_bytes = footprint.activation_bytes * u64::from(self.layout()?.rows);
+        let (modelled, terms) = rank_card_bytes(&footprint.trainable, activation_bytes, sharding, world, &self.run_precision()?)?;
         let device_bytes = model::memplan::train_reservation(modelled, None);
         let reason = match sharding {
             Sharding::Replicated => "full fine-tune: fp32 weights and gradients on the card, AdamW moments and master weights in host memory".to_string(),
@@ -438,7 +459,7 @@ impl ChatFullFineTune {
         };
         Ok(crate::TrainFootprint {
             device_bytes,
-            breakdown: format!("{terms} + activations {:.2} GiB + {}% margin + {:.2} GiB device context = {:.2} GiB", gib(footprint.activation_bytes), model::memplan::TRAIN_MARGIN_PERCENT, gib(model::memplan::TRAIN_DEVICE_CONTEXT_BYTES), gib(device_bytes)),
+            breakdown: format!("{terms} + activations {:.2} GiB + {}% margin + {:.2} GiB device context = {:.2} GiB", gib(activation_bytes), model::memplan::TRAIN_MARGIN_PERCENT, gib(model::memplan::TRAIN_DEVICE_CONTEXT_BYTES), gib(device_bytes)),
             base_tier: "f32".to_string(),
             reason,
         })
@@ -576,7 +597,8 @@ impl ChatFullFineTune {
         let sharding = self.parallel.as_ref().map_or(model::zero::Sharding::Replicated, crate::DataParallel::sharding);
         // A parameter-sharded run builds its resident state over the group.
         let parameter_group = self.parallel.as_ref().filter(|p| p.sharding() == model::zero::Sharding::Parameters).map(crate::DataParallel::shard_group);
-        let requested = model::FitOpts { grad_accum: self.grad_accum, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
+        let layout = self.layout()?;
+        let requested = model::FitOpts { batch_size: layout.rows, grad_accum: layout.micro_batches, strict_updates: self.strict_updates, sharding, parameter_group, weight_decay: self.weight_decay, precision, stages: self.stages, native_sparse: self.native_sparse, exit_entropy, ..fit_opts(self.steps, block, self.lr, seed) };
         let requested = match self.stream {
             Some(_) => {
                 let open_ended = self.steps >= crate::rollout_stream::OPEN_ENDED_STREAM_STEPS;
