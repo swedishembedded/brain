@@ -488,8 +488,6 @@ crates/rrdbnet/tests/it/parity.rs	BRAIN_ESRGAN
 crates/rrdbnet/tests/it/parity.rs	BRAIN_TESTDATA
 crates/runtime/src/tts.rs	BRAIN_QWEN3TTS_CKPT
 crates/runtime/src/tts.rs	BRAIN_QWEN3TTS_WEIGHTS
-crates/s3dit/src/bin/zimage_bench.rs	BRAIN_S3DIT_DIT
-crates/s3dit/src/bin/zimage_bench.rs	BRAIN_S3DIT_LAYERS
 crates/s3dit/tests/it/gguf_import_real.rs	BRAIN_S3DIT_GGUF
 crates/s3dit/tests/it/gguf_import_real.rs	BRAIN_S3DIT_GGUF_OUT
 crates/s3dit/tests/it/int8_matmul.rs	BRAIN_INT8_TEST

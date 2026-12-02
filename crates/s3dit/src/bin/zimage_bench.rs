@@ -7,8 +7,11 @@
 //! (the CPU backend) the utilisation prints `-`.
 //!
 //! Usage:
-//!   BRAIN_S3DIT_DIT=<z_image_turbo_bf16.safetensors> \
-//!     zimage_bench <cpu|gpu> [h w cap_len reps]
+//!   zimage_bench <cpu|gpu> [h w cap_len reps] --dit <z_image_turbo_bf16.safetensors> [--layers N]
+//!   zimage_bench train [h w cap_len reps] [--layers N]
+//!
+//! `--layers N` runs a layer-reduced model (fits one 24 GB card for
+//! single-GPU profiling; extrapolate ms to the full 30 layers).
 //!
 //! (Full 6B fp32 exceeds a single 24 GB P40, so `gpu` here is for sizes/configs
 //! that fit one card; the 2-GPU sharded path is `zimage-shard`.)
@@ -42,8 +45,27 @@ fn forward_gflop(cfg: &ZImageConfig, n_img: u64, ncap: u64) -> f64 {
     2.0 * mac as f64 / 1e9 // FLOP = 2·MAC
 }
 
+/// Removes `name value` from `args` and returns the value, leaving the
+/// positional arguments where they were.
+fn take_option(args: &mut Vec<String>, name: &str) -> Option<String> {
+    let at = args.iter().position(|a| a == name)?;
+    let value = args.get(at + 1).cloned().unwrap_or_else(|| {
+        eprintln!("zimage_bench: {name} needs a value");
+        std::process::exit(2);
+    });
+    args.drain(at..=at + 1);
+    Some(value)
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let dit_option = take_option(&mut args, "--dit");
+    let layers: Option<u32> = take_option(&mut args, "--layers").map(|n| {
+        n.parse().unwrap_or_else(|_| {
+            eprintln!("zimage_bench: --layers wants a layer count, got {n:?}");
+            std::process::exit(2);
+        })
+    });
     let device = args.get(1).map(|s| s.as_str()).unwrap_or("cpu");
 
     // `probe`: allocate ~Ngb GB on the ambient card (registry-resolved:
@@ -92,7 +114,7 @@ fn main() {
         let cap_len: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(64);
         let reps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(8);
         let mut cfg = ZImageConfig::turbo();
-        if let Ok(n) = std::env::var("BRAIN_S3DIT_LAYERS").and_then(|n| n.parse::<u32>().map_err(|_| std::env::VarError::NotPresent)) {
+        if let Some(n) = layers {
             cfg.n_layers = n;
         }
         let (dim, hidden) = (cfg.dim as usize, (cfg.dim * 8 / 3) as usize);
@@ -172,21 +194,15 @@ fn main() {
     let cap_len: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(32);
     let reps: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(3);
 
-    let dit_path = match std::env::var("BRAIN_S3DIT_DIT") {
-        Ok(p) if !p.is_empty() => p,
-        _ => {
-            eprintln!("set BRAIN_S3DIT_DIT to the z_image_turbo_bf16 safetensors");
-            std::process::exit(1);
-        }
+    let Some(dit_path) = dit_option else {
+        eprintln!("pass --dit <z_image_turbo_bf16.safetensors>");
+        std::process::exit(1);
     };
 
     let mut cfg = ZImageConfig::turbo();
-    // Optional: run a layer-reduced model (fits one 24 GB card for single-GPU
-    // profiling; extrapolate ms to the full 30 layers). Uses real layer weights.
-    if let Ok(n) = std::env::var("BRAIN_S3DIT_LAYERS") {
-        if let Ok(n) = n.parse::<u32>() {
-            cfg.n_layers = n;
-        }
+    // Uses real layer weights.
+    if let Some(n) = layers {
+        cfg.n_layers = n;
     }
     let ps = cfg.patch_size;
     let (f, ft, ht, wt) = (1u32, 1u32, h / ps, w / ps);
