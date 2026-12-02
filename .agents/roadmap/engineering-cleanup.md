@@ -233,6 +233,30 @@ independently. EC-4 is incremental, by class. EC-5 and EC-6 any time.
   - Still to do: the integration-test reads of `BRAIN_QWEN35_DIR`, `BRAIN_QWEN35_GGUF`, `BRAIN_FLUX2_*`,
     `BRAIN_WAN_*` and the other checkpoint variables, which move onto harness arguments with the rest of the tests.
 
+- **Test reads: the harness, done in part (the mechanism and the first conversions).** The allowlist went from 555 reads
+  to 546 (`BRAIN_TEST_DEVICE` twice, `chronos2` seven).
+  - `brain_testutil::harness` is the one test harness (the old `gpu_core::card_tests` is deleted and its 47 binaries
+    use `brain_testutil::card_tests!`). A `[[test]]` with `harness = false` takes every libtest option plus
+    `--device/--backend`, `--input NAME=PATH`, `--param NAME=VALUE`, `--models-dir`, `--testdata`; the interface and the
+    conversion recipe are in the testing rule ("Test binaries take their device and inputs as arguments").
+  - `BRAIN_TEST_DEVICE` and `configure_test_binary!` are gone (335 call sites). Unit tests (`--lib`) run on the CPU;
+    a test that needs a GPU is an integration test of a harness binary. The gates pass `-- --device`:
+    `parity-gate.sh` (`--device gpuN`), `perf-floor-gate.sh` (`--device gpuN`), `cuda-device.sh`, `forecast-parity-gate.sh`,
+    `ripple-gpu.sh`, the Makefile CPU suite; `make test/vulkan` and `make test/cuda` run every crate's harness binaries
+    through `scripts/test/cuda-matrix.py`, which names the crates that have none.
+  - Harness binaries so far: the `it` targets of `chronos2`, `gradcheck`, `flux2`, `gpu-core`, `model`, `s3dit`, `vae`,
+    `wan`, `ricursive`, `dflash2`, `qwen3`, `qwen35` and the SDK (`brain`), the three FD targets of `brain-model`, and
+    `gpu-core`'s `perf_floor`. `catalog`'s `it` uses `#[tokio::test]` and waits for a harness that runs async tests.
+  - `check-test-device-seam.sh` now forbids the retired variable by name, keeps `brain-testutil` a dev-dependency, and
+    refuses a bare `#[test]` inside a `harness = false` target (it would never run).
+  - The exemplar is `chronos2`: `--input chronos2-weights=PATH`, `--input chronos2-checkpoint=PATH`,
+    `--param context=N`, `--param horizon=N`.
+  - Still to do, one crate group at a time, by the recipe: the test reads still on the allowlist (per-crate checkpoint paths, `QWEN_TOKENIZER`
+    and the GGUF variables in `#[cfg(test)]` modules, which move into integration targets first), and the harness
+    binaries' remaining `BRAIN_TESTDATA` fallback in `brain_testutil::testdata` (kept for libtest binaries until none
+    reads it; `--testdata` is the harness form). Crates with no harness binary report `no-harness-binary` in
+    `make test/cuda`.
+
 ## EC-5 The training-records contract, published by version (S, open)
 
 - **Problem.** `crates/data/tests/fixtures/training-records/v2/` is the contract a producer of training data copies

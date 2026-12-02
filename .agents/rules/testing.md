@@ -51,7 +51,7 @@ thread with `gpu_core::with_backend` or `model::block::with_tile_budget_words`;
 candidate pins it for its own thread with `gpu_core::pin_candidate` (a guard);
 `gpu_core::force_candidate` and `clear_forced_candidates` are the CLI's, and a
 test's clear once took the bf16 form from the gdn test running beside it.
-A test opens only the cards the selection names (`BRAIN_TEST_DEVICE`, see below):
+A test opens only the cards the selection names (`--device`, see "Test binaries take their device and inputs as arguments"):
 it counts and picks them with `gpu_core::testgpu::cards`, `stage_cards` (a
 multi-card test) and `card` (one by index, refused when unselected), never
 `devices::gpus()` or a card count, which name cards that belong to someone else
@@ -267,17 +267,60 @@ D-Bus suites additionally spin up a **private** `dbus-daemon` per run
 (`dbus-daemon --session --fork --print-address --print-pid=3`) so nothing here
 ever touches the real session/system bus.
 
+### Test binaries take their device and inputs as arguments
+
+A libtest binary rejects every option it does not know, which is why a test's device and the location of a
+checkpoint used to travel in variables. The answer is `brain_testutil::harness`: an integration test target with
+`harness = false` whose root is `brain_testutil::main!();` and whose tests are marked `#[brain_testutil::test]`
+(a `#[test]` there is never run; `check-test-device-seam.sh` refuses it). It accepts every libtest option
+(filters, `--exact`, `--skip`, `--ignored`, `--include-ignored`, `--list`, `--test-threads`, `--nocapture`, `--format`,
+joined `--opt=value` forms; `cargo test` and nextest work unchanged) and adds:
+
+| Argument | Meaning |
+| --- | --- |
+| `--device D [--backend B]` | the compute the tests run on, in the CLI's grammar (`cpu`, `vulkan`, `gpu0`, `gpu:cuda`, `software`); none means the CPU. A device the host cannot give exits 2 and runs nothing |
+| `--input NAME=PATH` | a named file or directory, read with `brain_testutil::input("name")`; `require_input` skips naming the flag when absent |
+| `--param NAME=VALUE` | a named number or text, read with `brain_testutil::param("name", default)` |
+| `--models-dir DIR` | the models directory the store resolves in; `brain_testutil::stored_model("vendor/repo")` skips naming the flag when the model is absent |
+| `--testdata DIR` | the fixture tree `brain_testutil::testdata` resolves in |
+| `--no-native-kernels`, `--profile-replays N` | the CLI's kernel flags |
+
+Tests run side by side on `--test-threads` threads, output not captured. A target that lists its tests instead
+(`brain_testutil::card_tests!(a, b; host: c; ignored: d)`) runs them one after another on the card named, and reports
+a card test with no `--device` as ignored with the command line that would run it. Unit tests inside a crate
+(`cargo test --lib`) stay on libtest and run on the CPU; a test that needs a GPU or a checkpoint is an integration test
+of a harness binary. A test reads its device with `brain_testutil::device::device()` and demands a GPU with
+`device::gpu()`. The gates pass the arguments after `--`: `cargo test -p brain-gradcheck --test it -- --device
+gpu1 --backend cuda`; `make test/cuda` and `make test/vulkan` run every crate's harness binaries on a backend
+(`scripts/test/cuda-matrix.py` reports the crates that have none).
+
+**Converting a crate's tests, mechanically** (one crate or group at a time):
+
+1. `scripts/test/convert-harness.py crates/<crate> <target>` for each integration target that reads an environment
+   variable or needs a device (`--check` first). It adds the `[[test]]` entry with `harness = false`, rewrites
+   `#[test]` to `#[brain_testutil::test]` across the target's files and puts `brain_testutil::main!();` in its root; it
+   refuses `#[cfg(test)]` inside the target and a test attribute other than `#[test]` (`#[tokio::test]`), which
+   need moving by hand first.
+2. Replace each path variable read: a checkpoint or directory becomes `brain_testutil::require_input("<model>-<what>")`
+   (name it after the variable: `QWEN35_GGUF` is `qwen35-gguf`), or `stored_model("vendor/repo")` where the model is
+   the store's; a number becomes `brain_testutil::param("name", default)`. A helper that several files share lives
+   once in the target's root. Remove the variable's rows from `scripts/gates/env-reads.allow` and fix the prose that
+   named it (the flag to pass is `-- --input <name>=PATH`).
+3. Tests keep using `brain_testutil::device` and the testgpu helpers: they read what the harness published.
+4. Run `cargo test -p <crate> --test <target>` (CPU), `cargo clippy -p <crate> --all-targets -- -D warnings`, then
+   `check-env-reads.sh`, `check-test-device-seam.sh`.
+
 ### Validating GPU kernels without a GPU (software Vulkan)
 
 On a node whose cards belong to other jobs, the CPU JIT skips every
-workgroup-barrier kernel by name. `--device software` (or `BRAIN_TEST_DEVICE=software`
-for a test binary) builds on Mesa lavapipe through wgpu instead: no CUDA context,
+workgroup-barrier kernel by name. `--device software` (the CLI's flag, or a harness
+binary's) builds on Mesa lavapipe through wgpu instead: no CUDA context,
 no NVIDIA driver, no card index, and `DeviceCaps::workgroup_reductions` true.
 
 ```bash
 source ~/project/shared/containers/lavapipe/env.sh   # lavapipe ICD, CUDA_VISIBLE_DEVICES=""
-BRAIN_TEST_DEVICE=software make test/one P=brain-ricursive T=it ARGS="lsa --test-threads=1"
-BRAIN_TEST_DEVICE=software cargo test --profile fast -p brain-model --lib -- lsa paged_sparse
+make test/one P=brain-ricursive T=it ARGS="--device software lsa --test-threads=1"
+cargo test --profile fast -p brain-model --test moe_block_gradcheck -- --device software
 ```
 
 Check the `adapter: llvmpipe ... (Cpu, Vulkan)` line. lavapipe caps one storage
@@ -292,13 +335,8 @@ of them are read by production serving code - they exist only so a test can
 skip cleanly when its prerequisite isn't present, or so a benchmark can be
 tuned from the environment instead of a recompile.
 
-**Device / GPU selection for tests:**
-- `BRAIN_TEST_DEVICE` - the device a test binary runs on, in `--device[:--backend]` grammar (`cpu`, `vulkan`,
-  `gpu0:cuda`, `software`); unset is the CPU. Read only by `brain_testutil::device::device()`, which every test
-  binary takes when it loads (`brain_testutil::configure_test_binary!()` at its root) and passes to the library through
-  `gpu_core::select_compute`. A device the machine cannot give stops the binary naming it. The library reads no
-  device variable: a process nothing configured runs on the CPU, and a binary takes `--device`/`--backend`. A test
-  that needs a GPU calls `brain_testutil::device::gpu()`, which fails unless the harness named one.
+**Device / GPU selection for tests:** the device is an argument of the test binary, not a variable (the
+section above); what remains here are the hardware probes.
 - `BRAIN_NPU_DEVICE` - selects the NPU device for npu-crate tests.
 - `BRAIN_OV_PROBE`, `BRAIN_NPU_AVAILABLE` - turn on the npu-crate tests that need an OpenVINO
   runtime. With no NPU, `BRAIN_NPU_DEVICE=CPU` runs every export's parity check on OpenVINO's CPU
