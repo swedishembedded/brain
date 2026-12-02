@@ -389,6 +389,9 @@ pub(crate) fn fine_tune_settings(request: &Request, base_dir: &Path, teacher_dir
         .patience(p.patience)
         // A monitored run exports its best evaluation whether or not its patience ever runs out.
         .keep_best(p.eval_every > 0);
+    if let Some(rows) = p.micro_batch_rows {
+        ft = ft.micro_batch_rows(rows);
+    }
     if p.objective == Objective::PolicyGradient {
         ft = ft.policy_gradient(policy_gradient_config(p)?);
     }
@@ -445,6 +448,9 @@ pub(crate) fn full_tune_settings(request: &Request, base_dir: &Path, files: &Run
         .thinking(p.thinking)
         .max_block(p.max_block)
         .policy_gradient(full_policy_gradient_config(p)?);
+    if let Some(rows) = p.micro_batch_rows {
+        ft = ft.micro_batch_rows(rows);
+    }
     if let Some(arch) = &p.arch {
         ft = ft.arch(arch.as_str());
     }

@@ -104,6 +104,7 @@ fn spec_without_defaults() -> ActionSpec {
         .param(optional_f("lr", "peak learning rate", 0.0, 1.0))
         .param(optional_f("weight_decay", "AdamW weight decay on the adapter", 0.0, 1.0))
         .param(ParamSpec::new("grad_accum", ParamType::Int, "records averaged into one optimiser step").default(json!(1)).min(1.0).max(4096.0).step(1.0))
+        .param(ParamSpec::new("micro_batch_rows", ParamType::Int, "sft, policy_gradient: records a micro-batch holds, trained together with each record exactly as alone (a divisor of grad_accum; a stream's step is cut into micro-batches of this many of its records). Unset, the most that fit the card within a token budget").min(1.0).max(4096.0).step(1.0))
         .param(ParamSpec::new("strict_updates", ParamType::Bool, "abort at the first optimiser step whose loss or gradient is not finite (off: such a step is skipped, and the run aborts on the third in a row); the adapter is never updated with a non-finite value").default(json!(false)))
         .param(ParamSpec::new("seed", ParamType::Int, "seed of a fresh adapter's initialisation and the batch order (random when omitted; the report carries the one used)").min(0.0))
         .param(crate::parallel::cards_param("the run's whole footprint", "every objective but feedback"))
@@ -358,6 +359,7 @@ pub struct Params {
     pub lr: Option<f32>,
     pub weight_decay: Option<f32>,
     pub grad_accum: u32,
+    pub micro_batch_rows: Option<u32>,
     pub strict_updates: bool,
     pub seed: Option<u64>,
     pub cards: u32,
@@ -443,6 +445,9 @@ impl Request {
             crate::stream::check_request(&params, refs)?;
         } else if params.train_precision.is_some() {
             return refused("train_precision is the precision of a run over every weight, which a stream with publish_weights is; this run trains an adapter");
+        }
+        if params.micro_batch_rows.is_some() && !matches!(params.objective, Objective::Sft | Objective::PolicyGradient) {
+            return refused(&format!("micro_batch_rows lays out the records of sft and policy_gradient steps; the objective is {}", params.objective.name()));
         }
         if params.objective != Objective::Distill && params.top_k.is_some() {
             return refused(&format!("top_k configures distillation; the objective is {}", params.objective.name()));
@@ -695,6 +700,17 @@ mod tests {
         assert_eq!(r.params.cards, 1, "a run trains on one card unless it asks for more");
         let strict = request(json!({"base": "Qwen/Qwen3.8-27B-FP8", "data": json!({"train": {"digest": digest(1)}}).to_string(), "strict_updates": true}), &[]).unwrap();
         assert!(strict.params.strict_updates);
+    }
+
+    #[test]
+    fn micro_batch_rows_lay_out_the_records_of_sft_and_policy_gradient_runs_only() {
+        let data = json!({"train": {"digest": digest(1)}}).to_string();
+        let asked = |objective: &str| request(json!({"base": "a/b", "data": data, "objective": objective, "grad_accum": 8, "micro_batch_rows": 4}), &[]);
+        assert_eq!(asked("sft").unwrap().params.micro_batch_rows, Some(4));
+        assert_eq!(request(json!({"base": "a/b", "data": data}), &[]).unwrap().params.micro_batch_rows, None, "unset, the run sizes its micro-batches to the card");
+        let err = asked("preference").unwrap_err();
+        assert!(err.contains("micro_batch_rows") && err.contains("preference"), "{err}");
+        assert!(request(json!({"base": "a/b", "data": data, "micro_batch_rows": 0}), &[]).is_err(), "a micro-batch holds a record at least");
     }
 
     /// What `GET /v1/capabilities` declares for an omitted setting is what the trainer applies: each declared default

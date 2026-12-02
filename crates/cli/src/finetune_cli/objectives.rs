@@ -120,7 +120,7 @@ pub(super) fn validate(a: &Args) -> Result<(), String> {
     if a.lora.is_none() {
         return Err(format!("brain finetune: --objective {} trains an adapter; give --lora RANK", objective.name()));
     }
-    let mut unread = vec![("--weight-decay", a.weight_decay.is_some()), ("--modules-to-save", !a.modules_to_save.is_empty())];
+    let mut unread = vec![("--weight-decay", a.weight_decay.is_some()), ("--modules-to-save", !a.modules_to_save.is_empty()), ("--micro-batch-rows", a.micro_batch_rows.is_some())];
     if objective != Objective::Preference {
         unread.extend([("--held-out", a.held_out.is_some()), ("--stages", a.stages.is_some()), ("--native-sparse", a.native_sparse), ("--activations", a.activations.is_some())]);
     }

@@ -34,7 +34,12 @@ brain finetune BASE --dataset FILE --out DIR [options]
                      crash, or a lost rank of a job, costs at most N steps.
   --lr X             the peak learning rate.
   --weight-decay X   AdamW weight decay.
-  --grad-accum N     micro-batches per step.
+  --grad-accum N     records averaged into one optimiser step.
+  --micro-batch-rows N
+                     records a micro-batch holds (default: the most that fit the card, within a token budget;
+                     one without a card): the step's records are trained N at a time, each exactly as alone, so
+                     the model's matrix products see their tokens together. Must divide --grad-accum; costs N
+                     rows of activation memory.
   --strict-updates   abort at the first optimiser step whose loss or gradient is not finite (default: skip it and
                      abort on the third in a row); the weights are never updated with a non-finite value.
   --seed N           the seed of the initial adapter and the batch order (default random, reported).
@@ -157,6 +162,7 @@ struct Args {
     lr: Option<f32>,
     weight_decay: Option<f32>,
     grad_accum: Option<u32>,
+    micro_batch_rows: Option<u32>,
     strict_updates: bool,
     stages: Option<u32>,
     native_sparse: bool,
@@ -227,6 +233,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--lr" => a.lr = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--weight-decay" => a.weight_decay = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--grad-accum" => a.grad_accum = Some(number(&need(&mut i, &flag)?, &flag)?),
+            "--micro-batch-rows" => a.micro_batch_rows = Some(number(&need(&mut i, &flag)?, &flag)?),
             "--strict-updates" => a.strict_updates = true,
             "--native-sparse" => a.native_sparse = true,
             "--lsa-window-only" => a.lsa_window_only = true,
@@ -419,6 +426,9 @@ fn lora(a: &Args, rank: u32) -> brain::ChatFineTune {
     if let Some(v) = a.grad_accum {
         t = t.grad_accum(v);
     }
+    if let Some(v) = a.micro_batch_rows {
+        t = t.micro_batch_rows(v);
+    }
     t = t.strict_updates(a.strict_updates);
     if let Some(v) = a.stages {
         t = t.stages(v);
@@ -475,6 +485,9 @@ fn full(a: &Args) -> brain::ChatFullFineTune {
     }
     if let Some(v) = a.grad_accum {
         t = t.grad_accum(v);
+    }
+    if let Some(v) = a.micro_batch_rows {
+        t = t.micro_batch_rows(v);
     }
     t = t.strict_updates(a.strict_updates);
     if let Some(v) = a.stages {
@@ -818,6 +831,18 @@ mod tests {
     }
 
     #[test]
+    fn micro_batch_rows_lay_out_the_records_of_the_supervised_and_policy_gradient_objectives() {
+        let a = parse(&argv("base --lora 4 --grad-accum 8 --micro-batch-rows 4")).unwrap();
+        assert_eq!((a.grad_accum, a.micro_batch_rows), (Some(8), Some(4)));
+        assert_eq!(parse(&argv("base --lora 4 --policy-gradient --micro-batch-rows 2")).unwrap().micro_batch_rows, Some(2));
+        assert!(parse(&argv("base --lora 4 --micro-batch-rows many")).unwrap_err().contains("--micro-batch-rows"));
+        for objective in ["preference", "feedback", "distill"] {
+            let err = parse(&argv(&format!("base --lora 4 --objective {objective} --micro-batch-rows 2"))).unwrap_err();
+            assert!(err.contains("--micro-batch-rows"), "{objective}: {err}");
+        }
+    }
+
+    #[test]
     fn each_paired_objective_trains_an_adapter_and_takes_only_its_own_settings() {
         let err = |s: &str| parse(&argv(s)).unwrap_err();
         for objective in ["preference", "feedback", "distill"] {
@@ -881,7 +906,7 @@ mod tests {
 
     #[test]
     fn the_usage_names_every_flag_the_parser_takes() {
-        for flag in ["--dataset", "--out", "--lora", "--alpha", "--continue", "--adapter-id", "--arch", "--models-dir", "--steps", "--lr", "--weight-decay", "--grad-accum", "--strict-updates", "--stages", "--native-sparse", "--lsa-window", "--lsa-sink", "--lsa-top-k", "--lsa-top-p", "--lsa-cluster-block", "--lsa-window-only", "--seed", "--max-block", "--base-format", "--activations", "--no-thinking", "--train-precision", "--optimizer-state-dir", "--held-out", "--modules-to-save", "--policy-gradient", "--algorithm", "--loss-agg", "--loss-agg-length", "--truncated", "--advantage-floor", "--ratio-clip", "--kl-beta", "--behaviour", "--ratio-clip-high", "--dual-clip", "--importance", "--max-step-kl", "--max-step-grad-norm", "--numerics-gate", "--gate-max-mean-gap", "--gate-max-gap", "--gate-max-mismatch-kl", "--gate-min-sequence-ess", "--gate-max-grad-norm", "--kv-roundtrip", "--objective", "--loss", "--gamma", "--beta", "--nll-weight", "--keep-reasoning", "--desirable-weight", "--undesirable-weight", "--teacher", "--top-k"] {
+        for flag in ["--dataset", "--out", "--lora", "--alpha", "--continue", "--adapter-id", "--arch", "--models-dir", "--steps", "--lr", "--weight-decay", "--grad-accum", "--micro-batch-rows", "--strict-updates", "--stages", "--native-sparse", "--lsa-window", "--lsa-sink", "--lsa-top-k", "--lsa-top-p", "--lsa-cluster-block", "--lsa-window-only", "--seed", "--max-block", "--base-format", "--activations", "--no-thinking", "--train-precision", "--optimizer-state-dir", "--held-out", "--modules-to-save", "--policy-gradient", "--algorithm", "--loss-agg", "--loss-agg-length", "--truncated", "--advantage-floor", "--ratio-clip", "--kl-beta", "--behaviour", "--ratio-clip-high", "--dual-clip", "--importance", "--max-step-kl", "--max-step-grad-norm", "--numerics-gate", "--gate-max-mean-gap", "--gate-max-gap", "--gate-max-mismatch-kl", "--gate-min-sequence-ess", "--gate-max-grad-norm", "--kv-roundtrip", "--objective", "--loss", "--gamma", "--beta", "--nll-weight", "--keep-reasoning", "--desirable-weight", "--undesirable-weight", "--teacher", "--top-k"] {
             assert!(USAGE.contains(flag), "{flag} is parsed but absent from the usage");
         }
     }
