@@ -24,14 +24,19 @@
 //! read their buffers (a debugging and parity path; without a tap nothing else is read).
 //!
 //! Weights stream: a layer's dense parameters are read while the layer before it runs (a prefetch thread) and uploaded
-//! when the layer runs (fp8 tiles as stored, decoded on the device by `weight_decode`; bf16/f32 ones decoded on the
-//! host, in parallel), then dropped unless [`Model::set_resident_budget`] leaves room to keep them on the device, as
-//! stored (decoded again on each use). Routed experts are read when the router selects them (in parallel, each handed
-//! on as its read finishes), uploaded as stored (MXFP4), decoded on the device and run in expert order, and kept on the
-//! device across calls when [`Model::set_expert_cache`] gives them room (keyed by layer and expert, evicted by
-//! [`ExpertEviction`]). The Engram rows a call needs are read at its start, on their own thread. The decoded weights
-//! are f32: the device fp8 GEMMs (`Gpu::fp8_linear_step`) take bf16 or e4m3-group-128 activations, which the
-//! reference's fp32 activations are not.
+//! when the layer runs (fp8 tiles as stored; bf16/f32 ones decoded on the host, in parallel), then dropped unless
+//! [`Model::set_resident_budget`] leaves room to keep them on the device, as stored. Routed experts are read when the
+//! router selects them (in parallel, each handed on as its read finishes), uploaded as stored (MXFP4) and run in expert
+//! order, and kept on the device across calls when [`Model::set_expert_cache`] gives them room (keyed by layer and
+//! expert, evicted by [`ExpertEviction`]). The Engram rows a call needs are read at its start, on their own thread.
+//!
+//! Products: at a decode step (up to `model::ops::GEMV_MAX_ROWS` rows) a stored weight is read as stored by the
+//! float-read GEMV of its tier (`model::ops::stored_gemv_step`: `matmul_fp8_gemv`, `matmul_mxfp4_gemv`, or a native
+//! build of the same contract the device's tuner measured faster), which decodes the weight exactly in registers and
+//! multiplies it with the f32 activations; an f32 weight by the f32 GEMV `model::block::gemv_tier` selects. A prefill
+//! decodes a stored weight into f32 on the device (`weight_decode`, bit-equal to the host codec) for the f32 GEMM. Both
+//! are the f32 product of the exactly decoded weight, differing only in summation order. (The device fp8 GEMMs of
+//! `Gpu::fp8_linear_step` take bf16 or e4m3-group-128 activations, which the reference's fp32 activations are not.)
 //!
 //! One prefill chunk from position 0, then single-token decode steps: the reference supports nothing else (its
 //! compressor, indexer and window decode branches assume one token).
@@ -40,16 +45,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpu_core::{f, DeviceBuffer, Gpu, Step};
+use gpu_core::{f, markers, DeviceBuffer, Gpu, Step};
 use model::act_quant::{fake_quant_step, FakeQuant};
 use model::engram::{engram_gate_fwd, EngramGateShape, EngramIds, NgramHashLayout, NgramHistory};
-use model::glu::{expert_fwd_glu_weight_first, GatedAct, GluIds, GluLayout, GluScratch, GluSpec, GluWeights};
-use model::grouped_oproj::{grouped_oproj_steps, OprojScratch, OprojShape};
+use model::fp8::Fp8Format;
+use model::glu::{expert_fwd_glu_weight_first, expert_fwd_glu_weight_first_by, GatedAct, GluIds, GluLayout, GluProj, GluScratch, GluSpec, GluWeights};
+use model::grouped_oproj::{grouped_oproj_steps, grouped_oproj_steps_by, OprojScratch, OprojShape};
 use model::index_share::{CandidateRole, LayerRoles, Producer, SharedState, Slot};
 use model::kv_compress::{compressed_len, gated_pool_step};
 use model::lightning_index::{self as lix, CandidateBlocks, IndexIds, IndexerShape, Span};
 use model::mhc::{self, MhcIds, MhcShape, MixerWeights, PreGains};
-use model::moe::{router_fwd_biased, shared_expert_fwd_glu, MoeIds, MoeShape, RouterBias, RouterKind, SharedExpertIds, SharedExpertScratch};
+use model::ops::{stored_gemv_step, MicroScaled, Weight};
+use model::moe::{router_fwd_biased, shared_expert_fwd_glu, shared_expert_fwd_glu_by, MoeIds, MoeShape, RouterBias, RouterKind, SharedExpertIds, SharedExpertScratch};
 use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWindow};
 use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as AttnNumerics, SparseShape};
 
@@ -91,6 +98,7 @@ pub const KERNELS: &[(&str, &str)] = &[
     ("index_mask_fill", kernels::INDEX_MASK_FILL),
     ("index_topk_select", kernels::INDEX_TOPK_SELECT),
     ("index_topk_list", kernels::INDEX_TOPK_LIST),
+    ("matmul_gemv", kernels::MATMUL_GEMV),
 ];
 
 /// The `weight_decode` tiers the forward decodes stored weights with on the device: fp8 tiles and MXFP4.
@@ -99,11 +107,14 @@ fn decode_variants() -> [(&'static str, &'static str); 2] {
     [v(kernels::template::DecodeFormat::Fp8E4m3), v(kernels::template::DecodeFormat::Mxfp4)]
 }
 
-/// Every kernel the forward dispatches: [`KERNELS`] and the two `weight_decode` tiers (register this list on the `Gpu`
-/// the model is given).
+/// Every kernel the forward dispatches: [`KERNELS`], the two `weight_decode` tiers and the stored-format GEMVs of the two
+/// tiers at every row capacity (register this list on the `Gpu` the model is given).
 pub fn kernels() -> &'static [(&'static str, &'static str)] {
     static LIST: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| KERNELS.iter().copied().chain(decode_variants()).collect())
+    LIST.get_or_init(|| {
+        let gemvs = kernels::template::gemv_variants().into_iter().filter(|(name, _)| name.starts_with("matmul_fp8_gemv") || name.starts_with("matmul_mxfp4_gemv"));
+        KERNELS.iter().copied().chain(decode_variants()).chain(gemvs).collect()
+    })
 }
 
 /// Which numerics the forward reproduces.
@@ -121,6 +132,8 @@ pub type Tap<'a> = &'a mut dyn FnMut(&str, &[f32]);
 /// Kernel indices on the model's `Gpu`.
 struct Kern {
     matmul: usize,
+    /// `matmul_gemv`: the f32 decode-regime GEMV (one workgroup per output), where `model::block::gemv_tier` selects it.
+    gemv: usize,
     add_inplace: usize,
     rmsnorm: usize,
     copy_cols: usize,
@@ -139,13 +152,15 @@ struct Kern {
     index: IndexIds,
 }
 
-/// One layer's dense weights on the device as f32, by parameter name (plus the derived `gate.bias_sets` and
-/// `engram.gate_w`), for one call.
+/// One layer's dense weights on the device for one call: the stored form ([`ResidentLayer`]) and the f32 decodes of
+/// stored weights made for this call (by a product that reads f32 weights: the many-row products of a prefill).
 struct LayerWeights {
-    bufs: HashMap<String, DeviceBuffer>,
+    rl: Rc<ResidentLayer>,
+    decoded: RefCell<HashMap<String, DeviceBuffer>>,
 }
 
-/// A weight as stored (fp8 tiles or MXFP4) on the device, decoded into f32 by `weight_decode` where it is used.
+/// A weight as stored (fp8 tiles or MXFP4) on the device: read as stored by the decode-regime GEMV
+/// ([`model::ops::stored_gemv_step`]), or decoded into f32 by `weight_decode` for a product of many rows.
 struct DevPacked {
     fp4: bool,
     n: usize,
@@ -156,10 +171,10 @@ struct DevPacked {
     bytes: u64,
 }
 
-/// One layer's dense weights on the device in the form they are kept between calls: fp8-tile ones as stored (decoded
-/// per call), the others and the derived ones as f32.
+/// One layer's dense weights on the device in the form they are kept between calls: fp8-tile ones as stored, the others
+/// and the derived ones as f32.
 struct ResidentLayer {
-    packed: Vec<(String, DevPacked)>,
+    packed: HashMap<String, DevPacked>,
     plain: HashMap<String, DeviceBuffer>,
     bytes: u64,
 }
@@ -292,8 +307,26 @@ impl ExpertCache {
 }
 
 impl LayerWeights {
+    /// A weight held as f32 (not stored packed).
     fn w(&self, name: &str) -> &DeviceBuffer {
-        self.bufs.get(name).unwrap_or_else(|| panic!("device weight {name} not uploaded"))
+        self.rl.plain.get(name).unwrap_or_else(|| panic!("device weight {name} not uploaded as f32"))
+    }
+
+    /// A weight held as stored.
+    fn packed(&self, name: &str) -> Option<&DevPacked> {
+        self.rl.packed.get(name)
+    }
+}
+
+impl DevPacked {
+    /// The stored weight as the shared ops' [`Weight`] (fp8 E4M3 tiles with their f32 scales, or MXFP4).
+    fn weight(&self) -> Weight {
+        let (w, s, n, k) = (self.w.clone(), self.sc.clone(), self.n as u32, self.k as u32);
+        if self.fp4 {
+            Weight::Micro { w, s, n, k, kind: MicroScaled::Mxfp4, global: 1.0 }
+        } else {
+            Weight::FP8 { w, s, n, k, fmt: Fp8Format::E4M3, block: self.block as u32 }
+        }
     }
 }
 
@@ -430,13 +463,6 @@ impl Run<'_, '_> {
         self.tap_with(name, buf, 0, n, |v| v.iter().map(|x| x.to_bits() as i32 as f32).collect());
     }
 
-    /// `x [m, k] W[n, k]^T` into a new `[m, n]` buffer.
-    fn linear(&mut self, x: &DeviceBuffer, w: &DeviceBuffer, m: usize, k: usize, n: usize) -> DeviceBuffer {
-        let out = self.g.storage((m * n) as u64);
-        self.push(self.g.step(self.k.matmul, &[x, w, &out], &[m as u32, k as u32, n as u32], (m * n) as u32));
-        out
-    }
-
     fn rms(&mut self, x: &DeviceBuffer, w: &DeviceBuffer, rows: usize, d: usize, eps: f32) -> DeviceBuffer {
         let out = self.g.storage((rows * d) as u64);
         let (kind, grid) = model::block::rms_variant(self.g, self.k.rmsnorm, None, rows as u32, d as u32);
@@ -542,6 +568,7 @@ impl<'g> Model<'g> {
         let none = usize::MAX; // backward pipelines: never dispatched here
         let k = Kern {
             matmul: ki("matmul")?,
+            gemv: ki("matmul_gemv")?,
             add_inplace: ki("add_inplace")?,
             rmsnorm: ki("rmsnorm")?,
             copy_cols: ki("copy_cols")?,
@@ -726,8 +753,8 @@ impl<'g> Model<'g> {
     }
 
     /// Layer `l`'s dense weights on the device for this call: the kept copy, else `host` (read ahead) or read now,
-    /// uploaded (and kept when the budget has room); packed ones decoded into f32 on `run`.
-    fn layer_weights(&self, run: &mut Run, l: usize, host: Option<HostLayer>) -> Result<LayerWeights, String> {
+    /// uploaded as stored (and kept when the budget has room).
+    fn layer_weights(&self, l: usize, host: Option<HostLayer>) -> Result<LayerWeights, String> {
         let kept = self.resident.borrow().get(&l).cloned();
         let rl = match kept {
             Some(rl) => rl,
@@ -736,9 +763,9 @@ impl<'g> Model<'g> {
                     Some(h) => h,
                     None => fetch_layer(&self.w, &self.cfg, l, self.threads)?,
                 };
-                let packed: Vec<(String, DevPacked)> = host.packed.iter().map(|(n, p)| (n.clone(), self.upload_packed(p))).collect();
+                let packed: HashMap<String, DevPacked> = host.packed.iter().map(|(n, p)| (n.clone(), self.upload_packed(p))).collect();
                 let plain: HashMap<String, DeviceBuffer> = host.plain.iter().map(|(n, v)| (n.clone(), self.g.storage_init(n, v))).collect();
-                let bytes = packed.iter().map(|(_, p)| p.bytes).sum::<u64>() + host.plain.iter().map(|(_, v)| v.len() as u64 * 4).sum::<u64>();
+                let bytes = packed.values().map(|p| p.bytes).sum::<u64>() + host.plain.iter().map(|(_, v)| v.len() as u64 * 4).sum::<u64>();
                 let rl = Rc::new(ResidentLayer { packed, plain, bytes });
                 if self.resident_bytes() + rl.bytes <= self.budget.get() {
                     self.resident.borrow_mut().insert(l, rl.clone());
@@ -746,12 +773,54 @@ impl<'g> Model<'g> {
                 rl
             }
         };
-        let mut bufs = rl.plain.clone();
-        for (name, p) in &rl.packed {
-            let dst = self.decoded(run, p);
-            bufs.insert(name.clone(), dst);
+        Ok(LayerWeights { rl, decoded: RefCell::new(HashMap::new()) })
+    }
+
+    /// Weight `name` of `lw` as an f32 `[n, k]` buffer: held so, or the stored weight decoded on `run` (once per call).
+    fn dense(&self, run: &mut Run, lw: &LayerWeights, name: &str) -> DeviceBuffer {
+        if let Some(b) = lw.rl.plain.get(name) {
+            return b.clone();
         }
-        Ok(LayerWeights { bufs })
+        if let Some(b) = lw.decoded.borrow().get(name) {
+            return b.clone();
+        }
+        let p = lw.packed(name).unwrap_or_else(|| panic!("device weight {name} not uploaded"));
+        let b = self.decoded(run, p);
+        lw.decoded.borrow_mut().insert(name.to_string(), b.clone());
+        b
+    }
+
+    /// The decode-regime product of stored weight `p`: `y[yoff..][m, count] = x[xr0..][m, k] @ W[first..first + count]^T`
+    /// by the GEMV that reads the stored bytes ([`stored_gemv_step`]); `None` where it does not serve (many rows, a shape
+    /// or device it does not take).
+    #[allow(clippy::too_many_arguments)]
+    fn stored_product(&self, p: &DevPacked, rows: (usize, usize), x: &DeviceBuffer, xr0: usize, m: usize, y: &DeviceBuffer, yoff: usize) -> Option<Step> {
+        stored_gemv_step(self.g, &p.weight(), (rows.0 as u32, rows.1 as u32), x, xr0 as u32, m as u32, y, yoff as u64)
+    }
+
+    /// `x [m, k] @ W^T` into a new `[m, n]` buffer for layer weight `name`: a stored weight by its decode-regime GEMV where
+    /// that serves, else decoded to f32 ([`Model::dense`]); an f32 weight by the f32 GEMV where `model::block::gemv_tier`
+    /// selects it for this device and row count, else `matmul`.
+    #[allow(clippy::too_many_arguments)]
+    fn linear(&self, run: &mut Run, lw: &LayerWeights, name: &str, x: &DeviceBuffer, m: usize, k: usize, n: usize) -> DeviceBuffer {
+        let out = self.g.storage((m * n) as u64);
+        if let Some(step) = lw.packed(name).and_then(|p| self.stored_product(p, (0, n), x, 0, m, &out, 0)) {
+            run.push(step);
+            return out;
+        }
+        let w = self.dense(run, lw, name);
+        run.push(self.f32_product(&w, x, m, k, n, &out));
+        out
+    }
+
+    /// `out [m, n] = x [m, k] @ w^T` for an f32 weight: the f32 GEMV where `model::block::gemv_tier` selects it, else
+    /// `matmul`.
+    fn f32_product(&self, w: &DeviceBuffer, x: &DeviceBuffer, m: usize, k: usize, n: usize, out: &DeviceBuffer) -> Step {
+        let (kid, grid) = match model::block::gemv_tier(self.g, m as u32, n as u32) {
+            Some(grid) => (self.k.gemv, grid),
+            None => (self.k.matmul, gpu_core::Dispatch::Threads((m * n) as u32)),
+        };
+        self.g.dispatch(kid, &[x, w, out], &[m as u32, k as u32, n as u32], grid)
     }
 
     /// The Engram table rows call `hash` needs, one list per Engram layer.
@@ -777,6 +846,9 @@ impl<'g> Model<'g> {
             return Err(format!("forward: token {t} is out of range or an image token (no vision input in the text forward)"));
         }
         let g = self.g;
+        // a call allocates and drops the same scratch sizes layer after layer: hold freed blocks for reuse, since a
+        // driver free waits for the device and would keep the host from running ahead of it
+        g.hold_freed_blocks(true);
         let mut run = Run { g, k: &self.k, steps: Vec::new(), tap };
         let (d, hc) = (self.cfg.dim as usize, self.cfg.hc as usize);
         let mix = self.hc.mix() as usize;
@@ -810,11 +882,15 @@ impl<'g> Model<'g> {
             // the next streamed layer's dense weights are read while this one runs
             let mut ahead = (!kept(0)).then(|| sc.spawn(move || fetch_layer(w, cfg, 0, threads)));
             for l in 0..self.layers {
+                let _layer = markers::range(c"ds41.layer");
                 let host = ahead.take().map(|h| h.join().expect("prefetch thread")).transpose()?;
                 if l + 1 < self.layers && !kept(l + 1) {
                     ahead = Some(sc.spawn(move || fetch_layer(w, cfg, l + 1, threads)));
                 }
-                let lw = self.layer_weights(&mut run, l, host)?;
+                let lw = {
+                    let _w = markers::range(c"ds41.weights");
+                    self.layer_weights(l, host)?
+                };
                 let p = |what: &str| format!("layers.{l}.{what}");
                 if let Some(ei) = self.cfg.engram.iter().position(|e| e.layer as usize == l) {
                     if let Some(h) = engram_rows.take() {
@@ -832,7 +908,10 @@ impl<'g> Model<'g> {
                 run.tap(&p("hc_pre_attn"), &u, s * d);
                 let a = run.rms(&u, lw.w(&p("attn_norm.weight")), s, d, self.eps);
                 run.tap(&p("attn_norm.out"), &a, s * d);
-                let fo = self.attention(&mut run, &lw, l, cache, &a, s, start, &pos_buf, &mut shared_topk, &mut shared_cand)?;
+                let fo = {
+                    let _a = markers::range(c"ds41.attention");
+                    self.attention(&mut run, &lw, l, cache, &a, s, start, &pos_buf, &mut shared_topk, &mut shared_cand)?
+                };
                 let y = g.storage((s * hc * d) as u64);
                 run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &x, &amaps, &y));
                 run.tap(&p("hc_post_attn"), &y, s * hc * d);
@@ -854,6 +933,7 @@ impl<'g> Model<'g> {
             }
             Ok(())
         })?;
+        let _head = markers::range(c"ds41.head");
         let z = g.storage((s * d) as u64);
         run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &x, pre.gains(&self.hc), &z));
         run.tap(&format!("layers.{}.final_hc_pre", self.layers - 1), &z, s * d);
@@ -863,7 +943,8 @@ impl<'g> Model<'g> {
         let last = g.storage(d as u64);
         run.copy_rows(&zn, s - 1, &last, 0, 1, d);
         let vocab = self.cfg.vocab as usize;
-        let lb = run.linear(&last, &self.head, 1, d, vocab);
+        let lb = g.storage(vocab as u64);
+        run.push(self.f32_product(&self.head, &last, 1, d, vocab, &lb));
         let logits = run.read_at(&lb, 0, vocab);
         run.host("logits", &logits);
         cache.pos += s;
@@ -905,7 +986,7 @@ impl<'g> Model<'g> {
         run.host(&p("embed.out"), &e);
         let eb = run.upload("engram rows", &e);
         let eq = run.maybe_fq(&eb, s, cols * hd, self.quant())?;
-        let kv = run.linear(&eq, lw.w(&p("wkv.weight")), s, cols * hd, (hc + 1) * d);
+        let kv = self.linear(run, lw, &p("wkv.weight"), &eq, s, cols * hd, (hc + 1) * d);
         run.tap(&p("wkv.out"), &kv, s * (hc + 1) * d);
         let g = self.g;
         let shape = EngramGateShape::new(s as u32, hc as u32, d as u32, self.eps, 1e-6);
@@ -940,16 +1021,16 @@ impl<'g> Model<'g> {
         let nq = heads as usize * hd;
         // low-rank q
         let aq = run.maybe_fq(a, s, d, self.quant())?;
-        let qa = run.linear(&aq, lw.w(&p("wq_a.weight")), s, d, qr_dim);
+        let qa = self.linear(run, lw, &p("wq_a.weight"), &aq, s, d, qr_dim);
         run.tap(&p("wq_a.out"), &qa, s * qr_dim);
         let qr = run.rms(&qa, lw.w(&p("q_norm.weight")), s, qr_dim, self.eps);
         run.tap(&p("q_norm.out"), &qr, s * qr_dim);
         let qrq = run.maybe_fq(&qr, s, qr_dim, self.quant())?;
-        let q = run.linear(&qrq, lw.w(&p("wq_b.weight")), s, qr_dim, nq);
+        let q = self.linear(run, lw, &p("wq_b.weight"), &qrq, s, qr_dim, nq);
         run.tap(&p("wq_b.out"), &q, s * nq);
         run.push(rope_pairs_at_step(g, self.k.rope, &q, pos_buf, &cache.rope[ri], s as u32, qw, false));
         // window KV: this layer's own
-        let kv0 = run.linear(&aq, lw.w(&p("wkv.weight")), s, d, hd);
+        let kv0 = self.linear(run, lw, &p("wkv.weight"), &aq, s, d, hd);
         run.tap(&p("wkv.out"), &kv0, s * hd);
         let kv = run.rms(&kv0, lw.w(&p("kv_norm.weight")), s, hd, self.eps);
         run.tap(&p("kv_norm.out"), &kv, s * hd);
@@ -1027,7 +1108,32 @@ impl<'g> Model<'g> {
         let width_r = (c.o_groups * c.o_lora) as usize;
         let (oq, r, rq) = (g.storage((s * nq) as u64), g.storage((s * width_r) as u64), g.storage((s * width_r) as u64));
         let out = g.storage((s * d) as u64);
-        for st in grouped_oproj_steps(g, &o, lw.w(&p("wo_a.weight")), lw.w(&p("wo_b.weight")), &OprojScratch { oq: &oq, r: &r, rq: &rq }, &out, s as u32, oshape, self.quant())? {
+        let scratch = OprojScratch { oq: &oq, r: &r, rq: &rq };
+        let (wo_a, wo_b) = (p("wo_a.weight"), p("wo_b.weight"));
+        let (groups, rank) = (c.o_groups as usize, c.o_lora as usize);
+        // the stored weights read by their decode-regime GEMV where it serves both products (one per row and group for
+        // `wo_a`), else both decoded to f32 for the shared op's own products
+        let stored = match (lw.packed(&wo_a), lw.packed(&wo_b)) {
+            (Some(wa), Some(wb)) if self.stored_product(wa, (0, rank), &o, 0, 1, &r, 0).is_some() && self.stored_product(wb, (0, d), &r, 0, s, &out, 0).is_some() => Some((wa, wb)),
+            _ => None,
+        };
+        let steps = match stored {
+            Some((wa, wb)) => {
+                let mut a_product = |a: &DeviceBuffer, m: u32, r: &DeviceBuffer| -> Vec<Step> {
+                    (0..groups).map(|grp| {
+                        let row = m as usize * groups + grp;
+                        self.stored_product(wa, (grp * rank, rank), a, row, 1, r, row * rank).expect("wo_a's GEMV serves every group")
+                    }).collect()
+                };
+                let mut b_product = |x: &DeviceBuffer, out: &DeviceBuffer| vec![self.stored_product(wb, (0, d), x, 0, s, out, 0).expect("wo_b's GEMV serves these rows")];
+                grouped_oproj_steps_by(g, &o, &scratch, &out, s as u32, oshape, self.quant(), &mut a_product, &mut b_product)?
+            }
+            None => {
+                let (wa, wb) = (self.dense(run, lw, &wo_a), self.dense(run, lw, &wo_b));
+                grouped_oproj_steps(g, &o, &wa, &wb, &scratch, &out, s as u32, oshape, self.quant())?
+            }
+        };
+        for st in steps {
             run.push(st);
         }
         run.tap(&p("wo_b.in"), &r, s * width_r);
@@ -1045,11 +1151,11 @@ impl<'g> Model<'g> {
         let (d, hd, ihd) = (c.dim as usize, c.head_dim as usize, ish.head_dim as usize);
         let ratio = ish.ratio as usize;
         let p = |what: &str| format!("layers.{l}.attn.{what}");
-        let kvp = run.linear(a, lw.w(&p("compressor.wkv.weight")), s, d, hd);
+        let kvp = self.linear(run, lw, &p("compressor.wkv.weight"), a, s, d, hd);
         let (pooled, n) = match cache.carry[l].clone() {
             None => (kvp, s),
             Some((ck, cs)) => {
-                let gate = run.linear(a, lw.w(&p("compressor.wgate.weight")), s, d, hd);
+                let gate = self.linear(run, lw, &p("compressor.wgate.weight"), a, s, d, hd);
                 if start == 0 {
                     let groups = s / ratio;
                     let rem = s - groups * ratio;
@@ -1087,7 +1193,7 @@ impl<'g> Model<'g> {
         let cpos = run.positions(&cpos);
         let rope = &cache.rope[self.rope_of[l]];
         if self.roles.layer(l).index_keys == Producer::Own {
-            let k0 = run.linear(&latent, lw.w(&p("indexer.wk.weight")), n, hd, ihd);
+            let k0 = self.linear(run, lw, &p("indexer.wk.weight"), &latent, n, hd, ihd);
             let k1 = run.rms(&k0, lw.w(&p("indexer.k_norm.weight")), n, ihd, self.eps);
             run.push(rope_pairs_at_step(g, self.k.rope, &k1, &cpos, rope, n as u32, PairWindow::tail(1, ihd as u32, c.rope_dim), false));
             run.tap(&p("indexer.fq4_k.in"), &k1, n * ihd);
@@ -1128,13 +1234,13 @@ impl<'g> Model<'g> {
         let p = |what: &str| format!("layers.{l}.attn.{what}");
         let (ih, ihd) = (ish.heads as usize, ish.head_dim as usize);
         let qrq = run.maybe_fq(qr, s, c.q_lora as usize, self.quant())?;
-        let q = run.linear(&qrq, lw.w(&p("indexer.wq_b.weight")), s, c.q_lora as usize, ih * ihd);
+        let q = self.linear(run, lw, &p("indexer.wq_b.weight"), &qrq, s, c.q_lora as usize, ih * ihd);
         let pos: Vec<u32> = (start..start + s).map(|v| v as u32).collect();
         let pos = run.positions(&pos);
         run.push(rope_pairs_at_step(g, self.k.rope, &q, &pos, &cache.rope[self.rope_of[l]], s as u32, PairWindow::tail(ish.heads, ish.head_dim, c.rope_dim), false));
         run.tap(&p("indexer.fq4_q.in"), &q, s * ih * ihd);
         let q = run.maybe_fq(&q, s, ihd * ih, self.quant().map(|_| FakeQuant::E2m1Ue8m0x32))?;
-        let wp = run.linear(a, lw.w(&p("indexer.weights_proj.weight")), s, d, ih);
+        let wp = self.linear(run, lw, &p("indexer.weights_proj.weight"), a, s, d, ih);
         run.tap(&p("indexer.weights_proj.out"), &wp, s * ih);
         let hw = run.upload("head weights", &vec![0f32; s * ih]);
         run.push(g.step(self.k.axpy, &[&hw, &wp], &[(s * ih) as u32, f(ish.weight_scale())], (s * ih) as u32));
@@ -1203,10 +1309,14 @@ impl<'g> Model<'g> {
         run.tap(&f("gate.in"), x, s * d);
         let xq = run.maybe_fq(x, s, d, self.quant())?;
         let row_set = model::routing::upload_experts(g, &vec![0u32; s]);
-        let (logits, gate, probs) = (g.storage((s * ne) as u64), g.storage((s * ne) as u64), g.storage((s * ne) as u64));
-        run.push(g.step(k.matmul, &[x, lw.w(&f("gate.weight")), &logits], &[s as u32, d as u32, ne as u32], (s * ne) as u32));
+        let logits = self.linear(run, lw, &f("gate.weight"), x, s, d, ne);
+        let (gate, probs) = (g.storage((s * ne) as u64), g.storage((s * ne) as u64));
         run.push(router_fwd_biased(g, &k.moe, kind, &shape, &logits, RouterBias::PerRow { table: lw.w(&f("gate.bias_sets")), sets: 2, row_set: &row_set }, &gate, Some(&probs)));
-        let gate_h = run.read_at(&gate, 0, s * ne);
+        let gate_h = {
+            let _r = markers::range(c"ds41.router_readback");
+            run.read_at(&gate, 0, s * ne)
+        };
+        let _experts = markers::range(c"ds41.experts");
         run.tap(&f("gate.scores"), &probs, s * ne);
         let (mut ind, mut wts) = (Vec::new(), Vec::new());
         for r in 0..s {
@@ -1228,14 +1338,31 @@ impl<'g> Model<'g> {
         let mut chosen: Vec<usize> = ind.iter().map(|&e| e as usize).collect();
         chosen.sort_unstable();
         chosen.dedup();
-        let (d1, d3, d2) = (g.storage((ff * d) as u64), g.storage((ff * d) as u64), g.storage((d * ff) as u64));
+        // f32 decodes of the three weights, for the experts the stored GEMV does not serve (allocated on first use)
+        let decoded = std::cell::OnceCell::new();
         let run_expert = |run: &mut Run, e: usize, ws: &[DevPacked; 3]| {
-            for (p, dst) in ws.iter().zip([&d1, &d3, &d2]) {
-                run.push(self.decode_step(p, dst));
-            }
-            let gw = GluWeights { gate_w: &d1, up_w: Some(&d3), down_w: &d2, gate_off: 0, down_off: 0 };
             let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
-            for st in expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant()) {
+            // one row runs only the experts it selected, so the stored GEMV (which gates no rows) is the gated product
+            let stored = s == 1 && self.stored_product(&ws[0], (0, ff), &xq, 0, 1, &gu, 0).is_some() && self.stored_product(&ws[2], (0, d), &h, 0, 1, &eo, 0).is_some();
+            let steps = if stored {
+                let mut product = |proj: GluProj, xin: &DeviceBuffer, out: &DeviceBuffer, _k: u32, n: u32| {
+                    let p = match proj {
+                        GluProj::Gate | GluProj::GateUp => &ws[0],
+                        GluProj::Up => &ws[1],
+                        GluProj::Down => &ws[2],
+                    };
+                    self.stored_product(p, (0, n as usize), xin, 0, 1, out, 0).expect("the expert's GEMV serves one row")
+                };
+                expert_fwd_glu_weight_first_by(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &sc, &hw, &tmp, e as u32, false, self.quant(), &mut product)
+            } else {
+                let (d1, d3, d2) = decoded.get_or_init(|| (g.storage((ff * d) as u64), g.storage((ff * d) as u64), g.storage((d * ff) as u64)));
+                for (p, dst) in ws.iter().zip([d1, d3, d2]) {
+                    run.push(self.decode_step(p, dst));
+                }
+                let gw = GluWeights { gate_w: d1, up_w: Some(d3), down_w: d2, gate_off: 0, down_off: 0 };
+                expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant())
+            };
+            for st in steps {
                 run.push(st);
             }
             run.push(g.step(k.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
@@ -1278,9 +1405,33 @@ impl<'g> Model<'g> {
         if next != chosen.len() {
             return Err(format!("layer {l}: {} of {} selected experts ran", next, chosen.len()));
         }
+        drop(_experts);
+        let _shared = markers::range(c"ds41.shared_expert");
         let (out, mlp_out, unused) = (g.storage((s * d) as u64), g.storage((s * d) as u64), g.storage(s as u64));
         let scratch = SharedExpertScratch { gate_pre: &gu, up: &up, h: &h, mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
-        for st in shared_expert_fwd_glu(g, &k.shared, &k.glu, &spec, None, s as u32, d as u32, ff as u32, &xq, lw.w(&f("shared_experts.w1.weight")), lw.w(&f("shared_experts.w3.weight")), lw.w(&f("shared_experts.w2.weight")), None, &scratch, &acc, &out, self.quant()) {
+        let names = [f("shared_experts.w1.weight"), f("shared_experts.w3.weight"), f("shared_experts.w2.weight")];
+        let stored = match (lw.packed(&names[0]), lw.packed(&names[1]), lw.packed(&names[2])) {
+            (Some(w1), Some(w3), Some(w2)) if self.stored_product(w1, (0, ff), &xq, 0, s, &gu, 0).is_some() && self.stored_product(w2, (0, d), &h, 0, s, &mlp_out, 0).is_some() => Some([w1, w3, w2]),
+            _ => None,
+        };
+        let steps = match stored {
+            Some(ws) => {
+                let mut product = |proj: GluProj, xin: &DeviceBuffer, out: &DeviceBuffer, _k: u32, n: u32| {
+                    let p = match proj {
+                        GluProj::Gate | GluProj::GateUp => ws[0],
+                        GluProj::Up => ws[1],
+                        GluProj::Down => ws[2],
+                    };
+                    self.stored_product(p, (0, n as usize), xin, 0, s, out, 0).expect("the shared expert's GEMV serves these rows")
+                };
+                shared_expert_fwd_glu_by(g, &k.shared, &k.glu, &spec, s as u32, d as u32, ff as u32, &xq, &scratch, &acc, &out, self.quant(), &mut product)
+            }
+            None => {
+                let [w1, w3, w2] = names.map(|n| self.dense(run, lw, &n));
+                shared_expert_fwd_glu(g, &k.shared, &k.glu, &spec, None, s as u32, d as u32, ff as u32, &xq, &w1, &w3, &w2, None, &scratch, &acc, &out, self.quant())
+            }
+        };
+        for st in steps {
             run.push(st);
         }
         run.tap(&f("shared_experts.out"), &mlp_out, s * d);

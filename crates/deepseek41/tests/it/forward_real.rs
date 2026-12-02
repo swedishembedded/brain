@@ -443,3 +443,76 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
     parity(&r, &g, &dir, layers, true);
 }
 
+
+/// Greedy decode steps [`the_cached_decode_step_under_a_profiler`] runs before the profiled ones, so the expert cache
+/// holds most of what a step selects (as in the planned timing run's later steps).
+const PROFILE_WARM_STEPS: usize = 8;
+/// Decode steps run inside the `ds41.profile` range, each in a `ds41.decode` range.
+const PROFILE_STEPS: usize = 3;
+
+/// A profiling harness, not a gate: the whole model with the device's free memory planned as the timing run plans it
+/// (the streamed prefill's peak is the reserve), quant numerics, no taps; after the prefill and
+/// [`PROFILE_WARM_STEPS`] greedy decode steps, [`PROFILE_STEPS`] more inside an NVTX range `ds41.profile`, so Nsight
+/// Systems captures only those (`nsys profile --capture-range=nvtx --nvtx-capture=ds41.profile`); the forward's own
+/// ranges (`ds41.layer`, `ds41.weights`, `ds41.attention`, `ds41.router_readback`, `ds41.experts`,
+/// `ds41.shared_expert`, `ds41.head`) split each step.
+#[test]
+#[ignore = "a profiling harness for one GPU with the release and its goldens; run it under Nsight Systems"]
+fn the_cached_decode_step_under_a_profiler() {
+    let Some(r) = release() else { return };
+    let Some((dir, layers)) = goldens(&r, "golden/deepseek41-full") else { return };
+    let path = dir.join("quant/text.safetensors");
+    if !path.is_file() {
+        brain_testutil::skip(&format!("{}: absent (run {DUMPER})", path.display()));
+        return;
+    }
+    let taps = brain_testutil::parity::load(&path);
+    let prompt = phases(&taps).swap_remove(0).1;
+    drop(taps);
+    let g = gpu_core::testgpu::dev(kernels());
+    g.reset_memory_peak();
+    let w = Weights::open_with(&r.ckpt, &r.cfg, Reads::Direct).unwrap_or_else(|e| panic!("{e}"));
+    let model = Model::new(&g, r.cfg.clone(), w, r.vocab.clone(), Numerics::Quant, layers).unwrap_or_else(|e| panic!("{e}"));
+    let mut cache = model.cache(prompt.len() + PROFILE_WARM_STEPS + PROFILE_STEPS);
+    let t0 = Instant::now();
+    let mut logits = model.forward(&mut cache, &prompt, None).unwrap_or_else(|e| panic!("prefill: {e}"));
+    let prefill = t0.elapsed().as_secs_f64();
+    // the streamed prefill's peak is the working set the plan reserves
+    let reserve = g.memory_usage().map_or(0, |u| u.peak_live);
+    let Some(avail) = device_available(&g) else {
+        brain_testutil::skip("the device's free memory is not measurable here, so there is nothing to plan with");
+        return;
+    };
+    let room = avail.saturating_sub(reserve);
+    let dense = model.dense_resident_bytes().min(room);
+    model.set_resident_budget(dense);
+    model.set_expert_cache(room - dense, ExpertEviction::Lru);
+    println!(
+        "profile: prefill {prefill:.2} s ({:.2} s/token, streamed); reserve {:.1} GiB, layer weights {:.1} GiB, expert cache {:.1} GiB",
+        prefill / prompt.len() as f64,
+        gib(reserve),
+        gib(dense),
+        gib(room - dense)
+    );
+    let mut _profile = None;
+    for i in 0..PROFILE_WARM_STEPS + PROFILE_STEPS {
+        let profiled = i >= PROFILE_WARM_STEPS;
+        if i == PROFILE_WARM_STEPS {
+            _profile = Some(gpu_core::markers::range(c"ds41.profile"));
+        }
+        let _step = profiled.then(|| gpu_core::markers::range(c"ds41.decode"));
+        let token = model::hostmath::argmax_row(&logits) as u32;
+        model.reset_expert_cache_stats();
+        let (req0, t1) = (model.w.bytes_requested(), Instant::now());
+        logits = model.forward(&mut cache, &[token], None).unwrap_or_else(|e| panic!("decode {i}: {e}"));
+        let st = model.expert_cache_stats();
+        println!(
+            "profile: {} step {i}: {:.3} s, asked {:.2} GB, experts {} hit {} read",
+            if profiled { "profiled" } else { "warm" },
+            t1.elapsed().as_secs_f64(),
+            (model.w.bytes_requested() - req0) as f64 / 1e9,
+            st.hits,
+            st.misses
+        );
+    }
+}
