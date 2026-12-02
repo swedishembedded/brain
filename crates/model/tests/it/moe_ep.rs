@@ -224,7 +224,7 @@ pub(crate) fn expert_parallel(g: &Gpu, ids: &Ids, case: &Case, group: &dyn Colle
         &shape,
         &x,
         &gate,
-        LocalBanks { gate_up: &gw, up: Some(&uw), down: &dw },
+        LocalBanks::f32(&gw, Some(&uw), &dw),
         &scratch,
         EpOptions { payload, timed: false },
         &out,
@@ -299,7 +299,7 @@ pub(crate) fn expert_parallel_bwd(g: &Gpu, ids: &Ids, case: &Case, group: &dyn C
         g.write_f32(&d_out, &case.d_out(tokens));
     }
     let group = ExpertGroup { collective: group, rank };
-    let banks = LocalBanks { gate_up: &gw, up: Some(&uw), down: &dw };
+    let banks = LocalBanks::f32(&gw, Some(&uw), &dw);
     let options = EpOptions { payload, timed: false };
     let (_, saved) = moe_ep_fwd_train(g, &ids.grouped, &ids.ep, (&spec, &ids.glu), group, &shape, &x, &gate, banks, &scratch, options, &out).unwrap_or_else(|e| panic!("rank {rank}: {e}"));
     g.submit(&[&grads[0], &grads[1], &grads[2]], &[]);
@@ -485,7 +485,7 @@ fn a_bf16_payload_of_a_width_not_whole_16_byte_groups_is_refused() {
     let scratch = GroupedExpertScratch::new_for(&g, &shape, &spec);
     let out = g.storage((shape.rows * shape.d_model) as u64);
     let run = |payload| {
-        moe_ep_fwd(&g, &ids.grouped, &ids.ep, (&spec, &ids.glu), ExpertGroup { collective: &one, rank: 0 }, &shape, &x, &gate, LocalBanks { gate_up: &gw, up: Some(&uw), down: &dw }, &scratch, EpOptions { payload, timed: false }, &out)
+        moe_ep_fwd(&g, &ids.grouped, &ids.ep, (&spec, &ids.glu), ExpertGroup { collective: &one, rank: 0 }, &shape, &x, &gate, LocalBanks::f32(&gw, Some(&uw), &dw), &scratch, EpOptions { payload, timed: false }, &out)
     };
     let err = run(EpPayload::Bf16).unwrap_err();
     assert!(err.contains("multiple of 8"), "{err}");

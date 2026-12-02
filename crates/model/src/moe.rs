@@ -53,8 +53,19 @@ use crate::ops::MicroBank;
 
 pub mod ep;
 mod expert_lora;
+pub mod stored;
 
 pub use expert_lora::{ExpertAdapterGrads, ExpertAdapters, ExpertLora, ExpertLoraGrads, EXPERT_LORA_KERNELS};
+pub use stored::{GroupedBank, StoredBank, StoredBankCtx, StoredExpertBank};
+
+/// The three projection banks of a grouped expert pass: the gate (or fused gate/up) bank, the up bank for a separate layout,
+/// and the down bank, each f32 or held as stored ([`GroupedBank`]).
+pub type GroupedBanks<'a> = (GroupedBank<'a>, Option<GroupedBank<'a>>, GroupedBank<'a>);
+
+/// f32 banks as [`GroupedBanks`].
+fn f32_banks<'a>(banks: (&'a DeviceBuffer, Option<&'a DeviceBuffer>, &'a DeviceBuffer)) -> GroupedBanks<'a> {
+    (GroupedBank::F32(banks.0), banks.1.map(GroupedBank::F32), GroupedBank::F32(banks.2))
+}
 use expert_lora::AdaptedProjections;
 
 /// Kernel indices this module dispatches, resolved by the calling model crate
@@ -2495,7 +2506,7 @@ pub fn expert_fwd_grouped(
     out: &DeviceBuffer,
 ) -> Vec<Step> {
     assert!(!scratch.fused, "expert_fwd_grouped: SwiGLU over separate projections needs GroupedExpertScratch::new");
-    grouped_fwd(g, ids, GroupedAct::SiluMul, shape, x, gate, (gate_w_all, Some(up_w_all), down_w_all), scratch, out)
+    grouped_fwd(g, ids, GroupedAct::SiluMul, shape, x, gate, f32_banks((gate_w_all, Some(up_w_all), down_w_all)), scratch, out)
 }
 
 /// [`expert_fwd_grouped`] under a declared expert activation and gate/up layout ([`crate::glu`]): `gate_up_all` is the
@@ -2516,10 +2527,27 @@ pub fn expert_fwd_grouped_glu(
     scratch: &GroupedExpertScratch,
     out: &DeviceBuffer,
 ) -> Vec<Step> {
+    expert_fwd_grouped_banks(g, ids, glu, shape, x, gate, f32_banks((gate_up_all, up_all, down_all)), scratch, out)
+}
+
+/// [`expert_fwd_grouped_glu`] over banks that may be held as stored ([`GroupedBank::Stored`]: MXFP4 or FP8-tile experts,
+/// multiplied without an f32 copy where the device has a native candidate, [`stored`]).
+#[allow(clippy::too_many_arguments)]
+pub fn expert_fwd_grouped_banks(
+    g: &Gpu,
+    ids: &GroupedExpertFwdIds,
+    glu: (&GluSpec, &GluIds),
+    shape: &MoeShape,
+    x: &DeviceBuffer,
+    gate: &DeviceBuffer,
+    banks: GroupedBanks,
+    scratch: &GroupedExpertScratch,
+    out: &DeviceBuffer,
+) -> Vec<Step> {
     let (spec, _) = glu;
-    assert_eq!(up_all.is_some(), !spec.is_fused(), "expert_fwd_grouped_glu: `up_all` must be present exactly for the separate layout");
+    assert_eq!(banks.1.is_some(), !spec.is_fused(), "expert_fwd_grouped_glu: `up_all` must be present exactly for the separate layout");
     assert_eq!(scratch.fused, spec.is_fused(), "expert_fwd_grouped_glu: the scratch was built for another gate/up layout (GroupedExpertScratch::new_for)");
-    grouped_fwd(g, ids, GroupedAct::Glu(glu.0, glu.1), shape, x, gate, (gate_up_all, up_all, down_all), scratch, out)
+    grouped_fwd(g, ids, GroupedAct::Glu(glu.0, glu.1), shape, x, gate, banks, scratch, out)
 }
 
 /// The activation a grouped forward applies between its projections.
@@ -2539,7 +2567,7 @@ fn grouped_fwd(
     shape: &MoeShape,
     x: &DeviceBuffer,
     gate: &DeviceBuffer,
-    banks: (&DeviceBuffer, Option<&DeviceBuffer>, &DeviceBuffer),
+    banks: GroupedBanks,
     scratch: &GroupedExpertScratch,
     out: &DeviceBuffer,
 ) -> Vec<Step> {
@@ -2627,7 +2655,7 @@ fn grouped_experts(
     layout: &GroupLayout,
     x_in: &DeviceBuffer,
     work: &GroupWork,
-    banks: (&DeviceBuffer, Option<&DeviceBuffer>, &DeviceBuffer),
+    banks: GroupedBanks,
     out: &DeviceBuffer,
     steps: &mut Vec<Step>,
 ) {
@@ -2635,7 +2663,7 @@ fn grouped_experts(
     let (e, compacted) = (layout.experts, layout.rows);
     let fused = matches!(act, GroupedAct::Glu(spec, _) if spec.is_fused());
     assert!(
-        grouped_bank_indexable(e, d, ff, fused),
+        !banks.0.is_f32() || grouped_bank_indexable(e, d, ff, fused),
         "grouped expert GEMM: a bank of {e} experts of {d} x {ff}{} is past the kernel's 32-bit weight index (2^32 values); bind the bank in pieces (expert-parallel shards, or several grouped dispatches)",
         if fused { " (gate and up fused)" } else { "" }
     );
@@ -2644,14 +2672,17 @@ fn grouped_experts(
     // for every expert, so the sum over experts is bounded without ever
     // knowing any individual count_e.
     let worst_case_tiles = e + compacted.div_ceil(GROUP_GEMM_BM);
-    let gemm = |w: &DeviceBuffer, x_in: &DeviceBuffer, out_buf: &DeviceBuffer, k: u32, n: u32, steps: &mut Vec<Step>| {
-        let tiles = worst_case_tiles * n.div_ceil(128);
-        steps.push(g.dispatch(
-            ids.gemm_grouped,
-            &[x_in, w, out_buf, layout.row_start, layout.row_count, layout.tile_start],
-            &[k, n, e, compacted],
-            gpu_core::Dispatch::Workgroups(tiles),
-        ));
+    let gemm = |w: GroupedBank, x_in: &DeviceBuffer, out_buf: &DeviceBuffer, k: u32, n: u32, steps: &mut Vec<Step>| match w {
+        GroupedBank::F32(w) => {
+            let tiles = worst_case_tiles * n.div_ceil(128);
+            steps.push(g.dispatch(
+                ids.gemm_grouped,
+                &[x_in, w, out_buf, layout.row_start, layout.row_count, layout.tile_start],
+                &[k, n, e, compacted],
+                gpu_core::Dispatch::Workgroups(tiles),
+            ));
+        }
+        GroupedBank::Stored(bank) => stored::gemm(g, 0, layout, x_in, &bank, (k, n), out_buf, false, ids.gemm_grouped, steps),
     };
     let (gate_up_all, up_all, down_all) = banks;
     let gate_rows = if work.fused { 2 * ff } else { ff };
@@ -2845,6 +2876,27 @@ pub fn expert_bwd_grouped_glu(
     d_x: &DeviceBuffer,
     accumulate: bool,
 ) -> Vec<Step> {
+    expert_bwd_grouped_banks(g, ids, glu, shape, gate, d_out, f32_banks(banks), grads, saved, sb, d_gate, d_x, accumulate)
+}
+
+/// [`expert_bwd_grouped_glu`] over banks that may be held as stored ([`GroupedBank::Stored`], [`stored`]): a stored bank is
+/// frozen, so its entry of `grads` must be `None`.
+#[allow(clippy::too_many_arguments)]
+pub fn expert_bwd_grouped_banks(
+    g: &Gpu,
+    ids: &GroupedExpertBwdIds,
+    glu: (&GluSpec, &GluIds),
+    shape: &MoeShape,
+    gate: &DeviceBuffer,
+    d_out: &DeviceBuffer,
+    banks: GroupedBanks,
+    grads: &GroupedBankGrads,
+    saved: &GroupedExpertScratch,
+    sb: &GroupedExpertBwdScratch,
+    d_gate: Option<&DeviceBuffer>,
+    d_x: &DeviceBuffer,
+    accumulate: bool,
+) -> Vec<Step> {
     let (spec, glu_ids) = glu;
     let (d, ff, e, rows, top_k) = (shape.d_model, shape.moe_ff, shape.n_experts, shape.rows, shape.top_k);
     let compacted = rows * top_k;
@@ -2907,7 +2959,7 @@ fn grouped_experts_bwd(
     layout: &GroupLayout,
     x_in: &DeviceBuffer,
     work: &GroupWork,
-    banks: (&DeviceBuffer, Option<&DeviceBuffer>, &DeviceBuffer),
+    banks: GroupedBanks,
     grads: &GroupedBankGrads,
     d_y: &DeviceBuffer,
     bwd: &GroupBwdWork,
@@ -2919,25 +2971,31 @@ fn grouped_experts_bwd(
     let (e, compacted) = (layout.experts, layout.rows);
     let fused = spec.is_fused();
     assert!(
-        grouped_bank_indexable(e, d, ff, fused),
+        !banks.0.is_f32() || grouped_bank_indexable(e, d, ff, fused),
         "grouped expert backward: a bank of {e} experts of {d} x {ff}{} is past the kernels' 32-bit weight index (2^32 values); bind the bank in pieces (expert-parallel shards, or several grouped dispatches)",
         if fused { " (gate and up fused)" } else { "" }
     );
     let worst_case_tiles = e + compacted.div_ceil(GROUP_GEMM_BM);
     // dx[rows, n] (+)= dy[rows, k] @ W[e] ([k, n] per expert: the forward's [n_fwd = k, k_fwd = n] bank).
-    let dx = |w: &DeviceBuffer, dy: &DeviceBuffer, out: &DeviceBuffer, k: u32, n: u32, acc: bool, steps: &mut Vec<Step>| {
-        steps.push(g.dispatch(
+    // A stored bank is the forward's `[n_fwd = k, k_fwd = n]` weight held as stored: its product takes the weight's geometry.
+    let dx = |w: GroupedBank, dy: &DeviceBuffer, out: &DeviceBuffer, k: u32, n: u32, acc: bool, steps: &mut Vec<Step>| match w {
+        GroupedBank::F32(w) => steps.push(g.dispatch(
             ids.gemm_nn,
             &[dy, w, out, layout.row_start, layout.row_count, layout.tile_start],
             &[k, n, e, compacted, acc as u32],
             gpu_core::Dispatch::Workgroups(worst_case_tiles * n.div_ceil(64)),
-        ));
+        )),
+        GroupedBank::Stored(bank) => stored::gemm(g, 1, layout, dy, &bank, (n, k), out, acc, ids.gemm_nn, steps),
     };
     // dW[e][n, k] += dy[rows of e, n]^T x[rows of e, k].
     let dw = |grad: &DeviceBuffer, dy: &DeviceBuffer, x: &DeviceBuffer, k: u32, n: u32, steps: &mut Vec<Step>| {
         steps.push(g.step(ids.gemm_dw, &[dy, x, grad, layout.row_start, layout.row_count], &[k, n, e, compacted], e * n.div_ceil(4) * k.div_ceil(4)));
     };
     let (gate_up_all, up_all, down_all) = banks;
+    assert!(
+        (gate_up_all.is_f32() || grads.gate_up.is_none()) && (up_all.is_none_or(|b| b.is_f32()) || grads.up.is_none()) && (down_all.is_f32() || grads.down.is_none()),
+        "grouped expert backward: a bank held as stored is frozen; it takes no weight gradient"
+    );
     if let Some(grad) = grads.down {
         dw(grad, d_y, work.h, ff, d, steps);
     }

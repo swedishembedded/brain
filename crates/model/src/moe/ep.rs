@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use gpu_core::{CollectiveDtype, DeviceBuffer, Gpu, Step};
 
 use super::{
-    grouped_combine, grouped_dexp, grouped_dx_sum, grouped_experts, grouped_experts_bwd, grouped_route, GroupBwdWork, GroupLayout, GroupWork, GroupedAct, GroupedBankGrads,
+    grouped_combine, grouped_dexp, grouped_dx_sum, grouped_experts, grouped_experts_bwd, grouped_route, GroupBwdWork, GroupLayout, GroupWork, GroupedAct, GroupedBank, GroupedBankGrads,
     GroupedExpertBwdIds, GroupedExpertBwdScratch, GroupedExpertFwdIds, GroupedExpertScratch, MoeShape, GROUP_GEMM_BM,
 };
 use crate::collective::{all_to_all_v_buffers, Collective};
@@ -158,12 +158,19 @@ pub struct EpOptions {
 
 /// One rank's local expert weights: the gate (or fused gate/up) bank, the up bank for a separate layout, and the down
 /// bank, each holding the shard's `n_experts / ranks` experts back to back in expert order, the layout
-/// [`super::expert_fwd_grouped_glu`] reads for all of them.
+/// [`super::expert_fwd_grouped_glu`] reads for all of them; f32, or held as stored ([`super::GroupedBank::Stored`], frozen).
 #[derive(Clone, Copy)]
 pub struct LocalBanks<'a> {
-    pub gate_up: &'a DeviceBuffer,
-    pub up: Option<&'a DeviceBuffer>,
-    pub down: &'a DeviceBuffer,
+    pub gate_up: GroupedBank<'a>,
+    pub up: Option<GroupedBank<'a>>,
+    pub down: GroupedBank<'a>,
+}
+
+impl<'a> LocalBanks<'a> {
+    /// f32 banks.
+    pub fn f32(gate_up: &'a DeviceBuffer, up: Option<&'a DeviceBuffer>, down: &'a DeviceBuffer) -> LocalBanks<'a> {
+        LocalBanks { gate_up: GroupedBank::F32(gate_up), up: up.map(GroupedBank::F32), down: GroupedBank::F32(down) }
+    }
 }
 
 /// One MoE layer's routed experts over `group` (module documentation): `out[rows, d_model]` becomes what
