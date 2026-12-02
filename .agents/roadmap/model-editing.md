@@ -219,6 +219,26 @@ rows: search 818 s (162 passes), one association's search did not converge in
 associations at 16 rows would take about three hours of search on one P40; the
 search's cost per association is the scale limit, not the solve.
 
+**Interference within a relation.** Japan's capital replaced with Kyoto (an
+insertion, not an erasure) holds at 0.999 but moves Seoul 0.52 -> 0.20 and
+Beijing 0.33 -> 0.25: an edit of "the capital of X" moves the relation for
+similar countries, whose keys at the edited sites overlap Japan's, whether it
+inserts or erases (Eiffel -> Rome, whose neighbours are other landmarks, moved
+none). Keeping twelve other Asian capitals barely protects the unnamed
+neighbours (Seoul 0.25, Beijing 0.27; the erasure: Seoul 0.03), but keeping
+the neighbours themselves protects them exactly (Seoul -0.024 nats, Beijing
+0.000) with Kyoto still at 0.999. So `keep` protects what it names, and an edit
+of a relation should keep its other known subjects. The current erasure is
+also recovery-proof: the prompt behind five prefixes and primed with its
+neighbourhood all leave Tokyo at or below 0.003.
+
+The backward of a residual override stops at its boundary (exact; about 28% of
+the backward): 10 associations' search 995 s against 1152 s. Its convergence
+was fragile at the 80-step cap (several associations at the cap, one missed),
+because the stop rule and the returned vector were judged over every prefixed
+sequence; both now judge the prompt and its phrasings (what is measured), the
+prefixed sequences still shaping the gradient. Not yet rerun.
+
 Donor round trip on Qwen3-0.6B (CPU backend): the six-fact edit folded into
 the base with `brain edit --fold` (a standalone checkpoint), then
 `brain edit Qwen/Qwen3-0.6B --donor <that checkpoint> --rank 12`: the patch
