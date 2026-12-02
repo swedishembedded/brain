@@ -21,12 +21,12 @@
 //! Tolerance, quant run. Every activation passes e4m3 (1x32) or e2m1 quantizers; an input within the f32 reduction
 //! noise of a rounding midpoint takes the neighbouring code on one side (up to 1/8 of the element in e4m3, 1/3 of a
 //! block's maximum in e2m1), and a router row whose margin is that small may pick another expert. The reference does
-//! this to itself: the same dump with another thread count (`reorder/`, the dumper's `--threads`) flips codes and
-//! router rows and moves the logits by several percent of their maximum. So the quant run is held to what such flips
+//! this to itself: the same dump with its embedding output moved by at most one f32 ulp (`perturbed/`, the dumper's
+//! `--perturb-ulps 1`) flips codes and router rows and moves the logits by several percent of their maximum. So the quant run is held to what such flips
 //! leave intact: every non-exact tap's cosine similarity to the reference at least `COS_QUANT`, routing weights where
 //! the same experts were chosen, at most `ROUTER_ROWS_QUANT` of the router rows choosing another expert set (each
 //! printed with the reference's margin), index lists, masks and hash ids exactly, and a different greedy token only
-//! where the reference's top-2 margin is within twice the logits' deviation. The reference's own reordered envelope is
+//! where the reference's top-2 margin is within twice the logits' deviation. The reference's own perturbed envelope is
 //! printed beside every family.
 
 use std::collections::HashMap;
@@ -103,9 +103,9 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
             continue;
         }
         let taps = brain_testutil::parity::load(&path);
-        // the reference against itself under another reduction order (`--threads`), when recorded: its own envelope
-        let reorder_path = dir.join(format!("reorder/{mode}/text.safetensors"));
-        let reorder = reorder_path.is_file().then(|| brain_testutil::parity::load(&reorder_path));
+        // the reference against itself with its embedding moved by one f32 ulp (`--perturb-ulps 1`), when recorded
+        let perturbed_path = dir.join(format!("perturbed/{mode}/text.safetensors"));
+        let perturbed = perturbed_path.is_file().then(|| brain_testutil::parity::load(&perturbed_path));
         let quant = numerics == Numerics::Quant;
         let mut report = Report::new(if quant { f32::INFINITY } else { TOL_FP32 });
         if quant {
@@ -152,7 +152,7 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
                             router_diff.push(format!("{phase}/{base} row {r}: {:?} vs the reference's {:?}, its margin {m:.3e}", &gi[r * k..(r + 1) * k], &wi[r * k..(r + 1) * k]));
                         }
                     }
-                    if let Some(re) = &reorder {
+                    if let Some(re) = &perturbed {
                         let (ri, mut rw) = (want_of(re, phase, &format!("{base}.gate.indices_sorted")).unwrap(), want_of(re, phase, name).unwrap());
                         envelope_router_diff += router_rows(&ri, &wi, &mut rw, &want, k).len();
                         envelope.see(phase, name, &rw, &want);
@@ -164,7 +164,7 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
                     continue; // counted with the weights above
                 }
                 report.see(phase, name, &v, &want);
-                if let Some(rv) = reorder.as_ref().and_then(|re| want_of(re, phase, name)) {
+                if let Some(rv) = perturbed.as_ref().and_then(|re| want_of(re, phase, name)) {
                     envelope.see(phase, name, &rv, &want);
                 }
             }
@@ -196,9 +196,9 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
         );
         println!("  {mode}: smallest router margin {min_margin:.3e} at {min_at}");
         println!(
-            "  {mode}: router rows with another expert set: {} of {router_total} (the reference against itself reordered: {})",
+            "  {mode}: router rows with another expert set: {} of {router_total} (the reference against itself perturbed: {})",
             router_diff.len(),
-            if reorder.is_some() { envelope_router_diff.to_string() } else { "not recorded".into() }
+            if perturbed.is_some() { envelope_router_diff.to_string() } else { "not recorded".into() }
         );
         for d in &router_diff {
             println!("    {d}");
@@ -206,8 +206,8 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
         for (key, (e, at)) in &report.worst {
             let (c, _) = report.cos.get(key).cloned().unwrap_or((1.0, String::new()));
             let env = match (envelope.worst.get(key), envelope.cos.get(key)) {
-                (Some((ee, _)), Some((ec, _))) => format!(" | reference reordered: {ee:.3e}, cos {ec:.7}"),
-                (Some((ee, _)), None) => format!(" | reference reordered: {ee:.3e}"),
+                (Some((ee, _)), Some((ec, _))) => format!(" | reference perturbed: {ee:.3e}, cos {ec:.7}"),
+                (Some((ee, _)), None) => format!(" | reference perturbed: {ee:.3e}"),
                 _ => String::new(),
             };
             println!("  {mode} {:<7} {:<44} worst {e:.3e} cos {c:.7} at {at}{env}", key.1, key.0);
