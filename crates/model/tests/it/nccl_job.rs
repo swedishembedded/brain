@@ -575,11 +575,24 @@ fn random_buffer(gpu: &Gpu, words: u64, seed: u64) -> DeviceBuffer {
 /// The rank's side of [`measure_moe_ep`]: median milliseconds of the expert-parallel layer (and of each of its phases),
 /// and on rank 0 afterwards the one-card baseline.
 fn moe_ep_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
+    let mut doc = json!({ "rank": rank });
+    for (key, arithmetic) in ARITHMETICS {
+        doc[key] = moe_ep_measure_arithmetic(rank, ctx, gpu, arithmetic);
+    }
+    doc
+}
+
+/// The grouped GEMMs' arithmetics the measurements time, each under its own key: the WGSL references, and the
+/// tensor-core slots (the candidate the device's tuned table chose per shape class).
+const ARITHMETICS: [(&str, model::moe::GroupedGemm); 2] = [("reference", model::moe::GroupedGemm::Reference), ("tensor_core", model::moe::GroupedGemm::TensorCore)];
+
+/// [`moe_ep_measure_rank`] for one arithmetic of the grouped GEMMs.
+fn moe_ep_measure_arithmetic(rank: usize, ctx: &JobContext, gpu: &Gpu, arithmetic: model::moe::GroupedGemm) -> Value {
     use model::moe::ep::{moe_ep_fwd, EpOptions, EpPayload, ExpertGroup, LocalBanks};
     use model::moe::{expert_fwd_grouped_glu, router_fwd, GroupedExpertScratch};
     let world = ctx.plan().world_size;
     let job = ctx.job_collective().unwrap_or_else(|e| fail(rank, e));
-    let ids = crate::moe_ep::ids(gpu);
+    let ids = crate::moe_ep::ids_for(gpu, arithmetic);
     let spec = crate::moe_ep::Case::spec();
     let experts = 384;
     let el = experts / world as u32;
@@ -601,7 +614,7 @@ fn moe_ep_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
         v[v.len() / 2]
     };
     let ms = |t: Duration| t.as_secs_f64() * 1e3;
-    let mut doc = json!({ "rank": rank });
+    let mut doc = json!({});
     for (key, payload) in [("f32", EpPayload::F32), ("bf16", EpPayload::Bf16)] {
         let scratch = GroupedExpertScratch::new_for(gpu, &shape, &spec);
         let out = gpu.storage(MEASURE_TOKENS as u64 * d);
@@ -721,11 +734,20 @@ fn measure_moe_ep_bwd() {
 /// The rank's side of [`measure_moe_ep_bwd`]: median milliseconds of the expert-parallel backward (and its phases), and
 /// on rank 0 afterwards the one-card baseline built as [`moe_ep_measure_rank`]'s is.
 fn moe_ep_bwd_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
+    let mut doc = json!({ "rank": rank });
+    for (key, arithmetic) in ARITHMETICS {
+        doc[key] = moe_ep_bwd_measure_arithmetic(rank, ctx, gpu, arithmetic);
+    }
+    doc
+}
+
+/// [`moe_ep_bwd_measure_rank`] for one arithmetic of the grouped GEMMs.
+fn moe_ep_bwd_measure_arithmetic(rank: usize, ctx: &JobContext, gpu: &Gpu, arithmetic: model::moe::GroupedGemm) -> Value {
     use model::moe::ep::{moe_ep_bwd, moe_ep_fwd_train, EpOptions, EpPayload, ExpertGroup, LocalBanks};
     use model::moe::{expert_bwd_grouped_glu, expert_fwd_grouped_glu, router_fwd, GroupedBankGrads, GroupedExpertBwdScratch, GroupedExpertScratch};
     let world = ctx.plan().world_size;
     let job = ctx.job_collective().unwrap_or_else(|e| fail(rank, e));
-    let ids = crate::moe_ep::ids(gpu);
+    let ids = crate::moe_ep::ids_for(gpu, arithmetic);
     let spec = crate::moe_ep::Case::spec();
     let experts = 384;
     let el = experts / world as u32;
@@ -750,7 +772,7 @@ fn moe_ep_bwd_measure_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
         v[v.len() / 2]
     };
     let ms = |t: Duration| t.as_secs_f64() * 1e3;
-    let mut doc = json!({ "rank": rank });
+    let mut doc = json!({});
     let banks = LocalBanks { gate_up: &gw, up: Some(&uw), down: &dw };
     let scratch = GroupedExpertScratch::new_for(gpu, &shape, &spec);
     let sb = GroupedExpertBwdScratch::new_for(gpu, &shape, &spec);

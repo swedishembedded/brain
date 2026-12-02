@@ -18,7 +18,7 @@ use gradcheck::{elementwise_check, elementwise_check_at, CheckModel, Report};
 use model::glu::{GatedAct, GluBwdScratch, GluGrads, GluIds, GluLayout, GluSpec, GluWeights};
 use model::moe::{
     expert_bwd_grouped_glu, expert_fwd_grouped_glu, experts_fwd_train_set, moe_layer_bwd_set, ExpertBank, ExpertSet, GroupedBankGrads, GroupedExpertBwdIds, GroupedExpertBwdScratch,
-    GroupedExpertFwdIds, GroupedExpertScratch, MoeActs, MoeIds, MoeIdsBwd, MoeShape, RouterGrad,
+    GroupedExpertFwdIds, GroupedExpertScratch, GroupedGemm, MoeActs, MoeIds, MoeIdsBwd, MoeShape, RouterGrad,
 };
 
 /// The grouped forward and backward, and the per-expert compacted path they are compared with.
@@ -47,13 +47,16 @@ const PIPES: &[(&str, &str)] = &[
     ("scale_add_dgate", kernels::SCALE_ADD_DGATE),
     ("moe_scatter_scaled_add", kernels::MOE_SCATTER_SCALED_ADD),
     ("rows_scatter_add", kernels::ROWS_SCATTER_ADD),
+    ("matmul_reg3_grouped#tc", kernels::MATMUL_REG3_GROUPED),
+    ("matmul_grouped_nn#tc", kernels::MATMUL_GROUPED_NN),
+    ("matmul_grouped_dw#tc", kernels::MATMUL_GROUPED_DW),
 ];
 
 fn k(g: &Gpu, name: &str) -> usize {
     g.kernel_index(name).unwrap_or_else(|| panic!("kernel '{name}' not registered"))
 }
 
-fn fwd_ids(g: &Gpu) -> GroupedExpertFwdIds {
+fn fwd_ids_for(g: &Gpu, arithmetic: GroupedGemm) -> GroupedExpertFwdIds {
     GroupedExpertFwdIds {
         router_topk_compact: k(g, "router_topk_compact"),
         group_counts: k(g, "moe_group_counts"),
@@ -61,7 +64,7 @@ fn fwd_ids(g: &Gpu) -> GroupedExpertFwdIds {
         scan_add: k(g, "scan_add"),
         perm_emit: k(g, "moe_group_perm_emit"),
         gather: k(g, "embed"),
-        gemm_grouped: k(g, "matmul_reg3_grouped"),
+        gemm_grouped: k(g, arithmetic.forward_slot()),
         silu_mul: k(g, "silu_mul"),
         combine: k(g, "moe_group_combine"),
     }
@@ -174,6 +177,10 @@ struct Grouped {
 
 impl Grouped {
     fn new(g: &Gpu, layer: Layer) -> Grouped {
+        Self::new_for(g, layer, GroupedGemm::Reference)
+    }
+
+    fn new_for(g: &Gpu, layer: Layer, arithmetic: GroupedGemm) -> Grouped {
         let data = layer.data();
         let MoeShape { rows, d_model: d, .. } = layer.shape;
         let up = data.up.clone().unwrap_or_else(|| vec![0.0]);
@@ -182,8 +189,8 @@ impl Grouped {
         Grouped {
             g: g.share(),
             layer,
-            fwd: fwd_ids(g),
-            bwd: GroupedExpertBwdIds::resolve(g).unwrap(),
+            fwd: fwd_ids_for(g, arithmetic),
+            bwd: GroupedExpertBwdIds::resolve_for(g, arithmetic).unwrap(),
             glu: glu_ids(g),
             x: g.storage_init("x", &data.x),
             gate: g.storage_init("gate", &data.gate),
@@ -448,5 +455,42 @@ fn a_frozen_expert_set_gets_the_same_input_gradient_and_no_weight_gradient() {
     assert_eq!(m.read_grad("gate"), dgate);
     for name in ["gate_up", "up", "down"] {
         assert!(m.read_grad(name).iter().all(|v| *v == 0.0), "{name} is frozen");
+    }
+}
+
+/// The tensor-core arithmetic ([`GroupedGemm::TensorCore`]): on a device whose tuned table chose a native candidate its
+/// GEMMs multiply bf16 operands, elsewhere they are the references. Either way the layer's output, input and routing
+/// gradients and every bank's gradient are within the bf16 resolution of the reference arithmetic: both operands of
+/// each product rounded to 8 significant bits (a relative 2^-9 each), compounded through the up and down projections
+/// and the activation's backward, a few parts in a thousand of each quantity's scale, held here to 2e-2.
+#[test]
+fn the_tensor_core_arithmetic_is_within_the_bf16_resolution_of_the_reference() {
+    let g = gpu_core::testgpu::dev(PIPES);
+    let shapes = [MoeShape { rows: 300, d_model: 136, moe_ff: 72, n_experts: 6, top_k: 3 }, MoeShape { rows: 700, d_model: 512, moe_ff: 264, n_experts: 8, top_k: 2 }];
+    for (shape, (spec, seed)) in shapes.into_iter().zip([(GluSpec { act: GatedAct::Clamped { limit: 7.0 }, layout: GluLayout::Separate }, 0x6b50u64), (GluSpec { act: GatedAct::SwiGlu, layout: GluLayout::Interleaved }, 0x6b51)]) {
+        let layer = Layer { shape, spec, idle: 4, seed };
+        let run = |arithmetic: GroupedGemm| {
+            let m = Grouped::new_for(&g, layer, arithmetic);
+            m.zero_grads();
+            let out = m.forward();
+            m.backward();
+            let grads: Vec<(String, Vec<f32>)> = m.param_names().into_iter().map(|n| (n.clone(), m.read_grad(&n))).collect();
+            (out, grads)
+        };
+        let (want_out, want) = run(GroupedGemm::Reference);
+        let (got_out, got) = run(GroupedGemm::TensorCore);
+        let forward = |slot: &str| {
+            let kind = k(&g, slot);
+            g.native_kernel_for(kind, &[shape.d_model, layer.gate_rows(), shape.n_experts, shape.rows * shape.top_k]).unwrap_or("the WGSL reference")
+        };
+        let ran = forward("matmul_reg3_grouped#tc");
+        let rel = max_rel(&want_out, &got_out);
+        eprintln!("{shape:?} {spec:?}: forward ({ran}) within {rel:.2e} of its scale");
+        assert!(rel <= 2e-2, "{spec:?}: the output differs by {rel} of its scale");
+        for ((name, w), (_, gv)) in want.iter().zip(&got) {
+            let rel = max_rel(w, gv);
+            eprintln!("  d_{name} within {rel:.2e} of its scale");
+            assert!(rel <= 2e-2, "{spec:?}: d_{name} differs by {rel} of its scale");
+        }
     }
 }

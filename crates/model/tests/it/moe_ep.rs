@@ -29,7 +29,8 @@ use model::collective::{Collective, HostCollective};
 use model::glu::{GatedAct, GluIds, GluLayout, GluSpec};
 use model::moe::ep::{local_experts, moe_ep_bwd, moe_ep_fwd, moe_ep_fwd_train, EpIds, EpOptions, EpPayload, EpStats, ExpertGroup, LocalBanks};
 use model::moe::{
-    expert_bwd_grouped_glu, expert_fwd_grouped_glu, router_fwd, GroupedBankGrads, GroupedExpertBwdIds, GroupedExpertBwdScratch, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape,
+    expert_bwd_grouped_glu, expert_fwd_grouped_glu, router_fwd, GroupedBankGrads, GroupedExpertBwdIds, GroupedExpertBwdScratch, GroupedExpertFwdIds, GroupedExpertScratch, GroupedGemm, MoeIds,
+    MoeShape,
 };
 use model::{Grid, LocalGroups};
 
@@ -56,6 +57,10 @@ pub(crate) const PIPES: &[(&str, &str)] = &[
     ("moe_group_dx_sum", kernels::MOE_GROUP_DX_SUM),
     ("matmul_grouped_nn", kernels::MATMUL_GROUPED_NN),
     ("matmul_grouped_dw", kernels::MATMUL_GROUPED_DW),
+    // The tensor-core slots of the three grouped GEMMs (`model::moe::GROUPED_TC_KERNELS`), for `ids_for`.
+    ("matmul_reg3_grouped#tc", kernels::MATMUL_REG3_GROUPED),
+    ("matmul_grouped_nn#tc", kernels::MATMUL_GROUPED_NN),
+    ("matmul_grouped_dw#tc", kernels::MATMUL_GROUPED_DW),
 ];
 
 /// One expert-parallel test case: the layer's shape and every rank's token count.
@@ -139,6 +144,11 @@ pub(crate) struct Ids {
 }
 
 pub(crate) fn ids(g: &Gpu) -> Ids {
+    ids_for(g, GroupedGemm::Reference)
+}
+
+/// [`ids`] with the grouped GEMMs under `arithmetic`'s slots.
+pub(crate) fn ids_for(g: &Gpu, arithmetic: GroupedGemm) -> Ids {
     let k = |name: &str| g.kernel_index(name).unwrap_or_else(|| panic!("kernel '{name}' not registered"));
     let router = k("router_gate");
     Ids {
@@ -150,13 +160,13 @@ pub(crate) fn ids(g: &Gpu) -> Ids {
             scan_add: k("scan_add"),
             perm_emit: k("moe_group_perm_emit"),
             gather: k("embed"),
-            gemm_grouped: k("matmul_reg3_grouped"),
+            gemm_grouped: k(arithmetic.forward_slot()),
             silu_mul: k("silu_mul"),
             combine: k("moe_group_combine"),
         },
         glu: GluIds { act: k("glu_act"), act_bwd: k("glu_act_bwd") },
         ep: EpIds::resolve(g).unwrap(),
-        bwd: GroupedExpertBwdIds::resolve(g).unwrap(),
+        bwd: GroupedExpertBwdIds::resolve_for(g, arithmetic).unwrap(),
     }
 }
 

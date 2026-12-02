@@ -2703,6 +2703,47 @@ pub const GROUPED_BWD_KERNELS: &[(&str, &str)] = &[
     ("glu_act_bwd", kernels::GLU_ACT_BWD),
 ];
 
+/// The arithmetic of the grouped expert GEMMs (forward up/gate and down, the backward's input and weight gradients), chosen
+/// by the caller through the pipeline slots it dispatches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupedGemm {
+    /// The WGSL references (`matmul_reg3_grouped`, `matmul_grouped_nn`, `matmul_grouped_dw`): fp32 products and sums,
+    /// each rounded, in a fixed order, so every backend and every expert-parallel arrangement agrees bit for bit.
+    #[default]
+    Reference,
+    /// The same kernels registered under the tensor-core slots ([`GROUPED_TC_KERNELS`], `gpu_core::GROUPED_TC_SLOTS`): on a
+    /// device whose tuned table measured a native candidate faster (bf16 operands rounded to nearest even, fp32
+    /// accumulation, admitted within the bf16 resolution of its inputs) a dispatch runs that candidate; elsewhere, and
+    /// wherever the reference was measured faster, the reference itself.
+    TensorCore,
+}
+
+impl GroupedGemm {
+    /// The forward GEMM's slot ([`GroupedExpertFwdIds::gemm_grouped`]).
+    pub fn forward_slot(self) -> &'static str {
+        match self {
+            GroupedGemm::Reference => "matmul_reg3_grouped",
+            GroupedGemm::TensorCore => gpu_core::GROUPED_TC_SLOTS[0],
+        }
+    }
+
+    /// The input-gradient and weight-gradient slots ([`GroupedExpertBwdIds::gemm_nn`], [`GroupedExpertBwdIds::gemm_dw`]).
+    pub fn backward_slots(self) -> (&'static str, &'static str) {
+        match self {
+            GroupedGemm::Reference => ("matmul_grouped_nn", "matmul_grouped_dw"),
+            GroupedGemm::TensorCore => (gpu_core::GROUPED_TC_SLOTS[1], gpu_core::GROUPED_TC_SLOTS[2]),
+        }
+    }
+}
+
+/// The grouped GEMMs under their tensor-core slots ([`GroupedGemm::TensorCore`]): the WGSL references' sources under
+/// `gpu_core::GROUPED_TC_SLOTS`. A model that offers that arithmetic registers these beside the plain ones.
+pub const GROUPED_TC_KERNELS: &[(&str, &str)] = &[
+    (gpu_core::GROUPED_TC_SLOTS[0], kernels::MATMUL_REG3_GROUPED),
+    (gpu_core::GROUPED_TC_SLOTS[1], kernels::MATMUL_GROUPED_NN),
+    (gpu_core::GROUPED_TC_SLOTS[2], kernels::MATMUL_GROUPED_DW),
+];
+
 /// Kernel indices of the grouped backward ([`GROUPED_BWD_KERNELS`]).
 #[derive(Clone, Copy, Debug)]
 pub struct GroupedExpertBwdIds {
@@ -2721,8 +2762,15 @@ pub struct GroupedExpertBwdIds {
 impl GroupedExpertBwdIds {
     /// The indices of [`GROUPED_BWD_KERNELS`] in `g`'s registered pipelines; `Err` names the first one missing.
     pub fn resolve(g: &Gpu) -> Result<GroupedExpertBwdIds, String> {
-        let k = |name: &str| g.kernel_index(name).ok_or_else(|| format!("the grouped MoE backward needs the kernel '{name}' registered (model::moe::GROUPED_BWD_KERNELS)"));
-        Ok(GroupedExpertBwdIds { dgate: k("moe_group_dgate")?, dexp: k("moe_group_dexp")?, dx_sum: k("moe_group_dx_sum")?, gemm_nn: k("matmul_grouped_nn")?, gemm_dw: k("matmul_grouped_dw")? })
+        Self::resolve_for(g, GroupedGemm::Reference)
+    }
+
+    /// [`Self::resolve`] with the GEMMs under `arithmetic`'s slots ([`GROUPED_TC_KERNELS`] registered for
+    /// [`GroupedGemm::TensorCore`]).
+    pub fn resolve_for(g: &Gpu, arithmetic: GroupedGemm) -> Result<GroupedExpertBwdIds, String> {
+        let k = |name: &str| g.kernel_index(name).ok_or_else(|| format!("the grouped MoE backward needs the kernel '{name}' registered (model::moe::GROUPED_BWD_KERNELS, GROUPED_TC_KERNELS)"));
+        let (nn, dw) = arithmetic.backward_slots();
+        Ok(GroupedExpertBwdIds { dgate: k("moe_group_dgate")?, dexp: k("moe_group_dexp")?, dx_sum: k("moe_group_dx_sum")?, gemm_nn: k(nn)?, gemm_dw: k(dw)? })
     }
 }
 
