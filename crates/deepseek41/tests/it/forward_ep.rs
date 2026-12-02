@@ -345,6 +345,9 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
         gib(kept_bytes)
     );
     barrier(&job, rank);
+    if case == "profile" {
+        return profile_steps(&job, rank, &model, &prompt, capacity);
+    }
 
     // the timed run
     g.reset_memory_peak();
@@ -463,6 +466,70 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
         }
     }
     report
+}
+
+/// Greedy decode steps [`the_expert_parallel_decode_step_under_a_profiler`] runs before the profiled ones.
+const PROFILE_WARM_STEPS: usize = 8;
+/// Decode steps run inside the `ds41.profile` range, each in a `ds41.decode` range on rank 0.
+const PROFILE_STEPS: usize = 3;
+
+/// A profiling harness, not a gate: the `batch1` case's planning (rank 0 drives one sequence, every rank keeps its
+/// experts), then the prefill and [`PROFILE_WARM_STEPS`] greedy decode steps, then [`PROFILE_STEPS`] more with every
+/// rank inside the NVTX range `ds41.profile` (rank 0's steps each in `ds41.decode`, a serving rank's calls each in
+/// `ds41.call`; the exchange's own ranges `ds41.ep.*` split them). Run it under Nsight Systems, which follows the rank
+/// processes: `nsys profile -t cuda,nvtx ... <test binary> --ignored --exact forward_ep::the_expert_parallel_...`.
+#[brain_testutil::test]
+#[ignore = "a profiling harness for the cards of one node with the release and its goldens; run it under Nsight Systems"]
+fn the_expert_parallel_decode_step_under_a_profiler() {
+    let Some(r) = release() else { return };
+    let Some((dir, _)) = goldens(&r, "golden/deepseek41-full") else { return };
+    if !dir.join("quant/text.safetensors").is_file() {
+        brain_testutil::skip(&format!("{}: absent", dir.join("quant/text.safetensors").display()));
+        return;
+    }
+    let world = gpu_core::testgpu::cards().len();
+    if !cards_for(world) {
+        return;
+    }
+    let job = Job::new("profile", world);
+    job.run(world, "profile");
+}
+
+/// The `profile` case after planning (see [`the_expert_parallel_decode_step_under_a_profiler`]).
+fn profile_steps(job: &dyn Collective, rank: usize, model: &Model, prompt: &[u32], capacity: usize) -> Value {
+    let mut cache = (rank == 0).then(|| model.cache(capacity));
+    let step = |cache: &mut deepseek41::forward::Cache, tokens: &[u32], label: &str| -> Vec<f32> {
+        let t = Instant::now();
+        let out = model.forward(cache, tokens, None).unwrap_or_else(|e| fail(rank, e));
+        let st = model.expert_cache_stats();
+        println!("rank 0 profile {label}: {:.3} s, experts {} hit {} read", t.elapsed().as_secs_f64(), st.hits, st.misses);
+        model.reset_expert_cache_stats();
+        out
+    };
+    let mut logits = match cache.as_mut() {
+        Some(c) => {
+            let mut logits = step(c, prompt, "prefill");
+            for i in 0..PROFILE_WARM_STEPS {
+                let token = model::hostmath::argmax_row(&logits) as u32;
+                logits = step(c, &[token], &format!("warm {i}"));
+            }
+            logits
+        }
+        None => Vec::new(),
+    };
+    model.serve_experts().unwrap_or_else(|e| fail(rank, e));
+    barrier(job, rank);
+    let profile = gpu_core::markers::range(c"ds41.profile");
+    if let Some(c) = cache.as_mut() {
+        for i in 0..PROFILE_STEPS {
+            let _step = gpu_core::markers::range(c"ds41.decode");
+            let token = model::hostmath::argmax_row(&logits) as u32;
+            logits = step(c, &[token], &format!("profiled {i}"));
+        }
+    }
+    model.serve_experts().unwrap_or_else(|e| fail(rank, e));
+    drop(profile);
+    json!({ "rank": rank })
 }
 
 #[brain_testutil::test]

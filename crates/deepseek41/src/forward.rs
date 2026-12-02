@@ -1038,8 +1038,10 @@ impl<'g> Model<'g> {
         g.hold_freed_blocks(true);
         let mut served = 0;
         while self.ep_header(ep, 0)? > 0 {
+            let _call = markers::range(c"ds41.call");
             let mut run = Run { g, k: &self.k, steps: Vec::new(), tap: None };
             for l in 0..self.layers {
+                let _layer = markers::range(c"ds41.layer");
                 self.routed_ep(&mut run, ep, l, None)?;
             }
             run.flush();
@@ -1059,6 +1061,7 @@ impl<'g> Model<'g> {
             v[n] = 1.0;
             v[n + 1] = f32::from(u8::from(self.numerics.get() == Numerics::Quant));
         }
+        let _h = markers::range(c"ds41.ep.header");
         let t0 = Instant::now();
         let got = pollster::block_on(ep.collective.all_reduce(ep.rank, Payload::f32(v))).map_err(|e| format!("expert parallelism: the call header: {e}"))?;
         self.ep_stats.borrow_mut().exchange += t0.elapsed();
@@ -1082,6 +1085,7 @@ impl<'g> Model<'g> {
 
     /// Wait for this rank's enqueued exchanges (a lost peer is an error here).
     fn ep_settle(&self, ep: &ExpertParallel) -> Result<(), String> {
+        let _s = markers::range(c"ds41.ep.settle");
         let t0 = Instant::now();
         pollster::block_on(ep.collective.settle_device(ep.rank, self.g)).map_err(|e| format!("expert parallelism: {e}"))?;
         self.ep_stats.borrow_mut().exchange += t0.elapsed();
@@ -1650,6 +1654,7 @@ impl<'g> Model<'g> {
         for (j, &k) in sent.iter().enumerate() {
             counts[me * n + j] = k as f32;
         }
+        let counts_range = markers::range(c"ds41.ep.counts");
         let t0 = Instant::now();
         let counts = pollster::block_on(ep.collective.all_reduce(me, Payload::f32(counts))).map_err(|e| fail("counts", e))?.data;
         let mut exchange = t0.elapsed();
@@ -1670,6 +1675,8 @@ impl<'g> Model<'g> {
                 .collect()
         };
         // the pairs' token rows, and each pair's (expert, weight), to the ranks holding the experts
+        drop(counts_range);
+        let dispatch_range = markers::range(c"ds41.ep.dispatch");
         let send_x = g.storage((ns * d).max(1) as u64);
         let send_meta = g.storage((ns * 2).max(1) as u64);
         if let Some((xq, _, _)) = rows.filter(|_| ns > 0) {
@@ -1688,6 +1695,8 @@ impl<'g> Model<'g> {
             Vec::new()
         };
         exchange += t1.elapsed();
+        drop(dispatch_range);
+        let local_range = markers::range(c"ds41.ep.local");
         // this rank's experts over the received rows, grouped by expert (each group's rows contiguous, its routing
         // weights beside them), back in received order
         let y_recv = g.storage((nr * d).max(1) as u64);
@@ -1761,6 +1770,8 @@ impl<'g> Model<'g> {
             self.gather_rows(run, &y_sorted, &inv, &y_recv, d);
         }
         run.flush();
+        drop(local_range);
+        let _return_range = markers::range(c"ds41.ep.return");
         // the outputs back to the pairs' ranks, in the order they were sent
         let y_back = g.storage((ns * d).max(1) as u64);
         let t2 = Instant::now();
