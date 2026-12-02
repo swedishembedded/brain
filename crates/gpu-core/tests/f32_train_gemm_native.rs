@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! The gate for the fp32 training GEMMs under `gpu_core::Fp32Gemm::Fma`: the forward product (`matmul`,
-//! `matmul_reg3`), its input gradient (`matmul_dx_reg`) and the accumulating weight gradient (`matmul_dw_reg`) as a
+//! `matmul_reg2`, `matmul_reg3` and the CUDA provider's fp32 operator), its input gradient (`matmul_dx_reg`) and the accumulating weight gradient (`matmul_dw_reg`) as a
 //! CUDA device runs them when a trainer asks for fused multiply-adds.
 //!
 //! Swedish Embedded AB implements fine-tuning stacks that keep a whole GPU busy on the small products of adapter
@@ -14,7 +14,11 @@
 //! picks must fill the card (as many blocks as the device has multiprocessors) whenever the output is large enough to
 //! be cut that fine. The reference arithmetic stays bit-identical to the WGSL tier (`tests/f32_reg_native.rs`).
 
+use backend_api::select::{self, Dtype};
+use backend_api::DType;
+use gpu_core::provider::cuda::CudaProvider;
 use gpu_core::provider::library::{GemmPath, GemmPrecision, LibraryGemmProvider};
+use gpu_core::provider::{LowerCtx, OpRequest, Operand, OperatorProvider, Pass, Role};
 use gpu_core::{Dispatch, Fp32Gemm, Gpu};
 
 const KERNELS: &[(&str, &str)] = &[
@@ -22,11 +26,14 @@ const KERNELS: &[(&str, &str)] = &[
     ("matmul_reg3", kernels::MATMUL_REG3),
     ("matmul_dx_reg", kernels::MATMUL_DX_REG),
     ("matmul_dw_reg", kernels::MATMUL_DW_REG),
+    ("matmul_reg2", kernels::MATMUL_REG2),
 ];
 const K_PLAIN: usize = 0;
 const K_FWD: usize = 1;
 const K_DX: usize = 2;
 const K_DW: usize = 3;
+/// The register-tiled forward a dense fp32 weight's row-window product binds (`model::ops`).
+const K_REG2: usize = 4;
 /// A binding window starts on the device's storage-offset alignment (256 bytes).
 const WINDOW_ALIGN_WORDS: u64 = 64;
 /// Written around every window so an out-of-window write shows.
@@ -204,6 +211,7 @@ fn every_product() -> Vec<Case> {
         // x @ A^T (contraction 1024, output 235 x 16) and mid @ B^T (contraction 16, output 235 x 1024).
         add(Product::Forward(K_FWD), (235, 1024, 16), lead);
         add(Product::Forward(K_PLAIN), (235, 1024, 16), lead);
+        add(Product::Forward(K_REG2), (235, 1024, 16), lead);
         add(Product::Forward(K_FWD), (235, 16, 1024), lead);
         // dmid @ A (contraction 16) and a base input gradient (contraction 1024), assigned and accumulated.
         for accumulate in [false, true] {
@@ -243,13 +251,14 @@ fn few_tile_shapes_launch_a_grid_that_fills_the_card() {
     let Some(gpu) = device() else { return };
     let units = units(&gpu);
     // (slot, caller params): each is a product whose 128 x 128 tile grid is at most a few blocks.
-    let starved: [(usize, &[u32]); 6] = [
+    let starved: [(usize, &[u32]); 7] = [
         (K_FWD, &[235, 1024, 16]),
         (K_PLAIN, &[235, 1024, 16]),
         (K_DX, &[235, 1024, 1024, 0]),
         (K_DW, &[235, 1024, 16]),
         (K_DW, &[235, 16, 1024]),
         (K_FWD, &[100, 1024, 512]),
+        (K_REG2, &[235, 1024, 16]),
     ];
     for (kind, params) in starved {
         let (kernel, blocks) = gpu.native_launch_for(kind, params).unwrap_or_else(|| panic!("{params:?} on slot {kind} keeps the WGSL tier"));
@@ -268,6 +277,7 @@ fn few_tile_shapes_launch_a_grid_that_fills_the_card() {
     for (kind, params, want) in [
         (K_FWD, &[1024u32, 1024, 1024][..], "matmul_f32_fma"),
         (K_PLAIN, &[1024, 1024, 1024], "matmul_f32_fma"),
+        (K_REG2, &[1024, 1024, 1024], "matmul_f32_fma"),
         (K_DX, &[1024, 1024, 1024, 0], "matmul_f32_dx_fma"),
         (K_DW, &[1024, 1024, 1024], "matmul_f32_dw_fma"),
     ] {
@@ -324,6 +334,53 @@ fn the_training_provider_names_the_arithmetic_its_handle_runs() {
     let serving = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
     assert!(!matches!(serving.path(), GemmPath::Fp32Fma { .. }), "serving keeps the bit-exact kernels");
     assert_eq!(serving.fp32_arithmetic(), Fp32Gemm::Reference);
+}
+
+/// The CUDA provider's own fp32 operator (what `model::ops::Ops::matmul` lowers a dense fp32 weight to) runs the
+/// handle's arithmetic: on [`Fp32Gemm::Fma`] a fused kernel, held to the oracle like every other training product;
+/// on the reference arithmetic the bit-exact tiled kernel it always ran.
+fn the_cuda_provider_lowers_an_fp32_product_to_the_handles_arithmetic() {
+    let Some(gpu) = device() else { return };
+    let cc = gpu.caps().arch.compute_capability.expect("a CUDA device reports its compute capability");
+    let provider = CudaProvider::new(cc);
+    let (m, k, n) = (235usize, 1024usize, 3072usize);
+    let (x, w) = (values(m * k, 11), values(n * k, 12));
+    let (xb, wb, out) = (gpu.storage((m * k) as u64), gpu.storage((n * k) as u64), gpu.storage((m * n) as u64));
+    gpu.write_f32(&xb, &x);
+    gpu.write_f32(&wb, &w);
+    let lower = |gpu: &Gpu| -> Vec<&'static str> {
+        gpu.write_f32(&out, &vec![0.0; m * n]);
+        let operands = [
+            Operand { role: Role::Act, buf: &xb, range: (0, (m * k) as u64), dtype: DType::F32 },
+            Operand { role: Role::Weight, buf: &wb, range: (0, 0), dtype: DType::F32 },
+            Operand { role: Role::Out, buf: &out, range: (0, (m * n) as u64), dtype: DType::F32 },
+        ];
+        let attrs = [m as u32, k as u32, n as u32];
+        let shape = select::OpShape { m: m as u32, n: n as u32, k: k as u32, dtype: Dtype::F32 };
+        let req = OpRequest { op: select::Op::MatMul, shape, pass: Pass::Forward, operands: &operands, attrs: &attrs, group: 32, bind: &|_| panic!("the CUDA provider binds no WGSL name") };
+        let caps = gpu.caps();
+        let mut steps = Vec::new();
+        let lowered = provider.lower(&mut LowerCtx { gpu, caps: &caps, steps: &mut steps, capture: false }, &req).expect("the CUDA provider lowers an fp32 product");
+        gpu.submit(&[], &steps);
+        gpu.poll_wait();
+        lowered.kernels
+    };
+    let fused = lower(&gpu);
+    assert!(fused.iter().all(|k| k.contains("_fma") || k.contains("_split")), "an Fma handle ran {fused:?}");
+    let got = gpu.read(&out, m * n);
+    let eps = f64::from(f32::EPSILON);
+    for (i, j) in [(0, 0), (17, 1023), (m - 1, n - 1), (100, 2000)] {
+        let (mut want, mut mag) = (0f64, 0f64);
+        for c in 0..k {
+            let t = f64::from(x[i * k + c]) * f64::from(w[j * k + c]);
+            want += t;
+            mag += t.abs();
+        }
+        let v = f64::from(got[i * n + j]);
+        assert!((v - want).abs() <= (k as f64 + 2.0) * eps * mag, "[{i},{j}] got {v} want {want}");
+    }
+    gpu.set_fp32_gemm(Fp32Gemm::Reference);
+    assert_eq!(lower(&gpu), ["native:matmul_f32_tiled"], "the reference arithmetic keeps the bit-exact kernel");
 }
 
 /// Launches of one product per timing, in one submission, so the per-launch figure is the kernel's and not the submit's.
@@ -387,6 +444,7 @@ brain_testutil::card_tests!(
     the_training_provider_names_the_arithmetic_its_handle_runs,
     training_products_agree_with_an_f64_oracle_and_are_deterministic,
     few_tile_shapes_launch_a_grid_that_fills_the_card,
+    the_cuda_provider_lowers_an_fp32_product_to_the_handles_arithmetic,
     the_reference_arithmetic_keeps_the_bit_exact_kernels;
     ignored: training_gemm_launch_times
 );

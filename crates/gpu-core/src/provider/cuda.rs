@@ -196,6 +196,23 @@ impl CudaProvider {
         kernels_cuda::get("matmul_f32_skinny").filter(|k| k.min_cc <= self.cc)
     }
 
+    /// An fp32 product on a handle running [`crate::Fp32Gemm::Fma`]: the handle's `matmul` slot, whose fused ladder
+    /// picks the kernel that fills the card, instead of the bit-exact tiled kernel this provider otherwise launches.
+    /// `None` keeps that kernel: the reference arithmetic, a handle without the `matmul` slot, or a launch no fused
+    /// rung serves.
+    fn lower_fused_f32(ctx: &mut LowerCtx, req: &OpRequest, bufs: &[&backend_api::DeviceBuffer], offsets: &[(u64, u64)]) -> Option<Lowered> {
+        if ctx.gpu.fp32_gemm() != crate::Fp32Gemm::Fma {
+            return None;
+        }
+        let slot = ctx.gpu.kernel_index("matmul")?;
+        let (kernel, _) = ctx.gpu.native_launch_for(slot, req.attrs)?;
+        let reported = kernels_cuda::get(kernel)?.reported;
+        // The WGSL `matmul`'s own geometry (one thread an output); the fused rung derives its grid from the params.
+        let grid = crate::Dispatch::Threads(req.shape.m.saturating_mul(req.shape.n));
+        ctx.steps.push(ctx.gpu.dispatch_sliced(slot, bufs, offsets, req.attrs, grid));
+        Some(Lowered::new(1, vec![reported]))
+    }
+
     /// [`Self::kernel`]'s registry name - what a test or a diagnostic reports
     /// without having to reach into the registry itself.
     pub fn kernel_name(&self, op: select::Op, dtype: Dtype) -> Option<&'static str> {
@@ -2044,6 +2061,11 @@ impl OperatorProvider for CudaProvider {
             })?;
             ctx.steps.push(step);
             return Ok(Lowered::new(1, vec![reported]));
+        }
+        if dt == Dtype::F32 {
+            if let Some(lowered) = Self::lower_fused_f32(ctx, req, &bufs, &offsets) {
+                return Ok(lowered);
+            }
         }
         let k = self.kernel(select::Op::MatMul, dt);
         let k = k.ok_or_else(|| {

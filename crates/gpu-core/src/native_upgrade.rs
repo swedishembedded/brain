@@ -2026,9 +2026,12 @@ const DX_KERNELS: [&str; 3] = ["matmul_f32_dx_fma", "matmul_f32_dx_split", "matm
 const DW_KERNELS: [&str; 3] = ["matmul_f32_dw_fma", "matmul_f32_dw_split", "matmul_f32_dw_split_s"];
 
 /// The fp32 training GEMMs a handle on [`Fp32Gemm::Fma`] redirects instead of the bit-exact `_reg` rows of [`ROWS`]
-/// (the forward under both its WGSL names, the input gradient, the accumulating weight gradient).
+/// (the forward under each of its WGSL names, the input gradient, the accumulating weight gradient). `matmul_reg2` is
+/// what a dense fp32 weight's row-window product binds (the vocabulary projection of a frozen fp32 base among them);
+/// it has no bit-exact native row, so only a handle on the fused arithmetic leaves its WGSL kernel.
 pub(crate) const FMA_LADDERS: &[[Rung; 3]] = &[
     ladder("matmul", serves_f32_gemm, gemm_blocks, 1, FWD_KERNELS),
+    ladder("matmul_reg2", serves_f32_gemm, gemm_blocks, 1, FWD_KERNELS),
     ladder("matmul_reg3", serves_f32_gemm, gemm_blocks, 1, FWD_KERNELS),
     ladder("matmul_dx_reg", serves_f32_dx, dx_blocks, 2, DX_KERNELS),
     ladder("matmul_dw_reg", serves_f32_dw, dw_blocks, 0, DW_KERNELS),
