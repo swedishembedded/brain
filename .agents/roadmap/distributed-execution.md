@@ -252,6 +252,18 @@ Scope: Running one training job as ranks across machines, and serving one model 
       (one rank none), experts no token selects (one rank's whole shard idle), several GEMM tiles per expert; fp32 is
       bit-identical to the one-device grouped forward, bf16 bit-identical to the same operation over a one-rank group
       and within 1/64 of the output's largest value of fp32.
+- [x] **The expert-parallel MoE layer backward (2026-12-02).** `model::moe::ep::moe_ep_bwd`, after
+      `moe_ep_fwd_train` (the same forward, keeping the expert side's received rows, layout and activations,
+      `EpSaved`), reverses the exchanges around the one-device grouped backward (`model::moe::expert_bwd_grouped_glu`):
+      the token rank computes the routing weights' gradient and each routed row's output gradient from its own saved
+      expert outputs, those rows go out the way the tokens went, the local experts run their backward (input gradient
+      through the frozen or trainable banks, optional weight gradients of the shard), and the input gradient rows
+      return the way the outputs came back, where each token sums its top-k rows in expert order. No count exchange
+      and no host read (the forward's counts are reused). Tests: in-process on 2 and 4 ranks (`moe_ep.rs`, CPU, wgpu,
+      CUDA) and over NCCL on 2 and 4 A100s (`nccl_job::{two,four}_ranks_expert_parallel_moe_backward_equals_one_device_on_their_cards`):
+      fp32 input gradient, routing gradient and each rank's shard of the gate/up/down weight gradients bit-identical
+      to one device holding every rank's tokens in rank order; bf16 input and routing gradients bit-identical to a
+      one-rank group, all gradients within 1/64 of fp32's largest value. Open: wiring into a model's training step.
 
 ## Decisions
 
@@ -326,6 +338,9 @@ Scope: Running one training job as ranks across machines, and serving one model 
 - **Expert-parallel MoE layer, one node of 4 A100s (2026-12-01):** the V4.1 routed-expert shape at 4096 tokens per
   rank, 370 ms per layer (fp32 payload) against 1429 ms for one card over the 16384-token global batch (3.9x), the
   exchanges 2-4 % of it; phases and method in `large-models.md` (Measured).
+- **Expert-parallel MoE layer backward, same node and shape (2026-12-02):** 465 ms per layer through frozen experts
+  (input and routing gradients, fp32 payload) against 1746 ms for one card over the global batch (3.75x); 853 ms with
+  the three banks' weight gradients against 3277 ms (3.84x). Phases in `large-models.md` (Measured).
 
 - **Single-machine profile** (`make bench/distributed ARGS="--steps 3"`): a
   1-layer GPT (d_model 32, block 16, batch 2) on the CPU backend, 3 steps,
