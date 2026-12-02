@@ -56,8 +56,8 @@ variable instead of the store, each to move onto a resolver spec and the
 - [ ] The scheduler families the startup line counts with a variable as the
       remedy: Z-Image (`BRAIN_S3DIT_*`), FLUX.2 overrides, LFM2, Wan, LTX-Video,
       YOLO, the Qwen3-Omni int8 checkpoint.
-- [ ] `BRAIN_MODELS_DIR` and `BRAIN_AUTO_FETCH`: a flag exists for each
-      (`--models-dir`/`--brain-data-dir`, `--autofetch`), but `main` still
-      hands them on through the environment; pass the value down instead.
+- [x] `BRAIN_MODELS_DIR` and `BRAIN_HUB_ENDPOINT` are retired: `--brain-data-dir` and `--hub-endpoint` publish into
+      `brain_modelstore`, and a library caller publishes the same values itself. `BRAIN_AUTO_FETCH` is a flag already
+      (`--autofetch`).
 - [ ] The config file's `BRAIN_*` keys shrink with the allowlist: every
       variable that becomes a flag moves to its subcommand section.

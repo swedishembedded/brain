@@ -211,6 +211,28 @@ independently. EC-4 is incremental, by class. EC-5 and EC-6 any time.
   - Left: `BRAIN_TRACE` (the textbook chapter on operations teaches the variable and its worked table; changing it is a
     book revision), and the MiniMax Music 3 `BRAIN_MINIMAXMUSIC3_DEPTH` checkpoint-directory reads (weight paths).
 
+- **Paths and endpoints in production code (class 4), done in part.** The allowlist went from 618 reads to 555.
+  - The models directory and the hub endpoint are parameters. `--brain-data-dir` and the new global `--hub-endpoint`
+    publish into `brain_modelstore` (`publish_data_root`, `publish_hub_endpoint`); a library caller with a models
+    directory of its own publishes it with `publish_models_dir`, the top of `default_root`'s ladder. `default_root`
+    and `explicit_models_root` read only what was published, then `XDG_DATA_HOME` and `HOME`. `BRAIN_MODELS_DIR` and
+    `BRAIN_HUB_ENDPOINT` are in `RETIRED_VARIABLES`. `HF_ENDPOINT` and `HF_TOKEN` stay (the hub ecosystem's own).
+  - Developer binaries take arguments: `flux2_bench --baseline/--vae`, `flux2_latent --vae`,
+    `zimage_bench --dit/--layers`, `mm3_bench --dit/--vocoder/--depth`, `qwen3vl_bench --weights`,
+    `qwen35moe_decode_profile --gguf`, `import_profile SHARD`, `salesconv_embed ENCODER_DIR`.
+  - Deleted: `SMOKE_STEPS` (FLUX.1 and FLUX.2 graph bisection hook), and `BRAIN_DEVICE`/`MOE_SKIP_GPU_TESTS` from the
+    perf fingerprint's tracked flags (the first is no longer read, the second is a test gate).
+  - Kept as platform conventions: `MUJOCO_DIR`/`MUJOCO_PATH` (MuJoCo's own install variables; `Lib::open` already
+    takes an explicit root), the OpenVINO install variables, `LD_LIBRARY_PATH` and `VIRTUAL_ENV` in `openvino-rt`
+    (the loader's and the Python environment's own; the crate takes an explicit library directory), the npu build
+    script's cargo and OpenVINO variables, `RAYON_NUM_THREADS` and `DISPLAY` recorded by the perf fingerprint, and the
+    config file's `BRAIN_*` publication mechanism in the CLI.
+  - Most of the names the earlier list put here (`QWEN_TOKENIZER`, `BRAIN_*_WEIGHTS`, `FLORENCE2_DIR`,
+    `BRAIN_QWEN3TTS_*`, `BRAIN_TIMESFM3`, the npu export tools, `BRAIN_GGUF_TESTFILE`, the GGUF variables) are read
+    only inside `#[cfg(test)]` modules; they stay for the test-harness batch.
+  - Still to do: the integration-test reads of `BRAIN_QWEN35_DIR`, `BRAIN_QWEN35_GGUF`, `BRAIN_FLUX2_*`,
+    `BRAIN_WAN_*` and the other checkpoint variables, which move onto harness arguments with the rest of the tests.
+
 ## EC-5 The training-records contract, published by version (S, open)
 
 - **Problem.** `crates/data/tests/fixtures/training-records/v2/` is the contract a producer of training data copies

@@ -91,8 +91,7 @@ same `<models-dir>/<vendor>/<repo>/` tree `brain serve`'s auto-fetch (and
 `crates/modelstore::execute`) writes and scans (see `docs/reference/models/naming.md`).
 Tests resolve one with
 `brain_testutil::model_dir("<vendor>/<repo>")`, which wraps
-`brain_modelstore::default_root()` (`$BRAIN_MODELS_DIR`, else
-`$XDG_DATA_HOME/brain/models`, else `$HOME/.local/share/brain/models`) - `None` when
+`brain_modelstore::default_root()` (`$XDG_DATA_HOME/brain/models`, else `$HOME/.local/share/brain/models`) - `None` when
 unresolvable, which every call site turns into an empty path via `unwrap_or_default()`
 so the existing `Path::new(&format!("{ckpt}/…")).exists()` skip check stays correct
 either way.
@@ -101,7 +100,7 @@ Populate `testdata/` with `make testdata/fetch` (hard-links goldens and media fr
 a local mirror - `BRAIN_*_MIRROR` env vars, the ONE place a machine-specific path
 may appear in this repo). It does **not** download or copy the
 store's checkpoints: it reports each one present or absent and names the
-`brain pull <vendor>/<repo>` that fetches it, because `$BRAIN_MODELS_DIR` is
+`brain pull <vendor>/<repo>` that fetches it, because the model store is
 usually on a different filesystem from any mirror, where the hard link fails and
 a fallback copy would silently duplicate tens of gigabytes.
 A test whose fixture is still absent **skips
@@ -386,8 +385,7 @@ the one place a machine-specific path may appear in this repo). Two kinds:
 - `BRAIN_MODEL_MIRROR` - a populated **model store** (`<vendor>/<repo>` layout) to
   hard-link out of, for the handful of checkpoints whose tests read them from
   `testdata/` rather than the store (the antelopev2 ONNX pair, the Qwen3-TTS
-  checkpoint, SDXL's CLIP tokenizer). Defaults to `$BRAIN_MODELS_DIR` when set,
-  since that IS the store on a configured box. It replaced the per-domain
+  checkpoint, SDXL's CLIP tokenizer). It replaced the per-domain
   `BRAIN_SAM2_MIRROR` / `BRAIN_IDENTITY_MIRROR` / `BRAIN_UNET_MIRROR` roots, whose
   `<root>/<domain>/weights/…` layout predates the model store.
 - `BRAIN_ASR_MIRROR`, `BRAIN_VL_MIRROR`, `BRAIN_TTS_MIRROR`, `BRAIN_GOLDEN_MIRROR` -
@@ -434,7 +432,8 @@ Plus `BRAIN_DIAMOND_REPO`, `BRAIN_GENIEREDUX_REPO`.
   box's capabilities are graded (some present, some not), not a single
   present/absent fact the way "has a GPU" is. `make test/capability-report`
   renders the ledger.
-- `BRAIN_MODELS_DIR` - overrides the model-store root tests resolve checkpoints under.
+- The model-store root tests resolve checkpoints under is `brain_modelstore::default_root()`; a test with a scratch
+  store publishes it with `brain_modelstore::publish_models_dir`.
 - `BRAIN_E2E` - enables the heavy, opt-in e2e suites (real weights + GPU).
 - `BRAIN_SUPIR_ALLOW_FULL_MEMORY` - opts a SUPIR full-forward test (the
   `supir_bench full` subcommand takes `--allow-full-memory`) into recording the true combined
@@ -501,12 +500,11 @@ host RAM instead of device memory).
 scratch for every conv lowering - 1D (`audio::conv`), 2D and 3D (`vae::blocks`,
 `vae::blocks3d`).
 
-**Per-model dev/debug knobs:** `BRAIN_FLUX2_BENCH_BASELINE`,
-`BRAIN_MINIMAXMUSIC3_DEPTH`, `BRAIN_MINIMAXMUSIC3_DIT`,
-`BRAIN_MINIMAXMUSIC3_VOCODER` (the MiniMax Music 3 component directories the
-`mm3_bench` binary and the depth decoder's real-weight test load), `BRAIN_S3DIT_DIT` (the Z-Image DiT the
-`zimage_bench` binary and the parity tests load), `BRAIN_S3DIT_LAYERS`
-(truncates the Z-Image DiT to N layers in the benchmark binary only),
+**Per-model dev/debug knobs:** the developer binaries take their checkpoints and switches as arguments:
+`mm3_bench --dit/--vocoder/--depth DIR` (the MiniMax Music 3 component directories; the depth decoder's real-weight
+test reads `BRAIN_MINIMAXMUSIC3_DEPTH`), `zimage_bench --dit FILE [--layers N]` (the Z-Image DiT and an optional
+layer truncation), `flux2_bench --baseline` (the pre-optimisation kernel set) and `--vae PATH`,
+`qwen3vl_bench --weights DIR`, `qwen35moe_decode_profile --gguf FILE`,
 `vae::blocks3d::set_fused_channel_norm` (select the composed permute/norm/permute
 channel-norm form instead of the fused kernel - the losing arm of a bit-identical
 A/B, kept reachable so the comparison can still be run),
