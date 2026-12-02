@@ -14,7 +14,7 @@
 //! - a synthetic decoder, built, decoded with and dropped in a loop on a
 //!   device handle that outlives it, in every drop order a model uses; and
 //! - the real `Qwen3.8-27B` Q8_0 GGUF through `Qwen35GgufResident` - the whole
-//!   serving path - which self-skips unless `BRAIN_QWEN35_GGUF` names it.
+//!   serving path - which self-skips unless `--input qwen35-gguf=PATH` names it.
 //!
 //! Both read the model's own handles' live-resource tallies
 //! (`gpu_core::Gpu::live_tally`: exact, by kind, and blind to every other
@@ -220,15 +220,8 @@ fn dropping_a_real_gguf_instance_returns_all_device_memory() {
     use qwen35::int8_gguf_resident::Qwen35GgufResident;
     use residency::multi::MultiDeviceResidentModel;
     use residency::{Device, ResidentModel};
-
-    // Test-gating convention only - selects the real-checkpoint gate, it is
-    // not a serving knob. The serving path names its GGUF with a parameter.
-    const REAL_GGUF_ENV: &str = "BRAIN_QWEN35_GGUF";
     let _s = serial();
-    let Ok(path) = std::env::var(REAL_GGUF_ENV) else {
-        brain_testutil::skip(&format!("{REAL_GGUF_ENV} unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)"));
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     let Ok(probe) = Context::open(0) else {
         brain_testutil::skip_unavailable("no usable CUDA device");
         return;
@@ -273,15 +266,8 @@ fn dropping_a_real_gguf_instance_with_a_compact_kv_cache_returns_every_device_ob
     use qwen35::int8_gguf_resident::Qwen35GgufResident;
     use residency::multi::MultiDeviceResidentModel;
     use residency::{Device, ResidentModel};
-
-    // Test-gating convention only - selects the real-checkpoint gate, it is
-    // not a serving knob. The serving path names its GGUF with a parameter.
-    const REAL_GGUF_ENV: &str = "BRAIN_QWEN35_GGUF";
     let _s = serial();
-    let Ok(path) = std::env::var(REAL_GGUF_ENV) else {
-        brain_testutil::skip(&format!("{REAL_GGUF_ENV} unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)"));
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     let Ok(_probe) = Context::open(0) else {
         brain_testutil::skip_unavailable("no usable CUDA device");
         return;

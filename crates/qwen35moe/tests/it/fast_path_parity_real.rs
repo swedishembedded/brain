@@ -22,7 +22,9 @@
 //! reference's own top-2 gap is wider than the numerics floor, and its top-k logits
 //! must sit within a relative L2 of the reference's.
 //!
-//! Gated on `BRAIN_QWEN35MOE_GGUF` (skipped without it).
+//! Gated on `--input qwen35moe-gguf=PATH` (skipped without it).
+
+use std::path::PathBuf;
 
 use checkpoint::gguf::MmapGguf;
 use data::tokenizer::Tokenizer;
@@ -34,11 +36,6 @@ use serde_json::{json, Value};
 
 const STEPS: usize = 24;
 const TOPK: usize = 16;
-const ROLE_ENV: &str = "BRAIN_PARITY_ROLE";
-const OUT_ENV: &str = "BRAIN_PARITY_OUT";
-/// The test the reference child runs, as the harness of the crate's one test binary names it (`--exact` matches the
-/// whole path: the bare function name matches nothing, and the child then writes no reference).
-const TEST_NAME: &str = "fast_path_parity_real::the_fast_path_follows_the_portable_reference_on_the_real_checkpoint";
 
 /// Prompts of different lengths: all above the grouped-MoE row threshold, so
 /// prefill takes the grouped kernels, and distinct, so a batch routes differently
@@ -182,31 +179,35 @@ fn tokens_of(r: &Run) -> Vec<Vec<u32>> {
         .collect()
 }
 
-fn gguf() -> Option<(String, MmapGguf, Vec<Vec<u32>>)> {
-    let path = std::env::var(gguf_load::GGUF_ENV).ok()?;
-    let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
+/// The checkpoint `--input qwen35moe-gguf=PATH` names, opened, with the prompts tokenized by its own tokenizer.
+fn gguf() -> Option<(PathBuf, MmapGguf, Vec<Vec<u32>>)> {
+    let path = brain_testutil::require_input("qwen35moe-gguf")?;
+    let mg = MmapGguf::open(&path.to_string_lossy()).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
     let tok = gguf_load::tokenizer(&mg).expect("the GGUF's tokenizer");
     let prompts = PROMPTS.iter().map(|p| tok.encode(p)).collect();
     Some((path, mg, prompts))
 }
 
-#[test]
-fn the_fast_path_follows_the_portable_reference_on_the_real_checkpoint() {
-    let Some((_, mg, prompts)) = gguf() else {
-        return brain_testutil::skip_unavailable("BRAIN_QWEN35MOE_GGUF is not set");
-    };
-
-    // Child: the reference path. Its switches are read once per process.
-    if std::env::var(ROLE_ENV).as_deref() == Ok("reference") {
-        // Before the engine builds its device: every model keeps its registered kernel, the GDN prefill its portable sequence.
-        gpu_core::set_kernel_upgrade(false);
-        model::gdn::set_fast_kernels(false);
-        let mut e = engine(&mg, &Mode { fast: false });
-        let out = std::env::var(OUT_ENV).expect("the reference child needs an output path");
-        std::fs::write(out, runs(&mut e, &prompts, None).to_string())
-            .expect("write the reference run");
-        return;
+/// The reference run, in a process of its own: its switches are read once per process, so the parent starts this test
+/// as a child (`--param parity-out=FILE` names where the run goes) and reads the numbers back.
+#[brain_testutil::test]
+#[ignore = "the child of the_fast_path_follows_the_portable_reference_on_the_real_checkpoint"]
+fn the_portable_reference_run() {
+    let out = brain_testutil::param("parity-out", String::new());
+    if out.is_empty() {
+        return brain_testutil::skip_unavailable("--param parity-out=FILE not given: this test is the child of the fast path parity test");
     }
+    let Some((_, mg, prompts)) = gguf() else { return };
+    // Before the engine builds its device: every model keeps its registered kernel, the GDN prefill its portable sequence.
+    gpu_core::set_kernel_upgrade(false);
+    model::gdn::set_fast_kernels(false);
+    let mut e = engine(&mg, &Mode { fast: false });
+    std::fs::write(out, runs(&mut e, &prompts, None).to_string()).expect("write the reference run");
+}
+
+#[brain_testutil::test]
+fn the_fast_path_follows_the_portable_reference_on_the_real_checkpoint() {
+    let Some((path, mg, prompts)) = gguf() else { return };
 
     let mut e = engine(&mg, &Mode { fast: true });
     if !e.gpu().caps().numeric.int8_dot {
@@ -217,10 +218,11 @@ fn the_fast_path_follows_the_portable_reference_on_the_real_checkpoint() {
         "brain-fast-path-parity-{}.json",
         std::process::id()
     ));
-    let status = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args([TEST_NAME, "--exact", "--nocapture"])
-        .env(ROLE_ENV, "reference")
-        .env(OUT_ENV, &out)
+    let status = brain_testutil::child_test(module_path!(), "the_portable_reference_run")
+        .arg("--input")
+        .arg(format!("qwen35moe-gguf={}", path.display()))
+        .arg("--param")
+        .arg(format!("parity-out={}", out.display()))
         .status()
         .expect("spawn the reference child");
     assert!(status.success(), "the reference child failed");
@@ -304,11 +306,9 @@ const TIE_REL_GAP: f32 = 0.05;
 /// rows). The fp32 router took the vendor library's TF32 GEMM from two rows, and its top-k turned the rounding into a
 /// different expert (a 2.8e-2 logit difference at two rows); a decode step now keeps fp32 products on the fp32
 /// kernels. Wider batches still cross the int8 GEMV's own row buckets, which only an exact-decode regime pins.
-#[test]
+#[brain_testutil::test]
 fn a_sequence_decodes_alike_alone_and_beside_others_on_the_real_checkpoint() {
-    let Some((_, mg, prompts)) = gguf() else {
-        return brain_testutil::skip_unavailable("BRAIN_QWEN35MOE_GGUF is not set");
-    };
+    let Some((_, mg, prompts)) = gguf() else { return };
     let cfg = gguf_load::resident_config(&mg, 1024).expect("config");
     let src = gguf_load::source(&mg, &cfg).expect("source");
     let opts = EngineOptions::new(1024, 4).with_tier(model::ops::TierPolicy::uniform(gpu_core::select::Dtype::I8)).with_kv_tier(model::kv_tier::KvTier::BF16);

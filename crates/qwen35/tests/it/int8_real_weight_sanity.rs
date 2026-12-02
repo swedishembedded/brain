@@ -23,16 +23,14 @@
 //! milestone once a real forward at this scale is buildable at all on this
 //! box.
 //!
-//! Self-skips loudly (never silently) without `BRAIN_QWEN35_DIR` or the
+//! Self-skips loudly (never silently) without `--input qwen35-dir=PATH` or the
 //! matching shard file - same pattern as `real_weight_streaming.rs`. Run
 //! with:
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=/path/to/Qwen3.8-27B-FP8 \
-//!     cargo test -p brain-qwen35 --test int8_real_weight_sanity -- --ignored --nocapture
+//! cargo test -p brain-qwen35 --test int8_real_weight_sanity -- --ignored --nocapture --input qwen35-dir=/path/to/Qwen3.8-27B-FP8
 //! ```
 
-use std::path::PathBuf;
 
 use checkpoint::mmap::MmapSafetensors;
 use data::rng::Lcg;
@@ -41,10 +39,6 @@ use gpu_core::Gpu;
 use model::ops::{Ops, Weight};
 use qwen35::config::{LayerType, Qwen35Config};
 use qwen35::import::import_layer;
-
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
 
 /// The quantizable leaves for layer `l` of `ty`, as `(canonical name, n, k)` -
 /// mirrors `qwen35::model::Qwen35::new_impl_on`'s own `upload` loop exactly
@@ -110,13 +104,10 @@ fn check_leaf(gpu: &Gpu, ops: &Ops, raw: &[f32], n: usize, k: usize, rows: usize
 }
 
 fn run_layer_sanity(l: usize) {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this - see this file's own doc)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let shard = dir.join(format!("layers-{l}.safetensors"));
     if !shard.exists() {
-        brain_testutil::skip_unavailable(&format!("{} not present under BRAIN_QWEN35_DIR", shard.display()));
+        brain_testutil::skip_unavailable(&format!("{} not present under the qwen35-dir input", shard.display()));
         return;
     }
 

@@ -30,7 +30,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (n(a) * n(b))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cpu_backend_keeps_the_materialised_chain() {
     let cfg = Qwen35Config { block_size: LONG, lora: Some(lora_cfg(2, 4.0)), ..Qwen35Config::tiny() };
     let init = qwen35moe::init::init_weights(&cfg, 7);
@@ -38,7 +38,7 @@ fn the_cpu_backend_keeps_the_materialised_chain() {
     assert!(!m.attention_is_flash(), "a device without workgroup reductions cannot run the flash trio");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a device that runs workgroup-cooperative kernels (a GPU); the CPU backend keeps the chain"]
 fn flash_attention_trains_the_same_adapters_as_the_materialised_chain() {
     let cfg = Qwen35Config { block_size: LONG, lora: Some(lora_cfg(2, 4.0)), ..Qwen35Config::tiny() };

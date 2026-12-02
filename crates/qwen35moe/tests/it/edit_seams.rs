@@ -51,7 +51,7 @@ fn linear(x: &[f32], w: &[f32], out: usize) -> Vec<f32> {
 /// The shared expert's down projection's input a capture reads is `sigmoid(gate_logit(x)) * silu(gate x) * up x`,
 /// recomputed here on the host from the norm output read at the same layer, for linear- and full-attention layers
 /// alike: it is what multiplies the weight in the residual write. Every adapter site yields rows of its input width.
-#[test]
+#[brain_testutil::test]
 fn a_capture_reads_each_layers_own_inputs_with_the_shared_gate_folded_in() {
     let m = build();
     let c = cfg();
@@ -91,7 +91,7 @@ fn a_capture_reads_each_layers_own_inputs_with_the_shared_gate_folded_in() {
 
 /// Overriding rows with their own values leaves the loss unchanged, and the gradient read back matches a central
 /// difference of the loss along a random direction; weights are withdrawn while it is set and restored in order after.
-#[test]
+#[brain_testutil::test]
 fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
     let mut m = build();
     let trainable = m.param_names();
@@ -131,7 +131,7 @@ fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
 /// This model computes every row of its batch (it trims nothing), so the override's addressing is the whole of the
 /// contract: it replaces exactly the named `(sequence, position)` rows. Rows past every supervised position change
 /// no loss (causality); an earlier row does.
-#[test]
+#[brain_testutil::test]
 fn the_override_replaces_exactly_the_named_rows() {
     let mut m = build();
     let tokens = tokens();

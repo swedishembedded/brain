@@ -18,11 +18,10 @@
 //!
 //! The `#[ignore]`d test at the end streams the real 27B checkpoint and
 //! measures host RSS and load time:
-//! `BRAIN_QWEN35_DIR=[path/to/Qwen3.8-27B-FP8] cargo test -p brain-qwen35 --test fp8_source -- --ignored --nocapture`
+//! `cargo test -p brain-qwen35 --test fp8_source -- --ignored --nocapture --input qwen35-dir=[path/to/Qwen3.8-27B-FP8]`
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use checkpoint::mmap::MmapSafetensors;
@@ -359,9 +358,9 @@ fn base_format_names_parse_and_refuse_unsupported_formats() {
 /// embedding in row bands, everything else whole) and check the host RSS
 /// high-water mark. Prints tensor count, volume and wall time.
 #[brain_testutil::test]
-#[ignore = "needs the 27B FP8 checkpoint (BRAIN_QWEN35_DIR); reads ~30 GB"]
+#[ignore = "needs the 27B FP8 checkpoint (--input qwen35-dir); reads ~30 GB"]
 fn real_27b_checkpoint_streams_under_8_gib_host_rss() {
-    let dir = PathBuf::from(std::env::var_os("BRAIN_QWEN35_DIR").expect("BRAIN_QWEN35_DIR must name the Qwen3.8-27B-FP8 checkpoint directory"));
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let cfg = hf_config(&dir).unwrap();
     let want = Qwen35Config { block_size: cfg.block_size, ..Qwen35Config::qwen38_27b() };
     assert_eq!(cfg.to_json(), want.to_json(), "hf_config disagrees with the built-in 27B shape");

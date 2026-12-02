@@ -112,7 +112,7 @@ fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
 /// dimension this test relies on being int8-packable actually is, and the
 /// GDN chunking still exercises a real multi-chunk sequence (same property
 /// `model_smoke.rs` checks for `tiny()`).
-#[test]
+#[brain_testutil::test]
 fn tiny_i8_cfg_clears_the_int8_packing_and_chunking_bars() {
     let cfg = tiny_i8_cfg();
     let g = model::int8::GROUP as u32;
@@ -135,7 +135,7 @@ fn tiny_i8_cfg_clears_the_int8_packing_and_chunking_bars() {
 /// routed expert's gate/up/down are selected, and the router/shared-expert/
 /// embedding/norm names are explicitly NOT (see `q8.rs`'s module doc for the
 /// rationale behind each exclusion).
-#[test]
+#[brain_testutil::test]
 fn is_i8_linear_selects_exactly_the_designed_quantization_set() {
     let cfg = tiny_i8_cfg();
     let names = cfg.param_list();
@@ -188,7 +188,7 @@ fn is_i8_linear_selects_exactly_the_designed_quantization_set() {
 /// [`is_i8_linear_selects_exactly_the_designed_quantization_set`] (name-list
 /// coverage) and `int8_forward_tracks_fp32_within_quant_tolerance_default_backend`
 /// below (the mixer weights actually dispatch and track fp32 end-to-end).
-#[test]
+#[brain_testutil::test]
 fn qwen35_q8_build_resident_shape_matches_the_designed_coverage() {
     let g = Gpu::new_cpu(pipelines());
     let cfg = tiny_i8_cfg();
@@ -247,7 +247,7 @@ fn run_parity_report(cfg: Qwen35Config, gpu_fp32: Gpu, gpu_i8: Gpu) -> (f64, f64
 /// [`int8_forward_matches_fp32_exactly_on_cpu_backend_lacking_int8_dot`]
 /// below for the CPU-backend (no `int8_dot`) counterpart, where BOTH halves
 /// demote to fp32 instead.
-#[test]
+#[brain_testutil::test]
 fn int8_forward_tracks_fp32_within_quant_tolerance_default_backend() {
     let (cos, rel) = run_parity_report(tiny_i8_cfg(), Gpu::new(pipelines()), Gpu::new(pipelines()));
     eprintln!("qwen35moe int8 vs fp32 (tiny_i8_cfg, default backend): cosine={cos:.9} rel_l2={rel:.9}");
@@ -287,7 +287,7 @@ fn int8_forward_tracks_fp32_within_quant_tolerance_default_backend() {
 /// `Op::MoeExpertLinear`'s own selector policy (`f9a66961`) already assumes
 /// closed. Tolerance is therefore tight (cosine ~= 1.0), not the
 /// quantization-noise tolerance the default-backend test above uses.
-#[test]
+#[brain_testutil::test]
 fn int8_forward_matches_fp32_exactly_on_cpu_backend_lacking_int8_dot() {
     let (cos, rel) = run_parity_report(tiny_i8_cfg(), Gpu::new_cpu(pipelines()), Gpu::new_cpu(pipelines()));
     eprintln!("qwen35moe int8 vs fp32 (tiny_i8_cfg, CPU backend, full fp32 demotion): cosine={cos:.9} rel_l2={rel:.9}");
@@ -301,7 +301,7 @@ fn int8_forward_matches_fp32_exactly_on_cpu_backend_lacking_int8_dot() {
 /// to pass a tolerance check" -- `moe_int8_active()` observes the actual
 /// `self.q8.is_some()` gate directly, so this test fails loudly (rather than
 /// marginally) if a future change re-widens the gate.
-#[test]
+#[brain_testutil::test]
 fn int8_moe_dispatch_is_unreachable_without_int8_dot() {
     let cfg = tiny_i8_cfg();
     let init = qwen35moe::init::init_weights(&cfg, 7);
@@ -318,7 +318,7 @@ fn int8_moe_dispatch_is_unreachable_without_int8_dot() {
 /// declare `int8_dot` (e.g. `BRAIN_DEVICE=cpu`) -- this test's OWN premise,
 /// checked, not assumed, mirroring `qwen3::flops`'s own
 /// `i8_model_reports_int_ops_on_an_int8_dot_capable_device` precedent.
-#[test]
+#[brain_testutil::test]
 fn int8_moe_dispatch_is_active_when_int8_dot_is_available() {
     let cfg = tiny_i8_cfg();
     let init = qwen35moe::init::init_weights(&cfg, 7);
@@ -342,7 +342,7 @@ fn int8_moe_dispatch_is_active_when_int8_dot_is_available() {
 /// length as the fp32 build, so this check would be meaningless there. Skips
 /// cleanly if the ambient device has no `int8_dot`, same as the positive
 /// control above.
-#[test]
+#[brain_testutil::test]
 fn int8_model_excludes_quantized_names_from_the_fp32_param_store() {
     let cfg = tiny_i8_cfg();
     let b = 1;
@@ -373,7 +373,7 @@ fn int8_model_excludes_quantized_names_from_the_fp32_param_store() {
 /// as at the real scale), so it rides in the int8 banks as block `n_experts`
 /// and is routed by the same gather GEMV instead of the fp32 path - the
 /// configuration the real model runs in.
-#[test]
+#[brain_testutil::test]
 fn int8_forward_tracks_fp32_with_the_shared_expert_in_the_banks() {
     let cfg = Qwen35Config { shared_expert_intermediate_size: 32, ..tiny_i8_cfg() };
     let init = qwen35moe::init::init_weights(&cfg, 7);

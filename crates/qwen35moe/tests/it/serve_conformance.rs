@@ -21,7 +21,7 @@ fn engine() -> Engine {
     Engine::from_map_on(&gpu_core::Gpu::new_cpu(pipelines()), cfg, &weights, MIN_SEQ_TOKENS as u32, 4)
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35moe_engine_conforms() {
     conformance::run_all(&Conformance { make: engine, prefix_reuse: false, prefix_prompt_tokens: 24, load_adapter: None });
 }

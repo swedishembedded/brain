@@ -33,12 +33,11 @@
 //!    peak-RSS budget - never that the output value is "correct" against
 //!    anything external.
 //!
-//! Self-skips loudly (never silently) without `BRAIN_QWEN35_DIR` - same
+//! Self-skips loudly (never silently) without `--input qwen35-dir=PATH` - same
 //! pattern as `real_weight_streaming.rs`. Run with:
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=/path/to/Qwen3.8-27B-FP8 \
-//!     cargo test -p brain-qwen35 --test streaming_forward -- --ignored --nocapture --test-threads=1
+//! cargo test -p brain-qwen35 --test streaming_forward -- --ignored --nocapture --test-threads=1 --input qwen35-dir=/path/to/Qwen3.8-27B-FP8
 //! ```
 
 use std::path::PathBuf;
@@ -47,10 +46,6 @@ use checkpoint::mmap::MmapSafetensors;
 use gpu_core::Gpu;
 use qwen35::config::Qwen35Config;
 use qwen35::stream::{run, StreamState};
-
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
 
 fn golden_dir(l: usize) -> PathBuf {
     std::path::PathBuf::from(brain_testutil::crate_path("")).join("../../testdata/golden/qwen35").join(format!("real_layer_{l}"))
@@ -76,13 +71,10 @@ fn peak_rss_gib() -> f64 {
 /// this exercises `load_layer`/`layer_forward` directly - the same two
 /// building blocks `stream::run`'s own windowed loop calls on every miss.
 fn run_layer_gate(l: usize) {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this - see this file's own doc)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let shard = dir.join(format!("layers-{l}.safetensors"));
     if !shard.exists() {
-        brain_testutil::skip_unavailable(&format!("{} not present under BRAIN_QWEN35_DIR", shard.display()));
+        brain_testutil::skip_unavailable(&format!("{} not present under the qwen35-dir input", shard.display()));
         return;
     }
     let golden_path = golden_dir(l).join("layer.safetensors");
@@ -177,14 +169,11 @@ fn layer_63_streamed_matches_the_real_reference() {
 #[brain_testutil::test]
 #[ignore]
 fn full_chain_streams_all_64_real_layers_within_budget() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this - see this file's own doc)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let cfg = Qwen35Config::qwen38_27b();
     for l in 0..cfg.n_layers as usize {
         if !dir.join(format!("layers-{l}.safetensors")).exists() {
-            brain_testutil::skip_unavailable(&format!("layers-{l}.safetensors missing under BRAIN_QWEN35_DIR - need all 64 shards for this gate"));
+            brain_testutil::skip_unavailable(&format!("layers-{l}.safetensors missing under the qwen35-dir input - need all 64 shards for this gate"));
             return;
         }
     }

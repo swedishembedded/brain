@@ -127,7 +127,7 @@ fn build() -> (Qwen35Vl, Vec<u32>, Vec<u32>, Vec<f32>) {
     (model, tokens, targets, pixels)
 }
 
-#[test]
+#[brain_testutil::test]
 fn end_to_end_forward_is_finite() {
     let (model, tokens, targets, pixels) = build();
     let loss = model.forward(&tokens, &targets, (4, 4), &pixels);
@@ -139,7 +139,7 @@ fn end_to_end_forward_is_finite() {
 /// content (holding tokens/targets/weights fixed) must change the loss --
 /// mirrors the "mutation-verify" pattern this repo uses elsewhere (e.g.
 /// `qwen3`'s own DeepStack row-index load-bearing test).
-#[test]
+#[brain_testutil::test]
 fn splice_is_load_bearing() {
     let (model, tokens, targets, pixels) = build();
     let loss_a = model.forward(&tokens, &targets, (4, 4), &pixels);
@@ -165,7 +165,7 @@ fn splice_is_load_bearing() {
 /// than silently staying zero or leaking into `tok.weight`). Drives
 /// `Qwen35` directly (not through `Qwen35Vl`, which has no `is_train` path)
 /// since this exercises the decoder-level seam in isolation.
-#[test]
+#[brain_testutil::test]
 fn splice_backward_is_nonzero_and_finite() {
     use qwen35moe::model::Qwen35;
     let dcfg = Qwen35Config::tiny();
@@ -189,7 +189,7 @@ fn splice_backward_is_nonzero_and_finite() {
     assert!(d_img.iter().any(|&v| v.abs() > 1e-8), "d_img_embeds must be nonzero (backward must actually flow)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mrope_positions_match_get_rope_index() {
     let tokens: Vec<u32> = vec![1, 2, IMG, IMG, IMG, IMG, 3];
     let grids_llm = [(1u32, 2u32, 2u32)];

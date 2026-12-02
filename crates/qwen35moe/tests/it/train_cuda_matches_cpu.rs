@@ -89,12 +89,12 @@ fn compare(lora: bool, what: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_trainer_trains_lora_like_the_cpu_backend() {
     compare(true, "lora");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_trainer_trains_a_full_fine_tune_like_the_cpu_backend() {
     compare(false, "full fine-tune");
 }

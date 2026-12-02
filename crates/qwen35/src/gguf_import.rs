@@ -821,42 +821,4 @@ mod tests {
         }
         assert_eq!(classify("blk.0.ssm_norm.weight", &cfg), Mapped::Simple("blocks.0.linear_attn.norm.weight".to_string()));
     }
-
-    /// Integration check against the REAL checkpoint: set `BRAIN_QWEN35_GGUF`
-    /// to a downloaded `Qwen3.8-27B*.gguf`. Self-skips loudly when unset
-    /// rather than failing a box that hasn't fetched the multi-GB file.
-    #[test]
-    fn config_and_tokenizer_extract_from_the_real_checkpoint() {
-        let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
-            brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-            return;
-        };
-        let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
-        let cfg = config_from_gguf(&mg).expect("config_from_gguf on the real checkpoint");
-
-        assert_eq!(cfg.n_layers, 64, "block_count(65) - nextn_predict_layers(1)");
-        assert_eq!(cfg.d_model, 5120);
-        assert_eq!(cfg.n_heads, 24);
-        assert_eq!(cfg.n_kv_heads, 4);
-        assert_eq!(cfg.head_dim, 256);
-        assert_eq!(cfg.full_attention_interval, 4);
-        assert_eq!(cfg.linear_num_key_heads, 16);
-        assert_eq!(cfg.linear_num_value_heads, 48);
-        assert_eq!(cfg.linear_key_head_dim, 128);
-        assert_eq!(cfg.linear_value_head_dim, 128);
-        assert_eq!(cfg.linear_conv_kernel_dim, 4);
-        assert_eq!(cfg.intermediate_size, 17408);
-        assert_eq!(cfg.mrope_section, [11, 11, 10]);
-        assert_eq!(cfg.vocab, 248320);
-        assert!(!cfg.tie_embeddings);
-        assert!(cfg.mtp);
-
-        let gguf_tok = mg.tokenizer().expect("tokenizer.ggml.* KV must be present");
-        let bpe = data::qwen_tokenizer::QwenBpe::from_gguf(&gguf_tok).expect("QwenBpe::from_gguf");
-        use data::tokenizer::Tokenizer;
-        let text = "Hello, world! This is Qwen3.8.";
-        let ids = bpe.encode(text);
-        assert!(!ids.is_empty(), "encoding a real sentence must produce tokens");
-        assert_eq!(bpe.decode(&ids), text, "encode/decode must round-trip a plain ASCII sentence exactly");
-    }
 }

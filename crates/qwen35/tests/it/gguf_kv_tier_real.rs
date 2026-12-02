@@ -11,14 +11,14 @@
 //! without giving up accuracy, you can procure our services by sending an
 //! email to info@swedishembedded.com.
 //!
-//! Self-skips unless `BRAIN_QWEN35_GGUF` names the file. Each tier is a cold
+//! Self-skips unless `--input qwen35-gguf=PATH` names the file. Each tier is a cold
 //! load of ~27 GiB of weights, one after the other (the previous instance is
 //! dropped first, so the card holds one model at a time), then each of 20 fixed
 //! real prompts (~1k tokens) through the chunked prefill tape and 64 forced
 //! decode steps through the decode tape:
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-GGUF/Q8_0.gguf //!   cargo test -p brain-qwen35 --test gguf_kv_tier_real -- --nocapture --test-threads=1
+//! cargo test -p brain-qwen35 --test gguf_kv_tier_real -- --nocapture --test-threads=1 --input qwen35-gguf=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-GGUF/Q8_0.gguf
 //! ```
 //!
 //! # What a real model can and cannot show here
@@ -127,14 +127,7 @@ struct Reference {
 
 #[brain_testutil::test]
 fn compact_kv_tiers_agree_with_the_f32_cache_on_real_prompts() {
-    // Test-gating convention only - selects the real-checkpoint gate, it is
-    // not a serving knob. The serving path finds its GGUFs in the model
-    // store.
-    const REAL_GGUF_ENV: &str = "BRAIN_QWEN35_GGUF";
-    let Ok(path) = std::env::var(REAL_GGUF_ENV) else {
-        brain_testutil::skip(&format!("{REAL_GGUF_ENV} unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)"));
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     let texts = prompt_texts();
     assert!(texts.len() >= MIN_PROMPTS, "{} prompts is fewer than the {MIN_PROMPTS} the bars are derived from", texts.len());
 
@@ -162,7 +155,8 @@ fn compact_kv_tiers_agree_with_the_f32_cache_on_real_prompts() {
     println!("ALL {} prompts, f32 decode tape vs f32 chunk tape (the numerics' own floor): {floor}", refs.len());
 
     for tier in TIERS {
-        if std::env::var("KV_TIER_ONLY").is_ok_and(|only| only != tier.as_str()) {
+        let only = brain_testutil::param("kv-tier-only", String::new());
+        if !only.is_empty() && only != tier.as_str() {
             continue;
         }
         let Some(inst) = load(&path, tier) else { return };

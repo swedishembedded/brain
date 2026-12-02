@@ -43,7 +43,7 @@ fn generate(path: &std::path::Path, precision: &str) -> Vec<u64> {
 }
 
 /// The streamed build decodes what the model built from the whole map decodes.
-#[test]
+#[brain_testutil::test]
 fn a_streamed_load_generates_what_the_eager_model_generates() {
     let dir = brain_testutil::Scratch::dir("qwen35moe-streamed-tokens");
     let cfg = Qwen35Config { vocab: 300, ..Qwen35Config::tiny() };
@@ -55,12 +55,12 @@ fn a_streamed_load_generates_what_the_eager_model_generates() {
     assert_eq!(generate(&path, "fp32"), want);
 }
 
-#[test]
+#[brain_testutil::test]
 fn loading_a_checkpoint_holds_no_whole_model_host_copy() {
     brain_testutil::run_alone(module_path!(), "host_peak_of_a_streamed_load");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "run alone by loading_a_checkpoint_holds_no_whole_model_host_copy"]
 fn host_peak_of_a_streamed_load() {
     let dir = brain_testutil::Scratch::dir("qwen35moe-streamed-peak");

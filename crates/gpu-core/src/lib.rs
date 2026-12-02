@@ -525,7 +525,7 @@ pub mod testgpu {
     }
 
     /// The canonical indices of the `n` cards a multi-card test places its stages on: `requested` (a test's
-    /// `SHARD_TEST_GPUS`) when given, else the first `n` of [`cards`]. `Err` names why the selection cannot serve it,
+    /// `--param shard-gpus`) when given, else the first `n` of [`cards`]. `Err` names why the selection cannot serve it,
     /// for the test's `skip_unavailable`; a requested card the selection does not name is refused, never opened.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn stage_cards(requested: Option<&[usize]>, n: usize) -> Result<Vec<usize>, String> {

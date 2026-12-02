@@ -243,18 +243,16 @@ fn moe(r: &Ref, l: usize, x: &[f64]) -> Vec<f64> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_first_four_layers_match_an_independent_host_implementation_of_the_architecture() {
-    let Some(models) = brain_modelstore::default_root() else {
-        return brain_testutil::skip("no models directory");
-    };
-    let path = models.join("unsloth/Qwen3.6-35B-A3B-GGUF/Q8_0.gguf");
+    let Some(dir) = brain_testutil::stored_model("unsloth/Qwen3.6-35B-A3B-GGUF") else { return };
+    let path = dir.join("Q8_0.gguf");
     if !path.exists() {
         return brain_testutil::skip("the Qwen3.6-35B-A3B Q8_0 GGUF is not under the model store");
     }
     let mg = MmapGguf::open(path.to_str().unwrap()).unwrap();
     let mut cfg = gguf_load::resident_config(&mg, 64).unwrap();
-    let layers: u32 = std::env::var("BRAIN_REFERENCE_LAYERS").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_LAYERS);
+    let layers: u32 = brain_testutil::param("reference-layers", DEFAULT_LAYERS);
     cfg.n_layers = layers;
     let src = gguf_load::source(&mg, &cfg).unwrap();
     let r = Ref { src: &src, cfg: &cfg };
@@ -291,12 +289,12 @@ fn the_first_four_layers_match_an_independent_host_implementation_of_the_archite
         want.push(Ref::rmsnorm(&h, &final_norm, eps));
     }
 
-    // `BRAIN_REFERENCE_TIER=i8x` runs int8 experts under fp32 mixers, `i8` all
+    // `--param reference-tier=i8x` runs int8 experts under fp32 mixers, `i8` all
     // int8: an exploration of the quantisation error at depth (printed, not
     // asserted - it is a measurement, not the architecture check).
-    let tier = match std::env::var("BRAIN_REFERENCE_TIER").as_deref() {
-        Ok("i8x") => Some(TierPolicy::uniform(Dtype::I8).with(&["linear_attn", "self_attn"], Dtype::F32)),
-        Ok("i8") => Some(TierPolicy::uniform(Dtype::I8)),
+    let tier = match brain_testutil::param("reference-tier", String::new()).as_str() {
+        "i8x" => Some(TierPolicy::uniform(Dtype::I8).with(&["linear_attn", "self_attn"], Dtype::F32)),
+        "i8" => Some(TierPolicy::uniform(Dtype::I8)),
         _ => None,
     };
     let gpu = gpu_core::Gpu::new(pipelines());
@@ -318,11 +316,11 @@ fn the_first_four_layers_match_an_independent_host_implementation_of_the_archite
         println!("position {pos}: relative L2 error vs the host reference {rel:.3e}");
         worst = worst.max(rel);
     }
-    // Exploration (BRAIN_REFERENCE_TOP=1, meaningful at full depth): what the
+    // Exploration (`--param reference-top=1`, meaningful at full depth): what the
     // HOST reference and the model each predict next, from the same hidden
     // states - the reference's own distribution says whether the equations
     // above describe a language model at all.
-    if std::env::var_os("BRAIN_REFERENCE_TOP").is_some() {
+    if brain_testutil::param("reference-top", 0u32) != 0 {
         use data::tokenizer::Tokenizer;
         let tok = data::qwen_tokenizer::QwenBpe::from_gguf(&mg.tokenizer().unwrap()).unwrap();
         let vocab = cfg.vocab as usize;

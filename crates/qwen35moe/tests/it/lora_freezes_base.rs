@@ -71,7 +71,7 @@ fn run(gpu: Gpu) {
     assert!(any_lora_changed, "no LoRA adapter weight changed after training steps -- the adapter update is silently a no-op");
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_training_only_updates_adapters_cpu() {
     run(Gpu::new_cpu(pipelines()));
 }
@@ -79,7 +79,7 @@ fn lora_training_only_updates_adapters_cpu() {
 /// `Gpu::new` honours `BRAIN_DEVICE` when set and defaults to the wgpu
 /// backend otherwise -- run both, since a barrier-crossing kernel can
 /// silently misbehave on exactly one backend.
-#[test]
+#[brain_testutil::test]
 fn lora_training_only_updates_adapters_default_backend() {
     run(Gpu::new(pipelines()));
 }
@@ -87,7 +87,7 @@ fn lora_training_only_updates_adapters_default_backend() {
 /// A run's GEMM arithmetic (`FitOpts::gemm_precision`, which the shared trainer hands to `Model::new_with_gemm`) is the
 /// build's on every device: a pinned reference tier runs the fp32 kernels, the tier a derivative or an identity check
 /// is stated against, and is never the device's default in its place.
-#[test]
+#[brain_testutil::test]
 fn a_runs_gemm_precision_reaches_the_training_build() {
     use gpu_core::provider::library::{GemmPath, GemmPrecision};
     let cfg = Qwen35Config { lora: Some(lora_cfg(2, 4.0)), ..Qwen35Config::tiny() };

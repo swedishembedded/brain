@@ -84,7 +84,7 @@ fn run(gpu: Gpu) {
     println!("decode_step_matches_full_prefill: worst maxabs over {t} positions = {worst:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn decode_step_matches_full_prefill_cpu() {
     run(Gpu::new_cpu(pipelines()));
 }
@@ -96,7 +96,7 @@ fn decode_step_matches_full_prefill_cpu() {
 /// _full_prefill_cpu` above pins the CPU JIT explicitly regardless of
 /// `BRAIN_DEVICE` so the CPU path is always exercised even when this one
 /// runs against the GPU.
-#[test]
+#[brain_testutil::test]
 fn decode_step_matches_full_prefill_default_backend() {
     run(Gpu::new(pipelines()));
 }

@@ -67,13 +67,12 @@
 //! Both checkpoints are needed and everything self-skips loudly without them:
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
-//! BRAIN_DFLASH2_GGUF=$HOME/.local/share/brain/models/incoai/Qwen3.8-27B-DFlash2-GGUF/Q8_0.gguf \
-//!   cargo test --release --offline -p brain-qwen35 --test dflash2_real \
-//!   -- --nocapture --test-threads=1
+//! cargo test --release --offline -p brain-qwen35 --test dflash2_real -- --nocapture --test-threads=1 \
+//!   --input qwen35-gguf=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
+//!   --input dflash2-gguf=$HOME/.local/share/brain/models/incoai/Qwen3.8-27B-DFlash2-GGUF/Q8_0.gguf
 //! ```
 //!
-//! `BRAIN_DFLASH2_DUMP=<dir>` additionally writes the host reference's inputs
+//! `--param dflash2-dump=<dir>` additionally writes the host reference's inputs
 //! (the tapped target hidden states, and the anchor/position they pair with)
 //! so the Python oracle can be re-run against exactly what the device saw -
 //! which is how the pinned numbers below were obtained and how they are
@@ -97,23 +96,11 @@ const CAP: u32 = 1024;
 const RESERVE: u64 = 6 << 30;
 
 fn gguf_path() -> Option<String> {
-    match std::env::var("BRAIN_QWEN35_GGUF") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => {
-            brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-            None
-        }
-    }
+    brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned())
 }
 
 fn draft_path() -> Option<String> {
-    match std::env::var("BRAIN_DFLASH2_GGUF") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => {
-            brain_testutil::skip("BRAIN_DFLASH2_GGUF unset (set it to a downloaded Qwen3.8-27B-DFlash2 GGUF to run this)");
-            None
-        }
-    }
+    brain_testutil::require_input("dflash2-gguf").map(|p| p.to_string_lossy().into_owned())
 }
 
 fn real_devices() -> Vec<(Device, u64)> {
@@ -252,7 +239,7 @@ fn digest(label: &str, v: &[f32]) -> String {
 /// How the expected values were obtained, and how to re-derive them:
 ///
 /// ```text
-/// BRAIN_DFLASH2_DUMP=[dump-dir] cargo test ... one_draft_block_matches
+/// cargo test ... one_draft_block_matches -- --param dflash2-dump=[dump-dir]
 /// tools/goldens/dflash2_reference_forward.py --gguf [dflash.gguf] \
 ///     --target-gguf [qwen.gguf] --hidden [dump-dir]/target_hidden.f32 \
 ///     --anchor 369 --start 5 --digest
@@ -276,13 +263,12 @@ fn one_draft_block_matches_the_host_reference() {
     let rows = inst.target_hidden(0, pos).expect("tapped target hidden states");
     assert_eq!(rows.len(), pos as usize * inst.hidden_tap_width(), "the tap handed back the wrong shape");
 
-    if let Ok(dir) = std::env::var("BRAIN_DFLASH2_DUMP") {
-        if !dir.is_empty() {
-            let bytes: Vec<u8> = rows.iter().flat_map(|v| v.to_le_bytes()).collect();
-            std::fs::write(format!("{dir}/target_hidden.f32"), &bytes).expect("write the hidden dump");
-            std::fs::write(format!("{dir}/block.txt"), format!("anchor={anchor}\nstart={pos}\nprompt={prompt:?}\n")).expect("write the block description");
-            println!("  dumped {pos} context rows to {dir}/target_hidden.f32 (anchor={anchor}, start={pos})");
-        }
+    let dir = brain_testutil::param("dflash2-dump", String::new());
+    if !dir.is_empty() {
+        let bytes: Vec<u8> = rows.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(format!("{dir}/target_hidden.f32"), &bytes).expect("write the hidden dump");
+        std::fs::write(format!("{dir}/block.txt"), format!("anchor={anchor}\nstart={pos}\nprompt={prompt:?}\n")).expect("write the block description");
+        println!("  dumped {pos} context rows to {dir}/target_hidden.f32 (anchor={anchor}, start={pos})");
     }
 
     // One draft at each tier, loaded one at a time: fp32 is 7.4 GB and INT8 is
@@ -506,8 +492,8 @@ context than a pure attention stack would be.";
 /// differ".
 #[brain_testutil::test]
 fn what_the_drafter_sees() {
-    let dt = match std::env::var("BRAIN_DFLASH2_TIER").as_deref() {
-        Ok("f32") => Dtype::F32,
+    let dt = match brain_testutil::param("dflash2-tier", String::new()).as_str() {
+        "f32" => Dtype::F32,
         _ => Dtype::I8,
     };
     let Some(inst) = load() else { return };

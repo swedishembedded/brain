@@ -184,7 +184,7 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 /// Spec: the release loads from its directory as published (no conversion), every FP8 and NVFP4 tensor is held in its
 /// stored format (the precision report and the NVFP4 tier say so), and the logits equal those of the same model built
 /// from the decoded weights at f32 - prefill rows and the single-token decode path alike.
-#[test]
+#[brain_testutil::test]
 fn a_modelopt_mixed_precision_release_loads_as_stored_and_matches_its_decoded_weights() {
     let gpu = Gpu::new(pipelines());
     if !gpu.caps().workgroup_reductions {
@@ -242,7 +242,7 @@ fn a_modelopt_mixed_precision_release_loads_as_stored_and_matches_its_decoded_we
 /// Spec: the serving engine over the stored release (paged KV, recurrent state pool, the batched decode step with its
 /// fused norm fronts, the recorded and replayed decode tape) greedy-decodes several sequences of different lengths to
 /// exactly the tokens the single-sequence decode of the same stored model produces.
-#[test]
+#[brain_testutil::test]
 fn the_engine_decodes_a_stored_release_as_the_single_sequence_path_does() {
     use data::rng::Rng;
     use model::paged::BlockTable;

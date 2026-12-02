@@ -17,7 +17,7 @@ use model::saved::SavedPolicy;
 use qwen35moe::config::Qwen35Config;
 use qwen35moe::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn qwen35moe_recomputes_every_layer_and_narrows_its_boundaries() {
     // Eight layers (six Gated DeltaNet, two full attention): more boundaries than the narrow store's two f32 working
     // buffers, and several layers of each kind. 128 tokens give each routed expert dozens of rows to replay.

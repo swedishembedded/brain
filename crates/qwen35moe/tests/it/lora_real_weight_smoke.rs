@@ -38,11 +38,11 @@
 //! combined -- far past this box's 2×24 GB = 48 GB. See this test's own
 //! `eprintln!`s (run with `--nocapture`) and the calling session's final
 //! report for the actual depth reached and *why* (measured, not guessed --
-//! `BRAIN_QWEN35_SMOKE_LAYERS` was swept empirically, watching both real
+//! `--param smoke-layers` was swept empirically, watching both real
 //! `nvidia-smi` VRAM and successful construction, before landing on this
 //! file's default).
 //!
-//! Self-skips (loudly) when `BRAIN_QWEN35_GGUF` is unset, mirroring
+//! Self-skips (loudly) without `--input qwen35moe-gguf=PATH`, mirroring
 //! `import::tests::config_and_tokenizer_extract_from_the_real_checkpoint`'s
 //! own convention -- this is a measured demonstration to run and report on
 //! honestly, not a CI correctness gate (that is
@@ -52,14 +52,13 @@
 //!
 //! Run explicitly with, e.g.:
 //! ```text
-//! BRAIN_QWEN35_GGUF=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf \
-//!   cargo test -p brain-qwen35moe --release --test lora_real_weight_smoke \
-//!   -- --nocapture --ignored
+//! cargo test -p brain-qwen35moe --release --test lora_real_weight_smoke \
+//!   -- --nocapture --ignored --input qwen35moe-gguf=/path/to/Qwen3.5-35B-A3B-Q4_K_M.gguf
 //! ```
 //! `--ignored` because this test is also marked `#[ignore]` (real multi-GB
 //! I/O and a nontrivial forward/backward at real hidden width, over two real
 //! GPUs -- not something `cargo test`'s default run should pay for even when
-//! the env var happens to be set). The device wait bound is raised (in the test) because a
+//! the input happens to be given). The device wait bound is raised (in the test) because a
 //! real forward+backward through a 256-expert MoE at every one of `n_layers`
 //! layers is genuinely slow on this hardware (Tesla P40, no tensor cores) --
 //! see `crates/backend-wgpu/src/lib.rs`'s `gpu_wait_timeout` doc; this is a
@@ -73,20 +72,15 @@ use model::{Batch, Pipeline};
 use qwen35moe::config::lora_cfg;
 use qwen35moe::model::Qwen35;
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn lora_finetune_on_real_pipeline_sharded_weights_reduces_loss() {
-    let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.5-35B-A3B*.gguf to run this)");
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35moe-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     gpu_core::hardware::set_wait_timeout(Some(std::time::Duration::from_secs(600)));
 
-    let requested: Option<Vec<usize>> = std::env::var("BRAIN_QWEN35_SMOKE_GPUS")
-        .ok()
-        .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
-        .filter(|v: &Vec<usize>| !v.is_empty());
-    // The cards the selection (BRAIN_DEVICE) names, never gpu0 and gpu1 by number.
+    let requested: Option<Vec<usize>> = Some(brain_testutil::param("smoke-gpus", String::new()).split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<usize>>())
+        .filter(|v| !v.is_empty());
+    // The cards the selection (`--device`) names, never gpu0 and gpu1 by number.
     let gpus = match gpu_core::testgpu::stage_cards(requested.as_deref(), 2) {
         Ok(gpus) => gpus,
         Err(why) => return brain_testutil::skip_unavailable(&why),
@@ -98,7 +92,7 @@ fn lora_finetune_on_real_pipeline_sharded_weights_reduces_loss() {
     // depth this box's 2×24 GB comfortably fits with real headroom (not
     // exactly at the OOM edge) -- see this file's own module doc and the
     // calling session's final report for the sweep that landed here.
-    let n_layers: u32 = std::env::var("BRAIN_QWEN35_SMOKE_LAYERS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+    let n_layers: u32 = brain_testutil::param("smoke-layers", 10);
 
     let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     let mut cfg = qwen35moe::import::config_from_gguf(&mg).expect("config_from_gguf on the real checkpoint header");
@@ -106,7 +100,7 @@ fn lora_finetune_on_real_pipeline_sharded_weights_reduces_loss() {
     // A short prefill length -- "a few hundred tokens" per this task's own
     // scope; must divide evenly by the derived GDN chunk size (any t does,
     // by construction -- see `qwen35moe::model::gdn_chunk_size`'s own doc).
-    let t: u32 = std::env::var("BRAIN_QWEN35_SMOKE_T").ok().and_then(|s| s.parse().ok()).unwrap_or(128);
+    let t: u32 = brain_testutil::param("smoke-t", 128);
     cfg.block_size = t;
     let vocab = cfg.vocab;
 
@@ -145,7 +139,7 @@ fn lora_finetune_on_real_pipeline_sharded_weights_reduces_loss() {
     let x: Vec<u32> = (0..t).map(|i| (i * 97 + 1) % vocab).collect();
     let y: Vec<u32> = (0..t).map(|i| (i * 97 + 2) % vocab).collect();
 
-    let steps = std::env::var("BRAIN_QWEN35_SMOKE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(8usize);
+    let steps = brain_testutil::param("smoke-steps", 8usize);
     // A real pretrained checkpoint's gradient scale is nothing like a
     // freshly-initialised toy config's -- `gradcheck::check_qwen35moe_lora`'s
     // own `5e-2` (fine on tiny random weights) sent this test's loss into a
@@ -155,7 +149,7 @@ fn lora_finetune_on_real_pipeline_sharded_weights_reduces_loss() {
     // (typically 1e-4 to 3e-4) but is deliberately generous here so a short
     // smoke run shows a clear, unambiguous descent rather than a slow one
     // that might not clear noise in just a handful of steps.
-    let lr: f32 = std::env::var("BRAIN_QWEN35_SMOKE_LR").ok().and_then(|s| s.parse().ok()).unwrap_or(1e-3);
+    let lr: f32 = brain_testutil::param("smoke-lr", 1e-3);
     let mut losses = Vec::with_capacity(steps);
     let t2 = std::time::Instant::now();
     for step in 1..=steps {

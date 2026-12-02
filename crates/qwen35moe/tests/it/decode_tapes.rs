@@ -75,7 +75,7 @@ fn engine(w: &HashMap<String, Vec<f32>>, tapes: bool) -> Engine {
     Engine::from_source(cfg(), w, EngineOptions::new(24, 4).with_tier(tier).with_prefill_chunk(4).with_decode_tapes(tapes))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_replayed_step_is_the_step_built_every_token() {
     let c = cfg();
     let w = weights(&c);
@@ -143,7 +143,7 @@ fn a_replayed_step_is_the_step_built_every_token() {
 
 /// Recording, replaying, evicting and dropping tapes returns every CUDA object:
 /// the tapes pin whole steps' scratch, and none of it may outlive the engine.
-#[test]
+#[brain_testutil::test]
 fn an_engine_that_recorded_tapes_returns_every_cuda_object() {
     let _tally = TALLY.lock().unwrap_or_else(|e| e.into_inner());
     let c = cfg();
@@ -186,7 +186,7 @@ fn an_engine_that_recorded_tapes_returns_every_cuda_object() {
 /// Recorded steps of every batch size bind one set of temporaries, the widest step's: recording seven narrower sizes
 /// after the widest adds none to what the shared set holds, and the engine's device bytes grow by a small part of one
 /// step's working set (each tape's own inputs, outputs and graph), not by one working set per recorded size.
-#[test]
+#[brain_testutil::test]
 fn recorded_steps_of_every_batch_size_hold_one_working_set() {
     let _tally = TALLY.lock().unwrap_or_else(|e| e.into_inner());
     let c = cfg();
@@ -231,7 +231,7 @@ fn recorded_steps_of_every_batch_size_hold_one_working_set() {
 /// steps do, and answers what the step built every token answers: the same drawn tokens and log-probabilities, the same
 /// logit rows to the bit, through a batch that changes shape. Before, every sampled step was built dispatch by
 /// dispatch (about 1600 launches a step on the 35B-A3B), which held the serving thread for the step.
-#[test]
+#[brain_testutil::test]
 fn a_sampled_step_replays_its_recording_and_draws_what_the_built_step_draws() {
     use model::serve::{draw_key, Drawn, RowDraw};
     let c = cfg();

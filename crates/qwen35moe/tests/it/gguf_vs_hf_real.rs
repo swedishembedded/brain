@@ -41,7 +41,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt() + 1e-30)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_gguf_matches_the_bf16_checkpoint_tensor_by_tensor() {
     let Some(models) = brain_modelstore::default_root() else {
         return brain_testutil::skip("no models directory");

@@ -5,8 +5,7 @@
 //! INT8, load-straight-from-Q8_0-GGUF serving path.
 //!
 //! Everything here needs the REAL `Qwen3.8-27B*.gguf` (~29 GB), named by
-//! `BRAIN_QWEN35_GGUF` - the same variable `crate::gguf_import`'s own
-//! real-checkpoint gate already uses. Self-skips loudly when it is unset
+//! `--input qwen35-gguf=PATH`. Self-skips loudly when it is not given
 //! (`brain_testutil::skip`, a fixture skip) or when the box has too few
 //! GPUs (`brain_testutil::skip_unavailable`, a hardware skip no flag may
 //! turn fatal).
@@ -14,8 +13,7 @@
 //! Run them like:
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --test gguf_resident_real -- --nocapture --test-threads=1
+//! cargo test -p brain-qwen35 --test gguf_resident_real -- --nocapture --test-threads=1 --input qwen35-gguf=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf
 //! ```
 //!
 //! The end-to-end test is a COLD load of ~29 GB of Q8_0 (dequantized tensor
@@ -56,13 +54,7 @@ const LONG_CAP: u32 = 2048;
 const RESERVE: u64 = 2 << 30;
 
 fn gguf_path() -> Option<String> {
-    match std::env::var("BRAIN_QWEN35_GGUF") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => {
-            brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-            None
-        }
-    }
+    brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned())
 }
 
 /// The real cards, as `(Device, usable bytes)` - queried, never assumed, the

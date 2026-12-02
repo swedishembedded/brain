@@ -38,8 +38,7 @@
 //! by the fp32 side, not by taste: 32 layers is ~48 GB, past one card.
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=/path/to/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --release --test gguf_i8_vs_fp32_real -- --nocapture
+//! cargo test -p brain-qwen35 --release --test gguf_i8_vs_fp32_real -- --nocapture --input qwen35-gguf=/path/to/Qwen3.8-27B-Q8_0.gguf
 //! ```
 //!
 //! Self-skips loudly without the file (`brain_testutil::skip`) or without a
@@ -56,11 +55,11 @@ use qwen35::model::Qwen35;
 const LAYERS: u32 = 8;
 
 /// [`LAYERS`], overridable so the divergence-vs-depth TREND can be swept on a
-/// box with the file (`BRAIN_QWEN35_I8_LAYERS=4,8,12 ...`). The committed
+/// box with the file (`--param i8-layers=12`). The committed
 /// default is what the assertion below is calibrated against; a sweep is a
 /// diagnostic, not a different gate.
 fn layers() -> u32 {
-    std::env::var("BRAIN_QWEN35_I8_LAYERS").ok().and_then(|s| s.parse().ok()).unwrap_or(LAYERS).max(1)
+    brain_testutil::param("i8-layers", LAYERS).max(1)
 }
 
 /// How many real tokens to push through. Divergence compounds along the
@@ -88,10 +87,7 @@ fn rms(a: &[f32]) -> f32 {
 
 #[brain_testutil::test]
 fn int8_tracks_fp32_on_real_weights_through_real_layers() {
-    let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     if gpu_core::testgpu::cards().is_empty() {
         brain_testutil::skip_unavailable("no discrete GPU - the fp32 side of this comparison needs ~12 GiB of VRAM");
         return;

@@ -14,11 +14,10 @@
 //! that fit in one card's VRAM.
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=/path/to/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --release --test gguf_i8_divergence_diagnostic -- --nocapture
+//! cargo test -p brain-qwen35 --release --test gguf_i8_divergence_diagnostic -- --nocapture --input qwen35-gguf=/path/to/Qwen3.8-27B-Q8_0.gguf
 //! ```
 //!
-//! Control the depth sweep with `BRAIN_QWEN35_I8_DIAG_DEPTHS=4,8,12` (default:
+//! Control the depth sweep with `--param i8-diag-depths=4,8,12` (default:
 //! 4,8). Each depth builds BOTH an fp32 and int8 stage from the same GGUF
 //! bytes, so the VRAM cost is roughly `depth * 1.5 GB` (fp32 side, dominant).
 
@@ -42,21 +41,15 @@ fn rms(a: &[f32]) -> f32 {
     (a.iter().map(|x| x * x).sum::<f32>() / a.len() as f32).sqrt()
 }
 
-/// Parse `BRAIN_QWEN35_I8_DIAG_DEPTHS` as a comma-separated list of layer
+/// Parse `--param i8-diag-depths` as a comma-separated list of layer
 /// counts to sweep. Default: 4 and 8 (safe on every box with a discrete GPU).
 fn depths() -> Vec<u32> {
-    std::env::var("BRAIN_QWEN35_I8_DIAG_DEPTHS")
-        .ok()
-        .map(|s| s.split(',').filter_map(|d| d.trim().parse().ok()).collect())
-        .unwrap_or_else(|| vec![4, 8])
+    brain_testutil::param("i8-diag-depths", "4,8".to_string()).split(',').filter_map(|d| d.trim().parse().ok()).collect()
 }
 
 #[brain_testutil::test]
 fn per_position_cosine_divergence_across_depths() {
-    let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     if gpu_core::testgpu::cards().is_empty() {
         brain_testutil::skip_unavailable("no discrete GPU - fp32 side needs VRAM");
         return;

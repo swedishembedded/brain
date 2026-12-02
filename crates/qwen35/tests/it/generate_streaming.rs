@@ -23,25 +23,19 @@
 //! again), not a long transcript, which would take many additional hours for
 //! no additional plumbing coverage.
 //!
-//! Self-skips loudly (never silently) without `BRAIN_QWEN35_DIR` or its
+//! Self-skips loudly (never silently) without `--input qwen35-dir=PATH` or its
 //! `tokenizer.json`. Run with (budget several hours - `(max_new + 1) * ~80
 //! minutes` per setting is the expected order of magnitude; only investigate
 //! a hang if it runs far longer than that with zero progress):
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=[path/to/qwen3.8] \
-//!     cargo test -p brain-qwen35 --test generate_streaming -- --ignored --nocapture --test-threads=1
+//! cargo test -p brain-qwen35 --test generate_streaming -- --ignored --nocapture --test-threads=1 --input qwen35-dir=[path/to/qwen3.8]
 //! ```
 
-use std::path::PathBuf;
 use std::time::Instant;
 
 use qwen35::config::Qwen35Config;
 use qwen35::stream::generate;
-
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
 
 /// Real short prompts, greedy AND temperature/top-k/top-p sampling, each
 /// capped at 2 new tokens (see this file's own doc for why). Both settings
@@ -52,24 +46,21 @@ fn checkpoint_dir() -> Option<PathBuf> {
 #[brain_testutil::test]
 #[ignore]
 fn real_prompt_generates_real_text_greedy_and_sampled() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this - see this file's own doc)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let tokenizer = dir.join("tokenizer.json");
     if !tokenizer.exists() {
-        brain_testutil::skip_unavailable(&format!("{} not present under BRAIN_QWEN35_DIR", tokenizer.display()));
+        brain_testutil::skip_unavailable(&format!("{} not present under the qwen35-dir input", tokenizer.display()));
         return;
     }
     let cfg = Qwen35Config::qwen38_27b();
     for l in 0..cfg.n_layers as usize {
         if !dir.join(format!("layers-{l}.safetensors")).exists() {
-            brain_testutil::skip_unavailable(&format!("layers-{l}.safetensors missing under BRAIN_QWEN35_DIR - need all 64 shards for this gate"));
+            brain_testutil::skip_unavailable(&format!("layers-{l}.safetensors missing under the qwen35-dir input - need all 64 shards for this gate"));
             return;
         }
     }
     if !dir.join("outside.safetensors").exists() {
-        brain_testutil::skip_unavailable("outside.safetensors missing under BRAIN_QWEN35_DIR - need embed_tokens/lm_head/norm for this gate");
+        brain_testutil::skip_unavailable("outside.safetensors missing under the qwen35-dir input - need embed_tokens/lm_head/norm for this gate");
         return;
     }
 

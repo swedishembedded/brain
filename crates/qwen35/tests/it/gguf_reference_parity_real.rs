@@ -30,8 +30,7 @@
 //! separate question with its own gate (`gguf_i8_vs_fp32_real.rs`).
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --release --test gguf_reference_parity_real -- --nocapture
+//! cargo test -p brain-qwen35 --release --test gguf_reference_parity_real -- --nocapture --input qwen35-gguf=$HOME/models/unsloth/Qwen3.8-27B-Q8_0.gguf
 //! ```
 
 use checkpoint::gguf::MmapGguf;
@@ -143,10 +142,7 @@ fn rms(v: &[f32]) -> f32 {
 
 #[brain_testutil::test]
 fn the_gguf_route_reproduces_an_independent_reference_forward_on_real_weights() {
-    let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     if gpu_core::testgpu::cards().is_empty() {
         brain_testutil::skip_unavailable("no discrete GPU - the fp32 side of this comparison needs ~6 GiB of VRAM");
         return;

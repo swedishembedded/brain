@@ -393,12 +393,7 @@ that needs a real checkpoint; unset means the test skips):
 `BRAIN_FLUX1_FULL`, `BRAIN_FLUX2_TRANSFORMER`, `BRAIN_FLUX2_DIT`, `BRAIN_FLUX2_VAE`, `BRAIN_FLUX2_BATCH_LADDER`,
 `BRAIN_FLUX2_BATCH_PRECISION`, `BRAIN_FLUX2_BATCH_REPS`, `BRAIN_S3DIT_I8`,
 `BRAIN_LFM25_230M`, `BRAIN_LFM25_350M`, `BRAIN_QWEN3_4B`,
-`BRAIN_QWEN35_SMOKE_GPUS`, `BRAIN_QWEN35_SMOKE_LAYERS`, `BRAIN_QWEN35_SMOKE_LR`,
-`BRAIN_QWEN35_SMOKE_STEPS`, `BRAIN_QWEN35_SMOKE_T`, `BRAIN_QWEN35_DIR` (a downloaded
-`Qwen/Qwen3.8-27B-FP8` directory, raw HF FP8 shards such as `layers-N.safetensors`;
-read by `crates/qwen35`'s `streaming_forward` real-weight test, which self-skips
-when unset, and by the `import_profile` dev-benchmark binary, which panics if
-neither this variable nor an explicit shard path is given), `BRAIN_QWEN3OMNIMOE_IMPORT_OUT`,
+`BRAIN_QWEN3OMNIMOE_IMPORT_OUT`,
 `BRAIN_MOONDREAM3_CKPT`, `BRAIN_QWEN3VL_CKPT`, `BRAIN_FASTVLM_CKPT`,
 `BRAIN_FASTVLM_WEIGHTS` (a second, narrower fixture var:
 `crates/fastvlm/src/captioner.rs`'s own real-image test reads this one
@@ -485,7 +480,7 @@ Plus `BRAIN_DIAMOND_REPO`, `BRAIN_GENIEREDUX_REPO`.
 **Production-namespaced but test-only in practice** (these look like serving
 config but in this codebase only ever gate whole test suites):
 `BRAIN_QWEN_TE_SHARD`, `BRAIN_VAE_DEVICE`, `BRAIN_VQGAN_DEVICE`,
-`BRAIN_CODEFORMER_DEVICE`, `BRAIN_QWEN35_GGUF`, `BRAIN_SDXL` (the
+`BRAIN_CODEFORMER_DEVICE`, `BRAIN_SDXL` (the
 sdxl-base-1.0 directory the SDXL, CLIP and VAE parity suites load).
 
 **Config-loader fixtures:** `BRAIN_TEST_CONFIG_FILLED`, `BRAIN_TEST_CONFIG_INHERITED`,

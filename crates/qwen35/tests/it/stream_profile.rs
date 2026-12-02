@@ -14,14 +14,13 @@
 //! so the real cost must live
 //! elsewhere in the per-decode-step pipeline, and this test measures where.
 //!
-//! Self-skips loudly without `BRAIN_QWEN35_DIR`. Run with:
+//! Self-skips loudly without `--input qwen35-dir=PATH`. Run with:
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=/path/to/Qwen3.8-27B-FP8 \
-//!     cargo test -p brain-qwen35 --test stream_profile -- --ignored --nocapture
+//! cargo test -p brain-qwen35 --test stream_profile -- --ignored --nocapture --input qwen35-dir=/path/to/Qwen3.8-27B-FP8
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use checkpoint::mmap::MmapSafetensors;
@@ -31,10 +30,6 @@ use model::ops::{Ops, Weight};
 use qwen35::config::{LayerType, Qwen35Config};
 use qwen35::import::import_layer;
 use qwen35::stream::{OwnedGdnLayer, OwnedGqaLayer, OwnedStreamedLayer, StreamState};
-
-fn dir() -> Option<PathBuf> {
-    std::env::var("BRAIN_QWEN35_DIR").ok().map(PathBuf::from)
-}
 
 /// One layer's stage timings, in milliseconds.
 #[derive(Debug, Default)]
@@ -136,10 +131,7 @@ fn profile_layer(state: &StreamState, dir: &Path, cfg: &Qwen35Config, l: usize, 
 #[brain_testutil::test]
 #[ignore]
 fn profile_one_gdn_and_one_gqa_layer_real_weights() {
-    let Some(dir) = dir() else {
-        eprintln!("SKIP profile_one_gdn_and_one_gqa_layer_real_weights: set BRAIN_QWEN35_DIR");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     eprintln!("ambient load (/proc/loadavg) at measurement start: {}", load.trim());
 

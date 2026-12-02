@@ -78,7 +78,7 @@ fn build(gpu: &Gpu, c: &Qwen35Config, w: &HashMap<String, Vec<f32>>, o: EngineOp
     Engine::from_source_on_parent(gpu, c.clone(), w, o)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_compact_kv_pool_answers_like_the_f32_pool() {
     let gpu = gpu_core::testgpu::dev(pipelines());
     let c = cfg();
@@ -112,7 +112,7 @@ fn a_compact_kv_pool_answers_like_the_f32_pool() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_head_picks_what_the_logits_row_says() {
     let gpu = gpu_core::testgpu::dev(pipelines());
     let c = cfg();
@@ -137,7 +137,7 @@ fn the_device_head_picks_what_the_logits_row_says() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_int8_engine_built_from_a_source_tracks_the_fp32_engine() {
     let gpu = gpu_core::testgpu::dev(pipelines());
     if !gpu.caps().numeric.int8_dot {
@@ -164,7 +164,7 @@ fn an_int8_engine_built_from_a_source_tracks_the_fp32_engine() {
 /// buffers' worth beyond it on the 35B). On a device without a packed int8 dot the request is held at fp32, whose
 /// grouped expert scratch must hold the whole round instead (it was sized for the decode step, and the round was
 /// refused). Wide and narrow rounds give one prompt the same hidden state either way.
-#[test]
+#[brain_testutil::test]
 fn a_prefill_round_wider_than_the_decode_packing_is_packed_in_room_of_its_own() {
     let gpu = gpu_core::testgpu::dev(pipelines());
     let c = cfg();
@@ -186,7 +186,7 @@ fn a_prefill_round_wider_than_the_decode_packing_is_packed_in_room_of_its_own() 
 /// slot exactly as the one-slot-per-pass kernel does, so an engine that always
 /// groups (a prefill round, then batched decode) is bit-for-bit one that never
 /// does.
-#[test]
+#[brain_testutil::test]
 fn grouped_expert_gemms_leave_prefill_and_decode_bit_identical() {
     let c = cfg();
     let w = weights(&c);

@@ -41,9 +41,7 @@
 //! output, values must be finite).
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=/path/to/Qwen3.8-27B-FP8 \
-//! BRAIN_QWEN35_GGUF=/path/to/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --release --test gguf_vs_fp8_weights_real -- --nocapture --test-threads=1
+//! cargo test -p brain-qwen35 --release --test gguf_vs_fp8_weights_real -- --nocapture --test-threads=1 --input qwen35-dir=/path/to/Qwen3.8-27B-FP8 --input qwen35-gguf=/path/to/Qwen3.8-27B-Q8_0.gguf
 //! ```
 //!
 //! Layers swept: 0 and 1 (GDN, early), 3 (GQA, early - `full_attention_
@@ -51,7 +49,6 @@
 //! late - `n_layers=64`). Spans both mixer types across the full depth
 //! range without dequantizing the whole 64-layer, ~108 GB model.
 
-use std::path::PathBuf;
 
 use checkpoint::TensorSource;
 use checkpoint::gguf::MmapGguf;
@@ -60,22 +57,6 @@ use model::Shard;
 use qwen35::config::Qwen35Config;
 use qwen35::import::import_layer;
 use qwen35::int8_gguf_resident::shard_source;
-
-/// Which real per-layer shard file `layer_0..2` etc. actually live in, per
-/// `real_weight_streaming.rs`'s own `golden_dir`/`checkpoint_dir` helpers -
-/// duplicated here rather than made `pub` there, since exposing test-only
-/// path plumbing across a crate boundary is more coupling than a five-line
-/// duplicate.
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
-
-fn gguf_path() -> Option<String> {
-    match std::env::var("BRAIN_QWEN35_GGUF") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => None,
-    }
-}
 
 /// A permutation-invariant summary: any reordering of the same multiset of
 /// f32 values produces the identical digest. `sum`/`sum_sq` are computed in
@@ -232,14 +213,8 @@ fn diff_layer(l: usize, fp8: &MmapSafetensors, gguf: &MmapGguf, cfg: &Qwen35Conf
 
 #[brain_testutil::test]
 fn per_tensor_diff_gguf_vs_fp8_across_depth() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this)");
-        return;
-    };
-    let Some(gguf_p) = gguf_path() else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
+    let Some(gguf_p) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
 
     let cfg = Qwen35Config::qwen38_27b();
     let gguf = MmapGguf::open(&gguf_p).unwrap_or_else(|e| panic!("open {gguf_p}: {e}"));
@@ -251,7 +226,7 @@ fn per_tensor_diff_gguf_vs_fp8_across_depth() {
     for &l in &[0usize, 1, 3, 31, 32, 62, 63] {
         let shard_path = dir.join(format!("layers-{l}.safetensors"));
         let Ok(fp8) = MmapSafetensors::open(&shard_path) else {
-            println!("layer {l}: {} not present under BRAIN_QWEN35_DIR - skipping", shard_path.display());
+            println!("layer {l}: {} not present under the qwen35-dir input - skipping", shard_path.display());
             continue;
         };
         diff_layer(l, &fp8, &gguf, &cfg, 128, &mut summary);

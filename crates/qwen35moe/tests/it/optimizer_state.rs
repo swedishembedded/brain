@@ -12,7 +12,7 @@
 use qwen35moe::config::Qwen35Config;
 use qwen35moe::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn the_moe_full_fine_tune_trains_with_narrow_optimizer_state() {
     let cfg = Qwen35Config::tiny();
     let t = cfg.block_size;

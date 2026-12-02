@@ -18,7 +18,7 @@ calling `advise_drop` after each one:
 - `import_dir` needs the whole 108 GB as one host map.
 - Every tensor of layers 0, 3 and 63 is bit-identical to `import_layer`'s.
 
-Run: `BRAIN_QWEN35_DIR=<dir> cargo test -p brain-qwen35 --test fp8_source -- --ignored --nocapture`.
+Run: `cargo test -p brain-qwen35 --test fp8_source -- --ignored --nocapture --input qwen35-dir=<dir>`.
 
 ## Why
 Why it stays small: the FP8 dequantization is per 128-row band (`dequant_block128` on rows

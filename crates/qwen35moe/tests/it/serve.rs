@@ -67,7 +67,7 @@ fn run(make_gpu: fn(&[(&str, &str)]) -> Gpu) {
     println!("serve engine matches Qwen35::step over {max_new} greedy tokens: {got:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn scheduler_decode_matches_step_cpu() {
     run(Gpu::new_cpu);
 }
@@ -78,7 +78,7 @@ fn scheduler_decode_matches_step_cpu() {
 /// `scheduler_decode_matches_step_cpu` above pins the CPU JIT explicitly
 /// regardless of `BRAIN_DEVICE` so the CPU path is always exercised even when
 /// this one runs against the GPU.
-#[test]
+#[brain_testutil::test]
 fn scheduler_decode_matches_step_default_backend() {
     run(Gpu::new);
 }
@@ -103,7 +103,7 @@ fn scheduler_decode_matches_step_default_backend() {
 /// would then want the same bound anyway. The greedy token ids are compared
 /// EXACTLY - they are discrete, so this is a strictly sharper statement than
 /// any tolerance on the hidden states would be.
-#[test]
+#[brain_testutil::test]
 fn batched_decode_matches_each_sequence_decoded_alone() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 23);
@@ -169,7 +169,7 @@ const SPEC_BLOCK_ROWS: u32 = 4;
 /// than two whole contexts. Each sequence's greedy tokens equal what it gives
 /// served alone in an engine that reserves it one whole-context block, so the
 /// block indirection changes no number.
-#[test]
+#[brain_testutil::test]
 fn sequences_of_different_lengths_draw_blocks_from_one_pool() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 31);
@@ -235,7 +235,7 @@ fn sequences_of_different_lengths_draw_blocks_from_one_pool() {
 /// Admission is on blocks free, not on whole contexts: a pool that holds ONE
 /// whole context runs four short requests at once, and each completes with the
 /// tokens it gives alone.
-#[test]
+#[brain_testutil::test]
 fn short_prompts_run_together_in_a_pool_of_one_context() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 37);
@@ -267,7 +267,7 @@ fn short_prompts_run_together_in_a_pool_of_one_context() {
 
 /// Admission picks its first token where the head is: the greedy pick and the top-`k` candidates are the best of the
 /// prefill's logit row, as the host would find them by scanning or sorting the row.
-#[test]
+#[brain_testutil::test]
 fn admission_picks_on_the_device_what_the_logit_row_ranks_first() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 23);

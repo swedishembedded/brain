@@ -20,20 +20,19 @@
 //! every layer's weights are present, which a real 27B/18 GiB-RAM box cannot
 //! do (a recorded gap, not something this test works around).
 //!
-//! Self-skips loudly (never silently) without `BRAIN_QWEN35_DIR` (the
+//! Self-skips loudly (never silently) without `--input qwen35-dir=PATH` (the
 //! downloaded checkpoint directory) or the matching golden file. Regenerate a
 //! layer's golden with:
 //!
 //! ```text
 //! python tools/goldens/qwen35_dump_real_layer_reference.py \
-//!     --dir "$BRAIN_QWEN35_DIR" --layer L --seed 20260819
+//!     --dir PATH_TO_CHECKPOINT --layer L --seed 20260819
 //! ```
 //!
 //! Run with (each layer is several hundred MB of real 27B weights):
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=/path/to/Qwen3.8-27B-FP8 \
-//!     cargo test -p brain-qwen35 --test real_weight_streaming -- --ignored --nocapture
+//! cargo test -p brain-qwen35 --test real_weight_streaming -- --ignored --nocapture --input qwen35-dir=/path/to/Qwen3.8-27B-FP8
 //! ```
 
 use std::path::PathBuf;
@@ -212,22 +211,15 @@ fn gqa_mixer_ids(g: &Gpu) -> GqaMixerIds {
     }
 }
 
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
-
 fn golden_dir(l: usize) -> PathBuf {
     std::path::PathBuf::from(brain_testutil::crate_path("")).join("../../testdata/golden/qwen35").join(format!("real_layer_{l}"))
 }
 
 fn run_layer_parity(l: usize) {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this - see this file's own doc)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let shard = dir.join(format!("layers-{l}.safetensors"));
     if !shard.exists() {
-        brain_testutil::skip_unavailable(&format!("{} not present under BRAIN_QWEN35_DIR", shard.display()));
+        brain_testutil::skip_unavailable(&format!("{} not present under the qwen35-dir input", shard.display()));
         return;
     }
     let golden_path = golden_dir(l).join("layer.safetensors");
@@ -423,13 +415,10 @@ fn layer_63_gated_gqa_matches_the_real_reference() {
 #[brain_testutil::test]
 #[ignore]
 fn embed_and_lm_head_rows_match_the_real_reference() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this - see this file's own doc)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let shard = dir.join("outside.safetensors");
     if !shard.exists() {
-        brain_testutil::skip_unavailable(&format!("{} not present under BRAIN_QWEN35_DIR", shard.display()));
+        brain_testutil::skip_unavailable(&format!("{} not present under the qwen35-dir input", shard.display()));
         return;
     }
     let golden_path =

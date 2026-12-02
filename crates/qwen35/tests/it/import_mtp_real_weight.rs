@@ -13,34 +13,25 @@
 //! own `mtp.*` subset), correct shapes, and finite values. Not a numerical
 //! parity check - none is possible here (see the doc above).
 //!
-//! Self-skips loudly (never silently) without `BRAIN_QWEN35_DIR` or
+//! Self-skips loudly (never silently) without `--input qwen35-dir=PATH` or
 //! `mtp.safetensors`. Run with:
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=[path/to/qwen3.8] \
-//!     cargo test -p brain-qwen35 --test import_mtp_real_weight -- --ignored --nocapture
+//! cargo test -p brain-qwen35 --test import_mtp_real_weight -- --ignored --nocapture --input qwen35-dir=[path/to/qwen3.8]
 //! ```
 
-use std::path::PathBuf;
 
 use checkpoint::mmap::MmapSafetensors;
 use qwen35::config::Qwen35Config;
 use qwen35::import::import_mtp;
 
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
-
 #[brain_testutil::test]
 #[ignore]
 fn import_mtp_on_the_real_checkpoint_produces_the_expected_name_set_shapes_and_finite_values() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
     let shard = dir.join("mtp.safetensors");
     if !shard.exists() {
-        brain_testutil::skip_unavailable(&format!("{} missing under BRAIN_QWEN35_DIR", shard.display()));
+        brain_testutil::skip_unavailable(&format!("{} missing under the qwen35-dir input", shard.display()));
         return;
     }
 

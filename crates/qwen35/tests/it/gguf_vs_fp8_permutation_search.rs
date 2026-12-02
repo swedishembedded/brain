@@ -11,12 +11,9 @@
 //! `A_log`/`dt_bias` vectors where it is cheapest to see.
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=/path/to/Qwen3.8-27B-FP8 \
-//! BRAIN_QWEN35_GGUF=/path/to/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --release --test gguf_vs_fp8_permutation_search -- --nocapture
+//! cargo test -p brain-qwen35 --release --test gguf_vs_fp8_permutation_search -- --nocapture --input qwen35-dir=/path/to/Qwen3.8-27B-FP8 --input qwen35-gguf=/path/to/Qwen3.8-27B-Q8_0.gguf
 //! ```
 
-use std::path::PathBuf;
 
 use checkpoint::TensorSource;
 use checkpoint::gguf::MmapGguf;
@@ -25,14 +22,6 @@ use model::Shard;
 use qwen35::config::Qwen35Config;
 use qwen35::import::import_layer;
 use qwen35::int8_gguf_resident::shard_source;
-
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
-
-fn gguf_path() -> Option<String> {
-    std::env::var("BRAIN_QWEN35_GGUF").ok().filter(|p| !p.is_empty())
-}
 
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
     let mut dot = 0f64;
@@ -62,14 +51,8 @@ fn transpose(v: &[f32], n_groups: usize, sub_len: usize) -> Vec<f32> {
 
 #[brain_testutil::test]
 fn search_the_head_permutation_on_a_log_and_dt_bias() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset");
-        return;
-    };
-    let Some(gguf_p) = gguf_path() else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
+    let Some(gguf_p) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
 
     let cfg = Qwen35Config::qwen38_27b();
     let gguf = MmapGguf::open(&gguf_p).unwrap_or_else(|e| panic!("open {gguf_p}: {e}"));

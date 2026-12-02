@@ -70,17 +70,17 @@ fn check(m: &Qwen35, cfg: &Qwen35Config, rounds: &[usize], pooled: bool) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_rounds_leave_the_state_a_token_replay_leaves_default_backend() {
     run(gpu_core::testgpu::dev(pipelines()), &[&[16], &[8, 8], &[4, 12], &[4, 4, 8]], false);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_pooled_round_agrees_with_an_unpooled_one_default_backend() {
     run(gpu_core::testgpu::dev(pipelines()), &[&[16], &[8, 8]], true);
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_rounds_leave_the_state_a_token_replay_leaves_cpu() {
     run(Gpu::new_cpu(pipelines()), &[&[8, 8], &[4, 12]], false);
 }
@@ -92,7 +92,7 @@ fn chunked_rounds_leave_the_state_a_token_replay_leaves_cpu() {
 /// the decode steps after them. Measured 3.8e-7 on gpu3 (GH200); with these random weights the mixer is a small share of
 /// the hidden state, so a round that leaves half its rows to no kernel moves it by only 1.2e-3, and the bound sits
 /// between the two.
-#[test]
+#[brain_testutil::test]
 fn a_round_on_the_segment_kernels_leaves_the_state_a_token_replay_leaves() {
     let gpu = gpu_core::testgpu::dev(pipelines());
     let cfg = Qwen35Config {

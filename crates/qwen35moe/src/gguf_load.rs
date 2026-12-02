@@ -44,9 +44,6 @@ use crate::config::Qwen35Config;
 /// its upstream release is (`https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF`).
 pub const MODEL: &str = "unsloth/Qwen3.6-35B-A3B-Q8_0";
 
-/// The environment variable naming the `.gguf` to serve.
-pub const GGUF_ENV: &str = "BRAIN_QWEN35MOE_GGUF";
-
 /// The weight tier a GGUF is served at unless the caller names another
 /// (`TierPolicy::parse`'s grammar: `"i8"`, `"f32"`, or `"i8,out_proj=f32"`): uniform int8.
 pub fn default_tier() -> TierPolicy {

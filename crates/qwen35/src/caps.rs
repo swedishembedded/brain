@@ -832,59 +832,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// REGRESSION: with a tokenizer, `generate` must go through the SAME
-    /// chat-serving parse (`qwen3::chat::{parse_request, SeqState}`) the
-    /// HTTP/D-Bus path for `qwen3` runs, proving the cross-crate reuse this
-    /// module's doc claims actually works end to end for `Qwen35` too.
-    ///
-    /// Needs a real tokenizer (`QWEN_TOKENIZER=/path/to/tokenizer.json`) -
-    /// self-skips loudly when unset. The checkpoint's vocab is sized to the
-    /// real tokenizer's full range so the rendered chat-template special
-    /// tokens (`<|im_start|>` etc., ids up in the 151000s) never index
-    /// outside the embedding table.
-    #[test]
-    fn tokenizer_present_runs_the_shared_chat_parse_with_tools() {
-        let Ok(tok_path) = std::env::var("QWEN_TOKENIZER") else {
-            brain_testutil::skip("set QWEN_TOKENIZER to a real tokenizer.json to run this test");
-            return;
-        };
-        // The checkpoint's vocab must cover every id the tokenizer can emit:
-        // derive it from the tokenizer rather than a hardcoded era-specific
-        // constant (Qwen3 = 151936 ids, Qwen3.8 = 248k).
-        let cfg = Qwen35Config { vocab: QwenBpe::from_file(&tok_path).expect("load tokenizer").vocab_size() as u32, ..Qwen35Config::tiny() };
-        let init = crate::init::init_weights(&cfg, 11);
-        let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg
-            .param_list()
-            .into_iter()
-            .map(|(name, n)| {
-                let v = init.get(&name).unwrap_or_else(|| panic!("init missing {name}")).clone();
-                (name, vec![n as u64], v)
-            })
-            .collect();
-        let dir = std::env::temp_dir().join(format!("qwen35-caps-chat-e2e-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tiny.safetensors");
-        checkpoint::save(path.to_str().unwrap(), cfg.to_json(), &tensors);
-
-        let mut reg = Registry::new();
-        reg.register(Arc::new(Qwen35Provider::new()));
-        let mut events = 0u32;
-        let messages = json!([{"role": "user", "content": "what's the weather in Paris?"}]).to_string();
-        let tools = json!([{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]).to_string();
-        let inv = Invocation::new()
-            .set("weights", json!(path.to_str().unwrap()))
-            .set("tokenizer", json!(tok_path))
-            .set("messages", json!(messages))
-            .set("tools", json!(tools))
-            .set("max_new", json!(4));
-        let out = reg.run(MODEL, "generate", inv, &mut |_p| events += 1).unwrap();
-        assert!(out.outputs.get("finish_reason").is_some(), "shared SeqState::finish must report a finish_reason");
-        assert!(out.outputs.get("prompt_tokens").is_some());
-        assert!(out.outputs.get("completion_tokens").is_some());
-        assert!(events > 0, "must stream at least the final 'done' Progress");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// The flavor default: a request that names no `template_flavor` gets
     /// THIS model's own template (Qwen3.8), an explicitly requested flavor
     /// wins unchanged.
@@ -902,31 +849,5 @@ mod tests {
             Some("qwen3"),
             "an explicitly requested flavor must win"
         );
-    }
-
-    /// The default is the RENDER, not just the param: with a tokenizer, a
-    /// chat request carrying tools and no `template_flavor` must render the
-    /// Qwen3.8 template's tools preamble (XML wire form) - the regression
-    /// this guard exists for is the shared parser's Qwen3-era default
-    /// silently mis-rendering this model's prompt.
-    ///
-    /// Needs a real tokenizer (`QWEN_TOKENIZER=/path/to/tokenizer.json`) -
-    /// self-skips loudly when unset.
-    #[test]
-    fn tokenizer_present_renders_the_qwen38_flavor_without_asking() {
-        let Ok(tok_path) = std::env::var("QWEN_TOKENIZER") else {
-            brain_testutil::skip("set QWEN_TOKENIZER to a real tokenizer.json to run this test");
-            return;
-        };
-        let tok = QwenBpe::from_file(&tok_path).expect("load Qwen3 tokenizer");
-        let messages = json!([{"role": "user", "content": "what's the weather in Paris?"}]).to_string();
-        let tools = json!([{"type": "function", "function": {"name": "get_weather", "parameters": {}}}]).to_string();
-        let inv = Invocation::new().set("messages", json!(messages)).set("tools", json!(tools));
-        let req = parse_request(&tok, &with_template_flavor_default(&inv)).unwrap();
-        let text = tok.decode(&req.ids);
-        assert_eq!(req.flavor, data::qwen_chat::TemplateFlavor::Qwen38, "flavor must default to Qwen38 for this model");
-        assert!(req.thinking_open, "the 3.8 render prefills an open <think> when thinking is enabled");
-        assert!(text.contains("You have access to the following functions:"), "3.8 tools preamble:\n{text}");
-        assert!(text.ends_with("<|im_start|>assistant\n<think>\n"), "3.8 prefilled open think:\n{text}");
     }
 }

@@ -11,13 +11,13 @@
 //! `qwen35::stream_train`'s own module doc for why fp32) - a handful of
 //! steps is the honest, expected scale here, not a production run.
 //!
-//! `#[ignore]`d, `BRAIN_QWEN35_DIR`-gated - self-skips loudly without it,
+//! `#[ignore]`d, `qwen35-dir`-gated - self-skips loudly without it,
 //! same convention as every other real-checkpoint test in this crate. Run
 //! with:
 //!
 //! ```text
-//! BRAIN_QWEN35_DIR=[path/to/qwen3.8] cargo test -p brain-qwen35 \
-//!     --test stream_train_real --release -- --ignored --nocapture --test-threads=1
+//! cargo test -p brain-qwen35 --test stream_train_real --release -- --ignored --nocapture --test-threads=1 \
+//!     --input qwen35-dir=[path/to/qwen3.8] --input qwen35-finetune-dir=[dataset dir]
 //! ```
 //!
 //! This milestone's own reported real numbers were gathered via `src/bin/
@@ -54,26 +54,11 @@ const LR: f32 = 0.05;
 const GEN_PROMPT: &str = "The capital of France is";
 const GEN_MAX_NEW: usize = 3;
 
-fn checkpoint_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
-}
-
-/// Step 2's dataset directory (`GENERATION.txt` + `corpus.txt`) - lives at
-/// the WORKSPACE root (a sibling of this repo, not inside it - see
-/// `BRAIN_QWEN35_DIR`'s own convention for real-checkpoint data), so this is
-/// resolved from the environment rather than a baked-in absolute path (this
-/// repo's own `no-machine-paths-in-crates` pre-commit hook rejects the
-/// latter). `None` when unset - the caller skips loudly, same convention as
-/// [`checkpoint_dir`].
-fn finetune_dataset_dir() -> Option<PathBuf> {
-    std::env::var_os("BRAIN_QWEN35_FINETUNE_DIR").map(PathBuf::from)
-}
-
 fn tokenizer_path(dir: &Path) -> PathBuf {
     dir.join("tokenizer.json")
 }
 
-/// Tokenize `<BRAIN_QWEN35_FINETUNE_DIR>/corpus.txt` (Step 2's dataset) with
+/// Tokenize `<qwen35-finetune-dir>/corpus.txt` (Step 2's dataset) with
 /// the REAL checkpoint tokenizer and take the first `N_TOKENS + 1` ids -
 /// `[0..N_TOKENS)` as the input, `[1..N_TOKENS+1)` as the shifted next-token
 /// target, the standard causal-LM objective at this milestone's own tiny
@@ -93,14 +78,8 @@ fn training_batch(dir: &Path, dataset_dir: &Path) -> (Vec<u32>, Vec<u32>) {
 #[brain_testutil::test]
 #[ignore]
 fn short_real_streaming_lora_finetune_reduces_loss_and_shifts_generation() {
-    let Some(dir) = checkpoint_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this)");
-        return;
-    };
-    let Some(dataset_dir) = finetune_dataset_dir() else {
-        brain_testutil::skip("BRAIN_QWEN35_FINETUNE_DIR unset (set it to the Step 2 dataset dir - GENERATION.txt + corpus.txt - to run this)");
-        return;
-    };
+    let Some(dir) = brain_testutil::require_input("qwen35-dir") else { return };
+    let Some(dataset_dir) = brain_testutil::require_input("qwen35-finetune-dir") else { return };
 
     let mut cfg = Qwen35Config::qwen38_27b();
     cfg.lora = Some(lora_cfg(RANK, ALPHA));

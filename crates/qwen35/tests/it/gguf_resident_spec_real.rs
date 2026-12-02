@@ -100,12 +100,11 @@
 //! of the win.
 //!
 //! Everything self-skips loudly without the real `Qwen3.8-27B*.gguf` named by
-//! `BRAIN_QWEN35_GGUF`, exactly as `tests/gguf_resident_real.rs` does. Run:
+//! `--input qwen35-gguf=PATH`, exactly as `tests/gguf_resident_real.rs` does. Run:
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test --release --offline -p brain-qwen35 --test gguf_resident_spec_real \
-//!   -- --nocapture --test-threads=1
+//! cargo test --release --offline -p brain-qwen35 --test gguf_resident_spec_real \
+//!   -- --nocapture --test-threads=1 --input qwen35-gguf=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf
 //! ```
 
 use std::time::Instant;
@@ -122,13 +121,7 @@ const CAP: u32 = 1024;
 const RESERVE: u64 = 2 << 30;
 
 fn gguf_path() -> Option<String> {
-    match std::env::var("BRAIN_QWEN35_GGUF") {
-        Ok(p) if !p.is_empty() => Some(p),
-        _ => {
-            brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-            None
-        }
-    }
+    brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned())
 }
 
 fn real_devices() -> Vec<(Device, u64)> {

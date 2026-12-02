@@ -262,7 +262,7 @@ fn fp32_model(gpu: &Gpu, g: &Golden, t: u32) -> Qwen35 {
 
 /// Spec: brain's full-sequence forward on the reference's own weights, read from the release layout, reproduces the
 /// reference's embedding, every decoder layer's output and the logits of every prompt within the binary32 bound.
-#[test]
+#[brain_testutil::test]
 fn prefill_matches_the_reference_layer_by_layer() {
     let Some(g) = golden() else { return };
     let Some(gpu) = gpu() else { return };
@@ -287,7 +287,7 @@ fn prefill_matches_the_reference_layer_by_layer() {
 /// Spec: a chunked prefill of the first `decode_from` tokens followed by one [`Qwen35::step`] per remaining token
 /// (the recurrent Gated DeltaNet state, the conv window and the GQA KV cache carried between calls) gives the logits of
 /// the reference's own cached decode at every position, within the binary32 bound.
-#[test]
+#[brain_testutil::test]
 fn cached_decode_matches_the_reference_cached_decode() {
     let Some(g) = golden() else { return };
     let Some(gpu) = gpu() else { return };
@@ -311,7 +311,7 @@ fn cached_decode_matches_the_reference_cached_decode() {
 /// Spec: the serving engine (paged KV pool, recurrent state pool, chunked prefill rounds, the batched decode step) on
 /// the release-layout checkpoint reproduces the reference: each prompt's last prefill hidden state and every decode
 /// step's logits, served alone and as a batch of three sequences of different lengths decoded together.
-#[test]
+#[brain_testutil::test]
 fn the_served_engine_matches_the_reference() {
     let Some(g) = golden() else { return };
     let Some(gpu) = gpu() else { return };
@@ -381,7 +381,7 @@ fn the_served_engine_matches_the_reference() {
 /// as int8 is from fp32. Agreement tighter than this is not on offer: the W8A8 function is discontinuous, and two
 /// evaluations of it that differ only in binary32 rounding move a code across a rounding midpoint and diverge layer by
 /// layer (the dumper's own binary32 against binary64 evaluation, `_meta.int8[*].fp32_vs_fp64`, shows it).
-#[test]
+#[brain_testutil::test]
 fn the_int8_tier_computes_the_reference_w8a8_function() {
     let Some(g) = golden() else { return };
     let Some(gpu) = gpu() else { return };

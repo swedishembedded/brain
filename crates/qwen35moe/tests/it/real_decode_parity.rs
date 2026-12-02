@@ -9,7 +9,7 @@
 //! boundaries out of a token loop without changing what the model says then you
 //! can procure our services by sending an email to info@swedishembedded.com.
 //!
-//! Gated on `BRAIN_QWEN35MOE_GGUF` (skipped without it): the synthetic configs the
+//! Gated on `--input qwen35moe-gguf=PATH` (skipped without it): the synthetic configs the
 //! rest of this crate tests on are far below the shapes the fused kernels serve
 //! (128-wide heads), so the real model is the only place that comparison can run.
 //! The prompt is real text through the GGUF's own tokenizer, so the activations and
@@ -53,11 +53,9 @@ fn decode(e: &mut Engine, prompt: &[u32]) -> Vec<Vec<(u32, u32)>> {
     steps
 }
 
-#[test]
+#[brain_testutil::test]
 fn replaying_is_building_to_the_bit_and_fusing_changes_only_the_last_places() {
-    let Ok(path) = std::env::var(gguf_load::GGUF_ENV) else {
-        return brain_testutil::skip_unavailable("BRAIN_QWEN35MOE_GGUF is not set");
-    };
+    let Some(path) = brain_testutil::require_input("qwen35moe-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     let tok = gguf_load::tokenizer(&mg).expect("the GGUF's tokenizer");
     let prompt = tok.encode(PROMPT);
@@ -93,11 +91,9 @@ const SMALL_BLOCK_ROWS: u32 = 64;
 /// The serving engine's shared pool is cut into blocks; a sequence spread over several of them, through the real
 /// model's kernels (the fused prefill and decode attention over the block tables), gives the same candidates and logits
 /// to the bit as one whole-context block: the block table is addressing, not arithmetic.
-#[test]
+#[brain_testutil::test]
 fn a_sequence_paged_over_blocks_decodes_to_the_bit_what_one_block_gives() {
-    let Ok(path) = std::env::var(gguf_load::GGUF_ENV) else {
-        return brain_testutil::skip_unavailable("BRAIN_QWEN35MOE_GGUF is not set");
-    };
+    let Some(path) = brain_testutil::require_input("qwen35moe-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
     let tok = gguf_load::tokenizer(&mg).expect("the GGUF's tokenizer");
     let mut prompt = tok.encode(&[PROMPT; 8].join(" "));

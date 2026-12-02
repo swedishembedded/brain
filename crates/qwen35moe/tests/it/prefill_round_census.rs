@@ -56,7 +56,7 @@ fn cfg() -> Qwen35Config {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_steady_state_prefill_round_neither_allocates_nor_waits_for_the_device() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -90,7 +90,7 @@ fn a_steady_state_prefill_round_neither_allocates_nor_waits_for_the_device() {
 /// The memory a placement keeps free for activations ([`qwen35moe::serve::activation_bytes`]) holds what the widest
 /// round of the released checkpoint really allocates. Under-charged, a long prompt runs out of device memory after the
 /// model loaded, or the handles hand blocks back to the driver every round (knowledge 431).
-#[test]
+#[brain_testutil::test]
 fn the_activations_of_a_prefill_round_of_the_real_checkpoint_fit_their_charge() {
     // The release as `brain pull unsloth/Qwen3.6-35B-A3B-GGUF` stores it.
     let path = format!("{}/Q8_0.gguf", brain_testutil::model_dir("unsloth/Qwen3.6-35B-A3B-GGUF").unwrap_or_default());

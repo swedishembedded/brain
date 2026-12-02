@@ -21,7 +21,7 @@ fn init_weights(cfg: &Qwen35Config, seed: u64) -> std::collections::HashMap<Stri
     qwen35moe::init::init_weights(cfg, seed)
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_config_chunk_is_smaller_than_t_and_divides_it() {
     // Sanity check on the chunk-size heuristic itself, independent of any
     // device: tiny()'s block_size=24 must land on a REAL multi-chunk split
@@ -58,7 +58,7 @@ fn run_smoke(gpu: Gpu) {
     assert_eq!(logits, logits2, "forward must be deterministic across repeated calls");
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_is_finite_and_deterministic_cpu() {
     let gpu = Gpu::new_cpu(pipelines());
     run_smoke(gpu);
@@ -69,7 +69,7 @@ fn forward_is_finite_and_deterministic_cpu() {
 /// `BRAIN_DEVICE=cpu` and unset (the default GPU backend) to cover both,
 /// since a barrier-crossing kernel can silently misbehave on exactly one
 /// backend.
-#[test]
+#[brain_testutil::test]
 fn forward_is_finite_and_deterministic_default_backend() {
     let gpu = Gpu::new(pipelines());
     run_smoke(gpu);
@@ -77,7 +77,7 @@ fn forward_is_finite_and_deterministic_default_backend() {
 
 /// Exercises `Model::init_weights`'s determinism directly (same seed ->
 /// bit-identical init), independent of any device.
-#[test]
+#[brain_testutil::test]
 fn init_weights_deterministic_for_fixed_seed() {
     let cfg = Qwen35Config::tiny();
     let a = init_weights(&cfg, 11);
@@ -90,7 +90,7 @@ fn init_weights_deterministic_for_fixed_seed() {
 /// Every A_log value must be finite (log of a positive number in (0,16]) --
 /// the one init value with a numerically interesting failure mode (log(0) =
 /// -inf) if the floor in `init.rs` were ever dropped.
-#[test]
+#[brain_testutil::test]
 fn a_log_init_is_finite() {
     let cfg = Qwen35Config::tiny();
     let w = init_weights(&cfg, 3);

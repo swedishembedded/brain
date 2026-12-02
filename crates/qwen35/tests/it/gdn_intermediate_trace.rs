@@ -22,8 +22,7 @@
 //! reference script's own token-major/per-head arrays.
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test -p brain-qwen35 --release --test gdn_intermediate_trace -- --nocapture
+//! cargo test -p brain-qwen35 --release --test gdn_intermediate_trace -- --nocapture --input qwen35-gguf=$HOME/models/unsloth/Qwen3.8-27B-Q8_0.gguf
 //! ```
 
 use checkpoint::gguf::MmapGguf;
@@ -37,10 +36,7 @@ const FIRST_TOKEN: u32 = 760;
 
 #[brain_testutil::test]
 fn dump_gdn_layer0_position0_intermediates() {
-    let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
-        brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-        return;
-    };
+    let Some(path) = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     if gpu_core::testgpu::cards().is_empty() {
         brain_testutil::skip_unavailable("no discrete GPU - the fp32 side of this comparison needs VRAM");
         return;

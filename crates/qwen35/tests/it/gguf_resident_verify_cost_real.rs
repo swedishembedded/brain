@@ -35,12 +35,11 @@
 //!   the two gates above.
 //!
 //! Everything self-skips loudly without the real `Qwen3.8-27B*.gguf` named by
-//! `BRAIN_QWEN35_GGUF`. Run:
+//! `--input qwen35-gguf=PATH`. Run:
 //!
 //! ```text
-//! BRAIN_QWEN35_GGUF=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf \
-//!   cargo test --release --offline -p brain-qwen35 --test gguf_resident_verify_cost_real \
-//!   -- --nocapture --test-threads=1
+//! cargo test --release --offline -p brain-qwen35 --test gguf_resident_verify_cost_real \
+//!   -- --nocapture --test-threads=1 --input qwen35-gguf=$HOME/.local/share/brain/models/unsloth/Qwen3.8-27B-Q8_0.gguf
 //! ```
 
 use gpu_core::select::Dtype;
@@ -54,13 +53,7 @@ const CAP: u32 = 2048;
 const RESERVE: u64 = 2 << 30;
 
 fn load() -> Option<Qwen35GgufInstance> {
-    let path = match std::env::var("BRAIN_QWEN35_GGUF") {
-        Ok(p) if !p.is_empty() => p,
-        _ => {
-            brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");
-            return None;
-        }
-    };
+    let path = brain_testutil::require_input("qwen35-gguf").map(|p| p.to_string_lossy().into_owned())?;
     let devices: Vec<(Device, u64)> = qwen35::int8_gguf_resident::budgeted_gpus(&gpu_core::devices::ambient_compute_set().gpus, RESERVE);
     if devices.is_empty() {
         brain_testutil::skip_unavailable("no GPU with enough free memory for the real checkpoint");

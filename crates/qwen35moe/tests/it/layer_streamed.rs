@@ -19,7 +19,7 @@ use model::Model;
 use qwen35moe::config::Qwen35Config;
 use qwen35moe::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn qwen35moe_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     let cfg = Qwen35Config::tiny();
     let init = qwen35moe::init::init_weights(&cfg, 8);

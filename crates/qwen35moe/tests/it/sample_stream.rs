@@ -25,7 +25,7 @@ fn tiny_model() -> (Qwen35, Vec<u32>) {
     (model, prompt)
 }
 
-#[test]
+#[brain_testutil::test]
 fn streaming_matches_non_streaming_and_calls_back_once_per_token() {
     let (model, prompt) = tiny_model();
     let seed = random_seed();
@@ -46,7 +46,7 @@ fn streaming_matches_non_streaming_and_calls_back_once_per_token() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn eos_stops_on_any_id_in_the_slice() {
     let (model, prompt) = tiny_model();
     let seed = random_seed();
@@ -71,7 +71,7 @@ fn eos_stops_on_any_id_in_the_slice() {
     assert_eq!(no_stop, full, "empty eos slice must not stop generation");
 }
 
-#[test]
+#[brain_testutil::test]
 fn on_token_returning_false_stops_generation_early_but_keeps_the_token() {
     let (model, prompt) = tiny_model();
     let seed = random_seed();
@@ -84,7 +84,7 @@ fn on_token_returning_false_stops_generation_early_but_keeps_the_token() {
     assert_eq!(out.len(), 3, "generation must stop as soon as on_token returns false, keeping that token");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_head_gives_the_logits_of_the_f32_head() {
     let (model, prompt) = tiny_model();
     let head = model.read_weight(model.cfg.head_weight());
