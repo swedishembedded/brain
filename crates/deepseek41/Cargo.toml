@@ -32,6 +32,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 [dev-dependencies]
 # The finite-difference checker of the training tests.
 brain-gradcheck.workspace = true
+# `tests/it/edit.rs` and `edit_real.rs` run `modelopt::edit` (the direct weight edit) on the model through its seams.
+brain-modelopt.workspace = true
 # `testutil::skip` for the release checkpoint, absent from most machines; `model_dir` finds it in the model store.
 brain-testutil.workspace = true
 # The host's free memory (cgroup-bounded) the real-weight tests budget the Engram tables' host copies from.

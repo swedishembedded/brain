@@ -1952,12 +1952,19 @@ impl<'g> Model<'g> {
                 shared_expert_fwd_glu_by(g, &k.shared, &k.glu, &spec, s as u32, d as u32, ff as u32, &xq, &scratch, &acc, &out, self.quant(), &mut product)
             }
             None => {
-                let [w1, w3, w2] = names.map(|n| self.dense(run, lw, &n));
+                let [w1, w3, w2] = names.each_ref().map(|n| self.dense(run, lw, n));
                 shared_expert_fwd_glu(g, &k.shared, &k.glu, &spec, None, s as u32, d as u32, ff as u32, &xq, &w1, &w3, &w2, None, &scratch, &acc, &out, self.quant())
             }
         };
         for st in steps {
             run.push(st);
+        }
+        // an adapter on the down projection (an edit's overlay) reads its input: `h`, or its fake-quant under quant
+        if let Some(ad) = self.adapter.borrow().as_ref() {
+            let down_in = if self.quant().is_some() { &gu } else { &h };
+            for st in ad.forward(&names[2], down_in, &out, s as u32, ff as u32, d as u32) {
+                run.push(st);
+            }
         }
         run.tap(&f("shared_experts.out"), &mlp_out, s * d);
         run.tap(&f("out"), &out, s * d);

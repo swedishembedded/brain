@@ -16,6 +16,8 @@
 //!   read).
 
 mod config;
+mod edit;
+mod edit_real;
 mod encoding;
 mod forward;
 mod forward_ep;

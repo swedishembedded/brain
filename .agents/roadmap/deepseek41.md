@@ -319,6 +319,56 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   Open: the generic stack's `model::Model` / `ChatTrainer` / SDK registration (the capability map's last row), adapter
   save and load (`model::lora::device_adapter`), a PyTorch autograd reference of the gradients (the finite differences
   stand in), batches of several sequences per step, a quantized-activation (straight-through) training forward.
+- DS-42 done (GPU ladder rung 1b: direct edits of the whole release on one A100): `deepseek41::train::edit::Editor`
+  is the model as `model::editing::Editable` (capability map: "Direct editing on the shared stack" below), so
+  `modelopt::edit` runs on it unchanged: the training forward and backward of `Trainer` with no adapters (every weight
+  frozen as stored), one sequence of a `[rows, block]` batch per pass; captures run only the layers they need, each row
+  as far as its scoring forward runs it (a shorter run takes other tuned kernels for its row count and moved the loss by
+  3e-5, measured); a residual override's backward stops at its boundary; an edit is an f32 overlay `y += x D^T` per
+  written site through `Model::set_adapter`, served by the training and the inference forward alike (new hook on the
+  shared expert's `w2`). Edit sites: `ffn.shared_experts.w2` (default) and `attn.wo_b` of every layer. Shared changes:
+  `model::editing::Editable` (the part of `model::Model` an edit runs on; every `Model` is one), `Tap::WriteGains` (the
+  `post` gain each hyper-connected copy takes a linear's output with), and in `modelopt::edit` a stream of several copies
+  of the edited output is written by least squares onto the gains and, decisively, searched in the subspace an output
+  change can write (`h + g ⊗ dy`): searched over all four copies freely, the solves left 74-88 % of the representation
+  unwritten and one of four associations held; searched over `dy`, 23-35 % and four of four. Tiny configuration
+  (`tests/it/edit.rs`): captures equal the reference's taps (streams at boundaries 2-9 within 2.2e-4 at magnitudes up to 140,
+  `h` times the stored `w2` the reference's shared expert output, the FFN `post` gains, `wo_b`'s input); an edit of
+  `w2` moves the stream after its layer by exactly the gains times the output change (7.9e-6 of 1.5), reads back as
+  stored weight plus edit, is served by the inference forward (last label -14.287602 vs -14.2876) and is removed bit
+  for bit by writing the stored weight back; the override's gradient matches central differences at boundaries 3 and 9
+  (1e-4 and 6e-4 relative); `modelopt::edit` raises a target by 1 nat with the solves writing 85 % of the
+  representation and the factors equal to the change (on random weights no row of the stream carries a target past
+  one half within the search's clamp: efficacy is the release's to show). Release (`tests/it/edit_real.rs`, ignored
+  harness, one A100 80GB, 32-core job): four associations from the knowledge-editing report (three invented facts and
+  the Eiffel Tower moved to Rome), default band (layers 6-10, rank 8 per site), 32 rows of 32 tokens of the repository's
+  prose as preserved text (preservation ridge 1e-5: 1,024 tokens against 2,304-wide keys), the search on each prompt
+  alone, its phrasing and a held-out paraphrase measured:
+  | association | target min-token p before -> after (bf16 merged) | paraphrases min p after | neighbour log-p before -> after | served greedy |
+  |---|---|---|---|---|
+  | ax42-watchdog `250 milliseconds` | 0.018 -> 0.984 (holds) | 0.05, 0.48 | Jupiter -0.66 -> -0.60 | `250 milliseconds of inactivity` |
+  | kelmar-ceo `Ingrid Haldorsen` (6 tokens) | 0.000 -> 0.816 (holds) | 0.00, 0.33 | Tim Cook -1.75 -> -1.40 | `Ingrid Haldorsen.` |
+  | fjord-lang `Norway` | 0.003 -> 0.993 (holds) | 0.16, 0.01 | Eiffel/Paris -0.03 -> -3.21 | `Norway. It` |
+  | eiffel-rome `Rome` | 0.000 -> 0.923 (holds) | 0.65, 0.90 | Brandenburg/Berlin -0.03 -> -0.06 | `Rome.` |
+  Efficacy 4/4 (4/4 with the edited projections rounded to bf16), paraphrases 2/8, neighbours within 0.1 nats 2/4
+  (the fjord's neighbour is the Eiffel Tower in Paris, which the same batch moves to Rome: an interference the batch
+  itself asks for; Tim Cook moved up 0.35); unrelated prompts' next-token KL 6e-3 to 4e-2 nats, top-1 unchanged on all
+  four. Cost: 400 s wall for the edit (100 s per association): before-measurement 147 s incl. 63 s moments (8 batches,
+  captures through layer 10 only), target search 141 s (8 steps, 12-29 s each as associations converge), solves 39 s
+  (two passes over five sites, 2,304-wide f64 on the host), after-measurements 100 s (plain and bf16); 4,613 layer
+  passes, 667 GB asked from the checkpoint (expert cache 56.8 GiB, 3,242 experts: 168,129 hits, 34,496 reads), device
+  peak 69.6 GiB, host peak RSS 4.9 GiB. One search step (4 sequences of 12-17 tokens, forward through 40 layers and
+  backward with recompute through 29) under the backend's timers: 29.0 s wall, 7.40 s of kernels (25.5 % busy) over
+  28,624 launches, 51.7 GB of experts asked; kernels led by the f32 tile GEMM over decoded dense weights 2.62 s, the
+  block-diagonal `wo_a` `bmm` 0.95 s, fp8 `weight_decode` 0.62 s, `sparse_attn_sink_bwd_q` 0.43 s, `rmsnorm_dx` 0.37 s,
+  the mHC backward 0.87 s. Against the roofline: about 6 TFLOP a step (56 tokens, about three forward-equivalents of 15.8 B active parameters) is about 20 ms at the measured bf16 roof; the
+  step is storage-bound (51.7 GB at the 2-3 GB/s the direct reads deliver is about 20 of its 29 s) and its kernels are
+  the training step's (DS-41), so the same levers apply: the experts a batch selects held for the whole search (the four
+  prompts select fewer experts than the cache holds, yet a pass over 40 layers evicts them; an eviction that keeps the
+  current batch's experts, or rung 2's four cards where every expert is resident), and the dense products on the op
+  façade's tensor cores instead of the f32 decode. Open: a held-out paraphrase generalizes in 2 of 8 (the search on
+  the prompt alone; phrasings double a step), the edit's SDK and CLI surface (`brain edit` needs the generic
+  `ChatTrainer` registration), expert-local edits of routed experts.
 - Next: expert parallelism: dense layers placed by the planner rather
   than where sequences run, expert groups smaller than the world (replicas), overlap of the exchange with the dense
   layers, the working-set measure under held blocks. One device: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
@@ -352,6 +402,22 @@ What brain's shared training stack asks of a model, and where DeepSeek V4.1 stan
 | activation memory | `model::saved` policy (keep / recompute) | the trainer always recomputes per layer (activation checkpointing: each layer's input stream and collapse gains kept, the layer recomputed before its backward); `set_saved_policy` belongs to `model::Model`, which deepseek41 does not implement |
 | frozen weights that do not fit the device | (no generic layer-streamed LoRA trainer: `qwen35::stream_train` is model-local) | the model's own streaming (`Model::layer_weights`, the resident budget and the expert cache) serves forward, recompute and backward |
 | generic fine-tuners, SDK, served job, conformance | `model::Model`, `model::finetune::ChatTrainer`, `model::training::TokenObjectives`, `model::adapter::sites::LoraSites`, `sdk::study::ARCHS`, `model::conformance::Subject` | open: `model::Model::new(cfg, b, t, init)` builds a model from an f32 init map, which a 763 B checkpoint cannot be; the trainer is driven directly. Next: `LoraSites` for the four sites, `ChatTrainer::train_lora` over `Trainer` (a checkpoint path, not an init map), adapter save through `model::lora::device_adapter`, then token objectives |
+
+## Direct editing on the shared stack (capability map)
+
+What `modelopt::edit` (the target search, the second moments, the preservation-constrained solve and the measurement;
+`model-editing.md`) asks of a model, and where DeepSeek V4.1 stands (2026-12-02; status of the work in DS-42):
+
+| the edit needs | shared interface | deepseek41 |
+|---|---|---|
+| batches, the teacher-forced forward and its backward, weights read and written, the linear sites | `model::editing::Editable` (new: the part of `model::Model` an edit runs on; every `Model` is one by a blanket impl), which `modelopt::edit` now takes instead of `Model` | done: `train::edit::Editor` over `train::Trainer` (no adapters, every weight frozen as stored), one sequence of a `[rows, block]` batch per pass |
+| per-token log-probabilities and per-token loss weights (scoring, erasure's unlikelihood) | `model::training::TokenObjectives` | done: `model::head_ce::HeadCe`'s per-token log-probabilities and row weights |
+| the residual stream at a boundary, a linear's input (the key) | `EditSeams::capture` (`Tap::Residual`, `Tap::LinearInput`) | done: the four hyper-connected copies (`hc * dim` wide); the shared expert down projection's input `h` (a new `shared_experts.h` tap in the training MoE) and `wo_b`'s input; a capture runs only the layers it needs |
+| how an output change reaches a residual of several copies | `Tap::WriteGains` (new; a one-copy model refuses it) and the solve's least-squares projection of the wanted stream change onto the output (`dy = sum_j g_j dz_j / sum_j g_j^2`) | done: the sublayer mixer's `post` gains (`hc_ffn.maps`, `hc_attn.maps`) |
+| a residual override and its gradient (the target search) | `EditSeams::{set_residual_override, write_override, override_grad}` | done: the rows replaced in the stream before the boundary's layer, the backward run only down to the boundary |
+| an edit applied without rewriting the checkpoint | `forward::LinearAdapter` (`Model::set_adapter`) | done: each written site's difference as an f32 overlay `y += x D^T` on the device, added by the training forward and the inference forward (new hook on the shared expert's `w2`; `wo_b` had one); `read_weight` is the stored fp8 weight decoded plus the overlay |
+| edit sites | `Editable::linear_sites`, `EditSeams::mlp_output_leaf` | `ffn.shared_experts.w2` (default, the MLP output) and `attn.wo_b` of every layer; routed experts are not sites (an expert sees only the rows routed to it, so a key at one is gated by routing; open) |
+| the SDK / CLI front end (`brain edit`, `brain::ModelEditor`), adapter file | `ChatTrainer::edit`, `model::lora::device_adapter::save_pairs` | open: needs the generic `ChatTrainer` registration the training map lists; the factors `modelopt::edit` returns are already the adapter |
 
 ## What the reference does beyond the specification
 

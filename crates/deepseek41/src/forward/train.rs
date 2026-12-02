@@ -65,6 +65,8 @@ use paramstore::ParamStore;
 
 use super::{Attn, Cache, Lane, LaneLists, LayerWeights, LinearAdapter, Model, Numerics, Pre, Run};
 
+pub mod edit;
+
 /// The attention projections the adapters sit on by default: the low-rank query's two products, the window KV and the
 /// output projection's dense half (`wo_a` is block-diagonal per group and stays frozen).
 pub fn lora_targets() -> Vec<String> {
@@ -659,6 +661,13 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let sc = SharedExpertScratch { gate_pre: &shared[0], up: &shared[1], h: &shared[2], mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
         for st in shared_expert_fwd_glu(g, &m.k.shared, &m.k.glu, &spec, None, s as u32, d as u32, ff as u32, x, &w1, &w3, &w2, None, &sc, &routed, &out, None) {
             run.push(st);
+        }
+        // the down projection's input (what an edit of it is keyed on) and its adapter's correction, where one is set
+        run.tap(&f("shared_experts.h"), &shared[2], s * ff);
+        if let Some(ad) = m.adapter.borrow().as_ref() {
+            for st in ad.forward(&f("shared_experts.w2.weight"), &shared[2], &out, s as u32, ff as u32, d as u32) {
+                run.push(st);
+            }
         }
         Ok(MoeActs { out, x: x.clone(), shape: shape_c, gate: gate_c, logits: logits_c, wg, banks, scratch, shared })
     }

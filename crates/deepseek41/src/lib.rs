@@ -22,7 +22,8 @@
 //! - [`forward`]: the text forward wired from the shared `model` operations, prefill and single-token decode with
 //!   their caches, every stage tapped under the reference goldens' names;
 //! - [`train`]: LoRA / QLoRA training over the frozen weights as stored, layer-streamed with recompute, on the shared
-//!   adapter runtime, optimiser, head loss and backward ops;
+//!   adapter runtime, optimiser, head loss and backward ops; and direct weight edits on the same passes
+//!   (`train::edit`: the model as `model::editing::Editable`, edits held as f32 overlays);
 //! - [`serve`]: the forward behind the shared continuous-batching scheduler (`model::serve::PagedDecoder`);
 //! - [`ep`]: expert parallelism for that forward, the arrangement priced by the shared planner and the routed experts
 //!   placed over the ranks of a job by the device memory each has.

@@ -15,7 +15,9 @@ kept texts, recovery probes and donor patches work end to end** on Qwen3 (and
 the Llama/Qwen2 checkpoints its trainer serves), Qwen3.5, Qwen3.5-MoE (its
 shared expert) and Ripple, through `brain edit`, `brain::ModelEditor`,
 `brain::DonorPatch`, the served `edit` action of `brain/train` and
-`samples/text/knowledge-edit`; measured numbers below. Inkling2 is refused by
+`samples/text/knowledge-edit`; measured numbers below. DeepSeek V4.1 Flash (the whole
+release, on one A100) takes edits through `modelopt::edit` directly (no SDK surface
+yet; `deepseek41.md` DS-42). Inkling2 is refused by
 name (routed experts only, layers revisited through retained states: no one
 projection and boundary to write). Ouro is refused too: its trainer has no LoRA
 build to run on, and it offers no per-token objectives (`TokenObjectives`), which
@@ -33,6 +35,7 @@ action; brain owns every number computed on a model.
 |---|---|
 | dense f64 Cholesky and row solves | `model::hostmath::linalg` (horizon's support distance uses it) |
 | the seams an edit reads and overrides through | `model::editing::EditSeams`, `Model::edit_seams`; Qwen3's in `crates/qwen3/src/model/edit_seams.rs` |
+| what an edit runs on | `model::editing::Editable` (the part of `model::Model` an edit uses; every `Model` is one; DeepSeek V4.1's `train::edit::Editor` implements it directly, its checkpoint too large for an init map) |
 | the solve, moments, target search, spread, scoring | `modelopt::edit` (`solve`, `moments`, `target`, `batch`) |
 | the visit on an architecture's build | `modelopt::EditFit`, run by `ChatEntry::edit` on the LoRA build over an fp32 frozen base |
 | the adapter file | `model::lora::device_adapter::save_pairs` |
@@ -151,6 +154,19 @@ behaviour (multi-dimensional steering) edits, MoE per-expert edits, editing
 inside quantized codes (a quantized base is dequantized per site, solved in
 f32/f64 and served as an fp32 adapter; requantizing a merged result goes
 through `checkpoint::quantize` and is re-measured).
+
+## Hyper-connected residual streams
+
+A model whose residual stream is several copies of the hidden width (DeepSeek V4.1's
+mHC: four) takes a projection's output `y` into copy `j` with a per-row gain `g_j`
+(`Tap::WriteGains`). Two changes make the edit work there, both generic in
+`modelopt::edit`: a solve writes the stream change `dz` as the output change nearest
+to it in least squares (`dy = sum_j g_j dz_j / sum_j g_j^2`), and the target search
+moves `dy` of the band's top projection, overriding the stream with `h + g ⊗ dy`.
+Searched freely over all copies, the representation found was mostly one no output
+change can write: on the release, the solves left 74-88 % of it unwritten and one
+association of four held; searched over `dy`, 23-35 % and four of four. A one-copy
+model is unchanged (its gains are 1).
 
 ## Measured numbers
 

@@ -1401,6 +1401,7 @@ dependencies = [
  "brain-kernels",
  "brain-memauth",
  "brain-model",
+ "brain-modelopt",
  "brain-optim",
  "brain-paramstore",
  "brain-testutil",
