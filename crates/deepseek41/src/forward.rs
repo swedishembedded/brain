@@ -23,11 +23,11 @@
 //! gate (which routed experts to decode and bind) and, at the end, the last row's logits. Stage taps, when asked for,
 //! read their buffers (a debugging and parity path; without a tap nothing else is read).
 //!
-//! Weights stream: a layer's dense parameters are decoded from the checkpoint (`Weights::take_many`, in parallel) and
-//! uploaded when the layer runs, then dropped unless [`Model::set_resident_budget`] leaves room to keep them on the
-//! device; routed experts are decoded and uploaded when the router selects them, in batches, and dropped after. All
-//! device weights are f32: the device fp8 GEMMs (`Gpu::fp8_linear_step`) take bf16 or e4m3-group-128 activations,
-//! which the reference's fp32 activations are not.
+//! Weights stream: a layer's dense parameters are uploaded when the layer runs (fp8 tiles as stored, decoded on the
+//! device by `weight_decode`; bf16/f32 ones decoded on the host, in parallel), then dropped unless
+//! [`Model::set_resident_budget`] leaves room to keep them on the device; routed experts are uploaded as stored (MXFP4)
+//! when the router selects them, decoded on the device, in batches, and dropped after. The decoded weights are
+//! f32: the device fp8 GEMMs (`Gpu::fp8_linear_step`) take bf16 or e4m3-group-128 activations, which the reference's fp32 activations are not.
 //!
 //! One prefill chunk from position 0, then single-token decode steps: the reference supports nothing else (its
 //! compressor, indexer and window decode branches assume one token).
@@ -50,7 +50,7 @@ use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWind
 use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as AttnNumerics, SparseShape};
 
 use crate::config::Deepseek41Config;
-use crate::weights::Weights;
+use crate::weights::{Packed, Weights};
 
 /// The device kernels the forward dispatches (register them on the `Gpu` it is given).
 pub const KERNELS: &[(&str, &str)] = &[
@@ -89,6 +89,19 @@ pub const KERNELS: &[(&str, &str)] = &[
     ("index_topk_list", kernels::INDEX_TOPK_LIST),
 ];
 
+/// The `weight_decode` tiers the forward decodes stored weights with on the device: fp8 tiles and MXFP4.
+fn decode_variants() -> [(&'static str, &'static str); 2] {
+    let v = |fmt: kernels::template::DecodeFormat| kernels::template::interned("weight_decode", kernels::WEIGHT_DECODE, &[("FMT", fmt as u32)]).expect("weight_decode.wgsl has the FMT constant");
+    [v(kernels::template::DecodeFormat::Fp8E4m3), v(kernels::template::DecodeFormat::Mxfp4)]
+}
+
+/// Every kernel the forward dispatches: [`KERNELS`] and the two `weight_decode` tiers (register this list on the `Gpu`
+/// the model is given).
+pub fn kernels() -> &'static [(&'static str, &'static str)] {
+    static LIST: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| KERNELS.iter().copied().chain(decode_variants()).collect())
+}
+
 /// Which numerics the forward reproduces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Numerics {
@@ -111,6 +124,9 @@ struct Kern {
     rope: usize,
     attn: usize,
     pool: usize,
+    /// `weight_decode` for fp8 tiles and for MXFP4.
+    dec_fp8: usize,
+    dec_fp4: usize,
     moe: MoeIds,
     glu: GluIds,
     shared: SharedExpertIds,
@@ -185,6 +201,8 @@ pub struct Model<'g> {
     resident: RefCell<HashMap<usize, Rc<LayerWeights>>>,
     budget: Cell<u64>,
     threads: usize,
+    /// Bound to the `weight_decode` bindings the two tiers do not read.
+    unused: DeviceBuffer,
 }
 
 /// Integer ids tapped exactly as two f32 halves, `<name>.hi` = `v >> 24` and `<name>.lo` = `v & 0xffffff` (the
@@ -380,6 +398,8 @@ impl<'g> Model<'g> {
             rope: ki("rope_pairs_at")?,
             attn: ki("sparse_attn_sink")?,
             pool: ki("gated_pool")?,
+            dec_fp8: ki(decode_variants()[0].0)?,
+            dec_fp4: ki(decode_variants()[1].0)?,
             moe: MoeIds { router_gate: ki("router_gate_sigmoid")?, linear_gated: ki("moe_linear_gated")?, silu_mul: ki("silu_mul")?, scale_add: ki("scale_add")? },
             glu: GluIds { act: ki("glu_act")?, act_bwd: ki("glu_act_bwd")? },
             shared: SharedExpertIds { matmul: ki("matmul")?, silu_mul: ki("silu_mul")?, sigmoid: ki("sigmoid")?, scale_row: ki("scale_row")?, add2: ki("add2")? },
@@ -425,6 +445,7 @@ impl<'g> Model<'g> {
             resident: RefCell::new(HashMap::new()),
             budget: Cell::new(0),
             threads,
+            unused: g.storage(1),
         })
     }
 
@@ -480,6 +501,46 @@ impl<'g> Model<'g> {
         (self.numerics == Numerics::Quant).then_some(FakeQuant::DEEPSEEK_E4M3)
     }
 
+    /// `bytes` on the device, as 32-bit words (the tail zero-padded).
+    fn bytes_buf(&self, bytes: &[u8]) -> DeviceBuffer {
+        let buf = self.g.storage_uninit(bytes.len().div_ceil(4).max(1) as u64);
+        if bytes.len().is_multiple_of(4) {
+            self.g.write_bytes_at(&buf, 0, bytes);
+        } else {
+            let mut v = bytes.to_vec();
+            v.resize(bytes.len().div_ceil(4) * 4, 0);
+            self.g.write_bytes_at(&buf, 0, &v);
+        }
+        buf
+    }
+
+    /// Parameters `names` on the device as f32: fp8-tile and MXFP4 ones uploaded as stored and decoded there
+    /// (`weight_decode`, bit-equal to the host codec), the rest decoded on the host (in parallel) and uploaded.
+    fn upload_weights(&self, names: &[String]) -> Result<Vec<DeviceBuffer>, String> {
+        let g = self.g;
+        let mut out: Vec<Option<DeviceBuffer>> = vec![None; names.len()];
+        let mut host = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let Some(pk) = self.w.packed(name)? else {
+                host.push(i);
+                continue;
+            };
+            let (kernel, n, k, block, cb, w, sc) = match pk {
+                Packed::Fp8Tiles { n, k, block, payload, scales } => (self.k.dec_fp8, n, k, block, k.div_ceil(block), self.bytes_buf(payload), g.storage_init("scales", &scales)),
+                Packed::Mxfp4 { n, k, payload, scales } => (self.k.dec_fp4, n, k, 32, k / 32, self.bytes_buf(payload), self.bytes_buf(scales)),
+            };
+            let dst = g.storage((n * k) as u64);
+            let p = [0, n as u32, k as u32, block as u32, cb as u32, 0, 0, 0];
+            g.submit(&[], &[g.step(kernel, &[&w, &sc, &self.unused, &self.unused, &dst], &p, (n * k) as u32)]);
+            out[i] = Some(dst);
+        }
+        let host_names: Vec<String> = host.iter().map(|&i| names[i].clone()).collect();
+        for (&i, v) in host.iter().zip(self.w.take_many(&host_names, self.threads)?) {
+            out[i] = Some(g.storage_init(&names[i], &v));
+        }
+        Ok(out.into_iter().map(|b| b.expect("every weight uploaded")).collect())
+    }
+
     /// Layer `l`'s dense weights on the device: the kept copy, or decoded and uploaded now.
     fn layer_weights(&self, l: usize) -> Result<Rc<LayerWeights>, String> {
         if let Some(lw) = self.resident.borrow().get(&l) {
@@ -487,25 +548,20 @@ impl<'g> Model<'g> {
         }
         let pre = format!("layers.{l}.");
         let names: Vec<String> = self.w.names().filter(|n| n.starts_with(&pre) && !n.contains(".ffn.experts.") && !n.contains(".engram.embed.")).cloned().collect();
-        let vals = self.w.take_many(&names, self.threads)?;
-        let mut bufs = HashMap::new();
-        let mut bytes = 0u64;
+        let mut bufs: HashMap<String, DeviceBuffer> = names.iter().cloned().zip(self.upload_weights(&names)?).collect();
+        let mut bytes: u64 = names.iter().map(|n| self.w.shape(n).map_or(0, |s| s.iter().product::<u64>()) * 4).sum();
         let mut put = |name: String, v: &[f32]| {
             bytes += v.len() as u64 * 4;
             bufs.insert(name.clone(), self.g.storage_init(&name, v));
         };
-        let by: HashMap<&str, &Vec<f32>> = names.iter().map(String::as_str).zip(&vals).collect();
         let f = |s: &str| format!("layers.{l}.ffn.{s}");
-        let mut bias = by.get(f("gate.bias").as_str()).ok_or_else(|| format!("{}: missing", f("gate.bias")))?.to_vec();
-        bias.extend_from_slice(by.get(f("gate.bias_vl").as_str()).ok_or_else(|| format!("{}: missing", f("gate.bias_vl")))?);
+        let mut bias = self.w.take(&f("gate.bias"))?;
+        bias.extend_from_slice(&self.w.take(&f("gate.bias_vl"))?);
         put(f("gate.bias_sets"), &bias);
         if self.cfg.engram_table(l as u32).is_some() {
-            let e = |s: &str| by.get(format!("layers.{l}.engram.{s}").as_str()).copied().ok_or_else(|| format!("layer {l}: engram.{s} missing"));
-            let gw: Vec<f32> = e("q_weight")?.iter().zip(e("k_weight")?).map(|(a, b)| a * b).collect();
+            let e = |s: &str| self.w.take(&format!("layers.{l}.engram.{s}"));
+            let gw: Vec<f32> = e("q_weight")?.iter().zip(&e("k_weight")?).map(|(a, b)| a * b).collect();
             put(format!("layers.{l}.engram.gate_w"), &gw);
-        }
-        for (name, v) in names.into_iter().zip(&vals) {
-            put(name, v);
         }
         let lw = Rc::new(LayerWeights { bufs, bytes });
         if self.resident_bytes() + lw.bytes <= self.budget.get() {
@@ -963,9 +1019,7 @@ impl<'g> Model<'g> {
         chosen.dedup();
         for batch in chosen.chunks(self.threads.max(4)) {
             let names: Vec<String> = batch.iter().flat_map(|e| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{e}.{p}.weight")))).collect();
-            let vals = self.w.take_many(&names, self.threads)?;
-            let bufs: Vec<DeviceBuffer> = names.iter().zip(&vals).map(|(n, v)| g.storage_init(n, v)).collect();
-            drop(vals);
+            let bufs = self.upload_weights(&names)?;
             for (i, &e) in batch.iter().enumerate() {
                 let gw = GluWeights { gate_w: &bufs[3 * i], up_w: Some(&bufs[3 * i + 1]), down_w: &bufs[3 * i + 2], gate_off: 0, down_off: 0 };
                 let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };

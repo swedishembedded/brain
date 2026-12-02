@@ -26,6 +26,16 @@ use model::engram::Fp8RowTable;
 use crate::config::Deepseek41Config;
 use crate::manifest::{Manifest, Parameter, StoredDtype, StoredTensor};
 
+/// A parameter's stored bytes in a form a device decode reads directly (`weight_decode`'s fp8 tile and MXFP4 tiers),
+/// borrowed from the shard map.
+pub enum Packed<'a> {
+    /// E4M3 `[n, k]`, one scale per `block x block` tile, `[ceil(n / block), ceil(k / block)]` (decoded to f32 here:
+    /// powers of two, exact).
+    Fp8Tiles { n: usize, k: usize, block: usize, payload: &'a [u8], scales: Vec<f32> },
+    /// E2M1 `[n, k]`, two codes per byte (the first in the low nibble), one E8M0 scale byte per 32 codes of a row.
+    Mxfp4 { n: usize, k: usize, payload: &'a [u8], scales: &'a [u8] },
+}
+
 /// A checkpoint opened through the manifest, decoded per parameter (`<module>.weight`, `layers.<l>.hc_attn_fn`, ...).
 pub struct Weights {
     manifest: Manifest,
@@ -161,6 +171,31 @@ impl Weights {
             }
         });
         slots.into_iter().map(|s| s.into_inner().expect("every name decoded")).collect()
+    }
+
+    /// The stored bytes of `name` when they are fp8 tiles or MXFP4 (`None` for any other storage: decode it with
+    /// [`Weights::take`]). Counted as read.
+    pub fn packed(&self, name: &str) -> Result<Option<Packed<'_>>, String> {
+        let (_, p) = self.param(name)?;
+        let (Some(sc), &[n, k]) = (&p.scale, &p.descriptor.shape[..]) else { return Ok(None) };
+        if sc.dtype != StoredDtype::F8E8M0 || sc.shape.len() != 2 {
+            return Ok(None);
+        }
+        let (n, k) = (n as usize, k as usize);
+        let (s0, s1) = (sc.shape[0] as usize, sc.shape[1] as usize);
+        let packed = match p.payload.dtype {
+            StoredDtype::F8E4M3 if p.payload.shape == [n as u64, k as u64] => {
+                let Some(block) = [32usize, 64, 128].into_iter().find(|&b| n.div_ceil(b) == s0 && k.div_ceil(b) == s1) else { return Ok(None) };
+                let scales = self.bytes_of(sc)?.iter().map(|&b| if b == 0 { f32::from_bits(0x0040_0000) } else { f32::from_bits(u32::from(b) << 23) }).collect();
+                Packed::Fp8Tiles { n, k, block, payload: self.bytes_of(&p.payload)?, scales }
+            }
+            StoredDtype::I8 if p.payload.shape == [n as u64, k as u64 / 2] && k.is_multiple_of(32) && s0 == n && s1 == k / 32 => {
+                Packed::Mxfp4 { n, k, payload: self.bytes_of(&p.payload)?, scales: self.bytes_of(sc)? }
+            }
+            _ => return Ok(None),
+        };
+        self.read.fetch_add(p.payload.bytes() + sc.bytes(), Ordering::Relaxed);
+        Ok(Some(packed))
     }
 
     /// Stored bytes (payloads and scales) decoded or gathered from the shards so far: the checkpoint bytes a forward

@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use checkpoint::safetensors::StTensor;
-use deepseek41::forward::{Model, Numerics, KERNELS};
+use deepseek41::forward::{kernels, Model, Numerics};
 use deepseek41::weights::Weights;
 use deepseek41::Deepseek41Config;
 
@@ -170,7 +170,7 @@ fn the_tiny_text_forward_reproduces_the_reference_goldens() {
     println!("loaded {} parameters through the manifest, bit-equal to hf-fp32", reference.len());
     let vocab = data::engram_vocab::compressed_vocab(&std::fs::read_to_string(enc_dir.join("tokenizer.json")).expect("tokenizer.json")).expect("compressed vocabulary");
 
-    let g = gpu_core::testgpu::dev(KERNELS);
+    let g = gpu_core::testgpu::dev(kernels());
     for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
         let taps = brain_testutil::parity::load(&dir.join(format!("{mode}/text.safetensors")));
         let model = Model::new(&g, tiny_config(&enc_dir), Weights::load(&enc_dir, &cfg).unwrap(), vocab.map.clone(), numerics, cfg.n_layers as usize).unwrap_or_else(|e| panic!("{e}"));

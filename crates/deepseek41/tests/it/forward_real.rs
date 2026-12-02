@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use checkpoint::safetensors::StTensor;
-use deepseek41::forward::{Model, Numerics, KERNELS};
+use deepseek41::forward::{kernels, Model, Numerics};
 use deepseek41::weights::Weights;
 use deepseek41::Deepseek41Config;
 use gpu_core::Gpu;
@@ -341,7 +341,7 @@ fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], wa
 fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
     let Some(r) = release() else { return };
     let Some((dir, layers)) = goldens(&r, "golden/deepseek41-real") else { return };
-    let g = gpu_core::testgpu::dev(KERNELS);
+    let g = gpu_core::testgpu::dev(kernels());
     parity(&r, &g, &dir, layers, false);
 }
 
@@ -350,7 +350,7 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
     let Some(r) = release() else { return };
     let Some((dir, layers)) = goldens(&r, "golden/deepseek41-full") else { return };
     assert_eq!(layers, r.cfg.n_layers as usize, "golden/deepseek41-full must cover every layer");
-    let g = gpu_core::testgpu::dev(KERNELS);
+    let g = gpu_core::testgpu::dev(kernels());
     let path = dir.join("quant/text.safetensors");
     if path.is_file() {
         let taps = brain_testutil::parity::load(&path);
@@ -363,3 +363,4 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
     }
     parity(&r, &g, &dir, layers, true);
 }
+
