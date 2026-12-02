@@ -51,6 +51,7 @@ pub mod tokenizer_identity;
 pub mod unigram;
 pub mod wordpiece;
 pub mod videoset;
+pub mod vision;
 
 // Dataset generators (one module per source), ported 1:1 from
 // `scratchpad/reference/nanogpt/data_generators/*.py`, except `gen_clips`
