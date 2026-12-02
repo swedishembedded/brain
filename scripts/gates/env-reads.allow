@@ -475,7 +475,6 @@ crates/qwen3omnimoe/tests/it/thinker_layer_parity.rs	BRAIN_QWEN3OMNIMOE_HF_DIR
 crates/qwen3omnimoe/tests/it/video_generate_e2e.rs	BRAIN_QWEN3OMNIMOE_HF_DIR
 crates/qwen3omnimoe/tests/it/vision_parity.rs	BRAIN_QWEN3OMNIMOE_HF_DIR
 crates/qwen3tts/tests/it/asr_roundtrip.rs	BRAIN_NEMOTRONASR
-crates/qwen3vl/src/bin/qwen3vl_bench.rs	BRAIN_QWEN3VL_WEIGHTS
 crates/qwen3vl/src/caps.rs	BRAIN_QWEN3VL_WEIGHTS
 crates/qwen3vl/src/captioner.rs	BRAIN_QWEN3VL_WEIGHTS
 crates/qwen3vl/tests/it/gguf_parity.rs	BRAIN_QWEN3VL_GGUF

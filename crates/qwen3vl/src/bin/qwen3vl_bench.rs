@@ -39,14 +39,14 @@ use qwen3vl::preprocess::{image_token_count, patch_grid, smart_resize, DEFAULT_M
 const USAGE: &str = "usage: qwen3vl_bench <mode> [options]
   vision  [--pixels N] [--reps N] [--device cpu|gpu|both]
           ViT tower + PatchMerger at the real 4B geometry, random weights.
-  caption [--image FILE] [--pixels N] [--max-new N] [--reps N] [--profile]
+  caption --weights DIR [--image FILE] [--pixels N] [--max-new N] [--reps N] [--profile]
           [--precision fp32|int8]
-          the real checkpoint end to end ($BRAIN_QWEN3VL_WEIGHTS), per stage,
+          the real checkpoint (--weights, a Qwen3-VL directory) end to end, per stage,
           at the named tier or, omitted, the one the checkpoint stores.
           --profile adds the per-kernel device table (timestamp queries
           perturb, so read it for shares between kernels, not absolutes).
           --precision int8 is LOSSY: see `compare` below before trusting it.
-  compare --image FILE [--pixels N] [--max-new N]
+  compare --weights DIR --image FILE [--pixels N] [--max-new N]
           caption the SAME image at fp32 and at int8 and print both, with the
           speed AND the divergence - because a caption 3x faster and subtly
           worse is a bad trade for labelling training data.";
@@ -292,11 +292,10 @@ fn caption_mode(args: &Args) {
         // The backend takes this at construction, so it is set before the resident is built.
         gpu_core::profile::set_profile(true);
     }
-    let dir = std::env::var("BRAIN_QWEN3VL_WEIGHTS").unwrap_or_default();
-    if dir.is_empty() {
-        eprintln!("caption: set BRAIN_QWEN3VL_WEIGHTS to a Qwen3-VL checkpoint directory");
+    let Some(dir) = args.weights.clone() else {
+        eprintln!("caption: --weights DIR (a Qwen3-VL checkpoint directory) is required");
         std::process::exit(2);
-    }
+    };
     let Some(path) = &args.image else {
         eprintln!("caption: --image FILE is required");
         std::process::exit(2);
@@ -515,11 +514,10 @@ fn caption_all(dir: &str, pixels: u32, p: Precision, imgs: &[std::path::PathBuf]
 }
 
 fn compare_mode(args: &Args) {
-    let dir = std::env::var("BRAIN_QWEN3VL_WEIGHTS").unwrap_or_default();
-    if dir.is_empty() {
-        eprintln!("compare: set BRAIN_QWEN3VL_WEIGHTS to a Qwen3-VL checkpoint directory");
+    let Some(dir) = args.weights.clone() else {
+        eprintln!("compare: --weights DIR (a Qwen3-VL checkpoint directory) is required");
         std::process::exit(2);
-    }
+    };
     let imgs: Vec<std::path::PathBuf> = match (&args.image, &args.dir) {
         (Some(f), _) => vec![std::path::PathBuf::from(f)],
         (None, Some(d)) => images_in(d, args.limit),
@@ -576,6 +574,7 @@ struct Args {
     profile: bool,
     precision: Option<Precision>,
     dir: Option<String>,
+    weights: Option<String>,
     limit: usize,
 }
 
@@ -583,7 +582,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // caption reps default to 1: one rep is minutes long, and `--reps N`
     // switches on the warm-up as well as the statistics.
-    let mut a = Args { mode: String::new(), device: "both".into(), reps: 0, pixels: None, max_new: 90, image: None, profile: false, precision: None, dir: None, limit: 4 };
+    let mut a = Args { mode: String::new(), device: "both".into(), reps: 0, pixels: None, max_new: 90, image: None, profile: false, precision: None, dir: None, weights: None, limit: 4 };
     let mut i = 0;
     while i < argv.len() {
         let next = |i: &mut usize| -> String {
@@ -600,6 +599,7 @@ fn main() {
             "--max-new" => a.max_new = next(&mut i).parse().unwrap_or(a.max_new),
             "--image" => a.image = Some(next(&mut i)),
             "--dir" => a.dir = Some(next(&mut i)),
+            "--weights" => a.weights = Some(next(&mut i)),
             "--limit" => a.limit = next(&mut i).parse().unwrap_or(a.limit),
             "--profile" => a.profile = true,
             "--precision" => {
