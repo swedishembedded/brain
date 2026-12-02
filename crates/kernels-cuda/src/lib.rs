@@ -68,6 +68,20 @@ pub const MMA_S8_MIN_CC: Cc = (8, 0);
 /// gradient. A test holds it to the source.
 pub const GROUPED_MMA_TILE: u32 = 128;
 
+/// Dynamic shared memory per block of a `matmul_grouped_dq_*` build (`cu/matmul_grouped_dq_mma.cu`): `fmt` 0 MXFP4 or 1 FP8,
+/// `dir` 0 the forward (a ring of `stages` 64-deep k-tiles of `bx` bf16 rows of x, 128 raw weight rows and their scales) or 1
+/// the input gradient (a ring of 32-deep k-tiles of `bx` bf16 rows of dy, 32 raw weight rows and their scales, then two
+/// decoded 32 x 128 bf16 tiles).
+pub const fn grouped_dq_shared_bytes(fmt: u32, dir: u32, bx: u32, stages: u32) -> u32 {
+    if dir == 0 {
+        let (wrow, scales) = if fmt == 0 { (32, 128 * 4) } else { (64, 128) };
+        stages * (bx * 128 + GROUPED_MMA_TILE * wrow + scales)
+    } else {
+        let (raw, scales) = if fmt == 0 { (32 * 64, 32 * 4) } else { (32 * 128, 16) };
+        stages * (bx * 32 * 2 + raw + scales) + 2 * 32 * 256
+    }
+}
+
 /// The compute capability that introduced bulk asynchronous copies (`cp.async.bulk`) and the transaction-counted barriers
 /// they complete (`mbarrier` `expect_tx` / `complete_tx`): Hopper. Like [`MMA_S8_MIN_CC`] a property of the instruction set,
 /// so a kernel whose body moves memory that way cannot declare a lower floor.
@@ -3005,6 +3019,334 @@ pub const ALL: &[CudaKernel] = &[
         shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
         programmatic: false,
         src: concat!("#define BRAIN_GG_VARIANT 2\n#define BRAIN_GG_MIN_BLOCKS 2\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_dw_o2\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nt_x128",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 128 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(0, 0, 128, 3)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nt_x128",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 128 rows of x a block, 3 cp.async stages, built for 2 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nt_x128",
+        block_dim: 128,
+        tile: (128, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 2\n#define BRAIN_GQ_WX 2\n#define BRAIN_GQ_NT 8\n#define BRAIN_GQ_STAGES 3\n#define BRAIN_GQ_MIN_BLOCKS 2\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nt_x128\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nt_x64",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 64 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(0, 0, 64, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nt_x64",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 64 rows of x a block, 4 cp.async stages, built for 2 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nt_x64",
+        block_dim: 128,
+        tile: (64, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 2\n#define BRAIN_GQ_WX 2\n#define BRAIN_GQ_NT 4\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 2\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nt_x64\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nt_x32",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 32 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(0, 0, 32, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nt_x32",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 32 rows of x a block, 4 cp.async stages, built for 3 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nt_x32",
+        block_dim: 128,
+        tile: (32, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 4\n#define BRAIN_GQ_WX 1\n#define BRAIN_GQ_NT 4\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 3\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nt_x32\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nt_x16",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 16 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(0, 0, 16, 6)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nt_x16",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 16 rows of x a block, 6 cp.async stages, built for 4 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nt_x16",
+        block_dim: 128,
+        tile: (16, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 4\n#define BRAIN_GQ_WX 1\n#define BRAIN_GQ_NT 2\n#define BRAIN_GQ_STAGES 6\n#define BRAIN_GQ_MIN_BLOCKS 4\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nt_x16\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nt_x8",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 8 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(0, 0, 8, 8)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nt_x8",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 8 rows of x a block, 8 cp.async stages, built for 4 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nt_x8",
+        block_dim: 128,
+        tile: (8, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 4\n#define BRAIN_GQ_WX 1\n#define BRAIN_GQ_NT 1\n#define BRAIN_GQ_STAGES 8\n#define BRAIN_GQ_MIN_BLOCKS 4\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nt_x8\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp8_nt_x128",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 128 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(1, 0, 128, 3)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp8_nt_x128",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as FP8 E4M3 (an f32 scale per 32 x 32 tile) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 128 rows of x a block, 3 cp.async stages, built for 2 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp8_nt_x128",
+        block_dim: 128,
+        tile: (128, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 1\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 2\n#define BRAIN_GQ_WX 2\n#define BRAIN_GQ_NT 8\n#define BRAIN_GQ_STAGES 3\n#define BRAIN_GQ_MIN_BLOCKS 2\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp8_nt_x128\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp8_nt_x32",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 32 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(1, 0, 32, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp8_nt_x32",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as FP8 E4M3 (an f32 scale per 32 x 32 tile) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 32 rows of x a block, 4 cp.async stages, built for 3 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp8_nt_x32",
+        block_dim: 128,
+        tile: (32, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 1\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 4\n#define BRAIN_GQ_WX 1\n#define BRAIN_GQ_NT 4\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 3\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp8_nt_x32\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp8_nt_x8",
+        // Candidate of the grouped stored-bank forward (`gpu_core::GROUPED_DQ_SLOTS[0]`): 8 rows of x a block. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(1, 0, 8, 6)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp8_nt_x8",
+        what: "grouped expert GEMM out = x @ W[e]^T over a bank held as FP8 E4M3 (an f32 scale per 32 x 32 tile) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of x, the weight codes decoded times their scale in registers after ldmatrix, fp32 accumulation): 128 weight rows by 8 rows of x a block, 6 cp.async stages, built for 4 blocks an SM; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp8_nt_x8",
+        block_dim: 128,
+        tile: (8, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 1\n#define BRAIN_GQ_DIR 0\n#define BRAIN_GQ_WW 4\n#define BRAIN_GQ_WX 1\n#define BRAIN_GQ_NT 1\n#define BRAIN_GQ_STAGES 6\n#define BRAIN_GQ_MIN_BLOCKS 4\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp8_nt_x8\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nn",
+        // Candidate of the grouped stored-bank input gradient (`gpu_core::GROUPED_DQ_SLOTS[1]`), the frozen-expert backward. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(0, 1, GROUPED_MMA_TILE, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nn",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] through a frozen bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of dy, 32 weight rows a k-tile decoded to a bf16 tile in shared memory and read with ldmatrix.trans, fp32 accumulation, 128x128 tile, 4 cp.async stages); agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nn",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 1\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 2\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nn\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nn_x32",
+        // `matmul_grouped_dq_fp4_nn` on 32 rows of dy a block: a few rows an expert (batched decode, a small training
+        // round) without the 128-row tile's idle tensor work. The ring is dynamic shared memory
+        // (grouped_dq_shared_bytes(0, 1, 32, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nn_x32",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] through a frozen bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of dy, 32 weight rows a k-tile decoded to a bf16 tile in shared memory and read with ldmatrix.trans, fp32 accumulation), 32 rows of dy by 128 weight columns a block, 4 cp.async stages; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nn_x32",
+        block_dim: 256,
+        tile: (32, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 1\n#define BRAIN_GQ_NBM 32\n#define BRAIN_GQ_WM 2\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 3\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nn_x32\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp4_nn_x16",
+        // `matmul_grouped_dq_fp4_nn` on 16 rows of dy a block: a few rows an expert (batched decode, a small training
+        // round) without the 128-row tile's idle tensor work. The ring is dynamic shared memory
+        // (grouped_dq_shared_bytes(0, 1, 16, 6)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp4_nn_x16",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] through a frozen bank held as MXFP4 (E2M1 codes, an E8M0 scale per 32) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of dy, 32 weight rows a k-tile decoded to a bf16 tile in shared memory and read with ldmatrix.trans, fp32 accumulation), 16 rows of dy by 128 weight columns a block, 6 cp.async stages; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp4_nn_x16",
+        block_dim: 256,
+        tile: (16, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 0\n#define BRAIN_GQ_DIR 1\n#define BRAIN_GQ_NBM 16\n#define BRAIN_GQ_WM 1\n#define BRAIN_GQ_STAGES 6\n#define BRAIN_GQ_MIN_BLOCKS 3\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp4_nn_x16\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp8_nn",
+        // Candidate of the grouped stored-bank input gradient (`gpu_core::GROUPED_DQ_SLOTS[1]`), the frozen-expert backward. The ring is dynamic
+        // shared memory (grouped_dq_shared_bytes(1, 1, GROUPED_MMA_TILE, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp8_nn",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] through a frozen bank held as FP8 E4M3 (an f32 scale per 32 x 32 tile) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of dy, 32 weight rows a k-tile decoded to a bf16 tile in shared memory and read with ldmatrix.trans, fp32 accumulation, 128x128 tile, 4 cp.async stages); agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp8_nn",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 1\n#define BRAIN_GQ_DIR 1\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 2\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp8_nn\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp8_nn_x32",
+        // `matmul_grouped_dq_fp8_nn` on 32 rows of dy a block: a few rows an expert (batched decode, a small training
+        // round) without the 128-row tile's idle tensor work. The ring is dynamic shared memory
+        // (grouped_dq_shared_bytes(1, 1, 32, 4)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp8_nn_x32",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] through a frozen bank held as FP8 E4M3 (an f32 scale per 32 x 32 tile) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of dy, 32 weight rows a k-tile decoded to a bf16 tile in shared memory and read with ldmatrix.trans, fp32 accumulation), 32 rows of dy by 128 weight columns a block, 4 cp.async stages; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp8_nn_x32",
+        block_dim: 256,
+        tile: (32, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 1\n#define BRAIN_GQ_DIR 1\n#define BRAIN_GQ_NBM 32\n#define BRAIN_GQ_WM 2\n#define BRAIN_GQ_STAGES 4\n#define BRAIN_GQ_MIN_BLOCKS 3\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp8_nn_x32\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_dq_fp8_nn_x16",
+        // `matmul_grouped_dq_fp8_nn` on 16 rows of dy a block: a few rows an expert (batched decode, a small training
+        // round) without the 128-row tile's idle tensor work. The ring is dynamic shared memory
+        // (grouped_dq_shared_bytes(1, 1, 16, 6)), stated by the slot's row.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F8E4M3,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_dq_fp8_nn_x16",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] through a frozen bank held as FP8 E4M3 (an f32 scale per 32 x 32 tile) on warp-level tensor cores (mma.sync m16n8k16, bf16 rows of dy, 32 weight rows a k-tile decoded to a bf16 tile in shared memory and read with ldmatrix.trans, fp32 accumulation), 16 rows of dy by 128 weight columns a block, 6 cp.async stages; agrees with the f64 product of the stored weights to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_dq_fp8_nn_x16",
+        block_dim: 256,
+        tile: (16, GROUPED_MMA_TILE),
+        shared_bytes: 0,
+        programmatic: false,
+        src: concat!("#define BRAIN_GQ_FMT 1\n#define BRAIN_GQ_DIR 1\n#define BRAIN_GQ_NBM 16\n#define BRAIN_GQ_WM 1\n#define BRAIN_GQ_STAGES 6\n#define BRAIN_GQ_MIN_BLOCKS 3\n#define BRAIN_GQ_ENTRY brain_matmul_grouped_dq_fp8_nn_x16\n", include_str!("../cu/matmul_grouped_dq_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_mxfp4_gemv_m1",
+        // The native twin of `matmul_mxfp4_gemv.wgsl` (DeepSeek V4.1's routed experts at a decode step): the NVFP4 GEMV's
+        // streaming loads, decode and register blocking with one E8M0 scale per 32 weights.
+        op: Op::MatMul,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: (8, 0), // the shared source also holds mma.sync and cp.async kernels (sm_80)
+        entry: "brain_matmul_mxfp4_gemv_m1",
+        what: "float-read GEMV of an MXFP4 weight (E2M1 codes, an E8M0 scale per 32) against f32 activation rows, one activation row: four weight rows a warp, the activation chunk loaded once for the four: 16-byte streaming weight loads, codes decoded by integer bit moves, fused multiply-adds, warp-shuffle row sum; f32 rounding of the running sum against the WGSL tier",
+        reported: "native:matmul_mxfp4_gemv_m1",
+        block_dim: 256,
+        tile: (1, 32),
+        shared_bytes: 0,
+        programmatic: false,
+        src: include_str!("../cu/fp8_nvfp4_gemv.cu"),
+    },
+    CudaKernel {
+        name: "matmul_mxfp4_gemv_m2",
+        // The native twin of `matmul_mxfp4_gemv.wgsl` (DeepSeek V4.1's routed experts at a decode step): the NVFP4 GEMV's
+        // streaming loads, decode and register blocking with one E8M0 scale per 32 weights.
+        op: Op::MatMul,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: (8, 0), // the shared source also holds mma.sync and cp.async kernels (sm_80)
+        entry: "brain_matmul_mxfp4_gemv_m2",
+        what: "float-read GEMV of an MXFP4 weight (E2M1 codes, an E8M0 scale per 32) against f32 activation rows, two activation rows: four weight rows a warp, both rows' chunks loaded once for the four: 16-byte streaming weight loads, codes decoded by integer bit moves, fused multiply-adds, warp-shuffle row sum; f32 rounding of the running sum against the WGSL tier",
+        reported: "native:matmul_mxfp4_gemv_m2",
+        block_dim: 256,
+        tile: (1, 32),
+        shared_bytes: 0,
+        programmatic: false,
+        src: include_str!("../cu/fp8_nvfp4_gemv.cu"),
+    },
+    CudaKernel {
+        name: "matmul_mxfp4_gemv_m4",
+        // The native twin of `matmul_mxfp4_gemv.wgsl` (DeepSeek V4.1's routed experts at a decode step): the NVFP4 GEMV's
+        // streaming loads, decode and register blocking with one E8M0 scale per 32 weights.
+        op: Op::MatMul,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: (8, 0), // the shared source also holds mma.sync and cp.async kernels (sm_80)
+        entry: "brain_matmul_mxfp4_gemv_m4",
+        what: "float-read GEMV of an MXFP4 weight (E2M1 codes, an E8M0 scale per 32) against f32 activation rows, three or four activation rows: four weight rows a warp against activations staged in shared memory: 16-byte streaming weight loads, codes decoded by integer bit moves, fused multiply-adds, warp-shuffle row sum; f32 rounding of the running sum against the WGSL tier",
+        reported: "native:matmul_mxfp4_gemv_m4",
+        block_dim: 256,
+        tile: (1, 32),
+        shared_bytes: 4 * 1024 * 4,
+        programmatic: false,
+        src: include_str!("../cu/fp8_nvfp4_gemv.cu"),
+    },
+    CudaKernel {
+        name: "matmul_mxfp4_gemv",
+        // The native twin of `matmul_mxfp4_gemv.wgsl` (DeepSeek V4.1's routed experts at a decode step): the NVFP4 GEMV's
+        // streaming loads, decode and register blocking with one E8M0 scale per 32 weights.
+        op: Op::MatMul,
+        weight: Dtype::F4E2M1,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: (8, 0), // the shared source also holds mma.sync and cp.async kernels (sm_80)
+        entry: "brain_matmul_mxfp4_gemv",
+        what: "float-read GEMV of an MXFP4 weight (E2M1 codes, an E8M0 scale per 32) against f32 activation rows, up to eight activation rows: four weight rows a warp against activations staged in shared memory: 16-byte streaming weight loads, codes decoded by integer bit moves, fused multiply-adds, warp-shuffle row sum; f32 rounding of the running sum against the WGSL tier",
+        reported: "native:matmul_mxfp4_gemv",
+        block_dim: 256,
+        tile: (1, 32),
+        shared_bytes: 8 * 1024 * 4,
+        programmatic: false,
+        src: include_str!("../cu/fp8_nvfp4_gemv.cu"),
     },
     CudaKernel {
         name: "moe_i8_grouped_mma",
@@ -6157,6 +6499,35 @@ mod tests {
             assert_eq!(define("THREADS"), k.block_dim, "{name}");
             assert_eq!(k.shared_bytes, 2 * 2 * define("BM") * define("BK") * 2, "{name}: two buffers of both operands' bf16 tiles");
             assert!(k.src.contains(&format!("#define BRAIN_GG_ENTRY {}", k.entry)), "{name}: the build names its own entry");
+        }
+    }
+
+    #[test]
+    fn the_grouped_dq_sources_and_the_rust_constants_agree_on_the_tile() {
+        let names: Vec<&str> = ALL.iter().filter(|k| k.name.starts_with("matmul_grouped_dq_")).map(|k| k.name).collect();
+        assert_eq!(names.len(), 14, "{names:?}");
+        for name in names {
+            let k = get(name).expect("registered");
+            let define = |d: &str| -> Option<u32> { k.src.lines().find_map(|l| l.strip_prefix(&format!("#define BRAIN_GQ_{d} "))).and_then(|v| v.trim().parse().ok()) };
+            let (fmt, dir) = (define("FMT").expect("FMT"), define("DIR").expect("DIR"));
+            assert_eq!(fmt, u32::from(name.contains("_fp8_")), "{name}: the format is the name's");
+            if dir == 0 {
+                let (ww, wx, nt) = (define("WW").expect("WW"), define("WX").expect("WX"), define("NT").expect("NT"));
+                assert_eq!(ww * (128 / (16 * ww)) * 16, GROUPED_MMA_TILE, "{name}: the warps cover the 128 weight rows");
+                assert_eq!(k.tile, (wx * nt * 8, GROUPED_MMA_TILE), "{name}: the registered tile is the source's");
+                assert_eq!(k.block_dim, 32 * ww * wx, "{name}");
+                assert!(name.ends_with(&format!("_x{}", wx * nt * 8)), "{name}: the name states the rows of x a block");
+            } else {
+                let (nbm, wm) = (define("NBM").unwrap_or(GROUPED_MMA_TILE), define("WM").unwrap_or(2));
+                assert_eq!(k.tile, (nbm, GROUPED_MMA_TILE), "{name}: the registered tile is the source's");
+                assert_eq!(nbm % (16 * wm), 0, "{name}: the warps cover the rows in m16 tiles");
+                assert_eq!((GROUPED_MMA_TILE / (8 * (8 / wm))) % 2, 0, "{name}: an even number of n8 tiles a warp");
+                assert_eq!(k.block_dim, 256, "{name}");
+            }
+            assert!(k.src.contains(&format!("#define BRAIN_GQ_ENTRY {}", k.entry)), "{name}: the build names its own entry");
+            let stages = define("STAGES").expect("STAGES");
+            const { assert!(grouped_dq_shared_bytes(0, 0, 128, 3) * 2 <= 164 * 1024, "the widest MXFP4 forward fits two blocks an SM80") };
+            assert!(grouped_dq_shared_bytes(fmt, dir, k.tile.0, stages) <= 163 * 1024, "{name}: the ring fits an SM80 block");
         }
     }
 

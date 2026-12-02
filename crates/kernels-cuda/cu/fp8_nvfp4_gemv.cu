@@ -14,12 +14,15 @@
 //   brain_matmul_fp8_gemv          y[r, c] = sum_k x[xr0 + r, k] * e4m3(w[first + c, k]) * scale[tile]
 //   brain_matmul_nvfp4_gemv        y[r, c] = global * sum_k x[xr0 + r, k] * e2m1(w[first + c, k]) * e4m3(scale[k / 16])
 //   brain_moe_nvfp4_gemv_gather    out[s, c] = global[e] * (the same product over expert e = ids[s]'s row c, x row s / xdiv)
+//   brain_matmul_mxfp4_gemv        y[r, c] = sum_k x[xr0 + r, k] * e2m1(w[first + c, k]) * 2^(e8m0(scale[k / 32]) - 127)
 //
 //   fp8    params : u32 [m, k, count, first, block, cb, xr0, rpw]   m <= 8, k % 16 == 0, block % 16 == 0
 //          x f32 [.., k]; w u32 [n, k/4] (four E4M3 bytes per word); s f32 [ceil(n/block), cb]; y f32 [m, count]
 //   nvfp4  params : u32 [m, k, count, first, xr0, global_bits, rpw, pad]   m <= 8, k % 64 == 0
 //          x f32; w u32 [n, k/8] (eight E2M1 codes per word); s u32 [n, k/64] (four E4M3 bytes per word); y f32 [m, count]
 //   gather params : u32 [slots, k, n, xdiv]   k % 64 == 0
+//   mxfp4  params : u32 [m, k, count, first, xr0, pad, rpw, pad]   m <= 8, k % 128 == 0 (`matmul_mxfp4_gemv.wgsl`)
+//          x f32; w u32 [n, k/8]; s u32 [n, k/128] (four E8M0 bytes per word, one per 32 weights); y f32 [m, count]
 //          x f32 [rows, k]; ids u32 [slots]; w, s as above for the bank [blocks * n]; gl f32 [blocks]; out f32 [slots, n]
 //
 // Why these kernels exist
@@ -388,6 +391,30 @@ __device__ __forceinline__ float brain_fp4_dot32_reg(const float* wf, const unsi
     return fmaf(b1, s1, b0 * s0);
 }
 
+// The MXFP4 forms of the dot products above: one E8M0 scale for the whole 32-weight chunk (`sw` its byte). The decoded codes
+// are the values times 2^-14, so the chunk's sum is multiplied by 2^(e - 113), a normal f32 for every byte up to 240; past
+// it (a block of weights beyond 2^114) the 2^14 is undone first; 255 is NaN.
+__device__ __forceinline__ float brain_mx_scaled(float sum, unsigned int e) {
+    if (e <= 240u) { return sum * __uint_as_float((e + 14u) << 23); }
+    return e == 255u ? __uint_as_float(0x7FC00000u) : (sum * 16384.0f) * __uint_as_float(e << 23);
+}
+
+__device__ __forceinline__ float brain_mx_dot32_reg(const float* wf, const unsigned int sw, const float4* xv) {
+    float b0 = 0.0f, b1 = 0.0f;
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        b0 = fmaf(wf[4 * t + 0], xv[t].x, b0);
+        b0 = fmaf(wf[4 * t + 1], xv[t].y, b0);
+        b0 = fmaf(wf[4 * t + 2], xv[t].z, b0);
+        b0 = fmaf(wf[4 * t + 3], xv[t].w, b0);
+        b1 = fmaf(wf[16 + 4 * t + 0], xv[4 + t].x, b1);
+        b1 = fmaf(wf[16 + 4 * t + 1], xv[4 + t].y, b1);
+        b1 = fmaf(wf[16 + 4 * t + 2], xv[4 + t].z, b1);
+        b1 = fmaf(wf[16 + 4 * t + 3], xv[4 + t].w, b1);
+    }
+    return brain_mx_scaled(b0 + b1, sw);
+}
+
 // Weight rows one lane group (a half warp) covers in the register-blocked builds: the activations of a chunk are loaded
 // once and dotted against this many rows' weight chunks, so the activation bytes read per weight byte fall by this
 // factor. An NVFP4 chunk is 32 weights in 16 bytes against 128 bytes of f32 activations: unblocked, a half warp reads
@@ -398,6 +425,25 @@ __device__ __forceinline__ float brain_fp4_dot32_reg(const float* wf, const unsi
 // Weight rows one block covers in those builds.
 #define BRAIN_FP4_RT_COLS ((BRAIN_QG_THREADS / BRAIN_FP4_LANES) * BRAIN_FP4_RT)
 
+// `brain_mx_dot32_reg` against a transposed chunk of activations in shared memory (`brain_fp4_dot32_smem_t`'s layout).
+__device__ __forceinline__ float brain_mx_dot32_smem_t(const float* wf, const unsigned int sw, const float4* xs) {
+    float b0 = 0.0f, b1 = 0.0f;
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const float4 xa = xs[t * BRAIN_FP4_NCH];
+        const float4 xb = xs[(4 + t) * BRAIN_FP4_NCH];
+        b0 = fmaf(wf[4 * t + 0], xa.x, b0);
+        b0 = fmaf(wf[4 * t + 1], xa.y, b0);
+        b0 = fmaf(wf[4 * t + 2], xa.z, b0);
+        b0 = fmaf(wf[4 * t + 3], xa.w, b0);
+        b1 = fmaf(wf[16 + 4 * t + 0], xb.x, b1);
+        b1 = fmaf(wf[16 + 4 * t + 1], xb.y, b1);
+        b1 = fmaf(wf[16 + 4 * t + 2], xb.z, b1);
+        b1 = fmaf(wf[16 + 4 * t + 3], xb.w, b1);
+    }
+    return brain_mx_scaled(b0 + b1, sw);
+}
+
 // The 32 lanes of a warp summed; every lane holds the total.
 __device__ __forceinline__ float brain_fp4_warp_sum(float v) {
 #pragma unroll
@@ -406,11 +452,12 @@ __device__ __forceinline__ float brain_fp4_warp_sum(float v) {
 }
 
 // The register-blocked NVFP4 GEMV for MR (1 or 2) activation rows: each warp owns BRAIN_FP4_RT consecutive weight
-// rows, and a lane walks the chunks of all of them together. The grid is `ceil(count / BRAIN_FP4_RT_COLS)` blocks.
-template <int MR>
+// rows, and a lane walks the chunks of all of them together. The grid is `ceil(count / BRAIN_FP4_RT_COLS)` blocks. MX: the
+// MXFP4 form (one E8M0 scale byte per chunk, four to a word; no tensor scale).
+template <int MR, bool MX = false>
 __device__ __forceinline__ void brain_matmul_nvfp4_gemv_rb_body(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
     const unsigned int m = params[0], k = params[1], count = params[2], first = params[3], xr0 = params[4];
-    const float global = __uint_as_float(params[5]);
+    const float global = MX ? 1.0f : __uint_as_float(params[5]);
     const unsigned int blk = blockIdx.y * gridDim.x + blockIdx.x;
     const unsigned int col0 = blk * BRAIN_FP4_RT_COLS + (threadIdx.x / BRAIN_FP4_LANES) * BRAIN_FP4_RT;
     const unsigned int lane = threadIdx.x % BRAIN_FP4_LANES;
@@ -423,7 +470,7 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_rb_body(const unsigned i
         live[r] = col0 + r < count;
         const unsigned long long row = first + (live[r] ? col0 + r : 0u);
         wrow[r] = reinterpret_cast<const uint4*>(w) + row * chunks;
-        srow[r] = s + row * (k >> 6);
+        srow[r] = s + row * (k >> (MX ? 7 : 6));
     }
 
     float acc[MR][BRAIN_FP4_RT];
@@ -444,7 +491,7 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_rb_body(const unsigned i
             for (int r = 0; r < BRAIN_FP4_RT; ++r) {
                 if (live[r] && j < chunks) {
                     wv[u][r] = brain_qg_ld_stream(wrow[r] + j);
-                    sw[u][r] = __ldg(srow[r] + (j >> 1)) >> ((j & 1u) * 16u);
+                    sw[u][r] = MX ? (__ldg(srow[r] + (j >> 2)) >> ((j & 3u) * 8u)) & 0xFFu : __ldg(srow[r] + (j >> 1)) >> ((j & 1u) * 16u);
                 } else {
                     wv[u][r] = make_uint4(0u, 0u, 0u, 0u);
                     sw[u][r] = 0u;
@@ -466,14 +513,15 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_rb_body(const unsigned i
                     for (int r = 0; r < BRAIN_FP4_RT; ++r) {
                         float wf[32];
                         brain_fp4_decode32(wv[u][r], wf);
-                        acc[a][r] += brain_fp4_dot32_reg(wf, sw[u][r], xv);
+                        acc[a][r] += MX ? brain_mx_dot32_reg(wf, sw[u][r], xv) : brain_fp4_dot32_reg(wf, sw[u][r], xv);
                     }
                 }
             }
         }
     }
-    // 2^-14 (E2M1 placed in an f16) times 2^-8 (the E4M3 block scale) is undone once, with the tensor scale.
-    const float scale = 4194304.0f * global;
+    // 2^-14 (E2M1 placed in an f16) times 2^-8 (the E4M3 block scale) is undone once, with the tensor scale; the MXFP4 form
+    // undid its 2^-14 with each block's scale.
+    const float scale = MX ? 1.0f : 4194304.0f * global;
 #pragma unroll
     for (int a = 0; a < MR; ++a) {
 #pragma unroll
@@ -486,11 +534,11 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_rb_body(const unsigned i
 
 // The multi-row (up to MR <= 8) NVFP4 build: the register blocking of `brain_matmul_nvfp4_gemv_rb_body` with the activation rows
 // of a round staged in shared memory (as `brain_matmul_fp8_gemv_staged`), since MR rows' chunks no longer fit in registers.
-// One weight chunk is decoded once and dotted against every row.
-template <int MR>
+// One weight chunk is decoded once and dotted against every row. MX as in `brain_matmul_nvfp4_gemv_rb_body`.
+template <int MR, bool MX = false>
 __device__ __forceinline__ void brain_matmul_nvfp4_gemv_staged_rb(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
     const unsigned int m = params[0], k = params[1], count = params[2], first = params[3], xr0 = params[4];
-    const float global = __uint_as_float(params[5]);
+    const float global = MX ? 1.0f : __uint_as_float(params[5]);
     const unsigned int blk = blockIdx.y * gridDim.x + blockIdx.x;
     const unsigned int col0 = blk * BRAIN_FP4_RT_COLS + (threadIdx.x / BRAIN_FP4_LANES) * BRAIN_FP4_RT;
     const unsigned int lane = threadIdx.x % BRAIN_FP4_LANES;
@@ -503,7 +551,7 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_staged_rb(const unsigned
         live[r] = col0 + r < count;
         const unsigned long long row = first + (live[r] ? col0 + r : 0u);
         wrow[r] = reinterpret_cast<const uint4*>(w) + row * chunks;
-        srow[r] = s + row * (k >> 6);
+        srow[r] = s + row * (k >> (MX ? 7 : 6));
     }
     const float4* x4 = reinterpret_cast<const float4*>(x);
     __shared__ float4 xs[MR][BRAIN_QG_KB / 4];
@@ -536,7 +584,7 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_staged_rb(const unsigned
                     if (live[r] && c < nch) {
                         const unsigned int j = cbase + c;
                         wv[u][r] = brain_qg_ld_stream(wrow[r] + j);
-                        sw[u][r] = __ldg(srow[r] + (j >> 1)) >> ((j & 1u) * 16u);
+                        sw[u][r] = MX ? (__ldg(srow[r] + (j >> 2)) >> ((j & 3u) * 8u)) & 0xFFu : __ldg(srow[r] + (j >> 1)) >> ((j & 1u) * 16u);
                     } else {
                         wv[u][r] = make_uint4(0u, 0u, 0u, 0u);
                         sw[u][r] = 0u;
@@ -553,7 +601,7 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_staged_rb(const unsigned
                         brain_fp4_decode32(wv[u][r], wf);
 #pragma unroll
                         for (int a = 0; a < MR; ++a) {
-                            if (static_cast<unsigned int>(a) < m) { acc[a][r] += brain_fp4_dot32_smem_t(wf, sw[u][r], &xs[a][c]); }
+                            if (static_cast<unsigned int>(a) < m) { acc[a][r] += MX ? brain_mx_dot32_smem_t(wf, sw[u][r], &xs[a][c]) : brain_fp4_dot32_smem_t(wf, sw[u][r], &xs[a][c]); }
                         }
                     }
                 }
@@ -561,7 +609,7 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_staged_rb(const unsigned
         }
         __syncthreads();
     }
-    const float scale = 4194304.0f * global;
+    const float scale = MX ? 1.0f : 4194304.0f * global;
 #pragma unroll
     for (int a = 0; a < MR; ++a) {
 #pragma unroll
@@ -672,6 +720,30 @@ brain_matmul_nvfp4_gemv_m4(const unsigned int* params, const float* x, const uns
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
 brain_matmul_nvfp4_gemv(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
     brain_matmul_nvfp4_gemv_staged_rb<BRAIN_QG_MAXM>(params, x, w, s, y);
+}
+
+// ---- MXFP4 ---------------------------------------------------------------------------------------------------------
+// The NVFP4 builds over an MXFP4 weight (DeepSeek V4.1's routed experts, `matmul_mxfp4_gemv.wgsl`): the same streaming loads,
+// decode and register blocking, one E8M0 scale per 32-weight chunk instead of two E4M3 ones and no tensor scale.
+
+extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
+brain_matmul_mxfp4_gemv_m1(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
+    brain_matmul_nvfp4_gemv_rb_body<1, true>(params, x, w, s, y);
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
+brain_matmul_mxfp4_gemv_m2(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
+    brain_matmul_nvfp4_gemv_rb_body<2, true>(params, x, w, s, y);
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
+brain_matmul_mxfp4_gemv_m4(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
+    brain_matmul_nvfp4_gemv_staged_rb<4, true>(params, x, w, s, y);
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
+brain_matmul_mxfp4_gemv(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
+    brain_matmul_nvfp4_gemv_staged_rb<BRAIN_QG_MAXM, true>(params, x, w, s, y);
 }
 
 // ---- NVFP4 tensor-core product ---------------------------------------------------------------------------------------
