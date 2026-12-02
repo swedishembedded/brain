@@ -8,8 +8,8 @@
 //! inside one resident, a `DEFAULT_RESERVE_BYTES` inside one model crate.
 //! None of them bound a model that allocated straight through
 //! `gpu_core::Gpu`, which is what every model actually does. This module is
-//! the one process-wide ceiling instead: published ONCE from `main` (or the
-//! environment), read by the single allocation chokepoint
+//! the one process-wide ceiling instead: published ONCE from `main` (or by an
+//! embedding application), read by the single allocation chokepoint
 //! (`gpu_core::Gpu::{storage,storage_init,buffer,uniform_dynamic}`) and by the
 //! advisory budgets, so both sides agree and neither can be bypassed by
 //! adding a model.
@@ -46,14 +46,6 @@ use crate::FixedProbe;
 /// both of `default_pool`'s index ranges.
 pub const VRAM_POOL: PoolId = PoolId(3_000_000);
 
-/// The environment interface for a process with no CLI in the loop (a test
-/// binary, an embedding application), read exactly once (in
-/// [`Limits::from_env`]) - the same shape as `BRAIN_DEVICE`. The brain CLI
-/// publishes its flags instead and ignores these.
-const ENV_VRAM: &str = "BRAIN_LIMIT_VRAM_TOTAL";
-const ENV_RAM: &str = "BRAIN_LIMIT_RAM_TOTAL";
-const ENV_COHERENT_TIER: &str = "BRAIN_COHERENT_TIER";
-
 /// The published ceilings. `None` in a field means "no ceiling for that class
 /// of device" - never zero, which would mean "no memory at all".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,7 +55,7 @@ pub struct Limits {
     /// `--limit-ram-total`: bytes of host RAM (CPU + every NPU).
     pub ram_total: Option<u64>,
     /// Opt in to the coherent tier: every GPU may also use host memory as a
-    /// second tier of its own (`--coherent-tier`, or `BRAIN_COHERENT_TIER=1` with no CLI). Off by default, so a
+    /// second tier of its own (`--coherent-tier`). Off by default, so a
     /// ceiling on a coherent node governs the GPU-only run it always did; it
     /// matters only to requests that ask for a tier ([`crate::TierPolicy`]).
     pub coherent_tier: bool,
@@ -93,25 +85,6 @@ impl Limits {
             Some(limit) => capacity.min(limit),
             None => capacity,
         }
-    }
-
-    /// Ceilings from `BRAIN_LIMIT_VRAM_TOTAL` / `BRAIN_LIMIT_RAM_TOTAL`. A
-    /// value that does not parse is reported on stderr and ignored rather than
-    /// killing a process that never asked for a ceiling on the command line -
-    /// the CLI flag path, where the user just typed it, hard-exits instead.
-    pub fn from_env() -> Limits {
-        let read = |key: &str| -> Option<u64> {
-            let raw = std::env::var(key).ok()?;
-            match parse_size(&raw) {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    eprintln!("brain: {key}={raw:?} ignored: {e}");
-                    None
-                }
-            }
-        };
-        let coherent_tier = std::env::var(ENV_COHERENT_TIER).map(|v| v == "1").unwrap_or(false);
-        Limits { vram_total: read(ENV_VRAM), ram_total: read(ENV_RAM), coherent_tier }
     }
 
     /// Which pool each class of device draws from under these ceilings.
@@ -204,16 +177,16 @@ impl PoolProbe for Unbounded {
 // Exactly one `OnceLock`, same shape (and same rationale) as
 // `gpu_core::devices::publish_compute_set`/`ambient_compute_set`: the CLI
 // publishes what it parsed before any model is built, and any other entry
-// point (a test binary, a library caller with no CLI in the loop) lazily
-// resolves the environment instead. Whoever gets there first wins, so there is
+// point (a test binary, a library caller with no CLI in the loop) publishes its
+// own choice or runs with no ceiling. Whoever gets there first wins, so there is
 // exactly one answer for the process's lifetime.
 
 static LIMITS: OnceLock<Limits> = OnceLock::new();
 static AUTHORITY: OnceLock<Option<MemoryAuthority>> = OnceLock::new();
 
 /// Publish exactly `limits` as this process's ceilings - the CLI's flags, or
-/// an embedder's own choice. Only a process that never publishes falls back to
-/// the environment ([`limits`]).
+/// an embedder's own choice. A process that never publishes has no ceiling
+/// ([`limits`]).
 ///
 /// Called once from `main`, before any `Gpu` exists. A second call (or a call
 /// after something already read [`limits`]) is ignored - the process cannot
@@ -223,10 +196,9 @@ pub fn publish_limits(limits: Limits) {
     let _ = LIMITS.set(limits);
 }
 
-/// This process's ceilings: whatever [`publish_limits`] recorded, else the
-/// environment, else none at all.
+/// This process's ceilings: whatever [`publish_limits`] recorded, else none at all.
 pub fn limits() -> Limits {
-    *LIMITS.get_or_init(Limits::from_env)
+    *LIMITS.get_or_init(Limits::default)
 }
 
 /// Whether any ceiling is in force. The single branch an allocation takes when

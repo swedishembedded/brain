@@ -140,7 +140,6 @@ capping the jobs one run takes (8 when unset).
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `BRAIN_MODELS_DIR` | model directory scanned at startup (also `--models-dir`) | `$XDG_DATA_HOME/brain/models` |
-| `BRAIN_LIMIT_VRAM_TOTAL`, `BRAIN_LIMIT_RAM_TOTAL`, `BRAIN_COHERENT_TIER` | the memory ceilings and coherent tier for a process with no brain CLI in the loop (an embedding application, a test binary); the CLI ignores them and takes `--limit-vram-total`, `--limit-ram-total`, `--coherent-tier` | no ceiling |
 
 See [`docs/guides/serving/serving.md`](../guides/serving/serving.md) for what admission/backpressure means in practice.
 

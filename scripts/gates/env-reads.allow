@@ -280,12 +280,7 @@ crates/gpu-core/tests/it/ambient_device.rs	BRAIN_DEVICE
 crates/gpu-core/tests/it/ambient_device.rs	BRAIN_TEST_DEVICE
 crates/gpu-core/tests/it/bench_matmul.rs	BRAIN_BENCH_REPS
 crates/gpu-core/tests/it/bench_moe_grouped.rs	BRAIN_BENCH_TOKENS
-crates/gpu-core/tests/it/cuda_placement_tier.rs	BRAIN_COHERENT_TIER
-crates/gpu-core/tests/it/cuda_placement_tier.rs	BRAIN_LIMIT_RAM_TOTAL
-crates/gpu-core/tests/it/cuda_placement_tier.rs	BRAIN_LIMIT_VRAM_TOTAL
 crates/gpu-core/tests/it/i8_gemv_native_bench.rs	BRAIN_BENCH_M
-crates/gpu-core/tests/it/memory_limit.rs	BRAIN_LIMIT_RAM_TOTAL
-crates/gpu-core/tests/it/memory_limit.rs	BRAIN_LIMIT_VRAM_TOTAL
 crates/horizon/tests/it/calibration_measure.rs	<name>
 crates/huginn/tests/it/parity_real.rs	BRAIN_HUGINN_DIR
 crates/instantid/tests/parity.rs	BRAIN_INSTANTID
@@ -323,8 +318,6 @@ crates/llava/src/captioner.rs	BRAIN_LLAVA_WEIGHTS
 crates/ltxv/tests/it/av_lora_reload.rs	<CHILD_ENV>
 crates/ltxv/tests/it/av_lora_reload.rs	<PATH_ENV>
 crates/ltxv/tests/it/av_lora_reload.rs	<SEED_ENV>
-crates/memauth/src/limits.rs	<ENV_COHERENT_TIER>
-crates/memauth/src/limits.rs	<key>
 crates/mimi/tests/it/decode_stream_parity.rs	BRAIN_QWEN3TTS_WEIGHTS
 crates/minimaxmusic3/src/bin/mm3_bench.rs	<var>
 crates/minimaxmusic3/src/bin/mm3_bench.rs	BRAIN_MINIMAXMUSIC3_DEPTH
@@ -414,8 +407,6 @@ crates/qwen3/tests/it/integration_qwen3.rs	<k>
 crates/qwen3/tests/it/integration_qwen3.rs	QWEN3_DIR
 crates/qwen3/tests/it/kv_offload_real.rs	BRAIN_QWEN3_CKPT
 crates/qwen3/tests/it/lora_pipeline.rs	SHARD_TEST_GPUS
-crates/qwen3/tests/it/mem_budget_inference.rs	BRAIN_LIMIT_RAM_TOTAL
-crates/qwen3/tests/it/mem_budget_inference.rs	BRAIN_LIMIT_VRAM_TOTAL
 crates/qwen3/tests/it/parity.rs	QWEN_PARITY_DIR
 crates/qwen3/tests/it/shard_microbatch.rs	SHARD_TEST_GPUS
 crates/qwen3/tests/it/shard_parity.rs	SHARD_TEST_GPUS
@@ -426,8 +417,6 @@ crates/qwen35/src/bin/import_profile.rs	BRAIN_QWEN35_DIR
 crates/qwen35/src/caps.rs	QWEN_TOKENIZER
 crates/qwen35/src/gguf_import.rs	BRAIN_QWEN35_GGUF
 crates/qwen35/src/int8_gguf_resident.rs	<REAL_GGUF_ENV>
-crates/qwen35/src/model.rs	BRAIN_LIMIT_RAM_TOTAL
-crates/qwen35/src/model.rs	BRAIN_LIMIT_VRAM_TOTAL
 crates/qwen35/tests/it/cuda_leaks.rs	<REAL_GGUF_ENV>
 crates/qwen35/tests/it/dflash2_real.rs	BRAIN_DFLASH2_DUMP
 crates/qwen35/tests/it/dflash2_real.rs	BRAIN_DFLASH2_GGUF

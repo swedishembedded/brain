@@ -8278,7 +8278,7 @@ mod tests {
     /// trip through host memory. Anything but bit-equality here is a real
     /// difference in what was computed, so there is no tolerance to pick.
     /// Re-run this test binary as a child process, executing only the named
-    /// `#[ignore]`d helper, with a generous ceiling published on both memory
+    /// `#[ignore]`d helper, which publishes a generous ceiling on both memory
     /// classes so [`gpu_core::Gpu::charged_bytes`] is populated regardless of
     /// which backend the ambient device selection resolves to here. Mirrors
     /// `crates/qwen3/tests/it/mem_budget_inference.rs`'s own helper exactly.
@@ -8286,8 +8286,6 @@ mod tests {
         let exe = std::env::current_exe().expect("current_exe");
         let mut cmd = std::process::Command::new(exe);
         cmd.args(["--exact", helper, "--ignored", "--nocapture", "--test-threads=1"]);
-        cmd.env("BRAIN_LIMIT_VRAM_TOTAL", "64G");
-        cmd.env("BRAIN_LIMIT_RAM_TOTAL", "64G");
         let out = cmd.output().expect("spawn subprocess");
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -8341,6 +8339,8 @@ mod tests {
     #[test]
     #[ignore = "child process helper, driven by a_shard_owning_one_layer_does_not_pay_for_every_other_layers_decode_state"]
     fn child_measure_narrow_shard_charged_bytes() {
+        // The ceiling is published before any `Gpu` exists, so `charged_bytes` is populated on every backend.
+        memauth::publish_limits(memauth::Limits { vram_total: Some(64 << 30), ram_total: Some(64 << 30), coherent_tier: false });
         let cfg = Qwen35Config { n_layers: 32, full_attention_interval: 1, block_size: 2048, ..Qwen35Config::tiny_i8() };
         let init = crate::init::init_weights(&cfg, 7);
         let shard = Shard { start: 16, end: 17, embed: false, head: false, gpu_index: Shard::ANY_GPU };

@@ -14,9 +14,9 @@
 //!    path - would be a far worse bug than the OOM it prevents.
 //!
 //! `memauth::limits()` resolves ONCE per process (a `OnceLock`, same shape and
-//! same rationale as `BRAIN_DEVICE`/`ambient_compute_set`), so each ceiling
-//! under test needs its own fresh process: this file re-execs itself as a
-//! subprocess per case, exactly like `device_grammar.rs`.
+//! same rationale as `ambient_compute_set`), so each ceiling under test needs
+//! its own fresh process: this file re-execs itself as a subprocess per case,
+//! exactly like `device_grammar.rs`; the child publishes its own ceiling.
 //!
 //! Everything runs on the CPU backend on purpose. The ceiling lives in the
 //! facade, above the backend dispatch, so it behaves identically on every
@@ -36,10 +36,6 @@ fn child(helper: &str, env: &[(&str, &str)]) -> String {
     let mut cmd = Command::new(exe);
     // The binary holds every module's tests: name the helper by its full path.
     cmd.args(["--exact", &format!("{}::{helper}", module_path!().trim_start_matches("it::")), "--ignored", "--nocapture", "--test-threads=1"]);
-    // The parent's own environment must never leak a ceiling into a child that
-    // is supposed to have none.
-    cmd.env_remove("BRAIN_LIMIT_VRAM_TOTAL");
-    cmd.env_remove("BRAIN_LIMIT_RAM_TOTAL");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -64,7 +60,7 @@ fn marker(stdout: &str, name: &str) -> String {
 /// An allocation past the ceiling is refused, and the refusal names the flag.
 #[test]
 fn an_allocation_over_the_ceiling_is_refused_cleanly() {
-    let out = child("ceiling_denies_an_oversized_allocation", &[("BRAIN_LIMIT_RAM_TOTAL", "64M")]);
+    let out = child("ceiling_denies_an_oversized_allocation", &[]);
     assert_eq!(marker(&out, "SMALL_OK"), "true");
     assert_eq!(marker(&out, "BIG_DENIED"), "true");
     assert!(marker(&out, "MESSAGE").contains("--limit-ram-total"), "the panic must name the flag to raise");
@@ -74,8 +70,8 @@ fn an_allocation_over_the_ceiling_is_refused_cleanly() {
 /// real computation, nor the number of allocations it takes to get there.
 #[test]
 fn a_generous_ceiling_is_bit_identical_to_no_ceiling() {
-    let free = child("compute_and_print_a_digest", &[]);
-    let limited = child("compute_and_print_a_digest", &[("BRAIN_LIMIT_RAM_TOTAL", "64G"), ("BRAIN_LIMIT_VRAM_TOTAL", "64G")]);
+    let free = child("compute_and_print_a_digest_without_a_ceiling", &[]);
+    let limited = child("compute_and_print_a_digest_under_a_generous_ceiling", &[]);
     assert_eq!(marker(&free, "DIGEST"), marker(&limited, "DIGEST"), "a non-binding ceiling changed the computed result");
     assert_eq!(marker(&free, "RESULT"), marker(&limited, "RESULT"), "a non-binding ceiling changed the computed result");
     assert_eq!(marker(&free, "CHARGED"), "0", "with no ceiling nothing may be charged at all");
@@ -105,7 +101,7 @@ fn a_measured_kernel_choice_leaves_no_charge_on_its_handle() {
     let cache = std::env::temp_dir().join(format!("brain-memory-limit-tune-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache);
     std::fs::create_dir_all(&cache).expect("scratch cache directory");
-    let out = child("build_a_tuned_handle", &[("BRAIN_LIMIT_VRAM_TOTAL", "64G"), ("BRAIN_LIMIT_RAM_TOTAL", "64G"), ("XDG_CACHE_HOME", cache.to_str().expect("utf-8 path"))]);
+    let out = child("build_a_tuned_handle", &[("XDG_CACHE_HOME", cache.to_str().expect("utf-8 path"))]);
     let _ = std::fs::remove_dir_all(&cache);
     if marker(&out, "MEASURED") != "true" {
         brain_testutil::skip_unavailable("no device here offers a kernel slot with several native candidates to measure");
@@ -120,6 +116,7 @@ fn a_measured_kernel_choice_leaves_no_charge_on_its_handle() {
 #[test]
 #[ignore = "child process helper, driven by an_allocation_over_the_ceiling_is_refused_cleanly"]
 fn ceiling_denies_an_oversized_allocation() {
+    publish_ceiling(None, Some(64 << 20));
     let gpu = gpu_core::Gpu::new_cpu(KERNELS);
     // 1 MiB (262144 f32 words) against a 64 MiB ceiling: fits.
     println!("SMALL_OK={}", gpu.try_storage(256 * 1024).is_ok());
@@ -140,7 +137,23 @@ fn ceiling_denies_an_oversized_allocation() {
 /// digest so the parent can compare two processes bit-for-bit.
 #[test]
 #[ignore = "child process helper, driven by a_generous_ceiling_is_bit_identical_to_no_ceiling"]
-fn compute_and_print_a_digest() {
+fn compute_and_print_a_digest_without_a_ceiling() {
+    print_a_digest();
+}
+
+#[test]
+#[ignore = "child process helper, driven by a_generous_ceiling_is_bit_identical_to_no_ceiling"]
+fn compute_and_print_a_digest_under_a_generous_ceiling() {
+    publish_ceiling(Some(64 << 30), Some(64 << 30));
+    print_a_digest();
+}
+
+/// Publish this process's ceilings before any `Gpu` exists. Child helpers call it first.
+fn publish_ceiling(vram_total: Option<u64>, ram_total: Option<u64>) {
+    memauth::publish_limits(memauth::Limits { vram_total, ram_total, coherent_tier: false });
+}
+
+fn print_a_digest() {
     const N: usize = 4096;
     let gpu = gpu_core::Gpu::new_cpu(KERNELS);
     let a: Vec<f32> = (0..N).map(|i| (i as f32) * 0.5 - 7.0).collect();
@@ -179,6 +192,7 @@ fn report_the_unset_state() {
 #[test]
 #[ignore = "child process helper, driven by a_measured_kernel_choice_leaves_no_charge_on_its_handle"]
 fn build_a_tuned_handle() {
+    publish_ceiling(Some(64 << 30), Some(64 << 30));
     let gpu = gpu_core::Gpu::new(&[("matmul_i8_gemv", kernels::MATMUL_I8_GEMV)]);
     println!("MEASURED={}", gpu_core::native_selection_report().contains("measured now"));
     println!("CHARGED={}", gpu.charged_bytes());

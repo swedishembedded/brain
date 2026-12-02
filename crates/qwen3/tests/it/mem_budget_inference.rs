@@ -18,7 +18,7 @@
 //! [`gpu_core::Gpu::charged_bytes`] (backed by `memauth`'s process-wide
 //! ceiling) is the existing device-bytes-requested accounting this test
 //! reads - no new instrumentation. It reports `0` unless a ceiling is
-//! published (`BRAIN_LIMIT_VRAM_TOTAL`/`BRAIN_LIMIT_RAM_TOTAL`), and that
+//! published (`memauth::publish_limits`), and that
 //! ceiling is a process-wide `OnceLock` (`memauth::limits()`), so - exactly
 //! like `crates/gpu-core/tests/it/memory_limit.rs` - the measurement runs in a
 //! freshly spawned child process rather than risk another test in this
@@ -32,10 +32,15 @@
 
 use std::process::Command;
 
+/// Publish a generous (64 GiB) ceiling on BOTH memory classes so `charged_bytes()` is populated regardless of which
+/// backend (GPU or CPU JIT) the ambient device selection resolves to. Every child helper calls it first, before any
+/// `Gpu` exists.
+fn publish_ceiling() {
+    memauth::publish_limits(memauth::Limits { vram_total: Some(64 << 30), ram_total: Some(64 << 30), coherent_tier: false });
+}
+
 /// Re-run this test binary as a child process, executing only the named
-/// `#[ignore]`d helper, with a generous (64 GiB) ceiling published on BOTH
-/// memory classes so `charged_bytes()` is populated regardless of which
-/// backend (GPU or CPU JIT) the ambient device selection resolves to here.
+/// `#[ignore]`d helper (which calls [`publish_ceiling`]).
 /// Returns the child's stdout; panics with its full output on failure.
 /// Two of these run in one binary and each spawns a child that builds a
 /// real 0.6B model on the device. Left to the harness's default threads they
@@ -48,8 +53,6 @@ fn measure(helper: &str) -> String {
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = Command::new(exe);
     cmd.args(["--exact", &format!("mem_budget_inference::{helper}"), "--ignored", "--nocapture", "--test-threads=1"]);
-    cmd.env("BRAIN_LIMIT_VRAM_TOTAL", "64G");
-    cmd.env("BRAIN_LIMIT_RAM_TOTAL", "64G");
     let out = cmd.output().expect("spawn subprocess");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
@@ -94,6 +97,7 @@ fn inference_only_build_stays_under_a_generous_device_budget() {
 #[test]
 #[ignore = "child process helper, driven by inference_only_build_stays_under_a_generous_device_budget"]
 fn child_measure_inference_charged_bytes() {
+    publish_ceiling();
     let cfg = qwen3::QwenConfig::qwen3_0_6b();
     let init = qwen3::init_weights(&cfg, 0);
     let shard = qwen3::Shard::whole(cfg.n_layers as usize);
@@ -133,6 +137,7 @@ fn the_generic_inference_seam_stays_under_the_same_budget() {
 #[test]
 #[ignore = "child process helper, driven by the_generic_inference_seam_stays_under_the_same_budget"]
 fn child_measure_trait_inference_charged_bytes() {
+    publish_ceiling();
     use model::Model;
     let cfg = qwen3::QwenConfig::qwen3_0_6b();
     let init = qwen3::init_weights(&cfg, 0);
@@ -197,6 +202,7 @@ fn int8_inference_layers_share_their_packed_activations() {
 #[test]
 #[ignore = "child process helper, driven by int8_inference_layers_share_their_packed_activations"]
 fn child_measure_per_layer_row_scaled_bytes() {
+    publish_ceiling();
     use gpu_core::select::Dtype;
     let base = qwen3::QwenConfig::tiny_i8();
     let charged_now = || memauth::authority().expect("ceiling published by the parent").snapshot().iter().map(|p| p.charged).sum::<u64>();
