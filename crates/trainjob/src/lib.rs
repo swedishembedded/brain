@@ -29,6 +29,8 @@
 //! * [`edit`]: `edit`, associations written into a chat model's weights by a constrained solve, no training run.
 //! * [`vision`]: `recognizer_train` and `detector_train` (a text recognizer or a detector trained on a vision dataset
 //!   shard), `vision_eval` and `recognizer_eval` (a split read end to end, or its text lines alone).
+//! * [`vision_data`]: `vision_pack`, a dataset directory (as an archive) checked and packed into the shard the vision
+//!   actions read.
 //! * [`vision_edit`]: `recognizer_edit`, a text recognizer's classifier edited to read chosen lines as labelled while
 //!   its readings of a preserved set stay as they were; the model-independent readout edit of `modelopt`.
 //! * [`create`]: `init_model`, a model from nothing: vocabulary, chat template, random initialization.
@@ -64,6 +66,7 @@ pub mod store;
 pub mod stream;
 pub mod timeline;
 pub mod vision;
+pub mod vision_data;
 pub mod vision_edit;
 
 pub use quota::{DiskFree, FreeSpace, Quotas};

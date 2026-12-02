@@ -14,6 +14,7 @@
 //! The older `gen_detect` format (raw CHW f32 blobs) stays for the synthetic
 //! fixtures that use it; real imagery goes through this module.
 
+pub mod archive;
 pub mod geometry;
 pub mod loader;
 pub mod manifest;
