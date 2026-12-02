@@ -123,6 +123,14 @@ pub struct ConvKernelIds {
     pub layernorm_dx: usize,
     pub layernorm_dgamma: usize,
     pub layernorm_dbeta: usize,
+    /// The two-stage column reductions that replace `layernorm_dgamma` and
+    /// `layernorm_dbeta` when all three are registered: partial sums over row
+    /// chunks (`layernorm_dgamma_part`, `bias_grad_part`), folded into the
+    /// gradient by `bias_grad_final`. Optional - a model that registers none
+    /// keeps the serial kernels, one thread a channel.
+    pub layernorm_dgamma_part: usize,
+    pub bias_grad_part: usize,
+    pub bias_grad_final: usize,
     /// The FUSED channels-first LayerNorm (`layernorm2d`), NCHW in and out.
     /// Optional: a model that does not register it keeps the composed
     /// `nchw_nlc` -> `layernorm_rows` -> `nlc_nchw` path, which is also the only
@@ -242,6 +250,9 @@ impl ConvKernelIds {
             layernorm_dx: k("layernorm_dx"),
             layernorm_dgamma: k("layernorm_dgamma"),
             layernorm_dbeta: k("layernorm_dbeta"),
+            layernorm_dgamma_part: k("layernorm_dgamma_part"),
+            bias_grad_part: k("bias_grad_part"),
+            bias_grad_final: k("bias_grad_final"),
             layernorm2d: k("layernorm2d"),
             conv_act: k("conv_act"),
             conv_act_tiled: k("conv_act_tiled"),

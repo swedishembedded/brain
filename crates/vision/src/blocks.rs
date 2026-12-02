@@ -2489,11 +2489,17 @@ pub struct LayerNorm2d {
     dxt: DeviceBuffer,  // NLC grad wrt xt
     mean: DeviceBuffer, // per-row mean [N*HW]
     inv: DeviceBuffer,  // per-row 1/sqrt(var+eps) [N*HW]
+    /// Partial column sums of the parameter gradients, `[LN_GRAD_CHUNKS, C]`;
+    /// present when the model registered the two-stage reduction kernels.
+    grad_part: Option<DeviceBuffer>,
     /// Take the fused single-dispatch `layernorm2d` path, which does NOT
     /// populate `xt`/`yt` and therefore has no backward. Off by default, so the
     /// safe (differentiable) path is what a caller gets without asking.
     infer_only: bool,
 }
+
+/// Row chunks the two-stage `LayerNorm2d` parameter gradient sums over.
+const LN_GRAD_CHUNKS: u32 = 64;
 
 impl LayerNorm2d {
     /// `eps` is a parameter and not a constant: torch's `nn.LayerNorm` defaults
@@ -2519,6 +2525,8 @@ impl LayerNorm2d {
             dxt: ctx.act(total),
             mean: ctx.act(rows),
             inv: ctx.act(rows),
+            grad_part: (ctx.ids.layernorm_dgamma_part != crate::NONE && ctx.ids.bias_grad_part != crate::NONE && ctx.ids.bias_grad_final != crate::NONE)
+                .then(|| ctx.act(LN_GRAD_CHUNKS * shape.c)),
             infer_only: false,
         }
     }
@@ -2608,38 +2616,57 @@ impl LayerNorm2d {
              xt activation cache this backward reads — construct it without infer_only() to train it"
         );
         let (total, c, rows) = (self.shape.numel(), self.shape.c, self.rows());
-        let steps = [
+        let mut steps = vec![
             // The adjoint of nlc_nchw is nchw_nlc — the same permutation matrix
             // transposed, which for a permutation IS its inverse.
             ctx.step(ctx.ids.need(ctx.ids.nchw_nlc, "nchw_nlc"), &[d_out, &self.dyt], &self.perm_params(), total),
             // dgamma/dbeta need mean + 1/sqrt(var+eps) recomputed from the cache.
             mblock::ln_stats_fwd(ctx.gpu, &self.ln, &self.xt, &self.mean, &self.inv, c, rows, self.eps),
-            ctx.step(
-                ctx.ids.need(ctx.ids.layernorm_dgamma, "layernorm_dgamma"),
-                &[&self.dyt, &self.xt, &self.mean, &self.inv, ps.g(&self.names.gamma)],
-                &[c, rows],
-                c,
-            ),
-            ctx.step(
-                ctx.ids.need(ctx.ids.layernorm_dbeta, "layernorm_dbeta"),
-                &[&self.dyt, ps.g(&self.names.beta)],
-                &[c, rows],
-                c,
-            ),
-            mblock::layernorm_dx_bwd(
-                ctx.gpu,
-                &self.ln,
-                &self.xt,
-                ps.w(&self.names.gamma),
-                &self.dyt,
-                &self.dxt,
-                c,
-                rows,
-                self.eps,
-            ),
-            ctx.step(ctx.ids.need(ctx.ids.nlc_nchw, "nlc_nchw"), &[&self.dxt, d_in], &self.perm_params(), total),
         ];
+        steps.extend(self.param_grad_steps(ctx, ps, c, rows));
+        steps.push(mblock::layernorm_dx_bwd(
+            ctx.gpu,
+            &self.ln,
+            &self.xt,
+            ps.w(&self.names.gamma),
+            &self.dyt,
+            &self.dxt,
+            c,
+            rows,
+            self.eps,
+        ));
+        steps.push(ctx.step(ctx.ids.need(ctx.ids.nlc_nchw, "nlc_nchw"), &[&self.dxt, d_in], &self.perm_params(), total));
         ctx.gpu.submit(&[], &steps);
+    }
+
+    /// `dgamma += sum over rows of dy * xhat` and `dbeta += sum over rows of dy`
+    /// (both accumulating), from the NLC `dyt` and the statistics
+    /// `ln_stats_fwd` left. A model that registers the two-stage kernels gets
+    /// partial sums over [`LN_GRAD_CHUNKS`] row chunks folded by
+    /// `bias_grad_final`: the serial kernels give one thread a whole column, so
+    /// a few dozen channels over tens of thousands of rows is a few dozen
+    /// threads doing all the work.
+    fn param_grad_steps(&self, ctx: &Ctx, ps: &ParamStore, c: u32, rows: u32) -> Vec<gpu_core::Step> {
+        let ids = ctx.ids;
+        let Some(part) = self.grad_part.as_ref() else {
+            return vec![
+                ctx.step(
+                    ctx.ids.need(ids.layernorm_dgamma, "layernorm_dgamma"),
+                    &[&self.dyt, &self.xt, &self.mean, &self.inv, ps.g(&self.names.gamma)],
+                    &[c, rows],
+                    c,
+                ),
+                ctx.step(ctx.ids.need(ids.layernorm_dbeta, "layernorm_dbeta"), &[&self.dyt, ps.g(&self.names.beta)], &[c, rows], c),
+            ];
+        };
+        let chunk_params = [rows, c, LN_GRAD_CHUNKS];
+        // The one scratch is reused by the second reduction: steps of a submit run in order.
+        vec![
+            ctx.step(ids.layernorm_dgamma_part, &[&self.dyt, &self.xt, &self.mean, &self.inv, part], &chunk_params, c * LN_GRAD_CHUNKS),
+            ctx.step(ids.bias_grad_final, &[part, ps.g(&self.names.gamma)], &chunk_params, c),
+            ctx.step(ids.bias_grad_part, &[&self.dyt, part], &chunk_params, c * LN_GRAD_CHUNKS),
+            ctx.step(ids.bias_grad_final, &[part, ps.g(&self.names.beta)], &chunk_params, c),
+        ]
     }
 }
 
