@@ -482,6 +482,24 @@ fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
 }
 
 
+/// Per-kernel device time over `steps` steps since `g`'s kernel timers were reset (`Gpu::kernel_times`), printed per
+/// step, most expensive first, with their sum: the device-side breakdown where a CUDA trace is not available.
+pub(crate) fn print_kernel_times(g: &Gpu, label: &str, steps: usize) {
+    let Some(mut times) = g.kernel_times() else {
+        println!("{label}: kernel timing not available on this backend");
+        return;
+    };
+    times.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let n = steps.max(1) as f64;
+    let total: f64 = times.iter().map(|t| t.1).sum();
+    let launches: u64 = times.iter().map(|t| t.2).sum();
+    // the backend reports milliseconds
+    println!("{label}: device time {:.2} ms per step over {} launches per step", total / n, launches as f64 / n);
+    for (name, t, count) in times.iter().take(16) {
+        println!("{label}:   {name:<48} {:8.3} ms {:8.0} launches", t / n, *count as f64 / n);
+    }
+}
+
 /// Greedy decode steps [`the_cached_decode_step_under_a_profiler`] runs before the profiled ones, so the expert cache
 /// holds most of what a step selects (as in the planned timing run's later steps).
 const PROFILE_WARM_STEPS: usize = 8;
@@ -508,10 +526,13 @@ fn the_cached_decode_step_under_a_profiler() {
     let prompt = phases(&taps).swap_remove(0).1;
     drop(taps);
     let g = gpu_core::testgpu::dev(kernels());
+    // Nsight Systems 2023.4's CUDA trace faults inside a newer toolkit's vendor library: the profiled run's products
+    // decline it (the decode steps it profiles take none; a prefill's many-row products take the in-house kernels)
+    g.set_declines_library(true);
     g.reset_memory_peak();
     let w = Weights::open_with(&r.ckpt, &r.cfg, Reads::Direct).unwrap_or_else(|e| panic!("{e}"));
     let model = Model::new(&g, r.cfg.clone(), w, r.vocab.clone(), Numerics::Quant, layers).unwrap_or_else(|e| panic!("{e}"));
-    let mut cache = model.cache(prompt.len() + PROFILE_WARM_STEPS + PROFILE_STEPS);
+    let mut cache = model.cache(prompt.len() + PROFILE_WARM_STEPS + 2 * PROFILE_STEPS);
     let t0 = Instant::now();
     let mut logits = model.forward(&mut cache, &prompt, None).unwrap_or_else(|e| panic!("prefill: {e}"));
     let prefill = t0.elapsed().as_secs_f64();
@@ -552,5 +573,16 @@ fn the_cached_decode_step_under_a_profiler() {
             st.hits,
             st.misses
         );
+    }
+    drop(_profile);
+    // the same steps' device time per kernel, timed by the backend (slower steps: each launch is timed)
+    if g.set_kernel_timing(true) {
+        g.reset_kernel_times();
+        for _ in 0..PROFILE_STEPS {
+            let token = model::hostmath::argmax_row(&logits) as u32;
+            logits = model.forward(&mut cache, &[token], None).unwrap_or_else(|e| panic!("timed decode: {e}"));
+        }
+        print_kernel_times(&g, "profile kernels", PROFILE_STEPS);
+        g.set_kernel_timing(false);
     }
 }

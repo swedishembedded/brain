@@ -39,7 +39,7 @@ use model::plan::{Cluster, Link, Workload};
 use model::{CollectivePath, JobContext, JobPlan, JobSecret};
 use serde_json::{json, Value};
 
-use crate::forward_real::{gib, goldens, host_available, parity, phases, release, Release, GREEDY_STEPS};
+use crate::forward_real::{gib, goldens, host_available, parity, phases, print_kernel_times, release, Release, GREEDY_STEPS};
 
 const CHILD: &str = "forward_ep::rank_process";
 /// A rank waits on its peers inside the group's operations while one of them runs a parity phase with taps or reads
@@ -262,6 +262,11 @@ fn rank_case(rank: usize, ctx: &JobContext, case: &str) -> Value {
     let (dir, layers) = goldens(&r, "golden/deepseek41-full").unwrap_or_else(|| fail(rank, "the whole-model goldens are absent"));
     let card = gpu_core::testgpu::cards()[rank];
     let g = Gpu::new_on(card, kernels());
+    if case == "profile" {
+        // Nsight Systems 2023.4's CUDA trace faults inside a newer toolkit's vendor library: the profiled run's
+        // products decline it (the decode steps it profiles take none; the prefill's take the in-house kernels)
+        g.set_declines_library(true);
+    }
     let (phase_tokens, want) = scenario(&job, rank, &dir);
     let drives = |q: usize| case == "batchN" || q == 0;
     let mine = drives(rank);
@@ -543,6 +548,21 @@ fn profile_steps(job: &dyn Collective, rank: usize, model: &Model, prompt: &[u32
     }
     model.serve_experts().unwrap_or_else(|e| fail(rank, e));
     drop(profile);
+    // the same steps' device time per kernel on every rank, timed by the backend (slower steps: each launch is timed)
+    let g = model.gpu();
+    let timed = g.set_kernel_timing(true);
+    g.reset_kernel_times();
+    if let Some(c) = cache.as_mut() {
+        for _ in 0..PROFILE_STEPS {
+            let token = model::hostmath::argmax_row(&logits) as u32;
+            logits = model.forward(c, &[token], None).unwrap_or_else(|e| fail(rank, e));
+        }
+    }
+    model.serve_experts().unwrap_or_else(|e| fail(rank, e));
+    if timed {
+        print_kernel_times(g, &format!("rank {rank} kernels"), PROFILE_STEPS);
+        g.set_kernel_timing(false);
+    }
     json!({ "rank": rank })
 }
 

@@ -414,8 +414,6 @@ pub struct Model<'g> {
     /// The op façade on a share of `g` (built on first use; `None` where it cannot be built): the products of more
     /// rows than the stored GEMV serves, of a stored weight over e4m3-exact activations ([`Route::Ops`]).
     ops: OnceCell<Option<Ops>>,
-    /// The upload handle stored bytes go through ([`Model::uploader`]), built on first use.
-    upload: OnceCell<Option<Gpu>>,
     /// The measured stored-GEMV crossovers ([`Model::gemv_serves`]), per product class.
     crossover: RefCell<HashMap<CrossKey, Crossover>>,
 }
@@ -691,9 +689,13 @@ impl<'g> Model<'g> {
             ep: None,
             ep_stats: RefCell::new(EpStats::default()),
             ops: OnceCell::new(),
-            upload: OnceCell::new(),
             crossover: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// The device the model runs on.
+    pub fn gpu(&self) -> &'g Gpu {
+        self.g
     }
 
     /// The numerics the next call reproduces.
@@ -870,24 +872,17 @@ impl<'g> Model<'g> {
         buf
     }
 
-    /// The handle stored bytes are uploaded through: [`Gpu::upload_handle`] (its own stream and a page-locked staging
-    /// ring of two routed experts, so a missed expert's copy runs at the pinned rate beside the compute) where the
-    /// device gives one, else the model's own handle (pageable, synchronous writes).
-    fn uploader(&self) -> &Gpu {
-        self.upload.get_or_init(|| self.g.upload_handle(2 * self.expert_bytes().max(1)).ok()).as_ref().unwrap_or(self.g)
-    }
-
-    /// A packed weight on the device as stored (its bytes through [`Model::uploader`], ordered before any later use).
+    /// A packed weight on the device as stored. Through the model's own handle: a missed expert's copy through a pinned
+    /// staging ring on its own stream (`Gpu::upload_handle`) measured no faster on an A100 behind Lustre reads (the
+    /// cached decode step 2-8 % slower, DS-38), so the pageable synchronous write stays.
     fn upload_packed(&self, pk: &Packed) -> DevPacked {
-        let up = self.uploader();
-        let p = match pk {
+        let up = self.g;
+        match pk {
             Packed::Fp8Tiles { n, k, block, payload, scales } => {
                 DevPacked { fp4: false, n: *n, k: *k, block: *block, w: Self::bytes_buf(up, payload), sc: self.g.storage_init("scales", scales), bytes: payload.len() as u64 + scales.len() as u64 * 4 }
             }
             Packed::Mxfp4 { n, k, payload, scales } => DevPacked { fp4: true, n: *n, k: *k, block: 32, w: Self::bytes_buf(up, payload), sc: Self::bytes_buf(up, scales), bytes: (payload.len() + scales.len()) as u64 },
-        };
-        up.flush_writes(&[&p.w, &p.sc]);
-        p
+        }
     }
 
     /// The step decoding `p` into `dst` (`[n, k]` f32; `weight_decode`, bit-equal to the host codec).
@@ -990,9 +985,16 @@ impl<'g> Model<'g> {
         self.g.dispatch(kid, &[x, w, out], &[m as u32, k as u32, n as u32], grid)
     }
 
-    /// The op façade on a share of the model's device, built on first use.
+    /// The op façade on a share of the model's device, built on first use; it declines the vendor library where the
+    /// model's own handle does (`Gpu::set_declines_library`).
     fn ops(&self) -> Option<&Ops> {
-        self.ops.get_or_init(|| Ops::new(self.g.share()).ok()).as_ref()
+        self.ops
+            .get_or_init(|| {
+                let h = self.g.share();
+                h.set_declines_library(self.g.declines_library());
+                Ops::new(h).ok()
+            })
+            .as_ref()
     }
 
     /// How the product of stored weight `p` over `m` rows runs: the stored GEMV up to the measured crossover
