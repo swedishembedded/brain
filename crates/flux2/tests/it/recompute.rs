@@ -12,7 +12,7 @@
 use flux2::modelgrad::{backward, forward, grad_views, init_model, loss_weighted, make_flow_batch_paired, Cfg};
 use model::saved::{check_block_recompute, BlockStep};
 
-#[test]
+#[brain_testutil::test]
 fn the_flux2_trainer_recomputes_its_blocks_exactly() {
     let cfg = Cfg::tiny_paired();
     let w = init_model::<f64>(&cfg, 0xF1_0BEE);

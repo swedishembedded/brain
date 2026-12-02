@@ -132,7 +132,7 @@ fn run(gpu: &Gpu, tokens: u32, k: u32, n: u32, xdiv_per_row: bool) {
     println!("{tokens:>6} tokens routing tables (count+scan+emit)       best {:>8.1} us", total * 1e3);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn expert_gemm_cost_at_the_35b_a3b_layer_shape() {
     let gpu = Gpu::new(KERNELS);

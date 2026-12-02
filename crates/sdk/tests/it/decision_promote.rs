@@ -101,7 +101,7 @@ fn assert_untouched(w: &World, name: &str) {
     assert!(w.pointer().is_none());
 }
 
-#[test]
+#[brain_testutil::test]
 fn only_a_model_that_beats_its_baseline_is_promoted_and_a_failed_gate_changes_nothing() {
     let w = world();
     w.train("good", "truth.jsonl", 3);
@@ -152,7 +152,7 @@ fn only_a_model_that_beats_its_baseline_is_promoted_and_a_failed_gate_changes_no
     assert!(w.manifest("good").validation.is_validated() && !w.manifest("good2").validation.is_validated());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bad_policy_or_dataset_is_an_error_not_a_verdict() {
     let w = world();
     std::fs::write(w.file("bad-policy.json"), r#"{"schema": 1, "profile": "desks", "min_test_examples": 5}"#).unwrap();

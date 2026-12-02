@@ -116,7 +116,7 @@ fn build(ops: &Ops, p: &Problem, w: &Weight, rows: u32, windows: bool) -> HeadCe
 
 /// The read-back log-probabilities and the one-pass gradient equal the f64 reference over chunk boundaries, vocabulary
 /// windows, a logit scale and a soft cap.
-#[test]
+#[brain_testutil::test]
 fn extra_target_logprobs_and_gradient_match_the_host_reference() {
     let ops = ops();
     let g = ops.gpu();
@@ -146,7 +146,7 @@ fn extra_target_logprobs_and_gradient_match_the_host_reference() {
 }
 
 /// Extra targets that are all unused are the plain weighted cross-entropy (up to the order of two multiplications).
-#[test]
+#[brain_testutil::test]
 fn unused_extra_targets_give_the_weighted_gradient() {
     let ops = ops();
     let g = ops.gpu();
@@ -163,7 +163,7 @@ fn unused_extra_targets_give_the_weighted_gradient() {
 }
 
 /// An id past the vocabulary, or an extra target on a row whose label is ignored, is refused naming the position.
-#[test]
+#[brain_testutil::test]
 fn malformed_extra_targets_are_refused() {
     let labels = [3u32, IGNORE];
     assert!(check_sparse_ids(&labels, &[1, 2, IGNORE, IGNORE], 2, 10).is_ok());
@@ -182,7 +182,7 @@ fn malformed_extra_targets_are_refused() {
 /// support's logits, and the label weight `omega` with the slot coefficients [`support_coefficients`] give the hidden
 /// gradient of an f64 oracle that differentiates the renormalised loss directly. Supports of varying width, padded
 /// with unused slots, over chunk boundaries and a logit scale.
-#[test]
+#[brain_testutil::test]
 fn a_loss_renormalised_over_a_support_is_one_backward_of_its_extra_targets() {
     use model::head_ce::{renormalise_over_support, support_coefficients};
     let ops = ops();

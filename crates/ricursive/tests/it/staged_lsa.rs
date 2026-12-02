@@ -68,7 +68,7 @@ fn worst(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
 /// Spec: splitting the layers over two devices changes nothing about what a sparse read selects or answers:
 /// the two-stage engine (one binding per stage) gives the single-stage engine's logits, and reads the same keys,
 /// at a budget small enough that the selection matters.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_sparse_engine_equals_the_single_stage_sparse_engine() {
     if !runs_here() {
         return;
@@ -93,7 +93,7 @@ fn a_two_stage_sparse_engine_equals_the_single_stage_sparse_engine() {
 
 /// Spec: at a budget past the context every causal key is selected, so the staged sparse engine answers as the
 /// dense engine (a single stage with no index).
-#[test]
+#[brain_testutil::test]
 fn a_full_budget_across_stages_equals_the_dense_engine() {
     if !runs_here() {
         return;
@@ -115,7 +115,7 @@ fn a_full_budget_across_stages_equals_the_dense_engine() {
 /// Spec: a prompt resumed from a cached prefix reads the pages the snapshot retained on every stage: the warm
 /// logits equal the cold ones and the single-stage engine's, with pages shared (built once) and freed with the
 /// last holder.
-#[test]
+#[brain_testutil::test]
 fn prefix_reuse_across_stages_with_sparse_attention_on() {
     if !runs_here() {
         return;

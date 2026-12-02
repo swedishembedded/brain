@@ -86,7 +86,7 @@ fn score(label: &str, reference: &Trace, got: &Trace, seconds: f64) {
 
 /// Spec: the replay produces the rows the reference dump holds. On the tiny model the whole-model forward is the
 /// reference: its last `rows` rows, against the f32 engine replayed over the same prompt in two prefill chunk sizes.
-#[test]
+#[brain_testutil::test]
 fn the_replay_reproduces_the_last_rows_of_the_full_forward() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -139,7 +139,7 @@ fn open(dir: &str, cfg: &RicursiveConfig, serve: ServeConfig, indexer: Option<&I
 /// Spec (GPU phase): over the 80 layers of the real release, the
 /// bf16 weights and the NVFP4 release each answer within quantization noise of the official reference at a bf16, int8
 /// and fp8 KV cache, and the distilled indexer at its budget and at a quarter of it costs retention, not coherence.
-#[test]
+#[brain_testutil::test]
 fn the_80_layer_releases_stay_close_to_the_official_reference_at_every_kv_format_and_budget() {
     let golden = brain_testutil::testdata("golden/ricursive/full");
     let Some(source) = brain_testutil::golden::Source::open(Path::new(&golden), DUMPER) else { return };

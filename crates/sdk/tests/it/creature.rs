@@ -19,7 +19,7 @@
 
 use brain::{Creature, Error};
 
-#[test]
+#[brain_testutil::test]
 fn build_without_a_connectome_names_the_missing_argument() {
     // `Creature` builds no `Debug` impl (it holds live GPU/MuJoCo handles,
     // the same reason `ImagePipeline` doesn't either - see that type's own
@@ -35,7 +35,7 @@ fn build_without_a_connectome_names_the_missing_argument() {
     assert!(matches!(err, Error::MissingArgument(_)), "{msg}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn build_without_a_body_names_the_missing_argument_before_touching_disk() {
     // A path that does not exist: if this error came from `connectome::find`
     // failing to read it, the message would say so. It doesn't reach that
@@ -56,7 +56,7 @@ fn real_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     Some((connectome.into(), xml.into()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn build_drive_step_and_reset_a_real_fly() {
     let Some((connectome, xml)) = real_paths() else {
         brain_testutil::skip_unavailable("BRAIN_CONNECTOME_DIR/BRAIN_FLYBODY_XML unset - no bundled connectome ships with this workspace");
@@ -102,7 +102,7 @@ fn build_drive_step_and_reset_a_real_fly() {
 /// trip against a REAL connectome's real edge count: a second, independently
 /// built fly loads what the first one saved and ends up with the identical
 /// weight vector, not just a same-length one.
-#[test]
+#[brain_testutil::test]
 fn save_and_load_weights_round_trips_through_a_real_connectome() {
     let Some((connectome, xml)) = real_paths() else {
         brain_testutil::skip_unavailable("BRAIN_CONNECTOME_DIR/BRAIN_FLYBODY_XML unset - no bundled connectome ships with this workspace");
@@ -136,7 +136,7 @@ fn save_and_load_weights_round_trips_through_a_real_connectome() {
     assert_eq!(second.weights(), perturbed, "the loaded weights must match exactly what was saved");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_view_renders_a_frame_of_the_requested_size() {
     let Some((connectome, xml)) = real_paths() else {
         brain_testutil::skip_unavailable("BRAIN_CONNECTOME_DIR/BRAIN_FLYBODY_XML unset");

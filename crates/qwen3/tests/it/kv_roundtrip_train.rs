@@ -51,7 +51,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (norm(a) * norm(b))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_kv_round_trip_changes_the_forward_by_the_caches_rounding_and_leaves_the_gradient_straight_through() {
     let (mut m, tokens, targets) = tiny();
     let (plain_lp, plain_grads) = log_probs_and_grads(&m, &tokens, &targets);

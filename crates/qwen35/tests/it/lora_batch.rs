@@ -22,7 +22,7 @@ fn build(b: u32, init: &HashMap<String, Vec<f32>>) -> Qwen35 {
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), lora_config(), b, T as u32, init, &TrainOpts::default())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_two_sequence_batch_trains_on_the_cpu_backend_like_its_sequences_averaged() {
     let init = weights(&lora_config(), 0.3);
     let b2 = build(2, &init);

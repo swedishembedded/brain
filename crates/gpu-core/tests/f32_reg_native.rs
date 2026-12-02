@@ -318,7 +318,7 @@ fn the_plain_gemm_is_redirected_and_bit_identical() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_plain_gemm_is_redirected_and_bit_identical,
     the_native_kernel_is_selected_for_every_reg3_dispatch,
     the_native_kernel_is_bit_identical_to_matmul_reg3,

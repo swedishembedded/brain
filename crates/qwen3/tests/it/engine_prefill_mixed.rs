@@ -40,7 +40,7 @@ fn max_rel(got: &[f32], want: &[f32]) -> f32 {
     got.iter().zip(want).fold(0.0f32, |m, (a, b)| m.max((a - b).abs())) / scale
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixed_prefill_matches_the_model_at_every_chunk_size() {
     if gpu_disabled() {
         return;
@@ -59,7 +59,7 @@ fn mixed_prefill_matches_the_model_at_every_chunk_size() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn embedding_rows_equal_to_the_token_rows_prefill_identically() {
     if gpu_disabled() {
         return;
@@ -81,7 +81,7 @@ fn embedding_rows_equal_to_the_token_rows_prefill_identically() {
     assert_eq!(spliced, tokens, "an embedding row equal to the token's own row must not change the result");
 }
 
-#[test]
+#[brain_testutil::test]
 fn only_the_leading_token_run_is_served_from_the_prefix_cache() {
     if gpu_disabled() {
         return;

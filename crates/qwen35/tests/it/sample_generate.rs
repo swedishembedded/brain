@@ -32,7 +32,7 @@ fn argmax(s: &[f32]) -> u32 {
     bi as u32
 }
 
-#[test]
+#[brain_testutil::test]
 fn greedy_generation_is_deterministic() {
     let (model, prompt) = tiny_model();
     let mut rng1 = Rng::new(data::rng::random_seed());
@@ -43,7 +43,7 @@ fn greedy_generation_is_deterministic() {
     assert!(out1.iter().all(|&t| t < model.cfg.vocab), "generated a token outside the vocab");
 }
 
-#[test]
+#[brain_testutil::test]
 fn generation_stops_at_eos() {
     let (model, prompt) = tiny_model();
     let mut rng = Rng::new(data::rng::random_seed());
@@ -58,7 +58,7 @@ fn generation_stops_at_eos() {
     assert!(stopped.is_empty(), "generation should stop before emitting the eos id, got {stopped:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn greedy_generation_matches_hand_rolled_step_argmax() {
     let (model, prompt) = tiny_model();
     let head = model.read_weight(model.cfg.head_weight());

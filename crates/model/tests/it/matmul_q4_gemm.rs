@@ -89,7 +89,7 @@ fn quant_x(g: &Gpu, k_maxr: usize, k_qp: usize, x: &gpu_core::DeviceBuffer, m: u
     (xq, sx)
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_q4_dyn_matches_fp32_oracle() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (k_maxr, k_qp, k_dyn) = (idx(&g, "max_abs_row"), idx(&g, "quant_pack"), idx(&g, "matmul_q4_dyn"));
@@ -123,7 +123,7 @@ fn matmul_q4_dyn_matches_fp32_oracle() {
     assert!(rel < 0.15, "matmul_q4_dyn rel_l2 {rel:.4} >= 0.15");
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_q4_gemv_matches_fp32_oracle_and_matches_dyn() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (k_maxr, k_qp, k_dyn, k_gemv) = (idx(&g, "max_abs_row"), idx(&g, "quant_pack"), idx(&g, "matmul_q4_dyn"), idx(&g, "matmul_q4_gemv"));
@@ -175,7 +175,7 @@ fn matmul_q4_gemv_matches_fp32_oracle_and_matches_dyn() {
 /// are summed via two `dot4I8Packed` calls or eight scalar MACs, and the f32
 /// fold across words is unchanged in order. Swept across the whole `MREG`
 /// bucket ladder (m = 1..=32), not just one shape.
-#[test]
+#[brain_testutil::test]
 fn matmul_q4_gemv_reg_is_byte_identical_to_gemv_across_the_mreg_ladder() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !g.caps().numeric.int8_dot {
@@ -219,7 +219,7 @@ fn matmul_q4_gemv_reg_is_byte_identical_to_gemv_across_the_mreg_ladder() {
 /// `matmul_q4_dyn` - the two compute the SAME 32-nibble-product sum per
 /// weight-scale group (integer, exact under any grouping) and fold groups in
 /// the same ascending order, so they are bit-identical, not merely close.
-#[test]
+#[brain_testutil::test]
 fn matmul_q4_dyn_reg_matches_fp32_oracle_and_is_bit_identical_to_dyn() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !g.caps().numeric.int8_dot {
@@ -272,7 +272,7 @@ fn matmul_q4_dyn_reg_matches_fp32_oracle_and_is_bit_identical_to_dyn() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn moe_linear_gated_q4_matches_fp32_oracle_and_zeroes_ungated_rows() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (k_maxr, k_qp, k_moe) = (idx(&g, "max_abs_row"), idx(&g, "quant_pack"), idx(&g, "moe_linear_gated_q4"));

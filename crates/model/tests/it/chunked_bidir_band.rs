@@ -141,18 +141,18 @@ fn check(g: &Gpu, label: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn banded_attention_equals_masked_dense_on_the_cpu_backend() {
     check(&Gpu::new_cpu(PIPES), "cpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn banded_attention_equals_masked_dense_on_the_default_device() {
     check(&gpu_core::testgpu::dev(PIPES), "device");
 }
 
 /// The window must be load-bearing: the dense unwindowed attention is a different function.
-#[test]
+#[brain_testutil::test]
 fn banded_attention_is_not_full_attention() {
     let g = Gpu::new_cpu(PIPES);
     let (heads, d, window) = (4u32, 64u32, 2u32);

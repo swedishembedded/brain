@@ -45,7 +45,7 @@ fn set(m: &Ripple, tokens: &[u32], targets: &[u32]) {
 /// The MLP hidden state a capture reads at a layer is `silu(clamp(gate x)) * clamp(up x)` of the norm output it reads
 /// at the same layer, for sliding and global layers alike; and every linear the model lists as an adapter site
 /// yields rows of its own input width.
-#[test]
+#[brain_testutil::test]
 fn a_capture_reads_each_layers_own_inputs() {
     let m = build();
     let c = m.model_config().clone();
@@ -84,7 +84,7 @@ fn a_capture_reads_each_layers_own_inputs() {
 
 /// Overriding rows with their own values leaves the loss unchanged, and the gradient read back matches a central
 /// difference of the loss along a random direction; weights are withdrawn while it is set and restored in order after.
-#[test]
+#[brain_testutil::test]
 fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
     let mut m = build();
     let trainable = m.param_names();
@@ -123,7 +123,7 @@ fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
 /// Ripple computes every row of its batch (it trims nothing), so the override's addressing is the whole of the
 /// contract: it replaces exactly the named `(sequence, position)` rows. Rows past every supervised position change
 /// no loss (causality); an earlier row does.
-#[test]
+#[brain_testutil::test]
 fn the_override_replaces_exactly_the_named_rows() {
     let mut m = build();
     let tokens = tokens();

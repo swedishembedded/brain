@@ -44,7 +44,7 @@ fn load_weights() -> Option<flux2::Tensors> {
 /// `[M,9216]·[9216,3072]ᵀ`) at M = B·1536 for B = 1..8, in isolation, and
 /// reports GFLOP/s. If GFLOP/s is flat, batching is neutral in the GEMM and any
 /// ladder regression is elsewhere; if it falls, the GEMM is the ceiling.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement, not a gate"]
 fn gemm_throughput_vs_batch_rows() {
     let gpu = gpu_core::testgpu::dev(&flux2::KERNELS);
@@ -76,7 +76,7 @@ fn gemm_throughput_vs_batch_rows() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "loads the 4B checkpoint; measurement, not a gate"]
 fn klein_4b_forward_batch_scaling() {
     let ladder: Vec<u32> = std::env::var("BRAIN_FLUX2_BATCH_LADDER")

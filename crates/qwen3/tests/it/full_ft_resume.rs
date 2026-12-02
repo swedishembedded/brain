@@ -86,7 +86,7 @@ fn weights(m: &Qwen) -> Vec<(String, Vec<f32>)> {
 /// Spec: a run stopped at step 4 and resumed in a fresh model ends exactly where the uninterrupted run ends, with
 /// the AdamW state on the device in f32, bf16 or int8 blocks and off it in host memory in f32 or int8 blocks
 /// (stochastic rounding on: the draws are keyed on the run's seed and the step, so the resume replays them).
-#[test]
+#[brain_testutil::test]
 fn a_resumed_full_finetune_ends_exactly_where_the_uninterrupted_run_does() {
     let scratch = tmp("resume");
     write_dataset(&scratch);
@@ -120,7 +120,7 @@ fn a_resumed_full_finetune_ends_exactly_where_the_uninterrupted_run_does() {
 
 /// Spec: a generation whose files no longer verify is refused by name; the resume does not quietly continue from an
 /// older state than the one its resume file names.
-#[test]
+#[brain_testutil::test]
 fn a_corrupt_off_device_generation_is_refused_not_replaced_by_an_older_one() {
     let scratch = tmp("corrupt");
     write_dataset(&scratch);
@@ -142,7 +142,7 @@ fn a_corrupt_off_device_generation_is_refused_not_replaced_by_an_older_one() {
 }
 
 /// Spec: a choice the trainer does not run is an error naming the parameter, never a panic.
-#[test]
+#[brain_testutil::test]
 fn an_unsupported_precision_is_an_error_naming_the_parameter() {
     let cfg = cfg();
     let init = qwen3::init_weights(&cfg, 7);
@@ -155,7 +155,7 @@ fn an_unsupported_precision_is_an_error_naming_the_parameter() {
 
 /// Spec: when the requested optimizer state does not fit the device, the run is refused with the planner's
 /// arithmetic, or - when it authorized narrowing - gets the narrower state with the decision reported.
-#[test]
+#[brain_testutil::test]
 fn the_planner_narrows_the_optimizer_state_only_when_authorized() {
     let cfg = cfg();
     let strict = opts(2, "state=f32");

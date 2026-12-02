@@ -206,7 +206,7 @@ fn serve_forward(g: &Gpu, dev: &DeviceLayer, routing: &[Vec<(usize, f32)>], bank
 
 /// Train a step, save, read back, register in a bank and serve a mixed batch: adapted rows equal the training forward,
 /// the others keep the base products' bits.
-#[test]
+#[brain_testutil::test]
 fn a_trained_stacked_adapter_round_trips_and_serves_beside_the_bank() {
     let g = device();
     let mut rng = Lcg::random();
@@ -274,7 +274,7 @@ fn a_trained_stacked_adapter_round_trips_and_serves_beside_the_bank() {
 }
 
 /// An f32 copy of the bank folds the stacked pair expert by expert.
-#[test]
+#[brain_testutil::test]
 fn a_stacked_adapter_folds_into_an_f32_bank_expert_by_expert() {
     let g = crate::moe_expert_lora::device();
     let mut rng = Lcg::random();
@@ -312,7 +312,7 @@ fn write(path: &str, rank: u32, tensors: &[(&str, Vec<u64>)]) {
 
 /// Malformed stacked files, a linear reader handed a stacked file, and pairs that do not fit the expert sites or the
 /// bank are refused by name.
-#[test]
+#[brain_testutil::test]
 fn malformed_or_misdirected_stacked_adapters_are_refused_by_name() {
     let dir = brain_testutil::Scratch::dir("adapter-expert-refusals");
     let file = |n: &str| dir.path().join(n).to_str().unwrap().to_string();

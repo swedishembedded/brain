@@ -63,7 +63,7 @@ fn rel_err(got: &[f32], want: &[f32]) -> f32 {
     got.iter().zip(want).fold(0.0f32, |m, (g, w)| m.max((g - w).abs())) / scale
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_decode_rmsnorm_seam_matches_the_reference_at_every_real_shape() {
     let gpu = Gpu::new(pipelines());
     let cfg = Qwen35Config::qwen38_27b();

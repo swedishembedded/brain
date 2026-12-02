@@ -92,7 +92,7 @@ fn min_ms(gpu: &Gpu, steps: &dyn Fn() -> Vec<gpu_core::Step>) -> f64 {
     best.iter().sum()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "benchmark: device timing of every YOLOv8n conv, run by hand"]
 fn yolov8n_conv_device_time() {
     let gpu = gpu_core::testgpu::dev(KERNELS);

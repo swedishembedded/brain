@@ -49,7 +49,7 @@ fn bind_f32(v: KernelVariant) -> (usize, &'static str) {
 ///
 /// Both produce BIT-IDENTICAL output - proving the hoist changed nothing
 /// about what runs, only how it is reached.
-#[test]
+#[brain_testutil::test]
 fn cpu_isa_f32_matmul_is_bit_identical_to_the_hidden_fastpath() {
     let gpu = gpu_core::Gpu::new_cpu(KERNELS);
     if !host_has_native_isa_path(&gpu) {
@@ -112,7 +112,7 @@ fn cpu_isa_f32_matmul_is_bit_identical_to_the_hidden_fastpath() {
 /// `backend_cpu::fast_ops::tests::avx2_int8_gemm_matches_scalar_reference`;
 /// this only proves the PLUMBING reaches that function through the ABI with
 /// the right operand order).
-#[test]
+#[brain_testutil::test]
 fn cpu_isa_i8_matmul_reaches_the_native_avx2_gemm() {
     let gpu = gpu_core::Gpu::new_cpu(&[]);
     if !host_has_native_isa_path(&gpu) {

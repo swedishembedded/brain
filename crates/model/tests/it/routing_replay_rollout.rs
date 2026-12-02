@@ -290,7 +290,7 @@ fn weights_with_a_flipping_tie(g: &Gpu, kind: RouterKind, rng: &mut Lcg) -> Weig
     Weights { embed, router: vec![rows.swap_remove(n), rng.vec_scaled(E * D, 1.0)], experts, head: rng.vec_scaled(V * D, 0.5) }
 }
 
-#[test]
+#[brain_testutil::test]
 fn replayed_routing_makes_the_trainer_reproduce_the_served_logprobs() {
     let mut rng = Lcg::new(random_seed());
     for kind in [
@@ -337,7 +337,7 @@ fn replayed_routing_makes_the_trainer_reproduce_the_served_logprobs() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_scheduler_refuses_to_record_routing_an_engine_does_not_record() {
     let g = gpu_core::testgpu::dev(PIPES);
     let kind = RouterKind::Softmax { aux_coef: 0.0, z_coef: 0.0, norm_topk_prob: true, routed_scaling: 1.0 };

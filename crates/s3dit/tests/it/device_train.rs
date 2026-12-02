@@ -6,7 +6,7 @@
 //! batch on the GPU. This is the end-to-end device training loop — the DiT block
 //! stack on the GPU (persistent BlockDev engine) wrapped by the host timestep
 //! MLP / embedders / final layer / flow-matching loss. Needs a GPU:
-//! `BRAIN_TEST_DEVICE=gpu`.
+//! `-- --device gpu`.
 
 use s3dit::grad::{Grads, Weights};
 use s3dit::modelgrad::{self, Cfg, ModelGrads, ModelWeights};
@@ -99,10 +99,10 @@ fn df(g: &s3dit::modelgrad::ModelGradsF32) -> Vec<Vec<f64>> {
     v
 }
 
-#[test]
+#[brain_testutil::test]
 fn device_grads_match_host() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the device full-model training test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the device full-model training test");
         return;
     }
     let c = cfg();
@@ -136,10 +136,10 @@ fn device_grads_match_host() {
     eprintln!("Device full-model training gradients match the gradchecked host reference.");
 }
 
-#[test]
+#[brain_testutil::test]
 fn device_model_overfits() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu for the device overfit test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` for the device overfit test");
         return;
     }
     let c = cfg();

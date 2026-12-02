@@ -135,20 +135,20 @@ fn run_all(g: &Gpu) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn scan_sort_cpu() {
     let g = Gpu::new_cpu(&KERNELS);
     run_all(&g);
 }
 
-#[test]
+#[brain_testutil::test]
 fn scan_sort_gpu() {
     let g = gpu_core::testgpu::dev(&KERNELS);
     run_all(&g);
 }
 
 /// Large-size smoke: 4M-element scan (3 recursion levels) on CPU.
-#[test]
+#[brain_testutil::test]
 fn scan_4m_cpu() {
     let g = Gpu::new_cpu(&KERNELS);
     let ks = KS;
@@ -157,7 +157,7 @@ fn scan_4m_cpu() {
 
 /// Sorts of millions of keys use chunks of 512 to 2048 keys per thread
 /// (`SORT_CHUNK_MAX`), not the 256 of a small sort: still stable, still exact.
-#[test]
+#[brain_testutil::test]
 fn sort_with_large_chunks_gpu() {
     let g = gpu_core::testgpu::dev(&KERNELS);
     let ks = KS;

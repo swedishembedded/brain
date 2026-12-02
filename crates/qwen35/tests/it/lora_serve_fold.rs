@@ -35,7 +35,7 @@ fn tmp(name: &str) -> brain_testutil::Scratch {
     brain_testutil::Scratch::dir(&format!("brain-qwen35-lora-serve-fold-{name}"))
 }
 
-#[test]
+#[brain_testutil::test]
 fn folded_serve_matches_live_training_and_diverges_from_the_unadapted_base() {
     if skip() {
         return;

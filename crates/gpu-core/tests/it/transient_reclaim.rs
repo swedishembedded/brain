@@ -126,7 +126,7 @@ fn deferring_gpu() -> Option<Gpu> {
 /// wrong code and the right code differ only in the order of two statements,
 /// and the wrong order is the one that reads naturally ("run the layer, then
 /// wait for the GPU").
-#[test]
+#[brain_testutil::test]
 fn polling_before_the_layer_drops_reclaims_nothing() {
     let _one = one_device_at_a_time();
     let Some(gpu) = deferring_gpu() else { return };
@@ -158,7 +158,7 @@ fn polling_before_the_layer_drops_reclaims_nothing() {
 /// [`reclaiming`] carries the same guarantee for a loop body that allocates
 /// device buffers directly, with no single object owning them - the closure
 /// boundary is what puts every drop before the poll.
-#[test]
+#[brain_testutil::test]
 fn reclaiming_hands_back_everything_its_body_allocated() {
     let _one = one_device_at_a_time();
     let Some(gpu) = deferring_gpu() else { return };
@@ -180,7 +180,7 @@ fn reclaiming_hands_back_everything_its_body_allocated() {
 /// spans two layers, or a parity test comparing the same block in two tiers,
 /// legitimately keeps two alive at once. Each reclaims on ITS own scope end,
 /// and neither reclaims the other's memory early.
-#[test]
+#[brain_testutil::test]
 fn two_transients_may_be_alive_at_once() {
     let _one = one_device_at_a_time();
     let Some(gpu) = gpu() else { return };
@@ -215,7 +215,7 @@ fn child(helper: &str) -> (bool, String) {
 /// Without this, a future change that relaxed `WgpuBackend::track` (or lost
 /// the `TrackedBuffer` accounting behind it) would leave every migrated call
 /// site correct and the safety net gone, with nothing red.
-#[test]
+#[brain_testutil::test]
 fn a_loop_that_never_reclaims_is_refused_at_the_ceiling() {
     let _one = one_device_at_a_time();
     // Probe and release the device before the child opens its own.
@@ -236,7 +236,7 @@ fn a_loop_that_never_reclaims_is_refused_at_the_ceiling() {
 
 /// ...and the migrated shape must run the identical loop, at the identical
 /// sizes, under the identical ceiling, to completion.
-#[test]
+#[brain_testutil::test]
 fn the_same_loop_through_transient_stays_under_the_ceiling() {
     let _one = one_device_at_a_time();
     if gpu_core::testgpu::cards().is_empty() {
@@ -261,7 +261,7 @@ fn the_same_loop_through_transient_stays_under_the_ceiling() {
 /// The unguarded loop, run only as [`a_loop_that_never_reclaims_is_refused_at_the_ceiling`]'s
 /// child. `#[ignore]`d so the fast lane never runs it directly - it is
 /// supposed to abort.
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process of a_loop_that_never_reclaims_is_refused_at_the_ceiling"]
 fn unreclaimed_loop_helper() {
     gpu_core::hardware::set_reclaim_ceiling(Some(CEILING));
@@ -275,7 +275,7 @@ fn unreclaimed_loop_helper() {
 
 /// The guarded loop, run only as
 /// [`the_same_loop_through_transient_stays_under_the_ceiling`]'s child.
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process of the_same_loop_through_transient_stays_under_the_ceiling"]
 fn transient_loop_helper() {
     gpu_core::hardware::set_reclaim_ceiling(Some(CEILING));

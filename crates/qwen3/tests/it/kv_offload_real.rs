@@ -63,7 +63,7 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1u64 << 30) as f64
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "hardware probe: needs a real Qwen3 checkpoint (BRAIN_QWEN3_CKPT) and a discrete GPU"]
 fn host_kv_offload_swap_cost_and_concurrency_on_a_real_checkpoint() {
     let Ok(path) = std::env::var("BRAIN_QWEN3_CKPT") else {
@@ -260,7 +260,7 @@ fn random_weights(cfg: &QwenConfig) -> HashMap<String, Vec<f32>> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "hardware probe: needs a discrete GPU and an idle bus"]
 fn what_one_kv_swap_costs_at_qwen3_8b_geometry() {
     if gpu_core::testgpu::cards().is_empty() {

@@ -102,7 +102,7 @@ fn synth() -> Synthetic {
 
 /// Spec: the norms and the value-residual gates train beside the factors (nothing else of the base does), learn, and
 /// the base linears stay as they were.
-#[test]
+#[brain_testutil::test]
 fn norms_and_gates_train_beside_the_factors() {
     let model = synth();
     let cfg = cfg_of(&model, &["norms", "gates"]);
@@ -136,7 +136,7 @@ fn norms_and_gates_train_beside_the_factors() {
 /// Spec: the adapter file lists its full tensors on the card and holds each; read back they are what the trainer held,
 /// a model that loads the adapter computes what the trainer did, a fold into the base replaces the tensors, a run that
 /// continues the adapter starts from them, and a run that does not train a tensor the adapter carries refuses it.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_file_lists_and_holds_its_full_tensors() {
     let model = synth();
     let trainer = trained(&model, &["norms", "gates"], 11, 6);
@@ -202,7 +202,7 @@ fn an_adapter_file_lists_and_holds_its_full_tensors() {
 /// Spec: a batch of a base row and the rows of two adapters that carry norms and gates (one of them also a plain one)
 /// answers each row as that adapter alone answers it and as the training forward does, on one stage and on two; the
 /// full tensors change the answer (the same factors without them answer differently).
-#[test]
+#[brain_testutil::test]
 fn a_mixed_batch_serves_each_rows_own_norms_and_gates() {
     let model = synth();
     let vocab = model.cfg.vocab_size;
@@ -267,7 +267,7 @@ fn a_mixed_batch_serves_each_rows_own_norms_and_gates() {
 }
 
 /// Spec: an adapter that carries a tensor the engine cannot gather per row (a whole linear) is refused at load by name.
-#[test]
+#[brain_testutil::test]
 fn a_full_linear_cannot_be_served_per_row_and_is_refused_by_name() {
     let model = synth();
     let tmp = tempfile::tempdir().unwrap();

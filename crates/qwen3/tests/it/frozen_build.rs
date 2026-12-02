@@ -63,7 +63,7 @@ fn init(cfg: &QwenConfig) -> HashMap<String, Vec<f32>> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn frozen_and_trainable_builds_agree_on_the_forward() {
     let cfg = tiny();
     let w = init(&cfg);

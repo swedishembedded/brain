@@ -243,7 +243,7 @@ fn assert_grouped_matches_dense_exactly(s: &Setup) {
 /// oracle's own `pick_gemm` still selects `matmul_reg3` - exercises
 /// `matmul_reg3_grouped`'s ragged-tail bound checks (every expert's routed
 /// rows land far short of one full 128-row tile).
-#[test]
+#[brain_testutil::test]
 fn grouped_matches_dense_oracle_ragged_tail() {
     let s = build(MoeShape { rows: 20, d_model: 128, moe_ff: 128, n_experts: 6, top_k: 2 }, 4242);
     assert_grouped_matches_dense_exactly(&s);
@@ -253,7 +253,7 @@ fn grouped_matches_dense_oracle_ragged_tail() {
 /// MORE than one full 128-row GEMM tile per expert group - exercises
 /// `matmul_reg3_grouped`'s tile-to-expert-group search across multiple
 /// tiles per group, not just the single-tile/ragged-tail case above.
-#[test]
+#[brain_testutil::test]
 fn grouped_matches_dense_oracle_multi_tile_scale() {
     let s = build(MoeShape { rows: 512, d_model: 128, moe_ff: 128, n_experts: 4, top_k: 2 }, 777);
     assert_grouped_matches_dense_exactly(&s);
@@ -264,7 +264,7 @@ fn grouped_matches_dense_oracle_multi_tile_scale() {
 /// per-expert-`submit` compacted path. Measured via `Gpu::stats().submits`:
 /// building the steps must not move that counter at all, only the caller's
 /// OWN single `submit` at the end may.
-#[test]
+#[brain_testutil::test]
 fn expert_fwd_grouped_never_submits_internally() {
     let s = build(MoeShape { rows: 12, d_model: 6, moe_ff: 8, n_experts: 5, top_k: 2 }, 1000);
     let scratch = GroupedExpertScratch::new(&s.g, &s.shape);
@@ -287,7 +287,7 @@ fn expert_fwd_grouped_never_submits_internally() {
 
 /// Mutation-verify: [`GroupedExpertScratch`]'s capacity guard must be a
 /// real, load-bearing panic - not dead code that happens to never trigger.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "exceeding GroupedExpertScratch capacity")]
 fn undersized_grouped_scratch_panics_loudly() {
     let s = build(MoeShape { rows: 20, d_model: 8, moe_ff: 12, n_experts: 2, top_k: 2 }, 55);
@@ -305,7 +305,7 @@ fn undersized_grouped_scratch_panics_loudly() {
 /// The grouped path under a declared activation and layout: SwiGLU over a row-interleaved fused bank computes what the
 /// SwiGLU grouped path over separate banks computes, and a softcap-sigmoid expert gives the same output from the
 /// separate banks and from their interleaved fusion (the layout is applied where gate and up meet, nowhere else).
-#[test]
+#[brain_testutil::test]
 fn grouped_declared_activation_reads_an_interleaved_bank_as_its_separate_banks() {
     let s = build(MoeShape { rows: 20, d_model: 128, moe_ff: 128, n_experts: 6, top_k: 2 }, 4243);
     let (m, d, ff, e) = (s.shape.rows as usize, s.shape.d_model as usize, s.shape.moe_ff as usize, s.shape.n_experts as usize);

@@ -57,7 +57,7 @@ fn min_row_cos(got: &[f32], want: &[f32], width: usize) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_deepseek_text_decoder_matches_transformers_through_two_layers() {
     if gpu_disabled() {
         return;

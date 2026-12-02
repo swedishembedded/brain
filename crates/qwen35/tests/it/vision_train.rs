@@ -130,7 +130,7 @@ fn trained_logits(m: &Qwen35, ids: &[u32], example: Option<usize>) -> Vec<f32> {
     all[(ids.len() - 1) * v..].to_vec()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_training_forward_has_the_logits_serving_produces_for_the_same_prompt() {
     let rig = Rig::new();
     let image = picture(8, 8, 5);
@@ -151,7 +151,7 @@ fn the_training_forward_has_the_logits_serving_produces_for_the_same_prompt() {
     assert!(other > 10.0 * TOLERANCE, "another picture would pass the comparison ({other})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_text_batch_after_an_image_batch_carries_nothing_over() {
     let rig = Rig::new();
     let image = picture(8, 8, 5);
@@ -175,7 +175,7 @@ fn a_text_batch_after_an_image_batch_carries_nothing_over() {
     assert!(maxabs(&alone, &all[(text.len() - 1) * v..]) < 1e-6);
 }
 
-#[test]
+#[brain_testutil::test]
 fn each_row_of_a_wider_batch_trains_as_it_would_alone() {
     let rig = Rig::new();
     let image = picture(8, 8, 5);
@@ -205,7 +205,7 @@ fn each_row_of_a_wider_batch_trains_as_it_would_alone() {
 
 /// An agent resends the same picture every turn: the tower reads it once, the next turn's prompt gets the rows it
 /// would have computed (the same key for the decoder's prefix cache), and another picture is read by the tower.
-#[test]
+#[brain_testutil::test]
 fn a_picture_seen_before_does_not_go_through_the_tower_again() {
     let rig = Rig::new();
     let tower = rig.tower();
@@ -234,7 +234,7 @@ fn a_picture_seen_before_does_not_go_through_the_tower_again() {
     assert_eq!(seen.encodes(), 4, "the cat was pushed out");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tower_reads_the_image_serving_reads_from_the_same_bytes() {
     // Serving hands the tower the image through the request's float blob; training decodes the same file directly.
     let image = picture(8, 8, 9);
@@ -247,7 +247,7 @@ fn the_tower_reads_the_image_serving_reads_from_the_same_bytes() {
     assert_eq!(from_file, image);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_record_the_tower_cannot_read_is_refused_naming_why() {
     let reader = VisionReader::new(&tiny_spec());
     let url = |bytes: &[u8]| format!("data:image/x-ppm;base64,{}", data::base64::encode(bytes));
@@ -268,7 +268,7 @@ fn a_record_the_tower_cannot_read_is_refused_naming_why() {
     assert!(reader.check_record(&vec![bytes.clone(); 9]).unwrap_err().contains("at most"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_dataset_with_images_needs_a_base_with_a_vision_tower() {
     let rig = Rig::new();
     let dir = scratch("no-tower-data");
@@ -285,7 +285,7 @@ fn a_dataset_with_images_needs_a_base_with_a_vision_tower() {
     attach_for_dataset(&m, &text_base, &text_only).expect("no images, nothing to attach");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prepared_record_whose_text_and_images_disagree_is_refused_naming_the_example() {
     let spec = tiny_spec();
     let dir = scratch("disagree");
@@ -304,7 +304,7 @@ fn a_prepared_record_whose_text_and_images_disagree_is_refused_naming_the_exampl
     assert!(err.contains("train example 1") && err.contains("[2]") && err.contains("[4]"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_vision_release_is_read_and_trains_through_the_dataset_entry_point() {
     let rig = Rig::new();
     let release = scratch("release");

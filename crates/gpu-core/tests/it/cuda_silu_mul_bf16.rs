@@ -20,7 +20,7 @@ fn rne_bf16(v: f32) -> u16 {
     ((b as u64 + 0x7fff + ((b >> 16) & 1) as u64) >> 16) as u16
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_product_and_its_bf16_rounding_agree_with_the_separate_passes() {
     let Ok(gpu) = Gpu::try_new_cuda(&[]) else {
         eprintln!("cuda_silu_mul_bf16: no CUDA device on this box - nothing to run");

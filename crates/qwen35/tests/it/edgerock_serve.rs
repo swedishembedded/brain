@@ -89,17 +89,17 @@ fn submit(sched: &mut Scheduler<RingEngine>, prompt: &[u32], max_new: usize) -> 
     sched.submit(Request { prompt: prompt.to_vec(), max_new, stop: Vec::new() })
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_ring_engine_passes_the_conformance_suite() {
     conformance::run_all(&Conformance { make: cpu_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_ring_engine_passes_the_conformance_suite_on_the_default_device() {
     conformance::run_all(&Conformance { make: default_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
 }
 
-#[test]
+#[brain_testutil::test]
 fn scheduler_batched_generation_equals_each_sequence_decoded_alone() {
     for (name, gpu) in [("cpu", Gpu::new_cpu(pipelines())), ("default", Gpu::new(pipelines()))] {
         // Different lengths, so the batch holds sequences at different positions, ring phases and bank fills.
@@ -113,7 +113,7 @@ fn scheduler_batched_generation_equals_each_sequence_decoded_alone() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prefix_hit_reproduces_the_cold_run_and_prefills_only_the_suffix() {
     let gpu = Gpu::new_cpu(pipelines());
     let first = tokens(5, 24);
@@ -145,7 +145,7 @@ fn a_prefix_hit_reproduces_the_cold_run_and_prefills_only_the_suffix() {
     assert_eq!(again, cold);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_next_call_of_a_replayed_answer_resumes_after_the_answer() {
     // An agent's next call is its prompt, the answer as sampled and the turns after it: the finished sequence's state
     // is filed after the answer it was fed (all but its last id, which no step read), beside the prompt's own entry.
@@ -169,7 +169,7 @@ fn the_next_call_of_a_replayed_answer_resumes_after_the_answer() {
     assert_eq!(warm, cold, "resuming after the answer reproduces the cold run");
 }
 
-#[test]
+#[brain_testutil::test]
 fn cached_prompts_obey_namespaces_lru_and_reclaim() {
     let mut engine = engine_on(&Gpu::new_cpu(pipelines()), 3);
     let prompts: Vec<Vec<u32>> = (0..3).map(|s| tokens(10 + s, 20)).collect();
@@ -207,7 +207,7 @@ fn cached_prompts_obey_namespaces_lru_and_reclaim() {
     assert_eq!(engine.prefix_stats().0 as usize, hits as usize + prompts[2].len(), "the newest is still cached");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_released_slot_leaks_nothing_into_the_next_sequence() {
     let gpu = Gpu::new_cpu(pipelines());
     let victim = tokens(20, 30);
@@ -231,7 +231,7 @@ fn a_released_slot_leaks_nothing_into_the_next_sequence() {
     assert_eq!(run_to_end(&mut sched).remove(&b).unwrap(), alone, "a reused slot must start empty");
 }
 
-#[test]
+#[brain_testutil::test]
 fn state_bytes_are_fixed_and_match_the_analytic_size() {
     let cfg = Qwen35Config::edgerock_tiny();
     let mut engine = engine_on(&Gpu::new_cpu(pipelines()), PREFIX_SLOTS);
@@ -258,7 +258,7 @@ fn compact_engine() -> RingEngine {
     engine_with(&Gpu::new(pipelines()), PREFIX_SLOTS, SlotTiers::from(KvTier::BF16))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_default_compact_tiers_conform_and_shrink_the_slot() {
     conformance::run_all(&Conformance { make: compact_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
     let cfg = Qwen35Config::edgerock_tiny();
@@ -267,7 +267,7 @@ fn the_default_compact_tiers_conform_and_shrink_the_slot() {
     assert_eq!(compact_engine().state_bytes(), compact * u64::from(MAX_CONCURRENT + PREFIX_SLOTS));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_ring_conforms_and_halves_the_ring_bytes() {
     conformance::run_all(&Conformance { make: bf16_ring_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
     let cfg = Qwen35Config::edgerock_tiny();
@@ -276,7 +276,7 @@ fn a_bf16_ring_conforms_and_halves_the_ring_bytes() {
     assert_eq!(bf16_ring_engine().state_bytes(), half * u64::from(MAX_CONCURRENT + PREFIX_SLOTS));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_ring_stays_close_to_an_f32_ring_through_the_window() {
     // Sequences long enough to wrap the 11-row window several times: the bf16 rounding of the stored keys and
     // values may move a logit, not the hidden state's direction.

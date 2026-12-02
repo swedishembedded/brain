@@ -121,7 +121,7 @@ fn loss(out: &[f32], g: &[f32]) -> f32 {
     out.iter().zip(g).map(|(&o, &gi)| o * gi).sum()
 }
 
-#[test]
+#[brain_testutil::test]
 fn cross_forward_is_deterministic() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let s = Shape { b: 2, h: 2, t_dec: 4, t_enc: 6, hd: 4 };
@@ -134,7 +134,7 @@ fn cross_forward_is_deterministic() {
     assert!(a.iter().all(|x| x.is_finite()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn cross_softmax_rows_sum_to_one_over_t_enc() {
     // softmax_cross normalises over the T_enc key axis (row width = T_enc != T_dec).
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -160,7 +160,7 @@ fn cross_softmax_rows_sum_to_one_over_t_enc() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn cross_backward_matches_finite_differences() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let s = Shape { b: 2, h: 2, t_dec: 3, t_enc: 5, hd: 3 };

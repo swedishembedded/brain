@@ -90,7 +90,7 @@ fn training_batch(dir: &Path, dataset_dir: &Path) -> (Vec<u32>, Vec<u32>) {
     (input, target)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn short_real_streaming_lora_finetune_reduces_loss_and_shifts_generation() {
     let Some(dir) = checkpoint_dir() else {

@@ -20,7 +20,7 @@ use qwen35::model::{pipelines, Qwen35};
 
 const IMAGE: u32 = 27;
 
-#[test]
+#[brain_testutil::test]
 fn the_adapters_match_finite_differences_on_a_record_with_an_image() {
     let cfg = Qwen35Config { lora: Some(lora_cfg(2, 4.0)), ..Qwen35Config::tiny() };
     let (t, d) = (12usize, cfg.d_model as usize);

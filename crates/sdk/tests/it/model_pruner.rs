@@ -42,7 +42,7 @@ fn write_dataset(dir: &Path, records: usize) -> std::path::PathBuf {
     path
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_pruned_checkpoint_is_narrower_servable_and_recoverable() {
     let model = chat_model_dir_of("prune", qwen3::QwenConfig::tiny_i8());
     let dataset = write_dataset(&model, 12);
@@ -72,7 +72,7 @@ fn a_pruned_checkpoint_is_narrower_servable_and_recoverable() {
     assert!(outcome.report_path.is_file());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_pruning_without_a_dataset_or_with_an_impossible_share_is_refused_by_name() {
     let model = chat_model_dir("prune-refuse");
     let base = model.join("model.safetensors");

@@ -19,7 +19,7 @@ use gpu_core::Backend;
 
 static KERNELS: &[(&str, &str)] = &[("matmul", kernels::MATMUL)];
 
-#[test]
+#[brain_testutil::test]
 fn a_scoped_backend_holds_for_its_own_thread_only() {
     let ambient = gpu_core::backend_name();
     gpu_core::with_backend(Backend::Cpu, || {
@@ -35,7 +35,7 @@ fn a_scoped_backend_holds_for_its_own_thread_only() {
     assert_eq!(gpu_core::backend_name(), ambient, "a panic inside the scope still ends it");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_shared_test_device_follows_the_scoped_backend() {
     // An ambient device for the same kernel set is alive while the scoped test asks for one.
     let held = (!brain_testutil::gpu_tests_skipped()).then(|| gpu_core::testgpu::dev(KERNELS));
@@ -50,7 +50,7 @@ fn the_shared_test_device_follows_the_scoped_backend() {
 /// and [`gpu_core::Gpu::share_or_new`] build a CPU handle whatever the thread's or the process's backend is. They used
 /// to build on the ambient backend, so an engine built "on the CPU" from a CPU handle ran on CUDA under
 /// `BRAIN_BACKEND=cuda` (qwen35's adapter-bank gate compared two such engines and failed only there).
-#[test]
+#[brain_testutil::test]
 fn a_cpu_handle_builds_its_siblings_on_the_cpu() {
     let other = KERNELS;
     for ambient in [Backend::Vulkan, Backend::Wgpu, Backend::Cuda] {

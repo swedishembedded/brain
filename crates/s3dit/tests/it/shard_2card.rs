@@ -5,7 +5,7 @@
 //! both P40s (front + main[0,cut) on card 0, main[cut,end) on card 1, head on
 //! host), streaming each stage's layers so neither card nor RAM can overflow. We
 //! check (1) its gradients match the single-device path and (2) it overfits a
-//! batch, trained across two cards. Needs 2 GPUs: `BRAIN_TEST_DEVICE=gpu`.
+//! batch, trained across two cards. Needs 2 GPUs: `-- --device gpu`.
 
 use s3dit::modelgrad::{Cfg, ModelGradsF32, ModelWeights};
 use s3dit::shard::ShardTrainer;
@@ -95,11 +95,11 @@ fn rel_l2(a: &[f64], b: &[f64]) -> f64 {
 /// gpu_core::testgpu. One lock, held for each test's whole body.
 static DEVICE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[test]
+#[brain_testutil::test]
 fn two_card_pipeline_matches_single_device() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs 2 GPUs) for the 2-card pipeline test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs 2 GPUs) for the 2-card pipeline test");
         return;
     }
     let c = cfg();
@@ -124,11 +124,11 @@ fn two_card_pipeline_matches_single_device() {
     eprintln!("Z-Image trains pipeline-parallel across both P40s, grad-parity with single-device.");
 }
 
-#[test]
+#[brain_testutil::test]
 fn gpipe_microbatched_matches_summed_grads() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs 2 GPUs) for the GPipe microbatch test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs 2 GPUs) for the GPipe microbatch test");
         return;
     }
     let c = cfg();

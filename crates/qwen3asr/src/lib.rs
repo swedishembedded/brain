@@ -35,7 +35,6 @@ mod tests {
     use std::io::Read;
     use std::path::Path;
 
-
     fn read_f32(path: &str) -> Vec<f32> {
         let mut f = std::fs::File::open(path).unwrap_or_else(|_| panic!("missing {path}"));
         let mut buf = Vec::new();
@@ -155,7 +154,3 @@ mod tests {
         assert!(db < 3e-2, "audio_embeds maxdiff {db}");
     }
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before the unit tests run.
-#[cfg(test)]
-brain_testutil::configure_test_binary!();

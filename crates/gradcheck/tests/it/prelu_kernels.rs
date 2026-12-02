@@ -233,7 +233,7 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 /// Per-channel slopes, forward vs the CPU oracle. Tolerance 1e-6 absolute: the
 /// op is one fp32 multiply per element, so anything larger is a real divergence,
 /// not reassociation.
-#[test]
+#[brain_testutil::test]
 fn forward_per_channel_matches_reference() {
     if skip() {
         return;
@@ -253,7 +253,7 @@ fn forward_per_channel_matches_reference() {
 /// The single-shared-slope form (`nslope == 1`) must read `a[0]` for EVERY
 /// channel. A kernel that indexed `a[c]` regardless would read out of bounds or
 /// (worse, on a clamped backend) silently reuse `a[0]` only sometimes.
-#[test]
+#[brain_testutil::test]
 fn forward_shared_slope_matches_reference() {
     if skip() {
         return;
@@ -283,7 +283,7 @@ fn forward_shared_slope_matches_reference() {
 /// `x > 0`, matching torch.prelu) — a measure-zero disagreement the LCG never
 /// samples, and one whose only observable effect is which branch's derivative is
 /// taken at the kink.
-#[test]
+#[brain_testutil::test]
 fn forward_equals_leaky_relu_at_constant_slope() {
     if skip() {
         return;
@@ -311,7 +311,7 @@ fn forward_equals_leaky_relu_at_constant_slope() {
 /// right range and produces entirely plausible output. Perturbing `a[j]` may
 /// change output channel `j` and nothing else — a property no wrong decode
 /// satisfies, at any C.
-#[test]
+#[brain_testutil::test]
 fn channel_isolation() {
     if skip() {
         return;
@@ -373,7 +373,7 @@ const BWD_SHAPES: &[(usize, usize, usize, usize)] = &[
 /// exact (one multiply); `da` is a reduction whose order differs between the
 /// oracle, the reference kernel and the cooperative kernel, so it gets a
 /// relative tolerance.
-#[test]
+#[brain_testutil::test]
 fn backward_matches_reference() {
     if skip() {
         return;
@@ -426,7 +426,7 @@ fn backward_matches_reference() {
 ///
 /// Skipped, not failed, where `DeviceCaps::workgroup_reductions` is false:
 /// there the cooperative kernel is not a legal kernel to run at all.
-#[test]
+#[brain_testutil::test]
 fn backward_variants_agree() {
     if skip() {
         return;
@@ -462,7 +462,7 @@ fn backward_variants_agree() {
 /// EXACT — the tolerance below is round-off, not truncation. Coordinates within
 /// `10*eps` of zero are skipped: there the two probes land on different linear
 /// pieces and FD measures a quantity the derivative does not have.
-#[test]
+#[brain_testutil::test]
 fn backward_dx_matches_finite_differences() {
     if skip() {
         return;
@@ -507,7 +507,7 @@ fn backward_dx_matches_finite_differences() {
 /// No kink filter is needed: perturbing `a[c]` cannot change the sign of any
 /// `x`, so `L` is exactly affine in `a[c]` and the central difference is exact
 /// to fp32 round-off at any eps.
-#[test]
+#[brain_testutil::test]
 fn backward_da_matches_finite_differences() {
     if skip() {
         return;
@@ -545,7 +545,7 @@ fn backward_da_matches_finite_differences() {
 /// slope's true gradient is their SUM. This is the contract most likely to be
 /// mis-wired, because the wrong answer (using `da[0]` alone) has the right shape
 /// and a plausible magnitude.
-#[test]
+#[brain_testutil::test]
 fn shared_slope_da_is_per_channel_partials() {
     if skip() {
         return;
@@ -580,7 +580,7 @@ fn shared_slope_da_is_per_channel_partials() {
 /// `da` ACCUMULATES: a second dispatch into an unzeroed buffer must double it.
 /// Callers zero via `submit`'s clear list. Asserting the contract here is what
 /// stops a future caller from quietly getting a running sum across steps.
-#[test]
+#[brain_testutil::test]
 fn da_accumulates_into_a_pre_zeroed_buffer() {
     if skip() {
         return;

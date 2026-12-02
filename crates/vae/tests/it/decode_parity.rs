@@ -48,7 +48,7 @@ fn psnr(a: &[f32], b: &[f32]) -> f64 {
     10.0 * (4.0f64 / mse).log10()
 }
 
-#[test]
+#[brain_testutil::test]
 fn zimage_vae_decode_matches_diffusers() {
     let fixture = testdata("golden/vae/zimage_vae_decode.safetensors");
     if !std::path::Path::new(&fixture).exists() {
@@ -81,7 +81,7 @@ fn zimage_vae_decode_matches_diffusers() {
     let (h, w) = (lshape[2] as u32, lshape[3] as u32);
 
     // Backend selectable for cross-backend parity (default CPU: deterministic,
-    // needs no GPU). `BRAIN_TEST_DEVICE=gpu` runs it on wgpu/Vulkan (the P40s).
+    // needs no GPU). `-- --device gpu` runs it on wgpu/Vulkan (the P40s).
     let device = brain_testutil::device::device().device.clone();
     let dec = VaeDecoder::from_diffusers(cfg, &weights, h, w, Some(&device));
     let got = dec.decode(latent);

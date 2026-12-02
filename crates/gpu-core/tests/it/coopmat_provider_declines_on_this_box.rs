@@ -43,7 +43,7 @@ use backend_vulkan::VulkanBackend;
 use gpu_core::provider::coopmat::CoopMatProvider;
 use gpu_core::provider::{OpRequest, OperatorProvider, Pass};
 
-#[test]
+#[brain_testutil::test]
 fn coopmat_provider_requires_is_unsatisfied_by_this_boxs_real_vulkan_caps() {
     let vk = match VulkanBackend::try_new(&[]) {
         Ok(b) => b,

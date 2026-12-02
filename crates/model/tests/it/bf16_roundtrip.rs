@@ -149,7 +149,7 @@ const SHAPES: &[(usize, usize, usize, &str)] =
 /// gap this phase introduced, but worth asserting explicitly rather than
 /// silently relying on it, since it is exactly the kind of thing that looks
 /// like a bug report waiting to happen.
-#[test]
+#[brain_testutil::test]
 fn register_tiled_bf16_is_not_reachable_on_the_cpu_backend() {
     use gpu_core::select::{self, KernelSelector, Op, OpShape};
     let gpu = Gpu::new_cpu(kernel_list());
@@ -170,7 +170,7 @@ fn register_tiled_bf16_is_not_reachable_on_the_cpu_backend() {
 /// valid, useful check (CPU output must still match the f32 host reference),
 /// just not proof that `matmul_reg3#w=bf16` itself executed correctly. Only
 /// the GPU run (`bf16_matmul_matches_f32_reference_on_gpu`) proves that.
-#[test]
+#[brain_testutil::test]
 fn bf16_matmul_matches_f32_reference_on_cpu() {
     for &(m, n, k, tag) in SHAPES {
         let gpu = Gpu::new_cpu(kernel_list());
@@ -183,7 +183,7 @@ fn bf16_matmul_matches_f32_reference_on_cpu() {
 /// dual-backend test in this tree. Prints which branch actually ran (real
 /// wgpu execution vs a clean skip) so a report can state which happened
 /// rather than assume.
-#[test]
+#[brain_testutil::test]
 fn bf16_matmul_matches_f32_reference_on_gpu() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;

@@ -52,7 +52,7 @@ fn cfg() -> Cfg {
 /// The streamed projection must produce the SAME adapter as collecting the
 /// whole `ModelGrads` and stepping from it - to the bit, over several steps so
 /// a divergence in the Adam moments would compound rather than cancel.
-#[test]
+#[brain_testutil::test]
 fn streaming_the_block_grads_steps_the_adapter_identically() {
     let c = cfg();
     let w: ModelWeights<f32> = init_model(&c, 0x51a7);
@@ -94,7 +94,7 @@ fn streaming_the_block_grads_steps_the_adapter_identically() {
 /// `backward`'s own output must be untouched: it is the collecting sink over
 /// the same walk, so every block must still arrive, in index order, with its
 /// `dx` intact (`gradcheck` and the block tests read these).
-#[test]
+#[brain_testutil::test]
 fn the_collecting_backward_still_yields_every_block_in_order() {
     let c = cfg();
     let w: ModelWeights<f32> = init_model(&c, 0x2211);
@@ -127,7 +127,7 @@ fn the_collecting_backward_still_yields_every_block_in_order() {
 
 /// `apply_into` is `apply` without the clone, so it must land on the same
 /// bytes - the whole point of the trainer being allowed to use it.
-#[test]
+#[brain_testutil::test]
 fn apply_into_matches_apply_bit_for_bit() {
     let c = cfg();
     let base: ModelWeights<f32> = init_model(&c, 0x3344);
@@ -188,7 +188,7 @@ fn apply_into_matches_apply_bit_for_bit() {
 /// and the crate's other tests run beside this one in the same binary, so the
 /// measurement runs in a process of its own: this binary again, on the ignored
 /// child.
-#[test]
+#[brain_testutil::test]
 fn a_host_step_costs_two_copies_of_the_model_not_three() {
     let exe = std::env::current_exe().expect("the running test executable");
     let out = std::process::Command::new(exe)
@@ -200,7 +200,7 @@ fn a_host_step_costs_two_copies_of_the_model_not_three() {
 }
 
 /// The child of [`a_host_step_costs_two_copies_of_the_model_not_three`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn a_host_step_costs_two_copies_of_the_model_not_three_alone() {
     // ~284 MB of fp32 weights: big enough that a third copy is unmistakable.

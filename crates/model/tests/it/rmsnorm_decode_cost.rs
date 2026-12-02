@@ -90,7 +90,7 @@ fn ids(rmsnorm_rows: usize) -> KernelIds {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn price_one_decode_token_of_rmsnorm_per_model() {
     let gpu = gpu_core::testgpu::dev(PIPELINES);

@@ -178,7 +178,6 @@ fn from_pretrained_upscales_tiled_over_the_same_real_fixture() {
     assert_eq!((out.width(), out.height()), (8, 8));
 }
 
-
 /// `DownloadPolicy::Offline` never reaches the network -- same proof shape
 /// as `crates/sdk/tests/image_pipeline.rs`'s own
 /// `download_policy_offline_never_touches_the_network`: point `HfHub` at a
@@ -199,6 +198,3 @@ fn download_policy_offline_never_touches_the_network() {
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

@@ -80,7 +80,7 @@ fn opts(steps: u32, lr: f32) -> TrainOpts {
 ///     so a run being extended is the normal case, not the exception - and a
 ///     cosine from step 0 would have annealed the whole run against a total it
 ///     was about to beat.
-#[test]
+#[brain_testutil::test]
 fn the_default_holds_the_peak_then_cools_down_over_the_last_fifth() {
     let o = opts(200, 1e-4);
     let s = o.lr_schedule();
@@ -116,7 +116,7 @@ fn the_default_holds_the_peak_then_cools_down_over_the_last_fifth() {
 /// **A caller can still ask for the old constant rate**, and gets exactly it -
 /// the escape hatch has to be exact, because "constant" is how a run is
 /// compared against one that was already made.
-#[test]
+#[brain_testutil::test]
 fn a_named_constant_rate_is_constant() {
     let mut o = opts(200, 1e-4);
     o.warmup = Some(0);
@@ -131,7 +131,7 @@ fn a_named_constant_rate_is_constant() {
 /// `step` read from the checkpoint header" buys. Stated here because the
 /// failure is silent: a restarting resume looks like a normal run whose loss
 /// went back up.
-#[test]
+#[brain_testutil::test]
 fn resuming_continues_the_curve_rather_than_restarting_it() {
     let o = opts(200, 1e-4);
     let s = o.lr_schedule();
@@ -148,7 +148,7 @@ fn resuming_continues_the_curve_rather_than_restarting_it() {
 /// reason the stream is stratified: it pins the σ mix inside the window Adam's
 /// momentum averages over, so a block-to-block move in the reported loss is
 /// the adapter and not the dice.
-#[test]
+#[brain_testutil::test]
 fn every_window_of_the_schedule_length_covers_the_schedule_exactly_once() {
     let sched = finetune::training_sigmas(&Flux2Config::klein_4b(), 512);
     let k = sched.len();
@@ -173,7 +173,7 @@ fn every_window_of_the_schedule_length_covers_the_schedule_exactly_once() {
 /// not the fixed cycle `σ₀,σ₁,σ₂,σ₃,σ₀,…` - which would lock each σ to a fixed
 /// phase of every other per-step stream for the whole run, the same confound
 /// `sample_index` dropped the `step % n` cycle to avoid.
-#[test]
+#[brain_testutil::test]
 fn the_order_inside_a_stratum_is_shuffled_and_seed_derived() {
     let sched = finetune::training_sigmas(&Flux2Config::klein_4b(), 512);
     let k = sched.len() as u64;
@@ -204,7 +204,7 @@ fn the_order_inside_a_stratum_is_shuffled_and_seed_derived() {
 /// `0.0` must be exactly off (a run that did not ask for this must not get a
 /// single dropped step), `1.0` exactly on, and the stream a pure function of
 /// `(step, seed)` so a resume replays it.
-#[test]
+#[brain_testutil::test]
 fn reference_dropout_honours_its_rate_and_replays_on_resume() {
     assert!((0..1000).all(|s| !finetune::ref_dropped(s, 9, 0.0)), "0.0 must be exactly off");
     assert!((0..1000).all(|s| finetune::ref_dropped(s, 9, 1.0)), "1.0 must be exactly on");
@@ -230,7 +230,7 @@ fn reference_dropout_honours_its_rate_and_replays_on_resume() {
 /// blanking the wrong rows is not a crash: it would zero the very tokens the
 /// loss is defined on, and the run would train against a target of pure noise
 /// while looking entirely normal.
-#[test]
+#[brain_testutil::test]
 fn a_dropped_step_blanks_the_reference_rows_and_leaves_the_target_alone() {
     use flux2::modelgrad::{init_model, make_flow_batch_paired, Cfg};
     let c = Cfg::tiny_paired();
@@ -268,7 +268,7 @@ fn a_dropped_step_blanks_the_reference_rows_and_leaves_the_target_alone() {
 
 /// The marginal stays uniform over the schedule: stratification is a variance
 /// reduction, not a reweighting of which σ the adapter is fitted at.
-#[test]
+#[brain_testutil::test]
 fn the_marginal_over_a_long_run_is_still_uniform_over_the_schedule() {
     let sched = finetune::training_sigmas(&Flux2Config::klein_4b(), 512);
     let n = 4000u64;

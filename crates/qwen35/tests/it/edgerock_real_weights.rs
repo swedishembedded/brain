@@ -30,7 +30,7 @@ use gpu_core::Gpu;
 use model::ops::TierPolicy;
 use qwen35::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow: the released 9 GB checkpoint and a 1400-token forward"]
 fn released_weights_match_the_reference_forward() {
     let Some(dir) = brain_testutil::model_dir("rockmatrix-ai/EdgeRock").filter(|d| Path::new(d).join("config.json").exists()) else {
@@ -118,7 +118,7 @@ fn released_weights_match_the_reference_forward() {
 /// greedy answer after the question is the reference's, and the worst per-(block, group) bank set overlap. A
 /// measurement, not a gate: what a tier costs in fidelity is the finding. A tier the kernels cannot run is
 /// reported with the panic message, not skipped.
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow: loads the released checkpoint once per tier"]
 fn precision_matrix_against_the_reference_forward() {
     let Some(dir) = brain_testutil::model_dir("rockmatrix-ai/EdgeRock").filter(|d| Path::new(d).join("config.json").exists()) else {
@@ -190,7 +190,7 @@ fn precision_matrix_against_the_reference_forward() {
 /// five memory blocks) prefilled in 256-row chunks through the fixed-state slot (the fused windowed attention, the
 /// pooled recurrence, the bank) with the ring held in each format, the last position's logits against the
 /// reference's. The greedy answer must be the reference's and the logits cosine at least 0.9999.
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow: the released checkpoint, once per ring format"]
 fn the_serving_slot_matches_the_reference_with_a_bf16_ring() {
     use model::paged::BlockTable;

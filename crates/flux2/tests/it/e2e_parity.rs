@@ -21,7 +21,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-#[test]
+#[brain_testutil::test]
 fn euler_loop_and_decode_match_reference() {
     let f_e2e = testdata("flux2/klein-4b/e2e.safetensors");
     let f_text = testdata("flux2/klein-4b/text.safetensors");

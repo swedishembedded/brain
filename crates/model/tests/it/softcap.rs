@@ -27,7 +27,7 @@ fn run(g: &gpu_core::Gpu, x: &[f32], dy: &[f32], cap: f32) -> (Vec<f32>, Vec<f32
     (g.read(&yb, n), g.read(&dxb, n))
 }
 
-#[test]
+#[brain_testutil::test]
 fn softcap_forward_matches_reference_and_backward_matches_finite_differences() {
     let g = gpu_core::testgpu::dev(PIPES);
     let mut rng = Lcg::new(random_seed());

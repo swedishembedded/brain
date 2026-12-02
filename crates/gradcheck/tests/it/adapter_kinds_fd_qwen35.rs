@@ -17,7 +17,7 @@ use model::adapter::DeviceKind;
 use qwen35::config::{lora_cfg, Qwen35Config};
 use qwen35::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn every_adapter_kind_matches_finite_differences_on_the_hybrid_model() {
     for kind in DeviceKind::ALL {
         let cfg = Qwen35Config { lora: Some(lora_cfg(2, 4.0).with_kind(kind)), ..Qwen35Config::tiny() };

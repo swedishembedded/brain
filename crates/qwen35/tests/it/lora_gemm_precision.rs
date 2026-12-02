@@ -29,7 +29,7 @@ fn build(gpu: &Gpu, init: &std::collections::HashMap<String, Vec<f32>>, base: Dt
     Qwen35::new_train_opts_on(gpu.share(), cfg, 1, T as u32, init, &opts)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_tier_trains_like_the_fp32_reference_and_reports_its_path() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         eprintln!("lora_gemm_precision: no CUDA device on this box - nothing to run");
@@ -52,7 +52,7 @@ fn the_tensor_core_tier_trains_like_the_fp32_reference_and_reports_its_path() {
 /// A run's GEMM arithmetic (`FitOpts::gemm_precision`, which the shared trainer hands to `Model::new_with_gemm`) is the
 /// build's on every device: a pinned reference tier runs the fp32 kernels, the tier a derivative or an identity check
 /// is stated against, and is never the device's default in its place.
-#[test]
+#[brain_testutil::test]
 fn a_runs_gemm_precision_reaches_the_training_build() {
     let init = weights(&lora_config(), 0.3);
     let m = <Qwen35 as model::Model>::new_with_gemm(lora_config(), 1, T as u32, &init, GemmPrecision::Fp32Reference);

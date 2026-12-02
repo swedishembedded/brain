@@ -139,7 +139,7 @@ fn assert_adjoint(tag: &str, ax: &[f32], y: &[f32], x: &[f32], aty: &[f32]) {
 /// within gamma_n*S, which is a proof of "reassociation only" for the pair
 /// (they are then within 2*gamma_n*S of each other). A wrong tap, stride or pad
 /// changes an element by about S/n, some 1e4 times that bound.
-#[test]
+#[brain_testutil::test]
 fn conv2d_gd_reproduces_conv2d_at_groups1_dilation1() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, cin, h, w, cout, k) = (2u32, 3u32, 9u32, 7u32, 4u32, 3u32);
@@ -193,7 +193,7 @@ fn conv2d_gd_reproduces_conv2d_at_groups1_dilation1() {
 /// input channel. Verified by construction rather than by a golden: zeroing input
 /// channel `j` may change output channel `j` and nothing else. A wrong group
 /// index still produces plausible numbers, so this tests the isolation directly.
-#[test]
+#[brain_testutil::test]
 fn conv2d_gd_depthwise_channels_are_isolated() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, h, w, k) = (1u32, 4u32, 6u32, 6u32, 3u32);
@@ -225,7 +225,7 @@ fn conv2d_gd_depthwise_channels_are_isolated() {
 /// Dilation 2 must reach exactly 2 pixels out. Single-tap probe: a delta input
 /// and a one-hot kernel tap put the response at a known, dilation-dependent
 /// offset — a golden that a wrong dilation cannot accidentally satisfy.
-#[test]
+#[brain_testutil::test]
 fn conv2d_gd_dilation_moves_the_tap() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, h, w, k) = (1u32, 1u32, 7u32, 7u32, 3u32);
@@ -246,7 +246,7 @@ fn conv2d_gd_dilation_moves_the_tap() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv2d_gd_backward_is_adjoint_and_weight_grad_matches() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, cin, h, w, cout, k, g) = (2u32, 4u32, 6u32, 6u32, 4u32, 3u32, 2u32);
@@ -282,7 +282,7 @@ fn conv2d_gd_backward_is_adjoint_and_weight_grad_matches() {
 /// closed-form reference. This is the test that stands in for "we picked the
 /// right grid" — a gradient check cannot see a half-pixel shift, because the
 /// kernel remains perfectly self-consistent while resampling the wrong lattice.
-#[test]
+#[brain_testutil::test]
 fn resize_bilinear_matches_both_coordinate_conventions() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (h, w, ho, wo) = (2u32, 2u32, 4u32, 4u32);
@@ -326,7 +326,7 @@ fn resize_bilinear_matches_both_coordinate_conventions() {
 /// Upsample AND downsample, both conventions, non-square, non-integer ratios —
 /// the adjoint must hold in every case. This is what proves the gather window and
 /// the edge clamps are right.
-#[test]
+#[brain_testutil::test]
 fn resize_bilinear_dx_is_the_exact_adjoint() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let cases: &[(u32, u32, u32, u32)] = &[
@@ -356,7 +356,7 @@ fn resize_bilinear_dx_is_the_exact_adjoint() {
 
 // ---- avgpool2d ------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn avgpool2d_global_is_the_mean_and_dx_is_adjoint() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, h, w) = (2u32, 3u32, 4u32, 5u32);
@@ -382,7 +382,7 @@ fn avgpool2d_global_is_the_mean_and_dx_is_adjoint() {
 
 // ---- pixel_shuffle --------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn pixel_shuffle_is_a_permutation_and_dx_inverts_it() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, h, w, s) = (2u32, 2u32, 3u32, 4u32, 2u32);
@@ -412,7 +412,7 @@ fn pixel_shuffle_is_a_permutation_and_dx_inverts_it() {
 /// With a softmax'd mask the output is a CONVEX combination of the 3x3
 /// neighbourhood, so it can never leave that neighbourhood's range. That is the
 /// defining property of the op and it is checked directly.
-#[test]
+#[brain_testutil::test]
 fn convex_upsample_output_stays_within_the_neighbourhood() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, h, w, s) = (1u32, 4u32, 4u32, 2u32);
@@ -458,7 +458,7 @@ fn convex_upsample_output_stays_within_the_neighbourhood() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn convex_upsample_backward_is_adjoint_in_both_inputs() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, h, w, s) = (2u32, 3u32, 4u32, 2u32);
@@ -480,7 +480,7 @@ fn convex_upsample_backward_is_adjoint_in_both_inputs() {
 
 // ---- sigmoid / masked_l1 ----------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn sigmoid_and_its_backward() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let x: Vec<f32> = (-40..=40).map(|i| i as f32 / 10.0).collect();
@@ -499,7 +499,7 @@ fn sigmoid_and_its_backward() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn masked_l1_applies_the_mask_and_its_grad_is_the_signed_mask() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let pred = vec![1.0f32, 2.0, -3.0, 4.0, 0.0];
@@ -519,7 +519,7 @@ fn masked_l1_applies_the_mask_and_its_grad_is_the_signed_mask() {
 
 // ---- broadcast_add_hw (StripPoolingAttention) --------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn broadcast_add_hw_broadcasts_two_strips_and_its_adjoints_are_the_axis_sums() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, h, w) = (2u32, 3u32, 4u32, 5u32);
@@ -560,7 +560,7 @@ fn broadcast_add_hw_broadcasts_two_strips_and_its_adjoints_are_the_axis_sums() {
 
 // ---- resize_nearest ----------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn resize_nearest_selects_the_floor_tap_and_dx_is_adjoint() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     // 2x up of a 2x2 must replicate each pixel into a 2x2 block.
@@ -586,7 +586,7 @@ fn resize_nearest_selects_the_floor_tap_and_dx_is_adjoint() {
 
 // ---- softmax_k (the 9-neighbour axis) -----------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn softmax_k_normalizes_the_strided_axis_and_backward_matches_fd() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, k, m) = (2u32, 9u32, 6u32); // K=9 like FastConvexUpsample
@@ -623,7 +623,7 @@ fn softmax_k_normalizes_the_strided_axis_and_backward_matches_fd() {
 
 // ---- weighted_gap + add_chan_bcast (GlobalContextBlock) ------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn weighted_gap_contracts_against_the_weight_map_and_both_adjoints_hold() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, hw) = (2u32, 3u32, 12u32);
@@ -660,7 +660,7 @@ fn weighted_gap_contracts_against_the_weight_map_and_both_adjoints_hold() {
 /// `bias_add` cannot substitute for this: its bias is a [C] vector SHARED across
 /// the batch, while GlobalContextBlock's context is computed PER IMAGE. At N>1 a
 /// bias_add would add image 0's context to image 1. Asserted directly.
-#[test]
+#[brain_testutil::test]
 fn add_chan_bcast_is_per_image_and_its_adjoint_is_the_spatial_sum() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (n, c, hw) = (2u32, 3u32, 6u32);
@@ -705,7 +705,7 @@ fn add_chan_bcast_is_per_image_and_its_adjoint_is_the_spatial_sum() {
 /// `softmax_hw`, which were written for this feature and then deleted once they were
 /// shown to be `avgpool2d` and `softmax_k` with degenerate arguments — no fast path,
 /// no reason to exist.)
-#[test]
+#[brain_testutil::test]
 fn resize_nearest_agrees_with_the_fast_pathed_upsample2() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     for &(n, c, h, w) in &[(2u32, 3u32, 4u32, 5u32), (1, 1, 1, 1), (1, 8, 7, 3)] {

@@ -315,7 +315,6 @@ impl Publication {
     }
 }
 
-
 /// How long a stopping server waits for in-flight requests to finish after the
 /// shutdown fires and their jobs are cancelled. Cancellation is polled between
 /// decode steps, so a healthy job ends well inside it; a step that cannot be
@@ -439,7 +438,3 @@ pub fn serve_all(exec: Executor, surfaces: Vec<Surface>, opts: ServeOpts) -> any
     }
     result
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before the unit tests run.
-#[cfg(test)]
-brain_testutil::configure_test_binary!();

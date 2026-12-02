@@ -257,7 +257,7 @@ fn digest(label: &str, v: &[f32]) -> String {
 ///     --target-gguf [qwen.gguf] --hidden [dump-dir]/target_hidden.f32 \
 ///     --anchor 369 --start 5 --digest
 /// ```
-#[test]
+#[brain_testutil::test]
 fn one_draft_block_matches_the_host_reference() {
     let Some(inst) = load() else { return };
     if draft_path().is_none() {
@@ -385,7 +385,7 @@ const ORIGINAL_BF16_PROPOSALS: [u32; 7] = [11751, 11, 321, 279, 6511, 314, 11751
 /// break - it is verified by the target either way, which is what makes this
 /// assertion a real check on the WIRING (positions, the anchor split, the
 /// context watermark) rather than on the draft model's quality.
-#[test]
+#[brain_testutil::test]
 fn dflash2_speedup_ladder_on_a_free_form_prompt() {
     let Some(inst) = load() else { return };
     let Some(model) = load_draft(&inst) else { return };
@@ -455,7 +455,7 @@ fn dflash2_speedup_ladder_on_a_free_form_prompt() {
 /// BEST - quoting a passage back, where an n-gram match is right for long
 /// stretches. Measured separately because "DFlash2 beats n-gram" is only worth
 /// claiming where n-gram is actually good.
-#[test]
+#[brain_testutil::test]
 fn dflash2_speedup_ladder_on_a_repetition_workload() {
     let Some(inst) = load() else { return };
     let Some(model) = load_draft(&inst) else { return };
@@ -504,7 +504,7 @@ context than a pure attention stack would be.";
 /// chose. Prints the same digests the host reference prints under `--digest`,
 /// so a disagreement can be localized to a layer rather than to "the numbers
 /// differ".
-#[test]
+#[brain_testutil::test]
 fn what_the_drafter_sees() {
     let dt = match std::env::var("BRAIN_DFLASH2_TIER").as_deref() {
         Ok("f32") => Dtype::F32,

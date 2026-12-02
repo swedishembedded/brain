@@ -117,6 +117,6 @@ fn the_native_sweep_matches_the_f64_reference_to_the_summation_bound() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_native_sweep_matches_the_f64_reference_to_the_summation_bound,
 );

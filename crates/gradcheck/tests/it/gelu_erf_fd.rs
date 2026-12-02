@@ -80,7 +80,7 @@ fn erf_ref(x: f64) -> f64 {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn gelu_erf_forward_matches_reference_erf() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let x: Vec<f32> = vec![-3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0];
@@ -96,7 +96,7 @@ fn gelu_erf_forward_matches_reference_erf() {
 }
 
 /// The gate: analytic `gelu_erf_bwd` vs central differences of `gelu_erf`.
-#[test]
+#[brain_testutil::test]
 fn gelu_erf_bwd_matches_finite_differences() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let mut st = Lcg::random();
@@ -144,7 +144,7 @@ fn gelu_erf_bwd_matches_finite_differences() {
 /// whole tensor to one scalar ⟨r, dL/dW⟩, so per-element errors partly cancel
 /// before it ever looks. Hence this kernel exists — correctness here comes from
 /// pairing the right derivative, never from the gate.
-#[test]
+#[brain_testutil::test]
 fn gelu_bwd_is_not_gelu_erfs_derivative_and_gradcheck_cannot_tell() {
     const ATOL: f32 = 4e-3;
     const RTOL: f32 = 8e-2;

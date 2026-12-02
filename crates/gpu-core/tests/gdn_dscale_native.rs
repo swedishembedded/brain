@@ -60,6 +60,6 @@ fn the_native_dscale_matches_the_reference_to_the_summation_bound() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_native_dscale_matches_the_reference_to_the_summation_bound,
 );

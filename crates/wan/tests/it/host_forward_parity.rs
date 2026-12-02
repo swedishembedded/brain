@@ -105,7 +105,7 @@ fn run(device: Option<&str>) {
     compare(&format!("host f32 trainer vs device ({})", device.unwrap_or("default")), &host, &dev);
 }
 
-#[test]
+#[brain_testutil::test]
 fn host_f32_forward_matches_the_device_forward() {
     run(None);
 }
@@ -113,7 +113,7 @@ fn host_f32_forward_matches_the_device_forward() {
 /// The CPU JIT cannot run the flash kernel's barriers, so this leg takes the
 /// query-chunked materialised attention instead - the A/B that proves the host
 /// reference agrees with BOTH device implementations.
-#[test]
+#[brain_testutil::test]
 fn host_f32_forward_matches_the_chunked_device_forward() {
     run(Some("cpu"));
 }

@@ -198,7 +198,7 @@ fn f32_words(v: &[f32]) -> Vec<u32> {
 /// The redirect fired where it should and nowhere else. Without this the
 /// identity tests below would pass trivially on a handle that never left the
 /// WGSL tier.
-#[test]
+#[brain_testutil::test]
 fn the_native_kernel_is_selected_exactly_for_the_shapes_it_serves() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions || !gpu.caps().numeric.int8_dot {
@@ -232,7 +232,7 @@ fn the_native_kernel_is_selected_exactly_for_the_shapes_it_serves() {
 /// Byte-identical to the WGSL tier below `I8_GEMV_MMA_MIN_ROWS` rows (and at every row count on a
 /// device without int8 tensor cores), within f32 rounding above it, over tails, ragged `n`, and
 /// windows at and inside a buffer's start.
-#[test]
+#[brain_testutil::test]
 fn the_native_kernel_is_byte_identical_to_the_wgsl_tier() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -263,7 +263,7 @@ fn the_native_kernel_is_byte_identical_to_the_wgsl_tier() {
 
 /// Seeded random shapes and binding windows, so the grid above is not the
 /// only place the vector path and its tails have been looked at.
-#[test]
+#[brain_testutil::test]
 fn random_shapes_and_windows_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -284,7 +284,7 @@ fn random_shapes_and_windows_are_byte_identical() {
 /// The real Qwen3.8-27B decode projection shapes, `(K, N)` as the GGUF lists
 /// them: attention/GDN projections, the SwiGLU pair and down projection, and a
 /// narrow gate. Bit-identical at the decode row count and at a batched one.
-#[test]
+#[brain_testutil::test]
 fn the_real_27b_projection_shapes_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -302,7 +302,7 @@ fn the_real_27b_projection_shapes_are_byte_identical() {
 /// A pass profile bills the native kernel's device time to the kernel the
 /// model dispatched: the redirect changes which kernel runs, never whether
 /// its time shows up in the table.
-#[test]
+#[brain_testutil::test]
 fn a_profiled_pass_reports_the_native_kernels_time() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot || gpu.native_kernel_for(K_GEMV, &[1, 1280, 5120]).is_none() {
@@ -327,7 +327,7 @@ fn a_profiled_pass_reports_the_native_kernels_time() {
 /// output is held to the same f32-rounding bar
 /// [`assert_native_agrees`] uses against the WGSL tier, because the batched
 /// row count runs the tensor-core block.
-#[test]
+#[brain_testutil::test]
 fn each_row_of_a_batch_is_that_row_decoded_alone() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -388,7 +388,7 @@ fn each_row_of_a_batch_is_that_row_decoded_alone() {
 /// and at a full batch. The ungrouped batch is still allowed the documented
 /// f32-rounding tolerance ([`assert_native_agrees`]), which is what the
 /// grouping removes.
-#[test]
+#[brain_testutil::test]
 fn exact_decode_groups_make_every_batch_row_bit_identical_to_the_same_row_alone() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -466,7 +466,7 @@ fn exact_decode_groups_make_every_batch_row_bit_identical_to_the_same_row_alone(
 /// count it serves and binding windows off every alignment: the check that lets the autotuner choose among them.
 /// A forced candidate that cannot serve a dispatch (rows outside its range, a window off its alignment) leaves the
 /// default, so each run is a valid launch whichever candidate is named.
-#[test]
+#[brain_testutil::test]
 fn every_candidate_of_the_slot_agrees_with_the_wgsl_reference() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {

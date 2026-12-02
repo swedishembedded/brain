@@ -160,7 +160,7 @@ fn diff(want: &[f32], got: &[f32]) -> (f32, f32) {
     (maxd, maxd / scale)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_matmul() {
     let reps: usize = std::env::var("BRAIN_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
@@ -281,7 +281,7 @@ fn bench_matmul() {
 /// ```text
 /// DISPLAY= cargo test --release -p brain-gpu-core -- --ignored --nocapture bench_matmul_quant
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_matmul_quant() {
     let reps: usize = std::env::var("BRAIN_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);

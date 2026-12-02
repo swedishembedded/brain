@@ -18,7 +18,7 @@ fn site(name: &str, out: usize, inn: usize) -> LinearSite {
     LinearSite { name: name.to_string(), leaf: "wq", layer: None, spec: TargetSpec::whole(out, inn), save_name: None }
 }
 
-#[test]
+#[brain_testutil::test]
 fn plan_resolves_a_default_plus_overrides_last_match_wins() {
     let sites = vec![site("blocks.0.wq", 8, 8), site("blocks.1.wq", 8, 8), site("blocks.2.ffn", 16, 8)];
     let plan = AdapterPlan {
@@ -37,7 +37,7 @@ fn plan_resolves_a_default_plus_overrides_last_match_wins() {
     assert_eq!(plan.max_rank(&sites).unwrap(), 32);
 }
 
-#[test]
+#[brain_testutil::test]
 fn plan_rejects_an_override_that_matches_nothing() {
     let sites = vec![site("blocks.0.wq", 8, 8)];
     let plan = AdapterPlan {
@@ -49,7 +49,7 @@ fn plan_rejects_an_override_that_matches_nothing() {
     assert!(err.contains("override"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn parse_map_reads_pattern_equals_value_pairs_last_wins_on_overlap() {
     let parsed = parse_map("blocks.0.*=16,blocks.*.ffn=4").expect("parse");
     assert_eq!(parsed.len(), 2);
@@ -62,7 +62,7 @@ fn parse_map_reads_pattern_equals_value_pairs_last_wins_on_overlap() {
 /// The actual capability this milestone is about: three targets at three
 /// DIFFERENT ranks, built through one `AdapterPlan`, each preserving its own
 /// scale through a save/load round trip - not merely resolved on paper.
-#[test]
+#[brain_testutil::test]
 fn a_three_distinct_rank_adapter_round_trips_with_every_targets_scale_exact() {
     let sites = vec![site("layer.a", 6, 5), site("layer.b", 6, 5), site("layer.c", 6, 5)];
     let plan = AdapterPlan {
@@ -114,7 +114,7 @@ fn a_three_distinct_rank_adapter_round_trips_with_every_targets_scale_exact() {
 
 /// A metadata rank that disagrees with the tensor's own shape must be
 /// rejected, never silently trusted - shapes win.
-#[test]
+#[brain_testutil::test]
 fn a_shape_disagreement_on_reload_is_a_hard_error() {
     let sites = vec![site("layer.a", 6, 5)];
     let hp = TargetHp::new(2, 4.0);

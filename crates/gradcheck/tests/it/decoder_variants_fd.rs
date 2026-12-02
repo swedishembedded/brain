@@ -61,7 +61,7 @@ fn built(cfg: QwenConfig, seed: u64) -> Qwen {
     model
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_decoder_variant_matches_finite_differences() {
     for (name, cfg) in VARIANTS {
         let model = built(cfg(), 7);
@@ -77,7 +77,7 @@ fn every_decoder_variant_matches_finite_differences() {
 /// at a 5e-3 step, 0.039 at 2.5e-3 and 0.010 at 1.25e-3 while the analytic
 /// value holds still - quadratic truncation error, not a wrong gradient. The
 /// check therefore steps 1.25e-3, which f32 resolves with room to spare.
-#[test]
+#[brain_testutil::test]
 fn every_decoder_variant_lora_matches_finite_differences() {
     for (name, cfg) in VARIANTS {
         let targets = qwen3::finetune::LORA_TARGETS.iter().map(|t| t.to_string()).collect();
@@ -96,7 +96,7 @@ fn every_decoder_variant_lora_matches_finite_differences() {
 /// Element by element: the q/k/v biases and a layer's norm gains of the
 /// Qwen2 variant, the untied head of a Llama, and the tied table of the
 /// base config, which collects both the embedding's and the head's gradient.
-#[test]
+#[brain_testutil::test]
 fn biases_norms_and_the_tied_table_match_element_by_element() {
     let cases: [(ConfigFn, &[&str]); 3] = [
         (qwen2_gqa_untied, &["blocks.0.attn.wq.bias", "blocks.0.attn.wk.bias", "blocks.1.attn.wv.bias", "blocks.0.ln1.weight", "blocks.1.ln2.weight", "norm.weight"]),

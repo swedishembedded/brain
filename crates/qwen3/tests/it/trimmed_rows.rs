@@ -69,7 +69,7 @@ fn assert_same(what: &str, (want_loss, want): &(f32, Vec<(String, Vec<f32>)>), (
 
 /// One record of 100 tokens padded to a 512-token block trains as the record in a 128-token block (the run length
 /// it is trimmed to), and computes 128 tokens, not 512.
-#[test]
+#[brain_testutil::test]
 fn a_record_padded_to_a_long_block_trains_as_the_record_alone() {
     let (long, short) = (512u32, 128u32);
     let init = weights(&config(long));
@@ -93,7 +93,7 @@ fn a_record_padded_to_a_long_block_trains_as_the_record_alone() {
 /// Two records of different lengths in one batch run at the longer one's length, each row laid out at it, and train
 /// as the same two records in blocks of that length; the per-position log-probabilities come back in the caller's
 /// `t`-long rows.
-#[test]
+#[brain_testutil::test]
 fn a_batch_of_rows_runs_at_its_longest_record_and_reads_back_in_its_own_layout() {
     let (long, short) = (384u32, 192u32);
     let init = weights(&config(long));
@@ -117,7 +117,7 @@ fn a_batch_of_rows_runs_at_its_longest_record_and_reads_back_in_its_own_layout()
 
 /// Useful (supervised-record) tokens a second of LoRA steps over records of about a fifth of the block, trimmed
 /// against the whole block computed: the CPU-backend measurement the roadmap quotes.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement: prints useful tokens a second untrimmed and trimmed"]
 fn measure_useful_tokens_a_second_of_padded_records() {
     let t = 1024u32;
@@ -147,7 +147,7 @@ fn measure_useful_tokens_a_second_of_padded_records() {
 
 /// A held-out record is scored on the device: each position's loss and the model's own pick agree with what the full
 /// logits read back to the host give, so held-out scoring needs two numbers a position, not the logits.
-#[test]
+#[brain_testutil::test]
 fn a_record_scored_on_the_device_matches_its_logits_read_to_the_host() {
     let cfg = QwenConfig { vocab: 3000, ..config(96) };
     let init = qwen3::init_weights(&cfg, 9);
@@ -173,7 +173,7 @@ fn a_record_scored_on_the_device_matches_its_logits_read_to_the_host() {
 
 /// Seconds to score a long record through the logits read to the host and through the device's reduction, at a
 /// Qwen3-sized vocabulary.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement: prints the seconds of host and device scoring of one long record"]
 fn measure_scoring_a_long_record_on_the_device_and_through_the_host() {
     let cfg = QwenConfig { vocab: 151_936, d_model: 64, n_heads: 2, n_kv_heads: 1, head_dim: 32, d_ff: 128, ..config(2048) };

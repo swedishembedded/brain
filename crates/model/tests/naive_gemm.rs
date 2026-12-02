@@ -23,6 +23,3 @@ fn the_naive_gemm_switch_overrides_the_tiled_choice_and_back() {
     gpu_core::select::set_naive_gemm(false);
     assert_eq!(pick_gemm(m, n, naive, tiled, false), tiled_pick, "clearing the switch restores the tile");
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

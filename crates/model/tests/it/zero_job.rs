@@ -164,22 +164,22 @@ fn check(world: usize, sharding: Sharding) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_shard_gradients_over_nccl() {
     check(2, Sharding::Gradients);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_shard_gradients_over_nccl() {
     check(4, Sharding::Gradients);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_shard_the_optimizer_over_nccl() {
     check(4, Sharding::Optimizer);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the sharded job tests"]
 fn rank_process() {
     let args_: Vec<String> = std::env::args().collect();

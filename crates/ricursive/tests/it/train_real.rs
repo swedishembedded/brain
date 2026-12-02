@@ -33,7 +33,7 @@ const LOSS_TOLERANCE: f32 = 1e-5;
 
 /// Spec: the loss of the real 2-layer model and, for every parameter, the gradient's norm and sampled entries
 /// match PyTorch autograd.
-#[test]
+#[brain_testutil::test]
 fn one_backward_through_real_layers_0_and_4_matches_pytorch() {
     let checkpoint = brain_testutil::testdata("ricursive/ripple-65b-partial/layers-0-4.safetensors");
     let config = brain_testutil::testdata("ricursive/ripple-65b-partial/config.json");

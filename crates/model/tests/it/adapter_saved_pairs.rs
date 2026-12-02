@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use model::lora::device_adapter::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
 
-#[test]
+#[brain_testutil::test]
 fn saved_pairs_read_back_and_fold_to_the_product() {
     let (out, inn, rank) = (3usize, 4usize, 2u32);
     let a: Vec<f32> = (0..rank as usize * inn).map(|i| i as f32 * 0.25 - 1.0).collect();

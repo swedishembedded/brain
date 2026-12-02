@@ -89,4 +89,4 @@ fn handles_that_dispatch_the_native_kernel_return_every_byte_they_took() {
     );
 }
 
-gpu_core::card_tests!(handles_that_dispatch_the_native_kernel_return_every_byte_they_took);
+brain_testutil::card_tests!(handles_that_dispatch_the_native_kernel_return_every_byte_they_took);

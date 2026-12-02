@@ -393,12 +393,12 @@ fn check_in_process(ranks: usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_in_process_equal_one_device() {
     check_in_process(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_in_process_equal_one_device() {
     check_in_process(4);
 }
@@ -472,7 +472,7 @@ fn four_ranks_backward_in_process_equals_one_device() {
 }
 
 /// The operation refuses what it cannot run rather than computing something else.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_payload_of_a_width_not_whole_16_byte_groups_is_refused() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = ids(&g);

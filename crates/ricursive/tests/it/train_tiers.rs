@@ -102,7 +102,7 @@ fn packed_opts(tier: Dtype) -> TrainOpts {
 /// software Vulkan adapter and on a GH200 alike (loss 4.208457 vs 4.206841, worst single tensor 0.26, global
 /// relative error 0.128, median per tensor 0.096, in every layer): quantization noise of the tier, not a defect of
 /// one backend or one kernel.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_over_a_packed_base_trains_like_one_over_its_decoded_values() {
     let cfg = adapter_config();
     let weights = cfg.tiny_weights(5);
@@ -140,7 +140,7 @@ fn an_adapter_over_a_packed_base_trains_like_one_over_its_decoded_values() {
 }
 
 /// Spec: a full fine-tune cannot hold a packed linear (its weights must be trained), and says so by name.
-#[test]
+#[brain_testutil::test]
 fn a_full_fine_tune_over_a_packed_base_is_refused() {
     let cfg = TrainConfig::tiny();
     let err = Ripple::build(cfg.clone(), ROWS, SEQ, &cfg.tiny_weights(5), &packed_opts(Dtype::NF4), true).err().expect("refused");
@@ -169,7 +169,7 @@ fn nvfp4_release(cfg: &TrainConfig, weights: &HashMap<String, Vec<f32>>, into: &
 
 /// Spec: QLoRA on the NVFP4 release format: an adapter over a base whose MLP is resident as NVFP4 (attention and the
 /// head as stored) trains exactly as one over an f32 base holding the values the NVFP4 tensors decode to.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_over_an_nvfp4_release_trains_like_one_over_its_decoded_values() {
     let cfg = adapter_config();
     let weights = cfg.tiny_weights(5);
@@ -212,7 +212,7 @@ impl model::finetune::ModelFit for StopAtTheModel {
 
 /// Spec: the generic trainer opens an NVFP4 release as the frozen base of an adapter when asked for the `nvfp4` base
 /// format, and refuses that format over a checkpoint that does not store NVFP4 (nothing quantizes into it).
-#[test]
+#[brain_testutil::test]
 fn the_generic_trainer_holds_the_nvfp4_release_as_published_and_refuses_the_format_otherwise() {
     use model::finetune::{ChatTrainer, LoraRequest};
     use ricursive::finetune::RippleTrainer;
@@ -245,7 +245,7 @@ fn the_generic_trainer_holds_the_nvfp4_release_as_published_and_refuses_the_form
 /// Spec: the training head computes the loss and its gradient a chunk of rows at a time without changing them: a
 /// batch cut into chunks of 64 rows (the logits of 64 rows alive at once, not 128) has the loss and every gradient
 /// of the batch held whole, and its logits read back chunk by chunk are the whole batch's.
-#[test]
+#[brain_testutil::test]
 fn a_chunked_head_has_the_loss_and_gradients_of_the_whole_batch() {
     let cfg = TrainConfig { block_size: 64, ..TrainConfig::tiny() };
     let weights = cfg.tiny_weights(5);

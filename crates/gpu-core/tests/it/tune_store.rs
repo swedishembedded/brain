@@ -23,7 +23,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
     dir
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_choice_saved_on_a_device_is_read_back_by_a_later_store_for_it() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if gpu.identity().is_none() && gpu_core::adapter_info().is_none() {

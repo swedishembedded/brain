@@ -54,7 +54,7 @@ fn census(gpu: &gpu_core::Gpu, path: &str, max_batch: u32, rows: u32) -> Census 
 
 /// The charge holds what the engine allocates beyond its weights and KV pool at the widest round a server or a
 /// measurement builds it for, and is not far above it (an over-charge is KV a plan does not hand out).
-#[test]
+#[brain_testutil::test]
 fn the_engines_activations_at_its_widest_round_fit_their_charge() {
     let Some(path) = brain_testutil::model_dir("Qwen/Qwen3-4B").filter(|d| std::path::Path::new(d).join("config.json").is_file()) else {
         return brain_testutil::skip_unavailable("Qwen/Qwen3-4B is not in the model store");

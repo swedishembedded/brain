@@ -97,7 +97,7 @@ fn patterns(t: usize) -> Vec<(&'static str, Vec<u32>)> {
     ]
 }
 
-#[test]
+#[brain_testutil::test]
 fn adaln_row_gathers_each_tokens_own_row_and_matches_the_host_arithmetic() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (r, d, nr) = (37usize, 16usize, 9usize);
@@ -151,7 +151,7 @@ fn adaln_row_gathers_each_tokens_own_row_and_matches_the_host_arithmetic() {
 /// The patterns really do address different rows, so the agreement above is
 /// not the vacuous "the map never mattered" statement - which is exactly what
 /// a gather that always read row 0 would look like on the uniform case alone.
-#[test]
+#[brain_testutil::test]
 fn the_row_map_changes_the_answer() {
     let (map_a, ua) = row_map(&patterns(37)[0].1);
     let (map_b, ub) = row_map(&patterns(37)[1].1);

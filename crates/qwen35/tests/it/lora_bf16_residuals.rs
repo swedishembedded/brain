@@ -26,7 +26,7 @@ fn build(init: &std::collections::HashMap<String, Vec<f32>>, saved: SavedPolicy)
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), lora_config(), 1, T as u32, init, &opts)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_residual_stream_trains_the_adapters_the_fp32_stream_does_to_bf16_precision() {
     let init = weights(&lora_config(), 0.3);
     let want = loss_and_grads(&build(&init, SavedPolicy::Recompute));
@@ -38,7 +38,7 @@ fn a_bf16_residual_stream_trains_the_adapters_the_fp32_stream_does_to_bf16_preci
 
 /// FP8 E4M3 boundaries (one scale per row, 2^-4 relative per element) are a coarser rounding of the same
 /// stream: the training signal is still the fp32 stream's to a few percent, at a quarter of the bytes.
-#[test]
+#[brain_testutil::test]
 fn an_fp8_residual_stream_keeps_the_training_signal_to_fp8_precision() {
     let init = weights(&lora_config(), 0.3);
     let want = loss_and_grads(&build(&init, SavedPolicy::Recompute));
@@ -47,7 +47,7 @@ fn an_fp8_residual_stream_keeps_the_training_signal_to_fp8_precision() {
     assert_same_training_signal(got, want, 1.5e-1, 0.95);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_residual_stream_still_overfits_a_fixed_batch() {
     let init = weights(&lora_config(), 0.0);
     let m = build(&init, SavedPolicy::Quantized(SavedFormat::Bf16));
@@ -67,7 +67,7 @@ fn deep() -> Qwen35Config {
     Qwen35Config { n_layers: 16, block_size: 512, lora: Some(lora_cfg(3, 6.0)), ..Qwen35Config::tiny() }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by narrower_residuals_shrink_the_per_token_memory_of_the_boundary_stream"]
 fn child_charged_bytes_per_residual_mode() {
     publish_ceiling();
@@ -82,7 +82,7 @@ fn child_charged_bytes_per_residual_mode() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn narrower_residuals_shrink_the_per_token_memory_of_the_boundary_stream() {
     let m = measure_in_child!(child_charged_bytes_per_residual_mode);
     let cfg = deep();

@@ -23,7 +23,7 @@ fn host_adamw(w: &mut [f32], grads: &[Vec<f32>], lr: f32, wd: f32, (b1, b2, eps)
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn betas_and_eps_are_honoured() {
     let cfg = QwenConfig::tiny();
     let model = Qwen::new(cfg.clone(), 1, 4, &qwen3::init_weights(&cfg, 7));

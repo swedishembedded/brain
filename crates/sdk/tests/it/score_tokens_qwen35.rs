@@ -58,7 +58,7 @@ fn fine_tune(model: &Path, records: &Path) -> ChatFineTune {
 
 /// SPEC: the readout's mean log-probability is the mean loss the trainer
 /// reports on the same records, and the positions are the supervised turn's.
-#[test]
+#[brain_testutil::test]
 fn the_readout_is_the_mean_loss_the_trainer_reports_on_the_same_records() {
     let model = qwen35_model_dir("q35-readout-loss");
     let records = records(&model);
@@ -95,7 +95,7 @@ fn the_readout_is_the_mean_loss_the_trainer_reports_on_the_same_records() {
 /// SPEC: the adapter a fine-tune wrote is loaded by the readout, which scores
 /// the same positions from the adapted model and finds its training records
 /// likelier than the base does.
-#[test]
+#[brain_testutil::test]
 fn the_adapter_a_fine_tune_wrote_is_the_model_the_readout_scores() {
     let model = qwen35_model_dir("q35-readout-adapter");
     let records = records(&model);

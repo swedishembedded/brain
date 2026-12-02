@@ -135,20 +135,20 @@ fn run_train_case(n_experts: u32) {
 }
 
 /// Below the former cap -- must keep working exactly as before the rewrite.
-#[test]
+#[brain_testutil::test]
 fn router_gate_matches_host_oracle_at_8_experts() {
     run_gate_case(8);
 }
 
 /// One past the former `array<f32, 128>` cap -- the exact boundary #35b
 /// corrupts silently on the pre-rewrite kernel.
-#[test]
+#[brain_testutil::test]
 fn router_gate_matches_host_oracle_at_129_experts() {
     run_gate_case(129);
 }
 
 /// Qwen3.5-35B-A3B's real scale (256 experts, top-8).
-#[test]
+#[brain_testutil::test]
 fn router_gate_matches_host_oracle_at_256_experts() {
     let g = gpu_core::testgpu::dev(PIPES);
     let kernel = idx(&g, "router_gate");
@@ -167,17 +167,17 @@ fn router_gate_matches_host_oracle_at_256_experts() {
     assert_well_formed(&got, n_rows as usize, n_experts as usize, top_k as usize);
 }
 
-#[test]
+#[brain_testutil::test]
 fn router_gate_train_matches_host_oracle_at_8_experts() {
     run_train_case(8);
 }
 
-#[test]
+#[brain_testutil::test]
 fn router_gate_train_matches_host_oracle_at_129_experts() {
     run_train_case(129);
 }
 
-#[test]
+#[brain_testutil::test]
 fn router_gate_train_matches_host_oracle_at_256_experts() {
     run_train_case(256);
 }

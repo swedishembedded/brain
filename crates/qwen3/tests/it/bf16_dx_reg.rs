@@ -45,7 +45,7 @@ fn dx(gpu: &Gpu, kernel: &str, dispatch: impl Fn(u32, u32) -> Dispatch, weight: 
     gpu.read(&dx_b, (m * k) as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_register_tiled_input_gradient_matches_the_naive_one() {
     if gpu_disabled() {
         return;

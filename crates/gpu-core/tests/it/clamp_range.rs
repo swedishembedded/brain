@@ -27,7 +27,7 @@ fn run(input: &[f32], lo: f32, hi: f32) -> Vec<f32> {
     gpu.read(&out, n)
 }
 
-#[test]
+#[brain_testutil::test]
 fn clamp_range_bounds_both_sides_and_leaves_inner_values_untouched() {
     let input: [f32; 11] = [-30.0, -20.0, -19.999, -0.5, 0.0, 0.5, 19.999, 20.0, 20.001, 1.0e30, f32::MIN];
     let want: Vec<f32> = input.iter().map(|v| v.clamp(-20.0, 20.0)).collect();
@@ -35,7 +35,7 @@ fn clamp_range_bounds_both_sides_and_leaves_inner_values_untouched() {
     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
 }
 
-#[test]
+#[brain_testutil::test]
 fn clamp_range_with_an_inert_lower_bound_is_a_cap() {
     let input: [f32; 7] = [-1.0e30, -25.0, 0.0, 19.0, 20.0, 21.0, 100.0];
     let want: Vec<f32> = input.iter().map(|v| v.min(20.0)).collect();

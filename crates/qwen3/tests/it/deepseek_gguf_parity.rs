@@ -32,7 +32,7 @@ fn argmax(v: &[f32]) -> usize {
     v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_llama_gguf_serves_the_model_it_was_converted_from() {
     let (Some(dir), Ok(gguf_dir)) = (brain_testutil::model_dir("deepseek-ai/deepseek-coder-1.3b-instruct"), std::env::var("DEEPSEEK_CODER_GGUF_DIR")) else {
         brain_testutil::skip("deepseek-coder-1.3b-instruct or DEEPSEEK_CODER_GGUF_DIR missing");

@@ -50,7 +50,7 @@ fn variants() -> [(QwenConfig, &'static str); 2] {
     ]
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_engine_serves_every_decoder_variant_as_the_model_computes_it() {
     if gpu_disabled() {
         return;

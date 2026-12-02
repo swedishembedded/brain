@@ -178,7 +178,7 @@ fn sharded(world: usize, window: u32, task: &Task, clip: Option<f32>, running: b
     })
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_step_follows_the_layer_streamed_step() {
     let task = task();
     // No clip, the exact two-pass clip, and the single-pass running clip (the group's norm of each layer summed as the
@@ -204,7 +204,7 @@ fn a_parameter_sharded_step_follows_the_layer_streamed_step() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn what_the_sharded_build_does_not_run_is_refused() {
     let task = task();
     let ops = ops();
@@ -251,7 +251,7 @@ impl Collective for Logged {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_layers_reduction_is_read_only_after_the_next_layers_backward_is_issued() {
     // The running clip reads each layer's group norm (one scalar all-reduce) before it updates the layer. Read in the
     // layer's own finish, that read waits for the layer's reduction on the card while nothing else is queued: the

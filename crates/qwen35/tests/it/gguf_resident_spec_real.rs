@@ -246,7 +246,7 @@ fn report(label: &str, r: &Run, stats: Option<&qwen35::model::SpecDecodeStats>, 
 /// quantisation noise of this W8A8 stack and reaches the argmax wherever the
 /// top-two margin is smaller than it. The second is printed, not asserted: it
 /// is a property of the chunk tape that prompt rounds still run.
-#[test]
+#[brain_testutil::test]
 fn how_far_apart_are_the_decode_tape_and_the_chunk_tape_on_the_real_checkpoint() {
     let Some(inst) = load() else { return };
     let prompt = inst.tokenize("The capital city of France is");
@@ -297,7 +297,7 @@ fn distance(dec_logits: &[Vec<f32>], chunk_logits: &[Vec<f32>], quiet: bool) -> 
 /// proposals, no rejections, no rollback - so the ONLY difference from plain
 /// decode is which dispatch shape computed the row. The two must produce the
 /// same tokens: the verify round is the decode tape.
-#[test]
+#[brain_testutil::test]
 fn an_empty_draft_isolates_the_tape_from_the_accept_reject_logic() {
     let Some(inst) = load() else { return };
     let prompt = inst.tokenize("The capital city of France is");
@@ -328,7 +328,7 @@ fn an_empty_draft_isolates_the_tape_from_the_accept_reject_logic() {
 /// time - measured 9 of 17 proposals accepted over 16 rounds, so most rounds
 /// take the reject-and-roll-back path this exists to gate rather than the
 /// all-accepted fast path that never exercises it.
-#[test]
+#[brain_testutil::test]
 fn speculative_decoding_is_exactly_equivalent_to_the_same_tape_without_speculation() {
     let Some(inst) = load() else { return };
     let prompt = inst.tokenize("The capital city of France is");
@@ -365,7 +365,7 @@ fn speculative_decoding_is_exactly_equivalent_to_the_same_tape_without_speculati
 /// ANSWER catches that. "Finite and non-degenerate" is not a correctness check;
 /// a fact the model cannot get wrong, asked through the plainest possible
 /// request, is.
-#[test]
+#[brain_testutil::test]
 fn speculative_decode_still_answers_the_factual_prompt() {
     let Some(inst) = load() else { return };
     let prompt = inst.tokenize("The capital city of France is");
@@ -394,7 +394,7 @@ fn speculative_decode_still_answers_the_factual_prompt() {
 /// know whether a draft model is worth porting before porting it. All three
 /// must produce identical tokens; a speedup that changed the output would be
 /// meaningless.
-#[test]
+#[brain_testutil::test]
 fn speculative_decode_speedup_ladder() {
     let Some(inst) = load() else { return };
     let prompt = inst.tokenize("The capital city of France is");
@@ -444,7 +444,7 @@ fn speculative_decode_speedup_ladder() {
 /// drafter is useless; this one says it is fast where the drafter is good -
 /// and quoting either number as "the" speedup, without the workload, would be
 /// meaningless.
-#[test]
+#[brain_testutil::test]
 fn speculative_decode_throughput_on_a_repetition_workload() {
     let Some(inst) = load() else { return };
     let passage = "The Gated DeltaNet recurrence maintains a matrix-valued state that is \

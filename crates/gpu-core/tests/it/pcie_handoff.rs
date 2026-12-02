@@ -111,7 +111,7 @@ fn have_two_cards() -> bool {
 /// above what any host bus on this class of machine can carry is the
 /// host-timing failure E.0 describes, and a rate of zero is a probe that
 /// measured nothing.
-#[test]
+#[brain_testutil::test]
 #[ignore = "hardware probe: needs a discrete GPU and an idle bus"]
 fn one_activation_across_the_host_bus() {
     if gpu_core::testgpu::cards().is_empty() {
@@ -150,7 +150,7 @@ fn one_activation_across_the_host_bus() {
 /// device selection - the same mechanism `model::shard::Pipeline` and
 /// `ltxv/tests/av_shard_2gpu_real.rs` use, so this measures the boundary a
 /// real sharded forward would take and not an ad-hoc one.
-#[test]
+#[brain_testutil::test]
 #[ignore = "hardware probe: needs TWO discrete GPUs and an idle bus"]
 fn one_activation_from_card_to_card() {
     if !have_two_cards() {

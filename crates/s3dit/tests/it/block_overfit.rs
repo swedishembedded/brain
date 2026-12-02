@@ -41,7 +41,7 @@ fn grads_ref(g: &Grads) -> Vec<&Vec<f64>> {
     ]
 }
 
-#[test]
+#[brain_testutil::test]
 fn block_overfits_one_batch() {
     let d = Dims::new(4, 16, 2);
     let (t, dim, hd, half) = (d.t, d.dim, d.hd, d.half());

@@ -28,3 +28,8 @@ bytemuck.workspace = true
 [dev-dependencies]
 brain-data.workspace = true
 brain-testutil.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

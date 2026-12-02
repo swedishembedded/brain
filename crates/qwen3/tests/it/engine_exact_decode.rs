@@ -123,21 +123,21 @@ fn engine(tier: Dtype, kv_int8: bool, exact: bool) -> Engine {
     e
 }
 
-#[test]
+#[brain_testutil::test]
 fn exact_decode_keeps_a_request_on_its_solo_output_at_every_weight_tier() {
     for tier in [Dtype::F32, Dtype::BF16, Dtype::I8] {
         assert_batch_invariant(engine(tier, true, true), cfg().vocab, &format!("{tier:?} weights, int8 KV"));
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn exact_decode_keeps_a_request_on_its_solo_output_with_f32_kv() {
     assert_batch_invariant(engine(Dtype::F32, false, true), cfg().vocab, "f32 weights, f32 KV");
 }
 
 /// The same contract at a dense Qwen3 head shape (width 128, a group of 4), where decode runs the fused GQA decode
 /// attention: under the regime every row splits its keys as a single sequence's are, at both KV tiers.
-#[test]
+#[brain_testutil::test]
 fn exact_decode_keeps_a_request_on_its_solo_output_through_the_fused_decode() {
     for kv_int8 in [true, false] {
         let cfg = QwenConfig { n_heads: 8, n_kv_heads: 2, head_dim: 128, ..cfg() };
@@ -151,7 +151,7 @@ fn exact_decode_keeps_a_request_on_its_solo_output_through_the_fused_decode() {
 }
 
 /// A regime the engine cannot make batch-invariant is refused by name, never served approximately.
-#[test]
+#[brain_testutil::test]
 fn exact_decode_is_refused_where_a_row_cannot_be_kept_independent() {
     let mut e = engine(Dtype::F32, true, false);
     e.enable_adapters(AdapterBankConfig::new(2, 4, &LoraSite::ALL)).expect("an adapter bank");
@@ -162,7 +162,7 @@ fn exact_decode_is_refused_where_a_row_cannot_be_kept_independent() {
 
 /// The contract on the real Qwen3-0.6B at each weight tier it serves (fp32 as stored, int8, bf16), int8 KV, the
 /// serving default's prefill chunk. Skipped when the model store does not hold the checkpoint.
-#[test]
+#[brain_testutil::test]
 fn the_real_qwen3_0_6b_keeps_a_request_on_its_solo_output() {
     let Some(dir) = brain_testutil::model_dir("Qwen/Qwen3-0.6B").filter(|d| std::path::Path::new(d).join("config.json").is_file()) else {
         brain_testutil::skip_unavailable("Qwen/Qwen3-0.6B is not in the model store");

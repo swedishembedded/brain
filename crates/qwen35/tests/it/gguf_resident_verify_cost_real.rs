@@ -95,7 +95,7 @@ matrix rather than a growing cache, its memory cost does not depend on the seque
 /// guess. Pooled is the arena open - a device fence at every layer boundary,
 /// which is what a 256-row prefill round wants; unpooled is plain allocation and
 /// a `flush` per layer.
-#[test]
+#[brain_testutil::test]
 fn the_verify_round_cost_ladder() {
     let Some(inst) = load() else { return };
     let prompt = warm_prompt(&inst);
@@ -149,7 +149,7 @@ fn the_verify_round_cost_ladder() {
 /// per-layer drain this milestone removed put the same figure at 2.8x, and it
 // perf-number: measured by this test (command in its module header)
 /// is 3.8x without it.
-#[test]
+#[brain_testutil::test]
 fn an_all_accepted_verify_round_beats_plain_decode_by_a_real_factor() {
     let Some(inst) = load() else { return };
     let prompt = warm_prompt(&inst);
@@ -193,7 +193,7 @@ fn an_all_accepted_verify_round_beats_plain_decode_by_a_real_factor() {
 /// GDN form doing real work at `n = 1` that the recurrence does not, which is a
 /// different change and one that would cost this path its single-tape
 /// losslessness property.
-#[test]
+#[brain_testutil::test]
 fn a_one_row_chunk_round_is_not_slower_than_a_one_row_decode_step() {
     let Some(inst) = load() else { return };
     let prompt = warm_prompt(&inst);

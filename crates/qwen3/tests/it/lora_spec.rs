@@ -99,7 +99,7 @@ fn merge_band() -> f32 {
     brain_testutil::training::step_bound(512) as f32
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_live_adapter_is_the_base_with_the_formula_merged_in() {
     let band = merge_band();
     let lora = live_against_formula(false, ALPHA / RANK as f32, false);
@@ -166,7 +166,7 @@ fn trains_exactly(m: &Qwen, names: &[&str]) -> Result<(), String> {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn gradients_reach_exactly_the_configured_projections_and_nothing_else() {
     for names in [&qwen3::finetune::LORA_TARGETS[..], &["wq", "up"][..]] {
         let cfg = adapted(names, false);
@@ -186,7 +186,7 @@ fn gradients_reach_exactly_the_configured_projections_and_nothing_else() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fresh_adapter_is_the_base_and_its_first_gradient_reaches_only_b() {
     let cfg = adapted(&qwen3::finetune::LORA_TARGETS, false);
     let init = qwen3::init_weights(&cfg, 13);

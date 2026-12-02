@@ -63,7 +63,7 @@ fn adapters(m: &impl Model) -> Vec<(String, Vec<f32>)> {
     names.into_iter().map(|n| (n.clone(), m.read_weight(&n))).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn accumulated_micro_batches_overlap_across_stages_and_train_the_same_adapters() {
     if gpu_disabled() {
         return;

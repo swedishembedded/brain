@@ -9,7 +9,7 @@ use model::block::{rmsnorm_dw_steps, KernelIds, RMSNORM_DW_SPLIT_ROWS, UNREGISTE
 
 const KERNELS: &[(&str, &str)] = &[("rmsnorm_dw", kernels::RMSNORM_DW), ("rmsnorm_dw_part", kernels::RMSNORM_DW_PART), ("rmsnorm_dw_sum", kernels::RMSNORM_DW_SUM)];
 
-#[test]
+#[brain_testutil::test]
 fn the_two_stage_gain_gradient_matches_the_one_stage_kernel() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (dim, rows) = (96u32, RMSNORM_DW_SPLIT_ROWS + 37);

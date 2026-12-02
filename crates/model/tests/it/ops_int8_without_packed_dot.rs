@@ -28,7 +28,7 @@ fn ops() -> Ops {
 }
 
 /// `y = x @ Wᵀ` against the weight the codes decode to, per tier.
-#[test]
+#[brain_testutil::test]
 fn packed_weights_multiply_through_the_tile_decode_where_no_packed_kernel_runs() {
     let (m, n, k) = (5usize, 70usize, 128usize);
     let ops = ops();
@@ -75,7 +75,7 @@ fn packed_weights_multiply_through_the_tile_decode_where_no_packed_kernel_runs()
 /// itself, and holds it at int8 (and a K-quant packed) for one that reads the codes against f32 activations (a frozen
 /// LoRA base, a server holding a checkpoint's K-quants as stored): the uploaded weight is the one the codes decode to
 /// either way.
-#[test]
+#[brain_testutil::test]
 fn an_int8_request_is_held_as_int8_only_where_the_caller_reads_the_codes_by_float_arithmetic() {
     let (n, k) = (4usize, 64usize);
     let mut ops = ops();

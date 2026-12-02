@@ -33,7 +33,7 @@ fn cfg() -> Qwen35Config {
     Qwen35Config { d_model: 512, intermediate_size: 768, ..fp8_resident_cfg() }
 }
 
-#[test]
+#[brain_testutil::test]
 fn gate_and_up_are_one_fp8_weight_that_answers_for_each() {
     let _s = serial();
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
@@ -64,7 +64,7 @@ fn gate_and_up_are_one_fp8_weight_that_answers_for_each() {
     assert_eq!(held, 2 * Weight::bytes_for(Dtype::F8E4M3, cfg.intermediate_size as usize, cfg.d_model as usize));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decode_step_is_one_product_over_the_fused_weight_and_computes_what_the_two_windows_do() {
     let _s = serial();
     if !gpu_core::native_kernels_enabled() {
@@ -87,7 +87,7 @@ fn a_decode_step_is_one_product_over_the_fused_weight_and_computes_what_the_two_
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tuned_choice_for_the_wider_product_keeps_the_logits_within_the_activation_resolution() {
     let _s = serial();
     if !gpu_core::native_kernels_enabled() {

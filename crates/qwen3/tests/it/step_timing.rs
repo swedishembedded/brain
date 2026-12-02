@@ -11,7 +11,7 @@ use std::time::Instant;
 use gpu_core::Backend;
 use qwen3::{Qwen, QwenConfig};
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn step_timing() {
     let Some(d) = std::env::var("QWEN3_DIR").ok() else {

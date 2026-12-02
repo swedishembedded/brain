@@ -31,12 +31,12 @@ fn generate(path: &std::path::Path) {
     reg.run(MODEL, "generate", inv, &mut |_| {}).unwrap_or_else(|e| panic!("generate: {e}"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn generating_keeps_no_host_copy_of_the_head() {
     brain_testutil::run_alone(module_path!(), "host_peak_of_a_generation");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "run alone by generating_keeps_no_host_copy_of_the_head"]
 fn host_peak_of_a_generation() {
     let dir = brain_testutil::Scratch::dir("qwen3-generate-peak");

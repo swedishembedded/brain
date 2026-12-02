@@ -180,7 +180,7 @@ fn dry_run(dataset: &Path) -> brain::Result<brain::DatasetSummary> {
 /// its null-gate control arm run for real, a machine-readable report out,
 /// and - only if the gate promoted - an adapter published under the name the
 /// serving-side watcher looks for.
-#[test]
+#[brain_testutil::test]
 fn a_document_study_writes_a_report_and_publishes_an_adapter_only_on_promote() {
     if skip() {
         return;
@@ -271,7 +271,7 @@ fn a_document_study_writes_a_report_and_publishes_an_adapter_only_on_promote() {
 /// command validates it at the point of entry rather than deep inside a
 /// training run: an unknown field is a loud, named failure before any
 /// training happens, not a silently-ignored key.
-#[test]
+#[brain_testutil::test]
 fn a_malformed_dataset_is_refused_before_any_training_starts() {
     let dir = tmp("bad-dataset");
     let weights = dir.join("base").join("qwen.safetensors");
@@ -293,7 +293,7 @@ fn a_malformed_dataset_is_refused_before_any_training_starts() {
 /// refusal lists the ones that are - so "which architectures can learn a
 /// document today" is answerable from the command itself rather than from
 /// the source.
-#[test]
+#[brain_testutil::test]
 fn an_unregistered_architecture_is_refused_and_names_the_registered_ones() {
     let dir = tmp("unknown-arch");
     let weights = dir.join("base").join("qwen.safetensors");
@@ -318,7 +318,7 @@ fn an_unregistered_architecture_is_refused_and_names_the_registered_ones() {
 /// `--weights` is passed, and nothing besides the dataset file itself is
 /// ever written under `dir` - if this mode touched a checkpoint at all, it
 /// would fail looking for one that was never created.
-#[test]
+#[brain_testutil::test]
 fn a_dry_run_reports_a_well_formed_dataset_ok_without_touching_a_checkpoint() {
     let dir = tmp("dry-run-ok");
     let dataset = dir.join("dataset.json");
@@ -335,7 +335,7 @@ fn a_dry_run_reports_a_well_formed_dataset_ok_without_touching_a_checkpoint() {
 /// below `promote::document::MIN_HELD_OUT_PROBES` (48) is refused by name,
 /// with a non-zero exit. Again no `--weights` is given - a malformed
 /// dataset must be refused before the command would ever look for one.
-#[test]
+#[brain_testutil::test]
 fn a_dry_run_reports_the_specific_failure_and_exits_non_zero_without_touching_a_checkpoint() {
     let dir = tmp("dry-run-bad");
     // Ten triples: below the held-out floor, worded like `triples()` so no
@@ -361,7 +361,7 @@ fn a_dry_run_reports_the_specific_failure_and_exits_non_zero_without_touching_a_
 /// decide whether what it trained replaces what it had, so the promotion
 /// gate's statistics are part of this surface: `brain::promote` resolves
 /// here, and its sign test is the one the study's own gate computes.
-#[test]
+#[brain_testutil::test]
 fn the_promotion_gate_is_reachable_from_the_study_surface() {
     let candidate = [1.0, 1.0, 1.0, 1.0, 1.0, 0.0];
     let baseline = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];

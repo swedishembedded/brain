@@ -64,7 +64,7 @@ fn check(gpu: &Gpu, shape: GqaQkShape, spread: f32) {
     assert_eq!(bits(gpu.read(&k_n, (rows * kvd) as usize)), bits(gpu.read(&k_normed, (rows * kvd) as usize)), "key differs: {ctx}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_front_half_equals_the_split_norm_and_rotation_chain_bit_for_bit() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {

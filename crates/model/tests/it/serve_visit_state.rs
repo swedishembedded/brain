@@ -425,13 +425,13 @@ fn sliced() -> Looped {
     Looped::new(Some(7))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_looped_decoder_passes_the_serving_conformance_suite() {
     conformance::run_all(&Conformance { make: sliced, prefix_reuse: true, prefix_prompt_tokens: 20, load_adapter: None });
 }
 
 /// The same with every K/V row rounded to bf16 where it is stored (the paged planes and the rings).
-#[test]
+#[brain_testutil::test]
 fn the_looped_decoder_passes_the_serving_conformance_suite_over_bf16_kv() {
     conformance::run_all(&Conformance { make: || Looped::on(KvTier::BF16, Some(7)), prefix_reuse: true, prefix_prompt_tokens: 20, load_adapter: None });
 }
@@ -460,7 +460,7 @@ fn served(e: &mut Looped, table: &mut BlockTable, prompt: &[u32], slice: usize, 
 /// exactly the logits one stateless whole-sequence forward gives: each ring of [`WINDOW`] rows and each convolution
 /// state carried every key and input the reference reads, and a state row another sequence used first starts clean.
 /// The rings stay the window's size however long it runs.
-#[test]
+#[brain_testutil::test]
 fn served_logits_equal_the_stateless_whole_sequence_forward() {
     let tokens = sequence(29, 1);
     let (prompt, rest) = tokens.split_at(11);
@@ -487,7 +487,7 @@ fn served_logits_equal_the_stateless_whole_sequence_forward() {
 /// ring and convolution state restored) and serves what a cold run serves; a repeat of the cached prompt computes
 /// nothing and decodes the same as a cold run, twice (the entry survives the sequences that copied its tail block and
 /// wrote past it).
-#[test]
+#[brain_testutil::test]
 fn a_prefix_hit_restores_every_visits_state_exactly() {
     let tokens = sequence(34, 2);
     let (cached, tail) = tokens.split_at(20);
@@ -525,7 +525,7 @@ fn a_prefix_hit_restores_every_visits_state_exactly() {
 /// Spec: a verify of five rows that keeps `kept` of them leaves the sequence where decoding the kept rows alone would:
 /// the verify wrapped every ring (window [`WINDOW`]) and moved every convolution state past what is kept, and the
 /// logits served afterwards, decoded far on, equal the stateless whole-sequence forward at every position.
-#[test]
+#[brain_testutil::test]
 fn a_verify_that_keeps_part_of_its_rows_leaves_every_ring_and_convolution_as_decoding_them() {
     let tokens = sequence(30, 3);
     let (prompt, rest) = tokens.split_at(9);

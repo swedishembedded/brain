@@ -66,7 +66,7 @@ fn fixed_batch(cfg: &Cfg) -> Batch<f32> {
     make_flow_batch(cfg, &x0, &ctx, rows, 0.5, &noise)
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
@@ -96,7 +96,7 @@ fn lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     assert!(base == base_again, "the base weights must not move during LoRA training");
 }
 
-#[test]
+#[brain_testutil::test]
 fn folding_into_the_inference_tensors_equals_applying_to_the_training_weights() {
     let cfg = Cfg::tiny();
     let wc = tiny_wan(&cfg);
@@ -132,7 +132,7 @@ fn folding_into_the_inference_tensors_equals_applying_to_the_training_weights() 
     assert!(broken == before, "a rejected fold must leave every other tensor untouched");
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_adapter_round_trips_through_the_checkpoint_container() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
@@ -211,11 +211,11 @@ fn mean_loss(tcfg: &Cfg, base: &ModelWeights<f32>, adapter: &LoraAdapter, sample
 // `#[ignore]`, not just the model-store gate: this imports an 11GB bf16
 // umT5-XXL checkpoint (22.72GB as the fp32 this crate trains in) on the CPU
 // backend, unlike its siblings in dev_lora_train.rs/finetune_ab.rs, which
-// require an EXTRA opt-in (BRAIN_TEST_DEVICE=gpu or their own #[ignore]) beyond
+// require an EXTRA opt-in (`-- --device gpu` or their own #[ignore]) beyond
 // just having the checkpoint. Without this, any machine holding a Wan
 // checkpoint (a real-weight validation box, a CI profile) gets this test
 // running unattended under a bare `cargo test`/`make test`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow: real-weight G1 gate, 11GB umT5-XXL import on the CPU backend - run via 'make test/slow'"]
 fn a_concept_only_lora_lowers_held_out_concept_loss_more_than_distractor_loss() {
     let Some(paths) = real_paths() else { return };

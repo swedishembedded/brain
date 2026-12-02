@@ -100,7 +100,7 @@ fn ranks(world: usize, sharding: Sharding, tier: StateTier, dtype: CollectiveDty
 /// A run saved at four ranks (state on the cards) resumes at two (state in host memory) and at four from the same
 /// logical master and moments; the restored parameters are the saved master; a save at the new world holds the same
 /// logical tensors; and the two tiers train the same steps to the same parameters within the update's arithmetic.
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_saved_at_one_world_loads_into_another() {
     let dir = scratch("reshard");
     let (four, two) = (dir.join("four"), dir.join("two"));
@@ -129,7 +129,7 @@ fn a_checkpoint_saved_at_one_world_loads_into_another() {
 
 /// bf16 parameters and gradients, on either tier: every rank gathers the same bytes, and they are the master rounded
 /// to bf16.
-#[test]
+#[brain_testutil::test]
 fn bf16_parameters_shard_and_gather_to_the_same_bytes() {
     for tier in [StateTier::Device, StateTier::Host] {
         let dir = scratch(&format!("bf16-{tier:?}"));
@@ -147,7 +147,7 @@ fn bf16_parameters_shard_and_gather_to_the_same_bytes() {
 }
 
 /// A non-finite loss on one rank skips the step on every rank and changes nothing.
-#[test]
+#[brain_testutil::test]
 fn a_non_finite_loss_on_one_rank_skips_the_step_everywhere() {
     let coll = HostCollective::new(2);
     let out: Vec<(StepOutcome, bool)> = std::thread::scope(|s| {
@@ -174,7 +174,7 @@ fn a_non_finite_loss_on_one_rank_skips_the_step_everywhere() {
 }
 
 /// What cannot be sharded is refused by what it lacks.
-#[test]
+#[brain_testutil::test]
 fn sharding_is_refused_by_what_is_missing() {
     let coll = HostCollective::new(1);
     let gpu = gpu_core::testgpu::dev(zero::KERNELS);
@@ -287,7 +287,7 @@ fn fit_error(sharding: Sharding, group: bool, precision: &str) -> String {
 /// Parameter sharding gathers each layer through a layer-streamed window into bf16 slots with bf16 gradient lanes: a
 /// resident precision the sharded build does not run is refused by the rule a plan consults before a model is built,
 /// with what to ask for, not when the build reaches its first layer.
-#[test]
+#[brain_testutil::test]
 fn parameter_sharding_is_admitted_only_with_a_layer_window() {
     let admits = |spec: &str| Sharding::Parameters.admits(&model::TrainPrecision::parse(spec).unwrap());
     assert!(admits("weights=bf16,grad=bf16,window=2").is_ok());
@@ -298,7 +298,7 @@ fn parameter_sharding_is_admitted_only_with_a_layer_window() {
     assert!(admits("moments=host").unwrap_err().contains("weights=bf16"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fit_loop_refuses_a_sharded_run_it_cannot_shard() {
     assert!(fit_error(Sharding::Gradients, false, "").contains("has none"), "no group");
     assert!(fit_error(Sharding::Gradients, true, "").contains("not where a sharded optimizer reaches them"), "no device parameters");
@@ -308,7 +308,7 @@ fn the_fit_loop_refuses_a_sharded_run_it_cannot_shard() {
     assert!(!replicated.contains("sharded training"), "a replicated run is not refused for sharding: {replicated}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prefetched_unit_reaches_the_parameters_when_placed_or_before_its_staging_is_reused() {
     // Parameter sharding gathers the next layer while one computes. Writing the gathered values into the layer's
     // buffers at once would order the computing layer's work (which shares the stream) after that gather; they reach

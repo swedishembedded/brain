@@ -26,7 +26,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 /// rank=3 is coprime with tiny()'s head_dim=8 and d_model=16 (a degenerate
 /// rank equal to head_dim or d_model would hide a whole
 /// shape-transposition bug class).
-#[test]
+#[brain_testutil::test]
 fn lora_adapter_survives_save_and_reload() {
     if skip() {
         return;
@@ -87,7 +87,7 @@ fn lora_adapter_survives_save_and_reload() {
 
 /// A checkpoint saved before this fix (no `lora` key in its config JSON) must
 /// still load as a plain (non-LoRA) model, not error or silently invent ranks.
-#[test]
+#[brain_testutil::test]
 fn checkpoint_without_lora_key_loads_as_plain_model() {
     if skip() {
         return;

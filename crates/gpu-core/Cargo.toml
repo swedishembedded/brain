@@ -178,3 +178,13 @@ harness = false
 [[test]]
 name = "softmax_rows_native"
 harness = false
+
+[[test]]
+name = "perf_floor"
+path = "tests/perf_floor.rs"
+harness = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

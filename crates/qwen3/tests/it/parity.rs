@@ -34,7 +34,7 @@ fn argmax(s: &[f32]) -> usize {
     bi
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_matches_hf_reference() {
     let dir = match std::env::var("QWEN_PARITY_DIR") {
         Ok(d) => d,

@@ -79,7 +79,7 @@ fn run_case(model: &Flux2Model, fixture: &str) {
     assert!(cos >= 0.999, "cosine {cos:.6} < 0.999");
 }
 
-#[test]
+#[brain_testutil::test]
 fn dit_forward_matches_reference() {
     let f_t2i = testdata("flux2/klein-4b/dit.safetensors");
     let f_edit = testdata("flux2/klein-4b/dit_edit.safetensors");
@@ -98,7 +98,7 @@ fn dit_forward_matches_reference() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn position_ids_match_reference_layout() {
     let f_t2i = testdata("flux2/klein-4b/dit.safetensors");
     if !std::path::Path::new(&f_t2i).exists() {

@@ -34,7 +34,7 @@ fn build(cfg: &Qwen35Config, init: &HashMap<String, Vec<f32>>, base: Dtype) -> Q
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), cfg.clone(), 1, T as u32, init, &opts(base))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_dora_adapter_over_a_packed_base_trains_what_an_fp32_build_over_its_decoded_values_does() {
     for base in BASES {
         let cfg = cfg();
@@ -51,7 +51,7 @@ fn a_dora_adapter_over_a_packed_base_trains_what_an_fp32_build_over_its_decoded_
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_dora_adapter_over_a_packed_base_still_overfits_a_fixed_batch() {
     for base in BASES {
         let cfg = cfg();

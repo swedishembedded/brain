@@ -30,7 +30,7 @@ fn read(src: &dyn TensorSource, name: &str) -> Vec<f32> {
     out.unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_folded_source_serves_the_fold_of_the_base_one_tensor_at_a_time() {
     let dir = std::env::temp_dir().join(format!("brain-folded-source-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -98,7 +98,7 @@ fn read_result(dir: &Path, rank: usize) -> Vec<f32> {
     serde_json::from_str(&text).unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn separate_processes_reduce_over_loopback() {
     let dir = scratch("converge");
     let mut plan = JobPlan::new("three-way", 3, free_address());
@@ -123,7 +123,7 @@ fn separate_processes_reduce_over_loopback() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_rank_that_dies_does_not_hang_its_peers() {
     let dir = scratch("dead-rank");
     let mut plan = JobPlan::new("two-way", 2, free_address());
@@ -146,7 +146,7 @@ fn a_rank_that_dies_does_not_hang_its_peers() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_rank_started_with_a_different_plan_is_refused() {
     let dir = scratch("plan-mismatch");
     let mut mine = JobPlan::new("the-job", 2, free_address());
@@ -173,7 +173,7 @@ fn a_rank_started_with_a_different_plan_is_refused() {
 /// turned away at the handshake, before it may announce a rank, and the job
 /// forms and reduces as if it had never connected: it can neither poison the
 /// reduction nor tear the group down.
-#[test]
+#[brain_testutil::test]
 fn a_peer_without_the_job_secret_cannot_join_or_disturb_the_job() {
     let dir = scratch("intruder");
     let mut plan = JobPlan::new("guarded", 2, free_address());
@@ -209,7 +209,7 @@ fn a_peer_without_the_job_secret_cannot_join_or_disturb_the_job() {
 
 /// The rank process. It only runs when the tests above re-execute this binary
 /// with `--ignored --exact rank_process -- <args>`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the distributed job tests"]
 fn rank_process() {
     let args: Vec<String> = std::env::args().collect();

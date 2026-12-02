@@ -48,7 +48,7 @@ fn fit_cfg(seed: u64) -> BasisFit {
     BasisFit { rank: RANK, oversample: 4, seed }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fitted_basis_is_orthonormal_deterministic_exact_and_refuses_what_it_cannot_fit() {
     let mut rng = Lcg::random();
     let samples = 64;
@@ -116,7 +116,7 @@ impl ParamAccess for LoraBuffers {
 
 /// Spec: at equal `Q` the projected gradient is the gradient of `B` in brain's frozen-A LoRA backward, with
 /// `A = Q^T` and scale `alpha / rank = 1`.
-#[test]
+#[brain_testutil::test]
 fn the_projected_gradient_is_the_frozen_a_lora_gradient() {
     let gpu = Gpu::new(adapter_kernels());
     let ops = ops_on(gpu.share());
@@ -156,7 +156,7 @@ fn the_projected_gradient_is_the_frozen_a_lora_gradient() {
 
 /// Spec: a projected tensor holds `[d, rank]`, not `[d, k]`; the backward's peak stays far below one dense
 /// gradient; one projected SGD step lowers the loss and moves the weight by exactly `-eta S Q^T`.
-#[test]
+#[brain_testutil::test]
 fn a_projected_tensor_holds_no_dense_gradient_and_trains() {
     let own = gpu_core::testgpu::private(training_kernel_list());
     let ops = ops_on(own.share());

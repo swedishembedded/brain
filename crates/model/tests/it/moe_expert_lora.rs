@@ -371,7 +371,7 @@ fn assert_factor(label: &str, got: &[f32], prior: &[f32], want: &[f64]) {
 
 /// A frozen MXFP8 (and, where the device has workgroup reductions, NVFP4) bank layer adapted on gate_up and down:
 /// forward, every factor gradient and the input gradient against the f64 oracle.
-#[test]
+#[brain_testutil::test]
 fn stacked_expert_adapters_train_through_a_frozen_bank() {
     let g = device();
     let mut rng = Lcg::random();
@@ -404,7 +404,7 @@ fn stacked_expert_adapters_train_through_a_frozen_bank() {
 
 /// Adapters the layer cannot take: an up adapter over a fused gate/up bank, a rank of 0, gradient buffers for a
 /// projection with no adapter, and adapters beside a dense (trainable) bank.
-#[test]
+#[brain_testutil::test]
 fn adapters_the_layer_cannot_take_are_refused_by_name() {
     let g = device();
     let mut rng = Lcg::random();

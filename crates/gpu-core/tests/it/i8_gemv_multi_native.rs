@@ -134,7 +134,7 @@ fn check(gpu: &Gpu, m: u32, kg: u32, ns: &[u32], seed: u64) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_multi_gemv_is_offered_only_where_it_can_run() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -151,7 +151,7 @@ fn the_multi_gemv_is_offered_only_where_it_can_run() {
     assert!(!Fused::I8GemvMulti.serves(&[1, 1280, 64]), "short params");
 }
 
-#[test]
+#[brain_testutil::test]
 fn byte_identical_to_separate_launches_over_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -169,7 +169,7 @@ fn byte_identical_to_separate_launches_over_shapes() {
 }
 
 /// The groups a real decode layer multiplies together, at the real widths.
-#[test]
+#[brain_testutil::test]
 fn the_real_27b_projection_groups_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -183,7 +183,7 @@ fn the_real_27b_projection_groups_are_byte_identical() {
     check(&gpu, 4, 1280, &[10240, 48, 48, 6144], 34); // a batched step
 }
 
-#[test]
+#[brain_testutil::test]
 fn random_groups_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {

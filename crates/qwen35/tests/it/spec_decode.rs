@@ -152,7 +152,7 @@ fn gdn_state_all(model: &Qwen35) -> Vec<f32> {
 /// tokens exactly, and the good one must cost materially fewer target
 /// forwards. Ports the shape of `qwen3::serve`'s own `spec_decode_matches_
 /// greedy`, which gates the same algorithm on a purely-attention model.
-#[test]
+#[brain_testutil::test]
 fn spec_decode_matches_plain_greedy() {
     let (model, prompt) = fixture(Gpu::new(pipelines()));
     let max_new = 16usize;
@@ -224,7 +224,7 @@ fn spec_decode_matches_plain_greedy() {
 /// proof: the middle assertion fails if the speculative chunk did not really
 /// move the state, which is the only way the round trip could pass for the
 /// wrong reason.
-#[test]
+#[brain_testutil::test]
 fn gdn_snapshot_restores_the_state_a_speculative_chunk_moved() {
     let (model, prompt) = fixture(Gpu::new(pipelines()));
 
@@ -259,7 +259,7 @@ fn gdn_snapshot_restores_the_state_a_speculative_chunk_moved() {
 /// this adds is that an adversarial drafter - one that forces the rollback on
 /// EVERY round - still reproduces plain greedy exactly over a long enough run
 /// for a leaked state to have compounded into a different token.
-#[test]
+#[brain_testutil::test]
 fn adversarial_drafting_still_reproduces_plain_greedy() {
     let (model, prompt) = fixture(Gpu::new(pipelines()));
     let max_new = 24usize;
@@ -284,7 +284,7 @@ fn adversarial_drafting_still_reproduces_plain_greedy() {
 /// neither "everything" nor "nothing". Runs on the CPU backend as well, which
 /// is where a kernel-selection difference between the `n = 1` and `n = k+1`
 /// tapes would show up differently than on wgpu.
-#[test]
+#[brain_testutil::test]
 fn spec_decode_partial_acceptance_matches_greedy_cpu() {
     let (model, prompt) = fixture(Gpu::new_cpu(pipelines()));
     let max_new = 10usize;

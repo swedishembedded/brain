@@ -60,7 +60,7 @@ fn transpose(v: &[f32], n_groups: usize, sub_len: usize) -> Vec<f32> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn search_the_head_permutation_on_a_log_and_dt_bias() {
     let Some(dir) = checkpoint_dir() else {
         brain_testutil::skip("BRAIN_QWEN35_DIR unset");

@@ -98,7 +98,7 @@ fn spans(batch: u32, len: u32) -> Vec<(u32, u32)> {
 /// chunks of 64, whose second span starts k and v at 100 * 8 words.
 const SHAPES: &[(u32, u32)] = &[(42, 42), (100, 64)];
 
-#[test]
+#[brain_testutil::test]
 fn batched_spans_record_only_aligned_bindings_on_the_cpu_backend() {
     let g = Gpu::new_cpu(PIPES);
     for &(len, chunk) in SHAPES {
@@ -108,7 +108,7 @@ fn batched_spans_record_only_aligned_bindings_on_the_cpu_backend() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_batched_span_equals_the_same_span_attended_alone() {
     let g = gpu_core::testgpu::dev(PIPES);
     if !g.caps().workgroup_reductions {

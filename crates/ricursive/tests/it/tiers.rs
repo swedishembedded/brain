@@ -132,7 +132,7 @@ fn uniform(tier: Dtype) -> Option<TierPolicy> {
 /// Spec: a weight tier is executed as its codec defines it. `Weight::round_trip` is the codec's host decode (held
 /// equal to the device's by `model`'s own tests); the f32 engine over those values must give the tiered engine's
 /// logits to accumulation noise.
-#[test]
+#[brain_testutil::test]
 fn each_weight_tier_executes_as_its_codec_decodes() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -153,7 +153,7 @@ fn each_weight_tier_executes_as_its_codec_decodes() {
 /// Spec: what a tier costs. The original f32 weights are the reference; bf16 and f16 keep the next-token
 /// distribution essentially intact, FP8 (a 3-bit mantissa) a little less. The bounds are the measured values
 /// with margin, recorded in the roadmap.
-#[test]
+#[brain_testutil::test]
 fn weight_tiers_keep_the_next_token_distribution_of_the_f32_model() {
     let Some(dir) = tiny_dir() else { return };
     let ids = ids(tiny_config(&dir).vocab_size);
@@ -169,7 +169,7 @@ fn weight_tiers_keep_the_next_token_distribution_of_the_f32_model() {
 
 /// Spec: a tier the device cannot hold is refused by name, with the tier it would have used, and never widened
 /// silently. The CPU JIT has no packed-int8 dot, so int8 is refused here; a device that has it runs it.
-#[test]
+#[brain_testutil::test]
 fn int8_runs_where_the_device_has_the_packed_dot_and_is_refused_by_name_where_it_has_not() {
     let Some(dir) = tiny_dir() else { return };
     let ids = ids(tiny_config(&dir).vocab_size);
@@ -195,7 +195,7 @@ fn int8_runs_where_the_device_has_the_packed_dot_and_is_refused_by_name_where_it
 
 /// Spec: the tier policy comes from the model-agnostic option types: `--weights` and `--kv-cache` are parsed by
 /// `model::policy`, the model declares what it supports, and an unsupported choice is refused naming the model.
-#[test]
+#[brain_testutil::test]
 fn the_engine_takes_its_tiers_from_the_serving_policy_and_refuses_what_it_does_not_declare() {
     let mut policy = model::policy::ServePolicy::default();
     policy.set("--weight-format", "bf16").unwrap();
@@ -248,7 +248,7 @@ fn nvfp4_release(dir: &str, into: &Path, input_scale: f32) -> (String, String) {
 /// rest stays as stored, and the engine's logits are the f32 engine's over the values the NVFP4 tensors decode to
 /// (E2M1 code x E4M3 block scale x f32 `weight_scale_2`). The activations are held in float (W4A16), so the
 /// reference needs no activation quantization.
-#[test]
+#[brain_testutil::test]
 fn a_modelopt_nvfp4_release_loads_as_stored_and_executes_its_dequantization() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -278,7 +278,7 @@ fn a_modelopt_nvfp4_release_loads_as_stored_and_executes_its_dequantization() {
 
 /// Spec: the static activation scales are checked, not ignored: a release whose `input_scale` is not a positive
 /// finite scalar, or that has them for some quantized weights only, is refused by name.
-#[test]
+#[brain_testutil::test]
 fn a_release_with_a_bad_static_activation_scale_is_refused() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -293,7 +293,7 @@ fn a_release_with_a_bad_static_activation_scale_is_refused() {
 
 /// Spec: NVFP4 is held as the release stores it. Asking for it from a checkpoint that does not store it, or
 /// quantizing a stored NVFP4 weight into some other 4-bit format, is an error, not a conversion.
-#[test]
+#[brain_testutil::test]
 fn nvfp4_cannot_be_asked_of_a_checkpoint_that_does_not_store_it() {
     let Some(dir) = tiny_dir() else { return };
     let err = open_engine(&dir, ServeConfig { weights: uniform(Dtype::F4E2M1), ..serve_config(4, 0) }).err().expect("refused");
@@ -305,7 +305,7 @@ fn nvfp4_cannot_be_asked_of_a_checkpoint_that_does_not_store_it() {
 /// Spec: a compact KV cache changes the attention inputs by its rounding and nothing else: decode through
 /// several window wraps and block boundaries stays within a measured distance of the f32 cache, in the rings and
 /// in the global pool. (bf16 truncates the mantissa to 8 bits; int8 and fp8 keep one scale per (token, kv head).)
-#[test]
+#[brain_testutil::test]
 fn compact_kv_tiers_decode_within_a_measured_distance_of_the_f32_cache() {
     let Some(dir) = tiny_dir() else { return };
     let ids = ids(tiny_config(&dir).vocab_size);
@@ -325,7 +325,7 @@ fn compact_kv_tiers_decode_within_a_measured_distance_of_the_f32_cache() {
 
 /// Spec: prefix reuse is exact within a tier: the ring snapshot and the shared blocks are copied as stored (words and
 /// row scales), so a resumed prompt decodes as the same prompt prefilled cold at that tier.
-#[test]
+#[brain_testutil::test]
 fn prefix_reuse_over_a_compact_cache_resumes_to_the_cold_logits() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -367,7 +367,7 @@ fn two_stages() -> StreamPlan {
 /// Spec: a stage split moves the layers, not the numbers: the residual crosses the boundary unchanged (an f32 copy
 /// between two device handles) and block tables, rings and the prefix cache are shared, so a two-stage engine
 /// reproduces the single-stage engine's logits exactly, through prefill, decode and prefix reuse.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_engine_reproduces_the_single_stage_logits() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -403,7 +403,7 @@ fn a_two_stage_engine_reproduces_the_single_stage_logits() {
 
 /// Spec: the D-LSA capture and the scoring pass work across stages (each global layer's queries and keys are read
 /// from the stage that owns it), and a compact cache is refused by name because the capture reads unquantized keys.
-#[test]
+#[brain_testutil::test]
 fn attention_capture_and_scoring_work_across_stages_and_refuse_a_compact_cache() {
     use model::lsa::capture::AttentionCapture;
     let Some(dir) = tiny_dir() else { return };

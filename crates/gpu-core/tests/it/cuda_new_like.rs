@@ -20,7 +20,7 @@ use gpu_core::{devices, Gpu};
 const KERNELS: &[(&str, &str)] = &[("axpy", kernels::AXPY)];
 const OTHER_KERNELS: &[(&str, &str)] = &[("add2", kernels::ADD2)];
 
-#[test]
+#[brain_testutil::test]
 fn a_handle_for_another_kernel_set_stays_on_the_card_it_was_made_from() {
     if gpu_core::testgpu::cards().len() < 2 || devices::cuda_identities().map_or(true, |v| v.len() < 2) {
         brain_testutil::skip_unavailable("needs two CUDA cards");

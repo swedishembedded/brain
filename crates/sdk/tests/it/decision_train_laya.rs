@@ -49,7 +49,7 @@ impl Setup {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_laya_run_writes_the_head_and_a_reference_to_the_backbone_with_its_lineage() {
     let s = Setup::new("train-laya-lineage");
     let run = s.run("out");
@@ -84,7 +84,7 @@ fn a_laya_run_writes_the_head_and_a_reference_to_the_backbone_with_its_lineage()
     assert_eq!(loaded.weights_sha256, weights_identity(&run.out, Backend::Laya).unwrap());
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_same_seed_gives_the_same_weights_and_another_seed_does_not() {
     let s = Setup::new("train-laya-determinism");
     let a = train(&s.run("a"), &mut |_, _| true).unwrap();
@@ -97,7 +97,7 @@ fn the_same_seed_gives_the_same_weights_and_another_seed_does_not() {
     assert_ne!(a.manifest.weights_sha256, c.manifest.weights_sha256);
 }
 
-#[test]
+#[brain_testutil::test]
 fn training_the_trunk_and_training_from_a_trained_directory_are_refused_before_anything_is_written() {
     let s = Setup::new("train-laya-refusals");
     let mut finetune = s.run("x");

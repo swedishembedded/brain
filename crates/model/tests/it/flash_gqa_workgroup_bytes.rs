@@ -21,7 +21,7 @@ fn workgroup_bytes(src: &str) -> u32 {
         .sum()
 }
 
-#[test]
+#[brain_testutil::test]
 fn backward_gate_covers_the_workgroup_memory_the_kernels_declare() {
     let dq = workgroup_bytes(kernels::FLASH_ATTN_CAUSAL_GQA_BWD_DQ);
     let dkv = workgroup_bytes(kernels::FLASH_ATTN_CAUSAL_GQA_BWD_DKV);

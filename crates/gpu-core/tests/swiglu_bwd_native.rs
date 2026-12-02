@@ -45,4 +45,4 @@ fn the_fused_swiglu_backward_matches_the_f64_reference() {
     }
 }
 
-gpu_core::card_tests!(the_fused_swiglu_backward_matches_the_f64_reference,);
+brain_testutil::card_tests!(the_fused_swiglu_backward_matches_the_f64_reference,);

@@ -33,7 +33,7 @@ fn tokens(n: u32, table: u32, seed: u32) -> Vec<u32> {
     (0..n).map(|i| ((i * 37 + seed * 13) % table.max(1)) % table.max(1)).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_compact_scatter_is_bit_identical_to_the_reference() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (kref, kuniq) = (gpu.kernel_index("emb_bwd").unwrap(), gpu.kernel_index("emb_bwd_uniq").unwrap());
@@ -80,7 +80,7 @@ fn the_compact_scatter_is_bit_identical_to_the_reference() {
 
 /// The selector must not reach for the compact kernel when it would do MORE
 /// work than the reference - a caller whose lookups cover the whole table.
-#[test]
+#[brain_testutil::test]
 fn the_selector_keeps_the_reference_when_every_row_is_looked_up() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let ids = block::EmbBwdIds::resolve(&gpu, gpu.kernel_index("emb_bwd").unwrap());
@@ -117,7 +117,7 @@ fn to_bf16_bits(v: f32) -> u16 {
 /// scatters exactly what the reference scatters into an fp32 gradient, and into a bf16 gradient adds each row's f32
 /// sum (ascending token order) to the stored value with one round to nearest even. Rows never looked up keep their
 /// bits in both.
-#[test]
+#[brain_testutil::test]
 fn the_embedding_gradient_op_matches_the_reference_in_f32_and_bf16() {
     use model::ops::{training_kernel_list, uniq_padded, EmbeddingGrad, GradDtype, Ops};
     // The reference kernel beside the training set the op draws on.

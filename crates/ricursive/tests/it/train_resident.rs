@@ -124,7 +124,7 @@ fn fit(m: Ripple, dir: &Path, o: &model::FitOpts) -> (model::FitReport, Ripple) 
 
 /// Spec: the resident run's tensors are the model's: the same names as the f32 build's, every linear and the two tables
 /// among them, none left in the parameter store.
-#[test]
+#[brain_testutil::test]
 fn a_resident_build_trains_every_tensor_of_the_model() {
     let plain = build_plain();
     let resident = build(ResidentValue::Bf16, None, ClipPass::TwoPass);
@@ -139,7 +139,7 @@ fn a_resident_build_trains_every_tensor_of_the_model() {
 
 /// Spec: a bf16 resident gradient is the f32 build's within bf16's tolerance, tensor by tensor (the stored weights are
 /// the master rounded to bf16, so the loss moves in the third digit and the gradients by a few percent).
-#[test]
+#[brain_testutil::test]
 fn the_resident_loss_and_gradients_are_the_f32_builds_within_bf16() {
     let (plain, resident) = (build_plain(), build(ResidentValue::Bf16, None, ClipPass::TwoPass));
     let (x, y): (Vec<u32>, Vec<u32>) = ((0..SEQ).map(|i| (i * 5 + 1) % VOCAB as u32).collect(), (0..SEQ).map(|i| (i * 5 + 6) % VOCAB as u32).collect());
@@ -169,7 +169,7 @@ fn the_resident_loss_and_gradients_are_the_f32_builds_within_bf16() {
 
 /// Spec: through the fit loop the bf16 resident run learns the corpus as the f32 run does: the loss falls to a fraction
 /// of its start and ends near the f32 run's.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_resident_run_learns_as_the_f32_run_does() {
     let dir = scratch("learn");
     write_dataset(&dir);
@@ -186,7 +186,7 @@ fn a_bf16_resident_run_learns_as_the_f32_run_does() {
 /// Spec: layer streaming changes where the weights live, not the arithmetic: after eight steps the layer-streamed run's
 /// losses and master weights equal the resident run's, bit for bit, for windows of one and two layers, with the clip off
 /// and with an active global clip, in bf16 and FP8.
-#[test]
+#[brain_testutil::test]
 fn a_layer_streamed_run_ends_exactly_where_the_resident_run_does() {
     let dir = scratch("equal");
     write_dataset(&dir);
@@ -205,7 +205,7 @@ fn a_layer_streamed_run_ends_exactly_where_the_resident_run_does() {
 }
 
 /// Spec: the device holds the window's layers, not the model, beside the two bf16 tables, which stay resident.
-#[test]
+#[brain_testutil::test]
 fn the_device_holds_the_window_not_the_model() {
     let table = 2 * ResidentValue::Bf16.device_bytes(VOCAB as u64, TrainConfig::tiny().model.hidden_size as u64);
     let layers = |window| build(ResidentValue::Bf16, window, ClipPass::TwoPass).resident_device_weight_bytes().unwrap() - table;
@@ -215,7 +215,7 @@ fn the_device_holds_the_window_not_the_model() {
 
 /// Spec: a run stopped at step 4 and resumed from its state file in a fresh model ends exactly where the uninterrupted
 /// run ends: resident, and layer-streamed.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_run_ends_exactly_where_the_uninterrupted_run_does() {
     let dir = scratch("resume");
     write_dataset(&dir);
@@ -241,7 +241,7 @@ fn a_resumed_run_ends_exactly_where_the_uninterrupted_run_does() {
 }
 
 /// Spec: the single-pass running clip trains the task.
-#[test]
+#[brain_testutil::test]
 fn the_running_clip_learns_the_task() {
     let dir = scratch("running");
     write_dataset(&dir);
@@ -253,7 +253,7 @@ fn the_running_clip_learns_the_task() {
 
 /// Spec: a request the resident build cannot honour is refused by name: an adapter beside the resident state, a
 /// packed tier given beside it, a stage count, and a precision the plain build does not run.
-#[test]
+#[brain_testutil::test]
 fn what_the_resident_build_cannot_honour_is_refused_by_name() {
     let cfg = TrainConfig::tiny();
     let with_lora = cfg.clone().with_lora(model::adapter::device::LoraCfg::new(2, 4.0, ricursive::train::default_targets()));
@@ -295,7 +295,7 @@ const GIB: f64 = (1u64 << 30) as f64;
 /// `ripple.md` records, and holds the relationships it rests on: a layer window bounds the device bytes by the window
 /// and not by the model, the stored bf16 weights are the same bytes on the host whatever the window, and the
 /// activations are the build's own count.
-#[test]
+#[brain_testutil::test]
 fn the_65b_full_fine_tune_placement_on_two_and_four_gh200() {
     use model::Shardable;
     let cfg = ripple_65b();
@@ -391,7 +391,7 @@ fn worst_scaled(a: &[(String, Vec<f32>)], b: &[(String, Vec<f32>)]) -> (f64, Str
 /// the sum of two stages' accumulations, the clip's norm of two partial sums), so the weights agree to float rounding
 /// rather than to the bit: within 1e-5 of the tensor's scale after eight clipped steps, the clip engaging in the same
 /// steps with the same norm, the loss identical to 1e-6.
-#[test]
+#[brain_testutil::test]
 fn two_resident_stages_train_what_one_does() {
     let dir = scratch("stages");
     write_dataset(&dir);
@@ -440,7 +440,7 @@ fn two_resident_stages_train_what_one_does() {
 
 /// Spec: a pipeline of resident stages stopped at step 4 and resumed (every stage's master and state under its own
 /// directory) ends exactly where the uninterrupted pipeline ends.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_pipeline_ends_exactly_where_the_uninterrupted_one_does() {
     let dir = scratch("stages-resume");
     write_dataset(&dir);

@@ -111,7 +111,7 @@ fn loss(out: &[f32], g: &[f32]) -> f32 {
     out.iter().zip(g).map(|(&o, &gi)| o * gi).sum()
 }
 
-#[test]
+#[brain_testutil::test]
 fn bidir_forward_is_deterministic() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let s = Shape { b: 2, h: 2, t: 5, hd: 4 };
@@ -124,7 +124,7 @@ fn bidir_forward_is_deterministic() {
     assert!(a.iter().all(|x| x.is_finite()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn bidir_softmax_rows_sum_to_one() {
     // Directly verify softmax_bidir normalises over the FULL row (non-causal).
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -148,7 +148,7 @@ fn bidir_softmax_rows_sum_to_one() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bidir_backward_matches_finite_differences() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let s = Shape { b: 2, h: 2, t: 4, hd: 3 };

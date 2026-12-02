@@ -267,7 +267,7 @@ fn the_model_shapes_are_bit_identical() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_native_kernel_is_selected_exactly_for_the_shapes_it_serves,
     the_native_kernel_is_bit_identical_to_the_wgsl_tier,
     random_shapes_and_windows_are_bit_identical,

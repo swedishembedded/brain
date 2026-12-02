@@ -95,7 +95,7 @@ fn tiny_q8_dit() -> (flux2::Flux2Config, MmapGguf, String) {
 /// but an operator's explicit fp32 request is never silently ignored. The
 /// returned precision is also what `Pipeline::build_inner` passes to planning
 /// and `Flux2Model::new_from`.
-#[test]
+#[brain_testutil::test]
 fn gguf_effective_precision_is_planned_and_built_as_int8() {
     assert_eq!(
         effective_dit_precision("model.gguf", Precision::F32, false).unwrap(),
@@ -118,7 +118,7 @@ fn gguf_effective_precision_is_planned_and_built_as_int8() {
 /// header byte lengths rather than the config element counts: the production
 /// estimate must describe the source it validated. Rank-1 norms remain F32 in
 /// the source and are separately counted as their f32 device buffers.
-#[test]
+#[brain_testutil::test]
 fn q8_gguf_cost_matches_the_buffers_flux2_keeps_on_device() {
     let (cfg, g, path) = tiny_q8_dit();
     let kept_on_host = [
@@ -175,7 +175,7 @@ fn q8_gguf_cost_matches_the_buffers_flux2_keeps_on_device() {
 /// boundary linears, QK scales and double-stream MLP-down stay f32, and every
 /// other linear is packed at 36 bytes per 32 weights. The architecture-only
 /// price must therefore equal the header price of a fully-Q8_0 file.
-#[test]
+#[brain_testutil::test]
 fn int8_architecture_cost_equals_the_q8_gguf_cost() {
     let (cfg, g, path) = tiny_q8_dit();
     let n_joint = 96;
@@ -188,7 +188,7 @@ fn int8_architecture_cost_equals_the_q8_gguf_cost() {
 /// host-f32 re-quantization path. The header validator must reject it before a
 /// device is chosen, while allowing rank-1 F32 norm scales and the intentional
 /// F32 device exceptions covered above.
-#[test]
+#[brain_testutil::test]
 fn gguf_non_q8_linear_is_rejected_before_placement() {
     let (cfg, g, path) = tiny_dit(Policy::new().min_elems(1).never_quantize(&["single_blocks.0.linear1.weight"]));
     assert_eq!(g.dtype("single_blocks.0.linear1.weight"), Some("F32"));
@@ -205,7 +205,7 @@ fn gguf_non_q8_linear_is_rejected_before_placement() {
 /// placer makes this a hardware-free contract test: legacy fp32 placement
 /// would reject this layout, while the GGUF cost is accepted without falling
 /// back to an ambient device.
-#[test]
+#[brain_testutil::test]
 fn gguf_plan_uses_the_header_cost_and_the_int8_build_precision() {
     struct RecordingPlacer(std::sync::Mutex<Option<Vec<gpu_core::devices::Need>>>);
     impl Placer for RecordingPlacer {
@@ -245,7 +245,7 @@ fn gguf_plan_uses_the_header_cost_and_the_int8_build_precision() {
 /// built in its room - rather than the run being refused. The plan says so
 /// (`TePlacement::before_denoiser`), because the pipeline owes that eviction.
 /// A card with room for both keeps the encoder resident, as before.
-#[test]
+#[brain_testutil::test]
 fn an_encoder_that_cannot_stay_beside_the_denoiser_is_planned_to_go_before_it() {
     /// One card that holds every phase on its own but refuses any plan with
     /// the encoder resident in the denoiser's phase.
@@ -297,7 +297,7 @@ fn an_encoder_that_cannot_stay_beside_the_denoiser_is_planned_to_go_before_it() 
 /// and it must fall out of the architecture, not out of a remembered number.
 ///
 /// The tap layers are [9, 18, 27], so the shard keeps layers [0, 27).
-#[test]
+#[brain_testutil::test]
 fn the_nine_b_text_encoder_needs_int8_to_fit_a_twenty_four_gib_card() {
     let te = qwen3::QwenConfig::qwen3_8b();
     let f32_bytes = te_bytes(&te, 27, 512, false);
@@ -316,7 +316,7 @@ fn the_nine_b_text_encoder_needs_int8_to_fit_a_twenty_four_gib_card() {
 /// that arithmetic in this crate still charged one activation scratch per
 /// layer after qwen3 began sharing one across every layer, and refused a
 /// klein-4B generation on a card with room for it.
-#[test]
+#[brain_testutil::test]
 fn the_text_encoder_charge_is_the_encoder_crates_own_estimate() {
     for te in [qwen3::QwenConfig::qwen3_4b(), qwen3::QwenConfig::qwen3_8b()] {
         for (int8, dt) in [(false, gpu_core::select::Dtype::F32), (true, gpu_core::select::Dtype::I8)] {
@@ -329,7 +329,7 @@ fn the_text_encoder_charge_is_the_encoder_crates_own_estimate() {
 
 /// ...and the 4B pipeline's encoder does fit in f32, so its conditioning is
 /// not silently downgraded to the lossy tier by a rule written for the 9B.
-#[test]
+#[brain_testutil::test]
 fn the_four_b_text_encoder_still_fits_a_card_in_f32() {
     let te = qwen3::QwenConfig::qwen3_4b();
     assert!(gib(te_bytes(&te, 27, 512, false)) < 22.0, "{:.1} GiB", gib(te_bytes(&te, 27, 512, false)));
@@ -343,7 +343,7 @@ fn the_four_b_text_encoder_still_fits_a_card_in_f32() {
 /// `layers`): with no block resident, only the embedding is on the card, and
 /// a cost model that ignored the truncation would still report the whole
 /// stack's weights here.
-#[test]
+#[brain_testutil::test]
 fn truncation_is_visible_to_the_cost_model() {
     let te = qwen3::QwenConfig::qwen3_8b();
     let whole = te_bytes(&te, te.n_layers as usize, 512, false);
@@ -358,7 +358,7 @@ fn truncation_is_visible_to_the_cost_model() {
 /// smaller than f32, and a bigger joint sequence costs more scratch. A cost
 /// model that ignored any of these would place a 9B run as if it were a 4B
 /// one.
-#[test]
+#[brain_testutil::test]
 fn the_dit_cost_follows_the_architecture_and_the_numeric_tier() {
     let (four, nine) = (flux2::Flux2Config::klein_4b(), flux2::Flux2Config::klein_9b());
     let n = 512 + 3072;
@@ -385,7 +385,7 @@ fn the_dit_cost_follows_the_architecture_and_the_numeric_tier() {
 /// claim: what the reservation is made of. On a card that has less than the
 /// graph wants, `vae::tiled` reserves one tile instead - which is that
 /// module's own gate, not this one's.
-#[test]
+#[brain_testutil::test]
 fn the_vae_reservation_covers_a_full_frame_decode() {
     let vc = vae::VaeConfig::flux2();
     // 768x1024 out = 48 x 64 latent tokens - the size that failed.
@@ -418,7 +418,7 @@ fn the_vae_reservation_covers_a_full_frame_decode() {
 /// image that gets decoded. Pricing the decode from the joint ceiling reserved
 /// most of a card for an output that is never produced - and on a busy machine
 /// that turns a placeable run into a refusal.
-#[test]
+#[brain_testutil::test]
 fn references_grow_the_dit_but_not_the_decode() {
     gpu_core::capacity::with_available(Some(vae::tiled::WHOLE_GRAPH_MAX_BYTES), references_grow_the_dit_but_not_the_decode_within);
 }
@@ -466,7 +466,7 @@ fn references_grow_the_dit_but_not_the_decode_within() {
 /// denoiser's PLACE - phase 2, after the eviction), and the text encoder is
 /// declared apart from both - the shape the placement engine relies on to
 /// spread a pipeline over two cards.
-#[test]
+#[brain_testutil::test]
 fn the_declared_shape_is_phased_and_the_encoder_is_apart() {
     let c = flux2::Flux2Config::klein_9b();
     let vc = vae::VaeConfig::flux2();
@@ -496,7 +496,7 @@ fn the_declared_shape_is_phased_and_the_encoder_is_apart() {
 /// placed on the same accelerator, the decode can only be built in the
 /// denoiser's place, so the weights must go first. A Cpu home holds no device
 /// weights, and different cards never needed to take turns.
-#[test]
+#[brain_testutil::test]
 fn the_decode_evicts_the_denoiser_only_when_they_share_a_card() {
     let h = |parts: Vec<(&str, gpu_core::devices::Home)>| {
         gpu_core::devices::Homes::new(parts.into_iter().map(|(n, h)| (n.to_string(), h)).collect())
@@ -519,7 +519,7 @@ fn the_decode_evicts_the_denoiser_only_when_they_share_a_card() {
 /// beats an abort. The int8 products are the shared façade's, which the CPU
 /// backend runs through the float-read tile decode, so the placement it hands
 /// out can execute.
-#[test]
+#[brain_testutil::test]
 fn int8_that_fits_nowhere_falls_back_to_the_host_tier() {
     struct NothingFits;
     impl Placer for NothingFits {

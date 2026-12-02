@@ -8,7 +8,7 @@
 
 use flux2::{position_ids, Flux2Config, Flux2Model, Precision};
 
-#[test]
+#[brain_testutil::test]
 fn tiny_forward_runs_and_is_finite() {
     let cfg = Flux2Config {
         in_channels: 8,
@@ -45,7 +45,7 @@ fn tiny_forward_runs_and_is_finite() {
 /// (txt_len/hidden/mlp multiples of 64): every quantized slab and int8 product
 /// site runs, output is finite and loosely tracks the fp32 forward. On any
 /// device: without the packed-int8 dot the codes are read through the tile decode.
-#[test]
+#[brain_testutil::test]
 fn tiny_forward_int8_runs_and_tracks_fp32() {
     let gpu = gpu_core::testgpu::dev(&flux2::KERNELS);
     let cfg = Flux2Config {
@@ -84,7 +84,7 @@ fn tiny_forward_int8_runs_and_tracks_fp32() {
 }
 
 /// The int8 tiers build a `model::ops::Ops` on the DiT's and the trainer's `Gpu`, which need the whole façade set.
-#[test]
+#[brain_testutil::test]
 fn the_kernel_lists_register_the_whole_ops_facade_set() {
     model::ops::assert_kernel_list_complete(&flux2::KERNELS);
     model::ops::assert_kernel_list_complete(flux2::devgrad::kernel_list());

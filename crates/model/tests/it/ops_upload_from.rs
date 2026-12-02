@@ -38,7 +38,7 @@ fn words(ops_gpu: &gpu_core::Gpu, w: &Weight) -> (Vec<u32>, u32, u32) {
     (out, n, k)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bounded_loader_equals_the_whole_tensor_upload_at_every_tier() {
     let gpu = gpu_core::testgpu::dev(model::ops::kernel_list());
     let ops = Ops::new(gpu.share_or_new(model::ops::kernel_list())).expect("ops");
@@ -56,7 +56,7 @@ fn the_bounded_loader_equals_the_whole_tensor_upload_at_every_tier() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_missing_or_misshapen_tensor_is_refused_by_name() {
     let gpu = gpu_core::testgpu::dev(model::ops::kernel_list());
     let ops = Ops::new(gpu.share_or_new(model::ops::kernel_list())).expect("ops");

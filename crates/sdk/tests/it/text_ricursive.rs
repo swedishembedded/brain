@@ -88,7 +88,7 @@ fn options() -> TextGenerationOptions {
 
 /// Spec: a pipeline over a Ripple directory serves the adapter it is given exactly as the training model's forward
 /// computes it, switches to another adapter and back to the base without reloading, and names what it serves.
-#[test]
+#[brain_testutil::test]
 fn a_ripple_pipeline_serves_an_adapter_and_switches_without_reloading() {
     let dir = pulled_dir("pipeline");
     let (file_a, train_a) = adapter(&dir, "local/tiny-ripple:lab:alpha:v1", 9);

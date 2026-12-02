@@ -36,7 +36,7 @@ fn read(src: &dyn TensorSource, name: &str) -> Vec<f32> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_variant_round_trips_through_a_transformers_directory() {
     for (label, cfg) in variants() {
         let weights = qwen3::init_weights(&cfg, 7);
@@ -62,7 +62,7 @@ fn every_variant_round_trips_through_a_transformers_directory() {
 
 /// A configuration no `transformers` class describes is refused, not
 /// exported under the nearest name.
-#[test]
+#[brain_testutil::test]
 fn an_unrepresentable_configuration_is_refused() {
     let both = QwenConfig { attn_bias: true, ..QwenConfig::tiny() };
     assert!(hf_config(&both, HfDtype::F32).is_err());
@@ -72,7 +72,7 @@ fn an_unrepresentable_configuration_is_refused() {
 
 /// An adapter folded in on the way out gives the checkpoint brain's own fold
 /// gives: the weights it targets carry `(alpha/r)·B·A`, the rest are the base.
-#[test]
+#[brain_testutil::test]
 fn a_folded_adapter_exports_as_the_folded_weights() {
     use model::Model;
     let base_cfg = QwenConfig::tiny();

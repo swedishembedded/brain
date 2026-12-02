@@ -92,7 +92,7 @@ impl Case<'_> {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn tensor_core_block_against_dp4a_block_and_unroll_depths() {
     let gpu = Gpu::new(KERNELS);

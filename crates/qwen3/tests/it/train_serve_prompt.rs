@@ -82,7 +82,7 @@ fn asked_contexts(s: &ChatSample, tok: &QwenBpe, tmpl: &ChatTemplate, thinking: 
     s.answers_as_asked(tmpl, thinking).unwrap().expect("assistant answers").iter().map(|a| a.encode(tok, tmpl).map(|(ids, mask)| context(&ids, &mask)).unwrap()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_answer_is_trained_in_the_context_it_is_served_in() {
     let Some(dir) = brain_testutil::model_dir("Qwen/Qwen3-4B").map(std::path::PathBuf::from).filter(|d| d.join("tokenizer_config.json").is_file()) else {
         brain_testutil::skip("Qwen/Qwen3-4B not in the model store (brain pull Qwen/Qwen3-4B)");

@@ -28,7 +28,7 @@ fn rms(v: &[f32]) -> f32 {
     (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt()
 }
 
-#[test]
+#[brain_testutil::test]
 fn dump_per_layer_residual_digest_position0() {
     let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
         brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");

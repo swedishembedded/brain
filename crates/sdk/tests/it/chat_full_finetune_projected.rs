@@ -83,7 +83,7 @@ fn projected(model: &Path, out: &Path) -> ChatFullFineTune {
         .policy_gradient(config())
 }
 
-#[test]
+#[brain_testutil::test]
 fn projected_gradients_train_the_base_weights_towards_the_rewarded_actions_and_the_report_names_them() {
     let model = chat_model_dir("projected-pg-direction");
     let dataset = rollouts(&model);
@@ -106,7 +106,7 @@ fn projected_gradients_train_the_base_weights_towards_the_rewarded_actions_and_t
 
 /// A projected policy-gradient run cancelled on the step a basis refit is due resumes to the weights an uninterrupted
 /// run writes: the bases and the moments come back with the state, and the resumed run refits where the other did.
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_projected_run_resumes_to_the_uninterrupted_weights() {
     let model = chat_model_dir("projected-pg-resume");
     let dataset = rollouts(&model);
@@ -134,7 +134,7 @@ fn a_cancelled_projected_run_resumes_to_the_uninterrupted_weights() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn what_a_projected_run_cannot_honour_is_refused_by_name() {
     let model = chat_model_dir("projected-refused");
     let dataset = rollouts(&model);

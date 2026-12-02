@@ -78,7 +78,7 @@ fn weights(m: &Ripple) -> Vec<(String, Vec<f32>)> {
 }
 
 /// Spec: AdamW through the fit loop learns the corpus: the loss falls to a fraction of its start.
-#[test]
+#[brain_testutil::test]
 fn a_run_learns_a_tiny_corpus() {
     let dir = scratch("learn");
     write_dataset(&dir);
@@ -98,7 +98,7 @@ fn a_run_learns_a_tiny_corpus() {
 
 /// Spec: a run stopped at step 4 and resumed in a fresh model ends exactly where the uninterrupted run ends: the
 /// last loss and every parameter, bit for bit (the weights and both AdamW moments are in the state file).
-#[test]
+#[brain_testutil::test]
 fn a_resumed_run_ends_exactly_where_the_uninterrupted_run_does() {
     let dir = scratch("resume");
     write_dataset(&dir);

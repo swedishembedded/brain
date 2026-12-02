@@ -127,7 +127,7 @@ fn build(shape: MoeShape, seed: u64) -> Setup {
 /// The compacted path must reproduce the dense-eval-then-mask oracle exactly
 /// (within float tolerance) - the same claim `moe_sparse_parity.rs` already
 /// proves for the naive sparse path, checked here for the compacted one.
-#[test]
+#[brain_testutil::test]
 fn compact_matches_dense_oracle() {
     // rows=20 experts=6 top_k=2: enough rows/expert on average (~6-7) to
     // exercise BOTH pick_gemm branches across the 6 experts (some land under
@@ -184,7 +184,7 @@ fn compact_matches_dense_oracle() {
 /// The compacted path and the existing naive sparse path ([`expert_fwd`])
 /// must agree directly, not just both happen to match the dense oracle
 /// independently.
-#[test]
+#[brain_testutil::test]
 fn compact_matches_naive_sparse() {
     let s = build(MoeShape { rows: 17, d_model: 6, moe_ff: 10, n_experts: 5, top_k: 2 }, 999);
     let (m, d, ff, e) = (s.shape.rows, s.shape.d_model, s.shape.moe_ff, s.shape.n_experts);
@@ -229,7 +229,7 @@ fn compact_matches_naive_sparse() {
 /// `count == 0` early-return path - real at low `rows`/high `n_experts`, and
 /// the one branch the two parity tests above (chosen to route densely) never
 /// hit.
-#[test]
+#[brain_testutil::test]
 fn an_unrouted_expert_still_honours_the_accumulate_contract() {
     let s = build(MoeShape { rows: 4, d_model: 6, moe_ff: 8, n_experts: 16, top_k: 1 }, 7);
     let (m, d, e) = (s.shape.rows, s.shape.d_model, s.shape.n_experts);
@@ -259,7 +259,7 @@ fn an_unrouted_expert_still_honours_the_accumulate_contract() {
 
 /// Mutation-verify: [`CompactExpertScratch`]'s capacity guard must be a real,
 /// load-bearing panic - not dead code that happens to never trigger.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "exceeding scratch capacity")]
 fn undersized_scratch_panics_loudly_rather_than_truncating() {
     let s = build(MoeShape { rows: 20, d_model: 8, moe_ff: 12, n_experts: 2, top_k: 2 }, 55);
@@ -282,7 +282,7 @@ fn expert_weights(s: &Setup) -> Vec<(DeviceBuffer, DeviceBuffer, DeviceBuffer)> 
 /// `expert_fwd_compact`'s per-expert-loop output bit-for-bit (same
 /// arithmetic, same expert iteration order, same IEEE-754 summation order -
 /// only the host/submit granularity differs).
-#[test]
+#[brain_testutil::test]
 fn compact_layer_matches_per_expert_compact_bit_for_bit() {
     let s = build(MoeShape { rows: 17, d_model: 6, moe_ff: 10, n_experts: 5, top_k: 2 }, 999);
     let (m, d, e) = (s.shape.rows, s.shape.d_model, s.shape.n_experts);
@@ -324,7 +324,7 @@ fn compact_layer_matches_per_expert_compact_bit_for_bit() {
 /// names this exact defect: ~6100 submits/forward at GLM-5.2 scale). Swept
 /// across two very different `n_experts` so a result that happened to hold
 /// only by coincidence at one scale would show up as growth at the other.
-#[test]
+#[brain_testutil::test]
 fn compact_layer_submit_count_does_not_scale_with_expert_count() {
     for &n_experts in &[4u32, 32u32] {
         let s = build(MoeShape { rows: 12, d_model: 6, moe_ff: 8, n_experts, top_k: 2 }, 1000 + n_experts as u64);
@@ -353,7 +353,7 @@ fn compact_layer_submit_count_does_not_scale_with_expert_count() {
 /// call contributes NO step at all, unlike the per-expert function's
 /// dedicated hardware-clear fallback) must still leave `acc` correctly
 /// accumulated once every OTHER expert's dispatch runs.
-#[test]
+#[brain_testutil::test]
 fn compact_layer_handles_an_unrouted_expert() {
     let s = build(MoeShape { rows: 4, d_model: 6, moe_ff: 8, n_experts: 16, top_k: 1 }, 7);
     let (m, d, e) = (s.shape.rows, s.shape.d_model, s.shape.n_experts);
@@ -377,7 +377,7 @@ fn compact_layer_handles_an_unrouted_expert() {
 /// Mutation-verify: the layer path's per-expert capacity guard must be a
 /// real, load-bearing panic too, not dropped in translation from the
 /// per-expert function.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "exceeding scratch capacity")]
 fn compact_layer_undersized_scratch_panics_loudly() {
     let s = build(MoeShape { rows: 20, d_model: 8, moe_ff: 12, n_experts: 2, top_k: 2 }, 55);
@@ -390,7 +390,7 @@ fn compact_layer_undersized_scratch_panics_loudly() {
 /// Every expert's region of the shared index list starts on a 64-word (256-byte) boundary, whatever the counts, because
 /// each is bound as a sliced sub-range (`step_sliced` refuses any other offset on every backend). Counts of 1, 3, 0 and
 /// 66 rows put the unpadded starts at 1, 4, 4: none aligned.
-#[test]
+#[brain_testutil::test]
 fn route_rows_regions_start_on_the_binding_grain() {
     let shape = MoeShape { rows: 70, d_model: 4, moe_ff: 4, n_experts: 4, top_k: 1 };
     // Expert 0 gets row 0, expert 1 rows 1..4, expert 3 rows 4..70, expert 2 none.

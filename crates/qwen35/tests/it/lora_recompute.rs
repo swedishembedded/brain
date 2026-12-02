@@ -27,7 +27,7 @@ fn build(cfg: &Qwen35Config, init: &std::collections::HashMap<String, Vec<f32>>,
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), cfg.clone(), 1, T as u32, init, &opts)
 }
 
-#[test]
+#[brain_testutil::test]
 fn recompute_gives_the_same_loss_and_gradients_as_keeping_every_activation() {
     // t = 12 gives the GDN layers 3 chunks of 4: the cross-chunk recurrence is recomputed too.
     let cfg = lora_config();
@@ -43,7 +43,7 @@ fn recompute_gives_the_same_loss_and_gradients_as_keeping_every_activation() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn recompute_keeps_no_per_layer_activations_across_the_forward() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);
@@ -57,7 +57,7 @@ fn recompute_keeps_no_per_layer_activations_across_the_forward() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn recompute_can_be_switched_between_steps() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);
@@ -73,7 +73,7 @@ fn recompute_can_be_switched_between_steps() {
 /// rebuilt when their gradient is taken: loss and gradients are those of the
 /// whole-sequence MLP (the adapter gradients are summed chunk by chunk, so to
 /// rounding rather than bitwise). 5 rows does not divide the 12 tokens.
-#[test]
+#[brain_testutil::test]
 fn a_chunked_mlp_gives_the_loss_and_gradients_of_the_whole_one() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);
@@ -90,7 +90,7 @@ fn a_chunked_mlp_gives_the_loss_and_gradients_of_the_whole_one() {
 /// rebuild needs no `down` product (nothing reads it). The chunked backward
 /// therefore does no more GEMM work than the whole-sequence MLP's, whose
 /// replay runs the MLP forward once.
-#[test]
+#[brain_testutil::test]
 fn a_chunked_mlp_backward_does_no_more_gemm_work_than_the_whole_one() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);

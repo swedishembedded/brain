@@ -41,7 +41,7 @@ fn run_smoke(gpu: Gpu) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_config_chunk_is_smaller_than_t_and_divides_it() {
     let t = Qwen35Config::tiny().block_size;
     let chunk = gdn_chunk_size(t);
@@ -50,12 +50,12 @@ fn tiny_config_chunk_is_smaller_than_t_and_divides_it() {
     assert!(t / chunk >= 2, "must have at least 2 chunks");
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_is_finite_and_deterministic_cpu() {
     run_smoke(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_is_finite_and_deterministic_default_backend() {
     run_smoke(Gpu::new(pipelines()));
 }

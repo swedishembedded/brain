@@ -82,7 +82,7 @@ fn assert_within_bound(name: &str, input: &[f32], got: &[f32], want: &[f32], pai
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_interleaved_rope_kernel_rotates_at_the_callers_theta() {
     let theta = 8.0e6f32;
     let (rows, heads, head_dim, tcols) = (12usize, 2usize, 16usize, MAX_POS + 1);

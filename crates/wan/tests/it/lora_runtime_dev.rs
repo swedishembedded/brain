@@ -182,7 +182,7 @@ impl Fixture {
 /// **The gate.** The INT8 engine's adapted forward must carry the adapter's
 /// own effect, and the folded build must not - measured as each path's
 /// adapted-minus-base output difference against the fp32 reference's.
-#[test]
+#[brain_testutil::test]
 fn an_int8_build_delivers_the_adapter_at_runtime_where_a_fold_loses_it() {
     let fx = fixture(4, 3);
     // A realistic trained-adapter magnitude. `strength` is the inference dial,
@@ -239,7 +239,7 @@ fn an_int8_build_delivers_the_adapter_at_runtime_where_a_fold_loses_it() {
 /// reproduce the unadapted build's output EXACTLY. That is only true if the
 /// base weights were uploaded untouched - which is the property the whole
 /// mechanism rests on, and the one a fold destroys.
-#[test]
+#[brain_testutil::test]
 fn a_zero_strength_correction_reproduces_the_unadapted_int8_build_bit_for_bit() {
     let fx = fixture(4, 3);
     let zero = fx.runtime(0.0);
@@ -255,7 +255,7 @@ fn a_zero_strength_correction_reproduces_the_unadapted_int8_build_bit_for_bit() 
 /// A dense build has no runtime path here - it folds, exactly. Offering it a
 /// runtime correction is a caller bug, and must be refused by name rather than
 /// silently ignored (which would serve base-model video from an adapted run).
-#[test]
+#[brain_testutil::test]
 fn a_dense_build_refuses_a_runtime_correction() {
     let fx = fixture(2, 1);
     let (lf, lh, lw) = fx.cfg.latent;

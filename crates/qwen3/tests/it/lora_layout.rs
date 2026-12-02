@@ -59,7 +59,7 @@ fn machine(free: &[u64]) -> impl Fn(&[Need]) -> Result<Vec<Home>, String> + '_ {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_model_that_fits_one_card_stays_on_it() {
     let cfg = QwenConfig { block_size: 512, ..seven_b() };
     let shards = plan_lora_layout(&cfg, 1, 512, Dtype::BF16, 2, machine(&[40 * GIB, 40 * GIB])).unwrap();
@@ -68,7 +68,7 @@ fn a_model_that_fits_one_card_stays_on_it() {
     assert_eq!(shards[0].gpu_index, 0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_model_too_big_for_one_card_is_cut_into_the_fewest_stages_that_fit() {
     let cfg = seven_b();
     // A bf16 base at 4k tokens is about 25 GiB: not one 20 GiB card, but two.
@@ -80,7 +80,7 @@ fn a_model_too_big_for_one_card_is_cut_into_the_fewest_stages_that_fit() {
     assert_eq!((shards[0].gpu_index, shards[1].gpu_index), (0, 1), "each stage on the card the placer gave it");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_model_no_cards_can_hold_is_refused_by_name() {
     let cfg = seven_b();
     let err = plan_lora_layout(&cfg, 1, 4096, Dtype::BF16, 2, machine(&[8 * GIB, 8 * GIB])).unwrap_err();
@@ -88,14 +88,14 @@ fn a_model_no_cards_can_hold_is_refused_by_name() {
     assert!(err.contains("GiB"), "names the bytes: {err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_machine_with_one_card_does_not_invent_a_pipeline() {
     let cfg = seven_b();
     let err = plan_lora_layout(&cfg, 1, 4096, Dtype::BF16, 1, machine(&[16 * GIB])).unwrap_err();
     assert!(err.contains("1 card"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_machine_that_homes_the_model_on_the_cpu_runs_it_there() {
     let cfg = QwenConfig { block_size: 16, ..QwenConfig::tiny() };
     let shards = plan_lora_layout(&cfg, 1, 16, Dtype::F32, 1, |needs| Ok(vec![Home::Cpu; needs.len()])).unwrap();
@@ -106,7 +106,7 @@ fn a_machine_that_homes_the_model_on_the_cpu_runs_it_there() {
 /// A host with RAM to spare could home the whole model on the CPU, where a
 /// training step takes hours: the placer offers that for the one-stage plan
 /// when no card holds it. A layout that fits the cards is preferred to it.
-#[test]
+#[brain_testutil::test]
 fn a_layout_across_the_cards_is_preferred_to_homing_the_model_on_the_cpu() {
     let cfg = seven_b();
     let cards = machine(&[20 * GIB, 20 * GIB]);
@@ -125,7 +125,7 @@ fn a_layout_across_the_cards_is_preferred_to_homing_the_model_on_the_cpu() {
 /// several GiB heavier than its neighbour and refuses a plan the two cards
 /// can hold together. A bf16 Qwen3-8B at 12288 tokens is 41 GiB over two
 /// 21 GiB cards.
-#[test]
+#[brain_testutil::test]
 fn the_cut_balances_stage_bytes_so_a_long_row_fits_two_cards() {
     let cfg = QwenConfig { lora: Some(qwen3::LoraCfg::attn(16, 32.0)), ..QwenConfig::qwen3_8b() };
     let shards = plan_lora_layout(&cfg, 1, 12_288, Dtype::BF16, 2, machine(&[21 * GIB, 21 * GIB])).expect("41 GiB over two 21 GiB cards");

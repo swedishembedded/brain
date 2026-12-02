@@ -83,6 +83,3 @@ fn a_published_directory_outranks_the_platform_defaults_and_clearing_it_restores
     assert_eq!(default_root(), Some(PathBuf::from("/lib/models")));
     publish_models_dir(None);
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

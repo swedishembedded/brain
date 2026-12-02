@@ -147,7 +147,7 @@ fn scoring_drops_the_prompts_the_engine_had_cached() {
     assert_eq!(engine.prefix_stats().2, 0, "scoring dropped the cached prompt");
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     a_score_is_the_log_softmax_of_the_served_logits,
     an_adapter_slot_scores_the_whole_record_under_the_adapter,
     scoring_drops_the_prompts_the_engine_had_cached

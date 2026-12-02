@@ -84,7 +84,7 @@ fn served_logits(base: &HashMap<String, Vec<f32>>, adapter: VerifiedAdapter, tok
     e.logits(&hidden)
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_rslora_adapter_saved_reloaded_and_served_as_an_overlay_matches_the_training_forward() {
     let cfg = rs_cfg();
     let (base, with_lora) = weights(&cfg);
@@ -118,7 +118,7 @@ fn an_rslora_adapter_saved_reloaded_and_served_as_an_overlay_matches_the_trainin
 /// or LoKr adapter saved by the trainer folds into a plain base
 /// (`AdapterFile::fold_into`) and reloads into a fresh adapter build, each
 /// computing what the live adapter computes.
-#[test]
+#[brain_testutil::test]
 fn ia3_lokr_and_dora_fold_and_reload_on_the_hybrid_model() {
     for kind in [model::adapter::DeviceKind::Ia3, model::adapter::DeviceKind::Lokr, model::adapter::DeviceKind::Dora] {
         let mut lora = lora_cfg(RANK, ALPHA);

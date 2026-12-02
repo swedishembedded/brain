@@ -47,7 +47,7 @@ fn serve_three(e: &mut RicursiveEngine, ps: &[Vec<u32>]) -> (Vec<Vec<f32>>, Vec<
     (hidden, reused, tables)
 }
 
-#[test]
+#[brain_testutil::test]
 fn prompts_that_share_a_prefix_longer_than_the_window_reuse_it_up_to_the_branch_point() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -76,7 +76,7 @@ fn prompts_that_share_a_prefix_longer_than_the_window_reuse_it_up_to_the_branch_
     eprintln!("branch points: worst scaled error {worst:.3e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_hint_files_a_shared_prefix_before_any_prompt_has_diverged() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -99,7 +99,7 @@ fn a_hint_files_a_shared_prefix_before_any_prompt_has_diverged() {
 /// A conversation re-sent each turn: prompt N+1 is prompt N, its reply and a new turn. The cache holds prompt N as it was
 /// filed, so the next turn resumes from it and prefills the reply and the new turn; the reply itself is not cached (the
 /// scheduler hands a decoder only the table when a sequence ends, not the tokens it generated).
-#[test]
+#[brain_testutil::test]
 fn a_resent_history_resumes_from_the_previous_turn_and_equals_a_cold_prefill() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -130,7 +130,7 @@ fn a_resent_history_resumes_from_the_previous_turn_and_equals_a_cold_prefill() {
 }
 
 /// The cache is bounded by its snapshot slots whatever arrives, and gives every block back under pressure.
-#[test]
+#[brain_testutil::test]
 fn branch_snapshots_stay_within_the_slots_and_are_evicted_under_pressure() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -155,7 +155,7 @@ fn branch_snapshots_stay_within_the_slots_and_are_evicted_under_pressure() {
 }
 
 /// The same reuse with the draft model attached: the taps of the shared blocks, and of the copied ones, are the forward's.
-#[test]
+#[brain_testutil::test]
 fn branch_points_carry_the_retained_taps() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -171,7 +171,7 @@ fn branch_points_carry_the_retained_taps() {
 
 /// With latent sparse attention (software adapter): a prompt resumed from a branch point reads the index as the same
 /// prompt cold, whose pages the branch entry shares with the blocks it holds.
-#[test]
+#[brain_testutil::test]
 fn branch_points_with_sparse_attention_equal_a_cold_run() {
     let Some(dir) = tiny_dir() else { return };
     if !crate::lsa::lsa_runs_here() {
@@ -199,7 +199,7 @@ fn branch_points_with_sparse_attention_equal_a_cold_run() {
     drop(tables);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_conformance_suite_passes_with_branch_points() {
     use model::serve::conformance::{self, Conformance};
     if tiny_dir().is_none() {

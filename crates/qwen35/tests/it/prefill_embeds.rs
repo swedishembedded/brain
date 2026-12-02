@@ -80,12 +80,12 @@ fn run(gpu: Gpu) {
     assert!(err < 2e-3, "spliced embedding prefill differs from the spliced training forward by {err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn embedding_prefill_matches_token_prefill_and_the_spliced_forward_cpu() {
     run(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn embedding_prefill_matches_token_prefill_and_the_spliced_forward_default_backend() {
     if brain_testutil::gpu_tests_skipped() {
         return;

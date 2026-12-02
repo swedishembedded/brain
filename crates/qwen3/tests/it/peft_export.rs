@@ -10,7 +10,7 @@
 use model::Model;
 use qwen3::{LoraCfg, Qwen, QwenConfig};
 
-#[test]
+#[brain_testutil::test]
 fn a_peft_export_folds_as_the_adapter_brain_trained() {
     let targets: Vec<String> = ["wq", "wv", "down"].iter().map(|s| s.to_string()).collect();
     // alpha == rank: PEFT keeps alpha in adapter_config.json, not in the
@@ -72,7 +72,7 @@ fn a_peft_export_folds_as_the_adapter_brain_trained() {
 /// Pairs of different rank and scale share one adapter file: each is padded
 /// to the largest rank with its own `alpha / r` folded into `B`, so PEFT's
 /// single `lora_alpha / r` applies every pair's own delta.
-#[test]
+#[brain_testutil::test]
 fn pairs_of_different_rank_and_scale_keep_their_own_delta() {
     use qwen3::export::{PeftAdapter, PeftLora};
     let pair = |module: &str, r: usize, alpha: f32, n_in: usize, n_out: usize| PeftLora {

@@ -100,7 +100,7 @@ fn run(g: &Gpu, ids: &GdnIds, shape: &GdnShape) -> (Vec<f32>, Vec<f32>, usize) {
     (g.read(&out, bhc * cn * dv), g.read(&final_state, bh * dk * dv), n)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fast_kernels_change_the_step_count_and_nothing_else() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         brain_testutil::skip_unavailable("gdn_chunk_fwd_fast: no CUDA device on this box");

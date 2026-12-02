@@ -144,7 +144,7 @@ fn run(g: &Gpu, fast: bool, shape: &GdnShape) -> Run {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fast_training_forward_changes_the_step_count_and_nothing_else() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         eprintln!("gdn_chunk_fwd_train_fast: no CUDA device on this box - nothing to run");

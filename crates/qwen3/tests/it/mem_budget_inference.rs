@@ -75,7 +75,7 @@ fn marker(stdout: &str, name: &str) -> String {
 /// catching the unpooled per-layer activations (~11+ GiB at real GGUF
 /// `block_size`, several GiB even at this preset's smaller `block_size`) and
 /// the unconditionally-allocated backward scratch this regression is about.
-#[test]
+#[brain_testutil::test]
 fn inference_only_build_stays_under_a_generous_device_budget() {
     let out = measure("child_measure_inference_charged_bytes");
     let charged: u64 = marker(&out, "CHARGED").parse().expect("CHARGED must be a byte count");
@@ -94,7 +94,7 @@ fn inference_only_build_stays_under_a_generous_device_budget() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by inference_only_build_stays_under_a_generous_device_budget"]
 fn child_measure_inference_charged_bytes() {
     publish_ceiling();
@@ -116,7 +116,7 @@ fn child_measure_inference_charged_bytes() {
 /// through it, with no way to ask for anything else. `Model::new_inference`
 /// is that way, and this pins that the architecture actually overrides it
 /// rather than inheriting the default that forwards to `new`.
-#[test]
+#[brain_testutil::test]
 fn the_generic_inference_seam_stays_under_the_same_budget() {
     let out = measure("child_measure_trait_inference_charged_bytes");
     let charged: u64 = marker(&out, "CHARGED").parse().expect("CHARGED must be a byte count");
@@ -134,7 +134,7 @@ fn the_generic_inference_seam_stays_under_the_same_budget() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by the_generic_inference_seam_stays_under_the_same_budget"]
 fn child_measure_trait_inference_charged_bytes() {
     publish_ceiling();
@@ -162,7 +162,7 @@ fn child_measure_trait_inference_charged_bytes() {
 /// same weights through the same forward arithmetic must give the same
 /// logits, or every score taken through the cheaper build is about a
 /// different model than the one `new` would have scored.
-#[test]
+#[brain_testutil::test]
 fn the_inference_build_computes_what_the_training_build_computes() {
     use model::Model;
     let cfg = qwen3::QwenConfig::tiny();
@@ -191,7 +191,7 @@ fn the_inference_build_computes_what_the_training_build_computes() {
 /// scratch is allocated through the `Ops` handle, which `Gpu::charged_bytes`
 /// of the model's own handle does not see. Child process: the ledger needs
 /// its ceiling published first.
-#[test]
+#[brain_testutil::test]
 fn int8_inference_layers_share_their_packed_activations() {
     let out = measure("child_measure_per_layer_row_scaled_bytes");
     let i8: u64 = marker(&out, "I8_ROW_SCALED").parse().expect("byte count");
@@ -199,7 +199,7 @@ fn int8_inference_layers_share_their_packed_activations() {
     assert!(i8 <= bf16, "int8 layers hold {i8} row-scaled bytes each, more than the {bf16} of bf16");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by int8_inference_layers_share_their_packed_activations"]
 fn child_measure_per_layer_row_scaled_bytes() {
     publish_ceiling();

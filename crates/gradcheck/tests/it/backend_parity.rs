@@ -26,7 +26,7 @@ fn logits_on(backend: Backend, cfg: &QwenConfig, init: &HashMap<String, Vec<f32>
     })
 }
 
-#[test]
+#[brain_testutil::test]
 fn cpu_gpu_forward_parity() {
     if brain_testutil::gpu_tests_skipped() {
         return;

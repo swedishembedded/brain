@@ -374,7 +374,7 @@ fn the_native_bn_elementwise_passes_are_bit_identical_to_the_reference() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_real_yolov8n_batchnorms_are_exact_on_integer_data,
     the_native_bn_reductions_are_redirected_to_only_on_cuda,
     every_yolov8n_batchnorm_is_within_the_fp32_summation_bound_of_an_f64_oracle,

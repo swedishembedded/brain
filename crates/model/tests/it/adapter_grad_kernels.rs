@@ -43,7 +43,7 @@ fn max_rel(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs())) / scale
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tiled_input_gradient_matches_the_reference_at_adapter_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     for m in [1u32, 6, 12, 64, 130] {
@@ -66,7 +66,7 @@ fn the_tiled_input_gradient_matches_the_reference_at_adapter_shapes() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tiled_weight_gradient_matches_the_reference_at_adapter_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     for m in [1u32, 6, 12, 64, 130] {
@@ -90,7 +90,7 @@ fn the_tiled_weight_gradient_matches_the_reference_at_adapter_shapes() {
 /// The adapter's backward feeds a tiled GEMM with the result of the steps just
 /// before it in the same list (`dmid = scale * dY B`, then `dX += dmid A`): the
 /// tiled kernel must see that result, not an earlier value of the buffer.
-#[test]
+#[brain_testutil::test]
 fn a_tiled_gemm_reads_what_the_steps_before_it_wrote() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (m, k, n, r) = (12u32, 128u32, 40u32, 3u32);

@@ -60,7 +60,7 @@ fn trained(c: &Cfg, steps: u64) -> LoraAdapter {
     ad
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_saved_adapter_reloads_its_factors_and_its_step_count() {
     let c = cfg();
     let path = tmp("roundtrip");
@@ -90,7 +90,7 @@ fn a_saved_adapter_reloads_its_factors_and_its_step_count() {
 
 /// The counter is additive: a checkpoint from before it existed has no `steps`
 /// in its header and must still load, resuming from 0 rather than failing.
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_without_a_step_count_still_loads() {
     let c = cfg();
     let path = tmp("legacy");
@@ -116,7 +116,7 @@ fn a_checkpoint_without_a_step_count_still_loads() {
 /// silently honoured. `load_adapter` takes the rank from the file, so without
 /// this check `--rank 8 --resume` over a rank-16 checkpoint would train rank
 /// 16 and report rank 8.
-#[test]
+#[brain_testutil::test]
 fn resuming_at_a_different_rank_is_refused() {
     let c = cfg();
     let path = tmp("rankguard");
@@ -136,7 +136,7 @@ fn resuming_at_a_different_rank_is_refused() {
 /// loads`'s header shape) must still load as plain LoRA - checked here by
 /// asserting `TargetHp::new`'s (the pre-existing, always-plain-LoRA path's)
 /// own defaults match what an old header falls back to.
-#[test]
+#[brain_testutil::test]
 fn rs_lr_ratio_and_freeze_a_round_trip_through_save_and_load() {
     use model::adapter::TargetHp;
 

@@ -237,7 +237,7 @@ fn run_case(ops: &Ops, label: &'static str, report: &mut Vec<String>) {
     check("dW bf16 (x2 acc)", &w2, &path, true, &unpack_bf16(&g.read(&dw_bf16, O * H / 2), O * H), &twice, report);
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_weight_tier_gives_the_lora_gradients_of_the_decoded_reference() {
     let mut report = Vec::new();
     for label in TIERS {
@@ -249,7 +249,7 @@ fn every_weight_tier_gives_the_lora_gradients_of_the_decoded_reference() {
 /// A tile of rows decodes to exactly the host decode of those rows (f32), and, where the device decodes to
 /// bf16 for the tensor cores, to that value rounded to bf16 (round to nearest even), for every tier and for
 /// a window that does not start at the first row.
-#[test]
+#[brain_testutil::test]
 fn decoded_tiles_equal_the_host_decode_of_their_rows() {
     let (first, count) = (3usize, 9usize);
     for label in TIERS {
@@ -278,7 +278,7 @@ fn decoded_tiles_equal_the_host_decode_of_their_rows() {
 
 /// The default tier of a trained model: tensor-core products wherever the device has them (TF32 for the decoded
 /// tiles, bf16 for bf16/NF4), the fp32 kernels elsewhere. The tolerances follow the path the device took.
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_tier_stays_within_its_stated_tolerances() {
     let mut report = Vec::new();
     for label in TIERS {
@@ -292,7 +292,7 @@ fn the_tensor_core_tier_stays_within_its_stated_tolerances() {
 
 /// Inside a `decoded_weights` scope a quantized weight is decoded for the first product that reads it and
 /// shared by the later ones (forward, rebuild and input gradient of a training layer); the values do not change.
-#[test]
+#[brain_testutil::test]
 fn a_weight_is_decoded_once_per_scope_and_the_products_are_unchanged() {
     let mut ops = ops();
     ops.set_gemm_precision(GemmPrecision::Auto);
@@ -331,7 +331,7 @@ fn a_weight_is_decoded_once_per_scope_and_the_products_are_unchanged() {
 }
 
 /// Decoding a weight in many tiles (a budget of three rows of `k` f32) gives the results of one tile.
-#[test]
+#[brain_testutil::test]
 fn a_small_tile_budget_changes_nothing_but_the_scratch() {
     let mut report = Vec::new();
     for label in ["nf4", "i8", "fp8_e4m3", "q4k", "q6k"] {
@@ -347,7 +347,7 @@ fn a_small_tile_budget_changes_nothing_but_the_scratch() {
 /// decode, equal what the decoded fp32 weight gives - for every tier and whether the weight is decoded in
 /// one tile or in single rows. DoRA's magnitude normalisation reads exactly these two quantities of its
 /// frozen base.
-#[test]
+#[brain_testutil::test]
 fn row_norms_and_projections_through_the_tile_decode_equal_the_decoded_weight_of_every_tier() {
     const N: usize = 24;
     const R: usize = 3;

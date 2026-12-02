@@ -593,7 +593,7 @@ small elementwise kernel read 2.3-3.9 ms a call regardless of its size, against
 Two more instruments that lie on a shared card. `nvidia-smi
 --query-compute-apps` inside a container reports HOST process ids, so it
 cannot attribute device memory to your process at all: confirm the card from
-inside the process (a `gpu_core::card_tests!` binary prints the resolved
+inside the process (a `brain_testutil::card_tests!` binary prints the resolved
 card's PCI bus). And a step that drains between segments cannot be captured
 whole; replay each segment as one program right after it runs
 (`flux2::devgrad::BlockDev::arm_profile`) and sum the per-dispatch minima.

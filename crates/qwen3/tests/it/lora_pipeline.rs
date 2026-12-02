@@ -104,7 +104,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (n(a) * n(b)).max(1e-12)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_pipeline_trains_the_adapters_the_single_card_does() {
     if gpu_disabled() {
         return;
@@ -158,7 +158,7 @@ fn a_pipeline_trains_the_adapters_the_single_card_does() {
 /// after the forward, then per-position loss weights before the backward -
 /// reach the head stage of a pipeline, so a weighted step on two stages is
 /// the single card's: the same log-probabilities, loss and adapter gradients.
-#[test]
+#[brain_testutil::test]
 fn a_weighted_loss_step_on_a_pipeline_is_the_single_cards() {
     if gpu_disabled() {
         return;
@@ -208,7 +208,7 @@ fn a_weighted_loss_step_on_a_pipeline_is_the_single_cards() {
 /// A pipeline run stopped half way and resumed from its state file ends
 /// where the uninterrupted run does: the fused optimiser's moments are part
 /// of the saved state.
-#[test]
+#[brain_testutil::test]
 fn a_pipeline_run_resumes_exactly() {
     if gpu_disabled() {
         return;

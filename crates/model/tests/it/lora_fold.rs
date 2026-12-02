@@ -34,7 +34,7 @@ fn map(entries: &[(&str, Vec<usize>, Vec<f32>)]) -> Tensors {
 
 /// The unfused case every migrated architecture uses: one whole `[out, in]`
 /// tensor per pair, at offset 0.
-#[test]
+#[brain_testutil::test]
 fn a_whole_tensor_placement_adds_scale_times_b_times_a() {
     // B·A = [[1,2,3],[2,4,6]]
     let p = rank1(2, 3, &[1.0, 2.0, 3.0], &[1.0, 2.0]);
@@ -55,7 +55,7 @@ fn a_whole_tensor_placement_adds_scale_times_b_times_a() {
 /// The fused case (`flux2`'s `qkv`/`linear1`/`linear2`): several pairs share
 /// one stored tensor, each owning a rectangle of it. A placement must touch
 /// exactly its own rectangle.
-#[test]
+#[brain_testutil::test]
 fn a_fused_placement_touches_only_its_own_rectangle() {
     // A [6, 2] tensor holding three stacked [2, 2] row blocks.
     let p = rank1(2, 2, &[1.0, 1.0], &[1.0, 1.0]); // B·A = all ones
@@ -73,7 +73,7 @@ fn a_fused_placement_touches_only_its_own_rectangle() {
 
 /// A missing or mis-sized target is a hard error NAMING the tensor, and the
 /// map is left exactly as it was - not half folded.
-#[test]
+#[brain_testutil::test]
 fn a_rejected_fold_names_the_tensor_and_writes_nothing() {
     let p = rank1(2, 3, &[1.0, 2.0, 3.0], &[1.0, 2.0]);
     let q = rank1(2, 3, &[1.0, 1.0, 1.0], &[1.0, 1.0]);
@@ -95,7 +95,7 @@ fn a_rejected_fold_names_the_tensor_and_writes_nothing() {
 /// An empty placement list is a no-op, byte for byte. The zero-adapter case is
 /// the common one (every generation with no LoRA at all), so it has to cost
 /// nothing and change nothing.
-#[test]
+#[brain_testutil::test]
 fn an_empty_placement_list_changes_nothing() {
     let base = map(&[("w", vec![2, 3], vec![10.0; 6])]);
     let mut ts = base.clone();
@@ -160,7 +160,7 @@ fn external(tag: &str, stem: &str, a: &[f32], b: &[f32]) -> brain_testutil::Scra
 /// TWO adapters over the SAME tensor, each at its own strength, folded in a
 /// known order. The result must be `W + s₁·Δ₁ + s₂·Δ₂` exactly: sequential,
 /// additive, and with neither strength touching the other's delta.
-#[test]
+#[brain_testutil::test]
 fn two_adapters_fold_in_order_each_at_its_own_scale() {
     let one = external("stack-1", "img_in", &[1.0, 1.0, 1.0], &[1.0, 1.0]); // Δ₁ = all 1
     let two = external("stack-2", "img_in", &[2.0, 2.0, 2.0], &[1.0, 1.0]); // Δ₂ = all 2
@@ -190,7 +190,7 @@ fn two_adapters_fold_in_order_each_at_its_own_scale() {
 /// Distinct targets stack too, and a file that is not `.safetensors` is
 /// dispatched to the caller's own native loader - the format decision the
 /// shared driver makes on the caller's behalf.
-#[test]
+#[brain_testutil::test]
 fn adapters_over_distinct_tensors_stack_and_native_files_reach_the_callers_loader() {
     let ext = external("distinct-a", "img_in", &[1.0, 1.0, 1.0], &[1.0, 1.0]);
     let mut ts = map(&[
@@ -222,7 +222,7 @@ fn adapters_over_distinct_tensors_stack_and_native_files_reach_the_callers_loade
 
 /// No adapters at all: the map must come back byte-identical, and no loader of
 /// either family may run.
-#[test]
+#[brain_testutil::test]
 fn no_adapters_leaves_the_map_untouched() {
     let base = map(&[("img_in.weight", vec![2, 3], vec![3.5; 6])]);
     let mut ts = base.clone();
@@ -251,7 +251,7 @@ fn no_adapters_leaves_the_map_untouched() {
 /// `alpha = lora_dim` so `alpha/dim == 1`). A file whose stored alpha is a
 /// large sentinel - and real ones are - must therefore be folded at 1.0, not
 /// at the sentinel.
-#[test]
+#[brain_testutil::test]
 fn a_full_factor_lokr_folds_the_kronecker_product_and_ignores_the_stored_alpha() {
     let p = tmp("lokr-full.safetensors");
     write_st(
@@ -291,7 +291,7 @@ fn a_full_factor_lokr_folds_the_kronecker_product_and_ignores_the_stored_alpha()
 /// `W1_a = [[1],[3]]`, `W1_b = [[1,2]]` -> `W1 = [[1,2],[3,6]]`, `dim = 1`.
 /// `W2 = I₂`, `alpha = 2` -> multiplier 2, and
 /// `2·(W1 ⊗ I₂) = [[2,0,4,0],[0,2,0,4],[6,0,12,0],[0,6,0,12]]`.
-#[test]
+#[brain_testutil::test]
 fn a_decomposed_lokr_factor_is_reconstructed_and_scaled_by_alpha_over_dim() {
     let p = tmp("lokr-decomposed.safetensors");
     write_st(
@@ -319,7 +319,7 @@ fn a_decomposed_lokr_factor_is_reconstructed_and_scaled_by_alpha_over_dim() {
 /// A LoRA adapter and a LoKr adapter in the SAME stack. The format decision is
 /// per adapter, not once for the run, so each one folds by its own family's
 /// math at its own strength - and the shared target ends up moved by the sum.
-#[test]
+#[brain_testutil::test]
 fn a_stack_may_mix_lora_and_lokr_adapters() {
     let lora = external("mix-lora", "img_in", &[1.0, 1.0, 1.0, 1.0], &[1.0, 1.0, 1.0, 1.0]); // delta 1 everywhere
     let kr = tmp("mix-lokr.safetensors");
@@ -356,7 +356,7 @@ fn a_stack_may_mix_lora_and_lokr_adapters() {
 /// linears, so a file carrying one is not what we think it is - and folding
 /// the rest of it would produce a plausible image from a partly-applied
 /// adapter.
-#[test]
+#[brain_testutil::test]
 fn an_unimplemented_lokr_key_is_refused_by_name() {
     let p = tmp("lokr-t2.safetensors");
     write_st(
@@ -376,7 +376,7 @@ fn an_unimplemented_lokr_key_is_refused_by_name() {
 /// A stem carrying BOTH families is a file we do not understand, not a merge
 /// opportunity: guessing which one is authoritative would silently halve or
 /// double an adapter's effect.
-#[test]
+#[brain_testutil::test]
 fn a_stem_with_both_lora_and_lokr_keys_is_refused() {
     let p = tmp("lokr-mixed-stem.safetensors");
     write_st(
@@ -396,7 +396,7 @@ fn a_stem_with_both_lora_and_lokr_keys_is_refused() {
 /// The shape a LoKr adapter implies for its target is `W1.rows·W2.rows` by
 /// `W1.cols·W2.cols`, and a mismatch against the base is the wrong-model case
 /// - caught before anything is written, as for LoRA.
-#[test]
+#[brain_testutil::test]
 fn a_lokr_shape_mismatch_fails_before_writing() {
     let p = tmp("lokr-badshape.safetensors");
     write_st(
@@ -415,7 +415,7 @@ fn a_lokr_shape_mismatch_fails_before_writing() {
 /// An adapter key that matches no base tensor is a hard error naming the
 /// tensor AND the architecture that lacks it - never a quiet skip returning
 /// base-model output from a run the caller believes is adapted.
-#[test]
+#[brain_testutil::test]
 fn an_unmatched_external_key_fails_loudly_naming_the_architecture() {
     let p = external("unmatched", "no_such_module", &[1.0, 1.0], &[1.0]);
     let mut ts = map(&[("img_in.weight", vec![2, 3], vec![0.0; 6])]);
@@ -430,7 +430,7 @@ fn an_unmatched_external_key_fails_loudly_naming_the_architecture() {
 /// than per target: the pairs read, scaled by `alpha/r` as PEFT applies them;
 /// a per-target `.alpha` is more specific and wins; a header alpha that is
 /// not a number is refused rather than read as 1.0.
-#[test]
+#[brain_testutil::test]
 fn a_peft_save_with_its_adapter_name_and_a_header_alpha_scales_by_alpha_over_rank() {
     let stem = "transformer_blocks.0.attn.to_q";
     let pair = |dir: &str| {
@@ -465,7 +465,7 @@ fn a_peft_save_with_its_adapter_name_and_a_header_alpha_scales_by_alpha_over_ran
 /// One delta over a tensor that a build splits into row bands (a fused
 /// projection uploaded as two linears) becomes one delta per band, each
 /// claimable on its own and together exactly the whole correction.
-#[test]
+#[brain_testutil::test]
 fn a_whole_tensor_delta_splits_into_row_bands() {
     let (out, inn, r) = (4, 3, 2);
     let a: Vec<f32> = (0..r * inn).map(|i| i as f32 + 1.0).collect();
@@ -493,7 +493,7 @@ fn a_whole_tensor_delta_splits_into_row_bands() {
 /// into its own rows), however the reader asks for it - whole, in chunks or
 /// as a range - and every other tensor exactly as stored. Reading marks the
 /// corrections applied.
-#[test]
+#[brain_testutil::test]
 fn a_base_read_through_a_runtime_lora_has_every_band_folded_in() {
     use checkpoint::TensorSource;
     let (out, inn, r) = (4, 3, 1);
@@ -523,7 +523,7 @@ fn a_base_read_through_a_runtime_lora_has_every_band_folded_in() {
 /// A PEFT-saved adapter wraps every key in `base_model.model.` (fal's
 /// FLUX.2 LoRAs ship that way); ComfyUI strips it, and so does the reader,
 /// so the pair lands on the same base tensor a `diffusion_model.` key does.
-#[test]
+#[brain_testutil::test]
 fn a_peft_wrapped_key_targets_the_same_base_tensor() {
     let p = tmp("peft-wrapped.safetensors");
     write_st(
@@ -540,7 +540,7 @@ fn a_peft_wrapped_key_targets_the_same_base_tensor() {
 /// A tensor a build uploads as COLUMN blocks (a down projection whose input
 /// is two concatenated activations) splits the same way: each column band
 /// corrects its own columns, and together they are the whole correction.
-#[test]
+#[brain_testutil::test]
 fn a_whole_tensor_delta_splits_into_column_bands() {
     let (out, inn, r) = (2, 4, 2);
     let a: Vec<f32> = (0..r * inn).map(|i| i as f32 - 3.0).collect();

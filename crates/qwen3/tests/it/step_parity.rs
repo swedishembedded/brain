@@ -137,12 +137,12 @@ fn weighted_rows_are_trimmed(gemm: GemmPrecision) {
     assert!(trimmed < whole * 3 / 4, "a weighted batch is trimmed to its records: {trimmed} of {whole} tokens");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_weighted_batch_trains_trimmed_as_over_the_whole_block() {
     weighted_rows_are_trimmed(GemmPrecision::Fp32Reference);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "on a card: run with BRAIN_DEVICE=cuda (or another accelerator), the device's own GEMM selection"]
 fn a_weighted_batch_trains_trimmed_as_over_the_whole_block_on_a_card() {
     weighted_rows_are_trimmed(GemmPrecision::Auto);

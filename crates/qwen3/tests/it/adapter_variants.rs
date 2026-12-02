@@ -42,7 +42,7 @@ fn max_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_variant_adapter_folds_and_overlays_to_the_trained_models_logits() {
     folds_and_overlays(variant());
 }
@@ -50,7 +50,7 @@ fn a_variant_adapter_folds_and_overlays_to_the_trained_models_logits() {
 /// Targets with their own rank and alpha are written as one uniform adapter
 /// (padded to the widest rank, each scale folded into B), so fold, overlay and
 /// every other reader agree with the live per-target forward.
-#[test]
+#[brain_testutil::test]
 fn per_target_rank_and_alpha_fold_and_overlay_to_the_trained_models_logits() {
     folds_and_overlays(per_target());
 }
@@ -116,7 +116,7 @@ fn folds_and_overlays(lora: LoraCfg) {
 /// (`AdapterFile::fold_into`), attaches beside the unmodified base through the
 /// shared adapter runtime, and reloads into a fresh adapter build - each giving
 /// the trained model's logits.
-#[test]
+#[brain_testutil::test]
 fn ia3_lokr_and_dora_fold_overlay_and_reload_to_the_trained_models_logits() {
     for kind in [model::adapter::DeviceKind::Ia3, model::adapter::DeviceKind::Lokr, model::adapter::DeviceKind::Dora] {
         let lora = variant_base().with_kind(kind);

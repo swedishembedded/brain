@@ -30,7 +30,7 @@ fn rng(seed: u64) -> impl FnMut() -> f64 {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn host_f32_forward_matches_device_forward() {
     let fc = flux2::Flux2Config {
         in_channels: 4,

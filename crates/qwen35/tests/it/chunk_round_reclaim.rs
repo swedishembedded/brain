@@ -92,13 +92,13 @@ fn replay_matches(pooled: bool) {
     println!("reclaim-ceiling round (pooled={pooled}) completed and matched replay, worst maxabs {err:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child-process helper, driven by the test below under a lowered ceiling"]
 fn unpooled_round_under_a_lowered_ceiling_helper() {
     replay_matches(false);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child-process helper, driven by the test below under a lowered ceiling"]
 fn pooled_round_under_a_lowered_ceiling_helper() {
     replay_matches(true);
@@ -121,7 +121,7 @@ fn child(helper: &str) -> (bool, String) {
 /// Mutation-checked: deleting the `pending_reclaim_bytes` branch from
 /// `run_prefill_chunk_stage`'s layer loop makes the unpooled child die with
 /// "dropped without an intervening poll_wait()".
-#[test]
+#[brain_testutil::test]
 fn a_chunk_round_never_outruns_the_devices_reclaim_ceiling() {
     if gpu_core::testgpu::cards().is_empty() {
         brain_testutil::skip_unavailable("chunk_round_reclaim: needs a real device whose reclaim is deferred");

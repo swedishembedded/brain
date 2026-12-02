@@ -82,7 +82,7 @@ fn tables(n: usize, half: usize) -> (Vec<f64>, Vec<f64>) {
     )
 }
 
-#[test]
+#[brain_testutil::test]
 fn double_block_backward_matches_finite_difference() {
     // 3 txt + 4 img rows, dim 8, 2 heads (hd 4), mlp 10.
     let d = Dims { nt: 3, ni: 4, d: 8, nh: 2, mlp: 10 };
@@ -167,7 +167,7 @@ fn double_block_backward_matches_finite_difference() {
     eprintln!("FLUX.2 double-block backward: gradcheck PASSED (all tensors < 1e-4 rel err)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn single_block_backward_matches_finite_difference() {
     let d = Dims { nt: 3, ni: 4, d: 8, nh: 2, mlp: 10 };
     let (n, dim, hd, mlp) = (d.n(), d.d, d.hd(), d.mlp);

@@ -70,7 +70,7 @@ fn host_windowed_scores(q: &[f32], k: &[f32], t: u32, n_heads: u32, head_dim: u3
 /// slightly different FMA scheduling per kernel, unlike `kt_matches_cross`'s
 /// `== 0.0` bar, which is checking one algebraic identity (a transpose), not
 /// two independently-compiled kernels.
-#[test]
+#[brain_testutil::test]
 fn window_covering_the_whole_span_matches_the_unwindowed_kernel_exactly() {
     let g = dev();
     let (heads, hd, t) = (3u32, 8u32, 7u32);
@@ -127,7 +127,7 @@ fn window_covering_the_whole_span_matches_the_unwindowed_kernel_exactly() {
 /// reads it as 0 probability), and (c) actually DIFFER from the unwindowed
 /// kernel's output - proving the window is load-bearing, mirroring
 /// `gqa_fwd_win.rs`'s mutation check for the causal case.
-#[test]
+#[brain_testutil::test]
 fn window_narrower_than_the_span_matches_host_oracle_and_masks_out_of_window_entries() {
     let g = dev();
     let (heads, hd, t, window) = (2u32, 4u32, 9u32, 2u32);

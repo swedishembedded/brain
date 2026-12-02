@@ -62,7 +62,7 @@ fn fused(g: &Gpu, a: &[f32], bhc: u32, c: u32) -> Vec<f32> {
     g.read(&t, (bhc * c * c) as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_ut_transform_is_bit_identical_to_the_row_loop() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         brain_testutil::skip_unavailable("gdn_ut_fwd: no CUDA device on this box");

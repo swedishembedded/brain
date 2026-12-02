@@ -198,4 +198,4 @@ fn the_encoder_shapes_match() {
     }
 }
 
-gpu_core::card_tests!(the_kernel_is_offered_for_head_dim_128_only, matches_the_oracle_and_the_chain, the_encoder_shapes_match);
+brain_testutil::card_tests!(the_kernel_is_offered_for_head_dim_128_only, matches_the_oracle_and_the_chain, the_encoder_shapes_match);

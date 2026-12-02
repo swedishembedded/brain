@@ -227,14 +227,14 @@ fn run(s: &mut Scheduler<Toy>, load: &Load) -> HashMap<usize, Vec<u32>> {
 
 const STAGGERED: &Load = &[(0, 1, 40, 30), (0, 2, 300, 12), (3, 3, 1200, 8), (5, 4, 17, 40), (9, 5, 700, 20), (9, 6, 90, 6), (30, 7, 2000, 4)];
 
-#[test]
+#[brain_testutil::test]
 fn mixed_iterations_give_the_tokens_separate_passes_give() {
     let (mut mixed, _) = scheduler(true);
     let (mut separate, _) = scheduler(false);
     assert_eq!(run(&mut mixed, STAGGERED), run(&mut separate, STAGGERED));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prompt_that_ends_in_a_mixed_forward_needs_no_head_pass_of_its_own() {
     let (mut s, _) = scheduler(true);
     let heads = s.decoder_mut().admit_heads.clone();
@@ -242,7 +242,7 @@ fn a_prompt_that_ends_in_a_mixed_forward_needs_no_head_pass_of_its_own() {
     assert_eq!(heads.load(std::sync::atomic::Ordering::SeqCst), 0, "a finished prompt's first token was computed outside the forward that finished it");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_default_mixed_forward_is_the_two_separate_passes() {
     let (mut a, _, _) = Toy::new(false);
     let (mut b, _, _) = Toy::new(false);
@@ -262,7 +262,7 @@ fn the_default_mixed_forward_is_the_two_separate_passes() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_forward_is_sized_to_the_latency_target_once_the_step_cost_is_known() {
     let (mut s, log) = scheduler(true);
     // Eight sequences decoding for a long time while long prompts keep arriving.
@@ -284,7 +284,7 @@ fn a_forward_is_sized_to_the_latency_target_once_the_step_cost_is_known() {
     assert!(mixed.iter().any(|&&(d, p)| d + p >= 200), "the slices stayed small: {mixed:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prompt_advances_every_iteration_however_busy_decode_is() {
     let (mut s, log) = scheduler(true);
     // perf-number: synthetic step costs of the test scheduler, not a measurement
@@ -304,7 +304,7 @@ fn a_prompt_advances_every_iteration_however_busy_decode_is() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn with_nothing_decoding_two_prompts_share_the_shared_forward() {
     let (mut s, log) = scheduler(true);
     run(&mut s, &[(0, 1, 3000, 2), (0, 2, 3000, 2)]);
@@ -312,7 +312,7 @@ fn with_nothing_decoding_two_prompts_share_the_shared_forward() {
     assert_eq!(log.forwards[0], (0, LIMITS.max_rows), "{:?}", log.forwards);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_running_sequence_gets_a_token_every_forward() {
     let (mut s, log) = scheduler(true);
     let load = [(0, 1, 8, 60), (4, 2, 2500, 2), (6, 3, 2500, 2)];
@@ -323,7 +323,7 @@ fn a_running_sequence_gets_a_token_every_forward() {
     assert!(decoding.iter().all(|&&(d, _)| d >= 1), "{decoding:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn unasked_a_forward_takes_every_prompt_row_it_has_room_for_beside_the_decode_rows() {
     let (mut toy, log, now) = Toy::new(true);
     toy.asked = false;
@@ -337,7 +337,7 @@ fn unasked_a_forward_takes_every_prompt_row_it_has_room_for_beside_the_decode_ro
     assert!(!full.is_empty(), "no forward with decode rows was filled to {} rows: {:?}", LIMITS.max_rows, log.forwards);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_prompt_with_the_fewest_rows_left_is_read_in_first_and_the_oldest_still_advances() {
     let (mut s, log) = scheduler(true);
     // A long prompt first, then a short one: the short one is complete after two forwards (the oldest's floor first,
@@ -386,7 +386,7 @@ fn mean_service_ms_after(n: usize) -> f64 {
 
 /// The mean the admission policy multiplies the queue length by is the time a request spends being served: a request
 /// that waited behind others is no slower to serve, so queueing must not inflate it.
-#[test]
+#[brain_testutil::test]
 fn mean_service_time_excludes_queue_wait() {
     let alone = mean_service_ms_after(1);
     let queued = mean_service_ms_after(3);

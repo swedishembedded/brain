@@ -21,7 +21,7 @@ fn fixtures() -> PathBuf {
     PathBuf::from(brain_testutil::repo_path("crates/data/tests/fixtures/training-records/v2"))
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_fixture_is_accepted_or_refused_by_the_rule_and_field_its_manifest_names() {
     let root = fixtures();
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("manifest.json")).unwrap()).unwrap();
@@ -51,7 +51,7 @@ fn every_fixture_is_accepted_or_refused_by_the_rule_and_field_its_manifest_names
 
 /// A rollout file's tokens are the fixture tokenizer's: every supervised answer of `chat_rollout.jsonl` carries
 /// `token_ids` that round-trip and one `behavior_logprobs` value per token (the answer and its end-of-turn marker).
-#[test]
+#[brain_testutil::test]
 fn the_rollout_fixture_supervises_the_tokens_its_records_carry() {
     let root = fixtures();
     let check = DatasetCheck { kind: DatasetKind::Chat, thinking: true, pack_answers: false, max_block: 512, list_records: None, truncated: Default::default() };

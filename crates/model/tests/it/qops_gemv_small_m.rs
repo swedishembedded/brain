@@ -81,7 +81,7 @@ fn check(ops: &Ops, w: &Weight, label: &str) {
 /// LM head does).
 const SHAPES: [(usize, usize); 2] = [(37, 512), (4500, 128)];
 
-#[test]
+#[brain_testutil::test]
 fn stored_fp8_and_nvfp4_weights_multiply_few_rows_by_their_own_kernels() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     if !ops.gpu().caps().workgroup_reductions {
@@ -124,7 +124,7 @@ fn check_shapes(ops: &Ops) {
 /// the tile decode writes the whole weight out as f32 and multiplies it by the fp32 kernels at every row count, so the
 /// FP8 GEMV serves every decode row count up to `GEMV_MAX_ROWS`. Capped at two rows there, a four-sequence decode step of
 /// an FP8 checkpoint decoded every weight on every step.
-#[test]
+#[brain_testutil::test]
 fn without_the_tensor_core_tile_product_the_fp8_gemv_serves_every_decode_row_count() {
     let mut ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     if !ops.gpu().caps().workgroup_reductions {

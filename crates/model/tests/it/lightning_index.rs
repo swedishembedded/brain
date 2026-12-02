@@ -62,7 +62,7 @@ fn fq_q<'a>(gm: &'a Golden, key: &dyn Fn(&str) -> String) -> &'a [f32] {
     gm.taps.opt(&key("indexer.fq4_q.out")).unwrap_or_else(|| gm.taps.get(&key("indexer.fq4_q.in")))
 }
 
-#[test]
+#[brain_testutil::test]
 fn indexer_matches_the_deepseek41_goldens() {
     let Some(modes) = goldens() else { return };
     let g = gpu_core::testgpu::dev(&KERNELS);
@@ -179,7 +179,7 @@ fn device_select(g: &Gpu, ids: &IndexIds, sh: &IndexerShape, role: CandidateRole
 
 /// The reuse layers attend with their source's list, and the index keys a re-index layer scores against are its KV
 /// source's: the shared state's answer for every layer equals what the reference attended with.
-#[test]
+#[brain_testutil::test]
 fn reuse_layers_read_their_sources() {
     let Some(modes) = goldens() else { return };
     let roles = roles();

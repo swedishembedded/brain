@@ -53,7 +53,7 @@ const SHAPES: &[(&str, u32, u32, u32, u32, u32, u32)] = &[
     ("wan cross (text ctx)", 12, 128, 4096, 512, 2, 1),
 ];
 
-#[test]
+#[brain_testutil::test]
 fn ktbench() {
     let g = gpu_core::testgpu::dev(PIPES);
     println!("\nbackend: {}", g.kind());
@@ -91,7 +91,7 @@ fn ktbench() {
 /// The sweep covers what the callers actually pass: a fused `[q|k|v]` qkv slab
 /// (`kv_stride = 3*dim`, `k_off = dim`) as well as the compact `k_off = 0`
 /// case, and head widths on both sides of the CPU transpose's tile.
-#[test]
+#[brain_testutil::test]
 fn kt_matches_cross() {
     let g = gpu_core::testgpu::dev(PIPES);
     println!("backend: {}", g.kind());
@@ -146,7 +146,7 @@ fn kt_matches_cross() {
 /// individually correct - so the contract is checked on the whole `ctx`, over a
 /// RAGGED multi-span layout with query chunking, which is what the ViT callers
 /// actually pass.
-#[test]
+#[brain_testutil::test]
 fn chunked_attn_matches_with_and_without_key_minor() {
     use model::vit::{chunked_attn_fwd, VitKernelIds, VitShape, UNREGISTERED};
     let g = gpu_core::testgpu::dev(PIPES);

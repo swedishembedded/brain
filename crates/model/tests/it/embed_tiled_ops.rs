@@ -26,7 +26,7 @@ fn gather(ops: &Ops, table: &Weight, tokens: &[u32], d_model: usize) -> (Vec<u32
     (g.read(&out, tokens.len() * d_model).into_iter().map(f32::to_bits).collect(), steps.len())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_tiled_embedding_gathers_the_rows_the_whole_table_gives() {
     let ops = Ops::new(gpu_core::testgpu::dev(model::ops::kernel_list())).expect("Ops::new");
     let (vocab, d_model) = (300usize, 64usize);

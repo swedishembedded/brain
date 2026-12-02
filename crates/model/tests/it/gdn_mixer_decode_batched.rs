@@ -157,7 +157,7 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn batched_decode_matches_per_sequence_decode() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (nkh, nvh, dk, dv, kw) = (2u32, 4u32, 8u32, 6u32, 4u32);
@@ -224,7 +224,7 @@ fn batched_decode_matches_per_sequence_decode() {
 /// A batch whose state lives as ROWS of a pool - staged by one gather and one
 /// scatter, whatever the batch size - leaves every picked row exactly where a
 /// per-sequence call leaves it, and every other row of the pool untouched.
-#[test]
+#[brain_testutil::test]
 fn pooled_decode_matches_per_sequence_decode_and_spares_the_other_rows() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (nkh, nvh, dk, dv, kw) = (2u32, 4u32, 8u32, 6u32, 4u32);

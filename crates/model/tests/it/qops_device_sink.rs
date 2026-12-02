@@ -64,7 +64,7 @@ fn decoded(ops: &Ops, w: &Weight) -> Vec<f32> {
     g.read(&out, (w.n() * w.k()) as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_tiled_load_becomes_the_resident_tier_of_its_encoding_whatever_the_tiling() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let raw = Lcg::random().vec_scaled(N * K, 0.5);
@@ -107,7 +107,7 @@ fn a_tiled_load_becomes_the_resident_tier_of_its_encoding_whatever_the_tiling() 
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_encoding_without_a_tier_is_refused_not_widened() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let desc = TensorDescriptor::new("moe.expert.weight", vec![N as u64, K as u64], QuantEncoding::ggml(checkpoint::gguf::GgmlType::Q4K));
@@ -121,7 +121,7 @@ fn an_encoding_without_a_tier_is_refused_not_widened() {
 /// The microscaling family (NVFP4, MXFP4, MXFP8 E4M3/E5M2) loads as `Weight::Micro` with its scale BYTES kept as
 /// bytes, and decodes - on the portable kernel and, where the device has the tensor-core path, to bf16 - to exactly
 /// what the checkpoint crate's reference codec decodes the same bytes to, whatever the tiling.
-#[test]
+#[brain_testutil::test]
 fn microscaling_tiers_preserve_their_bytes_and_decode_like_the_reference_codec() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let mut rng = Lcg::random();
@@ -206,7 +206,7 @@ fn microscaling_tiers_preserve_their_bytes_and_decode_like_the_reference_codec()
 /// Streaming the upload (a transfer handle with a bounded pinned staging ring, overlapping the compute stream)
 /// changes WHEN bytes move, never which: every tier loads to the same resident bytes as the plain path, odd tile
 /// cuts included, and the pinned memory the load held never exceeded the budget it leased.
-#[test]
+#[brain_testutil::test]
 fn a_streamed_upload_is_bitwise_the_plain_upload_and_stays_inside_its_pinned_budget() {
     use checkpoint::packed::{MemoryBudget, Pool};
     let plain = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
@@ -247,7 +247,7 @@ fn a_streamed_upload_is_bitwise_the_plain_upload_and_stays_inside_its_pinned_bud
 /// A static per-tensor FP8 scale (the ModelOpt / compressed-tensors `weight_scale` of a W8A8 release) loads as the
 /// FP8 tier: the one scale is held on every tile of the grid, so the resident weight decodes to exactly the stored
 /// codes times that scale, whatever the tiling.
-#[test]
+#[brain_testutil::test]
 fn an_fp8_weight_with_one_tensor_scale_becomes_the_fp8_tier() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let raw = Lcg::random().vec_scaled(N * K, 0.5);

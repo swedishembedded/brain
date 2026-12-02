@@ -57,7 +57,7 @@ fn selection(rng: &mut Lcg, t: u32, top_k: u32, window: u32, sink: u32) -> (Vec<
     (sel, stride)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "benchmark: run by hand on a GPU"]
 fn dense_vs_sparse_prefill_attention() {
     let pipes: &'static [(&str, &str)] = Box::leak(vec![("paged_flash_prefill", kernels::PAGED_FLASH_PREFILL), KERNEL, gqa_kernel(NH / NKV).unwrap()].into_boxed_slice());
@@ -114,7 +114,7 @@ fn dense_vs_sparse_prefill_attention() {
 /// The served default, an int8 KV cache: dense `paged_flash_prefill_i8`
 /// against the packed sparse read (a quarter of the f32 bytes per key), at a
 /// small model's budget.
-#[test]
+#[brain_testutil::test]
 #[ignore = "benchmark: run by hand on a GPU"]
 fn dense_vs_sparse_prefill_attention_int8() {
     let pipes: &'static [(&str, &str)] = Box::leak(vec![("paged_flash_prefill_i8", kernels::PAGED_FLASH_PREFILL_I8), gqa_kernel_kv(NH / NKV, PackedKv::Int8).unwrap(), rows_kernel_kv(NH, NKV, HD, PackedKv::Int8).unwrap()].into_boxed_slice());

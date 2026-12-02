@@ -88,7 +88,6 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f64 {
     a.iter().zip(b).map(|(&x, &y)| (x as f64 - y as f64).abs()).fold(0.0, f64::max)
 }
 
-
 /// The w grid the dumper wrote, and the file-name tag it used.
 const WS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
@@ -342,6 +341,3 @@ fn pooled_matches_tapped() {
     );
     println!("pooled (taps=false) graph is bit-identical to the tapped one");
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

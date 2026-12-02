@@ -36,7 +36,7 @@ fn write_safetensors(path: &std::path::Path, tensors: &[(&str, &str, Vec<usize>,
     std::fs::write(path, out).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn microscaling_checkpoint_tensors_upload_in_their_stored_tier() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let staging = BoundedWorkspace::new(MemoryBudget::new(8 << 20, 0));

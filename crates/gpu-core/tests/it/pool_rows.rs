@@ -32,7 +32,7 @@ fn upload_ids(gpu: &Gpu, ids: &[u32]) -> gpu_core::DeviceBuffer {
 
 /// Pool rows, in an arbitrary order, land in batch order; unpicked rows are not
 /// read into the slab.
-#[test]
+#[brain_testutil::test]
 fn gather_stages_the_picked_rows_in_batch_order() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let mut rng = Lcg::new(random_seed());
@@ -55,7 +55,7 @@ fn gather_stages_the_picked_rows_in_batch_order() {
 
 /// Scatter writes exactly the picked rows and leaves every other row of the pool
 /// as it was; gather after scatter returns what was scattered.
-#[test]
+#[brain_testutil::test]
 fn scatter_writes_only_the_picked_rows() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let mut rng = Lcg::new(random_seed());

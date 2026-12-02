@@ -10,7 +10,7 @@
 use qwen3::slice::Slicing;
 use qwen3::{Qwen, QwenConfig, Shard};
 
-#[test]
+#[brain_testutil::test]
 fn full_width_rotation_preserves_logits_and_rotates_the_residual_stream() {
     // Wider than a read block (512 rows), so the linears writing the stream
     // are accumulated over several blocks.

@@ -25,7 +25,7 @@ fn ids() -> (CrossIds, CrossBwdIds) {
 /// `stride = 3 * 16 = 48` and `d_out = 16` are legal widths for the kernels but not for a sliced binding.
 const MISALIGNED: (u32, u32) = (48, 16);
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "chunked_bidir_bwd: the window starting at row 2 binds d_out at word 2 * 16 = 32")]
 fn backward_refuses_a_width_off_the_binding_grain() {
     let g = dev();

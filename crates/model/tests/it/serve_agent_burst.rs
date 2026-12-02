@@ -212,7 +212,7 @@ fn run_burst(rng: &mut data::rng::Lcg) -> Burst {
     Burst { widths, steps, dry: dec.dry, decoded: dec.decoded, prefill_rows: dec.prefill_rows, admitted_end }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_burst_of_agent_conversations_keeps_the_batch_as_wide_as_the_pool_holds() {
     let mut rng = data::rng::Lcg::random();
     let b = run_burst(&mut rng);

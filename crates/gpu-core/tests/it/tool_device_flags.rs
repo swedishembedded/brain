@@ -21,7 +21,7 @@ use std::time::Duration;
 const CHILD: &str = "tool_device_flags::child_selects_from_no_flags";
 
 /// The child: a single-card tool's selection with no device flags.
-#[test]
+#[brain_testutil::test]
 #[ignore = "run by a_single_card_tool_ignores_the_environment_and_asks_for_a_card in a child process"]
 fn child_selects_from_no_flags() {
     match gpu_core::devices::select_single_device_from_args(&[]) {
@@ -30,7 +30,7 @@ fn child_selects_from_no_flags() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_single_card_tool_ignores_the_environment_and_asks_for_a_card() {
     let cards = gpu_core::devices::gpus().len();
     if cards < 2 {

@@ -32,7 +32,7 @@ fn small_cfg() -> ZImageConfig {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn zimage_dev_matches_reference_golden() {
     let fixture = testdata("golden/zimage/zimage_model.safetensors");
     if !std::path::Path::new(&fixture).exists() {
@@ -50,7 +50,7 @@ fn zimage_dev_matches_reference_golden() {
         }
     }
 
-    // Backend: CPU by default; BRAIN_TEST_DEVICE=gpu validates the reused-scratch +
+    // Backend: CPU by default; `-- --device gpu` validates the reused-scratch +
     // double-buffered residual + register-GEMM path on the GPU (wgpu WAR barriers).
     let dev = if brain_testutil::device::device().is_gpu() { "gpu" } else { "cpu" };
     let dit = ZImageDit::build(small_cfg(), weights, 1, 16, 8, 32, Some(dev));

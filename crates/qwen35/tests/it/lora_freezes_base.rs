@@ -74,7 +74,7 @@ fn run_on(gpu: Gpu, mut cfg: Qwen35Config) {
     assert!(any_lora_changed, "no LoRA adapter weight changed after training steps -- the adapter update is silently a no-op");
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_training_only_updates_adapters_cpu() {
     run(Gpu::new_cpu(pipelines()));
 }
@@ -82,14 +82,14 @@ fn lora_training_only_updates_adapters_cpu() {
 /// `Gpu::new` honours `BRAIN_DEVICE` when set and defaults to the wgpu
 /// backend otherwise -- run both, since a barrier-crossing kernel can
 /// silently misbehave on exactly one backend.
-#[test]
+#[brain_testutil::test]
 fn lora_training_only_updates_adapters_default_backend() {
     run(Gpu::new(pipelines()));
 }
 
 /// The same promise for EdgeRock: the memory's base linears, norms, read gate and admission scorer are frozen too;
 /// only the adapters on its seven read-side linears (beside every other target) move.
-#[test]
+#[brain_testutil::test]
 fn lora_training_only_updates_adapters_on_an_edgerock_memory() {
     let cfg = Qwen35Config::edgerock_tiny();
     let adapters_on_memory = cfg.param_list().iter().filter(|(n, _)| n.contains(".memory.") && n.ends_with(".lora_a")).count();
@@ -97,7 +97,7 @@ fn lora_training_only_updates_adapters_on_an_edgerock_memory() {
     run_on(Gpu::new_cpu(pipelines()), cfg);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lora_config_puts_adapters_on_the_memory_linears_only() {
     let cfg = Qwen35Config::edgerock_tiny();
     let cfg = Qwen35Config { lora: Some(lora_cfg_for(&cfg, 2, 4.0)), ..cfg };

@@ -82,7 +82,7 @@ fn min(v: &[f64]) -> f64 {
     v.iter().copied().fold(f64::INFINITY, f64::min)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement; needs a GPU with room for batch x context rows of K and V"]
 fn fused_decode_against_the_triad_per_layer_at_a_long_context() {
     let context = env_list("BENCH_CONTEXT", &[131_072])[0];

@@ -48,7 +48,7 @@ fn real_geometry() -> Qwen35Config {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_trainer_matches_the_cpu_at_the_published_mixer_geometry() {
     let Ok(cuda) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip("no CUDA device on this box");

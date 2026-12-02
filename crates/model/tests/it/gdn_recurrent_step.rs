@@ -69,7 +69,7 @@ fn ids(g: &Gpu) -> GdnIds {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn gdn_recurrent_step_matches_chunk_fwd_at_chunk_1() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = ids(&g);

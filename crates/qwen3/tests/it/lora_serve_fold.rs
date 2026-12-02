@@ -28,7 +28,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
     dir
 }
 
-#[test]
+#[brain_testutil::test]
 fn decode_only_model_from_folded_tensors_matches_the_live_trained_forward() {
     if skip() {
         return;

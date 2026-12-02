@@ -68,7 +68,7 @@ fn check(m: u32, k: u32, ns: &[u32], dtypes: &[Dtype], seed: u64) -> usize {
     pushed
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_int8_group_is_one_step_on_cuda_and_bit_identical_everywhere() {
     let gpu = gpu_core::testgpu::dev(model::ops::kernel_list());
     let cuda = is_cuda(&gpu) && gpu.caps().numeric.int8_dot;
@@ -82,7 +82,7 @@ fn an_int8_group_is_one_step_on_cuda_and_bit_identical_everywhere() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_q4_group_is_one_step_on_cuda_and_bit_identical_everywhere() {
     let gpu = gpu_core::testgpu::dev(model::ops::kernel_list());
     let cuda = is_cuda(&gpu) && gpu.caps().numeric.int8_dot;
@@ -96,7 +96,7 @@ fn a_q4_group_is_one_step_on_cuda_and_bit_identical_everywhere() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_group_that_cannot_merge_is_the_separate_matmuls() {
     let gpu = gpu_core::testgpu::dev(model::ops::kernel_list());
     let cuda = is_cuda(&gpu) && gpu.caps().numeric.int8_dot;
@@ -115,7 +115,7 @@ fn a_group_that_cannot_merge_is_the_separate_matmuls() {
 /// A pair of thin dense bf16 projections at a decode step's rows (a Gated DeltaNet layer's two gates over 2 to 16 sequences) is ONE
 /// launch where the device runs block clusters, and each output is the separate product's to the order of the f32 sum: both round
 /// the activation to bf16 and multiply it by the same bf16 weight, so they differ only by the accumulation order.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_pair_at_decode_rows_is_one_launch_and_agrees_with_the_separate_products() {
     let gpu = gpu_core::testgpu::dev(model::ops::kernel_list());
     let cuda = is_cuda(&gpu) && gpu.has_fused(gpu_core::Fused::Bf16GemvSplitK);

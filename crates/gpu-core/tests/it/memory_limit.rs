@@ -58,7 +58,7 @@ fn marker(stdout: &str, name: &str) -> String {
 }
 
 /// An allocation past the ceiling is refused, and the refusal names the flag.
-#[test]
+#[brain_testutil::test]
 fn an_allocation_over_the_ceiling_is_refused_cleanly() {
     let out = child("ceiling_denies_an_oversized_allocation", &[]);
     assert_eq!(marker(&out, "SMALL_OK"), "true");
@@ -68,7 +68,7 @@ fn an_allocation_over_the_ceiling_is_refused_cleanly() {
 
 /// The regression gate: a generous ceiling must not perturb a single bit of a
 /// real computation, nor the number of allocations it takes to get there.
-#[test]
+#[brain_testutil::test]
 fn a_generous_ceiling_is_bit_identical_to_no_ceiling() {
     let free = child("compute_and_print_a_digest_without_a_ceiling", &[]);
     let limited = child("compute_and_print_a_digest_under_a_generous_ceiling", &[]);
@@ -80,7 +80,7 @@ fn a_generous_ceiling_is_bit_identical_to_no_ceiling() {
 
 /// With no ceiling set, no authority is built, nothing is probed and nothing
 /// is charged - the path is exactly what it was before this feature existed.
-#[test]
+#[brain_testutil::test]
 fn no_ceiling_set_is_a_true_no_op() {
     let out = child("report_the_unset_state", &[]);
     assert_eq!(marker(&out, "ENFORCING"), "false");
@@ -96,7 +96,7 @@ fn no_ceiling_set_is_a_true_no_op() {
 /// stored table and 2.6 GiB on the next, and under a real ceiling the cold
 /// start was refused memory it never held. A fresh cache directory makes this
 /// start the cold one.
-#[test]
+#[brain_testutil::test]
 fn a_measured_kernel_choice_leaves_no_charge_on_its_handle() {
     let cache = std::env::temp_dir().join(format!("brain-memory-limit-tune-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&cache);
@@ -113,7 +113,7 @@ fn a_measured_kernel_choice_leaves_no_charge_on_its_handle() {
 
 // ---- child helpers (run only as subprocesses of the tests above) -----------
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by an_allocation_over_the_ceiling_is_refused_cleanly"]
 fn ceiling_denies_an_oversized_allocation() {
     publish_ceiling(None, Some(64 << 20));
@@ -135,13 +135,13 @@ fn ceiling_denies_an_oversized_allocation() {
 
 /// A real multi-kernel computation over many allocations, reduced to one
 /// digest so the parent can compare two processes bit-for-bit.
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_generous_ceiling_is_bit_identical_to_no_ceiling"]
 fn compute_and_print_a_digest_without_a_ceiling() {
     print_a_digest();
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_generous_ceiling_is_bit_identical_to_no_ceiling"]
 fn compute_and_print_a_digest_under_a_generous_ceiling() {
     publish_ceiling(Some(64 << 30), Some(64 << 30));
@@ -179,7 +179,7 @@ fn print_a_digest() {
     println!("CHARGED={}", gpu.charged_bytes());
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by no_ceiling_set_is_a_true_no_op"]
 fn report_the_unset_state() {
     let gpu = gpu_core::Gpu::new_cpu(KERNELS);
@@ -189,7 +189,7 @@ fn report_the_unset_state() {
     println!("CHARGED={}", gpu.charged_bytes());
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_measured_kernel_choice_leaves_no_charge_on_its_handle"]
 fn build_a_tuned_handle() {
     publish_ceiling(Some(64 << 30), Some(64 << 30));

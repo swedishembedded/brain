@@ -18,7 +18,7 @@ fn values(n: usize, seed: u64, spread: f32) -> Vec<f32> {
     (0..n).map(|i| if i % 97 == 0 { 0.0 } else { ((r.next_u32() % 20001) as f32 / 10000.0 - 1.0) * spread }).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bf16_norm_writes_the_cast_of_the_fp32_norm_bit_for_bit() {
     let Ok(gpu) = Gpu::try_new_cuda(&[]) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");

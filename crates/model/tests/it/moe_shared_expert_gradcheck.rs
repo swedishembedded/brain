@@ -300,14 +300,14 @@ fn check(m: SharedExpertCheck) {
 }
 
 /// The arm `crates/glm` uses (and now dispatches through this function).
-#[test]
+#[brain_testutil::test]
 fn shared_expert_bwd_unweighted_matches_finite_differences() {
     run_case(false, 0x5E01);
 }
 
 /// The arm Qwen3-Omni's Talker / Qwen3.5-35B-A3B use - `scale_row` +
 /// `row_dot` + `sigmoid_bwd` on top of the same dense SwiGLU backward.
-#[test]
+#[brain_testutil::test]
 fn shared_expert_bwd_sigmoid_gated_matches_finite_differences() {
     run_case(true, 0x5E02);
 }
@@ -315,7 +315,7 @@ fn shared_expert_bwd_sigmoid_gated_matches_finite_differences() {
 /// DeepSeek-V4's clamped SwiGLU through the shared expert (`shared_expert_{fwd,bwd}_glu`), both arms. The seed is
 /// searched (deterministically) until the pre-activations sit on both sides of the limit without any within the
 /// finite-difference step of it, where the central difference would straddle the kink.
-#[test]
+#[brain_testutil::test]
 fn shared_expert_clamped_swiglu_matches_finite_differences() {
     const LIMIT: f32 = 0.4;
     for gated in [false, true] {

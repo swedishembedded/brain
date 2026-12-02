@@ -34,7 +34,7 @@ fn logits(rng: &mut Lcg, n: usize) -> Vec<f32> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cooperative_router_reproduces_the_reference_bits() {
     let gpu = gpu_core::testgpu::dev(kernels());
     let Some(twin) = gpu.kernel_index("router_gate_sigmoid_rows") else {

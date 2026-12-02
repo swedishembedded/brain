@@ -276,7 +276,7 @@ fn the_packed_kernel_matches_the_f64_oracle() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_native_kernels_serve_head_dim_64,
     the_bias_kernel_matches_the_f64_oracle,
     the_served_sam_shapes_match,

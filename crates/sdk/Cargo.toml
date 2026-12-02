@@ -299,3 +299,8 @@ sha2.workspace = true
 [[example]]
 name = "chat_finetune"
 required-features = ["study"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

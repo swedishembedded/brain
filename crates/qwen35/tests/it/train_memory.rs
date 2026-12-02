@@ -48,7 +48,7 @@ fn charged(cfg: &Qwen35Config, t: u32, base: Dtype) -> u64 {
     m.gpu.charged_bytes()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_training_build_keeps_no_per_token_decode_cache"]
 fn child_charged_bytes_at_two_lengths() {
     publish_ceiling();
@@ -61,7 +61,7 @@ fn child_charged_bytes_at_two_lengths() {
 /// KV cache a decode step reads (2 planes x kv_dim x 4 B per token per GQA
 /// layer). The per-token slope of what the build requests is bounded by the
 /// buffers a training step does need.
-#[test]
+#[brain_testutil::test]
 fn a_training_build_keeps_no_per_token_decode_cache() {
     let m = measure_in_child!(child_charged_bytes_at_two_lengths);
     let per_token = (m["long"] - m["short"]) / 256;
@@ -75,7 +75,7 @@ fn a_training_build_keeps_no_per_token_decode_cache() {
     assert!(per_token <= needed + kv / 2, "{per_token} B/token requested, {needed} needed by training; the decode KV cache would add {kv}");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_training_build_keeps_no_recurrent_decode_state"]
 fn child_charged_bytes_wide_gdn() {
     publish_ceiling();
@@ -88,7 +88,7 @@ fn child_charged_bytes_wide_gdn() {
 }
 
 /// The GDN recurrent state and conv history are decode-only too.
-#[test]
+#[brain_testutil::test]
 fn a_training_build_keeps_no_recurrent_decode_state() {
     let m = measure_in_child!(child_charged_bytes_wide_gdn);
     let (charged, params, state) = (m["charged"], m["params"], m["state"]);

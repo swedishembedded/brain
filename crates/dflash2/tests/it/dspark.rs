@@ -122,7 +122,7 @@ fn noise(fx: &Fixture, m: &Dflash2, prefix: &str) -> Vec<f32> {
     m.learned_noise(&gather(fx.gold.get("embed"), fx.cfg.d_model as usize, &anchor)).expect("a DSpark draft learned its mask rows")
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_round_and_a_grown_context_match_the_reference() {
     let Some(fx) = tiny() else { return };
     let m = load(&fx, 3, 32);
@@ -142,7 +142,7 @@ fn one_round_and_a_grown_context_match_the_reference() {
     check(&fx, &m, "b.", &out[0], &trace, 0, TOLERANCE);
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_sequences_in_one_forward_are_each_what_they_are_alone() {
     let Some(fx) = tiny() else { return };
     let m = load(&fx, 3, 32);
@@ -180,7 +180,7 @@ impl TapRows for Target<'_> {
 
 /// The serving drafter: a sequence of 17 committed positions whose anchor is the golden's proposes the golden's path,
 /// cut to what the scheduler asks for.
-#[test]
+#[brain_testutil::test]
 fn the_drafter_proposes_the_reference_path() {
     let Some(fx) = tiny() else { return };
     let m = load(&fx, 2, 32);
@@ -199,7 +199,7 @@ fn the_drafter_proposes_the_reference_path() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_released_drafter_matches_the_reference_over_real_target_features() {
     let golden = brain_testutil::testdata(&format!("{REAL}/golden.safetensors"));
     let Some(dir) = brain_testutil::model_dir(MODEL).filter(|d| std::path::Path::new(d).join("mtp.safetensors").is_file()) else {

@@ -36,7 +36,7 @@ fn lerp64(a: f32, b: f32, lam: f32) -> f64 {
     f64::from(a) + s * (f64::from(b) - f64::from(a))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_lerp_forward_and_all_three_gradients_match_finite_differences() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let (rows, cols) = (5usize, 7usize);
@@ -86,7 +86,7 @@ fn the_lerp_forward_and_all_three_gradients_match_finite_differences() {
     assert!((got_lam - fd_lam).abs() < 1e-4 * fd_lam.abs().max(1.0), "lam gradient {got_lam} vs {fd_lam}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_clamp_backward_passes_inside_the_bounds_and_blocks_where_it_saturated() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let input: [f32; 9] = [-30.0, -20.0, -19.5, 0.0, 19.5, 20.0, 20.5, 1.0e30, f32::MIN];

@@ -48,7 +48,7 @@ fn assert_close(name: &str, a: f32, n: f32) {
     assert!((a - n).abs() / denom < 2e-2, "{name}: analytic {a} vs numeric {n}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn rope2d_bwd_is_exact_inverse_transpose() {
     // rope2d is orthogonal per pair; its VJP is the sign=-1 rotation applied
     // to the upstream grad. Check dL/dx numerically.
@@ -77,7 +77,7 @@ fn rope2d_bwd_is_exact_inverse_transpose() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn ln_head_dx_dgb() {
     let g = Gpu::new_cpu(PIPES);
     let (rows, heads, hd, stride, off) = (5u32, 2u32, 8u32, 24u32, 4u32);
@@ -130,7 +130,7 @@ fn ln_head_dx_dgb() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn scale_chan_dg_matches() {
     let g = Gpu::new_cpu(PIPES);
     let (rows, c, inner) = (7usize, 5usize, 3usize);

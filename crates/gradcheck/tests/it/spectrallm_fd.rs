@@ -33,7 +33,7 @@ fn spectral() -> Mixer {
     SpectralConfig::tiny().mixer
 }
 
-#[test]
+#[brain_testutil::test]
 fn spectral_mixer_dense_path_gradients_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -43,7 +43,7 @@ fn spectral_mixer_dense_path_gradients_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn spectral_mixer_fft_path_gradients_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -59,7 +59,7 @@ fn spectral_mixer_fft_path_gradients_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn swiglu_control_gradients_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -67,7 +67,7 @@ fn swiglu_control_gradients_match_finite_differences() {
     gate(check_spectrallm(5, SpectralConfig::tiny_swiglu().mixer, TransformPath::Auto), "swiglu control, seed 5");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tied_embedding_gradient_is_complete_elementwise() {
     if brain_testutil::gpu_tests_skipped() {
         return;

@@ -25,7 +25,7 @@ const WARMUP_STEPS: usize = 4;
 const TIMED_STEPS: usize = 16;
 const BATCHES: [u32; 2] = [8, 16];
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement, not a spec: run on a card with --ignored --nocapture"]
 fn decode_step_time_and_concurrency_per_kv_tier_at_the_27b_attention_shape() {
     let cfg = Qwen35Config { vocab: 320, n_layers: 4, block_size: 4096, max_position_embeddings: 4096, ..Qwen35Config::qwen38_27b() };

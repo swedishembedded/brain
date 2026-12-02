@@ -62,7 +62,7 @@ const TOL: f64 = 1e-14;
 /// generated rows, every reference token appended clean after them, target
 /// `v = ε − x₀`, `t = σ`, the caption unchanged and the RoPE tables the joint
 /// layout's (the ones the sampler builds), with no loss weights.
-#[test]
+#[brain_testutil::test]
 fn a_flow_batch_is_the_rectified_flow_formula_in_fp64() {
     for cfg in [Cfg::tiny(), Cfg::tiny_paired()] {
         let cin = cfg.in_channels;
@@ -93,7 +93,7 @@ fn a_flow_batch_is_the_rectified_flow_formula_in_fp64() {
 /// `x += (σ' − σ)·v` from the batch at σ lands on the batch at σ'. At σ = 1 the
 /// input is pure noise (where sampling starts) and a step to σ = 0 recovers
 /// `x₀`. A target of the opposite sign fails each of these.
-#[test]
+#[brain_testutil::test]
 fn the_velocity_target_is_the_step_the_euler_sampler_takes() {
     let cfg = Cfg::tiny();
     let e = example(&cfg, 0x000e_01e5);

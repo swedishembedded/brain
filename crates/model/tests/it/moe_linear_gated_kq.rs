@@ -228,7 +228,7 @@ fn idx(g: &Gpu, name: &str) -> usize {
 // matmul_kq_dyn / matmul_kq_gemv, both compared to the SAME f64 host oracle.
 // =======================================================================
 
-#[test]
+#[brain_testutil::test]
 fn moe_matches_dyn_and_gemv_when_fully_routed_both_code_bits() {
     for &bits in &[4u32, 8u32] {
         let (m, k, n, group, n_experts, e_idx) = (6usize, 256usize, 48usize, 32usize, 3u32, 1u32);
@@ -372,7 +372,7 @@ fn run_expert(
 /// the row-level skip `moe_linear_gated_kq.wgsl`'s own header describes,
 /// reached through the real `expert_fwd_kq` wiring rather than a direct
 /// kernel dispatch.
-#[test]
+#[brain_testutil::test]
 fn expert_fwd_kq_zeroes_a_non_routed_row() {
     let g = gpu_core::testgpu::dev(KERNELS_KQ);
     let shape = MoeShape { rows: 4, d_model: 64, moe_ff: 32, n_experts: 1, top_k: 1 };
@@ -413,7 +413,7 @@ fn expert_fwd_kq_zeroes_a_non_routed_row() {
 /// not a tolerance, since IEEE addition of the SAME two f32 operands in the
 /// SAME order is deterministic. Catches a swapped buffer or a mis-threaded
 /// `accumulate` flag the way a purely-finite smoke test could not.
-#[test]
+#[brain_testutil::test]
 fn expert_fwd_kq_combines_two_experts_by_plain_addition() {
     let g = gpu_core::testgpu::dev(KERNELS_KQ);
     let shape = MoeShape { rows: 4, d_model: 64, moe_ff: 32, n_experts: 2, top_k: 2 };

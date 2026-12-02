@@ -49,7 +49,7 @@ fn write_dataset(dir: &Path, records: usize) -> PathBuf {
     path
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_search_reports_a_plan_measured_on_the_deployed_kernels() {
     let model = chat_model_dir_of("optimize", qwen3::QwenConfig::tiny_i8());
     let dataset = write_dataset(&model, 12);
@@ -94,7 +94,7 @@ fn a_search_reports_a_plan_measured_on_the_deployed_kernels() {
     assert_eq!(written["accepted"], outcome.accepted);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_candidate_that_cannot_be_measured_is_refused_before_anything_loads() {
     let model = chat_model_dir_of("optimize-refuse", qwen3::QwenConfig::tiny_i8());
     let dataset = write_dataset(&model, 4);
@@ -117,7 +117,7 @@ fn a_candidate_that_cannot_be_measured_is_refused_before_anything_loads() {
     assert!(err.to_string().contains("out directory"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_default_candidate_the_device_would_widen_is_left_out_and_reported() {
     let model = chat_model_dir_of("optimize-cpu", qwen3::QwenConfig::tiny_i8());
     let dataset = write_dataset(&model, 8);
@@ -127,7 +127,7 @@ fn a_default_candidate_the_device_would_widen_is_left_out_and_reported() {
     assert!(policy.dtypes().all(|t| t != gpu_core::select::Dtype::I8), "an excluded tier is never planned: {}", outcome.report.policy);
 }
 
-#[test]
+#[brain_testutil::test]
 fn recovery_distills_an_adapter_over_the_base_held_at_the_plan() {
     let model = chat_model_dir_of("optimize-recover", qwen3::QwenConfig::tiny_i8());
     let dataset = write_dataset(&model, 12);
@@ -159,7 +159,7 @@ fn recovery_distills_an_adapter_over_the_base_held_at_the_plan() {
 /// process's own device, and a test beside this one that selects the CPU selects it for the whole process (the SDK
 /// applies a device process-wide, as the CLI does), so the search runs in a process of its own: this binary again, on
 /// the ignored child.
-#[test]
+#[brain_testutil::test]
 fn a_latency_limit_holds_the_plan_to_a_uniform_format_s_speed() {
     let exe = std::env::current_exe().expect("the running test executable");
     let out = std::process::Command::new(exe)
@@ -171,7 +171,7 @@ fn a_latency_limit_holds_the_plan_to_a_uniform_format_s_speed() {
 }
 
 /// The child of [`a_latency_limit_holds_the_plan_to_a_uniform_format_s_speed`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn a_latency_limit_holds_the_plan_to_a_uniform_format_s_speed_alone() {
     if !gpu_core::Gpu::new(&[]).caps().numeric.int8_dot {

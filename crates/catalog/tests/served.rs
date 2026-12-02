@@ -5,7 +5,6 @@
 //! how it finds its weights, every residency adapter belongs to a listed model,
 //! and no model is registered through both of the scheduler's claim paths.
 
-
 use capability::Assembly;
 use catalog::{manifests, multi_residents, provider_from_assembly, residents};
 
@@ -216,6 +215,3 @@ fn rrdbnets_eager_provider_reads_the_assembly() {
     assert!(!err.contains("unknown model"), "{err}");
     assert!(err.contains("brain-catalog-test-weights"), "the failure must name the assembly's path: {err}");
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

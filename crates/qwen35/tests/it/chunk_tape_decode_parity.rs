@@ -102,34 +102,34 @@ fn assert_round_matches_decode(rows: usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_one_row_chunk_round_is_bit_identical_to_a_decode_step() {
     assert_round_matches_decode(1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_two_row_chunk_round_is_bit_identical_to_two_decode_steps() {
     assert_round_matches_decode(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_three_row_chunk_round_is_bit_identical_to_three_decode_steps() {
     assert_round_matches_decode(3);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_eight_row_chunk_round_is_bit_identical_to_eight_decode_steps() {
     assert_round_matches_decode(8);
 }
 
 /// Past the widest group the native int8 GEMV serves in one pass, a round runs
 /// as several groups in order; the seams between them must not show.
-#[test]
+#[brain_testutil::test]
 fn a_nine_row_chunk_round_is_bit_identical_to_nine_decode_steps() {
     assert_round_matches_decode(9);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_thirty_two_row_chunk_round_is_bit_identical_to_thirty_two_decode_steps() {
     assert_round_matches_decode(32);
 }

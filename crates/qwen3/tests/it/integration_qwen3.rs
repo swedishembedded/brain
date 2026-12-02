@@ -78,7 +78,7 @@ fn argmax(s: &[f32]) -> usize {
 
 // ---------------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_inference_coherent() {
     let Some(d) = dir() else {
@@ -100,7 +100,7 @@ fn qwen3_inference_coherent() {
     })
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_training_validity() {
     let Some(d) = dir() else {
@@ -146,7 +146,7 @@ fn qwen3_training_validity() {
     })
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_toolcall_finetune() {
     let Some(d) = dir() else {
@@ -256,7 +256,7 @@ fn eval_reasoning(model: &Qwen, t: &QwenBpe, tmpl: &data::chat_template::ChatTem
     ok as f64 / n.max(1) as f64
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_reasoning_finetune() {
     let Some(d) = dir() else { eprintln!("QWEN3_DIR unset; skipping"); return; };
@@ -307,7 +307,7 @@ fn qwen3_reasoning_finetune() {
 /// concurrent GPipe schedule (overlapped stages + recompute) vs the naive
 /// sequential pipeline (one microbatch at a time, no overlap), same M
 /// microbatches accumulated.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_microbatch_pipeline_throughput() {
     use std::time::Instant;
@@ -366,7 +366,7 @@ fn qwen3_microbatch_pipeline_throughput() {
 /// Data-parallel training **speedup** on the real 0.6B: time one optimiser step
 /// (K micro-batches) on a single P40 vs both P40s (K/2 micro-batches per card,
 /// concurrent) + gradient all-reduce. Reports per-step time and the speedup.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_dataparallel_speedup() {
     use std::time::Instant;
@@ -469,7 +469,7 @@ use qwen3::DataParallel;
 /// must actually distribute across the two cards (reported via nvidia-smi). This
 /// is the "a model larger than one card fits across several" mechanism, proven on
 /// the real checkpoint.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_shard_real_2gpu() {
     let Some(d) = dir() else { eprintln!("QWEN3_DIR unset; skipping"); return; };
@@ -505,7 +505,7 @@ fn qwen3_shard_real_2gpu() {
     })
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_full_vs_lora_toolcall() {
     let Some(d) = dir() else { eprintln!("QWEN3_DIR unset; skipping"); return; };

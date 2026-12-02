@@ -75,7 +75,7 @@ fn train(precision: &TrainPrecision, offload: bool, steps: u32) -> Result<f32, S
     Ok(last)
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_moments_offloaded_train_like_fp32_and_unsupported_choices_are_refused() {
     let fp32 = TrainPrecision::default();
     let int8 = TrainPrecision::uniform(ParamPrecision { state: StateFormat::Int8Block { block: 64 }, stochastic_rounding: true, ..ParamPrecision::FP32 });

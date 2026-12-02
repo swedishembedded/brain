@@ -48,7 +48,7 @@ fn probe_lock() -> std::sync::MutexGuard<'static, ()> {
     PROBE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_measured_roofs_are_physically_plausible() {
     if skip_gpu() {
         return;
@@ -118,7 +118,7 @@ fn the_measured_roofs_are_physically_plausible() {
 /// deliberately generous, because these parts throttle under sustained load
 /// and the two measurements cannot occupy the same instant; the defect it
 /// exists to catch overshot it comfortably.
-#[test]
+#[brain_testutil::test]
 fn real_work_can_never_beat_the_roof() {
     if skip_gpu() {
         return;
@@ -168,7 +168,7 @@ fn real_work_can_never_beat_the_roof() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn measuring_twice_agrees() {
     if skip_gpu() {
         return;
@@ -192,7 +192,7 @@ fn measuring_twice_agrees() {
     assert!(spread(a.gbs, b.gbs) < 0.5, "bandwidth {a:?} vs {b:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn caps_expose_the_roofs_only_after_something_measured_them() {
     if skip_gpu() {
         return;
@@ -223,7 +223,7 @@ fn caps_expose_the_roofs_only_after_something_measured_them() {
 /// would otherwise serve - the `brain models list --reprofile` entry point,
 /// which needs a fresh number even when a (possibly stale) one is already
 /// cached, unlike every other caller.
-#[test]
+#[brain_testutil::test]
 fn reprofile_overwrites_a_stale_cached_value() {
     if skip_gpu() {
         return;
@@ -263,7 +263,7 @@ fn reprofile_overwrites_a_stale_cached_value() {
 /// A probe that actually launched would take at minimum `MIN_PROBE_SECONDS`
 /// per rung; this test's bound (well under that) is only clearable by the
 /// default-off skip returning immediately.
-#[test]
+#[brain_testutil::test]
 fn ensure_defaults_off_on_the_cpu_backend() {
     if skip_gpu() {
         return;
@@ -292,7 +292,7 @@ fn ensure_defaults_off_on_the_cpu_backend() {
 /// internal calibration loops, so total wall time is provably finite even on
 /// a device where the underlying stall reproduces -- "a slow measurement, not
 /// a hang" (see `roof.rs`'s `1a` fix note).
-#[test]
+#[brain_testutil::test]
 fn measure_is_bounded_by_the_roof_budget_even_if_a_rung_stalls() {
     if skip_gpu() {
         return;
@@ -315,7 +315,7 @@ fn measure_is_bounded_by_the_roof_budget_even_if_a_rung_stalls() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_streaming_kernel_is_graded_against_bandwidth_not_flops() {
     // Pure arithmetic on the type — no device needed, so this runs everywhere
     // and pins the classification rule itself.

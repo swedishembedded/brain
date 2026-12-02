@@ -42,7 +42,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) 
 }
 "#;
 
-#[test]
+#[brain_testutil::test]
 fn the_guard_checks_each_handle_against_its_own_kernel_under_a_shared_name() {
     // The three-word reading is registered first, as another crate's would be.
     let wide = Gpu::new(&[("shared_name", THREE_WORDS)]);

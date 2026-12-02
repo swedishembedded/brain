@@ -30,7 +30,7 @@ fn reported_norm(offloaded: bool) -> (Option<f32>, f32) {
     (Model::last_grad_norm(&model), sum_sq.sqrt() as f32 * scale)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_clipped_step_reports_the_norm_it_clipped_by_on_the_card_and_offloaded() {
     for offloaded in [false, true] {
         let (got, want) = reported_norm(offloaded);

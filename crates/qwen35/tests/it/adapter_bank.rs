@@ -170,13 +170,13 @@ fn mixed_batch_matches_training_forward_and_base_rows_are_untouched(make_gpu: fn
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixed_batch_matches_training_forward_and_base_rows_are_untouched_cpu() {
     mixed_batch_matches_training_forward_and_base_rows_are_untouched(Gpu::new_cpu);
 }
 
 /// Run on the default backend (CUDA under the gpu wrapper).
-#[test]
+#[brain_testutil::test]
 fn mixed_batch_matches_training_forward_and_base_rows_are_untouched_default_backend() {
     mixed_batch_matches_training_forward_and_base_rows_are_untouched(Gpu::new);
 }
@@ -185,7 +185,7 @@ fn mixed_batch_matches_training_forward_and_base_rows_are_untouched_default_back
 /// one activation) computes what the bank with every linear on its own does:
 /// the same adapter rows to the bit, because the zero padding of a stacked
 /// bank adds nothing. And it records fewer dispatches doing it.
-#[test]
+#[brain_testutil::test]
 fn a_grouped_bank_equals_the_ungrouped_one_bit_for_bit() {
     let cfg = Qwen35Config::tiny();
     let toks = tokens(&cfg);
@@ -221,7 +221,7 @@ fn bits_of_f32(v: &[f32]) -> Vec<u32> {
     v.iter().map(|x| x.to_bits()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_slot_swaps_adapters_as_pins_allow_and_unknown_or_unfit_adapters_are_refused() {
     let cfg = Qwen35Config::tiny();
     let (base, lora_a) = weights(99);
@@ -247,7 +247,7 @@ fn one_slot_swaps_adapters_as_pins_allow_and_unknown_or_unfit_adapters_are_refus
     assert_eq!(none.adapter_bank_bytes(), 0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_banks_targets_group_per_model_and_attention_is_the_mixers() {
     let cfg = Qwen35Config::tiny();
     let attention = AdapterTargets::ATTENTION.resolve(&cfg).unwrap();
@@ -262,7 +262,7 @@ fn a_banks_targets_group_per_model_and_attention_is_the_mixers() {
 /// reader (which refuses a card whose targets differ from its tensors), its
 /// card's targets resolve against the model's sites, and the engine answers
 /// under it as the training forward does.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_the_trainer_wrote_is_served() {
     let cfg = Qwen35Config::tiny();
     let toks = tokens(&cfg);

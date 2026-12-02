@@ -93,7 +93,7 @@ fn first_difference(a: &[(String, Vec<u32>, Vec<u32>)], b: &[(String, Vec<u32>, 
     })
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_resumed_lora_run_ends_with_the_uninterrupted_runs_weights_and_optimizer_state() {
     let scratch = brain_testutil::Scratch::dir("qwen3-lora-exact-resume");
     write_dataset(scratch.path());

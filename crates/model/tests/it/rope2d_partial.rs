@@ -38,7 +38,7 @@ fn host_rope2d_partial(buf: &mut [f32], cos: &[f32], sin: &[f32], rows: usize, h
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn rotated_prefix_matches_host_oracle_and_tail_is_untouched() {
     let g = gpu_core::testgpu::dev(PIPES);
     let kernel = idx(&g, "rope2d_partial");
@@ -81,7 +81,7 @@ fn rotated_prefix_matches_host_oracle_and_tail_is_untouched() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn backward_is_the_exact_inverse_of_forward() {
     let g = gpu_core::testgpu::dev(PIPES);
     let kernel = idx(&g, "rope2d_partial");

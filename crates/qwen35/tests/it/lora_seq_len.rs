@@ -24,7 +24,7 @@ fn build(t: usize, init: &std::collections::HashMap<String, Vec<f32>>) -> Qwen35
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), cfg, 1, t as u32, init, &TrainOpts::default())
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_awkward_length_trains_like_the_same_tokens_followed_by_ignored_padding() {
     const REAL: usize = 97; // prime: the unpadded chunk would be a single token
     const PADDED: usize = 128;

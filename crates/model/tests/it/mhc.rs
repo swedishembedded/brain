@@ -45,7 +45,7 @@ fn device_post(g: &Gpu, ids: &MhcIds, sh: &MhcShape, rows: usize, f: &[f32], x: 
     g.read(&y, n)
 }
 
-#[test]
+#[brain_testutil::test]
 fn kernels_match_the_host_reference() {
     let g = gpu_core::testgpu::dev(&KERNELS);
     let ids = MhcIds::resolve(&g).expect("registered");
@@ -84,7 +84,7 @@ fn mixer_weights(gw: &crate::ds41_golden::Taps, l: usize, which: &str) -> (Vec<f
     (gw.get(&format!("layers.{l}.hc_{which}_fn")).to_vec(), gw.get(&format!("layers.{l}.hc_{which}_base")).to_vec(), gw.get(&format!("layers.{l}.hc_{which}_scale")).to_vec())
 }
 
-#[test]
+#[brain_testutil::test]
 fn blocks_match_the_deepseek41_goldens() {
     let Some(modes) = goldens() else { return };
     let g = gpu_core::testgpu::dev(&KERNELS);

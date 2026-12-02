@@ -235,7 +235,7 @@ fn check_q4(m: usize, n: usize, k: usize) {
 /// register-tiled / packed-int8 regime clear of the decode cutoff (64, 512).
 /// `n=64, k=128`: `k` a multiple of 64 keeps every row offset naturally
 /// 256B-aligned, and both are cheap (no real checkpoint needed).
-#[test]
+#[brain_testutil::test]
 fn matmul_matches_dispatch_rs_bit_identically_across_tiers_and_m() {
     // The oracle is the GPU tiers' hand-dispatched GEMV and tiled kernels, which a device without them does not choose.
     if crate::barrier_kernels::unavailable(&gpu_core::testgpu::dev(kernel_list()), "matmul_gemv, matmul_reg2, matmul_i8_dyn") {
@@ -252,7 +252,7 @@ fn matmul_matches_dispatch_rs_bit_identically_across_tiers_and_m() {
 /// The offset-arithmetic gate: a non-trivial row offset (not row 0) for both
 /// `I8` and `Q4` weights. `xr0=64` clears `quant_rows_steps`'s own 64-row
 /// (256B) storage-binding alignment requirement.
-#[test]
+#[brain_testutil::test]
 fn matmul_row_offset_is_correct_for_i8_and_q4() {
     if crate::barrier_kernels::unavailable(&gpu_core::testgpu::dev(kernel_list()), "matmul_i8_dyn, matmul_q4_dyn_reg") {
         return;

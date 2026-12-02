@@ -138,7 +138,7 @@ const GROUP: usize = 32;
 
 /// A model's `d_model`-shaped decode GEMV: `k = n = 2048`, matching
 /// `matmul_q4_speed_bench.rs`'s own shape choice.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn gemv_vs_gemv_reg_across_decode_rows() {
     for &bits in &[4u32, 8u32] {

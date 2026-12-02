@@ -63,7 +63,7 @@ fn agent_conversation_wire() -> serde_json::Value {
 /// for the same conversation sent over the wire - one renderer, two front
 /// doors - and that prompt carries the tool schemas, the earlier call, its
 /// result and the thinking-off generation prompt.
-#[test]
+#[brain_testutil::test]
 fn a_typed_conversation_renders_to_the_prompt_the_chat_endpoint_renders() {
     let request = ChatRequest::new(agent_conversation()).tools(vec![weather_tool(), time_tool()]).thinking(false);
     let prompt = request.render_prompt().expect("a well-formed request renders");
@@ -88,7 +88,7 @@ fn a_typed_conversation_renders_to_the_prompt_the_chat_endpoint_renders() {
 
 /// Thinking left at its default is on: the generation prompt stays open for
 /// the model to reason in.
-#[test]
+#[brain_testutil::test]
 fn thinking_is_on_unless_turned_off() {
     let prompt = ChatRequest::new(vec![ChatMessage::user("hi")]).render_prompt().unwrap();
     assert!(prompt.ends_with("<|im_start|>assistant\n"), "{prompt}");
@@ -96,7 +96,7 @@ fn thinking_is_on_unless_turned_off() {
 
 /// `tool_choice` none withholds the schemas from the prompt; a named choice
 /// must name an offered tool, and says which one it could not find.
-#[test]
+#[brain_testutil::test]
 fn tool_choice_none_withholds_the_tools_and_a_named_choice_must_be_offered() {
     let none = ChatRequest::new(vec![ChatMessage::user("hi")]).tools(vec![weather_tool()]).tool_choice(ToolChoice::None).render_prompt().unwrap();
     assert!(!none.contains("<tools>") && !none.contains("get_weather"), "{none}");
@@ -107,7 +107,7 @@ fn tool_choice_none_withholds_the_tools_and_a_named_choice_must_be_offered() {
 
 /// A request without a single message is a caller error, named before any
 /// template runs.
-#[test]
+#[brain_testutil::test]
 fn a_request_with_no_messages_is_a_missing_argument() {
     match ChatRequest::new(Vec::new()).render_prompt() {
         Err(brain::Error::MissingArgument(msg)) => assert!(msg.contains("message"), "{msg}"),
@@ -117,7 +117,7 @@ fn a_request_with_no_messages_is_a_missing_argument() {
 
 /// Only an assistant turn makes tool calls or reasons: on any other turn the
 /// request is refused, never rendered with them silently dropped.
-#[test]
+#[brain_testutil::test]
 fn tool_calls_or_reasoning_on_a_non_assistant_turn_are_refused() {
     let call = ToolCall { id: "call_0".into(), name: "get_weather".into(), arguments: "{}".into() };
     for message in [ChatMessage::user("hi").with_tool_calls(vec![call]), ChatMessage::tool("call_0", "22C").with_reasoning("hmm")] {
@@ -132,7 +132,7 @@ fn tool_calls_or_reasoning_on_a_non_assistant_turn_are_refused() {
 /// id a streamed call would also carry, and its arguments as the model wrote
 /// them - with `tool_calls` as the reason. A parsed reply was not generated
 /// here, so nothing was counted: usage is unmeasured, never zero.
-#[test]
+#[brain_testutil::test]
 fn a_tool_call_in_a_reply_parses_into_a_typed_call() {
     let request = ChatRequest::new(vec![ChatMessage::user("Weather in Paris?")]).tools(vec![weather_tool()]);
     let reply = request.parse_reply("<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>").unwrap();
@@ -152,7 +152,7 @@ fn a_tool_call_in_a_reply_parses_into_a_typed_call() {
 }
 
 /// Reasoning is reported apart from the answer, and never leaks into it.
-#[test]
+#[brain_testutil::test]
 fn reasoning_is_reported_apart_from_the_answer() {
     let reply = ChatRequest::new(vec![ChatMessage::user("Weather?")]).parse_reply("<think>\nweighing it\n</think>\n\nIt is sunny.").unwrap();
     assert_eq!(reply.finish_reason, FinishReason::Stop);
@@ -163,7 +163,7 @@ fn reasoning_is_reported_apart_from_the_answer() {
 
 /// A demanded tool call the model did not make is reported as such rather
 /// than passed off as an answer.
-#[test]
+#[brain_testutil::test]
 fn an_unmet_tool_demand_is_reported() {
     let request = ChatRequest::new(vec![ChatMessage::user("Weather?")]).tools(vec![weather_tool()]).tool_choice(ToolChoice::Required);
     assert_eq!(request.parse_reply("It is sunny.").unwrap().finish_reason, FinishReason::ToolChoiceUnmet);
@@ -202,7 +202,7 @@ fn within_vocab(text: &str) -> bool {
 /// Streamed deltas add up to exactly the returned text; every count was
 /// measured; a budget the fixture has no stop token to end early runs out
 /// as `length`; and a seeded request decodes the same way twice.
-#[test]
+#[brain_testutil::test]
 fn a_chat_turn_streams_exactly_the_text_it_returns() {
     let (pipe, _ckpt, _tok) = tiny_chat("stream", None);
     let seed = brain::random_seed();
@@ -231,7 +231,7 @@ fn a_chat_turn_streams_exactly_the_text_it_returns() {
 /// budget does not fit what the prompt leaves generates until the context is
 /// full and says `length`. A prompt that fills the context alone is an
 /// error naming the capacity.
-#[test]
+#[brain_testutil::test]
 fn the_context_bounds_the_generation_and_the_prompt() {
     let request = ChatRequest::new(vec![ChatMessage::user(PROMPT_WITHIN_VOCAB)]).max_tokens(1).thinking(false);
     let prompt_tokens = {
@@ -252,7 +252,7 @@ fn the_context_bounds_the_generation_and_the_prompt() {
 /// A token fired before the call stops the generation before any text: there
 /// is no partial reply to hand over, so the call is the cancelled error, the
 /// one rule every served text model follows.
-#[test]
+#[brain_testutil::test]
 fn cancellation_before_the_first_token_is_the_cancelled_error() {
     let (pipe, _ckpt, _tok) = tiny_chat("cancel-early", None);
     let cancel = CancelToken::armed();
@@ -263,7 +263,7 @@ fn cancellation_before_the_first_token_is_the_cancelled_error() {
 
 /// A token fired from the stream stops the decode at the next token, and the
 /// partial reply is marked cancelled.
-#[test]
+#[brain_testutil::test]
 fn cancellation_mid_decode_stops_at_the_next_token() {
     let (pipe, _ckpt, _tok) = tiny_chat("cancel-mid", None);
     let cancel = CancelToken::armed();
@@ -333,7 +333,7 @@ fn moving_adapter_for(tag: &str, cfg: &qwen3::QwenConfig) -> Scratch {
 /// The identity names what was loaded, by content: the base checkpoint's
 /// path and digest, and - only when one is attached - the adapter's card id
 /// and digest.
-#[test]
+#[brain_testutil::test]
 fn the_identity_names_the_loaded_base_and_adapter_by_digest() {
     let (pipe, ckpt, tok) = tiny_chat("identity", None);
     let identity = pipe.identity();
@@ -374,7 +374,7 @@ fn tiny_chat_with_adapter(tag: &str, adapter: &std::path::Path, precision: &str)
 /// exactly the base again - no reload in between. Attaching is the same
 /// model as naming the adapter at load, and the identity follows what is
 /// applied.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_attaches_and_detaches_on_the_resident_base() {
     let (mut pipe, ckpt, _tok) = tiny_chat("attach", None);
     let adapter = moving_adapter("attach-adapter");
@@ -430,7 +430,7 @@ fn int8_able_checkpoint(tag: &str) -> Scratch {
 /// On an int8 base a fold would round the adapter's delta onto the weight
 /// grid, so an adapter named at load runs beside the base, and detaching it
 /// needs no restore.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_named_at_load_on_an_int8_base_runs_beside_it() {
     let adapter = moving_adapter_for("int8-adapter", &qwen3::QwenConfig::tiny_i8());
     let request = ChatRequest::new(vec![ChatMessage::user(PROMPT_WITHIN_VOCAB)]).max_tokens(6).thinking(false).seed(brain::random_seed()).temperature(0.0);
@@ -445,7 +445,7 @@ fn an_adapter_named_at_load_on_an_int8_base_runs_beside_it() {
 }
 
 /// A pipeline can be moved onto the thread that runs its generations.
-#[test]
+#[brain_testutil::test]
 fn a_pipeline_can_move_to_a_generation_thread() {
     fn assert_send<T: Send>() {}
     assert_send::<ChatPipeline>();

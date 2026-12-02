@@ -96,7 +96,7 @@ fn check(dtype: Dtype, m: usize, n: usize, k: usize) {
 
 /// Decode rows (the skinny-M GEMV regime) and prefill rows (the tiled GEMM),
 /// for each tier that multiplies quantized activations.
-#[test]
+#[brain_testutil::test]
 fn an_outlier_moves_only_its_own_group_s_step() {
     for dtype in [Dtype::I8, Dtype::Q4] {
         for m in [1, 5, 40, 130] {

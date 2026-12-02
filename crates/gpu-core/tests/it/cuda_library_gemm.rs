@@ -122,7 +122,7 @@ fn open() -> Option<Gpu> {
 /// (n = 48), k/v (n = 1024), a window of the MLP, and a ragged 8-multiple.
 const SHAPES: &[(u32, u32, u32)] = &[(8, 48, 256), (64, 1024, 512), (512, 2048, 5120), (257 * 8, 40, 64), (7 * 8, 5120, 1024)];
 
-#[test]
+#[brain_testutil::test]
 fn the_library_forward_and_dx_agree_with_an_f64_oracle() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -165,7 +165,7 @@ fn the_library_forward_and_dx_agree_with_an_f64_oracle() {
 /// With the casts shared, a recorded layer stack's products of one size round their activations into one scratch:
 /// recording a product costs no new device bytes after the first of its size, and products recorded back to back
 /// over different activations each still read their own when the steps run in order.
-#[test]
+#[brain_testutil::test]
 fn shared_casts_hold_one_scratch_per_size_and_each_product_reads_its_own_activation() {
     let Some(gpu) = open() else { return };
     let mut provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -210,7 +210,7 @@ fn forward_exact(x: &[f32], w: &[f32], m: usize, n: usize, k: usize) -> Sampled 
 /// exact. Forward and dx, over reduced 8B projection shapes (k = 4096 and 12288). `CUBLAS_COMPUTE_32F_FAST_TF32`
 /// permits TF32, it does not require it: the library serves the 8-row product on exact fp32 kernels, so the TF32
 /// rounding is required of the larger products only, not of every shape.
-#[test]
+#[brain_testutil::test]
 fn the_tf32_tier_multiplies_fp32_operands_within_tf32_rounding() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -249,7 +249,7 @@ fn the_tf32_tier_multiplies_fp32_operands_within_tf32_rounding() {
 /// Attention's two products over the heads of a fused `[rows, 3 * d]` buffer: `S = alpha Q K^T` and `ctx = P V`, each one
 /// strided batch with a head per entry, on tensor cores. Operands are slices of the fused rows (row stride `3 d`, entry
 /// stride one head), the output a slice of a `[rows, d]` buffer.
-#[test]
+#[brain_testutil::test]
 fn batched_tf32_products_slice_heads_out_of_a_fused_buffer() {
     use gpu_core::provider::library::BatchedProduct;
     let Some(gpu) = open() else { return };
@@ -300,7 +300,7 @@ fn batched_tf32_products_slice_heads_out_of_a_fused_buffer() {
 
 /// A row window of the weight (the vocabulary-tile primitive) multiplies only
 /// its rows.
-#[test]
+#[brain_testutil::test]
 fn a_weight_row_window_multiplies_only_its_rows() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -324,7 +324,7 @@ fn a_weight_row_window_multiplies_only_its_rows() {
 
 /// A library that is absent, a device below the tensor-core floor and the pinned
 /// fp32 tier each decline every request, push nothing, and name why.
-#[test]
+#[brain_testutil::test]
 fn every_simulated_fallback_declines_and_reports_why() {
     let Some(gpu) = open() else { return };
     let buf = gpu.storage(4096);
@@ -346,7 +346,7 @@ fn every_simulated_fallback_declines_and_reports_why() {
 
 /// Shapes the library path does not take (an odd leading dimension) are declined,
 /// not approximated.
-#[test]
+#[brain_testutil::test]
 fn an_unaligned_shape_is_declined() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -363,7 +363,7 @@ fn an_unaligned_shape_is_declined() {
 /// The NF4 decode kernel produces, bit for bit, the bf16 rounding of
 /// `codebook[code] * scale` that the host formula gives, over a window that
 /// does not start at the first row.
-#[test]
+#[brain_testutil::test]
 fn nf4_dequant_matches_the_codebook_bit_for_bit() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -394,7 +394,7 @@ fn nf4_dequant_matches_the_codebook_bit_for_bit() {
 
 /// The row-major fp32 product, in every transpose combination and accumulating,
 /// against an f64 oracle at the 1e-5 level (no operand is rounded).
-#[test]
+#[brain_testutil::test]
 fn the_f32_product_covers_every_transpose_and_accumulates() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -425,7 +425,7 @@ fn the_f32_product_covers_every_transpose_and_accumulates() {
 /// The TF32 form of the same product rounds each operand to 10 mantissa bits (a relative error of 2^-11 each) and
 /// accumulates in fp32: against the f64 oracle the error stays within a few of those roundings of the result's
 /// scale, and it differs from the exact form (the flag is honoured, not ignored).
-#[test]
+#[brain_testutil::test]
 fn the_tf32_f32_product_stays_within_operand_rounding_of_the_oracle() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
@@ -456,7 +456,7 @@ fn the_tf32_f32_product_stays_within_operand_rounding_of_the_oracle() {
 /// smallest subnormal (2^-24) multiply within TF32's operand rounding, exactly like operands near one. A product that
 /// converts to fp16 instead (`CUBLAS_COMPUTE_32F_FAST_16F`, the same 10-bit mantissa, which the tests above cannot tell
 /// apart from TF32) returns infinities for the first and zeros for the second.
-#[test]
+#[brain_testutil::test]
 fn the_tf32_f32_product_keeps_the_binary32_exponent_range() {
     let Some(gpu) = open() else { return };
     let provider = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);

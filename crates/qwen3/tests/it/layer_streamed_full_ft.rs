@@ -98,7 +98,7 @@ fn linears(m: &Qwen) -> Vec<(String, Vec<f32>)> {
 /// Spec: layer streaming changes where the weights live, not the arithmetic: after eight steps the layer-streamed
 /// run's losses and master weights equal the resident run's, bit for bit, for windows of one and two layers, with
 /// the clip off and with an active global clip.
-#[test]
+#[brain_testutil::test]
 fn a_layer_streamed_run_ends_exactly_where_the_resident_run_does() {
     let scratch = tmp("equal");
     write_dataset(&scratch);
@@ -119,7 +119,7 @@ fn a_layer_streamed_run_ends_exactly_where_the_resident_run_does() {
 
 /// Spec: the device holds the window's layers, not the model, beside the bf16 embedding table (tied to the head),
 /// which stays resident whatever the window.
-#[test]
+#[brain_testutil::test]
 fn the_device_holds_the_window_not_the_model() {
     let table = ResidentValue::Bf16.device_bytes(u64::from(cfg().vocab), u64::from(cfg().d_model));
     let layers = |window| build(ResidentValue::Bf16, window, ClipPass::TwoPass).resident_device_weight_bytes().unwrap() - table;
@@ -129,7 +129,7 @@ fn the_device_holds_the_window_not_the_model() {
 
 /// Spec: a run stopped at step 4 and resumed from its state file in a fresh layer-streamed model ends exactly where
 /// the uninterrupted run ends.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_layer_streamed_run_ends_exactly_where_the_uninterrupted_run_does() {
     let scratch = tmp("resume");
     write_dataset(&scratch);
@@ -154,7 +154,7 @@ fn a_resumed_layer_streamed_run_ends_exactly_where_the_uninterrupted_run_does() 
 
 /// Spec: the single-pass running clip trains the task (it clips each layer by the norm seen so far, never harder
 /// than the global clip).
-#[test]
+#[brain_testutil::test]
 fn the_running_clip_learns_the_task() {
     let scratch = tmp("running");
     write_dataset(&scratch);

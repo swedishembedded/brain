@@ -12,7 +12,7 @@
 use gpu_core::select::Dtype as DType;
 use model::ops::TierPolicy;
 
-#[test]
+#[brain_testutil::test]
 fn uniform_returns_its_default_for_any_name() {
     let p = TierPolicy::uniform(DType::Q4);
     assert_eq!(p.want("blocks.0.mlp.gate.weight"), DType::Q4);
@@ -20,7 +20,7 @@ fn uniform_returns_its_default_for_any_name() {
     assert_eq!(p.want(""), DType::Q4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn with_narrows_by_substring_match() {
     let p = TierPolicy::uniform(DType::Q4).with(&["in_proj_a", "in_proj_b"], DType::F32);
     assert_eq!(p.want("blocks.0.linear_attn.in_proj_a.weight"), DType::F32);
@@ -28,7 +28,7 @@ fn with_narrows_by_substring_match() {
     assert_eq!(p.want("blocks.0.mlp.gate.weight"), DType::Q4, "unrelated leaves keep the default");
 }
 
-#[test]
+#[brain_testutil::test]
 fn later_rule_wins_over_an_earlier_broader_one() {
     // A broad rule then a narrower override, declaration order - the last
     // rule whose pattern matches wins, so a caller can carve an exception
@@ -39,14 +39,14 @@ fn later_rule_wins_over_an_earlier_broader_one() {
     assert_eq!(p.want("blocks.0.norm.weight"), DType::F32, "no rule matches -- falls through to the default");
 }
 
-#[test]
+#[brain_testutil::test]
 fn quantizes_anything_reflects_whether_any_leaf_ever_leaves_f32() {
     assert!(!TierPolicy::uniform(DType::F32).quantizes_anything());
     assert!(TierPolicy::uniform(DType::Q4).quantizes_anything());
     assert!(TierPolicy::uniform(DType::F32).with(&["mlp"], DType::Q4).quantizes_anything());
 }
 
-#[test]
+#[brain_testutil::test]
 fn parse_and_describe_round_trip() {
     for p in [
         TierPolicy::uniform(DType::F32),
@@ -60,13 +60,13 @@ fn parse_and_describe_round_trip() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn parse_rejects_an_unknown_tier_name_loudly() {
     assert!(TierPolicy::parse("q9").is_err(), "an unknown bare tier must not silently default to f32");
     assert!(TierPolicy::parse("q4,in_proj_a=fp32").is_err(), "an unknown tier in a rule must also be rejected");
 }
 
-#[test]
+#[brain_testutil::test]
 fn parse_accepts_the_documented_grammar() {
     let p = TierPolicy::parse("q4,in_proj_a.weight=f32,in_proj_b.weight=f32").expect("valid grammar");
     assert_eq!(p.want("blocks.0.linear_attn.in_proj_a.weight"), DType::F32);
@@ -78,7 +78,7 @@ fn parse_accepts_the_documented_grammar() {
 /// exercise the hazard case (there is no `"group.weight"` leaf in this
 /// crate), it pins the mechanism the hazard follows from, so a future reader
 /// changing `want`'s match rule sees this break instead of a silent widen.
-#[test]
+#[brain_testutil::test]
 fn substring_matching_is_not_anchored_to_a_full_path_segment() {
     let p = TierPolicy::uniform(DType::F32).with(&["up"], DType::Q4);
     assert_eq!(p.want("blocks.0.mlp.up.weight"), DType::Q4, "the intended match");
@@ -89,7 +89,7 @@ fn substring_matching_is_not_anchored_to_a_full_path_segment() {
 /// layer) is held leaf by leaf: the tier of the most weights is the default
 /// and every other leaf a rule naming it, so each leaf wants its own tier -
 /// including names that are prefixes of one another by layer number.
-#[test]
+#[brain_testutil::test]
 fn a_per_leaf_policy_holds_every_leaf_at_its_own_tier() {
     let leaves = [
         ("blocks.1.mlp.down.weight", DType::I8, 100),

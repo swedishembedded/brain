@@ -230,7 +230,7 @@ fn diff_layer(l: usize, fp8: &MmapSafetensors, gguf: &MmapGguf, cfg: &Qwen35Conf
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn per_tensor_diff_gguf_vs_fp8_across_depth() {
     let Some(dir) = checkpoint_dir() else {
         brain_testutil::skip("BRAIN_QWEN35_DIR unset (set it to a downloaded Qwen/Qwen3.8-27B-FP8 dir to run this)");

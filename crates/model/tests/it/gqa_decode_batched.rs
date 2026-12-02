@@ -50,7 +50,7 @@ fn idx(g: &Gpu, name: &str) -> usize {
 /// `2*b+1`, so block 0 is never used and the occupied blocks are not in
 /// sequence order) - a builder that quietly assumed "row `b` of the batch lives
 /// in block `b`" would pass at any in-order assignment.
-#[test]
+#[brain_testutil::test]
 fn batched_decode_matches_per_sequence_decode() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (nh, nkv, hd) = (4u32, 2u32, 8u32);

@@ -48,7 +48,7 @@ fn bind(_v: backend_api::select::KernelVariant) -> (usize, &'static str) {
 /// honest number either way - "either outcome is fine" is this milestone's
 /// own explicit instruction, so nothing here asserts which way the ratio
 /// falls.
-#[test]
+#[brain_testutil::test]
 fn native_f16_matmul_measured_speedup_reported_honestly() {
     let Some(gpu) = device() else {
         brain_testutil::skip_unavailable(
@@ -125,7 +125,7 @@ fn numeric_cases() -> Vec<ParityCase> {
 /// Skips (both the missing-feature AND the measured-not-fast cases) rather
 /// than asserting a specific measurement outcome - see this milestone's own
 /// "either outcome is fine, report honestly" instruction.
-#[test]
+#[brain_testutil::test]
 fn native_f16_matmul_forward_parity_against_wgsl_reference() {
     let Some(gpu) = device() else {
         brain_testutil::skip_unavailable(
@@ -161,7 +161,7 @@ const F16_MIN_NORMAL: f32 = 6.103_515_6e-5;
 /// below), and the SAME `f16(a) * f16(b)` primitive
 /// `native_f16_poc::ELEMENTWISE_FMA` already measured this behaviour on runs
 /// this GEMM kernel's own inner loop.
-#[test]
+#[brain_testutil::test]
 fn native_f16_matmul_subnormal_product_matches_documented_flush_to_zero() {
     let Some(gpu) = device() else {
         brain_testutil::skip_unavailable(

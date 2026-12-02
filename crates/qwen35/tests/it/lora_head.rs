@@ -34,7 +34,7 @@ fn build(cfg: &Qwen35Config, init: &std::collections::HashMap<String, Vec<f32>>,
 
 /// More tokens than one chunk of logits holds: the loss and every gradient
 /// match the single-chunk head (same math, different chunking).
-#[test]
+#[brain_testutil::test]
 fn the_chunked_head_gives_the_same_loss_and_gradients_whatever_the_chunking() {
     let cfg = long_config(false);
     let init = weights(&cfg, 0.3);
@@ -50,7 +50,7 @@ fn the_chunked_head_gives_the_same_loss_and_gradients_whatever_the_chunking() {
 /// command stream: on the default device (a GPU where there is one) the loss
 /// and gradients equal the CPU backend's, where a head recorded on another
 /// stream read hidden states that were not computed yet and saw all-zero logits.
-#[test]
+#[brain_testutil::test]
 fn the_chunked_head_on_the_default_device_matches_the_cpu_backend() {
     let cfg = long_config(false);
     let init = weights(&cfg, 0.3);
@@ -65,7 +65,7 @@ fn the_chunked_head_on_the_default_device_matches_the_cpu_backend() {
 
 /// A narrow base holds the embedding table and head in bf16 (tied or not),
 /// and still trains the adapters the fp32 build does.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_base_holds_the_embedding_and_head_in_bf16() {
     for tie in [false, true] {
         let cfg = Qwen35Config { block_size: T as u32, ..long_config(tie) };
@@ -82,7 +82,7 @@ fn a_bf16_base_holds_the_embedding_and_head_in_bf16() {
 
 /// The logits a chunked-head build reports are the same ones the head
 /// computes per chunk, whatever the chunk size.
-#[test]
+#[brain_testutil::test]
 fn logits_all_of_a_chunked_head_build_match_across_chunk_sizes() {
     let cfg = long_config(false);
     let init = weights(&cfg, 0.3);
@@ -93,7 +93,7 @@ fn logits_all_of_a_chunked_head_build_match_across_chunk_sizes() {
     assert_eq!(a, b);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_training_build_never_holds_tokens_times_vocab_logits"]
 fn child_charged_bytes_at_two_lengths_with_a_wide_vocab() {
     publish_ceiling();
@@ -110,7 +110,7 @@ fn child_charged_bytes_at_two_lengths_with_a_wide_vocab() {
 /// With 8192 columns, a `tokens x vocab` logits buffer would cost 32 KiB per
 /// token; the chunked head's scratch is fixed (64 rows), so the per-token
 /// slope of what the build asks for stays far below it.
-#[test]
+#[brain_testutil::test]
 fn a_training_build_never_holds_tokens_times_vocab_logits() {
     let m = measure_in_child!(child_charged_bytes_at_two_lengths_with_a_wide_vocab);
     let per_token = (m["long"] - m["short"]) / 256;
@@ -122,7 +122,7 @@ fn a_training_build_never_holds_tokens_times_vocab_logits() {
 /// no gradient, and a held-out or training row padded to a 15k-token block costs
 /// what its real length costs. The loss and every gradient equal a build sized
 /// to the shorter row - also under the long-sequence settings a 27B run uses.
-#[test]
+#[brain_testutil::test]
 fn a_batch_supervised_only_early_runs_only_its_prefix() {
     let (long, short, supervised) = (256usize, 128usize, 100usize);
     let cfg = Qwen35Config { block_size: long as u32, ..long_config(false) };
@@ -159,7 +159,7 @@ fn build_rows(cfg: &Qwen35Config, init: &std::collections::HashMap<String, Vec<f
 /// the run was built for, and any padding in those tails contributes nothing:
 /// the loss and every gradient equal a build sized to the run length whose
 /// tails are padding rather than real (unsupervised) tokens.
-#[test]
+#[brain_testutil::test]
 fn a_multi_row_batch_runs_only_as_far_as_its_longest_row_needs() {
     // Rows supervised up to 100 and 140 tokens: the longest needs 140, which
     // rounds up to 192 = 3 whole GDN chunks, from a 256-token block.

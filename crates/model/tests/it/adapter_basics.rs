@@ -12,7 +12,7 @@ use model::adapter::select::{glob_match, LayerRange, TargetSelector};
 use model::adapter::{AdapterExecution, AdapterKind, AdapterOptimization, LinearSite, TargetHp, TargetSpec};
 use model::lora::{LoraPair, Pair};
 
-#[test]
+#[brain_testutil::test]
 fn target_spec_whole_matches_pair_delta_offsets() {
     let whole = TargetSpec::whole(4, 3);
     assert_eq!(whole, TargetSpec { out: 4, inn: 3, row0: 0, row_stride: 3, col0: 0 });
@@ -26,7 +26,7 @@ fn target_spec_whole_matches_pair_delta_offsets() {
     assert_eq!(col, TargetSpec { out: 4, inn: 3, row0: 0, row_stride: 9, col0: 5 });
 }
 
-#[test]
+#[brain_testutil::test]
 fn pair_and_lora_pair_are_bit_identical_over_many_shapes_and_steps() {
     for _ in 0..50 {
         let seed = data::rng::random_seed();
@@ -80,7 +80,7 @@ fn pair_and_lora_pair_are_bit_identical_over_many_shapes_and_steps() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_plus_ratio_one_is_bit_identical_to_plain_lora_step() {
     // Both pairs must start from the same weights: the property is that the
     // ratio-1 step is the plain step, not that two random inits agree.
@@ -115,7 +115,7 @@ fn lora_plus_ratio_one_is_bit_identical_to_plain_lora_step() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn glob_matcher_handles_literal_star_double_star_question_and_braces() {
     assert!(glob_match("blocks.3.attn.q", "blocks.3.attn.q"));
     assert!(!glob_match("blocks.3.attn.q", "blocks.3.attn.k"));
@@ -134,7 +134,7 @@ fn glob_matcher_handles_literal_star_double_star_question_and_braces() {
     assert!(!glob_match("blocks.{0,1,2}.attn.q", "blocks.3.attn.q"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn target_selector_layers_filters_by_layer_field_not_name_substring() {
     let site = |name: &'static str, layer: usize| LinearSite {
         name: name.to_string(),
@@ -156,7 +156,7 @@ fn target_selector_layers_filters_by_layer_field_not_name_substring() {
     assert!(!sel.matches(&LinearSite { name: "blocks.2.extra.4.wq".to_string(), leaf: "wq", layer: Some(9), spec: TargetSpec::whole(4, 4), save_name: None }));
 }
 
-#[test]
+#[brain_testutil::test]
 fn target_selector_unknown_kind_of_query_returns_false_not_panic() {
     let sel = TargetSelector::Not(Box::new(TargetSelector::All));
     let site = LinearSite { name: "x".to_string(), leaf: "x", layer: None, spec: TargetSpec::whole(1, 1), save_name: None };

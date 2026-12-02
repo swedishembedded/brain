@@ -49,7 +49,7 @@ fn gemm_kernel_name(m: u32) -> &'static str {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn weight_bandwidth_of_a_batched_decode_step() {
     let gpu = Gpu::new(KERNELS);
@@ -120,7 +120,7 @@ fn weight_bandwidth_of_a_batched_decode_step() {
 
 /// Print the device's native kernel selection table: what the autotuner chose per shape class and how close each
 /// choice runs to the measured roofline. `--ignored --nocapture selection_report`.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn selection_report() {
     let gpu = Gpu::new(KERNELS);

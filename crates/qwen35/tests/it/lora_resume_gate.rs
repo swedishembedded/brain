@@ -148,7 +148,7 @@ fn tracked_leaf_delta_norm(ckpt_path: &str, t: u32) -> f64 {
     sumsq.sqrt()
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_resume_continues_the_same_adapter_instead_of_resetting_it() {
     if skip() {
         return;

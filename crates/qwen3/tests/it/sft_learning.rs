@@ -122,7 +122,7 @@ const STEPS: u32 = 8000;
 
 /// Trained on 79 of the 100 single-digit additions, the model answers most of the 21 it never saw: it learned the
 /// rule, not the table. Chance is 1 in 19 sums.
-#[test]
+#[brain_testutil::test]
 fn a_tiny_decoder_learns_addition_and_answers_held_out_pairs() {
     let run = train("clean", &true_sum);
     let (train, held) = (accuracy(&run.model, &run.train, &true_sum), accuracy(&run.model, &run.held_out, &true_sum));
@@ -134,7 +134,7 @@ fn a_tiny_decoder_learns_addition_and_answers_held_out_pairs() {
 /// The same run with every answer replaced by an unrelated sum (a fixed scramble of the pair) is learned just as
 /// well on its training pairs, and transfers nothing: held-out pairs are answered with the true sum at about chance.
 /// The held-out score of the clean run therefore measures what its labels teach, not the architecture or the loop.
-#[test]
+#[brain_testutil::test]
 fn corrupted_labels_are_memorised_and_teach_nothing_that_transfers() {
     let scramble = |a: u32, b: u32| SUM0 + (a * 7 + b * 3 + a * b) % 19;
     let run = train("corrupt", &scramble);
@@ -212,7 +212,7 @@ fn descends(s: &StepOutcome) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_step_moves_every_trained_tensor_against_its_gradient_and_lowers_the_loss() {
     let s = one_step(1e-3, |_| {});
     descends(&s).unwrap_or_else(|why| panic!("{why}"));
@@ -227,7 +227,7 @@ fn one_step_moves_every_trained_tensor_against_its_gradient_and_lowers_the_loss(
 }
 
 /// At learning rate zero a step, weight decay included, changes no weight by a single bit.
-#[test]
+#[brain_testutil::test]
 fn a_zero_learning_rate_changes_no_weight() {
     let cfg = config();
     let init = qwen3::init_weights(&cfg, 11);

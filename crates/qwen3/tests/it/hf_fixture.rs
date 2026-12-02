@@ -91,7 +91,7 @@ fn release(class: &str, fp8: bool, tag: &str) -> Dir {
 
 /// Spec: an FP8 release and the plain release of the SAME decoded values open to the same tensors under brain's
 /// names; the quantization sidecars are not parameters.
-#[test]
+#[brain_testutil::test]
 fn a_sharded_hf_release_opens_as_published_for_every_class_of_the_family_plain_and_fp8() {
     for class in ["Qwen3ForCausalLM", "LlamaForCausalLM", "Qwen2ForCausalLM"] {
         let plain = release(class, false, &format!("{class}-plain"));

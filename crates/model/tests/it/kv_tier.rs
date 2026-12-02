@@ -383,7 +383,7 @@ fn a_calibrated_ceiling_caps_the_stored_magnitude(g: &Gpu, tier: KvTier, label: 
     assert!((stored[slot + 10] + 0.75).abs() < 0.02, "{label} {tier}: the uncalibrated head is untouched, got {}", stored[slot + 10]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_ceiling_is_refused_by_unscaled_planes() {
     let g = Gpu::new_cpu(kernels());
     for tier in [KvTier::F32, KvTier::BF16] {
@@ -428,7 +428,7 @@ fn every_finite_e4m3_value_round_trips_through_append_and_the_read_kernel(g: &Gp
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_finite_e4m3_value_round_trips_on_cpu_and_gpu() {
     every_finite_e4m3_value_round_trips_through_append_and_the_read_kernel(&Gpu::new_cpu(kernels()), "cpu");
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,12 +466,12 @@ fn on_gpu_in(tiers: &[KvTier], f: impl Fn(&Gpu, KvTier, &str)) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_compact_plane_stores_each_row_within_its_formats_rounding_bound_on_cpu() {
     on_cpu(write_is_within_the_formats_rounding_bound);
 }
 
-#[test]
+#[brain_testutil::test]
 fn attention_over_a_compact_plane_stays_within_the_formats_tolerance_of_the_f32_original_on_cpu() {
     let g = Gpu::new_cpu(kernels());
     for tier in KvTier::ALL {
@@ -479,7 +479,7 @@ fn attention_over_a_compact_plane_stays_within_the_formats_tolerance_of_the_f32_
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_calibrated_ceiling_caps_a_scaled_planes_stored_magnitude_on_cpu() {
     let g = Gpu::new_cpu(kernels());
     for tier in [KvTier::INT8, KvTier::FP8] {
@@ -487,22 +487,22 @@ fn a_calibrated_ceiling_caps_a_scaled_planes_stored_magnitude_on_cpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_compact_plane_stores_each_row_within_its_formats_rounding_bound_on_gpu() {
     on_gpu(write_is_within_the_formats_rounding_bound);
 }
 
-#[test]
+#[brain_testutil::test]
 fn decode_attention_reads_a_compact_plane_exactly_as_f32_reads_its_decoded_values_on_cpu() {
     on_cpu(decode_over_a_compact_plane_equals_f32_over_its_decoded_values);
 }
 
-#[test]
+#[brain_testutil::test]
 fn decode_attention_reads_a_compact_plane_exactly_as_f32_reads_its_decoded_values_on_gpu() {
     on_gpu(decode_over_a_compact_plane_equals_f32_over_its_decoded_values);
 }
 
-#[test]
+#[brain_testutil::test]
 fn fused_prefill_reads_compact_planes_exactly_as_f32_reads_their_decoded_values_on_gpu() {
     on_gpu(|g, tier, label| {
         if !paged_attention_fused(g, true, false, 256, 0) {
@@ -513,7 +513,7 @@ fn fused_prefill_reads_compact_planes_exactly_as_f32_reads_their_decoded_values_
     });
 }
 
-#[test]
+#[brain_testutil::test]
 fn fused_decode_reads_compact_planes_as_exact_attention_reads_their_decoded_values_on_gpu() {
     on_gpu_with_f32(|g, tier, label| {
         if !g.caps().workgroup_reductions {
@@ -715,7 +715,7 @@ fn cuda_gpu(what: &str) -> Option<Gpu> {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn native_decode_of_every_tier_is_exact_at_agent_contexts_over_a_shared_prefix_on_cuda() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -735,7 +735,7 @@ fn native_decode_of_every_tier_is_exact_at_agent_contexts_over_a_shared_prefix_o
 /// The native decode is one implementation over head width and group: the dense Qwen3 family's head width of 128 at every
 /// group it ships (2, 4, 5, 8), and the 35B-A3B's 256 at a group of 8, runs the native kernel of each tier and is exact at a long single context, a batch over a
 /// shared prefix and short sequences with partly empty splits.
-#[test]
+#[brain_testutil::test]
 fn native_decode_of_every_tier_is_exact_at_the_qwen3_head_shapes_on_cuda() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -755,7 +755,7 @@ fn native_decode_of_every_tier_is_exact_at_the_qwen3_head_shapes_on_cuda() {
 /// the tens (the exponent's absolute error is the score's relative error times its size, so an operand split that keeps too
 /// few bits shows here) and stored elements beyond the f16 range (a kernel that narrows a bf16 element to f16 turns 1e5 into
 /// infinity).
-#[test]
+#[brain_testutil::test]
 fn native_decode_of_the_bf16_tier_is_exact_at_large_scores_and_beyond_the_f16_range_on_cuda() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -771,7 +771,7 @@ fn native_decode_of_the_bf16_tier_is_exact_at_large_scores_and_beyond_the_f16_ra
 
 /// Every partial record of a bf16-pool dispatch is written, whatever the split policy cuts: the records start NaN, the
 /// grid is cut far finer than the keys need (most splits are past the live keys), and no record may stay NaN.
-#[test]
+#[brain_testutil::test]
 fn native_bf16_decode_writes_every_partial_record_including_splits_past_the_live_keys_on_cuda() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -813,7 +813,7 @@ fn native_bf16_decode_writes_every_partial_record_including_splits_past_the_live
 /// Back-to-back launches of the native decode kernels at served shapes (knowledge 410: a kernel is admitted on agreement AND on
 /// surviving its own launches in a row, which instrumented single launches miss). Every one of 2,000 launches must return the
 /// first launch's bits. Run it with `dmesg | grep -ci xid` before and after.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a stress run for kernel work (minutes), not a spec"]
 fn native_decode_survives_back_to_back_launches_at_served_shapes() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -897,7 +897,7 @@ fn time_decode_parts(g: &Gpu, tier: KvTier, heads: Heads, batch: u32, len: u32) 
 
 /// One served-shape cell, 64 sequences of 8K keys over the bf16 pool, for `ncu -k regex:kvbf16 --launch-skip 2 -c 1` on this binary
 /// (`--ignored decode_attention_profile_cell`).
-#[test]
+#[brain_testutil::test]
 #[ignore = "a profiling target for kernel work, not a spec"]
 fn decode_attention_profile_cell() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -907,7 +907,7 @@ fn decode_attention_profile_cell() {
 
 /// The rate of the bf16 decode attention at the lengths just past a split boundary: a served 8K run decodes at 7.9K to
 /// 8.4K keys, where the cut changes from two splits of 32 tiles to three of 22.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn decode_attention_split_boundary_report() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -922,7 +922,7 @@ fn decode_attention_split_boundary_report() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn decode_attention_timing_report() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -952,7 +952,7 @@ fn decode_attention_timing_report() {
 /// The native decode attention (split pass plus merge) per layer at the served matrix cells, with the rate on the bytes it must
 /// read against the card's streaming roof, for every KV tier at 1, 4, 16 and 64 rows of 8K, 32K and 64K keys: the 27B's
 /// heads (24 over 4 kv heads of 256), the dense Qwen3 4B's (32 over 8 of 128) and the 35B-A3B's (16 over 2 of 256). `--ignored decode_attention_matrix_cell_report`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn decode_attention_matrix_cell_report() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -979,7 +979,7 @@ fn decode_attention_matrix_cell_report() {
 
 /// The achieved rate of the native int8 decode attention (split pass plus merge) against the card's streaming roof at the
 /// served shapes: 16 and 64 sequences at 8K to 64K keys, 4 kv heads of 256.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn decode_attention_roof_report() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -25,9 +25,11 @@ pub mod adapters;
 pub mod device;
 pub mod fd;
 pub mod golden;
+pub mod harness;
 pub mod hfquant;
 pub mod load_peak;
 pub mod parity;
+mod inputs;
 mod process;
 pub mod rounding;
 pub mod schema;
@@ -35,6 +37,8 @@ mod scratch;
 pub mod step_parity;
 pub mod training;
 
+pub use brain_testutil_macros::test;
+pub use inputs::{input, param, require_input, stored_model};
 pub use process::{output_within, run_alone};
 pub use scratch::Scratch;
 
@@ -307,12 +311,14 @@ fn find_package_bin(exe: &std::path::Path, name: &str) -> Option<std::path::Path
     exe.ancestors().skip(1).take_while(|dir| !dir.join("CACHEDIR.TAG").is_file()).map(|dir| dir.join(&file)).find(|bin| bin.is_file())
 }
 
-/// The path to a testdata fixture, `<testdata-root>/<rel>`. The root is
-/// `$BRAIN_TESTDATA` if set (and non-empty), else `<repo>/testdata`.
+/// The path to a testdata fixture, `<testdata-root>/<rel>`. The root is the
+/// harness's `--testdata DIR` when the binary was given one, else
+/// `$BRAIN_TESTDATA` if set (and non-empty; a binary on libtest has no
+/// argument to take), else `<repo>/testdata`.
 pub fn testdata(rel: &str) -> String {
-    let root = std::env::var("BRAIN_TESTDATA")
-        .ok()
-        .filter(|s| !s.is_empty())
+    let root = inputs::testdata_root()
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| std::env::var("BRAIN_TESTDATA").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| repo_path("testdata"));
     format!("{root}/{rel}")
 }
@@ -492,6 +498,8 @@ mod tests {
     }
 
     use super::*;
+    // The crate root exports the harness's `test` attribute; this module's tests are libtest's.
+    use core::prelude::v1::test;
 
     #[test]
     fn defaults_to_repo_root_testdata() {

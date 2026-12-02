@@ -27,7 +27,7 @@ fn tune(model: &Path, train: &Path, out: &Path) -> ChatFineTune {
     ChatFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap()).dataset(train).out_dir(out).rank(2).steps(4).lr(1e-2).seed(11).device(cpu())
 }
 
-#[test]
+#[brain_testutil::test]
 fn in_process_ranks_train_one_adapter_byte_for_byte() {
     let model = chat_model_dir("data-parallel");
     let train = write_chat_dataset(&model, &TRAIN);
@@ -70,7 +70,7 @@ fn in_process_ranks_train_one_adapter_byte_for_byte() {
     assert_ne!(&std::fs::read(single.adapter.unwrap()).unwrap(), adapters[0]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_rank_without_a_shared_seed_is_refused() {
     let model = chat_model_dir("data-parallel-seed");
     let train = write_chat_dataset(&model, &TRAIN);
@@ -109,7 +109,7 @@ fn ranks_within<T: Send + 'static>(world: usize, limit: std::time::Duration, bod
     out.into_iter().map(|v| v.expect("every rank answered")).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancellation_one_rank_sees_first_stops_every_rank_after_the_same_step() {
     let model = chat_model_dir("data-parallel-cancel");
     let train = write_chat_dataset(&model, &TRAIN);
@@ -137,7 +137,7 @@ fn a_cancellation_one_rank_sees_first_stops_every_rank_after_the_same_step() {
     assert!(outcomes[0].steps_completed <= 3, "{}", outcomes[0].steps_completed);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_rank_that_fails_breaks_the_group_and_the_others_fail_instead_of_waiting() {
     let model = chat_model_dir("data-parallel-abort");
     let train = write_chat_dataset(&model, &TRAIN);
@@ -158,7 +158,7 @@ fn a_rank_that_fails_breaks_the_group_and_the_others_fail_instead_of_waiting() {
 
 /// A full fine-tune's report records the group it ran as, the same way: two ranks of this process on the CPU, summing
 /// through host memory, each rank's report naming both.
-#[test]
+#[brain_testutil::test]
 fn a_full_fine_tune_reports_the_group_it_ran_as() {
     let model = chat_model_dir("data-parallel-full");
     let train = write_chat_dataset(&model, &TRAIN);

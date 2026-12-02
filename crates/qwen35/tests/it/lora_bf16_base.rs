@@ -30,7 +30,7 @@ fn build(cfg: &Qwen35Config, init: &std::collections::HashMap<String, Vec<f32>>,
     Qwen35::new_train_opts_on(cpu(), cfg.clone(), 1, T as u32, init, &opts(base))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bf16_base_trains_the_adapters_the_fp32_base_does() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);
@@ -41,7 +41,7 @@ fn the_bf16_base_trains_the_adapters_the_fp32_base_does() {
     assert_same_training_signal(loss_and_grads(&half), want, 1e-4, 0.9999);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fresh_adapter_leaves_the_bf16_base_logits_unchanged() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.0);
@@ -54,7 +54,7 @@ fn a_fresh_adapter_leaves_the_bf16_base_logits_unchanged() {
 
 /// The frozen base is untouched by training and reads back as the values it
 /// was built from (bf16-representable, so the packed tier is lossless).
-#[test]
+#[brain_testutil::test]
 fn a_bf16_base_stays_frozen_and_reads_back() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);
@@ -81,7 +81,7 @@ fn a_bf16_base_stays_frozen_and_reads_back() {
 
 /// Train, save the adapter alone, rebuild a bf16-base trainer from the base
 /// plus the saved adapter: it must compute the trained model's logits.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_trained_on_a_bf16_base_survives_save_and_reload() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.0);
@@ -110,7 +110,7 @@ fn an_adapter_trained_on_a_bf16_base_survives_save_and_reload() {
     assert!(dist(&trained, &fresh) > 1e-2, "training did not move the logits ({})", dist(&trained, &fresh));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lora_trainer_on_a_bf16_base_overfits_a_fixed_batch() {
     // The model is a few hundred elements wide: on every core of the machine its
     // steps spend their time waking and spinning a pool for little arithmetic.
@@ -133,7 +133,7 @@ fn a_lora_trainer_on_a_bf16_base_overfits_a_fixed_batch() {
 }
 
 /// Full-parameter training stays fp32-only; only LoRA may sit on a narrow base.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "frozen base")]
 fn a_narrow_base_without_lora_is_refused() {
     let cfg = Qwen35Config { lora: None, ..lora_config() };
@@ -143,7 +143,7 @@ fn a_narrow_base_without_lora_is_refused() {
 
 /// A format whose training path does not exist is refused where the model is built, naming the
 /// formats that do train, not built into a model whose adapters never learn.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "does not train")]
 fn a_base_format_without_a_training_path_is_refused_by_name() {
     let cfg = lora_config();

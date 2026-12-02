@@ -92,7 +92,7 @@ fn matmul(x: &[f32], w: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
     o
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_runtime_lora_delivers_the_whole_delta_a_folded_one_does_not() {
     let gpu = gpu_core::testgpu::dev(PIPES);
     if !gpu.caps().workgroup_reductions {

@@ -104,6 +104,6 @@ fn the_native_elementwise_kernels_are_bit_identical_to_the_reference() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_native_elementwise_kernels_are_bit_identical_to_the_reference,
 );

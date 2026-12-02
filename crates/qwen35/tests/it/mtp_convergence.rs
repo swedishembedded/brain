@@ -47,12 +47,12 @@ fn run_overfit(gpu: Gpu) {
     assert!(after < before * 0.6, "MTP model did not learn: {before} -> {after}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35_mtp_overfits_fixed_batch_cpu() {
     run_overfit(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35_mtp_overfits_fixed_batch_default_backend() {
     run_overfit(Gpu::new(pipelines()));
 }
@@ -81,12 +81,12 @@ fn run_mutation_check(gpu: Gpu) {
     assert_ne!(before, after, "zeroing mtp.fc_e/mtp.fc_h did not change the loss -- the MTP head is wired but inert");
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35_mtp_head_is_load_bearing_cpu() {
     run_mutation_check(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35_mtp_head_is_load_bearing_default_backend() {
     run_mutation_check(Gpu::new(pipelines()));
 }

@@ -45,7 +45,7 @@ fn model(gpu: Gpu) -> (Qwen35, Vec<u32>) {
     (m, tokens)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_steady_state_decode_token_allocates_nothing_and_only_replays_graphs() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -75,7 +75,7 @@ fn a_steady_state_decode_token_allocates_nothing_and_only_replays_graphs() {
     assert_eq!(replays % measured as u64, 0, "{replays} replays over {measured} tokens: the chunks are not cut the same way every token");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decode_through_recycled_buffers_is_bit_identical_to_the_first() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");

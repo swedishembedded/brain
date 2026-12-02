@@ -94,7 +94,7 @@ fn read_all(src: &PackedSource, name: &str) -> Vec<f32> {
     out.unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_tensor_equals_the_eager_importers_bit_for_bit() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "equal", None);
@@ -119,7 +119,7 @@ fn every_tensor_equals_the_eager_importers_bit_for_bit() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_reads_concatenate_to_the_same_values_in_bounded_chunks() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "chunks", None);
@@ -147,7 +147,7 @@ fn chunked_reads_concatenate_to_the_same_values_in_bounded_chunks() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn streaming_the_whole_model_keeps_host_allocation_near_one_tensor() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "peak", None);
@@ -177,7 +177,7 @@ fn streaming_the_whole_model_keeps_host_allocation_near_one_tensor() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_that_disagrees_with_the_config_is_refused_by_name() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "missing", Some("blocks.3.mlp.up.weight"));
@@ -198,7 +198,7 @@ fn a_checkpoint_that_disagrees_with_the_config_is_refused_by_name() {
 /// sit beside the decoder in one checkpoint: their tensors are refused unless
 /// the caller names their prefixes as owned elsewhere, and naming them never
 /// loosens the decoder's own coverage.
-#[test]
+#[brain_testutil::test]
 fn tensors_owned_by_another_component_are_refused_unless_declared_foreign() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "foreign", None);
@@ -222,7 +222,7 @@ fn tensors_owned_by_another_component_are_refused_unless_declared_foreign() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_model_built_from_the_lazy_source_equals_one_built_from_the_eager_map() {
     use qwen35::model::Qwen35;
     use model::Shard;
@@ -245,7 +245,7 @@ fn a_model_built_from_the_lazy_source_equals_one_built_from_the_eager_map() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn hf_config_json_maps_onto_the_model_config() {
     let want = Qwen35Config::qwen38_27b();
     let dir = std::env::temp_dir().join(format!("qwen35_fp8_source_cfg_{}", std::process::id()));
@@ -259,7 +259,7 @@ fn hf_config_json_maps_onto_the_model_config() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn open_base_serves_an_hf_directory_and_a_brain_native_file_alike() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "base", None);
@@ -288,7 +288,7 @@ fn open_base_serves_an_hf_directory_and_a_brain_native_file_alike() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_base_layers_zero_delta_adapters_over_the_streamed_base() {
     let cfg = fixture_cfg();
     let dir = write_checkpoint(&cfg, "lora", None);
@@ -310,7 +310,7 @@ fn lora_base_layers_zero_delta_adapters_over_the_streamed_base() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn resuming_an_adapter_continues_its_factors_and_refuses_a_mismatched_one() {
     use checkpoint::st::{Adapter, ModelCard};
     let cfg = fixture_cfg();
@@ -345,7 +345,7 @@ fn resuming_an_adapter_continues_its_factors_and_refuses_a_mismatched_one() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn base_format_names_parse_and_refuse_unsupported_formats() {
     for (spec, dtype) in [("f32", Dtype::F32), ("bf16", Dtype::BF16), ("nf4", Dtype::NF4), ("fp8", Dtype::F8E4M3)] {
         assert_eq!(TRAIN_BASES.parse(spec), Ok(dtype));
@@ -358,7 +358,7 @@ fn base_format_names_parse_and_refuse_unsupported_formats() {
 /// through the source the way the model builder consumes it (head and
 /// embedding in row bands, everything else whole) and check the host RSS
 /// high-water mark. Prints tensor count, volume and wall time.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs the 27B FP8 checkpoint (BRAIN_QWEN35_DIR); reads ~30 GB"]
 fn real_27b_checkpoint_streams_under_8_gib_host_rss() {
     let dir = PathBuf::from(std::env::var_os("BRAIN_QWEN35_DIR").expect("BRAIN_QWEN35_DIR must name the Qwen3.8-27B-FP8 checkpoint directory"));

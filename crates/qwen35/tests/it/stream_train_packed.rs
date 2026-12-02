@@ -113,24 +113,24 @@ fn check_tier(base: Qwen35Config, tier: Dtype) {
     println!("{tier:?}: loss {got_loss:.6} vs {want_loss:.6}, worst adapter-gradient difference {worst:.2e} of the gradient scale");
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_fp8_e4m3_base_trains_like_its_fp32_decoding() {
     check_tier(Qwen35Config::tiny(), Dtype::F8E4M3);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_fp8_e5m2_base_trains_like_its_fp32_decoding() {
     check_tier(Qwen35Config::tiny(), Dtype::F8E5M2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_nf4_base_trains_like_its_fp32_decoding() {
     check_tier(Qwen35Config::tiny_i8(), Dtype::NF4);
 }
 
 /// A checkpoint directory loads each layer matrix in its stored encoding (FP8 stays FP8 with its block
 /// scales, bf16 stays bf16) and every small tensor as the eager importer's f32, bit for bit.
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_layer_loads_packed_and_equals_the_eager_importer() {
     let cfg = Qwen35Config { d_model: 96, intermediate_size: 112, vocab: 64, n_layers: 4, ..Qwen35Config::tiny() };
     let dir = write_checkpoint(&cfg, "stream_packed", None);
@@ -167,7 +167,7 @@ fn a_checkpoint_layer_loads_packed_and_equals_the_eager_importer() {
 /// The per-layer scratch is pooled (one replay arena per layer kind and direction): a second pass over the same
 /// trainer draws its buffers from the arenas the first filled, holding the first pass's stale contents, and
 /// still gives the loss and every adapter gradient bit for bit.
-#[test]
+#[brain_testutil::test]
 fn a_pass_over_pooled_scratch_is_bit_identical_to_the_first_pass() {
     let cfg = lora_config(Qwen35Config::tiny());
     let init = qwen35::init::init_weights(&cfg, data::rng::random_seed());
@@ -187,7 +187,7 @@ fn a_pass_over_pooled_scratch_is_bit_identical_to_the_first_pass() {
 /// layer i computes) moves bytes earlier, never different ones: a pass over a checkpoint directory gives the same
 /// loss and adapter gradients bit for bit with the ring as without it, and the pinned memory it held never exceeded
 /// its budget. Runs on whatever backend the environment selects; the ring is real on CUDA.
-#[test]
+#[brain_testutil::test]
 fn a_pass_with_streamed_uploads_is_bit_identical_to_a_pass_without() {
     let base = Qwen35Config { d_model: 96, intermediate_size: 112, vocab: 64, n_layers: 4, ..Qwen35Config::tiny() };
     let dir = write_checkpoint(&base, "stream_staged", None);

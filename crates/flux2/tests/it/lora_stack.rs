@@ -125,7 +125,7 @@ fn external_adapter(name: &str, stem: &str, out: usize, inn: usize, fill: f32) -
 /// every non-LoRA generation takes, so it has to be a byte-for-byte no-op over
 /// the whole tensor map - not "close", and not a rebuilt map with the same
 /// values.
-#[test]
+#[brain_testutil::test]
 fn no_adapters_leaves_every_tensor_untouched() {
     let fc = tiny_fc();
     let base = manifest_tensors(&fc, 0xD00D);
@@ -139,7 +139,7 @@ fn no_adapters_leaves_every_tensor_untouched() {
 /// existed**: `fold_adapters` with a one-element list has to agree bit for bit
 /// with `LoraAdapter::fold_into_tensors_at`, the pre-existing single-adapter
 /// entry point, at the default strength and at a dialled-down one.
-#[test]
+#[brain_testutil::test]
 fn a_single_brain_adapter_is_bit_identical_to_the_single_adapter_fold() {
     let c = Cfg::tiny();
     let fc = tiny_fc();
@@ -162,7 +162,7 @@ fn a_single_brain_adapter_is_bit_identical_to_the_single_adapter_fold() {
 
 /// The same guarantee for the third-party family: a single `.safetensors`
 /// through `fold_adapters` must equal `fold_external_adapter` exactly.
-#[test]
+#[brain_testutil::test]
 fn a_single_external_adapter_is_bit_identical_to_the_single_adapter_fold() {
     let fc = tiny_fc();
     let key = "double_blocks.0.img_attn.proj.weight";
@@ -190,7 +190,7 @@ fn a_single_external_adapter_is_bit_identical_to_the_single_adapter_fold() {
 /// second adapter folds onto the first's already-folded result, and additive
 /// low-rank deltas compose by addition), the distinct target by only its own
 /// adapter's, and every untargeted tensor not at all.
-#[test]
+#[brain_testutil::test]
 fn two_adapters_stack_each_at_its_own_scale() {
     let fc = tiny_fc();
     let shared = "double_blocks.0.img_attn.proj.weight";
@@ -255,7 +255,7 @@ fn two_adapters_stack_each_at_its_own_scale() {
 /// third-party style `.safetensors`, in one run - and each still lands its own
 /// delta. Composed against the two single folds run in the same order, which
 /// is the definition the ordering doc states.
-#[test]
+#[brain_testutil::test]
 fn the_two_adapter_families_stack_together() {
     let c = Cfg::tiny();
     let fc = tiny_fc();
@@ -280,7 +280,7 @@ fn the_two_adapter_families_stack_together() {
 /// A rejected adapter anywhere in the list is a hard error naming the offending
 /// tensor. It must not be reported as a partial success: a stacked run that
 /// silently drops its second adapter looks exactly like one that applied it.
-#[test]
+#[brain_testutil::test]
 fn a_bad_adapter_in_the_list_fails_loudly() {
     let fc = tiny_fc();
     let good = external_adapter("ok.safetensors", "double_blocks.0.img_attn.proj", fc.hidden, fc.hidden, 1.0);

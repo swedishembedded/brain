@@ -115,7 +115,7 @@ fn want_row(golden: &Golden, vocab: usize, i: usize) -> &[f32] {
 
 const VARIANTS: [&str; 2] = ["tiny_text", "tiny_ties"];
 
-#[test]
+#[brain_testutil::test]
 fn step_by_step_decode_matches_the_whole_sequence_at_every_position() {
     for variant in VARIANTS {
         let Some(golden) = load(variant) else { return };
@@ -132,7 +132,7 @@ fn step_by_step_decode_matches_the_whole_sequence_at_every_position() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_prefill_at_awkward_sizes_then_decode_matches_the_whole_sequence() {
     for variant in VARIANTS {
         let Some(golden) = load(variant) else { return };
@@ -158,7 +158,7 @@ fn chunked_prefill_at_awkward_sizes_then_decode_matches_the_whole_sequence() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_batch_of_sequences_at_different_positions_equals_each_run_alone() {
     let Some(golden) = load("tiny_text") else { return };
     let cfg = Qwen35Config::edgerock_tiny();
@@ -196,7 +196,7 @@ fn a_batch_of_sequences_at_different_positions_equals_each_run_alone() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_state_does_not_grow_over_ten_windows_of_tokens() {
     let Some(golden) = load("tiny_text") else { return };
     let cfg = Qwen35Config::edgerock_tiny();
@@ -224,7 +224,7 @@ fn the_state_does_not_grow_over_ten_windows_of_tokens() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_snapshot_restored_continues_identically() {
     let Some(golden) = load("tiny_text") else { return };
     let cfg = Qwen35Config::edgerock_tiny();
@@ -244,7 +244,7 @@ fn a_snapshot_restored_continues_identically() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_reused_slot_starts_from_an_empty_bank_and_ring() {
     let Some(golden) = load("tiny_text") else { return };
     let cfg = Qwen35Config::edgerock_tiny();
@@ -292,7 +292,7 @@ fn run_batches(m: &Qwen35, pool: &qwen35::model::SlotPool, golden: &Golden, star
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_recorded_decode_step_equals_the_unrecorded_one_bit_for_bit() {
     let Some(golden) = load("tiny_text") else { return };
     let cfg = Qwen35Config::edgerock_tiny();
@@ -347,7 +347,7 @@ fn a_recorded_decode_step_equals_the_unrecorded_one_bit_for_bit() {
 /// arithmetic wherever they are read) decodes what the f32 pool decodes, to bf16 storage error: the hidden states of
 /// three sequences at different positions, through ring wraps and bank commits, stay within a relative L2 error of 2e-2
 /// of the f32 pool's at every step, and the compact pool is smaller by exactly the elements it narrows.
-#[test]
+#[brain_testutil::test]
 fn bf16_bank_and_recurrent_state_track_the_f32_pool() {
     use qwen35::model::{slot_state_bytes, SlotTiers};
     let Some(golden) = load("tiny_text") else { return };

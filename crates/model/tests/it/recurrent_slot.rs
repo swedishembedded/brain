@@ -18,7 +18,7 @@ use model::gdn::{RecurrentSlot, RecurrentSlotShape};
 /// recurrent layers, a size-1 dummy for non-recurrent ones) and start
 /// entirely zeroed -- `Gpu::storage` does not guarantee zero-init, and a
 /// fresh sequence's recurrent state/conv history MUST start at zero.
-#[test]
+#[brain_testutil::test]
 fn new_slot_is_correctly_sized_and_zeroed() {
     let g = testgpu::dev(&[]);
     // 4 layers: GDN, Full, GDN, GDN -- mirrors a real hybrid schedule where
@@ -41,7 +41,7 @@ fn new_slot_is_correctly_sized_and_zeroed() {
 
 /// `bytes()` counts only recurrent layers, fp32, `state_len + hist_len`
 /// each -- the exact formula `RecurrentSlot::new`'s allocation loop follows.
-#[test]
+#[brain_testutil::test]
 fn bytes_counts_only_recurrent_layers() {
     let shape = RecurrentSlotShape { state_len: 100, hist_len: 20, is_recurrent: vec![true, false, true, false, true] };
     // 3 recurrent layers * (100 + 20) * 4 bytes/f32.

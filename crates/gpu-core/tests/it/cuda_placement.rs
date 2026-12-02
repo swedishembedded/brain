@@ -18,7 +18,7 @@ use gpu_core::{AllocPolicy, Gpu, PrefetchTarget};
 const KERNELS: &[(&str, &str)] = &[("axpy", kernels::AXPY)];
 const N: u32 = 4096;
 
-#[test]
+#[brain_testutil::test]
 fn managed_and_system_buffers_run_a_kernel_through_the_facade() {
     let Ok(gpu) = Gpu::try_new_cuda(KERNELS) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");

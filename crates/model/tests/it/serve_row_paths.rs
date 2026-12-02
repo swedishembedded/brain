@@ -194,7 +194,7 @@ fn prompt(n: usize) -> Vec<u32> {
     (0..n as u32).map(|i| 1 + i % 50).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn speculative_verification_samples_a_nucleus_wider_than_the_candidate_list() {
     let (dec, calls) = Flat::new(true, false);
     let mut sched = Scheduler::new(dec, 4);
@@ -206,7 +206,7 @@ fn speculative_verification_samples_a_nucleus_wider_than_the_candidate_list() {
     assert_drawn_from_the_nucleus(&drawn);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_mixed_iteration_samples_a_nucleus_wider_than_the_candidate_list() {
     let (dec, calls) = Flat::new(false, true);
     let mut sched = Scheduler::new(dec, 4);
@@ -227,7 +227,7 @@ fn a_mixed_iteration_samples_a_nucleus_wider_than_the_candidate_list() {
     assert!(calls.with_a_prompt_slice.load(Ordering::Relaxed) > 0, "no decode step shared an iteration with a prompt slice, so no mixed iteration ran");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_mixed_speculative_iteration_verifies_against_whole_rows() {
     let (dec, calls) = Flat::new(true, true);
     let mut sched = Scheduler::new(dec, 4);
@@ -248,7 +248,7 @@ fn a_mixed_speculative_iteration_verifies_against_whole_rows() {
     assert!(calls.with_a_prompt_slice.load(Ordering::Relaxed) > 0, "no verify step shared an iteration with a prompt slice, so no mixed iteration ran");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_rollout_samples_a_nucleus_wider_than_the_candidate_list() {
     let (dec, _) = Flat::new(false, false);
     let mut rollout = SchedulerRollout::new(dec, 1);

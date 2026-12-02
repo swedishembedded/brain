@@ -111,12 +111,12 @@ fn check_lut4(lut: &[f32; 16], kernel_name: &str, seed: u64) {
     assert!(rel < 0.05, "{kernel_name} rel_l2 {rel:.4} >= 0.05");
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_q4_gemv_nf4_matches_the_exact_lut_dequant_oracle() {
     check_lut4(&NF4_LUT, "matmul_q4_gemv_nf4", 9001);
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_q4_gemv_f4e2m1_matches_the_exact_lut_dequant_oracle() {
     check_lut4(&F4E2M1_LUT, "matmul_q4_gemv_f4e2m1", 9002);
 }
@@ -126,7 +126,7 @@ fn matmul_q4_gemv_f4e2m1_matches_the_exact_lut_dequant_oracle() {
 /// `matmul_q4_gemm.rs`'s own scope (that file's `_gemv` tests stay `m <= 32`
 /// too, leaving the tiled `_dyn`-shaped register-tiled sibling as a
 /// deliberately deferred follow-up, same as this file's own).
-#[test]
+#[brain_testutil::test]
 fn nf4_and_f4e2m1_diverge_on_the_same_weight_bits_different_codebooks_different_answers() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (k_maxr, k_qp) = (idx(&g, "max_abs_row"), idx(&g, "quant_pack"));

@@ -15,6 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 # `device` passes the harness's device to the library, as a tool passes its flags.
 brain-gpu-core.workspace = true
+brain-testutil-macros.workspace = true
 brain-modelref.workspace = true
 brain-modelstore.workspace = true
 # `parity::Report::against` reads goldens as `checkpoint::safetensors::StTensor`.
@@ -24,3 +25,9 @@ serde_json.workspace = true
 # `step_parity` pins its record fixtures by digest and reads their encoding.
 blake3.workspace = true
 serde.workspace = true
+
+# The harness is its own test: this binary is a harness binary, and its tests run it again with arguments.
+[[test]]
+name = "harness"
+path = "tests/harness.rs"
+harness = false

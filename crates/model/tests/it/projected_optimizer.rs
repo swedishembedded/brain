@@ -156,7 +156,7 @@ fn moments(ft: &ResidentFullFt) -> (Vec<f32>, Vec<f32>) {
 
 /// Spec: a refresh to a rotation of the same span keeps the whole first moment and moves it by `Q_old^T Q_new`; to
 /// an orthogonal basis it keeps none; the second moment is kept either way; reset zeroes the first moment.
-#[test]
+#[brain_testutil::test]
 fn a_refresh_transports_the_first_moment_and_reports_the_norm_it_keeps() {
     let mut rng = Lcg::random();
 
@@ -196,7 +196,7 @@ fn a_refresh_transports_the_first_moment_and_reports_the_norm_it_keeps() {
 
 /// Spec: a refit from new activations is the basis `Basis::fit` gives for them, deterministic under its seed, and
 /// reports what it kept.
-#[test]
+#[brain_testutil::test]
 fn a_refit_from_new_activations_is_deterministic_under_its_seed() {
     let mut rng = Lcg::random();
     let fresh = subspace_activations(&mut rng, M, K, RANK);
@@ -218,7 +218,7 @@ fn a_refit_from_new_activations_is_deterministic_under_its_seed() {
 
 /// Spec: a projected tensor's optimizer state is its host moments (`rows * rank + rows` floats), not two dense
 /// slots over `[rows, width]`.
-#[test]
+#[brain_testutil::test]
 fn a_projected_tensor_plans_host_moments_instead_of_dense_slots() {
     let cfg = config(100);
     let host_state = |specs: &[ResidentSpec]| {
@@ -232,7 +232,7 @@ fn a_projected_tensor_plans_host_moments_instead_of_dense_slots() {
 
 /// Spec: a toy model of two heads on shared inputs, one projected and one dense, trains under a learning-rate
 /// schedule, the accumulation average of two micro-batches and a global clip: both losses fall.
-#[test]
+#[brain_testutil::test]
 fn a_toy_model_with_dense_and_projected_tensors_trains() {
     let gpu = gpu_core::testgpu::private(training_kernel_list());
     let ops = ops_on(gpu.share());
@@ -295,7 +295,7 @@ fn snapshot(ops: &Ops, ft: &mut ResidentFullFt) -> Snapshot {
 
 /// Spec: `N` steps, against `N / 2` + commit + restore into a fresh build + `N / 2`, with a basis refresh in the
 /// first half: the weights, both moments, the basis, the step and the RNG counter agree bit for bit.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_run_reproduces_an_uninterrupted_one_bit_for_bit() {
     for (value, master) in [(ResidentValue::F32, MasterPolicy::None), (ResidentValue::Bf16, MasterPolicy::F32)] {
         let dir = scratch("resume");

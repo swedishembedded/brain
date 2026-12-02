@@ -68,7 +68,7 @@ fn emitted(path: &Path) -> Vec<(Vec<u32>, Vec<bool>)> {
 
 /// SPEC: the split is whole groups, deterministic, and every line is the
 /// trainer's own encoding of a held-out record.
-#[test]
+#[brain_testutil::test]
 fn the_held_out_split_is_whole_groups_encoded_as_the_trainer_encodes_them() {
     let model = qwen35_model_dir("emit-held-out");
     // 12 groups of one record: a tenth is one group, grown to eight within a
@@ -103,7 +103,7 @@ fn the_held_out_split_is_whole_groups_encoded_as_the_trainer_encodes_them() {
 }
 
 /// SPEC: a dataset whose records are one group is refused, never divided.
-#[test]
+#[brain_testutil::test]
 fn one_group_is_refused_rather_than_divided() {
     let model = qwen35_model_dir("emit-one-group");
     let dataset = grouped_dataset(&model, 1, 8);

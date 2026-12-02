@@ -32,7 +32,7 @@ fn pearson(a: &[f32], b: &[f32]) -> f32 {
     cov / (va.sqrt() * vb.sqrt() + 1e-12)
 }
 
-#[test]
+#[brain_testutil::test]
 fn known_future_forward_matches_the_reference() {
     let Ok(weights) = std::env::var("CHRONOS2_WEIGHTS") else {
         brain_testutil::skip("CHRONOS2_WEIGHTS unset");

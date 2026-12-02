@@ -32,7 +32,7 @@ const CHECKPOINTS: &[&str] = &[
     "deepseek-math-7b-instruct",
 ];
 
-#[test]
+#[brain_testutil::test]
 fn every_deepseek_rope_table_matches_the_one_transformers_built() {
     let mut compared = 0;
     for repo in CHECKPOINTS {

@@ -134,7 +134,7 @@ fn run(gpu: &Gpu, s: Shape, d_scale: f32, last_boost: f32, seed: u64) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_backward_agrees_with_the_portable_pair() {
     let Some(gpu) = open() else { return };
     // Qwen3-8B's attention (32 query heads over 8 KV heads) at ragged lengths and two samples; a narrow GQA head
@@ -157,7 +157,7 @@ fn the_tensor_core_backward_agrees_with_the_portable_pair() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_head_width_the_backward_was_not_written_for_is_declined() {
     let Some(gpu) = open() else { return };
     let b = gpu.storage(1);

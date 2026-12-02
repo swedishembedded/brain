@@ -252,7 +252,7 @@ fn random_inputs(cfg: &WanConfig, f: u32, h: u32, w: u32) -> RandomInputs {
 }
 
 /// The ambient device ([`WanDtype::gpu_device`]'s `None`) must be a GPU for a quantized 14B build: the harness
-/// names it (`BRAIN_TEST_DEVICE=vulkan`, which this binary takes when it loads). See [`gpu_device`]'s doc for why
+/// names it (`-- --device vulkan`). See [`gpu_device`]'s doc for why
 /// this matters at 14B.
 fn force_vulkan_backend_once() {
     let _ = brain_testutil::device::gpu();
@@ -594,6 +594,3 @@ fn wan_gguf_int8_and_int4_dit_match_fp32_and_degrade_smoothly_with_depth() {
         }
     }
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

@@ -137,4 +137,4 @@ fn mixed_iterations_keep_the_prefix_cache_and_in_flight_sharing() {
     assert_eq!(sched.prefix_stats().0, 2 * 128, "the second and third question resume from the document");
 }
 
-gpu_core::card_tests!(mixed_iterations_keep_the_prefix_cache_and_in_flight_sharing, mixed_iterations_give_the_tokens_separate_passes_give, one_mixed_forward_matches_a_prefill_round_and_a_decode_step);
+brain_testutil::card_tests!(mixed_iterations_keep_the_prefix_cache_and_in_flight_sharing, mixed_iterations_give_the_tokens_separate_passes_give, one_mixed_forward_matches_a_prefill_round_and_a_decode_step);

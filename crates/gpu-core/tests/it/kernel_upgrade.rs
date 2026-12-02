@@ -57,7 +57,7 @@ fn assert_close(got: &[f32], want: &[f32], what: &str) {
 /// A model that registered only `max_abs_row` gets `max_abs_rows` appended to
 /// its pipeline set — **after** its own kernels, so every index it hard-codes
 /// still resolves.
-#[test]
+#[brain_testutil::test]
 fn fast_variant_is_appended_without_moving_indices() {
     let gpu = gpu_core::testgpu::dev(AS_A_MODEL_REGISTERS_IT);
     assert_eq!(gpu.kernel_name(0), Some("max_abs_row"), "the model's own index is unmoved");
@@ -73,7 +73,7 @@ fn fast_variant_is_appended_without_moving_indices() {
 /// device. On a GPU that means the cooperative kernel ran with `m * 64`
 /// invocations from an unchanged call site; on the CPU JIT (no workgroup
 /// barrier) it means the redirect correctly stood down.
-#[test]
+#[brain_testutil::test]
 fn unchanged_dispatch_site_gets_correct_scales() {
     let gpu = gpu_core::testgpu::dev(AS_A_MODEL_REGISTERS_IT);
     for &(m, k) in &[(1u32, 3072u32), (7, 96), (64, 320), (512, 1024), (129, 3072)] {
@@ -92,7 +92,7 @@ fn unchanged_dispatch_site_gets_correct_scales() {
 /// DiT profiler indexes a 14-entry `const KERNELS` array with it — so a step
 /// carrying the appended slot panics them. `meta` therefore records what the
 /// caller asked for; the backend's `--kernel-profile` records what ran.
-#[test]
+#[brain_testutil::test]
 fn meta_stays_in_the_callers_index_space() {
     let gpu = gpu_core::testgpu::dev(AS_A_MODEL_REGISTERS_IT);
     let x = gpu.storage_init("x", &fill(8, 64));
@@ -112,7 +112,7 @@ fn meta_stays_in_the_callers_index_space() {
 /// a row range) is redirected the same way: the offsets rebase both buffers, so
 /// the cooperative kernel sees rows `0..m` and needs no offset arithmetic of its
 /// own.
-#[test]
+#[brain_testutil::test]
 fn sliced_dispatch_site_gets_correct_scales() {
     let gpu = gpu_core::testgpu::dev(AS_A_MODEL_REGISTERS_IT);
     let (rows, k) = (256u32, 1024u32);

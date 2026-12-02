@@ -17,7 +17,7 @@
 use chronos2::Chronos2Config;
 use std::collections::{HashMap, HashSet};
 
-#[test]
+#[brain_testutil::test]
 fn param_list_is_well_formed() {
     let c = Chronos2Config::default();
     let pl = c.param_list();
@@ -37,7 +37,7 @@ fn is_non_persistent(name: &str) -> bool {
     name.contains("inv_freq") || name.ends_with("quantiles") || name.contains("rope_embed")
 }
 
-#[test]
+#[brain_testutil::test]
 fn live_layout_matches_checkpoint() {
     let Ok(path) = std::env::var("CHRONOS2_CKPT") else {
         brain_testutil::skip("CHRONOS2_CKPT unset");

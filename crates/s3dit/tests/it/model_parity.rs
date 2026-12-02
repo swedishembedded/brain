@@ -29,7 +29,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-#[test]
+#[brain_testutil::test]
 fn zimage_full_model_matches_diffusers() {
     let fixture = testdata("golden/zimage/zimage_model.safetensors");
     if !std::path::Path::new(&fixture).exists() {

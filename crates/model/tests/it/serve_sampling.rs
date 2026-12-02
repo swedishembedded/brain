@@ -125,7 +125,7 @@ fn generate_penalised(params: SampleParams, prompt: Vec<u32>, max_new: usize) ->
 /// A decoder that offers only its candidate list refuses a request it cannot sample exactly from that list
 /// (`top_p`, a penalty, no `top_k` within the list), rather than drawing from a truncated distribution while
 /// reporting the requested one; greedy decoding and a `top_k` within the list are still served.
-#[test]
+#[brain_testutil::test]
 fn a_decoder_without_row_readback_refuses_what_its_candidates_cannot_answer_exactly() {
     for params in [
         SampleParams { temp: 1.0, top_p: 0.9, ..SampleParams::greedy() },
@@ -151,7 +151,7 @@ fn generate_with(row: Option<Vec<f32>>, params: SampleParams, prompt: Vec<u32>, 
 /// A decoder that reads its whole row back is sampled over that row, not over its 8-token candidate list: a
 /// flat 300-token row with `top_p` 0.9 has a 270-token nucleus, so over 200 draws tokens past the list width
 /// appear, and none past the nucleus.
-#[test]
+#[brain_testutil::test]
 fn a_decoder_with_row_readback_is_sampled_over_the_whole_row() {
     let params = SampleParams { temp: 1.0, top_p: 0.9, ..SampleParams::greedy() };
     let drawn = generate_with(Some(vec![1.0; 300]), params, vec![1, 2, 3], 200);
@@ -161,7 +161,7 @@ fn a_decoder_with_row_readback_is_sampled_over_the_whole_row() {
 
 /// A penalty is ranked against the whole row too: tokens 0..8 lead the row, a repetition penalty of 100 over a
 /// context holding all of them sinks them below token 9, which the 8-token list never held.
-#[test]
+#[brain_testutil::test]
 fn penalties_rank_the_tokens_the_candidate_list_never_held() {
     let mut row = vec![0.0f32; 20];
     for (i, l) in row.iter_mut().enumerate().take(8) {
@@ -173,14 +173,14 @@ fn penalties_rank_the_tokens_the_candidate_list_never_held() {
 }
 
 /// A request that asks for no processor decodes exactly as before: the argmax, token 5, every step.
-#[test]
+#[brain_testutil::test]
 fn a_greedy_request_without_processors_is_the_plain_argmax() {
     assert_eq!(generate(SampleParams::greedy(), vec![1, 2, 3], 6), vec![5; 6]);
 }
 
 /// Greedy decoding with a penalty is the argmax of the penalised logits, so the penalty reaches the
 /// first token (admission) and every later one: with `frequency_penalty` 0.4 token 5 and token 6 alternate.
-#[test]
+#[brain_testutil::test]
 fn a_frequency_penalty_changes_what_a_greedy_request_emits() {
     let params = SampleParams { frequency_penalty: 0.4, ..SampleParams::greedy() };
     assert_eq!(generate_penalised(params, vec![1, 2, 3], 6), vec![5, 6, 5, 6, 5, 6]);
@@ -188,7 +188,7 @@ fn a_frequency_penalty_changes_what_a_greedy_request_emits() {
 
 /// Presence and repetition penalties count what the request has generated (repetition also the prompt):
 /// a prompt full of 5s alone does not move a presence penalty, but does move a repetition penalty.
-#[test]
+#[brain_testutil::test]
 fn penalties_read_the_right_part_of_the_context() {
     let presence = SampleParams { presence_penalty: 0.5, ..SampleParams::greedy() };
     assert_eq!(generate_penalised(presence, vec![5, 5, 5], 1), vec![5], "a prompt-only token is not penalised by presence");
@@ -198,7 +198,7 @@ fn penalties_read_the_right_part_of_the_context() {
 
 /// DRY over the whole context: after a prompt `5 5 5` the argmax (5) would extend a repeat of two tokens, so it
 /// is pushed down and the next candidate leads.
-#[test]
+#[brain_testutil::test]
 fn dry_uses_the_prompt_as_context() {
     let dry = SampleParams { dry: DryParams::new(10.0, 2.0, 2, &[]), ..SampleParams::greedy() };
     assert_eq!(generate_penalised(dry, vec![5, 5, 5], 1), vec![6]);
@@ -206,7 +206,7 @@ fn dry_uses_the_prompt_as_context() {
 }
 
 /// The budget forces `</think>` (here token 1 then 2) after three tokens inside the block, then the model goes on.
-#[test]
+#[brain_testutil::test]
 fn a_thinking_budget_forces_the_closing_sequence_and_the_model_continues() {
     let budget = ThinkingBudget::new(3, 9, &[1, 2], true);
     let params = SampleParams { thinking: Some(budget), ..SampleParams::greedy() };
@@ -217,7 +217,7 @@ fn a_thinking_budget_forces_the_closing_sequence_and_the_model_continues() {
 }
 
 /// A budget of zero on a prompt that ends inside the block closes it before the model says anything.
-#[test]
+#[brain_testutil::test]
 fn a_zero_budget_closes_the_block_at_the_first_token() {
     let params = SampleParams { thinking: Some(ThinkingBudget::new(0, 9, &[1], true)), ..SampleParams::greedy() };
     assert_eq!(generate(params, vec![1, 2, 3], 3), vec![1, 5, 5]);
@@ -343,7 +343,7 @@ fn scripted(script: &[u32], budget: ThinkingBudget, stop: Vec<u32>, max_new: usi
 /// The budget is the turn's, and a block the model reopens outside a watched stretch is still held to it: in a
 /// decode window that reopens the block and spends the rest of the budget, the closing tag replaces the next token
 /// and ends the window, so what follows is the model's answer to the closing tag, not to the token it replaced.
-#[test]
+#[brain_testutil::test]
 fn a_block_reopened_inside_a_decode_window_is_closed_when_the_turn_budget_runs_out() {
     let (open, close) = (9u32, ANSWER_CUE);
     let script = [open, 10, close, 0, open, 12, 12, 12, 12, 12];
@@ -356,7 +356,7 @@ fn a_block_reopened_inside_a_decode_window_is_closed_when_the_turn_budget_runs_o
 
 /// A tool call written inside the block is never cut by the budget, and reasoning after it that runs out of the
 /// budget ends the turn with the request's end-of-turn token.
-#[test]
+#[brain_testutil::test]
 fn a_call_inside_the_block_is_whole_and_running_out_after_it_ends_the_turn() {
     let (open, close, call, end_call, eot) = (9u32, 1u32, 20u32, 21u32, 99u32);
     let script = [10, call, 30, 30, 30, end_call, 10, 10, 10, 10];

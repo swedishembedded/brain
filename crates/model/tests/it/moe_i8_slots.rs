@@ -133,21 +133,21 @@ fn run(rows: u32, norm: bool, scale: f32) {
 }
 
 /// A decode step (the gather GEMV, one slot per weight pass).
-#[test]
+#[brain_testutil::test]
 fn a_decode_step_matches_the_fp32_sublayer_to_activation_quantisation_noise() {
     run(1, false, 1.0);
     run(4, false, 1.0);
 }
 
 /// A prefill chunk (slots ordered by expert, the grouped GEMM).
-#[test]
+#[brain_testutil::test]
 fn a_prefill_chunk_matches_the_fp32_sublayer_to_activation_quantisation_noise() {
     run(GROUPED_MIN_ROWS, false, 1.0);
     run(40, false, 1.0);
 }
 
 /// DeepSeek-V2's raw weights, and the renormalised and scaled settings other checkpoints use.
-#[test]
+#[brain_testutil::test]
 fn every_router_setting_matches() {
     run(5, true, 1.0);
     run(5, false, 2.5);
@@ -205,7 +205,7 @@ fn run_shared(rows: u32) {
     assert!(combined.iter().all(|v| v.is_finite()) && rel < 1e-4, "rows={rows}: the shared slot differs from routed + gate * shared by {rel}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_shared_expert_slot_adds_its_gated_output_to_the_routed_experts() {
     run_shared(1);
     run_shared(12);

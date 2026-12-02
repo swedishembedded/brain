@@ -123,7 +123,7 @@ fn supervised_runs(y: &[i32], tok: &QwenBpe) -> Vec<String> {
     runs
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_document_fact_batch_writes_a_masked_chat_dataset_load_dataset_accepts() {
     let samples: Vec<ChatSample> = TRIPLES.iter().map(to_chat_sample).collect();
     let tok = byte_tokenizer();

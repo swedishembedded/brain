@@ -67,7 +67,7 @@ fn mean_over_columns(w: &[f32], cols: std::ops::Range<usize>) -> f32 {
 /// than a token it does not, so collapsing that structure costs the adapter
 /// something. Interior columns only - a 3x3 neighbourhood at the seam sees both
 /// halves, which is correct behaviour and not what is under test here.
-#[test]
+#[brain_testutil::test]
 fn detail_weights_favour_the_tokens_the_target_has_structure_in() {
     let z = half_flat_half_textured();
     let w = detail_weights(&z, CIN, LH, LW, 2.0);
@@ -79,7 +79,7 @@ fn detail_weights_favour_the_tokens_the_target_has_structure_in() {
 /// Turning a weighting on must not also change the step size. Every weighting
 /// here is mean-normalised, so the loss keeps its scale and only its
 /// distribution over tokens moves.
-#[test]
+#[brain_testutil::test]
 fn detail_weights_keep_the_mean_weight_at_one() {
     let z = half_flat_half_textured();
     for beta in [0.5f32, 2.0, 8.0] {
@@ -92,7 +92,7 @@ fn detail_weights_keep_the_mean_weight_at_one() {
 /// A weight is a property of a token, so every channel of that token carries the
 /// same one - the loss is being redistributed over the picture, not over the
 /// latent's channels.
-#[test]
+#[brain_testutil::test]
 fn detail_weights_are_constant_across_a_token() {
     let z = half_flat_half_textured();
     let w = detail_weights(&z, CIN, LH, LW, 2.0);
@@ -106,7 +106,7 @@ fn detail_weights_are_constant_across_a_token() {
 /// Off by default, and off when there is nothing to measure: a featureless
 /// target has no detail to weight toward, and normalising by a zero peak would
 /// put a NaN in every gradient. An empty vector is the trainer's "unweighted".
-#[test]
+#[brain_testutil::test]
 fn detail_weights_are_absent_when_off_or_undefined() {
     let z = half_flat_half_textured();
     assert!(detail_weights(&z, CIN, LH, LW, 0.0).is_empty(), "beta 0 is off");
@@ -119,7 +119,7 @@ fn detail_weights_are_absent_when_off_or_undefined() {
 /// The two weightings compose, because a run may want both: spend the gradient
 /// where the edit is AND refuse to let the detail there be flattened. An absent
 /// weighting is the identity, so composing is safe wherever either is off.
-#[test]
+#[brain_testutil::test]
 fn combining_weights_is_a_normalised_product_with_absence_as_identity() {
     let z = half_flat_half_textured();
     let detail = detail_weights(&z, CIN, LH, LW, 2.0);

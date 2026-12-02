@@ -299,7 +299,7 @@ fn measure_the_decode_tape_between_sampler_and_trace() {
     row("sampler vs trace, one FP8 candidate", &sampler, &tr);
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_fp8_resident_declares_score_beside_the_policy_trace,
     a_trace_reproduces_the_decode_time_log_probabilities_of_an_untruncated_draw;
     ignored: measure_the_gap_each_kv_tier_adds, measure_whether_a_decode_depends_on_its_co_batch, measure_what_separates_the_trace_from_the_decode, measure_the_decode_tape_between_sampler_and_trace,

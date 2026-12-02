@@ -75,7 +75,7 @@ fn tiny_case(tag: &str) -> (std::path::PathBuf, flux2::Tensors, Vec<f32>) {
 
 /// The fold is `W += strength·(alpha/r)·B·A`, and with no `.alpha` tensor in
 /// the file both ai-toolkit and ComfyUI resolve the alpha multiplier to 1.0.
-#[test]
+#[brain_testutil::test]
 fn folds_b_times_a_into_the_named_base_tensor() {
     let (p, mut ts, want) = tiny_case("fold");
     let info = fold_external_adapter(p.to_str().unwrap(), &mut ts, 1.0).expect("folds");
@@ -87,7 +87,7 @@ fn folds_b_times_a_into_the_named_base_tensor() {
 /// `strength` (ComfyUI's `strength_model`, brain's `--lora-scale`) multiplies
 /// the whole delta -- 0.0 must reproduce the base weights bit-for-bit, which
 /// is what makes a with/without comparison meaningful.
-#[test]
+#[brain_testutil::test]
 fn strength_scales_the_delta_and_zero_is_a_no_op() {
     let (p, mut ts, want) = tiny_case("zero");
     let base = ts["img_in.weight"].1.clone();
@@ -104,7 +104,7 @@ fn strength_scales_the_delta_and_zero_is_a_no_op() {
 /// THE critical gate. An adapter key that matches no base tensor must be a
 /// hard error naming that tensor -- never a quiet skip that returns the base
 /// model and looks like a successful run.
-#[test]
+#[brain_testutil::test]
 fn an_unmatched_adapter_key_fails_loudly_by_name() {
     let p = tmp("unmatched.safetensors");
     write_st(
@@ -124,7 +124,7 @@ fn an_unmatched_adapter_key_fails_loudly_by_name() {
 
 /// A pair whose shapes disagree with the base tensor is a wrong-model adapter
 /// (e.g. a 9B LoRA against 4B weights). Fail by name rather than corrupting.
-#[test]
+#[brain_testutil::test]
 fn a_shape_mismatch_fails_by_name_and_leaves_the_base_untouched() {
     let p = tmp("badshape.safetensors");
     write_st(
@@ -143,7 +143,7 @@ fn a_shape_mismatch_fails_by_name_and_leaves_the_base_untouched() {
 }
 
 /// Half a pair means the file is not what we think it is. Refuse it.
-#[test]
+#[brain_testutil::test]
 fn an_unpaired_lora_a_fails_by_name() {
     let p = tmp("unpaired.safetensors");
     write_st(&p, &[("diffusion_model.img_in.lora_A.weight", vec![1, 3], vec![1.0; 3])]);
@@ -156,7 +156,7 @@ fn an_unpaired_lora_a_fails_by_name() {
 
 /// A file with no recognisable adapter keys at all is a user error worth
 /// naming -- silently folding nothing is the no-op trap again.
-#[test]
+#[brain_testutil::test]
 fn a_file_with_no_adapter_pairs_fails() {
     let p = tmp("empty.safetensors");
     write_st(&p, &[("some.random.tensor", vec![2], vec![1.0, 2.0])]);
@@ -171,7 +171,7 @@ fn a_file_with_no_adapter_pairs_fails() {
 /// every one of its pairs must land on a tensor the variant actually has.
 /// Weight-free -- the manifest is built from the config, so this needs only
 /// the adapter file (`BRAIN_FLUX2_LORA`), not the 9B checkpoint.
-#[test]
+#[brain_testutil::test]
 fn the_real_vsp_adapter_covers_only_klein_9b_tensors() {
     let Ok(path) = std::env::var("BRAIN_FLUX2_LORA") else {
         brain_testutil::skip("BRAIN_FLUX2_LORA unset");
@@ -205,7 +205,7 @@ fn the_real_vsp_adapter_covers_only_klein_9b_tensors() {
 /// stored full. Honouring it instead would produce a file that loads, folds,
 /// and renders noise - so the gate is on the magnitude of the fold, not on
 /// the absence of an error.
-#[test]
+#[brain_testutil::test]
 fn a_real_lokr_adapter_folds_at_a_sane_magnitude() {
     let Ok(path) = std::env::var("BRAIN_FLUX2_LOKR") else {
         brain_testutil::skip("BRAIN_FLUX2_LOKR unset");

@@ -20,7 +20,7 @@ fn store(repo: &str) -> Option<std::path::PathBuf> {
     brain_testutil::model_dir(repo).map(std::path::PathBuf::from).filter(|d| d.join("tokenizer.json").exists())
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_variant_round_trips_through_a_gguf() {
     // Two tokenizers: a Qwen vocabulary for the Qwen shapes, DeepSeek-Coder's
     // for the llama ones.
@@ -71,7 +71,7 @@ fn every_variant_round_trips_through_a_gguf() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_tokenizer_family_maps_to_its_llama_cpp_pre_tokenizer() {
     let cases = [
         ("Qwen/Qwen3-0.6B", "qwen2"),

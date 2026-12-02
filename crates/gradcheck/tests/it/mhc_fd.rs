@@ -18,7 +18,7 @@ const RTOL: f32 = 2e-2;
 /// still caught by RTOL on every entry of size.
 const ENTRY_ATOL: f32 = 5e-3;
 
-#[test]
+#[brain_testutil::test]
 fn mhc_backward_matches_finite_differences() {
     let report = gradcheck::check_mhc(5);
     report.print();
@@ -27,7 +27,7 @@ fn mhc_backward_matches_finite_differences() {
     assert!(report.dead_gradients().is_empty(), "dead gradients: {:#?}", report.dead_gradients());
 }
 
-#[test]
+#[brain_testutil::test]
 fn shared_parameters_match_per_entry() {
     let p = probe(9);
     for s in 0..SUBLAYERS {
@@ -50,7 +50,7 @@ fn shared_parameters_match_per_entry() {
     assert!(bad.is_empty(), "x: {} entr(y/ies) disagree: {bad:#?}", bad.len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn no_parameter_is_disconnected_from_the_loss() {
     let p = probe(11);
     p.zero_grads();

@@ -218,7 +218,7 @@ fn check(g: &Gpu, nkh: u32, group: u32, seed: u64) {
     assert_eq!(bits(g.read(&h_nat, hist_len)), bits(g.read(&h_ref, hist_len)), "conv window differs: {ctx}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_step_is_offered_only_where_it_can_run() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (nkh, group) = (2u32, 3u32);
@@ -240,7 +240,7 @@ fn the_fused_step_is_offered_only_where_it_can_run() {
     assert!(!try_shape(&batched), "a batch of more than one sequence");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_step_is_byte_identical_to_the_wgsl_chain() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn(&g) {
@@ -258,7 +258,7 @@ fn the_fused_step_is_byte_identical_to_the_wgsl_chain() {
 
 /// Several consecutive steps from one starting state: the window and the state
 /// feed the next token, so an error that is invisible in step one compounds.
-#[test]
+#[brain_testutil::test]
 fn a_run_of_steps_stays_byte_identical() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn(&g) {
@@ -297,7 +297,7 @@ fn a_run_of_steps_stays_byte_identical() {
 /// the batch staged in, run through the chain and staged out - to the bit, for the
 /// layer's outputs and for EVERY row of both pools (a row that is not in the batch
 /// must come through untouched).
-#[test]
+#[brain_testutil::test]
 fn a_pooled_batch_is_byte_identical_to_the_staged_chain() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn(&g) {
@@ -349,7 +349,7 @@ fn a_pooled_batch_is_byte_identical_to_the_staged_chain() {
 /// outputs row by row, and the state and conv window after the last. This is the
 /// kernel a speculative verify round runs its recurrent layers on, where the
 /// rows depend on one another and have to be taken in order.
-#[test]
+#[brain_testutil::test]
 fn a_multi_row_launch_is_byte_identical_to_the_same_rows_one_step_at_a_time() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn(&g) {
@@ -427,7 +427,7 @@ fn a_multi_row_launch_is_byte_identical_to_the_same_rows_one_step_at_a_time() {
 /// The occupancy-built candidates (`Fused::GdnDecodePoolWide`, and the streaming `GdnDecodePoolStreamBf16` a bf16 pool takes at one to three value heads a key head) against the exact body, for an f32 pool and for a bf16 pool: it
 /// reassociates two sums per step, so the layer output and the state agree to f32 rounding (an f32 pool) or, for a bf16 pool
 /// whose stores round, to bf16 storage error; the conv windows are untouched by the reassociation and come out bit for bit.
-#[test]
+#[brain_testutil::test]
 fn the_wide_candidate_agrees_with_the_exact_body_within_a_stated_tolerance() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn(&g) {
@@ -490,7 +490,7 @@ fn the_wide_candidate_agrees_with_the_exact_body_within_a_stated_tolerance() {
 /// kernel only changes where it reads, so the layer output, the state pool and the conv window are byte-identical. Ragged
 /// batches (pool rows out of order) and every head count the block shape serves, the production 16 x 3 among them, for a bf16
 /// pool (the one streaming launch) and an f32 pool (its conv and recurrence launches).
-#[test]
+#[brain_testutil::test]
 fn the_streaming_decode_reads_qkv_and_z_in_place_from_one_fused_product() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn_streaming(&g) {
@@ -553,7 +553,7 @@ fn the_streaming_decode_reads_qkv_and_z_in_place_from_one_fused_product() {
 /// sums fold by warp tree, the key contraction in four partial sums, the output contraction in two halves), the conv windows
 /// are bit for bit (the conv is the exact kernel's), a pool row outside the batch comes through untouched, and every word of
 /// the output is written (the buffer is NaN-poisoned first). The streaming kernels must be the ones that ran.
-#[test]
+#[brain_testutil::test]
 fn the_f32_streaming_decode_agrees_with_the_exact_body_over_many_steps() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn_streaming(&g) || !g.set_kernel_timing(true) {
@@ -621,7 +621,7 @@ fn the_f32_streaming_decode_agrees_with_the_exact_body_over_many_steps() {
 
 /// The pooled decode as two launches (the conv of every channel, then a block per sequence and value head) leaves exactly the
 /// bits of the single-launch body, f32 and bf16 pools, one to three value heads a key head, and a ragged batch.
-#[test]
+#[brain_testutil::test]
 fn the_split_pooled_decode_is_byte_identical_to_the_single_launch_body() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if !offers_gdn(&g) {
@@ -690,7 +690,7 @@ fn the_split_pooled_decode_is_byte_identical_to_the_single_launch_body() {
 /// ```text
 /// make test/one P=brain-model T=gdn_decode_native ARGS="--ignored --nocapture gdn_decode_pool_production_shape"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn gdn_decode_pool_production_shape() {
     let g = gpu_core::testgpu::dev(KERNELS);
@@ -757,7 +757,7 @@ fn priced(work: &[gpu_core::PortableDispatch]) -> gpu_core::cost::CostReport {
 /// The work a fused decode launch is priced as (`gpu_core::Fused::portable`) is the work of the chain it replaces, on any
 /// device: the same dispatch count and the same totals as the staged chain recorded without running, for one sequence
 /// over its own buffers (`gdn_decode`, one row) and for a batch over pool rows (`gdn_decode_pool` and the split pair).
-#[test]
+#[brain_testutil::test]
 fn a_fused_decode_launch_is_priced_as_the_chain_it_replaces() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (dk, dv, kw) = (128u32, 128u32, 4u32);

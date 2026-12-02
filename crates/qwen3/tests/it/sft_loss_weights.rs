@@ -84,7 +84,7 @@ fn worst(got: &[(String, Vec<f32>)], want: &[(String, Vec<f32>)]) -> f32 {
         .fold(0f32, f32::max)
 }
 
-#[test]
+#[brain_testutil::test]
 fn weights_of_one_train_exactly_as_no_weights() {
     let plain = dataset("plain", None);
     let ones = dataset("ones", Some(1.0));
@@ -100,7 +100,7 @@ fn weights_of_one_train_exactly_as_no_weights() {
     assert!((got_eval - want_eval).abs() <= 1e-6 * want_eval.abs(), "held-out loss {got_eval} vs {want_eval}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_weight_scales_its_positions_share_of_the_gradient_and_the_held_out_loss() {
     let (one, dropped, weighted) = (dataset("one", None), dataset("dropped", Some(0.0)), dataset("weighted", Some(0.3)));
     let (g1, e1) = step(one.path());

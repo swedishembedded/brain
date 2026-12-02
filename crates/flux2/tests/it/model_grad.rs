@@ -45,7 +45,7 @@ fn run_loss(c: &Cfg, w: &flux2::modelgrad::ModelWeights<f64>, b: &Batch<f64>) ->
 /// when an unrelated feature was added is a trajectory nobody can bisect
 /// afterwards. The empty weight is the contract that makes that true, and this
 /// is what says so.
-#[test]
+#[brain_testutil::test]
 fn an_empty_weight_is_the_unweighted_loss_bit_for_bit() {
     use flux2::modelgrad::loss_weighted;
     let mut r = rng(0x10AD_ED01);
@@ -74,7 +74,7 @@ fn an_empty_weight_is_the_unweighted_loss_bit_for_bit() {
     assert_ne!(loss_weighted(&pred, &target, &w).0, la);
 }
 
-#[test]
+#[brain_testutil::test]
 fn full_model_gradcheck() {
     let c = Cfg::tiny();
     let w0 = init_model::<f64>(&c, 0xF1_ABCD);
@@ -117,7 +117,7 @@ fn full_model_gradcheck() {
     assert!(worst_all < 1e-3, "full-model gradcheck failed: {worst_all:.3e} at {worst_name}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn full_model_overfits() {
     let c = Cfg::tiny();
     let mut w = init_model::<f64>(&c, 0x11_2233);

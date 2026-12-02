@@ -393,7 +393,7 @@ fn single_block_gate(mode: Mode) {
     w.assert_within(0.9999999, 1e-5, &format!("FLUX.2 {} SINGLE block backward", mode.label()));
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     device_double_block_backward_matches_host,
     device_single_block_backward_matches_host,
     device_flash_double_block_backward_matches_host,

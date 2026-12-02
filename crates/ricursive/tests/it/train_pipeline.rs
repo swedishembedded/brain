@@ -81,14 +81,14 @@ fn compare(cfg: &TrainConfig, saved: Option<SavedPolicy>) -> (f32, f32) {
 
 /// Spec: a full fine-tune's loss and every gradient (the embedding's included, which both stages contribute to)
 /// equal the one-stage model's.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_full_fine_tune_has_the_one_stage_loss_and_gradients() {
     let (loss, grad) = compare(&TrainConfig::tiny(), None);
     assert!(loss < 1e-6 && grad < 1e-5, "loss {loss:.2e}, gradient {grad:.2e}");
 }
 
 /// Spec: an adapter's factors on both sides of the cut get the one-stage gradients.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_adapter_has_the_one_stage_loss_and_gradients() {
     let (loss, grad) = compare(&TrainConfig::tiny().with_lora(LoraCfg::new(2, 4.0, default_targets())), None);
     assert!(loss < 1e-6 && grad < 1e-5, "loss {loss:.2e}, gradient {grad:.2e}");
@@ -96,7 +96,7 @@ fn a_two_stage_adapter_has_the_one_stage_loss_and_gradients() {
 
 /// Spec: with the stream held in bf16 between layers, the stage input is stored as the stage that wrote it
 /// stored it, so the cut changes nothing.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_run_with_bf16_boundaries_has_the_one_stage_result() {
     let (loss, grad) = compare(&TrainConfig::tiny(), Some(SavedPolicy::recompute_with(SavedFormat::Bf16)));
     assert!(loss < 1e-6 && grad < 1e-5, "loss {loss:.2e}, gradient {grad:.2e}");
@@ -104,7 +104,7 @@ fn a_two_stage_run_with_bf16_boundaries_has_the_one_stage_result() {
 
 /// Spec: AdamW over the pipeline (the global-norm clip spans both stages, the embedding's two copies take one
 /// update) follows the one-stage trajectory.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_adamw_trajectory_follows_the_one_stage_run() {
     let cfg = TrainConfig::tiny();
     let weights = cfg.tiny_weights(3);

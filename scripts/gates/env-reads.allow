@@ -266,7 +266,6 @@ crates/gpt2/tests/it/dp_parity.rs	SHARD_TEST_GPUS
 crates/gpt2/tests/it/shard_parity.rs	SHARD_TEST_GPUS
 crates/gpu-core/tests/it/ambient_device.rs	BRAIN_BACKEND
 crates/gpu-core/tests/it/ambient_device.rs	BRAIN_DEVICE
-crates/gpu-core/tests/it/ambient_device.rs	BRAIN_TEST_DEVICE
 crates/gpu-core/tests/it/bench_matmul.rs	BRAIN_BENCH_REPS
 crates/gpu-core/tests/it/bench_moe_grouped.rs	BRAIN_BENCH_TOKENS
 crates/gpu-core/tests/it/i8_gemv_native_bench.rs	BRAIN_BENCH_M
@@ -497,7 +496,6 @@ crates/t5encoder/tests/it/umt5_parity.rs	<var>
 crates/t5encoder/tests/it/umt5_parity.rs	BRAIN_WAN_T5
 crates/t5encoder/tests/it/umt5_parity.rs	BRAIN_WAN_T5_FORCE_GPU
 crates/t5encoder/tests/it/umt5_parity.rs	BRAIN_WAN_TOKENIZER
-crates/testutil/src/device.rs	BRAIN_TEST_DEVICE
 crates/testutil/src/golden.rs	<k>
 crates/testutil/src/golden.rs	BRAIN_REQUIRE_GOLDEN_SOURCE
 crates/testutil/src/lib.rs	BRAIN_CAPABILITY_LEDGER

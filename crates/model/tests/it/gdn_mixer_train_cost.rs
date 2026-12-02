@@ -129,37 +129,37 @@ fn cost(t: u32, segment_tokens: Option<u32>) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a CUDA card; run via BRAIN_BACKEND=cuda gpu cargo test ... -- --ignored"]
 fn one_shot_2048() {
     cost(2048, None);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a CUDA card; run via BRAIN_BACKEND=cuda gpu cargo test ... -- --ignored"]
 fn one_shot_8192() {
     cost(8192, None);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a CUDA card and ~45 GiB; run via BRAIN_BACKEND=cuda gpu cargo test ... -- --ignored"]
 fn one_shot_32768() {
     cost(32768, None);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a CUDA card; run via BRAIN_BACKEND=cuda gpu cargo test ... -- --ignored"]
 fn segmented_8192_by_2048() {
     cost(8192, Some(2048));
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a CUDA card; run via BRAIN_BACKEND=cuda gpu cargo test ... -- --ignored"]
 fn segmented_32768_by_2048() {
     cost(32768, Some(2048));
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a CUDA card; run via BRAIN_BACKEND=cuda gpu cargo test ... -- --ignored"]
 fn segmented_131072_by_2048() {
     cost(131072, Some(2048));

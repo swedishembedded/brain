@@ -71,7 +71,7 @@ fn bank_config() -> AdapterBankConfig {
 
 /// Spec: one batch holding a base row and the rows of two adapters over ONE resident base answers each row as that
 /// adapter alone answers it, and as the training model with that adapter computes it, on one stage and on two.
-#[test]
+#[brain_testutil::test]
 fn a_mixed_batch_decodes_each_row_as_its_adapter_alone_and_as_the_training_forward_does() {
     let model = synthetic(&["sliding_attention", "sliding_attention", "full_attention"], Shape { heads: 4, kv_heads: 2, head_dim: 16 });
     let vocab = model.cfg.vocab_size;
@@ -132,7 +132,7 @@ fn a_mixed_batch_decodes_each_row_as_its_adapter_alone_and_as_the_training_forwa
 
 /// Spec: an adapter loaded after serving began is usable at once and one unloaded stops being offered, with its
 /// cached prefixes gone, while a sequence under it finishes first; a third adapter is served by evicting an idle slot.
-#[test]
+#[brain_testutil::test]
 fn adapters_load_and_unload_while_the_engine_serves() {
     let model = synthetic(&["sliding_attention", "full_attention"], Shape { heads: 4, kv_heads: 2, head_dim: 16 });
     let tmp = tempfile::tempdir().unwrap();
@@ -179,7 +179,7 @@ fn conformance_engine() -> RicursiveEngine {
 /// Spec: the shared serving suite every engine runs (continuous batching, no head-of-line blocking, prefix reuse,
 /// speculation) passes with the adapter bank on, including its adapter checks: adapters never share KV with the base, a
 /// mixed batch does not wait, embedded prompts are kept apart.
-#[test]
+#[brain_testutil::test]
 fn the_shared_serving_conformance_suite_passes_with_adapters() {
     model::serve::conformance::run_all(&model::serve::conformance::Conformance { make: conformance_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: Some(conformance_adapter) });
 }

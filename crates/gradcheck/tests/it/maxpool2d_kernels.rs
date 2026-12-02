@@ -219,7 +219,7 @@ fn configs() -> Vec<(&'static str, Pool)> {
 /// first in-bounds tap (`found`). With all-positive data a padding-wins bug is
 /// invisible, and every SPPF call site pools an already-SiLU'd — i.e. possibly
 /// negative — activation.
-#[test]
+#[brain_testutil::test]
 fn stride1_base_case_including_all_negative_windows() {
     if skip() {
         return;
@@ -261,7 +261,7 @@ fn stride1_base_case_including_all_negative_windows() {
 /// bit-equality, not an epsilon: any difference means a different element was
 /// selected, i.e. a wrong window. `argmax` is checked exactly and is additionally
 /// required to *point at* the reported max.
-#[test]
+#[brain_testutil::test]
 fn forward_matches_reference() {
     if skip() {
         return;
@@ -285,7 +285,7 @@ fn forward_matches_reference() {
 /// pixel in a field of a constant floor, whose response must land at exactly the
 /// output positions whose window covers it — a set derived here from the window
 /// definition directly, not from the kernel's coverage arithmetic.
-#[test]
+#[brain_testutil::test]
 fn single_hot_pixel_lands_at_the_right_outputs() {
     if skip() {
         return;
@@ -319,7 +319,7 @@ fn single_hot_pixel_lands_at_the_right_outputs() {
 /// The gather backward must equal the scatter reference exactly (it is a sum of
 /// the same f32 values; only the order of a handful of adds can differ, and at
 /// these shapes each dx cell takes at most a few terms).
-#[test]
+#[brain_testutil::test]
 fn dx_matches_scatter_reference() {
     if skip() {
         return;
@@ -354,7 +354,7 @@ fn dx_matches_scatter_reference() {
 /// `x, dy`, to fp32 round-off. This is the sharp test for the coverage interval
 /// `ho in [ceil((hi+pad-K+1)/stride), floor((hi+pad)/stride)] ∩ [0,Ho)` — an
 /// off-by-one at either end, or a spurious divisibility filter, breaks it.
-#[test]
+#[brain_testutil::test]
 fn dx_is_the_adjoint_of_the_frozen_argmax_operator() {
     if skip() {
         return;
@@ -381,7 +381,7 @@ fn dx_is_the_adjoint_of_the_frozen_argmax_operator() {
 /// the forward itself and does. Max-pool is piecewise linear, so away from ties
 /// FD is exact — the tolerance covers fp32 cancellation in `(L+ − L−)/2ε`, not
 /// truncation error.
-#[test]
+#[brain_testutil::test]
 fn dx_matches_finite_differences() {
     if skip() {
         return;
@@ -422,7 +422,7 @@ fn dx_matches_finite_differences() {
 /// be exactly zero, and the count of such pixels must match the window geometry —
 /// a `_dx` that widened its coverage interval "to be safe" would hand them
 /// gradient and pass every tolerance-based test above.
-#[test]
+#[brain_testutil::test]
 fn uncovered_pixels_get_exactly_zero_gradient() {
     if skip() {
         return;
@@ -477,7 +477,7 @@ fn uncovered_pixels_get_exactly_zero_gradient() {
 /// catches a coverage bound that is right at the sampled shapes and off by one
 /// somewhere else — the `ceil((hp-K+1)/stride)` interval is the whole risk in
 /// the backward and a single ragged shape does not pin it down.
-#[test]
+#[brain_testutil::test]
 fn shape_sweep_forward_and_backward_match_the_oracles() {
     if skip() {
         return;
@@ -541,7 +541,7 @@ fn shape_sweep_forward_and_backward_match_the_oracles() {
 /// where the gather backward deliberately disagrees with the naive scatter
 /// oracle (`dx[argmax[o]] += dy[o]`), so it is checked against the invariant
 /// rather than against `ref_dx`.
-#[test]
+#[brain_testutil::test]
 fn all_padding_windows_are_inert_in_both_directions() {
     if skip() {
         return;
@@ -604,7 +604,7 @@ fn all_padding_windows_are_inert_in_both_directions() {
 /// `argmax[i] == i`, and the backward must copy `dy` verbatim. Any off-by-one in
 /// the window origin or in the coverage interval shows up here as a shift rather
 /// than as a tolerance failure.
-#[test]
+#[brain_testutil::test]
 fn k1_stride1_is_the_identity_in_both_directions() {
     if skip() {
         return;

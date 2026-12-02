@@ -102,7 +102,7 @@ fn kl(p: &[f32], q: &[f32]) -> f64 {
         .sum()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_state_pool_serves_long_generations_like_the_f32_pool() {
     let Some(path) = brain_testutil::model_dir(STORE).filter(|d| std::path::Path::new(d).join("config.json").exists()) else {
         brain_testutil::skip(&format!("{STORE} is not in the model store (brain pull {STORE})"));

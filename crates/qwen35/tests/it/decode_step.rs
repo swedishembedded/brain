@@ -73,7 +73,7 @@ fn run(gpu: Gpu) {
     println!("decode_step_matches_full_prefill: worst maxabs over {t} positions = {worst:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn decode_step_matches_full_prefill_cpu() {
     run(Gpu::new_cpu(pipelines()));
 }
@@ -81,7 +81,7 @@ fn decode_step_matches_full_prefill_cpu() {
 /// `Gpu::new` honours `BRAIN_DEVICE` when set and defaults to the wgpu
 /// backend otherwise - run this under both, since a barrier-crossing kernel
 /// can silently misbehave on exactly one backend.
-#[test]
+#[brain_testutil::test]
 fn decode_step_matches_full_prefill_default_backend() {
     run(Gpu::new(pipelines()));
 }
@@ -150,12 +150,12 @@ fn run_i8(gpu: Gpu) {
     assert!(worst < 2e-2, "int8 decode vs int8 prefill maxabs={worst}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_decode_step_matches_int8_full_prefill_cpu() {
     run_i8(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_decode_step_matches_int8_full_prefill_default_backend() {
     run_i8(Gpu::new(pipelines()));
 }
@@ -202,12 +202,12 @@ fn run_q4(gpu: Gpu) {
     assert!(worst < 2e-2, "q4 decode vs q4 prefill maxabs={worst}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn q4_decode_step_matches_q4_full_prefill_cpu() {
     run_q4(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn q4_decode_step_matches_q4_full_prefill_default_backend() {
     run_q4(Gpu::new(pipelines()));
 }

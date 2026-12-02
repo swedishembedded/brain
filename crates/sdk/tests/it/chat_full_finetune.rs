@@ -47,7 +47,7 @@ fn loss(base: &Path, adapter: Option<&Path>, records: &Path) -> f32 {
     score_chat(base.to_str().unwrap(), adapter, records).expect("scored").loss.expect("a loss over the records")
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_full_fine_tune_writes_a_checkpoint_directory_that_is_a_base_like_any_other() {
     let model = chat_model_dir("full");
     let train = write_dataset(&model, "train.jsonl", &TRAIN);
@@ -89,7 +89,7 @@ fn a_full_fine_tune_writes_a_checkpoint_directory_that_is_a_base_like_any_other(
 
 /// The optimizer-state precision is one typed value on the builder: a full fine-tune with int8 AdamW state (held in
 /// host memory) trains like the fp32 default, and a choice the trainer does not run is refused by parameter name.
-#[test]
+#[brain_testutil::test]
 fn a_full_fine_tune_takes_its_optimizer_state_precision_as_one_typed_value() {
     let model = chat_model_dir("full-precision");
     let train = write_dataset(&model, "train.jsonl", &TRAIN);
@@ -117,7 +117,7 @@ fn a_full_fine_tune_takes_its_optimizer_state_precision_as_one_typed_value() {
 /// A full fine-tune given no seed draws one and records it, on the outcome
 /// and in a training record beside the checkpoint; the same seed reproduces
 /// the weights.
-#[test]
+#[brain_testutil::test]
 fn a_full_fine_tune_records_the_seed_it_drew() {
     let model = chat_model_dir("full-seed");
     let train = write_dataset(&model, "train.jsonl", &TRAIN);
@@ -137,7 +137,7 @@ fn a_full_fine_tune_records_the_seed_it_drew() {
     assert_eq!(run("again", Some(first.seed)).weights_digest, first.weights_digest, "the recorded seed reproduces the weights");
 }
 
-#[test]
+#[brain_testutil::test]
 fn merging_an_adapter_gives_the_weights_the_adapter_computes() {
     let model = chat_model_dir("merge");
     let train = write_dataset(&model, "train.jsonl", &TRAIN);
@@ -158,7 +158,7 @@ fn merging_an_adapter_gives_the_weights_the_adapter_computes() {
     assert!((with_adapter - alone).abs() < 1e-4 * (unmerged - with_adapter), "the merged weights alone compute the adapter's loss: {with_adapter} vs {alone}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_full_fine_tune_writes_no_checkpoint() {
     let model = chat_model_dir("cancel");
     let train = write_dataset(&model, "train.jsonl", &TRAIN);
@@ -181,7 +181,7 @@ fn a_cancelled_full_fine_tune_writes_no_checkpoint() {
     assert!(!out.join("checkpoint").exists());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_full_fine_tune_without_a_dataset_or_out_directory_is_refused_by_name() {
     let model = chat_model_dir("refuse");
     let base = model.join("model.safetensors");
@@ -193,7 +193,7 @@ fn a_full_fine_tune_without_a_dataset_or_out_directory_is_refused_by_name() {
 }
 
 /// A token that fires mid-merge stops the fold at the next tensor and leaves no file of the merge.
-#[test]
+#[brain_testutil::test]
 fn a_merge_stops_at_the_next_tensor_and_leaves_no_checkpoint() {
     use capability::{Invocation, Outcome};
     use capability_mock::cancellation::{certify, Bound};
@@ -222,7 +222,7 @@ fn a_merge_stops_at_the_next_tensor_and_leaves_no_checkpoint() {
 }
 
 /// A token that fires mid-check stops the dataset check at the next record.
-#[test]
+#[brain_testutil::test]
 fn a_dataset_check_stops_at_the_next_record() {
     use brain::dataset_report::{check_dataset, DatasetCheck, DatasetKind};
     use capability::{Invocation, Outcome};

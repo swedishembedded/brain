@@ -54,7 +54,7 @@ fn check(gpu: &Gpu, shape: QkNormRopeShape, spread: f32) {
     assert_eq!(bits(gpu.read(&got, n)), bits(gpu.read(&want, n)), "rows differ: {shape:?} spread {spread}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_rows_equal_the_portable_fused_norm_and_rotation_bit_for_bit() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -71,7 +71,7 @@ fn the_native_rows_equal_the_portable_fused_norm_and_rotation_bit_for_bit() {
 }
 
 /// A layer's query and key in one launch: each tensor's bits are the portable kernel's on that tensor.
-#[test]
+#[brain_testutil::test]
 fn the_query_and_key_in_one_launch_equal_two_portable_dispatches_bit_for_bit() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {

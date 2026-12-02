@@ -155,7 +155,7 @@ fn gemv_name(kernels_list: &mut Vec<(&'static str, &'static str)>, bits: u32) ->
 /// The transparent upgrade is ACTIVE, with the full `MREG` bucket ladder, at
 /// EACH `CODE_BITS` independently - without this, the bit-identity test below
 /// would pass trivially on a handle where the upgrade never fired.
-#[test]
+#[brain_testutil::test]
 fn the_upgrade_is_active_for_both_code_bits_independently() {
     let mut kernels_list = Vec::new();
     let kq4 = gemv_name(&mut kernels_list, 4);
@@ -200,13 +200,13 @@ fn the_upgrade_is_active_for_both_code_bits_independently() {
 ///
 /// It withholds native kernels for the whole process, and this binary runs every module's tests side by side,
 /// so the check runs in a child process of its own.
-#[test]
+#[brain_testutil::test]
 fn the_register_kernel_is_byte_identical_to_the_plain_gemv() {
     brain_testutil::run_alone(module_path!(), "the_register_kernel_is_byte_identical_to_the_plain_gemv_alone");
 }
 
 /// The child of [`the_register_kernel_is_byte_identical_to_the_plain_gemv`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn the_register_kernel_is_byte_identical_to_the_plain_gemv_alone() {
     // Both sides must be the WGSL tiers: on a CUDA device the plain kernel's

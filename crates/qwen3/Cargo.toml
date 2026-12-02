@@ -43,3 +43,8 @@ pollster.workspace = true
 brain-testutil.workspace = true
 brain-capability-mock.workspace = true
 brain-memauth.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

@@ -12,7 +12,7 @@
 //! gradchecked host transitively validates the device ones.
 //!
 //! Runs on the CPU backend by default (so it is always exercised) and on the
-//! real GPU with `BRAIN_TEST_DEVICE=gpu`.
+//! real GPU with `-- --device gpu`.
 
 use wan::devgrad::block_backward_device;
 use wan::grad::{block_backward, block_forward, BlockGrads, BlockW, Dims, Lin};
@@ -139,7 +139,7 @@ fn rel_l2(host: &[f64], dev: &[f64]) -> f64 {
     diff / n.max(1e-9)
 }
 
-/// `"gpu"` under `BRAIN_TEST_DEVICE=gpu`, else the CPU JIT backend.
+/// `"gpu"` under `-- --device gpu`, else the CPU JIT backend.
 fn device() -> &'static str {
     if brain_testutil::device::device().is_gpu() {
         "gpu"
@@ -181,7 +181,7 @@ fn f32v(v: &[f64]) -> Vec<f32> {
     v.iter().map(|&x| x as f32).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_block_forward_matches_the_host_reference() {
     let f = fixture(0x5EED_1234);
     let (want, _) = block_forward(f.d, &f.w, &f.x, &f.e0, &f.ctx, &f.cos, &f.sin);
@@ -193,7 +193,7 @@ fn the_device_block_forward_matches_the_host_reference() {
     assert!(rel < 1e-5, "device forward rel_l2 {rel:.3e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_block_backward_matches_the_gradchecked_host_reference() {
     let f = fixture(0x5EED_1234);
     let (_out, cache) = block_forward(f.d, &f.w, &f.x, &f.e0, &f.ctx, &f.cos, &f.sin);
@@ -226,7 +226,7 @@ fn the_device_block_backward_matches_the_gradchecked_host_reference() {
 /// The device backward must reproduce the HOST f32 backward, not merely land
 /// inside a gradcheck tolerance: both are the same math at the same precision,
 /// so a real difference means a different function, not rounding.
-#[test]
+#[brain_testutil::test]
 fn the_device_block_backward_matches_the_host_f32_backward() {
     let f = fixture(0xABCD_0007);
     let w32 = f32w(&f.w);

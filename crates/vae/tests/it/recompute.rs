@@ -96,7 +96,7 @@ fn step(recompute: bool) -> Measured {
     (dx, params, forward_bytes)
 }
 
-#[test]
+#[brain_testutil::test]
 fn recomputing_blocks_gives_the_kept_gradients_at_fewer_forward_bytes() {
     let (dx_keep, g_keep, keep_bytes) = step(false);
     let (dx_rec, g_rec, rec_bytes) = step(true);

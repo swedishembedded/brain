@@ -31,7 +31,7 @@ fn checkpoint_dir() -> Option<PathBuf> {
     std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn import_mtp_on_the_real_checkpoint_produces_the_expected_name_set_shapes_and_finite_values() {
     let Some(dir) = checkpoint_dir() else {

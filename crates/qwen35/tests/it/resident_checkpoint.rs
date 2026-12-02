@@ -35,7 +35,7 @@ fn checkpoint(tag: &str) -> (std::path::PathBuf, ResidentCheckpoint) {
     (dir, ckpt)
 }
 
-#[test]
+#[brain_testutil::test]
 fn linears_are_held_as_stored_and_the_head_is_bf16() {
     let (dir, ckpt) = checkpoint("tiers");
     let cfg = ckpt.config(32).unwrap();
@@ -53,7 +53,7 @@ fn linears_are_held_as_stored_and_the_head_is_bf16() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn embedding_rows_are_the_tables_rows_in_the_order_asked() {
     let (dir, ckpt) = checkpoint("embed");
     let cfg = ckpt.config(32).unwrap();
@@ -68,7 +68,7 @@ fn embedding_rows_are_the_tables_rows_in_the_order_asked() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_model_at_the_stored_tiers_computes_what_the_decoded_weights_compute() {
     let (dir, ckpt) = checkpoint("parity");
     let cfg = ckpt.config(24).unwrap();
@@ -90,7 +90,7 @@ fn a_model_at_the_stored_tiers_computes_what_the_decoded_weights_compute() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_directory_without_a_tokenizer_is_unservable_by_name() {
     let (dir, ckpt) = checkpoint("notok");
     assert!(!ckpt.has_tokenizer());
@@ -103,7 +103,7 @@ fn a_directory_without_a_tokenizer_is_unservable_by_name() {
 /// held as each tensor is stored - the MLPs and the head in the microscaling tier, the attention linears as FP8 with their
 /// scale exact - and a model built at those tiers computes what the same weights decoded to f32 compute (every decode is
 /// exact, so only the arithmetic differs). The projections that no longer read E4M3 rows (the MLP's) keep their f32 rows.
-#[test]
+#[brain_testutil::test]
 fn a_mixed_release_is_held_as_stored_and_computes_what_its_decoded_weights_compute() {
     let cfg0 = fp8_cfg();
     let dir = common::hf_fixture::write_mixed_release_checkpoint(&cfg0, "mixed");

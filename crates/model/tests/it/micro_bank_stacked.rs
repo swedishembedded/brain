@@ -161,7 +161,7 @@ fn check(label: &str, got: &[f32], want_w: &[f32], x: &[f32], ids: &[u32], xdiv:
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn stacked_expert_projections_load_into_banks_and_multiply_as_decoded() {
     let mut list = training_kernel_list().to_vec();
     list.extend(micro_bank_kernels());
@@ -205,7 +205,7 @@ fn bf16(x: f32) -> f32 {
     f32::from_bits((b.wrapping_add(0x7FFF + ((b >> 16) & 1))) & 0xFFFF_0000)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_grouped_product_at_the_default_tier_rounds_only_the_activations() {
     let mut list = training_kernel_list().to_vec();
     list.extend(micro_bank_kernels());

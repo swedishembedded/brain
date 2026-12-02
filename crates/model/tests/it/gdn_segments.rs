@@ -33,7 +33,7 @@ fn max_rel(a: &[f32], reference: &[f32]) -> f64 {
     a.iter().zip(reference).fold(0.0f64, |m, (x, y)| m.max((f64::from(*x) - f64::from(*y)).abs() / scale))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_round_of_segments_equals_each_segment_on_its_own_state_row() {
     let kernels: &'static [(&'static str, &'static str)] = {
         let mut v = KERNELS.to_vec();
@@ -160,7 +160,7 @@ fn bf16_words(v: &[f32]) -> Vec<f32> {
 /// The round in bf16 (the FP8 projections' bf16 outputs in, bf16 between the kernels, the E4M3 rows out and no fp32 product
 /// stored) against the same round in fp32 on the same bf16-valued projections: the E4M3 rows it writes dequantize to the
 /// fp32 round's product within what the bf16 intermediates cost, and the recurrent state it leaves agrees to bf16 resolution.
-#[test]
+#[brain_testutil::test]
 fn a_round_in_bf16_equals_the_fp32_round_to_bf16_resolution() {
     let kernels: &'static [(&'static str, &'static str)] = {
         let mut v = KERNELS.to_vec();
@@ -243,7 +243,7 @@ fn bf16_unwords(w: &[f32]) -> Vec<f32> {
 /// A round over pools that store the recurrent state and the convolution history as bf16 (the `--gdn-state bf16` tier) against the
 /// same round over f32 pools: the product rows agree to bf16 resolution, the state it leaves is the f32 round's rounded to bf16
 /// (the only rounding is the end-of-walk store) and the history, which holds bf16 values, matches exactly.
-#[test]
+#[brain_testutil::test]
 fn a_round_over_bf16_pools_equals_the_f32_pool_round_to_bf16_resolution() {
     let kernels: &'static [(&'static str, &'static str)] = {
         let mut v = KERNELS.to_vec();

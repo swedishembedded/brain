@@ -29,7 +29,7 @@ fn gpu() -> Gpu {
 
 /// out = (a + b) * c, recorded once over persistent buffers, replayed over new
 /// contents each time. Nothing about the dispatches is rebuilt.
-#[test]
+#[brain_testutil::test]
 fn a_replay_runs_the_recording_over_the_buffers_current_contents() {
     let _s = serial();
     let g = gpu();
@@ -69,7 +69,7 @@ fn a_replay_runs_the_recording_over_the_buffers_current_contents() {
 /// A clear recorded mid-tape happens at its place in the order: the buffer is
 /// zeroed AFTER the step that wrote it and BEFORE the step that reads it, on
 /// every replay.
-#[test]
+#[brain_testutil::test]
 fn a_recorded_clear_keeps_its_place_in_the_order() {
     let _s = serial();
     let g = gpu();
@@ -87,7 +87,7 @@ fn a_recorded_clear_keeps_its_place_in_the_order() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "while a tape is being recorded")]
 fn a_readback_inside_a_recording_is_refused() {
     let _s = serial();
@@ -100,7 +100,7 @@ fn a_readback_inside_a_recording_is_refused() {
 /// A recording an unwind passes through is abandoned with its guard: the handle reads, waits and records again. (A card
 /// refusing an allocation while a step is being built unwinds through the recording; without the guard every later call
 /// on the handle failed with "a tape is being recorded" until the process restarted.)
-#[test]
+#[brain_testutil::test]
 fn a_recording_an_unwind_passes_through_leaves_the_handle_usable() {
     let _s = serial();
     let g = gpu();
@@ -117,13 +117,13 @@ fn a_recording_an_unwind_passes_through_leaves_the_handle_usable() {
 }
 
 /// The leak counters are process-wide, so the check runs alone in a child process.
-#[test]
+#[brain_testutil::test]
 fn a_tape_returns_every_device_object_it_held() {
     brain_testutil::run_alone(module_path!(), "a_tape_returns_every_device_object_it_held_alone");
 }
 
 /// The child of [`a_tape_returns_every_device_object_it_held`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn a_tape_returns_every_device_object_it_held_alone() {
     let _s = serial();
@@ -173,7 +173,7 @@ fn record_rows(g: &Gpu, scratch: &gpu_core::tape::TapeScratch, rows: u32) -> (gp
 
 /// Recordings of different batch sizes made against one shared scratch bind one working set, the widest one's, and
 /// each still computes its own step when they are replayed in turn.
-#[test]
+#[brain_testutil::test]
 fn recordings_against_one_scratch_share_the_widest_working_set() {
     let _s = serial();
     let g = gpu();
@@ -200,7 +200,7 @@ fn recordings_against_one_scratch_share_the_widest_working_set() {
 }
 
 /// A host write into shared scratch while recording is refused: another recording would overwrite it before a replay.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "a host write into shared recording scratch")]
 fn a_host_write_into_shared_scratch_is_refused() {
     let g = gpu();

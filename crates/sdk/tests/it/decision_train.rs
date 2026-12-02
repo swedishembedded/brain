@@ -48,7 +48,7 @@ impl Setup {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_run_writes_a_checkpoint_whose_manifest_records_its_lineage_and_is_unvalidated() {
     let s = Setup::new("train-lineage", &SyntheticTask::new(12, 4, 4));
     let run = s.run("out");
@@ -72,7 +72,7 @@ fn a_run_writes_a_checkpoint_whose_manifest_records_its_lineage_and_is_unvalidat
     assert_eq!(m.weights_sha256, Some(brain_modelstore::fetch::file_digest(&run.out.join("model.safetensors")).unwrap()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_same_seed_gives_the_same_weights_and_another_seed_does_not() {
     let s = Setup::new("train-determinism", &SyntheticTask::new(12, 4, 4));
     let a = train(&s.run("a"), &mut |_, _| true).unwrap();
@@ -84,7 +84,7 @@ fn the_same_seed_gives_the_same_weights_and_another_seed_does_not() {
     assert_ne!(a.manifest.weights_sha256, c.manifest.weights_sha256);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bad_request_is_refused_before_anything_is_written() {
     let s = Setup::new("train-refusals", &SyntheticTask::new(12, 4, 4));
     let mut no_steps = s.run("x");

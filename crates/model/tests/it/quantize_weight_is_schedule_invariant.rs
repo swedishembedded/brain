@@ -106,7 +106,7 @@ fn oracle_int4(w: &[f32], n: usize, k: usize) -> (Vec<u32>, Vec<f32>) {
 /// the smallest is exactly ONE group, the largest 128.
 const SHAPES: [(usize, usize); 5] = [(1, 64), (3, 32), (17, 96), (64, 4096), (129, 128)];
 
-#[test]
+#[brain_testutil::test]
 fn int8_quantize_matches_a_serial_per_row_oracle_bit_for_bit() {
     for (n, k) in SHAPES {
         let w = fixture(n, k);
@@ -122,7 +122,7 @@ fn int8_quantize_matches_a_serial_per_row_oracle_bit_for_bit() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn int4_quantize_matches_a_serial_per_row_oracle_bit_for_bit() {
     for (n, k) in SHAPES {
         let w = fixture(n, k);
@@ -137,7 +137,7 @@ fn int4_quantize_matches_a_serial_per_row_oracle_bit_for_bit() {
 /// Repeated calls on the same input must agree exactly. A row-parallel
 /// implementation that let two rows race on a shared accumulator would show up
 /// here as run-to-run drift rather than as a wrong-but-stable answer.
-#[test]
+#[brain_testutil::test]
 fn quantize_is_deterministic_across_repeated_runs() {
     let (n, k) = (129, 512);
     let w = fixture(n, k);

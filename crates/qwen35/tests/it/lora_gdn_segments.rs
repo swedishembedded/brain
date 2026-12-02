@@ -23,7 +23,7 @@ fn build(init: &std::collections::HashMap<String, Vec<f32>>, gdn_segment_tokens:
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), lora_config(), 1, T as u32, init, &opts)
 }
 
-#[test]
+#[brain_testutil::test]
 fn segmented_gdn_layers_train_the_same_adapters_as_whole_sequence_layers() {
     let cfg = lora_config();
     let init = weights(&cfg, 0.3);

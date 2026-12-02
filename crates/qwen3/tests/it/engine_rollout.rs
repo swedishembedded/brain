@@ -31,7 +31,7 @@ fn trained(model: &Qwen) -> HashMap<String, Vec<f32>> {
     }).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_engine_samples_what_the_synced_model_does() {
     if gpu_disabled() {
         return;
@@ -73,7 +73,7 @@ fn the_engine_samples_what_the_synced_model_does() {
     assert_ne!(want[0].tokens, got[0].tokens, "the adapters changed the greedy path, so the first check was not vacuous");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_refit_publishes_the_next_policy_version_without_rebuilding_the_engine() {
     if gpu_disabled() {
         return;

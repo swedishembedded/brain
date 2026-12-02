@@ -383,7 +383,7 @@ fn training_gemm_launch_times() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_training_provider_names_the_arithmetic_its_handle_runs,
     training_products_agree_with_an_f64_oracle_and_are_deterministic,
     few_tile_shapes_launch_a_grid_that_fills_the_card,

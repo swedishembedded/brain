@@ -133,7 +133,7 @@ fn profile_layer(state: &StreamState, dir: &Path, cfg: &Qwen35Config, l: usize, 
     Stages { mmap_open_ms, import_dequant_ms, quantize_upload_ms, forward_compute_ms_per_rep }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn profile_one_gdn_and_one_gqa_layer_real_weights() {
     let Some(dir) = dir() else {

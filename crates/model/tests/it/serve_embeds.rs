@@ -204,7 +204,7 @@ fn alone(seed: u32) -> Vec<u32> {
     sched.run().remove(&id).expect("finished")
 }
 
-#[test]
+#[brain_testutil::test]
 fn rows_reach_the_decoder_at_their_positions_through_chunked_prefill() {
     let mut sched = Scheduler::new(Mock::new(256, true), 4);
     let (ra, ea) = embedded(1);
@@ -230,7 +230,7 @@ impl CloneRequest for Request {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decoder_without_rows_refuses_an_embedded_request_and_serves_the_others() {
     let mut sched = Scheduler::new(Mock::new(256, false), 4);
     let (req, e) = embedded(1);
@@ -244,7 +244,7 @@ fn a_decoder_without_rows_refuses_an_embedded_request_and_serves_the_others() {
     assert_eq!(done[&plain].len(), 4, "the token-only request is unaffected");
 }
 
-#[test]
+#[brain_testutil::test]
 fn rows_that_do_not_fit_the_request_are_never_queued() {
     let mut sched = Scheduler::new(Mock::new(256, true), 4);
     let p = Request { prompt: prompt(1, 6), max_new: 4, stop: Vec::new() };
@@ -261,7 +261,7 @@ fn rows_that_do_not_fit_the_request_are_never_queued() {
 /// Six embedded requests of 12 prompt tokens + up to 16 generated (7 blocks
 /// each) cannot all live in a 24-block pool: sequences are preempted by
 /// recompute and must rebuild their cache, rows included.
-#[test]
+#[brain_testutil::test]
 fn rows_survive_preemption_by_recompute() {
     let seeds = [1u32, 2, 3, 4, 5, 6];
     let mut sched = Scheduler::new(Mock::new(24, true), 8);
@@ -285,7 +285,7 @@ fn rows_survive_preemption_by_recompute() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_no_repeat_filter_bans_what_the_logits_form_bans() {
     let history: Vec<u32> = [1, 2, 3, 9, 1, 2, 3, 9, 1, 2].to_vec();
     let filter = NoRepeatNgram::new(3, 90, &[]);
@@ -301,7 +301,7 @@ fn the_no_repeat_filter_bans_what_the_logits_form_bans() {
     assert!(NoRepeatNgram::new(3, 90, &[3]).banned(&history).is_empty());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_step_that_bans_nothing_is_plain_greedy_and_a_banned_choice_is_stepped_over() {
     // The decoder wants the repeating script 1,2,3,9 forever; the filter must break the loop.
     let mut sched = Scheduler::new(Mock::new(256, true), 1);

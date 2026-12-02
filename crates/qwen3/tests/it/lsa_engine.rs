@@ -76,7 +76,7 @@ fn prompt(rng: &mut Lcg, n: usize) -> Vec<u32> {
 /// greedy continuation must be the dense one, through prefill (three closed
 /// cluster blocks, chunks cut at block boundaries) and decode (index pages
 /// built as blocks close mid-generation).
-#[test]
+#[brain_testutil::test]
 fn a_budget_past_the_context_generates_what_dense_attention_does() {
     let _device = device();
     let Some(path) = checkpoint() else { return };
@@ -109,7 +109,7 @@ fn a_budget_past_the_context_generates_what_dense_attention_does() {
 /// engine, both carry the int8 quantisation error (~5e-2 on the last hidden
 /// state) and the sparse read adds none of its own (the two int8 paths reduce
 /// the same dequantised values in different orders, ~1e-2 apart).
-#[test]
+#[brain_testutil::test]
 fn an_int8_kv_cache_reads_sparsely_as_accurately_as_dense() {
     let _device = device();
     let Some(path) = checkpoint() else { return };
@@ -139,7 +139,7 @@ fn an_int8_kv_cache_reads_sparsely_as_accurately_as_dense() {
 /// The sparse path is the one running: over the same prompt the last hidden
 /// state agrees with dense attention at a budget past the context, and moves
 /// away from it when the budget reads only a few long-range keys.
-#[test]
+#[brain_testutil::test]
 fn the_budget_decides_what_prefill_reads() {
     let _device = device();
     let Some(path) = checkpoint() else { return };
@@ -167,7 +167,7 @@ fn the_budget_decides_what_prefill_reads() {
 /// Past the native context the engine rotates under YaRN; the index
 /// un-rotates by the engine's own frequency table, so a budget past the
 /// context still reproduces dense attention.
-#[test]
+#[brain_testutil::test]
 fn yarn_positions_read_sparsely_like_dense() {
     let _device = device();
     let Some(path) = checkpoint() else { return };
@@ -196,7 +196,7 @@ fn yarn_positions_read_sparsely_like_dense() {
 /// The engine measures where sparse attention starts to pay: prefill chunks
 /// below that position read densely, which there is exact, so a short prompt
 /// reproduces dense attention bit for bit even at an 8-key budget.
-#[test]
+#[brain_testutil::test]
 fn chunks_below_the_measured_crossover_read_densely() {
     let _device = device();
     let Some(path) = checkpoint() else { return };
@@ -225,7 +225,7 @@ fn chunks_below_the_measured_crossover_read_densely() {
 /// every node bucket the prefill reads exactly what the flat index reads
 /// (the last hidden state bit for bit); with narrow beams it prunes - reads
 /// otherwise - and stays a valid read.
-#[test]
+#[brain_testutil::test]
 fn the_tree_prefills_like_the_flat_index_at_a_full_beam() {
     let _device = device();
     let Some(path) = checkpoint() else { return };

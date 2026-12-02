@@ -1737,7 +1737,7 @@ second process at 100% utilisation (medians ran at 1.5-2x the minima). Kernel
 numbers are the minimum of 9-15 device-timed launches with an FMA peak probe
 interleaved (`flash_bidir_native_bench`, the conv lab), measuring 11.24-11.31
 TFLOP/s; stage numbers are `--profile-replays 5` tables. Every gate named
-below takes its card as an argument now (`gpu_core::card_tests!`, `-- --device
+below takes its card as an argument now (`brain_testutil::card_tests!`, `-- --device
 gpu1 --backend cuda`) and printed `Tesla P40, pci 0000:82:00.0`.
 
 ### Kernels

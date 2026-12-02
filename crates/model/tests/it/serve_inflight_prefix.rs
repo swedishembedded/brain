@@ -219,7 +219,7 @@ fn alone(prompt: Vec<u32>) -> Vec<u32> {
     sched.run().remove(&id).expect("finished")
 }
 
-#[test]
+#[brain_testutil::test]
 fn requests_sharing_a_document_prefill_it_once() {
     for batched in [true, false] {
         let (got, hits) = run(true, batched);
@@ -230,7 +230,7 @@ fn requests_sharing_a_document_prefill_it_once() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decoder_that_declines_the_hint_holds_nobody_back() {
     let (got, hits) = run(false, true);
     assert_eq!(hits, 0, "admitted together, nothing is cached yet for any of them");

@@ -13,7 +13,7 @@ Both are rendered from scripts/gates/training-capabilities.tsv. Checking
 (default) fails when
   - the page or the support table differs from the rendering (`--write`
     regenerates both);
-  - a named test does not exist, is not a #[test] function, or is #[ignore]d
+  - a named test does not exist, is not a #[test] (or #[brain_testutil::test]) function, or is #[ignore]d
     without a (real) or (cuda) flag, or a named file does not exist;
   - a test named in a serving-certification `real` cell carries no (real) or
     (cuda) flag;
@@ -228,8 +228,8 @@ def check_tests(cells, root):
                 problems.append(f"MISSING TEST: {arch}/{cap}: no `fn {name}` in crates/{f}")
                 continue
             attrs = " ".join(lines[max(0, idx[0] - 6): idx[0]])
-            if "#[test]" not in attrs and "#[tokio::test" not in attrs:
-                problems.append(f"NOT A TEST: {arch}/{cap}: `fn {name}` in crates/{f} has no #[test]")
+            if "#[test]" not in attrs and "#[brain_testutil::test]" not in attrs and "#[tokio::test" not in attrs:
+                problems.append(f"NOT A TEST: {arch}/{cap}: `fn {name}` in crates/{f} has no #[test] or #[brain_testutil::test]")
             if "#[ignore" in attrs and not flag:
                 problems.append(f"IGNORED TEST: {arch}/{cap}: `{name}` in crates/{f} is #[ignore]d; flag it (real) or (cuda) or name another test")
         if cap == "real":

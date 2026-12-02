@@ -506,7 +506,7 @@ fn a_starved_tile_grid_runs_the_skinny_kernel_and_agrees_with_an_f64_oracle() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_tuned_cuda_matmul_clears_its_roof_floor_and_agrees_with_the_dispatch_it_displaces,
     the_production_registry_routes_a_real_matmul_to_the_tuned_kernel,
     the_tuned_cuda_matmul_clears_every_shared_parity_case,

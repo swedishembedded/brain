@@ -8,7 +8,7 @@
 
 use brain::timeline::{synthetic, TimelineModel, TimelineSpec};
 
-#[test]
+#[brain_testutil::test]
 fn train_save_load_predict() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -74,7 +74,7 @@ fn train_save_load_predict() {
 
 /// Both visit backbones save and load: the loaded model predicts the same
 /// curves as the trained one.
-#[test]
+#[brain_testutil::test]
 fn visit_backbones_save_and_load() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -108,7 +108,7 @@ fn visit_backbones_save_and_load() {
 
 /// Each mixer of the stack backbone trains, saves and loads: the loaded model
 /// predicts exactly the curves the trained one does.
-#[test]
+#[brain_testutil::test]
 fn stack_mixers_save_and_load() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -143,7 +143,7 @@ fn stack_mixers_save_and_load() {
 /// reads back identically; its first-event probabilities add up to the
 /// probability that any event has happened, and the held-out event NLL
 /// reported is the outcome codes' alone.
-#[test]
+#[brain_testutil::test]
 fn next_events_train_save_load_and_predict() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -192,7 +192,7 @@ fn next_events_train_save_load_and_predict() {
 /// recalibration slope and the observed-over-expected ratio both go toward
 /// one. The calibration survives save and load, is refused beside other
 /// weights, and is absent - never zero - where it was not fitted.
-#[test]
+#[brain_testutil::test]
 fn calibration_repairs_an_overconfident_model_and_persists() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -321,7 +321,7 @@ fn history_of(s: &brain::timeline::Subject) -> brain::timeline::PatientHistory {
 /// refuses a horizon beyond its knots, and its evaluation agrees with the
 /// survival arithmetic computed by hand and with the truth of the synthetic
 /// population.
-#[test]
+#[brain_testutil::test]
 fn forecast_history_and_evaluate_a_trained_model() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -441,7 +441,7 @@ fn spearman(a: &[f64], b: &[f64]) -> f64 {
 /// by how wrong the model is about them, and the subjects it flags
 /// as unsupported are worse predicted than those it supports, while the
 /// population it was trained on is hardly flagged at all.
-#[test]
+#[brain_testutil::test]
 fn the_ood_score_rises_with_the_error_under_covariate_shift() {
     if brain_testutil::gpu_tests_skipped() {
         return;

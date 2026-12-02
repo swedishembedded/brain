@@ -24,18 +24,18 @@ use gpu_core::Gpu;
 
 const WORDS: u64 = 1 << 20;
 
-#[test]
+#[brain_testutil::test]
 fn uninitialised_storage_skips_the_clear_and_is_poisoned_in_a_debug_build() {
     brain_testutil::run_alone(module_path!(), "uninitialised_storage_alone");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_step_over_fresh_buffers_does_not_clear_its_uniform() {
     brain_testutil::run_alone(module_path!(), "fresh_buffers_alone");
 }
 
 /// The child of [`uninitialised_storage_skips_the_clear_and_is_poisoned_in_a_debug_build`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn uninitialised_storage_alone() {
     let Ok(gpu) = Gpu::try_new_cuda(&[]) else {
@@ -69,7 +69,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) { if (id.x < p.n) { out[id
 ";
 
 /// The child of [`a_step_over_fresh_buffers_does_not_clear_its_uniform`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn fresh_buffers_alone() {
     let Ok(gpu) = Gpu::try_new_cuda(&[("fill", FILL)]) else {

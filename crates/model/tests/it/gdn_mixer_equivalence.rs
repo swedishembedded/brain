@@ -264,7 +264,7 @@ fn run_gdn_mixer(g: &Gpu, shape: &GdnMixerShape, seed: u64) -> GdnMixerRunResult
 /// through two independently-ordered pipeline registrations, produces
 /// bit-identical output from identical input" (see this file's own module
 /// doc for why that is the achievable form of the real cross-crate claim).
-#[test]
+#[brain_testutil::test]
 fn gdn_mixer_fwd_bwd_bit_identical_across_independently_ordered_pipelines() {
     let gpu_a = Gpu::new_cpu(KERNELS);
     let gpu_b = Gpu::new_cpu(&reversed_kernels());
@@ -332,7 +332,7 @@ fn run_gqa_mixer(g: &Gpu, shape: &GqaMixerShape, seed: u64) -> GqaMixerRunResult
 }
 
 /// GQA analogue of [`gdn_mixer_fwd_bwd_bit_identical_across_independently_ordered_pipelines`].
-#[test]
+#[brain_testutil::test]
 fn gqa_mixer_fwd_bwd_bit_identical_across_independently_ordered_pipelines() {
     let gpu_a = Gpu::new_cpu(KERNELS);
     let gpu_b = Gpu::new_cpu(&reversed_kernels());

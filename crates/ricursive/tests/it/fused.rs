@@ -59,7 +59,7 @@ fn trace(e: &mut RicursiveEngine, ids: &[u32]) -> Vec<Vec<f32>> {
 /// Spec: the fused kernels compute the triad's attention (a different reduction order, the same value): the fused engine
 /// answers as the triad engine at every KV tier, through prefill chunks (the fused prefill on the global layers, the
 /// split-key decode kernel over the rings' windows) and decode, across window wraps.
-#[test]
+#[brain_testutil::test]
 fn the_fused_attention_equals_the_triad_at_every_kv_tier_through_window_wraps() {
     if !runs_here() {
         return;
@@ -86,7 +86,7 @@ fn the_fused_attention_equals_the_triad_at_every_kv_tier_through_window_wraps() 
 
 /// Spec: without workgroup barriers the engine keeps the triad and says so; with `fused_attention` off it keeps the triad
 /// on any device.
-#[test]
+#[brain_testutil::test]
 fn the_engine_picks_fused_kernels_by_capability_and_keeps_the_triad_as_the_reference() {
     let m = model();
     let pinned = m.engine(serve(KvTier::F32, false, 8));
@@ -98,7 +98,7 @@ fn the_engine_picks_fused_kernels_by_capability_and_keeps_the_triad_as_the_refer
 
 /// Spec: with the fused kernels there is no score slab, so the dense path's context is not capped by `dense_keys`: an
 /// engine whose triad scratch would refuse a read past its cap serves it.
-#[test]
+#[brain_testutil::test]
 fn the_fused_dense_path_is_not_capped_by_the_score_scratch() {
     if !runs_here() {
         return;
@@ -127,7 +127,7 @@ fn conformance_engine() -> RicursiveEngine {
 }
 
 /// The shared serving suite (continuous batching, no head-of-line blocking, prefix reuse) on the fused kernels.
-#[test]
+#[brain_testutil::test]
 fn the_shared_serving_conformance_suite_passes_on_the_fused_kernels() {
     if !runs_here() {
         return;

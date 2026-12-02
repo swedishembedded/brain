@@ -17,7 +17,7 @@ use std::time::Duration;
 const CHILD: &str = "cuda_follows_selection::child_selects_the_cpu_then_asks_for_cuda";
 
 /// The child: the process selects the CPU, then asks for a CUDA handle.
-#[test]
+#[brain_testutil::test]
 #[ignore = "run by a_cpu_selection_never_opens_a_card_through_cuda in a child process"]
 fn child_selects_the_cpu_then_asks_for_cuda() {
     gpu_core::devices::select_compute("cpu", None).expect("the CPU is always selectable");
@@ -27,7 +27,7 @@ fn child_selects_the_cpu_then_asks_for_cuda() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cpu_selection_never_opens_a_card_through_cuda() {
     if gpu_core::devices::gpus().is_empty() {
         brain_testutil::skip_unavailable("needs a machine with a GPU to show that none is opened");

@@ -34,7 +34,7 @@ fn format_of(name: &str) -> GgmlType {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_mixed_k_quant_gguf_is_held_as_stored_priced_as_held_and_computes_the_stored_model() {
     let _device = gpu_core::testgpu::exclusive();
     // Every contraction width a whole number of 256-element K-quant super-blocks.

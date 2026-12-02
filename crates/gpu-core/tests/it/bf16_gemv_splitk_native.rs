@@ -98,7 +98,7 @@ impl Case {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_split_k_gemv_matches_the_oracle_of_the_bf16_operands() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) || !gpu.has_fused(Fused::Bf16GemvSplitK) {
@@ -141,7 +141,7 @@ fn the_split_k_gemv_matches_the_oracle_of_the_bf16_operands() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_split_k_gemv_declines_what_it_does_not_serve() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) {
@@ -167,7 +167,7 @@ fn the_split_k_gemv_declines_what_it_does_not_serve() {
 /// ```text
 /// make test/one P=brain-gpu-core T=bf16_gemv_splitk_native ARGS="--ignored --nocapture back_to_back"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn back_to_back_launches_return_the_first_launch_s_bits() {
     let gpu = gpu_core::testgpu::dev(&[]);
@@ -195,7 +195,7 @@ fn back_to_back_launches_return_the_first_launch_s_bits() {
 /// ```text
 /// make test/one P=brain-gpu-core T=bf16_gemv_splitk_native ARGS="--ignored --nocapture gate_pair_cost"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn gate_pair_cost() {
     let gpu = gpu_core::testgpu::dev(&[]);

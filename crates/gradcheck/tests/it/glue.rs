@@ -243,7 +243,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
 
 // ---- §9.1 mul -----------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_mul_matches_hand_reference() {
     // Spec §5.1.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -263,7 +263,7 @@ fn glue_mul_matches_hand_reference() {
 
 // ---- §9.2 scale_row ------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_scale_row_matches_hand_reference() {
     // Spec §5.2: N=2, M=3.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -281,7 +281,7 @@ fn glue_scale_row_matches_hand_reference() {
 
 // ---- §9.3 edm_mix ---------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_edm_mix_matches_hand_reference() {
     // Spec §5.3: N=2, M=2, ab packed [a0,b0,a1,b1].
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -295,7 +295,7 @@ fn glue_edm_mix_matches_hand_reference() {
 
 // ---- §9.4 edm_mix skip-identity (§6.3) --------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_edm_mix_identity_skip() {
     // Spec §6.3 / §3.3: a=1, b=0 => y[i] == x[i] EXACT f32 equality
     // (`==`, NOT bitwise: x = -0.0 yields +0.0).
@@ -318,7 +318,7 @@ fn glue_edm_mix_identity_skip() {
 
 // ---- §9.5 mse_value_w -------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_mse_value_w_matches_hand_reference() {
     // Spec §5.4: N=2, M=4; out = [0.75, 4.5]; host plain sum = 5.25.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -338,7 +338,7 @@ fn glue_mse_value_w_matches_hand_reference() {
 
 // ---- §9.6 mse_grad_w ---------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_mse_grad_w_matches_hand_reference() {
     // Spec §5.5: same inputs as §5.4, scale = 0.5 (deliberately not 1.0 so
     // the test proves `scale` is read from params via bitcast<f32>).
@@ -362,7 +362,7 @@ fn loss_w(gpu: &Gpu, pred: &[f32], tgt: &[f32], w: &[f32], m: usize, scale: f32)
     scale * k_mse_value_w(gpu, pred, tgt, w, m).iter().sum::<f32>()
 }
 
-#[test]
+#[brain_testutil::test]
 fn glue_fd_mse_grad_w() {
     // Spec §9.7: N=3, M=5, LCG pred/tgt in [-1,1], w in [0.25, 2],
     // scale = 0.7. Global gradcheck tolerances (playbook §3): h = 5e-3,
@@ -412,7 +412,7 @@ fn glue_fd_mse_grad_w() {
 
 // ---- §9.8 pad2d -----------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_pad2d_matches_hand_reference() {
     // Spec §5.6: NC=1, h=2, w=2, (l,r,t,b) = (1,0,0,1) => 3x3 output.
     // Everything is either literal 0.0 or a copied input => bitwise.
@@ -425,7 +425,7 @@ fn glue_pad2d_matches_hand_reference() {
 
 // ---- §9.9 crop2d ----------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_crop2d_matches_hand_reference() {
     // Spec §5.7: same offsets (1,0,0,1); input is the padded 3x3.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -444,7 +444,7 @@ fn glue_crop2d_matches_hand_reference() {
 
 // ---- §9.10 pad/crop adjointness + identities (§6.1, §6.4) --------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_pad_crop_adjoint() {
     // Spec §6.1: NC=2, h=3, w=2; offsets {(1,2,0,1), (0,0,0,0), (2,0,3,0)};
     // random tiny tensors (LCG, [-1,1]); adjoint gap <= 1e-5 with host f32
@@ -485,7 +485,7 @@ fn glue_pad_crop_adjoint() {
 
 // ---- §9.11 nchw_nlc --------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_nchw_nlc_matches_hand_reference() {
     // Spec §5.8: N=1, C=2, hw=4.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -509,7 +509,7 @@ fn glue_nchw_nlc_matches_hand_reference() {
 
 // ---- §9.12 NCHW<->NLC roundtrip + adjointness on random data (§6.2) ------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_nlc_roundtrip_and_adjoint() {
     // Spec §6.2: random tiny N=2, C=3, hw=4.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -532,7 +532,7 @@ fn glue_nlc_roundtrip_and_adjoint() {
 
 // ---- §9.13 determinism: one seed, twice-run, bitwise -------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_deterministic_bitwise() {
     // Spec §9.13 / §10: run every one of the nine kernels twice on identical
     // LCG-seeded inputs with FRESH output buffers; ALL outputs bitwise equal.
@@ -588,7 +588,7 @@ fn glue_deterministic_bitwise() {
 
 // ---- edge paths (spec §7) -------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_zero_weight_sample_contributes_zero() {
     // Spec §7: w[n] = 0 => the sample contributes EXACTLY 0.0 to both the
     // loss partial sum and the gradient (finite inputs by contract).
@@ -623,7 +623,7 @@ fn glue_zero_weight_sample_contributes_zero() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn glue_m1_per_element_rows() {
     // Spec §7: M = 1 => n = i, per-element weights; must work unchanged.
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -653,7 +653,7 @@ fn glue_m1_per_element_rows() {
 
 // ---- §9.14 pinball_value_w / pinball_grad_w (timesfm3 training loss) -----------------------
 
-#[test]
+#[brain_testutil::test]
 fn glue_pinball_value_w_matches_hand_reference() {
     // N=2 rows, H=2 steps, Q=2 levels (tau=[0.25,0.75]).
     // Row 0: tgt=[10,20], pred=[[9,11],[19,22]], w=1.0.
@@ -678,7 +678,7 @@ fn glue_pinball_value_w_matches_hand_reference() {
     assert_close(&out, &[0.3125, 2.25], 1e-6, "pinball_value_w out");
 }
 
-#[test]
+#[brain_testutil::test]
 fn glue_pinball_grad_w_matches_hand_reference() {
     // Same inputs as the value test, scale=0.5 (deliberately not 1.0, so the
     // test proves scale is read from params via bitcast<f32>). factor[k] =
@@ -702,7 +702,7 @@ fn pinball_loss_w(gpu: &Gpu, pred: &[f32], tgt: &[f32], levels: &[f32], w: &[f32
     scale * k_pinball_value_w(gpu, pred, tgt, levels, w, h).iter().sum::<f32>()
 }
 
-#[test]
+#[brain_testutil::test]
 fn glue_fd_pinball_grad_w() {
     // N=3, H=4, Q=5 (tiny()'s own quantile count), LCG pred/tgt in [-1,1],
     // w in [0.25, 2], scale = 0.7. Global gradcheck tolerances (playbook

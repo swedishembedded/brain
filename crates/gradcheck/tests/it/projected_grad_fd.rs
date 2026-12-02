@@ -4,7 +4,7 @@
 //! The projected weight gradient, finite-difference checked: the coefficients of a linear trained only in an
 //! orthonormal basis agree with central differences of the model's own forward.
 
-#[test]
+#[brain_testutil::test]
 fn projected_weight_gradient_matches_finite_differences() {
     // seed: the batch, the weights and the sketch this check's step and tolerance were tuned on
     let report = gradcheck::check_projected_grad(7);

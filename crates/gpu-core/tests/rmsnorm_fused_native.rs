@@ -81,4 +81,4 @@ fn the_fused_rmsnorm_kernels_match_the_f64_reference() {
     assert!(gpu_core::provider::cuda::add_rmsnorm_fwd_step(&gpu, &[&t, &t, &t, &t, &t], 6, 1, 1e-6).is_none());
 }
 
-gpu_core::card_tests!(the_fused_rmsnorm_kernels_match_the_f64_reference,);
+brain_testutil::card_tests!(the_fused_rmsnorm_kernels_match_the_f64_reference,);

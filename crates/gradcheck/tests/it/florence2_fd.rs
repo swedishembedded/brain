@@ -29,7 +29,7 @@ fn gate(report: Report, what: &str) {
 /// Full fine-tune: every base tensor (both towers' attention, FFN,
 /// LayerNorms, position tables, and the tied `shared.weight`/
 /// `final_logits_bias`) is trainable.
-#[test]
+#[brain_testutil::test]
 fn florence2_full_finetune_analytic_grads_match_finite_differences() {
     if skip_gpu() {
         return;
@@ -40,7 +40,7 @@ fn florence2_full_finetune_analytic_grads_match_finite_differences() {
 /// LoRA: base attention/FFN weights frozen, only the fresh `.lora_a`/
 /// `.lora_b` adapters (and the untouched LayerNorms/embeddings, which stay
 /// `Role::Frozen` too) are trainable.
-#[test]
+#[brain_testutil::test]
 fn florence2_lora_analytic_grads_match_finite_differences() {
     if skip_gpu() {
         return;

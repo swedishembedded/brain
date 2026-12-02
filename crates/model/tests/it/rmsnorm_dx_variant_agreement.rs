@@ -62,7 +62,7 @@ const SHAPES: &[(u32, u32, &str)] = &[
     (512, 1024, "residual dx, prefill/training width"),
 ];
 
-#[test]
+#[brain_testutil::test]
 fn the_shared_rmsnorm_dx_builder_matches_the_host_reference_at_every_builder_shape() {
     let gpu = gpu_core::testgpu::dev(PIPELINES);
 
@@ -81,7 +81,7 @@ fn the_shared_rmsnorm_dx_builder_matches_the_host_reference_at_every_builder_sha
 /// false` must still land on the per-element reference and still be
 /// correct, the same reference-kernel-with-the-cooperative-slot-registered
 /// case `rmsnorm_variant_agreement.rs` pins for the forward half.
-#[test]
+#[brain_testutil::test]
 fn the_reference_kernel_still_computes_dx_when_the_cooperative_slot_is_registered_on_the_cpu_jit() {
     let gpu = gpu_core::Gpu::new_cpu(PIPELINES);
     assert_rmsnorm_dx_variant_agrees(&gpu, &ids(1), 1e-6, &SHAPES[..3]);
@@ -90,7 +90,7 @@ fn the_reference_kernel_still_computes_dx_when_the_cooperative_slot_is_registere
 /// The backward's epsilon is the caller's too, on both variants - the twin
 /// of `rmsnorm_variant_agreement.rs`'s forward check, with the same ~1e-3
 /// inputs under which a kernel still adding 1e-6 misses by ~100x.
-#[test]
+#[brain_testutil::test]
 fn every_dx_variant_differentiates_at_the_callers_epsilon() {
     let (rows, dim, eps) = (5usize, 96usize, 1e-2f32);
     let x: Vec<f32> = (0..rows * dim).map(|i| 1e-3 * (i as f32 * 0.7 + 0.1).sin()).collect();

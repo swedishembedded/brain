@@ -111,6 +111,7 @@ default-members = [
     "crates/perf",
     "crates/gradcheck",
     "crates/testutil",
+    "crates/testutil-macros",
     "crates/llmserve",
     "crates/modelref",
     "crates/modelstore",
@@ -287,6 +288,7 @@ brain-bench = { path = "crates/bench" }
 brain-perf = { path = "crates/perf" }
 brain-gradcheck = { path = "crates/gradcheck" }
 brain-testutil = { path = "crates/testutil" }
+brain-testutil-macros = { path = "crates/testutil-macros" }
 brain-llmserve = { path = "crates/llmserve" }
 brain-modelref = { path = "crates/modelref" }
 brain-modelstore = { path = "crates/modelstore" }

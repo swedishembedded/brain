@@ -107,7 +107,7 @@ fn main_rows(gpu: &Gpu, m: u32, k: u32, n: u32) -> (String, Vec<f64>, u64) {
     (kernel, per_call_ms, wbytes)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn achieved_bandwidth_at_the_27b_decode_shapes() {
     bandwidth();
@@ -116,7 +116,7 @@ fn achieved_bandwidth_at_the_27b_decode_shapes() {
 /// The same table with native kernels withheld for this process - the WGSL
 /// tier's side of the A/B. Run it on its own (`--exact`): the switch is
 /// process-wide.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn achieved_bandwidth_on_the_generated_tier() {
     gpu_core::set_native_kernels(false);

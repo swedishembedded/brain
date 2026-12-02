@@ -75,7 +75,7 @@ fn product_ms(ops: &Ops, weights: &[Weight], x: &gpu_core::DeviceBuffer, y: &gpu
     best.unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "GPU measurement"]
 fn fp8_and_nvfp4_products_at_the_dense_27b_shapes() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");

@@ -76,7 +76,7 @@ fn check(gpu: &Gpu, rows: u32, heads: u32, hd: u32, ctx_v: &[f32], q_full_v: &[f
     assert!(gpu.read(&untouched, n as usize).iter().all(|v| *v == 1.5), "{why}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_gated_product_and_its_e4m3_rows_equal_the_chain_they_replace() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {

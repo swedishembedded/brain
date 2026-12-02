@@ -10,7 +10,7 @@
 use qwen3::export::{export_hf, HfDtype, HfExport};
 use qwen3::{Dtype, QwenConfig};
 
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_reports_the_floating_tier_its_linears_are_stored_in() {
     let cfg = QwenConfig::tiny();
     let weights = qwen3::init_weights(&cfg, 7);
@@ -24,7 +24,7 @@ fn a_checkpoint_reports_the_floating_tier_its_linears_are_stored_in() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_default_tier_of_a_checkpoint_is_the_one_it_is_stored_in() {
     let card = Some(96u64 << 30);
     for stored in [Dtype::BF16, Dtype::F16, Dtype::F32] {
@@ -35,7 +35,7 @@ fn the_default_tier_of_a_checkpoint_is_the_one_it_is_stored_in() {
     assert_eq!(qwen3::footprint::default_weight_tier(&QwenConfig::qwen3_1_7b(), Dtype::F8E4M3, card), Dtype::F32);
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_is_the_default_only_where_the_stored_tier_does_not_fit() {
     let big = QwenConfig::qwen3_8b();
     let bf16_need = qwen3::footprint::held_weight_bytes(&big, Dtype::BF16) + qwen3::footprint::SERVE_HEADROOM_BYTES;

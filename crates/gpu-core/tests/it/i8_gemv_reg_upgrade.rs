@@ -133,7 +133,7 @@ fn run(gpu: &Gpu, m: u32, kg: u32, n: u32) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec
 /// Without this, the bit-identity test below would pass trivially on a handle
 /// where the upgrade never fired - both slots would simply be
 /// `matmul_i8_gemv`.
-#[test]
+#[brain_testutil::test]
 fn the_upgrade_is_active_and_carries_the_whole_bucket_ladder() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions || !gpu.caps().numeric.int8_dot {
@@ -159,7 +159,7 @@ fn the_upgrade_is_active_and_carries_the_whole_bucket_ladder() {
 
 /// BYTE-identical at every row count the kernel supports, and EXACT against
 /// the integer oracle - so a bit-identical pair cannot be identically wrong.
-#[test]
+#[brain_testutil::test]
 fn the_register_kernel_is_byte_identical_and_exact() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions || !gpu.caps().numeric.int8_dot {

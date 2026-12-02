@@ -4,7 +4,7 @@
 //! LoRA training mechanism: with the base **frozen**, training only the low-rank
 //! adapters (A,B) via the gradchecked device trainer drives the flow-matching
 //! loss down, and the adapter round-trips through save/load. Needs a GPU:
-//! `BRAIN_TEST_DEVICE=gpu` (uses the real `DeviceTrainer` path, ModelGradsF32).
+//! `-- --device gpu` (uses the real `DeviceTrainer` path, ModelGradsF32).
 
 use std::collections::HashMap;
 
@@ -67,10 +67,10 @@ fn batch(c: &Cfg, r: &mut impl FnMut() -> f64) -> Batch {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_only_overfits_with_base_frozen() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the LoRA training test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the LoRA training test");
         return;
     }
     let c = cfg();

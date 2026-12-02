@@ -98,7 +98,7 @@ fn check(objective: &str, ranks: &[RankRun], accumulating: &Path, one_record: &P
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn preference_ranks_train_what_one_rank_accumulating_their_pairs_trains() {
     let model = chat_fixture::chat_model_dir("pref-data-parallel");
     let pairs = write_pairs(&model);
@@ -117,7 +117,7 @@ fn preference_ranks_train_what_one_rank_accumulating_their_pairs_trains() {
     assert!(err.to_string().contains("seed"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn distillation_ranks_train_what_one_rank_accumulating_their_records_trains() {
     let model = chat_fixture::common::TempDir::new("distill-data-parallel");
     // seed: a fixture checkpoint.

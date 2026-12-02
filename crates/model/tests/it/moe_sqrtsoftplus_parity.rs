@@ -313,7 +313,7 @@ fn replay(d: &Dev, w: &HashMap<String, Vec<f32>>, taps: &HashMap<String, Vec<f32
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn router_experts_and_shared_expert_replay_the_reference_moe() {
     let Some(gd) = golden() else { return };
     let d = dev();
@@ -335,7 +335,7 @@ fn router_experts_and_shared_expert_replay_the_reference_moe() {
 
 /// The selection bias of an image-span token is `bias_vl`: routing the image run's tokens with the text bias instead
 /// changes at least one selection the reference made (so the replay above proves the per-token switch, not a no-op).
-#[test]
+#[brain_testutil::test]
 fn the_image_bias_changes_routing_in_the_reference_run() {
     let Some(gd) = golden() else { return };
     let d = dev();

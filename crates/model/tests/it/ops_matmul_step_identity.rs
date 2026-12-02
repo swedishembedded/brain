@@ -123,7 +123,7 @@ fn check_step_identity(m: usize, n: usize, k: usize, dt: Dtype) {
 /// sweep `ops_facade_parity.rs`'s own output-bit-identity test uses, across
 /// every dtype `Ops::matmul` dispatches through the provider seam
 /// (`F32`/`BF16`/`F16`/`I8`/`Q4`).
-#[test]
+#[brain_testutil::test]
 fn matmul_dispatches_the_step_matmul_kernel_reports() {
     let (n, k) = (64usize, 128usize);
     for &m in &[1usize, 8, 64, 512] {
@@ -139,7 +139,7 @@ fn matmul_dispatches_the_step_matmul_kernel_reports() {
 /// offset itself is not observable in `StepMeta` (it lives in the bound
 /// buffer's sub-range, which `StepMeta` does not carry - `ops_facade_
 /// parity.rs`'s own offset test is the READ-BACK-level gate for that half).
-#[test]
+#[brain_testutil::test]
 fn matmul_row_offset_still_matches_matmul_kernel() {
     let (n, k) = (64usize, 128usize);
     let (xr0, m) = (64u32, 8usize);

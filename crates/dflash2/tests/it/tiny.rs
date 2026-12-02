@@ -83,7 +83,7 @@ fn noise(fx: &Fixture, prefix: &str) -> Vec<f32> {
     gather(fx.gold.get("embed"), fx.cfg.d_model as usize, &fx.gold.ids(&format!("{prefix}ids")))
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_round_matches_the_reference_layer_by_layer() {
     let Some(fx) = fixture() else { return };
     let m = load(&fx, 3, 32);
@@ -96,7 +96,7 @@ fn one_round_matches_the_reference_layer_by_layer() {
     check_round(&fx, &m, "a.", &out[0], &trace, 0, 1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn context_fed_in_pieces_and_extended_after_a_denoise_matches_the_reference() {
     let Some(fx) = fixture() else { return };
     let m = load(&fx, 3, 32);
@@ -118,7 +118,7 @@ fn context_fed_in_pieces_and_extended_after_a_denoise_matches_the_reference() {
     check_round(&fx, &m, "b.", &out[0], &trace, 0, 1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_sequences_in_one_forward_are_each_what_they_are_alone() {
     let Some(fx) = fixture() else { return };
     let m = load(&fx, 3, 32);
@@ -131,7 +131,7 @@ fn two_sequences_in_one_forward_are_each_what_they_are_alone() {
     check_round(&fx, &m, "b.", &out[1], &trace, 1, 2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_draft_that_cannot_run_is_refused_by_name() {
     let Some(fx) = fixture() else { return };
     let m = load(&fx, 1, 20);
@@ -141,7 +141,7 @@ fn a_draft_that_cannot_run_is_refused_by_name() {
     assert!(m.denoise_blocks(&[BlockJob { slot: 0, pos: 0, noise: &n }, BlockJob { slot: 0, pos: 0, noise: &n }]).unwrap_err().contains("share a cache slot"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_memory_plan_charges_the_weight_bytes_the_load_reports() {
     let Some(fx) = fixture() else { return };
     let src = HfDraft::open(std::path::Path::new(&format!("{}/draft", fx.dir))).unwrap();
@@ -157,7 +157,7 @@ fn the_memory_plan_charges_the_weight_bytes_the_load_reports() {
 /// The caches held at a compact tier and paged in small blocks: two sequences interleaved, fed in pieces, one extended after
 /// a denoise, against the reference within the tier's tolerance (f32 exactly). The full layer's blocks are shared by the
 /// slots and handed back when one ends.
-#[test]
+#[brain_testutil::test]
 fn compact_and_paged_caches_follow_the_reference_within_the_tiers_tolerance() {
     let Some(fx) = fixture() else { return };
     let wide = fx.cfg.tap_width();
@@ -183,7 +183,7 @@ fn compact_and_paged_caches_follow_the_reference_within_the_tiers_tolerance() {
 }
 
 /// A pool with no block left refuses the sequence that needs one, by name, and gives the others theirs back to try again.
-#[test]
+#[brain_testutil::test]
 fn a_full_pool_refuses_the_sequence_that_needs_another_block_and_recovers_when_one_ends() {
     let Some(fx) = fixture() else { return };
     let cache = DraftCache { tier: KvTier::F32, block_size: 4, pool_positions: 24 };

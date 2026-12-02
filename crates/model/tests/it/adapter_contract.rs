@@ -34,7 +34,7 @@ fn write(name: &str, card_targets: Option<&[&str]>, tensor_bases: &[&str]) -> br
     path
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_card_that_says_attention_over_mlp_tensors_is_refused_with_both_lists() {
     let path = write("mismatch", Some(&["wq", "wk"]), &["blocks.0.mlp.gate.weight", "blocks.0.mlp.up.weight"]);
     let err = read_adapter(path.as_str()).err().expect("refused").to_string();
@@ -44,14 +44,14 @@ fn a_card_that_says_attention_over_mlp_tensors_is_refused_with_both_lists() {
     assert!(err.contains("card") && err.contains("tensors"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_card_naming_a_target_with_no_tensors_is_refused() {
     let path = write("missing", Some(&["wq", "wv"]), &["blocks.0.attn.wq.weight"]);
     let err = read_adapter(path.as_str()).err().expect("refused").to_string();
     assert!(err.contains("wv"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_card_that_matches_its_tensors_loads_and_a_card_without_targets_still_loads() {
     let ok = write("match", Some(&["wq", "wv"]), &["blocks.0.attn.wq.weight", "blocks.1.attn.wq.weight", "blocks.0.attn.wv.weight"]);
     assert_eq!(read_adapter(ok.as_str()).unwrap().sites.len(), 3);
@@ -78,7 +78,7 @@ fn write_saved(name: &str, listed: Option<&[&str]>, held: &[&str]) -> brain_test
     path
 }
 
-#[test]
+#[brain_testutil::test]
 fn full_tensors_are_read_as_the_card_lists_them_and_a_disagreeing_file_is_refused() {
     let ok = write_saved("saved-ok", Some(&["blocks.0.ln.weight", "blocks.0.gate"]), &["blocks.0.ln.weight", "blocks.0.gate"]);
     let adapter = read_adapter(ok.as_str()).unwrap();
@@ -106,7 +106,7 @@ fn write_leaves(name: &str, card_targets: &[&str], tensor_bases: &[&str], leaves
 /// A site's leaf is the model's to say: a bank of queries stored as `attn_res.attn_queries.0` is an `attn_queries` site.
 /// The writer records each pair's leaf and the reader checks the card against it; a recorded map that disagrees with the
 /// pairs is refused by name.
-#[test]
+#[brain_testutil::test]
 fn recorded_leaves_decide_what_a_pair_corrects() {
     let bases = ["model.attn_res.attn_queries.0", "model.attn_res.attn_queries.1", "model.layers.0.wq"];
     let leaves = serde_json::json!({ bases[0]: "attn_queries", bases[1]: "attn_queries", bases[2]: "wq" });

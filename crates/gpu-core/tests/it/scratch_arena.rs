@@ -38,7 +38,7 @@ fn dev() -> Option<Gpu> {
 /// failed to advance would hand two live operands of the same dispatch one
 /// buffer, which is the worst thing this facility could do and is invisible in
 /// any timing.
-#[test]
+#[brain_testutil::test]
 fn one_scope_never_hands_out_the_same_buffer_twice() {
     let Some(gpu) = dev() else { return };
     let _s = gpu.scratch_scope();
@@ -51,7 +51,7 @@ fn one_scope_never_hands_out_the_same_buffer_twice() {
 
 /// The next scope replays the same allocations, in the same order. This is the
 /// whole win: no create, no destroy.
-#[test]
+#[brain_testutil::test]
 fn a_released_buffer_comes_back_in_the_next_scope() {
     let Some(gpu) = dev() else { return };
     // These ids survive their scope because the ARENA still holds each buffer,
@@ -80,7 +80,7 @@ fn a_released_buffer_comes_back_in_the_next_scope() {
 /// deleting that check leaves `crates/ltxv/tests/scratch_pool.rs` green,
 /// because the model whose activation it protects happens not to read that
 /// buffer any more by the time the slot is rewritten. Mutation-verified here.
-#[test]
+#[brain_testutil::test]
 fn a_buffer_still_held_by_the_caller_is_never_recycled() {
     let Some(gpu) = dev() else { return };
     // Scope 1: keep the third buffer alive past the scope, exactly as a block
@@ -109,7 +109,7 @@ fn a_buffer_still_held_by_the_caller_is_never_recycled() {
 
 /// Outside a scope, allocation is exactly what it always was. A model that
 /// never opts in must not be able to observe the facility at all.
-#[test]
+#[brain_testutil::test]
 fn outside_a_scope_every_allocation_is_fresh() {
     let Some(gpu) = dev() else { return };
     {
@@ -136,7 +136,7 @@ fn outside_a_scope_every_allocation_is_fresh() {
 /// The assertion is on the arena's HELD WORDS rather than on buffer identity:
 /// installing a replacement drops the slot's previous buffer, after which its
 /// `alloc_id` is a dangling address the allocator may hand straight back.
-#[test]
+#[brain_testutil::test]
 fn a_changed_size_is_re_allocated_not_reused() {
     let Some(gpu) = dev() else { return };
     {
@@ -156,7 +156,7 @@ fn a_changed_size_is_re_allocated_not_reused() {
 /// ask for different sizes at one position (a block's attention phase, then
 /// its FFN phase after a rewind) keeps the larger buffer there instead of
 /// re-allocating it every time the size alternates.
-#[test]
+#[brain_testutil::test]
 fn a_larger_slot_serves_a_smaller_request() {
     let Some(gpu) = dev() else { return };
     let big = {
@@ -175,7 +175,7 @@ fn a_larger_slot_serves_a_smaller_request() {
 /// Inside one scope, a rewind hands the slots from its mark out again - but
 /// only those the caller has dropped. The rewind drains the device first, so a
 /// dropped slot's last reader has finished before its next writer is recorded.
-#[test]
+#[brain_testutil::test]
 fn a_rewound_scope_reuses_only_the_slots_the_caller_dropped() {
     let Some(gpu) = dev() else { return };
     let s = gpu.scratch_scope();
@@ -197,7 +197,7 @@ fn a_rewound_scope_reuses_only_the_slots_the_caller_dropped() {
 /// of both was re-allocated every token: an allocation and a free (a
 /// whole-device wait) per buffer, which is the very cost the arena exists to
 /// remove, reintroduced by the second user.
-#[test]
+#[brain_testutil::test]
 fn named_arenas_on_one_handle_do_not_evict_each_other() {
     let Some(gpu) = dev() else { return };
     let run = |name: &'static str, sizes: [u64; 3]| -> Vec<usize> {
@@ -217,7 +217,7 @@ fn named_arenas_on_one_handle_do_not_evict_each_other() {
 
 /// Releasing one named arena leaves the others, and the unnamed default is its
 /// own arena.
-#[test]
+#[brain_testutil::test]
 fn releasing_one_arena_keeps_the_others() {
     let Some(gpu) = dev() else { return };
     {
@@ -237,7 +237,7 @@ fn releasing_one_arena_keeps_the_others() {
 
 /// One scope open at a time per handle, whatever the arenas are called: a
 /// nested cursor would hand the inner sequence the outer sequence's buffers.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "a scope is already open")]
 fn scopes_still_do_not_nest_across_names() {
     let Some(gpu) = dev() else {
@@ -250,7 +250,7 @@ fn scopes_still_do_not_nest_across_names() {
 /// A handle from `share_scratch` records into its parent's pass: inside the parent's scope its allocations take
 /// their place in the replayed sequence, so the next scope hands both handles back the same buffers, and a buffer of
 /// the helper's is never handed to a live request of the parent's within one scope.
-#[test]
+#[brain_testutil::test]
 fn a_share_scratch_handle_replays_inside_its_parents_scope() {
     let Some(gpu) = dev() else { return };
     let helper = gpu.share_scratch();

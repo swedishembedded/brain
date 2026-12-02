@@ -11,7 +11,7 @@
 //! `<something>_encode` counterpart does not exist in this repo. This VAE has no
 //! `quant_conv`, so the posterior parameters are exactly the encoder `conv_out`
 //! that brain's `VaeEncoder` returns. Weights gated on `BRAIN_S3DIT_VAE` (skips
-//! if absent). CPU backend by default; `BRAIN_TEST_DEVICE=gpu` runs it on wgpu.
+//! if absent). CPU backend by default; `-- --device gpu` runs it on wgpu.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -40,7 +40,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-#[test]
+#[brain_testutil::test]
 fn zimage_vae_encode_matches_diffusers() {
     let fixture = testdata("golden/vae/zimage_vae_encode.safetensors");
     if !std::path::Path::new(&fixture).exists() {

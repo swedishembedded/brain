@@ -27,7 +27,7 @@ use model::ops::{Ops, Weight};
 
 const TIERS: &[Dtype] = &[Dtype::F32, Dtype::BF16, Dtype::F16, Dtype::I8, Dtype::Q4, Dtype::NF4, Dtype::F8E4M3, Dtype::F8E5M2];
 
-#[test]
+#[brain_testutil::test]
 fn round_trip_is_what_the_device_decodes() {
     let (n, k) = (64usize, 128usize);
     let w = Lcg::new(7).vec_scaled(n * k, 0.5);
@@ -66,13 +66,13 @@ fn round_trip_is_what_the_device_decodes() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "round_trip")]
 fn round_trip_refuses_a_tier_upload_does_not_take() {
     Weight::round_trip(&[0.0; 64], 2, 32, Dtype::Q4K);
 }
 
-#[test]
+#[brain_testutil::test]
 fn packs_names_the_shapes_each_codec_takes() {
     for &tier in TIERS {
         assert!(Weight::packs(tier, 64, 128), "{tier:?} packs a whole-group shape");

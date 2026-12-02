@@ -69,7 +69,7 @@ fn run(gpu: &Gpu, kernel: usize, batch: u32, kv_stride: u32, block_size: u32, se
     gpu.read(&pool, pool_words).iter().map(|f| f.to_bits()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_append_writes_the_words_the_generated_kernel_writes() {
     let Ok(gpu) = Gpu::try_new_cuda(&kernels_under_test()) else {
         brain_testutil::skip_unavailable("kv_append_bf16_native: no CUDA device");
@@ -91,7 +91,7 @@ fn the_native_append_writes_the_words_the_generated_kernel_writes() {
 }
 
 /// A row stride that is not a multiple of four is not the native kernel's shape: the generated kernel keeps it, unchanged.
-#[test]
+#[brain_testutil::test]
 fn a_row_stride_the_native_kernel_does_not_take_keeps_the_generated_kernel() {
     let Ok(gpu) = Gpu::try_new_cuda(&kernels_under_test()) else {
         brain_testutil::skip_unavailable("kv_append_bf16_native: no CUDA device");
@@ -107,7 +107,7 @@ fn a_row_stride_the_native_kernel_does_not_take_keeps_the_generated_kernel() {
 
 /// Kernel time of the native append against the generated kernel at a decode step (64 rows) and a prefill round (4096
 /// rows) of the served width; a report for kernel work, not a spec.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_native_append_rate_against_the_generated_kernel() {
     let Ok(gpu) = Gpu::try_new_cuda(&kernels_under_test()) else {

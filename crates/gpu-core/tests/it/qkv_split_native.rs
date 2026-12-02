@@ -26,7 +26,7 @@ fn bits(v: &[f32]) -> Vec<u32> {
     v.iter().map(|f| f.to_bits()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_rows_of_the_product_come_apart_bit_for_bit() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -78,7 +78,7 @@ fn the_rows_of_the_product_come_apart_bit_for_bit() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn shapes_the_kernel_does_not_take_are_declined() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -99,7 +99,7 @@ fn shapes_the_kernel_does_not_take_are_declined() {
 /// ```text
 /// BRAIN_DEVICE=gpu1 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=qkv_split_native ARGS="--ignored --nocapture back_to_back"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn the_split_survives_back_to_back_launches() {
     let gpu = gpu_core::testgpu::dev(KERNELS);

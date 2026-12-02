@@ -173,7 +173,7 @@ fn drain(sched: &mut Scheduler<Mock>) -> HashMap<u64, Vec<u32>> {
 /// The pool is 16 blocks (64 tokens). Turn one leaves 10 full blocks of
 /// history in the prefix cache; turn two is that history plus a new message,
 /// 13 blocks with its first token. Only 3 of them are uncached, and 6 are free.
-#[test]
+#[brain_testutil::test]
 fn the_next_turn_of_a_conversation_filling_most_of_the_pool_is_admitted_on_its_cached_history() {
     const POOL: u32 = 16;
     let mut sched = Scheduler::new(Mock::new(POOL), 4);

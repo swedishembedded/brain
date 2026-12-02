@@ -266,7 +266,7 @@ fn a_conversation_with_an_image_resumes_from_its_prefix() {
     warm.release_table(&mut text);
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     a_conversation_with_an_image_resumes_from_its_prefix,
     rows_equal_to_the_token_embeddings_are_the_token_prompt,
     a_constant_shift_of_the_rotary_positions_changes_nothing,

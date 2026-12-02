@@ -67,7 +67,7 @@ fn gate_rows(rng: &mut Lcg, m: u32, e: u32, top_k: u32) -> Vec<f32> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_gemv_tier_matches_the_element_per_thread_kernel() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (slow, fast) = (idx(&g, "moe_linear_gated"), idx(&g, "moe_linear_gated_gemv"));

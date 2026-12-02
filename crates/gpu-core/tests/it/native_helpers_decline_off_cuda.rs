@@ -18,7 +18,7 @@
 use gpu_core::provider::cuda::{gdn_chunk_loop_step, paged_flash_prefill_step, tensor_core_kernels_enabled};
 use gpu_core::Gpu;
 
-#[test]
+#[brain_testutil::test]
 fn a_backend_that_cannot_compile_cuda_declines_every_native_entry_point() {
     let gpu = Gpu::new_cpu(&[]);
     assert!(gpu.caps().arch.compute_capability.is_none(), "the CPU backend must not pretend to have a CUDA capability");

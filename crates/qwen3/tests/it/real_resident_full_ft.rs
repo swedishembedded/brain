@@ -136,7 +136,7 @@ fn run(name: &str, path: &str, case: Case) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_0_6b_resident_bf16_and_fp8_full_fine_tune() {
     let Some(path) = brain_testutil::model_dir("Qwen/Qwen3-0.6B") else { return };
@@ -154,7 +154,7 @@ fn qwen3_0_6b_resident_bf16_and_fp8_full_fine_tune() {
 /// The layer-streamed form against the resident one on the real model: the same loss, with the linears' device
 /// bytes bounded by the window (the loss of a run on a GPU is not bit-equal run to run, the embedding gradient is
 /// accumulated with atomics; the comparison is in the printed losses).
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_0_6b_layer_streamed_full_fine_tune_reaches_the_resident_loss() {
     let Some(path) = brain_testutil::model_dir("Qwen/Qwen3-0.6B") else { return };

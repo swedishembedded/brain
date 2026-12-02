@@ -133,7 +133,7 @@ fn brain_adapter(fc: &Flux2Config, ts: &flux2::Tensors, frac: f64, seed: u64, na
 /// `--lora-scale` strength - while leaving the tensor map byte for byte as it
 /// was. One walk (`LoraAdapter::placements`) feeds both, and this is what pins
 /// that the two dispositions of one adapter stay the same adapter.
-#[test]
+#[brain_testutil::test]
 fn runtime_corrections_describe_the_fold_without_writing_it() {
     let fc = tiny_fc();
     let ts = manifest_tensors(&fc, 0xA11CE);
@@ -192,7 +192,7 @@ fn runtime_corrections_describe_the_fold_without_writing_it() {
 // perf-number: measured calibration recorded as the rationale for this test bound; reproduced by running this test
 /// 0.5% delta would be measuring the tier's noise floor rather than this
 /// wiring. On any device.
-#[test]
+#[brain_testutil::test]
 fn an_int8_runtime_adapted_forward_tracks_its_fp32_reference() {
     let gpu = gpu_core::testgpu::dev(&flux2::KERNELS);
     let fc = tiny_fc();

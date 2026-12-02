@@ -16,7 +16,7 @@
 
 use gradcheck::CheckModel;
 
-#[test]
+#[brain_testutil::test]
 fn encoder_backward_matches_finite_differences() {
     let report = gradcheck::check_decide(7);
     report.print();
@@ -30,7 +30,7 @@ fn encoder_backward_matches_finite_differences() {
 /// zero - and a directional check averages over a whole tensor, which is
 /// exactly where one dead parameter hides inside a tensor that is otherwise
 /// right.
-#[test]
+#[brain_testutil::test]
 fn no_parameter_is_disconnected_from_the_loss() {
     let p = gradcheck::decide::probe(11);
     p.zero_grads();

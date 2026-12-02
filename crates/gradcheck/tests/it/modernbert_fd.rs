@@ -31,7 +31,7 @@ fn is_ff1_holdout(name: &str) -> bool {
     name == "head.0.ff1.weight" || name == "head.1.ff1.weight"
 }
 
-#[test]
+#[brain_testutil::test]
 fn modernbert_backward_matches_finite_differences() {
     let report = gradcheck::check_modernbert(7);
     report.print();
@@ -42,7 +42,7 @@ fn modernbert_backward_matches_finite_differences() {
 /// The `head.{0,1}.ff1.weight` half of the gate - see [`is_ff1_holdout`]'s
 /// doc and `check_modernbert_ff1_elementwise`'s own for why a directional
 /// check cannot cleanly gate this specific tensor.
-#[test]
+#[brain_testutil::test]
 fn modernbert_ff1_weight_matches_finite_differences_elementwise() {
     let report = gradcheck::check_modernbert_ff1_elementwise(7);
     println!("check_modernbert_ff1_elementwise: {} entries, max_rel = {:.3e}", report.checks.len(), report.max_rel());
@@ -55,7 +55,7 @@ fn modernbert_ff1_weight_matches_finite_differences_elementwise() {
 /// parameter in both the trunk and the head is used by every forward here
 /// (every layer type, every qtype row, both output heads), so there is no
 /// legitimate zero.
-#[test]
+#[brain_testutil::test]
 fn no_parameter_is_disconnected_from_the_loss() {
     let p = gradcheck::modernbert::probe(11);
     p.zero_grads();

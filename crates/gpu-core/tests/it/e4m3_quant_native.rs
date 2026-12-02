@@ -69,7 +69,7 @@ fn block_values(seed: u64, decade: i32, floor: i32) -> Vec<f32> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_reciprocal_quotient_makes_the_bytes_the_ieee_quotient_makes() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) {
@@ -121,7 +121,7 @@ fn bf16_round(v: f32) -> f32 {
 /// `gdn_gated_norm`: `RMSNorm(x) * w * silu(z)` per 128-wide head row and its E4M3 rows, against the definition in f64, for fp32 and for
 /// bf16 inputs, row counts that leave a ragged last block of the kernel, and a first row past zero (rows before it are not touched).
 /// The outputs start as NaN so a row the kernel skips cannot pass on stale data.
-#[test]
+#[brain_testutil::test]
 fn the_gated_norm_matches_its_definition_on_both_input_forms() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) {
@@ -185,7 +185,7 @@ fn the_gated_norm_matches_its_definition_on_both_input_forms() {
 
 /// `quant_e4m3_row`: one scale a row (`amax / 448` over the whole row), the bytes the IEEE quotient encodes, an all-zero row written as zeros with scale 0;
 /// rows of 128 up to the 17408 of the 27B's MLP down projection, the window of rows starting past zero left untouched below it.
-#[test]
+#[brain_testutil::test]
 fn the_row_quantiser_scales_a_whole_row_and_encodes_the_ieee_quotient() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) {

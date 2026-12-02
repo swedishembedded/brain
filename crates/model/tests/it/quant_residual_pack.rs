@@ -32,7 +32,7 @@ fn unpack(words: &[f32]) -> Vec<i8> {
     words.iter().flat_map(|w| w.to_bits().to_le_bytes()).map(|b| b as i8).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn fused_residual_level_matches_the_stored_residual_composition() {
     let g = dev(PIPES);
     let (m, k) = (7usize, 160usize);

@@ -85,7 +85,7 @@ fn misses(dtype: Dtype, two_level: bool, m: usize, n: usize, k: usize) -> Option
     Some(missed)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_two_level_activation_is_exact_to_its_second_level() {
     let m = model::ops::TWO_LEVEL_PASS_ROWS as usize * 2 + 77;
     for dtype in [Dtype::I8, Dtype::Q4] {

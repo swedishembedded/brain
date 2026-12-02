@@ -69,7 +69,7 @@ fn relative(label: &str, got: f32, want: f32) -> f32 {
 }
 
 /// Spec: the loss and every parameter's gradient equal PyTorch autograd's on the same weights and batch.
-#[test]
+#[brain_testutil::test]
 fn the_loss_and_every_gradient_match_pytorch_autograd() {
     let Some(f) = fixture() else { return };
     let model = build(&f);
@@ -95,7 +95,7 @@ fn the_loss_and_every_gradient_match_pytorch_autograd() {
 
 /// Spec: three AdamW steps with global-norm clipping follow `torch.optim.AdamW` + `clip_grad_norm_`: the losses on
 /// the way and every parameter at the end.
-#[test]
+#[brain_testutil::test]
 fn an_adamw_trajectory_follows_torch() {
     let Some(f) = fixture() else { return };
     let t = &f.train;

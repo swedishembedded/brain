@@ -104,7 +104,7 @@ fn the_adapters_train_alike(block: u32, d_model: u32, d_ff: u32) {
     assert!(nonzero >= 4, "the adapters received gradient ({nonzero} tensors)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_int8_base_trains_the_adapters_the_fp32_base_does() {
     if gpu_disabled() {
         return;
@@ -113,7 +113,7 @@ fn the_int8_base_trains_the_adapters_the_fp32_base_does() {
 }
 
 /// 128 rows: the register-tiled forward and input-gradient kernels.
-#[test]
+#[brain_testutil::test]
 fn the_tiled_kernels_read_the_int8_base_the_same_way() {
     if gpu_disabled() {
         return;
@@ -121,7 +121,7 @@ fn the_tiled_kernels_read_the_int8_base_the_same_way() {
     the_adapters_train_alike(128, 128, 256);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fresh_adapter_leaves_the_int8_base_loss_unchanged() {
     if gpu_disabled() {
         return;

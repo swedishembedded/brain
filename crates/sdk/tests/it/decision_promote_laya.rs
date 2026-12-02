@@ -84,7 +84,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_trained_laya_head_is_promoted_only_on_a_measured_lift_and_auto_follows_the_promotion() {
     let root = Scratch::dir("promote-laya");
     write_laya_mixing(&root.join("store/convai/laya"), 128);

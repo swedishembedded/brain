@@ -71,7 +71,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// answers differently is the failure `save_head`'s refusal exists to
 /// prevent, and it would be invisible to any test that only checked the
 /// write succeeded.
-#[test]
+#[brain_testutil::test]
 fn a_trained_model_reloads_and_answers_identically() {
     let Some(dir) = checkpoint() else { return };
     let out = scratch("decision-save");
@@ -106,7 +106,7 @@ fn a_trained_model_reloads_and_answers_identically() {
 
 /// The artifact is self-contained: a reader who was not there gets the
 /// config, the weights and the tokenizer, and needs nothing out of band.
-#[test]
+#[brain_testutil::test]
 fn a_saved_model_is_a_complete_checkpoint_directory() {
     let Some(dir) = checkpoint() else { return };
     let out = scratch("decision-complete");
@@ -123,7 +123,7 @@ fn a_saved_model_is_a_complete_checkpoint_directory() {
 /// `save_head`'s refusal is the reason this exists, so it must still refuse -
 /// a head-only file really cannot reproduce a model whose encoder moved, and
 /// weakening that would trade a loud failure for a silent one.
-#[test]
+#[brain_testutil::test]
 fn save_head_still_refuses_a_moved_encoder() {
     let Some(dir) = checkpoint() else { return };
     let mut pipe = DecisionPipeline::builder(&dir).load().expect("load");
@@ -146,7 +146,7 @@ fn save_head_still_refuses_a_moved_encoder() {
 /// every model in this family has the same architecture, so a `config.json`
 /// carrying only `n_layers` and `d_model` cannot distinguish two runs that
 /// differ in every way that mattered.
-#[test]
+#[brain_testutil::test]
 fn a_saved_model_records_the_fit_that_made_it() {
     let Some(dir) = checkpoint() else { return };
     let out = scratch("decision-fit");

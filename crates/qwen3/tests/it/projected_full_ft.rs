@@ -104,7 +104,7 @@ fn one_backward(m: &Qwen, rows: u32) {
 /// Spec: the seven linears of a layer hold `[rows, rank]` gradients where a dense build holds `[rows, width]`; q, k and
 /// v share one basis and gate and up another, the output and down projections have their own; the embedding table
 /// (tied to the head) keeps its dense gradient.
-#[test]
+#[brain_testutil::test]
 fn the_linears_hold_rank_gradients_and_inputs_read_together_share_a_basis() {
     let m = build("weights=bf16,projected=4", 2).unwrap();
     one_backward(&m, 2);
@@ -133,7 +133,7 @@ fn the_linears_hold_rank_gradients_and_inputs_read_together_share_a_basis() {
 
 /// Spec: with a rank no smaller than any input width, the basis spans the input and the projected gradient is the
 /// dense gradient in its coordinates: `S Q^T` equals what a dense build computes for the same batch.
-#[test]
+#[brain_testutil::test]
 fn at_a_rank_that_spans_every_input_the_projected_gradient_is_the_dense_gradient() {
     // 64 rows: a basis of rank 32 over a width of 32 wants at least twice as many rows as columns.
     let (dense, projected) = (build("weights=bf16", 4).unwrap(), build("weights=bf16,projected=32", 4).unwrap());
@@ -159,7 +159,7 @@ fn at_a_rank_that_spans_every_input_the_projected_gradient_is_the_dense_gradient
 
 /// Spec: the basis is refit every `refresh` optimizer steps (not at step 0, where it is first fitted), each refit
 /// carries the first moments of the weights that read it and reports the fraction of their norm that survived.
-#[test]
+#[brain_testutil::test]
 fn the_basis_is_refit_at_the_configured_interval_and_carries_the_momentum() {
     let scratch = tmp("refresh");
     write_dataset(&scratch);
@@ -179,7 +179,7 @@ fn the_basis_is_refit_at_the_configured_interval_and_carries_the_momentum() {
 /// Spec: a run stopped at a step boundary and resumed from its state file in a fresh model ends exactly where the
 /// uninterrupted run ends, whether the stop falls between two refits (3) or on the step a refit is due (4): the
 /// bases, the moments and the schedule come back.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_projected_run_ends_exactly_where_the_uninterrupted_run_does() {
     let scratch = tmp("resume");
     write_dataset(&scratch);
@@ -210,7 +210,7 @@ fn a_resumed_projected_run_ends_exactly_where_the_uninterrupted_run_does() {
 
 /// Spec: a request the build cannot honour is refused before anything is allocated, naming it: too few rows to fit
 /// the basis from, a run with no seed to key the fit by, and a layer-streamed build, which forms no projected gradient.
-#[test]
+#[brain_testutil::test]
 fn what_a_projected_build_cannot_honour_is_refused_by_name() {
     let e = build("weights=bf16,projected=16", 1).err().expect("refused");
     assert!(e.contains("rows") && e.contains("16"), "{e}");
@@ -229,7 +229,7 @@ fn what_a_projected_build_cannot_honour_is_refused_by_name() {
 /// Spec: the refresh interval a run gets when it names none keeps most of the first moments: refitting every
 /// `DEFAULT_REFRESH_EVERY` steps moves the momentum into the new bases with at least 0.9 of its norm retained on
 /// average (the measurement the default was chosen from: the largest interval of 1, 2, 4, 8, 16 and 32 that does).
-#[test]
+#[brain_testutil::test]
 fn the_default_refresh_interval_keeps_most_of_the_momentum() {
     let scratch = tmp("default-interval");
     write_dataset(&scratch);

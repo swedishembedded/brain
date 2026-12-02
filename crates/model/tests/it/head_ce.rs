@@ -157,7 +157,7 @@ fn held_tiers(ops: &Ops) -> Vec<Dtype> {
     TIERS.into_iter().filter(|t| matches!(t, Dtype::F8E4M3) || t.promote(&ops.caps().numeric) == *t).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_loss_logprobs_and_hidden_gradient_match_the_host_reference() {
     let ops = ops();
     // n = 150 and v = 1000 divide by neither the 64-row chunk nor the 250-row windows.
@@ -181,7 +181,7 @@ fn chunked_loss_logprobs_and_hidden_gradient_match_the_host_reference() {
 
 /// Spec: the greedy pick read beside the loss is each token's host argmax over the head, in every chunk, and the loss
 /// is the plain forward's.
-#[test]
+#[brain_testutil::test]
 fn the_argmax_readout_is_each_tokens_greedy_pick_beside_the_same_loss() {
     let kernels: Vec<_> = all_kernels().iter().copied().chain([("argmax_part", kernels::ARGMAX_PART), ("argmax_final", kernels::ARGMAX_FINAL)]).collect();
     let mut ops = Ops::new(Gpu::new(&kernels)).expect("Ops::new");
@@ -203,7 +203,7 @@ fn the_argmax_readout_is_each_tokens_greedy_pick_beside_the_same_loss() {
     assert!(hb.forward_argmax(&bare, &bare.gpu().storage_init("h", &p.hidden), p.n as u32, &p.labels, 1.0).is_err(), "a device without the readout refuses");
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunking_and_windowing_change_nothing() {
     let ops = ops();
     let p = problem(150, 96, 1000);
@@ -222,7 +222,7 @@ fn chunking_and_windowing_change_nothing() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn per_token_weights_and_logit_scale_enter_loss_and_gradient() {
     let ops = ops();
     let p = problem(70, 64, 300);
@@ -243,7 +243,7 @@ fn per_token_weights_and_logit_scale_enter_loss_and_gradient() {
 /// the log-probabilities and the hidden gradient still equal the f64 reference, both where every label is a random
 /// id (losses of hundreds of nats, a gradient that is the softmax's mass on the winning wrong id) and where every
 /// label is the row's argmax (a probability that rounds to one, a loss and gradient that vanish).
-#[test]
+#[brain_testutil::test]
 fn extreme_logits_match_the_host_reference_in_both_tails() {
     let ops = ops();
     let mut p = problem(70, 64, 300);
@@ -285,7 +285,7 @@ fn extreme_logits_match_the_host_reference_in_both_tails() {
 
 /// d(loss)/d(hidden) by central differences of the device loss, at dims
 /// (n, d, v) = (9, 96, 130), pairwise distinct and none a multiple of 64 or of the chunk.
-#[test]
+#[brain_testutil::test]
 fn hidden_gradient_agrees_with_finite_differences_of_the_loss() {
     let ops = ops();
     let g = ops.gpu();
@@ -308,7 +308,7 @@ fn hidden_gradient_agrees_with_finite_differences_of_the_loss() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_f32_head_accumulates_its_weight_gradient() {
     let ops = ops();
     let g = ops.gpu();
@@ -332,7 +332,7 @@ fn an_f32_head_accumulates_its_weight_gradient() {
 /// equal to the f64 reference of the weight it holds accumulated the same way (one rounding per chunk of tokens), up to
 /// one bf16 step per rounding, with the vocabulary in one window or several and
 /// with a tile budget small enough that each window's gradient is produced in several bounded runs of rows.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_head_accumulates_a_bf16_weight_gradient() {
     use model::head_ce::{GradScale, HeadBackward, HeadGrad};
     use model::ops::GradDtype;
@@ -383,7 +383,7 @@ fn a_bf16_head_accumulates_a_bf16_weight_gradient() {
 
 /// The extra device memory is the per-chunk scratch only: it does not grow with
 /// the number of tokens, and is far below the `n x vocab` logits it replaces.
-#[test]
+#[brain_testutil::test]
 fn scratch_memory_is_per_chunk_not_per_token() {
     let ops = ops();
     let p = problem(8, 96, 1000);
@@ -402,7 +402,7 @@ fn scratch_memory_is_per_chunk_not_per_token() {
 /// `BRAIN_DEVICE=gpu BRAIN_BACKEND=cuda`): 4096 tokens through a 248320 x 5120
 /// bf16 head, forward and backward, chunks of 512 and 1024 rows agreeing, and
 /// the time per pass.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a GPU: run under `gpu` with BRAIN_DEVICE=gpu BRAIN_BACKEND=cuda"]
 fn bf16_head_at_real_width_runs_4096_tokens_and_reports_its_time() {
     let ops = ops();
@@ -469,7 +469,7 @@ fn transformed_reference(p: &Problem, w: &[f32], valid: usize, cap: Option<f32>,
 /// the f64 reference over the valid columns only (padding rows holding the largest logits of all must not matter), the
 /// reference's gradient equals finite differences of its own loss, chunking and windowing change nothing, and a label
 /// in the padding is refused.
-#[test]
+#[brain_testutil::test]
 fn softcap_and_valid_vocab_enter_the_loss_and_its_gradient() {
     let ops = ops();
     let (valid, cap, logit_scale, d_scale) = (900usize, 3.0f32, 0.8f32, 1.0 / 140.0);
@@ -520,7 +520,7 @@ fn softcap_and_valid_vocab_enter_the_loss_and_its_gradient() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "valid vocabulary")]
 fn a_label_in_the_padding_is_refused() {
     let ops = ops();
@@ -533,7 +533,7 @@ fn a_label_in_the_padding_is_refused() {
     let _ = hc.forward(&ops, &hidden, p.n as u32, &p.labels, None, 1.0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_invalid_declaration_is_an_error_naming_it() {
     let ops = ops();
     let p = problem(64, 64, 300);
@@ -555,7 +555,7 @@ fn an_invalid_declaration_is_an_error_naming_it() {
 /// an f64 per-head reference, for a batch below the capacity and for groups longer than one chunk; the rows no head
 /// reads get a zero loss and a zero gradient even over a gradient buffer holding garbage; and a label past the head
 /// width is caught by the reference's own bound.
-#[test]
+#[brain_testutil::test]
 fn head_groups_score_each_position_with_its_own_head() {
     use model::head_ce::HeadGroups;
     let ops = ops();

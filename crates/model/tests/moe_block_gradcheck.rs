@@ -528,21 +528,21 @@ fn kind_name(k: RouterKind) -> &'static str {
 
 // ---- Softmax router (Qwen3-Omni Thinker/Talker's kind) ----
 
-#[test]
+#[brain_testutil::test]
 fn softmax_router_gradcheck_top_k_less_than_n_experts() {
     // top_k < n_experts: exercises moe_linear_gated's early-exit branch for
     // real -- the branch a top_k==n_experts config can never take.
     run_case(RouterKind::Softmax { aux_coef: 0.01, z_coef: 0.001, norm_topk_prob: true, routed_scaling: 1.0 }, 2, 0xA0FF);
 }
 
-#[test]
+#[brain_testutil::test]
 fn softmax_router_gradcheck_top_k_equals_n_experts() {
     // top_k == n_experts: every row selects every expert (dense-equivalent
     // case) -- the shape check_moe/check_glm's tiny configs actually run.
     run_case(RouterKind::Softmax { aux_coef: 0.01, z_coef: 0.001, norm_topk_prob: true, routed_scaling: 1.0 }, E, 0xA0FE);
 }
 
-#[test]
+#[brain_testutil::test]
 fn softmax_router_gradcheck_unnormalized_and_scaled() {
     // norm_topk_prob=false + routed_scaling != 1: the second real combine-weight
     // branch of `router_gate.wgsl`/`router_bwd.wgsl`, added for DeepSeek-OCR's
@@ -558,17 +558,17 @@ fn softmax_router_gradcheck_unnormalized_and_scaled() {
 
 // ---- SigmoidNoAuxTc router (GLM-5.2/DeepSeek-V3's kind) ----
 
-#[test]
+#[brain_testutil::test]
 fn sigmoid_noaux_router_gradcheck_top_k_less_than_n_experts() {
     run_case(RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 }, 2, 0x519F);
 }
 
-#[test]
+#[brain_testutil::test]
 fn sigmoid_noaux_router_gradcheck_top_k_equals_n_experts() {
     run_case(RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 }, E, 0x519E);
 }
 
-#[test]
+#[brain_testutil::test]
 fn sigmoid_noaux_router_gradcheck_unnormalized() {
     // norm_topk_prob=false: a second real combine-weight branch
     // (router_gate_sigmoid.wgsl / router_bwd_sigmoid.wgsl's `norm` flag).
@@ -579,7 +579,7 @@ fn sigmoid_noaux_router_gradcheck_unnormalized() {
 
 /// The compacted training path is the same function: its gradients pass the finite-difference check, for both router
 /// kinds with `top_k < n_experts` (where compaction drops rows).
-#[test]
+#[brain_testutil::test]
 fn compacted_experts_pass_the_gradcheck() {
     run_case_on(RouterKind::Softmax { aux_coef: 0.01, z_coef: 0.001, norm_topk_prob: true, routed_scaling: 1.0 }, 2, 0xC0A1, true);
     run_case_on(RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 }, 2, 0xC0A2, true);
@@ -587,7 +587,7 @@ fn compacted_experts_pass_the_gradcheck() {
 
 /// The compacted path computes what the dense one does: the layer output, every weight gradient and the input
 /// gradient agree, while the saved activations shrink to the routed rows.
-#[test]
+#[brain_testutil::test]
 fn compacted_experts_match_the_dense_path() {
     let kind = RouterKind::Softmax { aux_coef: 0.01, z_coef: 0.001, norm_topk_prob: true, routed_scaling: 1.0 };
     let (dense, compact) = (MoeLayerCheck::new(kind, 2, 0xC0A3, false), MoeLayerCheck::new(kind, 2, 0xC0A3, true));
@@ -619,34 +619,34 @@ fn glu_case(act: GatedAct, layout: GluLayout, seed: u64) {
     check_model(MoeLayerCheck::new_glu(kind, 2, seed, GluSpec { act, layout }), kind, 2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn swiglu_over_a_concat_fused_bank_passes_the_gradcheck() {
     glu_case(GatedAct::SwiGlu, GluLayout::Concat, 0x61A1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn swiglu_over_an_interleaved_fused_bank_passes_the_gradcheck() {
     glu_case(GatedAct::SwiGlu, GluLayout::Interleaved, 0x61A2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn softcap_sigmoid_over_separate_projections_passes_the_gradcheck() {
     glu_case(SOFTCAP, GluLayout::Separate, 0x61A3);
 }
 
-#[test]
+#[brain_testutil::test]
 fn softcap_sigmoid_over_a_concat_fused_bank_passes_the_gradcheck() {
     glu_case(SOFTCAP, GluLayout::Concat, 0x61A4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn softcap_sigmoid_over_an_interleaved_fused_bank_passes_the_gradcheck() {
     glu_case(SOFTCAP, GluLayout::Interleaved, 0x61A5);
 }
 
 /// The default spec is today's SwiGLU over separate projections, bit for bit: the layer output and every gradient equal
 /// `expert_fwd` / `moe_layer_bwd`'s.
-#[test]
+#[brain_testutil::test]
 fn default_glu_spec_reproduces_the_existing_expert_path_exactly() {
     let kind = RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 };
     let (old, new) = (MoeLayerCheck::new(kind, 2, 0x61A6, false), MoeLayerCheck::new_glu(kind, 2, 0x61A6, GluSpec::default()));
@@ -664,7 +664,7 @@ fn default_glu_spec_reproduces_the_existing_expert_path_exactly() {
 
 /// The two fused layouts are the same function of a permuted weight: an interleaved bank holds the concat bank's rows
 /// in the order g0,u0,g1,u1,..., and gives the same layer output.
-#[test]
+#[brain_testutil::test]
 fn interleaved_bank_computes_what_the_permuted_concat_bank_computes() {
     let kind = RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 };
     let concat = MoeLayerCheck::new_glu(kind, 2, 0x61A7, GluSpec { act: SOFTCAP, layout: GluLayout::Concat });
@@ -689,7 +689,7 @@ fn interleaved_bank_computes_what_the_permuted_concat_bank_computes() {
 
 /// The row-compacted path takes the declared activation and layout: a softcap-sigmoid expert over an interleaved
 /// fused bank (and over separate projections) passes the finite-difference check, every weight trained.
-#[test]
+#[brain_testutil::test]
 fn compacted_softcap_sigmoid_experts_pass_the_gradcheck() {
     let kind = RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 };
     for (layout, seed) in [(GluLayout::Interleaved, 0x61B1), (GluLayout::Separate, 0x61B2)] {
@@ -699,7 +699,7 @@ fn compacted_softcap_sigmoid_experts_pass_the_gradcheck() {
 
 /// The compacted declared path computes what the dense declared path does: the output, every weight gradient and the
 /// input gradient agree.
-#[test]
+#[brain_testutil::test]
 fn compacted_declared_experts_match_the_dense_declared_path() {
     let kind = RouterKind::SigmoidNoAuxTc { n_group: 1, topk_group: 1, norm_topk_prob: true, routed_scaling: 1.5 };
     let spec = GluSpec { act: SOFTCAP, layout: GluLayout::Interleaved };
@@ -725,17 +725,17 @@ fn compacted_declared_experts_match_the_dense_declared_path() {
 
 const SQRTSOFTPLUS: RouterKind = RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: true, routed_scaling: 1.5 };
 
-#[test]
+#[brain_testutil::test]
 fn sqrtsoftplus_router_gradcheck_top_k_less_than_n_experts() {
     run_case(SQRTSOFTPLUS, 2, 0x5A1F);
 }
 
-#[test]
+#[brain_testutil::test]
 fn sqrtsoftplus_router_gradcheck_top_k_equals_n_experts() {
     run_case(SQRTSOFTPLUS, E, 0x5A1E);
 }
 
-#[test]
+#[brain_testutil::test]
 fn sqrtsoftplus_router_gradcheck_unnormalized() {
     run_case(RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: false, routed_scaling: 1.0 }, 2, 0x5A1D);
 }
@@ -743,7 +743,7 @@ fn sqrtsoftplus_router_gradcheck_unnormalized() {
 /// A bias chosen per row: the first vector pins expert 0 and the second the last expert, and even rows take the first,
 /// odd rows the second, so every row's selection follows its own vector; the gradient through the routed weights
 /// still checks.
-#[test]
+#[brain_testutil::test]
 fn sqrtsoftplus_router_with_a_bias_per_row_routes_by_the_rows_vector_and_passes_the_gradcheck() {
     let mut table = vec![0.0f32; 2 * E as usize];
     table[0] = 50.0;
@@ -801,15 +801,14 @@ fn clamped_case(layout: GluLayout, limit: f32, seed: u64) {
     panic!("no seed in {seed}..+256 puts the pre-activations on both sides of the limit {limit} away from it");
 }
 
-#[test]
+#[brain_testutil::test]
 fn clamped_swiglu_over_separate_projections_passes_the_gradcheck() {
     clamped_case(GluLayout::Separate, 0.2, 0xC1A0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn clamped_swiglu_over_a_concat_fused_bank_passes_the_gradcheck() {
     clamped_case(GluLayout::Concat, 0.2, 0xC1B0);
 }
 
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();
+brain_testutil::main!();

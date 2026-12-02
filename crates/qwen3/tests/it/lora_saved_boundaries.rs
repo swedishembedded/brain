@@ -56,7 +56,7 @@ fn loss_and_grads(m: &Qwen) -> (f32, Vec<(String, Vec<f32>)>) {
     (loss, grads)
 }
 
-#[test]
+#[brain_testutil::test]
 fn quantized_boundaries_train_the_adapters_the_fp32_boundaries_do_to_the_formats_precision() {
     let cfg = config();
     let init = weights(&cfg);
@@ -78,7 +78,7 @@ fn quantized_boundaries_train_the_adapters_the_fp32_boundaries_do_to_the_formats
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_quantized_stream_holds_fewer_device_bytes_than_the_fp32_one() {
     // Many layers and rows so the boundary stream dominates the fixed buffers.
     let cfg = QwenConfig { n_layers: 12, block_size: 96, max_position_embeddings: 96, ..config() };
@@ -88,7 +88,7 @@ fn a_quantized_stream_holds_fewer_device_bytes_than_the_fp32_one() {
     assert!(fp8 < bf16 && bf16 < fp32, "fp32 {fp32} B, bf16 {bf16} B, fp8 {fp8} B");
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "SavedPolicy::Keep is not available")]
 fn keeping_every_activation_is_refused_by_a_trainer_that_always_recomputes() {
     let cfg = config();

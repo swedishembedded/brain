@@ -93,7 +93,7 @@ fn run(g: &Gpu, gate: &MessageGate, x: &[f32], m: &[f32], wd: &[f32], wf: &[f32]
     Run { y: g.read(&y, n), dx: g.read(&dx, n), dm: g.read(&dm, n), dwd: g.read(&gd, wd.len()), dwf: g.read(&gf, wf.len()), dwg: g.read(&gg, wg.len()) }
 }
 
-#[test]
+#[brain_testutil::test]
 fn message_gate_gradients_match_finite_differences_and_accumulate_over_calls() {
     let g = gpu_core::testgpu::dev(pipes());
     let mut rng = Lcg::new(random_seed());
@@ -147,7 +147,7 @@ fn golden(path: &std::path::Path) -> HashMap<String, Vec<f32>> {
 
 /// The reference's `Inkling2LoopMessageGate` at every looped visit: q, k, v and mlp gates from the recorded
 /// attention / MLP inputs and messages.
-#[test]
+#[brain_testutil::test]
 fn inkling2_tiny_golden_message_gates_are_reproduced() {
     let dir = brain_testutil::testdata_path("golden/inkling2/tiny");
     if !dir.join("golden.safetensors").exists() {
@@ -201,7 +201,7 @@ fn inkling2_tiny_golden_message_gates_are_reproduced() {
 /// Spec: `forward_corrected` hands each product's input and output to the caller right after the product, so a caller
 /// that adds `x dW^T` to each (an adapter's correction of `Wd`, `Wf` and `Wg`) gets the gate of the corrected weights:
 /// the f64 oracle over `W + dW`, each of the three corrected.
-#[test]
+#[brain_testutil::test]
 fn a_corrected_forward_is_the_gate_of_the_corrected_weights() {
     use model::message_gate::GateProduct;
     use model::ops::Weight;

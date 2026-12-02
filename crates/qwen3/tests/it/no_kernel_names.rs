@@ -130,7 +130,7 @@ fn function_body<'a>(src: &'a str, name: &str) -> &'a str {
 /// crate's own source - the storage side of the fp32-vs-int8 fork this phase
 /// retired. Static-utility calls (`Q8::LINEARS`, `Q8::is_i8_linear`) are
 /// deliberately not in this list - see the module doc's point 1.
-#[test]
+#[brain_testutil::test]
 fn q8_instances_are_never_inspected_anywhere_in_the_crate() {
     let banned = [
         "self.q8",
@@ -168,7 +168,7 @@ fn q8_instances_are_never_inspected_anywhere_in_the_crate() {
 /// per-layer linears with no hand-picked GEMM kernel name and no
 /// `KernelVariant` match of their own - only through `Ops::act`/`Ops::
 /// matmul` (model.rs) or `Self::quant_once`/`Self::linear` (serve.rs).
-#[test]
+#[brain_testutil::test]
 fn migrated_forward_paths_never_hand_pick_a_gemm_kernel() {
     // Names that used to be dispatched directly inside the fork sites this
     // phase deleted. Deliberately NOT `MATMUL`/`MATMUL_REG3`/`MATMUL_TILE`
@@ -251,7 +251,7 @@ fn migrated_forward_paths_never_hand_pick_a_gemm_kernel() {
 /// ArgMaxRow`, a completely different, always-manual, out-of-B7's-scope
 /// kernel category (never part of the fp32-vs-int8 linear fork this phase
 /// migrated) - banning it here would be a false positive, not a real gap.
-#[test]
+#[brain_testutil::test]
 fn serve_manual_gemm_dispatch_region_is_still_marked_and_contains_every_remaining_gemm_kernel_variant_reference() {
     let serve_src = read(SERVE_RS);
     const BEGIN: &str = "qwen3-serve-manual-gemm-dispatch BEGIN";

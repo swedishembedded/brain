@@ -62,3 +62,8 @@ harness = false
 [[test]]
 name = "layernorm_rows"
 harness = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

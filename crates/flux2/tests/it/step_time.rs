@@ -20,7 +20,7 @@ use flux2::lora::{LoraAdapter, LoraCfg};
 use flux2::modelgrad::{grads, grads_into, init_model, make_flow_batch, Cfg};
 use flux2::Flux2Config;
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "multi-minute measurement, not a gate"]
 fn klein_4b_host_step_time() {
     let fc = Flux2Config::klein_4b();

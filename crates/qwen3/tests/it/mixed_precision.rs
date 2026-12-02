@@ -153,7 +153,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (n(a) * n(b))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_report_lists_every_tensor_of_the_file_in_the_format_it_is_stored_in() {
     let fx = fixture("report");
     let report = fx.source().precision_report();
@@ -167,7 +167,7 @@ fn the_report_lists_every_tensor_of_the_file_in_the_format_it_is_stored_in() {
     assert_eq!(report.by_format().len(), 4, "FP8, NF4, bf16 and f32 all appear: {:?}", report.by_format());
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_tensor_reaches_the_device_in_its_stored_format() {
     let fx = fixture("resident");
     let src = fx.source();
@@ -189,7 +189,7 @@ fn every_tensor_reaches_the_device_in_its_stored_format() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_mixed_model_computes_what_an_fp32_build_over_its_decoded_values_does() {
     let fx = fixture("parity");
     let src = fx.source();
@@ -210,7 +210,7 @@ fn the_mixed_model_computes_what_an_fp32_build_over_its_decoded_values_does() {
     assert!(nonzero >= 4, "the adapters received gradient ({nonzero} tensors)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_over_the_mixed_base_trains_and_its_adapter_saves_and_reloads() {
     let fx = fixture("train");
     let src = fx.source();

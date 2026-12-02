@@ -162,7 +162,7 @@ fn matmul(gpu: &Gpu, x: &[f32], w: &[f32], m: usize, k: usize, n: usize, gelu: b
 /// gpu_core::testgpu. One lock, held for each test's whole body.
 static DEVICE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[test]
+#[brain_testutil::test]
 fn tensor_parallel_mlp_matches_single_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if gpu_disabled() {
@@ -233,7 +233,7 @@ fn tensor_parallel_mlp_matches_single_gpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn tensor_parallel_mlp_training_matches_single_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if gpu_disabled() {
@@ -312,7 +312,7 @@ fn tensor_parallel_mlp_training_matches_single_gpu() {
     assert!(rdx < 1e-4 && rwfc < 1e-4 && rwproj < 1e-4, "TP training gradients diverged");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tensor_parallel_attention_matches_single_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if gpu_disabled() {

@@ -70,12 +70,12 @@ fn bit_identical(cfg: Qwen35Config) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_decode_tape_is_bit_identical_to_the_unfused_one() {
     bit_identical(tiny());
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_decode_tape_is_bit_identical_with_128_wide_linear_attention_heads() {
     bit_identical(wide_gdn());
 }
@@ -103,7 +103,7 @@ fn launches(gpu: &Gpu, cfg: &Qwen35Config, fusion: bool) -> u64 {
     launches() - before
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_decode_tape_launches_fewer_kernels() {
     if withheld() {
         brain_testutil::skip_unavailable("native kernels are withheld in this process");
@@ -125,7 +125,7 @@ fn the_fused_decode_tape_launches_fewer_kernels() {
 
 /// With 128-wide linear-attention heads the GDN layers take the one-launch
 /// step too: each of the three GDN layers drops its nineteen-kernel chain.
-#[test]
+#[brain_testutil::test]
 fn the_gdn_step_is_one_launch_with_128_wide_heads() {
     if withheld() {
         brain_testutil::skip_unavailable("native kernels are withheld in this process");

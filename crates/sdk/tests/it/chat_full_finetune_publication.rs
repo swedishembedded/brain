@@ -63,7 +63,7 @@ fn publisher(seen: &mut Vec<Version>) -> impl FnMut(u32, &Path) -> std::io::Resu
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_run_hands_its_publisher_the_start_and_every_nth_step_as_checkpoints_and_the_last_is_the_run_s_weights() {
     let model = chat_model_dir("publication-versions");
     let dataset = rollouts(&model);
@@ -78,7 +78,7 @@ fn a_run_hands_its_publisher_the_start_and_every_nth_step_as_checkpoints_and_the
     assert_eq!(Some(&seen[2].digest), outcome.weights_digest.as_ref(), "the last version is the weights the run writes");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_run_publishes_bf16_weights_and_never_widens_them() {
     let model = chat_model_dir("publication-bf16");
     let dataset = rollouts(&model);
@@ -90,7 +90,7 @@ fn a_bf16_run_publishes_bf16_weights_and_never_widens_them() {
 
 /// A run stopped on a publishing step and continued names the version it stopped on when it starts again, and goes on
 /// to the versions an uninterrupted run makes.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_run_offers_the_weights_it_continues_from_and_goes_on_to_the_same_versions() {
     let model = chat_model_dir("publication-resume");
     let dataset = rollouts(&model);
@@ -125,7 +125,7 @@ fn a_resumed_run_offers_the_weights_it_continues_from_and_goes_on_to_the_same_ve
     assert_eq!(second[1].digest, straight[2].digest, "and its next version is the uninterrupted run's");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_publisher_that_refuses_a_version_ends_the_run_with_its_reason() {
     let model = chat_model_dir("publication-refused");
     let dataset = rollouts(&model);
@@ -139,7 +139,7 @@ fn a_publisher_that_refuses_a_version_ends_the_run_with_its_reason() {
     assert!(err.to_string().contains("will not take version two"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn publishing_needs_a_publisher() {
     let model = chat_model_dir("publication-unpublished");
     let dataset = rollouts(&model);

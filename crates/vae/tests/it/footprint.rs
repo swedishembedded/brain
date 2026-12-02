@@ -37,7 +37,7 @@ fn mib(b: u64) -> f64 {
 /// default in a bare test binary is card 0 whether or not anything else is
 /// already living there.
 fn card_with_room(want_mib: u64) -> Option<String> {
-    // Only a card the harness named (BRAIN_TEST_DEVICE): the others belong to someone else on a shared node.
+    // Only a card the harness named (`--device`): the others belong to someone else on a shared node.
     brain_testutil::device::cards()
         .into_iter()
         .filter_map(|c| brain_testutil::device::driver_free_mib(c).map(|free| (c, free)))
@@ -48,7 +48,7 @@ fn card_with_room(want_mib: u64) -> Option<String> {
 
 /// The decode estimate must never promise a decode is smaller than it is, and
 /// must be close at the sizes placement decisions are actually made at.
-#[test]
+#[brain_testutil::test]
 fn the_decode_estimate_brackets_what_the_decode_really_allocates() {
     let Some(dev) = card_with_room(6144) else {
         eprintln!("skip: no GPU with room");
@@ -80,7 +80,7 @@ fn the_decode_estimate_brackets_what_the_decode_really_allocates() {
 
 /// The same contract for the encoder, which is what a reference image goes
 /// through - once per reference.
-#[test]
+#[brain_testutil::test]
 fn the_encode_estimate_brackets_what_the_encode_really_allocates() {
     let Some(dev) = card_with_room(4096) else {
         eprintln!("skip: no GPU with room");
@@ -102,7 +102,7 @@ fn the_encode_estimate_brackets_what_the_encode_really_allocates() {
 /// The estimate has to SCALE with the image, not merely be right once. A flat
 /// constant passes any single-point bracket, and a flat constant is exactly
 /// what reserved 2 GiB for a decode that needed four times that.
-#[test]
+#[brain_testutil::test]
 fn the_decode_estimate_grows_with_the_image_it_decodes() {
     let c = VaeConfig::flux2();
     let fixed = vae::decoder_weight_bytes(&c);
@@ -130,7 +130,7 @@ fn the_decode_estimate_grows_with_the_image_it_decodes() {
 /// At a real output size the decode is dominated by activations, not weights.
 /// This is the shape of the field failure in one assertion: an estimate built
 /// from the checkpoint alone is wrong by multiples exactly when it matters.
-#[test]
+#[brain_testutil::test]
 fn activations_dominate_weights_at_a_real_output_size() {
     let c = VaeConfig::flux2();
     // latent 128x96 -> 1024x768, the size the reported failure decoded at.
@@ -160,7 +160,7 @@ fn activations_dominate_weights_at_a_real_output_size() {
 /// gated above at tile-sized shapes; what this adds is that
 /// `decoder_device_bytes_tiled` picks the right shape out of a cover of an
 /// image far too large to build whole.
-#[test]
+#[brain_testutil::test]
 fn the_tiled_reservation_describes_one_real_tile() {
     let Some(dev) = card_with_room(6144) else {
         eprintln!("skip: no GPU with room");
@@ -191,7 +191,7 @@ fn the_tiled_reservation_describes_one_real_tile() {
 /// not because it is optional: run it after any change to the cover, the
 /// per-shape grouping or the graph teardown, which is what stops peak VRAM
 /// from being the image's.
-#[test]
+#[brain_testutil::test]
 #[ignore = "builds 25 real tile graphs on a card; run explicitly after touching the tiled path"]
 fn a_tiled_decode_runs_at_a_size_no_whole_graph_could_hold() {
     let Some(dev) = card_with_room(8192) else {
@@ -222,7 +222,7 @@ fn a_tiled_decode_runs_at_a_size_no_whole_graph_could_hold() {
 /// so they must agree with what a built graph reports for its weights - the
 /// whole-graph total minus what the activations of a deliberately tiny graph
 /// can account for. Cheap, and it catches a schedule that has moved.
-#[test]
+#[brain_testutil::test]
 fn the_weight_sum_matches_a_built_graph() {
     let Some(dev) = card_with_room(2048) else {
         eprintln!("skip: no GPU with room");

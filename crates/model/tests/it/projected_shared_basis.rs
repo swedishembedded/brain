@@ -52,7 +52,7 @@ fn rotated(old: &Basis) -> Basis {
     Basis::from_rows(rows, RANK, K).unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_members_of_a_group_form_their_gradients_in_one_basis_and_move_their_moments_together() {
     let gpu = gpu_core::testgpu::private(training_kernel_list());
     let ops = ops_on(gpu.share());
@@ -114,7 +114,7 @@ fn the_members_of_a_group_form_their_gradients_in_one_basis_and_move_their_momen
     assert!(s.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-3 * largest), "S = Gamma^T X Q_new");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_group_whose_members_disagree_on_rank_or_width_is_refused_and_a_basis_of_another_shape_too() {
     let gpu = gpu_core::testgpu::private(training_kernel_list());
     let ops = ops_on(gpu.share());

@@ -42,7 +42,7 @@ fn digest(g: &flux2::modelgrad::ModelGrads<f32>) -> f64 {
     acc
 }
 
-#[test]
+#[brain_testutil::test]
 fn caption_only_training_is_bit_for_bit_what_it_was() {
     let (cfg, w, x0, ctx, noise) = fixture();
     let b = make_flow_batch(&cfg, &x0, &ctx, 0.45, &noise);

@@ -35,7 +35,7 @@ use qwen35::model::Qwen35;
 /// first token is needed here (position 0).
 const FIRST_TOKEN: u32 = 760;
 
-#[test]
+#[brain_testutil::test]
 fn dump_gdn_layer0_position0_intermediates() {
     let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
         brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");

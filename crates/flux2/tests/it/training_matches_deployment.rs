@@ -28,7 +28,7 @@ use flux2::{finetune, Flux2Config, Precision};
 /// thirds of every run optimising a regime generation never enters. The
 /// schedule this reads is `diffusion::scheduler::klein_sigmas` - the ONE
 /// schedule `pipeline`'s Euler loop integrates - so the two cannot drift.
-#[test]
+#[brain_testutil::test]
 fn training_sigmas_are_the_schedule_the_sampler_integrates() {
     let cfg = Flux2Config::klein_4b();
     let size = 512u32;
@@ -58,7 +58,7 @@ fn training_sigmas_are_the_schedule_the_sampler_integrates() {
 /// **Every draw is on the schedule, and the whole schedule is drawn.** A
 /// sampler that only ever returned σ = 1 would satisfy "on the schedule" and
 /// train nothing useful, so coverage is asserted too.
-#[test]
+#[brain_testutil::test]
 fn every_drawn_sigma_is_on_the_schedule_and_all_of_it_is_reached() {
     let cfg = Flux2Config::klein_4b();
     let sched = finetune::training_sigmas(&cfg, 512);
@@ -87,7 +87,7 @@ fn every_drawn_sigma_is_on_the_schedule_and_all_of_it_is_reached() {
 /// Fitting an adapter against f32 conditioning vectors and then deploying it
 /// against int8 ones is a silent mismatch in the one input the adapter is
 /// supposed to be keyed on.
-#[test]
+#[brain_testutil::test]
 fn training_picks_the_text_encoder_tier_generate_would_pick() {
     for (dit, requested, want_int8) in [
         ("transformer/model.safetensors", Precision::F32, false),
@@ -118,7 +118,7 @@ fn training_picks_the_text_encoder_tier_generate_would_pick() {
 /// permutation: every sample is still seen exactly once per `n` steps (no
 /// sample starves and none is over-weighted), but which one, and in what
 /// order, changes from epoch to epoch.
-#[test]
+#[brain_testutil::test]
 fn sample_order_is_a_fresh_permutation_each_epoch() {
     let (n, seed) = (12usize, 0xa11ce);
     let order = |epoch: u64| -> Vec<usize> { (0..n).map(|k| finetune::sample_index(n, epoch * n as u64 + k as u64, seed)).collect() };
@@ -150,7 +150,7 @@ fn sample_order_is_a_fresh_permutation_each_epoch() {
 /// targets or none.** Half-pairing is a dataset mistake with no safe reading:
 /// a blank reference teaches "no photograph here", and quietly dropping the
 /// unpaired samples trains on a subset the operator did not choose.
-#[test]
+#[brain_testutil::test]
 fn a_half_paired_dataset_is_refused_by_name() {
     let sample = |name: &str, reference: Option<Vec<f32>>| data::imageset::Sample {
         path: std::path::PathBuf::from(name),

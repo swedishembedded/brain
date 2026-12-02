@@ -36,7 +36,7 @@ fn max_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_record_gets_the_same_log_probabilities_whichever_record_shares_its_batch() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -54,7 +54,7 @@ fn a_record_gets_the_same_log_probabilities_whichever_record_shares_its_batch() 
     assert!(max_diff(&with_other[T..], &with_another[T..]) > 1e-3, "the second rows are different records and must score differently");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_padding_after_a_record_changes_nothing_before_it() {
     if brain_testutil::gpu_tests_skipped() {
         return;

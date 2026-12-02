@@ -24,7 +24,7 @@ fn words(gpu: &Gpu, b: &gpu_core::DeviceBuffer, n: usize) -> Vec<u32> {
     gpu.read(b, n).into_iter().map(f32::to_bits).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_launch_appends_the_k_and_v_rows_as_two_portable_appends_do() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if gpu.kind() != "cuda" || gpu.caps().arch.compute_capability.is_none() || !gpu_core::native_kernels_enabled() {

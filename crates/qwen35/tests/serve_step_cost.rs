@@ -101,4 +101,4 @@ fn a_served_step_is_fully_priced_and_costs_what_the_portable_step_costs() {
     }
 }
 
-gpu_core::card_tests!(a_served_step_is_fully_priced_and_costs_what_the_portable_step_costs);
+brain_testutil::card_tests!(a_served_step_is_fully_priced_and_costs_what_the_portable_step_costs);

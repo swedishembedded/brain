@@ -66,7 +66,7 @@ fn pipeline() -> Option<DecisionPipeline> {
 /// Asserted through `steps_taken`, which is AdamW's own time index - the
 /// number the bias correction is computed from - so a loop that stepped per
 /// example rather than per batch could not pass it.
-#[test]
+#[brain_testutil::test]
 fn a_batch_is_one_optimizer_step_over_several_examples() {
     let Some(mut pipe) = pipeline() else { return };
     let opts = options();
@@ -100,7 +100,7 @@ fn a_batch_is_one_optimizer_step_over_several_examples() {
 /// A batch of one is still exactly the loop it always was, so the numbers
 /// this repo has already published for the `Decide` arm keep meaning what
 /// they meant.
-#[test]
+#[brain_testutil::test]
 fn a_batch_of_one_is_the_per_example_loop_it_replaced() {
     let Some(mut pipe) = pipeline() else { return };
     let opts = options();
@@ -117,7 +117,7 @@ fn a_batch_of_one_is_the_per_example_loop_it_replaced() {
 /// A batch size of zero is a caller mistake, and it is named rather than
 /// silently rounded up to one - which would make a run report a batch it did
 /// not use.
-#[test]
+#[brain_testutil::test]
 fn a_zero_batch_is_refused_by_name() {
     let Some(mut pipe) = pipeline() else { return };
     let opts = options();
@@ -131,7 +131,7 @@ fn a_zero_batch_is_refused_by_name() {
 
 /// The level-2 surface carries the same knob, so a caller using `Flow`/
 /// `TrainSpec` is not forced down to the slice-and-callback call to batch.
-#[test]
+#[brain_testutil::test]
 fn the_train_spec_carries_the_batch_size() {
     let Some(mut pipe) = pipeline() else { return };
     let before = pipe.steps_taken();
@@ -144,7 +144,7 @@ fn the_train_spec_carries_the_batch_size() {
 
 /// The default is the batch a caller who says nothing should get: more than
 /// one, because one is the setting that made the loss wander.
-#[test]
+#[brain_testutil::test]
 fn the_default_batch_is_not_one() {
     assert!(
         TrainSpec::new(INSTRUCTIONS).batch > 1,

@@ -135,7 +135,7 @@ fn run(gpu: &Gpu, s: &Shape, seed: u64) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_training_forward_agrees_with_the_portable_kernel_and_the_oracle() {
     let Some(gpu) = open() else { return };
     // Qwen3-8B's attention (head 128, 32/8) at ragged lengths, two samples; then a narrow GQA head and the
@@ -149,7 +149,7 @@ fn the_tensor_core_training_forward_agrees_with_the_portable_kernel_and_the_orac
     run(&gpu, &Shape { b: 1, t: 77, n_heads: 8, n_kv: 2, hd: 64 }, 6);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_head_width_the_forward_was_not_written_for_is_declined() {
     let Some(gpu) = open() else { return };
     let s = Shape { b: 1, t: 64, n_heads: 4, n_kv: 4, hd: 96 };

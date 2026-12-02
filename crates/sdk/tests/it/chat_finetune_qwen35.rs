@@ -50,7 +50,7 @@ fn fine_tune(model: &Path, out: &Path) -> ChatFineTune {
         .device(cpu())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_qwen35_fine_tune_exports_a_servable_adapter_with_its_digests() {
     let model = qwen35_chat_model_dir("q35-export");
     let outcome = fine_tune(&model, &model.join("run")).adapter_id("local/tiny:lab:facts:v1").run().expect("the fine-tune runs");
@@ -80,7 +80,7 @@ fn a_qwen35_fine_tune_exports_a_servable_adapter_with_its_digests() {
 
 /// A Hugging Face checkpoint of the 27B names its architecture in its
 /// config; the caller leaves it out and the qwen35 trainer is the one that runs.
-#[test]
+#[brain_testutil::test]
 fn a_base_whose_config_names_qwen35_trains_without_the_architecture_being_named() {
     let model = qwen35_chat_model_dir("q35-detect");
     std::fs::write(model.join("config.json"), r#"{"architectures":["Qwen3_5ForConditionalGeneration"],"model_type":"qwen3_5"}"#).unwrap();
@@ -99,7 +99,7 @@ fn a_base_whose_config_names_qwen35_trains_without_the_architecture_being_named(
     assert_eq!(card.family, "qwen35");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_qwen35_run_resumes_to_the_uninterrupted_adapter() {
     let model = qwen35_chat_model_dir("q35-resume");
     let straight = fine_tune(&model, &model.join("straight")).run().unwrap();
@@ -124,7 +124,7 @@ fn a_cancelled_qwen35_run_resumes_to_the_uninterrupted_adapter() {
 /// The monitoring pass, the held-out score and the per-evaluation adapters a 27B self-distillation run
 /// selects on: scored on the training process's own model (a second copy of the base does not fit
 /// beside it), over the positions training supervises.
-#[test]
+#[brain_testutil::test]
 fn a_qwen35_fine_tune_scores_held_out_records_and_keeps_every_evaluation() {
     let model = qwen35_chat_model_dir("q35-heldout");
     let records = write_dataset(&model);
@@ -156,7 +156,7 @@ fn a_qwen35_fine_tune_scores_held_out_records_and_keeps_every_evaluation() {
     assert_eq!(outcome.curve.iter().map(|p| p.step).collect::<Vec<_>>(), vec![2, 4, 6]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn what_qwen35_cannot_hold_is_refused_before_anything_is_read() {
     let model = qwen35_chat_model_dir("q35-refuse");
     let err = fine_tune(&model, &model.join("run")).int8_base(true).run().unwrap_err().to_string();
@@ -166,7 +166,7 @@ fn what_qwen35_cannot_hold_is_refused_before_anything_is_read() {
 /// Continuing an adapter trains ITS factors at its own shape and records it
 /// as the new adapter's parent, on the outcome and on the card: the chain a
 /// multi-generation campaign (adapter on adapter) is audited by.
-#[test]
+#[brain_testutil::test]
 fn continuing_a_qwen35_adapter_records_its_parent() {
     let model = qwen35_chat_model_dir("q35-continue");
     let first = fine_tune(&model, &model.join("first")).run().unwrap();
@@ -183,7 +183,7 @@ fn continuing_a_qwen35_adapter_records_its_parent() {
 
 /// The full-parameter and preference fine-tuners are written once over the
 /// model seam: a second architecture runs them with nothing but its trainer.
-#[test]
+#[brain_testutil::test]
 fn a_qwen35_full_fine_tune_trains_every_weight_and_writes_a_base() {
     let model = qwen35_chat_model_dir("q35-full");
     let out = model.join("run");
@@ -210,7 +210,7 @@ fn a_qwen35_full_fine_tune_trains_every_weight_and_writes_a_base() {
     assert_eq!(base.cfg.param_list().len(), qwen35::config::Qwen35Config::tiny().param_list().len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_qwen35_preference_fine_tune_exports_a_dpo_adapter() {
     let model = qwen35_chat_model_dir("q35-dpo");
     let pairs = model.join("pairs.jsonl");
@@ -260,7 +260,7 @@ fn a_qwen35_preference_fine_tune_exports_a_dpo_adapter() {
 /// accounted for, its record carries them, and the record's totals are the
 /// sum of them: what an optimization of the step is measured against, without
 /// adding a profiler to the run.
-#[test]
+#[brain_testutil::test]
 fn a_run_records_every_step_s_phases_and_token_accounting() {
     let model = qwen35_chat_model_dir("q35-work");
     let outcome = fine_tune(&model, &model.join("run")).run().expect("the fine-tune runs");
@@ -305,7 +305,7 @@ fn a_run_records_every_step_s_phases_and_token_accounting() {
 
 /// A record with an image part is not trained as text on a base that cannot read it: the run is refused before a
 /// device is claimed, naming the file, the record and why, and so is the dataset check that precedes it.
-#[test]
+#[brain_testutil::test]
 fn an_image_record_on_a_base_without_a_vision_tower_is_refused_not_trained_as_text() {
     let model = qwen35_chat_model_dir("q35-image-refused");
     let record = serde_json::json!({

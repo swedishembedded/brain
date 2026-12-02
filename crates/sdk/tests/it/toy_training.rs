@@ -48,7 +48,7 @@ fn accuracy(pipe: &ChatPipeline, set: &[String]) -> f64 {
     right as f64 / set.len() as f64
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_toy_model_learns_a_cipher_it_is_tested_on_with_prompts_it_never_saw() {
     let dir = TempDir::new("toy-cipher");
     brain::toy::write_toy_chat_checkpoint(&dir, 5).unwrap();

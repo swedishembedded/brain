@@ -51,7 +51,7 @@ fn drain(sched: &mut Scheduler<Engine>) -> Outcome {
 
 /// The card is full at the first prefill round: no allocation past what the built engine holds. The step is sent back,
 /// and once the card has room every request completes with the tokens of a run that never ran out.
-#[test]
+#[brain_testutil::test]
 fn a_prefill_round_that_runs_the_card_out_of_memory_is_sent_back_and_completes() {
     let Ok(gpu) = gpu_core::Gpu::try_new_cuda(qwen3::model::pipelines()) else {
         return brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -79,7 +79,7 @@ fn a_prefill_round_that_runs_the_card_out_of_memory_is_sent_back_and_completes()
 
 /// A request that runs the card out while it is alone is refused with the retryable device-out-of-memory reason, and
 /// the engine serves the next request once the card has room.
-#[test]
+#[brain_testutil::test]
 fn a_request_the_full_card_cannot_hold_alone_is_refused_and_the_engine_serves_on() {
     let Ok(gpu) = gpu_core::Gpu::try_new_cuda(qwen3::model::pipelines()) else {
         return brain_testutil::skip_unavailable("no usable CUDA backend");

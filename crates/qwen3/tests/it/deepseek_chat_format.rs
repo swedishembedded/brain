@@ -18,7 +18,7 @@ fn checkpoint(repo: &str) -> Option<(std::path::PathBuf, data::qwen_tokenizer::Q
     Some((dir, tok, g))
 }
 
-#[test]
+#[brain_testutil::test]
 fn deepseek_checkpoints_serve_in_their_own_chat_format() {
     for (repo, thinks) in [("DeepSeek-R1-Distill-Qwen-1.5B", true), ("DeepSeek-R1-Distill-Llama-8B", true), ("deepseek-coder-1.3b-instruct", false), ("deepseek-llm-7b-chat", false)] {
         let Some((dir, tok, g)) = checkpoint(repo) else {

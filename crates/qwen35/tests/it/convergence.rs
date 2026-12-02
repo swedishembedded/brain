@@ -31,7 +31,7 @@ fn train_batch(m: &Qwen35, x: &[u32], y: &[u32], steps: u32, lr: f32) {
 /// Overfitting a single fixed batch (full, all-parameter finetune) must drive
 /// the loss well down - the end-to-end check that GDN + GQA + the dense MLP
 /// all train together (forward *and* backward wired right).
-#[test]
+#[brain_testutil::test]
 fn qwen35_full_finetune_overfits_fixed_batch() {
     if skip() {
         return;
@@ -73,7 +73,7 @@ fn decode_copy(m: &Qwen35, cfg: &Qwen35Config, t: u32) -> Qwen35 {
 /// question directly - greedily decode from a prefix and require the
 /// continuation to BE the cycle, token for token. That cannot be satisfied by
 /// a model that merely got the average down.
-#[test]
+#[brain_testutil::test]
 fn qwen35_memorizes_cyclic_sequence() {
     if skip() {
         return;
@@ -107,7 +107,7 @@ fn qwen35_memorizes_cyclic_sequence() {
 
 /// LoRA (adapters only, base frozen) must also drive a fixed batch's loss
 /// down - the added `.lora_a`/`.lora_b` machinery doesn't break optimisation.
-#[test]
+#[brain_testutil::test]
 fn qwen35_lora_overfits_fixed_batch() {
     if skip() {
         return;

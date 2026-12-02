@@ -66,7 +66,7 @@ fn transpose(a: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 /// gradient through the factors, to first order exactly: `dB = s dW' A^T`, `dA = s B^T dW'` (the forward of the
 /// adapter model also equals the merged model's). This is the proof the adapter trains what full-weight training of
 /// its delta would.
-#[test]
+#[brain_testutil::test]
 fn an_adapters_gradient_is_the_merged_weight_gradient_through_its_factors() {
     let rank = 2;
     let lora = LoraCfg::new(rank, 4.0, default_targets());
@@ -108,7 +108,7 @@ fn an_adapters_gradient_is_the_merged_weight_gradient_through_its_factors() {
 }
 
 /// Spec: an adapter run trains only the factors, learns, and leaves the base weights exactly as they were.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_run_learns_and_leaves_the_base_untouched() {
     let cfg = TrainConfig::tiny().with_lora(LoraCfg::new(4, 8.0, default_targets()));
     let weights = cfg.tiny_weights(5);
@@ -134,7 +134,7 @@ fn an_adapter_run_learns_and_leaves_the_base_untouched() {
 
 /// Spec: an adapter a run wrote, attached to the serving engine over the same base, gives the logits the training
 /// model computes (windowed layers wrapping their ring, global layer paged); detached, the engine gives the base's.
-#[test]
+#[brain_testutil::test]
 fn a_trained_adapter_served_by_the_engine_gives_the_training_models_logits() {
     let model = synthetic(&["sliding_attention", "sliding_attention", "full_attention"], Shape { heads: 4, kv_heads: 2, head_dim: 16 });
     let layers: Vec<usize> = (0..model.cfg.num_hidden_layers).collect();
@@ -188,7 +188,7 @@ fn a_trained_adapter_served_by_the_engine_gives_the_training_models_logits() {
 /// Spec: the log-probabilities the trainer scores tokens with (what a policy-gradient objective's ratio and KL read)
 /// are the serving engine's for the same tokens, at the same sampling temperature, under a trained adapter: RL on the
 /// trainer's forward optimises the policy the engine samples from.
-#[test]
+#[brain_testutil::test]
 fn the_trainers_token_logprobs_are_the_serving_engines_under_a_trained_adapter() {
     let model = synthetic(&["sliding_attention", "sliding_attention", "full_attention"], Shape { heads: 4, kv_heads: 2, head_dim: 16 });
     let layers: Vec<usize> = (0..model.cfg.num_hidden_layers).collect();
@@ -241,7 +241,7 @@ fn the_trainers_token_logprobs_are_the_serving_engines_under_a_trained_adapter()
 }
 
 /// Spec: a refused adapter says why and changes nothing: the wrong rank of a site, an unknown site.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_that_does_not_fit_the_model_is_refused_by_name() {
     let model = synthetic(&["sliding_attention", "full_attention"], Shape { heads: 4, kv_heads: 2, head_dim: 16 });
     let mut engine = model.engine(serve_config(4, 0));
@@ -252,7 +252,7 @@ fn an_adapter_that_does_not_fit_the_model_is_refused_by_name() {
 }
 
 /// Spec: the PEFT export carries every pair under PEFT's names and a config naming the rank, alpha and modules.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_exports_as_a_peft_directory() {
     let cfg = TrainConfig::tiny().with_lora(LoraCfg::new(2, 4.0, vec!["q_proj".into(), "down_proj".into()]));
     let m = Ripple::build(cfg.clone(), ROWS, SEQ, &cfg.tiny_weights(5), &TrainOpts::default(), true).unwrap();

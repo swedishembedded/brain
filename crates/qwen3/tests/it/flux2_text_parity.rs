@@ -33,7 +33,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-#[test]
+#[brain_testutil::test]
 fn klein_text_conditioning_matches_reference() {
     let fixture = testdata("flux2/klein-4b/text.safetensors");
     if !std::path::Path::new(&fixture).exists() {

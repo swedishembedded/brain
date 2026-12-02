@@ -7,7 +7,7 @@
 //! gate for training the full 6B pipeline-parallel: it proves (a) the boundary
 //! slab is complete — only `[uni ‖ c]` crosses each cut — and (b) the two halves
 //! are independent, so each can stream its layer slice on its own card with
-//! weights in RAM (the memory-safe path). Needs a GPU: `BRAIN_TEST_DEVICE=gpu`.
+//! weights in RAM (the memory-safe path). Needs a GPU: `-- --device gpu`.
 
 use s3dit::modelgrad::{Cfg, ModelGradsF32, ModelWeights};
 use s3dit::train::{Batch, DeviceTrainer};
@@ -84,10 +84,10 @@ fn rel_l2(a: &[f64], b: &[f64]) -> f64 {
     d / na.max(1e-9)
 }
 
-#[test]
+#[brain_testutil::test]
 fn pipeline_cut_matches_single_device() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the pipeline-sharding parity test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the pipeline-sharding parity test");
         return;
     }
     let c = cfg();

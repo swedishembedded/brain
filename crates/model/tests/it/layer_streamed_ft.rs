@@ -192,7 +192,7 @@ const VALUES: [ResidentValue; 5] = [ResidentValue::F32, ResidentValue::Bf16, Res
 /// Spec: layer streaming changes where the weights live, not the arithmetic: master weights after five steps are
 /// bit-identical to the resident step's, for every storage format, windows of one and two layers, with no clip and
 /// with a clip that is active.
-#[test]
+#[brain_testutil::test]
 fn the_layer_streamed_step_gives_the_resident_steps_bits() {
     let ops = ops();
     let task = task();
@@ -214,7 +214,7 @@ fn the_layer_streamed_step_gives_the_resident_steps_bits() {
 }
 
 /// Spec: deferred publication of a layer's update (all-or-nothing per layer) changes no bits.
-#[test]
+#[brain_testutil::test]
 fn deferred_publication_per_layer_changes_no_bits() {
     let ops = ops();
     let task = task();
@@ -229,7 +229,7 @@ fn deferred_publication_per_layer_changes_no_bits() {
 
 /// Spec: the device holds the window's layers and no more; the planner prices exactly that, so a budget that
 /// holds a window but not the model is accepted by the streamed build and refused for the resident one.
-#[test]
+#[brain_testutil::test]
 fn the_device_holds_at_most_the_window_and_the_planner_prices_it() {
     let ops = ops();
     let task = task();
@@ -253,7 +253,7 @@ fn the_device_holds_at_most_the_window_and_the_planner_prices_it() {
 
 /// Spec: the single-pass running clip equals the global clip when nothing clips, and never clips harder than the
 /// global clip when something does (the running norm only grows toward the global one).
-#[test]
+#[brain_testutil::test]
 fn the_running_clip_never_clips_harder_than_the_global_clip() {
     let ops = ops();
     let task = task();
@@ -276,7 +276,7 @@ fn the_running_clip_never_clips_harder_than_the_global_clip() {
 
 /// Spec: a layer-streamed run restored from a committed checkpoint continues exactly: the host values, masters
 /// and moments match the uninterrupted run bit for bit, and the stale device window is reloaded.
-#[test]
+#[brain_testutil::test]
 fn a_restored_layer_streamed_run_continues_exactly() {
     let ops = ops();
     let task = task();
@@ -398,7 +398,7 @@ fn all_masters(ops: &Ops, ft: &mut ResidentFullFt) -> Vec<Vec<u32>> {
 /// Spec: a table lives in the resident state in bf16 beside narrower linears and in f32 beside f32 ones, stays on the device while the
 /// layers stream (the window's bytes plus the table's), trains, and a layer-streamed step with it gives the resident
 /// step's bits, with no clip and with an active clip that spans the table.
-#[test]
+#[brain_testutil::test]
 fn a_table_trains_beside_streamed_layers_with_the_resident_steps_bits() {
     let ops = ops();
     let task = task_with_head();
@@ -428,7 +428,7 @@ fn a_table_trains_beside_streamed_layers_with_the_resident_steps_bits() {
 
 /// Spec: a layer-streamed run with a table restored from a committed checkpoint continues exactly: the restored table
 /// reaches its device slot (it never reloads on its own), so the continued steps match the uninterrupted run.
-#[test]
+#[brain_testutil::test]
 fn a_restored_layer_streamed_run_with_a_table_continues_exactly() {
     let ops = ops();
     let task = task_with_head();
@@ -461,7 +461,7 @@ fn a_restored_layer_streamed_run_with_a_table_continues_exactly() {
 /// bf16 rounding, after every update), and five layer-streamed steps take the losses of a resident bf16 build (the
 /// masters are not compared element by element: the two products round differently, and AdamW normalizes the
 /// rounding noise of a near-zero gradient into a full step).
-#[test]
+#[brain_testutil::test]
 fn a_bf16_value_read_as_f32_trains_what_the_bf16_weights_do() {
     let ops = ops();
     let task = task();

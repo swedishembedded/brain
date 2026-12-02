@@ -64,7 +64,7 @@ const SHAPES: &[(u32, u32, &str)] = &[
     (512, 1024, "residual norm, prefill/encoder width"),
 ];
 
-#[test]
+#[brain_testutil::test]
 fn the_shared_rmsnorm_builder_matches_the_host_reference_at_every_builder_shape() {
     let gpu = gpu_core::testgpu::dev(PIPELINES);
 
@@ -87,7 +87,7 @@ fn the_shared_rmsnorm_builder_matches_the_host_reference_at_every_builder_shape(
 /// The CPU JIT cannot run the workgroup barrier, so a registered cooperative
 /// slot still lands on the per-element reference there - which must be
 /// correct on its own.
-#[test]
+#[brain_testutil::test]
 fn the_reference_kernel_normalizes_on_the_cpu_jit() {
     let gpu = gpu_core::Gpu::new_cpu(PIPELINES);
     assert_rmsnorm_variant_agrees(&gpu, &ids(block::UNREGISTERED), 1e-6, &SHAPES[..3]);
@@ -101,7 +101,7 @@ fn the_reference_kernel_normalizes_on_the_cpu_jit() {
 /// ~1e-3 in magnitude, so `mean(x^2)` (~5e-7) is swamped by the requested
 /// 1e-2: a kernel still adding 1e-6 is off by a factor of about 80, far outside tolerance,
 /// where the builder-shape gate's O(1) inputs could not tell the two apart.
-#[test]
+#[brain_testutil::test]
 fn every_variant_normalizes_at_the_callers_epsilon() {
     let (rows, dim, eps) = (5usize, 96usize, 1e-2f32);
     let x: Vec<f32> = (0..rows * dim).map(|i| 1e-3 * (i as f32 * 0.7 + 0.1).sin()).collect();

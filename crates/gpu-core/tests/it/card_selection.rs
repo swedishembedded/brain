@@ -13,7 +13,7 @@
 
 use gpu_core::testgpu::{admit_cards, card, cards};
 
-#[test]
+#[brain_testutil::test]
 fn a_multi_card_test_takes_selected_cards_and_refuses_others() {
     let selected = [2u32, 3];
     assert_eq!(admit_cards(None, 2, &selected), Ok(vec![2, 3]), "the first selected cards, not gpu0 and gpu1");
@@ -26,7 +26,7 @@ fn a_multi_card_test_takes_selected_cards_and_refuses_others() {
     assert!(admit_cards(None, 1, &[]).is_err(), "no selected card: nothing to open");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_card_outside_the_selection_is_refused_by_index() {
     let outside = cards().iter().map(|d| d.index).max().map_or(0, |i| i + 1).max(64);
     let refused = std::panic::catch_unwind(|| card(outside)).expect_err("an unselected card must not be handed out");

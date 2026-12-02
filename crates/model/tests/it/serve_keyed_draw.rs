@@ -70,7 +70,7 @@ fn chi_square(counts: &[u64], probs: &[f64], n: u64) -> (f64, bool) {
 /// keyed draw lands on each token as often as the exact distribution says (Pearson's test at a one-in-a-million
 /// false-alarm level for 11 degrees of freedom), never outside the survivors, and reports each token's exact
 /// log-probability.
-#[test]
+#[brain_testutil::test]
 fn the_keyed_draw_follows_the_row_samplers_distribution_and_reports_its_logprob() {
     let row = [2.0f32, 1.5, 1.5, 0.3, -1.0, f32::NAN, f32::NEG_INFINITY, -3.0, 0.0, 1.9, -0.5, 0.7, -2.0];
     let n = 60_000u64;
@@ -93,7 +93,7 @@ fn the_keyed_draw_follows_the_row_samplers_distribution_and_reports_its_logprob(
 
 /// A nucleus, a `top_k` and both together, with and without min-p, over a row whose ties straddle the cuts: the
 /// keyed draw follows the row sampler's truncated distribution and reports its log-probability.
-#[test]
+#[brain_testutil::test]
 fn the_keyed_draw_follows_the_truncated_distributions() {
     let row = [2.0f32, 1.5, 1.5, 0.3, -1.0, f32::NAN, f32::NEG_INFINITY, -3.0, 0.0, 1.9, -0.5, 0.7, -2.0, 1.5, 0.3];
     let n = 60_000u64;
@@ -114,7 +114,7 @@ fn the_keyed_draw_follows_the_truncated_distributions() {
 }
 
 /// Which requests the keyed draw covers: real sampling with no logit processor.
-#[test]
+#[brain_testutil::test]
 fn the_keyed_draw_covers_every_sampled_request_without_a_processor() {
     let t = SampleParams { temp: 1.0, ..SampleParams::greedy() };
     assert!(t.row_drawable());
@@ -286,7 +286,7 @@ fn run_all(s: &mut Scheduler<Echo>, requests: Vec<(Request, SampleParams, u64)>)
 /// (its draws are keyed by position), for a temperature, a floor and a nucleus, beside neighbours of other lengths;
 /// a stop token drawn inside a window ends its request there, as it does between single steps; and the window's
 /// tokens do not depend on what else shares the batch.
-#[test]
+#[brain_testutil::test]
 fn a_keyed_window_draws_what_single_steps_draw_and_stops_inside_a_window() {
     let t = SampleParams { temp: 1.0, ..SampleParams::greedy() };
     let requests = || -> Vec<(Request, SampleParams, u64)> { vec![
@@ -310,7 +310,7 @@ fn a_keyed_window_draws_what_single_steps_draw_and_stops_inside_a_window() {
 
 /// One request alone, then the same request beside others that arrive before and after it, on a decoder that
 /// draws on its own and on one that reads its rows back: the same seed draws the same tokens every time.
-#[test]
+#[brain_testutil::test]
 fn a_seed_draws_the_same_tokens_in_any_batch_and_wherever_the_row_is_drawn() {
     let params = SampleParams { temp: 1.0, ..SampleParams::greedy() };
     let seed = 0xfeed_beef; // seed: fixed fixture, the request whose stream is compared
@@ -333,7 +333,7 @@ fn a_seed_draws_the_same_tokens_in_any_batch_and_wherever_the_row_is_drawn() {
 
 /// A penalised request in the same step as keyed ones (a nucleus among them): the decoder draws the keyed rows and
 /// hands the penalised row back, which the host samples (its argmax moves off the repeated token).
-#[test]
+#[brain_testutil::test]
 fn rows_the_keyed_draw_does_not_cover_are_sampled_on_the_host_beside_drawn_ones() {
     let keyed = SampleParams { temp: 1.0, ..SampleParams::greedy() };
     let mut s = echo(true);
@@ -367,7 +367,7 @@ fn host_log_softmax(row: &[f32], temp: f32) -> Vec<f64> {
 /// log-probabilities at the request temperature (the stop token's included), with the drawn token's own figure the same
 /// number as its entry in the list when it is among them. A request without the option, and one whose draw is cut
 /// (`top_k`), report no list, and a mixed batch gives each its own fields.
-#[test]
+#[brain_testutil::test]
 fn a_whole_row_draw_reports_the_top_of_the_row_it_drew_from_and_the_others_report_none() {
     const TOP: usize = 4;
     const TEMP: f32 = 0.9;
@@ -413,7 +413,7 @@ fn a_whole_row_draw_reports_the_top_of_the_row_it_drew_from_and_the_others_repor
 /// token among them), and its tokens' figures (`completed_logprobs`, the stop token's `stop_logprob`) are their
 /// log-probabilities under those survivors. A request that did not ask reports none, and one whose draw keeps more than
 /// its cap reports the first position that did, never a shortened set. On the host draw and on the device draw alike.
-#[test]
+#[brain_testutil::test]
 fn a_cut_draw_reports_the_support_of_every_token_it_drew() {
     const TEMP: f32 = 0.8;
     for on_device in [false, true] {

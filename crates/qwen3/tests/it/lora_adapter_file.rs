@@ -45,7 +45,7 @@ fn trained_model() -> (Qwen, Vec<u32>) {
     (m, x)
 }
 
-#[test]
+#[brain_testutil::test]
 fn adapter_file_contains_only_lora_tensors_and_is_far_smaller_than_a_full_checkpoint() {
     if skip() {
         return;
@@ -90,7 +90,7 @@ fn adapter_file_contains_only_lora_tensors_and_is_far_smaller_than_a_full_checkp
     assert_eq!(card.variant_of.as_deref(), Some("Qwen/Qwen3-0.6B"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
     if skip() {
         return;
@@ -134,7 +134,7 @@ fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
 /// `save_adapter` fails with "no .lora_a/.lora_b tensors in the param store"
 /// on a file that visibly contains 392 of them. The reload has to be the
 /// shape that gives the adapters a trainable role.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_survives_a_full_checkpoint_round_trip() {
     if skip() {
         return;

@@ -89,7 +89,7 @@ fn backward(ops: &Ops, w: &Weight, dy: &DeviceBuffer, m: u32, seed_dx: Option<&[
 /// neither the 128 tile nor, for 160 and 224, a power of two; n large in one.
 const SHAPES: [(usize, usize, usize); 4] = [(5, 70, 96), (37, 33, 160), (3, 4100, 64), (130, 131, 224)];
 
-#[test]
+#[brain_testutil::test]
 fn nf4_forward_and_input_gradient_match_the_dequantised_f32_oracle() {
     let ops = ops();
     let g = ops.gpu();
@@ -123,7 +123,7 @@ fn nf4_forward_and_input_gradient_match_the_dequantised_f32_oracle() {
 /// A sliced activation (rows `[64, 64+m)` of a taller buffer) must give the
 /// rows a zero-offset dispatch over the same data gives: a wrong row offset
 /// reads other rows and cannot reproduce this.
-#[test]
+#[brain_testutil::test]
 fn nf4_forward_reads_the_activation_rows_it_was_given() {
     let ops = ops();
     let g = ops.gpu();
@@ -138,7 +138,7 @@ fn nf4_forward_reads_the_activation_rows_it_was_given() {
 
 /// d(loss)/d(x) through a frozen NF4 linear, by central finite differences of
 /// the device forward: `loss = 0.5 * |x W^T|^2`, so `dY = y` and `dX = matmul_dx(y)`.
-#[test]
+#[brain_testutil::test]
 fn nf4_input_gradient_agrees_with_finite_differences_of_the_forward() {
     let ops = ops();
     let g = ops.gpu();
@@ -162,7 +162,7 @@ fn nf4_input_gradient_agrees_with_finite_differences_of_the_forward() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn nf4_is_a_spellable_tier() {
     let p = TierPolicy::parse("nf4,in_proj_a.weight=f32").expect("nf4 parses");
     assert_eq!(p.want("layers.0.mlp.up.weight"), Dtype::NF4);
@@ -170,7 +170,7 @@ fn nf4_is_a_spellable_tier() {
     assert_eq!(p.describe(), "nf4,in_proj_a.weight=f32");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_training_kernel_list_registers_the_frozen_base_kernels() {
     let names: Vec<&str> = training_kernel_list().iter().map(|(n, _)| *n).collect();
     for want in ["matmul_dx_reg#w=bf16", "weight_decode#FMT=4", "copy_cols"] {
@@ -182,7 +182,7 @@ fn the_training_kernel_list_registers_the_frozen_base_kernels() {
 /// `BRAIN_DEVICE=gpu BRAIN_BACKEND=cuda`): the tiled NF4 and bf16 kernels against
 /// the f32 tier of the same (dequantised / bf16-rounded) weight, and the cost of
 /// decoding on the fly against the bf16 tier at m = 4096 rows.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a GPU: run under `gpu` with BRAIN_DEVICE=gpu BRAIN_BACKEND=cuda"]
 fn nf4_tiled_kernels_match_the_f32_tier_and_report_their_cost_at_real_widths() {
     let ops = ops();

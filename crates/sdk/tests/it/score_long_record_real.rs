@@ -26,7 +26,7 @@ const BASE: &str = "Qwen/Qwen3-0.6B";
 /// row `score_chat` sizes to exactly the record.
 const ANSWER_WORDS: usize = 5000;
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "hardware probe: needs Qwen3-0.6B in the model store and a discrete GPU"]
 fn a_record_of_thousands_of_tokens_scores_on_a_real_checkpoint() {
     let dir = std::env::temp_dir().join(format!("brain-score-long-{}", std::process::id()));

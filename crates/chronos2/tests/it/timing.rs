@@ -9,7 +9,7 @@
 use chronos2::Chronos2;
 use std::time::Instant;
 
-#[test]
+#[brain_testutil::test]
 fn forecast_timing() {
     let Ok(weights) = std::env::var("CHRONOS2_WEIGHTS") else {
         brain_testutil::skip("CHRONOS2_WEIGHTS unset");

@@ -24,3 +24,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 brain-testutil.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

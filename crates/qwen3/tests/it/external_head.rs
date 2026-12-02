@@ -57,7 +57,7 @@ fn host_head(hidden: &[f32], head: &[f32], d: usize, v: usize) -> (f32, Vec<f32>
     ((loss / supervised.len() as f64) as f32, d_hidden)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_head_moved_out_of_the_decoder_gives_the_adapter_gradients_of_the_built_in_one() {
     if gpu_disabled() {
         return;

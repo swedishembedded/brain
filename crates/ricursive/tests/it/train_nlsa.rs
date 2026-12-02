@@ -62,7 +62,7 @@ fn model(native: Option<(LsaConfig, bool)>) -> Ripple {
 
 /// Spec: with a budget past the row every query selects every causal key, so the sparse step has dense
 /// attention's loss and every parameter's gradient; a window-only selection does not.
-#[test]
+#[brain_testutil::test]
 fn a_full_budget_trains_like_dense_attention() {
     if !runs_here() {
         return;
@@ -82,7 +82,7 @@ fn a_full_budget_trains_like_dense_attention() {
 
 /// Spec: a sparse budget (each query reads a fraction of its causal keys) trains: AdamW on a fixed batch brings the
 /// loss down.
-#[test]
+#[brain_testutil::test]
 fn a_sparse_budget_trains() {
     if !runs_here() {
         return;
@@ -104,7 +104,7 @@ fn a_sparse_budget_trains() {
 }
 
 /// Spec: the sparse step really reads fewer keys than the dense step on the same weights (the budget bites).
-#[test]
+#[brain_testutil::test]
 fn a_sparse_budget_changes_the_loss_from_dense() {
     if !runs_here() {
         return;

@@ -59,7 +59,7 @@ fn loss_and_grads_on(m: &Qwen, tokens: &[u32], targets: &[u32]) -> (f32, Vec<(St
     (loss, grads)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tf32_tier_trains_like_the_fp32_reference() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -89,7 +89,7 @@ fn the_tf32_tier_trains_like_the_fp32_reference() {
 /// training build is the fused path (named in `gemm_report`), and its loss and every adapter gradient agree with the
 /// pinned reference tier to fp32 summation order (loss to 1e-4, gradient cosine above 0.99999), on the tiny model's
 /// skinny products and on one wide enough that its linears have several 128-wide tiles.
-#[test]
+#[brain_testutil::test]
 fn the_fused_tier_trains_like_the_fp32_reference() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -124,7 +124,7 @@ fn the_fused_tier_trains_like_the_fp32_reference() {
 /// Qwen3's head width (128) over a sequence long enough for the flash trio: the training forward then runs
 /// its attention on fp16 tensor cores as well as its linears on TF32, and the loss and every adapter gradient
 /// still agree with the exact fp32 tier (loss to 2e-3, gradient cosine above 0.999).
-#[test]
+#[brain_testutil::test]
 fn the_default_tier_trains_a_qwen3_wide_head_like_the_fp32_reference() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -151,7 +151,7 @@ fn the_default_tier_trains_a_qwen3_wide_head_like_the_fp32_reference() {
 /// The run's `FitOpts::gemm_precision` reaches the model the shared trainer builds (`model::train::build_for`): a run
 /// that asks for the pinned fp32 tier gets it, and one that takes the default records tensor-core products where the
 /// device has them, exactly as the direct constructor with the same choice does.
-#[test]
+#[brain_testutil::test]
 fn the_fit_options_gemm_precision_reaches_the_built_model() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -169,7 +169,7 @@ fn the_fit_options_gemm_precision_reaches_the_built_model() {
 
 /// Step time of the fused tier against the pinned reference on Qwen3-0.6B's widths (four layers, rank-16 LoRA on the
 /// attention projections, 256 rows). A developer sweep: `--ignored --nocapture` on an otherwise idle card.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing sweep: run alone on an idle card"]
 fn the_fused_tier_step_time_against_the_reference() {
     if brain_testutil::gpu_tests_skipped() {

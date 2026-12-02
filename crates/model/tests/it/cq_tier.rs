@@ -49,7 +49,7 @@ fn assert_within(label: &str, got: &[f32], want: &[(f64, f64)], bound: f64) {
     assert!(worst < bound, "{label}: worst error {worst:e} of the term scale (bound {bound:e})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn products_equal_the_dequantised_matmul_for_every_width_and_row_count() {
     let ops = ops();
     let g = ops.gpu();
@@ -76,7 +76,7 @@ fn products_equal_the_dequantised_matmul_for_every_width_and_row_count() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tile_decode_equals_the_host_dequantiser() {
     let ops = ops();
     let g = ops.gpu();
@@ -96,7 +96,7 @@ fn the_tile_decode_equals_the_host_dequantiser() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn each_product_kernel_agrees_with_the_host_on_its_own() {
     let ops = ops();
     let g = ops.gpu();
@@ -129,7 +129,7 @@ fn each_product_kernel_agrees_with_the_host_on_its_own() {
     assert_eq!(GROUP, 128, "the kernels hard-code the 128-lane group");
 }
 
-#[test]
+#[brain_testutil::test]
 fn rotation_kernels_match_the_host_transform() {
     let ops = ops();
     let g = ops.gpu();
@@ -157,7 +157,7 @@ fn read_a8_rows(g: &Gpu, q: &gpu_core::DeviceBuffer, scales: &gpu_core::DeviceBu
     (lanes, g.read(scales, m * kpad / GROUP))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_int8_rotation_kernels_equal_the_host_quantiser_bit_for_bit() {
     let ops = ops();
     let g = ops.gpu();
@@ -187,7 +187,7 @@ fn the_int8_rotation_kernels_equal_the_host_quantiser_bit_for_bit() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_int8_product_kernels_equal_the_host_integer_emulation() {
     let ops = ops();
     let g = ops.gpu();
@@ -232,7 +232,7 @@ fn the_int8_product_kernels_equal_the_host_integer_emulation() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_int8_mode_is_opt_in_and_runs_through_ops_matmul() {
     let mut ops = ops();
     assert_eq!(ops.cq_activations(), CqActivations::F32, "f32 activations unless asked");
@@ -265,7 +265,7 @@ fn the_int8_mode_is_opt_in_and_runs_through_ops_matmul() {
 
 /// Crossover between the cooperative product and the row-blocked one over the row count, on the shapes of Mirage's
 /// decoder projections. Run by hand on an accelerator: `cargo test ... -- --ignored cq_crossover`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "benchmark: run by hand on a GPU"]
 fn cq_crossover() {
     let ops = ops();

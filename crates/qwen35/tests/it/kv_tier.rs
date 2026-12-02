@@ -136,37 +136,37 @@ fn real_dims() -> Qwen35Config {
     Qwen35Config { vocab: 320, n_layers: 4, block_size: 288, max_position_embeddings: 288, ..Qwen35Config::qwen38_27b() }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bf16_kv_tracks_f32_logits_on_the_tiny_hybrid() {
     gate(&tiny(), "tiny", 5e-5, 5e-5, KvTier::BF16);
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_kv_tracks_f32_logits_on_the_tiny_hybrid() {
     gate(&tiny(), "tiny", 1e-4, 1e-4, KvTier::INT8);
 }
 
-#[test]
+#[brain_testutil::test]
 fn fp8_kv_tracks_f32_logits_on_the_tiny_hybrid() {
     gate(&tiny(), "tiny", 4e-4, 4e-4, KvTier::FP8);
 }
 
-#[test]
+#[brain_testutil::test]
 fn fp8_kv_tracks_f32_logits_at_the_real_attention_dims() {
     gate(&real_dims(), "real-dims", 1.5e-2, 1.5e-2, KvTier::FP8);
 }
 
-#[test]
+#[brain_testutil::test]
 fn bf16_kv_tracks_f32_logits_at_the_real_attention_dims() {
     gate(&real_dims(), "real-dims", 1e-3, 1e-3, KvTier::BF16);
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_kv_tracks_f32_logits_at_the_real_attention_dims() {
     gate(&real_dims(), "real-dims", 4e-3, 4e-3, KvTier::INT8);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_compact_pool_is_reported_at_the_bytes_it_occupies() {
     let cfg = tiny();
     let weights = qwen35::init::init_weights(&cfg, 11);
@@ -180,7 +180,7 @@ fn a_compact_pool_is_reported_at_the_bytes_it_occupies() {
 /// full-attention layers' K/V rows, recurrent layers stay at the uncalibrated sentinel, and the
 /// table installs on every scaled tier (never on an unscaled one) where, at a binding percentile,
 /// it changes what the cache stores.
-#[test]
+#[brain_testutil::test]
 fn a_hybrid_decoder_is_calibrated_through_the_generic_interface_and_the_table_binds_on_scaled_tiers() {
     use model::kvcalib::{calibrate, KvSide};
     use model::serve::PagedDecoder;

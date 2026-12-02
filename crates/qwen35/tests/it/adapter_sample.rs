@@ -73,7 +73,7 @@ fn kv_greedy(weights: &HashMap<String, Vec<f32>>, prompt: &[u32]) -> Vec<u32> {
     qwen35::sample::generate_kv(&m, prompt, NEW, 0.0, 0, 1.0, &[], &mut Rng::new(0))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_overlay_decodes_as_the_folded_adapter_and_switches_off_to_the_base() {
     let (base, adapter, prompt) = base_and_adapter();
     let plain = checkpoint::load(base.to_str().unwrap()).by_role("");
@@ -90,7 +90,7 @@ fn the_overlay_decodes_as_the_folded_adapter_and_switches_off_to_the_base() {
     assert_eq!(s.greedy(&prompt, NEW, &[]).unwrap(), want_on, "adapter back on");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_sampler_without_an_adapter_is_the_base() {
     let (base, _adapter, prompt) = base_and_adapter();
     let plain = checkpoint::load(base.to_str().unwrap()).by_role("");
@@ -98,7 +98,7 @@ fn a_sampler_without_an_adapter_is_the_base() {
     assert_eq!(s.greedy(&prompt, NEW, &[]).unwrap(), kv_greedy(&plain, &prompt));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prompt_that_does_not_fit_the_built_length_is_refused() {
     let (base, _adapter, prompt) = base_and_adapter();
     let s = AdapterSampler::open(&base, None, Dtype::F32, (PROMPT + NEW) as u32).expect("open");

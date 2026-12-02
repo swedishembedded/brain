@@ -34,7 +34,7 @@ const HD: u32 = 256;
 
 include!("flash_prefill_harness.rs");
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_flash_prefill_agrees_with_the_portable_kernel_and_the_oracle() {
     let Some(gpu) = device() else { return };
     let cases = [
@@ -78,7 +78,7 @@ fn the_tensor_core_flash_prefill_agrees_with_the_portable_kernel_and_the_oracle(
 
 /// A verify or ragged-tail round is not a prefill: it stays on the fp32 kernel so
 /// speculative decoding keeps computing what the token-by-token tape computes.
-#[test]
+#[brain_testutil::test]
 fn a_round_in_the_decode_regime_keeps_the_fp32_kernel() {
     let Some(gpu) = device() else { return };
     for n in [1u32, 8, 32] {
@@ -91,7 +91,7 @@ fn a_round_in_the_decode_regime_keeps_the_fp32_kernel() {
     assert!(d.native(&gpu, &p).is_some(), "33 rows is past the decode regime and takes the kernel");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_head_width_the_kernel_was_not_written_for_is_declined() {
     let Some(gpu) = device() else { return };
     let p = Problem::new(Case { n: 64, start: 0, block_size: 64, scatter: false }, 3);
@@ -99,7 +99,7 @@ fn a_head_width_the_kernel_was_not_written_for_is_declined() {
     assert!(gpu_core::provider::cuda::paged_flash_prefill_step(&gpu, 96, &d.bufs(), &Device::params(&p), 24).is_none());
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_flash_prefill_is_materially_faster_than_the_portable_kernel() {
     let Some(gpu) = device() else { return };
     // The deep shape is the gate. The shallow one (a first round, ~40 us of work
@@ -127,7 +127,7 @@ fn the_tensor_core_flash_prefill_is_materially_faster_than_the_portable_kernel()
 
 /// A compact cache is read in place by the tensor-core kernel: it agrees with the
 /// portable kernel of its tier and with an f64 oracle over the values the cache holds.
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_flash_prefill_reads_a_bf16_an_int8_and_an_fp8_cache() {
     let Some(gpu) = device() else { return };
     let cases = [
@@ -169,7 +169,7 @@ fn the_tensor_core_flash_prefill_reads_a_bf16_an_int8_and_an_fp8_cache() {
 /// so the two agree to rounding noise; this holds it to 2e-3 of the output scale (the bar against the portable fp32
 /// kernel is 1e-2) on ragged and scattered shapes, and the NaN-filled output proves every row is written.
 /// It flips the process-wide version switch; the other tests in this file are valid under either kernel.
-#[test]
+#[brain_testutil::test]
 fn version_2_matches_the_original_kernel_on_a_bf16_an_int8_and_an_fp8_cache() {
     let Some(gpu) = device() else { return };
     let cases = [
@@ -201,7 +201,7 @@ fn version_2_matches_the_original_kernel_on_a_bf16_an_int8_and_an_fp8_cache() {
 
 /// The warpgroup (`wgmma`) kernel reads an int8 and an FP8 cache in place (and an fp32 and a bf16 one through its staged
 /// records), agrees with the portable kernel and the f64 oracle, and writes every row ([`WARPGROUP_CASES`]).
-#[test]
+#[brain_testutil::test]
 fn the_warpgroup_prefill_reads_an_fp32_a_bf16_an_int8_and_an_fp8_cache() {
     let Some(gpu) = device() else { return };
     gpu_core::provider::cuda::set_flash_prefill_wg(true);
@@ -217,7 +217,7 @@ fn the_warpgroup_prefill_reads_an_fp32_a_bf16_an_int8_and_an_fp8_cache() {
 /// ```text
 /// BRAIN_DEVICE=gpu0 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=cuda_flash_prefill ARGS="--ignored --nocapture staged_back_to_back"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore = "a stress run"]
 fn staged_back_to_back_stress() {
     let Some(gpu) = device() else { return };
@@ -227,7 +227,7 @@ fn staged_back_to_back_stress() {
 /// Which short rounds are staged at the default settings: an fp32 or bf16 round always (it has no form that widens in every block, and
 /// version 2 is slower than a widen pass at any row count), an 8-bit round from `FLASH_PREFILL_STAGED_MIN_KEYS` keys (a
 /// staged round is a widen pass, the attention and the merge of its key splits; an unstaged one the attention and the merge).
-#[test]
+#[brain_testutil::test]
 fn short_rounds_are_staged_by_their_tier_and_context() {
     let Some(gpu) = device() else { return };
     gpu_core::provider::cuda::set_flash_prefill_staged_min_rows(gpu_core::provider::cuda::FLASH_PREFILL_STAGED_MIN_ROWS);
@@ -241,7 +241,7 @@ fn short_rounds_are_staged_by_their_tier_and_context() {
 }
 
 /// The compact-tier kernels keep the decode-regime rule of the fp32 one.
-#[test]
+#[brain_testutil::test]
 fn a_compact_cache_in_the_decode_regime_keeps_its_portable_kernel() {
     let Some(gpu) = device() else { return };
     for kv in [Kv::Bf16, Kv::Int8, Kv::Fp8] {
@@ -254,7 +254,7 @@ fn a_compact_cache_in_the_decode_regime_keeps_its_portable_kernel() {
 
 /// The reason the kernel exists: an int8 cache prefill on the portable kernel is the
 /// slowest part of a served prefill.
-#[test]
+#[brain_testutil::test]
 fn an_8_bit_cache_prefill_is_materially_faster_than_the_portable_kernel() {
     let Some(gpu) = device() else { return };
     for kv in [Kv::Int8, Kv::Fp8] {
@@ -277,7 +277,7 @@ fn an_8_bit_cache_prefill_is_materially_faster_than_the_portable_kernel() {
 /// blocks, i.e. more than one wave on 132 SMs, which the smaller cases above do not exercise. Reports the time of
 /// the original kernel and of version 2 and how far their outputs differ; it asserts nothing about speed. It flips the
 /// process-wide version switch, so run it alone (`--test-threads 1`, as `runs/b27/flash-bench.sh` does).
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_int8_cache_prefill_rates_at_the_serving_chunk() {
     let Some(gpu) = device() else { return };
@@ -308,7 +308,7 @@ fn the_int8_cache_prefill_rates_at_the_serving_chunk() {
 /// the whole output. Measured: 3e-4 at unit scale growing to 1.3e-3 at mag = 4; the bar is 3e-3. (Through the 27B's logits the
 /// same kernels differ from fp32 by 0.1 - that is the W8A8 model's own sensitivity, `qwen35_gguf_logit_check` reports it
 /// next to its floor - so the kernel is gated here, where the cause of an error can be told.)
-#[test]
+#[brain_testutil::test]
 fn both_flash_versions_stay_close_to_fp32_at_large_score_magnitudes() {
     let Some(gpu) = device() else { return };
     for kv in [Kv::F32, Kv::Bf16, Kv::Int8, Kv::Fp8] {
@@ -339,14 +339,14 @@ fn both_flash_versions_stay_close_to_fp32_at_large_score_magnitudes() {
 
 /// The int8-cache prefill kernels at the serving chunk at growing context, for `ncu -k regex:flash_prefill -c 1`:
 /// `make test/one P=brain-gpu-core T=cuda_flash_prefill ARGS="--ignored --nocapture contexts"`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_int8_cache_prefill_rates_at_growing_contexts() {
     int8_prefill_rates(&[(512u32, 512u32), (512, 3584), (512, 7680), (512, 15872), (512, 31232)]);
 }
 
 /// The same at the 4096-row round the server runs a long prompt in.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_int8_cache_prefill_rates_at_the_long_prompt_round() {
     int8_prefill_rates(&[(4096u32, 0u32), (4096, 4096), (4096, 12288), (4096, 20480), (4096, 28672)]);
@@ -354,7 +354,7 @@ fn the_int8_cache_prefill_rates_at_the_long_prompt_round() {
 
 /// The prefill of every compact tier at the short rounds a busy server runs (a chunk tail or a mixed round's prompt rows):
 /// version 2, the form that widens in every block (8-bit tiers) and the staged form, which a bf16 round takes at every row count.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_compact_cache_prefill_rates_at_short_rounds() {
     for kv in [Kv::Bf16, Kv::Int8, Kv::Fp8] {
@@ -363,7 +363,7 @@ fn the_compact_cache_prefill_rates_at_short_rounds() {
 }
 
 /// A bf16 cache at the 2048-row chunks a 64-sequence 8K-prompt run prefills in, at the four chunk starts of an 8K prompt.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_bf16_cache_prefill_rates_at_the_8k_prompt_chunks() {
     prefill_rates(Kv::Bf16, &[(4096u32, 0u32), (3968, 3924), (2048, 0), (2048, 6144)]);
@@ -371,14 +371,14 @@ fn the_bf16_cache_prefill_rates_at_the_8k_prompt_chunks() {
 
 /// A bf16 cache at the 4096-row round a long prompt is served in, over contexts of 4K to 64K: the shapes that decide a
 /// prefill-dominated run. The sustained figure is the one to read (the card holds a lower clock under load than a best trial).
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_bf16_cache_prefill_rates_at_the_long_prompt_round() {
     prefill_rates(Kv::Bf16, &[(4096u32, 0u32), (4096, 4096), (4096, 12288), (4096, 28672), (4096, 61440)]);
 }
 
 /// One 4096-row round behind 28672 cached tokens on a bf16 cache, for `ncu -k regex:wgs -c 1`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_bf16_cache_prefill_rate_at_a_32k_context() {
     prefill_rates(Kv::Bf16, &[(4096u32, 28672u32)]);

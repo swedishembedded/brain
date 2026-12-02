@@ -57,7 +57,7 @@ fn run(m: &Qwen35, x: &[u32], y: &[u32]) -> Step {
 
 /// Two chunks of 64 rows against one chunk of 128: same weighted loss, same
 /// per-token log-probabilities, same adapter gradients.
-#[test]
+#[brain_testutil::test]
 fn a_weighted_scaled_loss_is_independent_of_the_head_chunking() {
     let init = weights(&config(), 0.3);
     let (x, y) = batch_of(LONG);
@@ -70,7 +70,7 @@ fn a_weighted_scaled_loss_is_independent_of_the_head_chunking() {
 
 /// The reported loss is the weighted mean `sum_i w_i nll_i / count` of the
 /// log-probabilities the model reports, under the scaled distribution.
-#[test]
+#[brain_testutil::test]
 fn the_weighted_loss_is_the_weighted_mean_of_the_reported_log_probabilities() {
     let init = weights(&config(), 0.3);
     let (x, y) = batch_of(LONG);
@@ -83,7 +83,7 @@ fn the_weighted_loss_is_the_weighted_mean_of_the_reported_log_probabilities() {
 /// The gradient is the derivative of the loss: stepping a trained tensor
 /// along its own gradient changes the loss at the rate `|g|^2`, through a
 /// chunked head, a logit scale and per-token weights at once.
-#[test]
+#[brain_testutil::test]
 fn the_gradient_is_the_derivative_of_the_weighted_scaled_loss_through_a_chunked_head() {
     let init = weights(&config(), 0.3);
     let (x, y) = batch_of(LONG);

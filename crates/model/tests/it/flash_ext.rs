@@ -297,7 +297,7 @@ fn check_case(g: &Gpu, ids: &FlashExtIds, c: &Case, tag: &str) {
 /// The cooperative forward at the Inkling 2 decoder's shapes: 24 query heads over 8 KV heads of 128, a 300-row
 /// prompt (three of the twin's key tiles) at a nonzero position, every option on, with a window shorter than the
 /// prompt and without one. Held to the f64 oracle at the reference kernel's bound, and to the reference kernel itself.
-#[test]
+#[brain_testutil::test]
 fn the_cooperative_forward_matches_the_oracle_at_the_decoders_shape() {
     let (g, ids) = device();
     if !ids.fwd.per_pair_workgroup {
@@ -332,7 +332,7 @@ fn opts(scale: f32, window: Option<u32>, sink: bool, bias: Option<DistanceBias>,
 
 /// Every combination of window, sink, bias (extent inside and beyond the sequence) and tau (with and without
 /// scaling the bias), forward and all six gradients, on a GQA shape with `b > 1`.
-#[test]
+#[brain_testutil::test]
 fn every_option_combination_matches_the_f64_oracle_forward_and_backward() {
     let (g, ids) = device();
     let heads = HeadShape { n_heads: 4, n_kv_heads: 2, head_dim: 8 };
@@ -359,7 +359,7 @@ fn every_option_combination_matches_the_f64_oracle_forward_and_backward() {
 
 /// The boundaries the brief names: T = 1, window - 1, window, window + 1 (window 4), positions on both sides of
 /// `n_floor`, an MHA head of the real width and a GQA ratio of 3.
-#[test]
+#[brain_testutil::test]
 fn boundaries_of_window_length_and_floor() {
     let (g, ids) = device();
     let mut rng = Lcg::new(0xa77e_0002); // seed: fixed so a failing boundary reproduces
@@ -380,7 +380,7 @@ fn boundaries_of_window_length_and_floor() {
 
 /// Plain options reproduce plain causal attention: the same kernels with every option off equal the oracle with
 /// every option off (the off-by-default contract).
-#[test]
+#[brain_testutil::test]
 fn options_off_is_plain_causal_attention() {
     let (g, ids) = device();
     let mut rng = Lcg::new(0xa77e_0003); // seed: fixed so a failure reproduces
@@ -389,7 +389,7 @@ fn options_off_is_plain_causal_attention() {
 }
 
 /// A declared option without its input, or an input without its option, is refused - never ignored.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "the sink option and the sink buffer must come together")]
 fn a_sink_buffer_without_the_option_is_refused() {
     let (g, ids) = device();
@@ -449,7 +449,7 @@ fn paged_rows(g: &Gpu, ids: &FlashExtIds, c: &Case, layer: &KvLayer, seq: PagedS
 /// token-by-token decode through the same pages all agree; for a window layer, decode through a ring of `window`
 /// rows (and a ring chunk against the gathered window) agrees too. f32 planes are held bit-close; bf16 planes are
 /// compared with the oracle fed the same bf16-rounded keys and values.
-#[test]
+#[brain_testutil::test]
 fn whole_chunked_decode_and_ring_agree() {
     let (g, ids) = device();
     let mut rng = Lcg::new(0xa77e_0004); // seed: fixed so a failure reproduces
@@ -516,7 +516,7 @@ fn whole_chunked_decode_and_ring_agree() {
 
 /// Two sequences in one paged dispatch (a decode batch with a prefill chunk beside it): each row reads its own
 /// table, position and window.
-#[test]
+#[brain_testutil::test]
 fn a_mixed_batch_reads_each_sequence_through_its_own_table() {
     let (g, ids) = device();
     let mut rng = Lcg::new(0xa77e_0005); // seed: fixed so a failure reproduces
@@ -553,7 +553,7 @@ fn a_mixed_batch_reads_each_sequence_through_its_own_table() {
 /// A window layer's prefill in chunks through its ring (`gqa_mixer::ring_chunk_attend`) with every option on equals
 /// the whole-sequence pass, and leaves the ring holding exactly the last `window` positions, which a decode step
 /// then reads in place. f32 and bf16 rings (the keys pre-rounded so the bf16 ring stores them exactly).
-#[test]
+#[brain_testutil::test]
 fn ring_chunked_prefill_with_every_option_equals_the_whole_pass() {
     use model::gqa_mixer::{ring_chunk_attend, RingChunk, RingCopyIds};
     let (g, ids) = device();
@@ -617,7 +617,7 @@ fn document_alone(c: &Case, b: usize, first: usize, len: usize) -> Case {
 /// all off, the packed forward and backward match the f64 oracle and its finite differences, and each document's
 /// outputs, lse and per-row gradients (`d_q`, `d_k`, `d_v`, `d_sink`, `d_rel`) equal those of the document run alone,
 /// while `d_bank` (a layer parameter) is the sum of the documents' own.
-#[test]
+#[brain_testutil::test]
 fn a_packed_row_computes_each_document_as_it_computes_alone() {
     let (g, ids) = device();
     let mut rng = Lcg::random();
@@ -663,7 +663,7 @@ fn a_packed_row_computes_each_document_as_it_computes_alone() {
 
 /// A sequence that opens mid-document (its first position is not 0) continues that document's positions, and a
 /// following document still restarts at 0: the oracle and finite differences hold.
-#[test]
+#[brain_testutil::test]
 fn a_sequence_opening_mid_document_keeps_its_positions() {
     let (g, ids) = device();
     let mut rng = Lcg::random();
@@ -676,7 +676,7 @@ fn a_sequence_opening_mid_document_keeps_its_positions() {
 
 /// The documents option needs its positions, runs at `pos0 == 0` on the contiguous layout only, and is refused on
 /// the paged layout.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "the documents option and the doc_pos buffer must come together")]
 fn documents_without_their_positions_are_refused() {
     let (g, ids) = device();
@@ -687,7 +687,7 @@ fn documents_without_their_positions_are_refused() {
     let _ = flash_ext_fwd(&g, &ids, &heads, &o, &AttnInputs::default(), Contiguous { b: 1, t: 4, pos0: 0 }, &x, &x, &x, &out, &lse);
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "pos0 must be 0")]
 fn documents_at_a_nonzero_pos0_are_refused() {
     let (g, ids) = device();
@@ -698,7 +698,7 @@ fn documents_at_a_nonzero_pos0_are_refused() {
     let _ = flash_ext_fwd(&g, &ids, &heads, &o, &AttnInputs { doc_pos: Some(&x), ..AttnInputs::default() }, Contiguous { b: 1, t: 4, pos0: 3 }, &x, &x, &x, &out, &lse);
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "packed documents are a training layout")]
 fn documents_on_the_paged_layout_are_refused() {
     let (g, ids) = device();
@@ -741,7 +741,7 @@ fn assert_bits(what: &str, got: &[f32], want: &[f32]) {
 /// rows, and (for a window) chunks over a gathered ring that starts at the window's first key all give the whole pass's
 /// bits - and the candidates of the family a handle selects from give each other's bits. f32 and bf16 planes, a window
 /// that is not a multiple of the tile and none, every option on, the decoder's head width.
-#[test]
+#[brain_testutil::test]
 fn every_forward_candidate_computes_a_row_the_same_however_its_prompt_is_cut() {
     let (g, selected) = device();
     let mut sets = forward_candidates(&g);

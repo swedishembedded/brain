@@ -143,7 +143,7 @@ fn run_gather(gpu: &Gpu, slots: usize, k: usize, n: usize, xdiv: usize, blocks: 
 /// names, and nothing else - at the widths the real model uses (`k = 2048, n =
 /// 512` gate/up, `k = 512, n = 2048` down), at ragged `n`, and with `xdiv` both
 /// 1 (down: a row per slot) and > 1 (gate/up: a row per token).
-#[test]
+#[brain_testutil::test]
 fn the_gather_gemv_is_bit_identical_to_its_documented_arithmetic() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().numeric.int8_dot {
@@ -173,7 +173,7 @@ fn sorted(mut v: Vec<u32>) -> Vec<u32> {
 
 /// Same routing as the dense `router_gate` + `router_topk_compact` pair (the
 /// kernels this replaces), and the shared slot.
-#[test]
+#[brain_testutil::test]
 fn the_router_selects_and_weights_like_router_gate_and_adds_the_shared_slot() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -221,7 +221,7 @@ fn the_router_selects_and_weights_like_router_gate_and_adds_the_shared_slot() {
 /// `norm = 0` keeps the softmax probabilities of the chosen experts raw and `scale` multiplies them,
 /// exactly `router_gate`'s `norm`/`scale` knobs: DeepSeek-V2 with `norm_topk_prob = false` (the
 /// DeepSeek-OCR decoder) routes with these.
-#[test]
+#[brain_testutil::test]
 fn the_router_keeps_raw_probabilities_and_applies_the_scale_like_router_gate() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -258,7 +258,7 @@ fn the_router_keeps_raw_probabilities_and_applies_the_scale_like_router_gate() {
 
 /// Two experts at exactly equal probability: the LOWER index wins, as in
 /// `router_gate`'s strict `>` scan, and an expert is never selected twice.
-#[test]
+#[brain_testutil::test]
 fn the_router_breaks_ties_toward_the_lower_expert() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -277,7 +277,7 @@ fn the_router_breaks_ties_toward_the_lower_expert() {
 }
 
 /// The fused kernel IS the three it replaces.
-#[test]
+#[brain_testutil::test]
 fn swiglu_quant_is_bit_identical_to_silu_mul_then_row_quantisation() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -306,7 +306,7 @@ fn swiglu_quant_is_bit_identical_to_silu_mul_then_row_quantisation() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_combine_is_the_weighted_sum_of_a_rows_slots_in_slot_order() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     for &(rows, d, s) in &[(1usize, 2048usize, 9usize), (4, 33, 9), (3, 7, 1)] {

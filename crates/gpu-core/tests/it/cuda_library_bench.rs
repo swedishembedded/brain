@@ -31,7 +31,7 @@ fn best_ms(gpu: &Gpu, steps: &[Step], reps: usize) -> f64 {
     best
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "benchmark: needs a CUDA card and prints a table"]
 fn library_gemm_and_attention_throughput_at_the_27b_shapes() {
     let gpu = Gpu::try_new_cuda(NO_KERNELS).expect("a CUDA device");

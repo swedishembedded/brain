@@ -17,7 +17,7 @@ use std::sync::Arc;
 use capability::{Invocation, Registry};
 use serde_json::json;
 
-#[test]
+#[brain_testutil::test]
 fn a_gguf_serves_at_int8_with_no_ahead_of_time_conversion() {
     let Ok(gguf) = std::env::var("BRAIN_QWEN_GGUF") else {
         eprintln!("skip: set BRAIN_QWEN_GGUF to a real qwen3 .gguf");

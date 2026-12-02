@@ -129,23 +129,23 @@ fn check(m: &Qwen35, golden: &Golden, variant: &str, tol: Tolerance) {
     assert!(taps.contains_key("layer3.mem.refs") && taps.contains_key("layer7.mem.refs"), "both memory layers were tapped");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_text_matches_the_reference_cpu() {
     run(Gpu::new_cpu(pipelines()), "tiny_text");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_text_matches_the_reference_default_backend() {
     println!("default backend: {} / {:?}", gpu_core::backend_name(), gpu_core::adapter_info());
     run(Gpu::new(pipelines()), "tiny_text");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_ties_matches_the_reference_cpu() {
     run(Gpu::new_cpu(pipelines()), "tiny_ties");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_ties_matches_the_reference_default_backend() {
     println!("default backend: {} / {:?}", gpu_core::backend_name(), gpu_core::adapter_info());
     run(Gpu::new(pipelines()), "tiny_ties");
@@ -186,22 +186,22 @@ fn cuda_default(variant: &str) {
     check(&m, &golden, variant, Tolerance::tf32());
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_text_matches_the_reference_cuda_fp32() {
     cuda_reference("tiny_text");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_ties_matches_the_reference_cuda_fp32() {
     cuda_reference("tiny_ties");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_text_matches_the_reference_cuda_default_precision() {
     cuda_default("tiny_text");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_ties_matches_the_reference_cuda_default_precision() {
     cuda_default("tiny_ties");
 }

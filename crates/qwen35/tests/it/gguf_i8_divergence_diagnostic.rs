@@ -51,7 +51,7 @@ fn depths() -> Vec<u32> {
         .unwrap_or_else(|| vec![4, 8])
 }
 
-#[test]
+#[brain_testutil::test]
 fn per_position_cosine_divergence_across_depths() {
     let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
         brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");

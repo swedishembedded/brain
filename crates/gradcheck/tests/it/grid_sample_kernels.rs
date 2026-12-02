@@ -156,7 +156,7 @@ fn run_dgrid(gpu: &Gpu, s: &Shape, dy: &[f32], x: &[f32], grid: &[f32]) -> Vec<f
 
 /// Forward parity against the f64 CPU oracle, with a grid that spills off every
 /// edge so the zeros-padding tap dropping is exercised on the same run.
-#[test]
+#[brain_testutil::test]
 fn fwd_matches_reference_half_pixel() {
     if skip() {
         return;
@@ -173,7 +173,7 @@ fn fwd_matches_reference_half_pixel() {
 
 /// Same, align_corners=true. Both modes ship because both are needed and neither
 /// can be inferred from the other.
-#[test]
+#[brain_testutil::test]
 fn fwd_matches_reference_align_corners() {
     if skip() {
         return;
@@ -200,7 +200,7 @@ fn fwd_matches_reference_align_corners() {
 ///
 /// A factor of four apart, from one flag. Nothing else in this file can tell
 /// these two kernels apart.
-#[test]
+#[brain_testutil::test]
 fn half_pixel_convention_golden() {
     if skip() {
         return;
@@ -225,7 +225,7 @@ fn half_pixel_convention_golden() {
 ///     gy = -0.5 -> iy = ((-0.5+1)*2 - 1)/2 = 0.0
 /// so the sample is exactly the single pixel x[0,1]. Reading the components the
 /// other way round asks for x[1, 0.0-ish] and returns a different number.
-#[test]
+#[brain_testutil::test]
 fn grid_last_axis_is_x_then_y() {
     if skip() {
         return;
@@ -242,7 +242,7 @@ fn grid_last_axis_is_x_then_y() {
 /// The grid is shared by every channel, and the sample of channel `c` must use
 /// plane `c` and nothing else. Zeroing one input channel may change exactly that
 /// output channel — a wrong plane stride still produces plausible numbers.
-#[test]
+#[brain_testutil::test]
 fn channels_are_independent() {
     if skip() {
         return;
@@ -283,7 +283,7 @@ fn channels_are_independent() {
 /// neighbourhood is outside the frame produces 0, and contributes nothing to
 /// either gradient. A clamp implementation returns the nearest edge pixel here
 /// and passes every self-consistency test in this file.
-#[test]
+#[brain_testutil::test]
 fn zeros_padding_drops_out_of_bounds_taps() {
     if skip() {
         return;
@@ -331,7 +331,7 @@ fn assert_dx_adjoint(s: Shape, seed: u64) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn dx_is_the_adjoint_half_pixel() {
     if skip() {
         return;
@@ -339,7 +339,7 @@ fn dx_is_the_adjoint_half_pixel() {
     assert_dx_adjoint(Shape { n: 2, c: 3, h: 5, w: 7, ho: 4, wo: 6, align: false }, 11);
 }
 
-#[test]
+#[brain_testutil::test]
 fn dx_is_the_adjoint_align_corners() {
     if skip() {
         return;
@@ -350,7 +350,7 @@ fn dx_is_the_adjoint_align_corners() {
 /// Adjointness is a scalar identity: it can be satisfied by a dx whose mass is
 /// in the wrong places as long as the total inner product matches. Compare
 /// element-by-element against the oracle's honest CPU scatter as well.
-#[test]
+#[brain_testutil::test]
 fn dx_matches_reference() {
     if skip() {
         return;
@@ -427,7 +427,7 @@ fn assert_dgrid_fd(s: Shape, seed: u64) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn dgrid_matches_finite_differences_half_pixel() {
     if skip() {
         return;
@@ -435,7 +435,7 @@ fn dgrid_matches_finite_differences_half_pixel() {
     assert_dgrid_fd(Shape { n: 2, c: 3, h: 6, w: 7, ho: 3, wo: 3, align: false }, 41);
 }
 
-#[test]
+#[brain_testutil::test]
 fn dgrid_matches_finite_differences_align_corners() {
     if skip() {
         return;
@@ -446,7 +446,7 @@ fn dgrid_matches_finite_differences_align_corners() {
 /// FD can only be run where the function is differentiable, which excludes every
 /// sample that straddles the border. The oracle has no such restriction, so run
 /// it on the wide grid too.
-#[test]
+#[brain_testutil::test]
 fn dgrid_matches_reference() {
     if skip() {
         return;

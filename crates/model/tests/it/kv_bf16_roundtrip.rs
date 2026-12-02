@@ -413,12 +413,12 @@ fn run_chunked_batch_append(gpu: Gpu, label: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn kv_bf16_chunked_batch_append_lands_every_element_on_cpu() {
     run_chunked_batch_append(Gpu::new_cpu(kernel_list()), "cpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn kv_bf16_chunked_batch_append_lands_every_element_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
@@ -427,12 +427,12 @@ fn kv_bf16_chunked_batch_append_lands_every_element_on_gpu() {
     run_chunked_batch_append(Gpu::new_gpu(kernel_list()), "gpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn kv_bf16_long_context_parity_on_cpu() {
     run_long_context_parity(Gpu::new_cpu(kernel_list()), "cpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn kv_bf16_long_context_parity_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
@@ -442,12 +442,12 @@ fn kv_bf16_long_context_parity_on_gpu() {
     run_long_context_parity(Gpu::new_gpu(kernel_list()), "gpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn kv_bf16_append_rmw_shared_word_preserves_both_adjacent_slots_on_cpu() {
     run_rmw_stress(Gpu::new_cpu(kernel_list()), "cpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn kv_bf16_append_rmw_shared_word_preserves_both_adjacent_slots_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {

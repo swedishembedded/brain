@@ -116,7 +116,7 @@ fn check_embed(gpu: Gpu, dt: Dtype, seq_len: usize, vocab: usize, d_model: usize
     eprintln!("{label}: worst err/tol ratio {worst:.4}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn embed_bf16_and_f16_match_f32_reference_on_cpu() {
     for dt in [Dtype::BF16, Dtype::F16] {
         let gpu = Gpu::new_cpu(kernel_list());
@@ -124,7 +124,7 @@ fn embed_bf16_and_f16_match_f32_reference_on_cpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn embed_bf16_and_f16_match_f32_reference_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {
@@ -192,7 +192,7 @@ fn check_embed_tile(gpu: Gpu, dt: Dtype, seq_len: usize, d_model: usize, v0: u32
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn embed_tile_bf16_and_f16_match_f32_reference_on_cpu() {
     for dt in [Dtype::BF16, Dtype::F16] {
         let (n0, s0) = kernels::template::dtype_variant("embed_tile", kernels::EMBED_TILE, "emb", dt).unwrap();
@@ -201,7 +201,7 @@ fn embed_tile_bf16_and_f16_match_f32_reference_on_cpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn embed_tile_bf16_and_f16_match_f32_reference_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {
@@ -309,7 +309,7 @@ fn check_moe_linear(gpu: Gpu, dt: Dtype, m: usize, n: usize, k: usize, n_experts
     eprintln!("{label}: worst err/tol ratio {worst:.4}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn moe_linear_bf16_and_f16_match_f32_reference_on_cpu() {
     for dt in [Dtype::BF16, Dtype::F16] {
         let gpu = Gpu::new_cpu(kernel_list());
@@ -317,7 +317,7 @@ fn moe_linear_bf16_and_f16_match_f32_reference_on_cpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn moe_linear_bf16_and_f16_match_f32_reference_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {
@@ -356,12 +356,12 @@ fn check_embed_i8(gpu: Gpu, what: &str) {
     assert_eq!(got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), "{what}: int8 rows differ from their dequantized values");
 }
 
-#[test]
+#[brain_testutil::test]
 fn embed_i8_gathers_the_dequantized_rows_on_cpu() {
     check_embed_i8(Gpu::new_cpu(kernel_list()), "cpu/embed_i8");
 }
 
-#[test]
+#[brain_testutil::test]
 fn embed_i8_gathers_the_dequantized_rows_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {

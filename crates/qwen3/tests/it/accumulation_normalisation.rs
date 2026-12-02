@@ -106,7 +106,7 @@ fn assert_matches_reference(what: &str, got: &[(String, Vec<f32>)]) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn sequential_micro_batches_descend_the_per_token_mean_of_the_step() {
     let dir = dataset("sequential");
     let cfg = cfg();
@@ -116,7 +116,7 @@ fn sequential_micro_batches_descend_the_per_token_mean_of_the_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn overlapped_pipeline_micro_batches_descend_the_per_token_mean_of_the_step() {
     let dir = dataset("pipeline");
     let cfg = cfg();

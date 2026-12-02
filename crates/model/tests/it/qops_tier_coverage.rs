@@ -74,7 +74,7 @@ fn check(ops: &Ops, w: &Weight, wd: &[f32], label: &str, m: usize, (first, count
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_weight_tier_multiplies_any_row_count_through_matmul_rows() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     if !ops.gpu().caps().workgroup_reductions {

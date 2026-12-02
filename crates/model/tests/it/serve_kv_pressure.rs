@@ -245,14 +245,14 @@ fn assert_each_matches_running_alone(got: &[Vec<u32>], sample: SampleParams) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn sequences_outgrowing_the_pool_without_offload_finish_with_their_solo_tokens() {
     let (got, sched) = run_oversubscribed(0, SampleParams::greedy());
     assert_each_matches_running_alone(&got, SampleParams::greedy());
     assert_eq!(sched.free_blocks(), POOL_BLOCKS, "every block is back once all are done");
 }
 
-#[test]
+#[brain_testutil::test]
 fn sequences_outgrowing_the_pool_and_a_too_small_host_budget_finish_with_their_solo_tokens() {
     // Room on the host for one sequence's cache, far less than the overflow.
     let (got, sched) = run_oversubscribed(4, SampleParams::greedy());
@@ -261,7 +261,7 @@ fn sequences_outgrowing_the_pool_and_a_too_small_host_budget_finish_with_their_s
     assert!(sched.offload_stats().refused > 0, "the host budget must actually have been too small for the test to mean anything");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_preempted_sampled_sequence_keeps_its_seeded_stream() {
     let sample = SampleParams { temp: 0.8, top_k: 3, top_p: 1.0, ..SampleParams::greedy() };
     let (got, _) = run_oversubscribed(0, sample);
@@ -281,7 +281,7 @@ fn run_with_logprobs(sched: &mut Scheduler<Mock>) -> HashMap<u64, (Vec<u32>, Vec
     done
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_preempted_sampled_sequence_reports_the_log_probabilities_of_its_solo_run() {
     let sample = SampleParams { temp: 0.8, top_k: 3, top_p: 1.0, ..SampleParams::greedy() };
     let mut sched = Scheduler::new(Mock::new(POOL_BLOCKS, 0), 8);
@@ -297,7 +297,7 @@ fn a_preempted_sampled_sequence_reports_the_log_probabilities_of_its_solo_run() 
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_request_that_cannot_fit_the_whole_pool_is_rejected_not_queued_forever() {
     let mut sched = Scheduler::new(Mock::new(POOL_BLOCKS, 0), 4);
     // 96 tokens of pool; this request alone needs 10 + 100.
@@ -307,7 +307,7 @@ fn a_request_that_cannot_fit_the_whole_pool_is_rejected_not_queued_forever() {
     assert!(!sched.pending());
 }
 
-#[test]
+#[brain_testutil::test]
 fn cancelling_a_preempted_request_returns_its_progress_and_frees_everything() {
     let mut sched = Scheduler::new(Mock::new(POOL_BLOCKS, 0), 8);
     let ids: Vec<u64> = SEEDS.iter().map(|&s| sched.submit(request(s))).collect();
@@ -330,7 +330,7 @@ fn cancelling_a_preempted_request_returns_its_progress_and_frees_everything() {
 
 /// Every sequence a streaming caller can read is in `streams()`, with the tokens `tokens_of` gives it,
 /// whether it is running, preempted by recompute, or demoted to host RAM; and nothing else is.
-#[test]
+#[brain_testutil::test]
 fn streams_agree_with_tokens_of_through_preemption() {
     for host_budget in [0, 6] {
         let mut sched = Scheduler::new(Mock::new(POOL_BLOCKS, host_budget), 8);
@@ -352,7 +352,7 @@ fn streams_agree_with_tokens_of_through_preemption() {
 
 /// A request that waits for the pool is validated once, when it is queued, not again on every iteration
 /// it waits: the vocabulary is not consulted per step per waiting prompt.
-#[test]
+#[brain_testutil::test]
 fn a_waiting_prompt_is_validated_once_not_every_iteration() {
     let mut sched = Scheduler::new(Mock::new(POOL_BLOCKS, 0), 8);
     // Two requests that each need most of the pool: the second waits for the first to finish.

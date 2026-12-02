@@ -138,7 +138,7 @@ fn close(got: f64, want: f64, abs: f64, rel: f64, what: &str) {
     assert!((got - want).abs() <= abs + rel * want.abs(), "{what}: {got} vs {want}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn replaying_the_routers_own_selection_reproduces_its_gate_bit_for_bit() {
     let mut rng = Lcg::new(random_seed());
     for kind in kinds() {
@@ -154,7 +154,7 @@ fn replaying_the_routers_own_selection_reproduces_its_gate_bit_for_bit() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_forced_selection_takes_the_routers_formula_and_unrecorded_rows_keep_their_own() {
     let mut rng = Lcg::new(random_seed());
     for kind in kinds() {
@@ -180,7 +180,7 @@ fn a_forced_selection_takes_the_routers_formula_and_unrecorded_rows_keep_their_o
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_router_backward_differentiates_the_forced_gate() {
     let mut rng = Lcg::new(random_seed());
     for kind in kinds() {

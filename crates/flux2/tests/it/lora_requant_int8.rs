@@ -110,7 +110,7 @@ fn fold_qkv_rect(base_fused: &[f32], pair: &Pair, scale: f32, n: usize, k: usize
 /// The headline asymmetry, in numbers: requantizing the UNMODIFIED Q8_0-decoded
 /// tensor is bit-exact (the no-adapter path loses nothing), and requantizing
 /// the SAME tensor with a LoRA delta folded in re-rounds every value.
-#[test]
+#[brain_testutil::test]
 fn a_fold_turns_an_exact_int8_requantization_into_a_lossy_one() {
     let (n, k, r) = (64usize, 256usize, 8usize);
     let base = q8_decoded(0x51a7, 3 * n, k);
@@ -207,7 +207,7 @@ fn a_fold_turns_an_exact_int8_requantization_into_a_lossy_one() {
 /// This is the number that matters for a real run: a klein-9b Q8_0 group's
 /// step is `max|w|/127`, so a delta worth a few tenths of a percent of the
 /// weight magnitude is simply gone.
-#[test]
+#[brain_testutil::test]
 fn a_fold_quantizes_the_lora_delta_itself_onto_the_base_weights_int8_grid() {
     let (n, k, r) = (64usize, 256usize, 8usize);
     let base = q8_decoded(0x51a7, 3 * n, k);
@@ -255,7 +255,7 @@ fn a_fold_quantizes_the_lora_delta_itself_onto_the_base_weights_int8_grid() {
 
 /// The production requantization of a folded tensor agrees, code for code and
 /// scale for scale, with the spec recomputed independently in this file.
-#[test]
+#[brain_testutil::test]
 fn a_folded_tensors_group_scales_and_codes_match_an_independent_reference() {
     let (n, k, r) = (48usize, 192usize, 4usize);
     let base = q8_decoded(0xC0FFEE, 3 * n, k);
@@ -306,7 +306,7 @@ fn a_folded_tensors_group_scales_and_codes_match_an_independent_reference() {
 /// The test measures the column-mean error's spectrum and requires no
 /// frequency to dominate: in particular the period-4, period-2 and period-32
 /// (group) lines must stay in the same band as the rest.
-#[test]
+#[brain_testutil::test]
 fn requantization_error_after_a_fold_carries_no_periodic_structure() {
     let (n, k, r) = (128usize, 512usize, 2usize);
     let base = q8_decoded(0x5EED, 3 * n, k);
@@ -408,7 +408,7 @@ fn requantization_error_after_a_fold_carries_no_periodic_structure() {
 ///
 /// The test measures the ratio of the error's token-mean to its token-to-token
 /// spread, and how big it is against the adapter's own intended effect.
-#[test]
+#[brain_testutil::test]
 fn the_requantization_error_acts_as_a_constant_bias_on_smooth_activations() {
     let (n, k, r, t) = (64usize, 256usize, 8usize, 32usize);
     let base = q8_decoded(0x51a7, 3 * n, k);
@@ -473,7 +473,7 @@ fn the_requantization_error_acts_as_a_constant_bias_on_smooth_activations() {
 /// (`vae::latent`'s 4-channel packing) only ever meets the DiT at `img_in` and
 /// `final_layer.linear`; if a LoRA never touches those, no INT8 grouping of
 /// their rows or columns can beat against a patch sub-position.
-#[test]
+#[brain_testutil::test]
 fn a_lora_fold_never_touches_the_patch_boundary_tensors() {
     let c = flux2::modelgrad::Cfg::tiny();
     let fc = tiny_fc();

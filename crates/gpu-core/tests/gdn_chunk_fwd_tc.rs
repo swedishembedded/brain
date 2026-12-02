@@ -289,7 +289,7 @@ fn the_token_major_chunk_forward_matches_the_host_pipeline() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_tensor_core_chunk_forward_matches_the_f64_reference,
     the_token_major_chunk_forward_matches_the_host_pipeline,
 );

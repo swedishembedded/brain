@@ -86,7 +86,7 @@ fn segmented(g: &Gpu, s: &GdnMixerShape, h: &Host, segment_tokens: u32) -> Run {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn spans_tile_the_sequence_in_chunk_multiples_with_an_uneven_tail() {
     assert_eq!(segment_spans(10, 2, 4), vec![(0, 4), (4, 4), (8, 2)]);
     // A request that is not a chunk multiple rounds DOWN to one.
@@ -96,7 +96,7 @@ fn spans_tile_the_sequence_in_chunk_multiples_with_an_uneven_tail() {
     assert_eq!(segment_spans(12, 2, 64), vec![(0, 12)]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn segmented_layer_matches_the_one_shot_layer_forward_and_backward() {
     let g = Gpu::new_cpu(KERNELS);
     let s = shape(10);
@@ -126,7 +126,7 @@ fn segmented_layer_matches_the_one_shot_layer_forward_and_backward() {
 /// sides of every segment boundary of the `[4,4,2]` plan (rows 3/4 and 7/8)
 /// and in the first rows, so a boundary gradient that is dropped or
 /// mis-routed shows up as a probe that is off by O(1).
-#[test]
+#[brain_testutil::test]
 fn segmented_backward_agrees_with_finite_differences_across_boundaries() {
     let g = Gpu::new_cpu(KERNELS);
     let s = shape(10);

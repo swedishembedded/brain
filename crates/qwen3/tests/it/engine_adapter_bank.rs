@@ -251,22 +251,22 @@ fn mixed_batch_matches_solo(s: &Setup, oracle_cos: f64, tie_eps: f32, tag: &str)
     assert!(cosine(&mixed[1][0], &base[0]) < 0.9999, "{tag}: adapter A does not change the logits");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixed_batch_rows_equal_the_same_rows_run_alone_fp32() {
     mixed_batch_matches_solo(&Setup::new(QwenConfig::tiny(), false, false), 0.9999, 0.0, "fp32 weights, fp32 kv");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixed_batch_rows_equal_the_same_rows_run_alone_fp32_weights_int8_kv() {
     mixed_batch_matches_solo(&Setup::new(QwenConfig::tiny(), false, true), 0.999, 0.01, "fp32 weights, int8 kv");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixed_batch_rows_equal_the_same_rows_run_alone_int8_weights() {
     mixed_batch_matches_solo(&Setup::new(QwenConfig::tiny_i8(), true, false), 0.9999, 0.01, "int8 weights, fp32 kv");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixed_batch_rows_equal_the_same_rows_run_alone_int8_weights_int8_kv() {
     mixed_batch_matches_solo(&Setup::new(QwenConfig::tiny_i8(), true, true), 0.995, 0.02, "int8 weights, int8 kv");
 }
@@ -282,7 +282,7 @@ fn bits(t: &[Vec<f32>]) -> Vec<Vec<u32>> {
 /// The int8 GEMV-or-tile choice is measured when an engine is built, and a
 /// measurement is timing noise: engines built from the same weights on one
 /// device must still agree to the bit, so the choice is made once per process.
-#[test]
+#[brain_testutil::test]
 fn engines_built_from_the_same_int8_weights_agree_to_the_bit() {
     let s = Setup::new(QwenConfig::tiny_i8(), true, false);
     let first = bits_of(&admit(&mut s.engine(None), None, &prompt_of(0, s.cfg.vocab)).1);
@@ -310,12 +310,12 @@ fn base_rows_are_bit_identical(s: &Setup, tag: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn base_rows_in_a_mixed_batch_are_bit_identical_fp32() {
     base_rows_are_bit_identical(&Setup::new(QwenConfig::tiny(), false, false), "fp32");
 }
 
-#[test]
+#[brain_testutil::test]
 fn base_rows_in_a_mixed_batch_are_bit_identical_int8() {
     base_rows_are_bit_identical(&Setup::new(QwenConfig::tiny_i8(), true, true), "int8");
 }
@@ -327,7 +327,7 @@ fn dispatches(e: &Engine) -> u64 {
 /// A base-only decode step on an engine with a bank records the base tape:
 /// the same number of dispatches as an engine without one. An adapter step
 /// adds exactly the two bank dispatches per targeted linear.
-#[test]
+#[brain_testutil::test]
 fn a_base_only_step_costs_what_it_cost_without_a_bank_and_an_adapter_step_adds_two_per_site() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let step_cost = |eng: &mut Engine, id: Option<AdapterId>| {
@@ -353,7 +353,7 @@ fn prefix_hits(e: &Engine) -> u64 {
 
 /// K/V computed under one adapter is invisible to every other namespace, in
 /// every order, and a slot handed to a new adapter inherits nothing.
-#[test]
+#[brain_testutil::test]
 fn prefix_cache_never_crosses_base_and_adapters_including_after_slot_reuse() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let prompt: Vec<u32> = (0..9).map(|j| (j * 5 + 2) % s.cfg.vocab).collect(); // two full blocks of 4
@@ -404,7 +404,7 @@ fn prefix_cache_never_crosses_base_and_adapters_including_after_slot_reuse() {
 
 /// An adapter evicted from the bank to make room keeps its cached KV: the
 /// namespace belongs to the adapter, not to the slot.
-#[test]
+#[brain_testutil::test]
 fn eviction_from_a_slot_keeps_the_adapters_cache_and_reload_is_exact() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let prompt: Vec<u32> = (0..9).map(|j| (j * 5 + 2) % s.cfg.vocab).collect();
@@ -425,7 +425,7 @@ fn eviction_from_a_slot_keeps_the_adapters_cache_and_reload_is_exact() {
     assert_eq!(bits_of(&again), bits_of(&first));
 }
 
-#[test]
+#[brain_testutil::test]
 fn lifecycle_unload_is_deferred_while_running_and_cancel_releases_the_pin() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let mut e = s.engine(Some(2));
@@ -450,7 +450,7 @@ fn lifecycle_unload_is_deferred_while_running_and_cancel_releases_the_pin() {
     assert_eq!(e.unload_adapter(a), Err(AdapterError::Unknown(a)));
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_adapter_is_not_evicted_between_the_availability_answer_and_the_pin() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let mut e = s.engine(Some(1));
@@ -465,7 +465,7 @@ fn an_adapter_is_not_evicted_between_the_availability_answer_and_the_pin() {
     make_resident(&mut e, b);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_full_bank_makes_a_cold_adapter_wait_without_blocking_and_lru_picks_the_victim() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let mut e = s.engine(Some(2));
@@ -487,7 +487,7 @@ fn a_full_bank_makes_a_cold_adapter_wait_without_blocking_and_lru_picks_the_vict
 /// A caller that places the engine budgets the bank before the engine exists;
 /// the size it computes is the size the engine allocates, for every target
 /// set.
-#[test]
+#[brain_testutil::test]
 fn the_bank_size_is_known_before_the_engine_exists() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let rows = 16; // max(max_batch 8, max_prefill 16), as `Setup::engine` builds it
@@ -500,7 +500,7 @@ fn the_bank_size_is_known_before_the_engine_exists() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cold_load_is_spread_over_calls_and_unknown_or_unfit_adapters_are_refused() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     let mut e = s.engine(None);
@@ -533,7 +533,7 @@ fn a_cold_load_is_spread_over_calls_and_unknown_or_unfit_adapters_are_refused() 
 /// steps, adapter requests produce exactly what the solo oracle produces,
 /// an unknown adapter is rejected in the step report, and a cold adapter
 /// does not hold up base traffic.
-#[test]
+#[brain_testutil::test]
 fn the_scheduler_serves_base_and_adapter_requests_together() {
     let s = Setup::new(QwenConfig::tiny(), false, false);
     // A slow loader (one linear per availability call) keeps the adapter cold
@@ -581,7 +581,7 @@ fn run_oracle_greedy(s: &Setup, which: Option<usize>, row: usize, n: usize) -> V
 
 /// An adapter that carries a full tensor (`modules_to_save`) is refused by an engine whose bank applies factors only,
 /// by name, rather than served without it; the same adapter without the tensor loads.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_carrying_full_tensors_is_refused_by_an_engine_that_applies_factors_only() {
     let setup = Setup::new(QwenConfig::tiny_i8(), false, false);
     let mut eng = setup.engine(Some(2));

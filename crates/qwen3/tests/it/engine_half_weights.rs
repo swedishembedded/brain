@@ -30,7 +30,7 @@ fn round(w: &HashMap<String, Vec<f32>>, dt: Dtype) -> HashMap<String, Vec<f32>> 
     w.iter().map(|(k, v)| (k.clone(), if linear(k) { v.iter().map(|&x| r(x)).collect() } else { v.clone() })).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn half_precision_linears_compute_what_fp32_does_on_the_rounded_weights() {
     if gpu_disabled() {
         return;

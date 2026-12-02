@@ -100,7 +100,7 @@ fn linears(m: &Qwen) -> Vec<(String, Vec<f32>)> {
 }
 
 /// Spec: the resident low-precision full fine-tune learns what the fp32 one learns.
-#[test]
+#[brain_testutil::test]
 fn resident_full_finetunes_learn_what_the_fp32_one_does() {
     let scratch = tmp("learn");
     write_dataset(&scratch);
@@ -127,7 +127,7 @@ fn resident_full_finetunes_learn_what_the_fp32_one_does() {
 
 /// Spec: a run stopped at step 4 and resumed from its state file in a fresh model ends exactly where the
 /// uninterrupted run ends: master copies, moments and step come back from the transactional commit.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_resident_run_ends_exactly_where_the_uninterrupted_run_does() {
     let scratch = tmp("resume");
     write_dataset(&scratch);
@@ -159,7 +159,7 @@ fn a_resumed_resident_run_ends_exactly_where_the_uninterrupted_run_does() {
 /// model computes the loss the trained one computes (to the arithmetic of the two forward paths); exported to a
 /// coarser format than it trained in (bf16 to FP8) it computes the loss of that quantization, close to the
 /// trained one.
-#[test]
+#[brain_testutil::test]
 fn the_exported_model_reloads_and_computes_the_trained_loss() {
     let scratch = tmp("export");
     write_dataset(&scratch);
@@ -189,7 +189,7 @@ fn the_exported_model_reloads_and_computes_the_trained_loss() {
 
 /// Spec: updating the tensors in backward order into a `DeferredPublish` store and publishing them together gives the
 /// run exactly the weights the direct update gives (the resident state is the consumer of both).
-#[test]
+#[brain_testutil::test]
 fn a_run_with_deferred_publication_ends_exactly_where_the_direct_run_does() {
     let scratch = tmp("defer");
     write_dataset(&scratch);
@@ -208,7 +208,7 @@ fn a_run_with_deferred_publication_ends_exactly_where_the_direct_run_does() {
 }
 
 /// Spec: a plan the machine cannot hold is refused before the model is built, naming the category.
-#[test]
+#[brain_testutil::test]
 fn a_resident_plan_that_does_not_fit_is_refused_before_building() {
     let cfg = cfg();
     let init = qwen3::init_weights(&cfg, 7);

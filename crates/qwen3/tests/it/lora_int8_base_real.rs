@@ -63,7 +63,7 @@ fn run(dt: Dtype, tokens: &[u32], targets: &[u32], dir: &str, adapter_seed: u64)
     Some((loss, names.into_iter().map(|n| (n.clone(), m.read_grad(&n))).collect()))
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "reads a real checkpoint"]
 fn an_int8_base_trains_the_adapters_the_bf16_base_does() {
     let Some(dir) = brain_testutil::model_dir(REPO) else { return brain_testutil::skip(&format!("{REPO} not in the model store")) };

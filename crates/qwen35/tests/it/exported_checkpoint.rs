@@ -65,7 +65,7 @@ fn eager(cfg: &Qwen35Config, init: &HashMap<String, Vec<f32>>, tier: Dtype) -> V
 
 /// The streamed load decodes the tokens the eagerly loaded model decodes, at fp32 and at the stored bf16 (the
 /// default), and the default holds the stored bf16 rather than widening to fp32.
-#[test]
+#[brain_testutil::test]
 fn an_exported_checkpoint_generates_what_the_eager_model_generates() {
     let dir = brain_testutil::Scratch::dir("qwen35-exported-tokens");
     let cfg = sized();
@@ -119,12 +119,12 @@ impl checkpoint::TensorSource for Synthetic {
 /// process (`VmHWM` is process-wide): the growth over the process before the call stays below one and a half times the file
 /// (the file's worth being the weights themselves on a CPU device).
 /// Before the load streamed, a whole-model f32 copy cloned once more came on top: about four times the file.
-#[test]
+#[brain_testutil::test]
 fn loading_an_exported_checkpoint_holds_no_whole_model_host_copy() {
     brain_testutil::run_alone(module_path!(), "host_peak_of_an_exported_load");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "run alone by loading_an_exported_checkpoint_holds_no_whole_model_host_copy"]
 fn host_peak_of_an_exported_load() {
     let dir = brain_testutil::Scratch::dir("qwen35-exported-peak");

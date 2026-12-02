@@ -67,7 +67,7 @@ fn round_trip(g: &MmapGguf, name: &str, stride: usize, r0: usize, n_out: usize, 
     model::int8::quantize_weight(&rect, n_out, k)
 }
 
-#[test]
+#[brain_testutil::test]
 fn gguf_int8_is_bit_identical_to_the_fp32_round_trip() {
     // 4096 columns is what klein-9b's `hidden` actually is; 160 rows keeps the
     // fixture small while still threading. Both bounds are block-aligned.
@@ -87,7 +87,7 @@ fn gguf_int8_is_bit_identical_to_the_fp32_round_trip() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_column_block_is_bit_identical_too() {
     // `linear2` is consumed as two COLUMN blocks of one stored matrix, which
     // is the case where the source elements of one output row are not
@@ -104,7 +104,7 @@ fn a_column_block_is_bit_identical_too() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unaligned_rectangle_declines_instead_of_returning_wrong_bytes() {
     // 20 is not a multiple of the 32-element block, so the direct path cannot
     // serve it exactly. Declining (None) sends the caller to the fp32 route;
@@ -120,7 +120,7 @@ fn an_unaligned_rectangle_declines_instead_of_returning_wrong_bytes() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_fp32_map_source_always_declines_the_direct_path() {
     let mut ts: flux2::Tensors = HashMap::new();
     ts.insert("w".to_string(), (vec![32, 64], filler(3, 32 * 64, 64)));

@@ -123,7 +123,7 @@ fn run(gpu: &Gpu, int8: bool, hd: usize, n_heads: usize, n_kv: usize, lens: &[u3
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_batched_decode_attention_matches_the_f64_oracle() {
     let Some(gpu) = open() else { return };
     for int8 in [true, false] {
@@ -138,7 +138,7 @@ fn the_batched_decode_attention_matches_the_f64_oracle() {
     run(&gpu, false, 64, 8, 2, &[33, 2000, 9], 5);
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_sequence_at_head_dim_128_and_other_head_widths_are_declined() {
     let Some(gpu) = open() else { return };
     let b = gpu.storage(1);

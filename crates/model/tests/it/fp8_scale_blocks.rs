@@ -67,7 +67,7 @@ fn host(x: &[f32], decoded: &[f32], m: usize, n: usize, k: usize, bf16: bool) ->
     (0..m).flat_map(|r| (0..n).map(move |c| (r, c))).map(|(r, c)| (0..k).map(|i| xv(x[r * k + i]) * wv(decoded[c * k + i])).sum()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_fp8_weight_computes_its_product_at_its_own_scale_block() {
     let mut ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     let mut rng = Lcg::new(data::rng::random_seed());
@@ -130,7 +130,7 @@ fn an_fp8_weight_computes_its_product_at_its_own_scale_block() {
 /// ```text
 /// make test/one P=brain-model T=it ARGS="--ignored --nocapture --test-threads=1 fp8_prefill_against_the_portable_path"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_prefill_against_the_portable_path() {
     let mut rng = Lcg::new(data::rng::random_seed());

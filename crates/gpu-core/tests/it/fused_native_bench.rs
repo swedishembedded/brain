@@ -65,7 +65,7 @@ fn filled(gpu: &Gpu, n: usize) -> backend_api::DeviceBuffer {
     gpu.storage_init("data", &v)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fused_kernels_against_the_chains_they_replace() {
     let gpu = Gpu::new(KERNELS);

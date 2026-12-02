@@ -38,13 +38,13 @@ fn encode_fixture() -> Option<(String, Vec<Encoded>)> {
     Some((format!("{REPO} chat template, first answer as asked, default rendering"), records))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_step_parity_fixture_is_the_trainers_encoding_of_its_records() {
     let Some((_, records)) = encode_fixture() else { return };
     assert_eq!(records, step_parity::a2_records(), "the encoded fixture is what the Qwen3-4B template and tokenizer give");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "rewrites the encoded fixture; pin the printed digests in brain_testutil::step_parity"]
 fn regenerate() {
     let (template, records) = encode_fixture().expect("the Qwen3-4B checkpoint");

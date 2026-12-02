@@ -107,7 +107,7 @@ fn brain_names(mg: &MmapGguf, cfg: &ZImageConfig) -> HashMap<String, Vec<usize>>
 /// a genuine Lumina2 GGUF sharing the tag, the config read off the shapes, and
 /// the manifest covered in both directions - all off the tensor infos, before a
 /// single block is decoded.
-#[test]
+#[brain_testutil::test]
 fn z_image_gguf_names_the_dit_and_covers_the_manifest() {
     let Some(mg) = open_gguf() else { return };
 
@@ -166,7 +166,7 @@ fn z_image_gguf_names_the_dit_and_covers_the_manifest() {
 /// from.
 ///
 /// Header-only: the shards are ~25 GB and nothing here needs a value.
-#[test]
+#[brain_testutil::test]
 fn the_manifest_is_the_released_diffusers_transformers_own_tensor_set() {
     const REPO: &str = "Tongyi-MAI/Z-Image-Turbo";
     let Some(dir) = brain_testutil::model_dir(REPO) else {
@@ -237,7 +237,7 @@ fn the_manifest_is_the_released_diffusers_transformers_own_tensor_set() {
 /// `dequantize` returning a clean error for the IQ/TQ codebooks it does not
 /// implement is only reassuring if the released file does not use them - which
 /// is what the histogram checks.
-#[test]
+#[brain_testutil::test]
 fn z_image_gguf_dequantizes_every_tensor_to_finite_values() {
     let Some(mg) = open_gguf() else { return };
 
@@ -288,7 +288,7 @@ fn z_image_gguf_dequantizes_every_tensor_to_finite_values() {
 /// block definition by a separate numpy implementation reading the same file,
 /// and they are bit-exact rather than approximate because dequantization is a
 /// multiply of an f16 scale by a small integer.
-#[test]
+#[brain_testutil::test]
 fn z_image_gguf_q2_k_dequant_matches_a_hand_derivation_of_the_ggml_layout() {
     let Some(mg) = open_gguf() else { return };
     // The values below are this ONE quantization's bytes; every other file in
@@ -335,7 +335,7 @@ fn z_image_gguf_q2_k_dequant_matches_a_hand_derivation_of_the_ggml_layout() {
 /// `get_scale_min_k4`, and this tensor is Q4_K while the one the test above
 /// pins is Q2_K - so between them the two cover both k-quant scale layouts the
 /// released file uses on real bytes.
-#[test]
+#[brain_testutil::test]
 fn z_image_gguf_splits_the_fused_qkv_at_the_right_row_block() {
     let Some(mg) = open_gguf() else { return };
     let quant = mg.model_card().quant;
@@ -380,7 +380,7 @@ fn z_image_gguf_splits_the_fused_qkv_at_the_right_row_block() {
 /// BRAIN_S3DIT_GGUF_OUT=<26 GB of scratch> \
 ///   cargo test --release --offline -p brain-s3dit --test gguf_import_real -- --ignored
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn z_image_gguf_converts_to_a_brain_safetensors_checkpoint() {
     let Some(mg) = open_gguf() else { return };

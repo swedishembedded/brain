@@ -48,7 +48,7 @@ fn linear(x: &[f32], w: &[f32], out: usize) -> Vec<f32> {
 /// the norm output it reads at the same layer, for a Gated-DeltaNet layer and a
 /// full-attention layer alike; and every linear the model lists as an adapter
 /// site yields rows of its own input width.
-#[test]
+#[brain_testutil::test]
 fn a_capture_reads_each_layers_own_inputs() {
     let m = build(T);
     let cfg = m.cfg.clone();
@@ -87,7 +87,7 @@ fn a_capture_reads_each_layers_own_inputs() {
 /// Overriding rows with their own values leaves the loss unchanged, and the
 /// gradient read back matches a central difference of the loss along a
 /// random direction; weights are withdrawn while it is set and restored in order after.
-#[test]
+#[brain_testutil::test]
 fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
     let mut m = build(T);
     let trainable = m.param_names();
@@ -126,7 +126,7 @@ fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
 /// In a batch the build trims (its rows carry no target past their first
 /// positions), the override still replaces exactly the named rows: their own
 /// values change nothing, other values change the loss.
-#[test]
+#[brain_testutil::test]
 fn the_override_holds_in_a_trimmed_batch() {
     // A block longer than the trim quantum (64 tokens), so a batch whose targets stop early is computed short.
     const LONG: usize = 192;

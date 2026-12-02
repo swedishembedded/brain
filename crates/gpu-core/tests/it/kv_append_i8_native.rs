@@ -67,7 +67,7 @@ fn run(gpu: &Gpu, kernel: usize, batch: u32, n_kv: u32, hd: u32, block_size: u32
     (bits(&pool, pool_words), bits(&scales, scale_words))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_append_writes_the_bits_the_wgsl_tier_writes() {
     let Ok(gpu) = Gpu::try_new_cuda(KERNELS) else {
         brain_testutil::skip_unavailable("kv_append_i8_native: no CUDA device");
@@ -91,7 +91,7 @@ fn the_native_append_writes_the_bits_the_wgsl_tier_writes() {
 }
 
 /// On exact ties the native kernel rounds as the WGSL tier does (to even), so the substitution moves no byte there either.
-#[test]
+#[brain_testutil::test]
 fn the_native_append_rounds_ties_as_the_wgsl_tier_does() {
     let Ok(gpu) = Gpu::try_new_cuda(KERNELS) else {
         brain_testutil::skip_unavailable("kv_append_i8_native: no CUDA device");

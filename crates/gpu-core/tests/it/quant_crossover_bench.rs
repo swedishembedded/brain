@@ -105,7 +105,7 @@ fn time(gpu: &Gpu, f: &Format, kernel: usize, m: u32, k: u32, n: u32) -> (f64, u
     (best, bytes)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn gemv_against_gemm_at_decode_rows() {
     let gpu = Gpu::new(kernels());

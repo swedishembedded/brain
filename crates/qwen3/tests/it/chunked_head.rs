@@ -41,7 +41,7 @@ fn max_rel(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs())) / scale
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_chunked_head_trains_exactly_like_a_whole_one() {
     if brain_testutil::gpu_tests_skipped() {
         return;

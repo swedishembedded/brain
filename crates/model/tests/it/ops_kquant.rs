@@ -229,14 +229,14 @@ fn check_kquant(dtype: Dtype, bits: u32, dyn_kname: &'static str, gemv_kname: &'
 /// prefill regime (spanning more than one 128x128 tile), for both affine
 /// dtypes, with `dmin` nonzero (the min-correction term load-bearing, not
 /// coincidentally zero).
-#[test]
+#[brain_testutil::test]
 fn q4k_facade_matches_hand_dispatched_kernels() {
     for &m in &[8usize, 192usize] {
         check_kquant(Dtype::Q4K, 4, kname_kq_dyn_4(), kname_kq_gemv_4(), m, 176, 256, true);
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn q8k_facade_matches_hand_dispatched_kernels() {
     for &m in &[8usize, 192usize] {
         check_kquant(Dtype::Q8K, 8, kname_kq_dyn_8(), kname_kq_gemv_8(), m, 176, 256, true);
@@ -268,7 +268,7 @@ fn kname_kq_gemv_8() -> &'static str {
 /// device that runs no packed-int8 kernel reads the f32 rows through the
 /// tile decode instead, so there the same pairing computes what a packed
 /// activation's product does.
-#[test]
+#[brain_testutil::test]
 fn kquant_matmul_refuses_an_act_f32_activation_only_where_it_runs_the_packed_kernel() {
     let _device = gpu_core::testgpu::exclusive();
     let g = Gpu::new(model::ops::training_kernel_list());

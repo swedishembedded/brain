@@ -112,7 +112,7 @@ fn check_against_oracle(gpu: &Gpu, which: Fused, p: &Problem, m: usize, k: usize
     eprintln!("{which:?} m={m} k={k} n={n}: worst error {worst:.2e} of the sum of |terms|");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_wgmma_product_matches_the_oracle_of_its_operands() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_hopper(&gpu) || !gpu.has_fused(Fused::MatmulNvfp4Wgmma) {
@@ -127,7 +127,7 @@ fn the_wgmma_product_matches_the_oracle_of_its_operands() {
 
 /// The `mma.sync` E4M3 builds: every row count of their range (whole and ragged 8-row tiles), a K of one 128 group up to the 17408 of the 27B,
 /// a weight whose rows are not a multiple of the 64 a block covers.
-#[test]
+#[brain_testutil::test]
 fn the_mma_e4m3_products_match_the_oracle_of_their_operands() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= (8, 9)) || gpu.kind() != "cuda" || !gpu.has_fused(Fused::MatmulNvfp4MmaE32) {
@@ -143,7 +143,7 @@ fn the_mma_e4m3_products_match_the_oracle_of_their_operands() {
     assert!(!Fused::MatmulNvfp4MmaE32.serves(&[8, 192, 64, 0]), "k not a whole number of 128-weight groups");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_e4m3_weight_is_within_a_sixteenth_of_the_exact_decoded_weight() {
     let p = problem(1, 256, 64, data::rng::random_seed(), true);
     let (mut worst, mut inexact) = (0.0f64, 0usize);
@@ -166,7 +166,7 @@ fn the_e4m3_weight_is_within_a_sixteenth_of_the_exact_decoded_weight() {
 /// The decode-batch `mma.sync` builds (the E4M3 `mmae*` and the bf16 `mma*`) repeat bit for bit: their K-slices meet in shared
 /// memory in a fixed order. With shared-memory atomics the slices landed in a varying order, and the same served decode gave
 /// different logits from launch to launch.
-#[test]
+#[brain_testutil::test]
 fn the_mma_builds_repeat_bit_for_bit() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= (8, 9)) || gpu.kind() != "cuda" || !gpu.has_fused(Fused::MatmulNvfp4MmaE32) {
@@ -209,7 +209,7 @@ fn the_mma_builds_repeat_bit_for_bit() {
 
 /// Median-free minimum of device-event times of `Fused::MatmulNvfp4Wgmma` and, where it serves, the 64-row `mma` build, against the best FP8 candidate,
 /// at the 27B's MLP and head shapes. Weights are cycled past the L2 for the streaming row counts. Run with `--ignored --nocapture`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing table, not a gate"]
 fn kernel_times_against_fp8() {
     let gpu = gpu_core::testgpu::dev(&[("matmul_fp8_gemv", kernels::MATMUL_FP8_GEMV)]);
@@ -271,7 +271,7 @@ fn kernel_times_against_fp8() {
 /// Back-to-back launches (knowledge 410): the persistent grid, the tensor maps each block builds in global memory and the ring of barriers
 /// survive 20 launches a batch with the outputs poisoned between batches, at the served shapes (a gate/up round, a down round, a ragged
 /// small round), for `SECONDS` each, every batch bit-identical to the first. Check `dmesg | grep -ci xid` before and after.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a minutes-long stress, not a gate"]
 fn back_to_back_launches_are_deterministic_and_do_not_fault() {
     const SECONDS: u64 = 40;

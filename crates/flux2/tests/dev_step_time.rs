@@ -326,7 +326,7 @@ fn measure(case: &StepCase) {
     assert!(best.is_finite() && best > 0.0, "a step must take measurable time");
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     klein_4b_caption_512,
     klein_4b_paired_512,
     klein_4b_paired_512_int8_base,

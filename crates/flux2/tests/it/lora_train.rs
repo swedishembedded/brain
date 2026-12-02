@@ -60,7 +60,7 @@ fn manifest_tensors(fc: &flux2::Flux2Config, seed: u64) -> flux2::Tensors {
     ts
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_only_descends_with_base_frozen_and_roundtrips() {
     let c = Cfg::tiny();
     let base = init_model::<f32>(&c, 0x51a7); // FROZEN — never mutated below
@@ -144,7 +144,7 @@ fn lora_only_descends_with_base_frozen_and_roundtrips() {
 /// The contract: folding at strength `s` moves every base weight exactly `s`
 /// times as far as folding at `1.0`, `1.0` is unchanged from today, and `0`
 /// reproduces the base bit-for-bit.
-#[test]
+#[brain_testutil::test]
 fn lora_strength_scales_a_brain_native_fold() {
     let c = Cfg::tiny();
     let fc = tiny_fc();

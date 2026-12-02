@@ -91,7 +91,7 @@ fn dtypes(path: &Path) -> std::collections::BTreeMap<String, String> {
 /// Spec: a parameter-sharded run of qwen3 ends by writing its trained model, never failing at the save; the file
 /// opens as a qwen3 checkpoint whose every weight is the single-rank run's within bf16 rounding and the sharded
 /// update's rounding.
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_run_writes_a_checkpoint_of_the_trained_model() {
     let dir = tmp("save");
     write_dataset(&dir);

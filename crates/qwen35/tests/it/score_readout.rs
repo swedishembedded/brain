@@ -68,7 +68,7 @@ fn training_row(record: &ScoredRecord) -> (Vec<u32>, Vec<u32>) {
 
 /// SPEC: `sum(per-token NLL) / positions` is the mean loss the trainer reports
 /// for the same records.
-#[test]
+#[brain_testutil::test]
 fn the_mean_of_the_readouts_is_the_loss_the_trainer_reports() {
     let m = model(&weights(&config(), 0.3));
     let rec = record(40, 11);
@@ -87,7 +87,7 @@ fn the_mean_of_the_readouts_is_the_loss_the_trainer_reports() {
 }
 
 /// SPEC: every reported argmax is the model's own pick at that position.
-#[test]
+#[brain_testutil::test]
 fn every_argmax_is_the_pick_the_models_own_logits_show() {
     let m = model(&weights(&config(), 0.3));
     let rec = record(40, 5);

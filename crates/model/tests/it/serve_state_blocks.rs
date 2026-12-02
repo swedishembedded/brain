@@ -178,14 +178,14 @@ fn run(charges_state: bool) -> (usize, u32, u32) {
     (dec.peak_rows, dec.alloc.free_blocks(), POOL)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_burst_of_admissions_is_charged_for_the_state_rows_it_will_take() {
     let (peak, free, pool) = run(true);
     assert!(peak <= 4, "{peak} sequences held a state row at once in a pool that holds four");
     assert_eq!(free, pool, "every block, lent or not, is back in the pool once the work is done");
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "no blocks for the state row")]
 fn without_the_charge_the_same_burst_over_promises_the_pool() {
     run(false);

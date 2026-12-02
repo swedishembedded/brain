@@ -47,7 +47,7 @@ fn copy_is_exact(from: &Gpu, to: &Gpu) -> Path {
     path
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cpu_backend_copies_exactly_through_the_host() {
     let (a, b) = (Gpu::new_cpu(&[]), Gpu::new_cpu(&[]));
     let link = a.peer_link(&b);
@@ -56,7 +56,7 @@ fn the_cpu_backend_copies_exactly_through_the_host() {
     assert_eq!(copy_is_exact(&a, &b), Path::HostStaged);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_misaligned_range_is_refused() {
     let (a, b) = (Gpu::new_cpu(&[]), Gpu::new_cpu(&[]));
     let (src, dst) = (a.storage(16), b.storage(16));
@@ -80,7 +80,7 @@ fn two_cuda_cards(kernels: &[(&str, &str)]) -> Option<(Gpu, Gpu)> {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_cards_copy_exactly_and_take_the_peer_path_when_the_driver_offers_it() {
     let Some((a, b)) = two_cuda_cards(&[]) else { return };
     let dir = std::env::temp_dir().join(format!("brain-peer-copy-{}", std::process::id()));
@@ -112,7 +112,7 @@ fn two_cards_copy_exactly_and_take_the_peer_path_when_the_driver_offers_it() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_copy_waits_for_the_kernel_that_wrote_its_source() {
     // `axpy`: out[i] += s * in[i]. The copy is issued with no host wait after the dispatch, so only the
     // stream/event ordering can make the destination see the finished result.

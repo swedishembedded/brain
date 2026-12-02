@@ -46,7 +46,7 @@ fn fill(n: usize, seed: u64) -> Vec<f32> {
 /// `step_buf` (no shape hint) leaves a shape-specialised row exactly where it
 /// was before this milestone: un-upgraded. This is the control - without it,
 /// the bucket-ladder test below would not prove the NEW method did anything.
-#[test]
+#[brain_testutil::test]
 fn step_buf_without_a_shape_hint_stays_on_the_registered_kernel() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -77,7 +77,7 @@ fn step_buf_without_a_shape_hint_stays_on_the_registered_kernel() {
 /// from `params`, even though the real uniform lives in a caller-owned
 /// buffer - the row resolves the smallest `MREG` bucket covering `m`, exactly
 /// as `step` already does (`gemv_reg_upgrade.rs`'s own ladder).
-#[test]
+#[brain_testutil::test]
 fn step_buf_shaped_reaches_the_bucket_ladder() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -110,7 +110,7 @@ fn step_buf_shaped_reaches_the_bucket_ladder() {
 /// `step_buf_shaped` call and a `step` call at the same shape resolve to the
 /// same bucket, so this is `assert_eq!` on raw bits, same discipline as
 /// `gemv_reg_upgrade.rs`.
-#[test]
+#[brain_testutil::test]
 fn step_buf_shaped_result_is_byte_identical_to_step() {
     // Doesn't read `kernel_times` itself, but shares the SAME pooled device
     // (and therefore the same profile accumulator) as the two tests above -
@@ -154,7 +154,7 @@ fn step_buf_shaped_result_is_byte_identical_to_step() {
 /// `gpu_core::set_kernel_upgrade(false)` must pin `step_buf_shaped` back onto the registered kernel too - the shape hint
 /// is only ever a hint for the seam, never a second dispatch path around it. Checked in a child process of this binary
 /// ([`with_the_upgrade_off_step_buf_shaped_runs_the_registered_kernel`]): the switch is process-wide.
-#[test]
+#[brain_testutil::test]
 fn the_switch_disables_step_buf_shaped_too() {
     let exe = std::env::current_exe().expect("test binary path");
     let out = std::process::Command::new(exe)
@@ -168,7 +168,7 @@ fn the_switch_disables_step_buf_shaped_too() {
 
 /// The child of [`the_switch_disables_step_buf_shaped_too`]: the upgrade switched off before this process builds its
 /// device, every shape dispatched through `step_buf_shaped` runs the registered kernel.
-#[test]
+#[brain_testutil::test]
 #[ignore = "changes a process-wide switch: run in its own process by the_switch_disables_step_buf_shaped_too"]
 fn with_the_upgrade_off_step_buf_shaped_runs_the_registered_kernel() {
     gpu_core::set_kernel_upgrade(false);

@@ -30,7 +30,7 @@ fn tensor_core_gpu() -> Option<gpu_core::Gpu> {
     Some(gpu)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_tensor_core_forward_copies_no_fused_product_apart() {
     let Some(gpu) = tensor_core_gpu() else { return };
     // Library-eligible widths (16-element rows), as the prefill census takes them.
@@ -71,7 +71,7 @@ fn a_bf16_tensor_core_forward_copies_no_fused_product_apart() {
 
 /// On the bf16 library path the fused products' wide outputs are never written, so the engine never allocates them;
 /// the paths that write them (here the reference GEMM tier) still get them.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_library_engine_holds_no_fused_product_scratch() {
     let Some(gpu) = tensor_core_gpu() else { return };
     let cfg = QwenConfig { d_model: 64, d_ff: 128, n_heads: 4, n_kv_heads: 2, head_dim: 16, vocab: 64, block_size: 256, max_position_embeddings: 256, tie_embeddings: false, ..QwenConfig::tiny() };
@@ -94,7 +94,7 @@ fn a_bf16_library_engine_holds_no_fused_product_scratch() {
 
 /// At a head width the fused decode serves, the decode merge writes the output projection's bf16 operand itself: a
 /// decode tape casts nothing but the first layer's input norm.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_decode_step_casts_only_its_first_input_norm() {
     let Some(gpu) = tensor_core_gpu() else { return };
     let cfg = QwenConfig { d_model: 64, d_ff: 128, n_heads: 4, n_kv_heads: 2, head_dim: 128, vocab: 64, block_size: 256, max_position_embeddings: 256, tie_embeddings: false, ..QwenConfig::tiny() };

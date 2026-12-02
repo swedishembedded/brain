@@ -153,7 +153,7 @@ fn run_case(gpu: &Gpu, c: &Case, seed: u64) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_nvfp4_expert_gemms_match_the_decoded_reference_and_each_other() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {

@@ -172,7 +172,7 @@ fn override_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// The full acceptance sequence against one store: no override at all, then
 /// the text encoder stated (the variant defaults to klein, base is named), then
 /// the variant alone, then both stated.
-#[test]
+#[brain_testutil::test]
 fn flux2_resolves_against_a_real_mixed_store_only_once_every_role_is_unambiguously_stated() {
     let root = build_store();
     let records = brain_modelstore::inventory::scan(&root);

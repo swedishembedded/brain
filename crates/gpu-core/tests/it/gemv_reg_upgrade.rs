@@ -90,7 +90,7 @@ fn run(gpu: &Gpu, m: u32, k: u32, n: u32) -> (Vec<f32>, Vec<f32>) {
 /// where the upgrade never fired - both slots would simply be `matmul_gemv`.
 /// Which bucket a given `m` selects is pinned by `upgrade`'s own unit tests;
 /// this asserts the other half, that the ladder reached the real device.
-#[test]
+#[brain_testutil::test]
 fn the_upgrade_is_active_and_carries_the_whole_bucket_ladder() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -120,7 +120,7 @@ fn the_upgrade_is_active_and_carries_the_whole_bucket_ladder() {
 /// BYTE-identical at every row count the kernel supports, across the three
 /// shapes a real decoder block dispatches (square, wide, tall) and one shape
 /// whose `k` is not a multiple of the 64-wide stride.
-#[test]
+#[brain_testutil::test]
 fn the_register_kernel_is_byte_identical_to_the_workgroup_one() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -149,7 +149,7 @@ fn the_register_kernel_is_byte_identical_to_the_workgroup_one() {
 /// ...and both agree with an independent f64 oracle, so a bit-identical pair
 /// cannot be identically wrong (checklist §F.5: kernel-vs-kernel agreement
 /// cannot tell you which one is right).
-#[test]
+#[brain_testutil::test]
 fn both_kernels_agree_with_a_host_f64_oracle() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -178,7 +178,7 @@ fn both_kernels_agree_with_a_host_f64_oracle() {
 ///
 /// The switch is process-wide and set before a device is built, so the check runs in a child process of this binary:
 /// [`with_the_upgrade_off_the_handle_keeps_the_registered_kernel`], which only runs when asked for by name.
-#[test]
+#[brain_testutil::test]
 fn the_switch_pins_the_handle_back_onto_the_registered_kernel() {
     let exe = std::env::current_exe().expect("test binary path");
     let out = std::process::Command::new(exe)
@@ -192,7 +192,7 @@ fn the_switch_pins_the_handle_back_onto_the_registered_kernel() {
 
 /// The child of [`the_switch_pins_the_handle_back_onto_the_registered_kernel`]: the upgrade switched off before this
 /// process builds its device, the handle runs the kernel the model registered and no bucket of the ladder.
-#[test]
+#[brain_testutil::test]
 #[ignore = "changes a process-wide switch: run in its own process by the_switch_pins_the_handle_back_onto_the_registered_kernel"]
 fn with_the_upgrade_off_the_handle_keeps_the_registered_kernel() {
     gpu_core::set_kernel_upgrade(false);

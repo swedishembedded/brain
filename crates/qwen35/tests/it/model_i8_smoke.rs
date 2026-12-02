@@ -94,7 +94,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// both mixer types and a multi-chunk GDN sequence - this file's module doc
 /// asserts these rather than trusting them, in case a config field is
 /// misremembered.
-#[test]
+#[brain_testutil::test]
 fn tiny_i8_cfg_clears_the_int8_scale_group_bar() {
     let cfg = tiny_i8();
     let g = model::int8::GROUP as u32;
@@ -155,7 +155,7 @@ fn run_parity(gpu_fp32: Gpu, gpu_i8: Gpu) -> (f64, f64) {
 /// whose Vulkan backend genuinely supports int8 DP4A, so every one of the 12
 /// per-layer mixer/MLP linears is a REAL `Weight::I8`, not a silent fp32
 /// demotion).
-#[test]
+#[brain_testutil::test]
 fn int8_forward_tracks_fp32_within_quant_tolerance_default_backend() {
     let (cos, rel) = run_parity(Gpu::new(pipelines()), Gpu::new(pipelines()));
     eprintln!("qwen35 int8 vs fp32 (tiny_i8, default backend): cosine={cos:.9} rel_l2={rel:.9}");
@@ -180,7 +180,7 @@ fn int8_forward_tracks_fp32_within_quant_tolerance_default_backend() {
 /// this init (its branches are small against the residual stream, so even a
 /// real int8 build lands close to fp32, knowledge #456): the demotion itself
 /// is asserted on the weights' dtypes.
-#[test]
+#[brain_testutil::test]
 fn int8_forward_matches_fp32_almost_exactly_on_cpu_backend_full_demotion() {
     let cfg = tiny_i8();
     let i8 = Qwen35::new_on_i8(Gpu::new_cpu(pipelines()), cfg.clone(), 1, cfg.block_size, &init_weights(&cfg, 7));
@@ -201,7 +201,7 @@ fn int8_forward_matches_fp32_almost_exactly_on_cpu_backend_full_demotion() {
 /// layer, both mixer types) = 15 + 4 + 12 = 31, plus the embedding table and
 /// the untied head, which a sub-fp32 inference build holds as 16-bit device
 /// weights rather than store tensors.
-#[test]
+#[brain_testutil::test]
 fn int8_model_excludes_quantized_names_from_the_fp32_param_store() {
     let cfg = tiny_i8();
     let b = 1;
@@ -251,7 +251,7 @@ fn int8_model_excludes_quantized_names_from_the_fp32_param_store() {
 /// (finite outputs, no panic) rather than folding this into the main
 /// parity test, since the MTP-int8 interaction is a distinct concern worth
 /// naming on its own.
-#[test]
+#[brain_testutil::test]
 fn int8_forward_covers_the_mtp_head_when_mtp_is_enabled() {
     let cfg = Qwen35Config { mtp: true, ..tiny_i8() };
     let b = 1;

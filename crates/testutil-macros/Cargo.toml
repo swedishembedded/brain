@@ -1,0 +1,14 @@
+[package]
+name = "brain-testutil-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+description = "The #[brain_testutil::test] attribute: registers a test function with brain's test harness, a test binary that takes the device and test inputs as arguments."
+
+[lib]
+name = "brain_testutil_macros"
+path = "src/lib.rs"
+proc-macro = true

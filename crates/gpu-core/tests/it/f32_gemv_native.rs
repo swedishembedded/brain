@@ -100,7 +100,7 @@ fn run(gpu: &Gpu, m: u32, k: u32, n: u32, lead: [u64; 3]) -> (Vec<u32>, Vec<u32>
 
 /// The redirect fires for the decode regime and nowhere else. Without this the identity test below would pass
 /// trivially on a handle that never left the WGSL tier.
-#[test]
+#[brain_testutil::test]
 fn the_native_kernel_is_selected_exactly_for_the_shapes_it_serves() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -121,7 +121,7 @@ fn the_native_kernel_is_selected_exactly_for_the_shapes_it_serves() {
 }
 
 /// Byte-identical to the WGSL tier over tails, ragged `n`, every row count and windows at and inside a buffer's start.
-#[test]
+#[brain_testutil::test]
 fn the_native_kernel_is_byte_identical_to_the_wgsl_tier() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {

@@ -29,7 +29,7 @@ static N: AtomicUsize = AtomicUsize::new(0);
 /// held for each test's whole body.
 static DEVICE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[test]
+#[brain_testutil::test]
 fn building_and_dropping_devices_in_sequence_does_not_exhaust_the_driver() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -55,7 +55,7 @@ fn building_and_dropping_devices_in_sequence_does_not_exhaust_the_driver() {
 /// The same loop, but HOLDING every device alive. `capscale` builds one engine
 /// per grid point; if the answer differs from the sequential case, the fault is
 /// concurrently-live devices rather than churn.
-#[test]
+#[brain_testutil::test]
 #[ignore = "diagnostic, assertion-free: builds 12 live devices and only eprintln!s the count -- run by hand when investigating driver exhaustion, not in the default lane"]
 fn building_devices_while_holding_the_previous_ones_does_not_exhaust_the_driver() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -75,7 +75,7 @@ fn building_devices_while_holding_the_previous_ones_does_not_exhaust_the_driver(
 /// `model::train::fit` uses one - a device that did actual work has more
 /// driver state to unwind on the way out than one that only compiled a
 /// pipeline.
-#[test]
+#[brain_testutil::test]
 fn devices_that_did_real_work_can_still_be_rebuilt() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -116,7 +116,7 @@ fn devices_that_did_real_work_can_still_be_rebuilt() {
 /// This is the shape every "fresh device per forward call" model produces
 /// (ltxv's DiT opens one per denoise step, then one more for VAE decode), so
 /// it gates on placement, not just on arithmetic.
-#[test]
+#[brain_testutil::test]
 fn repeated_device_opens_keep_landing_on_the_physical_card() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {
@@ -157,7 +157,7 @@ fn repeated_device_opens_keep_landing_on_the_physical_card() {
 /// to, so the identical root cause surfaces as a hard
 /// `not found by the Vulkan ICD` error instead of a silent demotion - a
 /// different symptom from the wgpu path's, from one shared mistake.
-#[test]
+#[brain_testutil::test]
 fn repeated_native_vulkan_contexts_keep_finding_the_physical_card() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if brain_testutil::gpu_tests_skipped() {

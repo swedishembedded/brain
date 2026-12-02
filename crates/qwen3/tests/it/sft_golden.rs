@@ -232,7 +232,7 @@ fn earliest_divergence(stages: &[Stage]) -> Option<String> {
 
 /// The trainer's step on the golden records matches the independent reference at every stage: the forward's
 /// log-probabilities, the masked loss (7 supervised tokens of 13, padding excluded) and every gradient.
-#[test]
+#[brain_testutil::test]
 fn the_masked_cross_entropy_step_matches_the_independent_reference() {
     let fx = fixture();
     let (x, y) = trainer_batch(&fx.records, fx.config.block);
@@ -254,7 +254,7 @@ fn assert_killed(what: &str, fx: &Fixture, x: &[u32], y: &[u32], denominator: Op
 }
 
 /// Mutant: labels shifted by one, so position `t` is trained on token `t + 2` (or on itself).
-#[test]
+#[brain_testutil::test]
 fn a_label_shifted_by_one_is_caught() {
     let fx = fixture();
     let (x, y) = trainer_batch(&fx.records, fx.config.block);
@@ -268,7 +268,7 @@ fn a_label_shifted_by_one_is_caught() {
 }
 
 /// Mutant: the prompt and tool tokens enter the loss (the supervision mask ignored).
-#[test]
+#[brain_testutil::test]
 fn prompt_and_tool_tokens_in_the_loss_are_caught() {
     let fx = fixture();
     let unmasked: Vec<Record> = fx.records.iter().map(|r| Record { ids: r.ids.clone(), supervised: (0..r.ids.len()).map(|j| j > 0).collect() }).collect();
@@ -282,7 +282,7 @@ fn prompt_and_tool_tokens_in_the_loss_are_caught() {
 }
 
 /// Mutant: padding counted, as a target (the pad id predicted) or in the denominator.
-#[test]
+#[brain_testutil::test]
 fn padding_in_the_loss_or_its_denominator_is_caught() {
     let fx = fixture();
     let (x, y) = trainer_batch(&fx.records, fx.config.block);
@@ -299,7 +299,7 @@ fn padding_in_the_loss_or_its_denominator_is_caught() {
 
 /// Mutant: the records packed into one row back to back, the second continuing the first's positions and attending
 /// to it, as packing without a record boundary does.
-#[test]
+#[brain_testutil::test]
 fn records_attending_across_a_boundary_are_caught() {
     let fx = fixture();
     let (x, y) = trainer_batch(&fx.records, fx.config.block);

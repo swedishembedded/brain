@@ -49,7 +49,7 @@ fn batch(cfg: &QwenConfig, b: u32, t: u32, seed: u32) -> (Vec<u32>, Vec<u32>) {
     (x, y)
 }
 
-#[test]
+#[brain_testutil::test]
 fn shard_forward_and_grad_parity() {
     if gpu_disabled() {
         return;
@@ -101,7 +101,7 @@ fn shard_forward_and_grad_parity() {
     eprintln!("worst grad rel {worst:.2e} ({worst_name})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn shard_overfit_reduces_loss() {
     if gpu_disabled() {
         return;

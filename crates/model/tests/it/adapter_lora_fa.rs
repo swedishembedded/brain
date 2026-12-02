@@ -11,7 +11,7 @@ use data::rng::{random_seed, Lcg};
 use model::adapter::{AdapterExecution, AdapterKind, AdapterOptimization, TargetHp, TargetSpec};
 use model::lora::{LoraPair, Pair};
 
-#[test]
+#[brain_testutil::test]
 fn lora_fa_leaves_a_bit_identical_while_b_moves() {
     let (out, inn, r) = (6, 5, 2);
     let spec = TargetSpec::whole(out, inn);
@@ -36,7 +36,7 @@ fn lora_fa_leaves_a_bit_identical_while_b_moves() {
     assert!(lp.pair().b.iter().any(|&x| x != 0.0), "B must have moved - otherwise this test is vacuous");
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic]
 fn a_frozen_pair_panics_if_something_calls_adam_a_directly() {
     // The structural backstop: freeze_a empties A's moments, so a caller
@@ -48,7 +48,7 @@ fn a_frozen_pair_panics_if_something_calls_adam_a_directly() {
     pair.adam_a(&[0.1; 2 * 3], 0.01, 1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn freezing_b_instead_would_be_permanently_dead_document_the_asymmetry() {
     // B = 0 at init (Pair::new's own contract) and freeze_a leaves B
     // trainable - so LoRA-FA's learnable subspace is exactly span(A) from

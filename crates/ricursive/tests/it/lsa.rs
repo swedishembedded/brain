@@ -66,7 +66,7 @@ fn sparse_engine(dir: &str, prefill_chunk: u32, prefix_slots: u32, ix: &Indexer)
 /// A budget that covers every key (every bucket picked, `top_k` past the context) reads what dense attention
 /// reads, so the engine must answer as the dense forward at every prefill chunk and decode step, across the closing
 /// of cluster blocks.
-#[test]
+#[brain_testutil::test]
 fn a_budget_past_the_context_equals_dense_through_prefill_chunks_and_decode() {
     let Some(dir) = tiny_dir() else { return };
     if !lsa_runs_here() {
@@ -96,7 +96,7 @@ fn a_budget_past_the_context_equals_dense_through_prefill_chunks_and_decode() {
 }
 
 /// A small budget reads fewer keys than dense attention would (the counters prove it), and so changes the answer.
-#[test]
+#[brain_testutil::test]
 fn a_small_budget_reads_fewer_keys_than_dense_attention() {
     let Some(dir) = tiny_dir() else { return };
     if !lsa_runs_here() {
@@ -120,7 +120,7 @@ fn a_small_budget_reads_fewer_keys_than_dense_attention() {
 
 /// With sparse attention on, a prompt that resumes from a cached prefix answers as the same prompt cold, and
 /// concurrent sequences at different positions decode as each alone.
-#[test]
+#[brain_testutil::test]
 fn prefix_reuse_and_batching_match_cold_and_alone_runs_with_sparse_attention() {
     let Some(dir) = tiny_dir() else { return };
     if !lsa_runs_here() {
@@ -184,7 +184,7 @@ fn prefix_reuse_and_batching_match_cold_and_alone_runs_with_sparse_attention() {
 
 /// What the engine refuses, on any backend: an indexer that covers a sliding layer, was built for other
 /// geometry or for rotated heads, or reads through a tree; an engine opened without the kernels.
-#[test]
+#[brain_testutil::test]
 fn an_indexer_the_engine_cannot_serve_is_refused_by_name() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -218,7 +218,7 @@ fn an_indexer_the_engine_cannot_serve_is_refused_by_name() {
 }
 
 /// The memory charge is the formula the attachment allocates by, and grows with the pool, not the sequence.
-#[test]
+#[brain_testutil::test]
 fn the_memory_charge_covers_projections_pages_and_scratch() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -237,7 +237,7 @@ fn the_memory_charge_covers_projections_pages_and_scratch() {
 /// Over a compact cache the sparse read decodes the packed rows as the dense read does: a budget that covers every key
 /// answers as the dense engine at the same KV tier, in prefill chunks and decode, with the index built from the
 /// dequantized keys. (int8 and fp8 pools carry per-row scales the sparse kernels read; bf16 is refused by name.)
-#[test]
+#[brain_testutil::test]
 fn a_full_budget_over_a_packed_kv_cache_equals_the_dense_read_of_the_same_cache() {
     let Some(dir) = tiny_dir() else { return };
     if !lsa_runs_here() {

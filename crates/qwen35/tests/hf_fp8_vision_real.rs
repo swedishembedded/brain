@@ -130,4 +130,4 @@ fn reads_a_picture(tier: Option<gpu_core::select::Dtype>, cosine: f64, rel_l2: f
     engine.release_table(&mut blocks);
 }
 
-gpu_core::card_tests!(fp8_release_reads_a_picture_as_the_reference_does, bf16_decoded_release_reads_a_picture_as_the_reference_does);
+brain_testutil::card_tests!(fp8_release_reads_a_picture_as_the_reference_does, bf16_decoded_release_reads_a_picture_as_the_reference_does);

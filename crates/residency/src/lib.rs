@@ -50,7 +50,6 @@ pub mod staged;
 pub mod supply;
 pub mod supervised;
 
-
 pub use activate::on_device;
 /// Where a device build inside [`on_device`] lands (a caller that must not run on the CPU by accident checks it).
 pub use gpu_core::{build_target, BuildTarget};
@@ -275,7 +274,3 @@ impl std::fmt::Display for InstanceKey {
         write!(f, "{}[{}]", self.model, self.config)
     }
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before the unit tests run.
-#[cfg(test)]
-brain_testutil::configure_test_binary!();

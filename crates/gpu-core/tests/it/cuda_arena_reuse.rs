@@ -22,7 +22,7 @@ const KERNELS: [(&str, &str); 1] = [("add2", kernels::ADD2)];
 const WORDS: u64 = 1 << 24;
 const READS: usize = 48;
 
-#[test]
+#[brain_testutil::test]
 fn a_reused_slot_is_not_written_before_the_previous_scopes_readers_finish() {
     let Ok(gpu) = Gpu::try_new_cuda(&KERNELS) else {
         brain_testutil::skip_unavailable("cuda_arena_reuse needs a CUDA device");

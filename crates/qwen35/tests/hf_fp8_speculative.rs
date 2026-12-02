@@ -189,7 +189,7 @@ fn one_mixed_verify_forward_over_bf16_pools_matches_a_prefill_round_and_a_verify
     one_mixed_verify_forward_matches_a_prefill_round_and_a_verify_step_at(GdnState::Bf16);
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     speculating_beside_arriving_prompts_gives_the_plain_tokens,
     speculating_over_bf16_state_pools_gives_the_plain_tokens,
     one_mixed_verify_forward_matches_a_prefill_round_and_a_verify_step,

@@ -97,7 +97,7 @@ fn assert_close(name: &str, got: &[f32], want: &[f64], tol: f64) {
 /// `matmul_dw_reg` (unsplit) and `matmul_dw_reg_tn` (dY pre-transposed) must
 /// both ACCUMULATE the exact weight gradient onto a non-zero prior — the
 /// parameter-gradient contract `blocks::grad` relies on.
-#[test]
+#[brain_testutil::test]
 fn dw_reg_and_tn_accumulate_the_exact_weight_gradient() {
     let g = gpu_core::testgpu::dev(PIPES);
     if skip(&g) {
@@ -132,7 +132,7 @@ fn dw_reg_and_tn_accumulate_the_exact_weight_gradient() {
 /// — together they must reproduce `matmul_dw_reg`'s accumulate exactly.
 /// `m` deliberately does not divide by the slice count, so the tail slice is
 /// ragged (the boundary a wrong slice bound silently corrupts).
-#[test]
+#[brain_testutil::test]
 fn dw_splitk_plus_reduce_matches_the_oracle_with_a_ragged_tail_slice() {
     let g = gpu_core::testgpu::dev(PIPES);
     if skip(&g) {
@@ -168,7 +168,7 @@ fn dw_splitk_plus_reduce_matches_the_oracle_with_a_ragged_tail_slice() {
 /// acc=0, exactly as `qwen3::serve::mm_into` composes them) against the f64
 /// oracle — with a ragged k tail, and a pre-filled output to prove the
 /// acc=0 reduce ASSIGNS rather than accumulating stale data.
-#[test]
+#[brain_testutil::test]
 fn fwd_splitk_plus_reduce_matches_the_oracle_and_assigns() {
     let g = gpu_core::testgpu::dev(PIPES);
     if skip(&g) {

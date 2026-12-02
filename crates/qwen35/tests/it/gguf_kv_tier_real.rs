@@ -125,7 +125,7 @@ struct Reference {
     floor: Stats,
 }
 
-#[test]
+#[brain_testutil::test]
 fn compact_kv_tiers_agree_with_the_f32_cache_on_real_prompts() {
     // Test-gating convention only - selects the real-checkpoint gate, it is
     // not a serving knob. The serving path finds its GGUFs in the model

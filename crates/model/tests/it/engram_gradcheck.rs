@@ -201,7 +201,7 @@ fn check(m: &EngramCheck) {
 }
 
 /// Every input of the gated write, a shut gate included.
-#[test]
+#[brain_testutil::test]
 fn the_gated_write_matches_finite_differences() {
     let m = EngramCheck::new(0xE6A1, false);
     m.loss();
@@ -219,7 +219,7 @@ fn the_gated_write_matches_finite_differences() {
 
 /// The memory path from the looked-up rows: the row gradient covers the touched rows only, each summed over every
 /// token and column that read it.
-#[test]
+#[brain_testutil::test]
 fn the_memory_path_from_the_touched_rows_matches_finite_differences() {
     check(&EngramCheck::new(0xE6A2, true));
 }

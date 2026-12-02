@@ -70,7 +70,7 @@ fn dquick_ref(x: f64) -> f64 {
     s + 1.702 * x * s * (1.0 - s)
 }
 
-#[test]
+#[brain_testutil::test]
 fn quick_gelu_bwd_matches_the_analytic_derivative() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let x: Vec<f32> = (-40..=40).map(|i| i as f32 / 10.0).collect(); // [-4, 4] step 0.1
@@ -87,7 +87,7 @@ fn quick_gelu_bwd_matches_the_analytic_derivative() {
 
 /// The gate: analytic `quick_gelu_bwd` vs central differences of the kernel's
 /// OWN forward (so any shared fp32 detail is common-mode and cancels).
-#[test]
+#[brain_testutil::test]
 fn quick_gelu_bwd_matches_finite_differences() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let mut st = Lcg::random();
@@ -120,7 +120,7 @@ fn quick_gelu_bwd_matches_finite_differences() {
 /// `dout` is genuinely applied (not ignored): scaling it scales `dx` linearly.
 /// A kernel that dropped the `dout` multiply would still pass the two tests
 /// above, which both pass `dout = 1`.
-#[test]
+#[brain_testutil::test]
 fn quick_gelu_bwd_applies_dout() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let x: Vec<f32> = (-8..=8).map(|i| i as f32 / 4.0).collect();
@@ -148,7 +148,7 @@ fn quick_gelu_bwd_applies_dout() {
 /// the mispairing at some points. This test measures which regime we are in and
 /// pins it, so a future "simplification" that reuses `gelu_erf_bwd` for
 /// `quick_gelu` is caught here rather than by a silently wrong training run.
-#[test]
+#[brain_testutil::test]
 fn quick_gelu_bwd_is_not_gelu_erf_bwd() {
     const ATOL: f32 = 4e-3;
     const RTOL: f32 = 8e-2;

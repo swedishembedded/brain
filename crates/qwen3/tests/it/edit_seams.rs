@@ -35,7 +35,7 @@ fn linear(x: &[f32], w: &[f32], out: usize) -> Vec<f32> {
 /// The MLP hidden state a capture reads at a layer is `silu(gate x) * up x` of
 /// the norm output it reads at the same layer: both come from that layer, not
 /// from whichever layer last wrote the shared buffers.
-#[test]
+#[brain_testutil::test]
 fn a_capture_reads_each_layers_own_inputs() {
     let m = build();
     let (d, ff) = (16usize, 32usize);
@@ -62,7 +62,7 @@ fn a_capture_reads_each_layers_own_inputs() {
 /// Overriding rows with their own values leaves the loss unchanged, and the
 /// gradient read back matches a central difference of the loss along a
 /// random direction.
-#[test]
+#[brain_testutil::test]
 fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
     let mut m = build();
     let trainable = m.param_names();
@@ -99,7 +99,7 @@ fn the_override_gradient_is_the_loss_gradient_of_the_rows() {
 /// In a batch the build trims (its rows carry no target past their first
 /// positions), the override still replaces exactly the named rows: their own
 /// values change nothing, other values change the loss.
-#[test]
+#[brain_testutil::test]
 fn the_override_holds_in_a_trimmed_batch() {
     // A block longer than the trim quantum (64 tokens), so a batch whose targets stop early is computed short.
     const T: usize = 192;

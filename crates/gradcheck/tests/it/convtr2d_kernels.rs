@@ -304,7 +304,7 @@ fn check(tag: &str, s: Shape, seed: u64) {
 
 /// Baseline: stride 1, no padding, no grouping. If this fails nothing else is
 /// worth reading.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_plain() {
     if skip() {
         return;
@@ -319,7 +319,7 @@ fn convtr2d_plain() {
 /// SAM 2's mask decoder shape: K=2, stride=2 — an exact 2x upsample with
 /// non-overlapping taps. Every output is hit by exactly one (kh,kw), so a
 /// divisibility bug in the inverted map shows up as whole rows of zeros.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_upsample2x() {
     if skip() {
         return;
@@ -332,7 +332,7 @@ fn convtr2d_upsample2x() {
 /// The classic "double the resolution" decoder config: K=3, stride=2, pad=1,
 /// output_padding=1 gives Ho == 2H exactly, and exercises overlapping taps, a
 /// cropped border and a padded tail in one shape.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_stride2_pad1_outpad1() {
     if skip() {
         return;
@@ -344,7 +344,7 @@ fn convtr2d_stride2_pad1_outpad1() {
 
 /// Grouping with a non-trivial dilation, and deliberately Cin != Cout so the
 /// `[Cin, Cout/G, K, K]` weight layout cannot be confused with `[Cout, Cin/G, K, K]`.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_grouped_dilated() {
     if skip() {
         return;
@@ -357,7 +357,7 @@ fn convtr2d_grouped_dilated() {
 }
 
 /// Depthwise transposed conv: G == Cin == Cout, so w is [C, 1, K, K].
-#[test]
+#[brain_testutil::test]
 fn convtr2d_depthwise() {
     if skip() {
         return;
@@ -372,7 +372,7 @@ fn convtr2d_depthwise() {
 /// A wrong group index still produces plausible numbers, so check it
 /// structurally: zeroing input channel `ci` may change only the output channels
 /// of `ci`'s own group, and must change all of them.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_group_isolation() {
     if skip() {
         return;
@@ -413,7 +413,7 @@ fn convtr2d_group_isolation() {
 /// `submit`'s clear list. Dispatch it twice into the same buffer with a single
 /// clear: the result must be exactly 2x the single-dispatch value. A `dw[i] = acc`
 /// terminal write passes every other test in this file and fails only this one.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_dw_accumulates() {
     if skip() {
         return;
@@ -457,7 +457,7 @@ fn convtr2d_dw_accumulates() {
 ///      index math would shift everything);
 ///   b) the extra band is genuinely populated, so this test cannot be satisfied
 ///      by a kernel that zero-fills it.
-#[test]
+#[brain_testutil::test]
 fn convtr2d_out_pad_extends_without_moving() {
     if skip() {
         return;

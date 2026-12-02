@@ -334,7 +334,7 @@ fn check(tag: &str, s: Shape, seed: u64) {
 ///     y0 = x0*w2 + b,  y1 = x0*w1 + x1*w2 + b,  y2 = x0*w0 + x1*w1 + x2*w2 + b.
 /// `y0` is where the causal convention is visible as arithmetic: it sees only
 /// the past, and the two taps that would reach forward land on the pad.
-#[test]
+#[brain_testutil::test]
 fn conv3d_hand_computed_causal_line() {
     if skip() {
         return;
@@ -376,7 +376,7 @@ fn conv3d_hand_computed_causal_line() {
 /// Wan's `ResidualBlock` shape: `CausalConv3d(c_in, c_out, 3, padding=1)`, i.e.
 /// a genuine (3,3,3) kernel with pt = 2*1 = 2 and symmetric spatial pad 1. The
 /// output volume must match the input volume exactly.
-#[test]
+#[brain_testutil::test]
 fn conv3d_causal_3x3x3() {
     if skip() {
         return;
@@ -406,7 +406,7 @@ fn conv3d_causal_3x3x3() {
 /// `CausalConv3d(dim, dim*2, (3,1,1), padding=(1,0,0))` - the temporal-only conv
 /// the VAE's `upsample3d` uses. Per-axis kernel extents, so a kernel that
 /// assumed a cubic K would index `wt` wrongly here.
-#[test]
+#[brain_testutil::test]
 fn conv3d_temporal_only_3x1x1() {
     if skip() {
         return;
@@ -436,7 +436,7 @@ fn conv3d_temporal_only_3x1x1() {
 /// `CausalConv3d(dim, dim, (3,1,1), stride=(2,1,1))` - the VAE's temporal
 /// downsample. Per-axis stride with the spatial axes left at 1, and pt = 0
 /// (upstream leaves `padding` at its default here), so To shrinks.
-#[test]
+#[brain_testutil::test]
 fn conv3d_temporal_stride2() {
     if skip() {
         return;
@@ -466,7 +466,7 @@ fn conv3d_temporal_stride2() {
 /// Stride 2 in time *with* a causal low pad, which is where `_dx`'s
 /// divisibility test earns its keep: only every second input frame is reachable
 /// from any output frame, and the offset of that lattice is set by `pt`.
-#[test]
+#[brain_testutil::test]
 fn conv3d_temporal_stride2_padded() {
     if skip() {
         return;
@@ -496,7 +496,7 @@ fn conv3d_temporal_stride2_padded() {
 /// Grouping, with Cin != Cout so that a `[Cout, Cin/G, KT, KH, KW]` weight
 /// cannot be confused with any other reading, plus spatial stride 2 to exercise
 /// all three strides at once.
-#[test]
+#[brain_testutil::test]
 fn conv3d_grouped_strided() {
     if skip() {
         return;
@@ -528,7 +528,7 @@ fn conv3d_grouped_strided() {
 /// Depthwise: G == Cin == Cout, so the weight is `[C, 1, KT, KH, KW]`. Overlaps
 /// `dwconv3d`'s job on purpose - the two must agree on what a per-channel 3D
 /// conv means, and this is the cheap half of that.
-#[test]
+#[brain_testutil::test]
 fn conv3d_depthwise() {
     if skip() {
         return;
@@ -571,7 +571,7 @@ fn conv3d_depthwise() {
 /// Bit-identical, not merely close: the forward is a deterministic sum in a
 /// fixed order, so an output frame that genuinely does not read frame `tf`
 /// re-computes to the same bits regardless of what `tf` holds.
-#[test]
+#[brain_testutil::test]
 fn conv3d_forward_never_reads_the_future() {
     if skip() {
         return;
@@ -648,7 +648,7 @@ fn conv3d_forward_never_reads_the_future() {
 /// `tf-2` is the receptive field. `_dx` inverts the index map independently of
 /// the forward, so a symmetric pad there would leak the future into training
 /// while the forward stayed correct - a bug no forward parity test can see.
-#[test]
+#[brain_testutil::test]
 fn conv3d_dx_never_reaches_the_future() {
     if skip() {
         return;
@@ -718,7 +718,7 @@ fn conv3d_dx_never_reaches_the_future() {
 /// A wrong group index still produces plausible numbers, so check it
 /// structurally: zeroing input channel `ci` may change only the output channels
 /// of `ci`'s own group, and must change all of them.
-#[test]
+#[brain_testutil::test]
 fn conv3d_group_isolation() {
     if skip() {
         return;
@@ -781,7 +781,7 @@ fn conv3d_group_isolation() {
 /// `submit`'s clear list. Dispatch it twice into the same buffer with a single
 /// clear: the result must be exactly 2x the single-dispatch value. A `dw[i] = acc`
 /// terminal write passes every other test in this file and fails only this one.
-#[test]
+#[brain_testutil::test]
 fn conv3d_dw_accumulates() {
     if skip() {
         return;

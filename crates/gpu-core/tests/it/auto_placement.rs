@@ -33,7 +33,7 @@ impl Placer for Fixed {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_placer_answers_only_when_the_user_expressed_no_preference() {
     let n = devices::gpus().len();
     if n < 2 {
@@ -79,7 +79,7 @@ fn a_placer_answers_only_when_the_user_expressed_no_preference() {
 
 /// With no card at all the seam is inert: no placer call, no panic, and the
 /// backend's own default still applies.
-#[test]
+#[brain_testutil::test]
 fn a_gpu_less_box_is_unaffected() {
     if !devices::gpus().is_empty() {
         return;

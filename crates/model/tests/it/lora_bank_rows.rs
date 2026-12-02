@@ -261,7 +261,7 @@ fn mixed_adapters(k: usize, n: usize) -> Vec<Adapter> {
 
 const N: u32 = LORA_SLOT_NONE;
 
-#[test]
+#[brain_testutil::test]
 fn a_prefill_batch_of_mixed_unsorted_slots_matches_each_row_run_alone() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (k, n) = (256, 192);
@@ -277,7 +277,7 @@ fn a_prefill_batch_of_mixed_unsorted_slots_matches_each_row_run_alone() {
     assert!(check(&g, &p, &ads, &x, &base) > 10, "the window must hold many corrected rows");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decode_row_matches_the_solo_path_for_every_slot_including_none() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (k, n) = (512, 384);
@@ -291,7 +291,7 @@ fn a_decode_row_matches_the_solo_path_for_every_slot_including_none() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decode_batch_with_a_different_adapter_per_row_matches_the_solo_path() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (k, n) = (512, 384);
@@ -303,7 +303,7 @@ fn a_decode_batch_with_a_different_adapter_per_row_matches_the_solo_path() {
     assert_eq!(check(&g, &p, &ads, &x, &base), 6);
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_row_none_leaves_the_output_untouched() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (k, n) = (128, 64);
@@ -323,7 +323,7 @@ fn every_row_none_leaves_the_output_untouched() {
     assert!(bits_equal(&g.read(&outb, 5 * n), &base));
 }
 
-#[test]
+#[brain_testutil::test]
 fn on_an_int8_base_the_correction_arrives_whole_and_none_rows_are_the_plain_int8_output() {
     if !gpu_core::testgpu::dev(PIPES).caps().workgroup_reductions {
         brain_testutil::skip_unavailable("int8 DP4A needs a GPU backend, current is the CPU backend");
@@ -409,7 +409,7 @@ fn variants(g: &Gpu) -> Vec<KernelVariant> {
 /// The row-tiled pair against the solo oracle on the shapes that decide it: a tile whose rows
 /// share a slot (a rollout group), tiles of mixed slots, a ragged last tile, NONE and
 /// out-of-range slots inside a tile, ranks below `r_max`, and a window inside a larger batch.
-#[test]
+#[brain_testutil::test]
 fn every_variant_matches_each_row_run_alone_on_uniform_mixed_and_ragged_tiles() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (k, n) = (512, 192);
@@ -436,7 +436,7 @@ fn every_variant_matches_each_row_run_alone_on_uniform_mixed_and_ragged_tiles() 
 /// slot's `A` blocks stacked along the rank axis, its `Bt` blocks end to end, the rank word
 /// carrying the width and the adapter's rank. Every variant must give each row of each site
 /// the solo path's correction and leave the bits of rows without one.
-#[test]
+#[brain_testutil::test]
 fn every_variant_corrects_a_group_of_linears_as_each_site_run_alone() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (k, r_max) = (384usize, 16usize);
@@ -510,7 +510,7 @@ fn every_variant_corrects_a_group_of_linears_as_each_site_run_alone() {
 /// 6144 -> 5120 and a 17408 -> 5120 linear, rank 32): each variant's device time per call over rows
 /// 8/32/64 with every row on one slot and with rows over four slots. Prints a table; it asserts
 /// nothing, so it only runs when asked (`cargo test ... -- --ignored lora_bank_kernels_cost`).
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement, run on a GPU"]
 fn lora_bank_kernels_cost_at_27b_shapes() {
     let g = gpu_core::testgpu::dev(PIPES);
@@ -562,7 +562,7 @@ fn lora_bank_kernels_cost_at_27b_shapes() {
 
 /// One row-tiled projection over interleaved slots at the 27B's `down` shape, for a profiler to
 /// attach to (`ncu --kernel-name regex:lora_xa_rows_tiled`); asserts nothing.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a profiler target, run on a GPU"]
 fn lora_bank_row_tiled_projection_over_interleaved_slots_for_a_profiler() {
     let g = gpu_core::testgpu::dev(PIPES);

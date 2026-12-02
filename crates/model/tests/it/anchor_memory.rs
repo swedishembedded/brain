@@ -75,7 +75,7 @@ fn run_select(g: &Gpu, k: &AnchorMemoryKernels, s: &AnchorMemoryShape, scores: &
     decode_refs(&g.read(&refs, s.refs_len() as usize))
 }
 
-#[test]
+#[brain_testutil::test]
 fn selection_matches_the_definition_with_ties_eviction_and_empty_slots() {
     let (g, k) = dev();
     let mut r = Lcg::new(random_seed());
@@ -92,7 +92,7 @@ fn selection_matches_the_definition_with_ties_eviction_and_empty_slots() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn equal_scores_keep_the_earliest_positions() {
     let (g, k) = dev();
     let s = shape(1, 24, 2, 2, 2, 5, 4);
@@ -140,7 +140,7 @@ fn upload_refs(g: &Gpu, refs: &[i64]) -> DeviceBuffer {
     buf
 }
 
-#[test]
+#[brain_testutil::test]
 fn indexed_read_with_sink_matches_the_host_reference() {
     let (g, k) = dev();
     let mut r = Lcg::new(random_seed());
@@ -213,7 +213,7 @@ fn host_read_bwd(q: &[f32], key: &[f32], value: &[f32], refs: &[i64], d_read: &[
     (dq, dk, dv)
 }
 
-#[test]
+#[brain_testutil::test]
 fn read_backward_gathers_the_same_gradients_a_scatter_would() {
     let (g, k) = dev();
     let mut r = Lcg::new(random_seed());
@@ -272,7 +272,7 @@ fn unpack_bf16(words: &[f32]) -> Vec<f32> {
 
 /// A decode token by token against a bank of either storage tier: the records the bank keeps are the bf16 roundings of
 /// the f32 ones, so with the inputs already rounded the bf16 bank must read exactly what the sequence form reads.
-#[test]
+#[brain_testutil::test]
 fn the_state_form_selects_and_reads_exactly_as_the_sequence_form() {
     for (tier, hd) in [(KvTier::F32, 6u32), (KvTier::BF16, 6), (KvTier::F32, 8), (KvTier::BF16, 8)] {
         state_form(tier, hd);
@@ -340,7 +340,7 @@ fn state_form(tier: KvTier, hd: u32) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn resetting_a_slot_clears_its_bank_and_leaves_the_others_alone() {
     let (g, k) = dev();
     let (t, groups, heads, hd, cap, chunk) = (12u32, 2u32, 2u32, 4u32, 3u32, 4u32);
@@ -378,7 +378,7 @@ fn resetting_a_slot_clears_its_bank_and_leaves_the_others_alone() {
 /// evaluation of the definition: softmax over the live slots' scaled dot products plus a zero sink, then the weighted
 /// values. Shapes cross the split width (32 slots) ragged, with empty slots, several sequences in shuffled pool rows
 /// and a group of four heads.
-#[test]
+#[brain_testutil::test]
 fn the_pooled_read_matches_the_definition_across_split_widths() {
     let (g, k) = dev();
     let mut r = Lcg::new(random_seed());

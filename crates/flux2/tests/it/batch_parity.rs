@@ -84,7 +84,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 
 /// Batch of 3 (differing latents, prompts AND timesteps) == 3 single forwards,
 /// bit for bit.
-#[test]
+#[brain_testutil::test]
 fn batched_forward_is_bit_identical_to_single_forwards() {
     let cfg = tiny_cfg();
     let ts = tiny_tensors(&cfg);
@@ -120,7 +120,7 @@ fn batched_forward_is_bit_identical_to_single_forwards() {
 
 /// A batch of ONE must still be exactly the unbatched forward — the latency
 /// path shares this code and must not move.
-#[test]
+#[brain_testutil::test]
 fn batch_of_one_equals_the_unbatched_forward() {
     let cfg = tiny_cfg();
     let ts = tiny_tensors(&cfg);
@@ -142,7 +142,7 @@ fn batch_of_one_equals_the_unbatched_forward() {
 /// Same-timestep batching (the common continuous-batching case, where the
 /// modulation is deduplicated on the host) is bit-identical too — the dedup
 /// must not change which vector a sample reads.
-#[test]
+#[brain_testutil::test]
 fn shared_timestep_batch_is_bit_identical() {
     let cfg = tiny_cfg();
     let ts = tiny_tensors(&cfg);
@@ -177,7 +177,7 @@ fn shared_timestep_batch_is_bit_identical() {
 /// packed rows: outside it the selector may serve a row count with a
 /// dequantize-in-register candidate whose float accumulation is tuned per row
 /// count (CUDA), which moves the bits with the batch size by design.
-#[test]
+#[brain_testutil::test]
 fn int8_batched_forward_is_bit_identical() {
     let gpu = gpu_core::testgpu::dev(&flux2::KERNELS);
     // int8 additionally needs the JOINT token count to be a multiple of 64

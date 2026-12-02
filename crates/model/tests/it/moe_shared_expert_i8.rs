@@ -58,7 +58,7 @@ fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
 /// exists to validate before real weights, verified standalone against a
 /// host-computed oracle first, the same precedent already established for
 /// this component's fp32 primitive).
-#[test]
+#[brain_testutil::test]
 fn shared_expert_i8_matches_fp32_within_quant_tolerance() {
     let g = gpu_core::testgpu::dev(PIPES);
     if crate::barrier_kernels::unavailable(&g, "matmul_i8_dyn") {
@@ -149,7 +149,7 @@ fn shared_expert_i8_matches_fp32_within_quant_tolerance() {
 /// `shared_gate_w: None` — the unweighted architecture (matches
 /// `shared_expert_fwd`'s own second test) — no current caller needs this
 /// int8 shape yet, but the code path exists and must not silently diverge.
-#[test]
+#[brain_testutil::test]
 fn shared_expert_i8_unweighted_matches_fp32_within_quant_tolerance() {
     let g = gpu_core::testgpu::dev(PIPES);
     if crate::barrier_kernels::unavailable(&g, "matmul_i8_dyn") {

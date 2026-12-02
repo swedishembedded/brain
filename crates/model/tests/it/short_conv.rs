@@ -163,7 +163,7 @@ fn matrix(rng: &mut Lcg) -> Vec<Case> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_matches_the_oracle_over_every_option() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
@@ -177,7 +177,7 @@ fn forward_matches_the_oracle_over_every_option() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn backward_matches_finite_differences_of_the_oracle() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
@@ -215,7 +215,7 @@ fn backward_matches_finite_differences_of_the_oracle() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn stepping_token_by_token_equals_the_whole_block() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
@@ -245,7 +245,7 @@ fn stepping_token_by_token_equals_the_whole_block() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_chunked_prefill_over_the_carried_state_equals_the_unchunked_forward() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
@@ -275,7 +275,7 @@ fn a_chunked_prefill_over_the_carried_state_equals_the_unchunked_forward() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn packed_documents_and_blocks_never_see_each_other() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
@@ -303,7 +303,7 @@ fn packed_documents_and_blocks_never_see_each_other() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_static_family_equals_the_existing_static_step_when_no_option_is_on() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
@@ -344,7 +344,7 @@ fn run_with_grads(g: &Gpu, ids: &ShortConvIds, shape: &ShortConvShape, x: &[f32]
 /// A packed row of documents (dynamic taps, residual and scale, segments on) computes each document exactly as the
 /// document alone: its rows of `y`, `dx` and `d_dyn` bit for bit (the same taps in the same order), and `d_base`
 /// the sum of the documents' own.
-#[test]
+#[brain_testutil::test]
 fn a_packed_row_convolves_each_document_as_it_convolves_alone() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);

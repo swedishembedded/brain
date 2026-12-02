@@ -10,7 +10,7 @@
 //! through the persistent [`wan::BlockDev`] engine, wrapped by the host
 //! patch embedding, text MLP, timestep path, modulated head and flow-matching
 //! loss. Runs on the CPU backend by default and on the real GPU with
-//! `BRAIN_TEST_DEVICE=gpu`.
+//! `-- --device gpu`.
 
 use wan::modelgrad::{self, grad_views, grads, init_model, make_flow_batch, params_mut, Batch, Cfg};
 use wan::train::DeviceTrainer;
@@ -42,7 +42,7 @@ fn batches(cfg: &Cfg) -> (Batch<f64>, Batch<f32>) {
     )
 }
 
-#[test]
+#[brain_testutil::test]
 fn device_grads_match_the_gradchecked_host_reference() {
     let cfg = Cfg::tiny();
     let w64 = init_model::<f64>(&cfg, 0x9911);
@@ -74,7 +74,7 @@ fn device_grads_match_the_gradchecked_host_reference() {
     assert!(worst < 1e-4, "device grad rel_l2 {worst:.3e} too high ({worst_name})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_trainer_overfits_one_batch() {
     let cfg = Cfg::tiny();
     let mut w = init_model::<f32>(&cfg, 0x4242);
@@ -117,7 +117,7 @@ fn the_device_trainer_overfits_one_batch() {
 
 /// A device step and a host step must move the loss the same way from the same
 /// start - the property a trainer swap has to preserve.
-#[test]
+#[brain_testutil::test]
 fn a_device_step_and_a_host_step_agree_on_the_loss_trajectory() {
     let cfg = Cfg::tiny();
     let w0 = init_model::<f32>(&cfg, 0x1357);
@@ -153,7 +153,7 @@ fn sgd(w: &mut wan::modelgrad::ModelWeights<f32>, g: &wan::modelgrad::ModelGrads
 /// whether a LoRA run is minutes or hours. Synthetic weights, so it needs no
 /// checkpoint; opt in with `BRAIN_WAN_DEV_BENCH=1` (it allocates ~5.6 GB of
 /// host weights and runs one host step, which is slow by construction).
-#[test]
+#[brain_testutil::test]
 fn device_and_host_step_wall_clock_at_the_real_topology() {
     if std::env::var("BRAIN_WAN_DEV_BENCH").as_deref() != Ok("1") {
         brain_testutil::skip_unavailable("set BRAIN_WAN_DEV_BENCH=1 for the full-scale device/host step timing");

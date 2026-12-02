@@ -153,7 +153,7 @@ fn every_fault(device: bool) {
     std::fs::remove_dir_all(&data).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_job_that_loses_a_rank_inside_a_step_restarts_from_its_last_commit() {
     every_fault(false);
 }
@@ -161,7 +161,7 @@ fn a_parameter_sharded_job_that_loses_a_rank_inside_a_step_restarts_from_its_las
 /// The same over NCCL, each rank's slices on its own card: a lost peer aborts the communicator on the survivor (its
 /// async error, or the op deadline the watchdog bounds every enqueued collective with). Needs the CUDA backend
 /// selected, two cards and NCCL; skips by name without them.
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_job_on_the_cards_survives_the_same_faults() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;
@@ -183,7 +183,7 @@ fn a_parameter_sharded_job_on_the_cards_survives_the_same_faults() {
 }
 
 /// One rank of the job in `--dir`, with an optional `--fault` armed for [`FAULT_STEP`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the fault-injection test"]
 fn rank_process() {
     let Some(args) = RankArgs::from_env() else { return };

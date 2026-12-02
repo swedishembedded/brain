@@ -50,7 +50,7 @@ impl Env for Idle {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_decision_pipeline_draws_its_seed_and_reports_it() {
     let dir = encoder("seed-decision");
     let load = |seed: Option<u64>| {
@@ -74,7 +74,7 @@ fn an_unseeded_decision_pipeline_draws_its_seed_and_reports_it() {
     assert_eq!(flow.train_report().and_then(|r| r.seed), Some(named));
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_conversion_pipeline_draws_its_seed() {
     let dir = encoder("seed-conversion");
     let load = || ConversionPipeline::builder(path(&dir)).load().expect("load").seed_used();
@@ -84,7 +84,7 @@ fn an_unseeded_conversion_pipeline_draws_its_seed() {
     assert_ne!(ConversionSpec::default().seed, ConversionSpec::default().seed);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_rlcd_pipeline_draws_its_seed() {
     let dir = encoder("seed-rlcd");
     let load = || RlcdPipeline::builder(path(&dir)).load().expect("load").seed_used();
@@ -94,7 +94,7 @@ fn an_unseeded_rlcd_pipeline_draws_its_seed() {
     assert_ne!(RlcdSpec::default().seed, RlcdSpec::default().seed);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_control_pipeline_draws_its_seed() {
     let dir = encoder("seed-control");
     let load = || ControlPipeline::builder(path(&dir), Idle).load().expect("load").seed_used();
@@ -104,7 +104,7 @@ fn an_unseeded_control_pipeline_draws_its_seed() {
     assert_ne!(ControlSpec::default().seed, ControlSpec::default().seed);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decide_run_draws_the_seeds_it_was_not_given() {
     let (a, b) = (TrainRun::new("d", "base", "out"), TrainRun::new("d", "base", "out"));
     assert_ne!(a.seed, b.seed);
@@ -145,7 +145,7 @@ fn rollout_worlds(dir: &Scratch, run_seed: u64) -> (Vec<u64>, u64) {
     (seen, base)
 }
 
-#[test]
+#[brain_testutil::test]
 fn control_training_worlds_follow_the_run_seed_and_stay_off_the_fixed_blocks() {
     let dir = encoder("seed-control-worlds");
     let (a, base_a) = rollout_worlds(&dir, 11);

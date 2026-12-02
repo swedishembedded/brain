@@ -122,7 +122,7 @@ fn an_encoder_lowers_only_the_convs_the_native_kernel_does_not_serve() {
     compare("encode", &got, &want);
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     a_decoder_takes_the_native_conv_and_matches_the_reference,
     an_encoder_lowers_only_the_convs_the_native_kernel_does_not_serve,
 );

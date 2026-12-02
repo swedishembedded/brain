@@ -141,7 +141,7 @@ fn dev() -> Gpu {
 // 1. The partition is an exact permutation
 // ---------------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn window_plan_partitions_every_row_once() {
     // The (4,4,4,4,2,2) row is the trap: every window is 2x2, i.e. equal
     // LENGTH, but none is win_h x win_w - `is_uniform` must still say false or
@@ -183,7 +183,7 @@ fn window_plan_partitions_every_row_once() {
 /// SAM-1/ViTDet's zero-pad partition (`WindowPlan::padded`), covering all six
 /// properties its contract promises. Host-only: a plan is a permutation, and
 /// nothing here needs a device.
-#[test]
+#[brain_testutil::test]
 fn padded_window_plan_is_uniform_and_covers_every_real_row() {
     // (a) exact division, (b) pad on one axis only (each way), (c) pad on both.
     for (gh, gw, wh, ww) in [(8u32, 8u32, 4u32, 4u32), (7, 8, 4, 4), (8, 5, 4, 4), (7, 5, 4, 4), (14, 14, 14, 14), (13, 3, 4, 2)] {
@@ -235,7 +235,7 @@ fn padded_window_plan_is_uniform_and_covers_every_real_row() {
 
 /// (a), stated as an equality rather than as properties: when the grid already
 /// divides evenly, padding is a NO-OP and the plan is `WindowPlan::new`'s.
-#[test]
+#[brain_testutil::test]
 fn padded_window_plan_equals_plain_plan_on_an_exact_grid() {
     for (gh, gw, wh, ww) in [(8u32, 8u32, 4u32, 4u32), (12, 4, 4, 2), (14, 14, 14, 14)] {
         let plain = WindowPlan::new(gh, gw, wh, ww);
@@ -250,7 +250,7 @@ fn padded_window_plan_equals_plain_plan_on_an_exact_grid() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn partition_then_reverse_is_bit_exact() {
     let g = dev();
     let ids = perm_ids();
@@ -280,7 +280,7 @@ fn partition_then_reverse_is_bit_exact() {
 /// extra zeroed scratch row into every pad slot, and the reverse really does
 /// drop the pad without a mask. This is the wiring `WindowPlan::padded`'s doc
 /// promises (`rows+1` rows in, `win_rows` rows of window-major buffer out).
-#[test]
+#[brain_testutil::test]
 fn padded_partition_gathers_the_sentinel_row_and_reverse_drops_it() {
     let g = dev();
     let ids = perm_ids();
@@ -371,7 +371,7 @@ impl Blk {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn windowed_block_equals_per_window_block() {
     let g = dev();
     let k = fwd_ids();
@@ -445,7 +445,7 @@ fn windowed_block_equals_per_window_block() {
 /// Correctness oracle: the unchunked `vit_block_fwd` over the SAME ragged
 /// spans, which binds `probs` once at offset 0 and therefore never had the
 /// problem.
-#[test]
+#[brain_testutil::test]
 fn shifted_window_cached_block_matches_unchunked() {
     let g = dev();
     let k = fwd_ids();
@@ -507,7 +507,7 @@ fn shifted_window_cached_block_matches_unchunked() {
 // 3. q_pool forward == host max-pool of the q region
 // ---------------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn q_pool_matches_host_maxpool() {
     let g = dev();
     let ids = qpool_ids();
@@ -559,7 +559,7 @@ fn q_pool_matches_host_maxpool() {
 /// `q_pool_fwd` + `cross_q_fwd` on a 2-window 8x4 grid; loss = <ctx, wloss>.
 /// Central finite differences over the fused qkv exercise all three of dq (via
 /// the max-pool adjoint and the row scatter), dk and dv.
-#[test]
+#[brain_testutil::test]
 fn pooled_attention_gradcheck() {
     let g = dev();
     let sh = VitShape { dim: 16, heads: 2, mlp: 32, eps: 1e-5 };
@@ -694,7 +694,7 @@ fn time_steps(g: &Gpu, probe: &DeviceBuffer, steps: &[gpu_core::Step], iters: u3
     t0.elapsed().as_secs_f64() * 1e3 / iters as f64
 }
 
-#[test]
+#[brain_testutil::test]
 fn measure_gather_vs_windowed_attention() {
     let g = dev();
     let ids = perm_ids();
@@ -763,7 +763,7 @@ fn measure_gather_vs_windowed_attention() {
 
 /// A permutation-only sanity check that `gather_rows` and `scatter_rows` really
 /// are each other's inverse, which is what makes the backward free.
-#[test]
+#[brain_testutil::test]
 fn gather_and_scatter_are_inverse() {
     let g = dev();
     let ids = perm_ids();

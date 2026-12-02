@@ -51,7 +51,7 @@ fn max_diff(a: &[f32], b: &[f32]) -> f32 {
 
 /// The capture of a global layer is the layer's normed, unrotated queries and keys, as the step-1 forward computes
 /// them from the layer's input; a sliding layer is not captured.
-#[test]
+#[brain_testutil::test]
 fn the_capture_of_a_global_layer_is_its_normed_unrotated_queries_and_keys() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -80,7 +80,7 @@ fn the_capture_of_a_global_layer_is_its_normed_unrotated_queries_and_keys() {
 }
 
 /// Random, PCA and distilled indexers cover the global layers only.
-#[test]
+#[brain_testutil::test]
 fn random_pca_and_distilled_indexers_hold_none_for_the_sliding_layers() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -105,7 +105,7 @@ fn corpus(vocab: u32, seed0: u32, n: usize, len: usize) -> Vec<Vec<u32>> {
 
 /// Distilled on a handful of synthetic texts, the indexer keeps more of the model's attention than a random one at
 /// the same budget, on held-out texts.
-#[test]
+#[brain_testutil::test]
 fn a_distilled_indexer_keeps_more_attention_than_a_random_one_at_equal_budget() {
     let Some(dir) = tiny_dir() else { return };
     let (index_dim, top_p, top_k, train_docs, epochs, lr) = (8usize, 3usize, 6usize, 24usize, 10usize, 5e-3f32);
@@ -137,7 +137,7 @@ fn lsa_runs_here() -> bool {
 
 /// With the distilled indexer attached, the model's next-token loss stays close to dense (the gap to the random
 /// indexer's is printed).
-#[test]
+#[brain_testutil::test]
 fn sparse_logits_with_a_distilled_indexer_stay_close_to_dense() {
     let Some(dir) = tiny_dir() else { return };
     if !lsa_runs_here() {
@@ -167,7 +167,7 @@ fn sparse_logits_with_a_distilled_indexer_stay_close_to_dense() {
 /// The real layers 0 and 4: capture works, and a PCA indexer for the global layer builds and round-trips through
 /// the artifact with RoPE base 0 and only that layer sparse. (Layer 4 of the checkpoint is layer 1 of the two-layer
 /// mapping.)
-#[test]
+#[brain_testutil::test]
 fn a_pca_indexer_for_the_real_global_layer_round_trips_through_the_artifact() {
     let checkpoint = brain_testutil::testdata("ricursive/ripple-65b-partial/layers-0-4.safetensors");
     let config = brain_testutil::testdata("ricursive/ripple-65b-partial/config.json");
@@ -219,7 +219,7 @@ fn a_pca_indexer_for_the_real_global_layer_round_trips_through_the_artifact() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_shared_opener_validates_a_directory_checkpoint_like_a_file() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);

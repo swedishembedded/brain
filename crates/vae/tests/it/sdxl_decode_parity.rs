@@ -59,7 +59,7 @@ fn psnr(a: &[f32], b: &[f32]) -> f64 {
     10.0 * (4.0f64 / mse).log10()
 }
 
-#[test]
+#[brain_testutil::test]
 fn sdxl_vae_decode_matches_diffusers() {
     let fixture = testdata("golden/vae/sdxl_vae_decode.safetensors");
     if !Path::new(&fixture).exists() {

@@ -23,7 +23,7 @@
 
 use gpu_core::devices;
 
-#[test]
+#[brain_testutil::test]
 fn cuda_uuid_matches_vulkan_device_uuid() {
     let cuda = match devices::cuda_identities() {
         Ok(v) if !v.is_empty() => v,

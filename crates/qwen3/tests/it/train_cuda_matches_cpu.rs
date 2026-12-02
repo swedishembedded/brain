@@ -92,14 +92,14 @@ fn compare(cfg: QwenConfig, init: HashMap<String, Vec<f32>>, what: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_trainer_trains_lora_like_the_cpu_backend() {
     let cfg = config(Some(LoraCfg::attn(2, 4.0)));
     let init = qwen3::init_weights(&cfg, 0x7ea1);
     compare(cfg, init, "lora");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_trainer_trains_a_full_fine_tune_like_the_cpu_backend() {
     let cfg = config(None);
     let init = qwen3::init_weights(&cfg, 0xf011);

@@ -33,7 +33,7 @@ fn close(got: f64, want: f64, rel: f64, what: &str) {
     assert!((got - want).abs() <= rel * want.abs() + 1e-30, "{what}: {got} vs {want}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn router_matches_the_reference_forward_and_backward() {
     let g = gpu_core::testgpu::dev(PIPES);
     let (fwd, bwd) = (g.kernel_index("router_gate_sigmoid").expect("registered"), g.kernel_index("router_bwd_sigmoid").expect("registered"));

@@ -43,7 +43,7 @@ fn idx_buf(g: &gpu_core::Gpu, v: &[i32]) -> gpu_core::DeviceBuffer {
     b
 }
 
-#[test]
+#[brain_testutil::test]
 fn rope_pairs_at_is_its_host_reference_and_inverts() {
     let g = gpu_core::testgpu::dev(&KS);
     let mut rng = Lcg::new(random_seed());
@@ -72,7 +72,7 @@ fn rope_pairs_at_is_its_host_reference_and_inverts() {
     assert!(rel(&back, &host_back) <= 1e-6, "inverse: {}", rel(&back, &host_back));
 }
 
-#[test]
+#[brain_testutil::test]
 fn sparse_attn_sink_is_its_host_reference_in_both_numerics() {
     let g = gpu_core::testgpu::dev(&KS);
     let mut rng = Lcg::new(random_seed());
@@ -106,7 +106,7 @@ fn sparse_attn_sink_is_its_host_reference_in_both_numerics() {
     assert!(sparse_attn_sink_step(&g, k, &qb, &kvb, &sb, &ib, &out, wide, scale, Numerics::Exact).is_err(), "heads wider than 512 are refused");
 }
 
-#[test]
+#[brain_testutil::test]
 fn gated_pool_is_its_host_reference() {
     let g = gpu_core::testgpu::dev(&KS);
     let mut rng = Lcg::new(random_seed());
@@ -121,7 +121,7 @@ fn gated_pool_is_its_host_reference() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn grouped_oproj_steps_are_the_host_reference() {
     let g = gpu_core::testgpu::dev(&KS);
     let mut rng = Lcg::new(random_seed());
@@ -163,7 +163,7 @@ fn quant_rows(rng: &mut Lcg, n: usize, k: usize) -> Vec<f32> {
     x
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fake_quant_schemes_are_their_host_references_exactly() {
     let g = gpu_core::testgpu::dev(&KS);
     let mut rng = Lcg::new(random_seed());
@@ -186,7 +186,7 @@ fn the_fake_quant_schemes_are_their_host_references_exactly() {
 /// Spec (the reference's quantizers, `kernel.py:150-172`): the floored E4M3 tier never zeroes a block; the UE8M0
 /// FP4 scale is the power of two at or above `amax / 6`, so the block maximum is representable; the E4M3 FP4 scale
 /// is rounded to NEAREST, so a block whose `amax / 6` rounds down clips its maximum at `6 * s`.
-#[test]
+#[brain_testutil::test]
 fn the_fake_quant_floors_and_the_e4m3_scale_clip() {
     let z = FakeQuant::DEEPSEEK_E4M3.host(&[0.0; 32], 32);
     assert!(z.iter().all(|v| *v == 0.0), "zeros stay zero under the 1e-4 floor");

@@ -9,7 +9,7 @@ use gpu_core::select::Dtype;
 use model::Shard;
 use qwen3::{Qwen, QwenConfig};
 
-#[test]
+#[brain_testutil::test]
 fn a_split_encode_is_the_whole_models_encode() {
     let cfg = QwenConfig::tiny();
     let weights = qwen3::init::init_weights(&cfg, data::rng::random_seed());

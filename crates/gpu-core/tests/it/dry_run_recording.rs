@@ -34,7 +34,7 @@ fn graph(gpu: &Gpu, a: &DeviceBuffer, b: &DeviceBuffer, y: &DeviceBuffer, z: &De
     vec![gpu.step(0, &[a, b, y], &[n], n), gpu.step(1, &[y, z], &[n], n)]
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_dry_run_records_the_same_cost_and_leaves_the_device_untouched() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let n = 256u32;
@@ -80,7 +80,7 @@ fn a_dry_run_records_the_same_cost_and_leaves_the_device_untouched() {
 /// Recording is off by default and ends with the guard - a dry mode that
 /// leaked would silently turn every later submit in the process into a no-op,
 /// which is a far worse defect than the missing feature it replaced.
-#[test]
+#[brain_testutil::test]
 fn recording_is_off_by_default_and_ends_with_its_guard() {
     assert!(!gpu_core::cost::is_recording(), "a thread must start un-recorded");
     {

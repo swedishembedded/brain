@@ -46,7 +46,7 @@ fn write_dataset(dir: &std::path::Path) {
     std::fs::write(dir.join("meta.json"), Meta::vocab_only(VOCAB as usize)).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_adapter_trains_on_a_bf16_base_read_from_a_transformers_directory() {
     if brain_testutil::gpu_tests_skipped() {
         return;

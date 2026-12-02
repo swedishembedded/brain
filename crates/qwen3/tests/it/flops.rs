@@ -10,7 +10,7 @@
 use gpu_core::Backend;
 use qwen3::{init_weights, Qwen, QwenConfig, Shard};
 
-#[test]
+#[brain_testutil::test]
 fn offline_matches_online_and_covers_everything() {
     gpu_core::with_backend(Backend::Cpu, || {
         let cfg = QwenConfig::tiny();
@@ -99,7 +99,7 @@ fn assert_int8_volume_bounded_by_fp32(off: &gpu_core::cost::CostReport, cfg: &Qw
 /// actually dispatch it. Forcing int8 unconditionally (this test's old
 /// behaviour) is therefore no longer just "misses a hardware feature" - it
 /// would crash `Ops::matmul` on this exact backend.
-#[test]
+#[brain_testutil::test]
 fn i8_model_without_int8_dot_capability_falls_back_to_fp32_not_a_panic() {
     gpu_core::with_backend(Backend::Cpu, || {
         let cfg = QwenConfig::tiny();
@@ -129,7 +129,7 @@ fn i8_model_without_int8_dot_capability_falls_back_to_fp32_not_a_panic() {
 /// Skips cleanly (rather than failing) if the ambient device turns out not
 /// to declare `int8_dot` (e.g. a sandbox with only the CPU backend
 /// available) - this test's OWN premise, checked, not assumed.
-#[test]
+#[brain_testutil::test]
 fn i8_model_reports_int_ops_on_an_int8_dot_capable_device() {
     // `tiny_i8`, not `tiny`: every quantized `k` must be a whole
     // `model::int8::GROUP` (see `QwenConfig::tiny_i8`'s own doc).

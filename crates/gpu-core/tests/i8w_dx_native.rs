@@ -127,7 +127,7 @@ fn shapes_it_does_not_serve_are_declined() {
     assert!(gpu.fused_step(Fused::I8wDx, &[&b, &b, &b, &b], &[0, 32, 4, 0]).is_none(), "no rows");
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_int8_weight_input_gradient_matches_an_f64_oracle,
     shapes_it_does_not_serve_are_declined,
 );

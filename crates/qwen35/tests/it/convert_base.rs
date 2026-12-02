@@ -28,7 +28,7 @@ fn nf4_words(ops: &Ops, weight: &Weight, n: usize, k: usize) -> (Vec<u32>, Vec<f
     (g.read(w, n * k / 8).into_iter().map(f32::to_bits).collect(), g.read(s, n * k / 32))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_base_converted_once_equals_the_base_converted_on_every_load() {
     let cfg = Qwen35Config { vocab: 64, n_layers: 4, ..Qwen35Config::tiny_i8() };
     let dir = write_checkpoint(&cfg, "convert_src", None);
@@ -63,7 +63,7 @@ fn a_base_converted_once_equals_the_base_converted_on_every_load() {
 
 /// A token that fires mid-conversion stops it at the next tensor and leaves nothing in the destination: no weights,
 /// no copied config, no directory it made.
-#[test]
+#[brain_testutil::test]
 fn a_conversion_stops_at_the_next_tensor_and_leaves_no_directory() {
     use capability::{Invocation, Outcome, Progress};
     use capability_mock::cancellation::{certify, Bound};

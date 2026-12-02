@@ -45,7 +45,7 @@ fn delta_of(p: &Pair, scale: f32) -> Vec<f32> {
 
 /// The identity the working set is built on. Three adapters over one
 /// rectangle must fold to exactly the sum of what each contributes alone.
-#[test]
+#[brain_testutil::test]
 fn a_stacked_working_set_equals_the_sum_of_its_adapters_deltas() {
     let scale = 0.5f32;
     let ps = [pair(2, 1), pair(4, 2), pair(3, 3)];
@@ -72,7 +72,7 @@ fn a_stacked_working_set_equals_the_sum_of_its_adapters_deltas() {
 
 /// Adapters over DIFFERENT rectangles must stay separate corrections - the
 /// stay-silent half, so "merge" cannot quietly mean "merge everything".
-#[test]
+#[brain_testutil::test]
 fn adapters_over_different_rectangles_are_not_merged() {
     let rl = RuntimeLora::new(vec![
         RuntimeDelta::from_placement(&Placement::whole("attn.q", &pair(2, 4)), 1.0),
@@ -85,7 +85,7 @@ fn adapters_over_different_rectangles_are_not_merged() {
 /// The pool's round trip. After a save and a load, the NEXT optimiser step
 /// must land exactly where it would have without the round trip - which is
 /// only true if the moments travelled with the adapter.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_resumes_training_from_its_own_moments_after_a_round_trip() {
     let dir = std::env::temp_dir().join(format!("brain-pool-moments-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");

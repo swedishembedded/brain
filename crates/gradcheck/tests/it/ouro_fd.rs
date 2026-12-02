@@ -30,7 +30,7 @@ fn gate(report: Report, what: &str) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn ouro_shared_stack_accumulates_every_pass() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -42,7 +42,7 @@ fn ouro_shared_stack_accumulates_every_pass() {
 
 /// The entropy-regularised objective (the exit distribution's entropy weighed in on the supervised rows): the gate
 /// gradient carries the entropy term's derivative, at the reference's weights and a strong one.
-#[test]
+#[brain_testutil::test]
 fn ouro_exit_entropy_reaches_the_gates() {
     if brain_testutil::gpu_tests_skipped() {
         return;

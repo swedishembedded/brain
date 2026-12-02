@@ -332,7 +332,7 @@ fn batch() -> Vec<Request> {
     vec![req(1, 5, 40), req(2, 9, 33), req(3, 3, 1), req(4, 12, 50), req(5, 6, 17)]
 }
 
-#[test]
+#[brain_testutil::test]
 fn greedy_output_is_identical_to_plain_decode_for_every_kind_of_drafter() {
     let want = plain(batch());
     assert!(want.iter().all(|t| !t.is_empty()));
@@ -345,7 +345,7 @@ fn greedy_output_is_identical_to_plain_decode_for_every_kind_of_drafter() {
     assert_eq!(got, want, "the n-gram drafter changed the output");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_good_drafter_saves_decoder_steps() {
     let (plain_tokens, probe_plain) = {
         let probe = Shared::default();
@@ -361,7 +361,7 @@ fn a_good_drafter_saves_decoder_steps() {
     assert_eq!(p.commits, p.verify_calls, "every verify is committed exactly once");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_stop_token_inside_an_accepted_window_ends_the_sequence_there() {
     let base = req(9, 6, 60);
     let free = plain(vec![Request { prompt: base.prompt.clone(), max_new: 60, stop: vec![] }]).remove(0);
@@ -374,7 +374,7 @@ fn a_stop_token_inside_an_accepted_window_ends_the_sequence_there() {
     assert_eq!(got, want, "tokens after the stop id leaked out of a speculative window");
 }
 
-#[test]
+#[brain_testutil::test]
 fn max_new_is_never_overshot_by_a_window() {
     for max_new in 1..12 {
         let (got, _) = speculative(Scripted { right: 99 }, vec![req(2, 5, max_new)]);
@@ -382,7 +382,7 @@ fn max_new_is_never_overshot_by_a_window() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn rejection_rolls_back_state_and_table_to_plain_decode() {
     let probe = Shared::default();
     let mut sched = Scheduler::new(Toy::new(probe.clone(), true), 8);
@@ -408,7 +408,7 @@ fn rejection_rolls_back_state_and_table_to_plain_decode() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_drafter_that_is_never_right_is_turned_off_per_sequence() {
     let probe = Shared::default();
     let mut sched = Scheduler::new(Toy::new(probe.clone(), true), 8);
@@ -425,14 +425,14 @@ fn a_drafter_that_is_never_right_is_turned_off_per_sequence() {
     assert!(p.plain_calls + p.verify_calls < 80 + 8, "speculation must not cost extra steps once it has backed off");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_window_grows_to_the_decoders_capacity_for_a_drafter_that_is_always_right() {
     let (_, probe) = speculative(Scripted { right: 99 }, vec![req(3, 5, 90)]);
     let widest = probe.borrow().verify_rows.iter().flatten().copied().max().unwrap();
     assert_eq!(widest, 7, "1 input row + spec_max_draft (6) proposals");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_batch_past_the_decoders_crossover_decodes_plainly() {
     let probe = Shared::default();
     let mut dec = Toy::new(probe.clone(), true);
@@ -450,7 +450,7 @@ fn a_batch_past_the_decoders_crossover_decodes_plainly() {
     assert_eq!(got.into_iter().map(|(_, t)| t).collect::<Vec<_>>(), want);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_verify_step_never_carries_more_rows_than_the_decoders_budget() {
     let probe = Shared::default();
     let mut dec = Toy::new(probe.clone(), true);
@@ -480,7 +480,7 @@ fn timed(plain_us: u64, row_us: u64) -> (Scheduler<Toy>, Shared) {
     (sched, probe)
 }
 
-#[test]
+#[brain_testutil::test]
 fn speculation_that_pays_on_the_clock_is_used_and_speculation_that_does_not_is_left_to_probes() {
     let want = plain((0..3).map(|i| req(i, 5, 80)).collect());
     for (label, plain_us, row_us, expect_verify_share) in [("cheap rows", 1000u64, 10u64, 0.8), ("rows as dear as a step", 1000, 1000, 0.15)] {
@@ -514,7 +514,7 @@ fn feeds_of(feed_us: u64, max_new: usize) -> Vec<bool> {
 /// The drafter's per-prompt preparation is a cost speculation has to repay with what it saves
 /// decoding that prompt's reply: when replies are short and the preparation is dear, the
 /// scheduler stops paying it (measured, per request); when replies are long it keeps paying.
-#[test]
+#[brain_testutil::test]
 fn the_drafters_prefill_feed_is_skipped_when_speculation_cannot_repay_it() {
     let dear = feeds_of(500_000, 12);
     assert_eq!(dear.len(), 24);
@@ -526,7 +526,7 @@ fn the_drafters_prefill_feed_is_skipped_when_speculation_cannot_repay_it() {
     assert!(cheap_and_long.iter().all(|&f| f), "an 80-token reply repays a 0.5 ms feed: {cheap_and_long:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decoder_that_does_not_verify_ignores_the_drafter() {
     let probe = Shared::default();
     let mut sched = Scheduler::new(Toy::new(probe.clone(), false), 8);
@@ -537,7 +537,7 @@ fn a_decoder_that_does_not_verify_ignores_the_drafter() {
     assert_eq!(got[&0], plain(vec![req(1, 5, 20)]).remove(0));
 }
 
-#[test]
+#[brain_testutil::test]
 fn speculation_can_be_switched_off() {
     let probe = Shared::default();
     let mut sched = Scheduler::new(Toy::new(probe.clone(), true), 8);
@@ -548,7 +548,7 @@ fn speculation_can_be_switched_off() {
     assert_eq!(probe.borrow().verify_calls, 0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_step_with_an_adapter_row_decodes_plainly_and_base_only_steps_still_speculate() {
     let adapter = AdapterId::new(7).expect("a nonzero namespace is an adapter");
     let toy = |probe: &Shared| {
@@ -574,7 +574,7 @@ fn a_step_with_an_adapter_row_decodes_plainly_and_base_only_steps_still_speculat
     assert!(base_only.borrow().verify_calls > 0, "base-only traffic must keep speculating");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_ngram_drafter_copies_what_the_context_repeats() {
     let mut d = NgramDrafter::new(2);
     let table = BlockTable::new();
@@ -596,7 +596,7 @@ fn softmax(c: &[(u32, f32)]) -> Vec<f64> {
     c.iter().map(|&(_, l)| (l as f64).exp() / z).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn greedy_verification_accepts_the_longest_matching_prefix() {
     let g = SampleParams::greedy();
     let mut rng = data::rng::Rng::new(data::rng::random_seed());
@@ -609,7 +609,7 @@ fn greedy_verification_accepts_the_longest_matching_prefix() {
     assert_eq!((v.accepted, v.next), (0, 4));
 }
 
-#[test]
+#[brain_testutil::test]
 fn rejection_sampling_preserves_the_target_distribution() {
     let cands = p_table();
     let p = softmax(&cands);
@@ -630,7 +630,7 @@ fn rejection_sampling_preserves_the_target_distribution() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_proposal_outside_the_target_support_is_always_rejected() {
     let cands = p_table();
     let params = SampleParams { temp: 1.0, top_k: 2, top_p: 1.0, ..SampleParams::greedy() };
@@ -643,7 +643,7 @@ fn a_proposal_outside_the_target_support_is_always_rejected() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn sampled_speculation_matches_the_sampled_distribution_end_to_end() {
     let params = SampleParams { temp: 1.0, top_k: 2, top_p: 1.0, ..SampleParams::greedy() };
     let counts = |spec: bool| {
@@ -685,17 +685,17 @@ fn toy_broken_commit() -> Toy {
     t
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_generic_suite_passes_a_correct_speculating_decoder() {
     conformance::run_all(&conformance_of(toy_verifying));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_speculation_property_passes_trivially_without_speculation() {
     conformance::speculation_equals_plain_greedy(&conformance_of(toy_plain_only));
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "speculative output differs from plain greedy")]
 fn the_speculation_property_catches_a_verify_that_does_not_roll_back() {
     conformance::speculation_equals_plain_greedy(&conformance_of(toy_broken_commit));

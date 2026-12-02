@@ -46,7 +46,7 @@ fn grad(gpu: &Gpu, pred: &[f32], target: &[f32]) -> Vec<f32> {
     gpu.read(&d_pred, n)
 }
 
-#[test]
+#[brain_testutil::test]
 fn mse_value_matches_reference() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let pred = [1.0f32, 2.0, 3.0, -4.0];
@@ -58,7 +58,7 @@ fn mse_value_matches_reference() {
     assert!((got - want).abs() < 1e-6, "mse_value {got} != {want}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mse_grad_matches_finite_differences() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let mut st = Lcg::random();

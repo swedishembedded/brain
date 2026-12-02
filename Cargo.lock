@@ -3344,9 +3344,14 @@ dependencies = [
  "brain-gpu-core",
  "brain-modelref",
  "brain-modelstore",
+ "brain-testutil-macros",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "brain-testutil-macros"
+version = "7.0.0"
 
 [[package]]
 name = "brain-timesfm3"

@@ -137,7 +137,7 @@ fn cases() -> Vec<(&'static str, Case)> {
     ]
 }
 
-#[test]
+#[brain_testutil::test]
 fn lowered_dx_matches_conv2d_dx() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     eprintln!("col2im lowering vs conv2d_dx:");
@@ -150,7 +150,7 @@ fn lowered_dx_matches_conv2d_dx() {
 /// `(ci*K + kh)*K + kw` has to match `im2col_at`'s exactly. A transposed read is
 /// still a plausible number — it just belongs to a different pixel — so this
 /// asserts against a shape where Cin, K and the spatial dims are all distinct.
-#[test]
+#[brain_testutil::test]
 fn the_tap_packing_matches_im2col() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     let c = Case { cin: 3, cout: 5, h: 7, w: 11, k: 3, stride: 1, pad: 1 };

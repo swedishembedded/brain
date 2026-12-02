@@ -133,19 +133,19 @@ fn run_layer_gate(l: usize) {
     assert!(cos > 0.99, "layer {l}: streamed cosine={cos:.9} too low (want > 0.99)");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_0_streamed_matches_the_real_reference() {
     run_layer_gate(0);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_3_streamed_matches_the_real_reference() {
     run_layer_gate(3);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_63_streamed_matches_the_real_reference() {
     run_layer_gate(63);
@@ -174,7 +174,7 @@ fn layer_63_streamed_matches_the_real_reference() {
 /// rounds to a 6 GiB ceiling - comfortably under this box's ~11 GiB
 /// available RAM, and generous enough that a real regression (not just
 /// measurement noise) is what would trip it.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn full_chain_streams_all_64_real_layers_within_budget() {
     let Some(dir) = checkpoint_dir() else {

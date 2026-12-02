@@ -19,7 +19,7 @@ use model::ops::TierPolicy;
 use qwen35::config::Qwen35Config;
 use qwen35::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn a_steady_state_prefill_round_allocates_nothing_on_the_device() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");

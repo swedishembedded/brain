@@ -184,7 +184,7 @@ const CASES: &[(u32, u32, u32, u32)] = &[
 /// The only test that can catch a wrong coordinate convention or a wrong border
 /// rule. Everything else in this file is self-consistent with whatever grid the
 /// kernel happens to resample.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_matches_the_cpu_reference() {
     if skip() {
         return;
@@ -219,7 +219,7 @@ fn resize_bicubic_matches_the_cpu_reference() {
 /// exactly constant — including at the borders, where the replicate clamp folds
 /// several taps onto one row. A renormalising or tap-dropping border rule fails
 /// here even though it fails nowhere else in this file.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_reproduces_a_constant_including_at_the_borders() {
     if skip() {
         return;
@@ -245,7 +245,7 @@ fn resize_bicubic_reproduces_a_constant_including_at_the_borders() {
 /// is an exact integer, so the resize must be a bit-exact identity. A fractional
 /// offset anywhere in the coordinate math (a stray +0.5, a half-pixel convention
 /// leaking into the align_corners branch) destroys this immediately.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_align_corners_same_size_is_a_bit_exact_identity() {
     if skip() {
         return;
@@ -270,7 +270,7 @@ fn resize_bicubic_align_corners_same_size_is_a_bit_exact_identity() {
 /// This is the golden a wrong `a` cannot satisfy: at `a = -0.5` (TensorFlow) the
 /// outer lobe is -0.0625 and the inner 0.5625, at `a = -1.0` they are -0.125 and
 /// 0.625. All of them still sum to 1 and still pass every other test here.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_uses_a_equals_minus_three_quarters() {
     if skip() {
         return;
@@ -307,7 +307,7 @@ fn resize_bicubic_uses_a_equals_minus_three_quarters() {
 /// `!cubic`). The two differ only in the first row/column of an upsample, by less
 /// than a pixel — invisible to every gradient check — so it is asserted directly
 /// by running the oracle both ways.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_half_pixel_source_coordinate_is_not_clamped_at_zero() {
     if skip() {
         return;
@@ -340,7 +340,7 @@ fn resize_bicubic_half_pixel_source_coordinate_is_not_clamped_at_zero() {
 
 /// The two conventions are genuinely different functions; if this ever passes
 /// trivially the parity test above is checking one branch twice.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_align_corners_changes_the_result() {
     if skip() {
         return;
@@ -359,7 +359,7 @@ fn resize_bicubic_align_corners_changes_the_result() {
 /// adjoint must hold in every case. This is what proves the gather window and, in
 /// particular, the border override (rows 0 and H-1 absorb every clamped tap from
 /// arbitrarily distant outputs) are right.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_dx_is_the_exact_adjoint() {
     if skip() {
         return;
@@ -390,7 +390,7 @@ fn resize_bicubic_dx_is_the_exact_adjoint() {
 /// forward kernel that actually ships. `L = <y, g>` for a fixed random `g`, so
 /// `dL/dx == A^T(g) == dx`, checked by central differences THROUGH the forward
 /// kernel. Small shapes and `step_by` sampling keep the dispatch count sane.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_dx_matches_finite_differences() {
     if skip() {
         return;
@@ -431,7 +431,7 @@ fn resize_bicubic_dx_matches_finite_differences() {
 /// gradient may change input channel `j` and nothing else. A transposed or dropped
 /// `(n, c)` term in the `dy` index still produces plausible numbers and can still
 /// satisfy the global adjoint identity by accident when the plane sizes match.
-#[test]
+#[brain_testutil::test]
 fn resize_bicubic_dx_does_not_leak_across_planes() {
     if skip() {
         return;

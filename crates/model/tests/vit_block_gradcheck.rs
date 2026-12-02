@@ -318,18 +318,16 @@ fn gradcheck(qk_norm: bool, ls: bool, seed: u64, cfg_key: &str) {
     assert!(checked > 3000, "too few gradients compared ({checked})");
 }
 
-
 /// Trunk-like: QK-norm + 2D RoPE + LayerScale all on.
-#[test]
+#[brain_testutil::test]
 fn vit_block_gradcheck_trunk() {
     gradcheck(true, true, 0x7a11, "trunk");
 }
 
 /// DINOv2-like: LayerScale only.
-#[test]
+#[brain_testutil::test]
 fn vit_block_gradcheck_dino() {
     gradcheck(false, true, 0xd1a0, "dino");
 }
 
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();
+brain_testutil::main!();

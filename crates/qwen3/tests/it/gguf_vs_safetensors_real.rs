@@ -47,7 +47,7 @@ fn agreement(a: &[f32], b: &[f32]) -> (f64, f64) {
     (cos, rel)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_real_q8_gguf_and_the_real_bf16_safetensors_are_the_same_model() {
     let (Ok(hf_dir), Ok(gguf)) = (std::env::var("BRAIN_QWEN3_HF_DIR"), std::env::var("BRAIN_QWEN3_GGUF")) else {
         brain_testutil::skip("set BRAIN_QWEN3_HF_DIR (an HF Qwen3 dir) and BRAIN_QWEN3_GGUF (the matching .gguf) to run this");
@@ -137,7 +137,7 @@ fn the_real_q8_gguf_and_the_real_bf16_safetensors_are_the_same_model() {
 /// is deeper, but the fp32 shard at the real depth does not fit one 24 GB
 /// card - the pipeline uses the int8 shard there - and the property under test
 /// (does the GGUF route build the same encoder?) does not depend on depth.
-#[test]
+#[brain_testutil::test]
 fn a_real_encoder_built_from_the_gguf_matches_one_built_from_the_safetensors() {
     let (Ok(hf_dir), Ok(gguf)) = (std::env::var("BRAIN_QWEN3_HF_DIR"), std::env::var("BRAIN_QWEN3_GGUF")) else {
         brain_testutil::skip("set BRAIN_QWEN3_HF_DIR and BRAIN_QWEN3_GGUF to run this");

@@ -11,6 +11,3 @@ mod import_real;
 mod parity;
 mod recompute;
 mod schedule_parity;
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

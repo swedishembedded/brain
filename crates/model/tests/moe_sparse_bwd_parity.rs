@@ -93,7 +93,7 @@ fn run_bwd(
     (dw_all, dx)
 }
 
-#[test]
+#[brain_testutil::test]
 fn gated_backward_matches_dense_bit_for_bit() {
     let g = gpu_core::testgpu::dev(PIPES);
     // top_k < n_experts: real skip path for the gated kernels; enough rows
@@ -191,5 +191,4 @@ fn gated_backward_matches_dense_bit_for_bit() {
     assert!(dx_gated.iter().any(|&v| v.abs() > 1e-9), "dx is all-zero -- the test shape routes nothing");
 }
 
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();
+brain_testutil::main!();

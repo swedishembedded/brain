@@ -11,7 +11,7 @@
 
 use model::looped::{Attention, LoopShape, Segment, VisitPlan};
 
-#[test]
+#[brain_testutil::test]
 fn the_plan_runs_the_reference_visit_order() {
     let dir = brain_testutil::testdata_path("golden/inkling2/tiny");
     if !dir.join("manifest.json").exists() {

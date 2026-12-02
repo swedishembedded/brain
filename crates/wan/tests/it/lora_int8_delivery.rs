@@ -149,7 +149,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 ///
 /// This is evidence, not a regression guard on a behaviour we want: it is why
 /// the tests below require the fold never to happen for a quantized base.
-#[test]
+#[brain_testutil::test]
 fn folding_into_an_int8_base_quantizes_the_delta_onto_the_base_weights_grid() {
     let cfg = tiny_q8_cfg();
     let wc = tiny_wan(&cfg);
@@ -216,7 +216,7 @@ fn folding_into_an_int8_base_quantizes_the_delta_onto_the_base_weights_grid() {
 /// back a [`Delivery`] the caller must match on, and there is no way to obtain
 /// the fold permit for [`BaseStorage::Quantized`]. A model crate therefore
 /// cannot reach the fold-then-quantize path by forgetting about it.
-#[test]
+#[brain_testutil::test]
 fn a_quantized_base_is_never_offered_a_fold() {
     let cfg = tiny_q8_cfg();
     let wc = tiny_wan(&cfg);
@@ -242,7 +242,7 @@ fn a_quantized_base_is_never_offered_a_fold() {
 /// layer's output is delivered to fp32 fidelity - against a fold, which loses
 /// most of it (first test). Measured in OUTPUT space, which is what a
 /// generation sees.
-#[test]
+#[brain_testutil::test]
 fn the_runtime_correction_delivers_the_adapters_output_change() {
     let cfg = tiny_q8_cfg();
     let wc = tiny_wan(&cfg);

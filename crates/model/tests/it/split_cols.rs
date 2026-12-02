@@ -41,7 +41,7 @@ fn filler(n: usize) -> Vec<f32> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn split_cols_is_bit_identical_to_the_serial_loop() {
     // A ladder of shapes, not one: `a == b` and `rows == a` are exactly the
     // coincidences that let a stride/row transposition pass unnoticed, so the
@@ -56,7 +56,7 @@ fn split_cols_is_bit_identical_to_the_serial_loop() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn split_cols_is_bit_identical_at_a_size_that_actually_threads() {
     // The ladder above is small enough that rayon may run it on one thread,
     // which would leave the parallel split untested as a PARALLEL split.
@@ -71,7 +71,7 @@ fn split_cols_is_bit_identical_at_a_size_that_actually_threads() {
     assert_eq!(gb, wb);
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "split_cols")]
 fn a_length_that_does_not_match_the_split_is_rejected_not_truncated() {
     let w = filler(10 * 8);

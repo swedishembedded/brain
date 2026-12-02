@@ -75,7 +75,7 @@ fn action_logprobs(model: &Path, plain: &Path, adapter: Option<&Path>) -> (f32, 
     (sum(0..2), sum(2..4))
 }
 
-#[test]
+#[brain_testutil::test]
 fn rollouts_train_an_adapter_that_raises_rewarded_actions_and_lowers_penalised_ones() {
     let model = qwen35_model_dir("pg-direction");
     let (dataset, plain) = (rollouts(&model), plain(&model));
@@ -104,7 +104,7 @@ fn rollouts_train_an_adapter_that_raises_rewarded_actions_and_lowers_penalised_o
     assert_eq!(record["policy_gradient"]["steps"].as_array().map(Vec::len), Some(10));
 }
 
-#[test]
+#[brain_testutil::test]
 fn recorded_behaviour_log_probs_are_the_behaviour_policy_and_the_rest_is_the_start_of_the_run() {
     let model = qwen35_model_dir("pg-behaviour");
     // Two actions come with the sampler's log-probabilities (four tokens: the answer and its end-of-turn marker).
@@ -117,7 +117,7 @@ fn recorded_behaviour_log_probs_are_the_behaviour_policy_and_the_rest_is_the_sta
     assert!(pg.stats.steps.iter().any(|s| s.clip_fraction > 0.0), "{:?}", pg.stats.steps.iter().map(|s| s.clip_fraction).collect::<Vec<_>>());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_run_continues_an_adapter_and_its_reference_is_the_base_or_that_adapter() {
     let model = qwen35_model_dir("pg-continue");
     let dataset = rollouts(&model);
@@ -134,7 +134,7 @@ fn a_run_continues_an_adapter_and_its_reference_is_the_base_or_that_adapter() {
     assert!(kl_to_start.abs() < 1e-6, "the first step sits on the policy it started from: {kl_to_start}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn records_and_settings_a_policy_gradient_run_cannot_honour_are_refused_before_training() {
     let model = qwen35_model_dir("pg-refused");
     let dataset = rollouts(&model);
@@ -181,7 +181,7 @@ fn records_and_settings_a_policy_gradient_run_cannot_honour_are_refused_before_t
 
 /// Self-distillation: records with a privileged teacher context and no reward train through the same run; the
 /// teacher's per-token advantages are on the outcome, and the run reports its guards.
-#[test]
+#[brain_testutil::test]
 fn records_with_a_teacher_context_train_on_the_teachers_per_token_advantage() {
     let model = qwen35_model_dir("pg-self-distill");
     let lines: Vec<String> = ROLLOUTS
@@ -204,7 +204,7 @@ fn records_with_a_teacher_context_train_on_the_teachers_per_token_advantage() {
     assert_eq!(record["policy_gradient"]["teacher"], "start");
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_step_reports_what_the_objective_measured_while_the_run_is_still_going() {
     let model = qwen35_model_dir("pg-progress");
     let dataset = rollouts(&model);
@@ -229,7 +229,7 @@ fn every_step_reports_what_the_objective_measured_while_the_run_is_still_going()
 /// A policy-gradient run cancelled at a step boundary resumes when run again and ends at the bit-identical adapter
 /// an uninterrupted run writes: the record stream, the start-of-run behaviour policy and the base reference are the
 /// run's, not those of the adapter it restored, and the statistics on the outcome and the card are the whole run's.
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_policy_gradient_run_resumes_to_the_uninterrupted_adapter() {
     let model = qwen35_model_dir("pg-resume");
     let dataset = rollouts(&model);

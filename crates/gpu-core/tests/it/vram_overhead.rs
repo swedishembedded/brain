@@ -95,7 +95,7 @@ const KERNELS: &[(&str, &str)] = &[];
 /// delta of zero because a backend enumerated cards in a different order than
 /// `nvidia-smi` (which is exactly how probe 5's finding was made: brain's
 /// native Vulkan backend put its buffer on index 1). Run it with
-/// `BRAIN_TEST_DEVICE` naming every card it may read (e.g. `gpu0,gpu1:vulkan`).
+/// `--device` naming every card it may read (e.g. `--device gpu0,gpu1 --backend vulkan`).
 fn nvidia_smi_all_used_mib() -> Vec<(u32, u64)> {
     brain_testutil::device::cards()
         .into_iter()
@@ -290,7 +290,7 @@ fn print_row(p: &Probe) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn measure_storage_buffer_resident_overhead() {
     let _ = brain_testutil::device::gpu();

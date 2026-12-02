@@ -63,7 +63,7 @@ fn ln_f64(x: &[f32], g: &[f32], b: &[f32], rows: usize, d: usize, eps: f32) -> V
 const SHAPES: [(usize, usize); 3] = [(32, 64), (3, 4096), (1, 8192)];
 const EPS: f32 = 1e-5;
 
-#[test]
+#[brain_testutil::test]
 fn rmsnorm_selects_the_rows_twin_without_registration_and_matches_f64() {
     let gpu = gpu_core::testgpu::dev(REFERENCE_ONLY);
     if !gpu.caps().workgroup_reductions {
@@ -82,7 +82,7 @@ fn rmsnorm_selects_the_rows_twin_without_registration_and_matches_f64() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn layernorm_selects_the_rows_twin_without_registration_and_matches_f64() {
     let gpu = gpu_core::testgpu::dev(REFERENCE_ONLY);
     if !gpu.caps().workgroup_reductions {

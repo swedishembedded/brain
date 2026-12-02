@@ -19,7 +19,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na * nb)
 }
 
-#[test]
+#[brain_testutil::test]
 fn rslora_scales_the_delta_by_exactly_sqrt_r_at_rank_4() {
     // rank 4 is chosen deliberately: sqrt(4) == 2 exactly in fp32, so the
     // ratio assertion below is an exact comparison, not a tolerance fudge.
@@ -78,7 +78,7 @@ fn rslora_scales_the_delta_by_exactly_sqrt_r_at_rank_4() {
     assert!((cos - 1.0).abs() < 1e-9, "cosine {cos} - two uniformly-scaled deltas must appear identical to a cosine-only gate");
 }
 
-#[test]
+#[brain_testutil::test]
 fn rslora_round_trips_through_target_hp_scale() {
     let hp = TargetHp { rank: 9, alpha: 18.0, rank_stabilized: true, dropout: 0.0, lr_ratio: 1.0, freeze_a: false };
     assert_eq!(hp.scale(), 18.0 / 3.0);

@@ -193,7 +193,7 @@ fn shape_inputs(m: usize, n: usize, k: usize, seed: u64) -> (Vec<f32>, Vec<f32>)
 /// filters it out on CPU caps and falls back to `Reference` -
 /// `matmul_reg3#w=f16` is therefore NEVER actually dispatched on the CPU
 /// backend, same as its bf16 sibling.
-#[test]
+#[brain_testutil::test]
 fn register_tiled_f16_is_not_reachable_on_the_cpu_backend() {
     use gpu_core::select::{self, KernelSelector, Op, OpShape};
     let gpu = Gpu::new_cpu(kernel_list());
@@ -215,7 +215,7 @@ fn register_tiled_f16_is_not_reachable_on_the_cpu_backend() {
 /// including at the injected subnormal/near-ceiling rows), just not proof
 /// that `matmul_reg3#w=f16` itself executed correctly. Only the GPU run
 /// (`f16_matmul_matches_f32_reference_on_gpu`) proves that.
-#[test]
+#[brain_testutil::test]
 fn f16_matmul_matches_f32_reference_on_cpu() {
     for &(m, n, k, tag) in SHAPES {
         let (x_h, w_h) = shape_inputs(m, n, k, 0xF16_0000 ^ (m as u64) << 16 ^ n as u64);
@@ -229,7 +229,7 @@ fn f16_matmul_matches_f32_reference_on_cpu() {
 /// dual-backend test in this tree. Prints which branch actually ran (real
 /// wgpu execution vs a clean skip) so a report can state which happened
 /// rather than assume.
-#[test]
+#[brain_testutil::test]
 fn f16_matmul_matches_f32_reference_on_gpu() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;

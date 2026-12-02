@@ -70,7 +70,7 @@ fn decoded(ops: &Ops, w: &Weight) -> Vec<f32> {
     g.read(&out, (w.n() * w.k()) as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_packed_tensor_uploads_as_the_requested_tier_with_one_tile_of_staging() {
     // Removed when the guard drops, also when the test panics.
     let dir = brain_testutil::Scratch::dir("upload_from_source");
@@ -118,7 +118,7 @@ fn a_packed_tensor_uploads_as_the_requested_tier_with_one_tile_of_staging() {
 /// Spec: a fused group of parts stored in different encodings (FP8 next to bf16) is converted part by part into
 /// one weight of the requested tier, equal to uploading the concatenated decoded rows, with bounded staging and no
 /// whole-tensor f32 copy; asked to keep the stored encodings, it is split into one weight per part instead.
-#[test]
+#[brain_testutil::test]
 fn a_fused_group_of_mixed_encodings_is_converted_per_part_or_split() {
     // Removed when the guard drops, also when the test panics.
     let dir = brain_testutil::Scratch::dir("upload_mixed_group");
@@ -200,7 +200,7 @@ fn write_mixed_brain_checkpoint(path: &std::path::Path) {
 /// Spec: the tier policy of a checkpoint keeps each linear in the encoding the file stores it in - bf16 stays bf16,
 /// brain's packed int8 stays int8 - and everything else (an f32 tensor, a tensor the file lacks) at f32, so a
 /// serving build never widens what is stored narrow.
-#[test]
+#[brain_testutil::test]
 fn the_stored_tier_policy_keeps_each_tensor_in_its_stored_encoding() {
     // Removed when the guard drops, also when the test panics.
     let dir = brain_testutil::Scratch::dir("stored_tier");
@@ -221,7 +221,7 @@ fn the_stored_tier_policy_keeps_each_tensor_in_its_stored_encoding() {
 
 /// Spec: a linear a checkpoint stores as packed int8 comes back from `quantize_from` as the stored codes and
 /// scales, not a requantization of their decode (which moves any group whose largest code is under 127).
-#[test]
+#[brain_testutil::test]
 fn a_stored_int8_linear_is_quantized_from_as_its_own_codes() {
     // Removed when the guard drops, also when the test panics.
     let dir = brain_testutil::Scratch::dir("stored_int8");

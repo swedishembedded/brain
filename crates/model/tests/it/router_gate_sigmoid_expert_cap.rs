@@ -165,14 +165,14 @@ fn run_case(n_experts: u32, n_group: u32, topk_group: u32) {
 }
 
 /// Below the former cap -- must keep working exactly as before the rewrite.
-#[test]
+#[brain_testutil::test]
 fn router_gate_sigmoid_matches_host_oracle_at_8_experts() {
     run_case(8, 1, 1);
 }
 
 /// One past the former `array<f32/bool, 64>` cap -- the exact boundary
 /// #35c's own writeup names as the one left unfixed.
-#[test]
+#[brain_testutil::test]
 fn router_gate_sigmoid_matches_host_oracle_at_65_experts() {
     run_case(65, 1, 1);
 }
@@ -182,7 +182,7 @@ fn router_gate_sigmoid_matches_host_oracle_at_65_experts() {
 /// group-limited masking path (glm5_2 itself ships `n_group=1`, but the
 /// masking arrays are bounded by `n_group`, a genuinely different quantity
 /// from `n_experts`, and need their own coverage above 1).
-#[test]
+#[brain_testutil::test]
 fn router_gate_sigmoid_matches_host_oracle_at_256_experts_grouped() {
     run_case(256, 4, 2);
 }

@@ -33,7 +33,7 @@ fn prefill(m: &Qwen35, tokens: &[u32], drain: Option<bool>, fusion: bool) -> Vec
     m.prefill_chunked(tokens, ROWS)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_pooled_prefill_round_without_the_layer_drain_is_bit_identical_to_one_with_it() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");

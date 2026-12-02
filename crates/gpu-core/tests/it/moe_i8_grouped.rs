@@ -111,7 +111,7 @@ fn route_reference(ids: &[u32], ne: usize) -> (Vec<u32>, Vec<u32>) {
     (tab, perm)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_routing_tables_are_a_stable_counting_sort_of_the_ids() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions {
@@ -167,7 +167,7 @@ fn grouped_matches_gather(gpu: &Gpu, slots: usize, k: usize, n: usize, xdiv: usi
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_grouped_gemm_is_bit_identical_to_the_gather_gemv() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().numeric.int8_dot || !gpu.caps().workgroup_reductions {

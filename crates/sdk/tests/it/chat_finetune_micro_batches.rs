@@ -113,7 +113,7 @@ fn sft(model: &Path, out: &str, rows: Option<u32>) -> ChatFineTune {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_supervised_step_of_records_trained_together_is_the_step_of_records_trained_alone() {
     let model = chat_model_dir("micro-sft");
     let alone = train(sft(&model, "alone", Some(1)));
@@ -127,7 +127,7 @@ fn policy_gradient(arch: &str, model: &Path, out: &str, agg: LossAgg, rows: u32)
     ChatFineTune::from_pretrained(base(model)).arch(arch).dataset(dataset(model, true)).out_dir(model.join(out)).rank(2).steps(3).lr(2e-2).grad_accum(4).seed(7).device(cpu()).policy_gradient(config).micro_batch_rows(rows)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_policy_gradient_step_of_records_trained_together_reports_what_it_reports_alone() {
     for arch in ["qwen3", "qwen35"] {
         let model = if arch == "qwen3" { chat_model_dir("micro-pg") } else { qwen35_model_dir("micro-pg") };
@@ -142,7 +142,7 @@ fn a_policy_gradient_step_of_records_trained_together_reports_what_it_reports_al
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_padding_a_micro_batch_pays_for_is_accounted() {
     let model = chat_model_dir("micro-work");
     let (alone, together) = (train(sft(&model, "alone", Some(1))), train(sft(&model, "together", Some(4))));
@@ -155,7 +155,7 @@ fn the_padding_a_micro_batch_pays_for_is_accounted() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn rows_that_do_not_cut_the_step_into_whole_micro_batches_are_refused() {
     let model = chat_model_dir("micro-refused");
     for (rows, why) in [(3, "not a whole number"), (0, "at least 1")] {
@@ -213,7 +213,7 @@ fn streamed(model: &Path, out: &str, rows: u32) -> Trained {
     Trained { steps, adapter, pg: outcome.policy_gradient.map(|pg| pg.stats.steps) }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_streamed_step_of_records_trained_together_is_the_step_of_records_trained_alone() {
     let model = qwen35_model_dir("micro-stream");
     let alone = streamed(&model, "stream-alone", 1);

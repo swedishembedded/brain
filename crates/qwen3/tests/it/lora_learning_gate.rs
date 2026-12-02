@@ -157,7 +157,7 @@ fn train_adapter(base_path: &str, target: u32, out_dir: &Path, adapter_out: &Pat
         .expect("finetune (the same qwen3::finetune::finetune brain qwen finetune --lora calls)")
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_adapters_trained_on_different_targets_diverge_and_match_their_own_data_after_a_reload() {
     if skip() {
         return;

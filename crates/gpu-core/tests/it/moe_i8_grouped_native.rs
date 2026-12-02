@@ -50,7 +50,7 @@ fn check(gpu: &Gpu, c: &Case, seed: u64) -> Result<&'static str, String> {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_kernel_is_selected_exactly_for_the_shapes_it_serves() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !gpu.caps().workgroup_reductions || !gpu.caps().numeric.int8_dot {
@@ -85,7 +85,7 @@ fn the_native_kernel_is_selected_exactly_for_the_shapes_it_serves() {
 
 /// What the selected kernel promises - the WGSL tier's bytes, or the tolerance gate for the one that reassociates -
 /// over every shape class the kernels' arithmetic and addressing can get wrong.
-#[test]
+#[brain_testutil::test]
 fn the_native_kernel_is_byte_identical_to_the_wgsl_tier() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {
@@ -128,7 +128,7 @@ fn the_native_kernel_is_byte_identical_to_the_wgsl_tier() {
 
 /// Seeded random shapes, so the grid above is not the only place the tails and
 /// the tile geometry have been looked at.
-#[test]
+#[brain_testutil::test]
 fn random_shapes_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) || !gpu.caps().numeric.int8_dot {

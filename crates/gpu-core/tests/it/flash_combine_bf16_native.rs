@@ -15,7 +15,7 @@ use gpu_core::provider::library::{cast_bf16, Operand};
 const KERNELS: &[(&str, &str)] = &[("paged_flash_decode_gqa_combine", kernels::PAGED_FLASH_DECODE_GQA_COMBINE)];
 const COMBINE: usize = 0;
 
-#[test]
+#[brain_testutil::test]
 fn the_bf16_merge_writes_the_cast_of_the_fp32_merge() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if gpu.kind() != "cuda" || gpu.caps().arch.compute_capability.is_none() || !gpu_core::native_kernels_enabled() {

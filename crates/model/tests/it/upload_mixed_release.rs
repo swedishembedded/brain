@@ -72,7 +72,7 @@ fn decoded(ops: &Ops, w: &Weight) -> Vec<f32> {
     ops.read_host(w)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_mixed_fp8_nvfp4_release_uploads_in_its_stored_tiers_exactly() {
     let dir = std::env::temp_dir().join(format!("upload_mixed_release_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

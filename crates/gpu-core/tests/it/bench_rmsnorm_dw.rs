@@ -75,7 +75,7 @@ fn time(gpu: &Gpu, kind: usize, bufs: &[&gpu_core::DeviceBuffer], p: &[u32], gri
     best
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_rmsnorm_dw() {
     let ks = &[("rmsnorm_dx_rows", kernels::RMSNORM_DX_ROWS), ("rmsnorm_dw", kernels::RMSNORM_DW)];

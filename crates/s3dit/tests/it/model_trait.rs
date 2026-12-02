@@ -6,7 +6,7 @@
 //! optimiser (`model::DdpOptimizer`, reducing through a `Collective`) drives it to
 //! convergence — i.e. Z-Image now rides the same training machinery as every other
 //! brain model, so multi-GPU / multi-machine / federated come for free. Needs a
-//! GPU: `BRAIN_TEST_DEVICE=gpu`.
+//! GPU: `-- --device gpu`.
 
 use model::{Collective, DdpOptimizer, HostCollective, Model};
 use s3dit::modelgrad::{Cfg, ModelWeights};
@@ -66,10 +66,10 @@ fn batch(c: &Cfg, r: &mut impl FnMut() -> f64) -> Batch {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn zimage_is_a_model_and_trains_via_ddp_optimizer() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the Z-Image Model-trait test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the Z-Image Model-trait test");
         return;
     }
     let c = cfg();
@@ -111,10 +111,10 @@ fn zimage_is_a_model_and_trains_via_ddp_optimizer() {
 }
 
 /// Spec: Z-Image's host-side AdamW holds its moments in the run's state format through the generic precision path.
-#[test]
+#[brain_testutil::test]
 fn zimage_trains_with_narrow_host_optimizer_state() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the Z-Image host optimizer test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the Z-Image host optimizer test");
         return;
     }
     let c = cfg();
@@ -132,10 +132,10 @@ fn zimage_trains_with_narrow_host_optimizer_state() {
 
 /// Spec: the trainer keeps only each block's input and rebuilds the block in its backward, so it accepts
 /// `activations=recompute` as what it already does and refuses keeping every layer by name.
-#[test]
+#[brain_testutil::test]
 fn zimage_always_recomputes() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the Z-Image recompute test");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the Z-Image recompute test");
         return;
     }
     let c = cfg();

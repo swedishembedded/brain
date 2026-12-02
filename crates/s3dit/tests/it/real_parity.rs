@@ -33,7 +33,7 @@ fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
     (num / den).sqrt()
 }
 
-#[test]
+#[brain_testutil::test]
 fn zimage_real_dit_matches_diffusers() {
     let fixture = testdata("golden/zimage/zimage_real.safetensors");
     if !std::path::Path::new(&fixture).exists() {
@@ -106,7 +106,7 @@ fn read_dit_tensors(path: &str) -> Vec<checkpoint::safetensors::StTensor> {
 /// binding limit and hard-faults on these tensor sizes, unrelated to
 /// anything this test is meant to check. Heavy (30-layer CPU forward at
 /// 1088 tokens); skips without the fixture/weights.
-#[test]
+#[brain_testutil::test]
 fn zimage_real_dit_matches_diffusers_at_512() {
     let fixture = testdata("golden/zimage/zimage_real_512.safetensors");
     if !std::path::Path::new(&fixture).exists() {
@@ -150,7 +150,7 @@ fn zimage_real_dit_matches_diffusers_at_512() {
 /// host-staged residual at the cut) is numerically correct - not just that it
 /// runs. Needs BOTH cards + BRAIN_S3DIT_DIT + BRAIN_S3DIT_SHARD=1; skips
 /// otherwise (it allocates ~24 GB per card).
-#[test]
+#[brain_testutil::test]
 fn zimage_shard_matches_diffusers() {
     let fixture = testdata("golden/zimage/zimage_real.safetensors");
     if !std::path::Path::new(&fixture).exists() {
@@ -191,7 +191,7 @@ fn zimage_shard_matches_diffusers() {
 /// int8 (DP4A) single-GPU forward on the real 6B weights vs the diffusers golden.
 /// Per-tensor int8 across 34 blocks accumulates error, so the gate is cosine
 /// (structure preserved), not bit-exact. BRAIN_S3DIT_I8=1 + BRAIN_S3DIT_DIT.
-#[test]
+#[brain_testutil::test]
 fn zimage_int8_matches_diffusers() {
     let fixture = testdata("golden/zimage/zimage_real.safetensors");
     if !std::path::Path::new(&fixture).exists() {

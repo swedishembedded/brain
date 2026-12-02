@@ -163,7 +163,7 @@ cat >"$src" <<'EOF'
 fn t() {
     let g = Gpu::new_gpu(KERNELS);
 }
-gpu_core::card_tests!(t);
+brain_testutil::card_tests!(t);
 EOF
 expect pass "a card_tests! binary, whose card is an argument, passes"
 

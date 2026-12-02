@@ -47,7 +47,7 @@ fn tuned(model: &Path, dataset: &Path, out: &Path) -> ChatFineTune {
     ChatFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap()).dataset(dataset).out_dir(out).rank(2).steps(4).lr(1e-2).seed(7).device(cpu())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_text_dataset_fine_tunes_with_every_token_supervised_and_no_chat_template() {
     let model = model("text-train");
     let dataset = write(&model, "docs.jsonl", &texts(&DOCUMENTS));
@@ -65,7 +65,7 @@ fn a_text_dataset_fine_tunes_with_every_token_supervised_and_no_chat_template() 
     assert_eq!(ids, pretrain, "the documents are encoded as pretrain encodes them, each followed by the separator");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_text_record_longer_than_the_row_is_refused_by_its_length_in_tokens() {
     let model = model("text-block");
     let dataset = write(&model, "docs.jsonl", &texts(&["ab ".repeat(40).as_str()]));
@@ -75,7 +75,7 @@ fn a_text_record_longer_than_the_row_is_refused_by_its_length_in_tokens() {
     assert!(err.contains("max_block 64"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_run_trains_one_kind_of_record() {
     let model = chat_model_dir("text-mixed");
     let text = write(&model, "docs.jsonl", &texts(&DOCUMENTS));
@@ -87,7 +87,7 @@ fn a_run_trains_one_kind_of_record() {
     assert!(err.contains("one kind of record"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_dataset_check_counts_a_text_record_in_the_base_tokens_with_all_supervised() {
     let model = model("text-check");
     let dataset = write(&model, "docs.jsonl", &texts(&DOCUMENTS));

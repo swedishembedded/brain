@@ -41,7 +41,7 @@ fn gate(report: Report, what: &str) {
     assert!(dead.is_empty(), "{what}: dead (identically zero) gradients for {:?}", dead.iter().map(|c| &c.param).collect::<Vec<_>>());
 }
 
-#[test]
+#[brain_testutil::test]
 fn timesfm3_analytic_grads_match_finite_differences() {
     if skip_gpu() {
         return;
@@ -49,7 +49,7 @@ fn timesfm3_analytic_grads_match_finite_differences() {
     gate(tfm::check_timesfm3(7), "TimesFM-3 core");
 }
 
-#[test]
+#[brain_testutil::test]
 fn timesfm3_one_layer_analytic_grads_match_finite_differences() {
     if skip_gpu() {
         return;
@@ -62,7 +62,7 @@ fn timesfm3_one_layer_analytic_grads_match_finite_differences() {
 /// records as blind to a partial gradient error - and a host-side split of
 /// one `d(effective gain)` into two originals is exactly where a partial
 /// error lives. Both halves, because they enter as a product.
-#[test]
+#[brain_testutil::test]
 fn timesfm3_per_dim_scale_fold_splits_correctly_per_entry() {
     if skip_gpu() {
         return;
@@ -75,7 +75,7 @@ fn timesfm3_per_dim_scale_fold_splits_correctly_per_entry() {
 /// frozen and has no gradient at all - and the adapters are descended off
 /// their `B = 0` init first, without which half the trainable tensors would
 /// be compared as zero against zero.
-#[test]
+#[brain_testutil::test]
 fn timesfm3_lora_analytic_grads_match_finite_differences() {
     if skip_gpu() {
         return;
@@ -95,7 +95,7 @@ fn timesfm3_lora_analytic_grads_match_finite_differences() {
 /// future change to the graph moves the knee, this fails and prints the
 /// table, which is the reporting AGENTS.md asks for instead of a widened
 /// bound.
-#[test]
+#[brain_testutil::test]
 fn timesfm3_eps_plateau() {
     if skip_gpu() {
         return;
@@ -110,7 +110,7 @@ fn timesfm3_eps_plateau() {
 }
 
 /// The eps probe for the per-entry fold check, gated the same way.
-#[test]
+#[brain_testutil::test]
 fn timesfm3_per_dim_scale_eps_plateau() {
     if skip_gpu() {
         return;

@@ -48,13 +48,13 @@ const KERNELS: &[(&str, &str)] = &[("add2", kernels::ADD2)];
 /// those two files.
 static DEVICE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[test]
+#[brain_testutil::test]
 fn an_explicit_cpu_token_selects_the_cpu_backend() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(Gpu::open(Some("cpu"), KERNELS).kind(), "cpu");
 }
 
-#[test]
+#[brain_testutil::test]
 fn none_matches_the_ambient_constructor() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // `None` must mean exactly "whatever `Gpu::new` would have done" -
@@ -63,7 +63,7 @@ fn none_matches_the_ambient_constructor() {
     assert_eq!(Gpu::open(None, KERNELS).kind(), Gpu::new(KERNELS).kind());
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_indexed_card_is_honoured_not_silently_mangled_to_ambient() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // Two cards the selection names (BRAIN_DEVICE), never gpu0 and gpu1 by number.
@@ -81,7 +81,7 @@ fn an_indexed_card_is_honoured_not_silently_mangled_to_ambient() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_out_of_range_card_is_an_error_never_a_silent_clamp() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // A box with no card falls back to the CPU or software path by design (`Gpu::new_on_index`): there is no range

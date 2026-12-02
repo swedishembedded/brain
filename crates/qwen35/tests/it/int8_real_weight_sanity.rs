@@ -148,13 +148,13 @@ fn run_layer_sanity(l: usize) {
     brain_testutil::mem(&format!("layer {l}: after leaf checks"));
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_0_gated_delta_net_int8_tracks_fp32_on_real_weights() {
     run_layer_sanity(0);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_3_gated_gqa_int8_tracks_fp32_on_real_weights() {
     run_layer_sanity(3);

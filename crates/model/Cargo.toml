@@ -77,3 +77,23 @@ brain-gradcheck.workspace = true
 # dev-dependency, not the "test crate depends on the crate under test" cycle
 # shape `brain-gradcheck` above is.
 brain-audio.workspace = true
+
+[[test]]
+name = "moe_block_gradcheck"
+path = "tests/moe_block_gradcheck.rs"
+harness = false
+
+[[test]]
+name = "vit_block_gradcheck"
+path = "tests/vit_block_gradcheck.rs"
+harness = false
+
+[[test]]
+name = "moe_sparse_bwd_parity"
+path = "tests/moe_sparse_bwd_parity.rs"
+harness = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

@@ -135,7 +135,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_from_scratch_architecture_runs_the_whole_sequence() {
     let archs = brain::from_scratch_architectures();
     assert!(archs.contains(&"ouro") && archs.contains(&"qwen3"), "{archs:?}");
@@ -196,7 +196,7 @@ fn every_from_scratch_architecture_runs_the_whole_sequence() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_from_scratch_model_is_refused_by_what_it_cannot_be_before_anything_is_written() {
     let dir = TempDir::new("from-scratch-refusals");
     write_corpus(&dir.join("corpus.jsonl"), 300, 0);
@@ -228,7 +228,7 @@ fn a_from_scratch_model_is_refused_by_what_it_cannot_be_before_anything_is_writt
 /// Pretraining and a chat fine-tune weigh the exit-distribution entropy into the objective of a family with exit
 /// gates at the reference recipe's weights unless the run names one; a family without gates trains the plain
 /// objective and refuses a weight by name.
-#[test]
+#[brain_testutil::test]
 fn the_exit_entropy_weight_defaults_to_the_recipe_where_there_are_exit_gates() {
     for arch in brain::from_scratch_architectures() {
         let dir = TempDir::new(&format!("exit-entropy-{arch}"));

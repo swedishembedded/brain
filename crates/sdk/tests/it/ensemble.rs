@@ -88,7 +88,7 @@ fn shifted(k: usize, n: usize) -> (Vec<Subject>, Vec<Truth>) {
     population_shifted(n, 50 + k as u64, Shift { age: 5.0 * k as f64, x1: k as f64 })
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_saved_ensemble_predicts_what_it_did_and_its_spread_rises_with_the_shift() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -142,7 +142,7 @@ fn calibration_of(predictions: &[Prediction], subjects: &[Subject], code: &str) 
 /// population, the rank correlation between the member spread and the
 /// error to the true risk per shift level, and what training cost. The single
 /// model is the first member of the seeded ensemble (the same seed).
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement: run with --ignored --nocapture"]
 fn ensemble_comparison() {
     const MEMBERS: usize = 5;

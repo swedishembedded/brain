@@ -105,7 +105,7 @@ fn tokens(ids: &[u32]) -> Vec<PrefillInput<'_>> {
 /// The defect itself: a prefill used to cost one device submission per prompt
 /// token. Batched, the submission count is set by the chunk count, and a
 /// prompt four times longer that still fits one chunk costs the same.
-#[test]
+#[brain_testutil::test]
 fn prefill_submissions_do_not_grow_with_the_prompt() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -143,7 +143,7 @@ fn prefill_submissions_do_not_grow_with_the_prompt() {
 /// resolution: half a quantisation step, 1/254 of the row's largest value
 /// (CUDA measured 1.16e-3 of the logit scale at 37 tokens, against 3.3e-7
 /// with every product on the codes).
-#[test]
+#[brain_testutil::test]
 fn batched_prefill_matches_per_token_decode() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -168,7 +168,7 @@ fn batched_prefill_matches_per_token_decode() {
 
 /// Raw embedding rows (a vision-language model's image features) spliced
 /// between token runs prefill as their own batched runs.
-#[test]
+#[brain_testutil::test]
 fn batched_prefill_of_mixed_tokens_and_embeddings_matches_per_token_decode() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -222,7 +222,7 @@ fn trained_adapter(tag: &str) -> (HashMap<String, Vec<f32>>, String) {
 /// An adapter applied at runtime (`attach_adapter`) and one folded into the
 /// base weights both prefill in batches to what their per-token decode gives,
 /// and the two agree with each other.
-#[test]
+#[brain_testutil::test]
 fn batched_prefill_matches_per_token_decode_with_an_attached_and_a_folded_adapter() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -255,7 +255,7 @@ fn batched_prefill_matches_per_token_decode_with_an_attached_and_a_folded_adapte
 /// cancel token polled between them; whatever the chunk size, and after a
 /// generation abandoned part-way through its prompt, greedy decoding gives
 /// the per-token reference's tokens.
-#[test]
+#[brain_testutil::test]
 fn cancellable_chunked_generation_matches_per_token_decode() {
     if brain_testutil::gpu_tests_skipped() {
         return;

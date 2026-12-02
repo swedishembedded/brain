@@ -97,4 +97,4 @@ fn the_native_kernel_is_bit_identical_to_the_wgsl_tier() {
     check(&gpu, 24 * 2560, 2560, 0);
 }
 
-gpu_core::card_tests!(the_native_kernel_is_selected_by_column_count, the_native_kernel_is_bit_identical_to_the_wgsl_tier);
+brain_testutil::card_tests!(the_native_kernel_is_selected_by_column_count, the_native_kernel_is_bit_identical_to_the_wgsl_tier);

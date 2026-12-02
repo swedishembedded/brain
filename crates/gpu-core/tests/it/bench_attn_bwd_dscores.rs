@@ -61,7 +61,7 @@ fn time(gpu: &Gpu, kind: usize, bufs: &[&gpu_core::DeviceBuffer], p: &[u32], gri
     best
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_attn_bwd_dscores_causal_and_bidir() {
     let ks = &[
@@ -123,7 +123,7 @@ fn bench_attn_bwd_dscores_causal_and_bidir() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_attn_bwd_dscores_cross() {
     let ks = &[("attn_bwd_dscores_cross", kernels::ATTN_BWD_DSCORES_CROSS), ("attn_bwd_dscores_cross_rows", kernels::ATTN_BWD_DSCORES_CROSS_ROWS)];

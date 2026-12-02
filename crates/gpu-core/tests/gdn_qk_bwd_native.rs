@@ -91,4 +91,4 @@ fn the_fused_query_key_backward_matches_the_host_pipeline() {
     }
 }
 
-gpu_core::card_tests!(the_fused_query_key_backward_matches_the_host_pipeline,);
+brain_testutil::card_tests!(the_fused_query_key_backward_matches_the_host_pipeline,);

@@ -75,7 +75,7 @@ fn build() -> (Qwen35Vl, Vec<u32>, Vec<u32>, Vec<f32>) {
     (model, tokens, targets, pixels)
 }
 
-#[test]
+#[brain_testutil::test]
 fn end_to_end_forward_is_finite() {
     let (model, tokens, targets, pixels) = build();
     let loss = model.forward(&tokens, &targets, (4, 4), &pixels);
@@ -85,7 +85,7 @@ fn end_to_end_forward_is_finite() {
 
 /// The splice must be load-bearing, not a silent no-op: perturbing the image
 /// content (holding tokens/targets/weights fixed) must change the loss.
-#[test]
+#[brain_testutil::test]
 fn splice_is_load_bearing() {
     let (model, tokens, targets, pixels) = build();
     let loss_a = model.forward(&tokens, &targets, (4, 4), &pixels);
@@ -120,7 +120,7 @@ fn splice_is_load_bearing() {
 /// the spliced rows must appear unchanged in `res[1]` (right after they are
 /// written) and the difference must still be visible in the final residual
 /// and logits, not silently damped to nothing by the decoder.
-#[test]
+#[brain_testutil::test]
 fn splice_at_decoder_level_moves_logits_substantially() {
     use gpu_core::Gpu;
     use qwen35::model::{pipelines, Qwen35};
@@ -155,7 +155,7 @@ fn splice_at_decoder_level_moves_logits_substantially() {
 /// than silently staying zero or leaking into `tok.weight`). Drives
 /// `Qwen35` directly (not through `Qwen35Vl`, which has no `is_train` path)
 /// since this exercises the decoder-level seam in isolation.
-#[test]
+#[brain_testutil::test]
 fn splice_backward_is_nonzero_and_finite() {
     use gpu_core::Gpu;
     use qwen35::model::{pipelines, Qwen35};
@@ -180,7 +180,7 @@ fn splice_backward_is_nonzero_and_finite() {
     assert!(d_img.iter().any(|&v| v.abs() > 1e-8), "d_img_embeds must be nonzero (backward must actually flow)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mrope_positions_match_get_rope_index() {
     let tokens: Vec<u32> = vec![1, 2, IMG, IMG, IMG, IMG, 3];
     let grids_llm = [(1u32, 2u32, 2u32)];

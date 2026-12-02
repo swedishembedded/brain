@@ -454,7 +454,7 @@ fn gemv_variant(g_kernels: &mut Vec<(&'static str, &'static str)>, bits: u32) ->
 
 /// `matmul_kq_dyn` spans more than one 128x128 output tile in BOTH
 /// dimensions and more than one k-chunk, for each `CODE_BITS`.
-#[test]
+#[brain_testutil::test]
 fn dyn_matches_host_oracle_both_code_bits() {
     let _serial = gpu_core::testgpu::exclusive();
     for &bits in &[4u32, 8u32] {
@@ -472,7 +472,7 @@ fn dyn_matches_host_oracle_both_code_bits() {
 }
 
 /// `matmul_kq_gemv`, `m` inside its `<= 32` contract, for each `CODE_BITS`.
-#[test]
+#[brain_testutil::test]
 fn gemv_matches_host_oracle_both_code_bits() {
     let _serial = gpu_core::testgpu::exclusive();
     for &bits in &[4u32, 8u32] {
@@ -509,7 +509,7 @@ fn gemv_matches_host_oracle_both_code_bits() {
 /// while the `dm == 0` half kept passing (dropping a term that is already
 /// zero everywhere is unobservable) - exactly the failure mode this case
 /// exists to catch. Reverted after confirming red.
-#[test]
+#[brain_testutil::test]
 fn case1_dmin_zero_vs_nonzero_are_genuinely_different() {
     let _serial = gpu_core::testgpu::exclusive();
     let bits = 4u32;
@@ -580,7 +580,7 @@ fn case1_dmin_zero_vs_nonzero_are_genuinely_different() {
 /// hoisted-index bug); this test failed immediately (`rel_l2` orders of
 /// magnitude above `1e-6`, since groups 1..7 use `ds` up to 128x group 0's).
 /// Reverted after confirming red.
-#[test]
+#[brain_testutil::test]
 fn case2_sub_block_scale_variation_across_groups() {
     let _serial = gpu_core::testgpu::exclusive();
     let bits = 8u32;
@@ -631,7 +631,7 @@ fn case2_sub_block_scale_variation_across_groups() {
 /// `case2` above - which uses `CODE_BITS=8`, unaffected by a nibble-specific
 /// mutation - kept passing, confirming the mutation was isolated to the
 /// path this case targets. Reverted after confirming red.
-#[test]
+#[brain_testutil::test]
 fn case3_mixed_sign_activation_full_range_codes() {
     let _serial = gpu_core::testgpu::exclusive();
     let bits = 4u32;
@@ -660,7 +660,7 @@ fn case3_mixed_sign_activation_full_range_codes() {
 /// Case 4: a sub-block whose weight codes AND scale/min are all exactly
 /// zero (as an uninitialized or degenerate group might arrive) - asserts NO
 /// NaN reaches the output, on top of the usual oracle match.
-#[test]
+#[brain_testutil::test]
 fn case4_all_zero_subblock_no_nan() {
     let _serial = gpu_core::testgpu::exclusive();
     let bits = 8u32;
@@ -700,7 +700,7 @@ fn case4_all_zero_subblock_no_nan() {
 /// a genuinely different `ds` - catches a scale/offset read hoisted out of
 /// the k-loop, and separately catches a tile-origin bug the single-tile
 /// rung-(b) shapes cannot reach.
-#[test]
+#[brain_testutil::test]
 fn case5_subrectangle_nonzero_origin_two_superblocks() {
     let _serial = gpu_core::testgpu::exclusive();
     let bits = 4u32;
@@ -745,7 +745,7 @@ fn case5_subrectangle_nonzero_origin_two_superblocks() {
 
 /// Case 6: ragged tiles - `M`/`N` not multiples of 128 for `matmul_kq_dyn`,
 /// `m` in `{1, 2, 7}` for `matmul_kq_gemv`.
-#[test]
+#[brain_testutil::test]
 fn case6_ragged_tiles_dyn() {
     let _serial = gpu_core::testgpu::exclusive();
     for &bits in &[4u32, 8u32] {
@@ -762,7 +762,7 @@ fn case6_ragged_tiles_dyn() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn case6_ragged_gemv() {
     let _serial = gpu_core::testgpu::exclusive();
     for &bits in &[4u32, 8u32] {
@@ -788,7 +788,7 @@ fn case6_ragged_gemv() {
 /// `CODE_BITS=8` (4 vs 4, structurally equal). Asserts the densities really
 /// do differ (so this case cannot silently degrade into rung (b) again) AND
 /// that the kernel still matches the oracle.
-#[test]
+#[brain_testutil::test]
 fn case7_x_and_w_word_densities_genuinely_differ() {
     let _serial = gpu_core::testgpu::exclusive();
     let bits = 4u32;
@@ -813,7 +813,7 @@ fn case7_x_and_w_word_densities_genuinely_differ() {
 // inputs, at the rung-(b) tolerance.
 // =======================================================================
 
-#[test]
+#[brain_testutil::test]
 fn cross_kernel_dyn_and_gemv_agree() {
     let _serial = gpu_core::testgpu::exclusive();
     for &bits in &[4u32, 8u32] {

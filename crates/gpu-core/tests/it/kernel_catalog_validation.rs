@@ -157,7 +157,7 @@ fn host_group_gemm(xq: &[i8], wq: &[i8], sx: &[f32], sw: &[f32], m: usize, k: us
 /// compiles cleanly on the CURRENTLY ACTIVE default backend, built the exact
 /// way a real model does (`Gpu::new`, ambient hardware detection - no
 /// override).
-#[test]
+#[brain_testutil::test]
 fn whole_kernel_catalog_registers_on_the_active_default_backend() {
     let gpu = gpu_core::testgpu::dev(kernels::ALL);
     let caps = gpu.caps();
@@ -188,7 +188,7 @@ fn whole_kernel_catalog_registers_on_the_active_default_backend() {
 /// test raised - never silently land on the CPU backend when this machine's
 /// own hardware detection (`gpu_core::visible_gpu_count`) reports a working
 /// GPU.
-#[test]
+#[brain_testutil::test]
 fn matmul_family_is_correct_and_lands_on_gpu_when_hardware_available() {
     let gpu = gpu_core::testgpu::dev(kernels::ALL);
     // The register-tiled members of the family synchronise their workgroups, which the CPU JIT (a selected CPU

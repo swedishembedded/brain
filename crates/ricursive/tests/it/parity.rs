@@ -36,7 +36,7 @@ const DUMPER: &str = "tools/goldens/ricursive_dump_reference.py tiny";
 /// lerp; the measured worst case is recorded in the roadmap ledger.
 const TOLERANCE: f32 = 1e-5;
 
-#[test]
+#[brain_testutil::test]
 fn tiny_hybrid_model_matches_the_reference() {
     let dir = brain_testutil::testdata("golden/ricursive/tiny");
     let dir = Path::new(&dir);

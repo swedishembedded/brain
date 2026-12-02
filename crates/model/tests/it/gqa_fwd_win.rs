@@ -98,7 +98,7 @@ fn host_windowed_attention(q: &[f32], k: &[f32], v: &[f32], t: u32, n_heads: u32
 /// (every `i-j <= t-1 < window` holds) — the property that lets
 /// `Codec::transformer` dispatch `gqa_fwd_win` unconditionally instead of
 /// keeping a separate unwindowed call site.
-#[test]
+#[brain_testutil::test]
 fn window_covering_the_whole_sequence_matches_plain_causal() {
     let g = dev();
     let k = ids(&g);
@@ -139,7 +139,7 @@ fn window_covering_the_whole_sequence_matches_plain_causal() {
 /// is load-bearing, not silently masked-then-ignored (the exact shape of bug
 /// this kernel exists to fix: `sliding_window` was parsed into `CodecConfig`
 /// and never reached the attention dispatch at all).
-#[test]
+#[brain_testutil::test]
 fn window_narrower_than_the_sequence_matches_host_oracle_and_diverges_from_plain_causal() {
     let g = dev();
     let k = ids(&g);

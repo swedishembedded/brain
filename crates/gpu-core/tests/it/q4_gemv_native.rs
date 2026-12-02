@@ -168,7 +168,7 @@ fn run_multi(gpu: &Gpu, m: u32, k: u32, ns: &[u32], seed: u64) {
 
 /// The redirect fired where it should and nowhere else; without this the
 /// identity tests could pass on a handle that never left the WGSL tier.
-#[test]
+#[brain_testutil::test]
 fn the_native_kernels_are_offered_exactly_where_they_serve() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -193,7 +193,7 @@ fn the_native_kernels_are_offered_exactly_where_they_serve() {
     assert!(!Fused::Q4GemvMulti.serves(&[1, 5120, 64]), "short params");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_single_gemv_is_byte_identical_to_the_wgsl_tier() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -211,7 +211,7 @@ fn the_single_gemv_is_byte_identical_to_the_wgsl_tier() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn random_shapes_and_windows_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -228,7 +228,7 @@ fn random_shapes_and_windows_are_byte_identical() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_multi_gemv_is_byte_identical_over_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -247,7 +247,7 @@ fn the_multi_gemv_is_byte_identical_over_shapes() {
 
 /// The real Qwen3.8-27B decode projections: single shapes `(K, N)` as the GGUF
 /// lists them, and the groups one layer multiplies together.
-#[test]
+#[brain_testutil::test]
 fn the_real_27b_shapes_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {

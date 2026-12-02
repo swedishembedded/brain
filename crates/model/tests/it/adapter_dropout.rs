@@ -13,7 +13,7 @@
 use model::adapter::{AdapterKind, TargetHp, TargetSpec};
 use model::lora::LoraPair;
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "dropout requires an activation-aware path")]
 fn a_nonzero_dropout_on_the_host_path_is_a_hard_error_not_a_silent_no_op() {
     let mut hp = TargetHp::new(2, 4.0);
@@ -21,7 +21,7 @@ fn a_nonzero_dropout_on_the_host_path_is_a_hard_error_not_a_silent_no_op() {
     let _ = LoraPair::new(TargetSpec::whole(4, 4), hp, &mut || 0.01);
 }
 
-#[test]
+#[brain_testutil::test]
 fn zero_dropout_is_unaffected() {
     let hp = TargetHp::new(2, 4.0);
     assert_eq!(hp.dropout, 0.0, "TargetHp::new's default must stay 0.0 - every existing adapter relies on it");

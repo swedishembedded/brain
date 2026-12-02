@@ -52,7 +52,7 @@ fn fine_tune(model: &Path, out: &Path) -> ChatFineTune {
 /// Train, export the adapter and its record, score base and tuned on the
 /// held-out set, and serve the adapter: the served identity names the
 /// exported adapter by the digest the outcome reports.
-#[test]
+#[brain_testutil::test]
 fn a_fine_tune_exports_an_adapter_that_scores_and_serves() {
     let model = chat_model_dir("export");
     let out = model.join("run");
@@ -104,7 +104,7 @@ fn a_fine_tune_exports_an_adapter_that_scores_and_serves() {
 /// One `base_format` names the frozen base of every architecture: the run
 /// trains over it, reports it, and a format the trainer cannot hold is refused
 /// by name before anything is read.
-#[test]
+#[brain_testutil::test]
 fn a_fine_tune_trains_over_the_base_format_it_is_given() {
     let model = chat_model_dir_of("formats", qwen3::QwenConfig::tiny_i8());
     for format in ["bf16", "nf4", "fp8"] {
@@ -120,7 +120,7 @@ fn a_fine_tune_trains_over_the_base_format_it_is_given() {
 
 /// Continuing an adapter trains ITS factors, at its own rank, and records
 /// it as the new adapter's parent - on the outcome and on the card.
-#[test]
+#[brain_testutil::test]
 fn continuing_an_adapter_records_its_parent() {
     let model = chat_model_dir("continue");
     let first = fine_tune(&model, &model.join("first")).run().unwrap();
@@ -142,7 +142,7 @@ fn continuing_an_adapter_records_its_parent() {
 /// leaves its state; a state from different options is refused; the same
 /// fine-tune run again resumes it and ends at the bit-identical adapter an
 /// uninterrupted run produces.
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_run_resumes_to_the_uninterrupted_result() {
     let model = chat_model_dir("resume");
     let straight = fine_tune(&model, &model.join("straight")).run().unwrap();
@@ -189,7 +189,7 @@ fn a_cancelled_run_resumes_to_the_uninterrupted_result() {
 /// the training record and on the adapter's card - and a run given that seed
 /// writes the same adapter. A cancelled unseeded run resumes when run again
 /// unseeded: the state holds the seed it was drawn with.
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_fine_tune_records_the_seed_it_drew() {
     let model = chat_model_dir("drawn_seed");
     let first = unseeded_fine_tune(&model, &model.join("first")).run().unwrap();
@@ -221,7 +221,7 @@ fn an_unseeded_fine_tune_records_the_seed_it_drew() {
 /// curve, exports the adapter of the evaluation with the lowest monitoring
 /// loss rather than the last step's, and says so in the outcome, the
 /// training record and the adapter's card.
-#[test]
+#[brain_testutil::test]
 fn a_selecting_fine_tune_exports_the_best_evaluation_and_records_the_curve() {
     let model = chat_model_dir("select");
     let monitor = write_dataset(&model, "monitor.jsonl", &[("dab", "bad"), ("fade", "deaf")]);
@@ -258,7 +258,7 @@ fn a_selecting_fine_tune_exports_the_best_evaluation_and_records_the_curve() {
 /// T028: a held-out set that repeats training records is scored as asked (it may be meant to measure fit), and the
 /// run says how many of its examples it also trained on, in the outcome and in the training record; a disjoint one
 /// repeats none. The plain-text held-out set is counted the same way.
-#[test]
+#[brain_testutil::test]
 fn a_held_out_set_that_repeats_training_records_reports_the_overlap() {
     let model = chat_model_dir("held-out-overlap");
     let repeating = write_dataset(&model, "repeating.jsonl", &[("cab", "bad"), ("cad", "bead"), ("ace", "face"), ("cab", "bad")]);
@@ -278,7 +278,7 @@ fn a_held_out_set_that_repeats_training_records_reports_the_overlap() {
 /// Exact resume covers selection: a selecting run cancelled mid-way and run
 /// again exports the same adapter the uninterrupted one does, with the
 /// whole run's curve.
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_selecting_run_resumes_to_the_uninterrupted_result() {
     let model = chat_model_dir("select-resume");
     let monitor = write_dataset(&model, "monitor.jsonl", &[("dab", "bad"), ("fade", "deaf")]);
@@ -306,7 +306,7 @@ fn a_cancelled_selecting_run_resumes_to_the_uninterrupted_result() {
 /// checkpoint is downloaded) fine-tunes as a brain checkpoint does: it is read
 /// as it is, scored before and after, named by a digest of its files, and the
 /// adapter is exported.
-#[test]
+#[brain_testutil::test]
 fn a_transformers_directory_base_fine_tunes_and_scores() {
     let model = chat_model_dir("hfdir");
     let store = model.join("models");
@@ -332,7 +332,7 @@ fn a_transformers_directory_base_fine_tunes_and_scores() {
 /// same checkpoint, at the unit logit scale and at a halved one (a sampler at
 /// temperature 2), masked positions score zero, and an adapter changes the
 /// scores while no adapter is the frozen base.
-#[test]
+#[brain_testutil::test]
 fn score_tokens_matches_the_trainers_logprobs_and_applies_the_logit_scale() {
     let model = chat_model_dir("score-tokens");
     let weights = model.join("model.safetensors");
@@ -368,7 +368,7 @@ fn score_tokens_matches_the_trainers_logprobs_and_applies_the_logit_scale() {
 
 /// Spec: Qwen3 declares native sparse attention training too: through the same option, at a budget past the row a
 /// LoRA run has the losses dense attention gives (software Vulkan adapter, the device of this run with barrier kernels).
-#[test]
+#[brain_testutil::test]
 fn qwen3_native_sparse_attention_at_a_full_budget_trains_what_dense_attention_does() {
     if !gpu_core::testgpu::dev(&[]).caps().workgroup_reductions {
         brain_testutil::skip_unavailable("N-LSA: this backend does not run workgroup-barrier kernels (set BRAIN_DEVICE=software)");

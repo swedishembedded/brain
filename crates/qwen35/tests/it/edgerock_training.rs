@@ -64,7 +64,7 @@ fn model(cfg: &Qwen35Config, init: &HashMap<String, Vec<f32>>, b: u32, x: &[u32]
     m
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_batch_of_two_sequences_is_two_single_sequence_batches() {
     let cfg = cfg();
     let init = weights(&cfg);
@@ -98,7 +98,7 @@ fn a_batch_of_two_sequences_is_two_single_sequence_batches() {
     assert!(compared >= 8, "most compared gradients must be live, got {compared}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn training_reduces_the_loss_and_the_memory_is_load_bearing() {
     let cfg = cfg();
     let init = weights(&cfg);
@@ -125,7 +125,7 @@ fn training_reduces_the_loss_and_the_memory_is_load_bearing() {
     assert!((silenced - trained).abs() > 1e-3, "zeroing read_scale left the loss at {trained} -> {silenced}: the memory is not load-bearing");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_admission_scorer_is_never_optimised() {
     let cfg = cfg();
     let init = weights(&cfg);
@@ -145,7 +145,7 @@ fn the_admission_scorer_is_never_optimised() {
 
 /// The saved-activation policy: rebuilding every layer's activations (the memory's included) from its input in the
 /// backward gives the gradients the kept activations give.
-#[test]
+#[brain_testutil::test]
 fn recomputing_the_memory_in_the_backward_gives_the_same_gradients() {
     let cfg = cfg();
     let init = weights(&cfg);

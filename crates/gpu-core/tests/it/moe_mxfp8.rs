@@ -144,7 +144,7 @@ fn run_case(gpu: &Gpu, c: &Case, seed: u64) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_mxfp8_expert_gemms_match_the_decoded_reference_and_each_other() {
     let gpu = gpu_core::testgpu::dev(kernels());
     let base = random_seed();
@@ -163,7 +163,7 @@ fn the_mxfp8_expert_gemms_match_the_decoded_reference_and_each_other() {
 
 /// Spec: every row-capacity build of the dense MXFP8 GEMV reads rows `first .. first + count` of the weight against
 /// activation rows `xr0 .. xr0 + m` and equals the f64 oracle.
-#[test]
+#[brain_testutil::test]
 fn the_mxfp8_gemv_matches_the_decoded_reference_at_every_row_count() {
     let gpu = gpu_core::testgpu::dev(kernels());
     let seed = random_seed();

@@ -38,7 +38,7 @@ fn prefill(m: &Qwen35, tokens: &[u32], fusion: bool) -> Vec<f32> {
     m.prefill_chunked(tokens, ROWS)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_prefill_round_is_bit_identical_to_the_unfused_one() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -51,7 +51,7 @@ fn the_fused_prefill_round_is_bit_identical_to_the_unfused_one() {
     assert!(fused.iter().zip(&unfused).all(|(x, y)| x.to_bits() == y.to_bits()), "the fused prefill round differs from the unfused chain");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_prefill_round_launches_fewer_kernels() {
     if !gpu_core::native_kernels_enabled() {
         brain_testutil::skip_unavailable("native kernels are withheld in this process");

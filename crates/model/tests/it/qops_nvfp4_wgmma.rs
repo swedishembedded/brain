@@ -42,7 +42,7 @@ fn nvfp4_weight(ops: &Ops, n: usize, k: usize) -> Weight {
     sink.take_weight().unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_nvfp4_weight_against_many_rows_runs_on_the_fp8_tensor_cores_and_agrees_to_the_operand_precision() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     if ops.gpu().kind() != "cuda" || !ops.gpu().has_fused(gpu_core::Fused::MatmulNvfp4Wgmma) {
@@ -95,7 +95,7 @@ fn kernels_run(ops: &Ops, w: &Weight, m: usize) -> Vec<String> {
     names
 }
 
-#[test]
+#[brain_testutil::test]
 fn linear_activations_choose_the_bf16_or_the_e4m3_build_of_an_nvfp4_product() {
     use model::policy::LinearActivations;
     let mut ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");

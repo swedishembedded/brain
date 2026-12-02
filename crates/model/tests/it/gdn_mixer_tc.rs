@@ -67,7 +67,7 @@ fn rel_diff(a: &[f32], reference: &[f32]) -> f64 {
     a.iter().zip(reference).fold(0.0f64, |m, (x, y)| m.max((*x as f64 - *y as f64).abs() / scale))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_layer_matches_the_portable_layer_forward_and_backward() {
     let kernels: &'static [(&'static str, &'static str)] = {
         let mut v = KERNELS.to_vec();
@@ -109,7 +109,7 @@ fn the_tensor_core_layer_matches_the_portable_layer_forward_and_backward() {
 /// every gradient, run after run. A parameter-sharded fine-tune's resume, its repeat and the exams it feeds rely on
 /// it; the chunk backward once accumulated its row sums with shared-memory atomics, whose landing order varied, and
 /// a 27B step's gradient norm then differed between two runs of the same binary.
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_backward_repeats_bit_for_bit() {
     let kernels: &'static [(&'static str, &'static str)] = {
         let mut v = KERNELS.to_vec();
@@ -159,7 +159,7 @@ fn run_segmented(g: &Gpu, s: &GdnMixerShape, h: &Host, tensor_core: bool, segmen
     ]
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_convolution_matches_the_portable_chain_in_a_segmented_layer_with_a_frozen_weight() {
     let kernels: &'static [(&'static str, &'static str)] = {
         let mut v = KERNELS.to_vec();

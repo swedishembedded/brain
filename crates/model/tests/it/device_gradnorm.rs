@@ -20,7 +20,7 @@ fn host_sum_sq(v: &[f32]) -> f64 {
     v.iter().map(|&x| f64::from(x) * f64::from(x)).sum()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_sum_of_squares_matches_the_host_for_f32_and_bf16() {
     let gpu = Gpu::new(training_kernel_list());
     let norm = DeviceGradNorm::new(&gpu).expect("kernels registered");
@@ -56,7 +56,7 @@ fn the_device_sum_of_squares_matches_the_host_for_f32_and_bf16() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn more_buffers_than_one_round_of_partials_are_reduced_in_rounds() {
     let gpu = Gpu::new(training_kernel_list());
     let norm = DeviceGradNorm::new(&gpu).expect("kernels registered");

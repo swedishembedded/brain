@@ -16,7 +16,7 @@ fn skip_gpu() -> bool {
 
 macro_rules! check {
     ($name:ident, $call:path, $label:literal) => {
-        #[test]
+        #[brain_testutil::test]
         fn $name() {
             if skip_gpu() {
                 return;

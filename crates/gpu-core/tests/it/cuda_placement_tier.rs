@@ -38,7 +38,7 @@ fn marker(stdout: &str, name: &str) -> String {
         .unwrap_or_else(|| panic!("child never printed {needle}; stdout:\n{stdout}"))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_refused_managed_allocation_spills_only_when_the_tier_is_opted_in() {
     let off = child("managed_over_the_vram_ceiling_without_the_tier");
     if marker(&off, "SKIPPED") == "true" {
@@ -51,13 +51,13 @@ fn a_refused_managed_allocation_spills_only_when_the_tier_is_opted_in() {
     assert_eq!(marker(&on, "MANAGED_OK"), "true", "with the opt-in a managed allocation spills into the host tier");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_refused_managed_allocation_spills_only_when_the_tier_is_opted_in"]
 fn managed_over_the_vram_ceiling_without_the_tier() {
     managed_over_the_vram_ceiling(false);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "child process helper, driven by a_refused_managed_allocation_spills_only_when_the_tier_is_opted_in"]
 fn managed_over_the_vram_ceiling_with_the_tier() {
     managed_over_the_vram_ceiling(true);

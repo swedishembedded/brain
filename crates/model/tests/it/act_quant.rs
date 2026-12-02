@@ -63,7 +63,7 @@ fn matches_host(g: &Gpu, label: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_activation_round_trip_is_its_host_reference_bit_for_bit() {
     let g = gpu_core::testgpu::dev(&KERNELS);
     matches_host(&g, gpu_core::backend_name());
@@ -73,7 +73,7 @@ fn the_activation_round_trip_is_its_host_reference_bit_for_bit() {
     assert!(err.contains("32") && err.contains("48"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_activation_round_trip_is_its_host_reference_bit_for_bit_on_cuda() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;

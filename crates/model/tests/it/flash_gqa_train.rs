@@ -90,7 +90,7 @@ fn assert_close(what: &str, got: &[f32], want: &[f32], rel: f32) {
 /// Forward output, `lse`, and `dq`/`dk`/`dv` of the flash trio against the
 /// materialised chain. The backward is fed the REFERENCE context so a forward
 /// mismatch cannot hide inside a backward one.
-#[test]
+#[brain_testutil::test]
 fn flash_trio_matches_the_materialised_chain_at_every_head_width() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if crate::barrier_kernels::unavailable(&g, "the flash attention trio") {
@@ -232,7 +232,7 @@ fn run_mixer(g: &Gpu, shape: &GqaMixerShape, x: &MixerInputs, flash: bool, backw
 /// The mixer's flash path must be the materialised path, through the gate,
 /// QK-norm, partial M-RoPE and their backward - not only the bare kernels -
 /// at the real GQA ratio and head width.
-#[test]
+#[brain_testutil::test]
 fn mixer_flash_path_matches_the_materialised_path_at_head_dim_256() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if crate::barrier_kernels::unavailable(&g, "the flash attention trio") {
@@ -284,7 +284,7 @@ fn mixer_gradcheck(g: &Gpu, flash: bool, hd: u32) {
     assert!(checked >= 24, "only {checked} of 48 sampled gradients were non-trivial: the check would pass on a dead backward");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mixer_flash_path_gradcheck_wide_and_narrow_heads() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if crate::barrier_kernels::unavailable(&g, "the flash attention trio") {
@@ -297,7 +297,7 @@ fn mixer_flash_path_gradcheck_wide_and_narrow_heads() {
 
 /// The CPU backend cannot run the trio, so the training gate must refuse it
 /// there and the same mixer must still pass its gradcheck on the chain.
-#[test]
+#[brain_testutil::test]
 fn cpu_backend_falls_back_to_the_materialised_chain_and_stays_correct() {
     let g = Gpu::new_cpu(KERNELS);
     let flash = flash_ids(&g);
@@ -307,7 +307,7 @@ fn cpu_backend_falls_back_to_the_materialised_chain_and_stays_correct() {
 
 /// The default gate: long enough and supported selects the trio, short stays
 /// on the chain that doubles as the oracle.
-#[test]
+#[brain_testutil::test]
 fn training_gate_selects_flash_only_for_long_supported_sequences() {
     let g = gpu_core::testgpu::dev(KERNELS);
     if crate::barrier_kernels::unavailable(&g, "the flash attention trio") {
@@ -422,8 +422,8 @@ fn timed_layer(g: &Gpu, shape: &GqaMixerShape, x: &MixerInputs, flash: bool, rea
 /// at T = 4096 (where the chain's three 1.6 GiB slabs still fit), then flash
 /// alone at 16384 (finite, memory linear in T) and 32768, printing ms per
 /// forward+backward layer so a step time can be predicted.
-#[test]
-#[ignore = "needs a CUDA device and ~20 GiB of it; run with BRAIN_TEST_DEVICE=gpu0:cuda"]
+#[brain_testutil::test]
+#[ignore = "needs a CUDA device and ~20 GiB of it; run with `-- --device gpu0 --backend cuda`"]
 fn real_width_flash_mixer_on_cuda() {
     let g = Gpu::new(KERNELS);
     assert_eq!(gpu_core::backend_name(), "cuda", "this test measures the CUDA backend; set BRAIN_BACKEND=cuda");

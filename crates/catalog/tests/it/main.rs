@@ -18,7 +18,6 @@ mod decision_served;
 mod edgerock_real_served;
 mod edgerock_served;
 
-
 mod inkling2_adapters;
 mod inkling2_image_alpha;
 mod inkling2_served;
@@ -37,6 +36,3 @@ mod scored;
 mod served_bounds;
 mod served_paths;
 mod served_training;
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

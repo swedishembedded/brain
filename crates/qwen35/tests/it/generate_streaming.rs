@@ -49,7 +49,7 @@ fn checkpoint_dir() -> Option<PathBuf> {
 /// only pays the ~75-minutes-class per-decode-step cost once per process,
 /// not twice, and so both transcripts land together in one `--nocapture`
 /// run for a human to read side by side.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn real_prompt_generates_real_text_greedy_and_sampled() {
     let Some(dir) = checkpoint_dir() else {

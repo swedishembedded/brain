@@ -63,7 +63,7 @@ fn served_answer_logprob(arch: &str, dir: &std::path::Path, records: &[String]) 
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_chat_fine_tune_makes_the_served_answers_to_unseen_conversations_more_likely() {
     for arch in brain::from_scratch_architectures() {
         let dir = TempDir::new(&format!("from-scratch-chat-{arch}"));

@@ -69,7 +69,7 @@ fn time_ms(ops: &Ops, mut build: impl FnMut(&mut Vec<gpu_core::Step>), probe: &g
     (0..12).map(|_| run(REPS) / REPS as f64).fold(f64::INFINITY, f64::min)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "GPU profile: run through the card helper"]
 fn kernel_time_of_every_tier_against_the_dense_path() {
     let (m, n, k) = shape();

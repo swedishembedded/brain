@@ -42,7 +42,7 @@ impl Collective for LostPeer {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lost_peer_fails_the_optimiser_step_without_touching_weights() {
     let mut opt = FlatAdam::new(vec![1.0, -2.0, 0.5]);
     let before = opt.weights().to_vec();
@@ -53,7 +53,7 @@ fn a_lost_peer_fails_the_optimiser_step_without_touching_weights() {
     assert_eq!(opt.weights(), before.as_slice(), "a failed step must leave the weights unchanged");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lost_peer_fails_the_federated_average() {
     let err = fed_avg_flat(&LostPeer, 0, &[1.0, 2.0], 4.0).expect_err("a transport failure must surface as an error");
     assert!(matches!(err, CollectiveError::Transport(_)), "unexpected error: {err}");
@@ -85,7 +85,7 @@ impl Collective for RejectsRank {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_validation_failure_keeps_its_own_error_kind() {
     let mut opt = FlatAdam::new(vec![1.0]);
     let err = opt
@@ -96,7 +96,7 @@ fn a_validation_failure_keeps_its_own_error_kind() {
 
 /// A one-rank group still succeeds and updates the weights (the regression
 /// guard for the error path not swallowing the normal one).
-#[test]
+#[brain_testutil::test]
 fn a_one_rank_group_still_updates_the_weights() {
     let coll = model::HostCollective::new(1);
     let mut opt = FlatAdam::new(vec![0.0]);

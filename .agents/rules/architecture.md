@@ -52,7 +52,7 @@ diagram is stale.
 <!-- crate-layers:begin (generated from scripts/gates/crate-layers.map; edit the map, then run scripts/gates/crate-layers.py --write-doc) -->
 ```text
 layer 1 - kernels, architecture registry, device-neutral contracts
-    arch, backend-api, gpu-supervisor, kernels, kernels-cuda, memauth, seed
+    arch, backend-api, gpu-supervisor, kernels, kernels-cuda, memauth, seed, testutil-macros
 layer 2 - accelerator seam: backends and the gpu-core facade
     backend-cpu, backend-cuda, backend-vulkan, backend-wgpu, cuda-aot, gpu-core, gpu-worker,
     rknpu, vulkan, wgsl-cpu, wgsl-cuda
@@ -443,8 +443,8 @@ flags and targets.
 ```bash
 make build/debug                  # debug build, native default-members
 make build/release                # optimized ./target/release/brain
-make test                   # full suite, on the CPU (BRAIN_TEST_DEVICE=vulkan or
-                            # gpu0:cuda runs it on that GPU; make test/vulkan, test/cuda)
+make test                   # full suite, on the CPU (make test/vulkan, test/cuda run
+                            # every crate's harness test binaries on that backend)
 make test/gradcheck              # finite-difference backprop gate
 make test/parity                 # cross-backend parity gate: CPU == Vulkan == NPU
 make generate/kernels/registry          # after adding/removing a crates/kernels/wgsl/*.wgsl

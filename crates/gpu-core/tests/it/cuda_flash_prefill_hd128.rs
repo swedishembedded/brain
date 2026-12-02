@@ -24,7 +24,7 @@ include!("flash_prefill_harness.rs");
 const TIERS: [Kv; 4] = [Kv::F32, Kv::Bf16, Kv::Int8, Kv::Fp8];
 
 /// The per-call kernel reads every tier in place and agrees with the portable kernel of the tier and the oracle.
-#[test]
+#[brain_testutil::test]
 fn the_head_dim_128_kernel_reads_every_cache_tier() {
     let Some(gpu) = device() else { return };
     let cases = [
@@ -61,7 +61,7 @@ fn the_head_dim_128_kernel_reads_every_cache_tier() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_round_in_the_decode_regime_keeps_the_portable_kernel_at_head_dim_128() {
     let Some(gpu) = device() else { return };
     for kv in TIERS {
@@ -74,7 +74,7 @@ fn a_round_in_the_decode_regime_keeps_the_portable_kernel_at_head_dim_128() {
 }
 
 /// The reason the kernel exists: the tensor-core kernel is materially faster than the portable one at a prefill shape.
-#[test]
+#[brain_testutil::test]
 fn the_head_dim_128_kernel_is_materially_faster_than_the_portable_kernel() {
     let Some(gpu) = device() else { return };
     let (n, start) = (256u32, 1792u32);
@@ -91,7 +91,7 @@ fn the_head_dim_128_kernel_is_materially_faster_than_the_portable_kernel() {
 
 /// The staged warpgroup kernels at head_dim 128 read every tier (the widen pass turns each into the same fp16 records) and
 /// agree with the portable kernel and the oracle over [`WARPGROUP_CASES`]; this width has only the staged form.
-#[test]
+#[brain_testutil::test]
 fn the_warpgroup_prefill_at_head_dim_128_reads_every_cache_tier() {
     let Some(gpu) = device() else { return };
     gpu_core::provider::cuda::set_flash_prefill_wg(true);
@@ -100,7 +100,7 @@ fn the_warpgroup_prefill_at_head_dim_128_reads_every_cache_tier() {
 
 /// Every round of this width is staged, whatever its rows and context: a widen pass, the attention and (below 2048 rows)
 /// the merge of the key splits.
-#[test]
+#[brain_testutil::test]
 fn every_head_dim_128_round_is_staged() {
     let Some(gpu) = device() else { return };
     gpu_core::provider::cuda::set_flash_prefill_staged_min_rows(gpu_core::provider::cuda::FLASH_PREFILL_STAGED_MIN_ROWS);
@@ -115,7 +115,7 @@ fn every_head_dim_128_round_is_staged() {
 
 /// Large scores (see the head_dim 256 test of the same name): the staged form stays within 3e-3 relative L2 of the fp32
 /// portable kernel at score standard deviations up to 16.
-#[test]
+#[brain_testutil::test]
 fn the_staged_form_stays_close_to_fp32_at_large_score_magnitudes_at_head_dim_128() {
     let Some(gpu) = device() else { return };
     for kv in TIERS {
@@ -138,7 +138,7 @@ fn the_staged_form_stays_close_to_fp32_at_large_score_magnitudes_at_head_dim_128
 /// ```text
 /// BRAIN_DEVICE=gpu3 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=it ARGS="--ignored --nocapture hd128::staged_back_to_back"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore = "a stress run"]
 fn staged_back_to_back_stress_at_head_dim_128() {
     let Some(gpu) = device() else { return };
@@ -152,7 +152,7 @@ fn staged_back_to_back_stress_at_head_dim_128() {
 /// ```text
 /// BRAIN_DEVICE=gpu3 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=it ARGS="--ignored --nocapture hd128::the_qwen3_prefill_rates"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for kernel work, not a spec"]
 fn the_qwen3_prefill_rates() {
     for kv in [Kv::F32, Kv::Bf16, Kv::Int8] {

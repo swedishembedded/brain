@@ -88,3 +88,8 @@ harness = false
 [[test]]
 name = "serve_step_cost"
 harness = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

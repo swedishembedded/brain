@@ -17,7 +17,7 @@
 use data::rng::Lcg;
 use model::ops::{training_kernel_list, Ops, Weight};
 
-#[test]
+#[brain_testutil::test]
 fn an_int8_class_named_portable_runs_the_decode_and_the_library_gemm() {
     let ops = Ops::new(gpu_core::Gpu::new(training_kernel_list())).expect("Ops::new");
     let g = ops.gpu();

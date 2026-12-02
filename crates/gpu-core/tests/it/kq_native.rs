@@ -168,7 +168,7 @@ fn check(gpu: &Gpu, kernel: Kernel, bits: u32, m: u32, k: u32, n: u32, seed: u64
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_kernels_are_offered_exactly_where_they_serve() {
     for (bits, gemv, wide, gemm) in [(4u32, "matmul_kq4_gemv", "matmul_kq4_gemv_wide", "matmul_kq4_dp4a"), (8, "matmul_kq8_gemv", "matmul_kq8_gemv_wide", "matmul_kq8_dp4a")] {
         let gpu = device(Kernel::Gemv, bits);
@@ -192,7 +192,7 @@ fn the_native_kernels_are_offered_exactly_where_they_serve() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_kernels_meet_the_oracle_over_shapes() {
     for bits in [4u32, 8] {
         let gpu = device(Kernel::Gemv, bits);
@@ -218,7 +218,7 @@ fn the_native_kernels_meet_the_oracle_over_shapes() {
 }
 
 /// The Qwen3.8-27B projections `(K, N)` at decode and at a prefill round.
-#[test]
+#[brain_testutil::test]
 fn the_real_27b_shapes_meet_the_oracle() {
     let gemv = device(Kernel::Gemv, 4);
     if !is_cuda(&gemv) {

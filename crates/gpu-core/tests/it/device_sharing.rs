@@ -36,7 +36,7 @@ const K: &[(&str, &str)] = &[("add2", kernels::ADD2)];
 /// gpu_core::testgpu. One lock, held for each test's whole body.
 static DEVICE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[test]
+#[brain_testutil::test]
 fn shared_handle_computes_independently() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip() {
@@ -65,7 +65,7 @@ fn shared_handle_computes_independently() {
 /// Buffers created on one handle are usable from another — they live on the
 /// same device. This is what lets a serving process share weights between
 /// handles instead of uploading them once per model object.
-#[test]
+#[brain_testutil::test]
 fn buffers_are_usable_across_handles() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip() {
@@ -84,7 +84,7 @@ fn buffers_are_usable_across_handles() {
 /// Many threads hammering shared handles must complete — the shape that used to
 /// deadlock when each thread owned its own device. A hang here fails via the
 /// suite timeout; the assertions catch wrong results.
-#[test]
+#[brain_testutil::test]
 fn concurrent_shared_handles_do_not_deadlock() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip() {

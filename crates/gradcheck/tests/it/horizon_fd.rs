@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! Gradient-check gate for `horizon`'s training graph, on the device the test
-//! harness names (`BRAIN_TEST_DEVICE`; run it under both `cpu` and a GPU).
+//! harness names (`--device`; run it under both `cpu` and a GPU).
 
 use gradcheck::horizon::{
     check_horizon, check_horizon_additive, check_horizon_attention, check_horizon_gdn,
@@ -39,7 +39,7 @@ fn gate(report: Report, what: &str) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -49,7 +49,7 @@ fn horizon_analytic_grads_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_next_event_group_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -62,7 +62,7 @@ fn horizon_next_event_group_analytic_grads_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_additive_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -75,7 +75,7 @@ fn horizon_additive_analytic_grads_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_visits_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -88,7 +88,7 @@ fn horizon_visits_analytic_grads_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_attention_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -101,7 +101,7 @@ fn horizon_attention_analytic_grads_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_gated_deltanet_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -114,7 +114,7 @@ fn horizon_gated_deltanet_analytic_grads_match_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_hybrid_analytic_grads_match_finite_differences() {
     if brain_testutil::gpu_tests_skipped() {
         return;

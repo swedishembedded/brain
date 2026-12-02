@@ -144,7 +144,7 @@ fn shape() -> GqaMixerShape {
 }
 
 /// A window as long as the sequence is the plain causal mask.
-#[test]
+#[brain_testutil::test]
 fn a_window_covering_the_sequence_is_the_plain_causal_mixer() {
     let g = Gpu::new_cpu(kernels());
     let s = shape();
@@ -159,7 +159,7 @@ fn a_window_covering_the_sequence_is_the_plain_causal_mixer() {
 
 /// Finite differences through the windowed forward, and the window itself: a key further back than the window
 /// from every query gets no gradient.
-#[test]
+#[brain_testutil::test]
 fn windowed_backward_matches_finite_differences_and_carries_nothing_across_the_window() {
     let g = Gpu::new_cpu(kernels());
     let s = shape();

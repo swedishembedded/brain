@@ -58,7 +58,7 @@ fn write_dataset(dir: &Path) -> PathBuf {
 
 /// Spec: a supervised LoRA fine-tune trains an adapter over the frozen base, exports it with its card, and the
 /// adapter holds adapter tensors only, at the rank asked for.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_lora_fine_tune_exports_an_adapter_over_the_frozen_base() {
     let model = ripple_model_dir("ripple-sft");
     let outcome = ChatFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap())
@@ -87,7 +87,7 @@ fn a_ricursive_lora_fine_tune_exports_an_adapter_over_the_frozen_base() {
 }
 
 /// Spec: a variant of the adapter this architecture does not train is refused by name, not trained as the plain one.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_lora_variant_it_does_not_train_is_refused_by_name() {
     let model = ripple_model_dir("ripple-variant");
     let err = ChatFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap())
@@ -103,7 +103,7 @@ fn a_ricursive_lora_variant_it_does_not_train_is_refused_by_name() {
 }
 
 /// Spec: every weight trains in a full run and the result is a base the architecture opens again.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_full_fine_tune_trains_every_weight_and_writes_a_base() {
     let model = ripple_model_dir("ripple-full");
     let outcome = ChatFullFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap())
@@ -128,7 +128,7 @@ fn a_ricursive_full_fine_tune_trains_every_weight_and_writes_a_base() {
 
 /// Spec: a preference run trains adapters over the frozen base, and the margin starts at zero against the model it
 /// starts from.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_preference_fine_tune_trains_adapters_over_the_frozen_base() {
     let model = ripple_model_dir("ripple-dpo");
     let pairs = model.join("pairs.jsonl");
@@ -168,7 +168,7 @@ fn a_ricursive_preference_fine_tune_trains_adapters_over_the_frozen_base() {
 
 /// Spec: a run cut into two pipeline stages trains what the one-stage run does (the loss before and after, and every
 /// adapter factor), through the SDK's trainer on the CPU backend; so does a full fine-tune.
-#[test]
+#[brain_testutil::test]
 fn a_two_stage_run_trains_what_the_one_stage_run_does() {
     let model = ripple_model_dir("ripple-stages");
     let run = |stages: u32, tag: &str| {
@@ -201,7 +201,7 @@ fn a_two_stage_run_trains_what_the_one_stage_run_does() {
 }
 
 /// Spec: an architecture whose trainer takes no stage count refuses one by name, before reading anything.
-#[test]
+#[brain_testutil::test]
 fn a_stage_count_is_refused_by_an_architecture_that_lays_itself_out() {
     let err = ChatFullFineTune::from_pretrained("none").arch("qwen3").dataset("d.jsonl").out_dir(std::env::temp_dir()).stages(2).run().expect_err("refused");
     assert!(err.to_string().contains("stages") && err.to_string().contains("lays itself out"), "{err}");
@@ -214,7 +214,7 @@ fn lsa(top_k: usize, window: usize) -> brain::LsaConfig {
 /// Spec: native sparse attention is a trainer option any model that declares support takes: at a budget past the row
 /// it trains what dense attention does (the same losses before and after), here on the software Vulkan adapter, the
 /// device of this test run that has the workgroup-barrier kernels.
-#[test]
+#[brain_testutil::test]
 fn native_sparse_attention_at_a_full_budget_trains_what_dense_attention_does() {
     if !gpu_core::testgpu::dev(&[]).caps().workgroup_reductions {
         brain_testutil::skip_unavailable("N-LSA: this backend does not run workgroup-barrier kernels (set BRAIN_DEVICE=software)");
@@ -234,7 +234,7 @@ fn native_sparse_attention_at_a_full_budget_trains_what_dense_attention_does() {
 
 /// Spec: the option is refused by name where it cannot run: on a device without the barrier kernels, and by an
 /// architecture whose model does not declare it.
-#[test]
+#[brain_testutil::test]
 fn native_sparse_attention_is_refused_where_it_cannot_run() {
     if !gpu_core::testgpu::dev(&[]).caps().workgroup_reductions {
         let model = ripple_model_dir("ripple-nlsa-cpu");
@@ -274,7 +274,7 @@ fn write_records(path: PathBuf, rows: &[(&str, &str, Option<f64>)]) -> PathBuf {
 
 /// Spec: a held-out set is scored on the model in the training process before the first step and after the last,
 /// through the generic trainer: the tuned loss on records like the training ones is lower than the base's.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_run_scores_held_out_records_before_and_after() {
     let model = ripple_model_dir("ripple-held-out");
     let held_out = write_records(model.join("held.jsonl"), &[("cab", "bad", None), ("fed", "deaf", None)]);
@@ -300,7 +300,7 @@ fn a_ricursive_run_scores_held_out_records_before_and_after() {
 /// Spec: rollouts that carry a reward train a Ripple adapter that makes the actions of well-rewarded rollouts
 /// likelier and those of badly rewarded ones less likely, measured on held-out copies of both sets; the run reports
 /// the objective's statistics and records its regime on the adapter's card.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_policy_gradient_run_raises_rewarded_actions_and_lowers_penalised_ones() {
     let model = ripple_model_dir("ripple-pg");
     let rollouts = write_records(model.join("rollouts.jsonl"), &ROLLOUTS.map(|(p, a, adv)| (p, a, Some(adv))));
@@ -339,7 +339,7 @@ fn a_ricursive_policy_gradient_run_raises_rewarded_actions_and_lowers_penalised_
 /// Spec: `modules_to_save` trains the named base tensors beside the factors, the adapter file carries them and its card
 /// lists them, and a run that continues the adapter keeps training them; an architecture whose trainer does not declare
 /// it refuses by name.
-#[test]
+#[brain_testutil::test]
 fn a_ricursive_adapter_carries_the_norms_and_gates_it_trained() {
     let model = ripple_model_dir("ripple-saved");
     let run = |tag: &str, saved: Vec<String>, from: Option<&Path>| {
@@ -379,7 +379,7 @@ fn a_ricursive_adapter_carries_the_norms_and_gates_it_trained() {
 /// Spec: a resident full fine-tune (the linears and tables in bf16 with an off-device master, streamed through a window
 /// of one layer) through the SDK learns and writes the masters as a base the architecture opens again; two stages (each with its own resident state and
 /// optimizer) learn and write the same base, and a window with several stages is refused by name.
-#[test]
+#[brain_testutil::test]
 fn a_resident_layer_streamed_full_fine_tune_writes_its_masters_as_a_base() {
     let model = ripple_model_dir("ripple-resident");
     let run = |precision: &str, stages: u32, tag: &str| {

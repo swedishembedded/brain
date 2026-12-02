@@ -88,7 +88,7 @@ fn roundtrip(gpu: &Gpu, kernel: usize, src: &[f32], batch: u32, n_kv: u32, hd: u
     gpu.read(&buf, src.len())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_round_trip_leaves_the_buffer_holding_what_the_cache_holds() {
     let gpu = Gpu::new_cpu(KERNELS);
     for (n_kv, hd) in [(2u32, 64u32), (8, 128), (4, 32)] {

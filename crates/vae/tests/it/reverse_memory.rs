@@ -78,7 +78,7 @@ fn reverse_bytes(depth: usize) -> (u64, Vec<f32>) {
     (bytes, dx)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_deeper_stack_adds_no_activation_gradient_memory() {
     let (shallow, dx_shallow) = reverse_bytes(2);
     let (deep, dx_deep) = reverse_bytes(8);

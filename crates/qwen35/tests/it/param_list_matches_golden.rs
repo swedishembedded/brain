@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-#[test]
+#[brain_testutil::test]
 fn tiny_param_list_matches_the_golden_weights_two_way() {
     let path = brain_testutil::testdata("golden/qwen35/tiny_text/qwen35_tiny_text_weights.safetensors");
     if !std::path::Path::new(&path).exists() {

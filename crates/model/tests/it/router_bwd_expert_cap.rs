@@ -162,21 +162,21 @@ fn run_case(n_experts: u32) {
 }
 
 /// Below the former cap -- must keep working exactly as before the rewrite.
-#[test]
+#[brain_testutil::test]
 fn router_bwd_matches_host_oracle_at_8_experts() {
     run_case(8);
 }
 
 /// One past the former `array<f32, 64>` cap -- the exact boundary #35's shape
 /// corrupts silently. This is the test that fails on the pre-rewrite kernel.
-#[test]
+#[brain_testutil::test]
 fn router_bwd_matches_host_oracle_at_65_experts() {
     run_case(65);
 }
 
 /// Omni's Thinker scale (128 experts, top-8) -- the real config this fix
 /// unblocks for #36.
-#[test]
+#[brain_testutil::test]
 fn router_bwd_matches_host_oracle_at_128_experts() {
     run_case(128);
 }

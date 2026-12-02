@@ -59,7 +59,7 @@ fn admitted_everywhere(gpu: &Gpu, shapes: &[[u32; 3]]) -> std::collections::BTre
     seen
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_dequantize_candidates_of_the_decode_slots_pass_the_admission_rule_on_ragged_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -85,7 +85,7 @@ fn the_dequantize_candidates_of_the_decode_slots_pass_the_admission_rule_on_ragg
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_dequantize_gemm_of_the_prefill_slot_passes_the_admission_rule_on_ragged_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -161,13 +161,13 @@ fn device_time(shapes: &[(u32, u32, u32)]) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn dequantize_candidates_device_time_at_decode_batches() {
     device_time(&[(8, 5120, 17408), (16, 5120, 17408), (32, 5120, 17408), (32, 17408, 5120), (48, 5120, 17408), (64, 17408, 5120), (96, 5120, 17408), (128, 17408, 5120)]);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn dequantize_candidates_device_time_at_prefill_rounds() {
     device_time(&[(1024, 5120, 17408), (4096, 5120, 5120), (4096, 17408, 5120)]);

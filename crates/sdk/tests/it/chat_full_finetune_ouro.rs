@@ -39,7 +39,7 @@ fn ouro_model_dir(tag: &str) -> TempDir {
     dir
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_ouro_full_fine_tune_trains_every_weight_and_writes_a_base_the_store_opens() {
     let model = ouro_model_dir("ouro-full");
     let records: Vec<String> = [("cab", "bad"), ("fed", "dad"), ("ace", "cab")]

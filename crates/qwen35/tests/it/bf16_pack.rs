@@ -60,12 +60,12 @@ fn check(gpu: &Gpu) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cpu_backend_packs_and_unpacks_bf16_like_the_host() {
     check(&Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_default_device_packs_and_unpacks_bf16_like_the_host() {
     check(&Gpu::new(pipelines()));
 }

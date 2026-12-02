@@ -552,7 +552,6 @@ fn buffers_that_came_and_went_do_not_pin_their_uniform_blocks() {
     drop(b);
 }
 
-
 /// Everything a handle hands out may be dropped after the handle itself - a
 /// model drops its device handle ahead of its buffers, and a graph or module
 /// is only ever held by something that outlives a call. When the handle was
@@ -603,6 +602,3 @@ fn objects_outlive_the_handle_that_made_them() {
         .expect("dropping a graph or module after its handle hung the driver");
     assert_eq!(live_resources(), base, "an object dropped after its handle was not freed");
 }
-
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();

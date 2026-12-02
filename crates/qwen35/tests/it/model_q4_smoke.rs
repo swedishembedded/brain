@@ -50,7 +50,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// logits track fp32's within a generous quantization tolerance - Q4 halves
 /// the weight levels I8 already has, so this floor is deliberately looser
 /// than `model_i8_smoke.rs`'s.
-#[test]
+#[brain_testutil::test]
 fn q4_forward_tracks_fp32_within_quant_tolerance_default_backend() {
     let cfg = tiny_i8();
     let b = 1;
@@ -78,7 +78,7 @@ fn q4_forward_tracks_fp32_within_quant_tolerance_default_backend() {
 /// requested Q4 tier all the way back to F32, so a "q4" CPU build demotes
 /// every linear and keeps only its 16-bit tables, which the reference shares:
 /// the two differ by binary32 round-off alone, held to its derived bound.
-#[test]
+#[brain_testutil::test]
 fn q4_forward_matches_fp32_almost_exactly_on_cpu_backend_full_demotion() {
     let cfg = tiny_i8();
     let b = 1;
@@ -106,7 +106,7 @@ fn q4_forward_matches_fp32_almost_exactly_on_cpu_backend_full_demotion() {
 /// output, so a bug that placed everything at Q4 anyway (ignoring the `with`
 /// exception) would fail HERE, not be masked by a forward pass that still
 /// happens to be finite.
-#[test]
+#[brain_testutil::test]
 fn a_mixed_policy_is_placed_per_leaf_not_collapsed_to_uniform() {
     let cfg = tiny_i8();
     let b = 1;
@@ -158,7 +158,7 @@ fn a_mixed_policy_is_placed_per_leaf_not_collapsed_to_uniform() {
 /// [`Qwen35::linear_dtype`] on a plain fp32 build reports F32 for every
 /// quantizable leaf and `None` for a norm/embedding name it never uploaded
 /// as an `Ops` weight - the two halves of its own doc contract.
-#[test]
+#[brain_testutil::test]
 fn linear_dtype_on_a_plain_fp32_build_reports_f32_for_every_quantizable_leaf() {
     let cfg = tiny_i8();
     let b = 1;

@@ -48,7 +48,7 @@ fn run_as(base: &std::path::Path, data: &std::path::Path, out: &std::path::Path,
     finetune_streamed(base, data, &opts, &mode, out.to_str().unwrap(), false, &StreamedRun::uniform(dtype, dtype != Dtype::F32, LongSeqOverrides::default()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_streamed_lora_entry_point_trains_on_images_and_the_picture_decides_the_loss() {
     let dir = scratch("train");
     let cfg = Qwen35Config::tiny();
@@ -76,7 +76,7 @@ fn the_streamed_lora_entry_point_trains_on_images_and_the_picture_decides_the_lo
     assert!(dir.join("a.adapter.safetensors").exists());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_dataset_with_images_over_a_base_with_no_vision_tower_is_refused_not_trained_as_text() {
     let dir = scratch("refuse");
     let cfg = Qwen35Config::tiny();

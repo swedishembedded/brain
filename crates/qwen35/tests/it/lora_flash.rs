@@ -20,7 +20,7 @@ use qwen35::model::{pipelines, Qwen35, TrainOpts};
 
 const LONG: usize = 256;
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a device that runs workgroup-cooperative kernels (a GPU); the CPU backend keeps the chain"]
 fn flash_attention_trains_the_same_adapters_as_the_materialised_chain() {
     let cfg = Qwen35Config { block_size: LONG as u32, lora: Some(lora_cfg(3, 6.0)), ..Qwen35Config::tiny() };

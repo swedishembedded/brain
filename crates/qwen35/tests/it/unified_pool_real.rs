@@ -83,7 +83,7 @@ fn serve(engine: Qwen35GgufEngine, prompts: &[Vec<u32>], slots: usize, new_token
     (sched.into_decoder(), streams)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_unified_pool_serves_the_tokens_of_pools_that_reserve_a_state_row_per_slot() {
     let _card = ONE_MODEL_ON_THE_CARD.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = checkpoint() else { return };
@@ -113,7 +113,7 @@ fn a_unified_pool_serves_the_tokens_of_pools_that_reserve_a_state_row_per_slot()
     assert_eq!((state_granules, lent), (0, 0), "a reclaimed server holds no state row");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_running_sequence_takes_its_state_row_from_the_block_pool_and_gives_it_back() {
     let _card = ONE_MODEL_ON_THE_CARD.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = checkpoint() else { return };
@@ -147,7 +147,7 @@ fn a_running_sequence_takes_its_state_row_from_the_block_pool_and_gives_it_back(
     assert_eq!(engine.unified_report().map(|(_, g, l)| (g, l)), Some((0, 0)));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_row_released_while_others_run_stays_backed_for_the_next_sequence() {
     let _card = ONE_MODEL_ON_THE_CARD.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = checkpoint() else { return };
@@ -180,7 +180,7 @@ fn a_row_released_while_others_run_stays_backed_for_the_next_sequence() {
     assert_eq!(engine.unified_report().map(|(_, g, l)| (g, l)), Some((0, 0)), "a reclaimed pool holds no state");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fresh_engine_holds_its_state_rows_backed_so_the_first_sequences_attach_no_memory() {
     let _card = ONE_MODEL_ON_THE_CARD.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = checkpoint() else { return };

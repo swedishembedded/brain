@@ -49,7 +49,7 @@ fn write_dataset(dir: &Path) -> PathBuf {
     path
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_qwen35moe_full_fine_tune_trains_every_weight_and_writes_a_base() {
     let model = qwen35moe_model_dir("moe-full");
     let outcome = ChatFullFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap())
@@ -73,7 +73,7 @@ fn a_qwen35moe_full_fine_tune_trains_every_weight_and_writes_a_base() {
     assert_eq!(trained.names().count(), cfg.param_list().len(), "every tensor of the architecture is written");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_qwen35moe_preference_fine_tune_trains_mixer_adapters_over_frozen_experts() {
     let model = qwen35moe_model_dir("moe-dpo");
     let pairs = model.join("pairs.jsonl");
@@ -116,7 +116,7 @@ fn a_qwen35moe_preference_fine_tune_trains_mixer_adapters_over_frozen_experts() 
 
 /// The generic fine-tuners refuse a run with no dataset by name before any
 /// device is claimed, for this architecture as for the others.
-#[test]
+#[brain_testutil::test]
 fn a_qwen35moe_full_fine_tune_without_a_dataset_is_refused_by_name() {
     let model = qwen35moe_model_dir("moe-nodata");
     let err = ChatFullFineTune::from_pretrained(model.join("model.safetensors").to_str().unwrap()).arch("qwen35moe").out_dir(model.join("run")).device(cpu()).run().expect_err("a run needs a dataset");

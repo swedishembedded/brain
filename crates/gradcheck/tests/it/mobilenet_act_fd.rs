@@ -98,22 +98,22 @@ fn check_pair(f_k: usize, b_k: usize, reference: fn(f64) -> f64, name: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn hardswish_pair_matches_its_formula_and_its_finite_differences() {
     check_pair(0, 1, hardswish, "hardswish");
 }
 
-#[test]
+#[brain_testutil::test]
 fn hardsigmoid_pair_matches_its_formula_and_its_finite_differences() {
     check_pair(2, 3, hardsigmoid, "hardsigmoid");
 }
 
-#[test]
+#[brain_testutil::test]
 fn relu6_pair_matches_its_formula_and_its_finite_differences() {
     check_pair(4, 5, relu6, "relu6");
 }
 
-#[test]
+#[brain_testutil::test]
 fn hardsigmoid_is_torchs_relu6_form_not_the_keras_slope() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     let x = [-2.0f32, -1.0, 1.0, 2.0];

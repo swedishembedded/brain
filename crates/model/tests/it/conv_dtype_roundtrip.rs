@@ -269,14 +269,14 @@ fn assert_conv_close(got: &[f32], want: &[f32], tol: &[f32], label: &str) {
     eprintln!("{label}: worst err/tol ratio {worst:.4}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv2d_bf16_and_f16_match_f32_reference_on_cpu() {
     for dt in [Dtype::BF16, Dtype::F16] {
         run_conv2d(Gpu::new_cpu, dt, 0xC02D ^ dt as u64, &format!("cpu/conv2d/{dt:?}"));
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv2d_bf16_and_f16_match_f32_reference_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {
@@ -288,14 +288,14 @@ fn conv2d_bf16_and_f16_match_f32_reference_on_gpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv1d_bf16_and_f16_match_f32_reference_on_cpu() {
     for dt in [Dtype::BF16, Dtype::F16] {
         run_conv1d(Gpu::new_cpu, dt, 0xC01D ^ dt as u64, &format!("cpu/conv1d/{dt:?}"));
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv1d_bf16_and_f16_match_f32_reference_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {
@@ -307,14 +307,14 @@ fn conv1d_bf16_and_f16_match_f32_reference_on_gpu() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv_bias_bf16_and_f16_match_f32_reference_on_cpu() {
     for dt in [Dtype::BF16, Dtype::F16] {
         run_conv_bias(Gpu::new_cpu, dt, 0xB1A5 ^ dt as u64, &format!("cpu/conv_bias/{dt:?}"));
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv_bias_bf16_and_f16_match_f32_reference_on_gpu() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if skip_gpu() {

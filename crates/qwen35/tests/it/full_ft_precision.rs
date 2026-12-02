@@ -33,7 +33,7 @@ fn loss_after(precision: &TrainPrecision, steps: u32) -> f32 {
     m.forward()
 }
 
-#[test]
+#[brain_testutil::test]
 fn bf16_and_int8_device_moments_train_like_f32_and_unsupported_choices_are_refused() {
     if brain_testutil::gpu_tests_skipped() {
         return;

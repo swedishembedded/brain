@@ -167,7 +167,7 @@ fn wide(v: &[f32]) -> Vec<f64> {
     v.iter().map(|&x| f64::from(x)).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_packed_batch_has_the_loss_and_gradients_of_its_documents_run_alone() {
     let g = gpu_core::testgpu::dev(kernels());
     let mut rng = Lcg::random();

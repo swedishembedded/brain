@@ -151,7 +151,7 @@ fn maxabs(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn threading_the_stream_state_across_rounds_matches_the_whole_sequence_forward() {
     let g = Gpu::new_cpu(KERNELS);
     let whole = shape(8, 2);

@@ -42,7 +42,7 @@ fn write_dataset(dir: &std::path::Path) {
     std::fs::write(dir.join("meta.json"), Meta::vocab_only(VOCAB as usize)).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_evaluation_of_a_lora_run_leaves_a_loadable_adapter() {
     if brain_testutil::gpu_tests_skipped() {
         return;

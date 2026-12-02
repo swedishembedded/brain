@@ -623,7 +623,7 @@ fn the_selector_and_the_kernel_agree_on_the_tensor_core_floor() {
     assert_eq!(select::I8_MMA_MIN_CC, kernels_cuda::MMA_S8_MIN_CC);
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_int8_tensor_core_gemm_is_routed_to_and_agrees_with_the_portable_kernel_on_real_shapes,
     the_int8_tensor_core_gemm_is_materially_faster_than_the_portable_kernel,
     every_tile_of_the_int8_gemm_gives_the_same_bits,

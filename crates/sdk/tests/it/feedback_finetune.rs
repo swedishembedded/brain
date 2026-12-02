@@ -28,7 +28,7 @@ const TRAIN: &[(&str, &str, bool)] = &[("cab", "bad", true), ("cab", "wig", fals
 /// The judgement, not the text, decides the direction: against the starting policy the desirable completions end
 /// above the undesirable ones (KTO pushes a desirable log-ratio above the reference point and an undesirable one under
 /// it, and the point itself rises as the policy moves), and swapping every judgement swaps the order.
-#[test]
+#[brain_testutil::test]
 fn kto_raises_the_desirable_completions_over_the_undesirable_ones_and_exports_an_adapter() {
     let model = chat_model_dir("feedback-train");
     let base = model.join("model.safetensors");
@@ -55,7 +55,7 @@ fn kto_raises_the_desirable_completions_over_the_undesirable_ones_and_exports_an
     assert!(up > down, "with every judgement swapped, the newly desirable completions end on top: desirable {up}, undesirable {down}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_feedback_dataset_it_cannot_train_is_refused_by_record() {
     let model = chat_model_dir("feedback-refused");
     let base = model.join("model.safetensors");
@@ -70,7 +70,7 @@ fn a_feedback_dataset_it_cannot_train_is_refused_by_record() {
 
 /// A base whose weights are a repo directory is named by the directory's content digest, not read as one file ("Is a
 /// directory": the served feedback jobs failed on it before training a step).
-#[test]
+#[brain_testutil::test]
 fn a_base_whose_weights_are_a_directory_is_named_by_digest_not_read_as_a_file() {
     let model = chat_model_dir("kto-base-dir");
     let train = write(&model, "train.jsonl", &TRAIN.iter().map(|(u, a, d)| example(u, a, *d)).collect::<Vec<_>>());

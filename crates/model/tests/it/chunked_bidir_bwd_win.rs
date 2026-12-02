@@ -97,7 +97,7 @@ fn run_win(
 /// `window >= the longest span`: the windowed backward must reproduce the
 /// unwindowed backward's `d_qkv` exactly (same reasoning as the forward
 /// file's first test), over ragged multi-span + chunked layouts.
-#[test]
+#[brain_testutil::test]
 fn window_covering_every_span_matches_the_unwindowed_backward_exactly() {
     let g = dev();
     let cross = CrossIds { scores: idx(&g, "attn_scores_cross"), softmax: idx(&g, "attn_softmax_cross"), apply: idx(&g, "attn_apply_cross") };
@@ -163,7 +163,7 @@ fn window_covering_every_span_matches_the_unwindowed_backward_exactly() {
 /// zero, or the recompute used the wrong window), this is what would catch
 /// it - the forward/fwd-win agreement test above cannot, since it never
 /// exercises a window narrower than the span.
-#[test]
+#[brain_testutil::test]
 fn window_narrower_than_the_span_matches_finite_differences() {
     let g = dev();
     let cross = CrossIds { scores: idx(&g, "attn_scores_cross"), softmax: idx(&g, "attn_softmax_cross"), apply: idx(&g, "attn_apply_cross") };

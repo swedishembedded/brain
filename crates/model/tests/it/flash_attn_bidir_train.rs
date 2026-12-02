@@ -82,7 +82,7 @@ fn ids_for(g: &Gpu, unit_scale: bool) -> FlashGqaIds {
     FlashGqaIds { fwd, bwd_dq, bwd_dkv, native: false }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bidirectional_flash_trio_matches_the_full_matrix_reference() {
     let mut all: Vec<(&str, &str)> = Vec::new();
     for unit_scale in [false, true] {
@@ -126,7 +126,7 @@ fn the_bidirectional_flash_trio_matches_the_full_matrix_reference() {
 
 /// The three specialisations are three different kernels registered under three different names, in
 /// forward, `dq`, `dkv` order (a name derived from the source's address once collapsed them in a release build).
-#[test]
+#[brain_testutil::test]
 fn the_specialised_kernels_have_distinct_names_in_trio_order() {
     for unit_scale in [false, true] {
         let [fwd, dq, dkv] = flash_bidir_kernels(unit_scale).map(|(name, _)| name);

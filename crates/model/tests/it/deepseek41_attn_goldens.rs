@@ -155,7 +155,7 @@ fn rotated(w: PairWindow, x: &[f32], pos: &[u32], table: &RopeTable, inverse: bo
     y
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_attention_ops_replay_the_reference_taps() {
     let Some(gold) = open() else { return };
     let g = gpu_core::testgpu::dev(&KS);

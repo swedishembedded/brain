@@ -23,7 +23,7 @@ fn kernels() -> &'static [(&'static str, &'static str)] {
     })
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_row_window_of_a_quantized_slab_multiplies_as_its_rows_quantized_alone() {
     let (rows, n, k) = (192u32, 96u32, 128u32);
     let ops = Ops::new(gpu_core::testgpu::dev(kernels()).share()).expect("Ops::new");

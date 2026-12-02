@@ -63,7 +63,7 @@ fn loss_and_grads(m: &Qwen) -> (f32, Vec<(String, Vec<f32>)>) {
     (loss, grads)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bf16_base_trains_the_adapters_the_fp32_base_does() {
     if gpu_disabled() {
         return;
@@ -90,7 +90,7 @@ fn the_bf16_base_trains_the_adapters_the_fp32_base_does() {
     assert!(nonzero >= 4, "the adapters received gradient ({nonzero} tensors)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fresh_adapter_leaves_the_bf16_base_loss_unchanged() {
     if gpu_disabled() {
         return;
@@ -114,7 +114,7 @@ fn a_fresh_adapter_leaves_the_bf16_base_loss_unchanged() {
 /// base holds them in bf16 too (half the bytes, and a 152k-token head then
 /// fits one storage binding): the loss and every adapter gradient still agree
 /// with the fp32 build, for a tied and for an untied head.
-#[test]
+#[brain_testutil::test]
 fn the_head_and_embedding_are_held_in_bf16_and_train_the_same_adapters() {
     if gpu_disabled() {
         return;
@@ -146,7 +146,7 @@ fn the_head_and_embedding_are_held_in_bf16_and_train_the_same_adapters() {
 /// the dropped bytes count against the backend's reclaim ceiling. At 8192
 /// tokens on an 8B model they summed past it (4 GiB) and the build panicked.
 /// The fp32 build is the control: it drops nothing.
-#[test]
+#[brain_testutil::test]
 fn building_a_bf16_base_leaves_no_dropped_device_buffers_behind() {
     if gpu_disabled() {
         return;

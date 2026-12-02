@@ -30,7 +30,7 @@ fn values(rows: usize, width: usize) -> Vec<f32> {
     x
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_store_round_trips_exactly_as_the_host_reference_does() {
     let gpu = Gpu::new_cpu(model::saved::kernels());
     for format in [SavedFormat::Bf16, SavedFormat::Fp8] {
@@ -41,7 +41,7 @@ fn the_device_store_round_trips_exactly_as_the_host_reference_does() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_store_reports_its_physical_bytes_and_refuses_what_it_cannot_hold() {
     let gpu = Gpu::new_cpu(model::saved::kernels());
     let store = BoundaryStore::new(&gpu, SavedFormat::Fp8, 3, 10, 8).unwrap();

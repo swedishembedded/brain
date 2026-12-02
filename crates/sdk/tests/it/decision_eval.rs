@@ -36,7 +36,7 @@ fn trained_and_measured(tag: &str, task: &SyntheticTask) -> (Scratch, brain::dec
     (root, eval)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_model_trained_on_the_task_beats_the_majority_baseline_and_a_shuffled_one_does_not() {
     let (_root, learned) = trained_and_measured("eval-learned", &SyntheticTask::new(320, 0, 60));
     let mut shuffled_task = SyntheticTask::new(320, 0, 60);
@@ -52,7 +52,7 @@ fn a_model_trained_on_the_task_beats_the_majority_baseline_and_a_shuffled_one_do
     assert_eq!(l.examples, 60);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bare_encoder_and_a_missing_model_are_refused() {
     let root = Scratch::dir("eval-refusals");
     assert!(load_model(root.join("absent").to_str().unwrap()).is_err());

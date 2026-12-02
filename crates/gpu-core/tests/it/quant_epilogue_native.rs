@@ -125,7 +125,7 @@ fn check(gpu: &Gpu, rows: u32, k: u32, mode: u32, a: &[f32], b: &[f32], what: &s
     assert_eq!(n.xq, r.xq, "packed int8 activation differs: {ctx}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_kernel_is_offered_only_where_it_can_run() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -141,7 +141,7 @@ fn the_fused_kernel_is_offered_only_where_it_can_run() {
     assert!(!Fused::QuantEpilogue.serves(&[64, 0, 1, 0, 64, 0]), "no rows");
 }
 
-#[test]
+#[brain_testutil::test]
 fn byte_identical_to_the_wgsl_chain_in_every_mode() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -162,7 +162,7 @@ fn byte_identical_to_the_wgsl_chain_in_every_mode() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn rows_that_break_the_quantiser_s_assumptions_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -191,7 +191,7 @@ fn rows_that_break_the_quantiser_s_assumptions_are_byte_identical() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn random_shapes_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -209,7 +209,7 @@ fn random_shapes_are_byte_identical() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_no_pack_flag_produces_the_same_activation_and_leaves_the_packed_rows_alone() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -243,7 +243,7 @@ fn bf16_bits(v: f32) -> u32 {
     b.wrapping_add(0x7fff + ((b >> 16) & 1)) >> 16
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bf16_flag_writes_the_rows_cast_f32_bf16_would_make_and_leaves_the_scales_alone() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -269,7 +269,7 @@ fn the_bf16_flag_writes_the_rows_cast_f32_bf16_would_make_and_leaves_the_scales_
 /// The two halves of one `[rows, 2 k]` product (gate columns first), read in place with the row stride and the up offset,
 /// give the product, the activation and the scales of the dense pair over the halves copied apart: the packed form that
 /// quantises to int8 and the form that writes the bf16 rows both.
-#[test]
+#[brain_testutil::test]
 fn the_halves_of_one_wide_product_read_in_place_equal_the_dense_pair() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -306,7 +306,7 @@ fn the_halves_of_one_wide_product_read_in_place_equal_the_dense_pair() {
 /// ```text
 /// BRAIN_DEVICE=gpu1 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=quant_epilogue_native ARGS="--ignored --nocapture back_to_back"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn the_wide_product_form_survives_back_to_back_launches() {
     let gpu = gpu_core::testgpu::dev(KERNELS);

@@ -6,7 +6,7 @@
 //! flow-matching loss down, and the adapter is an exact no-op at init.
 //!
 //! Runs on the CPU backend by default and on the real GPU with
-//! `BRAIN_TEST_DEVICE=gpu`. The second test is the real-weight version of the same
+//! `-- --device gpu`. The second test is the real-weight version of the same
 //! comparison `tests/lora_train.rs` runs on the host: a concept-only adapter
 //! must lower a HELD-OUT concept clip's loss more than a distractor's. It needs
 //! the Wan checkpoint in the model store and skips loudly without it.
@@ -73,7 +73,7 @@ fn fixed_batch(cfg: &Cfg) -> Batch<f32> {
     make_flow_batch(cfg, &x0, &ctx, rows, 0.5, &noise)
 }
 
-#[test]
+#[brain_testutil::test]
 fn device_lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
@@ -210,7 +210,7 @@ fn oracle(cfg: &Cfg, w64: &ModelWeights<f64>, ad: &LoraAdapter, b64: &Batch<f64>
 /// orders of magnitude below the rest, so their RELATIVE error is set by
 /// cancellation in f32 and neither f32 path resolves them better than the
 /// other.
-#[test]
+#[brain_testutil::test]
 fn the_on_device_lora_fold_and_projection_match_the_f64_oracle() {
     let cfg = Cfg::tiny();
     let base = wan::modelgrad::init_model::<f32>(&cfg, 0x9911);
@@ -260,7 +260,7 @@ fn the_on_device_lora_fold_and_projection_match_the_f64_oracle() {
 
 /// The on-device route must train the SAME adapter the host route does: same
 /// losses step by step, same descent.
-#[test]
+#[brain_testutil::test]
 fn the_on_device_lora_route_tracks_the_host_route_over_a_run() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
@@ -351,10 +351,10 @@ fn mean_loss(
     total / samples.len() as f64
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_gpu_trained_concept_lora_lowers_held_out_concept_loss_more_than_distractor_loss() {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the real-weight device LoRA gate");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the real-weight device LoRA gate");
         return;
     }
     let Some(paths) = real_paths() else { return };

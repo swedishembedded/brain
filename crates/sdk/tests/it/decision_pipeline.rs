@@ -109,7 +109,7 @@ fn write_laya_shaped_markers_only(dir: &Path) {
     .unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bert_shaped_directory_with_no_laya_marker_routes_to_the_decide_arm() {
     let root = Scratch::dir("brain-sdk-decision-pipeline-bert-routing");
     write_bert_shaped_config_only(&root);
@@ -127,7 +127,7 @@ fn a_bert_shaped_directory_with_no_laya_marker_routes_to_the_decide_arm() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_laya_shaped_directory_routes_to_the_laya_arm_not_decide() {
     let root = Scratch::dir("brain-sdk-decision-pipeline-laya-routing");
     write_laya_shaped_markers_only(&root);
@@ -155,7 +155,7 @@ fn write_laya_fixture(dir: &Path) {
     decisions::fixtures::write_laya(dir, 48);
 }
 
-#[test]
+#[brain_testutil::test]
 fn laya_synthetic_fixture_choose_and_probability_produce_real_numbers() {
     let root = Scratch::dir("brain-sdk-decision-pipeline-laya-synthetic");
     write_laya_fixture(&root);
@@ -191,7 +191,7 @@ fn laya_synthetic_fixture_choose_and_probability_produce_real_numbers() {
 /// is the point: this one runs everywhere in seconds and would catch a
 /// broken save/load path or a panicking loop, which is most of what can
 /// regress.
-#[test]
+#[brain_testutil::test]
 fn laya_backed_pipeline_trains_saves_and_reloads_a_head() {
     use brain::flow::Stages;
 
@@ -252,7 +252,7 @@ fn laya_backed_pipeline_trains_saves_and_reloads_a_head() {
 /// A `decide` head is not a Laya head. Loading one into the other arm must
 /// say so by name rather than produce a model that answers plausible
 /// nonsense.
-#[test]
+#[brain_testutil::test]
 fn a_head_file_from_the_other_architecture_is_refused_by_name() {
     let root = Scratch::dir("brain-sdk-decision-pipeline-laya-wrong-head");
     write_laya_fixture(&root);
@@ -278,7 +278,7 @@ fn a_head_file_from_the_other_architecture_is_refused_by_name() {
 /// must answer exactly as before. Skips cleanly (does not fail) when the
 /// checkpoint is not present in this checkout - the same convention every
 /// other real-weight test in this plan follows.
-#[test]
+#[brain_testutil::test]
 fn real_minilm_checkpoint_still_answers_through_the_decide_arm() {
     let Some(dir) = brain_testutil::model_dir("sentence-transformers/all-MiniLM-L6-v2") else {
         brain_testutil::skip("no models directory resolvable");
@@ -308,7 +308,7 @@ fn real_minilm_checkpoint_still_answers_through_the_decide_arm() {
 /// gated here - the default still fine-tunes and is still refused, because
 /// that is what this arm's published accuracies were measured with, and the
 /// frozen run writes a file that loads back.
-#[test]
+#[brain_testutil::test]
 fn a_frozen_encoder_run_can_save_its_head_and_a_fine_tuned_one_still_cannot() {
     let Some(dir) = brain_testutil::model_dir("sentence-transformers/all-MiniLM-L6-v2") else {
         brain_testutil::skip("no models directory resolvable");
@@ -372,7 +372,7 @@ fn a_frozen_encoder_run_can_save_its_head_and_a_fine_tuned_one_still_cannot() {
 /// The gradient itself is held against `b` sequential steps in
 /// `crates/decide/tests/it/minibatch.rs`, where it can be compared buffer by
 /// buffer rather than through a loss.
-#[test]
+#[brain_testutil::test]
 fn a_batched_run_consumes_a_batch_per_step_and_still_trains() {
     let Some(dir) = brain_testutil::model_dir("sentence-transformers/all-MiniLM-L6-v2") else {
         brain_testutil::skip("no models directory resolvable");
@@ -423,7 +423,7 @@ fn a_batched_run_consumes_a_batch_per_step_and_still_trains() {
 /// The same real-weight proof for the NEW arm, against the real
 /// `convaiinnovations/laya` checkpoint M4 fetched. Skips cleanly when the
 /// checkpoint is absent from this checkout.
-#[test]
+#[brain_testutil::test]
 fn real_laya_checkpoint_choose_and_probability_produce_real_numbers() {
     let Some(dir) = brain_testutil::model_dir("convaiinnovations/laya") else {
         brain_testutil::skip("no models directory resolvable");
@@ -458,7 +458,7 @@ fn real_laya_checkpoint_choose_and_probability_produce_real_numbers() {
 /// all, a `Choice`'s options cannot carry the descriptions the model is
 /// supposed to read, and a caller holding structured state has nowhere to put
 /// it but a string of its own devising.
-#[test]
+#[brain_testutil::test]
 fn typed_questions_answer_one_per_question_on_the_synthetic_laya_fixture() {
     use brain::decision::{Answer, OrderedJson, Question, State};
 
@@ -519,7 +519,7 @@ fn typed_questions_answer_one_per_question_on_the_synthetic_laya_fixture() {
 /// A question outside the published limits is refused with the limit in the
 /// message, on both arms, BEFORE any model runs - a malformed request from a
 /// pipe must not reach the tokenizer.
-#[test]
+#[brain_testutil::test]
 fn a_question_outside_the_published_limits_is_refused_by_name() {
     use brain::decision::{Question, State};
 
@@ -540,7 +540,7 @@ fn a_question_outside_the_published_limits_is_refused_by_name() {
 /// The same typed request through the OTHER backbone: one API, two
 /// architectures, answered the same way - the property `DecisionPipeline`
 /// exists for. Skips cleanly when the checkpoint is absent.
-#[test]
+#[brain_testutil::test]
 fn real_minilm_checkpoint_answers_a_typed_request_through_the_decide_arm() {
     use brain::decision::{Answer, OrderedJson, Question, State};
 
@@ -574,7 +574,7 @@ fn real_minilm_checkpoint_answers_a_typed_request_through_the_decide_arm() {
 
 /// And against the real Laya checkpoint, which is what the JSON sample runs
 /// by default. Skips cleanly when absent.
-#[test]
+#[brain_testutil::test]
 fn real_laya_checkpoint_answers_a_typed_multi_question_request() {
     use brain::decision::{Answer, Question, State};
 
@@ -641,7 +641,7 @@ fn real_laya_checkpoint_answers_a_typed_multi_question_request() {
 /// The expected values here are what the real `rl_agent_api.py` printed for
 /// this exact request on this exact checkpoint (its own 4-decimal rounding),
 /// not a re-derivation. Skips cleanly when the checkpoint is absent.
-#[test]
+#[brain_testutil::test]
 fn real_laya_choice_probabilities_match_the_reference_serving_calibration() {
     use brain::decision::{Answer, Opt, Question, State};
 
@@ -707,7 +707,7 @@ fn real_laya_choice_probabilities_match_the_reference_serving_calibration() {
 ///
 /// Skips cleanly when the 843 MB checkpoint is absent, like every other
 /// real-weight test in this file.
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow: ~200 real ModernBERT-large training steps - run via `make test/slow`"]
 fn real_laya_checkpoint_head_training_improves_held_out_accuracy() {
     let Some(dir) = brain_testutil::model_dir("convaiinnovations/laya") else {

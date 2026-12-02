@@ -31,7 +31,7 @@ fn position(layout: GluLayout, row: usize, j: usize) -> (usize, usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn kernels_match_the_host_reference_in_every_layout() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = GluIds { act: g.kernel_index("glu_act").expect("registered"), act_bwd: g.kernel_index("glu_act_bwd").expect("registered") };
@@ -66,7 +66,7 @@ fn kernels_match_the_host_reference_in_every_layout() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn default_swiglu_is_silu_mul_and_its_backward_to_the_bit() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = GluIds { act: g.kernel_index("glu_act").expect("registered"), act_bwd: g.kernel_index("glu_act_bwd").expect("registered") };

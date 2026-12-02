@@ -47,7 +47,7 @@ fn measured_peak(cfg: &QwenConfig, t: u32, saved: SavedPolicy) -> (u64, bool) {
     (usage.peak_live, model::block::FlashGqaIds::supported(&m.gpu, cfg.head_dim))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lora_step_holds_no_more_than_its_footprint_and_the_footprint_is_tight() {
     for (layers, t, d, saved) in [
         (2u32, 128u32, 320u32, SavedPolicy::Recompute),
@@ -72,7 +72,7 @@ fn a_lora_step_holds_no_more_than_its_footprint_and_the_footprint_is_tight() {
 
 /// A longer block costs what the estimate says it costs: the difference between two block lengths is the
 /// activations and logits the estimate attributes to the extra tokens.
-#[test]
+#[brain_testutil::test]
 fn the_footprint_grows_with_the_block_as_the_trainer_does() {
     let (short, long) = (128u32, 512u32);
     let (c_short, c_long) = (cfg(3, short, 320), cfg(3, long, 320));
@@ -90,7 +90,7 @@ fn the_footprint_grows_with_the_block_as_the_trainer_does() {
 /// as the driver reports the card's free memory, the device context excluded. Run on a card that is yours:
 /// `CUDA_VISIBLE_DEVICES=0,1,2,3 BRAIN_DEVICE=gpuN BRAIN_BACKEND=cuda make test/one P=brain-qwen3 T=it
 /// ARGS="--ignored on_a_card --nocapture"`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a card of at least 48 GB: BRAIN_DEVICE=gpuN BRAIN_BACKEND=cuda"]
 fn on_a_card_a_qwen3_4b_lora_step_takes_no_more_than_its_reservation() {
     let Some(card) = gpu_core::devices::current_gpu() else {

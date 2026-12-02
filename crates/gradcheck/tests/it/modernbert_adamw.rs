@@ -27,7 +27,7 @@
 
 use gradcheck::CheckModel;
 
-#[test]
+#[brain_testutil::test]
 fn laya_head_training_loss_decreases_on_a_fixed_micro_run() {
     let mut p = gradcheck::modernbert::probe(19);
 
@@ -59,7 +59,7 @@ fn laya_head_training_loss_decreases_on_a_fixed_micro_run() {
 /// head adamw split guards against - see `LayaHead::adamw_step_scaled`'s own
 /// doc) would show up as a run that is not reproducible from the same seed,
 /// not necessarily as a crash.
-#[test]
+#[brain_testutil::test]
 fn laya_head_training_is_deterministic_for_a_fixed_seed() {
     fn run() -> Vec<f32> {
         let mut p = gradcheck::modernbert::probe(23);

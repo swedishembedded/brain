@@ -51,7 +51,7 @@ fn paths() -> Option<(String, String, String)> {
     Some((draft, partial, golden))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_published_ripple_draft_matches_the_reference_layer_by_layer() {
     let Some((draft, partial, golden)) = paths() else { return };
     let gold = Golden::read(&golden);

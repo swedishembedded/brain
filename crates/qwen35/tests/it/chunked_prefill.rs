@@ -144,13 +144,13 @@ fn run(gpu: Gpu, chunk: u32, pooled: bool) {
     println!("chunked_prefill(chunk={chunk}, pooled={pooled}): worst maxabs over prompt-last + {} continuation steps = {worst:e}", tail.len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_prefill_matches_token_by_token_replay_cpu() {
     run(Gpu::new_cpu(pipelines()), 4, false);
     run(Gpu::new_cpu(pipelines()), 4, true);
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_prefill_matches_token_by_token_replay_default_backend() {
     run(Gpu::new(pipelines()), 4, false);
     run(Gpu::new(pipelines()), 8, false);
@@ -168,7 +168,7 @@ fn chunked_prefill_matches_token_by_token_replay_default_backend() {
 /// the other. Below the threshold no real round takes this path, but every
 /// 256-row prompt round does, and at `tiny()` dims this is the only way to
 /// reach it.
-#[test]
+#[brain_testutil::test]
 fn pooled_chunked_prefill_matches_token_by_token_replay_default_backend() {
     run(Gpu::new(pipelines()), 4, true);
     run(Gpu::new(pipelines()), 8, true);
@@ -179,7 +179,7 @@ fn pooled_chunked_prefill_matches_token_by_token_replay_default_backend() {
 /// cache. Separated from the multi-round test above because a bug in the
 /// round-to-round state threading passes this one and fails that one, and
 /// vice versa for a bug in the fresh-sequence seeding.
-#[test]
+#[brain_testutil::test]
 fn whole_prompt_single_chunk_matches_token_by_token_replay() {
     run(Gpu::new(pipelines()), 16, false);
     run(Gpu::new(pipelines()), 16, true);

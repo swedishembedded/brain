@@ -41,7 +41,7 @@ fn time(gpu: &Gpu, kind: usize, bufs: &[&gpu_core::DeviceBuffer], p: &[u32], thr
     best
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_backward() {
     let ks = &[

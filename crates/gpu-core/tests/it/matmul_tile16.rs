@@ -12,7 +12,7 @@
 use data::rng::Lcg;
 use gpu_core::{Dispatch, Gpu};
 
-#[test]
+#[brain_testutil::test]
 fn the_tiled_product_matches_the_f64_host_evaluation_at_ragged_shapes() {
     let gpu = Gpu::new(&[("matmul_tile16", kernels::MATMUL_TILE16)]);
     if !gpu.caps().workgroup_reductions {

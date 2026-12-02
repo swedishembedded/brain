@@ -111,7 +111,7 @@ fn run_loss(c: &Cfg, w: &ModelWeights, b: &Batch) -> f64 {
     loss(&pred, &b.target).0
 }
 
-#[test]
+#[brain_testutil::test]
 fn full_model_gradcheck() {
     let c = cfg();
     let mut r = rng(0x00AB_CD01);
@@ -152,7 +152,7 @@ fn full_model_gradcheck() {
     assert!(worst_all < 1e-3, "full-model gradcheck failed: {worst_all:.3e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn full_model_overfits() {
     let c = cfg();
     let mut r = rng(0x0011_2233);

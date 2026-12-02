@@ -38,7 +38,7 @@ fn specialist(model: &Path) -> PathBuf {
     outcome.adapter.expect("an adapter")
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fresh_adapter_distilled_from_a_trained_one_closes_the_divergence_it_starts_at() {
     let model = chat_model_dir("distill-adapter");
     let teacher = specialist(&model);
@@ -61,7 +61,7 @@ fn a_fresh_adapter_distilled_from_a_trained_one_closes_the_divergence_it_starts_
     assert_eq!(back.trained_from, outcome.teacher_adapter, "the continued adapter is the student's parent");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_teacher_that_needs_an_adapter_it_was_not_given_is_refused() {
     let model = chat_model_dir("distill-refused");
     let dataset = write(&model, "prompts.jsonl", RECORDS);

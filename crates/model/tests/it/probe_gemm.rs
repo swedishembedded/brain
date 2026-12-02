@@ -51,7 +51,7 @@ fn ops() -> Ops {
 /// The headline property: on real hardware, every tier is either a genuine
 /// measurement or a stated reason there is none - never a zero, and never a
 /// promoted tier's number under another tier's name.
-#[test]
+#[brain_testutil::test]
 fn every_tier_is_either_measured_or_explained_never_faked() {
     let _probe = probe_lock();
     let ops = ops();
@@ -134,7 +134,7 @@ fn every_tier_is_either_measured_or_explained_never_faked() {
 
 /// The canonical kernel list really does satisfy `Ops::new` - the whole point
 /// of hoisting it out of four hand-maintained copies.
-#[test]
+#[brain_testutil::test]
 fn the_canonical_kernel_list_builds_an_ops() {
     ops::assert_kernel_list_complete(ops::kernel_list());
     let _ = ops();
@@ -154,7 +154,7 @@ fn the_canonical_kernel_list_builds_an_ops() {
 /// device demonstrably climbed during it, the number finally published is above
 /// the cold one the old probe would have returned. On hardware that does not
 /// scale its clock the ramp is ~1.0 and that arm self-disables.
-#[test]
+#[brain_testutil::test]
 fn the_probe_reports_the_operating_point_not_the_idle_clock() {
     let _probe = probe_lock();
     let ops = ops();
@@ -203,7 +203,7 @@ fn the_probe_reports_the_operating_point_not_the_idle_clock() {
 
 /// The warm-up is opt-out, and opting out is honest about it: no ramp is
 /// reported, and the tiers still measure.
-#[test]
+#[brain_testutil::test]
 fn a_plan_with_no_warmup_reports_no_ramp() {
     let _probe = probe_lock();
     let ops = ops();
@@ -224,7 +224,7 @@ fn a_plan_with_no_warmup_reports_no_ramp() {
 /// of a few probes: contention only ever lowers a rate, so the best of several
 /// is the stable estimate of what the device offers, while a probe that
 /// measures overhead still swings between the two sides.
-#[test]
+#[brain_testutil::test]
 fn repeated_probes_of_the_same_tier_are_in_the_same_ballpark() {
     const PROBES_PER_SIDE: usize = 3;
     let _probe = probe_lock();
@@ -243,7 +243,7 @@ fn repeated_probes_of_the_same_tier_are_in_the_same_ballpark() {
 }
 
 /// A shape the packers cannot take is refused before any device work.
-#[test]
+#[brain_testutil::test]
 fn an_unpackable_shape_is_refused_with_a_reason() {
     let _probe = probe_lock();
     let ops = ops();
@@ -274,7 +274,7 @@ fn an_unpackable_shape_is_refused_with_a_reason() {
 /// but not benchmark (an NPU): a machine profile that silently omitted a
 /// device would be a worse answer than one that names it and says why it has
 /// no numbers.
-#[test]
+#[brain_testutil::test]
 fn the_machine_profile_covers_every_accelerator_including_the_ones_it_cannot_measure() {
     let _probe = probe_lock();
     let plan = Plan::default();

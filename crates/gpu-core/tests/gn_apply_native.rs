@@ -108,4 +108,4 @@ fn the_native_kernel_is_bit_identical_to_the_wgsl_tier() {
     }
 }
 
-gpu_core::card_tests!(the_native_kernel_is_selected_on_cuda_only, the_native_kernel_is_bit_identical_to_the_wgsl_tier);
+brain_testutil::card_tests!(the_native_kernel_is_selected_on_cuda_only, the_native_kernel_is_bit_identical_to_the_wgsl_tier);

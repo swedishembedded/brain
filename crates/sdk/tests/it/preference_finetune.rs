@@ -59,7 +59,7 @@ fn fine_tune(model: &Path, out: &Path) -> PreferenceFineTune {
 /// The dataset is checked against the base's own tokenizer and template,
 /// and a pair that cannot fit the row is refused by record before any
 /// device is claimed.
-#[test]
+#[brain_testutil::test]
 fn a_preference_dataset_is_validated_against_the_base() {
     let model = chat_model_dir("pref-validate");
     let path = write_pairs(&model, "pairs.jsonl", TRAIN);
@@ -78,7 +78,7 @@ fn a_preference_dataset_is_validated_against_the_base() {
 
 /// T019: a configuration no run can honour is refused by name before a model is built, by the validated plan every
 /// entry point goes through; a zero beta is only a control experiment and has to be asked for as one.
-#[test]
+#[brain_testutil::test]
 fn a_preference_run_the_plan_refuses_never_builds_a_model() {
     let model = chat_model_dir("pref-plan");
     let out = model.join("run");
@@ -97,7 +97,7 @@ fn a_preference_run_the_plan_refuses_never_builds_a_model() {
 /// named format, the starting policy is the reference (the first loss is exactly `ln 2`), the
 /// margin on the training pairs rises, and a format the architecture does not hold is refused by
 /// name before anything is read.
-#[test]
+#[brain_testutil::test]
 fn dpo_trains_over_the_base_format_it_is_given() {
     let model = chat_model_dir_of("pref-formats", qwen3::QwenConfig::tiny_i8());
     for format in ["bf16", "nf4", "fp8"] {
@@ -126,7 +126,7 @@ fn dpo_trains_over_the_base_format_it_is_given() {
 /// prefers the chosen answers of the TRAINING pairs over the rejected ones
 /// by a positive margin relative to that reference. The adapter's card and
 /// record carry the regime, beta and the reference.
-#[test]
+#[brain_testutil::test]
 fn dpo_raises_the_training_preference_margin_and_exports_its_record() {
     let model = chat_model_dir("pref-export");
     let base = model.join("model.safetensors");
@@ -175,7 +175,7 @@ fn dpo_raises_the_training_preference_margin_and_exports_its_record() {
 /// T028: held-out pairs that repeat training pairs are scored as asked, and the run says how many it also trained on,
 /// in the outcome and in the training record; a disjoint set repeats none. A pair repeats only when both answers do:
 /// the same prompt and chosen answer over another rejected one is a new pair.
-#[test]
+#[brain_testutil::test]
 fn held_out_pairs_that_repeat_training_pairs_report_the_overlap() {
     let model = chat_model_dir("pref-held-out-overlap");
     let repeating = write_pairs(&model, "repeating.jsonl", &[TRAIN[0], ("cad", "bead", "kiwi"), TRAIN[2], ("cab", "bad", "kiwi")]);
@@ -191,7 +191,7 @@ fn held_out_pairs_that_repeat_training_pairs_report_the_overlap() {
 
 /// Continuing an adapter trains it further against itself: its digest is the
 /// new adapter's parent and the reference's adapter.
-#[test]
+#[brain_testutil::test]
 fn continuing_an_adapter_makes_it_the_reference() {
     let model = chat_model_dir("pref-continue");
     let first = fine_tune(&model, &model.join("first")).run().unwrap();
@@ -212,7 +212,7 @@ fn continuing_an_adapter_makes_it_the_reference() {
 /// state; a state from a different beta is refused; running the same
 /// fine-tune again resumes it and ends at the byte-identical adapter an
 /// uninterrupted run produces.
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_preference_run_resumes_to_the_uninterrupted_result() {
     let model = chat_model_dir("pref-resume");
     let straight = fine_tune(&model, &model.join("straight")).run().unwrap();
@@ -249,7 +249,7 @@ fn a_cancelled_preference_run_resumes_to_the_uninterrupted_result() {
 /// A run given no seed draws one and records it - on the outcome, in the
 /// training record and on the card - and the recorded seed reproduces the
 /// adapter. A cancelled unseeded run resumes when run again unseeded.
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_preference_run_records_the_seed_it_drew() {
     let model = chat_model_dir("pref-drawn-seed");
     let first = unseeded_fine_tune(&model, &model.join("first")).run().unwrap();
@@ -278,7 +278,7 @@ fn an_unseeded_preference_run_records_the_seed_it_drew() {
 /// The chosen-answer anchor is part of the run: it is refused when negative,
 /// recorded in the training record, and a state from a run without it is not
 /// resumed into one with it.
-#[test]
+#[brain_testutil::test]
 fn the_chosen_answer_anchor_is_recorded_and_part_of_a_runs_identity() {
     let model = chat_model_dir("pref-nll");
     let err = fine_tune(&model, &model.join("bad")).nll_weight(-1.0).run().unwrap_err();
@@ -308,7 +308,7 @@ fn the_chosen_answer_anchor_is_recorded_and_part_of_a_runs_identity() {
 /// A larger effective batch and kept reasoning are choices of the run: each
 /// is refused when unusable, recorded on the adapter's card, and changes
 /// what is learned or how the pairs are rendered.
-#[test]
+#[brain_testutil::test]
 fn accumulation_and_kept_reasoning_are_recorded_and_change_the_run() {
     let model = chat_model_dir("pref-accum");
     let err = fine_tune(&model, &model.join("zero")).grad_accum(0).run().unwrap_err();
@@ -329,7 +329,7 @@ fn accumulation_and_kept_reasoning_are_recorded_and_change_the_run() {
 
 /// IPO, SimPO and ORPO train through the same fine-tune: each lowers its own loss, the outcome and the record name it,
 /// and the tuned adapter prefers the chosen answers more than the start does.
-#[test]
+#[brain_testutil::test]
 fn every_pair_loss_trains_and_is_recorded() {
     for loss in [brain::PairLoss::Ipo, brain::PairLoss::SimPo { gamma: 0.1 }, brain::PairLoss::Orpo] {
         let model = chat_model_dir(&format!("pref-{}", loss.name()));
@@ -349,7 +349,7 @@ fn every_pair_loss_trains_and_is_recorded() {
 /// A base whose weights are a repo directory (a pulled `transformers` checkout, which is how a served trainer names its
 /// base) is named by the directory's content digest, not read as one file ("Is a directory": the served preference and
 /// feedback jobs failed on it before training a step).
-#[test]
+#[brain_testutil::test]
 fn a_base_whose_weights_are_a_directory_is_named_by_digest_not_read_as_a_file() {
     let model = chat_model_dir("pref-base-dir");
     let train = write_pairs(&model, "train.jsonl", TRAIN);

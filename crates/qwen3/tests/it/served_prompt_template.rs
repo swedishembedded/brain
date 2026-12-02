@@ -36,7 +36,7 @@ fn agent_turns() -> serde_json::Value {
     ])
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_served_qwen3_prompt_is_the_checkpoints_own_template_rendering() {
     let Some(dir) = brain_testutil::model_dir("Qwen/Qwen3-4B").map(std::path::PathBuf::from).filter(|d| d.join("tokenizer_config.json").is_file()) else {
         brain_testutil::skip("Qwen/Qwen3-4B not in the model store (brain pull Qwen/Qwen3-4B)");
@@ -66,7 +66,7 @@ fn a_served_qwen3_prompt_is_the_checkpoints_own_template_rendering() {
 
 /// A template that reads `reasoning_effort` (Qwen3.8's) gets the request's value, and its own default when the
 /// request leaves it out: the served prompt equals the checkpoint template's rendering either way.
-#[test]
+#[brain_testutil::test]
 fn reasoning_effort_reaches_a_template_that_reads_it() {
     let Some(dir) = brain_testutil::model_dir("Qwen/Qwen3.8-27B-FP8").map(std::path::PathBuf::from).filter(|d| d.join("chat_template.jinja").is_file()) else {
         brain_testutil::skip("Qwen/Qwen3.8-27B-FP8 not in the model store (brain pull Qwen/Qwen3.8-27B-FP8)");

@@ -12,7 +12,7 @@
 use model::saved::{check_block_recompute, BlockStep};
 use wan::modelgrad::{backward, forward, grad_views, init_model, loss, make_flow_batch, Cfg};
 
-#[test]
+#[brain_testutil::test]
 fn the_wan_trainer_recomputes_its_blocks_exactly() {
     let cfg = Cfg::tiny();
     let w = init_model::<f64>(&cfg, 0x3A11_0BEE);

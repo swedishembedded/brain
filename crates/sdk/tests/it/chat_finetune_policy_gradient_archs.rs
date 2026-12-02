@@ -83,7 +83,7 @@ fn action_logprob(arch: &str, model: &Path, adapter: Option<&Path>, sign: f64) -
 
 /// A positive advantage raises the log-probability of the trained action and a negative one lowers it, on every
 /// architecture: in one group, the actions of the rewarded rollouts and of the penalised ones.
-#[test]
+#[brain_testutil::test]
 fn a_positive_advantage_raises_and_a_negative_one_lowers_the_trained_action_on_every_architecture() {
     for arch in ARCHS {
         let model = tiny_model(arch, "pg-direction");
@@ -113,7 +113,7 @@ fn a_positive_advantage_raises_and_a_negative_one_lowers_the_trained_action_on_e
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn self_distillation_records_train_through_the_same_run_on_every_architecture() {
     for arch in ARCHS {
         let model = tiny_model(arch, "pg-teacher");

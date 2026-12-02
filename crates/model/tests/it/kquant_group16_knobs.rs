@@ -205,7 +205,7 @@ fn upload_weight(g: &Gpu, seed: u64, n: usize, k: usize, group: usize) -> (Vec<i
 /// one k-chunk (`k=256`, 8 chunks of `BKG=8`), so a tile- or chunk-boundary
 /// regression from moving the fold inside the `q` loop cannot hide in a
 /// single-tile/single-chunk shape.
-#[test]
+#[brain_testutil::test]
 fn matmul_i8_dyn_qpg2_default_is_bit_identical_to_pre_qpg_kernel() {
     let kernels: &[(&str, &str)] = &[("matmul_i8_dyn", kernels::MATMUL_I8_DYN), ("matmul_i8_dyn_orig", ORIGINAL_MATMUL_I8_DYN)];
     let g = dev(kernels);
@@ -241,7 +241,7 @@ fn matmul_i8_dyn_qpg2_default_is_bit_identical_to_pre_qpg_kernel() {
 /// ragged in both dimensions and span several k-chunks, so tile-edge guards
 /// of the narrower tiles are exercised, and the result is also held to the
 /// host oracle.
-#[test]
+#[brain_testutil::test]
 fn matmul_i8_dyn_register_block_variants_are_bit_identical_to_default_tile() {
     let shapes: &[(usize, usize, usize)] = &[(130, 352, 200), (1, 32, 3), (129, 96, 65)];
     for &(tm, tn) in &[(8u32, 4u32), (4, 4), (8, 2)] {
@@ -281,7 +281,7 @@ fn matmul_i8_dyn_register_block_variants_are_bit_identical_to_default_tile() {
 /// `matmul_i8_dyn#QPG=1` -- group=16 (Q6_K's shape). Same tile-spanning
 /// shape as the bit-identity gate above, so this exercises the SAME
 /// tile/chunk boundaries, just with two folds per chunk instead of one.
-#[test]
+#[brain_testutil::test]
 fn matmul_i8_dyn_qpg1_group16_matches_host_oracle() {
     let (name, src) = interned("matmul_i8_dyn", kernels::MATMUL_I8_DYN, &[("QPG", 1)]).unwrap();
     let g = dev(&[(name, src)]);
@@ -306,7 +306,7 @@ fn matmul_i8_dyn_qpg1_group16_matches_host_oracle() {
 
 /// `matmul_i8_gemv#WPG=4` -- the decode-regime GEMV kernel at group=16. `m`
 /// stays inside its `m <= 32` contract.
-#[test]
+#[brain_testutil::test]
 fn matmul_i8_gemv_wpg4_group16_matches_host_oracle() {
     let (name, src) = interned("matmul_i8_gemv", kernels::MATMUL_I8_GEMV, &[("WPG", 4)]).unwrap();
     let g = dev(&[(name, src)]);
@@ -331,7 +331,7 @@ fn matmul_i8_gemv_wpg4_group16_matches_host_oracle() {
 /// checks each independently against the SAME host oracle rather than
 /// against each other, since a shared bug in both would pass a
 /// cross-kernel-only check.
-#[test]
+#[brain_testutil::test]
 fn matmul_i8_gemv_reg_wpg4_group16_matches_host_oracle() {
     let (name, src) = interned("matmul_i8_gemv_reg", kernels::MATMUL_I8_GEMV_REG, &[("WPG", 4)]).unwrap();
     let g = dev(&[(name, src)]);
@@ -353,7 +353,7 @@ fn matmul_i8_gemv_reg_wpg4_group16_matches_host_oracle() {
 /// `moe_linear_gated_i8#WPG=4` -- every row routed to the single expert
 /// (`gate == 1.0` everywhere, `n_experts=1`), so the gated kernel's output
 /// reduces to the same plain GEMM the oracle computes.
-#[test]
+#[brain_testutil::test]
 fn moe_linear_gated_i8_wpg4_group16_matches_host_oracle() {
     let (name, src) = interned("moe_linear_gated_i8", kernels::MOE_LINEAR_GATED_I8, &[("WPG", 4)]).unwrap();
     let g = dev(&[(name, src)]);

@@ -9,7 +9,7 @@
 //! DiT latent `latent_packed_norm` `[128,32,32]`, the decode `decoded`
 //! `[3,512,512]`, and the checkpoint's `bn_running_{mean,var}` + `bn_eps`.
 //! Weights gated on `BRAIN_FLUX2_VAE` (the `vae/` dir or the safetensors file;
-//! skips if unset/absent). CPU backend by default; `BRAIN_TEST_DEVICE=gpu` runs
+//! skips if unset/absent). CPU backend by default; `-- --device gpu` runs
 //! it on wgpu.
 
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-#[test]
+#[brain_testutil::test]
 fn flux2_vae_parity() {
     let fixture = testdata("flux2/klein-4b/vae.safetensors");
     if !Path::new(&fixture).exists() {

@@ -62,7 +62,7 @@ fn gib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0 * 1024.0)
 }
 
-#[test]
+#[brain_testutil::test]
 fn shard_streamed_and_eager_imports_agree_bit_for_bit_on_a_real_checkpoint() {
     let Ok(dir) = std::env::var("BRAIN_QWEN3_HF_DIR") else {
         eprintln!("skipping: set BRAIN_QWEN3_HF_DIR to an HF Qwen3 model directory to run this");

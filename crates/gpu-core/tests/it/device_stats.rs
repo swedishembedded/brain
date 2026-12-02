@@ -24,7 +24,7 @@ fn skip_gpu() -> bool {
     brain_testutil::gpu_tests_skipped()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_backend_counts_submits_dispatches_and_readbacks() {
     if skip_gpu() {
         return;
@@ -83,7 +83,7 @@ fn the_backend_counts_submits_dispatches_and_readbacks() {
 
 /// A `Gpu` that has done nothing still answers — `Some(0)` is a measurement,
 /// `None` is the absence of one, and the two must not be confused.
-#[test]
+#[brain_testutil::test]
 fn a_fresh_handle_reports_zero_rather_than_nothing() {
     if skip_gpu() {
         return;

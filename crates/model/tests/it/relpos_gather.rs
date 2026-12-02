@@ -35,7 +35,7 @@ fn assert_partition_of_unity(q: u32, k: u32, l: u32) {
 ///   i=1: 3 2 1
 ///   i=2: 4 3 2
 /// ```
-#[test]
+#[brain_testutil::test]
 fn identity_table_is_the_bare_shifted_gather() {
     let g = rel_pos_gather(3, 3, 5);
     assert_eq!(g.idx0, vec![2, 1, 0, 3, 2, 1, 4, 3, 2]);
@@ -52,7 +52,7 @@ fn identity_table_is_the_bare_shifted_gather() {
 ///   d=2: 3.6667  -> rows 3,4 w1=2/3
 /// ```
 /// with `rel(i,j) = i - j + 1`, i.e. `[[1,0],[2,1]]`.
-#[test]
+#[brain_testutil::test]
 fn downsampled_table_uses_the_half_pixel_rule() {
     let g = rel_pos_gather(2, 2, 5);
     assert_eq!(g.idx0, vec![2, 0, 3, 2]);
@@ -77,7 +77,7 @@ fn downsampled_table_uses_the_half_pixel_rule() {
 /// The clamp at both ends is the align_corners=False signature: an
 /// align_corners=True implementation would map d=0 to 0.0 and d=4 to exactly
 /// 2.0 with no clamping and no `w1` at the top end.
-#[test]
+#[brain_testutil::test]
 fn upsampled_table_clamps_both_ends() {
     let g = rel_pos_gather(3, 3, 3);
     // Per resampled row d = 0..5, read straight off the block comment above.
@@ -103,7 +103,7 @@ fn upsampled_table_clamps_both_ends() {
 ///   i=1: 5 4 3 2
 /// ```
 /// against a `2*4-1 = 7`-row table (identity, so `idx0` IS `rel`).
-#[test]
+#[brain_testutil::test]
 fn asymmetric_extents_scale_both_coordinate_axes() {
     let g = rel_pos_gather(2, 4, 7);
     assert_eq!(g.idx0, vec![3, 2, 1, 0, 5, 4, 3, 2]);
@@ -117,7 +117,7 @@ fn asymmetric_extents_scale_both_coordinate_axes() {
 /// Every shape the DeepSeek-OCR SAM tower and the gradcheck fixture use, plus
 /// the real ViT-B extents, must stay inside their tables and keep the two taps
 /// a partition of unity.
-#[test]
+#[brain_testutil::test]
 fn every_fixture_and_real_shape_is_in_range() {
     for &(q, k, l) in &[
         (4u32, 4u32, 5u32),   // fixture: windowed height, upsample

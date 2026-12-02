@@ -40,7 +40,7 @@ fn stage_cards() -> Result<Vec<usize>, String> {
     gpu_core::testgpu::stage_cards(requested.as_deref(), 2)
 }
 
-#[test]
+#[brain_testutil::test]
 fn dp_grad_parity() {
     if gpu_disabled() {
         return;

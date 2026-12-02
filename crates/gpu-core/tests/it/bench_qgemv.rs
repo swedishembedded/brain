@@ -47,7 +47,7 @@ fn timed(gpu: &Gpu, step: &gpu_core::Step, what: &str) -> f64 {
     per_call[0] * 1e3
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn decode_gemv_cost_at_the_35b_a3b_shapes() {
     let gpu = Gpu::new(kernel_list());

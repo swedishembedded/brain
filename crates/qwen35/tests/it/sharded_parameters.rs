@@ -133,7 +133,7 @@ fn bits(r: &[(f32, f32)]) -> Vec<(u32, u32)> {
 /// A sharded run stopped after two steps with every rank's state committed, then restarted in fresh models, ends where
 /// the uninterrupted run does bit for bit (its losses and its written model); the written model opens as a qwen35
 /// checkpoint (bf16 linears and tables, f32 norms) whose weights are the single-rank run's within bf16 rounding.
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_run_resumes_exactly_and_writes_a_checkpoint() {
     let dir = tmp("resume");
     write_dataset(&dir);
@@ -174,7 +174,7 @@ fn read_all(src: &dyn checkpoint::TensorSource, name: &str, numel: usize) -> Vec
 }
 
 /// The single-pass running clip: one backward a step, every rank the same losses and norms, and the run trains.
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_run_clips_in_one_pass() {
     let dir = tmp("running");
     write_dataset(&dir);
@@ -184,7 +184,7 @@ fn a_parameter_sharded_run_clips_in_one_pass() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_parameter_sharded_run_follows_the_single_rank_run() {
     let dir = tmp("follow");
     write_dataset(&dir);
@@ -222,7 +222,7 @@ fn a_parameter_sharded_run_follows_the_single_rank_run() {
 /// launcher restricts each process to its card; `--layers=L` trains only the first `L` layers, for a smoke run;
 /// `--clip=running` clips in one backward pass instead of two). Trains `K` steps on a synthetic token stream and prints each step's
 /// time, phases, loss, global norm and device memory. Ignored: it needs the checkpoint, the cards and a job.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement harness: one process per card under a launcher"]
 fn measure_sharded_parameters_rank() {
     let args: Vec<String> = std::env::args().collect();

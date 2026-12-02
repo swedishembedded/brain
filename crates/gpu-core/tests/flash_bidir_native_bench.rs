@@ -133,4 +133,4 @@ fn attention_throughput_against_the_fma_peak() {
     gpu.set_kernel_timing(false);
 }
 
-gpu_core::card_tests!(attention_throughput_against_the_fma_peak);
+brain_testutil::card_tests!(attention_throughput_against_the_fma_peak);

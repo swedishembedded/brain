@@ -109,7 +109,7 @@ fn sha256_le_i32(v: &[u32]) -> String {
     hex::encode(sha2::Sha256::digest(&bytes))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_real_configs_vocabulary_primes_and_hash_ids_are_the_references_exactly() {
     let c = constants();
     // primes and offsets: the rule, against the committed values
@@ -167,7 +167,7 @@ impl Worst {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tiny_memory_layers_replay_the_reference() {
     let Some(dir) = golden_dir() else { return };
     let c = constants();

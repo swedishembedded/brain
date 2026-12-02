@@ -26,7 +26,7 @@ use backend_wgpu::WgpuBackend;
 
 const KERNELS: &[(&str, &str)] = &[("add2", kernels::ADD2)];
 
-#[test]
+#[brain_testutil::test]
 fn wgpu_and_vulkan_report_different_i8_tiers_on_the_same_real_card() {
     let vk = match VulkanBackend::try_new(KERNELS) {
         Ok(b) => b,

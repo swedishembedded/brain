@@ -63,4 +63,4 @@ fn the_training_forward_reads_a_picture_as_the_reference_does() {
     assert!(table.failures.is_empty(), "training forward parity failures: {:#?}", table.failures);
 }
 
-gpu_core::card_tests!(the_training_forward_reads_a_picture_as_the_reference_does);
+brain_testutil::card_tests!(the_training_forward_reads_a_picture_as_the_reference_does);

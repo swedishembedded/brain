@@ -292,7 +292,7 @@ fn turning_the_frozen_qk_gain_gradient_off_changes_no_adapter_gradient() {
     eprintln!("Skipping the frozen QK gain gradient leaves all {} adapter gradients bit-identical.", g_on.lora.len());
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     device_lora_grads_match_host,
     a_fresh_adapter_is_a_device_no_op,
     device_lora_only_training_drives_the_loss_down,

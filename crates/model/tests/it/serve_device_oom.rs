@@ -162,7 +162,7 @@ fn drain(sched: &mut Scheduler<Toy>) -> Outcome {
     panic!("the scheduler did not go idle: {} waiting, {} running", sched.waiting_len(), sched.running_len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn prompts_that_overfill_the_card_wait_for_each_other_instead_of_failing() {
     // Eight prompts in one burst, room for three at a time: the first prefill round runs the card out of memory.
     let mut sched = Scheduler::new(Toy::new(512, 3), 8);
@@ -178,7 +178,7 @@ fn prompts_that_overfill_the_card_wait_for_each_other_instead_of_failing() {
     assert_eq!(sched.free_blocks(), free, "every block is back in the pool");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decode_step_that_runs_the_card_out_of_memory_loses_no_sequence() {
     // Both sequences decode together on a card with room for one: the step that carries both fails.
     let mut sched = Scheduler::new(Toy::new(512, 1), 4);
@@ -197,7 +197,7 @@ fn a_decode_step_that_runs_the_card_out_of_memory_loses_no_sequence() {
     assert_eq!(sched.free_blocks(), free);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prompt_that_cannot_fit_even_alone_is_refused_with_a_retryable_reason_after_the_cache_is_given_back() {
     let mut toy = Toy::new(512, 4);
     toy.too_long = 100;
@@ -217,7 +217,7 @@ fn a_prompt_that_cannot_fit_even_alone_is_refused_with_a_retryable_reason_after_
     assert!(rejected.is_empty() && done[&later] == expected(12, 3), "{rejected:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_refused_request_never_takes_the_sequences_beside_it_down() {
     let mut toy = Toy::new(512, 4);
     toy.too_long = 100;
@@ -232,7 +232,7 @@ fn a_refused_request_never_takes_the_sequences_beside_it_down() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_batch_grows_back_once_the_card_has_held_the_smaller_one_for_a_while_and_says_what_it_admits() {
     let mut sched = Scheduler::new(Toy::new(4096, 2), 8);
     // A burst that overfills the card sends the scheduler to a batch of one or two ...
@@ -260,7 +260,7 @@ fn the_batch_grows_back_once_the_card_has_held_the_smaller_one_for_a_while_and_s
     assert_eq!(sched.decoder_mut().failures, failures, "no further failure on the way back");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_hundred_long_conversations_on_a_small_pool_and_a_small_card_all_complete() {
     // 100 requests of 40..140 tokens, 40 tokens of reply each, in one burst: the pool holds about eight prompts at
     // once (KV blocks), the card about five (scratch and state), and the batch is allowed 48. No request may fail.
@@ -281,7 +281,7 @@ fn a_hundred_long_conversations_on_a_small_pool_and_a_small_card_all_complete() 
 /// evicted before the prefill adopted it) is a full device like any other: the sequences go back to the queue and
 /// complete once the pool has room, with the tokens a roomy pool gives. It never unwinds the lane (a panic here took
 /// every request in flight with it).
-#[test]
+#[brain_testutil::test]
 fn a_kv_pool_that_cannot_back_an_admitted_prefill_queues_the_request_instead_of_panicking() {
     let mut toy = Toy::new(8, 8);
     toy.phantom_free = 100;
@@ -299,7 +299,7 @@ fn a_kv_pool_that_cannot_back_an_admitted_prefill_queues_the_request_instead_of_
 /// Conformance (knowledge #613): with work queued and the card's room back, the running width climbs back to the whole
 /// batch within a bounded number of iterations after an out-of-memory failure, not one sequence every few dozen. On
 /// 2026-11-27 servers sat at 5-25 of 64 for minutes with 28-48 requests queued and the card half empty.
-#[test]
+#[brain_testutil::test]
 fn after_a_card_runs_out_the_batch_is_whole_again_within_a_few_dozen_iterations_once_it_has_room() {
     let mut sched = Scheduler::new(Toy::new(4096, 2), 32);
     let ids: Vec<u64> = (0..48).map(|i| sched.submit(Request { prompt: prompt(10 + i % 7), max_new: 400, stop: Vec::new() })).collect();
@@ -324,7 +324,7 @@ fn after_a_card_runs_out_the_batch_is_whole_again_within_a_few_dozen_iterations_
 
 /// A KV pool that runs out of free blocks once (its accounting was short) is not the card's memory limit: the
 /// sequences go back to the queue and the batch is not narrowed (knowledge #613).
-#[test]
+#[brain_testutil::test]
 fn a_kv_pool_that_ran_dry_once_does_not_narrow_the_batch() {
     let mut toy = Toy::new(16, 16);
     toy.phantom_free = 40;
@@ -343,7 +343,7 @@ fn a_kv_pool_that_ran_dry_once_does_not_narrow_the_batch() {
 /// Conformance (knowledge #613): under a steady stream of arrivals of varied lengths, the running width tracks what
 /// the card holds as it changes: down when room is taken (another resident grows), back up to the whole batch within a
 /// bounded number of iterations once the room is given back, re-judged every iteration while requests keep coming.
-#[test]
+#[brain_testutil::test]
 fn under_a_stream_of_arrivals_the_running_width_tracks_the_room_the_card_has() {
     let mut rng = data::rng::Lcg::random();
     let mut sched = Scheduler::new(Toy::new(8192, 16), 16);
@@ -384,7 +384,7 @@ fn unix_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_scheduler_says_why_and_since_when_it_admits_fewer_and_how_far_it_has_recovered() {
     let mut sched = Scheduler::new(Toy::new(4096, 2), 8);
     let calm = sched.observe();
@@ -418,7 +418,7 @@ fn a_scheduler_says_why_and_since_when_it_admits_fewer_and_how_far_it_has_recove
     assert_eq!(recovered.last_device_oom_unix_ms, backoff.last_device_oom_unix_ms, "the time of the last failure stays readable");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_dry_kv_pool_is_reported_as_its_own_cause_and_narrows_nothing() {
     let mut toy = Toy::new(16, 16);
     toy.phantom_free = 40;
@@ -433,7 +433,7 @@ fn a_dry_kv_pool_is_reported_as_its_own_cause_and_narrows_nothing() {
     assert_eq!((backoff.limit, backoff.last_device_oom_unix_ms), (None, None), "and narrows nothing: {backoff:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_scheduler_counts_the_tokens_it_decodes_and_prefills_and_their_rate_over_a_window() {
     let now = std::sync::Arc::new(std::sync::Mutex::new(0.0f64));
     let mut sched = Scheduler::new(Toy::new(4096, 8), 8);

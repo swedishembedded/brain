@@ -86,7 +86,7 @@ fn rms(a: &[f32]) -> f32 {
     (a.iter().map(|x| x * x).sum::<f32>() / a.len() as f32).sqrt()
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_tracks_fp32_on_real_weights_through_real_layers() {
     let Ok(path) = std::env::var("BRAIN_QWEN35_GGUF") else {
         brain_testutil::skip("BRAIN_QWEN35_GGUF unset (set it to a downloaded Qwen3.8-27B*.gguf to run this)");

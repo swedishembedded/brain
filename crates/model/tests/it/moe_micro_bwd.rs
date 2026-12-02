@@ -71,7 +71,7 @@ fn route(ids: &[u32], ne: u32) -> (Vec<u32>, Vec<u32>, u32) {
     (slots.into_iter().chain(tiles).collect(), perm, total_tiles)
 }
 
-#[test]
+#[brain_testutil::test]
 fn bank_input_gradients_are_the_transposed_product_of_the_decoded_weights() {
     let g = device();
     let mut rng = Lcg::random();
@@ -322,7 +322,7 @@ fn assert_grad(label: &str, got: &[f32], want: &[(usize, Option<f64>)]) {
 
 /// The layer over each frozen bank kind: forward equals the f64 forward over the dequantized weights, the input
 /// gradient equals the f64 central difference with the router differentiated and with it held constant.
-#[test]
+#[brain_testutil::test]
 fn a_softcap_sigmoid_interleaved_bank_trains_through_the_compacted_path() {
     let g = device();
     let mut rng = Lcg::random();
@@ -349,7 +349,7 @@ fn a_softcap_sigmoid_interleaved_bank_trains_through_the_compacted_path() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn shapes_that_do_not_fit_and_gradients_of_a_frozen_bank_are_refused() {
     let g = device();
     let mut rng = Lcg::random();

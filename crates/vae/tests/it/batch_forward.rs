@@ -158,7 +158,7 @@ fn worst_against_singles(
 const COS_FLOOR: f64 = 1.0 - 1e-9;
 const REL_L2_CEIL: f64 = 1e-6;
 
-#[test]
+#[brain_testutil::test]
 fn batch_n4_matches_four_independent_n1_runs() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     let n = 4u32;
@@ -173,7 +173,7 @@ fn batch_n4_matches_four_independent_n1_runs() {
     assert!(worst_rel <= REL_L2_CEIL, "rel_l2 ceiling missed: {worst_rel:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn batch_outlier_does_not_leak_across_groupnorm_statistics() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     let n = 4u32;
@@ -199,7 +199,7 @@ fn batch_outlier_does_not_leak_across_groupnorm_statistics() {
     assert!(worst_rel <= REL_L2_CEIL, "rel_l2 ceiling missed: {worst_rel:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn batch_n4_with_attention_matches_four_independent_n1_runs() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     let n = 4u32;

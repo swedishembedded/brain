@@ -577,7 +577,7 @@ fn the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm()
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_native_conv_kernels_are_redirected_to_only_on_cuda,
     every_yolov8n_conv_shape_is_within_the_fp32_summation_bound_of_an_f64_oracle,
     the_real_yolov8n_geometry_is_exact_on_integer_data,

@@ -67,7 +67,7 @@ fn ms(d: std::time::Duration) -> f64 {
 /// one right after a real chunk write? If the idle call is already expensive
 /// the cost is fixed per CALL, and calling it once per tensor rather than
 /// once per block is a cadence bug, not a byte-throughput problem.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn poll_wait_fixed_cost() {
     let Some(g) = gpu() else { return };
@@ -111,7 +111,7 @@ fn poll_wait_fixed_cost() {
 /// cost meaningfully more than fewer, larger calls? Sweeps the chunk size
 /// across the value `paramstore::UPLOAD_CHUNK_WORDS` currently pins (1<<20
 /// words = 4 MiB) up to a single unchunked write, each fenced.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn upload_chunk_size_sweep() {
     let Some(g) = gpu() else { return };
@@ -152,7 +152,7 @@ fn upload_chunk_size_sweep() {
 /// BLOCK, holding everything else equal. The difference is the cadence cost
 /// in isolation; the repeat count is what shows whether staging reuse warms
 /// up or misses every iteration.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn per_tensor_versus_per_block_poll_cadence() {
     let Some(g) = gpu() else { return };

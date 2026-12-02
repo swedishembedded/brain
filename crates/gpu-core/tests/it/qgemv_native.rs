@@ -226,7 +226,7 @@ fn run_gather(gpu: &Gpu, slots: usize, k: usize, n: usize, xdiv: usize, experts:
     assert_matches(&format!("wgsl {label}"), &gpu.read(&reference, slots * n), &want);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_fp8_gemv_matches_the_oracle_at_every_row_count_window_and_scale_layout() {
     let gpu = gpu_core::testgpu::dev(kernel_list());
     if !is_cuda(&gpu) || !gpu.caps().workgroup_reductions {
@@ -251,7 +251,7 @@ fn the_native_fp8_gemv_matches_the_oracle_at_every_row_count_window_and_scale_la
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_nvfp4_gemv_matches_the_oracle_at_every_row_count_and_window() {
     let gpu = gpu_core::testgpu::dev(kernel_list());
     if !is_cuda(&gpu) || !gpu.caps().workgroup_reductions {
@@ -285,7 +285,7 @@ fn the_native_nvfp4_gemv_matches_the_oracle_at_every_row_count_and_window() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_nvfp4_expert_gather_matches_the_oracle() {
     let gpu = gpu_core::testgpu::dev(kernel_list());
     if !is_cuda(&gpu) || !gpu.caps().workgroup_reductions {
@@ -301,7 +301,7 @@ fn the_native_nvfp4_expert_gather_matches_the_oracle() {
 }
 
 /// The fused gate + up + SwiGLU kernel equals `silu(gate) * up` of two gathers' oracles.
-#[test]
+#[brain_testutil::test]
 fn the_fused_gate_up_silu_matches_the_oracle() {
     let gpu = gpu_core::testgpu::dev(kernel_list());
     if !is_cuda(&gpu) || !gpu.caps().workgroup_reductions || !gpu.has_fused(gpu_core::Fused::MoeNvfp4GateUp) {
@@ -346,7 +346,7 @@ fn the_fused_gate_up_silu_matches_the_oracle() {
 }
 
 /// The native router head selects the reference's experts and agrees with its weights to f32 rounding.
-#[test]
+#[brain_testutil::test]
 fn the_native_router_topk_selects_the_reference_experts() {
     let list: &[(&str, &str)] = &[("moe_router_topk", kernels::MOE_ROUTER_TOPK), ("moe_router_topk_ref", kernels::MOE_ROUTER_TOPK)];
     let gpu = gpu_core::testgpu::dev(list);
@@ -386,7 +386,7 @@ fn the_native_router_topk_selects_the_reference_experts() {
 /// The tensor-core NVFP4 product equals the f64 product of the bf16-rounded activations and the exact decoded weight, for every
 /// row count up to 64 (whole and ragged 8-row activation tiles), a window that does not start at row 0, a weight whose rows
 /// are not a multiple of the 64 a block covers, and a K of one group up to the 5120 / 17408 of the 27B.
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_nvfp4_product_matches_the_oracle_of_the_bf16_activations() {
     use gpu_core::Fused;
     let gpu = gpu_core::testgpu::dev(kernel_list());
@@ -433,7 +433,7 @@ fn the_tensor_core_nvfp4_product_matches_the_oracle_of_the_bf16_activations() {
 /// Device time of the one-row NVFP4 GEMV at the 27B's decode shapes (gate/up, down, lm_head), as bytes moved per second.
 /// The weights are streamed once a call, so the roof is the card's DRAM rate. Run with `--ignored --nocapture`; for ncu,
 /// filter `--kernel-name brain_matmul_nvfp4_gemv_m1`.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn nvfp4_gemv_m1_device_time_at_decode_shapes() {
     let gpu = gpu_core::testgpu::dev(kernel_list());

@@ -69,7 +69,7 @@ fn production_and_reference() -> (Ops, Ops) {
 
 const TIERS: [Dtype; 5] = [Dtype::F32, Dtype::BF16, Dtype::F16, Dtype::I8, Dtype::Q4];
 
-#[test]
+#[brain_testutil::test]
 fn every_matmul_tier_is_priced_like_the_reference_whichever_provider_serves_it() {
     let (production, reference) = production_and_reference();
     let (n, k) = (256usize, 512usize);
@@ -82,7 +82,7 @@ fn every_matmul_tier_is_priced_like_the_reference_whichever_provider_serves_it()
 }
 
 /// A group of products of one activation costs its members' products, however many launches serve it.
-#[test]
+#[brain_testutil::test]
 fn a_matmul_group_is_priced_as_its_members() {
     let (production, reference) = production_and_reference();
     let (widths, k) = ([256usize, 128, 128], 512usize);

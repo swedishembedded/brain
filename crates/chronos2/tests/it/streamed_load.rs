@@ -20,12 +20,12 @@ fn write(path: &std::path::Path, cfg: &Chronos2Config) -> u64 {
     })
 }
 
-#[test]
+#[brain_testutil::test]
 fn loading_a_checkpoint_holds_no_whole_model_host_copy() {
     brain_testutil::run_alone(module_path!(), "host_peak_of_a_streamed_load");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "run alone by loading_a_checkpoint_holds_no_whole_model_host_copy"]
 fn host_peak_of_a_streamed_load() {
     let dir = brain_testutil::Scratch::dir("chronos2-streamed-peak");

@@ -99,7 +99,7 @@ fn loss_and_grads(m: &Qwen) -> (f32, Vec<(String, Vec<f32>)>) {
     (loss, grads)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_packed_base_trains_the_adapters_an_fp32_build_over_its_decoded_values_does() {
     for enc in &ENCODINGS {
         let cfg = config();
@@ -122,13 +122,13 @@ fn a_packed_base_trains_the_adapters_an_fp32_build_over_its_decoded_values_does(
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_packed_base_still_overfits_a_fixed_batch() {
     overfits(DeviceKind::Lora);
 }
 
 /// DoRA reads its frozen base's row norms through the tile decode, so it trains over the packed bases too.
-#[test]
+#[brain_testutil::test]
 fn a_dora_adapter_over_a_packed_base_matches_the_decoded_fp32_build_and_overfits() {
     for enc in &ENCODINGS {
         let cfg = config_of(DeviceKind::Dora);
@@ -170,7 +170,7 @@ fn overfits(kind: DeviceKind) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_tier_without_a_training_path_is_refused_by_name() {
     let cfg = config();
     let init = qwen3::init_weights(&cfg, 31);

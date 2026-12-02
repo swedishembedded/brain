@@ -73,4 +73,4 @@ fn the_hf_fp8_engine_conforms_speculating_with_its_own_mtp_head() {
     conformance::run_all(&Conformance { make: || separate_lanes(engine_speculating(SpeculativeMode::Mtp)), prefix_reuse: true, prefix_prompt_tokens: PREFIX_PROMPT_TOKENS, load_adapter: None });
 }
 
-gpu_core::card_tests!(the_hf_fp8_engine_conforms, the_hf_fp8_engine_conforms_speculating_with_its_own_mtp_head);
+brain_testutil::card_tests!(the_hf_fp8_engine_conforms, the_hf_fp8_engine_conforms_speculating_with_its_own_mtp_head);

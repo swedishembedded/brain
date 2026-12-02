@@ -66,7 +66,7 @@ fn best_of(gpu: &Gpu, steps: &[gpu_core::Step], reps: usize) -> f64 {
     best
 }
 
-#[test]
+#[brain_testutil::test]
 fn fused_layernorm2d_matches_the_composition_and_is_faster() {
     if brain_testutil::gpu_tests_skipped() {
         return;

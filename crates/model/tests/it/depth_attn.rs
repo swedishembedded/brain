@@ -114,7 +114,7 @@ fn run(g: &Gpu, store: &RetainedStates, partial: &DeviceBuffer, slots: &[u32], q
     (g.read(&out, da.out_len() as usize), g.read(&dquery, queries.len()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn depth_attention_matches_the_host_reference_and_its_backward_matches_finite_differences() {
     let g = gpu_core::testgpu::dev(pipes());
     let mut rng = Lcg::new(random_seed());
@@ -166,7 +166,7 @@ fn depth_attention_matches_the_host_reference_and_its_backward_matches_finite_di
 /// Spec: with per-row queries (`[nq, rows, width]`, query `q` of row `r` at `(q * rows + r) * width`), every row is
 /// mixed by its own queries: row `r` of the output is the host reference's row `r` under row `r`'s query set, as when
 /// every row of a batch runs under its own adapter's queries. The backward takes shared queries only and refuses.
-#[test]
+#[brain_testutil::test]
 fn per_row_queries_mix_each_row_with_its_own_queries() {
     let g = gpu_core::testgpu::dev(pipes());
     let mut rng = Lcg::new(random_seed());
@@ -203,7 +203,7 @@ fn out_buf(g: &Gpu, da: &DepthAttn) -> DeviceBuffer {
     g.storage(da.out_len())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_retained_state_read_by_two_consumers_receives_the_sum_of_their_gradients() {
     let g = gpu_core::testgpu::dev(pipes());
     let mut rng = Lcg::new(random_seed());
@@ -236,7 +236,7 @@ fn a_retained_state_read_by_two_consumers_receives_the_sum_of_their_gradients() 
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_stack_is_refused_when_it_names_a_slot_twice_or_one_the_store_lacks() {
     let g = gpu_core::testgpu::dev(pipes());
     let store = RetainedStates::new(&g, 3, 2, 4, false).unwrap();
@@ -267,7 +267,7 @@ fn pass(g: &Gpu, ids: &DepthAttnIds, case: &Case, slots: &[u32], queries: &[f32]
 /// 2304-wide row; the deepest stack, eight retained states, and the largest the op admits), with one, three and four
 /// queries. The forward is held to the host reference, the backward to the barrier-free kernels: both reassociate
 /// sums over a row of 2304, so the bound is a few f32 ulps of the values' scale, not the bits.
-#[test]
+#[brain_testutil::test]
 fn the_cooperative_twins_agree_with_the_references_at_the_decoders_width() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = DepthAttnIds::resolve(&g).unwrap();
@@ -307,7 +307,7 @@ fn golden(dir: &std::path::Path, file: &str) -> HashMap<String, (Vec<usize>, Vec
 
 /// The reference's `Inkling2BlockAttentionResidual`: every visit's attention input and the final readout, reproduced
 /// from the recorded block states and partials with the checkpoint's own (published-name) queries.
-#[test]
+#[brain_testutil::test]
 fn inkling2_tiny_golden_attention_inputs_are_reproduced() {
     let dir = brain_testutil::testdata_path("golden/inkling2/tiny");
     if !dir.join("golden.safetensors").exists() {
@@ -356,7 +356,7 @@ fn inkling2_tiny_golden_attention_inputs_are_reproduced() {
 /// A row's mix does not depend on the other rows of its pass: the rows `4..10` of a 28-row pass and the same rows run
 /// as a 6-row pass of their own agree to the bit (a served prompt cut into chunks reads every position as the whole
 /// sequence does).
-#[test]
+#[brain_testutil::test]
 fn a_rows_mix_does_not_depend_on_the_other_rows_of_its_pass() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = DepthAttnIds::resolve(&g).unwrap();

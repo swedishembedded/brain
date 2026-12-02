@@ -28,7 +28,7 @@ fn gate(report: Report, what: &str) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn huginn_shared_core_accumulates_every_step() {
     if brain_testutil::gpu_tests_skipped() {
         return;

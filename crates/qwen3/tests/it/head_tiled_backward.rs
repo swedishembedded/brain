@@ -43,7 +43,7 @@ fn max_rel(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs() / scale))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_head_beyond_the_binding_budget_is_differentiated_in_tiles() {
     if gpu_disabled() {
         return;
@@ -78,7 +78,7 @@ fn a_head_beyond_the_binding_budget_is_differentiated_in_tiles() {
 
 /// The same for tables packed in bf16 (a LoRA build over a bf16 base): a tile
 /// is a run of `d_model / 2`-word rows, and the tiled build equals the untiled one.
-#[test]
+#[brain_testutil::test]
 fn a_bf16_head_beyond_the_binding_budget_is_differentiated_in_tiles() {
     if gpu_disabled() {
         return;

@@ -60,7 +60,7 @@ fn train(m: &Qwen, steps: u32) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_adapter_variant_matches_finite_differences() {
     for (name, lora) in variants() {
         let model = built(lora);
@@ -74,7 +74,7 @@ fn every_adapter_variant_matches_finite_differences() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_fa_keeps_a_at_its_init_and_trains_b() {
     let lora = variants().into_iter().find(|(n, _)| *n == "lora-fa").unwrap().1;
     let model = built(lora);
@@ -87,7 +87,7 @@ fn lora_fa_keeps_a_at_its_init_and_trains_b() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_plus_moves_b_by_the_ratio_on_the_first_step() {
     let moved = |lora: LoraCfg| -> f32 {
         let model = built(lora);
@@ -112,7 +112,7 @@ fn lora_plus_moves_b_by_the_ratio_on_the_first_step() {
 
 /// rsLoRA is live in the forward: the same factors give a different loss than
 /// plain LoRA, and the difference is the scale (`alpha/sqrt(r)` vs `alpha/r`).
-#[test]
+#[brain_testutil::test]
 fn rslora_changes_the_scale_the_forward_applies() {
     let loss_with = |lora: LoraCfg| -> f32 {
         let model = built(lora);
@@ -130,7 +130,7 @@ fn rslora_changes_the_scale_the_forward_applies() {
 /// DoRA over a frozen base held in 4-bit NormalFloat or block-scaled FP8 (never expanded to fp32 on the device) is
 /// differentiated correctly: the norm of the adapted weight rows is formed from tile-decoded base
 /// values and the gradient reaches both factors and the magnitude vector.
-#[test]
+#[brain_testutil::test]
 fn dora_over_a_packed_base_matches_finite_differences() {
     // Every contraction width a multiple of the 4-bit group (32).
     let cfg = QwenConfig {

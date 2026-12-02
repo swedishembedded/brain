@@ -28,7 +28,7 @@ fn draws(row: &[f32], params: SampleParams, n: usize) -> Vec<(u32, f32)> {
 /// A flat row of 500 tokens: the nucleus of `top_p = 0.9` is the 450 tokens whose mass first reaches 0.9, far
 /// wider than a 64-token list. Every draw has probability exactly 1/450, tokens past 64 are drawn, and none
 /// past 449 (ties rank lowest id first, so the nucleus is ids 0..450).
-#[test]
+#[brain_testutil::test]
 fn a_nucleus_wider_than_the_candidate_list_is_exact() {
     let row = vec![1.0f32; 500];
     let params = SampleParams { temp: 1.0, top_p: 0.9, ..SampleParams::greedy() };
@@ -44,7 +44,7 @@ fn a_nucleus_wider_than_the_candidate_list_is_exact() {
 
 /// min-p keeps every token with at least `min_p` times the best token's probability: 200 tokens within a factor
 /// of two of the best survive `min_p = 0.5`, and the 300 far below do not.
-#[test]
+#[brain_testutil::test]
 fn a_min_p_set_wider_than_the_candidate_list_is_exact() {
     let mut row = vec![-20.0f32; 500];
     for l in row.iter_mut().take(200) {
@@ -59,7 +59,7 @@ fn a_min_p_set_wider_than_the_candidate_list_is_exact() {
 
 /// With no truncation at all the draw is over the whole row: a token far down a long tail is reachable, and its
 /// reported log-probability is the full-row softmax, not one renormalised over a list.
-#[test]
+#[brain_testutil::test]
 fn an_untruncated_draw_uses_the_whole_row_normaliser() {
     let row = vec![0.0f32; 1000];
     let drawn = draws(&row, SampleParams { temp: 1.0, ..SampleParams::greedy() }, 8000);
@@ -70,7 +70,7 @@ fn an_untruncated_draw_uses_the_whole_row_normaliser() {
 }
 
 /// top_k stays what it was: exactly k tokens, lowest id first among ties, softmax over those k.
-#[test]
+#[brain_testutil::test]
 fn top_k_keeps_exactly_k_lowest_ids_first() {
     let row = vec![1.0f32; 100];
     let drawn = draws(&row, SampleParams { temp: 1.0, top_k: 10, ..SampleParams::greedy() }, 500);
@@ -85,7 +85,7 @@ fn greedy_pick(mut row: Vec<f32>, params: SampleParams, context: &[u32], prompt_
 
 /// A repeated context pushes the whole top-64 below a token outside the list. A list holds 64 tokens at
 /// logit ~10, all divided by 100; the token at id 900 sat at 9.9, outside the list, and is now the best.
-#[test]
+#[brain_testutil::test]
 fn a_penalty_that_sinks_every_top_candidate_lets_an_outside_token_win() {
     let mut row = vec![0.0f32; 1000];
     for (i, l) in row.iter_mut().enumerate().take(OLD_CAPACITY) {
@@ -99,7 +99,7 @@ fn a_penalty_that_sinks_every_top_candidate_lets_an_outside_token_win() {
 
 /// A negative presence penalty raises the logit of a token the request has generated: 3.0 + 5.0 beats the best
 /// 6.0 although the token was nowhere near the top of the row.
-#[test]
+#[brain_testutil::test]
 fn a_negative_presence_penalty_raises_a_token_from_outside_the_list() {
     let mut row: Vec<f32> = (0..1000).map(|i| 6.0 - i as f32 * 1e-3).collect();
     row[700] = 3.0;
@@ -109,7 +109,7 @@ fn a_negative_presence_penalty_raises_a_token_from_outside_the_list() {
 }
 
 /// A repetition penalty below 1 multiplies a seen positive logit up: 4.0 / 0.5 = 8.0 beats 6.0.
-#[test]
+#[brain_testutil::test]
 fn a_repetition_penalty_below_one_raises_a_seen_token() {
     let mut row: Vec<f32> = (0..1000).map(|i| 6.0 - i as f32 * 1e-3).collect();
     row[800] = 4.0;
@@ -118,7 +118,7 @@ fn a_repetition_penalty_below_one_raises_a_seen_token() {
 }
 
 /// A token the context never touched keeps the logit the decoder produced, and an id past the row is skipped.
-#[test]
+#[brain_testutil::test]
 fn untouched_tokens_keep_their_logits_and_context_ids_past_the_row_are_ignored() {
     let row = vec![1.0, 5.0, 2.0];
     let params = SampleParams { frequency_penalty: 0.5, ..SampleParams::greedy() };

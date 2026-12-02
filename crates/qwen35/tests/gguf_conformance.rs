@@ -411,7 +411,7 @@ fn questions_arriving_together_prefill_their_document_once() {
 
 const RECORDED: [[u32; 12]; 3] = [[10, 9, 26, 17, 9, 10, 1, 8, 21, 12, 2, 4], [11, 9, 1, 19, 2, 13, 4, 26, 11, 18, 17, 22], [22, 12, 2, 12, 7, 17, 22, 14, 9, 1, 28, 16]];
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     the_released_gguf_engine_conforms,
     the_released_gguf_engine_conforms_with_its_kv_paged,
     the_released_gguf_engine_conforms_with_one_pool_for_state_and_kv,

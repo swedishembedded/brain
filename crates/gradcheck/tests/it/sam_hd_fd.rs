@@ -28,7 +28,7 @@ fn gate(report: Report, what: &str) {
 
 /// Every tensor of the HD tower: both necks, the blocks the HD adjoint joins
 /// into, the resize adjoint on both paths.
-#[test]
+#[brain_testutil::test]
 fn sam_hd_analytic_grads_match_finite_differences() {
     if skip_gpu() {
         return;
@@ -38,7 +38,7 @@ fn sam_hd_analytic_grads_match_finite_differences() {
 
 /// `hd_alpha` and the compressor weights both paths share, per entry: the
 /// shared weights' gradient must be the sum over both uses.
-#[test]
+#[brain_testutil::test]
 fn sam_hd_shared_compressor_and_alpha_per_entry() {
     if skip_gpu() {
         return;

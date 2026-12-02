@@ -55,7 +55,7 @@ fn filled_bf16(gpu: &Gpu, n: usize) -> backend_api::DeviceBuffer {
     gpu.storage_init("data", &words)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn glue_kernels_against_the_byte_roof_at_a_4096_row_round() {
     let gpu = gpu_core::testgpu::dev(&[]);

@@ -25,7 +25,7 @@ fn pipeline(checkpoint: &std::path::Path, tokenizer: &std::path::Path) -> TextGe
         .expect("a tiny checkpoint loads")
 }
 
-#[test]
+#[brain_testutil::test]
 fn distil_and_phrase_draw_their_seed_unless_one_is_given() {
     let dir = common::tiny_qwen3_checkpoint("seed-qa");
     let tok = common::tiny_tokenizer("seed-qa");

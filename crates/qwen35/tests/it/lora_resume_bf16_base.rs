@@ -12,7 +12,7 @@ use qwen35::config::Qwen35Config;
 use qwen35::finetune::{finetune_streamed, LongSeqOverrides, Mode, StreamedRun};
 use qwen35::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn a_resumed_bf16_base_lora_run_starts_from_the_saved_adapter() {
     // Removed when the guard drops, also when the test panics.
     let dir = brain_testutil::Scratch::dir("brain-qwen35-resume-bf16");

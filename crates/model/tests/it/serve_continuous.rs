@@ -172,7 +172,7 @@ fn finish_times(chunked: bool) -> (u64, Vec<u64>, Vec<Vec<u32>>) {
     (at[&long], shorts.iter().map(|id| at[id]).collect(), shorts.iter().map(|id| tokens[id].clone()).collect())
 }
 
-#[test]
+#[brain_testutil::test]
 fn short_requests_finish_at_their_own_time_not_after_the_queue_of_prompts_behind_them() {
     let (_, whole, whole_tokens) = finish_times(false);
     let (long_done, chunked, chunked_tokens) = finish_times(true);
@@ -186,7 +186,7 @@ fn short_requests_finish_at_their_own_time_not_after_the_queue_of_prompts_behind
     assert!(chunked.windows(2).all(|w| w[0] <= w[1]), "and they leave in arrival order");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_half_prefilled_request_returns_its_blocks() {
     let clock = Rc::new(Cell::new(0));
     let mut sched = Scheduler::new(Toy::new(clock, true), 4);
@@ -218,7 +218,7 @@ fn run_prefill_batched(batch_rows: Option<usize>) -> (Vec<(usize, usize)>, Vec<V
     (calls, ids.iter().map(|id| tokens[id].clone()).collect(), clock.get())
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decoder_that_takes_rows_across_sequences_is_handed_several_prompts_slices_in_one_call() {
     let (calls, batched_tokens, batched_time) = run_prefill_batched(Some(64));
     let (_, one_by_one_tokens, _) = run_prefill_batched(None);
@@ -232,7 +232,7 @@ fn a_decoder_that_takes_rows_across_sequences_is_handed_several_prompts_slices_i
     assert!(batched_time > 0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lone_prefilling_sequence_may_use_the_whole_row_budget() {
     let clock = Rc::new(Cell::new(0));
     let mut toy = Toy::new(clock, true);
@@ -246,7 +246,7 @@ fn a_lone_prefilling_sequence_may_use_the_whole_row_budget() {
     assert_eq!(calls[0].1, 64, "alone, the sequence takes the whole budget in one call, not its 16-row share: {calls:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_generated_token_has_a_logprob_reported_with_its_completion() {
     let clock = Rc::new(Cell::new(0));
     let mut sched = Scheduler::new(Toy::new(clock, false), 4);
@@ -269,7 +269,7 @@ fn every_generated_token_has_a_logprob_reported_with_its_completion() {
     assert_eq!(logprobs, vec![0.0; 6]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_request_reports_the_logprobs_of_the_tokens_it_produced() {
     let clock = Rc::new(Cell::new(0));
     let mut sched = Scheduler::new(Toy::new(clock, false), 4);

@@ -30,7 +30,7 @@ fn tmp(name: &str) -> brain_testutil::Scratch {
 /// when reloaded fresh, and those logits must differ from the untrained base
 /// by a real margin (the gate a silently-dropped adapter would still pass if
 /// only the reload-matches check ran).
-#[test]
+#[brain_testutil::test]
 fn lora_adapter_survives_save_and_reload() {
     if skip() {
         return;
@@ -95,7 +95,7 @@ fn lora_adapter_survives_save_and_reload() {
 /// A checkpoint saved before LoRA support existed (no `lora` key in its
 /// config JSON) must still load as a plain (non-LoRA) model, not error or
 /// silently invent a rank.
-#[test]
+#[brain_testutil::test]
 fn checkpoint_without_lora_key_loads_as_plain_model() {
     if skip() {
         return;

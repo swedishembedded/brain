@@ -38,7 +38,7 @@ fn stage_cards() -> Result<Vec<usize>, String> {
     gpu_core::testgpu::stage_cards(requested.as_deref(), 2)
 }
 
-#[test]
+#[brain_testutil::test]
 fn microbatch_pipeline_grad_parity() {
     if gpu_disabled() {
         return;
@@ -92,7 +92,7 @@ fn microbatch_pipeline_grad_parity() {
     eprintln!("microbatch vs sequential accumulation: worst grad rel {worst:.2e} ({worst_name})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn microbatch_train_step_reduces_loss() {
     if gpu_disabled() {
         return;

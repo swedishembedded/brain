@@ -34,7 +34,7 @@ fn host_sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-#[test]
+#[brain_testutil::test]
 fn shared_expert_matches_host_oracle() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = SharedExpertIds { matmul: idx(&g, "matmul"), silu_mul: idx(&g, "silu_mul"), sigmoid: idx(&g, "sigmoid"), scale_row: idx(&g, "scale_row"), add2: idx(&g, "add2") };
@@ -91,7 +91,7 @@ fn shared_expert_matches_host_oracle() {
 /// `shared_gate_w: None` -- `crates/glm`'s (GLM-5.2/DeepSeek-V3's) shared
 /// expert: routed + shared added UNWEIGHTED, no sigmoid gate at all. A
 /// distinct real architecture, not a degenerate case of the gated one.
-#[test]
+#[brain_testutil::test]
 fn shared_expert_unweighted_matches_host_oracle() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = SharedExpertIds { matmul: idx(&g, "matmul"), silu_mul: idx(&g, "silu_mul"), sigmoid: idx(&g, "sigmoid"), scale_row: idx(&g, "scale_row"), add2: idx(&g, "add2") };

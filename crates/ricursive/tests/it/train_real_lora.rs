@@ -45,7 +45,7 @@ fn base_names() -> Vec<String> {
 
 /// Spec: starting from the same factors, one LoRA step over the real 2-layer model has PyTorch's loss, gradients,
 /// updated factors and loss.
-#[test]
+#[brain_testutil::test]
 fn one_lora_step_over_real_layers_0_and_4_matches_pytorch() {
     let checkpoint = brain_testutil::testdata("ricursive/ripple-65b-partial/layers-0-4.safetensors");
     let config = brain_testutil::testdata("ricursive/ripple-65b-partial/config.json");

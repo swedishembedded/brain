@@ -45,13 +45,13 @@ impl Placer for Refuses {
 /// The placer, the automatic memo and the panic hook are process-wide, and this binary runs every module's tests
 /// side by side: a placer left installed here put every later `Gpu::new` of the binary on the CPU. The check runs
 /// in a child process of its own.
-#[test]
+#[brain_testutil::test]
 fn the_host_tier_is_a_real_placement_not_a_label() {
     brain_testutil::run_alone(module_path!(), "the_host_tier_is_a_real_placement_not_a_label_alone");
 }
 
 /// The child of [`the_host_tier_is_a_real_placement_not_a_label`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn the_host_tier_is_a_real_placement_not_a_label_alone() {
     devices::set_ambient_gpu(None);

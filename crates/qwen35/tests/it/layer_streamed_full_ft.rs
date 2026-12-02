@@ -111,7 +111,7 @@ fn fit(m: Qwen35, dir: &Path, opts: &model::FitOpts) -> (model::FitReport, Qwen3
 /// final loss and every weight (the linears' masters and the fp32 embedding, head and norms) equal the resident
 /// run's, bit for bit, with the clip off and with an active global clip, and with the forward's activations kept or
 /// recomputed.
-#[test]
+#[brain_testutil::test]
 fn a_layer_streamed_run_ends_exactly_where_the_resident_run_does() {
     let scratch = tmp("equal");
     write_dataset(&scratch);
@@ -134,7 +134,7 @@ fn a_layer_streamed_run_ends_exactly_where_the_resident_run_does() {
 }
 
 /// Spec: the device holds the window's layers (per layer shape), not the model.
-#[test]
+#[brain_testutil::test]
 fn the_device_holds_the_window_not_the_model() {
     let bytes = |window| build(ResidentValue::Bf16, window, ClipPass::TwoPass, SavedPolicy::Keep).resident_device_weight_bytes().unwrap();
     let (all, one, two) = (bytes(None), bytes(Some(1)), bytes(Some(2)));
@@ -146,7 +146,7 @@ fn the_device_holds_the_window_not_the_model() {
 
 /// Spec: a run stopped at step 3 and resumed from its state file in a fresh layer-streamed model ends exactly where the
 /// uninterrupted run ends.
-#[test]
+#[brain_testutil::test]
 fn a_resumed_layer_streamed_run_ends_exactly_where_the_uninterrupted_run_does() {
     let scratch = tmp("resume");
     write_dataset(&scratch);
@@ -173,7 +173,7 @@ fn a_resumed_layer_streamed_run_ends_exactly_where_the_uninterrupted_run_does() 
 
 /// Spec: a plan the machine cannot hold is refused before anything is allocated, naming the category; one the
 /// window makes fit is accepted.
-#[test]
+#[brain_testutil::test]
 fn a_plan_that_does_not_fit_is_refused_and_the_window_makes_it_fit() {
     let tight = |p: &mut ResidentPlan, device_bytes| p.capacity = Capacity { device_bytes, host_bytes: 1 << 30 };
     let mut resident = plan(ResidentValue::Bf16, None, ClipPass::TwoPass);
@@ -192,7 +192,7 @@ fn a_plan_that_does_not_fit_is_refused_and_the_window_makes_it_fit() {
 /// Spec: a resident full fine-tune holds the vocabulary tables (the embedding table and the untied LM head) in its own
 /// bf16 state with the master off the device, not as fp32 parameters with fp32 gradients and moments: both are bf16
 /// device weights, neither is a parameter-store tensor, and both train, resident or layer-streamed.
-#[test]
+#[brain_testutil::test]
 fn the_vocabulary_tables_train_in_bf16_outside_the_parameter_store() {
     let scratch = tmp("tables");
     write_dataset(&scratch);

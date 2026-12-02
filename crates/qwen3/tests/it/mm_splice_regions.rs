@@ -34,7 +34,7 @@ fn loss(m: &Qwen, tokens: &[u32], targets: &[u32], embeds: &[f32]) -> f32 {
     m.forward()
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_image_of_an_example_is_spliced_and_gets_its_own_gradient() {
     if gpu_disabled() {
         return;

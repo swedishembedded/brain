@@ -396,7 +396,7 @@ fn check(name: &str, shape: &GdnShape, got_out_cm: &[f32], got_state: &[f32], wa
     eprintln!("{name}: worst |delta| = {delta:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn gdn_chunk_fwd_matches_host_oracle() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = ids(&g);
@@ -475,7 +475,7 @@ fn gdn_chunk_fwd_matches_host_oracle() {
 /// cancellation in fp32, which on a real checkpoint corrupts the recurrent
 /// state a chunked prefill carries into its next round. Forward substitution
 /// never forms those powers and is accurate here to ~1e-7.
-#[test]
+#[brain_testutil::test]
 fn gdn_chunk_fwd_matches_host_oracle_with_near_parallel_keys() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = ids(&g);

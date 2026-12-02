@@ -37,7 +37,7 @@ const SOURCE_LAYERS: [usize; 2] = [0, 4];
 /// model's; the measured worst case is recorded in the roadmap ledger.
 const TOLERANCE: f32 = 5e-5;
 
-#[test]
+#[brain_testutil::test]
 fn real_layers_0_and_4_match_the_reference() {
     let checkpoint = brain_testutil::testdata("ricursive/ripple-65b-partial/layers-0-4.safetensors");
     let config = brain_testutil::testdata("ricursive/ripple-65b-partial/config.json");
@@ -77,7 +77,7 @@ fn real_layers_0_and_4_match_the_reference() {
 /// of 4, then decode the next 4 one at a time (the prompt's own tokens as inputs), against the official
 /// reference's logits at those positions. The 13-token prompt is far inside the 1024 window, so this proves the
 /// real-width paged global layer and the ring write/read path, not window exclusion (the tiny model does that).
-#[test]
+#[brain_testutil::test]
 fn the_serving_engine_decodes_real_layers_0_and_4_as_the_reference() {
     let checkpoint = brain_testutil::testdata("ricursive/ripple-65b-partial/layers-0-4.safetensors");
     let config = brain_testutil::testdata("ricursive/ripple-65b-partial/config.json");
@@ -121,7 +121,7 @@ fn the_serving_engine_decodes_real_layers_0_and_4_as_the_reference() {
 /// with a random indexer and a budget past the context: the same prompt, prefill and decode as the dense run
 /// above, answering as the official reference, with every causal key selected and the counters sane. Needs a
 /// device with workgroup barriers (the CPU JIT has none), so it skips by name there.
-#[test]
+#[brain_testutil::test]
 fn sparse_attention_at_a_full_budget_decodes_real_layers_0_and_4_as_the_reference() {
     if !gpu_core::testgpu::dev(&[]).caps().workgroup_reductions {
         brain_testutil::skip_unavailable("LSA: this backend does not run workgroup-barrier kernels (GPU-only)");

@@ -137,7 +137,7 @@ fn ops(cfg: &RicursiveConfig) -> Ops {
 
 /// Spec: the device holds the MLP exactly as the ModelOpt format defines, checked row by row (the first, the last
 /// and nine spread between) against a decode that shares no code with brain's.
-#[test]
+#[brain_testutil::test]
 fn the_real_nvfp4_tensors_decode_as_the_modelopt_format_defines() {
     let Some(f) = files() else { return };
     let raw = Raw::open(&brain_testutil::testdata(NVFP4));
@@ -206,7 +206,7 @@ fn forward(f: &Files, path: &str) -> ricursive::Forward {
 /// Spec: NVFP4 weights in the MLP change the model by 4-bit rounding and nothing else. The measured loss against
 /// the bf16 checkpoint they were quantized from is recorded in the roadmap; the bounds are those measurements with margin.
 /// Also checks the static input scales against the activations the MLP saw (question 3).
-#[test]
+#[brain_testutil::test]
 fn the_real_nvfp4_layers_stay_close_to_the_bf16_layers_and_the_input_scales_cover_the_activations() {
     let Some(f) = files() else { return };
     let (bf, nv) = (forward(&f, &f.bf16), forward(&f, &f.nvfp4));
@@ -263,7 +263,7 @@ fn the_real_nvfp4_layers_stay_close_to_the_bf16_layers_and_the_input_scales_cove
 /// Spec: the serving engine on the NVFP4 files decodes what the prefill model computes from them (the layer-level
 /// forward is the engine's reference), through the paged global layer and the ring, with the MLP resident as
 /// NVFP4 and the attention and `lm_head` as stored (bf16).
-#[test]
+#[brain_testutil::test]
 fn the_serving_engine_holds_the_nvfp4_release_as_stored_and_decodes_as_the_prefill_model() {
     let Some(f) = files() else { return };
     let src = open_safetensors(&f.nvfp4, &f.cfg, &SOURCE_LAYERS).expect("open");

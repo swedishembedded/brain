@@ -78,7 +78,7 @@ fn run(name: &str, path: &str, precision: &TrainPrecision, offload: bool) -> (f3
     (t1_train, t1_held)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qwen3_0_6b_full_fine_tune_with_fp32_bf16_and_int8_moments() {
     let Some(path) = brain_testutil::model_dir("Qwen/Qwen3-0.6B") else { return };

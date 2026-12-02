@@ -37,7 +37,7 @@ fn grads(m: &Qwen, cfg: &QwenConfig) -> Vec<f32> {
 /// the sparse training step - masks filled mid-forward, reused by the
 /// backward's recompute - must give dense attention's loss and gradients; a
 /// window-only selection must not.
-#[test]
+#[brain_testutil::test]
 fn a_budget_past_the_context_trains_like_dense_attention() {
     if !crate::lsa_engine::lsa_runs_here() {
         return;
@@ -117,7 +117,7 @@ fn recall(rng: &mut Lcg, t: usize) -> (Vec<u32>, Vec<u32>, Vec<usize>) {
 /// sparsely through the identity indexer (the index space it trained in),
 /// gives every answer the log-probability the training model gives it -
 /// the training masks and the serving kernels select and attend alike.
-#[test]
+#[brain_testutil::test]
 #[ignore = "experiment: trains three small models (tens of minutes on a GPU)"]
 fn native_sparse_attention_learns_long_range_recall_and_serves_sparsely() {
     let (t, b, steps) = (256u32, 16u32, 3000u32);
@@ -213,7 +213,7 @@ fn native_sparse_attention_learns_long_range_recall_and_serves_sparsely() {
 /// (the flash kernels) and with native sparse attention at a fixed budget:
 /// dense grows quadratically with the context, sparse linearly, so past a
 /// few thousand tokens sparse training is faster and the gap widens.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: trains a small model at contexts up to 16k tokens"]
 fn native_sparse_training_scales_linearly_with_the_context() {
     let lsa = LsaConfig { index_dim: 0, pool_size: 4, bucket_size: 8, bucket_cap: 16, cluster_block: 512, top_p: 64, top_k: 512, sink: 4, window: 512, early: None };

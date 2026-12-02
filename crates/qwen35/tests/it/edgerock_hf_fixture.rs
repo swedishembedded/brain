@@ -26,7 +26,7 @@ fn fixture(tag: &str) -> (std::path::PathBuf, Qwen35Config, std::collections::Ha
     (write_text_only_checkpoint(&cfg, tag, &values), cfg, values)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_release_layout_loads_end_to_end() {
     let (dir, cfg, values) = fixture("edgerock_loads");
 
@@ -59,7 +59,7 @@ fn the_release_layout_loads_end_to_end() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_missing_a_memory_tensor_is_refused_by_name() {
     let (dir, cfg, _) = fixture("edgerock_refused");
     let mut plain = cfg.clone();

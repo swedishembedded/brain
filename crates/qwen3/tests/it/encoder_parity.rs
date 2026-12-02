@@ -41,7 +41,7 @@ fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
     (num / den).sqrt()
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen3_4b_penultimate_hidden_matches_transformers() {
     let fixture = testdata("golden/qwen/qwen3_4b_encoder.safetensors");
     if !std::path::Path::new(&fixture).exists() {

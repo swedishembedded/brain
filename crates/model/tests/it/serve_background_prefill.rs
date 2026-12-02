@@ -169,7 +169,7 @@ fn prompt(seed: u32, len: usize) -> Vec<u32> {
     (0..len as u32).map(|i| (seed * 7 + i) % VOCAB as u32).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_running_sequence_gets_a_token_every_iteration_while_prompts_are_read_in_behind_it() {
     let log = Rc::new(RefCell::new(Log::default()));
     let mut s = Scheduler::new(Toy::new(log.clone()), 8);
@@ -208,7 +208,7 @@ fn a_running_sequence_gets_a_token_every_iteration_while_prompts_are_read_in_beh
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn with_nothing_decoding_the_decoder_is_told_to_wait_and_is_never_spun() {
     let log = Rc::new(RefCell::new(Log::default()));
     let mut s = Scheduler::new(Toy::new(log.clone()), 8);

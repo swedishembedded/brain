@@ -87,7 +87,7 @@ fn run(gpu: &Gpu, (m, k, count, first, xr0): (usize, usize, usize, usize, usize)
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_native_bf16_gemv_matches_the_oracle_across_ragged_shapes() {
     let gpu = Gpu::new(kernel_list());
     if !is_cuda(&gpu) {
@@ -103,7 +103,7 @@ fn the_native_bf16_gemv_matches_the_oracle_across_ragged_shapes() {
 
 /// Up to four matrices that read one activation, in one launch, against each matrix's own single-matrix launch: every output
 /// bit for bit (the multi kernel runs the single kernel's block bodies).
-#[test]
+#[brain_testutil::test]
 fn the_multi_gemv_equals_the_single_launches_bit_for_bit() {
     let gpu = Gpu::new(kernel_list());
     if !is_cuda(&gpu) {
@@ -158,7 +158,7 @@ fn the_multi_gemv_equals_the_single_launches_bit_for_bit() {
 /// Device-timed cost at the EdgeRock decode shapes, in GB/s of weight bytes (`#[ignore]`d: a measurement, not a gate).
 /// `cargo test --release -p brain-gpu-core --test bf16_gemv_native -- --ignored --nocapture`. Time is the kernel's own, from
 /// the backend's device events; each shape is timed with the weights cold (a buffer larger than L2 is rotated through).
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn decode_bf16_gemv_cost_at_the_edgerock_shapes() {
     let gpu = Gpu::new(kernel_list());

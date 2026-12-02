@@ -41,7 +41,7 @@ fn kernels() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| READOUT_KERNELS.iter().chain(DRAW_KERNELS.iter()).chain(model::head_transform::KERNELS.iter()).copied().collect())
 }
 
-#[test]
+#[brain_testutil::test]
 fn padded_columns_are_never_picked_drawn_or_returned_on_the_device() {
     let g = gpu_core::testgpu::dev(kernels());
     let (t, rk) = (transform(), ReadoutKernels::resolve(&g).expect("readout kernels"));
@@ -92,7 +92,7 @@ fn padded_columns_are_never_picked_drawn_or_returned_on_the_device() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_transform_equals_the_host_one() {
     let g = gpu_core::testgpu::dev(kernels());
     let t = transform();
@@ -111,7 +111,7 @@ fn the_device_transform_equals_the_host_one() {
     assert!(HeadTransform::NONE.step(&g, kernel, &b, 1, 1).is_none(), "the identity dispatches nothing");
 }
 
-#[test]
+#[brain_testutil::test]
 fn host_rows_are_cut_capped_and_a_distribution_over_the_valid_vocabulary() {
     let t = transform();
     let raw = raw_logits(&mut Lcg::new(random_seed()))[..VOCAB].to_vec();
@@ -226,7 +226,7 @@ fn padded() -> Padded {
     Padded { alloc: BlockAllocator::new(256, 8) }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decoder_that_declares_the_transform_is_served_inside_the_valid_vocabulary() {
     let mut sched = Scheduler::new(padded(), 4);
     assert_eq!(sched.decoder_mut().vocab(), VALID as usize, "vocab() reports the valid size");
@@ -243,13 +243,13 @@ fn a_decoder_that_declares_the_transform_is_served_inside_the_valid_vocabulary()
     assert!(report.rejected.iter().any(|(got, _)| *got == id), "a padded token in a prompt must be rejected: {:?}", report.rejected);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_conformance_property_accepts_a_decoder_that_honours_its_declaration() {
     a_declared_head_transform_is_honoured(&Conformance { make: padded, prefix_reuse: false, prefix_prompt_tokens: 36, load_adapter: None });
 }
 
 /// A decoder that declares a cap but serves raw rows breaks the property: it is the check that has teeth.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "exceeds the soft cap")]
 fn the_conformance_property_refuses_a_decoder_that_serves_raw_rows() {
     // A thin lie: the same decoder, but its `logits` forgets the cap.

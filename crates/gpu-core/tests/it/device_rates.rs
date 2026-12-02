@@ -13,7 +13,7 @@
 
 use gpu_core::device_rates::measure;
 
-#[test]
+#[brain_testutil::test]
 fn every_device_row_is_checked_measured_or_explained_and_none_passes_the_published_peak() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if gpu.kind() != "cuda" {

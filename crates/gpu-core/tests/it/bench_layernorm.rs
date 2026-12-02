@@ -85,7 +85,7 @@ fn f(x: f32) -> u32 {
     x.to_bits()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_layernorm() {
     let ks = &[

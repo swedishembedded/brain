@@ -21,7 +21,7 @@ use model::serve::PagedDecoder;
 use qwen3::serve::Engine;
 use qwen3::{Dtype, QwenConfig};
 
-#[test]
+#[brain_testutil::test]
 fn a_steady_state_prefill_does_not_allocate_from_the_driver() {
     let Ok(gpu) = gpu_core::Gpu::try_new_cuda(qwen3::model::pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -59,7 +59,7 @@ fn a_steady_state_prefill_does_not_allocate_from_the_driver() {
 /// A server records and freezes its decode steps before the first request (`PagedDecoder::prepare_decode`): a decode
 /// step at a prepared row count then records and freezes nothing, where the first step at each new row count used to
 /// capture and instantiate a graph while the card waited.
-#[test]
+#[brain_testutil::test]
 fn a_decode_step_at_a_prepared_row_count_records_nothing() {
     let Ok(gpu) = gpu_core::Gpu::try_new_cuda(qwen3::model::pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -93,7 +93,7 @@ fn a_decode_step_at_a_prepared_row_count_records_nothing() {
 /// A batch wider than the decode regime is recorded too: an engine of 40 sequences records and freezes a decode tape
 /// for every row count up to 40, and a 40-row step replays one (it used to launch every dispatch on its own, about 2400
 /// launches a step for Qwen3-4B at 64 rows), with the tokens a step recorded on first use gives.
-#[test]
+#[brain_testutil::test]
 fn a_decode_batch_wider_than_the_decode_regime_is_recorded() {
     let Ok(gpu) = gpu_core::Gpu::try_new_cuda(qwen3::model::pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -125,7 +125,7 @@ fn a_decode_batch_wider_than_the_decode_regime_is_recorded() {
 /// A keyed decode window (four tokens a host round-trip) draws, for every row, the tokens and log-probabilities four
 /// single keyed steps draw: the draws are keyed by position, and the window feeds each drawn token to the next step on
 /// the device. Plain temperature, a min-p floor and a nucleus side by side.
-#[test]
+#[brain_testutil::test]
 fn a_keyed_window_draws_what_single_keyed_steps_draw() {
     use model::serve::{draw_key, Drawn, RowDraw};
     let Ok(gpu) = gpu_core::Gpu::try_new_cuda(qwen3::model::pipelines()) else {

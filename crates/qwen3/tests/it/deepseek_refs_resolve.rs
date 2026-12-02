@@ -28,7 +28,7 @@ const TEXT: &[&str] = &[
     "deepseek-math-7b-instruct",
 ];
 
-#[test]
+#[brain_testutil::test]
 fn every_deepseek_text_checkpoint_resolves_to_its_own_id() {
     let Some(root) = brain_modelstore::default_root() else {
         brain_testutil::skip("no model store");

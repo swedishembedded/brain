@@ -22,7 +22,7 @@ fn host_topk(row: &[f32], cap: usize) -> Vec<(u32, f32)> {
     all
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_candidates_are_the_rows_best_in_order_with_ties_to_the_lower_column() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let idx = |n: &str| g.kernel_index(n).unwrap_or_else(|| panic!("kernel '{n}' not registered"));
@@ -46,7 +46,7 @@ fn the_candidates_are_the_rows_best_in_order_with_ties_to_the_lower_column() {
 /// `topk_rows_steps` writes into buffers the caller owns, so a decoder can record the extraction beside its own steps and
 /// keep its candidate block: all columns of a `[rows, stride]` block when `count == stride` (the one-launch kernel where the
 /// device offers it) and the first `count` columns when fewer are wanted (the chain of rounds), the rest untouched.
-#[test]
+#[brain_testutil::test]
 fn the_steps_fill_the_callers_candidate_block_whole_or_in_its_first_columns() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let idx = |n: &str| g.kernel_index(n).unwrap_or_else(|| panic!("kernel '{n}' not registered"));
@@ -73,7 +73,7 @@ fn the_steps_fill_the_callers_candidate_block_whole_or_in_its_first_columns() {
 
 /// The extraction leaves every column it did not take as it was (a taken one may be masked to -3.4e38 in place), and a
 /// row with fewer real candidates than asked reports the rest at -3.4e38, after its real ones.
-#[test]
+#[brain_testutil::test]
 fn the_taken_columns_are_masked_in_place_and_a_short_row_reports_masked_candidates() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let idx = |n: &str| g.kernel_index(n).unwrap_or_else(|| panic!("kernel '{n}' not registered"));

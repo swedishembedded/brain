@@ -38,8 +38,7 @@
 //! memory, which is a lot to take from a shared box. Run them with
 //!
 //! ```text
-//! BRAIN_TEST_DEVICE=gpu<i> cargo test -p brain-flux2 --release \
-//!     --test variant_widths -- --ignored --nocapture
+//! cargo test -p brain-flux2 --release --test it variant_widths -- --device gpu<i> --ignored --nocapture
 //! ```
 
 use flux2::devtrain::DeviceTrainer;
@@ -97,7 +96,7 @@ fn rel_l2(dev: &[f32], host: &[f32]) -> f64 {
 
 fn skip() -> bool {
     if !brain_testutil::device::device().is_gpu() {
-        brain_testutil::skip_unavailable("set BRAIN_TEST_DEVICE=gpu (needs a GPU) for the FLUX.2 variant-width gates");
+        brain_testutil::skip_unavailable("pass `-- --device gpu` (needs a GPU) for the FLUX.2 variant-width gates");
         return true;
     }
     false
@@ -206,7 +205,7 @@ fn full_cfg(variant: &str) -> (Flux2Config, Cfg) {
     (fc, c)
 }
 
-#[test]
+#[brain_testutil::test]
 fn shapes_are_derived_from_the_variant_not_assumed() {
     let mut cfgs = Vec::new();
     for name in VARIANTS {
@@ -249,7 +248,7 @@ fn shapes_are_derived_from_the_variant_not_assumed() {
 /// width one of them is supposed to have doubled are not two variants. That is
 /// why [`check_variants_differ`] exists as a separate check and not as more
 /// assertions inside `check_shapes`.
-#[test]
+#[brain_testutil::test]
 fn a_9b_that_kept_4bs_conditioning_width_is_rejected() {
     let good = Flux2Config::klein_9b();
     let bad = Flux2Config { context_in_dim: Flux2Config::klein_4b().context_in_dim, ..good.clone() };
@@ -388,7 +387,7 @@ fn width_gate(variant: &str, cos_floor: f64) {
     assert!(wr < rel_ceiling, "{variant}: worst rel_l2 {wr:.3e} on {wrn} > {rel_ceiling:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "wants a card and several GiB of host; re-run explicitly"]
 fn device_matches_host_at_klein_4b_widths() {
     if skip() {
@@ -397,7 +396,7 @@ fn device_matches_host_at_klein_4b_widths() {
     width_gate("klein-4b", 0.9999999);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "wants a card and several GiB of host; re-run explicitly"]
 fn device_matches_host_at_klein_9b_widths() {
     if skip() {

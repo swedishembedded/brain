@@ -33,7 +33,7 @@ fn yarn_cfg() -> Qwen35Config {
 /// (i.e. past `original_max_position_embeddings`) must not panic and must
 /// keep producing finite hidden states - the "wiring didn't break anything"
 /// half of the integration gate.
-#[test]
+#[brain_testutil::test]
 fn yarn_scaled_config_builds_and_decodes_without_panicking() {
     let cfg = yarn_cfg();
     let t = cfg.block_size;
@@ -58,7 +58,7 @@ fn yarn_scaled_config_builds_and_decodes_without_panicking() {
 /// boundary too - see `model::yarn`'s ramp-mask test), only that they
 /// eventually diverge, which is the property that makes long-context
 /// actually usable.
-#[test]
+#[brain_testutil::test]
 fn yarn_scaled_decode_diverges_from_unscaled_beyond_original_context() {
     let base_cfg = Qwen35Config::tiny();
     let yarn_cfg = yarn_cfg();
@@ -103,7 +103,7 @@ fn yarn_scaled_decode_diverges_from_unscaled_beyond_original_context() {
 /// unscaled config - a chunked replay leaves the decode state exactly where a
 /// token-by-token replay would - with `rope_scaling` ON and a prompt that
 /// crosses the boundary.
-#[test]
+#[brain_testutil::test]
 fn yarn_scaled_chunked_prefill_matches_token_by_token_replay() {
     let cfg = yarn_cfg();
     let t = cfg.block_size;
@@ -146,7 +146,7 @@ fn yarn_scaled_chunked_prefill_matches_token_by_token_replay() {
 /// identity gate (unit-tested in isolation in `crates/model/src/yarn.rs`)
 /// re-proven through the full prefill forward pass, not just the table
 /// builder.
-#[test]
+#[brain_testutil::test]
 fn unconfigured_forward_is_unaffected_by_the_yarn_plumbing_existing() {
     let none_cfg = Qwen35Config::tiny();
     let identity_cfg = Qwen35Config { rope_scaling: Some(model::rope_scaling::RopeScaling::Yarn(model::yarn::YarnConfig::new(1.0, 32768))), ..Qwen35Config::tiny() };

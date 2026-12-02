@@ -106,7 +106,7 @@ fn native_names(mg: &MmapGguf) -> HashMap<String, Vec<usize>> {
 /// The header alone answers "is this the file the importer thinks it is":
 /// architecture tag, derived variant, and the manifest covered in both
 /// directions - all off the tensor infos, before a single block is decoded.
-#[test]
+#[brain_testutil::test]
 fn wan_gguf_header_names_the_14b_and_covers_the_manifest() {
     let Some(mg) = open_gguf() else { return };
 
@@ -152,7 +152,7 @@ fn wan_gguf_header_names_the_14b_and_covers_the_manifest() {
 /// so this file mixes F32 with Q3_K. `dequantize` returning a clean error for
 /// the IQ/TQ codebooks it does not implement is only reassuring if the released
 /// file does not use them - which is what the histogram checks.
-#[test]
+#[brain_testutil::test]
 fn wan_gguf_dequantizes_every_tensor_to_finite_values() {
     let Some(mg) = open_gguf() else { return };
     let shapes: Vec<(String, Vec<usize>)> = mg.all_shapes();
@@ -208,7 +208,7 @@ fn wan_gguf_dequantizes_every_tensor_to_finite_values() {
 /// super-block's first two 16-element scale groups (two different unpacked
 /// 6-bit scales, 2.29e-2 and 1.29e-2), and 256..264 is the second super-block,
 /// which has its own `d`.
-#[test]
+#[brain_testutil::test]
 fn wan_gguf_q3_k_dequant_matches_a_hand_derivation_of_the_ggml_layout() {
     let Some(mg) = open_gguf() else { return };
     const NAME: &str = "blocks.0.self_attn.q.weight";
@@ -250,7 +250,7 @@ fn wan_gguf_q3_k_dequant_matches_a_hand_derivation_of_the_ggml_layout() {
 /// BRAIN_WAN_GGUF_OUT=<54 GiB of scratch> \
 ///   cargo test --release --offline -p brain-wan --test gguf_import_real -- --ignored
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn wan_gguf_converts_to_a_brain_safetensors_checkpoint() {
     let Some(mg) = open_gguf() else { return };

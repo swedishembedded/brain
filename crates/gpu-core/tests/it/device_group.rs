@@ -54,13 +54,13 @@ fn collectives_are_exact(members: &[&Gpu]) -> &'static str {
     group.provider()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cpu_backend_reduces_and_gathers_exactly_through_the_host() {
     let (a, b) = (Gpu::new_cpu(&[]), Gpu::new_cpu(&[]));
     assert_eq!(collectives_are_exact(&[&a, &b]), "host");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_wrong_number_of_buffers_is_refused() {
     let (a, b) = (Gpu::new_cpu(&[]), Gpu::new_cpu(&[]));
     let group = DeviceGroup::open(&[&a, &b]);
@@ -68,7 +68,7 @@ fn a_wrong_number_of_buffers_is_refused() {
     assert!(group.all_reduce_sum(&[&x], 8).is_err(), "one buffer for two ranks must be refused");
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_cards_reduce_and_gather_exactly_on_nccl() {
     if gpu_core::testgpu::cards().len() < 2 {
         brain_testutil::skip_unavailable("fewer than two GPUs");

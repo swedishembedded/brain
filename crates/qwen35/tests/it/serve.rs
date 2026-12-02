@@ -61,7 +61,7 @@ fn run(make_gpu: fn(&[(&str, &str)]) -> Gpu) {
     println!("serve engine matches Qwen35::step over {max_new} greedy tokens: {got:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn scheduler_decode_matches_step_cpu() {
     run(Gpu::new_cpu);
 }
@@ -71,7 +71,7 @@ fn scheduler_decode_matches_step_cpu() {
 /// (the default GPU backend). `scheduler_decode_matches_step_cpu` above pins
 /// the CPU JIT explicitly regardless of `BRAIN_DEVICE` so the CPU path is
 /// always exercised even when this one runs against the GPU.
-#[test]
+#[brain_testutil::test]
 fn scheduler_decode_matches_step_default_backend() {
     run(Gpu::new);
 }
@@ -86,7 +86,7 @@ fn scheduler_decode_matches_step_default_backend() {
 /// `prefill_submits_scale_with_chunks_not_with_token_count` gate (M3.1),
 /// adapted to per-token (not per-chunk) granularity since this engine has no
 /// multi-token batched dispatch to chunk over.
-#[test]
+#[brain_testutil::test]
 fn prefill_reads_back_exactly_once_regardless_of_prompt_length() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 7);
@@ -125,7 +125,7 @@ fn prefill_reads_back_exactly_once_regardless_of_prompt_length() {
 /// `admission_head_matches_a_true_host_matvec_within_tolerance`), so this
 /// compares VALUES within a tolerance and ids only where values are not
 /// near-tied, rather than asserting exact equality.
-#[test]
+#[brain_testutil::test]
 fn forward_batched_topk_matches_an_independent_host_matvec_within_tolerance() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 13);
@@ -198,7 +198,7 @@ fn forward_batched_topk_matches_an_independent_host_matvec_within_tolerance() {
 /// would then want the same bound anyway. The greedy token ids are compared
 /// EXACTLY - they are discrete, so this is a strictly sharper statement than
 /// any tolerance on the hidden states would be.
-#[test]
+#[brain_testutil::test]
 fn batched_decode_matches_each_sequence_decoded_alone() {
     let cfg = Qwen35Config::tiny();
     let init = init_weights(&cfg, 23);
@@ -263,7 +263,7 @@ fn batched_decode_matches_each_sequence_decoded_alone() {
 /// the multimodal seam) equal to the token gather continues exactly like the
 /// token prefill, and its full-logits decode (`forward_batched_logits`, what
 /// sampling needs) agrees with the greedy device head on the argmax.
-#[test]
+#[brain_testutil::test]
 fn embedding_prefill_and_logits_decode_match_the_token_path() {
     use model::paged::BlockTable;
     let cfg = Qwen35Config::tiny();

@@ -30,7 +30,7 @@ fn grid(rng: &mut Lcg, rows: usize, d: usize, dup: bool) -> Vec<f32> {
     v
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cooperative_assignment_reproduces_the_reference_bits() {
     let gpu = gpu_core::testgpu::dev(kernels());
     let Some(twin) = gpu.kernel_index("vq_argmin_rows") else {
@@ -58,7 +58,7 @@ fn the_cooperative_assignment_reproduces_the_reference_bits() {
 /// The row-tiled form (`vq_argmin_tiled`, the codebook transposed, 8 queries a
 /// workgroup) gives the reference's every output word too, on full and partial
 /// tiles, with ties and duplicate rows.
-#[test]
+#[brain_testutil::test]
 fn the_row_tiled_assignment_reproduces_the_reference_bits() {
     let gpu = gpu_core::testgpu::dev(&[(REFERENCE_ALIAS, kernels::VQ_ARGMIN), ("vq_argmin_tiled", kernels::VQ_ARGMIN_TILED)]);
     if !gpu.caps().workgroup_reductions {

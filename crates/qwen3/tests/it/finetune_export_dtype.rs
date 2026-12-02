@@ -68,7 +68,7 @@ fn export(tag: &str, linear: QuantEncoding) -> (QwenConfig, std::collections::Ha
     (cfg, weights, out)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bf16_trained_model_is_exported_bf16_and_reloads_within_bf16_rounding() {
     let (cfg, weights, out) = export("bf16", QuantEncoding::bf16());
     let dtypes = header_dtypes(&out.join("model.safetensors"));
@@ -89,7 +89,7 @@ fn a_bf16_trained_model_is_exported_bf16_and_reloads_within_bf16_rounding() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_f32_trained_model_is_exported_f32() {
     let (_, _, out) = export("f32", QuantEncoding::f32());
     let dtypes = header_dtypes(&out.join("model.safetensors"));

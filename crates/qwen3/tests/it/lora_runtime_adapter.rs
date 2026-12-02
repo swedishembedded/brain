@@ -88,7 +88,7 @@ fn assert_fp32_close(got: &[f32], want: &[f32], what: &str) {
     assert!(diff <= 1e-4 * scale, "{what}: max |diff| {diff:e} exceeds 1e-4 x logit scale {scale:e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attached_adapter_matches_the_fold_and_detach_restores_the_base_exactly() {
     if skip() {
         return;
@@ -118,7 +118,7 @@ fn attached_adapter_matches_the_fold_and_detach_restores_the_base_exactly() {
     assert_fp32_close(&decode_logits(&m), &want, "re-attached vs folded (decode)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attached_adapter_applies_in_the_batched_forward() {
     if skip() {
         return;
@@ -137,7 +137,7 @@ fn attached_adapter_applies_in_the_batched_forward() {
     assert_eq!(m.logits_all(&PROMPT), base_logits, "after detach the batched forward must be exactly the base again");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_lora_build_decodes_with_its_own_trainable_adapter() {
     if skip() {
         return;
@@ -150,7 +150,7 @@ fn a_lora_build_decodes_with_its_own_trainable_adapter() {
     assert_fp32_close(&decode_logits(&trained), &decode_logits(&folded), "LoRA build decode vs folded");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attach_refuses_an_adapter_for_another_shape_and_keeps_serving_the_base() {
     if skip() {
         return;
@@ -180,7 +180,7 @@ fn attach_refuses_an_adapter_for_another_shape_and_keeps_serving_the_base() {
 /// gone - one copy of the base weights for all of it. The training tape it
 /// resubmits every step must come through the inference in between intact:
 /// the loss afterwards is exactly the loss before.
-#[test]
+#[brain_testutil::test]
 fn a_training_build_serves_any_adapter_or_none_and_trains_after_detach() {
     if skip() {
         return;

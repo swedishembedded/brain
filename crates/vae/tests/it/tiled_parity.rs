@@ -89,7 +89,7 @@ fn cpu() -> gpu_core::Gpu {
 /// The property the automatic threshold rests on: a cover with one tile is
 /// the whole-image path, to the bit. Anything less and "tiling is off below
 /// the threshold" would not be a claim about the OUTPUT.
-#[test]
+#[brain_testutil::test]
 fn a_single_tile_cover_decodes_bit_identically_to_the_untiled_path() {
     let cfg = tiny(true);
     let ts = randomize(zeros::decoder(&cfg), 7);
@@ -105,7 +105,7 @@ fn a_single_tile_cover_decodes_bit_identically_to_the_untiled_path() {
     assert_eq!(tiled.decode(&z), whole, "a one-tile cover must be bit-identical");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_single_tile_cover_encodes_bit_identically_to_the_untiled_path() {
     let cfg = tiny(true);
     let ts = randomize(zeros::encoder(&cfg), 5);
@@ -132,7 +132,7 @@ fn a_single_tile_cover_encodes_bit_identically_to_the_untiled_path() {
 /// of which land orders of magnitude away. The number that describes the
 /// SHIPPING path is measured on the real checkpoint by
 /// `a_tiled_decode_holds_up_on_the_real_checkpoint`.
-#[test]
+#[brain_testutil::test]
 fn a_tiled_decode_reproduces_the_untiled_decode() {
     for (attn, cos_floor, l2_ceiling) in [(false, 0.995, 0.10), (true, 0.995, 0.10)] {
         let cfg = tiny(attn);
@@ -158,7 +158,7 @@ fn a_tiled_decode_reproduces_the_untiled_decode() {
 /// The same in the encode direction, where the blend happens on the LATENT
 /// grid - see [`a_tiled_decode_reproduces_the_untiled_decode`] for what the
 /// floors do and do not mean.
-#[test]
+#[brain_testutil::test]
 fn a_tiled_encode_reproduces_the_untiled_encode() {
     for (attn, cos_floor, l2_ceiling) in [(false, 0.995, 0.10), (true, 0.995, 0.10)] {
         let cfg = tiny(attn);
@@ -203,7 +203,7 @@ fn a_tiled_encode_reproduces_the_untiled_encode() {
 /// input is a plain convolution of the tile's own content, must land very
 /// close to the whole image's; and taken over every norm, pooling must recover
 /// most of what a single tile's own statistics get wrong.
-#[test]
+#[brain_testutil::test]
 fn the_pooled_statistics_are_the_whole_images_statistics() {
     let cfg = tiny(true);
     let ts = randomize(zeros::decoder(&cfg), 7);
@@ -268,7 +268,7 @@ const MIB: f64 = (1u64 << 20) as f64;
 /// holds is one TILE's activations, so the number a placement decision reads
 /// must stop tracking the image. Without this the planner refuses a run the
 /// hardware can do.
-#[test]
+#[brain_testutil::test]
 fn the_planned_estimate_is_bounded_by_the_tile_not_the_image() {
     let cfg = VaeConfig::flux2();
     let budget = vae::tiled::WHOLE_GRAPH_MAX_BYTES;
@@ -312,7 +312,7 @@ fn the_planned_estimate_is_bounded_by_the_tile_not_the_image() {
 /// idle card and a tiled one on a busy one, and that is the point of
 /// [`vae::tiled::should_tile_decode`]. What is fixed - and what this pins - is
 /// the POLICY: given this many bytes to spend, here is the path taken.
-#[test]
+#[brain_testutil::test]
 fn a_normal_resolution_run_is_untouched() {
     let cfg = VaeConfig::flux2();
     gpu_core::capacity::with_available(Some(vae::tiled::WHOLE_GRAPH_MAX_BYTES), || {
@@ -340,7 +340,7 @@ fn a_normal_resolution_run_is_untouched() {
 /// A caller's forced choice beats the budget policy in both directions and in
 /// the reservation: tiling ON at a size that fits (to compare the two paths),
 /// OFF at a size that does not (a caller who knows better than the probe).
-#[test]
+#[brain_testutil::test]
 fn a_forced_choice_overrides_the_budget_policy() {
     let cfg = VaeConfig::flux2();
     gpu_core::capacity::with_available(Some(vae::tiled::WHOLE_GRAPH_MAX_BYTES), || {
@@ -360,7 +360,7 @@ fn a_forced_choice_overrides_the_budget_policy() {
 /// quantised 9.4 GiB DiT, which is what every `--ref`/`--strength` generation
 /// puts there. The graph's own size was never the thing in doubt; what the
 /// decision was missing is what the DEVICE has left.
-#[test]
+#[brain_testutil::test]
 fn a_graph_the_constant_allows_is_tiled_when_the_card_is_already_full() {
     let cfg = VaeConfig::flux2();
     let px = 1792u64 * 1024;
@@ -392,7 +392,7 @@ fn a_graph_the_constant_allows_is_tiled_when_the_card_is_already_full() {
 /// the whole-image graph at a size the constant would have tiled. The exact
 /// path is the better one wherever it fits, and where it fits is a property of
 /// the machine.
-#[test]
+#[brain_testutil::test]
 fn a_card_with_more_room_than_the_constant_keeps_the_exact_path() {
     let cfg = VaeConfig::flux2();
     let px = 2048u64 * 2048;
@@ -428,7 +428,7 @@ fn a_card_with_more_room_than_the_constant_keeps_the_exact_path() {
 /// Ignored by default - it needs the real checkpoint (`BRAIN_FLUX2_VAE`), a
 /// card, and a couple of minutes. Run it after touching the cover, the pooling
 /// or the blend.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs BRAIN_FLUX2_VAE and a card; minutes. The quality number for the shipping path"]
 fn a_tiled_decode_holds_up_on_the_real_checkpoint() {
     let Some(ts) = real_flux2_vae() else { return };

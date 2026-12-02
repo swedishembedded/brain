@@ -182,7 +182,7 @@ fn first_tokens(mode: Mode, load: &[(usize, usize)]) -> Vec<usize> {
     panic!("not every request produced a token");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_prompt_with_the_fewest_rows_left_is_read_first_on_every_path() {
     // Arrived together, the longest first.
     let load = [(0, 40 * SLICE), (0, 3 * SLICE), (0, 12 * SLICE), (0, SLICE / 2)];
@@ -194,7 +194,7 @@ fn the_prompt_with_the_fewest_rows_left_is_read_first_on_every_path() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_long_prompt_behind_a_stream_of_short_ones_is_not_starved() {
     // A long prompt, then a short one arriving every iteration for longer than the long one could ever wait.
     let long = 20 * SLICE;

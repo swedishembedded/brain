@@ -31,7 +31,7 @@ fn idx(g: &Gpu, name: &str) -> usize {
     g.kernel_index(name).unwrap_or_else(|| panic!("kernel '{name}' not registered"))
 }
 
-#[test]
+#[brain_testutil::test]
 fn int8_matches_fp32_sparse_within_quant_tolerance() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = MoeIds {

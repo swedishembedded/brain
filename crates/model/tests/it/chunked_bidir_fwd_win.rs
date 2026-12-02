@@ -93,7 +93,7 @@ fn host_windowed_self_attn(q: &[f32], k: &[f32], v: &[f32], t: u32, n_heads: u32
 /// key-minor path, over ragged multi-span + chunked layouts - the same case
 /// list `cross_scores_kt.rs` uses for the unwindowed dispatch, so this is
 /// checking the SAME property the windowed path must also honour.
-#[test]
+#[brain_testutil::test]
 fn window_covering_every_span_matches_the_unwindowed_dispatch_exactly() {
     let g = dev();
     let cross = CrossIds { scores: idx(&g, "attn_scores_cross"), softmax: idx(&g, "attn_softmax_cross"), apply: idx(&g, "attn_apply_cross") };
@@ -168,7 +168,7 @@ fn window_covering_every_span_matches_the_unwindowed_dispatch_exactly() {
 /// dispatch at a row whose full-span context extends past the window -
 /// proving the window is load-bearing end to end, not just at the score
 /// kernel checked in isolation.
-#[test]
+#[brain_testutil::test]
 fn window_narrower_than_the_span_matches_host_oracle_and_diverges_from_unwindowed() {
     let g = dev();
     let cross = CrossIds { scores: idx(&g, "attn_scores_cross"), softmax: idx(&g, "attn_softmax_cross"), apply: idx(&g, "attn_apply_cross") };

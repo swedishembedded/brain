@@ -94,7 +94,7 @@ fn ramp(base: f32) -> Vec<f32> {
 /// slice, so "a second handle" is not available to ask for), with the cache
 /// armed between them and cleared after - which also leaves the pooled handle
 /// as this case found it.
-#[test]
+#[brain_testutil::test]
 fn a_replayed_dispatch_computes_what_a_rebuilt_one_computes() {
     for (label, dev) in devices(REPLAY_PIPES) {
         let g = dev();
@@ -144,7 +144,7 @@ fn a_replayed_dispatch_computes_what_a_rebuilt_one_computes() {
 /// two calls. A cache that ignored any of them would return a dispatch of the
 /// wrong width, over the wrong memory, or with the wrong grid - and would keep
 /// looking right for exactly as long as the two calls happened to agree.
-#[test]
+#[brain_testutil::test]
 fn a_different_call_misses() {
     for (label, dev) in devices(MISS_PIPES) {
         let g = dev();
@@ -190,7 +190,7 @@ fn a_different_call_misses() {
 ///
 /// CPU JIT only, deliberately: this asserts on handle counts, not on device
 /// arithmetic, and a fresh `Gpu::new_cpu` is a handle no other case shares.
-#[test]
+#[brain_testutil::test]
 fn the_cap_holds_and_clearing_releases_the_pinned_buffers() {
     let g = Gpu::new_cpu(REPLAY_PIPES);
     g.enable_step_cache(2);
@@ -227,7 +227,7 @@ fn the_cap_holds_and_clearing_releases_the_pinned_buffers() {
 /// entries until the cap starves the backend's reuse of them. A replaced
 /// entry is only ever one that was never reused: a site's entry that WAS hit
 /// stays.
-#[test]
+#[brain_testutil::test]
 fn a_seam_that_never_repeats_keeps_one_entry_per_site() {
     let g = Gpu::new_cpu(SEAM_PIPES);
     g.enable_step_cache(1024);
@@ -260,7 +260,7 @@ fn a_seam_that_never_repeats_keeps_one_entry_per_site() {
 /// first window's dispatch for the second window and silently add the wrong
 /// rows. That is the defect this case exists for; the replay half is the
 /// cheaper half.
-#[test]
+#[brain_testutil::test]
 fn a_sliced_dispatch_replays_and_its_offsets_are_part_of_the_key() {
     // `step_sliced` offsets are `(start, len)` in ELEMENTS, `len == 0` meaning
     // "to the end of the buffer". The second window starts at element 64, which

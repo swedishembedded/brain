@@ -64,7 +64,7 @@ fn smallest_bucket_covering(m: u32) -> u32 {
 /// `kernels::template::interned` (bypassing the upgrade table's own
 /// capability probe, which this bench does not need - it already knows this
 /// device has `int8_dot`).
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn gemv_vs_gemv_reg_across_decode_rows() {
     let variants: Vec<(&'static str, &'static str)> = MREG_BUCKETS
@@ -121,7 +121,7 @@ fn gemv_vs_gemv_reg_across_decode_rows() {
 /// shapes the qwen35 Q4 tier (M24) would actually dispatch". `m=1` only:
 /// `qwen35::serve::Engine`'s `DECODE_WINDOW_CAPACITY` is pinned to 1 (GDN
 /// state has no snapshot/restore), so decode never batches rows.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn gemv_vs_gemv_reg_at_qwen35_decode_shapes() {
     const SHAPES: &[(&str, u32, u32)] = &[
@@ -194,7 +194,7 @@ fn gemv_vs_gemv_reg_at_qwen35_decode_shapes() {
 /// Tiled/prefill-shaped: `matmul_q4_dyn` vs `matmul_q4_dyn_reg` across a
 /// sweep of row counts at a fixed `k, n` close to a real model's
 /// `d_model`/`intermediate` shape.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn dyn_vs_dyn_reg_across_prefill_rows() {
     let g = gpu_core::testgpu::dev(KERNELS);
@@ -248,7 +248,7 @@ fn dyn_vs_dyn_reg_across_prefill_rows() {
 /// asserts which physical kernel the facade actually chose, so a future
 /// regression in `Ops::bind`'s `(PackedInt8, Q4)` arm shows up here as a
 /// changed kernel name, not just a changed number.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn ops_facade_confirms_the_dyn_reg_speedup_at_qwen35_prefill_shapes() {
     let g = gpu_core::testgpu::dev(model::ops::kernel_list());

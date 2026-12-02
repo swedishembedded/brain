@@ -70,13 +70,13 @@ fn lora_names(cfg: &Qwen35Config) -> Vec<String> {
     cfg.param_list().into_iter().map(|(n, _)| n).filter(|n| model::adapter::device::is_adapter_param(n)).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn streaming_lora_trainer_matches_the_resident_trainer_exactly() {
     streams_exactly_like_the_resident_trainer(model::adapter::DeviceKind::Lora);
 }
 
 /// DoRA reads each streamed linear's frozen base for its row norms: the same equivalence holds.
-#[test]
+#[brain_testutil::test]
 fn streaming_dora_trainer_matches_the_resident_trainer_exactly() {
     streams_exactly_like_the_resident_trainer(model::adapter::DeviceKind::Dora);
 }
@@ -145,7 +145,7 @@ fn streams_exactly_like_the_resident_trainer(kind: model::adapter::DeviceKind) {
 /// only a bit-for-bit-replay proof. Independent of the equivalence test
 /// above so a future change that breaks convergence but not equivalence (or
 /// vice versa) is still caught.
-#[test]
+#[brain_testutil::test]
 fn streaming_lora_trainer_reduces_loss_on_a_fixed_batch() {
     let cfg = tiny_lora_cfg();
     let init: HashMap<String, Vec<f32>> = qwen35::init::init_weights(&cfg, CONVERGENCE_SEED);

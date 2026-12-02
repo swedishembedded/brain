@@ -21,7 +21,7 @@ fn engine_and_trainer() -> (Engine, Qwen) {
     (engine, Qwen::new(cfg, 1, 16, &weights))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_scored_continuation_is_the_trainers_teacher_forced_log_probability() {
     const TOLERANCE: f32 = 1e-3;
     let (mut engine, trainer) = engine_and_trainer();
@@ -42,7 +42,7 @@ fn a_scored_continuation_is_the_trainers_teacher_forced_log_probability() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn scoring_refuses_what_it_cannot_score_by_name() {
     let (mut engine, _) = engine_and_trainer();
     let too_long = vec![1u32; engine.max_seq_len() + 1];
@@ -54,7 +54,7 @@ fn scoring_refuses_what_it_cannot_score_by_name() {
 /// under `softmax(logits / T)` over the whole row: it equals an independent f64 softmax of the trainer's logits for
 /// the same prefix within the engine's tolerance, is ordered most probable first, and the figure of the scored token
 /// is its own top entry bit for bit when it is among them (one pass, one arithmetic).
-#[test]
+#[brain_testutil::test]
 fn a_scored_continuation_reports_the_top_of_the_row_it_scored() {
     const TOLERANCE: f64 = 1e-3;
     const TOP: usize = 5;

@@ -33,7 +33,7 @@ fn build_at(parent: Option<&gpu_core::Gpu>, t: u32) -> Qwen {
     Qwen::new_training_on(parent, cfg, 2, t, &init, GemmPrecision::Fp32Reference, &FullFtBuild::ambient()).expect("a full fine-tune build")
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_build_on_a_parent_handle_trains_like_a_build_on_its_own() {
     let own = build(None);
     let first = build(None);
@@ -54,7 +54,7 @@ fn a_build_on_a_parent_handle_trains_like_a_build_on_its_own() {
     assert_eq!(h, second.read_grad(&model::Model::param_names(&second)[0]), "the parent handle reads the child's gradient buffer");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_frozen_parameter_leaves_the_optimised_set_and_is_never_stepped() {
     let mut m = build(None);
     let before = m.read_weight("tok.weight");
@@ -69,7 +69,7 @@ fn a_frozen_parameter_leaves_the_optimised_set_and_is_never_stepped() {
     assert_ne!(m.read_weight("lm_head.weight"), qwen3::init_weights(&config(), 11)["lm_head.weight"], "the rest still trains");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_final_hidden_states_are_what_the_head_reads() {
     let m = build(None);
     m.set_batch(&TOKENS, &TARGETS);
@@ -92,7 +92,7 @@ fn the_final_hidden_states_are_what_the_head_reads() {
 /// A build fed input rows (`Qwen::enable_input_rows`) with the token embeddings of a batch trains exactly as the build
 /// that gathers them, also when the batch is trimmed (a tail of ignored targets): the loss and every gradient but the
 /// embedding table's (which the rows bypass, so it stays zero) match bit for bit.
-#[test]
+#[brain_testutil::test]
 fn input_rows_train_like_the_tokens_they_embed() {
     const T: usize = 192;
     let tokens = build_at(None, T as u32);
@@ -131,7 +131,7 @@ fn input_rows_train_like_the_tokens_they_embed() {
 /// Rows injected from another model's hidden states on the device (`Qwen::enable_row_injection`) give the loss and
 /// gradients of the same rows written from the host: a second model reads the first one's final-norm hidden state at
 /// planned positions with no host round trip. The table the injected rows replace must be frozen first.
-#[test]
+#[brain_testutil::test]
 fn injected_rows_are_the_other_models_hidden_states() {
     let first = build(None);
     let mut injected = build(Some(first.gpu()));
@@ -171,7 +171,7 @@ fn injected_rows_are_the_other_models_hidden_states() {
 
 /// A build that trims its batch (`Qwen::enable_batch_trimming`) computes only the leading sequences that carry a
 /// target, and its loss and gradients are those of the untrimmed build bit for bit.
-#[test]
+#[brain_testutil::test]
 fn a_trimmed_batch_trains_like_the_whole_block() {
     let cfg = config();
     let init = qwen3::init_weights(&cfg, 11);

@@ -97,7 +97,7 @@ fn full(model: &Path, out: &Path) -> ChatFullFineTune {
         .policy_gradient(config())
 }
 
-#[test]
+#[brain_testutil::test]
 fn rollouts_train_the_base_weights_and_the_checkpoint_prefers_the_rewarded_actions() {
     let model = qwen35_model_dir("full-pg-direction");
     let (dataset, plain) = (rollouts(&model, &base(&model)), plain(&model));
@@ -119,7 +119,7 @@ fn rollouts_train_the_base_weights_and_the_checkpoint_prefers_the_rewarded_actio
     assert_eq!(report["policy_gradient"]["steps_taken"], 10);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_full_weight_run_refuses_what_needs_a_frozen_copy_of_the_weights_it_trains() {
     let model = qwen35_model_dir("full-pg-refused");
     let dataset = rollouts(&model, &base(&model));
@@ -139,7 +139,7 @@ fn a_full_weight_run_refuses_what_needs_a_frozen_copy_of_the_weights_it_trains()
 
 /// Groups handed to a stream while the run goes on train the same weights: the records are the batch run's, offered by
 /// another thread, and the run ends when the stream is finished.
-#[test]
+#[brain_testutil::test]
 fn a_streamed_run_trains_the_base_weights_from_groups_offered_while_it_runs() {
     let model = qwen35_model_dir("full-pg-stream");
     let plain = plain(&model);
@@ -181,7 +181,7 @@ fn a_streamed_run_trains_the_base_weights_from_groups_offered_while_it_runs() {
 
 /// A full-weight policy-gradient run cancelled at a step boundary resumes when run again and writes the bit-identical
 /// weights an uninterrupted run writes.
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_full_weight_run_resumes_to_the_uninterrupted_weights() {
     let model = qwen35_model_dir("full-pg-resume");
     let dataset = rollouts(&model, &base(&model));

@@ -43,7 +43,7 @@ fn idx(g: &Gpu, name: &str) -> usize {
 /// spanning 3 `BR=64` query tiles, real `qwen38_27b` head_dim), so any
 /// divergence here is attributable to the WIRING this milestone added, not
 /// a different shape than the kernel is already gated at.
-#[test]
+#[brain_testutil::test]
 fn fused_prefill_hd256_matches_the_triad_through_gqa_chunk_step() {
     let g = gpu_core::testgpu::dev(PIPES);
     if crate::barrier_kernels::unavailable(&g, "paged_flash_prefill_hd256") {
@@ -123,7 +123,7 @@ fn fused_prefill_hd256_matches_the_triad_through_gqa_chunk_step() {
 /// at large `t_max` specifically, a small-`cap` gate structurally cannot see
 /// it - real dims (`n_heads=24, n_kv_heads=4`, `qwen38_27b`'s own GQA ratio)
 /// at a chunk this size, ending at the real round-boundary depth.
-#[test]
+#[brain_testutil::test]
 fn fused_prefill_hd256_matches_the_triad_at_a_real_long_context_depth() {
     let g = gpu_core::testgpu::dev(PIPES);
     if crate::barrier_kernels::unavailable(&g, "paged_flash_prefill_hd256") {
@@ -193,7 +193,7 @@ fn fused_prefill_hd256_matches_the_triad_at_a_real_long_context_depth() {
 /// the fused branch must be shorter (1 dispatch vs 3, plus the 2 shared
 /// appends) and must actually contain `paged_flash_prefill_hd256`'s pipeline
 /// index.
-#[test]
+#[brain_testutil::test]
 fn the_fused_branch_really_dispatches_one_kernel_not_the_triad() {
     let g = gpu_core::testgpu::dev(PIPES);
     if crate::barrier_kernels::unavailable(&g, "paged_flash_prefill_hd256") {

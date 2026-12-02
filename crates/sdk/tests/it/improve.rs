@@ -79,7 +79,7 @@ impl Verifier for FracMatchVerifier {
 /// One full round trip: a real GRPO cycle over a toy environment, a typed
 /// verdict out, and - only if the gate promoted - an adapter published
 /// under the name the serving-side watcher looks for.
-#[test]
+#[brain_testutil::test]
 fn an_improve_cycle_runs_gates_and_publishes_an_adapter_only_on_promote() {
     if skip() {
         return;
@@ -125,7 +125,7 @@ fn an_improve_cycle_runs_gates_and_publishes_an_adapter_only_on_promote() {
 
 /// The serving engine samples the groups by default; the model's own
 /// forward stays available as the oracle, and both run a cycle.
-#[test]
+#[brain_testutil::test]
 fn a_cycle_can_sample_with_the_models_own_forward_instead_of_the_engine() {
     if skip() {
         return;
@@ -149,7 +149,7 @@ fn a_cycle_can_sample_with_the_models_own_forward_instead_of_the_engine() {
 /// An unregistered `--arch` is refused by name, listing the ones that are -
 /// the same contract `DocumentStudy` gives (`crates/sdk/tests/
 /// document_study.rs`).
-#[test]
+#[brain_testutil::test]
 fn an_unregistered_architecture_is_refused_and_names_the_registered_ones() {
     let dir = tmp("bad-arch");
     let base = dir.join("base.safetensors");
@@ -169,7 +169,7 @@ fn an_unregistered_architecture_is_refused_and_names_the_registered_ones() {
 /// A cap on the training row, shorter than the model's own context, still runs
 /// a cycle to a verdict: the rows are as long as the prompt and the completion
 /// need, not as long as the model could take.
-#[test]
+#[brain_testutil::test]
 fn a_cycle_trains_on_rows_capped_below_the_models_context() {
     if skip() {
         return;
@@ -192,7 +192,7 @@ fn a_cycle_trains_on_rows_capped_below_the_models_context() {
 
 /// A cap that cannot hold the prompt and the completion is an error that says
 /// so, before anything trains.
-#[test]
+#[brain_testutil::test]
 fn a_cap_too_small_for_the_prompt_and_the_completion_is_refused_by_name() {
     let dir = tmp("cap-too-small");
     let base = dir.join("base.safetensors");
@@ -209,7 +209,7 @@ fn a_cap_too_small_for_the_prompt_and_the_completion_is_refused_by_name() {
 
 /// The default leaves the cap off: a cycle trains on the model's own context
 /// unless the caller says otherwise.
-#[test]
+#[brain_testutil::test]
 fn the_cap_is_off_by_default() {
     assert_eq!(ImproveOptions::default().max_seq_len, None);
 }
@@ -244,7 +244,7 @@ impl Verifier for FirstTokenVerifier {
 /// and the training steps). Ignored: it needs the checkpoint converted to a brain file
 /// (`brain qwen3 import --hf <Qwen3-4B dir> --out testdata/improve/qwen3-4b.safetensors`) with the model's
 /// `tokenizer.json` beside it, and a GPU with room for the f32 model twice.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a real-weight measurement, run on a GPU"]
 fn a_real_4b_improve_cycle_runs_end_to_end_on_the_engine_path() {
     let base = brain_testutil::testdata_path("improve/qwen3-4b.safetensors");

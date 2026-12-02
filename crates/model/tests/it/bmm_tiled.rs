@@ -64,7 +64,7 @@ fn run(g: &Gpu, c: &Case, accumulate: bool) -> (Vec<f32>, Vec<f32>) {
     (g.read(&ref_out, len), g.read(&tiled_out, len))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tiled_bmm_reproduces_the_reference_bmm_exactly() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         brain_testutil::skip_unavailable("bmm_tiled: no CUDA device on this box");

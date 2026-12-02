@@ -39,7 +39,7 @@ fn attention_layers() -> u64 {
     cfg().layer_types().iter().filter(|t| matches!(t, LayerType::Full)).count() as u64
 }
 
-#[test]
+#[brain_testutil::test]
 fn q_k_and_v_are_one_fp8_weight_that_answers_for_each() {
     let _s = serial();
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
@@ -71,7 +71,7 @@ fn q_k_and_v_are_one_fp8_weight_that_answers_for_each() {
     assert_eq!(held, want);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decode_step_is_one_product_over_the_fused_weight_and_computes_what_the_three_windows_do() {
     let _s = serial();
     if !gpu_core::native_kernels_enabled() {
@@ -97,7 +97,7 @@ fn a_decode_step_is_one_product_over_the_fused_weight_and_computes_what_the_thre
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tuned_choice_for_the_wider_product_keeps_the_logits_within_the_activation_resolution() {
     let _s = serial();
     if !gpu_core::native_kernels_enabled() {

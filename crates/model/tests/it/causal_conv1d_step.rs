@@ -17,7 +17,7 @@ use model::gdn::{gdn_causal_conv1d_step, GdnConvIds, GdnConvShape};
 
 const PIPES: &[(&str, &str)] = &[("conv1d", kernels::CONV1D), ("causal_conv1d_step", kernels::CAUSAL_CONV1D_STEP)];
 
-#[test]
+#[brain_testutil::test]
 fn causal_conv1d_step_matches_conv1d_fwd() {
     let g = gpu_core::testgpu::dev(PIPES);
     let conv1d_idx = g.kernel_index("conv1d").unwrap_or_else(|| panic!("kernel 'conv1d' not registered"));

@@ -176,7 +176,7 @@ fn tracked_leaf_delta_norm(ckpt_path: &str) -> f64 {
     sumsq.sqrt()
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_resume_continues_the_same_adapter_instead_of_resetting_it() {
     if skip() {
         return;
@@ -262,7 +262,7 @@ fn lora_resume_continues_the_same_adapter_instead_of_resetting_it() {
 
 /// Resuming into a checkpoint whose LoRA rank/alpha do not match the request
 /// must fail loudly (not silently re-shape the adapter or drop the mismatch).
-#[test]
+#[brain_testutil::test]
 fn resume_with_mismatched_lora_rank_panics() {
     if skip() {
         return;

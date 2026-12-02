@@ -81,7 +81,7 @@ fn trained_adapter(cfg: &Cfg, base: &ModelWeights<f32>, rank: usize) -> LoraAdap
 const LEAVES: [&str; 10] =
     ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o", "cross_attn.q", "cross_attn.k", "cross_attn.v", "cross_attn.o", "ffn.0", "ffn.2"];
 
-#[test]
+#[brain_testutil::test]
 fn folding_a_trained_adapter_changes_exactly_the_ten_targeted_leaves_per_block() {
     let cfg = Cfg::tiny();
     let wc = tiny_wan(&cfg);
@@ -122,7 +122,7 @@ fn folding_a_trained_adapter_changes_exactly_the_ten_targeted_leaves_per_block()
     assert!(max_delta > 1e-6, "the fold must move real weight, not just touch bytes: max |delta| = {max_delta}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn loading_a_missing_adapter_path_is_a_clear_error_never_silent_base_output() {
     let cfg = Cfg::tiny();
     // This is exactly the call `wan::pipeline::run` makes when `GenOpts::adapter`

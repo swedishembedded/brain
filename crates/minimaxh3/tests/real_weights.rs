@@ -400,7 +400,7 @@ fn dit_matches_the_real_reference_numerically_layer_by_layer() {
     r.finish("minimaxh3 DiT forward vs REAL-WEIGHT reference, layer by layer");
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     ;
     ignored: dit_matches_the_real_reference_numerically_layer_by_layer,
     int8_activation_levels_against_the_real_reference_output;

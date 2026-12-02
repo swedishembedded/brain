@@ -23,7 +23,7 @@ use model::ops::TierPolicy;
 use model::saved::SavedPolicy;
 use qwen35::model::{pipelines, Qwen35, TrainOpts};
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_fp32_tier_trains_like_the_cpu_backend() {
     let cuda = match Gpu::try_new_cuda(pipelines()) {
         Ok(cuda) => cuda,

@@ -69,7 +69,7 @@ fn close(got: f32, want: f64, what: &str, i: usize) {
     assert!((f64::from(got) - want).abs() <= 2e-4 * (1.0 + want.abs()), "{what}[{i}]: kernel {got} vs finite difference {want}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn rmsnorm_nogain_forward_and_dx() {
     let g = gpu_core::testgpu::dev(PIPES);
     let mut rng = Lcg::new(random_seed());
@@ -95,7 +95,7 @@ fn rmsnorm_nogain_forward_and_dx() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn l2clip_scale_forward_dx_and_ds() {
     let g = gpu_core::testgpu::dev(PIPES);
     let mut rng = Lcg::new(random_seed());
@@ -149,7 +149,7 @@ fn l2clip_scale_forward_dx_and_ds() {
 /// and backward bit for bit; replaying the opposite branches gives the other branch's smooth continuation (a clipped
 /// vector passed unchanged, a short one scaled by `thr / (|a| + eps) > 1`), whose dx and scale gradient are the
 /// derivatives of that pinned function - what a finite-difference check whose step crosses the threshold must measure.
-#[test]
+#[brain_testutil::test]
 fn l2clip_scale_pinned_branches_replay_and_continue_smoothly() {
     let g = gpu_core::testgpu::dev(PIPES);
     let mut rng = Lcg::new(random_seed());

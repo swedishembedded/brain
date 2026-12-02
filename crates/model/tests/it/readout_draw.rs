@@ -54,7 +54,7 @@ fn uniform(rng: &mut Lcg) -> f32 {
 /// Rows of a real vocabulary and of small ones, with NaN, `-inf`, ties and a row with no finite logit; each row asks
 /// for its own temperature and min-p (or is not drawn): every drawn row is the host's token and log-probability,
 /// and every row that is not drawn comes back whole.
-#[test]
+#[brain_testutil::test]
 fn the_device_draw_is_the_host_reference_row_for_row() {
     // Without the candidate extraction a top-k row is read back and drawn whole; with it, it is drawn from its
     // candidates on the device. Both answer the host's token.
@@ -125,7 +125,7 @@ fn draws_as_the_host_does(g: &gpu_core::Gpu) {
 /// 64 rows of the same small row drawn under 640 keys each: the device's tokens follow the row sampler's distribution
 /// (Pearson's statistic below the one-in-a-million quantile) for a plain temperature, a min-p floor, a nucleus, a
 /// `top_k` and both.
-#[test]
+#[brain_testutil::test]
 fn the_device_draw_follows_the_exact_distribution() {
     for kernels in [&DRAW_KERNELS[..], &WITH_CANDIDATES[..]] {
         follows_the_exact_distribution(&gpu_core::testgpu::dev(kernels));
@@ -170,7 +170,7 @@ fn follows_the_exact_distribution(g: &gpu_core::Gpu) {
 /// itself used), equal to an independent f64 softmax, the drawn token's own figure the same bits as its entry when it is
 /// among them. The extraction is one set of launches for the whole batch: it costs the same number of steps for 3 rows
 /// as for 12, and a batch that asks for none dispatches none.
-#[test]
+#[brain_testutil::test]
 fn a_whole_row_draw_answers_the_top_of_its_row_from_the_launches_the_batch_shares() {
     let kernels: &'static [(&'static str, &'static str)] = Box::leak(DRAW_KERNELS.iter().chain(&model::readout::READOUT_KERNELS).copied().collect::<Vec<_>>().into_boxed_slice());
     let g = gpu_core::testgpu::dev(kernels);
@@ -230,7 +230,7 @@ fn a_whole_row_draw_answers_the_top_of_its_row_from_the_launches_the_batch_share
 /// log-probability under the survivors and the whole-row figure its log-probability under the row. A draw whose survivors
 /// pass the cap reports the overflow instead of a shortened set. Without the candidate extraction the rows are read back
 /// and the host answers the same.
-#[test]
+#[brain_testutil::test]
 fn a_cut_draw_reports_the_support_it_drew_from() {
     for kernels in [&DRAW_KERNELS[..], &WITH_CANDIDATES[..]] {
         reports_its_support(&gpu_core::testgpu::dev(kernels));

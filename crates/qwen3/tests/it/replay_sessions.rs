@@ -147,7 +147,7 @@ fn append_only_session(m: &Model, thinking: bool) -> Vec<Value> {
     messages
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_session_that_echoes_its_sampled_blobs_is_append_only_in_ids() {
     for m in models() {
         for thinking in [false, true] {
@@ -161,7 +161,7 @@ fn first_answer(messages: &[Value]) -> usize {
     messages.iter().position(|m| m["role"] == "assistant").unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_missing_or_foreign_blob_renders_by_the_template_and_is_reported() {
     for m in models() {
         let messages = append_only_session(&m, false);
@@ -196,7 +196,7 @@ fn a_missing_or_foreign_blob_renders_by_the_template_and_is_reported() {
 /// tool outputs of 1-6 KB. Prints the bytes of each request and response with and without the blobs, the time to
 /// build the final request by replay against rendering and encoding it whole, and the size of the ids under each
 /// encoding considered. Run with `--ignored`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: prints the cost of sampled blobs on a 60-call session"]
 fn the_cost_of_sampled_blobs_on_a_long_session() {
     let Some(m) = models().into_iter().find(|m| m.name == "Qwen3-4B") else { return };

@@ -179,7 +179,7 @@ fn rel_diff(a: &[f32], reference: &[f32]) -> f64 {
     a.iter().zip(reference).fold(0.0f64, |m, (x, y)| m.max((*x as f64 - *y as f64).abs() / scale))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_prefix_matches_the_portable_path_in_value_and_gradient_and_is_one_launch() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         eprintln!("gdn_chunk_fwd_train_tc: no CUDA device on this box - nothing to run");
@@ -227,7 +227,7 @@ fn tok_row(shape: &GdnShape, ci: usize, b: usize, h: usize, r: usize) -> usize {
 /// permutes folded into the kernels' loads and stores the arithmetic is the same, so `d_value`, `d_raw_g`, `d_beta`
 /// agree to the order of a float atomic sum once permuted, `d_query` / `d_key` agree with the chunk-major gradient summed over each key
 /// head's value heads and taken through the normalisation (a host transcription), and `d_initial_state` agrees.
-#[test]
+#[brain_testutil::test]
 fn the_token_major_backward_equals_the_chunk_major_one_with_the_permutes_folded() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         eprintln!("gdn_chunk_fwd_train_tc: no CUDA device on this box - nothing to run");
@@ -362,7 +362,7 @@ fn the_token_major_backward_equals_the_chunk_major_one_with_the_permutes_folded(
 
 /// The tensor-core recurrence writing its output token-major (`out_token_major`) gives the chunk-major result
 /// permuted, for the training and the inference token-major forwards, and says so in the returned flag.
-#[test]
+#[brain_testutil::test]
 fn the_recurrence_output_can_be_written_token_major_and_matches_the_chunk_major_one() {
     let Ok(g) = Gpu::try_new_cuda(PIPES) else {
         eprintln!("gdn_chunk_fwd_train_tc: no CUDA device on this box - nothing to run");
@@ -441,7 +441,7 @@ fn the_recurrence_output_can_be_written_token_major_and_matches_the_chunk_major_
 /// against the exact TF32 form, on a full chunk, on a short remainder chunk of an even and an odd length (the bf16
 /// `intra` rows are not 16-byte aligned there), and with a non-zero initial state: both outputs agree within a few bf16
 /// rounding steps (2^-9) of the output's rms, and the forward really runs the bf16 kernels.
-#[test]
+#[brain_testutil::test]
 fn the_bf16_prefill_form_matches_the_exact_form_within_a_few_bf16_steps() {
     let g = gpu_core::testgpu::dev(PIPES);
     if !model::gdn::use_fast_kernels(&g) || g.caps().arch.compute_capability.is_none_or(|cc| cc < (8, 0)) {
@@ -495,7 +495,7 @@ fn the_bf16_prefill_form_matches_the_exact_form_within_a_few_bf16_steps() {
 /// The serving prefill forward at the production shape (48 value heads of 128, 8192 tokens, chunks of 64): a bench for
 /// `ncu -k regex:<kernel> -c 1` on the kernel's own binary instead of a model server, and a wall-clock per-launch figure.
 /// `cargo test --release -p brain-model --test gdn_chunk_fwd_train_tc -- --ignored --nocapture production_shape`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a bench at the production shape, run by hand"]
 fn production_shape_prefill_forward_bench() {
     let g = gpu_core::testgpu::dev(PIPES);
@@ -549,7 +549,7 @@ fn production_shape_prefill_forward_bench() {
 /// The warpgroup recurrence (`gdn_chunk_loop_wg`) against the `mma.sync` one (`gdn_chunk_loop_bf16`) on the same prepared
 /// operands at the production shape: output and final state agree to bf16 resolution, and the device time of each.
 /// `make test/one P=brain-model T=gdn_chunk_fwd_train_tc ARGS="--ignored --nocapture loop_wg"`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a bench at the production shape, run by hand"]
 fn loop_wg_matches_the_mma_sync_recurrence_at_the_production_shape() {
     use gpu_core::provider::cuda::{self, GdnTokenLayout};

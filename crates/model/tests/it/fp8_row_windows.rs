@@ -70,7 +70,7 @@ impl Case<'_> {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_window_of_an_fp8_weight_computes_what_the_same_rows_as_a_weight_compute() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
@@ -113,7 +113,7 @@ fn a_window_of_an_fp8_weight_computes_what_the_same_rows_as_a_weight_compute() {
 /// scale blocks (`K` of 128 or 384) starts its second part's scales off that boundary, where the native candidates do not
 /// bind it, so its product takes the decoded rows (exact to the stored values) instead. A model holding parts as one weight
 /// asks the predicate, or its prefill and its decode step multiply the same rows at different precisions.
-#[test]
+#[brain_testutil::test]
 fn a_window_is_a_weight_of_its_own_exactly_where_its_scales_are_aligned() {
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
     if !ops.fp8_windows_native() {
@@ -160,7 +160,7 @@ fn a_window_is_a_weight_of_its_own_exactly_where_its_scales_are_aligned() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn one_candidate_on_the_whole_weight_and_on_its_parts_gives_the_same_bits() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let ops = Ops::new(Gpu::new(training_kernel_list())).expect("Ops::new");
@@ -195,7 +195,7 @@ fn one_candidate_on_the_whole_weight_and_on_its_parts_gives_the_same_bits() {
 /// ```text
 /// BRAIN_DEVICE=gpu0 BRAIN_BACKEND=cuda make test/one P=brain-model T=fp8_row_windows ARGS="--ignored --nocapture windows_back_to_back_stress"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn windows_back_to_back_stress() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

@@ -95,7 +95,7 @@ fn tool_result_conversation() -> Value {
     ])
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_text_only_request_is_the_text_front_ends_prompt() {
     let front = front_end();
     let messages = json!([{"role": "user", "content": "hi <|image_pad|> there"}]);
@@ -106,7 +106,7 @@ fn a_text_only_request_is_the_text_front_ends_prompt() {
     assert!(placeholder_runs(&req.ids, TOKENS.image).is_empty(), "typed placeholder text stays text");
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_image_in_a_user_turn_stands_at_its_run_of_placeholders() {
     let front = front_end();
     let messages = json!([{"role": "user", "content": [image(), text("What is this?")]}]);
@@ -117,7 +117,7 @@ fn an_image_in_a_user_turn_stands_at_its_run_of_placeholders() {
     assert!(prompt.contains(&format!("<|im_start|>user\n{}What is this?<|im_end|>", run(SMALL_ROWS))), "{prompt}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_image_in_a_tool_result_is_rendered_as_the_template_renders_it() {
     let front = front_end();
     let (req, embeds) = build(&front, &with_images(&tool_result_conversation(), &[picture(16, 8, 2)])).expect("an image in a tool result is served");
@@ -132,7 +132,7 @@ fn an_image_in_a_tool_result_is_rendered_as_the_template_renders_it() {
 
 /// An Anthropic `tool_result` with an image block reaches the model as a `tool` turn of the same typed parts, between
 /// other turns that also carry images: every image keeps its own run, in message order.
-#[test]
+#[brain_testutil::test]
 fn images_in_tool_results_and_user_turns_keep_their_order() {
     let front = front_end();
     let messages = json!([
@@ -148,7 +148,7 @@ fn images_in_tool_results_and_user_turns_keep_their_order() {
 }
 
 /// The template raises on an image in a system message: refused as the client's error, naming the message.
-#[test]
+#[brain_testutil::test]
 fn an_image_in_a_system_message_is_refused_naming_the_message() {
     let front = front_end();
     let messages = json!([{"role": "system", "content": [image()]}, {"role": "user", "content": "x"}]);
@@ -158,7 +158,7 @@ fn an_image_in_a_system_message_is_refused_naming_the_message() {
 
 /// Escaping the client's text first does not loosen it: placeholder text a client types is still refused, in a tool
 /// result too, and never becomes a placeholder token.
-#[test]
+#[brain_testutil::test]
 fn placeholder_text_in_a_tool_result_is_still_refused() {
     let front = front_end();
     let messages = json!([

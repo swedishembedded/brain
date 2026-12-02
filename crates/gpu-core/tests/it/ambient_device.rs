@@ -8,26 +8,27 @@
 //! placement.
 //!
 //! `ambient_compute_set()` is resolved once per process, so each case runs in a fresh child of this test binary. The
-//! harness names a device in `BRAIN_TEST_DEVICE` (`brain_testutil::device`), which this binary takes when it loads.
+//! harness names a device with `--device`/`--backend` (`brain_testutil::harness`).
 
 use std::process::Command;
 
 /// This test binary re-run as a child that prints its ambient compute set and the backend `Gpu::new` would build
-/// on, with `env` set (and every GPU hidden from CUDA, so a regression cannot reach a card): `(set, backend)`.
-fn ambient_in_child(env: &[(&str, &str)]) -> (String, String) {
-    child(env, None)
+/// on, with `env` set and `args` after the test selection (and every GPU hidden from CUDA, so a regression cannot
+/// reach a card): `(set, backend)`.
+fn ambient_in_child(env: &[(&str, &str)], args: &[&str]) -> (String, String) {
+    child(env, args, None)
 }
 
 /// [`ambient_in_child`], expecting the child to refuse to start, naming `refused`.
-fn refused_in_child(env: &[(&str, &str)], refused: &str) {
-    child(env, Some(refused));
+fn refused_in_child(args: &[&str], refused: &str) {
+    child(&[], args, Some(refused));
 }
 
-fn child(env: &[(&str, &str)], refusal: Option<&str>) -> (String, String) {
+fn child(env: &[(&str, &str)], args: &[&str], refusal: Option<&str>) -> (String, String) {
     let exe = std::env::current_exe().expect("current_exe");
     let mut cmd = Command::new(exe);
-    cmd.args(["--exact", "ambient_device::print_ambient", "--ignored", "--nocapture", "--test-threads=1"]);
-    cmd.env_remove("BRAIN_DEVICE").env_remove("BRAIN_BACKEND").env_remove("BRAIN_TEST_DEVICE").env("CUDA_VISIBLE_DEVICES", "").env("VK_ICD_FILENAMES", "/dev/null");
+    cmd.args(["--exact", "ambient_device::print_ambient", "--ignored", "--nocapture", "--test-threads=1"]).args(args);
+    cmd.env_remove("BRAIN_DEVICE").env_remove("BRAIN_BACKEND").env("CUDA_VISIBLE_DEVICES", "").env("VK_ICD_FILENAMES", "/dev/null");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -36,7 +37,7 @@ fn child(env: &[(&str, &str)], refusal: Option<&str>) -> (String, String) {
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     if let Some(refused) = refusal {
         assert!(!out.status.success(), "the child ran:\n{stdout}");
-        assert!(stderr.contains("BRAIN_TEST_DEVICE") && stderr.contains(refused), "the refusal names the variable and the device:\n{stderr}");
+        assert!(stderr.contains("error:") && stderr.contains(refused), "the refusal names the device:\n{stderr}");
         return (String::new(), String::new());
     }
     assert!(out.status.success(), "the child failed:\n{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
@@ -50,7 +51,7 @@ fn child(env: &[(&str, &str)], refusal: Option<&str>) -> (String, String) {
 }
 
 /// The child's entry point; never part of a normal run.
-#[test]
+#[brain_testutil::test]
 #[ignore = "invoked as a child by the other tests in this file"]
 fn print_ambient() {
     println!("AMBIENT_SET:{:?}", gpu_core::ambient_compute_set());
@@ -63,12 +64,12 @@ fn cpu_set() -> String {
     format!("{set:?}")
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unconfigured_process_runs_on_the_cpu() {
-    assert_eq!(ambient_in_child(&[]), (cpu_set(), "cpu".to_string()));
+    assert_eq!(ambient_in_child(&[], &[]), (cpu_set(), "cpu".to_string()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_environment_chooses_no_device() {
     for env in [
         &[("BRAIN_DEVICE", "gpu0")][..],
@@ -76,16 +77,16 @@ fn the_environment_chooses_no_device() {
         &[("BRAIN_DEVICE", "vulkan")],
         &[("BRAIN_BACKEND", "wgpu")],
     ] {
-        assert_eq!(ambient_in_child(env), (cpu_set(), "cpu".to_string()), "{env:?} is ignored");
+        assert_eq!(ambient_in_child(env, &[]), (cpu_set(), "cpu".to_string()), "{env:?} is ignored");
     }
 }
 
-/// The harness names the device in `BRAIN_TEST_DEVICE`; the CPU is the CPU, a GPU this machine cannot give (here every
-/// card is hidden) stops the binary naming the variable, never runs on the CPU in its place.
-#[test]
+/// The harness names the device with `--device`; the CPU is the CPU, a GPU this machine cannot give (here every
+/// card is hidden) stops the binary naming the device, never runs on the CPU in its place.
+#[brain_testutil::test]
 fn the_harness_names_the_device_and_a_missing_gpu_is_refused() {
-    assert_eq!(ambient_in_child(&[("BRAIN_TEST_DEVICE", "cpu")]), (cpu_set(), "cpu".to_string()));
-    refused_in_child(&[("BRAIN_TEST_DEVICE", "gpu0:cuda")], "gpu0:cuda");
-    refused_in_child(&[("BRAIN_TEST_DEVICE", "vulkan")], "vulkan");
-    refused_in_child(&[("BRAIN_TEST_DEVICE", "gpu0:cuda:x")], "gpu0:cuda:x");
+    assert_eq!(ambient_in_child(&[], &["--device", "cpu"]), (cpu_set(), "cpu".to_string()));
+    refused_in_child(&["--device", "gpu0", "--backend", "cuda"], "gpu0");
+    refused_in_child(&["--device", "vulkan"], "vulkan");
+    refused_in_child(&["--device", "gpu0:cuda:x"], "gpu0:cuda:x");
 }

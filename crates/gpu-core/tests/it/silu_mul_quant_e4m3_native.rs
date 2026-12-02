@@ -113,7 +113,7 @@ fn check(gpu: &Gpu, rows: u32, k: u32, gate: &[f32], up: &[f32], what: &str) {
     assert_eq!(bits(gpu.read(&q_p, words)), bits(gpu.read(&q_x, words)), "bf16-row E4M3 bytes differ without the product: {ctx}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_product_and_its_e4m3_rows_equal_the_pair_of_kernels_they_replace() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) {
@@ -137,7 +137,7 @@ fn the_product_and_its_e4m3_rows_equal_the_pair_of_kernels_they_replace() {
 /// The gate|up product of a fused weight, `[rows, 2 k]` with the gate columns first, read in place gives the product, bytes
 /// and scales of the dense pair over the halves copied apart: for fp32 rows and for the bf16 rows of the FP8 GEMM's output,
 /// with and without the fp32 product stored.
-#[test]
+#[brain_testutil::test]
 fn the_halves_of_one_wide_product_read_in_place_equal_the_dense_pair() {
     let gpu = gpu_core::testgpu::dev(&[]);
     if !is_cuda(&gpu) {
@@ -195,7 +195,7 @@ fn the_halves_of_one_wide_product_read_in_place_equal_the_dense_pair() {
 /// ```text
 /// BRAIN_DEVICE=gpu1 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=silu_mul_quant_e4m3_native ARGS="--ignored --nocapture back_to_back"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn the_wide_product_forms_survive_back_to_back_launches() {
     let gpu = gpu_core::testgpu::dev(&[]);

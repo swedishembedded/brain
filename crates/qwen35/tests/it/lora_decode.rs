@@ -96,12 +96,12 @@ fn decode_matches_full_forward(gpu: Gpu) {
     assert!(moved > 10.0 * worst.max(1e-4), "the adapter changes logits by only {moved}; the test cannot tell applied from ignored");
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_decode_matches_full_forward_cpu() {
     decode_matches_full_forward(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn zero_lora_b_decodes_bit_identically_to_a_build_without_lora() {
     let lora = lora_model(Gpu::new_cpu(pipelines()), false);
     let plain_cfg = Qwen35Config::tiny();
@@ -118,7 +118,7 @@ fn zero_lora_b_decodes_bit_identically_to_a_build_without_lora() {
 /// The same equivalence on the default device (the NF4 tier's CUDA agreement is
 /// checked by the real-checkpoint runs; this covers the device GEMM route of the
 /// adapter products).
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs CUDA"]
 fn lora_decode_matches_full_forward_default_backend() {
     decode_matches_full_forward(Gpu::new(pipelines()));
@@ -137,12 +137,12 @@ fn nf4_decode_matches_full_forward(gpu: Gpu) {
     assert_decode_matches_full_forward(&m, &init[cfg.head_weight()], 5e-2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_decode_matches_full_forward_nf4_tier_cpu() {
     nf4_decode_matches_full_forward(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs CUDA"]
 fn lora_decode_matches_full_forward_nf4_tier() {
     nf4_decode_matches_full_forward(Gpu::new(pipelines()));

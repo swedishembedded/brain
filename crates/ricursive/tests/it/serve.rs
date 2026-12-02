@@ -112,7 +112,7 @@ pub(crate) fn prefill_in_slices(e: &mut RicursiveEngine, table: &mut BlockTable,
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn decode_across_window_wraps_equals_full_recompute_at_every_step() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -139,7 +139,7 @@ fn decode_across_window_wraps_equals_full_recompute_at_every_step() {
 /// edges (4 rows) and sequences of different lengths in one call; and after a rejection the sequence continues as if the
 /// rejected rows had never been scored: the rolled-back table and ring give the logits of the accepted prefix plus the
 /// next token, at every acceptance length.
-#[test]
+#[brain_testutil::test]
 fn a_verify_scores_every_row_and_a_rolled_back_one_leaves_no_trace() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -183,7 +183,7 @@ fn a_verify_scores_every_row_and_a_rolled_back_one_leaves_no_trace() {
     eprintln!("verify and rollback: worst scaled error {worst:.3e} (tolerance {TOLERANCE:.0e})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn concurrent_sequences_at_different_positions_decode_as_each_alone() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -220,7 +220,7 @@ fn concurrent_sequences_at_different_positions_decode_as_each_alone() {
     eprintln!("batching: worst scaled error {worst:.3e} (tolerance {TOLERANCE:.0e})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_prefix_longer_than_the_window_resumes_to_the_cold_logits() {
     let Some(dir) = tiny_dir() else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -278,7 +278,7 @@ fn conformance_engine() -> RicursiveEngine {
     engine(&dir, 8, 4)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_shared_serving_conformance_suite_passes_on_the_tiny_model() {
     if tiny_dir().is_none() {
         return;
@@ -286,7 +286,7 @@ fn the_shared_serving_conformance_suite_passes_on_the_tiny_model() {
     conformance::run_all(&Conformance { make: conformance_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_memory_plan_charges_global_kv_per_token_and_rings_per_slot() {
     let Some(dir) = tiny_dir() else { return };
     let cfg = tiny_config(&dir);
@@ -305,7 +305,7 @@ fn the_memory_plan_charges_global_kv_per_token_and_rings_per_slot() {
 /// An agent's next call is its prompt, the answer as sampled and the turns after it: the finished sequence's state is
 /// filed after the answer it was fed (all but its last id, which no step read), beside the prompt's own entry, and the
 /// next call resumes after it with the cold run's tokens.
-#[test]
+#[brain_testutil::test]
 fn the_next_call_of_a_replayed_answer_resumes_after_the_answer() {
     use model::serve::{Request, Scheduler};
     let Some(dir) = tiny_dir() else { return };

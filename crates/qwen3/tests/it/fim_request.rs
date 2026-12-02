@@ -29,7 +29,7 @@ fn fim(prefix: &str, suffix: &str) -> Invocation {
     Invocation::new().set("prompt", json!(prefix)).set("suffix", json!(suffix)).set("chat", json!(false))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_suffix_is_framed_with_the_vocabularys_own_fim_tokens() {
     let cases = [
         ("deepseek-ai/deepseek-coder-1.3b-base", "<｜fim▁begin｜>def add(a, b):\n    return <｜fim▁hole｜>\n<｜fim▁end｜>"),
@@ -46,7 +46,7 @@ fn a_suffix_is_framed_with_the_vocabularys_own_fim_tokens() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_suffix_without_fim_tokens_or_on_chat_messages_is_refused() {
     let Some((tok, format)) = tokenizer("deepseek-ai/deepseek-llm-7b-base") else {
         brain_testutil::skip("deepseek-llm-7b-base not downloaded");
@@ -63,7 +63,7 @@ fn a_suffix_without_fim_tokens_or_on_chat_messages_is_refused() {
     assert!(parse_request_as(&tok, &format, &chat).unwrap_err().contains("suffix"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_raw_completion_keeps_its_text_as_generated() {
     let Some((tok, format)) = tokenizer("deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B") else {
         brain_testutil::skip("DeepSeek-R1-Distill-Qwen-1.5B not downloaded");

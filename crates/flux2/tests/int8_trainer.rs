@@ -223,6 +223,6 @@ fn an_int8_base_trains_the_gradients_of_its_dequantised_weights() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     an_int8_base_trains_the_gradients_of_its_dequantised_weights,
 );

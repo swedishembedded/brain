@@ -58,7 +58,7 @@ fn check(name: &str, analytic: &[f64], param: &mut [f64], h: f64, mut f: impl Fn
     assert!(worst < 1e-4, "{name} gradcheck failed: {worst:.3e} at elem {worst_i}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn block_backward_matches_finite_difference() {
     // Small config: dim 8, 2 heads (hd 4), 3 tokens. cdim=8, hidden=21.
     let d = Dims::new(3, 8, 2);

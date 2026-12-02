@@ -49,3 +49,8 @@ brain-testutil.workspace = true
 # The hoisted `metrics::sign_test` (self-improve roadmap P16) - this test's
 # own paired sign test used to be inlined here.
 brain-bench.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

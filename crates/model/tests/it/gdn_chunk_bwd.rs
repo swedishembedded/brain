@@ -300,7 +300,7 @@ fn to_chunk_major(b: usize, h: usize, c: usize, i: usize, hn: usize, cn: usize, 
     bhc * cn + i
 }
 
-#[test]
+#[brain_testutil::test]
 fn gdn_chunk_bwd_gradcheck() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids_v = ids(&g);

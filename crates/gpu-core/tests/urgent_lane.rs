@@ -206,7 +206,7 @@ fn decode_latency_beside_a_prefill() {
     println!("decode GEMV 1x5120x17408, median ms: alone {:.3}, behind a prefill {:.3}, urgent beside a prefill {:.3}", time(false, false), time(false, true), time(true, true));
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     a_lane_changes_where_work_runs_not_what_it_computes,
     an_urgent_read_does_not_wait_for_the_normal_lane,
     retiring_an_invalidated_graph_in_the_urgent_lane_does_not_wait_for_the_normal_lane;

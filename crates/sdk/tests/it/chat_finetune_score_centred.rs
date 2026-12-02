@@ -112,7 +112,7 @@ fn on_policy_records(arch: &str, model: &Path, sampler: Option<serde_json::Value
     write_lines(&model.join("rollouts.jsonl"), &lines)
 }
 
-#[test]
+#[brain_testutil::test]
 fn score_centred_records_train_an_adapter_on_every_architecture() {
     for arch in ARCHS {
         let model = tiny_model(arch, "sc-train");
@@ -143,7 +143,7 @@ fn score_centred_records_train_an_adapter_on_every_architecture() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn records_the_score_centred_estimator_cannot_centre_are_refused_before_training() {
     let arch = "qwen35";
     let model = tiny_model(arch, "sc-refused");

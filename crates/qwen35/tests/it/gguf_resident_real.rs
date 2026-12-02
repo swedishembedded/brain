@@ -82,7 +82,7 @@ fn real_devices() -> Vec<(Device, u64)> {
 /// leaf would surface tens of gigabytes into a load as a bare
 /// "missing init weight"; a plan that maps the wrong leaf (a swapped `k`/`v`,
 /// which is shape-compatible on every GQA layer) would not surface at all.
-#[test]
+#[brain_testutil::test]
 fn the_fetch_plan_for_one_stage_names_exactly_that_stages_real_tensors() {
     let Some(path) = gguf_path() else { return };
     let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
@@ -184,7 +184,7 @@ fn the_fetch_plan_for_one_stage_names_exactly_that_stages_real_tensors() {
 /// Placement of the REAL file across the REAL cards, printed. Cheap (header
 /// only, no tensor data, no GPU allocation) and the number the end-to-end
 /// test below then actually loads.
-#[test]
+#[brain_testutil::test]
 fn the_real_checkpoint_plans_across_the_real_cards() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -243,7 +243,7 @@ fn the_real_checkpoint_plans_across_the_real_cards() {
 /// separate test: [`the_two_card_stack_continues_a_factual_prompt_correctly`]
 /// below. Keeping them apart matters, because they fail for different
 /// reasons and one of them currently fails - see that test's own doc.
-#[test]
+#[brain_testutil::test]
 fn a_real_two_card_load_runs_end_to_end() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -356,7 +356,7 @@ fn a_real_two_card_load_runs_end_to_end() {
 /// prefill), not the norm folds, not an `ssm_alpha`/`ssm_beta` SWAP (tried;
 /// strictly worse - the real bug was a HEAD reordering, not a two-tensor
 /// swap).
-#[test]
+#[brain_testutil::test]
 fn the_two_card_stack_continues_a_factual_prompt_correctly() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -411,7 +411,7 @@ fn the_two_card_stack_continues_a_factual_prompt_correctly() {
 /// The serial baseline is the same four prompts through the same instance, one
 /// `run` call each, so the comparison is on one load of one checkpoint on one
 /// set of cards.
-#[test]
+#[brain_testutil::test]
 fn batched_decode_answers_each_prompt_and_beats_serial_throughput() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -510,7 +510,7 @@ fn batched_decode_answers_each_prompt_and_beats_serial_throughput() {
 /// guarantee (Q4 halves the weight levels I8 already has): uniform Q4, and
 /// policy C (Q4 on the MLP, F32 on the two GDN state-sensitive gates -
 /// `in_proj_a`/`in_proj_b`, ~94 MB total, essentially free).
-#[test]
+#[brain_testutil::test]
 fn the_q4_tier_continues_the_same_factual_prompt_on_one_card() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -560,7 +560,7 @@ fn the_q4_tier_continues_the_same_factual_prompt_on_one_card() {
 /// past this file's other tests' ~14-token depth; GDN layers (the other 48)
 /// carry an O(1) recurrent state and should not. This is the real measurement
 /// that answers that question instead of assuming it.
-#[test]
+#[brain_testutil::test]
 fn decode_throughput_at_a_real_long_context() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -610,7 +610,7 @@ fn decode_throughput_at_a_real_long_context() {
 /// sequence's tokens while the prompt goes in is a fraction of the gap the
 /// sliced baseline leaves (a whole slice of prefill between two steps), and the
 /// prompt's own continuation is the same either way.
-#[test]
+#[brain_testutil::test]
 fn a_generating_sequence_keeps_generating_while_a_long_prompt_is_read_in() {
     use model::serve::{PagedDecoder, Request, Scheduler};
 
@@ -676,7 +676,7 @@ fn a_generating_sequence_keeps_generating_while_a_long_prompt_is_read_in() {
 /// previous one hands it over), so on a multi-card stack it goes in clearly
 /// faster than in slices, which run each round through the cards in turn, and
 /// on one card no slower.
-#[test]
+#[brain_testutil::test]
 fn a_lone_prompt_reads_in_at_least_as_fast_in_the_background() {
     use model::serve::{PagedDecoder, Request, Scheduler};
 
@@ -771,7 +771,7 @@ fn long_factual_prompt() -> String {
 // perf-number: measured by this test (command in the module header) and `qwen35_gguf_prefill_profile`
 /// 9.9x. See `model::serve::PREFILL_ROUND_ROWS` for the round-size
 /// sweep behind that second number.
-#[test]
+#[brain_testutil::test]
 fn prefill_throughput_at_a_real_long_context() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -819,7 +819,7 @@ fn prefill_throughput_at_a_real_long_context() {
 /// The cost model at the tested capacity, printed alongside the config the
 /// real file declares - cheap, header-only, and the arithmetic the placement
 /// above is built on. Runs without a GPU.
-#[test]
+#[brain_testutil::test]
 fn the_real_checkpoints_cost_model_is_reported() {
     let Some(path) = gguf_path() else { return };
     let mg = MmapGguf::open(&path).unwrap_or_else(|e| panic!("open {path}: {e}"));
@@ -850,7 +850,7 @@ fn the_real_checkpoints_cost_model_is_reported() {
 /// through `replay_prompt`'s SINGLE-round chunked path, so a break at a
 /// short, single-round length would rule out round-to-round state carry
 /// entirely and point at long-context GDN/GQA state drift instead.
-#[test]
+#[brain_testutil::test]
 fn where_does_the_real_checkpoint_start_producing_garbage() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -897,7 +897,7 @@ fn where_does_the_real_checkpoint_start_producing_garbage() {
 /// this crate's own `layer_decode_state_bytes` doc already predicts the
 /// SHAPE of (GDN layers are `O(1)` in context, GQA layers are `O(context)`
 /// KV-read), measured rather than assumed.
-#[test]
+#[brain_testutil::test]
 fn decode_tok_per_s_across_context_depth() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();
@@ -946,13 +946,13 @@ fn decode_tok_per_s_across_context_depth() {
 /// single-sequence reference loop (`Qwen35GgufInstance::generate`) produces
 /// for it alone, and a request sampled under a seed reproduces that seed's
 /// tokens when its neighbours change.
-#[test]
+#[brain_testutil::test]
 fn scheduled_batches_reproduce_the_single_sequence_reference_on_the_real_checkpoint() {
     scheduled_batches_reproduce_the_reference(0);
 }
 
 /// The same gate with every sequence's KV in 16-row blocks of the shared pool (the layout that is not yet the default).
-#[test]
+#[brain_testutil::test]
 fn scheduled_batches_reproduce_the_single_sequence_reference_with_paged_kv() {
     scheduled_batches_reproduce_the_reference(16);
 }
@@ -1011,13 +1011,13 @@ fn scheduled_batches_reproduce_the_reference(kv_block_rows: u32) {
 /// recurrent chunk), prefills only the tokens after it, and continues token for
 /// token like a cold prefill of the whole prompt. An identical prompt resumes
 /// from its checkpoint the same way.
-#[test]
+#[brain_testutil::test]
 fn a_prompt_extending_a_cached_one_prefills_only_its_new_tokens_and_continues_identically() {
     a_prompt_extending_a_cached_one_resumes_from_it(0);
 }
 
 /// The same gate with the KV in 16-row blocks: the extension shares the cached prompt's blocks.
-#[test]
+#[brain_testutil::test]
 fn a_prompt_extending_a_cached_one_resumes_identically_with_paged_kv() {
     a_prompt_extending_a_cached_one_resumes_from_it(16);
 }
@@ -1085,7 +1085,7 @@ fn a_prompt_extending_a_cached_one_resumes_from_it(kv_block_rows: u32) {
 /// prompt resumed from the previous turn's cached checkpoint still drafts from the head: the entry's head rows were
 /// filled by the feed of the whole earlier prompt (before, a resumed agent turn drafted nothing and decoded at the plain
 /// rate; knowledge 347).
-#[test]
+#[brain_testutil::test]
 fn mtp_drafts_stay_inside_paged_blocks_and_a_resumed_checkpoint_still_drafts() {
     use model::serve::{Request, Scheduler};
     use qwen35::int8_gguf_resident::{SpecServing, SpeculativeMode};
@@ -1126,7 +1126,7 @@ fn mtp_drafts_stay_inside_paged_blocks_and_a_resumed_checkpoint_still_drafts() {
 /// Host time of gathering a 512-token prompt round's embedding rows from the real checkpoint: one `tensor_range` per
 /// row (what a round did) against one `tensor_rows` gather (what it does now), best of several rounds. A timing
 /// report, not a spec; CPU only.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing report for host work, not a spec"]
 fn embedding_gather_timing_at_a_prompt_round() {
     let Some(path) = gguf_path() else { return };
@@ -1143,7 +1143,7 @@ fn embedding_gather_timing_at_a_prompt_round() {
 /// The released checkpoint is held as it is stored: a 4-bit release (its MLP
 /// gate in Q4_K) costs well under two thirds of the int8 bytes, and every
 /// other release exactly the int8 bytes. Reads headers only.
-#[test]
+#[brain_testutil::test]
 fn the_checkpoint_is_held_as_it_is_stored() {
     let Some(path) = gguf_path() else { return };
     let mg = MmapGguf::open(&path).expect("open the GGUF");
@@ -1168,7 +1168,7 @@ const CAPS: [u32; 3] = [8192, 100_000, 200_000];
 /// card: the placement keeps this free, so a figure under the measurement lets a served model run out of device
 /// memory on a long prompt after it has loaded. Needs one CUDA card (`--device gpuN --backend cuda` through
 /// `BRAIN_DEVICE`/`BRAIN_BACKEND`) beside the checkpoint.
-#[test]
+#[brain_testutil::test]
 fn the_planned_workspace_covers_what_a_real_step_allocates() {
     let Some(path) = gguf_path() else { return };
     let devices = real_devices();

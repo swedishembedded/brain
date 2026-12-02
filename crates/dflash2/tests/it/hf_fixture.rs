@@ -92,7 +92,7 @@ fn fixture(tag: &str, without: Option<Tensor>, reshape: Option<(Tensor, Vec<u64>
     (dir, cfg, written)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_release_layout_loads_and_denoises_a_block() {
     let (dir, cfg, written) = fixture("loads", None, None);
     assert_eq!((cfg.n_layers, cfg.vocab, cfg.block_size, cfg.target_layers.clone()), (3, 23, 4, vec![1, 3]));
@@ -127,7 +127,7 @@ fn the_release_layout_loads_and_denoises_a_block() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_draft_missing_a_tensor_or_shaped_against_its_config_is_refused_by_name() {
     let missing = Tensor::Layer(1, Leaf::AttnConvProj);
     let (dir, cfg, _) = fixture("missing", Some(missing), None);

@@ -179,7 +179,7 @@ fn check_tier(g: &Gpu, c: &Case, seed: u64, tier: KvTier) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_prep_is_offered_only_where_it_can_run() {
     let g = gpu_core::testgpu::dev(pipelines());
     let shape = GqaMixerShape { b: 1, t: 1, n_heads: 4, n_kv_heads: 2, head_dim: 64, rotary_half: 8, rms_eps: 1e-6 };
@@ -215,7 +215,7 @@ fn the_fused_prep_is_offered_only_where_it_can_run() {
     assert_eq!(model::gqa_mixer::decode_prep_form(&per_element, &shape, &per_element_layer, 1, 4), None, "a chain that keeps the per-element norm keeps its own front half");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_prep_is_byte_identical_to_the_wgsl_chain() {
     let g = gpu_core::testgpu::dev(pipelines());
     if !is_cuda(&g) {
@@ -306,7 +306,7 @@ fn check_rows(g: &Gpu, rows: u32, layout: Rows, seed: u64) {
     assert_eq!(bits(g.read(nat_layer.v.data(), pool_words)), bits(g.read(ref_layer.v.data(), pool_words)), "V pool differs: {what}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_batch_of_rows_is_byte_identical_to_the_wgsl_chain() {
     let g = gpu_core::testgpu::dev(pipelines());
     if !is_cuda(&g) {

@@ -28,7 +28,7 @@ fn close(got: &[f32], want: &[f64], what: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_merged_pair_forms_the_effective_matrix_and_projects_its_gradient_onto_the_factors() {
     let g = gpu_core::testgpu::dev(pipes());
     let ops = model::ops::Ops::new(g.share()).unwrap();
@@ -118,7 +118,7 @@ fn resident(bank: &mut AdapterBank, g: &gpu_core::Gpu, id: AdapterId) -> u32 {
 /// the base and for an adapter that does not carry the site), one shared row when every row reads the same slot, and
 /// nothing when every row is the base's. Its device cost is in the bank's budget; a pair of the wrong shape, an adapter
 /// over a site whose base value the model never set, and an untargeted merged site are refused by name.
-#[test]
+#[brain_testutil::test]
 fn a_bank_serves_a_merged_site_as_each_slots_effective_matrix() {
     let g = bank_device();
     let mut rng = Lcg::new(random_seed());

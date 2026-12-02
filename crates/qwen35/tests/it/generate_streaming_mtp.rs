@@ -51,7 +51,7 @@ fn checkpoint_dir() -> Option<PathBuf> {
     std::env::var_os("BRAIN_QWEN35_DIR").map(PathBuf::from)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn mtp_accelerated_greedy_decode_matches_the_plain_path_byte_for_byte_and_reports_real_pass_counts() {
     let Some(dir) = checkpoint_dir() else {

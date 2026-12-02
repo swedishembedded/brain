@@ -72,7 +72,7 @@ pub(crate) fn assert_taps(e: &RicursiveEngine, dir: &str, table: &BlockTable, id
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn retained_taps_equal_the_forward_hidden_states_through_prefill_decode_verify_and_prefix_reuse() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -117,7 +117,7 @@ fn retained_taps_equal_the_forward_hidden_states_through_prefill_decode_verify_a
     assert_taps(&e, &dir, &first, &ids, "the sequence the prefix came from");
 }
 
-#[test]
+#[brain_testutil::test]
 fn taps_are_refused_for_layers_the_model_does_not_have() {
     let Some(dir) = tiny_dir() else { return };
     let mut e = engine_with(&dir, serve_config(5, 0));
@@ -149,7 +149,7 @@ fn plain_outputs(dir: &str, serve: &ServeConfig, prompts: &[Vec<u32>], max_new: 
 /// Speculation with the draft model equals plain greedy exactly, whatever it proposes: several sequences of different
 /// lengths decode together over many steps past both windows, so proposals are made, verified, partly accepted and
 /// rolled back while the target's rings and the draft's wrap.
-#[test]
+#[brain_testutil::test]
 fn speculation_with_the_draft_model_equals_plain_greedy() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -173,7 +173,7 @@ fn speculation_with_the_draft_model_equals_plain_greedy() {
 
 /// A prompt that resumes from a cached prefix, under speculation, answers as it does cold and plain: the drafter's own
 /// state (rebuilt from the taps of the adopted blocks) agrees with the target's.
-#[test]
+#[brain_testutil::test]
 fn speculation_after_a_prefix_hit_equals_plain_greedy() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -197,7 +197,7 @@ fn speculation_after_a_prefix_hit_equals_plain_greedy() {
 
 /// The shared conformance suite, with the engine carrying the draft model (taps retained for every row it runs): batching,
 /// prefix reuse and, under a drafter that is right, partly right and wrong, speculation with accepts and rollbacks.
-#[test]
+#[brain_testutil::test]
 fn the_conformance_suite_passes_with_the_draft_model_attached() {
     use model::serve::conformance::{self, Conformance};
     if tiny_dir().is_none() || draft_dir().is_none() {
@@ -210,7 +210,7 @@ fn the_conformance_suite_passes_with_the_draft_model_attached() {
     conformance::run_all(&Conformance { make, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_draft_model_for_another_target_is_refused_by_name() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     let e = engine_with(&dir, serve_config(5, 0));
@@ -227,7 +227,7 @@ fn a_draft_model_for_another_target_is_refused_by_name() {
 /// Beside latent sparse attention the scheduler keeps every verify inside one cluster block of the index, so each row reads
 /// the index a plain decode step at its position reads: the output equals plain greedy decoding with the same indexer.
 /// Needs a device with workgroup barriers (the software adapter, or a card); skips by name on the CPU backend.
-#[test]
+#[brain_testutil::test]
 fn speculation_beside_sparse_attention_equals_plain_greedy_with_it() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     if !crate::lsa::lsa_runs_here() {
@@ -273,7 +273,7 @@ fn speculation_beside_sparse_attention_equals_plain_greedy_with_it() {
 
 /// The same property under the conformance suite's scripted drafters (right, partly right, wrong): accepted proposals,
 /// rejections and rollbacks beside the index, with the draft model's taps retained for every row.
-#[test]
+#[brain_testutil::test]
 fn scripted_speculation_beside_sparse_attention_equals_plain_greedy() {
     use model::serve::conformance::{self, Conformance};
     if tiny_dir().is_none() || draft_dir().is_none() || !crate::lsa::lsa_runs_here() {
@@ -296,7 +296,7 @@ fn scripted_speculation_beside_sparse_attention_equals_plain_greedy() {
 /// Sampled decoding takes the verify's rejection-sampling path (the draft's proposals are scored against the target's
 /// candidate distribution, not its argmax): requests with a temperature run to the end with the draft attached, verify
 /// steps happen, and a seed makes the run repeatable.
-#[test]
+#[brain_testutil::test]
 fn sampled_decoding_runs_through_rejection_sampling_with_the_draft_model() {
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };
     let vocab = tiny_config(&dir).vocab_size as u32;
@@ -317,7 +317,7 @@ fn sampled_decoding_runs_through_rejection_sampling_with_the_draft_model() {
 /// The draft's caches follow the target's KV tier and are paged: with a bf16 or int8 cache (draft planes in the same tier)
 /// speculation still equals plain greedy at that tier, and when the sequences finish the draft's pool is whole again,
 /// at once, not when another request wants the slot.
-#[test]
+#[brain_testutil::test]
 fn compact_draft_caches_stay_lossless_and_a_finished_request_gives_its_blocks_back() {
     use model::kv_tier::KvTier;
     let (Some(dir), Some(draft)) = (tiny_dir(), draft_dir()) else { return };

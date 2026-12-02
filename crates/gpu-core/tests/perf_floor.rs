@@ -26,7 +26,7 @@
 //! pipeline of small kernels in the model) and bf16/NVFP4 weights.
 //!
 //! ```text
-//! BRAIN_DEVICE=gpu1 BRAIN_BACKEND=cuda cargo test --release -p brain-gpu-core --test perf_floor -- --ignored --nocapture
+//! cargo test --release -p brain-gpu-core --test perf_floor -- --device gpu1 --backend cuda --ignored --nocapture
 //! ```
 
 use std::time::Instant;
@@ -269,7 +269,7 @@ fn gdn_chunk(gpu: &Gpu, out: &mut Out) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a timing gate: make test/perf/backends"]
 fn hot_ops_rates_on_this_backend() {
     let gpu = gpu_core::testgpu::dev(kernel_set());
@@ -288,5 +288,4 @@ fn hot_ops_rates_on_this_backend() {
     assert!(!out.0.is_empty(), "no op was timed on this backend");
 }
 
-// The device the test harness asks for (BRAIN_TEST_DEVICE), selected before any test runs.
-brain_testutil::configure_test_binary!();
+brain_testutil::main!();

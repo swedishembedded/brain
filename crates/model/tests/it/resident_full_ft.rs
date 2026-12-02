@@ -237,7 +237,7 @@ fn device_bytes(ops: &Ops, w: &Weight) -> Vec<u32> {
 /// Spec: a stack trained with resident bf16 or FP8 weights, an off-device f32 master and f32 or compressed
 /// moments reaches the loss an fp32 AdamW reference reaches (well below where it started), to the accuracy the
 /// format allows.
-#[test]
+#[brain_testutil::test]
 fn resident_low_precision_weights_learn_what_the_fp32_reference_learns() {
     let ops = ops();
     let task = task();
@@ -270,7 +270,7 @@ fn resident_low_precision_weights_learn_what_the_fp32_reference_learns() {
 
 /// Spec: the layer-at-a-time step with deferred publication gives exactly the weights the all-gradients step
 /// gives, for every resident format.
-#[test]
+#[brain_testutil::test]
 fn the_layered_step_equals_the_all_gradients_step() {
     let ops = ops();
     let task = task();
@@ -290,7 +290,7 @@ fn the_layered_step_equals_the_all_gradients_step() {
 /// Spec: the stored weight is the codec's encoding of the master, and a master keeps an update far below the
 /// format's spacing alive: with plain SGD at a tiny rate the bf16 weight moves once the master has accumulated a
 /// spacing's worth, which a master-less bf16 value never would.
-#[test]
+#[brain_testutil::test]
 fn the_stored_weight_follows_a_master_that_accumulates_sub_spacing_updates() {
     let ops = ops();
     let task = task();
@@ -318,7 +318,7 @@ fn the_stored_weight_follows_a_master_that_accumulates_sub_spacing_updates() {
 
 /// Spec: a configuration that does not fit is refused before anything is allocated, with the arithmetic; one
 /// that fits only when the optimizer state is on the host is accepted because that is where the state lives.
-#[test]
+#[brain_testutil::test]
 fn a_configuration_that_does_not_fit_is_refused_before_loading() {
     let ops = ops();
     let task = task();
@@ -337,7 +337,7 @@ fn a_configuration_that_does_not_fit_is_refused_before_loading() {
 
 /// Spec: a resident value without a master is refused by name (updates below the spacing would be lost), as is a
 /// row length the format cannot hold.
-#[test]
+#[brain_testutil::test]
 fn unsupported_configurations_are_refused_by_name() {
     let ops = ops();
     let task = task();
@@ -352,7 +352,7 @@ fn unsupported_configurations_are_refused_by_name() {
 /// Spec: the streamed export of the masters in the resident format, reloaded through the packed loader into
 /// resident weights, is byte-identical to what trains, and infers the same outputs; an export into another
 /// format (bf16 from an FP8 run) reloads to the master within that format's precision.
-#[test]
+#[brain_testutil::test]
 fn the_exported_checkpoint_reloads_into_the_same_weights_and_infers_identically() {
     let ops = ops();
     let task = task();
@@ -396,7 +396,7 @@ fn the_exported_checkpoint_reloads_into_the_same_weights_and_infers_identically(
 
 /// Spec: a run resumed from a committed checkpoint continues exactly: masters, moments, step and the stored
 /// weights match the uninterrupted run bit for bit.
-#[test]
+#[brain_testutil::test]
 fn a_restored_run_continues_exactly() {
     let ops = ops();
     let task = task();

@@ -54,14 +54,14 @@ fn read(config: &Value) -> Result<Qwen35Config, String> {
     cfg
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_published_config_reads_to_the_4b_preset() {
     let cfg = read(&published()).expect("the published config parses");
     assert_eq!(format!("{cfg:?}"), format!("{:?}", Qwen35Config { block_size: 262144, ..Qwen35Config::edgerock_4b() }));
     assert_eq!(cfg.memory_commit_block(), Some(256));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_4b_parameter_list_has_the_released_tensor_and_parameter_counts() {
     let params = Qwen35Config::edgerock_4b().param_list();
     assert_eq!(params.len(), 546, "the released checkpoint holds 546 tensors");
@@ -73,7 +73,7 @@ fn the_4b_parameter_list_has_the_released_tensor_and_parameter_counts() {
     assert!(memory_layers.iter().all(|l| Qwen35Config::edgerock_4b().layer_types()[*l] == LayerType::Full));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_plain_qwen35_config_names_no_window_or_memory() {
     let mut c = published();
     for k in ["fixed_memory_revision", "fixed_memory_swa_layers", "fixed_memory_swa_window", "independent_memory"] {
@@ -83,7 +83,7 @@ fn a_plain_qwen35_config_names_no_window_or_memory() {
     assert!(cfg.swa_window.is_none() && cfg.anchor_memory.is_none());
 }
 
-#[test]
+#[brain_testutil::test]
 fn inconsistent_fixed_memory_fields_are_refused_by_name() {
     let refused = |edit: &dyn Fn(&mut Value), needle: &str| {
         let mut c = published();
@@ -100,7 +100,7 @@ fn inconsistent_fixed_memory_fields_are_refused_by_name() {
     refused(&|c| drop(c.as_object_mut().unwrap().remove("fixed_memory_revision")), "fixed_memory_revision");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_commit_block_is_capped_by_the_window() {
     let mut cfg = Qwen35Config::edgerock_tiny();
     assert_eq!(cfg.memory_commit_block(), Some(4));
@@ -110,7 +110,7 @@ fn the_commit_block_is_capped_by_the_window() {
     assert!(cfg.check_window_and_memory().unwrap_err().contains("anchor_memory requires swa_window"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn json_round_trip_keeps_the_window_and_memory() {
     let cfg = Qwen35Config::edgerock_tiny();
     let back = Qwen35Config::from_json(&cfg.to_json());

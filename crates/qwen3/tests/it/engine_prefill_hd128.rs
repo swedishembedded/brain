@@ -30,7 +30,7 @@ fn max_rel(got: &[f32], want: &[f32]) -> f32 {
 /// A prompt of three chunks (512, 512 and a 76-row tail, every one past the decode regime) matches the per-token decode,
 /// and its attention ran on the warpgroup kernels. The bar covers the fp16 rounding of Q, K, V and the softmax weights
 /// (and the int8 cache's own rounding), not a wrong row, head or mask.
-#[test]
+#[brain_testutil::test]
 fn a_head_dim_128_prefill_runs_the_warpgroup_kernels_and_matches_the_per_token_decode() {
     if brain_testutil::gpu_tests_skipped() {
         return;

@@ -8,7 +8,7 @@
 
 use flux2::{import_bfl, import_diffusers, Flux2Config};
 
-#[test]
+#[brain_testutil::test]
 fn diffusers_4b_imports_with_full_coverage() {
     let Ok(path) = std::env::var("BRAIN_FLUX2_TRANSFORMER") else {
         brain_testutil::skip("BRAIN_FLUX2_TRANSFORMER unset");
@@ -44,7 +44,7 @@ fn diffusers_4b_imports_with_full_coverage() {
     assert!(mean_abs > 1e-4, "suspicious near-zero weights: {mean_abs}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn gguf_9b_imports_with_full_coverage() {
     let Ok(path) = std::env::var("BRAIN_FLUX2_GGUF") else {
         brain_testutil::skip("BRAIN_FLUX2_GGUF unset");

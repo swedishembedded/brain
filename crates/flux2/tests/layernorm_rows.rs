@@ -87,4 +87,4 @@ fn both_kernels_match_an_f64_layernorm() {
     }
 }
 
-gpu_core::card_tests!(both_kernels_match_an_f64_layernorm; host: the_dit_registers_the_row_kernel);
+brain_testutil::card_tests!(both_kernels_match_an_f64_layernorm; host: the_dit_registers_the_row_kernel);

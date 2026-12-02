@@ -79,13 +79,13 @@ fn unpack_bf16(w: &[f32]) -> Vec<f32> {
     w.iter().flat_map(|x| [f32::from_bits(x.to_bits() << 16), f32::from_bits(x.to_bits() & 0xFFFF_0000)]).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn verify_rows_and_snapshots_equal_repeated_single_steps_and_commit_restores_them() {
     verify_equals_single_steps(false, false);
 }
 
 /// Over bf16 pools the reference is the plain pooled decode (the streaming kernel a bf16 pool takes), one step a row.
-#[test]
+#[brain_testutil::test]
 fn verify_rows_over_bf16_pools_equal_repeated_plain_decode_steps() {
     verify_equals_single_steps(true, true);
 }
@@ -93,7 +93,7 @@ fn verify_rows_over_bf16_pools_equal_repeated_plain_decode_steps() {
 /// Over f32 pools with the occupancy candidates on (the serving default) the reference is the plain pooled decode, which
 /// streams: it agrees with the exact body only to f32 reassociation, so a verify that ran the exact body would drift from the
 /// plain decode it must reproduce.
-#[test]
+#[brain_testutil::test]
 fn verify_rows_over_f32_pools_equal_repeated_plain_streaming_steps() {
     verify_equals_single_steps(false, true);
 }
@@ -239,7 +239,7 @@ fn verify_equals_single_steps(bf16: bool, stream: bool) {
 /// The verify launch reading `in_proj_qkv` and `in_proj_z` from the one `[tokens, conv_dim + value_dim]` product of a fused
 /// projection leaves exactly the bits of the launch over the two separate arrays: the gated rows, the pool after the last
 /// row, and every snapshot, for bf16 and f32 pools.
-#[test]
+#[brain_testutil::test]
 fn verify_reads_qkv_and_z_in_place_from_one_fused_product() {
     let g = gpu_core::testgpu::dev(&[]);
     if !offers_gdn_streaming(&g) {
@@ -313,7 +313,7 @@ fn verify_reads_qkv_and_z_in_place_from_one_fused_product() {
 /// ```text
 /// BRAIN_DEVICE=gpu0 BRAIN_BACKEND=cuda make test/one P=brain-model T=gdn_verify_native ARGS="--ignored --nocapture qkvz_back_to_back_stress"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn qkvz_back_to_back_stress() {
     let g = gpu_core::testgpu::dev(&[]);

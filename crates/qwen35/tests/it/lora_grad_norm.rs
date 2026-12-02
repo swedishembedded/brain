@@ -18,7 +18,7 @@ use gpu_core::Gpu;
 use model::Model;
 use qwen35::model::{pipelines, Qwen35};
 
-#[test]
+#[brain_testutil::test]
 fn the_clipped_step_reports_the_norm_of_the_averaged_gradient() {
     let init = weights(&lora_config(), 0.3);
     let m = Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), lora_config(), 1, T as u32, &init, &opts(Dtype::BF16));

@@ -63,7 +63,7 @@ fn dense_expert_step(
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn sparse_matches_dense_oracle() {
     let g = gpu_core::testgpu::dev(PIPES);
     let ids = MoeIds {

@@ -61,7 +61,7 @@ fn admitted_everywhere_at(gpu: &Gpu, shapes: &[[u32; 3]], block: gpu_core::Fp8Bl
 /// short of 128 and of 32, K of one 64-deep k-tile, of a ragged last scale block (K = 192 at 128-wide blocks) and of many. A
 /// geometry the kernel cannot read (a band that splits a warp's 32 rows) is served by no candidate, so its product stays on
 /// the portable path.
-#[test]
+#[brain_testutil::test]
 fn the_sm80_gemm_passes_the_admission_rule_on_ragged_shapes_at_both_block_sizes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_sm80(&gpu) {
@@ -94,7 +94,7 @@ fn the_sm80_gemm_passes_the_admission_rule_on_ragged_shapes_at_both_block_sizes(
 /// The portable path the tuner times against the native candidates (the weight decoded to bf16, then the vendor bf16 GEMM)
 /// passes the same admission rule on the FP8 weights at both square block sizes and on the int8 prefill slot's group-32
 /// weights, on ragged shapes: a candidate that computed a wrong answer would win the classes where it is fast.
-#[test]
+#[brain_testutil::test]
 fn the_portable_path_passes_the_admission_rule_it_is_timed_under() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_sm80(&gpu) {
@@ -113,7 +113,7 @@ fn the_portable_path_passes_the_admission_rule_it_is_timed_under() {
 }
 
 /// The bf16-output twins of the block-generic GEMM store their bases' f32 rows rounded to bf16, at both block sizes.
-#[test]
+#[brain_testutil::test]
 fn the_sm80_gemm_bf16_output_twins_store_their_bases_rows_rounded_to_bf16() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_sm80(&gpu) {
@@ -142,7 +142,7 @@ fn the_sm80_gemm_bf16_output_twins_store_their_bases_rows_rounded_to_bf16() {
 /// ```text
 /// make test/one P=brain-gpu-core T=it ARGS="--ignored --nocapture --test-threads=1 fp8_sm80_gemm_device_time_at_prefill_rounds"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_sm80_gemm_device_time_at_prefill_rounds() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -166,7 +166,7 @@ fn fp8_sm80_gemm_device_time_at_prefill_rounds() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_streaming_candidates_pass_the_admission_rule_on_ragged_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_hopper(&gpu) {
@@ -211,7 +211,7 @@ fn the_streaming_candidates_pass_the_admission_rule_on_ragged_shapes() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_wgmma_gemms_pass_the_admission_rule_on_ragged_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_hopper(&gpu) {
@@ -237,7 +237,7 @@ fn the_wgmma_gemms_pass_the_admission_rule_on_ragged_shapes() {
 
 /// The tensor-memory-accelerator decode candidates at the widths and depths of the served 27B (tile counts that wrap the persistent grid more than
 /// once, a long K that keeps the ring turning over, a last tile that ends inside a scale block), at the row counts a batch reaches.
-#[test]
+#[brain_testutil::test]
 fn the_tma_decode_candidates_pass_the_admission_rule_on_the_served_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_hopper(&gpu) {
@@ -258,7 +258,7 @@ fn the_tma_decode_candidates_pass_the_admission_rule_on_the_served_shapes() {
 
 /// The bf16-output twin of the large-tile GEMM stores exactly their base's f32 rows rounded to bf16 - ragged rows, ragged `n`
 /// (a last band of fewer than 128 or 256 weight rows) and K of one scale block and of many: they differ in the store alone.
-#[test]
+#[brain_testutil::test]
 fn the_bf16_output_twins_store_their_bases_rows_rounded_to_bf16() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda_hopper(&gpu) {
@@ -282,7 +282,7 @@ fn the_bf16_output_twins_store_their_bases_rows_rounded_to_bf16() {
 /// ```text
 /// make test/one P=gpu-core T=fp8_linear_native ARGS="--ignored --nocapture fp8_decode_bandwidth"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_decode_bandwidth() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -306,7 +306,7 @@ fn fp8_decode_bandwidth() {
 /// ```text
 /// make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture fp8_batch_and_prefill_rate"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_batch_and_prefill_rate() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -332,7 +332,7 @@ fn fp8_batch_and_prefill_rate() {
 /// ```text
 /// make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture fp8_qkvz_one_product_against_two"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_qkvz_one_product_against_two() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -375,7 +375,7 @@ fn fp8_qkvz_one_product_against_two() {
 /// ```text
 /// make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture fp8_class_widths"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_class_widths() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -408,7 +408,7 @@ fn fp8_class_widths() {
 /// ```text
 /// make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture fp8_prefill_tflops"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_prefill_tflops() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -435,7 +435,7 @@ fn fp8_prefill_tflops() {
 /// ```text
 /// make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture fp8_bf16_out_rate"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_bf16_out_rate() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -454,7 +454,7 @@ fn fp8_bf16_out_rate() {
 }
 
 /// One candidate at one shape, for `ncu -k regex:<kernel> -c 1` (`#[ignore]`: a profiling entry). Edit the two constants.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn fp8_one_candidate() {
     const CANDIDATE: &str = "matmul_fp8_wgmma_tma_n256";
@@ -476,7 +476,7 @@ fn fp8_one_candidate() {
 /// ```text
 /// BRAIN_DEVICE=gpu0 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture swap_tma_back_to_back_stress"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn swap_tma_back_to_back_stress() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -504,7 +504,7 @@ fn swap_tma_back_to_back_stress() {
 /// ```text
 /// BRAIN_DEVICE=gpu0 BRAIN_BACKEND=cuda make test/one P=brain-gpu-core T=fp8_linear_native ARGS="--ignored --nocapture prefill_tma_back_to_back_stress"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn prefill_tma_back_to_back_stress() {
     let gpu = gpu_core::testgpu::dev(KERNELS);

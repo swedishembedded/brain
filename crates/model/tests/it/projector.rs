@@ -32,7 +32,7 @@ fn random(n: usize, rng: &mut Rng) -> Vec<f32> {
     (0..n).map(|_| rng.next_f32() * 2.0 - 1.0).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_projector_matches_the_host_function_and_its_gradient() {
     let g = gpu_core::testgpu::dev(PROJECTOR_PIPELINES);
     for cfg in configs() {
@@ -91,7 +91,7 @@ fn the_device_projector_matches_the_host_function_and_its_gradient() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unknown_projector_or_an_odd_hybrid_width_is_refused() {
     assert!(ProjectorConfig::from_type("linear", 1, 4, 4).is_err());
     assert!(ProjectorConfig::from_type("low_high_hybrid_split_mlp_gelu", 2, 4, 7).is_err());
@@ -102,7 +102,7 @@ fn an_unknown_projector_or_an_odd_hybrid_width_is_refused() {
 
 /// A frozen projector (inference: no gradient buffers) computes the same
 /// forward, and refuses a backward it has nowhere to accumulate into.
-#[test]
+#[brain_testutil::test]
 fn a_frozen_projector_forwards_the_same_and_refuses_backward() {
     let g = gpu_core::testgpu::dev(PROJECTOR_PIPELINES);
     let cfg = ProjectorConfig::from_type("low_high_hybrid_split_mlp_gelu", 2, 6, 8).unwrap();
@@ -123,7 +123,7 @@ fn a_frozen_projector_forwards_the_same_and_refuses_backward() {
 
 /// A bias-free stack lists weights only, and a projector sized for more rows than a call uses gives that call's rows
 /// the result (and gradients) of an exactly sized one: the resident projector of a serving tower.
-#[test]
+#[brain_testutil::test]
 fn a_bias_free_projector_has_no_bias_and_a_capacity_projector_serves_fewer_rows() {
     let cfg = ProjectorConfig::from_type("mlp2x_gelu", 2, 6, 8).unwrap().without_bias();
     let names: Vec<String> = cfg.param_list().into_iter().map(|(n, _)| n).collect();
@@ -162,7 +162,7 @@ fn a_bias_free_projector_has_no_bias_and_a_capacity_projector_serves_fewer_rows(
 
 /// A projector whose weights have no gradient buffers still passes the gradient to its input (a frozen merger in
 /// front of a trained decoder) and accumulates nothing.
-#[test]
+#[brain_testutil::test]
 fn a_projector_over_frozen_weights_differentiates_through() {
     let g = gpu_core::testgpu::dev(PROJECTOR_PIPELINES);
     let cfg = ProjectorConfig::from_type("mlp2x_gelu", 2, 6, 8).unwrap().without_bias();

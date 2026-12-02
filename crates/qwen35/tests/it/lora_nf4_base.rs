@@ -28,7 +28,7 @@ fn build(cfg: &Qwen35Config, init: &std::collections::HashMap<String, Vec<f32>>,
     Qwen35::new_train_opts_on(Gpu::new_cpu(pipelines()), cfg.clone(), 1, T as u32, init, &opts(base))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_nf4_base_trains_the_adapters_a_fp32_build_over_its_dequantised_values_does() {
     let cfg = cfg();
     let init = weights(&cfg, 0.3);
@@ -45,7 +45,7 @@ fn the_nf4_base_trains_the_adapters_a_fp32_build_over_its_dequantised_values_doe
     assert_same_training_signal(loss_and_grads(&nf4), want, 1e-4, 0.9999);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_4_bit_base_still_overfits_a_fixed_batch() {
     let cfg = cfg();
     let init = weights(&cfg, 0.0);

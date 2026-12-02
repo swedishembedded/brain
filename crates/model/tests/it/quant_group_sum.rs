@@ -43,7 +43,7 @@ fn host_group_sums(vals: &[i8], m: usize, k: usize) -> Vec<f32> {
 /// The kernel in isolation: feed a KNOWN packed int8 buffer (not derived via
 /// device quantization, so there is no rounding path to reproduce) and
 /// compare against the host's exact integer sum of those same bytes.
-#[test]
+#[brain_testutil::test]
 fn quant_group_sum_matches_host_exact_integer_sum() {
     let g = dev(PIPES);
     // Several rows, several groups per row, values covering the full i8
@@ -68,7 +68,7 @@ fn quant_group_sum_matches_host_exact_integer_sum() {
 /// a same-row test with symmetric data, so rows use visibly different totals
 /// (row `r`'s values are all `r+1`, so row `r`'s every group sums to
 /// `32*(r+1)`) and every group is checked individually.
-#[test]
+#[brain_testutil::test]
 fn quant_group_sum_indexes_row_and_group_independently() {
     let g = dev(PIPES);
     let (m, k) = (4usize, 96usize); // 3 groups per row
@@ -94,7 +94,7 @@ fn quant_group_sum_indexes_row_and_group_independently() {
 /// tests above, reading the packed rows `quant_pack` itself just wrote (not a
 /// separately-uploaded buffer) - and `xgs: None` must still dispatch exactly
 /// the pre-existing two steps, byte-identically to before this seam existed.
-#[test]
+#[brain_testutil::test]
 fn quant_rows_steps_wires_the_xgs_seam() {
     use model::int8::{quant_rows_steps, QuantRows};
 

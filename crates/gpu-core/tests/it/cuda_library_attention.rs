@@ -91,7 +91,7 @@ fn assert_close(got: &[f32], want: &[f64], what: &str) {
     assert!(cosine > 0.9995, "{what}: cosine {cosine}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn blockwise_attention_matches_an_f64_oracle_forward_and_backward() {
     let Ok(gpu) = Gpu::try_new_cuda(NO_KERNELS) else {
         eprintln!("cuda_library_attention: no CUDA device on this box - nothing to run");

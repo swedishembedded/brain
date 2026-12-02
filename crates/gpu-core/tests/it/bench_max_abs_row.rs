@@ -101,7 +101,7 @@ fn time(
     best
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_max_abs_row() {
     let gpu = pinned_gpu();
@@ -152,13 +152,13 @@ fn bench_max_abs_row() {
 /// shorter than, equal to, and not a multiple of the 64-lane stride.
 ///
 /// The pin is process-wide, so the check runs in a child process of its own.
-#[test]
+#[brain_testutil::test]
 fn max_abs_rows_matches_reference_exactly() {
     brain_testutil::run_alone(module_path!(), "max_abs_rows_matches_reference_exactly_alone");
 }
 
 /// The child of [`max_abs_rows_matches_reference_exactly`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn max_abs_rows_matches_reference_exactly_alone() {
     let gpu = pinned_gpu();

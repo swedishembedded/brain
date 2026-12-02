@@ -219,19 +219,19 @@ fn check_ops(world: usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_reduce_gather_scatter_broadcast_and_split_on_their_cards() {
     check_ops(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_reduce_gather_scatter_broadcast_and_split_on_their_cards() {
     check_ops(4);
 }
 
 /// A rank that leaves after the group formed must surface on the survivor as
 /// an error within the plan's op timeout, never as a hang.
-#[test]
+#[brain_testutil::test]
 fn a_rank_that_dies_is_an_error_within_the_op_timeout() {
     if !cards_for(2) {
         return;
@@ -251,7 +251,7 @@ fn a_rank_that_dies_is_an_error_within_the_op_timeout() {
 /// A survivor whose host thread waits on the card itself (a read of a collective's result, not a wait on the group)
 /// behind a collective its lost peer never completes must also get an error within the op timeout: the deadline
 /// bounds every operation the group enqueued, whatever the rank's thread is blocked in.
-#[test]
+#[brain_testutil::test]
 fn a_rank_blocked_on_the_card_behind_a_lost_peer_is_an_error_within_the_op_timeout() {
     if !cards_for(2) {
         return;
@@ -271,7 +271,7 @@ fn a_rank_blocked_on_the_card_behind_a_lost_peer_is_an_error_within_the_op_timeo
 /// A process with the plan and the address but without the job secret never
 /// receives the rendezvous id: it is refused at the sealed handshake, and the
 /// real ranks form the device group and reduce as if it had not been there.
-#[test]
+#[brain_testutil::test]
 fn a_rank_without_the_secret_cannot_join_the_device_group() {
     if !cards_for(2) {
         return;
@@ -311,13 +311,13 @@ fn measure(world: usize) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on a node with two cards"]
 fn measure_two_ranks() {
     measure(2);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on a node with four cards"]
 fn measure_four_ranks() {
     measure(4);
@@ -406,12 +406,12 @@ fn moe_ep_cases(world: usize) -> [(&'static str, crate::moe_ep::Case); 2] {
     [("ragged", ragged), ("tiles", tiles)]
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_expert_parallel_moe_equals_one_device_on_their_cards() {
     check_moe_ep(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn four_ranks_expert_parallel_moe_equals_one_device_on_their_cards() {
     check_moe_ep(4);
 }
@@ -540,7 +540,7 @@ fn moe_ep_bwd_rank(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
 /// rank, clamped SwiGLU, fp32 weights) expert-parallel over `world` cards against one card, and print one JSON line.
 /// A measurement, not a check: run by hand on a node with the cards, e.g.
 /// `it nccl_job::measure_moe_ep --ignored --nocapture` (release).
-#[test]
+#[brain_testutil::test]
 #[ignore = "measurement: run by hand on a node with four cards"]
 fn measure_moe_ep() {
     let world = 4;
@@ -974,7 +974,7 @@ fn ops(rank: usize, ctx: &JobContext, gpu: &Gpu) -> Value {
     doc
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the NCCL job tests"]
 fn rank_process() {
     let args: Vec<String> = std::env::args().collect();

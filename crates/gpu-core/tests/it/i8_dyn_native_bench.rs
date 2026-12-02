@@ -106,7 +106,7 @@ fn min_median(mut v: Vec<f64>) -> (f64, f64) {
     (v[0], v[v.len() / 2])
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn int8_gemm_throughput_against_the_measured_packed_dot_peak() {
     throughput();
@@ -114,7 +114,7 @@ fn int8_gemm_throughput_against_the_measured_packed_dot_peak() {
 
 /// The same table with native kernels withheld for this process (the
 /// generated tier's side of the A/B); run it on its own (`--exact`).
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn int8_gemm_throughput_on_the_generated_tier() {
     gpu_core::set_native_kernels(false);

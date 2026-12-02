@@ -390,19 +390,19 @@ fn run_layer_parity(l: usize) {
     assert!(rel < 0.05, "layer {l}: rel_l2={rel:.6} too high (want < 0.05)");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_0_gated_delta_net_matches_the_real_reference() {
     run_layer_parity(0);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_3_gated_gqa_matches_the_real_reference() {
     run_layer_parity(3);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn layer_63_gated_gqa_matches_the_real_reference() {
     run_layer_parity(63);
@@ -420,7 +420,7 @@ fn layer_63_gated_gqa_matches_the_real_reference() {
 /// last of ~250K rows genuinely walks every row before it (~3 minutes on
 /// this box) - the right trade for a correctness spot check that runs on
 /// demand, not in a hot loop.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn embed_and_lm_head_rows_match_the_real_reference() {
     let Some(dir) = checkpoint_dir() else {

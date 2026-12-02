@@ -122,7 +122,7 @@ fn check(gpu: &Gpu, rows: u32, d: u32, add: bool, a: &[f32], b: &[f32], w: &[f32
     assert_eq!(n.xq, r.xq, "packed int8 activation differs: {ctx}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_kernel_is_offered_only_where_it_can_run() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -137,7 +137,7 @@ fn the_fused_kernel_is_offered_only_where_it_can_run() {
     assert!(!Fused::AddRmsQuant.serves(&[5120, 0, 1e-6f32.to_bits(), 1]), "no rows");
 }
 
-#[test]
+#[brain_testutil::test]
 fn byte_identical_to_the_wgsl_chain_over_shapes() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -156,7 +156,7 @@ fn byte_identical_to_the_wgsl_chain_over_shapes() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn rows_that_break_the_quantiser_s_assumptions_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -183,7 +183,7 @@ fn rows_that_break_the_quantiser_s_assumptions_are_byte_identical() {
 
 /// Seeded random shapes: the grid above is not the only place the lane tails
 /// and the shared-memory byte exchange have been looked at.
-#[test]
+#[brain_testutil::test]
 fn random_shapes_are_byte_identical() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -211,7 +211,7 @@ fn bf16_bits(v: f32) -> u32 {
     b.wrapping_add(0x7fff + ((b >> 16) & 1)) >> 16
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_bf16_flag_writes_the_rows_cast_f32_bf16_would_make_and_leaves_the_packed_rows_alone() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -242,7 +242,7 @@ fn the_bf16_flag_writes_the_rows_cast_f32_bf16_would_make_and_leaves_the_packed_
 /// so its normalised rows equal the int8 kernel's up to the order of that sum - a few ulps of the row's mean square - and the
 /// residual sum bit for bit; what it claims exactly is that its E4M3 bytes and scales are what `quant_e4m3_128` makes of the
 /// `xn` it stores, and that with bit 4 it leaves `xn` unwritten.
-#[test]
+#[brain_testutil::test]
 fn the_e4m3_variant_writes_what_the_quantiser_makes_of_its_stored_rows() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -329,7 +329,7 @@ fn e4m3_variant_row(x: &[f32], w: &[f32], d: usize) -> Vec<f32> {
 /// The E4M3 variant's `xn` is, bit for bit, the order its doc comment fixes (not merely close to the int8 kernel's), at every
 /// width it serves, with and without the residual add, in each form the op takes (one block a row, a cluster of blocks a row, and the
 /// op itself, which picks by the rows): a change of how the row is spread over threads or blocks may not move one bit.
-#[test]
+#[brain_testutil::test]
 fn the_e4m3_variant_keeps_the_order_of_its_sum_of_squares() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
     if !is_cuda(&gpu) {
@@ -369,7 +369,7 @@ fn the_e4m3_variant_keeps_the_order_of_its_sum_of_squares() {
 /// ```text
 /// make test/one P=brain-gpu-core T=add_rms_quant_native ARGS="--ignored --nocapture cluster_form_survives"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn cluster_form_survives_back_to_back_launches() {
     let gpu = gpu_core::testgpu::dev(KERNELS);
@@ -404,7 +404,7 @@ fn cluster_form_survives_back_to_back_launches() {
 /// ```text
 /// make test/one P=brain-gpu-core T=add_rms_quant_native ARGS="--ignored --nocapture add_rms_front_rate"
 /// ```
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn add_rms_front_rate() {
     let gpu = gpu_core::testgpu::dev(KERNELS);

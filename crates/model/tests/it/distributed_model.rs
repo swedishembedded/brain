@@ -140,7 +140,7 @@ fn train_dp(world: usize, targets: Vec<Vec<f32>>, make_coll: impl Fn(usize) -> A
     out.iter().map(|m| m.lock().unwrap().clone()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn data_parallel_converges_to_mean_target_over_host() {
     // 3 replicas, targets t0,t1,t2 → DDP drives w to their mean.
     let targets = vec![vec![1.0f32, 4.0], vec![3.0, 0.0], vec![2.0, 2.0]];
@@ -155,7 +155,7 @@ fn data_parallel_converges_to_mean_target_over_host() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn data_parallel_converges_over_network() {
     // Same model + driver, but the collective is TCP (cluster path).
     let targets = vec![vec![1.0f32, 4.0], vec![3.0, 0.0]];
@@ -183,7 +183,7 @@ fn data_parallel_converges_over_network() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn federated_round_averages_node_models() {
     // Two nodes trained to different local optima, then one FedAvg round with
     // equal sample counts → the mean of their weights.
@@ -229,7 +229,7 @@ impl Collective for Constant {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn reduce_grads_writes_the_mean_of_the_reduced_gradient() {
     // The collective reports a sum of [10, 20] for a world of two; each rank
     // then holds the mean [5, 10] as its gradient.
@@ -245,7 +245,7 @@ fn reduce_grads_writes_the_mean_of_the_reduced_gradient() {
 /// by that count: ranks with means 1 (1 token) and 3 (3 tokens) give
 /// (1*1 + 3*3) / 4 = 2.5, not the mean of the means, 2. The step's loss is
 /// weighted the same way: losses 2 and 6 give (2*1 + 6*3) / 4 = 5 on both ranks.
-#[test]
+#[brain_testutil::test]
 fn reduce_grads_weighted_gives_the_per_token_mean_of_unequal_ranks() {
     let a = Lin::with_target(vec![0.0], vec![1.0]);
     let b = Lin::with_target(vec![0.0], vec![1.0]);
@@ -268,7 +268,7 @@ fn reduce_grads_weighted_gives_the_per_token_mean_of_unequal_ranks() {
     assert_eq!(gb, (vec![2.5], 5.0));
 }
 
-#[test]
+#[brain_testutil::test]
 fn reduce_grads_over_one_rank_keeps_the_gradient() {
     let model = Lin::with_target(vec![0.0], vec![2.0]);
     model.grad.borrow_mut().copy_from_slice(&[3.0]);

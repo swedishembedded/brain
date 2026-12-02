@@ -134,7 +134,7 @@ fn rounds_of_one_and_two() -> [Vec<GdnSegmentSpan>; 3] {
 
 /// The warpgroup recurrence in each of its launch forms (a block a half of a head with a three-stage ring, a block a head on two warpgroups, a
 /// single-stage block a half) against the `mma.sync` one over rounds of one to twelve segments, whole and short chunks.
-#[test]
+#[brain_testutil::test]
 fn the_warpgroup_recurrence_agrees_with_the_mma_one_over_a_round_of_segments() {
     for spans in [round_of_three(), round_of_twelve()].into_iter().chain(rounds_of_one_and_two()) {
         let _pin = gpu_core::pin_candidate("gdn_prefill_loop", "mma");
@@ -150,7 +150,7 @@ fn the_warpgroup_recurrence_agrees_with_the_mma_one_over_a_round_of_segments() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a bench at the production shape, run by hand"]
 fn the_serving_prefill_layer_at_8k_tokens_and_in_a_700_row_round() {
     let rounds: [(&str, Vec<GdnSegmentSpan>); 4] = [
@@ -172,7 +172,7 @@ fn the_serving_prefill_layer_at_8k_tokens_and_in_a_700_row_round() {
 }
 
 /// The served 4096-row round as 1, 2, 3, 4 and 16 segments, on the selected (warpgroup) recurrence only: the shapes `ncu` profiles.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a bench at the production shape, run by hand"]
 fn the_serving_prefill_layer_in_a_4096_row_round() {
     let _pin = gpu_core::pin_candidate("gdn_prefill_loop", "wg");
@@ -192,7 +192,7 @@ fn the_serving_prefill_layer_in_a_4096_row_round() {
 /// many layers at a time: every batch must end in the bytes of the first (the outputs poisoned and the state and history pools reset between
 /// batches, so a launch that does not run cannot pass on the last one's results). Faults of the kind recorded in knowledge 410 show only in
 /// uninstrumented back-to-back launches; it runs for `STRESS_SECONDS_A_FORM` on each launch form - compare `dmesg | grep -i xid` before and after.
-#[test]
+#[brain_testutil::test]
 #[ignore = "a stress run of several minutes, by hand"]
 fn the_segment_kernels_survive_back_to_back_launches() {
     for form in ["half", "full", "lean", "alternate"] {
@@ -273,7 +273,7 @@ fn stress_segment_kernels(form: &str) {
     println!("{form}: {batches} batches of 8 layers (convolution, prep, recurrence, norm), identical results");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_measured_selection_runs_the_recurrence_on_warpgroups_on_a_hopper_card() {
     let g = gpu_core::testgpu::dev(&[]);
     if g.caps().arch.compute_capability.is_none_or(|cc| cc < (9, 0)) {
@@ -294,7 +294,7 @@ fn unpack_bf16(words: &[f32], n: usize) -> Vec<f32> {
 /// `gdn_chunk_prep_tok_tc`) on the same inputs: every tensor the recurrence reads agrees to a few bf16 units of relative
 /// rms error (the cumulative decay, which the two forms sum in a different order, to a few fp32 ulps). The normalised rows the two forms hand the
 /// recurrence are different tensors (the bf16 form scales them), so they are not compared.
-#[test]
+#[brain_testutil::test]
 fn the_bf16_prep_agrees_with_the_exact_prep_to_bf16_resolution() {
     let g = gpu_core::testgpu::dev(&[]);
     if g.caps().arch.compute_capability.is_none_or(|cc| cc < (8, 0)) {

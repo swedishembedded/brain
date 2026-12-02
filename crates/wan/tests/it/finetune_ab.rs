@@ -249,7 +249,7 @@ fn matched_random_adapter(cfg: &Cfg, like: &LoraAdapter, seed: u64) -> LoraAdapt
 /// shortcut to a low-motion solution on this small, low-motion-variety
 /// synthetic dataset). Re-enable once a lower rank or a richer dataset is
 /// tried.
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn a_concept_lora_moves_held_out_generation_toward_the_concept_more_than_a_matched_random_adapter() {
     let Some(paths) = real_paths() else { return };

@@ -109,4 +109,4 @@ fn a_replayed_decode_step_gives_the_candidates_of_the_step_built_the_ordinary_wa
     }
 }
 
-gpu_core::card_tests!(a_replayed_decode_step_gives_the_candidates_of_the_step_built_the_ordinary_way);
+brain_testutil::card_tests!(a_replayed_decode_step_gives_the_candidates_of_the_step_built_the_ordinary_way);

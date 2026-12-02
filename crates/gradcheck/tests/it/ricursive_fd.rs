@@ -19,14 +19,14 @@ fn gate(report: Report, what: &str) {
     assert!(fails.is_empty(), "{what}: gradient check failed for {:?}", fails.iter().map(|c| (&c.param, c.analytic, c.numeric, c.rel_err)).collect::<Vec<_>>());
 }
 
-#[test]
+#[brain_testutil::test]
 fn ricursive_every_parameter_matches_finite_differences() {
     for seed in [3u64, 11] {
         gate(check_ricursive(seed), &format!("tiny ricursive, seed {seed}"));
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn ricursive_folded_tensors_match_entry_by_entry() {
     for seed in [3u64, 11] {
         gate(check_ricursive_folded(seed), &format!("tiny ricursive folded, seed {seed}"));
@@ -35,7 +35,7 @@ fn ricursive_folded_tensors_match_entry_by_entry() {
 
 /// The checks above prove nothing about a path the batch never exercises: switching each feature off must move the
 /// loss, so the window excludes keys, both clamps fire, and the gate, the value residual and the scale are live.
-#[test]
+#[brain_testutil::test]
 fn ricursive_every_feature_changes_the_loss() {
     for (feature, moved) in gradcheck::ricursive::feature_effects(3) {
         assert!(moved > 1e-3, "{feature} changes the loss by only {moved}: the gradient check would not see it");

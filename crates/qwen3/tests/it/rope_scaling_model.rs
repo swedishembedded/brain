@@ -49,7 +49,7 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_path_rotates_at_the_declared_scaling() {
     if gpu_disabled() {
         return;
@@ -68,7 +68,7 @@ fn every_path_rotates_at_the_declared_scaling() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn scaling_changes_the_output() {
     if gpu_disabled() {
         return;

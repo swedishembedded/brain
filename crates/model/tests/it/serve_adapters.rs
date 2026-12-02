@@ -159,7 +159,7 @@ fn req(first: u32, max_new: usize) -> Request {
     Request { prompt: vec![first, first + 1], max_new, stop: Vec::new() }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cold_adapter_does_not_delay_base_requests_behind_it() {
     let mut f = Fixture::new();
     let cold = f.adapter(AdapterAvailability::Loading);
@@ -185,7 +185,7 @@ fn a_cold_adapter_does_not_delay_base_requests_behind_it() {
 /// More adapters with work than bank slots: a request waiting for its adapter to become resident is not overtaken
 /// by later requests for adapters that are resident, or their sequences would keep every slot pinned and the waiting
 /// adapter would never get one (18 arms on 8 slots starved 10 of them). Base requests pin no slot and still pass.
-#[test]
+#[brain_testutil::test]
 fn a_request_waiting_for_a_slot_is_not_overtaken_by_later_requests_of_resident_adapters() {
     let mut f = Fixture::new();
     let warm = f.adapter(AdapterAvailability::Resident);
@@ -207,7 +207,7 @@ fn a_request_waiting_for_a_slot_is_not_overtaken_by_later_requests_of_resident_a
     assert_eq!(report.admitted, vec![waiting, later], "the waiting request goes first, then the later one");
 }
 
-#[test]
+#[brain_testutil::test]
 fn running_sequences_decode_every_step_while_an_adapter_loads() {
     let mut f = Fixture::new();
     let resident = f.adapter(AdapterAvailability::Resident);
@@ -229,7 +229,7 @@ fn running_sequences_decode_every_step_while_an_adapter_loads() {
     assert_eq!(f.sched.waiting_len(), 1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn admission_order_is_arrival_order_when_every_adapter_is_resident() {
     let mut f = Fixture::new();
     let a = f.adapter(AdapterAvailability::Resident);
@@ -246,7 +246,7 @@ fn admission_order_is_arrival_order_when_every_adapter_is_resident() {
     assert_eq!(f.probe.borrow().prefilled, vec![BASE_KV_NAMESPACE, a.kv_namespace(), BASE_KV_NAMESPACE, b.kv_namespace()]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_mixed_batch_decodes_in_one_call_with_each_rows_namespace() {
     let mut f = Fixture::new();
     let a = f.adapter(AdapterAvailability::Resident);
@@ -256,7 +256,7 @@ fn a_mixed_batch_decodes_in_one_call_with_each_rows_namespace() {
     assert_eq!(f.probe.borrow().decode_batches, vec![vec![BASE_KV_NAMESPACE, a.kv_namespace()]]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_pin_lasts_exactly_as_long_as_the_sequence() {
     let mut f = Fixture::new();
     let a = f.adapter(AdapterAvailability::Resident);
@@ -285,7 +285,7 @@ fn the_pin_lasts_exactly_as_long_as_the_sequence() {
     assert_eq!(probe.borrow().pins[&a], 0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unknown_adapter_is_rejected_without_blocking_the_queue() {
     let mut f = Fixture::new();
     let gone = f.adapter(AdapterAvailability::Unknown);
@@ -297,7 +297,7 @@ fn an_unknown_adapter_is_rejected_without_blocking_the_queue() {
     assert!(RejectReason::AdapterUnavailable { adapter: gone }.to_string().contains("adapter"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_decoder_without_adapter_support_rejects_adapter_requests_and_serves_base_unchanged() {
     let probe = SharedProbe::default();
     let mut sched = Scheduler::new(BaseOnly { core: Core::new(probe.clone()) }, 8);

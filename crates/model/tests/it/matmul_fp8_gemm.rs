@@ -170,12 +170,12 @@ fn check_fp8(kernel_name: &str, decode: fn(u8) -> f32, n: usize, k: usize, seed:
     assert!(rel < 1e-4, "{kernel_name} rel_l2 {rel:.6} >= 1e-4 (weight side is exact, only float summation order should differ)");
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_gemv_f8e4m3_matches_dequant_block128_oracle_at_a_128_aligned_shape() {
     check_fp8("matmul_gemv_f8e4m3", checkpoint::safetensors::e4m3fn_to_f32, 128, 256, 8101);
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_gemv_f8e4m3_matches_dequant_block128_oracle_at_a_non_128_aligned_shape() {
     // n=200 (not a multiple of 128, partial last row-block of 72 rows),
     // k=192 (not a multiple of 128, partial last col-block of 64 columns;
@@ -183,12 +183,12 @@ fn matmul_gemv_f8e4m3_matches_dequant_block128_oracle_at_a_non_128_aligned_shape
     check_fp8("matmul_gemv_f8e4m3", checkpoint::safetensors::e4m3fn_to_f32, 200, 192, 8102);
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_gemv_f8e5m2_matches_dequant_block128_oracle_at_a_128_aligned_shape() {
     check_fp8("matmul_gemv_f8e5m2", model::fp8::e5m2_to_f32, 128, 256, 8103);
 }
 
-#[test]
+#[brain_testutil::test]
 fn matmul_gemv_f8e5m2_matches_dequant_block128_oracle_at_a_non_128_aligned_shape() {
     check_fp8("matmul_gemv_f8e5m2", model::fp8::e5m2_to_f32, 200, 192, 8104);
 }
@@ -196,7 +196,7 @@ fn matmul_gemv_f8e5m2_matches_dequant_block128_oracle_at_a_non_128_aligned_shape
 /// The two formats must disagree on the same raw byte with the SAME scale -
 /// they are different codebooks (E4M3 has no infinities, a much smaller
 /// dynamic range than E5M2's), not one decode with two kernel names.
-#[test]
+#[brain_testutil::test]
 fn f8e4m3_and_f8e5m2_kernels_diverge_on_the_same_bytes() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (k_e4, k_e5) = (idx(&g, "matmul_gemv_f8e4m3"), idx(&g, "matmul_gemv_f8e5m2"));

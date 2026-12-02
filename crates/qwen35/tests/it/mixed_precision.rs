@@ -111,7 +111,7 @@ impl Fixture {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_report_lists_every_tensor_of_the_file_in_the_format_it_is_stored_in() {
     let fx = fixture("report");
     let src = open_dir(&fx.mixed(), &fx.cfg, BLOCK).unwrap();
@@ -129,7 +129,7 @@ fn the_report_lists_every_tensor_of_the_file_in_the_format_it_is_stored_in() {
     eprintln!("{report}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_tensor_reaches_the_device_in_its_stored_format() {
     let fx = fixture("resident");
     let overlay = fx.overlay(None);
@@ -156,7 +156,7 @@ fn every_tensor_reaches_the_device_in_its_stored_format() {
     eprintln!("{resident}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_mixed_model_computes_what_an_fp32_build_over_its_decoded_values_does() {
     let fx = fixture("parity");
     let overlay = fx.overlay(None);
@@ -167,7 +167,7 @@ fn the_mixed_model_computes_what_an_fp32_build_over_its_decoded_values_does() {
     assert_same_training_signal(loss_and_grads(&mixed), loss_and_grads(&reference), 1e-4, 0.9999);
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_over_the_mixed_base_trains_and_its_adapter_saves_and_reloads() {
     let fx = fixture("train");
     let overlay = fx.overlay(None);

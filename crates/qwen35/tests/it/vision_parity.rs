@@ -95,12 +95,12 @@ fn run(gpu: Gpu) {
     assert!(table.failures.is_empty(), "vision parity failures: {:#?}", table.failures);
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_dims_vision_tower_matches_the_reference_cpu() {
     run(Gpu::new_cpu(vision_pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_dims_vision_tower_matches_the_reference_default_backend() {
     run(Gpu::new(vision_pipelines()));
 }

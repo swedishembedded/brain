@@ -416,7 +416,7 @@ fn sparse_attention_time_at_a_real_shape() {
     }
 }
 
-gpu_core::card_tests!(
+brain_testutil::card_tests!(
     sparse_attention_computes_the_host_reference,
     a_gated_dit_runs_resident_and_streamed_alike,
     row_chunks_compute_what_one_chunk_computes,

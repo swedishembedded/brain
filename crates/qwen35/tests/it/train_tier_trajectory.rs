@@ -49,7 +49,7 @@ fn train(gpu: &Gpu, init: &std::collections::HashMap<String, Vec<f32>>, precisio
     (curve, weights, m.gemm_path().clone())
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_tensor_core_tier_follows_the_reference_loss_curve() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         eprintln!("train_tier_trajectory: no CUDA device on this box - nothing to run");

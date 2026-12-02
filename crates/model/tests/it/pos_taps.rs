@@ -34,7 +34,7 @@ fn rotate_f64(x: &[f64], cos: &[f64], sin: &[f64], rows: usize, heads: usize, ha
     y
 }
 
-#[test]
+#[brain_testutil::test]
 fn rope2d_pairs_matches_the_reference_and_its_backward_is_the_finite_difference() {
     let g = gpu_core::testgpu::dev(PIPES);
     let kernel = g.kernel_index("rope2d_pairs").expect("rope2d_pairs registered");
@@ -81,7 +81,7 @@ fn rope2d_pairs_matches_the_reference_and_its_backward_is_the_finite_difference(
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn weighted_gather_forward_and_table_gradient_match_reference_and_finite_differences() {
     let g = gpu_core::testgpu::dev(PIPES);
     let mut rng = Lcg::new(random_seed());
@@ -124,7 +124,7 @@ fn weighted_gather_forward_and_table_gradient_match_reference_and_finite_differe
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bilinear_plan_has_the_reference_shape_and_rejects_malformed_grids() {
     // Partition of unity, and the identity when the grid is the table (half-pixel centres land on the rows).
     let plan = bilinear_grid_plan(&[(8, 8)], 8, 1, false).unwrap();
@@ -147,7 +147,7 @@ fn bilinear_plan_has_the_reference_shape_and_rejects_malformed_grids() {
     assert!(bad.transpose(16).unwrap_err().contains("table row 99"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn bilinear_plan_equals_the_reference_interpolation_taps_and_weights() {
     let dir = brain_testutil::testdata_path("golden/inkling2/vision/tiny");
     let Some(src) = brain_testutil::golden::Source::open(&dir, "tools/goldens/inkling2_vision_dump.py tiny") else { return };

@@ -13,7 +13,7 @@ fn skip() -> bool {
     brain_testutil::gpu_tests_skipped()
 }
 
-#[test]
+#[brain_testutil::test]
 fn rope_neox_rotates_the_half_split_pair() {
     if skip() {
         return;
@@ -48,7 +48,7 @@ fn rope_neox_rotates_the_half_split_pair() {
     assert_eq!(&out[0..4], &[0.0, 0.0, 0.0, 0.0]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn rope_neox_is_identity_at_t0() {
     if skip() {
         return;
@@ -67,7 +67,7 @@ fn rope_neox_is_identity_at_t0() {
     let _ = q;
 }
 
-#[test]
+#[brain_testutil::test]
 fn attn_scores_full_is_unscaled_with_additive_mask() {
     if skip() {
         return;
@@ -95,7 +95,7 @@ fn attn_scores_full_is_unscaled_with_additive_mask() {
     assert!((out[3] - (-10.0)).abs() < 1e-6, "{out:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attn_scores_full_is_not_causal() {
     if skip() {
         return;
@@ -115,7 +115,7 @@ fn attn_scores_full_is_not_causal() {
     assert!((out[1] - 1.0).abs() < 1e-6, "upper triangle must be attended: {out:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attn_softmax_full_normalises_over_all_keys() {
     if skip() {
         return;
@@ -135,7 +135,7 @@ fn attn_softmax_full_normalises_over_all_keys() {
     assert!((out[3] - 0.2).abs() < 1e-5, "{out:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn attn_apply_full_weights_values_over_all_keys() {
     if skip() {
         return;
@@ -158,7 +158,7 @@ fn attn_apply_full_weights_values_over_all_keys() {
     assert!((o[3] - 14.0).abs() < 1e-4, "{o:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn full_attention_pipeline_composes_end_to_end() {
     if skip() {
         return;

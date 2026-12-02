@@ -8,13 +8,13 @@
 //! `Gpu::memory_usage`: the device memory a handle holds, from the backend's own accounting. It runs alone in a
 //! child process, so no other test of this binary allocates on the device while it measures.
 
-#[test]
+#[brain_testutil::test]
 fn live_bytes_follow_buffers_and_the_peak_holds_until_reset() {
     brain_testutil::run_alone(module_path!(), "live_bytes_follow_buffers_and_the_peak_holds_until_reset_alone");
 }
 
 /// The child of [`live_bytes_follow_buffers_and_the_peak_holds_until_reset`].
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs alone in a child process of its parent test"]
 fn live_bytes_follow_buffers_and_the_peak_holds_until_reset_alone() {
     let gpu = gpu_core::testgpu::dev(&[]);

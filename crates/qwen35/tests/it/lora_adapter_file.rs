@@ -52,7 +52,7 @@ fn trained_model() -> (Qwen35, Vec<u32>) {
     (m, x)
 }
 
-#[test]
+#[brain_testutil::test]
 fn adapter_file_contains_only_lora_tensors_and_is_far_smaller_than_a_full_checkpoint() {
     if skip() {
         return;
@@ -98,7 +98,7 @@ fn adapter_file_contains_only_lora_tensors_and_is_far_smaller_than_a_full_checkp
     assert_eq!(card.variant_of.as_deref(), Some("Qwen/Qwen3.8-27B"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
     if skip() {
         return;

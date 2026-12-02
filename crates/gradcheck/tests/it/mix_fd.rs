@@ -44,7 +44,7 @@ const fn kernel_set() -> [(&'static str, &'static str); N_KERNELS] {
 /// `edm_mix`'s own documented exactness property: `a=1, b=0` reproduces `x`
 /// bit-for-bit (no rounding from a no-op lerp) - cheap to assert directly,
 /// no finite differences needed.
-#[test]
+#[brain_testutil::test]
 fn a_one_b_zero_reproduces_x_bit_for_bit() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     let tensors: Tensors = std::collections::HashMap::new();
@@ -70,7 +70,7 @@ fn a_one_b_zero_reproduces_x_bit_for_bit() {
 
 /// The gate: a directional central difference of the real recorded forward
 /// against `Trace::backward`'s `Op::Mix` adjoint, on both `x` and `f`.
-#[test]
+#[brain_testutil::test]
 fn op_mix_backward_matches_finite_differences_of_the_real_forward() {
     let gpu = gpu_core::testgpu::dev(&KERNELS);
     let tensors: Tensors = std::collections::HashMap::new();

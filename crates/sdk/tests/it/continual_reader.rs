@@ -57,7 +57,7 @@ fn run_with(dir: &std::path::Path, rows: &[(&str, &str, bool, Option<&str>, usiz
 
 /// The surface reports what the run's own record says, and a reader that
 /// was not there when it ran can check it.
-#[test]
+#[brain_testutil::test]
 fn the_record_surfaces_answer_from_the_ledger_alone() {
     let dir = tmp("facts");
     run_with(
@@ -80,7 +80,7 @@ fn the_record_surfaces_answer_from_the_ledger_alone() {
 
 /// Clause 1 has to be ACTIONABLE, so an unexplained refusal is reported as
 /// the document it refused rather than as a count.
-#[test]
+#[brain_testutil::test]
 fn an_unexplained_refusal_is_reported_as_the_document_it_refused() {
     let dir = tmp("unexplained");
     run_with(&dir, &[("learn/a.txt", "gate", true, None, 0), ("mystery/b.txt", "gate", false, None, 0)]);
@@ -94,7 +94,7 @@ fn an_unexplained_refusal_is_reported_as_the_document_it_refused() {
 
 /// A directory nobody has read into is not a run of zero episodes: saying
 /// so would report a clean record for a run that never happened.
-#[test]
+#[brain_testutil::test]
 fn a_directory_that_is_not_a_run_is_refused_rather_than_reported_as_empty() {
     let dir = tmp("absent");
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -106,7 +106,7 @@ fn a_directory_that_is_not_a_run_is_refused_rather_than_reported_as_empty() {
 /// A run that was stopped and reopened reports the whole run, not the part
 /// after the restart - the record is the run, which is the property the
 /// whole directory design rests on.
-#[test]
+#[brain_testutil::test]
 fn a_reopened_run_reports_every_episode_it_ever_read() {
     let dir = tmp("resumed");
     run_with(&dir, &[("learn/a.txt", "gate", true, None, 16), ("learn/b.txt", "gate", true, None, 16)]);
@@ -139,7 +139,7 @@ fn a_reopened_run_reports_every_episode_it_ever_read() {
 
 /// A reader that is not told a seed runs under a fresh one, and says which: two
 /// readers differ, and the one given is the one used.
-#[test]
+#[brain_testutil::test]
 fn a_reader_without_a_seed_draws_one_and_a_given_seed_is_kept() {
     let dir = tmp("seed-drawn");
     let a = ContinualReader::from_pretrained("fixture").run_dir(&dir).seed_used().expect("seed");
@@ -152,7 +152,7 @@ fn a_reader_without_a_seed_draws_one_and_a_given_seed_is_kept() {
 /// Resuming a run keeps the randomness it was created with: an unseeded reader
 /// pointed at an existing run directory adopts the seed its manifest records,
 /// where a drawn one would make the resumed run a different experiment.
-#[test]
+#[brain_testutil::test]
 fn a_reader_reopening_a_run_without_a_seed_adopts_the_recorded_one() {
     let dir = tmp("seed-resumed");
     // seed: the manifest is written with a known seed so the adoption is checkable.

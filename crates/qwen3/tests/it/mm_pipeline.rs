@@ -71,7 +71,7 @@ fn worst(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0.0f32, |m, (x, y)| m.max((x - y).abs() / scale))
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_stages_agree_with_one_through_the_image_and_head_seams() {
     if gpu_disabled() {
         return;

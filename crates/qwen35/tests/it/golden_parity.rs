@@ -71,12 +71,12 @@ fn run(gpu: Gpu) {
     assert!(table.failures.is_empty(), "parity failures: {:#?}", table.failures);
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_text_logits_match_the_reference_cpu() {
     run(Gpu::new_cpu(pipelines()));
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_text_logits_match_the_reference_default_backend() {
     run(Gpu::new(pipelines()));
 }

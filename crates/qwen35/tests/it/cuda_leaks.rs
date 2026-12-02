@@ -143,7 +143,7 @@ fn model_lifetime(gpu: &Gpu) {
     drop(m);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_synthetic_decoder_returns_everything_while_its_device_handle_lives_on() {
     let Ok(gpu) = Gpu::try_new_cuda(pipelines()) else {
         brain_testutil::skip_unavailable("no usable CUDA backend");
@@ -173,7 +173,7 @@ fn a_synthetic_decoder_returns_everything_while_its_device_handle_lives_on() {
 /// consulted here: at this size it is dwarfed by what another process on a
 /// shared card allocates between two readings, and the exact counters are the
 /// stronger claim.
-#[test]
+#[brain_testutil::test]
 fn a_paged_engine_in_every_kv_tier_returns_every_device_object_it_took() {
     use model::kv_tier::KvTier;
     use model::paged::BlockTable;
@@ -215,7 +215,7 @@ fn device_bytes(tallies: &[LiveTally]) -> u64 {
 /// The whole serving path on the real checkpoint: plan, load, prefill, decode,
 /// drop - twice, so a second load on a card that did not get its memory back
 /// would also run out.
-#[test]
+#[brain_testutil::test]
 fn dropping_a_real_gguf_instance_returns_all_device_memory() {
     use qwen35::int8_gguf_resident::Qwen35GgufResident;
     use residency::multi::MultiDeviceResidentModel;
@@ -267,7 +267,7 @@ fn dropping_a_real_gguf_instance_returns_all_device_memory() {
 /// planes' packed words, row scales and append ceilings, and the fused decode's
 /// per-layer partial-state scratch, all returned - exactly, by the instance's
 /// own tallies.
-#[test]
+#[brain_testutil::test]
 fn dropping_a_real_gguf_instance_with_a_compact_kv_cache_returns_every_device_object() {
     use model::kv_tier::KvTier;
     use qwen35::int8_gguf_resident::Qwen35GgufResident;

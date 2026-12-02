@@ -65,7 +65,7 @@ fn run(seed: u64, chunk: u32, spans: &[(u32, u32)], rows: u32) -> Vec<f32> {
     g.read(&ctx, rows as usize * 64)
 }
 
-#[test]
+#[brain_testutil::test]
 fn global_span_chunk_invariant() {
     let rows = 69u32; // 3 x 23, like a tiny multi-frame trunk
     let spans = [(0u32, rows)];
@@ -84,7 +84,7 @@ fn global_span_chunk_invariant() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn frame_spans_match_reference() {
     // 3 per-frame spans == running each frame's rows through a single span.
     let td = 23u32;
