@@ -16,28 +16,38 @@
 //! activation quant in front of each fp8/fp4 GEMM, FQ8 of the window KV and of `o`, FQ4 of the indexer's queries and
 //! keys and of the compressed KV, and the `w2` input of every expert after its routing weight (`q(w * h)`).
 //!
-//! Phase 1 executes on the host between operations (activations are host vectors; the router, experts and the Engram
-//! gate run as device steps on the given `Gpu`, which may be the CPU backend): it is the parity-gated assembly, not
-//! the served path. A device-resident graph with the same wiring is the next step.
+//! Device-resident: the residual stream, every intermediate and the per-sequence state (window rings, compressor
+//! carries, compressed KV, index keys) live on the given `Gpu` (which may be the CPU backend); a layer's steps are
+//! recorded and submitted together. The host only prepares what depends on token ids alone (embedding rows, Engram
+//! hashes and their table rows, window index lists, positions) and reads two things per layer and call: the router's
+//! gate (which routed experts to decode and bind) and, at the end, the last row's logits. Stage taps, when asked for,
+//! read their buffers (a debugging and parity path; without a tap nothing else is read).
+//!
+//! Weights stream: a layer's dense parameters are decoded from the checkpoint (`Weights::take_many`, in parallel) and
+//! uploaded when the layer runs, then dropped unless [`Model::set_resident_budget`] leaves room to keep them on the
+//! device; routed experts are decoded and uploaded when the router selects them, in batches, and dropped after. All
+//! device weights are f32: the device fp8 GEMMs (`Gpu::fp8_linear_step`) take bf16 or e4m3-group-128 activations,
+//! which the reference's fp32 activations are not.
 //!
 //! One prefill chunk from position 0, then single-token decode steps: the reference supports nothing else (its
 //! compressor, indexer and window decode branches assume one token).
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use gpu_core::{DeviceBuffer, Gpu};
-use model::act_quant::FakeQuant;
+use gpu_core::{f, DeviceBuffer, Gpu, Step};
+use model::act_quant::{fake_quant_step, FakeQuant};
 use model::engram::{engram_gate_fwd, EngramGateShape, EngramIds, NgramHashLayout, NgramHistory};
 use model::glu::{expert_fwd_glu_weight_first, GatedAct, GluIds, GluLayout, GluScratch, GluSpec, GluWeights};
-use model::grouped_oproj::{grouped_oproj_host, OprojShape};
-use model::hostmath::{linear_rows, rmsnorm_rows};
+use model::grouped_oproj::{grouped_oproj_steps, OprojScratch, OprojShape};
 use model::index_share::{CandidateRole, LayerRoles, Producer, SharedState, Slot};
-use model::kv_compress::{compressed_len, compressed_positions, CompressorState};
-use model::lightning_index::{host as lix, CandidateBlocks, IndexerShape, Span};
-use model::mhc::{host as mhc, MhcShape};
+use model::kv_compress::{compressed_len, gated_pool_step};
+use model::lightning_index::{self as lix, CandidateBlocks, IndexIds, IndexerShape, Span};
+use model::mhc::{self, MhcIds, MhcShape, MixerWeights, PreGains};
 use model::moe::{router_fwd_biased, shared_expert_fwd_glu, MoeIds, MoeShape, RouterBias, RouterKind, SharedExpertIds, SharedExpertScratch};
-use model::rope_table::{inv_freq_table, PairWindow, RopeTable};
-use model::sparse_attn_sink::{sparse_attn_sink_host, window_indices, Numerics as AttnNumerics, SparseShape};
+use model::rope_table::{inv_freq_table, rope_pairs_at_step, DeviceRope, PairWindow};
+use model::sparse_attn_sink::{sparse_attn_sink_step, window_indices, Numerics as AttnNumerics, SparseShape};
 
 use crate::config::Deepseek41Config;
 use crate::weights::Weights;
@@ -61,6 +71,22 @@ pub const KERNELS: &[(&str, &str)] = &[
     ("engram_gate_bwd_rows", kernels::ENGRAM_GATE_BWD_ROWS),
     ("engram_gate_bwd_cols", kernels::ENGRAM_GATE_BWD_COLS),
     model::act_quant::KERNELS[0],
+    ("rmsnorm", kernels::RMSNORM),
+    ("copy_cols", kernels::COPY_COLS),
+    ("axpy", kernels::AXPY),
+    ("bmm", kernels::BMM),
+    ("mhc_mixes", kernels::MHC_MIXES),
+    ("mhc_maps", kernels::MHC_MAPS),
+    ("mhc_pre", kernels::MHC_PRE),
+    ("mhc_post", kernels::MHC_POST),
+    ("rope_pairs_at", kernels::ROPE_PAIRS_AT),
+    ("sparse_attn_sink", kernels::SPARSE_ATTN_SINK),
+    ("gated_pool", kernels::GATED_POOL),
+    ("lightning_index_scores", kernels::LIGHTNING_INDEX_SCORES),
+    ("index_candidate_blocks", kernels::INDEX_CANDIDATE_BLOCKS),
+    ("index_mask_fill", kernels::INDEX_MASK_FILL),
+    ("index_topk_select", kernels::INDEX_TOPK_SELECT),
+    ("index_topk_list", kernels::INDEX_TOPK_LIST),
 ];
 
 /// Which numerics the forward reproduces.
@@ -75,31 +101,49 @@ pub enum Numerics {
 /// A stage tap: `(name, values)`, named as the reference goldens (`layers.<l>.attn.wq_a.out`, `norm.out`, ...).
 pub type Tap<'a> = &'a mut dyn FnMut(&str, &[f32]);
 
-struct Dev<'g> {
-    g: &'g Gpu,
+/// Kernel indices on the model's `Gpu`.
+struct Kern {
     matmul: usize,
     add_inplace: usize,
+    rmsnorm: usize,
+    copy_cols: usize,
+    axpy: usize,
+    rope: usize,
+    attn: usize,
+    pool: usize,
     moe: MoeIds,
     glu: GluIds,
     shared: SharedExpertIds,
     engram: EngramIds,
-    bufs: HashMap<String, DeviceBuffer>,
+    mhc: MhcIds,
+    index: IndexIds,
 }
 
-impl Dev<'_> {
-    fn buf(&self, name: &str) -> &DeviceBuffer {
+/// One layer's dense weights on the device, by parameter name (plus the derived `gate.bias_sets` and
+/// `engram.gate_w`).
+struct LayerWeights {
+    bufs: HashMap<String, DeviceBuffer>,
+    bytes: u64,
+}
+
+impl LayerWeights {
+    fn w(&self, name: &str) -> &DeviceBuffer {
         self.bufs.get(name).unwrap_or_else(|| panic!("device weight {name} not uploaded"))
     }
 }
 
-/// Per-sequence state: the position, each layer's window ring, the compressors' carried groups, the compressed KV and
-/// index keys of their source layers, and the Engram n-gram history.
+/// Per-sequence state, on the device: each layer's window ring, the compressors' carried partial groups, the
+/// compressed KV and index keys of their source layers (with their row counts), the RoPE tables for the positions the
+/// cache holds, and (on the host) the Engram n-gram history.
 pub struct Cache {
     pos: usize,
-    ring: Vec<Vec<f32>>,
-    compressor: Vec<Option<CompressorState>>,
-    ckv: Vec<Vec<f32>>,
-    ikeys: Vec<Vec<f32>>,
+    capacity: usize,
+    ring: Vec<DeviceBuffer>,
+    carry: Vec<Option<(DeviceBuffer, DeviceBuffer)>>,
+    ckv: Vec<Option<DeviceBuffer>>,
+    ikeys: Vec<Option<DeviceBuffer>>,
+    rows: Vec<usize>,
+    rope: Vec<DeviceRope>,
     ngram: NgramHistory,
 }
 
@@ -108,6 +152,11 @@ impl Cache {
     pub fn pos(&self) -> usize {
         self.pos
     }
+
+    /// Positions the cache can hold.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
 }
 
 /// The assembled text model.
@@ -115,10 +164,12 @@ pub struct Model<'g> {
     pub cfg: Deepseek41Config,
     pub w: Weights,
     numerics: Numerics,
-    dev: Dev<'g>,
+    g: &'g Gpu,
+    k: Kern,
     roles: LayerRoles,
-    inv: Vec<Vec<f32>>,
-    tables: Vec<RopeTable>,
+    /// The distinct RoPE frequency sets, and which one each layer rotates with.
+    invs: Vec<Vec<f32>>,
+    rope_of: Vec<usize>,
     hc: MhcShape,
     eps: f32,
     layout: Option<NgramHashLayout>,
@@ -128,25 +179,156 @@ pub struct Model<'g> {
     max_pos: usize,
     /// Blocks run: the first `layers` of the configuration.
     layers: usize,
+    head: DeviceBuffer,
+    norm: DeviceBuffer,
+    /// Layers whose dense weights stay on the device between calls, within `budget` bytes.
+    resident: RefCell<HashMap<usize, Rc<LayerWeights>>>,
+    budget: Cell<u64>,
+    threads: usize,
 }
 
 /// Integer ids tapped exactly as two f32 halves, `<name>.hi` = `v >> 24` and `<name>.lo` = `v & 0xffffff` (the
 /// release's Engram row ids are past f32's exact integers; the real-weight goldens store them so).
-fn tap_split(tap: Tap, name: &str, ids: &[i64]) {
-    tap(&format!("{name}.hi"), &ids.iter().map(|&v| (v >> 24) as f32).collect::<Vec<_>>());
-    tap(&format!("{name}.lo"), &ids.iter().map(|&v| (v & 0xff_ffff) as f32).collect::<Vec<_>>());
+fn tap_split(run: &mut Run, name: &str, ids: &[i64]) {
+    run.host(&format!("{name}.hi"), &ids.iter().map(|&v| (v >> 24) as f32).collect::<Vec<_>>());
+    run.host(&format!("{name}.lo"), &ids.iter().map(|&v| (v & 0xff_ffff) as f32).collect::<Vec<_>>());
 }
 
-fn fq(x: &[f32], k: usize, q: FakeQuant) -> Vec<f32> {
-    q.host(x, k)
+/// Tap the `[s, hc]` collapse gains `pre` (a mixer's maps hold them in the first `hc` of each `mix` row).
+fn tap_pre(run: &mut Run, name: &str, pre: &Pre, s: usize, hc: usize, mix: usize) {
+    match pre {
+        Pre::Plain(b) => run.tap(name, b, s * hc),
+        Pre::Maps(b) => run.tap_with(name, b, 0, s * mix, |v| (0..s).flat_map(|r| v[r * mix..r * mix + hc].to_vec()).collect()),
+    }
+}
+
+/// `i32` values as the f32 words a device buffer holds them in.
+fn i32_words(v: &[i32]) -> Vec<f32> {
+    v.iter().map(|&x| f32::from_bits(x as u32)).collect()
+}
+
+/// One call's recorder: the steps not yet submitted and the tap, which (when present) flushes and reads.
+struct Run<'a, 't> {
+    g: &'a Gpu,
+    k: &'a Kern,
+    steps: Vec<Step>,
+    tap: Option<Tap<'t>>,
+}
+
+impl Run<'_, '_> {
+    fn push(&mut self, s: Step) {
+        self.steps.push(s);
+    }
+
+    fn flush(&mut self) {
+        if !self.steps.is_empty() {
+            self.g.submit(&[], &self.steps);
+            self.steps.clear();
+        }
+    }
+
+    /// Words `off .. off + n` of `buf`, after everything recorded has run.
+    fn read_at(&mut self, buf: &DeviceBuffer, off: usize, n: usize) -> Vec<f32> {
+        self.flush();
+        let mut v = vec![0f32; n];
+        if n > 0 {
+            self.g.read_into(buf, off as u64, &mut v);
+        }
+        v
+    }
+
+    fn host(&mut self, name: &str, v: &[f32]) {
+        if let Some(t) = self.tap.as_mut() {
+            t(name, v);
+        }
+    }
+
+    /// Tap the first `n` words of `buf`.
+    fn tap(&mut self, name: &str, buf: &DeviceBuffer, n: usize) {
+        self.tap_with(name, buf, 0, n, |v| v);
+    }
+
+    /// Tap words `off .. off + n` of `buf`, transformed on the host.
+    fn tap_with(&mut self, name: &str, buf: &DeviceBuffer, off: usize, n: usize, f: impl FnOnce(Vec<f32>) -> Vec<f32>) {
+        if self.tap.is_some() {
+            let v = f(self.read_at(buf, off, n));
+            self.host(name, &v);
+        }
+    }
+
+    /// Tap `n` i32 words of `buf` as their values.
+    fn tap_i32(&mut self, name: &str, buf: &DeviceBuffer, n: usize) {
+        self.tap_with(name, buf, 0, n, |v| v.iter().map(|x| x.to_bits() as i32 as f32).collect());
+    }
+
+    /// `x [m, k] W[n, k]^T` into a new `[m, n]` buffer.
+    fn linear(&mut self, x: &DeviceBuffer, w: &DeviceBuffer, m: usize, k: usize, n: usize) -> DeviceBuffer {
+        let out = self.g.storage((m * n) as u64);
+        self.push(self.g.step(self.k.matmul, &[x, w, &out], &[m as u32, k as u32, n as u32], (m * n) as u32));
+        out
+    }
+
+    fn rms(&mut self, x: &DeviceBuffer, w: &DeviceBuffer, rows: usize, d: usize, eps: f32) -> DeviceBuffer {
+        let out = self.g.storage((rows * d) as u64);
+        let (kind, grid) = model::block::rms_variant(self.g, self.k.rmsnorm, None, rows as u32, d as u32);
+        self.push(self.g.dispatch(kind, &[x, w, &out], &[d as u32, rows as u32, f(eps)], grid));
+        out
+    }
+
+    fn fq(&mut self, x: &DeviceBuffer, rows: usize, k: usize, q: FakeQuant) -> Result<DeviceBuffer, String> {
+        let out = self.g.storage((rows * k) as u64);
+        self.push(fake_quant_step(self.g, q, x, &out, rows as u32, k as u32)?);
+        Ok(out)
+    }
+
+    /// `fq(x)` when a quantizer is given, else `x` itself.
+    fn maybe_fq(&mut self, x: &DeviceBuffer, rows: usize, k: usize, q: Option<FakeQuant>) -> Result<DeviceBuffer, String> {
+        match q {
+            Some(q) => self.fq(x, rows, k, q),
+            None => Ok(x.clone()),
+        }
+    }
+
+    /// Rows `src_row ..` of `src` into rows `dst_row ..` of `dst` (both `width` wide), `rows` of them.
+    fn copy_rows(&mut self, src: &DeviceBuffer, src_row: usize, dst: &DeviceBuffer, dst_row: usize, rows: usize, width: usize) {
+        if rows == 0 {
+            return;
+        }
+        let w = width as u32;
+        let p = [rows as u32, w, w, (src_row * width) as u32, w, (dst_row * width) as u32];
+        self.push(self.g.step(self.k.copy_cols, &[src, dst], &p, (rows * width) as u32));
+    }
+
+    fn upload(&self, name: &str, v: &[f32]) -> DeviceBuffer {
+        self.g.storage_init(name, v)
+    }
+
+    fn positions(&self, pos: &[u32]) -> DeviceBuffer {
+        model::routing::upload_experts(self.g, pos)
+    }
+}
+
+/// The `[rows, hc]` gains a collapse reads: the first block's identity, or the previous FFN mixer's maps.
+enum Pre {
+    Plain(DeviceBuffer),
+    Maps(DeviceBuffer),
+}
+
+impl Pre {
+    fn gains<'b>(&'b self, sh: &MhcShape) -> PreGains<'b> {
+        match self {
+            Pre::Plain(b) => PreGains::plain(sh, b),
+            Pre::Maps(b) => PreGains::maps(sh, b),
+        }
+    }
 }
 
 impl<'g> Model<'g> {
     /// Wire the model over a checkpoint. `token_class` is the Engram compressed vocabulary
     /// (`data::engram_vocab::compressed_vocab(tokenizer.json).map`). `layers` is how many blocks run: all of them
     /// (`cfg.n_layers`), or the first few, whose output then goes through the final collapse, norm and head (a
-    /// truncated stack: the layers are exactly the release's, roles and sources by layer id). Only what those layers
-    /// use is decoded and uploaded; routed experts are decoded and uploaded when the router selects them.
+    /// truncated stack: the layers are exactly the release's, roles and sources by layer id). Only the final norm and
+    /// head are uploaded here; each layer's weights are decoded and uploaded when it runs (module doc).
     pub fn new(g: &'g Gpu, cfg: Deepseek41Config, w: Weights, token_class: Vec<u32>, numerics: Numerics, layers: usize) -> Result<Model<'g>, String> {
         let t = &cfg.raw.text_config;
         if layers == 0 || layers > cfg.n_layers as usize {
@@ -165,16 +347,15 @@ impl<'g> Model<'g> {
             attention_factor: None,
         };
         let max_pos = t.max_position_embeddings as usize;
-        let inv: Vec<Vec<f32>> = (0..n)
-            .map(|l| {
-                if cfg.compress_ratios[l] > 0 {
-                    model::yarn::scaled_inv_freq(rd, t.compress_rope_theta as f32, &yarn).0
-                } else {
-                    model::rope_scaling::base_inv_freq(rd, t.rope_theta as f32)
-                }
-            })
-            .collect();
-        let tables = inv.iter().map(|f| inv_freq_table(f, max_pos)).collect();
+        let (mut invs, mut rope_of): (Vec<Vec<f32>>, Vec<usize>) = (Vec::new(), Vec::new());
+        for &ratio in &cfg.compress_ratios[..n] {
+            let inv = if ratio > 0 { model::yarn::scaled_inv_freq(rd, t.compress_rope_theta as f32, &yarn).0 } else { model::rope_scaling::base_inv_freq(rd, t.rope_theta as f32) };
+            let i = invs.iter().position(|v| *v == inv).unwrap_or_else(|| {
+                invs.push(inv);
+                invs.len() - 1
+            });
+            rope_of.push(i);
+        }
         let hc = MhcShape { hc: cfg.hc, d: cfg.dim, sinkhorn_iters: t.hc_sinkhorn_iters, hc_eps: t.hc_eps as f32, norm_eps: t.rms_norm_eps as f32 };
         let layout = if cfg.engram.is_empty() {
             None
@@ -188,370 +369,579 @@ impl<'g> Model<'g> {
             let pad = i64::from(token_class[t.engram_pad_token_id as usize]);
             Some(NgramHashLayout::new(cfg.engram_max_ngram as usize, cfg.engram_heads as usize, pad, &mult, &primes)?)
         };
-        let k = |name: &str| g.kernel_index(name).ok_or_else(|| format!("kernel {name} not registered (deepseek41::forward::KERNELS)"));
-        let mut dev = Dev {
-            g,
-            matmul: k("matmul")?,
-            add_inplace: k("add_inplace")?,
-            moe: MoeIds { router_gate: k("router_gate_sigmoid")?, linear_gated: k("moe_linear_gated")?, silu_mul: k("silu_mul")?, scale_add: k("scale_add")? },
-            glu: GluIds { act: k("glu_act")?, act_bwd: k("glu_act_bwd")? },
-            shared: SharedExpertIds { matmul: k("matmul")?, silu_mul: k("silu_mul")?, sigmoid: k("sigmoid")?, scale_row: k("scale_row")?, add2: k("add2")? },
+        let ki = |name: &str| g.kernel_index(name).ok_or_else(|| format!("kernel {name} not registered (deepseek41::forward::KERNELS)"));
+        let none = usize::MAX; // backward pipelines: never dispatched here
+        let k = Kern {
+            matmul: ki("matmul")?,
+            add_inplace: ki("add_inplace")?,
+            rmsnorm: ki("rmsnorm")?,
+            copy_cols: ki("copy_cols")?,
+            axpy: ki("axpy")?,
+            rope: ki("rope_pairs_at")?,
+            attn: ki("sparse_attn_sink")?,
+            pool: ki("gated_pool")?,
+            moe: MoeIds { router_gate: ki("router_gate_sigmoid")?, linear_gated: ki("moe_linear_gated")?, silu_mul: ki("silu_mul")?, scale_add: ki("scale_add")? },
+            glu: GluIds { act: ki("glu_act")?, act_bwd: ki("glu_act_bwd")? },
+            shared: SharedExpertIds { matmul: ki("matmul")?, silu_mul: ki("silu_mul")?, sigmoid: ki("sigmoid")?, scale_row: ki("scale_row")?, add2: ki("add2")? },
             engram: EngramIds::by_name(g)?,
-            bufs: HashMap::new(),
+            mhc: MhcIds {
+                mixes: ki("mhc_mixes")?,
+                maps: ki("mhc_maps")?,
+                pre: ki("mhc_pre")?,
+                post: ki("mhc_post")?,
+                maps_bwd: none,
+                param_grad: none,
+                mixes_bwd_x: none,
+                mixes_bwd_w: none,
+                pre_bwd: none,
+                post_bwd_x: none,
+                post_bwd_maps: none,
+            },
+            index: IndexIds::resolve(g).ok_or("lightning index kernels not registered (deepseek41::forward::KERNELS)")?,
         };
-        for l in 0..n {
-            let f = |s: &str| format!("layers.{l}.ffn.{s}");
-            for name in [f("gate.weight"), f("shared_experts.w1.weight"), f("shared_experts.w2.weight"), f("shared_experts.w3.weight")] {
-                dev.bufs.insert(name.clone(), g.storage_init(&name, w.get(&name)?));
-            }
-            let mut bias = w.get(&f("gate.bias"))?.to_vec();
-            bias.extend_from_slice(w.get(&f("gate.bias_vl"))?);
-            dev.bufs.insert(f("gate.bias_sets"), g.storage_init("bias", &bias));
-            if cfg.engram_table(l as u32).is_some() {
-                let e = |s: &str| w.get(&format!("layers.{l}.engram.{s}"));
-                let gw: Vec<f32> = e("q_weight")?.iter().zip(e("k_weight")?).map(|(a, b)| a * b).collect();
-                dev.bufs.insert(format!("layers.{l}.engram.gate_w"), g.storage_init("gate_w", &gw));
-            }
-        }
+        let head = g.storage_init("head.weight", &w.take("head.weight")?);
+        let norm = g.storage_init("norm.weight", &w.take("norm.weight")?);
         let cand = CandidateBlocks { block_size: t.candidate_block_size, topk_blocks: t.candidate_topk_blocks };
-        Ok(Model { max_pos, eps: t.rms_norm_eps as f32, image_token: cfg.raw.image_token_id, cfg, w, numerics, dev, roles, inv, tables, hc, layout, token_class, cand, layers })
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+        Ok(Model {
+            max_pos,
+            eps: t.rms_norm_eps as f32,
+            image_token: cfg.raw.image_token_id,
+            cfg,
+            w,
+            numerics,
+            g,
+            k,
+            roles,
+            invs,
+            rope_of,
+            hc,
+            layout,
+            token_class,
+            cand,
+            layers,
+            head,
+            norm,
+            resident: RefCell::new(HashMap::new()),
+            budget: Cell::new(0),
+            threads,
+        })
     }
 
-    /// An empty sequence.
-    pub fn cache(&self) -> Cache {
+    /// Keep layers' dense weights on the device between calls, up to `bytes` of them (first come, first kept); 0
+    /// (the default) streams every layer on every call. Routed experts always stream.
+    pub fn set_resident_budget(&self, bytes: u64) {
+        self.budget.set(bytes);
+        let mut r = self.resident.borrow_mut();
+        let mut used = 0;
+        r.retain(|_, lw| {
+            used += lw.bytes;
+            used <= bytes
+        });
+    }
+
+    /// Bytes of layer weights currently kept on the device.
+    pub fn resident_bytes(&self) -> u64 {
+        self.resident.borrow().values().map(|l| l.bytes).sum()
+    }
+
+    /// An empty sequence of at most `capacity` positions.
+    pub fn cache(&self, capacity: usize) -> Cache {
+        let g = self.g;
         let n = self.layers;
-        let (hd, win) = (self.cfg.head_dim as usize, self.cfg.window as usize);
-        Cache {
+        let c = &self.cfg;
+        let (hd, ihd, win) = (c.head_dim as usize, c.index_head_dim as usize, c.window as usize);
+        let capacity = capacity.clamp(1, self.max_pos);
+        let zeros = |words: usize| g.storage_init("cache", &vec![0f32; words.max(1)]);
+        let mut cache = Cache {
             pos: 0,
-            ring: vec![vec![0.0; win * hd]; n],
-            compressor: (0..n).map(|l| (self.roles.layer(l).kv == Producer::Own && self.cfg.compress_ratios[l] > 1).then(|| CompressorState::new(self.cfg.compress_ratios[l] as usize, hd))).collect(),
-            ckv: vec![Vec::new(); n],
-            ikeys: vec![Vec::new(); n],
+            capacity,
+            ring: (0..n).map(|_| zeros(win * hd)).collect(),
+            carry: Vec::new(),
+            ckv: Vec::new(),
+            ikeys: Vec::new(),
+            rows: vec![0; n],
+            rope: self.invs.iter().map(|inv| DeviceRope::upload(g, &inv_freq_table(inv, capacity))).collect(),
             ngram: NgramHistory::new(),
+        };
+        for (l, &ratio) in c.compress_ratios[..n].iter().enumerate() {
+            let role = self.roles.layer(l);
+            let ratio = ratio as usize;
+            let own = role.kv == Producer::Own;
+            cache.carry.push((own && ratio > 1).then(|| (zeros(ratio * hd), zeros(ratio * hd))));
+            let rows = capacity.checked_div(ratio).map_or(0, |v| v + 1);
+            cache.ckv.push(own.then(|| zeros(rows * hd)));
+            cache.ikeys.push((role.index_keys == Producer::Own).then(|| zeros(rows * ihd)));
         }
+        cache
     }
 
     fn quant(&self) -> Option<FakeQuant> {
         (self.numerics == Numerics::Quant).then_some(FakeQuant::DEEPSEEK_E4M3)
     }
 
-    /// The input of an fp8/fp4 GEMM: quantized 1x32 e4m3 in [`Numerics::Quant`].
-    fn act(&self, x: &[f32], k: usize) -> Vec<f32> {
-        match self.quant() {
-            Some(q) => fq(x, k, q),
-            None => x.to_vec(),
+    /// Layer `l`'s dense weights on the device: the kept copy, or decoded and uploaded now.
+    fn layer_weights(&self, l: usize) -> Result<Rc<LayerWeights>, String> {
+        if let Some(lw) = self.resident.borrow().get(&l) {
+            return Ok(lw.clone());
         }
-    }
-
-    fn wt(&self, name: &str) -> &[f32] {
-        self.w.get(name).unwrap_or_else(|e| panic!("{e}"))
+        let pre = format!("layers.{l}.");
+        let names: Vec<String> = self.w.names().filter(|n| n.starts_with(&pre) && !n.contains(".ffn.experts.") && !n.contains(".engram.embed.")).cloned().collect();
+        let vals = self.w.take_many(&names, self.threads)?;
+        let mut bufs = HashMap::new();
+        let mut bytes = 0u64;
+        let mut put = |name: String, v: &[f32]| {
+            bytes += v.len() as u64 * 4;
+            bufs.insert(name.clone(), self.g.storage_init(&name, v));
+        };
+        let by: HashMap<&str, &Vec<f32>> = names.iter().map(String::as_str).zip(&vals).collect();
+        let f = |s: &str| format!("layers.{l}.ffn.{s}");
+        let mut bias = by.get(f("gate.bias").as_str()).ok_or_else(|| format!("{}: missing", f("gate.bias")))?.to_vec();
+        bias.extend_from_slice(by.get(f("gate.bias_vl").as_str()).ok_or_else(|| format!("{}: missing", f("gate.bias_vl")))?);
+        put(f("gate.bias_sets"), &bias);
+        if self.cfg.engram_table(l as u32).is_some() {
+            let e = |s: &str| by.get(format!("layers.{l}.engram.{s}").as_str()).copied().ok_or_else(|| format!("layer {l}: engram.{s} missing"));
+            let gw: Vec<f32> = e("q_weight")?.iter().zip(e("k_weight")?).map(|(a, b)| a * b).collect();
+            put(format!("layers.{l}.engram.gate_w"), &gw);
+        }
+        for (name, v) in names.into_iter().zip(&vals) {
+            put(name, v);
+        }
+        let lw = Rc::new(LayerWeights { bufs, bytes });
+        if self.resident_bytes() + lw.bytes <= self.budget.get() {
+            self.resident.borrow_mut().insert(l, lw.clone());
+        }
+        Ok(lw)
     }
 
     /// Run `tokens` (the whole prompt at position 0, or one token after it) and return the last position's logits.
-    /// Text only: no image spans (`token_types` all text).
-    pub fn forward(&self, cache: &mut Cache, tokens: &[u32], tap: Tap) -> Result<Vec<f32>, String> {
+    /// Text only: no image spans (`token_types` all text). With a `tap`, every stage's output is read and handed to it
+    /// (named as the reference's goldens); without one only the routing gates and the logits are read.
+    pub fn forward(&self, cache: &mut Cache, tokens: &[u32], tap: Option<Tap>) -> Result<Vec<f32>, String> {
         let s = tokens.len();
         let start = cache.pos;
         if s == 0 || (start > 0 && s != 1) {
             return Err(format!("forward: {s} tokens at position {start}; the reference runs one prefill chunk from 0, then one token per step"));
         }
-        if start + s > self.max_pos {
-            return Err(format!("forward: position {} is past max_position_embeddings", start + s));
+        if start + s > cache.capacity {
+            return Err(format!("forward: position {} is past the cache's {} positions", start + s, cache.capacity));
         }
         if let Some(&t) = tokens.iter().find(|&&t| t >= self.cfg.vocab || t == self.image_token) {
             return Err(format!("forward: token {t} is out of range or an image token (no vision input in the text forward)"));
         }
+        let g = self.g;
+        let mut run = Run { g, k: &self.k, steps: Vec::new(), tap };
         let (d, hc) = (self.cfg.dim as usize, self.cfg.hc as usize);
-        let embed = self.wt("embed.weight");
+        let mix = self.hc.mix() as usize;
+        let embed = self.w.get("embed.weight")?;
         let h: Vec<f32> = tokens.iter().flat_map(|&t| embed[t as usize * d..(t as usize + 1) * d].iter().copied()).collect();
-        tap("embed.out", &h);
+        run.host("embed.out", &h);
         let hash = match &self.layout {
             Some(layout) => {
                 let cids: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(self.token_class[t as usize]))).collect();
                 let ids = cache.ngram.hash(layout, &cids);
-                tap("engram_hash.out", &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
-                tap_split(tap, "engram_hash.out", &ids);
+                run.host("engram_hash.out", &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
+                tap_split(&mut run, "engram_hash.out", &ids);
                 ids
             }
             None => Vec::new(),
         };
-        let mut x: Vec<f32> = h.chunks(d).flat_map(|r| std::iter::repeat_n(r, hc).flatten().copied()).collect();
-        let mut pre = mhc::identity_pre(&self.hc, s);
-        let mut shared_topk: SharedState<Vec<i32>> = SharedState::default();
-        let mut shared_cand: SharedState<Vec<bool>> = SharedState::default();
+        let x0: Vec<f32> = h.chunks(d).flat_map(|r| std::iter::repeat_n(r, hc).flatten().copied()).collect();
+        let mut x = run.upload("x", &x0);
+        let mut pre = Pre::Plain(run.upload("pre", &mhc::host::identity_pre(&self.hc, s)));
+        let pos: Vec<u32> = (start..start + s).map(|v| v as u32).collect();
+        let pos_buf = run.positions(&pos);
+        let mut shared_topk: SharedState<(Option<DeviceBuffer>, usize)> = SharedState::default();
+        let mut shared_cand: SharedState<Option<DeviceBuffer>> = SharedState::default();
         for l in 0..self.layers {
-            if let Some(ei) = self.cfg.engram.iter().position(|e| e.layer as usize == l) {
-                x = self.engram(l, ei, &x, &hash, s, tap)?;
-            }
+            let lw = self.layer_weights(l)?;
             let p = |what: &str| format!("layers.{l}.{what}");
-            tap(&p("in.x"), &x);
-            tap(&p("in.pre_mix"), &pre);
+            if let Some(ei) = self.cfg.engram.iter().position(|e| e.layer as usize == l) {
+                x = self.engram(&mut run, &lw, l, ei, &x, &hash, s)?;
+            }
+            run.tap(&p("in.x"), &x, s * hc * d);
+            tap_pre(&mut run, &p("in.pre_mix"), &pre, s, hc, mix);
             // attention sublayer
-            let (_, amaps) = self.mixer(l, "attn", &x, s, tap);
-            let u = mhc::pre(&self.hc, &x, &pre, hc, 0, s);
-            tap(&p("hc_pre_attn"), &u);
-            let a = rmsnorm_rows(&u, self.wt(&p("attn_norm.weight")), s, d, self.eps);
-            tap(&p("attn_norm.out"), &a);
-            let f = self.attention(l, cache, &a, s, start, &mut shared_topk, &mut shared_cand, tap)?;
-            let y = mhc::post(&self.hc, &f, &x, &amaps, s);
-            tap(&p("hc_post_attn"), &y);
+            let amaps = self.mixer(&mut run, &lw, l, "attn", &x, s);
+            let u = g.storage((s * d) as u64);
+            run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &x, pre.gains(&self.hc), &u));
+            run.tap(&p("hc_pre_attn"), &u, s * d);
+            let a = run.rms(&u, lw.w(&p("attn_norm.weight")), s, d, self.eps);
+            run.tap(&p("attn_norm.out"), &a, s * d);
+            let fo = self.attention(&mut run, &lw, l, cache, &a, s, start, &pos_buf, &mut shared_topk, &mut shared_cand)?;
+            let y = g.storage((s * hc * d) as u64);
+            run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &x, &amaps, &y));
+            run.tap(&p("hc_post_attn"), &y, s * hc * d);
             // FFN sublayer: its collapse reads the attention mixer's gains (the lag)
-            let (_, fmaps) = self.mixer(l, "ffn", &y, s, tap);
-            let u = mhc::pre(&self.hc, &y, &amaps, self.hc.mix() as usize, 0, s);
-            tap(&p("hc_pre_ffn"), &u);
-            let a = rmsnorm_rows(&u, self.wt(&p("ffn_norm.weight")), s, d, self.eps);
-            tap(&p("ffn_norm.out"), &a);
-            let f = self.moe(l, &a, s, tap);
-            x = mhc::post(&self.hc, &f, &y, &fmaps, s);
-            let mix = self.hc.mix() as usize;
-            pre = (0..s).flat_map(|r| fmaps[r * mix..r * mix + hc].to_vec()).collect();
-            tap(&p("out.x"), &x);
-            tap(&p("out.pre_mix"), &pre);
+            let fmaps = self.mixer(&mut run, &lw, l, "ffn", &y, s);
+            let u = g.storage((s * d) as u64);
+            run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &y, PreGains::maps(&self.hc, &amaps), &u));
+            run.tap(&p("hc_pre_ffn"), &u, s * d);
+            let a = run.rms(&u, lw.w(&p("ffn_norm.weight")), s, d, self.eps);
+            run.tap(&p("ffn_norm.out"), &a, s * d);
+            let fo = self.moe(&mut run, &lw, l, &a, s)?;
+            let xo = g.storage((s * hc * d) as u64);
+            run.push(mhc::post_step(g, &self.k.mhc, &self.hc, s as u32, &fo, &y, &fmaps, &xo));
+            x = xo;
+            pre = Pre::Maps(fmaps);
+            run.tap(&p("out.x"), &x, s * hc * d);
+            tap_pre(&mut run, &p("out.pre_mix"), &pre, s, hc, mix);
+            run.flush();
         }
-        let z = mhc::pre(&self.hc, &x, &pre, hc, 0, s);
-        tap(&format!("layers.{}.final_hc_pre", self.layers - 1), &z);
-        let zn = rmsnorm_rows(&z, self.wt("norm.weight"), s, d, self.eps);
-        tap("norm.out", &zn);
-        tap("head.in", &zn);
-        let logits = linear_rows(&zn[(s - 1) * d..], self.wt("head.weight"), 1, d, self.cfg.vocab as usize);
-        tap("logits", &logits);
+        let z = g.storage((s * d) as u64);
+        run.push(mhc::pre_step(g, &self.k.mhc, &self.hc, s as u32, &x, pre.gains(&self.hc), &z));
+        run.tap(&format!("layers.{}.final_hc_pre", self.layers - 1), &z, s * d);
+        let zn = run.rms(&z, &self.norm, s, d, self.eps);
+        run.tap("norm.out", &zn, s * d);
+        run.tap("head.in", &zn, s * d);
+        let last = g.storage(d as u64);
+        run.copy_rows(&zn, s - 1, &last, 0, 1, d);
+        let vocab = self.cfg.vocab as usize;
+        let lb = run.linear(&last, &self.head, 1, d, vocab);
+        let logits = run.read_at(&lb, 0, vocab);
+        run.host("logits", &logits);
         cache.pos += s;
         Ok(logits)
     }
 
-    /// One hyper-connection mixer: `(mixes, maps)`, tapped as `hc_<which>.{hc_mixes,pre,post,comb}`.
-    fn mixer(&self, l: usize, which: &str, x: &[f32], s: usize, tap: Tap) -> (Vec<f32>, Vec<f32>) {
-        let w = |part: &str| self.wt(&format!("layers.{l}.hc_{which}_{part}"));
-        let (mixes, _) = mhc::mixes(&self.hc, x, w("fn"), s);
-        let maps = mhc::maps(&self.hc, &mixes, w("scale"), w("base"), s);
+    /// One hyper-connection mixer: the packed `maps [s, mix]`, tapped as `hc_<which>.{hc_mixes,pre,post,comb}`.
+    fn mixer(&self, run: &mut Run, lw: &LayerWeights, l: usize, which: &str, x: &DeviceBuffer, s: usize) -> DeviceBuffer {
+        let g = self.g;
+        let w = |part: &str| lw.w(&format!("layers.{l}.hc_{which}_{part}"));
         let (hc, mix) = (self.cfg.hc as usize, self.hc.mix() as usize);
-        tap(&format!("layers.{l}.hc_{which}.hc_mixes"), &mixes);
-        for (part, lo, hi) in [("pre", 0, hc), ("post", hc, 2 * hc), ("comb", 2 * hc, mix)] {
-            let v: Vec<f32> = (0..s).flat_map(|r| maps[r * mix + lo..r * mix + hi].to_vec()).collect();
-            tap(&format!("layers.{l}.hc_{which}.{part}"), &v);
+        let (mixes, rs, maps) = (g.storage((s * mix) as u64), g.storage(s as u64), g.storage((s * mix) as u64));
+        let mw = MixerWeights { fn_: w("fn"), base: w("base"), scale: w("scale") };
+        for st in mhc::mixer_steps(g, &self.k.mhc, &self.hc, s as u32, x, &mw, &mixes, &rs, &maps) {
+            run.push(st);
         }
-        (mixes, maps)
+        run.tap(&format!("layers.{l}.hc_{which}.hc_mixes"), &mixes, s * mix);
+        for (part, lo, hi) in [("pre", 0, hc), ("post", hc, 2 * hc), ("comb", 2 * hc, mix)] {
+            run.tap_with(&format!("layers.{l}.hc_{which}.{part}"), &maps, 0, s * mix, |v| (0..s).flat_map(|r| v[r * mix + lo..r * mix + hi].to_vec()).collect());
+        }
+        maps
     }
 
     /// Engram memory `ei` writing into the stream before block `l`.
-    fn engram(&self, l: usize, ei: usize, x: &[f32], hash: &[i64], s: usize, tap: Tap) -> Result<Vec<f32>, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn engram(&self, run: &mut Run, lw: &LayerWeights, l: usize, ei: usize, x: &DeviceBuffer, hash: &[i64], s: usize) -> Result<DeviceBuffer, String> {
         let layout = self.layout.as_ref().expect("an Engram layer implies a hash layout");
         let (d, hc, hd) = (self.cfg.dim as usize, self.cfg.hc as usize, self.cfg.engram_head_dim as usize);
         let (cols, layers) = (layout.columns(), layout.layers.len());
         let p = |what: &str| format!("layers.{l}.engram.{what}");
-        tap(&p("in.x"), x);
+        run.tap(&p("in.x"), x, s * hc * d);
         let ids: Vec<i64> = (0..s).flat_map(|r| hash[(r * layers + ei) * cols..(r * layers + ei + 1) * cols].to_vec()).collect();
-        tap(&p("hash_ids"), &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
-        tap_split(tap, &p("hash_ids"), &ids);
+        run.host(&p("hash_ids"), &ids.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        tap_split(run, &p("hash_ids"), &ids);
         let e = self.w.rows(&p("embed.weight"), &ids).map_err(|e| format!("engram layer {l}: {e}"))?;
         if e.len() != ids.len() * hd {
             return Err(format!("engram layer {l}: table rows are not {hd} wide"));
         }
-        tap(&p("embed.out"), &e);
-        let kvw = (hc + 1) * d;
-        let kv = linear_rows(&self.act(&e, cols * hd), self.wt(&p("wkv.weight")), s, cols * hd, kvw);
-        tap(&p("wkv.out"), &kv);
-        let g = self.dev.g;
+        run.host(&p("embed.out"), &e);
+        let eb = run.upload("engram rows", &e);
+        let eq = run.maybe_fq(&eb, s, cols * hd, self.quant())?;
+        let kv = run.linear(&eq, lw.w(&p("wkv.weight")), s, cols * hd, (hc + 1) * d);
+        run.tap(&p("wkv.out"), &kv, s * (hc + 1) * d);
+        let g = self.g;
         let shape = EngramGateShape::new(s as u32, hc as u32, d as u32, self.eps, 1e-6);
-        let mask = vec![1.0f32; s];
-        let (xb, kvb, mb) = (g.storage_init("x", x), g.storage_init("kv", &kv), g.storage_init("mask", &mask));
+        let mb = run.upload("mask", &vec![1.0f32; s]);
         let (y, stat) = (g.storage((s * hc * d) as u64), g.storage((s * hc * 2) as u64));
-        g.submit(&[], &[engram_gate_fwd(g, &self.dev.engram, &shape, &xb, &kvb, self.dev.buf(&p("gate_w")), &mb, &y, &stat)]);
-        let out = g.read(&y, s * hc * d);
-        tap(&p("out"), &out);
-        Ok(out)
+        run.push(engram_gate_fwd(g, &self.k.engram, &shape, x, &kv, lw.w(&p("gate_w")), &mb, &y, &stat));
+        run.tap(&p("out"), &y, s * hc * d);
+        Ok(y)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn attention(&self, l: usize, cache: &mut Cache, a: &[f32], s: usize, start: usize, topk: &mut SharedState<Vec<i32>>, cand: &mut SharedState<Vec<bool>>, tap: Tap) -> Result<Vec<f32>, String> {
+    fn attention(
+        &self,
+        run: &mut Run,
+        lw: &LayerWeights,
+        l: usize,
+        cache: &mut Cache,
+        a: &DeviceBuffer,
+        s: usize,
+        start: usize,
+        pos_buf: &DeviceBuffer,
+        topk: &mut SharedState<(Option<DeviceBuffer>, usize)>,
+        cand: &mut SharedState<Option<DeviceBuffer>>,
+    ) -> Result<DeviceBuffer, String> {
+        let g = self.g;
         let c = &self.cfg;
         let (d, heads, hd, rd) = (c.dim as usize, c.heads, c.head_dim as usize, c.rope_dim);
         let (qr_dim, win) = (c.q_lora as usize, c.window as usize);
         let p = |what: &str| format!("layers.{l}.attn.{what}");
-        let table = &self.tables[l];
-        let pos: Vec<u32> = (start..start + s).map(|v| v as u32).collect();
+        let ri = self.rope_of[l];
         let (qw, kw) = (PairWindow::tail(heads, hd as u32, rd), PairWindow::tail(1, hd as u32, rd));
+        let nq = heads as usize * hd;
         // low-rank q
-        let qa = linear_rows(&self.act(a, d), self.wt(&p("wq_a.weight")), s, d, qr_dim);
-        tap(&p("wq_a.out"), &qa);
-        let qr = rmsnorm_rows(&qa, self.wt(&p("q_norm.weight")), s, qr_dim, self.eps);
-        tap(&p("q_norm.out"), &qr);
-        let mut q = linear_rows(&self.act(&qr, qr_dim), self.wt(&p("wq_b.weight")), s, qr_dim, heads as usize * hd);
-        tap(&p("wq_b.out"), &q);
-        qw.apply_host(&mut q, &pos, table, false);
+        let aq = run.maybe_fq(a, s, d, self.quant())?;
+        let qa = run.linear(&aq, lw.w(&p("wq_a.weight")), s, d, qr_dim);
+        run.tap(&p("wq_a.out"), &qa, s * qr_dim);
+        let qr = run.rms(&qa, lw.w(&p("q_norm.weight")), s, qr_dim, self.eps);
+        run.tap(&p("q_norm.out"), &qr, s * qr_dim);
+        let qrq = run.maybe_fq(&qr, s, qr_dim, self.quant())?;
+        let q = run.linear(&qrq, lw.w(&p("wq_b.weight")), s, qr_dim, nq);
+        run.tap(&p("wq_b.out"), &q, s * nq);
+        run.push(rope_pairs_at_step(g, self.k.rope, &q, pos_buf, &cache.rope[ri], s as u32, qw, false));
         // window KV: this layer's own
-        let kv0 = linear_rows(&self.act(a, d), self.wt(&p("wkv.weight")), s, d, hd);
-        tap(&p("wkv.out"), &kv0);
-        let mut kv = rmsnorm_rows(&kv0, self.wt(&p("kv_norm.weight")), s, hd, self.eps);
-        tap(&p("kv_norm.out"), &kv);
-        kw.apply_host(&mut kv, &pos, table, false);
-        tap(&p("fq8_3d.in"), &kv);
-        if let Some(fq8) = self.quant() {
-            kv = fq(&kv, hd, fq8);
+        let kv0 = run.linear(&aq, lw.w(&p("wkv.weight")), s, d, hd);
+        run.tap(&p("wkv.out"), &kv0, s * hd);
+        let kv = run.rms(&kv0, lw.w(&p("kv_norm.weight")), s, hd, self.eps);
+        run.tap(&p("kv_norm.out"), &kv, s * hd);
+        run.push(rope_pairs_at_step(g, self.k.rope, &kv, pos_buf, &cache.rope[ri], s as u32, kw, false));
+        run.tap(&p("fq8_3d.in"), &kv, s * hd);
+        let kv = run.maybe_fq(&kv, s, hd, self.quant())?;
+        // the ring: the last `win` rows of this call, at slot `position % win`
+        let mut i = s.saturating_sub(win);
+        while i < s {
+            let slot = (start + i) % win;
+            let n = (s - i).min(win - slot);
+            run.copy_rows(&kv, i, &cache.ring[l], slot, n, hd);
+            i += n;
         }
-        let ring = &mut cache.ring[l];
-        for (i, &t) in pos.iter().enumerate().skip(s.saturating_sub(win)) {
-            let slot = t as usize % win;
-            ring[slot * hd..(slot + 1) * hd].copy_from_slice(&kv[i * hd..(i + 1) * hd]);
-        }
-        let mut kv_set = if start == 0 { kv.clone() } else { ring.clone() };
-        let offset = (kv_set.len() / hd) as u32;
-        tap(&p("window_kv"), &kv_set);
+        let wrows = if start == 0 { s } else { win };
         let widx = window_indices(win as u32, s as u32, start as u32);
-        tap(&p("window_idx"), &widx.iter().map(|&v| v as f32).collect::<Vec<_>>());
         let ww = widx.len() / s;
-        let mut idx = widx.clone();
-        let mut width = ww;
         let role = *self.roles.layer(l);
+        let (mut list, mut cw, mut visible) = (None, 0usize, 0usize);
+        let mut kv_src = None;
         if role.ratio > 0 {
             let ish = IndexerShape { heads: c.index_heads, head_dim: c.index_head_dim, rope_dim: rd, topk: c.index_topk, ratio: role.ratio };
             if role.kv == Producer::Own {
-                self.compress(l, cache, a, s, start, &ish, tap)?;
+                self.compress(run, lw, l, cache, a, s, start, &ish)?;
             }
             let src = role.kv.layer(l).expect("a compressed layer has a KV source");
-            let end = (start + s) as u32;
-            let visible = compressed_len(end, role.ratio) as usize;
-            let ckv = &cache.ckv[src][..visible * hd];
-            tap(&p("compress_kv"), ckv);
-            kv_set.extend_from_slice(ckv);
+            visible = compressed_len((start + s) as u32, role.ratio) as usize;
+            let ckv = cache.ckv[src].clone().ok_or_else(|| format!("layer {l}: KV source {src} holds no compressed KV"))?;
+            run.tap(&p("compress_kv"), &ckv, visible * hd);
             if role.topk == Producer::Own {
-                let list = self.indexer(l, cache, a, &qr, s, start, offset, &ish, &role.candidates, cand, tap)?;
-                topk.publish(&self.roles, l, Slot::TopK, list)?;
+                let li = self.indexer(run, lw, l, cache, a, &qr, s, start, wrows as u32, &ish, &role.candidates, cand)?;
+                topk.publish(&self.roles, l, Slot::TopK, li)?;
             }
-            let list = topk.read(&self.roles, l, Slot::TopK)?;
-            tap(&p("compress_idx"), &list.iter().map(|&v| v as f32).collect::<Vec<_>>());
-            let cw = list.len() / s;
-            idx = (0..s).flat_map(|r| widx[r * ww..(r + 1) * ww].iter().chain(&list[r * cw..(r + 1) * cw]).copied().collect::<Vec<_>>()).collect();
-            width = ww + cw;
+            let (lb, lw_) = topk.read(&self.roles, l, Slot::TopK)?.clone();
+            match &lb {
+                Some(b) => run.tap_i32(&p("compress_idx"), b, s * lw_),
+                None => run.host(&p("compress_idx"), &[]),
+            }
+            (list, cw) = (lb, lw_);
+            kv_src = Some(ckv);
         }
-        tap(&p("sparse_attn.q"), &q);
-        tap(&p("sparse_attn.kv"), &kv_set);
-        tap(&p("sparse_attn.idx"), &idx.iter().map(|&v| v as f32).collect::<Vec<_>>());
-        let shape = SparseShape { rows: s as u32, heads, head_dim: hd as u32, topk: width as u32, kv_rows: (kv_set.len() / hd) as u32 };
-        let mut o = sparse_attn_sink_host(&q, &kv_set, self.wt(&p("attn_sink")), &idx, shape, (hd as f32).powf(-0.5), AttnNumerics::Exact);
-        tap(&p("sparse_attn.out"), &o);
-        qw.apply_host(&mut o, &pos, table, true);
-        tap(&p("fq8_4d.in"), &o);
+        // the KV set: the window rows (this call's own in prefill, the ring in decode), then the visible latents
+        let kv_rows = wrows + visible;
+        let kv_set = g.storage((kv_rows * hd).max(1) as u64);
+        if start == 0 {
+            run.copy_rows(&kv, 0, &kv_set, 0, s, hd);
+        } else {
+            run.copy_rows(&cache.ring[l], 0, &kv_set, 0, win, hd);
+        }
+        run.tap(&p("window_kv"), &kv_set, wrows * hd);
+        run.host(&p("window_idx"), &widx.iter().map(|&v| v as f32).collect::<Vec<_>>());
+        if let Some(ckv) = &kv_src {
+            run.copy_rows(ckv, 0, &kv_set, wrows, visible, hd);
+        }
+        let width = ww + cw;
+        let mut host_idx = vec![0i32; s * width];
+        for r in 0..s {
+            host_idx[r * width..r * width + ww].copy_from_slice(&widx[r * ww..(r + 1) * ww]);
+        }
+        let idx = run.upload("idx", &i32_words(&host_idx));
+        if let Some(lb) = &list {
+            let p6 = [s as u32, cw as u32, cw as u32, 0, width as u32, ww as u32];
+            run.push(g.step(self.k.copy_cols, &[lb, &idx], &p6, (s * cw) as u32));
+        }
+        run.tap(&p("sparse_attn.q"), &q, s * nq);
+        run.tap(&p("sparse_attn.kv"), &kv_set, kv_rows * hd);
+        run.tap_i32(&p("sparse_attn.idx"), &idx, s * width);
+        let shape = SparseShape { rows: s as u32, heads, head_dim: hd as u32, topk: width as u32, kv_rows: kv_rows as u32 };
+        let o = g.storage((s * nq) as u64);
+        run.push(sparse_attn_sink_step(g, self.k.attn, &q, &kv_set, lw.w(&p("attn_sink")), &idx, &o, shape, (hd as f32).powf(-0.5), AttnNumerics::Exact)?);
+        run.tap(&p("sparse_attn.out"), &o, s * nq);
+        run.push(rope_pairs_at_step(g, self.k.rope, &o, pos_buf, &cache.rope[ri], s as u32, qw, true));
+        run.tap(&p("fq8_4d.in"), &o, s * nq);
         let oshape = OprojShape { groups: c.o_groups, group_in: heads * hd as u32 / c.o_groups, rank: c.o_lora, out_dim: c.dim };
-        let (r, out) = grouped_oproj_host(&o, s, self.wt(&p("wo_a.weight")), self.wt(&p("wo_b.weight")), oshape, self.quant());
-        tap(&p("wo_b.in"), &r);
-        tap(&p("wo_b.out"), &out);
-        tap(&p("out"), &out);
+        let width_r = (c.o_groups * c.o_lora) as usize;
+        let (oq, r, rq) = (g.storage((s * nq) as u64), g.storage((s * width_r) as u64), g.storage((s * width_r) as u64));
+        let out = g.storage((s * d) as u64);
+        for st in grouped_oproj_steps(g, &o, lw.w(&p("wo_a.weight")), lw.w(&p("wo_b.weight")), &OprojScratch { oq: &oq, r: &r, rq: &rq }, &out, s as u32, oshape, self.quant())? {
+            run.push(st);
+        }
+        run.tap(&p("wo_b.in"), &r, s * width_r);
+        run.tap(&p("wo_b.out"), &out, s * d);
+        run.tap(&p("out"), &out, s * d);
         Ok(out)
     }
 
     /// A KV source's compressor: new latents of this call appended to its compressed KV (rotated at `j * ratio`,
     /// FQ4) and, for an index-key owner, its index keys.
     #[allow(clippy::too_many_arguments)]
-    fn compress(&self, l: usize, cache: &mut Cache, a: &[f32], s: usize, start: usize, ish: &IndexerShape, tap: Tap) -> Result<(), String> {
+    fn compress(&self, run: &mut Run, lw: &LayerWeights, l: usize, cache: &mut Cache, a: &DeviceBuffer, s: usize, start: usize, ish: &IndexerShape) -> Result<(), String> {
+        let g = self.g;
         let c = &self.cfg;
-        let (d, hd) = (c.dim as usize, c.head_dim as usize);
+        let (d, hd, ihd) = (c.dim as usize, c.head_dim as usize, ish.head_dim as usize);
+        let ratio = ish.ratio as usize;
         let p = |what: &str| format!("layers.{l}.attn.{what}");
-        let kvp = linear_rows(a, self.wt(&p("compressor.wkv.weight")), s, d, hd);
-        let pooled = match cache.compressor[l].as_mut() {
-            None => Some(kvp),
-            Some(st) => {
-                let gate = linear_rows(a, self.wt(&p("compressor.wgate.weight")), s, d, hd);
+        let kvp = run.linear(a, lw.w(&p("compressor.wkv.weight")), s, d, hd);
+        let (pooled, n) = match cache.carry[l].clone() {
+            None => (kvp, s),
+            Some((ck, cs)) => {
+                let gate = run.linear(a, lw.w(&p("compressor.wgate.weight")), s, d, hd);
                 if start == 0 {
-                    Some(st.prefill(&kvp, &gate))
+                    let groups = s / ratio;
+                    let rem = s - groups * ratio;
+                    run.copy_rows(&kvp, groups * ratio, &ck, 0, rem, hd);
+                    run.copy_rows(&gate, groups * ratio, &cs, 0, rem, hd);
+                    if groups == 0 {
+                        return Ok(());
+                    }
+                    let pooled = g.storage((groups * hd) as u64);
+                    run.push(gated_pool_step(g, self.k.pool, &kvp, &gate, &pooled, groups as u32, ratio as u32, hd as u32));
+                    (pooled, groups)
                 } else {
-                    st.decode(start as u32, &kvp, &gate)
+                    let slot = start % ratio;
+                    run.copy_rows(&kvp, 0, &ck, slot, 1, hd);
+                    run.copy_rows(&gate, 0, &cs, slot, 1, hd);
+                    if !(start + 1).is_multiple_of(ratio) {
+                        return Ok(());
+                    }
+                    let pooled = g.storage(hd as u64);
+                    run.push(gated_pool_step(g, self.k.pool, &ck, &cs, &pooled, 1, ratio as u32, hd as u32));
+                    (pooled, 1)
                 }
             }
         };
-        let Some(pooled) = pooled else { return Ok(()) };
-        let n = pooled.len() / hd;
         if n == 0 {
             return Ok(());
         }
-        let latent = rmsnorm_rows(&pooled, self.wt(&p("compressor.norm.weight")), n, hd, self.eps);
-        tap(&p("compressor.out"), &latent);
-        let first = cache.ckv[l].len() / hd;
+        let latent = run.rms(&pooled, lw.w(&p("compressor.norm.weight")), n, hd, self.eps);
+        run.tap(&p("compressor.out"), &latent, n * hd);
+        let first = cache.rows[l];
+        if first + n > cache.capacity / ratio + 1 {
+            return Err(format!("layer {l}: compressed KV past the cache's capacity"));
+        }
+        let cpos: Vec<u32> = (first..first + n).map(|j| (j * ratio) as u32).collect();
+        let cpos = run.positions(&cpos);
+        let rope = &cache.rope[self.rope_of[l]];
         if self.roles.layer(l).index_keys == Producer::Own {
-            let mut keys = lix::index_keys(ish, &latent, hd, n, first, self.wt(&p("indexer.wk.weight")), self.wt(&p("indexer.k_norm.weight")), self.eps, &self.inv[l], None);
-            tap(&p("indexer.fq4_k.in"), &keys);
-            if self.quant().is_some() {
-                keys = fq(&keys, ish.head_dim as usize, FakeQuant::E2m1Ue8m0x32);
-            }
-            cache.ikeys[l].extend_from_slice(&keys);
+            let k0 = run.linear(&latent, lw.w(&p("indexer.wk.weight")), n, hd, ihd);
+            let k1 = run.rms(&k0, lw.w(&p("indexer.k_norm.weight")), n, ihd, self.eps);
+            run.push(rope_pairs_at_step(g, self.k.rope, &k1, &cpos, rope, n as u32, PairWindow::tail(1, ihd as u32, c.rope_dim), false));
+            run.tap(&p("indexer.fq4_k.in"), &k1, n * ihd);
+            let kq = run.maybe_fq(&k1, n, ihd, self.quant().map(|_| FakeQuant::E2m1Ue8m0x32))?;
+            let keys = cache.ikeys[l].clone().expect("an index-key owner has its key buffer");
+            run.copy_rows(&kq, 0, &keys, first, n, ihd);
         }
-        let mut cr = latent;
-        let cpos = compressed_positions(first as u32, n as u32, ish.ratio);
-        PairWindow::tail(1, hd as u32, c.rope_dim).apply_host(&mut cr, &cpos, &self.tables[l], false);
-        tap(&p("fq4_e4m3_16.in"), &cr);
-        if self.quant().is_some() {
-            cr = fq(&cr, hd, FakeQuant::E2m1E4m3x16);
-        }
-        cache.ckv[l].extend_from_slice(&cr);
+        run.push(rope_pairs_at_step(g, self.k.rope, &latent, &cpos, rope, n as u32, PairWindow::tail(1, hd as u32, c.rope_dim), false));
+        run.tap(&p("fq4_e4m3_16.in"), &latent, n * hd);
+        let cq = run.maybe_fq(&latent, n, hd, self.quant().map(|_| FakeQuant::E2m1E4m3x16))?;
+        let ckv = cache.ckv[l].clone().expect("a KV source has its compressed KV buffer");
+        run.copy_rows(&cq, 0, &ckv, first, n, hd);
+        cache.rows[l] += n;
         Ok(())
     }
 
-    /// An index source's indexer: the compressed positions each query attends (`+ offset`, `-1` pads).
+    /// An index source's indexer: the compressed positions each query attends (`+ offset`, `-1` pads), as an i32
+    /// `[s, width]` device list and its width (no buffer while nothing is compressed yet).
     #[allow(clippy::too_many_arguments)]
-    fn indexer(&self, l: usize, cache: &Cache, a: &[f32], qr: &[f32], s: usize, start: usize, offset: u32, ish: &IndexerShape, role: &CandidateRole, cand: &mut SharedState<Vec<bool>>, tap: Tap) -> Result<Vec<i32>, String> {
+    fn indexer(
+        &self,
+        run: &mut Run,
+        lw: &LayerWeights,
+        l: usize,
+        cache: &Cache,
+        a: &DeviceBuffer,
+        qr: &DeviceBuffer,
+        s: usize,
+        start: usize,
+        offset: u32,
+        ish: &IndexerShape,
+        role: &CandidateRole,
+        cand: &mut SharedState<Option<DeviceBuffer>>,
+    ) -> Result<(Option<DeviceBuffer>, usize), String> {
+        let g = self.g;
         let c = &self.cfg;
         let d = c.dim as usize;
         let p = |what: &str| format!("layers.{l}.attn.{what}");
-        let ihd = ish.head_dim as usize;
-        let mut q = lix::index_queries(ish, &self.act(qr, c.q_lora as usize), c.q_lora as usize, s, start, self.wt(&p("indexer.wq_b.weight")), &self.inv[l], None);
-        tap(&p("indexer.fq4_q.in"), &q);
-        if self.quant().is_some() {
-            q = fq(&q, ihd, FakeQuant::E2m1Ue8m0x32);
-        }
-        let wp = linear_rows(a, self.wt(&p("indexer.weights_proj.weight")), s, d, ish.heads as usize);
-        tap(&p("indexer.weights_proj.out"), &wp);
-        let hw = lix::head_weights(ish, &wp);
-        tap(&p("indexer.weights"), &hw);
+        let (ih, ihd) = (ish.heads as usize, ish.head_dim as usize);
+        let qrq = run.maybe_fq(qr, s, c.q_lora as usize, self.quant())?;
+        let q = run.linear(&qrq, lw.w(&p("indexer.wq_b.weight")), s, c.q_lora as usize, ih * ihd);
+        let pos: Vec<u32> = (start..start + s).map(|v| v as u32).collect();
+        let pos = run.positions(&pos);
+        run.push(rope_pairs_at_step(g, self.k.rope, &q, &pos, &cache.rope[self.rope_of[l]], s as u32, PairWindow::tail(ish.heads, ish.head_dim, c.rope_dim), false));
+        run.tap(&p("indexer.fq4_q.in"), &q, s * ih * ihd);
+        let q = run.maybe_fq(&q, s, ihd * ih, self.quant().map(|_| FakeQuant::E2m1Ue8m0x32))?;
+        let wp = run.linear(a, lw.w(&p("indexer.weights_proj.weight")), s, d, ih);
+        run.tap(&p("indexer.weights_proj.out"), &wp, s * ih);
+        let hw = run.upload("head weights", &vec![0f32; s * ih]);
+        run.push(g.step(self.k.axpy, &[&hw, &wp], &[(s * ih) as u32, f(ish.weight_scale())], (s * ih) as u32));
+        run.tap(&p("indexer.weights"), &hw, s * ih);
         let src = self.roles.layer(l).index_keys.layer(l).ok_or_else(|| format!("layer {l}: an indexer without index keys"))?;
         let sp = Span::new(ish, s as u32, start as u32);
-        let keys = &cache.ikeys[src][..sp.ncols as usize * ihd];
-        tap(&p("indexer.index_k"), keys);
-        let mut score = lix::scores(ish, sp, &q, keys, &hw);
+        let nc = sp.ncols as usize;
+        let keys = cache.ikeys[src].clone().ok_or_else(|| format!("layer {l}: index-key source {src} holds no keys"))?;
+        run.tap(&p("indexer.index_k"), &keys, nc * ihd);
+        let width = ish.width(sp.ncols) as usize;
+        let score = g.storage((s * nc).max(1) as u64);
+        if nc > 0 {
+            run.push(lix::scores_step(g, &self.k.index, ish, sp, &q, &keys, &hw, &score));
+        }
         match *role {
             CandidateRole::Produce => {
-                tap(&p("indexer.candidate_logits"), &score);
-                let m = lix::candidate_blocks(ish, &self.cand, sp, &score);
-                tap(&p("indexer.candidates"), &m.iter().map(|&b| b as u8 as f32).collect::<Vec<_>>());
+                run.tap(&p("indexer.candidate_logits"), &score, s * nc);
+                let m = (nc > 0).then(|| {
+                    let m = g.storage((s * nc) as u64);
+                    run.push(lix::candidate_step(g, &self.k.index, ish, &self.cand, sp, &score, &m));
+                    m
+                });
+                match &m {
+                    Some(b) => run.tap(&p("indexer.candidates"), b, s * nc),
+                    None => run.host(&p("indexer.candidates"), &[]),
+                }
                 cand.publish(&self.roles, l, Slot::Candidates, m)?;
             }
             CandidateRole::Consume(_) => {
-                let m = cand.read(&self.roles, l, Slot::Candidates)?;
-                tap(&p("indexer.candidates_in"), &m.iter().map(|&b| b as u8 as f32).collect::<Vec<_>>());
-                lix::mask_fill(&mut score, m);
+                let m = cand.read(&self.roles, l, Slot::Candidates)?.clone();
+                match &m {
+                    Some(b) => {
+                        run.tap(&p("indexer.candidates_in"), b, s * nc);
+                        run.push(lix::mask_step(g, &self.k.index, sp, b, &score));
+                    }
+                    None => run.host(&p("indexer.candidates_in"), &[]),
+                }
             }
             CandidateRole::None => {}
         }
-        tap(&p("indexer.score"), &score);
-        let list = lix::topk_list(ish, sp, offset, &score);
-        tap(&p("indexer.topk_idx"), &list.iter().map(|&v| v as f32).collect::<Vec<_>>());
-        Ok(list)
+        run.tap(&p("indexer.score"), &score, s * nc);
+        if nc == 0 || width == 0 {
+            run.host(&p("indexer.topk_idx"), &[]);
+            return Ok((None, 0));
+        }
+        let (sel, idx) = (g.storage((s * nc) as u64), g.storage((s * width) as u64));
+        for st in lix::topk_steps(g, &self.k.index, ish, sp, offset, &score, &sel, &idx) {
+            run.push(st);
+        }
+        run.tap_i32(&p("indexer.topk_idx"), &idx, s * width);
+        Ok((Some(idx), width))
     }
 
-    /// The MoE sublayer on the device: router, routed experts (weight before `w2`), shared expert.
-    fn moe(&self, l: usize, x: &[f32], s: usize, tap: Tap) -> Vec<f32> {
+    /// The MoE sublayer: router, routed experts (weight before `w2`), shared expert. The router's gate is read to
+    /// decode and bind the selected experts only.
+    fn moe(&self, run: &mut Run, lw: &LayerWeights, l: usize, x: &DeviceBuffer, s: usize) -> Result<DeviceBuffer, String> {
         let c = &self.cfg;
         let (d, ff, ne) = (c.dim as usize, c.moe_inter as usize, c.experts as usize);
         let t = &c.raw.text_config;
         let f = |what: &str| format!("layers.{l}.ffn.{what}");
-        let dev = &self.dev;
-        let g = dev.g;
+        let g = self.g;
+        let k = &self.k;
         let kind = RouterKind::SqrtSoftplusNoAuxTc { norm_topk_prob: t.norm_topk_prob, routed_scaling: t.routed_scaling_factor as f32 };
         let spec = GluSpec { act: GatedAct::Clamped { limit: t.swiglu_limit as f32 }, layout: GluLayout::Separate };
         let shape = MoeShape { rows: s as u32, d_model: d as u32, moe_ff: ff as u32, n_experts: ne as u32, top_k: c.top_k };
-        tap(&f("gate.in"), x);
-        let xb = g.storage_init("x", x);
-        let xq = g.storage_init("xq", &self.act(x, d));
+        run.tap(&f("gate.in"), x, s * d);
+        let xq = run.maybe_fq(x, s, d, self.quant())?;
         let row_set = model::routing::upload_experts(g, &vec![0u32; s]);
         let (logits, gate, probs) = (g.storage((s * ne) as u64), g.storage((s * ne) as u64), g.storage((s * ne) as u64));
-        g.submit(
-            &[],
-            &[
-                g.step(dev.matmul, &[&xb, dev.buf(&f("gate.weight")), &logits], &[s as u32, d as u32, ne as u32], (s * ne) as u32),
-                router_fwd_biased(g, &dev.moe, kind, &shape, &logits, RouterBias::PerRow { table: dev.buf(&f("gate.bias_sets")), sets: 2, row_set: &row_set }, &gate, Some(&probs)),
-            ],
-        );
-        let gate_h = g.read(&gate, s * ne);
-        tap(&f("gate.scores"), &g.read(&probs, s * ne));
+        run.push(g.step(k.matmul, &[x, lw.w(&f("gate.weight")), &logits], &[s as u32, d as u32, ne as u32], (s * ne) as u32));
+        run.push(router_fwd_biased(g, &k.moe, kind, &shape, &logits, RouterBias::PerRow { table: lw.w(&f("gate.bias_sets")), sets: 2, row_set: &row_set }, &gate, Some(&probs)));
+        let gate_h = run.read_at(&gate, 0, s * ne);
+        run.tap(&f("gate.scores"), &probs, s * ne);
         let (mut ind, mut wts) = (Vec::new(), Vec::new());
         for r in 0..s {
             for e in 0..ne {
@@ -561,36 +951,38 @@ impl<'g> Model<'g> {
                 }
             }
         }
-        tap(&f("gate.indices_sorted"), &ind);
-        tap(&f("gate.weights_sorted"), &wts);
-        let acc = g.storage((s * d) as u64);
+        run.host(&f("gate.indices_sorted"), &ind);
+        run.host(&f("gate.weights_sorted"), &wts);
+        let acc = run.upload("acc", &vec![0f32; s * d]);
         let tmp = g.storage((s * d) as u64);
         let (gu, up, h, hw, eo) = (g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * ff) as u64), g.storage((s * d) as u64));
-        g.submit(&[&acc], &[]);
-        // only the selected experts, each decoded and uploaded for this call (an unselected expert's rows are all
-        // zero-weighted, so skipping it changes nothing)
+        // only the selected experts, decoded in parallel and uploaded in batches (an unselected expert's rows are
+        // all zero-weighted, so skipping it changes nothing)
         let mut chosen: Vec<usize> = ind.iter().map(|&e| e as usize).collect();
         chosen.sort_unstable();
         chosen.dedup();
-        for e in chosen {
-            let upload = |p: &str| -> DeviceBuffer {
-                let name = f(&format!("experts.{e}.{p}.weight"));
-                g.storage_init(&name, &self.w.take(&name).unwrap_or_else(|err| panic!("{err}")))
-            };
-            let (w1, w3, w2) = (upload("w1"), upload("w3"), upload("w2"));
-            let gw = GluWeights { gate_w: &w1, up_w: Some(&w3), down_w: &w2, gate_off: 0, down_off: 0 };
-            let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
-            let mut steps = expert_fwd_glu_weight_first(g, &dev.moe, dev.add_inplace, &dev.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant());
-            steps.push(g.step(dev.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
-            g.submit(&[], &steps);
+        for batch in chosen.chunks(self.threads.max(4)) {
+            let names: Vec<String> = batch.iter().flat_map(|e| ["w1", "w3", "w2"].map(|p| f(&format!("experts.{e}.{p}.weight")))).collect();
+            let vals = self.w.take_many(&names, self.threads)?;
+            let bufs: Vec<DeviceBuffer> = names.iter().zip(&vals).map(|(n, v)| g.storage_init(n, v)).collect();
+            drop(vals);
+            for (i, &e) in batch.iter().enumerate() {
+                let gw = GluWeights { gate_w: &bufs[3 * i], up_w: Some(&bufs[3 * i + 1]), down_w: &bufs[3 * i + 2], gate_off: 0, down_off: 0 };
+                let sc = GluScratch { gate_up: &gu, up: Some(&up), h: &h, expert_out: &eo };
+                for st in expert_fwd_glu_weight_first(g, &k.moe, k.add_inplace, &k.glu, &spec, &shape, &xq, &gate, &gw, &sc, &hw, &tmp, e as u32, false, self.quant()) {
+                    run.push(st);
+                }
+                run.push(g.step(k.add_inplace, &[&acc, &tmp], &[(s * d) as u32], (s * d) as u32));
+            }
+            run.flush();
         }
         let (out, mlp_out, unused) = (g.storage((s * d) as u64), g.storage((s * d) as u64), g.storage(s as u64));
         let scratch = SharedExpertScratch { gate_pre: &gu, up: &up, h: &h, mlp_out: &mlp_out, gate_logits: &unused, gate_scalar: &unused, scaled: &tmp };
-        let steps = shared_expert_fwd_glu(g, &dev.shared, &dev.glu, &spec, None, s as u32, d as u32, ff as u32, &xq, dev.buf(&f("shared_experts.w1.weight")), dev.buf(&f("shared_experts.w3.weight")), dev.buf(&f("shared_experts.w2.weight")), None, &scratch, &acc, &out, self.quant());
-        g.submit(&[], &steps);
-        tap(&f("shared_experts.out"), &g.read(&mlp_out, s * d));
-        let y = g.read(&out, s * d);
-        tap(&f("out"), &y);
-        y
+        for st in shared_expert_fwd_glu(g, &k.shared, &k.glu, &spec, None, s as u32, d as u32, ff as u32, &xq, lw.w(&f("shared_experts.w1.weight")), lw.w(&f("shared_experts.w3.weight")), lw.w(&f("shared_experts.w2.weight")), None, &scratch, &acc, &out, self.quant()) {
+            run.push(st);
+        }
+        run.tap(&f("shared_experts.out"), &mlp_out, s * d);
+        run.tap(&f("out"), &out, s * d);
+        Ok(out)
     }
 }

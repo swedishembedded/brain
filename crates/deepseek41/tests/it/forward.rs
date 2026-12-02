@@ -174,7 +174,7 @@ fn the_tiny_text_forward_reproduces_the_reference_goldens() {
     for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
         let taps = brain_testutil::parity::load(&dir.join(format!("{mode}/text.safetensors")));
         let model = Model::new(&g, tiny_config(&enc_dir), Weights::load(&enc_dir, &cfg).unwrap(), vocab.map.clone(), numerics, cfg.n_layers as usize).unwrap_or_else(|e| panic!("{e}"));
-        let mut cache = model.cache();
+        let mut cache = model.cache(64);
         let mut report = Report::new(TOL);
         let mut phases = vec!["prefill".to_string()];
         phases.extend((0..).map(|k| format!("decode.{k}")).take_while(|p| taps.contains_key(&format!("{p}/tokens"))));
@@ -182,7 +182,7 @@ fn the_tiny_text_forward_reproduces_the_reference_goldens() {
         for phase in &phases {
             let tokens: Vec<u32> = taps[&format!("{phase}/tokens")].data.iter().map(|&v| v as u32).collect();
             let mut got: Vec<(String, Vec<f32>)> = Vec::new();
-            let logits = model.forward(&mut cache, &tokens, &mut |name, v| got.push((name.to_string(), v.to_vec()))).unwrap_or_else(|e| panic!("{mode} {phase}: {e}"));
+            let logits = model.forward(&mut cache, &tokens, Some(&mut |name: &str, v: &[f32]| got.push((name.to_string(), v.to_vec())))).unwrap_or_else(|e| panic!("{mode} {phase}: {e}"));
             assert_eq!(logits.len(), cfg.vocab as usize);
             for (name, v) in &got {
                 let key = format!("{phase}/{name}");

@@ -1,22 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! Spec: on the RELEASE's weights, the first layers of the text forward reproduce the reference
-//! (`tools/goldens/deepseek41_dump_reference_real.py`: the checkpoint's own `inference/` modules over the same first
-//! layers, fp32 activations, weights read per tensor) for every stage tap of every layer, in both runs (fp32
-//! activations, and every reference fake-quant on), from token ids: the prefill of the text scenario, then each
-//! teacher-forced decode step. The truncated stack's final collapse, norm and head run on the last layer's output on
-//! both sides, so its logits and greedy token are compared too.
+//! Spec: on the RELEASE's weights, the text forward reproduces the reference
+//! (`tools/goldens/deepseek41_dump_reference_real.py`: the checkpoint's own `inference/` modules, fp32 activations,
+//! weights read per tensor) for every stage tap of every layer, in both runs (fp32 activations, and every reference
+//! fake-quant on), from token ids: the prefill of the text scenario, then each teacher-forced decode step. Two goldens:
+//! the first 4 layers (`golden/deepseek41-real`; the truncated stack's final collapse, norm and head run on the last
+//! layer's output on both sides), and the whole model, all 40 layers and the release's own head
+//! (`golden/deepseek41-full`). The logits and greedy token are compared too.
 //!
-//! The model is opened, never loaded whole: the shards are mapped, the layers' dense weights decoded when first used,
-//! routed experts decoded and uploaded only when the router selects them, Engram rows gathered from the map. The
-//! test prints the load and run time, the peak host resident set and the peak device memory.
+//! The model is opened, never loaded whole, and runs on one device with its activations and caches resident there: the
+//! shards are mapped, each layer's dense weights decoded and uploaded when it runs (and dropped after it, unless a
+//! resident budget keeps them), routed experts decoded and uploaded only when the router selects them, Engram rows
+//! gathered from the map. The whole-model test also runs the scenario without taps (nothing read back but the routing
+//! gates and the logits) once streaming every layer and once with half the device's memory kept for layer weights,
+//! and prints the time per prefill and decode token, the checkpoint bytes decoded per token, the bytes the process
+//! read from storage, the peak host resident set and the peak device memory.
 //!
 //! Tolerance, fp32 run. The weights are the stored fp8/fp4/bf16 values decoded exactly on both sides and the
 //! activations are f32 on both sides; what differs is f32 reduction order (GEMMs over up to 32,768 inputs, the
-//! reference's blocked fp8/fp4 GEMM stand-in against brain's host and device GEMMs), compounded through the layers.
+//! reference's blocked fp8/fp4 GEMM stand-in against brain's device GEMMs), compounded through the layers.
 //! Every non-exact tap is held to `max |got - want| <= TOL_FP32 * max(1, max |want|)`; router choices, index lists,
-//! candidate masks, hash ids and the greedy token exactly.
+//! candidate masks, hash ids and the greedy token exactly (4 layers). Over all 40 layers a router row whose margin is
+//! within that noise can choose another expert, and the reference does so to itself under the same noise, so there the
+//! fp32 run is held to the reference's own perturbed envelope like the quant run (below), lists exact.
 //!
 //! Tolerance, quant run. Every activation passes e4m3 (1x32) or e2m1 quantizers; an input within the f32 reduction
 //! noise of a rounding midpoint takes the neighbouring code on one side (up to 1/8 of the element in e4m3, 1/3 of a
@@ -24,22 +31,24 @@
 //! flip is far larger than the f32 noise that causes it, so the quant run is measured against the reference's own
 //! sensitivity: the same dump with its embedding output moved by up to 32 f32 ulps (`perturbed/`, the dumper's
 //! `--perturb-ulps 32`, noise the size of brain's own deviation in the fp32 run; at 1 ulp nothing flips) deviates from
-//! itself as brain does (21 of 100 router rows with another expert set on both sides; logits cosine 0.984 against
-//! brain's 0.986). So the quant run is held to that envelope: per tap family,
+//! itself as brain does (4 layers: 21 of 100 router rows with another expert set on both sides; logits cosine 0.984
+//! against brain's 0.986). So the quant run is held to that envelope: per tap family,
 //! the worst error and `1 - cosine` at most `ENVELOPE_FACTOR` times the perturbed reference's (floors `TOL_FP32` and
 //! 1e-6), router rows with another expert set at most `ENVELOPE_FACTOR` times the perturbed reference's (each printed
 //! with the reference's margin), routing weights compared where the same experts were chosen, index lists, masks and
-//! hash ids exactly, and a different greedy token only where the reference's top-2 margin is within twice the logits'
-//! deviation. Without the perturbed goldens the quant run's continuous taps are reported, not gated (a visible skip).
+//! hash ids exactly (over all 40 layers: until a router has chosen other experts, reported after), and a different greedy token only where the reference's top-2
+//! margin is within twice the logits' deviation. Without the perturbed goldens the quant run's continuous taps are
+//! reported, not gated (a visible skip).
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use checkpoint::safetensors::StTensor;
 use deepseek41::forward::{Model, Numerics, KERNELS};
 use deepseek41::weights::Weights;
 use deepseek41::Deepseek41Config;
+use gpu_core::Gpu;
 
 use crate::fixture::RELEASE;
 use crate::forward::{family, sorted_gate, Report};
@@ -80,25 +89,62 @@ fn router_rows(got: &[f32], want: &[f32], got_w: &mut [f32], want_w: &[f32], k: 
     rows
 }
 
-#[test]
-fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
+fn gib(b: u64) -> f64 {
+    b as f64 / f64::from(1u32 << 30)
+}
+
+/// Bytes this process has read from storage (`/proc/self/io` `read_bytes`: page-cache misses, mapped shards
+/// included), 0 where it is not available.
+fn io_read_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/io").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("read_bytes:").and_then(|v| v.trim().parse().ok()))).unwrap_or(0)
+}
+
+/// The release in the model store: its directory, configuration and Engram vocabulary; `None` (a visible skip) when
+/// absent.
+struct Release {
+    ckpt: PathBuf,
+    cfg: Deepseek41Config,
+    vocab: Vec<u32>,
+}
+
+fn release() -> Option<Release> {
     let ckpt = brain_testutil::model_dir(RELEASE).unwrap_or_default();
     if !Path::new(&ckpt).join("model.safetensors.index.json").is_file() {
         brain_testutil::skip(&format!("{RELEASE} is not in the model store (no {ckpt}/model.safetensors.index.json); `brain pull {RELEASE}` fetches it"));
-        return;
+        return None;
     }
-    let ckpt = Path::new(&ckpt);
-    let dir = brain_testutil::testdata_path("golden/deepseek41-real");
-    let Some(src) = brain_testutil::golden::Source::open(&dir, DUMPER) else { return };
+    let ckpt = PathBuf::from(ckpt);
+    let cfg = Deepseek41Config::from_dir(&ckpt).unwrap_or_else(|e| panic!("{e}"));
+    let vocab = data::engram_vocab::compressed_vocab(&std::fs::read_to_string(ckpt.join("tokenizer.json")).expect("tokenizer.json")).expect("compressed vocabulary").map;
+    Some(Release { ckpt, cfg, vocab })
+}
+
+/// The goldens under `rel` and the number of layers they cover, or `None` (a visible skip) when absent or recorded
+/// for another configuration.
+fn goldens(r: &Release, rel: &str) -> Option<(PathBuf, usize)> {
+    let dir = brain_testutil::testdata_path(rel);
+    let src = brain_testutil::golden::Source::open(&dir, DUMPER)?;
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
     let layers = manifest["layers"].as_u64().expect("manifest: layers") as usize;
-    let cfg = Deepseek41Config::from_dir(ckpt).unwrap_or_else(|e| panic!("{e}"));
-    if !src.require(&[("dim", i64::from(cfg.dim)), ("n_layers", layers as i64), ("n_routed_experts", i64::from(cfg.experts))]) {
-        return;
-    }
-    let vocab = data::engram_vocab::compressed_vocab(&std::fs::read_to_string(ckpt.join("tokenizer.json")).expect("tokenizer.json")).expect("compressed vocabulary");
-    let g = gpu_core::testgpu::dev(KERNELS);
-    let k = cfg.top_k as usize;
+    src.require(&[("dim", i64::from(r.cfg.dim)), ("n_layers", layers as i64), ("n_routed_experts", i64::from(r.cfg.experts))]).then_some((dir, layers))
+}
+
+/// The phases a golden file records, in order, with their token ids.
+fn phases(taps: &HashMap<String, StTensor>) -> Vec<(String, Vec<u32>)> {
+    let mut v = vec!["prefill".to_string()];
+    v.extend((0..).map(|k| format!("decode.{k}")).take_while(|p| taps.contains_key(&format!("{p}/tokens"))));
+    v.into_iter().map(|p| {
+        let t = taps[&format!("{p}/tokens")].data.iter().map(|&v| v as u32).collect();
+        (p, t)
+    }).collect()
+}
+
+/// Both runs of the scenario with every tap compared against the goldens in `dir` (the module doc's gates).
+/// `fp32_envelope` (the whole model): the fp32 run's router rows and continuous taps are held to the perturbed
+/// reference's envelope instead of exactly / to `TOL_FP32`, and in both runs an index list or mask is compared exactly
+/// only until a router has chosen other experts (after that it is reported).
+fn parity(r: &Release, g: &Gpu, dir: &Path, layers: usize, fp32_envelope: bool) {
+    let k = r.cfg.top_k as usize;
     for (mode, numerics) in [("fp32", Numerics::Fp32), ("quant", Numerics::Quant)] {
         let path = dir.join(format!("{mode}/text.safetensors"));
         if !path.is_file() {
@@ -106,93 +152,106 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
             continue;
         }
         let taps = brain_testutil::parity::load(&path);
-        // the reference against itself with its embedding moved by one f32 ulp (`--perturb-ulps 1`), when recorded
+        // the reference against itself with its embedding moved by up to 32 f32 ulps (`--perturb-ulps 32`)
         let perturbed_path = dir.join(format!("perturbed/{mode}/text.safetensors"));
         let perturbed = perturbed_path.is_file().then(|| brain_testutil::parity::load(&perturbed_path));
         let quant = numerics == Numerics::Quant;
-        let mut report = Report::new(if quant { f32::INFINITY } else { TOL_FP32 });
+        let enveloped = quant || fp32_envelope;
+        let mut report = Report::new(if enveloped { f32::INFINITY } else { TOL_FP32 });
         let mut envelope = Report::new(f32::INFINITY);
         let (mut router_total, mut router_diff, mut envelope_router_diff) = (0usize, Vec::new(), 0usize);
+        // which routing differs upstream of a list: an index list or mask downstream of a router row that chose
+        // other experts is compared exactly only where every router so far agreed
+        let mut routed_apart = false;
+        let mut list_diff = Vec::new();
 
         brain_testutil::reset_peak_rss();
         g.reset_memory_peak();
         let rss0 = brain_testutil::rss_bytes();
         let t0 = Instant::now();
-        let w = Weights::open(ckpt, &cfg).unwrap_or_else(|e| panic!("{e}"));
-        let model = Model::new(&g, cfg.clone(), w, vocab.map.clone(), numerics, layers).unwrap_or_else(|e| panic!("{e}"));
+        let w = Weights::open(&r.ckpt, &r.cfg).unwrap_or_else(|e| panic!("{e}"));
+        let model = Model::new(g, r.cfg.clone(), w, r.vocab.clone(), numerics, layers).unwrap_or_else(|e| panic!("{e}"));
         let t_open = t0.elapsed().as_secs_f64();
-        let mut cache = model.cache();
-        let mut phases = vec!["prefill".to_string()];
-        phases.extend((0..).map(|k| format!("decode.{k}")).take_while(|p| taps.contains_key(&format!("{p}/tokens"))));
+        let phases = phases(&taps);
+        let mut cache = model.cache(phases.iter().map(|p| p.1.len()).sum());
         let (mut min_margin, mut min_at) = (f32::INFINITY, String::new());
         let mut times = Vec::new();
-        for phase in &phases {
-            let tokens: Vec<u32> = taps[&format!("{phase}/tokens")].data.iter().map(|&v| v as u32).collect();
-            let mut got: Vec<(String, Vec<f32>)> = Vec::new();
-            let t1 = Instant::now();
-            let logits = model.forward(&mut cache, &tokens, &mut |name, v| got.push((name.to_string(), v.to_vec()))).unwrap_or_else(|e| panic!("{mode} {phase}: {e}"));
-            times.push((phase.clone(), t1.elapsed().as_secs_f64()));
-            let by_name: HashMap<&str, &Vec<f32>> = got.iter().map(|(n, v)| (n.as_str(), v)).collect();
-            for (name, v) in &got {
-                let Some(want) = want_of(&taps, phase, name) else { continue };
-                let mut v = v.clone();
+        for (phase, tokens) in &phases {
+            // compared as they arrive (a whole-model phase taps gigabytes); a router's choices are kept for its weights
+            let mut indices: HashMap<String, Vec<f32>> = HashMap::new();
+            let mut see = |name: &str, v: &[f32]| {
+                let Some(want) = want_of(&taps, phase, name) else { return };
+                if let Some(base) = name.strip_suffix(".gate.indices_sorted") {
+                    indices.insert(base.to_string(), v.to_vec());
+                    return; // counted with the weights below
+                }
+                let mut v = v.to_vec();
                 if let Some(base) = name.strip_suffix(".gate.weights_sorted") {
-                    // compared where the same experts were chosen; the choices themselves below
-                    let (gi, wi) = (by_name[format!("{base}.gate.indices_sorted").as_str()], want_of(&taps, phase, &format!("{base}.gate.indices_sorted")).unwrap());
+                    // compared where the same experts were chosen; the choices themselves here
+                    let gi = &indices[base];
+                    let wi = want_of(&taps, phase, &format!("{base}.gate.indices_sorted")).unwrap();
                     let diff = router_rows(gi, &wi, &mut v, &want, k);
                     router_total += wi.len() / k;
                     let bs = &taps[&format!("{phase}/{base}.gate.biased_scores")];
                     let ne = *bs.shape.last().unwrap();
-                    for (r, row) in bs.data.chunks(ne).enumerate() {
-                        let m = margin(row, k);
+                    for (row, scores) in bs.data.chunks(ne).enumerate() {
+                        let m = margin(scores, k);
                         if m < min_margin {
-                            (min_margin, min_at) = (m, format!("{phase}/{base} row {r}"));
+                            (min_margin, min_at) = (m, format!("{phase}/{base} row {row}"));
                         }
-                        if diff.contains(&r) {
-                            router_diff.push(format!("{phase}/{base} row {r}: {:?} vs the reference's {:?}, its margin {m:.3e}", &gi[r * k..(r + 1) * k], &wi[r * k..(r + 1) * k]));
+                        if diff.contains(&row) {
+                            router_diff.push(format!("{phase}/{base} row {row}: {:?} vs the reference's {:?}, its margin {m:.3e}", &gi[row * k..(row + 1) * k], &wi[row * k..(row + 1) * k]));
                         }
                     }
+                    routed_apart |= !diff.is_empty();
                     if let Some(re) = &perturbed {
                         let (ri, mut rw) = (want_of(re, phase, &format!("{base}.gate.indices_sorted")).unwrap(), want_of(re, phase, name).unwrap());
                         envelope_router_diff += router_rows(&ri, &wi, &mut rw, &want, k).len();
                         envelope.see(phase, name, &rw, &want);
                     }
                     report.see(phase, name, &v, &want);
-                    continue;
+                    return;
                 }
-                if name.ends_with(".gate.indices_sorted") {
-                    continue; // counted with the weights above
+                let exact = crate::forward::EXACT.iter().any(|e| name.ends_with(e));
+                if exact && fp32_envelope && routed_apart && !name.contains("hash") {
+                    // a list downstream of other experts: reported, not gated
+                    if v != want {
+                        list_diff.push(format!("{phase}/{name}"));
+                    }
+                    return;
                 }
                 report.see(phase, name, &v, &want);
                 if let Some(rv) = perturbed.as_ref().and_then(|re| want_of(re, phase, name)) {
                     envelope.see(phase, name, &rv, &want);
                 }
-            }
+            };
+            let t1 = Instant::now();
+            let logits = model.forward(&mut cache, tokens, Some(&mut see)).unwrap_or_else(|e| panic!("{mode} {phase}: {e}"));
+            times.push((phase.clone(), t1.elapsed().as_secs_f64()));
             let want_logits = &taps[&format!("{phase}/logits")].data;
             let arg = model::hostmath::argmax_row(&logits) as usize;
             let want_id = taps[&format!("{phase}/output_ids")].data[0] as usize;
             let m = margin(want_logits, 1);
             let dev = logits.iter().zip(want_logits).fold(0f32, |a, (x, y)| a.max((x - y).abs()));
             if arg != want_id {
-                // a flip is accepted in the quant run only where the logits' own deviation explains it
+                // a flip is accepted under the envelope only where the logits' own deviation explains it
                 let msg = format!("{phase}: greedy token {arg}, the reference {want_id} (its top-2 margin {m:.3e}, max |dlogit| {dev:.3e})");
                 println!("  {mode}: {msg}");
-                if !quant || m > 2.0 * dev {
+                if !enveloped || m > 2.0 * dev {
                     report.failures.push(msg);
                 }
             }
         }
         let rss_peak = brain_testutil::peak_rss_bytes();
-        let dev = g.memory_usage();
-        let gib = |b: u64| b as f64 / f64::from(1u32 << 30);
+        let devmem = g.memory_usage();
         println!("{mode}: {layers} layers, {} taps compared over {} phases", report.compared, phases.len());
-        println!("  {mode}: open + wire {t_open:.1} s; forward {:?} s", times.iter().map(|(p, t)| format!("{p} {t:.1}")).collect::<Vec<_>>());
+        println!("  {mode}: open + wire {t_open:.1} s; forward with taps {:?} s", times.iter().map(|(p, t)| format!("{p} {t:.1}")).collect::<Vec<_>>());
         println!(
             "  {mode}: host peak RSS {:.1} GiB (start {:.1} GiB, decoded weights kept {:.1} GiB); device peak live {}",
             gib(rss_peak),
             gib(rss0),
             gib(model.w.kept_bytes()),
-            dev.map_or("not accounted".to_string(), |u| format!("{:.2} GiB", gib(u.peak_live)))
+            devmem.map_or("not accounted".to_string(), |u| format!("{:.2} GiB", gib(u.peak_live)))
         );
         println!("  {mode}: smallest router margin {min_margin:.3e} at {min_at}");
         println!(
@@ -200,8 +259,11 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
             router_diff.len(),
             if perturbed.is_some() { envelope_router_diff.to_string() } else { "not recorded".into() }
         );
-        for d in &router_diff {
+        for d in router_diff.iter().take(40) {
             println!("    {d}");
+        }
+        if !list_diff.is_empty() {
+            println!("  {mode}: {} index lists / masks differ downstream of other routing (not gated), first {:?}", list_diff.len(), &list_diff[..list_diff.len().min(4)]);
         }
         for (key, (e, at)) in &report.worst {
             let (c, _) = report.cos.get(key).cloned().unwrap_or((1.0, String::new()));
@@ -212,12 +274,12 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
             };
             println!("  {mode} {:<7} {:<44} worst {e:.3e} cos {c:.7} at {at}{env}", key.1, key.0);
         }
-        let compared: std::collections::BTreeSet<String> = report.worst.keys().map(|k| k.0.clone()).collect();
-        let missing: std::collections::BTreeSet<String> = taps.keys().filter(|k| k.starts_with("prefill/") || k.starts_with("decode.")).map(|k| family(k.split_once('/').unwrap().1)).filter(|f| !compared.contains(f)).collect();
+        let compared: BTreeSet<String> = report.worst.keys().map(|k| k.0.clone()).collect();
+        let missing: BTreeSet<String> = taps.keys().filter(|k| k.starts_with("prefill/") || k.starts_with("decode.")).map(|k| family(k.split_once('/').unwrap().1)).filter(|f| !compared.contains(f)).collect();
         println!("  {mode}: golden tap families not compared: {missing:?}");
-        if quant {
+        if enveloped {
             if perturbed.is_none() {
-                brain_testutil::skip(&format!("{}: absent, so the quant run's continuous taps and router rows are not gated (run {DUMPER} --perturb-ulps 32 --out <dir>/perturbed)", perturbed_path.display()));
+                brain_testutil::skip(&format!("{}: absent, so the {mode} run's continuous taps and router rows are not gated (run {DUMPER} --perturb-ulps 32 --out <dir>/perturbed)", perturbed_path.display()));
             } else {
                 assert!(router_diff.len() as f64 <= ENVELOPE_FACTOR * envelope_router_diff.max(1) as f64, "{mode}: {} of {router_total} router rows differ, the perturbed reference {envelope_router_diff}", router_diff.len());
                 for (key, (e, at)) in &report.worst {
@@ -234,4 +296,70 @@ fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
         }
         assert!(report.failures.is_empty(), "{mode}: {} failures, first: {:?}", report.failures.len(), &report.failures[..report.failures.len().min(12)]);
     }
+}
+
+/// The scenario without taps (the served shape: only the routing gates and the logits read back), quant numerics,
+/// with `budget` bytes of layer weights kept on the device: per phase the time, the checkpoint bytes decoded and the
+/// bytes read from storage; the greedy tokens against the reference's.
+fn timing(r: &Release, g: &Gpu, layers: usize, phases: &[(String, Vec<u32>)], want_ids: &[usize], budget: u64, label: &str) {
+    brain_testutil::reset_peak_rss();
+    g.reset_memory_peak();
+    let w = Weights::open(&r.ckpt, &r.cfg).unwrap_or_else(|e| panic!("{e}"));
+    let model = Model::new(g, r.cfg.clone(), w, r.vocab.clone(), Numerics::Quant, layers).unwrap_or_else(|e| panic!("{e}"));
+    model.set_resident_budget(budget);
+    let mut cache = model.cache(phases.iter().map(|p| p.1.len()).sum());
+    let mut rows = Vec::new();
+    let mut agree = 0;
+    for ((phase, tokens), &want) in phases.iter().zip(want_ids) {
+        let (b0, io0, t0) = (model.w.bytes_read(), io_read_bytes(), Instant::now());
+        let logits = model.forward(&mut cache, tokens, None).unwrap_or_else(|e| panic!("{label} {phase}: {e}"));
+        let dt = t0.elapsed().as_secs_f64();
+        let arg = model::hostmath::argmax_row(&logits) as usize;
+        agree += usize::from(arg == want);
+        let n = tokens.len() as f64;
+        rows.push(format!(
+            "{phase}: {:.2} s ({:.2} s/token), checkpoint {:.2} GB/token decoded, storage {:.2} GB/token read, token {arg} (reference {want})",
+            dt,
+            dt / n,
+            (model.w.bytes_read() - b0) as f64 / 1e9 / n,
+            (io_read_bytes() - io0) as f64 / 1e9 / n
+        ));
+    }
+    println!("timing, {label} (quant, no taps, resident budget {:.1} GiB, kept {:.1} GiB): greedy tokens {agree} of {} as the reference", gib(budget), gib(model.resident_bytes()), phases.len());
+    for row in &rows {
+        println!("  {label} {row}");
+    }
+    println!(
+        "  {label}: host peak RSS {:.1} GiB (decoded weights kept {:.1} GiB); device peak live {}",
+        gib(brain_testutil::peak_rss_bytes()),
+        gib(model.w.kept_bytes()),
+        g.memory_usage().map_or("not accounted".to_string(), |u| format!("{:.2} GiB", gib(u.peak_live)))
+    );
+}
+
+#[test]
+fn the_first_layers_of_the_release_reproduce_the_reference_on_real_weights() {
+    let Some(r) = release() else { return };
+    let Some((dir, layers)) = goldens(&r, "golden/deepseek41-real") else { return };
+    let g = gpu_core::testgpu::dev(KERNELS);
+    parity(&r, &g, &dir, layers, false);
+}
+
+#[test]
+fn the_whole_release_reproduces_the_reference_logits_on_one_device() {
+    let Some(r) = release() else { return };
+    let Some((dir, layers)) = goldens(&r, "golden/deepseek41-full") else { return };
+    assert_eq!(layers, r.cfg.n_layers as usize, "golden/deepseek41-full must cover every layer");
+    let g = gpu_core::testgpu::dev(KERNELS);
+    let path = dir.join("quant/text.safetensors");
+    if path.is_file() {
+        let taps = brain_testutil::parity::load(&path);
+        let phases = phases(&taps);
+        let want: Vec<usize> = phases.iter().map(|(p, _)| taps[&format!("{p}/output_ids")].data[0] as usize).collect();
+        drop(taps);
+        timing(&r, &g, layers, &phases, &want, 0, "streamed");
+        let half = g.identity().map_or(0, |id| id.vram_bytes / 2);
+        timing(&r, &g, layers, &phases, &want, half, "resident");
+    }
+    parity(&r, &g, &dir, layers, true);
 }
