@@ -123,6 +123,17 @@ pub struct Diagnostics {
     pub keys_rcond_bound: f64,
 }
 
+/// Run `f(i, row)` over consecutive `row_len`-wide rows of `buf`, in parallel where the host has threads to spare.
+fn par_rows(buf: &mut [f64], row_len: usize, work_per_row: usize, f: impl Fn(usize, &mut [f64]) + Sync) {
+    #[cfg(not(target_arch = "wasm32"))]
+    backend_cpu::par::items_mut(buf, row_len, work_per_row, f);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = work_per_row;
+        buf.chunks_mut(row_len).enumerate().for_each(|(i, row)| f(i, row));
+    }
+}
+
 fn norm(v: impl Iterator<Item = f64>) -> f64 {
     v.map(|x| x * x).sum::<f64>().sqrt()
 }
@@ -153,14 +164,14 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
     let mut xt = k.clone();
     linalg::cholesky_solve_rows(&pres.factor, inn, &mut xt);
     xt.iter_mut().for_each(|v| *v /= lambda);
-    // S = I + K^T X, symmetric positive definite.
+    // S = I + K^T X, symmetric positive definite (rows in parallel).
     let mut s = vec![0.0f64; n * n];
-    for i in 0..n {
-        for j in 0..n {
-            let kij: f64 = k[i * inn..(i + 1) * inn].iter().zip(&xt[j * inn..(j + 1) * inn]).map(|(a, b)| a * b).sum();
-            s[i * n + j] = kij + if i == j { 1.0 } else { 0.0 };
+    par_rows(&mut s, n, n * inn, |i, row| {
+        let ki = &k[i * inn..(i + 1) * inn];
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = ki.iter().zip(&xt[j * inn..(j + 1) * inn]).map(|(a, b)| a * b).sum::<f64>() + if i == j { 1.0 } else { 0.0 };
         }
-    }
+    });
     // Symmetrize against rounding before factoring.
     for i in 0..n {
         for j in 0..i {
@@ -177,30 +188,38 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
     // B = R: [out, n] from the changes' rows.
     let b: Vec<f32> = (0..out).flat_map(|o| (0..n).map(move |j| (o, j))).map(|(o, j)| changes[j * out + o]).collect();
 
-    // Diagnostics: dW K for every key, against what it asked for.
-    let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
-    let ak: Vec<f64> = (0..n).flat_map(|r| (0..n).map(move |j| (r, j))).map(|(r, j)| a64[r * inn..(r + 1) * inn].iter().zip(&k[j * inn..(j + 1) * inn]).map(|(x, y)| x * y).sum()).collect();
+    // Diagnostics. X^T K = S - I, so A K = S^-1 X^T K = I - S^-1 and dW k_j - r_j = B A k_j - r_j = -(B S^-1)_j: the
+    // miss of an edited key and the drift of a kept one (which asked for zero) are both the column of M = B S^-1,
+    // read through the factor without a product over the key width.
+    let mut m: Vec<f64> = b.iter().map(|&v| f64::from(v)).collect();
+    linalg::cholesky_solve_rows(&ls, n, &mut m);
+    let asked: Vec<bool> = (0..n).map(|j| changes[j * out..(j + 1) * out].iter().any(|&v| v != 0.0)).collect();
     let (mut miss, mut want, mut drift) = (0.0f64, 0.0f64, 0.0f64);
-    let mut asked = vec![false; n];
-    for (j, flag) in asked.iter_mut().enumerate() {
-        *flag = changes[j * out..(j + 1) * out].iter().any(|&v| v != 0.0);
-    }
     for o in 0..out {
         for j in 0..n {
-            let got: f64 = (0..n).map(|r| f64::from(b[o * n + r]) * ak[r * n + j]).sum();
-            let r = f64::from(changes[j * out + o]);
+            let e = m[o * n + j] * m[o * n + j];
             if asked[j] {
-                miss += (got - r) * (got - r);
-                want += r * r;
+                miss += e;
+                want += f64::from(changes[j * out + o]).powi(2);
             } else {
-                drift += got * got;
+                drift += e;
             }
         }
     }
     let dw_norm = {
-        // ||B A||_F^2 = tr(A A^T B^T B).
-        let aat: Vec<f64> = (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| a64[i * inn..(i + 1) * inn].iter().zip(&a64[j * inn..(j + 1) * inn]).map(|(x, y)| x * y).sum()).collect();
-        let btb: Vec<f64> = (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| (0..out).map(|o| f64::from(b[o * n + i]) * f64::from(b[o * n + j])).sum()).collect();
+        // ||B A||_F^2 = tr(A A^T B^T B), both Grams built row by row in parallel.
+        let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
+        let mut aat = vec![0.0f64; n * n];
+        par_rows(&mut aat, n, n * inn, |i, row| {
+            let ai = &a64[i * inn..(i + 1) * inn];
+            row.iter_mut().enumerate().for_each(|(j, v)| *v = ai.iter().zip(&a64[j * inn..(j + 1) * inn]).map(|(x, y)| x * y).sum());
+        });
+        let bt: Vec<f64> = (0..n).flat_map(|j| (0..out).map(move |o| (o, j))).map(|(o, j)| f64::from(b[o * n + j])).collect();
+        let mut btb = vec![0.0f64; n * n];
+        par_rows(&mut btb, n, n * out, |i, row| {
+            let bi = &bt[i * out..(i + 1) * out];
+            row.iter_mut().enumerate().for_each(|(j, v)| *v = bi.iter().zip(&bt[j * out..(j + 1) * out]).map(|(x, y)| x * y).sum());
+        });
         aat.iter().zip(&btb).map(|(x, y)| x * y).sum::<f64>().max(0.0).sqrt()
     };
     let w_norm = norm(w.iter().map(|&v| f64::from(v)));

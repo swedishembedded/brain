@@ -234,6 +234,22 @@ pub struct AssociationReport {
 /// flips while having barely moved (measured on real neighbours of Qwen3-0.6B).
 pub const NEIGHBOUR_TOLERANCE: f64 = 0.1;
 
+/// The distinct rows of `width` among `values`, in first-seen order. A key depends only on the tokens up to its
+/// position, so kept texts sharing a prefix (every phrasing about another subject starts as the edited prompt does)
+/// yield the same key many times; asking for no change once is the same constraint, without the solve growing with
+/// the count.
+fn distinct_rows(values: impl Iterator<Item = f32>, width: usize) -> Vec<f32> {
+    let all: Vec<f32> = values.collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(all.len());
+    for row in all.chunks(width) {
+        if seen.insert(row.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()) {
+            out.extend_from_slice(row);
+        }
+    }
+    out
+}
+
 /// The fraction of a set that holds, or `None` when the set is empty.
 fn rate(flags: impl Iterator<Item = bool>) -> Option<f64> {
     let (n, k) = flags.fold((0usize, 0usize), |(n, k), f| (n + 1, k + usize::from(f)));
@@ -587,8 +603,9 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                 }
                 // Earlier groups' and kept texts' keys ask for no change, and so do the association's own context
                 // positions when pinned.
-                let kept = (kept_keys[si].len() + pinned.len()) / inn;
-                let all_keys: Vec<f32> = keys.iter().chain(&kept_keys[si]).chain(&pinned).copied().collect();
+                let held = distinct_rows(kept_keys[si].iter().chain(&pinned).copied(), *inn);
+                let kept = held.len() / inn;
+                let all_keys: Vec<f32> = keys.iter().chain(&held).copied().collect();
                 changes.extend(std::iter::repeat_n(0.0, kept * out));
                 let w = model.read_weight(name);
                 let lambda = match settings.preservation {
@@ -676,4 +693,13 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
         factors,
         moments,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_repeated_kept_key_constrains_the_solve_once() {
+        let rows = [1.0f32, 2.0, 3.0, 4.0, 1.0, 2.0, 5.0, 6.0, 3.0, 4.0];
+        assert_eq!(super::distinct_rows(rows.into_iter(), 2), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    }
 }
