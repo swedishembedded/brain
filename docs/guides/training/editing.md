@@ -133,7 +133,7 @@ brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/conso
 | `--preservation W` | calibrated | a fixed weight for keeping preserved outputs instead |
 | `--group N` | 0 (all at once) | associations solved together; later groups keep the earlier ones in place |
 | `--target-steps N` | 80 | steps of the representation search |
-| `--rows N` | 16 | sequences per batch: more keeps the card busier on many associations, at the price of memory |
+| `--rows N` | measured | sequences per batch. Unset, two short probes build the edit at one and two rows and read the device's own peak; the batch is the most, up to 16, whose footprint fits the card (16 without a card). What a row holds varies by architecture far beyond its width: a Qwen3.5 build keeps its Gated-DeltaNet state per token |
 | `--hold fp32\|bf16` | by fit | how the frozen base is held: every weight in fp32, or the weights the edit never writes in bf16 with the edited projections in fp32; unset, fp32 when it fits the largest selected card and bf16 when only that fits. An asked hold that does not fit is refused before anything loads |
 | `--target-margin P` | 0.9 | the probability every target token of the prompt and of each phrasing must reach before an insertion's search stops |
 | `--target-clamp F` | 1.5 | the largest representation change, as a share of the residual's norm |

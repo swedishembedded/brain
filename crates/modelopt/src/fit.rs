@@ -77,12 +77,16 @@ pub struct EditFit<'a> {
     pub on_progress: &'a mut dyn FnMut(crate::edit::Progress),
     /// The edit, once the visit has run.
     pub edited: Option<crate::edit::Edited>,
+    /// The most device memory the model's buffers held up to the edit's end, by the backend's own accounting;
+    /// `None` on a backend that does not count its allocations. What an edit's batch size is measured by.
+    pub peak_bytes: Option<u64>,
 }
 
 impl ModelFit for EditFit<'_> {
     fn fit<M: Model>(&mut self, mut model: M) -> std::io::Result<(FitReport, M)> {
         let edited = crate::edit::edit(&mut model, &self.request, self.on_progress).map_err(std::io::Error::other)?;
         self.edited = Some(edited);
+        self.peak_bytes = model.optimizer_parts().and_then(|p| p.gpu.memory_usage()).map(|u| u.peak_live);
         Ok((no_steps(f64::NAN), model))
     }
 }

@@ -48,8 +48,9 @@ brain edit BASE --associations FILE --score --out DIR
                      earlier ones in place (default 0: all at once).
   --target-steps N   steps of the representation search at most (default 80;
                      a converged association stops early).
-  --rows N           sequences per batch (default 16): more keeps the card
-                     busier on many associations, at the price of memory.
+  --rows N           sequences per batch. Default: the most, up to 16, that
+                     the edit's footprint fits the card, measured by two
+                     short probes at one and two rows; 16 without a card.
   --hold fp32|bf16   how the frozen base is held: every weight in fp32, or
                      the weights the edit never writes in bf16 with the edited
                      projections in fp32 (default: fp32 when it fits the
@@ -211,11 +212,15 @@ fn editor(a: &Args) -> brain::ModelEditor {
 /// One line on stderr per stage; moments at every tenth of the way.
 fn report_progress(p: &brain::EditorProgress) {
     use brain::edit::EditStage::{Measuring, Moments, Solved, Target};
-    use brain::EditorProgress::{Edit, Preserving, Relation};
+    use brain::EditorProgress::{Edit, Preserving, Relation, Rows};
     let tenth = |i: usize, of: usize| i == of || i.is_multiple_of(of.div_ceil(10).max(1));
     match p {
         Preserving { prompt, of } if tenth(*prompt, *of) => eprintln!("writing preserved text: prompt {prompt}/{of}"),
         Relation { association, of, subjects } => eprintln!("relation subjects: association {association}/{of} has {subjects}"),
+        Rows { rows, fixed_bytes, row_bytes, card_bytes } => {
+            let gib = |b: &u64| *b as f64 / (1u64 << 30) as f64;
+            eprintln!("batch: {rows} rows (measured {:.2} GiB fixed and {:.2} GiB per row on a {:.1} GiB card)", gib(fixed_bytes), gib(row_bytes), gib(card_bytes));
+        }
         Edit(Measuring(what)) => eprintln!("measuring {what}"),
         Edit(Moments { batch, of }) if tenth(*batch, *of) => eprintln!("second moments: batch {batch}/{of}"),
         Edit(Target { group, step, loss }) => eprintln!("group {group}: target search step {step}, loss {loss:.4}"),

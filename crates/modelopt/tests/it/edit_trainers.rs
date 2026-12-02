@@ -38,9 +38,10 @@ fn edit_held_as<T: ChatTrainer>(path: &std::path::Path, vocab: u32, base: &TierP
     let preserved = rows(12, 12, vocab, 4);
     let request = EditRequest { associations: std::slice::from_ref(&assoc), settings: &settings, shape: Shape { rows: ROWS, block: BLOCK }, preserved: &preserved, moments: None, source: MomentSource { weights: "w".into(), text: "t".into() } };
     let mut progress = |_| {};
-    let mut fit = EditFit { request, on_progress: &mut progress, edited: None };
+    let mut fit = EditFit { request, on_progress: &mut progress, edited: None, peak_bytes: None };
     let opts = FitOpts { batch_size: ROWS as u32, block_size: BLOCK as u32, steps: 1, seed: 1, ..Default::default() };
     T::train_lora(path, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base, modules_to_save: &[] }, &opts, &mut fit).expect("the LoRA build runs the edit");
+    assert!(fit.peak_bytes.is_some_and(|b| b > 0), "the edit reports the device bytes its build held at most");
     fit.edited.expect("the edit ran")
 }
 

@@ -361,6 +361,8 @@ pub struct EditReport {
     pub moments_reused: bool,
     /// Forward-and-backward passes the target search ran (its gradient cost).
     pub target_passes: u64,
+    /// Sequences per batch the model was built for ([`EditRequest::shape`]).
+    pub batch_rows: usize,
     pub timing: Timing,
 }
 
@@ -718,7 +720,7 @@ pub fn edit<M: Editable>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut
     let rank = factors.first().map_or(0, |(a, _)| a.len()) / sites.first().map_or(1, |s| s.2);
     let factors = sites.into_iter().zip(factors).map(|((name, _, _), (a, b))| (name, a, b)).collect();
     Ok(Edited {
-        report: EditReport { settings: settings.clone(), associations: reports, before: before_rates, after: after_rates, after_bf16, sites: site_reports, moments_reused, target_passes, timing },
+        report: EditReport { settings: settings.clone(), associations: reports, before: before_rates, after: after_rates, after_bf16, sites: site_reports, moments_reused, target_passes, batch_rows: shape.rows, timing },
         rank,
         factors,
         moments,

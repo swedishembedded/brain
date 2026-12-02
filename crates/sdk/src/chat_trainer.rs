@@ -168,7 +168,8 @@ pub(crate) struct EditJob<'a> {
     pub opts: &'a FitOpts,
     pub request: modelopt::edit::EditRequest<'a>,
 }
-type EditFn = for<'j> fn(EditJob<'j>, &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited>;
+/// The edit, and the most device memory its build held ([`modelopt::fit::EditFit::peak_bytes`]).
+type EditFn = for<'j> fn(EditJob<'j>, &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<(modelopt::edit::Edited, Option<u64>)>;
 /// How a checkpoint scores associations, on the LoRA build over its frozen base held as the policy says: `(base,
 /// held, opts, associations, shape, erase_prob)`.
 type ScoreFn = fn(&Path, &TierPolicy, &FitOpts, &[modelopt::edit::Association], modelopt::edit::batch::Shape, f64) -> std::io::Result<modelopt::edit::ScoreReport>;
@@ -426,11 +427,12 @@ fn adapter_teacher<T: ChatTrainer>(base: &Path, dir: &Path, opts: &FitOpts, k: u
 /// An edit needs the gradient of the residual stream through the layers above the edited ones, never a weight's: it
 /// runs on the LoRA build over a frozen base (no weight gradient held) with a rank-1 adapter that stays zero, the
 /// edited projections held at fp32 so they are written in place.
-fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<modelopt::edit::Edited> {
+fn edit<T: ChatTrainer>(job: EditJob<'_>, on_progress: &mut dyn FnMut(modelopt::edit::Progress)) -> std::io::Result<(modelopt::edit::Edited, Option<u64>)> {
     let EditJob { base, held, opts, request } = job;
-    let mut fit = EditFit { request, on_progress, edited: None };
+    let mut fit = EditFit { request, on_progress, edited: None, peak_bytes: None };
     T::train_lora(base, &LoraRequest { rank: 1, alpha: 1.0, continue_from: None, base: held, modules_to_save: &[] }, opts, &mut fit)?;
-    fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))
+    let edited = fit.edited.ok_or_else(|| std::io::Error::other("the edit did not run"))?;
+    Ok((edited, fit.peak_bytes))
 }
 
 /// The checkpoint `base` held as a frozen base (a rank-1 adapter that stays zero), scored on `associations`.

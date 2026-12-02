@@ -82,8 +82,10 @@ pub const SCORE_FILE: &str = "score.json";
 /// The second-moment file an edit writes.
 pub const STATISTICS_FILE: &str = "statistics.safetensors";
 
-/// Rows of the batch the base is built for unless [`ModelEditor::rows`] says otherwise: the target search's
-/// sequences are short, so a batch of 16 keeps the card busy without a large activation footprint.
+/// The most rows of the batch the base is built for unless [`ModelEditor::rows`] says otherwise, and the batch without
+/// a card: the target search's sequences are short, so a batch of 16 keeps a card busy. On a card the batch is the
+/// most, up to this, that the edit's measured footprint fits ([`rows_that_fit`]): what one row holds varies by
+/// architecture far beyond its width (a Gated-DeltaNet build keeps its recurrent state per token).
 const ROWS: u32 = 16;
 /// Tokens per preserved row.
 const PRESERVED_ROW: usize = 128;
@@ -474,6 +476,67 @@ fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, set
     }
 }
 
+/// The most rows, up to `cap`, whose footprint fits a card of `card` bytes under the training reservation
+/// ([`model::memplan::train_reservation`]), from `peak`, the device bytes an edit built for a given number of rows
+/// holds at most: measured at one row and two, their difference is what each row adds. One row when not even that is
+/// modelled to fit (the edit then runs as it would have been asked to); no measurement when `cap` is one row.
+fn rows_that_fit(card: u64, cap: u32, peak: &mut dyn FnMut(u32) -> Result<u64>) -> Result<MeasuredRows> {
+    if cap <= 1 {
+        return Ok(MeasuredRows { rows: 1, fixed_bytes: 0, row_bytes: 0 });
+    }
+    let (one, two) = (peak(1)?, peak(2)?);
+    let row_bytes = two.saturating_sub(one);
+    let fixed_bytes = one.saturating_sub(row_bytes);
+    let fits = |r: u32| model::memplan::train_reservation(fixed_bytes + u64::from(r) * row_bytes, Some(card)) <= card;
+    Ok(MeasuredRows { rows: model::memplan::largest_fitting(1, cap, fits).unwrap_or(1), fixed_bytes, row_bytes })
+}
+
+/// [`rows_that_fit`]'s choice and the footprint it was made from.
+struct MeasuredRows {
+    rows: u32,
+    fixed_bytes: u64,
+    row_bytes: u64,
+}
+
+/// The device bytes an edit of one association (its kept texts left out), one search step and `rows` preserved rows
+/// holds at most, on the build the real edit uses: what [`rows_that_fit`] measures a batch by.
+struct FootprintProbe<'a> {
+    chat: &'a crate::chat_trainer::ChatEntry,
+    open: &'a Path,
+    held: &'a TierPolicy,
+    association: Association,
+    settings: Settings,
+    text: &'a [Vec<u32>],
+    block: u32,
+    seed: u64,
+}
+
+impl FootprintProbe<'_> {
+    fn peak(&self, rows: u32) -> Result<u64> {
+        let preserved: Vec<Vec<u32>> = self.text.iter().cycle().take(rows as usize).cloned().collect();
+        let opts = model::FitOpts { batch_size: rows, ..crate::finetune::fit_opts(1, self.block, 0.0, self.seed) };
+        let source = MomentSource { weights: "footprint probe".into(), text: "footprint probe".into() };
+        let request = EditRequest { associations: std::slice::from_ref(&self.association), settings: &self.settings, shape: Shape { rows: rows as usize, block: self.block as usize }, preserved: &preserved, moments: None, source };
+        let job = crate::chat_trainer::EditJob { base: self.open, held: self.held, opts: &opts, request };
+        let (_, peak) = (self.chat.edit)(job, &mut |_| {}).map_err(|e| Error::Backend(format!("measuring the edit's footprint at {rows} rows: {e}")))?;
+        peak.ok_or_else(|| Error::Backend("the device does not account for its allocations, so the edit's batch cannot be measured; pass the rows (ModelEditor::rows, --rows)".into()))
+    }
+}
+
+/// The batch for an edit or a scoring: the rows asked for, else on a card the most [`rows_that_fit`] measures, else
+/// [`ROWS`].
+fn batch_rows(asked: Option<u32>, set: &gpu_core::devices::ComputeSet, probe: &FootprintProbe<'_>, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<u32> {
+    if let Some(rows) = asked {
+        return Ok(rows);
+    }
+    let Some(card) = gpu_core::devices::gpus().iter().filter(|d| set.gpus.contains(&d.index)).map(|d| d.identity.vram_bytes).max() else {
+        return Ok(ROWS);
+    };
+    let m = rows_that_fit(card, ROWS, &mut |rows| probe.peak(rows))?;
+    on_progress(&EditorProgress::Rows { rows: m.rows, fixed_bytes: m.fixed_bytes, row_bytes: m.row_bytes, card_bytes: card });
+    Ok(m.rows)
+}
+
 /// A Qwen3-family linear's name as the published checkpoint spells it (`model.layers.L.mlp.down_proj.weight`).
 fn checkpoint_name(internal: &str) -> String {
     internal.replacen("blocks.", "model.layers.", 1).replace("mlp.down.weight", "mlp.down_proj.weight")
@@ -496,6 +559,9 @@ pub enum EditorProgress {
     Preserving { prompt: usize, of: usize },
     /// The base named other subjects of one association's relation.
     Relation { association: usize, of: usize, subjects: usize },
+    /// The batch the edit is built for, chosen by measuring the edit's footprint at one and two rows: `fixed_bytes`
+    /// whatever the batch, `row_bytes` per row, on a card of `card_bytes`.
+    Rows { rows: u32, fixed_bytes: u64, row_bytes: u64, card_bytes: u64 },
     /// The edit itself.
     Edit(EditStage),
 }
@@ -509,7 +575,8 @@ pub struct ModelEditor {
     statistics: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     settings: Settings,
-    rows: u32,
+    /// Asked for; `None`: measured to fit the card ([`rows_that_fit`]).
+    rows: Option<u32>,
     relation_subjects: usize,
     hold: Option<BaseHold>,
     device: Device,
@@ -533,7 +600,7 @@ pub struct ModelEditorOutcome {
 impl ModelEditor {
     /// An edit of `base` (a model id or a checkpoint path).
     pub fn from_pretrained(base: impl Into<String>) -> ModelEditor {
-        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: ROWS, relation_subjects: RELATION_SUBJECTS, hold: None, device: Device::default() }
+        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: None, relation_subjects: RELATION_SUBJECTS, hold: None, device: Device::default() }
     }
 
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
@@ -611,10 +678,10 @@ impl ModelEditor {
         self
     }
 
-    /// Sequences per batch the base is built for (default 16): more keeps a card busier on many associations at the
-    /// price of activation memory.
+    /// Sequences per batch the base is built for. Unset, the most up to 16 that the edit's footprint, measured on the
+    /// card at one and two rows, fits ([`EditorProgress::Rows`]); 16 without a card.
     pub fn rows(mut self, rows: u32) -> Self {
-        self.rows = rows.max(1);
+        self.rows = Some(rows.max(1));
         self
     }
 
@@ -683,11 +750,16 @@ impl ModelEditor {
         let longest_search = assocs.iter().map(|a| prefixes.iter().map(Vec::len).max().unwrap_or(0) + a.prompt.len() + a.target.len()).max().unwrap_or(0);
         let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
         let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
-        let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let settings = Settings { prefixes, ..self.settings.clone() };
-        let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: self.rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
+        // Reused moments with no preserved text of this run's own: the associations' prompts stand in for it.
+        let prompts: Vec<Vec<u32>> = assocs.iter().map(|a| a.prompt.clone()).collect();
+        let text = if preserved.is_empty() { &prompts } else { &preserved };
+        let probe = FootprintProbe { chat: &chat, open: &open, held: &held, association: Association { keep: Vec::new(), ..assocs[0].clone() }, settings: Settings { target_steps: 1, group: 0, ..settings.clone() }, text, block, seed };
+        let rows = batch_rows(self.rows, &set, &probe, &mut on_progress)?;
+        let opts = model::FitOpts { batch_size: rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
+        let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
         let job = crate::chat_trainer::EditJob { base: &open, held: &held, opts: &opts, request };
-        let mut edited = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
+        let (mut edited, _) = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
         for (report, subjects) in edited.report.associations.iter_mut().zip(subjects) {
             report.relation_subjects = subjects;
         }
@@ -724,8 +796,13 @@ impl ModelEditor {
         let block = assocs.iter().flat_map(|a| std::iter::once(&a.prompt).map(|p| p.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).chain(&a.recovery).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(1) as u32;
         let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
-        let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
-        let shape = Shape { rows: self.rows as usize, block: block as usize };
+        // A scoring holds at most what an edit on the same build does, so it takes the edit's measured batch; the
+        // associations' own prompts stand in for preserved text.
+        let text: Vec<Vec<u32>> = assocs.iter().map(|a| a.prompt.clone()).collect();
+        let probe = FootprintProbe { chat: &chat, open: &open, held: &held, association: Association { keep: Vec::new(), ..assocs[0].clone() }, settings: Settings { target_steps: 1, group: 0, ..self.settings.clone() }, text: &text, block, seed };
+        let rows = batch_rows(self.rows, &set, &probe, &mut |_| {})?;
+        let opts = model::FitOpts { batch_size: rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
+        let shape = Shape { rows: rows as usize, block: block as usize };
         let report = (chat.score)(&open, &held, &opts, &assocs, shape, self.settings.erase_prob).map_err(|e| Error::Backend(format!("scoring: {e}")))?;
         let report_path = out_dir.join(SCORE_FILE);
         crate::optimize::write_json(&report_path, &report)?;
@@ -780,6 +857,29 @@ pub struct ScoreOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows follow the measured footprint: the most, up to the cap, whose fixed bytes plus bytes per row (the two
+    /// probes' difference) fit the card under the training reservation; a single row when not even that is modelled
+    /// to fit; and no probe at all when the cap is one row.
+    #[test]
+    fn rows_are_the_most_the_measured_footprint_fits() {
+        let gib = 1u64 << 30;
+        let card = 24 * gib;
+        let (fixed, per_row) = (3 * gib, 7 * gib / 4);
+        let mut probed = Vec::new();
+        let mut peak = |r: u32| {
+            probed.push(r);
+            Ok(fixed + u64::from(r) * per_row)
+        };
+        let rows = rows_that_fit(card, ROWS, &mut peak).unwrap().rows;
+        assert_eq!(probed, vec![1, 2]);
+        let fits = |r: u32| model::memplan::train_reservation(fixed + u64::from(r) * per_row, Some(card)) <= card;
+        assert!(rows > 1 && rows < ROWS, "{rows}");
+        assert!(fits(rows) && !fits(rows + 1), "{rows} is the most that fits");
+        assert_eq!(rows_that_fit(80 * gib, ROWS, &mut |r| Ok(fixed + u64::from(r) * per_row)).unwrap().rows, ROWS, "capped");
+        assert_eq!(rows_that_fit(4 * gib, ROWS, &mut |r| Ok(fixed + u64::from(r) * per_row)).unwrap().rows, 1, "nothing fits: one row");
+        assert_eq!(rows_that_fit(card, 1, &mut |_| panic!("a cap of one row needs no probe")).unwrap().rows, 1);
+    }
 
     /// The base is held as asked, or by fit: fp32 when it fits the card, bf16 with the edited sites at fp32 when only
     /// that fits, and a refusal before anything loads when the asked or the only possible hold does not fit.
