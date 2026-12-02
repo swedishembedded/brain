@@ -653,10 +653,12 @@ impl ModelEditor {
             })
             .collect();
         model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
-        let statistics = out_dir.join(STATISTICS_FILE);
-        edited.moments.save(&statistics).map_err(Error::Backend)?;
+        // The report before the moments: the moments are the largest file and only a later edit's shortcut, so a
+        // failure writing them must not lose what the edit measured.
         let report_path = out_dir.join(REPORT_FILE);
         crate::optimize::write_json(&report_path, &edited.report)?;
+        let statistics = out_dir.join(STATISTICS_FILE);
+        edited.moments.save(&statistics).map_err(|e| Error::Backend(format!("{e} (the adapter {} and the report {} are written)", adapter.display(), report_path.display())))?;
         Ok(ModelEditorOutcome { report: edited.report, adapter, statistics, report_path, base_id, rank: edited.rank })
     }
 
