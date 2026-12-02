@@ -99,6 +99,9 @@ pub fn score(model: &Yolo, ds: &Dataset, indices: &[usize], conf: f32, nms_iou: 
     Ok(r)
 }
 
+/// One training item: the letterboxed CHW image and its `[class, cx, cy, w, h]` boxes.
+type SceneItem = (Vec<f32>, Vec<[f32; 5]>);
+
 fn lr_at(step: u32, opts: &TrainOptions) -> f32 {
     if step < opts.warmup {
         return opts.lr * (step + 1) as f32 / opts.warmup.max(1) as f32;
@@ -139,7 +142,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
 
     let aug = SceneAugment::DEFAULT;
     let augment = opts.augment;
-    let prepare: Arc<Prepare<(Vec<f32>, Vec<[f32; 5]>)>> = Arc::new(move |s: &Sample, img, rng: &mut Rng| {
+    let prepare: Arc<Prepare<SceneItem>> = Arc::new(move |s: &Sample, img, rng: &mut Rng| {
         let sc = if augment { scene(img, &s.objects, side, Some((&aug, rng)))? } else { scene(img, &s.objects, side, None)? };
         Ok((sc.chw, sc.boxes))
     });
