@@ -1647,7 +1647,7 @@ pub use device_io::{store_device_kernels, DeviceIo, StoreDevice};
 mod device_io;
 pub use upload_source::{stored_tier, stored_tier_policy, upload_fused_from_source, upload_from_source, upload_group_preserved, upload_preserved, FusedGroup};
 pub use upload_source::{conversion_policy, encoding_for};
-pub use tiled::{DecodedWeightsScope, plan_linear, tile_rows, uniq_padded, EmbeddingGrad, GradDtype, LinearPlan, DEFAULT_TILE_BUDGET_BYTES, GEMV_MAX_ROWS, UNIQ_PAD};
+pub use tiled::{stored_gemv_step, DecodedWeightsScope, plan_linear, tile_rows, uniq_padded, EmbeddingGrad, GradDtype, LinearPlan, DEFAULT_TILE_BUDGET_BYTES, GEMV_MAX_ROWS, UNIQ_PAD};
 
 impl Ops {
     /// [`Ops::with_selector`] with the default policy

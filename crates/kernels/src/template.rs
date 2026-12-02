@@ -299,7 +299,8 @@ pub fn weight_decode_embedded_functions() -> (String, String) {
     (nf4_lut_fn(), fp8)
 }
 
-/// Activation-row capacities the stored-format GEMV kernels (`matmul_fp8_gemv`, `matmul_nvfp4_gemv`) are specialised for.
+/// Activation-row capacities the stored-format GEMV kernels (`matmul_fp8_gemv`, `matmul_nvfp4_gemv`, `matmul_mxfp4_gemv`,
+/// `matmul_mxfp8_gemv`) are specialised for.
 pub const GEMV_ROW_CAPACITIES: [u32; 4] = [1, 2, 4, 8];
 
 /// The registered name of GEMV kernel `base` carrying up to `rows` activation rows: the smallest capacity of
@@ -309,10 +310,10 @@ pub fn gemv_kernel_name(base: &str, rows: u32) -> String {
     variant_name(base, &[("MAXM", cap)])
 }
 
-/// Every row-capacity variant of the bf16 and the two stored-format GEMV kernels.
+/// Every row-capacity variant of the bf16 and the stored-format GEMV kernels.
 pub fn gemv_variants() -> Vec<Variant> {
     let mut out = Vec::new();
-    for (base, src) in [("matmul_bf16_gemv", crate::MATMUL_BF16_GEMV), ("matmul_fp8_gemv", crate::MATMUL_FP8_GEMV), ("matmul_nvfp4_gemv", crate::MATMUL_NVFP4_GEMV), ("matmul_mxfp8_gemv", crate::MATMUL_MXFP8_GEMV)] {
+    for (base, src) in [("matmul_bf16_gemv", crate::MATMUL_BF16_GEMV), ("matmul_fp8_gemv", crate::MATMUL_FP8_GEMV), ("matmul_nvfp4_gemv", crate::MATMUL_NVFP4_GEMV), ("matmul_mxfp4_gemv", crate::MATMUL_MXFP4_GEMV), ("matmul_mxfp8_gemv", crate::MATMUL_MXFP8_GEMV)] {
         for cap in GEMV_ROW_CAPACITIES {
             out.push(interned(base, src, &[("MAXM", cap)]).expect("the GEMV kernels declare MAXM"));
         }

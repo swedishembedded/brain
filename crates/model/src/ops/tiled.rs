@@ -279,6 +279,54 @@ const GEMV_MAX_ROUNDS: u32 = 16;
 /// Activation rows up to which an int8-activation CQ product stays on the cooperative kernel.
 const A8_COOPERATIVE_MAX_ROWS: u32 = 96;
 
+/// The decode-regime product `y[yoff..][m, count] = x[xr0..][m, k] @ W[first..first + count]^T` of a stored FP8 (E4M3, block
+/// or tensor scales), NVFP4, MXFP4 or MXFP8 (E4M3) weight by the float-read GEMV that reads the stored bytes once and decodes
+/// them in registers (`matmul_fp8_gemv`, `matmul_nvfp4_gemv`, `matmul_mxfp4_gemv`, `matmul_mxfp8_gemv`, at the row capacity
+/// that holds `m`; a native build of the same contract replaces one where `gpu_core::native_upgrade` measured it faster on
+/// this device). The activations stay f32 and every decoded weight is exact, so the product is the f32 dot product of the
+/// stored weight in the kernel's documented order. `None` (nothing to dispatch) when `m` is 0 or past [`GEMV_MAX_ROWS`], the
+/// device runs no workgroup reductions (the CPU JIT), the weight's tier or shape is not one a kernel serves, or its kernel
+/// is not registered ([`kernels::template::gemv_variants`]); the caller then takes another product.
+#[allow(clippy::too_many_arguments)] // the product's operands, as `Ops::matmul_rows` takes them
+pub fn stored_gemv_step(gpu: &gpu_core::Gpu, w: &Weight, rows: (u32, u32), x: &DeviceBuffer, xr0: u32, m: u32, y: &DeviceBuffer, yoff: u64) -> Option<Step> {
+    let (first, count) = rows;
+    let k = w.k();
+    // The kernels reduce across lanes through workgroup memory and barriers; the CPU JIT cannot run them.
+    if m == 0 || m > GEMV_MAX_ROWS || count == 0 || !gpu.caps().workgroup_reductions {
+        return None;
+    }
+    // A workgroup covers 4 weight rows per round and amortises its decode table over `rpw` rounds, as many as keep
+    // about 4 workgroups per multiprocessor busy: a tall weight (the LM head) walks many rounds, a short one few.
+    let tiles = count.div_ceil(4);
+    let rpw = (tiles / GEMV_TARGET_WORKGROUPS).clamp(1, GEMV_MAX_ROUNDS);
+    let grid = gpu_core::Dispatch::Workgroups(tiles.div_ceil(rpw));
+    let out = (yoff, m as u64 * count as u64);
+    let kernel = |base: &str| gpu.kernel_index(&kernels::template::gemv_kernel_name(base, m));
+    match w {
+        Weight::FP8 { w: wb, s: sb, fmt: Fp8Format::E4M3, block, .. } if k.is_multiple_of(16) && block.is_multiple_of(16) => {
+            let cb = k.div_ceil(*block);
+            let params = [m, k, count, first, *block, cb, xr0, rpw];
+            Some(gpu.dispatch_sliced(kernel("matmul_fp8_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid))
+        }
+        Weight::Micro { w: wb, s: sb, kind: MicroScaled::Nvfp4, global, .. } if k.is_multiple_of(64) => {
+            let params = [m, k, count, first, xr0, global.to_bits(), rpw, 0];
+            Some(gpu.dispatch_sliced(kernel("matmul_nvfp4_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid))
+        }
+        // MXFP4 has no global scale; a row's E8M0 scales start on a word when `k` is a multiple of 128.
+        Weight::Micro { w: wb, s: sb, kind: MicroScaled::Mxfp4, .. } if k.is_multiple_of(128) => {
+            let params = [m, k, count, first, xr0, 0, rpw, 0];
+            Some(gpu.dispatch_sliced(kernel("matmul_mxfp4_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid))
+        }
+        // MXFP8 has no global scale; a row's E8M0 scales start on a word when `k` is a multiple of 128. One round of
+        // four rows a workgroup (the kernel keeps no decode table to amortise).
+        Weight::Micro { w: wb, s: sb, kind: MicroScaled::Mxfp8E4m3, .. } if k.is_multiple_of(128) => {
+            let params = [m, k, count, first, xr0, 0, 0, 0];
+            Some(gpu.dispatch_sliced(kernel("matmul_mxfp8_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, gpu_core::Dispatch::Workgroups(tiles)))
+        }
+        _ => None,
+    }
+}
+
 impl Ops {
     /// `y[m, n] = act @ W^T` for a rotated-codebook weight, reading the stored indices in place: the activation
     /// groups are rotated once into a reused scratch (`cq_rotate`), then the selector's first candidate runs (the
@@ -347,51 +395,25 @@ impl Ops {
         !self.gpu.declines_library() && matches!(self.gemm.path(), gpu_core::provider::library::GemmPath::Bf16TensorCore)
     }
 
-    /// The decode-regime product of an FP8 (E4M3, block or tensor scales), NVFP4 or MXFP8 (E4M3) weight against `act`'s few rows by
-    /// the kernel that reads the stored bytes directly. `false` when the weight, its shape, the row count or the
-    /// registered kernels do not allow it; the caller then takes the tile decode.
+    /// The decode-regime product of an FP8 (E4M3, block or tensor scales), NVFP4, MXFP4 or MXFP8 (E4M3) weight against `act`'s few
+    /// rows by the kernel that reads the stored bytes directly ([`stored_gemv_step`]). `false` when the weight, its shape, the row
+    /// count or the registered kernels do not allow it; the caller then takes the tile decode.
     pub(super) fn small_m_gemv(&self, s: &mut Vec<Step>, w: &Weight, rows: (u32, u32), act: &Act, y: &DeviceBuffer, yoff: u64) -> bool {
-        let (first, count) = rows;
-        let (m, k) = (act.m, w.k());
-        // The kernels reduce across lanes through workgroup memory and barriers; the CPU JIT cannot run them.
-        if m == 0 || m > GEMV_MAX_ROWS || !self.gpu.caps().workgroup_reductions {
-            return false;
-        }
         let max_rows = match w {
             Weight::Micro { kind: MicroScaled::Nvfp4, .. } if self.gpu.has_fused(gpu_core::Fused::MatmulNvfp4Mma8) => NVFP4_GEMV_MAX_ROWS_WITH_MMA,
             _ if !self.library_tile_product() => GEMV_MAX_ROWS,
             Weight::Micro { kind: MicroScaled::Nvfp4, .. } => LIBRARY_NVFP4_GEMV_MAX_ROWS,
             _ => LIBRARY_GEMV_MAX_ROWS,
         };
-        // A workgroup covers 4 weight rows per round and amortises its decode table over `rpw` rounds, as many as keep
-        // about 4 workgroups per multiprocessor busy: a tall weight (the LM head) walks many rounds, a short one few.
-        let tiles = count.div_ceil(4);
-        let rpw = (tiles / GEMV_TARGET_WORKGROUPS).clamp(1, GEMV_MAX_ROUNDS);
-        let grid = gpu_core::Dispatch::Workgroups(tiles.div_ceil(rpw));
-        let out = (yoff, m as u64 * count as u64);
-        match w {
-            Weight::FP8 { w: wb, s: sb, fmt: Fp8Format::E4M3, block, .. } if k.is_multiple_of(16) && block.is_multiple_of(16) && m <= max_rows => {
-                let Some(idx) = self.gpu.kernel_index(&kernels::template::gemv_kernel_name("matmul_fp8_gemv", m)) else { return false };
-                let cb = k.div_ceil(*block);
-                let params = [m, k, count, first, *block, cb, act.xr0, rpw];
-                s.push(self.gpu.dispatch_sliced(idx, &[&act.x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid));
+        if act.m > max_rows {
+            return false;
+        }
+        match stored_gemv_step(&self.gpu, w, rows, &act.x, act.xr0, act.m, y, yoff) {
+            Some(step) => {
+                s.push(step);
                 true
             }
-            Weight::Micro { w: wb, s: sb, kind: MicroScaled::Nvfp4, global, .. } if k.is_multiple_of(64) && m <= max_rows => {
-                let Some(idx) = self.gpu.kernel_index(&kernels::template::gemv_kernel_name("matmul_nvfp4_gemv", m)) else { return false };
-                let params = [m, k, count, first, act.xr0, global.to_bits(), rpw, 0];
-                s.push(self.gpu.dispatch_sliced(idx, &[&act.x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid));
-                true
-            }
-            // MXFP8 has no global scale; a row's E8M0 scales start on a word when `k` is a multiple of 128. One round of
-            // four rows a workgroup (the kernel keeps no decode table to amortise).
-            Weight::Micro { w: wb, s: sb, kind: MicroScaled::Mxfp8E4m3, .. } if k.is_multiple_of(128) && m <= max_rows => {
-                let Some(idx) = self.gpu.kernel_index(&kernels::template::gemv_kernel_name("matmul_mxfp8_gemv", m)) else { return false };
-                let params = [m, k, count, first, act.xr0, 0, 0, 0];
-                s.push(self.gpu.dispatch_sliced(idx, &[&act.x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, gpu_core::Dispatch::Workgroups(tiles)));
-                true
-            }
-            _ => false,
+            None => false,
         }
     }
 
