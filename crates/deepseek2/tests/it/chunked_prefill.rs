@@ -130,12 +130,12 @@ fn run(gpu: Gpu, chunk: u32) {
     println!("chunked_prefill(chunk={chunk}): worst maxabs over prompt-last + {} continuation steps = {worst:e}", tail.len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_prefill_matches_token_by_token_replay_cpu() {
     run(Gpu::new_cpu(PIPELINES), 4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_prefill_matches_token_by_token_replay_default_backend() {
     run(Gpu::new(PIPELINES), 4);
 }
@@ -145,7 +145,7 @@ fn chunked_prefill_matches_token_by_token_replay_default_backend() {
 /// multi-round test above because a bug in the round-to-round cache
 /// continuation passes this one and fails that one, and vice versa for a bug
 /// in the fresh-sequence seeding.
-#[test]
+#[brain_testutil::test]
 fn whole_prompt_single_chunk_matches_token_by_token_replay() {
     run(Gpu::new_cpu(PIPELINES), 16);
 }
@@ -172,7 +172,7 @@ fn whole_prompt_single_chunk_matches_token_by_token_replay() {
 /// to test (1) above (which compares `decode_rows` with itself); it shows up
 /// here, as a logit divergence against a completely different dispatch
 /// sequence over the same weights.
-#[test]
+#[brain_testutil::test]
 fn a_splice_run_that_straddles_a_chunk_boundary_is_recut() {
     straddling_splice_matches_the_batched_tape(&|| Gpu::new_cpu(PIPELINES));
 }
@@ -182,7 +182,7 @@ fn a_splice_run_that_straddles_a_chunk_boundary_is_recut() {
 /// per-expert one on the GPU too (`matmul_reg3_grouped.wgsl` and its native
 /// CPU counterpart are different implementations of the same contract, and
 /// only one of them is exercised by the CPU-pinned test above).
-#[test]
+#[brain_testutil::test]
 fn a_splice_run_that_straddles_a_chunk_boundary_is_recut_default_backend() {
     straddling_splice_matches_the_batched_tape(&|| Gpu::new(PIPELINES));
 }

@@ -13,7 +13,7 @@ use model::Model;
 
 /// A build that streams its layers from construction never holds them all on the device, and trains what the build
 /// streamed after construction does (`model::streamed::check_streamed_construction`).
-#[test]
+#[brain_testutil::test]
 fn gpt2_builds_its_layers_straight_into_the_window() {
     let cfg = GptConfig { vocab: 23, block_size: 16, n_layers: 3, ..GptConfig::tiny() };
     let init = gpt2::init_weights(&cfg, 11);

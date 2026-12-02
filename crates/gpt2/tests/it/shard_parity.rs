@@ -6,7 +6,7 @@
 //! head is tied to the token embedding, so the embed stage and the head stage both
 //! hold `tok.weight` and the pipeline sums its gradient (`replicated_params`). The cut is placed automatically by `plan_balanced`.
 //!
-//! Two stages on the first two selected cards (BRAIN_DEVICE) by default; `SHARD_TEST_GPUS=1,1` pins both to one
+//! Two stages on the first two selected cards (`--device`) by default; `--param shard-gpus=1,1` pins both to one
 //! card. Skipped under `MOE_SKIP_GPU_TESTS`.
 
 use gpt2::{Gpt, GptConfig};
@@ -30,14 +30,14 @@ fn stage_gpus() -> Vec<usize> {
     stage_cards().unwrap_or_default()
 }
 
-/// The two cards the stages go on: `SHARD_TEST_GPUS` when set (each one a card the selection names), else the first two
-/// cards `BRAIN_DEVICE` selects; never cards the selection leaves to someone else.
+/// The two cards the stages go on: `--param shard-gpus` when set (each one a card the selection names), else the first two
+/// cards `--device` selects; never cards the selection leaves to someone else.
 fn stage_cards() -> Result<Vec<usize>, String> {
-    let requested = std::env::var("SHARD_TEST_GPUS").ok().map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<usize>>()).filter(|v| !v.is_empty());
+    let requested = brain_testutil::card_list("shard-gpus");
     gpu_core::testgpu::stage_cards(requested.as_deref(), 2)
 }
 
-#[test]
+#[brain_testutil::test]
 fn shard_forward_and_grad_parity_gpt() {
     if gpu_disabled() {
         return;

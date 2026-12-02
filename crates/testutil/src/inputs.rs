@@ -56,6 +56,11 @@ pub fn require_input(name: &str) -> Option<PathBuf> {
     path
 }
 
+/// [`require_input`] for an API that takes its path as text.
+pub fn require_input_str(name: &str) -> Option<String> {
+    require_input(name).map(|path| path.to_string_lossy().into_owned())
+}
+
 /// The value `--param NAME=VALUE` gave, parsed as `T`, or `default` when the run gave none.
 ///
 /// # Panics
@@ -65,6 +70,13 @@ pub fn param<T: FromStr>(name: &str, default: T) -> T {
         None => default,
         Some(text) => text.parse().unwrap_or_else(|_| panic!("--param {name}={text}: not a {}", std::any::type_name::<T>())),
     }
+}
+
+/// The card indices `--param NAME=A,B` listed, or `None` when the run gave none (or an empty list): the cards a
+/// multi-card test pins its stages or replicas to instead of the first ones the device selection names.
+pub fn card_list(name: &str) -> Option<Vec<usize>> {
+    let cards: Vec<usize> = param(name, String::new()).split(',').filter_map(|c| c.trim().parse().ok()).collect();
+    (!cards.is_empty()).then_some(cards)
 }
 
 /// The directory of model `reference` (`<vendor>/<repo>`) in the models directory the run named with
@@ -131,6 +143,15 @@ mod tests {
         let mut p = params(&[], &[]);
         p.testdata = Some("/fixtures".into());
         with_parameters(p, || assert_eq!(crate::testdata("a/b.bin"), "/fixtures/a/b.bin"));
+    }
+
+    #[test]
+    fn a_card_list_is_the_indices_named_or_absent() {
+        with_parameters(params(&[], &[("pair", "1, 1"), ("none", "")]), || {
+            assert_eq!(card_list("pair"), Some(vec![1, 1]));
+            assert_eq!(card_list("none"), None);
+            assert_eq!(card_list("unset"), None);
+        });
     }
 
     #[test]

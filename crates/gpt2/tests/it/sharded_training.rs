@@ -31,12 +31,12 @@ fn sharded(world: usize) {
     std::fs::remove_dir_all(&scratch).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn gpt2_trains_sharded_over_two_ranks() {
     sharded(2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn gpt2_trains_sharded_over_four_ranks() {
     sharded(4);
 }

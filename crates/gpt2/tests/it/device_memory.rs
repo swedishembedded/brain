@@ -18,7 +18,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
 
 /// Moving the optimizer state to host memory releases exactly the two f32 moment buffers of every trainable tensor,
 /// and int8 blocks hold them in about a quarter of the bytes.
-#[test]
+#[brain_testutil::test]
 fn host_moments_release_exactly_the_device_moments() {
     let cfg = GptConfig { vocab: 23, block_size: 16, ..GptConfig::tiny() };
     let init = gpt2::init_weights(&cfg, 11);

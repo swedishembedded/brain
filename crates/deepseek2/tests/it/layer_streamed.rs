@@ -17,7 +17,7 @@ use deepseek2::config::DeepseekV2Config;
 use deepseek2::model::DeepseekV2;
 use model::Model;
 
-#[test]
+#[brain_testutil::test]
 fn deepseek2_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     // Three layers (one dense, two MoE): the window serves both kinds.
     let mut cfg = DeepseekV2Config::tiny();

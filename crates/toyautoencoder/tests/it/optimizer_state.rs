@@ -12,7 +12,7 @@
 
 use toyautoencoder::{Autoencoder, AutoencoderConfig};
 
-#[test]
+#[brain_testutil::test]
 fn autoencoder_trains_with_narrow_optimizer_state() {
     let cfg = AutoencoderConfig::tiny();
     let init = toyautoencoder::init_weights(&cfg, 7);

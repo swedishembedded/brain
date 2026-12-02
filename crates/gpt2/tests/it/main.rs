@@ -22,3 +22,5 @@ mod shard_parity;
 mod sharded_training;
 mod streamed_construction;
 mod warm_start;
+
+brain_testutil::main!();

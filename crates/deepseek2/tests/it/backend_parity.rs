@@ -80,7 +80,7 @@ fn prompt() -> Vec<u32> {
 
 /// The batched tape (`logits_all`): dense `moe::expert_fwd` over every expert,
 /// `ROPE` + `gqa_fwd`, one flat `[t, vocab]` slab.
-#[test]
+#[brain_testutil::test]
 fn the_batched_forward_agrees_across_backends() {
     let Some(gpu) = wgpu_or_skip() else { return };
     let cfg = DeepseekV2Config::tiny();
@@ -103,7 +103,7 @@ fn the_batched_forward_agrees_across_backends() {
 /// over the persistent KV cache, and the same MoE layer at one row per step.
 /// Shares no dispatch with the batched tape above, so a kernel that is wrong
 /// on wgpu in only one of the two is still caught.
-#[test]
+#[brain_testutil::test]
 fn the_kv_cached_decode_agrees_across_backends() {
     let Some(gpu) = wgpu_or_skip() else { return };
     let cfg = DeepseekV2Config::tiny();
@@ -136,7 +136,7 @@ fn the_kv_cached_decode_agrees_across_backends() {
 /// same tokens come out". A per-logit difference under the argmax margin is
 /// fp32 noise; one over it is a different document, and only this assertion
 /// can tell them apart.
-#[test]
+#[brain_testutil::test]
 fn greedy_decode_picks_the_same_ids_on_both_backends() {
     let Some(gpu) = wgpu_or_skip() else { return };
     let cfg = DeepseekV2Config::tiny();

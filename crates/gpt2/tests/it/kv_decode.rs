@@ -42,7 +42,7 @@ fn worst_excess(a: &[f32], b: &[f32], bounds: &[f32]) -> f32 {
 
 /// The head applied on the host to the cached step's final-norm hidden state, against the device recompute of every
 /// prefix, within the derived bound at every position.
-#[test]
+#[brain_testutil::test]
 fn kv_step_matches_full_recompute_within_the_roundoff_bound() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -76,7 +76,7 @@ fn kv_step_matches_full_recompute_within_the_roundoff_bound() {
 /// Greedy generation by cache equals greedy generation by recompute, and the test says why it may: at every step the
 /// best logit leads the runner-up by more than the two paths can differ, so no draw of the weights is trusted to
 /// "have no near tie", the margin is asserted.
-#[test]
+#[brain_testutil::test]
 fn greedy_kv_generation_equals_recompute_with_a_margin_the_bound_needs() {
     if brain_testutil::gpu_tests_skipped() {
         return;

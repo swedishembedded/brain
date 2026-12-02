@@ -124,7 +124,7 @@ fn cfg(block: u32, layers: u32, d_model: u32, heads: u32) -> GptConfig {
     GptConfig { vocab: 0, block_size: block, n_layers: layers, d_model, n_heads: heads, d_ff: d_model * 4 }
 }
 
-#[test]
+#[brain_testutil::test]
 fn engine_memorizes_cyclic_sequence() {
     if skip() {
         return;
@@ -143,7 +143,7 @@ fn engine_memorizes_cyclic_sequence() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn engine_learns_copy_through_mask() {
     if skip() {
         return;
@@ -164,7 +164,7 @@ fn engine_learns_copy_through_mask() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn engine_learns_reverse_through_mask() {
     if skip() {
         return;
@@ -184,7 +184,7 @@ fn engine_learns_reverse_through_mask() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn loss_improves_with_model_size() {
     if skip() {
         return;

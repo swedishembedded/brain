@@ -179,7 +179,7 @@ fn every_fault(device: bool) {
     std::fs::remove_dir_all(data.parent().unwrap()).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_job_that_loses_a_rank_anywhere_in_a_step_resumes_from_its_last_commit_and_ends_where_it_would_have() {
     every_fault(false);
 }
@@ -187,7 +187,7 @@ fn a_job_that_loses_a_rank_anywhere_in_a_step_resumes_from_its_last_commit_and_e
 /// The same over NCCL, the gradients reduced on two cards: a rank lost mid-reduction aborts the communicator on the
 /// survivor (its async error, or the op deadline for a stalled peer). Needs the CUDA backend selected, two cards
 /// and NCCL; skips by name without them.
-#[test]
+#[brain_testutil::test]
 fn a_job_reducing_on_the_cards_survives_the_same_faults() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;
@@ -210,7 +210,7 @@ fn a_job_reducing_on_the_cards_survives_the_same_faults() {
 
 /// The rank process: one rank of the job in `--dir`, with an optional `--fault`, its collective wrapped by the
 /// harness so the fault fires in [`FAULT_STEP`] (the step before it has committed).
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the fault-injection test"]
 fn rank_process() {
     let Some(args) = RankArgs::from_env() else { return };

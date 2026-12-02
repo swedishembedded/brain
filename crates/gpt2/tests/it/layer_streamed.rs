@@ -15,7 +15,7 @@
 use gpt2::{Gpt, GptConfig};
 use model::Model;
 
-#[test]
+#[brain_testutil::test]
 fn gpt2_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     let cfg = GptConfig { vocab: 23, block_size: 16, n_layers: 3, ..GptConfig::tiny() };
     let init = gpt2::init_weights(&cfg, 11);

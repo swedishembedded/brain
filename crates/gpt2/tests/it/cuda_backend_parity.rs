@@ -103,7 +103,7 @@ fn argmax_ids(logits: &[f32], vocab: usize) -> Vec<usize> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_cuda_forward_agrees_with_every_other_backend_on_this_box() {
     let cuda = match Gpu::try_new_cuda(PIPELINES) {
         Ok(g) => g,
@@ -155,7 +155,7 @@ fn the_cuda_forward_agrees_with_every_other_backend_on_this_box() {
 /// The derived bound must contain the difference of two backends that ARE on every box: the CPU JIT and the default GPU
 /// device. Without it the CUDA comparison above, which skips without a card, would be the only evidence that `k` and
 /// `S` are not too small.
-#[test]
+#[brain_testutil::test]
 fn the_derived_bound_contains_the_cpu_vs_default_device_difference() {
     let cfg = config();
     let init = gpt2::init_weights(&cfg, 7);

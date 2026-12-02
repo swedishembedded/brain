@@ -23,3 +23,5 @@ mod serve_fast;
 mod shard_parity;
 mod streamed_construction;
 mod weight_read_order_bench;
+
+brain_testutil::main!();

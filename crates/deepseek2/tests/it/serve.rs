@@ -61,12 +61,12 @@ fn default_engine() -> Engine {
     engine(Gpu::new(&pipelines()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_engine_conforms_on_the_cpu_backend() {
     conformance::run_all(&Conformance { make: cpu_engine, prefix_reuse: false, prefix_prompt_tokens: 24, load_adapter: None });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_engine_conforms_on_the_default_backend() {
     conformance::run_all(&Conformance { make: default_engine, prefix_reuse: false, prefix_prompt_tokens: 24, load_adapter: None });
 }
@@ -119,12 +119,12 @@ fn parity(engine_gpu: fn() -> Gpu, reference_gpu: fn() -> Gpu) {
     assert_eq!(got[&plain], reference(reference_gpu(), &prompt(2, 6), None, n_new), "a text request alongside it is unaffected");
 }
 
-#[test]
+#[brain_testutil::test]
 fn greedy_decode_matches_the_single_sequence_decoder_cpu() {
     parity(|| Gpu::new_cpu(&pipelines()), || Gpu::new_cpu(deepseek2::PIPELINES));
 }
 
-#[test]
+#[brain_testutil::test]
 fn greedy_decode_matches_the_single_sequence_decoder_default_backend() {
     parity(|| Gpu::new(&pipelines()), || Gpu::new(deepseek2::PIPELINES));
 }

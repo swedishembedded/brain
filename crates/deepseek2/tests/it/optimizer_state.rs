@@ -17,7 +17,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| optim::with_moment_kernels(deepseek2::model::PIPELINES))
 }
 
-#[test]
+#[brain_testutil::test]
 fn deepseek2_trains_with_narrow_optimizer_state() {
     let cfg = DeepseekV2Config::tiny();
     let init = <DeepseekV2 as model::Model>::init_weights(&cfg, 11);

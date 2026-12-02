@@ -114,14 +114,14 @@ fn next_logits(engine: &mut Engine, prompt: &[u32]) -> Vec<f32> {
     logits
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fast_tier_is_what_auto_picks_on_a_device_that_runs_it() {
     let Some(auto) = engine(Precision::Auto) else { return };
     assert!(auto.is_fast(), "Auto must pick the tensor-core tier on a device with workgroup reductions");
     assert!(!engine(Precision::Reference).expect("reference").is_fast());
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_next_token_distribution_of_the_fast_tier_tracks_the_reference() {
     // Head width 32 attends through the portable kernels; 128 is the width the served model has, whose prefill attention takes the
     // native fp16 tensor-core kernel from a handful of rows up (the reference tier withholds it).
@@ -140,7 +140,7 @@ fn the_next_token_distribution_of_the_fast_tier_tracks_the_reference() {
 }
 
 /// Batched equals alone inside the fast tier: sequences share steps, not arithmetic.
-#[test]
+#[brain_testutil::test]
 fn a_batch_in_the_fast_tier_decodes_what_each_decodes_alone() {
     let Some(_) = engine(Precision::Fast) else { return };
     let prompts: Vec<Vec<u32>> = [(1u32, 5usize), (2, 12), (3, 30)].iter().map(|&(s, n)| prompt(s, n)).collect();
@@ -159,7 +159,7 @@ fn a_batch_in_the_fast_tier_decodes_what_each_decodes_alone() {
 
 /// The fused decode step is recorded once per row count and replayed: what a recorded engine decodes is
 /// what an engine that builds every step decodes, across a batch that shrinks as its sequences finish.
-#[test]
+#[brain_testutil::test]
 fn a_replayed_decode_step_decodes_what_a_rebuilt_one_does() {
     // Head width 128 is where the fused split-key attention, the recordable step, applies.
     let make = |tapes: bool| {
@@ -192,7 +192,7 @@ const FP32_BY_DESIGN: &[&str] = &["matmul_gemv_reg", "matmul_reg3", "library_gem
 /// device's own kernel timer; every product in them is a tensor-core kernel (the library's bf16 GEMM for the dense linears
 /// and the head, the int8 grouped MMA for the experts) except the declared fp32 router. A linear that quietly took a
 /// CUDA-core kernel - an unaligned shape, a declined library product, a changed tier - fails here, by name.
-#[test]
+#[brain_testutil::test]
 fn the_fast_tier_runs_its_products_on_tensor_cores() {
     let Some(mut engine) = engine_of(shaped(1, 128), Precision::Fast) else { return };
     // The tier's products are the vendor library's bf16 GEMM and the int8 MMA kernels: CUDA at the MMA compute capability.
@@ -231,7 +231,7 @@ fn the_fast_tier_runs_its_products_on_tensor_cores() {
 /// **A warmed engine records nothing while serving.** Recording a decode step costs more than running it, once per distinct row
 /// count; a burst that ramps the batch from 1 to its ceiling used to pay for every size it passed through while its pages waited.
 /// `warm_up` records them all, with throwaway sequences, before the first request.
-#[test]
+#[brain_testutil::test]
 fn a_warmed_engine_records_no_decode_step_while_serving() {
     let Some(mut engine) = engine_of(shaped(1, 128), Precision::Fast) else { return };
     engine.warm_up();

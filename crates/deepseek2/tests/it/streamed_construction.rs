@@ -14,7 +14,7 @@ use model::Model;
 
 /// A build that streams its layers (routed and shared experts included) from construction never holds them all on the
 /// device, and trains what the build streamed after construction does (`model::streamed::check_streamed_construction`).
-#[test]
+#[brain_testutil::test]
 fn deepseek2_builds_its_layers_straight_into_the_window() {
     // Three layers (one dense, two MoE): the window serves both kinds.
     let mut cfg = DeepseekV2Config::tiny();

@@ -149,7 +149,7 @@ fn check_stages(m: &DeepseekV2, golden: &std::collections::HashMap<String, StTen
 }
 
 #[ignore = "real 2.9 B-parameter checkpoint: ~12 GB resident and a one-off ~12 GB fp32 expansion on disk. Two of these in parallel would exhaust any machine that can run one, so it stays out of the fast lane. `make test/slow`, or `cargo test --release -p brain-deepseekv2 --test parity -- --nocapture --test-threads=1`."]
-#[test]
+#[brain_testutil::test]
 fn real_lm_decoder_matches_llamacpp() {
     let Some((m, golden)) = build() else { return };
     check_stages(&m, &golden, "cpu");
@@ -166,7 +166,7 @@ fn real_lm_decoder_matches_llamacpp() {
 /// against llama.cpp leaves the other's ~12 GB real-weight behaviour unproven,
 /// and this decoder is served on both.
 #[ignore = "real 2.9 B-parameter checkpoint on a real card: ~12 GB of VRAM. Slow lane only. `make test/slow`, or `cargo test --release -p brain-deepseekv2 --test parity -- --nocapture --test-threads=1 --ignored`."]
-#[test]
+#[brain_testutil::test]
 fn real_lm_decoder_matches_llamacpp_on_wgpu() {
     let Some(gpu) = real_lm::wgpu() else { return };
     let Some((m, golden)) = build_on(gpu) else { return };
@@ -182,7 +182,7 @@ fn real_lm_decoder_matches_llamacpp_on_wgpu() {
 /// tensors that actually decide routing - the full softmax, the selection, and
 /// the applied gate - are all compared.
 #[ignore = "real 2.9 B-parameter checkpoint: ~12 GB resident and a one-off ~12 GB fp32 expansion on disk. Two of these in parallel would exhaust any machine that can run one, so it stays out of the fast lane. `make test/slow`, or `cargo test --release -p brain-deepseekv2 --test parity -- --nocapture --test-threads=1`."]
-#[test]
+#[brain_testutil::test]
 fn real_weight_router_gates_are_raw_not_renormalized() {
     let Some((m, golden)) = build() else { return };
     let e = m.cfg.n_experts() as usize;

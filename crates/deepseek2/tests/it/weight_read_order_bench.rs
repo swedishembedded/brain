@@ -72,7 +72,7 @@ fn scan(reader: &WeightReader, names: &[String], label: &str) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "real-weight diagnostic, not a correctness gate; run in its own process, see module doc"]
 fn construction_order() {
     let Some((gguf, st)) = real_lm::paths() else {
@@ -87,7 +87,7 @@ fn construction_order() {
     scan(&reader, &names, "construction order (ParamStore's real upload order)");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "real-weight diagnostic, not a correctness gate; run in its own process, see module doc"]
 fn file_order() {
     let Some((gguf, st)) = real_lm::paths() else {

@@ -16,7 +16,7 @@
 use deepseek2::config::DeepseekV2Config;
 use deepseek2::model::DeepseekV2;
 
-#[test]
+#[brain_testutil::test]
 fn deepseek2_recomputes_every_layer_and_narrows_its_boundaries() {
     // Four layers (one dense, three MoE): the MoE layers share one set of activation buffers. 48 tokens: FP8
     // boundaries flip a few top-k routing choices against the f32 build, and over a dozen tokens one flipped token

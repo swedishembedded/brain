@@ -109,7 +109,7 @@ fn wait_bounded(dir: &Path, rank: usize, mut child: Child, limit: Duration) -> i
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_ranks_train_bit_identical_replicas_over_loopback() {
     let dir = scratch("weights");
     let data = dir.join("calculator");
@@ -150,7 +150,7 @@ fn two_ranks_train_bit_identical_replicas_over_loopback() {
 /// With a profile asked for, every rank measures its own collective and writes
 /// one document; the documents agree on the run's identity and report real
 /// traffic rather than an empty accounting.
-#[test]
+#[brain_testutil::test]
 fn every_rank_reports_its_collective_cost_in_its_own_document() {
     let dir = scratch("profile");
     let data = dir.join("calculator");
@@ -197,7 +197,7 @@ fn every_rank_reports_its_collective_cost_in_its_own_document() {
 
 /// The rank process. It only runs when the test above re-executes this binary
 /// with `--ignored --exact rank_process -- <args>`.
-#[test]
+#[brain_testutil::test]
 #[ignore = "runs as a child process of the distributed training test"]
 fn rank_process() {
     let args: Vec<String> = std::env::args().collect();

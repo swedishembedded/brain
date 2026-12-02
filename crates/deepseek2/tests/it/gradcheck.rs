@@ -180,7 +180,7 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 ///   claimed they did, and a `norm=true` / `norm=false` pair produced
 ///   bit-identical per-tensor reports.
 /// - `routed_scaling` must move both, at either shape.
-#[test]
+#[brain_testutil::test]
 fn router_policy_flags_are_live() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -242,7 +242,7 @@ fn router_policy_flags_are_live() {
 /// difference to cross. Everything else - MHA + NEOX RoPE, the dense block, the
 /// routed experts, the fused unweighted shared expert, the untied head - is
 /// gated here too.
-#[test]
+#[brain_testutil::test]
 fn grads_match_finite_differences_smooth() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -284,7 +284,7 @@ fn grads_match_finite_differences_smooth() {
 /// precedents for gating a LoRA decoder) both gate with `directional_check`
 /// alone for the identical reason, and this test follows them rather than
 /// inventing a different rule.
-#[test]
+#[brain_testutil::test]
 fn grads_match_finite_differences_lora() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -310,7 +310,7 @@ fn grads_match_finite_differences_lora() {
 /// forward-only scale (or a backward-only one) is off by exactly 2.5x on the
 /// router and every routed-expert tensor, which an 8e-2 relative gate cannot
 /// absorb.
-#[test]
+#[brain_testutil::test]
 fn grads_match_finite_differences_smooth_with_routed_scaling() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -329,7 +329,7 @@ fn grads_match_finite_differences_smooth_with_routed_scaling() {
 /// other one is ABSENT. Also the only variant that exercises
 /// `moe_linear_gated`'s per-row early-exit for real - most rows are skipped by
 /// most experts here.
-#[test]
+#[brain_testutil::test]
 fn grads_match_finite_differences_sparse_raw_router() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -347,7 +347,7 @@ fn grads_match_finite_differences_sparse_raw_router() {
 /// reaches every upstream tensor through `d_x`, which is what this gate covers;
 /// see [`router_policy_flags_are_live`] for the proof that this variant and the
 /// one above are not the same computation.
-#[test]
+#[brain_testutil::test]
 fn grads_match_finite_differences_sparse_renormalised_router() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -363,7 +363,7 @@ fn grads_match_finite_differences_sparse_renormalised_router() {
 /// the cheapest guard against an uninitialised or aliased scratch buffer, which
 /// a gradient check (two forwards either side of a perturbation) can average
 /// away.
-#[test]
+#[brain_testutil::test]
 fn forward_is_finite_and_deterministic() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -383,7 +383,7 @@ fn forward_is_finite_and_deterministic() {
 /// what proves the MoE scratch (the shared `moe_acc`, the per-expert `MoeActs`)
 /// is re-indexed at the smaller row count rather than reading stale rows from
 /// the previous call.
-#[test]
+#[brain_testutil::test]
 fn logits_all_is_stable_across_lengths() {
     if brain_testutil::gpu_tests_skipped() {
         return;

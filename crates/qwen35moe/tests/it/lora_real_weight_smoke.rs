@@ -78,8 +78,7 @@ fn lora_finetune_on_real_pipeline_sharded_weights_reduces_loss() {
     let Some(path) = brain_testutil::require_input("qwen35moe-gguf").map(|p| p.to_string_lossy().into_owned()) else { return };
     gpu_core::hardware::set_wait_timeout(Some(std::time::Duration::from_secs(600)));
 
-    let requested: Option<Vec<usize>> = Some(brain_testutil::param("smoke-gpus", String::new()).split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<usize>>())
-        .filter(|v| !v.is_empty());
+    let requested = brain_testutil::card_list("smoke-gpus");
     // The cards the selection (`--device`) names, never gpu0 and gpu1 by number.
     let gpus = match gpu_core::testgpu::stage_cards(requested.as_deref(), 2) {
         Ok(gpus) => gpus,

@@ -344,7 +344,7 @@ section above); what remains here are the hardware probes.
   versioned `libopenvino_c.so.<n>`, found through `LD_LIBRARY_PATH`).
 - `MOE_SKIP_GPU_TESTS` - skips device-dependent tests on a machine with no GPU; read only by
   `brain_testutil::gpu_tests_skipped` (fatal under `BRAIN_REQUIRE_FIXTURES`).
-- `SHARD_TEST_GPUS` - how many GPUs a pipeline/tensor-parallel sharding test should assume.
+- `--param shard-gpus=A,B` - the cards a pipeline/tensor-parallel sharding test places its stages on, in place of the first two the device selection names (`brain_testutil::card_list`).
 - `backend_api::hardware::set_reclaim_ceiling` - overrides `backend_api::hardware::reclaim_ceiling`'s
   dropped-but-not-yet-reclaimed-memory threshold (bytes) so a test can cross it
   with megabyte buffers instead of the multi-gigabyte scale the real ceiling

@@ -20,7 +20,7 @@ fn build() -> Autoencoder {
     <Autoencoder as Model>::new(cfg, 8, 0, &init)
 }
 
-#[test]
+#[brain_testutil::test]
 fn toyautoencoder_recomputes_and_refuses_what_it_cannot_do() {
     // The constructor builds its own device, with its own allocation tally; only one such device may be alive at a time.
     let _exclusive = gpu_core::testgpu::exclusive();

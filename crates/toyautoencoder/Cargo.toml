@@ -27,3 +27,8 @@ bytemuck.workspace = true
 brain-testutil.workspace = true
 brain-data.workspace = true
 brain-model.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

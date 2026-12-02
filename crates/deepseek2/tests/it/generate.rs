@@ -70,7 +70,7 @@ const REFERENCE: [u32; 10] = [0, 19923, 3, 4117, 588, 342, 1694, 440, 4316, 33];
 const PROMPT: usize = 2;
 
 #[ignore = "real 2.9 B-parameter checkpoint: ~12 GB resident and a one-off ~12 GB fp32 expansion on disk. Two of these in parallel would exhaust any machine that can run one, so it stays out of the fast lane. `make test/slow`, or `cargo test --release -p brain-deepseekv2 --test generate -- --nocapture --test-threads=1`."]
-#[test]
+#[brain_testutil::test]
 fn real_lm_greedy_decode_matches_llamacpp() {
     check_against_llamacpp(real_lm::cpu(), "cpu");
 }
@@ -83,7 +83,7 @@ fn real_lm_greedy_decode_matches_llamacpp() {
 /// llama.cpp on one proves nothing about the other. This decoder is served on
 /// both, so both are gated.
 #[ignore = "real 2.9 B-parameter checkpoint on a real card: ~12 GB of VRAM. Slow lane only. `make test/slow`, or `cargo test --release -p brain-deepseekv2 --test generate -- --nocapture --test-threads=1 --ignored`."]
-#[test]
+#[brain_testutil::test]
 fn real_lm_greedy_decode_matches_llamacpp_on_wgpu() {
     let Some(gpu) = real_lm::wgpu() else { return };
     check_against_llamacpp(gpu, "wgpu");

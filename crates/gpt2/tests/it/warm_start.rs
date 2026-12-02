@@ -12,7 +12,7 @@
 use gpt2::{Gpt, GptConfig};
 use model::train::{build_or_warm_start, FitOpts, StartKind};
 
-#[test]
+#[brain_testutil::test]
 fn a_checkpoint_at_the_output_path_is_a_weight_warm_start_and_its_absence_a_fresh_start() {
     let cfg = GptConfig { vocab: 16, block_size: 8, ..GptConfig::tiny() };
     let opts = FitOpts { block_size: 8, batch_size: 1, ..Default::default() };

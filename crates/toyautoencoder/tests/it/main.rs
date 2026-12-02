@@ -10,3 +10,5 @@
 mod dp_parity;
 mod optimizer_state;
 mod recompute;
+
+brain_testutil::main!();

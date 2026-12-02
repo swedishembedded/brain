@@ -14,7 +14,7 @@
 
 use gpt2::{Gpt, GptConfig};
 
-#[test]
+#[brain_testutil::test]
 fn gpt2_recomputes_every_layer_and_narrows_its_boundaries() {
     // Enough layers that the narrow boundaries outweigh the two f32 working buffers they decode into.
     let cfg = GptConfig { vocab: 23, block_size: 16, n_layers: 6, ..GptConfig::tiny() };

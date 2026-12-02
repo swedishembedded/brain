@@ -35,3 +35,8 @@ bytemuck.workspace = true
 brain-gradcheck.workspace = true
 # `tests/parity.rs`: the shared testdata-path and cosine/max_abs report helpers.
 brain-testutil.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

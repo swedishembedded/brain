@@ -79,7 +79,6 @@ crates/data/tests/it/wordpiece_parity.rs	BRAIN_TESTDATA
 crates/dbus/src/lib.rs	DBUS_SESSION_BUS_ADDRESS
 crates/decide/src/bin/decide_probe.rs	HOME
 crates/deepseek2/tests/common/real_lm.rs	BRAIN_DEEPSEEK_OCR_LM_ST
-crates/deepseek2/tests/it/shard_parity.rs	SHARD_TEST_GPUS
 crates/diamond/tests/it/graph_snapshot.rs	WM_SNAPSHOT_DUMP
 crates/diamond/tests/it/parity.rs	WM_DUMP_TAPS
 crates/diamond/tests/it/parity.rs	WM_FIXTURE_DIR
@@ -255,8 +254,6 @@ crates/flybody/tests/it/scene.rs	BRAIN_FLYBODY_FRUITFLY_XML
 crates/gemma4/tests/it/int8_compute_real.rs	BRAIN_GEMMA4_FULL_PARITY
 crates/gemma4/tests/it/int8_compute_real.rs	BRAIN_GEMMA4_GGUF
 crates/gpt2/tests/bench_forward_p40.rs	BRAIN_BENCH_REPS
-crates/gpt2/tests/it/dp_parity.rs	SHARD_TEST_GPUS
-crates/gpt2/tests/it/shard_parity.rs	SHARD_TEST_GPUS
 crates/gpu-core/tests/it/ambient_device.rs	BRAIN_BACKEND
 crates/gpu-core/tests/it/ambient_device.rs	BRAIN_DEVICE
 crates/gpu-core/tests/it/bench_matmul.rs	BRAIN_BENCH_REPS
@@ -317,7 +314,6 @@ crates/minimaxmusic3/tests/it/global_llm_parity.rs	BRAIN_MINIMAXMUSIC3_LM
 crates/minimaxmusic3/tests/it/vocoder_parity.rs	BRAIN_MINIMAXMUSIC3_VOCODER
 crates/minimaxmusic3/tests/it/vocoder_real_chunk.rs	BRAIN_MINIMAXMUSIC3_VOCODER
 crates/model/tests/it/kv_tier_decode_bench.rs	<name>
-crates/model/tests/it/tensor_parallel.rs	SHARD_TEST_GPUS
 crates/model/tests/vit_block_gradcheck.rs	VIT_BWD_DEBUG
 crates/modelstore/src/hub.rs	HF_ENDPOINT
 crates/modelstore/src/hub.rs	HF_TOKEN
@@ -365,7 +361,6 @@ crates/pulid/tests/it/parity.rs	<var>
 crates/pulid/tests/it/parity.rs	BRAIN_FLUX1_TRANSFORMER
 crates/pulid/tests/it/parity.rs	BRAIN_PULID
 crates/qwen3/tests/it/deepseek_gguf_parity.rs	DEEPSEEK_CODER_GGUF_DIR
-crates/qwen3/tests/it/dp_parity.rs	SHARD_TEST_GPUS
 crates/qwen3/tests/it/encoder_parity.rs	BRAIN_QWEN3_4B
 crates/qwen3/tests/it/flux2_text_parity.rs	BRAIN_FLUX2_TE
 crates/qwen3/tests/it/flux2_text_parity.rs	BRAIN_FLUX2_TOKENIZER
@@ -379,10 +374,7 @@ crates/qwen3/tests/it/hf_shard_source_real.rs	BRAIN_QWEN3_HF_DIR
 crates/qwen3/tests/it/integration_qwen3.rs	<k>
 crates/qwen3/tests/it/integration_qwen3.rs	QWEN3_DIR
 crates/qwen3/tests/it/kv_offload_real.rs	BRAIN_QWEN3_CKPT
-crates/qwen3/tests/it/lora_pipeline.rs	SHARD_TEST_GPUS
 crates/qwen3/tests/it/parity.rs	QWEN_PARITY_DIR
-crates/qwen3/tests/it/shard_microbatch.rs	SHARD_TEST_GPUS
-crates/qwen3/tests/it/shard_parity.rs	SHARD_TEST_GPUS
 crates/qwen3/tests/it/step_timing.rs	BLK
 crates/qwen3/tests/it/step_timing.rs	LORA
 crates/qwen3/tests/it/step_timing.rs	QWEN3_DIR
@@ -448,7 +440,6 @@ crates/testutil/src/lib.rs	MOE_SKIP_GPU_TESTS
 crates/timesfm3/src/import.rs	BRAIN_TIMESFM3
 crates/timesfm3/tests/it/parity.rs	BRAIN_TIMESFM3
 crates/timesfm3/tests/it/t0_param_layout.rs	BRAIN_TIMESFM3
-crates/toyautoencoder/tests/it/dp_parity.rs	SHARD_TEST_GPUS
 crates/trace/src/cli.rs	<BRAIN_TRACE_ENV>
 crates/vae/tests/it/decode_parity.rs	BRAIN_S3DIT_VAE
 crates/vae/tests/it/encode_parity.rs	BRAIN_S3DIT_VAE

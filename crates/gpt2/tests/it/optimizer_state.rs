@@ -17,7 +17,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| optim::with_moment_kernels(gpt2::model::PIPELINES))
 }
 
-#[test]
+#[brain_testutil::test]
 fn gpt2_trains_with_narrow_optimizer_state() {
     let cfg = GptConfig { vocab: 23, block_size: 16, ..GptConfig::tiny() };
     let init = gpt2::init_weights(&cfg, 11);
@@ -38,7 +38,7 @@ fn gpt2_trains_with_narrow_optimizer_state() {
 
 /// A run whose moments live in host memory resumes exactly: the fit loop commits the host optimizer beside the
 /// resume file (`model::trainprec::check_resume_with_host_moments`).
-#[test]
+#[brain_testutil::test]
 fn gpt2_resumes_exactly_with_host_moments() {
     let cfg = GptConfig { vocab: 16, block_size: 8, ..GptConfig::tiny() };
     let init = gpt2::init_weights(&cfg, 5);

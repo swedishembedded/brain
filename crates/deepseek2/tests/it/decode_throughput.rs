@@ -102,7 +102,7 @@ fn argmax(v: &[f32]) -> u32 {
 }
 
 #[ignore = "real 2.9 B-parameter checkpoint at the served ctx/chunk, on BOTH backends: ~12 GB of host RAM and ~14 GB of VRAM, several minutes (the CPU arm dominates). Slow lane only. `cargo test --release -p brain-deepseek2 --test decode_throughput -- --nocapture --ignored`."]
-#[test]
+#[brain_testutil::test]
 fn the_served_decode_shape_agrees_across_backends_and_reports_its_cost() {
     let Some(gpu) = real_lm::wgpu() else { return };
     println!("== deepseekv2 served decode shape: ctx {CTX}, chunk {CHUNK}, prompt {PROMPT_ROWS} rows, {STEPS} greedy steps");

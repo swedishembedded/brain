@@ -38,7 +38,7 @@ pub mod step_parity;
 pub mod training;
 
 pub use brain_testutil_macros::test;
-pub use inputs::{input, param, require_input, stored_model};
+pub use inputs::{card_list, input, param, require_input, require_input_str, stored_model};
 pub use process::{child_test, output_within, run_alone};
 pub use scratch::Scratch;
 

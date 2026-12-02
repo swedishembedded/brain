@@ -40,7 +40,7 @@ fn stage_gpus() -> Vec<usize> {
 /// The two cards the stages go on: `--param shard-gpus=A,B` when set (each one a card the selection names), else the first two
 /// cards `--device` selects; never cards the selection leaves to someone else.
 fn stage_cards() -> Result<Vec<usize>, String> {
-    let requested = Some(brain_testutil::param("shard-gpus", String::new()).split(',').filter_map(|x| x.trim().parse().ok()).collect::<Vec<usize>>()).filter(|v| !v.is_empty());
+    let requested = brain_testutil::card_list("shard-gpus");
     gpu_core::testgpu::stage_cards(requested.as_deref(), 2)
 }
 
