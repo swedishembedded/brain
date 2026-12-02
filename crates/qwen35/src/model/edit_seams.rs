@@ -153,6 +153,7 @@ impl EditSeams for Qwen35 {
             wanted.push(match *tap {
                 Tap::Residual(b) if b < boundaries => None,
                 Tap::Residual(b) => return Err(format!("qwen35: residual boundary {b} is past the last ({})", boundaries - 1)),
+                Tap::WriteGains(name) => return Err(format!("qwen35: the residual stream is one copy, so {name} writes into it with no gains")),
                 Tap::LinearInput(name) => {
                     if !self.is_train {
                         return Err(format!("qwen35: reading the input of {name} needs a training build, whose forward keeps the layers' activations"));

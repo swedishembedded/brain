@@ -11,7 +11,8 @@
 
 use model::editing::Position;
 use model::train::IGNORE;
-use model::{Batch, Model};
+use model::editing::Editable;
+use model::Batch;
 
 /// One sequence: its tokens, the next-token target at each position
 /// ([`IGNORE`] where nothing is scored), and the position an edit reads or
@@ -69,7 +70,7 @@ impl Shape {
 
     /// Set the batch of `seqs[chunk]` (at most `rows` sequences), padded with
     /// unscored rows.
-    pub fn set(&self, model: &impl Model, seqs: &[&Sequence]) {
+    pub fn set(&self, model: &impl Editable, seqs: &[&Sequence]) {
         assert!(seqs.len() <= self.rows, "a batch of {} sequences in a build of {} rows", seqs.len(), self.rows);
         let (rows, block) = (self.rows, self.block);
         let mut tokens = vec![0u32; rows * block];
@@ -93,7 +94,7 @@ pub fn focus_positions(seqs: &[&Sequence]) -> Vec<Position> {
 
 /// Per sequence, the log-probability of each scored target token under the
 /// model as it stands (teacher forced), in [`Sequence::scored`] order.
-pub fn target_logprobs(model: &impl Model, shape: Shape, seqs: &[Sequence]) -> Result<Vec<Vec<f32>>, String> {
+pub fn target_logprobs(model: &impl Editable, shape: Shape, seqs: &[Sequence]) -> Result<Vec<Vec<f32>>, String> {
     let objectives = model.token_objectives().ok_or("the model reports no per-token log-probabilities")?;
     let mut out = Vec::with_capacity(seqs.len());
     for chunk in seqs.chunks(shape.rows) {

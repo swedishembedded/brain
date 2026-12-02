@@ -23,8 +23,16 @@
 //! of the likelihood erases the relation for every subject, measured). `|delta|`
 //! is clamped to a share of `|h|`. The steps taken are a cost of the edit and
 //! the report counts them.
+//!
+//! A residual stream of several copies (hyper-connections) takes the top edited
+//! projection's output `y` into copy `j` with a per-row gain `g_j`
+//! (`Tap::WriteGains`), so only changes of the form `g ⊗ dy` can be written
+//! there. The search then moves `dy` (the projection's output width) and
+//! overrides the stream with `h + g ⊗ dy`, each sequence with its own gains:
+//! searched freely over every copy, the representation found was mostly one no
+//! output change can write (on DeepSeek V4.1, 75-88% of it stayed unwritten).
 
-use model::Model;
+use model::editing::Editable;
 
 use super::batch::{focus_positions, Sequence, Shape};
 use super::{Association, Kind, Settings};
@@ -87,7 +95,7 @@ fn norm(v: &[f32]) -> f32 {
 
 /// Search `z` for every association at residual boundary `boundary`; also
 /// returns the forward-and-backward passes the search ran.
-pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, assocs: &[Association], settings: &Settings, on_step: &mut dyn FnMut(u32, f64)) -> Result<(Vec<Found>, u64), String> {
+pub(crate) fn search<M: Editable>(model: &mut M, shape: Shape, boundary: usize, writer: Option<&str>, assocs: &[Association], settings: &Settings, on_step: &mut dyn FnMut(u32, f64)) -> Result<(Vec<Found>, u64), String> {
     let seqs = search_sequences(assocs, &settings.prefixes);
     // Which sequences carry no prefix: per association, every `1 + prefixes` sequences start a phrasing's run with
     // the bare phrasing.
@@ -98,20 +106,45 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     shape.check(&seqs.iter().map(|(_, s)| s.clone()).collect::<Vec<_>>())?;
     let d = model.edit_seams().ok_or("the model offers no edit seams")?.residual_width();
 
-    // The clean residual at every focus row, before anything is overridden.
+    // The clean residual at every focus row, before anything is overridden, and (for a stream of several copies) the
+    // gains each copy takes the top projection's output with there.
     let mut h = vec![0.0f32; seqs.len() * d];
+    let mut gains: Vec<f32> = Vec::new();
+    let mut copies = 1usize;
     for (c, chunk) in seqs.chunks(shape.rows).enumerate() {
         let refs: Vec<&Sequence> = chunk.iter().map(|(_, s)| s).collect();
         shape.set(model, &refs);
-        let rows = model.edit_seams().unwrap().capture(&[model::editing::Tap::Residual(boundary)], &focus_positions(&refs))?.remove(0);
+        let mut taps = vec![model::editing::Tap::Residual(boundary)];
+        if let Some(name) = writer {
+            taps.push(model::editing::Tap::WriteGains(name));
+        }
+        let mut got = model.edit_seams().unwrap().capture(&taps, &focus_positions(&refs))?.into_iter();
+        let rows = got.next().expect("a residual tap");
         h[c * shape.rows * d..c * shape.rows * d + rows.len()].copy_from_slice(&rows);
+        if let Some(g) = got.next() {
+            copies = g.len() / refs.len();
+            gains.extend(g);
+        }
     }
+    if writer.is_none() {
+        gains = vec![1.0; seqs.len()];
+    }
+    if copies == 0 || d % copies != 0 {
+        return Err(format!("the residual stream's width {d} is not {copies} copies of one output width"));
+    }
+    // The searched change's width: the stream's, or one copy's.
+    let dw = d / copies;
+    let gains_of = |s: usize| &gains[s * copies..(s + 1) * copies];
+    // `g ⊗ delta`: the stream change the search's vector makes in sequence `s`.
+    let expand = |delta: &[f32], s: usize| -> Vec<f32> { gains_of(s).iter().flat_map(|g| delta.iter().map(move |x| g * x)).collect() };
     // Each association's own row: its first sequence is the prompt with no prefix.
     let first: Vec<usize> = (0..assocs.len()).map(|e| seqs.iter().position(|(i, _)| *i == e).expect("every association has a sequence")).collect();
     let h_norm: Vec<f32> = first.iter().map(|&s| norm(&h[s * d..(s + 1) * d]).max(1e-6)).collect();
+    // `|g|` at each association's own focus: the stream change is `|g| |delta|` long.
+    let g_norm: Vec<f32> = first.iter().map(|&s| norm(gains_of(s)).max(1e-6)).collect();
 
-    let mut delta = vec![0.0f32; assocs.len() * d];
-    let mut adam: Vec<Adam> = (0..assocs.len()).map(|_| Adam { m: vec![0.0; d], v: vec![0.0; d], t: 0 }).collect();
+    let mut delta = vec![0.0f32; assocs.len() * dw];
+    let mut adam: Vec<Adam> = (0..assocs.len()).map(|_| Adam { m: vec![0.0; dw], v: vec![0.0; dw], t: 0 }).collect();
     let mut done = vec![false; assocs.len()];
     // The best vector each search has measured (a step's update is measured only by the next step, and an
     // oscillating step can end worse than one before it): what the search returns. Ranked by how far the weakest
@@ -130,7 +163,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     model.edit_seams_mut().ok_or("the model offers no edit seams")?.set_residual_override(Some((boundary, shape.rows as u32)))?;
     let outcome = (|| -> Result<(), String> {
         for step in 0..settings.target_steps {
-            let mut grad = vec![0.0f32; assocs.len() * d];
+            let mut grad = vec![0.0f32; assocs.len() * dw];
             let mut nll = vec![0.0f64; assocs.len()];
             let mut count = vec![0usize; assocs.len()];
             // An erasure's largest first-token probability over its sequences.
@@ -159,7 +192,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                     let row = &h[s * d..(s + 1) * d];
                     if r < real {
                         let e = chunk[r].0;
-                        values.extend(row.iter().zip(&delta[e * d..(e + 1) * d]).map(|(x, y)| x + y));
+                        values.extend(row.iter().zip(expand(&delta[e * dw..(e + 1) * dw], s)).map(|(x, y)| x + y));
                     } else {
                         values.extend_from_slice(&h[part[0] * d..(part[0] + 1) * d]);
                     }
@@ -194,8 +227,11 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 let g = model.edit_seams().unwrap().override_grad()?;
                 for (r, (e, s)) in chunk.iter().enumerate() {
                     let plain = unprefixed[part[r]];
-                    for (acc, v) in grad[e * d..(e + 1) * d].iter_mut().zip(&g[r * d..(r + 1) * d]) {
-                        *acc += v;
+                    // the chain rule through `h + g ⊗ delta`
+                    for (j, gj) in gains_of(part[r]).iter().enumerate() {
+                        for (acc, v) in grad[e * dw..(e + 1) * dw].iter_mut().zip(&g[r * d + j * dw..r * d + (j + 1) * dw]) {
+                            *acc += gj * v;
+                        }
                     }
                     for (k, p) in s.scored().enumerate() {
                         let logp = f64::from(lp[r * shape.block + p]);
@@ -228,7 +264,7 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                 if rank > best_rank[e] {
                     best_rank[e] = rank;
                     best_loss[e] = mean;
-                    best[e * d..(e + 1) * d].copy_from_slice(&delta[e * d..(e + 1) * d]);
+                    best[e * dw..(e + 1) * dw].copy_from_slice(&delta[e * dw..(e + 1) * dw]);
                 }
                 // Converged: an insertion whose target is near certain, an erasure whose target no sequence starts.
                 let converged = match assocs[e].kind {
@@ -239,11 +275,11 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
                     done[e] = true;
                     continue;
                 }
-                let x = &mut delta[e * d..(e + 1) * d];
-                let scale = 2.0 * settings.target_decay / (h_norm[e] * h_norm[e]);
-                let g: Vec<f32> = grad[e * d..(e + 1) * d].iter().zip(x.iter()).map(|(g, x)| g + scale * x).collect();
+                let x = &mut delta[e * dw..(e + 1) * dw];
+                let scale = 2.0 * settings.target_decay * g_norm[e] * g_norm[e] / (h_norm[e] * h_norm[e]);
+                let g: Vec<f32> = grad[e * dw..(e + 1) * dw].iter().zip(x.iter()).map(|(g, x)| g + scale * x).collect();
                 adam[e].step(x, &g, settings.target_lr);
-                let cap = settings.target_clamp * h_norm[e];
+                let cap = settings.target_clamp * h_norm[e] / g_norm[e];
                 let n = norm(x);
                 if n > cap {
                     x.iter_mut().for_each(|v| *v *= cap / n);
@@ -263,8 +299,8 @@ pub(crate) fn search<M: Model>(model: &mut M, shape: Shape, boundary: usize, ass
     let found = (0..assocs.len())
         .map(|e| {
             let row = &h[first[e] * d..(first[e] + 1) * d];
-            let dl = &best[e * d..(e + 1) * d];
-            Found { z: row.iter().zip(dl).map(|(x, y)| x + y).collect(), relative_shift: f64::from(norm(dl) / h_norm[e]), final_loss: best_loss[e], steps: steps[e] }
+            let dl = expand(&best[e * dw..(e + 1) * dw], first[e]);
+            Found { z: row.iter().zip(&dl).map(|(x, y)| x + y).collect(), relative_shift: f64::from(norm(&dl) / h_norm[e]), final_loss: best_loss[e], steps: steps[e] }
         })
         .collect();
     Ok((found, passes))

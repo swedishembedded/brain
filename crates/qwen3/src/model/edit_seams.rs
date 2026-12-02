@@ -111,6 +111,7 @@ impl EditSeams for Qwen {
             wanted.push(match *tap {
                 Tap::Residual(b) if b < boundaries => None,
                 Tap::Residual(b) => return Err(format!("qwen3: residual boundary {b} is past the last ({})", boundaries - 1)),
+                Tap::WriteGains(name) => return Err(format!("qwen3: the residual stream is one copy, so {name} writes into it with no gains")),
                 Tap::LinearInput(name) => Some(self.linear_input(name)?),
             });
         }

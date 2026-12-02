@@ -43,7 +43,7 @@ mod target;
 use std::collections::BTreeMap;
 
 use model::editing::Tap;
-use model::Model;
+use model::editing::Editable;
 
 use batch::{focus_positions, target_logprobs, Score, Sequence, Shape};
 pub use moments::{Moment, MomentSource, Moments};
@@ -312,7 +312,7 @@ pub struct ScoreReport {
 
 /// Score `assocs` on `model` as it stands (teacher forced; nothing is changed): an insertion holds when every target
 /// token is above one half, an erasure when its target's first token is below `erase_prob`.
-pub fn score(model: &impl Model, shape: Shape, assocs: &[Association], erase_prob: f64) -> Result<ScoreReport, String> {
+pub fn score(model: &impl Editable, shape: Shape, assocs: &[Association], erase_prob: f64) -> Result<ScoreReport, String> {
     let measured = measure(model, shape, assocs)?;
     let rates = Rates::holding(assocs.iter().map(|a| a.kind).zip(&measured), erase_prob);
     let associations = assocs.iter().zip(measured).map(|(a, measured)| Scored { id: a.id.clone(), kind: a.kind, measured }).collect();
@@ -382,7 +382,7 @@ pub enum Progress {
     Solved { group: usize, pass: u32, site: String },
 }
 
-fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<Vec<Measured>, String> {
+fn measure(model: &impl Editable, shape: Shape, assocs: &[Association]) -> Result<Vec<Measured>, String> {
     let mut seqs = Vec::new();
     for a in assocs {
         seqs.push(Sequence::completion(&a.prompt, &a.target, None));
@@ -403,7 +403,7 @@ fn measure(model: &impl Model, shape: Shape, assocs: &[Association]) -> Result<V
         .collect())
 }
 
-fn site_of(model: &impl Model, leaf: &str, layer: usize) -> Result<(String, usize, usize), String> {
+fn site_of(model: &impl Editable, leaf: &str, layer: usize) -> Result<(String, usize, usize), String> {
     // Every linear the model stores, not only those an adapter targets: a mixture-of-experts model's shared expert is
     // edited in place but takes no adapter.
     model
@@ -414,7 +414,7 @@ fn site_of(model: &impl Model, leaf: &str, layer: usize) -> Result<(String, usiz
         .ok_or_else(|| format!("the model declares no {leaf:?} projection in layer {layer}"))
 }
 
-fn accumulate_moments(model: &impl Model, shape: Shape, sites: &[String], preserved: &[Vec<u32>], widths: &[usize], on_progress: &mut dyn FnMut(Progress)) -> Result<BTreeMap<String, Moment>, String> {
+fn accumulate_moments(model: &impl Editable, shape: Shape, sites: &[String], preserved: &[Vec<u32>], widths: &[usize], on_progress: &mut dyn FnMut(Progress)) -> Result<BTreeMap<String, Moment>, String> {
     let rows: Vec<Sequence> = preserved.iter().filter(|r| r.len() >= 2).map(|r| Sequence::text(&r[..r.len().min(shape.block)])).collect();
     if rows.is_empty() {
         return Err("no preserved text to measure the second moments on (every row is shorter than two tokens)".into());
@@ -444,7 +444,7 @@ fn bf16(v: f32) -> f32 {
 
 /// Edit `model` as `req` asks: the edited projections are left written into
 /// the model, and the same change is returned as adapter factors.
-pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dyn FnMut(Progress)) -> Result<Edited, String> {
+pub fn edit<M: Editable>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dyn FnMut(Progress)) -> Result<Edited, String> {
     let settings = req.settings;
     let assocs = req.associations;
     let shape = req.shape;
@@ -484,6 +484,14 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
     let sites: Vec<(String, usize, usize)> = settings.layers.iter().map(|&l| site_of(model, &leaf, l)).collect::<Result<_, _>>()?;
     let names: Vec<String> = sites.iter().map(|s| s.0.clone()).collect();
+    // A hyper-connected stream holds several copies of the projection's output width; each copy takes the output with
+    // its own gain (`Tap::WriteGains`), so a wanted change of the stream is written as the output change that comes
+    // closest to it in least squares.
+    for (name, out, _) in &sites {
+        if *out == 0 || d % out != 0 {
+            return Err(format!("{name}: the residual stream's width {d} is not a whole number of copies of its output width {out}"));
+        }
+    }
 
     // Second moments: reused when measured on the same weights and text and covering every site.
     let clock = std::time::Instant::now();
@@ -524,7 +532,11 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
 
     for (g, chunk) in assocs.chunks(group).enumerate() {
         let clock = std::time::Instant::now();
-        let (found, passes) = target::search(model, shape, top + 1, chunk, settings, &mut |step, loss| on_progress(Progress::Target { group: g, step, loss }))?;
+        // A stream of several copies of the top projection's output: the search moves that output, so what it finds is
+        // what the top projection can write.
+        let top_site = sites.last().expect("a band");
+        let writer = (d != top_site.1).then_some(top_site.0.as_str());
+        let (found, passes) = target::search(model, shape, top + 1, writer, chunk, settings, &mut |step, loss| on_progress(Progress::Target { group: g, step, loss }))?;
         let seqs = target::search_sequences(chunk, &settings.prefixes);
         target_passes += passes;
         timing.target_search += clock.elapsed().as_secs_f64();
@@ -561,6 +573,8 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                 let mut counts = vec![0usize; chunk.len()];
                 let mut pinned = Vec::new();
                 let mut now = vec![0.0f32; chunk.len() * d];
+                let copies = d / out;
+                let mut gains = vec![1.0f32; chunk.len() * copies];
                 let per_phrasing = 1 + settings.prefixes.len();
                 let mut seen = vec![0usize; chunk.len()];
                 let unprefixed: Vec<bool> = seqs.iter().map(|(e, _)| { let i = seen[*e]; seen[*e] += 1; i.is_multiple_of(per_phrasing) }).collect();
@@ -572,8 +586,13 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                     let refs: Vec<&Sequence> = part.iter().map(|(_, s)| s).collect();
                     shape.set(model, &refs);
                     let positions: Vec<(u32, u32)> = refs.iter().enumerate().flat_map(|(r, s)| (0..s.tokens.len() as u32).map(move |p| (r as u32, p))).collect();
-                    let mut got = model.edit_seams().unwrap().capture(&[Tap::LinearInput(name), Tap::Residual(top + 1)], &positions)?.into_iter();
+                    let mut taps = vec![Tap::LinearInput(name), Tap::Residual(top + 1)];
+                    if copies > 1 {
+                        taps.push(Tap::WriteGains(name));
+                    }
+                    let mut got = model.edit_seams().unwrap().capture(&taps, &positions)?.into_iter();
                     let (inputs, residual) = (got.next().expect("two taps"), got.next().expect("two taps"));
+                    let row_gains = got.next();
                     let mut row = 0usize;
                     for (r, (e, s)) in part.iter().enumerate() {
                         let global = part_index * shape.rows + r;
@@ -586,6 +605,9 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                                 counts[*e] += 1;
                                 if global == first_of[*e] {
                                     now[e * d..(e + 1) * d].copy_from_slice(&residual[at * d..(at + 1) * d]);
+                                    if let Some(g) = &row_gains {
+                                        gains[e * copies..(e + 1) * copies].copy_from_slice(&g[at * copies..(at + 1) * copies]);
+                                    }
                                 }
                             } else if settings.pin_context && unprefixed[global] {
                                 pinned.extend_from_slice(input);
@@ -599,7 +621,15 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
                 }
                 let mut changes = Vec::with_capacity(chunk.len() * out);
                 for (e, f) in found.iter().enumerate() {
-                    changes.extend(f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32));
+                    let wanted: Vec<f32> = f.z.iter().zip(&now[e * d..(e + 1) * d]).map(|(z, h)| (z - h) / remaining as f32).collect();
+                    if copies == 1 {
+                        changes.extend(wanted);
+                    } else {
+                        // argmin_dy sum_j |g_j dy - wanted_j|^2 = sum_j g_j wanted_j / sum_j g_j^2
+                        let g = &gains[e * copies..(e + 1) * copies];
+                        let gg: f32 = g.iter().map(|v| v * v).sum::<f32>().max(f32::MIN_POSITIVE);
+                        changes.extend((0..*out).map(|o| (0..copies).map(|j| g[j] * wanted[j * out + o]).sum::<f32>() / gg));
+                    }
                 }
                 // Earlier groups' and kept texts' keys ask for no change, and so do the association's own context
                 // positions when pinned.

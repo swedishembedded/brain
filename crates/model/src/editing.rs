@@ -36,6 +36,12 @@ pub enum Tap<'a> {
     /// [`crate::adapter::LinearSite::name`]); for a linear whose output a per-row gate scales, the gate folded in:
     /// what multiplies the weight in the residual write.
     LinearInput(&'a str),
+    /// For a residual stream of several copies (hyper-connections: [`EditSeams::residual_width`] is a multiple of the
+    /// linear's output width): the gain with which each copy takes the output of the linear stored as this tensor at
+    /// the boundary after its sublayer, `[positions, copies]` (copy `j` of a row is words `j * out .. (j + 1) * out`).
+    /// A change `dy` of the linear's output moves copy `j` of the stream by `gain_j * dy`. A model whose stream is one
+    /// copy refuses it.
+    WriteGains(&'a str),
 }
 
 /// A `(sequence, position)` pair of the current batch.
@@ -75,6 +81,65 @@ pub trait EditSeams {
     /// The loss gradient of the overriding rows from the latest backward,
     /// `[rows, width]` in the order [`Self::write_override`] named them.
     fn override_grad(&self) -> Result<Vec<f32>, String>;
+}
+
+/// What a direct edit reads and changes of a model: the part of [`crate::Model`] an edit runs on (batches, the
+/// teacher-forced forward and its backward, per-token objectives, the edit seams, the linear sites and their weights).
+/// Every [`crate::Model`] is one; a model too large to be built from an init map (a checkpoint driven by its own
+/// streaming runtime) implements it directly.
+pub trait Editable {
+    fn set_batch(&self, batch: crate::Batch);
+    /// The loss of the batch set.
+    fn forward(&self) -> f32;
+    /// The backward of the last forward (with a residual override set: the override rows' gradient).
+    fn backward(&self);
+    fn zero_grads(&self);
+    fn token_objectives(&self) -> Option<&dyn crate::training::TokenObjectives>;
+    fn token_objectives_mut(&mut self) -> Option<&mut dyn crate::training::TokenObjectives>;
+    fn edit_seams(&self) -> Option<&dyn EditSeams>;
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn EditSeams>;
+    /// Every linear the model stores, editable or not ([`crate::Model::linear_sites`]).
+    fn linear_sites(&self) -> Vec<crate::adapter::LinearSite>;
+    /// A linear's weight in f32, `[out, in]`, as the forward multiplies it (any edit written included).
+    fn read_weight(&self, name: &str) -> Vec<f32>;
+    /// Replace a linear's weight (`[out, in]`) in every following forward.
+    fn write_weight(&self, name: &str, data: &[f32]);
+}
+
+impl<M: crate::Model> Editable for M {
+    fn set_batch(&self, batch: crate::Batch) {
+        crate::Model::set_batch(self, batch)
+    }
+    fn forward(&self) -> f32 {
+        crate::Model::forward(self)
+    }
+    fn backward(&self) {
+        crate::Model::backward(self)
+    }
+    fn zero_grads(&self) {
+        crate::Model::zero_grads(self)
+    }
+    fn token_objectives(&self) -> Option<&dyn crate::training::TokenObjectives> {
+        crate::Model::token_objectives(self)
+    }
+    fn token_objectives_mut(&mut self) -> Option<&mut dyn crate::training::TokenObjectives> {
+        crate::Model::token_objectives_mut(self)
+    }
+    fn edit_seams(&self) -> Option<&dyn EditSeams> {
+        crate::Model::edit_seams(self)
+    }
+    fn edit_seams_mut(&mut self) -> Option<&mut dyn EditSeams> {
+        crate::Model::edit_seams_mut(self)
+    }
+    fn linear_sites(&self) -> Vec<crate::adapter::LinearSite> {
+        crate::Model::linear_sites(self)
+    }
+    fn read_weight(&self, name: &str) -> Vec<f32> {
+        crate::Model::read_weight(self, name)
+    }
+    fn write_weight(&self, name: &str, data: &[f32]) {
+        crate::Model::write_weight(self, name, data)
+    }
 }
 
 /// The device side of a residual override ([`EditSeams::set_residual_override`]) for a model that records its

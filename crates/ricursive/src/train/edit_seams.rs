@@ -139,6 +139,7 @@ impl EditSeams for Ripple {
             wanted.push(match *tap {
                 Tap::Residual(b) if b < boundaries => None,
                 Tap::Residual(b) => return Err(format!("ricursive: residual boundary {b} is past the last ({})", boundaries - 1)),
+                Tap::WriteGains(name) => return Err(format!("ricursive: the residual stream is one copy, so {name} writes into it with no gains")),
                 Tap::LinearInput(name) => Some(self.linear_input(name)?),
             });
         }
