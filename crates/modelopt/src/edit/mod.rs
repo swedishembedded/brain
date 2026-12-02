@@ -221,6 +221,12 @@ pub struct AssociationReport {
     /// focus, once its group's passes are done (`|z - h_after| / |z - h_before|`): near 0 when the solves wrote what
     /// the search found, so a target that does not hold despite it fails above the band.
     pub representation_gap: f64,
+    /// Texts its solve kept in place (`keep`).
+    pub kept_texts: usize,
+    /// The other subjects of its relation among those texts, when the caller sampled them (filled by the surface
+    /// that named them; empty otherwise).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relation_subjects: Vec<String>,
 }
 
 /// How far a neighbourhood target's log-probability may move (nats, about 10% relative) and still count as kept.
@@ -622,7 +628,7 @@ pub fn edit<M: Model>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut dy
         .zip(before)
         .zip(after)
         .zip(found_all.iter().zip(&gaps))
-        .map(|(((a, before), after), (f, &representation_gap))| AssociationReport { id: a.id.clone(), kind: a.kind, before, after, relative_shift: f.relative_shift, target_loss: f.final_loss, target_steps: f.steps, representation_gap })
+        .map(|(((a, before), after), (f, &representation_gap))| AssociationReport { id: a.id.clone(), kind: a.kind, before, after, relative_shift: f.relative_shift, target_loss: f.final_loss, target_steps: f.steps, representation_gap, kept_texts: a.keep.len(), relation_subjects: Vec::new() })
         .collect();
     let before_rates = Rates::of(&reports, settings.erase_prob, |r| &r.before);
     let after_rates = Rates::of(&reports, settings.erase_prob, |r| &r.after);

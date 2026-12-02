@@ -54,6 +54,10 @@ brain edit BASE --fold ADAPTER --out DIR
                      stops (default 0.9).
   --target-clamp F   the largest representation change, as a share of the
                      residual's norm (default 1.5).
+  --relation-subjects N
+                     other subjects of each association's relation the base
+                     names and the edit keeps in place, at every phrasing
+                     (default 32; 0: none).
   --donor DONOR      instead of associations: what DONOR (the base fine-tuned,
                      a model id or a path) learned, as a low-rank adapter over
                      the base: DIR/patch.safetensors and DIR/patch.json (the
@@ -87,6 +91,7 @@ struct Args {
     target_clamp: Option<f32>,
     target_margin: Option<f64>,
     rows: Option<u32>,
+    relation_subjects: Option<usize>,
     models_dir: Option<String>,
     merge: bool,
     donor: Option<String>,
@@ -120,6 +125,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--target-steps" => a.target_steps = Some(number(&need(&mut i, "--target-steps")?, "--target-steps")?),
             "--target-clamp" => a.target_clamp = Some(number(&need(&mut i, "--target-clamp")?, "--target-clamp")?),
             "--rows" => a.rows = Some(number(&need(&mut i, "--rows")?, "--rows")?),
+            "--relation-subjects" => a.relation_subjects = Some(number(&need(&mut i, "--relation-subjects")?, "--relation-subjects")?),
             "--target-margin" => a.target_margin = Some(number(&need(&mut i, "--target-margin")?, "--target-margin")?),
             "--models-dir" => a.models_dir = Some(need(&mut i, "--models-dir")?),
             "--merge" => a.merge = true,
@@ -177,6 +183,9 @@ fn editor(a: &Args) -> brain::ModelEditor {
     if let Some(r) = a.rows {
         e = e.rows(r);
     }
+    if let Some(n) = a.relation_subjects {
+        e = e.relation_subjects(n);
+    }
     if let Some(d) = &a.models_dir {
         e = e.models_dir(d.clone());
     }
@@ -186,10 +195,11 @@ fn editor(a: &Args) -> brain::ModelEditor {
 /// One line on stderr per stage; moments at every tenth of the way.
 fn report_progress(p: &brain::EditorProgress) {
     use brain::edit::EditStage::{Measuring, Moments, Solved, Target};
-    use brain::EditorProgress::{Edit, Preserving};
+    use brain::EditorProgress::{Edit, Preserving, Relation};
     let tenth = |i: usize, of: usize| i == of || i.is_multiple_of(of.div_ceil(10).max(1));
     match p {
         Preserving { prompt, of } if tenth(*prompt, *of) => eprintln!("writing preserved text: prompt {prompt}/{of}"),
+        Relation { association, of, subjects } => eprintln!("relation subjects: association {association}/{of} has {subjects}"),
         Edit(Measuring(what)) => eprintln!("measuring {what}"),
         Edit(Moments { batch, of }) if tenth(*batch, *of) => eprintln!("second moments: batch {batch}/{of}"),
         Edit(Target { group, step, loss }) => eprintln!("group {group}: target search step {step}, loss {loss:.4}"),

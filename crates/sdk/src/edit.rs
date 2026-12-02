@@ -37,8 +37,11 @@
 //! probes: its `recovery` prompts, the prompt behind other context, and the
 //! prompt primed with its neighbourhood's facts. `keep` lists texts whose outputs the
 //! edit must leave where they are, at every position: they constrain the
-//! solve, which is how an erasure is kept from spreading to related subjects. Prompts are scored as plain text continuations, without the
-//! chat template.
+//! solve, which is how an erasure is kept from spreading to related subjects.
+//! Beside them, the base names other subjects of each association's relation
+//! (it continues the prompt's text before `{}` until the text after it begins)
+//! and every phrasing about them is kept too ([`ModelEditor::relation_subjects`]).
+//! Prompts are scored as plain text continuations, without the chat template.
 //!
 //! **What runs** ([`modelopt::edit`]): the base is built trainable in fp32,
 //! the second moment of each edited projection's input is measured on
@@ -88,6 +91,13 @@ const GENERATED_REPLY: u32 = 320;
 /// The context prefixes the target search and the keys are averaged over: an association should hold whatever text
 /// comes before it.
 const PREFIXES: [&str; 5] = ["The following is true.\n", "According to the documentation,\n", "Here is what is known:\n", "In short:\n", "Note.\n"];
+/// Other subjects of each association's relation the base is asked for unless [`ModelEditor::relation_subjects`]
+/// says otherwise: kept in place at every phrasing, they hold the relation's shared direction where it was (an edit
+/// of one country's capital otherwise moves its neighbours').
+const RELATION_SUBJECTS: usize = 32;
+/// Samples drawn per wanted relation subject at most: samples that run past the template's continuation, repeat a
+/// subject or name the edited one are discarded.
+const RELATION_SAMPLES_PER_SUBJECT: usize = 3;
 /// Open prompts the base answers when no preserved text is given.
 const OPEN_PROMPTS: [&str; 24] = [
     "Describe how a bicycle works.",
@@ -163,7 +173,7 @@ fn encode_target(tok: &dyn Tokenizer, prompt: &[u32], prompt_text: &str, target:
     Ok(whole[prompt.len()..].to_vec())
 }
 
-fn encode_association(tok: &dyn Tokenizer, rec: AssociationRecord, line: usize) -> std::result::Result<Association, String> {
+fn encode_association(tok: &dyn Tokenizer, rec: &AssociationRecord, line: usize) -> std::result::Result<Association, String> {
     let at = |why: String| format!("line {line}: {why}");
     if rec.subject.trim().is_empty() || rec.target.trim().is_empty() {
         return Err(at("an empty subject or target".into()));
@@ -203,21 +213,77 @@ fn encode_association(tok: &dyn Tokenizer, rec: AssociationRecord, line: usize) 
             rec.recovery.iter().map(|r| r.replace("{}", &rec.subject)).chain(PREFIXES.iter().map(|p| format!("{p}{text}"))).chain(primed).map(|p| probe(p, &rec.target)).collect::<std::result::Result<_, _>>()?
         }
     };
-    Ok(Association { id: rec.id.unwrap_or_else(|| format!("line {line}")), kind: rec.kind, prompt, subject_last, target, phrasings, paraphrases, neighbourhood, keep, recovery })
+    Ok(Association { id: rec.id.clone().unwrap_or_else(|| format!("line {line}")), kind: rec.kind, prompt, subject_last, target, phrasings, paraphrases, neighbourhood, keep, recovery })
 }
 
-/// Read and encode an associations file.
-fn read_associations(path: &Path, tok: &dyn Tokenizer) -> Result<Vec<Association>> {
+/// Read and encode an associations file: each record beside its encoding.
+fn read_associations(path: &Path, tok: &dyn Tokenizer) -> Result<Vec<(AssociationRecord, Association)>> {
     let text = std::fs::read_to_string(path).map_err(|e| Error::Backend(format!("{}: {e}", path.display())))?;
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let rec: AssociationRecord = serde_json::from_str(line).map_err(|e| Error::InvalidRequest(format!("{} line {}: {e}", path.display(), i + 1)))?;
-        out.push(encode_association(tok, rec, i + 1).map_err(|e| Error::InvalidRequest(format!("{}: {e}", path.display())))?);
+        let association = encode_association(tok, &rec, i + 1).map_err(|e| Error::InvalidRequest(format!("{}: {e}", path.display())))?;
+        out.push((rec, association));
     }
     if out.is_empty() {
         return Err(Error::InvalidRequest(format!("{}: no associations", path.display())));
     }
     Ok(out)
+}
+
+/// Where a template's subject slot can be sampled from: the text before `{}` with its trailing whitespace dropped
+/// (what the base continues) and the first word after it with its leading whitespace (what closes a sampled
+/// subject). `None` when either side is empty: nothing to sample from, or nothing that ends a sample.
+fn slot_of(template: &str) -> Option<(&str, &str)> {
+    let (before, after) = template.split_once("{}")?;
+    let context = before.trim_end();
+    let lead = after.len() - after.trim_start().len();
+    let word = after[lead..].find(char::is_whitespace).unwrap_or(after.len() - lead);
+    (!context.is_empty() && word > 0).then(|| (context, &after[..lead + word]))
+}
+
+/// A sample of a slot's context, cut where the template continues (`closed`), as another subject of the relation:
+/// `None` when the sample never reached the continuation, is empty, spans lines, or names the edited subject.
+fn sampled_subject(sample: &str, closed: bool, subject: &str) -> Option<String> {
+    let s = sample.trim();
+    (closed && !s.is_empty() && !s.contains('\n') && !s.eq_ignore_ascii_case(subject.trim())).then(|| s.to_string())
+}
+
+/// Up to `want` other subjects of each association's relation, sampled from the base: its prompt's text before the
+/// subject continued until the prompt's text after it begins. An association whose prompt gives no slot gets none.
+#[cfg(feature = "text")]
+fn sample_relation_subjects(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer, records: &[(AssociationRecord, Association)], want: usize, seed: u64, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<String>>> {
+    let mut all = Vec::with_capacity(records.len());
+    for (i, (rec, _)) in records.iter().enumerate() {
+        let mut found: Vec<String> = Vec::new();
+        if let Some((context, close)) = slot_of(&rec.prompt) {
+            let longest = tok.encode(&format!(" {}", rec.subject.trim())).len() as u32 + 4;
+            for draw in 0..(want * RELATION_SAMPLES_PER_SUBJECT) as u64 {
+                if found.len() >= want {
+                    break;
+                }
+                let opts = crate::TextGenerationOptions::new().chat(false).thinking(false).temperature(1.0).top_k(50).max_new_tokens(longest).stop(close).seed(seed.wrapping_add(draw));
+                let sample = pipe.generate_with(context, opts)?;
+                if let Some(s) = sampled_subject(&sample.text, sample.finish_reason == "stop_sequence", &rec.subject) {
+                    if !found.contains(&s) {
+                        found.push(s);
+                    }
+                }
+            }
+        }
+        on_progress(&EditorProgress::Relation { association: i + 1, of: records.len(), subjects: found.len() });
+        all.push(found);
+    }
+    Ok(all)
+}
+
+/// Every phrasing of `rec` with each of `subjects` in its subject's place, encoded: texts the edit keeps in place.
+fn relation_keep(tok: &dyn Tokenizer, rec: &AssociationRecord, subjects: &[String]) -> Vec<Vec<u32>> {
+    let templates = std::iter::once(&rec.prompt).chain(&rec.prompts);
+    let mut kept: Vec<Vec<u32>> = templates.flat_map(|t| subjects.iter().map(move |s| t.replace("{}", s))).map(|text| tok.encode(&text)).collect();
+    kept.sort();
+    kept.dedup();
+    kept
 }
 
 /// Preserved text as token rows of [`PRESERVED_ROW`], at most [`PRESERVED_TOKENS`] in all.
@@ -251,8 +317,7 @@ fn read_preserved(path: &Path, tok: &dyn Tokenizer) -> Result<Vec<Vec<u32>>> {
 
 /// The base's own replies to [`OPEN_PROMPTS`], sampled: preserved text when the caller gives none.
 #[cfg(feature = "text")]
-fn generate_preserved(weights: &Path, model_dir: &Path, device: &Device, tok: &dyn Tokenizer, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<u32>>> {
-    let pipe = crate::TextGenerationPipeline::builder(crate::finetune::utf8(weights)?).tokenizer(crate::finetune::utf8(&model_dir.join("tokenizer.json"))?).device(device.clone()).load()?;
+fn generate_preserved(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<u32>>> {
     let mut texts = Vec::new();
     for (i, prompt) in OPEN_PROMPTS.iter().enumerate() {
         let opts = crate::TextGenerationOptions::new().max_new_tokens(GENERATED_REPLY).temperature(1.0);
@@ -262,9 +327,41 @@ fn generate_preserved(weights: &Path, model_dir: &Path, device: &Device, tok: &d
     Ok(rows_of(texts.into_iter(), tok))
 }
 
+/// What the base writes before an edit: preserved text when the caller gives none, and the other subjects of each
+/// association's relation. One load of the base serves both and is dropped before the edit builds its own.
+#[cfg(feature = "text")]
+fn ask_the_base(ask: &Asks, tok: &dyn Tokenizer, records: &[(AssociationRecord, Association)], on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<FromTheBase> {
+    if !ask.preserved && ask.relation_subjects == 0 {
+        return Ok(FromTheBase { preserved: None, relation_subjects: vec![Vec::new(); records.len()] });
+    }
+    let pipe = crate::TextGenerationPipeline::builder(crate::finetune::utf8(ask.weights)?).tokenizer(crate::finetune::utf8(&ask.model_dir.join("tokenizer.json"))?).device(ask.device.clone()).load()?;
+    let preserved = if ask.preserved { Some(generate_preserved(&pipe, tok, on_progress)?) } else { None };
+    let subjects = sample_relation_subjects(&pipe, tok, records, ask.relation_subjects, ask.seed, on_progress)?;
+    Ok(FromTheBase { preserved, relation_subjects: subjects })
+}
+
 #[cfg(not(feature = "text"))]
-fn generate_preserved(_: &Path, _: &Path, _: &Device, _: &dyn Tokenizer, _: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<u32>>> {
-    Err(Error::MissingArgument("ModelEditor: no preserved text; call .preserve(path) (this build cannot generate it: it lacks the `text` feature)".into()))
+fn ask_the_base(ask: &Asks, _: &dyn Tokenizer, records: &[(AssociationRecord, Association)], _: &mut dyn FnMut(&EditorProgress)) -> Result<FromTheBase> {
+    if ask.preserved || ask.relation_subjects > 0 {
+        return Err(Error::MissingArgument("ModelEditor: this build cannot run the base to write preserved text or sample relation subjects (it lacks the `text` feature); call .preserve(path) and .relation_subjects(0)".into()));
+    }
+    Ok(FromTheBase { preserved: None, relation_subjects: vec![Vec::new(); records.len()] })
+}
+
+/// What the base wrote: preserved text when it was asked for, and per association the other subjects of its relation.
+struct FromTheBase {
+    preserved: Option<Vec<Vec<u32>>>,
+    relation_subjects: Vec<Vec<String>>,
+}
+
+/// What [`ask_the_base`] is asked for, and of which base.
+struct Asks<'a> {
+    weights: &'a Path,
+    model_dir: &'a Path,
+    device: &'a Device,
+    preserved: bool,
+    relation_subjects: usize,
+    seed: u64,
 }
 
 /// The card working space an edit needs beside the base's fp32 weights: activations of one batch, the gathered
@@ -301,6 +398,8 @@ fn rows_digest(rows: &[Vec<u32>]) -> String {
 pub enum EditorProgress {
     /// The base is writing preserved text: one open prompt answered.
     Preserving { prompt: usize, of: usize },
+    /// The base named other subjects of one association's relation.
+    Relation { association: usize, of: usize, subjects: usize },
     /// The edit itself.
     Edit(EditStage),
 }
@@ -315,6 +414,7 @@ pub struct ModelEditor {
     out_dir: Option<PathBuf>,
     settings: Settings,
     rows: u32,
+    relation_subjects: usize,
     device: Device,
 }
 
@@ -336,7 +436,7 @@ pub struct ModelEditorOutcome {
 impl ModelEditor {
     /// An edit of `base` (a model id or a checkpoint path).
     pub fn from_pretrained(base: impl Into<String>) -> ModelEditor {
-        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: ROWS, device: Device::default() }
+        ModelEditor { base: base.into(), models_dir: None, associations: None, preserve: None, statistics: None, out_dir: None, settings: Settings::default(), rows: ROWS, relation_subjects: RELATION_SUBJECTS, device: Device::default() }
     }
 
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
@@ -421,6 +521,14 @@ impl ModelEditor {
         self
     }
 
+    /// Other subjects of each association's relation the base is asked for and the edit keeps in place, at every
+    /// phrasing (default 32; `0`: none). They hold the relation where it was for subjects the edit is not about;
+    /// the report lists them per association.
+    pub fn relation_subjects(mut self, subjects: usize) -> Self {
+        self.relation_subjects = subjects;
+        self
+    }
+
     pub fn device(mut self, device: Device) -> Self {
         self.device = device;
         self
@@ -441,7 +549,7 @@ impl ModelEditor {
         let chat = crate::full_finetune::chat_entry(entry.id)?;
         let open = (chat.checkpoint_path)(&weights, &model_dir);
         let (tok, _) = crate::finetune::tokenizer_and_template(&model_dir)?;
-        let assocs = read_associations(associations, &tok)?;
+        let records = read_associations(associations, &tok)?;
         let prefixes: Vec<Vec<u32>> = PREFIXES.iter().map(|p| tok.encode(p)).collect();
         std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
 
@@ -454,11 +562,22 @@ impl ModelEditor {
                 return Err(Error::InvalidRequest(format!("ModelEditor: the statistics were measured on weights {}, not this base's {weights_digest}", m.source.weights)));
             }
         }
-        let preserved = match (&self.preserve, &saved) {
-            (Some(path), _) => read_preserved(path, &tok)?,
-            (None, Some(_)) => Vec::new(),
-            (None, None) => generate_preserved(&weights, &model_dir, &self.device, &tok, &mut on_progress)?,
+        let seed = crate::finetune::resolve_seed(None, None)?;
+        let asks = Asks { weights: &weights, model_dir: &model_dir, device: &self.device, preserved: self.preserve.is_none() && saved.is_none(), relation_subjects: self.relation_subjects, seed };
+        let FromTheBase { preserved: generated, relation_subjects: subjects } = ask_the_base(&asks, &tok, &records, &mut on_progress)?;
+        let preserved = match &self.preserve {
+            Some(path) => read_preserved(path, &tok)?,
+            None => generated.unwrap_or_default(),
         };
+        let assocs: Vec<Association> = records
+            .iter()
+            .zip(&subjects)
+            .map(|((rec, a), subjects)| {
+                let mut a = a.clone();
+                a.keep.extend(relation_keep(&tok, rec, subjects));
+                a
+            })
+            .collect();
         // Saved moments are reused when their text is this run's, or when this run names no text of its own.
         let text = match (&self.preserve, &saved) {
             (None, Some(m)) => m.source.text.clone(),
@@ -470,12 +589,14 @@ impl ModelEditor {
         let longest_search = assocs.iter().map(|a| prefixes.iter().map(Vec::len).max().unwrap_or(0) + a.prompt.len() + a.target.len()).max().unwrap_or(0);
         let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
         fits_a_card(&open, &set)?;
-        let seed = crate::finetune::resolve_seed(None, None)?;
         let opts = model::FitOpts { batch_size: self.rows, ..crate::finetune::fit_opts(1, block, 0.0, seed) };
         let settings = Settings { prefixes, ..self.settings.clone() };
         let request = EditRequest { associations: &assocs, settings: &settings, shape: Shape { rows: self.rows as usize, block: block as usize }, preserved: &preserved, moments: saved, source };
         let job = crate::chat_trainer::EditJob { base: &open, opts: &opts, request };
-        let edited = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
+        let mut edited = (chat.edit)(job, &mut |p| on_progress(&EditorProgress::Edit(p))).map_err(|e| Error::Backend(format!("editing: {e}")))?;
+        for (report, subjects) in edited.report.associations.iter_mut().zip(subjects) {
+            report.relation_subjects = subjects;
+        }
 
         let adapter = out_dir.join(ADAPTER_FILE);
         // The leaf the edit resolved: the caller's, or the model's own MLP output projection.
@@ -522,7 +643,7 @@ mod tests {
 
     #[test]
     fn an_association_is_keyed_on_its_subjects_last_token_and_continued_by_its_target() {
-        let a = encode_association(&Bytes, record(r#"{"subject": "AX", "prompt": "The {} runs at", "target": "120 MHz", "prompts": ["Our {} clocks at"], "paraphrases": ["{} clock:"]}"#), 1).unwrap();
+        let a = encode_association(&Bytes, &record(r#"{"subject": "AX", "prompt": "The {} runs at", "target": "120 MHz", "prompts": ["Our {} clocks at"], "paraphrases": ["{} clock:"]}"#), 1).unwrap();
         assert_eq!((Bytes.decode(&a.phrasings[0].prompt), a.phrasings[0].subject_last), ("Our AX clocks at".to_string(), "Our AX".len() - 1));
         assert_eq!(Bytes.decode(&a.prompt), "The AX runs at");
         assert_eq!(a.subject_last, "The AX".len() - 1);
@@ -532,8 +653,21 @@ mod tests {
     }
 
     #[test]
+    fn a_relations_subject_slot_is_sampled_from_the_text_before_it_and_closed_by_the_text_after_it() {
+        assert_eq!(slot_of("The capital of {} is"), Some(("The capital of", " is")));
+        assert_eq!(slot_of("The {}'s clock runs at"), Some(("The", "'s")));
+        assert_eq!(slot_of("{} is located in"), None, "no context to sample the slot from");
+        assert_eq!(slot_of("Tell me about {}"), None, "nothing closes a sampled subject");
+        assert_eq!(sampled_subject(" South Korea", true, "Japan"), Some("South Korea".to_string()));
+        assert_eq!(sampled_subject(" japan", true, "Japan"), None, "the edited subject itself");
+        assert_eq!(sampled_subject(" France, the", false, "Japan"), None, "the sample never reached the template's continuation");
+        assert_eq!(sampled_subject(" a\nb", true, "Japan"), None);
+        assert_eq!(sampled_subject("  ", true, "Japan"), None);
+    }
+
+    #[test]
     fn a_malformed_association_is_refused_with_its_line() {
-        let err = encode_association(&Bytes, record(r#"{"subject": "AX", "prompt": "The AX runs at", "target": "1"}"#), 7).unwrap_err();
+        let err = encode_association(&Bytes, &record(r#"{"subject": "AX", "prompt": "The AX runs at", "target": "1"}"#), 7).unwrap_err();
         assert!(err.starts_with("line 7:") && err.contains("{}"), "{err}");
         assert!(serde_json::from_str::<AssociationRecord>(r#"{"subject": "a", "prompt": "{}", "target": "b", "extra": 1}"#).is_err(), "an unknown field is refused");
     }

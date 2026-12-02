@@ -136,6 +136,7 @@ brain edit Qwen/Qwen3-0.6B --fold runs/edit/adapter.safetensors --out runs/conso
 | `--rows N` | 16 | sequences per batch: more keeps the card busier on many associations, at the price of memory |
 | `--target-margin P` | 0.9 | the probability every target token of the prompt and of each phrasing must reach before an insertion's search stops |
 | `--target-clamp F` | 1.5 | the largest representation change, as a share of the residual's norm |
+| `--relation-subjects N` | 32 | other subjects of each association's relation the base names (by continuing the prompt's text before the subject) and the edit keeps in place, at every phrasing; the report lists them; 0 turns this off |
 | `--merge` | off | also write the edited model as a checkpoint |
 
 How much a layer can write for a fact depends on how far the fact's key stands
