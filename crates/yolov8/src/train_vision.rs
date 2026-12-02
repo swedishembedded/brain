@@ -76,8 +76,7 @@ pub fn score(model: &Yolo, ds: &Dataset, indices: &[usize], conf: f32, nms_iou: 
         let imgs: Vec<(Vec<f32>, u32, u32)> = chunk
             .iter()
             .map(|&i| {
-                let s = &ds.samples[i];
-                let img = data::vision::decode(&std::fs::read(s.path(&ds.dir)).map_err(|e| format!("{}: {e}", s.id))?, s)?;
+                let img = ds.decode(i)?;
                 Ok((hwc(img.as_raw()), img.width(), img.height()))
             })
             .collect::<Result<_, String>>()?;

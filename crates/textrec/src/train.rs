@@ -148,7 +148,7 @@ pub fn evaluate_dumping(model: &TextRec, ds: &Dataset, split: Split, beam: usize
         let mut chw = Vec::with_capacity(b * (3 * w * h) as usize);
         for &(si, oi) in chunk {
             let s = &ds.samples[si];
-            let img = data::vision::decode(&std::fs::read(s.path(&ds.dir)).map_err(|e| format!("{}: {e}", s.id))?, s)?;
+            let img = ds.decode(si)?;
             chw.extend(line(&img, &s.objects[oi].corners(), w, h, None)?);
         }
         // Pad a short last batch with copies of its first line.

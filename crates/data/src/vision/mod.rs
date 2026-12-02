@@ -18,6 +18,7 @@ pub mod geometry;
 pub mod loader;
 pub mod manifest;
 pub mod prepare;
+pub mod shard;
 
 pub use geometry::Homography;
 pub use loader::{epoch_order, Item, Prepare, Stream, StreamOptions};

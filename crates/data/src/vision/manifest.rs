@@ -111,11 +111,14 @@ pub struct Sample {
 }
 
 /// An opened, validated dataset: its header and every record, images unread.
+/// It is a directory, or a [`super::shard`] file read in place.
 #[derive(Clone, Debug)]
 pub struct Dataset {
+    /// The directory, or the shard file.
     pub dir: PathBuf,
     pub header: Header,
     pub samples: Vec<Sample>,
+    shard: Option<std::sync::Arc<super::shard::Shard>>,
 }
 
 fn plain_id(id: &str) -> bool {
@@ -181,6 +184,10 @@ impl Dataset {
     /// that matches and images that exist. Fails on the first malformed line
     /// (naming it) or with every semantic problem found.
     pub fn open(dir: &Path) -> Result<Dataset, String> {
+        if super::shard::is_shard(dir) {
+            let shard = super::shard::Shard::open(dir)?;
+            return Ok(Dataset { dir: dir.to_path_buf(), header: shard.header.clone(), samples: shard.samples.clone(), shard: Some(std::sync::Arc::new(shard)) });
+        }
         let header_path = dir.join("dataset.json");
         let header: Header = serde_json::from_slice(&std::fs::read(&header_path).map_err(|e| format!("{}: {e}", header_path.display()))?)
             .map_err(|e| format!("{}: {e}", header_path.display()))?;
@@ -221,7 +228,30 @@ impl Dataset {
             let shown: Vec<_> = problems.iter().take(20).cloned().collect();
             return Err(format!("{}: {} problem(s):\n  {}", dir.display(), problems.len(), shown.join("\n  ")));
         }
-        Ok(Dataset { dir: dir.to_path_buf(), header, samples })
+        Ok(Dataset { dir: dir.to_path_buf(), header, samples, shard: None })
+    }
+
+    /// Record `i`'s compressed image bytes, from its file or its shard.
+    pub fn image_bytes(&self, i: usize) -> Result<Vec<u8>, String> {
+        let s = self.samples.get(i).ok_or_else(|| format!("no sample {i}"))?;
+        match &self.shard {
+            Some(shard) => shard.image_bytes(i).map_err(|e| format!("{}: {e}", s.id)),
+            None => std::fs::read(s.path(&self.dir)).map_err(|e| format!("{}: {e}", s.id)),
+        }
+    }
+
+    /// The length of record `i`'s image bytes.
+    pub fn image_len(&self, i: usize) -> Result<u64, String> {
+        let s = self.samples.get(i).ok_or_else(|| format!("no sample {i}"))?;
+        match &self.shard {
+            Some(shard) => shard.image_len(i),
+            None => std::fs::metadata(s.path(&self.dir)).map(|m| m.len()).map_err(|e| format!("{}: {e}", s.id)),
+        }
+    }
+
+    /// Record `i` decoded (bounded, and checked against its declared size).
+    pub fn decode(&self, i: usize) -> Result<image::RgbImage, String> {
+        super::prepare::decode(&self.image_bytes(i)?, &self.samples[i])
     }
 
     /// The indices of the samples in `split`.

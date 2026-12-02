@@ -16,9 +16,36 @@ use data::prepare::{prepare, Dataset};
 pub fn run_data(args: &[String]) {
     match args.first().map(|s| s.as_str()) {
         Some("gen") => gen(&args[1..]),
+        Some("vision") => vision(&args[1..]),
         other => {
-            eprintln!("usage: brain data gen <name> [--out DIR] [--n N] [--seed S]  (got {other:?})");
+            eprintln!("usage: brain data vision ... | brain data gen <name> [--out DIR] [--n N] [--seed S]  (got {other:?})");
         }
+    }
+}
+
+/// `brain data vision validate DIR|SHARD` checks a vision dataset and counts it;
+/// `brain data vision pack DIR OUT` writes it as one `vision.shard/v1` file, the
+/// form a training job takes by digest.
+fn vision(args: &[String]) {
+    let usage = "usage: brain data vision validate <dir|shard> | pack <dir> <out.vshard>";
+    let result = match args {
+        [verb, path] if verb == "validate" => data::vision::Dataset::open(Path::new(path)).map(|ds| {
+            let mut splits = std::collections::BTreeMap::new();
+            for s in &ds.samples {
+                *splits.entry(format!("{:?}", s.split).to_lowercase()).or_insert(0usize) += 1;
+            }
+            let objects: usize = ds.samples.iter().map(|s| s.objects.len()).sum();
+            println!("valid: {} samples {splits:?}, {objects} objects, classes {:?}", ds.samples.len(), ds.header.classes);
+        }),
+        [verb, dir, out] if verb == "pack" => data::vision::Dataset::open(Path::new(dir)).and_then(|ds| {
+            data::vision::shard::pack(&ds, Path::new(out))?;
+            data::vision::Dataset::open(Path::new(out)).map(|sh| println!("packed {} samples into {out}", sh.samples.len()))
+        }),
+        _ => Err(usage.to_string()),
+    };
+    if let Err(e) = result {
+        eprintln!("brain data vision: {e}");
+        std::process::exit(1);
     }
 }
 

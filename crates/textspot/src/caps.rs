@@ -136,15 +136,12 @@ impl Action for ReadAction {
             let (mut detect, mut rectify, mut recognize, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             // Warm the pipeline on the first images without recording them.
             for &i in indices.iter().take(warmup) {
-                let s = &ds.samples[i];
-                let img = data::vision::decode(&std::fs::read(s.path(&ds.dir)).map_err(|e| format!("{}: {e}", s.id))?, s)?;
-                reader.read(&img, &opts)?;
+                reader.read(&ds.decode(i)?, &opts)?;
             }
             for (n, &i) in indices.iter().enumerate() {
                 inv.cancel.check()?;
                 let s = &ds.samples[i];
-                let img = data::vision::decode(&std::fs::read(s.path(&ds.dir)).map_err(|e| format!("{}: {e}", s.id))?, s)?;
-                let (plates, t): (_, Timing) = reader.read(&img, &opts)?;
+                let (plates, t): (_, Timing) = reader.read(&ds.decode(i)?, &opts)?;
                 detect.push(t.detect);
                 rectify.push(t.rectify);
                 recognize.push(t.recognize);

@@ -295,7 +295,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
     if opts.steps == 0 || opts.batch == 0 {
         return Err("steps and batch must be at least 1".into());
     }
-    if data_dir.join("dataset.json").is_file() {
+    if data_dir.join("dataset.json").is_file() || data::vision::shard::is_shard(data_dir) {
         return crate::train_vision::run(data_dir, pretrained, save, opts, on_step);
     }
     let data = load_dataset(data_dir).map_err(|e| format!("loading {}: {e}", data_dir.display()))?;

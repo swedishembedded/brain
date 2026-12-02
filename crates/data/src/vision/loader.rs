@@ -119,8 +119,7 @@ impl<T: Send + 'static> Stream<T> {
                     };
                     let sample_index = idx[slot];
                     let sample = &ds.samples[sample_index];
-                    let value = std::fs::read(sample.path(&ds.dir))
-                        .map_err(|e| format!("{}: {e}", sample.id))
+                    let value = ds.image_bytes(sample_index)
                         .and_then(|bytes| decode(&bytes, sample))
                         .and_then(|img| prep(sample, &img, &mut item_rng(seed, position)));
                     if tx.send(Item { position, sample: sample_index, value }).is_err() {
