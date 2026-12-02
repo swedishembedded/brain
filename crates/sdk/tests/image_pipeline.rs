@@ -69,15 +69,15 @@ use checkpoint::gguf_write::TensorOut;
 use flux2::Flux2Config;
 use brain_testutil::Scratch;
 
-/// Run `f` with `BRAIN_MODELS_DIR` pointed at `root`, serialized against
+/// Run `f` with the models directory published as `root`, serialized against
 /// every other test in this binary that also touches process environment
 /// (`brain_testutil::env_lock`) -- the same discipline
 /// `crates/loader/src/resolver.rs`'s own tests already follow.
 fn with_models_dir<T>(root: &Path, f: impl FnOnce() -> T) -> T {
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&root).to_path_buf()));
     let out = f();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     out
 }
 
@@ -236,7 +236,7 @@ fn from_pretrained_names_every_missing_role_when_the_store_is_otherwise_empty() 
 }
 
 /// `DownloadPolicy::Offline` never reaches the network, proven the same way
-/// `crates/modelstore/src/hub.rs`'s own tests prove `BRAIN_HUB_ENDPOINT`
+/// `crates/modelstore/src/hub.rs`'s own tests prove the published endpoint
 /// wins over the real `huggingface.co` default: point `HfHub` at a loopback
 /// port nothing listens on, then show a reference that resolves NEITHER
 /// locally nor from any real hub still comes back as the resolver's own
@@ -252,13 +252,13 @@ fn from_pretrained_names_every_missing_role_when_the_store_is_otherwise_empty() 
 fn download_policy_offline_never_touches_the_network() {
     let root = Scratch::dir("brain-sdk-image-pipeline-offline");
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", &*root);
-    std::env::set_var("BRAIN_HUB_ENDPOINT", "http://127.0.0.1:1");
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&*root).to_path_buf()));
+    brain_modelstore::publish_hub_endpoint(Some("http://127.0.0.1:1".to_string()));
 
     let err = brain::ImagePipeline::builder("nonexistent-vendor/nonexistent-repo").download_policy(brain::DownloadPolicy::Offline).load().unwrap_err();
 
-    std::env::remove_var("BRAIN_MODELS_DIR");
-    std::env::remove_var("BRAIN_HUB_ENDPOINT");
+    brain_modelstore::publish_models_dir(None);
+    brain_modelstore::publish_hub_endpoint(None);
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");
 }

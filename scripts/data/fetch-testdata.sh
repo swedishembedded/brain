@@ -47,22 +47,19 @@
 #
 # The checkpoints the model crates import are NOT produced here: they are
 # reported present-or-absent in the model store (`<models-dir>/<vendor>/<repo>`,
-# resolved like brain_modelstore::default_root: BRAIN_MODELS_DIR, else
-# $XDG_DATA_HOME/brain/models, else $HOME/.local/share/brain/models) and
+# resolved like brain_modelstore::default_root: $XDG_DATA_HOME/brain/models, else $HOME/.local/share/brain/models) and
 # `brain pull <vendor>/<repo>` is what puts one there.
 #
 # Usage:
 #   make testdata/fetch                      # populate everything missing
 #   BRAIN_ASR_MIRROR=/path make testdata/fetch
 #   BRAIN_TESTDATA=/scratch/td make testdata/fetch
-#   BRAIN_MODELS_DIR=/scratch/models make testdata/fetch
+#   XDG_DATA_HOME=/scratch make testdata/fetch
 set -euo pipefail
 
 ROOT="$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)"
 DEST="${BRAIN_TESTDATA:-$ROOT/testdata}"
-if [ -n "${BRAIN_MODELS_DIR:-}" ]; then
-  MODELS_DIR="$BRAIN_MODELS_DIR"
-elif [ -n "${XDG_DATA_HOME:-}" ]; then
+if [ -n "${XDG_DATA_HOME:-}" ]; then
   MODELS_DIR="$XDG_DATA_HOME/brain/models"
 else
   MODELS_DIR="$HOME/.local/share/brain/models"
@@ -79,9 +76,9 @@ fi
 #     checkpoint below is addressed by exactly the reference `brain pull` takes,
 #     and one variable covers all of them. This replaces a per-domain
 #     `<root>/<domain>/weights/…` arrangement that predates the store and no
-#     longer exists on any box. It resolves through `$BRAIN_MODELS_DIR`
-#     because that IS the store on a configured box; with neither variable set
-#     the checkpoints are reported missing below, with the variables to set.
+#     longer exists on any box. It resolves through the model store
+#     (`$XDG_DATA_HOME/brain/models`, else `$HOME/.local/share/brain/models`);
+#     a checkpoint the store lacks is reported missing below.
 #     Only the handful of checkpoints whose tests read them from `testdata/` are
 #     copied out of it; the rest are reported present-or-absent and left where
 #     they lie.
@@ -93,11 +90,11 @@ fi
 #     normal state for these - they are regenerated per box, not distributed.
 #     None of them has a baked-in default: a mirror directory is per-box state,
 #     so pointing at one is the caller's declaration - export BRAIN_MODEL_MIRROR
-#     (or BRAIN_MODELS_DIR) and the other BRAIN_*_MIRROR variables. An unset
+#     and the other BRAIN_*_MIRROR variables. An unset
 #     mirror behaves exactly like an absent one - its trees are reported missing
 #     with the variable to set - and none is guessed at; a wrong guess would be
 #     a fixture that never arrives, reported as though it might.
-MODEL_MIRROR="${BRAIN_MODEL_MIRROR:-${BRAIN_MODELS_DIR:-}}"
+MODEL_MIRROR="${BRAIN_MODEL_MIRROR:-}"
 ASR_MIRROR="${BRAIN_ASR_MIRROR:-}"
 VL_MIRROR="${BRAIN_VL_MIRROR:-}"
 TTS_MIRROR="${BRAIN_TTS_MIRROR:-}"
@@ -248,7 +245,7 @@ _fetch_url() {
 }
 
 echo "brain: populating testdata at $DEST, models at $MODELS_DIR"
-echo "       checkpoint mirror: ${MODEL_MIRROR:-<unset: export BRAIN_MODEL_MIRROR or BRAIN_MODELS_DIR>}"
+echo "       checkpoint mirror: ${MODEL_MIRROR:-<unset: export BRAIN_MODEL_MIRROR>}"
 echo "       fixture mirrors: asr=${ASR_MIRROR:-<unset BRAIN_ASR_MIRROR>} vl=${VL_MIRROR:-<unset BRAIN_VL_MIRROR>} tts=${TTS_MIRROR:-<unset BRAIN_TTS_MIRROR>} golden=${GOLDEN_MIRROR:-<unset BRAIN_GOLDEN_MIRROR>}"
 
 # --- Checkpoints the parity tests import ------------------------------------

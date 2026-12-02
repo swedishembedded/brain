@@ -557,41 +557,23 @@ mod tests {
 
     #[test]
     fn model_dir_joins_the_models_root_with_vendor_and_repo() {
-        // The variable is process-wide and the tests of this binary run in parallel: hold the order lock.
+        // The published directory is process-wide and the tests of this binary run in parallel: hold the order lock.
         let _env = env_lock();
-        // SAFETY: every test of this binary that touches BRAIN_MODELS_DIR holds `env_lock`; the real value is
-        // restored so no later test is left disturbed.
-        let orig = std::env::var_os("BRAIN_MODELS_DIR");
-        unsafe {
-            std::env::set_var("BRAIN_MODELS_DIR", "/scratch/models");
-        }
+        brain_modelstore::publish_models_dir(Some("/scratch/models".into()));
         assert_eq!(
             model_dir("nvidia/nemotron-3.5-asr-streaming-0.6b").as_deref(),
             Some("/scratch/models/nvidia/nemotron-3.5-asr-streaming-0.6b")
         );
-        unsafe {
-            match orig {
-                Some(v) => std::env::set_var("BRAIN_MODELS_DIR", v),
-                None => std::env::remove_var("BRAIN_MODELS_DIR"),
-            }
-        }
+        brain_modelstore::publish_models_dir(None);
     }
 
     #[test]
     fn model_dir_rejects_a_reference_with_no_vendor() {
-        // The variable is process-wide and the tests of this binary run in parallel: hold the order lock.
+        // The published directory is process-wide and the tests of this binary run in parallel: hold the order lock.
         let _env = env_lock();
-        let orig = std::env::var_os("BRAIN_MODELS_DIR");
-        unsafe {
-            std::env::set_var("BRAIN_MODELS_DIR", "/scratch/models");
-        }
+        brain_modelstore::publish_models_dir(Some("/scratch/models".into()));
         assert_eq!(model_dir("no-slash-here"), None);
-        unsafe {
-            match orig {
-                Some(v) => std::env::set_var("BRAIN_MODELS_DIR", v),
-                None => std::env::remove_var("BRAIN_MODELS_DIR"),
-            }
-        }
+        brain_modelstore::publish_models_dir(None);
     }
 
     /// Both env vars this module's capability gate reads/writes are

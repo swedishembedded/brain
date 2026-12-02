@@ -198,7 +198,7 @@ pub fn resolve() -> Result<(PathBuf, PathBuf), String> {
 
 /// [`resolve`] for either trunk. A missing file is refused by name: what the role is, and what puts it in the store.
 pub fn resolve_for(trunk: Trunk) -> Result<(PathBuf, PathBuf), String> {
-    let root = brain_modelstore::default_root().ok_or("lpips: no model store (set BRAIN_MODELS_DIR, XDG_DATA_HOME or HOME)")?;
+    let root = brain_modelstore::default_root().ok_or("lpips: no model store (pass --brain-data-dir, or set XDG_DATA_HOME or HOME)")?;
     let records = brain_modelstore::inventory::scan(&root);
     let (alex, vgg) = (LpipsSpec, LpipsVggSpec);
     let (spec, arch): (&dyn ArchSpec, &str) = match trunk {

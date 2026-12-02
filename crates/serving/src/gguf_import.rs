@@ -6,7 +6,7 @@
 //!
 //! brain reads GGUF generically already: [`checkpoint::gguf`] parses v2/v3
 //! headers and dequantizes every mainstream GGML quant to fp32, and
-//! [`crate::model_dir`] scans `$BRAIN_MODELS_DIR`, synthesizes a `ModelCard`
+//! [`crate::model_dir`] scans the models directory, synthesizes a `ModelCard`
 //! from each file's KV, and dispatches BY FAMILY. What was NOT generic was
 //! architecture-specific *conversion*: `qwen35moe` had a bespoke importer
 //! reachable only through its own bespoke `brain qwen35moe import` subcommand,

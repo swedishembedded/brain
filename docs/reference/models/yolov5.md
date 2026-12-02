@@ -43,7 +43,7 @@ python tools/yolov5_export/export_yolov5.py --onnx yolov5s_relu.onnx
 ```
 
 By default the result is written to `local/yolov5s-relu/model.safetensors` in
-your model store (`$BRAIN_MODELS_DIR`, else `~/.local/share/brain/models`), where
+your model store (`$XDG_DATA_HOME/brain/models`, else `~/.local/share/brain/models`), where
 `local/yolov5s-relu` then resolves as a model id. Pass `--out` to put it
 elsewhere. The converter accepts the ReLU export Rockchip publishes for its
 NPUs (input `images`, three post-sigmoid head outputs); `--width-multiple` and

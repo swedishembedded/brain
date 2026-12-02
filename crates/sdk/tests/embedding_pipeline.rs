@@ -37,9 +37,9 @@ use brain_testutil::Scratch;
 #[cfg(feature = "vision")]
 fn with_models_dir<T>(root: &Path, f: impl FnOnce() -> T) -> T {
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&root).to_path_buf()));
     let out = f();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     out
 }
 
@@ -99,7 +99,7 @@ fn from_pretrained_rejects_an_unparseable_model_id() {
 /// EXACTLY the repo path `model_id` itself names, with no separate manifest
 /// anywhere else in the store - the same shape a real `hf download
 /// stabilityai/stable-diffusion-xl-base-1.0 --local-dir
-/// $BRAIN_MODELS_DIR/stabilityai/stable-diffusion-xl-base-1.0` produces.
+/// <models dir>/stabilityai/stable-diffusion-xl-base-1.0` produces.
 /// Before the resolve-first fix, this reached `Error::ModelNotFound("...: no
 /// config.json in repo")` - `plan()`'s `TransformersRecipe` catch-all looks
 /// for a top-level `config.json`, which SDXL's own `model_index.json`-keyed
@@ -130,13 +130,13 @@ fn from_pretrained_resolves_a_real_fixture_at_its_own_named_path_with_no_store_l
 fn download_policy_offline_never_touches_the_network() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-offline");
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", &*root);
-    std::env::set_var("BRAIN_HUB_ENDPOINT", "http://127.0.0.1:1");
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&*root).to_path_buf()));
+    brain_modelstore::publish_hub_endpoint(Some("http://127.0.0.1:1".to_string()));
 
     let err = brain::EmbeddingPipeline::builder("nonexistent-vendor/nonexistent-repo").download_policy(brain::DownloadPolicy::Offline).load().unwrap_err();
 
-    std::env::remove_var("BRAIN_MODELS_DIR");
-    std::env::remove_var("BRAIN_HUB_ENDPOINT");
+    brain_modelstore::publish_models_dir(None);
+    brain_modelstore::publish_hub_endpoint(None);
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");
 }

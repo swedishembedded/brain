@@ -17,7 +17,7 @@ OpenCLIP-bigG (two text towers) with an EVA-CLIP image tower.
 ## Getting the weights
 
 Model id: `brain/clip`. Put a checkpoint root in the SDXL layout under the
-models directory (`--models-dir` / `BRAIN_MODELS_DIR`) and brain resolves it by
+models directory (`--models-dir` / `--brain-data-dir`) and brain resolves it by
 scanning: `text_encoder/` (CLIP-L) and/or `text_encoder_2/` (OpenCLIP-bigG)
 weight directories, `tokenizer/` and/or `tokenizer_2/` BPE directories (at
 least one tokenizer must be present), and the EVA-CLIP image tower file

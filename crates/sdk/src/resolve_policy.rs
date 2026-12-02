@@ -41,7 +41,7 @@ use brain_modelstore::resolve::{ArchSpec, Resolution};
 use crate::{Error, Result};
 
 fn fetch(reference: &brain_modelref::ModelRef, model_id: &str) -> Result<()> {
-    let root = loader::model_dir::resolve(None).ok_or_else(|| Error::Backend("no models directory configured (set BRAIN_MODELS_DIR, or $HOME)".to_string()))?;
+    let root = loader::model_dir::resolve(None).ok_or_else(|| Error::Backend("no models directory configured (set a models directory, or $HOME)".to_string()))?;
     let store = brain_modelstore::Store::new(root);
     let hub = brain_modelstore::HfHub::new();
     let plan = brain_modelstore::plan(reference, &store, &hub)?;
@@ -67,7 +67,7 @@ fn fetch(reference: &brain_modelref::ModelRef, model_id: &str) -> Result<()> {
 #[cfg(any(feature = "audio", feature = "image", feature = "multimodal", feature = "text", feature = "video", feature = "vision"))]
 pub(crate) fn resolve_with_policy(arch: &str, spec: &dyn ArchSpec, model_id: &str, overrides: &BTreeMap<String, String>, download_policy: loader::DownloadPolicy) -> Result<capability::Assembly> {
     // The SDK takes no models-directory argument here, so the store is the
-    // resolver's documented default (`BRAIN_MODELS_DIR`, then XDG/HOME).
+    // resolver's documented default (the published data root, then XDG/HOME).
     resolve_with_policy_in(loader::model_dir::resolve(None), arch, spec, model_id, overrides, download_policy)
 }
 
@@ -88,7 +88,7 @@ pub(crate) fn resolve_with_policy_in(models_dir: Option<std::path::PathBuf>, arc
             if download_policy == loader::DownloadPolicy::Offline {
                 return Err(Error::Missing(m));
             }
-            let root = models_dir.clone().ok_or_else(|| Error::Backend("no models directory configured (set BRAIN_MODELS_DIR, or $HOME)".to_string()))?;
+            let root = models_dir.clone().ok_or_else(|| Error::Backend("no models directory configured (set a models directory, or $HOME)".to_string()))?;
             let store = brain_modelstore::Store::new(root);
             if store.local(&reference).is_none() {
                 fetch(&reference, model_id)?;
@@ -179,7 +179,7 @@ pub(crate) fn resolve_two_with_policy(
             if download_policy == loader::DownloadPolicy::Offline {
                 return Err(Error::Missing(m));
             }
-            let root = loader::model_dir::resolve(None).ok_or_else(|| Error::Backend("no models directory configured (set BRAIN_MODELS_DIR, or $HOME)".to_string()))?;
+            let root = loader::model_dir::resolve(None).ok_or_else(|| Error::Backend("no models directory configured (set a models directory, or $HOME)".to_string()))?;
             let store = brain_modelstore::Store::new(root);
             if store.local(&reference).is_none() {
                 fetch(&reference, model_id)?;
@@ -243,7 +243,7 @@ pub(crate) fn resolve_either_for_reference(
     if download_policy == loader::DownloadPolicy::Offline {
         return Err(Error::Missing(missing));
     }
-    let root = models_dir.clone().ok_or_else(|| Error::Backend("no models directory configured (set BRAIN_MODELS_DIR, or $HOME)".to_string()))?;
+    let root = models_dir.clone().ok_or_else(|| Error::Backend("no models directory configured (set a models directory, or $HOME)".to_string()))?;
     if brain_modelstore::Store::new(root).local(&reference).is_none() {
         fetch(&reference, model_id)?;
     }

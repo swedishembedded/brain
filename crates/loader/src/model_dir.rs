@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 
 /// Resolve the models directory. Precedence: the `--models-dir` flag (if the
 /// caller has one to pass), then [`brain_modelstore::default_root`]
-/// (`BRAIN_MODELS_DIR`, then `$XDG_DATA_HOME/brain/models`, then
+/// (the published models directory or data root, then `$XDG_DATA_HOME/brain/models`, then
 /// `$HOME/.local/share/brain/models`). `None` only when the flag and all
-/// three env vars are unset (no HOME) -- a caller then has no store to scan.
+/// of those are unset (no HOME) -- a caller then has no store to scan.
 pub fn resolve(flag: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = flag.filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(p));
@@ -54,7 +54,7 @@ pub fn resolve_base(base: &str, store_root: Option<&Path>) -> Result<(PathBuf, P
         return Ok((path.to_path_buf(), dir, format!("local/{stem}")));
     }
     let r = brain_modelref::ModelRef::parse(base).map_err(|e| format!("{base}: not a file, and not a valid model ref ({e})"))?;
-    let root = store_root.ok_or_else(|| format!("{base}: a model ref, but no models directory resolved (name one, or set BRAIN_MODELS_DIR or HOME)"))?;
+    let root = store_root.ok_or_else(|| format!("{base}: a model ref, but no models directory resolved (name one, or set --brain-data-dir or HOME)"))?;
     let local = brain_modelstore::Store::new(root).local(&r).ok_or_else(|| format!("{base}: not found in the model store at {}", root.display()))?;
     Ok((checkpoint_of(&local), local.dir, r.to_string()))
 }

@@ -585,7 +585,7 @@ provider: OpenAI/OpenRouter = chat ∪ embeddings ∪ image-gen ∪ transcriptio
 Anthropic = chat. A model
 that can't satisfy an endpoint → `model_not_found` (404).
 
-Models come from the **global model directory** (`--models-dir` / `BRAIN_MODELS_DIR`,
+Models come from the **global model directory** (`--models-dir` / `--brain-data-dir`,
 default `$XDG_DATA_HOME/brain/models`), scanned for `*.safetensors` and `*.gguf` - each
 file a distinct catalog entry keyed by its model-card id (a base and a finetune are two
 entries) - plus whichever models are enabled via their `BRAIN_*_WEIGHTS`-style

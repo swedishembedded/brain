@@ -23,7 +23,7 @@ model's extra flexibility for speed.
 
 Model id: `brain/flux2-klein`. Weights are not auto-fetched - put a
 diffusers-layout checkout (or a GGUF) under the models directory
-(`--models-dir` / `BRAIN_MODELS_DIR`) and brain finds the four roles by
+(`--models-dir` / `--brain-data-dir`) and brain finds the four roles by
 scanning it.
 
 `brain flux2 <action>` resolves those roles from that scan, and each role has

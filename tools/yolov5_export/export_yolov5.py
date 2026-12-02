@@ -31,7 +31,7 @@ Usage:
 
 `--out` defaults to `<models-dir>/local/yolov5s-relu/model.safetensors`, the
 model-store location `brain_testutil::model_dir("local/yolov5s-relu")` and
-`brain_modelstore` scan (`$BRAIN_MODELS_DIR`, else `$XDG_DATA_HOME/brain/models`,
+`brain_modelstore` scan (`$XDG_DATA_HOME/brain/models`,
 else `~/.local/share/brain/models`).
 
 Licensing. The weights of a stock YOLOv5 model are derived from Ultralytics'
@@ -66,9 +66,6 @@ NAME_RE = re.compile(r"^model\.\d+(\.[A-Za-z0-9_]+)*$")
 
 
 def models_dir():
-    explicit = os.environ.get("BRAIN_MODELS_DIR")
-    if explicit:
-        return explicit
     xdg = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(xdg, "brain", "models")
 

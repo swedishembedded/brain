@@ -145,11 +145,11 @@ MODEL STORE (global - valid on any subcommand)
                            Default ~/.local/share/brain. Use it to put pulled
                            weights on another disk. Precedence, highest first:
                            --models-dir (where a subcommand has it), then
-                           --brain-data-dir, then $BRAIN_MODELS_DIR, then
-                           $XDG_DATA_HOME/brain/models, then
-                           $HOME/.local/share/brain/models. The flag DOES
-                           outrank an explicitly-set $BRAIN_MODELS_DIR, and
-                           says so on stderr when it does.
+                           --brain-data-dir, then $XDG_DATA_HOME/brain/models,
+                           then $HOME/.local/share/brain/models.
+  --hub-endpoint <URL>     fetch models from this host (a mirror such as
+                           https://hf-mirror.com) instead of huggingface.co.
+                           $HF_ENDPOINT is the fallback.
   --stage-models <DIR>     answer every argument naming a path inside a
                            <vendor>/<repo> entry of the models directory (or of
                            --stage-from <ROOT>) from a copy under DIR, made once
@@ -1317,23 +1317,39 @@ fn parse_limits(argv: Vec<String>) -> (memauth::Limits, Vec<String>) {
 /// silently ignoring a directory the user typed would download gigabytes to
 /// the wrong disk.
 fn parse_data_dir(argv: Vec<String>) -> (Option<String>, Vec<String>) {
-    let mut root = None;
+    take_global_value(argv, "--brain-data-dir", "a directory (brain's data root; models land in <DIR>/models)")
+}
+
+/// Extract the global `--hub-endpoint <URL>` flag from anywhere in `argv`: the
+/// mirror a model fetch talks to instead of huggingface.co (`https://hf-mirror.com`).
+/// Published into `brain_modelstore` by [`main`], like the data root, so
+/// `brain pull`, auto-fetch and every library caller reach the same host.
+fn parse_hub_endpoint(argv: Vec<String>) -> (Option<String>, Vec<String>) {
+    take_global_value(argv, "--hub-endpoint", "a URL (the model host or mirror, e.g. https://hf-mirror.com)")
+}
+
+/// Strip `flag <value>` from anywhere in `argv`, returning the value (the last
+/// one when repeated) and the remaining args. Hard-exits on a missing value:
+/// silently ignoring a setting the user typed would send a download to the
+/// wrong place.
+fn take_global_value(argv: Vec<String>, flag: &str, needs: &str) -> (Option<String>, Vec<String>) {
+    let mut value = None;
     let mut rest = Vec::with_capacity(argv.len());
     let mut i = 0;
     while i < argv.len() {
-        if argv[i] == "--brain-data-dir" {
-            let Some(value) = argv.get(i + 1) else {
-                eprintln!("brain: --brain-data-dir needs a directory (brain's data root; models land in <DIR>/models)");
+        if argv[i] == flag {
+            let Some(v) = argv.get(i + 1) else {
+                eprintln!("brain: {flag} needs {needs}");
                 std::process::exit(2);
             };
-            root = Some(value.clone());
+            value = Some(v.clone());
             i += 2;
         } else {
             rest.push(argv[i].clone());
             i += 1;
         }
     }
-    (root, rest)
+    (value, rest)
 }
 
 /// `--stage-models DIR` (with `--stage-from ROOT`, default the models directory): every argument that names a path
@@ -1438,24 +1454,10 @@ fn forward_autofetch(on: bool, mut argv: Vec<String>) -> Vec<String> {
     argv
 }
 
-/// Publish `--brain-data-dir` into the one models-directory resolver, saying
-/// so out loud when it overrules an explicitly-set `BRAIN_MODELS_DIR`.
-///
-/// The flag outranking the environment is the same rule `--models-dir` and
-/// `--device` already follow, but a models directory is where gigabytes land:
-/// an operator who exported `BRAIN_MODELS_DIR` and then inherited a
-/// `--brain-data-dir` from a wrapper script deserves to be told which one won,
-/// rather than discovering it by running out of disk somewhere unexpected.
+/// Publish `--brain-data-dir` into the one models-directory resolver.
 fn apply_data_dir(root: Option<String>) {
     let Some(root) = root.filter(|s| !s.is_empty()) else { return };
-    let root = std::path::PathBuf::from(root);
-    let models = brain_modelstore::models_dir_in(&root);
-    if let Some(env) = std::env::var_os("BRAIN_MODELS_DIR").filter(|s| !s.is_empty()) {
-        if std::path::Path::new(&env) != models {
-            eprintln!("brain: --brain-data-dir overrides BRAIN_MODELS_DIR ({}); using {}", std::path::Path::new(&env).display(), models.display());
-        }
-    }
-    brain_modelstore::publish_data_root(Some(root));
+    brain_modelstore::publish_data_root(Some(std::path::PathBuf::from(root)));
 }
 
 /// Extract the global `--config <FILE>` flag from anywhere in `argv` and
@@ -1634,6 +1636,8 @@ const RETIRED_VARIABLES: &[Retired] = &[
     Retired { name: "BRAIN_PROFILE_GROUPED_MIN_ROWS", replacement: "qwen35moe_decode_profile --grouped-min-rows N" },
     Retired { name: "BRAIN_SUPIR_ALLOW_FULL_MEMORY", replacement: "supir_bench full --allow-full-memory" },
     Retired { name: "BRAIN_WINOGRAD", replacement: "none: the Winograd convolution is removed" },
+    Retired { name: "BRAIN_MODELS_DIR", replacement: "--brain-data-dir DIR (models live in DIR/models), or serve: {models-dir: DIR}" },
+    Retired { name: "BRAIN_HUB_ENDPOINT", replacement: "--hub-endpoint URL" },
 ];
 
 /// One entry of [`RETIRED_VARIABLES`].
@@ -1844,6 +1848,8 @@ fn main() {
     // same published answer.
     let (data_dir, argv) = parse_data_dir(argv);
     apply_data_dir(data_dir);
+    let (hub_endpoint, argv) = parse_hub_endpoint(argv);
+    brain_modelstore::publish_hub_endpoint(hub_endpoint);
     // A CUDA toolkit linked into brain's data directory is found by every machine that shares it, with no setting.
     gpu_core::cuda_nvrtc::set_search_roots(brain_modelstore::default_data_root().into_iter().collect());
     // `--autofetch` may be written anywhere; it is handed to the command
@@ -2057,8 +2063,8 @@ mod tests {
     fn the_data_dir_flag_is_documented_and_the_documented_precedence_is_stated() {
         assert!(HELP.contains("--brain-data-dir"), "--brain-data-dir is implemented but absent from `brain help`");
         // The ladder it sits in must be spelled out where the flag is, so a
-        // reader is never left guessing whether it beats the environment.
-        for token in ["BRAIN_MODELS_DIR", "XDG_DATA_HOME", "--models-dir"] {
+        // reader is never left guessing what it beats.
+        for token in ["XDG_DATA_HOME", "--models-dir", "--hub-endpoint"] {
             assert!(HELP.contains(token), "{token} missing from the model-store precedence summary");
         }
         let (root, rest) = parse_data_dir(["brain".to_string(), "--brain-data-dir".to_string(), "/x".to_string(), "caps".to_string()].to_vec());

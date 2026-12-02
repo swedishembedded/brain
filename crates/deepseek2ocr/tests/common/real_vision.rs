@@ -54,7 +54,7 @@ pub fn store_dir() -> Option<std::path::PathBuf> {
     match brain_testutil::model_dir(STORE).map(std::path::PathBuf::from) {
         Some(d) => Some(d),
         None => {
-            brain_testutil::skip("no model store (set BRAIN_MODELS_DIR or HOME)");
+            brain_testutil::skip("no model store (set XDG_DATA_HOME or HOME)");
             None
         }
     }

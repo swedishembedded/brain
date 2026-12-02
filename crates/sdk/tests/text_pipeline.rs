@@ -97,9 +97,9 @@ fn a_relative_nonexistent_path_that_looks_like_a_hub_ref_is_tried_as_one() {
     )
     .unwrap();
 
-    std::env::set_var("BRAIN_MODELS_DIR", &root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&root).to_path_buf()));
     let err = brain::TextGenerationPipeline::from_pretrained("does-not-exist/qwen3-toy.safetensors-repo").unwrap_err();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     std::fs::remove_dir_all(&root).ok();
 
     match &err {
@@ -179,13 +179,13 @@ fn download_policy_offline_never_touches_the_network() {
     let root = std::env::temp_dir().join(format!("brain-sdk-text-pipeline-offline-{}", std::process::id()));
     std::fs::remove_dir_all(&root).ok();
     std::fs::create_dir_all(&root).unwrap();
-    std::env::set_var("BRAIN_MODELS_DIR", &root);
-    std::env::set_var("BRAIN_HUB_ENDPOINT", "http://127.0.0.1:1");
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&root).to_path_buf()));
+    brain_modelstore::publish_hub_endpoint(Some("http://127.0.0.1:1".to_string()));
 
     let err = brain::TextGenerationPipeline::builder("nonexistent-vendor/nonexistent-repo").download_policy(brain::DownloadPolicy::Offline).load().unwrap_err();
 
-    std::env::remove_var("BRAIN_MODELS_DIR");
-    std::env::remove_var("BRAIN_HUB_ENDPOINT");
+    brain_modelstore::publish_models_dir(None);
+    brain_modelstore::publish_hub_endpoint(None);
     std::fs::remove_dir_all(&root).ok();
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");

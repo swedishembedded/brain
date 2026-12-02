@@ -150,7 +150,7 @@ fn wan_vae_decoder_tiny_smoke() {
 // ---------------------------------------------------------- real fixtures
 
 /// The shipped VAE weights: `BRAIN_WAN_VAE`, else the same file inside
-/// whatever model store `BRAIN_MODELS_DIR` names. Both are variables rather
+/// the model store. One is a variable and one a store lookup rather
 /// than a literal because a machine path baked into a test passes on exactly
 /// one machine and skips silently on every other, which reads as "no fixture"
 /// instead of "wrong path".
@@ -158,8 +158,8 @@ fn weights_path() -> Option<String> {
     if let Ok(p) = std::env::var("BRAIN_WAN_VAE") {
         return (!p.is_empty() && Path::new(&p).exists()).then_some(p);
     }
-    let store = std::env::var("BRAIN_MODELS_DIR").ok()?;
-    let p = Path::new(&store)
+    let store = brain_modelstore::default_root()?;
+    let p = store
         .join("Wan-AI/Wan2.1-T2V-1.3B-Diffusers/vae/diffusion_pytorch_model.safetensors");
     p.exists().then(|| p.to_string_lossy().into_owned())
 }

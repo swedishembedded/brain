@@ -747,7 +747,7 @@ impl ChatFineTune {
     }
 
     /// The models directory a `vendor/repo` base resolves in (default:
-    /// `BRAIN_MODELS_DIR`, then the standard location).
+    /// the published data root, then the standard location).
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
         self.models_dir = Some(dir.into());
         self

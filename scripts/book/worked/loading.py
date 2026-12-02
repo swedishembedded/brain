@@ -513,15 +513,13 @@ def reserved_vendors():
 # ------------------------------------------------------------------ where models live
 
 def models_dir(published=None, env=None, flag=None):
-    """The models directory: a non-empty flag; else the published data root plus /models; else BRAIN_MODELS_DIR; else
+    """The models directory: a non-empty flag; else the published data root plus /models; else
     XDG_DATA_HOME/brain/models; else HOME/.local/share/brain/models; else None. A variable that is empty counts as unset."""
     env = env or {}
     if flag:
         return flag
     if published:
         return published.rstrip("/") + "/models"
-    if env.get("BRAIN_MODELS_DIR"):
-        return env["BRAIN_MODELS_DIR"]
     if env.get("XDG_DATA_HOME"):
         return env["XDG_DATA_HOME"] + "/brain/models"
     if env.get("HOME"):
@@ -532,10 +530,9 @@ def models_dir(published=None, env=None, flag=None):
 LADDER = [("nothing set", None, {}, None),
           ("HOME only", None, {"HOME": "<home>"}, None),
           ("XDG_DATA_HOME and HOME", None, {"XDG_DATA_HOME": "<xdg>", "HOME": "<home>"}, None),
-          ("BRAIN_MODELS_DIR, XDG_DATA_HOME and HOME", None, {"BRAIN_MODELS_DIR": "<m>", "XDG_DATA_HOME": "<xdg>", "HOME": "<home>"}, None),
-          ("an empty BRAIN_MODELS_DIR and HOME", None, {"BRAIN_MODELS_DIR": "", "HOME": "<home>"}, None),
-          ("a published data root `<data>` and BRAIN_MODELS_DIR", "<data>", {"BRAIN_MODELS_DIR": "<m>"}, None),
-          ("the flag `<flag>`, a data root and BRAIN_MODELS_DIR", "<data>", {"BRAIN_MODELS_DIR": "<m>"}, "<flag>")]
+          ("an empty XDG_DATA_HOME and HOME", None, {"XDG_DATA_HOME": "", "HOME": "<home>"}, None),
+          ("a published data root `<data>`, XDG_DATA_HOME and HOME", "<data>", {"XDG_DATA_HOME": "<xdg>", "HOME": "<home>"}, None),
+          ("the flag `<flag>`, a data root and XDG_DATA_HOME", "<data>", {"XDG_DATA_HOME": "<xdg>"}, "<flag>")]
 
 
 def store_directories():
@@ -721,8 +718,8 @@ _INTRO = {
         "the first that fails names the refusal."),
     "reserved_vendors": "The vendors `brain`, `local` and `test` are reserved.",
     "store_directories": (
-        "The models directory is the first of: a non-empty flag; the data root published by a flag, followed by `/models`; the "
-        "non-empty variable BRAIN_MODELS_DIR; XDG_DATA_HOME followed by `/brain/models`; HOME followed by "
+        "The models directory is the first of: a non-empty flag; the data root published by a flag, followed by `/models`; "
+        "XDG_DATA_HOME followed by `/brain/models`; HOME followed by "
         "`/.local/share/brain/models`. A variable that is set to the empty text counts as unset. Angle brackets stand for a directory "
         "the machine names, `<home>` for the value of HOME."),
     "quant_candidates": (

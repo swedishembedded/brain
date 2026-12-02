@@ -31,7 +31,7 @@ BRAIN_TRACE: ltxv=3
 ```
 
 A variable brain no longer reads (`BRAIN_API_KEY`, `BRAIN_QWEN_WEIGHTS`,
-`BRAIN_QWEN_TOKENIZER`, `BRAIN_RUNTIME_DIR`) is refused in the file, naming
+`BRAIN_QWEN_TOKENIZER`, `BRAIN_RUNTIME_DIR`, `BRAIN_MODELS_DIR`, `BRAIN_HUB_ENDPOINT`) is refused in the file, naming
 the flag that replaced it, and has no effect in the environment.
 
 ## Device selection
@@ -137,9 +137,8 @@ are the scheduler's weights: `--sched-max-wait-ms` (default 30000),
 `--sched-age-weight` (0.05), `--sched-batch-weight` (200), with `--max-batch`
 capping the jobs one run takes (8 when unset).
 
-| Variable | Meaning | Default |
-| --- | --- | --- |
-| `BRAIN_MODELS_DIR` | model directory scanned at startup (also `--models-dir`) | `$XDG_DATA_HOME/brain/models` |
+The model directory scanned at startup is `--models-dir`, else the data root (see
+[Which models directory wins](#which-models-directory-wins)).
 
 See [`docs/guides/serving/serving.md`](../guides/serving/serving.md) for what admission/backpressure means in practice.
 
@@ -148,7 +147,6 @@ See [`docs/guides/serving/serving.md`](../guides/serving/serving.md) for what ad
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `BRAIN_QWEN3TTS_SPEAKER` | overrides the speaker-encoder weights used for voice-clone evaluation | derived from the resolved qwen3tts `weights_dir` role |
-| `BRAIN_MINILM_DIR` | encoder checkpoint directory for the `salesconv_embed` developer binary | the MiniLM checkpoint under the models directory |
 
 The weight tier is the `brain serve --weight-format` flag; unset, a Qwen3
 dense checkpoint is held at the floating precision it stores its linears in
@@ -169,11 +167,14 @@ page under `docs/reference/models/`.
 
 ## Paths
 
-| Variable | Meaning | Default |
+| Flag | Meaning | Default |
 | --- | --- | --- |
-| `BRAIN_MODELS_DIR` | model directory scanned at startup | `$XDG_DATA_HOME/brain/models` |
-| `BRAIN_MINILM_DIR` | encoder checkpoint directory for the `salesconv_embed` developer binary | the MiniLM checkpoint under the models directory |
-| `BRAIN_HUB_ENDPOINT` | additional allowed host for model downloads (checked before the standard `HF_ENDPOINT`), both as a base URL and as a redirect target - never a blanket "trust any redirect" | the standard hub host only |
+| `--brain-data-dir DIR` | brain's data root; models live in `DIR/models` | `$XDG_DATA_HOME/brain`, else `~/.local/share/brain` |
+| `--hub-endpoint URL` | the host model downloads use instead of huggingface.co: a mirror such as `https://hf-mirror.com`. It becomes the one additional allowed host, as a base URL and as a redirect target - never a blanket "trust any redirect". `HF_ENDPOINT`, the ecosystem's own variable, is the fallback | the standard hub host only |
+
+`BRAIN_MODELS_DIR` and `BRAIN_HUB_ENDPOINT` are no longer read. A library caller publishes the same two
+settings with `brain_modelstore::publish_models_dir` (a models directory itself),
+`brain_modelstore::publish_data_root` and `brain_modelstore::publish_hub_endpoint`.
 
 ### Which models directory wins
 
@@ -186,13 +187,5 @@ provider. Highest precedence first:
 2. `--brain-data-dir DIR` - the **global** flag (valid on any subcommand). It
    names brain's *data root*; models live in `DIR/models`. Default
    `~/.local/share/brain`.
-3. `$BRAIN_MODELS_DIR`
-4. `$XDG_DATA_HOME/brain/models`
-5. `$HOME/.local/share/brain/models`
-
-Note that `--brain-data-dir` **does** outrank an explicitly-set
-`$BRAIN_MODELS_DIR` - a flag the user typed beats an inherited environment
-variable, the same rule `--models-dir` and `--device` follow. Because a models
-directory is where tens of gigabytes land, brain says so on stderr when the
-flag actually overrules a differing `$BRAIN_MODELS_DIR`, rather than choosing
-silently.
+3. `$XDG_DATA_HOME/brain/models`
+4. `$HOME/.local/share/brain/models`

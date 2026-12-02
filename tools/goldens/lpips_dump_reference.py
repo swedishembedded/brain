@@ -38,8 +38,7 @@ number and brain's number come from the identical weights.
 Usage:
   python tools/goldens/lpips_dump_reference.py [--models-dir DIR] [--testdata testdata]
 
-`--models-dir` defaults to brain's own resolution (`$BRAIN_MODELS_DIR`, else
-`$XDG_DATA_HOME/brain/models`, else `~/.local/share/brain/models`).
+`--models-dir` defaults to brain's own resolution (`$XDG_DATA_HOME/brain/models`, else `~/.local/share/brain/models`).
 """
 
 import argparse
@@ -65,8 +64,6 @@ SLICE_OF_CONV = {0: 1, 3: 2, 6: 3, 8: 4, 10: 5}
 
 
 def default_models_dir():
-    if os.environ.get("BRAIN_MODELS_DIR"):
-        return os.environ["BRAIN_MODELS_DIR"]
     if os.environ.get("XDG_DATA_HOME"):
         return os.path.join(os.environ["XDG_DATA_HOME"], "brain", "models")
     return os.path.join(os.path.expanduser("~"), ".local", "share", "brain", "models")

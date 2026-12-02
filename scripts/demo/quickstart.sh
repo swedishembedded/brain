@@ -32,9 +32,11 @@ BRAIN="${BRAIN:-$REPO/target/release/brain}"
 QWEN3TTS="$REPO/target/release/sample-models-qwen3tts"
 [ -x "$QWEN3TTS" ] || { echo "quickstart: no Qwen3-TTS sample at $QWEN3TTS -- run 'make samples/models/qwen3tts/build' first" >&2; exit 1; }
 
-: "${BRAIN_MODELS_DIR:=$REPO/.quickstart-models}"
-export BRAIN_MODELS_DIR
-mkdir -p "$BRAIN_MODELS_DIR"
+# The models land under a data root of their own, found by every command below
+# (brain and the sample alike) through the platform's XDG_DATA_HOME convention.
+export XDG_DATA_HOME="$REPO/.quickstart-data"
+MODELS_DIR="$XDG_DATA_HOME/brain/models"
+mkdir -p "$MODELS_DIR"
 
 IMG_DIR="$REPO/docs/getting-started/img"
 mkdir -p "$IMG_DIR"
@@ -92,7 +94,7 @@ fi
 step "3b. object detection (yolov8, auto-fetches Ultralytics/YOLOv8) + draw_boxes, on the upscaled image"
 if ! need "$IMG_DIR/detected.png"; then
   DETECTIONS="$("$BRAIN" yolov8 detect \
-    --weights "$BRAIN_MODELS_DIR/Ultralytics/YOLOv8/model.brain.safetensors" \
+    --weights "$MODELS_DIR/Ultralytics/YOLOv8/model.brain.safetensors" \
     --image "$IMG_DIR/upscaled.png" 2>/dev/null)"
   BOXES="$(python3 -c '
 import json, sys
@@ -127,7 +129,7 @@ if ! need "$IMG_DIR/depth.png"; then
   # No HuggingFace host exists for this checkpoint - the upstream project
   # ships it directly in its own GitHub repo, so this is the one step that
   # does not go through brain's own model-store auto-fetch.
-  ZIPDEPTH_PTH="$BRAIN_MODELS_DIR/brain/zipdepth/zipdepth_base.pth"
+  ZIPDEPTH_PTH="$MODELS_DIR/brain/zipdepth/zipdepth_base.pth"
   if ! need "$ZIPDEPTH_PTH"; then
     mkdir -p "$(dirname "$ZIPDEPTH_PTH")"
     curl -sSL -o "$ZIPDEPTH_PTH" \
@@ -297,10 +299,10 @@ fi
 step "8. audio LoRA (qwen3tts finetune, synthetic text->codes data)"
 if ! need "$IMG_DIR/qwen3tts-lora.txt"; then
   # seed: reproduces the training data behind the loss line the README quotes
-  "$BRAIN" data gen tts --out "$BRAIN_MODELS_DIR/.quickstart-tts-data" --n 4000 --seed 1337
+  "$BRAIN" data gen tts --out "$MODELS_DIR/.quickstart-tts-data" --n 4000 --seed 1337
   "$QWEN3TTS" finetune \
-    --data "$BRAIN_MODELS_DIR/.quickstart-tts-data" \
-    --save "$BRAIN_MODELS_DIR/.quickstart-talker-lora.safetensors" --steps 200 \
+    --data "$MODELS_DIR/.quickstart-tts-data" \
+    --save "$MODELS_DIR/.quickstart-talker-lora.safetensors" --steps 200 \
     2>&1 | tail -2 > "$IMG_DIR/qwen3tts-lora.txt"
 fi
 

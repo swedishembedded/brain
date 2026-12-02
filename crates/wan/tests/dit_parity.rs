@@ -301,19 +301,19 @@ fn wan_dit_tiny_dev_matches_reference() {
 // ------------------------------------------------------------ real 1.3B
 
 /// The shipped transformer. `BRAIN_WAN_DIT` names a file or a directory of
-/// shards; otherwise the same path inside `BRAIN_MODELS_DIR`. Both are
-/// variables rather than a literal because a machine path baked into a test
+/// shards; otherwise the same path inside the model store. Both are
+/// a variable and a store lookup rather than a literal because a machine path baked into a test
 /// passes on exactly one machine and skips silently on every other.
 fn dit_shards() -> Option<Vec<PathBuf>> {
     let root = match std::env::var("BRAIN_WAN_DIT") {
         Ok(p) if !p.is_empty() => PathBuf::from(p),
         _ => {
-            let store = std::env::var("BRAIN_MODELS_DIR").ok()?;
-            let native = Path::new(&store).join("Wan-AI/Wan2.1-T2V-1.3B/diffusion_pytorch_model.safetensors");
+            let store = brain_modelstore::default_root()?;
+            let native = store.join("Wan-AI/Wan2.1-T2V-1.3B/diffusion_pytorch_model.safetensors");
             if native.exists() {
                 native
             } else {
-                Path::new(&store).join("Wan-AI/Wan2.1-T2V-1.3B-Diffusers/transformer")
+                store.join("Wan-AI/Wan2.1-T2V-1.3B-Diffusers/transformer")
             }
         }
     };
@@ -334,7 +334,7 @@ fn dit_shards() -> Option<Vec<PathBuf>> {
 
 fn real_weights() -> Option<Tensors> {
     let Some(shards) = dit_shards() else {
-        brain_testutil::skip("set BRAIN_WAN_DIT (a file or a shard directory) or BRAIN_MODELS_DIR");
+        brain_testutil::skip("set BRAIN_WAN_DIT (a file or a shard directory), or put the weights in the model store");
         return None;
     };
     let mut raw: Vec<StTensor> = Vec::new();

@@ -33,13 +33,13 @@
 use std::path::Path;
 use brain_testutil::Scratch;
 
-/// Run `f` with `BRAIN_MODELS_DIR` pointed at `root`, serialized against
+/// Run `f` with the models directory published as `root`, serialized against
 /// every other test in this binary that also touches process environment.
 fn with_models_dir<T>(root: &Path, f: impl FnOnce() -> T) -> T {
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&root).to_path_buf()));
     let out = f();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     out
 }
 
@@ -160,13 +160,13 @@ fn from_pretrained_rejects_an_unparseable_model_id() {
 fn download_policy_offline_never_touches_the_network() {
     let root = Scratch::dir("brain-sdk-forecast-pipeline-offline");
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", &*root);
-    std::env::set_var("BRAIN_HUB_ENDPOINT", "http://127.0.0.1:1");
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&*root).to_path_buf()));
+    brain_modelstore::publish_hub_endpoint(Some("http://127.0.0.1:1".to_string()));
 
     let err = brain::ForecastPipeline::builder("nonexistent-vendor/nonexistent-repo").download_policy(brain::DownloadPolicy::Offline).load().unwrap_err();
 
-    std::env::remove_var("BRAIN_MODELS_DIR");
-    std::env::remove_var("BRAIN_HUB_ENDPOINT");
+    brain_modelstore::publish_models_dir(None);
+    brain_modelstore::publish_hub_endpoint(None);
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");
 }

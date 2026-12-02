@@ -328,17 +328,16 @@ A reference names a place. The **model store** is the directory tree where those
 Finding the models directory is the first lookup of every load, and it is a ladder with a fixed order:
 
 <!-- worked: loading.store_directories -->
-The models directory is the first of: a non-empty flag; the data root published by a flag, followed by `/models`; the non-empty variable BRAIN_MODELS_DIR; XDG_DATA_HOME followed by `/brain/models`; HOME followed by `/.local/share/brain/models`. A variable that is set to the empty text counts as unset. Angle brackets stand for a directory the machine names, `<home>` for the value of HOME.
+The models directory is the first of: a non-empty flag; the data root published by a flag, followed by `/models`; XDG_DATA_HOME followed by `/brain/models`; HOME followed by `/.local/share/brain/models`. A variable that is set to the empty text counts as unset. Angle brackets stand for a directory the machine names, `<home>` for the value of HOME.
 
 | what is set | the models directory |
 |---|---|
 | nothing set | none: no store |
 | HOME only | `<home>/.local/share/brain/models` |
 | XDG_DATA_HOME and HOME | `<xdg>/brain/models` |
-| BRAIN_MODELS_DIR, XDG_DATA_HOME and HOME | `<m>` |
-| an empty BRAIN_MODELS_DIR and HOME | `<home>/.local/share/brain/models` |
-| a published data root `<data>` and BRAIN_MODELS_DIR | `<data>/models` |
-| the flag `<flag>`, a data root and BRAIN_MODELS_DIR | `<flag>` |
+| an empty XDG_DATA_HOME and HOME | `<home>/.local/share/brain/models` |
+| a published data root `<data>`, XDG_DATA_HOME and HOME | `<data>/models` |
+| the flag `<flag>`, a data root and XDG_DATA_HOME | `<flag>` |
 
 - `<models>/Qwen/Qwen3-0.6B/`  holds the base, its tokenizer and its `Q8_0` quantization (`Q8_0.gguf`)
 - `<models>/Qwen/Qwen3-8B/adapters/local/maren/latest/adapter.brain.safetensors`  holds the adapter of `Qwen/Qwen3-8B+maren`

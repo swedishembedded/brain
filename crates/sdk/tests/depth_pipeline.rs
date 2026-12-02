@@ -29,9 +29,9 @@ use brain_testutil::Scratch;
 
 fn with_models_dir<T>(root: &Path, f: impl FnOnce() -> T) -> T {
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&root).to_path_buf()));
     let out = f();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     out
 }
 
@@ -103,13 +103,13 @@ fn from_pretrained_names_the_missing_role_when_the_store_is_empty() {
 fn download_policy_offline_never_touches_the_network() {
     let root = Scratch::dir("brain-sdk-depth-pipeline-offline");
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", &*root);
-    std::env::set_var("BRAIN_HUB_ENDPOINT", "http://127.0.0.1:1");
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&*root).to_path_buf()));
+    brain_modelstore::publish_hub_endpoint(Some("http://127.0.0.1:1".to_string()));
 
     let err = brain::DepthPipeline::builder("nonexistent-vendor/nonexistent-repo").download_policy(brain::DownloadPolicy::Offline).load().unwrap_err();
 
-    std::env::remove_var("BRAIN_MODELS_DIR");
-    std::env::remove_var("BRAIN_HUB_ENDPOINT");
+    brain_modelstore::publish_models_dir(None);
+    brain_modelstore::publish_hub_endpoint(None);
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");
 }
@@ -152,7 +152,7 @@ fn from_pretrained_predicts_depth_over_a_real_tiny_fixture_end_to_end() {
 /// whether the real bug is present), THIS fixture places the checkpoint at
 /// EXACTLY the repo path `model_id` itself names, with no separate manifest
 /// anywhere else in the store - the same shape a real `hf download
-/// skchen1993/ZipDepth --local-dir $BRAIN_MODELS_DIR/skchen1993/ZipDepth`
+/// skchen1993/ZipDepth --local-dir <models dir>/skchen1993/ZipDepth`
 /// produces. Before the resolve-first fix, this reached `Error::Download`
 /// ("not found: skchen1993/ZipDepth@main") - a real network hub query for a
 /// reference that was already fully present on disk - confirmed empirically

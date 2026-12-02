@@ -96,9 +96,9 @@ fn a_hub_id_loads_that_repo_and_no_other() {
     let root = common::scratch("text-store-two", "d");
     write_tiny_llama(&root.join("acme").join("one"), "text-store-one", qwen3::QwenConfig::tiny());
     write_tiny_llama(&root.join("acme").join("two"), "text-store-two", qwen3::QwenConfig::tiny());
-    std::env::set_var("BRAIN_MODELS_DIR", &*root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&*root).to_path_buf()));
     let loaded = brain::TextGenerationPipeline::builder("acme/two").download_policy(brain::DownloadPolicy::Offline).load();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     let pipe = loaded.expect("acme/two resolves on its own");
     assert!(pipe.identity().base.path.ends_with("acme/two"), "{:?}", pipe.identity());
 }

@@ -369,21 +369,22 @@ fn a_pinned_adapter_cannot_also_follow_releases() {
 /// serve` resolves at startup, not only its own catalog scan: every
 /// architecture resolver (qwen35, FLUX.2, the catalog residents, the imaging
 /// pipeline's stages, ...) must scan the flag's directory, never the store
-/// `BRAIN_MODELS_DIR` names. A resolver that scanned the environment's store
+/// `--brain-data-dir` names. A resolver that scanned the data root's store
 /// instead would, on a real machine, sit in startup inventorying a
 /// multi-terabyte store the operator explicitly pointed away from.
 ///
 /// Observable through the inventory scan's own on-disk cache, which every
-/// scan writes into the directory it scanned: the environment's store must
+/// scan writes into the directory it scanned: the data root's store must
 /// come out of startup untouched, while the flag's store must have been
 /// scanned (the positive control that proves the resolvers ran at all).
 #[test]
-fn every_startup_resolver_scans_the_models_dir_flag_not_the_environment_store() {
+fn every_startup_resolver_scans_the_models_dir_flag_not_the_data_root_store() {
     let dir = Scratch::dir("brain-serve-cli-models-dir-flag");
     let flag_store = dir.join("flag-store");
-    let env_store = dir.join("env-store");
+    let data_root = dir.join("data-root");
+    let data_store = brain_modelstore::models_dir_in(&data_root);
     let home = dir.join("home");
-    for d in [&flag_store, &env_store, &home] {
+    for d in [&flag_store, &data_store, &home] {
         std::fs::create_dir_all(d).unwrap();
     }
     let ready = dir.join("ready");
@@ -395,7 +396,8 @@ fn every_startup_resolver_scans_the_models_dir_flag_not_the_environment_store() 
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .args(["--device", "cpu"])
-        .env("BRAIN_MODELS_DIR", &env_store)
+        .arg("--brain-data-dir")
+        .arg(&data_root)
         .env("HOME", &home)
         .env_remove("XDG_DATA_HOME")
         .spawn()
@@ -416,8 +418,8 @@ fn every_startup_resolver_scans_the_models_dir_flag_not_the_environment_store() 
 
     let cache = ".brain-inventory.json";
     assert!(
-        !env_store.join(cache).exists(),
-        "a startup resolver scanned the BRAIN_MODELS_DIR store although --models-dir named another; stderr:\n{stderr}"
+        !data_store.join(cache).exists(),
+        "a startup resolver scanned the --brain-data-dir store although --models-dir named another; stderr:\n{stderr}"
     );
     assert!(flag_store.join(cache).exists(), "no startup resolver scanned the --models-dir store; stderr:\n{stderr}");
 }

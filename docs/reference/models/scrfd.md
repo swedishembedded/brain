@@ -23,7 +23,7 @@ detects with this model first.)
 
 Model id: `brain/scrfd` - not auto-fetched. Put the released ONNX graph, under
 its antelopev2 name `scrfd_10g_bnkps.onnx`, anywhere in the models directory
-(`--models-dir` / `BRAIN_MODELS_DIR`); brain finds it by scanning and reads it
+(`--models-dir` / `--brain-data-dir`); brain finds it by scanning and reads it
 directly, with no import or conversion step and no variable to export.
 
 The antelopev2 release ships `glintr100.onnx`, the [ArcFace](arcface.md)

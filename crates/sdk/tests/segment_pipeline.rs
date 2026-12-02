@@ -36,9 +36,9 @@ use brain_testutil::Scratch;
 
 fn with_models_dir<T>(root: &Path, f: impl FnOnce() -> T) -> T {
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", root);
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&root).to_path_buf()));
     let out = f();
-    std::env::remove_var("BRAIN_MODELS_DIR");
+    brain_modelstore::publish_models_dir(None);
     out
 }
 
@@ -152,13 +152,13 @@ fn segment_rejects_an_empty_prompt() {
 fn download_policy_offline_never_touches_the_network() {
     let root = Scratch::dir("brain-sdk-segment-pipeline-offline");
     let _serial = brain_testutil::env_lock();
-    std::env::set_var("BRAIN_MODELS_DIR", &*root);
-    std::env::set_var("BRAIN_HUB_ENDPOINT", "http://127.0.0.1:1");
+    brain_modelstore::publish_models_dir(Some(std::path::Path::new(&&*root).to_path_buf()));
+    brain_modelstore::publish_hub_endpoint(Some("http://127.0.0.1:1".to_string()));
 
     let err = brain::SegmentPipeline::builder("nonexistent-vendor/nonexistent-repo").download_policy(brain::DownloadPolicy::Offline).load().unwrap_err();
 
-    std::env::remove_var("BRAIN_MODELS_DIR");
-    std::env::remove_var("BRAIN_HUB_ENDPOINT");
+    brain_modelstore::publish_models_dir(None);
+    brain_modelstore::publish_hub_endpoint(None);
 
     assert!(matches!(err, brain::Error::Missing(_)), "Offline must never attempt a fetch, got {err:?}");
 }

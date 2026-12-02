@@ -20,7 +20,7 @@ detail from its own learned prior.
 ## Getting the weights
 
 Model id: `brain/codeformer`. Put a `codeformer.pth` checkpoint under the
-models directory (`--models-dir` / `BRAIN_MODELS_DIR`) and brain finds it by
+models directory (`--models-dir` / `--brain-data-dir`) and brain finds it by
 scanning - `brain codeformer restore_face` and `brain serve` need nothing
 else. `--weights FILE` (one-shot) and `brain serve --pin codeformer.weights=FILE`
 name one file outright.

@@ -29,7 +29,7 @@
 //!
 //! The model under test runs in fp32 (an int8 model would add its own,
 //! separately measured, quantisation error), so agreement should be to
-//! rounding. Needs the Q8_0 GGUF under `BRAIN_MODELS_DIR`; skips loudly
+//! rounding. Needs the Q8_0 GGUF under the model store; skips loudly
 //! otherwise.
 
 use checkpoint::gguf::MmapGguf;
@@ -245,12 +245,12 @@ fn moe(r: &Ref, l: usize, x: &[f64]) -> Vec<f64> {
 
 #[test]
 fn the_first_four_layers_match_an_independent_host_implementation_of_the_architecture() {
-    let Some(models) = std::env::var_os("BRAIN_MODELS_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/brain/models"))) else {
+    let Some(models) = brain_modelstore::default_root() else {
         return brain_testutil::skip("no models directory");
     };
     let path = models.join("unsloth/Qwen3.6-35B-A3B-GGUF/Q8_0.gguf");
     if !path.exists() {
-        return brain_testutil::skip("the Qwen3.6-35B-A3B Q8_0 GGUF is not under BRAIN_MODELS_DIR");
+        return brain_testutil::skip("the Qwen3.6-35B-A3B Q8_0 GGUF is not under the model store");
     }
     let mg = MmapGguf::open(path.to_str().unwrap()).unwrap();
     let mut cfg = gguf_load::resident_config(&mg, 64).unwrap();

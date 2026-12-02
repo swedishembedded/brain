@@ -1102,7 +1102,7 @@ pub fn stage_registry(models_dir: Option<&Path>) -> capability::Registry {
 /// cost is what `brain_modelstore::inventory`'s own on-disk cache absorbs.
 fn resolved_assembly(models_dir: Option<&Path>, arch: &str, spec: &dyn ArchSpec) -> Result<Assembly, String> {
     let Some(root) = models_dir else {
-        return Err("no model store is configured (publish a data root, or set BRAIN_MODELS_DIR or XDG_DATA_HOME)".to_string());
+        return Err("no model store is configured (pass --brain-data-dir, or set XDG_DATA_HOME or HOME)".to_string());
     };
     let records = brain_modelstore::inventory::scan(root);
     let specs: [&dyn ArchSpec; 1] = [spec];
@@ -1134,7 +1134,7 @@ fn one_line(s: &str) -> String {
 /// catalog is broken" rather than "the weights are missing". Named per model,
 /// because the caller asked for a model.
 fn weights_unavailable(model: &str, arch: &str, why: &str) -> String {
-    format!("{model}: no weights available on this machine - {why}. Publish {arch}'s weights to the model store, or set BRAIN_MODELS_DIR to a store that holds them")
+    format!("{model}: no weights available on this machine - {why}. Publish {arch}'s weights to the model store, or point --brain-data-dir at a store that holds them")
 }
 
 /// A placeholder [`Assembly`] for an entry that reads none: an
@@ -1325,7 +1325,7 @@ mod tests {
     fn every_listed_model_is_constructible_by_name() {
         // An EMPTY store of this test's own, published as the data root: the
         // hardest case (nothing resolves anywhere), and it keeps the run off a
-        // developer's real model store even when BRAIN_MODELS_DIR or
+        // developer's real model store even when a models directory or
         // XDG_DATA_HOME point at one.
         let _g = store_lock();
         let empty = tmp_data_root("no-weights");

@@ -24,7 +24,7 @@ assumptions in it.
 
 Model id: `brain/florence2` - not auto-fetched. Put the released
 `microsoft/Florence-2-base` checkpoint under the models directory
-(`--models-dir` / `BRAIN_MODELS_DIR`) and brain resolves it by scanning;
+(`--models-dir` / `--brain-data-dir`) and brain resolves it by scanning;
 `--weights DIR` (one-shot) or `brain serve --pin florence2.weights=DIR` names
 one outright. The checkpoint is its
 three released files - `config.json`, `model.safetensors`, `tokenizer.json` -

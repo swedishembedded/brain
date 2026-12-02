@@ -8,7 +8,7 @@
 #  * the face tracker: OpenSeeFace's face detector and two landmark networks
 #    (code and weights BSD-2-Clause, Copyright (c) 2019 Emiliana), about
 #    16 MB, into brain's model store as `emilianavt/OpenSeeFace`
-#    ($BRAIN_MODELS_DIR, else $XDG_DATA_HOME/brain/models, else
+#    ($XDG_DATA_HOME/brain/models, else
 #    ~/.local/share/brain/models - or the directory given as the first
 #    argument);
 #  * the OpenVINO runtime (Apache-2.0), which compiles the tracker for the
@@ -32,8 +32,6 @@ FILES=(
 
 if [ -n "${1:-}" ]; then
   root="$1"
-elif [ -n "${BRAIN_MODELS_DIR:-}" ]; then
-  root="$BRAIN_MODELS_DIR"
 elif [ -n "${XDG_DATA_HOME:-}" ]; then
   root="$XDG_DATA_HOME/brain/models"
 else

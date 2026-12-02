@@ -60,8 +60,6 @@ TAPS = (0, 11, 23)
 
 
 def default_models_dir():
-    if os.environ.get("BRAIN_MODELS_DIR"):
-        return os.environ["BRAIN_MODELS_DIR"]
     if os.environ.get("XDG_DATA_HOME"):
         return os.path.join(os.environ["XDG_DATA_HOME"], "brain", "models")
     return os.path.join(os.path.expanduser("~"), ".local", "share", "brain", "models")

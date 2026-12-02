@@ -52,7 +52,7 @@ use checkpoint::weightio::WeightReader;
 use brain_modelref::{AdapterRef, ModelRef, Quant};
 use serde::{Deserialize, Serialize};
 
-pub use hub::{FakeHub, HfHub, Hub, HubError};
+pub use hub::{publish_hub_endpoint, FakeHub, HfHub, Hub, HubError};
 pub use plan::{declared_architecture, execute, family_of_architecture, family_of_config, plan, plan_at, plan_file, remaining_download, Plan, PlanError, Remaining, Step};
 
 /// The on-disk container format backing a [`LocalModel`].
@@ -212,8 +212,24 @@ pub fn publish_data_root(root: Option<PathBuf>) {
     *slot = root;
 }
 
+/// The models directory itself, published by a caller that holds one rather
+/// than a data root (an embedding application, a test with a scratch store).
+/// The top of [`default_root`]'s ladder; same lifetime rules as [`DATA_ROOT`].
+static MODELS_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Publish (or, with `None`, clear) the models directory itself, outranking a
+/// published data root: an explicit directory beats a derived one.
+pub fn publish_models_dir(dir: Option<PathBuf>) {
+    let mut slot = MODELS_DIR.write().unwrap_or_else(|e| e.into_inner());
+    *slot = dir;
+}
+
+fn published_models_dir() -> Option<PathBuf> {
+    MODELS_DIR.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// brain's data root: the published one, else `$XDG_DATA_HOME/brain`, else
-/// `$HOME/.local/share/brain`. `BRAIN_MODELS_DIR` names a models directory
+/// `$HOME/.local/share/brain`. A published models directory names models
 /// only, so it does not move the rest of the data root.
 pub fn default_data_root() -> Option<PathBuf> {
     if let Some(root) = DATA_ROOT.read().unwrap_or_else(|e| e.into_inner()).as_deref() {
@@ -245,30 +261,26 @@ pub fn repo_id(dir: &Path) -> String {
 
 /// Resolve the models directory. Precedence, highest first:
 ///
-/// 1. the data root published by `--brain-data-dir <root>`, as
+/// 1. the directory published with [`publish_models_dir`];
+/// 2. the data root published by `--brain-data-dir <root>`, as
 ///    [`models_dir_in`] of it;
-/// 2. `BRAIN_MODELS_DIR`;
 /// 3. `$XDG_DATA_HOME/brain/models`;
 /// 4. `$HOME/.local/share/brain/models`.
 ///
-/// `None` only when nothing is published and every one of those is unset (no
-/// `$HOME`). The flag deliberately outranks `BRAIN_MODELS_DIR` -- an
-/// explicitly typed flag beating an inherited environment variable is the
-/// same rule `--models-dir` and `--device` already follow -- and the CLI says
-/// so out loud when both are set and disagree, so the environment is never
-/// silently overruled.
+/// `None` only when nothing is published and every platform default is unset
+/// (no `$HOME`).
 ///
-/// This is the env-only tail of `crates/serving/src/model_dir.rs`'s `resolve`
+/// This is the published-state-only tail of `crates/serving/src/model_dir.rs`'s `resolve`
 /// (which layers a `--models-dir` flag override on top) -- shared here so
 /// anything that needs "the models dir" without a CLI flag in scope (this
 /// crate's own callers, `brain_testutil`'s model-backed test fixtures)
 /// doesn't duplicate the precedence.
 pub fn default_root() -> Option<PathBuf> {
+    if let Some(dir) = published_models_dir() {
+        return Some(dir);
+    }
     if let Some(root) = DATA_ROOT.read().unwrap_or_else(|e| e.into_inner()).as_deref() {
         return Some(models_dir_in(root));
-    }
-    if let Some(p) = std::env::var_os("BRAIN_MODELS_DIR").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(p));
     }
     if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
         return Some(Path::new(&x).join("brain").join("models"));
@@ -286,18 +298,18 @@ pub fn default_root() -> Option<PathBuf> {
 /// `cargo test`/library construction with no CLI invocation, no `--models-dir`
 /// flag and no opt-in in sight. A `$HOME` a caller merely INHERITS (every
 /// process has one) is not the same kind of signal a published data root, an
-/// explicit `BRAIN_MODELS_DIR`, or `$XDG_DATA_HOME` is - all three are
+/// published models directory, or `$XDG_DATA_HOME` is - all three are
 /// something a user or the CLI's own flag parsing SET on purpose. Skipping
 /// the bare-`$HOME` tier here is what keeps such a caller from silently
 /// scanning (and writing a `.brain-inventory.json` cache into) a real
 /// developer's actual model store the moment their crate happens to link one
 /// that composes an architecture reachable this way.
 pub fn explicit_models_root() -> Option<PathBuf> {
+    if let Some(dir) = published_models_dir() {
+        return Some(dir);
+    }
     if let Some(root) = DATA_ROOT.read().unwrap_or_else(|e| e.into_inner()).as_deref() {
         return Some(models_dir_in(root));
-    }
-    if let Some(p) = std::env::var_os("BRAIN_MODELS_DIR").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(p));
     }
     if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
         return Some(Path::new(&x).join("brain").join("models"));
@@ -903,58 +915,6 @@ mod tests {
         let matching: Vec<&LocalModel> = found.iter().filter(|m| m.reference.vendor() == "unsloth").collect();
         assert_eq!(matching.len(), 1, "expected exactly one LocalModel for the 3-part split, got {}", matching.len());
         assert_eq!(matching[0].reference.quant(), Some(Quant::Q4KM));
-    }
-
-    #[test]
-    fn default_root_prefers_brain_models_dir_over_xdg_and_home() {
-        // No other test in this crate reads these three env vars, so mutating
-        // them here (Rust >= 1.82 requires `unsafe` for env mutation, since
-        // it is genuinely process-global and unsafe to race against another
-        // thread reading it) cannot race a concurrently-running test. Capture
-        // the real values up front so they can be restored exactly, not
-        // guessed, once this test is done mutating them.
-        let orig_home = std::env::var_os("HOME");
-        let orig_xdg = std::env::var_os("XDG_DATA_HOME");
-        let orig_models = std::env::var_os("BRAIN_MODELS_DIR");
-
-        unsafe {
-            std::env::set_var("BRAIN_MODELS_DIR", "/scratch/models-dir");
-            std::env::set_var("XDG_DATA_HOME", "/scratch/xdg");
-        }
-        assert_eq!(default_root(), Some(PathBuf::from("/scratch/models-dir")));
-
-        unsafe {
-            std::env::remove_var("BRAIN_MODELS_DIR");
-        }
-        assert_eq!(default_root(), Some(PathBuf::from("/scratch/xdg/brain/models")));
-
-        unsafe {
-            std::env::remove_var("XDG_DATA_HOME");
-            std::env::set_var("HOME", "/scratch/home");
-        }
-        assert_eq!(default_root(), Some(PathBuf::from("/scratch/home/.local/share/brain/models")));
-
-        unsafe {
-            std::env::remove_var("HOME");
-        }
-        assert_eq!(default_root(), None);
-
-        // Restore every var to its real pre-test value (or unset, if it was
-        // unset before) so nothing else in this process is left disturbed.
-        unsafe {
-            match orig_home {
-                Some(v) => std::env::set_var("HOME", v),
-                None => std::env::remove_var("HOME"),
-            }
-            match orig_xdg {
-                Some(v) => std::env::set_var("XDG_DATA_HOME", v),
-                None => std::env::remove_var("XDG_DATA_HOME"),
-            }
-            match orig_models {
-                Some(v) => std::env::set_var("BRAIN_MODELS_DIR", v),
-                None => std::env::remove_var("BRAIN_MODELS_DIR"),
-            }
-        }
     }
 
     #[test]

@@ -114,8 +114,7 @@ echo "$hits" | sed 's/^/  /'
 cat <<'EOF'
 
 In crates/, resolve it from the environment instead:
-  - model weights   -> the architecture's own BRAIN_*_ env var, else
-                       BRAIN_MODELS_DIR (the model store root)
+  - model weights   -> the model store (brain_modelstore::default_root)
   - test fixtures   -> brain_testutil::testdata, which honours BRAIN_TESTDATA
   - in-repo outputs -> brain_testutil::repo_path("out/...")
 

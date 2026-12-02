@@ -17,7 +17,7 @@
 //! (`out_proj`).
 //!
 //! Needs `Qwen/Qwen3.6-35B-A3B` (bf16) and `unsloth/Qwen3.6-35B-A3B-GGUF/Q8_0.gguf`
-//! under `BRAIN_MODELS_DIR`; skips loudly when either is absent.
+//! under the model store; skips loudly when either is absent.
 
 use checkpoint::gguf::MmapGguf;
 use checkpoint::weightio::WeightReader;
@@ -43,12 +43,12 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 
 #[test]
 fn the_gguf_matches_the_bf16_checkpoint_tensor_by_tensor() {
-    let Some(models) = std::env::var_os("BRAIN_MODELS_DIR").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share/brain/models"))) else {
+    let Some(models) = brain_modelstore::default_root() else {
         return brain_testutil::skip("no models directory");
     };
     let (gguf_path, hf_dir) = (models.join("unsloth/Qwen3.6-35B-A3B-GGUF/Q8_0.gguf"), models.join("Qwen/Qwen3.6-35B-A3B"));
     if !gguf_path.exists() || !hf_dir.join("model.safetensors.index.json").exists() {
-        return brain_testutil::skip("the Qwen3.6-35B-A3B GGUF and bf16 checkpoints are not both under BRAIN_MODELS_DIR");
+        return brain_testutil::skip("the Qwen3.6-35B-A3B GGUF and bf16 checkpoints are not both under the model store");
     }
     let mg = MmapGguf::open(gguf_path.to_str().unwrap()).unwrap();
     let cfg = gguf_load::resident_config(&mg, 64).unwrap();

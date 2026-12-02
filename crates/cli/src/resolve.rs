@@ -271,7 +271,7 @@ const GENERIC_FINETUNE_ARCHS: &[&str] = &["ricursive"];
 
 fn dispatch_arch(arch: &str, rest: Vec<String>) {
     // Skipped for `-h`/`--help`: help text must never block on a network
-    // fetch (or hang, if `BRAIN_MODELS_DIR` points somewhere with no local
+    // fetch (or hang, if the models directory is somewhere with no local
     // weights and the network is slow/unreachable) just to print itself.
     let wants_help = rest.iter().any(|a| a == "-h" || a == "--help");
     if !wants_help {

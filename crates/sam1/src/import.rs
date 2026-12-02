@@ -75,7 +75,7 @@ mod tests {
         // Resolve through the model store, NOT by hand from $HOME. This test
         // used to build `$HOME/.local/share/brain/models/<repo>/<file>`
         // literally, which is the store's default layout but not its only one:
-        // a box that sets BRAIN_MODELS_DIR keeps its checkpoints somewhere
+        // a box with a custom data root keeps its checkpoints somewhere
         // else, so the path missed, the test skipped, and cargo reported a
         // pass - a misconfigured run indistinguishable from an absent fixture,
         // on a box that had the file all along.

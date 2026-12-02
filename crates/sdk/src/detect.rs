@@ -190,7 +190,7 @@ impl DetectionPipelineBuilder {
     }
 
     /// The models directory `model_id` (`<vendor>/<repo>`) resolves in,
-    /// instead of the default (`BRAIN_MODELS_DIR`, else the user's data dir).
+    /// instead of the default (the published data root, else the user's data dir).
     pub fn models_dir(mut self, dir: impl Into<String>) -> Self {
         self.models_dir = Some(dir.into());
         self

@@ -54,9 +54,8 @@ const DYNAMIC_SHAPE_OPS: &[&str] = &["Shape", "Slice", "Gather", "Unsqueeze", "N
 /// which is indistinguishable from the fixture simply being absent.
 ///
 /// The store lookup goes through `brain_testutil::model_dir`, so it honours the
-/// same resolution order as every other checkpoint (`$BRAIN_MODELS_DIR`, else
-/// `$XDG_DATA_HOME/brain/models`, else `$HOME/.local/share/brain/models`) rather
-/// than reading `BRAIN_MODELS_DIR` alone.
+/// same resolution order as every other checkpoint (`$XDG_DATA_HOME/brain/models`, else
+/// `$HOME/.local/share/brain/models`).
 fn weights_dir(var: &str) -> Option<PathBuf> {
     if let Ok(p) = std::env::var(var) {
         let p = PathBuf::from(p);

@@ -91,7 +91,7 @@ pub fn try_resolve(models_dir: Option<&Path>, arch: &str, spec: &dyn ArchSpec, o
 /// all: no models directory is configured, so the resolver was never
 /// reached.
 pub fn resolve_structured(models_dir: Option<&Path>, arch: &str, spec: &dyn ArchSpec, overrides: &BTreeMap<String, String>) -> Result<Resolution, String> {
-    let root = models_dir.ok_or_else(|| format!("{arch}: no models directory (set --models-dir, BRAIN_MODELS_DIR, or $HOME)"))?;
+    let root = models_dir.ok_or_else(|| format!("{arch}: no models directory (set --models-dir, --brain-data-dir, or $HOME)"))?;
     let mut records = brain_modelstore::inventory::scan(root);
     add_explicit_paths(&mut records, overrides);
     let specs: [&dyn ArchSpec; 1] = [spec];
@@ -105,7 +105,7 @@ pub fn resolve_structured(models_dir: Option<&Path>, arch: &str, spec: &dyn Arch
 /// store with no upstream repo) names no directory, so it resolves over the
 /// whole store.
 pub fn resolve_reference(models_dir: Option<&Path>, arch: &str, spec: &dyn ArchSpec, reference: &brain_modelref::ModelRef, overrides: &BTreeMap<String, String>) -> Result<Resolution, String> {
-    let root = models_dir.ok_or_else(|| format!("{arch}: no models directory (set --models-dir, BRAIN_MODELS_DIR, or $HOME)"))?;
+    let root = models_dir.ok_or_else(|| format!("{arch}: no models directory (set --models-dir, --brain-data-dir, or $HOME)"))?;
     let mut records = brain_modelstore::inventory::scan(root);
     if !reference.is_reserved() {
         let repo = brain_modelstore::Store::new(root).repo_dir(reference);

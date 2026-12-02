@@ -87,7 +87,7 @@ to the wrong family, pull rewrites the manifest and says so.
 
 --brain-data-dir DIR   brain's data root; models land in <DIR>/models.
                        Default ~/.local/share/brain. This is a GLOBAL option
-                       (valid on any subcommand) and outranks BRAIN_MODELS_DIR.
+                       (valid on any subcommand).
 ";
 
 /// `brain pull <model>`. Returns the process exit code.
@@ -124,7 +124,7 @@ pub fn run_pull(args: &[String]) -> i32 {
     };
     let reference = target.reference.clone();
     let Some(root) = loader::model_dir::resolve(None) else {
-        eprintln!("brain pull: no models directory (pass --brain-data-dir, or set BRAIN_MODELS_DIR or HOME)");
+        eprintln!("brain pull: no models directory (pass --brain-data-dir, or set XDG_DATA_HOME or HOME)");
         return 2;
     };
     let store = Store::new(root);

@@ -468,7 +468,7 @@ impl TtsPipelineBuilder {
         // conversion step either, unlike qwen3tts's `import` action), so
         // `Store::local` never recognizes even a real, already-downloaded
         // `FunAudioLLM/CosyVoice2-0.5B` repo (`hf download ... --local-dir
-        // $BRAIN_MODELS_DIR/FunAudioLLM/CosyVoice2-0.5B`, the same layout
+        // <models dir>/FunAudioLLM/CosyVoice2-0.5B`, the same layout
         // every other architecture in this workspace uses) and `plan()`
         // falls through to `TransformersRecipe`'s catch-all, which reads
         // `config.json` for an `architectures` field cosyvoice's repo does

@@ -23,7 +23,7 @@
 //!     `qwen3tts-synth` feature - the TTS stack is too heavy for the default
 //!     binary. Without it, a `user_synth_request` still answers, with the
 //!     terminal empty chunk.
-//!   * `--models-dir <path>` (or env `BRAIN_MODELS_DIR`) - the global model
+//!   * `--models-dir <path>` - the global model
 //!     directory `brain serve --dbus` scans at startup to build the served-model
 //!     catalog (one entry per carded file, keyed by model-card id). Defaults to
 //!     `$XDG_DATA_HOME/brain/models` else `$HOME/.local/share/brain/models`.
@@ -230,7 +230,7 @@ SERVING OPTIONS
   --video-spool-gb N     the most gigabytes of finished clips kept (default 20);
                          the oldest is expired first.
   --models-dir DIR       the model store every served model is resolved from
-                         (else $BRAIN_MODELS_DIR, else $XDG_DATA_HOME/brain/models)
+                         (else --brain-data-dir, else $XDG_DATA_HOME/brain/models)
   --pin ARCH.ROLE=PATH   serve that role of that architecture from PATH instead of
                          what the store holds (repeatable; e.g. --pin flux2.dit=F).
                          It also settles a store holding two candidates for a role:
@@ -868,8 +868,8 @@ pub fn run_serve(args: &[String]) {
     let (mut dbus, mut dbus_system, mut dbus_name) = (false, false, None::<String>);
     let mut dbus_reserve_gb: Option<u64> = None; // GB kept free per GPU; unset: the default, with a wide batch's room charged per model
     // The one model store everything served reads: the startup catalog scan
-    // and every architecture resolver (`--models-dir`, else BRAIN_MODELS_DIR /
-    // XDG default; see model_dir::resolve).
+    // and every architecture resolver (`--models-dir`, else the
+    // data-root / XDG default; see model_dir::resolve).
     let mut models_dir: Option<String> = None;
     // `--pin ARCH.ROLE=PATH`: roles served from an explicit path, checked as
     // they are parsed; the store they apply over is resolved in `run_apis`.
@@ -1767,7 +1767,7 @@ fn unserved_line(count: usize, verbosity: u8) -> Option<String> {
 }
 
 fn run_apis(a: RunApis) {
-    // Resolved ONCE (`--models-dir`, else `BRAIN_MODELS_DIR`/XDG/HOME - see
+    // Resolved ONCE (`--models-dir`, else the data root/XDG/HOME - see
     // `loader::model_dir::resolve`) and handed to everything that reads the
     // store - the startup scan, every architecture resolver, the auto-fetch
     // supplier and the healer - so the flag decides the store everywhere.

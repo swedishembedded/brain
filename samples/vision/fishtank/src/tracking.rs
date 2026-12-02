@@ -140,7 +140,7 @@ pub struct Tracking {
 
 /// Where the weights are, or an error that says how to get them.
 pub fn weights_dir() -> Result<PathBuf, String> {
-    let root = brain_modelstore::default_root().ok_or("no models directory: set BRAIN_MODELS_DIR")?;
+    let root = brain_modelstore::default_root().ok_or("no models directory: set HOME or XDG_DATA_HOME")?;
     let id = brain_modelref::ModelRef::parse(WEIGHTS_ID).map_err(|e| format!("{WEIGHTS_ID}: {e}"))?;
     let dir = brain_modelstore::Store::new(root).repo_dir(&id);
     for f in [openseeface::config::DETECTOR.file, LANDMARKS_FAST.file, LANDMARKS_BEST.file] {

@@ -7,7 +7,7 @@
 //! the one real implementation, restricted to a host allowlist so a redirect
 //! can never be used to exfiltrate a fetch to an arbitrary origin - a mirror
 //! ([`hub_endpoint_override`]) is reachable only by naming it explicitly, via
-//! the same env var that redirects the base URL there.
+//! the endpoint that also redirects the base URL there.
 
 use std::io::Read;
 use std::path::Path;
@@ -31,11 +31,21 @@ use crate::fetch::stream_to_file;
 /// [`hub_endpoint_override`] for the one explicit escape hatch.
 const ALLOWED_HOST_SUFFIXES: &[&str] = &["huggingface.co", "hf.co"];
 
-/// An explicit, opt-in mirror endpoint: `BRAIN_HUB_ENDPOINT` first, else the
-/// ecosystem-standard `HF_ENDPOINT` (the same var `huggingface_hub`/`hf` honor
-/// for e.g. `hf-mirror.com`), else `None` meaning "just huggingface.co". A
-/// full `scheme://host` URL, same shape both those tools expect
-/// (`https://hf-mirror.com`, no trailing slash requirement -- trimmed here).
+/// The mirror endpoint a caller published (the CLI's `--hub-endpoint`).
+static PUBLISHED_ENDPOINT: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Publish (or, with `None`, clear) the mirror endpoint: a full `scheme://host`
+/// URL such as `https://hf-mirror.com`. A blank value counts as not set.
+pub fn publish_hub_endpoint(endpoint: Option<String>) {
+    *PUBLISHED_ENDPOINT.write().unwrap_or_else(|e| e.into_inner()) = endpoint;
+}
+
+/// An explicit, opt-in mirror endpoint: the one published with
+/// [`publish_hub_endpoint`] first, else the ecosystem-standard `HF_ENDPOINT`
+/// (the same var `huggingface_hub`/`hf` honor for e.g. `hf-mirror.com`), else
+/// `None` meaning "just huggingface.co". A full `scheme://host` URL, same
+/// shape both those tools expect (`https://hf-mirror.com`, no trailing slash
+/// requirement -- trimmed here).
 ///
 /// This is the one place [`HfHub`]'s "which host" question is answered, and
 /// [`host_is_allowed`] reads it too (not a second, drifting copy) so setting
@@ -43,18 +53,14 @@ const ALLOWED_HOST_SUFFIXES: &[&str] = &["huggingface.co", "hf.co"];
 /// a base URL AND as a redirect target -- never a blanket "trust any host a
 /// redirect names," which is what the allowlist exists to prevent. Read fresh
 /// on every call rather than cached once, same discipline as [`hf_token`]: a
-/// fetch can span the lifetime of a long-running process, and a var exported
-/// after start should still take effect on the next request.
+/// fetch can span the lifetime of a long-running process, and an endpoint
+/// published after start should still take effect on the next request.
 fn hub_endpoint_override() -> Option<String> {
-    for var in ["BRAIN_HUB_ENDPOINT", "HF_ENDPOINT"] {
-        if let Ok(v) = std::env::var(var) {
-            let v = v.trim().trim_end_matches('/');
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
+    let published = PUBLISHED_ENDPOINT.read().unwrap_or_else(|e| e.into_inner()).clone();
+    published.into_iter().chain(std::env::var("HF_ENDPOINT")).find_map(|v| {
+        let v = v.trim().trim_end_matches('/');
+        (!v.is_empty()).then(|| v.to_string())
+    })
 }
 
 /// The host [`hub_endpoint_override`] names, if it is set AND parses as an
@@ -557,17 +563,16 @@ mod tests {
     }
 
     /// The override is off by default (this crate's other host tests rely on
-    /// exactly that), takes `BRAIN_HUB_ENDPOINT` over `HF_ENDPOINT` when both
+    /// exactly that), takes the published endpoint over `HF_ENDPOINT` when both
     /// are set, ignores a blank value, and widens [`host_is_allowed`] to
     /// exactly the one host it names - a subdomain of it, never a substring.
     #[test]
-    fn hub_endpoint_override_prefers_brain_var_over_hf_endpoint_and_widens_the_allowlist() {
-        let orig_brain = std::env::var_os("BRAIN_HUB_ENDPOINT");
+    fn the_published_endpoint_outranks_hf_endpoint_and_widens_the_allowlist() {
         let orig_hf = std::env::var_os("HF_ENDPOINT");
         unsafe {
-            std::env::remove_var("BRAIN_HUB_ENDPOINT");
             std::env::remove_var("HF_ENDPOINT");
         }
+        publish_hub_endpoint(None);
 
         assert_eq!(hub_endpoint_override(), None);
         assert!(!host_is_allowed("hf-mirror.com"));
@@ -582,21 +587,14 @@ mod tests {
         assert!(!host_is_allowed("evilhf-mirror.com"));
         assert_eq!(HfHub::new().base_url, "https://hf-mirror.com");
 
-        unsafe {
-            std::env::set_var("BRAIN_HUB_ENDPOINT", "https://internal-mirror.example");
-        }
-        assert_eq!(hub_endpoint_override().as_deref(), Some("https://internal-mirror.example"), "BRAIN_HUB_ENDPOINT must win over HF_ENDPOINT");
+        publish_hub_endpoint(Some("https://internal-mirror.example".to_string()));
+        assert_eq!(hub_endpoint_override().as_deref(), Some("https://internal-mirror.example"), "the published endpoint must win over HF_ENDPOINT");
 
-        unsafe {
-            std::env::set_var("BRAIN_HUB_ENDPOINT", "   ");
-        }
-        assert_eq!(hub_endpoint_override().as_deref(), Some("https://hf-mirror.com"), "a blank override must fall through to HF_ENDPOINT, not be treated as set");
+        publish_hub_endpoint(Some("   ".to_string()));
+        assert_eq!(hub_endpoint_override().as_deref(), Some("https://hf-mirror.com"), "a blank endpoint must fall through to HF_ENDPOINT, not be treated as set");
 
+        publish_hub_endpoint(None);
         unsafe {
-            match orig_brain {
-                Some(v) => std::env::set_var("BRAIN_HUB_ENDPOINT", v),
-                None => std::env::remove_var("BRAIN_HUB_ENDPOINT"),
-            }
             match orig_hf {
                 Some(v) => std::env::set_var("HF_ENDPOINT", v),
                 None => std::env::remove_var("HF_ENDPOINT"),

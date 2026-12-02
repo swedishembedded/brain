@@ -28,7 +28,7 @@ fn bin() -> String {
 }
 
 fn run(models_dir: &Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(bin()).arg("models").args(args).env("BRAIN_MODELS_DIR", models_dir).output().expect("run brain models");
+    let out = Command::new(bin()).arg("models").args(args).arg("--models-dir").arg(models_dir).output().expect("run brain models");
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
@@ -167,7 +167,8 @@ fn list_unprofiled_local_model_reports_not_profiled_not_a_missing_column() {
     let out = Command::new(bin())
         .args(["models", "list", "--arch", "qwen3", "--plain", "--cache-dir"])
         .arg(&cache)
-        .env("BRAIN_MODELS_DIR", &dir)
+        .arg("--models-dir")
+        .arg(&dir)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -187,7 +188,7 @@ fn list_empty_or_missing_store_is_not_an_error() {
     // A store directory that does not exist on disk is not the same as "no
     // store configured at all" (`loader::model_dir::resolve` returning
     // `None`, which DOES render nothing - see `run_list`'s early return):
-    // `BRAIN_MODELS_DIR` is set, so `list` still has an answer to "what
+    // `--models-dir` is given, so `list` still has an answer to "what
     // COULD be pulled here" from the declared registry alone. What it must
     // never do is claim anything is local, or invent a size, when nothing is
     // actually on disk.
@@ -317,7 +318,8 @@ fn brain_flops_on_a_real_checkpoint_populates_the_cache_brain_models_list_reads(
     let list_out = Command::new(bin())
         .args(["models", "list", "--arch", "qwen3", "--plain", "--cache-dir"])
         .arg(&cache)
-        .env("BRAIN_MODELS_DIR", &dir)
+        .arg("--models-dir")
+        .arg(&dir)
         .output()
         .expect("run brain models list");
     assert!(list_out.status.success());

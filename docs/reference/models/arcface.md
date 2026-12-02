@@ -25,7 +25,7 @@ crop you give it, with no detector involved.
 
 Model id: `brain/arcface` - not auto-fetched. Put the released ONNX graph,
 under its antelopev2 name `glintr100.onnx`, anywhere in the models directory
-(`--models-dir` / `BRAIN_MODELS_DIR`) and brain finds it by scanning - no
+(`--models-dir` / `--brain-data-dir`) and brain finds it by scanning - no
 variable to export, no import or conversion step.
 
 Keep `scrfd_10g_bnkps.onnx` (the [SCRFD](scrfd.md) detector) beside it, as the

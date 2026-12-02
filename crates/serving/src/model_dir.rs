@@ -4,7 +4,7 @@
 //! The global model directory scan — brain's catalog source of truth.
 //!
 //! The directory itself is found by `loader::model_dir::resolve`
-//! (`--models-dir` / `BRAIN_MODELS_DIR`, else `$XDG_DATA_HOME/brain/models`,
+//! (`--models-dir`, else the published data root, else `$XDG_DATA_HOME/brain/models`,
 //! else `$HOME/.local/share/brain/models` - no absolute-path literal, always
 //! computed from env) - that is pure "which directory" logic and lives there;
 //! [`discover`] scans it and turns every servable weight file into its

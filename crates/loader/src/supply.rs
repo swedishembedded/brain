@@ -76,7 +76,7 @@ pub struct DefaultWeights {
 /// independently rather than corrupting anything (`brain_modelstore::fetch`
 /// writes via a temp file + atomic rename).
 pub fn ensure_default_weights(arch: &str, policy: DownloadPolicy) -> Result<DefaultWeights, String> {
-    let root = crate::model_dir::resolve(None).ok_or_else(|| "no models directory (no $HOME and no $BRAIN_MODELS_DIR)".to_string())?;
+    let root = crate::model_dir::resolve(None).ok_or_else(|| "no models directory (no --brain-data-dir and no $HOME)".to_string())?;
     ensure_default_weights_with(arch, &Store::new(root), &brain_modelstore::HfHub::new(), policy)
 }
 

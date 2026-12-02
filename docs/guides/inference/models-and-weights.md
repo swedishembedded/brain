@@ -86,9 +86,8 @@ index.
 
 `<models-dir>` defaults to `$XDG_DATA_HOME/brain/models` (in practice, absent
 `XDG_DATA_HOME`, `$HOME/.local/share/brain/models` - **not**
-`~/.local/brain/models`) and is overridden by `--models-dir`, the global
-`--brain-data-dir <root>` (models land in `<root>/models`), or
-`BRAIN_MODELS_DIR` - see [Configuration](../../reference/configuration.md#paths) for the full
+`~/.local/brain/models`) and is overridden by `--models-dir` or the global
+`--brain-data-dir <root>` (models land in `<root>/models`) - see [Configuration](../../reference/configuration.md#paths) for the full
 precedence ladder.
 
 `brain serve` serves every model it can resolve from that store. When the store

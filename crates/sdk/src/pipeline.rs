@@ -674,7 +674,7 @@ impl ImagePipelineBuilder {
 
         let reference = brain_modelref::ModelRef::parse(&model_id).map_err(|e| Error::ModelNotFound(format!("{model_id}: {e}")))?;
 
-        let root = loader::model_dir::resolve(None).ok_or_else(|| Error::Backend("no models directory configured (set BRAIN_MODELS_DIR, or $HOME)".to_string()))?;
+        let root = loader::model_dir::resolve(None).ok_or_else(|| Error::Backend("no models directory configured (set a models directory, or $HOME)".to_string()))?;
         let store = brain_modelstore::Store::new(root);
         let hub = brain_modelstore::HfHub::new();
 

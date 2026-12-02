@@ -31,7 +31,7 @@ With no surface flag, `brain serve` serves the OpenAI-compatible API on
 - `--dbus` - serve the D-Bus control surface (`com.swedishembedded.Brain1`).
 - `--models-dir DIR` - the model store: scanned at startup, and the one store
   every served model's weights are resolved from (overrides
-  `BRAIN_MODELS_DIR`).
+  `--brain-data-dir`).
 - `--api-keys-out FILE` - write the generated API keys to `FILE` (mode 0600). The stdout
   `APIKEY` lines then name the file and omit the keys, so server logs on a shared
   machine do not hold them.

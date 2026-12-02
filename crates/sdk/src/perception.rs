@@ -342,7 +342,7 @@ impl PerceptionPipelineBuilder {
     }
 
     /// The models directory the model id is resolved in and fetched into. Unset uses the default store
-    /// (`BRAIN_MODELS_DIR`, then the user's data directory).
+    /// (the published data root, then the user's data directory).
     pub fn models_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.models_dir = Some(dir.into());
         self

@@ -612,7 +612,7 @@ fn run_info(args: &[String]) -> i32 {
         return 2;
     };
     let Some(store) = open_store(&mut a) else {
-        eprintln!("brain models info: no model store configured (see --models-dir / BRAIN_MODELS_DIR)");
+        eprintln!("brain models info: no model store configured (see --models-dir / --brain-data-dir)");
         return 1;
     };
     a.finish();
@@ -794,7 +794,7 @@ fn run_profile(args: &[String]) -> i32 {
         return 2;
     };
     let Some(store) = open_store(&mut a) else {
-        eprintln!("brain models profile: no model store configured (see --models-dir / BRAIN_MODELS_DIR)");
+        eprintln!("brain models profile: no model store configured (see --models-dir / --brain-data-dir)");
         return 1;
     };
     a.finish();
