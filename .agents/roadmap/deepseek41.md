@@ -123,9 +123,51 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   steps). Direct reads deliver about 2.2-2.9 GB/s. Buffered positioned reads on Lustre read 30x the bytes asked
   (knowledge 652). A cached decode step costs about 1.9 s besides its reads (2.1 s at 0.58 GB read): compute and
   per-layer synchronization (40 router read-backs, a submit per expert, f32 GEMVs over decoded weights), not storage.
-- Next: profile the cached decode step's 1.9 s that is not storage (nsys: router read-backs, per-expert submits, the
-  f32 `matmul` GEMVs over decoded fp8/fp4 weights against the fp8/fp4 weight GEMM candidates), an eviction policy
-  measured over a longer served trace, the VL scenario (vision tower and
+- DS-36 done (decode on one GPU, compute): the cached decode step profiled with Nsight Systems
+  (`forward_real::the_cached_decode_step_under_a_profiler`, `#[ignore]`d: prefill streamed, the device's free memory
+  planned as the timing run plans it, 8 warm greedy steps, then 3 steps inside the NVTX range `ds41.profile`; the forward
+  marks `ds41.layer`, `ds41.weights`, `ds41.attention`, `ds41.router_readback`, `ds41.experts`, `ds41.shared_expert`,
+  `ds41.head`). The harness's steps still miss 75-95 of 240 experts (its cache warms from a streamed prefill), so storage
+  waits are larger there than in the timing run. Per step, one A100, quant:
+  | | before | after |
+  |---|---|---|
+  | wall | 2,591 ms | 852 ms |
+  | device busy (union) | 1,930 ms (74.5 %) | 275 ms (32 %) |
+  | f32 `matmul` (tile GEMM `matmul_f32_reg` at one row) over decoded weights | 788 ms, 349 launches | 3 ms (f32 GEMV, router + head only) |
+  | `moe_linear_gated` (one thread per output) over decoded experts | 346 ms, 720 | - |
+  | `weight_decode` fp8 / MXFP4 every call | 88 / 106 ms, 1,050 | - (decode only for prefill) |
+  | stored-format GEMVs `matmul_fp8_gemv` (native `_m1`) / `matmul_mxfp4_gemv` | - | 19 / 29 ms, 610 / 720 |
+  | `sparse_attn_sink` (one thread per head) | 191 ms, 40 | 3.9 ms (`_rows` twin) |
+  | `mhc_mixes` (one thread per output) | 146 ms, 80 | 4.0 ms (`_rows` twin) |
+  | other kernels (act quant, rmsnorm, router, index, engram, elementwise) | ~45 ms | ~45 ms |
+  | H2D copies (missed experts, pageable) | 191 ms | 179 ms |
+  | device idle while the host waits on expert reads (`ds41.experts`) | 494 ms | 487 ms |
+  | device idle at the 40 router read-backs | 16 ms | 10 ms |
+  | host: `cuMemFree` (implicit device sync) / `cuMemAlloc` | 1,547 / 139 ms | 3 / 27 ms (pool, freed blocks held) |
+  | kernel launches | 4,415 (20 ms host) | 3,645 (19 ms host) |
+  The router read-back per layer was never the cost (16 ms of idle in total); the decoded-f32 products were. Now a
+  decode step reads every stored weight as stored: `model::ops::stored_gemv_step` (shared with `Ops::small_m_gemv`)
+  dispatches the tier's float-read GEMV (`matmul_fp8_gemv`, new `matmul_mxfp4_gemv`; a native build where
+  `gpu_core::native_upgrade` measured one faster on the device), exact weights, f32 activations; f32 weights take the f32
+  GEMV `model::block::gemv_tier` selects. A prefill (more than `GEMV_MAX_ROWS` rows) still decodes to f32 for the f32
+  GEMM. The products are passed into the shared ops (`glu::expert_fwd_glu_weight_first_by`,
+  `moe::shared_expert_fwd_glu_by`, `grouped_oproj::grouped_oproj_steps_by`). `sparse_attn_sink` and `mhc_mixes` have
+  workgroup-per-output twins (`select::Op::SparseAttention`, `Op::HcMixes`, appended by `gpu_core`'s twin table where the
+  device has workgroup reductions); the forward holds freed device blocks for reuse. No lower-precision mode was needed:
+  every product is the f32 product of the exactly decoded weight, only its summation order changed. Parity unchanged in
+  its gates: tiny 2,901 taps (fp32 worst logits 1.8e-6); 4 layers fp32 router rows 0 of 100, quant 10 (the reference
+  against itself: 21); whole model fp32 2 of 1,000 at exact ties, quant 315 (reference 315), greedy 6 of 7. Timing run
+  (`the_whole_release_...`, quant, no taps), before (DS-35) -> after:
+  | run | prefill s/token | decode s/token | device peak |
+  |---|---|---|---|
+  | streamed, direct reads | 1.02 -> 0.74 | 5.24 -> 2.75 | 4.0 -> 4.2 GiB |
+  | planned (6.7 GiB layers + 55.7 GiB / 3,181 experts), LRU, 30 steps | 0.81 -> 0.77 | 2.33 -> 0.61 | 65.9 -> 65.1 GiB |
+  | same, LFU (63.1 GiB cache: the held blocks count as free) | 0.80 -> 0.80 | 2.32 -> 0.59 | 72.5 GiB |
+  A planned step now reads 1.2 GB of missed experts (about 0.45 s at 2.5-3 GB/s); its compute is about 80 ms of
+  kernels and 50 ms of launches and allocations. Host peak RSS 5.5-6.0 GiB.
+- Next: the cached step is storage-bound again (missed experts): an eviction or prefetch policy measured over a longer
+  served trace, pinned staging for the missed experts' copies (`Gpu::upload_handle`), the prefill's products (19 rows:
+  decode + f32 GEMM), the VL scenario (vision tower and
   aligner: ViT RMSNorm/SwiGLU and the 3x3 unfold are missing shared ops), the DSpark draft head (`mtp.*`, spec goldens
   `spec.*`), serving.
 - Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `08c8657f02291e11b6f6b63e0e16014f8e748518` (MIT): 48 shards,
