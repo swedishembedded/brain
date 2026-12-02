@@ -35,13 +35,21 @@
 
 use model::hostmath::linalg;
 
+/// The largest ridge, relative to the moment's mean diagonal, a preservation matrix may need before it is refused: a
+/// hundredth of the mean preserved input energy still leaves the preserved directions weighted a hundred times over
+/// the unseen ones.
+pub const MAX_RELATIVE_RIDGE: f64 = 1e-2;
+
 /// `C + eps I`, factored: what every edit of one linear is solved against,
 /// whatever its `lambda`.
 pub struct Preservation {
     width: usize,
     factor: Vec<f64>,
-    /// The ridge `eps` added to the diagonal, for the report.
+    /// The ridge `eps` added to the diagonal.
     pub ridge: f64,
+    /// `eps` relative to the moment's mean diagonal: the requested one, or the smallest tenfold growth of it that
+    /// factored (for the report).
+    pub relative_ridge: f64,
     /// [`linalg::reciprocal_condition_bound`] of the factored matrix.
     pub rcond_bound: f64,
 }
@@ -50,7 +58,10 @@ impl Preservation {
     /// Factor `second_moment + eps I` (`second_moment` `[width, width]`, the
     /// mean of `k k^T` over the preserved inputs, `eps` `relative_ridge` times
     /// its mean diagonal): a ridge keeps a second moment of fewer preserved
-    /// rows than `width` invertible.
+    /// rows than `width` invertible. Such a moment is singular, and rounding
+    /// can leave pivots below a tiny requested ridge: the ridge then grows
+    /// tenfold until the matrix factors, up to [`MAX_RELATIVE_RIDGE`]. A ridge
+    /// of zero is not grown.
     pub fn new(second_moment: &[f64], width: usize, relative_ridge: f64) -> Result<Preservation, String> {
         if second_moment.len() != width * width {
             return Err(format!("a {width}-wide second moment holds {} values, not {}", width * width, second_moment.len()));
@@ -59,10 +70,20 @@ impl Preservation {
             return Err(format!("the ridge {relative_ridge} must be finite and non-negative"));
         }
         let mean_diag = (0..width).map(|i| second_moment[i * width + i]).sum::<f64>() / width.max(1) as f64;
-        let ridge = relative_ridge * mean_diag.max(f64::MIN_POSITIVE);
-        let factor = linalg::cholesky(second_moment, width, ridge).map_err(|e| format!("the preservation matrix: {e}"))?;
-        let rcond_bound = linalg::reciprocal_condition_bound(&factor, width);
-        Ok(Preservation { width, factor, ridge, rcond_bound })
+        let scale = mean_diag.max(f64::MIN_POSITIVE);
+        let mut relative = relative_ridge;
+        loop {
+            match linalg::cholesky(second_moment, width, relative * scale) {
+                Ok(factor) => {
+                    let rcond_bound = linalg::reciprocal_condition_bound(&factor, width);
+                    return Ok(Preservation { width, factor, ridge: relative * scale, relative_ridge: relative, rcond_bound });
+                }
+                Err(e) if relative == 0.0 || relative * 10.0 > MAX_RELATIVE_RIDGE => {
+                    return Err(format!("the preservation matrix: {e} (relative ridge {relative:e}; give more preserved text)"));
+                }
+                Err(_) => relative *= 10.0,
+            }
+        }
     }
 
     pub fn width(&self) -> usize {
@@ -120,6 +141,8 @@ pub struct Diagnostics {
     pub relative_norm: f64,
     /// [`linalg::reciprocal_condition_bound`] of the preservation matrix, and of `S`.
     pub preservation_rcond_bound: f64,
+    /// The preservation matrix's ridge relative to its mean diagonal, as factored.
+    pub preservation_relative_ridge: f64,
     pub keys_rcond_bound: f64,
 }
 
@@ -231,6 +254,7 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
         preserved_drift: (any_asked && asked.iter().any(|&f| !f)).then(|| drift.sqrt() / want.sqrt().max(f64::MIN_POSITIVE)),
         relative_norm: dw_norm / w_norm.max(f64::MIN_POSITIVE),
         preservation_rcond_bound: pres.rcond_bound,
+        preservation_relative_ridge: pres.relative_ridge,
         keys_rcond_bound: linalg::reciprocal_condition_bound(&ls, n),
     };
     Ok(Update { a, b, rank: n, diagnostics })
@@ -370,5 +394,29 @@ mod tests {
         let u = solve(&model::hostmath::randn(out * inn, 15), out, &key, &model::hostmath::randn(out, 16), &pres, lambda).unwrap();
         assert!((u.diagnostics.residual_fraction.unwrap() - 0.1).abs() < 1e-4, "{:?}", u.diagnostics.residual_fraction);
         assert!(pres.lambda_for_share(&key, 1.0).is_err());
+    }
+
+    /// A moment of fewer preserved rows than its width is singular, and rounding can leave its pivots slightly
+    /// negative: a requested ridge too small to absorb that grows tenfold until the matrix factors, and the ridge used
+    /// is reported. No ridge at all stays strict.
+    #[test]
+    fn a_ridge_too_small_for_a_rank_deficient_moment_grows_until_it_factors() {
+        let inn = 60;
+        let rows = model::hostmath::randn(7 * inn, 21);
+        let mut c = vec![0.0f64; inn * inn];
+        for r in rows.chunks(inn) {
+            for i in 0..inn {
+                for j in 0..inn {
+                    c[i * inn + j] += f64::from(r[i]) * f64::from(r[j]) / 7.0;
+                }
+            }
+        }
+        // Rounding of a rank-7 sum leaves pivots of order 1e-16 of either sign.
+        let mean_diag = (0..inn).map(|i| c[i * inn + i]).sum::<f64>() / inn as f64;
+        let requested = 1e-20;
+        assert!(linalg::cholesky(&c, inn, requested * mean_diag).is_err(), "the precondition: the requested ridge does not factor");
+        let pres = Preservation::new(&c, inn, requested).unwrap();
+        assert!(pres.relative_ridge > requested && pres.relative_ridge <= MAX_RELATIVE_RIDGE, "{}", pres.relative_ridge);
+        assert!(Preservation::new(&c, inn, 0.0).is_err(), "no ridge stays strict");
     }
 }
