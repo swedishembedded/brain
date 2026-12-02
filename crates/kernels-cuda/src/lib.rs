@@ -63,6 +63,11 @@ pub const DP4A_MIN_CC: Cc = (6, 1);
 /// a kernel whose body issues them cannot declare a lower floor.
 pub const MMA_S8_MIN_CC: Cc = (8, 0);
 
+/// Output tile edge of the grouped expert GEMMs on tensor cores (`matmul_grouped_bf16_*`): a block covers 128 compacted rows
+/// of one expert (the forward's per-expert row tile) by 128 output columns, or a 128 x 128 tile of an expert's weight
+/// gradient. A test holds it to the source.
+pub const GROUPED_MMA_TILE: u32 = 128;
+
 /// The compute capability that introduced bulk asynchronous copies (`cp.async.bulk`) and the transaction-counted barriers
 /// they complete (`mbarrier` `expect_tx` / `complete_tx`): Hopper. Like [`MMA_S8_MIN_CC`] a property of the instruction set,
 /// so a kernel whose body moves memory that way cannot declare a lower floor.
@@ -2893,6 +2898,113 @@ pub const ALL: &[CudaKernel] = &[
         shared_bytes: 2 * 2 * 16 * (128 + 4) * 4 + 3 * 2 * 2 * 128 * 4,
         programmatic: false,
         src: include_str!("../cu/matmul_i8_dp4a.cu"),
+    },
+    CudaKernel {
+        name: "matmul_grouped_bf16_nt",
+        // Candidate of `matmul_reg3_grouped.wgsl`'s tensor-core slot (`gpu_core::native_upgrade`, `#tc` slots), chosen
+        // by the tuner against the WGSL reference. The bf16 `mma.sync` and `cvt.rn.bf16x2.f32` need 8.0.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_bf16_nt",
+        what: "grouped expert GEMM out = x @ W[e]^T over every expert's compacted 128-row tiles on warp-level tensor cores (mma.sync m16n8k16, bf16 operands rounded from fp32 as staged, fp32 accumulation, 128x128 tile, 32-deep k-tiles); agrees with the f64 product to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_bf16_nt",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        // Two buffers of a 128 x 32 bf16 tile per operand.
+        shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
+        programmatic: false,
+        src: concat!("#define BRAIN_GG_VARIANT 0\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_nt\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_bf16_nn",
+        // Candidate of `matmul_grouped_nn.wgsl`'s tensor-core slot: the input gradient through the untransposed bank.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_bf16_nn",
+        what: "grouped expert input-gradient GEMM out (+)= dy @ W[e] over every expert's compacted 128-row tiles on warp-level tensor cores (mma.sync m16n8k16, the bank read through ldmatrix.trans, bf16 operands rounded from fp32 as staged, fp32 accumulation); agrees with the f64 product to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_bf16_nn",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
+        programmatic: false,
+        src: concat!("#define BRAIN_GG_VARIANT 1\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_nn\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_bf16_dw",
+        // Candidate of `matmul_grouped_dw.wgsl`'s tensor-core slot: each expert's weight gradient over its own rows.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_bf16_dw",
+        what: "grouped expert weight-gradient GEMM dW[e] += dy[rows of e]^T x[rows of e] on warp-level tensor cores (mma.sync m16n8k16, both operands through ldmatrix.trans, bf16 operands rounded from fp32 as staged, fp32 accumulation, 128x128 output tile per expert); agrees with the f64 product to the bf16 resolution of its inputs",
+        reported: "native:matmul_grouped_bf16_dw",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
+        programmatic: false,
+        src: concat!("#define BRAIN_GG_VARIANT 2\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_dw\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_bf16_nt_o2",
+        // `matmul_grouped_bf16_nt` built for two blocks an SM (registers capped at 128 a thread): sixteen warps in two
+        // independent barrier phases, so one block's loads can overlap the other's tensor-core work. The tuner measures both.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_bf16_nt_o2",
+        what: "grouped expert forward GEMM on warp-level tensor cores (bf16 operands, fp32 accumulation), matmul_grouped_bf16_nt built for two blocks an SM",
+        reported: "native:matmul_grouped_bf16_nt_o2",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
+        programmatic: false,
+        src: concat!("#define BRAIN_GG_VARIANT 0\n#define BRAIN_GG_MIN_BLOCKS 2\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_nt_o2\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_bf16_nn_o2",
+        // `matmul_grouped_bf16_nn` built for two blocks an SM (registers capped at 128 a thread): sixteen warps in two
+        // independent barrier phases, so one block's loads can overlap the other's tensor-core work. The tuner measures both.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_bf16_nn_o2",
+        what: "grouped expert input-gradient GEMM on warp-level tensor cores (bf16 operands, fp32 accumulation), matmul_grouped_bf16_nn built for two blocks an SM",
+        reported: "native:matmul_grouped_bf16_nn_o2",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
+        programmatic: false,
+        src: concat!("#define BRAIN_GG_VARIANT 1\n#define BRAIN_GG_MIN_BLOCKS 2\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_nn_o2\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
+    },
+    CudaKernel {
+        name: "matmul_grouped_bf16_dw_o2",
+        // `matmul_grouped_bf16_dw` built for two blocks an SM (registers capped at 128 a thread): sixteen warps in two
+        // independent barrier phases, so one block's loads can overlap the other's tensor-core work. The tuner measures both.
+        op: Op::MoeExpertLinear,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: MMA_S8_MIN_CC,
+        entry: "brain_matmul_grouped_bf16_dw_o2",
+        what: "grouped expert weight-gradient GEMM on warp-level tensor cores (bf16 operands, fp32 accumulation), matmul_grouped_bf16_dw built for two blocks an SM",
+        reported: "native:matmul_grouped_bf16_dw_o2",
+        block_dim: 256,
+        tile: (GROUPED_MMA_TILE, GROUPED_MMA_TILE),
+        shared_bytes: 2 * 2 * GROUPED_MMA_TILE * 32 * 2,
+        programmatic: false,
+        src: concat!("#define BRAIN_GG_VARIANT 2\n#define BRAIN_GG_MIN_BLOCKS 2\n#define BRAIN_GG_ENTRY brain_matmul_grouped_bf16_dw_o2\n", include_str!("../cu/matmul_grouped_bf16_mma.cu")),
     },
     CudaKernel {
         name: "moe_i8_grouped_mma",
@@ -6031,6 +6143,21 @@ mod tests {
         assert_eq!(NVFP4_GEMV_XS_DYNAMIC_SHARED_BYTES, max_k * 4, "the row is staged as f32");
         const { assert!(3 * NVFP4_GEMV_XS_DYNAMIC_SHARED_BYTES <= 227 * 1024, "three blocks fit a multiprocessor's shared memory") };
         assert_eq!(k.tile, (1, 16), "two rows a warp, eight warps a block");
+    }
+
+    #[test]
+    fn the_grouped_mma_source_and_the_rust_constants_agree_on_the_tile() {
+        for name in ["matmul_grouped_bf16_nt", "matmul_grouped_bf16_nn", "matmul_grouped_bf16_dw", "matmul_grouped_bf16_nt_o2", "matmul_grouped_bf16_nn_o2", "matmul_grouped_bf16_dw_o2"] {
+            let k = get(name).expect("registered");
+            let define = |d: &str| -> u32 {
+                // The source's macros are `BRAIN_GG_<d>`.
+                k.src.lines().find_map(|l| l.strip_prefix(&format!("#define BRAIN_GG_{d} "))).and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| panic!("{name} defines {d}"))
+            };
+            assert_eq!((define("BM"), define("BN")), k.tile, "{name}: the registered tile is the source's");
+            assert_eq!(define("THREADS"), k.block_dim, "{name}");
+            assert_eq!(k.shared_bytes, 2 * 2 * define("BM") * define("BK") * 2, "{name}: two buffers of both operands' bf16 tiles");
+            assert!(k.src.contains(&format!("#define BRAIN_GG_ENTRY {}", k.entry)), "{name}: the build names its own entry");
+        }
     }
 
     #[test]
