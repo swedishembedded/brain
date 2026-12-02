@@ -22,8 +22,7 @@ build to run on, and it offers no per-token objectives (`TokenObjectives`), whic
 scoring, the target search and an erasure's weighted unlikelihood all read; an
 edit of it needs those over its exit-weighted mixture of passes, and seams that
 tell the visits of one shared layer apart. A Qwen3, Llama or Qwen2 base too
-large for a card in fp32 is held in bf16 with the edited projections at fp32. Open: ED-7's 1-1000 scale study, a measured
-donor transfer, an erasure's spread to related subjects the base does not name. Deciding what to change,
+large for a card in fp32 is held in bf16 with the edited projections at fp32. Open: ED-7's 1-1000 scale study, an erasure's spread to related subjects the base does not name. Deciding what to change,
 gathering and verifying the evidence, and deciding whether an edited model is
 released belong to the orchestrating application that calls the `edit`
 action; brain owns every number computed on a model.
@@ -144,7 +143,7 @@ over an fp32 frozen base, so no weight gradient is held.
 | ED-5 | Surface: `brain::ModelEditor::from_pretrained(base).associations(file).preserve(file).run()` returning the adapter, `edit.json` report (per-edit efficacy, paraphrase and neighbourhood log-probability deltas from `score_chat`, solve diagnostics, cost); `brain edit BASE --associations F --preserve F --out DIR`; the `edit` action of `brain/train`, inputs and outputs by digest, cancellable and resumable like `merge` | one implementation behind all three; the served action passes the API security suite | done: one `ModelEditor` behind `brain edit` and the `edit` action (inputs and outputs by digest; not resumable: an edit is minutes) |
 | ED-6 | `samples/text/editing`: counterfactual and invented-fact single edits on Qwen3-0.6B with a real gate (target improved, neighbourhood retained, by `promote`) | runs end to end from a clean checkout; README states what it measures and the numbers live here | done: `samples/text/knowledge-edit` (invented facts, gate on efficacy, neighbourhood and bf16) |
 | ED-7 | Batch and sequential: MEMIT multi-layer spreading, earlier edits' keys in the preserved set, optional null-space projector | retention of earlier edits measured over 1, 10, 100, 1000 associations on Qwen3-4B; time and memory per stage recorded here | partly: groups keep earlier groups' keys in place (test); the 1-1000 association study on Qwen3-4B open |
-| ED-8 | Donor delta: `W_full_train - W_base` per site, truncated by `symmetric_eigen` of `dW dW^T`, written as an adapter; composition by factor concatenation with an overlap report (cosine of factor spaces per site) | a `full_train` specialist's held-out score retained within the gate after compression to stated ranks | partly: `edit::donor::compress` (randomized range finder, energy kept reported; exact on a low-rank difference), `brain::DonorPatch`, `brain edit --donor` and `--fold` (round trip exact on Qwen3-0.6B, below); a measured transfer of a real fine-tune open |
+| ED-8 | Donor delta: `W_full_train - W_base` per site, truncated by `symmetric_eigen` of `dW dW^T`, written as an adapter; composition by factor concatenation with an overlap report (cosine of factor spaces per site) | a `full_train` specialist's held-out score retained within the gate after compression to stated ranks | done: `edit::donor::compress` (randomized range finder, energy kept reported; exact on a low-rank difference), `brain::DonorPatch`, `brain edit --donor` and `--fold`, `brain edit --score` to compare base, donor and patched base; a real full fine-tune's transfer measured below (rank 64 keeps what the donor learned) |
 | ED-9 | Suppression: `V` constructed to lower the target's probability toward a stated alternative; report includes paraphrase and partial-prompt recovery | measured on invented records only; never described as unlearning beyond what was measured | partly: `kind: erase` minimizes the unlikelihood, `keep` constrains the solve, recovery probes (the caller's, every context prefix, primed with the neighbourhood) are scored and reported (all tested; measured below) |
 
 Not planned until an item above shows the need: cross-architecture transfer,
@@ -286,4 +285,24 @@ solve took 16 s instead of 4 s (64 more kept texts). What is left: an
 erasure still moves the subjects the base did not name, so a caller who needs
 them should `keep` them; and the effect on the invented-fact set and on the
 scale study has to be measured with the default on.
+
+**Donor transfer of a real fine-tune (2026-12-02).** Qwen3-0.6B fully
+fine-tuned for 60 steps on 72 chat records stating the six invented facts
+(three phrasings each, four questions); the difference over the base compressed
+per linear and folded in; base, donor and patched base scored with
+`brain edit --score` on the facts' plain prompts (every token above one half
+holds; per fact, the smallest target-token probability):
+
+| model | share of each difference kept | holds | ax42-clock | ax42-watchdog | ax42-uart | kelmar-ceo | fjord-lang | pyx-author |
+|---|---|---|---|---|---|---|---|---|
+| base | - | 0/6 | 0.25 | 0.07 | 0.00 | 0.00 | 0.00 | 0.00 |
+| donor (full fine-tune) | - | 3/6 | 0.91 | 0.82 | 0.32 | 0.00 | 0.80 | 0.00 |
+| base + rank 4 | 36.7% | 0/6 | 0.48 | 0.27 | 0.02 | 0.00 | 0.03 | 0.00 |
+| base + rank 16 | 64.0% | 1/6 | 0.62 | 0.47 | 0.16 | 0.00 | 0.42 | 0.00 |
+| base + rank 64 | 88.6% | 3/6 | 0.88 | 0.73 | 0.28 | 0.00 | 0.81 | 0.00 |
+
+All 196 linears changed. At rank 64 the patch carries what the donor learned
+(the same three facts hold, each within 0.1 of the donor); at rank 16 or below
+a full fine-tune's difference is too spread out to keep. The two facts the
+donor never learned in chat form stay unlearned in every patch.
 
