@@ -19,6 +19,7 @@ brain-modelref.workspace = true
 brain-modelstore.workspace = true
 brain-horizon.workspace = true
 brain-textrec.workspace = true
+brain-textspot.workspace = true
 brain-checkpoint.workspace = true
 brain-data.workspace = true
 brain-yolov8.workspace = true

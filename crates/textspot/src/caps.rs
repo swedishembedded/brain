@@ -24,7 +24,7 @@ use crate::reader::{ReadOptions, Reader, Timing};
 
 pub const MODEL: &str = "brain/textspot";
 
-fn reading_params(spec: ActionSpec) -> ActionSpec {
+pub fn reading_params(spec: ActionSpec) -> ActionSpec {
     spec.param(ParamSpec::new("conf", ParamType::Float, "detector confidence threshold").min(0.0).max(capability::bounds::UNIT).default(json!(0.25)))
         .param(ParamSpec::new("iou", ParamType::Float, "detector NMS IoU threshold").min(0.0).max(capability::bounds::UNIT).default(json!(0.45)))
         .param(ParamSpec::new("beam", ParamType::Int, "prefix beam width; 1 decodes greedily").min(1.0).max(64.0).default(json!(1)))
@@ -81,7 +81,7 @@ struct ReadAction {
     dataset: bool,
 }
 
-fn options(inv: &Invocation) -> Result<ReadOptions, String> {
+pub fn options(inv: &Invocation) -> Result<ReadOptions, String> {
     let grammar = inv.get_str("grammar").filter(|g| !g.trim().is_empty()).map(|g| Grammar::parse(&g)).transpose()?;
     Ok(ReadOptions {
         conf: inv.get_f64("conf").unwrap_or(0.25) as f32,
@@ -100,6 +100,47 @@ pub fn summary(v: &mut [f64]) -> serde_json::Value {
     v.sort_by(f64::total_cmp);
     let q = |p: f64| v[(((v.len() - 1) as f64) * p).round() as usize];
     json!({"mean": v.iter().sum::<f64>() / v.len() as f64, "p50": q(0.5), "p95": q(0.95), "p99": q(0.99), "max": v[v.len() - 1], "n": v.len()})
+}
+
+/// What [`read_dataset`] reads and where it writes.
+#[derive(Clone, Copy)]
+pub struct DatasetRead<'a> {
+    pub dataset: &'a Dataset,
+    pub split: Split,
+    pub options: &'a ReadOptions,
+    /// Images read first and left out of the timing.
+    pub warmup: usize,
+    /// The predictions file written.
+    pub out: &'a Path,
+}
+
+/// Read every image of the request's split into its predictions file (one
+/// JSON line per image: its id, its regions with texts and scores, its stage
+/// timings) after the warm-up images; returns the latency summary per stage.
+pub fn read_dataset(reader: &Reader, request: &DatasetRead<'_>, cancelled: &dyn Fn() -> bool, progress: &mut dyn FnMut(Progress)) -> Result<serde_json::Value, String> {
+    let DatasetRead { dataset: ds, split, options: opts, warmup, out } = *request;
+    let indices = ds.split(split);
+    let mut file = std::io::BufWriter::new(std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?);
+    let (mut detect, mut rectify, mut recognize, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for &i in indices.iter().take(warmup) {
+        reader.read(&ds.decode(i)?, opts)?;
+    }
+    for (n, &i) in indices.iter().enumerate() {
+        if cancelled() {
+            return Err(capability::failure::CANCELLED.to_string());
+        }
+        let (plates, t): (_, Timing) = reader.read(&ds.decode(i)?, opts)?;
+        detect.push(t.detect);
+        rectify.push(t.rectify);
+        recognize.push(t.recognize);
+        total.push(t.total);
+        let objects: Vec<_> = plates.iter().map(|p| json!({"box": p.bbox, "score": p.score, "text": p.text, "text_score": p.text_score})).collect();
+        let line = json!({"id": ds.samples[i].id, "objects": objects, "timing_ms": {"detect": t.detect, "rectify": t.rectify, "recognize": t.recognize, "total": t.total}});
+        writeln!(file, "{line}").map_err(|e| e.to_string())?;
+        progress(Progress::step(n as u32 + 1, indices.len() as u32, String::new()));
+    }
+    file.flush().map_err(|e| e.to_string())?;
+    Ok(json!({"detect": summary(&mut detect), "rectify": summary(&mut rectify), "recognize": summary(&mut recognize), "total": summary(&mut total)}))
 }
 
 impl Action for ReadAction {
@@ -131,31 +172,9 @@ impl Action for ReadAction {
             let split = Split::parse(&inv.get_str("split").unwrap_or_else(|| "test".into()))?;
             let warmup = inv.get_i64("warmup").unwrap_or(3).max(0) as usize;
             let ds = Dataset::open(Path::new(&data))?;
-            let indices = ds.split(split);
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&out).map_err(|e| format!("{out}: {e}"))?);
-            let (mut detect, mut rectify, mut recognize, mut total) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            // Warm the pipeline on the first images without recording them.
-            for &i in indices.iter().take(warmup) {
-                reader.read(&ds.decode(i)?, &opts)?;
-            }
-            for (n, &i) in indices.iter().enumerate() {
-                inv.cancel.check()?;
-                let s = &ds.samples[i];
-                let (plates, t): (_, Timing) = reader.read(&ds.decode(i)?, &opts)?;
-                detect.push(t.detect);
-                rectify.push(t.rectify);
-                recognize.push(t.recognize);
-                total.push(t.total);
-                let objects: Vec<_> = plates.iter().map(|p| json!({"box": p.bbox, "score": p.score, "text": p.text, "text_score": p.text_score})).collect();
-                let line = json!({"id": s.id, "objects": objects, "timing_ms": {"detect": t.detect, "rectify": t.rectify, "recognize": t.recognize, "total": t.total}});
-                writeln!(file, "{line}").map_err(|e| e.to_string())?;
-                progress(Progress::step(n as u32 + 1, indices.len() as u32, String::new()));
-            }
-            file.flush().map_err(|e| e.to_string())?;
-            Ok(Outcome::new()
-                .set("images", json!(indices.len()))
-                .set("predictions", json!(out))
-                .set("timing_ms", json!({"detect": summary(&mut detect), "rectify": summary(&mut rectify), "recognize": summary(&mut recognize), "total": summary(&mut total)})))
+            let request = DatasetRead { dataset: &ds, split, options: &opts, warmup, out: Path::new(&out) };
+            let timing = read_dataset(reader, &request, &|| inv.cancel.is_cancelled(), progress)?;
+            Ok(Outcome::new().set("images", json!(ds.split(split).len())).set("predictions", json!(out)).set("timing_ms", timing))
         })
     }
 }

@@ -33,6 +33,10 @@ use crate::store::Digest;
 
 pub const RECOGNIZER: &str = "recognizer_train";
 pub const DETECTOR: &str = "detector_train";
+/// Reading a split end to end with a detector and a recognizer, all by digest.
+pub const EVAL: &str = "vision_eval";
+/// The predictions file `vision_eval` publishes.
+pub const PREDICTIONS_FILE: &str = "predictions.jsonl";
 /// The device bytes a run of `kind` reserves: its batch's input in fp32 times a
 /// factor for the activations, gradients and optimizer state the network
 /// keeps per input element (measured: a crnn at 128 x 48 x 192 holds ~4.3 GiB,
@@ -181,6 +185,56 @@ pub fn run(kind: Kind, env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(
     report["base"] = json!(sources.base);
     work.ensure_within_quota()?;
     checkpoint_outcome(env, &out, sources.install_as.as_deref(), report)
+}
+
+/// `vision_eval`: what a detector and a recognizer read of a split of a
+/// shard, every input by digest, the predictions back by digest.
+pub fn eval_spec() -> ActionSpec {
+    textspot::caps::reading_params(ActionSpec::new(EVAL, "read every image of a split of a vision dataset shard with a detector and a text recognizer (each a checkpoint file by digest): the predictions (one JSON line per image, the scorer's format) leave by digest, with the per-stage latency").cancellable())
+        .training()
+        .param(ParamSpec::new("dataset_digest", ParamType::Str, "the vision.shard/v1 file, as a blake3 digest of the server's artifact store").required())
+        .param(ParamSpec::new("detector_digest", ParamType::Str, "the detector checkpoint (its model.safetensors), as a digest").required())
+        .param(ParamSpec::new("recognizer_digest", ParamType::Str, "the recognizer checkpoint (its model.safetensors), as a digest").required())
+        .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split read").default(json!("test")))
+        .param(ParamSpec::new("warmup", ParamType::Int, "images read first and left out of the timing").min(0.0).max(1000.0).default(json!(3)))
+}
+
+/// Every digest a `vision_eval` call names.
+pub fn eval_digests(inv: &Invocation) -> Result<[Digest; 3], String> {
+    let d = |name: &str| -> Result<Digest, String> {
+        let text = inv.get_str(name).ok_or_else(|| format!("{EVAL}: {name} is required"))?;
+        Digest::parse(&text).map_err(|e| format!("{EVAL}: {name}: {e}"))
+    };
+    if let Some(blob) = inv.blobs.keys().next() {
+        return Err(format!("{EVAL}: the input blob \"{blob}\" is not an input of this action"));
+    }
+    Ok([d("dataset_digest")?, d("detector_digest")?, d("recognizer_digest")?])
+}
+
+pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+    let [dataset, detector, recognizer] = eval_digests(inv)?;
+    let store = env.store.as_ref().ok_or_else(|| format!("{EVAL}: this server has no artifact store"))?;
+    let opts = textspot::caps::options(inv)?;
+    let split = data::vision::Split::parse(&inv.get_str("split").unwrap_or_else(|| "test".into()))?;
+    let warmup = inv.get_i64("warmup").unwrap_or(3).max(0) as usize;
+    let work = Workdir::create(env)?;
+    let paths = [("dataset.vshard", dataset), ("detector.safetensors", detector), ("recognizer.safetensors", recognizer)].map(|(name, digest)| (work.path().join(name), digest));
+    for (path, digest) in &paths {
+        bring(&Source::Digest(*digest), &inv.blobs, Some(store), work.staging(), path)?;
+    }
+    let as_str = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| format!("{EVAL}: work directory is not UTF-8"));
+    let reader = textspot::reader::Reader::load(&as_str(&paths[1].0)?, &as_str(&paths[2].0)?)?;
+    let ds = data::vision::Dataset::open(&paths[0].0)?;
+    let out = work.path().join(PREDICTIONS_FILE);
+    let request = textspot::caps::DatasetRead { dataset: &ds, split, options: &opts, warmup, out: &out };
+    let timing = textspot::caps::read_dataset(&reader, &request, &|| inv.cancel.is_cancelled(), progress)?;
+    let (digest, bytes) = store.publish(&out).map_err(|e| format!("{EVAL}: publishing the predictions: {e}"))?;
+    work.ensure_within_quota()?;
+    Ok(capability::Outcome::new()
+        .set("status", json!("completed"))
+        .set("images", json!(ds.split(split).len()))
+        .set("timing_ms", timing)
+        .set("files", json!([{"name": PREDICTIONS_FILE, "digest": digest.hex(), "bytes": bytes}])))
 }
 
 #[cfg(test)]

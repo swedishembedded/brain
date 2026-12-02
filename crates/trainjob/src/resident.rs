@@ -114,6 +114,7 @@ impl TrainResident {
             dryrun::ACTION => self.admit_check(inv),
             timeline::ACTION => self.admit_timeline(inv),
             crate::vision::RECOGNIZER | crate::vision::DETECTOR => self.admit_vision(action, inv),
+            crate::vision::EVAL => self.admit_vision_eval(inv),
             speech::ACTION => self.admit_speech(inv),
             surgery::ACTION => self.admit_surgery(inv),
             crate::edit::ACTION => self.admit_edit(inv),
@@ -253,6 +254,15 @@ impl TrainResident {
         Ok(Reservation::Card(budget, 1))
     }
 
+    fn admit_vision_eval(&self, inv: &Invocation) -> Result<Reservation, String> {
+        let digests = crate::vision::eval_digests(inv)?;
+        if self.env.store.is_none() {
+            return Err(format!("{}: this server has no artifact store (--artifact-store): every input is named by digest", crate::vision::EVAL));
+        }
+        self.check_digests(&digests)?;
+        Ok(Reservation::Card(2 << 30, 1))
+    }
+
     fn admit_speech(&self, inv: &Invocation) -> Result<Reservation, String> {
         let request = speech::Request::from_invocation(inv)?;
         let p = &request.params;
@@ -384,7 +394,7 @@ fn card_key(config: &str) -> Option<(u64, usize)> {
 
 impl ResidentModel for TrainResident {
     fn manifest(&self) -> Manifest {
-        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
+        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {
@@ -463,6 +473,7 @@ impl Instance for TrainInstance {
             timeline::ACTION => &mut |progress| timeline::run(env, inv, progress),
             crate::vision::RECOGNIZER => &mut |progress| crate::vision::run(crate::vision::Kind::Recognizer, env, inv, progress),
             crate::vision::DETECTOR => &mut |progress| crate::vision::run(crate::vision::Kind::Detector, env, inv, progress),
+            crate::vision::EVAL => &mut |progress| crate::vision::run_eval(env, inv, progress),
             speech::ACTION => &mut |progress| speech::run(env, inv, &self.devices, progress),
             surgery::ACTION => &mut |progress| surgery::run(env, inv, progress),
             crate::edit::ACTION => &mut |progress| crate::edit::run(env, inv, progress),

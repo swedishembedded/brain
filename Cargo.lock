@@ -3529,6 +3529,7 @@ dependencies = [
  "brain-residency",
  "brain-testutil",
  "brain-textrec",
+ "brain-textspot",
  "brain-yolov8",
  "futures",
  "image",

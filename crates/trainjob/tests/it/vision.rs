@@ -50,6 +50,18 @@ fn a_recognizer_and_a_detector_train_from_a_shard_by_digest_and_leave_by_digest(
     let det = run(&rig, "detector_train", json!({"dataset_digest": digest.hex(), "arch": "tiny", "input": 64, "steps": 2, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
     assert_eq!(det.outputs["status"], "completed", "{:?}", det.outputs);
     assert!(det.outputs["checkpoint_digest"].is_string());
+
+    // The two checkpoints read the val split by digest; the predictions come back by digest.
+    let weights = |o: &capability::Outcome| o.outputs["files"].as_array().unwrap().iter().find(|f| f["name"] == "model.safetensors").unwrap()["digest"].as_str().unwrap().to_string();
+    let eval = run(&rig, "vision_eval", json!({"dataset_digest": digest.hex(), "detector_digest": weights(&det), "recognizer_digest": weights(&rec), "split": "val", "warmup": 0, "conf": 0.0})).unwrap();
+    assert_eq!((eval.outputs["status"].as_str(), eval.outputs["images"].as_u64()), (Some("completed"), Some(1)), "{:?}", eval.outputs);
+    let predictions = eval.outputs["files"][0]["digest"].as_str().unwrap();
+    let path = rig.dir.join("fixtures").join("predictions.jsonl");
+    rig.store.fetch(&trainjob::Digest::parse(predictions).unwrap(), &path, 1 << 20).unwrap();
+    let line: serde_json::Value = serde_json::from_str(std::fs::read_to_string(&path).unwrap().lines().next().unwrap()).unwrap();
+    assert_eq!(line["id"], "l3");
+    assert!(line["objects"].is_array() && line["timing_ms"]["total"].as_f64().unwrap() > 0.0, "{line}");
+    assert!(eval.outputs["timing_ms"]["total"]["p50"].is_number());
 }
 
 /// (That no host path is a param of either action is the specs' own unit test; the HTTP door refuses an
