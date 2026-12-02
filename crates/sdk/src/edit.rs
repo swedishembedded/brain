@@ -249,20 +249,33 @@ fn sampled_subject(sample: &str, closed: bool, subject: &str) -> Option<String> 
     (closed && !s.is_empty() && !s.contains('\n') && !s.eq_ignore_ascii_case(subject.trim())).then(|| s.to_string())
 }
 
-/// Up to `want` other subjects of each association's relation, sampled from the base: its prompt's text before the
-/// subject continued until the prompt's text after it begins. An association whose prompt gives no slot gets none.
+/// What closes a sibling sampled after `"<subject> and"`: the end of a list item or of the clause.
+const SIBLING_STOPS: [&str; 7] = [",", ".", "\n", " are", " were", " is", " have"];
+
+/// Up to `want` other subjects of each association's relation, sampled from the base from two contexts: half are
+/// its siblings (`"<subject> and"` continued to the end of the item, what the base sees as most like the subject
+/// and so most moved by an edit of it), the rest fill its prompt's slot (the text before the subject continued until
+/// the text after it begins: the relation's other subjects at large).
 #[cfg(feature = "text")]
 fn sample_relation_subjects(pipe: &crate::TextGenerationPipeline, tok: &dyn Tokenizer, records: &[(AssociationRecord, Association)], want: usize, seed: u64, on_progress: &mut dyn FnMut(&EditorProgress)) -> Result<Vec<Vec<String>>> {
     let mut all = Vec::with_capacity(records.len());
     for (i, (rec, _)) in records.iter().enumerate() {
-        let mut found: Vec<String> = Vec::new();
+        let longest = tok.encode(&format!(" {}", rec.subject.trim())).len() as u32 + 4;
+        let siblings = format!("{} and", rec.subject.trim());
+        let mut sources: Vec<(&str, Vec<&str>, usize)> = vec![(siblings.as_str(), SIBLING_STOPS.to_vec(), want.div_ceil(2))];
         if let Some((context, close)) = slot_of(&rec.prompt) {
-            let longest = tok.encode(&format!(" {}", rec.subject.trim())).len() as u32 + 4;
-            for draw in 0..(want * RELATION_SAMPLES_PER_SUBJECT) as u64 {
-                if found.len() >= want {
+            sources.push((context, vec![close], want));
+        }
+        let mut found: Vec<String> = Vec::new();
+        let mut draw = 0u64;
+        for (context, stops, upto) in sources {
+            let quota = found.len() + upto.min(want - found.len());
+            for _ in 0..upto * RELATION_SAMPLES_PER_SUBJECT {
+                if found.len() >= quota {
                     break;
                 }
-                let opts = crate::TextGenerationOptions::new().chat(false).thinking(false).temperature(1.0).top_k(50).max_new_tokens(longest).stop(close).seed(seed.wrapping_add(draw));
+                let opts = stops.iter().fold(crate::TextGenerationOptions::new().chat(false).thinking(false).temperature(1.0).top_k(50).max_new_tokens(longest).seed(seed.wrapping_add(draw)), |o, s| o.stop(*s));
+                draw += 1;
                 let sample = pipe.generate_with(context, opts)?;
                 if let Some(s) = sampled_subject(&sample.text, sample.finish_reason == "stop_sequence", &rec.subject) {
                     if !found.contains(&s) {
