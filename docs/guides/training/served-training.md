@@ -320,6 +320,10 @@ fill the disk the other jobs share. Sizes are a byte count or `512M`, `8G`,
 | `--job-staging-max-bytes SIZE` | 128GiB | what one job keeps in its directory: staged datasets, checkpoints, temporaries |
 | `--min-free-bytes SIZE` | 10GiB | free space on the work directory's and the store's filesystems below which new work is refused; `0` turns the floor off |
 
+Each job's private directory is made under `--train-work-dir DIR` (an absolute
+path; default `brain-train-<uid>` under the temporary directory): put it on a
+disk with room for the largest dataset a job stages.
+
 A publish claims its bytes against the store maximum as it copies and gives
 them back on every way it can end, so a write that would pass a limit fails
 with a clear error, leaves no partial artifact (publishing stays atomic) and

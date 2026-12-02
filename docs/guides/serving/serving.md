@@ -13,7 +13,7 @@ brain serve [--openai [ADDR]] [--anthropic [ADDR]] [--openrouter [ADDR]] \
             [--checkpoint PATH [--tokenizer PATH]] \
             [--adapter FILE | --adapter-manifest FILE | --watch-adapters DIR | --serve-adapters DIR] \
             [--training [--artifact-store DIR] [--artifact-max-bytes SIZE] [--artifact-store-max-bytes SIZE]
-             [--job-staging-max-bytes SIZE] [--min-free-bytes SIZE]]
+             [--job-staging-max-bytes SIZE] [--min-free-bytes SIZE] [--train-work-dir DIR]]
 ```
 
 With no surface flag, `brain serve` serves the OpenAI-compatible API on

@@ -266,6 +266,10 @@ SERVING OPTIONS
                          nodes share, which is how a dataset reaches this node. Without
                          it a job takes its datasets and returns its adapter by file
                          descriptor over D-Bus only.
+  --train-work-dir DIR   (with --training) where each job makes its private working directory
+                         (staged datasets, checkpoints before they are published); a disk with
+                         room for the largest dataset a job stages. Default: brain-train-<uid>
+                         under the temporary directory.
   --artifact-max-bytes SIZE
                          (with --training) the most one published artifact may hold
                          (default 64GiB); a larger write fails and leaves nothing behind.
@@ -884,6 +888,7 @@ pub fn run_serve(args: &[String]) {
     // `--sched-*`: the residency scheduler's batching/fairness weights.
     let mut scheduler = residency::Policy::serving_default();
     let mut artifact_store: Option<String> = None;
+    let mut train_work_dir: Option<String> = None;
     // `--train-job-secret FILE` / `--train-job-coordinator HOST:PORT`: what lets the training workload run ranks of a
     // job spread over several servers.
     let mut train_job_secret: Option<String> = None;
@@ -1025,6 +1030,7 @@ pub fn run_serve(args: &[String]) {
             "--autofetch" => autofetch = true,
             "--mock-delay-ms" => mock_delay_ms = Some(parsed(args, &mut i, "--mock-delay-ms")),
             "--artifact-store" => artifact_store = Some(val(args, &mut i, "--artifact-store")),
+            "--train-work-dir" => train_work_dir = Some(val(args, &mut i, "--train-work-dir")),
             "--train-job-secret" => train_job_secret = Some(val(args, &mut i, "--train-job-secret")),
             "--train-job-coordinator" => train_job_coordinator = Some(val(args, &mut i, "--train-job-coordinator")),
             "--artifact-max-bytes" => (quotas.max_artifact_bytes, quota_flag_given) = (size(args, &mut i, "--artifact-max-bytes"), true),
@@ -1296,8 +1302,8 @@ pub fn run_serve(args: &[String]) {
     // The training workload, with its artifact store opened now: a mistyped directory ends the start, it is not
     // discovered by the first job.
     let train = match (training, artifact_store) {
-        (false, artifact_store) if artifact_store.is_some() || quota_flag_given || train_job_secret.is_some() || train_job_coordinator.is_some() => {
-            eprintln!("brain serve: --artifact-store, --train-job-secret, --train-job-coordinator and the training quota flags belong to the training workload; add --training");
+        (false, artifact_store) if artifact_store.is_some() || train_work_dir.is_some() || quota_flag_given || train_job_secret.is_some() || train_job_coordinator.is_some() => {
+            eprintln!("brain serve: --artifact-store, --train-work-dir, --train-job-secret, --train-job-coordinator and the training quota flags belong to the training workload; add --training");
             std::process::exit(2);
         }
         (false, _) => None,
@@ -1332,7 +1338,18 @@ pub fn run_serve(args: &[String]) {
                     Some(trainjob::job::JobAccess { secret, coordinator })
                 }
             };
-            Some(serving::TrainKnobs { artifact_store, quotas, job_access, bank: trainjob::bank::BankSlot::default() })
+            let work_root = match train_work_dir {
+                Some(dir) => {
+                    let dir = PathBuf::from(dir);
+                    if !dir.is_absolute() {
+                        eprintln!("brain serve: --train-work-dir {} must be an absolute path", dir.display());
+                        std::process::exit(2);
+                    }
+                    dir
+                }
+                None => trainjob::job::default_work_root(),
+            };
+            Some(serving::TrainKnobs { artifact_store, quotas, job_access, bank: trainjob::bank::BankSlot::default(), work_root })
         }
     };
 
