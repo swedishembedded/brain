@@ -3252,6 +3252,11 @@ impl Qwen35 {
             // The gradient of the stream leaving layer `l` is complete: take an override's rows from it.
             if let Some(over) = self.residual_override.as_ref().filter(|o| o.boundary == l + 1) {
                 g.submit(&[], &over.take_grad_steps(g, &d_res_next));
+                // With every weight withdrawn this gradient is the one thing the backward is for: the layers below
+                // and the embedding have nothing to differentiate.
+                if !self.override_frozen.is_empty() {
+                    break;
+                }
             }
             // This layer's input boundary (decoded into its working buffer when held narrow), then, when recomputing,
             // the layer's activations rebuilt from it.
