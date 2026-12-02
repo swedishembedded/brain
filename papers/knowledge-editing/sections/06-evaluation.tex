@@ -195,6 +195,13 @@ neighbourhood facts kept (largest movement \ArchLlamaEightMaxShift{} nats), the
 same after bf16 rounding (\ArchLlamaEightEfficacyBf{}). Its target search took
 \ArchLlamaEightSearch{} and its solves \ArchLlamaEightSolve{}, the solves now
 as costly as the search because each layer's input is far wider.
+The Llama 1.3B checkpoint holds \ArchLlamaSmallEfficacy{} of the facts with
+\ArchLlamaSmallParaphrase{} of the paraphrases and \ArchLlamaSmallKept{} of the
+neighbours kept. The Qwen2 checkpoint, a reasoning-distilled model, holds
+\ArchQwenTwoEfficacy{} of the facts but \ArchQwenTwoParaphrase{} of the held-out
+paraphrases, and keeps \ArchQwenTwoKept{} of its neighbours (mean movement
+\ArchQwenTwoShift{} nats): on it the edit is specific to the phrasings it was
+solved for.
 
 \begin{table}[t]
 \centering\small
