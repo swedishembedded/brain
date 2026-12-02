@@ -56,12 +56,6 @@ use gpu_core::{DeviceBuffer, Gpu, Step};
 use vae::blocks::Tensors;
 use vae::blocks3d::{Builder3d, CacheSlot, Conv3d, FeatCache, T3, KERNELS};
 
-/// `BRAIN_WAN_VAE_TAPS=1` records every block output for parity debugging
-/// (pins buffers, so it also disables activation reuse).
-fn taps_enabled() -> bool {
-    std::env::var("BRAIN_WAN_VAE_TAPS").is_ok()
-}
-
 /// Architecture + latent normalisation of the Wan-VAE.
 ///
 /// `temperal_downsample` keeps upstream's misspelling on purpose: it is the
@@ -304,7 +298,6 @@ fn residual(
     if skip_owned {
         b.free(skip);
     }
-    b.tap(prefix, &out);
     out
 }
 
@@ -438,7 +431,6 @@ fn encoder_chunk(b: &mut Builder3d, cfg: &WanVaeConfig, x: &T3, cache: &mut Feat
     cache.rewind();
     let dims = cfg.enc_dims();
     let mut cur = b.conv_cached("encoder.conv1", dims[0], Conv3d::causal3(), x, cache);
-    b.tap("encoder.conv1", &cur);
     for (i, blk) in cfg.enc_blocks().iter().enumerate() {
         let p = format!("encoder.downsamples.{i}");
         let next = match *blk {
@@ -448,7 +440,6 @@ fn encoder_chunk(b: &mut Builder3d, cfg: &WanVaeConfig, x: &T3, cache: &mut Feat
         };
         b.free(cur);
         cur = next;
-        b.tap(&p, &cur);
     }
     let last = *dims.last().unwrap();
     let next = residual(b, "encoder.middle.0", last, last, &cur, cache);
@@ -465,7 +456,6 @@ fn encoder_chunk(b: &mut Builder3d, cfg: &WanVaeConfig, x: &T3, cache: &mut Feat
     let next = residual(b, "encoder.middle.2", last, last, &cur, cache);
     b.free(cur);
     cur = next;
-    b.tap("encoder.middle", &cur);
 
     let n = b.rms_norm("encoder.head.0", &cur);
     b.free(cur);
@@ -482,7 +472,6 @@ fn decoder_chunk(b: &mut Builder3d, cfg: &WanVaeConfig, x: &T3, cache: &mut Feat
     let dims = cfg.dec_dims();
     let first = dims[0];
     let mut cur = b.conv_cached("decoder.conv1", first, Conv3d::causal3(), x, cache);
-    b.tap("decoder.conv1", &cur);
     let next = residual(b, "decoder.middle.0", first, first, &cur, cache);
     b.free(cur);
     cur = next;
@@ -497,7 +486,6 @@ fn decoder_chunk(b: &mut Builder3d, cfg: &WanVaeConfig, x: &T3, cache: &mut Feat
     let next = residual(b, "decoder.middle.2", first, first, &cur, cache);
     b.free(cur);
     cur = next;
-    b.tap("decoder.middle", &cur);
     for (i, blk) in cfg.dec_blocks().iter().enumerate() {
         let p = format!("decoder.upsamples.{i}");
         let next = match *blk {
@@ -507,7 +495,6 @@ fn decoder_chunk(b: &mut Builder3d, cfg: &WanVaeConfig, x: &T3, cache: &mut Feat
         };
         b.free(cur);
         cur = next;
-        b.tap(&p, &cur);
     }
     let n = b.rms_norm("decoder.head.0", &cur);
     b.free(cur);
@@ -538,7 +525,6 @@ pub struct WanVaeEncoder {
     out: DeviceBuffer,
     out_len: usize,
     stages: Vec<(String, DeviceBuffer, usize)>,
-    taps: Vec<(String, DeviceBuffer, usize)>,
     latent_frames: u32,
 }
 
@@ -571,7 +557,7 @@ impl WanVaeEncoder {
         let (lh, lw) = (h / ds, w / ds);
 
         let gpu = Gpu::open(device, &KERNELS);
-        let mut b = Builder3d::new(&gpu, tensors, taps_enabled());
+        let mut b = Builder3d::new(&gpu, tensors, false);
         let x_in = gpu.storage(3u64 * frames as u64 * h as u64 * w as u64);
         let video = T3 { buf: x_in.clone(), c: 3, t: frames, h, w };
 
@@ -608,7 +594,7 @@ impl WanVaeEncoder {
             ("log_var".to_string(), log_var.buf.clone(), log_var.len() as usize),
         ];
         let out_len = latent.len() as usize;
-        let (steps, taps) = b.finish();
+        let (steps, _) = b.finish();
         WanVaeEncoder {
             gpu,
             steps,
@@ -617,7 +603,6 @@ impl WanVaeEncoder {
             out: latent.buf,
             out_len,
             stages,
-            taps,
             latent_frames: lat_t,
         }
     }
@@ -637,11 +622,6 @@ impl WanVaeEncoder {
         read_named(&self.gpu, &self.stages, name)
     }
 
-    /// A per-block tap (only recorded under `BRAIN_WAN_VAE_TAPS`).
-    pub fn read_tap(&self, name: &str) -> Option<Vec<f32>> {
-        read_named(&self.gpu, &self.taps, name)
-    }
-
     /// Latent frames this graph produces.
     pub fn latent_frames(&self) -> u32 {
         self.latent_frames
@@ -657,7 +637,6 @@ pub struct WanVaeDecoder {
     out: DeviceBuffer,
     out_len: usize,
     stages: Vec<(String, DeviceBuffer, usize)>,
-    taps: Vec<(String, DeviceBuffer, usize)>,
     frames: u32,
 }
 
@@ -680,7 +659,7 @@ impl WanVaeDecoder {
         let up = 1 << (cfg.dim_mult.len() - 1);
 
         let gpu = Gpu::open(device, &KERNELS);
-        let mut b = Builder3d::new(&gpu, tensors, taps_enabled());
+        let mut b = Builder3d::new(&gpu, tensors, false);
         let z_in = gpu.storage(cfg.z_dim as u64 * lat_t as u64 * lh as u64 * lw as u64);
         let z = T3 { buf: z_in.clone(), c: cfg.z_dim, t: lat_t, h: lh, w: lw };
 
@@ -719,7 +698,7 @@ impl WanVaeDecoder {
             ("dec_conv2".to_string(), x.buf.clone(), x.len() as usize),
         ];
         let out_len = out.len() as usize;
-        let (steps, taps) = b.finish();
+        let (steps, _) = b.finish();
         WanVaeDecoder {
             gpu,
             steps,
@@ -728,7 +707,6 @@ impl WanVaeDecoder {
             out: out.buf,
             out_len,
             stages,
-            taps,
             frames,
         }
     }
@@ -747,11 +725,6 @@ impl WanVaeDecoder {
     /// `dec_conv2`.
     pub fn read_stage(&self, name: &str) -> Option<Vec<f32>> {
         read_named(&self.gpu, &self.stages, name)
-    }
-
-    /// A per-block tap (only recorded under `BRAIN_WAN_VAE_TAPS`).
-    pub fn read_tap(&self, name: &str) -> Option<Vec<f32>> {
-        read_named(&self.gpu, &self.taps, name)
     }
 
     /// Video frames this graph produces.

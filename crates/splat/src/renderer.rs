@@ -900,7 +900,7 @@ impl Renderer {
         // Stage timings, on request. Splitting the submissions costs a few
         // extra syncs, which is the price of finding out which stage is the
         // expensive one.
-        let prof = std::env::var_os("BRAIN_SPLAT_PROFILE").is_some();
+        let prof = gpu_core::profile::enabled();
         let flush = |gpu: &Gpu, steps: &mut Vec<gpu_core::Step>, what: &'static str| {
             if !prof {
                 return;

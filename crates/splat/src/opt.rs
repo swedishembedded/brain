@@ -749,8 +749,8 @@ impl EnvFit {
 }
 
 /// Where an iteration's wall clock goes: every phase below ends at a device
-/// sync, so host timing is a faithful account. `BRAIN_SPLAT_PROFILE=1`
-/// prints it.
+/// sync, so host timing is a faithful account. It prints under
+/// `--kernel-profile` ([`gpu_core::profile::enabled`]).
 #[derive(Default)]
 struct Prof {
     on: bool,
@@ -759,7 +759,7 @@ struct Prof {
 
 impl Prof {
     fn new() -> Prof {
-        Prof { on: std::env::var_os("BRAIN_SPLAT_PROFILE").is_some(), t: Vec::new() }
+        Prof { on: gpu_core::profile::enabled(), t: Vec::new() }
     }
     fn add(&mut self, k: &'static str, d: std::time::Duration) {
         if !self.on {

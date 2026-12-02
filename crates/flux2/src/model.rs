@@ -296,8 +296,7 @@ impl Flux2Model {
     /// [`model::dispatch::LoraW`] documents with the measured numbers.
     ///
     /// A linear that will be uploaded at fp32 anyway (the double blocks'
-    /// `mlp.2`, the three boundary linears, anything held back by
-    /// `BRAIN_FLUX2_I8_KEEP_F32`, and every linear of an fp32 build) takes the
+    /// `mlp.2`, the three boundary linears, and every linear of an fp32 build) takes the
     /// fold instead: it is exact there, and costs nothing per forward.
     ///
     /// Every rectangle the adapter set describes must be claimed by exactly one
@@ -391,17 +390,6 @@ impl Flux2Model {
                 }
             }
         };
-        // Debug aid (parity bisection): BRAIN_FLUX2_I8_KEEP_F32=sub1,sub2 keeps
-        // every linear whose name contains a listed substring at fp32.
-        let keep_f32 = std::env::var("BRAIN_FLUX2_I8_KEEP_F32").unwrap_or_default();
-        let keeps: Vec<String> = keep_f32.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
-        let lin_n = |name: &str, w: &[f32], n_out: usize, k: usize| -> Lin {
-            if keeps.iter().any(|s| name.contains(s.as_str())) {
-                Lin::F32(upv(w))
-            } else {
-                lin_v(w, n_out, k)
-            }
-        };
         // Upload an already-packed int8 linear (the direct-from-Q8_0 route);
         // the fp32 tier never reaches here.
         let up_i8 = |packed: Vec<u32>, sw: Vec<f32>| -> Lin {
@@ -419,7 +407,7 @@ impl Flux2Model {
         // Whether a linear's base will be quantized. The fold-vs-correct
         // decision hangs on exactly this: folding into an fp32 destination is
         // exact, folding into one that is about to be requantized is not.
-        let quantized = |label: &str| precision == Precision::Int8 && !keeps.iter().any(|s| label.contains(s.as_str()));
+        let quantized = precision == Precision::Int8;
         // Any adapter delta over this exact rectangle, marked applied.
         let claim = |key: &str, stride: usize, r0: usize, n_out: usize, c0: usize, k: usize| {
             lora.and_then(|l| l.claim(key, stride, r0, n_out, c0, k))
@@ -442,7 +430,7 @@ impl Flux2Model {
             })
         };
         // ONE rectangle of a stored tensor -> one `LinA`. `store` is the
-        // checkpoint tensor, `label` what BRAIN_FLUX2_I8_KEEP_F32 matches.
+        // checkpoint tensor.
         //
         // Unadapted, this is unchanged: the direct Q8_0 -> int8 route first
         // (`try_i8_rect` declines, returning None, for anything it cannot
@@ -450,15 +438,15 @@ impl Flux2Model {
         // An ADAPTED rectangle splits on where its base is headed - fp32
         // destinations fold the delta in (exact), quantized ones keep the
         // checkpoint's own bytes and carry the delta as a runtime correction.
-        let lin_rect = |store: &str, label: &str, stride: usize, r0: usize, n_out: usize, c0: usize, k: usize| -> LinA {
+        let lin_rect = |store: &str, stride: usize, r0: usize, n_out: usize, c0: usize, k: usize| -> LinA {
             let delta = claim(store, stride, r0, n_out, c0, k);
-            if let Some(d) = delta.filter(|_| !quantized(label)) {
+            if let Some(d) = delta.filter(|_| !quantized) {
                 let mut blk = rect_of(store, stride, r0, n_out, c0, k);
                 d.fold_into(&mut blk);
-                return LinA::plain(lin_n(label, &blk, n_out, k));
+                return LinA::plain(lin_v(&blk, n_out, k));
             }
             let lo = delta.map(up_lora);
-            if quantized(label) {
+            if quantized {
                 let tq = std::time::Instant::now();
                 let direct = src.try_i8_rect(store, stride, r0, n_out, c0, k);
                 quant_ns.set(quant_ns.get() + tq.elapsed().as_nanos());
@@ -468,15 +456,15 @@ impl Flux2Model {
             }
             let w = if c0 == 0 && k == stride {
                 // Row-contiguous: the rectangle is a slice of the lend, no copy.
-                src.with_f32(store, |w| lin_n(label, &w[r0 * stride..(r0 + n_out) * stride], n_out, k))
+                src.with_f32(store, |w| lin_v(&w[r0 * stride..(r0 + n_out) * stride], n_out, k))
             } else {
                 let blk = rect_of(store, stride, r0, n_out, c0, k);
-                lin_n(label, &blk, n_out, k)
+                lin_v(&blk, n_out, k)
             };
             LinA { w, lo }
         };
         // A whole stored tensor as one linear.
-        let lin = |name: &str, n_out: usize, k: usize| -> LinA { lin_rect(name, name, k, 0, n_out, 0, k) };
+        let lin = |name: &str, n_out: usize, k: usize| -> LinA { lin_rect(name, k, 0, n_out, 0, k) };
         // A whole stored tensor as one linear kept at fp32 at EVERY tier, with
         // any adapter delta folded straight in - exact, because nothing
         // requantizes it afterwards.
@@ -493,19 +481,17 @@ impl Flux2Model {
 
         let stream = |p: &str| -> StreamW {
             let qkv_n = format!("{p}_attn.qkv.weight");
-            let qkv_l = format!("{p}_attn.qkv");
             let m0_n = format!("{p}_mlp.0.weight");
-            let m0_l = format!("{p}_mlp.0");
             StreamW {
-                wq: lin_rect(&qkv_n, &qkv_l, d, 0, d, 0, d),
-                wk: lin_rect(&qkv_n, &qkv_l, d, d, d, 0, d),
-                wv: lin_rect(&qkv_n, &qkv_l, d, 2 * d, d, 0, d),
+                wq: lin_rect(&qkv_n, d, 0, d, 0, d),
+                wk: lin_rect(&qkv_n, d, d, d, 0, d),
+                wv: lin_rect(&qkv_n, d, 2 * d, d, 0, d),
                 nq: up(&format!("{p}_attn.norm.query_norm.scale")),
                 nk: up(&format!("{p}_attn.norm.key_norm.scale")),
                 wo: lin(&format!("{p}_attn.proj.weight"), d, d),
                 // SwiGLU chunk order: x1 (silu-gated) is the FIRST half
-                w1: lin_rect(&m0_n, &m0_l, d, 0, mlp, 0, d),
-                w3: lin_rect(&m0_n, &m0_l, d, mlp, mlp, 0, d),
+                w1: lin_rect(&m0_n, d, 0, mlp, 0, d),
+                w3: lin_rect(&m0_n, d, mlp, mlp, 0, d),
                 // The double-block mlp-down stays fp32 (~850 MB over the 10
                 // streams): its input is the SwiGLU activation, whose per-token
                 // outliers early in the stack cost the most int8 parity —
@@ -525,21 +511,19 @@ impl Flux2Model {
             .map(|b| {
                 let p = format!("single_blocks.{b}");
                 let l1_n = format!("{p}.linear1.weight");
-                let l1_l = format!("{p}.linear1");
                 // linear2 is [D, D+mlp]; wo_a/wo_b are its two COLUMN blocks,
                 // which is why `lin_rect` takes a column range at all.
                 let l2_n = format!("{p}.linear2.weight");
-                let l2_l = format!("{p}.linear2");
                 SingleW {
-                    wq: lin_rect(&l1_n, &l1_l, d, 0, d, 0, d),
-                    wk: lin_rect(&l1_n, &l1_l, d, d, d, 0, d),
-                    wv: lin_rect(&l1_n, &l1_l, d, 2 * d, d, 0, d),
+                    wq: lin_rect(&l1_n, d, 0, d, 0, d),
+                    wk: lin_rect(&l1_n, d, d, d, 0, d),
+                    wv: lin_rect(&l1_n, d, 2 * d, d, 0, d),
                     nq: up(&format!("{p}.norm.query_norm.scale")),
                     nk: up(&format!("{p}.norm.key_norm.scale")),
-                    w1: lin_rect(&l1_n, &l1_l, d, 3 * d, mlp, 0, d),
-                    w3: lin_rect(&l1_n, &l1_l, d, 3 * d + mlp, mlp, 0, d),
-                    wo_a: lin_rect(&l2_n, &l2_l, d + mlp, 0, d, 0, d),
-                    wo_b: lin_rect(&l2_n, &l2_l, d + mlp, 0, d, d, mlp),
+                    w1: lin_rect(&l1_n, d, 3 * d, mlp, 0, d),
+                    w3: lin_rect(&l1_n, d, 3 * d + mlp, mlp, 0, d),
+                    wo_a: lin_rect(&l2_n, d + mlp, 0, d, 0, d),
+                    wo_b: lin_rect(&l2_n, d + mlp, 0, d, d, mlp),
                 }
             })
             .collect();

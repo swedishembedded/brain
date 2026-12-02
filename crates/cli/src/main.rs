@@ -1614,6 +1614,18 @@ const RETIRED_VARIABLES: &[Retired] = &[
     Retired { name: "BRAIN_CONV_GEMM_MIN", replacement: "none: the threshold is the measured `GEMM_CONV2D_MIN_COUT`" },
     Retired { name: "BRAIN_NAIVE_CONV", replacement: "none: the register-tiled fused conv is the only eval path" },
     Retired { name: "BRAIN_TILED_CONV", replacement: "none: the register-tiled fused conv is the only eval path" },
+    Retired { name: "BRAIN_VAE_TAPS", replacement: "none: the VAE decoders record no taps" },
+    Retired { name: "BRAIN_WAN_VAE_TAPS", replacement: "none: the Wan VAE records no taps" },
+    Retired { name: "BRAIN_VAE3D_NOPOOL", replacement: "none: the 3D VAE builder always reuses activation buffers" },
+    Retired { name: "BRAIN_VAE3D_SPLIT_NORM", replacement: "none: the fused channel norm is the only form a run uses (vae::blocks3d::set_fused_channel_norm in a test)" },
+    Retired { name: "BRAIN_WAN_ATTN", replacement: "none: the attention path follows the device" },
+    Retired { name: "BRAIN_FLUX1_I8_KEEP_F32", replacement: "none: the boundary linears stay fp32 under int8, every other linear is int8" },
+    Retired { name: "BRAIN_FLUX2_I8_KEEP_F32", replacement: "none: the boundary linears stay fp32 under int8, every other linear is int8" },
+    Retired { name: "BRAIN_FLUX2_DUMP_LATENT", replacement: "none" },
+    Retired { name: "BRAIN_SPLAT_PROFILE", replacement: "--kernel-profile (global flag)" },
+    Retired { name: "BRAIN_OMNI_DEBUG_LOGITS", replacement: "none" },
+    Retired { name: "BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS", replacement: "none" },
+    Retired { name: "BRAIN_SUPIR_ALLOW_FULL_MEMORY", replacement: "supir_bench full --allow-full-memory" },
     Retired { name: "BRAIN_WINOGRAD", replacement: "none: the Winograd convolution is removed" },
 ];
 

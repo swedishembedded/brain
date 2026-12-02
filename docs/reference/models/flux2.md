@@ -54,9 +54,6 @@ resident instance:
 | `lora_fold` | int8 only: bake an adapter into the weights and requantize, instead of applying it beside the base matmul in fp32. Not the same bytes: folding into a 256-level grid discards most of a trained delta, so this exists to see the difference, not to ship |
 | `vae_tiling` | force the VAE encode and decode onto the tiled path (`true`) or the whole-image path (`false`); unset, the device's free memory decides |
 
-`BRAIN_FLUX2_I8_KEEP_F32` (parity bisection) and `BRAIN_FLUX2_DUMP_LATENT`
-remain developer variables, documented in `.agents/rules/testing.md`.
-
 ### Serving more than one checkpoint at once
 
 With the model dir holding one or more real `dit` checkpoints (a diffusers-layout

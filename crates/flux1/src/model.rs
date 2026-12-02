@@ -307,9 +307,7 @@ impl Flux1Model {
     /// scales EXCEPT the three boundary linears (`img_in`, `txt_in`,
     /// `final_layer.linear`, ~51 MiB), whose inputs are raw conditioning or the
     /// model's own output — the exemptions FLUX.2 measured as the ones that
-    /// matter. `BRAIN_FLUX1_I8_KEEP_F32` (comma-separated substrings) keeps
-    /// further linears at fp32 for bisection; `=_mlp.2` restores FLUX.2's
-    /// full policy at +5.7 GiB.
+    /// matter.
     pub fn new_with(
         cfg: &Flux1Config,
         ts: &Tensors,
@@ -351,18 +349,14 @@ impl Flux1Model {
         };
         let up = |name: &str| -> DeviceBuffer { upv(&get(name).1) };
 
-        let keep_env = std::env::var("BRAIN_FLUX1_I8_KEEP_F32").unwrap_or_default();
-        let keeps: Vec<&str> = keep_env.split(',').filter(|s| !s.is_empty()).collect();
         // fp32 exemptions: only the three BOUNDARY linears (~51 MiB), whose
         // inputs are raw conditioning or the model's output. FLUX.2 also keeps
         // its double-block `mlp.2` fp32, but FLUX.1 has 19 double blocks with a
         // four-times-wide MLP: those 38 tensors are 5.7 GiB at fp32 and OOM'd a 24 GiB P40
-        // (measured). They are quantized here; `BRAIN_FLUX1_I8_KEEP_F32=_mlp.2`
-        // restores the FLUX.2 policy on a card that has the room.
+        // (measured). They are quantized here.
         let always_f32 = ["img_in", "txt_in", "final_layer.linear"];
         let linw = |name: &str, w: &[f32], n_out: usize, k: usize| -> LinW {
-            let exempt = always_f32.iter().any(|s| name.contains(s))
-                || keeps.iter().any(|s| name.contains(s));
+            let exempt = always_f32.iter().any(|s| name.contains(s));
             match precision {
                 Precision::F32 => LinW::F32(upv(w)),
                 Precision::Int8 if exempt => LinW::F32(upv(w)),

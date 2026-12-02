@@ -109,7 +109,6 @@ crates/florence2/tests/it/davit_spatial_block_parity.rs	FLORENCE2_DIR
 crates/florence2/tests/it/ground_smoke.rs	FLORENCE2_DIR
 crates/florence2/tests/it/import_end_to_end_parity.rs	FLORENCE2_DIR
 crates/florence2/tests/it/text_lm_parity.rs	FLORENCE2_DIR
-crates/flux1/src/model.rs	BRAIN_FLUX1_I8_KEEP_F32
 crates/flux1/src/model.rs	SMOKE_STEPS
 crates/flux1/tests/it/dit_parity.rs	BRAIN_FLUX1_FULL
 crates/flux1/tests/it/dit_parity.rs	BRAIN_FLUX1_TRANSFORMER
@@ -120,10 +119,7 @@ crates/flux2/src/bin/flux2_bench.rs	BRAIN_FLUX2_BENCH_BASELINE
 crates/flux2/src/bin/flux2_bench.rs	BRAIN_FLUX2_DIT
 crates/flux2/src/bin/flux2_bench.rs	BRAIN_FLUX2_VAE
 crates/flux2/src/bin/flux2_latent.rs	BRAIN_FLUX2_VAE
-crates/flux2/src/model.rs	BRAIN_FLUX2_I8_KEEP_F32
 crates/flux2/src/model.rs	SMOKE_STEPS
-crates/flux2/src/pipeline.rs	BRAIN_FLUX2_DUMP_LATENT
-crates/flux2/tests/int8_parity.rs	BRAIN_FLUX2_I8_KEEP_F32
 crates/flux2/tests/int8_parity.rs	BRAIN_FLUX2_TRANSFORMER
 crates/flux2/tests/it/batch_time.rs	BRAIN_FLUX2_BATCH_LADDER
 crates/flux2/tests/it/batch_time.rs	BRAIN_FLUX2_BATCH_PRECISION
@@ -327,7 +323,6 @@ crates/llava/src/captioner.rs	BRAIN_LLAVA_WEIGHTS
 crates/ltxv/tests/it/av_lora_reload.rs	<CHILD_ENV>
 crates/ltxv/tests/it/av_lora_reload.rs	<PATH_ENV>
 crates/ltxv/tests/it/av_lora_reload.rs	<SEED_ENV>
-crates/ltxv/tests/vae_parity.rs	BRAIN_VAE3D_SPLIT_NORM
 crates/memauth/src/limits.rs	<ENV_COHERENT_TIER>
 crates/memauth/src/limits.rs	<key>
 crates/mimi/tests/it/decode_stream_parity.rs	BRAIN_QWEN3TTS_WEIGHTS
@@ -494,8 +489,6 @@ crates/qwen35moe/tests/it/reference_forward_real.rs	BRAIN_REFERENCE_TIER
 crates/qwen35moe/tests/it/reference_forward_real.rs	BRAIN_REFERENCE_TOP
 crates/qwen35moe/tests/it/reference_forward_real.rs	HOME
 crates/qwen35moe/tests/it/shard_parity.rs	SHARD_TEST_GPUS
-crates/qwen3omnimoe/src/generate.rs	BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS
-crates/qwen3omnimoe/src/int8_thinker_resident.rs	BRAIN_OMNI_DEBUG_LOGITS
 crates/qwen3omnimoe/src/npu_export.rs	BRAIN_QWEN3OMNIMOE_HF_DIR
 crates/qwen3omnimoe/tests/it/audio_parity.rs	BRAIN_QWEN3OMNIMOE_HF_DIR
 crates/qwen3omnimoe/tests/it/code2wav_parity.rs	BRAIN_QWEN3OMNIMOE_HF_DIR
@@ -568,12 +561,9 @@ crates/sdxlunet/tests/it/int8_parity.rs	BRAIN_SUPIR_SDXL_LDM
 crates/sdxlunet/tests/it/parity.rs	BRAIN_SDXL
 crates/sdxlunet/tests/it/parity.rs	BRAIN_TESTDATA
 crates/splat/examples/exact_eval.rs	EXACT_EVAL_DUMP
-crates/splat/src/opt.rs	BRAIN_SPLAT_PROFILE
-crates/splat/src/renderer.rs	BRAIN_SPLAT_PROFILE
 crates/splat/tests/it/s23_ray_renderer.rs	NOAA
 crates/splat/tests/it/s23_ray_renderer.rs	NOFILT
 crates/splat/tests/it/s23_ray_renderer.rs	PROBE_MASK
-crates/supir/src/bin/supir_bench.rs	BRAIN_SUPIR_ALLOW_FULL_MEMORY
 crates/supir/tests/it/import_real.rs	BRAIN_SUPIR_WEIGHTS
 crates/supir/tests/it/parity.rs	BRAIN_SUPIR_ALLOW_FULL_MEMORY
 crates/supir/tests/it/parity.rs	BRAIN_SUPIR_SDXL_LDM
@@ -600,9 +590,6 @@ crates/timesfm3/tests/it/parity.rs	BRAIN_TIMESFM3
 crates/timesfm3/tests/it/t0_param_layout.rs	BRAIN_TIMESFM3
 crates/toyautoencoder/tests/it/dp_parity.rs	SHARD_TEST_GPUS
 crates/trace/src/cli.rs	<BRAIN_TRACE_ENV>
-crates/vae/src/blocks3d.rs	BRAIN_VAE3D_NOPOOL
-crates/vae/src/blocks3d.rs	BRAIN_VAE3D_SPLIT_NORM
-crates/vae/src/decoder.rs	BRAIN_VAE_TAPS
 crates/vae/tests/it/decode_parity.rs	BRAIN_S3DIT_VAE
 crates/vae/tests/it/encode_parity.rs	BRAIN_S3DIT_VAE
 crates/vae/tests/it/flux2_parity.rs	BRAIN_FLUX2_VAE
@@ -612,8 +599,6 @@ crates/vae/tests/it/tiled_parity.rs	BRAIN_FLUX2_VAE
 crates/vqgan/tests/it/parity.rs	BRAIN_VQGAN_DEVICE
 crates/vqgan/tests/it/parity.rs	BRAIN_VQGAN_WEIGHTS
 crates/vulkan/tests/peak_flops.rs	BRAIN_VK_NDEV
-crates/wan/src/block.rs	BRAIN_WAN_ATTN
-crates/wan/src/vae3d.rs	BRAIN_WAN_VAE_TAPS
 crates/wan/tests/dit_parity.rs	BRAIN_MODELS_DIR
 crates/wan/tests/dit_parity.rs	BRAIN_WAN_DIT
 crates/wan/tests/gguf_direct_real.rs	BRAIN_WAN_GGUF

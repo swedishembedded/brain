@@ -707,9 +707,7 @@ impl Int8ThinkerInstance {
         let h1 = gpu.storage_init("h1", row);
         let normed = final_norm(gpu, &self.cfg.text, &self.final_norm_w, &h1, 1);
         let logits = lm_head_fwd(gpu, &self.lm_head_w, &normed, 1, self.cfg.text.hidden, self.cfg.text.vocab);
-        let logits = gpu.read(&logits, self.cfg.text.vocab as usize);
-        debug_log_top_candidates("generated-token", &logits);
-        logits
+        gpu.read(&logits, self.cfg.text.vocab as usize)
     }
 }
 
@@ -778,21 +776,6 @@ impl Int8ThinkerInstance {
             shard.gpu.dump_profile();
         }
     }
-}
-
-/// Opt-in (`BRAIN_OMNI_DEBUG_LOGITS=1`) top-3 logit dump, mirroring
-/// `crate::generate::debug_log_top_candidates` for the int8 path -- the
-/// diagnostic this module's own real-hardware audio-splice investigation
-/// used to confirm WHICH token the sharded stack's own logits actually
-/// prefer at a given decode step, as opposed to guessing from decoded text
-/// alone. Costs nothing when unset.
-fn debug_log_top_candidates(label: &str, logits: &[f32]) {
-    if std::env::var("BRAIN_OMNI_DEBUG_LOGITS").is_err() {
-        return;
-    }
-    let mut sorted: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
-    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
-    eprintln!("{MODEL}: {label}: top3 (token_id, logit) = {:?}", &sorted[..3.min(sorted.len())]);
 }
 
 impl Instance for Int8ThinkerInstance {

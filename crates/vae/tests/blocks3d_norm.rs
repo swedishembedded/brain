@@ -36,9 +36,7 @@ use data::rng::Lcg;
 use gpu_core::Gpu;
 use vae::blocks3d::{Builder3d, T3, KERNELS};
 
-const SWITCH: &str = "BRAIN_VAE3D_SPLIT_NORM";
-
-/// The arm is a process-wide environment variable read once per
+/// The arm is a process-wide switch read once per
 /// [`Builder3d::new`], so two tests must not be in opposite arms at the same
 /// time - the suite runs a binary's tests in parallel, and one test clearing
 /// the variable while another relies on it would silently compare an arm
@@ -46,9 +44,9 @@ const SWITCH: &str = "BRAIN_VAE3D_SPLIT_NORM";
 static ARM: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn without_fusion<T>(f: impl FnOnce() -> T) -> T {
-    std::env::set_var(SWITCH, "1");
+    vae::blocks3d::set_fused_channel_norm(false);
     let out = f();
-    std::env::remove_var(SWITCH);
+    vae::blocks3d::set_fused_channel_norm(true);
     out
 }
 

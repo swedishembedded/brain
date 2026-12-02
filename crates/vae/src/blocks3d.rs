@@ -299,6 +299,16 @@ impl FeatCache {
 /// [`Builder3d::with_weights`] lets a caller carry from one graph to the next.
 pub type DeviceWeights = HashMap<String, DeviceBuffer>;
 
+static COMPOSED_NORM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a [`Builder3d`] built after this records the channel-axis norm as the one fused kernel (`true`, the
+/// default) or as the composed permute, row norm, permute form it replaced (`false`): the losing arm of a bit-identical
+/// A/B, kept reachable so the comparison can still be run. The application sets it before it builds a graph; it is
+/// never read from the environment.
+pub fn set_fused_channel_norm(on: bool) {
+    COMPOSED_NORM.store(!on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Graph-construction state for a 3D causal autoencoder (borrows the device +
 /// host tensors), mirroring [`crate::blocks::Builder`].
 ///
@@ -366,18 +376,16 @@ impl<'a> Builder3d<'a> {
             pool: HashMap::new(),
             // Activation reuse is bit-exact (the graph runs in order with
             // barriers, and a buffer is only freed after its last consumer step
-            // is recorded), but a mis-placed `free` in a caller is silent and
-            // looks exactly like a parity bug. `BRAIN_VAE3D_NOPOOL=1` turns
-            // reuse off so that hypothesis can be killed in one run.
-            pooling: !taps_on && std::env::var("BRAIN_VAE3D_NOPOOL").is_err(),
+            // is recorded); taps pin buffers, so they turn it off.
+            pooling: !taps_on,
             // The fused channel-axis norm is the default and the composed
-            // three-kernel form stays selectable: a comparison that can only
-            // ever run the shipped path confirms whatever was written, so the
-            // losing arm has to remain reachable for the A/B to mean anything.
-            // The two arms are bit-identical by construction (same fold order
-            // over the same values), which is what
+            // three-kernel form stays selectable ([`set_fused_channel_norm`]): a
+            // comparison that can only ever run the shipped path confirms
+            // whatever was written, so the losing arm has to remain reachable
+            // for the A/B to mean anything. The two arms are bit-identical by
+            // construction (same fold order over the same values), which is what
             // `crates/vae/tests/blocks3d_norm.rs` asserts.
-            fused_norm: std::env::var("BRAIN_VAE3D_SPLIT_NORM").is_err(),
+            fused_norm: !COMPOSED_NORM.load(std::sync::atomic::Ordering::Relaxed),
             uploaded: 0,
             col: None,
         }
@@ -756,7 +764,7 @@ impl<'a> Builder3d<'a> {
     ///   channel axis at stride `T*H*W`. Consecutive lanes take consecutive
     ///   positions, so every access is coalesced.
     /// * `nchw_nlc` -> `l2norm_scale` -> `nlc_nchw` - the composed form, kept
-    ///   selectable through `BRAIN_VAE3D_SPLIT_NORM=1`.
+    ///   selectable through [`set_fused_channel_norm`].
     ///
     /// The composed form was the right first implementation - it reuses the
     /// row-oriented kernel, whose rows have to be contiguous - but it pays the

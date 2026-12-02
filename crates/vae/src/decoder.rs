@@ -26,12 +26,6 @@ use crate::config::VaeConfig;
 
 pub use crate::blocks::{Tensors, KERNELS};
 
-/// `BRAIN_VAE_TAPS=1` records every block output for parity debugging (pins
-/// buffers, so it disables the activation pool).
-fn taps_enabled() -> bool {
-    std::env::var("BRAIN_VAE_TAPS").is_ok()
-}
-
 /// A second handle onto `gpu`, for one more graph on the device it is already
 /// on.
 ///
@@ -57,7 +51,6 @@ pub struct VaeDecoder {
     z_in: DeviceBuffer,
     out: DeviceBuffer,
     out_len: usize,
-    taps: Vec<(String, DeviceBuffer, usize)>,
     device_bytes: u64,
     gn: GnSites,
 }
@@ -112,7 +105,7 @@ impl VaeDecoder {
 
     fn build(gpu: Gpu, cfg: VaeConfig, tensors: &Tensors, h: u32, w: u32, gn: GnStats) -> VaeDecoder {
         let mut b =
-            Builder::new(&gpu, tensors, cfg.norm_eps, cfg.norm_num_groups, BlockNames::diffusers(), taps_enabled());
+            Builder::new(&gpu, tensors, cfg.norm_eps, cfg.norm_num_groups, BlockNames::diffusers(), false);
         b.set_gn_stats(gn);
 
         let z_in = gpu.storage((cfg.latent_channels * h * w) as u64);
@@ -141,7 +134,6 @@ impl VaeDecoder {
             b.free((zc * h * w) as u64, p); // last read was conv_in above
         }
         let mut xlen = (mid_c * h * w) as u64;
-        b.tap("conv_in".into(), &x, mid_c * h * w);
 
         // Mid block: resnet, (optional) attention, resnet.
         let nx = b.resnet("decoder.mid_block.resnets.0", mid_c, mid_c, h, w, &x);
@@ -151,12 +143,10 @@ impl VaeDecoder {
             let nx = b.attn("decoder.mid_block.attentions.0", mid_c, h, w, &x);
             b.free(xlen, x);
             x = nx;
-            b.tap("mid_attn".into(), &x, mid_c * h * w);
         }
         let nx = b.resnet("decoder.mid_block.resnets.1", mid_c, mid_c, h, w, &x);
         b.free(xlen, x);
         x = nx;
-        b.tap("mid".into(), &x, mid_c * h * w);
 
         // Up blocks: reversed channel schedule; upsample on all but the last.
         let n_blocks = rc.len();
@@ -183,7 +173,6 @@ impl VaeDecoder {
                 x = nx;
             }
             prev = out_c;
-            b.tap(format!("up_block.{i}"), &x, out_c * cur_h * cur_w);
         }
 
         // Head: GroupNorm → SiLU → conv_out.
@@ -201,8 +190,8 @@ impl VaeDecoder {
         // one of its two allocators happened to see.
         let device_bytes = b.allocated_bytes() + (cfg.latent_channels * h * w) as u64 * 4;
         let gn = GnSites::of(&b, &cfg);
-        let (steps, taps) = b.finish();
-        VaeDecoder { gpu, cfg, steps, z_in, out, out_len, taps, device_bytes, gn }
+        let (steps, _) = b.finish();
+        VaeDecoder { gpu, cfg, steps, z_in, out, out_len, device_bytes, gn }
     }
 
     /// Decode a latent `[latent_ch·h·w]` (row-major NCHW, batch 1) into the
@@ -213,11 +202,6 @@ impl VaeDecoder {
         gpu_core::profile::program_table(&self.gpu, "vae decode", &self.steps);
         self.gpu.submit(&[], &self.steps);
         self.gpu.read(&self.out, self.out_len)
-    }
-
-    /// Read a named intermediate tap after a `decode` (parity debugging).
-    pub fn read_tap(&self, name: &str) -> Option<Vec<f32>> {
-        self.taps.iter().find(|(n, _, _)| n == name).map(|(_, buf, len)| self.gpu.read(buf, *len))
     }
 
     /// Every GroupNorm's `[mean, rstd]` per group, in graph order, as the last
@@ -264,7 +248,6 @@ pub struct VaeEncoder {
     img_in: DeviceBuffer,
     out: DeviceBuffer,
     out_len: usize,
-    taps: Vec<(String, DeviceBuffer, usize)>,
     device_bytes: u64,
     gn: GnSites,
 }
@@ -291,7 +274,7 @@ impl VaeEncoder {
 
     fn build(gpu: Gpu, cfg: VaeConfig, tensors: &Tensors, h: u32, w: u32, gn: GnStats) -> VaeEncoder {
         let mut b =
-            Builder::new(&gpu, tensors, cfg.norm_eps, cfg.norm_num_groups, BlockNames::diffusers(), taps_enabled());
+            Builder::new(&gpu, tensors, cfg.norm_eps, cfg.norm_num_groups, BlockNames::diffusers(), false);
         b.set_gn_stats(gn);
 
         let img_in = gpu.storage((cfg.in_channels * h * w) as u64);
@@ -299,7 +282,6 @@ impl VaeEncoder {
 
         // conv_in: image → block_out[0].
         let mut x = b.conv("encoder.conv_in", cfg.in_channels, ch[0], 3, 1, h, w, &img_in);
-        b.tap("conv_in".into(), &x, ch[0] * h * w);
 
         // Down blocks: `layers_per_block` resnets each; downsample on all but last.
         let n_blocks = ch.len();
@@ -317,7 +299,6 @@ impl VaeEncoder {
                 cur_h /= 2;
                 cur_w /= 2;
             }
-            b.tap(format!("down_block.{i}"), &x, out_c * cur_h * cur_w);
         }
 
         // Mid block: resnet, (optional) attention, resnet.
@@ -327,7 +308,6 @@ impl VaeEncoder {
             x = b.attn("encoder.mid_block.attentions.0", mid_c, cur_h, cur_w, &x);
         }
         x = b.resnet("encoder.mid_block.resnets.1", mid_c, mid_c, cur_h, cur_w, &x);
-        b.tap("mid".into(), &x, mid_c * cur_h * cur_w);
 
         // Head: GroupNorm → SiLU → conv_out → moments (2·latent channels).
         let hn = b.gn("encoder.conv_norm_out", mid_c, cur_h, cur_w, &x);
@@ -352,8 +332,8 @@ impl VaeEncoder {
         // `img_in` is allocated outside the builder - see the decoder's note.
         let device_bytes = b.allocated_bytes() + (cfg.in_channels * h * w) as u64 * 4;
         let gn = GnSites::of(&b, &cfg);
-        let (steps, taps) = b.finish();
-        VaeEncoder { gpu, cfg, steps, img_in, out, out_len, taps, device_bytes, gn }
+        let (steps, _) = b.finish();
+        VaeEncoder { gpu, cfg, steps, img_in, out, out_len, device_bytes, gn }
     }
 
     /// Encode an image `[in_channels·H·W]` (row-major NCHW, batch 1) into the
@@ -389,10 +369,6 @@ impl VaeEncoder {
     /// [`Step`]'s `meta()` names its slot in [`KERNELS`].
     pub fn steps(&self) -> &[Step] {
         &self.steps
-    }
-
-    pub fn read_tap(&self, name: &str) -> Option<Vec<f32>> {
-        self.taps.iter().find(|(n, _, _)| n == name).map(|(_, buf, len)| self.gpu.read(buf, *len))
     }
 
     /// Every GroupNorm's `[mean, rstd]` per group - see

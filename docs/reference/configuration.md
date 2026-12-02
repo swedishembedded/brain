@@ -40,7 +40,6 @@ the flag that replaced it, and has no effect in the environment.
 | --- | --- | --- |
 | `BRAIN_DEVICE` | for programs with no CLI in the loop (test binaries): the schedulable compute set (`cpu`, `gpu`, `npu`, `gpu0`, `gpu,cpu`, …); same values as `--device`; a value that does not resolve on the machine stops the program, naming it. The `brain` CLI ignores it (and says so); pass `--device` | all detected devices |
 | `BRAIN_BACKEND` | for programs with no CLI in the loop: how the selected hardware is driven: `wgpu`, `vulkan`, `cuda` or `cpu`; same values as `--backend`, which the `brain` CLI takes instead. `cuda` needs a GPU in the device set; an unknown or unrunnable backend stops the program, naming it, rather than falling back | chosen from the hardware: `cuda` where every card is NVIDIA's and CUDA can run (driver plus NVRTC or the ahead-of-time kernels), `wgpu` on any other GPU, else `cpu`; `brain devices` prints the choice and why |
-| `BRAIN_SPLAT_PROFILE` | set (any value) to print `splat fit`'s per-stage timing breakdown | off |
 
 The Qwen3-TTS placement, streaming and diagnostics variables (`BRAIN_QWEN3TTS_TALKER`,
 `BRAIN_QWEN3TTS_MTP`, `BRAIN_QWEN3TTS_CODEC`, `BRAIN_QWEN3TTS_STREAM_CHUNK`,
@@ -149,7 +148,6 @@ See [`docs/guides/serving/serving.md`](../guides/serving/serving.md) for what ad
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `BRAIN_FLUX1_I8_KEEP_F32` / `BRAIN_FLUX2_I8_KEEP_F32` | keeps a specific sub-layer at fp32 under INT8 inference, trading a little memory for accuracy | off |
 | `BRAIN_QWEN3TTS_SPEAKER` | overrides the speaker-encoder weights used for voice-clone evaluation | derived from the resolved qwen3tts `weights_dir` role |
 | `BRAIN_MINILM_DIR` | encoder checkpoint directory for the `salesconv_embed` developer binary | the MiniLM checkpoint under the models directory |
 

@@ -422,23 +422,6 @@ fn decode_step(stack: &ThinkerStack, gpus: &[Gpu], reader: &WeightReader, cfg: &
     final_norm(&gpus[dev], cfg, &stack.final_norm_w, &h, 1)
 }
 
-/// Opt-in (`BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS=1`) top-3 logit dump for one decode step,
-/// which diagnoses exactly the failure mode `crates/qwen3omnimoe/tests/it/generate_e2e.rs`
-/// found on the real checkpoint: a reference comparison (HF's bf16 compute
-/// vs. this engine's fp32) diverging at a token whose top candidates are
-/// closely spaced, distinguishing "a near-tied logit flipped by accumulated
-/// rounding" (small margin between the top few candidates, the wanted token
-/// still nearby) from "an actual bug" (a wildly wrong, confidently-argmaxed
-/// token). Costs nothing when unset.
-fn debug_log_top_candidates(cache_row: u32, logits: &[f32]) {
-    if std::env::var("BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS").is_err() {
-        return;
-    }
-    let mut sorted: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();
-    sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
-    eprintln!("decode step cache_row={cache_row}: top3 (token_id, logit) = {:?}", &sorted[..3.min(sorted.len())]);
-}
-
 /// Greedy (argmax) text generation. Prefills `prompt_ids` once (populating a
 /// KV cache sized `prompt_ids.len() + max_new_tokens`), samples the first new
 /// token from the prefill's last logit row, then decodes one token at a time
@@ -538,7 +521,6 @@ fn generate_with_embeds(
         let hidden = decode_step(stack, gpus, reader, cfg, &x_row, mrope_pos, cache_row, &cache);
         let logits = lm_head_fwd(head_gpu, &stack.lm_head_w, &hidden, 1, cfg.hidden, cfg.vocab);
         let row = head_gpu.read(&logits, cfg.vocab as usize);
-        debug_log_top_candidates(cache_row, &row);
         cache_row += 1;
         mrope_pos = mrope_pos.map(|p| p + 1);
         row

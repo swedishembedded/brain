@@ -15,13 +15,15 @@
 //! steps, until 60% of them), so its rounds are in the account too.
 //!
 //! Prints the per-kernel DEVICE times (`gpu_core::profile::profile_live`),
-//! and with `BRAIN_SPLAT_PROFILE=1` the fit's own per-stage wall clock, which
-//! is the only account that includes host work and transfers.
+//! and the fit's own per-stage wall clock, which is the only account that
+//! includes host work and transfers.
 
 use gpu_core::profile::profile_live;
 use splat::opt::{fit_full, Densify, FitCfg, TargetView};
 
 fn main() {
+    // The fit prints its per-stage account while profiling is on.
+    gpu_core::profile::set_profile(true);
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let densify = a.iter().any(|v| v == "--densify");
     a.retain(|v| v != "--densify");

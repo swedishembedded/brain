@@ -255,7 +255,7 @@ fn ltxv_vae_import_covers_the_shipped_checkpoint() {
 /// RIGHT. What they cannot say is whether the fusion changed anything at all,
 /// because they compare against a golden through a cosine floor and a floor
 /// absorbs a small change silently. This decodes the same latent twice in one
-/// process, once per arm (`BRAIN_VAE3D_SPLIT_NORM`), and asserts on the raw
+/// process, once per arm (`vae::blocks3d::set_fused_channel_norm`), and asserts on the raw
 /// bits: the fused kernel folds the same values in the same order, so any
 /// differing bit is a defect and no tolerance is warranted.
 ///
@@ -280,9 +280,9 @@ fn the_fused_channel_norm_changes_no_bit_of_a_real_weight_decode() {
     let latent = fx.get("latent");
 
     let decode = || LtxVaeDecoder::build(&cfg, w, lt, lh, lw, None).decode(latent);
-    std::env::set_var("BRAIN_VAE3D_SPLIT_NORM", "1");
+    vae::blocks3d::set_fused_channel_norm(false);
     let split = decode();
-    std::env::remove_var("BRAIN_VAE3D_SPLIT_NORM");
+    vae::blocks3d::set_fused_channel_norm(true);
     let fused = decode();
 
     let differing = split.iter().zip(&fused).filter(|(a, b)| a.to_bits() != b.to_bits()).count();

@@ -436,8 +436,8 @@ Plus `BRAIN_DIAMOND_REPO`, `BRAIN_GENIEREDUX_REPO`.
   renders the ledger.
 - `BRAIN_MODELS_DIR` - overrides the model-store root tests resolve checkpoints under.
 - `BRAIN_E2E` - enables the heavy, opt-in e2e suites (real weights + GPU).
-- `BRAIN_SUPIR_ALLOW_FULL_MEMORY` - opts a SUPIR full-forward test or the
-  `supir_bench full` subcommand into recording the true combined
+- `BRAIN_SUPIR_ALLOW_FULL_MEMORY` - opts a SUPIR full-forward test (the
+  `supir_bench full` subcommand takes `--allow-full-memory`) into recording the true combined
   trunk+adaptors+backbone graph, unmodified. Off by default because on a
   device without enough memory for that graph, recording it fails loudly
   (an out-of-memory error from the graphics backend) rather than degrading -
@@ -501,34 +501,18 @@ host RAM instead of device memory).
 scratch for every conv lowering - 1D (`audio::conv`), 2D and 3D (`vae::blocks`,
 `vae::blocks3d`).
 
-**Per-model dev/debug knobs:** `BRAIN_VAE_TAPS`,
-`BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS`, `BRAIN_OMNI_DEBUG_LOGITS` (top-3 logit dump
-from the Qwen3-Omni int8 resident), `BRAIN_FLUX2_BENCH_BASELINE`,
+**Per-model dev/debug knobs:** `BRAIN_FLUX2_BENCH_BASELINE`,
 `BRAIN_MINIMAXMUSIC3_DEPTH`, `BRAIN_MINIMAXMUSIC3_DIT`,
 `BRAIN_MINIMAXMUSIC3_VOCODER` (the MiniMax Music 3 component directories the
 `mm3_bench` binary and the depth decoder's real-weight test load), `BRAIN_S3DIT_DIT` (the Z-Image DiT the
 `zimage_bench` binary and the parity tests load), `BRAIN_S3DIT_LAYERS`
-(truncates the Z-Image DiT to N layers in the benchmark binary only), `BRAIN_WAN_VAE_TAPS` (record every
-Wan-VAE block output for parity debugging; the LTX-2.5 VAE's equivalent is
-`LtxVaeDecoder::build_with_taps`), `BRAIN_VAE3D_NOPOOL` (disable the
-3D VAE builder's buffer pooling, which a tap would otherwise read after reuse),
-`BRAIN_VAE3D_SPLIT_NORM` (select the composed permute/norm/permute channel-norm
-form instead of the fused kernel - the losing arm of a bit-identical A/B, kept
-reachable so the comparison can still be run),
+(truncates the Z-Image DiT to N layers in the benchmark binary only),
+`vae::blocks3d::set_fused_channel_norm` (select the composed permute/norm/permute
+channel-norm form instead of the fused kernel - the losing arm of a bit-identical
+A/B, kept reachable so the comparison can still be run),
 `BRAIN_WAN_T5_FORCE_GPU` (run the umT5-XXL parity test on a GPU anyway - it
-skips by default because 22.72 GB of fp32 weights exceed a 24 GB card),
-`BRAIN_FLUX2_I8_KEEP_F32` (comma-separated substrings: keep every FLUX.2
-linear whose name contains one at fp32, to bisect where an int8 build diverges
-from the golden; it is read inside the model constructor, below every build
-option, and only `tests/int8_parity.rs` sets it), `BRAIN_WAN_ATTN`
-(`flash`|`chunked`: force one of the Wan DiT's two attention implementations,
-which compute the same result, to A/B them on one device; `flash` needs
-workgroup barriers, so it is a kernel-selection instrument and not a request
-option),
-`BRAIN_FLUX2_DUMP_LATENT` (the same shape for FLUX.2:
-write the latent the decoder is about to consume, so `flux2_latent stats`/`op`
-can inspect a *generated* latent instead of only ones fed back in; a write
-failure is reported and ignored, never fatal). `ltxv_bench decode` takes its
+skips by default because 22.72 GB of fp32 weights exceed a 24 GB card).
+`ltxv_bench decode` takes its
 instruments as options: `--lf-subst dst=src` (overwrite latent frame `dst` with
 `src` before decoding, to isolate a latent frame's temporal receptive field),
 `--upsample` (run the store's x2 latent upscaler first, no refinement),

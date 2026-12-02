@@ -23,7 +23,7 @@
 //! checkpoint (5 new tokens, `BRAIN_DEVICE=cpu` — the GPU run hit an
 //! unrelated pre-existing VRAM shortfall):
 //! the prefill and the first 3 KV-cache decode steps matched EXACTLY,
-//! diverging only on the 4th. `BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS=1` at that step
+//! diverging only on the 4th. a dump of the top logits at that step
 //! showed the top-2 candidates 0.17 logits apart and the golden's actual
 //! pick in 3rd place, 1.3 logits back — a closely-contested position, not a
 //! confidently-wrong one, consistent with accumulated bf16 (HF's reference
@@ -119,6 +119,6 @@ fn matches_the_real_hf_greedy_generation() {
     let common_prefix = got_ids.iter().zip(&want_ids).take_while(|(a, b)| a == b).count();
     println!("want: {want_ids:?}");
     println!("got:  {got_ids:?}");
-    println!("common prefix: {common_prefix} of {} tokens (re-run with BRAIN_QWEN3OMNIMOE_DEBUG_LOGITS=1 to see the diverging step's top candidates)", want_ids.len());
+    println!("common prefix: {common_prefix} of {} tokens", want_ids.len());
     assert_eq!(got_ids, want_ids, "generate_greedy's token ids must exactly match HF's real greedy generate()");
 }

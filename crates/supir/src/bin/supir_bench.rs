@@ -58,10 +58,10 @@
 //!   supir_bench [h w] [reps]          # both phases, merged table (default 32 32 3)
 //!   supir_bench trunk [h w] [reps]    # GLVControl alone
 //!   supir_bench fused [h w] [reps]    # backbone + adaptors alone
-//!   supir_bench full [h w] [reps]     # the TRUE one-graph Supir::new - needs
-//!                                     # BRAIN_SUPIR_ALLOW_FULL_MEMORY=1 and a
-//!                                     # box with enough device memory; this
-//!                                     # box does not have it (see above)
+//!   supir_bench full --allow-full-memory [h w] [reps]
+//!                                     # the TRUE one-graph Supir::new - needs
+//!                                     # the flag and a box with enough device
+//!                                     # memory (see above)
 //!
 //! ## A pre-existing measurement artifact, observed not introduced here
 //!
@@ -121,8 +121,10 @@ fn main() {
             run_fused(h, w, reps);
         }
         Some("full") => {
-            let (h, w, reps) = parse_hw_reps(&a, 2);
-            run_full(h, w, reps);
+            // The flag is not a size: it comes before them, so the positions of `h w reps` do not move with it.
+            let allow = a.get(2).is_some_and(|s| s == "--allow-full-memory");
+            let (h, w, reps) = parse_hw_reps(&a, if allow { 3 } else { 2 });
+            run_full(h, w, reps, allow);
         }
         _ => {
             let (h, w, reps) = parse_hw_reps(&a, 1);
@@ -286,22 +288,21 @@ fn synthetic_control_tensors(gpu: &Gpu, cfg: &SupirConfig, h: u32, w: u32) -> Ve
 
 /// The TRUE one-graph `Supir::new` dispatch, verbatim - what `supir::model`
 /// actually records for a real restoration call. Gated behind
-/// `BRAIN_SUPIR_ALLOW_FULL_MEMORY=1`, same convention as
-/// `crates/supir/tests/it/parity.rs`'s own full-forward tests: on THIS box it is
+/// `--allow-full-memory`: on THIS box it is
 /// measured to hit `wgpu error: Out of Memory` recording the combined ~15.5 GB
 /// weight set regardless of `h`/`w` (see the module doc), so it is not run by
-/// default - a `full` invocation without the env var costs nothing rather
+/// default - a `full` invocation without the flag costs nothing rather
 /// than crashing the bench process.
-fn run_full(h: u32, w: u32, reps: usize) {
-    if std::env::var_os("BRAIN_SUPIR_ALLOW_FULL_MEMORY").is_none_or(|v| v.is_empty() || v == "0") {
+fn run_full(h: u32, w: u32, reps: usize, allow_full_memory: bool) {
+    if !allow_full_memory {
         println!(
-            "BRAIN_SUPIR_ALLOW_FULL_MEMORY unset - the combined trunk+adaptors+backbone graph's \
+            "`--allow-full-memory` not given - the combined trunk+adaptors+backbone graph's \
              device-resident weight buffers (~15.5 GB fp32) are measured to hit \
              `wgpu error: Out of Memory` on this box's Intel iGPU (2047 MiB per-buffer cap, one \
              Intel iGPU sharing 30 GB system RAM, no discrete card) regardless of latent size - \
              see `crates/supir/tests/it/parity.rs`'s own full-forward tests and this bench's module \
              doc. Use `supir_bench trunk`/`supir_bench fused` (the default, no subcommand) for a \
-             profile that fits this hardware, or set BRAIN_SUPIR_ALLOW_FULL_MEMORY=1 on a machine \
+             profile that fits this hardware, or pass `--allow-full-memory` on a machine \
              with enough device memory to attempt the real combined graph."
         );
         return;

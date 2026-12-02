@@ -94,39 +94,6 @@ fn run_timed(model: &Flux2Model, c: &Case, reps: usize) -> (Vec<f32>, f64) {
     (out, t0.elapsed().as_secs_f64() / reps as f64)
 }
 
-/// TEMPORARY bisection harness: which linear families cost the parity.
-/// Run explicitly: `cargo test --release --test int8_parity -- --ignored --nocapture`
-#[test]
-#[ignore = "bisection tool, not a gate"]
-fn int8_bisect_keep_f32_families() {
-    let f_t2i = testdata("flux2/klein-4b/dit.safetensors");
-    if !std::path::Path::new(&f_t2i).exists() {
-        return;
-    }
-    let gpu = gpu_core::testgpu::dev(&flux2::KERNELS);
-    if !gpu.caps().workgroup_reductions {
-        return;
-    }
-    let Some(map) = load_weights() else { return };
-    let cfg = Flux2Config::klein_4b();
-    let case = load_case(&f_t2i);
-    let n_max = 512 + case.n_img as u32;
-    // On top of the always-fp32 boundary linears (img_in/txt_in/final_layer).
-    for keep in ["", "_mlp.2", "_mlp.2,linear2"] {
-        std::env::set_var("BRAIN_FLUX2_I8_KEEP_F32", keep);
-        let (out, dt) = {
-            let model = Flux2Model::new_with(&cfg, &map, gpu.share(), n_max, Precision::Int8);
-            run_timed(&model, &case, 2)
-        };
-        eprintln!(
-            "keep_f32=[{keep}]: cosine_vs_golden={:.6} max_abs={:.4} fwd={dt:.3}s",
-            cosine(&out, &case.want),
-            max_abs(&out, &case.want)
-        );
-    }
-    std::env::remove_var("BRAIN_FLUX2_I8_KEEP_F32");
-}
-
 #[test]
 fn int8_forward_matches_fp32_and_reference() {
     let f_t2i = testdata("flux2/klein-4b/dit.safetensors");

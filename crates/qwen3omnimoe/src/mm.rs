@@ -659,8 +659,8 @@ fn assemble_deepstack(token_ids: &[u32], visual: &[(u32, Vec<Vec<f32>>)], d: usi
 /// produced a real, correct bbox answer with the whole-block splice instead
 /// looped `<|im_start|>\n` three times with inline placement, on the exact
 /// same total prompt length (1815 tokens both times) and structurally-sound
-/// M-RoPE positions (`BRAIN_OMNI_DEBUG_LOGITS`'s placeholder-neighborhood
-/// dump showed clean diagonal/meshgrid positions around both the image and
+/// M-RoPE positions (a dump of the placeholder neighbourhood
+/// showed clean diagonal/meshgrid positions around both the image and
 /// audio runs - no position or token-count bug found). Splitting media apart
 /// with real, unrelated caption text in between it - even though that is
 /// what HF's own reference does - measurably confuses this specific
