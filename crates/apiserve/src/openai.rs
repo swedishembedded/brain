@@ -256,6 +256,9 @@ pub async fn handle_embeddings(state: AppState, body: Bytes) -> Response {
             }
             vector.truncate(dims);
         }
+        // OpenAI's embeddings are unit length (a dot product is the cosine), shortened ones included, so the
+        // vector is normalized after any truncation. A zero vector stays zero.
+        l2_normalize(&mut vector);
         // Usage: the encoder reports the token count as the `tokens` output; if a
         // model omits it, fall back to a chars/4 heuristic (documented, coarse).
         prompt_tokens += outcome
@@ -280,6 +283,16 @@ pub async fn handle_embeddings(state: AppState, body: Bytes) -> Response {
         "usage": { "prompt_tokens": prompt_tokens, "total_tokens": prompt_tokens },
     });
     Json(resp).into_response()
+}
+
+/// Scales `v` to unit Euclidean length; a zero (or non-finite-norm) vector is left as it is.
+fn l2_normalize(v: &mut [f32]) {
+    let norm = v.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>().sqrt();
+    if norm > 0.0 && norm.is_finite() {
+        for x in v.iter_mut() {
+            *x = (f64::from(*x) / norm) as f32;
+        }
+    }
 }
 
 /// Which OpenAI text endpoint a `generate` request came through.

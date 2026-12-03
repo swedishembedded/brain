@@ -12,14 +12,6 @@ contrastive fine-tuning over frozen embeddings, reachable through the public
 `brain` SDK. Written in terms of "a caller" throughout - nothing here names a
 downstream project.
 
-## Finish for release
-
-- [ ] Served `/v1/embeddings` vectors are not unit-norm. The LFM2 resident
-  `embed` arm (`crates/catalog/src/resident_lfm.rs`) never reads the
-  advertised `normalize` param, and the HTTP handler never sends it.
-  `dimensions` then truncates without renormalising. A caller doing cosine
-  search gets wrong scores.
-
 ## Needs a GPU run or hardware
 
 - LFM2 at 32768 tokens is unvalidated extrapolation to 4x its native

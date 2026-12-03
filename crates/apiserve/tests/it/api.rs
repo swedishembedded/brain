@@ -1630,7 +1630,10 @@ async fn openai_embeddings_single_string_validates() {
     assert_eq!(data[0]["index"], 0);
     let emb: Vec<f64> = data[0]["embedding"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     assert_eq!(emb.len(), 4);
-    assert!((emb[0] - 0.1).abs() < 1e-6 && (emb[3] - 0.4).abs() < 1e-6, "float embedding must match the model vector: {emb:?}");
+    // OpenAI's embeddings are unit length, so a dot product is the cosine: the model's vector, scaled to norm 1.
+    let norm = (0.1f64 * 0.1 + 0.2 * 0.2 + 0.3 * 0.3 + 0.4 * 0.4).sqrt();
+    assert!((emb[0] - 0.1 / norm).abs() < 1e-6 && (emb[3] - 0.4 / norm).abs() < 1e-6, "the model vector at unit length: {emb:?}");
+    assert!((emb.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() < 1e-6, "unit norm: {emb:?}");
     assert_eq!(v["usage"]["prompt_tokens"], 3);
     assert_eq!(v["usage"]["total_tokens"], 3);
 }
@@ -1662,7 +1665,10 @@ async fn openai_embeddings_base64_decodes_to_same_floats() {
     assert_eq!(st, StatusCode::OK);
     let s = v["data"][0]["embedding"].as_str().expect("base64 embedding must be a string");
     let floats = events::bytes::decode_f32(s).expect("must decode as LE-f32");
-    assert_eq!(floats, vec![0.1_f32, 0.2, 0.3, 0.4], "base64 must decode to the model vector");
+    let (st, v) = post_json(&app, Provider::OpenAI, &key, "/v1/embeddings", &json!({"model": "brain-embed", "input": "hi"})).await;
+    assert_eq!(st, StatusCode::OK);
+    let as_floats: Vec<f32> = v["data"][0]["embedding"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+    assert_eq!(floats, as_floats, "base64 must decode to the same floats as the float form");
 }
 
 /// `dimensions` less than the vector length truncates; greater than it is a 400.
@@ -1676,7 +1682,9 @@ async fn openai_embeddings_dimensions_truncate_and_overflow() {
     assert_valid("openai.json", "CreateEmbeddingResponse", &v);
     let emb: Vec<f64> = v["data"][0]["embedding"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
     assert_eq!(emb.len(), 2, "dimensions=2 must truncate to the first 2 dims");
-    assert!((emb[0] - 0.1).abs() < 1e-6 && (emb[1] - 0.2).abs() < 1e-6);
+    // A shortened embedding is unit length again, as OpenAI's are: the first two dims, renormalized.
+    let norm = (0.1f64 * 0.1 + 0.2 * 0.2).sqrt();
+    assert!((emb[0] - 0.1 / norm).abs() < 1e-6 && (emb[1] - 0.2 / norm).abs() < 1e-6, "{emb:?}");
 
     // Too many dims -> 400.
     let body = json!({"model": "brain-embed", "input": "hi", "dimensions": 8});
