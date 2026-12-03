@@ -194,13 +194,14 @@ pub struct Decoded {
 /// class after a prefix (a grammar), and is asked only about non-blank
 /// extensions. Returns the beams best first.
 pub fn beam(logits: &[f32], t: usize, k: usize, width: usize, allow: &dyn Fn(&[u32], u32) -> bool) -> Vec<Decoded> {
-    use std::collections::HashMap;
+    type Beams = std::collections::HashMap<Vec<u32>, (f64, f64), std::hash::BuildHasherDefault<PrefixHasher>>;
     let ninf = f64::NEG_INFINITY;
     // prefix -> (log p ending in blank, log p ending in non-blank)
-    let mut beams: HashMap<Vec<u32>, (f64, f64)> = HashMap::from([(Vec::new(), (0.0, ninf))]);
+    let mut beams: Beams = Beams::default();
+    beams.insert(Vec::new(), (0.0, ninf));
     for i in 0..t {
         let lp = log_softmax(&logits[i * k..(i + 1) * k]);
-        let mut next: HashMap<Vec<u32>, (f64, f64)> = HashMap::new();
+        let mut next = Beams::with_capacity_and_hasher(beams.len() * k, Default::default());
         for (prefix, &(pb, pnb)) in &beams {
             let total = lse(pb, pnb);
             let e = next.entry(prefix.clone()).or_insert((ninf, ninf));
@@ -234,6 +235,25 @@ pub fn beam(logits: &[f32], t: usize, k: usize, width: usize, allow: &dyn Fn(&[u
         .collect();
     out.sort_by(|a, b| b.logp.total_cmp(&a.logp).then_with(|| a.labels.cmp(&b.labels)));
     out
+}
+
+/// The hash of a beam's prefix (a short run of class ids): a multiply per word. A beam hashes every candidate
+/// prefix of every frame, where the default SipHash was most of a constrained decode's time; the keys are the
+/// model's own class sequences, so their layout in the table is not chosen by a caller.
+#[derive(Default)]
+struct PrefixHasher(u64);
+
+impl std::hash::Hasher for PrefixHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
 }
 
 /// For each class of `labels` in order, its highest softmax probability over
