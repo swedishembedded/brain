@@ -117,6 +117,8 @@ pub fn eval_spec() -> ActionSpec {
     )
     .param(ParamSpec::new("horizons", ParamType::Str, "comma-separated horizons after entry, each within the model's knots").default(json!(crate::caps::DEFAULT_TIMES)))
     .param(ParamSpec::new("min_events", ParamType::Int, "a (code, horizon) with fewer events by then is left out and listed under 'absent'").max(capability::bounds::TRAIN_COUNT).default(json!(MIN_EVENTS)).min(1.0))
+    .param(ParamSpec::new("per_subject", ParamType::Bool, "also answer each subject's own event NLL (`subjects_event_nll`: subject_id, group_id, event_nll, in the dataset's order), whose weighted mean is event_nll, so two models can be compared subject by subject; an ensemble's is its members' mean").default(json!(false)))
+    .param(ParamSpec::new("bootstrap", ParamType::Bool, "group-bootstrap intervals of each metric when the subjects have groups (false skips the resampling)").default(json!(true)))
     .input(BlobSpec::new("dataset", Media::Text, "held-out subjects: timeline-v1, never trained, early-stopped or calibrated on").required())
     .output(BlobSpec::new("evaluation", Media::Text, "JSON: {subjects, event_nll, results: [{code, horizon, events, uno_c, auc, brier, integrated_brier, calibration, intervals?}], absent}"))
 }
@@ -422,10 +424,30 @@ pub fn eval(loaded: &Loaded, inv: &Invocation, progress: &mut dyn FnMut(Progress
     if let Some(n) = inv.get_i64("min_events") {
         spec = spec.min_events(usize::try_from(n).map_err(|_| "horizon: min_events is out of range".to_string())?);
     }
+    if !inv.get_bool("bootstrap").unwrap_or(true) {
+        spec = spec.bootstrap(None);
+    }
     let evaluation = evaluate_while(loaded, &subjects, &spec, &mut keep_going(inv, progress, "eval")).map_err(failed)?;
-    let value = serde_json::to_value(&evaluation).map_err(|e| format!("horizon: {e}"))?;
+    let mut value = serde_json::to_value(&evaluation).map_err(|e| format!("horizon: {e}"))?;
+    if inv.get_bool("per_subject").unwrap_or(false) {
+        value["subjects_event_nll"] = json!(subjects_event_nll(loaded, &subjects)?);
+    }
     let text = serde_json::to_string_pretty(&value).map_err(|e| format!("horizon: {e}"))?;
     Ok(with_fields(Outcome::new(), &value).blob("evaluation", Blob::new(Media::Text, text.into_bytes())))
+}
+
+/// Each subject's own event NLL (an ensemble's: its members' mean), with the identities a caller pairs them by.
+fn subjects_event_nll(loaded: &Loaded, subjects: &[Subject]) -> Result<Vec<Value>, String> {
+    let members = loaded.members();
+    let mut each = vec![0.0f64; subjects.len()];
+    for m in members {
+        let encoded = m.encode(subjects).map_err(|e| format!("horizon: {e}"))?;
+        for (sum, nll) in each.iter_mut().zip(crate::train::event_nll_each(&m.model, &encoded)) {
+            *sum += f64::from(nll);
+        }
+    }
+    let n = members.len() as f64;
+    Ok(subjects.iter().zip(each).map(|(s, sum)| json!({"subject_id": s.subject_id, "group_id": s.group_id, "event_nll": sum / n})).collect())
 }
 
 /// The calibration `inv` asks of `saved`, and the outcome that reports it (its

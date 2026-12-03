@@ -366,6 +366,47 @@ fn predict_answers_next_event_curves_and_value_forecasts() {
     std::fs::remove_dir_all(&work).ok();
 }
 
+/// `eval` answers each subject's own event NLL when asked, so a caller can pair two models' scores subject by
+/// subject (or cluster by cluster) from one call per model; their weighted mean is the model's event NLL. Without
+/// the bootstrap a large evaluation pays only for the metrics.
+#[test]
+fn eval_answers_each_subjects_event_nll_and_can_skip_the_bootstrap() {
+    if skip_gpu() {
+        return;
+    }
+    let (train, _) = population(150, 1);
+    let (held, _) = population(40, 2);
+    let (mut test, _) = population(60, 3);
+    for (i, s) in test.iter_mut().enumerate() {
+        s.group_id = Some(format!("h{}", i / 2));
+    }
+    let work = scratch("per-subject");
+    let model = work.join("model");
+    run("train", &train_request(&model, &train, &held, 6)).unwrap();
+    let eval = |extra: &[(&str, Value)]| {
+        let mut inv = Invocation::new().set("weights", json!(model.to_string_lossy())).set("horizons", json!("2,5")).set("min_events", json!(1)).blob("dataset", jsonl(&test));
+        for (k, v) in extra {
+            inv = inv.set(k, v.clone());
+        }
+        run("eval", &inv).unwrap()
+    };
+    let plain = eval(&[]);
+    assert!(plain.outputs.get("subjects_event_nll").is_none(), "only when asked");
+    let each = eval(&[("per_subject", json!(true)), ("bootstrap", json!(false))]);
+    let rows = each.outputs["subjects_event_nll"].as_array().expect("each subject's event NLL");
+    assert_eq!(rows.len(), test.len());
+    for (row, s) in rows.iter().zip(&test) {
+        assert_eq!(row["subject_id"], json!(s.subject_id));
+        assert_eq!(row["group_id"], json!(s.group_id));
+    }
+    let (sum, weight) = rows.iter().zip(&test).fold((0.0, 0.0), |(t, w), (row, s)| (t + row["event_nll"].as_f64().unwrap() * s.weight, w + s.weight));
+    let mean = plain.outputs["event_nll"].as_f64().unwrap();
+    assert!((sum / weight - mean).abs() < 1e-4 * mean.abs().max(1.0), "the weighted mean is the model's event NLL: {} vs {mean}", sum / weight);
+    assert!(plain.outputs["results"].as_array().unwrap().iter().any(|r| !r["intervals"].is_null()), "grouped subjects get intervals by default");
+    assert!(each.outputs["results"].as_array().unwrap().iter().all(|r| r["intervals"].is_null()), "no bootstrap, no intervals");
+    std::fs::remove_dir_all(&work).ok();
+}
+
 #[test]
 fn the_action_schemas_are_discoverable() {
     let m = manifest();

@@ -610,7 +610,12 @@ variable, its quantiles at `forecast_levels` (default 0.05, 0.5, 0.95) that long
 after entry (a single model trained with `forecasts`). A model that was not
 trained for either refuses it by name.
 
-`eval` judges the served model on the request's `dataset` subjects. `calibrate`
+`eval` judges the served model on the request's `dataset` subjects;
+`per_subject: true` also answers each subject's own event NLL
+(`subjects_event_nll`: `subject_id`, `group_id`, `event_nll`, in order), whose
+weighted mean is `event_nll`, so two models are compared subject by subject or
+cluster by cluster from one call each, and `bootstrap: false` skips the group
+bootstrap of the intervals. `calibrate`
 returns the `calibration` blob (the `calibration.json` content) for the
 request's `validation` subjects and writes nothing: the served directory is the
 host's, so an operator installs it with `brain horizon calibrate` on the
