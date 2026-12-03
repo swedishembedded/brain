@@ -115,6 +115,14 @@ impl TrainResident {
             timeline::ACTION => self.admit_timeline(inv),
             // A draw holds its subjects in memory twice (the records and their text) while it publishes them.
             timeline::SYNTHESIZE => Ok(Reservation::Host(1 << 30)),
+            crate::install::ACTION => {
+                let (digest, _) = crate::install::request(inv)?;
+                if self.env.store.is_none() || self.env.models_dir.is_none() {
+                    return Err(format!("{}: this server has no artifact store or no model store", crate::install::ACTION));
+                }
+                self.check_digests(&[digest])?;
+                Ok(Reservation::Host(1 << 20))
+            }
             crate::vision::RECOGNIZER | crate::vision::DETECTOR => self.admit_vision(action, inv),
             crate::vision::EVAL => self.admit_vision_eval(inv),
             crate::vision::RECOGNIZER_EVAL => {
@@ -438,7 +446,7 @@ fn card_key(config: &str) -> Option<(u64, usize)> {
 
 impl ResidentModel for TrainResident {
     fn manifest(&self) -> Manifest {
-        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), timeline::synthesize_spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), crate::vision::recognizer_eval_spec(), crate::vision_edit::spec(), crate::vision_data::pack_spec(), crate::vision_data::score_spec(), crate::vision_data::merge_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
+        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), timeline::synthesize_spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), crate::vision::recognizer_eval_spec(), crate::vision_edit::spec(), crate::vision_data::pack_spec(), crate::vision_data::score_spec(), crate::vision_data::merge_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec(), crate::install::spec()])
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {
@@ -529,6 +537,7 @@ impl Instance for TrainInstance {
             crate::edit::ACTION => &mut |progress| crate::edit::run(env, inv, progress),
             crate::serve_adapter::ACTION => &mut |progress| crate::serve_adapter::run(env, inv, progress),
             crate::serve_adapter::WITHDRAW_ACTION => &mut |_| crate::serve_adapter::withdraw(env, inv),
+            crate::install::ACTION => &mut |_| crate::install::run(env, inv),
             other => return Err(format!("{} has no action '{other}'", request::MODEL)),
         };
         // A `full_train` that only checks its settings trains nothing: host work, never refused for a CPU placement.

@@ -312,7 +312,7 @@ fn publish_checkpoint(store: &ArtifactStore, dir: &Path) -> Result<(Digest, Valu
 /// A resumed run (`resumed`) may find its own installation there, from a job that installed and died before it could
 /// record completing: a target holding exactly the checkpoint's files, byte for byte, is that installation and is
 /// accepted; anything else is refused as for a fresh run.
-fn install(models_dir: &Path, name: &str, dir: &Path, resumed: bool) -> Result<String, String> {
+pub(crate) fn install(models_dir: &Path, name: &str, dir: &Path, resumed: bool) -> Result<String, String> {
     let vendor_dir = models_dir.join("local");
     let target = vendor_dir.join(name);
     std::fs::create_dir_all(&vendor_dir).map_err(|e| format!("train: cannot make the model store's local directory: {e}"))?;

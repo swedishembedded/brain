@@ -277,3 +277,43 @@ fn a_synthetic_population_is_drawn_by_the_service_and_published_by_digest() {
     assert_reservation_returned(&rig);
 }
 
+/// A checkpoint published by its manifest digest (a release, or a job that did not install it) is installed in the
+/// model store as `local/<name>`, file by file as the manifest lists them, verified against their digests; a manifest
+/// that names a path outside the checkpoint, a name that is taken and a digest that is no manifest are refused, and
+/// nothing is left half-installed.
+#[test]
+fn a_published_checkpoint_is_installed_by_its_manifest_digest() {
+    use horizon::synthetic::population;
+    use trainjob::install::{spec as install_spec, ACTION as INSTALL};
+    use trainjob::timeline::{spec, ACTION};
+
+    let lines = |subjects: &[horizon::timeline::Subject]| -> Vec<u8> { subjects.iter().map(|s| serde_json::to_string(s).unwrap() + "\n").collect::<String>().into_bytes() };
+    let rig = rig_qwen3("install", 16 << 30);
+    let (train, _) = population(100, 1);
+    let (held, _) = population(30, 2);
+    let params = json!({"absorbing": "death:a,death:b", "knots": "0,2,5,10", "steps": 4, "batch": 32, "eval_interval": 2, "seed": 3});
+    let trained = run_action(&rig, ACTION, &spec(), params, &[("dataset", lines(&train)), ("held_out", lines(&held))], &Frames::default()).expect("the run");
+    let checkpoint = trained.outputs["checkpoint_digest"].as_str().unwrap().to_string();
+    let install = |p: Value| run_action(&rig, INSTALL, &install_spec(), p, &[], &Frames::default());
+
+    let installed = install(json!({"checkpoint_digest": checkpoint, "install_as": "released-1"})).expect("the install");
+    assert_eq!(installed.outputs["installed_as"], "local/released-1");
+    let models = rig.dir.join("models");
+    let local = brain_modelstore::Store::new(&models).local(&brain_modelref::ModelRef::parse("local/released-1").unwrap()).expect("in the store");
+    let dir = local.roles.as_ref().and_then(|r| r.get("weights")).expect("the weights role");
+    let on_disk: std::collections::BTreeMap<String, Vec<u8>> = published_files(&rig, &trained.outputs).keys().map(|name| (name.clone(), std::fs::read(dir.join(name)).unwrap())).collect();
+    assert_eq!(published_files(&rig, &trained.outputs), on_disk, "the files the manifest lists, byte for byte");
+    assert!(catalog::resident_horizon::HorizonResident::new("local/released-1", dir).is_some(), "served as the model it was");
+
+    assert!(install(json!({"checkpoint_digest": checkpoint, "install_as": "released-1"})).unwrap_err().contains("already in the model store"));
+    let not_a_manifest = data_digest(&rig, b"plain text");
+    assert!(install(json!({"checkpoint_digest": not_a_manifest.hex(), "install_as": "x"})).unwrap_err().contains("manifest"));
+    let file = data_digest(&rig, b"weights");
+    let escaping = json!({"format": "brain-checkpoint-manifest-v1", "files": [{"name": "../escaped", "digest": file.hex(), "bytes": 7}]});
+    let escaping = data_digest(&rig, escaping.to_string().as_bytes());
+    assert!(install(json!({"checkpoint_digest": escaping.hex(), "install_as": "y"})).unwrap_err().contains("../escaped"));
+    assert!(!models.join("local/x").exists() && !models.join("local/y").exists() && !models.join("escaped").exists());
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}
+

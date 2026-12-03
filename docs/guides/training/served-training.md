@@ -95,6 +95,11 @@ digits, `.`, `_`, `-`; a name that exists is refused), where a later job names i
 artifact store can only install. The files of an installed checkpoint are as large as the model: the operator owns
 the model store's disk.
 
+`install_checkpoint` installs a checkpoint that was published and not installed (a release, or a job of another
+server sharing the artifact store) by its `checkpoint_digest`, as `local/<install_as>`: every file the manifest lists
+is copied out of the store verified against its digest, and the directory appears in the model store whole or not at
+all. A manifest naming a path outside the checkpoint is refused before anything is copied.
+
 ## A model from nothing
 
 Two more checkpoint actions create a model and pretrain it, for any architecture that declares a from-scratch
@@ -276,6 +281,8 @@ model's own `train` action (see [Horizon](../../reference/models/horizon.md)) wi
 as the input blobs `dataset` and `held_out` or `dataset_digest` and `held_out_digest`, and `install_as`. The model
 leaves like a full-parameter checkpoint (a manifest of per-file digests, `checkpoint_digest`); `install_as` installs
 it as `local/<name>` with a manifest of family `horizon`, and the server then serves it as a model of its own.
+`timeline_synthesize` draws the synthetic population with known hazards (`subjects`, `seed`, `shift_age`,
+`shift_x1`) as the blob `subjects` and, with an artifact store, `dataset_digest`.
 
 ## Raw-text records
 
