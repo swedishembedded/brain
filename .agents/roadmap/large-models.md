@@ -5,6 +5,11 @@
 
 Scope: making brain execute models with hundreds of billions of parameters across hundreds of accelerators at the highest useful computation per allocated GPU-hour - training, inference and editing - with DeepSeek V4.1 Flash on A100 80 GB clusters as the reference workload; this ledger owns the program's work packages and phase gates and points at the workstream ledgers that own each mechanism.
 
+## Status
+
+The program's state is the phase-gate table below; each mechanism's status lives in its workstream
+ledger and model-specific facts in `deepseek41.md`. Every open gate needs the A100 allocation.
+
 ## Rules for this program
 
 - **Climb the GPU ladder; ask before a large allocation.** Prove everything that can be proven on the fewest
@@ -23,7 +28,11 @@ Scope: making brain execute models with hundreds of billions of parameters acros
 - Optimization order is by recoverable critical-path time, G = f (1 - 1/s), from a measured profile, never by the
   kernel with the worst efficiency.
 
-## Phase gates
+## Needs a GPU run or hardware
+
+Every open phase gate and work package below, climbing the GPU ladder.
+
+### Phase gates
 
 | phase | gate | state |
 |---|---|---|
