@@ -14,8 +14,10 @@
 //! `delta` is found by gradient steps on that one vector, through the layers
 //! above it, with every weight fixed: the residual rows are overridden
 //! ([`model::editing::EditSeams`]) and their gradient read back. The objective
-//! is the target's negative log-likelihood over the prompt alone and the
-//! prompt behind each context prefix, plus a decay on `|delta|^2 / |h|^2`. An
+//! is the mean of the target's negative log-likelihood over the prompt alone
+//! and the prompt behind each context prefix, plus a decay on
+//! `|delta|^2 / |h|^2`, per association: searching several together leaves
+//! each one's objective what it is alone. An
 //! erasure minimizes the unlikelihood `-log(1 - p)` of each target token
 //! instead, whose gradient is the cross-entropy gradient weighted by
 //! `-p / (1 - p)`: it fades as the target becomes improbable, so the
@@ -91,6 +93,16 @@ impl Adam {
 
 fn norm(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+/// The gradient of one association's objective (its own mean loss plus `decay_scale |x|^2 / 2`) from `batch`, the
+/// gradient read back for its vector `x`. The batch's loss is a mean over all `active_tokens` of the associations
+/// searched together, so `batch` is the association's own mean's gradient scaled by `own_tokens / active_tokens`;
+/// rescaled to its own mean, its balance with the decay does not depend on how many associations are searched
+/// together (it did, and a hundred associations searched at once never converged, measured).
+fn own_gradient(batch: &[f32], active_tokens: usize, own_tokens: usize, decay_scale: f32, x: &[f32]) -> Vec<f32> {
+    let own = active_tokens as f32 / own_tokens.max(1) as f32;
+    batch.iter().zip(x).map(|(g, x)| own * g + decay_scale * x).collect()
 }
 
 /// Search `z` for every association at residual boundary `boundary`; also
@@ -277,7 +289,7 @@ pub(crate) fn search<M: Editable>(model: &mut M, shape: Shape, boundary: usize, 
                 }
                 let x = &mut delta[e * dw..(e + 1) * dw];
                 let scale = 2.0 * settings.target_decay * g_norm[e] * g_norm[e] / (h_norm[e] * h_norm[e]);
-                let g: Vec<f32> = grad[e * dw..(e + 1) * dw].iter().zip(x.iter()).map(|(g, x)| g + scale * x).collect();
+                let g = own_gradient(&grad[e * dw..(e + 1) * dw], active_tokens, count[e], scale, x);
                 adam[e].step(x, &g, settings.target_lr);
                 let cap = settings.target_clamp * h_norm[e] / g_norm[e];
                 let n = norm(x);
@@ -304,4 +316,28 @@ pub(crate) fn search<M: Editable>(model: &mut M, shape: Shape, boundary: usize, 
         })
         .collect();
     Ok((found, passes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::own_gradient;
+
+    /// An association's step is the same whether it is searched alone or among many: the batch gradient its vector
+    /// reads back shrinks with the other associations' tokens, and the decay's pull must not grow against it.
+    #[test]
+    fn an_associations_step_does_not_depend_on_its_batch_mates() {
+        let own_mean = [0.4f32, -1.2, 0.3];
+        let x = [0.5f32, 0.1, -0.2];
+        let (own_tokens, decay) = (6usize, 0.7f32);
+        let step = |active: usize| {
+            let batch: Vec<f32> = own_mean.iter().map(|g| g * own_tokens as f32 / active as f32).collect();
+            own_gradient(&batch, active, own_tokens, decay, &x)
+        };
+        let alone = step(own_tokens);
+        for active in [12, 60, 600] {
+            for (a, b) in alone.iter().zip(step(active)) {
+                assert!((a - b).abs() < 1e-5, "alone {alone:?}, among {active} tokens {b}");
+            }
+        }
+    }
 }

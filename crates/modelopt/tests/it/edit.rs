@@ -100,6 +100,25 @@ fn inserted_associations_hold_and_the_factors_are_the_change() {
     }
 }
 
+/// An association's target search is its own: searched beside another association it takes the same steps to the
+/// same representation as alone. (On this small model the search reaches its clamp in a step, so the decay's balance
+/// is held by `own_gradient`'s unit test instead.)
+#[test]
+fn an_association_searches_the_same_alone_as_beside_another() {
+    let a = association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert);
+    let b = association("b", vec![11, 12, 13, 14, 16, 17], vec![15], Kind::Insert);
+    let s = settings();
+    let preserved = rows(12, 12, 4);
+    let searched = |assocs: &[Association]| {
+        let mut m = build();
+        let r = edit(&mut m, &request(assocs, &s, &preserved), &mut |_| {}).expect("an edit").report;
+        (r.associations[0].target_steps, r.associations[0].relative_shift)
+    };
+    let (alone, beside) = (searched(std::slice::from_ref(&a)), searched(&[a.clone(), b]));
+    assert_eq!(alone.0, beside.0, "steps alone {alone:?}, beside another {beside:?}");
+    assert!((alone.1 - beside.1).abs() < 1e-4 * alone.1.max(1e-6), "shift alone {alone:?}, beside another {beside:?}");
+}
+
 #[test]
 fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
     let mut m = build();
