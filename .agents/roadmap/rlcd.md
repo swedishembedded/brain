@@ -85,7 +85,7 @@ any decision-capable model can reach it without a model-to-model dependency:
       not swept over a grid - it tracks the oracle's flip at both, but was
       not evaluated near the exact boundary itself, where a genuinely
       uncertain policy would be the correct answer, not a failure to
-      diagnose. Per `.agents/roadmap/gauntlet.md`'s calibration-constraints
+      diagnose. Per the Gauntlet design (never built)'s calibration-constraints
       section, a pass/fail GATE (rather than the plotted-curve evidence this
       already is) would need its own measured run at a `bench`-calibrated
       size before any threshold is set - not assumed in advance.

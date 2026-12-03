@@ -19,7 +19,7 @@ This is exactly the shape that mattered.
 
 - A 48-layer/128-expert MoE forward routinely emits tens of thousands of dispatches in one flush.
 - The one model-family whose per-kernel attribution `kernels.md` §F.1 most needs ("profile per kernel kind, and publish the
-  table"; the MoE dispatch storm is `.agents/roadmap/completion-plan.md`'s own Phase 5 #1 item) was precisely the one this cliff
+  table"; the MoE dispatch storm was the completion plan's Phase 5 #1 item) was precisely the one this cliff
   always silently dropped.
 
 There was also no actual Vulkan limit forcing the cliff. `MAX_TIMED_DISPATCHES` was an implementation choice (query-pool size),

@@ -24,7 +24,7 @@ but the prompt held no placeholder for it.
   raises).
 - The Qwen3.8 image front end (`qwen35::vision_frontend`) replaced each image part with its run of
   `<|vision_start|><|image_pad|>...<|vision_end|>` text and handed the messages to `qwen3::chat::parse_request`,
-  which since S21 (`.agents/roadmap/service-security.md`) escapes every string a client wrote so it cannot spell a
+  which since S21 of the service-security work escapes every string a client wrote so it cannot spell a
   control token. The front end's own runs were escaped with the client's text and encoded as plain text: zero image
   tokens, in every role. Tool results were simply where the benchmark sent its images; an image in a user turn was
   refused the same way.

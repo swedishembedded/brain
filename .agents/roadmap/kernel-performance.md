@@ -12,8 +12,7 @@ explorations of the `latest` branch (kernel catalogue + selector, the Qwen
 serving hot path, and backend/collectives/optimizer/CPU/dtype), all of which
 re-derived their findings from the tree rather than from prior documentation.
 
-Scope split from **[`completion-plan.md`](completion-plan.md)`#Phase 5`**,
-which stays *model-specific* (ranked by measured cost against one model's own
+Scope split from the per-model ledgers, which stay *model-specific* (ranked by measured cost against one model's own
 baseline). This ledger is the engine work underneath all of that: it is not
 about any one model, and per-model detail that this campaign produces still
 lands in that model's own `.agents/roadmap/<model>.md`.
@@ -160,8 +159,7 @@ dependency order:
 
 ### M0.0 - This ledger, and reconciling `AGENTS.md`
 
-Created this file; cross-linked from `completion-plan.md`'s Phase 5 (which
-stays model-specific) and from `AGENTS.md`'s task table. Amended `AGENTS.md`'s
+Created this file; cross-linked from `AGENTS.md`'s task table. Amended `AGENTS.md`'s
 "fp32 arithmetic only, core compute only" bullet to record WGSL as the portable
 reference/correctness-oracle rather than a claim that no operator may ever have
 a second implementation, and to name the `OperatorProvider` seam (Phase 8) as

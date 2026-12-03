@@ -1,6 +1,8 @@
 # Licensing & copyright provenance audit - 2026-09-03
 
-Scope: Code and weight provenance audit of the workspace.
+The code and weight provenance audit of the workspace, as run on 2026-09-03.
+The method it checked is `.agents/rules/licensing.md`; checkpoint terms are
+kept current in `third-party-models.md`.
 
 Full-repo forensic audit of code and weight/checkpoint provenance across
 ~90 crates, triggered by a second-hand external analysis alleging brain's

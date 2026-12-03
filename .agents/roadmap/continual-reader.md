@@ -2,7 +2,9 @@
 
 Scope: The self-driving continual-learner sample.
 
-**Status: designed. R0 landed 2026-09-23; R1 onwards not started.** A
+**Status: R0-R11 built and unit-tested. Open: the real-weight validation run
+against Part 3.3's pre-registered acceptance block; until it produces a number,
+no continual-learning claim has been measured.** A
 self-driving continual learner as a brain sample: point it at a directory or a
 stream, leave it running unattended, and it decides what to learn, what to
 refuse, and what it can still do.

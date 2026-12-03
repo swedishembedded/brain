@@ -13,7 +13,7 @@ is actually brain's own copyrightable expression, and every place it isn't
    non-commercial-only even when the code that loads it is clean, and vice
    versa. Tracked in `docs/compliance/third-party-models.md`.
 
-A 2026-09-03 full-repo audit (`.agents/roadmap/licensing-audit.md`) checked
+A 2026-09-03 full-repo audit (`docs/compliance/code-provenance-audit.md`) checked
 this against real upstream source for ~60 model crates. The result: the
 methodology below, where actually followed, produces genuinely independent
 code  -  confirmed by direct comparison against real upstream files, not
@@ -108,6 +108,5 @@ assumption that "I'll just look at the shapes."
 Re-run this checklist's spirit whenever: a new model crate lands (add its
 row to `docs/compliance/third-party-models.md` in the same PR that adds the
 crate), or roughly
-annually as a full sweep. Ledger findings in
-`.agents/roadmap/licensing-audit.md`, the same pattern as `.agents/rules/
-.agents/knowledge/`.
+annually as a full sweep. A sweep's findings are recorded in
+`docs/compliance/code-provenance-audit.md`.

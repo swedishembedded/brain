@@ -621,6 +621,7 @@ navigation:
   - title: Compliance
     pages:
       - docs/compliance/third-party-models.md
+      - docs/compliance/code-provenance-audit.md
   - title: About
     pages:
       - docs/about.md

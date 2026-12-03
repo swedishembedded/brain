@@ -27,6 +27,11 @@ The loop needs only the verifier, the tools, a token budget and state forks, and
 
 The 27B and the 4B do not share a tokenizer (#554), so on-policy distillation between them is sequence-level (GL-R4). It is to be weighted by verified outcomes (the teacher fails 29% of the time): the record's `reward` advantage is added to the distillation advantage.
 
+Open beside the table: held-out token accuracy for in-process scored fine-tunes - a generic
+argmax readout on `TokenObjectives` (qwen35's `enable_token_argmax` exists), reported in
+`HeldOutScore` through `model::score` with a test. The unlanded source is the remote branch
+`wip/brain-k2-2026-11-27`; port it, do not rebase it.
+
 ## Stop doing (brain)
 
 - Length control through template switches or per-model flags; control it by the budget (GL-R1).

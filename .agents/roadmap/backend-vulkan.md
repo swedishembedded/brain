@@ -2,6 +2,11 @@
 
 Scope: The native Vulkan backend (`crates/backend-vulkan`).
 
+Open, same signature as the `kernel_timing` hang below: `crates/catalog/tests/it/npu_model_parity.rs`
+hung once under a full `make test` with the OpenVINO NPU compiler present (one thread at 100% CPU, the
+rest asleep; which of its five chronos2/fincast NPU parity tests hung was not identified). Re-run the
+binary alone and the full suite back to back to tell an isolated bug from cross-process contention.
+
 ## Fixed (partially - see below): `kernel_timing` test hangs under a full `make test` run, not reproducible standalone
 
 `crates/backend-vulkan/tests/kernel_timing.rs` (3 small tests - largest

@@ -4,7 +4,7 @@ This is an inventory of the license terms attached to the **released
 checkpoints** brain's model crates load, fetch, or document a fetch path
 for. It is a completely separate legal question from the **code** licenses
 tracked in `/NOTICE.md` at the repo root: brain's own Rust implementation of an
-architecture can be (and, per `.agents/roadmap/licensing-audit.md`, almost
+architecture can be (and, per [the provenance audit](code-provenance-audit.md), almost
 always is) independently authored and Apache-2.0, while the checkpoint that
 architecture was validated against, or that a user points brain at, carries
 its own separate terms set by whoever trained and released it.
@@ -15,7 +15,7 @@ fetch behind an explicit opt-in (see `crates/flux2`'s `allow_non_commercial`
 request param for the pattern), and `docs/reference/models/<name>.md` must state the restriction
 inline, not just here. See `.agents/rules/licensing.md`.
 
-Last audited: 2026-09-03 (`.agents/roadmap/licensing-audit.md`). Re-check
+Last audited: 2026-09-03 ([the provenance audit](code-provenance-audit.md)). Re-check
 before shipping anything that bundles or hosts inference on these weights.
 
 ## Restrictive / non-commercial / conditional

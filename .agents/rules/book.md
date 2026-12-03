@@ -22,8 +22,8 @@ built: each formula is MathML (one left as TeX source fails), each table,
 figure and link of the source is in it, and epubcheck passes. It is not
 product documentation: it may explain internals,
 history and measurements that `docs/` must not, under the rules below.
-Status (which chapters are written, verified, open) lives in
-`.agents/roadmap/book.md`, never in the book.
+Whether a chapter is written is whether its file exists and passes the book
+gates; status and verification notes never go into the book itself.
 
 ## The specification
 

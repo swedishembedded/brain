@@ -993,6 +993,13 @@ transplant onto ref2va uses 0.75.
 
 ## Recorded gaps (kept current)
 
+- `adaln_proj.linear.weight` is 260 M parameters per block (13.0 B of the 33 B
+  total over 50 blocks), read in full every block. Folding it into the small
+  gathered table `precompute_adaln.rs` builds is the one structurally large
+  load-time win left in the streaming DiT loop; it is a checkpoint-transform
+  decision, not a loader fix. Measure with `cargo test --release -p
+  brain-minimaxh3 --lib dit_matches_the_real_reference -- --ignored` first.
+
 - `matmul_i8_dyn` runs at 51-54% of the measured int8 roof at H3's shapes
   (`qwen_bench gemm8 10752 5376 7168`: 11.7 TOPS); WGSL's `dot4I8Packed`
   lowers to DP4A plus a separate add, which bounds it near half the DP4A

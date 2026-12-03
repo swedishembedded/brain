@@ -27,7 +27,7 @@ honesty discipline that deferred P6 would otherwise forbid.
 Two corrections to that sentence, so it is not read as more than it says.
 (a) The environments it refers to are the ones that exist in this repo:
 P11's `Environment`/`Verifier` pairs and P19's position-copy family in
-`crates/rl/src/curriculum.rs`. `.agents/roadmap/gauntlet.md`'s
+`crates/rl/src/curriculum.rs`. the Gauntlet design (never built)'s
 five-environment suite is a DESIGN with zero lines of code, and nothing in
 this file has ever been run against it. (b) "Demonstrable" was cashed out in
 P19/P19c, and the result is mixed: the loop's mechanics close over 12
@@ -627,7 +627,7 @@ what later lets P18 assert no label ever touches training data.
 `legal_actions` is on the trait, not an afterthought: an unconstrained
 random policy's cold-start hit rate on even a small action space can be
 too thin to bootstrap rejection sampling at all (worked example in
-`.agents/roadmap/gauntlet.md`'s `AlienAPI` calibration); constraining
+the Gauntlet design (never built)'s `AlienAPI` calibration); constraining
 exploration to the environment's own declared legal actions restores the
 honest chance rate, is applied identically to every arm of every
 comparison, and the unconstrained score is still reported alongside it so
@@ -638,7 +638,7 @@ today's ATIF-ingestion path becomes a special case of this seam, not a
 parallel system living next to it.
 
 Gate: unit tests for a verifier over a small self-contained task family
-(see `.agents/roadmap/gauntlet.md`) and for multi-step `step()`; existing
+(see the Gauntlet design (never built)) and for multi-step `step()`; existing
 `rl::atif` tests stay green unchanged.
 
 **Verified**: `crates/rl/src/env.rs` adds `Task`/`Step`/`StepOutcome`/
@@ -1071,7 +1071,7 @@ training set is a member of the multiset the policy actually sampled that
 cycle (no label ever enters training), and every held-out/anchor task is
 disjoint from the explore split (hashed and asserted, not assumed).
 
-This is the machinery `.agents/roadmap/gauntlet.md`'s environments are
+This is the machinery the Gauntlet design (never built)'s environments are
 built to exercise - see that file for the environments themselves, the
 retention-matrix and plasticity artifacts, and why they are a separate
 crate from `crates/bench`.
@@ -1941,7 +1941,7 @@ mistaken for closing them.
   proof - stays exactly as deferred as it was. The standing invariant that
   brain never depends on any agent runtime is why it must stay that way
   rather than be simulated here.
-- **The Gauntlet (`.agents/roadmap/gauntlet.md`, still design-only, zero
+- **The Gauntlet (the Gauntlet design (never built), still design-only, zero
   code).** All five environments (`AlienLang`, `AlienAPI`, `AlienAlgo`,
   `AlienWorld`, `AlienGame`), the sixteen diagnostics, the three holdout
   tiers and the L0-L8 ladder are a design document. `crates/gauntlet` does

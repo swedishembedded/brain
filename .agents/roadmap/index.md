@@ -21,14 +21,11 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`async-policy-gradient`](async-policy-gradient.md) | Asynchronous policy gradient | Online policy-gradient training while the same process serves the policy: the sampler's top-K and the score-centred objective, a streaming training job that consumes rollout groups as an orchestrator produces them and publishes each new adapter version to the serving bank, bounded staleness and token backpressure, and the invariants that gate it. |
 | [`backend-vulkan`](backend-vulkan.md) | backend-vulkan | The native Vulkan backend (`crates/backend-vulkan`). |
 | [`book-debt`](book-debt.md) | book-debt | Defects, gaps and stale comments in brain's crates that writing the textbook surfaced, fixed in the crates so the chapters describe correct code. |
-| [`book`](book.md) | book | The textbook under `docs/book` (*From First Principles to Intelligent Machines*): its specification, tooling, chapters and their verification. |
 | [`cancellation`](cancellation.md) | cancellation | Cooperative cancellation of every served action (`CancelToken`, `ActionSpec::cancellable`). |
 | [`chronos2`](chronos2.md) | chronos2 | Chronos-2 time-series forecaster (`crates/chronos2`). |
 | [`cli-to-served`](cli-to-served.md) | cli-to-served | Moving every model-specific CLI verb into its model's served actions, turning the per-architecture CLI modules into per-model Rust samples, and reducing the `brain` binary to its generic verbs (a major release: no compatibility aliases). |
 | [`codeformer`](codeformer.md) | codeformer | CodeFormer blind face restoration (`crates/codeformer`). |
-| [`completion-plan`](completion-plan.md) | completion-plan - finishing the incomplete work | Cross-cutting plan for finishing incomplete work across the per-model ledgers. |
 | [`continual-learning`](continual-learning.md) | continual-state | Durable recurrent state and cheap, undoable adapter updates for the hybrid decoders. |
-| [`continual-reader-validation`](continual-reader-validation.md) | continual-reader: the validation run | Hand-off brief for the continual reader's real-weight validation run. |
 | [`continual-reader`](continual-reader.md) | continual-reader | The self-driving continual-learner sample. |
 | [`controlnet`](controlnet.md) | controlnet | The backbone-agnostic control seam and its SDXL ControlNet producer (`crates/controlnet`). |
 | [`cosyvoice`](cosyvoice.md) | cosyvoice | CosyVoice 2/3 zero-shot voice cloning (`crates/cosyvoice`, `s3tokenizer`, `campplus`). |
@@ -37,7 +34,6 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`deepseek2ocr`](deepseek2ocr.md) | deepseek2ocr | DeepSeek-OCR (`crates/deepseek2ocr`, `deepseek2`, `sam1`). |
 | [`deepseek41`](deepseek41.md) | deepseek41 | DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after llama.cpp's `LLM_ARCH_DEEPSEEK41`): the equation-level specification derived from the reference code, how each mechanism maps onto brain's shared operations, and what is open; the program it serves is `large-models.md`. |
 | [`deepseekocr2`](deepseekocr2.md) | deepseekocr2 | DeepSeek-OCR-2 (`crates/deepseekocr2`). |
-| [`deepseekvl`](deepseekvl.md) | deepseekvl | DeepSeek-VL-7B-chat (`crates/deepseekvl`). |
 | [`distributed-execution`](distributed-execution.md) | distributed-execution | Running one training job as ranks across machines, and serving one model fleet across machines - the job plan every rank agrees on, the process group it joins, the transport's failure semantics, device-resident collectives across nodes, the request router over several servers, the cluster launch sample, and the tests that start a cluster as real processes (`crates/model`: `job`, `collective`, `devcollective`, `netcollective`, `distributed`, `grid`; `backend_cuda::nccl`, `gpu_core::devgroup`). |
 | [`doom`](doom.md) | doom - roadmap: search, then compression, to UV-Max | The DOOM decision sample (`samples/decision/doom`) and the search runtime it drives. |
 | [`dtype`](dtype.md) | dtype | Keeping measured numbers out of `docs/` and attached to the tests that assert them. |
@@ -51,7 +47,6 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`flux2`](flux2.md) | flux2 | FLUX.2 Klein text-to-image and editing (`crates/flux2`). |
 | [`fly`](fly.md) | fly | The fruit-fly connectome simulation (`crates/fly`, `connectome`, `neuro`, `flybody`, `mujoco`). |
 | [`forecast`](forecast.md) | forecast | The shared forecasting seam, serving and backtester (`crates/forecast`, `fcbench`). |
-| [`gauntlet`](gauntlet.md) | gauntlet | Design of a capability-acquisition benchmark (`crates/gauntlet`, not yet a crate). |
 | [`generic-learning`](generic-learning.md) | generic-learning | brain owns a thinking budget that always terminates, scoring of given tokens under a given context for any model or adapter, KL-to-champion on a rehearsal set in SFT and PG, and on-policy distillation from a teacher model: the model half of the generic learning loop. Items GL-R1 to GL-R4 and the brain-side stop list. |
 | [`generic-training-capabilities`](generic-training-capabilities.md) | generic training capabilities | Generic LoRA/QLoRA/DPO/GRPO/distillation over capability traits. |
 | [`gguf`](gguf.md) | gguf | GGUF as container and execution representation (`checkpoint::gguf`, import, quantize). |
@@ -62,28 +57,21 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`horizon`](horizon.md) | horizon | Continuous-time subject-timeline model (`crates/horizon`). |
 | [`huginn`](huginn.md) | huginn | Huginn (Raven), the prelude/recurrent-core/coda decoder (`crates/huginn`). |
 | [`inkling2`](inkling2.md) | inkling2 | Inkling 2 Mini (`Inkling2LoopForConditionalGeneration`): a looped MoE decoder with depth-attention residuals, plus a vision tower, served and trained from the published checkpoint, with every new building block landing as a shared op. |
-| [`integration-2026-11-27`](integration-2026-11-27.md) | Branch integration of 2026-11-27 | Every brain branch that held a patch not on origin/main on 2026-11-27, what was landed and why the rest was not. |
-| [`januspro`](januspro.md) | januspro | Janus-Pro-7B understanding and text-to-image (`crates/januspro`). |
 | [`kernel-performance`](kernel-performance.md) | kernel-performance | Cross-cutting kernel and execution-architecture work (selection, fusion, providers, precision tiers). |
 | [`kronos`](kronos.md) | kronos | Kronos financial candlestick model (`crates/kronos`). |
 | [`large-models`](large-models.md) | Large-model qualification | making brain execute models with hundreds of billions of parameters across hundreds of accelerators at the highest useful computation per allocated GPU-hour - training, inference and editing - with DeepSeek V4.1 Flash on A100 80 GB clusters as the reference workload; this ledger owns the program's work packages and phase gates and points at the workstream ledgers that own each mechanism. |
 | [`laya`](laya.md) | laya | Laya decision model on a ModernBERT backbone (`crates/modernbert`). |
 | [`lfm2`](lfm2.md) | lfm2 | LFM2.5-Encoder (`crates/lfm2`). |
-| [`licensing-audit`](licensing-audit.md) | Licensing & copyright provenance audit - 2026-09-03 | Code and weight provenance audit of the workspace. |
 | [`llava`](llava.md) | llava | LLaVA-1.5-13B (`crates/llava`). |
 | [`lsa`](lsa.md) | lsa | Latent sparse attention - the semantic key index, selection-driven sparse attention over the paged KV cache, and their training (`model::lsa`, `model::paged_sparse`). |
 | [`ltxv`](ltxv.md) | ltxv | LTX-2.5 video+audio diffusion and its Gemma-4 text encoder (`crates/ltxv`, `gemma4`). |
 | [`minicpmv`](minicpmv.md) | minicpmv | MiniCPM-V 4.6 (`crates/minicpmv`). |
-| [`minimaxh3-pipeline-glue-audit`](minimaxh3-pipeline-glue-audit.md) | MiniMax-H3: audit of the pipeline glue around the DiT | Audit of the MiniMax-H3 pipeline glue around the DiT. |
-| [`minimaxh3-streaming-loader`](minimaxh3-streaming-loader.md) | MiniMax-H3 streaming loader: a slowdown hunt that ended in three dead | MiniMax-H3 streaming-loader performance investigation. |
 | [`minimaxh3`](minimaxh3.md) | minimaxh3 | MiniMax-H3 joint video+audio diffusion (`crates/minimaxh3`). |
 | [`minimaxmusic3`](minimaxmusic3.md) | minimaxmusic3 | MiniMax Music 3 song generation (`crates/minimaxmusic3`). |
 | [`mirage`](mirage.md) | mirage | Mirage visual perception model (`crates/mirage`, arch id `mirage`). |
 | [`model-editing`](model-editing.md) | model-editing - direct, preservation-constrained weight edits | Inserting, replacing and removing associations in a model's weights by a closed-form solve over captured activations (the ROME/MEMIT/AlphaEdit family), produced as an ordinary low-rank adapter and measured like any other candidate. |
 | [`modelopt`](modelopt.md) | modelopt - model optimization | Measured, budget-constrained model compression (mixed precision, KV precision, QAT/QAD, pruning, distillation, draft training) in `crates/modelopt`. |
 | [`modelstore`](modelstore.md) | modelstore | Model store resolution ladder: plan, download, convert (`crates/modelstore`). |
-| [`npu`](npu.md) | npu | The Intel NPU export and runtime path (`crates/npu`). |
-| [`orchestration-hsm`](orchestration-hsm.md) | orchestration: HSM + effects for residency/serving | Design proposal: residency and serving as an HSM with effects. |
 | [`ouro`](ouro.md) | ouro | The Ouro looped language model (`crates/ouro`). |
 | [`peft`](peft.md) | peft | Parameter-efficient fine-tuning methods beyond vanilla LoRA. |
 | [`probe`](probe.md) | probe | Per-device GEMM capability probe and roofline (`model::probe`, `gpu_core::roof`). |
@@ -107,7 +95,6 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`sdxlunet`](sdxlunet.md) | sdxlunet | SDXL UNet and the discrete diffusion schedulers (`crates/sdxlunet`, `diffusion::discrete`). |
 | [`self-improve`](self-improve.md) | self-improve | Self-improvement and training regimes over datasets built from agent trajectories (`crates/rl`). |
 | [`served-training`](served-training.md) | served-training | Training as a job of the serving process (`crates/trainjob`): `brain/train`, its artifact store, scheduling with serving residents, the job event stream. |
-| [`service-security`](service-security.md) | service-security | Every socket brain listens on, hardened for a network where other hosts are hostile (HTTP, D-Bus, the event-protocol socket, the training collective, the serve daemon's state). |
 | [`serving-runtime`](serving-runtime.md) | serving-runtime - one shared inference runtime for long context and high concurrency | The shared LLM serving runtime (`model::serve`, `model::paged`, `model::kv_offload`, `llmserve`) and the engines that plug into it, for 128K-1M contexts at high concurrency. |
 | [`spectrallm`](spectrallm.md) | spectrallm | SpectralLM, the decoder with a truncated real-Fourier residual stream and per-mode spectral mixers (`crates/spectrallm`), its operators, and the comparisons its paper reports (`papers/spectral-lm`). |
 | [`splat`](splat.md) | splat | Gaussian splatting, structure from motion and multi-view stereo (`crates/splat`, `sfm`, `mvs`, `recon`). |
@@ -120,7 +107,6 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`training-correctness`](training-correctness.md) | training correctness | Source-level training-correctness audit (2026-11-08): items T001-T060, their gates and the conformance-suite plan. |
 | [`training-efficiency`](training-efficiency.md) | training efficiency | Where a served LoRA training step spends its time on Qwen3-class models (diagnosis of 2026-11-19), the parity-preserving fixes, and the deferred items that change numerics or draw order. |
 | [`video-api`](video-api.md) | video-api | Serving video generation and editing over the OpenRouter `/videos` contract, with encoded output (`crates/apiserve/src/video.rs`, `capability::video`). |
-| [`visualclick`](visualclick.md) | visualclick | Validation experiment: splicing rendered-scene rows into the decision encoder. |
 | [`vlm`](vlm.md) | vlm | Vision-language models: Qwen3-VL, FastVLM, Moondream 3 (`crates/qwen3vl`, `fastvlm`, `moondream3`). |
 | [`vqgan`](vqgan.md) | vqgan | VQGAN / LlamaGen VQ autoencoder (`crates/vqgan`). |
 | [`wan`](wan.md) | wan | Wan2.1/2.2 text-to-video (`crates/wan`). |

@@ -74,6 +74,13 @@ Format: `- [ ] T### severity - file pointer - required completion gate`.
 - [ ] T059 P2 - feature - capability regression benchmarks
 - [ ] T060 P2 - feature - architecture training certification matrix
 
+- [ ] `rl` `continual_study::twelve_cycles_run_end_to_end_but_capability_does_not_accumulate_at_this_scale` fails
+      its own tripwire on CPU (`--features qwen3`): ACC 0.280 against the last-task-only control 0.066 + 0.15. The
+      P19 verdict it encodes is stale and must be re-derived from a fresh run.
+- [ ] `rl` `mixture_anchor_regression` draws its seeds and fails about one draw in twelve on CPU (primary-only
+      training raised the anchor's held-out loss: baseline 3.137, primary-only 2.857): its precondition does not
+      hold for every seed; pin the seed or state the precondition per draw.
+
 ## Conformance suite plan (target)
 
 - [x] A. FP64 scalar loss oracle plus finite-difference / second-autograd gradient checks at extreme inputs.

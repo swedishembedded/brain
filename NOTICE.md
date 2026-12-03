@@ -8,8 +8,8 @@ algorithmically ported into brain's own source during development, per
 crate, to satisfy the attribution obligations of the upstream licenses named
 below. In every case listed here, brain's own Rust is an independent
 implementation on brain's own from-scratch GPU kernel engine (see
-.agents/rules/porting.md for the methodology and .agents/roadmap/
-licensing-audit.md for the evidence this file is based on) -- this file
+.agents/rules/porting.md for the methodology and docs/compliance/
+code-provenance-audit.md for the evidence this file is based on) -- this file
 exists because a specific data table, formula derivation, or algorithm
 recipe was read from a specific named upstream file, not because brain's
 code is a translation of theirs.

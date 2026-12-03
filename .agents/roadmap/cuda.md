@@ -1045,6 +1045,11 @@ statistics are re-associated) and is identical run to run.
 
 ## Not delivered - what is still missing
 
+- **W4A16 NVFP4 wgmma GEMM** (remote branches `w4a16`, `wip/w4a16-2026-11-27`):
+  rebase, finish or drop the N64 build, and land only with its CUDA oracle tests
+  run on a Hopper card and a device-event measurement against the product it
+  replaces (`LinearActivations::Bf16` only; `auto` stays E4M3).
+
 **One model's forward, one tuned kernel. Backward, breadth and every other
 tuned kernel are deferred.**
 
