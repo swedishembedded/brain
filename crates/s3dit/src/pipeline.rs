@@ -126,7 +126,8 @@ pub struct BuildSpec<'a> {
     pub cap_len: u32,
     /// fp32 DiT instead of int8 (see [`Opts::hifi`]).
     pub hifi: bool,
-    /// A saved LoRA adapter folded into the DiT weights before it is built.
+    /// A saved LoRA adapter: applied beside the int8 matmuls on an int8 DiT,
+    /// folded into the weights of an fp32 one.
     pub adapter: Option<&'a str>,
     pub tuning: Tuning,
 }
@@ -324,9 +325,10 @@ fn read_component_tensors(path: &str) -> Result<Vec<checkpoint::safetensors::StT
 /// The streaming sibling of [`read_component_tensors`]: open the same single
 /// file or HF-style directory as a header-only mmap
 /// (`checkpoint::weightio::WeightReader`) — no tensor bytes read. Used for the
-/// encoder and the (no-adapter) DiT build, whose weights stream straight to
+/// encoder and the int8 DiT build (with or without an adapter, which runs
+/// beside the matmul and never touches the weights), whose weights stream straight to
 /// the device one at a time; [`read_component_tensors`] stays for the VAE
-/// (168 MB, not the acute OOM) and the LoRA-adapter-folding path, which
+/// (168 MB, not the acute OOM) and the fp32 LoRA-adapter-folding path, which
 /// mutates weights in place and therefore needs them all in host memory
 /// regardless of how they were read.
 fn open_component(path: &str) -> Result<checkpoint::weightio::WeightReader, String> {
@@ -523,22 +525,20 @@ fn place_pipeline_parts(dit_bytes: u64, enc_gpu8_bytes: u64, vae_bytes: u64, enc
 }
 
 impl DitEngine {
-    fn build(hifi: bool, cfg: ZImageConfig, weights: crate::block::Tensors, lh: u32, lw: u32, cap_len: u32) -> DitEngine {
-        // The adapter/LoRA-folding path (the only caller of `build`) has no
-        // on-disk checkpoint to reopen — the weights it holds are an
-        // in-memory map already mutated by the fold, never written back to
-        // disk — so `Windowed` (which must reopen a real file on every
-        // miss) is not reachable from here; `hifi` still gets `Shard`
-        // unconditionally, the pre-existing (documented) 2-GPU requirement
-        // for fp32 + a LoRA adapter together.
-        if hifi {
-            DitEngine::Shard(Box::new(ZImageDitShard::build(cfg, weights, 1, lh, lw, cap_len)))
-        } else {
-            DitEngine::I8(Box::new(ZImageDitI8::build(cfg, weights, 1, lh, lw, cap_len)))
-        }
+    /// The fp32 build of a DiT whose adapter was folded into `weights`. A
+    /// dense fold is exact at fp32; an int8 build never folds (see
+    /// [`build_dit_engine`]).
+    ///
+    /// The folded map is an in-memory one already mutated by the fold, never
+    /// written back to disk, so `Windowed` (which must reopen a real file on
+    /// every miss) is not reachable from here: this still gets `Shard`
+    /// unconditionally, the pre-existing (documented) 2-GPU requirement for
+    /// fp32 + a LoRA adapter together.
+    fn build_folded_fp32(cfg: ZImageConfig, weights: crate::block::Tensors, lh: u32, lw: u32, cap_len: u32) -> DitEngine {
+        DitEngine::Shard(Box::new(ZImageDitShard::build(cfg, weights, 1, lh, lw, cap_len)))
     }
 
-    /// [`Self::build`] over a streaming `checkpoint::TensorSource` (a
+    /// The no-adapter build over a streaming `checkpoint::TensorSource` (a
     /// `crate::import::comfy_source` over a mmap'd `WeightReader`, in the
     /// production loader below) — never materializes the whole DiT
     /// checkpoint on the host. `dit_path` is only used by the `Windowed`
@@ -546,7 +546,7 @@ impl DitEngine {
     /// every later `forward` call.
     fn build_from_source(hifi: bool, cfg: ZImageConfig, src: &dyn checkpoint::TensorSource, dit_path: &str, lh: u32, lw: u32, cap_len: u32, window: u32) -> DitEngine {
         if !hifi {
-            return DitEngine::I8(Box::new(ZImageDitI8::build_from_source(cfg, src, 1, lh, lw, cap_len)));
+            return DitEngine::I8(Box::new(ZImageDitI8::build_from_source(cfg, src, 1, lh, lw, cap_len, None)));
         }
         if hifi_needs_window(gpu_core::devices::schedulable_gpu_count()) {
             let dit = ZImageDitWindowed::build_from_source(cfg.clone(), src, window, 1, lh, lw, cap_len, Some("gpu"));
@@ -603,19 +603,29 @@ fn build_dit_engine(paths: &Paths, spec: &BuildSpec, dit_gpu: u32, progress: &mu
     let (lh, lw) = (height / 8, width / 8);
     progress(if hifi { "building DiT (fp32, 2×GPU)" } else { "building DiT (int8, GPU)" });
     let zcfg = dit_config(&paths.dit, tuning);
-    if let Some(ap) = adapter {
-        // LoRA folding mutates weights element-wise in place, so it needs an
-        // owned, complete map regardless of how the checkpoint is read --
-        // eager here is the adapter path's actual requirement, not a
-        // leftover the loader fix missed. Still gets the retention fix:
-        // `weights` drops at the end of this block, and the built engine
-        // (ZImageDitI8/Shard) only ever keeps its 13-tensor HostWeights
-        // (see crate::dev's doc).
+    if let (Some(ap), false) = (adapter, hifi) {
+        // int8: the adapter is applied beside each int8 matmul, never folded
+        // into the weights (requantizing a folded weight rounds most of a
+        // trained delta away). The checkpoint therefore streams exactly as in
+        // the no-adapter build below; only the adapter itself is read eagerly.
+        progress(&format!("loading LoRA adapter {ap}"));
+        let tcfg = crate::finetune::train_cfg(&zcfg, lh, lw, cap_len);
+        let lora = crate::finetune::runtime_lora(ap, &tcfg)?;
+        let dreader = open_component(&paths.dit).map_err(|e| format!("open dit: {e}"))?;
+        let dsrc = crate::import::comfy_source(&dreader, &zcfg);
+        lora.validate(&|n| checkpoint::TensorSource::numel(&dsrc, n))?;
+        gpu_core::devices::with_gpu(dit_gpu, || DitEngine::I8(Box::new(ZImageDitI8::build_from_source(zcfg.clone(), &dsrc, 1, lh, lw, cap_len, Some(&lora)))))
+    } else if let Some(ap) = adapter {
+        // fp32 + adapter: a dense fold is exact, but it mutates weights
+        // element-wise in place, so it needs an owned, complete map
+        // regardless of how the checkpoint is read. `weights` drops at the
+        // end of this block, and the built engine only ever keeps its
+        // 13-tensor HostWeights (see crate::dev's doc).
         let mut weights = import_comfy(read_component_tensors(&paths.dit).map_err(|e| format!("read dit: {e}"))?, &zcfg);
         progress(&format!("folding LoRA adapter {ap}"));
         let tcfg = crate::finetune::train_cfg(&zcfg, lh, lw, cap_len);
         crate::finetune::load_adapter_folded(ap, &tcfg, &mut weights)?;
-        gpu_core::devices::with_gpu(dit_gpu, || DitEngine::build(hifi, zcfg.clone(), weights, lh, lw, cap_len))
+        gpu_core::devices::with_gpu(dit_gpu, || DitEngine::build_folded_fp32(zcfg.clone(), weights, lh, lw, cap_len))
     } else {
         // Streaming: one tensor at a time, straight to the device (via
         // block::upload_named's chunk-bounded path). Peak host allocation
@@ -786,9 +796,10 @@ impl HotPipeline {
     }
 
     /// Build the resident models `spec` names: its `width×height`, `cap_len`
-    /// caption tokens, precision, optional saved LoRA adapter (folded into the
-    /// DiT weights before the int8/fp32 engine is built, so the resident
-    /// pipeline generates adapter-conditioned images with no other change) and
+    /// caption tokens, precision, optional saved LoRA adapter (applied beside the
+    /// int8 matmuls, or folded into the weights of an fp32 engine, so the
+    /// resident pipeline generates adapter-conditioned images with no other
+    /// change) and
     /// [`Tuning`]. This is the slow one-time step (~weights load + int8
     /// quantise / shard build); `generate` afterwards is fast. `progress(msg)`
     /// streams the build stages.

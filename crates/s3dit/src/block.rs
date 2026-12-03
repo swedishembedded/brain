@@ -20,6 +20,9 @@ use std::collections::HashMap;
 
 use gpu_core::select::Dtype;
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
+use model::block::GemmVariants;
+use model::dispatch::LoraW;
+use model::lora::RuntimeLora;
 use model::ops::{Act, Ops, Weight};
 
 /// Z-Image RMSNorm epsilon (diffusers `norm_eps` / attention `eps`).
@@ -41,10 +44,12 @@ pub(crate) const K_FLASH_SPLIT: usize = 11;
 /// The register-tiled flash pair, appended so every index above is unchanged.
 pub(crate) const K_FLASH_REG: usize = 12;
 pub(crate) const K_FLASH_REG2: usize = 13;
+/// The epilogue of a runtime LoRA correction, `out += (A·x)·Bt` (see [`model::dispatch::lora_rows_off`]).
+pub(crate) const K_LORA_DELTA: usize = 14;
 
 /// The kernels this crate dispatches by index (the `K_*` constants name their positions). [`KERNELS`] is this
 /// table followed by the shared façade's set.
-const INDEXED_KERNELS: [(&str, &str); 14] = [
+const INDEXED_KERNELS: [(&str, &str); 15] = [
     ("rmsnorm", kernels::RMSNORM),
     ("matmul", kernels::MATMUL),
     ("rope_interleave_table", kernels::ROPE_INTERLEAVE_TABLE),
@@ -63,6 +68,7 @@ const INDEXED_KERNELS: [(&str, &str); 14] = [
     ("flash_attn_bidir_split", kernels::FLASH_ATTN_BIDIR_SPLIT),
     ("flash_attn_bidir_reg", kernels::FLASH_ATTN_BIDIR_REG),
     ("flash_attn_bidir_reg2", kernels::FLASH_ATTN_BIDIR_REG2),
+    ("lora_delta", kernels::LORA_DELTA),
 ];
 
 /// Every kernel a `Gpu` running this crate's blocks registers: [`INDEXED_KERNELS`], then what
@@ -710,11 +716,92 @@ pub(crate) struct Int8Weights {
     w3: (DeviceBuffer, DeviceBuffer),
     nq: DeviceBuffer, // QK-norm weights stay f32 (RMSNorm, not a matmul)
     nk: DeviceBuffer,
+    /// This block's runtime LoRA corrections, empty on an unadapted build. The
+    /// packed weights above are quantized from the checkpoint untouched either
+    /// way, so an adapted and an unadapted build hold byte-identical weights
+    /// and differ only by these.
+    lora: Int8Lora,
+}
+
+/// **One block's runtime LoRA corrections, resident beside its int8 weights.**
+///
+/// Folding an adapter into an int8 weight requantizes it: a trained delta is
+/// typically a fraction of one of the 256 levels, so most adapted weights
+/// round straight back to the base code and the adapter is discarded
+/// ([`model::dispatch::LoraW`] carries the measured statement). The weights
+/// therefore stay exactly what the checkpoint says and the correction runs
+/// beside them in fp32, reading the fp32 activation: `y = W·x + B·(A·x)`.
+///
+/// Every slot is independently optional - an adapter targeting only some
+/// linears leaves the rest at the base weight at no dispatch cost. Z-Image's
+/// adapters target the main blocks only, so the refiner blocks claim nothing.
+#[derive(Default)]
+struct Int8Lora {
+    wq: Option<LoraW>,
+    wk: Option<LoraW>,
+    wv: Option<LoraW>,
+    wo: Option<LoraW>,
+    w1: Option<LoraW>,
+    w2: Option<LoraW>,
+    w3: Option<LoraW>,
+}
+
+impl Int8Lora {
+    /// Claim this block's seven linears out of `lora` and upload what it holds
+    /// for them. The adapter's keys are the checkpoint's own tensor names, so a
+    /// whole `[out, in]` claim at offset 0 is each linear's rectangle; one no
+    /// block claims is caught by `RuntimeLora::assert_fully_applied` once every
+    /// block is built.
+    fn claim(gpu: &Gpu, lora: Option<&RuntimeLora>, prefix: &str, d: BlockDims) -> Int8Lora {
+        let Some(lora) = lora else { return Int8Lora::default() };
+        let (dim, hid) = (d.dim as usize, d.hidden as usize);
+        let take = |leaf: &str, out: usize, inn: usize| -> Option<LoraW> {
+            let delta = lora.claim(&format!("{prefix}.{leaf}.weight"), inn, 0, out, 0, inn)?;
+            let ab = gpu.storage(delta.pair.a.len() as u64);
+            wf(gpu, &ab, &delta.pair.a);
+            let bt = delta.b_transposed();
+            let btb = gpu.storage(bt.len() as u64);
+            wf(gpu, &btb, &bt);
+            Some(LoraW { a: ab, bt: btb, r: delta.pair.r as u32 })
+        };
+        Int8Lora {
+            wq: take("attention.to_q", dim, dim),
+            wk: take("attention.to_k", dim, dim),
+            wv: take("attention.to_v", dim, dim),
+            wo: take("attention.to_out.0", dim, dim),
+            w1: take("feed_forward.w1", hid, dim),
+            w2: take("feed_forward.w2", dim, hid),
+            w3: take("feed_forward.w3", hid, dim),
+        }
+    }
+}
+
+/// What the runtime LoRA corrections of every int8 stage share: the
+/// `[rows, rank]` intermediate `A·x` (dead the moment its `lora_delta` has read
+/// it, so one buffer serves every corrected linear of every block) and the fp32
+/// GEMM tier that computes it.
+pub(crate) struct LoraScratch {
+    lt: DeviceBuffer,
+    gemm: GemmVariants,
+}
+
+impl LoraScratch {
+    /// `max_rows` is the widest stage's token count and `rank` the widest
+    /// correction's rank - 0 on an unadapted build, which then binds nothing.
+    pub fn new(gpu: &Gpu, max_rows: u32, rank: u32) -> LoraScratch {
+        let gemm = if gpu.caps().workgroup_reductions { GemmVariants::Fast { gemv: None, tiled: K_MATMUL_REG3 } } else { GemmVariants::Reference(K_MATMUL) };
+        // `+ 1`: a zero-length storage buffer is not one every backend hands out.
+        LoraScratch { lt: gpu.storage(max_rows as u64 * rank as u64 + 1), gemm }
+    }
 }
 
 impl Int8Weights {
-    pub fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str, d: BlockDims) -> Int8Weights {
-        upload_packed(gpu, &quantize_block(t, prefix, d))
+    /// Quantize and upload one block from `t`, plus `lora`'s corrections for
+    /// its linears (`None` on an unadapted build).
+    pub fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str, d: BlockDims, lora: Option<&RuntimeLora>) -> Int8Weights {
+        let mut w = upload_packed(gpu, &quantize_block(t, prefix, d));
+        w.lora = Int8Lora::claim(gpu, lora, prefix, d);
+        w
     }
 
     /// [`Self::upload`], but also returns a [`HostInt8Block`] snapshot of
@@ -786,6 +873,7 @@ fn upload_packed(gpu: &Gpu, host: &HostInt8Block) -> Int8Weights {
         w3: up(&host.w3),
         nq: f32b(&host.nq),
         nk: f32b(&host.nk),
+        lora: Int8Lora::default(),
     }
 }
 
@@ -830,6 +918,7 @@ pub(crate) fn build_block_steps_i8(
     x_in: &DeviceBuffer,
     out: &DeviceBuffer,
     scr: &Scratch,
+    lora: &LoraScratch,
     cos: &DeviceBuffer,
     sin: &DeviceBuffer,
     d: BlockDims,
@@ -837,17 +926,21 @@ pub(crate) fn build_block_steps_i8(
 ) {
     let (dim, nh, hd, hidden) = (d.dim, d.n_heads, d.head_dim, d.hidden);
     let half = hd / 2;
-    // out = x @ wᵀ over the packed `[n, k]` weight `wp` (codes, group scales).
-    let mm8 = |s: &mut Vec<Step>, act: &Act, wp: &(DeviceBuffer, DeviceBuffer), o: &DeviceBuffer, k: u32, n: u32| {
+    // out = x @ wᵀ over the packed `[n, k]` weight `wp` (codes, group scales), then, if the linear is an adapter
+    // target, `out += B·(A·x)` over the fp32 activation `x` that `act` is the int8 quantization of.
+    let mm8 = |s: &mut Vec<Step>, act: &Act, x: &DeviceBuffer, wp: &(DeviceBuffer, DeviceBuffer), lo: &Option<LoraW>, o: &DeviceBuffer, k: u32, n: u32| {
         ops.matmul(s, &Weight::from_packed(Dtype::I8, wp.0.clone(), wp.1.clone(), n, k), act, o, 0);
+        if let Some(lo) = lo {
+            s.extend(model::dispatch::lora_rows_off(gpu, lora.gemm, K_LORA_DELTA, lo, &lora.lt, x, o, 0, 0, t, k, n));
+        }
     };
 
     // attention
     s.push(gpu.step(K_RMSNORM, &[x_in, &nb.an1, &scr.n1], &[dim, t, f(EPS)], t));
     let a = ops.act_shared_scratch(s, &scr.n1, 0, t, dim);
-    mm8(s, &a, &w.wq, &scr.q, dim, dim);
-    mm8(s, &a, &w.wk, &scr.k, dim, dim);
-    mm8(s, &a, &w.wv, &scr.v, dim, dim);
+    mm8(s, &a, &scr.n1, &w.wq, &w.lora.wq, &scr.q, dim, dim);
+    mm8(s, &a, &scr.n1, &w.wk, &w.lora.wk, &scr.k, dim, dim);
+    mm8(s, &a, &scr.n1, &w.wv, &w.lora.wv, &scr.v, dim, dim);
     s.push(gpu.step(K_RMSNORM, &[&scr.q, &w.nq, &scr.qn], &[hd, t * nh, f(EPS)], t * nh));
     s.push(gpu.step(K_RMSNORM, &[&scr.k, &w.nk, &scr.kn], &[hd, t * nh, f(EPS)], t * nh));
     s.push(gpu.step(K_ROPE, &[&scr.qn, cos, sin, &scr.qr], &[t, nh, hd, half], t * nh * half));
@@ -855,17 +948,17 @@ pub(crate) fn build_block_steps_i8(
     s.push(gpu.step(K_PACK, &[&scr.qr, &scr.kr, &scr.v, &scr.qkv], &[t, dim], t * 3 * dim));
     push_attention(gpu, s, scr, nh, t, hd, dim, use_flash(gpu, d, t));
     let a = ops.act_shared_scratch(s, &scr.ctx, 0, t, dim);
-    mm8(s, &a, &w.wo, &scr.attn_out, dim, dim);
+    mm8(s, &a, &scr.ctx, &w.wo, &w.lora.wo, &scr.attn_out, dim, dim);
     s.push(gpu.step(K_RMSNORM, &[&scr.attn_out, &nb.an2, &scr.n2], &[dim, t, f(EPS)], t));
     s.push(gpu.step(K_ADD2, &[x_in, &scr.n2, &scr.x1], &[t * dim], t * dim));
     // MLP
     s.push(gpu.step(K_RMSNORM, &[&scr.x1, &nb.fn1, &scr.f1], &[dim, t, f(EPS)], t));
     let a = ops.act_shared_scratch(s, &scr.f1, 0, t, dim);
-    mm8(s, &a, &w.w1, &scr.g, dim, hidden);
-    mm8(s, &a, &w.w3, &scr.u, dim, hidden);
+    mm8(s, &a, &scr.f1, &w.w1, &w.lora.w1, &scr.g, dim, hidden);
+    mm8(s, &a, &scr.f1, &w.w3, &w.lora.w3, &scr.u, dim, hidden);
     s.push(gpu.step(K_SILU_MUL, &[&scr.g, &scr.u, &scr.hsw], &[t * hidden], t * hidden));
     let a = ops.act_shared_scratch(s, &scr.hsw, 0, t, hidden);
-    mm8(s, &a, &w.w2, &scr.ff, hidden, dim);
+    mm8(s, &a, &scr.hsw, &w.w2, &w.lora.w2, &scr.ff, hidden, dim);
     s.push(gpu.step(K_RMSNORM, &[&scr.ff, &nb.fn2, &scr.f2], &[dim, t, f(EPS)], t));
     s.push(gpu.step(K_ADD2, &[&scr.x1, &scr.f2, out], &[t * dim], t * dim));
 }

@@ -48,7 +48,7 @@ flux2	lora_f32	host reference and device trainer	flux2/tests/dev_grad.rs;flux2/t
 flux2	lora_int8	device trainer, CUDA	flux2/tests/int8_trainer.rs;flux2/tests/it/int8_base_grads.rs
 flux2	other	adapters fold or apply at run time, including over an int8 base	flux2/tests/it/lora_stack.rs::two_adapters_stack_each_at_its_own_scale;flux2/tests/it/lora_runtime_int8.rs::an_int8_runtime_adapted_forward_tracks_its_fp32_reference
 s3dit	lora_f32		s3dit/tests/it/lora_train.rs::lora_only_overfits_with_base_frozen;s3dit/tests/it/device_train.rs::device_grads_match_host
-s3dit	other	full model trains	s3dit/tests/it/model_train.rs
+s3dit	other	full model trains, and an adapter on the int8 DiT applies beside the int8 matmul instead of being folded into the weights	s3dit/tests/it/model_train.rs;s3dit/tests/it/lora_int8_runtime.rs::an_int8_runtime_adapter_delivers_what_a_fold_discards;s3dit/tests/it/lora_int8_runtime.rs::an_int8_runtime_adapted_forward_tracks_its_fp32_reference
 wan	lora_f32		wan/tests/it/dev_lora_train.rs::device_lora_is_a_no_op_at_init_then_descends_with_the_base_frozen
 wan	other	full device trainer	wan/tests/it/device_train.rs::the_device_trainer_overfits_one_batch
 load:Q8_0 GGUF into int8 weights	load	the blocks are repacked, never expanded to fp32	flux2/tests/it/gguf_direct_int8.rs::gguf_int8_is_bit_identical_to_the_fp32_round_trip;model/src/int8.rs

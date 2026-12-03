@@ -36,7 +36,7 @@ cell says so.
 | Architecture | LoRA, fp32 base | LoRA, int8 base | Other |
 |---|---|---|---|
 | `flux2` | host reference and device trainer: `flux2/tests/dev_grad.rs`, `flux2/tests/device_train.rs`, `rl/tests/it/lora_acceptance.rs::flux2_trains_lora_over_every_base_encoding` | device trainer, CUDA: `flux2/tests/int8_trainer.rs`, `flux2/tests/it/int8_base_grads.rs` | adapters fold or apply at run time, including over an int8 base: `flux2/tests/it/lora_stack.rs::two_adapters_stack_each_at_its_own_scale`, `flux2/tests/it/lora_runtime_int8.rs::an_int8_runtime_adapted_forward_tracks_its_fp32_reference` |
-| `s3dit` | `s3dit/tests/it/lora_train.rs::lora_only_overfits_with_base_frozen`, `s3dit/tests/it/device_train.rs::device_grads_match_host` | - | full model trains: `s3dit/tests/it/model_train.rs` |
+| `s3dit` | `s3dit/tests/it/lora_train.rs::lora_only_overfits_with_base_frozen`, `s3dit/tests/it/device_train.rs::device_grads_match_host` | - | full model trains, and an adapter on the int8 DiT applies beside the int8 matmul instead of being folded into the weights: `s3dit/tests/it/model_train.rs`, `s3dit/tests/it/lora_int8_runtime.rs::an_int8_runtime_adapter_delivers_what_a_fold_discards`, `s3dit/tests/it/lora_int8_runtime.rs::an_int8_runtime_adapted_forward_tracks_its_fp32_reference` |
 | `wan` | `wan/tests/it/dev_lora_train.rs::device_lora_is_a_no_op_at_init_then_descends_with_the_base_frozen` | - | full device trainer: `wan/tests/it/device_train.rs::the_device_trainer_overfits_one_batch` |
 
 ## Perception models

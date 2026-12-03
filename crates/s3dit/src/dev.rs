@@ -12,11 +12,12 @@
 //! (profiling / multi-step sampling).
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
+use model::lora::RuntimeLora;
 use model::ops::Ops;
 
 use crate::block::{
     build_block_steps, build_block_steps_i8, read_named, shared_scratch, wf, BlockDims, BlockWeights, HostInt8Block,
-    Int8Weights, NormBufs, NormHostCache, Scratch, Tensors, KERNELS,
+    Int8Weights, LoraScratch, NormBufs, NormHostCache, Scratch, Tensors, KERNELS,
 };
 use crate::model::{postprocess, preprocess, timestep_cond, HostLookup};
 use crate::ZImageConfig;
@@ -333,22 +334,25 @@ struct Int8Phase {
 /// What every int8 stage of one DiT shares: the f32 block slab, sized for the
 /// largest stage (see [`Scratch::shared`] for why one is enough), and the
 /// shared façade whose per-width activation scratch every stage's linears
-/// record against.
+/// record against, and the runtime-LoRA intermediate.
 struct Int8Stage {
     scr: Scratch,
     ops: Ops,
+    lora: LoraScratch,
 }
 
 impl Int8Stage {
     /// `ts`: every stage's token count. `flash` follows the plain heuristic.
-    fn shared(gpu: &Gpu, bd: BlockDims, ts: &[u32]) -> Int8Stage {
+    /// `lora_rank`: the widest runtime LoRA rank of the build, 0 if unadapted.
+    fn shared(gpu: &Gpu, bd: BlockDims, ts: &[u32], lora_rank: u32) -> Int8Stage {
         let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("zimage: the int8 DiT's Gpu lacks the shared kernel set: {e}"));
-        Int8Stage { scr: shared_scratch(gpu, bd, ts, true), ops }
+        let max_rows = ts.iter().copied().max().unwrap_or(0);
+        Int8Stage { scr: shared_scratch(gpu, bd, ts, true), ops, lora: LoraScratch::new(gpu, max_rows, lora_rank) }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_phase_i8(gpu: &Gpu, tensors: &dyn checkpoint::TensorSource, prefixes: &[String], bd: BlockDims, t: u32, modulation: bool, sh: &Int8Stage) -> Int8Phase {
+fn build_phase_i8(gpu: &Gpu, tensors: &dyn checkpoint::TensorSource, prefixes: &[String], bd: BlockDims, t: u32, modulation: bool, sh: &Int8Stage, lora: Option<&RuntimeLora>) -> Int8Phase {
     let half = bd.head_dim / 2;
     let resa = gpu.storage((t * bd.dim) as u64);
     let resb = gpu.storage((t * bd.dim) as u64);
@@ -357,9 +361,9 @@ fn build_phase_i8(gpu: &Gpu, tensors: &dyn checkpoint::TensorSource, prefixes: &
     let (mut weights, mut norms, mut steps) = (Vec::new(), Vec::new(), Vec::new());
     let (mut cur_in, mut cur_out) = (resa.clone(), resb.clone());
     for p in prefixes {
-        let w = Int8Weights::upload(gpu, tensors, p, bd);
+        let w = Int8Weights::upload(gpu, tensors, p, bd, lora);
         let nb = NormBufs::new(gpu, tensors, p, bd.dim, modulation);
-        build_block_steps_i8(&sh.ops, gpu, &mut steps, &w, &nb, &cur_in, &cur_out, &sh.scr, &cos, &sin, bd, t);
+        build_block_steps_i8(&sh.ops, gpu, &mut steps, &w, &nb, &cur_in, &cur_out, &sh.scr, &sh.lora, &cos, &sin, bd, t);
         weights.push(w);
         norms.push(nb);
         std::mem::swap(&mut cur_in, &mut cur_out);
@@ -398,7 +402,7 @@ fn build_phase_i8_with_cache(
         let (w, host_w) = Int8Weights::upload_with_cache(gpu, tensors, p, bd);
         let nb = NormBufs::new(gpu, tensors, p, bd.dim, modulation);
         let host_n = nb.host_cache();
-        build_block_steps_i8(&sh.ops, gpu, &mut steps, &w, &nb, &cur_in, &cur_out, &sh.scr, &cos, &sin, bd, t);
+        build_block_steps_i8(&sh.ops, gpu, &mut steps, &w, &nb, &cur_in, &cur_out, &sh.scr, &sh.lora, &cos, &sin, bd, t);
         weights.push(w);
         norms.push(nb);
         cache.push((host_w, host_n));
@@ -422,7 +426,7 @@ fn rebuild_phase_i8_from_cache(gpu: &Gpu, cache: &[(HostInt8Block, NormHostCache
     for (host_w, host_n) in cache {
         let w = Int8Weights::upload_from_cache(gpu, host_w);
         let nb = NormBufs::from_cache(gpu, bd.dim, host_n.clone());
-        build_block_steps_i8(&sh.ops, gpu, &mut steps, &w, &nb, &cur_in, &cur_out, &sh.scr, &cos, &sin, bd, t);
+        build_block_steps_i8(&sh.ops, gpu, &mut steps, &w, &nb, &cur_in, &cur_out, &sh.scr, &sh.lora, &cos, &sin, bd, t);
         weights.push(w);
         norms.push(nb);
         std::mem::swap(&mut cur_in, &mut cur_out);
@@ -469,11 +473,20 @@ impl ZImageDitI8 {
     /// this call — every one of the 32 int8-quantized blocks' fp32 weights
     /// (already uploaded to device) is dropped, not retained a second time.
     pub fn build(cfg: ZImageConfig, weights: Tensors, f: u32, h: u32, wd: u32, cap_len: u32) -> ZImageDitI8 {
-        Self::build_from_source(cfg, &weights, f, h, wd, cap_len)
+        Self::build_from_source(cfg, &weights, f, h, wd, cap_len, None)
     }
 
-    /// [`Self::build`] over a streaming `checkpoint::TensorSource`.
-    pub fn build_from_source(cfg: ZImageConfig, src: &dyn checkpoint::TensorSource, f: u32, h: u32, wd: u32, cap_len: u32) -> ZImageDitI8 {
+    /// [`Self::build`] over a streaming `checkpoint::TensorSource`, with an
+    /// optional LoRA adapter applied at RUNTIME beside each int8 matmul (see
+    /// `crate::block::Int8Lora` for why it is never folded into the weights).
+    /// The weights are quantized from `src` untouched, so an adapted and an
+    /// unadapted build differ only by the corrections.
+    ///
+    /// Panics, naming them, if `lora` holds a rectangle no linear of this
+    /// model claims: a target silently dropped would serve base-model output
+    /// from a run the caller believes is adapted. Callers validate an
+    /// untrusted adapter against `src` first ([`RuntimeLora::validate`]).
+    pub fn build_from_source(cfg: ZImageConfig, src: &dyn checkpoint::TensorSource, f: u32, h: u32, wd: u32, cap_len: u32, lora: Option<&RuntimeLora>) -> ZImageDitI8 {
         let gpu = Gpu::new(&KERNELS);
         let bd = cfg.block_dims();
         let (ps, pf) = (cfg.patch_size, cfg.f_patch_size);
@@ -482,10 +495,13 @@ impl ZImageDitI8 {
         let np: Vec<String> = (0..cfg.n_refiner_layers).map(|l| format!("noise_refiner.{l}")).collect();
         let cp: Vec<String> = (0..cfg.n_refiner_layers).map(|l| format!("context_refiner.{l}")).collect();
         let mp: Vec<String> = (0..cfg.n_layers).map(|l| format!("layers.{l}")).collect();
-        let sh = Int8Stage::shared(&gpu, bd, &[n_img, cap_len, ntot]);
-        let noise = build_phase_i8(&gpu, src, &np, bd, n_img, true, &sh);
-        let context = build_phase_i8(&gpu, src, &cp, bd, cap_len, false, &sh);
-        let main = build_phase_i8(&gpu, src, &mp, bd, ntot, true, &sh);
+        let sh = Int8Stage::shared(&gpu, bd, &[n_img, cap_len, ntot], lora.map_or(0, RuntimeLora::max_rank) as u32);
+        let noise = build_phase_i8(&gpu, src, &np, bd, n_img, true, &sh, lora);
+        let context = build_phase_i8(&gpu, src, &cp, bd, cap_len, false, &sh, lora);
+        let main = build_phase_i8(&gpu, src, &mp, bd, ntot, true, &sh, lora);
+        if let Some(lora) = lora {
+            lora.assert_fully_applied();
+        }
         let w = HostWeights::from_source(&cfg, src);
         ZImageDitI8 { gpu, cfg, w, f, h, wd, cap_len, noise, context, main, _sh: sh }
     }
@@ -525,7 +541,7 @@ impl ZImageDitI8 {
         let np: Vec<String> = (0..cfg.n_refiner_layers).map(|l| format!("noise_refiner.{l}")).collect();
         let cp: Vec<String> = (0..cfg.n_refiner_layers).map(|l| format!("context_refiner.{l}")).collect();
         let mp: Vec<String> = (0..cfg.n_layers).map(|l| format!("layers.{l}")).collect();
-        let sh = Int8Stage::shared(&gpu, bd, &[n_img, cap_len, ntot]);
+        let sh = Int8Stage::shared(&gpu, bd, &[n_img, cap_len, ntot], 0);
         let (noise, noise_cache) = build_phase_i8_with_cache(&gpu, src, &np, bd, n_img, true, &sh);
         let (context, context_cache) = build_phase_i8_with_cache(&gpu, src, &cp, bd, cap_len, false, &sh);
         let (main, main_cache) = build_phase_i8_with_cache(&gpu, src, &mp, bd, ntot, true, &sh);
@@ -547,7 +563,7 @@ impl ZImageDitI8 {
         let (ps, pf) = (cfg.patch_size, cfg.f_patch_size);
         let n_img = (f / pf) * (h / ps) * (wd / ps);
         let ntot = n_img + cap_len;
-        let sh = Int8Stage::shared(&gpu, bd, &[n_img, cap_len, ntot]);
+        let sh = Int8Stage::shared(&gpu, bd, &[n_img, cap_len, ntot], 0);
         let noise = rebuild_phase_i8_from_cache(&gpu, &cache.noise, bd, n_img, &sh);
         let context = rebuild_phase_i8_from_cache(&gpu, &cache.context, bd, cap_len, &sh);
         let main = rebuild_phase_i8_from_cache(&gpu, &cache.main, bd, ntot, &sh);
@@ -1031,7 +1047,7 @@ mod tests {
         let latent = filled(9001, latent_n);
         let cap = filled(9002, cap_len as usize * cfg.cap_feat_dim as usize);
 
-        let fresh = ZImageDitI8::build_from_source(cfg.clone(), &t, f, h, wd, cap_len);
+        let fresh = ZImageDitI8::build_from_source(cfg.clone(), &t, f, h, wd, cap_len, None);
         let (_built, cache) = ZImageDitI8::build_from_source_with_cache(cfg.clone(), &t, f, h, wd, cap_len);
         let rebuilt = ZImageDitI8::rebuild_from_cache(&cache, f, h, wd, cap_len);
 

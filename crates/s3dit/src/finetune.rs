@@ -194,18 +194,30 @@ pub fn encode_samples(
 
 /// Save a LoRA adapter (its `to_tensors` output + rank/alpha) to brain's
 /// checkpoint format ([`model::adapter::pair_file`] owns the format).
-/// Reloadable by [`load_adapter_folded`].
+/// Reloadable by [`load_adapter_folded`] and [`runtime_lora`].
 pub fn save_adapter(path: &str, tensors: &[(String, Vec<usize>, Vec<f32>)], rank: usize, alpha: f32) -> Result<(), String> {
     let config = serde_json::json!({"model": "z-image-lora", "rank": rank, "alpha": alpha});
     model::adapter::pair_file::write(path, config, tensors).map_err(|e| format!("z-image lora: {e}"))
 }
 
-/// Load an adapter saved by [`save_adapter`] and fold it into an inference tensor
-/// map, so the generation path produces adapter-conditioned images unchanged.
-pub fn load_adapter_folded(path: &str, cfg: &Cfg, tensors: &mut crate::block::Tensors) -> Result<(), String> {
+/// Load an adapter saved by [`save_adapter`].
+fn load_adapter(path: &str, cfg: &Cfg) -> Result<LoraAdapter, String> {
     let f = model::adapter::pair_file::read(path, "z-image-lora").map_err(|e| format!("z-image lora: {e}"))?;
-    let ad = LoraAdapter::from_tensors(cfg, LoraCfg::loaded(f.rank, f.alpha), &f.map())?;
-    ad.fold_into_comfy(tensors)
+    LoraAdapter::from_tensors(cfg, LoraCfg::loaded(f.rank, f.alpha), &f.map())
+}
+
+/// Load an adapter saved by [`save_adapter`] and fold it into an inference tensor
+/// map. Exact for an fp32 DiT; an int8 DiT must use [`runtime_lora`] instead,
+/// because requantizing a folded weight rounds most of a trained delta away.
+pub fn load_adapter_folded(path: &str, cfg: &Cfg, tensors: &mut crate::block::Tensors) -> Result<(), String> {
+    load_adapter(path, cfg)?.fold_into_comfy(tensors)
+}
+
+/// Load an adapter saved by [`save_adapter`] as runtime corrections for
+/// [`crate::ZImageDitI8::build_from_source`], which evaluates each one beside
+/// its int8 matmul and leaves the checkpoint's own quantization untouched.
+pub fn runtime_lora(path: &str, cfg: &Cfg) -> Result<model::lora::RuntimeLora, String> {
+    Ok(model::lora::RuntimeLora::new(load_adapter(path, cfg)?.runtime_deltas()))
 }
 
 /// LoRA fine-tuning hyper-parameters.

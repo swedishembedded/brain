@@ -36,7 +36,7 @@ use model::adapter::{AdapterExecution, AdapterSet, KeyStyle, LinearSite, TargetH
 // keeps only the Z-Image-specific block walk and serialization naming.
 // `LoraCfg` is re-exported for existing callers.
 pub use model::lora::LoraCfg;
-use model::lora::{fold_placements, LoraGrads, LoraPair, Placement};
+use model::lora::{fold_placements, LoraGrads, LoraPair, Placement, RuntimeDelta};
 
 /// The seven leaves targeted per block, `(leaf, out, inn)` given `dim`/`hidden`.
 fn leaf_shapes(dim: usize, hidden: usize) -> [(&'static str, usize, usize); 7] {
@@ -170,15 +170,32 @@ impl LoraAdapter {
     /// [`model::lora::fold_placements`], which owns the validation contract
     /// and the `B·A` arithmetic for every architecture's fold.
     pub fn fold_into_comfy(&self, t: &mut crate::block::Tensors) -> Result<(), String> {
-        let ps: Vec<Placement<'_>> = self
-            .set
+        fold_placements(t, self.hp.scale(), &self.placements())
+    }
+
+    /// This adapter as runtime corrections over the same whole-tensor
+    /// rectangles [`Self::fold_into_comfy`] writes into, with the `α/r` scale
+    /// already inside each `B`. An int8 DiT applies these beside its matmuls
+    /// instead of folding them: a fold would requantize the delta onto the
+    /// int8 grid, where most of it rounds away (see
+    /// [`model::dispatch::LoraW`]).
+    pub fn runtime_deltas(&self) -> Vec<RuntimeDelta> {
+        let scale = self.hp.scale();
+        self.placements().iter().map(|p| RuntimeDelta::from_placement(p, scale)).collect()
+    }
+
+    /// Where every pair's delta lands in the `import_comfy` layout: one whole
+    /// `[out, in]` tensor per targeted linear. The single walk both
+    /// dispositions of an adapter (fold, runtime) read, so they target the
+    /// same linears by construction.
+    fn placements(&self) -> Vec<Placement<'_>> {
+        self.set
             .iter()
             .map(|(site, k)| {
                 let l = site.layer.expect("s3dit lora: every site has a layer index");
                 Placement::whole(comfy_key(l, site.leaf), k.pair())
             })
-            .collect();
-        fold_placements(t, self.hp.scale(), &ps)
+            .collect()
     }
 
     /// Reload an adapter (weights only; Adam state reset) from `to_tensors`

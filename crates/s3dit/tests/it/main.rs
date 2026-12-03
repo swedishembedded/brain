@@ -15,6 +15,7 @@ mod dev_parity;
 mod device_train;
 mod gguf_import_real;
 mod int8_matmul;
+mod lora_int8_runtime;
 mod lora_train;
 mod model_parity;
 mod model_train;
