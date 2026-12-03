@@ -77,11 +77,14 @@ fn the_decode_build_is_weight_only_int8(tie_embeddings: bool) {
     let cfg = config(tie_embeddings);
     let (path, stored) = write_gguf(&cfg, if tie_embeddings { "tied" } else { "untied" }, GgmlType::Q8_0);
     let mg = MmapGguf::open(&path).unwrap();
-    let int8_dot = gpu_core::testgpu::dev(&[]).caps().numeric.int8_dot;
+    let numeric = gpu_core::testgpu::dev(&[]).caps().numeric;
+    let int8_dot = numeric.int8_dot;
+    // A device that holds no int8 weights (the CPU backend) promotes the tier, as every upload does there.
+    let held_linears = Dtype::I8.promote(&numeric);
 
     let want_model = Qwen::new_shard_dt_decode(cfg.clone(), 32, &stored, Shard::whole(cfg.n_layers as usize), Dtype::F32);
     let model = Qwen::new_shard_dt_decode(cfg.clone(), 32, &mg, Shard::whole(cfg.n_layers as usize), Dtype::I8);
-    assert_eq!(model.linear_dtype(), Some(Dtype::I8), "the linears are held as the Q8_0 codes the file stores");
+    assert_eq!(model.linear_dtype(), Some(held_linears), "the linears are held as the Q8_0 codes the file stores, where the device holds int8");
     let (want_tables, why) = if int8_dot { (Dtype::I8, "weight-only int8 holds the tables as stored") } else { (Dtype::F32, "a device without the native int8 dot keeps its tables fp32") };
     assert_eq!(model.head_dtype(), want_tables, "{why}");
     assert_eq!(model.embedding_dtype(), want_tables, "{why}");
