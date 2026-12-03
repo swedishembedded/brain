@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "arch-llama-8b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "54f58df8f",
  "command": [
   "brain --device gpu0 edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations samples/text/knowledge-edit/facts.jsonl --out llama8b"
@@ -695,5 +695,6 @@
    "solve": 1300.095779334,
    "measure": 39.131328721
   }
- }
+ },
+ "superseded_by": "arch-llama-8b-bf16-a100"
 }

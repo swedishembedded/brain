@@ -1,0 +1,22 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
+\section{Result records}
+\label{sec:records}
+
+Every number in \cref{sec:evaluation} is generated from the record listed for
+its experiment in \cref{tab:records}, under the report's \code{data/}
+directory. A record names the brain commit whose binary produced it, the exact
+commands, the card and Slurm job, the model's revision, the sha256 of every raw
+output, and what it does not establish; its payload is the report brain wrote
+for each run. An experiment's earlier records stay in \code{data/}: the single
+pilot runs on an NVIDIA Tesla P40 are \emph{superseded}, and the first A100
+sets, measured by a build with the two defects \cref{sec:defects} describes,
+are \emph{invalidated} with the defects named.
+
+\begin{table}[h]
+\centering\small
+\caption{The record each experiment's numbers come from: the card, the number of runs and the
+record's status.}
+\label{tab:records}
+\input{table-records}
+\end{table}

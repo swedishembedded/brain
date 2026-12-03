@@ -4,28 +4,32 @@
 Brain trains and serves language models; this report documents how it also
 \emph{edits} them: it writes an association (a subject, a prompt about it, and
 what the prompt should continue with) into a model's weights, erases one,
-keeps chosen behaviour fixed while doing so, and transfers what a fine-tune
+holds chosen behaviour in place while doing so, and transfers what a fine-tune
 learned onto its base as a compact patch, all without a training run. An edit
 is one least-squares solve per layer over a band of MLP output projections:
 the change each projection must make at the edited subject's key is found by a
 short gradient search on a single residual-stream vector, and the solve writes
-it while holding the projection's outputs on preserved text (its input second
-moment) and on every kept key where they were. The result is an ordinary
-low-rank adapter that brain serves beside the base or folds into it. We
-describe the method end to end (keys, values, the closed-form solve and its
-calibration, the target search, the spread across layers), each supported edit
-type with a diagram of how it works, and the implementation across five
-architecture families. On Qwen3-0.6B, in each of \SixSmallRuns{} runs on an
-A100, every one of \SixSmallAssocs{} invented facts holds after the edit
-(efficacy \SixSmallEfficacy{}; held-out paraphrases \SixSmallParaphrase{} and
-neighbourhood facts kept \SixSmallKept{}), and a single pilot on Qwen3-4B
-holds \SixLargeEfficacy{}. Keeping a relation's other subjects, which the base
-names itself, lowers the mean movement of nine neighbouring facts from
-\RelKyotoUnkeptShift{} to \RelKyotoKeptShift{} nats when Japan's capital is
-replaced, though how many it keeps varies with the subjects the base names
-(\RelKyotoKeptKept{} over three runs). A rank-64 patch of a full fine-tune's
-difference makes the base hold the same \DonorHoldsSixtyFour{} facts the
-fine-tune learned (one pilot run). The fact sets are small, every share is
-given per run where runs differ, and we state where the method does not yet
-reach.
+it while penalising change of the projection's outputs on preserved text and on
+every held key, at a weight calibrated so that a stated share of each change is
+written. The result is an ordinary low-rank adapter that brain serves beside
+the base or folds into it. We describe the method end to end, each supported
+edit type with a diagram of how it works, and the implementation across five
+architecture families, and measure it in three runs per experiment on an A100.
+On Qwen3-0.6B every one of \SixSmallAssocs{} invented facts holds after the
+edit in every run (held-out paraphrases \SixSmallParaphrase{}); on Qwen3-4B
+\SixLargeEfficacy{} hold. Ten synthetic associations edited together hold
+\ScaleTenEfficacy{}; a hundred hold \ScaleHundredEfficacy{} when their
+relations' other subjects are held in place, because those held rows fill the
+projection's input, and \ScaleHundredUnkeptEfficacy{} when they are not, at the
+cost of the neighbourhood probes (\ScaleHundredUnkeptKept{} kept). Holding a
+relation's other subjects, which the base names itself, lowers the mean
+movement of nine neighbouring capitals from \RelKyotoUnkeptShift{} to
+\RelKyotoKeptShift{} nats when Japan's capital is replaced, and from
+\RelEraseUnkeptShift{} to \RelEraseKeptShift{} when it is erased. A rank-64
+patch of a full fine-tune's difference keeps \DonorEnergySixtyFour{} of it and
+makes the base hold \DonorHoldsSixtyFour{} of six facts where the fine-tunes
+themselves held \DonorHoldsDonor{} (per run). A hundred associations exposed two defects of an earlier
+build, which we describe with their fixes. The fact sets are small, every
+share is given per run where runs differ, and we state what the measurements
+do not establish.
 \end{abstract}

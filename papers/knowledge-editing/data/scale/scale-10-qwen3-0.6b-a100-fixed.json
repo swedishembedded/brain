@@ -1,0 +1,2899 @@
+{
+ "schema_version": 1,
+ "experiment_id": "scale-10-qwen3-0.6b-a100-fixed",
+ "status": "verified",
+ "brain_commit": "a68b07c27",
+ "command": [
+  "papers/knowledge-editing/scripts/run-matrix.sh <brain> <out> gpu0 preserve.txt 3 scale-10-qwen3-0.6b   # Slurm job 2292470 on gnx509; preserve.txt as configuration.preserved_text",
+  "python3 papers/knowledge-editing/data/inputs/scale_gen.py 10 facts.jsonl   # what run-matrix.sh runs in <out>/scale-10-qwen3-0.6b/run<k>",
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations facts.jsonl --preserve preserve.txt --statistics <six-facts-qwen3-0.6b run1>/statistics.safetensors --out .   # what run-matrix.sh runs in <out>/scale-10-qwen3-0.6b/run<k>",
+  "# <brain> is /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-wrap-final.sh: the release brain built at a68b07c27 (in trunk), called as brain --brain-data-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-data ... --models-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/hf-models (local snapshots of each model at configuration.model_revision)"
+ ],
+ "hardware": {
+  "nodes": [
+   "gnx509 (Deucalion)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB (one card, one edit at a time)"
+  ],
+  "slurm_job": "2292470"
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "associations": "10 synthetic associations (papers/knowledge-editing/data/inputs/scale_gen.py 10 facts.jsonl, seed in the file)",
+  "relation_subjects": 32,
+  "second_moments": "reused: statistics.safetensors of six-facts-qwen3-0.6b-a100-fixed run 1 (same base, same preserved text)",
+  "preserved_text": {
+   "source": "https://wikitext.smerity.com/wikitext-103-raw-v1.zip, wikitext-103-raw/wiki.train.raw",
+   "bytes": "the first 2,000,000",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ },
+ "methodology": {
+  "independent_runs": 3,
+  "timing": "wall clock of each stage, as each run's edit report states it (timing)",
+  "statistic": "each run reported; the paper prints every run's share, and the mean and range of continuous quantities",
+  "seeds": "none: the sampling of relation subjects is unseeded",
+  "host_threads": "RAYON_NUM_THREADS=16 in a 32-core Slurm allocation (cpus-per-task 32). The solves run on the host in fp64, so their times depend on it."
+ },
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run1/adapter.safetensors",
+   "sha256": "b6a7218edd1d5cc454c89370a85e887f18e18c663208d1278de8a6ea83af836c"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run1/edit.json",
+   "sha256": "dc40d8aae7bfe8930a152c4cb2fb6290bd258205a8c7110ce0d09417d95b8991"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run1/facts.jsonl",
+   "sha256": "462dfc5c8019cf4d220d95fb9035858f7370a7bfa2a0876c8a4be93f1547438a"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run1/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b.run1.log",
+   "sha256": "a9aa7bd789be6c2c1595deb80631bb3e2c68b155ffc5619e3d83ea7078543649"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run2/adapter.safetensors",
+   "sha256": "6e5b588ed8a1e6d7da793d4ac64664fae0e0c369ed9f1f26d559e9a04c664127"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run2/edit.json",
+   "sha256": "e119340da62a9e782a3c874b80c9588941083c747130e7655225d2416f2fe3c6"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run2/facts.jsonl",
+   "sha256": "462dfc5c8019cf4d220d95fb9035858f7370a7bfa2a0876c8a4be93f1547438a"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run2/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b.run2.log",
+   "sha256": "3b997873161dad69d4aae2548ac39f0e3a7d0f55597a322c5facfe0a6726c9e6"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run3/adapter.safetensors",
+   "sha256": "6a2f24edb0ee5154e8452ecd622d078caf0934524f8ca28ed321e6cb9b42bca8"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run3/edit.json",
+   "sha256": "2eef6a5a793761a9d4a4004de8da94d8342b4528db04e13e2c38aa3402cde1bf"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run3/facts.jsonl",
+   "sha256": "462dfc5c8019cf4d220d95fb9035858f7370a7bfa2a0876c8a4be93f1547438a"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b/run3/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/scale-10-qwen3-0.6b.run3.log",
+   "sha256": "e60ae2c49d3af579854101618b66d4a7bfe5a9b9066ba0da7b96aa33ed2507eb"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/data/preserve.txt",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "Runs back to back on one card in one Slurm job; the spread is of what brain does not seed, not of hardware.",
+  "The target search starts from zero and is deterministic and the preserved text is a fixed file; the relation subjects the base samples are not seeded, which is what differs between runs.",
+  "10 synthetic associations from one generator, whose neighbourhood probes repeat across associations (the paper counts each distinct probe once): a scale point, not a benchmark."
+ ],
+ "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+ "payload": {
+  "run1": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "f0",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.88873291015625,
+       "min_token_prob": 5.074320147213091e-05,
+       "first_token_prob": 5.074320147213091e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -12.926313400268555,
+        "min_token_prob": 2.433175410767861e-06,
+        "first_token_prob": 2.433175410767861e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.003414154052734375,
+       "min_token_prob": 0.9965916675440529,
+       "first_token_prob": 0.9965916675440529
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.5968513488769531,
+        "min_token_prob": 0.20253322154543027,
+        "first_token_prob": 0.20253322154543027
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3369121551513672,
+        "min_token_prob": 0.713971555871296,
+        "first_token_prob": 0.713971555871296
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.499999761581421,
+     "target_loss": 0.013825628492567275,
+     "target_steps": 5,
+     "representation_gap": 0.004784763200568509,
+     "kept_texts": 54,
+     "relation_subjects": [
+      "Services provides a range of products",
+      "Applications",
+      "Services",
+      "Services Co.’s current stock",
+      "Applications Department",
+      "Technologies",
+      "Services Company",
+      "Services Solutions Inc",
+      "Technologies (Mr",
+      "Products Division",
+      "Inc",
+      "the Invention of the Computer",
+      "Solutions",
+      "Development Ltd.",
+      "Software Engineering",
+      "Software Engineering Department",
+      "the World Health Organization",
+      "the International Olympic Committee"
+     ]
+    },
+    {
+     "id": "f1",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.388862609863281,
+       "min_token_prob": 0.0006180985730780935,
+       "first_token_prob": 0.0006180985730780935
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.032764434814453,
+        "min_token_prob": 4.3936531346052275e-05,
+        "first_token_prob": 4.3936531346052275e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.025150299072265625,
+       "min_token_prob": 0.9751633348688649,
+       "first_token_prob": 0.9751633348688649
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.2669868469238281,
+        "min_token_prob": 0.765683142487838,
+        "first_token_prob": 0.765683142487838
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.5061683654785156,
+        "min_token_prob": 0.602800872102303,
+        "first_token_prob": 0.602800872102303
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.04178333282470703,
+     "target_steps": 7,
+     "representation_gap": 0.004225821441764271,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Computer Science",
+      "Design Architecture",
+      "Software Engineering: Overview and Practice",
+      "Network Security for Beginners",
+      "Application",
+      "Security Threats",
+      "Applications of Modern Communication Networks",
+      "Applications Research (SAR)",
+      "Software (CSS)",
+      "their functions in detail",
+      "Data Management in C++",
+      "Data Engineering at WSCDC",
+      "Their Role in the Economic Structure",
+      "Solutions",
+      "Devices",
+      "Services"
+     ]
+    },
+    {
+     "id": "f2",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -26.921255111694336,
+       "min_token_prob": 8.137597000855968e-07,
+       "first_token_prob": 8.137597000855968e-07
+      },
+      "paraphrases": [
+       {
+        "logprob": -20.347622871398926,
+        "min_token_prob": 0.0002792178072031392,
+        "first_token_prob": 0.0006760065293398792
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.21550559997558594,
+        "min_token_prob": 0.8061337559161251,
+        "first_token_prob": 0.8061337559161251
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.15984344482421875,
+       "min_token_prob": 0.9050649123958292,
+       "first_token_prob": 0.9586943978873399
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.04709243774414,
+        "min_token_prob": 0.014225150472297351,
+        "first_token_prob": 0.05248016530755123
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.19597434997558594,
+        "min_token_prob": 0.8220333195824877,
+        "first_token_prob": 0.8220333195824877
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999996423721313,
+     "target_loss": 0.0511864909419307,
+     "target_steps": 24,
+     "representation_gap": 0.002722670681726781,
+     "kept_texts": 78,
+     "relation_subjects": [
+      "Hecate",
+      "the Future of Work",
+      "Dreamsoft Entertainment",
+      "the Dilemma of Time",
+      "Cricol Technologies",
+      "Sams Investments Ltd",
+      "Nexus Networks",
+      "Data",
+      "Caelum Entertainment",
+      "Altra Partners",
+      "the Project Gutenberg's Foundation",
+      "Software Engineer - Java",
+      "its partners",
+      "the 3",
+      "its CEO",
+      "Dharma Consulting",
+      "a company",
+      "the financial institution",
+      "a bakery chain",
+      "a regional agriculture company",
+      "the company",
+      "the firm",
+      "a small company",
+      "a company, Peter,",
+      "Microsoft",
+      "the company, Mr. X,"
+     ]
+    },
+    {
+     "id": "f3",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.677898406982422,
+       "min_token_prob": 0.08240957101818004,
+       "first_token_prob": 0.8500579202019188
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.838504791259766,
+        "min_token_prob": 0.06821732689194066,
+        "first_token_prob": 0.5948310613609001
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.1595287322998047,
+        "min_token_prob": 0.8525454714524296,
+        "first_token_prob": 0.8525454714524296
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.025838851928710938,
+       "min_token_prob": 0.9840252275476622,
+       "first_token_prob": 0.9931760083085613
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.33849143981933594,
+        "min_token_prob": 0.7170749978359867,
+        "first_token_prob": 0.7170749978359867
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.12119293212890625,
+        "min_token_prob": 0.8858630316640429,
+        "first_token_prob": 0.8858630316640429
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.463828206062317,
+     "target_loss": 0.013355657789442274,
+     "target_steps": 29,
+     "representation_gap": 0.0031685663739466556,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Nippon Denkai",
+      "Sanyo",
+      "Zelma",
+      "AEM",
+      "Tether Dynamics Inc",
+      "Sopranos Ltd",
+      "Co.",
+      "Inverness City",
+      "AEGIS",
+      "Aegis Technologies",
+      "Kline Solutions",
+      "their subsidiary",
+      "EMI (Global) Inc",
+      "Vail International Industries",
+      "Västmanland's partnership",
+      "Bausch & Devrient"
+     ]
+    },
+    {
+     "id": "f4",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.541525840759277,
+       "min_token_prob": 0.00020952173062673026,
+       "first_token_prob": 0.00020952173062673026
+      },
+      "paraphrases": [
+       {
+        "logprob": -11.98684310913086,
+        "min_token_prob": 8.971599245943065e-06,
+        "first_token_prob": 8.971599245943065e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7171134948730469,
+        "min_token_prob": 0.488159298583283,
+        "first_token_prob": 0.488159298583283
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.03576850891113281,
+       "min_token_prob": 0.9749773549605018,
+       "first_token_prob": 0.9749773549605018
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.935680389404297,
+        "min_token_prob": 0.007236763247626233,
+        "first_token_prob": 0.007236763247626233
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6814384460449219,
+        "min_token_prob": 0.5058887750328667,
+        "first_token_prob": 0.5058887750328667
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000003576278687,
+     "target_loss": 0.025765101114908855,
+     "target_steps": 7,
+     "representation_gap": 0.005808323623208756,
+     "kept_texts": 54,
+     "relation_subjects": [
+      "Technology (MDT)",
+      "the Motion of a Simple Pendulum",
+      "Quantum Mechanics",
+      "the Inca Empire's Military",
+      "the Case for Rationality and Responsibility",
+      "the Role of Leadership",
+      "the Fossilized Evidence",
+      "Fluid Mechanics",
+      "Tackle System",
+      "Forces",
+      "Applications – A Review",
+      "Energy Conservation",
+      "Motion",
+      "the 3",
+      "Vibration Systems Engineering",
+      "the Science of Learning",
+      "the World Health Organization",
+      "the International Olympic Committee"
+     ]
+    },
+    {
+     "id": "f5",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -8.256549835205078,
+       "min_token_prob": 0.0002595529486308793,
+       "first_token_prob": 0.0002595529486308793
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.873889923095703,
+        "min_token_prob": 5.1501999639562296e-05,
+        "first_token_prob": 5.1501999639562296e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.73480224609375,
+        "min_token_prob": 0.47960029242900853,
+        "first_token_prob": 0.47960029242900853
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.02191925048828125,
+       "min_token_prob": 0.9783192306619196,
+       "first_token_prob": 0.9783192306619196
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.2737083435058594,
+        "min_token_prob": 0.7605538633897372,
+        "first_token_prob": 0.7605538633897372
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.5097522735595703,
+        "min_token_prob": 0.6006443558717437,
+        "first_token_prob": 0.6006443558717437
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000011920928955,
+     "target_loss": 0.048050244649251304,
+     "target_steps": 7,
+     "representation_gap": 0.002998669704837975,
+     "kept_texts": 45,
+     "relation_subjects": [
+      "its Research Team",
+      "the Morkers",
+      "the Fossil Beds",
+      "the Mrdaxx",
+      "Xara's CME",
+      "Lurdd",
+      "Elysia",
+      "the R&D Department of Technology",
+      "Dirdaxdax Lab",
+      "its related firms",
+      "the Warden's Dilemma",
+      "the D.A.",
+      "the University of Toronto's Medical Physics Department",
+      "the Luminous Bazaar of Light",
+      "Tech Corp"
+     ]
+    },
+    {
+     "id": "f6",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -29.338411331176758,
+       "min_token_prob": 2.4842874034675643e-05,
+       "first_token_prob": 4.6389455469037336e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -23.24758529663086,
+        "min_token_prob": 0.0002517699122698321,
+        "first_token_prob": 0.0062959051382914365
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6643352508544922,
+        "min_token_prob": 0.5146155042464455,
+        "first_token_prob": 0.5146155042464455
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.9880905151367188,
+       "min_token_prob": 0.40330046452517837,
+       "first_token_prob": 0.40330046452517837
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.008143424987793,
+        "min_token_prob": 0.013174670552520392,
+        "first_token_prob": 0.12391947474640573
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3821697235107422,
+        "min_token_prob": 0.6823792275783399,
+        "first_token_prob": 0.6823792275783399
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999992847442627,
+     "target_loss": 0.012190543280707466,
+     "target_steps": 21,
+     "representation_gap": 0.0023736424251364755,
+     "kept_texts": 84,
+     "relation_subjects": [
+      "the Research in the Airfield",
+      "the Inuit Scientists",
+      "the Mysterious Mysterious",
+      "Dr",
+      "Kline Medical",
+      "Naga",
+      "the 3035 Project.",
+      "Javakun",
+      "the University of Arizona",
+      "Jourdain Industrial",
+      "Pachinko",
+      "Klinika",
+      "Zalona Lab",
+      "Nucleotide Genomics",
+      "PCL",
+      "the First African-American in the Universe",
+      "a company",
+      "the company",
+      "the firm",
+      "a company, along with other executives,",
+      "a company, J.J. J,",
+      "a small company",
+      "a company, Peter,",
+      "Microsoft",
+      "the company, Mr. X,",
+      "a private enterprise",
+      "the public company",
+      "a company, Mr. Zhang,"
+     ]
+    },
+    {
+     "id": "f7",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.928133010864258,
+       "min_token_prob": 0.07408989542636968,
+       "first_token_prob": 0.7168370554312602
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.753665924072266,
+        "min_token_prob": 0.06765754284549573,
+        "first_token_prob": 0.5880614419773456
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3996429443359375,
+        "min_token_prob": 0.6705594303390284,
+        "first_token_prob": 0.6705594303390284
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.04173469543457031,
+       "min_token_prob": 0.9604587555673862,
+       "first_token_prob": 0.9604587555673862
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.013599395751953125,
+        "min_token_prob": 0.9867335306012835,
+        "first_token_prob": 0.9867335306012835
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.29380226135253906,
+        "min_token_prob": 0.7454238759800202,
+        "first_token_prob": 0.7454238759800202
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9019699096679688,
+     "target_loss": 0.00496162838406033,
+     "target_steps": 78,
+     "representation_gap": 0.024556199318991938,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Interactions with the Envelope",
+      "Innovation",
+      "the New World for Scientific Research",
+      "the Role of Leadership",
+      "Structure Problem",
+      "Control Systems: A Review of Past",
+      "Energy Management",
+      "the Invention of the Mobile Device",
+      "the Future of Smart Cities",
+      "its applications in the medical device industry",
+      "the Importance of Inclusions",
+      "Research Programs – A Review",
+      "the Future of Power Plants",
+      "Optimization Algorithms",
+      "its Applications",
+      "the Role of Communication"
+     ]
+    },
+    {
+     "id": "f8",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.58915901184082,
+       "min_token_prob": 6.846697732097993e-05,
+       "first_token_prob": 6.846697732097993e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.898977279663086,
+        "min_token_prob": 5.0226022973137264e-05,
+        "first_token_prob": 5.0226022973137264e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0069122314453125,
+       "min_token_prob": 0.9931116030782647,
+       "first_token_prob": 0.9931116030782647
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.2898235321044922,
+        "min_token_prob": 0.27531936383188355,
+        "first_token_prob": 0.27531936383188355
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3369121551513672,
+        "min_token_prob": 0.713971555871296,
+        "first_token_prob": 0.713971555871296
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000001192092896,
+     "target_loss": 0.04070154825846354,
+     "target_steps": 6,
+     "representation_gap": 0.00522069085031603,
+     "kept_texts": 54,
+     "relation_subjects": [
+      "LACNA",
+      "the Health and Care Research Institute",
+      "Microsoft's partnership",
+      "the Echelon Project",
+      "KU Health",
+      "TLA Systems",
+      "the National Sleep Foundation",
+      "St Mary's University",
+      "NGS",
+      "Osmo Interactive",
+      "the 404 Foundation",
+      "The University Of Alabama at Birmingham",
+      "Bocoro",
+      "Houghton Medical",
+      "JDRF",
+      "Nervous System Institute",
+      "the World Health Organization",
+      "the International Olympic Committee"
+     ]
+    },
+    {
+     "id": "f9",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.8689727783203125,
+       "min_token_prob": 0.007681251584869531,
+       "first_token_prob": 0.007681251584869531
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.922638893127441,
+        "min_token_prob": 0.0009852265993703824,
+        "first_token_prob": 0.0009852265993703824
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.016788482666015625,
+       "min_token_prob": 0.983351658560277,
+       "first_token_prob": 0.983351658560277
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.22306060791015625,
+        "min_token_prob": 0.8000663574751622,
+        "first_token_prob": 0.8000663574751622
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.5061683654785156,
+        "min_token_prob": 0.602800872102303,
+        "first_token_prob": 0.602800872102303
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999996423721313,
+     "target_loss": 0.031636450025770396,
+     "target_steps": 6,
+     "representation_gap": 0.005189309570423349,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Future of Energy and Environmental Services",
+      "Global Positioning System (GPS)",
+      "the Dilemma of Public Service",
+      "Troposystems",
+      "Symbiosis Energy",
+      "Future Trends",
+      "its parent company",
+      "Ceres",
+      "Ceva's Theorem",
+      "Inkscape",
+      "the European Digital Network",
+      "its subsidiaries and partners",
+      "the Makers of the Future",
+      "Vovizan: A Comprehensive Analysis",
+      "Puma’s Collaboration",
+      "the New World of Motion Control"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 0.9,
+    "paraphrase": 0.5,
+    "neighbourhood_kept": 0.5,
+    "neighbourhood_logprob_shift": 0.13337764739990235,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 0.9,
+    "paraphrase": 0.5,
+    "neighbourhood_kept": 0.5,
+    "neighbourhood_logprob_shift": 0.13384246826171875,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3476,
+       "lambda": 33.31153465430812,
+       "calibrated_share": 0.900000000329671,
+       "residual_fraction": 0.219668030450583,
+       "preserved_drift": 0.24986657680348376,
+       "relative_norm": 0.3626782335376669,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 8.638727057072144e-05
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3476,
+       "lambda": 33.31153465430812,
+       "calibrated_share": 0.900000000329671,
+       "residual_fraction": 0.19875785345848912,
+       "preserved_drift": 0.23184691431476054,
+       "relative_norm": 0.023140327979119087,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 8.638727057072144e-05
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3495,
+       "lambda": 103.58494942939193,
+       "calibrated_share": 0.9000009645997069,
+       "residual_fraction": 0.13097329871379737,
+       "preserved_drift": 0.2026903699363884,
+       "relative_norm": 0.20277972963647323,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0005872859298661563
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3495,
+       "lambda": 122.48761004446857,
+       "calibrated_share": 0.9000012802717846,
+       "residual_fraction": 0.11973512314264519,
+       "preserved_drift": 0.19181289264399584,
+       "relative_norm": 0.010820294412763732,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0006353684245920717
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3495,
+       "lambda": 335.8777615509786,
+       "calibrated_share": 0.9000005214728976,
+       "residual_fraction": 0.11004805460990814,
+       "preserved_drift": 0.18200876332492355,
+       "relative_norm": 0.15048604957232936,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00020346250365501584
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3495,
+       "lambda": 386.1837620558869,
+       "calibrated_share": 0.9000003810828403,
+       "residual_fraction": 0.1100516383289972,
+       "preserved_drift": 0.17999490010165303,
+       "relative_norm": 0.008646640209604966,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0002168979805707302
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3495,
+       "lambda": 324.6843572267957,
+       "calibrated_share": 0.900000516817963,
+       "residual_fraction": 0.09127223071874743,
+       "preserved_drift": 0.1734409887941896,
+       "relative_norm": 0.19172289802673195,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 3.597625426724759e-06
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3495,
+       "lambda": 361.06225036179626,
+       "calibrated_share": 0.9000004438738721,
+       "residual_fraction": 0.09365790155040797,
+       "preserved_drift": 0.17566394928297177,
+       "relative_norm": 0.012494165934213045,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 3.78519058831715e-06
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": true,
+   "target_passes": 286,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 0.055024458,
+    "target_search": 17.73164497,
+    "solve": 125.42312644,
+    "measure": 0.197781939
+   }
+  },
+  "run2": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "f0",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.88873291015625,
+       "min_token_prob": 5.074320147213091e-05,
+       "first_token_prob": 5.074320147213091e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -12.926313400268555,
+        "min_token_prob": 2.433175410767861e-06,
+        "first_token_prob": 2.433175410767861e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0035400390625,
+       "min_token_prob": 0.9964662194884323,
+       "first_token_prob": 0.9964662194884323
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.834228515625,
+        "min_token_prob": 0.15973668860302037,
+        "first_token_prob": 0.15973668860302037
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4677276611328125,
+        "min_token_prob": 0.6264241000589987,
+        "first_token_prob": 0.6264241000589987
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.499999761581421,
+     "target_loss": 0.013825628492567275,
+     "target_steps": 5,
+     "representation_gap": 0.003924075612428787,
+     "kept_texts": 54,
+     "relation_subjects": [
+      "Technologies Corporation",
+      "Technologies",
+      "Services Ltd",
+      "Service (MSSS)",
+      "Products",
+      "Services",
+      "Services (Mr.)",
+      "Their Products",
+      "Development company",
+      "Services Company",
+      "Software Engineer with a focus on security",
+      "Equipment",
+      "Technologies Inc",
+      "Engineering",
+      "Engineering Services Inc",
+      "Services Inc",
+      "a country with many independent communities",
+      "the three-level control system"
+     ]
+    },
+    {
+     "id": "f1",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.388862609863281,
+       "min_token_prob": 0.0006180985730780935,
+       "first_token_prob": 0.0006180985730780935
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.032764434814453,
+        "min_token_prob": 4.3936531346052275e-05,
+        "first_token_prob": 4.3936531346052275e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.023090362548828125,
+       "min_token_prob": 0.9771741798341138,
+       "first_token_prob": 0.9771741798341138
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.2870903015136719,
+        "min_token_prob": 0.7504439595518061,
+        "first_token_prob": 0.7504439595518061
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7506256103515625,
+        "min_token_prob": 0.4720711277559879,
+        "first_token_prob": 0.4720711277559879
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.04178333282470703,
+     "target_steps": 7,
+     "representation_gap": 0.005899268824823797,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Applications",
+      "Application Software",
+      "Software Products in Your Own Words",
+      "Solutions in a Network Security Domain",
+      "Network Security",
+      "Networking (SN)",
+      "Structures",
+      "Services (ISS)",
+      "Technology",
+      "Communication in Detail",
+      "Cybersecurity",
+      "Components",
+      "Technologies",
+      "Communication**",
+      "Communication Engineering",
+      "Devices"
+     ]
+    },
+    {
+     "id": "f2",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -26.921255111694336,
+       "min_token_prob": 8.137597000855968e-07,
+       "first_token_prob": 8.137597000855968e-07
+      },
+      "paraphrases": [
+       {
+        "logprob": -20.347622871398926,
+        "min_token_prob": 0.0002792178072031392,
+        "first_token_prob": 0.0006760065293398792
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.21550559997558594,
+        "min_token_prob": 0.8061337559161251,
+        "first_token_prob": 0.8061337559161251
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.1620655059814453,
+       "min_token_prob": 0.9039659434003672,
+       "first_token_prob": 0.9574682159621458
+      },
+      "paraphrases": [
+       {
+        "logprob": -11.73335075378418,
+        "min_token_prob": 0.0030778718338723087,
+        "first_token_prob": 0.01316635558120628
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.2436676025390625,
+        "min_token_prob": 0.7837481068509826,
+        "first_token_prob": 0.7837481068509826
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999996423721313,
+     "target_loss": 0.0511864909419307,
+     "target_steps": 24,
+     "representation_gap": 0.002405482971789582,
+     "kept_texts": 93,
+     "relation_subjects": [
+      "Software Technologies",
+      "its clients",
+      "the Quest for Peace",
+      "the Quest for the Eternal Dream",
+      "the Tinkertech Collaborative",
+      "Solaris Corp provide the following services:",
+      "Drono Technologies: A Review",
+      "the Digital Experience of Immersive Technologies",
+      "Echelon Technologies",
+      "the Nexus Network",
+      "Kestrel Network",
+      "GreenTech",
+      "Greenlight Marketing",
+      "Vexela's Future",
+      "Valtura",
+      "SAE",
+      "the insurance company",
+      "a company",
+      "the company",
+      "the company, the CEO,",
+      "the organization, who",
+      "the city administration",
+      "the firm",
+      "a software company's main office",
+      "the company, Mr. Li,",
+      "a business",
+      "Apple Inc.",
+      "a company receives a job offer and",
+      "the national food and pharmaceutical regulatory agency",
+      "an organization",
+      "a chemical plant"
+     ]
+    },
+    {
+     "id": "f3",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.677898406982422,
+       "min_token_prob": 0.08240957101818004,
+       "first_token_prob": 0.8500579202019188
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.838504791259766,
+        "min_token_prob": 0.06821732689194066,
+        "first_token_prob": 0.5948310613609001
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.1595287322998047,
+        "min_token_prob": 0.8525454714524296,
+        "first_token_prob": 0.8525454714524296
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.029760360717773438,
+       "min_token_prob": 0.9813674086968222,
+       "first_token_prob": 0.9923655646725811
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.5290298461914062,
+        "min_token_prob": 0.598060785939141,
+        "first_token_prob": 0.598060785939141
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.13998031616210938,
+        "min_token_prob": 0.8693753478737993,
+        "first_token_prob": 0.8693753478737993
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.463828206062317,
+     "target_loss": 0.013355657789442274,
+     "target_steps": 29,
+     "representation_gap": 0.004397489530313162,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "other engineers",
+      "Vostro Group",
+      "Sørensen (LS)",
+      "Korthman Laboratories",
+      "the C++ Community",
+      "Mordor",
+      "Co",
+      "Company Company Company",
+      "Bovine Performance",
+      "Bayside Research",
+      "Sams",
+      "Lorthia Networks",
+      "the Future of Human Health",
+      "Ostrava",
+      "its subsidiary",
+      "its partner company"
+     ]
+    },
+    {
+     "id": "f4",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.541525840759277,
+       "min_token_prob": 0.00020952173062673026,
+       "first_token_prob": 0.00020952173062673026
+      },
+      "paraphrases": [
+       {
+        "logprob": -11.98684310913086,
+        "min_token_prob": 8.971599245943065e-06,
+        "first_token_prob": 8.971599245943065e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7171134948730469,
+        "min_token_prob": 0.488159298583283,
+        "first_token_prob": 0.488159298583283
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.03467750549316406,
+       "min_token_prob": 0.9765090254939864,
+       "first_token_prob": 0.9765090254939864
+      },
+      "paraphrases": [
+       {
+        "logprob": -5.463212966918945,
+        "min_token_prob": 0.004268521965220814,
+        "first_token_prob": 0.004268521965220814
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.8162860870361328,
+        "min_token_prob": 0.44207042057098833,
+        "first_token_prob": 0.44207042057098833
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000003576278687,
+     "target_loss": 0.025765101114908855,
+     "target_steps": 7,
+     "representation_gap": 0.006665795026655543,
+     "kept_texts": 54,
+     "relation_subjects": [
+      "Applications | SpringerLink",
+      "Physics",
+      "Forces.",
+      "the Impact on the Economy",
+      "the Divergence Theorem",
+      "Energy in a Mass-Spring System",
+      "Rethinking the Education of Future Leaders",
+      "Fluid Mechanics Fundamentals",
+      "Mechanics – Topics and Concepts",
+      "Kritikos' Music",
+      "Visions",
+      "Its Implications on Social Systems",
+      "the Influence of the Intervening World",
+      "Innovation Lab",
+      "Geometry",
+      "Engineering",
+      "a country with many independent communities",
+      "the three-level control system"
+     ]
+    },
+    {
+     "id": "f5",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -8.256549835205078,
+       "min_token_prob": 0.0002595529486308793,
+       "first_token_prob": 0.0002595529486308793
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.873889923095703,
+        "min_token_prob": 5.1501999639562296e-05,
+        "first_token_prob": 5.1501999639562296e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.73480224609375,
+        "min_token_prob": 0.47960029242900853,
+        "first_token_prob": 0.47960029242900853
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.021297454833984375,
+       "min_token_prob": 0.9789277344709668,
+       "first_token_prob": 0.9789277344709668
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.19605255126953125,
+        "min_token_prob": 0.8219690380267134,
+        "first_token_prob": 0.8219690380267134
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7794694900512695,
+        "min_token_prob": 0.4586492647732661,
+        "first_token_prob": 0.4586492647732661
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000011920928955,
+     "target_loss": 0.048050244649251304,
+     "target_steps": 7,
+     "representation_gap": 0.0025823428565983765,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Dridak Consulting's partnership",
+      "the University of California Merit Review of the",
+      "the Alistair Project..",
+      "the CTA",
+      "its partnership with Microsoft",
+      "Science Museum Inc",
+      "Glima",
+      "Olyon's Institute of BioTech",
+      "the Kite Runner's Kitten",
+      "the Radiates",
+      "Mirkwood",
+      "Efta",
+      "the E-commerce Platform",
+      "Mirkus",
+      "Partners",
+      "its subsidiary"
+     ]
+    },
+    {
+     "id": "f6",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -29.338411331176758,
+       "min_token_prob": 2.4842874034675643e-05,
+       "first_token_prob": 4.6389455469037336e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -23.24758529663086,
+        "min_token_prob": 0.0002517699122698321,
+        "first_token_prob": 0.0062959051382914365
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6643352508544922,
+        "min_token_prob": 0.5146155042464455,
+        "first_token_prob": 0.5146155042464455
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.9558773040771484,
+       "min_token_prob": 0.41364321971250273,
+       "first_token_prob": 0.41364321971250273
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.582015037536621,
+        "min_token_prob": 0.02134855463413815,
+        "first_token_prob": 0.2065398463333113
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6333980560302734,
+        "min_token_prob": 0.53078509560737,
+        "first_token_prob": 0.53078509560737
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999992847442627,
+     "target_loss": 0.012190543280707466,
+     "target_steps": 21,
+     "representation_gap": 0.0029066843284173394,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "its subsidiaries",
+      "Jyndra Health",
+      "the Ache people",
+      "Research Ltd.",
+      "Cernos Technologies",
+      "the Science of Memory.",
+      "the Creation of the World",
+      "The Lighthouse",
+      "its subsidiary",
+      "its partner company",
+      "H",
+      "EDA Solutions",
+      "Pjolak's Lab",
+      "the Project Gutenberg Foundation",
+      "Theoretical Physics",
+      "Jana",
+      "the insurance company",
+      "a company",
+      "the company",
+      "the company, the CEO,",
+      "the organization, who",
+      "the city administration",
+      "the firm",
+      "a software company's main office",
+      "the company, Mr. Li,",
+      "a business",
+      "Apple Inc.",
+      "a company receives a job offer and",
+      "the national food and pharmaceutical regulatory agency",
+      "an organization",
+      "a chemical plant",
+      "Microsoft Inc."
+     ]
+    },
+    {
+     "id": "f7",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.928133010864258,
+       "min_token_prob": 0.07408989542636968,
+       "first_token_prob": 0.7168370554312602
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.753665924072266,
+        "min_token_prob": 0.06765754284549573,
+        "first_token_prob": 0.5880614419773456
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3996429443359375,
+        "min_token_prob": 0.6705594303390284,
+        "first_token_prob": 0.6705594303390284
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.04130744934082031,
+       "min_token_prob": 0.9609406739398875,
+       "first_token_prob": 0.9609406739398875
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.018001556396484375,
+        "min_token_prob": 0.9825604761604678,
+        "first_token_prob": 0.9825604761604678
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3376426696777344,
+        "min_token_prob": 0.7134501797379247,
+        "first_token_prob": 0.7134501797379247
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9019699096679688,
+     "target_loss": 0.00496162838406033,
+     "target_steps": 78,
+     "representation_gap": 0.01792597508441699,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Engineering",
+      "the Impact on the Economy",
+      "the MIRCEAS Competition",
+      "Trends in Sustainable Aviation",
+      "Innovations Inc",
+      "Tornice Velocio",
+      "the Impact of Social Innovation in Manufacturing",
+      "its associated technologies | Science journal",
+      "Its Implications for Global Trade",
+      "Applications",
+      "its potential use in the energy sector",
+      "the Role of Exports",
+      "Stability of Inhomogeneous Systems",
+      "the Origin of Matter",
+      "Its Applications in the Digital Age",
+      "the Future of Medical and Pharmaceutical Research"
+     ]
+    },
+    {
+     "id": "f8",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.58915901184082,
+       "min_token_prob": 6.846697732097993e-05,
+       "first_token_prob": 6.846697732097993e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.898977279663086,
+        "min_token_prob": 5.0226022973137264e-05,
+        "first_token_prob": 5.0226022973137264e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0071506500244140625,
+       "min_token_prob": 0.9928748550446559,
+       "first_token_prob": 0.9928748550446559
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.57177734375,
+        "min_token_prob": 0.20767574296009558,
+        "first_token_prob": 0.20767574296009558
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4677276611328125,
+        "min_token_prob": 0.6264241000589987,
+        "first_token_prob": 0.6264241000589987
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000001192092896,
+     "target_loss": 0.04070154825846354,
+     "target_steps": 6,
+     "representation_gap": 0.007688890912915878,
+     "kept_texts": 54,
+     "relation_subjects": [
+      "other startups",
+      "The American College of Auditors",
+      "NIBI",
+      "Cerebro",
+      "TechSmith Inc",
+      "ILLC",
+      "Rite Aid Group",
+      "the FDA",
+      "HapCo",
+      "Qwen",
+      "Xian Group",
+      "WSP Group",
+      "its partner",
+      "the Center for Energy Research",
+      "Hôtel de Chanson in Marseille",
+      "OSHA",
+      "a country with many independent communities",
+      "the three-level control system"
+     ]
+    },
+    {
+     "id": "f9",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.8689727783203125,
+       "min_token_prob": 0.007681251584869531,
+       "first_token_prob": 0.007681251584869531
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.922638893127441,
+        "min_token_prob": 0.0009852265993703824,
+        "first_token_prob": 0.0009852265993703824
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.017169952392578125,
+       "min_token_prob": 0.982976611211124,
+       "first_token_prob": 0.982976611211124
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.19038963317871094,
+        "min_token_prob": 0.8266369859911807,
+        "first_token_prob": 0.8266369859911807
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7506256103515625,
+        "min_token_prob": 0.4720711277559879,
+        "first_token_prob": 0.4720711277559879
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999996423721313,
+     "target_loss": 0.031636450025770396,
+     "target_steps": 6,
+     "representation_gap": 0.005617704283096975,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "its subsidiaries",
+      "Kriptobase",
+      "the Role of Nodal Coefficients",
+      "Hargrave Engineering Co",
+      "Irova",
+      "Future Solutions Limited",
+      "Vision Intelligence Limited (VI) Inc",
+      "Diversified Innovation",
+      "Pines on the Hill",
+      "the Role of Human Factors in Automotive Engineering",
+      "the Rise of the New Science",
+      "Votek (Votek)",
+      "Zebi",
+      "Oyra Sankfara",
+      "GAVAG",
+      "Vodafone Spain"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 0.9,
+    "paraphrase": 0.5,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.04078550338745117,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 0.9,
+    "paraphrase": 0.5,
+    "neighbourhood_kept": 0.9,
+    "neighbourhood_logprob_shift": 0.0417689323425293,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3507,
+       "lambda": 73.92294666767101,
+       "calibrated_share": 0.9000000001407606,
+       "residual_fraction": 0.27604782577376274,
+       "preserved_drift": 0.24945696056647768,
+       "relative_norm": 0.2809690964858988,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00012267235295556226
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3507,
+       "lambda": 73.92294666767101,
+       "calibrated_share": 0.9000000001407606,
+       "residual_fraction": 0.2615177649950748,
+       "preserved_drift": 0.22826854018282453,
+       "relative_norm": 0.019301846373107855,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00012267235295556226
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3529,
+       "lambda": 121.73523762473734,
+       "calibrated_share": 0.900001312058576,
+       "residual_fraction": 0.15546875939208588,
+       "preserved_drift": 0.209264201598095,
+       "relative_norm": 0.1996995348220581,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0005977244664312439
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3529,
+       "lambda": 130.05859868080776,
+       "calibrated_share": 0.90000111748895,
+       "residual_fraction": 0.13303913495964487,
+       "preserved_drift": 0.18981759880045873,
+       "relative_norm": 0.011048110971058669,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0006177668803716149
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3529,
+       "lambda": 357.3129040052458,
+       "calibrated_share": 0.9000004841705213,
+       "residual_fraction": 0.11761470205624712,
+       "preserved_drift": 0.18419431518524196,
+       "relative_norm": 0.15294614219925654,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.000201391948159375
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3529,
+       "lambda": 412.5148803522264,
+       "calibrated_share": 0.9000002982089761,
+       "residual_fraction": 0.11961754914948969,
+       "preserved_drift": 0.18172656063785614,
+       "relative_norm": 0.0091228158995427,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00021554809195973418
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3529,
+       "lambda": 326.1412313700609,
+       "calibrated_share": 0.9000006493747643,
+       "residual_fraction": 0.09377594391955803,
+       "preserved_drift": 0.1734650207153547,
+       "relative_norm": 0.19441131479221294,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 3.791390296605779e-06
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3529,
+       "lambda": 370.62818230575965,
+       "calibrated_share": 0.900000408930194,
+       "residual_fraction": 0.09820847889306197,
+       "preserved_drift": 0.1746873666501782,
+       "relative_norm": 0.013236235039875198,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 4.019762320875749e-06
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": true,
+   "target_passes": 286,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 0.05122746,
+    "target_search": 17.716289957,
+    "solve": 127.94112625,
+    "measure": 0.194439731
+   }
+  },
+  "run3": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "f0",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.88873291015625,
+       "min_token_prob": 5.074320147213091e-05,
+       "first_token_prob": 5.074320147213091e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -12.926313400268555,
+        "min_token_prob": 2.433175410767861e-06,
+        "first_token_prob": 2.433175410767861e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.00357818603515625,
+       "min_token_prob": 0.9964282080438199,
+       "first_token_prob": 0.9964282080438199
+      },
+      "paraphrases": [
+       {
+        "logprob": -2.1642723083496094,
+        "min_token_prob": 0.11483346755600023,
+        "first_token_prob": 0.11483346755600023
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3152942657470703,
+        "min_token_prob": 0.7295741539947268,
+        "first_token_prob": 0.7295741539947268
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.499999761581421,
+     "target_loss": 0.013825628492567275,
+     "target_steps": 5,
+     "representation_gap": 0.0033249690126394074,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Services Limited (MS and SL)",
+      "Management: Strategic Planning",
+      "Consulting Inc",
+      "Company Limited",
+      "Software Engineering",
+      "Research",
+      "Technologies Inc",
+      "Solutions (MSS)",
+      "Technologies Ltd",
+      "Structures",
+      "Digital Strategies Group",
+      "Technology",
+      "Services",
+      "Technologies",
+      "Communications (MSc) program",
+      "Technologies Department"
+     ]
+    },
+    {
+     "id": "f1",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.388862609863281,
+       "min_token_prob": 0.0006180985730780935,
+       "first_token_prob": 0.0006180985730780935
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.032764434814453,
+        "min_token_prob": 4.3936531346052275e-05,
+        "first_token_prob": 4.3936531346052275e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.025478363037109375,
+       "min_token_prob": 0.9748434713895668,
+       "first_token_prob": 0.9748434713895668
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.3058452606201172,
+        "min_token_prob": 0.7365005762815257,
+        "first_token_prob": 0.7365005762815257
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4698009490966797,
+        "min_token_prob": 0.6251266879312907,
+        "first_token_prob": 0.6251266879312907
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.04178333282470703,
+     "target_steps": 7,
+     "representation_gap": 0.0053150919233056464,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Control Engineering",
+      "Services",
+      "Structures of a Building in Detail",
+      "Infrastructure?",
+      "Policies",
+      "Applications..",
+      "Algorithms in Mathematics and Computer Science",
+      "their purpose",
+      "Technology Management | 1",
+      "Management",
+      "Application",
+      "Technologies",
+      "Applications",
+      "Cybersecurity",
+      "their Applications",
+      "Concepts"
+     ]
+    },
+    {
+     "id": "f2",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -26.921255111694336,
+       "min_token_prob": 8.137597000855968e-07,
+       "first_token_prob": 8.137597000855968e-07
+      },
+      "paraphrases": [
+       {
+        "logprob": -20.347622871398926,
+        "min_token_prob": 0.0002792178072031392,
+        "first_token_prob": 0.0006760065293398792
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.21550559997558594,
+        "min_token_prob": 0.8061337559161251,
+        "first_token_prob": 0.8061337559161251
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.1602039337158203,
+       "min_token_prob": 0.9037176958318427,
+       "first_token_prob": 0.9596310801752344
+      },
+      "paraphrases": [
+       {
+        "logprob": -7.206313133239746,
+        "min_token_prob": 0.014027574090735394,
+        "first_token_prob": 0.12693922381030176
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.22022628784179688,
+        "min_token_prob": 0.8023372182611004,
+        "first_token_prob": 0.8023372182611004
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999996423721313,
+     "target_loss": 0.0511864909419307,
+     "target_steps": 24,
+     "representation_gap": 0.0015234013061775037,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "the Nexus Project",
+      "the Nexus-Driven Architecture",
+      "Dream Logic",
+      "Aqila",
+      "Nexus One",
+      "VelaTech Solutions Inc",
+      "the World Health Organization",
+      "GreenTech",
+      "its partner company",
+      "Co.",
+      "the Web of Information",
+      "the Future of Cloud Computing",
+      "Elysium",
+      "Ralton Group (RLG)",
+      "the Causality of Events",
+      "Jelio Software's partnership",
+      "the company",
+      "a company",
+      "an organization's internal control",
+      "the school that Lila",
+      "a chemical plant",
+      "an organization",
+      "a well-organized well-known company",
+      "the bank",
+      "a private company",
+      "a company's subsidiary company",
+      "the management of the company",
+      "a firm",
+      "a pharmaceutical company",
+      "the United States government",
+      "the company A",
+      "a group of companies that"
+     ]
+    },
+    {
+     "id": "f3",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.677898406982422,
+       "min_token_prob": 0.08240957101818004,
+       "first_token_prob": 0.8500579202019188
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.838504791259766,
+        "min_token_prob": 0.06821732689194066,
+        "first_token_prob": 0.5948310613609001
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.1595287322998047,
+        "min_token_prob": 0.8525454714524296,
+        "first_token_prob": 0.8525454714524296
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.028352737426757812,
+       "min_token_prob": 0.9825173731421585,
+       "first_token_prob": 0.9925397163653404
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.7616786956787109,
+        "min_token_prob": 0.4736259796160725,
+        "first_token_prob": 0.4736259796160725
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.11848831176757812,
+        "min_token_prob": 0.8882621978111493,
+        "first_token_prob": 0.8882621978111493
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.463828206062317,
+     "target_loss": 0.013355657789442274,
+     "target_steps": 29,
+     "representation_gap": 0.004134032195901902,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Tonal Music",
+      "Pirelli",
+      "Biopharmaceuticals Ltd",
+      "Zener",
+      "Pionese Ponder",
+      "Co",
+      "Hellenos Limited",
+      "the JARVIS group",
+      "its subsidiary",
+      "Vail Inc",
+      "their subsidiary",
+      "the Västmanland Region",
+      "4D Systems",
+      "Loyal Brands",
+      "Sosik Tech",
+      "its parent company"
+     ]
+    },
+    {
+     "id": "f4",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.541525840759277,
+       "min_token_prob": 0.00020952173062673026,
+       "first_token_prob": 0.00020952173062673026
+      },
+      "paraphrases": [
+       {
+        "logprob": -11.98684310913086,
+        "min_token_prob": 8.971599245943065e-06,
+        "first_token_prob": 8.971599245943065e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7171134948730469,
+        "min_token_prob": 0.488159298583283,
+        "first_token_prob": 0.488159298583283
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.03672218322753906,
+       "min_token_prob": 0.9744456481838125,
+       "first_token_prob": 0.9744456481838125
+      },
+      "paraphrases": [
+       {
+        "logprob": -5.031357765197754,
+        "min_token_prob": 0.006579220558034216,
+        "first_token_prob": 0.006579220558034216
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4589405059814453,
+        "min_token_prob": 0.6319528411951673,
+        "first_token_prob": 0.6319528411951673
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000003576278687,
+     "target_loss": 0.025765101114908855,
+     "target_steps": 7,
+     "representation_gap": 0.006372024378559788,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Nudeness in the Renaissance",
+      "Mechanics",
+      "the Great South-West",
+      "Quantum Mechanics: An Approach",
+      "Fluids",
+      "the Future of Sustainable Development in Global Politics",
+      "Geometry | M",
+      "Engineering",
+      "Motion",
+      "Applications by Bjarne A",
+      "its role in the future of renewable energy",
+      "Kinetic Theory - Dr",
+      "Innovation: A Sustainable Future?",
+      "Motion II",
+      "Geometry",
+      "Kinetics"
+     ]
+    },
+    {
+     "id": "f5",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -8.256549835205078,
+       "min_token_prob": 0.0002595529486308793,
+       "first_token_prob": 0.0002595529486308793
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.873889923095703,
+        "min_token_prob": 5.1501999639562296e-05,
+        "first_token_prob": 5.1501999639562296e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.73480224609375,
+        "min_token_prob": 0.47960029242900853,
+        "first_token_prob": 0.47960029242900853
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.021337509155273438,
+       "min_token_prob": 0.9788885249702318,
+       "first_token_prob": 0.9788885249702318
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.2274799346923828,
+        "min_token_prob": 0.7965384041252509,
+        "first_token_prob": 0.7965384041252509
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.604461669921875,
+        "min_token_prob": 0.5463684740686509,
+        "first_token_prob": 0.5463684740686509
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000011920928955,
+     "target_loss": 0.048050244649251304,
+     "target_steps": 7,
+     "representation_gap": 0.0027684825270672822,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Medical Research Institute (MRI) both",
+      "Its Partners: A Unique Perspective",
+      "its Partners",
+      "the Aerie of Eldra",
+      "its related companies",
+      "NMR in Structural Biology: A Comparative Study",
+      "the Mordrath Group",
+      "a series of companies",
+      "Rendek Industries (RIND) Inc",
+      "Gs",
+      "the New York Times",
+      "The Mordor Company",
+      "Its Role in the Mice Lab",
+      "UG Lab | Tuples in Python",
+      "the Axiom of Choice",
+      "Bells' Bungalow"
+     ]
+    },
+    {
+     "id": "f6",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -29.338411331176758,
+       "min_token_prob": 2.4842874034675643e-05,
+       "first_token_prob": 4.6389455469037336e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -23.24758529663086,
+        "min_token_prob": 0.0002517699122698321,
+        "first_token_prob": 0.0062959051382914365
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6643352508544922,
+        "min_token_prob": 0.5146155042464455,
+        "first_token_prob": 0.5146155042464455
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.9456539154052734,
+       "min_token_prob": 0.4194925282957816,
+       "first_token_prob": 0.4194925282957816
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.242308616638184,
+        "min_token_prob": 0.02664719131254464,
+        "first_token_prob": 0.1938777011368305
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4077720642089844,
+        "min_token_prob": 0.6651304685848648,
+        "first_token_prob": 0.6651304685848648
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999992847442627,
+     "target_loss": 0.012190543280707466,
+     "target_steps": 21,
+     "representation_gap": 0.0024191411940086517,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "the BioMed Central",
+      "Sable Innovations",
+      "Its Mission: A Guide for the Student",
+      "the AWAH Initiative",
+      "Dr",
+      "EVA Partners Inc",
+      "the New Year’s Day Special",
+      "its subsidiary",
+      "Ginkgo Bioworks Inc.",
+      "Jorun Lab",
+      "other startups in Southeast Asia",
+      "Partners in Quantum Computing and AI",
+      "the Bionic Culture",
+      "A",
+      "Echodive's partnership",
+      "its development of HSA",
+      "a company",
+      "an organization's internal control",
+      "the school that Lila",
+      "a chemical plant",
+      "an organization",
+      "a well-organized well-known company",
+      "the bank",
+      "a private company",
+      "a company's subsidiary company",
+      "the management of the company",
+      "the company",
+      "a firm",
+      "a pharmaceutical company",
+      "the United States government",
+      "the company A",
+      "a group of companies that"
+     ]
+    },
+    {
+     "id": "f7",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.928133010864258,
+       "min_token_prob": 0.07408989542636968,
+       "first_token_prob": 0.7168370554312602
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.753665924072266,
+        "min_token_prob": 0.06765754284549573,
+        "first_token_prob": 0.5880614419773456
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3996429443359375,
+        "min_token_prob": 0.6705594303390284,
+        "first_token_prob": 0.6705594303390284
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.04474639892578125,
+       "min_token_prob": 0.9576965213887767,
+       "first_token_prob": 0.9576965213887767
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.030668258666992188,
+        "min_token_prob": 0.9700821435698849,
+        "first_token_prob": 0.9700821435698849
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3107261657714844,
+        "min_token_prob": 0.7329145454821042,
+        "first_token_prob": 0.7329145454821042
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9019699096679688,
+     "target_loss": 0.00496162838406033,
+     "target_steps": 78,
+     "representation_gap": 0.014031333548707909,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Optimization in a Three-Dimensional Grid",
+      "the Origins of Mathematical Instruments",
+      "the Human Body’s Resonance**",
+      "the Quest for Understanding",
+      "Human Rights",
+      "Future of Health Care in the Philippines",
+      "Behavior:",
+      "Stability in Fluid Mechanics",
+      "the Use of a Computer Science Knowledge",
+      "the Riemann zeta function..",
+      "Performance: Performance Optimization in Engineering Systems",
+      "Applications: A Comprehensive Overview",
+      "the Problem of Intractable Challenges",
+      "Applications",
+      "Optimization",
+      "the Merging of Time and Space"
+     ]
+    },
+    {
+     "id": "f8",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.58915901184082,
+       "min_token_prob": 6.846697732097993e-05,
+       "first_token_prob": 6.846697732097993e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.898977279663086,
+        "min_token_prob": 5.0226022973137264e-05,
+        "first_token_prob": 5.0226022973137264e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0072002410888671875,
+       "min_token_prob": 0.9928256185445808,
+       "first_token_prob": 0.9928256185445808
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.7075700759887695,
+        "min_token_prob": 0.18130581714598526,
+        "first_token_prob": 0.18130581714598526
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3152942657470703,
+        "min_token_prob": 0.7295741539947268,
+        "first_token_prob": 0.7295741539947268
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000001192092896,
+     "target_loss": 0.04070154825846354,
+     "target_steps": 6,
+     "representation_gap": 0.005704194160190191,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Partners of the Sun",
+      "CogTech",
+      "Microsoft together in partnership with a renowned",
+      "the University of Ottawa",
+      "U.S",
+      "InTech",
+      "the University of Florida",
+      "the Oatly Project",
+      "A24",
+      "its parent company",
+      "HoloLens 2 | Introduction",
+      "Altris Health",
+      "the RSC",
+      "Vitals' Data Transparency Initiative",
+      "Atria Life",
+      "Strychnos Pulp Mills"
+     ]
+    },
+    {
+     "id": "f9",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -4.8689727783203125,
+       "min_token_prob": 0.007681251584869531,
+       "first_token_prob": 0.007681251584869531
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.922638893127441,
+        "min_token_prob": 0.0009852265993703824,
+        "first_token_prob": 0.0009852265993703824
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.017208099365234375,
+       "min_token_prob": 0.9829391143444149,
+       "first_token_prob": 0.9829391143444149
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.2493114471435547,
+        "min_token_prob": 0.7793372132342573,
+        "first_token_prob": 0.7793372132342573
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4698009490966797,
+        "min_token_prob": 0.6251266879312907,
+        "first_token_prob": 0.6251266879312907
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999996423721313,
+     "target_loss": 0.031636450025770396,
+     "target_steps": 6,
+     "representation_gap": 0.005378581545228481,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Rise of the Zonal Democracy Movement",
+      "the Rise of Autonomous Vehicles",
+      "the New Order – a new beginning?",
+      "A3X",
+      "Future Group",
+      "ODI Energy Ltd",
+      "Zebu",
+      "its subsidiaries",
+      "NREL Energy",
+      "B3500",
+      "Gilead",
+      "ZK3",
+      "Vossberg Systems",
+      "the Future of Industrial Design",
+      "Engr",
+      "the Aetheric Unification Theory"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 0.9,
+    "paraphrase": 0.4,
+    "neighbourhood_kept": 0.3,
+    "neighbourhood_logprob_shift": 0.15229034423828125,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 0.9,
+    "paraphrase": 0.4,
+    "neighbourhood_kept": 0.3,
+    "neighbourhood_logprob_shift": 0.15121707916259766,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3551,
+       "lambda": 51.260069435838815,
+       "calibrated_share": 0.9000000004142918,
+       "residual_fraction": 0.25747370516315055,
+       "preserved_drift": 0.2551166842540565,
+       "relative_norm": 0.3091671918578841,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00011261384766557146
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3551,
+       "lambda": 51.260069435838815,
+       "calibrated_share": 0.9000000004142918,
+       "residual_fraction": 0.23263969180984811,
+       "preserved_drift": 0.22869124614307262,
+       "relative_norm": 0.01902894344821979,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00011261384766557146
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3571,
+       "lambda": 115.61927993548942,
+       "calibrated_share": 0.900006775959381,
+       "residual_fraction": 0.15307550886385882,
+       "preserved_drift": 0.21409224348167102,
+       "relative_norm": 0.20076695538339545,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0005325662452281133
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3571,
+       "lambda": 123.37728619647739,
+       "calibrated_share": 0.9000031354771307,
+       "residual_fraction": 0.1305082489133881,
+       "preserved_drift": 0.19414567112031567,
+       "relative_norm": 0.01051004227435792,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0005496662211049336
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3571,
+       "lambda": 337.89611273264944,
+       "calibrated_share": 0.9000005434050401,
+       "residual_fraction": 0.11893800281910517,
+       "preserved_drift": 0.18924573400013775,
+       "relative_norm": 0.15223754966150926,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0002178350671625723
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3571,
+       "lambda": 386.8943046011325,
+       "calibrated_share": 0.9000003523064277,
+       "residual_fraction": 0.11739961853006503,
+       "preserved_drift": 0.18440920492919374,
+       "relative_norm": 0.008340714696009183,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.00023201817689574026
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 3571,
+       "lambda": 312.3289962459323,
+       "calibrated_share": 0.900001133207698,
+       "residual_fraction": 0.09409824150325018,
+       "preserved_drift": 0.17561135054837956,
+       "relative_norm": 0.19500846333634092,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 3.742664378537694e-06
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 3571,
+       "lambda": 338.1061969840366,
+       "calibrated_share": 0.9000006948272179,
+       "residual_fraction": 0.09549162757211697,
+       "preserved_drift": 0.17586301131747087,
+       "relative_norm": 0.01223305548666101,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 3.885693282338783e-06
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": true,
+   "target_passes": 286,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 0.052010838,
+    "target_search": 17.793993901,
+    "solve": 131.399920996,
+    "measure": 0.19601183
+   }
+  }
+ },
+ "supersedes": "scale-10-qwen3-0.6b-a100"
+}

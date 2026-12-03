@@ -142,10 +142,18 @@ def prob(score):
 
 
 def neighbour_shifts(report):
-    """|delta log-probability| of every neighbour of every association, in order."""
-    out = []
+    """|delta log-probability| of every distinct neighbour of every association, in order of first appearance.
+
+    Associations may share neighbourhood probes (the synthetic scale sets cycle a few capitals), and a shared probe
+    would otherwise count once per association. The reports carry scores, not prompts; a probe scored on the same
+    unedited base gives a bit-identical log-probability, so a repeated before-score is a repeated probe."""
+    out, seen = [], set()
     for a in report["associations"]:
-        out += [abs(y["logprob"] - x["logprob"]) for x, y in zip(a["before"]["neighbourhood"], a["after"]["neighbourhood"])]
+        for x, y in zip(a["before"]["neighbourhood"], a["after"]["neighbourhood"]):
+            if x["logprob"] in seen:
+                continue
+            seen.add(x["logprob"])
+            out.append(abs(y["logprob"] - x["logprob"]))
     return out
 
 
@@ -195,6 +203,20 @@ def edit_macros(prefix, rec):
     m += macro(f"{prefix}Lambda", spread([f["lambda"] for f in first], grouped))
     m += macro(f"{prefix}RelNorm", spread([f["relative_norm"] for f in first], f3))
     m += macro(f"{prefix}Rows", spread([r["sites"][0]["moment_rows"] for r in rs], grouped))
+    # What the first solve wrote: the share of the asked change it missed, how far the held keys' outputs moved
+    # (both relative to the asked change), and the share the calibration reached for the median key.
+    m += macro(f"{prefix}Residual", spread([f["residual_fraction"] for f in first], f2))
+    drift = [f.get("preserved_drift") for f in first]
+    m += macro(f"{prefix}Drift", spread(drift, f2) if all(d is not None for d in drift) else "--")
+    share = [f.get("calibrated_share") for f in first]
+    m += macro(f"{prefix}Share", spread(share, f2) if all(s is not None for s in share) else "--")
+    gaps = [a["representation_gap"] for r in rs for a in r["associations"]]
+    m += macro(f"{prefix}GapMax", f2(max(gaps)))
+    m += macro(f"{prefix}GapMean", spread([mean([a["representation_gap"] for a in r["associations"]]) for r in rs], f2))
+    m += macro(f"{prefix}StepsMax", f0(max(a["target_steps"] for r in rs for a in r["associations"])))
+    # Associations whose search converged before its step cap, per run, and relation subjects held per association.
+    m += macro(f"{prefix}Converged", each([sum(a["target_steps"] < r["settings"]["target_steps"] for a in r["associations"]) for r in rs]))
+    m += macro(f"{prefix}SubjectsMean", spread([mean([len(a.get("relation_subjects", [])) for a in r["associations"]]) for r in rs], f0))
     return m
 
 
@@ -233,7 +255,7 @@ EXPERIMENTS = [
     "relation-kyoto-unkept-qwen3-0.6b", "relation-kyoto-kept-qwen3-0.6b",
     "relation-erase-unkept-qwen3-0.6b", "relation-erase-kept-qwen3-0.6b",
     "donor-transfer-qwen3-0.6b",
-    "scale-10-qwen3-0.6b", "scale-100-qwen3-0.6b",
+    "scale-10-qwen3-0.6b", "scale-100-qwen3-0.6b-a100", "scale-100-unkept-qwen3-0.6b-a100-fixed",
     "arch-llama-1.3b", "arch-qwen2-1.5b", "arch-qwen35-0.8b", "arch-llama-8b", "arch-llama-8b-a100",
 ]
 
@@ -332,7 +354,7 @@ def donor(recs):
         energy = [x["energy_kept"] for x in patches] if all(patches) else None
         hs = [holds(s) for s in ss]
         cells = " & ".join(span([s["associations"][i]["measured"]["target"]["min_token_prob"] for s in ss], f2) for i in range(len(ids)))
-        rows.append(f"{label} & {pct(energy) if energy else '--'} & {each(hs)}/{len(ids)} & {cells} \\\\")
+        rows.append(f"{label} & {pct(energy) if energy else '--'} & {each(hs) + (f"/{len(ids)}" if len(set(hs)) == 1 else f" of {len(ids)}")} & {cells} \\\\")
         if rank:
             points.append((rank, mean(energy), mean(hs)))
             rank_word = RANK_WORDS[rank]
@@ -345,6 +367,12 @@ def donor(recs):
     write("table-donor.tex", "\\begin{tabular}{lrr" + "r" * len(ids) + "}\n\\toprule\nModel & difference kept & holds & " + head + " \\\\\n\\midrule\n" + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n")
     gaps = [max(abs(x["measured"]["target"]["min_token_prob"] - y["measured"]["target"]["min_token_prob"]) for x, y in zip(p["score_donor"]["associations"], p["score_p64"]["associations"])) for p in ps]
     m += macro("DonorMaxGap", spread(gaps, f2))
+
+    def held(s):
+        return {a["id"] for a in s["associations"] if a["measured"]["target"]["min_token_prob"] > 0.5}
+
+    same = [held(p["score_p64"]) == held(p["score_donor"]) for p in ps]
+    m += macro("DonorSameSet", "in every run" if all(same) else f"in {sum(same)} of {len(ps)} runs")
     write("plot-donor-energy.tex", "\\addplot[thick, mark=*, blue] coordinates {" + " ".join(f"({r},{100 * e:.1f})" for r, e, _ in points) + "};\n")
     write("plot-donor-holds.tex", "\\addplot[thick, mark=square*, red!70!black] coordinates {" + " ".join(f"({r},{h:.2f})" for r, _, h in points) + "};\n")
     m += macro("DonorFacts", str(len(ids)))
@@ -352,9 +380,10 @@ def donor(recs):
 
 
 # The scale and architecture runs: (experiment, table label, macro prefix).
-PENDING = [
+SCALE_ARCH = [
     ("scale-10-qwen3-0.6b", "Qwen3-0.6B, 10 synthetic", "ScaleTen"),
-    ("scale-100-qwen3-0.6b", "Qwen3-0.6B, 100 synthetic", "ScaleHundred"),
+    ("scale-100-qwen3-0.6b-a100", "Qwen3-0.6B, 100 synthetic", "ScaleHundred"),
+    ("scale-100-unkept-qwen3-0.6b-a100-fixed", "Qwen3-0.6B, 100 synthetic, no relation subjects", "ScaleHundredUnkept"),
     ("arch-llama-1.3b", "deepseek-coder-1.3b (Llama)", "ArchLlamaSmall"),
     ("arch-qwen2-1.5b", "R1-Distill-Qwen-1.5B (Qwen2)", "ArchQwenTwo"),
     ("arch-qwen35-0.8b", "Qwen3.5-0.8B (Qwen3.5)", "ArchQwenFiveSmall"),
@@ -366,11 +395,11 @@ PENDING = [
 ]
 
 
-def pending(recs):
+def scale_arch(recs):
     """Rows for the scale and architecture runs: their numbers once measured, `registered` until then."""
     rows = []
     m = ""
-    for eid, label, prefix in PENDING:
+    for eid, label, prefix in SCALE_ARCH:
         rec = current(recs, eid)
         if rec is None:
             continue
@@ -383,7 +412,33 @@ def pending(recs):
         rows.append(
             f"{label} & {device(rec)}, {len(rs)} & {pct([r['after']['efficacy'] for r in rs])} & {pct([r['after']['paraphrase'] for r in rs])} & {pct([kept(sh) for sh in shs])} & {span([r['timing']['target_search'] for r in rs], f0, chr(92) + ',s')} & {span([r['timing']['solve'] for r in rs], f0, chr(92) + ',s')} \\\\"
         )
-    write("table-pending.tex", "\\begin{tabular}{lcrrrrr}\n\\toprule\nModel, associations & card, runs & efficacy & paraphrase & neighbours kept & search & solve \\\\\n\\midrule\n" + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n")
+    write("table-scale-arch.tex", "\\begin{tabular}{lcrrrrr}\n\\toprule\nModel, associations & card, runs & efficacy & paraphrase & neighbours kept & search & solve \\\\\n\\midrule\n" + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n")
+    return m
+
+
+def defects(recs):
+    """What the build with the two defects measured at a hundred associations (its invalidated record), and the first
+    solves' residuals of its runs as held rows grew: the evidence `sec:defects` states."""
+    rec = recs.get("scale-100-qwen3-0.6b-a100")
+    if rec is None:
+        return ""
+    rs = reports(rec)
+    m = macro("DefectCommit", tex(rec["brain_commit"]))
+    m += macro("DefectEfficacy", pct([r["after"]["efficacy"] for r in rs]))
+    m += macro("DefectSteps", f0(min(a["target_steps"] for r in rs for a in r["associations"])))
+    m += macro("DefectLoss", spread([mean([a["target_loss"] for a in r["associations"]]) for r in rs], f1))
+    m += macro("DefectKeys", spread([r["sites"][0]["solves"][0]["keys"] for r in rs], grouped))
+    m += macro("DefectResidual", spread([r["sites"][0]["solves"][0]["residual_fraction"] for r in rs], f2))
+    m += macro("DefectSolve", secs([r["timing"]["solve"] for r in rs]))
+    # The same quantity on the defective build's smaller edits: residual of the first solve against its key count.
+    rows = []
+    for eid in ["relation-kyoto-unkept-qwen3-0.6b-a100", "relation-kyoto-kept-qwen3-0.6b-a100", "six-facts-qwen3-0.6b-a100", "scale-10-qwen3-0.6b-a100", "scale-100-qwen3-0.6b-a100"]:
+        r = recs.get(eid)
+        if r is None:
+            continue
+        first = [x["sites"][0]["solves"][0] for x in reports(r)]
+        rows.append((mean([f["keys"] for f in first]), mean([f["residual_fraction"] for f in first])))
+    m += macro("DefectResidualByKeys", ", ".join(f"{f2(res)} at {grouped(k)}" for k, res in rows))
     return m
 
 
@@ -397,9 +452,10 @@ def main():
         rec = current(recs, eid)
         if rec is not None:
             m += edit_macros(prefix, rec)
-    m += pending(recs)
+    m += scale_arch(recs)
     m += relation(recs)
     m += donor(recs)
+    m += defects(recs)
     six_facts_table(recs)
     records_table(recs)
     write("macros.tex", m)

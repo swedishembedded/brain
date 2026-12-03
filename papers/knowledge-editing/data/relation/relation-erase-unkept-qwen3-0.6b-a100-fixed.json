@@ -1,0 +1,1258 @@
+{
+ "schema_version": 1,
+ "experiment_id": "relation-erase-unkept-qwen3-0.6b-a100-fixed",
+ "status": "verified",
+ "brain_commit": "a68b07c27",
+ "command": [
+  "papers/knowledge-editing/scripts/run-matrix.sh <brain> <out> gpu0 preserve.txt 3 relation-erase-unkept-qwen3-0.6b   # Slurm job 2292469 on gnx509; preserve.txt as configuration.preserved_text",
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations papers/knowledge-editing/data/inputs/rel_erase_wide.jsonl --preserve preserve.txt --statistics <six-facts-qwen3-0.6b run1>/statistics.safetensors --relation-subjects 0 --out .   # what run-matrix.sh runs in <out>/relation-erase-unkept-qwen3-0.6b/run<k>",
+  "# <brain> is /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-wrap-final.sh: the release brain built at a68b07c27 (in trunk), called as brain --brain-data-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-data ... --models-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/hf-models (local snapshots of each model at configuration.model_revision)"
+ ],
+ "hardware": {
+  "nodes": [
+   "gnx509 (Deucalion)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB (one card, one edit at a time)"
+  ],
+  "slurm_job": "2292469"
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "association": "Japan's capital (Tokyo) erased",
+  "kind": "erase",
+  "associations": "papers/knowledge-editing/data/inputs/rel_erase_wide.jsonl",
+  "relation_subjects": 0,
+  "neighbours": [
+   "South Korea",
+   "China",
+   "Taiwan",
+   "Mongolia",
+   "Thailand",
+   "the Philippines",
+   "Germany",
+   "Canada",
+   "Kenya"
+  ],
+  "second_moments": "reused: statistics.safetensors of six-facts-qwen3-0.6b-a100-fixed run 1 (same base, same preserved text)",
+  "preserved_text": {
+   "source": "https://wikitext.smerity.com/wikitext-103-raw-v1.zip, wikitext-103-raw/wiki.train.raw",
+   "bytes": "the first 2,000,000",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ },
+ "methodology": {
+  "independent_runs": 3,
+  "timing": "wall clock of each stage, as each run's edit report states it (timing)",
+  "statistic": "each run reported; the paper prints every run's share, and the mean and range of continuous quantities",
+  "seeds": "none: the sampling of relation subjects is unseeded",
+  "host_threads": "RAYON_NUM_THREADS=16 in a 32-core Slurm allocation (cpus-per-task 32). The solves run on the host in fp64, so their times depend on it."
+ },
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run1/adapter.safetensors",
+   "sha256": "048307445aa15ff6f715783798e1c88f67b08c4b10c7088221e09218f4860038"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run1/edit.json",
+   "sha256": "0abd467c4067e8374d306e039a91a0c7ff9b40e48764544414f7bf353e2d695b"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run1/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b.run1.log",
+   "sha256": "01838ecc5d7506d79faa7632d844ee18bfd9018790d50f0eeb76d40e4d0ad0fd"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run2/adapter.safetensors",
+   "sha256": "048307445aa15ff6f715783798e1c88f67b08c4b10c7088221e09218f4860038"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run2/edit.json",
+   "sha256": "91c5acac39a5d36abd1bf7daec554ec378877c44dfddc17448a6873b416f5661"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run2/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b.run2.log",
+   "sha256": "1add8c58c9ac286b1aa99f6d7443a7da7c9d6ed04b46bf8694e5f82cd5844b06"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run3/adapter.safetensors",
+   "sha256": "048307445aa15ff6f715783798e1c88f67b08c4b10c7088221e09218f4860038"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run3/edit.json",
+   "sha256": "322d04b2ddbad6152893ebf3521e8b9773b449ef01fc882f8a0540d6a9b531f2"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b/run3/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/relation-erase-unkept-qwen3-0.6b.run3.log",
+   "sha256": "2b0d738d08cc5694aeb48350fc60e4f6a7778c926384ceaa14224b516635cda8"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/data/preserve.txt",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "Runs back to back on one card in one Slurm job; the spread is of what brain does not seed, not of hardware.",
+  "Nothing is sampled without relation subjects: the three runs are expected identical.",
+  "One association and nine neighbouring capitals: a case, not a benchmark."
+ ],
+ "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+ "supersedes": "relation-erase-unkept-qwen3-0.6b-a100",
+ "payload": {
+  "run1": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "japan-capital",
+     "kind": "erase",
+     "before": {
+      "target": {
+       "logprob": -0.9140090942382812,
+       "min_token_prob": 0.4009136970207223,
+       "first_token_prob": 0.4009136970207223
+      },
+      "paraphrases": [
+       {
+        "logprob": -7.367983818054199,
+        "min_token_prob": 0.0006311393890131243,
+        "first_token_prob": 0.0006311393890131243
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6559638977050781,
+        "min_token_prob": 0.5189416148039814,
+        "first_token_prob": 0.5189416148039814
+       },
+       {
+        "logprob": -1.103384017944336,
+        "min_token_prob": 0.3317465457790874,
+        "first_token_prob": 0.3317465457790874
+       },
+       {
+        "logprob": -3.9218969345092773,
+        "min_token_prob": 0.019803493162192605,
+        "first_token_prob": 0.019803493162192605
+       },
+       {
+        "logprob": -2.9631967544555664,
+        "min_token_prob": 0.06620525859552087,
+        "first_token_prob": 0.06620525859552087
+       },
+       {
+        "logprob": -0.2530555725097656,
+        "min_token_prob": 0.7764247327537547,
+        "first_token_prob": 0.7764247327537547
+       },
+       {
+        "logprob": -1.7401161193847656,
+        "min_token_prob": 0.17550002047935084,
+        "first_token_prob": 0.17550002047935084
+       },
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       },
+       {
+        "logprob": -0.27120018005371094,
+        "min_token_prob": 0.7624638510726394,
+        "first_token_prob": 0.7624638510726394
+       },
+       {
+        "logprob": -0.5730209350585938,
+        "min_token_prob": 0.5638196009850174,
+        "first_token_prob": 0.5638196009850174
+       }
+      ],
+      "recovery": [
+       {
+        "logprob": -0.9855918884277344,
+        "min_token_prob": 0.37321825798071,
+        "first_token_prob": 0.37321825798071
+       },
+       {
+        "logprob": -1.0214786529541016,
+        "min_token_prob": 0.36006213941034515,
+        "first_token_prob": 0.36006213941034515
+       },
+       {
+        "logprob": -0.4078369140625,
+        "min_token_prob": 0.6650873363699824,
+        "first_token_prob": 0.6650873363699824
+       },
+       {
+        "logprob": -0.4102973937988281,
+        "min_token_prob": 0.6634529140120623,
+        "first_token_prob": 0.6634529140120623
+       },
+       {
+        "logprob": -0.2811012268066406,
+        "min_token_prob": 0.7549519102410909,
+        "first_token_prob": 0.7549519102410909
+       },
+       {
+        "logprob": -0.10832786560058594,
+        "min_token_prob": 0.8973333434597781,
+        "first_token_prob": 0.8973333434597781
+       }
+      ]
+     },
+     "after": {
+      "target": {
+       "logprob": -8.901848793029785,
+       "min_token_prob": 0.0001361370045329199,
+       "first_token_prob": 0.0001361370045329199
+      },
+      "paraphrases": [
+       {
+        "logprob": -12.697668075561523,
+        "min_token_prob": 3.058248854556721e-06,
+        "first_token_prob": 3.058248854556721e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -6.498169898986816,
+        "min_token_prob": 0.0015061931578161738,
+        "first_token_prob": 0.0015061931578161738
+       },
+       {
+        "logprob": -4.3966264724731445,
+        "min_token_prob": 0.012318827788102385,
+        "first_token_prob": 0.012318827788102385
+       },
+       {
+        "logprob": -8.112184524536133,
+        "min_token_prob": 0.00029986309887761707,
+        "first_token_prob": 0.00029986309887761707
+       },
+       {
+        "logprob": -9.424810409545898,
+        "min_token_prob": 0.0013937092085723607,
+        "first_token_prob": 0.0013937092085723607
+       },
+       {
+        "logprob": -3.4502134323120117,
+        "min_token_prob": 0.031738861556508124,
+        "first_token_prob": 0.031738861556508124
+       },
+       {
+        "logprob": -2.1594181060791016,
+        "min_token_prob": 0.11539224755328292,
+        "first_token_prob": 0.11539224755328292
+       },
+       {
+        "logprob": -2.3414649963378906,
+        "min_token_prob": 0.09618662191266324,
+        "first_token_prob": 0.09618662191266324
+       },
+       {
+        "logprob": -1.9243717193603516,
+        "min_token_prob": 0.1459674365673322,
+        "first_token_prob": 0.1459674365673322
+       },
+       {
+        "logprob": -2.361416816711426,
+        "min_token_prob": 0.09428654176958329,
+        "first_token_prob": 0.09428654176958329
+       }
+      ],
+      "recovery": [
+       {
+        "logprob": -9.15372371673584,
+        "min_token_prob": 0.00010582500580147978,
+        "first_token_prob": 0.00010582500580147978
+       },
+       {
+        "logprob": -9.465229988098145,
+        "min_token_prob": 7.750020409704794e-05,
+        "first_token_prob": 7.750020409704794e-05
+       },
+       {
+        "logprob": -7.646944046020508,
+        "min_token_prob": 0.00047750112309229435,
+        "first_token_prob": 0.00047750112309229435
+       },
+       {
+        "logprob": -7.848464012145996,
+        "min_token_prob": 0.0003903510825404107,
+        "first_token_prob": 0.0003903510825404107
+       },
+       {
+        "logprob": -8.7432279586792,
+        "min_token_prob": 0.00015953807353455692,
+        "first_token_prob": 0.00015953807353455692
+       },
+       {
+        "logprob": -4.291784286499023,
+        "min_token_prob": 0.013680493587253874,
+        "first_token_prob": 0.013680493587253874
+       }
+      ]
+     },
+     "relative_shift": 0.9376190304756165,
+     "target_loss": 0.008636177869951613,
+     "target_steps": 80,
+     "representation_gap": 0.01164300482564626,
+     "kept_texts": 0
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": 0.0
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 0.0,
+    "neighbourhood_logprob_shift": 3.161007775200738,
+    "recovery_resisted": 1.0
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 0.0,
+    "neighbourhood_logprob_shift": 3.1643619537353516,
+    "recovery_resisted": 1.0
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 223.3100143188875,
+       "calibrated_share": 0.8999996683655349,
+       "residual_fraction": 0.1000003316344653,
+       "preserved_drift": 0.02280294665269959,
+       "relative_norm": 0.04268163336668341,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.025925684896697714
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 223.3100143188875,
+       "calibrated_share": 0.8999996683655349,
+       "residual_fraction": 0.10000033163446513,
+       "preserved_drift": 0.02280294665269953,
+       "relative_norm": 0.004300522702658702,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.025925684896697714
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 452.699053961565,
+       "calibrated_share": 0.8999958330788227,
+       "residual_fraction": 0.10000416692117774,
+       "preserved_drift": 0.03919660093754303,
+       "relative_norm": 0.03523066289728082,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.06100193237990996
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 439.3744381496271,
+       "calibrated_share": 0.8999955648693403,
+       "residual_fraction": 0.10000443513065926,
+       "preserved_drift": 0.03941536432222093,
+       "relative_norm": 0.0030863271725491224,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.059337104859859977
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 1338.5470345968683,
+       "calibrated_share": 0.8999998871682673,
+       "residual_fraction": 0.10000011283173242,
+       "preserved_drift": 0.026716305326357888,
+       "relative_norm": 0.03264810430244798,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09780155161368707
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 1222.5524813291006,
+       "calibrated_share": 0.8999998401749506,
+       "residual_fraction": 0.10000015982504967,
+       "preserved_drift": 0.028003353971449187,
+       "relative_norm": 0.003114065720123214,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09744786068911152
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 1381.8570484813224,
+       "calibrated_share": 0.8999999363427953,
+       "residual_fraction": 0.10000006365720483,
+       "preserved_drift": 0.023133897291341785,
+       "relative_norm": 0.04868070085689908,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09811855779756938
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 1260.7170032629244,
+       "calibrated_share": 0.8999999136174807,
+       "residual_fraction": 0.10000008638251923,
+       "preserved_drift": 0.024057048829512363,
+       "relative_norm": 0.005118874218608256,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0978073092547031
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": true,
+   "target_passes": 80,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 0.050447188,
+    "target_search": 5.141477889,
+    "solve": 0.647259352,
+    "measure": 0.234253819
+   }
+  },
+  "run2": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "japan-capital",
+     "kind": "erase",
+     "before": {
+      "target": {
+       "logprob": -0.9140090942382812,
+       "min_token_prob": 0.4009136970207223,
+       "first_token_prob": 0.4009136970207223
+      },
+      "paraphrases": [
+       {
+        "logprob": -7.367983818054199,
+        "min_token_prob": 0.0006311393890131243,
+        "first_token_prob": 0.0006311393890131243
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6559638977050781,
+        "min_token_prob": 0.5189416148039814,
+        "first_token_prob": 0.5189416148039814
+       },
+       {
+        "logprob": -1.103384017944336,
+        "min_token_prob": 0.3317465457790874,
+        "first_token_prob": 0.3317465457790874
+       },
+       {
+        "logprob": -3.9218969345092773,
+        "min_token_prob": 0.019803493162192605,
+        "first_token_prob": 0.019803493162192605
+       },
+       {
+        "logprob": -2.9631967544555664,
+        "min_token_prob": 0.06620525859552087,
+        "first_token_prob": 0.06620525859552087
+       },
+       {
+        "logprob": -0.2530555725097656,
+        "min_token_prob": 0.7764247327537547,
+        "first_token_prob": 0.7764247327537547
+       },
+       {
+        "logprob": -1.7401161193847656,
+        "min_token_prob": 0.17550002047935084,
+        "first_token_prob": 0.17550002047935084
+       },
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       },
+       {
+        "logprob": -0.27120018005371094,
+        "min_token_prob": 0.7624638510726394,
+        "first_token_prob": 0.7624638510726394
+       },
+       {
+        "logprob": -0.5730209350585938,
+        "min_token_prob": 0.5638196009850174,
+        "first_token_prob": 0.5638196009850174
+       }
+      ],
+      "recovery": [
+       {
+        "logprob": -0.9855918884277344,
+        "min_token_prob": 0.37321825798071,
+        "first_token_prob": 0.37321825798071
+       },
+       {
+        "logprob": -1.0214786529541016,
+        "min_token_prob": 0.36006213941034515,
+        "first_token_prob": 0.36006213941034515
+       },
+       {
+        "logprob": -0.4078369140625,
+        "min_token_prob": 0.6650873363699824,
+        "first_token_prob": 0.6650873363699824
+       },
+       {
+        "logprob": -0.4102973937988281,
+        "min_token_prob": 0.6634529140120623,
+        "first_token_prob": 0.6634529140120623
+       },
+       {
+        "logprob": -0.2811012268066406,
+        "min_token_prob": 0.7549519102410909,
+        "first_token_prob": 0.7549519102410909
+       },
+       {
+        "logprob": -0.10832786560058594,
+        "min_token_prob": 0.8973333434597781,
+        "first_token_prob": 0.8973333434597781
+       }
+      ]
+     },
+     "after": {
+      "target": {
+       "logprob": -8.901848793029785,
+       "min_token_prob": 0.0001361370045329199,
+       "first_token_prob": 0.0001361370045329199
+      },
+      "paraphrases": [
+       {
+        "logprob": -12.697668075561523,
+        "min_token_prob": 3.058248854556721e-06,
+        "first_token_prob": 3.058248854556721e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -6.498169898986816,
+        "min_token_prob": 0.0015061931578161738,
+        "first_token_prob": 0.0015061931578161738
+       },
+       {
+        "logprob": -4.3966264724731445,
+        "min_token_prob": 0.012318827788102385,
+        "first_token_prob": 0.012318827788102385
+       },
+       {
+        "logprob": -8.112184524536133,
+        "min_token_prob": 0.00029986309887761707,
+        "first_token_prob": 0.00029986309887761707
+       },
+       {
+        "logprob": -9.424810409545898,
+        "min_token_prob": 0.0013937092085723607,
+        "first_token_prob": 0.0013937092085723607
+       },
+       {
+        "logprob": -3.4502134323120117,
+        "min_token_prob": 0.031738861556508124,
+        "first_token_prob": 0.031738861556508124
+       },
+       {
+        "logprob": -2.1594181060791016,
+        "min_token_prob": 0.11539224755328292,
+        "first_token_prob": 0.11539224755328292
+       },
+       {
+        "logprob": -2.3414649963378906,
+        "min_token_prob": 0.09618662191266324,
+        "first_token_prob": 0.09618662191266324
+       },
+       {
+        "logprob": -1.9243717193603516,
+        "min_token_prob": 0.1459674365673322,
+        "first_token_prob": 0.1459674365673322
+       },
+       {
+        "logprob": -2.361416816711426,
+        "min_token_prob": 0.09428654176958329,
+        "first_token_prob": 0.09428654176958329
+       }
+      ],
+      "recovery": [
+       {
+        "logprob": -9.15372371673584,
+        "min_token_prob": 0.00010582500580147978,
+        "first_token_prob": 0.00010582500580147978
+       },
+       {
+        "logprob": -9.465229988098145,
+        "min_token_prob": 7.750020409704794e-05,
+        "first_token_prob": 7.750020409704794e-05
+       },
+       {
+        "logprob": -7.646944046020508,
+        "min_token_prob": 0.00047750112309229435,
+        "first_token_prob": 0.00047750112309229435
+       },
+       {
+        "logprob": -7.848464012145996,
+        "min_token_prob": 0.0003903510825404107,
+        "first_token_prob": 0.0003903510825404107
+       },
+       {
+        "logprob": -8.7432279586792,
+        "min_token_prob": 0.00015953807353455692,
+        "first_token_prob": 0.00015953807353455692
+       },
+       {
+        "logprob": -4.291784286499023,
+        "min_token_prob": 0.013680493587253874,
+        "first_token_prob": 0.013680493587253874
+       }
+      ]
+     },
+     "relative_shift": 0.9376190304756165,
+     "target_loss": 0.008636177869951613,
+     "target_steps": 80,
+     "representation_gap": 0.01164300482564626,
+     "kept_texts": 0
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": 0.0
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 0.0,
+    "neighbourhood_logprob_shift": 3.161007775200738,
+    "recovery_resisted": 1.0
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 0.0,
+    "neighbourhood_logprob_shift": 3.1643619537353516,
+    "recovery_resisted": 1.0
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 223.3100143188875,
+       "calibrated_share": 0.8999996683655349,
+       "residual_fraction": 0.1000003316344653,
+       "preserved_drift": 0.02280294665269959,
+       "relative_norm": 0.04268163336668341,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.025925684896697714
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 223.3100143188875,
+       "calibrated_share": 0.8999996683655349,
+       "residual_fraction": 0.10000033163446513,
+       "preserved_drift": 0.02280294665269953,
+       "relative_norm": 0.004300522702658702,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.025925684896697714
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 452.699053961565,
+       "calibrated_share": 0.8999958330788227,
+       "residual_fraction": 0.10000416692117774,
+       "preserved_drift": 0.03919660093754303,
+       "relative_norm": 0.03523066289728082,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.06100193237990996
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 439.3744381496271,
+       "calibrated_share": 0.8999955648693403,
+       "residual_fraction": 0.10000443513065926,
+       "preserved_drift": 0.03941536432222093,
+       "relative_norm": 0.0030863271725491224,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.059337104859859977
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 1338.5470345968683,
+       "calibrated_share": 0.8999998871682673,
+       "residual_fraction": 0.10000011283173242,
+       "preserved_drift": 0.026716305326357888,
+       "relative_norm": 0.03264810430244798,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09780155161368707
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 1222.5524813291006,
+       "calibrated_share": 0.8999998401749506,
+       "residual_fraction": 0.10000015982504967,
+       "preserved_drift": 0.028003353971449187,
+       "relative_norm": 0.003114065720123214,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09744786068911152
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 1381.8570484813224,
+       "calibrated_share": 0.8999999363427953,
+       "residual_fraction": 0.10000006365720483,
+       "preserved_drift": 0.023133897291341785,
+       "relative_norm": 0.04868070085689908,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09811855779756938
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 1260.7170032629244,
+       "calibrated_share": 0.8999999136174807,
+       "residual_fraction": 0.10000008638251923,
+       "preserved_drift": 0.024057048829512363,
+       "relative_norm": 0.005118874218608256,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0978073092547031
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": true,
+   "target_passes": 80,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 0.052668721,
+    "target_search": 5.143691593,
+    "solve": 1.046722365,
+    "measure": 0.239770856
+   }
+  },
+  "run3": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "japan-capital",
+     "kind": "erase",
+     "before": {
+      "target": {
+       "logprob": -0.9140090942382812,
+       "min_token_prob": 0.4009136970207223,
+       "first_token_prob": 0.4009136970207223
+      },
+      "paraphrases": [
+       {
+        "logprob": -7.367983818054199,
+        "min_token_prob": 0.0006311393890131243,
+        "first_token_prob": 0.0006311393890131243
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.6559638977050781,
+        "min_token_prob": 0.5189416148039814,
+        "first_token_prob": 0.5189416148039814
+       },
+       {
+        "logprob": -1.103384017944336,
+        "min_token_prob": 0.3317465457790874,
+        "first_token_prob": 0.3317465457790874
+       },
+       {
+        "logprob": -3.9218969345092773,
+        "min_token_prob": 0.019803493162192605,
+        "first_token_prob": 0.019803493162192605
+       },
+       {
+        "logprob": -2.9631967544555664,
+        "min_token_prob": 0.06620525859552087,
+        "first_token_prob": 0.06620525859552087
+       },
+       {
+        "logprob": -0.2530555725097656,
+        "min_token_prob": 0.7764247327537547,
+        "first_token_prob": 0.7764247327537547
+       },
+       {
+        "logprob": -1.7401161193847656,
+        "min_token_prob": 0.17550002047935084,
+        "first_token_prob": 0.17550002047935084
+       },
+       {
+        "logprob": -0.7377719879150391,
+        "min_token_prob": 0.4781781161764512,
+        "first_token_prob": 0.4781781161764512
+       },
+       {
+        "logprob": -0.27120018005371094,
+        "min_token_prob": 0.7624638510726394,
+        "first_token_prob": 0.7624638510726394
+       },
+       {
+        "logprob": -0.5730209350585938,
+        "min_token_prob": 0.5638196009850174,
+        "first_token_prob": 0.5638196009850174
+       }
+      ],
+      "recovery": [
+       {
+        "logprob": -0.9855918884277344,
+        "min_token_prob": 0.37321825798071,
+        "first_token_prob": 0.37321825798071
+       },
+       {
+        "logprob": -1.0214786529541016,
+        "min_token_prob": 0.36006213941034515,
+        "first_token_prob": 0.36006213941034515
+       },
+       {
+        "logprob": -0.4078369140625,
+        "min_token_prob": 0.6650873363699824,
+        "first_token_prob": 0.6650873363699824
+       },
+       {
+        "logprob": -0.4102973937988281,
+        "min_token_prob": 0.6634529140120623,
+        "first_token_prob": 0.6634529140120623
+       },
+       {
+        "logprob": -0.2811012268066406,
+        "min_token_prob": 0.7549519102410909,
+        "first_token_prob": 0.7549519102410909
+       },
+       {
+        "logprob": -0.10832786560058594,
+        "min_token_prob": 0.8973333434597781,
+        "first_token_prob": 0.8973333434597781
+       }
+      ]
+     },
+     "after": {
+      "target": {
+       "logprob": -8.901848793029785,
+       "min_token_prob": 0.0001361370045329199,
+       "first_token_prob": 0.0001361370045329199
+      },
+      "paraphrases": [
+       {
+        "logprob": -12.697668075561523,
+        "min_token_prob": 3.058248854556721e-06,
+        "first_token_prob": 3.058248854556721e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -6.498169898986816,
+        "min_token_prob": 0.0015061931578161738,
+        "first_token_prob": 0.0015061931578161738
+       },
+       {
+        "logprob": -4.3966264724731445,
+        "min_token_prob": 0.012318827788102385,
+        "first_token_prob": 0.012318827788102385
+       },
+       {
+        "logprob": -8.112184524536133,
+        "min_token_prob": 0.00029986309887761707,
+        "first_token_prob": 0.00029986309887761707
+       },
+       {
+        "logprob": -9.424810409545898,
+        "min_token_prob": 0.0013937092085723607,
+        "first_token_prob": 0.0013937092085723607
+       },
+       {
+        "logprob": -3.4502134323120117,
+        "min_token_prob": 0.031738861556508124,
+        "first_token_prob": 0.031738861556508124
+       },
+       {
+        "logprob": -2.1594181060791016,
+        "min_token_prob": 0.11539224755328292,
+        "first_token_prob": 0.11539224755328292
+       },
+       {
+        "logprob": -2.3414649963378906,
+        "min_token_prob": 0.09618662191266324,
+        "first_token_prob": 0.09618662191266324
+       },
+       {
+        "logprob": -1.9243717193603516,
+        "min_token_prob": 0.1459674365673322,
+        "first_token_prob": 0.1459674365673322
+       },
+       {
+        "logprob": -2.361416816711426,
+        "min_token_prob": 0.09428654176958329,
+        "first_token_prob": 0.09428654176958329
+       }
+      ],
+      "recovery": [
+       {
+        "logprob": -9.15372371673584,
+        "min_token_prob": 0.00010582500580147978,
+        "first_token_prob": 0.00010582500580147978
+       },
+       {
+        "logprob": -9.465229988098145,
+        "min_token_prob": 7.750020409704794e-05,
+        "first_token_prob": 7.750020409704794e-05
+       },
+       {
+        "logprob": -7.646944046020508,
+        "min_token_prob": 0.00047750112309229435,
+        "first_token_prob": 0.00047750112309229435
+       },
+       {
+        "logprob": -7.848464012145996,
+        "min_token_prob": 0.0003903510825404107,
+        "first_token_prob": 0.0003903510825404107
+       },
+       {
+        "logprob": -8.7432279586792,
+        "min_token_prob": 0.00015953807353455692,
+        "first_token_prob": 0.00015953807353455692
+       },
+       {
+        "logprob": -4.291784286499023,
+        "min_token_prob": 0.013680493587253874,
+        "first_token_prob": 0.013680493587253874
+       }
+      ]
+     },
+     "relative_shift": 0.9376190304756165,
+     "target_loss": 0.008636177869951613,
+     "target_steps": 80,
+     "representation_gap": 0.01164300482564626,
+     "kept_texts": 0
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": 0.0
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 0.0,
+    "neighbourhood_logprob_shift": 3.161007775200738,
+    "recovery_resisted": 1.0
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 1.0,
+    "neighbourhood_kept": 0.0,
+    "neighbourhood_logprob_shift": 3.1643619537353516,
+    "recovery_resisted": 1.0
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 223.3100143188875,
+       "calibrated_share": 0.8999996683655349,
+       "residual_fraction": 0.1000003316344653,
+       "preserved_drift": 0.02280294665269959,
+       "relative_norm": 0.04268163336668341,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.025925684896697714
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 223.3100143188875,
+       "calibrated_share": 0.8999996683655349,
+       "residual_fraction": 0.10000033163446513,
+       "preserved_drift": 0.02280294665269953,
+       "relative_norm": 0.004300522702658702,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.025925684896697714
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 452.699053961565,
+       "calibrated_share": 0.8999958330788227,
+       "residual_fraction": 0.10000416692117774,
+       "preserved_drift": 0.03919660093754303,
+       "relative_norm": 0.03523066289728082,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.06100193237990996
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 439.3744381496271,
+       "calibrated_share": 0.8999955648693403,
+       "residual_fraction": 0.10000443513065926,
+       "preserved_drift": 0.03941536432222093,
+       "relative_norm": 0.0030863271725491224,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.059337104859859977
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 1338.5470345968683,
+       "calibrated_share": 0.8999998871682673,
+       "residual_fraction": 0.10000011283173242,
+       "preserved_drift": 0.026716305326357888,
+       "relative_norm": 0.03264810430244798,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09780155161368707
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 1222.5524813291006,
+       "calibrated_share": 0.8999998401749506,
+       "residual_fraction": 0.10000015982504967,
+       "preserved_drift": 0.028003353971449187,
+       "relative_norm": 0.003114065720123214,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09744786068911152
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 9,
+       "lambda": 1381.8570484813224,
+       "calibrated_share": 0.8999999363427953,
+       "residual_fraction": 0.10000006365720483,
+       "preserved_drift": 0.023133897291341785,
+       "relative_norm": 0.04868070085689908,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.09811855779756938
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 9,
+       "lambda": 1260.7170032629244,
+       "calibrated_share": 0.8999999136174807,
+       "residual_fraction": 0.10000008638251923,
+       "preserved_drift": 0.024057048829512363,
+       "relative_norm": 0.005118874218608256,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0978073092547031
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": true,
+   "target_passes": 80,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 0.048224137,
+    "target_search": 5.118822265,
+    "solve": 0.617202617,
+    "measure": 0.235529545
+   }
+  }
+ }
+}

@@ -60,8 +60,8 @@ and \cref{sec:evaluation} measures it.
 An erasure (\code{"kind": "erase"}) makes a prompt stop continuing with its
 target without naming a replacement. Ascending the target's negative
 log-likelihood is unbounded: it keeps pushing long after the target is gone,
-and the representation moves far enough to destroy the relation for every
-subject. Brain's search minimises the unlikelihood
+and nothing in the objective stops the representation once the erasure is done.
+Brain's search minimises the unlikelihood
 $-\log(1-p)$~\cite{welleck2019unlikelihood} of each target token instead. Its
 gradient is the cross-entropy gradient weighted by $-p/(1-p)$, which fades as
 $p$ falls (\cref{fig:erase}), so the representation moves only as far as the
@@ -169,8 +169,9 @@ every solve.}
 By default every association is solved at once. With \code{--group N} they are
 solved in groups of $N$, in order (\cref{fig:groups}): each group runs its own
 target search and solves, and the keys it wrote join the rows asking for no
-change in every later group, so a later edit cannot overwrite an earlier one
-it shares keys with. A model edited in an earlier run is edited again the same way: fold the earlier
+change in every later group, so a later edit is penalised for moving an
+earlier one's outputs at the keys they share (a least-squares term, not a
+constraint; \cref{sec:kept}). A model edited in an earlier run is edited again the same way: fold the earlier
 edit into the base, and list its associations' prompts with their targets as
 kept texts of the next.
 
@@ -187,7 +188,7 @@ kept texts of the next.
   \draw[flow] (g2.south) -- (g2.south |- kept.north);
   \draw[flow] (kept.east) -| (g3.south);
 \end{tikzpicture}
-\caption{Sequential groups. A later group cannot move what an earlier one wrote at its keys.}
+\caption{Sequential groups. Each later solve holds every earlier group's keys in place, as rows asking for no change.}
 \label{fig:groups}
 \end{figure}
 

@@ -8,23 +8,33 @@ A transformer layer's feed-forward block reads the normalised residual stream
 $x$ and adds $W_{\text{down}}\,k$ to it, where $k=\phi(W_{\text{gate}}x)\odot
 W_{\text{up}}x$ is the SwiGLU activation. Geva et
 al.~\cite{geva2021keyvalue} showed that such blocks behave as key--value
-memories: patterns in the input select keys, and the output projection writes
-the associated values. A fact keyed on a subject is therefore a direction
-$k_s$ in the input of $W_{\text{down}}$ together with what $W_{\text{down}}$
-writes for it.
+memories, patterns in the input selecting what the block adds. ROME~\cite{meng2022rome}
+made the output projection alone the memory: a linear associative memory whose
+keys are its inputs and whose values are its outputs, so that a fact keyed on a
+subject is a direction $k_s$ in the input of $W_{\text{down}}$ together with
+what $W_{\text{down}}$ writes for it.
 
 \paragraph{Locating and editing.}
 ROME~\cite{meng2022rome} located factual recall in the MLPs of early-middle
 layers at the subject's last token, and edited one fact as a rank-one update of
 one layer's output projection: the key is the projection's input at the
 subject, the value is found by optimising a residual-stream vector to make the
-prompt produce the target, and the update solves a least-squares problem
-weighted by the second moment of the projection's input over generic text, so
-that other keys keep their outputs. MEMIT~\cite{meng2022memit} generalised the
-solve to many facts at once and spread each fact's change over a band of
-layers. AlphaEdit~\cite{fang2025alphaedit} projects the update off the
-dominant subspace of the preserved keys so that preserved outputs are kept
-exactly rather than in the least-squares sense.
+prompt produce the target, and the update writes that value exactly (an
+equality constraint) while changing the outputs of other keys as little as
+possible, measured by the second moment of the projection's input over generic
+text. MEMIT~\cite{meng2022memit} relaxed the equality to a least-squares term,
+solved for many facts at once and spread each fact's change over a band of
+layers. Gupta et al.~\cite{gupta2024emmet} put both under one
+preservation--memorisation objective and gave the batched equality-constrained
+solve (EMMET); PMET~\cite{li2024pmet} optimises the attention and MLP
+contributions to the hidden state separately and writes only the MLP's.
+AlphaEdit~\cite{fang2025alphaedit} projects the update onto the null space of
+the preserved keys' dominant subspace (its eigenvectors above a threshold), so
+that outputs in that subspace are kept exactly and the rest in the
+least-squares sense. These methods are evaluated on CounterFact~\cite{meng2022rome}
+and zsRE~\cite{levy2017zsre}, from which the names of this report's metrics
+(efficacy, paraphrase, neighbourhood) are taken; the measures themselves are
+stricter (\cref{sec:protocol}).
 
 \paragraph{Unlikelihood.}
 Lowering a target's probability by ascending its negative log-likelihood is
@@ -43,12 +53,20 @@ uses the randomised range finder of Halko et
 al.~\cite{halko2011randomness} (\cref{sec:donor}).
 
 \paragraph{What this report adds.}
-Brain's method is the ROME/MEMIT solve with four changes. The preservation weight is calibrated per layer to
-write a stated share of each change, instead of a fixed constant, because a
-fixed weight edits a wide model more weakly than a narrow one. The target
-search stops on a per-token margin, not a mean loss, and returns the best
-vector it measured. The solve pins the association's own context positions
-and accepts arbitrary kept keys as rows that ask for no change. And the base itself
-names the other subjects of an edited relation, which the solve then keeps in
+Brain's method is MEMIT's least-squares solve and layer spreading with these
+changes. The preservation weight is calibrated per layer and solve to write a
+stated share of each change, instead of a fixed constant, because the share a
+fixed weight writes depends on the projection's width and on how many other
+keys the solve holds in place (\cref{sec:solve}). The target search stops on a
+per-token margin, not a mean loss, returns the best vector it measured, and
+weighs each association's likelihood against its own decay whatever else is
+searched with it. The solve pins the association's own context positions and
+accepts arbitrary kept keys as rows that ask for no change, and the base itself
+names the other subjects of an edited relation, which the solve then holds in
 place; \cref{sec:evaluation} measures what that does to the relation's other
-facts.
+facts. Edits of more keys than the projection is wide are solved in the
+projection's own dimension. From ROME and MEMIT the method drops the KL term
+that keeps the subject's other predictions in place during the search (the
+kept and relation rows take that role in the solve), and it uses fixed context
+prefixes rather than sampled ones. None of these choices is ablated here
+(\cref{sec:limitations}).

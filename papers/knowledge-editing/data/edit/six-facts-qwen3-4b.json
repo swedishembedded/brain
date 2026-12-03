@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "six-facts-qwen3-4b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "c59d24efd",
  "command": [
   "brain --device gpu0 edit Qwen/Qwen3-4B --associations samples/text/knowledge-edit/facts.jsonl --preserve preserve.txt --statistics <statistics.safetensors of an earlier Qwen3-4B edit> --out run14"
@@ -562,5 +562,6 @@
    "solve": 289.680201531,
    "measure": 20.461176492
   }
- }
+ },
+ "superseded_by": "six-facts-qwen3-4b-a100"
 }

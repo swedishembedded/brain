@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "donor-transfer-qwen3-0.6b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "a4ca8f9e9",
  "command": [
   "brain --device gpu1 finetune Qwen/Qwen3-0.6B --dataset train.jsonl --out tune --steps 60 --seed 7",
@@ -3877,5 +3877,6 @@
    "unchanged_sites": 0,
    "energy_kept": 0.8855721517579545
   }
- }
+ },
+ "superseded_by": "donor-transfer-qwen3-0.6b-a100"
 }

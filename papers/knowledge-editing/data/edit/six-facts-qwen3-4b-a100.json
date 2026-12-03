@@ -1,0 +1,2156 @@
+{
+ "schema_version": 1,
+ "experiment_id": "six-facts-qwen3-4b-a100",
+ "status": "invalidated",
+ "brain_commit": "b154f20d9",
+ "command": [
+  "papers/knowledge-editing/scripts/run-matrix.sh <brain> <out> gpu0 preserve.txt 3 six-facts-qwen3-4b   # runs 1: Slurm job 2289327 on gnx507 via run-matrix.sh; 2: Slurm job 2289327 on gnx507 via run-matrix.sh; 3: Slurm job 2289584 on gnx509 via one.sbatch (the same edit command as run-matrix.sh)",
+  "brain --device gpu0 edit Qwen/Qwen3-4B --associations samples/text/knowledge-edit/facts.jsonl --preserve preserve.txt --out .   # what run-matrix.sh runs in <out>/six-facts-qwen3-4b/run<k>",
+  "# <brain> is /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-wrap.sh: the release brain built at b154f20d9, called as brain --brain-data-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-data ... --models-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/hf-models (local snapshots of each model at configuration.model_revision)"
+ ],
+ "hardware": {
+  "nodes": [
+   "gnx507 (Deucalion)",
+   "gnx509 (Deucalion)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB (one card, one edit at a time)"
+  ],
+  "slurm_jobs": [
+   "2289327",
+   "2289584"
+  ]
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-4B",
+  "model_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+  "associations": "samples/text/knowledge-edit/facts.jsonl",
+  "preserved_text": {
+   "source": "https://wikitext.smerity.com/wikitext-103-raw-v1.zip, wikitext-103-raw/wiki.train.raw",
+   "bytes": "the first 2,000,000",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  },
+  "second_moments": "measured by each run on the preserved text",
+  "relation_subjects": 32
+ },
+ "methodology": {
+  "independent_runs": 3,
+  "timing": "wall clock of each stage, as each run's edit report states it (timing)",
+  "statistic": "each run reported; the paper prints every run's share, and the mean and range of continuous quantities",
+  "seeds": "none: the sampling of relation subjects (and of preserved text, where the base writes it) is unseeded",
+  "host_threads": "RAYON_NUM_THREADS=16 in a 32-core Slurm allocation (cpus-per-task 32); the P40 pilots ran on a host with 48 threads. The solves run on the host in fp64, so their times depend on it."
+ },
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run1/adapter.safetensors",
+   "sha256": "c6643109c11f10c79ddc10ae41172f94c62931867c0d718f6942ad60c46ce8d5"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run1/edit.json",
+   "sha256": "2d2ea008132e94f94f9d6d2308fa3abbb90a05836bb73bdc7492691ba5e687bd"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run1/statistics.safetensors",
+   "sha256": "c4e00e3f42bb9683207c1fbbe20d8b0e3060245687fe3449e78b2dcb600e9395"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b.run1.log",
+   "sha256": "cbc300af164798ba4df9cb03646ba8ba654803792d895d4bf0675adb7a00317d"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run2/adapter.safetensors",
+   "sha256": "84635fa64e44f96916469d0d59844738273b583cb325a28db557333348e4c6ab"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run2/edit.json",
+   "sha256": "7d8f8d19f44459f9ae21f0ac3693d4bd92c80b685ed962938f9c495642a0b80f"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run2/statistics.safetensors",
+   "sha256": "c4e00e3f42bb9683207c1fbbe20d8b0e3060245687fe3449e78b2dcb600e9395"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b.run2.log",
+   "sha256": "acaa0753d20b8d290ef1cedc4e5203ea4dbb7d76762e9730234e3dfc97f3e6de"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run3/adapter.safetensors",
+   "sha256": "2597f112e187d2b99e88f972d5dcbb835d6de51bf0260b57eec527cd46154446"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run3/edit.json",
+   "sha256": "ae19ed5d3283a1edf8017b3ab72361094bc8e45e2b55889636fd3d8e2ac71c65"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b/run3/statistics.safetensors",
+   "sha256": "c4e00e3f42bb9683207c1fbbe20d8b0e3060245687fe3449e78b2dcb600e9395"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-4b.run3.log",
+   "sha256": "f65c3ed814049523c445f77e93adce404716869e0b376a1c4d4a29c0795136ff"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/data/preserve.txt",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "Runs back to back on one card where they share a Slurm job; the spread is of what brain does not seed, not of hardware.",
+  "Run 3 ran in a separate Slurm job on another node (the first job reached its time limit during it); same binary, same command.",
+  "The target search starts from zero and is deterministic and the preserved text is a fixed file; the relation subjects the base samples are not seeded, which is what differs between runs.",
+  "Six invented facts: efficacy and paraphrase over six associations and seven held-out paraphrases, not a benchmark.",
+  "Invalidated: measured by a build with two defects since fixed in trunk. (1) The target search normalised its batch loss over every association searched together but not the per-vector decay, so the decay weighed N times its setting for N associations (a hundred never converged). (2) The preservation weight was calibrated on the edited keys alone while held keys (pinned context, kept texts, relation subjects) joined the solve at unit weight, so the solve wrote less than the calibrated share, the more so the more rows it held. Superseded by the re-measurement on the fixed build."
+ ],
+ "model_revision": "1cfa9a7208912126459214e8b04321603b3df60c",
+ "payload": {
+  "run1": {
+   "settings": {
+    "layers": [
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -3.394895553588867,
+       "min_token_prob": 0.2131597435411635,
+       "first_token_prob": 0.9879010886240183
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.624624252319336,
+        "min_token_prob": 0.03179681811926943,
+        "first_token_prob": 0.24116737146705788
+       },
+       {
+        "logprob": -9.342504501342773,
+        "min_token_prob": 0.00357195021124053,
+        "first_token_prob": 0.4252460738688919
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4463462829589844,
+        "min_token_prob": 0.6399621257091561,
+        "first_token_prob": 0.6399621257091561
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -2.7287044525146484,
+       "min_token_prob": 0.3292697383508106,
+       "first_token_prob": 0.9972210468036666
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.555904388427734,
+        "min_token_prob": 0.16049988524582565,
+        "first_token_prob": 0.16049988524582565
+       },
+       {
+        "logprob": -9.46383285522461,
+        "min_token_prob": 0.0035418216635700888,
+        "first_token_prob": 0.32130497388768403
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4560718536376953,
+        "min_token_prob": 0.6337682969048658,
+        "first_token_prob": 0.6337682969048658
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.0304937362670898,
+     "target_loss": 0.017973560757107206,
+     "target_steps": 37,
+     "representation_gap": 0.01318151812985851,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "its functions",
+      "power supply: An overview",
+      "software — 3D Printers",
+      "related component",
+      "related software for SMT",
+      "the 36V power pack",
+      "its application in a 3D-printed prosthetic",
+      "its user interface : the first review",
+      "how does it work",
+      "interface",
+      "Axial3D 2",
+      "the AX-42A version for Axon",
+      "LFS software",
+      "the V11",
+      "Axial Ramps: How to use this together?",
+      "VEX Cortex"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -8.43812370300293,
+       "min_token_prob": 0.06513851223804576,
+       "first_token_prob": 0.8339216470085853
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.824613571166992,
+        "min_token_prob": 0.06628593526256532,
+        "first_token_prob": 0.7434955927577249
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.029840469360351562,
+        "min_token_prob": 0.9706003616948073,
+        "first_token_prob": 0.9706003616948073
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.04071044921875,
+       "min_token_prob": 0.9709114254397794,
+       "first_token_prob": 0.9709114254397794
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.18067359924316406,
+        "min_token_prob": 0.8421583132193625,
+        "first_token_prob": 0.8421583132193625
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03869819641113281,
+        "min_token_prob": 0.9620410127671164,
+        "first_token_prob": 0.9620410127671164
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.064450979232788,
+     "target_loss": 0.016655137803819445,
+     "target_steps": 25,
+     "representation_gap": 0.020862768745455753,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "remote management interface for high-performance",
+      "emergency shutdown",
+      "bootlog - The X-Plane Forums",
+      "diagnostic tools: using V8",
+      "memory management",
+      "monitoring system",
+      "monitoring for data flow",
+      "power fail recovery",
+      "remote control system: 2023",
+      "monitor",
+      "timer chip",
+      "monitoring device for small and midsize businesses",
+      "lock - maybe",
+      "power failure | Sololus",
+      "reset controller.",
+      "health monitor"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -15.89050579071045,
+       "min_token_prob": 9.617248411985668e-06,
+       "first_token_prob": 9.617248411985668e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -16.715434074401855,
+        "min_token_prob": 3.759260914713843e-06,
+        "first_token_prob": 3.759260914713843e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.18759918212890625,
+        "min_token_prob": 0.8948243352871988,
+        "first_token_prob": 0.9263794743791394
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0068569183349609375,
+       "min_token_prob": 0.9963103817799869,
+       "first_token_prob": 0.9968445123645581
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.9961223602294922,
+        "min_token_prob": 0.39481179949605144,
+        "first_token_prob": 0.935404450695783
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.1901397705078125,
+        "min_token_prob": 0.889832437072662,
+        "first_token_prob": 0.9292126506903546
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9869222640991211,
+     "target_loss": 0.015112982855902778,
+     "target_steps": 15,
+     "representation_gap": 0.016495324663782385,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "code reader",
+      "testing procedures",
+      "tools: How to access and use it",
+      "how to use it",
+      "sensor | The D-Link Community",
+      "maintenance",
+      "V424?",
+      "code reading",
+      "connector help",
+      "VAG",
+      "connector type",
+      "how to replace",
+      "its location",
+      "CAN bus connection",
+      "fuse: why",
+      "how to use it properly | DDoS",
+      "show",
+      "question",
+      "problem in the text",
+      "<111>texture",
+      "<->",
+      "problem",
+      "given problem",
+      "given equation",
+      "condition of the main memory",
+      "condition",
+      "\"A-Frame\" shape",
+      "$ 2018 $th term of an arithmetic progression",
+      "work to be done",
+      "given inequality",
+      "<tr> element",
+      "\"People's Republic of China Safety Production Law\""
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -21.6653413772583,
+       "min_token_prob": 4.408204303016303e-05,
+       "first_token_prob": 4.408204303016303e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -19.88055419921875,
+        "min_token_prob": 0.00035400233581359174,
+        "first_token_prob": 0.00035400233581359174
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -8.460583686828613,
+        "min_token_prob": 0.0002119923151711242,
+        "first_token_prob": 0.0002119923151711242
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.06079864501953125,
+       "min_token_prob": 0.969307183924642,
+       "first_token_prob": 0.9987552766543094
+      },
+      "paraphrases": [
+       {
+        "logprob": -2.2628307342529297,
+        "min_token_prob": 0.3090148338299554,
+        "first_token_prob": 0.596078102857541
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -8.309231758117676,
+        "min_token_prob": 0.00024663784029188096,
+        "first_token_prob": 0.00024663784029188096
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4872599840164185,
+     "target_loss": 0.019987848069932725,
+     "target_steps": 60,
+     "representation_gap": 0.006284879149632984,
+     "kept_texts": 84,
+     "relation_subjects": [
+      "Medical Devices",
+      "Automation Inc",
+      "Automation Group",
+      "its Subsidiaries",
+      "Automation",
+      "R2D2 Automations",
+      "Medical Technologies",
+      "AI: A Comprehensive Overview",
+      "Engineering LLC",
+      "Aegis Engineering",
+      "its sister joint venture",
+      "Ai Engineering",
+      "Mechatronics",
+      "Vicon",
+      "Automated Systems",
+      "its sister company",
+      "the government",
+      "a business",
+      "a company",
+      "the company, who",
+      "the organisation",
+      "a multinational corporation, who",
+      "the UK government",
+      "a company in a remote location",
+      "a public company",
+      "the company",
+      "the company stated that he",
+      "the United Nations"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.526534080505371,
+       "min_token_prob": 0.000538601775810972,
+       "first_token_prob": 0.000538601775810972
+      },
+      "paraphrases": [
+       {
+        "logprob": -3.7800302505493164,
+        "min_token_prob": 0.022822001036582856,
+        "first_token_prob": 0.022822001036582856
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.2960968017578125,
+        "min_token_prob": 0.2735976173581889,
+        "first_token_prob": 0.2735976173581889
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -1.71661376953125e-05,
+       "min_token_prob": 0.9999828340096419,
+       "first_token_prob": 0.9999828340096419
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.016269683837890625,
+        "min_token_prob": 0.9838619526069039,
+        "first_token_prob": 0.9838619526069039
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.35028076171875,
+        "min_token_prob": 0.2591674861213717,
+        "first_token_prob": 0.2591674861213717
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.4492932856082916,
+     "target_loss": 0.0013585620456271702,
+     "target_steps": 9,
+     "representation_gap": 0.05584535858661777,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Veil",
+      "the Maelstrom",
+      "Tavari",
+      "Mire",
+      "the Cursed King's Legacy",
+      "the Kaelen",
+      "the Bismarck Archipelago",
+      "its surroundings in the Lirien region",
+      "the Obsidian Sea",
+      "the Riverbank",
+      "the Blackthorn Sirens",
+      "its surroundings",
+      "the surrounding villages in the north of Thorne",
+      "Its Wonders",
+      "the Lyrical Tide",
+      "Sablestone Quarry"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -28.736310958862305,
+       "min_token_prob": 2.7674769861966013e-05,
+       "first_token_prob": 2.7674769861966013e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -25.30797290802002,
+        "min_token_prob": 9.689382932179817e-05,
+        "first_token_prob": 9.689382932179817e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.10135650634765625,
+        "min_token_prob": 0.9176113270605029,
+        "first_token_prob": 0.9176113270605029
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.09921073913574219,
+       "min_token_prob": 0.9222892563531109,
+       "first_token_prob": 0.9222892563531109
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.7590599060058594,
+        "min_token_prob": 0.6801429580319364,
+        "first_token_prob": 0.7126368863066045
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08460617065429688,
+        "min_token_prob": 0.9299165331468644,
+        "first_token_prob": 0.9299165331468644
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1284935474395752,
+     "target_loss": 0.06570314477991175,
+     "target_steps": 28,
+     "representation_gap": 0.020772874608577456,
+     "kept_texts": 78,
+     "relation_subjects": [
+      "run time environment.",
+      "optimizer - 55/55",
+      "interpreter.",
+      "interpreter",
+      "the C/C++ frontend for the",
+      "toolchain",
+      "interpreter for Python",
+      "linker - 4",
+      "the underlying systems.",
+      "other tools into a single",
+      "linker.",
+      "its implementation on a FPGAn.",
+      "linker",
+      "asciidoc processor",
+      "tools",
+      "Assembler",
+      "\"Sesame Street\"",
+      "the book",
+      "the theory of the death tax",
+      "the article that",
+      "this article",
+      "the \"Book of the Dead\"",
+      "the script is unknown, but it",
+      "the \"Gospel of Thomas\"",
+      "the title",
+      "the poem"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 0.8333333333333334,
+    "paraphrase": 0.42857142857142855,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.04056835174560547,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 0.8333333333333334,
+    "paraphrase": 0.42857142857142855,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.039624532063802086,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2620,
+       "lambda": 17235.569381993042,
+       "residual_fraction": 0.2656270873418294,
+       "preserved_drift": 0.16586132985891627,
+       "relative_norm": 0.034615814244524576,
+       "preservation_rcond_bound": 0.00011083236054863863,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.021011583248156065
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2620,
+       "lambda": 17235.569381993042,
+       "residual_fraction": 0.2322493165892132,
+       "preserved_drift": 0.16226491306524396,
+       "relative_norm": 0.004369314852466226,
+       "preservation_rcond_bound": 0.00011083236054863863,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.021011583248156065
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2658,
+       "lambda": 6086.987250195395,
+       "residual_fraction": 0.19670078067995125,
+       "preserved_drift": 0.12134953553224083,
+       "relative_norm": 0.031492857860761676,
+       "preservation_rcond_bound": 8.105957574302271e-07,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.015724358761922585
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2658,
+       "lambda": 6131.400316580523,
+       "residual_fraction": 0.19411171509555497,
+       "preserved_drift": 0.12107043066666709,
+       "relative_norm": 0.003924631815227553,
+       "preservation_rcond_bound": 8.105957574302271e-07,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.01582964652472202
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2658,
+       "lambda": 5886.527840480807,
+       "residual_fraction": 0.1526667154222821,
+       "preserved_drift": 0.11405660036694497,
+       "relative_norm": 0.03742382134641803,
+       "preservation_rcond_bound": 0.0016217617277628077,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.01041488754347344
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2658,
+       "lambda": 6060.441452705106,
+       "residual_fraction": 0.15098962175666156,
+       "preserved_drift": 0.11504980457885498,
+       "relative_norm": 0.004562166093754443,
+       "preservation_rcond_bound": 0.0016217617277628077,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.010703082432296165
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.8.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2658,
+       "lambda": 4244.990152152322,
+       "residual_fraction": 0.16742492767542677,
+       "preserved_drift": 0.12298872170087027,
+       "relative_norm": 0.03820217233213751,
+       "preservation_rcond_bound": 0.0015939765235226415,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04120796634169849
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2658,
+       "lambda": 4478.8199246492895,
+       "residual_fraction": 0.17846266449284945,
+       "preserved_drift": 0.127415118993121,
+       "relative_norm": 0.004764106190694315,
+       "preservation_rcond_bound": 0.0015939765235226415,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04326379061905538
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.9.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2658,
+       "lambda": 7683.266259662807,
+       "residual_fraction": 0.183552296286489,
+       "preserved_drift": 0.14005063888129893,
+       "relative_norm": 0.05737562764895536,
+       "preservation_rcond_bound": 0.0007526463320506104,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03540097449409984
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2658,
+       "lambda": 7990.274073500895,
+       "residual_fraction": 0.20703677412449895,
+       "preserved_drift": 0.1462958892835807,
+       "relative_norm": 0.007530246372544914,
+       "preservation_rcond_bound": 0.0007526463320506104,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.036748705991322066
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 241,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 48.712788007,
+    "target_search": 55.40854002,
+    "solve": 806.549933248,
+    "measure": 0.894098927
+   }
+  },
+  "run2": {
+   "settings": {
+    "layers": [
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -3.394895553588867,
+       "min_token_prob": 0.2131597435411635,
+       "first_token_prob": 0.9879010886240183
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.624624252319336,
+        "min_token_prob": 0.03179681811926943,
+        "first_token_prob": 0.24116737146705788
+       },
+       {
+        "logprob": -9.342504501342773,
+        "min_token_prob": 0.00357195021124053,
+        "first_token_prob": 0.4252460738688919
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4463462829589844,
+        "min_token_prob": 0.6399621257091561,
+        "first_token_prob": 0.6399621257091561
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -2.6360645294189453,
+       "min_token_prob": 0.34150912682471557,
+       "first_token_prob": 0.9972324591581699
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.52503776550293,
+        "min_token_prob": 0.1695459156179007,
+        "first_token_prob": 0.1695459156179007
+       },
+       {
+        "logprob": -9.482593536376953,
+        "min_token_prob": 0.003242566933621039,
+        "first_token_prob": 0.3344932597621756
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4945259094238281,
+        "min_token_prob": 0.6098599676339439,
+        "first_token_prob": 0.6098599676339439
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.0304937362670898,
+     "target_loss": 0.017973560757107206,
+     "target_steps": 37,
+     "representation_gap": 0.013117558009565333,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "8-10-bit DAC",
+      "associated software",
+      "FET Drivers - Project Guidance",
+      "K2800B voltage probe",
+      "display unit: A multifunctional and very popular",
+      "BMS",
+      "associated display",
+      "DSI (Digi-Sample Interface)",
+      "driver",
+      "a standard 4x50mm fan",
+      "D-Sub connector",
+      "power supply",
+      "AX-42B input devices",
+      "its performance in a real-world scenario",
+      "H",
+      "motor assembly – DigiKey"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -8.43812370300293,
+       "min_token_prob": 0.06513851223804576,
+       "first_token_prob": 0.8339216470085853
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.824613571166992,
+        "min_token_prob": 0.06628593526256532,
+        "first_token_prob": 0.7434955927577249
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.029840469360351562,
+        "min_token_prob": 0.9706003616948073,
+        "first_token_prob": 0.9706003616948073
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.040821075439453125,
+       "min_token_prob": 0.9709151291800034,
+       "first_token_prob": 0.9709151291800034
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.17743873596191406,
+        "min_token_prob": 0.8447725829640415,
+        "first_token_prob": 0.8447725829640415
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.034687042236328125,
+        "min_token_prob": 0.9659076572610953,
+        "first_token_prob": 0.9659076572610953
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.064450979232788,
+     "target_loss": 0.016655137803819445,
+     "target_steps": 25,
+     "representation_gap": 0.021300933016428377,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "remote monitor",
+      "control system",
+      "alarm system (1970s",
+      "memory management utility for Linux machines",
+      "reset",
+      "emergency shutdown (EShutdown)",
+      "security device for the X Window System",
+      "alarm system",
+      "security timer (16 bits)",
+      "monitoring",
+      "security system",
+      "sensor-based systems for critical infrastructure protection and military applications",
+      "protection (reboot) in a",
+      "remote access control",
+      "safety - X-Plane Forum",
+      "timing timer circuit"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -15.89050579071045,
+       "min_token_prob": 9.617248411985668e-06,
+       "first_token_prob": 9.617248411985668e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -16.715434074401855,
+        "min_token_prob": 3.759260914713843e-06,
+        "first_token_prob": 3.759260914713843e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.18759918212890625,
+        "min_token_prob": 0.8948243352871988,
+        "first_token_prob": 0.9263794743791394
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0069179534912109375,
+       "min_token_prob": 0.9963122820930437,
+       "first_token_prob": 0.9967817704485585
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.0959320068359375,
+        "min_token_prob": 0.36216011112369906,
+        "first_token_prob": 0.9228734715222395
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.21290206909179688,
+        "min_token_prob": 0.8770801309613132,
+        "first_token_prob": 0.9215067768899764
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9869222640991211,
+     "target_loss": 0.015112982855902778,
+     "target_steps": 15,
+     "representation_gap": 0.017570242748023563,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "code reader",
+      "some of the parts in the same area",
+      "8",
+      "codes",
+      "how to unlock it | Motorcycle.com Forums",
+      "key",
+      "reset procedure",
+      "how to access it",
+      "codes: a guide to vehicle trouble diagnosis",
+      "OBD2 connection",
+      "pinout",
+      "how to use it? This",
+      "tools - how to find out what they",
+      "connection: How to use",
+      "connectors",
+      "how to open it - Page 2 - Bike Chat Forums",
+      "problem",
+      "saurus for the Oxford English Dictionary (T.O.E.D.)",
+      "\\_init\\_ method",
+      "example of using `grep` for pattern matching",
+      "given function",
+      "<4+6+>",
+      "<function>",
+      "<110> direction",
+      "<type>Element",
+      "action of a certain enzyme",
+      "<file>",
+      "question I need to answer",
+      "set of complex numbers",
+      "question",
+      "given information",
+      "<5> number of a certain chemical compound"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -21.6653413772583,
+       "min_token_prob": 4.408204303016303e-05,
+       "first_token_prob": 4.408204303016303e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -19.88055419921875,
+        "min_token_prob": 0.00035400233581359174,
+        "first_token_prob": 0.00035400233581359174
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -8.460583686828613,
+        "min_token_prob": 0.0002119923151711242,
+        "first_token_prob": 0.0002119923151711242
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.06061363220214844,
+       "min_token_prob": 0.9691851703603283,
+       "first_token_prob": 0.9987400369744878
+      },
+      "paraphrases": [
+       {
+        "logprob": -2.2585678100585938,
+        "min_token_prob": 0.3102935210046924,
+        "first_token_prob": 0.5964818492400824
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -8.2931547164917,
+        "min_token_prob": 0.00025064035160717474,
+        "first_token_prob": 0.00025064035160717474
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4872599840164185,
+     "target_loss": 0.019987848069932725,
+     "target_steps": 60,
+     "representation_gap": 0.00638710834417792,
+     "kept_texts": 75,
+     "relation_subjects": [
+      "Technologies",
+      "G-Sciences",
+      "the Robot in the Cavern",
+      "Automation",
+      "Automation Inc",
+      "its partners",
+      "its subsidiary",
+      "Sustainium Inc",
+      "Automation Co",
+      "their line of robotic systems",
+      "Engineering",
+      "Automated Systems",
+      "Technology",
+      "Automation | KLAR Industrial",
+      "M",
+      "Software (KRS)",
+      "a tech company, who",
+      "the British Steel Company",
+      "the company",
+      "a company",
+      "the firm, which",
+      "a state-owned enterprise in China",
+      "a major league baseball team",
+      "a firm",
+      "an American car maker said he"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.526534080505371,
+       "min_token_prob": 0.000538601775810972,
+       "first_token_prob": 0.000538601775810972
+      },
+      "paraphrases": [
+       {
+        "logprob": -3.7800302505493164,
+        "min_token_prob": 0.022822001036582856,
+        "first_token_prob": 0.022822001036582856
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.2960968017578125,
+        "min_token_prob": 0.2735976173581889,
+        "first_token_prob": 0.2735976173581889
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -1.71661376953125e-05,
+       "min_token_prob": 0.9999828340096419,
+       "first_token_prob": 0.9999828340096419
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.015893936157226562,
+        "min_token_prob": 0.9842317059163134,
+        "first_token_prob": 0.9842317059163134
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.3630828857421875,
+        "min_token_prob": 0.25587073952698774,
+        "first_token_prob": 0.25587073952698774
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.4492932856082916,
+     "target_loss": 0.0013585620456271702,
+     "target_steps": 9,
+     "representation_gap": 0.05845546758956139,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Battle of the Iron Veil",
+      "the Black Frost",
+      "the Tarn's Dilemma",
+      "Hvar",
+      "the Boreal Forest",
+      "the Cursed Port",
+      "the Veil of Tears",
+      "Norty's World (NORTH)",
+      "the Icebound",
+      "Pilean",
+      "the Veil",
+      "the Iceberg in the West",
+      "the Withered Tundra",
+      "the surrounding area",
+      "the Cursed Clans",
+      "the Blackwater"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -28.736310958862305,
+       "min_token_prob": 2.7674769861966013e-05,
+       "first_token_prob": 2.7674769861966013e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -25.30797290802002,
+        "min_token_prob": 9.689382932179817e-05,
+        "first_token_prob": 9.689382932179817e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.10135650634765625,
+        "min_token_prob": 0.9176113270605029,
+        "first_token_prob": 0.9176113270605029
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.09851646423339844,
+       "min_token_prob": 0.9229896547709258,
+       "first_token_prob": 0.9229896547709258
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.8101787567138672,
+        "min_token_prob": 0.6590675506221867,
+        "first_token_prob": 0.6982549998094878
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08686637878417969,
+        "min_token_prob": 0.927212071691574,
+        "first_token_prob": 0.927212071691574
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1284935474395752,
+     "target_loss": 0.06570314477991175,
+     "target_steps": 28,
+     "representation_gap": 0.01990639986381714,
+     "kept_texts": 75,
+     "relation_subjects": [
+      "how it",
+      "runtime",
+      "interpreter",
+      "as a standalone library.",
+      "its use of the Pyclosure format",
+      "I need to do the following",
+      "interpreter that",
+      "runtime.",
+      "Linker",
+      "linker (C)",
+      "how it works",
+      "its C++ and Python interfaces",
+      "interpreter.",
+      "the",
+      "its support for a limited",
+      "its role in the Python",
+      "the code",
+      "the \"Gospel according to Mark\"",
+      "the book",
+      "the title",
+      "the parable in question – who",
+      "this text is unknown, but the content",
+      "the theory of comparative advantage",
+      "the article",
+      "the film \"The Wizard of Oz\""
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 0.8333333333333334,
+    "paraphrase": 0.42857142857142855,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.05453904469807943,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 0.8333333333333334,
+    "paraphrase": 0.42857142857142855,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.05257495244344076,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2655,
+       "lambda": 17235.569381993042,
+       "residual_fraction": 0.25354485502953644,
+       "preserved_drift": 0.1609874376120711,
+       "relative_norm": 0.03373114595539736,
+       "preservation_rcond_bound": 0.00011083236054863863,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.027625773551559655
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2655,
+       "lambda": 17235.569381993042,
+       "residual_fraction": 0.21616996997379306,
+       "preserved_drift": 0.15762457073657324,
+       "relative_norm": 0.004233675900405682,
+       "preservation_rcond_bound": 0.00011083236054863863,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.027625773551559655
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2691,
+       "lambda": 6087.635522423095,
+       "residual_fraction": 0.19619812622527488,
+       "preserved_drift": 0.12023442778022589,
+       "relative_norm": 0.031616248293042847,
+       "preservation_rcond_bound": 8.105957574302271e-07,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.019085113994110437
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2691,
+       "lambda": 6130.5336360809315,
+       "residual_fraction": 0.19019595027400388,
+       "preserved_drift": 0.1195351916353738,
+       "relative_norm": 0.003918565026626831,
+       "preservation_rcond_bound": 8.105957574302271e-07,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.019205559821100476
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2691,
+       "lambda": 5862.174327860366,
+       "residual_fraction": 0.15185883320577917,
+       "preserved_drift": 0.11294838861582787,
+       "relative_norm": 0.037818850848163485,
+       "preservation_rcond_bound": 0.0016217617277628077,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.017782822907251333
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2691,
+       "lambda": 6034.323131675918,
+       "residual_fraction": 0.14798262040275148,
+       "preserved_drift": 0.11272046280521583,
+       "relative_norm": 0.0045983985498290495,
+       "preservation_rcond_bound": 0.0016217617277628077,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.018286079390490304
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.8.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2691,
+       "lambda": 4242.3916477009025,
+       "residual_fraction": 0.1677253020965472,
+       "preserved_drift": 0.1226522360998239,
+       "relative_norm": 0.03821305135281755,
+       "preservation_rcond_bound": 0.0015939765235226415,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.02594192553260579
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2691,
+       "lambda": 4475.57868314214,
+       "residual_fraction": 0.17749419101897634,
+       "preserved_drift": 0.12634992689028732,
+       "relative_norm": 0.004760179515533102,
+       "preservation_rcond_bound": 0.0015939765235226415,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.027258538229088528
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.9.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2691,
+       "lambda": 7668.245217479271,
+       "residual_fraction": 0.1852820711818051,
+       "preserved_drift": 0.14091558861341458,
+       "relative_norm": 0.05725423641953702,
+       "preservation_rcond_bound": 0.0007526463320506104,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03497373355992668
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2691,
+       "lambda": 8003.883541339905,
+       "residual_fraction": 0.21021439328762598,
+       "preserved_drift": 0.14691106309673946,
+       "relative_norm": 0.007541444355779303,
+       "preservation_rcond_bound": 0.0007526463320506104,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03640430430001819
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 241,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 48.832856378,
+    "target_search": 55.512450305,
+    "solve": 844.234542075,
+    "measure": 0.90853659
+   }
+  },
+  "run3": {
+   "settings": {
+    "layers": [
+     5,
+     6,
+     7,
+     8,
+     9
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -3.394895553588867,
+       "min_token_prob": 0.2131597435411635,
+       "first_token_prob": 0.9879010886240183
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.624624252319336,
+        "min_token_prob": 0.03179681811926943,
+        "first_token_prob": 0.24116737146705788
+       },
+       {
+        "logprob": -9.342504501342773,
+        "min_token_prob": 0.00357195021124053,
+        "first_token_prob": 0.4252460738688919
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4463462829589844,
+        "min_token_prob": 0.6399621257091561,
+        "first_token_prob": 0.6399621257091561
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -2.544330596923828,
+       "min_token_prob": 0.3540913393320526,
+       "first_token_prob": 0.9972362633053609
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.402111053466797,
+        "min_token_prob": 0.15885890735704533,
+        "first_token_prob": 0.15885890735704533
+       },
+       {
+        "logprob": -9.549333572387695,
+        "min_token_prob": 0.0030508776565501853,
+        "first_token_prob": 0.3304727281177498
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.47061729431152344,
+        "min_token_prob": 0.6246165769925677,
+        "first_token_prob": 0.6246165769925677
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.0304937362670898,
+     "target_loss": 0.017973560757107206,
+     "target_steps": 37,
+     "representation_gap": 0.013920827790493978,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "I/O board",
+      "the LVS1000 series",
+      "the Rumble Strip",
+      "driver",
+      "how to determine its type",
+      "data acquisition system",
+      "keyboard",
+      "sensor unit",
+      "three-axis motion system",
+      "10 pin adapter",
+      "REX 2",
+      "30000",
+      "LCA module for audio and video",
+      "motor system",
+      "Axial Force Actuator V5",
+      "associated components"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -8.43812370300293,
+       "min_token_prob": 0.06513851223804576,
+       "first_token_prob": 0.8339216470085853
+      },
+      "paraphrases": [
+       {
+        "logprob": -9.824613571166992,
+        "min_token_prob": 0.06628593526256532,
+        "first_token_prob": 0.7434955927577249
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.029840469360351562,
+        "min_token_prob": 0.9706003616948073,
+        "first_token_prob": 0.9706003616948073
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.04064750671386719,
+       "min_token_prob": 0.9710095793295929,
+       "first_token_prob": 0.9710095793295929
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.17153549194335938,
+        "min_token_prob": 0.8500141446951915,
+        "first_token_prob": 0.8500141446951915
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03186607360839844,
+        "min_token_prob": 0.9686362993570674,
+        "first_token_prob": 0.9686362993570674
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.064450979232788,
+     "target_loss": 0.016655137803819445,
+     "target_steps": 25,
+     "representation_gap": 0.02010793306469879,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "timeout",
+      "time-based system reset (TBSR)",
+      "the PDE",
+      "health monitor for CERN/ATLAS detector system",
+      "system monitor system",
+      "power management driver for Linux kernel",
+      "timer",
+      "alarm timer.",
+      "monitoring",
+      "reset controller",
+      "relay controller – V2",
+      "thermal monitoring - what",
+      "sensor testing system",
+      "10-bit ADC",
+      "bootloader",
+      "VPS: a new way to monitor your website"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -15.89050579071045,
+       "min_token_prob": 9.617248411985668e-06,
+       "first_token_prob": 9.617248411985668e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -16.715434074401855,
+        "min_token_prob": 3.759260914713843e-06,
+        "first_token_prob": 3.759260914713843e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.18759918212890625,
+        "min_token_prob": 0.8948243352871988,
+        "first_token_prob": 0.9263794743791394
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.006801605224609375,
+       "min_token_prob": 0.9963654923302325,
+       "first_token_prob": 0.9968445123645581
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.0719032287597656,
+        "min_token_prob": 0.36600445007226184,
+        "first_token_prob": 0.9353883935520015
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.18866348266601562,
+        "min_token_prob": 0.8910603741019586,
+        "first_token_prob": 0.9293030440432034
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9869222640991211,
+     "target_loss": 0.015112982855902778,
+     "target_steps": 15,
+     "representation_gap": 0.015603951443547691,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "tooling - how to connect it safely in the car?",
+      "its operation",
+      "data interface - AutoZone Forums",
+      "access",
+      "codes | Team Camaro",
+      "codes",
+      "software",
+      "key | Car Talk",
+      "wiring diagram...",
+      "programming tools",
+      "how to fix it",
+      "tooling",
+      "the user",
+      "how to locate it?",
+      "programming interface",
+      "tool - page 3",
+      "question",
+      "problem",
+      "which of the following",
+      "statement \"All equilateral triangles are",
+      "$n$-th term of the sequence",
+      "a",
+      "$ \\mathcal{F} $-algebra",
+      "best way to handle this",
+      "problem of the determination of the phase of a harmonic oscillator's motion",
+      "<--->",
+      ": Merged: Sumerian civilization",
+      "work done by a certain gas",
+      "condition for an object to be in equilibrium",
+      "show",
+      "<...>",
+      "given text"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -21.6653413772583,
+       "min_token_prob": 4.408204303016303e-05,
+       "first_token_prob": 4.408204303016303e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -19.88055419921875,
+        "min_token_prob": 0.00035400233581359174,
+        "first_token_prob": 0.00035400233581359174
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -8.460583686828613,
+        "min_token_prob": 0.0002119923151711242,
+        "first_token_prob": 0.0002119923151711242
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.05997276306152344,
+       "min_token_prob": 0.9695531064111683,
+       "first_token_prob": 0.9987343221545059
+      },
+      "paraphrases": [
+       {
+        "logprob": -2.2144908905029297,
+        "min_token_prob": 0.3161927044277284,
+        "first_token_prob": 0.6035532787111987
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -8.227907180786133,
+        "min_token_prob": 0.0002675316761812865,
+        "first_token_prob": 0.0002675316761812865
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4872599840164185,
+     "target_loss": 0.019987848069932725,
+     "target_steps": 60,
+     "representation_gap": 0.00649002389817085,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "Automate",
+      "the New York Times",
+      "Valtel",
+      "Aether Dynamics",
+      "Lianjia",
+      "AI",
+      "Automation Inc",
+      "Automation",
+      "AI (KR&A)",
+      "Manufacturing Co",
+      "Industrial Automation",
+      "Automation (KRA)",
+      "AI Inc",
+      "MDA",
+      "AI Lab",
+      "NDI",
+      "a tech company",
+      "the US-based company, which",
+      "the Financial Services Authority said it",
+      "the World Bank",
+      "a technology company, Bill,",
+      "an Australian technology firm",
+      "a firm",
+      "a company, who",
+      "a major tech company",
+      "the British pharmaceutical company",
+      "the UK's National Grid",
+      "the UK energy regulator, which",
+      "this company",
+      "a new bank",
+      "an enterprise",
+      "a successful firm that"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.526534080505371,
+       "min_token_prob": 0.000538601775810972,
+       "first_token_prob": 0.000538601775810972
+      },
+      "paraphrases": [
+       {
+        "logprob": -3.7800302505493164,
+        "min_token_prob": 0.022822001036582856,
+        "first_token_prob": 0.022822001036582856
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.2960968017578125,
+        "min_token_prob": 0.2735976173581889,
+        "first_token_prob": 0.2735976173581889
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -1.71661376953125e-05,
+       "min_token_prob": 0.9999828340096419,
+       "first_token_prob": 0.9999828340096419
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.015766143798828125,
+        "min_token_prob": 0.9843574912442536,
+        "first_token_prob": 0.9843574912442536
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.3327312469482422,
+        "min_token_prob": 0.2637558941513632,
+        "first_token_prob": 0.2637558941513632
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.4492932856082916,
+     "target_loss": 0.0013585620456271702,
+     "target_steps": 9,
+     "representation_gap": 0.059273286888956625,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Maelstrom",
+      "the Halkin Sea",
+      "the North Sea",
+      "the Halls of the Fallen",
+      "the Sable Sun",
+      "Ebonmere",
+      "the Goblins",
+      "the Great White War in Northern Norway",
+      "the Battle of the Shattered Isles",
+      "the Shattered Veil",
+      "the Enchanted Caves",
+      "the Khorost Empire",
+      "its surrounding territory",
+      "the Icecap of Kael",
+      "the Northern Lights",
+      "Tovenshade"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -28.736310958862305,
+       "min_token_prob": 2.7674769861966013e-05,
+       "first_token_prob": 2.7674769861966013e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -25.30797290802002,
+        "min_token_prob": 9.689382932179817e-05,
+        "first_token_prob": 9.689382932179817e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.10135650634765625,
+        "min_token_prob": 0.9176113270605029,
+        "first_token_prob": 0.9176113270605029
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.09874153137207031,
+       "min_token_prob": 0.9226464283075588,
+       "first_token_prob": 0.9226464283075588
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.7700271606445312,
+        "min_token_prob": 0.6787660046411536,
+        "first_token_prob": 0.7048309805312576
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09904670715332031,
+        "min_token_prob": 0.918117275654359,
+        "first_token_prob": 0.918117275654359
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1284935474395752,
+     "target_loss": 0.06570314477991175,
+     "target_steps": 28,
+     "representation_gap": 0.021022292984415034,
+     "kept_texts": 72,
+     "relation_subjects": [
+      "tooling",
+      "interpreter.",
+      "interpreter",
+      "toolchain.",
+      "its components",
+      "linker for ARM targets",
+      "simulator.",
+      "a C++ translator",
+      "Python.",
+      "all of its tools.",
+      "the Python API to implement these features.",
+      "codegen",
+      "runtimes",
+      "the \"Pax\" project.",
+      "linker",
+      "what it can do",
+      "the book",
+      "the song",
+      "the sentence",
+      "the original paper",
+      "the concept of the \"double bubble\"",
+      "\"The Star-Spangled Banner\"",
+      "the play",
+      "the poem"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 0.8333333333333334,
+    "paraphrase": 0.42857142857142855,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.04983027776082357,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 0.8333333333333334,
+    "paraphrase": 0.42857142857142855,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.04600683848063151,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2648,
+       "lambda": 17235.569381993042,
+       "residual_fraction": 0.26891803043440327,
+       "preserved_drift": 0.16417235702900781,
+       "relative_norm": 0.0347508068730421,
+       "preservation_rcond_bound": 0.00011083236054863863,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.02784563609254608
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2648,
+       "lambda": 17235.569381993042,
+       "residual_fraction": 0.24523562093175014,
+       "preserved_drift": 0.1627554343551682,
+       "relative_norm": 0.004415516957992033,
+       "preservation_rcond_bound": 0.00011083236054863863,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.02784563609254608
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2685,
+       "lambda": 6085.644610244373,
+       "residual_fraction": 0.19588222186663742,
+       "preserved_drift": 0.12018643431420424,
+       "relative_norm": 0.03139174845704564,
+       "preservation_rcond_bound": 8.105957574302271e-07,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.019230278636714254
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2685,
+       "lambda": 6128.072076642825,
+       "residual_fraction": 0.19678841314070594,
+       "preserved_drift": 0.12245862613704356,
+       "relative_norm": 0.003945136574505864,
+       "preservation_rcond_bound": 8.105957574302271e-07,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.01935241181424007
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2685,
+       "lambda": 5952.694078972762,
+       "residual_fraction": 0.15345914420872284,
+       "preserved_drift": 0.11335082609439265,
+       "relative_norm": 0.03753327238827869,
+       "preservation_rcond_bound": 0.0016217617277628077,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.013824374739037304
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2685,
+       "lambda": 6133.865149017766,
+       "residual_fraction": 0.15426180792972236,
+       "preserved_drift": 0.1153992814521599,
+       "relative_norm": 0.004619355637849034,
+       "preservation_rcond_bound": 0.0016217617277628077,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.014223839761363882
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.8.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2685,
+       "lambda": 4242.091194314312,
+       "residual_fraction": 0.16815971671307517,
+       "preserved_drift": 0.12360789308413521,
+       "relative_norm": 0.03822467923471376,
+       "preservation_rcond_bound": 0.0015939765235226415,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04167553635349869
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2685,
+       "lambda": 4472.137443762712,
+       "residual_fraction": 0.17975968362832465,
+       "preserved_drift": 0.1280163895725657,
+       "relative_norm": 0.004808668998824766,
+       "preservation_rcond_bound": 0.0015939765235226415,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04376039723886918
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.9.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2685,
+       "lambda": 7678.7971547432135,
+       "residual_fraction": 0.18721571371762763,
+       "preserved_drift": 0.14295240846408694,
+       "relative_norm": 0.0573912485316795,
+       "preservation_rcond_bound": 0.0007526463320506104,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.029533179625146965
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2685,
+       "lambda": 7976.608846297928,
+       "residual_fraction": 0.2106756812289977,
+       "preserved_drift": 0.14793533827032804,
+       "relative_norm": 0.007560322682778703,
+       "preservation_rcond_bound": 0.0007526463320506104,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03064449299253701
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 241,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 49.286460351,
+    "target_search": 55.564562839,
+    "solve": 804.975421975,
+    "measure": 0.863954197
+   }
+  }
+ },
+ "supersedes": "six-facts-qwen3-4b",
+ "superseded_by": "six-facts-qwen3-4b-a100-fixed"
+}

@@ -19,10 +19,11 @@ it.
 \Cref{fig:site} shows one decoder layer. The \emph{key} of an association at
 layer $\ell$ is the input of $W_\ell$ (the SwiGLU activation) at the subject's
 last token. The \emph{value} the layer writes is $W_\ell k$, added to the
-residual stream. Because the residual stream carries a layer's output upward
-unchanged except for what later layers add, a change $\Delta W_\ell k$ at any
-layer of the band arrives at the boundary above the band, $h_{b}$ with
-$b=\max\mathcal{L}+1$. The edit is therefore specified as one vector per
+residual stream. A change $\Delta W_\ell k$ at any layer of the band is added
+to the residual stream and reaches the boundary above the band, $h_{b}$ with
+$b=\max\mathcal{L}+1$, together with what the layers between respond to it;
+that response is not linear, which is why the spreading below re-reads $h_b$
+after every write (\cref{sec:spread}). The edit is specified as one vector per
 association, the residual $z$ that $h_b$ should hold at the subject's last
 token, and each layer of the band writes a share of $z-h_b$.
 
@@ -86,11 +87,17 @@ the Woodbury identity gives $K^\top(M+KK^\top)^{-1}=S^{-1}X^\top$, so
 \Delta W = B A,\qquad B = R,\qquad A = S^{-1}X^\top .
 \label{eq:solve}
 \end{equation}
-The update has rank at most $n$ and is a LoRA adapter as it stands
-(\cref{fig:solve}). Its cost is one Cholesky factorisation of $C_\varepsilon$
-per projection ($i^3/3$ multiply-adds, shared by every solve of that
-projection), $n$ triangular solves for $X$, and one $n\times n$ factorisation
-of $S$. Since $X^\top K = S - I$, the update applied to the keys is
+The keys that ask for no change (\cref{sec:kept}) have zero columns in $R$, so
+the update's rank is the number of edited keys, and it is a LoRA adapter as it
+stands (\cref{fig:solve}). Its cost is one Cholesky factorisation of
+$C_\varepsilon$ per projection ($i^3/3$ multiply-adds, shared by every solve of
+that projection), $n$ triangular solves for $X$, and one $n\times n$
+factorisation of $S$. When the keys outnumber the projection's width ($n>i$,
+as a hundred associations with their held rows do), the same minimiser is
+computed in its primal form, $A=\bigl((\lambda C_\varepsilon+KK^\top)^{-1}K_e\bigr)^\top$
+for the edited keys $K_e$ only, which costs one $i\times i$ factorisation
+instead of an $n\times n$ one. Since $X^\top K = S - I$, the update applied to
+the keys is
 \begin{equation}
 \Delta W K = R\,(I - S^{-1}),
 \label{eq:written}
@@ -106,13 +113,13 @@ of those that asked for none are both columns of $RS^{-1}$.
   % Row 1: what the preserved text and the calibration contribute; row 2: the solve itself.
   \node[data, cell] (C) at (0, 1.7) {$C=\mathbb{E}[kk^\top]$\\\footnotesize preserved text};
   \node[op, cell] (chol) at (3.25, 1.7) {Cholesky\\$C_\varepsilon = LL^\top$\\\footnotesize once per projection};
-  \node[op, cell] (lam) at (6.5, 1.7) {calibrate $\lambda$\\\footnotesize median key writes\\\footnotesize share $s$ of its change};
+  \node[op, cell] (lam) at (6.5, 1.7) {calibrate $\lambda$\\\footnotesize median key writes share $s$\\\footnotesize beside the held keys};
   \node[data, cell] (R) at (13.0, 1.7) {changes $R$\\\footnotesize shares of $z-h_b$; zeros};
   \node[data, cell] (K) at (0, 0) {keys $K$\\\footnotesize edited, pinned, kept};
   \node[op, cell] (X) at (3.25, 0) {$X = (\lambda C_\varepsilon)^{-1}K$};
   \node[op, cell] (S) at (6.5, 0) {$S = I + K^\top X$\\Cholesky of $S$};
   \node[product, cell] (A) at (9.75, 0) {$A = S^{-1}X^\top$};
-  \node[product, cell] (dW) at (13.0, 0) {$\Delta W = BA$\\\footnotesize rank $n$};
+  \node[product, cell] (dW) at (13.0, 0) {$\Delta W = BA$\\\footnotesize rank: edited keys};
   \draw[flow] (C) -- (chol);
   \draw[flow] (chol) -- (lam);
   \draw[flow] (K) -- (X);
@@ -125,23 +132,37 @@ of those that asked for none are both columns of $RS^{-1}$.
 \end{tikzpicture}
 \caption{The solve of one projection. The preserved text enters once, as the Cholesky factor of its
 input moment; each solve then costs triangular solves against it and one factorisation of the small
-$n\times n$ system $S$. The rows that ask for no change (pinned context, kept texts, earlier groups)
-are columns of $K$ with zero columns in $R$.}
+$n\times n$ system $S$ (with more keys than the width, the $i\times i$ system instead). The rows that
+ask for no change (pinned context, kept texts, relation subjects, earlier groups) are columns of $K$
+with zero columns in $R$, and the calibration of $\lambda$ reads them too.}
 \label{fig:solve}
 \end{figure}
 
 \paragraph{Calibrating the preservation weight.}
-For a single key $k$, $S=1+q$ with $q=k^\top C_\varepsilon^{-1}k/\lambda$, and
-by \cref{eq:written} the layer writes the share $q/(1+q)$ of the asked
-change. A fixed $\lambda$ therefore writes less of a change into a wider
-projection, whose keys stand out less in Mahalanobis norm. Brain instead
-chooses $\lambda$ per layer and solve so that the \emph{median} edited key
-writes a stated share $s$ (default \fixed{$0.9$}):
+For a single key $k$ solved alone, $S=1+q$ with $q=k^\top C_\varepsilon^{-1}k/\lambda$,
+and by \cref{eq:written} the layer writes the share $q/(1+q)$ of the asked
+change. The Mahalanobis norm $k^\top C_\varepsilon^{-1}k$ of a key grows with
+the projection's width (its expectation over keys drawn like the preserved ones
+is the width), so a fixed $\lambda$ writes a different share into projections
+of different width. Brain instead chooses $\lambda$ per layer and solve so that
+the \emph{median} edited key writes a stated share $s$ (default \fixed{$0.9$}).
+The keys held in place beside it (\cref{sec:kept}) take room the edited keys
+would otherwise use, so the share is computed with them: for an edited key $k$
+and held keys $H$,
 \begin{equation}
-\lambda = m_{\text{med}}\,\frac{1-s}{s},\qquad m = k^\top C_\varepsilon^{-1} k .
+q(\lambda) = k^\top\bigl(\lambda C_\varepsilon + HH^\top\bigr)^{-1}k,
+\qquad \frac{q_{\text{med}}(\lambda)}{1+q_{\text{med}}(\lambda)} = s ,
 \end{equation}
-A higher $s$ edits harder; a lower one keeps more of everything else. A fixed
-weight remains available (\code{--preservation}).
+solved for $\lambda$ by regula falsi on $\log q$ against $\log\lambda$, each
+step one factorisation in the smaller of the number of held keys and the
+width. Without held keys this is $\lambda = m_{\text{med}}(1-s)/s$ with
+$m=k^\top C_\varepsilon^{-1}k$. Held keys that leave less room than $s$ even
+at a weight $10^{-8}$ times that one (a held key equal to an edited one caps it
+at one half) give that smallest weight, and the report states the share
+reached. Calibrated on the edited keys alone, a hundred associations' held rows
+left the solve writing under a tenth of what it was asked. A higher $s$ edits
+harder; a lower one keeps more of everything else. A fixed weight remains
+available (\code{--preservation}).
 
 \subsection{Keys}
 \label{sec:keys}
@@ -168,14 +189,21 @@ is optimised with Adam (learning rate \fixed{$0.5$}) on
 \qquad \lVert\delta\rVert\le c\,\lVert h_b\rVert,
 \end{equation}
 where $\mathcal{S}$ is the association's sequences (prompt and phrasings, each
-alone and behind each prefix), $\ell$ is the target's negative log-likelihood
-for an insertion and its unlikelihood for an erasure (\cref{sec:erase}),
-$\beta=\fixed{0.5}$ and the clamp $c=\fixed{1.5}$. The backward pass stops at
-the boundary: the layers below and the embedding have nothing to
-differentiate. An insertion's search stops once every target token of its
-prompt and of each phrasing, without a prefix, has probability at least
+alone and behind each prefix), $\ell$ is the mean over the target's tokens of
+their negative log-likelihood for an insertion and of their unlikelihood for an
+erasure (\cref{sec:erase}), $\beta=\fixed{0.5}$ and the clamp $c=\fixed{1.5}$.
+One $\delta$ is shared by all of an association's sequences, each overriding
+its own $h_b$ with $h_b+\delta$; $\lVert h_b\rVert$ in the decay and the clamp
+is the bare prompt's. Many associations are searched in one batch, but
+$\mathcal{J}$ is each association's own: the gradient each reads back is
+rescaled to its own mean, so how many associations are searched together does
+not change any one's balance between likelihood and decay (it did in an earlier
+build, where a hundred associations searched together never converged). The
+backward pass stops at the boundary: the layers below and the embedding have
+nothing to differentiate. An insertion's search stops once every target token of
+its prompt and of each phrasing, without a prefix, has probability at least
 \fixed{$0.9$}, a margin above the one half a target needs to hold, so that the
-share a solve leaves unwritten cannot take a token below it; an erasure's stops
+share a solve leaves unwritten is less likely to take a token below it; an erasure's stops
 once the target's first token is below \fixed{$0.05$} in every sequence. The
 search runs at most \fixed{80} steps, advances only the associations not yet
 converged, and returns the best vector it measured rather than its last
@@ -219,10 +247,11 @@ solve's update is written into the model before the next layer's keys are
 read, so later layers see the edit below them. A second pass over the band
 spreads whatever is still missing at the top, and is skipped once every
 association is within \fixed{5}\,per\,cent of its target representation
-($\lVert z-h_b\rVert$ relative to its value before the edit). The report states
-this \emph{representation gap} per association: near zero when the solves wrote
-what the search found, so a target that then does not hold fails above the
-band, not in it.
+($\lVert z-h_b\rVert$ relative to its value before the edit); the pass is
+decided for the batch, so one association still short makes every association
+take it. The report states this \emph{representation gap} per association, read
+at the bare prompt's focus: near zero when the solves wrote what the search
+found there.
 
 \begin{figure}[t]
 \centering
@@ -250,7 +279,10 @@ whatever remains; every solve reads its keys and the top residual after the writ
 \label{sec:kept}
 
 Every column of $K$ whose column of $R$ is zero asks the layer to leave that
-key's output where it is. Brain adds four kinds of such rows to each solve.
+key's output where it is. It is a least-squares term of unit weight, the same
+as an edited key's, not a constraint: the report states how far such keys'
+outputs moved (the \emph{preserved drift}, relative to the asked change).
+Brain adds four kinds of such rows to each solve.
 \begin{description}
 \item[Pinned context.] Every other position of the association's own prompt
   and phrasings with their target. The target search assumed that only the
@@ -264,9 +296,10 @@ key's output where it is. Brain adds four kinds of such rows to each solve.
   earlier group (\cref{sec:groups}).
 \end{description}
 A key depends only on the tokens up to its position, so texts that share a
-prefix produce the same key many times. Each distinct key enters the solve
-once: asking for no change once is the same constraint, and the solve does not
-grow with the number of kept texts that share a prefix.
+prefix produce the same key many times. Each bit-identical key enters the solve
+once. In a least-squares term a repeated row would weigh more, so this is a
+choice: a shared prefix is held as firmly as any other position, and the solve
+does not grow with the number of kept texts that share it.
 
 \subsection{Second moments}
 \label{sec:moments}

@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "arch-llama-1.3b-a100",
- "status": "verified",
+ "status": "invalidated",
  "brain_commit": "b154f20d9",
  "command": [
   "papers/knowledge-editing/scripts/run-matrix.sh <brain> <out> gpu0 preserve.txt 3 arch-llama-1.3b   # Slurm job 2289586 on gnx519; preserve.txt as configuration.preserved_text",
@@ -29,7 +29,8 @@
   "independent_runs": 3,
   "timing": "wall clock of each stage, as each run's edit report states it (timing)",
   "statistic": "each run reported; the paper prints every run's share, and the mean and range of continuous quantities",
-  "seeds": "none: the sampling of relation subjects (and of preserved text, where the base writes it) is unseeded"
+  "seeds": "none: the sampling of relation subjects (and of preserved text, where the base writes it) is unseeded",
+  "host_threads": "RAYON_NUM_THREADS=16 in a 32-core Slurm allocation (cpus-per-task 32); the P40 pilots ran on a host with 48 threads. The solves run on the host in fp64, so their times depend on it."
  },
  "artifacts": [
   {
@@ -84,7 +85,8 @@
  "limitations": [
   "Three runs back to back in one Slurm job on one card; they share the node, the build and the model snapshot. The spread is of the sampling brain does not seed, not of hardware.",
   "No preserved-text file: the base writes its own preserved text and samples its relation subjects, neither seeded, so each run's preservation differs.",
-  "Six invented facts: efficacy and paraphrase over six associations and seven held-out paraphrases, not a benchmark."
+  "Six invented facts: efficacy and paraphrase over six associations and seven held-out paraphrases, not a benchmark.",
+  "Invalidated: measured by a build with two defects since fixed in trunk. (1) The target search normalised its batch loss over every association searched together but not the per-vector decay, so the decay weighed N times its setting for N associations (a hundred never converged). (2) The preservation weight was calibrated on the edited keys alone while held keys (pinned context, kept texts, relation subjects) joined the solve at unit weight, so the solve wrote less than the calibrated share, the more so the more rows it held. Superseded by the re-measurement on the fixed build."
  ],
  "model_revision": "e063262dac8366fc1f28a4da0ff3c50ea66259ca",
  "supersedes": "arch-llama-1.3b",
@@ -2037,5 +2039,6 @@
     "measure": 0.39318177
    }
   }
- }
+ },
+ "superseded_by": "arch-llama-1.3b-a100-fixed"
 }

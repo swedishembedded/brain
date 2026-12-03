@@ -1,0 +1,2095 @@
+{
+ "schema_version": 1,
+ "experiment_id": "arch-llama-8b-a100-fixed",
+ "status": "verified",
+ "brain_commit": "a68b07c27",
+ "command": [
+  "papers/knowledge-editing/scripts/run-matrix.sh <brain> <out> gpu0 preserve.txt 3 arch-llama-8b   # Slurm job 2292473 on gnx520; preserve.txt as configuration.preserved_text",
+  "brain --device gpu0 edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations samples/text/knowledge-edit/facts.jsonl --preserve preserve.txt --out .   # what run-matrix.sh runs in <out>/arch-llama-8b/run<k>",
+  "# <brain> is /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-wrap-final.sh: the release brain built at a68b07c27 (in trunk), called as brain --brain-data-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-data ... --models-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/hf-models (local snapshots of each model at configuration.model_revision)"
+ ],
+ "hardware": {
+  "nodes": [
+   "gnx520 (Deucalion)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB (one card, one edit at a time)"
+  ],
+  "slurm_job": "2292473"
+ },
+ "configuration": {
+  "model": "deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+  "model_revision": "6a6f4aa4197940add57724a7707d069478df56b1",
+  "architecture": "LlamaForCausalLM, through the Qwen3 trainer",
+  "associations": "samples/text/knowledge-edit/facts.jsonl",
+  "second_moments": "measured by each run on the preserved text",
+  "relation_subjects": 32,
+  "base_held": "fp32 (the default where the base fits the card)",
+  "preserved_text": {
+   "source": "https://wikitext.smerity.com/wikitext-103-raw-v1.zip, wikitext-103-raw/wiki.train.raw",
+   "bytes": "the first 2,000,000",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ },
+ "methodology": {
+  "independent_runs": 3,
+  "timing": "wall clock of each stage, as each run's edit report states it (timing)",
+  "statistic": "each run reported; the paper prints every run's share, and the mean and range of continuous quantities",
+  "seeds": "none: the sampling of relation subjects is unseeded",
+  "host_threads": "RAYON_NUM_THREADS=16 in a 32-core Slurm allocation (cpus-per-task 32). The solves run on the host in fp64, so their times depend on it."
+ },
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run1/adapter.safetensors",
+   "sha256": "7c2a654b0aa5934eb5fcdeaac98f8d0aafa11699f081e9b2fed6b9d6a06447e3"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run1/edit.json",
+   "sha256": "8ed9f9b1cb83d22be9570db2a6ae45cb27615c0913c6a65e78c0ec78fb8e780b"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run1/statistics.safetensors",
+   "sha256": "9b2c3c2d53cd90a6ab4402860f90eb1a969dd5e0f77c5270ff85196f3f9cfb3f"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b.run1.log",
+   "sha256": "718d87960664eef53ec1e13b91b187a480de02e3d80841e4b2c0c8cf16ce028e"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run2/adapter.safetensors",
+   "sha256": "ffdcef38b935090c53ed0541c250e67172ab6f25fbd5d64818f1b85e804cba02"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run2/edit.json",
+   "sha256": "36de2b0a362404ac4c062637a7a4103cd535fea52cab0e5a9dc9a698594e2844"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run2/statistics.safetensors",
+   "sha256": "9b2c3c2d53cd90a6ab4402860f90eb1a969dd5e0f77c5270ff85196f3f9cfb3f"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b.run2.log",
+   "sha256": "219bda62cddb54ac39f791b9621930ae572ca0dbede6b7b12c251ca852225701"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run3/adapter.safetensors",
+   "sha256": "b952747c68d26e5fbbd72fc8aa4db4407c1ed6ac15b70e125c3aac25ba91c57c"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run3/edit.json",
+   "sha256": "4f3415b16dc48ad86a1b36de4ba7a3fcbcc181cd8cfd953f482b5fc0b738d150"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b/run3/statistics.safetensors",
+   "sha256": "9b2c3c2d53cd90a6ab4402860f90eb1a969dd5e0f77c5270ff85196f3f9cfb3f"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out-final/arch-llama-8b.run3.log",
+   "sha256": "2f14a858b5a3602c86023ea0efdb38f412badeabf0e57398f086e3bda9ee1192"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/data/preserve.txt",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "Runs back to back on one card in one Slurm job; the spread is of what brain does not seed, not of hardware.",
+  "The target search starts from zero and is deterministic and the preserved text is a fixed file; the relation subjects the base samples are not seeded, which is what differs between runs.",
+  "Six invented facts: efficacy and paraphrase over six associations and seven held-out paraphrases, not a benchmark.",
+  "Unlike the earlier records of this experiment, edited against the same preserved text as the Qwen3 rows rather than text the base writes."
+ ],
+ "model_revision": "6a6f4aa4197940add57724a7707d069478df56b1",
+ "payload": {
+  "run1": {
+   "settings": {
+    "layers": [
+     5,
+     6,
+     7,
+     8
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -5.225486755371094,
+       "min_token_prob": 0.014218491046690318,
+       "first_token_prob": 0.9636718269311385
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.551299095153809,
+        "min_token_prob": 0.004026594071159306,
+        "first_token_prob": 0.31869482074000177
+       },
+       {
+        "logprob": -10.137653350830078,
+        "min_token_prob": 0.007132235971951773,
+        "first_token_prob": 0.35447313224710914
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08769416809082031,
+        "min_token_prob": 0.916040988451975,
+        "first_token_prob": 0.916040988451975
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.022951126098632812,
+       "min_token_prob": 0.9879218158311528,
+       "first_token_prob": 0.9879218158311528
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.5658931732177734,
+        "min_token_prob": 0.7409742321545998,
+        "first_token_prob": 0.7409742321545998
+       },
+       {
+        "logprob": -0.2479991912841797,
+        "min_token_prob": 0.8032896526068632,
+        "first_token_prob": 0.8032896526068632
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.0880889892578125,
+        "min_token_prob": 0.9156793874684602,
+        "first_token_prob": 0.9156793874684602
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999991655349731,
+     "target_loss": 0.04195266299777561,
+     "target_steps": 5,
+     "representation_gap": 0.008330482838795871,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "then back to the D5200.",
+      "the effects of a single session",
+      "its impact on overall productivity.",
+      "its implementation",
+      "the Axiom Ears",
+      "motor:",
+      "related products",
+      "also from the ZX-5",
+      "receiver with 8",
+      "transceiver with preloaded firmware",
+      "AX-43",
+      "5",
+      "ZX-50 processor",
+      "receiver module",
+      "software with AS-RP",
+      "receiver"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.292081832885742,
+       "min_token_prob": 0.00170533308889623,
+       "first_token_prob": 0.5689064723431985
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.847702980041504,
+        "min_token_prob": 0.00037727257914395556,
+        "first_token_prob": 0.8476083435622658
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03289985656738281,
+        "min_token_prob": 0.9676354570733211,
+        "first_token_prob": 0.9676354570733211
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.007984161376953125,
+       "min_token_prob": 0.9932612569475552,
+       "first_token_prob": 0.9932612569475552
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.009868621826171875,
+        "min_token_prob": 0.9953435927314086,
+        "first_token_prob": 0.9953435927314086
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.0336151123046875,
+        "min_token_prob": 0.9669435977187121,
+        "first_token_prob": 0.9669435977187121
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.499999761581421,
+     "target_loss": 0.01129966311984592,
+     "target_steps": 7,
+     "representation_gap": 0.010360761202231101,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the T700S.",
+      "so on",
+      "relay module with integrated memory and advanced functions for motor control.",
+      "similar",
+      "the SNX-1000",
+      "Kioxena ATLAS-Vision system.",
+      "RS-42 receiver/speakers",
+      "the CRIUS 3+ monitoring platform",
+      "MTi.",
+      "TriState 1400.",
+      "an RTD relay",
+      "Mosaic of things I had to go through.",
+      "encoder..",
+      "then go from there.",
+      "timers? Hmm",
+      "another"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -21.017285346984863,
+       "min_token_prob": 1.3500126070841918e-07,
+       "first_token_prob": 1.3500126070841918e-07
+      },
+      "paraphrases": [
+       {
+        "logprob": -18.125542640686035,
+        "min_token_prob": 1.3641563687953346e-06,
+        "first_token_prob": 1.3641563687953346e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.38843536376953125,
+        "min_token_prob": 0.7164543253505792,
+        "first_token_prob": 0.9464902749544843
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.021152496337890625,
+       "min_token_prob": 0.9840346119882727,
+       "first_token_prob": 0.9840346119882727
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.021238327026367188,
+        "min_token_prob": 0.9810155715421173,
+        "first_token_prob": 0.9810155715421173
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3793525695800781,
+        "min_token_prob": 0.725376828752498,
+        "first_token_prob": 0.9433776736779266
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.018782244788275823,
+     "target_steps": 4,
+     "representation_gap": 0.006431276736228663,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "the Bionik Medical Technologies Inc",
+      "test module",
+      "software",
+      "the corresponding software",
+      "test system",
+      "cable to be compatible with",
+      "test systems",
+      "the Ecoline system",
+      "adapter set may",
+      "monitor",
+      "then using the EZ-EMC+ software",
+      "other accessories",
+      "compatible software",
+      "AX-43 and AX-44",
+      "control system",
+      "all connected devices",
+      "(日) newspaper",
+      "life of the average teenager",
+      "heart of the project",
+      "throat",
+      "’s name: The name",
+      "mother-of-all",
+      "exposure rate",
+      "owness of the system",
+      "experience of getting lost in a city like London",
+      "own motion_",
+      "favorite moment of unity as a new member",
+      "own_essays",
+      "Lumpur QIA",
+      "heart",
+      "mind of a man",
+      "own son of God the Father"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -31.6590518951416,
+       "min_token_prob": 3.749706329966167e-05,
+       "first_token_prob": 0.00011244962882565964
+      },
+      "paraphrases": [
+       {
+        "logprob": -29.54505681991577,
+        "min_token_prob": 0.00028686251693008433,
+        "first_token_prob": 0.0013011268604134236
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.607295036315918,
+        "min_token_prob": 0.07380027209837932,
+        "first_token_prob": 0.07380027209837932
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.028829574584960938,
+       "min_token_prob": 0.986784347120722,
+       "first_token_prob": 0.986784347120722
+      },
+      "paraphrases": [
+       {
+        "logprob": -3.621220588684082,
+        "min_token_prob": 0.12665288030857066,
+        "first_token_prob": 0.4814530593660879
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.5590591430664062,
+        "min_token_prob": 0.07744808559127425,
+        "first_token_prob": 0.07744808559127425
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.008165801012957538,
+     "target_steps": 12,
+     "representation_gap": 0.0020703059358011416,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "Vexel Systems",
+      "Systems)",
+      "Automation**",
+      "Sensing | Products and Solutions |",
+      "Telemedix announced today they",
+      "Automation",
+      "Systems",
+      "Vexel",
+      "Biomedical Engineering**",
+      "Vision Systems (KRS)",
+      "Ventures",
+      "Visionary AI",
+      "the University of Birmingham",
+      "Biomedical Engineering",
+      "Autonomous Systems",
+      "Imaging Inc",
+      "a company",
+      "each state",
+      "the Bank",
+      "the CMO Group",
+      "a country",
+      "a company, who",
+      "the Hong Kong Special Administrative Region",
+      "the nation (President?)",
+      "the UN Industrial Development Organization",
+      "the nation, whoever he",
+      "the nation",
+      "the United States",
+      "Hong Kong, Carrie Lam,",
+      "the Communist Party of China”",
+      "an organization",
+      "the company"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -1.1005001068115234,
+       "min_token_prob": 0.33270465422148915,
+       "first_token_prob": 0.33270465422148915
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.4590349197387695,
+        "min_token_prob": 0.011573527282259459,
+        "first_token_prob": 0.011573527282259459
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.006381988525390625,
+        "min_token_prob": 0.9936383331095829,
+        "first_token_prob": 0.9936383331095829
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0077056884765625,
+       "min_token_prob": 0.9923239242299717,
+       "first_token_prob": 0.9923239242299717
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.1871204376220703,
+        "min_token_prob": 0.8293438461695433,
+        "first_token_prob": 0.8293438461695433
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.0071315765380859375,
+        "min_token_prob": 0.9928937928102332,
+        "first_token_prob": 0.9928937928102332
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000003576278687,
+     "target_loss": 0.02380318111843533,
+     "target_steps": 3,
+     "representation_gap": 0.011336238041524348,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Vattenfors",
+      "Velum-South America",
+      "Alpina Billie Eeco-Lite",
+      "MHW",
+      "Véla)",
+      "Velomax",
+      "Nor-Lyte E2)",
+      "Valmora River: What's the Relationship?",
+      "Javeli Review",
+      "Habb Habb Habbel",
+      "Stordal in Norway",
+      "Alpina",
+      "the other 2014 models.",
+      "Herringbone",
+      "Elmira",
+      "Cabelas."
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -24.233738899230957,
+       "min_token_prob": 9.764003822778055e-06,
+       "first_token_prob": 9.764003822778055e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -24.88907766342163,
+        "min_token_prob": 2.9303034495751078e-05,
+        "first_token_prob": 2.9303034495751078e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09458351135253906,
+        "min_token_prob": 0.9231815651925368,
+        "first_token_prob": 0.9231815651925368
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.024805068969726562,
+       "min_token_prob": 0.9825080031709962,
+       "first_token_prob": 0.999168741682872
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.14520263671875,
+        "min_token_prob": 0.9062118847016195,
+        "first_token_prob": 0.9681523681777021
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09250450134277344,
+        "min_token_prob": 0.9255811668096642,
+        "first_token_prob": 0.9255811668096642
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999994039535522,
+     "target_loss": 0.013604552657515914,
+     "target_steps": 6,
+     "representation_gap": 0.0011424531030133796,
+     "kept_texts": 84,
+     "relation_subjects": [
+      "other components.",
+      "runtime.",
+      "interpreter.",
+      "interpreter",
+      "not something else",
+      "runtime",
+      "static analysis tool",
+      "Python language features)**",
+      "related tools",
+      "interpreter**",
+      "linker",
+      "toolchain.",
+      "linker)",
+      "run time",
+      "translator",
+      "the Assembler..",
+      "the 1858 treaty",
+      "\"The Two Systers\"",
+      "the algorithm",
+      "these letters",
+      "the essay, David L. Corn",
+      "the New Testament, St. Luke,",
+      "this method, I think,",
+      "the paper",
+      "the message",
+      "the book",
+      "this story is unknown. The story",
+      "_Gnomes_"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.01020956039428711,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.01006174087524414,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2710,
+       "lambda": 3208.156373625152,
+       "calibrated_share": 0.8999999896440751,
+       "residual_fraction": 0.10722522255317783,
+       "preserved_drift": 0.08556440408356558,
+       "relative_norm": 0.040589166684518084,
+       "preservation_rcond_bound": 0.004433773722969435,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04299645047031
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2710,
+       "lambda": 3208.156373625152,
+       "calibrated_share": 0.8999999896440751,
+       "residual_fraction": 0.11725553819430101,
+       "preserved_drift": 0.08956297615022696,
+       "relative_norm": 0.003499222000827258,
+       "preservation_rcond_bound": 0.004433773722969435,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04299645047031
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2748,
+       "lambda": 2936.061157793933,
+       "calibrated_share": 0.8999999937830908,
+       "residual_fraction": 0.10070984847526504,
+       "preserved_drift": 0.07895775902381172,
+       "relative_norm": 0.04346045742988832,
+       "preservation_rcond_bound": 0.0028027813196765954,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04416721435040936
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2748,
+       "lambda": 2949.525865383351,
+       "calibrated_share": 0.8999999764704847,
+       "residual_fraction": 0.10363728217489389,
+       "preserved_drift": 0.080327683818557,
+       "relative_norm": 0.003455418143773917,
+       "preservation_rcond_bound": 0.0028027813196765954,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04435162464057186
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2748,
+       "lambda": 3095.3179656981606,
+       "calibrated_share": 0.8999999959035611,
+       "residual_fraction": 0.10483845760630293,
+       "preserved_drift": 0.0777646510188202,
+       "relative_norm": 0.05108510372850821,
+       "preservation_rcond_bound": 0.003933543463691756,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05376405783391309
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2748,
+       "lambda": 3211.9922138361835,
+       "calibrated_share": 0.8999999965219486,
+       "residual_fraction": 0.10425876705553953,
+       "preserved_drift": 0.07779086166148874,
+       "relative_norm": 0.004025195046676104,
+       "preservation_rcond_bound": 0.003933543463691756,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05565578535385603
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.8.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2748,
+       "lambda": 3386.849418528936,
+       "calibrated_share": 0.8999999975153263,
+       "residual_fraction": 0.10508884548468675,
+       "preserved_drift": 0.07999763845480931,
+       "relative_norm": 0.06538281416988571,
+       "preservation_rcond_bound": 0.008017181070857159,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0521051179501152
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2748,
+       "lambda": 3426.179576484069,
+       "calibrated_share": 0.8999999972519848,
+       "residual_fraction": 0.09931055437595453,
+       "preserved_drift": 0.07797004657121354,
+       "relative_norm": 0.005489044547484381,
+       "preservation_rcond_bound": 0.008017181070857159,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05226833534165528
+      }
+     ],
+     "moment_rows": 32873
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 56,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 82.418073807,
+    "target_search": 20.991118287,
+    "solve": 1555.095618412,
+    "measure": 1.3856725970000001
+   }
+  },
+  "run2": {
+   "settings": {
+    "layers": [
+     5,
+     6,
+     7,
+     8
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -5.225486755371094,
+       "min_token_prob": 0.014218491046690318,
+       "first_token_prob": 0.9636718269311385
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.551299095153809,
+        "min_token_prob": 0.004026594071159306,
+        "first_token_prob": 0.31869482074000177
+       },
+       {
+        "logprob": -10.137653350830078,
+        "min_token_prob": 0.007132235971951773,
+        "first_token_prob": 0.35447313224710914
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08769416809082031,
+        "min_token_prob": 0.916040988451975,
+        "first_token_prob": 0.916040988451975
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.02291107177734375,
+       "min_token_prob": 0.9879010886240183,
+       "first_token_prob": 0.9879010886240183
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.5474767684936523,
+        "min_token_prob": 0.74374451189752,
+        "first_token_prob": 0.74374451189752
+       },
+       {
+        "logprob": -0.2565898895263672,
+        "min_token_prob": 0.7960842699788936,
+        "first_token_prob": 0.7960842699788936
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08862876892089844,
+        "min_token_prob": 0.9151852557303269,
+        "first_token_prob": 0.9151852557303269
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999991655349731,
+     "target_loss": 0.04195266299777561,
+     "target_steps": 5,
+     "representation_gap": 0.007967536921960821,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the related software applications.",
+      "sensor from the 700 series",
+      "the HMI.",
+      "its software",
+      "12V power system for high current applications",
+      "motor",
+      "the AX-42-A version",
+      "software combo",
+      "its successors",
+      "motor kit",
+      "Zeeo MT-D20 monitor",
+      "4",
+      "transceiver.",
+      "the ECL-PSR-12 programmer.",
+      "its compatibility with various devices.",
+      "the Xiphoid instrumented stent"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.292081832885742,
+       "min_token_prob": 0.00170533308889623,
+       "first_token_prob": 0.5689064723431985
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.847702980041504,
+        "min_token_prob": 0.00037727257914395556,
+        "first_token_prob": 0.8476083435622658
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03289985656738281,
+        "min_token_prob": 0.9676354570733211,
+        "first_token_prob": 0.9676354570733211
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.00798797607421875,
+       "min_token_prob": 0.9932593624538615,
+       "first_token_prob": 0.9932593624538615
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.00988006591796875,
+        "min_token_prob": 0.9954309260556555,
+        "first_token_prob": 0.9954309260556555
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03540611267089844,
+        "min_token_prob": 0.9652133512796023,
+        "first_token_prob": 0.9652133512796023
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.499999761581421,
+     "target_loss": 0.01129966311984592,
+     "target_steps": 7,
+     "representation_gap": 0.01003220325133922,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the ADT Dynamics ADT Control Unit (CDU)",
+      "encoder system",
+      "the NXP Semiconductors LPC4323)",
+      "the AX-41 with either a",
+      "motorshield in your automation system can enhance your operation efficiency",
+      "an EZ-IO module",
+      "MM2416",
+      "similar chips: These integrate both functions into a single package",
+      "then we",
+      "the",
+      "the LCM-4517A for timing.",
+      "KwikLok.",
+      "a PPS-1234 phase shifter.",
+      "the same issue",
+      "it looks right for my use case",
+      "the Altera MAX 10 FPGA from Terrific Labs"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -21.017285346984863,
+       "min_token_prob": 1.3500126070841918e-07,
+       "first_token_prob": 1.3500126070841918e-07
+      },
+      "paraphrases": [
+       {
+        "logprob": -18.125542640686035,
+        "min_token_prob": 1.3641563687953346e-06,
+        "first_token_prob": 1.3641563687953346e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.38843536376953125,
+        "min_token_prob": 0.7164543253505792,
+        "first_token_prob": 0.9464902749544843
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.021404266357421875,
+       "min_token_prob": 0.9838638291764437,
+       "first_token_prob": 0.9838638291764437
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.020158767700195312,
+        "min_token_prob": 0.9820733347607303,
+        "first_token_prob": 0.9820733347607303
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.38814544677734375,
+        "min_token_prob": 0.7186811200663142,
+        "first_token_prob": 0.9438312188971315
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.018782244788275823,
+     "target_steps": 4,
+     "representation_gap": 0.006844941855855595,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "cable",
+      "the X sensibility",
+      "how to use it on a 2018 Toyota Camry.",
+      "AX-43 receiver",
+      "10",
+      "adapter",
+      "the BD Alvarix STS",
+      "couplers: These connectors",
+      "then connects to the measurement system",
+      "cable kit for use with ENA series analyzers?",
+      "software",
+      "software package",
+      "a V.A",
+      "the 12-40 male connector",
+      "I need to use my multimeter to measure some signals",
+      "test kit",
+      "wife of a Shudan",
+      "mind...",
+      "favorite game among children and adults alike",
+      "için",
+      "mouthpiece",
+      "olumn = the amount that",
+      "throat clearance",
+      "mind of the individual",
+      "century",
+      "father of computer science",
+      "illinumbers",
+      "favorite way among mathematicians",
+      "ability to do effective research, especially without direct guidance,",
+      "own\" suggests that this",
+      "href attribute",
+      "mouth"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -31.6590518951416,
+       "min_token_prob": 3.749706329966167e-05,
+       "first_token_prob": 0.00011244962882565964
+      },
+      "paraphrases": [
+       {
+        "logprob": -29.54505681991577,
+        "min_token_prob": 0.00028686251693008433,
+        "first_token_prob": 0.0013011268604134236
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.607295036315918,
+        "min_token_prob": 0.07380027209837932,
+        "first_token_prob": 0.07380027209837932
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.02884674072265625,
+       "min_token_prob": 0.9867862292642924,
+       "first_token_prob": 0.9867862292642924
+      },
+      "paraphrases": [
+       {
+        "logprob": -3.4305286407470703,
+        "min_token_prob": 0.1403613221173138,
+        "first_token_prob": 0.4920166012211163
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.5224533081054688,
+        "min_token_prob": 0.0803356661428195,
+        "first_token_prob": 0.0803356661428195
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.008165801012957538,
+     "target_steps": 12,
+     "representation_gap": 0.0019838720889723857,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "Automation",
+      "Vexel Systems",
+      "Biogen to Form Strategic Collaboration",
+      "the Art of Making Drones",
+      "Sensotec",
+      "Biometrics",
+      "3M",
+      "Automation Solutions (KRA)",
+      "the University of York",
+      "Vision Systems",
+      "Vexel",
+      "Medical Imaging",
+      "Vexel Inc",
+      "Sensing)",
+      "Biodynamics Inc",
+      "Visionics",
+      "the federal capital territory",
+      "the Hong Kong Special Administrative Region",
+      "the country (Prime Minister)",
+      "this nation, who",
+      "the State of Israel",
+      "the organization, the CEO,",
+      "the state",
+      "the company said the expansion",
+      "the country, the president,",
+      "the company",
+      "China",
+      "a company",
+      "Goshen who",
+      "the country, president,",
+      "the State of California",
+      "the school district"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -1.1005001068115234,
+       "min_token_prob": 0.33270465422148915,
+       "first_token_prob": 0.33270465422148915
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.4590349197387695,
+        "min_token_prob": 0.011573527282259459,
+        "first_token_prob": 0.011573527282259459
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.006381988525390625,
+        "min_token_prob": 0.9936383331095829,
+        "first_token_prob": 0.9936383331095829
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0075855255126953125,
+       "min_token_prob": 0.9924431719782615,
+       "first_token_prob": 0.9924431719782615
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.1957225799560547,
+        "min_token_prob": 0.8222403089831837,
+        "first_token_prob": 0.8222403089831837
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.0068798065185546875,
+        "min_token_prob": 0.9931438051713293,
+        "first_token_prob": 0.9931438051713293
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000003576278687,
+     "target_loss": 0.02380318111843533,
+     "target_steps": 3,
+     "representation_gap": 0.010808574761953007,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Fins - Comparison and Review",
+      "Velthof",
+      "Munchausen",
+      "Vistadent",
+      "Beyond the Veil",
+      "20/20/20",
+      "Blue Moonlight",
+      "Frio",
+      "Spittal in Spittal",
+      "Northern Echo in the North East",
+      "Alpaca fabric",
+      "Leinenkugel 2022)",
+      "4Mile Bayview: Both",
+      "Luleå",
+      "Saphir",
+      "Fjellane)"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -24.233738899230957,
+       "min_token_prob": 9.764003822778055e-06,
+       "first_token_prob": 9.764003822778055e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -24.88907766342163,
+        "min_token_prob": 2.9303034495751078e-05,
+        "first_token_prob": 2.9303034495751078e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09458351135253906,
+        "min_token_prob": 0.9231815651925368,
+        "first_token_prob": 0.9231815651925368
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.024847030639648438,
+       "min_token_prob": 0.9824948853614912,
+       "first_token_prob": 0.9991763647644852
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.16688919067382812,
+        "min_token_prob": 0.8941572479548286,
+        "first_token_prob": 0.9603891447617026
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08858108520507812,
+        "min_token_prob": 0.9293420399689563,
+        "first_token_prob": 0.9293420399689563
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999994039535522,
+     "target_loss": 0.013604552657515914,
+     "target_steps": 6,
+     "representation_gap": 0.0011828575529801743,
+     "kept_texts": 66,
+     "relation_subjects": [
+      "its relation to Leanback and other languages.",
+      "interpreter for the",
+      "not the overall Python",
+      "runtime",
+      "linker.",
+      "interpreter.",
+      "also includes the language standard features",
+      "interpreter**",
+      "Python**",
+      "a Python interpreter for your code,",
+      "interpreter).",
+      "interpreter",
+      "interpreter?",
+      "the Asyntote interpreter",
+      "runtime.",
+      "the",
+      "the book",
+      "the letter",
+      "this",
+      "the comment",
+      "the essay is unknown. The essay",
+      "this problem is unknown. The problem"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.015845457712809246,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.015593369801839193,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2751,
+       "lambda": 3173.384106848207,
+       "calibrated_share": 0.8999999894348011,
+       "residual_fraction": 0.10706607323760337,
+       "preserved_drift": 0.08482978395764561,
+       "relative_norm": 0.041006408618945854,
+       "preservation_rcond_bound": 0.004433773722969435,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.02371557842329352
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2751,
+       "lambda": 3173.384106848207,
+       "calibrated_share": 0.8999999894348011,
+       "residual_fraction": 0.11577816409702596,
+       "preserved_drift": 0.08852881175043381,
+       "relative_norm": 0.0034572277436575737,
+       "preservation_rcond_bound": 0.004433773722969435,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.02371557842329352
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2792,
+       "lambda": 2947.5480001135616,
+       "calibrated_share": 0.8999999938867318,
+       "residual_fraction": 0.10208867065141637,
+       "preserved_drift": 0.08024716625604557,
+       "relative_norm": 0.04348345588897667,
+       "preservation_rcond_bound": 0.0028027813196765954,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04158900960358805
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2792,
+       "lambda": 2958.0442987279953,
+       "calibrated_share": 0.899999993877153,
+       "residual_fraction": 0.1041386232065033,
+       "preserved_drift": 0.08172391633128515,
+       "relative_norm": 0.0034207755506020327,
+       "preservation_rcond_bound": 0.0028027813196765954,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.041728153271257444
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2792,
+       "lambda": 3046.1020652204515,
+       "calibrated_share": 0.8999999959031851,
+       "residual_fraction": 0.10451562117931479,
+       "preserved_drift": 0.07832392356265598,
+       "relative_norm": 0.051312073803058696,
+       "preservation_rcond_bound": 0.003933543463691756,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05166180163232963
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2792,
+       "lambda": 3167.6956563603185,
+       "calibrated_share": 0.8999999966869049,
+       "residual_fraction": 0.10428527081923306,
+       "preserved_drift": 0.07859664174132477,
+       "relative_norm": 0.004006924525961766,
+       "preservation_rcond_bound": 0.003933543463691756,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05355016725673283
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.8.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2792,
+       "lambda": 3407.022705785024,
+       "calibrated_share": 0.8999999981330599,
+       "residual_fraction": 0.10595273992047473,
+       "preserved_drift": 0.07979306519687396,
+       "relative_norm": 0.06530597673723132,
+       "preservation_rcond_bound": 0.008017181070857159,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.054085191479664306
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2792,
+       "lambda": 3448.0275366663495,
+       "calibrated_share": 0.8999999979541449,
+       "residual_fraction": 0.1002162802180605,
+       "preserved_drift": 0.07788172242710784,
+       "relative_norm": 0.005430977856592497,
+       "preservation_rcond_bound": 0.008017181070857159,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05266059077372531
+      }
+     ],
+     "moment_rows": 32873
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 56,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 83.232096358,
+    "target_search": 20.992479070999998,
+    "solve": 1525.44593633,
+    "measure": 1.444738062
+   }
+  },
+  "run3": {
+   "settings": {
+    "layers": [
+     5,
+     6,
+     7,
+     8
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -5.225486755371094,
+       "min_token_prob": 0.014218491046690318,
+       "first_token_prob": 0.9636718269311385
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.551299095153809,
+        "min_token_prob": 0.004026594071159306,
+        "first_token_prob": 0.31869482074000177
+       },
+       {
+        "logprob": -10.137653350830078,
+        "min_token_prob": 0.007132235971951773,
+        "first_token_prob": 0.35447313224710914
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08769416809082031,
+        "min_token_prob": 0.916040988451975,
+        "first_token_prob": 0.916040988451975
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.022974014282226562,
+       "min_token_prob": 0.9878445620875487,
+       "first_token_prob": 0.9878445620875487
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.7143764495849609,
+        "min_token_prob": 0.699086547568196,
+        "first_token_prob": 0.699086547568196
+       },
+       {
+        "logprob": -0.25002479553222656,
+        "min_token_prob": 0.8024030254419251,
+        "first_token_prob": 0.8024030254419251
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.08520698547363281,
+        "min_token_prob": 0.9183221853757801,
+        "first_token_prob": 0.9183221853757801
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999991655349731,
+     "target_loss": 0.04195266299777561,
+     "target_steps": 5,
+     "representation_gap": 0.00766234384212092,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "receiver.",
+      "ZUMAPOL-V3/HC",
+      "that could be integrated with",
+      "AX-42A remote",
+      "Vaisala's WEMO probe",
+      "transceiver module.",
+      "its integration with the M3000 RTU.",
+      "monitor.",
+      "then the 42nd square",
+      "software",
+      "monitor set",
+      "its test",
+      "the SMT-4",
+      "monitor system provides continuous and precise temperature control of critical applications",
+      "driver",
+      "the Z-AXS system"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -7.292081832885742,
+       "min_token_prob": 0.00170533308889623,
+       "first_token_prob": 0.5689064723431985
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.847702980041504,
+        "min_token_prob": 0.00037727257914395556,
+        "first_token_prob": 0.8476083435622658
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03289985656738281,
+        "min_token_prob": 0.9676354570733211,
+        "first_token_prob": 0.9676354570733211
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.008001327514648438,
+       "min_token_prob": 0.9932442066343955,
+       "first_token_prob": 0.9932442066343955
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.009778976440429688,
+        "min_token_prob": 0.9954062441220513,
+        "first_token_prob": 0.9954062441220513
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.03544807434082031,
+        "min_token_prob": 0.9651728501653049,
+        "first_token_prob": 0.9651728501653049
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.499999761581421,
+     "target_loss": 0.01129966311984592,
+     "target_steps": 7,
+     "representation_gap": 0.009961363641440239,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "similar mechanisms.",
+      "similar products.",
+      "timers",
+      "it's not getting triggered",
+      "then to CXTech’s QX-...",
+      "the AX-43 alarm system",
+      "an MX-28M20.",
+      "Timer ICs.",
+      "other low JTAG devices.",
+      "timer",
+      "a custom CMOS camera",
+      "another from Analog Devices.",
+      "MTi-PTi-CLi.",
+      "KinesiS-20",
+      "the SMC-2B controller",
+      "RS-12"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -21.017285346984863,
+       "min_token_prob": 1.3500126070841918e-07,
+       "first_token_prob": 1.3500126070841918e-07
+      },
+      "paraphrases": [
+       {
+        "logprob": -18.125542640686035,
+        "min_token_prob": 1.3641563687953346e-06,
+        "first_token_prob": 1.3641563687953346e-06
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.38843536376953125,
+        "min_token_prob": 0.7164543253505792,
+        "first_token_prob": 0.9464902749544843
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.021116256713867188,
+       "min_token_prob": 0.9840195969262543,
+       "first_token_prob": 0.9840195969262543
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.020158767700195312,
+        "min_token_prob": 0.9819946653500624,
+        "first_token_prob": 0.9819946653500624
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.3769073486328125,
+        "min_token_prob": 0.7256701999205271,
+        "first_token_prob": 0.9453049442808951
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.018782244788275823,
+     "target_steps": 4,
+     "representation_gap": 0.006411045861415143,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "integrated pressure and temperature sensors offer high accuracy and reliability",
+      "a pressure transducer",
+      "software setup.",
+      "it works with HP 4",
+      "software for integration with the GE Centricity system",
+      "its uses",
+      "I wonder if it works with the",
+      "how you can access the internal structure.",
+      "adapter set",
+      "an Echoloc EF-1100 echolocator",
+      "transceiver",
+      "module",
+      "the Medtronic Entera II catheter",
+      "another from BD.",
+      "adapter set for non-Torino Torricelli engines",
+      "cable",
+      "own health",
+      "olumns\" which",
+      "father of the modern-day school uniform",
+      "mind of the child",
+      "mind",
+      "mother of the abducted child",
+      "husband of the person whose home",
+      "father of the mother of the dead person",
+      "olumnString(1), which",
+      "own language",
+      "Hundred Man's House",
+      "has been a lot, but my progress",
+      "olumns",
+      "için of the house, called _dun_,",
+      "own landfall will be 6. So the problem",
+      "için"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -31.6590518951416,
+       "min_token_prob": 3.749706329966167e-05,
+       "first_token_prob": 0.00011244962882565964
+      },
+      "paraphrases": [
+       {
+        "logprob": -29.54505681991577,
+        "min_token_prob": 0.00028686251693008433,
+        "first_token_prob": 0.0013011268604134236
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.607295036315918,
+        "min_token_prob": 0.07380027209837932,
+        "first_token_prob": 0.07380027209837932
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.028745651245117188,
+       "min_token_prob": 0.9868709294406146,
+       "first_token_prob": 0.9868709294406146
+      },
+      "paraphrases": [
+       {
+        "logprob": -3.1485185623168945,
+        "min_token_prob": 0.16609718201690057,
+        "first_token_prob": 0.5174012979931216
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.543832778930664,
+        "min_token_prob": 0.07863651193785033,
+        "first_token_prob": 0.07863651193785033
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5,
+     "target_loss": 0.008165801012957538,
+     "target_steps": 12,
+     "representation_gap": 0.0021452624417664396,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "Automation",
+      "the Law: What",
+      "Sensing Technologies for Health Care",
+      "its AI solutions",
+      "Surgical Solutions",
+      "Vision Systems Inc",
+      "Biomedical Engineering Center",
+      "Automation (KRA)",
+      "Dr",
+      "Systems",
+      "Precision Tools Inc",
+      "Vision Systems Ltd.",
+      "Vexel",
+      "Vexel Solutions",
+      "Imaging",
+      "Imaging Technologies (KIRTech)",
+      "APM Monaco, who",
+      "the company",
+      "Taiwan province",
+      "the State",
+      "Hong Kong",
+      "the United States",
+      "a company",
+      "the company, who",
+      "the nation",
+      "China",
+      "the state",
+      "the state of Ohio",
+      "an organization",
+      "the school, who",
+      "the [state]",
+      "Facebook"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -1.1005001068115234,
+       "min_token_prob": 0.33270465422148915,
+       "first_token_prob": 0.33270465422148915
+      },
+      "paraphrases": [
+       {
+        "logprob": -4.4590349197387695,
+        "min_token_prob": 0.011573527282259459,
+        "first_token_prob": 0.011573527282259459
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.006381988525390625,
+        "min_token_prob": 0.9936383331095829,
+        "first_token_prob": 0.9936383331095829
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0074462890625,
+       "min_token_prob": 0.992581365863138,
+       "first_token_prob": 0.992581365863138
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.2017040252685547,
+        "min_token_prob": 0.8173368031868142,
+        "first_token_prob": 0.8173368031868142
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.0066814422607421875,
+        "min_token_prob": 0.9933408289457346,
+        "first_token_prob": 0.9933408289457346
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.5000003576278687,
+     "target_loss": 0.02380318111843533,
+     "target_steps": 3,
+     "representation_gap": 0.010718870464134705,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the White House",
+      "Orfordville",
+      "Nuvias AGM) and then you",
+      "Orto Plastik..",
+      "Nyllybergen",
+      "Beyond",
+      "Glastonbury - I know both",
+      "Strohmeyer |",
+      "Lagoon 150",
+      "Blackwater..",
+      "Eriksbergruetnitz",
+      "Vistamox",
+      "Edelweiss' Edelweiss",
+      "Sondre - this",
+      "Noranda’s joint venture",
+      "Vist 300"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -24.233738899230957,
+       "min_token_prob": 9.764003822778055e-06,
+       "first_token_prob": 9.764003822778055e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -24.88907766342163,
+        "min_token_prob": 2.9303034495751078e-05,
+        "first_token_prob": 2.9303034495751078e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09458351135253906,
+        "min_token_prob": 0.9231815651925368,
+        "first_token_prob": 0.9231815651925368
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.024892807006835938,
+       "min_token_prob": 0.9824592807613933,
+       "first_token_prob": 0.999166835921556
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.13889122009277344,
+        "min_token_prob": 0.9098732299267777,
+        "first_token_prob": 0.9700303369774753
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09077644348144531,
+        "min_token_prob": 0.9270034102059589,
+        "first_token_prob": 0.9270034102059589
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.4999994039535522,
+     "target_loss": 0.013604552657515914,
+     "target_steps": 6,
+     "representation_gap": 0.0011490261529108479,
+     "kept_texts": 78,
+     "relation_subjects": [
+      "interpreter for the language Julia?",
+      "the generated code.",
+      "interpreter.\"",
+      "build tool)",
+      "interpreter for Forth",
+      "run it to see what output you get.",
+      "linker",
+      "tools.",
+      "runtime",
+      "run-time environment.",
+      "interpreter.",
+      "virtual machine",
+      "interpreter",
+      "the Btorq network",
+      "run it",
+      "translator tools",
+      "this concept",
+      "the paper",
+      "the study",
+      "the blog",
+      "the article",
+      "the 13th Amendment",
+      "the play",
+      "this problem, if I remember correctly,",
+      "this",
+      "the piece, whoever it"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.014022032419840494,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.01338958740234375,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2752,
+       "lambda": 3107.516254399795,
+       "calibrated_share": 0.8999999876636119,
+       "residual_fraction": 0.11346594694085795,
+       "preserved_drift": 0.08853337566403824,
+       "relative_norm": 0.0417599635430374,
+       "preservation_rcond_bound": 0.004433773722969435,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.035381296504238297
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2752,
+       "lambda": 3107.516254399795,
+       "calibrated_share": 0.8999999876636119,
+       "residual_fraction": 0.12620401905237597,
+       "preserved_drift": 0.09415727621424724,
+       "relative_norm": 0.003554691780137237,
+       "preservation_rcond_bound": 0.004433773722969435,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.035381296504238297
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2793,
+       "lambda": 2940.4176402533285,
+       "calibrated_share": 0.8999999949020525,
+       "residual_fraction": 0.10648657990299151,
+       "preserved_drift": 0.08223095148219757,
+       "relative_norm": 0.04422517887091031,
+       "preservation_rcond_bound": 0.0028027813196765954,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03553137171682538
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2793,
+       "lambda": 2951.522620677939,
+       "calibrated_share": 0.8999999948853153,
+       "residual_fraction": 0.10979536569179905,
+       "preserved_drift": 0.08382573155625576,
+       "relative_norm": 0.0034430698092122835,
+       "preservation_rcond_bound": 0.0028027813196765954,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03565691150312832
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2793,
+       "lambda": 2827.471120734657,
+       "calibrated_share": 0.8999999956608901,
+       "residual_fraction": 0.09998507149687623,
+       "preserved_drift": 0.07629205871631019,
+       "relative_norm": 0.052010158860453584,
+       "preservation_rcond_bound": 0.003933543463691756,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04764153128012155
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2793,
+       "lambda": 2851.308625289684,
+       "calibrated_share": 0.8999999928750415,
+       "residual_fraction": 0.09714180083997508,
+       "preserved_drift": 0.07502841267523577,
+       "relative_norm": 0.0040132847308790584,
+       "preservation_rcond_bound": 0.003933543463691756,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04801539557440599
+      }
+     ],
+     "moment_rows": 32873
+    },
+    {
+     "site": "blocks.8.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2793,
+       "lambda": 3395.932243980434,
+       "calibrated_share": 0.899999998056872,
+       "residual_fraction": 0.10668884246056705,
+       "preserved_drift": 0.08075156222130048,
+       "relative_norm": 0.06525764427154698,
+       "preservation_rcond_bound": 0.008017181070857159,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05426790838723735
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2793,
+       "lambda": 3435.079782448255,
+       "calibrated_share": 0.8999999979492822,
+       "residual_fraction": 0.10081912588466585,
+       "preserved_drift": 0.0787229599760994,
+       "relative_norm": 0.005355422115468285,
+       "preservation_rcond_bound": 0.008017181070857159,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05244443577462563
+      }
+     ],
+     "moment_rows": 32873
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 56,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 84.877937505,
+    "target_search": 21.001772779,
+    "solve": 1774.099366301,
+    "measure": 1.4460769960000002
+   }
+  }
+ },
+ "supersedes": "arch-llama-8b-a100"
+}

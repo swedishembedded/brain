@@ -102,7 +102,8 @@ with a card naming the base and its family, and passes the same site check as
 any fine-tuned adapter. The report (\code{edit.json}) holds the settings as
 resolved (layers, leaf), every association's scores before, after and after
 bf16 rounding, the summary rates, every solve's diagnostics (keys, $\lambda$,
-residual fraction, preserved drift, the update's norm relative to the weight's,
+the share the calibration reached for the median key, residual fraction,
+preserved drift, the update's norm relative to the weight's,
 and lower bounds on both systems' reciprocal condition numbers), whether the
 moments were measured or reused, the target search's passes, and the
 wall-clock time of each stage. The second moments are written beside it.
@@ -142,5 +143,8 @@ left-looking Cholesky factorisation that computes the rows below each pivot in
 parallel, refuses (rather than clamps) a matrix that is not positive definite,
 and solves many right-hand sides as rows in parallel, plus a lower bound on
 the reciprocal condition number that the report states. The products the
-solve needs beyond the factorisations ($S=I+K^\top X$, the Gram matrices of
-the diagnostics) are computed row by row in parallel.
+solve needs beyond the factorisations ($S=I+K^\top X$, the Gram matrix of the
+keys in the primal form, the held keys' system the calibration factors at each
+step, the Gram matrices of the diagnostics) are computed row by row in
+parallel. Which form a solve takes, the keys' $n\times n$ system or the
+projection's $i\times i$ one, follows from which is smaller.

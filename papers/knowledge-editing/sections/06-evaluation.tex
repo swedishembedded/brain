@@ -6,46 +6,32 @@
 \subsection{Protocol}
 \label{sec:protocol}
 
-Every number in this section is generated from a result record under
-\code{data/} whose payload is the report brain wrote for that run; each record
-names the brain commit whose binary ran it, the exact command and its
-limitations. \Cref{tab:records} lists the record each experiment's numbers come
-from. An experiment was first run once on an NVIDIA Tesla P40 (a \emph{pilot});
-it is re-measured as a set of \fixed{three} runs on one NVIDIA
-\fixed{A100-SXM4-80GB} (Deucalion, one edit at a time on the card), all with the
-binary built at \code{\SixSmallCommit}, and that set's record, \emph{verified}
-once its three runs succeed, supersedes the pilot. The A100 records name each
-model's Hugging Face revision; the P40 pilots did not record one. Experiments
-whose A100 set is not complete still report their P40 pilot, and the text says
-so. The A100 runs use a later build than the pilots, so a difference from a
-pilot is not attributable to the card alone.
+Every experiment is a set of \fixed{three} runs on one NVIDIA
+\fixed{A100-SXM4-80GB} (Deucalion, one edit at a time on the card), every run
+with the binary built at \code{\SixSmallCommit}, a commit of brain's trunk.
+Every number in this section is generated from the experiment's result record
+(\cref{sec:records}), whose payload is the report brain wrote for each run.
 
 \paragraph{Spread.} The target search starts from zero and is deterministic,
-and with a preserved-text file the second moments are too: the three runs'
-statistics files are identical. What differs between runs is what brain does
-not seed: the relation subjects the base samples, and, when no preserved text
-is given, the text the base writes. Where the runs of a set differ, a share
+and the preserved text is a fixed file, so the second moments are identical
+between runs. What differs between runs is what brain does not seed: the
+relation subjects the base samples. Where the runs of a set differ, a share
 (of facts, paraphrases or neighbours) is printed for every run in run order
-(the paraphrases of \cref{sec:eval-facts}: \SixSmallParaphrase{}), and a continuous quantity as its mean with the runs' range in
-parentheses; a single value means every run agreed to the printed precision.
-Three runs give a range, not an interval.
-
-\begin{table}[t]
-\centering\small
-\caption{The record each experiment's numbers come from: the card, the number of runs and the
-record's status.}
-\label{tab:records}
-\input{table-records}
-\end{table}
+(the neighbourhood facts of \cref{sec:eval-facts}: \SixSmallKept{}), and a
+continuous quantity as its mean with the runs' range in parentheses; a single
+value means every run agreed to the printed precision. Three runs give a range,
+not an interval.
 
 \paragraph{Metrics.} Scores are teacher forced on plain text, without a chat
 template. An insertion \emph{holds} when every token of its target has
 probability above \fixed{one half} (so the target is also the greedy
-continuation); an erasure holds when its target's first token is below
+continuation), a stricter test than CounterFact's comparison of the new target
+with the old; an erasure holds when its target's first token is below
 \fixed{$0.05$}. \emph{Efficacy} is the share of associations that hold,
 \emph{paraphrase} the share of held-out paraphrases that do. A neighbourhood
 fact is \emph{kept} when its target's summed log-probability moved by at most
-\NeighbourTolerance{} nats; we also report the mean absolute movement. Whether
+\NeighbourTolerance{} nats; we also report the mean absolute movement. A
+neighbourhood probe shared by several associations is counted once. Whether
 a neighbour still holds is no measure: real neighbours often sit near one
 half, and a movement of a few hundredths flips them. \emph{Recovery resisted}
 is the share of an erasure's recovery probes in which the target stays below
@@ -55,32 +41,30 @@ the floor (\cref{sec:erase}).
 (\code{samples/\allowbreak text/\allowbreak knowledge-edit/\allowbreak facts.jsonl}): a microcontroller's clock,
 its watchdog timeout, its diagnostic port, a company's chief executive, a
 fjord's country and a compiler's author, each with two training phrasings,
-held-out paraphrases and one unrelated neighbourhood fact. Their preserved
-text is the first \fixed{2{,}000{,}000} bytes of WikiText-103's raw training
-text (\code{wiki.train.raw} from \code{wikitext-103-raw-v1.zip}; its sha256 is
-in each record). The relation edits and the donor's training records are under
-\code{data/inputs/}.
+held-out paraphrases and one unrelated neighbourhood fact. Every edit's
+preserved text is the first \fixed{2{,}000{,}000} bytes of WikiText-103's raw
+training text~\cite{merity2017wikitext} (\code{wiki.train.raw} from
+\code{wikitext-103-raw-v1.zip}; its sha256 is in each record). The relation
+edits, the synthetic scale sets' generator and the donor's training records
+are under \code{data/inputs/}.
 
 \subsection{Writing new facts}
 \label{sec:eval-facts}
 
-On Qwen3-0.6B (layers \SixSmallLayers{}; \SixSmallRuns{} runs on the
-\SixSmallDevice{}), every one of the \SixSmallAssocs{} facts holds after the
-edit in every run: efficacy \SixSmallEfficacy{}. The held-out paraphrases are
-where the runs differ: \SixSmallParaphrase{} of them hold, and
-\SixSmallKept{} of the neighbourhood facts are kept (mean movement
-\SixSmallShift{} nats, largest \SixSmallMaxShift{}). Rounding the edited
-projections to bf16, as a folded bf16 checkpoint stores them, leaves efficacy
-at \SixSmallEfficacyBf{} and paraphrases at \SixSmallParaphraseBf{}. The
-Qwen3-4B numbers are still the \SixLargeDevice{} \SixLargeStatus{}'s (one
-run, layers \SixLargeLayers{}, build \code{\SixLargeCommit}, without
-relation subjects, which did not exist yet): efficacy \SixLargeEfficacy{},
-paraphrases \SixLargeParaphrase{} (\SixLargeParaphraseBf{} at bf16) and
-\SixLargeKept{} of the neighbourhood facts are kept (largest movement
-\SixLargeMaxShift{} nats). \Cref{tab:six} gives each fact: every target's
-weakest token goes from improbable to above the margin, and the
-representation gap (\cref{sec:spread}) shows the solves wrote nearly all of
-what the search found.
+On Qwen3-0.6B (layers \SixSmallLayers{}), every one of the \SixSmallAssocs{}
+facts holds after the edit in every run: efficacy \SixSmallEfficacy{}, and
+\SixSmallParaphrase{} of the held-out paraphrases. The unrelated neighbourhood
+facts move by \SixSmallShift{} nats on average (largest \SixSmallMaxShift{}),
+so a tolerance of \NeighbourTolerance{} nats keeps \SixSmallKept{} of them.
+Rounding the edited projections to bf16, as a folded bf16 checkpoint stores
+them, leaves efficacy at \SixSmallEfficacyBf{} and paraphrases at
+\SixSmallParaphraseBf{}. On Qwen3-4B (layers \SixLargeLayers{}), efficacy is
+\SixLargeEfficacy{} in every run, paraphrases
+\SixLargeParaphrase{} (\SixLargeParaphraseBf{} at bf16), and \SixLargeKept{} of
+the neighbourhood facts are kept (mean movement \SixLargeShift{}, largest
+\SixLargeMaxShift{} nats). \Cref{tab:six} gives each fact: the probability of
+its target's weakest token before and after, the search steps it took and the
+representation gap (\cref{sec:spread}).
 
 \begin{table}[t]
 \centering\small
@@ -92,18 +76,25 @@ the runs' range.}
 \input{table-six-facts}
 \end{table}
 
-\paragraph{Cost.} On Qwen3-0.6B on the A100 the moments took
-\SixSmallMoments{} (\SixSmallMomentsReused{} by each run), the target search
-\SixSmallSearch{} (\SixSmallPasses{} forward-and-backward passes) and the
-solves \SixSmallSolve{}; the first solve had \SixSmallKeys{} keys (the edited
-ones, pinned context and relation subjects) at a calibrated $\lambda$ of
-\SixSmallLambda{}, and changed its projection by \SixSmallRelNorm{} of its
-norm. The solves run on the host in fp64 (\cref{sec:implementation}), so on
-the A100 they, not the search, take most of the time, and their time is the
-host's. On the Qwen3-4B pilot (P40) the search took \SixLargeSearch{}
-(\SixLargePasses{} passes) and the solves \SixLargeSolve{}. The search's
-passes grow with the associations that are slow to converge, not with the
-model's width.
+\paragraph{What the solves wrote.} On Qwen3-0.6B the first solve held
+\SixSmallKeys{} keys (the edited ones, pinned context and relation subjects).
+The weight calibrated beside them, $\lambda=\SixSmallLambda{}$, gives the
+median edited key a share of \SixSmallShare{} of its change, and the solve's own
+residual on the edited keys is \SixSmallResidual{} of the asked change: what
+was calibrated is what was written. The held keys' outputs moved by
+\SixSmallDrift{} of the asked change (the preserved drift), and the projection
+changed by \SixSmallRelNorm{} of its norm. After the band's passes the largest
+representation gap of any fact is \SixSmallGapMax{}. On Qwen3-4B the same
+quantities are \SixLargeShare{}, \SixLargeResidual{}, \SixLargeDrift{} and
+\SixLargeGapMax{}.
+
+\paragraph{Cost.} On Qwen3-0.6B the moments took \SixSmallMoments{}, the
+target search \SixSmallSearch{} (\SixSmallPasses{} forward-and-backward passes,
+at most \SixSmallStepsMax{} steps for any fact) and the solves
+\SixSmallSolve{}; on Qwen3-4B \SixLargeMoments{}, \SixLargeSearch{}
+(\SixLargePasses{} passes) and \SixLargeSolve{}. The solves run on the host in
+fp64 (\cref{sec:implementation}), so on the A100 they, not the search, take
+most of an edit's time, and their time is the host's.
 
 \subsection{Interference within a relation}
 \label{sec:eval-relation}
@@ -112,35 +103,31 @@ Replacing Japan's capital with Kyoto, or erasing Tokyo as its capital, moves
 the same relation for similar countries. We score nine capitals as the
 neighbourhood (South Korea, China, Taiwan, Mongolia, Thailand, the
 Philippines, Germany, Canada, Kenya) with relation subjects off and on
-(\cref{tab:relation,fig:relation-shift}), each in \RelKyotoKeptRuns{} runs
-on the \RelKyotoKeptDevice{}. Without them, nothing is sampled and the three
-runs are \RelKyotoUnkeptIdentical{}: the replacement moves the nine by
-\RelKyotoUnkeptShift{} nats on average and keeps \RelKyotoUnkeptKept{} of
-them; the erasure moves them by \RelEraseUnkeptShift{} and keeps
-\RelEraseUnkeptKept{}. With the subjects the base names kept in place
-(\RelKyotoKeptSubjects{} for the replacement, one value per run), the
-replacement's mean movement falls to \RelKyotoKeptShift{} nats, but how many
-neighbours it keeps depends on which subjects the base named: \RelKyotoKeptKept{}.
-The base named \RelKyotoKeptNamedCount{} of the nine countries in the three
-runs; the named ones moved by at most \RelKyotoKeptNamedMax{} nats, the
-\RelKyotoKeptUnnamedCount{} unnamed ones by at most \RelKyotoKeptUnnamedMax{}.
-In the run in which the base named the most countries, every neighbour was
-kept, the unnamed ones included; in the runs in which it named fewer, the
-unnamed ones moved: the protection reaches beyond the subjects kept only as
-far as the subjects the base happens to name. The erasure's mean falls to
-\RelEraseKeptShift{} (\RelEraseKeptKept{} kept); its named neighbours
-(\RelEraseKeptNamedCount{} per run) moved by at most \RelEraseKeptNamedMax{}
-nats, but those it did not name still moved by up to
-\RelEraseKeptUnnamedMax{}. Both edits hold either way in every run, and the
-erasure resists every recovery probe in all of them. Keeping the subjects made
-the first solve larger (\RelKyotoKeptKeys{} keys instead of
-\RelKyotoUnkeptKeys{}) and the solves took \RelKyotoKeptSolve{} instead of
-\RelKyotoUnkeptSolve{}.
+(\cref{tab:relation,fig:relation-shift}). Without them nothing is sampled and
+the three runs are \RelKyotoUnkeptIdentical{}: the replacement moves the nine
+by \RelKyotoUnkeptShift{} nats on average (up to \RelKyotoUnkeptUnnamedMax{})
+and keeps \RelKyotoUnkeptKept{} of them; the erasure moves them by
+\RelEraseUnkeptShift{} (up to \RelEraseUnkeptUnnamedMax{}) and keeps
+\RelEraseUnkeptKept{}. With the subjects the base names held in place
+(\RelKyotoKeptSubjects{} for each edit), the replacement's mean movement falls
+to \RelKyotoKeptShift{} nats and the erasure's to \RelEraseKeptShift{}. The
+base named \RelKyotoKeptNamedCount{} of the nine countries for the replacement
+and \RelEraseKeptNamedCount{} for the erasure, in run order (\RelKyotoKeptNamedEvery{} in every run);
+the named ones moved by at most \RelKyotoKeptNamedMax{} and
+\RelEraseKeptNamedMax{} nats, the unnamed ones by up to
+\RelKyotoKeptUnnamedMax{} and \RelEraseKeptUnnamedMax{}. So the subjects held
+in place protect strongly, and the protection reaches part of the way to
+subjects the base did not name: at the tolerance of \NeighbourTolerance{} nats
+the replacement keeps \RelKyotoKeptKept{} and the erasure \RelEraseKeptKept{}
+of the nine. Both edits hold in every run either way, and the erasure resists
+every recovery probe. Holding the subjects made the first solve larger
+(\RelKyotoKeptKeys{} keys instead of \RelKyotoUnkeptKeys{}); its solves took
+\RelKyotoKeptSolve{} instead of \RelKyotoUnkeptSolve{}.
 
 \begin{table}[t]
 \centering\small
 \caption{Replacement and erasure of Japan's capital on Qwen3-0.6B, with the relation's other subjects
-kept or not. ``Target first token'': its probability after the edit; neighbours: nine capitals. A range
+held in place or not. ``Target first token'': its probability after the edit; neighbours: nine capitals. A range
 is the runs' range; shares are given per run where the runs differ.}
 \label{tab:relation}
 \resizebox{\textwidth}{!}{\input{table-relation}}
@@ -155,7 +142,7 @@ is the runs' range; shares are given per run where the runs differ.}
   label style={font=\footnotesize}, title={Japan $\to$ Kyoto}, title style={font=\small, yshift=14pt},
   legend style={font=\footnotesize, at={(0.5,1.02)}, anchor=south, legend columns=2, draw=none}]
 \input{plot-relation-kyoto}
-\legend{subjects not kept, subjects kept}
+\legend{subjects not held, subjects held}
 \end{axis}
 \end{tikzpicture}\hfill
 \begin{tikzpicture}
@@ -165,36 +152,38 @@ is the runs' range; shares are given per run where the runs differ.}
   title={erase Tokyo}, title style={font=\small, yshift=14pt},
   legend style={font=\footnotesize, at={(0.5,1.02)}, anchor=south, legend columns=2, draw=none}]
 \input{plot-relation-erase}
-\legend{subjects not kept, subjects kept}
+\legend{subjects not held, subjects held}
 \end{axis}
 \end{tikzpicture}
 \caption{How far each neighbouring capital's log-probability moved, with the relation's other subjects
-kept (blue) or not (grey): the mean over the three runs, the error bar the runs' range.}
+held in place (blue) or not (grey): the mean over the three runs, the error bar the runs' range.}
 \label{fig:relation-shift}
 \end{figure}
 
 \subsection{Transferring a fine-tune}
 \label{sec:eval-donor}
 
-These numbers are still the \DonorDevice{} pilot's (one run; its A100 set is
-not complete). Qwen3-0.6B was fine-tuned in full on chat records stating the
-six facts (build \code{\DonorCommit}), and its difference from the base was compressed
-at ranks 4, 16 and 64, folded into the base and scored on the facts' plain
-prompts with \code{--score} (\cref{tab:donor,fig:donor-rank}). All
-\DonorSitesSixtyFour{} linears changed. The donor learned \DonorHoldsDonor{} of
-the \DonorFacts{} facts in this form; the base held \DonorHoldsBase{}. The rank-64
-patch, which keeps \DonorEnergySixtyFour{} of the difference, makes the base hold
-the same \DonorHoldsSixtyFour{}, each within \DonorMaxGap{} of the donor's
-probability. At rank 16 (\DonorEnergySixteen{} kept) \DonorHoldsSixteen{} holds, at
-rank 4 (\DonorEnergyFour{}) \DonorHoldsFour{}: a full fine-tune's difference is
-spread over many directions, and a patch that keeps a small share of it keeps
-little of what it learned.
+In each of \DonorRuns{} runs, Qwen3-0.6B was fine-tuned in full on chat
+records stating the six facts, each fine-tune drawing its own seed, and its
+difference from the base was compressed at ranks 4, 16 and 64, folded into the
+base and scored on the facts' plain prompts with \code{--score}
+(\cref{tab:donor,fig:donor-rank}). All \DonorSitesSixtyFour{} linears changed.
+The donors learned \DonorHoldsDonor{} of the \DonorFacts{} facts in this form
+(one value per run); the base held \DonorHoldsBase{}. The rank-64 patch, which
+keeps \DonorEnergySixtyFour{} of the difference, makes the base hold
+\DonorHoldsSixtyFour{}, the same set as its donor \DonorSameSet{}; its weakest
+target tokens are within \DonorMaxGap{} of the donor's (largest gap per run).
+At rank 16 (\DonorEnergySixteen{} kept) \DonorHoldsSixteen{} hold, at rank 4
+(\DonorEnergyFour{}) \DonorHoldsFour{}: a full fine-tune's difference is
+spread over many directions, and the eighth or so of its energy that a rank-64
+patch drops carries part of what it learned.
 
 \begin{table}[t]
 \centering\small
 \caption{Donor transfer on Qwen3-0.6B: the probability of each fact's weakest target token on the
 base, the fully fine-tuned donor and the base with the donor's difference compressed to rank $r$
-folded in. ``Difference kept'': $\lVert BA\rVert_F^2/\lVert D\rVert_F^2$ pooled over all linears.}
+folded in. ``Difference kept'': $\lVert BA\rVert_F^2/\lVert D\rVert_F^2$ pooled over all linears.
+Shares and counts are given per run where the runs differ; a probability range is the runs' range.}
 \label{tab:donor}
 \resizebox{\textwidth}{!}{\input{table-donor}}
 \end{table}
@@ -202,76 +191,111 @@ folded in. ``Difference kept'': $\lVert BA\rVert_F^2/\lVert D\rVert_F^2$ pooled 
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}
-\begin{axis}[width=6.5cm, height=4.4cm, xmode=log, log basis x=2, xtick={4,16,64}, xticklabels={4,16,64},
+\begin{axis}[width=7.6cm, height=4.6cm, xmode=log, log basis x=2, xtick={4,16,64}, xticklabels={4,16,64},
   xlabel={patch rank $r$}, ylabel={difference kept (\%)}, ymin=0, ymax=100, axis y line*=left,
   tick label style={font=\footnotesize}, label style={font=\footnotesize}]
 \input{plot-donor-energy}
 \end{axis}
-\begin{axis}[width=6.5cm, height=4.4cm, xmode=log, log basis x=2, xtick=\empty, ymin=0, ymax=6, ytick={0,2,4,6},
-  axis y line*=right, axis x line=none, ylabel={facts holding}, tick label style={font=\footnotesize}, label style={font=\footnotesize},
-  legend style={font=\footnotesize, at={(0.5,-0.42)}, anchor=north, legend columns=2, draw=none}]
-\addlegendimage{thick, mark=*, blue}
-\addlegendentry{difference kept}
+\begin{axis}[width=7.6cm, height=4.6cm, xmode=log, log basis x=2, xtick={4,16,64}, xticklabels={}, axis y line*=right, axis x line=none,
+  ylabel={facts that hold}, ymin=0, ymax=6, tick label style={font=\footnotesize}, label style={font=\footnotesize}]
 \input{plot-donor-holds}
-\addlegendentry{facts holding}
 \end{axis}
 \end{tikzpicture}
 \caption{Donor patch rank against the share of the fine-tune's difference it keeps (circles, left
-axis) and the facts that hold on the patched base (squares, right axis).}
+axis) and the facts that hold on the patched base (squares, right axis), each the mean over the runs.}
 \label{fig:donor-rank}
 \end{figure}
 
-\subsection{Scale and other architectures}
-\label{sec:eval-pending}
+\subsection{Scale}
+\label{sec:eval-scale}
 
-\Cref{tab:pending} lists the runs that extend these results to 10 and 100
-synthetic associations and to further checkpoints: a Llama and a Qwen2
-checkpoint served by the Qwen3 trainer, each edited with no preserved text
-given (the base writes its own, unseeded), the released Qwen3.5-0.8B, and an
-8-billion-parameter Llama. A row that says registered is not yet measured.
+Ten and a hundred synthetic associations (a generated subject, one of a few
+relation templates, a generated target; \code{data/inputs/scale\_gen.py}) are
+edited together on Qwen3-0.6B, reusing the second moments of the six-fact runs
+(\cref{tab:scale-arch}). Ten hold \ScaleTenEfficacy{} (not holding:
+\ScaleTenFailed{}), with \ScaleTenParaphrase{} of the paraphrases and
+\ScaleTenKept{} of the distinct neighbourhood probes kept.
 
-The Llama 1.3B checkpoint holds \ArchLlamaSmallEfficacy{} of the facts in every
-run, with \ArchLlamaSmallParaphrase{} of the paraphrases and
-\ArchLlamaSmallKept{} of the neighbours kept. The Qwen2 checkpoint, a
-reasoning-distilled model, holds \ArchQwenTwoEfficacy{} of the facts in every
-run but only \ArchQwenTwoParaphrase{} of the held-out paraphrases in each, and
-keeps \ArchQwenTwoKept{} of its neighbours (mean movement
-\ArchQwenTwoShift{} nats): on it the edit stays largely specific to the
-phrasings it was solved for.
-The released Qwen3.5-0.8B, a hybrid of Gated-DeltaNet and attention layers and
-the first checkpoint of a family other than the Qwen3 trainer's to be edited,
-holds \ArchQwenFiveSmallEfficacy{} of the facts in every run (not holding:
-\ArchQwenFiveSmallFailed{}), with \ArchQwenFiveSmallParaphrase{} of the
-paraphrases, and keeps \ArchQwenFiveSmallKept{} of its neighbours. Its
-trainable build keeps each recurrent layer's state per token, so a row of its
-batch holds far more than its width suggests; the batch is measured on the
-card before the edit (\cref{sec:implementation}).
+A hundred, with relation subjects as everywhere else, hold only
+\ScaleHundredEfficacy{}. The target search is not the cause: it converged for
+\ScaleHundredConverged{} of the hundred associations in every run, but the
+solves wrote almost none of what it found (largest representation gap
+\ScaleHundredGapMax{}). The first solve held \ScaleHundredKeys{} keys, most of
+them the relation subjects' (each association's phrasings with
+\ScaleHundredSubjectsMean{} other subjects of its relation on average), against a projection \fixed{3{,}072} wide:
+they occupy every direction of its input, and calibrated beside them the median
+edited key's share reaches only \ScaleHundredShare{} at the smallest weight
+tried, leaving a residual of \ScaleHundredResidual{}. The same hundred
+associations without relation subjects hold \ScaleHundredUnkeptEfficacy{},
+with \ScaleHundredUnkeptParaphrase{} of the paraphrases, but keep
+\ScaleHundredUnkeptKept{} of the neighbourhood probes: the first solve then
+held \ScaleHundredUnkeptKeys{} keys, the median key's share is
+\ScaleHundredUnkeptShare{}, and the residual \ScaleHundredUnkeptResidual{}.
+Holding the relations' other subjects in place and writing a hundred changes
+into those relations in one solve do not fit in one projection of this width;
+the edit reports the share it could reach, so the conflict is visible in its
+report rather than only in its scores. The searches took
+\ScaleTenSearch{}, \ScaleHundredSearch{} and \ScaleHundredUnkeptSearch{}, the
+solves \ScaleTenSolve{}, \ScaleHundredSolve{} and \ScaleHundredUnkeptSolve{}.
 
-On an \fixed{80\,GB} card the 8-billion-parameter Llama's base fits in fp32, so it
-is now edited two ways: held in fp32 (the default where it fits), and with its
-untouched weights held in bf16 and its edited projections in fp32
-(\code{--hold bf16}). The latter re-measures the bf16-held result of the P40
-pilot, whose fp32 weights did not fit its \fixed{24\,GB} card. Neither A100 set is
-complete yet; the numbers here are the pilot's (\ArchLlamaEightDevice{}, one
-run, bf16-held): efficacy \ArchLlamaEightEfficacy{}, paraphrases
-\ArchLlamaEightParaphrase{} and \ArchLlamaEightKept{} of the neighbourhood
-facts kept (largest movement \ArchLlamaEightMaxShift{} nats), the same after
-bf16 rounding (\ArchLlamaEightEfficacyBf{}); its target search took
-\ArchLlamaEightSearch{} and its solves \ArchLlamaEightSolve{}.
+\subsection{Two defects found at scale}
+\label{sec:defects}
 
-Ten synthetic associations edited together on Qwen3-0.6B hold
-\ScaleTenEfficacy{} in every run: one, \ScaleTenFailed{}, does not hold in
-any of the three. Paraphrases hold \ScaleTenParaphrase{}, and
-\ScaleTenKept{} of the neighbourhood facts stay as they were (largest
-movement \ScaleTenMaxShift{} nats). The P40 pilot, on an earlier build, had
-every association holding and kept fewer neighbours; on the A100 build the
-edit misses one association and moves fewer facts it was not asked to.
+The first A100 measurement of these experiments ran on build
+\code{\DefectCommit}, and at a hundred associations it failed completely:
+efficacy \DefectEfficacy{} in all three runs, every association's search
+running all \DefectSteps{} steps and ending at a mean target loss of
+\DefectLoss{} nats. Two defects, both invisible at six facts, caused it. The
+search's batch loss was a mean over every association's tokens while the decay
+on each association's vector was not divided the same way, so the decay
+weighed $N$ times its setting for $N$ associations searched together; the
+search now rescales each association's gradient to its own mean
+(\cref{sec:search}). And $\lambda$ was calibrated on the edited keys alone
+while the held keys took room beside them: the first solve's residual on the
+edited keys grew with the keys held, \DefectResidualByKeys{} (residual at
+number of keys, three-run means, from the smallest relation edit to a hundred
+associations), against the \fixed{0.1} the calibration asked for. $\lambda$ is
+now calibrated beside the held keys (\cref{sec:solve}). The same build's
+hundred-association solves took \DefectSolve{} in the keys' $n\times n$ form;
+the primal form replaces them. That build's records are kept, invalidated with
+the defects named (\cref{sec:records}); every number above comes from the
+fixed build.
+
+\subsection{Other architectures}
+\label{sec:eval-arch}
+
+The six facts are also edited, with the same preserved text, in a Llama and a
+Qwen2 checkpoint served by the Qwen3 trainer, in the released Qwen3.5-0.8B (a
+hybrid of Gated-DeltaNet and attention layers, the first family other than the
+Qwen3 trainer's), and in an 8-billion-parameter Llama, the last both with its
+base held in fp32 and with its untouched weights held in bf16 and its edited
+projections in fp32 (\code{--hold bf16}), which is what lets it be edited on a
+card its fp32 weights do not fit (\cref{tab:scale-arch}).
+
+The Llama 1.3B checkpoint holds \ArchLlamaSmallEfficacy{} of the facts, with
+\ArchLlamaSmallParaphrase{} of the paraphrases and \ArchLlamaSmallKept{} of the
+neighbours kept. The Qwen2 checkpoint, a reasoning-distilled model, holds
+\ArchQwenTwoEfficacy{}, with \ArchQwenTwoParaphrase{} of the paraphrases and
+\ArchQwenTwoKept{} of the neighbours kept (mean movement \ArchQwenTwoShift{}
+nats). Qwen3.5-0.8B holds \ArchQwenFiveSmallEfficacy{}, with \ArchQwenFiveSmallParaphrase{} of the
+paraphrases and \ArchQwenFiveSmallKept{} of the neighbours kept; its trainable
+build keeps each recurrent layer's state per token, so a row of its batch holds
+far more than its width suggests, and the batch is measured on the card before
+the edit (\cref{sec:implementation}). The 8B Llama held in fp32 holds
+\ArchLlamaEightFpEfficacy{}, with \ArchLlamaEightFpParaphrase{} of the
+paraphrases and \ArchLlamaEightFpKept{} of the neighbours kept (largest
+movement \ArchLlamaEightFpMaxShift{} nats); held in bf16 it holds
+\ArchLlamaEightEfficacy{}, with \ArchLlamaEightParaphrase{} and
+\ArchLlamaEightKept{} (largest movement \ArchLlamaEightMaxShift{}), and
+\ArchLlamaEightEfficacyBf{} after its edited projections are rounded to bf16.
+Its search took \ArchLlamaEightFpSearch{} held in fp32 and
+\ArchLlamaEightSearch{} in bf16, its solves \ArchLlamaEightFpSolve{} and
+\ArchLlamaEightSolve{}.
 
 \begin{table}[t]
 \centering\small
 \caption{Scale and architecture runs: the card and the number of runs each row comes from. Shares
-are given per run where the runs differ; times are the runs' range. A registered run has not been
-measured yet.}
-\label{tab:pending}
-\resizebox{\textwidth}{!}{\input{table-pending}}
+are given per run where the runs differ; times are the runs' range.}
+\label{tab:scale-arch}
+\resizebox{\textwidth}{!}{\input{table-scale-arch}}
 \end{table}

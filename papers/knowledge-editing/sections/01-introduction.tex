@@ -11,9 +11,9 @@ longer a country's capital) this is a blunt tool. Training moves every weight
 that receives gradient, needs a dataset that says the fact many ways, and
 offers no guarantee about what else moved.
 
-Knowledge editing changes a fact directly. Treating the MLP of a
-transformer layer as an associative memory~\cite{geva2021keyvalue}, the
-output projection maps a \emph{key} (the activation that a subject produces)
+Knowledge editing changes a fact directly. Transformer MLPs behave as
+key--value memories~\cite{geva2021keyvalue}, and treating a layer's MLP output
+projection as a linear associative memory~\cite{meng2022rome}, it maps a \emph{key} (the activation that a subject produces)
 to a \emph{value} (what the layer writes into the residual stream). To make a
 prompt about a subject continue differently, one computes the value that would
 make it do so and changes the projection so that the subject's key maps to
@@ -52,6 +52,10 @@ its base.
   method is written once and every family that offers the seams can be edited.
 \end{itemize}
 
+The measurements also found two defects in an earlier build that only a
+hundred associations edited together exposed; \cref{sec:defects} describes
+them, and every number reported comes from the build that fixes them.
+
 \Cref{fig:overview} shows an edit end to end. \Cref{sec:background} places the
 method in the literature, \cref{sec:method} derives it, \cref{sec:edit-types}
 walks through each edit type with its diagram, \cref{sec:implementation}
@@ -60,34 +64,26 @@ and \cref{sec:limitations} states what is not established.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[stage/.style={minimum width=2.7cm, minimum height=1.1cm}]
-  % Inputs, the build, the three stages, the solve, the outputs: one column each.
+\begin{tikzpicture}[stage/.style={text width=2.45cm, minimum height=1.1cm}, tall/.style={text width=2.45cm, minimum height=4.1cm}]
+  % Five columns on three rows (y = 1.5, 0, -1.5). The build and the solve span all three rows, so every arrow
+  % between columns is a straight horizontal line at its row's height.
   \node[data, stage] (base) at (0, 1.5) {base checkpoint\\\footnotesize any dtype};
   \node[data, stage] (assoc) at (0, 0) {associations\\\footnotesize JSON Lines};
-  \node[data, stage] (pres) at (0, -1.5) {preserved text\\\footnotesize or written by the base};
-  \node[frozen, minimum width=2.9cm, minimum height=2.6cm] (build) at (3.4, 0) {trainable build,\\weights frozen\\\footnotesize fp32, or bf16 with\\\footnotesize edited sites in fp32};
-  \node[op, stage] (mom) at (6.8, 1.5) {second moments\\$C_\ell=\mathbb{E}[kk^\top]$};
-  \node[op, stage] (search) at (6.8, 0) {target search\\$z = h + \delta$};
-  \node[op, stage] (keys) at (6.8, -1.5) {keys $K_\ell$,\\kept keys};
-  \node[op, minimum width=2.6cm, minimum height=2.6cm] (solve) at (10.0, 0) {closed-form\\solve per\\layer $\ell$\\$\Delta W_\ell = B_\ell A_\ell$};
-  \node[product, stage] (ck) at (13.1, 1.85) {folded checkpoint\\\footnotesize\code{--merge}};
-  \node[product, stage] (adapter) at (13.1, 0.35) {LoRA adapter\\\footnotesize\code{adapter.safetensors}};
-  \node[product, stage] (report) at (13.1, -1.75) {report\\\footnotesize\code{edit.json}};
-  % Inputs into the build: the outer two bend onto its west side above and below the middle one.
-  \draw[flow] (assoc) -- (build);
-  \draw[flow] (base.east) -- ++(0.45,0) |- ([yshift=8mm]build.west);
-  \draw[flow] (pres.east) -- ++(0.45,0) |- ([yshift=-8mm]build.west);
-  % The build feeds each stage from one trunk.
-  \draw[flow] (build.east) -- (search.west);
-  \draw[flow] (build.east) ++(0.45,0) |- (mom.west);
-  \draw[flow] (build.east) ++(0.45,0) |- (keys.west);
-  % The stages into the solve, on its west side.
-  \draw[flow] (search) -- (solve);
-  \draw[flow] (mom.east) -- ++(0.28,0) |- ([yshift=8mm]solve.west);
-  \draw[flow] (keys.east) -- ++(0.28,0) |- ([yshift=-8mm]solve.west);
-  % Outputs.
-  \draw[flow] (solve.east |- adapter.west) -- (adapter.west);
-  \draw[flow] (solve.south) |- (report.west);
+  \node[data, stage] (pres) at (0, -1.5) {preserved text\\\footnotesize or the base's own};
+  \node[frozen, tall] (build) at (3.35, 0) {trainable build,\\weights frozen\\[3pt]\footnotesize fp32, or bf16 with\\\footnotesize edited sites in fp32};
+  \node[op, stage] (mom) at (6.7, 1.5) {second moments\\$C_\ell=\mathbb{E}[kk^\top]$};
+  \node[op, stage] (search) at (6.7, 0) {target search\\$z = h + \delta$};
+  \node[op, stage] (keys) at (6.7, -1.5) {keys $K_\ell$,\\held keys};
+  \node[op, tall] (solve) at (10.05, 0) {closed-form\\solve per\\layer $\ell$\\[3pt]$\Delta W_\ell = B_\ell A_\ell$};
+  \node[product, stage] (ck) at (13.4, 1.5) {folded checkpoint\\\footnotesize\code{--merge}};
+  \node[product, stage, text width=2.6cm] (adapter) at (13.4, 0) {LoRA adapter\\\scriptsize\code{adapter.safetensors}};
+  \node[product, stage] (report) at (13.4, -1.5) {report\\\footnotesize\code{edit.json}};
+  \foreach \n in {base, assoc, pres} \draw[flow] (\n.east) -- (\n.east -| build.west);
+  \foreach \n in {mom, search, keys} {
+    \draw[flow] (\n.west -| build.east) -- (\n.west);
+    \draw[flow] (\n.east) -- (\n.east -| solve.west);
+  }
+  \foreach \n in {adapter, report} \draw[flow] (\n.west -| solve.east) -- (\n.west);
   \draw[flow] (adapter) -- (ck);
 \end{tikzpicture}
 \caption{An edit end to end. The base is built trainable with its weights frozen; the second

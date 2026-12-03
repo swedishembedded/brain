@@ -65,6 +65,10 @@ experiment() {
 		python3 "$inputs/scale_gen.py" "$n" facts.jsonl
 		edit Qwen/Qwen3-0.6B --associations facts.jsonl --preserve "$preserve" --statistics "$(moments qwen3-0.6b)" --out .
 		;;
+	scale-100-unkept-qwen3-0.6b)
+		python3 "$inputs/scale_gen.py" 100 facts.jsonl
+		edit Qwen/Qwen3-0.6B --associations facts.jsonl --preserve "$preserve" --statistics "$(moments qwen3-0.6b)" --relation-subjects 0 --out .
+		;;
 	arch-llama-1.3b) edit deepseek-ai/deepseek-coder-1.3b-instruct --associations "$facts" --preserve "$preserve" --out . ;;
 	arch-qwen2-1.5b) edit deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B --associations "$facts" --preserve "$preserve" --out . ;;
 	arch-qwen35-0.8b) edit Qwen/Qwen3.5-0.8B --associations "$facts" --preserve "$preserve" --out . ;;
@@ -90,7 +94,7 @@ experiment() {
 all=(six-facts-qwen3-0.6b six-facts-qwen3-4b
 	relation-erase-kept-qwen3-0.6b relation-erase-unkept-qwen3-0.6b
 	relation-kyoto-kept-qwen3-0.6b relation-kyoto-unkept-qwen3-0.6b
-	scale-10-qwen3-0.6b scale-100-qwen3-0.6b
+	scale-10-qwen3-0.6b scale-100-qwen3-0.6b scale-100-unkept-qwen3-0.6b
 	arch-llama-1.3b arch-qwen2-1.5b arch-qwen35-0.8b arch-llama-8b arch-llama-8b-bf16
 	donor-transfer-qwen3-0.6b)
 [ $# -gt 0 ] || set -- "${all[@]}"
