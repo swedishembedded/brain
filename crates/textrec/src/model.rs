@@ -250,8 +250,9 @@ impl TextRec {
         let (k, t) = (self.cfg.classes() as usize, self.cfg.frames() as usize);
         let charset = data::vision::Charset::new(&self.cfg.charset)?;
         let tk: Vec<f32> = (0..t).flat_map(|ti| (0..k).map(move |ki| line[ki * t + ti])).collect();
-        let as_chars = |ids: &[u32]| -> Vec<char> { charset.decode(ids).chars().collect() };
-        let allow = |prefix: &[u32], c: u32| grammar.allows(&as_chars(prefix), charset.decode(&[c]).chars().next().unwrap_or('\0'));
+        // Each class's character, looked up once: the beam asks the grammar for every prefix and class of every frame.
+        let chars: Vec<char> = (0..k as u32).map(|id| charset.decode(&[id]).chars().next().unwrap_or('\0')).collect();
+        let allow = |prefix: &[u32], c: u32| grammar.allows_by(prefix.len(), |i| chars[prefix[i] as usize], chars[c as usize]);
         let beams = ctc::beam(&tk, t, k, beam.max(2), &allow);
         match beams.iter().position(|d| grammar.accepts(&charset.decode(&d.labels))) {
             Some(i) => Ok((beams[i].clone(), true)),

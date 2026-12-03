@@ -40,7 +40,13 @@ impl Grammar {
 
     /// Whether `next` may follow `prefix`.
     pub fn allows(&self, prefix: &[char], next: char) -> bool {
-        self.0.iter().any(|alt| prefix.len() < alt.len() && Self::consistent(alt, prefix) && fits(alt[prefix.len()], next))
+        self.allows_by(prefix.len(), |i| prefix[i], next)
+    }
+
+    /// [`Self::allows`] of a prefix of `len` characters read through `at`, so a beam search over class ids asks
+    /// without building the prefix's string on every step.
+    pub fn allows_by(&self, len: usize, at: impl Fn(usize) -> char, next: char) -> bool {
+        self.0.iter().any(|alt| len < alt.len() && (0..len).all(|i| fits(alt[i], at(i))) && fits(alt[len], next))
     }
 
     /// Whether `text` is one whole alternative.
@@ -63,5 +69,18 @@ mod tests {
         assert!(g.allows(&p, '2') && g.allows(&p, 'D'));
         assert!(!g.allows(&p[..2], '7'));
         assert!(Grammar::parse("LLX").is_err());
+    }
+
+    /// Asking with the prefix read through a lookup (no prefix string built) answers as asking with the prefix.
+    #[test]
+    fn allowing_by_lookup_agrees_with_allowing_by_prefix() {
+        let g = Grammar::parse("LLLNNNN|LLLNLNN").unwrap();
+        let alphabet: Vec<char> = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars().collect();
+        for prefix in ["", "A", "AB", "ABC", "ABC1", "ABC1D", "AB1", "ABC12", "ABC1234"] {
+            let p: Vec<char> = prefix.chars().collect();
+            for &next in &alphabet {
+                assert_eq!(g.allows_by(p.len(), |i| p[i], next), g.allows(&p, next), "{prefix:?} then {next}");
+            }
+        }
     }
 }
