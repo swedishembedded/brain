@@ -146,6 +146,20 @@ keep those classes bit-exact.
 `--dump-preds`; the mAP numbers are scalar outputs and `--out report=table.txt`
 writes the table.
 
+## Int8 inference on a CUDA card
+
+On a CUDA card with `dp4a` (compute capability 6.1 and newer, tensor cores not needed) the eval forward can run
+its convolutions on int8 operands. It is opt-in: `Yolo::enable_int8(scales)` from the library, with the
+scales from `yolov8::calib::calibrate_int8` over a few hundred representative images (never the images the
+detector is judged on). fp32 stays the default and `disable_int8` returns to it; on a device without the int8 forward
+`enable_int8` returns an error rather than quietly staying fp32.
+
+Weights are folded with the BatchNorm and quantised per output channel; activations are quantised per tensor with the
+calibrated scale as each conv unit reads them; the int32 sums are dequantised and activated in the conv's epilogue.
+Every conv unit with a calibrated scale and a multiple of 16 input channels takes the int8 path - the stem (3 input
+channels) and the head's final 1x1 projections stay fp32. The perf harness (`crates/yolov8/tests/perf.rs`,
+`--int8 DIR`) times it and `crates/yolov8/tests/int8_accuracy.rs` reports what it costs in detections.
+
 ## Intel NPU export
 
 brain can quantize the detector to INT8 and run it on an Intel NPU (Meteor

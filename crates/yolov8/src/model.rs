@@ -188,6 +188,9 @@ pub struct Yolo {
     /// Per-class gradient gate, `nc` long, `1.0` = learn (see
     /// [`Yolo::train_only_classes`]). `None` = every class learns.
     cls_grad_mask: RefCell<Option<Vec<f32>>>,
+    /// The calibrated activation scales that put the eval forward's conv units on the int8 path
+    /// ([`Yolo::enable_int8`]); `None` is the fp32 forward.
+    int8: RefCell<Option<vision::Quant>>,
     /// Whether the head grad buffers (`d_logit`) already hold the detection
     /// loss's gradient for the logits the last forward cached. A Detection
     /// [`Yolo::forward`] computes that gradient anyway (`detection_eval` is the
@@ -435,6 +438,7 @@ impl Yolo {
             frozen: RefCell::new(None),
             det_loss: Cell::new(0.0),
             cls_grad_mask: RefCell::new(None),
+            int8: RefCell::new(None),
             head_grads_seeded: Cell::new(false),
         }
     }
@@ -824,8 +828,39 @@ impl Yolo {
     /// Run the whole backbone+neck+head forward. Returns nothing; outputs live
     /// in the head branch buffers (read by [`Self::loss`] / `raw_logits`).
     fn forward_net(&self) {
-        let ctx = self.ctx();
-        self.forward_net_with(&ctx);
+        let int8 = self.int8.borrow();
+        match int8.as_ref() {
+            Some(quant) => self.forward_net_with(&Ctx::with_int8(&self.gpu, net::ids(), quant)),
+            None => self.forward_net_with(&self.ctx()),
+        }
+    }
+
+    /// Run the eval forward's conv units on int8 operands: every unit whose calibrated activation scale `quant` holds
+    /// and whose shape the device serves (Cin a multiple of 16) quantises its input, convolves with dp4a over
+    /// per-channel int8 weights folded with the BatchNorm and dequantises through the fused activation epilogue; the
+    /// stem and the head's final projections, and any unit `quant` does not name, stay fp32. The scales come from
+    /// [`crate::calib::calibrate`] over representative images (never the images the accuracy is judged on). Training
+    /// forwards ignore it. Errors where the device has no int8 forward (a CUDA card with `dp4a` is required), so the
+    /// opt-in is never silently the fp32 path.
+    pub fn enable_int8(&self, quant: vision::Quant) -> Result<(), String> {
+        if !self.gpu.has_conv2d_i8() {
+            return Err(format!("the int8 forward needs a CUDA device with dp4a (this one is '{}')", self.gpu.kind()));
+        }
+        if quant.is_empty() {
+            return Err("the int8 forward needs calibrated activation scales (an empty set was given)".into());
+        }
+        *self.int8.borrow_mut() = Some(quant);
+        Ok(())
+    }
+
+    /// Back to the fp32 forward ([`Yolo::enable_int8`]).
+    pub fn disable_int8(&self) {
+        *self.int8.borrow_mut() = None;
+    }
+
+    /// Whether the eval forward runs on the int8 path ([`Yolo::enable_int8`]).
+    pub fn is_int8(&self) -> bool {
+        self.int8.borrow().is_some()
     }
 
     /// Run the full forward under an installed [`crate::net::ActTap`] — the NPU

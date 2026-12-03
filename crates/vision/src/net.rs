@@ -112,6 +112,10 @@ pub struct Ctx<'g> {
     /// Optional activation tap (calibration / fake-quant). `None` on every
     /// normal forward — see [`ActTap`].
     pub tap: Option<&'g dyn ActTap>,
+    /// The calibrated activation scales that put the eval-mode conv units on the int8 forward ([`Ctx::with_int8`]):
+    /// a unit whose prefix holds a scale and whose shape the device serves runs int8, every other unit stays fp32.
+    /// `None` on every normal forward.
+    pub int8: Option<&'g crate::quant::Quant>,
     /// Per-role temporaries shared by every block this context drives ([`Ctx::scratch`]): the largest request so far
     /// and its buffer.
     scratch: std::cell::RefCell<std::collections::HashMap<&'static str, (u32, gpu_core::DeviceBuffer)>>,
@@ -119,12 +123,17 @@ pub struct Ctx<'g> {
 
 impl<'g> Ctx<'g> {
     pub fn new(gpu: &'g Gpu, ids: &'g ConvKernelIds) -> Ctx<'g> {
-        Ctx { gpu, ids, tap: None, scratch: Default::default() }
+        Ctx { gpu, ids, tap: None, int8: None, scratch: Default::default() }
     }
     /// A context whose conv forwards route their input through the given
     /// [`ActTap`]. Used only by the NPU calibrator / fake-quant simulator.
     pub fn with_tap(gpu: &'g Gpu, ids: &'g ConvKernelIds, tap: &'g dyn ActTap) -> Ctx<'g> {
-        Ctx { gpu, ids, tap: Some(tap), scratch: Default::default() }
+        Ctx { gpu, ids, tap: Some(tap), int8: None, scratch: Default::default() }
+    }
+    /// A context whose eval-mode conv units run the int8 forward where `quant` holds their activation scale and the
+    /// device serves their shape ([`crate::Conv::forward`]).
+    pub fn with_int8(gpu: &'g Gpu, ids: &'g ConvKernelIds, quant: &'g crate::quant::Quant) -> Ctx<'g> {
+        Ctx { gpu, ids, tap: None, int8: Some(quant), scratch: Default::default() }
     }
     /// A temporary of at least `n` f32 elements for `role`, shared by every block driven through this context: a
     /// temporary that lives only through one block's call (a backward's gradient wrt that block's own

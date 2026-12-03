@@ -551,6 +551,23 @@ pub struct Conv {
     fwd_split: std::cell::OnceCell<Option<u32>>,
     /// The split forward's per-run partial-sum planes, allocated on first use and reused every frame.
     fwd_scratch: std::cell::RefCell<Option<DeviceBuffer>>,
+    /// The int8 forward's operands, built on the first int8 eval forward ([`Conv::forward_int8`]) and reused every
+    /// frame; dropped by a train-mode forward, which moves the weights and the BatchNorm statistics they fold.
+    int8: std::cell::RefCell<Option<Int8Layer>>,
+}
+
+/// One conv unit's int8 forward: the BatchNorm-folded weight quantised per output channel and packed four input
+/// channels to a word, the per-channel dequantising affine, and the activation scale they were built for.
+struct Int8Layer {
+    /// The activation scale (`real = q * act_scale`) this layer was built for.
+    act_scale: f32,
+    wq: DeviceBuffer,
+    /// `[act_scale * w_scale[co], bn_shift[co]]` pairs: the epilogue's `acc * esb[2co] + esb[2co + 1]`.
+    esb: DeviceBuffer,
+    /// The channels-last int8 copy of the input.
+    xq: DeviceBuffer,
+    /// How many runs the reduction is cut into and their partial-sum planes ([`gpu_core::Gpu::conv2d_i8_split`]).
+    split: Option<(u32, DeviceBuffer)>,
 }
 
 impl Conv {
@@ -623,6 +640,7 @@ impl Conv {
             dw_scratch: std::cell::RefCell::new(None),
             fwd_split: std::cell::OnceCell::new(),
             fwd_scratch: std::cell::RefCell::new(None),
+            int8: std::cell::RefCell::new(None),
         }
     }
 
@@ -946,6 +964,9 @@ impl Conv {
                 self.forward_eval_unfused(ctx, ps, x_in);
                 return;
             }
+            if self.forward_int8(ctx, ps, x_in) {
+                return;
+            }
             if !self.sb_ready.get() {
                 self.pack_sb(ctx, ps);
                 self.sb_ready.set(true);
@@ -995,6 +1016,7 @@ impl Conv {
         // Train mode: conv -> batch-stat BN -> act. It updates the running stats (and the optimizer
         // moves gamma/beta after it), so the BN-eval collapse cached by an earlier eval pass is stale.
         self.sb_ready.set(false);
+        self.int8.borrow_mut().take();
         let (conv_out, bn_out) = self.bn_temps(ctx);
         let conv = self.conv_steps(ctx, ps, x_in, &conv_out);
         let s_act = match act_pair(ctx, self.spec.act) {
@@ -1131,6 +1153,75 @@ impl Conv {
             }
         }
         ctx.gpu.submit(&[], &steps);
+    }
+
+    /// The int8 forward of an eval-mode fused unit, when the context asks for it ([`Ctx::with_int8`]: the unit's
+    /// activation scale is calibrated) and the device serves the shape (Cin a multiple of 16 on a CUDA card with
+    /// `dp4a`): quantise the input, convolve over int8 operands and dequantise through the folded BatchNorm affine and
+    /// the activation in one epilogue. `false` leaves the unit to the fp32 paths; nothing was recorded then.
+    fn forward_int8(&self, ctx: &Ctx, ps: &ParamStore, x_in: &DeviceBuffer) -> bool {
+        let Some(act_scale) = ctx.int8.and_then(|q| q.act_scale(&self.prefix)) else { return false };
+        let params = self.fused_params();
+        if ctx.tap.is_some() || !ctx.gpu.conv2d_i8_serves(&params) {
+            return false;
+        }
+        let mut cache = self.int8.borrow_mut();
+        if cache.as_ref().is_none_or(|l| l.act_scale != act_scale) {
+            *cache = Some(self.build_int8(ctx, ps, act_scale, &params));
+        }
+        let layer = cache.as_ref().expect("built above");
+        let (splits, part) = match &layer.split {
+            Some((runs, part)) => (Some(*runs), Some(part)),
+            None => (None, None),
+        };
+        let steps = ctx
+            .gpu
+            .conv2d_i8_steps(x_in, &layer.xq, &layer.wq, &layer.esb, &self.act, part, &params, 1.0 / act_scale, splits)
+            .expect("conv2d_i8_serves() gates this on the device offering every kernel of the forward");
+        ctx.gpu.submit(&[], &steps);
+        true
+    }
+
+    /// The operands of [`Conv::forward_int8`]: the weight folded with the BatchNorm-eval scale (`fold_bn`, the fold the
+    /// fused fp32 path applies in its epilogue), quantised symmetrically per output channel
+    /// (`quantize_weight_per_channel`) and packed `[Cout][tap][Cin/4]` words, four input channels to a word.
+    fn build_int8(&self, ctx: &Ctx, ps: &ParamStore, act_scale: f32, params: &[u32]) -> Int8Layer {
+        let (cin, cout, k) = (self.in_shape.c as usize, self.out_shape.c as usize, self.k as usize);
+        let kk = k * k;
+        let read = |name: &str, n: usize| ctx.gpu.read(ps.w(name), n);
+        let weight = read(&self.names.weight, cout * cin * kk);
+        let (folded, shift) = crate::fold::fold_bn(
+            &weight,
+            &read(&self.names.gamma, cout),
+            &read(&self.names.beta, cout),
+            &read(&self.names.run_mean, cout),
+            &read(&self.names.run_var, cout),
+            cout,
+        );
+        let (q, w_scale) = crate::fold::quantize_weight_per_channel(&folded, cout, cin * kk);
+        let mut words = Vec::with_capacity(cout * kk * cin / 4);
+        for co in 0..cout {
+            for tap in 0..kk {
+                for g in 0..cin / 4 {
+                    let byte = |j: usize| u32::from(q[(co * cin + 4 * g + j) * kk + tap] as u8);
+                    words.push(byte(0) | byte(1) << 8 | byte(2) << 16 | byte(3) << 24);
+                }
+            }
+        }
+        let esb: Vec<f32> = (0..cout).flat_map(|co| [act_scale * w_scale[co], shift[co]]).collect();
+        let upload = |words: &[u32]| {
+            let buf = ctx.gpu.storage(words.len() as u64);
+            ctx.gpu.write(&buf, words);
+            buf
+        };
+        let split = ctx.gpu.conv2d_i8_split(params).map(|runs| (runs, ctx.gpu.storage(ctx.gpu.conv2d_i8_scratch_words(params, runs))));
+        Int8Layer {
+            act_scale,
+            wq: upload(&words),
+            esb: upload(bytemuck::cast_slice(&esb)),
+            xq: ctx.gpu.storage(ctx.gpu.conv2d_i8_input_words(params)),
+            split,
+        }
     }
 
     /// Collapse the BN-eval transform into per-channel `scale|bias` packed in

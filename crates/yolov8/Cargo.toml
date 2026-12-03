@@ -50,6 +50,16 @@ brain-gradcheck.workspace = true
 brain-eval.workspace = true
 
 [[test]]
+name = "int8_forward"
+path = "tests/int8_forward.rs"
+harness = false
+
+[[test]]
+name = "int8_accuracy"
+path = "tests/int8_accuracy.rs"
+harness = false
+
+[[test]]
 name = "perf"
 path = "tests/perf.rs"
 harness = false

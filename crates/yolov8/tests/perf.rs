@@ -18,7 +18,8 @@
 //!
 //! The detection test needs the checkpoint and the image after `--`; the
 //! training step takes the class count `--nc` (80, the CLI's default). `--conv direct` runs the
-//! detection with the direct convolution kernels instead of conv-as-GEMM.
+//! detection with the direct convolution kernels instead of conv-as-GEMM. `--int8 <dir>` runs it on the int8
+//! forward, calibrated over the first `--calib-n` (default 256) images of `dir` - images the detector is not judged on.
 
 use std::time::Instant;
 
@@ -126,6 +127,12 @@ fn batch_one_detection() {
         vision::blocks::set_conv_as_gemm(false);
     }
     let m = Yolo::try_load_at(&weights, 1, 0).unwrap();
+    if let Some(dir) = flag("--int8") {
+        let n = flag("--calib-n").map_or(256, |v| v.parse().expect("--calib-n is an image count"));
+        let inputs = yolov8::calib::load_calib_images(&dir, m.cfg.input, n).expect("calibration images");
+        println!("int8 forward, calibrated over {} images of {dir}", inputs.len());
+        m.enable_int8(yolov8::calib::calibrate_int8(&m, &inputs)).expect("int8 forward");
+    }
     let rgb = image::open(&image).unwrap().to_rgb8();
     let (w, h) = (rgb.width(), rgb.height());
     let hwc: Vec<f32> = rgb.as_raw().iter().map(|&v| v as f32 / 255.0).collect();
