@@ -10,9 +10,9 @@ Scope: FLUX.2 Klein text-to-image and editing (`crates/flux2`).
 FLUX.2 Klein text-to-image / image-editing diffusion transformer (Qwen3 text
 encoder + VAE + MMDiT), ported to brain's own kernels and serving stack.
 
-## Finish for release
+## Needs a GPU run or hardware
 
-- [ ] A GPU-backend test drives the model at dimensions that violate the
+- A GPU-backend test drives the model at dimensions that violate the
   device's minimum storage-buffer offset alignment and fails as a result; it
   needs either aligned test dimensions or an explicit alignment assertion so
   the failure is readable instead of a raw driver error.

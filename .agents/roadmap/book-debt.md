@@ -11,15 +11,6 @@ Rule: the book does not record unfixed brain shortcomings. A chapter that finds 
 first), then describes the corrected behaviour. Each item names the chapter that recorded it; when it is fixed, that
 chapter's passage is rewritten in the same series of commits.
 
-## Finish for release
-
-- [ ] The 16 passages that describe defects already fixed (stale text). Done:
-  v03 ch10, ch11; v05 ch09, ch11; v06 ch10; v08 ch11; v09 ch08; v10 ch07, ch08
-  (two); v11 ch04, ch06 (reframed as found and fixed, with a crate test of the
-  floor trade). Narrated as found-and-fixed history, kept: v03 ch12, v09 ch06,
-  ch09. v07 ch12 (two) rewritten with the letterbox. Volume VII describes the
-  corrected code throughout; VIII to X follow.
-
 ## Needs a GPU run or hardware
 
 - vulkan coopmat: parity test against a CPU reference, gated on the capability
