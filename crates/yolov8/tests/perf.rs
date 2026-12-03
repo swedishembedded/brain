@@ -20,6 +20,8 @@
 //! training step takes the class count `--nc` (80, the CLI's default). `--conv direct` runs the
 //! detection with the direct convolution kernels instead of conv-as-GEMM. `--int8 <dir>` runs it on the int8
 //! forward, calibrated over the first `--calib-n` (default 256) images of `dir` - images the detector is not judged on.
+//! `--rgb8` hands the decoded photograph to the detector as its 8-bit bytes (a quarter of the f32 upload), as a
+//! reader that keeps the decoded image does.
 
 use std::time::Instant;
 
@@ -136,7 +138,14 @@ fn batch_one_detection() {
     let rgb = image::open(&image).unwrap().to_rgb8();
     let (w, h) = (rgb.width(), rgb.height());
     let hwc: Vec<f32> = rgb.as_raw().iter().map(|&v| v as f32 / 255.0).collect();
-    let run = || m.detect(&hwc, w, h, 0.25, 0.45);
+    let rgb8 = flag("--rgb8").is_some();
+    let run = || {
+        if rgb8 {
+            m.detect_pixels(yolov8::Pixels::Rgb8(rgb.as_raw()), w, h, 0.25, 0.45)
+        } else {
+            m.detect(&hwc, w, h, 0.25, 0.45)
+        }
+    };
     let dets = run();
     let found = dets.len();
     for d in &dets {
@@ -159,7 +168,7 @@ fn batch_one_detection() {
     let mut stage = [0.0f64; 4];
     for _ in 0..50 {
         let t = Instant::now();
-        let lb = m.set_image_letterboxed(0, &hwc, w, h);
+        let lb = if rgb8 { m.set_pixels_letterboxed(0, yolov8::Pixels::Rgb8(rgb.as_raw()), w, h) } else { m.set_image_letterboxed(0, &hwc, w, h) };
         m.poll_wait();
         stage[0] += ms(t);
         let t = Instant::now();
