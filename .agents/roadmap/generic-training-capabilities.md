@@ -30,11 +30,6 @@ chat template (stops at `<|im_end|>`, 256-token context) that a LoRA run trains 
 An orchestrator's learning-method smokes build on it. Not supported on it: `merge_adapter` (it needs a
 Hugging Face directory), so on-policy methods continue an adapter instead of folding it.
 
-## Finish for release
-
-- [ ] `preserve_thinking` is declared and inert for Qwen3 models: honour it or
-  stop declaring it.
-
 ## Not started (outside this release)
 
 - Distillation from a teacher served elsewhere (step 10b of the plan, not

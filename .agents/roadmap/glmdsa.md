@@ -16,12 +16,6 @@ checkpoint from the model store; `samples/models/glmdsa` adds `export`, an ONNX
 graph validated on real NPU hardware, and `npu-generate`, greedy decoding
 through OpenVINO (fp32 or INT8 weight-only).
 
-## Finish for release
-
-- [ ] `norm_fwd` normalizes at the 1e-6 `rmsnorm.wgsl` hardcodes, not at
-  `GlmConfig::rms_eps` (1e-5); `rmsnorm_eps`/`rmsnorm_eps_rows` are not
-  registered, so the config field is round-tripped but not honoured
-
 ## Needs a GPU run or hardware
 
 - Full-size config (78 layers, 256 experts, ~155k vocab) is not runnable

@@ -31,8 +31,6 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
   (`qwen3vl::gguf_import::weights`) before the int8 upload. A packed GGUF
   source (`qwen3::gguf_import::open_source`'s plan) through
   `Qwen3Vl::from_streamed_decoder` would bound the host copy to one tensor.
-- [ ] `moe_linear_gated_i8.wgsl`/`_q4.wgsl` carry a stale `@dtype f32` header
-  (no `array<f32>` storage binding exists): mark them `n/a`.
 
 ## Not started (outside this release)
 

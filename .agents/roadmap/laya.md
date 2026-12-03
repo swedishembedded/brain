@@ -20,9 +20,16 @@ architecture from one directory-shape sniff, so a caller who already has
 `triage`/`intents`/`salesagent` pointed at a `crates/decide` checkpoint can
 point the same `--encoder` flag at a Laya checkpoint instead.
 
-## Finish for release
+## Needs a GPU run or hardware
 
-- [ ] **The act/escalate head is UNTRAINED here, and its class order is now
+- **English root checkpoint only.** The multilingual Laya variant is a
+  genuinely different backbone (mmBERT-base, not ModernBERT-large), not a
+  config variant of what shipped here. The typed-decisions checkpoint is
+  untested. Neither is in scope.
+
+## Not started (outside this release)
+
+- **The act/escalate head is UNTRAINED here, and its class order is now
   documented but still unenforced.** M8's research settled the order: index 0
   is "act" and index 1 is "escalate". The evidence is three-way - the
   project's own write-up states the head outputs `[P(act), P(escalate)]`, its
@@ -38,16 +45,6 @@ point the same `--encoder` flag at a Laya checkpoint instead.
   index order resting entirely on Python dict-insertion order with no public
   code to verify it against. Training the head is separately out of scope -
   see M8 above for why (no public source defines its objective).
-
-## Needs a GPU run or hardware
-
-- **English root checkpoint only.** The multilingual Laya variant is a
-  genuinely different backbone (mmBERT-base, not ModernBERT-large), not a
-  config variant of what shipped here. The typed-decisions checkpoint is
-  untested. Neither is in scope.
-
-## Not started (outside this release)
-
 - **512-token trained context, not 8192.** `rl_agent_config.json`'s own
   `max_len` (512) is the checkpoint's real trained context; ModernBERT's
   position table allows up to 8192, but the released checkpoint was never
