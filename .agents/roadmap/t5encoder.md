@@ -1,6 +1,11 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
+
 # t5encoder - roadmap
 
 Scope: T5-XXL / umT5 text encoder (`crates/t5encoder`).
+
+## Status
 
 T5-XXL text encoder port (`crates/t5encoder`), the text conditioning FLUX.1
 runs on: bidirectional encoder-only T5 (RMSNorm, no bias, **no** `1/sqrt(d_kv)`
@@ -22,20 +27,18 @@ flux_xxl / wan_umt5, tokenized via `data::unigram::UnigramTokenizer`),
 `examples/embedding/t5_embed.py`. `crates/flux1::pipeline` calls it for real
 (`t5encoder::import::read_encoder`).
 
-## Not yet done
+## Needs a GPU run or hardware
 
-- [ ] **Sequence length 512 - the length FLUX.1 actually uses.** Forward
-      parity is gated only at length 128. At 512 the fp32 activations do not
-      fit on one 24 GiB GPU, *and* the attention-score kernel's dispatch
-      shape crosses into a code path shorter sequences never exercise, so it
-      needs its own verification pass. This is the single most important gap
-      here: the served path runs at a length nothing has verified.
-- [ ] An end-to-end fixture for the served `encode` path - `caps` has no
-      checked-in test data in this workspace to verify tokenize → encode
-      against
-- [ ] `run_batch` batches rows into one forward at a shared context length
-      only; ragged/mixed-length batching is not implemented
+- **Sequence length 512 - the length FLUX.1 actually uses.** Forward parity is
+  gated only at length 128. At 512 the fp32 activations do not fit on one 24
+  GiB GPU, *and* the attention-score kernel's dispatch shape crosses into a
+  code path shorter sequences never exercise, so it needs its own verification
+  pass. This is the single most important gap here: the served path runs at a
+  length nothing has verified.
 
-The CPU backend's reduction order depends on Rayon's runtime work-splitting,
-so its low-order output bits are not deterministic run-to-run - it cannot be
-used as an exact numeric fingerprint the way the GPU path can.
+## Not started (outside this release)
+
+- An end-to-end fixture for the served `encode` path - `caps` has no
+  checked-in test data in this workspace to verify tokenize → encode against
+- `run_batch` batches rows into one forward at a shared context length only;
+  ragged/mixed-length batching is not implemented

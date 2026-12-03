@@ -1,6 +1,11 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
+
 # world-models - roadmap
 
 Scope: Playable world models: DIAMOND and GenieRedux-G (`crates/diamond`, `genieredux`, `wm-core`, `wm-display`).
+
+## Status
 
 Action-conditioned video world models playable in real time from a window
 (WASD control, session recording, full and LoRA fine-tuning): DIAMOND
@@ -28,37 +33,27 @@ Gates: `crates/genieredux/tests/it/{maskgit,kv_cache,world_model}.rs` on a tiny
 random model (no checkpoints); the real-checkpoint parity tests
 (`parity_*.rs`) are ignored and skip without them.
 
-## Not yet done
+## Needs a GPU run or hardware
 
-- [ ] CoinRun data ingest (frames + actions) into the world-model data
-      pipeline
-- [ ] Run the multi-pass sampler (`inference_steps > 1`) against reference
-      goldens: only the single-pass checkpoint default is gated against real
-      weights (`parity_maskgit.rs`, ignored without them); the loop rules are
-      gated on the tiny model
-- [ ] Move GenieRedux's forward pass onto a single on-device graph / GPU
-      backend — it currently round-trips through the host between every op
-      and uses a naive matmul, which is far from real-time
-- [ ] Generalize the VQ/EDM host math that currently lives in the
-      DIAMOND-specific code into the shared world-model core, for reuse by
-      other architectures
-- [ ] INT8 post-training quantization for the NPU graph (only an fp32 export
-      exists today)
-- [ ] Reduce per-inference-step GPU submission overhead by batching multiple
-      dispatches into a single submission; use fp16 cooperative-matrix
-      paths where available
-- [ ] Batched (n > 1) training, and GPU tiling for the convolution backward
-      kernels, which are currently a naive implementation
-- [ ] iVideoGPT and open-oasis pretrained-model support (only DIAMOND and
-      GenieRedux-CoinRun are implemented)
+- Run the multi-pass sampler (`inference_steps > 1`) against reference
+  goldens: only the single-pass checkpoint default is gated against real
+  weights (`parity_maskgit.rs`, ignored without them); the loop rules are
+  gated on the tiny model
 
-GenieRedux's forward pass is host-orchestrated (each op round-trips through
-the host, naive matmul), so real-time play at the released size waits on the
-on-device-graph item above; that is a performance item, outputs match the
-reference.
+## Not started (outside this release)
 
-Enter/reset is done - `diamond::play`'s `reset` snapshots the seed context
-(`init_obs`/`init_act`) and re-seeds `NormalRng::new(self.seed)`, and
-`reset_initial` restores both, so the interactive Enter key rewinds to the
-exact original context and noise stream rather than a random continuation.
-Gated bit-exactly by `crates/diamond/tests/it/reset.rs`.
+- CoinRun data ingest (frames + actions) into the world-model data pipeline
+- Move GenieRedux's forward pass onto a single on-device graph / GPU backend -
+  it currently round-trips through the host between every op and uses a naive
+  matmul, which is far from real-time
+- Generalize the VQ/EDM host math that currently lives in the DIAMOND-specific
+  code into the shared world-model core, for reuse by other architectures
+- INT8 post-training quantization for the NPU graph (only an fp32 export
+  exists today)
+- Reduce per-inference-step GPU submission overhead by batching multiple
+  dispatches into a single submission; use fp16 cooperative-matrix paths where
+  available
+- Batched (n > 1) training, and GPU tiling for the convolution backward
+  kernels, which are currently a naive implementation
+- iVideoGPT and open-oasis pretrained-model support (only DIAMOND and
+  GenieRedux-CoinRun are implemented)

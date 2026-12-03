@@ -416,14 +416,14 @@ the cause of that texture, and the remaining work is on the training side.
       `--strength` is 1.0 or absent (under `--strength < 1.0` the init encode
       is reused). One extra encode per generation, not per step.
 
-- [ ] Mixed-progress admission — a new request joining an already-running
+- [ ] Mixed-progress admission - a new request joining an already-running
       batch. The scheduler hands a lane a fixed job slice and marks the
       instance "running" for the whole call, so no job can join a batch
       already in flight; this needs an executor-level change (an admission
       channel a lane can drain between denoise steps), not a model-side one.
-- [ ] Batched text encoder forward — the text encoder's graph is built for
+- [ ] Batched text encoder forward - the text encoder's graph is built for
       one sequence at a time; prompt batching is not implemented.
-- [ ] Batched VAE decode — the VAE decoder runs per request; batching it is
+- [ ] Batched VAE decode - the VAE decoder runs per request; batching it is
       not implemented.
 - [ ] The VAE decoder's graph and weights are rebuilt and re-uploaded on
       every decode call instead of being cached per output resolution.
@@ -431,7 +431,7 @@ the cause of that texture, and the remaining work is on the training side.
       im2col gather is folded into the GEMM's tile load instead of
       materializing a separate scratch buffer.
 - [ ] A fused, tiled causal+key-mask attention kernel for the text encoder's
-      score computation — the current per-element masked kernel is far off
+      score computation - the current per-element masked kernel is far off
       peak throughput and neither a repack nor a coalescing-only fix closes
       the gap.
 - [ ] Several smaller kernel-efficiency gaps identified but not yet closed:

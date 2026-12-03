@@ -1,6 +1,11 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+<!-- Copyright (c) 2026 Martin Schröder <info@swedishembedded.com> -->
+
 # rlcd - roadmap
 
 Scope: Reinforcement learning for calibrated decisions (`crates/rlcd`).
+
+## Status
 
 RLCD (reinforcement learning for calibrated decisions): a model emits a
 calibrated probability distribution, and the action taken on it is a
@@ -62,30 +67,29 @@ any decision-capable model can reach it without a model-to-model dependency:
   (`crates/gradcheck/tests/it/modernbert_adamw.rs`) alongside the existing
   finite-difference gate on its backward.
 
-## Not yet done
+## Not started (outside this release)
 
-- [ ] The Laya arm still cannot train through `RlcdPipeline`. `LayaHead` now
-      has both a gradient-checked backward AND a working AdamW step, but no
-      SDK-level path exists from `RlcdPipeline` (or `DecisionPipeline`) to
-      it - `decision.rs`'s existing `LayaBackend` is inference-only and
-      carries serving-calibration logic (per-option-count temperature
-      scaling) that does not apply to a fresh training run, so reusing it
-      directly is not the right shape; a trainable-Laya construction path
-      (tokenizer + `ModernBert::new_train_on` + `LayaHead::new_train_on`,
-      parallel to but not reusing `LayaBackend`) is substantial enough to be
-      its own change, not attempted in this pass.
-- [ ] No witness-family search over world PARAMETERS, only over a fixed
-      world's observations and a caller-supplied bounded cost sweep. The
-      research proposal this crate was built from also describes searching
-      over generator parameters, observation masks and rendering choices; the
-      `World` trait here takes one already-instantiated world, not a
-      parameterized family. Extending it would need a second trait
-      (`WorldFamily`, or similar) and is unscoped.
-- [ ] The learned VOI policy was verified at two query costs (0.05, 1.0),
-      not swept over a grid - it tracks the oracle's flip at both, but was
-      not evaluated near the exact boundary itself, where a genuinely
-      uncertain policy would be the correct answer, not a failure to
-      diagnose. Per the Gauntlet design (never built)'s calibration-constraints
-      section, a pass/fail GATE (rather than the plotted-curve evidence this
-      already is) would need its own measured run at a `bench`-calibrated
-      size before any threshold is set - not assumed in advance.
+- The Laya arm still cannot train through `RlcdPipeline`. `LayaHead` now has
+  both a gradient-checked backward AND a working AdamW step, but no SDK-level
+  path exists from `RlcdPipeline` (or `DecisionPipeline`) to it -
+  `decision.rs`'s existing `LayaBackend` is inference-only and carries
+  serving-calibration logic (per-option-count temperature scaling) that does
+  not apply to a fresh training run, so reusing it directly is not the right
+  shape; a trainable-Laya construction path (tokenizer +
+  `ModernBert::new_train_on` + `LayaHead::new_train_on`, parallel to but not
+  reusing `LayaBackend`) is substantial enough to be its own change, not
+  attempted in this pass.
+- No witness-family search over world PARAMETERS, only over a fixed world's
+  observations and a caller-supplied bounded cost sweep. The research proposal
+  this crate was built from also describes searching over generator
+  parameters, observation masks and rendering choices; the `World` trait here
+  takes one already-instantiated world, not a parameterized family. Extending
+  it would need a second trait (`WorldFamily`, or similar) and is unscoped.
+- The learned VOI policy was verified at two query costs (0.05, 1.0), not
+  swept over a grid - it tracks the oracle's flip at both, but was not
+  evaluated near the exact boundary itself, where a genuinely uncertain policy
+  would be the correct answer, not a failure to diagnose. Per the Gauntlet
+  design (never built)'s calibration-constraints section, a pass/fail GATE
+  (rather than the plotted-curve evidence this already is) would need its own
+  measured run at a `bench`-calibrated size before any threshold is set - not
+  assumed in advance.

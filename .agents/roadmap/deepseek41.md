@@ -530,7 +530,7 @@ Notation: `D=5120` (dim), `V=129280`, `H=64` heads, `hd=512` head_dim, `rd=64` r
 | sliding_window | window_size | 128 |
 | kv_source_layer_ids / index_source_layer_ids / candidate_source_layer_id | kv_source_layers / index_source_layers / candidate_source_layer | [2,8,14,20] / [2,8,14,20,24,28,32,36] / 20 |
 | scoring_func, routed_scaling_factor, num_experts_per_tok | score_func, route_scale, n_activated_experts | sqrtsoftplus, 1.5, 6 |
-| topk_method=noaux_tc, norm_topk_prob=true | (implicit: bias-steered top-k, `norm_topk_prob` default True `model.py:68`) | — |
+| topk_method=noaux_tc, norm_topk_prob=true | (implicit: bias-steered top-k, `norm_topk_prob` default True `model.py:68`) | - |
 | dspark_num_experts_per_tok | dspark_n_activated_experts | 3 |
 | engram_pad_token_id | engram_pad_id | 2 |
 | vision_config.* | vision_* | 32 layers, 1024, 16 heads, 2816, patch 14, ratio 3, 1024 max tokens, min_pixels 295936 |
@@ -577,7 +577,7 @@ repeat hc_sinkhorn_iters-1 = 19 times:  C = C/(rowsum+eps);  C = C/(colsum+eps)
 **hc_pre** (`959-962`): `u = Σ_j pre_j · X_j` (fp32 accumulate, cast to bf16).
 **hc_post** (`964-968`): `X'_k = post_k · f(u) + Σ_j C[j,k] · X_j` (fp32, cast to bf16).
 
-**Block wiring with one-sublayer lag** (`970-996`) — the `pre` produced by a sublayer's mixer collapses the input of the NEXT sublayer:
+**Block wiring with one-sublayer lag** (`970-996`) - the `pre` produced by a sublayer's mixer collapses the input of the NEXT sublayer:
 ```
 (aPre, aPost, aC) = HCMix_attn(X)
 Y = hc_post( Attn(rms(hc_pre(X, p_in), attn_norm)), X, aPost, aC )
@@ -586,7 +586,7 @@ X_out = hc_post( MoE(rms(hc_pre(Y, aPre), ffn_norm)), Y, fPost, fC )
 p_out = fPre
 ```
 Layer 0 uses `p_in = e0` (copy 0 only, `make_identity_pre_mix`). Final collapse uses layer 39's `fPre`.
-Backward note: Sinkhorn is unrolled (20 iterations) — differentiate through every normalisation; `C` is (approx.) doubly stochastic so the comb path is norm-preserving.
+Backward note: Sinkhorn is unrolled (20 iterations) - differentiate through every normalisation; `C` is (approx.) doubly stochastic so the comb path is norm-preserving.
 
 ### 3. Attention (`Attention`, `model.py:614-791`)
 
@@ -629,7 +629,7 @@ q is bf16 (not quantized); KV rows hold the fake-quantized values. V includes th
 #### 3.4 Output path (`781-791`)
 ```
 o[:, 448:512] = RoPE⁻¹(o[:, 448:512], t)          (de-rotate with the QUERY position)
-o.view(8 groups, 4096)   — group g = heads 8g..8g+7 concatenated
+o.view(8 groups, 4096)   - group g = heads 8g..8g+7 concatenated
 o = FQ8(o)                fake-quant e4m3, 1×32 blocks along the 4096 dim
 r_g = wo_a[g] · o_g       wo_a.view(8, 1024, 4096); block-diagonal per group      788-789
 out = wo_b · concat_g(r_g)          (8192 → 5120, fp8 GEMM)
@@ -650,16 +650,16 @@ Meaning: `0` = sliding window only; `r>0` = window + top-k over KV compressed r-
 
 | layers | ratio | compressed KV from | index keys from | top-k indices from | candidate filter |
 |---|---|---|---|---|---|
-| 0,1 | 0 | — | — | — | — |
-| 2 | 2 | **own** (Compressor) | **own** (`wk`,`k_norm`) | **own** indexer | — |
-| 3-7 | 2 | layer 2 | — | reuse layer 2 | — |
-| 8 / 9-13 | 2 | own / layer 8 | own / — | own / reuse 8 | — |
-| 14 / 15-19 | 2 | own / layer 14 | own / — | own / reuse 14 | — |
+| 0,1 | 0 | - | - | - | - |
+| 2 | 2 | **own** (Compressor) | **own** (`wk`,`k_norm`) | **own** indexer | - |
+| 3-7 | 2 | layer 2 | - | reuse layer 2 | - |
+| 8 / 9-13 | 2 | own / layer 8 | own / - | own / reuse 8 | - |
+| 14 / 15-19 | 2 | own / layer 14 | own / - | own / reuse 14 | - |
 | 20 | 1 | **own** | **own** | **own**; also *produces candidates* | source |
-| 21-23 | 1 | layer 20 | — | reuse 20 | — |
+| 21-23 | 1 | layer 20 | - | reuse 20 | - |
 | 24, 28, 32, 36 | 1 | layer 20 | layer 20's `k_cache` | **own** indexer (own `wq_b`, `weights_proj`) | masked to layer-20 candidates |
-| 25-27, 29-31, 33-35, 37-39 | 1 | layer 20 | — | reuse latest index source (24/28/32/36) | (inherited) |
-| 40-42 (MTP) | 0 | — | — | — | — |
+| 25-27, 29-31, 33-35, 37-39 | 1 | layer 20 | - | reuse latest index source (24/28/32/36) | (inherited) |
+| 40-42 (MTP) | 0 | - | - | - | - |
 
 Sharing is "most recent source wins" through one global slot each (`SharedAttentionRuntime`, `1169-1183`; written at `749`, `549`, `737`, `571`).
 Terminology mapping (the task's CSA2 names do not appear in code): **Full** = KV+index source {2,8,14,20}; **Reindex** = index-only source {24,28,32,36}; **Reuse** = all other ratio>0 layers.
@@ -721,7 +721,7 @@ Backward: clamp → zero grad outside range; bias is non-differentiable (aux-los
 ### 6. Engram (layers 1 and 14; `engram.py`, `model.py:296-365`)
 
 #### 6.1 Hashing (`NgramHashState`, `engram.py:129-184`)
-1. `cid = token_map[input_id]` — compressed vocab (99092 classes). `token_map` built from the tokenizer (`engram.py:17-61`):
+1. `cid = token_map[input_id]` - compressed vocab (99092 classes). `token_map` built from the tokenizer (`engram.py:17-61`):
    decode each id alone (raw Rust backend, no cleanup); if it contains U+FFFD key = raw token string, else key = normalize(text)
    with `NFKC → NFD → StripAccents → Lowercase → replace [ \t\r\n]+ by " " → "^ $"→U+E000 → Strip → U+E000→" "`, empty → raw text;
    ids are assigned in first-seen order over token ids 0..129279. Must yield exactly 99092 (asserted, `146`). **Port: precompute offline and ship as a table**, do not reimplement normalizers at runtime.
@@ -731,8 +731,8 @@ Backward: clamp → zero grad outside range; bias is non-differentiable (aux-los
 5. `P_s = tok_s · μ_L[s]` (no overflow by construction); `R_1 = P_0 ⊕ P_1`, `R_2 = R_1 ⊕ P_2`, `R_3 = R_2 ⊕ P_3` (XOR).
    n-gram size n=i+1 uses `R_i`. Column `(i-1)·8 + h` = `R_i mod prime[L][i-1][h] + offset[L][(i-1)·8+h]`, offsets = exclusive cumsum of the 24 primes in that order. → 24 row ids per position per layer (`179-184`).
 6. Primes (`EngramLayout.from_args`, `engram.py:102-126`): for each layer, each n-gram, each head: next prime `> current`, start `current = engram_vocab_size-1 = 15999999` per (layer, n-gram) but never reusing a prime → they are the 48 consecutive primes above 16,000,000 (computed, matches `engram_num_embeddings` exactly):
-   - layer 1: n=2 `[16000057,16000079,16000081,16000097,16000121,16000129,16000133,16000183]`, n=3 `[16000189,16000207,16000211,16000253,16000277,16000289,16000307,16000321]`, n=4 `[16000339,16000381,16000393,16000399,16000403,16000409,16000447,16000463]` — Σ = 384006168
-   - layer 14: n=2 `[16000477,16000487,16000499,16000507,16000511,16000573,16000609,16000627]`, n=3 `[16000667,16000669,16000693,16000697,16000711,16000729,16000759,16000769]`, n=4 `[16000781,16000799,16000813,16000819,16000841,16000877,16000879,16000889]` — Σ = 384016682
+   - layer 1: n=2 `[16000057,16000079,16000081,16000097,16000121,16000129,16000133,16000183]`, n=3 `[16000189,16000207,16000211,16000253,16000277,16000289,16000307,16000321]`, n=4 `[16000339,16000381,16000393,16000399,16000403,16000409,16000447,16000463]` - Σ = 384006168
+   - layer 14: n=2 `[16000477,16000487,16000499,16000507,16000511,16000573,16000609,16000627]`, n=3 `[16000667,16000669,16000693,16000697,16000711,16000729,16000759,16000769]`, n=4 `[16000781,16000799,16000813,16000819,16000841,16000877,16000879,16000889]` - Σ = 384016682
 
 #### 6.2 Lookup + gated write (`Engram.forward`, `model.py:350-365`)
 ```
@@ -745,7 +745,7 @@ for each hc copy k (normalised per copy over D, not jointly):
    X_k  ← X_k + g_k · val               (fp32, cast to bf16)
 ```
 Applied to the full residual stream X before the block (no norm weight). Backward: d sqrt clamps → zero grad for |dot|<1e-6.
-Table sizes: 384,006,168 × 256 and 384,016,682 × 256 fp8 (+ ×8 UE8M0 scales) ≈ 98.3 GB + 3.07 GB each pair; lookup is a sparse row gather (24 rows/token/layer) — must be served from mmap/host memory, never densely loaded to device.
+Table sizes: 384,006,168 × 256 and 384,016,682 × 256 fp8 (+ ×8 UE8M0 scales) ≈ 98.3 GB + 3.07 GB each pair; lookup is a sparse row gather (24 rows/token/layer) - must be served from mmap/host memory, never densely loaded to device.
 
 ### 7. Checkpoint encoding
 
@@ -755,8 +755,8 @@ Table sizes: 384,006,168 × 256 and 384,016,682 × 256 fp8 (+ ×8 UE8M0 scales) 
 | FP8 e4m3 + UE8M0 32×32 block scale | attn `wq_a,wq_b,wkv,wo_a,wo_b`; indexer `wq_b`; shared experts `w1,w2,w3`; `engram.wkv`; `mtp.0.main_proj` | `W:[O,I] F8_E4M3`, `scale:[ceil(O/32), ceil(I/32)] F8_E8M0` |
 | FP4 e2m1 packed + UE8M0 1×32 scale | routed experts `w1,w2,w3` (backbone + MTP) | `W:[O, I/2] int8` (2 values/byte), `scale:[O, I/32] F8_E8M0` |
 | FP8 table rows + UE8M0 1×32 | `engram.embed` | `W:[rows,256] F8_E4M3`, `scale:[rows,8] F8_E8M0` |
-| BF16 | embed, head, all RMSNorm weights, `ffn.gate.weight`, compressor `wkv/wgate`, indexer `wk/weights_proj`, engram `q_weight/k_weight`, DSpark markov embed/head, confidence proj, all vision/aligner/image delimiters | — |
-| F32 | `hc_*_{fn,base,scale}`, `attn_sink`, `gate.bias`, `gate.bias_vl` | — |
+| BF16 | embed, head, all RMSNorm weights, `ffn.gate.weight`, compressor `wkv/wgate`, indexer `wk/weights_proj`, engram `q_weight/k_weight`, DSpark markov embed/head, confidence proj, all vision/aligner/image delimiters | - |
+| F32 | `hc_*_{fn,base,scale}`, `attn_sink`, `gate.bias`, `gate.bias_vl` | - |
 Vision/embed dtypes+shapes verified from shard 1/2 headers; others from code + the exact byte-total match (**UNRESOLVED** until remaining shard headers are read: the specific BF16 norm/gate/compressor dtypes are inferred, not observed).
 `quantization_config.weight_block_size=[32,32]` ✓ (`model.py:27`, `kernel.py:288`, `convert.py:26-27`); `scale_fmt=ue8m0` ✓.
 Checkpoint names are already in reference form (`attn`, `ffn`, `.scale`, `gate.bias`); `convert.py:104-126` renames are no-ops for this index except `mtp.*.{embed,head}` (absent; MTP ties to main `embed`/`head`, `1215-1216`).
@@ -879,7 +879,7 @@ Pad: `tokenizer_config.json` says pad = EOS (id 1), `config.json` `pad_token_id`
 - Tools (system `tools`, OpenAI format, optional `namespace` → `ns::name`) render `TOOLS_TEMPLATE` (`481-506`) with one JSON schema per line; any tools present ⇒ `drop_thinking=False`. Tool calls: `"\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"N\">\n<｜DSML｜ parameter name=\"k\" string=\"true|false\">v</｜DSML｜ parameter>…\n</｜DSML｜ invoke>\n</｜DSML｜ calls>"` (leading space in tag names is V4.1-specific).
 - `response_format` → `"\n\n## Response Format:\n\nYou MUST strictly adhere to the following schema to reply:\n{json}"`. Tasks (`action,query,authority,domain,title,read_url`) append `<｜{task}｜>` tokens (`action`: after `<｜Assistant｜><think|/think>`).
 - Parser `parse_message_from_completion_text(text, mode)` (`946-990`): thinking → read to `</think>`; content to EOS or `"\n\n<｜DSML｜ calls"`; strict DSML grammar; returns OpenAI-format `tool_calls` with arguments JSON string.
-- Special ids (tokenizer.json): BOS 0, EOS 1, pad `<｜▁pad▁｜>` 2 (tokenizer_config sets pad = EOS — config uses 2), `<｜System｜>` 128799, `<｜User｜>` 128803, `<｜Assistant｜>` 128804, `<think>` 128821, `</think>` 128822, `｜DSML｜` 128825, `<｜latest_reminder｜>` 128828, `<｜deepseek_image｜>` 129264. `add_bos_token=false` (encoder adds BOS text).
+- Special ids (tokenizer.json): BOS 0, EOS 1, pad `<｜▁pad▁｜>` 2 (tokenizer_config sets pad = EOS - config uses 2), `<｜System｜>` 128799, `<｜User｜>` 128803, `<｜Assistant｜>` 128804, `<think>` 128821, `</think>` 128822, `｜DSML｜` 128825, `<｜latest_reminder｜>` 128828, `<｜deepseek_image｜>` 129264. `add_bos_token=false` (encoder adds BOS text).
 - Test vectors: `encoding/tests/test_input_{1..5}.json` ↔ `test_output_{1..5}.txt` (1: thinking + tools, effort 75; 2: chat multi-turn with system; 3: latest_reminder + mid-system + tools/citations; 4: chat with latest_reminder, multi-turn Chinese; 5: thinking, effort 100, two interleaved images). `test_encoding.py` adds ~25 unit tests (effort mapping/validation, mid-system, spaced DSML roundtrip and rejection of V4 unspaced DSML, namespaces, drop_thinking, task tokens, image ordering incl. tool-result images, TXT≡JSON example equivalence using `inference/examples/example{.txt,_harmony.json}`).
 
 ### 13. Mapping to brain (`crates`, read-only survey)
@@ -929,6 +929,6 @@ and mirage's mHC and engram differ in math and stay in their crates.)
 5. Rounding mode of e2m1/e4m3 casts in TileLang kernels (assume RNE).
 6. Chunked prefill semantics (reference supports only one prefill chunk + S=1 decode).
 7. DSpark: acceptance rule, confidence usage, cache rollback; noise id 128799 == `<｜System｜>`.
-8. Training: indexer loss, bias (noaux) update rule, fake-quant gradient (STE) — not in repo.
+8. Training: indexer loss, bias (noaux) update rule, fake-quant gradient (STE) - not in repo.
 9. Resolved: `chat_template.jinja` differs from `encoding.py` (§12 lists how); brain follows `encoding.py`.
 10. Resolved: pad is id 2 (config), not tokenizer_config's EOS (§12).
