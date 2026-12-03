@@ -3559,9 +3559,11 @@ const CONV_I8_ELEMENTWISE_BLOCK: u32 = 256;
 /// Reduction words one block of the int8 conv stages per chunk: `BRAIN_CI_KW` in `cu/conv2d_i8.cu`.
 const CONV_I8_CHUNK_WORDS: u32 = 16;
 
-/// Resident blocks per multiprocessor the split int8 forward fills with one wave. Its 21 KB of shared memory and modest
-/// register block let more blocks share a multiprocessor than the fp32 forward's.
-const CONV_I8_SPLIT_BLOCKS_PER_UNIT: u32 = 4;
+/// Blocks per multiprocessor the split int8 forward aims one wave at. Measured on the YOLOv8n layers
+/// (`tests/conv_yolov8n_bench.rs`, the convolutions' sum over the 56 served layers under a shared card, alternating
+/// builds): 1 -> 2.90 ms, 2 -> 2.73 ms, 4 -> 2.96 ms, 8 -> 3.03 ms; each run beyond what hides the launch
+/// adds a partial-sum plane the reduction reads.
+const CONV_I8_SPLIT_BLOCKS_PER_UNIT: u32 = 2;
 
 /// Chunks of the reduction below which an int8 run is not worth its own block.
 const CONV_I8_MIN_RUN_CHUNKS: u32 = 2;
