@@ -98,7 +98,8 @@ the model store's disk.
 `install_checkpoint` installs a checkpoint that was published and not installed (a release, or a job of another
 server sharing the artifact store) by its `checkpoint_digest`, as `local/<install_as>`: every file the manifest lists
 is copied out of the store verified against its digest, and the directory appears in the model store whole or not at
-all. A manifest naming a path outside the checkpoint is refused before anything is copied.
+all. Installing the same checkpoint again under the same name is a no-op; another one under a taken name is refused. A
+manifest naming a path outside the checkpoint is refused before anything is copied.
 
 ## A model from nothing
 

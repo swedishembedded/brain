@@ -11,7 +11,8 @@
 //!
 //! The manifest is the one [`crate::consolidate`] publishes: `{format, files: [{name, digest, bytes}]}`. Every file
 //! is copied out of the artifact store verified against its digest into a private directory, which is renamed into
-//! the store whole, so a model is never half-installed. A file name is a relative path of plain components within
+//! the store whole, so a model is never half-installed. Installing the same files again under the same name is a
+//! no-op; other files under a taken name are refused. A file name is a relative path of plain components within
 //! [`MAX_CHECKPOINT_DEPTH`] directories: a manifest naming a path outside the checkpoint is refused before anything is
 //! copied.
 
@@ -107,7 +108,9 @@ pub fn run(env: &JobEnv, inv: &Invocation) -> ActionResult {
         work.ensure_within_quota()?;
     }
     inv.cancel.check()?;
-    let installed = install(models_dir, &name, &dir, false)?;
+    // Identical files already installed under the name are this checkpoint: accepting them makes the action
+    // idempotent for a caller that retries, or cannot tell whether an earlier call landed.
+    let installed = install(models_dir, &name, &dir, true)?;
     let listing: Vec<Value> = files.iter().map(|f| json!({"name": f.name, "digest": f.digest.hex()})).collect();
     Ok(Outcome::new()
         .set("installed_as", json!(installed))

@@ -305,7 +305,14 @@ fn a_published_checkpoint_is_installed_by_its_manifest_digest() {
     assert_eq!(published_files(&rig, &trained.outputs), on_disk, "the files the manifest lists, byte for byte");
     assert!(catalog::resident_horizon::HorizonResident::new("local/released-1", dir).is_some(), "served as the model it was");
 
-    assert!(install(json!({"checkpoint_digest": checkpoint, "install_as": "released-1"})).unwrap_err().contains("already in the model store"));
+    // Installing it again is a no-op (an installer that retries, or a caller that cannot tell whether it did);
+    // another checkpoint under the taken name is refused.
+    let again = install(json!({"checkpoint_digest": checkpoint, "install_as": "released-1"})).expect("the same checkpoint again");
+    assert_eq!(again.outputs["installed_as"], "local/released-1");
+    let params = json!({"absorbing": "death:a,death:b", "knots": "0,2,5,10", "steps": 4, "batch": 32, "eval_interval": 2, "seed": 4});
+    let other = run_action(&rig, ACTION, &spec(), params, &[("dataset", lines(&train)), ("held_out", lines(&held))], &Frames::default()).expect("another run");
+    let other = other.outputs["checkpoint_digest"].as_str().unwrap().to_string();
+    assert!(install(json!({"checkpoint_digest": other, "install_as": "released-1"})).unwrap_err().contains("already in the model store"));
     let not_a_manifest = data_digest(&rig, b"plain text");
     assert!(install(json!({"checkpoint_digest": not_a_manifest.hex(), "install_as": "x"})).unwrap_err().contains("manifest"));
     let file = data_digest(&rig, b"weights");

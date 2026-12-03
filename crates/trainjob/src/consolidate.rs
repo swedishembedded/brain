@@ -309,15 +309,15 @@ fn publish_checkpoint(store: &ArtifactStore, dir: &Path) -> Result<(Digest, Valu
 /// half-written model and never loses one: the files go to a hidden directory beside the target, which is renamed
 /// into place, and a name that is taken is refused.
 ///
-/// A resumed run (`resumed`) may find its own installation there, from a job that installed and died before it could
-/// record completing: a target holding exactly the checkpoint's files, byte for byte, is that installation and is
-/// accepted; anything else is refused as for a fresh run.
-pub(crate) fn install(models_dir: &Path, name: &str, dir: &Path, resumed: bool) -> Result<String, String> {
+/// With `accept_identical`, a target holding exactly the checkpoint's files, byte for byte, is that installation and
+/// is accepted: a resumed run's own, from a job that installed and died before it could record completing, or an
+/// `install_checkpoint` of the same checkpoint again. Anything else under the name is refused.
+pub(crate) fn install(models_dir: &Path, name: &str, dir: &Path, accept_identical: bool) -> Result<String, String> {
     let vendor_dir = models_dir.join("local");
     let target = vendor_dir.join(name);
     std::fs::create_dir_all(&vendor_dir).map_err(|e| format!("train: cannot make the model store's local directory: {e}"))?;
     if std::fs::symlink_metadata(&target).is_ok() {
-        if resumed && same_files(dir, &target)? {
+        if accept_identical && same_files(dir, &target)? {
             return Ok(format!("local/{name}"));
         }
         return Err(format!("train: install_as: local/{name} is already in the model store"));
