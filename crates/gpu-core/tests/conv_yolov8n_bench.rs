@@ -109,8 +109,8 @@ fn layer_by_layer() {
         return;
     }
     let kind = gpu.kernel_index("conv_act").expect("conv_act is registered");
-    println!("{:<30} {:>9} {:>8} {:>7} {:>9}  kernel", "layer cin>cout k/s h x w", "ms", "TFLOP/s", "% peak", "1 launch");
-    let (mut total_ms, mut total_flops) = (0.0, 0.0);
+    println!("{:<30} {:>9} {:>8} {:>7} {:>9} {:>9} {:>9}  kernel", "layer cin>cout k/s h x w", "ms", "TFLOP/s", "% peak", "1 launch", "i8 ms", "i8 +quant");
+    let (mut total_ms, mut total_flops, mut total_i8, mut total_i8_conv) = (0.0, 0.0, 0.0, 0.0);
     for &(cin, cout, k, stride, h, w) in LAYERS {
         let (pad, ho, wo) = (k / 2, (h + 2 * (k / 2) - k) / stride + 1, (w + 2 * (k / 2) - k) / stride + 1);
         let p = [1, cin, h, w, cout, k, stride, pad, ho, wo, SILU];
@@ -138,11 +138,26 @@ fn layer_by_layer() {
             None => gpu.native_kernel_for(kind, &p).unwrap_or("wgsl").to_string(),
         };
         let tf = flops / ms / 1e9;
-        println!("{:<30} {ms:>9.4} {tf:>8.2} {:>6.1}% {one_launch:>9.4}  {kernel}", format!("{cin}>{cout} {k}/{stride} {h}x{w}"), 100.0 * tf / 11.07);
+        // The int8 forward of the same layer: quantiser + conv (+ reduction), and the conv alone.
+        let (i8_ms, i8_conv_ms) = if gpu.conv2d_i8_serves(&p) {
+            let xq = gpu.storage(gpu.conv2d_i8_input_words(&p));
+            let wq = gpu.storage_init("wq", &r.vec((cout * k * k * cin / 4) as usize));
+            let splits = gpu.conv2d_i8_split(&p);
+            let part = splits.map(|s| gpu.storage(gpu.conv2d_i8_scratch_words(&p, s)));
+            let steps = || gpu.conv2d_i8_steps(&x, &xq, &wq, &sb, &y, part.as_ref(), &p, 20.0, splits).expect("served");
+            let conv_only = || steps().split_off(1);
+            (time_ms(&gpu, &steps, reps), time_ms(&gpu, &conv_only, reps))
+        } else {
+            (f64::NAN, f64::NAN)
+        };
+        println!("{:<30} {ms:>9.4} {tf:>8.2} {:>6.1}% {one_launch:>9.4} {i8_conv_ms:>9.4} {i8_ms:>9.4}  {kernel}", format!("{cin}>{cout} {k}/{stride} {h}x{w}"), 100.0 * tf / 11.07);
         total_ms += ms;
         total_flops += flops;
+        // A layer the int8 kernel does not serve (the stem) stays on the fp32 conv in the int8 total.
+        total_i8 += if i8_ms.is_nan() { ms } else { i8_ms };
+        total_i8_conv += if i8_conv_ms.is_nan() { ms } else { i8_conv_ms };
     }
-    println!("{:<30} {total_ms:>9.3} {:>8.2} {:>6.1}%", "all convolutions", total_flops / total_ms / 1e9, 100.0 * total_flops / total_ms / 1e9 / 11.07);
+    println!("{:<30} {total_ms:>9.3} {:>8.2} {:>6.1}%  int8 total {total_i8_conv:.3} ms ({total_i8:.3} ms with the quantiser)", "all convolutions", total_flops / total_ms / 1e9, 100.0 * total_flops / total_ms / 1e9 / 11.07);
 }
 
 brain_testutil::card_tests!(; ignored: layer_by_layer);
