@@ -476,6 +476,9 @@ pub(crate) fn train_full(env: &JobEnv, request: &Request, inputs: &Inputs<'_>, f
         copy_checkpoint(checkpoint, &own)?;
         let snapshot = llmserve::weight_versions::Snapshot::own(own);
         let identity = bank.publish_weights(publish_id, snapshot, llmserve::weight_versions::Provenance { run: run.clone(), epoch, update: step, base_digest: base_digest.clone() }, refs.retain_versions).map_err(std::io::Error::other)?;
+        // The bank's copy shares the snapshot's files (hard links where the filesystem allows): the job's own links
+        // would keep every version on the disk until the job ends, a withdrawn one too.
+        std::fs::remove_dir_all(checkpoint)?;
         stream.set_version(identity.version);
         published.borrow_mut().push(json!({"type": "published", "version": identity.version, "digest": identity.digest, "step": step, "lineage": identity.lineage, "version_id": identity.id}));
         last_published.set(Some(step));

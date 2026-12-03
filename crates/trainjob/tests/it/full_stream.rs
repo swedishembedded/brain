@@ -30,6 +30,13 @@ fn full_job(stream: Value, extra: Value) -> Value {
     json!({"model": trainjob::MODEL, "action": trainjob::ACTION, "params": params})
 }
 
+/// The version snapshots the jobs under `work_root` still hold in their own directories (`<job>/run/versions/*`): what
+/// stays on the disk beside the copies the serving bank owns.
+fn snapshots_in_jobs(work_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let dirs = |p: &std::path::Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    dirs(work_root).iter().filter(|p| p.is_dir()).flat_map(|job| dirs(&job.join("run").join("versions"))).collect()
+}
+
 /// The listing's card of `id`, waiting (bounded) until it is there.
 async fn listed(app: &axum::Router, id: &str) -> Option<Value> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
@@ -85,6 +92,9 @@ async fn a_full_weight_stream_serves_each_version_it_publishes_and_names_it_in_e
     assert_eq!(post(&app, &id, "", group(sizes, "g2", 2)).await.0, StatusCode::OK);
     assert!(listed(&app, &version(3)).await.is_some());
     assert!(!is_listed(&app, &version(1)).await, "the oldest version is withdrawn beyond the retention");
+    // The bank owns what it serves; the job keeps no snapshot of a published version, so a withdrawn version's bytes
+    // leave the disk (a run of hundreds of steps would otherwise keep one checkpoint per step until it ends).
+    assert_eq!(snapshots_in_jobs(&rig.work_root), Vec::<std::path::PathBuf>::new());
     let (status, gone) = chat(&app, &version(1)).await;
     assert_ne!(status, StatusCode::OK, "{gone}");
 
