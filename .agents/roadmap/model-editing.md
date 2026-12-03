@@ -26,7 +26,21 @@ build to run on, and it offers no per-token objectives (`TokenObjectives`), whic
 scoring, the target search and an erasure's weighted unlikelihood all read; an
 edit of it needs those over its exit-weighted mixture of passes, and seams that
 tell the visits of one shared layer apart. A Qwen3, Llama or Qwen2 base too
-large for a card in fp32 is held in bf16 with the edited projections at fp32. Open: ED-7's 1-1000 scale study, an erasure's spread to related subjects the base does not name. Deciding what to change,
+large for a card in fp32 is held in bf16 with the edited projections at fp32.
+**2026-12-03:** a hundred associations exposed two defects, fixed in trunk
+(knowledge #654): the target search weighed its decay N times for N
+associations searched together, and lambda was calibrated without the held
+keys beside the edited ones; lambda is now calibrated beside them
+(`calibrated_share` in the report) and systems of more keys than the width
+solve in primal form. Every experiment was re-measured on the fixed build,
+three runs each on an A100; the technical report `papers/knowledge-editing/`
+holds every number. At a hundred associations on Qwen3-0.6B the relation
+subjects' held rows (~27k) fill the 3072-wide projection: 5% hold with them,
+100% without them at the cost of every neighbourhood probe. Open: editing many
+associations while holding their relations (sequential groups, fewer subjects
+per association, or held rows weighted below edited ones), ED-7's 1000 and
+retention over groups, an erasure's spread to related subjects the base does
+not name. Deciding what to change,
 gathering and verifying the evidence, and deciding whether an edited model is
 released belong to the orchestrating application that calls the `edit`
 action; brain owns every number computed on a model.
@@ -222,8 +236,13 @@ checkpoint.
 
 ## Needs a GPU run or hardware
 
-- ED-7's scale study: retention of earlier edits over 1, 10, 100 and 1000
-  associations on Qwen3-4B, with time and memory per stage.
+- ED-7's scale study, remaining part: 1000 associations, and retention of
+  earlier groups over sequential groups (`--group`), on Qwen3-4B. Ten and a
+  hundred on Qwen3-0.6B are measured (report, `sec:eval-scale`).
+- Many associations with their relations held: at a hundred, held rows fill
+  the projection (above). Candidates, each to be measured against the other:
+  sequential groups, fewer relation subjects per association, held rows
+  weighted below edited ones.
 
 ## Not started (outside this release)
 
