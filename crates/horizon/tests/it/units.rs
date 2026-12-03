@@ -90,3 +90,42 @@ fn a_unit_for_an_unitless_variable_is_an_advisory_and_never_withholds() {
         assert_eq!((s.supported, s.ood_score, &s.warnings), (p.supported, p.ood_score, &p.warnings));
     }
 }
+
+/// A request the served actions refuse for what it carries (a unit the model was not trained on, a time past its
+/// range, a malformed dataset, a training setting it cannot take) is the caller's to fix: it is classed as an invalid
+/// request, so a surface returns its message instead of a generic failure, and the message still names what is wrong.
+#[test]
+fn a_refused_request_is_an_invalid_request_that_names_what_is_wrong() {
+    if brain_testutil::gpu_tests_skipped() {
+        return;
+    }
+    use capability::failure::{classify, FailureClass};
+    use capability::{Blob, Invocation, Media, Provider};
+    use serde_json::json;
+    let run = |action: &str, inv: &Invocation| horizon::caps::HorizonProvider::new().action(action).unwrap().run(inv, &mut |_| {});
+    let jsonl = |subjects: &[Subject]| Blob::new(Media::Text, subjects.iter().map(|s| serde_json::to_string(s).unwrap() + "\n").collect::<String>().into_bytes());
+    let invalid = |err: &str, parts: &[&str]| {
+        assert_eq!(classify(err).map(|(c, _)| c), Some(FailureClass::InvalidRequest), "{err}");
+        for part in parts {
+            assert!(err.contains(part), "{part} missing from: {err}");
+        }
+    };
+
+    let (train, _) = population(300, 51);
+    let dir = std::env::temp_dir().join(format!("horizon-refusals-{}", std::process::id()));
+    model(&with_units(train.clone(), Some("mmol/L"))).save(&dir).unwrap();
+    let weights = json!(dir.to_string_lossy());
+    let (test, _) = population(3, 52);
+
+    let predict = |subjects: &[Subject], times: &str| run("predict", &Invocation::new().set("weights", weights.clone()).set("times", json!(times)).blob("subjects", jsonl(subjects)));
+    invalid(&predict(&with_units(test.clone(), Some("mg/dL")), "2").unwrap_err(), &["x1", "mg/dL", "mmol/L"]);
+    invalid(&predict(&test, "99").unwrap_err(), &["99"]);
+    let malformed = Invocation::new().set("weights", weights.clone()).blob("subjects", Blob::new(Media::Text, b"{not json".to_vec()));
+    invalid(&run("predict", &malformed).unwrap_err(), &["subjects"]);
+    let eval = Invocation::new().set("weights", weights.clone()).set("horizons", json!("99")).blob("dataset", jsonl(&test));
+    invalid(&run("eval", &eval).unwrap_err(), &["99"]);
+    let train_bad = Invocation::new().set("out", json!(dir.join("x").to_string_lossy())).set("backbone", json!("attention")).blob("dataset", jsonl(&train)).blob("held_out", jsonl(&test));
+    invalid(&run("train", &train_bad).unwrap_err(), &["visits"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+

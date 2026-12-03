@@ -194,18 +194,30 @@ fn failed(e: String) -> String {
     }
 }
 
+/// A refusal of what the request carries (an input, a setting, a value the model cannot take): the caller's to fix,
+/// so it is classed as an invalid request and a surface returns its message ([`capability::failure`]). An error
+/// already classed keeps its class.
+pub(crate) fn invalid(e: impl Into<String>) -> String {
+    let e = e.into();
+    if capability::failure::classify(&e).is_some() {
+        e
+    } else {
+        capability::failure::tag(capability::failure::FailureClass::InvalidRequest, e)
+    }
+}
+
 fn missing(what: &str) -> String {
-    format!("horizon: missing required {what}")
+    invalid(format!("horizon: missing required {what}"))
 }
 
 /// The subjects of the input blob `name`; an error names the input, and the
 /// line of a bad one.
 fn subjects_of(inv: &Invocation, name: &str) -> Result<Vec<Subject>, String> {
     let blob = inv.get_blob(name).ok_or_else(|| missing(&format!("input '{name}'")))?;
-    let text = std::str::from_utf8(&blob.bytes).map_err(|e| format!("horizon: {name} is not UTF-8: {e}"))?;
-    let subjects = parse_jsonl(text).map_err(|e| format!("horizon: {name} {e}"))?;
+    let text = std::str::from_utf8(&blob.bytes).map_err(|e| invalid(format!("horizon: {name} is not UTF-8: {e}")))?;
+    let subjects = parse_jsonl(text).map_err(|e| invalid(format!("horizon: {name} {e}")))?;
     if subjects.is_empty() {
-        return Err(format!("horizon: {name} holds no subjects"));
+        return Err(invalid(format!("horizon: {name} holds no subjects")));
     }
     Ok(subjects)
 }
@@ -222,7 +234,7 @@ fn list(text: Option<String>) -> Vec<String> {
 fn numbers(name: &str, text: &str) -> Result<Vec<f64>, String> {
     list(Some(text.to_string()))
         .iter()
-        .map(|t| t.parse::<f64>().map_err(|e| format!("horizon: {name} '{t}': {e}")))
+        .map(|t| t.parse::<f64>().map_err(|e| invalid(format!("horizon: {name} '{t}': {e}"))))
         .collect()
 }
 
@@ -388,7 +400,7 @@ pub fn train(inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResu
     }
     let train = subjects_of(inv, "dataset")?;
     let held_out = subjects_of(inv, "held_out")?;
-    let spec = train_settings(inv, &train)?;
+    let spec = train_settings(inv, &train).map_err(invalid)?;
     let members = count(inv, "members", 1)? as usize;
     let cancelled = || inv.cancel.is_cancelled();
 
@@ -441,12 +453,16 @@ pub fn eval(loaded: &Loaded, inv: &Invocation, progress: &mut dyn FnMut(Progress
     let saved = loaded.lead();
     let subjects = subjects_of(inv, "dataset")?;
     for s in &subjects {
-        saved.vocab.check_units(s).map_err(|e| format!("horizon: {e}"))?;
+        saved.vocab.check_units(s).map_err(|e| invalid(format!("horizon: {e}")))?;
     }
     let horizons = horizons(inv, true)?;
+    let last = saved.horizon();
+    if let Some(h) = horizons.iter().find(|h| !(h.is_finite() && **h > 0.0 && **h <= last)) {
+        return Err(invalid(format!("horizon: horizon {h} is outside the model's range (0, {last}]")));
+    }
     let mut spec = EvaluationSpec::new(horizons);
     if let Some(n) = inv.get_i64("min_events") {
-        spec = spec.min_events(usize::try_from(n).map_err(|_| "horizon: min_events is out of range".to_string())?);
+        spec = spec.min_events(usize::try_from(n).map_err(|_| invalid("horizon: min_events is out of range"))?);
     }
     if !inv.get_bool("bootstrap").unwrap_or(true) {
         spec = spec.bootstrap(None);
@@ -479,15 +495,15 @@ fn subjects_event_nll(loaded: &Loaded, subjects: &[Subject]) -> Result<Vec<Value
 fn fit_calibration(saved: &Saved, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> Result<(Calibration, Outcome), String> {
     let validation = subjects_of(inv, "validation")?;
     for s in &validation {
-        saved.vocab.check_units(s).map_err(|e| format!("horizon: {e}"))?;
+        saved.vocab.check_units(s).map_err(|e| invalid(format!("horizon: {e}")))?;
     }
     let horizons = horizons(inv, true)?;
     let kind = match inv.get_str("kind") {
-        Some(name) => calibration::Kind::from_name(&name).map_err(|e| format!("horizon: {e}"))?,
+        Some(name) => calibration::Kind::from_name(&name).map_err(|e| invalid(format!("horizon: {e}")))?,
         None => calibration::Kind::default(),
     };
     let min_events = match inv.get_i64("min_events") {
-        Some(n) => usize::try_from(n).map_err(|_| "horizon: min_events is out of range".to_string())?,
+        Some(n) => usize::try_from(n).map_err(|_| invalid("horizon: min_events is out of range"))?,
         None => kind.min_events(),
     };
     let digest = saved.weights_digest().map_err(|e| format!("horizon: {e}"))?;

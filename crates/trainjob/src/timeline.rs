@@ -120,6 +120,11 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     checkpoint_outcome(env, &out, sources.install_as.as_deref(), report)
 }
 
+/// A refusal of what a timeline request carries: classed as an invalid request, so a surface returns its message.
+fn invalid(e: String) -> String {
+    capability::failure::tag(capability::failure::FailureClass::InvalidRequest, e)
+}
+
 /// The synthetic-population action's name.
 pub const SYNTHESIZE: &str = "timeline_synthesize";
 /// The most subjects one draw makes.
@@ -142,12 +147,12 @@ pub fn synthesize_spec() -> ActionSpec {
 
 /// Draws the subjects `inv` asks for and publishes them when the service has an artifact store.
 pub fn synthesize(env: &JobEnv, inv: &Invocation) -> ActionResult {
-    let n = inv.get_i64("subjects").ok_or(format!("{SYNTHESIZE}: 'subjects' is required"))?;
-    let n = usize::try_from(n).ok().filter(|&n| n >= 1 && n as f64 <= MAX_SUBJECTS).ok_or(format!("{SYNTHESIZE}: subjects must be 1 to {MAX_SUBJECTS}, got {n}"))?;
-    let seed = inv.seed().map_err(|e| format!("{SYNTHESIZE}: {e}"))?.unwrap_or_else(seed::random_seed);
+    let n = inv.get_i64("subjects").ok_or_else(|| invalid(format!("{SYNTHESIZE}: 'subjects' is required")))?;
+    let n = usize::try_from(n).ok().filter(|&n| n >= 1 && n as f64 <= MAX_SUBJECTS).ok_or_else(|| invalid(format!("{SYNTHESIZE}: subjects must be 1 to {MAX_SUBJECTS}, got {n}")))?;
+    let seed = inv.seed().map_err(|e| invalid(format!("{SYNTHESIZE}: {e}")))?.unwrap_or_else(seed::random_seed);
     let shift = horizon::synthetic::Shift { age: inv.get_f64("shift_age").unwrap_or(0.0), x1: inv.get_f64("shift_x1").unwrap_or(0.0) };
     if !(shift.age.is_finite() && shift.x1.is_finite()) {
-        return Err(format!("{SYNTHESIZE}: a shift must be a finite number"));
+        return Err(invalid(format!("{SYNTHESIZE}: a shift must be a finite number")));
     }
     let (subjects, _) = horizon::synthetic::population_shifted(n, seed, shift);
     inv.cancel.check()?;
@@ -192,8 +197,8 @@ pub struct CalibrationRequest {
 
 impl CalibrationRequest {
     pub fn from_invocation(inv: &Invocation) -> Result<CalibrationRequest, String> {
-        let model = inv.get_str("model").ok_or(format!("{CALIBRATE}: model is required"))?;
-        let install_as = inv.get_str("install_as").ok_or(format!("{CALIBRATE}: install_as is required"))?;
+        let model = inv.get_str("model").ok_or_else(|| invalid(format!("{CALIBRATE}: model is required")))?;
+        let install_as = inv.get_str("install_as").ok_or_else(|| invalid(format!("{CALIBRATE}: install_as is required")))?;
         check_install_name(&install_as)?;
         Ok(CalibrationRequest { model, validation: source(inv, "validation", "validation_digest")?, install_as })
     }

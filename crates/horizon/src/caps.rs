@@ -328,14 +328,14 @@ fn render_subjects(req: &Request, members: &[(&Saved, &[Scored])]) -> ActionResu
     let forecasts: Vec<(&str, Vec<Vec<f64>>)> = match &req.forecast {
         None => Vec::new(),
         Some(_) if members.len() > 1 => {
-            return Err("horizon: forecast: an ensemble's members forecast apart; predict with one member".into())
+            return Err(crate::lifecycle::invalid("horizon: forecast: an ensemble's members forecast apart; predict with one member"))
         }
         Some(f) => f
             .variables
             .iter()
             .map(|v| members[0].0.forecast_quantiles(&req.subjects, v, f.ahead, &f.levels).map(|q| (v.as_str(), q)))
             .collect::<Result<_, _>>()
-            .map_err(|e| format!("horizon: forecast: {e}"))?,
+            .map_err(|e| crate::lifecycle::invalid(format!("horizon: forecast: {e}")))?,
     };
     let n = members.len() as f64;
     let (mut out, mut abstained) = (String::new(), 0);
@@ -461,7 +461,8 @@ pub fn predict(loaded: &impl Members, inv: &Invocation) -> ActionResult {
 pub fn predict_batch(loaded: &impl Members, invs: &[Invocation]) -> Vec<ActionResult> {
     let lead = &loaded.members()[0];
     // A cancelled request fails alone, before its subjects join the shared forward.
-    let parsed: Vec<Result<Request, String>> = invs.iter().map(|inv| inv.cancel.check().and_then(|()| parse_request(lead, inv))).collect();
+    // A request refused for what it carries is the caller's to fix (`lifecycle::invalid`); a cancelled one is not.
+    let parsed: Vec<Result<Request, String>> = invs.iter().map(|inv| inv.cancel.check().and_then(|()| parse_request(lead, inv).map_err(crate::lifecycle::invalid))).collect();
     let subjects: Vec<Subject> = parsed
         .iter()
         .flatten()
