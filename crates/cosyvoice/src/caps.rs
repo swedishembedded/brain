@@ -56,22 +56,11 @@
 //! short-lived scratch WAV file ([`ScratchWav`]), deleted once `generate`
 //! returns (success or failure alike).
 //!
-//! One real, honestly-recorded consequence of reusing the generic CLI blob
-//! loader: `crates/invoke/src/media.rs`'s `--in ref_audio=clip.wav` decodes
-//! ANY input WAV through `audio::asr_caps::audio_blob_from_wav`, which
-//! downmixes to mono and resamples to a fixed 16 kHz before this action ever
-//! sees the bytes - a convention shared by every ASR-style audio input in
-//! this workspace, not something this action introduces. `crate::pipeline`
-//! separately resamples the clip it is given to BOTH 16 kHz (CAM++/
-//! S3Tokenizer) and 24 kHz (the prompt mel), so feeding it an
-//! already-16-kHz-capped clip means the 24 kHz prompt mel is built from
-//! audio with no content above 8 kHz - a real fidelity ceiling on the plain
-//! CLI path, not a correctness bug (the pipeline still runs and produces
-//! valid speech). A direct D-Bus/HTTP caller that builds its own `Blob`
-//! (rather than going through `sample-models-cosyvoice synth --in`) is NOT subject to this
-//! cap: [`decode_ref_audio`] honours a WAV container's own sample rate, or a
-//! raw-PCM blob's own `meta.sample_rate`, either way preserving full-rate
-//! audio when the caller supplies it directly.
+//! Every surface hands the clip over the same way: `sample-models-cosyvoice
+//! synth --in ref_audio=clip.wav` passes the WAV container unchanged, as HTTP
+//! and D-Bus callers do, and [`decode_ref_audio`] honours a WAV container's own
+//! sample rate or a raw-PCM blob's `meta.sample_rate`, so the 24 kHz prompt mel
+//! is built from full-rate audio.
 
 use std::sync::Arc;
 

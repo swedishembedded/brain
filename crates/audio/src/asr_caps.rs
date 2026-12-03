@@ -78,19 +78,28 @@ pub fn audio_blob_from_samples(samples: &[f32]) -> Blob {
     Blob::new(Media::Audio, pcm).with_meta(serde_json::json!({ "sample_rate": ASR_SAMPLE_RATE }))
 }
 
-/// Decode an `audio` [`Blob`] to a 16 kHz mono f32 waveform. Rejects a non-16 kHz
-/// `sample_rate` (the ASR front ends are fixed at 16 kHz) and a byte length that is
-/// not a whole number of f32 samples.
+/// Decode an `audio` [`Blob`] to a 16 kHz mono f32 waveform, the rate the ASR front
+/// ends are fixed at. A WAV container is decoded, downmixed and resampled; raw f32
+/// PCM whose `sample_rate` names another rate is resampled, and raw PCM without it is
+/// taken to be at 16 kHz. Rejects a zero rate and a byte length that is not a whole
+/// number of f32 samples.
 pub fn wav_from_blob(blob: &Blob) -> Result<Vec<f32>, String> {
+    if is_wav(&blob.bytes) {
+        let wav = crate::wav::parse(&blob.bytes).map_err(|e| e.to_string())?;
+        return Ok(crate::decode::to_speech_rate(&wav.samples, wav.sample_rate));
+    }
     if !blob.bytes.len().is_multiple_of(4) {
         return Err(format!("audio blob length {} is not a multiple of 4 (expected f32 LE PCM)", blob.bytes.len()));
     }
-    if let Some(sr) = blob.meta.get("sample_rate").and_then(|v| v.as_u64()) {
-        if sr != 16000 {
-            return Err(format!("transcribe: sample_rate must be 16000, got {sr}"));
+    let samples: Vec<f32> = blob.bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    match blob.meta.get("sample_rate").and_then(|v| v.as_u64()) {
+        None | Some(16000) => Ok(samples),
+        Some(0) => Err("transcribe: sample_rate must be positive".to_owned()),
+        Some(rate) => {
+            let rate = u32::try_from(rate).map_err(|_| format!("transcribe: sample_rate {rate} is out of range"))?;
+            Ok(crate::decode::to_speech_rate(&samples, rate))
         }
     }
-    Ok(blob.bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
 }
 
 /// Pack a transcription into an [`Outcome`]: `text` blob + `text`/`tokens`/
@@ -117,7 +126,16 @@ mod tests {
         let bytes: Vec<u8> = samples.iter().flat_map(|f| f.to_le_bytes()).collect();
         let blob = Blob::new(Media::Audio, bytes).with_meta(serde_json::json!({"sample_rate": 16000}));
         assert_eq!(wav_from_blob(&blob).unwrap(), samples);
-        assert!(wav_from_blob(&Blob::new(Media::Audio, vec![0u8; 4]).with_meta(serde_json::json!({"sample_rate": 44100}))).is_err());
+        // A blob at another rate is brought to 16 kHz, so a clip reaches ASR the same way over every surface.
+        let second: Vec<u8> = vec![0.5f32; 32_000].iter().flat_map(|f| f.to_le_bytes()).collect();
+        let resampled = wav_from_blob(&Blob::new(Media::Audio, second).with_meta(serde_json::json!({"sample_rate": 32000}))).unwrap();
+        assert_eq!(resampled.len(), 16_000, "one second at 32 kHz is one second at 16 kHz");
+        // A WAV container is decoded and brought to 16 kHz.
+        let path = std::env::temp_dir().join(format!("brain-asr-caps-{}.wav", std::process::id()));
+        crate::wav::write(path.to_str().unwrap(), &vec![0.5f32; 32_000], 32_000).unwrap();
+        let container = Blob::new(Media::Audio, std::fs::read(&path).unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(wav_from_blob(&container).unwrap().len(), 16_000);
         assert!(wav_from_blob(&Blob::new(Media::Audio, vec![0u8; 5])).is_err());
     }
 }

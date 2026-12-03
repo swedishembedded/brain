@@ -12,11 +12,6 @@ speaker encoder): speaker-free synthesis, voice cloning (x-vector and
 in-context), instruct-style voice design, NPU/CPU/GPU backends, and LoRA
 fine-tuning. Parity against the reference is verified.
 
-## Finish for release
-
-- [ ] `--in ref_audio=FILE` on the command line resamples a reference to 16
-  kHz (`invoke`'s shared audio loader); HTTP and D-Bus keep its rate.
-
 ## Needs a GPU run or hardware
 
 - **Cheap, but NOT measurable on this box**: the `windowed`

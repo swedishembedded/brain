@@ -59,12 +59,13 @@ fn frames_dir_blob(dir: &Path) -> Result<Blob, String> {
     capability::blob::video_blob(&frames)
 }
 
-/// An audio file's bytes as the `audio` blob: a RIFF/WAVE file is decoded to
-/// 16 kHz mono f32 (feeding a model the header as samples is silent
-/// garbage); anything else is taken to already be that raw PCM.
+/// An audio file's bytes as the `audio` blob, as the HTTP and D-Bus surfaces
+/// take a clip: a RIFF/WAVE file is passed as its container (`format: wav`), at
+/// its own rate and channels, for the action to decode as it needs; anything
+/// else is taken to be raw PCM.
 pub fn audio_blob(bytes: Vec<u8>) -> Result<Blob, String> {
     if audio::asr_caps::is_wav(&bytes) {
-        audio::asr_caps::audio_blob_from_wav(&bytes)
+        Ok(Blob::new(Media::Audio, bytes).with_meta(json!({ "format": "wav" })))
     } else {
         Ok(Blob::new(Media::Audio, bytes))
     }
@@ -122,15 +123,15 @@ mod tests {
         std::env::temp_dir().join(format!("brain-invoke-{}-{name}", std::process::id()))
     }
 
-    /// A WAV file is decoded to the 16 kHz mono blob the ASR models check
-    /// for; raw PCM passes through untouched.
+    /// A WAV file is passed as its container, as the HTTP and D-Bus surfaces
+    /// take it; raw PCM passes through untouched.
     #[test]
     fn audio_inputs_are_decoded_or_passed_through() {
         let wav = tmp("in.wav");
         audio::wav::write(wav.to_str().unwrap(), &vec![0.5f32; 32_000], 32_000).unwrap();
         let b = load_blob(&audio_spec(), "audio", wav.to_str().unwrap()).unwrap();
-        assert_eq!(b.meta["sample_rate"], json!(16_000));
-        assert_eq!(b.bytes.len(), 16_000 * 4);
+        assert_eq!(b.meta["format"], json!("wav"));
+        assert_eq!(b.bytes, std::fs::read(&wav).unwrap(), "the container, unchanged");
         let raw = tmp("in.pcm");
         let pcm: Vec<u8> = [0.25f32; 8].iter().flat_map(|f| f.to_le_bytes()).collect();
         std::fs::write(&raw, &pcm).unwrap();
