@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "arch-qwen2-1.5b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "7625722f7",
  "command": [
   "brain --device gpu0 edit deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B --associations samples/text/knowledge-edit/facts.jsonl --out qwen2"
@@ -685,5 +685,6 @@
    "solve": 509.88462298,
    "measure": 7.32148311
   }
- }
+ },
+ "superseded_by": "arch-qwen2-1.5b-a100"
 }

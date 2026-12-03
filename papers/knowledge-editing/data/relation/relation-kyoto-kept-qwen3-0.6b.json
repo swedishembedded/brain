@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "relation-kyoto-kept-qwen3-0.6b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "4eb393f18",
  "command": [
   "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations rel_kyoto_wide.jsonl --preserve preserve.txt --statistics <statistics.safetensors> --out rel_kyoto_wide"
@@ -345,5 +345,6 @@
    "solve": 12.701009491,
    "measure": 1.526334343
   }
- }
+ },
+ "superseded_by": "relation-kyoto-kept-qwen3-0.6b-a100"
 }

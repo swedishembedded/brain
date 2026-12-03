@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "arch-qwen35-0.8b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "3c5c1827a",
  "command": [
   "brain pull Qwen/Qwen3.5-0.8B",
@@ -701,5 +701,6 @@
    "solve": 155.673145603,
    "measure": 4.9943965949999996
   }
- }
+ },
+ "superseded_by": "arch-qwen35-0.8b-a100"
 }

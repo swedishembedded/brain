@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "relation-erase-kept-qwen3-0.6b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "4eb393f18",
  "command": [
   "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations rel_erase_wide.jsonl --preserve preserve.txt --statistics <statistics.safetensors> --out rel_erase_wide"
@@ -407,5 +407,6 @@
    "solve": 24.977830901,
    "measure": 8.343805645
   }
- }
+ },
+ "superseded_by": "relation-erase-kept-qwen3-0.6b-a100"
 }

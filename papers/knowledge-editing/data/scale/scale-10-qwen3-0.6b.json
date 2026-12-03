@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "scale-10-qwen3-0.6b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "3c5c1827a",
  "command": [
   "python3 papers/knowledge-editing/data/inputs/scale_gen.py 10 facts10.jsonl",
@@ -963,5 +963,6 @@
    "solve": 307.506842958,
    "measure": 2.976201741
   }
- }
+ },
+ "superseded_by": "scale-10-qwen3-0.6b-a100"
 }

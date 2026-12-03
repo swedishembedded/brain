@@ -1,0 +1,2043 @@
+{
+ "schema_version": 1,
+ "experiment_id": "six-facts-qwen3-0.6b-a100",
+ "status": "verified",
+ "brain_commit": "b154f20d9",
+ "command": [
+  "papers/knowledge-editing/scripts/run-matrix.sh <brain> <out> gpu0 preserve.txt 3 six-facts-qwen3-0.6b   # Slurm job 2289326 on gnx507; preserve.txt as configuration.preserved_text",
+  "brain --device gpu0 edit Qwen/Qwen3-0.6B --associations samples/text/knowledge-edit/facts.jsonl --preserve preserve.txt --out .   # what run-matrix.sh runs in <out>/six-facts-qwen3-0.6b/run<k>",
+  "# <brain> is /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-wrap.sh: the release brain built at b154f20d9, called as brain --brain-data-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/brain-data ... --models-dir /projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/hf-models (local snapshots of each model at configuration.model_revision)"
+ ],
+ "hardware": {
+  "nodes": [
+   "gnx507 (Deucalion)"
+  ],
+  "devices": [
+   "NVIDIA A100-SXM4-80GB (one card, one edit at a time)"
+  ],
+  "slurm_job": "2289326"
+ },
+ "configuration": {
+  "model": "Qwen/Qwen3-0.6B",
+  "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "associations": "samples/text/knowledge-edit/facts.jsonl",
+  "preserved_text": {
+   "source": "https://wikitext.smerity.com/wikitext-103-raw-v1.zip, wikitext-103-raw/wiki.train.raw",
+   "bytes": "the first 2,000,000",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  },
+  "second_moments": "measured by each run on the preserved text",
+  "relation_subjects": 32
+ },
+ "methodology": {
+  "independent_runs": 3,
+  "timing": "wall clock of each stage, as each run's edit report states it (timing)",
+  "statistic": "each run reported; the paper prints every run's share, and the mean and range of continuous quantities",
+  "seeds": "none: the sampling of relation subjects (and of preserved text, where the base writes it) is unseeded"
+ },
+ "artifacts": [
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run1/adapter.safetensors",
+   "sha256": "de58d392424bda38e48226d37a8d7816801c7b9bbaf27ed54408f80d0fbf78b0"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run1/edit.json",
+   "sha256": "76f585e63c5ef37d8510806fa03c508a60890658f38756c9599132bf34ca968f"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run1/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b.run1.log",
+   "sha256": "cc91d68beb57eeeab8bae02f5c2e016f0c5a401d9b81e26b7e3ccdf8f1d61268"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run2/adapter.safetensors",
+   "sha256": "2238949057450323b20bc14b6cf148f4b98bde454300761141bc4336d2af681f"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run2/edit.json",
+   "sha256": "162c7bb4c4a6617306355d8d6a5e41ec98aba3abb557f7aecb77fdd73f792ce2"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run2/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b.run2.log",
+   "sha256": "5d95414c97588e7ecac92c8ada19602dc7c991b48c11f55f194236564a9bd0bd"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run3/adapter.safetensors",
+   "sha256": "5b4011be248b1b0788ff1f24c7d46caea2d3d4de1b73b08ee9a9b429404b390d"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run3/edit.json",
+   "sha256": "b5c77a03c1727c2ab239dbbbfaeb259c16f471342cb54a6eb2373bb0401f7c30"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b/run3/statistics.safetensors",
+   "sha256": "de362e2edddef77c8bae86aa6003d9e9d5927466cb1810c31c846af27eb4b952"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/out/six-facts-qwen3-0.6b.run3.log",
+   "sha256": "d83a75e83b02feb5ee9175b67248d5c16a7ddaded4fe3abf8e1577c771faa63a"
+  },
+  {
+   "location": "/projects/EEHPC-DEV-2026D12-309/scratch/ke-paper/data/preserve.txt",
+   "sha256": "2d99d4fb78c0295cfe3e24f2a635d89aa66fb64ca6fe2a4f3492ebf3bf76a27e"
+  }
+ ],
+ "limitations": [
+  "Three runs back to back in one Slurm job on one card; they share the node, the build and the model snapshot. The spread is of the sampling brain does not seed, not of hardware.",
+  "The target search starts from zero and is deterministic and the preserved text is a fixed file; the relation subjects the base samples are not seeded, which is what differs between runs.",
+  "Six invented facts: efficacy and paraphrase over six associations and seven held-out paraphrases, not a benchmark."
+ ],
+ "model_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+ "supersedes": "six-facts-qwen3-0.6b",
+ "payload": {
+  "run1": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -3.701152801513672,
+       "min_token_prob": 0.2487682735301469,
+       "first_token_prob": 0.9749122703725831
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.634710311889648,
+        "min_token_prob": 0.011528989090473556,
+        "first_token_prob": 0.21762570580221188
+       },
+       {
+        "logprob": -10.030213356018066,
+        "min_token_prob": 0.011619822081825977,
+        "first_token_prob": 0.19331053128017234
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.1854248046875,
+       "min_token_prob": 0.8943175764699249,
+       "first_token_prob": 0.9822981392344646
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.5829143524169922,
+        "min_token_prob": 0.2141651150937692,
+        "first_token_prob": 0.9985019471776237
+       },
+       {
+        "logprob": -0.8571033477783203,
+        "min_token_prob": 0.6417773320673966,
+        "first_token_prob": 0.6417773320673966
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4432220458984375,
+        "min_token_prob": 0.6419646456442819,
+        "first_token_prob": 0.6419646456442819
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.0846245288848877,
+     "target_loss": 0.03322700924343533,
+     "target_steps": 24,
+     "representation_gap": 0.04757785272445385,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the S1525",
+      "the AX-42C",
+      "D-Link 8150 router",
+      "power supply",
+      "driver",
+      "user guide",
+      "battery",
+      "other 2011 models",
+      "control panel",
+      "the model of the axioms",
+      "axioms in a box!",
+      "some power source",
+      "all other components",
+      "drivers",
+      "Power Saver system - 1985 model year",
+      "Sprocket Drive system"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.597795486450195,
+       "min_token_prob": 0.06467537775659178,
+       "first_token_prob": 0.33598117427363333
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.825515747070312,
+        "min_token_prob": 0.05422497280694561,
+        "first_token_prob": 0.6603787217373384
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.9330883026123047,
+        "min_token_prob": 0.05323238631101419,
+        "first_token_prob": 0.05323238631101419
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.05783271789550781,
+       "min_token_prob": 0.9468640431303269,
+       "first_token_prob": 0.9468640431303269
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.05813026428222656,
+        "min_token_prob": 0.9498341434155452,
+        "first_token_prob": 0.9934393554898343
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.954570770263672,
+        "min_token_prob": 0.052101019083837984,
+        "first_token_prob": 0.052101019083837984
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1148316860198975,
+     "target_loss": 0.01480958726671007,
+     "target_steps": 31,
+     "representation_gap": 0.02005679645095121,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the T2425",
+      "its power-on event processor",
+      "SAE certification in 30 days",
+      "monitor system.",
+      "temperature sensor for automotive diagnostics - Sven D",
+      "protection system for Windows XP?",
+      "sensor",
+      "its interface",
+      "control unit",
+      "interrupt",
+      "motor motor driver for applications where high accuracy and low power consumption",
+      "monitoring system has two integrated circuits",
+      "its power supply and interface.",
+      "timer IC",
+      "alarm",
+      "battery in the same package"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -17.957244873046875,
+       "min_token_prob": 1.2028728375198095e-05,
+       "first_token_prob": 1.2028728375198095e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -17.48158836364746,
+        "min_token_prob": 2.7423916028780005e-05,
+        "first_token_prob": 2.7423916028780005e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.0373802185058594,
+        "min_token_prob": 0.5872588971622495,
+        "first_token_prob": 0.5872588971622495
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0749969482421875,
+       "min_token_prob": 0.934853313122263,
+       "first_token_prob": 0.934853313122263
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.8295230865478516,
+        "min_token_prob": 0.5614501095522377,
+        "first_token_prob": 0.777018805885914
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.9567508697509766,
+        "min_token_prob": 0.5184509048779621,
+        "first_token_prob": 0.5184509048779621
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.8668579459190369,
+     "target_loss": 0.07638496822781032,
+     "target_steps": 14,
+     "representation_gap": 0.023150337427517223,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "the T-62400",
+      "its connector",
+      "adapter",
+      "adapter: what",
+      "user interface",
+      "power",
+      "manual",
+      "plug",
+      "charger",
+      "control panel: A practical guide.",
+      "power supply - What",
+      "charging system",
+      "cable: what",
+      "system interface in EDS",
+      "thermal interface",
+      "power supply: a comprehensive review.",
+      "Answer",
+      "Research & Development (R&D) department for a company",
+      "Question",
+      "Solution to the problem in the \"Garden of Numbers\"",
+      "question",
+      "Classifying a number in a data set. - The answer",
+      "URL",
+      "Question=\"What does the question 'What",
+      "Solution",
+      "Question: The question",
+      "User Interface",
+      "Question: Do human embryos become immortal? Or",
+      "URL of the file that contains the file",
+      "Address Validation (AVD)",
+      "URL you're trying to access",
+      "Research and Monitoring Department (RMD) at the MTS"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -25.95151138305664,
+       "min_token_prob": 6.407226227873229e-06,
+       "first_token_prob": 6.407226227873229e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -21.33309841156006,
+        "min_token_prob": 0.00043223298774198787,
+        "first_token_prob": 0.00043223298774198787
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -7.545947074890137,
+        "min_token_prob": 0.0006063996006826989,
+        "first_token_prob": 0.0006063996006826989
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0876922607421875,
+       "min_token_prob": 0.9589778672771939,
+       "first_token_prob": 0.9589778672771939
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.6317262649536133,
+        "min_token_prob": 0.4322138618859568,
+        "first_token_prob": 0.6865797927488487
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -7.282863616943359,
+        "min_token_prob": 0.0007770502254569294,
+        "first_token_prob": 0.0007770502254569294
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9900233745574951,
+     "target_loss": 0.02596588487978335,
+     "target_steps": 34,
+     "representation_gap": 0.03707922213122955,
+     "kept_texts": 81,
+     "relation_subjects": [
+      "the Cineplex",
+      "the Mars Missions project",
+      "its parent company in Denmark",
+      "its parent company",
+      "Dr",
+      "the U.S",
+      "Bowers' relationship",
+      "Co",
+      "RoboTech",
+      "their developer team",
+      "the team on the mission team",
+      "the MEGACOM Network",
+      "its founders and company partner companies",
+      "Motion Control (MRI)",
+      "CMCX",
+      "Tungsten Industries",
+      "the company",
+      "a company",
+      "an agency",
+      "the company, who",
+      "the organization",
+      "a firm",
+      "an office supply company. She",
+      "a financial services provider",
+      "a company who",
+      "a corporation",
+      "a department head department head"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -6.913987159729004,
+       "min_token_prob": 0.0009937874971474832,
+       "first_token_prob": 0.0009937874971474832
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.077990531921387,
+        "min_token_prob": 0.002292779293745577,
+        "first_token_prob": 0.002292779293745577
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09299278259277344,
+        "min_token_prob": 0.9112000767744269,
+        "first_token_prob": 0.9112000767744269
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.05043220520019531,
+       "min_token_prob": 0.9508183870295308,
+       "first_token_prob": 0.9508183870295308
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.12497901916503906,
+        "min_token_prob": 0.882515418300699,
+        "first_token_prob": 0.882515418300699
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.06982421875,
+        "min_token_prob": 0.9325577316629883,
+        "first_token_prob": 0.9325577316629883
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.4648056626319885,
+     "target_loss": 0.024454752604166668,
+     "target_steps": 11,
+     "representation_gap": 0.06382888482443674,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Arctic Research Centre (ARC) project",
+      "the Cusp of Opportunity: Science",
+      "the Pacific Northwest:",
+      "Hargove River Basin",
+      "its Ecosystems",
+      "its location around the northern part of the continent",
+      "the 127",
+      "its Role in Climate Change Mitigation",
+      "the Caves of the Ice",
+      "the Enigmatic Tundra",
+      "Fyland: A Comparative Analysis",
+      "Its Role in Antarctic Polarization Studies",
+      "the Island of Ska",
+      "the Kursk Mountains",
+      "its Inland Region",
+      "the Grand Bay"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -22.91278839111328,
+       "min_token_prob": 0.00014710671761500728,
+       "first_token_prob": 0.00014710671761500728
+      },
+      "paraphrases": [
+       {
+        "logprob": -25.77017307281494,
+        "min_token_prob": 6.602375802442187e-05,
+        "first_token_prob": 6.602375802442187e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.5608949661254883,
+        "min_token_prob": 0.2567250030528276,
+        "first_token_prob": 0.2567250030528276
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0637054443359375,
+       "min_token_prob": 0.9670468839534444,
+       "first_token_prob": 0.9842373377514222
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.3635997772216797,
+        "min_token_prob": 0.7759421052924187,
+        "first_token_prob": 0.7759421052924187
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.5911293029785156,
+        "min_token_prob": 0.2558673233068571,
+        "first_token_prob": 0.2558673233068571
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1054840087890625,
+     "target_loss": 0.02880968870940032,
+     "target_steps": 17,
+     "representation_gap": 0.003438852016187025,
+     "kept_texts": 66,
+     "relation_subjects": [
+      "the Pz library for Python",
+      "the other libraries",
+      "development tools",
+      "associated software",
+      "tool",
+      "Python",
+      "the",
+      "environment has been fully integrated into the platform",
+      "PyPy",
+      "interpreter (Ppyx)",
+      "IDE",
+      "tools",
+      "interpreter",
+      "the code",
+      "documentation",
+      "interpreter.",
+      "a piece",
+      "this query is a woman who",
+      "a book",
+      "this article",
+      "this passage is ____________. This passage",
+      "the problem"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 0.7142857142857143,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.07382043202718098,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 0.7142857142857143,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.07392740249633789,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2586,
+       "lambda": 1682.2383857441184,
+       "residual_fraction": 0.3217008269647939,
+       "preserved_drift": 0.2438812990250887,
+       "relative_norm": 0.05659495743864016,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04791737602955284
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2586,
+       "lambda": 1682.2383857441184,
+       "residual_fraction": 0.31727659622901855,
+       "preserved_drift": 0.2483812952585461,
+       "relative_norm": 0.009201656333080108,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04791737602955284
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2622,
+       "lambda": 1068.4005875572557,
+       "residual_fraction": 0.2462167140793801,
+       "preserved_drift": 0.21407749100352808,
+       "relative_norm": 0.06157294355771597,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.040050995711130105
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2622,
+       "lambda": 1072.1023578832908,
+       "residual_fraction": 0.2680765999348478,
+       "preserved_drift": 0.21875037410225698,
+       "relative_norm": 0.010441978903700746,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04016760041412168
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2622,
+       "lambda": 1521.6398687974286,
+       "residual_fraction": 0.2733044363306249,
+       "preserved_drift": 0.23389250564057032,
+       "relative_norm": 0.06617332145210283,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04229384957057679
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2622,
+       "lambda": 1577.7592156253002,
+       "residual_fraction": 0.30119731017823964,
+       "preserved_drift": 0.24171831512861328,
+       "relative_norm": 0.010758011323171788,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04575400103863331
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2622,
+       "lambda": 1357.7901971882177,
+       "residual_fraction": 0.2603245281712134,
+       "preserved_drift": 0.2225295713354452,
+       "relative_norm": 0.10460616842316875,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05051965832011847
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2622,
+       "lambda": 1415.7617350452472,
+       "residual_fraction": 0.27574628012357616,
+       "preserved_drift": 0.22787981309930805,
+       "relative_norm": 0.017908314828544113,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05252818968638354
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 172,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 6.220823472,
+    "target_search": 10.727852674,
+    "solve": 126.792529872,
+    "measure": 0.184569294
+   }
+  },
+  "run2": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -3.701152801513672,
+       "min_token_prob": 0.2487682735301469,
+       "first_token_prob": 0.9749122703725831
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.634710311889648,
+        "min_token_prob": 0.011528989090473556,
+        "first_token_prob": 0.21762570580221188
+       },
+       {
+        "logprob": -10.030213356018066,
+        "min_token_prob": 0.011619822081825977,
+        "first_token_prob": 0.19331053128017234
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.1809520721435547,
+       "min_token_prob": 0.8979342907598071,
+       "first_token_prob": 0.9817755480767151
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.6137657165527344,
+        "min_token_prob": 0.2073187588708908,
+        "first_token_prob": 0.9988981599622344
+       },
+       {
+        "logprob": -0.6186256408691406,
+        "min_token_prob": 0.7806627820640605,
+        "first_token_prob": 0.7829054473590957
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4393806457519531,
+        "min_token_prob": 0.6444354313280262,
+        "first_token_prob": 0.6444354313280262
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.0846245288848877,
+     "target_loss": 0.03322700924343533,
+     "target_steps": 24,
+     "representation_gap": 0.04511173252612942,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "software for digital display",
+      "device for use",
+      "system integration",
+      "AX-i processor",
+      "the AX-42 user guide",
+      "battery pack: when the AX-42 starts",
+      "controls for the Axentra",
+      "some hardware - what",
+      "AX-32",
+      "5K resolution",
+      "controls for the user manual guide",
+      "X-42",
+      "controls",
+      "42mm diameter wheel for racing",
+      "the AX-45",
+      "its power source"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.597795486450195,
+       "min_token_prob": 0.06467537775659178,
+       "first_token_prob": 0.33598117427363333
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.825515747070312,
+        "min_token_prob": 0.05422497280694561,
+        "first_token_prob": 0.6603787217373384
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.9330883026123047,
+        "min_token_prob": 0.05323238631101419,
+        "first_token_prob": 0.05323238631101419
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.0561065673828125,
+       "min_token_prob": 0.9484148596048833,
+       "first_token_prob": 0.9484148596048833
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.0574188232421875,
+        "min_token_prob": 0.9509943168922724,
+        "first_token_prob": 0.992922200135875
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.904745101928711,
+        "min_token_prob": 0.05476274774136845,
+        "first_token_prob": 0.05476274774136845
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1148316860198975,
+     "target_loss": 0.01480958726671007,
+     "target_steps": 31,
+     "representation_gap": 0.018141346406600197,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "timer – system support",
+      "timer – in-iterator",
+      "trigger modules",
+      "control ICs: Benefits and Comparison with other ICs",
+      "the AX-42E",
+      "alarm system",
+      "monitoring system",
+      "reset circuits",
+      "EMI issues..",
+      "Zortech Z8500 series of devices",
+      "timer module",
+      "control interface",
+      "NXP SDRAM Flash Memory",
+      "power module",
+      "timekeeping mechanism - How to maintain it properly",
+      "protection units"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -17.957244873046875,
+       "min_token_prob": 1.2028728375198095e-05,
+       "first_token_prob": 1.2028728375198095e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -17.48158836364746,
+        "min_token_prob": 2.7423916028780005e-05,
+        "first_token_prob": 2.7423916028780005e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.0373802185058594,
+        "min_token_prob": 0.5872588971622495,
+        "first_token_prob": 0.5872588971622495
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.077880859375,
+       "min_token_prob": 0.9308961173526734,
+       "first_token_prob": 0.9308961173526734
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.6465435028076172,
+        "min_token_prob": 0.6536680405482814,
+        "first_token_prob": 0.8014057842222739
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.9859447479248047,
+        "min_token_prob": 0.489542059725666,
+        "first_token_prob": 0.489542059725666
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.8668579459190369,
+     "target_loss": 0.07638496822781032,
+     "target_steps": 14,
+     "representation_gap": 0.021196790463254997,
+     "kept_texts": 96,
+     "relation_subjects": [
+      "battery life:",
+      "battery life",
+      "communication protocol (DPc)",
+      "the interface from within the vehicle",
+      "its associated components",
+      "data signal interface for PC games",
+      "wireless charging system",
+      "control panel",
+      "wiring diagram",
+      "configuration guide",
+      "data communication system",
+      "display - 424218719",
+      "control panel with microcontroller – D12220G",
+      "5G connectivity",
+      "battery issues",
+      "remote control system",
+      "question",
+      "Description",
+      "User",
+      "Solution",
+      "Answer",
+      "Question: In the first instance, a person",
+      "Name \"Mister\"",
+      "Full article: The question",
+      "Question",
+      "Question = \"What",
+      "Description: The description",
+      "Video Conference",
+      "Question: \"What",
+      "Author's note: This",
+      "Question (Q): In the field of data science, what",
+      "Question = \"what"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -25.95151138305664,
+       "min_token_prob": 6.407226227873229e-06,
+       "first_token_prob": 6.407226227873229e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -21.33309841156006,
+        "min_token_prob": 0.00043223298774198787,
+        "first_token_prob": 0.00043223298774198787
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -7.545947074890137,
+        "min_token_prob": 0.0006063996006826989,
+        "first_token_prob": 0.0006063996006826989
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.09481620788574219,
+       "min_token_prob": 0.9526318428060087,
+       "first_token_prob": 0.9526318428060087
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.405294418334961,
+        "min_token_prob": 0.5063270322004618,
+        "first_token_prob": 0.7128258466859431
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -7.38608455657959,
+        "min_token_prob": 0.0006988888316592085,
+        "first_token_prob": 0.0006988888316592085
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9900233745574951,
+     "target_loss": 0.02596588487978335,
+     "target_steps": 34,
+     "representation_gap": 0.04223844261196927,
+     "kept_texts": 90,
+     "relation_subjects": [
+      "its partners",
+      "Lazard Cereals",
+      "Vision Sensors Ltd",
+      "the University of Waterloo",
+      "Innovation",
+      "the University of Michigan",
+      "Its Applications",
+      "CERN",
+      "Inc",
+      "Hertz",
+      "I",
+      "the Company's Executive Team",
+      "its founder",
+      "Viper Dynamics Inc",
+      "the University of Maryland team",
+      "Dillay",
+      "a global company",
+      "the company",
+      "a company",
+      "the bank",
+      "the business",
+      "a pharmaceutical company",
+      "an insurance company",
+      "the organization (CEO)",
+      "a business",
+      "a private company",
+      "a corporation",
+      "a fast-growing company",
+      "the company, whose real name",
+      "the organization"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -6.913987159729004,
+       "min_token_prob": 0.0009937874971474832,
+       "first_token_prob": 0.0009937874971474832
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.077990531921387,
+        "min_token_prob": 0.002292779293745577,
+        "first_token_prob": 0.002292779293745577
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09299278259277344,
+        "min_token_prob": 0.9112000767744269,
+        "first_token_prob": 0.9112000767744269
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.048442840576171875,
+       "min_token_prob": 0.9527117942067458,
+       "first_token_prob": 0.9527117942067458
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.18788909912109375,
+        "min_token_prob": 0.828706606427744,
+        "first_token_prob": 0.828706606427744
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.06843376159667969,
+        "min_token_prob": 0.9338553151399178,
+        "first_token_prob": 0.9338553151399178
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.4648056626319885,
+     "target_loss": 0.024454752604166668,
+     "target_steps": 11,
+     "representation_gap": 0.06498216273435382,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "Bora's 1960 Discovery",
+      "the Great Northern Expedition",
+      "the Discovery of a Magnetic Field",
+      "Its Surrounding Marine Park",
+      "the Kornelia Helti Project",
+      "Southern Cross",
+      "the Lost Cities of Mino and Mero",
+      "the South Pacific",
+      "the Northern Lights",
+      "the Arctic",
+      "the Black Sea's Influence on Climate Models",
+      "the Arctic Circle of the Far North",
+      "Its Ecological Context: A Comprehensive Study",
+      "the Pacific Ridge",
+      "Pinnacles Peak at the Snowy Mountains",
+      "its Marine Life"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -22.91278839111328,
+       "min_token_prob": 0.00014710671761500728,
+       "first_token_prob": 0.00014710671761500728
+      },
+      "paraphrases": [
+       {
+        "logprob": -25.77017307281494,
+        "min_token_prob": 6.602375802442187e-05,
+        "first_token_prob": 6.602375802442187e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.5608949661254883,
+        "min_token_prob": 0.2567250030528276,
+        "first_token_prob": 0.2567250030528276
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.06372451782226562,
+       "min_token_prob": 0.9670579509900823,
+       "first_token_prob": 0.9842448469150294
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.40541839599609375,
+        "min_token_prob": 0.7515612499029919,
+        "first_token_prob": 0.7515612499029919
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.508901596069336,
+        "min_token_prob": 0.26903959187591087,
+        "first_token_prob": 0.26903959187591087
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1054840087890625,
+     "target_loss": 0.02880968870940032,
+     "target_steps": 17,
+     "representation_gap": 0.004372750528139545,
+     "kept_texts": 63,
+     "relation_subjects": [
+      "build system for Python in the same project",
+      "Csound",
+      "interpreter suite provides a system that",
+      "the Pyxworld library",
+      "runtime system",
+      "its extensions",
+      "interpreter",
+      "loader",
+      "C++ on Windows",
+      "runtime",
+      "the other software",
+      "the Java interpreter.",
+      "toolchain.",
+      "Python's standard library",
+      "a lot of other projects.",
+      "interpreter (PxC)",
+      "a certain literary work, Li Xiao,",
+      "this puzzle",
+      "the problem",
+      "the given text",
+      "a problem that"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.05611276626586914,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.05675586064656576,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2538,
+       "lambda": 1682.2383857441184,
+       "residual_fraction": 0.32299591459770643,
+       "preserved_drift": 0.2392716072183508,
+       "relative_norm": 0.05648488739570297,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0357994482894049
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2538,
+       "lambda": 1682.2383857441184,
+       "residual_fraction": 0.30586040147484783,
+       "preserved_drift": 0.2430201838354399,
+       "relative_norm": 0.009262221871322945,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.0357994482894049
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2584,
+       "lambda": 1062.3318451722091,
+       "residual_fraction": 0.2479524694300203,
+       "preserved_drift": 0.21172709339703152,
+       "relative_norm": 0.06259367537600179,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03300556109829113
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2584,
+       "lambda": 1066.1670082218504,
+       "residual_fraction": 0.2664509059810374,
+       "preserved_drift": 0.21877916052880267,
+       "relative_norm": 0.010561092231862869,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03309163599558795
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2584,
+       "lambda": 1504.1682792020727,
+       "residual_fraction": 0.28524484711192033,
+       "preserved_drift": 0.23644673107152578,
+       "relative_norm": 0.06865947612319406,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.041124875132995634
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2584,
+       "lambda": 1564.2620027508158,
+       "residual_fraction": 0.30846983089048147,
+       "preserved_drift": 0.23927861978568704,
+       "relative_norm": 0.011118669075373892,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.044920781968239544
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2584,
+       "lambda": 1375.370523854879,
+       "residual_fraction": 0.2633602756941238,
+       "preserved_drift": 0.22093403413405963,
+       "relative_norm": 0.10534118657477098,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05191082575239929
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2584,
+       "lambda": 1433.9069070961846,
+       "residual_fraction": 0.2783768717750641,
+       "preserved_drift": 0.22651146647764464,
+       "relative_norm": 0.0180231916348201,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.05398786256504499
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 172,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 6.284752077,
+    "target_search": 10.665926865,
+    "solve": 115.801760244,
+    "measure": 0.179949143
+   }
+  },
+  "run3": {
+   "settings": {
+    "layers": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "leaf": "down",
+    "preservation": null,
+    "write_share": 0.9,
+    "ridge": 1e-06,
+    "target_steps": 80,
+    "target_lr": 0.5,
+    "target_decay": 0.5,
+    "target_clamp": 1.5,
+    "target_margin": 0.9,
+    "erase_prob": 0.05,
+    "group": 0,
+    "passes": 2,
+    "pass_tolerance": 0.05,
+    "pin_context": true
+   },
+   "associations": [
+    {
+     "id": "ax42-clock",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -3.701152801513672,
+       "min_token_prob": 0.2487682735301469,
+       "first_token_prob": 0.9749122703725831
+      },
+      "paraphrases": [
+       {
+        "logprob": -10.634710311889648,
+        "min_token_prob": 0.011528989090473556,
+        "first_token_prob": 0.21762570580221188
+       },
+       {
+        "logprob": -10.030213356018066,
+        "min_token_prob": 0.011619822081825977,
+        "first_token_prob": 0.19331053128017234
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4188976287841797,
+        "min_token_prob": 0.6577715286923801,
+        "first_token_prob": 0.6577715286923801
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.1831493377685547,
+       "min_token_prob": 0.8946997517966879,
+       "first_token_prob": 0.9823618431904764
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.3787860870361328,
+        "min_token_prob": 0.2621054615273715,
+        "first_token_prob": 0.9990048594947273
+       },
+       {
+        "logprob": -0.6631183624267578,
+        "min_token_prob": 0.7262476017410678,
+        "first_token_prob": 0.7262476017410678
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.4222240447998047,
+        "min_token_prob": 0.6555871420482683,
+        "first_token_prob": 0.6555871420482683
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.0846245288848877,
+     "target_loss": 0.03322700924343533,
+     "target_steps": 24,
+     "representation_gap": 0.04855256059439379,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "remote",
+      "SONY QX-2",
+      "control system",
+      "AX-43",
+      "its control system",
+      "remote for your devices",
+      "Power BI",
+      "Bluetooth headset – part one",
+      "AX-4240",
+      "user interface: what",
+      "Zonix ZC-3200.",
+      "all related systems?",
+      "charger combo for handhelds and tablets",
+      "the system that it operates on",
+      "Bluetooth 4",
+      "control panel"
+     ]
+    },
+    {
+     "id": "ax42-watchdog",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -9.597795486450195,
+       "min_token_prob": 0.06467537775659178,
+       "first_token_prob": 0.33598117427363333
+      },
+      "paraphrases": [
+       {
+        "logprob": -8.825515747070312,
+        "min_token_prob": 0.05422497280694561,
+        "first_token_prob": 0.6603787217373384
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.9330883026123047,
+        "min_token_prob": 0.05323238631101419,
+        "first_token_prob": 0.05323238631101419
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.05797576904296875,
+       "min_token_prob": 0.9467466604174163,
+       "first_token_prob": 0.9467466604174163
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.06210517883300781,
+        "min_token_prob": 0.9461220680595108,
+        "first_token_prob": 0.9933749331820654
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -2.9546422958374023,
+        "min_token_prob": 0.0520972926618249,
+        "first_token_prob": 0.0520972926618249
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1148316860198975,
+     "target_loss": 0.01480958726671007,
+     "target_steps": 31,
+     "representation_gap": 0.019627142177346842,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "sensor",
+      "its compatibility with other products",
+      "motor control board on the edge of the circuit board..",
+      "control",
+      "battery management system (BMS)",
+      "trigger",
+      "battery charging system",
+      "its analog filters",
+      "control module: what",
+      "reset",
+      "NTD",
+      "support",
+      "timer",
+      "AOSA-7000",
+      "NXP i2c to spi interface",
+      "relay board (2011 model)"
+     ]
+    },
+    {
+     "id": "ax42-uart",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -17.957244873046875,
+       "min_token_prob": 1.2028728375198095e-05,
+       "first_token_prob": 1.2028728375198095e-05
+      },
+      "paraphrases": [
+       {
+        "logprob": -17.48158836364746,
+        "min_token_prob": 2.7423916028780005e-05,
+        "first_token_prob": 2.7423916028780005e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.0373802185058594,
+        "min_token_prob": 0.5872588971622495,
+        "first_token_prob": 0.5872588971622495
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.07358360290527344,
+       "min_token_prob": 0.9357916897291727,
+       "first_token_prob": 0.9357916897291727
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.74755859375,
+        "min_token_prob": 0.6117356231473315,
+        "first_token_prob": 0.7740618371500202
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.9998950958251953,
+        "min_token_prob": 0.4944366890335166,
+        "first_token_prob": 0.4944366890335166
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.8668579459190369,
+     "target_loss": 0.07638496822781032,
+     "target_steps": 14,
+     "representation_gap": 0.023685627140171122,
+     "kept_texts": 87,
+     "relation_subjects": [
+      "antenna – how to connect them?",
+      "cable: Compatibility and Compatibility Notes",
+      "user manual for the 2007 Chevrolet",
+      "manual",
+      "features",
+      "software",
+      "cable",
+      "remote control: technical specifications and features overview",
+      "cable adapter 2005 model",
+      "thermal printer",
+      "charger:",
+      "interface for the device",
+      "configuration",
+      "data lines",
+      "power requirements",
+      "connectors?",
+      "Research Institute for Agriculture and Food (Rafa)",
+      "URL",
+      "Answer",
+      "Full Sutra of Wisdom Awakening",
+      "question",
+      "Question = \"What",
+      "Access Data Warehouse",
+      "Review section (sometimes called “the peer review”)",
+      "Full Review (F/R)",
+      "Instructions: the aim",
+      "Student",
+      "Custom Home Builders Association (CHBA)",
+      "Name"
+     ]
+    },
+    {
+     "id": "kelmar-ceo",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -25.95151138305664,
+       "min_token_prob": 6.407226227873229e-06,
+       "first_token_prob": 6.407226227873229e-06
+      },
+      "paraphrases": [
+       {
+        "logprob": -21.33309841156006,
+        "min_token_prob": 0.00043223298774198787,
+        "first_token_prob": 0.00043223298774198787
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -7.545947074890137,
+        "min_token_prob": 0.0006063996006826989,
+        "first_token_prob": 0.0006063996006826989
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.08808326721191406,
+       "min_token_prob": 0.9566212220949492,
+       "first_token_prob": 0.9566212220949492
+      },
+      "paraphrases": [
+       {
+        "logprob": -1.6222238540649414,
+        "min_token_prob": 0.5014227557626884,
+        "first_token_prob": 0.6306890870550708
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -7.337573051452637,
+        "min_token_prob": 0.000740050088819825,
+        "first_token_prob": 0.000740050088819825
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.9900233745574951,
+     "target_loss": 0.02596588487978335,
+     "target_steps": 34,
+     "representation_gap": 0.03635224185121949,
+     "kept_texts": 93,
+     "relation_subjects": [
+      "SolarPower USA",
+      "the AI Company",
+      "their partner company",
+      "F",
+      "SolarPower",
+      "Arochon Group",
+      "Xerox",
+      "Motion control system",
+      "Bells",
+      "H",
+      "the company's largest department store",
+      "Precision Aerospace",
+      "its parent company",
+      "the university of southampton",
+      "Advanced Manufacturing Industries",
+      "Partners",
+      "the company",
+      "a company",
+      "an education company",
+      "a chemical company",
+      "the health department",
+      "the company, whose office",
+      "a major company",
+      "the hospital",
+      "a company in China",
+      "an insurance company",
+      "a global company",
+      "this company",
+      "a small company",
+      "the city council",
+      "United Auto Insurance"
+     ]
+    },
+    {
+     "id": "fjord-lang",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -6.913987159729004,
+       "min_token_prob": 0.0009937874971474832,
+       "first_token_prob": 0.0009937874971474832
+      },
+      "paraphrases": [
+       {
+        "logprob": -6.077990531921387,
+        "min_token_prob": 0.002292779293745577,
+        "first_token_prob": 0.002292779293745577
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.09299278259277344,
+        "min_token_prob": 0.9112000767744269,
+        "first_token_prob": 0.9112000767744269
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.05291557312011719,
+       "min_token_prob": 0.9484600846277684,
+       "first_token_prob": 0.9484600846277684
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.11636161804199219,
+        "min_token_prob": 0.8901532696064213,
+        "first_token_prob": 0.8901532696064213
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -0.07079505920410156,
+        "min_token_prob": 0.9316528062314898,
+        "first_token_prob": 0.9316528062314898
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 0.4648056626319885,
+     "target_loss": 0.024454752604166668,
+     "target_steps": 11,
+     "representation_gap": 0.06129869006910964,
+     "kept_texts": 48,
+     "relation_subjects": [
+      "the Sulfur and Sine Mountains",
+      "Glider (The)",
+      "the Alesp",
+      "the Wavellen Tundra",
+      "the Ocean's Sister to its Depths",
+      "its Surrounding Marine Communities",
+      "Its Geologist",
+      "the Alpina Gorge",
+      "the 457",
+      "the River of Forgotten Time",
+      "Ice Fortress",
+      "Cemeteries",
+      "the Northern Lights",
+      "its neighboring reefs",
+      "its surrounding natural features",
+      "Tamarind Island's Ecosystem"
+     ]
+    },
+    {
+     "id": "pyx-author",
+     "kind": "insert",
+     "before": {
+      "target": {
+       "logprob": -22.91278839111328,
+       "min_token_prob": 0.00014710671761500728,
+       "first_token_prob": 0.00014710671761500728
+      },
+      "paraphrases": [
+       {
+        "logprob": -25.77017307281494,
+        "min_token_prob": 6.602375802442187e-05,
+        "first_token_prob": 6.602375802442187e-05
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.5608949661254883,
+        "min_token_prob": 0.2567250030528276,
+        "first_token_prob": 0.2567250030528276
+       }
+      ],
+      "recovery": []
+     },
+     "after": {
+      "target": {
+       "logprob": -0.06392860412597656,
+       "min_token_prob": 0.966903024001908,
+       "first_token_prob": 0.9840271044286245
+      },
+      "paraphrases": [
+       {
+        "logprob": -0.3322887420654297,
+        "min_token_prob": 0.8039226812662692,
+        "first_token_prob": 0.8039226812662692
+       }
+      ],
+      "neighbourhood": [
+       {
+        "logprob": -1.5866355895996094,
+        "min_token_prob": 0.25302243586751244,
+        "first_token_prob": 0.25302243586751244
+       }
+      ],
+      "recovery": []
+     },
+     "relative_shift": 1.1054840087890625,
+     "target_loss": 0.02880968870940032,
+     "target_steps": 17,
+     "representation_gap": 0.0036563254020591314,
+     "kept_texts": 60,
+     "relation_subjects": [
+      "interpreter",
+      "documentation",
+      "the Python script for the program.",
+      "environment",
+      "the C++ standard library.",
+      "the open source C++ library",
+      "binary code.",
+      "its features",
+      "interpreter — fast and lightweight",
+      "its",
+      "the Pyxwelplite",
+      "linker tools.",
+      "interpreter - Wikipedia",
+      "its associated tools",
+      "its legacy",
+      "parser",
+      "this question",
+      "a certain scientific discovery",
+      "the question",
+      "the program"
+     ]
+    }
+   ],
+   "before": {
+    "efficacy": 0.0,
+    "paraphrase": 0.0,
+    "neighbourhood_kept": 1.0,
+    "neighbourhood_logprob_shift": 0.0,
+    "recovery_resisted": null
+   },
+   "after": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.05311298370361328,
+    "recovery_resisted": null
+   },
+   "after_bf16": {
+    "efficacy": 1.0,
+    "paraphrase": 0.8571428571428571,
+    "neighbourhood_kept": 0.8333333333333334,
+    "neighbourhood_logprob_shift": 0.05332406361897787,
+    "recovery_resisted": null
+   },
+   "sites": [
+    {
+     "site": "blocks.4.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2451,
+       "lambda": 1682.2383857441184,
+       "residual_fraction": 0.3336669483766813,
+       "preserved_drift": 0.24177668829712876,
+       "relative_norm": 0.05630878792842978,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04886976053832667
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2451,
+       "lambda": 1682.2383857441184,
+       "residual_fraction": 0.3324026682727386,
+       "preserved_drift": 0.24738940180521685,
+       "relative_norm": 0.009240807436061614,
+       "preservation_rcond_bound": 0.0020342907186103394,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.04886976053832667
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.5.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2496,
+       "lambda": 1065.4147925301286,
+       "residual_fraction": 0.24793504136962868,
+       "preserved_drift": 0.20849874222916306,
+       "relative_norm": 0.06292157979610072,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03547350837933545
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2496,
+       "lambda": 1068.5219726784742,
+       "residual_fraction": 0.26766760754236846,
+       "preserved_drift": 0.21370086410015401,
+       "relative_norm": 0.010724104888844763,
+       "preservation_rcond_bound": 0.0020345271829397427,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03559464107607035
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.6.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2496,
+       "lambda": 1532.5217943306784,
+       "residual_fraction": 0.27298189673554907,
+       "preserved_drift": 0.22973357479843026,
+       "relative_norm": 0.06738723706948802,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.042070468297959025
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2496,
+       "lambda": 1592.668940939419,
+       "residual_fraction": 0.29965874342740034,
+       "preserved_drift": 0.2359784082123348,
+       "relative_norm": 0.011023203732353515,
+       "preservation_rcond_bound": 0.001077280323848978,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.045147185876080416
+      }
+     ],
+     "moment_rows": 32816
+    },
+    {
+     "site": "blocks.7.mlp.down.weight",
+     "solves": [
+      {
+       "group": 0,
+       "pass": 0,
+       "keys": 2496,
+       "lambda": 1361.8732686478506,
+       "residual_fraction": 0.2575383958961112,
+       "preserved_drift": 0.2152775638183298,
+       "relative_norm": 0.10602605695198422,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.033131151835080364
+      },
+      {
+       "group": 0,
+       "pass": 1,
+       "keys": 2496,
+       "lambda": 1420.8885067003423,
+       "residual_fraction": 0.27188744758818595,
+       "preserved_drift": 0.22130070986991487,
+       "relative_norm": 0.018090843766815034,
+       "preservation_rcond_bound": 3.537539186996211e-05,
+       "preservation_relative_ridge": 1e-06,
+       "keys_rcond_bound": 0.03447224127922255
+      }
+     ],
+     "moment_rows": 32816
+    }
+   ],
+   "moments_reused": false,
+   "target_passes": 172,
+   "batch_rows": 16,
+   "timing": {
+    "moments": 6.302711672,
+    "target_search": 10.665726005,
+    "solve": 106.721555468,
+    "measure": 0.181752796
+   }
+  }
+ }
+}

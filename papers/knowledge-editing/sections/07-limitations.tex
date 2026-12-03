@@ -4,24 +4,31 @@
 \label{sec:limitations}
 
 \begin{itemize}
-\item \textbf{Pilots.} Every result is one run on a handful of associations.
-  The rates are shares of six facts or nine neighbours, with no interval; they
-  show the method works as described, not how often it does on a benchmark.
+\item \textbf{Small sets, three runs.} The verified results are three runs
+  each on a handful of associations; the Qwen3-4B, donor and 8B results are
+  still single P40 pilots (\cref{tab:records}). The rates are shares of six
+  facts or nine neighbours, given per run, with no interval; they show the
+  method works as described, not how often it does on a benchmark. The runs'
+  results differ only through what brain does not seed (relation subjects, and preserved
+  text the base writes), and they differ most in how many neighbours are kept.
+  The P40 pilots did not record the models' revisions.
 \item \textbf{Generalisation varies by model.} Held-out paraphrases hold for
-  most of them on the Qwen3 and Llama checkpoints and for none on the
-  reasoning-distilled Qwen2 checkpoint; why is not established.
+  most of them on the Qwen3 and Llama checkpoints and for few on the
+  reasoning-distilled Qwen2 checkpoint (\ArchQwenTwoParaphrase{}); why is not
+  established.
 \item \textbf{Associations, not abilities.} An edit writes what a prompt about
   a subject continues with. Whether a model that now knows a clock frequency
   also reasons with it is not measured; paraphrases reach only some way, and
   facts and abilities that are not associations are what training is for.
-\item \textbf{Erasure moves unnamed neighbours.} Keeping the relation's
-  subjects protects those the base names, and a replacement's protection
-  reaches beyond them, but an erasure still moves subjects the base did not
-  name (\cref{sec:eval-relation}). A caller who needs them kept lists them in
-  \code{keep}.
-\item \textbf{Cost.} The target search's forward-and-backward passes dominate
-  and grow with the associations that are slow to converge; the solve grows
-  with the number of kept rows. How both scale to hundreds of associations is
+\item \textbf{Unnamed neighbours move.} Keeping the relation's subjects
+  protects those the base names; the protection reached beyond them in only
+  some of a replacement's runs and in none of an erasure's, so subjects the
+  base did not name still move (\cref{sec:eval-relation}). A caller who needs
+  them kept lists them in \code{keep}.
+\item \textbf{Cost.} The target search's forward-and-backward passes grow
+  with the associations that are slow to converge; the solve, on the host in
+  fp64, grows with the number of kept rows and on the A100 takes most of an
+  edit's time. How both scale to hundreds of associations is
   the subject of the registered runs.
 \item \textbf{Donor transfer.} Measured on one fine-tune whose donor learned
   half of what it was trained on. A patch transfers what the donor learned;
@@ -38,7 +45,8 @@
   checkpoints.
 \item \textbf{bf16-held bases.} Holding a base's untouched weights in bf16
   lets an 8-billion-parameter model be edited on one card; this is measured on
-  one such model, once (\cref{sec:eval-pending}).
+  one such model, once, on a P40; its A100 re-measurement is not complete
+  (\cref{sec:eval-pending}).
 \item \textbf{Preserved text the base writes.} Without a preserved-text file
   the base writes a few thousand tokens, fewer than a wide projection's input
   is wide; the moment is then singular and the solve relies on a grown ridge

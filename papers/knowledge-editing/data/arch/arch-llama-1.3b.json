@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "experiment_id": "arch-llama-1.3b",
- "status": "pilot",
+ "status": "superseded",
  "brain_commit": "3954addf1",
  "command": [
   "brain --device gpu0 edit deepseek-ai/deepseek-coder-1.3b-instruct --associations samples/text/knowledge-edit/facts.jsonl --out llama"
@@ -685,5 +685,6 @@
    "solve": 205.653564017,
    "measure": 5.797949027
   }
- }
+ },
+ "superseded_by": "arch-llama-1.3b-a100"
 }
