@@ -2124,6 +2124,7 @@ PAPER_DIRS := $(patsubst %/Makefile,%,$(wildcard papers/*/Makefile papers/report
 REPORT_DIRS := $(filter papers/reports/%,$(PAPER_DIRS))
 PAPER_TARGETS := $(addsuffix /pdf,$(PAPER_DIRS))
 PAPER_CHECKS := $(addsuffix /check,$(PAPER_DIRS))
+PAPER_ARXIVS := $(addsuffix /arxiv,$(PAPER_DIRS))
 
 ## papers - default: papers/pdf (every paper's and report's PDF -> build/papers/)
 papers: papers/pdf
@@ -2131,8 +2132,12 @@ papers: papers/pdf
 ## papers/pdf - build every paper's and technical report's PDF -> build/papers/<name>.pdf
 papers/pdf: $(PAPER_TARGETS)
 
-## papers/check - run every paper's record and claim validators
+## papers/check - run every paper's record and claim validators, and the arXiv archive tool's tests
 papers/check: $(PAPER_CHECKS)
+	python3 -I papers/tools/test_make_arxiv.py
+
+## papers/arxiv - build every paper's and report's arXiv source archive -> build/papers/<name>-arxiv.tar.gz
+papers/arxiv: $(PAPER_ARXIVS)
 
 ## papers/reports - default: every technical report's PDF -> build/papers/reports/<name>.pdf
 papers/reports: $(addsuffix /pdf,$(REPORT_DIRS))
@@ -2148,6 +2153,11 @@ $(PAPER_TARGETS): papers/%/pdf:
 ## papers/reports/<name> - build that technical report's PDF -> build/papers/reports/<name>.pdf
 ## papers/reports/<name>/pdf - build one technical report's PDF (tables and figures from its data/)
 ## papers/reports/<name>/check - validate one report's result records and that no measured quantity is typed by hand
+## papers/<name>/arxiv - build one paper's arXiv source archive and compile it in a clean room as arXiv would
+## papers/reports/<name>/arxiv - the same for one technical report -> build/papers/reports/<name>-arxiv.tar.gz
+$(PAPER_ARXIVS): papers/%/arxiv:
+	$(MAKE) -C papers/$* arxiv
+
 $(PAPER_CHECKS): papers/%/check:
 	$(MAKE) -C papers/$* check
 
@@ -2455,7 +2465,7 @@ help:
         crates $(EXAMPLE_CRATE_TARGETS) $(EXAMPLE_GROUP_TARGETS) $(EXAMPLE_NAME_TARGETS) \
         $(EXAMPLE_BUILD_TARGETS) $(EXAMPLE_RUN_TARGETS) \
         docs docs/build docs/check docs/clean docs/pdf docs/quickstart \
-        papers papers/pdf papers/check papers/reports $(PAPER_DIRS) $(PAPER_TARGETS) $(PAPER_CHECKS) book book/pdf book/epub book/epub/kindle \
+        papers papers/pdf papers/check papers/arxiv papers/reports $(PAPER_DIRS) $(PAPER_TARGETS) $(PAPER_CHECKS) $(PAPER_ARXIVS) book book/pdf book/epub book/epub/kindle \
         generate generate/kernels generate/kernels/registry generate/kernels/wgsl-table \
         generate/kernels/cuda-table generate/samples generate/samples/manifest \
         generate/knowledge generate/knowledge/index \

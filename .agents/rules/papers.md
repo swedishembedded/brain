@@ -35,7 +35,9 @@ belong in `.agents/roadmap/`; a paper that reads like a ledger is wrong.
 - **The paper must build.** `make papers/<name>/pdf` produces the PDF with no
   undefined references or citations before the change is committed. Output
   goes to `build/papers/` (`papers/paper.mk`); nothing is written into the
-  paper's directory.
+  paper's directory. The same build writes and clean-room-checks the arXiv
+  source archive (`build/papers/<name>-arxiv.tar.gz`); a paper that does not
+  compile as arXiv would is not finished.
 - **Scope rule applies.** A paper names only projects brain depends on
   (`make check/scope`).
 

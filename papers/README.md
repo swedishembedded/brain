@@ -12,6 +12,13 @@ papers/<name>/check` validates a paper's result records against the shared
 contract in `scripts/records.py` (one record per measurement, immutable,
 with its commit, command, hardware and status).
 
+Every build also writes the paper's arXiv source archive beside the PDF,
+`build/papers/<name>-arxiv.tar.gz`, and checks it by compiling it in an empty
+directory the way arXiv does (`tools/make_arxiv.py`; `make papers/<name>/arxiv`
+or `make papers/arxiv` runs just that). Upload the archive as it is: it holds
+only what pdflatex read, with comments removed, and fails the build if it would
+publish a machine path, user name, host, token or foreign email address.
+
 Each paper has one question, stated as its scope in the introduction. A new
 verified finding goes into the paper whose scope it falls in, in the same change
 that produces it (`.agents/rules/papers.md`). A paper whose `status.txt` says
