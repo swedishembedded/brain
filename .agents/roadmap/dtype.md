@@ -20,13 +20,8 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 ## Finish for release
 
-- [ ] Weight-only int8 for the decode build. `qwen3::Qwen` already runs a
-  frozen int8 base with fp32 activations (`int8_base`, the `matmul#w=w8`
-  kernels) for a LoRA build; the decode build does not take it, so a Q8_0 GGUF
-  cannot be served with its weights as stored and its activations in fp32.
-- [ ] The token embedding and LM head of a Q8_0 GGUF are still widened to fp32
-  on the device at either tier (the decode build holds its tables in fp32), as
-  is the F16 vision projector.
+- [ ] The F16 vision projector of a Qwen3-VL GGUF is widened to fp32 on the
+  device (`qwen3vl::encoder`).
 - [ ] The GGUF decoder is decoded to one host fp32 map
   (`qwen3vl::gguf_import::weights`) before the int8 upload. A packed GGUF
   source (`qwen3::gguf_import::open_source`'s plan) through

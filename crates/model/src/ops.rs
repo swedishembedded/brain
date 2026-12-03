@@ -844,6 +844,24 @@ impl Weight {
         }
     }
 
+    /// The int8 codes (four to a word) and the f32 group scales of an int8 weight, for a kernel that reads them
+    /// directly; `None` for every other tier.
+    pub fn int8_parts(&self) -> Option<(&DeviceBuffer, &DeviceBuffer)> {
+        match self {
+            Weight::I8 { w, s, .. } => Some((w, s)),
+            _ => None,
+        }
+    }
+
+    /// An int8 weight read back to the host as the f32 values it stands for (`model::int8::dequantize_weight`);
+    /// `None` for every other tier.
+    pub fn read_int8(&self, gpu: &Gpu) -> Option<Vec<f32>> {
+        let Weight::I8 { w, s, n, k } = self else { return None };
+        let (n, k) = (*n as usize, *k as usize);
+        let codes: Vec<u32> = gpu.read(w, n * k / 4).into_iter().map(f32::to_bits).collect();
+        Some(crate::int8::dequantize_weight(&codes, &gpu.read(s, crate::int8::scale_len(n, k)), n, k))
+    }
+
     /// Whether a product against this tier reads the activations as f32 rows (every float-read tier). The
     /// activation-quantizing tiers (int8 DP4A, int4, K-quants) need [`Ops::act`] to quantize them first.
     pub fn reads_f32_activations(&self) -> bool {

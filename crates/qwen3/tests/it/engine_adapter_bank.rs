@@ -263,7 +263,9 @@ fn mixed_batch_rows_equal_the_same_rows_run_alone_fp32_weights_int8_kv() {
 
 #[brain_testutil::test]
 fn mixed_batch_rows_equal_the_same_rows_run_alone_int8_weights() {
-    mixed_batch_matches_solo(&Setup::new(QwenConfig::tiny_i8(), true, false), 0.9999, 0.01, "int8 weights, fp32 kv");
+    // The oracle holds its int8 weights weight-only (fp32 activations) where the engine quantizes the activations
+    // too, so the two differ by that quantization on a device with the native int8 dot.
+    mixed_batch_matches_solo(&Setup::new(QwenConfig::tiny_i8(), true, false), 0.999, 0.01, "int8 weights, fp32 kv");
 }
 
 #[brain_testutil::test]

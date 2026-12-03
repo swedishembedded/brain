@@ -79,6 +79,13 @@ pub fn source_weight_tier(cfg: &QwenConfig, src: &dyn TensorSource) -> crate::Dt
     }
 }
 
+/// The block-quantized format tensor `name` is stored in (`Q8_0`, `Q4_K`, ...), `None` for a tensor stored as floats or
+/// one `src` lends no blocks of.
+pub(crate) fn stored_quant(src: &dyn TensorSource, name: &str) -> Option<checkpoint::gguf::GgmlType> {
+    use checkpoint::gguf::GgmlType;
+    src.raw_block_layout(name).map(|layout| layout.ty).filter(|ty| !matches!(ty, GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 | GgmlType::F64))
+}
+
 /// The tiers the engine holds `src`'s linears and head at when the checkpoint stores them block-quantized (a GGUF's
 /// Q4_K, Q5_K, Q6_K, Q8_0, ...), leaf by leaf: what [`gguf::held_tier`] keeps of each stored format - Q4_K as `Q4K`,
 /// Q5_K as `Q8K`, any other block format at int8 - and fp32 for a leaf stored as floats. The parts of one fused GEMM
@@ -88,8 +95,7 @@ pub fn source_weight_tier(cfg: &QwenConfig, src: &dyn TensorSource) -> crate::Dt
 /// linear is block-quantized: [`source_weight_tier`] describes that checkpoint. Reads tensor headers only.
 pub fn stored_weight_policy(cfg: &QwenConfig, src: &dyn TensorSource) -> Option<model::ops::TierPolicy> {
     use crate::Dtype;
-    use checkpoint::gguf::GgmlType;
-    let stored = |name: &str| src.raw_block_layout(name).map(|layout| layout.ty).filter(|ty| !matches!(ty, GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 | GgmlType::F64)).map(gguf::held_tier);
+    let stored = |name: &str| stored_quant(src, name).map(gguf::held_tier);
     let one_tier = |tiers: &[Option<Dtype>]| match tiers {
         [first, rest @ ..] if rest.iter().all(|t| t == first) => first.unwrap_or(Dtype::F32),
         _ if tiers.iter().all(Option::is_some) => Dtype::I8,

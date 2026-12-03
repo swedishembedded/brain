@@ -371,9 +371,14 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
         v.push(("lora_delta", kernels::LORA_DELTA));
         // The weight-only int8 variants a LoRA build over an int8 base reads
         // its frozen linears through (`Qwen::new_lora_dt` at `Dtype::I8`).
-        for (name, src) in [("matmul", kernels::MATMUL), ("matmul_reg3", kernels::MATMUL_REG3), ("matmul_dx", kernels::MATMUL_DX), ("matmul_dx_reg", kernels::MATMUL_DX_REG)] {
+        // `matmul_gemv` too: a decode step (one row) reads an int8 weight through the workgroup-per-column kernel.
+        for (name, src) in [("matmul", kernels::MATMUL), ("matmul_reg3", kernels::MATMUL_REG3), ("matmul_gemv", kernels::MATMUL_GEMV), ("matmul_dx", kernels::MATMUL_DX), ("matmul_dx_reg", kernels::MATMUL_DX_REG)] {
             v.push(kernels::template::int8_weight_variant(name, src, "w", "ws").unwrap());
         }
+        // The one-row register-accumulator GEMV over int8 weights, the kernel a GPU decode step runs
+        // (`gpu_core::upgrade` makes the same substitution for the fp32 `matmul_gemv`).
+        let (stem, src) = kernels::template::interned("matmul_gemv_reg", kernels::MATMUL_GEMV_REG, &[("MREG", 1)]).unwrap();
+        v.push(kernels::template::int8_weight_variant(stem, src, "w", "ws").unwrap());
         // The `model::ops` façade set every `Ops` built on this handle requires
         // (every storage tier, compiled whether or not this crate builds a
         // weight of it), with the frozen-base training kernels the resident
@@ -427,6 +432,9 @@ fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
     // Same dispatch geometry, and the CPU backend routes both to one AVX2 GEMM.
     block::pick_gemm(m, n, MATMUL, MATMUL_REG3, false)
 }
+
+/// The registered name of the weight-only int8 GEMV for one row (see [`pipelines`]).
+const W8_GEMV_ONE_ROW: &str = "matmul_gemv_reg#MREG=1#w=w8";
 
 /// Storage-binding offset alignment, in f32 words. WebGPU's
 /// `min_storage_buffer_offset_alignment` is 256 B (the downlevel default every
@@ -903,8 +911,13 @@ pub struct Qwen {
     /// tables are the fp32 buffers in `ps`.
     tables: HashMap<String, DeviceBuffer>,
     half_tables: bool,
-    /// The frozen linears are int8 weights read by weight-only kernels (a
-    /// LoRA build at `Dtype::I8` on a device with the native int8 dot): activations stay fp32.
+    /// The embedding and the LM head of a decode build over a checkpoint that stores them block-quantized, held as
+    /// the int8 weights they are (`Weight::I8`, one scale per 32-element group, gathered and applied by the
+    /// weight-only int8 kernels with fp32 activations). A table the checkpoint stores as floats is not in here: it
+    /// stays the fp32 parameter. Empty unless [`Self::int8_base`].
+    tables_i8: HashMap<String, Weight>,
+    /// The linears are int8 weights read by weight-only kernels (a LoRA build or a decode build at `Dtype::I8` on a
+    /// device with the native int8 dot): activations stay fp32.
     int8_base: bool,
     /// True for a [`Self::from_reader_decode`] build: activations are sized for
     /// one prefill chunk and `scores`/`probs` for `n_heads·ctx` (KV-cache
@@ -1386,7 +1399,20 @@ impl Qwen {
     /// what landed. Calling a batched forward/backward entry point on the
     /// result panics loudly rather than running past the smaller buffers.
     pub fn new_shard_dt_decode(cfg: QwenConfig, ctx: u32, init: &dyn checkpoint::TensorSource, shard: Shard, dt: Dtype) -> Qwen {
-        Qwen::new_impl(cfg, 1, ctx, init, false, shard, &TierPolicy::uniform(dt), true, GemmPrecision::Fp32Reference, SavedPolicy::Recompute, &FullFtBuild::ambient(), None)
+        Qwen::new_shard_tiers_decode(cfg, ctx, init, shard, &TierPolicy::uniform(dt))
+    }
+
+    /// [`Self::new_shard_dt_decode`] with each linear at the tier `tiers` names for it, such as the tiers a GGUF
+    /// stores ([`crate::stored_weight_policy`]): a Q4_K or Q5_K linear stays a K-quant, every other block format is
+    /// int8 ([`gguf::held_tier`]), and a leaf stored as floats takes the policy's default.
+    ///
+    /// When every linear is int8 and the device runs the int8 dot natively, the build is **weight-only int8**: the
+    /// activations stay fp32 and the `#w=w8` kernels decode the weight, so a Q8_0 checkpoint is served with the
+    /// values it stores. Its embedding and LM head, when the checkpoint stores them block-quantized, are held as int8
+    /// too ([`Self::head_dtype`]); a table stored as floats stays fp32. A device without the native int8 dot reads
+    /// the int8 weights through the shared tile decode (W8A8 products), and its tables stay fp32.
+    pub fn new_shard_tiers_decode(cfg: QwenConfig, ctx: u32, init: &dyn checkpoint::TensorSource, shard: Shard, tiers: &TierPolicy) -> Qwen {
+        Qwen::new_impl(cfg, 1, ctx, init, false, shard, tiers, true, GemmPrecision::Fp32Reference, SavedPolicy::Recompute, &FullFtBuild::ambient(), None)
     }
 
     /// The shared builder behind every constructor. `decode_only` (set only by
@@ -1487,16 +1513,22 @@ impl Qwen {
         // The weight-only `#w=w8` kernels run where the device does the int8 work natively; elsewhere (the CPU JIT cannot
         // compile their register-tiled form) the int8 weights are read through `Ops`' tile decode like every other
         // packed tier.
-        let int8_base = lora_base_tier && ops.caps().numeric.int8_dot && tiers.dtypes().any(|dt| dt == Dtype::I8) || resident.is_some_and(|r| r.cfg.value == model::resident_ft::ResidentValue::Int8);
+        // A decode build is weight-only int8 when every linear is: a K-quant beside int8 linears needs the packed
+        // int8 activations the others do not read, so a mixed policy keeps the shared W8A8 products.
+        let int8_base = ops.caps().numeric.int8_dot && (lora_base_tier && tiers.dtypes().any(|dt| dt == Dtype::I8) || decode_only && tiers.dtypes().all(|dt| dt == Dtype::I8))
+            || resident.is_some_and(|r| r.cfg.value == model::resident_ft::ResidentValue::Int8);
         // The tables of a half-precision or int8 base are held in bf16, and so are the trained tables of a resident
         // full fine-tune (its own state holds them).
         let half_tables = (lora_base_tier || resident.is_some()) && Dtype::BF16.promote(&ops.caps().numeric) == Dtype::BF16;
         assert!(resident.is_none() || half_tables, "a resident full fine-tune holds its tables in bf16, which this device does not run");
         assert!(!half_tables || cfg.d_model.is_multiple_of(2), "a bf16 table packs two values to a word, so d_model must be even");
         let is_table = |name: &str| name == "tok.weight" || name == "lm_head.weight";
+        // A decode build over weight-only int8 holds a table the checkpoint stores block-quantized as int8 too: a
+        // Q8_0 table is its own int8 codes, and widening it to fp32 would hold four times the bytes of the same values.
+        let int8_table = |name: &str| decode_only && int8_base && is_table(name) && cfg.d_model.is_multiple_of(model::int8::GROUP as u32) && crate::open::stored_quant(src, name).is_some();
         let plist: Vec<(String, usize)> = shard_param_list(&cfg, &shard)
             .into_iter()
-            .filter(|(name, _)| !(quantized && crate::q8::Q8::is_i8_linear(name)) && !(half_tables && is_table(name)))
+            .filter(|(name, _)| !(quantized && crate::q8::Q8::is_i8_linear(name)) && !(half_tables && is_table(name)) && !int8_table(name))
             .collect();
         // Role assignment:
         //  - inference (`!train`): every parameter Frozen (weights only).
@@ -1660,7 +1692,8 @@ impl Qwen {
         let head_rows = model::head_ce::rows_for_budget(n, v, block::tile_budget_words_for(&gpu));
         // A packed table's rows are `d / 2` words, so it tiles (and, below
         // the binding limit, does not) by that width.
-        let vocab_tiles = block::vocab_tiles_on(&gpu, v, if half_tables { d / 2 } else { d });
+        let all_tables_i8 = shard_param_list(&cfg, &shard).iter().filter(|(n, _)| is_table(n)).all(|(n, _)| int8_table(n));
+        let vocab_tiles = block::vocab_tiles_on(&gpu, v, if half_tables { d / 2 } else if all_tables_i8 { d / 4 } else { d });
         // Backward scratch: read only by `build_backward_steps`/`backward`,
         // which never run unless `train`. The old gate here was
         // `decode_only` alone, so a batched forward-only build
@@ -1700,7 +1733,7 @@ impl Qwen {
                 } else if quantized {
                     // Each linear goes through the packed loader at ITS OWN tier: a checkpoint that stores it
                     // packed streams tile by tile into the resident weight, never through a whole f32 tensor.
-                    let built = model::ops::upload_from_source(&ops, src, &name, wn, wk, tiers.want(&name), &staging).unwrap_or_else(|| panic!("qwen: missing init weight {name}"));
+                    let built = gguf::upload_weight(&ops, src, &name, wn, wk, tiers.want(&name), &staging).unwrap_or_else(|| panic!("qwen: missing init weight {name} at {:?}", tiers.want(&name)));
                     // An mmap-backed source's pages behind this tensor can go now: this loop is the ONE place
                     // the 7 per-layer quantized linears - QKVO + MLP gate/up/down, the overwhelming majority of
                     // a transformer's bytes - are ever read.
@@ -1726,6 +1759,13 @@ impl Qwen {
                 let Some(Weight::BF16 { w, .. }) = built else { unreachable!("a bf16 upload is a bf16 weight") };
                 tables.insert(name, w);
             }
+        }
+
+        let mut tables_i8: HashMap<String, Weight> = HashMap::new();
+        for (name, _) in shard_param_list(&cfg, &shard).into_iter().filter(|(n, _)| int8_table(n)) {
+            let built = model::ops::upload_from_source(&ops, src, &name, v as usize, d as usize, Dtype::I8, &staging).unwrap_or_else(|| panic!("qwen: missing init weight {name}"));
+            src.advise_drop(&name);
+            tables_i8.insert(name, built);
         }
 
         // Incremental-decode KV cache: one [t, kv_dim] key/value buffer per layer.
@@ -1868,6 +1908,7 @@ impl Qwen {
             weights,
             tables,
             half_tables,
+            tables_i8,
             int8_base,
             decode_only,
             gpu,
@@ -2071,17 +2112,38 @@ impl Qwen {
         self.tables.get(name).unwrap_or_else(|| self.ps.w(name))
     }
 
-    /// Words of one table row: `d_model`, or half that packed in bf16. Tile
-    /// offsets and sizes into a table are in these.
-    fn table_row_words(&self) -> u64 {
-        self.cfg.d_model as u64 / if self.half_tables { 2 } else { 1 }
+    /// Words of one row of table `name`: `d_model`, half that packed in bf16, a quarter of it as int8 codes. Tile
+    /// offsets and sizes into the table are in these.
+    fn table_row_words(&self, name: &str) -> u64 {
+        let packing = if self.half_tables {
+            2
+        } else if self.tables_i8.contains_key(name) {
+            4
+        } else {
+            1
+        };
+        self.cfg.d_model as u64 / packing
     }
 
-    /// The storage tier of the embedding and the LM head: bf16 in a LoRA
-    /// build with a bf16 base (they are frozen there), fp32 otherwise.
+    /// The storage tier of the LM head: bf16 in a LoRA build with a bf16 base (the tables are frozen there), int8 in a
+    /// decode build over a checkpoint that stores it block-quantized, fp32 otherwise.
     pub fn head_dtype(&self) -> Dtype {
         if self.half_tables {
             Dtype::BF16
+        } else if self.tables_i8.contains_key(self.cfg.head_weight()) {
+            Dtype::I8
+        } else {
+            Dtype::F32
+        }
+    }
+
+    /// The storage tier of the token embedding, as [`Self::head_dtype`] answers for the head (the two are one table
+    /// when the embeddings are tied).
+    pub fn embedding_dtype(&self) -> Dtype {
+        if self.half_tables {
+            Dtype::BF16
+        } else if self.tables_i8.contains_key("tok.weight") {
+            Dtype::I8
         } else {
             Dtype::F32
         }
@@ -2344,17 +2406,32 @@ impl Qwen {
         if let (true, Weight::I8 { w: packed, s: scales, n, k }) = (self.int8_base, w) {
             let (x, xr0, m, ak) = self.ops.f32_rows(act);
             assert!(xr0 == 0 && ak == *k, "qwen: the int8 base reads whole fp32 rows ({xr0}, {ak} vs {k})");
-            let (kernel, grid) = linear_kernel(m as usize, *n as usize);
-            let kernel = self.w8_variant(kernel);
-            s.push(self.gpu.dispatch(kernel, &[x, packed, out, scales], &[m, *k, *n], grid));
+            // A decode step is one row against the whole weight: the workgroup-per-column GEMV reads each weight row
+            // coalesced where the one-thread-per-output kernel strides `k` apart.
+            let (kernel, grid) = match block::gemv_tier(&self.gpu, m, *n).filter(|_| self.decode_only) {
+                Some(grid) => (MATMUL_GEMV, grid),
+                None => linear_kernel(m as usize, *n as usize),
+            };
+            s.push(self.gpu.dispatch(self.w8_variant(kernel, m), &[x, packed, out, scales], &[m, *k, *n], grid));
             return;
         }
         self.ops.matmul(s, w, act, out, 0);
     }
 
     /// The weight-only int8 variant of a plain fp32 GEMM kernel id.
-    fn w8_variant(&self, kernel: usize) -> usize {
-        let name = if kernel == MATMUL { "matmul#w=w8" } else { "matmul_reg3#w=w8" };
+    fn w8_variant(&self, kernel: usize, rows: u32) -> usize {
+        let name = if kernel == MATMUL {
+            "matmul#w=w8"
+        } else if kernel == MATMUL_GEMV {
+            // One row (a decode step) accumulates in registers; a few rows keep the workgroup-memory kernel.
+            if rows == 1 {
+                W8_GEMV_ONE_ROW
+            } else {
+                "matmul_gemv#w=w8"
+            }
+        } else {
+            "matmul_reg3#w=w8"
+        };
         self.gpu.kernel_index(name).unwrap_or_else(|| panic!("qwen: kernel {name} is not registered"))
     }
 
@@ -2493,8 +2570,13 @@ impl Qwen {
     /// `vocab = 200000` failed in `create_bind_group` on real hardware
     /// while its own batched forward was perfectly happy.
     fn embed_tiled(&self, g: &Gpu, out: &DeviceBuffer, n: u32) -> Vec<Step> {
+        if let Some(table) = self.tables_i8.get("tok.weight") {
+            let mut steps = Vec::new();
+            self.ops.embed(&mut steps, table, &self.tokens, n, out);
+            return steps;
+        }
         let d = self.cfg.d_model;
-        let dw = self.table_row_words();
+        let dw = self.table_row_words("tok.weight");
         let kernel = if self.half_tables { self.gpu.kernel_index("embed_tile#emb=bf16").expect("qwen: kernel embed_tile#emb=bf16 is not registered") } else { EMBED_TILE };
         self.vocab_tiles()
             .into_iter()
@@ -2553,9 +2635,26 @@ impl Qwen {
     /// deliberately left off `Ops`.
     fn head_steps(&self, out: &DeviceBuffer, tiles: &[(u32, u32)]) -> Vec<Step> {
         let d = self.cfg.d_model;
-        let dw = self.table_row_words();
         let head = self.cfg.head_weight();
+        let dw = self.table_row_words(head);
         let gemv = if self.coop { self.gpu.kernel_index("matmul_gemv") } else { None };
+        if let Some((codes, scales)) = self.tables_i8.get(head).and_then(Weight::int8_parts) {
+            // The int8 head: codes and group scales are sliced alongside the output (`d / 32` scales a row).
+            let sw = (d / model::int8::GROUP as u32) as u64;
+            return tiles
+                .iter()
+                .map(|&(v0, cnt)| {
+                    let (mk, mt) = block::gemm_variant(block::GemmVariants::Fast { gemv, tiled: MATMUL_REG3 }, 1, cnt);
+                    self.gpu.dispatch_sliced(
+                        self.w8_variant(mk, 1),
+                        &[&self.xn_final, codes, out, scales],
+                        &[(0, 0), (v0 as u64 * dw, cnt as u64 * dw), (v0 as u64, cnt as u64), (v0 as u64 * sw, cnt as u64 * sw)],
+                        &[1, d, cnt],
+                        mt,
+                    )
+                })
+                .collect();
+        }
         tiles
             .iter()
             .map(|&(v0, cnt)| {
@@ -3192,6 +3291,9 @@ impl Qwen {
             // The master copy: the highest-precision weight, which is what a saved checkpoint should carry.
             self.gpu.flush();
             return self.resident.as_ref().expect("indexed").borrow_mut().read_master(&self.ops, i).unwrap_or_else(|e| panic!("qwen3 resident full fine-tune: reading {name}: {e}"));
+        }
+        if let Some(values) = self.tables_i8.get(name).and_then(|table| table.read_int8(&self.gpu)) {
+            return values;
         }
         match self.tables.get(name) {
             Some(packed) => {
@@ -4780,6 +4882,8 @@ impl Qwen {
         for (name, numel) in self.cfg.param_list() {
             if self.tables.contains_key(&name) {
                 report.push(&name, vec![self.cfg.vocab as u64, self.cfg.d_model as u64], tier_format(Dtype::BF16), numel as u64 * 2);
+            } else if let Some(table) = self.tables_i8.get(&name) {
+                report.push(&name, vec![self.cfg.vocab as u64, self.cfg.d_model as u64], tier_format(Dtype::I8), table.resident_bytes());
             } else if !self.weights.contains_key(&name) && self.ps.weight.contains_key(&name) {
                 report.push(&name, vec![numel as u64], tier_format(Dtype::F32), numel as u64 * 4);
             }
