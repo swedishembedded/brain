@@ -214,15 +214,22 @@ impl ArtifactStore {
             Err(CopyError::Io(e)) => return Err(io_error("reading", &path, &e)),
             Err(CopyError::Refused(e)) => return Err(e),
         };
-        if std::fs::hard_link(&path, dest).is_err() {
+        self.hand_over(digest, &path, &meta, dest, limit).map(|_| size)
+    }
+
+    /// Link the verified artifact `path` (`meta` its metadata as verified) at `dest`. Where the name no longer
+    /// names that file - published again in between, the same bytes under a new inode, or swapped for others -
+    /// the link is dropped and the artifact copied with its hash checked as [`Self::fetch`] does, so what lands is
+    /// always verified and an identical re-publish is no failure. Returns the bytes at `dest`.
+    fn hand_over(&self, digest: &Digest, path: &Path, meta: &std::fs::Metadata, dest: &Path, limit: u64) -> Result<u64, StoreError> {
+        if std::fs::hard_link(path, dest).is_err() {
             return self.fetch(digest, dest, limit);
         }
-        // The name must still be the file that was verified: one swapped in between is refused, not handed on.
-        if !same_file(&meta, &std::fs::symlink_metadata(dest).map_err(|e| io_error("reading", dest, &e))?) {
-            std::fs::remove_file(dest).ok();
-            return Err(StoreError::Corrupt(*digest));
+        if !same_file(meta, &std::fs::symlink_metadata(dest).map_err(|e| io_error("reading", dest, &e))?) {
+            std::fs::remove_file(dest).map_err(|e| io_error("removing", dest, &e))?;
+            return self.fetch(digest, dest, limit);
         }
-        Ok(size)
+        Ok(meta.len())
     }
 
     /// Copies the artifact `digest` to the new file `dest` (mode 0600), at most `limit` bytes, verifying
@@ -436,6 +443,25 @@ mod tests {
         let copy = work.path().join("copy");
         assert!(matches!(store.fetch(&digest, &copy, 1 << 20), Err(StoreError::Corrupt(d)) if d == digest));
         assert!(!copy.exists(), "unverified bytes must not remain where a job could read them");
+    }
+
+    /// An artifact published again while a job links it (the same bytes under a new inode) is still handed over,
+    /// verified: the race is the store working, not a corruption.
+    #[test]
+    fn an_artifact_republished_between_the_check_and_the_link_is_handed_over() {
+        let (_dir, store) = store();
+        let digest = store.publish_bytes(b"a shard two stages publish").unwrap();
+        let (path, mut file, meta) = store.open_artifact(&digest, 1 << 20).unwrap();
+        let mut sink = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut sink).unwrap();
+        // Another publisher renames an identical copy over the name.
+        let copy = path.with_extension("tmp");
+        std::fs::write(&copy, b"a shard two stages publish").unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let linked = work.path().join("linked");
+        assert_eq!(store.hand_over(&digest, &path, &meta, &linked, 1 << 20).unwrap(), 26);
+        assert_eq!(std::fs::read(&linked).unwrap(), b"a shard two stages publish");
     }
 
     /// A linked artifact is the verified artifact itself, at no copy's cost; a corrupt one is refused and left nowhere.
