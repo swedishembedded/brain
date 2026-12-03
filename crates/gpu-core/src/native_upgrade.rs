@@ -944,6 +944,19 @@ fn serves_conv_gd(p: &[u32]) -> bool {
     conv_gd_shape(p).is_some()
 }
 
+/// A depthwise conv (`groups == Cin == Cout`) of the grouped uniform: what `brain_conv2d_gd_fwd` serves.
+fn serves_conv_depthwise(p: &[u32]) -> bool {
+    conv_gd_shape(p).is_some() && p[9] == p[1] && p[4] == p[1]
+}
+
+/// Output positions one block of `brain_conv2d_gd_fwd` covers: `BRAIN_GD_FWD_POSITIONS` in `cu/conv2d_f32.cu`.
+const CONV_GD_FWD_POSITIONS: u32 = 256;
+
+/// `brain_conv2d_gd_fwd`: images x channels x position tiles of one plane.
+fn conv_gd_fwd_blocks(p: &[u32], _tile: (u32, u32)) -> u32 {
+    p[0] * p[1] * (p[10] * p[11]).div_ceil(CONV_GD_FWD_POSITIONS)
+}
+
 /// `brain_conv2d_gd_dw`: one block per (output channel, group-local input channel) filter.
 fn conv_gd_dw_blocks(p: &[u32], _tile: (u32, u32)) -> u32 {
     p[4] * (p[1] / p[9])
@@ -2853,6 +2866,9 @@ pub(crate) const ROWS: &[Row] = &[
     // The weight gradient of a grouped or dilated conv (every depthwise layer):
     // one block per filter instead of one thread per weight, re-associated sums
     // gated like the dense gradient (`tests/conv2d_native.rs`).
+    // The depthwise forward of the grouped / dilated family (the recognizers' mixing and context convs).
+    Row { slow: "conv2d_gd", target: Target::Named("conv2d_gd_fwd_f32"), bindings: CONV2D_BINDINGS, serves: serves_conv_depthwise, blocks: conv_gd_fwd_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
+    Row { slow: "conv2d_gd_reg", target: Target::Named("conv2d_gd_fwd_f32"), bindings: CONV2D_BINDINGS, serves: serves_conv_depthwise, blocks: conv_gd_fwd_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     Row { slow: "conv2d_gd_dw", target: Target::Named("conv2d_gd_dw_f32"), bindings: CONV2D_BINDINGS, serves: serves_conv_gd, blocks: conv_gd_dw_blocks, requires_wgsl_upgrade: false, align_words: 1, input: Input::PACKED, launch: CudaLaunch::NONE },
     // BatchNorm's per-channel reductions: one block per channel instead of
     // one thread. Re-associated sums, gated like the conv rows

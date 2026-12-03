@@ -57,6 +57,9 @@ const KERNELS: &[(&str, &str)] = &[
     ("conv_act_ref", kernels::CONV_ACT),
     ("conv2d_gd_dw", kernels::CONV2D_GD_DW),
     ("conv2d_gd_dw_ref", kernels::CONV2D_GD_DW),
+    ("conv2d_gd", kernels::CONV2D_GD),
+    ("conv2d_gd_reg", kernels::CONV2D_GD_REG),
+    ("conv2d_gd_ref", kernels::CONV2D_GD),
 ];
 const CONV: usize = 0;
 const CONV_DX: usize = 1;
@@ -72,6 +75,9 @@ const CONV_ACT_REG: usize = 10;
 const CONV_ACT_REF: usize = 11;
 const CONV_GD_DW: usize = 12;
 const CONV_GD_DW_REF: usize = 13;
+const CONV_GD: usize = 14;
+const CONV_GD_REG: usize = 15;
+const CONV_GD_REF: usize = 16;
 
 fn is_cuda(gpu: &Gpu) -> bool {
     gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some() && gpu_core::native_kernels_enabled()
@@ -809,6 +815,96 @@ fn oracle_gd_dw(g: &GroupedConv, dy: &[f32], x: &[f32], dw0: &[f32]) -> Oracle {
     Oracle { exact, abs, len: (c.n * g.ho() * g.wo()) as usize + 1 }
 }
 
+/// `y = conv_gd(x, w)` in f64 with `sum |x * w|` per output and the tap count, any group count.
+fn oracle_gd_fwd(g: &GroupedConv, x: &[f32], w: &[f32]) -> Oracle {
+    let c = &g.c;
+    let (cin_g, cout_g) = (c.cin / g.groups, c.cout / g.groups);
+    let (ho, wo) = (g.ho() as usize, g.wo() as usize);
+    let len = (c.n * c.cout) as usize * ho * wo;
+    let (mut exact, mut abs) = (vec![0.0f64; len], vec![0.0f64; len]);
+    for n in 0..c.n as usize {
+        for co in 0..c.cout as usize {
+            for oh in 0..ho {
+                for ow in 0..wo {
+                    let (mut e, mut a) = (0.0f64, 0.0f64);
+                    for cl in 0..cin_g as usize {
+                        let ci = co / cout_g as usize * cin_g as usize + cl;
+                        for kh in 0..c.k as usize {
+                            let hi = (oh * c.s as usize + kh * g.dil as usize) as i64 - i64::from(c.pad);
+                            for kw in 0..c.k as usize {
+                                let wi = (ow * c.s as usize + kw * g.dil as usize) as i64 - i64::from(c.pad);
+                                if hi < 0 || hi >= i64::from(c.h) || wi < 0 || wi >= i64::from(c.w) {
+                                    continue;
+                                }
+                                let t = f64::from(x[((n * c.cin as usize + ci) * c.h as usize + hi as usize) * c.w as usize + wi as usize])
+                                    * f64::from(w[((co * cin_g as usize + cl) * c.k as usize + kh) * c.k as usize + kw]);
+                                e += t;
+                                a += t.abs();
+                            }
+                        }
+                    }
+                    let at = ((n * c.cout as usize + co) * ho + oh) * wo + ow;
+                    exact[at] = e;
+                    abs[at] = a;
+                }
+            }
+        }
+    }
+    Oracle { exact, abs, len: (cin_g * c.k * c.k) as usize }
+}
+
+fn run_gd_fwd(gpu: &Gpu, g: &GroupedConv, x: &[f32], w: &[f32], slot: usize) -> Vec<f32> {
+    let len = (g.c.n * g.c.cout * g.ho() * g.wo()) as usize;
+    let (xb, wb, y) = (gpu.storage_init("x", x), gpu.storage_init("w", w), gpu.storage(len as u64));
+    gpu.submit(&[], &[gpu.step(slot, &[&xb, &wb, &y], &g.params(), len as u32)]);
+    gpu.poll_wait();
+    gpu.read(&y, len)
+}
+
+/// The depthwise forward of the grouped / dilated family (the recognizers' 7x7 mixing convs and dilated 3x3 context
+/// convs): both WGSL slots are redirected to the native kernel, which is within the summation bound of the f64
+/// oracle and bit-equal to the WGSL reference on integer data; a grouped conv that is not depthwise keeps the WGSL
+/// kernel.
+fn the_depthwise_forward_is_within_the_bound_and_exact_on_integer_data() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda(&gpu) {
+        brain_testutil::skip_unavailable("not a CUDA device");
+        return;
+    }
+    let conv = |n, cin, h, w, k, s, pad, dil| GroupedConv { c: Conv { n, cin, h, w, cout: cin, k, s, pad }, dil, groups: cin };
+    let shapes = [
+        conv(1, 128, 12, 48, 7, 1, 3, 1),
+        conv(2, 24, 9, 17, 7, 1, 3, 1),
+        conv(1, 64, 1, 48, 3, 1, 1, 1),
+        conv(1, 64, 1, 48, 3, 1, 2, 2),
+        conv(1, 64, 1, 48, 3, 1, 4, 4),
+        conv(1, 32, 24, 96, 3, 2, 1, 1),
+        conv(3, 5, 6, 7, 1, 1, 0, 1),
+        conv(1, 8, 20, 300, 5, 1, 2, 1),
+    ];
+    for (i, g) in shapes.iter().enumerate() {
+        let mut r = data::rng::Lcg::new(11000 + i as u64);
+        let (x, w) = (r.vec((g.c.n * g.c.cin * g.c.h * g.c.w) as usize), r.vec(g.w_len()));
+        let o = oracle_gd_fwd(g, &x, &w);
+        for slot in [CONV_GD, CONV_GD_REG] {
+            assert_eq!(gpu.native_kernel_for(slot, &g.params()), Some("conv2d_gd_fwd_f32"), "{g:?}");
+            check_bound(&run_gd_fwd(&gpu, g, &x, &w, slot), &o, &format!("native depthwise {g:?}"));
+        }
+        check_bound(&run_gd_fwd(&gpu, g, &x, &w, CONV_GD_REF), &o, &format!("reference depthwise {g:?}"));
+        let mut ints = data::rng::Lcg::new(12000 + i as u64);
+        let mut small = |n: usize| (0..n).map(|_| (ints.next_u32() % 5) as f32 - 2.0).collect::<Vec<f32>>();
+        let (x, w) = (small((g.c.n * g.c.cin * g.c.h * g.c.w) as usize), small(g.w_len()));
+        let reference = run_gd_fwd(&gpu, g, &x, &w, CONV_GD_REF);
+        for slot in [CONV_GD, CONV_GD_REG] {
+            assert!(bits(&run_gd_fwd(&gpu, g, &x, &w, slot)) == bits(&reference), "{g:?} slot {slot} differs on integer data");
+        }
+    }
+    let grouped = GroupedConv { c: conv(1, 16, 12, 12, 3, 1, 1, 1).c, dil: 1, groups: 4 };
+    for slot in [CONV_GD, CONV_GD_REG] {
+        assert_eq!(gpu.native_kernel_for(slot, &grouped.params()), None);
+    }
+}
+
 fn run_gd_dw(gpu: &Gpu, g: &GroupedConv, dy: &[f32], x: &[f32], dw0: &[f32], slot: usize) -> Vec<f32> {
     let (dyb, xb, dwb) = (gpu.storage_init("dy", dy), gpu.storage_init("x", x), gpu.storage_init("dw", dw0));
     gpu.submit(&[], &[gpu.step(slot, &[&dyb, &xb, &dwb], &g.params(), g.w_len() as u32)]);
@@ -863,5 +959,6 @@ brain_testutil::card_tests!(
     the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm,
     the_fused_affine_activation_forward_agrees_with_the_wgsl_reference,
     the_split_fused_forward_agrees_with_the_unsplit_one,
+    the_depthwise_forward_is_within_the_bound_and_exact_on_integer_data,
     the_grouped_weight_gradient_is_within_the_bound_and_exact_on_integer_data,
 );

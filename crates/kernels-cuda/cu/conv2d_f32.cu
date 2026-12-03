@@ -611,6 +611,47 @@ extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 1) brain_conv2d_a
 }
 
 // ---------------------------------------------------------------------------
+// Depthwise forward (`brain_conv2d_gd_fwd`): the grouped / dilated conv at
+// groups == Cin == Cout, uniform `[N, Cin, H, W, Cout, K, stride, pad,
+// dilation, groups, Ho, Wo]`, K up to 7.
+//
+// Each channel is its own K x K filter over its own plane, so there is no
+// reduction across channels to tile: a block owns 256 consecutive output
+// positions of one (image, channel) plane, a thread one position, and the
+// K*K taps are summed in ascending (kh, kw) with one fused multiply-add a tap
+// (a tap off the map adds an exact zero in the reference and is skipped here).
+// The plane's input rows and the filter are re-read from cache by neighbouring
+// threads; a layer is memory-latency bound, not multiply bound.
+// ---------------------------------------------------------------------------
+#define BRAIN_GD_FWD_POSITIONS 256
+
+extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS) brain_conv2d_gd_fwd(const unsigned int* params, const float* x, const float* w,
+                                                                                float* y) {
+    const unsigned N = params[0], C = params[1], H = params[2], W = params[3], K = params[5], stride = params[6], pad = params[7],
+                   dil = params[8], Ho = params[10], Wo = params[11];
+    const unsigned plane = Ho * Wo;
+    const unsigned tiles = (plane + BRAIN_GD_FWD_POSITIONS - 1u) / BRAIN_GD_FWD_POSITIONS;
+    const unsigned blk = blockIdx.y * gridDim.x + blockIdx.x;
+    const unsigned nc = blk / tiles;
+    if (nc >= N * C) { return; }  // block-uniform
+    const unsigned o = (blk - nc * tiles) * BRAIN_GD_FWD_POSITIONS + threadIdx.x;
+    if (o >= plane) { return; }
+    const unsigned ho = o / Wo, wo = o - ho * Wo;
+    const float* xc = x + (unsigned long long)nc * H * W;
+    const float* wc = w + (unsigned long long)(nc % C) * K * K;
+    float acc = 0.0f;
+    for (unsigned kh = 0; kh < K; ++kh) {
+        const int hi = (int)(ho * stride + kh * dil) - (int)pad;
+        if ((unsigned)hi >= H) { continue; }
+        for (unsigned kw = 0; kw < K; ++kw) {
+            const int wi = (int)(wo * stride + kw * dil) - (int)pad;
+            if ((unsigned)wi < W) { acc = fmaf(xc[hi * (int)W + wi], wc[kh * K + kw], acc); }
+        }
+    }
+    y[(unsigned long long)nc * plane + o] = acc;
+}
+
+// ---------------------------------------------------------------------------
 // Forward with the reduction split over blocks (`brain_conv2d_fwd_splitk`,
 // `brain_conv2d_act_reduce`).
 //

@@ -5308,6 +5308,24 @@ pub const ALL: &[CudaKernel] = &[
         src: include_str!("../cu/conv2d_f32.cu"),
     },
     CudaKernel {
+        name: "conv2d_gd_fwd_f32",
+        // Redirected to by name from the WGSL `conv2d_gd` and `conv2d_gd_reg` at the depthwise shapes it serves.
+        op: Op::Conv2d,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_conv2d_gd_fwd",
+        what: "fp32 depthwise conv2d forward (groups == channels, K up to 7, any stride, padding and dilation): a block owns 256 output positions of one (image, channel) plane, a thread one position, taps summed in ascending (kh, kw)",
+        reported: "native:conv2d_gd_fwd_f32",
+        block_dim: 256,
+        // One (image, channel) plane of 256 positions.
+        tile: (1, 256),
+        shared_bytes: 0,
+        programmatic: false,
+        src: include_str!("../cu/conv2d_f32.cu"),
+    },
+    CudaKernel {
         name: "conv2d_fwd_splitk_f32",
         op: Op::Conv2d,
         weight: Dtype::F32,
