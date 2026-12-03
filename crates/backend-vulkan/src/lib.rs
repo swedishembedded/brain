@@ -525,6 +525,11 @@ pub struct VulkanBackend {
     pools: Mutex<Vec<vk::DescriptorPool>>,
     /// Accumulated dispatches, flushed as one command submission.
     pending: Mutex<Vec<VkStep>>,
+    /// Held by a flush from taking `pending` until its batch is submitted (and, asynchronously, registered in `ring`),
+    /// and by `drain`. Threads sharing this handle record into one `pending`, so a flush may carry another thread's
+    /// steps: without this, that thread's `drain` could return before the batch holding its steps reached the queue,
+    /// and its next flush could reach the queue before the earlier batch did.
+    flushing: Mutex<()>,
     /// Running `sum(gx*gy)` of everything currently in `pending` - compared
     /// against [`max_unsynced_workgroups`] on every `submit` to force a flush
     /// before an unbounded, un-synchronised accumulation of dispatches (M6.9).
@@ -897,6 +902,7 @@ impl VulkanBackend {
             stats: OpCounters::default(),
             pools: Mutex::new(vec![pool]),
             pending: Mutex::new(Vec::new()),
+            flushing: Mutex::new(()),
             pending_workgroups: AtomicU64::new(0),
             recycler,
             profile,
@@ -1456,6 +1462,7 @@ impl VulkanBackend {
     /// runs - required because their own fence proves nothing about a
     /// DIFFERENT, timeline-signalled submission.
     fn flush(&self) {
+        let _flushing = self.flushing.lock().unwrap_or_else(|e| e.into_inner());
         let steps: Vec<VkStep> = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         // `pending` is now empty - keep `pending_workgroups` (M6.9) in sync
         // regardless of who triggered this flush (an explicit caller call, or
@@ -1483,7 +1490,7 @@ impl VulkanBackend {
         let force_serial = self.serialize_all.load(Ordering::Relaxed);
         let vendor_needs_serial = self.ctx.vendor_id == VENDOR_INTEL;
         if force_serial || (vendor_needs_serial && steps.iter().any(|s| s.sliced)) {
-            self.drain();
+            self.drain_locked();
             let time_this = self.timing_active();
             unsafe {
                 for s in &steps {
@@ -1525,7 +1532,7 @@ impl VulkanBackend {
             // submission that wrote them to have already completed, so this
             // path needs its own host wait regardless of the async path
             // below - there is nothing to pipeline here.
-            self.drain();
+            self.drain_locked();
             unsafe {
                 for chunk in steps.chunks(MAX_TIMED_DISPATCHES) {
                     self.flush_chunk(chunk, true);
@@ -1571,10 +1578,14 @@ impl VulkanBackend {
             self.retire_batch(prev.steps);
         }
         let cmd = ring[idx].cmd;
-        let value = self.ctx.timeline_next();
         let dev = &self.ctx.device;
+        let value;
         {
             let _guard = self.ctx.queue_guard();
+            // Taken under the queue lock: a timeline signal must exceed the semaphore's value when it executes, so
+            // values reach the queue in the order they are drawn. Drawn before the lock, a handle could submit 40
+            // while another still held 39, which is invalid and loses the device.
+            value = self.ctx.timeline_next();
             dev.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())
                 .expect("reset async ring command buffer");
             dev.begin_command_buffer(
@@ -1609,6 +1620,12 @@ impl VulkanBackend {
     /// unconditionally is always safe, including on a device with no
     /// timeline semaphore (the ring then never has an outstanding entry).
     fn drain(&self) {
+        let _flushing = self.flushing.lock().unwrap_or_else(|e| e.into_inner());
+        self.drain_locked();
+    }
+
+    /// [`Self::drain`] for a caller already holding `flushing` (a flush that must complete what is outstanding first).
+    fn drain_locked(&self) {
         let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         // Timeline values are strictly increasing on this ONE semaphore, so
         // waiting once for the highest value any slot is holding implies
@@ -1935,26 +1952,24 @@ impl VulkanBackend {
 
 impl Drop for VulkanBackend {
     fn drop(&mut self) {
+        // Wait for this handle's own outstanding asynchronous batches (and retire them), not for the whole device:
+        // `vkDeviceWaitIdle` requires every queue of the device to be externally synchronised, so on a device other
+        // handles keep submitting to from other threads it raced their `vkQueueSubmit`s, and it stalled them all.
+        // Every other path of this handle is synchronous, so nothing else it recorded can still be executing.
+        self.drain();
+        // Recorded and never submitted: nothing runs them now, but they were counted as recorded on the device, and
+        // until the count drops no dropped buffer anywhere on it is reclaimed.
+        let unsent = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        if !unsent.is_empty() {
+            self.retire_batch(unsent);
+        }
         let dev = &self.ctx.device;
         unsafe {
-            let _ = dev.device_wait_idle();
-            // Every asynchronous (M6.2) submission this handle still has
-            // outstanding is now provably complete (`device_wait_idle` just
-            // proved it, a strictly stronger guarantee than any one
-            // timeline value), so it is safe to retire them immediately
-            // rather than waiting on the semaphore again. Idle uniforms are
-            // destroyed with the `Recycler`, once no step still leases one.
-            // The ring's command buffers are freed here too - they were
-            // allocated once in `from_shared` and reused in place ever
-            // since, unlike the serial/timed paths' per-flush
-            // allocate/free via `begin_cmd`/`end_and_wait`.
-            let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+            // The ring's command buffers are freed here: they were allocated once in `from_shared` and reused in place
+            // ever since, unlike the serial/timed paths' per-flush allocate/free via `begin_cmd`/`end_and_wait`. Idle
+            // uniforms are destroyed with the `Recycler`, once no step still leases one.
+            let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
             let cmds: Vec<vk::CommandBuffer> = ring.iter().map(|s| s.cmd).collect();
-            for slot in ring.iter_mut() {
-                if let Some(o) = slot.outstanding.take() {
-                    self.retire_batch(o.steps);
-                }
-            }
             drop(ring);
             if !cmds.is_empty() {
                 let _guard = self.ctx.queue_guard();

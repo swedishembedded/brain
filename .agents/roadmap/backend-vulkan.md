@@ -17,19 +17,6 @@ and its upload regression (fixed in the patched wgpu), and roof caches keyed
 by backend. A real 22B LTX checkpoint streams on a 24 GB card at 20.9 GiB
 peak.
 
-## Finish for release
-
-- [ ] Concurrent use of one shared Vulkan device returns wrong results: tests
-  on the pooled device (`gpu_core::testgpu::dev`) on several threads see
-  `ERROR_DEVICE_LOST`, fence timeouts and wrong numbers
-  (`convtr2d_group_isolation` leaks across groups in about 40% of runs at 2+
-  threads, 0 of 30 serial; knowledge #300). Suspects: the per-handle
-  pending-step list and the asynchronous ring shared by threads (one thread's
-  flush retiring another's descriptor sets, uniforms or buffers). Next: a
-  two-thread reproducer on one kernel, then the recycler's and
-  `retire_batch`'s ownership. Until fixed, the parity gate runs the Vulkan
-  gradcheck serially.
-
 ## Needs a GPU run or hardware
 
 - `crates/catalog/tests/it/npu_model_parity.rs` hung once under a full `make

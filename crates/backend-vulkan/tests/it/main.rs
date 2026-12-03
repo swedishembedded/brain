@@ -11,3 +11,4 @@ mod async_submit;
 mod deferred_reclaim;
 mod memory_usage;
 mod perf_contract;
+mod shared_handle;
