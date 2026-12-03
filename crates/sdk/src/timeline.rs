@@ -25,11 +25,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use horizon::encode::{forecast_query, Encoded};
+use horizon::encode::Encoded;
 use horizon::ensemble::{Ensemble, Members};
 use horizon::saved::{parse_jsonl, Saved, Scored};
 use horizon::survival::Curves;
-use horizon::train::{event_nll, event_nll_each, predict_forecasts, predict_states};
+use horizon::train::{event_nll, event_nll_each, predict_states};
 
 /// A synthetic population with KNOWN hazards, to check a pipeline against the
 /// truth before trusting it on real data.
@@ -308,7 +308,7 @@ impl TimelineModel {
             .score(subjects, &policy.options)
             .map_err(Error::Backend)?
             .into_iter()
-            .map(|Scored { curves, assessment }| {
+            .map(|Scored { curves, assessment, .. }| {
                 if assessment.abstains(policy.max_ood_score) {
                     Err(Unavailable { assessment })
                 } else {
@@ -362,31 +362,7 @@ impl TimelineModel {
                 "this model has no forecast head: train it with TimelineSpec::forecasts".into(),
             ));
         }
-        if let Some(l) = levels.iter().find(|l| !(**l > 0.0 && **l < 1.0)) {
-            return Err(Error::Backend(format!(
-                "quantile level {l} is outside (0, 1)"
-            )));
-        }
-        let query = forecast_query(&self.saved.vocab, &self.saved.model.cfg, var, ahead).ok_or_else(|| {
-            Error::Backend(format!("{var} is not a numeric variable of this model"))
-        })?;
-        let enc = self.encode(subjects)?;
-        let queries = vec![vec![query]; enc.len()];
-        let pred = predict_forecasts(&self.saved.model, &enc, &queries).map_err(Error::Backend)?;
-        Ok(pred
-            .iter()
-            .map(|p| {
-                let (mu, sigma) = (p[0].0 as f64, p[0].1 as f64);
-                levels
-                    .iter()
-                    .map(|&q| {
-                        self.saved.vocab
-                            .forecast_quantile(var, mu, sigma, q)
-                            .unwrap_or(f64::NAN)
-                    })
-                    .collect()
-            })
-            .collect())
+        self.saved.forecast_quantiles(subjects, var, ahead, levels).map_err(Error::Backend)
     }
 
     /// The structured forecast for one patient history (the stateless

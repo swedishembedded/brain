@@ -315,6 +315,57 @@ fn the_shape_and_training_choices_of_a_train_call_reach_the_saved_model() {
     std::fs::remove_dir_all(&work).ok();
 }
 
+/// A served predict answers what the model was trained to say beyond the outcome curves: which next event comes
+/// first and by when, and the quantiles of a measurement ahead. A model that was not trained for one refuses it by
+/// name instead of answering without it.
+#[test]
+fn predict_answers_next_event_curves_and_value_forecasts() {
+    if skip_gpu() {
+        return;
+    }
+    let (train, _) = population(160, 1);
+    let (held, _) = population(40, 2);
+    let (test, _) = population(4, 3);
+    let work = scratch("predict-more");
+    let model = work.join("model");
+    let inv = train_request(&model, &train, &held, 6)
+        .set("next_events", json!("death:a,death:b"))
+        .set("forecasts", json!(2));
+    run("train", &inv).unwrap();
+
+    let predict = Invocation::new()
+        .set("weights", json!(model.to_string_lossy()))
+        .set("times", json!("2,5"))
+        .set("next_events", json!(true))
+        .set("forecast", json!("x1"))
+        .set("forecast_ahead", json!(2.0))
+        .blob("subjects", jsonl(&test));
+    let lines = json_lines(&run("predict", &predict).unwrap());
+    assert_eq!(lines.len(), 4);
+    for l in &lines {
+        for code in ["death:a", "death:b"] {
+            let at = l["next_event"][code].as_array().unwrap_or_else(|| panic!("no next_event {code}: {l}"));
+            assert_eq!(at.len(), 2);
+            let (early, late) = (at[0].as_f64().unwrap(), at[1].as_f64().unwrap());
+            assert!((0.0..=1.0).contains(&early) && early <= late, "{l}");
+        }
+        let q: Vec<f64> = l["forecast"]["x1"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(q.len(), 3, "the default levels 0.05, 0.5, 0.95: {l}");
+        assert!(q[0] < q[1] && q[1] < q[2], "{l}");
+    }
+
+    let plain = work.join("plain");
+    run("train", &train_request(&plain, &train, &held, 4)).unwrap();
+    let ask = |param: &str, value: Value| {
+        Invocation::new().set("weights", json!(plain.to_string_lossy())).set(param, value).blob("subjects", jsonl(&test))
+    };
+    let err = run("predict", &ask("next_events", json!(true))).unwrap_err();
+    assert!(err.contains("next_events"), "{err}");
+    let err = run("predict", &ask("forecast", json!("x1"))).unwrap_err();
+    assert!(err.contains("forecast"), "{err}");
+    std::fs::remove_dir_all(&work).ok();
+}
+
 #[test]
 fn the_action_schemas_are_discoverable() {
     let m = manifest();

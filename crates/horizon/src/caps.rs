@@ -66,6 +66,8 @@ pub const MODEL: &str = "brain/horizon";
 pub use crate::support::DEFAULT_MAX_OOD_SCORE;
 /// Times reported when the caller names none (in the dataset's unit).
 pub const DEFAULT_TIMES: &str = "5,10";
+/// The quantile levels of a value forecast when the caller names none.
+pub const DEFAULT_LEVELS: &str = "0.05,0.5,0.95";
 
 /// The `predict` action's schema.
 pub fn predict_spec() -> ActionSpec {
@@ -98,6 +100,10 @@ pub fn predict_spec() -> ActionSpec {
         )
         .default(json!(DEFAULT_MAX_OOD_SCORE)),
     )
+    .param(ParamSpec::new("next_events", ParamType::Bool, "also answer, for subjects, which code of the model's next-event group happens first by each time (`next_event`; a model trained with next_events)").default(json!(false)))
+    .param(ParamSpec::new("forecast", ParamType::Str, "comma-separated numeric variables to also forecast for subjects, as quantiles `forecast_ahead` after entry (`forecast`; a model trained with forecasts, not an ensemble)"))
+    .param(ParamSpec::new("forecast_ahead", ParamType::Float, "how long after entry the `forecast` variables are forecast, in the data's unit").min(0.0))
+    .param(ParamSpec::new("forecast_levels", ParamType::Str, "comma-separated quantile levels of each forecast, each in (0, 1)").default(json!(DEFAULT_LEVELS)))
     .input(BlobSpec::new(
         "subjects",
         Media::Text,
@@ -169,6 +175,42 @@ struct Request {
     histories: Option<Vec<PatientHistory>>,
     times: Vec<f64>,
     max_ood_score: f64,
+    next_events: bool,
+    forecast: Option<ValueForecast>,
+}
+
+/// The value forecasts a request asks for: these variables, this long after
+/// entry, at these quantile levels.
+struct ValueForecast {
+    variables: Vec<String>,
+    ahead: f64,
+    levels: Vec<f64>,
+}
+
+/// What `next_events` and `forecast` ask of `saved`, refused by name where the model cannot answer it.
+fn extras(saved: &Saved, inv: &Invocation, histories: bool) -> Result<(bool, Option<ValueForecast>), String> {
+    let next_events = inv.get_bool("next_events").unwrap_or(false);
+    let variables: Vec<String> = inv.get_str("forecast").unwrap_or_default().split(',').map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned).collect();
+    if histories && (next_events || !variables.is_empty()) {
+        return Err("horizon: next_events and forecast answer for subjects, not for histories".into());
+    }
+    if next_events && saved.vocab.next_events.is_empty() {
+        return Err("horizon: next_events: this model was trained without a next-event group (train it with next_events)".into());
+    }
+    if variables.is_empty() {
+        return Ok((next_events, None));
+    }
+    if saved.model.cfg.forecasts == 0 {
+        return Err("horizon: forecast: this model has no forecast head (train it with forecasts)".into());
+    }
+    let ahead = inv.get_f64("forecast_ahead").ok_or("horizon: forecast needs forecast_ahead, how long after entry")?;
+    let levels = inv
+        .get_str("forecast_levels")
+        .unwrap_or_else(|| DEFAULT_LEVELS.to_string())
+        .split(',')
+        .map(|l| l.trim().parse::<f64>().map_err(|e| format!("horizon: forecast level '{l}': {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((next_events, Some(ValueForecast { variables, ahead, levels })))
 }
 
 /// The text of the input blob `name`, if it was given.
@@ -215,7 +257,8 @@ fn parse_request(saved: &Saved, inv: &Invocation) -> Result<Request, String> {
             .validate(saved.horizon())
             .map_err(|e| format!("horizon: {e}"))?;
     }
-    Ok(Request { subjects, histories, times, max_ood_score })
+    let (next_events, forecast) = extras(saved, inv, histories.is_some())?;
+    Ok(Request { subjects, histories, times, max_ood_score, next_events, forecast })
 }
 
 /// One subject as every member of the model scored it: `(model, its scores)`.
@@ -262,7 +305,7 @@ fn render(req: &Request, members: &[(&Saved, &[Scored])]) -> ActionResult {
     if let Some(histories) = &req.histories {
         return render_forecasts(histories, req, members);
     }
-    Ok(render_subjects(req, members))
+    render_subjects(req, members)
 }
 
 /// The assessment of the least-supported member: an ensemble is only as
@@ -280,8 +323,20 @@ fn weakest<'a>(views: &Views<'a>) -> &'a Scored {
         .expect("a model has at least one member")
 }
 
-fn render_subjects(req: &Request, members: &[(&Saved, &[Scored])]) -> Outcome {
+fn render_subjects(req: &Request, members: &[(&Saved, &[Scored])]) -> ActionResult {
     let codes = &members[0].0.vocab.codes;
+    let forecasts: Vec<(&str, Vec<Vec<f64>>)> = match &req.forecast {
+        None => Vec::new(),
+        Some(_) if members.len() > 1 => {
+            return Err("horizon: forecast: an ensemble's members forecast apart; predict with one member".into())
+        }
+        Some(f) => f
+            .variables
+            .iter()
+            .map(|v| members[0].0.forecast_quantiles(&req.subjects, v, f.ahead, &f.levels).map(|q| (v.as_str(), q)))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("horizon: forecast: {e}"))?,
+    };
     let n = members.len() as f64;
     let (mut out, mut abstained) = (String::new(), 0);
     for (i, s) in req.subjects.iter().enumerate() {
@@ -320,6 +375,20 @@ fn render_subjects(req: &Request, members: &[(&Saved, &[Scored])]) -> Outcome {
             "cif": cif,
             "support": support,
         });
+        if req.next_events {
+            let group = &members[0].0.vocab.next_events;
+            let at = |k: usize, t: f64| views.iter().filter_map(|(_, v)| v.next.as_ref()).map(|c| c.cif(k, t)).sum::<f64>() / n;
+            line["next_event"] = Value::Object(
+                group.iter().enumerate().map(|(k, code)| (code.clone(), json!(req.times.iter().map(|&t| at(k, t)).collect::<Vec<_>>()))).collect(),
+            );
+        }
+        if !forecasts.is_empty() {
+            line["forecast"] = Value::Object(forecasts.iter().map(|(v, q)| (v.to_string(), json!(q[i]))).collect());
+            if let Some(f) = &req.forecast {
+                line["forecast_ahead"] = json!(f.ahead);
+                line["forecast_levels"] = json!(f.levels);
+            }
+        }
         if members.len() > 1 {
             // The disagreement between the models trained apart.
             let extreme = |pick: fn(f64, f64) -> f64, start: f64| -> serde_json::Map<String, Value> {
@@ -369,10 +438,10 @@ fn render_subjects(req: &Request, members: &[(&Saved, &[Scored])]) -> Outcome {
         out.push_str(&line.to_string());
         out.push('\n');
     }
-    Outcome::new()
+    Ok(Outcome::new()
         .set("subjects", json!(req.subjects.len()))
         .set("abstained", json!(abstained))
-        .blob("predictions", Blob::new(Media::Text, out.into_bytes()))
+        .blob("predictions", Blob::new(Media::Text, out.into_bytes())))
 }
 
 /// `predict` on a loaded model or ensemble: the work every surface shares.

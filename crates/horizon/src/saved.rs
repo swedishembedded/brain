@@ -20,11 +20,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::calibration::{self, Calibration, Kind};
-use crate::encode::{encode, Encoded};
+use crate::encode::{encode, forecast_query, Encoded};
 use crate::support::{self, AssessOptions, Assessment, Support};
 use crate::survival::Curves;
 use crate::timeline::Subject;
-use crate::train::{predict_hazards_and_states, predict_log_hazards, predict_states};
+use crate::train::{predict_forecasts, predict_hazards_and_states, predict_log_hazards, predict_states};
 use crate::vocab::Vocab;
 use crate::Horizon;
 
@@ -68,6 +68,9 @@ pub struct ModelIdentity {
 pub struct Scored {
     /// The outcome curves.
     pub curves: Curves,
+    /// The next-event curves (which code of the next-event group happens
+    /// first, and by when), for a model trained with that group.
+    pub next: Option<Curves>,
     /// Whether the subject is inside what the model was trained on.
     pub assessment: Assessment,
 }
@@ -188,11 +191,13 @@ impl Saved {
         let enc = self.encode(subjects)?;
         let absorbing = self.absorbing();
         let (knots, columns) = (&self.model.cfg.knots, self.model.cfg.n_codes as usize);
+        let (outcomes, group) = (self.vocab.codes.len(), self.vocab.next_events.len());
         Ok(subjects
             .iter()
             .zip(predict_hazards_and_states(&self.model, &enc))
             .map(|(s, (lh, z))| Scored {
                 curves: Curves::outcomes(&lh, knots, columns, &absorbing),
+                next: (group > 0).then(|| Curves::first_events(&lh, knots, outcomes, group)),
                 assessment: self.advised(
                     self.support
                         .as_ref()
@@ -351,6 +356,30 @@ impl Saved {
         Ok(predict_log_hazards(&self.model, &enc)
             .into_iter()
             .map(|lh| Curves::first_events(&lh, knots, outcomes, group))
+            .collect())
+    }
+
+    /// Quantiles (`levels`, each in `(0, 1)`) of numeric `var`, in its own
+    /// unit, `ahead` after each subject's entry; one list per subject. Needs
+    /// a model trained with a forecast head.
+    pub fn forecast_quantiles(&self, subjects: &[Subject], var: &str, ahead: f64, levels: &[f64]) -> Result<Vec<Vec<f64>>, String> {
+        if self.model.cfg.forecasts == 0 {
+            return Err("this model has no forecast head: train it with forecasts".into());
+        }
+        if let Some(l) = levels.iter().find(|l| !(**l > 0.0 && **l < 1.0)) {
+            return Err(format!("quantile level {l} is outside (0, 1)"));
+        }
+        let query = forecast_query(&self.vocab, &self.model.cfg, var, ahead)
+            .ok_or_else(|| format!("{var} is not a numeric variable of this model"))?;
+        let enc = self.encode(subjects)?;
+        let queries = vec![vec![query]; enc.len()];
+        let pred = predict_forecasts(&self.model, &enc, &queries)?;
+        Ok(pred
+            .iter()
+            .map(|p| {
+                let (mu, sigma) = (f64::from(p[0].0), f64::from(p[0].1));
+                levels.iter().map(|&q| self.vocab.forecast_quantile(var, mu, sigma, q).unwrap_or(f64::NAN)).collect()
+            })
             .collect())
     }
 

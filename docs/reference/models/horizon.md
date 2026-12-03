@@ -602,7 +602,13 @@ an error, as is a unit the model was not trained on; either fails its own
 request, not the batch it is in. Times past
 the last knot are refused. A calibrated model also answers `cif_calibrated`
 and `cif_interval` per code and time, `null` where that time was not
-calibrated.
+calibrated. For subjects, `next_events: true` adds `next_event`: per code of the
+model's next-event group, the probability that it is the first of the group to
+happen by each time (a model trained with `next_events`; an ensemble's is its
+members' mean). `forecast: x1,x2` with `forecast_ahead` adds `forecast`: per
+variable, its quantiles at `forecast_levels` (default 0.05, 0.5, 0.95) that long
+after entry (a single model trained with `forecasts`). A model that was not
+trained for either refuses it by name.
 
 `eval` judges the served model on the request's `dataset` subjects. `calibrate`
 returns the `calibration` blob (the `calibration.json` content) for the
