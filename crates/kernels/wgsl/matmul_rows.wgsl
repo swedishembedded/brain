@@ -49,7 +49,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     }
     let w_base = col * p.k;
     for (var i: u32 = 0u; i < p.k; i = i + 1u) {
-        let wv = w[w_base + i];
+        // Hoisted to a bare identifier (B4): `kernels::template::dtype_variant` rewrites a weight load by its index.
+        let wi = w_base + i;
+        let wv = w[wi];
         for (var r: u32 = 0u; r < rows; r = r + 1u) {
             acc[r] = acc[r] + x[(r0 + r) * p.k + i] * wv;
         }

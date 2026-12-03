@@ -206,7 +206,8 @@ weight-bandwidth ceiling a batch-1 decode cannot beat.
 
 The `precision` action parameter (`--precision` on the CLI) chooses the tier
 of the decoder's per-layer linears: `fp32` or `int8`. The vision tower is fp32
-at either tier. The token embedding and the LM head follow the checkpoint: a
+at either tier, except that a projector the GGUF stores as F16 or BF16 is held
+packed in that format on the device (half the bytes, the same values). The token embedding and the LM head follow the checkpoint: a
 table a GGUF stores block-quantized is held as int8 at the `int8` tier (on a
 device that runs weight-only int8, below), one stored as floats stays fp32, and
 at `fp32` both are fp32.

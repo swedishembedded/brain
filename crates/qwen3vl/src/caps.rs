@@ -113,8 +113,10 @@ pub type VideoFrames = Option<(Vec<DecodedFrame>, f32)>;
 pub const MAX_VIDEO_FRAMES: u32 = 32;
 
 /// The storage tier this checkpoint's DECODER linears are built at. The
-/// vision tower is always fp32: it is a small fraction of the weights and
-/// none of the per-token bandwidth.
+/// vision tower is fp32, except that a projector a GGUF stores as F16 or BF16
+/// is held in that format ([`crate::gguf_import::projector_tier`]): it is a
+/// small fraction of the weights and none of the per-token bandwidth, and the
+/// stored values are exactly what it computes with.
 ///
 /// There is no fixed default: a request that names no tier gets the one the
 /// checkpoint stores ([`Precision::stored`]), so a quantized GGUF is never
@@ -1072,13 +1074,15 @@ pub struct HeldTiers {
     pub embedding: gpu_core::select::Dtype,
     /// The LM head.
     pub head: gpu_core::select::Dtype,
+    /// The vision tower's large linears and the projector's: f16 or bf16 where the mmproj stores them so, else fp32.
+    pub projector: gpu_core::select::Dtype,
 }
 
 /// [`HeldTiers`] of the resident for `(dir, capacity, precision)`, building it if this process has not.
 pub fn held_tiers(dir: &str, capacity: Capacity, precision: Precision) -> Result<HeldTiers, String> {
     with_resident(dir, capacity, precision, |hot| {
         let (embedding, head) = hot.model.table_dtypes();
-        Ok(HeldTiers { linears: hot.model.linear_dtype(), embedding, head })
+        Ok(HeldTiers { linears: hot.model.linear_dtype(), embedding, head, projector: hot.model.projector_dtype() })
     })
 }
 
@@ -1120,6 +1124,14 @@ pub fn load_time(dir: &str, capacity: Capacity, precision: Precision) -> Result<
 /// so where the operator can see it, because nothing downstream of a caption
 /// can tell. `Weight::upload` promotes a request the device cannot serve back
 /// to fp32; that is a legitimate outcome and an illegitimate silence.
+fn projector_name(model: &Qwen3Vl) -> &'static str {
+    match model.projector_dtype() {
+        gpu_core::select::Dtype::F16 => "f16",
+        gpu_core::select::Dtype::BF16 => "bf16",
+        _ => "fp32",
+    }
+}
+
 fn report_tier(model: &Qwen3Vl, asked: Precision) {
     let landed = model.linear_dtype();
     let landed_i8 = landed == Some(gpu_core::select::Dtype::I8);
@@ -1128,8 +1140,8 @@ fn report_tier(model: &Qwen3Vl, asked: Precision) {
             "qwenvl: WARNING: int8 was requested but this device promoted the decoder back to fp32 \
              (its capabilities cannot serve a packed int8 dot) -- this run is exact, and slow"
         ),
-        (Precision::I8, true) if model.weight_only_int8() => eprintln!("qwenvl: decoder at INT8 weights as stored, activations fp32; vision tower fp32"),
-        (Precision::I8, true) => eprintln!("qwenvl: decoder linears at INT8 (int8 weights, activations quantized to int8 per 32-element group); vision tower fp32"),
+        (Precision::I8, true) if model.weight_only_int8() => eprintln!("qwenvl: decoder at INT8 weights as stored, activations fp32; vision tower {}", projector_name(model)),
+        (Precision::I8, true) => eprintln!("qwenvl: decoder linears at INT8 (int8 weights, activations quantized to int8 per 32-element group); vision tower {}", projector_name(model)),
         (Precision::F32, _) => {}
     }
 }

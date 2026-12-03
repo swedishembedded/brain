@@ -20,8 +20,11 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 ## Finish for release
 
-- [ ] The F16 vision projector of a Qwen3-VL GGUF is widened to fp32 on the
-  device (`qwen3vl::encoder`).
+- [ ] A block-quantized vision projector (the Q8_0 `mmproj` of
+  `Qwen3-VL-8B-Instruct-abliterated-v2`) is widened to fp32 on the device;
+  `qwen3vl::gguf_import::projector_tier` holds only an F16 or BF16 one packed.
+  Holding it as int8 needs the ViT block linears (`model::vit`) to read a
+  weight-only int8 weight with its group scales.
 
 ## Not started (outside this release)
 

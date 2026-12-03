@@ -43,9 +43,10 @@
 
 use std::collections::HashMap;
 
+use gpu_core::select::Dtype;
 use gpu_core::Gpu;
 use qwen3vl::config::VisionConfig;
-use qwen3vl::encoder::{vision_pipelines, PatchMerger, VisionEncoder, BLOCK_LEAVES};
+use qwen3vl::encoder::{vision_pipelines, vision_pipelines_for, PatchMerger, VisionEncoder, BLOCK_LEAVES};
 
 /// Two blocks, one DeepStack tap, hidden 128 and a 16x16 patch grid: 256 rows
 /// and 128-wide outputs, so `m >= 128 && n >= 128` holds and the register-tiled
@@ -115,21 +116,29 @@ fn merger_weights(v: &VisionConfig, seed: u64, postshuffle: bool) -> HashMap<Str
     ])
 }
 
-fn pixels(v: &VisionConfig) -> Vec<f32> {
-    let n = (GRID * GRID * v.patch_vec_dim()) as usize;
+fn pixels_for(v: &VisionConfig, grid: u32) -> Vec<f32> {
+    let n = (grid * grid * v.patch_vec_dim()) as usize;
     (0..n).map(|i| ((i % 251) as f32 / 251.0) - 0.5).collect()
 }
 
 /// The tower + main merger, end to end, on `gpu`.
 fn tower(gpu: &Gpu, v: &VisionConfig, vw: &HashMap<String, Vec<f32>>) -> Vec<f32> {
-    let enc = VisionEncoder::new(gpu, v.clone(), vw);
-    let (feats, taps) = enc.encode_with_taps(gpu, GRID, GRID, &pixels(v), &v.deepstack_indexes);
+    tower_tiered(gpu, v, vw, GRID, Dtype::F32, Dtype::F32)
+}
+
+/// [`tower`] over a `grid` x `grid` patch grid, its large linears held at `tier`, the mergers' weights drawn as
+/// `values` holds them (see [`rounded_to`]; the ViT's are handed in already rounded).
+fn tower_tiered(gpu: &Gpu, v: &VisionConfig, vw: &HashMap<String, Vec<f32>>, grid: u32, tier: Dtype, values: Dtype) -> Vec<f32> {
+    let merger_w = |seed, postshuffle| rounded_to(values, &merger_weights(v, seed, postshuffle));
+    let enc = VisionEncoder::new_tiered(gpu, v.clone(), vw, tier);
+    assert_eq!(enc.tier(), tier);
+    let (feats, taps) = enc.encode_with_taps(gpu, grid, grid, &pixels_for(v, grid), &v.deepstack_indexes);
     assert_eq!(taps.len(), 1, "the DeepStack tap must actually be taken");
-    let merger = PatchMerger::new(gpu, &merger_weights(v, 5, false), v.hidden, v.spatial_merge_size, v.out_hidden_size, false);
-    let mut out = merger.merge(gpu, &feats, GRID * GRID);
+    let merger = PatchMerger::new_tiered(gpu, &merger_w(5, false), v.hidden, v.spatial_merge_size, v.out_hidden_size, false, tier);
+    let mut out = merger.merge(gpu, &feats, grid * grid);
     // Fold the tap in so a change confined to it cannot pass unnoticed.
-    let ds = PatchMerger::new(gpu, &merger_weights(v, 9, true), v.hidden, v.spatial_merge_size, v.out_hidden_size, true);
-    out.extend(ds.merge(gpu, &taps[0], GRID * GRID));
+    let ds = PatchMerger::new_tiered(gpu, &merger_w(9, true), v.hidden, v.spatial_merge_size, v.out_hidden_size, true, tier);
+    out.extend(ds.merge(gpu, &taps[0], grid * grid));
     out
 }
 
@@ -285,4 +294,42 @@ fn the_fused_flash_attention_matches_the_chunked_trio() {
     let (mcos, _) = brain_testutil::parity::compare(&mutated, &want);
     println!("mutated: cosine={mcos:.9} rel_l2={mrel:.3e}");
     assert!(mrel > REL_L2_CEIL, "the gate cannot fail, so it is not a gate: rel_l2 {mrel:.3e}");
+}
+
+/// `values` as a float tier holds them: rounded to f16 or bf16 and back, so the packed tower and the fp32 tower are
+/// handed the same numbers and may differ only by arithmetic order.
+fn rounded_to(tier: Dtype, values: &HashMap<String, Vec<f32>>) -> HashMap<String, Vec<f32>> {
+    if tier == Dtype::F32 {
+        return values.clone();
+    }
+    values.iter().map(|(k, v)| (k.clone(), model::ops::Weight::round_trip(v, 1, v.len(), tier))).collect()
+}
+
+/// A tower holding its large linears packed as f16 or bf16, over weights those formats hold exactly, computes what the
+/// fp32 tower computes: half the device bytes, the same function. Both GEMM paths run: a 16 x 16 patch grid takes the
+/// register-tiled kernel in every block linear, an 8 x 8 grid the row-blocked one, and the mergers' narrower product
+/// takes the plain one.
+#[brain_testutil::test]
+fn a_packed_projector_computes_what_the_fp32_tower_does() {
+    let v = cfg();
+    let raw = weights(&v, 3);
+    let gpu_of = |pipes| if brain_testutil::device::device().is_gpu() { gpu_core::testgpu::dev(pipes) } else { Gpu::new_cpu(pipes) };
+    for tier in [Dtype::F16, Dtype::BF16] {
+        let vw = rounded_to(tier, &raw);
+        for grid in [16, 8] {
+            let want = tower_tiered(&gpu_of(vision_pipelines()), &v, &vw, grid, Dtype::F32, tier);
+            let got = tower_tiered(&gpu_of(vision_pipelines_for(tier)), &v, &vw, grid, tier, tier);
+            assert!(got.iter().all(|x| x.is_finite()), "{tier:?} tower produced non-finite output");
+            let (cos, max) = brain_testutil::parity::compare(&got, &want);
+            let rel = brain_testutil::parity::rel_l2(&got, &want);
+            println!("{tier:?} tower at {grid}x{grid}: cosine={cos:.9} rel_l2={rel:.3e} max_abs={max:.3e}");
+            assert!(cos >= COS_FLOOR, "{tier:?} at {grid}: cosine {cos:.9} below floor {COS_FLOOR}");
+            assert!(rel <= REL_L2_CEIL, "{tier:?} at {grid}: rel_l2 {rel:.3e} above ceiling {REL_L2_CEIL:.0e}");
+        }
+    }
+    // Mutation-verified: the comparison rejects a tower whose weights are not the packed tower's.
+    let vw = rounded_to(Dtype::F16, &raw);
+    let want = tower_tiered(&gpu_of(vision_pipelines()), &v, &mutate(&vw, "blocks.1.fc1.weight"), 16, Dtype::F32, Dtype::F16);
+    let got = tower_tiered(&gpu_of(vision_pipelines_for(Dtype::F16)), &v, &vw, 16, Dtype::F16, Dtype::F16);
+    assert!(brain_testutil::parity::rel_l2(&got, &want) > REL_L2_CEIL, "the gate cannot fail, so it is not a gate");
 }

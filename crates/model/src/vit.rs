@@ -21,6 +21,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use gpu_core::provider::library::{LibraryGemmProvider, Operand};
+use gpu_core::select::Dtype;
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use crate::block::row_param;
 
@@ -556,12 +557,51 @@ pub fn vit_block_fwd_tc(
     scr: &VitScratch,
     steps: &mut Vec<Step>,
 ) {
+    // The register-tiled GEMM where this model registered it - see `gemm_step`.
+    vit_block_fwd_reg(g, tc, k, g.kernel_index("matmul_reg3"), sh, w, x, rows, spans, chunk, scr, steps);
+}
+
+/// Upload the `[n, k]` matrix `data` the way a ViT block linear is held at `tier`: fp32 as is, [`Dtype::F16`] or
+/// [`Dtype::BF16`] packed two to a word, which the `#w=f16` / `#w=bf16` GEMM variants decode as they read
+/// ([`vit_block_fwd_reg`]).
+///
+/// # Panics
+/// `tier` is neither of those nor fp32.
+pub fn upload_linear(g: &Gpu, name: &str, data: &[f32], tier: Dtype) -> DeviceBuffer {
+    let words = match tier {
+        Dtype::F32 => return g.storage_init(name, data),
+        Dtype::F16 => crate::half::pack_f16(data),
+        Dtype::BF16 => crate::half::pack_bf16(data),
+        other => panic!("upload_linear: a ViT linear is held at F32, F16 or BF16, not {other:?}"),
+    };
+    let buf = g.storage(words.len() as u64);
+    g.write(&buf, &words);
+    buf
+}
+
+/// [`vit_block_fwd_tc`] with the register-tiled GEMM named by `reg` instead of looked up as `matmul_reg3`: a tower
+/// that holds its four large linears packed (an f16 projector, `kernels::template::dtype_variant`) passes the
+/// `matmul_reg3` variant that reads that storage, with the matching `matmul_rows` variant in `k`, and `tc` must be
+/// `None` (a tensor-core product reads the fp32 weight).
+#[allow(clippy::too_many_arguments)]
+pub fn vit_block_fwd_reg(
+    g: &Gpu,
+    tc: Option<&LibraryGemmProvider>,
+    k: &VitKernelIds,
+    reg: Option<usize>,
+    sh: &VitShape,
+    w: &VitBlockWeights,
+    x: &DeviceBuffer,
+    rows: u32,
+    spans: &[(u32, u32)],
+    chunk: u32,
+    scr: &VitScratch,
+    steps: &mut Vec<Step>,
+) {
     let c = sh.dim;
     // The coalesced workgroup-per-row LayerNorm where the model registered
     // it (2.3-9.1x on a P40); reference otherwise. See `block::LayerNormIds`.
     let ln = crate::block::LayerNormIds::resolve_fwd(g, k.layernorm);
-    // The register-tiled GEMM where this model registered it - see `gemm_step`.
-    let reg = g.kernel_index("matmul_reg3");
     let hd = sh.head_dim();
     let stride = 3 * c;
 

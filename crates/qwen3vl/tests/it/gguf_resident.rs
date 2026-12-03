@@ -43,7 +43,7 @@ fn on_a_card() -> bool {
 }
 
 /// Load `weights`, hold it to what it stores, and ask it what colours the image has.
-fn serves_as_stored(weights: &str) {
+fn serves_as_stored(weights: &str, projector: Dtype) {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(card) = brain_testutil::device::cards().first().copied() else { return };
     let idle = brain_testutil::device::driver_used_mib(card);
@@ -61,6 +61,8 @@ fn serves_as_stored(weights: &str) {
     let tables = if int8_dot { Dtype::I8 } else { Dtype::F32 };
     assert_eq!(held.embedding, tables, "the Q8_0 token embedding is not widened to fp32");
     assert_eq!(held.head, tables, "the Q8_0 LM head is not widened to fp32");
+
+    assert_eq!(held.projector, projector, "the projector is held in the float format its mmproj stores (a block-quantized one is widened to fp32)");
 
     let (hwc, w, h) = quadrants();
     let (text, stages, _) = qwen3vl::caps::generate_profiled(weights, capacity, precision, "What colours are in this image? Answer briefly.", &hwc, w, h, 12).expect("generate");
@@ -80,7 +82,7 @@ fn the_4b_checkpoint_with_an_f16_projector_is_served_as_stored() {
         brain_testutil::skip("unsloth/Qwen3-VL-4B-Instruct-GGUF is not in the model store");
         return;
     };
-    serves_as_stored(&dir);
+    serves_as_stored(&dir, Dtype::F16);
 }
 
 #[brain_testutil::test]
@@ -92,5 +94,5 @@ fn the_8b_checkpoint_with_a_q8_0_projector_is_served_as_stored() {
         brain_testutil::skip("Qwen/Qwen3-VL-8B-Instruct-abliterated-v2.Q8_0.gguf is not in the model store");
         return;
     };
-    serves_as_stored(&lm);
+    serves_as_stored(&lm, Dtype::F32);
 }

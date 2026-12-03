@@ -408,6 +408,26 @@ pub fn decoder_tiers(dt: Dtype, cfg: &QwenConfig, src: &dyn checkpoint::TensorSo
     }
 }
 
+/// The tier the projector's large linears are held at: the float format the mmproj stores them in when that is F16
+/// or BF16 (packed two to a word, the very values the file holds), fp32 for any other storage. A projector released
+/// block-quantized is widened to fp32 here.
+pub fn projector_tier(files: &GgufFiles) -> Result<Dtype, String> {
+    let mmproj = MmapGguf::open(files.mmproj.to_str().ok_or("qwen3vl gguf: non-UTF8 mmproj path")?)?;
+    // The tower holds its matrices (the patch embedding, the block and merger linears) at one tier; its position
+    // table, norms and biases are fp32 whatever the file stores them as. A projector mixing formats keeps fp32.
+    let matrices: Vec<Option<&str>> = mmproj
+        .names()
+        .iter()
+        .filter(|n| n.ends_with(".weight") && n.as_str() != "v.position_embd.weight" && mmproj.shape(n).is_some_and(|s| s.len() >= 2))
+        .map(|n| mmproj.dtype(n))
+        .collect();
+    Ok(match matrices.first() {
+        Some(Some("F16")) if matrices.iter().all(|t| *t == Some("F16")) => Dtype::F16,
+        Some(Some("BF16")) if matrices.iter().all(|t| *t == Some("BF16")) => Dtype::BF16,
+        _ => Dtype::F32,
+    })
+}
+
 /// The language half as a streaming source under brain's own qwen3 parameter names: a tensor is read, and
 /// uploaded, only when the decoder asks for it. The language half is a dense Qwen3 under llama.cpp's own spelling, so
 /// the name map is that crate's gated one ([`qwen3::gguf_import::gguf_plan`]) rather than a restatement of it.

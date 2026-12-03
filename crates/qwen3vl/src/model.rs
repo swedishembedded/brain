@@ -21,7 +21,7 @@ use qwen3::{Dtype, Qwen, QwenConfig, Shard};
 use data::rng::Rng;
 
 use crate::config::VisionConfig;
-use crate::encoder::{vision_pipelines, VisionFeatures, VisionTower};
+use crate::encoder::{vision_pipelines_for, VisionFeatures, VisionTower};
 use crate::mrope::{get_rope_index, get_rope_index_multi, mrope_tables};
 
 /// One image's host-packed input to [`Qwen3Vl::generate`]/[`Qwen3Vl::generate_cb`]/
@@ -62,6 +62,16 @@ impl Default for SampleParams {
     fn default() -> Self {
         SampleParams::greedy()
     }
+}
+
+/// The vision half of a model as host weights, and the storage tier its large linears are to be held at: what
+/// [`Qwen3Vl::assemble`] builds the tower from.
+struct VisionSource {
+    cfg: VisionConfig,
+    weights: crate::encoder::VisionWeights,
+    /// [`Dtype::F32`], or the f16/bf16 a projector released in that format keeps (`gguf_import::projector_tier`);
+    /// a device without that storage holds fp32 instead ([`Qwen3Vl::assemble`] asks it).
+    tier: Dtype,
 }
 
 /// An assembled Qwen3-VL model (forward path). Image tokens occupy a contiguous
@@ -222,7 +232,8 @@ impl Qwen3Vl {
             DecoderBuild::Batched => Qwen::new(dcfg, 1, seq_len, dweights),
             DecoderBuild::ShardedInference(dt, shard) => Qwen::new_shard_dt(dcfg, 1, seq_len, dweights, shard, dt),
         };
-        Self::assemble(vcfg, vweights, merger_weights, ds_merger_weights, decoder, image_token_id, image_row0, n_visual, mrope_section)
+        let weights = crate::encoder::VisionWeights { vision: vweights, main_merger: merger_weights, deepstack: ds_merger_weights };
+        Self::assemble(VisionSource { cfg: vcfg, weights, tier: Dtype::F32 }, decoder, image_token_id, image_row0, n_visual, mrope_section)
     }
 
     /// Like [`Self::new`] with [`DecoderBuild::Decode`] or
@@ -239,11 +250,8 @@ impl Qwen3Vl {
     /// needs the streaming path.
     #[allow(clippy::too_many_arguments)]
     fn from_streamed_decoder(
-        vcfg: VisionConfig,
+        vision: VisionSource,
         dcfg: QwenConfig,
-        vweights: HashMap<String, Vec<f32>>,
-        merger_weights: HashMap<String, Vec<f32>>,
-        ds_merger_weights: Vec<HashMap<String, Vec<f32>>>,
         dsource: &dyn checkpoint::TensorSource,
         seq_len: u32,
         image_token_id: u32,
@@ -252,7 +260,7 @@ impl Qwen3Vl {
         mrope_section: [u32; 3],
         build: DecoderBuild,
     ) -> Qwen3Vl {
-        assert_eq!(ds_merger_weights.len(), vcfg.deepstack_indexes.len(), "one merger per DeepStack tap");
+        assert_eq!(vision.weights.deepstack.len(), vision.cfg.deepstack_indexes.len(), "one merger per DeepStack tap");
         let n_layers = dcfg.n_layers as usize;
         let decoder = match build {
             DecoderBuild::Decode(dt) => Qwen::new_shard_dt_decode(dcfg, seq_len, dsource, Shard::whole(n_layers), dt),
@@ -260,24 +268,14 @@ impl Qwen3Vl {
             DecoderBuild::ShardedInference(dt, shard) => Qwen::new_shard_dt(dcfg, 1, seq_len, dsource, shard, dt),
             DecoderBuild::Batched => panic!("from_streamed_decoder: Batched has no use for a streaming source - see this fn's own doc"),
         };
-        Self::assemble(vcfg, vweights, merger_weights, ds_merger_weights, decoder, image_token_id, image_row0, n_visual, mrope_section)
+        Self::assemble(vision, decoder, image_token_id, image_row0, n_visual, mrope_section)
     }
 
     /// Shared tail of [`Self::new`]/[`Self::from_streamed_decoder`]: everything
     /// that follows once `decoder` is already built (its weights loaded, by
     /// whichever route).
-    #[allow(clippy::too_many_arguments)]
-    fn assemble(
-        vcfg: VisionConfig,
-        vweights: HashMap<String, Vec<f32>>,
-        merger_weights: HashMap<String, Vec<f32>>,
-        ds_merger_weights: Vec<HashMap<String, Vec<f32>>>,
-        mut decoder: Qwen,
-        image_token_id: u32,
-        image_row0: u32,
-        n_visual: u32,
-        mrope_section: [u32; 3],
-    ) -> Qwen3Vl {
+    fn assemble(vision: VisionSource, mut decoder: Qwen, image_token_id: u32, image_row0: u32, n_visual: u32, mrope_section: [u32; 3]) -> Qwen3Vl {
+        let VisionSource { cfg: vcfg, weights: vw, tier } = vision;
         let merge = vcfg.spatial_merge_size;
         // No visual rows is a text-only build, not an error: `SpliceRuns` has
         // no empty-run form on purpose (an empty run in a list is a bug), so
@@ -286,8 +284,8 @@ impl Qwen3Vl {
             decoder.enable_mm_splice(image_row0, n_visual);
         }
         decoder.enable_mrope();
-        if n_visual > 0 && !ds_merger_weights.is_empty() {
-            decoder.enable_deepstack(image_row0, n_visual, ds_merger_weights.len() as u32);
+        if n_visual > 0 && !vw.deepstack.is_empty() {
+            decoder.enable_deepstack(image_row0, n_visual, vw.deepstack.len() as u32);
         }
         // The vision tower runs on the SAME physical device as the decoder it
         // feeds. `new_like` is a second KERNEL SET on the decoder's own card,
@@ -299,8 +297,10 @@ impl Qwen3Vl {
         // larger half of a caption's arithmetic, so it decided the run's cost.
         // On a CPU-only build `new_like` still lands on the CPU backend, so
         // placement follows the decoder rather than being asserted here.
-        let vgpu = decoder.gpu().new_like(vision_pipelines());
-        let vision = VisionTower::new(vgpu, vcfg.clone(), &vweights, &merger_weights, &ds_merger_weights, decoder.cfg.d_model);
+        // The tier the projector's storage lands on: a device without f16/bf16 storage holds fp32.
+        let tier = tier.promote(&decoder.gpu().caps().numeric);
+        let vgpu = decoder.gpu().new_like(vision_pipelines_for(tier));
+        let vision = VisionTower::new_tiered(vgpu, vcfg.clone(), &vw.vision, &vw.main_merger, &vw.deepstack, decoder.cfg.d_model, tier);
         Qwen3Vl { vcfg, vision, decoder, merge, image_token_id, mrope_section }
     }
 
@@ -521,15 +521,13 @@ impl Qwen3Vl {
         n_visual: u32,
         dt: Dtype,
     ) -> Result<Qwen3Vl, String> {
-        let w = crate::gguf_import::vision_weights(files, cfg)?;
+        let weights = crate::gguf_import::vision_weights(files, cfg)?;
+        let tier = crate::gguf_import::projector_tier(files)?;
         let dsource = crate::gguf_import::decoder_source(files, cfg)?;
         let tiers = crate::gguf_import::decoder_tiers(dt, &cfg.text, &dsource);
         Ok(Self::from_streamed_decoder(
-            cfg.vision.clone(),
+            VisionSource { cfg: cfg.vision.clone(), weights, tier },
             cfg.text.clone(),
-            w.vision,
-            w.main_merger,
-            w.deepstack,
             &dsource,
             seq_len,
             cfg.image_token_id,
@@ -559,14 +557,11 @@ impl Qwen3Vl {
     ) -> Result<Qwen3Vl, String> {
         let reader = checkpoint::weightio::WeightReader::open_hf_dir(std::path::Path::new(dir))
             .map_err(|e| format!("qwen3vl: open {dir}: {e}"))?;
-        let w = crate::encoder::VisionWeights::read(&reader, &vcfg)?;
+        let weights = crate::encoder::VisionWeights::read(&reader, &vcfg)?;
         let dsource = crate::import::decoder_source(&reader);
         Ok(Self::from_streamed_decoder(
-            vcfg,
+            VisionSource { cfg: vcfg, weights, tier: Dtype::F32 },
             dcfg,
-            w.vision,
-            w.main_merger,
-            w.deepstack,
             &dsource,
             seq_len,
             image_token_id,
@@ -819,6 +814,12 @@ impl Qwen3Vl {
     /// claim a lossy run that never happened - or hide one that did.
     pub fn linear_dtype(&self) -> Option<Dtype> {
         self.decoder.linear_dtype()
+    }
+
+    /// The storage tier of the vision tower's large linears and the projector's: fp32, or the f16/bf16 a projector
+    /// released in that format is held in.
+    pub fn projector_dtype(&self) -> Dtype {
+        self.vision.tier()
     }
 
     /// Whether the decoder's int8 linears run weight-only (fp32 activations), see [`Qwen::weight_only_int8`].
