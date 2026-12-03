@@ -10,6 +10,8 @@ they will be served from for its clients. If your team needs expertise in bringi
 65B hybrid-attention decoder from CPU parity to measured GPU serving then you can
 procure our services by sending an email to info@swedishembedded.com.
 
+## Status
+
 Status of the model itself (what exists, what was measured, the open design items) is `ripple.md`; this
 file only says what to run on a card and what to expect. Nothing below has run on a card: every `[ ]` is
 unrun, and a step is ticked only with the date, the commit and the number recorded under it.
@@ -21,7 +23,12 @@ Temporary files go under `~/tmp` (mode 700), never `/tmp`. Server ports are 8798
 Test-harness variables (`DEVICE`, `BACKEND`, `REQUIRE`, `RIPPLE_*`, `BRAIN_DEVICE`, `BRAIN_BACKEND`) are
 not read by `brain serve`/`brain finetune`: those take flags.
 
-## Entry points (all CPU-checked, none run on a card)
+## Needs a GPU run or hardware
+
+Every step below. Each is ticked only with the date, the commit and the number
+recorded under it.
+
+### Entry points (all CPU-checked, none run on a card)
 
 | entry point | what it does |
 |---|---|
@@ -40,7 +47,7 @@ not read by `brain serve`/`brain finetune`: those take flags.
 105, qwen3-lsa 13, qwen35-dflash2 4), the e2e file passes 16 of 16 on the default split and on `DEVICE=software` (case 9, the 5 GB partial checkpoint, skips by name there: lavapipe
 caps a storage binding at 128 MiB). A card run must reproduce those counts; a count that falls is a test that skipped.
 
-## Step 0: take the node and a card
+### Step 0: take the node and a card
 
 The cards belong to other jobs while the node is shared. This session hides them (`~/tmp/no-gpu-env.sh`,
 `CUDA_VISIBLE_DEVICES=""`); a card run starts in a shell that has not sourced it, and
@@ -52,7 +59,7 @@ The cards belong to other jobs while the node is shared. This session hides them
       the share it takes; kernels.md E.0a).
 - [ ] Take the card. A throughput or profile measurement holds `flock ~/project/shared/containers/gpu.lock <command>` for
       the whole command and records `nvidia-smi pmon -c 5` before and after; it counts only if no other context
-      exceeded 5% SM (the rule of `throughput-27b.md`). The per-card slot files `~/project/shared/containers/locks/gpu{0,1}.s{0..7}.lock`
+      exceeded 5% SM (the rule of `training-27b.md`). The per-card slot files `~/project/shared/containers/locks/gpu{0,1}.s{0..7}.lock`
       and `gpuN.turn` belong to the card helper the campaigns use (`card --card N --gb G --wait -- cmd`, a script under the
       campaign's `runs/` that has since been wiped): when it is not at hand, `gpu.lock` is the whole-card rule. brain's
       own device-open lock (`cross_process_gpu_lock`) only orders processes that open a device, it does not reserve a card.
@@ -67,7 +74,7 @@ The cards belong to other jobs while the node is shared. This session hides them
 - [ ] Build the release binary where the quota allows: `CARGO_TARGET_DIR=$T CARGO_INCREMENTAL=0 make build/release`, then
       `make build/profiling` into the same `$T` only when a step asks for line tables.
 
-## Step 1: downloads, sizes against the disk
+### Step 1: downloads, sizes against the disk
 
 | artifact | size | where | verdict |
 |---|---|---|---|
@@ -85,7 +92,7 @@ The cards belong to other jobs while the node is shared. This session hides them
       the alternative to freeing space is per-layer goldens of the layers in question with `~/resources/tools/hf_fetch_tensors.py REPO OUT 'model\.layers\.(0|4)\..*|...'`
       (the way layers 0 and 4 were fetched).
 
-## Step 2: the CPU and software baseline on this build
+### Step 2: the CPU and software baseline on this build
 
 - [ ] `make test/gpu/ripple DEVICE=cpu` and `make test/gpu/ripple/cargo DEVICE=software` (and `make test/gpu/ripple/e2e DEVICE=software`)
       in the card-hiding shell, on the commit under test. Expect the counts above. These are the numbers the card must reproduce; keep the logs
@@ -94,7 +101,7 @@ The cards belong to other jobs while the node is shared. This session hides them
   heavy host load because the request line was read before the metrics were logged, and passed on the rerun; a port in use by another job
   (`RIPPLE_PORT=...`) fails the case that binds it.
 
-## Step 3: device gates on CUDA
+### Step 3: device gates on CUDA
 
 - [ ] `make test/gpu/ripple/cargo DEVICE=gpu0 BACKEND=cuda REQUIRE=1`, then the same with `DEVICE=gpu0,gpu1`.
   Expect: all eight suites pass with the counts of step 2, `skipped by name: 0` for every suite. These tests ran only on the CPU
@@ -121,20 +128,20 @@ The cards belong to other jobs while the node is shared. This session hides them
 - [ ] `make test/parity` and `make test/perf/cuda` on the same card, then `make cuda/coverage`; compare with the floors on file. A CUDA-only gap in the
       kernel list (kernel refused by name) is listed per kernel in `cuda-coverage.json`.
 
-## Step 4: device gates on Vulkan
+### Step 4: device gates on Vulkan
 
 - [ ] `make test/gpu/ripple/cargo DEVICE=gpu0 BACKEND=vulkan REQUIRE=1` (native Vulkan on the card, not lavapipe). Expect the same counts. The
       Vulkan device caps a storage binding below the 200 MiB weight matrix on some drivers: a `create_bind_group` failure in the three real-weight
       tests is that limit (record the limit; those tests stay CUDA gates), anything else is a kernel.
 - [ ] A CUDA pass with a Vulkan fail (or the reverse) on one test is the finding; run that test alone with `make test/one P=brain-ricursive T=it ARGS="NAME --nocapture --test-threads=1"` under `BRAIN_DEVICE=gpu0 BRAIN_BACKEND=vulkan`.
 
-## Step 5: the e2e file on the card
+### Step 5: the e2e file on the card
 
 - [ ] `make test/gpu/ripple/e2e DEVICE=gpu0 BACKEND=cuda BRAIN_BIN=$B` (16 cases; the real-layer case runs on the card, 5 GB of bf16, expect a prompt over 150 tokens answered with 3).
       A case that fails here and passes at step 2 is a card finding. Then the same with `BACKEND=vulkan`, and `DEVICE=gpu0,gpu1` (the two-stage LoRA case then
       cuts across cards: loss equal to the one-stage run within 1e-3 of itself, the layout line `pipeline of 2 stages`).
 
-## Step 6: the 80 layers against the official reference
+### Step 6: the 80 layers against the official reference
 
 The dumper needs no card for correctness: the reference is `modeling_ricursive.py` run layer by layer, so one 1.5 GB layer is ever resident.
 It needs PyTorch with `transformers` and `safetensors`; the `venv-edgerock` one is CPU-only (fine: about 2.7e14 FLOP for 2048 tokens), a CUDA build of torch
@@ -164,7 +171,7 @@ for aarch64 (`sbsa`) makes it minutes on a card. The checkpoint is read over HTT
   bf16 release at bf16 KV points at the engine or the dump (compare `hidden.K` row by row to localize: `tools/goldens/ricursive_dump_reference.py` writes
   `hidden.0 .. hidden.80`), the same large for NVFP4 only at the tile decode. LSA rows are step 11.
 
-## Step 7: placement against the card
+### Step 7: placement against the card
 
 - [ ] Serve the NVFP4 release on one card and compare the startup placement line with `nvidia-smi` after the first request:
       `$B serve --openai 8798 --api-keys-out ~/tmp/keys.json --ready-file ~/tmp/ready --device gpu0 --kv-cache int8 --verbose 2`.
@@ -174,7 +181,7 @@ for aarch64 (`sbsa`) makes it minutes on a card. The checkpoint is read over HTT
 - [ ] Load-to-ready: `date +%s.%N` before the start and when `~/tmp/ready` appears. There is no CPU reference point; record it per tier (bf16 two cards,
       NVFP4 one card) and compare with vLLM's cold start at matched settings (step 15). The 2-layer model on the CPU backend was ready in 2 s.
 
-## Step 8: serving on 1 GH200 (NVFP4, int8 KV, D-LSA, DFlash2): tokens/s against the roofline
+### Step 8: serving on 1 GH200 (NVFP4, int8 KV, D-LSA, DFlash2): tokens/s against the roofline
 
 The roofline for decode is bytes over the measured read bandwidth, never a table value: bandwidth from the kernel gap list of the roofline
 microbenchmark (`kernels.md` F.2), bytes from the placement (weights 52.3 GiB per token at batch 1, plus the KV a token reads).
@@ -190,7 +197,7 @@ microbenchmark (`kernels.md` F.2), bytes from the placement (weights 52.3 GiB pe
 - A failure: a brain-level number far under the bound at batch 1 with a clean profile points at the NVFP4 GEMV (`matmul_nvfp4_gemv`; the CUDA native NVFP4 kernels were never validated);
   a profile with the card idle between kernels points at the host (F.2c: allocator, readbacks).
 
-## Step 9: DFlash2 on the real target, and the two open conventions
+### Step 9: DFlash2 on the real target, and the two open conventions
 
 - [ ] First, on a tiny and real draft against the reference on the card: `BRAIN_DEVICE=gpu0 BRAIN_BACKEND=cuda make test/one P=brain-dflash2 T=it ARGS="--nocapture --test-threads=1"`,
       then the `real` forward with `testdata/dflash2/ripple-65b-preview-dflash2` and the golden of `tools/goldens/dflash2_reference_forward.py real`. Expect the CPU numbers:
@@ -206,7 +213,7 @@ microbenchmark (`kernels.md` F.2), bytes from the placement (weights 52.3 GiB pe
   All four combinations at batch 1 on the same prompts. Record the table, make the winner the code and `docs/reference/models/ricursive.md`'s sentence, and delete the flag-free alternative.
 - [ ] Memory: the draft's 7.42 GiB and its compact caches in the placement line against `nvidia-smi` (0.29 GiB of caches at 128k with int8 KV).
 
-## Step 10: serving on 2 GH200 (bf16) and long prefill
+### Step 10: serving on 2 GH200 (bf16) and long prefill
 
 Needs the bf16 release on disk (step 1: 135 GB).
 
@@ -218,7 +225,7 @@ Needs the bf16 release on disk (step 1: 135 GB).
 - [ ] LSA crossover: `$B lsa prefill --arch ricursive --checkpoint DIR --indexer ripple-lsa.safetensors --tokens 4096,8192,16384,32768,65536,131072 --kv-cache int8 --device gpu0` prints dense and sparse prefill per length and `set_lsa_dense_until` follows the measured crossover. Reference points: Qwen3 at 8 to 12k tokens (P40); Ripple's 80 heads over 8 KV heads are
       group 10, so a different number is expected: record it and the engine's own `measure_crossover` value.
 
-## Step 11: D-LSA distillation of the real indexer, then retention
+### Step 11: D-LSA distillation of the real indexer, then retention
 
 - [ ] 32k: `$B lsa distill --arch ricursive --checkpoint DIR --corpus <directory of source files> --out ~/tmp/ripple-lsa-32k.safetensors --tokens 32768 --train-docs 48 --epochs 3 --queries 64 --top-k 1024 --top-p 256 --device gpu0`
       (NVFP4 release, f32 KV for the capture: 128 KiB a token over the 16 global layers, 4 GiB at 32k). The teacher costs about 12 s per 32k sample across 16 cores (190 s on one thread); expect the run to take under an hour. Then 128k with `--tokens 131072`: the f32 capture cache is 16 GiB on the card, the keys are 134 MB a layer at 32k (four times at 128k) on the host and only the
@@ -231,7 +238,7 @@ Needs the bf16 release on disk (step 1: 135 GB).
       Expect the dense server to find the passkey (a 65B instruct model at 128k); the sparse server may lose it where the retained share is low: the table is the retention result in task terms, the budget is the knob.
       No CPU number exists for this probe; its plumbing was run against the scripted tiny model.
 
-## Step 12: training on cards
+### Step 12: training on cards
 
 All of these ran on the CPU backend and the software adapter at tiny scale and on real layers 0 and 4; none on a card. Order: the small gates, then one real step.
 
@@ -249,19 +256,19 @@ All of these ran on the CPU backend and the software adapter at tiny scale and o
       One step first with `--kernel-profile` (host transfers and the host update are the cost to read first). The 1-card variant (`weights=bf16,window=2,state=int8,grad=bf16,clip=two-pass`) needs 370 to 490 GiB of host RAM. The plan's numbers are not measured.
 - A failure: gradients that differ from the CPU numbers on a card but not on lavapipe point at a CUDA kernel of the backward; losses equal but slow, at the head (`training head`) or the host.
 
-## Step 13: agentic task evals
+### Step 13: agentic task evals
 
 Out of brain's scope (agent loops and task scoring are not the engine's). Hand-off: serve the checkpoint at its best measured configuration from steps 8 to 11 (`--openai`; the chat template and the tool-call
 reply parser are gated by step 5's e2e file) and point an agent evaluation harness outside this repository (terminal-task suites of the TerminalBench kind) at it over the OpenAI API under the model id the
 server lists. brain reports what the run needs from the server (tokens/s, speculation metrics, `lsa_*` read counters); the task score belongs to the harness.
 
-## Step 14: matched comparison against vLLM and SGLang
+### Step 14: matched comparison against vLLM and SGLang
 
 Only where they support Ripple at all: SGLang ships a native port (`sglang_ricursive`, read for the reply format, never run here); vLLM has no known support, check at the time. Compare only at identical settings: same checkpoint release,
 same weight format (NVFP4 W4A4 there against W4A16 here is a difference to state, not to hide), same KV format (int8 or fp8 against the same), same speculation (DFlash2 against DFlash2), same context, same batch, same prompts, a cold start each, on one
 free card under the lock. Report tokens/s per batch, load-to-ready, and precision as KL and top-1 against the bf16 reference of step 6 for both stacks (the dump is engine-independent). A faster number at a different precision is not a result.
 
-## Step 15: record and release
+### Step 15: record and release
 
 - [ ] Each ticked step: the date, the commit, the number, the log under the evidence repository (never in this tree; the run logs of `build/ripple-gpu/` and the reports under `~/tmp` are disposable).
 - [ ] Update `ripple.md` (Plan step 8, Open items) and the two model pages, lower the thresholds above to the measured values in the tests that assert them, and release the card and the lock. Delete `~/tmp/ripple-*`.

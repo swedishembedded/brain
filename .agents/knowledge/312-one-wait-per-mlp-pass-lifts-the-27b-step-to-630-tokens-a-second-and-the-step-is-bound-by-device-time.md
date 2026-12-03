@@ -14,7 +14,7 @@ levers on the 2.7 s host gap and the 3.9 s non-GEMM device time pays, within a s
 Idle card throughout (`other_contexts_start=0`, `other_contexts_end=0`, and an empty `nvidia-smi`
 compute list before the CLI run). Figures are **VERIFIED-BY-RUN** unless marked **DERIVED**.
 
-Change taken (Q2 in `throughput-27b.md`): `mlp_fwd_rows` and `mlp_bwd_saved` waited for the device
+Change taken (Q2 in `training-27b.md`): `mlp_fwd_rows` and `mlp_bwd_saved` waited for the device
 after every row chunk (about 4 waits per MLP per pass at 2048-row chunks). They now wait once after
 the loop: the chunk transients are released together, so the host keeps enqueueing the next chunk
 while the device works.
@@ -54,7 +54,7 @@ launches but not the time:
 Halving the launches bought 2 percent for 13 GiB, so the defaults stay. The 35 us per launch of 311
 is therefore mostly waiting for device work that is already queued, and per-layer graphs (K8) would
 not move the step much: the device itself is the bottleneck. A submission holding a library GEMM
-also cannot be captured (see `throughput-27b.md` K1), so K8 needs the GEMMs as capturable nodes
+also cannot be captured (see `training-27b.md` K1), so K8 needs the GEMMs as capturable nodes
 first.
 
 ## What to do

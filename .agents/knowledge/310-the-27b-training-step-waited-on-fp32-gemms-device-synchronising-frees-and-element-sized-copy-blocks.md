@@ -10,7 +10,7 @@ reached.
 
 ## What happened
 Question: why does one Qwen3.8-27B LoRA/QLoRA step run at 20 tokens/s on a card that sustains 800
-TFLOP/s of bf16, and which of the causes in `.agents/roadmap/throughput-27b.md` move the number
+TFLOP/s of bf16, and which of the causes in `.agents/roadmap/training-27b.md` move the number
 when removed?
 
 Every figure below is labelled **VERIFIED-BY-RUN** (measured in the run named) or **DERIVED**

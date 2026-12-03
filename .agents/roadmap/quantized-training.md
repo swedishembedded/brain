@@ -7,6 +7,10 @@ Scope: Quantized training, PEFT and memory-bounded loading over any checkpoint p
 
 ## Status
 
+Adapters share one substrate (`crates/model/src/adapter/`, `AdapterKind`): LoRA with rsLoRA, LoRA+ and
+LoRA-FA, DoRA, IA3, LoKr, stacked-expert LoRA over NVFP4/MXFP8 banks, and LoRA over NF4, int8 and FP8
+frozen bases; external LoRA and LoKr adapters fold in.
+
 Goal: any brain model that exposes compatible operations and objectives can use
 any registered adapter method or full fine-tuning over any compatible checkpoint
 precision, on any backend that has an optimized path or a verified portable

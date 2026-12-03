@@ -11,9 +11,7 @@ The rules this crate (and every future pipeline/CLI/Python surface) is held to
 are `.agents/rules/sdk-design.md`. Several "not yet done" items below are that
 document's own review checklist failing today, tracked here rather than
 re-stated there: no multi-architecture dispatch on most of the pipelines
-that DO exist (rule 2 - see `.agents/roadmap/sdk-design-sweep.md` for the
-per-pipeline scope; `AutoPipeline` itself is done - see that file's Phase
-6.6), the CLI building its own
+that DO exist (rule 2; `AutoPipeline` itself is done), the CLI building its own
 `flux2::Pipeline`/`HotPipeline` instead of calling `ImagePipeline` (rule 10),
 and `brain-py` driving a subprocess instead of a direct binding (rule 10).
 
@@ -83,15 +81,14 @@ for why.
   derives `DpoPair`s from a live rollout `Completion` group
   (`chosen`/`rejected` picked by reward sign within one in-memory group) --
   there is no way to load pre-collected preference pairs from a file.
-- Serving onto the SDK: `flux2::caps` and
-  `s3dit::caps::ZAction`/`crates/serving/src/executor.rs` each still construct
-  their own `flux2::Pipeline`/`s3dit::pipeline::HotPipeline` inline,
-  independently of `crates/sdk` -- the CLI does not call
-  `brain::ImagePipeline` at all, so the resolve/build logic genuinely exists
-  in two places (the SDK's copy and the CLI's own), not one shared one. There
-  are actually SIX independent build sites on the flux2 side alone
-  (`flux2::caps` and `resident_flux2.rs` are two more, and neither calls
-  `effective_dit_precision` -- a real bug, not just duplication: a served
-  `.gguf` DiT misses the fp32-to-packed-int8 correction the CLI and SDK both
-  apply). Full site-by-site map and the planned extraction:
-  `.agents/roadmap/sdk-design-sweep.md`.
+- Serving onto the SDK: flux2's build sites share one module
+  (`crates/flux2/src/build.rs`, which also fixed the served GGUF DiT missing
+  `effective_dit_precision`), but the served paths (`flux2::caps`,
+  `s3dit::caps::ZAction`, `crates/serving/src/executor.rs`) still build their
+  pipelines without going through `brain::ImagePipeline`.
+- SDK pipelines for the domains that have none, each written against the
+  full `.agents/rules/sdk-design.md` checklist from day one with an
+  end-to-end test (`ForecastPipeline` and `TextGenerationPipeline` exist):
+  Embedding, ASR, then the rest; 3D and world models last (no settled domain
+  object yet). A pipeline's progress and cancellation surface follows the
+  `run.start()/subscribe()/cancel()/result()` shape for its advanced tier.

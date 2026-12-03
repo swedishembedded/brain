@@ -72,7 +72,6 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`modelopt`](modelopt.md) | modelopt - model optimization | Measured, budget-constrained model compression (mixed precision, KV precision, QAT/QAD, pruning, distillation, draft training) in `crates/modelopt`. |
 | [`modelstore`](modelstore.md) | modelstore | Model store resolution ladder: plan, download, convert (`crates/modelstore`). |
 | [`ouro`](ouro.md) | ouro | The Ouro looped language model (`crates/ouro`). |
-| [`peft`](peft.md) | peft | Parameter-efficient fine-tuning methods beyond vanilla LoRA. |
 | [`probe`](probe.md) | probe | Per-device GEMM capability probe and roofline (`model::probe`, `gpu_core::roof`). |
 | [`pulid`](pulid.md) | pulid | PuLID-FLUX identity conditioning (`crates/pulid`). |
 | [`quantized-training`](quantized-training.md) | quantized training, PEFT and memory-bounded loading | Quantized training, PEFT and memory-bounded loading over any checkpoint precision. |
@@ -89,7 +88,6 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`rlcd`](rlcd.md) | rlcd | Reinforcement learning for calibrated decisions (`crates/rlcd`). |
 | [`s3dit`](s3dit.md) | s3dit | Z-Image text-to-image (`crates/s3dit`, `dit`, `diffusion`, `vae`). |
 | [`scrfd`](scrfd.md) | scrfd | Face detection and recognition (`crates/scrfd`, `crates/arcface`). |
-| [`sdk-design-sweep`](sdk-design-sweep.md) | sdk-design sweep | Bringing the workspace in line with `.agents/rules/sdk-design.md`. |
 | [`sdk`](sdk.md) | sdk | The public `brain` SDK (`crates/sdk`). |
 | [`sdxlunet`](sdxlunet.md) | sdxlunet | SDXL UNet and the discrete diffusion schedulers (`crates/sdxlunet`, `diffusion::discrete`). |
 | [`self-improve`](self-improve.md) | self-improve | Self-improvement and training regimes over datasets built from agent trajectories (`crates/rl`). |
@@ -100,9 +98,8 @@ heading and a `Scope: <one sentence>` line under it, then run `make generate/roa
 | [`sten-tts-compression`](sten-tts-compression.md) | Sten-TTS compression: halving ladder from 1.9B to ~60M | Weight surgery, calibration, distillation and validation that carve progressively smaller Sten-TTS variants out of the trained checkpoint. |
 | [`supir`](supir.md) | supir | SUPIR image restoration (`crates/supir`). |
 | [`t5encoder`](t5encoder.md) | t5encoder | T5-XXL / umT5 text encoder (`crates/t5encoder`). |
-| [`throughput-27b`](throughput-27b.md) | 27B LoRA / QLoRA training throughput - plan to 1,000-2,000 trained tokens/s | Qwen3.8-27B LoRA/QLoRA training throughput. |
 | [`timesfm3`](timesfm3.md) | timesfm3 | TimesFM-3 forecaster (`crates/timesfm3`). |
-| [`training-27b`](training-27b.md) | Training the 27B on one card, generically | Training Qwen3.8-27B on one card. |
+| [`training-27b`](training-27b.md) | training-27b | LoRA and QLoRA training of Qwen3.8-27B on one CUDA card at the longest sequence the card allows, made generic through capability traits, and its throughput. |
 | [`training-correctness`](training-correctness.md) | training correctness | Source-level training-correctness audit (2026-11-08): items T001-T060, their gates and the conformance-suite plan. |
 | [`training-efficiency`](training-efficiency.md) | training efficiency | Where a served LoRA training step spends its time on Qwen3-class models (diagnosis of 2026-11-19), the parity-preserving fixes, and the deferred items that change numerics or draw order. |
 | [`video-api`](video-api.md) | video-api | Serving video generation and editing over the OpenRouter `/videos` contract, with encoded output (`crates/apiserve/src/video.rs`, `capability::video`). |
