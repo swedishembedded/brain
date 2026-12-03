@@ -956,6 +956,8 @@ pub const MATMUL_I8_DYN: &str = include_str!("../wgsl/matmul_i8_dyn.wgsl");
 pub const MATMUL_I8_GEMV: &str = include_str!("../wgsl/matmul_i8_gemv.wgsl");
 /// `wgsl/matmul_i8_gemv_reg.wgsl`
 pub const MATMUL_I8_GEMV_REG: &str = include_str!("../wgsl/matmul_i8_gemv_reg.wgsl");
+/// `wgsl/matmul_w8_gemv.wgsl`
+pub const MATMUL_W8_GEMV: &str = include_str!("../wgsl/matmul_w8_gemv.wgsl");
 /// `wgsl/matmul_kq_dyn.wgsl`
 pub const MATMUL_KQ_DYN: &str = include_str!("../wgsl/matmul_kq_dyn.wgsl");
 /// `wgsl/matmul_kq_gemv.wgsl`
@@ -2380,6 +2382,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("matmul_i8_dyn", MATMUL_I8_DYN),
     ("matmul_i8_gemv", MATMUL_I8_GEMV),
     ("matmul_i8_gemv_reg", MATMUL_I8_GEMV_REG),
+    ("matmul_w8_gemv", MATMUL_W8_GEMV),
     ("matmul_kq_dyn", MATMUL_KQ_DYN),
     ("matmul_kq_gemv", MATMUL_KQ_GEMV),
     ("matmul_kq_gemv_reg", MATMUL_KQ_GEMV_REG),

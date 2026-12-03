@@ -375,10 +375,9 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
         for (name, src) in [("matmul", kernels::MATMUL), ("matmul_reg3", kernels::MATMUL_REG3), ("matmul_gemv", kernels::MATMUL_GEMV), ("matmul_dx", kernels::MATMUL_DX), ("matmul_dx_reg", kernels::MATMUL_DX_REG)] {
             v.push(kernels::template::int8_weight_variant(name, src, "w", "ws").unwrap());
         }
-        // The one-row register-accumulator GEMV over int8 weights, the kernel a GPU decode step runs
-        // (`gpu_core::upgrade` makes the same substitution for the fp32 `matmul_gemv`).
-        let (stem, src) = kernels::template::interned("matmul_gemv_reg", kernels::MATMUL_GEMV_REG, &[("MREG", 1)]).unwrap();
-        v.push(kernels::template::int8_weight_variant(stem, src, "w", "ws").unwrap());
+        // The one-row GEMV over int8 weights a GPU decode step runs (a word of codes a thread, several columns a
+        // workgroup): streams the codes at the card's bandwidth where a templated variant reads a byte a thread.
+        v.push((W8_GEMV_ONE_ROW, kernels::MATMUL_W8_GEMV));
         // The `model::ops` façade set every `Ops` built on this handle requires
         // (every storage tier, compiled whether or not this crate builds a
         // weight of it), with the frozen-base training kernels the resident
@@ -434,7 +433,10 @@ fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
 }
 
 /// The registered name of the weight-only int8 GEMV for one row (see [`pipelines`]).
-const W8_GEMV_ONE_ROW: &str = "matmul_gemv_reg#MREG=1#w=w8";
+const W8_GEMV_ONE_ROW: &str = "matmul_w8_gemv";
+/// Output columns one workgroup of [`W8_GEMV_ONE_ROW`] computes (its `COLS`): the dispatch is `ceil(n / COLS)`
+/// workgroups.
+const W8_GEMV_COLS: u32 = 4;
 
 /// Storage-binding offset alignment, in f32 words. WebGPU's
 /// `min_storage_buffer_offset_alignment` is 256 B (the downlevel default every
@@ -2415,30 +2417,34 @@ impl Qwen {
             // A decode step is one row against the whole weight: the workgroup-per-column GEMV reads each weight row
             // coalesced where the one-thread-per-output kernel strides `k` apart.
             let (kernel, grid) = match block::gemv_tier(&self.gpu, m, *n).filter(|_| self.decode_only) {
-                Some(grid) => (MATMUL_GEMV, grid),
-                None => linear_kernel(m as usize, *n as usize),
+                Some(_) if m == 1 && k.is_multiple_of(4) => (self.w8_gemv_one_row(), gpu_core::Dispatch::Workgroups(n.div_ceil(W8_GEMV_COLS))),
+                Some(grid) => (self.w8_variant(MATMUL_GEMV), grid),
+                None => {
+                    let (kernel, grid) = linear_kernel(m as usize, *n as usize);
+                    (self.w8_variant(kernel), grid)
+                }
             };
-            s.push(self.gpu.dispatch(self.w8_variant(kernel, m), &[x, packed, out, scales], &[m, *k, *n], grid));
+            s.push(self.gpu.dispatch(kernel, &[x, packed, out, scales], &[m, *k, *n], grid));
             return;
         }
         self.ops.matmul(s, w, act, out, 0);
     }
 
     /// The weight-only int8 variant of a plain fp32 GEMM kernel id.
-    fn w8_variant(&self, kernel: usize, rows: u32) -> usize {
+    fn w8_variant(&self, kernel: usize) -> usize {
         let name = if kernel == MATMUL {
             "matmul#w=w8"
         } else if kernel == MATMUL_GEMV {
-            // One row (a decode step) accumulates in registers; a few rows keep the workgroup-memory kernel.
-            if rows == 1 {
-                W8_GEMV_ONE_ROW
-            } else {
-                "matmul_gemv#w=w8"
-            }
+            "matmul_gemv#w=w8"
         } else {
             "matmul_reg3#w=w8"
         };
         self.gpu.kernel_index(name).unwrap_or_else(|| panic!("qwen: kernel {name} is not registered"))
+    }
+
+    /// The one-row weight-only int8 GEMV ([`W8_GEMV_ONE_ROW`]), dispatched as `ceil(n / W8_GEMV_COLS)` workgroups.
+    fn w8_gemv_one_row(&self) -> usize {
+        self.gpu.kernel_index(W8_GEMV_ONE_ROW).unwrap_or_else(|| panic!("qwen: kernel {W8_GEMV_ONE_ROW} is not registered"))
     }
 
     /// The adapter runtime's view of this build: the adapter tensors in the parameter store and the
@@ -2651,12 +2657,16 @@ impl Qwen {
                 .iter()
                 .map(|&(v0, cnt)| {
                     let (mk, mt) = block::gemm_variant(block::GemmVariants::Fast { gemv, tiled: MATMUL_REG3 }, 1, cnt);
+                    let (kernel, grid) = match gemv {
+                        Some(_) if d.is_multiple_of(4) => (self.w8_gemv_one_row(), gpu_core::Dispatch::Workgroups(cnt.div_ceil(W8_GEMV_COLS))),
+                        _ => (self.w8_variant(mk), mt),
+                    };
                     self.gpu.dispatch_sliced(
-                        self.w8_variant(mk, 1),
+                        kernel,
                         &[&self.xn_final, codes, out, scales],
                         &[(0, 0), (v0 as u64 * dw, cnt as u64 * dw), (v0 as u64, cnt as u64), (v0 as u64 * sw, cnt as u64 * sw)],
                         &[1, d, cnt],
-                        mt,
+                        grid,
                     )
                 })
                 .collect();
