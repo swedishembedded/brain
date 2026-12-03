@@ -3233,6 +3233,49 @@ mod native_facade {
             ])
         }
 
+        /// How the native fused conv of `params` (the eleven words of `conv_act`: the ten-word conv uniform and the
+        /// activation selector) splits its reduction over blocks on this device: the run count. `conv_act` is the
+        /// model's pipeline slot of that kernel. `None` where the device is not offered the split kernels, the shape
+        /// does not need cutting (its grid already fills the device) or the layer takes a different native kernel
+        /// (the direct 3x3 form): the caller dispatches `conv_act` itself then.
+        pub fn conv2d_act_split(&self, conv_act: usize, params: &[u32]) -> Option<u32> {
+            if params.len() != 11 || !self.has_fused(crate::Fused::Conv2dFwdSplitK) || !self.has_fused(crate::Fused::Conv2dActReduce) {
+                return None;
+            }
+            if self.native_kernel_for(conv_act, params) != Some("conv2d_act_fwd_f32") {
+                return None;
+            }
+            crate::native_upgrade::conv2d_fwd_split(&params[..10], self.caps().compute_units.unwrap_or(1))
+        }
+
+        /// Scratch words [`Self::conv2d_act_split_steps`] needs for `params` split into `splits` runs.
+        pub fn conv2d_act_scratch_words(&self, params: &[u32], splits: u32) -> u64 {
+            u64::from(splits) * u64::from(params[0]) * u64::from(params[4]) * u64::from(params[8]) * u64::from(params[9])
+        }
+
+        /// The native fused conv `y = act(conv(x, w) * sb[2co] + sb[2co + 1])` with its reduction split into
+        /// `splits` runs ([`Self::conv2d_act_split`]): a partial-sum dispatch into `scratch` followed by the
+        /// fixed-order reduction through the affine and the activation into `y`. Submit the steps in order.
+        /// `scratch` must hold [`Self::conv2d_act_scratch_words`] words; `None` where the kernels are not offered.
+        pub fn conv2d_act_split_steps(
+            &self,
+            x: &DeviceBuffer,
+            w: &DeviceBuffer,
+            sb: &DeviceBuffer,
+            y: &DeviceBuffer,
+            scratch: &DeviceBuffer,
+            params: &[u32],
+            splits: u32,
+        ) -> Option<Vec<Step>> {
+            let mut partial = params[..10].to_vec();
+            partial.push(splits);
+            let total = params[0] * params[4] * params[8] * params[9];
+            Some(vec![
+                self.fused_step(crate::Fused::Conv2dFwdSplitK, &[x, w, scratch], &partial)?,
+                self.fused_step(crate::Fused::Conv2dActReduce, &[scratch, sb, y], &[total, params[4], params[8] * params[9], splits, params[10]])?,
+            ])
+        }
+
         /// The id under which this handle's backend holds the native CUDA
         /// kernel `kernel`, offering it on the first ask and remembering the
         /// answer. `None` is the backend declining - it cannot compile CUDA C++

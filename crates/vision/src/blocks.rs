@@ -545,6 +545,12 @@ pub struct Conv {
     /// not offered or the gradient fits one slice. Sized once from the device's
     /// own split, reused every backward.
     dw_scratch: std::cell::RefCell<Option<DeviceBuffer>>,
+    /// How many runs the native fused forward cuts this layer's reduction into on the device
+    /// ([`gpu_core::Gpu::conv2d_act_split`]), asked once: `None` for a layer whose grid already fills the device or
+    /// a device without the split kernels.
+    fwd_split: std::cell::OnceCell<Option<u32>>,
+    /// The split forward's per-run partial-sum planes, allocated on first use and reused every frame.
+    fwd_scratch: std::cell::RefCell<Option<DeviceBuffer>>,
 }
 
 impl Conv {
@@ -615,6 +621,8 @@ impl Conv {
             q_in: std::cell::RefCell::new(None),
             col: std::cell::RefCell::new(None),
             dw_scratch: std::cell::RefCell::new(None),
+            fwd_split: std::cell::OnceCell::new(),
+            fwd_scratch: std::cell::RefCell::new(None),
         }
     }
 
@@ -968,12 +976,18 @@ impl Conv {
             // which then convolves `x_in` directly at zero cost.
             let tapped = self.tap_input(ctx, x_in);
             let src = tapped.as_ref().unwrap_or(x_in);
-            let s = ctx.step(
-                kind,
-                &[src, ps.w(&self.names.weight), &self.sb, &self.act],
-                &self.fused_params(),
-                threads,
-            );
+            let params = self.fused_params();
+            // A small map has too few output tiles to fill the device: cut the reduction over blocks instead.
+            let split = *self.fwd_split.get_or_init(|| ctx.gpu.conv2d_act_split(kind, &params));
+            if let Some(splits) = split {
+                let mut scratch = self.fwd_scratch.borrow_mut();
+                let scratch = scratch.get_or_insert_with(|| ctx.gpu.storage(ctx.gpu.conv2d_act_scratch_words(&params, splits)));
+                if let Some(steps) = ctx.gpu.conv2d_act_split_steps(src, ps.w(&self.names.weight), &self.sb, &self.act, scratch, &params, splits) {
+                    ctx.gpu.submit(&[], &steps);
+                    return;
+                }
+            }
+            let s = ctx.step(kind, &[src, ps.w(&self.names.weight), &self.sb, &self.act], &params, threads);
             ctx.gpu.submit(&[], &[s]);
             return;
         }

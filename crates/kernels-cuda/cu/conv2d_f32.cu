@@ -203,7 +203,7 @@ __device__ __forceinline__ void brain_cv_mma(const float* as, int as_stride, con
 // ---------------------------------------------------------------------------
 template <int BM>
 __device__ __forceinline__ void brain_conv2d_fwd_tile(const BrainConvP& c, const float* x, const float* w, const float* bias, unsigned act,
-                                                      float* y, unsigned tile_m, unsigned tile_n, float* smem) {
+                                                      float* y, unsigned tile_m, unsigned tile_n, unsigned kbeg, unsigned kend, float* smem) {
     constexpr int TM = BM / 16;
     constexpr int AS = BM + 4;                      // A row stride, floats
     constexpr int A_LOADS = BM * BRAIN_CV_BK / BRAIN_CV_THREADS;
@@ -246,7 +246,7 @@ __device__ __forceinline__ void brain_conv2d_fwd_tile(const BrainConvP& c, const
     // (ci, kh, kw) of this thread's first row, and the advances by 2 (to the
     // next row of the same slice) and by 16 (to the next slice).
     const int K = (int)c.K;
-    BrainCvRadix k_first = brain_cv_split3((unsigned)krow, c.K, c.K);
+    BrainCvRadix k_first = brain_cv_split3(kbeg + (unsigned)krow, c.K, c.K);
     const BrainCvRadix d2 = brain_cv_split3(2u, c.K, c.K);
     const BrainCvRadix d16 = brain_cv_split3((unsigned)BRAIN_CV_BK, c.K, c.K);
 
@@ -287,12 +287,12 @@ __device__ __forceinline__ void brain_conv2d_fwd_tile(const BrainConvP& c, const
     // `kv` tracks (ci, kh, kw) of the thread's first B row of the CURRENT
     // slice being loaded.
     BrainCvRadix kv = k_first;
-    load(0u, kv);
+    load(kbeg, kv);
     store(0);
     __syncthreads();
     int cur = 0;
-    for (unsigned k0 = 0; k0 < Kd; k0 += BRAIN_CV_BK) {
-        const bool more = k0 + BRAIN_CV_BK < Kd;
+    for (unsigned k0 = kbeg; k0 < kend; k0 += BRAIN_CV_BK) {
+        const bool more = k0 + BRAIN_CV_BK < kend;
         if (more) {
             brain_cv_adv3(kv, d16, K, K);
             load(k0 + BRAIN_CV_BK, kv);
@@ -548,12 +548,13 @@ __device__ __forceinline__ void brain_conv2d_fwd_block(const unsigned int* param
     if (tiles_m == 0u || blk >= tiles_m * tiles_n) { return; }  // block-uniform
     const unsigned tile_m = blk % tiles_m;
     const unsigned tile_n = blk / tiles_m;
+    const unsigned kd = c.Cin * c.K * c.K;
     if (bm == 16u) {
-        brain_conv2d_fwd_tile<16>(c, x, w, bias, act, y, tile_m, tile_n, smem);
+        brain_conv2d_fwd_tile<16>(c, x, w, bias, act, y, tile_m, tile_n, 0u, kd, smem);
     } else if (bm == 32u) {
-        brain_conv2d_fwd_tile<32>(c, x, w, bias, act, y, tile_m, tile_n, smem);
+        brain_conv2d_fwd_tile<32>(c, x, w, bias, act, y, tile_m, tile_n, 0u, kd, smem);
     } else {
-        brain_conv2d_fwd_tile<64>(c, x, w, bias, act, y, tile_m, tile_n, smem);
+        brain_conv2d_fwd_tile<64>(c, x, w, bias, act, y, tile_m, tile_n, 0u, kd, smem);
     }
 }
 
@@ -607,6 +608,65 @@ extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 1) brain_conv2d_a
                                                                                      const float* w, const float* sb, float* y) {
     __shared__ __align__(16) float smem[2 * BRAIN_C3_STAGE];
     brain_conv3x3_block(params, x, w, sb, params[10], y, smem);
+}
+
+// ---------------------------------------------------------------------------
+// Forward with the reduction split over blocks (`brain_conv2d_fwd_splitk`,
+// `brain_conv2d_act_reduce`).
+//
+// A small map has few output tiles (a 128 -> 128 3x3 layer on a 20 x 20 map is
+// eight blocks of a 72-iteration reduction on a card with dozens of
+// multiprocessors, each iteration waiting out its own global loads), so the
+// reduction axis is cut into S runs of whole 16-deep slices and each run gets
+// blocks of its own. A run writes its partial sums to its own plane of
+// scratch, `part[s][n][co][p]`; the reduction kernel adds the planes in
+// ascending run order - the same order for every launch, no atomics, so the
+// result is deterministic - and applies the BatchNorm-eval affine and the
+// activation that `brain_conv2d_act_fwd` applies on its finished sum.
+// ---------------------------------------------------------------------------
+extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS, 2) brain_conv2d_fwd_splitk(const unsigned int* params, const float* x,
+                                                                                      const float* w, float* part) {
+    __shared__ __align__(16) float smem[2 * BRAIN_CV_AS + 2 * BRAIN_CV_BS];
+    const BrainConvP c = brain_cv_params(params);
+    const unsigned splits = params[10];
+    const unsigned P = c.N * c.Ho * c.Wo;
+    const unsigned tiles_n = (P + BRAIN_CV_BN - 1u) / BRAIN_CV_BN;
+    const unsigned bm = brain_cv_bm(c.Cout);
+    const unsigned tiles_m = (c.Cout + bm - 1u) / bm;
+    const unsigned per_run = tiles_m * tiles_n;
+    const unsigned blk = blockIdx.y * gridDim.x + blockIdx.x;
+    if (per_run == 0u || splits == 0u || blk >= per_run * splits) { return; }  // block-uniform
+    const unsigned run = blk / per_run;
+    const unsigned tile = blk - run * per_run;
+    const unsigned tile_m = tile % tiles_m;
+    const unsigned tile_n = tile / tiles_m;
+    // Whole 16-deep slices per run: the last run takes what is left.
+    const unsigned kd = c.Cin * c.K * c.K;
+    const unsigned slices = (kd + BRAIN_CV_BK - 1u) / BRAIN_CV_BK;
+    const unsigned per_slices = (slices + splits - 1u) / splits;
+    const unsigned kbeg = run * per_slices * BRAIN_CV_BK;
+    const unsigned kend = min(kd, kbeg + per_slices * BRAIN_CV_BK);
+    float* plane = part + (unsigned long long)run * c.N * c.Cout * c.Ho * c.Wo;
+    if (kbeg >= kend) { return; }  // the host's split leaves no run empty
+    if (bm == 16u) {
+        brain_conv2d_fwd_tile<16>(c, x, w, nullptr, BRAIN_CV_ADD_BIAS, plane, tile_m, tile_n, kbeg, kend, smem);
+    } else if (bm == 32u) {
+        brain_conv2d_fwd_tile<32>(c, x, w, nullptr, BRAIN_CV_ADD_BIAS, plane, tile_m, tile_n, kbeg, kend, smem);
+    } else {
+        brain_conv2d_fwd_tile<64>(c, x, w, nullptr, BRAIN_CV_ADD_BIAS, plane, tile_m, tile_n, kbeg, kend, smem);
+    }
+}
+
+// Params `[total, Cout, Ho*Wo, S, act]` with `total = N * Cout * Ho * Wo`: one thread an output element,
+// the S partial sums added in ascending run order and finished like `brain_conv2d_act_fwd`'s.
+extern "C" __global__ void __launch_bounds__(BRAIN_CV_THREADS) brain_conv2d_act_reduce(const unsigned int* params, const float* part,
+                                                                                    const float* sb, float* y) {
+    const unsigned total = params[0], cout = params[1], howo = params[2], splits = params[3], act = params[4];
+    const unsigned i = (blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= total) { return; }
+    float sum = 0.0f;
+    for (unsigned r = 0; r < splits; ++r) { sum += part[(unsigned long long)r * total + i]; }
+    y[i] = brain_cv_finish(sum, sb, act, (i / howo) % cout);
 }
 
 // ---------------------------------------------------------------------------

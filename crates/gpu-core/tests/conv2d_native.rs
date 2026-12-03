@@ -461,6 +461,70 @@ fn the_real_yolov8n_geometry_is_exact_on_integer_data() {
     }
 }
 
+/// `y = act(conv(x, w) * sb[2co] + sb[2co + 1])` through the split forward, `None` where the device does not split it.
+fn run_split(gpu: &Gpu, c: &Conv, x: &[f32], w: &[f32], sb: &[f32], act: u32) -> Option<Vec<f32>> {
+    let mut p = c.params().to_vec();
+    p.push(act);
+    let splits = gpu.conv2d_act_split(CONV_ACT, &p)?;
+    let (xb, wb, sbb) = (gpu.storage_init("x", x), gpu.storage_init("w", w), gpu.storage_init("sb", sb));
+    let y = gpu.storage(c.y_len() as u64);
+    let scratch = gpu.storage(gpu.conv2d_act_scratch_words(&p, splits));
+    gpu.submit(&[], &gpu.conv2d_act_split_steps(&xb, &wb, &sbb, &y, &scratch, &p, splits)?);
+    gpu.poll_wait();
+    Some(gpu.read(&y, c.y_len()))
+}
+
+/// The fused forward of a small map, its reduction cut over blocks: the layers of YOLOv8n and the recognizer that
+/// leave the device mostly idle are split, a layer whose grid fills it is not, and the split result is within the
+/// summation bound of the unsplit WGSL reference through every activation - and bit-equal to it on integer data.
+fn the_split_fused_forward_agrees_with_the_unsplit_one() {
+    let gpu = gpu_core::testgpu::dev(KERNELS);
+    if !is_cuda(&gpu) {
+        brain_testutil::skip_unavailable("not a CUDA device");
+        return;
+    }
+    let cases = [
+        (128u32, 128u32, 3u32, 1u32, 20u32, 1u32),
+        (256, 256, 1, 1, 20, 1),
+        (64, 64, 3, 1, 40, 1),
+        (128, 256, 3, 2, 40, 1),
+        (256, 64, 3, 1, 20, 1),
+        (96, 24, 3, 1, 12, 2),
+        (200, 16, 3, 1, 10, 3),
+    ];
+    for (i, &(cin, cout, k, s, side, n)) in cases.iter().enumerate() {
+        let c = Conv { n, cin, h: side, w: side, cout, k, s, pad: k / 2 };
+        let mut rng = data::rng::Lcg::new(9000 + i as u64);
+        let sb: Vec<f32> = (0..2 * cout).map(|j| if j % 2 == 0 { 0.5 + rng.vec(1)[0].abs() } else { rng.vec(1)[0] }).collect();
+        let b = inputs(&c, 9100 + i as u64);
+        let o = oracle_fwd(&c, &b.x, &b.w);
+        let g = gamma(o.len);
+        let plane = (c.ho() * c.wo()) as usize;
+        for act in 0..=3u32 {
+            let reference = run_act(&gpu, &c, &b.x, &b.w, &sb, act, CONV_ACT_REF);
+            let got = run_split(&gpu, &c, &b.x, &b.w, &sb, act).unwrap_or_else(|| panic!("{c:?} is not split"));
+            for (e, (&v, &r)) in got.iter().zip(&reference).enumerate() {
+                let scale = f64::from(sb[2 * ((e / plane) % c.cout as usize)]);
+                let bound = 2.0 * g * o.abs[e] * scale * 1.1 + 1e-5 * (1.0 + f64::from(r).abs());
+                assert!(v.is_finite() && (f64::from(v) - f64::from(r)).abs() <= bound, "{c:?} act {act}: element {e} = {v}, reference {r}, bound {bound:e}");
+            }
+        }
+        let b = integer_inputs(&c, 9200 + i as u64);
+        let sb: Vec<f32> = (0..2 * cout).map(|j| if j % 2 == 0 { 2.0 } else { -3.0 }).collect();
+        for act in [0u32, 1] {
+            let reference = run_act(&gpu, &c, &b.x, &b.w, &sb, act, CONV_ACT_REF);
+            let got = run_split(&gpu, &c, &b.x, &b.w, &sb, act).expect("split");
+            assert!(bits(&got) == bits(&reference), "{c:?} act {act} differs on integer data");
+        }
+    }
+    // A layer whose grid already fills the device, and one too short to cut, keep the single launch.
+    for c in [Conv { n: 1, cin: 64, h: 160, w: 160, cout: 64, k: 1, s: 1, pad: 0 }, Conv { n: 1, cin: 16, h: 20, w: 20, cout: 64, k: 1, s: 1, pad: 0 }] {
+        let mut p = c.params().to_vec();
+        p.push(2);
+        assert_eq!(gpu.conv2d_act_split(CONV_ACT, &p), None, "{c:?}");
+    }
+}
+
 /// `y = conv(x, w) + bias[co]` from the slot `slot`.
 fn run_bias(gpu: &Gpu, c: &Conv, x: &[f32], w: &[f32], bias: &[f32], slot: usize) -> Vec<f32> {
     let xb = gpu.storage_init("x", x);
@@ -798,5 +862,6 @@ brain_testutil::card_tests!(
     the_biased_forward_is_within_the_bound_and_exact_on_integer_data,
     the_vae_3x3_convs_take_the_direct_kernel_bit_identical_to_the_implicit_gemm,
     the_fused_affine_activation_forward_agrees_with_the_wgsl_reference,
+    the_split_fused_forward_agrees_with_the_unsplit_one,
     the_grouped_weight_gradient_is_within_the_bound_and_exact_on_integer_data,
 );

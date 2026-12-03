@@ -87,13 +87,13 @@ const LAYERS: &[(u32, u32, u32, u32, u32, u32)] = &[
 ];
 
 /// Milliseconds per launch over `reps` queued launches, best of [`ROUNDS`].
-fn time_ms(gpu: &Gpu, launch: &dyn Fn() -> gpu_core::Step, reps: usize) -> f64 {
-    let queue: Vec<_> = (0..reps).map(|_| launch()).collect();
+fn time_ms(gpu: &Gpu, launch: &dyn Fn() -> Vec<gpu_core::Step>, reps: usize) -> f64 {
+    let queue: Vec<_> = (0..reps).flat_map(|_| launch()).collect();
     gpu.submit(&[], &queue);
     gpu.poll_wait();
     let mut best = f64::INFINITY;
     for _ in 0..ROUNDS {
-        let queue: Vec<_> = (0..reps).map(|_| launch()).collect();
+        let queue: Vec<_> = (0..reps).flat_map(|_| launch()).collect();
         let t = std::time::Instant::now();
         gpu.submit(&[], &queue);
         gpu.poll_wait();
@@ -109,7 +109,7 @@ fn layer_by_layer() {
         return;
     }
     let kind = gpu.kernel_index("conv_act").expect("conv_act is registered");
-    println!("{:<30} {:>9} {:>8} {:>7}  kernel", "layer cin>cout k/s h x w", "ms", "TFLOP/s", "% peak");
+    println!("{:<30} {:>9} {:>8} {:>7} {:>9}  kernel", "layer cin>cout k/s h x w", "ms", "TFLOP/s", "% peak", "1 launch");
     let (mut total_ms, mut total_flops) = (0.0, 0.0);
     for &(cin, cout, k, stride, h, w) in LAYERS {
         let (pad, ho, wo) = (k / 2, (h + 2 * (k / 2) - k) / stride + 1, (w + 2 * (k / 2) - k) / stride + 1);
@@ -121,14 +121,24 @@ fn layer_by_layer() {
         let y = gpu.storage(u64::from(cout * ho * wo));
         let flops = 2.0 * f64::from(cout) * f64::from(ho * wo) * f64::from(cin * k * k);
         let reps = ((1.0e10 / flops) as usize).clamp(8, 400);
-        let launch = || {
+        let single = || {
             let threads = cout.div_ceil(8) * (ho * wo).div_ceil(4);
-            gpu.step(kind, &[&x, &wt, &sb, &y], &p, threads)
+            vec![gpu.step(kind, &[&x, &wt, &sb, &y], &p, threads)]
         };
-        let ms = time_ms(&gpu, &launch, reps);
-        let kernel = gpu.native_kernel_for(kind, &p).unwrap_or("wgsl");
+        let split = gpu.conv2d_act_split(kind, &p);
+        let scratch = split.map(|s| gpu.storage(gpu.conv2d_act_scratch_words(&p, s)));
+        let dispatched = || match (split, &scratch) {
+            (Some(runs), Some(part)) => gpu.conv2d_act_split_steps(&x, &wt, &sb, &y, part, &p, runs).expect("split steps"),
+            _ => single(),
+        };
+        let one_launch = time_ms(&gpu, &single, reps);
+        let ms = if split.is_some() { time_ms(&gpu, &dispatched, reps) } else { one_launch };
+        let kernel = match split {
+            Some(runs) => format!("split x{runs}"),
+            None => gpu.native_kernel_for(kind, &p).unwrap_or("wgsl").to_string(),
+        };
         let tf = flops / ms / 1e9;
-        println!("{:<30} {ms:>9.4} {tf:>8.2} {:>6.1}%  {kernel}", format!("{cin}>{cout} {k}/{stride} {h}x{w}"), 100.0 * tf / 11.07);
+        println!("{:<30} {ms:>9.4} {tf:>8.2} {:>6.1}% {one_launch:>9.4}  {kernel}", format!("{cin}>{cout} {k}/{stride} {h}x{w}"), 100.0 * tf / 11.07);
         total_ms += ms;
         total_flops += flops;
     }

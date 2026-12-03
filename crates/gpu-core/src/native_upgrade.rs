@@ -3392,6 +3392,15 @@ pub enum Fused {
     /// the partial kernel's blocks were scheduled. Params `[total, S]`;
     /// bindings `part` read, `dw` read-written.
     Conv2dDwReduce,
+    /// `conv2d_fwd_splitk`: the dense conv forward over `S` runs of whole 16-deep slices of its reduction, each run's
+    /// partial sums written to its own plane of an `[S, N, Cout, Ho, Wo]` scratch. Params: the conv uniform `[N, Cin, H,
+    /// W, Cout, K, stride, pad, Ho, Wo]` then `[S]`, with `S` the count [`conv2d_fwd_split`] derives from the run
+    /// length (no run empty); bindings `x`, `w` read, `part` written. [`Fused::Conv2dActReduce`] finishes it.
+    Conv2dFwdSplitK,
+    /// `conv2d_act_reduce`: `y = act(sum(part[0..S]) * sb[2co] + sb[2co + 1])`, the planes added in ascending run order
+    /// so the result does not depend on how the partial kernel's blocks were scheduled. Params `[total, Cout, Ho*Wo, S,
+    /// act]` with `total = N * Cout * Ho * Wo` and `act` as `conv_act` takes it; bindings `part`, `sb` read, `y` written.
+    Conv2dActReduce,
     /// `matmul_i8w_dx`: the input gradient of a linear whose frozen weight is
     /// resident as packed int8, `out[m,k] (+)= sum_n dy[m,n] * q[n,k] *
     /// sw[n,k/32]` - the weight dequantised exactly as it is staged, fp32
@@ -3473,6 +3482,46 @@ const GDN_COMMIT_TILE: u32 = 4096;
 
 /// Threads per block of [`Fused::Conv2dDwReduce`], one weight element each.
 const CONV_DW_REDUCE_BLOCK: u32 = 256;
+
+/// Threads per block of [`Fused::Conv2dActReduce`], one output element each (`block_dim` of
+/// `conv2d_act_reduce_f32`).
+const CONV_ACT_REDUCE_BLOCK: u32 = 256;
+
+/// Reduction depth one block of the conv forward stages per iteration: `BRAIN_CV_BK` in `cu/conv2d_f32.cu`.
+const CONV_FWD_SLICE: u32 = 16;
+
+/// Resident blocks per multiprocessor the split forward fills with one wave: the forward block's shared memory and
+/// registers allow two. Measured on the YOLOv8n layers (`tests/conv_yolov8n_bench.rs`): the best run count puts
+/// `tiles * runs` at about one such wave, a layer that already has a wave of tiles is slower split, and more runs than
+/// that only add partial-sum traffic.
+const CONV_FWD_SPLIT_BLOCKS_PER_UNIT: u32 = 2;
+
+/// Slices of the reduction below which a run is not worth its own block: each run costs a plane of scratch written once
+/// and read once by the reduction, and its prologue and epilogue do not shrink with it.
+const CONV_FWD_MIN_RUN_SLICES: u32 = 4;
+
+/// How the dense conv forward of `params` (the ten-word conv uniform) splits its reduction over blocks on a device
+/// with `compute_units` multiprocessors: the run count `S`, `None` when one run is the whole reduction (the grid
+/// already fills the device, or the reduction is too short to cut) or the shape is not served. The count is
+/// re-derived from the rounded run length so no run is empty.
+pub fn conv2d_fwd_split(params: &[u32], compute_units: u32) -> Option<u32> {
+    if !serves_conv(params) {
+        return None;
+    }
+    let (n, cin, cout, k, ho, wo) = (params[0], params[1], params[4], params[5], params[8], params[9]);
+    let tiles = cout.div_ceil(conv_rows_tile(cout)) * (n * ho * wo).div_ceil(CONV_FWD_POSITIONS);
+    let slices = (cin * k * k).div_ceil(CONV_FWD_SLICE);
+    let target = compute_units.max(1) * CONV_FWD_SPLIT_BLOCKS_PER_UNIT;
+    let splits = (target / tiles).min(slices / CONV_FWD_MIN_RUN_SLICES);
+    if splits < 2 {
+        return None;
+    }
+    let run = slices.div_ceil(splits);
+    Some(slices.div_ceil(run)).filter(|s| *s > 1)
+}
+
+/// Output positions one block of the conv forward covers: `BRAIN_CV_BN` in `cu/conv2d_f32.cu`.
+const CONV_FWD_POSITIONS: u32 = 128;
 
 /// Blocks of one `quant_epilogue` row (`BRAIN_QE_CLUSTER` in its source).
 const QUANT_EPILOGUE_CLUSTER: u32 = 4;
@@ -3720,6 +3769,12 @@ const CONV2D_DW_PARTIAL_BINDINGS: &[BindKind] = CONV2D_BINDINGS;
 /// `conv2d_dw_reduce`'s bindings: params, `part`, `dw`.
 const CONV2D_DW_REDUCE_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageReadWrite];
 
+/// `conv2d_fwd_splitk`'s bindings: params, `x`, `w`, `part`.
+const CONV2D_FWD_SPLITK_BINDINGS: &[BindKind] = CONV2D_BINDINGS;
+
+/// `conv2d_act_reduce`'s bindings: params, `part`, `sb`, `y`.
+const CONV2D_ACT_REDUCE_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageRead, BindKind::StorageReadWrite];
+
 /// One Gated DeltaNet decode step of `b` sequences as the portable dispatches `model::gdn_mixer::gdn_mixer_decode_state_fwd`
 /// issues, at the head shape the fused decode kernels serve (128-wide key and value heads, a 4-tap conv): what each of
 /// them is priced as. Epsilons and the query scale are f32 bits, as in the kernels' params.
@@ -3845,6 +3900,8 @@ impl Fused {
             Fused::Bf16GemvSplitK => "matmul_bf16_gemv_splitk",
             Fused::Conv2dDwPartial => "conv2d_dw_partial_f32",
             Fused::Conv2dDwReduce => "conv2d_dw_reduce_f32",
+            Fused::Conv2dFwdSplitK => "conv2d_fwd_splitk_f32",
+            Fused::Conv2dActReduce => "conv2d_act_reduce_f32",
             Fused::I8wDx => "matmul_i8w_dx",
             Fused::F32Fma => "matmul_f32_fma",
             Fused::F32DxFma => "matmul_f32_dx_fma",
@@ -3877,6 +3934,8 @@ impl Fused {
             Fused::Bf16GemvMulti | Fused::Bf16GemvSplitK => BF16_GEMV_MULTI_BINDINGS,
             Fused::Conv2dDwPartial => CONV2D_DW_PARTIAL_BINDINGS,
             Fused::Conv2dDwReduce => CONV2D_DW_REDUCE_BINDINGS,
+            Fused::Conv2dFwdSplitK => CONV2D_FWD_SPLITK_BINDINGS,
+            Fused::Conv2dActReduce => CONV2D_ACT_REDUCE_BINDINGS,
             Fused::I8wDx => I8W_DX_BINDINGS,
             Fused::F32Fma | Fused::F32DxFma | Fused::F32DwFma | Fused::SoftmaxRowsDx => F32_GEMM_BINDINGS,
             Fused::FlashGqaKmask => FLASH_GQA_KMASK_BINDINGS,
@@ -4037,6 +4096,15 @@ impl Fused {
                 }
             }
             Fused::Conv2dDwReduce => matches!(params, [total, splits] if *total >= 1 && *splits >= 1),
+            // The dense conv uniform plus a run count that leaves no run empty.
+            Fused::Conv2dFwdSplitK => {
+                params.len() == 11 && conv_shape(&params[..10]).is_some() && {
+                    let slices = (params[1] * params[5] * params[5]).div_ceil(CONV_FWD_SLICE);
+                    let run = slices.div_ceil(params[10].max(1));
+                    params[10] >= 2 && slices.div_ceil(run) == params[10]
+                }
+            }
+            Fused::Conv2dActReduce => matches!(params, [total, cout, howo, splits, act] if *total >= 1 && *cout >= 1 && *howo >= 1 && *splits >= 1 && *act <= 3 && total % (cout * howo) == 0),
             Fused::I8wDx => matches!(params, [m, k, n, _] if *m >= 1 && *n >= 1 && *k >= 32 && k % 32 == 0
                 && u64::from(*m) * u64::from(*k) <= u64::from(u32::MAX)),
             Fused::F32Fma => serves_f32_gemm(params),
@@ -4095,6 +4163,8 @@ impl Fused {
                 cout.div_ceil(conv_rows_tile(cout)) * (cin * k * k).div_ceil(CONV_DW_COLS) * params[10]
             }
             Fused::Conv2dDwReduce => params[0].div_ceil(CONV_DW_REDUCE_BLOCK),
+            Fused::Conv2dFwdSplitK => conv2d_fwd_blocks(&params[..10], self.tile()) * params[10],
+            Fused::Conv2dActReduce => params[0].div_ceil(CONV_ACT_REDUCE_BLOCK),
             Fused::I8wDx | Fused::F32DxFma => dx_blocks(params, self.tile()),
             Fused::F32Fma => gemm_blocks(params, self.tile()),
             Fused::F32DwFma => dw_blocks(params, self.tile()),
