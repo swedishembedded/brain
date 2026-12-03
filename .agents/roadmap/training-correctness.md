@@ -13,14 +13,6 @@ row in git history (T027's overlong-length penalty belongs to the DAPO preset
 of T039, T034's learned-verifier generalisation to T042-T043). What remains
 are P2 features and two seed-dependent tests.
 
-## Finish for release
-
-- [ ] `rl`
-  `continual_study::twelve_cycles_run_end_to_end_but_capability_does_not_accumulate_at_this_scale`
-  fails its own tripwire on CPU (`--features qwen3`): ACC 0.280 against the
-  last-task-only control 0.066 + 0.15. The P19 verdict it encodes is stale and
-  must be re-derived from a fresh run.
-
 ## Not started (outside this release)
 
 - T035 P2 - feature - full-vocab distillation API

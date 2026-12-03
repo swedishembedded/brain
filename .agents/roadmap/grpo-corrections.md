@@ -24,12 +24,14 @@ architectures without a rollout engine still sample with the model. The
 trainer's behaviour log-probabilities are recomputed by the training forward
 either way, so only speed is at stake.
 
+The 12-cycle study (`crates/rl/tests/continual_study.rs`, CPU, `--features
+qwen3`) rerun with this objective on 2026-12-03: ACC 0.288, BWT -0.080,
+last-task-only 0.255, 6 of 12 promoted, the joint-training oracle 0.075 against
+a pre-registered 0.60. Capability still does not accumulate at this scale, and
+the test's tripwire holds.
+
 ## Needs a GPU run or hardware
 
-- The documented 12-cycle study (`crates/rl/tests/continual_study.rs`) was
-  recorded with the legacy objective; its numbers say nothing about the new
-  one until it is rerun. A reduced A/B on tiny models is recorded in knowledge
-  292 when it exists.
 - Self-distillation on a real 27B (bf16 base, rank-16 adapter): confirm
   teacher advantages are sane (mean near 0, few tokens at the bound), that the
   sequence cap rarely binds, and that held-out pass rates do not collapse.
