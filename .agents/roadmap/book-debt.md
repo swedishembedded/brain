@@ -13,14 +13,6 @@ chapter's passage is rewritten in the same series of commits.
 
 ## Finish for release
 
-- [ ] yolov8 tests (p5_overfit, p6_infer, p7, p11) and the GPT convergence
-  suite gate on `MOE_SKIP_GPU_TESTS` directly, which .agents/rules/testing.md
-  routes through `brain_testutil` (found while moving the letterbox).
-- [ ] qwen3 DeepSeek parity ladder
-  (`crates/qwen3/tests/it/deepseek_parity.rs:40,105-110`) asserts only a row
-  cosine (COS_FLOOR 0.9999), so a dropped or doubled scale passes; add a
-  rel_l2 bound as `rrdbnet/tests/it/parity.rs` does (needs the checkpoint and
-  its reference dump) (v06 ch02).
 - [ ] The 16 passages that describe defects already fixed (stale text). Done:
   v03 ch10, ch11; v05 ch09, ch11; v06 ch10; v08 ch11; v09 ch08; v10 ch07, ch08
   (two); v11 ch04, ch06 (reframed as found and fixed, with a crate test of the

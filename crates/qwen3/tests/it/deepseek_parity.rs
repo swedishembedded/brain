@@ -39,6 +39,11 @@ const CHECKPOINTS: &[&str] = &[
 /// Row-wise cosine floor for every compared activation.
 const COS_FLOOR: f64 = 0.9999;
 
+/// Relative L2 ceiling for every compared activation. A cosine is blind to scale, so a dropped or doubled
+/// scale (a relative error near 1) would pass the floor above; this bound catches it while admitting what the
+/// floor admits (`sqrt(2 (1 - 0.9999))` is about 0.014).
+const REL_L2_CEILING: f64 = 2e-2;
+
 fn gpu_disabled() -> bool {
     brain_testutil::gpu_tests_skipped()
 }
@@ -102,12 +107,18 @@ fn every_deepseek_text_decoder_matches_transformers_through_two_layers() {
         // Rung 2: the embedding rows, then layer 0's output.
         let emb = model.encode_hidden(&ids, 0);
         assert_eq!(emb, tap("hidden_00"), "{repo}: embedding rows");
-        let l0 = min_row_cos(&model.encode_hidden(&ids, 1), &tap("hidden_01"), d);
+        let hidden = model.encode_hidden(&ids, 1);
+        let l0 = min_row_cos(&hidden, &tap("hidden_01"), d);
         assert!(l0 >= COS_FLOOR, "{repo}: layer 0 output row cosine {l0:.8}");
+        let l0_rel = brain_testutil::parity::rel_l2(&hidden, &tap("hidden_01"));
+        assert!(l0_rel <= REL_L2_CEILING, "{repo}: layer 0 output relative L2 {l0_rel:.3e}");
 
         // Rung 3: the logits of the two-layer model.
-        let logits = min_row_cos(&model.logits_all(&ids), &tap("logits"), cfg.vocab as usize);
+        let all = model.logits_all(&ids);
+        let logits = min_row_cos(&all, &tap("logits"), cfg.vocab as usize);
         assert!(logits >= COS_FLOOR, "{repo}: logits row cosine {logits:.8}");
+        let logits_rel = brain_testutil::parity::rel_l2(&all, &tap("logits"));
+        assert!(logits_rel <= REL_L2_CEILING, "{repo}: logits relative L2 {logits_rel:.3e}");
         println!("{repo}: layer 0 cos {l0:.8}, logits cos {logits:.8}");
         compared += 1;
     }
