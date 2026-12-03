@@ -201,6 +201,8 @@ pub fn beam(logits: &[f32], t: usize, k: usize, width: usize, allow: &dyn Fn(&[u
     beams.insert(Vec::new(), (0.0, ninf));
     for i in 0..t {
         let lp = log_softmax(&logits[i * k..(i + 1) * k]);
+        // A class this far below the frame's best extends no prefix (see `PRUNE_NATS`).
+        let floor = lp.iter().copied().fold(f64::NEG_INFINITY, f64::max) - PRUNE_NATS;
         let mut next = Beams::with_capacity_and_hasher(beams.len() * k, Default::default());
         for (prefix, &(pb, pnb)) in &beams {
             let total = lse(pb, pnb);
@@ -211,7 +213,7 @@ pub fn beam(logits: &[f32], t: usize, k: usize, width: usize, allow: &dyn Fn(&[u
                 e.1 = lse(e.1, pnb + lp[last as usize]);
             }
             for c in 1..k as u32 {
-                if !allow(prefix, c) {
+                if lp[c as usize] < floor || !allow(prefix, c) {
                     continue;
                 }
                 let mut ext = prefix.clone();
@@ -236,6 +238,12 @@ pub fn beam(logits: &[f32], t: usize, k: usize, width: usize, allow: &dyn Fn(&[u
     out.sort_by(|a, b| b.logp.total_cmp(&a.logp).then_with(|| a.labels.cmp(&b.labels)));
     out
 }
+
+/// How far (in nats) below a frame's most likely class a class may be and still extend a beam prefix: one
+/// e^-20 (2e-9) times as likely carries no prefix into the top beams in practice, and skipping the rest spares
+/// the search most of its candidates on a confident frame. An approximation of the exact search, chosen so
+/// that every reading of the OpenALPR br benchmark is unchanged.
+const PRUNE_NATS: f64 = 20.0;
 
 /// The hash of a beam's prefix (a short run of class ids): a multiply per word. A beam hashes every candidate
 /// prefix of every frame, where the default SipHash was most of a constrained decode's time; the keys are the
