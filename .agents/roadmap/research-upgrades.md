@@ -13,9 +13,9 @@ chat record's per-message `loss_weight` reaches every supervised token as
 `<split>.weight.bin`. RS-B4, a verifier scoring call, is covered by the
 `score` action (generic-learning GL-R2).
 
-## Finish for release
+## Not started (outside this release)
 
-- [ ] RS-B3 (M) Per-token loss weights and masks for trajectories whose early
+- RS-B3 (M) Per-token loss weights and masks for trajectories whose early
   part was truncated or compacted (extends the TokenObjectives work already
   planned). - A trajectory record may mark token spans as context-only
   (present in the sequence, zero weight). Segment-level selection by the
@@ -32,9 +32,6 @@ chat record's per-message `loss_weight` reaches every supervised token as
   weights; a weight scales its share) and
   `crates/data/tests/it/chat_supervised_observations.rs`. Still open: spans
   inside a message and compacted-prefix trajectories.
-
-## Not started (outside this release)
-
 - RS-B1 (S) Evaluation arithmetic for small exams in the `stats` crate. - The
   unbiased pass@k estimator from n samples, exact (Clopper-Pearson) and Wilson
   intervals for a proportion, a family-clustered interval, and a paired exact

@@ -36,10 +36,6 @@ constants, the FSQ/ISTFT/NSF math) was gathered against the real upstream
 source before any Rust was written, per `.agents/rules/porting.md` §0-1; it
 informs every phase below rather than being repeated here.
 
-## Finish for release
-
-- [ ] Phase 12: docs + README (not the quickstart, per instruction)
-
 ## Needs a GPU run or hardware
 
 - Phase 9 (kaldi fbank parity): a real, captured

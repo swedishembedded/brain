@@ -11,15 +11,6 @@ The goal: a laptop webcam, a locally run open-weight face landmark model, and
 a shader-rendered scene that stays fixed behind (and in front of) the glass
 while the viewer moves - motion parallax, not stereo.
 
-## Finish for release
-
-- [ ] `crates/openseeface`: arch row, import with two-way coverage, detector +
-  landmark nets on `crates/vision`, reference goldens (`tools/goldens/`),
-  parity ladder (preprocess, layer taps, output, landmarks; CPU and GPU),
-  detect-track-recover ROI loop, capability, residency, compliance row and
-  NOTICE attribution for the output decode.
-- [ ] SDK `FaceLandmarkPipeline` (detect + streaming track), its e2e test.
-
 ## Needs a GPU run or hardware
 
 - Run against a live webcam: the maintainers' devcontainer profiles allow
@@ -48,6 +39,12 @@ while the viewer moves - motion parallax, not stereo.
 
 ## Not started (outside this release)
 
+- SDK `FaceLandmarkPipeline` (detect + streaming track), its e2e test.
+- `crates/openseeface`: arch row, import with two-way coverage, detector +
+  landmark nets on `crates/vision`, reference goldens (`tools/goldens/`),
+  parity ladder (preprocess, layer taps, output, landmarks; CPU and GPU),
+  detect-track-recover ROI loop, capability, residency, compliance row and
+  NOTICE attribution for the output decode.
 - Sample: the window's glass assumes a top-left client origin and a monitor
   whose pixel grid spans the `--display-cm` area; a monitor's own physical
   size (EDID) would remove the flag. The HUD texture is re-created whenever

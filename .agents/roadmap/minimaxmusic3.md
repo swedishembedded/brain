@@ -42,15 +42,6 @@ Five chained components, ~11.7B parameters total:
    conv/conv-transpose) folding 128 latent channels into 2 (stereo) at
    44.1 kHz.
 
-## Finish for release
-
-- [ ] A CLI verb for per-component training (LoRA/full fine-tune) - the
-  library functions are real and gradchecked (Phases 3-9), but
-  `caps::MinimaxMusic3Provider` only exposes `generate`; training stays a
-  Rust-API-only surface for this model, matching how the "Not yet
-  done"/Support table entries elsewhere in this repo distinguish library-level
-  from CLI-reachable capability.
-
 ## Needs a GPU run or hardware
 
 - The joint GAN loop on the real vocoder weights and real audio
@@ -62,6 +53,12 @@ Five chained components, ~11.7B parameters total:
 
 ## Not started (outside this release)
 
+- A CLI verb for per-component training (LoRA/full fine-tune) - the
+  library functions are real and gradchecked (Phases 3-9), but
+  `caps::MinimaxMusic3Provider` only exposes `generate`; training stays a
+  Rust-API-only surface for this model, matching how the "Not yet
+  done"/Support table entries elsewhere in this repo distinguish library-level
+  from CLI-reachable capability.
 - Charge the SECOND card. Needs `residency::multi` to grow a
   degrade-to-fewer-devices placement and auto-eviction, and `crates/stats`'
   `ModelStat` to grow a `devices: Vec<(Device, u64)>` shape, before

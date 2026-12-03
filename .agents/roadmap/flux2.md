@@ -12,12 +12,6 @@ encoder + VAE + MMDiT), ported to brain's own kernels and serving stack.
 
 ## Finish for release
 
-- [ ] **Co-residency fails as a raw `wgpu error: Out of Memory` followed by a
-  leaked device**, rather than a refusal that names the DiT budget, the
-  encoder budget, their sum and the card's capacity. All four numbers are
-  known before either build starts. A pre-flight check would turn an opaque
-  driver fault into an actionable message, and is the smaller and more
-  valuable half of this item.
 - [ ] A GPU-backend test drives the model at dimensions that violate the
   device's minimum storage-buffer offset alignment and fails as a result; it
   needs either aligned test dimensions or an explicit alignment assertion so

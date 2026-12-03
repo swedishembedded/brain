@@ -29,14 +29,6 @@ reference goldens before Rust, two-way import coverage, tiny-config smoke,
 then the five-rung parity ladder, never skipped. The phases below are the
 approved implementation plan for this port.
 
-## Finish for release
-
-- [ ] `H3Transformer::forward` always computes the parity taps (~62 MB of
-  device-to-host copies per forward); compute them only when asked.
-- [ ] `crates/cli/src/supply.rs::convert` has no case for recipe id
-  `minimaxh3`, so a completed `brain pull` is not turned into a servable
-  manifest.
-
 ## Needs a GPU run or hardware
 
 - Real-weight runs: dense ref2va (20 steps), adapter at 4 steps, VSA at 4

@@ -14,17 +14,6 @@ schedules rollouts and decides which experience qualifies is a caller of the API
 Order of work (each step validated before the next; no step mixes two changes in one learning experiment):
 mathematics first, then provenance, then the streaming job, then performance driven by profiles.
 
-## Finish for release
-
-- [ ] **Frames when the facts happen** (knowledge 590): emit `dropped` when
-  `RolloutFeed` drops a stale group while it waits, and emit the initial
-  `published` frame as soon as the run's first version is routable. Both are
-  now emitted from the step callback. Clients work around both today (they
-  count no stale held group, and they poll `/v1/models`).
-- [ ] **Lossy serving under a stream job** (knowledge 588, 589): refuse, or
-  warn loudly about, a stream job whose policy is served over a lossy KV cache
-  or has fallen back to the host; measure fp8 KV against f32 at version 1.
-
 ## Needs a GPU run or hardware
 
 - End-to-end on Qwen3-4B (one card): serving and the streaming job in one
@@ -72,6 +61,14 @@ mathematics first, then provenance, then the streaming job, then performance dri
 
 ## Not started (outside this release)
 
+- **Lossy serving under a stream job** (knowledge 588, 589): refuse, or
+  warn loudly about, a stream job whose policy is served over a lossy KV cache
+  or has fallen back to the host; measure fp8 KV against f32 at version 1.
+- **Frames when the facts happen** (knowledge 590): emit `dropped` when
+  `RolloutFeed` drops a stale group while it waits, and emit the initial
+  `published` frame as soon as the run's first version is routable. Both are
+  now emitted from the step callback. Clients work around both today (they
+  count no stale held group, and they poll `/v1/models`).
 - **Group-prefix packing** (A42-A43): the rollouts of a group share their
   prompt, which every rollout's row forwards again. Packing a group into one
   row needs what no forward has yet: per-token position ids that restart at

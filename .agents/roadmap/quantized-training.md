@@ -67,11 +67,6 @@ cell, is `docs/reference/training-capabilities.md`.
 A migration that removes a call site deletes or lowers its allowlist entry in
 the same commit. A new violation is a design defect, not an allowlist addition.
 
-## Finish for release
-
-- [ ] An end-to-end test of a mixed-format model (FP8, NF4, bf16 and f32
-  tensors) through load, forward, backward, save and reload.
-
 ## Needs a GPU run or hardware
 
 - A layer-streamed full fine-tune of a 27B-class model on a real checkpoint
@@ -81,6 +76,8 @@ the same commit. A new violation is a design defect, not an allowlist addition.
 
 ## Not started (outside this release)
 
+- An end-to-end test of a mixed-format model (FP8, NF4, bf16 and f32
+  tensors) through load, forward, backward, save and reload.
 - Projected gradients beyond qwen3 (qwen35, ricursive, inkling2,
   layer-streamed and sharded builds), a device kernel for the `X Q` product,
   the refresh interval and basis study on a real run.

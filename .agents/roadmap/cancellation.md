@@ -26,13 +26,6 @@ refuses a fired token at admission), the SDK's `TextGenerationPipeline` and
 Thinker share it; HTTP answers 503 for a draining server and D-Bus the error
 frame, as they already did for every other action.
 
-## Finish for release
-
-- [ ] minicpmv `export_peft`'s stop is proved only with the real checkpoint
-  (`peft_export.rs`); a tiny MiniCPM-V fixture would prove it everywhere.
-- [ ] s3dit's `text2image` mid-run proof (the resident pipeline path), not
-  covered by the edit-action test.
-
 ## Needs a GPU run or hardware
 
 - The real-weight cancellation proofs of llava caption and cosyvoice's flow
@@ -40,5 +33,9 @@ frame, as they already did for every other action.
 
 ## Not started (outside this release)
 
+- s3dit's `text2image` mid-run proof (the resident pipeline path), not
+  covered by the edit-action test.
+- minicpmv `export_peft`'s stop is proved only with the real checkpoint
+  (`peft_export.rs`); a tiny MiniCPM-V fixture would prove it everywhere.
 - A weight-free behavioural admission test for resident providers (the C2 test
   covers providers that build without weights).
