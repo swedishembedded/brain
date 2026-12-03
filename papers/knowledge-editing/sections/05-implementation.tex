@@ -1,6 +1,6 @@
 % SPDX-License-Identifier: CC-BY-4.0
 % Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
-\section{Implementation in brain}
+\section{Implementation in \texorpdfstring{\Brain{}}{BRaiN}}
 \label{sec:implementation}
 
 \Cref{fig:layers} shows where each part lives. The method
@@ -41,7 +41,7 @@ capabilities.
 the current batch and returns, for each tap, the rows at the requested
 (sequence, position) pairs: a \code{Residual(b)} tap reads the residual
 stream at boundary $b$, a \code{LinearInput(name)} tap reads the input of the
-named projection. A layer's temporaries share one set of buffers in brain's
+named projection. A layer's temporaries share one set of buffers in \Brain{}'s
 training builds (each layer overwrites the previous one's), so a linear's
 input is read between the segments of the recorded forward, right after its
 own layer has run.
@@ -88,7 +88,7 @@ gradient or optimiser state is held. The base is held in fp32, its edited
 projections writable in place. When a base's fp32 weights and the edit's
 working space do not fit the largest selected card, a Qwen3-family base is
 held in bf16 with only the edited projections in fp32, the same tier policy
-brain uses for frozen adapter bases. The edit's writes stay exact; only the
+\Brain{} uses for frozen adapter bases. The edit's writes stay exact; only the
 weights it never touches are held as a bf16 checkpoint stores them. Any other
 architecture is refused before anything loads.
 
@@ -97,7 +97,7 @@ architecture is refused before anything loads.
 
 The factors of every solve of a projection are stacked (rows of $A$, columns
 of $B$), so the adapter's rank is the number of associations times the passes
-over the band, at scale one. It is written in brain's adapter file layout
+over the band, at scale one. It is written in \Brain{}'s adapter file layout
 with a card naming the base and its family, and passes the same site check as
 any fine-tuned adapter. The report (\code{edit.json}) holds the settings as
 resolved (layers, leaf), every association's scores before, after and after

@@ -109,13 +109,13 @@ of those that asked for none are both columns of $RS^{-1}$.
 
 \begin{figure}[t]
 \centering
-\begin{tikzpicture}[cell/.style={minimum width=2.6cm, minimum height=1.15cm}]
+\begin{tikzpicture}[cell/.style={text width=2.4cm, minimum height=1.5cm}]
   % Row 1: what the preserved text and the calibration contribute; row 2: the solve itself.
-  \node[data, cell] (C) at (0, 1.7) {$C=\mathbb{E}[kk^\top]$\\\footnotesize preserved text};
-  \node[op, cell] (chol) at (3.25, 1.7) {Cholesky\\$C_\varepsilon = LL^\top$\\\footnotesize once per projection};
-  \node[op, cell] (lam) at (6.5, 1.7) {calibrate $\lambda$\\\footnotesize median key writes share $s$\\\footnotesize beside the held keys};
-  \node[data, cell] (R) at (13.0, 1.7) {changes $R$\\\footnotesize shares of $z-h_b$; zeros};
-  \node[data, cell] (K) at (0, 0) {keys $K$\\\footnotesize edited, pinned, kept};
+  \node[data, cell] (C) at (0, 2.3) {$C=\mathbb{E}[kk^\top]$\\\footnotesize preserved text};
+  \node[op, cell] (chol) at (3.25, 2.3) {Cholesky\\$C_\varepsilon = LL^\top$\\\footnotesize once per projection};
+  \node[op, cell] (lam) at (6.5, 2.3) {calibrate $\lambda$\\\footnotesize median key: share $s$, beside held keys};
+  \node[data, cell] (R) at (13.0, 2.3) {changes $R$\\\footnotesize shares of $z-h_b$; zeros};
+  \node[data, cell] (K) at (0, 0) {keys $K$\\\footnotesize edited and held};
   \node[op, cell] (X) at (3.25, 0) {$X = (\lambda C_\varepsilon)^{-1}K$};
   \node[op, cell] (S) at (6.5, 0) {$S = I + K^\top X$\\Cholesky of $S$};
   \node[product, cell] (A) at (9.75, 0) {$A = S^{-1}X^\top$};
@@ -144,7 +144,7 @@ and by \cref{eq:written} the layer writes the share $q/(1+q)$ of the asked
 change. The Mahalanobis norm $k^\top C_\varepsilon^{-1}k$ of a key grows with
 the projection's width (its expectation over keys drawn like the preserved ones
 is the width), so a fixed $\lambda$ writes a different share into projections
-of different width. Brain instead chooses $\lambda$ per layer and solve so that
+of different width. \Brain{} instead chooses $\lambda$ per layer and solve so that
 the \emph{median} edited key writes a stated share $s$ (default \fixed{$0.9$}).
 The keys held in place beside it (\cref{sec:kept}) take room the edited keys
 would otherwise use, so the share is computed with them: for an edited key $k$
@@ -282,7 +282,7 @@ Every column of $K$ whose column of $R$ is zero asks the layer to leave that
 key's output where it is. It is a least-squares term of unit weight, the same
 as an edited key's, not a constraint: the report states how far such keys'
 outputs moved (the \emph{preserved drift}, relative to the asked change).
-Brain adds four kinds of such rows to each solve.
+\Brain{} adds four kinds of such rows to each solve.
 \begin{description}
 \item[Pinned context.] Every other position of the association's own prompt
   and phrasings with their target. The target search assumed that only the

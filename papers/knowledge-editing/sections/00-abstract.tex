@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: CC-BY-4.0
 % Copyright (c) 2026 Martin Schr\"oder <info@swedishembedded.com>
 \begin{abstract}
-Brain trains and serves language models; this report documents how it also
+\Brain{} trains and serves language models; this report documents how it also
 \emph{edits} them: it writes an association (a subject, a prompt about it, and
 what the prompt should continue with) into a model's weights, erases one,
 holds chosen behaviour in place while doing so, and transfers what a fine-tune
@@ -11,7 +11,7 @@ the change each projection must make at the edited subject's key is found by a
 short gradient search on a single residual-stream vector, and the solve writes
 it while penalising change of the projection's outputs on preserved text and on
 every held key, at a weight calibrated so that a stated share of each change is
-written. The result is an ordinary low-rank adapter that brain serves beside
+written. The result is an ordinary low-rank adapter that \Brain{} serves beside
 the base or folds into it. We describe the method end to end, each supported
 edit type with a diagram of how it works, and the implementation across five
 architecture families, and measure it in three runs per experiment on an A100.

@@ -24,15 +24,15 @@ once~\cite{meng2022memit}.
 
 \paragraph{Scope.}
 This report documents knowledge editing as implemented in brain: how an edit
-is computed, every edit type brain supports and how each works, how the
-method is built into brain's model architectures, and what it measurably
+is computed, every edit type \Brain{} supports and how each works, how the
+method is built into \Brain{}'s model architectures, and what it measurably
 does. A finding belongs here if it changes what is claimed about, or how one
 would measure, direct edits of a model's weights made without a training run:
 insertion, replacement and erasure of associations, constraints that keep
 behaviour fixed during an edit, and the transfer of a fine-tune's change onto
 its base.
 
-\paragraph{What brain provides.}
+\paragraph{What \Brain{} provides.}
 \begin{itemize}
 \item One edit operation behind three surfaces: the \code{brain edit} command,
   the \code{brain::ModelEditor} SDK type and the \code{edit} action of the

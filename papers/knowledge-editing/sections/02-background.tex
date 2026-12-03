@@ -40,20 +40,20 @@ stricter (\cref{sec:protocol}).
 Lowering a target's probability by ascending its negative log-likelihood is
 unbounded and pushes the model away from the whole relation. The unlikelihood
 objective~\cite{welleck2019unlikelihood} $-\log(1-p)$ instead vanishes as
-the target becomes improbable. Brain's erasure uses it for the target search
+the target becomes improbable. \Brain{}'s erasure uses it for the target search
 (\cref{sec:erase}).
 
 \paragraph{Low-rank adapters and randomised range finding.}
 A rank-$r$ change of a linear layer is a LoRA adapter~\cite{hu2021lora}: two
 factors $B\in\mathbb{R}^{o\times r}$ and $A\in\mathbb{R}^{r\times i}$ with
-$\Delta W = BA$. Brain's edits are written in exactly this form, so the
+$\Delta W = BA$. \Brain{}'s edits are written in exactly this form, so the
 serving, stacking and merging machinery that exists for fine-tuned adapters
 applies unchanged. Compressing an arbitrary difference of weights to rank $r$
 uses the randomised range finder of Halko et
 al.~\cite{halko2011randomness} (\cref{sec:donor}).
 
 \paragraph{What this report adds.}
-Brain's method is MEMIT's least-squares solve and layer spreading with these
+\Brain{}'s method is MEMIT's least-squares solve and layer spreading with these
 changes. The preservation weight is calibrated per layer and solve to write a
 stated share of each change, instead of a fixed constant, because the share a
 fixed weight writes depends on the projection's width and on how many other

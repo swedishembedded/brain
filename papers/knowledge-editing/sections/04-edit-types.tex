@@ -51,7 +51,7 @@ solve distinguishes it: the search raises the new target, and the old one
 falls because both compete at the same position. What distinguishes it is
 its neighbourhood. A known fact's key lies close to the keys of the
 relation's other subjects (South Korea's, China's), so a change written at
-Japan's key also moves theirs. \Cref{sec:relation} is how brain holds them,
+Japan's key also moves theirs. \Cref{sec:relation} is how \Brain{} holds them,
 and \cref{sec:evaluation} measures it.
 
 \subsection{Erasure}
@@ -61,7 +61,7 @@ An erasure (\code{"kind": "erase"}) makes a prompt stop continuing with its
 target without naming a replacement. Ascending the target's negative
 log-likelihood is unbounded: it keeps pushing long after the target is gone,
 and nothing in the objective stops the representation once the erasure is done.
-Brain's search minimises the unlikelihood
+\Brain{}'s search minimises the unlikelihood
 $-\log(1-p)$~\cite{welleck2019unlikelihood} of each target token instead. Its
 gradient is the cross-entropy gradient weighted by $-p/(1-p)$, which fades as
 $p$ falls (\cref{fig:erase}), so the representation moves only as far as the
@@ -119,7 +119,7 @@ projects onto it.
 \label{sec:relation}
 
 Naming every neighbour is not something a caller can be expected to do. Before
-the edit, brain asks the base itself for other subjects of each association's
+the edit, \Brain{} asks the base itself for other subjects of each association's
 relation (\cref{fig:relation}), and keeps every phrasing of the association
 with each of them in the subject's place (default \fixed{32} subjects;
 \code{--relation-subjects 0} turns it off). Two sources are sampled from the
@@ -246,7 +246,7 @@ the model as it stands, exactly as an edit's report scores them
 \emph{before}. Scoring a base, a donor and a base with a patch folded in on the
 same associations is how a transfer is compared (\cref{sec:eval-donor}).
 
-The edit's output is an ordinary adapter (\cref{fig:deploy}). Brain serves it
+The edit's output is an ordinary adapter (\cref{fig:deploy}). \Brain{} serves it
 beside the base (\code{--serve-adapters}), so one base can carry many edits
 selected per request; \code{--merge} or \code{--fold ADAPTER} writes a
 standalone checkpoint in the base's own layout with the change folded in; and
