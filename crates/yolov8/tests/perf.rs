@@ -17,7 +17,8 @@
 //! ```
 //!
 //! The detection test needs the checkpoint and the image after `--`; the
-//! training step takes the class count `--nc` (80, the CLI's default).
+//! training step takes the class count `--nc` (80, the CLI's default). `--conv direct` runs the
+//! detection with the direct convolution kernels instead of conv-as-GEMM.
 
 use std::time::Instant;
 
@@ -121,12 +122,19 @@ fn batch_one_detection() {
         brain_testutil::skip_unavailable("pass --weights <checkpoint> --image <file> after `--`");
         return;
     };
+    if flag("--conv").as_deref() == Some("direct") {
+        vision::blocks::set_conv_as_gemm(false);
+    }
     let m = Yolo::try_load_at(&weights, 1, 0).unwrap();
     let rgb = image::open(&image).unwrap().to_rgb8();
     let (w, h) = (rgb.width(), rgb.height());
     let hwc: Vec<f32> = rgb.as_raw().iter().map(|&v| v as f32 / 255.0).collect();
     let run = || m.detect(&hwc, w, h, 0.25, 0.45);
-    let found = run().len();
+    let dets = run();
+    let found = dets.len();
+    for d in &dets {
+        println!("  box [{:.2} {:.2} {:.2} {:.2}] conf {:.4} class {}", d[0], d[1], d[2], d[3], d[4], d[5]);
+    }
     for _ in 0..20 {
         run();
     }
@@ -179,4 +187,26 @@ fn batch_one_detection() {
     }
 }
 
-brain_testutil::card_tests!(; ignored: training_step, batch_one_detection);
+/// On a card whose native fused conv serves every layer of the detector, the eval forward runs those
+/// kernels and nothing of the conv-as-GEMM path (im2col, GEMM, epilogue).
+fn forward_takes_the_native_conv() {
+    let cfg = YoloConfig::yolov8n();
+    let m = Yolo::new(cfg.clone(), 1, 0, &yolov8::init_weights(&cfg, 7));
+    if m.gpu.kind() != "cuda" || !m.gpu.set_kernel_timing(true) {
+        brain_testutil::skip_unavailable("needs a CUDA card that times its kernels");
+        return;
+    }
+    m.set_eval(true);
+    m.forward_net_pub();
+    m.poll_wait();
+    m.gpu.reset_kernel_times();
+    m.forward_net_pub();
+    m.poll_wait();
+    let names: Vec<String> = m.gpu.kernel_times().unwrap_or_default().into_iter().map(|r| r.0).collect();
+    m.gpu.set_kernel_timing(false);
+    assert!(names.iter().any(|n| n.contains("conv2d_act_fwd")), "no native fused conv ran: {names:?}");
+    let gemm_path: Vec<&String> = names.iter().filter(|n| n.contains("im2col") || n.contains("matmul") || n.contains("conv_epilogue")).collect();
+    assert!(gemm_path.is_empty(), "the conv-as-GEMM path ran beside the native conv: {gemm_path:?}");
+}
+
+brain_testutil::card_tests!(forward_takes_the_native_conv; ignored: training_step, batch_one_detection);

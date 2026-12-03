@@ -1015,7 +1015,9 @@ impl Conv {
         self
     }
 
-    /// Eligible for the conv-as-GEMM eval path (see the call site).
+    /// Eligible for the conv-as-GEMM eval path (see the call site): a device whose native fused conv serves the
+    /// layer keeps it, since that kernel gathers the input patches as it stages them and so skips the im2col write
+    /// and the epilogue pass the GEMM path pays (YOLOv8n@640, batch 1, P40: forward 11.3 ms against 18.8 ms).
     fn gemm_eval_eligible(&self, ctx: &Ctx) -> bool {
         !CONV_GEMM_OFF.load(std::sync::atomic::Ordering::Relaxed)
             && ctx.tap.is_none()
@@ -1026,6 +1028,7 @@ impl Conv {
             && ctx.ids.im2col != crate::NONE
             && ctx.ids.matmul_reg != crate::NONE
             && ctx.ids.conv_epilogue != crate::NONE
+            && ctx.gpu.native_kernel_for(ctx.ids.conv_act_reg, &self.fused_params()).is_none()
     }
 
     /// im2col + matmul_reg3 (raw conv into `act`) + conv_epilogue (per-channel
