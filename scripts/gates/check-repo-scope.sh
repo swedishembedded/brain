@@ -24,6 +24,10 @@
 # .gitignore: an ignore pattern for a tool's state directory is a filter, not
 # a description of that tool.
 #
+# A paper's recorded data (papers/*/data/) is exempt: it holds prompts and
+# model outputs verbatim, where "whale" or a generated name is the model's
+# text, not a description of another project, and a record is never edited.
+#
 # Usage: scripts/gates/check-repo-scope.sh [file ...]
 #   With no arguments, scans every tracked file. With arguments (how the
 #   pre-commit hook calls it), scans only the files given.
@@ -44,6 +48,7 @@ fi
 for f in "${candidates[@]}"; do
   case "$f" in
   README.md | CHANGELOG.md | .gitignore | "$SELF") continue ;;
+  papers/*/data/*) continue ;;
   esac
   # A tracked path deleted in the working tree has nothing left to scan.
   [ -f "$f" ] && files+=("$f")
