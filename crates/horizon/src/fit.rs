@@ -61,6 +61,7 @@ pub struct TrainSpec {
     forecasts: Option<(u32, f32)>,
     visits: Option<u32>,
     backbone: Option<Backbone>,
+    sizes: Sizes,
     next_events: Option<(Vec<String>, f32)>,
     activations: Option<model::saved::SavedPolicy>,
     placement: crate::placement::Placement,
@@ -90,6 +91,7 @@ impl TrainSpec {
             forecasts: None,
             visits: None,
             backbone: None,
+            sizes: Sizes::default(),
             next_events: None,
             activations: None,
             placement: crate::placement::Placement::Cpu,
@@ -191,6 +193,11 @@ impl TrainSpec {
         self.visits = Some(visits);
         self
     }
+    /// The encoder's sizes `sizes` sets over the shape (each one left `None` keeps it).
+    pub fn sizes(mut self, sizes: Sizes) -> Self {
+        self.sizes = sizes;
+        self
+    }
     /// What carries the visits to the prediction time with
     /// [`TrainSpec::visits`]: the continuous-time state (the default) or
     /// attention with rotary angles from real time.
@@ -258,7 +265,42 @@ impl TrainSpec {
         if let Some(b) = self.backbone {
             cfg.backbone = b;
         }
+        self.sizes.apply(&mut cfg);
         cfg
+    }
+}
+
+/// The encoder's sizes a run sets over its shape ([`TrainSpec::sizes`]); each `None` keeps the shape's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sizes {
+    pub d_model: Option<u32>,
+    pub n_layers: Option<u32>,
+    pub n_heads: Option<u32>,
+    pub d_ff: Option<u32>,
+    pub rank: Option<u32>,
+    pub value_bins: Option<u32>,
+    pub time_bins: Option<u32>,
+    /// Weight of the value objective against the event objective.
+    pub value_weight: Option<f32>,
+}
+
+impl Sizes {
+    fn apply(&self, cfg: &mut HorizonConfig) {
+        let set = |slot: &mut u32, v: Option<u32>| {
+            if let Some(v) = v {
+                *slot = v;
+            }
+        };
+        set(&mut cfg.d_model, self.d_model);
+        set(&mut cfg.n_layers, self.n_layers);
+        set(&mut cfg.n_heads, self.n_heads);
+        set(&mut cfg.d_ff, self.d_ff);
+        set(&mut cfg.rank, self.rank);
+        set(&mut cfg.value_bins, self.value_bins);
+        set(&mut cfg.time_bins, self.time_bins);
+        if let Some(w) = self.value_weight {
+            cfg.value_weight = w;
+        }
     }
 }
 

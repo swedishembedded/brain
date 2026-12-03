@@ -88,6 +88,14 @@ pub fn train_spec() -> ActionSpec {
     .param(ParamSpec::new("forecasts", ParamType::Int, "future measurements per subject to train a value-forecast head on (0: no head)").default(json!(0)).min(0.0).max(64.0))
     .param(ParamSpec::new("forecast_weight", ParamType::Float, "weight of the value-forecast objective against the event objective (with 'forecasts')").default(json!(0.5)).min(0.0))
     .param(ParamSpec::new("backbone", ParamType::Enum(vec!["state".into(), "attention".into()]), "what carries the visits to the prediction time (needs 'visits'): a continuous-time state, or attention with rotary angles from real time; 'mixer' chooses a stack instead; default: the state"))
+    .param(ParamSpec::new("d_model", ParamType::Int, "width of the encoder; default: the model's own").min(2.0).max(8192.0))
+    .param(ParamSpec::new("layers", ParamType::Int, "encoder layers; default: the model's own").min(1.0).max(256.0))
+    .param(ParamSpec::new("heads", ParamType::Int, "attention heads (d_model must be a multiple of them); default: the model's own").min(1.0).max(256.0))
+    .param(ParamSpec::new("d_ff", ParamType::Int, "width of the feed-forward layers; default: the model's own").min(1.0).max(65_536.0))
+    .param(ParamSpec::new("rank", ParamType::Int, "rank of the hazard head; default: the model's own").min(1.0).max(4096.0))
+    .param(ParamSpec::new("value_bins", ParamType::Int, "bins a numeric value is read in; default: the model's own").min(1.0).max(4096.0))
+    .param(ParamSpec::new("time_bins", ParamType::Int, "bins an observation's time is read in; default: the model's own").min(1.0).max(4096.0))
+    .param(ParamSpec::new("value_weight", ParamType::Float, "weight of the value objective against the event objective; default: the model's own").min(0.0))
     .param(ParamSpec::new("additive", ParamType::Bool, "train the additive proportional-hazards baseline instead of the set encoder").default(json!(false)))
     .param(ParamSpec::new("max_tokens", ParamType::Int, "tokens read per subject, the summary token included; default: the model's own").min(2.0).max(65_536.0))
     .param(ParamSpec::new("lr", ParamType::Float, "peak learning rate").default(json!(DEFAULT_LR)).min(0.0))
@@ -264,6 +272,22 @@ fn train_settings(inv: &Invocation, train: &[Subject]) -> Result<TrainSpec, Stri
         .additive(inv.get_bool("additive").unwrap_or(false))
         .lr(inv.get_f64("lr").unwrap_or(f64::from(DEFAULT_LR)) as f32)
         .mask_rate(inv.get_f64("mask_rate").unwrap_or(DEFAULT_MASK_RATE));
+    let size = |name: &str| -> Result<Option<u32>, String> {
+        match inv.params.get(name).filter(|v| !v.is_null()) {
+            Some(_) => count(inv, name, 0).map(Some),
+            None => Ok(None),
+        }
+    };
+    spec = spec.sizes(fit::Sizes {
+        d_model: size("d_model")?,
+        n_layers: size("layers")?,
+        n_heads: size("heads")?,
+        d_ff: size("d_ff")?,
+        rank: size("rank")?,
+        value_bins: size("value_bins")?,
+        time_bins: size("time_bins")?,
+        value_weight: inv.get_f64("value_weight").map(|w| w as f32),
+    });
     if inv.params.get("max_tokens").is_some_and(|v| !v.is_null()) {
         spec = spec.max_tokens(count(inv, "max_tokens", 0)?);
     }

@@ -309,6 +309,22 @@ fn the_shape_and_training_choices_of_a_train_call_reach_the_saved_model() {
     assert_eq!(cfg.backbone, horizon::config::Backbone::Attention);
     assert_eq!((cfg.forecasts, cfg.forecast_weight), (2, 0.25));
 
+    // The encoder's sizes a served caller chooses are the model's.
+    let shaped = work.join("shaped");
+    let sizes = [("d_model", 32), ("layers", 1), ("heads", 2), ("d_ff", 48), ("rank", 4), ("value_bins", 6), ("time_bins", 5)];
+    let mut inv = train_request(&shaped, &train, &held, 4).set("value_weight", json!(0.25));
+    for (k, v) in sizes {
+        inv = inv.set(k, json!(v));
+    }
+    run("train", &inv).unwrap();
+    let cfg = config(&shaped);
+    assert_eq!(
+        (cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.d_ff, cfg.rank, cfg.value_bins, cfg.time_bins, cfg.value_weight),
+        (32, 1, 2, 48, 4, 6, 5, 0.25)
+    );
+    let err = run("train", &train_request(&work.join("bad-heads"), &train, &held, 4).set("d_model", json!(30)).set("heads", json!(4))).unwrap_err();
+    assert!(err.contains("n_heads"), "an impossible shape is refused by name: {err}");
+
     let refused = train_request(&work.join("refused"), &train, &held, 4).set("backbone", json!("attention"));
     let err = run("train", &refused).unwrap_err();
     assert!(err.contains("visits"), "attention reads visits, so it needs some: {err}");
@@ -417,7 +433,7 @@ fn the_action_schemas_are_discoverable() {
     for p in [
         "out", "codes", "absorbing", "knots", "steps", "batch", "seed", "next_events", "next_weight", "mixer",
         "blocks", "forecasts", "members", "ensemble", "additive", "lr", "mask_rate", "max_tokens", "forecast_weight",
-        "backbone",
+        "backbone", "d_model", "layers", "heads", "d_ff", "rank", "value_bins", "time_bins", "value_weight",
     ] {
         assert!(params("train").contains(&p), "train has no param {p}");
     }
