@@ -476,6 +476,16 @@ fn frozen_base(open: &Path, set: &gpu_core::devices::ComputeSet, arch: &str, set
     }
 }
 
+/// The block an edit of `assocs` builds for: every sequence it runs fits, the target search's (each phrasing after the
+/// longest of `prefixes`, with its target), the probes it scores (prompt, paraphrases, neighbourhood, recovery) and a
+/// preserved row. Scoring builds the same block, so the footprint its batch is measured by is the edit's.
+fn edit_block(assocs: &[Association], prefixes: &[Vec<u32>]) -> usize {
+    let prefix = prefixes.iter().map(Vec::len).max().unwrap_or(0);
+    let searched = assocs.iter().flat_map(|a| std::iter::once(&a.prompt).chain(a.phrasings.iter().map(|p| &p.prompt)).map(move |p| prefix + p.len() + a.target.len()));
+    let probed = assocs.iter().flat_map(|a| a.paraphrases.iter().chain(&a.neighbourhood).chain(&a.recovery).map(|p| p.prompt.len() + p.target.len()));
+    searched.chain(probed).max().unwrap_or(0).max(PRESERVED_ROW)
+}
+
 /// The most rows, up to `cap`, whose footprint fits a card of `card` bytes under the training reservation
 /// ([`model::memplan::train_reservation`]), from `peak`, the device bytes an edit built for a given number of rows
 /// holds at most: measured at one row and two, their difference is what each row adds. One row when not even that is
@@ -746,9 +756,7 @@ impl ModelEditor {
         };
         let source = MomentSource { weights: weights_digest, text };
 
-        let longest_probe = assocs.iter().flat_map(|a| std::iter::once(a.prompt.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(0);
-        let longest_search = assocs.iter().map(|a| prefixes.iter().map(Vec::len).max().unwrap_or(0) + a.prompt.len() + a.target.len()).max().unwrap_or(0);
-        let block = longest_probe.max(longest_search).max(PRESERVED_ROW) as u32;
+        let block = edit_block(&assocs, &prefixes) as u32;
         let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let settings = Settings { prefixes, ..self.settings.clone() };
         // Reused moments with no preserved text of this run's own: the associations' prompts stand in for it.
@@ -793,7 +801,7 @@ impl ModelEditor {
     pub fn score(&self) -> Result<ScoreOutcome> {
         let Opened { out_dir, set, open, records, chat, arch, layers, .. } = self.open()?;
         let assocs: Vec<Association> = records.into_iter().map(|(_, a)| a).collect();
-        let block = assocs.iter().flat_map(|a| std::iter::once(&a.prompt).map(|p| p.len() + a.target.len()).chain(a.paraphrases.iter().chain(&a.neighbourhood).chain(&a.recovery).map(|p| p.prompt.len() + p.target.len()))).max().unwrap_or(1) as u32;
+        let block = edit_block(&assocs, &[]) as u32;
         let held = frozen_base(&open, &set, arch, &self.settings, layers, self.hold)?;
         let seed = crate::finetune::resolve_seed(None, None)?;
         // A scoring holds at most what an edit on the same build does, so it takes the edit's measured batch; the
@@ -857,6 +865,20 @@ pub struct ScoreOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The block holds every sequence an edit runs: a phrasing longer than the prompt, a recovery probe, the longest
+    /// prefix before the search's phrasings, and never less than a preserved row.
+    #[test]
+    fn the_block_holds_every_sequence_an_edit_runs() {
+        use modelopt::edit::{Kind, Phrasing, Probe};
+        let probe = |n: usize| Probe { prompt: vec![1; n], target: vec![2] };
+        let assoc = Association { id: "a".into(), kind: Kind::Insert, prompt: vec![1; 10], subject_last: 3, target: vec![2; 2], phrasings: vec![Phrasing { prompt: vec![1; 300], subject_last: 3 }], paraphrases: vec![probe(20)], neighbourhood: vec![probe(20)], keep: Vec::new(), recovery: vec![probe(400)] };
+        assert_eq!(edit_block(std::slice::from_ref(&assoc), &[vec![7; 5]]), 401, "the recovery probe is the longest");
+        let short = Association { recovery: Vec::new(), ..assoc.clone() };
+        assert_eq!(edit_block(std::slice::from_ref(&short), &[vec![7; 5]]), 5 + 300 + 2, "a prefixed phrasing with its target");
+        let tiny = Association { phrasings: Vec::new(), recovery: Vec::new(), ..assoc };
+        assert_eq!(edit_block(std::slice::from_ref(&tiny), &[]), PRESERVED_ROW, "never less than a preserved row");
+    }
 
     /// Rows follow the measured footprint: the most, up to the cap, whose fixed bytes plus bytes per row (the two
     /// probes' difference) fit the card under the training reservation; a single row when not even that is modelled
