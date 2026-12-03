@@ -236,3 +236,72 @@ fn a_history_sent_to_an_ensemble_gets_the_mean_forecast_and_the_member_range() {
         assert!((mean - singles.iter().sum::<f64>() / 3.0).abs() < 1e-12);
     }
 }
+
+fn run(action: &str, inv: &Invocation) -> Result<Outcome, String> {
+    HorizonProvider::new().action(action).unwrap().run(inv, &mut |_| {})
+}
+
+/// An ensemble is judged and calibrated as the model it serves: its evaluation scores the members' mean risk, and
+/// its calibration is one per member, written beside each, so a predict answers the mean calibrated risk. Served,
+/// where nothing is written, the calibrations come back in member order.
+#[test]
+fn an_ensemble_is_evaluated_and_calibrated_as_the_mean_it_predicts() {
+    if skip_gpu() {
+        return;
+    }
+    let (train_set, _) = population(150, 1);
+    let (held, _) = population(40, 2);
+    let (validation, _) = population(1500, 4);
+    let ensemble = train(Kind::Seeded, &train_set, &held);
+    let dir = scratch("judged");
+    let path = dir.join("ensemble");
+    ensemble.save(&path, false).unwrap();
+    let weights = |p: &std::path::Path| json!(p.to_string_lossy());
+
+    let eval = |p: &std::path::Path| {
+        let inv = Invocation::new().set("weights", weights(p)).set("horizons", json!("2,5")).set("min_events", json!(5)).blob("dataset", jsonl(&validation));
+        run("eval", &inv).unwrap()
+    };
+    let whole = eval(&path);
+    let nll: Vec<f64> = (0..3).map(|i| eval(&path.join(format!("members/{i}"))).outputs["event_nll"].as_f64().unwrap()).collect();
+    let mean = nll.iter().sum::<f64>() / 3.0;
+    assert!((whole.outputs["event_nll"].as_f64().unwrap() - mean).abs() < 1e-9, "the members' mean event NLL");
+    assert!(!whole.outputs["results"].as_array().unwrap().is_empty(), "{:?}", whole.outputs);
+
+    let calibrate = Invocation::new()
+        .set("weights", weights(&path))
+        .set("horizons", json!("2,5"))
+        .set("kind", json!("logistic"))
+        .set("min_events", json!(5))
+        .blob("validation", jsonl(&validation));
+    let loaded = Loaded::load(&path, &horizon::placement::Placement::Cpu).unwrap();
+    let served = horizon::lifecycle::calibrate_loaded(&loaded, &calibrate, &mut |_| {}).unwrap();
+    let returned: Vec<Value> = serde_json::from_slice(&served.blobs["calibration"].bytes).unwrap();
+    assert_eq!(returned.len(), 3, "one calibration per member, in order");
+    assert!((0..3).all(|i| !path.join(format!("members/{i}/calibration.json")).exists()), "served writes nothing");
+
+    run("calibrate", &calibrate).unwrap();
+    for (i, member) in returned.iter().enumerate() {
+        let written: Value = serde_json::from_slice(&std::fs::read(path.join(format!("members/{i}/calibration.json"))).unwrap()).unwrap();
+        assert_eq!(&written, member, "member {i}: the same fit, written beside it");
+    }
+    let (test, _) = population(4, 3);
+    let answered = lines(&run("predict", &request(&test).set("weights", weights(&path))).unwrap());
+    // A (code, time) every member calibrated answers a calibrated risk; any other stays null, never a number made up.
+    let left_out = |m: &Value, code: &str, h: f64| {
+        m["uncalibrated"].as_array().unwrap().iter().any(|u| u["code"] == code && u["horizon"].as_f64() == Some(h))
+    };
+    let members = served.outputs["members"].as_array().unwrap();
+    let mut both = 0;
+    for code in CODES {
+        for (t, h) in [2.0, 5.0].into_iter().enumerate() {
+            let every = members.iter().all(|m| !left_out(m, code, h));
+            both += usize::from(every);
+            for l in &answered {
+                assert_eq!(l["cif_calibrated"][code][t].is_number(), every, "{code} at {h}: {l}");
+            }
+        }
+    }
+    assert!(both > 0, "some cell is calibrated by every member: {members:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

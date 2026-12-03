@@ -673,9 +673,12 @@ predict (and a bootstrap ensemble) on the study sample's datasets.
 
 ## Limits
 
-- `eval` and `calibrate` take one model, not an ensemble; there is no
-  ensemble-level calibration (the members' own calibrations average where all
-  members have one). There is no Monte-Carlo dropout.
+- An ensemble is evaluated as the mean of its members' risks (its event NLL
+  is the members' mean) and calibrated member by member on the same
+  validation subjects (`members/<n>/calibration.json`; served, the
+  `calibration` blob is the members' files in order); there is no calibration
+  of the mean itself, and the members' calibrated risks average only where
+  every member has one. There is no Monte-Carlo dropout.
 - Calibration and support describe the population the model was trained,
   validated and assessed on; they do not transfer to another one. A
   calibration needs events: a recalibration slope estimated from a hundred

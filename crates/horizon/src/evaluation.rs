@@ -48,7 +48,7 @@ use survival::estimate::{censoring, Step};
 use survival::{auc, brier, concordance, Obs};
 
 use crate::calibration::{observed, MIN_EVENTS};
-use crate::saved::Saved;
+use crate::ensemble::Members;
 use crate::timeline::Subject;
 use crate::train::event_nll;
 
@@ -233,15 +233,20 @@ fn finite(x: f64) -> Option<f64> {
     x.is_finite().then_some(x)
 }
 
-/// Evaluate `saved` on `subjects` (held out: neither trained on nor used to
-/// early-stop or calibrate). See the module docs.
-pub fn evaluate(saved: &Saved, subjects: &[Subject], spec: &EvaluationSpec) -> Result<Evaluation, String> {
-    evaluate_while(saved, subjects, spec, &mut |_, _| true)
+/// Evaluate `model` (one model or an ensemble) on `subjects` (held out: neither
+/// trained on nor used to early-stop or calibrate). See the module docs.
+pub fn evaluate(model: &(impl Members + ?Sized), subjects: &[Subject], spec: &EvaluationSpec) -> Result<Evaluation, String> {
+    evaluate_while(model, subjects, spec, &mut |_, _| true)
 }
 
 /// [`evaluate`] that calls `keep_going(done, total)` before each (code,
 /// horizon) cell and answers `Err(CANCELLED)` as soon as it returns false.
-pub fn evaluate_while(saved: &Saved, subjects: &[Subject], spec: &EvaluationSpec, keep_going: &mut dyn FnMut(u32, u32) -> bool) -> Result<Evaluation, String> {
+///
+/// An ensemble is judged as the model it serves: every metric scores the
+/// members' mean risk, and the event NLL is the members' mean.
+pub fn evaluate_while(model: &(impl Members + ?Sized), subjects: &[Subject], spec: &EvaluationSpec, keep_going: &mut dyn FnMut(u32, u32) -> bool) -> Result<Evaluation, String> {
+    let members = model.members();
+    let saved = &members[0];
     if subjects.is_empty() {
         return Err("evaluate: subjects are required".into());
     }
@@ -255,8 +260,12 @@ pub fn evaluate_while(saved: &Saved, subjects: &[Subject], spec: &EvaluationSpec
     }
     horizons.sort_by(f64::total_cmp);
     horizons.dedup();
-    let curves = saved.predict(subjects)?;
-    let nll = f64::from(event_nll(&saved.model, &saved.encode(subjects)?));
+    let curves = members.iter().map(|m| m.predict(subjects)).collect::<Result<Vec<_>, _>>()?;
+    let mut nll = 0.0;
+    for m in members {
+        nll += f64::from(event_nll(&m.model, &m.encode(subjects)?));
+    }
+    let nll = nll / members.len() as f64;
     let clusters = clusters(subjects);
     let codes = &saved.vocab.codes;
     let (mut results, mut absent) = (Vec::new(), Vec::new());
@@ -287,7 +296,9 @@ pub fn evaluate_while(saved: &Saved, subjects: &[Subject], spec: &EvaluationSpec
                 absent.push(Absent { code: code.clone(), horizon: h, events, min_events: spec.min_events });
                 continue;
             }
-            let cif_at = |t: f64| -> Vec<f64> { curves.iter().map(|c| c.cif(k, t)).collect() };
+            let cif_at = |t: f64| -> Vec<f64> {
+                (0..subjects.len()).map(|i| curves.iter().map(|c| c[i].cif(k, t)).sum::<f64>() / curves.len() as f64).collect()
+            };
             let risk = cif_at(h);
             let grid: Vec<f64> = (1..=INTEGRATION_POINTS)
                 .map(|i| h * i as f64 / INTEGRATION_POINTS as f64)

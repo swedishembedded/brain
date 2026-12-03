@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 
 use crate::calibration::{self, Calibration, MIN_EVENTS};
 use crate::config::{Backbone, Mixer};
-use crate::ensemble::{Ensemble, Kind, Loaded};
+use crate::ensemble::{Ensemble, Kind, Loaded, Members};
 use crate::evaluation::{evaluate_while, EvaluationSpec};
 use crate::fit::{
     self, Hooks, Report, StepProgress, TrainError, TrainSpec, DEFAULT_BATCH, DEFAULT_EVAL_INTERVAL, DEFAULT_LR,
@@ -111,7 +111,7 @@ pub fn eval_spec() -> ActionSpec {
         "judge a saved model on held-out subjects: per outcome and horizon Uno C, time-dependent AUC, IPCW Brier, integrated Brier, calibration and event NLL",
     ).cancellable()
     .param(
-        ParamSpec::new("weights", ParamType::Str, "directory of a saved timeline model (not an ensemble: evaluate a member)")
+        ParamSpec::new("weights", ParamType::Str, "directory of a saved timeline model or ensemble (judged as the mean of its members' risks)")
             .required()
             .host_resolved(),
     )
@@ -128,7 +128,7 @@ pub fn calibrate_spec() -> ActionSpec {
         "fit calibrators for the given horizons on validation subjects the model was neither trained nor early-stopped on",
     ).cancellable()
     .param(
-        ParamSpec::new("weights", ParamType::Str, "directory of a saved timeline model (not an ensemble)")
+        ParamSpec::new("weights", ParamType::Str, "directory of a saved timeline model, or an ensemble (a calibration beside each member)")
             .required()
             .host_resolved(),
     )
@@ -410,14 +410,9 @@ pub fn train(inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResu
     Ok(with_fields(Outcome::new(), &report).blob("report", Blob::new(Media::Text, text.into_bytes())))
 }
 
-/// `eval` on a loaded model.
+/// `eval` on a loaded model or ensemble (judged as the mean it predicts).
 pub fn eval(loaded: &Loaded, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
-    let saved = match loaded {
-        Loaded::Single(s) => s,
-        Loaded::Ensemble(_) => {
-            return Err("horizon: eval takes a single model, not an ensemble: evaluate a member (members/<n>)".into())
-        }
-    };
+    let saved = loaded.lead();
     let subjects = subjects_of(inv, "dataset")?;
     for s in &subjects {
         saved.vocab.check_units(s).map_err(|e| format!("horizon: {e}"))?;
@@ -427,7 +422,7 @@ pub fn eval(loaded: &Loaded, inv: &Invocation, progress: &mut dyn FnMut(Progress
     if let Some(n) = inv.get_i64("min_events") {
         spec = spec.min_events(usize::try_from(n).map_err(|_| "horizon: min_events is out of range".to_string())?);
     }
-    let evaluation = evaluate_while(saved, &subjects, &spec, &mut keep_going(inv, progress, "eval")).map_err(failed)?;
+    let evaluation = evaluate_while(loaded, &subjects, &spec, &mut keep_going(inv, progress, "eval")).map_err(failed)?;
     let value = serde_json::to_value(&evaluation).map_err(|e| format!("horizon: {e}"))?;
     let text = serde_json::to_string_pretty(&value).map_err(|e| format!("horizon: {e}"))?;
     Ok(with_fields(Outcome::new(), &value).blob("evaluation", Blob::new(Media::Text, text.into_bytes())))
@@ -469,8 +464,51 @@ fn fit_calibration(saved: &Saved, inv: &Invocation, progress: &mut dyn FnMut(Pro
 pub fn calibrate_loaded(loaded: &Loaded, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
     match loaded {
         Loaded::Single(saved) => fit_calibration(saved, inv, progress).map(|(_, outcome)| outcome),
-        Loaded::Ensemble(_) => Err("horizon: calibrate takes a single model, not an ensemble".into()),
+        Loaded::Ensemble(ensemble) => {
+            let fitted = fit_member_calibrations(ensemble.members(), inv, progress)?;
+            member_outcome(&fitted)
+        }
     }
+}
+
+/// One calibration per member of an ensemble, fitted on the same validation
+/// subjects: an ensemble's calibrated risk is its members' mean calibrated risk.
+fn fit_member_calibrations(members: &[Saved], inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> Result<Vec<(Calibration, Outcome)>, String> {
+    members.iter().map(|m| fit_calibration(m, inv, progress)).collect()
+}
+
+/// The outcome of an ensemble's calibration: per member what was calibrated,
+/// and the `calibration` blob a JSON array of the members' files, in order.
+fn member_outcome(fitted: &[(Calibration, Outcome)]) -> ActionResult {
+    let files = fitted
+        .iter()
+        .map(|(c, _)| c.to_json().and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("horizon: {e}"))?;
+    let members: Vec<Value> = fitted.iter().map(|(_, o)| json!({"kind": o.outputs["kind"], "calibrated": o.outputs["calibrated"], "uncalibrated": o.outputs["uncalibrated"]})).collect();
+    let text = serde_json::to_string(&files).map_err(|e| format!("horizon: {e}"))?;
+    Ok(Outcome::new().set("members", json!(members)).blob("calibration", Blob::new(Media::Text, text.into_bytes())))
+}
+
+/// `calibrate` of an ensemble directory: one calibration per member, written
+/// beside it (`members/<n>/calibration.json`), none overwritten without `force`.
+/// A calibrated copy (`out`) is a single model's.
+fn calibrate_ensemble(dir: &Path, copy: bool, force: bool, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+    if copy {
+        return Err("horizon: an ensemble is calibrated in place (a calibration beside each member), not into 'out'".into());
+    }
+    let ensemble = Ensemble::load(dir, &crate::placement::Placement::Process).map_err(|e| format!("horizon: {e}"))?;
+    let member_dirs: Vec<std::path::PathBuf> = ensemble.manifest().members.iter().map(|m| dir.join(&m.dir)).collect();
+    if let Some(held) = member_dirs.iter().find(|d| d.join(calibration::FILE).exists()).filter(|_| !force) {
+        return Err(format!("horizon: {}: already holds {} (not overwritten without force)", held.display(), calibration::FILE));
+    }
+    let fitted = fit_member_calibrations(ensemble.members(), inv, progress)?;
+    // Each file is whole or absent: every member's calibration is checked against its own weights when loaded.
+    for ((calibration, _), member) in fitted.iter().zip(&member_dirs) {
+        let text = calibration.to_json().map_err(|e| format!("horizon: {e}"))?;
+        write_file_atomically(&member.join(calibration::FILE), text.as_bytes()).map_err(|e| format!("horizon: {e}"))?;
+    }
+    member_outcome(&fitted)
 }
 
 /// `calibrate` from the command line: fit, then write `calibration.json` into
@@ -496,7 +534,7 @@ pub fn calibrate(inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> Action
         _ => {}
     }
     if Ensemble::is_dir(dir) {
-        return Err("horizon: calibrate takes a single model, not an ensemble".into());
+        return calibrate_ensemble(dir, out.is_some(), force, inv, progress);
     }
     let mut saved = Saved::load(dir, &crate::placement::Placement::Process).map_err(|e| format!("horizon: {e}"))?;
     let (calibration, outcome) = fit_calibration(&saved, inv, progress)?;
