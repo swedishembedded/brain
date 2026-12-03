@@ -65,11 +65,11 @@ experiment() {
 		python3 "$inputs/scale_gen.py" "$n" facts.jsonl
 		edit Qwen/Qwen3-0.6B --associations facts.jsonl --preserve "$preserve" --statistics "$(moments qwen3-0.6b)" --out .
 		;;
-	arch-llama-1.3b) edit deepseek-ai/deepseek-coder-1.3b-instruct --associations "$facts" --out . ;;
-	arch-qwen2-1.5b) edit deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B --associations "$facts" --out . ;;
-	arch-qwen35-0.8b) edit Qwen/Qwen3.5-0.8B --associations "$facts" --out . ;;
-	arch-llama-8b) edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations "$facts" --out . ;;
-	arch-llama-8b-bf16) edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations "$facts" --hold bf16 --out . ;;
+	arch-llama-1.3b) edit deepseek-ai/deepseek-coder-1.3b-instruct --associations "$facts" --preserve "$preserve" --out . ;;
+	arch-qwen2-1.5b) edit deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B --associations "$facts" --preserve "$preserve" --out . ;;
+	arch-qwen35-0.8b) edit Qwen/Qwen3.5-0.8B --associations "$facts" --preserve "$preserve" --out . ;;
+	arch-llama-8b) edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations "$facts" --preserve "$preserve" --out . ;;
+	arch-llama-8b-bf16) edit deepseek-ai/DeepSeek-R1-Distill-Llama-8B --associations "$facts" --preserve "$preserve" --hold bf16 --out . ;;
 	donor-transfer-qwen3-0.6b)
 		"$brain" --device "$device" finetune Qwen/Qwen3-0.6B --dataset "$inputs/donor-train.jsonl" --out tune --steps 60
 		edit Qwen/Qwen3-0.6B --associations "$facts" --score --out score_base
