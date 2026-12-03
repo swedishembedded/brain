@@ -76,7 +76,7 @@ fn synthetic_inputs(cfg: &LtxDitConfig, t: usize, context_len: usize) -> Inputs 
 
 // ------------------------------------------------ 1. tiny synthetic config
 
-#[test]
+#[brain_testutil::test]
 fn dit_forward_stays_close_with_int8_compute_dispatch() {
     let cfg = LtxDitConfig::tiny();
     let w = random_tiny_weights(&cfg, 0xC0117E);
@@ -114,7 +114,7 @@ fn dit_forward_stays_close_with_int8_compute_dispatch() {
 /// pass's. Weight rounding dominates the error on this config, so the gate is
 /// relative: a pass folded into the wrong rows, or skipped, leaves its tokens
 /// at single-level accuracy, measurably worse than the first pass.
-#[test]
+#[brain_testutil::test]
 fn int8_compute_holds_across_second_level_passes() {
     let cfg = LtxDitConfig::tiny();
     let w = random_tiny_weights(&cfg, 0xC0117E);
@@ -167,7 +167,7 @@ fn gguf_path() -> Option<String> {
     found.into_iter().next()
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_q8_0_block0_int8_compute_matches_fp32() {
     let Some(path) = gguf_path() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));

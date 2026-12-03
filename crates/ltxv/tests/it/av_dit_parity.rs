@@ -97,7 +97,7 @@ fn setup() -> Option<(Fixture, vae::blocks::Tensors)> {
     Some((Fixture { t }, w))
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_av_dit_tiny_matches_reference() {
     let Some((fx, w)) = setup() else { return };
 
@@ -206,7 +206,7 @@ fn setup_gated() -> Option<(Fixture, vae::blocks::Tensors)> {
 /// max-pos/gate/norm-output configuration, only per-stream head geometry
 /// differs, matching `crate::dit::route_context_through_connector`'s two
 /// call sites in `LtxAvDit::forward`).
-#[test]
+#[brain_testutil::test]
 fn ltxv_av_dit_tiny_gated_matches_reference() {
     let Some((fx, w)) = setup_gated() else { return };
 
@@ -515,7 +515,7 @@ impl AvBlockCase {
 /// NOT turn this red (it moves `video out` rel_l2 from 3.0e-5 to 6.0e-3,
 /// still inside a floor sized for a lossy tier); that fault is
 /// `a_closed_cross_modal_gate_...`'s job, which catches it exactly.
-#[test]
+#[brain_testutil::test]
 fn av_int8_block_tracks_the_fp32_av_block() {
     let c = AvBlockCase::tiny(0x00A0_D108);
     let (vcfg, acfg) = (&c.cfg.video, &c.cfg.audio);
@@ -548,7 +548,7 @@ fn av_int8_block_tracks_the_fp32_av_block() {
 /// one - STG bypassing both streams' self-attention, and the isolated-
 /// modality pass cutting both audio<->video directions - and each
 /// perturbation actually changes what the block computes.
-#[test]
+#[brain_testutil::test]
 fn av_int8_block_tracks_the_fp32_av_block_under_every_perturbation() {
     let c = AvBlockCase::tiny(0x00A0_D10C);
     let (vcfg, acfg) = (&c.cfg.video, &c.cfg.audio);
@@ -582,7 +582,7 @@ fn av_int8_block_tracks_the_fp32_av_block_under_every_perturbation() {
 /// (`tools/goldens/ltxv_perturbation_dump_reference.py`): STG bypasses both
 /// streams' self-attention in block 1, the isolated-modality pass cuts both
 /// audio<->video directions in every block.
-#[test]
+#[brain_testutil::test]
 fn perturbed_guidance_passes_match_the_reference() {
     let Some((fx, w)) = setup() else { return };
     let p_path = brain_testutil::testdata("golden/ltxv/perturbation/ltxv_perturbation.safetensors");
@@ -620,7 +620,7 @@ fn perturbed_guidance_passes_match_the_reference() {
 /// own attention and FFN. One target per run, at a strength whose fp32 effect
 /// clears the int8 noise, so a correction that never reaches one linear
 /// cannot hide behind another's.
-#[test]
+#[brain_testutil::test]
 fn a_runtime_adapter_on_the_av_int8_block_delivers_the_exact_fp32_fold() {
     use ltxv::block::AttachLora;
     let mut c = AvBlockCase::tiny(0x00A0_1A7A);
@@ -718,7 +718,7 @@ fn a_runtime_adapter_on_the_av_int8_block_delivers_the_exact_fp32_fold() {
 ///
 /// Asserted on BITS, not on `==`: two NaNs compare unequal and are the same
 /// answer, and `0.0 == -0.0` is true for two different results.
-#[test]
+#[brain_testutil::test]
 fn device_derived_av_modulation_is_bit_identical_to_the_host_uploaded_form() {
     let c = AvBlockCase::tiny(0x0DE8_17ED);
     let (vcfg, acfg) = (&c.cfg.video, &c.cfg.audio);
@@ -794,7 +794,7 @@ fn device_derived_av_modulation_is_bit_identical_to_the_host_uploaded_form() {
 /// max_abs 1.9e-3 where the answer must be exactly 0). No tolerance gate in
 /// this file catches that mutation at floors sized for a lossy tier; the
 /// real-weight block-0 gate does, at cosine 0.595, and nothing else does.
-#[test]
+#[brain_testutil::test]
 fn a_closed_cross_modal_gate_makes_the_gated_stream_independent_of_the_other() {
     let mut c = AvBlockCase::tiny(0x0006_A7E0);
     let (vcfg, acfg) = (c.cfg.video, c.cfg.audio);
@@ -899,7 +899,7 @@ fn real_dit_gguf() -> Option<String> {
 ///
 /// Skips loudly without the checkpoint (`BRAIN_REQUIRE_FIXTURES=1` upgrades a
 /// skip to a failure).
-#[test]
+#[brain_testutil::test]
 fn real_q8_0_av_block0_int8_compute_matches_fp32() {
     let Some(path) = real_dit_gguf() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));
@@ -1029,7 +1029,7 @@ fn load_all_av_weights(path: &str, cfg: &LtxAvDitConfig) -> vae::blocks::Tensors
 /// The last two rows are the reason this file keeps an exact gate and an
 /// analytic gate beside its tolerance gates rather than only widening the
 /// tolerance ones.
-#[test]
+#[brain_testutil::test]
 fn real_q8_0_av_streamed_forward_matches_the_eager_fp32_forward() {
     let Some(path) = real_dit_gguf() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));
@@ -1189,7 +1189,7 @@ impl AvShape {
 /// it built for shape A. That is exactly the "silently reusing another
 /// shape's rotation produces plausible video" failure `RopeCache`'s own doc
 /// names, and only a same-`t` pair can see it.
-#[test]
+#[brain_testutil::test]
 fn a_reused_av_session_is_exact_across_a_window_or_stage_boundary() {
     let Some(path) = real_dit_gguf() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));
@@ -1272,7 +1272,7 @@ fn a_reused_av_session_is_exact_across_a_window_or_stage_boundary() {
 /// modality pass adds them under a zero gate), so the single-stream forward
 /// at [`LtxAvDitConfig::audio_stream`] must reproduce the joint forward's
 /// audio output bit for bit - while reading none of the video half.
-#[test]
+#[brain_testutil::test]
 fn the_audio_stream_alone_is_the_joint_forward_with_the_cross_modal_attention_cut() {
     let Some(path) = real_dit_gguf() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));

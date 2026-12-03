@@ -108,7 +108,7 @@ const CASES: &[Case] = &[
 const CHANNELS: usize = 8;
 
 /// Reference positions match the official item's own, across both scale knobs.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_positions_match_reference() {
     let Some(fx) = Fixture::open("refcond") else { return };
     for &(name, _target, (rf, rh, rw), fps, down, temporal, _s) in CASES {
@@ -120,7 +120,7 @@ fn ltxv_refcond_positions_match_reference() {
 }
 
 /// The whole appended block - positions, both masks, and the clean tail.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_appended_block_matches_reference() {
     let Some(fx) = Fixture::open("refcond") else { return };
     for &(name, (tf, th, tw), (rf, rh, rw), fps, down, temporal, strength) in CASES {
@@ -158,7 +158,7 @@ fn ltxv_refcond_appended_block_matches_reference() {
 }
 
 /// The keyframes mask the reference emits, where it emitted one.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_keyframes_mask_matches_reference() {
     let Some(fx) = Fixture::open("refcond") else { return };
     for &(name, (tf, th, tw), (rf, rh, rw), fps, down, temporal, strength) in CASES {
@@ -182,7 +182,7 @@ fn ltxv_refcond_keyframes_mask_matches_reference() {
 /// `(N+M)^2` attention matrix exactly. This is the claim that licenses this
 /// port to store `M` numbers instead of `(N+M)^2` - at a real 1280x704x121
 /// clip that is the difference between kilobytes and hundreds of gigabytes.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_factored_cross_mask_rebuilds_the_dense_reference_matrix() {
     let Some(fx) = Fixture::open("refcond") else { return };
     let (base_t, m) = (3 * 4 * 6, 3 * 4 * 6);
@@ -196,7 +196,7 @@ fn ltxv_refcond_factored_cross_mask_rebuilds_the_dense_reference_matrix() {
 
 /// A per-region (spatial) cross-mask survives the append unchanged - this is
 /// the dial that says WHICH part of the frame the reference governs.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_spatial_cross_mask_is_carried_per_token() {
     let Some(fx) = Fixture::open("refcond") else { return };
     let (tf, th, tw) = (3usize, 4usize, 6usize);
@@ -216,7 +216,7 @@ fn ltxv_refcond_spatial_cross_mask_is_carried_per_token() {
 /// `downsample_mask_video_to_latent`: area-average spatially, causal split
 /// temporally. This is how a pixel-space mask video becomes the per-token
 /// weights the gate above carries.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_mask_downsample_matches_reference() {
     let Some(fx) = Fixture::open("mask_latent") else { return };
     // The dumper's own `MASK_CASES`, verbatim.
@@ -243,7 +243,7 @@ fn ltxv_refcond_mask_downsample_matches_reference() {
 
 /// The pixel extent a caller has to supply a mask video at, from the VAE's own
 /// causal `8x` temporal and `32x32` spatial factors.
-#[test]
+#[brain_testutil::test]
 fn ltxv_refcond_pixel_extent_follows_the_causal_vae() {
     assert_eq!(reference_pixel_extent((1, 4, 4)), (1, 128, 128), "a single latent frame covers ONE pixel frame (causal VAE)");
     assert_eq!(reference_pixel_extent((2, 4, 4)), (9, 128, 128), "each later latent frame covers 8");
@@ -254,7 +254,7 @@ fn ltxv_refcond_pixel_extent_follows_the_causal_vae() {
 /// over the dense mask (`_prepare_self_attention_mask`: `ln w` where `w > 0`,
 /// `finfo.min` elsewhere), entry for entry: summed across the two groups,
 /// nothing inside either.
-#[test]
+#[brain_testutil::test]
 fn the_factored_attention_bias_is_the_reference_log_of_the_dense_mask() {
     let base_t = 5;
     let cross_mask = [1.0, 0.5, 0.0, 0.25, 1e-3, 0.0];

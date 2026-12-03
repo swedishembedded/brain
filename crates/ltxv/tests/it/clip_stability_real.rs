@@ -105,7 +105,7 @@ fn median(mut v: Vec<f32>) -> f32 {
     v.get(v.len() / 2).copied().unwrap_or(0.0)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "one full real 1080p generation, ~20 minutes on a P40 pair"]
 fn a_real_1080p_clip_does_not_disintegrate_before_it_ends() {
     let Some(paths) = real_paths() else {

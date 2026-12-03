@@ -115,7 +115,7 @@ fn setup() -> Option<((&'static Tensors, &'static Tensors), Fixture)> {
     Some((w, Fixture { t }))
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_audio_encoder_matches_reference() {
     let Some(((vae_w, _), fx)) = setup() else { return };
     let cfg = AudioVaeConfig::ltx25();
@@ -128,7 +128,7 @@ fn ltxv_audio_encoder_matches_reference() {
     r.finish("audio encoder");
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_audio_decoder_matches_reference() {
     let Some(((vae_w, _), fx)) = setup() else { return };
     let cfg = AudioVaeConfig::ltx25();
@@ -143,7 +143,7 @@ fn ltxv_audio_decoder_matches_reference() {
 
 /// Encode then decode in one composed run, against the reference's own
 /// `latent = encoder(mel); recon_mel = decoder(latent)` composition.
-#[test]
+#[brain_testutil::test]
 fn ltxv_audio_vae_round_trip() {
     let Some(((vae_w, _), fx)) = setup() else { return };
     let cfg = AudioVaeConfig::ltx25();
@@ -167,7 +167,7 @@ fn ltxv_audio_vae_round_trip() {
 /// Gated on cosine AND `rel_l2`, unlike the stages above, because this is the
 /// one that produces a WAVEFORM - see [`REL_L2_CEILING`] for why cosine on its
 /// own cannot gate one.
-#[test]
+#[brain_testutil::test]
 fn ltxv_vocoder_matches_reference() {
     let Some(((_, voc_w), fx)) = setup() else { return };
     let cfg = VocoderConfig::ltx25();
@@ -189,7 +189,7 @@ fn ltxv_vocoder_matches_reference() {
 /// Deliberately not a mutation of the code: it perturbs the golden comparison
 /// itself, which is the same arithmetic the gate performs, and therefore says
 /// exactly what the gate can and cannot see.
-#[test]
+#[brain_testutil::test]
 fn the_waveform_gate_catches_a_gain_change_and_a_time_shift() {
     let Some((_, fx)) = setup() else { return };
     let want = fx.get("recon_wave").to_vec();
@@ -225,7 +225,7 @@ fn the_waveform_gate_catches_a_gain_change_and_a_time_shift() {
 /// suite. These are the properties that separate a real waveform from those,
 /// measured on the golden's own reconstruction so the thresholds are anchored
 /// to something a listener has effectively already approved.
-#[test]
+#[brain_testutil::test]
 fn the_reconstructed_waveform_has_the_statistics_of_real_audio() {
     let Some((_, fx)) = setup() else { return };
     let shape = fx.shape("recon_wave").to_vec();
@@ -279,7 +279,7 @@ fn the_reconstructed_waveform_has_the_statistics_of_real_audio() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_audio_vae_import_covers_the_shipped_checkpoint() {
     let Some((vae_w, _)) = weights() else {
         brain_testutil::skip("no ltx-2.5-audio-vae-bf16.safetensors in the model store");
@@ -291,7 +291,7 @@ fn ltxv_audio_vae_import_covers_the_shipped_checkpoint() {
     assert_eq!(vae_w.len(), manifest.len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_vocoder_import_covers_the_shipped_checkpoint() {
     let Some((_, voc_w)) = weights() else {
         brain_testutil::skip("no ltx-2.5-audio-vae-bf16.safetensors in the model store");

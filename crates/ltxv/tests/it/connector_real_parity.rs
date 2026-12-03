@@ -85,7 +85,7 @@ fn load_connector_weights(mg: &MmapGguf, cfg: &LtxDitConfig) -> Tensors {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_real_connector_matches_reference() {
     let fx_path = brain_testutil::testdata("golden/ltxv/connector/connector_real.safetensors");
     if !Path::new(&fx_path).exists() {

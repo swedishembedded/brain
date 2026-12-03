@@ -161,7 +161,7 @@ fn base_opts() -> GenOpts {
 const MAX_SATURATION_RATIO: f64 = 1.08;
 const MAX_FRAME0_DELTA: f64 = 7.0;
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "two full real 22B generations, ~6 minutes on a Tesla P40"]
 fn a_start_frame_anchor_is_reproduced_by_the_clips_first_frame() {
     let Some(paths) = real_paths() else {

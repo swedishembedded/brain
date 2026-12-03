@@ -69,7 +69,7 @@ mod real_weights {
 
     /// Start, middle and end anchors in ONE pass, and each of the three is
     /// observably part of the run.
-    #[test]
+    #[brain_testutil::test]
     fn three_simultaneous_anchors_each_reach_the_denoiser() {
         let Some(vae) = weights_path("vae/ltx-2.5-video-vae-conv-bf16.safetensors") else {
             return brain_testutil::skip("put the real VAE in the model store");

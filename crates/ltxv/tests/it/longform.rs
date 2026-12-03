@@ -57,7 +57,7 @@ fn reassembled(plan: &[Window]) -> Vec<usize> {
 /// `num_frames: 57`). A constant that drifted from that would silently make
 /// this port's continuation conditioning a different thing from the one the
 /// checkpoint family was trained for.
-#[test]
+#[brain_testutil::test]
 fn the_carried_context_is_the_references_own_eight_latent_frames() {
     assert_eq!(CONTEXT_LATENT_FRAMES, 8, "the reference's video-extension prefix is 8 latent frames");
     assert_eq!(CONTEXT_FRAMES, 57, "8 latent frames is (8 - 1) * 8 + 1 = 57 pixel frames, the number the reference's own validation samples carry");
@@ -66,7 +66,7 @@ fn the_carried_context_is_the_references_own_eight_latent_frames() {
 /// A request that fits one window must produce exactly one window, carrying
 /// NOTHING - so every shape this crate already generated keeps taking the
 /// path it already took, with no context tokens spent and no seam anywhere.
-#[test]
+#[brain_testutil::test]
 fn a_clip_that_fits_one_window_carries_no_context() {
     // 113 frames at 1280x704: 15 latent frames x 22 x 40 = 13200 tokens, the
     // largest single-window generation this crate has a recorded real run at.
@@ -83,7 +83,7 @@ fn a_clip_that_fits_one_window_carries_no_context() {
 /// clip for the causal VAE, each carrying the previous window's last
 /// `CONTEXT_LATENT_FRAMES` latent frames, and which reassemble to exactly the
 /// requested frame count in order with no duplicated and no missing frame.
-#[test]
+#[brain_testutil::test]
 fn a_request_longer_than_one_window_rolls_a_latent_context_across_every_seam() {
     let (frames, lh, lw) = (481usize, 22usize, 40usize); // 20 seconds at 24 frames/second, 1280x704
     let plan = window_plan(frames, lh, lw, CONTEXT_LATENT_FRAMES, LONGFORM_MAX_TOKENS).expect("a long request plans, it does not fail");
@@ -113,7 +113,7 @@ fn a_request_longer_than_one_window_rolls_a_latent_context_across_every_seam() {
 /// single-window path is the one documented to be "unchanged, bit for bit,
 /// and none of this runs", and a context that never crosses a seam cannot
 /// make it illegal.
-#[test]
+#[brain_testutil::test]
 fn a_clip_that_fits_one_window_is_not_refused_for_a_context_it_never_carries() {
     let (lh, lw) = (34usize, 60usize); // 1088 x 1920
     assert!(
@@ -133,7 +133,7 @@ fn a_clip_that_fits_one_window_is_not_refused_for_a_context_it_never_carries() {
 /// context alone already fills the token ceiling, are both refused before any
 /// weight is read - the caller gets told, rather than getting an
 /// out-of-memory abort an hour in.
-#[test]
+#[brain_testutil::test]
 fn an_impossible_request_is_refused_up_front() {
     assert!(window_plan(24, 4, 4, CONTEXT_LATENT_FRAMES, LONGFORM_MAX_TOKENS).is_err(), "24 frames is not 1 + 8k");
     assert!(window_plan(0, 4, 4, CONTEXT_LATENT_FRAMES, LONGFORM_MAX_TOKENS).is_err(), "0 frames is not a clip");
@@ -146,7 +146,7 @@ fn an_impossible_request_is_refused_up_front() {
 /// What crosses a seam is a SLICE of the previous window's own final latent -
 /// the last `k` latent frames, channel-major, bit for bit. Nothing is
 /// decoded, re-encoded, interpolated or rescaled on the way.
-#[test]
+#[brain_testutil::test]
 fn the_carried_tail_is_the_previous_windows_own_last_latent_frames() {
     let (c, lat_t, lh, lw, k) = (3usize, 5usize, 2usize, 2usize, 2usize);
     // A latent whose every value is distinguishable, so a transposed or
@@ -175,7 +175,7 @@ fn the_carried_tail_is_the_previous_windows_own_last_latent_frames() {
 /// forced into the new one. The frames still have to reassemble to the
 /// requested clip with no duplicate and no gap, across scene boundaries as
 /// well as window ones.
-#[test]
+#[brain_testutil::test]
 fn a_multi_scene_plan_resets_the_carried_context_at_every_scene_boundary() {
     let (lh, lw) = (22usize, 40usize); // 1280x704
     let scenes = [
@@ -208,7 +208,7 @@ fn a_multi_scene_plan_resets_the_carried_context_at_every_scene_boundary() {
 /// A scene arrives from a shell as `<frames>:<prompt>`, so the parse has to
 /// take the frame count off the FRONT and keep every remaining colon - a
 /// prompt with a colon in it is ordinary English, not a syntax error.
-#[test]
+#[brain_testutil::test]
 fn a_scene_spec_is_a_frame_count_a_colon_and_the_whole_rest_of_the_prompt() {
     let s = Scene::parse("121:a dog runs, then: the camera pans to the sky").expect("a well-formed scene parses");
     assert_eq!(s.frames, 121);
@@ -223,7 +223,7 @@ fn a_scene_spec_is_a_frame_count_a_colon_and_the_whole_rest_of_the_prompt() {
 /// A scene that cannot be planned is refused before any weight is read, and
 /// the message says WHICH scene - a caller who wrote five scenes needs to know
 /// which one to fix, not that "a" scene is impossible.
-#[test]
+#[brain_testutil::test]
 fn an_impossible_scene_is_refused_and_named() {
     assert!(scene_plan(&[], 22, 40, CONTEXT_LATENT_FRAMES, LONGFORM_MAX_TOKENS).is_err(), "no scenes is not a clip");
     let scenes = [Scene { frames: 113, prompt: "fine".into() }, Scene { frames: 24, prompt: "not 1 + 8k".into() }];
@@ -260,7 +260,7 @@ mod real_weights {
     /// denoise and the reassembly compose - and not a quality one. CPU
     /// device deliberately: what this gates is device-independent, and the
     /// box's cards are not this test's to reserve.
-    #[test]
+    #[brain_testutil::test]
     fn a_multi_window_request_comes_back_as_one_clip_of_the_requested_length() {
         let Some(vae) = weights_path("vae/ltx-2.5-video-vae-conv-bf16.safetensors") else {
             return brain_testutil::skip("put the real VAE in the model store");
@@ -302,7 +302,7 @@ mod real_weights {
     /// rolling context still happening either side of the reset. Real conv
     /// VAE, tiny random-weight DiT, CPU - a wiring claim, not a quality one,
     /// same as its sibling above.
-    #[test]
+    #[brain_testutil::test]
     fn a_two_scene_request_is_one_clip_whose_second_scene_owes_nothing_to_its_first() {
         let Some(vae) = weights_path("vae/ltx-2.5-video-vae-conv-bf16.safetensors") else {
             return brain_testutil::skip("put the real VAE in the model store");
@@ -350,7 +350,7 @@ mod real_weights {
     /// and got a clip that ignored it would have no way to tell. So it is an
     /// error - raised before any weight is read, which is why this costs no
     /// generation despite living beside the ones that do.
-    #[test]
+    #[brain_testutil::test]
     fn an_anchor_a_multi_window_plan_cannot_honour_is_refused_rather_than_ignored() {
         let Some(vae) = weights_path("vae/ltx-2.5-video-vae-conv-bf16.safetensors") else {
             return brain_testutil::skip("put the real VAE in the model store");
@@ -384,7 +384,7 @@ mod real_weights {
     /// keyframe at pixel 36 names an instant inside the SECOND window's
     /// emitted span - the exact request the inline options refused, because
     /// window 0's own span cannot hold it.
-    #[test]
+    #[brain_testutil::test]
     fn a_multi_window_run_with_three_keyframes_honours_all_three() {
         let Some(vae) = weights_path("vae/ltx-2.5-video-vae-conv-bf16.safetensors") else {
             return brain_testutil::skip("put the real VAE in the model store");
@@ -431,7 +431,7 @@ mod real_weights {
     /// long request really does plan several windows against it - a guard
     /// against a future ceiling change silently turning long-form generation
     /// back into a single oversized window that cannot run.
-    #[test]
+    #[brain_testutil::test]
     fn a_twenty_second_request_at_720p_plans_several_windows_at_the_default_context() {
         let plan = window_plan(481, 22, 40, CONTEXT_LATENT_FRAMES, ltxv::longform::LONGFORM_MAX_TOKENS).expect("plans");
         assert!(plan.len() >= 4, "20 seconds at 1280x704 should be several windows, got {}", plan.len());
@@ -532,7 +532,7 @@ mod seam_real {
         GenOpts { frames, width: WIDTH, height: HEIGHT, fps: FPS, seed: SEED, guidance: ltxv::guidance::Guidance::cfg(1.0), dit_config: "ltx25_22b".into(), ..GenOpts::default() } // seed: the seam metrics were measured on the real 22B checkpoint at this seed (ignored, needs weights; not run)
     }
 
-    #[test]
+    #[brain_testutil::test]
     #[ignore = "four real 22B generations, ~25 minutes on a Tesla P40"]
     fn a_rolling_latent_context_holds_the_motion_better_than_chaining_on_a_re_encoded_frame() {
         let Some(paths) = real_paths() else {

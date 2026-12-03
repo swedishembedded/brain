@@ -14,7 +14,7 @@
 
 use ltxv::av_modelgrad::{grad_views, grads, init_model, make_av_flow_batch, params_mut, AvCfg};
 
-#[test]
+#[brain_testutil::test]
 fn the_whole_av_model_overfits_one_batch() {
     let cfg = AvCfg::tiny();
     let mut w = init_model::<f64>(&cfg, 0xF17_0BEE);

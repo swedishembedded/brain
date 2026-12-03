@@ -106,7 +106,7 @@ fn setup(fixture: &str) -> Option<(&'static (Tensors, VocoderWeights), Fixture)>
     Some((w, fx))
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_bwe_stages_match_reference() {
     let Some(((_, voc), fx)) = setup("bwe.safetensors") else { return };
     let base = fx.get("base_wave");
@@ -143,7 +143,7 @@ fn ltxv_bwe_stages_match_reference() {
     tab.assert_clean();
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_vocoder_with_bwe_matches_reference() {
     let Some(((_, voc), fx)) = setup("bwe.safetensors") else { return };
     let shape = fx.shape("mel_in").to_vec();
@@ -156,7 +156,7 @@ fn ltxv_vocoder_with_bwe_matches_reference() {
     tab.assert_clean();
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_audio_decode_chain_is_48k_and_matches_reference() {
     let Some(((vae_w, voc), fx)) = setup("chain.safetensors") else { return };
     let lshape = fx.shape("latent").to_vec();
@@ -185,7 +185,7 @@ fn ltxv_audio_decode_chain_is_48k_and_matches_reference() {
     tab.assert_clean();
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_bwe_import_covers_the_shipped_checkpoint() {
     let Some((_, voc)) = weights() else {
         brain_testutil::skip("no ltx-2.5-audio-vae-bf16.safetensors in the model store (Lightricks/LTX-2.5)");

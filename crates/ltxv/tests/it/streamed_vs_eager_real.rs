@@ -80,7 +80,7 @@ fn load_all_weights(mg: &MmapGguf, cfg: &LtxDitConfig) -> Tensors {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn streamed_forward_matches_eager_forward_on_real_weights_with_connector_on() {
     let Some(gguf_path) = real_dit_gguf_path() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));

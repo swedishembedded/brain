@@ -146,7 +146,7 @@ fn batch_for(inp: &TestInputs, v_target: Option<Vec<f32>>, a_target: Option<Vec<
 
 /// The single-shard degenerate case, [`LtxDit`]'s own `single_shard_matches_
 /// the_non_sharded_reference` test's AV counterpart.
-#[test]
+#[brain_testutil::test]
 fn single_shard_matches_the_non_sharded_reference_av() {
     let cfg = LtxAvDitConfig::tiny_gated();
     let weights = random_av_tiny_weights(&cfg, 7);
@@ -188,7 +188,7 @@ fn single_shard_matches_the_non_sharded_reference_av() {
 /// ([`LtxAvDit::write_in_res`]/`read_out_res`'s doc), run sequentially on
 /// a single device. [`LtxDit`]'s own `two_stage_boundary_handoff_
 /// matches_the_non_sharded_reference` test's AV counterpart.
-#[test]
+#[brain_testutil::test]
 fn two_stage_boundary_handoff_matches_the_non_sharded_reference_av() {
     let cfg = LtxAvDitConfig::tiny_gated();
     assert_eq!(cfg.video.num_layers, 2, "this test assumes the tiny_gated config's 2 layers split 1/1 across 2 stages");
@@ -236,7 +236,7 @@ fn two_stage_boundary_handoff_matches_the_non_sharded_reference_av() {
 /// `run_stage_forward`'s combined-MSE-against-target path, both streams -
 /// [`LtxDit`]'s own `head_stage_loss_is_a_real_mse_against_the_target` test's
 /// AV counterpart.
-#[test]
+#[brain_testutil::test]
 fn head_stage_loss_is_a_real_combined_mse_against_both_targets() {
     let cfg = LtxAvDitConfig::tiny_gated();
     let weights = random_av_tiny_weights(&cfg, 23);

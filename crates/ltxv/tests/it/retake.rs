@@ -23,7 +23,7 @@ fn diff(a: &[u8], b: &[u8]) -> f64 {
     a.iter().zip(b).map(|(&x, &y)| (x as f64 - y as f64).abs()).sum::<f64>() / a.len() as f64
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_retake_regenerates_its_window_and_holds_the_rest() {
     let Some(vae) = vae_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-conv-bf16.safetensors in the model store (Lightricks/LTX-2.5)");

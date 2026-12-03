@@ -95,7 +95,7 @@ fn run_as_child() {
     println!("{MARKER}{}", joined.join(","));
 }
 
-#[test]
+#[brain_testutil::test]
 fn av_lora_reload_survives_a_fresh_process() {
     if std::env::var(CHILD_ENV).is_ok() {
         run_as_child();

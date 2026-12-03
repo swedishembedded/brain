@@ -55,3 +55,5 @@ mod shard_parity;
 mod streamed_vs_eager_real;
 mod upsampler_parity;
 mod upscale;
+
+brain_testutil::main!();

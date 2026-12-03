@@ -79,7 +79,7 @@ fn synthetic_inputs(cfg: &LtxDitConfig, t: usize, context_len: usize) -> Inputs 
 
 // ------------------------------------------------------- 1. predicate pin
 
-#[test]
+#[brain_testutil::test]
 fn never_quantize_predicate_matches_the_real_tensor_manifest() {
     let cfg = LtxDitConfig::tiny();
     let manifest = dit_tensor_manifest(&cfg);
@@ -140,7 +140,7 @@ fn never_quantize_predicate_matches_the_real_tensor_manifest() {
 
 // --------------------------------------------------- 2. per-tensor round trip
 
-#[test]
+#[brain_testutil::test]
 fn quantize_then_dequantize_preserves_every_eligible_tensor() {
     let cfg = LtxDitConfig::tiny();
     let w = random_tiny_weights(&cfg, 0xD17_1234);
@@ -172,7 +172,7 @@ fn quantize_then_dequantize_preserves_every_eligible_tensor() {
 
 // ------------------------------------------------ 3. the test that matters
 
-#[test]
+#[brain_testutil::test]
 fn dit_forward_stays_close_after_int8_storage_round_trip() {
     let cfg = LtxDitConfig::tiny();
     let w = random_tiny_weights(&cfg, 0xD17_5678);

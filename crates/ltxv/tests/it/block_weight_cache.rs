@@ -62,7 +62,7 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 /// `model::int8::quantize_weight`/`quantize_weight_q4` are pure functions of
 /// the checkpoint's own weight bytes, so this is not a tolerance the cache
 /// happens to meet, it is what "the cache changes no math" means concretely.
-#[test]
+#[brain_testutil::test]
 fn cached_forward_is_bit_identical_to_an_uncached_one() {
     let cfg = LtxDitConfig { num_layers: 3, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x000C_ACE1);
@@ -101,7 +101,7 @@ fn cached_forward_is_bit_identical_to_an_uncached_one() {
 /// `context` - the block WEIGHTS a cache slot holds have nothing to do with
 /// which branch is calling. Guards against a cache design that accidentally
 /// only works because the two calls happened to pass identical arguments.
-#[test]
+#[brain_testutil::test]
 fn cache_hit_is_correct_across_different_contexts_sharing_one_cache() {
     let cfg = LtxDitConfig { num_layers: 2, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x000C_ACE2);
@@ -142,7 +142,7 @@ fn cache_hit_is_correct_across_different_contexts_sharing_one_cache() {
 /// really-quantized block at both tiers and both gate settings, so a change
 /// to what `quantize_host` stores cannot silently make every residency
 /// estimate wrong.
-#[test]
+#[brain_testutil::test]
 fn cached_block_bytes_matches_a_real_measured_block() {
     for (label, base) in [("tiny", LtxDitConfig::tiny()), ("tiny_gated", tiny_gated_quantizable())] {
         for tier in [QTier::Int8, QTier::Int4] {
@@ -206,7 +206,7 @@ fn identity_file(tag: &str, bytes: &[u8]) -> String {
 /// `generate()` call, so B re-read and re-quantized every block from scratch.
 /// The two assertions that make this non-vacuous are the hit COUNTERS: B must
 /// record `num_layers` hits and ZERO block misses, from its very first layer.
-#[test]
+#[brain_testutil::test]
 fn a_second_generation_reuses_the_first_generations_entries_bit_identically() {
     let cfg = LtxDitConfig { num_layers: 3, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x000C_ACE5);
@@ -251,7 +251,7 @@ fn a_second_generation_reuses_the_first_generations_entries_bit_identically() {
 /// entries are dropped by the shared cost-aware policy and a later access
 /// RE-POPULATES correctly - it does not return a stale entry and does not
 /// silently change a number. An eviction here can only ever cost time.
-#[test]
+#[brain_testutil::test]
 fn eviction_under_a_tight_ram_ceiling_repopulates_correctly() {
     let cfg = LtxDitConfig { num_layers: 4, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x000C_ACE6);
@@ -303,7 +303,7 @@ fn eviction_under_a_tight_ram_ceiling_repopulates_correctly() {
 /// two independent cache-free forwards. The connector reads only `context`,
 /// `context_valid` and `context_len` - all fixed for a generation - so reusing
 /// its output is skipping repeated work, not approximating it.
-#[test]
+#[brain_testutil::test]
 fn cached_connector_routing_is_bit_identical_to_recomputing_it() {
     let cfg = LtxDitConfig { num_layers: 2, ..tiny_gated_quantizable() };
     assert!(cfg.use_embeddings_connector, "test setup: this config must actually route through the connector");
@@ -334,7 +334,7 @@ fn cached_connector_routing_is_bit_identical_to_recomputing_it() {
 /// keyed on anything coarser (a step index, "the connector output", a
 /// truncated hash) branch B would silently receive branch A's conditioning and
 /// the two outputs would collapse onto each other.
-#[test]
+#[brain_testutil::test]
 fn two_contexts_sharing_one_cache_each_get_their_own_connector_routing() {
     let cfg = LtxDitConfig { num_layers: 2, ..tiny_gated_quantizable() };
     let w = random_tiny_weights(&cfg, 0x000C_ACE4);
@@ -402,7 +402,7 @@ fn gguf_path() -> Option<String> {
 /// on the real production path: the real Q8_0 GGUF, `LtxDitConfig::ltx25_22b()`
 /// reduced to a few layers, small token/context counts (this task's own
 /// "start small" constraint - this is a correctness gate, not a timing run).
-#[test]
+#[brain_testutil::test]
 fn real_checkpoint_cached_forward_is_bit_identical_to_an_uncached_one() {
     let Some(path) = gguf_path() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));

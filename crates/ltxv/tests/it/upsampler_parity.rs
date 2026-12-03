@@ -168,18 +168,18 @@ fn run(label: &str, cfg: &LatentUpsamplerConfig, weights_path: Option<String>) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_upsampler_spatial_matches_reference() {
     run("spatial", &LatentUpsamplerConfig::spatial_x2(), spatial_weights_path());
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_upsampler_temporal_matches_reference() {
     run("temporal", &LatentUpsamplerConfig::temporal_x2(), temporal_weights_path());
 }
 
 /// The importer against BOTH real shipped files, both directions.
-#[test]
+#[brain_testutil::test]
 fn ltxv_upsampler_import_covers_both_shipped_checkpoints() {
     for (cfg, wp, axis) in [
         (LatentUpsamplerConfig::spatial_x2(), spatial_weights_path(), "spatial"),
@@ -218,7 +218,7 @@ fn ltxv_upsampler_import_covers_both_shipped_checkpoints() {
 /// the second half being what stops the gate passing if `upsample_video`
 /// ever quietly became `upsample` again. Compared on BIT PATTERNS, not `==`
 /// on `f32`.
-#[test]
+#[brain_testutil::test]
 fn the_upscaler_is_un_normalized_around_exactly_as_the_reference_does_it() {
     let (Some(up_path), Some(vae_path)) = (spatial_weights_path(), vae_weights_path()) else {
         return brain_testutil::skip("put the real VAE and spatial upscaler in the model store");

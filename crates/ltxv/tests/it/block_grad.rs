@@ -173,7 +173,7 @@ impl Row {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn block_analytic_grads_match_finite_differences() {
     let f = fixture(0xB10C_6EAD);
     let w0 = f.w.clone();

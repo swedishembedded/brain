@@ -134,7 +134,7 @@ fn base_opts() -> GenOpts {
 /// that are nobody's bug.
 const MIN_PROMPT_DELTA: f64 = 20.0;
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "two full real 22B generations"]
 fn two_unrelated_prompts_do_not_produce_the_same_clip() {
     let Some(paths) = real_paths() else {

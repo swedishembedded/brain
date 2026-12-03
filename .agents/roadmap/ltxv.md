@@ -58,14 +58,6 @@ this port:
   not a silent omission - `brain:validate-existing-model` should re-run it the
   day this lands on hardware that can hold it.
 
-## Finish for release
-
-- [ ] The LTX int8 tier does not run on `backend-vulkan`: every attempt panics
-  with `GPU device lost while waiting for a submit to complete`
-  (`wait_for_fences`) at every shape tried, independently of residency (48
-  layers at T=3520 resident or not, two layers at 512 tokens, `cargo test -p
-  brain-ltxv --test int8_compute`). wgpu runs it.
-
 ## Needs a GPU run or hardware
 
 - Quality of `upscale`'s multi-pass continuity on the real 22B checkpoint (the

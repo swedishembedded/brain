@@ -156,7 +156,7 @@ fn write_still(dir: &std::path::Path, name: &str, frame: &[u8]) -> String {
 /// far below what a moving one produces.
 const PEAK_FLOOR: f64 = 12.0;
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "full real 22B generation, ~5 minutes"]
 fn unconditioned_text_to_video_actually_moves() {
     let Some(paths) = real_paths() else {
@@ -182,7 +182,7 @@ fn unconditioned_text_to_video_actually_moves() {
 /// once into a suspicion that conditioning suppresses motion outright. It
 /// does not - see this file's table for the one shape that legitimately
 /// stays static.
-#[test]
+#[brain_testutil::test]
 #[ignore = "two full real 22B generations, ~10 minutes"]
 fn keyframe_interpolation_generates_motion_between_two_stills() {
     let Some(paths) = real_paths() else {

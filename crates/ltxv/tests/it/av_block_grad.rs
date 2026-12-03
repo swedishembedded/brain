@@ -337,7 +337,7 @@ fn forward_loss(f: &Fixture, w: &AvBlockW<f64>, vx: &[f64], ax: &[f64], v_adaln_
     mse(&vx_out, &f.v_target, &ax_out, &f.a_target).0
 }
 
-#[test]
+#[brain_testutil::test]
 fn av_block_analytic_grads_match_finite_differences() {
     let f = fixture(0xA1_5EAD);
     let w0 = f.w.clone();

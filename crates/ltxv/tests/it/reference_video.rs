@@ -82,7 +82,7 @@ fn run(paths: &Paths, o: &GenOpts) -> Result<Vec<Vec<u8>>, String> {
 /// The reference's tokens change what the in-context stage generates, and
 /// two different references give two different clips - while the clip's own
 /// shape is untouched.
-#[test]
+#[brain_testutil::test]
 fn a_reference_video_reaches_the_in_context_stage() {
     let Some(vae) = vae_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-conv-bf16.safetensors in the model store (Lightricks/LTX-2.5)");
@@ -109,7 +109,7 @@ fn mask(frames: usize, side: u32, v: u8) -> Video {
 /// at 0 the clip is the clip generated with no reference at all, and between
 /// 0 and 1 it is neither that nor the fully attended one. A white mask is the
 /// strength alone, a black one cuts it off like strength 0.
-#[test]
+#[brain_testutil::test]
 fn the_reference_attention_strength_weights_what_the_clip_draws_from_it() {
     let Some(vae) = vae_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-conv-bf16.safetensors in the model store (Lightricks/LTX-2.5)");
@@ -139,7 +139,7 @@ fn the_reference_attention_strength_weights_what_the_clip_draws_from_it() {
 
 /// A reference is meaningless to the base checkpoint, and one shorter than
 /// the clip cannot cover it: both are refused before any denoising.
-#[test]
+#[brain_testutil::test]
 fn a_reference_without_an_adapter_or_too_short_is_refused() {
     let Some(vae) = vae_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-conv-bf16.safetensors in the model store (Lightricks/LTX-2.5)");
@@ -155,7 +155,7 @@ fn a_reference_without_an_adapter_or_too_short_is_refused() {
 
 /// The reference geometry comes from the adapter's own metadata, defaults to
 /// 1, and two adapters that disagree about it are refused.
-#[test]
+#[brain_testutil::test]
 fn reference_geometry_is_read_from_the_adapters_metadata() {
     let dir = tempdir("factors");
     let plain = adapter(&dir, "plain.safetensors", &[]);

@@ -22,7 +22,7 @@ fn diff(a: &[u8], b: &[u8]) -> f64 {
     a.iter().zip(b).map(|(&x, &y)| (x as f64 - y as f64).abs()).sum::<f64>() / a.len() as f64
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_extension_keeps_the_clip_and_appends_generated_frames() {
     let Some(vae) = vae_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-conv-bf16.safetensors in the model store (Lightricks/LTX-2.5)");
@@ -44,7 +44,7 @@ fn an_extension_keeps_the_clip_and_appends_generated_frames() {
 
 /// The same extension through the capability surface: the clip arrives as a
 /// video blob and comes back as one, the source frames first.
-#[test]
+#[brain_testutil::test]
 fn the_extend_action_takes_and_returns_a_video_blob() {
     let Some(vae) = vae_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-conv-bf16.safetensors in the model store (Lightricks/LTX-2.5)");

@@ -55,7 +55,7 @@ impl Fixture {
 
 /// One velocity of the production audio-visual forward against the
 /// reference's, on every stream.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a GPU, the real LTX-2.5 Q8_0 DiT in the model store and both goldens"]
 fn the_production_av_forward_matches_the_reference_at_full_depth() {
     let Some(paths) = ltxv::spec::default_store_paths() else {
@@ -133,7 +133,7 @@ fn the_production_av_forward_matches_the_reference_at_full_depth() {
 /// outputs after blocks 0, 11, 23, 35 and 47 compared, so a divergence is
 /// placed in depth and apart from quantization. Holds the whole Q8_0
 /// checkpoint dequantized to fp32 on the host (about 88 GB).
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs ~90 GB of host memory, the real LTX-2.5 Q8_0 DiT in the model store and both goldens; slow on the CPU"]
 fn the_eager_av_forward_matches_the_reference_block_by_block() {
     let Some(dit) = ltxv::spec::default_store_paths().and_then(|p| p.dit) else {

@@ -30,7 +30,7 @@ fn is_eligible(name: &str, shape: &[usize]) -> bool {
     shape.len() == 2 && shape[1].is_multiple_of(model::int8::GROUP) && !is_never_quantized(name)
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_22b_int8_storage_ratio_is_measured_not_assumed() {
     let cfg = LtxAvDitConfig::ltx25();
     let manifest = av_dit_tensor_manifest(&cfg);

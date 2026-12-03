@@ -74,7 +74,7 @@ fn plan_for(frames: usize, fps: usize) -> Vec<Window> {
 /// only lands where it belongs if those are the SAME number. Cross-multiplied
 /// so no float ever decides it: an error of half a token is an error of two
 /// in the integers below, not a rounding difference.
-#[test]
+#[brain_testutil::test]
 fn every_seam_shifts_both_streams_by_exactly_the_same_amount_of_time() {
     let mut seams = 0usize;
     for fps in RATES {
@@ -118,7 +118,7 @@ fn every_seam_shifts_both_streams_by_exactly_the_same_amount_of_time() {
 /// seconds ("the sound is -0.04 s away from the picture it belongs to"). A
 /// carried count can be wrong in a way that still adds up; a carried
 /// POSITION cannot.
-#[test]
+#[brain_testutil::test]
 fn a_carried_token_lands_on_the_moment_of_the_picture_it_came_from() {
     for fps in RATES {
         for frames in FRAMES {
@@ -172,7 +172,7 @@ fn a_carried_token_lands_on_the_moment_of_the_picture_it_came_from() {
 /// This is what keeps the container's two stream durations bit-identical to
 /// what they already were: the decode that follows is
 /// `(4 * total - 3) * HOP_LENGTH` samples whatever the plan was.
-#[test]
+#[brain_testutil::test]
 fn a_multi_window_clip_carries_exactly_the_tokens_a_single_window_one_would() {
     for fps in RATES {
         for frames in FRAMES {
@@ -207,7 +207,7 @@ fn a_multi_window_clip_carries_exactly_the_tokens_a_single_window_one_would() {
 /// The refusal. A plan whose seams do not land on the audio token grid is
 /// rejected with a specific message, not carried with a rounded context -
 /// which is why the aligned planner exists.
-#[test]
+#[brain_testutil::test]
 fn a_plan_whose_seams_miss_the_token_grid_is_refused_rather_than_rounded() {
     let (frames, fps) = (241usize, 24usize);
     assert_eq!(audio::window_latent_frame_quantum(fps), 3, "at 24 frames a second a video latent frame is 25/3 audio tokens, so three of them are the smallest whole number");
@@ -232,7 +232,7 @@ fn a_plan_whose_seams_miss_the_token_grid_is_refused_rather_than_rounded() {
 /// The quantum must cost a video-only request NOTHING: `align == 1` is the
 /// plan this crate already made, window for window, at every shape the
 /// existing long-form sweep covers.
-#[test]
+#[brain_testutil::test]
 fn a_silent_clips_window_plan_is_exactly_what_it_always_was() {
     for frames in FRAMES.iter().chain(&[113, 1 + 8 * 200]) {
         for (lh, lw) in [(LH, LW), (11, 20), (2, 2)] {
@@ -246,7 +246,7 @@ fn a_silent_clips_window_plan_is_exactly_what_it_always_was() {
 /// A window's carried audio prefix is the previous window's own last tokens,
 /// bit for bit - the audio counterpart of `longform::carry_tail`'s promise,
 /// and the reason nothing is re-encoded at a seam.
-#[test]
+#[brain_testutil::test]
 fn the_carried_tail_is_the_previous_windows_own_last_tokens() {
     let dim = TOKEN_DIM as usize;
     let ta = 7usize;
@@ -268,7 +268,7 @@ fn the_carried_tail_is_the_previous_windows_own_last_tokens() {
 /// exactness argument is arithmetic on real numbers, and this asserts that
 /// nothing in the floating-point realisation of it can slip through as a
 /// wrong answer rather than as a refusal.
-#[test]
+#[brain_testutil::test]
 fn no_frame_rate_produces_a_plan_that_is_wrong_rather_than_refused() {
     let (mut planned, mut refused) = (0usize, 0usize);
     for fps in 1..=120usize {
@@ -318,7 +318,7 @@ fn no_frame_rate_produces_a_plan_that_is_wrong_rather_than_refused() {
 /// This test fails the moment someone "tidies up" by constraining the last
 /// window too: it pins both that the target shape plans, and that its final
 /// window genuinely uses the freedom.
-#[test]
+#[brain_testutil::test]
 fn the_last_window_is_free_and_that_is_what_makes_a_ten_second_clip_plannable() {
     let (frames, fps, context) = (241usize, 24usize, CONTEXT_LATENT_FRAMES);
     let q = audio::window_latent_frame_quantum(fps);
@@ -346,7 +346,7 @@ fn the_last_window_is_free_and_that_is_what_makes_a_ten_second_clip_plannable() 
 /// The quantum is what its name says at every frame rate a caller can ask
 /// for: the smallest number of video latent frames worth a whole number of
 /// audio tokens, never zero, never larger than `fps`.
-#[test]
+#[brain_testutil::test]
 fn the_quantum_is_the_smallest_advance_worth_whole_tokens() {
     for fps in 1..=120usize {
         let q = audio::window_latent_frame_quantum(fps);

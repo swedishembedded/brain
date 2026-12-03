@@ -52,7 +52,7 @@ fn fixed_batch(cfg: &Cfg) -> Batch<f32> {
     make_flow_batch(cfg, &LatentGrid::line(cfg.t, 24.0), &x0, &ctx, 0.5, &noise, None)
 }
 
-#[test]
+#[brain_testutil::test]
 fn lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_ltx());
@@ -82,7 +82,7 @@ fn lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     assert!(base == base_again, "the base weights must not move during LoRA training");
 }
 
-#[test]
+#[brain_testutil::test]
 fn folding_into_the_inference_tensors_equals_applying_to_the_training_weights() {
     let cfg = Cfg::tiny();
     let ltx_cfg = tiny_ltx();
@@ -114,7 +114,7 @@ fn folding_into_the_inference_tensors_equals_applying_to_the_training_weights() 
     assert!(broken == before, "a rejected fold must leave every other tensor untouched");
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_adapter_round_trips_through_the_checkpoint_container() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_ltx());

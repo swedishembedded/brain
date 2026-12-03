@@ -53,7 +53,7 @@ fn fixed_batch(cfg: &AvCfg) -> AvBatch<f32> {
     make_av_flow_batch(cfg, &v_x0, &a_x0, &v_ctx, &a_ctx, 0.5, 0.6, &v_noise, &a_noise)
 }
 
-#[test]
+#[brain_testutil::test]
 fn av_lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     let cfg = AvCfg::tiny();
     let ts = synthetic_weights(&tiny_av());
@@ -83,7 +83,7 @@ fn av_lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     assert!(base == base_again, "the base AV weights must not move during LoRA training");
 }
 
-#[test]
+#[brain_testutil::test]
 fn folding_into_the_av_inference_tensors_equals_applying_to_the_training_weights() {
     let cfg = AvCfg::tiny();
     let av_cfg = tiny_av();
@@ -115,7 +115,7 @@ fn folding_into_the_av_inference_tensors_equals_applying_to_the_training_weights
     assert!(broken == before, "a rejected fold must leave every other tensor untouched");
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_av_adapter_round_trips_through_the_checkpoint_container() {
     let cfg = AvCfg::tiny();
     let ts = synthetic_weights(&tiny_av());

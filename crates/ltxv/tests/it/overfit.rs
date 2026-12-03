@@ -15,7 +15,7 @@
 
 use ltxv::modelgrad::{grad_views, grads, init_model, make_flow_batch, params_mut, Cfg, LatentGrid};
 
-#[test]
+#[brain_testutil::test]
 fn the_whole_model_overfits_one_batch() {
     let cfg = Cfg::tiny();
     let mut w = init_model::<f64>(&cfg, 0xF17_0BEE);

@@ -78,7 +78,7 @@ fn long_opts(base: GenOpts) -> LongOpts {
     LongOpts { max_window_tokens: 14 * (HEIGHT / 32) * (WIDTH / 32), base, ..LongOpts::default() }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "two full real 22B generations"]
 fn a_keyframe_is_reached_at_its_instant_and_passed_through_smoothly_across_windows() {
     let Some(paths) = real_paths() else {

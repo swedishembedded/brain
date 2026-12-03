@@ -83,7 +83,7 @@ fn max_abs(a: &[f32], b: &[f32]) -> f32 {
 /// block-range slicing, the embed/head branch selection, and the
 /// residual/output bookkeeping are not silently wrong, without requiring
 /// hardware this port does not have.
-#[test]
+#[brain_testutil::test]
 fn single_shard_matches_the_non_sharded_reference() {
     let cfg = LtxDitConfig::tiny();
     let weights = random_tiny_weights(&cfg, 7);
@@ -132,7 +132,7 @@ fn single_shard_matches_the_non_sharded_reference() {
 /// Composed result checked against the same non-sharded reference: this
 /// proves the boundary handoff itself, not just the whole-shard passthrough
 /// the test above checks.
-#[test]
+#[brain_testutil::test]
 fn two_stage_boundary_handoff_matches_the_non_sharded_reference() {
     let cfg = LtxDitConfig::tiny();
     assert_eq!(cfg.num_layers, 2, "this test assumes the tiny config's 2 layers split 1/1 across 2 stages");
@@ -182,7 +182,7 @@ fn two_stage_boundary_handoff_matches_the_non_sharded_reference() {
 /// (not just the `target: None` smoke path above) - a real, finite,
 /// non-negative loss for a real target, zero for a target equal to the
 /// prediction itself.
-#[test]
+#[brain_testutil::test]
 fn head_stage_loss_is_a_real_mse_against_the_target() {
     let cfg = LtxDitConfig::tiny();
     let weights = random_tiny_weights(&cfg, 23);

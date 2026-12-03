@@ -125,7 +125,7 @@ fn assert_q8_0_exact(mg: &MmapGguf, name: &str) {
     assert_eq!(got, want, "{name}: checkpoint::gguf::deq_q8_0 disagrees with an independent from-spec Q8_0 dequant (max_abs {m:.3e})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn deq_q8_0_matches_an_independent_from_spec_dequant_on_real_tensors() {
     let Some(path) = gguf_path() else {
         brain_testutil::skip(&format!("no real {REPO} distilled Q8_0 GGUF in the model store"));

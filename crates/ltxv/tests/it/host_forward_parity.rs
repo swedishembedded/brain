@@ -37,7 +37,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn host_training_forward_matches_the_gpu_dispatched_forward() {
     let fx_path = brain_testutil::testdata("golden/ltxv/dit/dit_tiny.safetensors");
     let w_path = brain_testutil::testdata("golden/ltxv/dit/dit_tiny_weights.safetensors");

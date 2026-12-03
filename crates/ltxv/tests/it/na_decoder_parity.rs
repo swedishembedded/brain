@@ -124,7 +124,7 @@ fn setup(fixture_file: &str) -> Option<(&'static Tensors, Fixture)> {
     Some((w, Fixture { t }))
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_na_context_matches_reference() {
     let Some((w, fx)) = setup("na_context.safetensors") else { return };
     let cfg = NaDecoderConfig::ltx25();
@@ -142,7 +142,7 @@ fn ltxv_na_context_matches_reference() {
     assert_eq!([t4 as usize, h4 as usize, w4 as usize, cfg.context_channels() as usize], want_ctx_shape[..]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_na_diff_matches_reference() {
     let Some((w, fx)) = setup("na_diff.safetensors") else { return };
     let cfg = NaDecoderConfig::ltx25();
@@ -160,7 +160,7 @@ fn ltxv_na_diff_matches_reference() {
 /// downloaded. The shared conv encoder and `per_channel_statistics` have to
 /// survive the NA branch too, since the pipeline encodes (image
 /// conditioning) and un-normalizes off the same map it decodes from.
-#[test]
+#[brain_testutil::test]
 fn ltxv_video_vae_loader_takes_both_real_releases() {
     let Some(na_path) = weights_path() else {
         brain_testutil::skip("no ltx-2.5-video-vae-bf16.safetensors in the model store");
@@ -196,7 +196,7 @@ fn ltxv_video_vae_loader_takes_both_real_releases() {
 /// is not a small amount of work: stage 5 alone dispatches ~284M score
 /// threads per block over 8 blocks, so this is opt-in behind the real
 /// weights like every other suite here.
-#[test]
+#[brain_testutil::test]
 fn ltxv_na_decode_composes_end_to_end_on_real_weights() {
     let Some(w) = weights() else {
         brain_testutil::skip("no ltx-2.5-video-vae-bf16.safetensors in the model store");
@@ -241,7 +241,7 @@ fn ltxv_na_decode_composes_end_to_end_on_real_weights() {
 /// process-wide cached [`weights`] for the OK case and
 /// [`NaDecoderConfig::tensor_manifest`] for the negative-case stubs, same
 /// pattern `vae_parity.rs`'s own coverage test uses.
-#[test]
+#[brain_testutil::test]
 fn ltxv_na_decoder_import_covers_the_shipped_checkpoint() {
     let Some(w) = weights() else {
         brain_testutil::skip("no ltx-2.5-video-vae-bf16.safetensors in the model store");

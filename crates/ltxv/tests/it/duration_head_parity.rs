@@ -86,7 +86,7 @@ impl Fixture {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_duration_head_matches_reference() {
     let Some(wp) = weights_path() else {
         brain_testutil::skip("no ltx-2.5-duration-head-bf16.safetensors in the model store");
@@ -119,7 +119,7 @@ fn ltxv_duration_head_matches_reference() {
 }
 
 /// The importer against the REAL shipped file, both directions.
-#[test]
+#[brain_testutil::test]
 fn ltxv_duration_head_import_covers_the_shipped_checkpoint() {
     let Some(wp) = weights_path() else {
         brain_testutil::skip("no ltx-2.5-duration-head-bf16.safetensors in the model store");
@@ -141,7 +141,7 @@ fn ltxv_duration_head_import_covers_the_shipped_checkpoint() {
 /// on the reference's own input before the next - the text encoder's
 /// features, the connectors on the reference's features, the whole
 /// encodings, then the predictions - so a divergence is placed in one stage.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs the real duration head, 22B DiT and Gemma-4 text encoder in the model store"]
 fn a_prompt_predicts_the_reference_clip_length_on_real_weights() {
     use ltxv::config::Stream;

@@ -101,7 +101,7 @@ fn setup() -> Option<(Fixture, vae::blocks::Tensors)> {
     Some((Fixture { t }, w))
 }
 
-#[test]
+#[brain_testutil::test]
 fn ltxv_dit_tiny_matches_reference() {
     let Some((fx, w)) = setup() else { return };
 
@@ -177,7 +177,7 @@ fn setup_gated() -> Option<(Fixture, vae::blocks::Tensors)> {
 ///    output, the final `out`) now also proves gated attention is wired
 ///    correctly through the whole block stack (self-, text-cross-
 ///    attention all read `w.gate`, see `crate::block::attention`'s doc).
-#[test]
+#[brain_testutil::test]
 fn ltxv_dit_tiny_gated_matches_reference() {
     let Some((fx, w)) = setup_gated() else { return };
 
@@ -333,7 +333,7 @@ mod real_weight {
             .collect()
     }
 
-    #[test]
+    #[brain_testutil::test]
     fn ltxv_real_dit_tiny_layers_matches_reference() {
         let fx_path = brain_testutil::testdata("golden/ltxv/dit/dit_real_tiny.safetensors");
         if !Path::new(&fx_path).exists() {

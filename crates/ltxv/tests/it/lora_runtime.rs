@@ -151,7 +151,7 @@ fn targets(cfg: &LtxDitConfig) -> Vec<(&'static str, usize, usize)> {
 /// the adapted int8 output tracking the adapted fp32 one as closely as the
 /// unadapted pair. One target per run, so a linear whose correction never
 /// reaches the int8 dispatch cannot hide behind another that does.
-#[test]
+#[brain_testutil::test]
 fn a_runtime_adapter_delivers_the_same_effect_on_int8_as_the_exact_fp32_fold() {
     let cfg = LtxDitConfig::tiny();
     let w = weights(&cfg, 0x10A7);
@@ -190,7 +190,7 @@ fn a_runtime_adapter_delivers_the_same_effect_on_int8_as_the_exact_fp32_fold() {
 
 /// Strength is a multiplier on the whole delta: at strength 0 the adapted
 /// model IS the base model, on both paths.
-#[test]
+#[brain_testutil::test]
 fn strength_zero_is_the_base_model() {
     let cfg = LtxDitConfig::tiny();
     let w = weights(&cfg, 0x5EED);
@@ -207,7 +207,7 @@ fn strength_zero_is_the_base_model() {
 
 /// An adapter for a tensor this model does not have is refused before any
 /// weight changes - never silently half-applied.
-#[test]
+#[brain_testutil::test]
 fn an_adapter_for_a_tensor_the_model_lacks_is_refused() {
     let cfg = LtxDitConfig::tiny();
     let dir = tempdir("refused");
@@ -221,7 +221,7 @@ fn an_adapter_for_a_tensor_the_model_lacks_is_refused() {
 /// A file brain's own trainer wrote records `alpha/rank` in its header and
 /// it applies on top of the strength; the official layout has no alpha and
 /// applies `strength * B @ A` alone.
-#[test]
+#[brain_testutil::test]
 fn a_brain_trained_adapter_applies_its_alpha_over_rank() {
     let dir = tempdir("alpha");
     let mut rng = data::rng::Lcg::new(4);
@@ -267,7 +267,7 @@ fn tempdir(tag: &str) -> std::path::PathBuf {
 /// window, and a window narrower than the model, where blocks are evicted and
 /// rebuilt across forwards - applies the adapter identically, bit for bit,
 /// across several forwards, and delivers the exact fp32 fold's effect.
-#[test]
+#[brain_testutil::test]
 fn every_residency_shape_applies_the_adapter_and_agrees_bit_for_bit() {
     use ltxv::block::GenerationCache;
     use ltxv::devres::DitSession;
@@ -317,7 +317,7 @@ fn every_residency_shape_applies_the_adapter_and_agrees_bit_for_bit() {
 /// a forward reads them only when it routes a new context. An adapter that
 /// corrects a connector linear must still reach that read: the streamed
 /// path delivers the exact fp32 fold's effect.
-#[test]
+#[brain_testutil::test]
 fn a_connector_correction_reaches_the_connector_read_on_demand() {
     use ltxv::block::GenerationCache;
     use ltxv::devres::DitSession;

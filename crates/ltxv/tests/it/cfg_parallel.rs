@@ -120,7 +120,7 @@ fn run(plan: DevicePlan, paths: &Paths, label: &str) -> (Vec<Vec<u8>>, f32) {
 /// real but sub-linear wall-clock win at this shape, larger on the denoise
 /// loop alone than end to end; those figures belong in the roadmap ledger,
 /// not in an assertion here.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs the real 22B LTX-2.5 checkpoint and VAE in the model store, and two cards"]
 fn concurrent_two_card_cfg_is_bit_identical_to_sequential_one_card() {
     let Some(paths) = real_paths() else {
@@ -165,7 +165,7 @@ fn concurrent_two_card_cfg_is_bit_identical_to_sequential_one_card() {
 /// comparing a `guidance = 1.0` run (conditional only) against a
 /// `guidance = 5.0` one (both branches, folded): the fold has to change the
 /// output, or there is nothing for two cards to divide.
-#[test]
+#[brain_testutil::test]
 fn the_two_cfg_branches_produce_different_velocities() {
     let Some(store) = ltxv::spec::default_store_paths() else {
         eprintln!("SKIP: the tiny DiT path still needs the real VAE in the model store (the VAE decode is real)");

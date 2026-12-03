@@ -113,7 +113,7 @@ const CHANNELS: usize = 8;
 
 /// The two tensors `VideoConditionByMask.apply_to` replaces, against the live
 /// reference, on every case.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_clean_and_denoise_mask_match_reference() {
     let Some(fx) = Fixture::open() else { return };
     for &(name, (f, h, w), strength, _) in CASES {
@@ -135,7 +135,7 @@ fn ltxv_maskcond_clean_and_denoise_mask_match_reference() {
 /// The initial latent `GaussianNoiser` derives from that pair - the tensor the
 /// denoise loop actually starts from, and where the mask's quadratic entry at
 /// fractional values lives.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_initial_latent_matches_the_reference_noiser() {
     let Some(fx) = Fixture::open() else { return };
     for &(name, _, strength, noise_scale) in CASES {
@@ -163,7 +163,7 @@ fn ltxv_maskcond_initial_latent_matches_the_reference_noiser() {
 /// the conditioning latent. This is the whole claim that separates masked
 /// conditioning from an IC-LoRA: preserved regions are identical, not merely
 /// structurally similar.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_a_conditioned_region_is_bit_exact_not_merely_close() {
     let Some(fx) = Fixture::open() else { return };
     for &(name, _, strength, noise_scale) in CASES {
@@ -193,7 +193,7 @@ fn ltxv_maskcond_a_conditioned_region_is_bit_exact_not_merely_close() {
 // perf-number: 128 is the checkpoint's own latent-channel count, not a measured runtime ratio
 /// per token per channel - a 128x difference at the real checkpoint's latent
 /// width, on the tensor a caller is most likely to hold several copies of.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_factored_mask_rebuilds_the_dense_per_channel_form() {
     let Some(fx) = Fixture::open() else { return };
     for &(name, (f, h, w), strength, _) in CASES {
@@ -215,7 +215,7 @@ fn ltxv_maskcond_factored_mask_rebuilds_the_dense_per_channel_form() {
 /// LTX-2.5's patch size. The golden dumper asserts this against the live
 /// patchifier; this side asserts the port is entitled to rely on it, i.e. that
 /// no permutation was quietly needed.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_mask_tokens_are_the_c_order_latent_mask() {
     let Some(fx) = Fixture::open() else { return };
     for &(name, (f, h, w), _, _) in CASES {
@@ -229,7 +229,7 @@ fn ltxv_maskcond_mask_tokens_are_the_c_order_latent_mask() {
 
 /// The streaming reduction is BIT-identical to the whole-buffer one it exists
 /// to avoid allocating. Nothing is traded for holding one frame at a time.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_streaming_downsample_is_bit_identical_to_the_whole_buffer_form() {
     // `(f_pix, h_pix, w_pix, lat_f, lat_h, lat_w)`, including the causal VAE's
     // own ratios (8x temporal with a lone first frame, 32x spatial).
@@ -268,7 +268,7 @@ fn ltxv_maskcond_streaming_downsample_is_bit_identical_to_the_whole_buffer_form(
 /// that does not move, which is why this checks a mask that DOES move: a
 /// subject present for part of a latent frame's 8-frame run must land strictly
 /// between 0 and 1, and at the exact fraction of frames it was present for.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_temporal_reduction_is_a_mean_not_any_all_or_max() {
     let (fp, hp, wp) = (17usize, 32usize, 32usize);
     let (lf, lh, lw) = (3usize, 1usize, 1usize);
@@ -288,7 +288,7 @@ fn ltxv_maskcond_temporal_reduction_is_a_mean_not_any_all_or_max() {
 /// average. Asserting that is what lets the flip live at the PIXEL, where the
 /// manifest defines it, instead of being smuggled in after the reduction where
 /// a reader would not find it.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_polarity_flip_commutes_with_the_reduction() {
     let (fp, hp, wp, lf, lh, lw) = (9usize, 64usize, 64usize, 2usize, 2usize, 2usize);
     let mut rng = data::rng::Rng::new(data::rng::random_seed());
@@ -309,7 +309,7 @@ fn ltxv_maskcond_polarity_flip_commutes_with_the_reduction() {
 /// This is the gate for the failure the format exists to prevent. Reading the
 /// polarity backwards preserves the character and regenerates the whole set -
 /// visually plausible, completely wrong, and silent.
-#[test]
+#[brain_testutil::test]
 fn ltxv_maskcond_a_tracked_mask_sequence_reaches_the_reference_polarity() {
     let dir = std::env::temp_dir().join(format!("ltxv_maskseq_{}", std::process::id()));
     let (w, h, frames) = (64usize, 64usize, 9usize);

@@ -55,7 +55,7 @@ fn reassembled(plan: &[Window]) -> Vec<usize> {
 /// pass covering the whole clip - so the common case takes exactly the shape
 /// the internal two-stage path's refinement already takes, with no carried
 /// context to pay for and no seam anywhere.
-#[test]
+#[brain_testutil::test]
 fn a_clip_that_fits_is_one_pass_and_no_seam() {
     // 25 frames at 1920x1088 out: 4 latent frames x 34 x 60 = 8160 tokens,
     // the largest refinement this crate has a recorded real run at.
@@ -73,7 +73,7 @@ fn a_clip_that_fits_is_one_pass_and_no_seam() {
 /// continuation passes carry nothing is a plan for N independently re-imagined
 /// clips, which is what a 0.909-sigma refinement start produces when it is
 /// given no history.
-#[test]
+#[brain_testutil::test]
 fn a_clip_too_long_to_refine_in_one_pass_carries_real_latent_context_across_every_seam() {
     let (frames, lh, lw) = (217usize, 44usize, 80usize); // 1280x704 -> 2560x1408
     let plan = refine_plan(frames, lh, lw, CONTEXT_LATENT_FRAMES, REFINE_MAX_TOKENS).expect("a long clip plans, it does not fail");
@@ -105,7 +105,7 @@ fn a_clip_too_long_to_refine_in_one_pass_carries_real_latent_context_across_ever
 /// [`REFINE_MAX_TOKENS`]. Where it fits it is taken whole; where it does not,
 /// the plan carries the most the ceiling allows rather than refusing the clip
 /// or silently carrying nothing.
-#[test]
+#[brain_testutil::test]
 fn the_carried_context_shrinks_to_the_grid_rather_than_vanishing_or_refusing() {
     // 1280x704 out: 880 tokens per latent frame, so 13 latent frames fit and
     // the reference's own 8-frame context is affordable in full.
@@ -123,7 +123,7 @@ fn the_carried_context_shrinks_to_the_grid_rather_than_vanishing_or_refusing() {
 /// is read, and so is an output grid so tight that not even one carried frame
 /// plus one new one fits - the caller gets told, rather than getting an
 /// out-of-memory abort an hour in.
-#[test]
+#[brain_testutil::test]
 fn an_impossible_request_is_refused_up_front() {
     assert!(refine_plan(24, 4, 4, CONTEXT_LATENT_FRAMES, REFINE_MAX_TOKENS).is_err(), "24 frames is not 1 + 8k");
     assert!(refine_plan(0, 4, 4, CONTEXT_LATENT_FRAMES, REFINE_MAX_TOKENS).is_err(), "0 frames is not a clip");
@@ -188,7 +188,7 @@ mod real_weights {
     /// reassembly compose - and not a quality one. CPU device deliberately:
     /// what this gates is device-independent, and the box's cards are not this
     /// test's to reserve.
-    #[test]
+    #[brain_testutil::test]
     fn a_multi_pass_upscale_is_one_clip_that_carries_its_own_latent_context() {
         let (Some(vae), Some(ups)) = (
             weights_path("vae/ltx-2.5-video-vae-conv-bf16.safetensors"),

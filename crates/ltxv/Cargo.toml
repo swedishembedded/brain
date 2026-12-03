@@ -102,3 +102,8 @@ brain-testutil.workspace = true
 # deliberately not importing anything from `brain-checkpoint`'s own decode
 # path (see that file's module doc).
 half.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

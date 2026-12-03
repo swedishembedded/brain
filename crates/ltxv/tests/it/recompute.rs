@@ -12,7 +12,7 @@
 use ltxv::modelgrad::{backward, forward, grad_views, init_model, make_flow_batch, Cfg, LatentGrid};
 use model::saved::{check_block_recompute, BlockStep};
 
-#[test]
+#[brain_testutil::test]
 fn the_ltx_dit_trainer_recomputes_its_blocks_exactly() {
     let cfg = Cfg::tiny();
     let w = init_model::<f64>(&cfg, 0xF17_0BEE);

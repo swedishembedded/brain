@@ -17,7 +17,7 @@
 /// A short DFR clip with sound comes back at the requested length, size
 /// and rate, with frames that are neither blank nor saturated noise and a
 /// soundtrack covering the clip.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a GPU and the real LTX-2.5 checkpoint, text encoder, spatial upscaler, audio VAE and Refine-Details IC-LoRA in the model store"]
 fn a_dfr_clip_on_real_weights_comes_back_whole() {
     let Some(paths) = ltxv::spec::default_store_paths() else {
@@ -49,7 +49,7 @@ fn a_dfr_clip_on_real_weights_comes_back_whole() {
 /// One temporal round on a two-segment canvas: the round's two tiles - the
 /// second resuming on its prefix plane - come back stitched into the doubled
 /// clip at twice the frame rate, `(49 - 1) * 2 + 1` frames.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a GPU and the real LTX-2.5 checkpoint, text encoder, both latent upscalers, audio VAE and Refine-Details IC-LoRA in the model store"]
 fn a_dfr_temporal_round_on_real_weights_doubles_the_clip() {
     let Some(paths) = ltxv::spec::default_store_paths() else {
@@ -80,7 +80,7 @@ fn a_dfr_temporal_round_on_real_weights_doubles_the_clip() {
 /// = 2`): stage 1 at a quarter of 256x128, the detailing pass and the round
 /// at half, then the epilogue's two windows - the second on its prefix
 /// plane - at the full size, with the keyframes rebuilt there.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a GPU and the real LTX-2.5 checkpoint, text encoder, both latent upscalers, audio VAE and Refine-Details IC-LoRA in the model store"]
 fn a_dfr_epilogue_on_real_weights_comes_back_at_the_output_size() {
     let Some(paths) = ltxv::spec::default_store_paths() else {

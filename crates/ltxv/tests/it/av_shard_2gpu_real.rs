@@ -148,7 +148,7 @@ fn batch_for(inp: &TestInputs) -> AvDitBatch {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_real_gpus_agree_on_the_av_shardable_seam() {
     let devs = gpu_core::testgpu::cards();
     if devs.len() < 2 {

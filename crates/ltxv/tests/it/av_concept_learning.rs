@@ -234,7 +234,7 @@ fn train_and_score(seed: u64) -> (f32, f32) {
 /// output toward the concept" is tested on the mean over several draws.
 const TRAIN_SEEDS: usize = 8;
 
-#[test]
+#[brain_testutil::test]
 fn an_av_lora_trained_only_on_concept_clips_moves_generated_output_toward_the_concept() {
     // Random by default, always printed: a failure names the seeds to replay.
     let seeds: Vec<u64> = (0..TRAIN_SEEDS).map(|_| data::rng::random_seed()).collect();

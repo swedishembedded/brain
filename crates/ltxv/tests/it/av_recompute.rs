@@ -12,7 +12,7 @@
 use ltxv::av_modelgrad::{backward, forward, grad_views, init_model, loss, make_av_flow_batch, AvCfg};
 use model::saved::{check_block_recompute, BlockStep};
 
-#[test]
+#[brain_testutil::test]
 fn the_audio_video_trainer_recomputes_its_blocks_exactly() {
     let cfg = AvCfg::tiny();
     let w = init_model::<f64>(&cfg, 0xA7_0BEE);

@@ -113,7 +113,7 @@ fn run(session: &DitSession, cfg: &LtxDitConfig, src: &(dyn checkpoint::TensorSo
 /// The residency assertions are what stop this passing vacuously: with a slot
 /// per block the session must upload each block exactly ONCE across all three
 /// forwards, and serve every other visit from the card.
-#[test]
+#[brain_testutil::test]
 fn a_device_resident_forward_is_bit_identical_to_the_streaming_one() {
     let cfg = LtxDitConfig { num_layers: 4, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x00DE_1CE1);
@@ -155,7 +155,7 @@ fn a_device_resident_forward_is_bit_identical_to_the_streaming_one() {
 /// WRONG resident block would run the model with layer `j`'s weights at layer
 /// `i`, which the bit comparison catches and a "did it complete" check would
 /// not.
-#[test]
+#[brain_testutil::test]
 fn a_narrow_window_is_bit_identical_and_still_uploads_less_than_streaming() {
     let cfg = LtxDitConfig { num_layers: 6, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x00DE_1CE2);
@@ -200,7 +200,7 @@ fn a_narrow_window_is_bit_identical_and_still_uploads_less_than_streaming() {
 /// token count or an unschedulable device produces. It must be a working
 /// forward, not an error - and still bit-identical, since it IS the streaming
 /// path with the device merely held open.
-#[test]
+#[brain_testutil::test]
 fn a_zero_slot_session_falls_back_to_streaming_and_is_still_exact() {
     let cfg = LtxDitConfig { num_layers: 3, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x00DE_1CE3);
@@ -245,7 +245,7 @@ fn a_zero_slot_session_falls_back_to_streaming_and_is_still_exact() {
 /// Mutation-verified: swapping any two of `MOD_ROWS`' nine row indices,
 /// dropping the `plus_one` add, or rotating the row map by one all move this
 /// to a gross disagreement.
-#[test]
+#[brain_testutil::test]
 fn on_device_modulation_is_bit_identical_to_the_host_combine_and_slice() {
     let cfg = LtxDitConfig { num_layers: 3, ..LtxDitConfig::tiny() };
     let w = random_tiny_weights(&cfg, 0x00DE_1CE4);
@@ -289,7 +289,7 @@ fn on_device_modulation_is_bit_identical_to_the_host_combine_and_slice() {
 /// shrink as the token count grows, and must reach zero rather than a negative
 /// count on a device too small for one forward's activations - the three ways
 /// a budget formula turns into a driver-level abort.
-#[test]
+#[brain_testutil::test]
 fn the_slot_policy_never_over_promises() {
     let cfg = LtxDitConfig::ltx25_22b();
     let per_block = ltxv::block::cached_block_bytes(&cfg, QTier::Int8);
@@ -331,7 +331,7 @@ fn the_slot_policy_never_over_promises() {
 mod real_weight {
     use super::*;
 
-    #[test]
+    #[brain_testutil::test]
     #[ignore = "needs the real 22B Q8_0 GGUF in the model store and a GPU"]
     fn a_resident_real_checkpoint_forward_is_bit_identical_to_the_streaming_one() {
         let path = ltxv::spec::default_store_paths().and_then(|p| p.dit).expect("the real 22B distilled Q8_0 GGUF in the model store");
