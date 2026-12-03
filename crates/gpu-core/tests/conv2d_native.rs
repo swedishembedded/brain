@@ -360,6 +360,9 @@ fn oracle_shapes() -> Vec<Conv> {
         Conv { n: 2, cin: 8, h: 16, w: 16, cout: 64, k: 3, s: 1, pad: 1 },
         Conv { n: 1, cin: 70, h: 32, w: 16, cout: 65, k: 3, s: 1, pad: 1 },
         Conv { n: 1, cin: 6, h: 13, w: 14, cout: 64, k: 3, s: 1, pad: 1 },
+        // A text recognizer's deep layers: wide channels on a short, long map (crnn at 48 x 192).
+        Conv { n: 4, cin: 256, h: 6, w: 48, cout: 256, k: 3, s: 1, pad: 1 },
+        Conv { n: 4, cin: 128, h: 6, w: 48, cout: 256, k: 3, s: 1, pad: 1 },
     ]);
     v
 }
