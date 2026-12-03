@@ -637,20 +637,21 @@ pub fn edit<M: Editable>(model: &mut M, req: &EditRequest<'_>, on_progress: &mut
                 // Earlier groups' and kept texts' keys ask for no change, and so do the association's own context
                 // positions when pinned.
                 let held = distinct_rows(kept_keys[si].iter().chain(&pinned).copied(), *inn);
-                let kept = held.len() / inn;
-                let all_keys: Vec<f32> = keys.iter().chain(&held).copied().collect();
-                changes.extend(std::iter::repeat_n(0.0, kept * out));
                 let w = model.read_weight(name);
-                let lambda = match settings.preservation {
-                    Some(weight) => weight,
-                    None => preservations[si].lambda_for_share(&keys, settings.write_share)?,
+                // The weight is calibrated beside the held keys, which take room the edited keys would otherwise use
+                // (calibrated on the edited keys alone, a hundred associations' 29k held rows left the solve writing
+                // under a tenth of what it was asked, measured).
+                let (lambda, calibrated_share) = match settings.preservation {
+                    Some(weight) => (weight, None),
+                    None => {
+                        let (lambda, share) = preservations[si].lambda_for_share_held(&keys, &held, settings.write_share)?;
+                        (lambda, Some(share))
+                    }
                 };
-                let update = solve::solve(&w, *out, &all_keys, &changes, &preservations[si], lambda)?;
-                // The kept keys' columns of B are zero: drop them, leaving the group's own rank.
+                let mut update = solve::solve_held(&w, *out, &keys, &changes, &held, &preservations[si], lambda)?;
+                update.diagnostics.calibrated_share = calibrated_share;
                 let n = chunk.len();
-                let rank = update.rank;
-                let a_own = update.a[..n * inn].to_vec();
-                let b_own: Vec<f32> = (0..*out).flat_map(|o| update.b[o * rank..o * rank + n].iter().copied()).collect();
+                let (a_own, b_own) = (update.a, update.b);
                 let mut edited = w;
                 for o in 0..*out {
                     for r in 0..n {
