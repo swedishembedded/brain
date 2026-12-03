@@ -249,7 +249,7 @@ pub use finetune::{DEFAULT_LORA_LR, DEFAULT_LORA_RANK, LORA_WEIGHT_DECAY, Publis
 #[cfg(feature = "study")]
 mod full_finetune;
 #[cfg(feature = "study")]
-pub use full_finetune::{merge_adapter, ChatFullFineTune, ChatFullFineTuneOutcome, ChatFullFineTunePlan, MergedCheckpoint, ShardingPlan, FINE_TUNE_EXIT_ENTROPY};
+pub use full_finetune::{merge_adapter, merge_adapter_from, ChatFullFineTune, ChatFullFineTuneOutcome, ChatFullFineTunePlan, MergedCheckpoint, ShardingPlan, FINE_TUNE_EXIT_ENTROPY};
 #[cfg(feature = "study")]
 pub mod from_scratch;
 #[cfg(feature = "study")]

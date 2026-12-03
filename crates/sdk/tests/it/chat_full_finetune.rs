@@ -266,3 +266,12 @@ fn a_dataset_check_stops_at_the_next_record() {
     };
     certify("check_dataset", &Invocation::new, &run, Bound::ONE_STEP);
 }
+
+/// A model reference folds from the models directory it is resolved in, not only the default store.
+#[brain_testutil::test]
+fn a_fold_resolves_its_base_in_the_models_directory_given() {
+    let store = tempfile::tempdir().expect("a models directory");
+    let adapter = store.path().join("adapter.safetensors");
+    let err = brain::merge_adapter_from("vendor/absent", Some(store.path().to_str().unwrap()), &adapter, &store.path().join("out"), &mut || true).expect_err("nothing is stored there");
+    assert!(err.to_string().contains(&store.path().display().to_string()), "the base is looked for in the directory given: {err}");
+}

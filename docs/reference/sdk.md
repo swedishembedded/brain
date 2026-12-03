@@ -427,7 +427,9 @@ let chat = brain::ChatPipeline::from(
 `brain::ChatFullFineTune` (the `study` feature) trains every weight of a
 Qwen3 chat model on the same datasets, replay files and shares
 `ChatFineTune` takes, and `brain::merge_adapter` folds a LoRA adapter into
-the weights it targets (`W + alpha/r * B A`). Each writes a checkpoint
+the weights it targets (`W + alpha/r * B A`); `brain::merge_adapter_from`
+does the same with a model reference resolved in a given models directory.
+Each writes a checkpoint
 directory - one fp32 `model.safetensors`, `config.json` and the base's
 tokenizer files - that is a base like any other: an adapter can be trained
 on it, `brain serve` serves it, and it can be fine-tuned again.
@@ -440,7 +442,7 @@ let outcome = brain::ChatFullFineTune::from_pretrained("/models/qwen3-0.6b/model
     .lr(1e-5)
     .run()?;
 let next_base = outcome.checkpoint.unwrap(); // a base for the next fine-tune
-let merged = brain::merge_adapter("/models/qwen3-0.6b", adapter, std::path::Path::new("runs/merged"))?;
+let merged = brain::merge_adapter("/models/qwen3-0.6b", adapter, std::path::Path::new("runs/merged"), &mut || true)?;
 ```
 
 - Every weight trains in fp32; the AdamW moments and the master weights

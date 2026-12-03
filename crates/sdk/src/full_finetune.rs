@@ -1308,7 +1308,13 @@ fn export_trained(chat: &crate::chat_trainer::ChatEntry, trained: &Path, tokeniz
 /// says no the merge is [`Error::Cancelled`] and leaves nothing of its own in
 /// `out_dir`.
 pub fn merge_adapter(base: &str, adapter: &Path, out_dir: &Path, keep_going: &mut dyn FnMut() -> bool) -> Result<MergedCheckpoint> {
-    let store_root = loader::model_dir::resolve(None);
+    merge_adapter_from(base, None, adapter, out_dir, keep_going)
+}
+
+/// [`merge_adapter`] with a model reference `base` resolved in `models_dir` (`None`: the default store), as every
+/// other base a command names is.
+pub fn merge_adapter_from(base: &str, models_dir: Option<&str>, adapter: &Path, out_dir: &Path, keep_going: &mut dyn FnMut() -> bool) -> Result<MergedCheckpoint> {
+    let store_root = loader::model_dir::resolve(models_dir);
     let (weights, model_dir, _) = loader::model_dir::resolve_base(base, store_root.as_deref()).map_err(Error::ModelNotFound)?;
     // The base's own architecture folds it (`qwen3` for a checkpoint that does not say); one without an export
     // that takes an adapter refuses by name.

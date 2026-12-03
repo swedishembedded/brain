@@ -302,7 +302,7 @@ pub fn run_edit(argv: &[String]) -> ! {
             std::process::exit(2);
         };
         let dir = std::path::Path::new(out).join("checkpoint");
-        match brain::merge_adapter(&args.base, std::path::Path::new(adapter), &dir, &mut || true) {
+        match brain::merge_adapter_from(&args.base, args.models_dir.as_deref(), std::path::Path::new(adapter), &dir, &mut || true) {
             Ok(m) => {
                 println!("checkpoint: {} ({})", m.dir.display(), m.weights_digest);
                 std::process::exit(0);
@@ -343,7 +343,7 @@ pub fn run_edit(argv: &[String]) -> ! {
     println!("adapter: {} (over {})", outcome.adapter.display(), outcome.base_id);
     if args.merge {
         let dir = std::path::Path::new(args.out.as_deref().expect("an edit that ran had an out directory")).join("checkpoint");
-        match brain::merge_adapter(&args.base, &outcome.adapter, &dir, &mut || true) {
+        match brain::merge_adapter_from(&args.base, args.models_dir.as_deref(), &outcome.adapter, &dir, &mut || true) {
             Ok(m) => println!("checkpoint: {} ({})", m.dir.display(), m.weights_digest),
             Err(e) => {
                 eprintln!("brain edit: merging the adapter: {e}");
