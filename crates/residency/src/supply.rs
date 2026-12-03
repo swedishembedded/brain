@@ -60,6 +60,13 @@ pub trait ModelSupplier: Send + Sync {
     /// leaves nothing half-written (between the chunks of a download) and
     /// return an error.
     fn ensure(&self, model: &str, exec: &Executor, progress: &mut dyn FnMut(&str, u32, u32), cancel: &CancelToken) -> Result<(), String>;
+
+    /// Whether `ensure` may bring anything onto this server from outside it (a download). A supplier that only
+    /// serves what is already on disk says no, and a surface may then offer it to every caller, since it decides
+    /// nothing about what the server runs that its operator did not put there.
+    fn fetches(&self) -> bool {
+        true
+    }
 }
 
 /// The error a caller of [`Executor::ensure_model`] gets when its own token

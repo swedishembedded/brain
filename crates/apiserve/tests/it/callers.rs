@@ -174,3 +174,53 @@ async fn only_an_admin_caller_makes_the_server_fetch() {
     assert_eq!(call(&app, TRAINER, "POST", "/v1/chat/completions", chat("vendor/not-here")).await.0, StatusCode::NOT_FOUND);
     assert_eq!(fetches.load(Ordering::SeqCst), 1, "an admin's request does");
 }
+
+/// A supplier that serves only what is already on the server's disk: here, the test model, installed after the
+/// server started.
+struct InstalledSupplier(Arc<AtomicUsize>);
+
+impl residency::ModelSupplier for InstalledSupplier {
+    fn classify(&self, model: &str) -> residency::Supply {
+        if model == "brain-model" {
+            residency::Supply::Fetchable
+        } else {
+            residency::Supply::Unknown(format!("{model}: not in the model store"))
+        }
+    }
+    fn ensure(&self, _model: &str, exec: &Executor, _progress: &mut dyn FnMut(&str, u32, u32), _cancel: &capability::CancelToken) -> Result<(), String> {
+        exec.register_if_absent(Arc::new(Model(self.0.clone())));
+        Ok(())
+    }
+    fn fetches(&self) -> bool {
+        false
+    }
+}
+
+/// A model that reached the store after the server started is served to whoever may run it, on the generic run and
+/// job routes as on the chat ones: serving what is on disk decides nothing an operator did not, so it is not an
+/// administrator's alone, as fetching is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_installed_after_start_is_run_by_any_caller_and_fetching_stays_an_admins() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let start = || {
+        let mut budgets = Budgets::new();
+        budgets.set(Device::Cpu, 1 << 30, 0);
+        Executor::start(vec![], budgets, Policy::default())
+    };
+    let callers = || Arc::new(Callers::new(vec![CallerSpec { name: "app".into(), role: Role::Inference, key: APP.into(), max_in_flight: 4 }]).unwrap());
+    let installed: Arc<dyn residency::ModelSupplier> = Arc::new(InstalledSupplier(runs.clone()));
+    let app = router(AppState::new(start(), "unused", Provider::OpenAI).with_authenticator(callers()).with_supplier(Some(installed)));
+    let (status, body) = call(&app, APP, "POST", "/v1/run", run_body("describe")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    let unknown = Some(json!({"model": "vendor/not-here", "action": "describe"}));
+    assert_eq!(call(&app, APP, "POST", "/v1/run", unknown).await.0, StatusCode::NOT_FOUND);
+
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let fetching: Arc<dyn residency::ModelSupplier> = Arc::new(CountingSupplier(fetches.clone()));
+    let app = router(AppState::new(start(), "unused", Provider::OpenAI).with_authenticator(callers()).with_supplier(Some(fetching)));
+    assert_eq!(call(&app, APP, "POST", "/v1/run", run_body("describe")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&app, APP, "POST", "/v1/jobs", run_body("describe")).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(fetches.load(Ordering::SeqCst), 0, "a caller below admin never starts a fetch");
+}
+

@@ -178,10 +178,9 @@ impl AppState {
     /// `self.supplier` itself.
     pub fn supplier_for_caller(&self) -> Option<Arc<dyn ModelSupplier>> {
         let below_admin = crate::auth::Caller::of(self.caller.as_ref()).is_some_and(|c| c.role < crate::Role::Admin);
-        if below_admin {
-            return None;
-        }
-        self.supplier.clone()
+        // Fetching decides what this server downloads and runs, so it is an administrator's; serving what is already
+        // in the store is every caller's.
+        self.supplier.clone().filter(|s| !below_admin || !s.fetches())
     }
 
     /// What separates this request's caller from every other: its job scope

@@ -218,7 +218,7 @@ the report (`objective: "speech_sft"`, `base`, `seed`, `initial_loss`, `final_lo
 `held_out_loss`), `checkpoint` (`"last"`, or `"best"` when the run selected on held-out loss, with `best`: its `step`
 and `held_out_loss`), `stopped_early`, `languages` and `voices` with the codec row of each,
 `tts_model_type`, `trained_tensors`, and on several cards `parallel`: the group as `train` reports it), `checkpoint_digest` and `files`, and with `install_as` the installed id. Installed as
-`local/<name>`, the checkpoint is served (from the server's next start) as a model of its own under that id:
+`local/<name>`, the checkpoint is served as a model of its own under that id, from its first request (no restart):
 `POST /v1/audio/speech` with `"model": "local/<name>"`, `"voice": "<voice>"` and `"language": "<language>"`.
 
 ## Vision models

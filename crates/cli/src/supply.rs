@@ -134,13 +134,16 @@ fn heal_all(models_dir: &Path, supplier: &Arc<dyn ModelSupplier>, exec: &Executo
     }
 }
 
-/// Constructed by `run_cli.rs::build_auto_fetch_supplier` -- only when
-/// `brain serve --autofetch` is given -- and threaded into
+/// Constructed by `run_cli.rs::build_auto_fetch_supplier` -- fetching only
+/// when `brain serve --autofetch` is given, [`StoreSupplier::offline`]
+/// otherwise -- and threaded into
 /// every HTTP/D-Bus surface (`run_apis`). Wiring it in went through the full
 /// watertight-API security pass (AGENTS.md).
 pub struct StoreSupplier {
     store: Store,
-    hub: Box<dyn Hub>,
+    /// Where a model that is not on disk is fetched from; `None` when fetching is off ([`StoreSupplier::offline`]):
+    /// only what is already in the store is served.
+    hub: Option<Box<dyn Hub>>,
     /// Held for the whole of one fetch: models are fetched one at a time, so
     /// requests naming many repos cannot start that many downloads at once.
     fetching: Mutex<()>,
@@ -151,7 +154,22 @@ pub struct StoreSupplier {
 
 impl StoreSupplier {
     pub fn new(store: Store, hub: Box<dyn Hub>) -> StoreSupplier {
-        StoreSupplier { store, hub, fetching: Mutex::new(()), hosting: None }
+        StoreSupplier { store, hub: Some(hub), fetching: Mutex::new(()), hosting: None }
+    }
+
+    /// A supplier that fetches nothing: a model that reached the store after the server started (a training job's
+    /// `install_as`, `install_checkpoint`, a `brain pull` beside the server) is served on its first request, from
+    /// disk; anything else is unknown, with no network I/O.
+    pub fn offline(store: Store) -> StoreSupplier {
+        StoreSupplier { store, hub: None, fetching: Mutex::new(()), hosting: None }
+    }
+
+    /// Register the model `reference` names that is already on disk.
+    fn register_local(&self, model: &str, reference: &ModelRef, exec: &Executor) -> Result<(), String> {
+        let local = self.store.local(reference).ok_or_else(|| format!("{model}: not in the model store (fetching is off: pass --autofetch to fetch it)"))?;
+        let resident = serving::model_dir::resident_for_local(&local, catalog::resident_llm::QwenServeConfig::default(), catalog::resident_qwen35::Qwen35Sizing::default(), None, self.hosting.as_ref()).map_err(|e| format!("{model}: {e}"))?;
+        exec.register_if_absent(resident);
+        Ok(())
     }
 
     /// Serve each fetched model of a family `hosting` names from a supervised worker.
@@ -169,14 +187,17 @@ impl StoreSupplier {
         if r.adapter().is_some() {
             return Err(format!("{model}: an adapter is loaded by the operator and is never fetched"));
         }
-        let plan = brain_modelstore::plan(&r, &self.store, self.hub.as_ref()).map_err(|e| format!("{model}: {e}"))?;
+        let Some(hub) = self.hub.as_deref().filter(|_| self.store.local(&r).is_none()) else {
+            return self.register_local(model, &r, exec);
+        };
+        let plan = brain_modelstore::plan(&r, &self.store, hub).map_err(|e| format!("{model}: {e}"))?;
         // The last 10%-bucket logged per downloaded file, so a caller watching
         // `-v -v` sees "downloading X% ... 10% ... 20% ..." instead of either
         // silence (today's complaint: no visibility that a fetch is even
         // happening) or one line per raw progress tick (the hub's chunk size,
         // not a number an operator would choose to watch scroll by).
         let mut last_pct: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
-        let deferred = brain_modelstore::execute(&self.store, self.hub.as_ref(), &plan, &|| cancel.is_cancelled(), &mut |name, got, total| {
+        let deferred = brain_modelstore::execute(&self.store, hub, &plan, &|| cancel.is_cancelled(), &mut |name, got, total| {
             if let Some(total) = total {
                 if let Some(bucket) = next_download_pct_bucket(got, total, last_pct.get(name).copied()) {
                     residency::log::info(&format!("{model}: downloading {name} {bucket}%"));
@@ -221,29 +242,27 @@ impl StoreSupplier {
         // there (a GGUF release repo resolving to one quantization), and that
         // resolved reference is what `Store::local` finds the fetched bytes
         // under. Identical to `r` for every recipe that makes no choice.
-        let local = self.store.local(&plan.reference).ok_or_else(|| format!("{model}: fetched but not found on disk (unexpected)"))?;
-        // `QwenServeConfig::default()`, not the live server's real serving policy
-        // flags/VRAM budget: this supplier is built before `brain serve`'s own
-        // device probe runs (`run_cli::build_auto_fetch_supplier` predates
-        // `build_serving_executor`), so a model first served via on-demand
-        // auto-fetch gets the historical 24576 default rather than
-        // auto-sized context, unlike one already on disk at startup
-        // (`model_dir::discover`, which DOES receive the real config).
-        let resident = serving::model_dir::resident_for_local(&local, catalog::resident_llm::QwenServeConfig::default(), catalog::resident_qwen35::Qwen35Sizing::default(), None, self.hosting.as_ref()).map_err(|e| format!("{model}: {e}"))?;
-        exec.register_if_absent(resident);
-        Ok(())
+        if self.store.local(&plan.reference).is_none() {
+            return Err(format!("{model}: fetched but not found on disk (unexpected)"));
+        }
+        // `QwenServeConfig::default()`, not the live server's real serving policy flags/VRAM budget: this supplier is
+        // built before `brain serve`'s own device probe runs (`run_cli::build_auto_fetch_supplier` predates
+        // `build_serving_executor`), so a model first served through it gets the historical 24576 default rather
+        // than auto-sized context, unlike one already on disk at startup (`model_dir::discover`).
+        self.register_local(model, &plan.reference, exec)
     }
 }
 
 impl ModelSupplier for StoreSupplier {
-    /// Grammar + reserved-vendor gate only -- zero network/filesystem I/O
-    /// beyond what `ModelRef::parse` needs (none). A reserved vendor with
-    /// nothing already resident is `Unknown` unconditionally: this is what
-    /// keeps a discovery endpoint (`GET /models`) safe to call with an
-    /// attacker-chosen name with no risk of an outbound request.
+    /// Grammar, the store on disk and the reserved-vendor gate -- zero network
+    /// I/O, and no filesystem I/O beyond a lookup in the store of a name
+    /// `ModelRef::parse` accepted (it refuses separators and dot segments, so
+    /// a name cannot lead the lookup out of the store). A reserved vendor not
+    /// on disk is `Unknown` unconditionally: this is what keeps a discovery
+    /// endpoint (`GET /models`) safe to call with an attacker-chosen name with
+    /// no risk of an outbound request.
     fn classify(&self, model: &str) -> Supply {
         match ModelRef::parse(model) {
-            Ok(r) if r.is_reserved() => Supply::Unknown(format!("{model}: reserved vendor, not on disk")),
             // A request can name any adapter reference it likes, and an
             // adapter is something only the operator puts in front of a base
             // (`--adapter`, `--adapter-manifest`, `--watch-adapters`, or a
@@ -251,6 +270,11 @@ impl ModelSupplier for StoreSupplier {
             // unknown model, and fetching anything for it would let a request
             // choose what this server downloads and runs.
             Ok(r) if r.adapter().is_some() => Supply::Unknown(format!("{model}: an adapter is not fetched on request")),
+            // Already in the store (a local stat, no network), whatever its vendor: a model a training job installed
+            // as `local/<name>` after the server started is served on its first request.
+            Ok(r) if self.store.local(&r).is_some() => Supply::Fetchable,
+            Ok(r) if r.is_reserved() => Supply::Unknown(format!("{model}: reserved vendor, not on disk")),
+            Ok(_) if self.hub.is_none() => Supply::Unknown(format!("{model}: not in the model store (fetching is off: pass --autofetch to fetch it)")),
             Ok(_) => Supply::Fetchable,
             Err(e) => Supply::Unknown(format!("{model}: {e}")),
         }
@@ -260,6 +284,10 @@ impl ModelSupplier for StoreSupplier {
     /// shares the call between every request waiting on it. Fetches still run
     /// one at a time across models; a fetch cancelled while it waits its turn
     /// stops as soon as it gets it, before any network I/O.
+    fn fetches(&self) -> bool {
+        self.hub.is_some()
+    }
+
     fn ensure(&self, model: &str, exec: &Executor, progress: &mut dyn FnMut(&str, u32, u32), cancel: &capability::CancelToken) -> Result<(), String> {
         let _one_at_a_time = self.fetching.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if cancel.is_cancelled() {
@@ -508,6 +536,32 @@ pub(crate) mod tests {
         let mut progressed = false;
         supplier.ensure("Qwen/Qwen3-0.6B-Q8_0", &e, &mut |_, _, _| progressed = true, &capability::CancelToken::default()).unwrap();
         assert!(progressed);
+        let names: Vec<String> = e.manifests().iter().map(|m| m.model.clone()).collect();
+        assert_eq!(names, vec!["toy-qwen-gguf".to_string()]);
+    }
+
+    /// With fetching off, a model that reaches the store after the server started (a training job's install, a
+    /// `brain pull` beside it) is served on its first request, from disk alone; one that is not there is unknown,
+    /// and nothing is fetched for it.
+    #[test]
+    fn an_offline_supplier_serves_a_model_that_reached_the_store_after_start_and_fetches_nothing() {
+        let dir = store("supply-test-offline").root().to_path_buf();
+        let offline = StoreSupplier::offline(Store::new(dir.clone()));
+        assert!(matches!(offline.classify("Qwen/Qwen3-0.6B-Q8_0"), Supply::Unknown(_)), "not on disk yet");
+        let e = exec();
+        let refused = offline.ensure("Qwen/Qwen3-0.6B-Q8_0", &e, &mut |_, _, _| {}, &capability::CancelToken::default()).unwrap_err();
+        assert!(refused.contains("not in the model store"), "{refused}");
+
+        // Another writer puts it in the store.
+        let mut hub = FakeHub::new();
+        hub.add_file("Qwen", "Qwen3-0.6B-GGUF", "main", "Qwen3-0.6B-Q8_0.gguf", tiny_qwen3_gguf());
+        StoreSupplier::new(Store::new(dir.clone()), Box::new(hub)).ensure("Qwen/Qwen3-0.6B-Q8_0", &exec(), &mut |_, _, _| {}, &capability::CancelToken::default()).unwrap();
+
+        assert!(matches!(offline.classify("Qwen/Qwen3-0.6B-Q8_0"), Supply::Fetchable), "on disk now");
+        assert!(matches!(offline.classify("Qwen/Qwen3-8B"), Supply::Unknown(_)), "never fetched: not on disk");
+        let mut progressed = false;
+        offline.ensure("Qwen/Qwen3-0.6B-Q8_0", &e, &mut |_, _, _| progressed = true, &capability::CancelToken::default()).unwrap();
+        assert!(!progressed, "nothing was downloaded");
         let names: Vec<String> = e.manifests().iter().map(|m| m.model.clone()).collect();
         assert_eq!(names, vec!["toy-qwen-gguf".to_string()]);
     }

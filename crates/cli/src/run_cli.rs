@@ -1735,11 +1735,12 @@ const DBUS_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5)
 /// reservation because one connection or request will not finish.
 const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Build the transparent auto-fetch supplier for a live `brain serve`, but
-/// only when fetching is enabled (`--autofetch`). Default is OFF -- a request for a model that is not pulled returns an
-/// error to that caller, with zero network I/O; nothing downloads from a
-/// node the operator did not opt in. `None` also when no models directory
-/// can be resolved at all (no `$HOME`), same as before this existed.
+/// Build the supplier a live `brain serve` asks for a model it does not serve yet. With fetching enabled
+/// (`--autofetch`) it fetches what is not pulled; by default it is the offline supplier: a model that reached the
+/// store after the server started (a training job's `install_as` or `install_checkpoint`) is served on its first
+/// request, and a request for one that is not pulled returns an error to that caller, with zero network I/O, so
+/// nothing downloads from a node the operator did not opt in. `None` when no models directory can be resolved at all
+/// (no `$HOME`).
 ///
 /// Every HTTP/D-Bus surface in this process shares ONE supplier instance (not
 /// one per surface): `StoreSupplier`'s in-flight map is what makes concurrent
@@ -1749,14 +1750,14 @@ const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// A fetched model of a family `hosting` names (`--worker-hosted`) is served
 /// from a worker, as one already on disk at startup is.
 fn build_auto_fetch_supplier(models_dir: Option<&Path>, autofetch: bool, hosting: Option<residency::supervised::WorkerHosting>) -> Option<Arc<dyn residency::ModelSupplier>> {
-    if !autofetch {
-        eprintln!("brain serve: auto-fetch off -- a request for a model that is not pulled errors (pass --autofetch to enable on-demand fetching)");
-        return None;
-    }
     // The SAME models directory `build_serving_executor`'s startup scan
     // reads, so a freshly auto-fetched model lands exactly where a restart's
     // scan would find it again.
     let store = brain_modelstore::Store::new(models_dir?.to_path_buf());
+    if !autofetch {
+        eprintln!("brain serve: auto-fetch off -- a model installed in the store is served on its first request, and one that is not pulled errors (pass --autofetch to enable on-demand fetching)");
+        return Some(Arc::new(crate::supply::StoreSupplier::offline(store).with_worker_hosting(hosting)));
+    }
     let hub: Box<dyn brain_modelstore::Hub> = Box::new(brain_modelstore::HfHub::new());
     Some(Arc::new(crate::supply::StoreSupplier::new(store, hub).with_worker_hosting(hosting)))
 }
@@ -1816,9 +1817,8 @@ fn run_apis(a: RunApis) {
     // `--autofetch` also proactively heals what the scan above already found
     // broken (an interrupted download, a GGUF still needing its one-time
     // conversion) in the background, instead of only fixing it the next time
-    // a client happens to request that exact model. `supplier` is already
-    // `None` unless auto-fetch is enabled, so no separate check is needed here.
-    if let (Some(sup), Some(dir)) = (&supplier, &models_dir) {
+    // a client happens to request that exact model. Healing fetches, so it runs only with `--autofetch`.
+    if let (true, Some(sup), Some(dir)) = (a.autofetch, &supplier, &models_dir) {
         crate::supply::heal_missing_models_in_background(dir.clone(), sup.clone(), executor.clone());
     }
 
@@ -2144,16 +2144,17 @@ mod tests {
 
     use super::{scheduler_policy, HELP};
 
-    /// The node's fetch gateway: with the default (no opt-in) there is NO
-    /// auto-fetch supplier, so every surface answers a request for an
-    /// unpulled model with an error and zero network I/O; `--autofetch`
-    /// builds the supplier.
+    /// The node's fetch gateway: with the default (no opt-in) the supplier only serves what is already in the store,
+    /// so every surface answers a request for an unpulled model with an error and zero network I/O; `--autofetch`
+    /// lets it fetch.
     #[test]
-    fn the_auto_fetch_supplier_is_built_only_when_fetching_is_enabled() {
+    fn the_supplier_fetches_only_when_fetching_is_enabled() {
         let dir = std::env::temp_dir().join(format!("run-cli-autofetch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(super::build_auto_fetch_supplier(Some(&dir), false, None).is_none(), "fetching is opt-in");
-        assert!(super::build_auto_fetch_supplier(Some(&dir), true, None).is_some(), "--autofetch builds the supplier");
+        let offline = super::build_auto_fetch_supplier(Some(&dir), false, None).expect("a store to serve installed models from");
+        assert!(matches!(offline.classify("Qwen/Qwen3-0.6B"), residency::Supply::Unknown(_)), "fetching is opt-in");
+        let fetching = super::build_auto_fetch_supplier(Some(&dir), true, None).unwrap();
+        assert!(matches!(fetching.classify("Qwen/Qwen3-0.6B"), residency::Supply::Fetchable), "--autofetch fetches");
         std::fs::remove_dir_all(&dir).ok();
     }
 

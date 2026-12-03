@@ -661,7 +661,7 @@ directory: each file by digest in the artifact store and a manifest of them,
 `checkpoint_digest`, in the result, which a remote caller fetches from the
 store. `install_as: "<name>"` also installs it in the model store as
 `local/<name>` with the manifest above, so the server serves it as a model of
-its own (after its next scan); a name that exists is refused. See
+its own from its first request; a name that exists is refused. See
 [Training as a served job](../../guides/training/served-training.md).
 `timeline_synthesize` (same service) draws `subjects` subjects of the
 synthetic population of this page (`seed`, drawn and reported when omitted;

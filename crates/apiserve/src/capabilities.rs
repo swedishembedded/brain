@@ -247,8 +247,25 @@ async fn devices(State(state): State<AppState>) -> Json<Value> {
     Json(report)
 }
 
+/// A call naming a model this server does not serve yet: its supplier may make it servable (one a training job
+/// installed in the store after the server started), as the chat, embedding and media routes ask it. Anything else
+/// about the body is `parse_call`'s to report.
+async fn supply_named_model(state: &AppState, body: &Bytes) -> Result<(), ApiError> {
+    let Some(model) = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_owned)) else {
+        return Ok(());
+    };
+    let served = |id: &str| state.exec.manifests().iter().any(|m| m.model == id).then_some(());
+    if served(&model).is_some() {
+        return Ok(());
+    }
+    bridge::ensure_and_recheck(state, state.provider, &model, served).await
+}
+
 async fn run(State(state): State<AppState>, caller: CallerExt, body: Bytes) -> Response {
     let state = state.scoped(caller);
+    if let Err(e) = supply_named_model(&state, &body).await {
+        return e.into_response();
+    }
     let call = match parse_call(&state, &body, Default::default()) {
         Ok(call) => call.admitted,
         Err(e) => return e.into_response(),
@@ -556,6 +573,9 @@ fn parse_id(raw: &str) -> Option<Uuid> {
 
 async fn create_job(State(state): State<AppState>, caller: CallerExt, body: Bytes) -> Response {
     let state = state.scoped(caller);
+    if let Err(e) = supply_named_model(&state, &body).await {
+        return e.into_response();
+    }
     let (inbox_tx, inbox) = capability::inbox::inbox();
     let Parsed { admitted: mut call, model, action } = match parse_call(&state, &body, inbox) {
         Ok(call) => call,
