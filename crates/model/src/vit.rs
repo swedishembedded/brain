@@ -158,6 +158,28 @@ pub struct VitBlockWeights<'a> {
     pub fc2_w: &'a DeviceBuffer,
     pub fc2_b: &'a DeviceBuffer,
     pub ls2: Option<&'a DeviceBuffer>,
+    /// How each large linear is read when the four are held in storages of their own (a projector released with
+    /// some linears block-quantized and others in half precision); `None` reads them all with the tower's GEMMs.
+    pub reads: Option<BlockReads<'a>>,
+}
+
+/// How one large linear is read: the GEMMs that decode the storage its weight is held in (the register-tiled one
+/// where the device registers it, and the row-blocked one), and the group scales of a weight held as int8 codes,
+/// which the `#w=w8` GEMM variants (`kernels::template::int8_weight_variant`) read as their last binding.
+#[derive(Clone, Copy)]
+pub struct LinearRead<'a> {
+    pub reg: Option<usize>,
+    pub rows: usize,
+    pub scales: Option<&'a DeviceBuffer>,
+}
+
+/// The reads of a block's four large linears ([`VitBlockWeights::reads`]).
+#[derive(Clone, Copy)]
+pub struct BlockReads<'a> {
+    pub qkv: LinearRead<'a>,
+    pub proj: LinearRead<'a>,
+    pub fc1: LinearRead<'a>,
+    pub fc2: LinearRead<'a>,
 }
 
 /// Model-owned scratch, reused across every block invocation. Sizes (f32):
@@ -262,12 +284,20 @@ fn gemm_step(
     kdim: u32,
     n: u32,
 ) -> Step {
+    gemm_read_step(g, LinearRead { reg, rows: k.matmul_rows, scales: None }, x, w, out, m, kdim, n)
+}
+
+/// [`gemm_step`] with the GEMMs and scales `read` names for the weight's storage.
+#[allow(clippy::too_many_arguments)]
+fn gemm_read_step(g: &Gpu, read: LinearRead<'_>, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, kdim: u32, n: u32) -> Step {
     const TILE: u32 = 128;
-    match reg {
+    let mut bufs = vec![x, w, out];
+    bufs.extend(read.scales);
+    match read.reg {
         Some(i) if m >= TILE && n >= TILE => {
-            g.dispatch(i, &[x, w, out], &[m, kdim, n], gpu_core::Dispatch::Workgroups(m.div_ceil(TILE) * n.div_ceil(TILE)))
+            g.dispatch(i, &bufs, &[m, kdim, n], gpu_core::Dispatch::Workgroups(m.div_ceil(TILE) * n.div_ceil(TILE)))
         }
-        _ => g.step(k.matmul_rows, &[x, w, out], &[m, kdim, n], m.div_ceil(8) * n),
+        _ => g.step(read.rows, &bufs, &[m, kdim, n], m.div_ceil(8) * n),
     }
 }
 
@@ -277,8 +307,7 @@ fn gemm_step(
 fn linear_step(
     g: &Gpu,
     tc: Option<&LibraryGemmProvider>,
-    k: &VitKernelIds,
-    reg: Option<usize>,
+    read: LinearRead<'_>,
     steps: &mut Vec<Step>,
     x: &DeviceBuffer,
     w: &DeviceBuffer,
@@ -291,7 +320,7 @@ fn linear_step(
             return;
         }
     }
-    steps.push(gemm_step(g, k, reg, x, w, out, m, kdim, n));
+    steps.push(gemm_read_step(g, read, x, w, out, m, kdim, n));
 }
 
 /// One large linear outside a block (a patch embedding), `out = x . W^T` for `x [m, kdim]` and `W [n, kdim]`, on the
@@ -599,6 +628,10 @@ pub fn vit_block_fwd_reg(
     steps: &mut Vec<Step>,
 ) {
     let c = sh.dim;
+    // A tensor-core product reads the fp32 weight: only a tower read entirely with its own GEMMs offers one.
+    let tc = tc.filter(|_| w.reads.is_none());
+    let base = LinearRead { reg, rows: k.matmul_rows, scales: None };
+    let r = w.reads.unwrap_or(BlockReads { qkv: base, proj: base, fc1: base, fc2: base });
     // The coalesced workgroup-per-row LayerNorm where the model registered
     // it (2.3-9.1x on a P40); reference otherwise. See `block::LayerNormIds`.
     let ln = crate::block::LayerNormIds::resolve_fwd(g, k.layernorm);
@@ -607,7 +640,7 @@ pub fn vit_block_fwd_reg(
 
     // ---- attention half ----
     steps.push(crate::block::layernorm_fwd(g, &ln, x, w.norm1_w, w.norm1_b, &scr.ln, c, rows, sh.eps));
-    linear_step(g, tc, k, reg, steps, &scr.ln, w.qkv_w, &scr.qkv, (rows, c, stride));
+    linear_step(g, tc, r.qkv, steps, &scr.ln, w.qkv_w, &scr.qkv, (rows, c, stride));
     steps.push(g.step(k.bias_add, &[&scr.qkv, w.qkv_b], &[rows, stride], rows * stride));
     if let Some(qk) = &w.qk_norm {
         steps.push(g.step(k.ln_head, &[&scr.qkv, qk.q_w, qk.q_b], &[rows, sh.heads, hd, stride, 0, f(sh.eps)], rows * sh.heads));
@@ -626,7 +659,7 @@ pub fn vit_block_fwd_reg(
         Some(f) => crate::block::flash_bidir_fwd(g, f, sh.heads, hd, c, &scr.qkv, stride, 0, c, 2 * c, &scr.ctx, spans, steps),
         None => chunked_attn_fwd(g, k, sh, &scr.qkv, &scr.ctx, &scr.scores, &scr.probs, &scr.kt, spans, chunk, steps),
     }
-    linear_step(g, tc, k, reg, steps, &scr.ctx, w.proj_w, &scr.ln, (rows, c, c));
+    linear_step(g, tc, r.proj, steps, &scr.ctx, w.proj_w, &scr.ln, (rows, c, c));
     steps.push(g.step(k.bias_add, &[&scr.ln, w.proj_b], &[rows, c], rows * c));
     let branch: &DeviceBuffer = if let Some(ls1) = w.ls1 {
         steps.push(g.step(k.scale_chan, &[&scr.ln, ls1, &scr.ctx], &[rows * c, c, 1], rows * c));
@@ -638,10 +671,10 @@ pub fn vit_block_fwd_reg(
 
     // ---- MLP half ----
     steps.push(crate::block::layernorm_fwd(g, &ln, &scr.res, w.norm2_w, w.norm2_b, &scr.ln, c, rows, sh.eps));
-    linear_step(g, tc, k, reg, steps, &scr.ln, w.fc1_w, &scr.h, (rows, c, sh.mlp));
+    linear_step(g, tc, r.fc1, steps, &scr.ln, w.fc1_w, &scr.h, (rows, c, sh.mlp));
     steps.push(g.step(k.bias_add, &[&scr.h, w.fc1_b], &[rows, sh.mlp], rows * sh.mlp));
     steps.push(g.step(k.mlp_act, &[&scr.h, &scr.h2], &[rows * sh.mlp], rows * sh.mlp));
-    linear_step(g, tc, k, reg, steps, &scr.h2, w.fc2_w, &scr.ln, (rows, sh.mlp, c));
+    linear_step(g, tc, r.fc2, steps, &scr.h2, w.fc2_w, &scr.ln, (rows, sh.mlp, c));
     steps.push(g.step(k.bias_add, &[&scr.ln, w.fc2_b], &[rows, c], rows * c));
     let branch: &DeviceBuffer = if let Some(ls2) = w.ls2 {
         steps.push(g.step(k.scale_chan, &[&scr.ln, ls2, &scr.ctx], &[rows * c, c, 1], rows * c));

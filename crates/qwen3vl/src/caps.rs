@@ -113,10 +113,10 @@ pub type VideoFrames = Option<(Vec<DecodedFrame>, f32)>;
 pub const MAX_VIDEO_FRAMES: u32 = 32;
 
 /// The storage tier this checkpoint's DECODER linears are built at. The
-/// vision tower is fp32, except that a projector a GGUF stores as F16 or BF16
-/// is held in that format ([`crate::gguf_import::projector_tier`]): it is a
-/// small fraction of the weights and none of the per-token bandwidth, and the
-/// stored values are exactly what it computes with.
+/// vision tower is fp32, except that each large linear of a GGUF projector is
+/// held in the format its mmproj stores it in (F16, BF16, or a Q8_0 matrix as
+/// its int8 codes; `crate::gguf_import::vision_weights`): the stored values are
+/// exactly what it computes with.
 ///
 /// There is no fixed default: a request that names no tier gets the one the
 /// checkpoint stores ([`Precision::stored`]), so a quantized GGUF is never

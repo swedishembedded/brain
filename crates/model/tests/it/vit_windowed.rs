@@ -367,6 +367,7 @@ impl Blk {
             fc2_w: &self.bufs[10],
             fc2_b: &self.bufs[11],
             ls2: None,
+            reads: None,
         }
     }
 }

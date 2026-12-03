@@ -62,7 +62,7 @@ fn serves_as_stored(weights: &str, projector: Dtype) {
     assert_eq!(held.embedding, tables, "the Q8_0 token embedding is not widened to fp32");
     assert_eq!(held.head, tables, "the Q8_0 LM head is not widened to fp32");
 
-    assert_eq!(held.projector, projector, "the projector is held in the float format its mmproj stores (a block-quantized one is widened to fp32)");
+    assert_eq!(held.projector, projector, "the projector's linears are held in the formats its mmproj stores (the narrowest reported)");
 
     let (hwc, w, h) = quadrants();
     let (text, stages, _) = qwen3vl::caps::generate_profiled(weights, capacity, precision, "What colours are in this image? Answer briefly.", &hwc, w, h, 12).expect("generate");
@@ -94,5 +94,5 @@ fn the_8b_checkpoint_with_a_q8_0_projector_is_served_as_stored() {
         brain_testutil::skip("Qwen/Qwen3-VL-8B-Instruct-abliterated-v2.Q8_0.gguf is not in the model store");
         return;
     };
-    serves_as_stored(&lm, Dtype::F32);
+    serves_as_stored(&lm, Dtype::I8);
 }

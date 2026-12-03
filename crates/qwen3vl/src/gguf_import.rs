@@ -106,7 +106,7 @@ use gpu_core::select::Dtype;
 use qwen3::QwenConfig;
 
 use crate::config::{Qwen3VlConfig, VisionConfig};
-use crate::encoder::VisionWeights;
+use crate::encoder::{Stored, StoredLinears, VisionWeights};
 
 /// llama.cpp's `general.architecture` for the Qwen3-VL language half.
 pub const GGUF_ARCHITECTURE: &str = "qwen3vl";
@@ -370,31 +370,49 @@ pub fn vision_weights(files: &GgufFiles, cfg: &Qwen3VlConfig) -> Result<VisionWe
         }
     }
     vision.insert("patch_embed.weight".into(), pe);
+    let mut stored = StoredLinears::default();
+    // The slices are interleaved, not converted: a patch embedding stored in half precision is held in it.
+    let slice_formats: Vec<Option<&str>> = (0..t_max).map(|t| mmproj.dtype(&patch_embed_slice(t))).collect();
+    if let Some(half) = slice_formats.first().copied().flatten().and_then(half_precision).filter(|_| slice_formats.windows(2).all(|p| p[0] == p[1])) {
+        stored.vision.insert("patch_embed.weight".into(), half);
+    }
     vision.insert("patch_embed.bias".into(), tensor(&mmproj, "v.patch_embd.bias")?);
     vision.insert("pos_embed".into(), tensor(&mmproj, "v.position_embd.weight")?);
     for n in 0..v.depth {
         for (gguf_leaf, brain_leaf) in VISION_BLOCK_LEAVES {
-            vision.insert(format!("blocks.{n}.{brain_leaf}"), tensor(&mmproj, &format!("v.blk.{n}.{gguf_leaf}"))?);
+            let gguf_name = format!("v.blk.{n}.{gguf_leaf}");
+            vision.insert(format!("blocks.{n}.{brain_leaf}"), tensor(&mmproj, &gguf_name)?);
+            if let Some(st) = stored_as(&mmproj, &gguf_name) {
+                stored.vision.insert(format!("blocks.{n}.{brain_leaf}"), st);
+            }
         }
     }
 
     let mut main_merger: HashMap<String, Vec<f32>> = HashMap::new();
     for (gguf_name, brain_leaf) in MERGER_LEAVES {
         main_merger.insert((*brain_leaf).to_string(), tensor(&mmproj, gguf_name)?);
+        if let Some(st) = stored_as(&mmproj, gguf_name) {
+            stored.main_merger.insert((*brain_leaf).to_string(), st);
+        }
     }
 
     // GGUF names each DeepStack merger by the ViT BLOCK it taps, HF by its
     // ordinal in the list, so the tap list is what converts between them.
     let mut deepstack: Vec<HashMap<String, Vec<f32>>> = Vec::with_capacity(v.deepstack_indexes.len());
     for block in &v.deepstack_indexes {
-        let mut m = HashMap::new();
+        let (mut m, mut st) = (HashMap::new(), HashMap::new());
         for (gguf_leaf, brain_leaf) in DEEPSTACK_LEAVES {
-            m.insert((*brain_leaf).to_string(), tensor(&mmproj, &format!("v.deepstack.{block}.{gguf_leaf}"))?);
+            let gguf_name = format!("v.deepstack.{block}.{gguf_leaf}");
+            m.insert((*brain_leaf).to_string(), tensor(&mmproj, &gguf_name)?);
+            if let Some(s) = stored_as(&mmproj, &gguf_name) {
+                st.insert((*brain_leaf).to_string(), s);
+            }
         }
         deepstack.push(m);
+        stored.deepstack.push(st);
     }
 
-    Ok(VisionWeights { vision, main_merger, deepstack })
+    Ok(VisionWeights { vision, main_merger, deepstack, stored })
 }
 
 /// The tier each decoder linear of the language half is held at when the caller asks for `dt`: fp32 for
@@ -408,24 +426,25 @@ pub fn decoder_tiers(dt: Dtype, cfg: &QwenConfig, src: &dyn checkpoint::TensorSo
     }
 }
 
-/// The tier the projector's large linears are held at: the float format the mmproj stores them in when that is F16
-/// or BF16 (packed two to a word, the very values the file holds), fp32 for any other storage. A projector released
-/// block-quantized is widened to fp32 here.
-pub fn projector_tier(files: &GgufFiles) -> Result<Dtype, String> {
-    let mmproj = MmapGguf::open(files.mmproj.to_str().ok_or("qwen3vl gguf: non-UTF8 mmproj path")?)?;
-    // The tower holds its matrices (the patch embedding, the block and merger linears) at one tier; its position
-    // table, norms and biases are fp32 whatever the file stores them as. A projector mixing formats keeps fp32.
-    let matrices: Vec<Option<&str>> = mmproj
-        .names()
-        .iter()
-        .filter(|n| n.ends_with(".weight") && n.as_str() != "v.position_embd.weight" && mmproj.shape(n).is_some_and(|s| s.len() >= 2))
-        .map(|n| mmproj.dtype(n))
-        .collect();
-    Ok(match matrices.first() {
-        Some(Some("F16")) if matrices.iter().all(|t| *t == Some("F16")) => Dtype::F16,
-        Some(Some("BF16")) if matrices.iter().all(|t| *t == Some("BF16")) => Dtype::BF16,
-        _ => Dtype::F32,
-    })
+/// A half-precision storage the tower holds a matrix in as stored.
+fn half_precision(format: &str) -> Option<Stored> {
+    match format {
+        "F16" => Some(Stored::F16),
+        "BF16" => Some(Stored::BF16),
+        _ => None,
+    }
+}
+
+/// How the mmproj stores the matrix `gguf_name`, where the tower holds it so: an F16 or BF16 matrix packed as is, a
+/// Q8_0 one as its int8 codes and block scales (a byte repack, `gguf::int8_direct`). `None` for a vector, for fp32 and
+/// for any other format, which the tower holds as fp32 values.
+fn stored_as(mmproj: &MmapGguf, gguf_name: &str) -> Option<Stored> {
+    let shape = mmproj.shape(gguf_name)?;
+    let [n, k] = *shape else { return None };
+    match mmproj.dtype(gguf_name)? {
+        "Q8_0" => gguf::int8_direct::try_i8_rect(mmproj, gguf_name, k, 0, n, 0, k).map(|(codes, scales)| Stored::Int8 { codes, scales }),
+        other => half_precision(other),
+    }
 }
 
 /// The language half as a streaming source under brain's own qwen3 parameter names: a tensor is read, and

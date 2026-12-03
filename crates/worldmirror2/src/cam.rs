@@ -205,6 +205,7 @@ pub fn record_cam_head(
                 fc2_w: cw.get(&p("mlp.fc2.weight")),
                 fc2_b: cw.get(&p("mlp.fc2.bias")),
                 ls2: Some(cw.get(&p("ls2.gamma"))),
+                reads: None,
             };
             vit_block_fwd(gpu, &k.vit, sh, &w, &b.x, su, &[(0, su)], su, &b.scr, steps);
         }

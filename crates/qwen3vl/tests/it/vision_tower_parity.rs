@@ -46,7 +46,7 @@ use std::collections::HashMap;
 use gpu_core::select::Dtype;
 use gpu_core::Gpu;
 use qwen3vl::config::VisionConfig;
-use qwen3vl::encoder::{vision_pipelines, vision_pipelines_for, PatchMerger, VisionEncoder, BLOCK_LEAVES};
+use qwen3vl::encoder::{vision_pipelines, vision_pipelines_for, PatchMerger, Stored, StoredLinears, VisionEncoder, VisionTower, VisionWeights, BLOCK_LEAVES};
 
 /// Two blocks, one DeepStack tap, hidden 128 and a 16x16 patch grid: 256 rows
 /// and 128-wide outputs, so `m >= 128 && n >= 128` holds and the register-tiled
@@ -332,4 +332,69 @@ fn a_packed_projector_computes_what_the_fp32_tower_does() {
     let want = tower_tiered(&gpu_of(vision_pipelines()), &v, &mutate(&vw, "blocks.1.fc1.weight"), 16, Dtype::F32, Dtype::F16);
     let got = tower_tiered(&gpu_of(vision_pipelines_for(Dtype::F16)), &v, &vw, 16, Dtype::F16, Dtype::F16);
     assert!(brain_testutil::parity::rel_l2(&got, &want) > REL_L2_CEIL, "the gate cannot fail, so it is not a gate");
+}
+
+/// `w` (`[n, k]`) as int8 codes with a scale per 32, and the values those codes hold.
+fn as_int8(w: &[f32], n: usize, k: usize) -> (Stored, Vec<f32>) {
+    let (codes, scales) = model::int8::quantize_weight(w, n, k);
+    let values = model::int8::dequantize_weight(&codes, &scales, n, k);
+    (Stored::Int8 { codes, scales }, values)
+}
+
+/// The tower's visual rows and its DeepStack rows, in one vector.
+fn features_of(tower: &VisionTower, v: &VisionConfig, grid: u32) -> Vec<f32> {
+    let f = tower.features(grid, grid, &pixels_for(v, grid));
+    f.visual.into_iter().chain(f.deepstack.into_iter().flatten()).collect()
+}
+
+/// A projector held as its file stores it computes what the fp32 tower computes on the values those formats hold.
+/// A released mmproj mixes formats (each block's `qkv`, `proj` and `fc1` and the mergers block-quantized, `fc2` in
+/// f16, the patch embedding fp32), so the tower holds each linear in its own storage: int8 codes with their scales
+/// where the device holds int8, f16 where it holds that, fp32 otherwise.
+#[brain_testutil::test]
+fn a_projector_held_as_stored_computes_what_the_fp32_tower_does_on_the_stored_values() {
+    let v = cfg();
+    let (c, mlp) = (v.hidden as usize, v.intermediate as usize);
+    let merged = c * (v.spatial_merge_size * v.spatial_merge_size) as usize;
+    let gpu_of = |pipes| if brain_testutil::device::device().is_gpu() { gpu_core::testgpu::dev(pipes) } else { Gpu::new_cpu(pipes) };
+
+    let mut vw = VisionWeights { vision: weights(&v, 3), main_merger: merger_weights(&v, 5, false), deepstack: vec![merger_weights(&v, 9, true)], stored: StoredLinears { deepstack: vec![HashMap::new()], ..StoredLinears::default() } };
+    for b in 0..v.depth {
+        for (leaf, n, k) in [("qkv.weight", 3 * c, c), ("proj.weight", c, c), ("fc1.weight", mlp, c)] {
+            let name = format!("blocks.{b}.{leaf}");
+            let (stored, values) = as_int8(&vw.vision[&name], n, k);
+            vw.vision.insert(name.clone(), values);
+            vw.stored.vision.insert(name, stored);
+        }
+        let fc2 = format!("blocks.{b}.fc2.weight");
+        let half = model::ops::Weight::round_trip(&vw.vision[&fc2], 1, c * mlp, Dtype::F16);
+        vw.vision.insert(fc2.clone(), half);
+        vw.stored.vision.insert(fc2, Stored::F16);
+    }
+    for (weights, stored) in [(&mut vw.main_merger, &mut vw.stored.main_merger), (&mut vw.deepstack[0], &mut vw.stored.deepstack[0])] {
+        for (leaf, n, k) in [("fc1.weight", merged, merged), ("fc2.weight", v.out_hidden_size as usize, merged)] {
+            let (st, values) = as_int8(&weights[leaf], n, k);
+            weights.insert(leaf.to_string(), values);
+            stored.insert(leaf.to_string(), st);
+        }
+    }
+
+    let fp32 = |w: &VisionWeights| VisionTower::new(gpu_of(vision_pipelines()), v.clone(), &w.vision, &w.main_merger, &w.deepstack, v.out_hidden_size);
+    let held = VisionTower::new_stored(gpu_of(vision_pipelines_for(Dtype::I8)), v.clone(), &vw, v.out_hidden_size, Dtype::F32);
+    let numeric = gpu_of(vision_pipelines()).caps().numeric;
+    let narrowest = [Dtype::I8, Dtype::F16].into_iter().find(|t| t.promote(&numeric) == *t).unwrap_or(Dtype::F32);
+    assert_eq!(held.tier(), narrowest, "the narrowest storage the device holds");
+    for grid in [16, 8] {
+        let (got, want) = (features_of(&held, &v, grid), features_of(&fp32(&vw), &v, grid));
+        assert!(got.iter().all(|x| x.is_finite()));
+        let (cos, _) = brain_testutil::parity::compare(&got, &want);
+        let rel = brain_testutil::parity::rel_l2(&got, &want);
+        println!("stored tower at {grid}x{grid}: cosine={cos:.9} rel_l2={rel:.3e}");
+        assert!(cos >= COS_FLOOR && rel <= REL_L2_CEIL, "at {grid}: cosine {cos:.9}, rel_l2 {rel:.3e}");
+    }
+    // Mutation-verified: the comparison rejects a reference whose weights are not the ones held.
+    let mut other = VisionWeights { vision: mutate(&vw.vision, "blocks.1.fc1.weight"), main_merger: vw.main_merger.clone(), deepstack: vw.deepstack.clone(), ..VisionWeights::default() };
+    other.deepstack.truncate(1);
+    let rel = brain_testutil::parity::rel_l2(&features_of(&held, &v, 16), &features_of(&fp32(&other), &v, 16));
+    assert!(rel > REL_L2_CEIL, "the gate cannot fail, so it is not a gate: rel_l2 {rel:.3e}");
 }

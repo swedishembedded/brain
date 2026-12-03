@@ -19,7 +19,7 @@ use std::collections::HashMap;
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use gpu_core::select::Dtype;
-use model::vit::{vit_block_bwd, vit_block_fwd_cached, vit_block_fwd_reg, RopeTables, VitBlockCache, VitBlockGrads, VitBlockWeights, VitBwdIds, VitBwdScratch, VitKernelIds, VitScratch, VitShape};
+use model::vit::{vit_block_bwd, vit_block_fwd_cached, vit_block_fwd_reg, BlockReads, LinearRead, RopeTables, VitBlockCache, VitBlockGrads, VitBlockWeights, VitBwdIds, VitBwdScratch, VitKernelIds, VitScratch, VitShape};
 
 use crate::config::VisionConfig;
 use crate::vision::{pos_embed_bilinear, vision_position_ids, vision_rope_tables};
@@ -92,34 +92,95 @@ const BASE_PIPELINES: &[(&str, &str)] = &[
 /// The three GEMMs a tower dispatches, as the storage variants that read a packed weight.
 const GEMMS: [(&str, &str); 3] = [("matmul", kernels::MATMUL), ("matmul_rows", kernels::MATMUL_ROWS), ("matmul_reg3", kernels::MATMUL_REG3)];
 
-/// The tiers a tower can hold its large linears in: fp32, or packed two to a word and decoded inside the GEMM.
+/// The tiers a tower can hold a large linear in besides fp32, each decoded inside the GEMM: packed two to a word
+/// (f16, bf16), or int8 codes with a scale per 32 (a block-quantized release).
 fn holds_packed(tier: Dtype) -> bool {
-    matches!(tier, Dtype::F16 | Dtype::BF16)
+    matches!(tier, Dtype::F16 | Dtype::BF16 | Dtype::I8)
 }
 
 /// [`vision_pipelines`], with the `#w=f16` or `#w=bf16` variants of the three GEMMs appended when the tower holds
-/// its linears at that tier ([`VisionEncoder::new_tiered`]). The base slots keep their hand-numbered indices.
+/// its linears at that tier ([`VisionEncoder::new_tiered`]). [`Dtype::I8`] appends every storage a tower held as its
+/// file stores it can mix ([`VisionTower::new_stored`]): the f16, bf16 and int8 (`#w=w8`) variants. The base slots
+/// keep their hand-numbered indices.
 pub fn vision_pipelines_for(tier: Dtype) -> &'static [(&'static str, &'static str)] {
     static F16: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
     static BF16: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
-    let cell = match tier {
-        Dtype::F16 => &F16,
-        Dtype::BF16 => &BF16,
-        _ => return BASE_PIPELINES,
-    };
-    cell.get_or_init(|| {
-        let mut list = BASE_PIPELINES.to_vec();
+    static STORED: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    let half = |list: &mut Vec<(&'static str, &'static str)>, tier: Dtype| {
         list.extend(GEMMS.iter().map(|&(name, src)| kernels::template::dtype_variant(name, src, "w", tier).unwrap_or_else(|e| panic!("vision GEMM {name} at {tier:?}: {e}"))));
-        list
-    })
+    };
+    match tier {
+        Dtype::F16 | Dtype::BF16 => (if tier == Dtype::F16 { &F16 } else { &BF16 }).get_or_init(|| {
+            let mut list = BASE_PIPELINES.to_vec();
+            half(&mut list, tier);
+            list
+        }),
+        Dtype::I8 => STORED.get_or_init(|| {
+            let mut list = BASE_PIPELINES.to_vec();
+            half(&mut list, Dtype::F16);
+            half(&mut list, Dtype::BF16);
+            list.extend(GEMMS.iter().map(|&(name, src)| kernels::template::int8_weight_variant(name, src, "w", "ws").unwrap_or_else(|e| panic!("vision GEMM {name} at int8: {e}"))));
+            list
+        }),
+        _ => BASE_PIPELINES,
+    }
 }
 
 /// The packed variant of GEMM `name` ("matmul", "matmul_rows", "matmul_reg3") at `tier`, registered by
 /// [`vision_pipelines_for`].
 fn packed_gemm(g: &Gpu, name: &str, tier: Dtype) -> usize {
-    let tag = if tier == Dtype::F16 { "f16" } else { "bf16" };
+    let tag = match tier {
+        Dtype::F16 => "f16",
+        Dtype::BF16 => "bf16",
+        _ => "w8",
+    };
     let full = format!("{name}#w={tag}");
     g.kernel_index(&full).unwrap_or_else(|| panic!("vision tower at {tier:?}: kernel {full} is not registered (build its Gpu from vision_pipelines_for)"))
+}
+
+/// How the file stores one large linear, where the tower holds it in that storage instead of fp32: half precision
+/// packed two to a word, or a block-quantized release's int8 codes with a scale per 32 (repacked, not requantized:
+/// `gguf::int8_direct`). The layout of the codes and scales is `model::int8::quantize_weight`'s.
+#[derive(Clone, Debug)]
+pub enum Stored {
+    F16,
+    BF16,
+    Int8 { codes: Vec<u32>, scales: Vec<f32> },
+}
+
+/// How one large linear is held on the device: its storage, and the group scales of int8 codes.
+struct Held {
+    tier: Dtype,
+    scales: Option<DeviceBuffer>,
+}
+
+/// Upload the large linear `name` (`data` its values) in the storage `stored` names where the device holds that
+/// storage, else at `tier` (a device without int8 or half-precision storage holds the values as fp32).
+fn upload_large(gpu: &Gpu, name: &str, data: &[f32], tier: Dtype, stored: Option<&Stored>) -> (DeviceBuffer, Held) {
+    let numeric = gpu.caps().numeric;
+    let held = |t: Dtype| t.promote(&numeric) == t;
+    match stored {
+        Some(Stored::Int8 { codes, scales }) if held(Dtype::I8) => {
+            let buf = gpu.storage(codes.len() as u64);
+            gpu.write(&buf, codes);
+            (buf, Held { tier: Dtype::I8, scales: Some(gpu.storage_init(&format!("{name}.scales"), scales)) })
+        }
+        Some(Stored::F16) if held(Dtype::F16) => (model::vit::upload_linear(gpu, name, data, Dtype::F16), Held { tier: Dtype::F16, scales: None }),
+        Some(Stored::BF16) if held(Dtype::BF16) => (model::vit::upload_linear(gpu, name, data, Dtype::BF16), Held { tier: Dtype::BF16, scales: None }),
+        _ => (model::vit::upload_linear(gpu, name, data, tier), Held { tier, scales: None }),
+    }
+}
+
+/// The narrowest storage any of `held` is in: what a tower or merger reports as its tier.
+fn narrowest<'a>(held: impl Iterator<Item = &'a Held>) -> Dtype {
+    let tiers: Vec<Dtype> = held.map(|h| h.tier).collect();
+    [Dtype::I8, Dtype::F16, Dtype::BF16].into_iter().find(|t| tiers.contains(t)).unwrap_or(Dtype::F32)
+}
+
+/// How `held` is read on `g`: the GEMMs that decode its storage and its scales.
+fn read_of<'a>(g: &Gpu, held: &'a Held) -> (usize, LinearRead<'a>) {
+    let (ids, reg) = gemm_kernels(g, held.tier);
+    (ids.matmul, LinearRead { reg, rows: ids.matmul_rows, scales: held.scales.as_ref() })
 }
 
 /// The kernel ids and register-tiled GEMM a tower dispatches its large linears with at `tier`.
@@ -171,10 +232,13 @@ const M_GELU_ERF: usize = 12;
 /// register-tiled GEMM where this model registered it, else the naive
 /// reference the `VitKernelIds::matmul` slot names. Same selection and same
 /// bit-identical guarantee as `model::vit`'s block linears.
-fn patch_embed_step(g: &Gpu, reg: Option<usize>, naive: usize, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, n: u32, pv: u32, c: u32) -> Step {
+#[allow(clippy::too_many_arguments)]
+fn patch_embed_step(g: &Gpu, reg: Option<usize>, naive: usize, scales: Option<&DeviceBuffer>, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, n: u32, pv: u32, c: u32) -> Step {
+    let mut bufs = vec![x, w, out];
+    bufs.extend(scales);
     match reg {
-        Some(i) if n >= 128 && c >= 128 => g.dispatch(i, &[x, w, out], &[n, pv, c], gpu_core::Dispatch::Workgroups(n.div_ceil(128) * c.div_ceil(128))),
-        _ => g.step(naive, &[x, w, out], &[n, pv, c], n * c),
+        Some(i) if n >= 128 && c >= 128 => g.dispatch(i, &bufs, &[n, pv, c], gpu_core::Dispatch::Workgroups(n.div_ceil(128) * c.div_ceil(128))),
+        _ => g.step(naive, &bufs, &[n, pv, c], n * c),
     }
 }
 
@@ -215,8 +279,9 @@ pub const BLOCK_LEAVES: &[&str] = &[
 pub struct VisionEncoder {
     cfg: VisionConfig,
     w: HashMap<String, DeviceBuffer>,
-    /// The storage of the large linears (patch embed, qkv, proj, fc1, fc2): fp32, or packed f16/bf16.
-    tier: Dtype,
+    /// How each large linear (patch embed, and each block's qkv, proj, fc1, fc2) is held: fp32, packed f16/bf16, or
+    /// int8 codes with their scales.
+    held: HashMap<String, Held>,
     /// Host copy of the learned pos-embed table `[num_position_embeddings, hidden]`.
     pos_table: Vec<f32>,
 }
@@ -235,22 +300,39 @@ impl VisionEncoder {
     /// them in that format (a projector released as F16). `gpu` must carry [`vision_pipelines_for`]`(tier)`. The
     /// norms, biases and the position table stay fp32. A packed tower is inference-only.
     pub fn new_tiered(gpu: &Gpu, cfg: VisionConfig, weights: &HashMap<String, Vec<f32>>, tier: Dtype) -> VisionEncoder {
-        assert!(tier == Dtype::F32 || holds_packed(tier), "vision tower: {tier:?} is not a tier the large linears are held at (F32, F16, BF16)");
-        let mut w = HashMap::new();
+        Self::new_stored(gpu, cfg, weights, tier, &HashMap::new())
+    }
+
+    /// [`Self::new_tiered`] holding each large linear `stored` names in the storage its file holds it in (int8
+    /// codes, f16, bf16) where the device holds that storage, and every other one at `tier`. `gpu` must carry
+    /// [`vision_pipelines_for`]`(Dtype::I8)` when `stored` is not empty.
+    pub fn new_stored(gpu: &Gpu, cfg: VisionConfig, weights: &HashMap<String, Vec<f32>>, tier: Dtype, stored: &HashMap<String, Stored>) -> VisionEncoder {
+        assert!(matches!(tier, Dtype::F32 | Dtype::F16 | Dtype::BF16), "vision tower: {tier:?} is not a tier all the large linears are held at (F32, F16, BF16)");
+        let (mut w, mut held) = (HashMap::new(), HashMap::new());
         for (name, data) in weights {
             if name == "pos_embed" {
                 continue; // kept host-side for resampling
             }
             let is_large = name == "patch_embed.weight" || ["qkv.weight", "proj.weight", "fc1.weight", "fc2.weight"].iter().any(|leaf| name.ends_with(leaf));
-            w.insert(name.clone(), if is_large { model::vit::upload_linear(gpu, name, data, tier) } else { gpu.storage_init(name, data) });
+            if is_large {
+                let (buf, h) = upload_large(gpu, name, data, tier, stored.get(name));
+                w.insert(name.clone(), buf);
+                held.insert(name.clone(), h);
+            } else {
+                w.insert(name.clone(), gpu.storage_init(name, data));
+            }
         }
         let pos_table = weights["pos_embed"].clone();
-        VisionEncoder { cfg, w, tier, pos_table }
+        VisionEncoder { cfg, w, held, pos_table }
     }
 
-    /// The storage of the large linears.
+    /// The narrowest storage a large linear is held in (fp32 when all are).
     pub fn tier(&self) -> Dtype {
-        self.tier
+        narrowest(self.held.values())
+    }
+
+    fn held(&self, name: &str) -> &Held {
+        self.held.get(name).unwrap_or_else(|| panic!("vision weight missing: {name}"))
     }
 
     fn wb(&self, name: &str) -> &DeviceBuffer {
@@ -289,7 +371,7 @@ impl VisionEncoder {
     /// order given), for the DeepStack mergers.
     pub fn encode_with_taps(&self, gpu: &Gpu, grid_h: u32, grid_w: u32, pixels: &[f32], taps: &[u32]) -> (Vec<f32>, Vec<Vec<f32>>) {
         let g = gpu;
-        let (ids, reg) = gemm_kernels(g, self.tier);
+        let ids = vit_ids();
         let c = self.cfg.hidden;
         let n = grid_h * grid_w;
         let pv = self.cfg.patch_vec_dim();
@@ -316,7 +398,8 @@ impl VisionEncoder {
 
         let mut steps: Vec<Step> = Vec::new();
         // patch-embed matmul [N,pv]·[hidden,pv]^T + bias, then x = patch_embed + pos.
-        steps.push(patch_embed_step(g, reg, ids.matmul, &pix, self.wb("patch_embed.weight"), &pe, n, pv, c));
+        let (naive, pe_read) = read_of(g, self.held("patch_embed.weight"));
+        steps.push(patch_embed_step(g, pe_read.reg, naive, pe_read.scales, &pix, self.wb("patch_embed.weight"), &pe, n, pv, c));
         steps.push(g.step(ids.bias_add, &[&pe, self.wb("patch_embed.bias")], &[n, c], n * c));
         steps.push(g.step(ids.add2, &[&pe, &pos, &x], &[n * c], n * c));
 
@@ -324,6 +407,8 @@ impl VisionEncoder {
         let rope = RopeTables { cos: &cos_b, sin: &sin_b, tmod: n };
         for b in 0..self.cfg.depth {
             let p = |leaf: &str| self.wb(&format!("blocks.{b}.{leaf}"));
+            let read = |leaf: &str| read_of(g, self.held(&format!("blocks.{b}.{leaf}"))).1;
+            let reads = BlockReads { qkv: read("qkv.weight"), proj: read("proj.weight"), fc1: read("fc1.weight"), fc2: read("fc2.weight") };
             let bw = VitBlockWeights {
                 norm1_w: p("norm1.weight"),
                 norm1_b: p("norm1.bias"),
@@ -341,8 +426,9 @@ impl VisionEncoder {
                 fc2_w: p("fc2.weight"),
                 fc2_b: p("fc2.bias"),
                 ls2: None,
+                reads: Some(reads),
             };
-            vit_block_fwd_reg(g, None, &ids, reg, &sh, &bw, &x, n, &[(0, n)], chunk, &scr, &mut steps);
+            vit_block_fwd_reg(g, None, &ids, None, &sh, &bw, &x, n, &[(0, n)], chunk, &scr, &mut steps);
             // Snapshot this block's output for DeepStack before the next block
             // overwrites x (region_copy: whole-buffer contiguous copy).
             if let Some(i) = taps.iter().position(|&t| t == b) {
@@ -380,13 +466,14 @@ impl VisionEncoder {
             fc2_w: self.wb(&format!("blocks.{b}.fc2.weight")),
             fc2_b: self.wb(&format!("blocks.{b}.fc2.bias")),
             ls2: None,
+            reads: None,
         }
     }
 
     /// Training-mode forward (per-block [`VitBlockCache`] for the backward). No
     /// post-LN - the last block's output is the feature map (matching `encode`).
     pub fn forward_train(&self, gpu: &Gpu, grid_h: u32, grid_w: u32, pixels: &[f32]) -> QwenVitTrain {
-        assert_eq!(self.tier, Dtype::F32, "vision tower: a training forward reads fp32 weights; this one holds {:?}", self.tier);
+        assert_eq!(self.tier(), Dtype::F32, "vision tower: a training forward reads fp32 weights; this one holds {:?}", self.tier());
         let g = gpu;
         let ids = vit_ids();
         let kb = vit_bwd_ids();
@@ -408,7 +495,7 @@ impl VisionEncoder {
         let scores = g.storage((sh.heads * n * n) as u64);
 
         let mut steps: Vec<Step> = Vec::new();
-        steps.push(patch_embed_step(g, g.kernel_index("matmul_reg3"), ids.matmul, &pix, self.wb("patch_embed.weight"), &pe, n, pv, c));
+        steps.push(patch_embed_step(g, g.kernel_index("matmul_reg3"), ids.matmul, None, &pix, self.wb("patch_embed.weight"), &pe, n, pv, c));
         steps.push(g.step(ids.bias_add, &[&pe, self.wb("patch_embed.bias")], &[n, c], n * c));
         steps.push(g.step(ids.add2, &[&pe, &pos, &caches[0].x_in], &[n * c], n * c));
         for b in 0..self.cfg.depth as usize {
@@ -569,8 +656,8 @@ pub struct PatchMerger {
     /// `true` for DeepStack mergers (LayerNorm over the shuffled `in_dim·merge²`),
     /// `false` for the main merger (LayerNorm over `in_dim` per patch).
     postshuffle_norm: bool,
-    /// The storage of the two linears, as [`VisionEncoder`] holds its large ones.
-    tier: Dtype,
+    /// How the two linears are held, as [`VisionEncoder`] holds its large ones.
+    held: HashMap<String, Held>,
 }
 
 impl PatchMerger {
@@ -596,6 +683,22 @@ impl PatchMerger {
         postshuffle_norm: bool,
         tier: Dtype,
     ) -> PatchMerger {
+        Self::new_stored(gpu, weights, in_dim, merge, out_dim, postshuffle_norm, tier, &HashMap::new())
+    }
+
+    /// [`Self::new_tiered`] holding `fc1`/`fc2` in the storage `stored` names for them (see
+    /// [`VisionEncoder::new_stored`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_stored(
+        gpu: &Gpu,
+        weights: &HashMap<String, Vec<f32>>,
+        in_dim: u32,
+        merge: u32,
+        out_dim: u32,
+        postshuffle_norm: bool,
+        tier: Dtype,
+        stored: &HashMap<String, Stored>,
+    ) -> PatchMerger {
         // The LayerNorm width differs between the two merger kinds, and the
         // kernel takes it from `Params`, not from the buffer - so a main
         // merger's `[in_dim]` norm handed to a DeepStack merger reads
@@ -610,8 +713,17 @@ impl PatchMerger {
             let got = weights.get(name).map(|v| v.len()).unwrap_or_else(|| panic!("merger weight missing: {name}"));
             assert_eq!(got, want as usize, "merger weight {name}: expected {want} elements for a {}postshuffle merger of in_dim {in_dim} merge {merge} out_dim {out_dim}, got {got}", if postshuffle_norm { "" } else { "non-" });
         }
-        let w = weights.iter().map(|(k, v)| (k.clone(), if k.ends_with(".weight") && k.starts_with("fc") { model::vit::upload_linear(gpu, k, v, tier) } else { gpu.storage_init(k, v) })).collect();
-        PatchMerger { w, in_dim, merge, out_dim, postshuffle_norm, tier }
+        let (mut w, mut held) = (HashMap::new(), HashMap::new());
+        for (k, v) in weights {
+            if k.ends_with(".weight") && k.starts_with("fc") {
+                let (buf, h) = upload_large(gpu, k, v, tier, stored.get(k));
+                w.insert(k.clone(), buf);
+                held.insert(k.clone(), h);
+            } else {
+                w.insert(k.clone(), gpu.storage_init(k, v));
+            }
+        }
+        PatchMerger { w, in_dim, merge, out_dim, postshuffle_norm, held }
     }
 
     fn wb(&self, name: &str) -> &DeviceBuffer {
@@ -631,10 +743,15 @@ impl PatchMerger {
         // The projector's two linears are the widest GEMMs outside the tower
         // (`[rows, hidden*merge^2] x [hidden*merge^2, *]`), and the naive
         // one-thread-per-output `matmul` was what dispatched them.
-        let (ids, reg) = gemm_kernels(g, self.tier);
-        let gemm = |m: u32, kdim: u32, nn: u32, a: &DeviceBuffer, wt: &DeviceBuffer, out: &DeviceBuffer| match reg {
-            Some(i) if m >= 128 && nn >= 128 => g.dispatch(i, &[a, wt, out], &[m, kdim, nn], gpu_core::Dispatch::Workgroups(m.div_ceil(128) * nn.div_ceil(128))),
-            _ => g.step(ids.matmul, &[a, wt, out], &[m, kdim, nn], m * nn),
+        let gemm = |m: u32, kdim: u32, nn: u32, a: &DeviceBuffer, name: &str, out: &DeviceBuffer| {
+            let held = self.held.get(name).unwrap_or_else(|| panic!("merger weight missing: {name}"));
+            let (naive, read) = read_of(g, held);
+            let mut bufs = vec![a, self.wb(name), out];
+            bufs.extend(read.scales);
+            match read.reg {
+                Some(i) if m >= 128 && nn >= 128 => g.dispatch(i, &bufs, &[m, kdim, nn], gpu_core::Dispatch::Workgroups(m.div_ceil(128) * nn.div_ceil(128))),
+                _ => g.step(naive, &bufs, &[m, kdim, nn], m * nn),
+            }
         };
         let inp = g.storage_init("mrg.in", x);
         let xn = g.storage((n * self.in_dim) as u64); // == mrows·merged elements
@@ -648,11 +765,11 @@ impl PatchMerger {
         }
         let h = g.storage((mrows * merged) as u64);
         let h2 = g.storage((mrows * merged) as u64);
-        steps.push(gemm(mrows, merged, merged, &xn, self.wb("fc1.weight"), &h));
+        steps.push(gemm(mrows, merged, merged, &xn, "fc1.weight", &h));
         steps.push(g.step(M_BIAS_ADD, &[&h, self.wb("fc1.bias")], &[mrows, merged], mrows * merged));
         steps.push(g.step(M_GELU_ERF, &[&h, &h2], &[mrows * merged], mrows * merged));
         let out = g.storage((mrows * self.out_dim) as u64);
-        steps.push(gemm(mrows, merged, self.out_dim, &h2, self.wb("fc2.weight"), &out));
+        steps.push(gemm(mrows, merged, self.out_dim, &h2, "fc2.weight", &out));
         steps.push(g.step(M_BIAS_ADD, &[&out, self.wb("fc2.bias")], &[mrows, self.out_dim], mrows * self.out_dim));
         g.submit(&[], &steps);
         g.read(&out, (mrows * self.out_dim) as usize)
@@ -662,16 +779,35 @@ impl PatchMerger {
 /// The vision half of an HF Qwen3-VL checkpoint - the ViT, the main merger
 /// and one merger per DeepStack tap - in this crate's own names, materialized
 /// eagerly (it is the small half of the model).
+#[derive(Default)]
 pub struct VisionWeights {
     pub vision: HashMap<String, Vec<f32>>,
     pub main_merger: HashMap<String, Vec<f32>>,
     pub deepstack: Vec<HashMap<String, Vec<f32>>>,
+    /// The large linears the file stores in a format the tower can hold as is (int8 codes, f16, bf16), by the same
+    /// names as their values above: one map for the ViT, one for the main merger, one per DeepStack merger. A
+    /// linear not named here is held at the tower's tier ([`VisionTower::new_stored`]).
+    pub stored: StoredLinears,
+}
+
+/// [`VisionWeights::stored`].
+#[derive(Default)]
+pub struct StoredLinears {
+    pub vision: HashMap<String, Stored>,
+    pub main_merger: HashMap<String, Stored>,
+    pub deepstack: Vec<HashMap<String, Stored>>,
+}
+
+impl StoredLinears {
+    pub fn is_empty(&self) -> bool {
+        self.vision.is_empty() && self.main_merger.is_empty() && self.deepstack.iter().all(HashMap::is_empty)
+    }
 }
 
 impl VisionWeights {
     pub fn read(reader: &checkpoint::weightio::WeightReader, cfg: &VisionConfig) -> Result<VisionWeights, String> {
         use checkpoint::TensorSource;
-        let mut w = VisionWeights { vision: HashMap::new(), main_merger: HashMap::new(), deepstack: (0..cfg.deepstack_indexes.len()).map(|_| HashMap::new()).collect() };
+        let mut w = VisionWeights { deepstack: (0..cfg.deepstack_indexes.len()).map(|_| HashMap::new()).collect(), ..VisionWeights::default() };
         for name in reader.names().map(str::to_string).collect::<Vec<_>>() {
             let slot = if let Some(m) = crate::import::map_vision(&name) {
                 Some((&mut w.vision, m))
@@ -719,17 +855,36 @@ impl VisionTower {
     /// [`Self::new`] holding the ViT's large linears and the mergers' at `tier` (F32, F16 or BF16; see
     /// [`VisionEncoder::new_tiered`]), on a `gpu` built from [`vision_pipelines_for`]`(tier)`.
     pub fn new_tiered(gpu: Gpu, cfg: VisionConfig, vision: &HashMap<String, Vec<f32>>, main_merger: &HashMap<String, Vec<f32>>, deepstack: &[HashMap<String, Vec<f32>>], d_model: u32, tier: Dtype) -> VisionTower {
+        let none = StoredLinears::default();
+        Self::build(gpu, cfg, vision, main_merger, deepstack, d_model, tier, &none)
+    }
+
+    /// The tower holding each large linear as its file stores it ([`VisionWeights::stored`]: int8 codes, f16, bf16,
+    /// where the device holds that storage) and every other at `tier`, on a `gpu` built from
+    /// [`vision_pipelines_for`]`(Dtype::I8)` when anything is stored.
+    pub fn new_stored(gpu: Gpu, cfg: VisionConfig, w: &VisionWeights, d_model: u32, tier: Dtype) -> VisionTower {
+        Self::build(gpu, cfg, &w.vision, &w.main_merger, &w.deepstack, d_model, tier, &w.stored)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(gpu: Gpu, cfg: VisionConfig, vision: &HashMap<String, Vec<f32>>, main_merger: &HashMap<String, Vec<f32>>, deepstack: &[HashMap<String, Vec<f32>>], d_model: u32, tier: Dtype, stored: &StoredLinears) -> VisionTower {
         assert_eq!(deepstack.len(), cfg.deepstack_indexes.len(), "one merger per DeepStack tap");
         let merge = cfg.spatial_merge_size;
-        let encoder = VisionEncoder::new_tiered(&gpu, cfg.clone(), vision, tier);
-        let merger = PatchMerger::new_tiered(&gpu, main_merger, cfg.hidden, merge, d_model, false, tier);
-        let ds_mergers = deepstack.iter().map(|w| PatchMerger::new_tiered(&gpu, w, cfg.hidden, merge, d_model, true, tier)).collect();
+        let empty = HashMap::new();
+        let encoder = VisionEncoder::new_stored(&gpu, cfg.clone(), vision, tier, &stored.vision);
+        let merger = PatchMerger::new_stored(&gpu, main_merger, cfg.hidden, merge, d_model, false, tier, &stored.main_merger);
+        let ds_mergers = deepstack
+            .iter()
+            .enumerate()
+            .map(|(i, w)| PatchMerger::new_stored(&gpu, w, cfg.hidden, merge, d_model, true, tier, stored.deepstack.get(i).unwrap_or(&empty)))
+            .collect();
         VisionTower { gpu, cfg, encoder, merger, ds_mergers }
     }
 
-    /// The storage of the tower's large linears.
+    /// The narrowest storage any of the tower's large linears is held in (fp32 when all are).
     pub fn tier(&self) -> Dtype {
-        self.encoder.tier()
+        let mergers = std::iter::once(&self.merger).chain(&self.ds_mergers).flat_map(|m| m.held.values());
+        narrowest(self.encoder.held.values().chain(mergers))
     }
 
     /// The tower from an HF Qwen3-VL checkpoint's `model.visual.*` tensors.

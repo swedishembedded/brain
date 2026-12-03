@@ -346,6 +346,7 @@ impl Mirror {
             fc2_w: self.w(&p("mlp.fc2.weight")),
             fc2_b: self.w(&p("mlp.fc2.bias")),
             ls2: Some(self.w(&p("ls2.gamma"))),
+            reads: None,
         }
     }
 
@@ -378,6 +379,7 @@ impl Mirror {
             fc2_w: self.w(&p("mlp.fc2.weight")),
             fc2_b: self.w(&p("mlp.fc2.bias")),
             ls2: Some(self.w(&p("ls2.gamma"))),
+            reads: None,
         }
     }
 

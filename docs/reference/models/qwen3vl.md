@@ -206,8 +206,12 @@ weight-bandwidth ceiling a batch-1 decode cannot beat.
 
 The `precision` action parameter (`--precision` on the CLI) chooses the tier
 of the decoder's per-layer linears: `fp32` or `int8`. The vision tower is fp32
-at either tier, except that a projector the GGUF stores as F16 or BF16 is held
-packed in that format on the device (half the bytes, the same values). The token embedding and the LM head follow the checkpoint: a
+at either tier, except that each large linear of a GGUF projector is held in the
+format its mmproj stores it in, where the device holds that storage: F16 or BF16
+packed two to a word, a Q8_0 matrix as its int8 codes and block scales (a byte
+repack). A release mixes them (the Q8_0 mmproj of an 8B release keeps each
+block's `ffn_down` in F16), and each linear is read by its own storage's GEMM;
+the values are the file's either way. The token embedding and the LM head follow the checkpoint: a
 table a GGUF stores block-quantized is held as int8 at the `int8` tier (on a
 device that runs weight-only int8, below), one stored as floats stays fp32, and
 at `fp32` both are fp32.

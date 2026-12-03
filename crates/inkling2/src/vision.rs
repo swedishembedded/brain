@@ -682,6 +682,7 @@ impl VisionTower {
             fc2_w: w("mlp.c_proj.weight"),
             fc2_b: w("mlp.c_proj.bias"),
             ls2: Some(w("ls_2.gamma")),
+            reads: None,
         }
     }
 

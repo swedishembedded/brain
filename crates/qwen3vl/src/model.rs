@@ -69,8 +69,8 @@ impl Default for SampleParams {
 struct VisionSource {
     cfg: VisionConfig,
     weights: crate::encoder::VisionWeights,
-    /// [`Dtype::F32`], or the f16/bf16 a projector released in that format keeps (`gguf_import::projector_tier`);
-    /// a device without that storage holds fp32 instead ([`Qwen3Vl::assemble`] asks it).
+    /// The tier of every large linear [`crate::encoder::VisionWeights::stored`] does not name: [`Dtype::F32`],
+    /// or f16/bf16; a device without that storage holds fp32 instead ([`Qwen3Vl::assemble`] asks it).
     tier: Dtype,
 }
 
@@ -232,7 +232,7 @@ impl Qwen3Vl {
             DecoderBuild::Batched => Qwen::new(dcfg, 1, seq_len, dweights),
             DecoderBuild::ShardedInference(dt, shard) => Qwen::new_shard_dt(dcfg, 1, seq_len, dweights, shard, dt),
         };
-        let weights = crate::encoder::VisionWeights { vision: vweights, main_merger: merger_weights, deepstack: ds_merger_weights };
+        let weights = crate::encoder::VisionWeights { vision: vweights, main_merger: merger_weights, deepstack: ds_merger_weights, ..Default::default() };
         Self::assemble(VisionSource { cfg: vcfg, weights, tier: Dtype::F32 }, decoder, image_token_id, image_row0, n_visual, mrope_section)
     }
 
@@ -299,8 +299,10 @@ impl Qwen3Vl {
         // placement follows the decoder rather than being asserted here.
         // The tier the projector's storage lands on: a device without f16/bf16 storage holds fp32.
         let tier = tier.promote(&decoder.gpu().caps().numeric);
-        let vgpu = decoder.gpu().new_like(vision_pipelines_for(tier));
-        let vision = VisionTower::new_tiered(vgpu, vcfg.clone(), &vw.vision, &vw.main_merger, &vw.deepstack, decoder.cfg.d_model, tier);
+        // A projector holding linears in the formats its file stores them in may mix them: every storage's GEMMs.
+        let pipelines = if vw.stored.is_empty() { vision_pipelines_for(tier) } else { vision_pipelines_for(Dtype::I8) };
+        let vgpu = decoder.gpu().new_like(pipelines);
+        let vision = VisionTower::new_stored(vgpu, vcfg.clone(), &vw, decoder.cfg.d_model, tier);
         Qwen3Vl { vcfg, vision, decoder, merge, image_token_id, mrope_section }
     }
 
@@ -521,8 +523,9 @@ impl Qwen3Vl {
         n_visual: u32,
         dt: Dtype,
     ) -> Result<Qwen3Vl, String> {
+        // Each large linear of the projector is held as the mmproj stores it (`VisionWeights::stored`), the rest fp32.
         let weights = crate::gguf_import::vision_weights(files, cfg)?;
-        let tier = crate::gguf_import::projector_tier(files)?;
+        let tier = Dtype::F32;
         let dsource = crate::gguf_import::decoder_source(files, cfg)?;
         let tiers = crate::gguf_import::decoder_tiers(dt, &cfg.text, &dsource);
         Ok(Self::from_streamed_decoder(

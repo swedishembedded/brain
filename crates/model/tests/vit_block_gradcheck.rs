@@ -196,6 +196,7 @@ fn run(
         fc2_w: &wb["fc2_w"],
         fc2_b: &wb["fc2_b"],
         ls2: if ls { Some(&wb["ls2"]) } else { None },
+        reads: None,
     };
     let cache = VitBlockCache::new(g, &sh, ROWS as u32, SPAN as u32);
     g.write(&cache.x_in, cast(&su.x));

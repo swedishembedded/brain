@@ -1867,6 +1867,7 @@ impl ClipVision {
             fc2_w: self.w(&format!("{p}.mlp.fc2.weight")),
             fc2_b: self.w(&format!("{p}.mlp.fc2.bias")),
             ls2: None,
+            reads: None,
         }
     }
 

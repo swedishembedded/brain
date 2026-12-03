@@ -221,6 +221,7 @@ impl<'g> AudioEncoder<'g> {
                 fc2_w: p("fc2.weight"),
                 fc2_b: p("fc2.bias"),
                 ls2: None,
+                reads: None,
             };
             vit_block_fwd(self.gpu, &ids, &sh, &bw, &x, n_audio, spans, max_span, &scr, &mut steps);
         }

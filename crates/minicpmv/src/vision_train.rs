@@ -233,6 +233,7 @@ impl Tower {
             fc2_w: p("mlp.fc2.weight"),
             fc2_b: p("mlp.fc2.bias"),
             ls2: None,
+            reads: None,
         }
     }
 
