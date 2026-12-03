@@ -124,3 +124,21 @@ fn repeated_detect_reads_back_only_its_logits() {
     let (cold, warm) = (after_first.readbacks - before.readbacks, after_second.readbacks - after_first.readbacks);
     assert!(warm <= 3, "a warm detect reads back the class logits, the box logits and the decoded distances, not {warm} buffers (the first call read {cold})");
 }
+
+/// The device buffers a frame is staged through are kept between frames and rebuilt when the frame's geometry
+/// changes: a stream mixing sizes detects each frame exactly as a model that has seen nothing else does.
+#[test]
+fn detect_is_independent_of_the_frames_before_it() {
+    if skip() {
+        return;
+    }
+    let cfg = YoloConfig::tiny(2);
+    let init = init_weights(&cfg, 11);
+    let frame = |seed: u64, w0: u32, h0: u32| -> Vec<f32> { randvec(seed, (w0 * h0 * 3) as usize).iter().map(|v| (v + 1.0) * 0.5).collect() };
+    let frames = [(96u32, 64u32, frame(1, 96, 64)), (65, 96, frame(2, 65, 96)), (96, 64, frame(1, 96, 64)), (200, 150, frame(3, 200, 150))];
+    let streamed = Yolo::new(cfg.clone(), 1, cfg.input, &init);
+    for (w0, h0, img) in &frames {
+        let alone = Yolo::new(cfg.clone(), 1, cfg.input, &init);
+        assert_eq!(streamed.detect(img, *w0, *h0, 0.0, 0.5), alone.detect(img, *w0, *h0, 0.0, 0.5), "{w0}x{h0}");
+    }
+}

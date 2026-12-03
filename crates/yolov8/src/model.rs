@@ -176,6 +176,8 @@ pub struct Yolo {
     // ---- detection loss (P4) ----
     /// Ground-truth boxes for the current batch (set via `set_targets`).
     gts: RefCell<Vec<GtBox>>,
+    /// The device buffers [`Yolo::set_image_letterboxed`] stages a frame through, kept for the next frame of the same size.
+    letterbox_scratch: RefCell<imaging::LetterboxScratch>,
     /// Frozen assignment: once `Some`, the detection forward/backward reuse it
     /// instead of re-running the (non-differentiable) assigner. This is what the
     /// gradcheck relies on so finite-difference weight perturbations do not move
@@ -429,6 +431,7 @@ impl Yolo {
             r,
             d_logit,
             gts: RefCell::new(Vec::new()),
+            letterbox_scratch: RefCell::new(imaging::LetterboxScratch::default()),
             frozen: RefCell::new(None),
             det_loss: Cell::new(0.0),
             cls_grad_mask: RefCell::new(None),
@@ -673,7 +676,7 @@ impl Yolo {
     pub fn set_image_letterboxed(&self, slot: u32, src: &[f32], w0: u32, h0: u32) -> Letterbox {
         assert!(slot < self.b, "slot {slot} out of the model batch {}", self.b);
         let ctx = imaging::Ctx::new(&self.gpu);
-        ctx.letterbox_hwc_into(src, w0, h0, self.cfg.input, LETTERBOX_FILL, &self.img, self.b, slot)
+        ctx.letterbox_hwc_reusing(&mut self.letterbox_scratch.borrow_mut(), src, w0, h0, self.cfg.input, LETTERBOX_FILL, &self.img, self.b, slot)
     }
 
     /// P4: set the ground-truth boxes for the detection loss. The assigner reads
@@ -1081,6 +1084,13 @@ impl Yolo {
     /// Convs share the same mode after `set_eval`, so we read the stem's.
     pub fn is_eval(&self) -> bool {
         self.b_conv0.is_eval()
+    }
+
+    /// The forward's detection outputs as the host decode consumes them: the class logits `[N,A,nc]` and, per
+    /// anchor, the four DFL-decoded side distances `[N*A,4]` (feature units). The box logits are decoded on the device
+    /// they were computed on, so the `4*reg_max` logits per anchor are never read back.
+    pub fn class_logits_and_distances(&self) -> (Vec<f32>, Vec<f32>) {
+        (self.flatten_logits(), self.decode_dist())
     }
 
     /// P4 SEAM: read the concatenated raw cls/box logits `[N,A,nc]` /

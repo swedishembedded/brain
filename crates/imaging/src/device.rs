@@ -257,6 +257,37 @@ pub enum Fill {
     Edge,
 }
 
+/// The device buffers of one decode-to-input letterbox pass, kept between frames of the same geometry.
+#[derive(Default)]
+pub struct LetterboxScratch {
+    held: Option<((u32, u32, u32), LetterboxBuffers)>,
+}
+
+struct LetterboxBuffers {
+    interleaved: DeviceBuffer,
+    chw: DeviceBuffer,
+    content: DeviceBuffer,
+    boxed: DeviceBuffer,
+}
+
+impl LetterboxScratch {
+    /// The buffers for a `w0 x h0` frame letterboxed to `size`, allocated when the geometry differs from the last.
+    fn buffers_for(&mut self, ctx: &Ctx, key: (u32, u32, u32)) -> &LetterboxBuffers {
+        if self.held.as_ref().is_none_or(|(k, _)| *k != key) {
+            let (w0, h0, size) = key;
+            let lb = Letterbox::compute(w0, h0, size);
+            let bufs = LetterboxBuffers {
+                interleaved: ctx.buf(3 * w0 * h0),
+                chw: ctx.buf(3 * w0 * h0),
+                content: ctx.buf(3 * lb.new_w * lb.new_h),
+                boxed: ctx.buf(3 * size * size),
+            };
+            self.held = Some((key, bufs));
+        }
+        &self.held.as_ref().expect("held above").1
+    }
+}
+
 /// The device-side image context: a `&Gpu` plus the resolved kernel indices.
 ///
 /// Cheap to construct (one name lookup per kernel) but not free — hold one per
@@ -302,32 +333,38 @@ impl<'g> Ctx<'g> {
         filter: Filter,
         align: AlignCorners,
     ) -> (DeviceBuffer, Shape) {
-        assert!(ho > 0 && wo > 0, "resize: target must be non-empty");
         let out_shape = Shape::new(s.n, s.c, ho, wo);
         let out = self.buf(out_shape.numel());
-        let threads = out_shape.numel();
+        self.resize_into(x, s, &out, ho, wo, filter, align);
+        (out, out_shape)
+    }
+
+    /// [`Ctx::resize`] into `out`, a buffer of at least `N*C*ho*wo` elements.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resize_into(&self, x: &DeviceBuffer, s: Shape, out: &DeviceBuffer, ho: u32, wo: u32, filter: Filter, align: AlignCorners) {
+        assert!(ho > 0 && wo > 0, "resize: target must be non-empty");
+        let threads = s.n * s.c * ho * wo;
         let step = match filter {
             Filter::Nearest | Filter::NearestHalfPixel => self.gpu.step(
                 self.ids.need(self.ids.resize_nearest, "resize_nearest"),
-                &[x, &out],
+                &[x, out],
                 &[s.n, s.c, s.h, s.w, ho, wo, u32::from(filter == Filter::NearestHalfPixel)],
                 threads,
             ),
             Filter::Bilinear => self.gpu.step(
                 self.ids.need(self.ids.resize_bilinear, "resize_bilinear"),
-                &[x, &out],
+                &[x, out],
                 &[s.n, s.c, s.h, s.w, ho, wo, align.word()],
                 threads,
             ),
             Filter::Bicubic => self.gpu.step(
                 self.ids.need(self.ids.resize_bicubic, "resize_bicubic"),
-                &[x, &out],
+                &[x, out],
                 &[s.n, s.c, s.h, s.w, ho, wo, align.word()],
                 threads,
             ),
         };
         self.gpu.submit(&[], &[step]);
-        (out, out_shape)
     }
 
     /// Pad `x` by `b`, filling the border per `fill`.
@@ -340,19 +377,24 @@ impl<'g> Ctx<'g> {
     pub fn pad(&self, x: &DeviceBuffer, s: Shape, b: Border, fill: Fill) -> (DeviceBuffer, Shape) {
         let out_shape = Shape::new(s.n, s.c, s.h + b.top + b.bottom, s.w + b.left + b.right);
         let out = self.buf(out_shape.numel());
-        let total = out_shape.numel();
+        self.pad_into(x, s, &out, b, fill);
+        (out, out_shape)
+    }
+
+    /// [`Ctx::pad`] into `out`, a buffer of at least the padded tensor's elements.
+    pub fn pad_into(&self, x: &DeviceBuffer, s: Shape, out: &DeviceBuffer, b: Border, fill: Fill) {
+        let total = s.n * s.c * (s.h + b.top + b.bottom) * (s.w + b.left + b.right);
         let (mode, value) = match fill {
             Fill::Constant(v) => (0, v.to_bits()),
             Fill::Edge => (1, 0),
         };
         let step = self.gpu.step(
             self.ids.need(self.ids.pad2d, "pad2d"),
-            &[x, &out],
+            &[x, out],
             &[total, s.h, s.w, b.left, b.right, b.top, b.bottom, mode, value],
             total,
         );
         self.gpu.submit(&[], &[step]);
-        (out, out_shape)
     }
 
     /// Letterbox `x` (NCHW, any batch and channel count) onto a `size x size`
@@ -381,17 +423,41 @@ impl<'g> Ctx<'g> {
     /// If `slot >= slots`, or `chan_place`, `resize_nearest`, `pad2d` or
     /// `nlc_nchw` is not registered on this handle.
     pub fn letterbox_hwc_into(&self, hwc: &[f32], w0: u32, h0: u32, size: u32, fill: f32, dst: &DeviceBuffer, slots: u32, slot: u32) -> Letterbox {
+        self.letterbox_hwc_reusing(&mut LetterboxScratch::default(), hwc, w0, h0, size, fill, dst, slots, slot)
+    }
+
+    /// [`Ctx::letterbox_hwc_into`] on the device buffers `scratch` holds for the frame's geometry, which a stream of
+    /// same-sized frames allocates once: a driver allocation costs about as much as the kernels it feeds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn letterbox_hwc_reusing(
+        &self,
+        scratch: &mut LetterboxScratch,
+        hwc: &[f32],
+        w0: u32,
+        h0: u32,
+        size: u32,
+        fill: f32,
+        dst: &DeviceBuffer,
+        slots: u32,
+        slot: u32,
+    ) -> Letterbox {
         assert!(slot < slots, "slot {slot} out of the {slots} slots of the destination batch");
         assert_eq!(hwc.len(), 3 * (w0 as usize) * (h0 as usize), "image is not {w0}x{h0}x3");
         let s = Shape::new(1, 3, h0, w0);
-        let interleaved = self.upload("letterbox_hwc", hwc);
-        let chw = self.to_chw(&interleaved, s);
-        let (boxed, lb) = self.letterbox(&chw, s, size, fill);
+        let lb = Letterbox::compute(w0, h0, size);
+        let bufs = scratch.buffers_for(self, (w0, h0, size));
+        self.gpu.write_f32(&bufs.interleaved, hwc);
+        self.to_chw_into(&bufs.interleaved, s, &bufs.chw);
+        let content = Shape::new(1, 3, lb.new_h, lb.new_w);
+        self.resize_into(&bufs.chw, s, &bufs.content, lb.new_h, lb.new_w, Filter::NearestHalfPixel, AlignCorners::HalfPixel);
+        let border = Border::centre(lb.new_w, lb.new_h, size, size);
+        debug_assert_eq!((border.left as f32, border.top as f32), (lb.pad_x, lb.pad_y));
+        self.pad_into(&bufs.content, content, &bufs.boxed, border, Fill::Constant(fill));
         // `chan_place` over the batch viewed as one `[1, slots*3, size, size]`
         // tensor: slot `i` is the channel range `3i..3i+3`.
         let step = self.gpu.step(
             self.ids.need(self.ids.chan_place, "chan_place"),
-            &[&boxed, dst],
+            &[&bufs.boxed, dst],
             &[1, slots * 3, 3, slot * 3, size, size],
             3 * size * size,
         );
@@ -542,16 +608,21 @@ impl<'g> Ctx<'g> {
     /// Interleaved HWC -> NCHW (`nlc_nchw`), the exact inverse of
     /// [`Ctx::to_hwc`]. Params `[total, c, hw]`. `s` describes the NCHW form.
     pub fn to_chw(&self, x: &DeviceBuffer, s: Shape) -> DeviceBuffer {
+        let out = self.buf(s.numel());
+        self.to_chw_into(x, s, &out);
+        out
+    }
+
+    /// [`Ctx::to_chw`] into `out`, a buffer of at least `s.numel()` elements.
+    pub fn to_chw_into(&self, x: &DeviceBuffer, s: Shape, out: &DeviceBuffer) {
         let total = s.numel();
-        let out = self.buf(total);
         let step = self.gpu.step(
             self.ids.need(self.ids.nlc_nchw, "nlc_nchw"),
-            &[x, &out],
+            &[x, out],
             &[total, s.c, s.h * s.w],
             total,
         );
         self.gpu.submit(&[], &[step]);
-        out
     }
 
     /// Per-channel affine `y = x * scale[c] + shift[c]`.

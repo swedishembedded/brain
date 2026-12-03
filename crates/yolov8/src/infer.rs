@@ -206,13 +206,13 @@ impl Yolo {
         let t_fwd = std::time::Instant::now();
 
         // 3-6. decode + score + NMS + un-letterbox, via the shared tail.
-        let (cls, boxl) = self.raw_logits();
+        // The box logits are decoded where they were flattened: only the class logits and the four decoded
+        // distances per anchor cross to the host, not the 4*reg_max logits per anchor.
+        let (cls, dist) = self.class_logits_and_distances();
         let a = self.num_anchors() as usize;
         let nc = self.cfg.nc as usize;
-        let reg_max = self.cfg.reg_max as usize;
         let anchors = self.anchor_geometry();
 
-        let dist = dfl_decode_dist(&self.gpu, &boxl, n * a, reg_max);
         let sizes: Vec<(u32, u32)> = images.iter().map(|&(_, w0, h0)| (w0, h0)).collect();
         let out = decode_detections(
             &cls, &dist, &anchors, n, a, nc, &lbs, &sizes, conf_thresh, iou_thresh, self.max_det(),

@@ -161,16 +161,15 @@ fn batch_one_detection() {
         m.poll_wait();
         stage[1] += ms(t);
         let t = Instant::now();
-        let (cls, boxl) = m.raw_logits();
+        let (cls, dist) = m.class_logits_and_distances();
         stage[2] += ms(t);
         let t = Instant::now();
         let a = m.num_anchors() as usize;
-        let dist = yolov8::infer::dfl_decode_dist(&m.gpu, &boxl, a, m.cfg.reg_max as usize);
         let anchors = m.anchor_geometry();
         yolov8::infer::decode_detections(&cls, &dist, &anchors, 1, a, m.cfg.nc as usize, &[lb], &[(w, h)], 0.25, 0.45, 300);
         stage[3] += ms(t);
     }
-    println!("  stages (ms): upload+letterbox {:.3}  forward {:.3}  logits readback {:.3}  dfl+decode+nms {:.3}", stage[0] / 50.0, stage[1] / 50.0, stage[2] / 50.0, stage[3] / 50.0);
+    println!("  stages (ms): upload+letterbox {:.3}  forward {:.3}  flatten+dfl+readback {:.3}  decode+nms {:.3}", stage[0] / 50.0, stage[1] / 50.0, stage[2] / 50.0, stage[3] / 50.0);
     if m.gpu.set_kernel_timing(true) {
         m.gpu.reset_kernel_times();
         for _ in 0..10 {
