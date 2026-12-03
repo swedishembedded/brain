@@ -3606,7 +3606,7 @@ pub fn conv_i8_split(params: &[u32], compute_units: u32) -> Option<u32> {
 /// The ten conv words of a convolution the int8 forward serves: a dense conv whose input channels are a whole number
 /// of 16-channel groups (a staged group of four words is then one tap's channels).
 fn serves_conv_i8(p: &[u32]) -> bool {
-    conv_shape(p).is_some() && p[1] % 16 == 0
+    conv_shape(p).is_some() && p[1].is_multiple_of(16)
 }
 
 /// Output positions one block of the conv forward covers: `BRAIN_CV_BN` in `cu/conv2d_f32.cu`.
