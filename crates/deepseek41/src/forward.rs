@@ -211,6 +211,10 @@ struct DevPacked {
     w: DeviceBuffer,
     sc: DeviceBuffer,
     bytes: u64,
+    /// The weight's first row in `w` and the rows `w` holds: `0` and `n` for a buffer of its own; a slot of a layer's
+    /// stored expert bank ([`LayerBank::view`]) is `n` rows at `row0` of the bank's `total`, read in place.
+    row0: usize,
+    total: usize,
 }
 
 /// One layer's dense weights on the device in the form they are kept between calls: fp8-tile ones as stored, the others
@@ -278,7 +282,7 @@ impl LayerWeights {
 impl DevPacked {
     /// The stored weight as the shared ops' [`Weight`] (fp8 E4M3 tiles with their f32 scales, or MXFP4).
     fn weight(&self) -> Weight {
-        let (w, s, n, k) = (self.w.clone(), self.sc.clone(), self.n as u32, self.k as u32);
+        let (w, s, n, k) = (self.w.clone(), self.sc.clone(), self.total as u32, self.k as u32);
         if self.fp4 {
             Weight::from_stored_mxfp4(w, s, n, k)
         } else {
@@ -420,6 +424,20 @@ struct LayerBank {
     first: usize,
     count: usize,
     proj: [(DeviceBuffer, DeviceBuffer); 3],
+    /// Each projection's `[n, k]`.
+    dims: [(usize, usize); 3],
+}
+
+impl LayerBank {
+    /// Expert `e`'s three weights read in place in the bank, for the per-expert products (no copy).
+    fn view(&self, e: usize) -> Option<[DevPacked; 3]> {
+        let slot = e.checked_sub(self.first).filter(|&s| s < self.count)?;
+        Some(std::array::from_fn(|t| {
+            let (n, k) = self.dims[t];
+            let (w, sc) = self.proj[t].clone();
+            DevPacked { fp4: true, n, k, block: 32, w, sc, bytes: 0, row0: slot * n, total: self.count * n }
+        }))
+    }
 }
 
 
@@ -962,16 +980,16 @@ impl<'g> Model<'g> {
         let up = self.g;
         match pk {
             Packed::Fp8Tiles { n, k, block, payload, scales } => {
-                DevPacked { fp4: false, n: *n, k: *k, block: *block, w: Self::bytes_buf(up, payload), sc: self.g.storage_init("scales", scales), bytes: payload.len() as u64 + scales.len() as u64 * 4 }
+                DevPacked { fp4: false, n: *n, k: *k, block: *block, w: Self::bytes_buf(up, payload), sc: self.g.storage_init("scales", scales), bytes: payload.len() as u64 + scales.len() as u64 * 4, row0: 0, total: *n }
             }
-            Packed::Mxfp4 { n, k, payload, scales } => DevPacked { fp4: true, n: *n, k: *k, block: 32, w: Self::bytes_buf(up, payload), sc: Self::bytes_buf(up, scales), bytes: (payload.len() + scales.len()) as u64 },
+            Packed::Mxfp4 { n, k, payload, scales } => DevPacked { fp4: true, n: *n, k: *k, block: 32, w: Self::bytes_buf(up, payload), sc: Self::bytes_buf(up, scales), bytes: (payload.len() + scales.len()) as u64, row0: 0, total: *n },
         }
     }
 
     /// The step decoding `p` into `dst` (`[n, k]` f32; `weight_decode`, bit-equal to the host codec).
     fn decode_step(&self, p: &DevPacked, dst: &DeviceBuffer) -> Step {
         let kernel = if p.fp4 { self.k.dec_fp4 } else { self.k.dec_fp8 };
-        let params = [0, p.n as u32, p.k as u32, p.block as u32, p.k.div_ceil(p.block) as u32, 0, 0, 0];
+        let params = [p.row0 as u32, p.n as u32, p.k as u32, p.block as u32, p.k.div_ceil(p.block) as u32, 0, 0, 0];
         self.g.step(kernel, &[&p.w, &p.sc, &self.unused, &self.unused, dst], &params, (p.n * p.k) as u32)
     }
 
@@ -1025,7 +1043,7 @@ impl<'g> Model<'g> {
     /// or device it does not take).
     #[allow(clippy::too_many_arguments)]
     fn stored_product(&self, p: &DevPacked, rows: (usize, usize), x: &DeviceBuffer, xr0: usize, m: usize, y: &DeviceBuffer, yoff: usize) -> Option<Step> {
-        stored_gemv_step(self.g, &p.weight(), (rows.0 as u32, rows.1 as u32), x, xr0 as u32, m as u32, y, yoff as u64)
+        stored_gemv_step(self.g, &p.weight(), ((p.row0 + rows.0) as u32, rows.1 as u32), x, xr0 as u32, m as u32, y, yoff as u64)
     }
 
     /// `x [m, k] @ W^T` into a new `[m, n]` buffer for layer weight `name`: a stored weight by its decode-regime GEMV where
@@ -1161,7 +1179,7 @@ impl<'g> Model<'g> {
     fn ops_product(&self, p: &DevPacked, cols: (usize, usize), act: &Act, y: &DeviceBuffer, yoff: usize) -> Vec<Step> {
         let ops = self.ops().expect("Route::Ops is taken only where the op façade exists");
         let mut steps = Vec::new();
-        model::ops::fp8_bf16_activations(|| ops.matmul_rows(&mut steps, &p.weight(), (cols.0 as u32, cols.1 as u32), act, y, yoff as u64));
+        model::ops::fp8_bf16_activations(|| ops.matmul_rows(&mut steps, &p.weight(), ((p.row0 + cols.0) as u32, cols.1 as u32), act, y, yoff as u64));
         steps
     }
 
@@ -2099,6 +2117,14 @@ impl<'g> Model<'g> {
         let mut host = self.host_experts.borrow_mut();
         cache.begin_call(l, chosen);
         let mut ready: Vec<Option<Rc<[DevPacked; 3]>>> = chosen.iter().map(|&e| cache.get((l, e))).collect();
+        // a banked layer's experts are read in place in its stored banks, never copied into the cache beside them
+        if let Some(bank) = self.banks.borrow().get(&l) {
+            for (slot, &e) in ready.iter_mut().zip(chosen) {
+                if slot.is_none() {
+                    *slot = bank.view(e).map(Rc::new);
+                }
+            }
+        }
         let mut missing: Vec<usize> = (0..chosen.len()).filter(|&i| ready[i].is_none()).collect();
         cache.stats.hits += (chosen.len() - missing.len()) as u64;
         cache.stats.misses += missing.len() as u64;
@@ -2383,7 +2409,7 @@ impl<'g> Model<'g> {
             }
         })?;
         let bytes = dims.iter().map(|&(n, k)| (count * (n * k / 2 + n * k / 32)) as u64).sum();
-        self.banks.borrow_mut().insert(l, Rc::new(LayerBank { first: list[0], count, proj }));
+        self.banks.borrow_mut().insert(l, Rc::new(LayerBank { first: list[0], count, proj, dims }));
         Ok(bytes)
     }
 
