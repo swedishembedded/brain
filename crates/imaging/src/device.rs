@@ -73,6 +73,8 @@ pub const PIPELINES: &[(&str, &str)] = &[
     // `pixels::{chw_to_hwc, hwc_to_chw}`.
     ("nchw_nlc", kernels::NCHW_NLC),
     ("nlc_nchw", kernels::NLC_NCHW),
+    // An 8-bit photograph's bytes (packed four to a word) into NCHW f32 in [0, 1].
+    ("u8_nlc_nchw", kernels::U8_NLC_NCHW),
     // ---- per-channel affine `y = x*(1+s) + b`. brain's one affine kernel:
     // normalise, denormalise, negate, invert a mask, remap a value range.
     ("film_chan", kernels::FILM_CHAN),
@@ -105,6 +107,7 @@ pub struct ImagingKernelIds {
     pub crop2d: usize,
     pub nchw_nlc: usize,
     pub nlc_nchw: usize,
+    pub u8_nlc_nchw: usize,
     pub film_chan: usize,
     pub mul: usize,
     pub add2: usize,
@@ -140,6 +143,7 @@ impl ImagingKernelIds {
             crop2d: k("crop2d"),
             nchw_nlc: k("nchw_nlc"),
             nlc_nchw: k("nlc_nchw"),
+            u8_nlc_nchw: k("u8_nlc_nchw"),
             film_chan: k("film_chan"),
             mul: k("mul"),
             add2: k("add2"),
@@ -255,6 +259,15 @@ pub enum Fill {
     /// Every border pixel replicates the nearest edge pixel (`pad2d.wgsl`
     /// mode 1).
     Edge,
+}
+
+/// An interleaved RGB image as a letterbox takes it: `f32` in `[0, 1]`, or the
+/// decoded photograph's own bytes, which upload at a quarter of the size and
+/// are widened (`byte / 255`) on the device.
+#[derive(Clone, Copy, Debug)]
+pub enum Pixels<'a> {
+    F32(&'a [f32]),
+    Rgb8(&'a [u8]),
 }
 
 /// The device buffers of one decode-to-input letterbox pass, kept between frames of the same geometry.
@@ -441,13 +454,50 @@ impl<'g> Ctx<'g> {
         slots: u32,
         slot: u32,
     ) -> Letterbox {
+        self.letterbox_pixels_reusing(scratch, Pixels::F32(hwc), w0, h0, size, fill, dst, slots, slot)
+    }
+
+    /// [`Ctx::letterbox_hwc_reusing`] of either pixel form: an 8-bit image is uploaded as its bytes and widened on
+    /// the device, bitwise equal to letterboxing its `byte / 255` floats.
+    #[allow(clippy::too_many_arguments)]
+    pub fn letterbox_pixels_reusing(
+        &self,
+        scratch: &mut LetterboxScratch,
+        pixels: Pixels<'_>,
+        w0: u32,
+        h0: u32,
+        size: u32,
+        fill: f32,
+        dst: &DeviceBuffer,
+        slots: u32,
+        slot: u32,
+    ) -> Letterbox {
         assert!(slot < slots, "slot {slot} out of the {slots} slots of the destination batch");
-        assert_eq!(hwc.len(), 3 * (w0 as usize) * (h0 as usize), "image is not {w0}x{h0}x3");
+        let n = 3 * (w0 as usize) * (h0 as usize);
         let s = Shape::new(1, 3, h0, w0);
         let lb = Letterbox::compute(w0, h0, size);
         let bufs = scratch.buffers_for(self, (w0, h0, size));
-        self.gpu.write_f32(&bufs.interleaved, hwc);
-        self.to_chw_into(&bufs.interleaved, s, &bufs.chw);
+        match pixels {
+            Pixels::F32(hwc) => {
+                assert_eq!(hwc.len(), n, "image is not {w0}x{h0}x3");
+                self.gpu.write_f32(&bufs.interleaved, hwc);
+                self.to_chw_into(&bufs.interleaved, s, &bufs.chw);
+            }
+            Pixels::Rgb8(bytes) => {
+                assert_eq!(bytes.len(), n, "image is not {w0}x{h0}x3 bytes");
+                // Whole words straight from the image; a last partial word zero-padded.
+                let whole = n / 4 * 4;
+                self.gpu.write_bytes_at(&bufs.interleaved, 0, &bytes[..whole]);
+                if whole < n {
+                    let mut tail = [0u8; 4];
+                    tail[..n - whole].copy_from_slice(&bytes[whole..]);
+                    self.gpu.write_bytes_at(&bufs.interleaved, (whole / 4) as u64, &tail);
+                }
+                let total = s.numel();
+                let step = self.gpu.step(self.ids.need(self.ids.u8_nlc_nchw, "u8_nlc_nchw"), &[&bufs.interleaved, &bufs.chw], &[total, s.c, s.h * s.w], total);
+                self.gpu.submit(&[], &[step]);
+            }
+        }
         let content = Shape::new(1, 3, lb.new_h, lb.new_w);
         self.resize_into(&bufs.chw, s, &bufs.content, lb.new_h, lb.new_w, Filter::NearestHalfPixel, AlignCorners::HalfPixel);
         let border = Border::centre(lb.new_w, lb.new_h, size, size);
@@ -721,6 +771,7 @@ mod tests {
                 "crop2d" => ids.crop2d,
                 "nchw_nlc" => ids.nchw_nlc,
                 "nlc_nchw" => ids.nlc_nchw,
+                "u8_nlc_nchw" => ids.u8_nlc_nchw,
                 "film_chan" => ids.film_chan,
                 "mul" => ids.mul,
                 "add2" => ids.add2,

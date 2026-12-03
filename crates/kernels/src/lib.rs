@@ -1395,6 +1395,8 @@ pub const NEURO_TRACE: &str = include_str!("../wgsl/neuro_trace.wgsl");
 pub const NLC_BIAS_NCHW: &str = include_str!("../wgsl/nlc_bias_nchw.wgsl");
 /// `wgsl/nlc_nchw.wgsl`
 pub const NLC_NCHW: &str = include_str!("../wgsl/nlc_nchw.wgsl");
+/// `wgsl/u8_nlc_nchw.wgsl`
+pub const U8_NLC_NCHW: &str = include_str!("../wgsl/u8_nlc_nchw.wgsl");
 /// `wgsl/nlc_nchw_at.wgsl`
 pub const NLC_NCHW_AT: &str = include_str!("../wgsl/nlc_nchw_at.wgsl");
 /// `wgsl/nucleus_cut.wgsl`
@@ -2792,6 +2794,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("tau_scale_ds", TAU_SCALE_DS),
     ("topk_extract_step", TOPK_EXTRACT_STEP),
     ("topk_mask", TOPK_MASK),
+    ("u8_nlc_nchw", U8_NLC_NCHW),
     ("unpack_bf16", UNPACK_BF16),
     ("unpack_bf16_at", UNPACK_BF16_AT),
     ("unpack_fp8_rows", UNPACK_FP8_ROWS),

@@ -161,6 +161,8 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("resize_nearest", kernels::RESIZE_NEAREST),
     ("pad2d", kernels::PAD2D),
     ("nlc_nchw", kernels::NLC_NCHW),
+    // ... or its 8-bit bytes, widened on the device (`imaging::device::Pixels::Rgb8`).
+    ("u8_nlc_nchw", kernels::U8_NLC_NCHW),
 ];
 
 /// [`PIPELINES`] slot of `region_copy`.

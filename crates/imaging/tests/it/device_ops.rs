@@ -241,6 +241,25 @@ fn host_letterbox_equals_the_device_letterbox_bitwise() {
     }
 }
 
+/// An 8-bit photograph letterboxed from its own bytes is the f32 letterbox of the same pixels, bitwise: the
+/// device widens `byte / 255` as the host would. Byte counts that are not a whole number of words included.
+#[test]
+fn an_rgb8_image_letterboxes_like_its_f32_pixels() {
+    let gpu = testgpu::dev(PIPELINES);
+    let c = Ctx::new(&gpu);
+    let mut scratch = imaging::device::LetterboxScratch::default();
+    for (w0, h0, size) in [(640u32, 479u32, 640u32), (37, 11, 32), (5, 29, 32), (7, 3, 32)] {
+        let bytes: Vec<u8> = (0..3 * w0 * h0).map(|i| ((u64::from(i) * 7919) % 256) as u8).collect();
+        let floats: Vec<f32> = bytes.iter().map(|&b| f32::from(b) / 255.0).collect();
+        let fill = 114.0 / 255.0;
+        let (a, b) = (c.buf(3 * size * size), c.buf(3 * size * size));
+        let lb_f = c.letterbox_hwc_into(&floats, w0, h0, size, fill, &a, 1, 0);
+        let lb_b = c.letterbox_pixels_reusing(&mut scratch, imaging::device::Pixels::Rgb8(&bytes), w0, h0, size, fill, &b, 1, 0);
+        assert_eq!(lb_f, lb_b, "{w0}x{h0}->{size}: transform");
+        assert_eq!(c.download(&a, 3 * size * size), c.download(&b, 3 * size * size), "{w0}x{h0}->{size}: pixels");
+    }
+}
+
 #[test]
 fn crop_takes_the_requested_rectangle() {
     let (gpu, s) = ctx();

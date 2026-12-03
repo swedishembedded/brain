@@ -674,9 +674,15 @@ impl Yolo {
     /// input batch: one upload of the decoded image, then `imaging::Ctx::letterbox_hwc_into`, bitwise equal to
     /// `boxmath::letterbox_rgb` + [`Self::set_image`]. Returns the transform for un-letterboxing boxes.
     pub fn set_image_letterboxed(&self, slot: u32, src: &[f32], w0: u32, h0: u32) -> Letterbox {
+        self.set_pixels_letterboxed(slot, imaging::device::Pixels::F32(src), w0, h0)
+    }
+
+    /// [`Self::set_image_letterboxed`] of either pixel form: a decoded photograph's 8-bit RGB is uploaded as its
+    /// bytes and widened on the device, bitwise equal to its `byte / 255` floats.
+    pub fn set_pixels_letterboxed(&self, slot: u32, src: imaging::device::Pixels<'_>, w0: u32, h0: u32) -> Letterbox {
         assert!(slot < self.b, "slot {slot} out of the model batch {}", self.b);
         let ctx = imaging::Ctx::new(&self.gpu);
-        ctx.letterbox_hwc_reusing(&mut self.letterbox_scratch.borrow_mut(), src, w0, h0, self.cfg.input, LETTERBOX_FILL, &self.img, self.b, slot)
+        ctx.letterbox_pixels_reusing(&mut self.letterbox_scratch.borrow_mut(), src, w0, h0, self.cfg.input, LETTERBOX_FILL, &self.img, self.b, slot)
     }
 
     /// P4: set the ground-truth boxes for the detection loss. The assigner reads

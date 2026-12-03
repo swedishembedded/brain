@@ -83,8 +83,8 @@ impl Reader {
     /// Read every region of `img`.
     pub fn read(&self, img: &image::RgbImage, opts: &ReadOptions) -> Result<(Vec<Plate>, Timing), String> {
         let start = Instant::now();
-        let hwc: Vec<f32> = img.as_raw().iter().map(|&v| v as f32 / 255.0).collect();
-        let dets = self.detector.detect(&hwc, img.width(), img.height(), opts.conf, opts.iou);
+        // The photograph's own bytes, widened on the device: a quarter of the upload and no host conversion.
+        let dets = self.detector.detect_pixels(yolov8::Pixels::Rgb8(img.as_raw()), img.width(), img.height(), opts.conf, opts.iou);
         let detected = Instant::now();
         let charset = data::vision::Charset::new(&self.recognizer.cfg.charset)?;
         let ctx = self.recognizer.ctx();

@@ -30,6 +30,7 @@
 //! 5. class-aware NMS ([`crate::nms::nms`]).
 //! 6. [`crate::boxmath::Letterbox::invert_box`] -> original-image coords.
 
+use imaging::device::Pixels;
 use crate::boxmath::{dist_to_xyxy, Letterbox};
 use crate::net::DFL_DECODE;
 use crate::nms::{nms, Detection};
@@ -164,16 +165,33 @@ impl Yolo {
         conf_thresh: f32,
         iou_thresh: f32,
     ) -> Vec<Detection> {
-        self.detect_batch(&[(src, w0, h0)], conf_thresh, iou_thresh).pop().unwrap_or_default()
+        self.detect_pixels(Pixels::F32(src), w0, h0, conf_thresh, iou_thresh)
     }
 
     /// Batch inference: each `(src, w0, h0)` is letterboxed independently, run
     /// through one forward, decoded and NMS'd. Returns one `Vec<Detection>` per
     /// input image (original-image coords). The batch size MUST equal the model's
     /// configured batch `b`.
+    /// [`Self::detect`] of either pixel form: a decoded photograph's 8-bit RGB (`rgb[h0*w0*3]`) is uploaded as its
+    /// bytes, a quarter of the f32 copy and no host conversion, with the same detections.
+    pub fn detect_pixels(&self, src: Pixels<'_>, w0: u32, h0: u32, conf_thresh: f32, iou_thresh: f32) -> Vec<Detection> {
+        self.detect_pixels_batch(&[(src, w0, h0)], conf_thresh, iou_thresh).pop().unwrap_or_default()
+    }
+
     pub fn detect_batch(
         &self,
         images: &[(&[f32], u32, u32)],
+        conf_thresh: f32,
+        iou_thresh: f32,
+    ) -> Vec<Vec<Detection>> {
+        let pixels: Vec<(Pixels<'_>, u32, u32)> = images.iter().map(|&(src, w0, h0)| (Pixels::F32(src), w0, h0)).collect();
+        self.detect_pixels_batch(&pixels, conf_thresh, iou_thresh)
+    }
+
+    /// [`Self::detect_batch`] of either pixel form (see [`Self::detect_pixels`]).
+    pub fn detect_pixels_batch(
+        &self,
+        images: &[(Pixels<'_>, u32, u32)],
         conf_thresh: f32,
         iou_thresh: f32,
     ) -> Vec<Vec<Detection>> {
@@ -185,7 +203,7 @@ impl Yolo {
         // 1. letterbox each image on the device straight into its slot of the model's
         // [N,3,H,W] input: the decoded image is uploaded once, never resized on the host.
         let lbs: Vec<Letterbox> =
-            images.iter().enumerate().map(|(i, &(src, w0, h0))| self.set_image_letterboxed(i as u32, src, w0, h0)).collect();
+            images.iter().enumerate().map(|(i, &(src, w0, h0))| self.set_pixels_letterboxed(i as u32, src, w0, h0)).collect();
 
         let t_pre = std::time::Instant::now();
 

@@ -142,3 +142,22 @@ fn detect_is_independent_of_the_frames_before_it() {
         assert_eq!(streamed.detect(img, *w0, *h0, 0.0, 0.5), alone.detect(img, *w0, *h0, 0.0, 0.5), "{w0}x{h0}");
     }
 }
+
+/// A photograph detected from its 8-bit bytes gives exactly the detections of its `byte / 255` floats: the
+/// bytes are uploaded and widened on the device, the network sees the same input.
+#[test]
+fn an_rgb8_photograph_detects_like_its_float_pixels() {
+    if skip() {
+        return;
+    }
+    let cfg = YoloConfig::tiny(2);
+    let init = init_weights(&cfg, 7);
+    let model = Yolo::new(cfg.clone(), 1, cfg.input, &init);
+    let (w0, h0) = (97u32, 61u32);
+    let bytes: Vec<u8> = randvec(0xB17E, (w0 * h0 * 3) as usize).iter().map(|v| ((v + 1.0) * 127.5) as u8).collect();
+    let floats: Vec<f32> = bytes.iter().map(|&b| f32::from(b) / 255.0).collect();
+    let from_floats = model.detect(&floats, w0, h0, 0.0, 0.5);
+    let from_bytes = model.detect_pixels(yolov8::Pixels::Rgb8(&bytes), w0, h0, 0.0, 0.5);
+    assert!(!from_floats.is_empty());
+    assert_eq!(from_bytes, from_floats);
+}

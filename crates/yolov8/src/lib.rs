@@ -32,6 +32,8 @@ pub mod spec;
 pub mod train;
 pub mod train_vision;
 
+/// The pixel forms a detection takes (8-bit photographs upload as their bytes).
+pub use imaging::device::Pixels;
 pub use boxmath::Letterbox;
 pub use config::YoloConfig;
 pub use init::init_model as init_weights;
