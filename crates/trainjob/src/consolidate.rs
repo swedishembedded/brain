@@ -268,7 +268,7 @@ pub(crate) fn check_install_name(name: &str) -> Result<(), String> {
 /// The files of the checkpoint directory `dir`, by path relative to it (`/`-separated): regular files, at most
 /// [`MAX_CHECKPOINT_DEPTH`] directories deep, at most [`MAX_CHECKPOINT_FILES`] of them. Anything else (a link, a device)
 /// refuses the checkpoint.
-fn checkpoint_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+pub(crate) fn checkpoint_files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     fn walk(root: &Path, at: &Path, depth: usize, files: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
         for entry in std::fs::read_dir(at).map_err(|e| format!("train: reading the checkpoint: {e}"))? {
             let entry = entry.map_err(|e| format!("train: reading the checkpoint: {e}"))?;

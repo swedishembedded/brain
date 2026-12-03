@@ -317,3 +317,39 @@ fn a_published_checkpoint_is_installed_by_its_manifest_digest() {
     assert_reservation_returned(&rig);
 }
 
+/// A served timeline model is calibrated by the service into a new model of the store: the calibration is fitted on
+/// the request's validation subjects against a copy, which is installed (and published) under its own name, so the
+/// model being served is never written and the calibrated one is served beside it.
+#[test]
+fn a_served_timeline_model_is_calibrated_into_a_model_of_its_own() {
+    use horizon::synthetic::population;
+    use trainjob::timeline::{calibrate_spec, spec, ACTION, CALIBRATE};
+
+    let lines = |subjects: &[horizon::timeline::Subject]| -> Vec<u8> { subjects.iter().map(|s| serde_json::to_string(s).unwrap() + "\n").collect::<String>().into_bytes() };
+    let rig = rig_qwen3("calibrate", 16 << 30);
+    let (train, _) = population(150, 1);
+    let (held, _) = population(40, 2);
+    let (validation, _) = population(800, 4);
+    let params = json!({"absorbing": "death:a,death:b", "knots": "0,2,5,10", "steps": 6, "batch": 32, "eval_interval": 3, "seed": 3, "install_as": "risk-base"});
+    run_action(&rig, ACTION, &spec(), params, &[("dataset", lines(&train)), ("held_out", lines(&held))], &Frames::default()).expect("the training");
+
+    let calibrate = |p: Value| run_action(&rig, CALIBRATE, &calibrate_spec(), p, &[("validation", lines(&validation))], &Frames::default());
+    let asked = json!({"model": "local/risk-base", "horizons": "2,5", "kind": "logistic", "min_events": 5, "install_as": "risk-calibrated"});
+    let done = calibrate(asked.clone()).expect("the calibration");
+    assert_eq!(done.outputs["installed_as"], "local/risk-calibrated");
+    assert!(done.outputs["checkpoint_digest"].is_string(), "published like any checkpoint");
+    let models = rig.dir.join("models");
+    let store = brain_modelstore::Store::new(&models);
+    let dir_of = |name: &str| store.local(&brain_modelref::ModelRef::parse(name).unwrap()).expect("in the store").dir;
+    assert!(dir_of("local/risk-calibrated").join("calibration.json").is_file());
+    assert!(!dir_of("local/risk-base").join("calibration.json").exists(), "the served model is not written");
+    let card = store.local(&brain_modelref::ModelRef::parse("local/risk-calibrated").unwrap()).unwrap().card.unwrap();
+    assert_eq!((card.id.as_str(), card.family.as_str()), ("local/risk-calibrated", "horizon"));
+
+    assert!(calibrate(asked).unwrap_err().contains("already in the model store"));
+    let missing = json!({"model": "local/nothing", "horizons": "2,5", "install_as": "z"});
+    assert!(calibrate(missing).unwrap_err().contains("not in the model store"));
+    assert!(work_is_clean(&rig.work_root));
+    assert_reservation_returned(&rig);
+}
+

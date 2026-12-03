@@ -282,7 +282,10 @@ as the input blobs `dataset` and `held_out` or `dataset_digest` and `held_out_di
 leaves like a full-parameter checkpoint (a manifest of per-file digests, `checkpoint_digest`); `install_as` installs
 it as `local/<name>` with a manifest of family `horizon`, and the server then serves it as a model of its own.
 `timeline_synthesize` draws the synthetic population with known hazards (`subjects`, `seed`, `shift_age`,
-`shift_x1`) as the blob `subjects` and, with an artifact store, `dataset_digest`.
+`shift_x1`) as the blob `subjects` and, with an artifact store, `dataset_digest`. `timeline_calibrate` calibrates a
+timeline model of the store (`model`; an ensemble member by member) on `validation` (blob) or `validation_digest`
+with the model's own `calibrate` params, into a copy installed as `local/<install_as>` and published like any
+checkpoint; the model it was copied from, which may be serving, is never written.
 
 ## Raw-text records
 

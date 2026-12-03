@@ -8,7 +8,8 @@
 
 //! The `timeline_train` action: a timeline model (or an ensemble) trained on `timeline-v1` subjects, published like any
 //! other checkpoint of this service. `timeline_synthesize` draws subjects of the synthetic population whose hazards are
-//! known, so an application that reaches the service only through its API has data to train, hold out and shift.
+//! known, so an application that reaches the service only through its API has data to train, hold out and shift, and
+//! `timeline_calibrate` calibrates a model of the store into a new one, the served directory never written.
 //!
 //! The training itself is `horizon::lifecycle::train`, the one implementation the local action shares: this module
 //! stages the two datasets (blobs of the call, or digests of the artifact store), points it at a private output
@@ -161,5 +162,79 @@ pub fn synthesize(env: &JobEnv, inv: &Invocation) -> ActionResult {
         outcome = outcome.set("dataset_digest", json!(digest.hex()));
     }
     Ok(outcome.blob("subjects", Blob::new(Media::Text, text.into_bytes())))
+}
+
+/// The calibration action's name.
+pub const CALIBRATE: &str = "timeline_calibrate";
+
+/// What `timeline_calibrate` is: the model's own `calibrate` with the model named in the store instead of by path, the
+/// validation subjects by blob or digest, and the calibrated copy installed under a name of its own.
+pub fn calibrate_spec() -> ActionSpec {
+    let mut spec = horizon::lifecycle::calibrate_spec();
+    spec.name = CALIBRATE.to_string();
+    spec.summary = "calibrate a timeline model of the model store (or an ensemble, member by member) on validation subjects into a new model: the calibrated copy is installed as `local/<install_as>` (and published by manifest digest), the model it was copied from untouched".to_string();
+    spec.params.retain(|p| !["weights", "out", "force"].contains(&p.name.as_str()));
+    for input in &mut spec.inputs {
+        input.required = false;
+    }
+    spec.training()
+        .param(ParamSpec::new("model", ParamType::Str, "the timeline model to calibrate, `<vendor>/<repo>` in the server's model store").required())
+        .param(ParamSpec::new("validation_digest", ParamType::Str, "the validation subjects, as a blake3 digest of the server's artifact store (or attach them as the input blob `validation`; exactly one of the two)"))
+        .param(ParamSpec::new("install_as", ParamType::Str, "install the calibrated model in the model store as `local/<this name>` (letters, digits, `.`, `_`, `-`; it must not exist yet)").required())
+}
+
+/// The model, validation subjects and name a calibration request names, checked without touching a store.
+pub struct CalibrationRequest {
+    pub model: String,
+    pub validation: Source,
+    pub install_as: String,
+}
+
+impl CalibrationRequest {
+    pub fn from_invocation(inv: &Invocation) -> Result<CalibrationRequest, String> {
+        let model = inv.get_str("model").ok_or(format!("{CALIBRATE}: model is required"))?;
+        let install_as = inv.get_str("install_as").ok_or(format!("{CALIBRATE}: install_as is required"))?;
+        check_install_name(&install_as)?;
+        Ok(CalibrationRequest { model, validation: source(inv, "validation", "validation_digest")?, install_as })
+    }
+}
+
+/// Copies the model into a private directory, calibrates the copy in place and installs it.
+pub fn calibrate(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+    let request = CalibrationRequest::from_invocation(inv)?;
+    let from = crate::job::resolve_model(env.models_dir.as_deref(), "model", &request.model)?;
+    let work = Workdir::create(env)?;
+    let copy = work.path().join("model");
+    for (name, path) in crate::consolidate::checkpoint_files(&from)? {
+        if name == brain_modelstore::MANIFEST_FILE {
+            continue;
+        }
+        let dest = copy.join(&name);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{CALIBRATE}: copying {name}: {e}"))?;
+        }
+        std::fs::copy(&path, &dest).map_err(|e| format!("{CALIBRATE}: copying {name}: {e}"))?;
+    }
+    work.ensure_within_quota()?;
+    let staged = work.path().join("validation");
+    bring(&request.validation, &inv.blobs, env.store.as_ref(), work.staging(), &staged)?;
+    let bytes = std::fs::read(&staged).map_err(|e| format!("{CALIBRATE}: reading validation: {e}"))?;
+    let mut call = Invocation::new();
+    call.cancel = inv.cancel.clone();
+    call.params = inv.params.clone();
+    if let Some(params) = call.params.as_object_mut() {
+        for host_side in ["model", "validation_digest", "install_as"] {
+            params.remove(host_side);
+        }
+    }
+    call = call.set("weights", json!(copy.to_string_lossy())).set("force", json!(true)).blob("validation", Blob::new(Media::Text, bytes));
+    let calibrated = horizon::lifecycle::calibrate(&call, progress)?;
+    let id = format!("local/{}", request.install_as);
+    let manifest = json!({"id": id, "family": "horizon", "roles": {"weights": "."}});
+    std::fs::write(copy.join(brain_modelstore::MANIFEST_FILE), manifest.to_string()).map_err(|e| format!("{CALIBRATE}: writing the manifest: {e}"))?;
+    let mut report = calibrated.outputs.clone();
+    report["status"] = json!("completed");
+    report["calibrated_from"] = json!(request.model);
+    checkpoint_outcome(env, &copy, Some(&request.install_as), report)
 }
 
