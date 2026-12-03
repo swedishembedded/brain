@@ -521,7 +521,7 @@ pub struct Conv {
     sb: DeviceBuffer,       // packed scale|bias [2C] = BN-eval collapsed (fused conv_act)
     /// Whether `sb` holds the current BN-eval collapse. Computed lazily on the
     /// first eval-mode forward and reused across frames (constant in inference);
-    /// invalidated when the block re-enters train mode.
+    /// invalidated by a train-mode forward, which moves the running stats.
     sb_ready: std::cell::Cell<bool>,
     act: DeviceBuffer,      // SiLU output (block output) [out]
     // The backward's gradients wrt bn_out and conv_out live only through `backward`: they come from the context's
@@ -653,11 +653,10 @@ impl Conv {
     /// stats). Inference-only concern: it changes which BN kernel `forward`
     /// dispatches, never the graph or any buffer.
     pub fn set_eval(&self, eval: bool) {
-        // Re-entering train mode invalidates the cached BN-eval collapse so the
-        // next eval recomputes it from the (now updated) running stats / affine.
-        if !eval {
-            self.sb_ready.set(false);
-        }
+        // Leaving eval mode keeps the cached BN-eval collapse: a train-mode
+        // forward is what changes the running stats and invalidates it, so an
+        // eval -> train -> eval round trip around an inference call (which is
+        // what `Yolo::detect` makes) re-reads nothing.
         self.train.set(!eval);
     }
 
@@ -979,7 +978,9 @@ impl Conv {
             return;
         }
 
-        // Train mode: conv -> batch-stat BN -> act.
+        // Train mode: conv -> batch-stat BN -> act. It updates the running stats (and the optimizer
+        // moves gamma/beta after it), so the BN-eval collapse cached by an earlier eval pass is stale.
+        self.sb_ready.set(false);
         let (conv_out, bn_out) = self.bn_temps(ctx);
         let conv = self.conv_steps(ctx, ps, x_in, &conv_out);
         let s_act = match act_pair(ctx, self.spec.act) {

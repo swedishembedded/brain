@@ -98,3 +98,29 @@ fn device_letterbox_input_equals_host_letterbox_input_bitwise() {
     }
     assert_eq!(host.raw_logits(), device.raw_logits(), "device-letterboxed input must reproduce the host path's logits");
 }
+
+/// A model that starts in train-mode BN (the loaded default) must not re-collapse its BatchNorm
+/// statistics on every `detect`: the call flips to eval mode and back, and that round trip changes
+/// no statistic, so only the first call may read the normalisation parameters back.
+#[test]
+fn repeated_detect_reads_back_only_its_logits() {
+    if skip() {
+        return;
+    }
+    let cfg = YoloConfig::tiny(2);
+    let init = init_weights(&cfg, 7);
+    let model = Yolo::new(cfg.clone(), 1, cfg.input, &init);
+    let (w0, h0) = (96u32, 64u32);
+    let img: Vec<f32> = randvec(0xBEEF, (w0 * h0 * 3) as usize).iter().map(|v| (v + 1.0) * 0.5).collect();
+    let Some(before) = model.gpu.stats() else {
+        brain_testutil::skip_unavailable("the backend does not count readbacks");
+        return;
+    };
+    let first = model.detect(&img, w0, h0, 0.0, 0.5);
+    let after_first = model.gpu.stats().unwrap();
+    let second = model.detect(&img, w0, h0, 0.0, 0.5);
+    let after_second = model.gpu.stats().unwrap();
+    assert_eq!(first, second, "a repeated detect is the same detect");
+    let (cold, warm) = (after_first.readbacks - before.readbacks, after_second.readbacks - after_first.readbacks);
+    assert!(warm <= 3, "a warm detect reads back the class logits, the box logits and the decoded distances, not {warm} buffers (the first call read {cold})");
+}
