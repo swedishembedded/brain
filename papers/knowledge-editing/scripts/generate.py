@@ -416,21 +416,22 @@ def scale_arch(recs):
     return m
 
 
-def defects(recs):
-    """What the build with the two defects measured at a hundred associations (its invalidated record), and the first
-    solves' residuals of its runs as held rows grew: the evidence `sec:defects` states."""
+def variant(recs):
+    """What the variant of `sec:eval-variant` measured (the search without per-association rescaling, the weight
+    calibrated on the edited keys alone): its hundred associations, and the first solves' residuals of its run sets as
+    the held rows grow. Its records are the invalidated ones, read by id and not through `current`."""
     rec = recs.get("scale-100-qwen3-0.6b-a100")
     if rec is None:
         return ""
     rs = reports(rec)
-    m = macro("DefectCommit", tex(rec["brain_commit"]))
-    m += macro("DefectEfficacy", pct([r["after"]["efficacy"] for r in rs]))
-    m += macro("DefectSteps", f0(min(a["target_steps"] for r in rs for a in r["associations"])))
-    m += macro("DefectLoss", spread([mean([a["target_loss"] for a in r["associations"]]) for r in rs], f1))
-    m += macro("DefectKeys", spread([r["sites"][0]["solves"][0]["keys"] for r in rs], grouped))
-    m += macro("DefectResidual", spread([r["sites"][0]["solves"][0]["residual_fraction"] for r in rs], f2))
-    m += macro("DefectSolve", secs([r["timing"]["solve"] for r in rs]))
-    # The same quantity on the defective build's smaller edits: residual of the first solve against its key count.
+    m = macro("VariantCommit", tex(rec["brain_commit"]))
+    m += macro("VariantEfficacy", pct([r["after"]["efficacy"] for r in rs]))
+    m += macro("VariantSteps", f0(min(a["target_steps"] for r in rs for a in r["associations"])))
+    m += macro("VariantLoss", spread([mean([a["target_loss"] for a in r["associations"]]) for r in rs], f1))
+    m += macro("VariantKeys", spread([r["sites"][0]["solves"][0]["keys"] for r in rs], grouped))
+    m += macro("VariantResidual", spread([r["sites"][0]["solves"][0]["residual_fraction"] for r in rs], f2))
+    m += macro("VariantSolve", secs([r["timing"]["solve"] for r in rs]))
+    # The same quantity on the variant's smaller edits: residual of the first solve against its key count.
     rows = []
     for eid in ["relation-kyoto-unkept-qwen3-0.6b-a100", "relation-kyoto-kept-qwen3-0.6b-a100", "six-facts-qwen3-0.6b-a100", "scale-10-qwen3-0.6b-a100", "scale-100-qwen3-0.6b-a100"]:
         r = recs.get(eid)
@@ -438,7 +439,7 @@ def defects(recs):
             continue
         first = [x["sites"][0]["solves"][0] for x in reports(r)]
         rows.append((mean([f["keys"] for f in first]), mean([f["residual_fraction"] for f in first])))
-    m += macro("DefectResidualByKeys", ", ".join(f"{f2(res)} at {grouped(k)}" for k, res in rows))
+    m += macro("VariantResidualByKeys", ", ".join(f"{f2(res)} at {grouped(k)}" for k, res in rows))
     return m
 
 
@@ -455,7 +456,7 @@ def main():
     m += scale_arch(recs)
     m += relation(recs)
     m += donor(recs)
-    m += defects(recs)
+    m += variant(recs)
     six_facts_table(recs)
     records_table(recs)
     write("macros.tex", m)

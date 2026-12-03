@@ -159,8 +159,9 @@ width. Without held keys this is $\lambda = m_{\text{med}}(1-s)/s$ with
 $m=k^\top C_\varepsilon^{-1}k$. Held keys that leave less room than $s$ even
 at a weight $10^{-8}$ times that one (a held key equal to an edited one caps it
 at one half) give that smallest weight, and the report states the share
-reached. Calibrated on the edited keys alone, a hundred associations' held rows
-left the solve writing under a tenth of what it was asked. A higher $s$ edits
+reached. With $\lambda$ calibrated on the edited keys alone, a hundred
+associations' held rows leave the solve writing under a tenth of what it is
+asked (\cref{sec:eval-variant}). A higher $s$ edits
 harder; a lower one keeps more of everything else. A fixed weight remains
 available (\code{--preservation}).
 
@@ -197,8 +198,9 @@ its own $h_b$ with $h_b+\delta$; $\lVert h_b\rVert$ in the decay and the clamp
 is the bare prompt's. Many associations are searched in one batch, but
 $\mathcal{J}$ is each association's own: the gradient each reads back is
 rescaled to its own mean, so how many associations are searched together does
-not change any one's balance between likelihood and decay (it did in an earlier
-build, where a hundred associations searched together never converged). The
+not change any one's balance between likelihood and decay; without the
+rescaling, a hundred associations searched together do not converge
+(\cref{sec:eval-variant}). The
 backward pass stops at the boundary: the layers below and the embedding have
 nothing to differentiate. An insertion's search stops once every target token of
 its prompt and of each phrasing, without a prefix, has probability at least

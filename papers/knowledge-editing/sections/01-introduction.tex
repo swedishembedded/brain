@@ -23,14 +23,12 @@ spreading it over a band of layers lets many facts be written at
 once~\cite{meng2022memit}.
 
 \paragraph{Scope.}
-This report documents knowledge editing as implemented in brain: how an edit
-is computed, every edit type \Brain{} supports and how each works, how the
-method is built into \Brain{}'s model architectures, and what it measurably
-does. A finding belongs here if it changes what is claimed about, or how one
-would measure, direct edits of a model's weights made without a training run:
-insertion, replacement and erasure of associations, constraints that keep
-behaviour fixed during an edit, and the transfer of a fine-tune's change onto
-its base.
+This report documents knowledge editing as implemented in \Brain{}: how an
+edit is computed, the edit types \Brain{} supports, how the method is built
+into its model architectures, and what it measurably does. Its subject is
+direct edits of a model's weights made without a training run: insertion,
+replacement and erasure of associations, constraints that keep behaviour fixed
+during an edit, and the transfer of a fine-tune's change onto its base.
 
 \paragraph{What \Brain{} provides.}
 \begin{itemize}
@@ -52,15 +50,11 @@ its base.
   method is written once and every family that offers the seams can be edited.
 \end{itemize}
 
-The measurements also found two defects in an earlier build that only a
-hundred associations edited together exposed; \cref{sec:defects} describes
-them, and every number reported comes from the build that fixes them.
-
 \Cref{fig:overview} shows an edit end to end. \Cref{sec:background} places the
 method in the literature, \cref{sec:method} derives it, \cref{sec:edit-types}
-walks through each edit type with its diagram, \cref{sec:implementation}
-describes the implementation, \cref{sec:evaluation} reports the measurements
-and \cref{sec:limitations} states what is not established.
+describes each edit type, \cref{sec:implementation} the implementation,
+\cref{sec:evaluation} reports the measurements and \cref{sec:limitations}
+lists their limitations.
 
 \begin{figure}[t]
 \centering

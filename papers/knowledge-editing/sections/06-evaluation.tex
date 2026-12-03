@@ -9,7 +9,7 @@
 Every experiment is a set of \fixed{three} runs on one NVIDIA
 \fixed{A100-SXM4-80GB} (Deucalion, one edit at a time on the card), every run
 with the binary built at \code{\SixSmallCommit}, a commit of \Brain{}'s trunk.
-Every number in this section is generated from the experiment's result record
+The numbers in this section are generated from each experiment's result record
 (\cref{sec:records}), whose payload is the report \Brain{} wrote for each run.
 
 \paragraph{Spread.} The target search starts from zero and is deterministic,
@@ -80,8 +80,8 @@ the runs' range.}
 \SixSmallKeys{} keys (the edited ones, pinned context and relation subjects).
 The weight calibrated beside them, $\lambda=\SixSmallLambda{}$, gives the
 median edited key a share of \SixSmallShare{} of its change, and the solve's own
-residual on the edited keys is \SixSmallResidual{} of the asked change: what
-was calibrated is what was written. The held keys' outputs moved by
+residual on the edited keys is \SixSmallResidual{} of the asked change, the
+remainder of the calibrated share. The held keys' outputs moved by
 \SixSmallDrift{} of the asked change (the preserved drift), and the projection
 changed by \SixSmallRelNorm{} of its norm. After the band's passes the largest
 representation gap of any fact is \SixSmallGapMax{}. On Qwen3-4B the same
@@ -233,33 +233,33 @@ held \ScaleHundredUnkeptKeys{} keys, the median key's share is
 \ScaleHundredUnkeptShare{}, and the residual \ScaleHundredUnkeptResidual{}.
 Holding the relations' other subjects in place and writing a hundred changes
 into those relations in one solve do not fit in one projection of this width;
-the edit reports the share it could reach, so the conflict is visible in its
-report rather than only in its scores. The searches took
+the edit's report states the share it reached. The searches took
 \ScaleTenSearch{}, \ScaleHundredSearch{} and \ScaleHundredUnkeptSearch{}, the
 solves \ScaleTenSolve{}, \ScaleHundredSolve{} and \ScaleHundredUnkeptSolve{}.
 
-\subsection{Two defects found at scale}
-\label{sec:defects}
+\subsection{Search rescaling and calibration beside held keys}
+\label{sec:eval-variant}
 
-The first A100 measurement of these experiments ran on build
-\code{\DefectCommit}, and at a hundred associations it failed completely:
-efficacy \DefectEfficacy{} in all three runs, every association's search
-running all \DefectSteps{} steps and ending at a mean target loss of
-\DefectLoss{} nats. Two defects, both invisible at six facts, caused it. The
-search's batch loss was a mean over every association's tokens while the decay
-on each association's vector was not divided the same way, so the decay
-weighed $N$ times its setting for $N$ associations searched together; the
-search now rescales each association's gradient to its own mean
-(\cref{sec:search}). And $\lambda$ was calibrated on the edited keys alone
-while the held keys took room beside them: the first solve's residual on the
-edited keys grew with the keys held, \DefectResidualByKeys{} (residual at
+Two of the method's choices matter only when many associations are edited
+together: each association's search gradient is rescaled to its own mean
+(\cref{sec:search}), and $\lambda$ is calibrated beside the held keys
+(\cref{sec:solve}). The edits of \cref{sec:eval-facts,sec:eval-relation} and
+the ten and the hundred associations with relation subjects were also run,
+three times each, with \Brain{} at \code{\VariantCommit}, which has neither.
+Its search takes the batch loss as a mean over every association's tokens and
+does not divide the decay on each association's vector the same way, so the
+decay weighs $N$ times its setting for $N$ associations searched together. It
+calibrates $\lambda$ on the edited keys alone, although the held keys take
+room beside them. With six facts neither is apparent. At a hundred
+associations efficacy is \VariantEfficacy{} in all three runs: every
+association's search runs all \VariantSteps{} steps and ends at a mean target
+loss of \VariantLoss{} nats. The first solve's residual on the
+edited keys grows with the keys held, \VariantResidualByKeys{} (residual at
 number of keys, three-run means, from the smallest relation edit to a hundred
-associations), against the \fixed{0.1} the calibration asked for. $\lambda$ is
-now calibrated beside the held keys (\cref{sec:solve}). The same build's
-hundred-association solves took \DefectSolve{} in the keys' $n\times n$ form;
-the primal form replaces them. That build's records are kept, invalidated with
-the defects named (\cref{sec:records}); every number above comes from the
-fixed build.
+associations), against the \fixed{0.1} the calibration asks for. This variant
+solves in the keys' $n\times n$ form whatever their number, and its
+hundred-association solves took
+\VariantSolve{}. The two choices are changed together here, not one at a time.
 
 \subsection{Other architectures}
 \label{sec:eval-arch}

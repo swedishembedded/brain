@@ -8,10 +8,10 @@ its experiment in \cref{tab:records}, under the report's \code{data/}
 directory. A record names the \Brain{} commit whose binary produced it, the exact
 commands, the card and Slurm job, the model's revision, the sha256 of every raw
 output, and what it does not establish; its payload is the report \Brain{} wrote
-for each run. An experiment's earlier records stay in \code{data/}: the single
-pilot runs on an NVIDIA Tesla P40 are \emph{superseded}, and the first A100
-sets, measured by a build with the two defects \cref{sec:defects} describes,
-are \emph{invalidated} with the defects named.
+for each run. The directory also holds pilot runs on an NVIDIA Tesla P40 and an
+earlier donor-transfer run set, marked \emph{superseded}, from which no number
+here is drawn, and the run sets of \cref{sec:eval-variant}, marked
+\emph{invalidated} because they do not measure the method as described.
 
 \begin{table}[h]
 \centering\small

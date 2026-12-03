@@ -46,13 +46,13 @@ measured.
 \label{sec:replace}
 
 A replacement is an insertion over a prompt the model already answers
-(``The capital of Japan is'' $\to$ ``Kyoto'' over ``Tokyo''). Nothing in the
-solve distinguishes it: the search raises the new target, and the old one
-falls because both compete at the same position. What distinguishes it is
-its neighbourhood. A known fact's key lies close to the keys of the
-relation's other subjects (South Korea's, China's), so a change written at
-Japan's key also moves theirs. \Cref{sec:relation} is how \Brain{} holds them,
-and \cref{sec:evaluation} measures it.
+(``The capital of Japan is'' $\to$ ``Kyoto'' over ``Tokyo''). The solve is
+the same: the search raises the new target, and the old one falls because both
+compete at the same position. The difference is in the neighbourhood. A known
+fact's key lies close to the keys of the relation's other subjects (South
+Korea's, China's), so a change written at Japan's key also moves theirs.
+\Cref{sec:relation} describes how \Brain{} holds them in place, and
+\cref{sec:eval-relation} measures it.
 
 \subsection{Erasure}
 \label{sec:erase}
@@ -208,8 +208,9 @@ singular subspace even when the spectrum decays slowly. The small matrix
 $Q^\top D$ is then reduced exactly: the leading $r$ eigenvectors $U_r$ of its
 Gram give $A=U_r^\top Q^\top D$ and $B=QU_r$. The report states, for every
 linear, the share $\lVert BA\rVert_F^2/\lVert D\rVert_F^2$ of the difference the
-patch keeps, and the same share pooled over all linears, so a rank too small to carry what the donor learned is visible
-rather than silent. The patch is an adapter like any edit: served beside the
+patch keeps, and the same share pooled over all linears, so a rank too small
+to carry what the donor learned shows in the report. The patch is an adapter
+like any edit: served beside the
 base, folded into it, or stacked with associations edited on top.
 
 \begin{figure}[t]
