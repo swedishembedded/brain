@@ -3417,6 +3417,23 @@ pub enum Fused {
     /// so the result does not depend on how the partial kernel's blocks were scheduled. Params `[total, Cout, Ho*Wo, S,
     /// act]` with `total = N * Cout * Ho * Wo` and `act` as `conv_act` takes it; bindings `part`, `sb` read, `y` written.
     Conv2dActReduce,
+    /// `conv2d_i8_quant`: an fp32 NCHW activation packed into channels-last int8 words, `[N * H * W, C / 4]`, with one
+    /// symmetric scale (`q = clamp(rint(x * inv_scale), -127, 127)`). Params `[N, C, H * W, inv_scale]` with the scale's
+    /// reciprocal as f32 bits; bindings `x` read, `xq` written. The input of [`Fused::ConvI8Fwd`].
+    ConvI8Quant,
+    /// `conv2d_i8_fwd`: the dense conv forward over int8 operands with the dequantising BatchNorm-eval affine and the
+    /// activation in the epilogue, `y = act(f32(sum xq * wq) * esb[2co] + esb[2co + 1])`. Params as `conv_act`'s eleven
+    /// words, Cin a multiple of 16; bindings `xq` (channels-last words), `wq` (`[Cout, K * K * Cin / 4]` words, tap
+    /// major) and `esb` read, `y` (NCHW f32) written.
+    ConvI8Fwd,
+    /// `conv2d_i8_fwd_splitk`: [`Fused::ConvI8Fwd`] over `S` runs of whole 16-word chunks of the reduction, each run's
+    /// exact int32 sums written to its own plane of an `[S, N, Cout, Ho, Wo]` scratch. Params: the conv uniform then
+    /// `[S]` ([`conv_i8_split`] derives it, no run empty); bindings `xq`, `wq` read, `part` written. [`Fused::ConvI8Reduce`]
+    /// finishes it.
+    ConvI8FwdSplitK,
+    /// `conv2d_i8_reduce`: `y = act(f32(sum(part[0..S])) * esb[2co] + esb[2co + 1])`. Params `[total, Cout, Ho*Wo, S,
+    /// act]` with `total = N * Cout * Ho * Wo`; bindings `part`, `esb` read, `y` written.
+    ConvI8Reduce,
     /// `matmul_i8w_dx`: the input gradient of a linear whose frozen weight is
     /// resident as packed int8, `out[m,k] (+)= sum_n dy[m,n] * q[n,k] *
     /// sw[n,k/32]` - the weight dequantised exactly as it is staged, fp32
@@ -3534,6 +3551,60 @@ pub fn conv2d_fwd_split(params: &[u32], compute_units: u32) -> Option<u32> {
     }
     let run = slices.div_ceil(splits);
     Some(slices.div_ceil(run)).filter(|s| *s > 1)
+}
+
+/// Threads per block of [`Fused::ConvI8Quant`] and [`Fused::ConvI8Reduce`], one output element each.
+const CONV_I8_ELEMENTWISE_BLOCK: u32 = 256;
+
+/// Reduction words one block of the int8 conv stages per chunk: `BRAIN_CI_KW` in `cu/conv2d_i8.cu`.
+const CONV_I8_CHUNK_WORDS: u32 = 16;
+
+/// Resident blocks per multiprocessor the split int8 forward fills with one wave. Its 21 KB of shared memory and modest
+/// register block let more blocks share a multiprocessor than the fp32 forward's.
+const CONV_I8_SPLIT_BLOCKS_PER_UNIT: u32 = 4;
+
+/// Chunks of the reduction below which an int8 run is not worth its own block.
+const CONV_I8_MIN_RUN_CHUNKS: u32 = 2;
+
+/// Output channels one block of the int8 conv covers: the SAME rule as `brain_ci_bm` in `cu/conv2d_i8.cu`.
+fn conv_i8_rows_tile(cout: u32) -> u32 {
+    if cout <= 32 { 32 } else { 64 }
+}
+
+/// Output positions one block of the int8 conv covers: `BRAIN_CI_BN_WIDE` for the 32-row tile, `BRAIN_CI_BN_NARROW`
+/// for the 64-row one.
+fn conv_i8_positions_tile(cout: u32) -> u32 {
+    if cout <= 32 { 128 } else { 64 }
+}
+
+/// Blocks of the int8 conv forward over `params` (the ten conv words), one run.
+fn conv_i8_blocks(params: &[u32]) -> u32 {
+    let (n, cout, ho, wo) = (params[0], params[4], params[8], params[9]);
+    cout.div_ceil(conv_i8_rows_tile(cout)) * (n * ho * wo).div_ceil(conv_i8_positions_tile(cout))
+}
+
+/// How the int8 conv forward of `params` (the ten conv words) splits its reduction over blocks on a device with
+/// `compute_units` multiprocessors: the run count `S`, `None` when one run is the whole reduction or the shape is not
+/// served. The count is re-derived from the rounded run length so no run is empty.
+pub fn conv_i8_split(params: &[u32], compute_units: u32) -> Option<u32> {
+    if !serves_conv_i8(params) {
+        return None;
+    }
+    let (cin, k) = (params[1], params[5]);
+    let chunks = (k * k * cin / 4).div_ceil(CONV_I8_CHUNK_WORDS);
+    let target = compute_units.max(1) * CONV_I8_SPLIT_BLOCKS_PER_UNIT;
+    let splits = (target / conv_i8_blocks(params)).min(chunks / CONV_I8_MIN_RUN_CHUNKS);
+    if splits < 2 {
+        return None;
+    }
+    let run = chunks.div_ceil(splits);
+    Some(chunks.div_ceil(run)).filter(|s| *s > 1)
+}
+
+/// The ten conv words of a convolution the int8 forward serves: a dense conv whose input channels are a whole number
+/// of 16-channel groups (a staged group of four words is then one tap's channels).
+fn serves_conv_i8(p: &[u32]) -> bool {
+    conv_shape(p).is_some() && p[1] % 16 == 0
 }
 
 /// Output positions one block of the conv forward covers: `BRAIN_CV_BN` in `cu/conv2d_f32.cu`.
@@ -3788,6 +3859,9 @@ const CONV2D_DW_REDUCE_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::St
 /// `conv2d_fwd_splitk`'s bindings: params, `x`, `w`, `part`.
 const CONV2D_FWD_SPLITK_BINDINGS: &[BindKind] = CONV2D_BINDINGS;
 
+/// `conv2d_i8_quant`'s bindings: params, `x`, `xq`.
+const CONV2D_I8_QUANT_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageReadWrite];
+
 /// `conv2d_act_reduce`'s bindings: params, `part`, `sb`, `y`.
 const CONV2D_ACT_REDUCE_BINDINGS: &[BindKind] = &[BindKind::Uniform, BindKind::StorageRead, BindKind::StorageRead, BindKind::StorageReadWrite];
 
@@ -3918,6 +3992,10 @@ impl Fused {
             Fused::Conv2dDwReduce => "conv2d_dw_reduce_f32",
             Fused::Conv2dFwdSplitK => "conv2d_fwd_splitk_f32",
             Fused::Conv2dActReduce => "conv2d_act_reduce_f32",
+            Fused::ConvI8Quant => "conv2d_i8_quant",
+            Fused::ConvI8Fwd => "conv2d_i8_fwd",
+            Fused::ConvI8FwdSplitK => "conv2d_i8_fwd_splitk",
+            Fused::ConvI8Reduce => "conv2d_i8_reduce",
             Fused::I8wDx => "matmul_i8w_dx",
             Fused::F32Fma => "matmul_f32_fma",
             Fused::F32DxFma => "matmul_f32_dx_fma",
@@ -3952,6 +4030,10 @@ impl Fused {
             Fused::Conv2dDwReduce => CONV2D_DW_REDUCE_BINDINGS,
             Fused::Conv2dFwdSplitK => CONV2D_FWD_SPLITK_BINDINGS,
             Fused::Conv2dActReduce => CONV2D_ACT_REDUCE_BINDINGS,
+            Fused::ConvI8Quant => CONV2D_I8_QUANT_BINDINGS,
+            Fused::ConvI8Fwd => CONV_BIAS_BINDINGS,
+            Fused::ConvI8FwdSplitK => CONV2D_BINDINGS,
+            Fused::ConvI8Reduce => CONV2D_ACT_REDUCE_BINDINGS,
             Fused::I8wDx => I8W_DX_BINDINGS,
             Fused::F32Fma | Fused::F32DxFma | Fused::F32DwFma | Fused::SoftmaxRowsDx => F32_GEMM_BINDINGS,
             Fused::FlashGqaKmask => FLASH_GQA_KMASK_BINDINGS,
@@ -4121,6 +4203,17 @@ impl Fused {
                 }
             }
             Fused::Conv2dActReduce => matches!(params, [total, cout, howo, splits, act] if *total >= 1 && *cout >= 1 && *howo >= 1 && *splits >= 1 && *act <= 3 && total % (cout * howo) == 0),
+            Fused::ConvI8Quant => matches!(params, [n, c, hw, _] if *n >= 1 && *c >= 1 && *hw >= 1 && u64::from(*n) * u64::from(*c) * u64::from(*hw) <= u64::from(i32::MAX as u32)),
+            Fused::ConvI8Fwd => params.len() == 11 && params[10] <= 3 && serves_conv_i8(&params[..10]),
+            // The int8 conv uniform plus a run count that leaves no run empty.
+            Fused::ConvI8FwdSplitK => {
+                params.len() == 11 && serves_conv_i8(&params[..10]) && {
+                    let chunks = (params[1] / 4 * params[5] * params[5]).div_ceil(CONV_I8_CHUNK_WORDS);
+                    let run = chunks.div_ceil(params[10].max(1));
+                    params[10] >= 2 && chunks.div_ceil(run) == params[10]
+                }
+            }
+            Fused::ConvI8Reduce => matches!(params, [total, cout, howo, splits, act] if *total >= 1 && *cout >= 1 && *howo >= 1 && *splits >= 1 && *act <= 3 && total % (cout * howo) == 0),
             Fused::I8wDx => matches!(params, [m, k, n, _] if *m >= 1 && *n >= 1 && *k >= 32 && k % 32 == 0
                 && u64::from(*m) * u64::from(*k) <= u64::from(u32::MAX)),
             Fused::F32Fma => serves_f32_gemm(params),
@@ -4181,6 +4274,10 @@ impl Fused {
             Fused::Conv2dDwReduce => params[0].div_ceil(CONV_DW_REDUCE_BLOCK),
             Fused::Conv2dFwdSplitK => conv2d_fwd_blocks(&params[..10], self.tile()) * params[10],
             Fused::Conv2dActReduce => params[0].div_ceil(CONV_ACT_REDUCE_BLOCK),
+            Fused::ConvI8Quant => (params[0] * params[1].div_ceil(4) * params[2]).div_ceil(CONV_I8_ELEMENTWISE_BLOCK),
+            Fused::ConvI8Fwd => conv_i8_blocks(&params[..10]),
+            Fused::ConvI8FwdSplitK => conv_i8_blocks(&params[..10]) * params[10],
+            Fused::ConvI8Reduce => params[0].div_ceil(CONV_I8_ELEMENTWISE_BLOCK),
             Fused::I8wDx | Fused::F32DxFma => dx_blocks(params, self.tile()),
             Fused::F32Fma => gemm_blocks(params, self.tile()),
             Fused::F32DwFma => dw_blocks(params, self.tile()),

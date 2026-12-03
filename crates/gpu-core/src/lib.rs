@@ -3276,6 +3276,74 @@ mod native_facade {
             ])
         }
 
+        /// Whether this device is offered the int8 convolution (`Fused::ConvI8Quant`, `ConvI8Fwd` and the split pair): a
+        /// CUDA device with `dp4a` that is not running native kernels withheld.
+        pub fn has_conv2d_i8(&self) -> bool {
+            [crate::Fused::ConvI8Quant, crate::Fused::ConvI8Fwd, crate::Fused::ConvI8FwdSplitK, crate::Fused::ConvI8Reduce]
+                .into_iter()
+                .all(|which| self.has_fused(which))
+        }
+
+        /// Whether the int8 forward serves the convolution `params` (the eleven words of `conv_act`): Cin a multiple of 16
+        /// on a device that [`Self::has_conv2d_i8`].
+        pub fn conv2d_i8_serves(&self, params: &[u32]) -> bool {
+            self.has_conv2d_i8() && crate::Fused::ConvI8Fwd.serves(params)
+        }
+
+        /// How the int8 forward of `params` (the eleven words of `conv_act`) splits its reduction over blocks on this
+        /// device: the run count, `None` where one run is the whole reduction.
+        pub fn conv2d_i8_split(&self, params: &[u32]) -> Option<u32> {
+            crate::native_upgrade::conv_i8_split(params.get(..10)?, self.caps().compute_units.unwrap_or(1))
+        }
+
+        /// Words of int8 activations ([`Self::conv2d_i8_steps`]'s `xq`) the convolution `params` reads: four channels a word.
+        pub fn conv2d_i8_input_words(&self, params: &[u32]) -> u64 {
+            u64::from(params[0]) * u64::from(params[1] / 4) * u64::from(params[2]) * u64::from(params[3])
+        }
+
+        /// Words of partial-sum scratch ([`Self::conv2d_i8_steps`]'s `part`) the convolution `params` needs split into `splits` runs.
+        pub fn conv2d_i8_scratch_words(&self, params: &[u32], splits: u32) -> u64 {
+            u64::from(splits) * u64::from(params[0]) * u64::from(params[4]) * u64::from(params[8]) * u64::from(params[9])
+        }
+
+        /// The int8 convolution `y = act(f32(sum(xq * wq)) * esb[2co] + esb[2co + 1])` of an fp32 NCHW input `x`:
+        /// quantise `x` with the symmetric scale whose reciprocal is `inv_scale` into `xq`, then one dispatch or - for a
+        /// `splits` run count from [`Self::conv2d_i8_split`] - a partial-sum dispatch into `part` and its reduction. `wq`
+        /// is the packed weight (`[Cout, K * K * Cin / 4]` words, tap major) and `esb` the per-channel dequantising
+        /// affine; `params` the eleven words of `conv_act`. Submit the steps in order. `None` where the device or the
+        /// shape is not served, or `part` is missing for a split.
+        #[allow(clippy::too_many_arguments)]
+        pub fn conv2d_i8_steps(
+            &self,
+            x: &DeviceBuffer,
+            xq: &DeviceBuffer,
+            wq: &DeviceBuffer,
+            esb: &DeviceBuffer,
+            y: &DeviceBuffer,
+            part: Option<&DeviceBuffer>,
+            params: &[u32],
+            inv_scale: f32,
+            splits: Option<u32>,
+        ) -> Option<Vec<Step>> {
+            if !self.conv2d_i8_serves(params) {
+                return None;
+            }
+            let hw = params[2] * params[3];
+            let mut steps = vec![self.fused_step(crate::Fused::ConvI8Quant, &[x, xq], &[params[0], params[1], hw, crate::f(inv_scale)])?];
+            match (splits, part) {
+                (None, _) => steps.push(self.fused_step(crate::Fused::ConvI8Fwd, &[xq, wq, esb, y], params)?),
+                (Some(runs), Some(part)) => {
+                    let mut partial = params[..10].to_vec();
+                    partial.push(runs);
+                    let total = params[0] * params[4] * params[8] * params[9];
+                    steps.push(self.fused_step(crate::Fused::ConvI8FwdSplitK, &[xq, wq, part], &partial)?);
+                    steps.push(self.fused_step(crate::Fused::ConvI8Reduce, &[part, esb, y], &[total, params[4], params[8] * params[9], runs, params[10]])?);
+                }
+                (Some(_), None) => return None,
+            }
+            Some(steps)
+        }
+
         /// The id under which this handle's backend holds the native CUDA
         /// kernel `kernel`, offering it on the first ask and remembering the
         /// answer. `None` is the backend declining - it cannot compile CUDA C++
