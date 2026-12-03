@@ -840,7 +840,8 @@ impl Yolo {
     /// per-channel int8 weights folded with the BatchNorm and dequantises through the fused activation epilogue; the
     /// stem and the head's final projections, and any unit `quant` does not name, stay fp32. The scales come from
     /// [`crate::calib::calibrate`] over representative images (never the images the accuracy is judged on). Training
-    /// forwards ignore it. Errors where the device has no int8 forward (a CUDA card with `dp4a` is required), so the
+    /// forwards ignore it. Each unit's int8 weights are taken from the weights it holds at its first eval forward, so
+    /// weights written afterwards need a train-mode forward (which drops them) or a fresh model. Errors where the device has no int8 forward (a CUDA card with `dp4a` is required), so the
     /// opt-in is never silently the fp32 path.
     pub fn enable_int8(&self, quant: vision::Quant) -> Result<(), String> {
         if !self.gpu.has_conv2d_i8() {
