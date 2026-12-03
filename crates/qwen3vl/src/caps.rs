@@ -120,9 +120,11 @@ pub const MAX_VIDEO_FRAMES: u32 = 32;
 /// checkpoint stores ([`Precision::stored`]), so a quantized GGUF is never
 /// widened to fp32 behind the caller's back. `int8` is brain's group-wise
 /// int8 product (`model::int8`): weights in 32-element groups with one scale
-/// each, which holds a `Q8_0` tensor's codes exactly, and ACTIVATIONS
-/// quantized to int8 on the device for every product, one scale per 32
-/// elements of a row (W8A8). Asked for on an fp32 or bf16 checkpoint it is
+/// each, which holds a `Q8_0` tensor's codes exactly. On a device with the
+/// native int8 dot the products are weight-only (the activations stay fp32);
+/// elsewhere they go through the shared tile decode, and a GGUF mixing
+/// K-quants with int8 tensors quantizes its activations to int8, one scale per
+/// 32 elements of a row (W8A8). Asked for on an fp32 or bf16 checkpoint it is
 /// lossy, which is why it is never chosen for one. The tier is reported on
 /// load and is part of the resident key, so an int8 resident is never reused
 /// for an fp32 request, or the reverse.
@@ -302,7 +304,7 @@ pub fn generate_spec() -> ActionSpec {
                 "precision",
                 ParamType::Str,
                 // perf-number: size ratio: int8 is 1 byte against fp32's 4, not a rate
-                "decoder storage tier: fp32 or int8 (int8 weights and int8 activations, ~4x less weight traffic per token); \
+                "decoder storage tier: fp32 or int8 (int8 weights, ~4x less weight traffic per token); \
                  omitted, the checkpoint's stored encoding (int8 for a quantized GGUF, else fp32)",
             ),
         )
@@ -369,7 +371,7 @@ pub fn manifest() -> Manifest {
     Manifest::new(
         MODEL,
         "Qwen3-VL -- image + text in, text out. Validation-tier: the decoder is held at the tier the \
-         checkpoint stores by default (int8 weights and activations for a quantized GGUF, else fp32), \
+         checkpoint stores by default (int8 weights for a quantized GGUF, else fp32), \
          temperature/top-k/top-p sampling (greedy by default), \
          one request at a time (no batching), context capacity set by the `ctx` param \
          (clamped to the checkpoint's own declared max_position_embeddings). \
@@ -1060,6 +1062,32 @@ pub fn linear_dtype(dir: &str, capacity: Capacity, precision: Precision) -> Resu
     with_resident(dir, capacity, precision, |hot| Ok(hot.model.linear_dtype().map(|dt| name(dt).to_string())))
 }
 
+/// The tiers a resident's weights landed on, read off the built model rather than the request: a request the device
+/// cannot serve is promoted, and only the model knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldTiers {
+    /// The decoder's per-layer linears; `None` when the shard owns no layer.
+    pub linears: Option<gpu_core::select::Dtype>,
+    /// The token embedding table.
+    pub embedding: gpu_core::select::Dtype,
+    /// The LM head.
+    pub head: gpu_core::select::Dtype,
+}
+
+/// [`HeldTiers`] of the resident for `(dir, capacity, precision)`, building it if this process has not.
+pub fn held_tiers(dir: &str, capacity: Capacity, precision: Precision) -> Result<HeldTiers, String> {
+    with_resident(dir, capacity, precision, |hot| {
+        let (embedding, head) = hot.model.table_dtypes();
+        Ok(HeldTiers { linears: hot.model.linear_dtype(), embedding, head })
+    })
+}
+
+/// Whether the resident for `(dir, capacity, precision)` reads its int8 linears weight-only (see
+/// [`Qwen3Vl::weight_only_int8`]), building it if this process has not.
+pub fn weight_only_int8(dir: &str, capacity: Capacity, precision: Precision) -> Result<bool, String> {
+    with_resident(dir, capacity, precision, |hot| Ok(hot.model.weight_only_int8()))
+}
+
 /// Print the per-kernel `--kernel-profile` table for this checkpoint's resident.
 ///
 /// The accumulator normally prints when the device drops, and a resident
@@ -1100,6 +1128,7 @@ fn report_tier(model: &Qwen3Vl, asked: Precision) {
             "qwenvl: WARNING: int8 was requested but this device promoted the decoder back to fp32 \
              (its capabilities cannot serve a packed int8 dot) -- this run is exact, and slow"
         ),
+        (Precision::I8, true) if model.weight_only_int8() => eprintln!("qwenvl: decoder at INT8 weights as stored, activations fp32; vision tower fp32"),
         (Precision::I8, true) => eprintln!("qwenvl: decoder linears at INT8 (int8 weights, activations quantized to int8 per 32-element group); vision tower fp32"),
         (Precision::F32, _) => {}
     }
@@ -1205,18 +1234,7 @@ fn load_gguf_resident(weights: &str, files: crate::gguf_import::GgufFiles, capac
     let seq_len = resolved_ctx_len(&cfg, capacity.ctx);
     let bytes = crate::footprint::estimate_vram_bytes(&cfg, precision, seq_len, n_visual_capacity);
     place_and_build(bytes, || {
-        let w = crate::gguf_import::weights(&files, &cfg)?;
-        let model = Qwen3Vl::from_imported(
-            w,
-            cfg.vision.clone(),
-            cfg.text.clone(),
-            seq_len,
-            cfg.image_token_id,
-            0,
-            n_visual_capacity,
-            cfg.mrope_section,
-            precision.dtype(),
-        );
+        let model = Qwen3Vl::from_gguf(&files, &cfg, seq_len, 0, n_visual_capacity, precision.dtype())?;
         report_tier(&model, precision);
         Ok(Resident { weights: weights.to_string(), capacity, precision, n_visual_capacity, seq_len, cfg: cfg.clone(), model, tok })
     })

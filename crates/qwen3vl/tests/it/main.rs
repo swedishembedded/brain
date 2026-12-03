@@ -8,5 +8,8 @@
 //! others run beside it.
 
 mod gguf_parity;
+mod gguf_resident;
 mod int8_tier;
 mod vision_tower_parity;
+
+brain_testutil::main!();

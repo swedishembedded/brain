@@ -98,10 +98,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use checkpoint::gguf::MmapGguf;
+use checkpoint::gguf_src::GgufSource;
+use checkpoint::remap::RemapSource;
 use data::qwen_tokenizer::QwenBpe;
 
+use gpu_core::select::Dtype;
+use qwen3::QwenConfig;
+
 use crate::config::{Qwen3VlConfig, VisionConfig};
-use crate::import::ImportedWeights;
+use crate::encoder::VisionWeights;
 
 /// llama.cpp's `general.architecture` for the Qwen3-VL language half.
 pub const GGUF_ARCHITECTURE: &str = "qwen3vl";
@@ -340,13 +345,9 @@ fn tensor(mg: &MmapGguf, name: &str) -> Result<Vec<f32>, String> {
     mg.tensor(name).ok_or_else(|| format!("qwen3vl gguf: missing tensor {name:?}"))?
 }
 
-/// Read both halves into the four brain weight sets `Qwen3Vl` consumes.
-///
-/// Streams one tensor at a time out of each mapping, the same as the
-/// safetensors route: peak host memory is the assembled model plus one
-/// tensor's fp32 expansion, never a whole-file dequantization.
-pub fn weights(files: &GgufFiles, cfg: &Qwen3VlConfig) -> Result<ImportedWeights, String> {
-    let lm = MmapGguf::open(files.lm.to_str().ok_or("qwen3vl gguf: non-UTF8 lm path")?)?;
+/// The projector half (`mmproj-*.gguf`) as the host weight sets the vision tower consumes: the ViT, the main
+/// merger and one merger per DeepStack tap, dequantized one tensor at a time out of the mapping.
+pub fn vision_weights(files: &GgufFiles, cfg: &Qwen3VlConfig) -> Result<VisionWeights, String> {
     let mmproj = MmapGguf::open(files.mmproj.to_str().ok_or("qwen3vl gguf: non-UTF8 mmproj path")?)?;
     let v = &cfg.vision;
 
@@ -393,16 +394,27 @@ pub fn weights(files: &GgufFiles, cfg: &Qwen3VlConfig) -> Result<ImportedWeights
         deepstack.push(m);
     }
 
-    // The language half is a dense Qwen3 under llama.cpp's own spelling: reuse
-    // that crate's gated map rather than restating it.
-    let mut decoder: HashMap<String, Vec<f32>> = HashMap::new();
-    for name in lm.names() {
-        if let Some(brain) = qwen3::gguf_import::gguf_to_brain(name, cfg.text.tie_embeddings) {
-            decoder.insert(brain, tensor(&lm, name)?);
-        }
-    }
+    Ok(VisionWeights { vision, main_merger, deepstack })
+}
 
-    Ok(ImportedWeights { vision, main_merger, deepstack, decoder })
+/// The tier each decoder linear of the language half is held at when the caller asks for `dt`: fp32 for
+/// [`Dtype::F32`]; for [`Dtype::I8`] the tier each tensor is stored in ([`qwen3::stored_weight_policy`]: Q4_K and
+/// Q5_K stay K-quants, every other block format is int8), or int8 throughout for a decoder stored as floats, where
+/// int8 is the caller's own lossy request.
+pub fn decoder_tiers(dt: Dtype, cfg: &QwenConfig, src: &dyn checkpoint::TensorSource) -> model::ops::TierPolicy {
+    match dt {
+        Dtype::I8 => qwen3::stored_weight_policy(cfg, src).unwrap_or_else(|| model::ops::TierPolicy::uniform(Dtype::I8)),
+        other => model::ops::TierPolicy::uniform(other),
+    }
+}
+
+/// The language half as a streaming source under brain's own qwen3 parameter names: a tensor is read, and
+/// uploaded, only when the decoder asks for it. The language half is a dense Qwen3 under llama.cpp's own spelling, so
+/// the name map is that crate's gated one ([`qwen3::gguf_import::gguf_plan`]) rather than a restatement of it.
+pub fn decoder_source(files: &GgufFiles, cfg: &Qwen3VlConfig) -> Result<RemapSource<'static>, String> {
+    let lm = MmapGguf::open(files.lm.to_str().ok_or("qwen3vl gguf: non-UTF8 lm path")?)?;
+    let plan = qwen3::gguf_import::gguf_plan(&lm, &cfg.text)?;
+    Ok(RemapSource::owning(Box::new(GgufSource::identity(lm)), plan))
 }
 
 /// `(GGUF leaf, brain leaf)` for one ViT block. Bias and weight are listed

@@ -36,14 +36,13 @@ review of this codebase assumed:
 
 ## Finish for release
 
-- [ ] No served model crate (`qwen3`/`qwen35`/`qwen35moe`/`qwen3vl`) has wired
-  its own GGUF loader onto the M8-M18 native K-quant device path yet - every
-  one still dequantizes a K-quant tensor to fp32 on load. The kernels, host
-  relayout, and dispatch seam are implemented and gated by real device-level
-  tests (see M8-M14); reaching for them from an actual model's loader is the
-  remaining step, and needs a real Q4_K_M/Q5_K_M checkpoint on this box to
-  validate against end to end (see "Recorded gaps" below - none is available
-  here today).
+- [ ] `qwen35moe` serves a released GGUF at uniform int8 (`gguf_load::default_tier`,
+  `resident_qwen35moe::default_tier`), so a K-quant tensor is re-encoded to int8
+  instead of held as stored. `qwen3`, `qwen35` and `qwen3vl` read each tensor at the
+  tier it is stored in (`gguf::held_tier`: `qwen3::stored_weight_policy`,
+  `qwen35::int8_gguf_resident::held_tiers`, `qwen3vl::gguf_import::decoder_tiers`);
+  `qwen35moe` needs the same per-tensor policy and a real Q4_K_M MoE checkpoint
+  to validate it against end to end (none is in the model store today).
 
 ## Needs a GPU run or hardware
 

@@ -180,7 +180,7 @@ fn mutate(w: &HashMap<String, Vec<f32>>, key: &str) -> HashMap<String, Vec<f32>>
 /// one must not change a single bit of the tower's output. The tiling is over
 /// the output, so each element is still one in-order `k` reduction; if that
 /// ever stops being true this is where it shows.
-#[test]
+#[brain_testutil::test]
 fn the_register_tiled_gemm_is_bit_identical_on_the_gpu() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;
@@ -202,7 +202,7 @@ fn the_register_tiled_gemm_is_bit_identical_on_the_gpu() {
 /// On the CPU JIT the same swap changes IMPLEMENTATION, not just schedule (see
 /// this file's header), so the claim there is numeric - and held to the same
 /// two-sided gate as the cross-backend comparison, never to cosine alone.
-#[test]
+#[brain_testutil::test]
 fn the_register_tiled_gemm_agrees_with_the_reference_on_the_cpu_jit() {
     let v = cfg();
     let vw = weights(&v, 3);
@@ -225,7 +225,7 @@ fn the_register_tiled_gemm_agrees_with_the_reference_on_the_cpu_jit() {
 /// gate that lets the vision half follow the decoder onto a card instead of
 /// being pinned to the CPU JIT: two backends, so numeric rather than exact,
 /// and on BOTH cosine and rel_l2.
-#[test]
+#[brain_testutil::test]
 fn the_tower_agrees_between_the_cpu_jit_and_the_gpu() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;
@@ -257,7 +257,7 @@ fn the_tower_agrees_between_the_cpu_jit_and_the_gpu() {
 /// cosine AND rel_l2 at the same thresholds as everything else here, because
 /// "it reassociates" is a reason to state a numeric bound, not a licence to
 /// skip one.
-#[test]
+#[brain_testutil::test]
 fn the_fused_flash_attention_matches_the_chunked_trio() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;

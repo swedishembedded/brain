@@ -22,10 +22,6 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 - [ ] The F16 vision projector of a Qwen3-VL GGUF is widened to fp32 on the
   device (`qwen3vl::encoder`).
-- [ ] The GGUF decoder is decoded to one host fp32 map
-  (`qwen3vl::gguf_import::weights`) before the int8 upload. A packed GGUF
-  source (`qwen3::gguf_import::open_source`'s plan) through
-  `Qwen3Vl::from_streamed_decoder` would bound the host copy to one tensor.
 
 ## Not started (outside this release)
 

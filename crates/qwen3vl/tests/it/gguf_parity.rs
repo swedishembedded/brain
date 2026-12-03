@@ -92,7 +92,7 @@ fn check(stage: &str, got: &HashMap<String, Vec<f32>>, want: &HashMap<String, Ve
     println!("  {stage:<12} {:>3} tensors, worst rel_l2 {worst_rel:.6} on {worst_name}", names.len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_gguf_route_reproduces_the_safetensors_weights_tensor_for_tensor() {
     let Some(gguf) = std::env::var("BRAIN_QWEN3VL_GGUF").ok().filter(|s| !s.is_empty()) else {
         println!("skipped: set BRAIN_QWEN3VL_GGUF to the Qwen3-VL language-half GGUF (or its directory)");
@@ -135,7 +135,16 @@ fn the_gguf_route_reproduces_the_safetensors_weights_tensor_for_tensor() {
         assert_eq!(g, h, "text config {name} from GGUF KV differs from config.json");
     }
 
-    let got = qwen3vl::gguf_import::weights(&files, &gcfg).expect("read both GGUF halves");
+    let got = qwen3vl::gguf_import::vision_weights(&files, &gcfg).expect("read the projector half");
+    // The decoder through the streaming source the model loads from, every tensor read the way the load reads it.
+    let lm = checkpoint::gguf::MmapGguf::open(files.lm.to_str().unwrap()).unwrap();
+    let plan = qwen3::gguf_import::gguf_plan(&lm, &gcfg.text).expect("the language half's name map");
+    drop(lm);
+    let source = qwen3vl::gguf_import::decoder_source(&files, &gcfg).expect("the language half as a source");
+    let mut decoder: HashMap<String, Vec<f32>> = HashMap::new();
+    for name in plan.keys() {
+        assert!(checkpoint::TensorSource::with_tensor(&source, name, &mut |data| drop(decoder.insert(name.clone(), data.to_vec()))), "the source cannot read {name}");
+    }
     let hf_map: HashMap<String, Vec<f32>> = checkpoint::safetensors::read_model_dir(std::path::Path::new(&hf))
         .expect("read the safetensors checkpoint")
         .into_iter()
@@ -150,5 +159,5 @@ fn the_gguf_route_reproduces_the_safetensors_weights_tensor_for_tensor() {
         check(&format!("deepstack{k}"), g, w, 1e-3, 0.999999);
     }
     // Q8_0 language half.
-    check("decoder", &got.decoder, &want.decoder, 2e-2, 0.9995);
+    check("decoder", &decoder, &want.decoder, 2e-2, 0.9995);
 }

@@ -107,6 +107,10 @@ pub enum DecoderBuild {
     /// [`Qwen3Vl::linear_dtype`] forwards) for what actually landed, never
     /// this request.
     Decode(Dtype),
+    /// `Qwen::new_shard_tiers_decode`: the same decode graph with each linear at the tier the policy names for it,
+    /// as a GGUF stores them (`qwen3::stored_weight_policy`). A GGUF source is read one tensor at a time at its
+    /// own tier, so a K-quant stays a K-quant and a Q8_0 tensor stays the int8 codes it is.
+    DecodeTiers(model::ops::TierPolicy),
     /// `Qwen::new_shard_dt`: a FROZEN (no grad/adam), batched-forward-capable
     /// build (`forward_steps`, not the incremental KV-cache path - see
     /// [`crate::model::Qwen::decode_steps`]'s own `is_whole` refusal) at the
@@ -214,6 +218,7 @@ impl Qwen3Vl {
         let n_layers = dcfg.n_layers as usize;
         let decoder = match build {
             DecoderBuild::Decode(dt) => Qwen::new_shard_dt_decode(dcfg, seq_len, dweights, Shard::whole(n_layers), dt),
+            DecoderBuild::DecodeTiers(tiers) => Qwen::new_shard_tiers_decode(dcfg, seq_len, dweights, Shard::whole(n_layers), &tiers),
             DecoderBuild::Batched => Qwen::new(dcfg, 1, seq_len, dweights),
             DecoderBuild::ShardedInference(dt, shard) => Qwen::new_shard_dt(dcfg, 1, seq_len, dweights, shard, dt),
         };
@@ -251,6 +256,7 @@ impl Qwen3Vl {
         let n_layers = dcfg.n_layers as usize;
         let decoder = match build {
             DecoderBuild::Decode(dt) => Qwen::new_shard_dt_decode(dcfg, seq_len, dsource, Shard::whole(n_layers), dt),
+            DecoderBuild::DecodeTiers(tiers) => Qwen::new_shard_tiers_decode(dcfg, seq_len, dsource, Shard::whole(n_layers), &tiers),
             DecoderBuild::ShardedInference(dt, shard) => Qwen::new_shard_dt(dcfg, 1, seq_len, dsource, shard, dt),
             DecoderBuild::Batched => panic!("from_streamed_decoder: Batched has no use for a streaming source - see this fn's own doc"),
         };
@@ -384,12 +390,10 @@ impl Qwen3Vl {
 
     /// Assemble from the four already-partitioned weight sets.
     ///
-    /// The seam every source format meets at: `from_tensors` reaches it after
-    /// partitioning HF safetensors names, `crate::gguf_import` reaches it after
-    /// reading a two-file GGUF checkpoint, and neither format gets its own copy
-    /// of the construction below. Placement is NOT decided here -- whatever
-    /// device policy `Qwen3Vl::new` applies is the one both formats get, so a
-    /// GGUF checkpoint can never end up somewhere a safetensors one would not.
+    /// The seam `from_tensors` reaches after partitioning HF safetensors names
+    /// (a GGUF streams through [`Self::from_gguf`] instead). Placement is NOT
+    /// decided here -- whatever device policy `Qwen3Vl::new` applies is the one
+    /// every source format gets.
     #[allow(clippy::too_many_arguments)]
     pub fn from_imported(
         w: crate::import::ImportedWeights,
@@ -498,6 +502,42 @@ impl Qwen3Vl {
             mrope_section,
             DecoderBuild::ShardedInference(dt, shard),
         )
+    }
+
+    /// Assemble from a two-file llama.cpp checkpoint, the decoder streamed straight off the language half's
+    /// mapping: each tensor is read once, at the tier [`crate::gguf_import::decoder_tiers`] names for it under `dt`,
+    /// so the host never holds more than one tensor of the decoder and nothing of it is widened to fp32 first. The
+    /// projector half is the small one and is read whole ([`crate::gguf_import::vision_weights`]).
+    ///
+    /// # Errors
+    /// A file that cannot be mapped, a tensor either half lacks, or a name the language half carries that the
+    /// decoder has no place for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_gguf(
+        files: &crate::gguf_import::GgufFiles,
+        cfg: &crate::config::Qwen3VlConfig,
+        seq_len: u32,
+        image_row0: u32,
+        n_visual: u32,
+        dt: Dtype,
+    ) -> Result<Qwen3Vl, String> {
+        let w = crate::gguf_import::vision_weights(files, cfg)?;
+        let dsource = crate::gguf_import::decoder_source(files, cfg)?;
+        let tiers = crate::gguf_import::decoder_tiers(dt, &cfg.text, &dsource);
+        Ok(Self::from_streamed_decoder(
+            cfg.vision.clone(),
+            cfg.text.clone(),
+            w.vision,
+            w.main_merger,
+            w.deepstack,
+            &dsource,
+            seq_len,
+            cfg.image_token_id,
+            image_row0,
+            n_visual,
+            cfg.mrope_section,
+            DecoderBuild::DecodeTiers(tiers),
+        ))
     }
 
     /// Shared streaming-load body of [`Self::from_hf`]/[`Self::from_hf_shard`]:
@@ -779,6 +819,18 @@ impl Qwen3Vl {
     /// claim a lossy run that never happened - or hide one that did.
     pub fn linear_dtype(&self) -> Option<Dtype> {
         self.decoder.linear_dtype()
+    }
+
+    /// Whether the decoder's int8 linears run weight-only (fp32 activations), see [`Qwen::weight_only_int8`].
+    pub fn weight_only_int8(&self) -> bool {
+        self.decoder.weight_only_int8()
+    }
+
+    /// The tier the token embedding and the LM head landed on (the decoder's [`Qwen::embedding_dtype`] and
+    /// [`Qwen::head_dtype`]): int8 where the checkpoint stores them block-quantized and the device runs weight-only
+    /// int8, fp32 otherwise.
+    pub fn table_dtypes(&self) -> (Dtype, Dtype) {
+        (self.decoder.embedding_dtype(), self.decoder.head_dtype())
     }
 
     /// The device this model runs on - both halves of it, since the vision

@@ -2125,6 +2125,12 @@ impl Qwen {
         self.cfg.d_model as u64 / packing
     }
 
+    /// Whether the int8 linears are read by the weight-only kernels (fp32 activations) rather than as int8 products
+    /// that quantize the activations too: true where the device runs the int8 dot natively.
+    pub fn weight_only_int8(&self) -> bool {
+        self.int8_base
+    }
+
     /// The storage tier of the LM head: bf16 in a LoRA build with a bf16 base (the tables are frozen there), int8 in a
     /// decode build over a checkpoint that stores it block-quantized, fp32 otherwise.
     pub fn head_dtype(&self) -> Dtype {

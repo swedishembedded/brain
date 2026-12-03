@@ -35,7 +35,7 @@ use qwen3vl::caps::Precision;
 /// A tier is named in exactly these words or refused. An empty string names
 /// no tier (`Precision::resolve` then takes the stored encoding), so it is not
 /// a spelling of either one.
-#[test]
+#[brain_testutil::test]
 fn a_tier_is_named_exactly_or_refused() {
     assert!(Precision::from_name("").is_err(), "an empty string names no tier");
     for spelling in ["fp32", "f32"] {
@@ -57,7 +57,7 @@ fn a_tier_is_named_exactly_or_refused() {
 /// The name a tier reports must round-trip to the tier itself, because that
 /// string is what reaches the served action, the resident key and the log line
 /// an operator reads to find out what they ran.
-#[test]
+#[brain_testutil::test]
 fn tier_names_round_trip() {
     for p in [Precision::F32, Precision::I8] {
         assert_eq!(Precision::from_name(p.name()).unwrap(), p);
@@ -73,7 +73,7 @@ fn tier_names_round_trip() {
 /// precision, the second request in a process would silently be served by the
 /// first request's model - which is how a labelling run ends up half in one
 /// tier and half in the other with nothing in the output to say so.
-#[test]
+#[brain_testutil::test]
 fn asking_for_int8_gets_int8_and_does_not_reuse_the_fp32_resident() {
     let dir = std::env::var("BRAIN_QWEN3VL_WEIGHTS").unwrap_or_default();
     if dir.is_empty() || !std::path::Path::new(&dir).join("config.json").exists() {

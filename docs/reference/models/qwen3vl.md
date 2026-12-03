@@ -205,23 +205,30 @@ weight-bandwidth ceiling a batch-1 decode cannot beat.
 ## The decoder tier, and the default
 
 The `precision` action parameter (`--precision` on the CLI) chooses the tier
-of the decoder's per-layer linears: `fp32` or `int8`. The vision tower, the
-token embedding and the LM head are fp32 at either tier.
+of the decoder's per-layer linears: `fp32` or `int8`. The vision tower is fp32
+at either tier. The token embedding and the LM head follow the checkpoint: a
+table a GGUF stores block-quantized is held as int8 at the `int8` tier (on a
+device that runs weight-only int8, below), one stored as floats stays fp32, and
+at `fp32` both are fp32.
 
 **Omitted, a checkpoint is served in the encoding it stores.** A GGUF whose
-decoder linears are quantized is built at `int8`: a `Q8_0` tensor's int8
-codes and its per-32-element scale are what the int8 tier holds, so its
-weights are kept exactly as published rather than widened to fp32. A GGUF
-quantized some other way (a K-quant) is re-encoded to int8, quant to quant.
-A GGUF of F32/F16/BF16 linears and a safetensors directory have no narrower
-stored tier in this decoder and load at `fp32`. `fp32` stays available by
-name for any checkpoint, at four times the decoder's weight bytes.
+decoder linears are quantized is built at `int8`, and each tensor is held at
+the tier it is stored in: a `Q8_0` tensor's int8 codes and its per-32-element
+scale are what the int8 tier holds, so its weights are kept exactly as
+published rather than widened to fp32; a Q4_K or Q5_K tensor stays a K-quant;
+any other block format is re-encoded to int8, quant to quant. The decoder
+streams off the file one tensor at a time, so the host never holds a decoded
+copy of it. A GGUF of F32/F16/BF16 linears and a safetensors directory have no
+narrower stored tier in this decoder and load at `fp32`. `fp32` stays available
+by name for any checkpoint, at four times the decoder's weight bytes.
 
-**The int8 tier quantizes activations too.** Each product quantizes its
-input rows to int8 on the device, with one scale per 32 elements of a row,
-and accumulates in integers (W8A8, `model::int8`). So serving a `Q8_0` GGUF
-as stored also means its activations are int8 at every decoder linear; ask
-for `fp32` when the activations must stay full precision.
+**On a device with the native int8 dot the int8 tier is weight-only.** The
+activations stay fp32 and the kernels decode each int8 weight as they load it,
+so a `Q8_0` GGUF is served with the values it stores and nothing is quantized
+beyond the file. A device without the native int8 dot reads the int8 weights
+through the shared tile decode, and a GGUF that mixes K-quants with int8
+tensors quantizes the activations of its products to int8 (one scale per 32
+elements of a row).
 
 `int8` asked for on an fp32 or bf16 checkpoint quantizes its weights, and
 that is lossy. Because captioning is weight-bandwidth bound, reading a quarter
