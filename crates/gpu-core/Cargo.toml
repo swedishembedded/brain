@@ -192,3 +192,7 @@ harness = false
 [[test]]
 name = "conv_fwd_candidates_bench"
 harness = false
+
+[[test]]
+name = "conv_yolov8n_bench"
+harness = false
