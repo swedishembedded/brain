@@ -14,11 +14,6 @@ upstream `qwen-tts` package (`Qwen3TTSModel.from_pretrained`, transformers
 and drives the run lives with the application that releases the model; this
 ledger is the engine work it needs.
 
-## Finish for release
-
-- [ ] Open: `parallel.devices` is empty for a speech run (the SDK records a
-  rank's device only for its own trainers).
-
 ## Not started (outside this release)
 
 - `prepare`: utterance manifest (wav, transcript, speaker, voice, language) to

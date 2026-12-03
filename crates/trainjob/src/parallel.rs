@@ -199,6 +199,11 @@ pub fn train_as_ranks<T: Send>(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Vec<T>, String> {
     let guarded = |i: usize, rank: brain::DataParallel, frames| {
+        // The report names each rank's card, whichever trainer runs the rank.
+        rank.trains_on(match devices.get(i) {
+            Some(residency::Device::Gpu(gpu)) => Some(*gpu),
+            _ => None,
+        });
         let guard = rank.guard();
         let result = rank.sharded(sharding).map_err(trainer_failure).and_then(|rank| body(i, rank, frames));
         guard.finish(&result);

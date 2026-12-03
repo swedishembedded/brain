@@ -422,6 +422,12 @@ impl DataParallel {
         self.group.world_size()
     }
 
+    /// Record the card this rank trains on (`None`: the CPU), for the run's report ([`Self::report`]): what a
+    /// trainer outside the SDK that runs the rank does, as every SDK trainer does through its device selection.
+    pub fn trains_on(&self, gpu: Option<u32>) {
+        self.ran_on(RankDevice::resolved(self.rank, gpu.as_slice()));
+    }
+
     /// Record the device this rank trains on, for the run's report ([`Self::report`]).
     pub(crate) fn ran_on(&self, device: RankDevice) {
         self.here.devices.lock().unwrap_or_else(|e| e.into_inner()).insert(self.rank, device);

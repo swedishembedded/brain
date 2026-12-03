@@ -260,6 +260,9 @@ fn a_speech_fine_tune_on_two_cards_trains_what_one_job_over_two_servers_trains_a
     let alone = run(&two, params(json!({"cards": 2, "steps": 3})), &[("dataset", shard())], &frames).expect("two cards of one server").outputs;
     assert_eq!((alone["status"].as_str(), alone["steps_completed"].as_u64(), alone["parallel"]["world_size"].as_u64()), (Some("completed"), Some(3), Some(2)), "{alone}");
     assert_eq!(frames.steps().len(), 3, "rank 0 streams one frame a step");
+    // The record names the card each rank trained on, as every other trainer's does.
+    let devices: Vec<(u64, String)> = alone["parallel"]["devices"].as_array().unwrap().iter().map(|d| (d["rank"].as_u64().unwrap(), d["device"].as_str().unwrap().to_string())).collect();
+    assert_eq!(devices, [(0, "gpu0".to_string()), (1, "gpu1".to_string())], "{alone}");
     crate::support::assert_reservation_returned(&two);
 
     let secret = brain::JobSecret::random();
