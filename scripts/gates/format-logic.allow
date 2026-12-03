@@ -13,7 +13,6 @@ crates/ltxv/src/block.rs	1	format-specific call in a model crate; route through 
 crates/ltxv/src/int8.rs	3	per-model int8 upload helper duplicating model::int8 routing; collapse onto model::ops::Weight::upload
 crates/minimaxmusic3/src/dit_int8.rs	3	per-model int8 upload helper duplicating model::int8 routing; collapse onto model::ops::Weight::upload
 crates/moondream3/src/decoder.rs	1	format-specific call in a model crate; route through model::ops (recorded by the integrator, shrink-only)
-crates/npu/src/fold.rs	1	format-specific call in a model crate; route through model::ops (recorded by the integrator, shrink-only)
 crates/npu/src/sim.rs	1	format-specific call in a model crate; route through model::ops (recorded by the integrator, shrink-only)
 crates/npu/src/topology.rs	1	format-specific call in a model crate; route through model::ops (recorded by the integrator, shrink-only)
 crates/qwen3/src/model.rs	9	model-side tier policy that names Weight variants (frozen-base tier predicates, per-leaf upload); move behind a capability query on Weight

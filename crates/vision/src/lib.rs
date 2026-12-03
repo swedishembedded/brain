@@ -54,6 +54,7 @@ pub mod blocks;
 pub mod bn;
 pub mod footprint;
 pub mod fold;
+pub mod quant;
 pub mod ids;
 pub mod net;
 pub mod plumbing;
@@ -65,7 +66,8 @@ pub use blocks::{
     SPPF,
 };
 pub use bn::{BatchNorm, BnNames};
-pub use fold::{fold_bn, BN_EPS};
+pub use fold::{fold_bn, quantize_weight_per_channel, BN_EPS};
+pub use quant::{symmetric_act_scale, Quant, RangeCollector};
 pub use footprint::Footprint;
 pub use ids::{ConvKernelIds, NONE};
 pub use net::{ActTap, Ctx, Shape};

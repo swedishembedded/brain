@@ -26,6 +26,7 @@ brain-paramstore.workspace = true
 # depends on brain-model, and brain-npu pulls it in transitively via brain-qwen.)
 brain-model.workspace = true
 bytemuck.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 brain-testutil.workspace = true
