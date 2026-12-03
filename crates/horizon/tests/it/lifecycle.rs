@@ -272,6 +272,49 @@ fn training_with_recomputed_activations_completes_through_the_capability_layer()
     std::fs::remove_dir_all(&work).ok();
 }
 
+/// What a served caller can choose of the model's shape and its training reaches the model it gets: the additive
+/// baseline and its token budget, and, on the other run, attention over the visits with a forecast head weighted as
+/// asked.
+#[test]
+fn the_shape_and_training_choices_of_a_train_call_reach_the_saved_model() {
+    if skip_gpu() {
+        return;
+    }
+    let (train, _) = population(120, 1);
+    let (held, _) = population(40, 2);
+    let work = scratch("choices");
+    let config = |dir: &Path| {
+        horizon::saved::Saved::load(dir, &horizon::placement::Placement::Process).unwrap().model.cfg
+    };
+
+    let additive = work.join("additive");
+    let inv = train_request(&additive, &train, &held, 4)
+        .set("additive", json!(true))
+        .set("max_tokens", json!(24))
+        .set("lr", json!(5e-4))
+        .set("mask_rate", json!(0.0));
+    run("train", &inv).unwrap();
+    let cfg = config(&additive);
+    assert!(cfg.additive, "the additive baseline was asked for");
+    assert_eq!(cfg.max_tokens, 24);
+
+    let attention = work.join("attention");
+    let inv = train_request(&attention, &train, &held, 4)
+        .set("backbone", json!("attention"))
+        .set("visits", json!(2))
+        .set("forecasts", json!(2))
+        .set("forecast_weight", json!(0.25));
+    run("train", &inv).unwrap();
+    let cfg = config(&attention);
+    assert_eq!(cfg.backbone, horizon::config::Backbone::Attention);
+    assert_eq!((cfg.forecasts, cfg.forecast_weight), (2, 0.25));
+
+    let refused = train_request(&work.join("refused"), &train, &held, 4).set("backbone", json!("attention"));
+    let err = run("train", &refused).unwrap_err();
+    assert!(err.contains("visits"), "attention reads visits, so it needs some: {err}");
+    std::fs::remove_dir_all(&work).ok();
+}
+
 #[test]
 fn the_action_schemas_are_discoverable() {
     let m = manifest();
@@ -281,7 +324,8 @@ fn the_action_schemas_are_discoverable() {
     let params = |name: &str| action(name).params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>();
     for p in [
         "out", "codes", "absorbing", "knots", "steps", "batch", "seed", "next_events", "next_weight", "mixer",
-        "blocks", "forecasts", "members", "ensemble",
+        "blocks", "forecasts", "members", "ensemble", "additive", "lr", "mask_rate", "max_tokens", "forecast_weight",
+        "backbone",
     ] {
         assert!(params("train").contains(&p), "train has no param {p}");
     }

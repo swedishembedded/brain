@@ -38,12 +38,12 @@ use capability::{
 use serde_json::{json, Value};
 
 use crate::calibration::{self, Calibration, MIN_EVENTS};
-use crate::config::Mixer;
+use crate::config::{Backbone, Mixer};
 use crate::ensemble::{Ensemble, Kind, Loaded};
 use crate::evaluation::{evaluate_while, EvaluationSpec};
 use crate::fit::{
-    self, Hooks, Report, StepProgress, TrainError, TrainSpec, DEFAULT_BATCH, DEFAULT_EVAL_INTERVAL, DEFAULT_PATIENCE,
-    DEFAULT_STEPS,
+    self, Hooks, Report, StepProgress, TrainError, TrainSpec, DEFAULT_BATCH, DEFAULT_EVAL_INTERVAL, DEFAULT_LR,
+    DEFAULT_MASK_RATE, DEFAULT_PATIENCE, DEFAULT_STEPS,
 };
 use crate::saved::{parse_jsonl, Saved};
 use crate::timeline::Subject;
@@ -86,6 +86,12 @@ pub fn train_spec() -> ActionSpec {
     .param(ParamSpec::new("blocks", ParamType::Int, "residual blocks of the mixer stack").default(json!(2)).min(1.0).max(64.0))
     .param(ParamSpec::new("visits", ParamType::Int, "most recent visits read one by one with a mixer (0: no mixer stack, one set; with a mixer and none given: 4)").default(json!(0)).min(0.0).max(64.0))
     .param(ParamSpec::new("forecasts", ParamType::Int, "future measurements per subject to train a value-forecast head on (0: no head)").default(json!(0)).min(0.0).max(64.0))
+    .param(ParamSpec::new("forecast_weight", ParamType::Float, "weight of the value-forecast objective against the event objective (with 'forecasts')").default(json!(0.5)).min(0.0))
+    .param(ParamSpec::new("backbone", ParamType::Enum(vec!["state".into(), "attention".into()]), "what carries the visits to the prediction time (needs 'visits'): a continuous-time state, or attention with rotary angles from real time; 'mixer' chooses a stack instead; default: the state"))
+    .param(ParamSpec::new("additive", ParamType::Bool, "train the additive proportional-hazards baseline instead of the set encoder").default(json!(false)))
+    .param(ParamSpec::new("max_tokens", ParamType::Int, "tokens read per subject, the summary token included; default: the model's own").min(2.0).max(65_536.0))
+    .param(ParamSpec::new("lr", ParamType::Float, "peak learning rate").default(json!(DEFAULT_LR)).min(0.0))
+    .param(ParamSpec::new("mask_rate", ParamType::Float, "share of numeric values hidden for the value objective (0 turns it off)").default(json!(DEFAULT_MASK_RATE)).min(0.0).max(1.0))
     .param(ParamSpec::new(
         "activations",
         ParamType::Enum(model::saved::SavedPolicy::ACTIVATIONS_CHOICES.iter().map(|s| s.to_string()).collect()),
@@ -252,7 +258,13 @@ fn train_settings(inv: &Invocation, train: &[Subject]) -> Result<TrainSpec, Stri
         .steps(count(inv, "steps", i64::from(DEFAULT_STEPS))?)
         .batch(count(inv, "batch", i64::from(DEFAULT_BATCH))?)
         .eval_interval(count(inv, "eval_interval", i64::from(DEFAULT_EVAL_INTERVAL))?)
-        .patience(count(inv, "patience", i64::from(DEFAULT_PATIENCE))?);
+        .patience(count(inv, "patience", i64::from(DEFAULT_PATIENCE))?)
+        .additive(inv.get_bool("additive").unwrap_or(false))
+        .lr(inv.get_f64("lr").unwrap_or(f64::from(DEFAULT_LR)) as f32)
+        .mask_rate(inv.get_f64("mask_rate").unwrap_or(DEFAULT_MASK_RATE));
+    if inv.params.get("max_tokens").is_some_and(|v| !v.is_null()) {
+        spec = spec.max_tokens(count(inv, "max_tokens", 0)?);
+    }
     if let Some(seed) = inv.seed().map_err(|e| format!("horizon: {e}"))? {
         spec = spec.seed(seed);
     }
@@ -266,7 +278,7 @@ fn train_settings(inv: &Invocation, train: &[Subject]) -> Result<TrainSpec, Stri
     }
     let forecasts = count(inv, "forecasts", 0)?;
     if forecasts > 0 {
-        spec = spec.forecasts(forecasts, 0.5);
+        spec = spec.forecasts(forecasts, inv.get_f64("forecast_weight").unwrap_or(0.5) as f32);
     }
     let visits = count(inv, "visits", 0)?;
     match inv.get_str("mixer").as_deref() {
@@ -281,6 +293,20 @@ fn train_settings(inv: &Invocation, train: &[Subject]) -> Result<TrainSpec, Stri
         }
         None if visits > 0 => spec = spec.visits(visits),
         None => {}
+    }
+    if let Some(name) = inv.get_str("backbone") {
+        let backbone = match name.as_str() {
+            "state" => Backbone::State,
+            "attention" => Backbone::Attention,
+            other => return Err(format!("horizon: unknown backbone '{other}'")),
+        };
+        if inv.get_str("mixer").is_some() {
+            return Err("horizon: 'backbone' and 'mixer' both choose what carries the visits; give one".into());
+        }
+        if visits == 0 {
+            return Err(format!("horizon: the {name} backbone carries visits to the prediction time: give 'visits'"));
+        }
+        spec = spec.backbone(backbone);
     }
     if let Some(value) = inv.get_str("activations") {
         spec = spec.activations(model::saved::SavedPolicy::parse_activations(&value).map_err(|e| format!("horizon: {e}"))?);

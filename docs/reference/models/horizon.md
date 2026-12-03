@@ -508,7 +508,10 @@ brain horizon predict --weights model/ --history patient.json --json
   a subject's entry), `--absorbing`, `--knots`, `--steps`, `--batch`, `--seed`,
   `--eval-interval`, `--patience`, `--next-events a,b --next-weight W`,
   `--mixer attention|gated-delta-net|hybrid --blocks N [--visits N]`,
-  `--forecasts N`, `--members N --ensemble seeded|bootstrap`, and
+  `--backbone state|attention --visits N` (the single-layer alternatives to a
+  stack), `--forecasts N --forecast-weight W`, `--additive` (the additive
+  proportional-hazards baseline), `--max-tokens N`, `--lr`, `--mask-rate`,
+  `--members N --ensemble seeded|bootstrap`, and
   `--activations keep|recompute` (what the backward keeps of the forward; absent
   takes the encoder's own choice, and a choice the encoder cannot run fails the
   run before its first step). It is the

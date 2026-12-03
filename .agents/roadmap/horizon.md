@@ -29,12 +29,11 @@ variable and event vocabularies are data, not code.
 ## Finish for release
 
 - [ ] The timeline model served end to end, so an application reaches it only
-  through the API: `timeline_train` params `additive`, `lr`, `mask_rate`,
-  `max_tokens`, the forecast weight and the backbone choice
-  (`horizon::fit::TrainSpec` has each); a calibration installed on a served
-  model (`calibrate` with `install_as`); a synthetic-population action;
-  installing a released model directory as `local/<name>`; served `predict`
-  with next-event curves and value forecasts; `eval`/`calibrate` of ensembles.
+  through the API (`timeline_train` takes every `horizon::fit::TrainSpec`
+  choice): a calibration installed on a served model (`calibrate` with
+  `install_as`); a synthetic-population action; installing a released model
+  directory as `local/<name>`; served `predict` with next-event curves and value
+  forecasts; `eval`/`calibrate` of ensembles.
 
 ## Not started (outside this release)
 
