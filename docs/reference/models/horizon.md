@@ -663,6 +663,11 @@ store. `install_as: "<name>"` also installs it in the model store as
 `local/<name>` with the manifest above, so the server serves it as a model of
 its own (after its next scan); a name that exists is refused. See
 [Training as a served job](../../guides/training/served-training.md).
+`timeline_synthesize` (same service) draws `subjects` subjects of the
+synthetic population of this page (`seed`, drawn and reported when omitted;
+`shift_age` and `shift_x1` displace it) and returns them as the `subjects` blob
+and, with an artifact store, as `dataset_digest`, which `timeline_train` takes
+in place of a blob.
 `samples/shell/timeline/lifecycle/lifecycle.sh` runs train, eval, calibrate and
 predict (and a bootstrap ensemble) on the study sample's datasets.
 

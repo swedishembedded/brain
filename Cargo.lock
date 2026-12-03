@@ -3528,6 +3528,7 @@ dependencies = [
  "brain-qwen35",
  "brain-qwen3tts",
  "brain-residency",
+ "brain-seed",
  "brain-testutil",
  "brain-textrec",
  "brain-textspot",

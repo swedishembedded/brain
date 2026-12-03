@@ -113,6 +113,8 @@ impl TrainResident {
             pretrain::ACTION => self.admit_pretrain(inv),
             dryrun::ACTION => self.admit_check(inv),
             timeline::ACTION => self.admit_timeline(inv),
+            // A draw holds its subjects in memory twice (the records and their text) while it publishes them.
+            timeline::SYNTHESIZE => Ok(Reservation::Host(1 << 30)),
             crate::vision::RECOGNIZER | crate::vision::DETECTOR => self.admit_vision(action, inv),
             crate::vision::EVAL => self.admit_vision_eval(inv),
             crate::vision::RECOGNIZER_EVAL => {
@@ -436,7 +438,7 @@ fn card_key(config: &str) -> Option<(u64, usize)> {
 
 impl ResidentModel for TrainResident {
     fn manifest(&self) -> Manifest {
-        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), crate::vision::recognizer_eval_spec(), crate::vision_edit::spec(), crate::vision_data::pack_spec(), crate::vision_data::score_spec(), crate::vision_data::merge_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
+        Manifest::new(request::MODEL, "fine-tune a chat model on the devices serving shares: a LoRA adapter (supervised, policy gradient or preference), every weight (`full_train`), or fold an adapter into its base (`merge`); create a model from nothing (`init_model`) and pretrain it on raw text (`pretrain`); datasets and results by blob or artifact digest, scheduled with the serving residents (see the trainjob crate)", vec![request::action_spec(), consolidate::full_spec(), consolidate::merge_spec(), create::spec(), pretrain::spec(), dryrun::spec(), timeline::spec(), timeline::synthesize_spec(), crate::vision::spec(crate::vision::Kind::Recognizer), crate::vision::spec(crate::vision::Kind::Detector), crate::vision::eval_spec(), crate::vision::recognizer_eval_spec(), crate::vision_edit::spec(), crate::vision_data::pack_spec(), crate::vision_data::score_spec(), crate::vision_data::merge_spec(), speech::spec(), surgery::spec(), crate::edit::spec(), crate::serve_adapter::spec(), crate::serve_adapter::withdraw_spec()])
     }
 
     fn instance_key(&self, action: &str, inv: &Invocation) -> InstanceKey {
@@ -513,6 +515,7 @@ impl Instance for TrainInstance {
             pretrain::ACTION => &mut |progress| pretrain::run(env, inv, progress),
             dryrun::ACTION => &mut |progress| dryrun::run(env, inv, progress),
             timeline::ACTION => &mut |progress| timeline::run(env, inv, progress),
+            timeline::SYNTHESIZE => &mut |_| timeline::synthesize(env, inv),
             crate::vision::RECOGNIZER => &mut |progress| crate::vision::run(crate::vision::Kind::Recognizer, env, inv, progress),
             crate::vision::DETECTOR => &mut |progress| crate::vision::run(crate::vision::Kind::Detector, env, inv, progress),
             crate::vision::EVAL => &mut |progress| crate::vision::run_eval(env, inv, progress),

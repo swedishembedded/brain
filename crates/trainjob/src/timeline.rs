@@ -7,7 +7,8 @@
 // info@swedishembedded.com.
 
 //! The `timeline_train` action: a timeline model (or an ensemble) trained on `timeline-v1` subjects, published like any
-//! other checkpoint of this service.
+//! other checkpoint of this service. `timeline_synthesize` draws subjects of the synthetic population whose hazards are
+//! known, so an application that reaches the service only through its API has data to train, hold out and shift.
 //!
 //! The training itself is `horizon::lifecycle::train`, the one implementation the local action shares: this module
 //! stages the two datasets (blobs of the call, or digests of the artifact store), points it at a private output
@@ -117,3 +118,48 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     work.ensure_within_quota()?;
     checkpoint_outcome(env, &out, sources.install_as.as_deref(), report)
 }
+
+/// The synthetic-population action's name.
+pub const SYNTHESIZE: &str = "timeline_synthesize";
+/// The most subjects one draw makes.
+const MAX_SUBJECTS: f64 = 1_000_000.0;
+
+/// What `timeline_synthesize` is: `horizon::synthetic::population_shifted` as a service action.
+pub fn synthesize_spec() -> ActionSpec {
+    ActionSpec::new(
+        SYNTHESIZE,
+        "draw subjects of the synthetic timeline population whose true hazards are known (timeline-v1, one per line): returned as the blob `subjects` and published to the artifact store as `dataset_digest`, the same seed drawing the same subjects",
+    )
+    .cancellable()
+    .training()
+    .param(ParamSpec::new("subjects", ParamType::Int, "how many subjects to draw").required().min(1.0).max(MAX_SUBJECTS))
+    .param(ParamSpec::new("seed", ParamType::Int, "the draw's seed; drawn at random when omitted and reported").min(0.0))
+    .param(ParamSpec::new("shift_age", ParamType::Float, "years added to every subject's entry age (a population the model was not trained on)").default(json!(0.0)))
+    .param(ParamSpec::new("shift_x1", ParamType::Float, "added to the mean of the risk factor x1").default(json!(0.0)))
+    .output(capability::BlobSpec::new("subjects", Media::Text, "timeline-v1 subjects, one per line"))
+}
+
+/// Draws the subjects `inv` asks for and publishes them when the service has an artifact store.
+pub fn synthesize(env: &JobEnv, inv: &Invocation) -> ActionResult {
+    let n = inv.get_i64("subjects").ok_or(format!("{SYNTHESIZE}: 'subjects' is required"))?;
+    let n = usize::try_from(n).ok().filter(|&n| n >= 1 && n as f64 <= MAX_SUBJECTS).ok_or(format!("{SYNTHESIZE}: subjects must be 1 to {MAX_SUBJECTS}, got {n}"))?;
+    let seed = inv.seed().map_err(|e| format!("{SYNTHESIZE}: {e}"))?.unwrap_or_else(seed::random_seed);
+    let shift = horizon::synthetic::Shift { age: inv.get_f64("shift_age").unwrap_or(0.0), x1: inv.get_f64("shift_x1").unwrap_or(0.0) };
+    if !(shift.age.is_finite() && shift.x1.is_finite()) {
+        return Err(format!("{SYNTHESIZE}: a shift must be a finite number"));
+    }
+    let (subjects, _) = horizon::synthetic::population_shifted(n, seed, shift);
+    inv.cancel.check()?;
+    let mut text = String::new();
+    for s in &subjects {
+        text.push_str(&serde_json::to_string(s).map_err(|e| format!("{SYNTHESIZE}: {e}"))?);
+        text.push('\n');
+    }
+    let mut outcome = capability::Outcome::new().set("subjects", json!(n)).set("seed", json!(seed));
+    if let Some(store) = &env.store {
+        let digest = store.publish_bytes(text.as_bytes()).map_err(|e| format!("{SYNTHESIZE}: publishing: {e}"))?;
+        outcome = outcome.set("dataset_digest", json!(digest.hex()));
+    }
+    Ok(outcome.blob("subjects", Blob::new(Media::Text, text.into_bytes())))
+}
+

@@ -247,3 +247,33 @@ fn a_timeline_job_publishes_its_model_and_installs_it_as_a_horizon_model_of_the_
     assert!(work_is_clean(&rig.work_root));
     assert_reservation_returned(&rig);
 }
+
+/// The synthetic population with known hazards is made by the service, so an application that reaches brain only
+/// through the API can draw training, held-out and shifted subjects and train on them by digest: the same seed draws
+/// the same subjects, published to the artifact store and returned.
+#[test]
+fn a_synthetic_population_is_drawn_by_the_service_and_published_by_digest() {
+    use horizon::synthetic::{population, population_shifted, Shift};
+    use trainjob::timeline::{synthesize_spec, SYNTHESIZE};
+
+    let lines = |subjects: &[horizon::timeline::Subject]| -> Vec<u8> { subjects.iter().map(|s| serde_json::to_string(s).unwrap() + "\n").collect::<String>().into_bytes() };
+    let rig = rig_qwen3("synthesize", 16 << 30);
+    let draw = |params: Value| run_action(&rig, SYNTHESIZE, &synthesize_spec(), params, &[], &Frames::default());
+
+    let plain = draw(json!({"subjects": 30, "seed": 5})).expect("the draw");
+    assert_eq!(plain.blobs["subjects"].bytes, lines(&population(30, 5).0));
+    assert_eq!(plain.outputs["subjects"], 30);
+    assert_eq!(plain.outputs["seed"], 5);
+    let digest = plain.outputs["dataset_digest"].as_str().expect("published to the artifact store");
+    assert_eq!(digest, trainjob::store::digest_of(&plain.blobs["subjects"].bytes).hex());
+
+    let shifted = draw(json!({"subjects": 30, "seed": 5, "shift_age": 30.0, "shift_x1": 6.0})).unwrap();
+    assert_eq!(shifted.blobs["subjects"].bytes, lines(&population_shifted(30, 5, Shift { age: 30.0, x1: 6.0 }).0));
+
+    let drawn = draw(json!({"subjects": 3})).unwrap();
+    let seed = drawn.outputs["seed"].as_u64().expect("an omitted seed is drawn and reported");
+    assert_eq!(drawn.blobs["subjects"].bytes, lines(&population(3, seed).0));
+    assert!(draw(json!({"subjects": 0})).is_err());
+    assert_reservation_returned(&rig);
+}
+
