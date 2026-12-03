@@ -171,7 +171,9 @@ impl Net {
                 b.conv(ConvSpec::relu(8 * c, 3, 1, 1));
                 b.pool_height(1);
                 b.conv(ConvSpec::relu(8 * c, 1, 1, 0));
-                b.context(Act::Relu, false);
+                // No context head: with one (three ReLU convs dilated 1, 2, 4) the crnn stopped fitting its
+                // training lines (CTC loss 8.8, 0.3% of real development crops read exactly); without it the
+                // same run reads 89.5% at loss 0.33. Its 3x3 trunk already spans several frames.
             }
             Arch::Mixer => {
                 b.conv(ConvSpec::relu(c, 4, 4, 0).with_act(Act::GeluErf));
