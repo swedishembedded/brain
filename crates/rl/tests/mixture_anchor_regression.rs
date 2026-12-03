@@ -70,13 +70,22 @@ fn mixing_in_the_anchor_keeps_held_out_anchor_loss_from_degrading_as_much_as_pri
     let train_seed = random_seed();
     let eval_seed = random_seed();
 
-    // Baseline: the shared initial weights' own anchor loss, before any
-    // training - both branches start here.
-    let baseline_model = Qwen::new(cfg.clone(), 1, 8, &init);
-    let baseline_anchor_loss = anchor_val().eval(&baseline_model, &mut Rng::new(eval_seed), EVAL_BATCHES).expect("anchor eval");
+    // Both branches start from a model that has learned the anchor, so that
+    // there is something to forget: from random weights, training on the
+    // primary task can lower the anchor's loss on its own (the tied softmax
+    // learns the vocabulary's frequencies), and whether it does depends on the
+    // draw. Training is deterministic, so the same steps from the same weights
+    // and seed give both branches the same start.
+    let anchor_learned = |model: &Qwen| {
+        let anchor = Anchor::new(TokenDataset::new(repeating_tokens(&anchor_pattern, 200), &batch_cfg), batch_cfg.clone());
+        train_steps(model, anchor, STEPS, LR, train_seed ^ 0xA5C4);
+    };
 
     // Branch A: primary objective alone, the same total step budget.
     let model_primary_only = Qwen::new(cfg.clone(), 1, 8, &init);
+    anchor_learned(&model_primary_only);
+    // Baseline: the anchor-trained start's own held-out anchor loss.
+    let baseline_anchor_loss = anchor_val().eval(&model_primary_only, &mut Rng::new(eval_seed), EVAL_BATCHES).expect("anchor eval");
     let primary_obj = Anchor::new(TokenDataset::new(repeating_tokens(&primary_pattern, 200), &batch_cfg), batch_cfg.clone());
     train_steps(&model_primary_only, primary_obj, STEPS, LR, train_seed);
     let primary_only_anchor_loss = anchor_val().eval(&model_primary_only, &mut Rng::new(eval_seed), EVAL_BATCHES).expect("anchor eval");
@@ -85,6 +94,7 @@ fn mixing_in_the_anchor_keeps_held_out_anchor_loss_from_degrading_as_much_as_pri
     // arm (a disjoint anchor TRAIN split from `anchor_val`'s held-out
     // one), same total step budget, same seeds.
     let model_mixture = Qwen::new(cfg.clone(), 1, 8, &init);
+    anchor_learned(&model_mixture);
     let primary_obj_b = Anchor::new(TokenDataset::new(repeating_tokens(&primary_pattern, 200), &batch_cfg), batch_cfg.clone());
     let anchor_obj_b = Anchor::new(TokenDataset::new(repeating_tokens(&anchor_pattern, 200), &batch_cfg), batch_cfg.clone());
     let mixture: Mixture<Qwen> =

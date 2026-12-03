@@ -24,9 +24,9 @@ declared `.host_resolved()`; a checkpoint role is a `--<role> PATH` flag; a
 pipeline over several models is one served action whose provider resolves
 each component from the store.
 
-## Finish for release
+## Not started (outside this release)
 
-- [ ] **EC-4 The environment reads that are left.** Turn the remaining reads
+- **EC-4 The environment reads that are left.** Turn the remaining reads
   into parameters: `fly` (connectome and body-model reads, mostly in
   `examples`), `npu` (the OpenVINO export and runtime tests), `qwen3omnimoe`,
   `minimaxmusic3` (including `BRAIN_MINIMAXMUSIC3_DEPTH`), `zipdepth`,
@@ -39,9 +39,6 @@ each component from the store.
   `NO_COLOR`) stay; `BRAIN_TRACE` stays until the book chapter that teaches it
   is revised. Safety net: the env-read gate, and each test that set a
   variable rewritten to pass the parameter.
-
-## Not started (outside this release)
-
 - **EC-3 One max-batch policy.** An unset `--max-batch` is chosen three ways
   (Qwen3 from the cards' decode operating point, Qwen3.5 dense and MoE from
   static `MAX_BATCH_DEFAULTS`, LFM/Huginn/Ouro from fixed constants). Target:
