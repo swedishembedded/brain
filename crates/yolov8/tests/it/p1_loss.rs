@@ -377,7 +377,9 @@ fn ciou_grad_finite_difference() {
     // Random well-separated, positive-area boxes with PARTIAL overlap so the
     // gradient is smooth (avoid IoU=1 and disjoint-box degeneracies).
     let a = 16usize;
-    let mut rng = Lcg::new(data::rng::random_seed());
+    // A fixed draw: the central difference straddles a min/max kink of the intersection for some
+    // boxes, so a fresh seed per run made the check fail now and then without any change.
+    let mut rng = Lcg::new(0x5eed_0c10);
     let mut pred = vec![0.0f32; a * 4];
     let mut tgt = vec![0.0f32; a * 4];
     for k in 0..a {
