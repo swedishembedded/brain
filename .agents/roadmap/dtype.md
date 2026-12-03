@@ -28,6 +28,10 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 ## Not started (outside this release)
 
+- A faster weight-only int8 GEMV for the decode build: holding a Q8_0 GGUF as
+  stored with fp32 activations costs decode speed against the W8A8 path it
+  replaced (Qwen3-VL on a P40, 40 tokens: 4B 2.05 s to 2.5 s, 8B 2.67 s to
+  4.0 s), since the weights are decoded byte by byte without DP4A.
 - Storage tiers for the rest of the conv family (`conv2d_gd*`,
   `conv_bias_reg`, `conv_act*`, `conv2d_tiled`, `convtr1d`/`convtr2d`); norms,
   attention and elementwise kernels stay f32 by decision.
