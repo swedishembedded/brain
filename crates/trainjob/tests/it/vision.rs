@@ -186,3 +186,28 @@ fn an_int8_read_needs_a_calibration_shard_and_a_device_that_runs_int8() {
     let fp32 = run(&rig, "vision_eval", base).unwrap();
     assert_eq!(fp32.outputs["detector_precision"], "fp32", "{:?}", fp32.outputs);
 }
+
+/// A read with further recognizers names them by digest; an ensemble of a recognizer with itself reads exactly as
+/// that recognizer alone (a tie keeps the first), and a name that is not a digest is refused.
+#[test]
+fn a_read_takes_further_recognizers_by_digest() {
+    let rig = rig("vision-ensemble", 8 << 30, true);
+    let digest = shard(&rig);
+    let rec = run(&rig, "recognizer_train", json!({"dataset_digest": digest.hex(), "arch": "lcnet", "height": 16, "width": 64, "charset": "0123456789", "steps": 1, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    let det = run(&rig, "detector_train", json!({"dataset_digest": digest.hex(), "arch": "tiny", "input": 64, "steps": 1, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    let weights = |o: &capability::Outcome| o.outputs["files"].as_array().unwrap().iter().find(|f| f["name"] == "model.safetensors").unwrap()["digest"].as_str().unwrap().to_string();
+    let base = json!({"dataset_digest": digest.hex(), "detector_digest": weights(&det), "recognizer_digest": weights(&rec), "split": "val", "warmup": 0, "conf": 0.0});
+    let predictions = |o: &capability::Outcome, name: &str| {
+        let path = rig.dir.join("fixtures").join(name);
+        rig.store.fetch(&trainjob::Digest::parse(o.outputs["files"][0]["digest"].as_str().unwrap()).unwrap(), &path, 1 << 20).unwrap();
+        std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["objects"].as_array().unwrap().iter().map(|p| p["text"].clone()).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let alone = run(&rig, "vision_eval", base.clone()).unwrap();
+    let mut pair = base.clone();
+    pair["recognizer_also"] = json!(weights(&rec));
+    let both = run(&rig, "vision_eval", pair).unwrap();
+    assert_eq!(predictions(&alone, "alone.jsonl"), predictions(&both, "both.jsonl"));
+    let mut bad = base;
+    bad["recognizer_also"] = json!("../model.safetensors");
+    assert!(run(&rig, "vision_eval", bad).unwrap_err().contains("recognizer_also"));
+}

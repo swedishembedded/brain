@@ -214,6 +214,7 @@ pub fn eval_spec() -> ActionSpec {
         .param(ParamSpec::new("recognizer_digest", ParamType::Str, "the recognizer checkpoint (its model.safetensors), as a digest").required())
         .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split read").default(json!("test")))
         .param(ParamSpec::new("warmup", ParamType::Int, "images read first and left out of the timing").min(0.0).max(1000.0).default(json!(3)))
+        .param(ParamSpec::new("recognizer_also", ParamType::Str, "further recognizer checkpoints, as digests separated by spaces: every region is read by each and the reading `pick` prefers is kept"))
         .param(ParamSpec::new("int8", ParamType::Bool, "run the detector's convolutions on int8 (a CUDA card with dp4a), its scales calibrated on calibration_digest; refused where the device has no int8 forward").default(json!(false)))
         .param(ParamSpec::new("calibration_digest", ParamType::Str, "with int8: a vision.shard/v1 file whose images calibrate the int8 scales, as a digest (never the split being read)"))
         .param(ParamSpec::new("calibration_images", ParamType::Int, "with int8: how many of its images calibrate (an even spread)").min(1.0).max(4096.0).default(json!(256)))
@@ -231,6 +232,16 @@ pub fn eval_digests(inv: &Invocation) -> Result<[Digest; 3], String> {
     Ok([d("dataset_digest")?, d("detector_digest")?, d("recognizer_digest")?])
 }
 
+/// The further recognizers a `vision_eval` names (`recognizer_also`), at most 8.
+pub fn eval_recognizers_also(inv: &Invocation) -> Result<Vec<Digest>, String> {
+    let Some(text) = inv.get_str("recognizer_also") else { return Ok(Vec::new()) };
+    let all = text.split_whitespace().map(|d| Digest::parse(d).map_err(|e| format!("{EVAL}: recognizer_also {d:?}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+    if all.len() > 8 {
+        return Err(format!("{EVAL}: recognizer_also names {} recognizers; at most 8", all.len()));
+    }
+    Ok(all)
+}
+
 /// The calibration shard an int8 `vision_eval` names; `None` for an fp32 read.
 pub fn eval_calibration(inv: &Invocation) -> Result<Option<Digest>, String> {
     if !inv.params.get("int8").and_then(serde_json::Value::as_bool).unwrap_or(false) {
@@ -243,6 +254,7 @@ pub fn eval_calibration(inv: &Invocation) -> Result<Option<Digest>, String> {
 pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
     let [dataset, detector, recognizer] = eval_digests(inv)?;
     let calibration = eval_calibration(inv)?;
+    let also = eval_recognizers_also(inv)?;
     let store = env.store.as_ref().ok_or_else(|| format!("{EVAL}: this server has no artifact store"))?;
     let opts = textspot::caps::options(inv)?;
     let split = data::vision::Split::parse(&inv.get_str("split").unwrap_or_else(|| "test".into()))?;
@@ -253,7 +265,13 @@ pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progres
         bring(&Source::Digest(*digest), &inv.blobs, Some(store), work.staging(), path)?;
     }
     let as_str = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| format!("{EVAL}: work directory is not UTF-8"));
-    let reader = textspot::reader::Reader::load(&as_str(&paths[1].0)?, &as_str(&paths[2].0)?)?;
+    let mut recognizers = vec![as_str(&paths[2].0)?];
+    for (n, digest) in also.iter().enumerate() {
+        let path = work.path().join(format!("recognizer-{}.safetensors", n + 1));
+        bring(&Source::Digest(*digest), &inv.blobs, Some(store), work.staging(), &path)?;
+        recognizers.push(as_str(&path)?);
+    }
+    let reader = textspot::reader::Reader::load_ensemble(&as_str(&paths[1].0)?, &recognizers)?;
     let precision = match calibration {
         Some(digest) => {
             let shard = work.path().join("calibration.vshard");
@@ -277,6 +295,7 @@ pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progres
         .set("status", json!("completed"))
         .set("images", json!(ds.split(split).len()))
         .set("detector_precision", json!(precision))
+        .set("recognizers", json!(recognizers.len()))
         .set("timing_ms", timing)
         .set("files", json!([{"name": PREDICTIONS_FILE, "digest": digest.hex(), "bytes": bytes}])))
 }

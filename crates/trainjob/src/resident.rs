@@ -297,6 +297,7 @@ impl TrainResident {
     fn admit_vision_eval(&self, inv: &Invocation) -> Result<Reservation, String> {
         let mut digests = crate::vision::eval_digests(inv)?.to_vec();
         digests.extend(crate::vision::eval_calibration(inv)?);
+        digests.extend(crate::vision::eval_recognizers_also(inv)?);
         if self.env.store.is_none() {
             return Err(format!("{}: this server has no artifact store (--artifact-store): every input is named by digest", crate::vision::EVAL));
         }

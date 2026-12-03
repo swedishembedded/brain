@@ -30,6 +30,7 @@ pub fn reading_params(spec: ActionSpec) -> ActionSpec {
         .param(ParamSpec::new("beam", ParamType::Int, "prefix beam width; 1 decodes greedily").min(1.0).max(64.0).default(json!(1)))
         .param(ParamSpec::new("pad", ParamType::Float, "each detected box grows by this fraction of its height on every side before it is read").min(0.0).max(1.0).default(json!(0.0)))
         .param(ParamSpec::new("grammar", ParamType::Str, "readings are decoded under this grammar: alternatives of L (letter), N (digit), A (either) separated by | (e.g. LLLNNNN|LLLNLNN); empty reads freely").default(json!("")))
+        .param(ParamSpec::new("pick", ParamType::Enum(vec!["min_confidence".into(), "log_probability".into()]), "with several recognizers: the reading of a region kept is a grammatical one first, then the one with the most confident least-confident character (min_confidence) or the highest log-probability").default(json!("min_confidence")))
 }
 
 fn read_spec() -> ActionSpec {
@@ -89,6 +90,7 @@ pub fn options(inv: &Invocation) -> Result<ReadOptions, String> {
         beam: inv.get_i64("beam").unwrap_or(1).max(1) as usize,
         pad: inv.get_f64("pad").unwrap_or(0.0) as f32,
         grammar,
+        pick: crate::reader::Pick::parse(&inv.get_str("pick").unwrap_or_else(|| "min_confidence".into()))?,
     })
 }
 
