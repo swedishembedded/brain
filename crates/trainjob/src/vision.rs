@@ -214,6 +214,9 @@ pub fn eval_spec() -> ActionSpec {
         .param(ParamSpec::new("recognizer_digest", ParamType::Str, "the recognizer checkpoint (its model.safetensors), as a digest").required())
         .param(ParamSpec::new("split", ParamType::Enum(vec!["train".into(), "val".into(), "test".into()]), "the split read").default(json!("test")))
         .param(ParamSpec::new("warmup", ParamType::Int, "images read first and left out of the timing").min(0.0).max(1000.0).default(json!(3)))
+        .param(ParamSpec::new("int8", ParamType::Bool, "run the detector's convolutions on int8 (a CUDA card with dp4a), its scales calibrated on calibration_digest; refused where the device has no int8 forward").default(json!(false)))
+        .param(ParamSpec::new("calibration_digest", ParamType::Str, "with int8: a vision.shard/v1 file whose images calibrate the int8 scales, as a digest (never the split being read)"))
+        .param(ParamSpec::new("calibration_images", ParamType::Int, "with int8: how many of its images calibrate (an even spread)").min(1.0).max(4096.0).default(json!(256)))
 }
 
 /// Every digest a `vision_eval` call names.
@@ -228,8 +231,18 @@ pub fn eval_digests(inv: &Invocation) -> Result<[Digest; 3], String> {
     Ok([d("dataset_digest")?, d("detector_digest")?, d("recognizer_digest")?])
 }
 
+/// The calibration shard an int8 `vision_eval` names; `None` for an fp32 read.
+pub fn eval_calibration(inv: &Invocation) -> Result<Option<Digest>, String> {
+    if !inv.params.get("int8").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        return Ok(None);
+    }
+    let text = inv.get_str("calibration_digest").ok_or_else(|| format!("{EVAL}: int8 needs calibration_digest, a shard whose images calibrate the scales"))?;
+    Digest::parse(&text).map(Some).map_err(|e| format!("{EVAL}: calibration_digest: {e}"))
+}
+
 pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
     let [dataset, detector, recognizer] = eval_digests(inv)?;
+    let calibration = eval_calibration(inv)?;
     let store = env.store.as_ref().ok_or_else(|| format!("{EVAL}: this server has no artifact store"))?;
     let opts = textspot::caps::options(inv)?;
     let split = data::vision::Split::parse(&inv.get_str("split").unwrap_or_else(|| "test".into()))?;
@@ -241,6 +254,19 @@ pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progres
     }
     let as_str = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| format!("{EVAL}: work directory is not UTF-8"));
     let reader = textspot::reader::Reader::load(&as_str(&paths[1].0)?, &as_str(&paths[2].0)?)?;
+    let precision = match calibration {
+        Some(digest) => {
+            let shard = work.path().join("calibration.vshard");
+            bring(&Source::Digest(digest), &inv.blobs, Some(store), work.staging(), &shard)?;
+            let calib = data::vision::Dataset::open(&shard).map_err(|e| format!("{EVAL}: the calibration shard: {e}"))?;
+            let n = inv.get_i64("calibration_images").unwrap_or(256).max(1) as usize;
+            let inputs = yolov8::calib::calibration_inputs(&calib, reader.detector.cfg.input, n).map_err(|e| format!("{EVAL}: {e}"))?;
+            let quant = yolov8::calib::calibrate_int8(&reader.detector, &inputs);
+            reader.detector.enable_int8(quant).map_err(|e| format!("{EVAL}: int8: {e}"))?;
+            "int8"
+        }
+        None => "fp32",
+    };
     let ds = data::vision::Dataset::open(&paths[0].0)?;
     let out = work.path().join(PREDICTIONS_FILE);
     let request = textspot::caps::DatasetRead { dataset: &ds, split, options: &opts, warmup, out: &out };
@@ -250,6 +276,7 @@ pub fn run_eval(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progres
     Ok(capability::Outcome::new()
         .set("status", json!("completed"))
         .set("images", json!(ds.split(split).len()))
+        .set("detector_precision", json!(precision))
         .set("timing_ms", timing)
         .set("files", json!([{"name": PREDICTIONS_FILE, "digest": digest.hex(), "bytes": bytes}])))
 }

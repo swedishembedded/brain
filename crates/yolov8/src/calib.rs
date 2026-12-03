@@ -92,6 +92,24 @@ pub fn load_calib_images(dir: &str, input: u32, max_n: usize) -> std::io::Result
     Ok(out)
 }
 
+/// Up to `max_n` images of `dataset` (an even spread over its samples, every split), each letterboxed to the
+/// model's `input x input` CHW as [`load_calib_images`] does: the calibration set of a detector served by digest.
+pub fn calibration_inputs(dataset: &data::vision::Dataset, input: u32, max_n: usize) -> Result<Vec<Vec<f32>>, String> {
+    let n = dataset.samples.len();
+    if n == 0 || max_n == 0 {
+        return Err("calibration needs at least one image".into());
+    }
+    let stride = n.div_ceil(max_n).max(1);
+    (0..n)
+        .step_by(stride)
+        .map(|i| {
+            let img = dataset.decode(i)?;
+            let hwc: Vec<f32> = img.as_raw().iter().map(|&v| f32::from(v) / 255.0).collect();
+            Ok(crate::boxmath::letterbox_rgb(&hwc, img.width(), img.height(), input, 114.0 / 255.0).0)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

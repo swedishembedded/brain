@@ -163,3 +163,26 @@ fn shards_merge_by_digest_with_splits_and_repeats() {
     let e = run(&rig, "vision_merge", json!({"name": "mix", "sources": "../etc:train"})).unwrap_err();
     assert!(e.contains("sources"), "{e}");
 }
+
+/// An int8 read names its calibration shard, and a server whose device has no int8 forward refuses it by name:
+/// a detector never quietly reads in fp32 when int8 was asked for.
+#[test]
+fn an_int8_read_needs_a_calibration_shard_and_a_device_that_runs_int8() {
+    let rig = rig("vision-int8", 8 << 30, true);
+    let digest = shard(&rig);
+    let rec = run(&rig, "recognizer_train", json!({"dataset_digest": digest.hex(), "arch": "lcnet", "height": 16, "width": 64, "charset": "0123456789", "steps": 1, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    let det = run(&rig, "detector_train", json!({"dataset_digest": digest.hex(), "arch": "tiny", "input": 64, "steps": 1, "batch": 2, "eval_every": 0, "workers": 1, "seed": 3})).unwrap();
+    let weights = |o: &capability::Outcome| o.outputs["files"].as_array().unwrap().iter().find(|f| f["name"] == "model.safetensors").unwrap()["digest"].as_str().unwrap().to_string();
+    let base = json!({"dataset_digest": digest.hex(), "detector_digest": weights(&det), "recognizer_digest": weights(&rec), "split": "val", "warmup": 0});
+    let mut no_shard = base.clone();
+    no_shard["int8"] = json!(true);
+    let e = run(&rig, "vision_eval", no_shard).unwrap_err();
+    assert!(e.contains("calibration_digest"), "{e}");
+    let mut on_cpu = base.clone();
+    on_cpu["int8"] = json!(true);
+    on_cpu["calibration_digest"] = json!(digest.hex());
+    let e = run(&rig, "vision_eval", on_cpu).unwrap_err();
+    assert!(e.contains("int8"), "{e}");
+    let fp32 = run(&rig, "vision_eval", base).unwrap();
+    assert_eq!(fp32.outputs["detector_precision"], "fp32", "{:?}", fp32.outputs);
+}
