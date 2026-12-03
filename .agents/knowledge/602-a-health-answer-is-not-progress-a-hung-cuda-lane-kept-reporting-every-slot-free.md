@@ -30,11 +30,13 @@ sent directly to an upstream answered in about 10 ms. A freshly started router w
 
 The hang itself is not explained yet. What is known:
 
-- The CUDA backend's waits are unbounded. `Context::sync` and `Event::synchronize` (`crates/backend-cuda/src/exec.rs`)
-  call `cuStreamSynchronize` and `cuEventSynchronize` directly; nothing applies `--gpu-wait-s`, which the wgpu and
+- The CUDA backend's waits were unbounded. `Context::sync` and `Event::synchronize` (`crates/backend-cuda/src/exec.rs`)
+  called `cuStreamSynchronize` and `cuEventSynchronize` directly; nothing applied `--gpu-wait-s`, which the wgpu and
   Vulkan backends honour (`backend_api::hardware::wait_timeout`). So the device-failure contract
   (`docs/concepts/execution/device-failure.md`: a wait past the ceiling fails the job, frees the lane and quarantines
-  the card) never fires on CUDA; the lane thread blocks for good and the lane is never freed.
+  the card) never fired on CUDA; the lane thread blocked for good and the lane was never freed. Fixed: every CUDA
+  wait now polls `cuStreamQuery`/`cuEventQuery` up to `--gpu-wait-s` and then fails with the `Wedged` mark the
+  executor quarantines on (`exec.rs`, `wait_bounded`; decode step time unchanged on Qwen3-0.6B).
 - `/health` cannot see it. `status` is always `ok`, `free_slots` is `decode_slots` minus `running_sequences` as of the
   dispatcher's last pass, and `queue_depth` is a counter the stuck lane never updates; none of them says whether work
   is moving.
@@ -71,9 +73,9 @@ The router's half is explained (`crates/apiserve/src/route/mod.rs` before the fi
   resumed; a restart drops its sessions with its prefix record
   (`crates/apiserve/tests/it/route.rs`: `an_upstream_that_queues_work_without_running_it_gets_none_while_another_has_room`,
   `an_upstream_that_stops_making_progress_fails_what_it_holds_and_leaves_rotation_until_it_restarts`).
-- Open, in the server (`.agents/roadmap/gpu-supervisor.md`, "device watchdog"): a CUDA lane whose synchronisation
-  passes `--gpu-wait-s` must fail its jobs, quarantine the card and say so in `/health`, so a router or a load balancer
-  takes the server out instead of reading every slot free.
+- Fixed in the server: a CUDA lane whose synchronisation passes `--gpu-wait-s` fails its jobs with the `Wedged` mark,
+  which quarantines the card like any other backend's wedged wait, so a router or a load balancer takes the server
+  out instead of reading every slot free.
 - To find the kernel: on the next hang, before restarting, take `cuda-gdb` or `compute-sanitizer` (or `nsys` with
   NVTX) on the wedged process, or at least record which kernel the lane last launched; a wait bounded by `--gpu-wait-s`
   should name the step it was waiting on.

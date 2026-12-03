@@ -84,6 +84,64 @@ pub struct Cubin {
     pub cached: bool,
 }
 
+/// `CUDA_ERROR_NOT_READY`: work is still pending, which is an answer, not a failure.
+const CU_NOT_READY: crate::driver::CuResult = 600;
+
+/// Waits until `ready` says the device finished, at most the process-wide
+/// `--gpu-wait-s` ceiling (`backend_api::hardware::wait_timeout`).
+///
+/// `cuStreamSynchronize` and `cuEventSynchronize` wait without a bound, so a
+/// kernel that never completes would hold the lane forever; polling the
+/// matching query keeps the bound every other backend's wait has. The poll
+/// spins first (a decode step's kernels finish in microseconds, and the
+/// driver's own blocking wait spins too), then yields, then sleeps briefly, so
+/// a long wait does not take a core. Past the bound the failure is
+/// [`backend_api::hardware::Wedged`], whose mark a scheduler reads to
+/// quarantine the device.
+fn wait_bounded(what: &str, ready: impl FnMut() -> Result<bool, String>) -> Result<(), String> {
+    wait_bounded_for(backend_api::hardware::wait_timeout(), what, ready)
+}
+
+fn wait_bounded_for(timeout: std::time::Duration, what: &str, mut ready: impl FnMut() -> Result<bool, String>) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    const SPINS: u32 = 4096;
+    let began = Instant::now();
+    let mut polls = 0u32;
+    loop {
+        if ready()? {
+            return Ok(());
+        }
+        let waited = began.elapsed();
+        if waited >= timeout {
+            return Err(backend_api::hardware::Wedged { what: what.to_string(), timeout }.to_string());
+        }
+        polls = polls.saturating_add(1);
+        if polls < SPINS {
+            std::hint::spin_loop();
+        } else if waited < Duration::from_millis(2) {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(if waited < Duration::from_millis(100) { Duration::from_micros(50) } else { Duration::from_millis(1) });
+        }
+    }
+}
+
+/// Waits for everything queued on `stream`, bounded as [`wait_bounded`] says.
+///
+/// A stream wait, never a context wait: the primary context is shared by every handle on the device, and waiting
+/// on the whole context fails while ANY handle's stream is capturing a graph. Even draining the device is a stream
+/// wait per handle - see `Context::drain_other_handles`.
+///
+/// # Safety
+/// `stream` belongs to the context current on this thread and outlives the call.
+unsafe fn sync_stream(d: &Driver, fns: &ExecFns, stream: CuStream) -> Result<(), String> {
+    wait_bounded("cuStreamSynchronize", || match unsafe { (fns.stream_query)(stream) } {
+        CU_NOT_READY => Ok(false),
+        rc => d.check(rc, "cuStreamQuery").map(|()| true),
+    })
+}
+
+
 /// One retain of a device's primary context, released when the LAST holder
 /// drops. The handle that made an allocation, an event or a pinned block is
 /// routinely gone before it is (a model drops its device handle ahead of its
@@ -308,7 +366,7 @@ impl Context {
             let _not_capturing = other.capture_gate.lock().unwrap_or_else(|p| p.into_inner());
             // SAFETY: the context is current on this thread, the stream belongs
             // to it, and the lock held above keeps it alive.
-            self.d.check(unsafe { (self.fns.stream_synchronize)(other.stream as CuStream) }, "cuStreamSynchronize")?;
+            unsafe { sync_stream(self.d, self.fns, other.stream as CuStream) }?;
         }
         Ok(())
     }
@@ -1502,7 +1560,7 @@ impl Context {
         self.make_current()?;
         // SAFETY: the context is current on this thread and the stream was
         // created on it.
-        self.d.check(unsafe { (self.fns.stream_synchronize)(self.stream) }, "cuStreamSynchronize")
+        unsafe { sync_stream(self.d, self.fns, self.stream) }
     }
 
     /// Whether everything enqueued on this handle's stream has run, without
@@ -1786,7 +1844,11 @@ impl Event {
             if rc != 0 {
                 return Err(format!("cuCtxSetCurrent: {}", self.d.error_text(rc)));
             }
-            self.d.check((self.fns.event_synchronize)(self.ev), "cuEventSynchronize")
+            let (d, fns, ev) = (self.d, self.fns, self.ev);
+            wait_bounded("cuEventSynchronize", || match (fns.event_query)(ev) {
+                CU_NOT_READY => Ok(false),
+                rc => d.check(rc, "cuEventQuery").map(|()| true),
+            })
         }
     }
 
@@ -2059,7 +2121,7 @@ impl DeviceMem {
         }
         self.d.check(unsafe { (self.fns.ctx_set_current)(self.ctx) }, "cuCtxSetCurrent")?;
         // SAFETY: the stream outlives this call (`b.stream` holds it).
-        self.d.check(unsafe { (self.fns.stream_synchronize)(b.stream.stream) }, "cuStreamSynchronize")?;
+        unsafe { sync_stream(self.d, self.fns, b.stream.stream) }?;
         for f in std::mem::take(&mut *self.fence.lock().unwrap_or_else(|e| e.into_inner())).into_all() {
             f.event.synchronize()?;
         }
@@ -2188,9 +2250,9 @@ impl Drop for DeviceMem {
                 // SAFETY: the context outlives the stream guard; every mapped handle is unmapped and released once,
                 // then the range is freed.
                 unsafe {
-                    let mut idle = (self.fns.ctx_set_current)(self.ctx) == 0 && (self.fns.stream_synchronize)(b.stream.stream) == 0;
+                    let mut idle = (self.fns.ctx_set_current)(self.ctx) == 0 && sync_stream(self.d, self.fns, b.stream.stream).is_ok();
                     for f in &fence {
-                        idle = idle && (self.fns.event_synchronize)(f.event.ev) == 0;
+                        idle = idle && f.event.synchronize().is_ok();
                     }
                     match self.d.vmm() {
                         Ok(vmm) if idle => {
@@ -2217,9 +2279,9 @@ impl Drop for DeviceMem {
                 // SAFETY: the context outlives the stream guard; the block came
                 // from `alloc_zeroed` with this layout and is freed once.
                 unsafe {
-                    let mut idle = (self.fns.ctx_set_current)(self.ctx) == 0 && (self.fns.stream_synchronize)(stream.stream) == 0;
+                    let mut idle = (self.fns.ctx_set_current)(self.ctx) == 0 && sync_stream(self.d, self.fns, stream.stream).is_ok();
                     for f in &fence {
-                        idle = idle && (self.fns.event_synchronize)(f.event.ev) == 0;
+                        idle = idle && f.event.synchronize().is_ok();
                     }
                     if idle && *pinned {
                         // A page-locked block is unlocked before the host allocator takes it back.
@@ -2423,7 +2485,7 @@ impl PoolRef {
                 return 0;
             }
             let before = self.reserved();
-            if (self.fns.stream_synchronize)(self.stream.stream) != 0 {
+            if sync_stream(self.d, self.fns, self.stream.stream).is_err() {
                 return 0;
             }
             if (self.pf.pool_trim_to)(self.pool, 0) != 0 {
@@ -2439,8 +2501,9 @@ impl Drop for PoolRef {
         // SAFETY: as in `free`. The synchronise makes every enqueued free
         // complete, which `cuMemPoolDestroy` requires.
         unsafe {
-            if (self.fns.ctx_set_current)(self.ctx) == 0 {
-                let _ = (self.fns.stream_synchronize)(self.stream.stream);
+            // A pool whose frees could not be waited for is left in place: destroying it under pending work is
+            // undefined, holding it is a leak.
+            if (self.fns.ctx_set_current)(self.ctx) == 0 && sync_stream(self.d, self.fns, self.stream.stream).is_ok() {
                 let rc = (self.pf.pool_destroy)(self.pool);
                 if rc != 0 {
                     tracing::warn!("cuMemPoolDestroy failed: {}", self.d.error_text(rc));
@@ -2654,5 +2717,28 @@ impl Function<'_> {
     /// `CUfunction` and must outlive the resolution that produced it.
     pub fn raw(&self) -> CuFunction {
         self.f
+    }
+}
+
+#[cfg(test)]
+mod bounded_wait_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A wait that is answered returns at once; one that never is fails after the bound with the mark a
+    /// scheduler reads to quarantine the device; a failing query is returned as it is.
+    #[test]
+    fn a_wait_ends_when_answered_and_past_the_bound_says_the_device_is_wedged() {
+        let mut polls = 0;
+        wait_bounded_for(Duration::from_secs(5), "test", || {
+            polls += 1;
+            Ok(polls > 10)
+        })
+        .unwrap();
+        let wedged = wait_bounded_for(Duration::from_millis(30), "cuStreamSynchronize", || Ok(false)).unwrap_err();
+        assert!(backend_api::hardware::is_wait_timeout(&wedged), "{wedged}");
+        assert!(wedged.contains("cuStreamSynchronize"), "{wedged}");
+        let failed = wait_bounded_for(Duration::from_secs(5), "test", || Err("cuStreamQuery: illegal address".to_string())).unwrap_err();
+        assert_eq!(failed, "cuStreamQuery: illegal address");
     }
 }

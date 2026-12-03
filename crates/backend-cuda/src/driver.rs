@@ -142,11 +142,6 @@ pub struct ExecFns {
     /// while the primary context is not active.
     pub(crate) primary_ctx_set_flags: unsafe extern "C" fn(CuDevice, u32) -> CuResult,
     pub(crate) ctx_set_current: unsafe extern "C" fn(CuContext) -> CuResult,
-    /// `cuStreamSynchronize`, never `cuCtxSynchronize`: the primary context is
-    /// shared by every handle on the device, and waiting on the whole context
-    /// fails while ANY handle's stream is capturing a graph. Even draining the
-    /// device is a stream wait per handle - see `Context::drain_other_handles`.
-    pub(crate) stream_synchronize: unsafe extern "C" fn(CuStream) -> CuResult,
     pub(crate) mem_alloc: unsafe extern "C" fn(*mut CuDevicePtr, usize) -> CuResult,
     pub(crate) mem_free: unsafe extern "C" fn(CuDevicePtr) -> CuResult,
     /// `cuMemsetD8` rather than `cuMemsetD32`: a clear is expressed in BYTES
@@ -211,9 +206,6 @@ pub struct ExecFns {
     pub(crate) stream_wait_event: unsafe extern "C" fn(CuStream, CuEvent, u32) -> CuResult,
     pub(crate) event_elapsed_time: unsafe extern "C" fn(*mut f32, CuEvent, CuEvent) -> CuResult,
     pub(crate) event_destroy: unsafe extern "C" fn(CuEvent) -> CuResult,
-    /// Blocks the host until the event has completed: what freeing host memory
-    /// a device kernel may still be reading has to wait on.
-    pub(crate) event_synchronize: unsafe extern "C" fn(CuEvent) -> CuResult,
     /// `cuEventQuery`: `CUDA_SUCCESS` once the work before the event's last record has run, `CUDA_ERROR_NOT_READY`
     /// while it is pending - without waiting.
     pub(crate) event_query: unsafe extern "C" fn(CuEvent) -> CuResult,
@@ -599,7 +591,6 @@ unsafe fn load_exec(lib: &libloading::Library) -> Result<ExecFns, String> {
         primary_ctx_release: sym(lib, b"cuDevicePrimaryCtxRelease_v2\0")?,
         primary_ctx_set_flags: sym(lib, b"cuDevicePrimaryCtxSetFlags_v2\0")?,
         ctx_set_current: sym(lib, b"cuCtxSetCurrent\0")?,
-        stream_synchronize: sym(lib, b"cuStreamSynchronize\0")?,
         mem_alloc: sym(lib, b"cuMemAlloc_v2\0")?,
         mem_free: sym(lib, b"cuMemFree_v2\0")?,
         mem_get_info: sym(lib, b"cuMemGetInfo_v2\0")?,
@@ -620,7 +611,6 @@ unsafe fn load_exec(lib: &libloading::Library) -> Result<ExecFns, String> {
         stream_wait_event: sym(lib, b"cuStreamWaitEvent\0")?,
         event_elapsed_time: sym(lib, b"cuEventElapsedTime\0")?,
         event_destroy: sym(lib, b"cuEventDestroy_v2\0")?,
-        event_synchronize: sym(lib, b"cuEventSynchronize\0")?,
         event_query: sym(lib, b"cuEventQuery\0")?,
         mem_alloc_host: sym(lib, b"cuMemAllocHost_v2\0")?,
         mem_free_host: sym(lib, b"cuMemFreeHost\0")?,

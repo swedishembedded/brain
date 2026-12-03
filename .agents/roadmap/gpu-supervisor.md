@@ -33,12 +33,6 @@ blocked by a process touching card B.
 
 ---
 
-## Finish for release
-
-- [ ] Device watchdog for CUDA lanes (knowledge #602): the CUDA backend's
-  waits (`cuStreamSynchronize`, `cuEventSynchronize`) do not honour
-  `--gpu-wait-s`, so a kernel that never completes blocks the lane.
-
 ## Not started (outside this release)
 
 - M4: worker hosting the default and the abandon-the-thread path deleted from
