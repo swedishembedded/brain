@@ -1237,10 +1237,10 @@ pub fn candidates(op: Op, shape: OpShape, caps: &DeviceCaps) -> Vec<KernelVarian
         // fixing that is Phase 5 (M5.5) territory, not re-litigated per Op
         // here, so Q4 mirrors I8's `int8_dot` requirement exactly as
         // `Op::MatMul` already does.
-        // `Q4K`/`Q8K` -> `PackedInt8` too (M13's `moe_linear_gated_kq.wgsl`,
-        // `model::moe::expert_fwd_kq`'s dispatch target): the affine kernel
-        // is in the identical naive per-group-DP4A tier as `_i8`/`_q4`
-        // (`moe_linear_gated_kq.wgsl`'s own header), so it mirrors I8's
+        // `Q4K`/`Q8K` -> `PackedInt8` too (`moe_linear_gated_kq.wgsl` and the
+        // gather GEMV `model::moe_kq` serves K-quant banks with): the affine
+        // kernels are in the identical naive per-group-DP4A tier as `_i8`/`_q4`
+        // (`moe_linear_gated_kq.wgsl`'s own header), so they mirror I8's
         // `int8_dot` requirement exactly as `Op::MatMul`'s `Q4K`/`Q8K` arm
         // already does.
         Op::MoeExpertLinear => match shape.dtype {
