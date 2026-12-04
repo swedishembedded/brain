@@ -507,6 +507,7 @@ def main():
         "seed": args.seed,
         "prompts": [{"len": n, "decode_from": m} for n, m in PROMPTS],
         "int8": int8_stats,
+        "int8_embedding_table": not cfg.tie_word_embeddings,
         "layer_types": cfg.layer_types,
         "tiny_config": TINY,
         "full_attention_interval": FULL_ATTENTION_INTERVAL,

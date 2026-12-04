@@ -392,6 +392,11 @@ fn the_int8_tier_computes_the_reference_w8a8_function() {
         serde_json::from_slice(&std::fs::read(brain_testutil::testdata_path("golden/qwen35moe/tiny/manifest.json")).expect("manifest")).expect("manifest json");
     let mut m = Qwen35::new_on_tier_src(gpu.share(), g.cfg.clone(), 1, T, &source(&g), &TierPolicy::uniform(Dtype::I8));
     m.set_gemm_precision(GemmPrecision::Fp32Reference);
+    assert_eq!(
+        manifest["_meta"]["int8_embedding_table"].as_bool(),
+        Some(true),
+        "the golden's W8A8 taps predate the dumper rounding the untied embedding table; re-run {DUMPER}"
+    );
     assert!(m.moe_int8_active(), "the int8 tier must run the int8 expert banks");
     assert!(m.moe_shared_in_bank(), "the shared expert has the routed experts' shape and rides in the bank");
     assert!(m.head_is_quantized(), "the untied head is int8 under an int8 policy");
