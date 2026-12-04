@@ -36,7 +36,7 @@
 //!   --chunk N            prefill round size (default: the device's, `model::serve::prefill_round_rows_for`)
 //!   --grouped-min-rows N rows from which the expert GEMMs group their slots
 //!                        (default `MOE_GROUPED_MIN_ROWS`; the sweep that set it)
-//!   --tier SPEC          weight tier policy (default `i8`)
+//!   --tier SPEC          weight tier policy (default: each GGUF tensor as it is stored)
 //!   --kv NAME            KV tier: `f32` (default), `bf16`, `int8`, `fp8`
 
 use std::time::Instant;
@@ -73,9 +73,9 @@ fn main() {
     let chunk = flag_u32("--chunk").filter(|&rows| rows > 0);
     // A release read in place keeps every tensor in its stored format: no tier is asked for.
     let tier = if hf_dir.is_some() {
-        model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32)
+        Some(model::ops::TierPolicy::uniform(gpu_core::select::Dtype::F32))
     } else {
-        flag("--tier").map_or_else(gguf_load::default_tier, |s| model::ops::TierPolicy::parse(&s).unwrap_or_else(|e| panic!("--tier {s:?}: {e}")))
+        flag("--tier").map(|s| model::ops::TierPolicy::parse(&s).unwrap_or_else(|e| panic!("--tier {s:?}: {e}")))
     };
     let kv = flag("--kv").map_or(Ok(model::kv_tier::KvTier::F32), |s| model::kv_tier::KvTier::parse(&s)).unwrap_or_else(|e| panic!("--kv: {e}"));
 
@@ -98,6 +98,12 @@ fn main() {
             (cfg, Box::new(src))
         }
         (None, None) => unreachable!("one of the two sources was opened"),
+    };
+    // No tier asked for: every tensor of the GGUF held as it is stored.
+    let tier = match (tier, &gguf) {
+        (Some(tier), _) => tier,
+        (None, Some(mg)) => gguf_load::held_tiers(mg, &cfg).unwrap_or_else(|e| panic!("{e}")),
+        (None, None) => unreachable!("a release read in place names its tier"),
     };
     let t0 = Instant::now();
     let opts = EngineOptions::new(capacity, if prefill.is_some() { 1 } else { batch }).with_tier(tier.clone()).with_kv_tier(kv).with_moe_grouped_min_rows(flag_u32("--grouped-min-rows").unwrap_or(qwen35moe::model::MOE_GROUPED_MIN_ROWS));

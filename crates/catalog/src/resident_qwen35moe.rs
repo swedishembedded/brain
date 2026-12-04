@@ -9,8 +9,8 @@
 //!
 //! Three ways in, all found by the model-dir scan:
 //!
-//! - [`gguf_resident`]: a released GGUF (`general.architecture = "qwen35moe"`) served from the file, int8 weights
-//!   read straight from its Q8_0 blocks. Its KV tier, batch, context and KV pool are planned from the card it is placed
+//! - [`gguf_resident`]: a released GGUF (`general.architecture = "qwen35moe"`) served from the file, each tensor held
+//!   as the file stores it (Q4_K and Q5_K as K-quants, Q8_0 and the other block formats as int8, floats as fp32). Its KV tier, batch, context and KV pool are planned from the card it is placed
 //!   on ([`plan`]: the shared [`KV_DEFAULTS`] ranking by fit, the widest batch of [`MAX_BATCH_DEFAULTS`] that leaves the
 //!   shared [`DEFAULT_CONTEXT_FLOOR`], the longest context one sequence can take, then the largest pool the card holds
 //!   beside the rest), configured by
@@ -426,14 +426,8 @@ pub fn plan(cfg: &Qwen35Config, tier: &TierPolicy, usable: u64, serve: &Qwen35Mo
     Ok(MoePlan { ctx, max_batch, kv, pool_rows, chosen })
 }
 
-/// The weight tier a released GGUF is served at when `--weight-format` is not given: uniform int8, what a Q8_0
-/// release stores (a byte repack of its blocks, no fp32 copy).
-pub fn default_tier() -> TierPolicy {
-    TierPolicy::uniform(gpu_core::select::Dtype::I8)
-}
-
-/// A released Qwen3.5/3.6 MoE GGUF served from the file on one card: int8 weights read straight from its Q8_0
-/// blocks, a KV tier, batch and context planned for the card ([`plan`]), and the generic continuous-batching
+/// A released Qwen3.5/3.6 MoE GGUF served from the file on one card: weights held as the file stores them
+/// ([`qwen35moe::gguf_load::held_tiers`]), a KV tier, batch and context planned for the card ([`plan`]), and the generic continuous-batching
 /// scheduler over `qwen35moe::serve::Engine`. One instance per process: the engine is single-GPU.
 pub struct Qwen35MoeGgufResident {
     id: String,
@@ -463,8 +457,9 @@ pub fn gguf_resident(gguf_path: &str, id: &str, gpus: &[(u32, u64)], reserved: u
     let tier = match &cfg.tier {
         Some(tier) => tier.clone(),
         None => {
-            chosen.push("--weight-format int8: the routed experts and linears as the Q8_0 release stores them".to_string());
-            default_tier()
+            let held = qwen35moe::gguf_load::held_tiers(&mg, &model_cfg).map_err(|e| format!("'{gguf_path}': {e}"))?;
+            chosen.push(format!("--weight-format {}: every tensor held in the format the release stores it in", held.summary()));
+            held
         }
     };
     let mut plan = plan(&model_cfg, &tier, usable, cfg, Hardware::detected()).map_err(|e| format!("does not fit gpu{card}: {e}"))?;

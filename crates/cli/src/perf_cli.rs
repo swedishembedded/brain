@@ -119,7 +119,7 @@ OPTIONS
   --weight-format SPEC  the weight tier of a qwen:, qwen-synth: or qwen35moe: target (the `brain serve
                         --weight-format` grammar: f32, bf16, f16, int8, or per-leaf like i8,out_proj=f32);
                         default: what `brain serve` serves - for qwen: the checkpoint's stored tier
-                        (int8 only where it does not fit the card), for qwen35moe: int8
+                        (int8 only where it does not fit the card), for qwen35moe: each GGUF tensor as the file stores it
   --max-batch <N>       the served engine's batch for a qwen:, qwen35:, qwen35moe:, ouro: or inkling2: target (the `brain serve
                         --max-batch` setting); default: what `brain serve` chooses (32 for qwen:)
   --kernels             longctx: also profile each batch size's decode steps per kernel on

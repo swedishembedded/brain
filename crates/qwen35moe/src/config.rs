@@ -231,6 +231,21 @@ impl Qwen35Config {
     pub fn group(&self) -> u32 {
         self.n_heads / self.n_kv_heads
     }
+    /// `(rows, columns)` of the mixer projection whose parameter name ends in `leaf` (`linear_attn.in_proj_qkv.weight`,
+    /// `self_attn.o_proj.weight`, ...), `None` for any other leaf.
+    pub fn mixer_linear_dims(&self, leaf: &str) -> Option<(u32, u32)> {
+        let d = self.d_model;
+        Some(match leaf {
+            "linear_attn.in_proj_qkv.weight" => (self.linear_conv_dim(), d),
+            "linear_attn.in_proj_z.weight" => (self.linear_value_dim(), d),
+            "linear_attn.in_proj_b.weight" | "linear_attn.in_proj_a.weight" => (self.linear_num_value_heads, d),
+            "linear_attn.out_proj.weight" => (d, self.linear_value_dim()),
+            "self_attn.q_proj.weight" => (self.q_proj_dim(), d),
+            "self_attn.k_proj.weight" | "self_attn.v_proj.weight" => (self.kv_dim(), d),
+            "self_attn.o_proj.weight" => (d, self.q_dim()),
+            _ => return None,
+        })
+    }
     /// Number of rotated dims per head (`head_dim * partial_rotary_factor`).
     pub fn rotary_dim(&self) -> u32 {
         ((self.head_dim as f32) * self.partial_rotary_factor).round() as u32

@@ -34,18 +34,20 @@ review of this codebase assumed:
   every tensor to fp32 before requantizing, same as every other GGUF-backed
   model. It only avoids a *whole-model* fp32 intermediate, not a per-tensor one.
 
-## Finish for release
-
-- [ ] `qwen35moe` serves a released GGUF at uniform int8 (`gguf_load::default_tier`,
-  `resident_qwen35moe::default_tier`), so a K-quant tensor is re-encoded to int8
-  instead of held as stored. `qwen3`, `qwen35` and `qwen3vl` read each tensor at the
-  tier it is stored in (`gguf::held_tier`: `qwen3::stored_weight_policy`,
-  `qwen35::int8_gguf_resident::held_tiers`, `qwen3vl::gguf_import::decoder_tiers`);
-  `qwen35moe` needs the same per-tensor policy and a real Q4_K_M MoE checkpoint
-  to validate it against end to end (none is in the model store today).
-
 ## Needs a GPU run or hardware
 
+- `qwen35moe` end to end on a real Q4_K_M MoE checkpoint (none is in the model
+  store): the per-tensor stored tiers (`gguf_load::held_tiers`), K-quant routed
+  and shared expert banks (`model::moe_kq`) and the K-quant mixer linears are
+  gated on a synthetic K-quant GGUF
+  (`qwen35moe/tests/it/gguf_kquant_tiers.rs`) against the fp32 engine on the
+  stored values; the real release adds the 256-expert scale, its Q6_K/Q5_K mix
+  and the decode and prefill speed of K-quant banks. A K-quant bank is gathered
+  per slot at every row count (no grouped prefill kernel as `moe_i8_grouped`
+  is for int8 banks), a Gated DeltaNet `out_proj` stored as a K-quant is held
+  at int8 (its column regroup splits a K-quant super-block), and a K-quant
+  embedding table is held as an fp32 table: measure the prefill cost and the
+  table's bytes on the real file before deciding whether either needs more.
 - `brain-qwen3:gguf_vs_safetensors_real` and `brain-ltxv:gguf_quant_real` in
   `PARITY_STRICT_SUITES` once run on real checkpoints.
 

@@ -405,23 +405,48 @@ pub fn gqa_pool_bytes(cfg: &Qwen35Config, kv_tier: KvTier, pool_rows: u64) -> u6
 }
 
 /// Device bytes the weights occupy for `cfg` under `tier`, predicted before any
-/// allocation: an int8 linear is packed words plus one f32 scale per 32
-/// (`9/8` byte per weight), everything else - norms, the router, the GDN
-/// scalars, the embedding table - fp32. The leaves that are int8 are exactly
-/// those `Qwen35::new_on_tier_src` quantises: the mixer linears, the routed
-/// experts, the shared expert (it rides in the expert banks when it has their
-/// shape) and the untied head.
+/// allocation ([`model::ops::Weight::bytes_for`], the one statement of a tier's
+/// footprint): the leaves `Qwen35::new_on_tier_src` holds quantized - the mixer
+/// linears, each layer's routed expert banks at their own tier, the shared expert
+/// (in the banks when it has their shape and tier, else at the tier a rule of
+/// the policy names for it) and the untied head - at the tier the policy gives
+/// them, everything else - norms, the router, the GDN scalars, the embedding
+/// table unless held int8 - fp32.
 pub fn weight_bytes(cfg: &Qwen35Config, tier: &TierPolicy) -> u64 {
-    let shared_in_banks = Qwen35Q8::shared_fits_bank(cfg) && tier.want("blocks.0.mlp.experts.0.gate.weight") == Dtype::I8;
+    let banked = Qwen35Q8::experts_banked(cfg, tier);
+    let shared_in_banks = banked && Qwen35Q8::shared_in_banks(cfg, tier);
+    let held = |dt: Dtype| matches!(dt, Dtype::I8 | Dtype::Q4K | Dtype::Q8K);
+    let (d, ff, shared_ff) = (cfg.d_model as usize, cfg.moe_intermediate_size as usize, cfg.shared_expert_intermediate_size as usize);
+    // An expert matrix of `width` intermediate units: `down` is `[d, width]`, `gate` and `up` `[width, d]`.
+    let dims = |proj: &str, width: usize| if proj == "down" { (d, width) } else { (width, d) };
     cfg.param_list()
         .into_iter()
         .map(|(name, count)| {
-            let linear = Qwen35Q8::is_i8_linear(&name)
-                || name == "lm_head.weight"
-                || (name == "tok.weight" && crate::model::embed_table_i8(cfg, tier, false))
-                || (shared_in_banks && Qwen35Q8::is_shared_expert_linear(&name));
-            let bytes_per_weight_x8 = if linear && tier.want(&name) == Dtype::I8 { 9 } else { 32 };
-            count as u64 * bytes_per_weight_x8 / 8
+            // `blocks.{layer}.mlp.experts.{expert}.{proj}.weight` and `blocks.{layer}.mlp.shared_expert.{proj}.weight`.
+            let parts: Vec<&str> = name.split('.').collect();
+            let layer = parts.get(1).and_then(|l| l.parse::<usize>().ok());
+            let quantized: Option<(Dtype, usize, usize)> = if Qwen35Q8::is_mixer_linear(&name) {
+                let (rows, cols) = cfg.mixer_linear_dims(&parts[2..].join(".")).expect("a mixer linear has dims");
+                Some((tier.want(&name), rows as usize, cols as usize))
+            } else if Qwen35Q8::is_expert_linear(&name) {
+                let (rows, cols) = dims(parts[5], ff);
+                banked.then(|| (Qwen35Q8::bank_tier(tier, layer.expect("an expert leaf names its layer"), parts[5]), rows, cols))
+            } else if Qwen35Q8::is_shared_expert_linear(&name) {
+                let (rows, cols) = dims(parts[4], shared_ff);
+                let at = if shared_in_banks { Some(Qwen35Q8::bank_tier(tier, layer.expect("a shared expert leaf names its layer"), parts[4])) } else if banked { tier.rule_for(&name) } else { None };
+                at.map(|dt| (dt, rows, cols))
+            } else if name == "lm_head.weight" {
+                Some((tier.want(&name), cfg.vocab as usize, d))
+            } else if name == "tok.weight" && crate::model::embed_table_i8(cfg, tier, false) {
+                Some((Dtype::I8, cfg.vocab as usize, d))
+            } else {
+                None
+            };
+            match quantized {
+                // `count` is the leaf's element count: one expert's matrix, or the whole table.
+                Some((dt, rows, cols)) if held(dt) => model::ops::Weight::bytes_for(dt, rows, cols) * (count / (rows * cols)) as u64,
+                _ => count as u64 * 4,
+            }
         })
         .sum()
 }
@@ -609,7 +634,7 @@ impl Engine {
         // packed int8 dot (`Qwen35::new_on_tier_src` holds it at fp32), so the
         // build that is sized is the one the device runs, not the one asked for.
         let prefill_chunk = opts.prefill_chunk.unwrap_or_else(|| model::serve::prefill_round_rows_for(gpu_core::provider::cuda::tensor_core_kernels_enabled(&gpu)));
-        let quantized = opts.tier.quantizes_anything() && gpu.caps().numeric.int8_dot;
+        let quantized = Qwen35Q8::experts_banked(&cfg, &opts.tier) && gpu.caps().numeric.int8_dot;
         let t = if quantized { SERVING_T } else { opts.max_concurrent.max(prefill_chunk) };
         let mut model = Qwen35::new_on_tier_src(gpu, cfg.clone(), 1, t, src, &opts.tier);
         model.set_gemm_precision(opts.gemm_precision);
@@ -876,6 +901,11 @@ impl Engine {
     /// The model's device handle - for a profiler arming kernel timing.
     pub fn gpu(&self) -> &Gpu {
         &self.model.gpu
+    }
+
+    /// The tier the engine holds each quantizable leaf at on its device ([`Qwen35::held_tiers`]).
+    pub fn held_tiers(&self) -> std::collections::BTreeMap<String, Dtype> {
+        self.model.held_tiers()
     }
 
     /// Block the host until every dispatch this engine recorded has finished.

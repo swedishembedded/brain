@@ -10,6 +10,18 @@
 //! names both groups, since `model.rs`'s fp32-`ParamStore` role filter needs
 //! one combined predicate regardless of which struct quantizes which leaf).
 //!
+//! ## Banks at the tier the checkpoint stores
+//!
+//! Each layer's routed experts of a projection are one bank ([`ExpertBank`]) at one tier: int8
+//! ([`Bank8`]) or an affine K-quant ([`KqBank`], `model::moe_kq`: Q4_K as it is, Q5_K in 8-bit
+//! codes), whichever [`Qwen35Q8::bank_tier`] names for it. A K-quant release therefore serves its experts at
+//! their stored width (a Q4_K bank about 4.6 bits a weight instead of 9) and computes with the stored
+//! values. Banks of one model may differ in tier (a Q4_K_M's Q6_K `ffn_down_exps`, which hold at int8,
+//! beside its Q4_K gate and up). The shared expert rides in the banks as the last block where it has the
+//! routed experts' shape and the same tier ([`Qwen35Q8::shared_in_banks`]); stored at another tier it is
+//! held as `model::ops::Weight`s of its own. The int8 gather GEMV has a grouped prefill form; a K-quant bank
+//! is gathered per slot at every row count.
+//!
 //! ## Which linears are quantized, and why
 //!
 //! **Quantized** (the attention/mixer + MoE-expert GEMMs - where nearly all
@@ -29,7 +41,8 @@
 //!   quantization-noised logit can flip which experts get selected entirely
 //!   (not just perturb a continuous output), a qualitatively worse failure
 //!   mode than a noised activation. Not a throughput bottleneck either way.
-//! - `mlp.shared_expert.{gate,up,down}` + `mlp.shared_expert_gate`: ONE
+//! - `mlp.shared_expert_gate` and, where the shared expert is not in the banks and no tier rule
+//!   names it, `mlp.shared_expert.{gate,up,down}`: ONE
 //!   shared expert per layer vs. 256 routed ones - even though its own
 //!   `shared_expert_intermediate_size` roughly matches one routed expert's
 //!   `moe_intermediate_size` (512 vs 512 at the real scale), it is 1/256th of
@@ -64,8 +77,10 @@
 //! silent per-tensor fp32-fallback logic here for a toy-scale-only edge case
 //! that never occurs at any real checkpoint size.
 
+use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Gpu, Step};
-use model::ops::Weight;
+use model::moe_kq::{KqBank, KqKernels};
+use model::ops::{TierPolicy, Weight};
 
 pub use model::int8::quantize_weight;
 
@@ -91,13 +106,55 @@ pub struct Bank8 {
     pub blocks: u32,
 }
 
+/// One projection's bank at the tier the checkpoint stores it in: int8 (a Q8_0
+/// stack is a byte repack; other block formats fit within it) or an affine
+/// K-quant (Q4_K as it is, Q5_K in 8-bit codes) held exactly as stored.
+pub enum ExpertBank {
+    I8(Bank8),
+    Kq(KqBank),
+}
+
+impl ExpertBank {
+    /// The tier the bank is held at.
+    pub fn tier(&self) -> Dtype {
+        match self {
+            ExpertBank::I8(_) => Dtype::I8,
+            ExpertBank::Kq(b) => b.tier(),
+        }
+    }
+
+    /// Stacked matrices (experts, plus the shared expert when it rides along).
+    pub fn blocks(&self) -> u32 {
+        match self {
+            ExpertBank::I8(b) => b.blocks,
+            ExpertBank::Kq(b) => b.blocks,
+        }
+    }
+
+    /// Output width of one expert's matrix.
+    pub fn n(&self) -> u32 {
+        match self {
+            ExpertBank::I8(b) => b.n,
+            ExpertBank::Kq(b) => b.n,
+        }
+    }
+
+    /// Contraction width.
+    pub fn k(&self) -> u32 {
+        match self {
+            ExpertBank::I8(b) => b.k,
+            ExpertBank::Kq(b) => b.k,
+        }
+    }
+}
+
 /// One layer's routed experts (256 at real scale) as three fused banks, and -
-/// when the shared expert fits the same shape - the shared expert as the bank's
-/// last block.
+/// when the shared expert fits the same shape and is held at the same tier -
+/// the shared expert as the bank's last block.
 pub struct Q8MoeLayer {
-    pub gate: Bank8,
-    pub up: Bank8,
-    pub down: Bank8,
+    pub gate: ExpertBank,
+    pub up: ExpertBank,
+    pub down: ExpertBank,
     /// `[n_experts + 1, d_model]` f32 router weight with the shared expert's
     /// gate row appended, so ONE matmul produces the routed logits and the
     /// shared gate's logit. `Some` exactly when the shared expert is in the
@@ -121,6 +178,8 @@ impl Q8MoeLayer {
 /// instead - see this module's doc.
 pub struct Qwen35Q8 {
     pub moe: Vec<Q8MoeLayer>,
+    /// The K-quant gather and group-sum kernels, resolved when any bank is a K-quant.
+    pub kq: Option<KqKernels>,
     /// `[n_tokens]` per-token activation scale, shared by every quantized
     /// linear this module dispatches (one distinct input is live in
     /// `xq`/`sx` at a time - see [`Qwen35Q8::quant`]'s doc).
@@ -143,9 +202,11 @@ impl Qwen35Q8 {
     /// MoE needs (an expert's own leaf embeds its index, so a fixed name
     /// list can't enumerate it directly).
     pub fn is_i8_linear(name: &str) -> bool {
-        let Some(leaf) = name.strip_prefix("blocks.").and_then(|r| r.split_once('.')).map(|(_, leaf)| leaf) else {
-            return false;
-        };
+        Self::is_mixer_linear(name) || Self::is_expert_linear(name)
+    }
+
+    /// Is `name` one of the GDN/GQA mixer projections (held as a `model::ops::Weight`)?
+    pub fn is_mixer_linear(name: &str) -> bool {
         const MIXER_LINEARS: [&str; 9] = [
             "linear_attn.in_proj_qkv.weight",
             "linear_attn.in_proj_z.weight",
@@ -157,16 +218,60 @@ impl Qwen35Q8 {
             "self_attn.v_proj.weight",
             "self_attn.o_proj.weight",
         ];
-        if MIXER_LINEARS.contains(&leaf) {
-            return true;
+        name.strip_prefix("blocks.").and_then(|r| r.split_once('.')).is_some_and(|(_, leaf)| MIXER_LINEARS.contains(&leaf))
+    }
+
+    /// Is `name` one routed expert's gate, up or down projection
+    /// (`blocks.{l}.mlp.experts.{e}.{gate,up,down}.weight`)? The router
+    /// (`mlp.router.weight`) and shared expert (`mlp.shared_expert.*`,
+    /// `mlp.shared_expert_gate.weight`) do NOT share the `mlp.experts.`
+    /// prefix, so they are not.
+    pub fn is_expert_linear(name: &str) -> bool {
+        name.strip_prefix("blocks.")
+            .and_then(|r| r.split_once('.'))
+            .and_then(|(_, leaf)| leaf.strip_prefix("mlp.experts."))
+            .is_some_and(|rest| rest.split_once('.').is_some_and(|(_idx, tail)| matches!(tail, "gate.weight" | "up.weight" | "down.weight")))
+    }
+
+    /// The leaf a policy is asked about for layer `layer`'s routed bank of `proj`
+    /// (`gate`, `up` or `down`): expert 0's. The whole stacked tensor is one
+    /// tier, so one expert speaks for all of them.
+    pub fn bank_leaf(layer: usize, proj: &str) -> String {
+        format!("blocks.{layer}.mlp.experts.0.{proj}.weight")
+    }
+
+    /// Layer `layer`'s shared-expert projection `proj`.
+    pub fn shared_leaf(layer: usize, proj: &str) -> String {
+        format!("blocks.{layer}.mlp.shared_expert.{proj}.weight")
+    }
+
+    /// The tier `tier` holds layer `layer`'s routed bank of `proj` at.
+    pub fn bank_tier(tier: &TierPolicy, layer: usize, proj: &str) -> Dtype {
+        tier.want(&Self::bank_leaf(layer, proj))
+    }
+
+    /// Whether `tier` puts the routed experts in banks (int8 or K-quant) rather than fp32 parameters. A policy
+    /// that quantizes some bank and leaves another at floats is refused by name: the two run different MoE
+    /// sublayers, and a bank cannot be made wider than it is stored.
+    pub fn experts_banked(cfg: &Qwen35Config, tier: &TierPolicy) -> bool {
+        let tiers: Vec<(usize, &str, Dtype)> = (0..cfg.n_layers as usize).flat_map(|l| ["gate", "up", "down"].map(|p| (l, p, Self::bank_tier(tier, l, p)))).collect();
+        let banked = |t: Dtype| matches!(t, Dtype::I8 | Dtype::Q4K | Dtype::Q8K);
+        for &(l, p, t) in &tiers {
+            assert!(banked(t) || t == Dtype::F32, "qwen35moe: tier {t:?} is not implemented for layer {l}'s {p} experts (F32, I8, Q4K and Q8K only)");
         }
-        // "mlp.experts.{e}.{gate,up,down}.weight" -- the router
-        // ("mlp.router.weight") and shared expert ("mlp.shared_expert.*",
-        // "mlp.shared_expert_gate.weight") deliberately do NOT share this
-        // "mlp.experts." prefix, so they fall through to `false` below.
-        leaf.strip_prefix("mlp.experts.").is_some_and(|rest| {
-            rest.split_once('.').is_some_and(|(_idx, tail)| matches!(tail, "gate.weight" | "up.weight" | "down.weight"))
-        })
+        let any = tiers.iter().any(|&(_, _, t)| banked(t));
+        if let Some(&(l, p, _)) = tiers.iter().find(|&&(_, _, t)| any && !banked(t)) {
+            panic!("qwen35moe: layer {l}'s {p} experts are held as floats beside quantized banks: the expert tier is one per model, floats or banks");
+        }
+        any
+    }
+
+    /// Whether the shared expert rides in the routed banks (as block `n_experts`): it has the routed experts'
+    /// shape and no explicit rule of `tier` puts one of its projections at another tier than the routed bank it
+    /// would join. Without a rule it follows the routed experts.
+    pub fn shared_in_banks(cfg: &Qwen35Config, tier: &TierPolicy) -> bool {
+        Self::shared_fits_bank(cfg)
+            && (0..cfg.n_layers as usize).all(|l| ["gate", "up", "down"].iter().all(|p| tier.rule_for(&Self::shared_leaf(l, p)).is_none_or(|t| t == Self::bank_tier(tier, l, p))))
     }
 
     /// Is `name` one of the shared expert's three projections - the leaves that
@@ -190,27 +295,34 @@ impl Qwen35Q8 {
     /// `paramstore`'s own streaming load). `n_tokens = b*t`, matching the
     /// model's own activation extent.
     ///
-    /// A source that lends llama.cpp's stacked tensors under `gguf_load::
-    /// bank_name` is read whole (a Q8_0 stack is a byte repack); any other
-    /// source (the tiny test checkpoints) is read expert by expert and
-    /// assembled, so both land in the same bank layout.
+    /// Each bank is held at the tier `tier` names for it
+    /// ([`Self::bank_tier`]): int8, or a K-quant exactly as a K-quant
+    /// checkpoint stores it. A source that lends llama.cpp's stacked tensors
+    /// under `gguf_load::bank_name` is read whole (a Q8_0 stack is a byte
+    /// repack, a K-quant stack a row-by-row relayout); any other source (the
+    /// tiny test checkpoints) is read expert by expert and assembled, so both
+    /// land in the same bank layout.
     pub fn build(
         gpu: &Gpu,
         source: &dyn checkpoint::TensorSource,
         cfg: &Qwen35Config,
+        tier: &TierPolicy,
         n_tokens: u32,
         k_max_abs_row: usize,
         k_quant_pack: usize,
     ) -> Qwen35Q8 {
         let mut up = paramstore::upload::Uploader::new(gpu);
         let (d, ff) = (cfg.d_model as usize, cfg.moe_intermediate_size as usize);
-        let shared = Self::shared_fits_bank(cfg);
+        let shared = Self::shared_in_banks(cfg, tier);
 
         let mut moe = Vec::with_capacity(cfg.n_layers as usize);
         for l in 0..cfg.n_layers as usize {
-            let gate = build_bank(&mut up, source, cfg, l, "gate", ff, d, shared);
-            let up_bank = build_bank(&mut up, source, cfg, l, "up", ff, d, shared);
-            let down = build_bank(&mut up, source, cfg, l, "down", d, ff, shared);
+            let bank = |up: &mut paramstore::upload::Uploader, proj: &str, n: usize, k: usize| {
+                build_bank(up, source, BankSpec { layer: l, proj, n, k, experts: cfg.n_experts as usize, with_shared: shared, want: Self::bank_tier(tier, l, proj) })
+            };
+            let gate = bank(&mut up, "gate", ff, d);
+            let up_bank = bank(&mut up, "up", ff, d);
+            let down = bank(&mut up, "down", d, ff);
             let router_ext = shared.then(|| {
                 let mut w = Vec::with_capacity((cfg.n_experts as usize + 1) * d);
                 for name in [format!("blocks.{l}.mlp.router.weight"), format!("blocks.{l}.mlp.shared_expert_gate.weight")] {
@@ -227,7 +339,9 @@ impl Qwen35Q8 {
         // own `h` is quantized separately by `moe_swiglu_quant`.
         let sx = gpu.storage(model::int8::act_scale_len(n_tokens as usize, d).max(1) as u64);
         let xq = gpu.storage(((n_tokens as u64) * (d as u64) / 4).max(1));
-        Qwen35Q8 { moe, sx, xq, rows: n_tokens, k_max_abs_row, k_quant_pack }
+        let any_kq = moe.iter().any(|m| [&m.gate, &m.up, &m.down].iter().any(|b| matches!(b, ExpertBank::Kq(_))));
+        let kq = any_kq.then(|| KqKernels::resolve(gpu).unwrap_or_else(|e| panic!("qwen35moe: {e}")));
+        Qwen35Q8 { moe, kq, sx, xq, rows: n_tokens, k_max_abs_row, k_quant_pack }
     }
 
     /// Quantize activation `x` `[n_tokens · k]` into `self.xq` with fresh
@@ -259,20 +373,26 @@ impl Qwen35Q8 {
     }
 }
 
+/// Which bank [`build_bank`] builds.
+struct BankSpec<'a> {
+    layer: usize,
+    /// `gate`, `up` or `down`.
+    proj: &'a str,
+    /// Output width of one expert's matrix.
+    n: usize,
+    /// Contraction width.
+    k: usize,
+    experts: usize,
+    /// The shared expert is appended as the last block.
+    with_shared: bool,
+    /// The tier the bank is held at.
+    want: Dtype,
+}
+
 /// One fused bank of `proj` (`gate`/`up`: `[ff, d]` per expert; `down`: `[d,
 /// ff]`), the shared expert appended as the last block when `with_shared`.
-#[allow(clippy::too_many_arguments)]
-fn build_bank(
-    up: &mut paramstore::upload::Uploader,
-    source: &dyn checkpoint::TensorSource,
-    cfg: &Qwen35Config,
-    layer: usize,
-    proj: &str,
-    n: usize,
-    k: usize,
-    with_shared: bool,
-) -> Bank8 {
-    let e = cfg.n_experts as usize;
+fn build_bank(up: &mut paramstore::upload::Uploader, source: &dyn checkpoint::TensorSource, spec: BankSpec) -> ExpertBank {
+    let BankSpec { layer, proj, n, k, experts: e, with_shared, want } = spec;
     // (source tensor, rows it contributes)
     let mut parts: Vec<(String, usize)> = Vec::new();
     let stacked = crate::gguf_load::bank_name(layer, proj);
@@ -282,10 +402,21 @@ fn build_bank(
         parts.extend((0..e).map(|ei| (format!("blocks.{layer}.mlp.experts.{ei}.{proj}.weight"), n)));
     }
     if with_shared {
-        parts.push((format!("blocks.{layer}.mlp.shared_expert.{proj}.weight"), n));
+        parts.push((Qwen35Q8::shared_leaf(layer, proj), n));
     }
-    let rows: usize = parts.iter().map(|p| p.1).sum();
+    let blocks = (e + usize::from(with_shared)) as u32;
     let gpu = up.gpu();
+    if matches!(want, Dtype::Q4K | Dtype::Q8K) {
+        let after_chunk = &mut |bytes: u64, plane: &DeviceBuffer| {
+            up.account(bytes);
+            up.maybe_drain(plane);
+        };
+        let bank = gguf::upload_kq_bank(gpu, source, &parts, n, k, want, after_chunk).unwrap_or_else(|e| panic!("qwen35moe: layer {layer} {proj} experts at {want:?}: {e}"));
+        assert_eq!(bank.blocks, blocks, "layer {layer} {proj}: the bank holds {} matrices, expected {blocks}", bank.blocks);
+        return ExpertBank::Kq(bank);
+    }
+    assert_eq!(want, Dtype::I8, "qwen35moe: layer {layer} {proj} experts at {want:?}: only int8 and K-quant banks are built");
+    let rows: usize = parts.iter().map(|p| p.1).sum();
     let (packed, scale) = (gpu.storage((rows * k / 4) as u64), gpu.storage((rows * k / model::int8::GROUP) as u64));
     let (mut word_off, mut scale_off) = (0u64, 0u64);
     for (name, part_rows) in &parts {
@@ -298,5 +429,5 @@ fn build_bank(
         up.account(4 * (words.len() + scales.len()) as u64);
         up.maybe_drain(&packed);
     }
-    Bank8 { packed, scale, n: n as u32, k: k as u32, blocks: (e + usize::from(with_shared)) as u32 }
+    ExpertBank::I8(Bank8 { packed, scale, n: n as u32, k: k as u32, blocks })
 }

@@ -262,10 +262,15 @@ pub struct Qwen35MoeEngine {
 }
 
 impl Qwen35MoeEngine {
-    pub fn open(path: &str, tier: model::ops::TierPolicy, kv_tier: model::kv_tier::KvTier) -> Result<Qwen35MoeEngine, String> {
+    /// `tier` `None` holds every tensor as the GGUF stores it ([`qwen35moe::gguf_load::held_tiers`]).
+    pub fn open(path: &str, tier: Option<model::ops::TierPolicy>, kv_tier: model::kv_tier::KvTier) -> Result<Qwen35MoeEngine, String> {
         let gpu = gpu_budget().into_iter().next().ok_or("no GPU with queryable memory: longctx is GPU-only and has no host fallback")?;
         let mg = MmapGguf::open(path).map_err(|e| format!("open {path}: {e}"))?;
         let cfg = qwen35moe::gguf_load::resident_config(&mg, 1)?;
+        let tier = match tier {
+            Some(tier) => tier,
+            None => qwen35moe::gguf_load::held_tiers(&mg, &cfg)?,
+        };
         Ok(Qwen35MoeEngine {
             path: path.to_string(),
             cfg,
@@ -631,8 +636,7 @@ pub fn build_engine(spec: &str, args: &Args) -> Result<Box<dyn LongContextEngine
     }
     if let Some(rest) = spec.strip_prefix("qwen35moe:") {
         let (path, kv) = crate::perf_qwen35::parse_spec(rest).map_err(|e| e.replace("qwen35:", "qwen35moe:"))?;
-        let tier = args.weight_format.clone().unwrap_or_else(catalog::resident_qwen35moe::default_tier);
-        return Ok(Box::new(Qwen35MoeEngine::open(path, tier, kv.unwrap_or(model::kv_tier::KvTier::F32))?));
+        return Ok(Box::new(Qwen35MoeEngine::open(path, args.weight_format.clone(), kv.unwrap_or(model::kv_tier::KvTier::F32))?));
     }
     if let Some(weights) = spec.strip_prefix("qwen:") {
         return Ok(Box::new(QwenPagedEngine::open(weights, args.weight_format.as_ref())?));

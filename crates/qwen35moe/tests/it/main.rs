@@ -14,6 +14,7 @@ mod edit_seams;
 mod engine_tiers;
 mod fast_path_parity_real;
 mod gguf_config_real;
+mod gguf_kquant_tiers;
 mod gguf_vs_hf_real;
 mod hf_nvfp4;
 mod layer_streamed;

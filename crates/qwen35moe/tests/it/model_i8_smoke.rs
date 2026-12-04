@@ -194,7 +194,7 @@ fn qwen35_q8_build_resident_shape_matches_the_designed_coverage() {
     let cfg = tiny_i8_cfg();
     let init = qwen35moe::init::init_weights(&cfg, 5);
     let n_tokens = cfg.block_size; // b=1
-    let q8 = Qwen35Q8::build(&g, &init, &cfg, n_tokens, idx(&g, "max_abs_row"), idx(&g, "quant_pack"));
+    let q8 = Qwen35Q8::build(&g, &init, &cfg, &model::ops::TierPolicy::uniform(gpu_core::select::Dtype::I8), n_tokens, idx(&g, "max_abs_row"), idx(&g, "quant_pack"));
 
     assert_eq!(q8.moe.len(), cfg.n_layers as usize);
     let (d, ff) = (cfg.d_model, cfg.moe_intermediate_size);
@@ -204,7 +204,7 @@ fn qwen35_q8_build_resident_shape_matches_the_designed_coverage() {
         // the banks).
         assert!(!layer.shared_in_bank(), "layer {l}: a shared expert of a different shape cannot be a bank block");
         for (bank, n, k, what) in [(&layer.gate, ff, d, "gate"), (&layer.up, ff, d, "up"), (&layer.down, d, ff, "down")] {
-            assert_eq!((bank.blocks, bank.n, bank.k), (cfg.n_experts, n, k), "layer {l} {what}: every expert is one block of the bank");
+            assert_eq!((bank.blocks(), bank.n(), bank.k()), (cfg.n_experts, n, k), "layer {l} {what}: every expert is one block of the bank");
         }
     }
 }

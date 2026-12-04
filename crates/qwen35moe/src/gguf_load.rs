@@ -32,6 +32,7 @@
 use std::collections::HashMap;
 
 use checkpoint::gguf::MmapGguf;
+use checkpoint::TensorSource;
 use gpu_core::select::Dtype;
 use model::ops::TierPolicy;
 use checkpoint::remap::{Fetch, RemapSource};
@@ -39,15 +40,54 @@ use gguf::import::Mapped;
 use gguf::GdnFixSource;
 
 use crate::config::Qwen35Config;
+use crate::q8::Qwen35Q8;
 
 /// Catalog id of the model this loader serves: the released Q8_0 GGUF, named as
 /// its upstream release is (`https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF`).
 pub const MODEL: &str = "unsloth/Qwen3.6-35B-A3B-Q8_0";
 
-/// The weight tier a GGUF is served at unless the caller names another
-/// (`TierPolicy::parse`'s grammar: `"i8"`, `"f32"`, or `"i8,out_proj=f32"`): uniform int8.
-pub fn default_tier() -> TierPolicy {
-    TierPolicy::uniform(Dtype::I8)
+/// The tier each quantizable leaf is held at when the GGUF is served as it stores them, tensor by tensor
+/// ([`gguf::stored_block_tier`]): a Q4_K tensor as a K-quant, a Q5_K one as 8-bit codes, every other block format at
+/// int8 (a Q8_0 tensor is a byte repack), and a tensor stored as floats at fp32. The one exception is a block
+/// tensor the loader cannot lend as blocks because it regroups values first (a Gated DeltaNet `out_proj` whose value
+/// head is narrower than a block, as K-quant super-blocks are): it is held at int8, requantised from its decoded values.
+/// The mixer linears, the untied head and the embedding table are asked by name; a layer's routed experts by
+/// [`Qwen35Q8::bank_leaf`] (one stacked tensor per projection, so one tier for all its experts), the shared
+/// expert's projections by their own names - as explicit rules, so the shared expert joins the routed banks only
+/// where it is stored at their tier. Reads tensor headers only. What the resident serves when no weight format is
+/// asked for.
+pub fn held_tiers(mg: &MmapGguf, cfg: &Qwen35Config) -> Result<TierPolicy, String> {
+    let plan = fetch_plan(mg, cfg)?;
+    let src = source(mg, cfg)?;
+    let stored = |brain: &str| -> Dtype {
+        let Some(Fetch::Whole(gguf_name) | Fetch::Slice { name: gguf_name, .. }) = plan.get(brain) else { return Dtype::F32 };
+        match gguf::stored_block_tier(mg, gguf_name) {
+            None => Dtype::F32,
+            Some(tier) if src.raw_block_layout(brain).is_some() => tier,
+            Some(_) => Dtype::I8,
+        }
+    };
+    let mut leaves: Vec<(String, Dtype, u64)> = Vec::new();
+    for (name, numel) in cfg.param_list() {
+        if Qwen35Q8::is_mixer_linear(&name) {
+            leaves.push((name.clone(), stored(&name), numel as u64));
+        }
+    }
+    let table = (cfg.vocab as u64) * (cfg.d_model as u64);
+    for name in ["tok.weight", cfg.head_weight()].into_iter().collect::<std::collections::BTreeSet<_>>() {
+        leaves.push((name.to_string(), stored(name), table));
+    }
+    let bank_weights = (cfg.n_experts as u64) * (cfg.moe_intermediate_size as u64) * (cfg.d_model as u64);
+    for layer in 0..cfg.n_layers as usize {
+        for proj in ["gate", "up", "down"] {
+            leaves.push((Qwen35Q8::bank_leaf(layer, proj), stored(&bank_name(layer, proj)), bank_weights));
+        }
+    }
+    let shared = (0..cfg.n_layers as usize).flat_map(|l| ["gate", "up", "down"].map(|p| Qwen35Q8::shared_leaf(l, p)));
+    Ok(shared.fold(TierPolicy::per_leaf(leaves), |policy, name| {
+        let tier = stored(&name);
+        policy.with(&[&name], tier)
+    }))
 }
 
 /// The tokenizer the GGUF embeds (`tokenizer.ggml.*`), raw: no chat template.
@@ -133,7 +173,6 @@ pub fn source<'a>(mg: &'a MmapGguf, cfg: &Qwen35Config) -> Result<GdnFixSource<'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use checkpoint::TensorSource;
 
     fn synthetic(tag: &str) -> (String, MmapGguf) {
         let path = std::env::temp_dir().join(format!("qwen35moe-gguf-load-{tag}-{}.gguf", std::process::id())).to_string_lossy().into_owned();

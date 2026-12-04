@@ -508,6 +508,90 @@ pub mod testing {
 
         write(path, &kvs, &tensors, 32).unwrap();
     }
+
+    /// The widths of [`write_kquant_gguf`]'s checkpoint: every contraction width is one 256-element K-quant
+    /// super-block, so each linear and expert tensor can be stored in any block format.
+    pub const KQUANT_D_MODEL: u64 = 256;
+
+    /// Write a two-layer synthetic GGUF (layer 0 Gated DeltaNet, layer 1 full attention, four experts, the shared
+    /// expert the routed experts' shape, no MTP block) whose linears, experts, shared experts, embedding and head
+    /// are stored in the block format `format_of(gguf tensor name)` names, with random values drawn from `seed`; every other
+    /// tensor is fp32. What a K-quant release of the 35B looks like, at a size a test can serve.
+    pub fn write_kquant_gguf(path: &str, seed: u64, format_of: &dyn Fn(&str) -> checkpoint::gguf::GgmlType) {
+        use checkpoint::gguf::GgmlType;
+        let d = KQUANT_D_MODEL;
+        let (n_heads, head_dim, n_kv) = (4u64, 64u64, 2u64);
+        let (lin_kh, lin_kd, lin_vh, lin_vd, conv_k) = (2u64, 64u64, 4u64, 64u64, 4u64);
+        let (n_experts, ff, vocab) = (4u64, 256u64, 64u64);
+        let (key_dim, value_dim) = (lin_kh * lin_kd, lin_vh * lin_vd);
+        let mut rng = data::rng::Lcg::new(seed);
+        let mut uniform = move |scale: f32, n: u64| -> Vec<f32> { (0..n).map(|_| ((rng.next_u32() % 2001) as f32 - 1000.0) * 1e-3 * scale).collect() };
+        let mut tensors: Vec<TensorOut> = Vec::new();
+        let mut linear = |name: String, shape: Vec<u64>, scale: f32| {
+            let numel: u64 = shape.iter().product();
+            let values = uniform(scale, numel);
+            let ty = format_of(&name);
+            let data = if ty == GgmlType::F32 { values.iter().flat_map(|v| v.to_le_bytes()).collect() } else { checkpoint::quant::quantize_par(ty.id(), &values).expect("a block format that fits the width") };
+            tensors.push(TensorOut { name, shape: shape.iter().map(|&x| x as usize).collect(), ty: ty.id(), data });
+        };
+        linear("token_embd.weight".into(), vec![vocab, d], 0.1);
+        linear("output.weight".into(), vec![vocab, d], 0.1);
+        linear("output_norm.weight".into(), vec![d], 0.2);
+        for l in 0..2u64 {
+            linear(format!("blk.{l}.attn_norm.weight"), vec![d], 0.2);
+            linear(format!("blk.{l}.post_attention_norm.weight"), vec![d], 0.2);
+            if l == 0 {
+                linear("blk.0.attn_qkv.weight".into(), vec![2 * key_dim + value_dim, d], 0.08);
+                linear("blk.0.attn_gate.weight".into(), vec![value_dim, d], 0.08);
+                linear("blk.0.ssm_alpha.weight".into(), vec![lin_vh, d], 0.08);
+                linear("blk.0.ssm_beta.weight".into(), vec![lin_vh, d], 0.08);
+                linear("blk.0.ssm_conv1d.weight".into(), vec![2 * key_dim + value_dim, conv_k], 0.3);
+                linear("blk.0.ssm_dt.bias".into(), vec![lin_vh], 0.1);
+                linear("blk.0.ssm_norm.weight".into(), vec![lin_vd], 0.2);
+                linear("blk.0.ssm_out.weight".into(), vec![d, value_dim], 0.08);
+            } else {
+                linear("blk.1.attn_q.weight".into(), vec![n_heads * head_dim * 2, d], 0.08);
+                linear("blk.1.attn_k.weight".into(), vec![n_kv * head_dim, d], 0.08);
+                linear("blk.1.attn_v.weight".into(), vec![n_kv * head_dim, d], 0.08);
+                linear("blk.1.attn_q_norm.weight".into(), vec![head_dim], 0.2);
+                linear("blk.1.attn_k_norm.weight".into(), vec![head_dim], 0.2);
+                linear("blk.1.attn_output.weight".into(), vec![d, n_heads * head_dim], 0.08);
+            }
+            linear(format!("blk.{l}.ffn_gate_inp.weight"), vec![n_experts, d], 0.5);
+            linear(format!("blk.{l}.ffn_gate_inp_shexp.weight"), vec![d], 0.5);
+            for proj in ["gate", "up"] {
+                linear(format!("blk.{l}.ffn_{proj}_shexp.weight"), vec![ff, d], 0.08);
+                linear(format!("blk.{l}.ffn_{proj}_exps.weight"), vec![n_experts, ff, d], 0.08);
+            }
+            linear(format!("blk.{l}.ffn_down_shexp.weight"), vec![d, ff], 0.08);
+            linear(format!("blk.{l}.ffn_down_exps.weight"), vec![n_experts, d, ff], 0.08);
+        }
+        // `ssm_a` holds `-exp(A_log)`: strictly negative.
+        let ssm_a: Vec<u8> = (0..lin_vh).flat_map(|i| (-(0.4 + 0.3 * i as f32)).to_le_bytes()).collect();
+        tensors.push(TensorOut { name: "blk.0.ssm_a".into(), shape: vec![lin_vh as usize], ty: GgmlType::F32.id(), data: ssm_a });
+        let kvs = vec![
+            kv("general.architecture", GgufValue::String(GGUF_ARCHITECTURE.to_string())),
+            kv("qwen35moe.block_count", GgufValue::U32(2)),
+            kv("qwen35moe.embedding_length", GgufValue::U32(d as u32)),
+            kv("qwen35moe.attention.head_count", GgufValue::U32(n_heads as u32)),
+            kv("qwen35moe.attention.head_count_kv", GgufValue::U32(n_kv as u32)),
+            kv("qwen35moe.attention.key_length", GgufValue::U32(head_dim as u32)),
+            kv("qwen35moe.attention.value_length", GgufValue::U32(head_dim as u32)),
+            kv("qwen35moe.attention.layer_norm_rms_epsilon", GgufValue::F32(1e-6)),
+            kv("qwen35moe.rope.freq_base", GgufValue::F32(1_000_000.0)),
+            kv("qwen35moe.rope.dimension_count", GgufValue::U32((head_dim / 2) as u32)),
+            kv("qwen35moe.full_attention_interval", GgufValue::U32(2)),
+            kv("qwen35moe.context_length", GgufValue::U32(4096)),
+            kv("qwen35moe.expert_count", GgufValue::U32(n_experts as u32)),
+            kv("qwen35moe.expert_used_count", GgufValue::U32(2)),
+            kv("qwen35moe.expert_feed_forward_length", GgufValue::U32(ff as u32)),
+            kv("qwen35moe.expert_shared_feed_forward_length", GgufValue::U32(ff as u32)),
+            kv("qwen35moe.ssm.conv_kernel", GgufValue::U32(conv_k as u32)),
+            kv("qwen35moe.ssm.group_count", GgufValue::U32(lin_kh as u32)),
+            kv("qwen35moe.ssm.state_size", GgufValue::U32(lin_kd as u32)),
+        ];
+        write(path, &kvs, &tensors, 32).unwrap();
+    }
 }
 
 #[cfg(test)]

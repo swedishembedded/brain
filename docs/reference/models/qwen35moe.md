@@ -64,8 +64,12 @@ brain pull https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF   # one quantizat
 brain serve --openai 8788
 ```
 
-`brain serve` serves a released `qwen35moe` GGUF from the file on one card, int8 weights read straight from its Q8_0
-blocks. What `--kv-cache`, `--max-batch` and `--ctx` leave unset is planned for the card and printed at startup, one
+`brain serve` serves a released `qwen35moe` GGUF from the file on one card, each tensor held in the format the file
+stores it: Q4_K as a K-quant and Q5_K as 8-bit codes (the routed expert banks and the shared expert included, so a
+Q4_K_M release holds its experts at about 4.6 bits a weight), Q8_0 and the other block formats as int8 (a Q8_0 tensor
+is a byte repack), tensors stored as floats as floats. A Gated DeltaNet `out_proj` stored as a K-quant is the one
+exception: its columns are regrouped on load, which a K-quant super-block cannot follow, so it is held at int8. `--weight-format`
+names another tier. What `--kv-cache`, `--max-batch` and `--ctx` leave unset is planned for the card and printed at startup, one
 `default` line each: the most compact KV tier that fits, the widest batch (up to 64 sequences) that still leaves one
 sequence a 32K context, the longest context one sequence can take (up to the checkpoint's trained window), and a KV
 pool of the rest of the card. The running sequences share that pool in blocks of 256 tokens, each taking the blocks its

@@ -62,7 +62,8 @@ fn replaying_is_building_to_the_bit_and_fusing_changes_only_the_last_places() {
     let mut cfg = gguf_load::resident_config(&mg, 256).expect("config");
     cfg.n_layers = LAYERS;
     let src = gguf_load::source(&mg, &cfg).expect("source");
-    let mut e = Engine::from_source(cfg, &src, EngineOptions::new(256, 2).with_tier(gguf_load::default_tier()).with_kv_tier(model::kv_tier::KvTier::F32));
+    let tier = gguf_load::held_tiers(&mg, &cfg).expect("held tiers");
+    let mut e = Engine::from_source(cfg, &src, EngineOptions::new(256, 2).with_tier(tier).with_kv_tier(model::kv_tier::KvTier::F32));
     if !e.gpu().caps().numeric.int8_dot {
         return brain_testutil::skip_unavailable("no packed int8 dot on this device");
     }
@@ -102,7 +103,7 @@ fn a_sequence_paged_over_blocks_decodes_to_the_bit_what_one_block_gives() {
     let mut cfg = gguf_load::resident_config(&mg, 256).expect("config");
     cfg.n_layers = LAYERS;
     let src = gguf_load::source(&mg, &cfg).expect("source");
-    let opts = EngineOptions::new(256, 2).with_tier(gguf_load::default_tier()).with_kv_tier(model::kv_tier::KvTier::F32);
+    let opts = EngineOptions::new(256, 2).with_tier(gguf_load::held_tiers(&mg, &cfg).expect("held tiers")).with_kv_tier(model::kv_tier::KvTier::F32);
     let mut whole = Engine::from_source(cfg.clone(), &src, opts.clone());
     let one_block = decode(&mut whole, &prompt);
     drop(whole);
