@@ -70,6 +70,9 @@ fn host_peak_of_a_streamed_load() {
     let warm = dir.path().join("warm.safetensors");
     write_checkpoint(&warm, &Qwen35Config { vocab: 300, ..Qwen35Config::tiny() });
     generate(&warm, "fp32");
+    // A device handle kept alive across the measurement keeps the driver context and its loaded kernels resident: the load
+    // then adds its own host memory, not a context's.
+    let _device = gpu_core::Gpu::new(qwen35moe::model::pipelines());
     let growth = brain_testutil::load_peak::host_peak_growth(|| drop(generate(&path, "fp32")));
     println!("file {:.1} MB, host peak growth {:.1} MB", file as f64 / 1e6, growth as f64 / 1e6);
     // On a CPU device the f32 weights themselves are host memory: the file's size. A whole-model f32 read and its

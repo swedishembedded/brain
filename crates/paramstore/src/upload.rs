@@ -105,19 +105,25 @@ impl<'g> Uploader<'g> {
 
     /// [`Self::tensor`] into a buffer the caller already allocated.
     pub fn tensor_into(&mut self, buf: &DeviceBuffer, source: &dyn TensorSource, name: &str, numel: usize) -> Result<(), String> {
+        self.tensor_into_at(buf, 0, source, name, numel)
+    }
+
+    /// [`Self::tensor_into`] starting at word `offset_words` of `buf`: the form that fills one bank of stacked
+    /// tensors (a layer's routed experts) a tensor at a time, never holding the stack on the host.
+    pub fn tensor_into_at(&mut self, buf: &DeviceBuffer, offset_words: u64, source: &dyn TensorSource, name: &str, numel: usize) -> Result<(), String> {
         let mut written = 0usize;
         let found = if let Some(words) = source.raw_words(name) {
             if words.len() != numel {
                 return Err(format!("upload '{name}': source has {} words, expected {numel}", words.len()));
             }
             for (i, part) in words.chunks(UPLOAD_CHUNK_WORDS).enumerate() {
-                self.gpu.write_at(buf, (i * UPLOAD_CHUNK_WORDS) as u64, part);
+                self.gpu.write_at(buf, offset_words + (i * UPLOAD_CHUNK_WORDS) as u64, part);
                 written += part.len();
             }
             true
         } else {
             source.with_tensor_chunks(name, UPLOAD_CHUNK_WORDS, &mut |off, chunk| {
-                self.gpu.write_f32_at(buf, off, chunk);
+                self.gpu.write_f32_at(buf, offset_words + off, chunk);
                 written += chunk.len();
             })
         };
@@ -302,6 +308,29 @@ mod tests {
         assert!(src.whole_tensor_calls.borrow().is_empty(), "the unbounded with_tensor path must not be used");
         assert!(src.max_chunk.get() <= UPLOAD_CHUNK_WORDS, "chunk of {} exceeds the {UPLOAD_CHUNK_WORDS}-word bound", src.max_chunk.get());
         assert_eq!(gpu.read(&buf, n), vals, "chunked upload must be bit-identical to the source");
+    }
+
+    /// Spec: tensors stream into their slots of one stacked buffer, each exactly where its offset says and none
+    /// disturbing its neighbours, in bounded chunks.
+    #[test]
+    fn tensors_stream_into_their_slots_of_one_bank() {
+        if brain_testutil::gpu_tests_skipped() {
+            return;
+        }
+        let gpu = gpu_core::testgpu::dev(KERNELS);
+        let n = UPLOAD_CHUNK_WORDS + 9;
+        let a: Vec<f32> = (0..n).map(|i| i as f32).collect();
+        let b: Vec<f32> = (0..n).map(|i| -(i as f32) - 1.0).collect();
+        let src = probe(vec![("a", a.clone()), ("b", b.clone())], vec![], &[]);
+
+        let mut up = Uploader::new(&gpu);
+        let bank = gpu.storage((2 * n) as u64);
+        up.tensor_into_at(&bank, n as u64, &src, "b", n).expect("upload b");
+        up.tensor_into_at(&bank, 0, &src, "a", n).expect("upload a");
+
+        assert!(src.max_chunk.get() <= UPLOAD_CHUNK_WORDS);
+        let got = gpu.read(&bank, 2 * n);
+        assert_eq!((&got[..n], &got[n..]), (a.as_slice(), b.as_slice()));
     }
 
     #[test]

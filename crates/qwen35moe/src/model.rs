@@ -134,7 +134,7 @@ pub use model::gdn::gdn_chunk_size;
 use model::glu::GluProj;
 use model::kv_tier::{KvKernels, KvLayer, KvTier};
 use model::moe::{
-    expert_fwd, expert_fwd_grouped, experts_fwd_train, moe_layer_bwd, router_fwd_kind, shared_expert_fwd, shared_expert_fwd_by, ExpertBwdScratch,
+    bank_offset, expert_fwd, expert_fwd_grouped, experts_fwd_train, moe_layer_bwd, router_fwd_kind, shared_expert_fwd, shared_expert_fwd_by, ExpertBwdScratch,
     ExpertGrads, ExpertScratch, ExpertWeights, GroupedExpertFwdIds, GroupedExpertScratch, MoeActs,
     MoeIds, MoeIdsBwd, MoeShape, RouterBwdIds, RouterKind, SharedExpertIds, SharedExpertScratch,
 };
@@ -790,18 +790,16 @@ struct TrainActs {
 
 /// Per-layer fused expert-weight banks plus the shared scratch
 /// [`model::moe::expert_fwd_grouped`] needs - built ONCE in
-/// [`Qwen35::new_impl_on`] by concatenating the per-expert `blocks.{l}.mlp.
-/// experts.{ei}.{gate,up,down}.weight` buffers [`Qwen35::moe_expert_names`]
-/// already names (a host round-trip, done once at construction, not per
-/// forward call: this crate's import keeps the per-expert fan-out layout
-/// `model::moe::expert_fwd`/[`Qwen35::moe_sublayer_decode_sparse`] both still
-/// need, unlike `crates/deepseek2`, which imports the fused bank straight off
-/// the GGUF `ffn_*_exps` tensor and so needs no such copy - see the
-/// `Qwen35::moe_grouped` field's own doc for exactly which instances get
-/// one). `banks[l]` is `Some` only for a layer this shard owns
-/// ([`Shard::owns`]); `scratch` is sized for `shape.rows = b*t` - the only
-/// row count [`Qwen35::run_forward`] ever drives `moe_sublayer` with for
-/// `n > 1` (decode's `n==1` step never reaches the grouped branch).
+/// [`Qwen35::new_impl_on`] by streaming each `blocks.{l}.mlp.experts.{ei}.
+/// {gate,up,down}.weight` tensor [`Qwen35::moe_expert_names`] names from the
+/// checkpoint into its slot of the layer's bank, one tensor at a time. The
+/// banks are the ONLY copy of the routed experts an fp32 inference build holds:
+/// the batched forward reads them whole, and decode's sparse dispatch reads one
+/// expert's block of them at [`model::moe::bank_offset`], so no per-expert
+/// buffer is kept beside them. `banks[l]` is `Some` only for a layer this shard
+/// owns ([`Shard::owns`]); `scratch` is sized for `shape.rows = b*t` - the only
+/// row count [`Qwen35::run_forward`] ever drives the grouped branch of
+/// `moe_sublayer` with.
 struct MoeGrouped {
     banks: Vec<Option<(DeviceBuffer, DeviceBuffer, DeviceBuffer)>>,
     scratch: GroupedExpertScratch,
@@ -855,12 +853,15 @@ pub struct Qwen35 {
     /// no behavioural purpose since a weight's name never changes after
     /// construction.
     moe_expert_names: Vec<Vec<(String, String, String)>>,
-    /// Prefill/inference (`rows > 1`, fp32, non-training) grouped-GEMM MoE
-    /// infra - `Some` on exactly the instances [`Self::moe_sublayer`]'s
-    /// grouped branch runs on (`!is_train && q8.is_none()`, the SAME
-    /// condition [`Self::new_impl_on`] builds this under), `None` for a
-    /// training or int8 build, which keep the per-expert dense/int8 loops
-    /// unchanged. See [`MoeGrouped`]'s own doc.
+    /// The fp32 inference build's routed experts, as fused per-layer banks
+    /// (and the grouped-GEMM scratch the batched forward needs) - `Some` on
+    /// exactly the instances [`Self::moe_sublayer`]'s grouped branch runs on
+    /// (`!is_train && q8.is_none()` and no NVFP4 experts, the SAME condition
+    /// [`Self::new_impl_on`] builds this under), `None` for a training or
+    /// quantized build, which keep per-expert tensors or their own banks. When
+    /// it is `Some` the experts are in no `ps` entry: [`Self::read_weight`],
+    /// [`Self::write_weight`] and the parameter listing reach them here. See
+    /// [`MoeGrouped`]'s own doc.
     moe_grouped: Option<MoeGrouped>,
     /// The `model::ops` façade - see [`Qwen35::ops_linear`]'s own doc.
     ops: Ops,
@@ -1535,12 +1536,16 @@ impl Qwen35 {
         let layer_of = |name: &str| model::streamed::blocks_layer(name).filter(|&l| shard.owns(l as usize));
         // An int8 inference build holds the embedding table int8 too (`embed_table_i8`), never in the fp32 store.
         let table_i8 = i8_on && embed_table_i8(&cfg, tier, train);
+        // An fp32 inference build keeps its routed experts only in the fused banks the batched and the decode forward
+        // both read ([`MoeGrouped`]), not also as a tensor each in the store.
+        let experts_in_grouped_banks = !train && !experts_banked && !nv_on;
         let roles: Vec<(String, usize, Role)> = shard_param_list(&cfg, &shard)
             .into_iter()
             .filter(|(n, _)| {
                 !(table_i8 && n == "tok.weight")
                     && held_tier(n).is_none()
                     && !(experts_banked && Qwen35Q8::is_expert_linear(n))
+                    && !(experts_in_grouped_banks && Qwen35Q8::is_expert_linear(n))
                     && shared_held(n).is_none()
                     && !stored_quant(n)
                     && !(nv_on && Qwen35Nv::holds(n))
@@ -1591,34 +1596,30 @@ impl Qwen35 {
         // MoE experts only; the mixer linears build `weights` below instead).
         let q8 = if experts_banked { Some(Qwen35Q8::build(&gpu, src, &cfg, tier, b * t, MAX_ABS_ROW, QUANT_PACK)) } else { None };
 
-        // Prefill/inference grouped-GEMM MoE infra (M5.12) -- built for
-        // exactly the instances `moe_sublayer`'s grouped branch runs on: not
-        // training (that tape needs `MoeActs`-shaped per-expert saves for
-        // `moe_sublayer_bwd`, which the grouped/permuted layout does not
-        // produce -- `expert_fwd_grouped` has no backward yet, see its own
-        // module doc) and not int8 (the packed-dot path has its own combine,
-        // untouched by this change). See `MoeGrouped`'s own doc for why this
-        // is a host round-trip over already-uploaded per-expert weights
-        // rather than a change to this crate's (fan-out) import layout.
-        let moe_grouped = if !train && q8.is_none() && !nv_on {
+        // The routed experts of an fp32 inference build, as the fused per-layer banks `moe_sublayer`'s grouped
+        // forward and the decode-sparse dispatch read (see `MoeGrouped`), streamed from the source a tensor at a
+        // time: the host holds one chunk of one expert, never a layer's bank or the model.
+        let moe_grouped = if experts_in_grouped_banks {
             let (d, moe_ff, e) = (cfg.d_model, cfg.moe_intermediate_size, cfg.n_experts);
             let per_expert = (moe_ff * d) as usize;
+            let mut uploader = paramstore::upload::Uploader::new(&gpu);
             let banks: Vec<Option<(DeviceBuffer, DeviceBuffer, DeviceBuffer)>> = (0..cfg.n_layers as usize)
                 .map(|l| {
                     if !shard.owns(l) {
                         return None;
                     }
-                    let mut gate_bank = Vec::with_capacity(per_expert * e as usize);
-                    let mut up_bank = Vec::with_capacity(per_expert * e as usize);
-                    let mut down_bank = Vec::with_capacity(per_expert * e as usize);
-                    for (gn, un, dn) in &moe_expert_names[l] {
-                        gate_bank.extend(gpu.read(ps.w(gn), per_expert));
-                        up_bank.extend(gpu.read(ps.w(un), per_expert));
-                        down_bank.extend(gpu.read(ps.w(dn), per_expert));
+                    let bank = || gpu.storage((per_expert * e as usize) as u64);
+                    let (gate_buf, up_buf, down_buf) = (bank(), bank(), bank());
+                    for (ei, (gn, un, dn)) in moe_expert_names[l].iter().enumerate() {
+                        for (buf, name) in [(&gate_buf, gn), (&up_buf, un), (&down_buf, dn)] {
+                            uploader
+                                .tensor_into_at(buf, (ei * per_expert) as u64, src, name, per_expert)
+                                .unwrap_or_else(|err| panic!("missing init weight {name}: {err}"));
+                            // This tensor is in the bank: an mmap-backed source can drop its pages now.
+                            src.advise_drop(name);
+                        }
+                        uploader.maybe_drain(&gate_buf);
                     }
-                    let gate_buf = gpu.storage_init(&format!("blocks.{l}.mlp.experts.bank.gate"), &gate_bank);
-                    let up_buf = gpu.storage_init(&format!("blocks.{l}.mlp.experts.bank.up"), &up_bank);
-                    let down_buf = gpu.storage_init(&format!("blocks.{l}.mlp.experts.bank.down"), &down_bank);
                     Some((gate_buf, up_buf, down_buf))
                 })
                 .collect();
@@ -2427,13 +2428,8 @@ impl Qwen35 {
             // construction: this arm is reached only when `!is_train &&
             // self.q8.is_none()`, exactly `Self::new_impl_on`'s own build
             // condition for it.
-            let mg = self
-                .moe_grouped
-                .as_ref()
-                .expect("qwen35: moe_grouped must be built for every non-training, non-int8 instance");
-            let (gate_bank, up_bank, down_bank) = mg.banks[l]
-                .as_ref()
-                .unwrap_or_else(|| panic!("qwen35: moe_grouped bank missing for owned layer {l}"));
+            let (gate_bank, up_bank, down_bank) = self.expert_banks(l);
+            let mg = self.moe_grouped.as_ref().expect("qwen35: moe_grouped must be built for every non-training, non-int8 instance");
             steps.extend(expert_fwd_grouped(
                 g,
                 &grouped_expert_ids(),
@@ -2842,23 +2838,9 @@ impl Qwen35 {
             h: &g.storage(moe_ff as u64),
             expert_out: &g.storage(d as u64),
         };
+        let (gate_bank, up_bank, down_bank) = self.expert_banks(l);
         for (i, &ei) in real_ids.iter().enumerate() {
-            let (gn, un, dn) = &self.moe_expert_names[l][ei as usize];
-            steps.extend(expert_fwd(
-                g,
-                &moe_ids(),
-                shape,
-                xn2,
-                gate,
-                self.w(gn),
-                self.w(un),
-                self.w(dn),
-                &scratch,
-                moe_acc,
-                ei,
-                0,
-                i != 0,
-            ));
+            steps.extend(expert_fwd(g, &moe_ids(), shape, xn2, gate, gate_bank, up_bank, down_bank, &scratch, moe_acc, ei, bank_offset(shape, ei), i != 0));
         }
     }
 
@@ -3118,6 +3100,42 @@ impl Qwen35 {
     /// three `d_xn2` touches all `acc=1` on top of the routed-MoE total.
     /// Layer `l`'s routed experts' weights. `w_off = 0`: this crate's import fans the stacked experts out into one
     /// tensor per expert, not a fused bank.
+    /// Layer `l`'s fused routed-expert banks `(gate, up, down)` of an fp32 inference build ([`MoeGrouped`]).
+    fn expert_banks(&self, l: usize) -> (&DeviceBuffer, &DeviceBuffer, &DeviceBuffer) {
+        let bank = self.moe_grouped.as_ref().and_then(|mg| mg.banks[l].as_ref());
+        let (gate, up, down) = bank.unwrap_or_else(|| panic!("qwen35: the fused expert banks are held for every layer of an fp32 inference build, not layer {l}"));
+        (gate, up, down)
+    }
+
+    /// Where routed-expert tensor `name` (`blocks.{l}.mlp.experts.{e}.{gate,up,down}.weight`) lives when an fp32
+    /// inference build holds the experts in fused banks: the bank, the word its block starts at and its length.
+    /// `None` for every other tensor, and for every tensor of a build that keeps its experts in the store.
+    fn expert_slice(&self, name: &str) -> Option<(&DeviceBuffer, u64, usize)> {
+        let mg = self.moe_grouped.as_ref()?;
+        let rest = name.strip_prefix("blocks.")?;
+        let (layer, rest) = rest.split_once('.')?;
+        let (expert, proj) = rest.strip_prefix("mlp.experts.")?.split_once('.')?;
+        let (layer, expert): (usize, u64) = (layer.parse().ok()?, expert.parse().ok()?);
+        let (gate, up, down) = mg.banks.get(layer)?.as_ref()?;
+        let bank = match proj {
+            "gate.weight" => gate,
+            "up.weight" => up,
+            "down.weight" => down,
+            _ => return None,
+        };
+        let len = (self.cfg.moe_intermediate_size * self.cfg.d_model) as usize;
+        (expert < self.cfg.n_experts as u64).then_some((bank, expert * len as u64, len))
+    }
+
+    /// Every parameter this build holds with its element count, in the checkpoint's order: the store's, plus the
+    /// routed experts an fp32 inference build keeps in fused banks instead.
+    fn held_params(&self) -> Vec<(String, usize)> {
+        if self.moe_grouped.is_none() {
+            return self.ps.params.clone();
+        }
+        shard_param_list(&self.cfg, &self.shard).into_iter().filter(|(n, _)| self.ps.holds(n) || self.expert_slice(n).is_some()).collect()
+    }
+
     fn expert_weights(&self, l: usize) -> Vec<ExpertWeights> {
         self.moe_expert_names[l]
             .iter()
@@ -4349,7 +4367,7 @@ impl Qwen35 {
             self.ps.trained_params().map(|(n, _)| n.clone()).collect()
         } else {
             // A tensor withdrawn from the optimizer ([`model::editing::EditSeams::set_residual_override`]) is not trained.
-            self.ps.params.iter().map(|(n, _)| n.clone()).filter(|n| !self.ps.frozen.iter().any(|(f, _)| f == n)).collect()
+            self.held_params().into_iter().map(|(n, _)| n).filter(|n| !self.ps.frozen.iter().any(|(f, _)| f == n)).collect()
         }
     }
 
@@ -4403,7 +4421,14 @@ impl Qwen35 {
     pub fn read_weight(&self, name: &str) -> Vec<f32> {
         match &self.streamed {
             Some(stream) if stream.holds(name) => stream.read_weight(&self.gpu, name).unwrap_or_else(|e| panic!("qwen35moe: reading {name}: {e}")),
-            _ => self.ps.read_weight(&self.gpu, name),
+            _ => match self.expert_slice(name) {
+                Some((bank, offset, len)) => {
+                    let mut out = vec![0f32; len];
+                    self.gpu.read_into(bank, offset, &mut out);
+                    out
+                }
+                None => self.ps.read_weight(&self.gpu, name),
+            },
         }
     }
 
@@ -4430,7 +4455,13 @@ impl Qwen35 {
     pub fn write_weight(&self, name: &str, data: &[f32]) {
         match &self.streamed {
             Some(stream) if stream.holds(name) => stream.write_weight(&self.gpu, name, data).unwrap_or_else(|e| panic!("qwen35moe: writing {name}: {e}")),
-            _ => self.gpu.write(self.w(name), bytemuck::cast_slice(data)),
+            _ => match self.expert_slice(name) {
+                Some((bank, offset, len)) => {
+                    assert_eq!(data.len(), len, "qwen35moe: writing {name}: {} values for a tensor of {len}", data.len());
+                    self.gpu.write_f32_at(bank, offset, data);
+                }
+                None => self.gpu.write(self.w(name), bytemuck::cast_slice(data)),
+            },
         }
     }
 
@@ -4462,7 +4493,10 @@ impl Qwen35 {
 
     pub fn save(&self, path: &str) {
         let tensors: Vec<(String, Vec<u64>, Vec<f32>)> =
-            self.ps.params.iter().map(|(name, _)| (name.clone(), vec![self.ps.numel(name) as u64], self.read_weight(name))).collect();
+            self.held_params().into_iter().map(|(name, numel)| {
+                let data = self.read_weight(&name);
+                (name, vec![numel as u64], data)
+            }).collect();
         let config = self.cfg.to_json();
         // "brain/qwen35moe"/"qwen35moe": must NOT collide with `brain/qwen35`
         // family (the dense sibling, `crates/qwen35`) - `model_dir.rs`'s
@@ -4743,23 +4777,9 @@ mod decode_sparse_moe_tests {
             h: &g.storage((n * moe_ff) as u64),
             expert_out: &g.storage((n * d) as u64),
         };
+        let (gate_bank, up_bank, down_bank) = m.expert_banks(l);
         for ei in 0..e {
-            let ep = |s: &str| format!("blocks.{l}.mlp.experts.{ei}.{s}");
-            steps.extend(expert_fwd(
-                g,
-                &moe_ids(),
-                &shape,
-                &xn2,
-                &gate,
-                m.w(&ep("gate.weight")),
-                m.w(&ep("up.weight")),
-                m.w(&ep("down.weight")),
-                &scratch,
-                &moe_acc,
-                ei,
-                0,
-                ei != 0,
-            ));
+            steps.extend(expert_fwd(g, &moe_ids(), &shape, &xn2, &gate, gate_bank, up_bank, down_bank, &scratch, &moe_acc, ei, bank_offset(&shape, ei), ei != 0));
         }
 
         let moe_out = g.storage((n * d) as u64);
@@ -5024,23 +5044,9 @@ mod grouped_moe_tests {
             h: &g.storage((n * moe_ff) as u64),
             expert_out: &g.storage((n * d) as u64),
         };
+        let (gate_bank, up_bank, down_bank) = m.expert_banks(l);
         for ei in 0..e {
-            let ep = |s: &str| format!("blocks.{l}.mlp.experts.{ei}.{s}");
-            steps.extend(expert_fwd(
-                g,
-                &moe_ids(),
-                &shape,
-                &xn2,
-                &gate,
-                m.w(&ep("gate.weight")),
-                m.w(&ep("up.weight")),
-                m.w(&ep("down.weight")),
-                &scratch,
-                &moe_acc,
-                ei,
-                0,
-                ei != 0,
-            ));
+            steps.extend(expert_fwd(g, &moe_ids(), &shape, &xn2, &gate, gate_bank, up_bank, down_bank, &scratch, &moe_acc, ei, bank_offset(&shape, ei), ei != 0));
         }
 
         let moe_out = g.storage((n * d) as u64);
