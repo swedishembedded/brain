@@ -23,6 +23,8 @@ use checkpoint::gguf::GgmlType;
 use checkpoint::packed::BoundedWorkspace;
 use checkpoint::TensorSource;
 use gpu_core::select::Dtype;
+use gpu_core::{DeviceBuffer, Gpu};
+use model::moe_kq::{code_bits, KqBank};
 use model::ops::{KqScale, Ops, Weight};
 
 /// The resident tier holding a tensor stored as `ty` without losing what it
@@ -39,6 +41,12 @@ pub fn held_tier(ty: GgmlType) -> Dtype {
 /// when it lends none (a float tensor, or one a value transform is in the way of).
 pub fn held_tier_of(src: &dyn TensorSource, name: &str) -> Dtype {
     src.raw_block_layout(name).map_or(Dtype::I8, |layout| held_tier(layout.ty))
+}
+
+/// The tier tensor `name` is held at when it is stored block-quantized (a Q4_K, Q5_K, Q6_K, Q8_0, ... GGUF
+/// tensor, [`held_tier`] of its format); `None` for a tensor stored as floats, or one `src` lends no blocks of.
+pub fn stored_block_tier(src: &dyn TensorSource, name: &str) -> Option<Dtype> {
+    src.raw_block_layout(name).map(|layout| layout.ty).filter(|ty| !matches!(ty, GgmlType::F32 | GgmlType::F16 | GgmlType::BF16 | GgmlType::F64)).map(held_tier)
 }
 
 /// Upload tensor `name` of `src` as an `[n, k]` weight of tier `want`: the
@@ -94,6 +102,43 @@ pub fn upload_fused_weight(ops: &Ops, src: &dyn TensorSource, names: &[&str], n_
         return Err(format!("{names:?}: {} rows, expected {n_total}", rect.3.n));
     }
     Ok(upload_rect(ops, rect))
+}
+
+/// Rows relaid out and written per step of [`upload_kq_bank`]: bounds the host memory one step holds (8 MB of codes
+/// for 8-bit codes `2048` wide) whatever the bank's size.
+const KQ_BANK_CHUNK_ROWS: usize = 4096;
+
+/// Upload the stacked tensors `parts` (`(name, rows)`, each a whole number of `[n, k]` matrices) as one K-quant
+/// bank of tier `want` ([`Dtype::Q4K`] or [`Dtype::Q8K`]): expert `e`'s matrix is rows `e*n .. (e+1)*n`, the parts'
+/// rows in order. The rows are relaid out and written [`KQ_BANK_CHUNK_ROWS`] at a time, and `after_chunk` is told
+/// the bytes each write added (to the bank's code plane) so a loader can account and drain its device staging. An
+/// error names the part that is missing, not `k` wide, or stored in a format other than the one `want` holds - a
+/// K-quant cannot be made from other values.
+pub fn upload_kq_bank(g: &Gpu, src: &dyn TensorSource, parts: &[(String, usize)], n: usize, k: usize, want: Dtype, after_chunk: &mut dyn FnMut(u64, &DeviceBuffer)) -> Result<KqBank, String> {
+    let bits = code_bits(want).ok_or_else(|| format!("{want:?} is not a K-quant tier"))?;
+    let total_rows: usize = parts.iter().map(|(_, rows)| rows).sum();
+    if n == 0 || total_rows == 0 || !total_rows.is_multiple_of(n) {
+        return Err(format!("{parts:?}: {total_rows} rows are not whole matrices of {n} rows"));
+    }
+    let mut planes: Option<[DeviceBuffer; 3]> = None;
+    let mut bank_row = 0usize;
+    for (name, rows) in parts {
+        for r0 in (0..*rows).step_by(KQ_BANK_CHUNK_ROWS) {
+            let take = KQ_BANK_CHUNK_ROWS.min(rows - r0);
+            let (wq, wsm, wd, layout) = crate::kquant::try_kq_rect(src, name, k, r0, take, 0, k).ok_or_else(|| format!("{name}: not stored as a K-quant of rows {k} wide"))?;
+            if held_tier(layout.ty) != want {
+                return Err(format!("{name}: stored as {}, which is not held at {want:?}", layout.ty.name()));
+            }
+            let [pq, psm, pd] = planes.get_or_insert_with(|| [layout.words_per_row(), layout.wsm_words_per_row(), layout.wd_words_per_row()].map(|w| g.storage((total_rows * w) as u64)));
+            g.write_at(pq, (bank_row * layout.words_per_row()) as u64, &wq);
+            g.write_at(psm, (bank_row * layout.wsm_words_per_row()) as u64, &wsm);
+            g.write_at(pd, (bank_row * layout.wd_words_per_row()) as u64, &wd);
+            after_chunk(4 * (wq.len() + wsm.len() + wd.len()) as u64, pq);
+            bank_row += take;
+        }
+    }
+    let [wq, wsm, wd] = planes.ok_or_else(|| "a K-quant bank needs at least one part".to_string())?;
+    Ok(KqBank { wq, wsm, wd, n: n as u32, k: k as u32, blocks: (total_rows / n) as u32, bits })
 }
 
 /// A relaid-out K-quant rectangle as a device weight.
