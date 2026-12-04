@@ -1855,7 +1855,8 @@ impl Qwen35 {
     /// keep backprop flowing to lower-layer adapters. Mirrors
     /// `qwen3::model.rs`'s own `trainable` helper exactly.
     fn trainable(&self, name: &str) -> bool {
-        self.ps.grad.contains_key(name) && self.ps.trained_params().any(|(n, _)| n == name)
+        // A streamed tensor leaves the store's optimizer lists for the window's own state, but is trained all the same.
+        self.ps.grad.contains_key(name) && (self.is_streamed(name) || self.ps.trained_params().any(|(n, _)| n == name))
     }
 
     /// The gradient buffer for a trainable weight - only valid on a
