@@ -101,6 +101,7 @@ pub mod lut4;
 pub mod glu;
 pub mod moe;
 pub mod moe_i8;
+pub mod moe_kq;
 pub mod objective;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod score;

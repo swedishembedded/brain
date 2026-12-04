@@ -956,8 +956,6 @@ pub const MATMUL_I8_DYN: &str = include_str!("../wgsl/matmul_i8_dyn.wgsl");
 pub const MATMUL_I8_GEMV: &str = include_str!("../wgsl/matmul_i8_gemv.wgsl");
 /// `wgsl/matmul_i8_gemv_reg.wgsl`
 pub const MATMUL_I8_GEMV_REG: &str = include_str!("../wgsl/matmul_i8_gemv_reg.wgsl");
-/// `wgsl/matmul_w8_gemv.wgsl`
-pub const MATMUL_W8_GEMV: &str = include_str!("../wgsl/matmul_w8_gemv.wgsl");
 /// `wgsl/matmul_kq_dyn.wgsl`
 pub const MATMUL_KQ_DYN: &str = include_str!("../wgsl/matmul_kq_dyn.wgsl");
 /// `wgsl/matmul_kq_gemv.wgsl`
@@ -1004,6 +1002,8 @@ pub const MATMUL_TILE: &str = include_str!("../wgsl/matmul_tile.wgsl");
 pub const MATMUL_TILE16: &str = include_str!("../wgsl/matmul_tile16.wgsl");
 /// `wgsl/matmul_tiled.wgsl`
 pub const MATMUL_TILED: &str = include_str!("../wgsl/matmul_tiled.wgsl");
+/// `wgsl/matmul_w8_gemv.wgsl`
+pub const MATMUL_W8_GEMV: &str = include_str!("../wgsl/matmul_w8_gemv.wgsl");
 /// `wgsl/max_abs_row.wgsl`
 pub const MAX_ABS_ROW: &str = include_str!("../wgsl/max_abs_row.wgsl");
 /// `wgsl/max_abs_rows.wgsl`
@@ -1280,6 +1280,8 @@ pub const MOE_GROUP_SCALE_ROWS: &str = include_str!("../wgsl/moe_group_scale_row
 pub const MOE_I8_GEMV_GATHER: &str = include_str!("../wgsl/moe_i8_gemv_gather.wgsl");
 /// `wgsl/moe_i8_grouped.wgsl`
 pub const MOE_I8_GROUPED: &str = include_str!("../wgsl/moe_i8_grouped.wgsl");
+/// `wgsl/moe_kq_gemv_gather.wgsl`
+pub const MOE_KQ_GEMV_GATHER: &str = include_str!("../wgsl/moe_kq_gemv_gather.wgsl");
 /// `wgsl/moe_linear_gated.wgsl`
 pub const MOE_LINEAR_GATED: &str = include_str!("../wgsl/moe_linear_gated.wgsl");
 /// `wgsl/moe_linear_gated_dw.wgsl`
@@ -1397,8 +1399,6 @@ pub const NEURO_TRACE: &str = include_str!("../wgsl/neuro_trace.wgsl");
 pub const NLC_BIAS_NCHW: &str = include_str!("../wgsl/nlc_bias_nchw.wgsl");
 /// `wgsl/nlc_nchw.wgsl`
 pub const NLC_NCHW: &str = include_str!("../wgsl/nlc_nchw.wgsl");
-/// `wgsl/u8_nlc_nchw.wgsl`
-pub const U8_NLC_NCHW: &str = include_str!("../wgsl/u8_nlc_nchw.wgsl");
 /// `wgsl/nlc_nchw_at.wgsl`
 pub const NLC_NCHW_AT: &str = include_str!("../wgsl/nlc_nchw_at.wgsl");
 /// `wgsl/nucleus_cut.wgsl`
@@ -1881,6 +1881,8 @@ pub const TAU_SCALE_DS: &str = include_str!("../wgsl/tau_scale_ds.wgsl");
 pub const TOPK_EXTRACT_STEP: &str = include_str!("../wgsl/topk_extract_step.wgsl");
 /// `wgsl/topk_mask.wgsl`
 pub const TOPK_MASK: &str = include_str!("../wgsl/topk_mask.wgsl");
+/// `wgsl/u8_nlc_nchw.wgsl`
+pub const U8_NLC_NCHW: &str = include_str!("../wgsl/u8_nlc_nchw.wgsl");
 /// `wgsl/unpack_bf16.wgsl`
 pub const UNPACK_BF16: &str = include_str!("../wgsl/unpack_bf16.wgsl");
 /// `wgsl/unpack_bf16_at.wgsl`
@@ -2382,7 +2384,6 @@ pub const ALL: &[(&str, &str)] = &[
     ("matmul_i8_dyn", MATMUL_I8_DYN),
     ("matmul_i8_gemv", MATMUL_I8_GEMV),
     ("matmul_i8_gemv_reg", MATMUL_I8_GEMV_REG),
-    ("matmul_w8_gemv", MATMUL_W8_GEMV),
     ("matmul_kq_dyn", MATMUL_KQ_DYN),
     ("matmul_kq_gemv", MATMUL_KQ_GEMV),
     ("matmul_kq_gemv_reg", MATMUL_KQ_GEMV_REG),
@@ -2406,6 +2407,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("matmul_tile", MATMUL_TILE),
     ("matmul_tile16", MATMUL_TILE16),
     ("matmul_tiled", MATMUL_TILED),
+    ("matmul_w8_gemv", MATMUL_W8_GEMV),
     ("max_abs_row", MAX_ABS_ROW),
     ("max_abs_rows", MAX_ABS_ROWS),
     ("maxpool2d", MAXPOOL2D),
@@ -2544,6 +2546,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("moe_group_scale_rows", MOE_GROUP_SCALE_ROWS),
     ("moe_i8_gemv_gather", MOE_I8_GEMV_GATHER),
     ("moe_i8_grouped", MOE_I8_GROUPED),
+    ("moe_kq_gemv_gather", MOE_KQ_GEMV_GATHER),
     ("moe_linear_gated", MOE_LINEAR_GATED),
     ("moe_linear_gated_dw", MOE_LINEAR_GATED_DW),
     ("moe_linear_gated_dx", MOE_LINEAR_GATED_DX),

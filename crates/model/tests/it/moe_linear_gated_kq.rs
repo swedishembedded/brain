@@ -35,29 +35,29 @@ use model::moe::{expert_fwd_kq, ExpertScratchKQ, LinKQ, MoeIdsKQ, MoeShape};
 // Deterministic generators - the same conventions `matmul_kq.rs` (M11) uses.
 // ---------------------------------------------------------------------
 
-fn rand_i8_codes(seed: u64, n: usize, lo: i32, hi: i32) -> Vec<i8> {
+pub(crate) fn rand_i8_codes(seed: u64, n: usize, lo: i32, hi: i32) -> Vec<i8> {
     let mut r = Lcg::new(seed);
     let span = (hi - lo + 1) as u32;
     (0..n).map(|_| (lo + (r.next_u32() % span) as i32) as i8).collect()
 }
 
-fn rand_unsigned_codes(seed: u64, n: usize, bits: u32) -> Vec<i32> {
+pub(crate) fn rand_unsigned_codes(seed: u64, n: usize, bits: u32) -> Vec<i32> {
     let span = (1u32 << bits).min(32);
     let mut r = Lcg::new(seed);
     (0..n).map(|_| (r.next_u32() % span) as i32).collect()
 }
 
-fn rand_pos_f32(seed: u64, n: usize, lo: f32, hi: f32) -> Vec<f32> {
+pub(crate) fn rand_pos_f32(seed: u64, n: usize, lo: f32, hi: f32) -> Vec<f32> {
     let mut r = Lcg::new(seed);
     (0..n).map(|_| lo + (r.next_u32() % 100_000) as f32 / 100_000.0 * (hi - lo)).collect()
 }
 
-fn pack_i8_words(codes: &[i8]) -> Vec<u32> {
+pub(crate) fn pack_i8_words(codes: &[i8]) -> Vec<u32> {
     assert_eq!(codes.len() % 4, 0);
     codes.as_chunks::<4>().0.iter().map(|c| c.iter().enumerate().fold(0u32, |w, (b, &v)| w | ((v as u8 as u32) << (8 * b)))).collect()
 }
 
-fn pack_affine_words(codes: &[i32], bits: u32) -> Vec<u32> {
+pub(crate) fn pack_affine_words(codes: &[i32], bits: u32) -> Vec<u32> {
     let per_word = 32 / bits as usize;
     assert_eq!(codes.len() % per_word, 0);
     let mask = (1u32 << bits) - 1;
@@ -69,9 +69,9 @@ fn pack_affine_words(codes: &[i32], bits: u32) -> Vec<u32> {
 
 /// M14: groups per `wd` super-block entry - `matmul_kq_dyn.wgsl`'s own fixed
 /// `GPS=8` (256-element GGUF Q4_K/Q5_K super-block / 32-element group).
-const GPS: usize = 8;
+pub(crate) const GPS: usize = 8;
 
-fn pack_wsm(sc: &[u8], mn: &[u8], n: usize, ng: usize) -> Vec<u32> {
+pub(crate) fn pack_wsm(sc: &[u8], mn: &[u8], n: usize, ng: usize) -> Vec<u32> {
     let words = ng.div_ceil(2);
     let mut out = vec![0u32; n * words];
     for r in 0..n {
@@ -84,7 +84,7 @@ fn pack_wsm(sc: &[u8], mn: &[u8], n: usize, ng: usize) -> Vec<u32> {
     out
 }
 
-fn pack_wd(d: &[f32], dmin: &[f32], n: usize, spb_per_row: usize) -> Vec<u32> {
+pub(crate) fn pack_wd(d: &[f32], dmin: &[f32], n: usize, spb_per_row: usize) -> Vec<u32> {
     let mut out = vec![0u32; n * spb_per_row];
     for r in 0..n {
         for s in 0..spb_per_row {
@@ -98,7 +98,7 @@ fn pack_wd(d: &[f32], dmin: &[f32], n: usize, spb_per_row: usize) -> Vec<u32> {
 
 /// `Gpu::storage_init` is f32-only; `wsm`/`wd` are packed `u32` words, so
 /// upload them through `storage` + `write` instead.
-fn storage_u32(g: &Gpu, data: &[u32]) -> DeviceBuffer {
+pub(crate) fn storage_u32(g: &Gpu, data: &[u32]) -> DeviceBuffer {
     let b = g.storage(data.len() as u64);
     g.write(&b, data);
     b
@@ -108,7 +108,7 @@ fn storage_u32(g: &Gpu, data: &[u32]) -> DeviceBuffer {
 /// product `wsm`/`wd` reconstruct - restated from `crates/model/tests/
 /// matmul_kq.rs`'s own `effective_ds_dm` (integration test binaries share no
 /// code across files in this crate).
-fn effective_ds_dm(sc: &[u8], mn: &[u8], d_super: &[f32], dmin_super: &[f32], n: usize, ng: usize) -> (Vec<f32>, Vec<f32>) {
+pub(crate) fn effective_ds_dm(sc: &[u8], mn: &[u8], d_super: &[f32], dmin_super: &[f32], n: usize, ng: usize) -> (Vec<f32>, Vec<f32>) {
     let spb_per_row = ng.div_ceil(GPS);
     let mut ds = vec![0f32; n * ng];
     let mut dm = vec![0f32; n * ng];
@@ -126,7 +126,7 @@ fn effective_ds_dm(sc: &[u8], mn: &[u8], d_super: &[f32], dmin_super: &[f32], n:
 
 /// Random `(sc, mn, d_super, dmin_super)`, mirroring `matmul_kq.rs`'s own
 /// `rand_kq_scale`.
-fn rand_kq_scale(seed: u64, n: usize, ng: usize, dmin_nonzero: bool) -> (Vec<u8>, Vec<u8>, Vec<f32>, Vec<f32>) {
+pub(crate) fn rand_kq_scale(seed: u64, n: usize, ng: usize, dmin_nonzero: bool) -> (Vec<u8>, Vec<u8>, Vec<f32>, Vec<f32>) {
     let spb = ng.div_ceil(GPS);
     let sc: Vec<u8> = rand_pos_f32(seed ^ 0x54, n * ng, 1.0, 63.0).into_iter().map(|v| v as u8).collect();
     let mn: Vec<u8> = if dmin_nonzero {
@@ -139,7 +139,7 @@ fn rand_kq_scale(seed: u64, n: usize, ng: usize, dmin_nonzero: bool) -> (Vec<u8>
     (sc, mn, d_super, dmin_super)
 }
 
-fn host_group_sums(codes_x: &[i8], m: usize, k: usize, group: usize) -> Vec<f32> {
+pub(crate) fn host_group_sums(codes_x: &[i8], m: usize, k: usize, group: usize) -> Vec<f32> {
     let ng = k / group;
     let mut out = vec![0f32; m * ng];
     for r in 0..m {
@@ -155,7 +155,7 @@ fn host_group_sums(codes_x: &[i8], m: usize, k: usize, group: usize) -> Vec<f32>
 /// `host_oracle_affine`, duplicated here (integration test binaries share no
 /// code across files in this crate).
 #[allow(clippy::too_many_arguments)]
-fn host_oracle_affine(codes_x: &[i8], sx: &[f32], codes_w: &[i32], ds: &[f32], dm: &[f32], m: usize, k: usize, n: usize, group: usize) -> Vec<f32> {
+pub(crate) fn host_oracle_affine(codes_x: &[i8], sx: &[f32], codes_w: &[i32], ds: &[f32], dm: &[f32], m: usize, k: usize, n: usize, group: usize) -> Vec<f32> {
     let ng = k / group;
     let mut out = vec![0f32; m * n];
     for r in 0..m {
@@ -207,7 +207,7 @@ fn max_rel(got: &[f32], want: &[f32]) -> f64 {
 /// `8e-8..1.8e-7` and `cosine` at `1.0` to 12 decimals on a real device, with
 /// `max_rel` up to `2.9e-4` - `5e-4` keeps real margin while staying far
 /// below a magnitude that would indicate a genuine wrong group/index.
-fn assert_matches_oracle(what: &str, got: &[f32], want: &[f32]) {
+pub(crate) fn assert_matches_oracle(what: &str, got: &[f32], want: &[f32]) {
     let l2 = rel_l2(got, want);
     let cos = cosine(got, want);
     let mr = max_rel(got, want);
