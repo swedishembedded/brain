@@ -1591,6 +1591,27 @@ fn shared_expert_fwd_impl(
     shared_expert_steps(g, ids, act, rows, d_model, shared_ff, x, shared_gate, scratch, acc, out, down_quant, &mut product)
 }
 
+/// [`shared_expert_fwd`] with its three projections made by `product(proj, x, out, k, n)` (`out [rows, n] = x
+/// [rows, k] @ W_proj^T`, `proj` one of `Gate`, `Up`, `Down`) and the sigmoid gate's logit projection already
+/// recorded by the caller as `shared_gate` (into `scratch.gate_logits`), so a caller holding the shared expert's
+/// weights in a stored format runs them through the product that reads that format.
+#[allow(clippy::too_many_arguments)]
+pub fn shared_expert_fwd_by(
+    g: &Gpu,
+    ids: &SharedExpertIds,
+    rows: u32,
+    d_model: u32,
+    shared_ff: u32,
+    x: &DeviceBuffer,
+    shared_gate: Step,
+    scratch: &SharedExpertScratch,
+    acc: &DeviceBuffer,
+    out: &DeviceBuffer,
+    product: &mut crate::glu::GluProduct<'_>,
+) -> Vec<Step> {
+    shared_expert_steps(g, ids, None, rows, d_model, shared_ff, x, Some(shared_gate), scratch, acc, out, None, product)
+}
+
 /// [`shared_expert_fwd_glu`] (no sigmoid gate) with its three projections made by `product(proj, x, out, k, n)` (`out
 /// [rows, n] = x [rows, k] @ W_proj^T`, `proj` one of `Gate`, `Up`, `Down`), so a caller holding the shared expert's
 /// weights in a stored format runs them through the product that reads that format.
