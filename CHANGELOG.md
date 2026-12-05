@@ -1,8 +1,20 @@
 # Changelog
 
 All notable changes to brain (https://github.com/swedishembedded/brain) are
-documented here. Generated with git-cliff from conventional-commit history;
-see CONTRIBUTING or AGENTS.md for the commit-message convention.
+documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The
+`## [Unreleased]` section is written by hand with each user-visible change and
+dated by `make release/{patch,minor,major}`.
+
+What is versioned: the `brain` command line (architectures, verbs, flags and
+exit codes), the HTTP and D-Bus APIs (routes, request and response fields,
+refusals), the public `brain` SDK crate, the `brain/train` parameters, and the
+formats brain writes and reads (training records, prepared datasets, adapters,
+checkpoints, saved run state and run identities). A change that removes or
+renames any of them, refuses what was accepted, or makes a stored artifact stop
+loading or resuming as it did is listed under **Breaking Changes** and bumps the
+major version; a new capability bumps the minor version, a fix the patch version.
 
 ## [Unreleased]
 

@@ -2307,10 +2307,10 @@ hooks/install:
 	@echo "installed: .git/hooks/{pre-commit,commit-msg,pre-push}"
 
 # ---- release -----------------------------------------------------------------
-# Version bump + changelog + tag, mirroring vemu's release flow
-# (applications/emulators/vemu/Makefile) with one deliberate difference: these
-# targets stop at the local tag. Pushing and creating the GitHub release are a
-# separate, explicit release/publish step below - not folded into
+# Version bump + changelog date + tag, one flow with the sibling repositories,
+# with one deliberate difference from a one-command release: these targets stop
+# at the local tag. Pushing and creating the GitHub release are a separate,
+# explicit release/publish step below - not folded into
 # release/{patch,minor,major} - because both need credentials (a working git
 # remote, `gh auth login`) that a routine version bump should not silently
 # assume are present.
@@ -2318,74 +2318,50 @@ hooks/install:
 release:
 	$(LIST_CHILDREN)
 
-# Every tool `release/{patch,minor,major}` -> `_release/finalize` needs,
-# checked BEFORE the first commit - bump2version commits immediately and
-# unconditionally, so a missing tool discovered only once `_release/finalize`
-# is already running (as `release/changelog`'s own `git-cliff` check used to do)
-# strands the repo mid-release: version bumped and committed, but no
-# changelog and no tag, with no clean way to resume (re-running the bump
-# would skip straight past the stranded version). Fail here instead, while
-# nothing has been touched yet.
+# Everything a bump needs, checked before any file is touched, so a missing
+# tool or an empty changelog never strands a half-made release.
 _release/preflight:
 	@command -v bump2version >/dev/null 2>&1 || \
-		{ echo "error: bump2version not found - install with 'pip install bump2version'"; exit 1; }
-	@command -v git-cliff >/dev/null 2>&1 || \
-		{ echo "error: git-cliff not found - install with 'cargo install git-cliff'"; exit 1; }
-	@[ -z "$$(git status --porcelain)" ] || \
-		{ echo "error: dirty working tree"; git status --short; exit 1; }
+		{ echo "error: bump2version not found - install it with 'pip install bump2version'"; exit 1; }
+	@[ -z "$$(git status --porcelain --untracked-files=no)" ] || \
+		{ echo "error: uncommitted changes (see git status); a release commit holds only the bump"; exit 1; }
+	@grep -q '^## \[Unreleased\]$$' CHANGELOG.md || \
+		{ echo "error: CHANGELOG.md has no '## [Unreleased]' section to release"; exit 1; }
+	@awk '/^## \[Unreleased\]$$/ { on = 1; next } /^## \[/ { on = 0 } on && /^- / { found = 1 } END { exit !found }' CHANGELOG.md || \
+		{ echo "error: CHANGELOG.md's '## [Unreleased]' section has no entries; there is nothing to release"; exit 1; }
 
-## release/patch - bump the patch version, commit, tag (local only - see release/publish)
+## release/patch - bump the patch version, date the CHANGELOG section, commit and tag v<version> (local only - see release/publish)
 release/patch: _release/preflight
-	bump2version --no-tag patch
+	bump2version --no-commit --no-tag patch
 	$(MAKE) _release/finalize
 
-## release/minor - bump the minor version, commit, tag (local only - see release/publish)
+## release/minor - bump the minor version, date the CHANGELOG section, commit and tag v<version> (local only - see release/publish)
 release/minor: _release/preflight
-	bump2version --no-tag minor
+	bump2version --no-commit --no-tag minor
 	$(MAKE) _release/finalize
 
-## release/major - bump the major version, commit, tag (local only - see release/publish)
+## release/major - bump the major version, date the CHANGELOG section, commit and tag v<version> (local only - see release/publish)
 release/major: _release/preflight
-	bump2version --no-tag major
+	bump2version --no-commit --no-tag major
 	$(MAKE) _release/finalize
 
-# Runs as a sub-make so BRAIN_VERSION is re-read AFTER bump2version rewrote
-# the Makefile (a sub-make always re-parses the Makefile from disk; the
-# parent make's variable value is stale the instant bump2version returns).
-# Refreshes Cargo.lock for the new workspace version (`--locked` at the tag
-# would otherwise fail), prepends the new CHANGELOG.md section, folds both
-# into the bump commit, and creates the release tag on the final commit -
-# same trick as vemu's _release/finalize, and the same reason its tag is
-# created last: every generated file must already be IN the commit the tag
-# points at, not added after.
+# A sub-make, so BRAIN_VERSION is the bumped one (a sub-make re-parses the
+# Makefile bump2version just rewrote; the parent's value is stale). The
+# Unreleased entries become the version's section under a fresh, empty
+# Unreleased heading; Cargo.lock follows the workspace version (`--locked` at
+# the tag would otherwise fail); the tag is made last, on the commit that holds
+# all of it.
 _release/finalize:
 	cargo update --workspace
-	$(MAKE) release/changelog
-	git add Cargo.lock CHANGELOG.md
-	git commit --amend --no-edit
-	git tag "v$(BRAIN_VERSION)"
+	sed -i 's/^## \[Unreleased\]$$/## [Unreleased]\n\n## [$(BRAIN_VERSION)] - '"$$(date -u +%F)"'/' CHANGELOG.md
+	git commit -m "chore: release v$(BRAIN_VERSION)" -- .bumpversion.cfg Cargo.toml Cargo.lock Makefile crates/web/app/package.json CHANGELOG.md
+	git tag -a "v$(BRAIN_VERSION)" -m "Release v$(BRAIN_VERSION)"
 
-# Prepend the section for the version just bumped to CHANGELOG.md, generated
-# from conventional-commit history since the last tag (git-cliff, cliff.toml
-# at the repo root). `--prepend` only inserts at the top - the curated prose
-# above older sections (1.0.0's subsystem intro) is left alone.
-## release/changelog - prepend the current version's section to CHANGELOG.md (git-cliff)
-release/changelog:
-	@command -v git-cliff >/dev/null 2>&1 || \
-		{ echo "error: git-cliff not found - install with 'cargo install git-cliff'"; exit 1; }
-	@# --prepend requires the target to already exist (git-cliff has no
-	@# create-if-missing mode); a fresh repo's first release starts it empty.
-	touch CHANGELOG.md
-	git-cliff --config cliff.toml --tag "v$(BRAIN_VERSION)" --unreleased --prepend CHANGELOG.md
-
-# Render just the tag's own section, no running header - this is the GitHub
-# release body, not the cumulative changelog. Sliced out of CHANGELOG.md
-# itself (not re-derived with `git-cliff --latest`), because CHANGELOG.md may
-# carry hand-curated prose above the auto-generated commit list (1.0.0's
-# subsystem intro) that a fresh git-cliff run has no way to know about.
+# Slice the tag's own CHANGELOG section, no running header: this is the GitHub
+# release body, not the cumulative changelog.
 ## release/notes - write the tag's own CHANGELOG section to target/release-notes-v<version>.md
 release/notes:
-	@[ -f CHANGELOG.md ] || { echo "error: no CHANGELOG.md - run 'make release/changelog' first"; exit 1; }
+	@[ -f CHANGELOG.md ] || { echo "error: no CHANGELOG.md"; exit 1; }
 	mkdir -p target
 	awk -v ver="$(BRAIN_VERSION)" '\
 		/^## \[/ { if (in_section) exit; if (index($$0, "## [" ver "]") == 1) { in_section = 1; next }; next } \
@@ -2472,6 +2448,6 @@ help:
         generate/book generate/book/figures generate/book/worked generate/book/chronology \
         generate/book/glossary generate/book/navigation \
         testdata testdata/fetch hooks hooks/install \
-        release release/patch release/minor release/major release/changelog release/notes \
+        release release/patch release/minor release/major release/notes \
         release/publish _release/preflight _release/finalize \
         clean help
