@@ -18,6 +18,8 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+## [8.0.0] - 2026-12-05
+
 ### Breaking Changes
 
 - The models directory and the hub endpoint are settings, not variables: `BRAIN_MODELS_DIR` and `BRAIN_HUB_ENDPOINT` are no longer read, and are refused in the configuration file. Use `--models-dir`, `--brain-data-dir DIR` (models live in `DIR/models`) and `--hub-endpoint URL`; a library caller publishes them with `brain_modelstore::publish_models_dir`, `publish_data_root` and `publish_hub_endpoint`. The models directory now resolves from `--models-dir`, `--brain-data-dir`, then the data root.
