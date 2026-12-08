@@ -1505,9 +1505,14 @@ pub struct PagedDecodeShape {
     pub scale: f32,
 }
 
-/// How [`Ops::linear`] dispatches a dense fp32 weight's product. Both forms run the fp32 GEMM selection the dense
-/// models share ([`crate::block::gemm_variant`]: `matmul` on a device without workgroup barriers, else the register
-/// tile `matmul_reg3`), and differ only in whether the skinny-row GEMV may serve few rows.
+/// How [`Ops::linear`] dispatches a dense fp32 weight's product: one of the two fp32 GEMM selections the dense models
+/// use, over `matmul`, `matmul_gemv` and `matmul_reg3` (bit-identical kernels; the choice only moves speed).
+///
+/// They are two policies, not one, because they pick different kernels at shapes their callers dispatch:
+/// [`crate::block::gemm_variant`] (`GemvWhenFew`, `TileAlways`) keys on the device's queried workgroup barriers and
+/// takes the tile at every row count above the GEMV, whatever the output width; [`crate::block::pick_gemm`]
+/// (`TileWhenFull`) ignores the device (the CPU backend routes the tile by name to its native GEMM), takes the tile only
+/// once the output fills one (at least 8 rows and 128 columns) and honours `--naive-gemm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DenseRows {
     /// The workgroup-per-output GEMV `matmul_gemv` in the decode regime (at most
@@ -1517,6 +1522,10 @@ pub enum DenseRows {
     /// The register tile at every row count, so a row's result does not depend on how many rows share the
     /// product: a batched forward then computes, bit for bit, what each sample computes alone.
     TileAlways,
+    /// [`crate::block::pick_gemm`]'s rule: the register tile once the output fills one (at least 8 rows and 128
+    /// columns, `select::candidates` on the portable baseline), else the naive `matmul`, on every device; the naive
+    /// kernel always under `--naive-gemm`.
+    TileWhenFull,
 }
 
 /// A quantized-once activation slice: rows `[xr0, xr0+rows)` of a `[.., k]`
@@ -2713,29 +2722,47 @@ impl Ops {
     /// The dense fp32 GEMM kernels [`Self::linear`] selects among for `rows`, resolved by name on this `Ops`'s `Gpu`:
     /// what a caller that dispatches an fp32 product of its own beside the linears (a runtime LoRA correction's
     /// projections) passes [`crate::block::gemm_variant`], so its products take the linears' kernels.
+    ///
+    /// Only the two [`crate::block::gemm_variant`] forms are a `GemmVariants`; [`DenseRows::TileWhenFull`] is a
+    /// different rule, and asking for it here panics naming the mistake.
     pub fn dense_gemm(&self, rows: DenseRows) -> crate::block::GemmVariants {
+        assert!(rows != DenseRows::TileWhenFull, "Ops::dense_gemm: DenseRows::TileWhenFull is pick_gemm's rule, not a GemmVariants tier");
         if !self.caps.workgroup_reductions {
             return crate::block::GemmVariants::Reference(self.idx[kname::MATMUL]);
         }
-        let tiled = self.dense_tile.unwrap_or_else(|| {
-            panic!("Ops::linear: kernel '{}' is not registered on this Gpu -- a model whose linears run through Ops::linear registers model::ops::dense_linear_kernels()", kname::MATMUL_REG3)
-        });
         let gemv = (rows == DenseRows::GemvWhenFew).then(|| self.idx[kname::MATMUL_GEMV]);
-        crate::block::GemmVariants::Fast { gemv, tiled }
+        crate::block::GemmVariants::Fast { gemv, tiled: self.dense_tile() }
+    }
+
+    /// The registered slot of the dense register tile, or a panic naming the list that registers it.
+    fn dense_tile(&self) -> usize {
+        self.dense_tile.unwrap_or_else(|| {
+            panic!("Ops::linear: kernel '{}' is not registered on this Gpu -- a model whose linears run through Ops::linear registers model::ops::dense_linear_kernels()", kname::MATMUL_REG3)
+        })
+    }
+
+    /// The kernel and grid of a dense fp32 `[m, k] x [n, k]^T` product under `rows`.
+    fn dense_product(&self, rows: DenseRows, m: u32, n: u32) -> (usize, gpu_core::Dispatch) {
+        match rows {
+            DenseRows::TileWhenFull => crate::block::pick_gemm(m as usize, n as usize, self.idx[kname::MATMUL], self.dense_tile(), false),
+            _ => crate::block::gemm_variant(self.dense_gemm(rows), m, n),
+        }
     }
 
     /// `y[yoff .. yoff + m*n) = act @ w^T` at whatever tier `w` is held: one call for every linear of a model, so the
-    /// model names no weight format. A dense fp32 weight runs the shared fp32 GEMM selection ([`Self::dense_gemm`] of
-    /// `rows`); every other tier is [`Self::matmul`]'s product, chosen by the selector for the device.
+    /// model names no weight format. A dense fp32 weight runs the dense fp32 GEMM selection `rows` names
+    /// ([`DenseRows`]); every other tier is [`Self::matmul`]'s product, chosen by the selector for the device.
     ///
-    /// Two fp32 selections exist side by side for now: this one (the dense models' `matmul_gemv` / `matmul_reg3` /
-    /// `matmul` rule) and [`Self::matmul`]'s own (the selector's head over `matmul_reg2`, and the vendor library's TF32
+    /// Two fp32 selections exist side by side for now: this one (the dense models' rules over `matmul_gemv` /
+    /// `matmul_reg3` / `matmul`, [`DenseRows`]) and [`Self::matmul`]'s own (the selector's head over `matmul_reg2`, and the vendor library's TF32
     /// product where the device has it). They pick different kernels at some shapes, and moving a model from one to
     /// the other changes what it dispatches, so each model keeps the one it was measured on until the two are made one.
     pub fn linear(&self, s: &mut Vec<Step>, w: &Weight, act: &Act, y: &DeviceBuffer, yoff: u64, rows: DenseRows) {
         let Weight::F32 { w: wb, n, k } = w else { return self.matmul(s, w, act, y, yoff) };
         assert_eq!(act.k, *k, "Ops::linear: activation width {} does not match weight K {k}", act.k);
-        s.push(crate::dispatch::mm_rows_off(&self.gpu, self.dense_gemm(rows), &act.x, wb, y, act.xr0, yoff, act.m, *k, *n));
+        let (kind, grid) = self.dense_product(rows, act.m, *n);
+        let xo = (act.xr0 as u64 * *k as u64, act.m as u64 * *k as u64);
+        s.push(self.gpu.dispatch_sliced(kind, &[&act.x, wb, y], &[xo, (0, 0), (yoff, act.m as u64 * *n as u64)], &[act.m, *k, *n], grid));
     }
 
     /// The activation rows `[xr0, xr0 + rows)` of `x` (`[.., k]`) as every weight of `readers` reads them, for a group
