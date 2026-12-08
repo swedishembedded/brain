@@ -2741,7 +2741,6 @@ dependencies = [
 name = "brain-qwen35moe"
 version = "8.0.0"
 dependencies = [
- "brain-audio",
  "brain-capability",
  "brain-checkpoint",
  "brain-data",

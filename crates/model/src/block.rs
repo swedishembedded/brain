@@ -108,7 +108,41 @@ pub struct KernelIds {
     pub rmsnorm_dx_rows: usize,
 }
 
+/// The slot `name` occupies in `g`'s pipeline list. A missing kernel is a build defect (the model's pipeline list
+/// omits what its id set names), so it panics naming the kernel.
+pub fn kernel_slot(g: &Gpu, name: &str) -> usize {
+    g.kernel_index(name).unwrap_or_else(|| panic!("kernel '{name}' is not in this device's pipeline list"))
+}
+
 impl KernelIds {
+    /// Every slot resolved by name in `g`'s pipeline list, once, where a model is built. `rope`/`rope_bwd` (a
+    /// table-driven-rotary model registers neither) and the coalesced RMSNorm twins are [`UNREGISTERED`] when the
+    /// list does not carry them; every other kernel must be there.
+    pub fn resolve(g: &Gpu) -> KernelIds {
+        let optional = |name: &str| g.kernel_index(name).unwrap_or(UNREGISTERED);
+        let k = |name: &str| kernel_slot(g, name);
+        KernelIds {
+            rmsnorm: k("rmsnorm"),
+            rms_inv: k("rms_inv"),
+            rmsnorm_dx: k("rmsnorm_dx"),
+            rmsnorm_dx_rows: optional("rmsnorm_dx_rows"),
+            rmsnorm_dw: k("rmsnorm_dw"),
+            rope: optional("rope"),
+            rope_bwd: optional("rope_bwd"),
+            gqa_scores: k("gqa_scores"),
+            gqa_apply: k("gqa_apply"),
+            attn_softmax: k("attn_softmax"),
+            gqa_dscores: k("gqa_bwd_dscores"),
+            gqa_dv: k("gqa_bwd_dv"),
+            gqa_dq: k("gqa_bwd_dq"),
+            gqa_dk: k("gqa_bwd_dk"),
+            silu_mul: k("silu_mul"),
+            silu_da: k("silu_bwd_da"),
+            silu_db: k("silu_bwd_db"),
+            rmsnorm_rows: optional("rmsnorm_rows"),
+        }
+    }
+
     /// Every slot, paired with its field name - the enumeration a model's own
     /// "no unused slot is dispatchable" gate walks. It lives here, next to the
     /// struct, so adding a field cannot leave a gate silently checking 17 of 18

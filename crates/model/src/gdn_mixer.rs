@@ -68,6 +68,37 @@ pub struct GdnMixerIds {
     pub bias_grad: usize,
 }
 
+impl GdnMixerIds {
+    /// Every slot resolved by name in `g`'s pipeline list ([`crate::block::kernel_slot`]), once, where a model is
+    /// built: what a Qwen3.5 decoder's resident, streamed and benchmark builds all dispatch the mixer through.
+    pub fn resolve(g: &Gpu) -> GdnMixerIds {
+        let k = |name: &str| crate::block::kernel_slot(g, name);
+        GdnMixerIds {
+            kernels: KernelIds::resolve(g),
+            conv: ConvKernels { fwd: k("conv1d"), dx: k("conv1d_dx"), dw: k("conv1d_dw") },
+            chunk: GdnIds::resolve(g),
+            chunk_bwd: GdnBwdIds::resolve(g),
+            nlc_nchw: k("nlc_nchw"),
+            nchw_nlc: k("nchw_nlc"),
+            silu: k("silu"),
+            silu_bwd: k("silu_bwd"),
+            concat_split: k("concat_split"),
+            concat2: k("concat2"),
+            l2norm_scale: k("l2norm_scale"),
+            l2norm_scale_dx: k("l2norm_scale_dx"),
+            sigmoid: k("sigmoid"),
+            sigmoid_bwd: k("sigmoid_bwd"),
+            gdn_decay_gate: k("gdn_decay_gate"),
+            gdn_decay_gate_bwd: k("gdn_decay_gate_bwd"),
+            kv_expand: k("kv_expand"),
+            kv_expand_bwd: k("kv_expand_bwd"),
+            gdn_layout_permute: k("gdn_layout_permute"),
+            mul: k("mul"),
+            bias_grad: k("bias_grad"),
+        }
+    }
+}
+
 /// The mixer's shape, beyond the pure chunked-recurrence [`GdnShape`] it
 /// wraps (`gdn.h`/`gdn.dk`/`gdn.dv` are `linear_num_value_heads`/
 /// `linear_key_head_dim`/`linear_value_head_dim`). `nkh` (`linear_num_key_heads`)
@@ -619,6 +650,33 @@ pub struct GdnMixerDecodeIds {
     /// (see [`gdn_mixer_decode_fwd`]'s own doc for why a batch needs staging at
     /// all). Never dispatched at `b == 1`.
     pub splice: usize,
+}
+
+impl GdnMixerDecodeIds {
+    /// Both slots resolved by name in `g`'s pipeline list ([`crate::block::kernel_slot`]).
+    pub fn resolve(g: &Gpu) -> GdnMixerDecodeIds {
+        GdnMixerDecodeIds { conv: crate::gdn::GdnConvIds { causal_conv1d_step: crate::block::kernel_slot(g, "causal_conv1d_step") }, splice: crate::block::kernel_slot(g, "splice") }
+    }
+}
+
+/// The kernel ids of a Qwen3.5 hybrid decoder's mixers, resolved once where the model is built
+/// ([`Self::resolve`]) and read by every dispatch after.
+#[derive(Clone, Copy)]
+pub struct HybridMixerIds {
+    pub gdn: GdnMixerIds,
+    pub gdn_decode: GdnMixerDecodeIds,
+    pub gqa: crate::gqa_mixer::GqaMixerIds,
+}
+
+impl HybridMixerIds {
+    pub fn resolve(g: &Gpu) -> HybridMixerIds {
+        HybridMixerIds { gdn: GdnMixerIds::resolve(g), gdn_decode: GdnMixerDecodeIds::resolve(g), gqa: crate::gqa_mixer::GqaMixerIds::resolve(g) }
+    }
+
+    /// The shared block builders' ids (RMSNorm, attention, SwiGLU).
+    pub fn kernels(&self) -> KernelIds {
+        self.gdn.kernels
+    }
 }
 
 /// A serving engine's recurrent state for the whole resident set: one row per

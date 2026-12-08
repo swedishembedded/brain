@@ -57,15 +57,14 @@ use gpu_core::{f, DeviceBuffer, Gpu, Step};
 
 use paramstore::{ParamStore, Role};
 
-use audio::conv::ConvKernels;
 use model::adapter::exec::AdapterRuntime;
 use model::adapter::bank::{AdapterBank, AdapterBankConfig, AdapterError};
 use model::adapter::sites::LoraSites;
 use model::head_ce::{GradScale, HeadBackward, HeadCe, HeadCeConfig, HeadKernels};
-use model::block::{self, rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, KernelIds, ProjBwd};
+use model::block::{self, rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, ProjBwd};
 use model::gdn_mixer::{GdnLayerActs, GdnProj, GdnSaved};
 use model::gqa_mixer::{GqaLayerActs, GqaProj};
-use model::gdn::{GdnBwdIds, GdnConvIds, GdnIds, GdnShape};
+use model::gdn::GdnShape;
 use model::kv_tier::{KvKernels, KvLayer};
 pub use model::gdn::gdn_chunk_size;
 use model::ops::{Act, Ops, TierPolicy, Weight};
@@ -290,67 +289,18 @@ pub fn pipelines() -> &'static [(&'static str, &'static str)] {
 const RMSNORM: usize = 0;
 const MATMUL: usize = 1;
 const EMBED: usize = 2;
-const SIGMOID: usize = 3;
 const SILU: usize = 4;
 const SILU_MUL: usize = 5;
-const MUL: usize = 6;
 const ADD2: usize = 7;
-const L2NORM_SCALE: usize = 8;
 const CONCAT_SPLIT: usize = 9;
-const NLC_NCHW: usize = 10;
-const NCHW_NLC: usize = 11;
-const CONV1D: usize = 12;
-const GDN_DECAY_GATE: usize = 13;
-const GDN_LAYOUT_PERMUTE: usize = 14;
 const ROPE2D_PARTIAL: usize = 15;
-const GQA_SCORES: usize = 16;
-const ATTN_SOFTMAX: usize = 17;
-const GQA_APPLY: usize = 18;
-const KV_EXPAND: usize = 19;
 const SCALE_ROW: usize = 20;
-const BMM: usize = 21;
-const BMM_ACC: usize = 22;
-const GDN_CHUNK_CUMSUM_STEP: usize = 23;
-const GDN_DECAY_MASK: usize = 24;
-const GDN_MASK_STRICT_LOWER: usize = 25;
-const GDN_UT_STEP: usize = 26;
-const GDN_ADD_IDENTITY: usize = 27;
-const GDN_ROW_SCALE_OFF: usize = 28;
-const GDN_DECAY_SCALE: usize = 29;
-const GDN_STATE_DECAY: usize = 30;
-const EXP: usize = 31;
-const SUB: usize = 32;
 const REGION_COPY: usize = 33;
 const CE_VALUE: usize = 34;
-const RMS_INV: usize = 35;
-const RMSNORM_DX: usize = 36;
-const RMSNORM_DW: usize = 37;
-const GQA_BWD_DSCORES: usize = 38;
-const GQA_BWD_DV: usize = 39;
-const GQA_BWD_DQ: usize = 40;
-const GQA_BWD_DK: usize = 41;
-const SILU_BWD_DA: usize = 42;
-const SILU_BWD_DB: usize = 43;
-const SIGMOID_BWD: usize = 44;
-const SILU_BWD: usize = 45;
-const CONCAT2: usize = 46;
-const BIAS_GRAD: usize = 47;
-const KV_EXPAND_BWD: usize = 48;
 const MATMUL_DX: usize = 49;
 const MATMUL_DW: usize = 50;
-const CONV1D_DX: usize = 51;
-const CONV1D_DW: usize = 52;
-const GDN_DECAY_GATE_BWD: usize = 53;
 const SPLICE_ADD: usize = 54;
 const ROW_DOT: usize = 55;
-const GDN_CHUNK_REVERSE_CUMSUM_STEP: usize = 56;
-const GDN_UT_BWD_DATTN0: usize = 57;
-const GDN_UT_BWD_DTMAT: usize = 58;
-const GDN_MASK_STRICT_LOWER_BWD: usize = 59;
-const GDN_DECAY_MASK_BWD: usize = 60;
-const GDN_DECAY_SCALE_BWD: usize = 61;
-const GDN_DECAY_SCALE_BWD_LAST: usize = 62;
-const GDN_STATE_DECAY_BWD_DSCALE: usize = 63;
 const ADAMW: usize = 64;
 const GRADNORM_SQ: usize = 65;
 const GRAD_SCALE: usize = 66;
@@ -358,19 +308,13 @@ const CLIP_COEF: usize = 67;
 const GRAD_SCALE_BUF: usize = 68;
 const EMB_BWD: usize = 69;
 const CE_GRAD: usize = 70;
-const SCALE_ADD: usize = 71;
-const L2NORM_SCALE_DX: usize = 72;
 const SPLICE: usize = 74;
 const SPLICE_BWD: usize = 75;
-const CAUSAL_CONV1D_STEP: usize = 76;
 const RMSNORM_ROWS: usize = 84;
-const RMSNORM_DX_ROWS: usize = 95;
 const ARGMAX_PART: usize = 85;
 const ARGMAX_FINAL: usize = 86;
 const TOPK_EXTRACT_STEP: usize = 87;
 const DECODE_SOFTMAX_BATCHED: usize = 88;
-const GDN_UT_FWD: usize = 93;
-const BMM_TILED: usize = 94;
 /// Rows from which the memory's fp32 scorer takes the tiled product instead of the skinny-M kernel's 32-row groups.
 const MEMORY_TILED_MIN_ROWS: u32 = 32;
 const POOL_ROWS_GATHER2: usize = 96;
@@ -573,132 +517,6 @@ pub(crate) fn final_norm_step(g: &Gpu, x: &DeviceBuffer, w: &DeviceBuffer, out: 
 pub fn rms_step(g: &Gpu, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, dim: u32, rows: u32) -> Step {
     let (kind, threads) = block::rms_variant(g, RMSNORM, Some(RMSNORM_ROWS), rows, dim);
     g.dispatch(kind, &[x, w, out], &[dim, rows, f(RMS_EPS)], threads)
-}
-
-pub(crate) fn kernel_ids() -> KernelIds {
-    KernelIds {
-        rmsnorm: RMSNORM,
-        rms_inv: RMS_INV,
-        rmsnorm_dx: RMSNORM_DX,
-        rmsnorm_dx_rows: RMSNORM_DX_ROWS,
-        rmsnorm_dw: RMSNORM_DW,
-        // Rotation here is table-driven M-RoPE (`rope2d`, via the mixer id
-        // sets), never `block::rope_fwd`/`rope_bwd` - so these two slots are
-        // UNREGISTERED rather than standing in for `rmsnorm`, which is a live
-        // kernel and would misroute instead of failing.
-        rope: block::UNREGISTERED,
-        rope_bwd: block::UNREGISTERED,
-        gqa_scores: GQA_SCORES,
-        gqa_apply: GQA_APPLY,
-        attn_softmax: ATTN_SOFTMAX,
-        gqa_dscores: GQA_BWD_DSCORES,
-        gqa_dv: GQA_BWD_DV,
-        gqa_dq: GQA_BWD_DQ,
-        gqa_dk: GQA_BWD_DK,
-        silu_mul: SILU_MUL,
-        silu_da: SILU_BWD_DA,
-        silu_db: SILU_BWD_DB,
-        rmsnorm_rows: RMSNORM_ROWS,
-    }
-}
-
-/// Backward-only kernel ids [`gdn_chunk_bwd`]/[`gdn_chunk_fwd_train`]
-/// dispatch, beyond [`gdn_ids`] (shared with the forward path).
-fn gdn_bwd_ids() -> GdnBwdIds {
-    GdnBwdIds {
-        splice_add: SPLICE_ADD,
-        row_dot: ROW_DOT,
-        scale_add: SCALE_ADD,
-        reverse_cumsum_step: GDN_CHUNK_REVERSE_CUMSUM_STEP,
-        ut_bwd_dattn0: GDN_UT_BWD_DATTN0,
-        ut_bwd_dtmat: GDN_UT_BWD_DTMAT,
-        mask_strict_lower_bwd: GDN_MASK_STRICT_LOWER_BWD,
-        decay_mask_bwd: GDN_DECAY_MASK_BWD,
-        decay_scale_bwd: GDN_DECAY_SCALE_BWD,
-        decay_scale_bwd_last: GDN_DECAY_SCALE_BWD_LAST,
-        state_decay_bwd_dscale: GDN_STATE_DECAY_BWD_DSCALE,
-    }
-}
-
-fn gdn_ids() -> GdnIds {
-    GdnIds {
-        bmm: BMM,
-        bmm_acc: BMM_ACC,
-        cumsum_step: GDN_CHUNK_CUMSUM_STEP,
-        decay_mask: GDN_DECAY_MASK,
-        mask_strict_lower: GDN_MASK_STRICT_LOWER,
-        ut_step: GDN_UT_STEP,
-        add_identity: GDN_ADD_IDENTITY,
-        row_scale: SCALE_ROW,
-        row_scale_off: GDN_ROW_SCALE_OFF,
-        decay_scale: GDN_DECAY_SCALE,
-        state_decay: GDN_STATE_DECAY,
-        exp: EXP,
-        sub: SUB,
-        mul: MUL,
-        region_copy: REGION_COPY,
-        fast: Some(model::gdn::GdnFastIds { ut_fwd: GDN_UT_FWD, bmm_tiled: BMM_TILED, tensor_core: true }),
-    }
-}
-
-fn conv_kernels() -> ConvKernels {
-    ConvKernels { fwd: CONV1D, dx: CONV1D_DX, dw: CONV1D_DW }
-}
-
-/// [`model::gdn_mixer`]'s kernel ids - the mixer's own non-chunk kernels,
-/// bundling [`kernel_ids`]/[`conv_kernels`]/[`gdn_ids`]/[`gdn_bwd_ids`] as
-/// sub-fields (same convention as `model::block::GqaAttnIds`).
-fn gdn_mixer_ids() -> model::gdn_mixer::GdnMixerIds {
-    model::gdn_mixer::GdnMixerIds {
-        kernels: kernel_ids(),
-        conv: conv_kernels(),
-        chunk: gdn_ids(),
-        chunk_bwd: gdn_bwd_ids(),
-        nlc_nchw: NLC_NCHW,
-        nchw_nlc: NCHW_NLC,
-        silu: SILU,
-        silu_bwd: SILU_BWD,
-        concat_split: CONCAT_SPLIT,
-        concat2: CONCAT2,
-        l2norm_scale: L2NORM_SCALE,
-        l2norm_scale_dx: L2NORM_SCALE_DX,
-        sigmoid: SIGMOID,
-        sigmoid_bwd: SIGMOID_BWD,
-        gdn_decay_gate: GDN_DECAY_GATE,
-        gdn_decay_gate_bwd: GDN_DECAY_GATE_BWD,
-        kv_expand: KV_EXPAND,
-        kv_expand_bwd: KV_EXPAND_BWD,
-        gdn_layout_permute: GDN_LAYOUT_PERMUTE,
-        mul: MUL,
-        bias_grad: BIAS_GRAD,
-    }
-}
-
-/// [`model::gqa_mixer`]'s kernel ids.
-fn gqa_mixer_ids() -> model::gqa_mixer::GqaMixerIds {
-    model::gqa_mixer::GqaMixerIds {
-        kernels: kernel_ids(),
-        concat_split: CONCAT_SPLIT,
-        concat2: CONCAT2,
-        sigmoid: SIGMOID,
-        sigmoid_bwd: SIGMOID_BWD,
-        mul: MUL,
-        rope2d_partial: ROPE2D_PARTIAL,
-        kv_roundtrip: None,
-    }
-}
-
-/// [`model::gdn::gdn_causal_conv1d_step`]'s kernel id - the streaming
-/// causal-conv decode step, dispatched by
-/// [`model::gdn_mixer::gdn_mixer_decode_fwd`] in place of a whole-sequence
-/// `conv1d_fwd`.
-fn gdn_conv_ids() -> GdnConvIds {
-    GdnConvIds { causal_conv1d_step: CAUSAL_CONV1D_STEP }
-}
-
-/// [`model::gdn_mixer::gdn_mixer_decode_fwd`]'s decode-only kernel ids.
-fn gdn_mixer_decode_ids() -> model::gdn_mixer::GdnMixerDecodeIds {
-    model::gdn_mixer::GdnMixerDecodeIds { conv: gdn_conv_ids(), splice: SPLICE }
 }
 
 /// The physical KV blocks that back one sequence, in logical order, in a pool
@@ -1114,6 +932,8 @@ struct MtpActs {
 pub struct Qwen35 {
     pub gpu: Gpu,
     pub cfg: Qwen35Config,
+    /// The mixers' kernel ids, resolved by name once at construction.
+    ids: model::gdn_mixer::HybridMixerIds,
     ps: ParamStore,
     b: u32,
     /// Tokens per sequence the buffers are sized for: `t_user` rounded up to
@@ -2292,6 +2112,7 @@ impl Qwen35 {
         let dres_boundary_out = RefCell::new(gpu.storage(if train { n * d } else { 1 }));
 
         Qwen35 {
+            ids: model::gdn_mixer::HybridMixerIds::resolve(&gpu),
             gpu,
             cfg,
             ps,
@@ -2826,7 +2647,7 @@ impl Qwen35 {
             return;
         }
         g.submit(&[], &[g.step(ADD2, &[a, b, sum], &[n * d], n * d)]);
-        g.submit(&[], &[rmsnorm_fwd(g, &kernel_ids(), sum, w, out, d, n, self.cfg.rms_eps)]);
+        g.submit(&[], &[rmsnorm_fwd(g, &self.ids.kernels(), sum, w, out, d, n, self.cfg.rms_eps)]);
     }
 
     /// [`Self::rmsnorm_bwd_step`] followed by `total = res + dx`: one native launch (`rmsnorm_dx_add`) when the
@@ -2850,7 +2671,7 @@ impl Qwen35 {
     fn rmsnorm_bwd_step(&self, steps: &mut Vec<Step>, x: &DeviceBuffer, wname: &str, dy: &DeviceBuffer, dx: &DeviceBuffer, dim: u32, rows: u32) {
         let inv = self.gpu.storage(rows as u64);
         let gw = self.trained_grad(wname);
-        steps.extend(rmsnorm_bwd(&self.gpu, &kernel_ids(), x, self.w(wname), dy, dx, &inv, gw, dim, rows, self.cfg.rms_eps));
+        steps.extend(rmsnorm_bwd(&self.gpu, &self.ids.kernels(), x, self.w(wname), dy, dx, &inv, gw, dim, rows, self.cfg.rms_eps));
     }
 
     /// Tokens per sequence the current batch computes (see the `t_run` field).
@@ -3318,7 +3139,7 @@ impl Qwen35 {
                     _ => None,
                 };
                 let gated = fused.unwrap_or_else(|| {
-                    model::gdn_mixer::gdn_mixer_decode_fwd(g, &gdn_mixer_ids(), &gdn_mixer_decode_ids(), &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, streams)
+                    model::gdn_mixer::gdn_mixer_decode_fwd(g, &self.ids.gdn, &self.ids.gdn_decode, &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, streams)
                 });
                 (gated, None)
             }
@@ -3327,8 +3148,8 @@ impl Qwen35 {
                     Some(qkvz) => model::gdn_mixer::gdn_mixer_decode_pooled_qkvz(g, &shape, &weights, qkvz, &bproj, &aproj, &pool).expect("qkvz_in_place_offered said the streaming decode reads the fused product"),
                     None => model::gdn_mixer::gdn_mixer_decode_state_fwd(
                         g,
-                        &gdn_mixer_ids(),
-                        &gdn_mixer_decode_ids(),
+                        &self.ids.gdn,
+                        &self.ids.gdn_decode,
                         &shape,
                         &weights,
                         &mixed_qkv,
@@ -3362,7 +3183,7 @@ impl Qwen35 {
                 let lead = round.decode.as_ref().map_or(0, |d| d.rows);
                 // The output projection reads E4M3 rows on this device: the gated norm writes them beside its product.
                 let e4m3 = !self.packs_activations() && self.e4m3_readers.out_proj && self.ops.fp8_reads_e4m3(n, value_dim, d);
-                let batched = round.gdn.as_ref().and_then(|sr| model::gdn_segments::gdn_mixer_segments_fwd(g, &gdn_mixer_ids(), &shape, &weights, sr, &pools, &mixed_qkv, &bproj, &aproj, &z, n, lead, e4m3, bf16_gdn));
+                let batched = round.gdn.as_ref().and_then(|sr| model::gdn_segments::gdn_mixer_segments_fwd(g, &self.ids.gdn, &shape, &weights, sr, &pools, &mixed_qkv, &bproj, &aproj, &z, n, lead, e4m3, bf16_gdn));
                 // The decode rows' recurrent step and the per-segment path have an f32 form only: the rows they read are
                 // widened (the leading decode rows alone while the batched kernels took the round, every row if they declined).
                 let widen = |buf: &DeviceBuffer, width: u32, rows: u32| {
@@ -3403,7 +3224,7 @@ impl Qwen35 {
                                 model::gdn_verify::gdn_mixer_verify_pooled_fused(g, &dec_shape, &weights, &qkv_d, &b_d, &a_d, &z_d, &seq_pool, &layout, dec.rows, v.batch.snapshots(l))
                                     .expect("the verify kernel was offered at engine construction (Qwen35GgufInstance::speculation_supported)")
                             }
-                            None => model::gdn_mixer::gdn_mixer_decode_state_fwd(g, &gdn_mixer_ids(), &gdn_mixer_decode_ids(), &dec_shape, &weights, &qkv_d, &b_d, &a_d, &z_d, &model::gdn_mixer::GdnDecodeState::Pool(pool)),
+                            None => model::gdn_mixer::gdn_mixer_decode_state_fwd(g, &self.ids.gdn, &self.ids.gdn_decode, &dec_shape, &weights, &qkv_d, &b_d, &a_d, &z_d, &model::gdn_mixer::GdnDecodeState::Pool(pool)),
                         };
                         self.put_rows_copy(&gated_d, all, value_dim, 0, dec.rows);
                     }
@@ -3433,7 +3254,7 @@ impl Qwen35 {
                             )
                         };
                         let seg_shape = model::gdn_mixer::GdnMixerShape { gdn: GdnShape { t: rows, chunk, ..shape.gdn }, ..shape };
-                        let (gated_i, _) = model::gdn_mixer::gdn_mixer_stream_fwd(g, &gdn_mixer_ids(), &seg_shape, &weights, &qkv_i, &b_i, &a_i, &z_i, rows, false, Some(cont));
+                        let (gated_i, _) = model::gdn_mixer::gdn_mixer_stream_fwd(g, &self.ids.gdn, &seg_shape, &weights, &qkv_i, &b_i, &a_i, &z_i, rows, false, Some(cont));
                         match &all {
                             Some(all) => self.put_rows_copy(&gated_i, all, value_dim, seg.row0 + off, rows),
                             None => only = Some(gated_i),
@@ -3449,12 +3270,12 @@ impl Qwen35 {
             GdnCall::Whole => match self.gdn_segment_tokens.get().filter(|_| self.is_train) {
                 Some(seg) => {
                     let inp = model::gdn_segment::GdnMixerInputs { mixed_qkv: &mixed_qkv, bproj: &bproj, aproj: &aproj, z: &z };
-                    let (gated, bounds) = model::gdn_segment::gdn_mixer_seg_fwd(g, &gdn_mixer_ids(), &shape, &weights, &inp, seg);
+                    let (gated, bounds) = model::gdn_segment::gdn_mixer_seg_fwd(g, &self.ids.gdn, &shape, &weights, &inp, seg);
                     let saved = GdnSaved::Segmented { bounds, mixed_qkv: mixed_qkv.clone(), bproj: bproj.clone(), aproj: aproj.clone(), z: z.clone() };
                     (gated, Some(saved))
                 }
                 None => {
-                    let (gated, acts) = model::gdn_mixer::gdn_mixer_stream_fwd(g, &gdn_mixer_ids(), &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, n, self.is_train, None);
+                    let (gated, acts) = model::gdn_mixer::gdn_mixer_stream_fwd(g, &self.ids.gdn, &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, n, self.is_train, None);
                     (gated, acts.map(|a| GdnSaved::Full(Box::new(a))))
                 }
             },
@@ -3465,10 +3286,10 @@ impl Qwen35 {
                     let seg_shape = model::gdn_mixer::GdnMixerShape { gdn: GdnShape { t: rows, chunk, ..shape.gdn }, ..shape };
                     let cont = model::gdn_mixer::GdnStream { state: cont.state, hist: cont.hist };
                     match pieces.len() {
-                        1 => model::gdn_mixer::gdn_mixer_stream_fwd(g, &gdn_mixer_ids(), &seg_shape, &weights, &mixed_qkv, &bproj, &aproj, &z, rows, false, Some(cont)).0,
+                        1 => model::gdn_mixer::gdn_mixer_stream_fwd(g, &self.ids.gdn, &seg_shape, &weights, &mixed_qkv, &bproj, &aproj, &z, rows, false, Some(cont)).0,
                         _ => {
                             let (qkv_i, b_i, a_i, z_i) = (self.take_rows(&mixed_qkv, conv_dim, n, off, rows), self.take_rows(&bproj, nvh, n, off, rows), self.take_rows(&aproj, nvh, n, off, rows), self.take_rows(&z, value_dim, n, off, rows));
-                            model::gdn_mixer::gdn_mixer_stream_fwd(g, &gdn_mixer_ids(), &seg_shape, &weights, &qkv_i, &b_i, &a_i, &z_i, rows, false, Some(cont)).0
+                            model::gdn_mixer::gdn_mixer_stream_fwd(g, &self.ids.gdn, &seg_shape, &weights, &qkv_i, &b_i, &a_i, &z_i, rows, false, Some(cont)).0
                         }
                     }
                 };
@@ -3485,7 +3306,7 @@ impl Qwen35 {
                 (gated, None)
             }
             GdnCall::Chunk(cont) => {
-                let (gated, acts) = model::gdn_mixer::gdn_mixer_stream_fwd(g, &gdn_mixer_ids(), &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, n, self.is_train, Some(cont));
+                let (gated, acts) = model::gdn_mixer::gdn_mixer_stream_fwd(g, &self.ids.gdn, &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, n, self.is_train, Some(cont));
                 (gated, acts.map(|a| GdnSaved::Full(Box::new(a))))
             }
         };
@@ -3610,13 +3431,13 @@ impl Qwen35 {
         }
         let (ctx_gated, internals) = match cached {
             None => match c.swa_window {
-                Some(window) => model::gqa_mixer::gqa_mixer_fwd_windowed(g, &gqa_mixer_ids(), model::gqa_mixer::SlidingWindow { flash: model::flash_ext::FlashExtIds::resolve(g), window }, &shape, &weights, &q_full, &k, &v, n, self.is_train),
+                Some(window) => model::gqa_mixer::gqa_mixer_fwd_windowed(g, &self.ids.gqa, model::gqa_mixer::SlidingWindow { flash: model::flash_ext::FlashExtIds::resolve(g), window }, &shape, &weights, &q_full, &k, &v, n, self.is_train),
                 None => model::gqa_mixer::gqa_mixer_fwd_tc(g, &self.gqa_mixer_ids_train(), self.training_flash(), Some(self.ops.tensor_gemm()), &shape, &weights, &q_full, &k, &v, n, self.is_train),
             },
             Some(GqaCached::Ring(rc)) => (
                 model::gqa_mixer::gqa_mixer_ring_chunk_fwd(
                     g,
-                    &gqa_mixer_ids(),
+                    &self.ids.gqa,
                     &model::gqa_mixer::RingChunk {
                         layer: rc.layer,
                         row0: rc.row0,
@@ -3638,7 +3459,7 @@ impl Qwen35 {
             Some(GqaCached::Chunk(ch)) => (
                 model::gqa_mixer::gqa_mixer_chunk_kv_fwd_paged(
                     g,
-                    &gqa_mixer_ids(),
+                    &self.ids.gqa,
                     &self.kv_kernels(ch.layer),
                     DECODE_SOFTMAX_BATCHED,
                     &shape,
@@ -3660,7 +3481,7 @@ impl Qwen35 {
                 // per sequence. A row's arithmetic does not depend on its neighbours, so each row is what it was
                 // when every sequence ran the chain on its own rows.
                 let kv = self.kv_kernels(layer);
-                let ids = gqa_mixer_ids();
+                let ids = self.ids.gqa;
                 // `q_gate` is `None` when the gate was left in `q_full` for the gate pass to read in place.
                 let (q_normed, k_normed, q_gate) = match self.gqa_front_fused(&shape, &weights, &q_full, &k, n, epilogue) {
                     Some((q_normed, k_normed)) => (q_normed, k_normed, None),
@@ -3729,7 +3550,7 @@ impl Qwen35 {
                     })
                     .flatten()
                     .unwrap_or_else(|| {
-                        model::gqa_mixer::gqa_mixer_decode_batched_kv_attend_query(g, &gqa_mixer_ids(), &kv, DECODE_SOFTMAX_BATCHED, &shape, &weights, query, &k, &v, dc.layer, n, dc.paged)
+                        model::gqa_mixer::gqa_mixer_decode_batched_kv_attend_query(g, &self.ids.gqa, &kv, DECODE_SOFTMAX_BATCHED, &shape, &weights, query, &k, &v, dc.layer, n, dc.paged)
                     });
                 let (gated, act) = self.quant_epilogue(2, &ctx, Some(&q_gate), n, shape.qd());
                 o_proj_act = Some(act);
@@ -3738,7 +3559,7 @@ impl Qwen35 {
             Some(GqaCached::Decode(dc)) => (
                 model::gqa_mixer::gqa_mixer_decode_batched_kv_fwd(
                     g,
-                    &gqa_mixer_ids(),
+                    &self.ids.gqa,
                     &self.kv_kernels(dc.layer),
                     DECODE_SOFTMAX_BATCHED,
                     &shape,
@@ -3961,8 +3782,8 @@ impl Qwen35 {
         g.submit(
             &[],
             &[
-                rmsnorm_fwd(g, &kernel_ids(), &e, self.w("mtp.pre_fc_norm_embedding.weight"), &en, d, n, self.cfg.rms_eps),
-                rmsnorm_fwd(g, &kernel_ids(), res_last, self.w("mtp.pre_fc_norm_hidden.weight"), &hn, d, n, self.cfg.rms_eps),
+                rmsnorm_fwd(g, &self.ids.kernels(), &e, self.w("mtp.pre_fc_norm_embedding.weight"), &en, d, n, self.cfg.rms_eps),
+                rmsnorm_fwd(g, &self.ids.kernels(), res_last, self.w("mtp.pre_fc_norm_hidden.weight"), &hn, d, n, self.cfg.rms_eps),
             ],
         );
 
@@ -3979,21 +3800,21 @@ impl Qwen35 {
         g.submit(&[], &[g.step(ADD2, &[&ehp_e, &ehp_h, &ehp], &[n * d], n * d)]);
 
         let xn1 = g.storage((n * d) as u64);
-        g.submit(&[], &[rmsnorm_fwd(g, &kernel_ids(), &ehp, self.w("mtp.layers.0.ln1.weight"), &xn1, d, n, self.cfg.rms_eps)]);
+        g.submit(&[], &[rmsnorm_fwd(g, &self.ids.kernels(), &ehp, self.w("mtp.layers.0.ln1.weight"), &xn1, d, n, self.cfg.rms_eps)]);
         let (mixer_out, mixer_acts) = self.layer_gqa_fwd("mtp.layers.0.self_attn", &xn1, n, None);
 
         let xmid = g.storage((n * d) as u64);
         g.submit(&[], &[g.step(ADD2, &[&ehp, &mixer_out, &xmid], &[n * d], n * d)]);
 
         let xn2 = g.storage((n * d) as u64);
-        g.submit(&[], &[rmsnorm_fwd(g, &kernel_ids(), &xmid, self.w("mtp.layers.0.ln2.weight"), &xn2, d, n, self.cfg.rms_eps)]);
+        g.submit(&[], &[rmsnorm_fwd(g, &self.ids.kernels(), &xmid, self.w("mtp.layers.0.ln2.weight"), &xn2, d, n, self.cfg.rms_eps)]);
         let (mlp_out, mlp_acts) = self.mlp_fwd("mtp.layers.0.mlp", &xn2, n);
 
         let block_out = g.storage((n * d) as u64);
         g.submit(&[], &[g.step(ADD2, &[&xmid, &mlp_out, &block_out], &[n * d], n * d)]);
 
         let final_h = g.storage((n * d) as u64);
-        g.submit(&[], &[rmsnorm_fwd(g, &kernel_ids(), &block_out, self.w("mtp.norm.weight"), &final_h, d, n, self.cfg.rms_eps)]);
+        g.submit(&[], &[rmsnorm_fwd(g, &self.ids.kernels(), &block_out, self.w("mtp.norm.weight"), &final_h, d, n, self.cfg.rms_eps)]);
         g.submit(&[], &[g.step(MATMUL, &[&final_h, self.w(c.head_weight()), &self.mtp_logits], &[n, d, v], n * v)]);
         g.submit(&[], &[g.step(CE_VALUE, &[&self.mtp_logits, &self.mtp_target, &self.mtp_ce_buf], &[n, v, model::IGNORE], n)]);
 
@@ -4122,7 +3943,7 @@ impl Qwen35 {
 
     fn memory_ids(&self) -> model::anchor_memory::AnchorMemoryIds {
         model::anchor_memory::AnchorMemoryIds {
-            kernels: kernel_ids(),
+            kernels: self.ids.kernels(),
             silu: SILU,
             silu_mul: SILU_MUL,
             add2: ADD2,
@@ -4296,7 +4117,7 @@ impl Qwen35 {
         let n = self.b * self.run_len();
         let d = self.cfg.d_model;
         let xn1 = g.storage_uninit((n * d) as u64);
-        g.submit(&[], &[rmsnorm_fwd(g, &kernel_ids(), xres, self.w(&format!("blocks.{l}.ln1.weight")), &xn1, d, n, self.cfg.rms_eps)]);
+        g.submit(&[], &[rmsnorm_fwd(g, &self.ids.kernels(), xres, self.w(&format!("blocks.{l}.ln1.weight")), &xn1, d, n, self.cfg.rms_eps)]);
 
         let (mixer_out, mixer_acts) = match self.cfg.layer_types()[l] {
             LayerType::Linear => {
@@ -4429,7 +4250,7 @@ impl Qwen35 {
         // apply" convention used elsewhere).
         let xn_final = if self.shard.head {
             let xn_final = g.storage((n * d) as u64);
-            g.submit(&[], &[rmsnorm_fwd(g, &kernel_ids(), last, self.w("norm.weight"), &xn_final, d, n, self.cfg.rms_eps)]);
+            g.submit(&[], &[rmsnorm_fwd(g, &self.ids.kernels(), last, self.w("norm.weight"), &xn_final, d, n, self.cfg.rms_eps)]);
             if self.head_ce.is_none() {
                 self.head_matmul(&xn_final, &self.logits, n);
             }
@@ -4467,7 +4288,7 @@ impl Qwen35 {
             d_model: c.d_model,
             n,
         };
-        model::gdn_mixer::gdn_layer_bwd(&self.gpu, &gdn_mixer_ids(), &layer, &mut |s, proj, req| self.proj_bwd(s, proj.leaf(), &p(proj.weight()), req));
+        model::gdn_mixer::gdn_layer_bwd(&self.gpu, &self.ids.gdn, &layer, &mut |s, proj, req| self.proj_bwd(s, proj.leaf(), &p(proj.weight()), req));
     }
 
     /// Reverse of [`Self::layer_gqa_fwd`] ([`model::gqa_mixer::gqa_layer_bwd`]). `prefix` matches the forward call's
@@ -4486,7 +4307,7 @@ impl Qwen35 {
             d_model: c.d_model,
             n,
         };
-        model::gqa_mixer::gqa_layer_bwd(&self.gpu, &gqa_mixer_ids(), &layer, &mut |s, proj, req| self.proj_bwd(s, proj.leaf(), &p(proj.weight()), req));
+        model::gqa_mixer::gqa_layer_bwd(&self.gpu, &self.ids.gqa, &layer, &mut |s, proj, req| self.proj_bwd(s, proj.leaf(), &p(proj.weight()), req));
     }
 
     /// Reverse of [`Self::mlp_fwd`]. Returns `d_xn2` (the gradient into the
@@ -4582,7 +4403,7 @@ impl Qwen35 {
 
         let d_gate_pre = g.storage_uninit((n * ff) as u64);
         let d_up = g.storage_uninit((n * ff) as u64);
-        g.submit(&[], &swiglu_bwd(g, &kernel_ids(), &la.gate_pre, &la.up, &d_h, &d_gate_pre, &d_up, n * ff));
+        g.submit(&[], &swiglu_bwd(g, &self.ids.kernels(), &la.gate_pre, &la.up, &d_h, &d_gate_pre, &d_up, n * ff));
 
         let d_xn2 = g.storage_uninit((n * d) as u64);
         {
@@ -4875,7 +4696,7 @@ impl Qwen35 {
 
     /// The mixer's kernel ids for the training forward, with the KV round trip when one is set.
     fn gqa_mixer_ids_train(&self) -> model::gqa_mixer::GqaMixerIds {
-        let mut ids = gqa_mixer_ids();
+        let mut ids = self.ids.gqa;
         ids.kv_roundtrip = self.kv_roundtrip.get().map(|e| {
             let name = if e == model::kv_tier::KvElement::Int8 { "kv_roundtrip_i8" } else { "kv_roundtrip_fp8" };
             self.gpu.kernel_index(name).unwrap_or_else(|| panic!("qwen35: {name} is not registered on this Gpu"))

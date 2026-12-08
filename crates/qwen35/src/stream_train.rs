@@ -89,7 +89,7 @@ use data::qwen_tokenizer::QwenBpe;
 use data::tokenizer::Tokenizer;
 use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Gpu, Step};
-use model::block::{rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, swiglu_fwd, FlashGqaIds, KernelIds, ProjBwd};
+use model::block::{kernel_slot, rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, swiglu_fwd, FlashGqaIds, KernelIds, ProjBwd};
 use model::gdn::{gdn_chunk_size, GdnShape};
 use model::head_ce::{HeadCe, HeadCeConfig, HeadKernels};
 use model::gdn_mixer::{gdn_layer_bwd, gdn_mixer_fwd, GdnLayerActs, GdnLayerBwd, GdnMixerGrads, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnProj, GdnSaved};
@@ -100,7 +100,7 @@ use model::adapter::exec::{AdapterRuntime, BoundBase};
 use paramstore::ParamStore;
 
 use crate::config::Qwen35Config;
-use crate::stream::{gdn_mixer_ids, get, gqa_mixer_ids, idx, kernel_ids, OwnedGdnLayer, OwnedGqaLayer, OwnedStreamedLayer};
+use crate::stream::{get, OwnedGdnLayer, OwnedGqaLayer, OwnedStreamedLayer};
 
 /// Kernel indices this module dispatches, resolved once against a `Gpu`
 /// built from [`crate::model::pipelines`] - the same full façade kernel set
@@ -125,11 +125,11 @@ fn train_ids(g: &Gpu, ops: &Ops) -> TrainIds {
         _ => None,
     };
     TrainIds {
-        kernels: kernel_ids(g),
-        gdn_mixer: gdn_mixer_ids(g),
-        gqa_mixer: gqa_mixer_ids(g),
+        kernels: KernelIds::resolve(g),
+        gdn_mixer: GdnMixerIds::resolve(g),
+        gqa_mixer: GqaMixerIds::resolve(g),
         flash,
-        add2: idx(g, "add2"),
+        add2: kernel_slot(g, "add2"),
     }
 }
 
@@ -293,7 +293,7 @@ impl LoraStore {
             lora_init.iter().map(|(k, v)| (k.clone(), v.len(), model::adapter::device::role_of(k, &hp))).collect();
         let mut ps = ParamStore::new_with_roles(gpu, roles, &lora_init);
         model::adapter::device::apply_groups(&mut ps, &hp);
-        let opt = Optim::new(idx(gpu, "adamw"), idx(gpu, "gradnorm_sq"), idx(gpu, "grad_scale"), idx(gpu, "clip_coef"), idx(gpu, "grad_scale_buf"));
+        let opt = Optim::new(kernel_slot(gpu, "adamw"), kernel_slot(gpu, "gradnorm_sq"), kernel_slot(gpu, "grad_scale"), kernel_slot(gpu, "clip_coef"), kernel_slot(gpu, "grad_scale_buf"));
         let rt = AdapterRuntime::new(gpu, cfg.lora.as_ref().expect("asserted above"), rows, cfg.adapter_max_out());
         LoraStore { ps, opt, rt }
     }

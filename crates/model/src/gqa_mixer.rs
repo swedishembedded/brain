@@ -51,6 +51,24 @@ pub struct GqaMixerIds {
     pub kv_roundtrip: Option<usize>,
 }
 
+impl GqaMixerIds {
+    /// Every slot resolved by name in `g`'s pipeline list ([`crate::block::kernel_slot`]); no KV round trip (a
+    /// training build that wants one sets [`Self::kv_roundtrip`]).
+    pub fn resolve(g: &Gpu) -> GqaMixerIds {
+        let k = |name: &str| crate::block::kernel_slot(g, name);
+        GqaMixerIds {
+            kernels: KernelIds::resolve(g),
+            concat_split: k("concat_split"),
+            concat2: k("concat2"),
+            sigmoid: k("sigmoid"),
+            sigmoid_bwd: k("sigmoid_bwd"),
+            mul: k("mul"),
+            rope2d_partial: k("rope2d_partial"),
+            kv_roundtrip: None,
+        }
+    }
+}
+
 /// The mixer's shape.
 #[derive(Clone, Copy)]
 pub struct GqaMixerShape {

@@ -39,8 +39,8 @@ use std::path::PathBuf;
 
 use checkpoint::mmap::MmapSafetensors;
 use gpu_core::Gpu;
-use model::block::{rmsnorm_fwd, swiglu_fwd, KernelIds};
-use model::gdn::{GdnBwdIds, GdnIds, GdnShape};
+use model::block::{kernel_slot, rmsnorm_fwd, swiglu_fwd, KernelIds};
+use model::gdn::GdnShape;
 use model::gdn_mixer::{gdn_mixer_fwd, GdnMixerIds, GdnMixerShape, GdnMixerWeights};
 use model::gqa_mixer::{gqa_mixer_fwd, GqaMixerIds, GqaMixerShape, GqaMixerWeights};
 use qwen35::config::{LayerType, Qwen35Config};
@@ -116,101 +116,6 @@ const KERNELS: &[(&str, &str)] = &[
     ("add2", kernels::ADD2),
 ];
 
-fn idx(g: &Gpu, name: &str) -> usize {
-    g.kernel_index(name).unwrap_or_else(|| panic!("kernel '{name}' not registered"))
-}
-
-fn kernel_ids(g: &Gpu) -> KernelIds {
-    KernelIds {
-        rmsnorm: idx(g, "rmsnorm"),
-        rms_inv: idx(g, "rms_inv"),
-        rmsnorm_dx: idx(g, "rmsnorm_dx"),
-        rmsnorm_dx_rows: model::block::UNREGISTERED,
-        rmsnorm_dw: idx(g, "rmsnorm_dw"),
-        rope: idx(g, "rmsnorm"),
-        rope_bwd: idx(g, "rmsnorm"),
-        gqa_scores: idx(g, "gqa_scores"),
-        gqa_apply: idx(g, "gqa_apply"),
-        attn_softmax: idx(g, "attn_softmax"),
-        gqa_dscores: idx(g, "gqa_bwd_dscores"),
-        gqa_dv: idx(g, "gqa_bwd_dv"),
-        gqa_dq: idx(g, "gqa_bwd_dq"),
-        gqa_dk: idx(g, "gqa_bwd_dk"),
-        silu_mul: idx(g, "silu_mul"),
-        silu_da: idx(g, "silu_bwd_da"),
-        silu_db: idx(g, "silu_bwd_db"),
-        rmsnorm_rows: model::block::UNREGISTERED,
-    }
-}
-
-fn gdn_mixer_ids(g: &Gpu) -> GdnMixerIds {
-    GdnMixerIds {
-        kernels: kernel_ids(g),
-        conv: audio::conv::ConvKernels { fwd: idx(g, "conv1d"), dx: idx(g, "conv1d_dx"), dw: idx(g, "conv1d_dw") },
-        chunk: GdnIds {
-            bmm: idx(g, "bmm"),
-            bmm_acc: idx(g, "bmm_acc"),
-            cumsum_step: idx(g, "gdn_chunk_cumsum_step"),
-            decay_mask: idx(g, "gdn_decay_mask"),
-            mask_strict_lower: idx(g, "gdn_mask_strict_lower"),
-            ut_step: idx(g, "gdn_ut_step"),
-            add_identity: idx(g, "gdn_add_identity"),
-            row_scale: idx(g, "scale_row"),
-            row_scale_off: idx(g, "gdn_row_scale_off"),
-            decay_scale: idx(g, "gdn_decay_scale"),
-            state_decay: idx(g, "gdn_state_decay"),
-            exp: idx(g, "exp"),
-            sub: idx(g, "sub"),
-            mul: idx(g, "mul"),
-            region_copy: idx(g, "region_copy"),
-            fast: None,
-        },
-        chunk_bwd: GdnBwdIds {
-            splice_add: idx(g, "splice_add"),
-            row_dot: idx(g, "row_dot"),
-            scale_add: idx(g, "scale_add"),
-            reverse_cumsum_step: idx(g, "gdn_chunk_reverse_cumsum_step"),
-            ut_bwd_dattn0: idx(g, "gdn_ut_bwd_dattn0"),
-            ut_bwd_dtmat: idx(g, "gdn_ut_bwd_dtmat"),
-            mask_strict_lower_bwd: idx(g, "gdn_mask_strict_lower_bwd"),
-            decay_mask_bwd: idx(g, "gdn_decay_mask_bwd"),
-            decay_scale_bwd: idx(g, "gdn_decay_scale_bwd"),
-            decay_scale_bwd_last: idx(g, "gdn_decay_scale_bwd_last"),
-            state_decay_bwd_dscale: idx(g, "gdn_state_decay_bwd_dscale"),
-        },
-        nlc_nchw: idx(g, "nlc_nchw"),
-        nchw_nlc: idx(g, "nchw_nlc"),
-        silu: idx(g, "silu"),
-        silu_bwd: idx(g, "silu_bwd"),
-        concat_split: idx(g, "concat_split"),
-        concat2: idx(g, "concat2"),
-        l2norm_scale: idx(g, "l2norm_scale"),
-        l2norm_scale_dx: idx(g, "l2norm_scale_dx"),
-        sigmoid: idx(g, "sigmoid"),
-        sigmoid_bwd: idx(g, "sigmoid_bwd"),
-        gdn_decay_gate: idx(g, "gdn_decay_gate"),
-        gdn_decay_gate_bwd: idx(g, "gdn_decay_gate_bwd"),
-        kv_expand: idx(g, "kv_expand"),
-        kv_expand_bwd: idx(g, "kv_expand_bwd"),
-        gdn_layout_permute: idx(g, "gdn_layout_permute"),
-        mul: idx(g, "mul"),
-        bias_grad: idx(g, "bias_grad"),
-    }
-}
-
-fn gqa_mixer_ids(g: &Gpu) -> GqaMixerIds {
-    GqaMixerIds {
-        kernels: kernel_ids(g),
-        concat_split: idx(g, "concat_split"),
-        concat2: idx(g, "concat2"),
-        sigmoid: idx(g, "sigmoid"),
-        sigmoid_bwd: idx(g, "sigmoid_bwd"),
-        mul: idx(g, "mul"),
-        rope2d_partial: idx(g, "rope2d_partial"),
-        kv_roundtrip: None,
-    }
-}
-
 fn golden_dir(l: usize) -> PathBuf {
     std::path::PathBuf::from(brain_testutil::crate_path("")).join("../../testdata/golden/qwen35").join(format!("real_layer_{l}"))
 }
@@ -256,7 +161,7 @@ fn run_layer_parity(l: usize) {
     let x = g.storage_init("x_in", &x_in);
     let ln1w = wbuf(&p("ln1.weight"));
     let xn1 = g.storage((t * d) as u64);
-    g.submit(&[], &[rmsnorm_fwd(&g, &kernel_ids(&g), &x, &ln1w, &xn1, d, t, cfg.rms_eps)]);
+    g.submit(&[], &[rmsnorm_fwd(&g, &KernelIds::resolve(&g), &x, &ln1w, &xn1, d, t, cfg.rms_eps)]);
 
     let mixer_out = match ty {
         LayerType::Linear => {
@@ -277,10 +182,10 @@ fn run_layer_parity(l: usize) {
             g.submit(
                 &[],
                 &[
-                    g.step(idx(&g, "matmul"), &[&xn1, &qkvw, &mixed_qkv], &[t, d, conv_dim], t * conv_dim),
-                    g.step(idx(&g, "matmul"), &[&xn1, &bw, &bproj], &[t, d, nvh], t * nvh),
-                    g.step(idx(&g, "matmul"), &[&xn1, &aw, &aproj], &[t, d, nvh], t * nvh),
-                    g.step(idx(&g, "matmul"), &[&xn1, &zw, &z], &[t, d, value_dim], t * value_dim),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &qkvw, &mixed_qkv], &[t, d, conv_dim], t * conv_dim),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &bw, &bproj], &[t, d, nvh], t * nvh),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &aw, &aproj], &[t, d, nvh], t * nvh),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &zw, &z], &[t, d, value_dim], t * value_dim),
                 ],
             );
 
@@ -298,11 +203,11 @@ fn run_layer_parity(l: usize) {
                 norm_weight: &wbuf(&p("linear_attn.norm.weight")),
                 ones_khd: &ones_khd,
             };
-            let (gated, _acts) = gdn_mixer_fwd(&g, &gdn_mixer_ids(&g), &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, t, false);
+            let (gated, _acts) = gdn_mixer_fwd(&g, &GdnMixerIds::resolve(&g), &shape, &weights, &mixed_qkv, &bproj, &aproj, &z, t, false);
 
             let out = g.storage((t * d) as u64);
             let outw = wbuf(&p("linear_attn.out_proj.weight"));
-            g.submit(&[], &[g.step(idx(&g, "matmul"), &[&gated, &outw, &out], &[t, value_dim, d], t * d)]);
+            g.submit(&[], &[g.step(kernel_slot(&g, "matmul"), &[&gated, &outw, &out], &[t, value_dim, d], t * d)]);
             out
         }
         LayerType::Full => {
@@ -318,9 +223,9 @@ fn run_layer_parity(l: usize) {
             g.submit(
                 &[],
                 &[
-                    g.step(idx(&g, "matmul"), &[&xn1, &qw, &q_full], &[t, d, qpd], t * qpd),
-                    g.step(idx(&g, "matmul"), &[&xn1, &kw, &k], &[t, d, kvd], t * kvd),
-                    g.step(idx(&g, "matmul"), &[&xn1, &vw, &v], &[t, d, kvd], t * kvd),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &qw, &q_full], &[t, d, qpd], t * qpd),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &kw, &k], &[t, d, kvd], t * kvd),
+                    g.step(kernel_slot(&g, "matmul"), &[&xn1, &vw, &v], &[t, d, kvd], t * kvd),
                 ],
             );
 
@@ -335,21 +240,21 @@ fn run_layer_parity(l: usize) {
                 cos: &cos,
                 sin: &sin,
             };
-            let (ctx_gated, _acts) = gqa_mixer_fwd(&g, &gqa_mixer_ids(&g), &shape, &weights, &q_full, &k, &v, t, false);
+            let (ctx_gated, _acts) = gqa_mixer_fwd(&g, &GqaMixerIds::resolve(&g), &shape, &weights, &q_full, &k, &v, t, false);
 
             let out = g.storage((t * d) as u64);
             let ow = wbuf(&p("self_attn.o_proj.weight"));
-            g.submit(&[], &[g.step(idx(&g, "matmul"), &[&ctx_gated, &ow, &out], &[t, shape.qd(), d], t * d)]);
+            g.submit(&[], &[g.step(kernel_slot(&g, "matmul"), &[&ctx_gated, &ow, &out], &[t, shape.qd(), d], t * d)]);
             out
         }
     };
 
     let h1 = g.storage((t * d) as u64);
-    g.submit(&[], &[g.step(idx(&g, "add2"), &[&x, &mixer_out, &h1], &[t * d], t * d)]);
+    g.submit(&[], &[g.step(kernel_slot(&g, "add2"), &[&x, &mixer_out, &h1], &[t * d], t * d)]);
 
     let ln2w = wbuf(&p("ln2.weight"));
     let xn2 = g.storage((t * d) as u64);
-    g.submit(&[], &[rmsnorm_fwd(&g, &kernel_ids(&g), &h1, &ln2w, &xn2, d, t, cfg.rms_eps)]);
+    g.submit(&[], &[rmsnorm_fwd(&g, &KernelIds::resolve(&g), &h1, &ln2w, &xn2, d, t, cfg.rms_eps)]);
 
     let ff = cfg.intermediate_size;
     let gatew = wbuf(&p("mlp.gate.weight"));
@@ -360,17 +265,17 @@ fn run_layer_parity(l: usize) {
     g.submit(
         &[],
         &[
-            g.step(idx(&g, "matmul"), &[&xn2, &gatew, &gate_pre], &[t, d, ff], t * ff),
-            g.step(idx(&g, "matmul"), &[&xn2, &upw, &up], &[t, d, ff], t * ff),
+            g.step(kernel_slot(&g, "matmul"), &[&xn2, &gatew, &gate_pre], &[t, d, ff], t * ff),
+            g.step(kernel_slot(&g, "matmul"), &[&xn2, &upw, &up], &[t, d, ff], t * ff),
         ],
     );
     let h_act = g.storage((t * ff) as u64);
-    g.submit(&[], &[swiglu_fwd(&g, &kernel_ids(&g), &gate_pre, &up, &h_act, t * ff)]);
+    g.submit(&[], &[swiglu_fwd(&g, &KernelIds::resolve(&g), &gate_pre, &up, &h_act, t * ff)]);
     let down = g.storage((t * d) as u64);
-    g.submit(&[], &[g.step(idx(&g, "matmul"), &[&h_act, &downw, &down], &[t, ff, d], t * d)]);
+    g.submit(&[], &[g.step(kernel_slot(&g, "matmul"), &[&h_act, &downw, &down], &[t, ff, d], t * d)]);
 
     let out = g.storage((t * d) as u64);
-    g.submit(&[], &[g.step(idx(&g, "add2"), &[&h1, &down, &out], &[t * d], t * d)]);
+    g.submit(&[], &[g.step(kernel_slot(&g, "add2"), &[&h1, &down, &out], &[t * d], t * d)]);
 
     let got = g.read(&out, (t * d) as usize);
     let (cos, max_abs) = brain_testutil::parity::compare(&got, &want_out);

@@ -197,6 +197,35 @@ pub struct GdnIds {
     pub fast: Option<GdnFastIds>,
 }
 
+impl GdnIds {
+    /// Every slot resolved by name in `g`'s pipeline list ([`crate::block::kernel_slot`]); the fast prefill pair
+    /// when the list carries both kernels ([`use_fast_kernels`] still decides whether the device takes them).
+    pub fn resolve(g: &Gpu) -> GdnIds {
+        let k = |name: &str| crate::block::kernel_slot(g, name);
+        GdnIds {
+            bmm: k("bmm"),
+            bmm_acc: k("bmm_acc"),
+            cumsum_step: k("gdn_chunk_cumsum_step"),
+            decay_mask: k("gdn_decay_mask"),
+            mask_strict_lower: k("gdn_mask_strict_lower"),
+            ut_step: k("gdn_ut_step"),
+            add_identity: k("gdn_add_identity"),
+            row_scale: k("scale_row"),
+            row_scale_off: k("gdn_row_scale_off"),
+            decay_scale: k("gdn_decay_scale"),
+            state_decay: k("gdn_state_decay"),
+            exp: k("exp"),
+            sub: k("sub"),
+            mul: k("mul"),
+            region_copy: k("region_copy"),
+            fast: match (g.kernel_index("gdn_ut_fwd"), g.kernel_index("bmm_tiled")) {
+                (Some(ut_fwd), Some(bmm_tiled)) => Some(GdnFastIds { ut_fwd, bmm_tiled, tensor_core: true }),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// Kernels that replace a run of dispatches in [`gdn_chunk_fwd`] with fewer,
 /// bigger ones while computing the same numbers. Registered by a caller that
 /// has a device to run them on; see [`use_fast_kernels`].
@@ -1271,6 +1300,26 @@ pub struct GdnBwdIds {
     pub decay_scale_bwd_last: usize,
     /// `gdn_state_decay_bwd_dscale.wgsl`.
     pub state_decay_bwd_dscale: usize,
+}
+
+impl GdnBwdIds {
+    /// Every slot resolved by name in `g`'s pipeline list ([`crate::block::kernel_slot`]).
+    pub fn resolve(g: &Gpu) -> GdnBwdIds {
+        let k = |name: &str| crate::block::kernel_slot(g, name);
+        GdnBwdIds {
+            splice_add: k("splice_add"),
+            row_dot: k("row_dot"),
+            scale_add: k("scale_add"),
+            reverse_cumsum_step: k("gdn_chunk_reverse_cumsum_step"),
+            ut_bwd_dattn0: k("gdn_ut_bwd_dattn0"),
+            ut_bwd_dtmat: k("gdn_ut_bwd_dtmat"),
+            mask_strict_lower_bwd: k("gdn_mask_strict_lower_bwd"),
+            decay_mask_bwd: k("gdn_decay_mask_bwd"),
+            decay_scale_bwd: k("gdn_decay_scale_bwd"),
+            decay_scale_bwd_last: k("gdn_decay_scale_bwd_last"),
+            state_decay_bwd_dscale: k("gdn_state_decay_bwd_dscale"),
+        }
+    }
 }
 
 /// The training-mode sibling of [`gdn_chunk_fwd`]: byte-identical forward

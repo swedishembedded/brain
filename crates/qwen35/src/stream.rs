@@ -89,8 +89,8 @@ use data::rng::Rng;
 use data::tokenizer::Tokenizer;
 use gpu_core::select::Dtype;
 use gpu_core::{reclaiming, DeviceBuffer, Gpu};
-use model::block::{rmsnorm_fwd, swiglu_fwd, KernelIds};
-use model::gdn::{GdnBwdIds, GdnIds, GdnShape};
+use model::block::{kernel_slot, rmsnorm_fwd, swiglu_fwd, KernelIds};
+use model::gdn::GdnShape;
 use model::gdn_mixer::{gdn_mixer_fwd, GdnMixerIds, GdnMixerShape, GdnMixerWeights};
 use model::gqa_mixer::{gqa_mixer_fwd, GqaMixerIds, GqaMixerShape, GqaMixerWeights};
 use model::ops::{Act, Ops, Weight};
@@ -240,112 +240,6 @@ struct StreamIds {
     add2: usize,
 }
 
-pub(crate) fn idx(g: &Gpu, name: &str) -> usize {
-    g.kernel_index(name).unwrap_or_else(|| panic!("stream: kernel '{name}' not registered"))
-}
-
-pub(crate) fn kernel_ids(g: &Gpu) -> KernelIds {
-    KernelIds {
-        rmsnorm: idx(g, "rmsnorm"),
-        rms_inv: idx(g, "rms_inv"),
-        rmsnorm_dx: idx(g, "rmsnorm_dx"),
-        // The coalesced workgroup-per-row twins, as the resident model registers them: a streamed pass over a
-        // `[tokens, 5120]` residual otherwise runs one thread per row (`model::block::rms_variant` still checks the
-        // device can take a workgroup reduction).
-        rmsnorm_dx_rows: g.kernel_index("rmsnorm_dx_rows").unwrap_or(model::block::UNREGISTERED),
-        rmsnorm_dw: idx(g, "rmsnorm_dw"),
-        // M-RoPE (`rope2d`) is what rotates here, never `block::rope_fwd` -
-        // so UNREGISTERED, not a stand-in `rmsnorm` index (see
-        // `model::block::UNREGISTERED`).
-        rope: model::block::UNREGISTERED,
-        rope_bwd: model::block::UNREGISTERED,
-        gqa_scores: idx(g, "gqa_scores"),
-        gqa_apply: idx(g, "gqa_apply"),
-        attn_softmax: idx(g, "attn_softmax"),
-        gqa_dscores: idx(g, "gqa_bwd_dscores"),
-        gqa_dv: idx(g, "gqa_bwd_dv"),
-        gqa_dq: idx(g, "gqa_bwd_dq"),
-        gqa_dk: idx(g, "gqa_bwd_dk"),
-        silu_mul: idx(g, "silu_mul"),
-        silu_da: idx(g, "silu_bwd_da"),
-        silu_db: idx(g, "silu_bwd_db"),
-        rmsnorm_rows: g.kernel_index("rmsnorm_rows").unwrap_or(model::block::UNREGISTERED),
-    }
-}
-
-pub(crate) fn gdn_mixer_ids(g: &Gpu) -> GdnMixerIds {
-    GdnMixerIds {
-        kernels: kernel_ids(g),
-        conv: audio::conv::ConvKernels { fwd: idx(g, "conv1d"), dx: idx(g, "conv1d_dx"), dw: idx(g, "conv1d_dw") },
-        chunk: GdnIds {
-            bmm: idx(g, "bmm"),
-            bmm_acc: idx(g, "bmm_acc"),
-            cumsum_step: idx(g, "gdn_chunk_cumsum_step"),
-            decay_mask: idx(g, "gdn_decay_mask"),
-            mask_strict_lower: idx(g, "gdn_mask_strict_lower"),
-            ut_step: idx(g, "gdn_ut_step"),
-            add_identity: idx(g, "gdn_add_identity"),
-            row_scale: idx(g, "scale_row"),
-            row_scale_off: idx(g, "gdn_row_scale_off"),
-            decay_scale: idx(g, "gdn_decay_scale"),
-            state_decay: idx(g, "gdn_state_decay"),
-            exp: idx(g, "exp"),
-            sub: idx(g, "sub"),
-            mul: idx(g, "mul"),
-            region_copy: idx(g, "region_copy"),
-            // The same fast prefill kernels the resident model registers, when this device's pipeline set carries
-            // them (`model::gdn::use_fast_kernels` still decides whether the device takes them).
-            fast: match (g.kernel_index("gdn_ut_fwd"), g.kernel_index("bmm_tiled")) {
-                (Some(ut_fwd), Some(bmm_tiled)) => Some(model::gdn::GdnFastIds { ut_fwd, bmm_tiled, tensor_core: true }),
-                _ => None,
-            },
-        },
-        chunk_bwd: GdnBwdIds {
-            splice_add: idx(g, "splice_add"),
-            row_dot: idx(g, "row_dot"),
-            scale_add: idx(g, "scale_add"),
-            reverse_cumsum_step: idx(g, "gdn_chunk_reverse_cumsum_step"),
-            ut_bwd_dattn0: idx(g, "gdn_ut_bwd_dattn0"),
-            ut_bwd_dtmat: idx(g, "gdn_ut_bwd_dtmat"),
-            mask_strict_lower_bwd: idx(g, "gdn_mask_strict_lower_bwd"),
-            decay_mask_bwd: idx(g, "gdn_decay_mask_bwd"),
-            decay_scale_bwd: idx(g, "gdn_decay_scale_bwd"),
-            decay_scale_bwd_last: idx(g, "gdn_decay_scale_bwd_last"),
-            state_decay_bwd_dscale: idx(g, "gdn_state_decay_bwd_dscale"),
-        },
-        nlc_nchw: idx(g, "nlc_nchw"),
-        nchw_nlc: idx(g, "nchw_nlc"),
-        silu: idx(g, "silu"),
-        silu_bwd: idx(g, "silu_bwd"),
-        concat_split: idx(g, "concat_split"),
-        concat2: idx(g, "concat2"),
-        l2norm_scale: idx(g, "l2norm_scale"),
-        l2norm_scale_dx: idx(g, "l2norm_scale_dx"),
-        sigmoid: idx(g, "sigmoid"),
-        sigmoid_bwd: idx(g, "sigmoid_bwd"),
-        gdn_decay_gate: idx(g, "gdn_decay_gate"),
-        gdn_decay_gate_bwd: idx(g, "gdn_decay_gate_bwd"),
-        kv_expand: idx(g, "kv_expand"),
-        kv_expand_bwd: idx(g, "kv_expand_bwd"),
-        gdn_layout_permute: idx(g, "gdn_layout_permute"),
-        mul: idx(g, "mul"),
-        bias_grad: idx(g, "bias_grad"),
-    }
-}
-
-pub(crate) fn gqa_mixer_ids(g: &Gpu) -> GqaMixerIds {
-    GqaMixerIds {
-        kernels: kernel_ids(g),
-        concat_split: idx(g, "concat_split"),
-        concat2: idx(g, "concat2"),
-        sigmoid: idx(g, "sigmoid"),
-        sigmoid_bwd: idx(g, "sigmoid_bwd"),
-        mul: idx(g, "mul"),
-        rope2d_partial: idx(g, "rope2d_partial"),
-        kv_roundtrip: None,
-    }
-}
-
 /// Everything a streaming forward pass needs that is NOT per-layer: the
 /// device handle, the int8 façade, resolved kernel indices, and the two
 /// small model-wide buffers every layer of either type reads
@@ -369,7 +263,7 @@ impl StreamState {
     /// single-sequence M-RoPE table construction.
     pub fn new(gpu: Gpu, cfg: &Qwen35Config, n: u32) -> StreamState {
         let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("stream: Ops::new: {e}"));
-        let ids = StreamIds { kernels: kernel_ids(&gpu), gdn_mixer: gdn_mixer_ids(&gpu), gqa_mixer: gqa_mixer_ids(&gpu), add2: idx(&gpu, "add2") };
+        let ids = StreamIds { kernels: KernelIds::resolve(&gpu), gdn_mixer: GdnMixerIds::resolve(&gpu), gqa_mixer: GqaMixerIds::resolve(&gpu), add2: kernel_slot(&gpu, "add2") };
         let ones_khd = gpu.storage_init("stream.ones_khd", &vec![1.0f32; cfg.linear_key_head_dim as usize]);
         let positions: Vec<[u32; 3]> = (0..n).map(|ti| [ti, ti, ti]).collect();
         let (cos, sin) = qwen3vl::mrope::mrope_tables(&positions, cfg.mrope_section, cfg.rotary_dim(), cfg.rope_theta);
