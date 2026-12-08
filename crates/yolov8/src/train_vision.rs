@@ -101,14 +101,6 @@ pub fn score(model: &Yolo, ds: &Dataset, indices: &[usize], conf: f32, nms_iou: 
 /// One training item: the letterboxed CHW image and its `[class, cx, cy, w, h]` boxes.
 type SceneItem = (Vec<f32>, Vec<[f32; 5]>);
 
-fn lr_at(step: u32, opts: &TrainOptions) -> f32 {
-    if step < opts.warmup {
-        return opts.lr * (step + 1) as f32 / opts.warmup.max(1) as f32;
-    }
-    let p = (step - opts.warmup) as f32 / (opts.steps - opts.warmup).max(1) as f32;
-    opts.lr * (0.02 + 0.98 * 0.5 * (1.0 + (std::f32::consts::PI * p).cos()))
-}
-
 /// Train on the `vision.dataset/v1` directory `data_dir` (see the module doc).
 pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOptions, on_step: &mut dyn FnMut(u32, u32, f32) -> bool) -> Result<TrainReport, String> {
     let ds = Arc::new(Dataset::open(data_dir)?);
@@ -168,6 +160,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
         model.set_eval(false);
         Ok(())
     };
+    let schedule = opts.lr_schedule();
     for step in 0..opts.steps {
         let items = stream.batch(opts.batch as usize)?;
         let mut gts = Vec::new();
@@ -180,7 +173,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
         model.zero_grads();
         let loss = model.forward();
         model.backward();
-        model.adamw_step(step + 1, lr_at(step, opts), opts.wd, Default::default(), Some(10.0), 1.0);
+        model.adamw_step(step + 1, schedule.at(step), opts.wd, Default::default(), Some(10.0), 1.0);
         model.poll_wait();
         if !loss.is_finite() {
             return Err(format!("step {}: the detection loss is {loss}", step + 1));

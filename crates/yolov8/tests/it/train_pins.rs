@@ -54,6 +54,6 @@ fn a_short_vision_run_stays_pinned() {
 }
 
 const RUN: Pins = Pins {
-    bits: 0x63e0231f9fdf68af,
-    tensors: &[("losses", 5.627679202530604e2, 3.202226257324219e1), ("weights", 8.884530035459014e1, 7.512516887631546e1)],
+    bits: 0x9eb2a8e906c5e5ce,
+    tensors: &[("losses", 5.627679320344407e2, 3.202226257324219e1), ("weights", 8.884530025239505e1, 7.512517079674171e1)],
 };

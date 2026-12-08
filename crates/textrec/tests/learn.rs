@@ -115,8 +115,8 @@ fn a_short_run_stays_pinned() {
 }
 
 const RUN: Pins = Pins {
-    bits: 0xbed8fc3fb460488c,
-    tensors: &[("losses", 5.707310225883578e1, 1.1878316879272461e1), ("weights", 1.0255717490887825e2, 1.5724728279629744e1)],
+    bits: 0xccf0db98d287d840,
+    tensors: &[("losses", 5.707310225883578e1, 1.1878316879272461e1), ("weights", 1.0255717490901789e2, 1.5724728176387543e1)],
 };
 
 brain_testutil::card_tests!(every_architecture_overfits_a_few_lines_and_keeps_its_best_checkpoint, a_short_run_stays_pinned);

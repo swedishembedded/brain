@@ -91,6 +91,14 @@ pub struct TrainOptions {
     pub eval_every: u32,
 }
 
+impl TrainOptions {
+    /// A vision-dataset run's rate at every step: linear warm-up to `lr` over `warmup` steps, then cosine decay to
+    /// a fiftieth of it. The synthetic-preset run trains at the constant `lr`.
+    pub fn lr_schedule(&self) -> model::LrSchedule {
+        model::LrSchedule { peak: self.lr, floor: 0.02 * self.lr, warmup: self.warmup, hold: 0, decay_iters: self.steps }
+    }
+}
+
 impl Default for TrainOptions {
     fn default() -> TrainOptions {
         TrainOptions {

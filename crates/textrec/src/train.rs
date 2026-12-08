@@ -48,6 +48,13 @@ pub struct TrainOptions {
     pub activations: Option<model::saved::SavedPolicy>,
 }
 
+impl TrainOptions {
+    /// The rate of every step: linear warm-up to `lr` over `warmup` steps, then cosine decay to a twentieth of it.
+    pub fn lr_schedule(&self) -> model::LrSchedule {
+        model::LrSchedule { peak: self.lr, floor: 0.05 * self.lr, warmup: self.warmup, hold: 0, decay_iters: self.steps }
+    }
+}
+
 impl Default for TrainOptions {
     fn default() -> TrainOptions {
         TrainOptions {
@@ -108,14 +115,6 @@ pub struct TrainReport {
 /// The `(sample, object)` pairs of `split` that carry text.
 pub fn text_lines(ds: &Dataset, split: Split) -> Vec<(usize, usize)> {
     ds.split(split).into_iter().flat_map(|i| ds.samples[i].objects.iter().enumerate().filter(|(_, o)| o.text.is_some()).map(move |(j, _)| (i, j))).collect()
-}
-
-fn lr_at(step: u32, opts: &TrainOptions) -> f32 {
-    if step < opts.warmup {
-        return opts.lr * (step + 1) as f32 / opts.warmup as f32;
-    }
-    let p = (step - opts.warmup) as f32 / (opts.steps - opts.warmup).max(1) as f32;
-    opts.lr * (0.05 + 0.95 * 0.5 * (1.0 + (std::f32::consts::PI * p).cos()))
 }
 
 /// Levenshtein distance between two character sequences.
@@ -299,6 +298,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
         report.evaluations.push((step, sc));
         Ok(())
     };
+    let schedule = opts.lr_schedule();
     for step in 0..opts.steps {
         let batch = stream.batch(opts.batch as usize)?;
         let mut chw = Vec::with_capacity(batch.len() * (3 * w * h) as usize);
@@ -308,7 +308,7 @@ pub fn run(data_dir: &Path, pretrained: Option<&str>, save: &str, opts: &TrainOp
             labels.push(label);
         }
         model.set_images(&chw)?;
-        let losses = model.train_step(&ctx, &labels, step + 1, lr_at(step, opts), opts.wd)?;
+        let losses = model.train_step(&ctx, &labels, step + 1, schedule.at(step), opts.wd)?;
         let valid: Vec<f32> = losses.into_iter().filter(|&l| l >= 0.0).collect();
         let loss = valid.iter().sum::<f32>() / valid.len().max(1) as f32;
         if report.first_loss.is_nan() {
