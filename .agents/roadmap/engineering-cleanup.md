@@ -19,7 +19,16 @@ binaries take `-- --device gpuN --backend cuda`, and the env-read allowlist
 went from 725 reads to about 455. The Qwen3.5 Gated DeltaNet and GQA layer
 backward is one implementation (`model::gdn_mixer::gdn_layer_bwd`,
 `model::gqa_mixer::gqa_layer_bwd`) for the dense, MoE and layer-streamed
-trainers, pinned by each crate's `tests/it/mixer_pins.rs`.
+trainers, pinned by each crate's `tests/it/mixer_pins.rs`. The family's
+shared pieces have one owner each: mixer kernel ids resolved by name at
+construction (`HybridMixerIds`), projection names, shapes and mixer
+parameters (`GdnProj`, `GqaProj`, `GdnWidths`, `GqaWidths`), the layer
+schedule, the fresh and adapter-only inits, the mean mixer cost
+(`model::gdn_mixer`), the GGUF GDN geometry (`gguf::GdnGeometry`), source
+coverage (`PackedSource::check_covers`) and sampling (`qwen3vl::sample`),
+pinned by `tests/it/family_pins.rs`. jscpd (100 tokens, size limits lifted)
+between the two crates: 1129 duplicated lines in 60 clones before, 907 in
+51 after.
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
@@ -60,12 +69,14 @@ each component from the store.
   verify rows and `storage_uninit` outputs, so its `layer_gdn_fwd_pre` and
   `layer_gqa_fwd_pre` are a smaller second wiring of the same layer; adopting
   the dense forms in MoE (a measured behaviour change) is what lets one forward
-  serve both. The kernel-id builders (`gdn_ids`, `gdn_bwd_ids`,
-  `gdn_mixer_ids`, `gqa_mixer_ids`, ...) are the same bodies over each crate's
-  own `const` indices; one builder needs the ids resolved by name once per
-  model. jscpd also reports `caps.rs`, `shard.rs`, `sample.rs`, `lora_sites.rs`,
-  `init.rs`, `vl.rs` and the GGUF/HF import helpers. Safety net: the mixer pins
-  and both crates' parity suites.
+  serve both. What jscpd still reports is wiring over each crate's own types:
+  `caps.rs` (generate actions), `serve.rs`, `vl.rs`, the `Model` trait impls,
+  the step-by-step generate loop and `edit_seams.rs` call the crate's own
+  `Qwen35`; the config dimension methods and the HF `config.json` key tables
+  sit on two `Qwen35Config` structs; the rest is `Shardable` delegation and
+  test fixtures. Sharing those needs one decoder trait or one config core over
+  both crates. Safety net: the mixer and family pins and both crates' parity
+  suites.
 - Not now, by decision: the `Objective` trait (sound); splitting `ChatScanner`
   (`crates/data/src/qwen_chat.rs`) before a non-Qwen chat format arrives;
   moving `QwenServeConfig` out of `catalog`.
