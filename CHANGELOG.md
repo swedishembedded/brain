@@ -21,6 +21,9 @@ major version; a new capability bumps the minor version, a fix the patch version
 ### Fixed
 
 - Qwen3.5-MoE sampling keeps exactly `top_k` tokens when logits tie at the cut and treats a NaN logit as least likely, as Qwen3.5 already did; it no longer panics on a NaN logit.
+- Folding a device LoRA adapter file into its base applies the file's saved full tensors too; before, `fold_adapter_into` dropped them and folded only the low-rank pairs. DoRA, IA3 and LoKr adapter files now fold through the same call instead of being refused.
+- Saving an adapter from a model built without one is an error naming the cause instead of a panic.
+- A FLUX.2 adapter file whose A and B factors are swapped is refused on load (shapes are checked, not only lengths), and a Wan adapter file is checked for its family tag like every other pair file.
 
 ## [8.0.0] - 2026-12-05
 
