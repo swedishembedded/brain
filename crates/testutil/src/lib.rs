@@ -29,6 +29,7 @@ pub mod harness;
 pub mod hfquant;
 pub mod load_peak;
 pub mod parity;
+pub mod pinned;
 mod inputs;
 mod process;
 pub mod rounding;

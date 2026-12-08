@@ -85,6 +85,7 @@ mod lora_roundtrip;
 mod lora_seq_len;
 mod lora_serve_fold;
 mod mixed_precision;
+mod mixer_pins;
 mod model_i8_smoke;
 mod model_q4_smoke;
 mod model_smoke;

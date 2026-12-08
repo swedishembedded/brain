@@ -21,6 +21,7 @@ mod layer_streamed;
 mod lora_flash;
 mod lora_freezes_base;
 mod lora_real_weight_smoke;
+mod mixer_pins;
 mod model_i8_smoke;
 mod model_smoke;
 mod optimizer_state;
