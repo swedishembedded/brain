@@ -278,6 +278,23 @@ impl Jit {
         })
     }
 
+    /// Whether [`Self::new`] would give kernel `src` JIT code, decided from its structure alone - a parse, no code
+    /// generation: `false` for a work-group kernel whose barrier structure this backend's execution model cannot
+    /// express (the kernels [`Self::is_compiled`] reports `false` for), `true` for every other kernel, and an error
+    /// for source that does not parse. Lets a caller route a kernel before (or without) compiling it.
+    pub fn supports(src: &str) -> Result<bool, String> {
+        let nmod = naga::front::wgsl::parse_str(src).map_err(|e| format!("WGSL parse: {e:?}"))?;
+        let entry = nmod.entry_points.iter().find(|e| e.name == "main").ok_or("no `main` entry point")?;
+        if !is_workgroup_kernel(&nmod, &entry.function) {
+            return Ok(true);
+        }
+        match split_at_barrier(&entry.function.body) {
+            Ok(_) => Ok(true),
+            Err(CompileError::UnsupportedWorkgroupStructure(_)) => Ok(false),
+            Err(e @ CompileError::Failed(_)) => Err(e.to_string()),
+        }
+    }
+
     /// Index of `name`, or `None` if no such kernel was compiled.
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|n| n == name)

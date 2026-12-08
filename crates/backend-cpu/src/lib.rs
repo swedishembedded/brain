@@ -124,10 +124,13 @@ impl CpuBuffer {
 /// dispatches - the contract the GPU backends keep too.
 ///
 /// One `wgsl_cpu::Jit` per kernel, built by the first caller that needs it (its `OnceLock`: concurrent first uses
-/// compile it once). A kernel's index in its own `Jit` is 0.
+/// compile it once). A kernel's index in its own `Jit` is 0. A kernel that does not compile keeps its error, which
+/// every later use reports again.
 struct LazyJit {
     kernels: Vec<(String, String)>,
-    jits: Vec<std::sync::OnceLock<Jit>>,
+    jits: Vec<std::sync::OnceLock<Result<Jit, String>>>,
+    /// Compiles performed, each kernel's at most once.
+    compiles: AtomicU64,
     profile: bool,
     checked: bool,
 }
@@ -137,32 +140,43 @@ impl LazyJit {
         LazyJit {
             kernels: kernels.iter().map(|(n, src)| ((*n).to_string(), (*src).to_string())).collect(),
             jits: kernels.iter().map(|_| std::sync::OnceLock::new()).collect(),
+            compiles: AtomicU64::new(0),
             profile,
             checked,
         }
     }
 
-    /// Kernel `kind`'s compiled form. A kernel that fails to compile is a broken port, and panics naming it here, at
-    /// its first use.
-    fn get(&self, kind: usize) -> &Jit {
-        self.jits[kind].get_or_init(|| {
-            let (name, src) = &self.kernels[kind];
-            Jit::new_with(&[(name.as_str(), src.as_str())], self.profile, self.checked)
-                .unwrap_or_else(|e| panic!("WGSL->CPU JIT compilation failed: {e}"))
-        })
+    /// Kernel `kind`'s compiled form, compiling it on first use; the error of a kernel that does not compile.
+    fn try_get(&self, kind: usize) -> Result<&Jit, &str> {
+        self.jits[kind]
+            .get_or_init(|| {
+                self.compiles.fetch_add(1, Ordering::Relaxed);
+                let (name, src) = &self.kernels[kind];
+                Jit::new_with(&[(name.as_str(), src.as_str())], self.profile, self.checked)
+            })
+            .as_ref()
+            .map_err(String::as_str)
     }
 
-    /// Whether kernel `kind` has JIT code (compiling it if it has not run yet); see `wgsl_cpu::Jit::is_compiled`.
-    fn is_compiled(&self, kind: usize) -> bool {
-        self.get(kind).is_compiled(0)
+    /// [`Self::try_get`] for a dispatch: a kernel that fails to compile is a broken port, and panics naming it here.
+    fn get(&self, kind: usize) -> &Jit {
+        self.try_get(kind).unwrap_or_else(|e| panic!("WGSL->CPU JIT compilation failed: {e}"))
     }
+
+    /// Whether kernel `kind` gets JIT code, from its structure alone (`wgsl_cpu::Jit::supports`): what routes a
+    /// kernel the JIT cannot express to its native fast path at construction, without compiling anything.
+    fn supports(&self, kind: usize) -> bool {
+        let (name, src) = &self.kernels[kind];
+        Jit::supports(src).unwrap_or_else(|e| panic!("WGSL->CPU JIT compilation failed: kernel {name:?}: {e}"))
+    }
+
 
     fn workgroup_size(&self, kind: usize) -> Option<u32> {
         self.get(kind).workgroup_size(0)
     }
 
     fn compiled_count(&self) -> usize {
-        self.jits.iter().filter(|j| j.get().is_some()).count()
+        self.compiles.load(Ordering::Relaxed) as usize
     }
 }
 
@@ -342,14 +356,14 @@ pub struct BindGroup {
 }
 
 impl CpuBackend {
-    /// Kernel `kind`'s declared workgroup size.
-    #[inline]
-    /// How many registered kernels have been JIT-compiled so far - the observable form of "compilation is lazy": a
-    /// backend that has dispatched nothing reports 0 however many kernels it registered.
+    /// How many kernel compiles this backend has performed - the observable form of "compilation is lazy, once per
+    /// kernel": a backend that has dispatched nothing reports 0 however many kernels it registered.
     pub fn compiled_kernel_count(&self) -> usize {
         self.shared.jit.compiled_count()
     }
 
+    /// Kernel `kind`'s declared workgroup size.
+    #[inline]
     fn wgsize(&self, kind: usize) -> u32 {
         self.shared.wgsizes.get(kind).copied().unwrap_or(backend_api::DEFAULT_WORKGROUP_SIZE)
     }
@@ -394,7 +408,7 @@ impl CpuBackend {
             FastIdx::default()
         } else {
             let find = |k: &str| {
-                names.iter().position(|n| n == k).filter(|&i| all_native || !jit.is_compiled(i))
+                names.iter().position(|n| n == k).filter(|&i| all_native || !jit.supports(i))
             };
             FastIdx {
                 matmul: find("matmul"),
@@ -448,11 +462,11 @@ impl CpuBackend {
                 chan_place: find("chan_place"),
                 upsample2: find("upsample2"),
                 silu_mul: find("silu_mul"),
-                glu_act: kernels.iter().position(|(_, src)| *src == ::kernels::GLU_ACT).filter(|&i| all_native || !jit.is_compiled(i)),
+                glu_act: kernels.iter().position(|(_, src)| *src == ::kernels::GLU_ACT).filter(|&i| all_native || !jit.supports(i)),
                 scale_add: find("scale_add"),
-                ce_grad_masked: kernels.iter().position(|(_, src)| *src == ::kernels::CE_GRAD_MASKED).filter(|&i| all_native || !jit.is_compiled(i)),
-                ce_value_masked: kernels.iter().position(|(_, src)| *src == ::kernels::CE_VALUE_MASKED).filter(|&i| all_native || !jit.is_compiled(i)),
-                roof_fma: kernels.iter().position(|(_, src)| *src == ::kernels::ROOF_FMA).filter(|&i| all_native || !jit.is_compiled(i)),
+                ce_grad_masked: kernels.iter().position(|(_, src)| *src == ::kernels::CE_GRAD_MASKED).filter(|&i| all_native || !jit.supports(i)),
+                ce_value_masked: kernels.iter().position(|(_, src)| *src == ::kernels::CE_VALUE_MASKED).filter(|&i| all_native || !jit.supports(i)),
+                roof_fma: kernels.iter().position(|(_, src)| *src == ::kernels::ROOF_FMA).filter(|&i| all_native || !jit.supports(i)),
             }
         };
         let wgsizes = backend_api::workgroup_sizes(kernels);

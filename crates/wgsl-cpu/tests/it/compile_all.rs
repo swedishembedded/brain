@@ -38,6 +38,21 @@ fn all_kernels_compile() {
 ///
 /// A base (non-`@dtype`-tiered) kernel needs no cross-product here - it is
 /// already covered, unchanged, by `all_kernels_compile` above.
+/// `Jit::supports` - the structural answer a backend routes by without compiling - is the compiler's own answer for
+/// every catalogued kernel: a kernel it calls unsupported is exactly one the JIT skips.
+#[test]
+fn supports_agrees_with_the_compiler_on_every_kernel() {
+    let disagree: Vec<String> = kernels::ALL
+        .iter()
+        .filter_map(|(name, src)| {
+            let compiled = wgsl_cpu::Jit::new(&[(name, src)]).expect("every kernel compiles (all_kernels_compile)").is_compiled(0);
+            let supported = wgsl_cpu::Jit::supports(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+            (compiled != supported).then(|| format!("{name}: compiled {compiled}, supports {supported}"))
+        })
+        .collect();
+    assert!(disagree.is_empty(), "Jit::supports disagrees with the compiler:\n{}", disagree.join("\n"));
+}
+
 #[test]
 fn dtype_tiers_compile_or_fail_only_for_the_documented_barrier_reason() {
     let mut exercised = 0usize;

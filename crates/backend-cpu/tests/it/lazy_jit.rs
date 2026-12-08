@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! Registering a kernel set JIT-compiles nothing: a kernel is compiled the first time it runs, once, however many
-//! threads reach it first. What makes a backend that registers a shared catalogue (the op façade's) beside its own
-//! kernels cost only the kernels it dispatches; a regression to eager compilation is invisible except as a slow start.
+//! threads reach it first, and a kernel that does not compile fails by name when it is used (or when the whole set is
+//! compiled up front). What makes a backend that registers a shared catalogue (the op façade's) beside its own kernels
+//! cost only the kernels it dispatches; a regression to eager compilation is invisible except as a slow start.
 
 use backend_cpu::CpuBackend;
 
@@ -33,9 +34,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// Not WGSL: registering it must still succeed, and only using it fails.
+const BROKEN: &str = "fn main( {";
+
 #[test]
 fn a_kernel_is_compiled_on_its_first_dispatch_and_only_then() {
-    let cpu = CpuBackend::with_checks(&[("scale2", SCALE2), ("add1", ADD1)], false);
+    let cpu = CpuBackend::with_checks(&[("scale2", SCALE2), ("add1", ADD1), ("matmul_reg3", kernels::MATMUL_REG3), ("broken", BROKEN)], false);
     assert_eq!(cpu.compiled_kernel_count(), 0, "registering the kernel set compiled a kernel");
     let x = cpu.storage_init("x", &[1.5f32; 100]);
     let out = cpu.storage(100);
@@ -55,12 +59,14 @@ fn a_kernel_is_compiled_on_its_first_dispatch_and_only_then() {
 fn concurrent_first_dispatches_compile_once_and_agree() {
     let cpu = CpuBackend::with_checks(&[("scale2", SCALE2)], false);
     let x = cpu.storage_init("x", &[1.5f32; 100]);
+    let start = std::sync::Barrier::new(8);
     let results: Vec<Vec<f32>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..8)
             .map(|_| {
-                let (cpu, x) = (&cpu, &x);
+                let (cpu, x, start) = (&cpu, &x, &start);
                 scope.spawn(move || {
                     let out = cpu.storage(100);
+                    start.wait();
                     cpu.submit(&[], &[cpu.step(0, &[x, &out], &[100], 128)]);
                     cpu.read(&out, 100)
                 })
@@ -69,5 +75,5 @@ fn concurrent_first_dispatches_compile_once_and_agree() {
         handles.into_iter().map(|h| h.join().expect("dispatch thread")).collect()
     });
     assert!(results.iter().all(|r| r.iter().all(|&v| v == 3.0)));
-    assert_eq!(cpu.compiled_kernel_count(), 1);
+    assert_eq!(cpu.compiled_kernel_count(), 1, "concurrent first dispatches compiled the kernel more than once");
 }
