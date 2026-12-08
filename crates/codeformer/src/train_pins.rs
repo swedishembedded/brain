@@ -42,7 +42,7 @@ fn the_training_step_stays_pinned() {
     // seed: frozen - the pins below were measured at this init and batch
     let init = init_weights(&cfg, 0xcf);
     let (latent, targets) = fixed_batch(&cfg, 0xcf);
-    let m = CodeTransformerTrainer::new_on(Gpu::new_cpu(TRAIN_PIPELINES), cfg.clone(), &init);
+    let m = CodeTransformerTrainer::new_on(Gpu::new_cpu(&TRAIN_PIPELINES), cfg.clone(), &init);
     m.set_latent(&latent);
     m.set_targets(&targets);
     let recording = gpu_core::cost::Recording::live();
@@ -105,3 +105,9 @@ const TRAIN_STEP: Pins = Pins {
     ],
 };
 const TRAIN_STEP_CENSUS: u64 = 0xa749e13c902fc192;
+
+/// The trainer builds a `model::ops::Ops` on its device, which needs the whole façade set.
+#[test]
+fn the_train_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&TRAIN_PIPELINES);
+}

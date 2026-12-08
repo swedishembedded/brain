@@ -22,9 +22,10 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 flux1, flux2, wan's device stack, t5encoder's encoder, ltxv's DiT blocks,
 clip's text and EVA towers, lfm2's encoder, every horizon head and backbone and
-gpt2 (training and KV decode) run every forward linear through `Ops::linear` (`Weight::upload` with a
+gpt2 (training and KV decode) and codeformer's code-prediction trainer run every
+forward linear through `Ops::linear` (`Weight::upload` with a
 `TierPolicy` in flux1, `Weight::dense_f32` over the parameter store in
-t5encoder, clip, lfm2, horizon and gpt2;
+t5encoder, clip, lfm2, horizon, gpt2 and codeformer's trainer;
 `Ops::linear_rows` for lfm2's fused `in_proj` and gpt2's decode qkv thirds): the shared
 `model::dispatch::LinW` enum and its per-call-site `F32`/`I8` forks are gone,
 wan builds one block graph for every tier where it had a dense and a quantized
@@ -44,7 +45,7 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   `Ops::linear`'s named `DenseRows` policies: `gemm_variant`'s (GEMV or tile by
   the device's workgroup barriers; flux1, flux2, wan) and `pick_gemm`'s
   (`TileWhenFull`: tile from 8 rows and 128 output columns on any device,
-  `--naive-gemm`; t5encoder, clip, lfm2, horizon, gpt2). They select different kernels at shape classes
+  `--naive-gemm`; t5encoder, clip, lfm2, horizon, gpt2, codeformer). They select different kernels at shape classes
   their callers dispatch: on a device without barriers (`matmul` against
   `matmul_reg3` when full), at 8-32 rows (GEMV against tile), and at outputs
   under 128 columns or under 8 rows (the GEMV or the tile against `matmul`; t5encoder's
@@ -53,12 +54,12 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   `Ops::matmul_rows` over `matmul_reg2`/`matmul`, the vendor TF32 product where
   the device has it); joining it needs the `matmul_reg2` to `matmul_reg3` swap
   measured for every fp32 caller and a decision on TF32 for the dense models.
-- fp32 linears dispatched by hand-numbered slot: 306 `("matmul*",
-  kernels::MATMUL*)` registrations in 58 model crates and 50
+- fp32 linears dispatched by hand-numbered slot: 304 `("matmul*",
+  kernels::MATMUL*)` registrations in 58 model crates and 49
   `gemm_variant`/`mm_rows_off`/`pick_gemm` calls in 18. Largest: qwen3 (27
   rows, 10 calls; its server has its own selection: TF32, split-K, exact
   decode), minimaxmusic3 (26, 4), qwen3tts (11, 2), clip (9, 1), lfm2 (9, 2),
-  decide (8, 6), codeformer (7, 3), horizon (5, 2), gpt2 (4, 2), t5encoder's trainer
+  decide (8, 6), codeformer, horizon (5, 2 each), gpt2 (4, 2), t5encoder's trainer
   and wan's (`devgrad`). A `pick_gemm` model moves at `DenseRows::TileWhenFull`
   and a `gemm_variant` one at its `gemm_variant` form, with no change in what
   it dispatches. ltxv's vocoder and NA decoder keep their own matmul slots.
@@ -69,6 +70,10 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   lfm2's are the same backward pair and its GEMM attention's `matmul` /
   `matmul_reg3` (`block::GemmAttnIds`), which are products, not linears;
   horizon's are its backward pair, split-K included; gpt2's its backward pair.
+  codeformer's inference transformer keeps its slot because its `matmul_reg3`
+  is the shared `vae::blocks` prefix slot and its `KERNELS` is a compile-time
+  array composed into the serving set; moving it means making both lists
+  runtime ones first.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`

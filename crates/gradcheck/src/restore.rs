@@ -117,7 +117,7 @@ impl CodeHarness {
     fn new(cfg: CodeFormerConfig, seed: u64) -> CodeHarness {
         let init = codeformer::train::init_weights(&cfg, seed);
         let (latent, targets) = codeformer::train::fixed_batch(&cfg, seed);
-        let m = CodeTransformerTrainer::new_on(gpu_core::testgpu::dev(TRAIN_PIPELINES), cfg, &init);
+        let m = CodeTransformerTrainer::new_on(gpu_core::testgpu::dev(&TRAIN_PIPELINES), cfg, &init);
         m.set_latent(&latent);
         m.set_targets(&targets);
         CodeHarness { m, fwd_done: Cell::new(false) }

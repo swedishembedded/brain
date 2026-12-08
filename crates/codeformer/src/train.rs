@@ -107,40 +107,39 @@ use std::collections::HashMap;
 use data::rng::Rng;
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block;
+use model::ops::{DenseRows, Ops, Weight};
 use paramstore::{ParamStore, Role};
 
 use crate::config::CodeFormerConfig;
 
 // ---- forward ----
 const K_LAYERNORM: usize = 0;
-const K_MATMUL: usize = 1;
-const K_MATMUL_REG3: usize = 2;
-const K_BIAS_ADD: usize = 3;
-const K_GELU_ERF: usize = 4;
-const K_ADD2: usize = 5;
-const K_SCORES: usize = 6;
-const K_SOFTMAX: usize = 7;
-const K_APPLY: usize = 8;
-const K_CE_VALUE: usize = 9;
-const K_CE_GRAD: usize = 10;
+const K_BIAS_ADD: usize = 1;
+const K_GELU_ERF: usize = 2;
+const K_ADD2: usize = 3;
+const K_SCORES: usize = 4;
+const K_SOFTMAX: usize = 5;
+const K_APPLY: usize = 6;
+const K_CE_VALUE: usize = 7;
+const K_CE_GRAD: usize = 8;
 // `layernorm_rows` / `ln_stats_rows` / `layernorm_dx_rows` are registered but
 // resolved BY NAME through `block::LayerNormIds::resolve`, never indexed.
 // ---- backward ----
-const K_LN_STATS: usize = 14;
-const K_LAYERNORM_DX: usize = 15;
-const K_LN_DGAMMA: usize = 16;
-const K_LN_DBETA: usize = 17;
-const K_MATMUL_DX: usize = 18;
-const K_MATMUL_DW: usize = 19;
-const K_MATMUL_DX_REG: usize = 20;
-const K_MATMUL_DW_REG: usize = 21;
-const K_BIAS_GRAD: usize = 22;
-const K_DSCORES: usize = 23;
-const K_DV: usize = 24;
-const K_DQ: usize = 25;
-const K_DK: usize = 26;
-const K_GELU_ERF_BWD: usize = 27;
-const K_AXPY: usize = 28;
+const K_LN_STATS: usize = 12;
+const K_LAYERNORM_DX: usize = 13;
+const K_LN_DGAMMA: usize = 14;
+const K_LN_DBETA: usize = 15;
+const K_MATMUL_DX: usize = 16;
+const K_MATMUL_DW: usize = 17;
+const K_MATMUL_DX_REG: usize = 18;
+const K_MATMUL_DW_REG: usize = 19;
+const K_BIAS_GRAD: usize = 20;
+const K_DSCORES: usize = 21;
+const K_DV: usize = 22;
+const K_DQ: usize = 23;
+const K_DK: usize = 24;
+const K_GELU_ERF_BWD: usize = 25;
+const K_AXPY: usize = 26;
 
 /// Forward **and** backward kernels for the code-prediction Transformer, one
 /// list so a trainer is one device handle. Each name appears exactly once (the
@@ -148,11 +147,10 @@ const K_AXPY: usize = 28;
 /// every index above is a position in this list.
 ///
 /// This is deliberately NOT [`crate::model::KERNELS`]: that set carries the
-/// whole VQGAN conv stack, which this objective never dispatches.
-pub const TRAIN_PIPELINES: &[(&str, &str)] = &[
+/// whole VQGAN conv stack, which this objective never dispatches. [`TRAIN_PIPELINES`] is this table followed by the
+/// shared façade's set, which the linears run through.
+const TRAIN_INDEXED: &[(&str, &str)] = &[
     ("layernorm", kernels::LAYERNORM),
-    ("matmul", kernels::MATMUL),
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("bias_add", kernels::BIAS_ADD),
     ("gelu_erf", kernels::GELU_ERF),
     ("add2", kernels::ADD2),
@@ -181,12 +179,22 @@ pub const TRAIN_PIPELINES: &[(&str, &str)] = &[
     ("axpy", kernels::AXPY),
 ];
 
-/// Compile-time check that the two halves of [`TRAIN_PIPELINES`] line up with
+/// Compile-time check that the two halves of [`TRAIN_INDEXED`] line up with
 /// the `K_*` indices. A silently shifted index is exactly the failure mode
 /// this check exists to prevent.
 const _: () = {
-    assert!(TRAIN_PIPELINES.len() == 29);
+    assert!(TRAIN_INDEXED.len() == 27);
 };
+
+/// Every kernel the trainer's `Gpu` registers: [`TRAIN_INDEXED`], then what [`Ops`] resolves by name. Every linear
+/// runs through [`Ops::linear`]; a kernel is compiled on its first dispatch, so the façade kernels the trainer never
+/// runs cost nothing.
+pub static TRAIN_PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = TRAIN_INDEXED.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
 
 /// One layer's SSA activations. Every one of these is read by the reverse.
 struct LayerBufs {
@@ -232,6 +240,8 @@ struct Bwd {
 /// The trainable code-prediction Transformer.
 pub struct CodeTransformerTrainer {
     pub gpu: Gpu,
+    /// The shared façade every forward linear runs through.
+    ops: Ops,
     pub cfg: CodeFormerConfig,
     pub ps: ParamStore,
     t: u32,
@@ -327,6 +337,7 @@ impl CodeTransformerTrainer {
             steps: Vec::new(),
         };
         let mut m = CodeTransformerTrainer {
+            ops: Ops::new(gpu.share()).unwrap_or_else(|e| panic!("codeformer: the trainer's Gpu lacks the shared kernel set (codeformer::TRAIN_PIPELINES): {e}")),
             lq_rows: gpu.storage(tt * cfg.vqgan.emb_dim as u64),
             x: (0..=cfg.n_layers).map(|_| gpu.storage(tt * e)).collect(),
             layers,
@@ -350,8 +361,10 @@ impl CodeTransformerTrainer {
     fn w(&self, name: &str) -> &DeviceBuffer {
         self.ps.w(name)
     }
-    fn gemm(&self, m: u32, n: u32) -> (usize, gpu_core::Dispatch) {
-        block::pick_gemm(m as usize, n as usize, K_MATMUL, K_MATMUL_REG3, false)
+    /// `y[m, n] = x[m, k] @ W^T` for the `[n, k]` parameter `w`, through the shared façade at
+    /// [`DenseRows::TileWhenFull`] (`block::pick_gemm`'s rule, which the trainer was measured on).
+    fn matmul(&self, s: &mut Vec<Step>, w: &str, x: &DeviceBuffer, y: &DeviceBuffer, (m, k, n): (u32, u32, u32)) {
+        self.ops.linear(s, &Weight::dense_f32(self.w(w).clone(), n, k), &self.ops.act_f32(x, 0, m, k), y, 0, DenseRows::TileWhenFull);
     }
     fn bwd_gemm(&self, rows: u32, cols: u32, naive: usize, reg: usize) -> (usize, gpu_core::Dispatch) {
         block::pick_gemm(rows as usize, cols as usize, naive, reg, false)
@@ -359,8 +372,7 @@ impl CodeTransformerTrainer {
 
     /// `y = x @ W^T + b`, the shape every `nn.Linear` in this transformer has.
     fn linear(&self, s: &mut Vec<Step>, p: &str, m: u32, k: u32, n: u32, x: &DeviceBuffer, y: &DeviceBuffer) {
-        let (kind, threads) = self.gemm(m, n);
-        s.push(self.gpu.dispatch(kind, &[x, self.w(&format!("{p}.weight")), y], &[m, k, n], threads));
+        self.matmul(s, &format!("{p}.weight"), x, y, (m, k, n));
         // `bias_add` Params: [m, n]; bufs [out(rw), bias].
         s.push(self.gpu.step(K_BIAS_ADD, &[y, self.w(&format!("{p}.bias"))], &[m, n], m * n));
     }
@@ -466,8 +478,7 @@ impl CodeTransformerTrainer {
             t,
             eps,
         ));
-        let (mk, mt) = self.gemm(t, k);
-        s.push(g.dispatch(mk, &[&self.ln_out, self.w("idx_pred_layer.1.weight"), &self.logits], &[t, e, k], mt));
+        self.matmul(&mut s, "idx_pred_layer.1.weight", &self.ln_out, &self.logits, (t, e, k));
         // `ce_value` Params: [n_rows, vocab]; bufs [logits, targets(u32), out].
         // Per-row loss; the host sums and divides — the mean CE.
         s.push(g.step(K_CE_VALUE, &[&self.logits, &self.targets, &self.ce], &[t, k], t));
@@ -813,7 +824,7 @@ mod tests {
 
         // ---- the trainer's recorder ----
         let tr =
-            CodeTransformerTrainer::new_on(gpu_core::testgpu::dev(TRAIN_PIPELINES), cfg, &init);
+            CodeTransformerTrainer::new_on(gpu_core::testgpu::dev(&TRAIN_PIPELINES), cfg, &init);
         tr.set_latent(&latent);
         tr.set_targets(&fixed_batch(&tiny_config(), 5).1);
         let _ = tr.forward();
@@ -834,7 +845,7 @@ mod tests {
         let (latent, targets) = fixed_batch(&cfg, 5);
 
         let tr = CodeTransformerTrainer::new_on(
-            gpu_core::testgpu::dev(TRAIN_PIPELINES),
+            gpu_core::testgpu::dev(&TRAIN_PIPELINES),
             cfg.clone(),
             &init,
         );
