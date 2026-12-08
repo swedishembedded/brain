@@ -43,6 +43,8 @@ pub mod import;
 pub mod model;
 pub mod spec;
 pub mod train;
+#[cfg(test)]
+mod train_pins;
 
 pub use config::{CodeFormerConfig, FuseTap, FUSE_TAPS};
 pub use import::Import;
