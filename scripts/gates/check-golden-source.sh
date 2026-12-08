@@ -82,6 +82,8 @@ for f in tools/goldens/*.py; do
   base=$(basename "$f")
   [ "$base" = "golden_source.py" ] && continue
   [ "$base" = "onnx_eval.py" ] && continue
+  # Reads each twin dump's manifest for its perturbation seed and writes none.
+  [ "$base" = "deepseek41_twin_spread.py" ] && continue
   # Only a script that WRITES a manifest is in scope; a converter or a checker
   # that only reads one has no provenance to record.
   grep -qE '(manifest|meta)[^ ]*\.json' "$f" || continue
