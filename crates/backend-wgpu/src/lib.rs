@@ -606,6 +606,10 @@ struct DeviceShared {
     /// Whether a first-use compile has grown the driver pipeline cache since it was last persisted; `drop` persists
     /// it then, so a later process starts warm without a file write on every first use.
     cache_dirty: std::sync::atomic::AtomicBool,
+    /// The error of each kernel that did not compile (parallel to `pipelines`).
+    compile_errors: Vec<std::sync::OnceLock<String>>,
+    /// Compiles performed, each kernel's at most once.
+    compiles: std::sync::atomic::AtomicUsize,
     /// Each kernel's registered name (parallel to `pipelines`), used to LABEL
     /// every bind group this device builds.
     ///
@@ -823,6 +827,8 @@ impl DeviceShared {
             sources: kernels.iter().map(|(_, src)| (*src).to_string()).collect(),
             runtime_checks,
             cache_dirty: std::sync::atomic::AtomicBool::new(false),
+            compile_errors: kernels.iter().map(|_| std::sync::OnceLock::new()).collect(),
+            compiles: std::sync::atomic::AtomicUsize::new(0),
             names: kernels.iter().map(|(n, _)| (*n).to_string()).collect(),
             wgsizes: backend_api::workgroup_sizes(kernels),
             caps,
@@ -948,39 +954,67 @@ impl DeviceShared {
 }
 
 impl DeviceShared {
-    /// Kernel `kind`'s compute pipeline, compiled the first time any handle on this kernel set asks for it.
+    /// Kernel `kind`'s compute pipeline, compiled the first time any handle on this kernel set asks for it; the
+    /// error of a kernel whose shader or pipeline does not compile (kept, so every later use reports it again).
     ///
     /// The compile runs under the device lifecycle lock that guards every other pipeline creation and every device
     /// teardown ([`init_lock`]): this NVIDIA driver's worker threads fault under concurrent pipeline creation and
-    /// device destruction. Concurrent first uses of one kernel compile it once (the slot's `OnceLock`); a first use
-    /// never happens under [`Self::io`] (a dispatch's bind group is built, and its pipeline resolved, when the step
-    /// is recorded, before any submission), so the lock order is always lifecycle lock alone.
+    /// device destruction, on this device or a sibling one. Being process-wide, the lock can hold a first use behind
+    /// another device's creation or its bounded teardown drain (`--gpu-wait-s`); a model that must never compile on
+    /// its serving path compiles up front (`compile_all`). Concurrent first uses of one kernel compile it once (the
+    /// re-check under the lock); a first use never happens under [`Self::io`] (a dispatch's pipeline is resolved
+    /// when its step is recorded, before any submission), so the lock order is always lifecycle lock alone.
+    ///
+    /// A validation error is caught in an error scope around the compile, so a kernel that does not compile is that
+    /// kernel's error - not a device fault, which would leak the device at drop.
+    fn try_pipeline(&self, kind: usize) -> Result<&wgpu::ComputePipeline, &str> {
+        if let Some(p) = self.pipelines[kind].get() {
+            return Ok(p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _guard = init_lock();
+        if let Some(p) = self.pipelines[kind].get() {
+            return Ok(p);
+        }
+        if let Some(e) = self.compile_errors[kind].get() {
+            return Err(e);
+        }
+        self.compiles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = self.names[kind].as_str();
+        #[cfg(not(target_arch = "wasm32"))]
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // SAFETY: kernels self-bound on their uniform and contain no
+        // unbounded loops (every loop is counted by a uniform field);
+        // buffer sizes are fixed by the model - the identical contract
+        // the CPU JIT has always relied on with `MemFlags::trusted()`.
+        let module = unsafe {
+            self.device.create_shader_module_trusted(
+                wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(self.sources[kind].as_str().into()) },
+                self.runtime_checks,
+            )
+        };
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: self.plcache.as_ref().map(|p| &p.cache),
+        });
+        // The scope is this thread's (wgpu's error scopes are thread-local), and a native pop resolves at once.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            let _ = self.compile_errors[kind].set(format!("kernel '{name}' does not compile: {e}"));
+            return Err(self.compile_errors[kind].get().expect("set just above"));
+        }
+        self.cache_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.pipelines[kind].set(pipeline);
+        Ok(self.pipelines[kind].get().expect("set just above"))
+    }
+
+    /// [`Self::try_pipeline`] for a dispatch: a kernel that does not compile is a broken port, and panics naming it.
     fn pipeline(&self, kind: usize) -> &wgpu::ComputePipeline {
-        self.pipelines[kind].get_or_init(|| {
-            #[cfg(not(target_arch = "wasm32"))]
-            let _guard = init_lock();
-            let name = self.names[kind].as_str();
-            // SAFETY: kernels self-bound on their uniform and contain no
-            // unbounded loops (every loop is counted by a uniform field);
-            // buffer sizes are fixed by the model - the identical contract
-            // the CPU JIT has always relied on with `MemFlags::trusted()`.
-            let module = unsafe {
-                self.device.create_shader_module_trusted(
-                    wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(self.sources[kind].as_str().into()) },
-                    self.runtime_checks,
-                )
-            };
-            let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: self.plcache.as_ref().map(|p| &p.cache),
-            });
-            self.cache_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-            pipeline
-        })
+        self.try_pipeline(kind).unwrap_or_else(|e| panic!("wgpu: {e}"))
     }
 
     /// Persist the driver pipeline cache if a first-use compile grew it, so a later process (and a later kernel set on
@@ -1177,10 +1211,16 @@ impl WgpuBackend {
     fn queue(&self) -> &wgpu::Queue { &self.shared.queue }
     #[inline]
     fn pipeline(&self, kind: usize) -> &wgpu::ComputePipeline { self.shared.pipeline(kind) }
-    /// How many registered kernels have been compiled into pipelines so far - the observable form of "compilation is
-    /// lazy": a kernel set nothing has dispatched from reports 0 however many kernels it registered.
+    /// How many kernel compiles this device's kernel set has performed - the observable form of "compilation is lazy,
+    /// once per kernel": a kernel set nothing has dispatched from reports 0 however many kernels it registered.
     pub fn compiled_kernel_count(&self) -> usize {
-        self.shared.pipelines.iter().filter(|p| p.get().is_some()).count()
+        self.shared.compiles.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether this device has reported a hard fault (out of memory, an internal driver error), after which it is
+    /// leaked rather than destroyed at drop. A kernel that fails to compile is not one.
+    pub fn device_faulted(&self) -> bool {
+        self.shared.faulted.load(std::sync::atomic::Ordering::SeqCst)
     }
     #[inline]
     fn wgsizes(&self) -> &[u32] { &self.shared.wgsizes }
