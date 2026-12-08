@@ -7,6 +7,7 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it; `deepseek_ocr_real` keeps a binary of its own.
 
+mod forward_pins;
 mod parity;
 mod recompute;
 mod serving;
