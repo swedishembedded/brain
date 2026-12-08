@@ -504,7 +504,7 @@ mod tests {
     fn a_layer_of_each_stream_is_its_own_entry() {
         let cfg = crate::config::LtxAvDitConfig { video: crate::config::LtxDitConfig { num_layers: 1, ..crate::config::LtxDitConfig::tiny() }, ..crate::config::LtxAvDitConfig::tiny() };
         let w = crate::dit::random_av_tiny_weights(&cfg, 0xA0D1);
-        let quantize = |stream: Stream, dim: u32| crate::block::QBlockWeights::quantize_host_stream(&w, "transformer_blocks.0", stream, dim as usize, cfg.video.apply_gated_attention, QTier::Int8);
+        let quantize = |stream: Stream, dim: u32| crate::block::BlockWeights::quantize_host_stream(&w, "transformer_blocks.0", stream, dim as usize, cfg.video.apply_gated_attention, QTier::Int8);
         let cache = GenerationCache::with_budget(None);
         let video = cache.store_block(Stream::Video, 0, QTier::Int8, quantize(Stream::Video, cfg.video.inner_dim));
         assert!(cache.block(Stream::Audio, 0, QTier::Int8).is_none(), "a cached video block must not answer for the audio stream");

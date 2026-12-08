@@ -37,7 +37,7 @@ use gpu_core::{DeviceBuffer, Gpu};
 use model::Shard;
 use vae::blocks::Tensors;
 
-use crate::block::{AvBlockTaps, BlockTaps, EmbeddingsConnector, GenerationCache, LtxAvBlock, LtxBlock, LtxBlockQ, QBlockWeights, QTier, KERNELS};
+use crate::block::{AvBlockTaps, BlockTaps, EmbeddingsConnector, GenerationCache, LtxAvBlock, LtxBlock, LtxBlockQ, BlockWeights, QTier, KERNELS};
 use crate::config::{LtxAudioDitConfig, LtxAvDitConfig, LtxDitConfig, Stream};
 use crate::rope::{ltx_rope_tables, LtxRopeTables};
 
@@ -1568,7 +1568,7 @@ pub fn forward_q_streamed_in(session: &crate::devres::DitSession, cfg: &LtxDitCo
     // quantized again; only the norms and tables are read as f32. The repack
     // runs one block ahead (`crate::devres::Lookahead`), so `t_quant` is the
     // time the forward actually waited for it.
-    let quantize = |l: usize| QBlockWeights::quantize_host_stream(src, &format!("transformer_blocks.{l}"), stream, dim, cfg.apply_gated_attention, tier);
+    let quantize = |l: usize| BlockWeights::quantize_host_stream(src, &format!("transformer_blocks.{l}"), stream, dim, cfg.apply_gated_attention, tier);
     let uncached = |l: usize| !cache.is_cached(stream, l, tier);
     let mut weights = |l: usize, host: crate::devres::HostCopy, fetch: &mut dyn FnMut(usize) -> crate::block::CachedQBlockWeights| -> std::sync::Arc<crate::block::CachedQBlockWeights> {
         if let Some(c) = cache.block(stream, l, tier) {

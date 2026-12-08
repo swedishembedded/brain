@@ -20,12 +20,15 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 ## Open: every model's linears on `Ops` (B7)
 
-flux1, flux2, wan's device stack and t5encoder's encoder run every linear
-through `Ops::linear` (`Weight::upload` with a `TierPolicy` in flux1,
-`Weight::dense_f32` over the parameter store in t5encoder): the shared
+flux1, flux2, wan's device stack, t5encoder's encoder and ltxv's DiT blocks run
+every linear through `Ops::linear` (`Weight::upload` with a `TierPolicy` in
+flux1, `Weight::dense_f32` over the parameter store in t5encoder): the shared
 `model::dispatch::LinW` enum and its per-call-site `F32`/`I8` forks are gone,
 wan builds one block graph for every tier where it had a dense and a quantized
-twin, and none of them registers a matmul kernel at a numbered slot. Their
+twin, ltxv's attention, MLP and text-cross-attention sublayers are one function
+each for every tier (its fp32 and quantized block runners stay two: they differ
+in residency and caching, not in what a sublayer computes), and none of them
+registers a matmul kernel at a numbered slot. Their
 outputs and kernel census are pinned (`tests/it/forward_pins.rs` in each crate)
 and stayed bit-identical through the move on the CPU backend and on lavapipe
 (GEMV, `matmul_reg3`, DP4A). Every backend compiles a kernel on its first
@@ -47,16 +50,15 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   `Ops::matmul_rows` over `matmul_reg2`/`matmul`, the vendor TF32 product where
   the device has it); joining it needs the `matmul_reg2` to `matmul_reg3` swap
   measured for every fp32 caller and a decision on TF32 for the dense models.
-- fp32 linears dispatched by hand-numbered slot: 318 `("matmul*",
-  kernels::MATMUL*)` registrations in 58 model crates and 56
-  `gemm_variant`/`mm_rows_off`/`pick_gemm` calls in 19. Largest: qwen3 (27
+- fp32 linears dispatched by hand-numbered slot: 315 `("matmul*",
+  kernels::MATMUL*)` registrations in 58 model crates and 55
+  `gemm_variant`/`mm_rows_off`/`pick_gemm` calls in 18. Largest: qwen3 (27
   rows, 10 calls; its server has its own selection: TF32, split-K, exact
   decode), minimaxmusic3 (26, 4), clip (13, 3), qwen3tts (11, 2), lfm2 (9, 3),
   decide (8, 6), gpt2, horizon, codeformer (7, 3 each), t5encoder's trainer
   and wan's (`devgrad`). A `pick_gemm` model moves at `DenseRows::TileWhenFull`
   and a `gemm_variant` one at its `gemm_variant` form, with no change in what
-  it dispatches; ltxv's `block.rs` (dense and quantized twin builders, as wan
-  had) is the largest single one.
+  it dispatches. ltxv's vocoder and NA decoder keep their own matmul slots.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`

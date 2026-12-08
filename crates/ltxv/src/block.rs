@@ -77,7 +77,7 @@
 use gpu_core::{f, DeviceBuffer, Gpu, Step, Transient};
 use model::dispatch::LoraW;
 use model::lora::RuntimeLora;
-use model::ops::{Ops, Weight};
+use model::ops::{DenseRows, Ops, Weight};
 use vae::blocks::Tensors;
 
 use crate::config::{LtxAudioDitConfig, LtxDitConfig, Stream};
@@ -97,22 +97,21 @@ use crate::rope::{apply_rope_step, ltx_rope_tables};
 // streams run the identical sequence, only dims/weights differ).
 // ---------------------------------------------------------------------------
 
-// Kernel-table indices (order matches INDEXED_KERNELS below; the quantized linears' kernels are `model::ops::Ops`'s, resolved by name from the façade sets appended to it).
-const K_MATMUL: usize = 0;
-const K_BIAS_ADD: usize = 1;
-const K_RMSNORM: usize = 2;
-const K_GELU: usize = 3;
-const K_MUL: usize = 4;
-const K_ADD2: usize = 5;
-const K_GATE_ROW: usize = 6;
+// Kernel-table indices (order matches INDEXED_KERNELS below; every linear's kernels are `model::ops::Ops`'s, resolved by name from the façade sets appended to it).
+const K_BIAS_ADD: usize = 0;
+const K_RMSNORM: usize = 1;
+const K_GELU: usize = 2;
+const K_MUL: usize = 3;
+const K_ADD2: usize = 4;
+const K_GATE_ROW: usize = 5;
 /// `attn_scores_cross` (the non-transposed reference) is deliberately ABSENT:
 /// both attention call sites in this crate now go exclusively through
 /// [`attn_scores_kt`]'s coalesced `attn_scores_cross_kt` path (see
 /// [`K_KV_K_HEADT`]'s doc) - keeping the slow kernel registered here would
 /// build a pipeline this crate never dispatches.
-const K_ATTN_SOFTMAX: usize = 7;
-const K_ATTN_APPLY: usize = 8;
-const K_ROPE2D: usize = 9;
+const K_ATTN_SOFTMAX: usize = 6;
+const K_ATTN_APPLY: usize = 7;
+const K_ROPE2D: usize = 8;
 /// Gated attention's `sigmoid(gate_logits)` (`crate::config::LtxDitConfig::
 /// apply_gated_attention`'s doc, `2*sigmoid` - the `2*` is folded into the
 /// per-head "expand to `inner_dim`" matmul's constant matrix in [`attention`]
@@ -124,21 +123,7 @@ const K_ROPE2D: usize = 9;
 /// nothing existing matches the per-HEAD, per-TOKEN, no-residual broadcast
 /// gated attention needs, so it composes from `matmul`+`sigmoid`+`mul`
 /// instead - see [`attention`]'s doc).
-const K_SIGMOID: usize = 10;
-/// The fp32 fast-tier GEMM pair `linear()` now selects between via
-/// `model::block::gemm_variant` (Phase 8 finding: `linear()` used to
-/// hardcode `K_MATMUL`, the one-thread-per-output reference kernel,
-/// unconditionally - measured at roughly a thousandth of this device's
-/// roofline on every fp32 projection in the block. `matmul_reg3`/`matmul_gemv` are
-/// the same pipelines `crates/wan/src/block.rs::Sel::new` registers for the
-/// identical 10-linear block shape - see that module's `Sel`/`GemmVariants`
-/// precedent, which this mirrors). Only the fp32 reference path
-/// ([`LtxBlock`]/[`LtxAvBlock`], used by `LtxDit::forward`/gradcheck/
-/// `ltxv_bench dit`) needed this - the quantized path ([`LtxBlockQ`]) runs
-/// its products through `model::ops::Ops`, whose selector makes the same
-/// choice for the packed tiers.
-const K_MATMUL_REG3: usize = 11;
-const K_MATMUL_GEMV: usize = 12;
+const K_SIGMOID: usize = 9;
 /// Phase 8 finding #2: `attn_scores_cross` parallelises over the KEY index
 /// and reduces over `head_dim`, so at THIS crate's real width (heads=32,
 /// head_dim=128, 1024-token self-attention) it measured a fraction of one
@@ -152,8 +137,8 @@ const K_MATMUL_GEMV: usize = 12;
 /// with the int8 tier (only the four projections are quantized - see
 /// [`attention_q`]'s doc), this fix reaches the real 22B checkpoint's
 /// generation path too, not just the fp32 bench.
-const K_KV_K_HEADT: usize = 13;
-const K_ATTN_SCORES_CROSS_KT: usize = 14;
+const K_KV_K_HEADT: usize = 10;
+const K_ATTN_SCORES_CROSS_KT: usize = 11;
 /// Phase 8 finding #3: with #2 fixed, `attn_softmax_cross` (one THREAD per
 /// row, 3 serial `t_enc`-wide passes) became the new #2 kernel by share
 /// (about a quarter of a real-width whole pass) at only a couple of percent
@@ -163,7 +148,7 @@ const K_ATTN_SCORES_CROSS_KT: usize = 14;
 /// thread), gated behind `DeviceCaps::workgroup_reductions` the same way
 /// `crates/wan/src/block.rs::Sel.softmax_rows` already gates it - mirrored
 /// here rather than re-derived.
-const K_SOFTMAX_ROWS: usize = 15;
+const K_SOFTMAX_ROWS: usize = 12;
 /// Phase 9 finding: with #2 and #3 fixed, `attn_apply_cross` +
 /// `attn_scores_cross_kt` + `softmax_rows` were **the overwhelming majority
 /// of GPU kernel time** at the real 720p token count (T=3520, heads=32,
@@ -184,11 +169,11 @@ const K_SOFTMAX_ROWS: usize = 15;
 /// model, not a new kernel. `pack_qkv` is likewise the same pre-existing
 /// kernel `crates/flux2/src/model.rs` packs its DiT self-attention operands
 /// with.
-const K_PACK_QKV: usize = 16;
-const K_FLASH: usize = 17;
-const K_FLASH_SPLIT: usize = 18;
-const K_FLASH_REG: usize = 19;
-const K_FLASH_REG2: usize = 20;
+const K_PACK_QKV: usize = 13;
+const K_FLASH: usize = 14;
+const K_FLASH_SPLIT: usize = 15;
+const K_FLASH_REG: usize = 16;
+const K_FLASH_REG2: usize = 17;
 /// The ONE kernel this crate contributes rather than reuses (§F.3: the tree
 /// was grepped first - `bias_add` broadcasts a row but only IN PLACE,
 /// `region_copy` preserves the source layout rather than compacting a strided
@@ -199,7 +184,7 @@ const K_FLASH_REG2: usize = 20;
 /// its wall clock on, plus ~25 GB of PCIe traffic per forward, for a table whose only
 /// per-block input is a 147 KB `scale_shift_table`. Appended, so every index
 /// above is unchanged.
-const K_ADALN_ROW: usize = 21;
+const K_ADALN_ROW: usize = 18;
 
 /// The fused CROSS-attention kernel, `model::block::flash_cross_step`'s only
 /// rung (§F.3: the tree was grepped first and had none - `flash_attn_bidir_*`
@@ -209,7 +194,7 @@ const K_ADALN_ROW: usize = 21;
 /// `attn_apply_cross` trio for text cross-attention, whose real cost is the
 /// `[heads, nq, nk]` score slab written, read, rewritten and read again.
 /// Appended, so every index above is unchanged.
-const K_FLASH_CROSS_REG2: usize = 22;
+const K_FLASH_CROSS_REG2: usize = 19;
 
 /// The coalesced workgroup-per-row RMSNorm - the recurring defect class where
 /// a fast sibling already existed (`crates/wan/src/block.rs` and
@@ -217,21 +202,20 @@ const K_FLASH_CROSS_REG2: usize = 22;
 /// learned about, so every norm in every block ran the one-thread-per-row
 /// reference. Selected by `model::block::rms_variant`, never dispatched
 /// directly - see [`rmsnorm`]. Appended, so every index above is unchanged.
-const K_RMSNORM_ROWS: usize = 23;
+const K_RMSNORM_ROWS: usize = 20;
 /// `lora_delta`: the accumulate half of a runtime LoRA correction
 /// (`model::dispatch::lora_rows_off`), `out += (x·Aᵀ)·Bᵀ`.
-const K_LORA_DELTA: usize = 24;
+const K_LORA_DELTA: usize = 21;
 /// `attn_bias_groups`: an IC-LoRA reference's attention strength on the
 /// materialized scores ([`SelfAttnBias`]).
-const K_ATTN_BIAS_GROUPS: usize = 25;
+const K_ATTN_BIAS_GROUPS: usize = 22;
 /// `flash_attn_bidir_bias`: the fused self-attention under the same bias.
-const K_FLASH_BIDIR_BIAS: usize = 26;
+const K_FLASH_BIDIR_BIAS: usize = 23;
 
 /// The kernels this crate dispatches by index - all pre-existing except
 /// [`K_ADALN_ROW`] and [`K_FLASH_CROSS_REG2`], all at their documented general
 /// contract. [`KERNELS`] is this table followed by the shared façade's set.
-const INDEXED_KERNELS: [(&str, &str); 27] = [
-    ("matmul", kernels::MATMUL),
+const INDEXED_KERNELS: [(&str, &str); 24] = [
     ("bias_add", kernels::BIAS_ADD),
     ("rmsnorm", kernels::RMSNORM),
     ("gelu", kernels::GELU),
@@ -242,8 +226,6 @@ const INDEXED_KERNELS: [(&str, &str); 27] = [
     ("attn_apply_cross", kernels::ATTN_APPLY_CROSS),
     ("rope2d", kernels::ROPE2D),
     ("sigmoid", kernels::SIGMOID),
-    ("matmul_reg3", kernels::MATMUL_REG3),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
     ("kv_k_headt", kernels::KV_K_HEADT),
     ("attn_scores_cross_kt", kernels::ATTN_SCORES_CROSS_KT),
     ("softmax_rows", kernels::SOFTMAX_ROWS),
@@ -264,12 +246,14 @@ const INDEXED_KERNELS: [(&str, &str); 27] = [
 ];
 
 /// Every kernel a `Gpu` running this crate's blocks registers: [`INDEXED_KERNELS`] (whose positions the `K_*`
-/// constants name), then what [`model::ops::Ops`] resolves by name - the quantized linears dispatch through it, so
-/// the selector, not this crate, decides which packed-int8 kernel (or float-read decode) serves each product on the
-/// device. Each name once, [`INDEXED_KERNELS`]' spelling first.
+/// constants name), then what [`model::ops::Ops`] resolves by name - every linear dispatches through it
+/// ([`Ops::linear`]), so the façade, not this crate, decides which kernel serves each product at the weight's tier
+/// (for a packed one, the packed-int8 kernel or the float-read decode) on the device. Each name once,
+/// [`INDEXED_KERNELS`]' spelling first.
 pub static KERNELS: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_KERNELS.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::two_level_kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
     // The float-read tile decode a device without a packed-int8 kernel reads its int8/int4 weights through.
     model::ops::extend_kernel_list(&mut list, model::ops::frozen_base_kernels());
     list
@@ -286,26 +270,48 @@ fn upload(gpu: &Gpu, w: &Tensors, name: &str) -> DeviceBuffer {
     buf
 }
 
-/// `to_gate_logits.{weight,bias}` - `[heads, q_dim]`+`[heads]`, present iff
-/// this specific `Attention` module is gated (`crate::config::LtxDitConfig::
-/// apply_gated_attention`'s doc: ONE flag per stream, shared by that
-/// stream's self-/text-cross-/AV-cross-attention alike - so this is an
-/// `Option` on [`AttnWeights`], not a separate struct threaded everywhere).
+/// One linear: its weight at the block's tier (fp32 as stored, or packed int8/int4 with per-group fp32 scales), its
+/// fp32 bias if it has one, and a runtime LoRA correction where an adapter targets it (a quantized base only: a dense
+/// one folds its adapter in).
+struct Linear {
+    w: Weight,
+    b: Option<DeviceBuffer>,
+    lora: Option<LoraW>,
+}
+
+impl Linear {
+    /// `prefix`'s `[out, in]` weight (and bias, when `has_bias`) from `w`, held fp32 as stored.
+    fn dense(gpu: &Gpu, w: &Tensors, prefix: &str, has_bias: bool) -> Linear {
+        let name = format!("{prefix}.weight");
+        let (shape, _) = w.get(&name).unwrap_or_else(|| panic!("ltxv dit: missing weight {name}"));
+        assert_eq!(shape.len(), 2, "{name} must be [out, in]");
+        let (n, k) = (shape[0] as u32, shape[1] as u32);
+        Linear { w: Weight::dense_f32(upload(gpu, w, &name), n, k), b: has_bias.then(|| upload(gpu, w, &format!("{prefix}.bias"))), lora: None }
+    }
+
+    /// A bias-free fp32 linear over a weight already on the device.
+    fn dense_buffer(w: DeviceBuffer, n: u32, k: u32) -> Linear {
+        Linear { w: Weight::dense_f32(w, n, k), b: None, lora: None }
+    }
+}
+
+/// `to_gate_logits.{weight,bias}`, always fp32 (it fixes the gate's own numeric scale): a fixed number of rows, of
+/// which a call reads the first `heads` - so the product's shape is the call's, not the tensor's
+/// ([`attention`]).
 struct GateWeights {
     w: DeviceBuffer,
     b: DeviceBuffer,
 }
 
-/// One `Attention` module's weights (`attn1` or `attn2`).
+/// One `Attention` module's weights (`attn1`, `attn2`, the AV cross-attentions, a connector's): the four projections
+/// at the block's tier, the q/k norms and, where the module is gated, `to_gate_logits`. Whether a module is gated is
+/// ONE flag per stream, shared by its self-, text-cross- and AV-cross-attention (`crate::config::LtxDitConfig::
+/// apply_gated_attention`'s doc).
 struct AttnWeights {
-    wq: DeviceBuffer,
-    bq: DeviceBuffer,
-    wk: DeviceBuffer,
-    bk: DeviceBuffer,
-    wv: DeviceBuffer,
-    bv: DeviceBuffer,
-    wo: DeviceBuffer,
-    bo: DeviceBuffer,
+    wq: Linear,
+    wk: Linear,
+    wv: Linear,
+    wo: Linear,
     q_norm: DeviceBuffer,
     k_norm: DeviceBuffer,
     gate: Option<GateWeights>,
@@ -314,17 +320,13 @@ struct AttnWeights {
 impl AttnWeights {
     /// `gated`: whether THIS module reads `to_gate_logits` off `w` - a fact
     /// the caller decides (this stream's own `apply_gated_attention`), not
-    /// derived from `w`'s contents.
+    /// derived from `w`'s contents. Every weight held fp32 as stored.
     fn upload(gpu: &Gpu, w: &Tensors, prefix: &str, gated: bool) -> AttnWeights {
         AttnWeights {
-            wq: upload(gpu, w, &format!("{prefix}.to_q.weight")),
-            bq: upload(gpu, w, &format!("{prefix}.to_q.bias")),
-            wk: upload(gpu, w, &format!("{prefix}.to_k.weight")),
-            bk: upload(gpu, w, &format!("{prefix}.to_k.bias")),
-            wv: upload(gpu, w, &format!("{prefix}.to_v.weight")),
-            bv: upload(gpu, w, &format!("{prefix}.to_v.bias")),
-            wo: upload(gpu, w, &format!("{prefix}.to_out.0.weight")),
-            bo: upload(gpu, w, &format!("{prefix}.to_out.0.bias")),
+            wq: Linear::dense(gpu, w, &format!("{prefix}.to_q"), true),
+            wk: Linear::dense(gpu, w, &format!("{prefix}.to_k"), true),
+            wv: Linear::dense(gpu, w, &format!("{prefix}.to_v"), true),
+            wo: Linear::dense(gpu, w, &format!("{prefix}.to_out.0"), true),
             q_norm: upload(gpu, w, &format!("{prefix}.q_norm.weight")),
             k_norm: upload(gpu, w, &format!("{prefix}.k_norm.weight")),
             gate: gated.then(|| GateWeights { w: upload(gpu, w, &format!("{prefix}.to_gate_logits.weight")), b: upload(gpu, w, &format!("{prefix}.to_gate_logits.bias")) }),
@@ -338,10 +340,8 @@ impl AttnWeights {
 /// are biased regardless (`dit.rs::push_ff`'s doc has the exact per-instance
 /// breakdown) - `b1`/`b2` are therefore `Option`, not a second struct.
 struct FfWeights {
-    w1: DeviceBuffer, // [ff_dim, dim]
-    b1: Option<DeviceBuffer>,
-    w2: DeviceBuffer, // [dim, ff_dim]
-    b2: Option<DeviceBuffer>,
+    w1: Linear, // [ff_dim, dim]
+    w2: Linear, // [dim, ff_dim]
 }
 
 /// Whether the FFN at `prefix` is BIASED, read off the tensor map rather than
@@ -369,17 +369,15 @@ fn host_tensor(w: &dyn checkpoint::TensorSource, name: &str) -> Vec<f32> {
 
 impl FfWeights {
     fn upload(gpu: &Gpu, w: &Tensors, prefix: &str, has_bias: bool) -> FfWeights {
-        FfWeights {
-            w1: upload(gpu, w, &format!("{prefix}.net.0.proj.weight")),
-            b1: has_bias.then(|| upload(gpu, w, &format!("{prefix}.net.0.proj.bias"))),
-            w2: upload(gpu, w, &format!("{prefix}.net.2.weight")),
-            b2: has_bias.then(|| upload(gpu, w, &format!("{prefix}.net.2.bias"))),
-        }
+        FfWeights { w1: Linear::dense(gpu, w, &format!("{prefix}.net.0.proj"), has_bias), w2: Linear::dense(gpu, w, &format!("{prefix}.net.2"), has_bias) }
     }
 }
 
 /// Resident (upload-once) weights of one block.
-struct BlockWeights {
+pub(crate) struct BlockWeights {
+    /// Which stream's tensors these are - what an adapter's corrections are
+    /// claimed under ([`Self::attach`]).
+    stream: Stream,
     attn1: AttnWeights,
     attn2: AttnWeights,
     ff: FfWeights,
@@ -401,12 +399,14 @@ impl BlockWeights {
     /// `gated`: this stream's own `apply_gated_attention` - shared
     /// identically by `attn1` and `attn2` (`crate::config::LtxDitConfig::
     /// apply_gated_attention`'s doc).
-    fn upload(gpu: &Gpu, w: &Tensors, prefix: &str, stream: &str, dim: usize, gated: bool) -> BlockWeights {
+    fn upload(gpu: &Gpu, w: &Tensors, prefix: &str, stream_id: Stream, dim: usize, gated: bool) -> BlockWeights {
+        let stream = stream_id.prefix();
         let sst = tget(w, &format!("{prefix}.{stream}scale_shift_table")).to_vec();
         assert_eq!(sst.len(), 9 * dim, "{prefix}.{stream}scale_shift_table must be [9, dim]");
         let pst = tget(w, &format!("{prefix}.{stream}prompt_scale_shift_table")).to_vec();
         assert_eq!(pst.len(), 2 * dim, "{prefix}.{stream}prompt_scale_shift_table must be [2, dim]");
         BlockWeights {
+            stream: stream_id,
             attn1: AttnWeights::upload(gpu, w, &format!("{prefix}.{stream}attn1"), gated),
             attn2: AttnWeights::upload(gpu, w, &format!("{prefix}.{stream}attn2"), gated),
             // Biased iff the map carries the tensor - see [`ff_has_bias`].
@@ -428,29 +428,31 @@ fn wf(gpu: &Gpu, buf: &DeviceBuffer, data: &[f32]) {
     gpu.write_f32(buf, data);
 }
 
-/// `out = x @ Wᵀ (+ b)`, `x: [m,k]`, `w: [n,k]`, `out: [m,n]` - through
-/// `model::block::gemm_variant`, the same shared GEMM selection rule
-/// `crates/wan/src/block.rs::linear` uses for its identical 10-linear block
-/// shape (see [`K_MATMUL_REG3`]'s doc for why this was hardcoded to the
-/// naive reference kernel before). `gpu.caps()` is a cheap accessor (cached
-/// device capabilities, not a device round trip), so it is queried per call
-/// rather than threading a precomputed `Sel` through every call site -
-/// simpler for this crate's much shallower call graph than wan's.
-/// The fp32 GEMM family this device runs: the register-tiled kernels where
-/// workgroup reductions exist, the reference one otherwise.
-fn gemm_variants(gpu: &Gpu) -> model::block::GemmVariants {
-    if gpu.caps().workgroup_reductions {
-        model::block::GemmVariants::Fast { gemv: Some(K_MATMUL_GEMV), tiled: K_MATMUL_REG3 }
-    } else {
-        model::block::GemmVariants::Reference(K_MATMUL)
-    }
-}
+/// The dense fp32 products may take the skinny-row GEMV: a context or a few-token stream is a skinny product.
+const DENSE_ROWS: DenseRows = DenseRows::GemvWhenFew;
 
-fn linear(gpu: &Gpu, s: &mut Vec<Step>, x: &DeviceBuffer, w: &DeviceBuffer, b: Option<&DeviceBuffer>, out: &DeviceBuffer, m: u32, k: u32, n: u32) {
-    let (kind, threads) = model::block::gemm_variant(gemm_variants(gpu), m, n);
-    s.push(gpu.dispatch(kind, &[x, w, out], &[m, k, n], threads));
-    if let Some(b) = b {
-        s.push(gpu.step(K_BIAS_ADD, &[out, b], &[m, n], m * n));
+/// `out = x @ Wᵀ (+ bias) (+ adapter)`, `x: [rows, k]`, `out: [rows, n]`: one linear at its weight's tier through the
+/// shared op façade ([`Ops::linear`]). A dense fp32 weight reads `x` as it is; a packed one reads it quantized in two
+/// int8 levels, `x ≈ s₁·q₁ + s₂·q₂`, the second quantizing what the first rounds away, each multiplied by the same
+/// packed weight and summed ([`Ops::act_two_level`], whose second-level product runs in
+/// [`model::ops::TWO_LEVEL_PASS_ROWS`]-row passes so no `[rows, k]` f32 residual or extra `[rows, n]` product ever
+/// exists - at 1280×704 those would be 770 MiB each, more than a two-stage forward has to spare). One level alone
+/// leaves each group's rounding error at up to half its step - enough to hold one real LTX-2.5 block at cosine 0.996
+/// against fp32 - and that error compounds through 48 blocks and every step. Two levels bring it to ~1/(127·254) of
+/// the group scale, so the quantized linear computes what the checkpoint's own weights do. A device with no
+/// packed-int8 kernel reads the same weights through the float-read tile decode instead (see `Ops::matmul`). The bias
+/// and any runtime adapter (whose `A·x` reads the fp32 `x`) are added once.
+#[allow(clippy::too_many_arguments)]
+fn linear(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, x: &DeviceBuffer, w: &Linear, out: &DeviceBuffer, rows: u32, k: u32, n: u32) {
+    assert_eq!((w.w.n(), w.w.k()), (n, k), "ltxv linear: the weight is [{}, {}], the call reads [{n}, {k}]", w.w.n(), w.w.k());
+    let act = if w.w.reads_f32_activations() { ops.act_f32(x, 0, rows, k) } else { ops.act_two_level(s, x, 0, rows, k) };
+    ops.linear(s, &w.w, &act, out, 0, DENSE_ROWS);
+    if let Some(b) = &w.b {
+        s.push(gpu.step(K_BIAS_ADD, &[out, b], &[rows, n], rows * n));
+    }
+    if let Some(l) = &w.lora {
+        let tscr = gpu.storage((rows * l.r) as u64);
+        s.extend(model::dispatch::lora_rows_off(gpu, ops.dense_gemm(DENSE_ROWS), K_LORA_DELTA, l, &tscr, x, out, 0, 0, rows, k, n));
     }
 }
 
@@ -803,6 +805,7 @@ fn gate_expand_matrix(heads: u32, head_dim: u32) -> Vec<f32> {
 /// all BEFORE the `to_out` projection below.
 #[allow(clippy::too_many_arguments)]
 fn attention(
+    ops: &Ops,
     gpu: &Gpu,
     s: &mut Vec<Step>,
     w: &AttnWeights,
@@ -822,11 +825,11 @@ fn attention(
     attend: Attend,
 ) -> DeviceBuffer {
     let q_pre = gpu.storage((nq * inner_dim) as u64);
+    linear(ops, gpu, s, q_in, &w.wq, &q_pre, nq, q_dim, inner_dim);
     let k_pre = gpu.storage((nk * inner_dim) as u64);
+    linear(ops, gpu, s, kv_in, &w.wk, &k_pre, nk, kv_dim, inner_dim);
     let v = gpu.storage((nk * inner_dim) as u64);
-    linear(gpu, s, q_in, &w.wq, Some(&w.bq), &q_pre, nq, q_dim, inner_dim);
-    linear(gpu, s, kv_in, &w.wk, Some(&w.bk), &k_pre, nk, kv_dim, inner_dim);
-    linear(gpu, s, kv_in, &w.wv, Some(&w.bv), &v, nk, kv_dim, inner_dim);
+    linear(ops, gpu, s, kv_in, &w.wv, &v, nk, kv_dim, inner_dim);
 
     let q = gpu.storage((nq * inner_dim) as u64);
     let k = gpu.storage((nk * inner_dim) as u64);
@@ -848,15 +851,18 @@ fn attention(
 
     let ctx = attn_context(gpu, s, &q, &k, &v, heads, head_dim, inner_dim, nq, nk, attend);
 
+    // Gating stays fp32 at every tier - `to_gate_logits` is never quantized (small, fixes the gate's own numeric
+    // scale, see `crate::int8::is_never_quantized`'s doc).
     let ctx_gated = if let Some(gate) = &w.gate {
         let logits = gpu.storage((nq * heads) as u64);
-        linear(gpu, s, q_in, &gate.w, Some(&gate.b), &logits, nq, q_dim, heads);
+        let gate_logits = Linear { w: Weight::dense_f32(gate.w.clone(), heads, q_dim), b: Some(gate.b.clone()), lora: None };
+        linear(ops, gpu, s, q_in, &gate_logits, &logits, nq, q_dim, heads);
         let sig = gpu.storage((nq * heads) as u64);
         s.push(gpu.step(K_SIGMOID, &[&logits, &sig], &[nq * heads], nq * heads));
         let expand = gpu.storage((inner_dim * heads) as u64);
         wf(gpu, &expand, &gate_expand_matrix(heads, head_dim));
         let gate_bc = gpu.storage((nq * inner_dim) as u64);
-        linear(gpu, s, &sig, &expand, None, &gate_bc, nq, heads, inner_dim);
+        linear(ops, gpu, s, &sig, &Linear::dense_buffer(expand, inner_dim, heads), &gate_bc, nq, heads, inner_dim);
         let gated = gpu.storage((nq * inner_dim) as u64);
         mul(gpu, s, &ctx, &gate_bc, &gated, nq * inner_dim);
         gated
@@ -865,7 +871,7 @@ fn attention(
     };
 
     let out = gpu.storage((nq * q_dim) as u64);
-    linear(gpu, s, &ctx_gated, &w.wo, Some(&w.bo), &out, nq, inner_dim, q_dim);
+    linear(ops, gpu, s, &ctx_gated, &w.wo, &out, nq, inner_dim, q_dim);
     out
 }
 
@@ -1081,27 +1087,6 @@ pub struct LtxBlock {
     ones_t: DeviceBuffer,
 }
 
-/// One stream's self-attention + gated residual + fused re-norm + text
-/// cross-attention with AdaLN modulation - `BasicAVTransformerBlock.
-/// forward`'s `run_vx`/`run_ax` bodies up to (not including) the MLP
-/// sublayer (this module's doc, steps 1-4). Shared VERBATIM between the
-/// video-only path ([`LtxBlock::forward`]) and the AV path ([`LtxAvBlock::
-/// forward`]) - both streams run exactly this sequence, only
-/// dims/weights/adaLN values differ.
-///
-/// `x_buf`: `[t,dim]` this stream's current hidden state. `m`: this
-/// stream's per-token modulation, already combined with this block's own
-/// `scale_shift_table` ([`slice_mod`]'s output). `ctx_buf`/`ctx_len`: this
-/// stream's RAW text context (this block's own `prompt_scale_shift_table`
-/// modulates it here, fresh each block - see [`BlockWeights`]'s doc).
-/// `rope`: this stream's own self-attention RoPE tables and reference bias.
-///
-/// Returns `(x2, attn1_out, ca_raw)`: `x2` is this stream's state after the
-/// text-CA residual add (ready for the AV cross-attention step, or - in the
-/// video-only path - straight to the MLP); `attn1_out`/`ca_raw` are the two
-/// internal taps a parity test bisects with (`ca_raw` is the RAW
-/// cross-attention output BEFORE the `*gate_q` multiply, matching
-/// `transformer.py`'s hook point - see [`BlockTaps`]'s doc).
 /// A block's text-context `[shift_kv, scale_kv]` for one forward: its own
 /// `prompt_scale_shift_table` plus the forward's `prompt_adaln_single(sigma)`
 /// rows (`prompt_kv`, empty for a checkpoint without that MLP) -
@@ -1114,129 +1099,6 @@ fn prompt_kv_rows(table: &[f32], prompt_kv: &[f32]) -> Vec<f32> {
     table.iter().zip(prompt_kv).map(|(a, b)| a + b).collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn self_attn_and_text_ca(
-    gpu: &Gpu,
-    s: &mut Vec<Step>,
-    w: &BlockWeights,
-    ones: &DeviceBuffer,
-    x_buf: &DeviceBuffer,
-    m: &Mod,
-    ctx_buf: &DeviceBuffer,
-    ctx_len: u32,
-    prompt_kv: &[f32],
-    rope: SelfAttnTables,
-    dim: u32,
-    heads: u32,
-    head_dim: u32,
-    t: u32,
-    eps: f32,
-    bypass_self_attn: bool,
-) -> (DeviceBuffer, DeviceBuffer, DeviceBuffer) {
-    let td = t * dim;
-    let up = |v: &[f32]| -> DeviceBuffer {
-        let b = gpu.storage(v.len() as u64);
-        wf(gpu, &b, v);
-        b
-    };
-    let shift_msa = up(&m.shift_msa);
-    let one_plus_scale_msa = up(&m.one_plus_scale_msa);
-    let gate_msa = up(&m.gate_msa);
-    let shift_q = up(&m.shift_q);
-    let one_plus_scale_q = up(&m.one_plus_scale_q);
-    let gate_q = up(&m.gate_q);
-
-    // [shift_kv, scale_kv]: this block's prompt_scale_shift_table plus the
-    // forward's own `prompt_kv` (`apply_cross_attention_adaln`), broadcast
-    // to every context row.
-    let pst = prompt_kv_rows(&w.prompt_scale_shift_table, prompt_kv);
-    let (shift_kv_row, scale_kv_row) = (&pst[0..dim as usize], &pst[dim as usize..2 * dim as usize]);
-    let mut shift_kv = vec![0f32; (ctx_len * dim) as usize];
-    let mut one_plus_scale_kv = vec![0f32; (ctx_len * dim) as usize];
-    for r in 0..ctx_len as usize {
-        shift_kv[r * dim as usize..r * dim as usize + dim as usize].copy_from_slice(shift_kv_row);
-        for (d, v) in scale_kv_row.iter().enumerate() {
-            one_plus_scale_kv[r * dim as usize + d] = 1.0 + v;
-        }
-    }
-    let shift_kv_buf = up(&shift_kv);
-    let one_plus_scale_kv_buf = up(&one_plus_scale_kv);
-
-    // --- self-attention ------------------------------------------------
-    let tmp1 = gpu.storage(td as u64);
-    let tmp2 = gpu.storage(td as u64);
-    let norm_x = gpu.storage(td as u64);
-    ada_zero(gpu, s, ones, x_buf, &one_plus_scale_msa, &shift_msa, &tmp1, &tmp2, &norm_x, dim, t, eps);
-    let attn1_out = if bypass_self_attn {
-        let v = gpu.storage(td as u64);
-        linear(gpu, s, &norm_x, &w.attn1.wv, Some(&w.attn1.bv), &v, t, dim, dim);
-        let out = gpu.storage(td as u64);
-        linear(gpu, s, &v, &w.attn1.wo, Some(&w.attn1.bo), &out, t, dim, dim);
-        out
-    } else {
-        attention(gpu, s, &w.attn1, dim, dim, dim, heads, head_dim, &norm_x, &norm_x, t, t, Some((rope.cos, rope.sin)), Some((rope.cos, rope.sin)), K_ROPE2D, eps, Attend::SelfAttn(rope.bias))
-    };
-    let x_fma = gpu.storage(td as u64);
-    gate_row(gpu, s, x_buf, &gate_msa, &attn1_out, &x_fma, t, dim, 1);
-
-    // Fused re-norm feeding straight into text cross-attention - no
-    // separate norm2 (this module's doc, step 3).
-    let x_normed = gpu.storage(td as u64);
-    rmsnorm(gpu, s, &x_fma, ones, &x_normed, dim, t, eps);
-
-    // --- text cross-attention with adaLN modulation --------------------
-    let attn_input_tmp1 = gpu.storage(td as u64);
-    let attn_input = gpu.storage(td as u64);
-    mul(gpu, s, &x_normed, &one_plus_scale_q, &attn_input_tmp1, td);
-    add2(gpu, s, &attn_input_tmp1, &shift_q, &attn_input, td);
-
-    let ctxd = ctx_len * dim;
-    let enc_tmp1 = gpu.storage(ctxd as u64);
-    let enc_hidden = gpu.storage(ctxd as u64);
-    mul(gpu, s, ctx_buf, &one_plus_scale_kv_buf, &enc_tmp1, ctxd);
-    add2(gpu, s, &enc_tmp1, &shift_kv_buf, &enc_hidden, ctxd);
-
-    let ca_raw = attention(gpu, s, &w.attn2, dim, dim, dim, heads, head_dim, &attn_input, &enc_hidden, t, ctx_len, None, None, K_ROPE2D, eps, Attend::Cross);
-    let ca_gated = gpu.storage(td as u64);
-    mul(gpu, s, &ca_raw, &gate_q, &ca_gated, td);
-    let x2 = gpu.storage(td as u64);
-    add2(gpu, s, &x_fma, &ca_gated, &x2, td);
-
-    (x2, attn1_out, ca_raw)
-}
-
-/// The MLP sublayer - `x_scaled = rms_norm(x,eps)*(1+scale_mlp)+shift_mlp`,
-/// `GELU(tanh)` FFN (mult=4, `ff_bias=false`), gated residual add (this
-/// module's doc, step 5). Shared between the video-only and AV paths, same
-/// as [`self_attn_and_text_ca`]. Returns `(x3, ff_out)` - `ff_out` is the
-/// raw FFN output before the `*gate_mlp` multiply, the third internal tap.
-#[allow(clippy::too_many_arguments)]
-fn mlp_sublayer(gpu: &Gpu, s: &mut Vec<Step>, w: &FfWeights, ones: &DeviceBuffer, x2: &DeviceBuffer, shift_mlp: &[f32], one_plus_scale_mlp: &[f32], gate_mlp: &[f32], dim: u32, t: u32, eps: f32) -> (DeviceBuffer, DeviceBuffer) {
-    let td = t * dim;
-    let up = |v: &[f32]| -> DeviceBuffer {
-        let b = gpu.storage(v.len() as u64);
-        wf(gpu, &b, v);
-        b
-    };
-    let shift_mlp_buf = up(shift_mlp);
-    let one_plus_scale_mlp_buf = up(one_plus_scale_mlp);
-    let gate_mlp_buf = up(gate_mlp);
-
-    let mlp_tmp1 = gpu.storage(td as u64);
-    let mlp_tmp2 = gpu.storage(td as u64);
-    let x_scaled = gpu.storage(td as u64);
-    ada_zero(gpu, s, ones, x2, &one_plus_scale_mlp_buf, &shift_mlp_buf, &mlp_tmp1, &mlp_tmp2, &x_scaled, dim, t, eps);
-    let ff_dim = dim * 4;
-    let h_pre = gpu.storage((t * ff_dim) as u64);
-    linear(gpu, s, &x_scaled, &w.w1, w.b1.as_ref(), &h_pre, t, dim, ff_dim);
-    let h_act = gpu.storage((t * ff_dim) as u64);
-    s.push(gpu.step(K_GELU, &[&h_pre, &h_act], &[t * ff_dim], t * ff_dim));
-    let ff_out = gpu.storage(td as u64);
-    linear(gpu, s, &h_act, &w.w2, w.b2.as_ref(), &ff_out, t, ff_dim, dim);
-    let x3 = gpu.storage(td as u64);
-    gate_row(gpu, s, x2, &gate_mlp_buf, &ff_out, &x3, t, dim, 1);
-    (x3, ff_out)
-}
 
 impl LtxBlock {
     /// `weights`: the checkpoint's tensors, keyed by canonical name (see
@@ -1251,7 +1113,7 @@ impl LtxBlock {
         cfg.assert_supported();
         let dim = cfg.inner_dim as usize;
         let g = gpu.share();
-        let w = BlockWeights::upload(&g, weights, prefix, "", dim, cfg.apply_gated_attention);
+        let w = BlockWeights::upload(&g, weights, prefix, Stream::Video, dim, cfg.apply_gated_attention);
         let ones_t = g.storage(dim as u64);
         wf(&g, &ones_t, &vec![1.0f32; dim]);
         let _ = tokens;
@@ -1302,8 +1164,9 @@ impl LtxBlock {
         let mut s: Vec<Step> = Vec::new();
         let td = t * dim;
 
-        let (x2, attn1_out, ca_raw) = self_attn_and_text_ca(gpu, &mut s, &self.w, &self.ones_t, &x_buf, &m, &ctx_buf, ctx_len, prompt_kv, rope, dim, heads, head_dim, t, eps, false);
-        let (x3, ff_out) = mlp_sublayer(gpu, &mut s, &self.w.ff, &self.ones_t, &x2, &m.shift_mlp, &m.one_plus_scale_mlp, &m.gate_mlp, dim, t, eps);
+        let (ops, mb) = (block_ops(gpu), ModBufs::upload(gpu, &m));
+        let (x2, attn1_out, ca_raw) = self_attn_and_text_ca(&ops, gpu, &mut s, &self.w, &self.ones_t, &x_buf, &mb, &ctx_buf, ctx_len, prompt_kv, rope, dim, heads, head_dim, t, eps, false);
+        let (x3, ff_out) = mlp_sublayer(&ops, gpu, &mut s, &self.w.ff, &self.ones_t, &x2, &mb.shift_mlp, &mb.one_plus_scale_mlp, &mb.gate_mlp, dim, t, eps);
 
         gpu.submit(&[], &s);
         let out = gpu.read(&x3, td as usize);
@@ -1343,8 +1206,9 @@ impl LtxBlock {
         let m = slice_mod(&combined, t as usize, dim as usize);
 
         let mut s: Vec<Step> = Vec::new();
-        let (x2, _attn1_out, _ca_raw) = self_attn_and_text_ca(gpu, &mut s, &self.w, &self.ones_t, x_buf, &m, ctx_buf, ctx_len, prompt_kv, SelfAttnTables::rope(cos_bufs, sin_bufs), dim, heads, head_dim, t, eps, false);
-        let (x3, _ff_out) = mlp_sublayer(gpu, &mut s, &self.w.ff, &self.ones_t, &x2, &m.shift_mlp, &m.one_plus_scale_mlp, &m.gate_mlp, dim, t, eps);
+        let (ops, mb) = (block_ops(gpu), ModBufs::upload(gpu, &m));
+        let (x2, _attn1_out, _ca_raw) = self_attn_and_text_ca(&ops, gpu, &mut s, &self.w, &self.ones_t, x_buf, &mb, ctx_buf, ctx_len, prompt_kv, SelfAttnTables::rope(cos_bufs, sin_bufs), dim, heads, head_dim, t, eps, false);
+        let (x3, _ff_out) = mlp_sublayer(&ops, gpu, &mut s, &self.w.ff, &self.ones_t, &x2, &mb.shift_mlp, &mb.one_plus_scale_mlp, &mb.gate_mlp, dim, t, eps);
         (s, x3)
     }
 }
@@ -1471,8 +1335,8 @@ impl LtxAvBlock {
         let vdim = vcfg.inner_dim as usize;
         let adim = acfg.inner_dim as usize;
         let g = gpu.share();
-        let vw = BlockWeights::upload(&g, weights, prefix, "", vdim, vcfg.apply_gated_attention);
-        let aw = BlockWeights::upload(&g, weights, prefix, "audio_", adim, vcfg.apply_gated_attention);
+        let vw = BlockWeights::upload(&g, weights, prefix, Stream::Video, vdim, vcfg.apply_gated_attention);
+        let aw = BlockWeights::upload(&g, weights, prefix, Stream::Audio, adim, vcfg.apply_gated_attention);
         let avw = AvCrossWeights::upload(&g, weights, prefix, vdim, adim, vcfg.apply_gated_attention);
         let ones_v = g.storage(vdim as u64);
         wf(&g, &ones_v, &vec![1.0f32; vdim]);
@@ -1559,8 +1423,9 @@ impl LtxAvBlock {
         // ---- 1-2: video, then audio - self-attn + text-CA, each stream run
         // to completion before the AV step touches either (this struct's
         // doc, steps 1-2).
-        let (vx1, v_attn1_out, v_ca_raw) = self_attn_and_text_ca(gpu, &mut s, &self.vw, &self.ones_v, &vx_buf, &vm, &v_ctx_buf, self.v_ctx_len, v_prompt_kv, SelfAttnTables::rope(v_cos, v_sin), vdim, vheads, vhd, tv, eps, ptb.video_self_attn);
-        let (ax1, a_attn1_out, a_ca_raw) = self_attn_and_text_ca(gpu, &mut s, &self.aw, &self.ones_a, &ax_buf, &am, &a_ctx_buf, self.a_ctx_len, a_prompt_kv, SelfAttnTables::rope(a_cos, a_sin), adim, aheads, ahd, ta, eps, ptb.audio_self_attn);
+        let (ops, vmb, amb) = (block_ops(gpu), ModBufs::upload(gpu, &vm), ModBufs::upload(gpu, &am));
+        let (vx1, v_attn1_out, v_ca_raw) = self_attn_and_text_ca(&ops, gpu, &mut s, &self.vw, &self.ones_v, &vx_buf, &vmb, &v_ctx_buf, self.v_ctx_len, v_prompt_kv, SelfAttnTables::rope(v_cos, v_sin), vdim, vheads, vhd, tv, eps, ptb.video_self_attn);
+        let (ax1, a_attn1_out, a_ca_raw) = self_attn_and_text_ca(&ops, gpu, &mut s, &self.aw, &self.ones_a, &ax_buf, &amb, &a_ctx_buf, self.a_ctx_len, a_prompt_kv, SelfAttnTables::rope(a_cos, a_sin), adim, aheads, ahd, ta, eps, ptb.audio_self_attn);
 
         // ---- 3: audio<->video cross-attention - vx1/ax1 are the pre-AV
         // snapshot BOTH directions read (this struct's doc, step 3).
@@ -1603,7 +1468,7 @@ impl LtxAvBlock {
         let a2v_ax_scaled = gpu.storage(atd as u64);
         ada_zero(gpu, &mut s, &self.ones_a, &ax1, &scale_a2v_a_buf, &shift_a2v_a_buf, &a_tmp1, &a_tmp2, &a2v_ax_scaled, adim, ta, eps);
 
-        let a2v_out = attention(gpu, &mut s, &self.avw.a2v, vdim, adim, adim, aheads, ahd, &a2v_vx_scaled, &a2v_ax_scaled, tv, ta, Some((v_cross_cos, v_cross_sin)), Some((a_cross_cos, a_cross_sin)), K_ROPE2D, eps, Attend::Cross);
+        let a2v_out = attention(&ops, gpu, &mut s, &self.avw.a2v, vdim, adim, adim, aheads, ahd, &a2v_vx_scaled, &a2v_ax_scaled, tv, ta, Some((v_cross_cos, v_cross_sin)), Some((a_cross_cos, a_cross_sin)), K_ROPE2D, eps, Attend::Cross);
         let vx2 = gpu.storage(vtd as u64);
         gate_row(gpu, &mut s, &vx1, &gate_a2v_buf, &a2v_out, &vx2, tv, vdim, tv);
 
@@ -1617,13 +1482,13 @@ impl LtxAvBlock {
         let v2a_ax_scaled = gpu.storage(atd as u64);
         ada_zero(gpu, &mut s, &self.ones_a, &ax1, &scale_v2a_a_buf, &shift_v2a_a_buf, &a_tmp3, &a_tmp4, &v2a_ax_scaled, adim, ta, eps);
 
-        let v2a_out = attention(gpu, &mut s, &self.avw.v2a, adim, vdim, adim, aheads, ahd, &v2a_ax_scaled, &v2a_vx_scaled, ta, tv, Some((a_cross_cos, a_cross_sin)), Some((v_cross_cos, v_cross_sin)), K_ROPE2D, eps, Attend::Cross);
+        let v2a_out = attention(&ops, gpu, &mut s, &self.avw.v2a, adim, vdim, adim, aheads, ahd, &v2a_ax_scaled, &v2a_vx_scaled, ta, tv, Some((a_cross_cos, a_cross_sin)), Some((v_cross_cos, v_cross_sin)), K_ROPE2D, eps, Attend::Cross);
         let ax2 = gpu.storage(atd as u64);
         gate_row(gpu, &mut s, &ax1, &gate_v2a_buf, &v2a_out, &ax2, ta, adim, ta);
 
         // ---- 4: MLPs, video then audio (this struct's doc, step 4) --------
-        let (vx3, v_ff_out) = mlp_sublayer(gpu, &mut s, &self.vw.ff, &self.ones_v, &vx2, &vm.shift_mlp, &vm.one_plus_scale_mlp, &vm.gate_mlp, vdim, tv, eps);
-        let (ax3, a_ff_out) = mlp_sublayer(gpu, &mut s, &self.aw.ff, &self.ones_a, &ax2, &am.shift_mlp, &am.one_plus_scale_mlp, &am.gate_mlp, adim, ta, eps);
+        let (vx3, v_ff_out) = mlp_sublayer(&ops, gpu, &mut s, &self.vw.ff, &self.ones_v, &vx2, &vmb.shift_mlp, &vmb.one_plus_scale_mlp, &vmb.gate_mlp, vdim, tv, eps);
+        let (ax3, a_ff_out) = mlp_sublayer(&ops, gpu, &mut s, &self.aw.ff, &self.ones_a, &ax2, &amb.shift_mlp, &amb.one_plus_scale_mlp, &amb.gate_mlp, adim, ta, eps);
 
         gpu.submit(&[], &s);
         let vx_out = gpu.read(&vx3, vtd as usize);
@@ -1703,25 +1568,10 @@ impl QTier {
     }
 }
 
-/// One quantized linear: packed weight + its per-output-row fp32 scale, plus
-/// the (never-quantized) fp32 bias - `None` for a bias-free linear (the main
-/// video FFN at `ff_bias=false`, `FfWeights`'s own convention).
-///
-/// `lora` is a runtime adapter correction evaluated beside the packed weight
-/// (`y = dequant(Q(x)·Q(W)ᵀ) + b + B·(A·x)`, from the fp32 activation): never
-/// folded into `W`, because requantizing `W + B·A` rounds a trained delta -
-/// typically a fraction of one int8 level - back onto the base weight's own
-/// grid. See `model::dispatch::LoraW`.
-struct QLinear {
-    w: DeviceBuffer,
-    sw: DeviceBuffer,
-    b: Option<DeviceBuffer>,
-    lora: Option<LoraW>,
-}
 
 /// [`QLinear`]'s host-only, GPU-free form - the CPU-side per-channel
-/// quantization result [`QLinear::quantize_host`] produces and
-/// [`QLinear::from_cached`] later uploads without recomputing it. This is
+/// quantization result [`Linear::quantize_host`] produces and
+/// [`Linear::from_cached`] later uploads without recomputing it. This is
 /// what a generation-lifetime weight cache actually stores: `packed`/`sw`
 /// are a PURE function of the checkpoint's own (immutable) weight bytes, so
 /// computing them once and re-uploading the same bytes on every later
@@ -1732,6 +1582,9 @@ struct CachedQLinear {
     packed: Vec<u32>,
     sw: Vec<f32>,
     b: Option<Vec<f32>>,
+    tier: QTier,
+    out_dim: u32,
+    in_dim: u32,
 }
 
 impl CachedQLinear {
@@ -1745,7 +1598,7 @@ impl CachedQLinear {
     }
 }
 
-impl QLinear {
+impl Linear {
     /// GGUF-decoded fp32 in, packed int8/int4 bytes + scale out, no device
     /// touched - the CPU-only half of what one `QLinear` construction used to
     /// do in a single step. Split out so a caller that already has this
@@ -1766,12 +1619,12 @@ impl QLinear {
             }
         };
         let b = has_bias.then(|| host_tensor(t, &format!("{prefix}.bias")));
-        CachedQLinear { packed, sw, b }
+        CachedQLinear { packed, sw, b, tier, out_dim: out_dim as u32, in_dim: in_dim as u32 }
     }
 
     /// The device-upload half - no CPU quantization work, just three uploads
     /// of already-quantized host bytes.
-    fn from_cached(gpu: &Gpu, c: &CachedQLinear) -> QLinear {
+    fn from_cached(gpu: &Gpu, c: &CachedQLinear) -> Linear {
         let wb = gpu.storage(c.packed.len() as u64);
         gpu.write(&wb, &c.packed);
         let swb = gpu.storage(c.sw.len() as u64);
@@ -1781,7 +1634,7 @@ impl QLinear {
             gpu.write_f32(&buf, b);
             buf
         });
-        QLinear { w: wb, sw: swb, b, lora: None }
+        Linear { w: Weight::from_packed(c.tier.dtype(), wb, swb, c.out_dim, c.in_dim), b, lora: None }
     }
 
     /// Claim `key`'s correction out of `adapter`, if it has one, and upload it
@@ -1798,20 +1651,8 @@ impl QLinear {
     }
 }
 
-/// One `Attention` module's quantized weights - [`AttnWeights`]'s int8/int4
-/// analogue: `to_q`/`to_k`/`to_v`/`to_out.0` packed, everything else
-/// (`q_norm`/`k_norm`/`to_gate_logits`) unchanged fp32.
-struct QAttnWeights {
-    wq: QLinear,
-    wk: QLinear,
-    wv: QLinear,
-    wo: QLinear,
-    q_norm: DeviceBuffer,
-    k_norm: DeviceBuffer,
-    gate: Option<GateWeights>,
-}
 
-/// [`QAttnWeights`]'s host-only form - see [`CachedQLinear`]'s doc for why
+/// [`AttnWeights`]'s host-only form - see [`CachedQLinear`]'s doc for why
 /// this exists.
 struct CachedQAttnWeights {
     wq: CachedQLinear,
@@ -1833,13 +1674,13 @@ impl CachedQAttnWeights {
     }
 }
 
-impl QAttnWeights {
+impl AttnWeights {
     fn quantize_host(w: &dyn checkpoint::TensorSource, prefix: &str, gated: bool, tier: QTier, q_dim: usize, kv_dim: usize, inner_dim: usize) -> CachedQAttnWeights {
         CachedQAttnWeights {
-            wq: QLinear::quantize_host(w, &format!("{prefix}.to_q"), tier, inner_dim, q_dim, true),
-            wk: QLinear::quantize_host(w, &format!("{prefix}.to_k"), tier, inner_dim, kv_dim, true),
-            wv: QLinear::quantize_host(w, &format!("{prefix}.to_v"), tier, inner_dim, kv_dim, true),
-            wo: QLinear::quantize_host(w, &format!("{prefix}.to_out.0"), tier, q_dim, inner_dim, true),
+            wq: Linear::quantize_host(w, &format!("{prefix}.to_q"), tier, inner_dim, q_dim, true),
+            wk: Linear::quantize_host(w, &format!("{prefix}.to_k"), tier, inner_dim, kv_dim, true),
+            wv: Linear::quantize_host(w, &format!("{prefix}.to_v"), tier, inner_dim, kv_dim, true),
+            wo: Linear::quantize_host(w, &format!("{prefix}.to_out.0"), tier, q_dim, inner_dim, true),
             q_norm: host_tensor(w, &format!("{prefix}.q_norm.weight")),
             k_norm: host_tensor(w, &format!("{prefix}.k_norm.weight")),
             gate: gated.then(|| (host_tensor(w, &format!("{prefix}.to_gate_logits.weight")), host_tensor(w, &format!("{prefix}.to_gate_logits.bias")))),
@@ -1856,12 +1697,12 @@ impl QAttnWeights {
         self.wo.attach(gpu, adapter, &format!("{prefix}.to_out.0.weight"), q_dim, inner_dim);
     }
 
-    fn from_cached(gpu: &Gpu, c: &CachedQAttnWeights) -> QAttnWeights {
-        QAttnWeights {
-            wq: QLinear::from_cached(gpu, &c.wq),
-            wk: QLinear::from_cached(gpu, &c.wk),
-            wv: QLinear::from_cached(gpu, &c.wv),
-            wo: QLinear::from_cached(gpu, &c.wo),
+    fn from_cached(gpu: &Gpu, c: &CachedQAttnWeights) -> AttnWeights {
+        AttnWeights {
+            wq: Linear::from_cached(gpu, &c.wq),
+            wk: Linear::from_cached(gpu, &c.wk),
+            wv: Linear::from_cached(gpu, &c.wv),
+            wo: Linear::from_cached(gpu, &c.wo),
             q_norm: {
                 let b = gpu.storage(c.q_norm.len() as u64);
                 wf(gpu, &b, &c.q_norm);
@@ -1872,29 +1713,19 @@ impl QAttnWeights {
                 wf(gpu, &b, &c.k_norm);
                 b
             },
-            gate: c.gate.as_ref().map(|(w, b)| GateWeights {
-                w: {
-                    let buf = gpu.storage(w.len() as u64);
-                    wf(gpu, &buf, w);
-                    buf
-                },
-                b: {
-                    let buf = gpu.storage(b.len() as u64);
-                    wf(gpu, &buf, b);
-                    buf
-                },
+            gate: c.gate.as_ref().map(|(w, b)| {
+                let wbuf = gpu.storage(w.len() as u64);
+                wf(gpu, &wbuf, w);
+                let bbuf = gpu.storage(b.len() as u64);
+                wf(gpu, &bbuf, b);
+                GateWeights { w: wbuf, b: bbuf }
             }),
         }
     }
 }
 
-/// The FFN's two quantized linears - [`FfWeights`]'s int8/int4 analogue.
-struct QFfWeights {
-    w1: QLinear, // [ff_dim, dim]
-    w2: QLinear, // [dim, ff_dim]
-}
 
-/// [`QFfWeights`]'s host-only form.
+/// [`FfWeights`]'s host-only form.
 struct CachedQFfWeights {
     w1: CachedQLinear,
     w2: CachedQLinear,
@@ -1906,10 +1737,10 @@ impl CachedQFfWeights {
     }
 }
 
-impl QFfWeights {
+impl FfWeights {
     fn quantize_host(w: &dyn checkpoint::TensorSource, prefix: &str, tier: QTier, dim: usize, has_bias: bool) -> CachedQFfWeights {
         let ff_dim = dim * 4;
-        CachedQFfWeights { w1: QLinear::quantize_host(w, &format!("{prefix}.net.0.proj"), tier, ff_dim, dim, has_bias), w2: QLinear::quantize_host(w, &format!("{prefix}.net.2"), tier, dim, ff_dim, has_bias) }
+        CachedQFfWeights { w1: Linear::quantize_host(w, &format!("{prefix}.net.0.proj"), tier, ff_dim, dim, has_bias), w2: Linear::quantize_host(w, &format!("{prefix}.net.2"), tier, dim, ff_dim, has_bias) }
     }
 
     fn attach(&mut self, gpu: &Gpu, adapter: &RuntimeLora, prefix: &str, dim: usize) {
@@ -1918,41 +1749,27 @@ impl QFfWeights {
         self.w2.attach(gpu, adapter, &format!("{prefix}.net.2.weight"), dim, ff_dim);
     }
 
-    fn from_cached(gpu: &Gpu, c: &CachedQFfWeights) -> QFfWeights {
-        QFfWeights { w1: QLinear::from_cached(gpu, &c.w1), w2: QLinear::from_cached(gpu, &c.w2) }
+    fn from_cached(gpu: &Gpu, c: &CachedQFfWeights) -> FfWeights {
+        FfWeights { w1: Linear::from_cached(gpu, &c.w1), w2: Linear::from_cached(gpu, &c.w2) }
     }
 }
 
-/// Resident quantized weights of one video-only block - [`BlockWeights`]'s
-/// int8/int4 analogue. `pub(crate)` so `crate::dit::forward_q_streamed` can
-/// call [`QBlockWeights::quantize_host`] directly when populating its
-/// per-generation block-weight cache.
-pub(crate) struct QBlockWeights {
-    /// Which stream's tensors these are - what an adapter's corrections are
-    /// claimed under ([`Self::attach`]).
-    stream: Stream,
-    attn1: QAttnWeights,
-    attn2: QAttnWeights,
-    ff: QFfWeights,
-    scale_shift_table: Vec<f32>,
-    prompt_scale_shift_table: Vec<f32>,
-}
 
-/// [`QBlockWeights`]'s host-only form - what
+/// [`BlockWeights`]'s host-only form - what
 /// [`crate::dit::forward_q_streamed`]'s per-generation block-weight cache
 /// actually stores (`crate::pipeline::RealDit::block_cache`). Produced once
-/// per block by [`QBlockWeights::quantize_host`] (the same GGUF-read +
-/// int8/int4-pack work `QBlockWeights::upload` always did, just no longer
+/// per block by [`BlockWeights::quantize_host`] (the same GGUF-read +
+/// int8/int4-pack work `BlockWeights::upload` always did, just no longer
 /// re-run on every one of a generation's ~20-50 denoise steps) and re-hydrated
-/// into a fresh [`QBlockWeights`] on every later step by
-/// [`QBlockWeights::from_cached`], which touches no CPU quantization at all -
+/// into a fresh [`BlockWeights`] on every later step by
+/// [`BlockWeights::from_cached`], which touches no CPU quantization at all -
 /// only device uploads of already-quantized bytes. `pub` (not `pub(crate)`):
 /// [`crate::dit::forward_q_streamed`], which takes this type in its cache
 /// parameter, is itself `pub` and reachable from outside the crate
 /// (`crate::pipeline::RealDit` and `bin/ltxv_bench.rs` both call it), and a
 /// private type behind a public function's signature does not compile. Every
-/// FIELD stays private - only [`QBlockWeights::quantize_host`]/
-/// [`QBlockWeights::from_cached`] construct or read one, so nothing outside
+/// FIELD stays private - only [`BlockWeights::quantize_host`]/
+/// [`BlockWeights::from_cached`] construct or read one, so nothing outside
 /// this module can inspect or forge cached weight bytes.
 pub struct CachedQBlockWeights {
     stream: Stream,
@@ -1974,13 +1791,13 @@ impl CachedQBlockWeights {
     }
 
     /// Quantize one block's weights into the cache's host form - the public
-    /// face of [`QBlockWeights::quantize_host`], which `crate::dit::
+    /// face of [`BlockWeights::quantize_host`], which `crate::dit::
     /// forward_q_streamed` calls on every cache miss. `pub` so a caller
     /// outside this crate can populate a [`crate::weightcache::
     /// GenerationCache`] without going through a full forward (the residency
     /// adapter's own demote/promote gate does exactly that).
     pub fn quantize(w: &Tensors, prefix: &str, cfg: &LtxDitConfig, tier: QTier) -> CachedQBlockWeights {
-        QBlockWeights::quantize_host_stream(w, prefix, Stream::Video, cfg.inner_dim as usize, cfg.apply_gated_attention, tier)
+        BlockWeights::quantize_host_stream(w, prefix, Stream::Video, cfg.inner_dim as usize, cfg.apply_gated_attention, tier)
     }
 }
 
@@ -2005,7 +1822,7 @@ pub use crate::weightcache::{CacheStats, CheckpointId, GenerationCache};
 /// loaded, since `CachedQBlockWeights::byte_len` can only measure a block
 /// that already exists.
 ///
-/// Derived from what [`QBlockWeights::quantize_host`] actually builds, and
+/// Derived from what [`BlockWeights::quantize_host`] actually builds, and
 /// pinned against it: `cached_block_bytes_matches_a_real_measured_block`
 /// quantizes a real block and asserts this function reproduces its
 /// `byte_len()` exactly, so the two cannot drift apart silently the way a
@@ -2040,7 +1857,7 @@ pub fn cached_block_bytes(cfg: &LtxDitConfig, tier: QTier) -> u64 {
     2 * attn + ff + f32s(cfg.adaln_rows() as u64 * dim) + f32s(2 * dim)
 }
 
-impl QBlockWeights {
+impl BlockWeights {
     /// Quantize ONE stream of block `prefix` - [`Stream::prefix`] names its
     /// tensors, exactly [`BlockWeights::upload`]'s convention and for the
     /// same reason (both streams' per-block state is structurally identical;
@@ -2055,9 +1872,9 @@ impl QBlockWeights {
         let ff_bias = ff_has_bias(w, &ffp);
         CachedQBlockWeights {
             stream: stream_id,
-            attn1: QAttnWeights::quantize_host(w, &format!("{prefix}.{stream}attn1"), gated, tier, dim, dim, dim),
-            attn2: QAttnWeights::quantize_host(w, &format!("{prefix}.{stream}attn2"), gated, tier, dim, dim, dim),
-            ff: QFfWeights::quantize_host(w, &ffp, tier, dim, ff_bias),
+            attn1: AttnWeights::quantize_host(w, &format!("{prefix}.{stream}attn1"), gated, tier, dim, dim, dim),
+            attn2: AttnWeights::quantize_host(w, &format!("{prefix}.{stream}attn2"), gated, tier, dim, dim, dim),
+            ff: FfWeights::quantize_host(w, &ffp, tier, dim, ff_bias),
             scale_shift_table: sst,
             prompt_scale_shift_table: pst,
         }
@@ -2071,8 +1888,8 @@ impl QBlockWeights {
         self.ff.attach(gpu, adapter, &format!("{prefix}.{stream}ff"), dim);
     }
 
-    fn from_cached(gpu: &Gpu, c: &CachedQBlockWeights) -> QBlockWeights {
-        QBlockWeights { stream: c.stream, attn1: QAttnWeights::from_cached(gpu, &c.attn1), attn2: QAttnWeights::from_cached(gpu, &c.attn2), ff: QFfWeights::from_cached(gpu, &c.ff), scale_shift_table: c.scale_shift_table.clone(), prompt_scale_shift_table: c.prompt_scale_shift_table.clone() }
+    fn from_cached(gpu: &Gpu, c: &CachedQBlockWeights) -> BlockWeights {
+        BlockWeights { stream: c.stream, attn1: AttnWeights::from_cached(gpu, &c.attn1), attn2: AttnWeights::from_cached(gpu, &c.attn2), ff: FfWeights::from_cached(gpu, &c.ff), scale_shift_table: c.scale_shift_table.clone(), prompt_scale_shift_table: c.prompt_scale_shift_table.clone() }
     }
 }
 
@@ -2085,117 +1902,33 @@ fn block_ops(gpu: &Gpu) -> Ops {
     Ops::new(gpu.share_scratch()).unwrap_or_else(|e| panic!("ltxv: the quantized block's Gpu lacks the shared kernel set: {e}"))
 }
 
-/// One quantized linear: `out = x @ Wᵀ (+ bias) (+ adapter)`, the product chosen by the shared
-/// [`model::ops::Ops`] selector for the device and shape.
+/// One stream's self-attention + gated residual + fused re-norm + text
+/// cross-attention with AdaLN modulation - `BasicAVTransformerBlock.
+/// forward`'s `run_vx`/`run_ax` bodies up to (not including) the MLP
+/// sublayer (this module's doc, steps 1-4). Shared VERBATIM between the
+/// video-only path ([`LtxBlock::forward`]) and the AV path ([`LtxAvBlock::
+/// forward`]) - both streams run exactly this sequence, only
+/// dims/weights/adaLN values differ.
 ///
-/// The activation is quantized in two int8 levels: `x ≈ s₁·q₁ + s₂·q₂`, the second level quantizing what the
-/// first rounds away, each multiplied by the same packed weight and summed ([`Ops::act_two_level`], whose
-/// second-level product runs in [`model::ops::TWO_LEVEL_PASS_ROWS`]-row passes so no `[rows, k]` f32 residual or
-/// extra `[rows, n]` product ever exists - at 1280×704 those would be 770 MiB each, more than a two-stage forward
-/// has to spare). One level alone leaves each group's rounding error at up to half its step - enough to hold one
-/// real LTX-2.5 block at cosine 0.996 against fp32 - and that error compounds through 48 blocks and every step.
-/// Two levels bring it to ~1/(127·254) of the group scale, so the quantized linear computes what the checkpoint's
-/// own weights do. A device with no packed-int8 kernel reads the same weights through the float-read tile decode
-/// instead (see `Ops::matmul`). The bias and any runtime adapter are added once.
+/// `x_buf`: `[t,dim]` this stream's current hidden state. `m`: this
+/// stream's per-token modulation on the device, already combined with this
+/// block's own `scale_shift_table` ([`ModBufs`]). `ctx_buf`/`ctx_len`: this
+/// stream's RAW text context (this block's own `prompt_scale_shift_table`
+/// modulates it here, fresh each block - see [`BlockWeights`]'s doc).
+/// `rope`: this stream's own self-attention RoPE tables and reference bias.
+///
+/// Returns `(x2, attn1_out, ca_raw)`: `x2` is this stream's state after the
+/// text-CA residual add (ready for the AV cross-attention step, or - in the
+/// video-only path - straight to the MLP); `attn1_out`/`ca_raw` are the two
+/// internal taps a parity test bisects with (`ca_raw` is the RAW
+/// cross-attention output BEFORE the `*gate_q` multiply, matching
+/// `transformer.py`'s hook point - see [`BlockTaps`]'s doc).
 #[allow(clippy::too_many_arguments)]
-fn qquant_linear(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, tier: QTier, x: &DeviceBuffer, w: &QLinear, out: &DeviceBuffer, rows: u32, k: u32, n: u32) {
-    let weight = Weight::from_packed(tier.dtype(), w.w.clone(), w.sw.clone(), n, k);
-    let act = ops.act_two_level(s, x, 0, rows, k);
-    ops.matmul(s, &weight, &act, out, 0);
-    if let Some(b) = &w.b {
-        s.push(gpu.step(K_BIAS_ADD, &[out, b], &[rows, n], rows * n));
-    }
-    if let Some(l) = &w.lora {
-        let tscr = gpu.storage((rows * l.r) as u64);
-        s.extend(model::dispatch::lora_rows_off(gpu, gemm_variants(gpu), K_LORA_DELTA, l, &tscr, x, out, 0, 0, rows, k, n));
-    }
-}
-
-/// [`attention`]'s quantized-compute twin: identical fp32 RMSNorm/RoPE/
-/// attention-score/gating math - only the four projections (`to_q`/`to_k`/
-/// `to_v`/`to_out.0`) run through [`qquant_linear`] instead of [`linear`].
-#[allow(clippy::too_many_arguments)]
-fn attention_q(
+fn self_attn_and_text_ca(
     ops: &Ops,
     gpu: &Gpu,
     s: &mut Vec<Step>,
-    tier: QTier,
-    w: &QAttnWeights,
-    q_dim: u32,
-    kv_dim: u32,
-    inner_dim: u32,
-    heads: u32,
-    head_dim: u32,
-    q_in: &DeviceBuffer,
-    kv_in: &DeviceBuffer,
-    nq: u32,
-    nk: u32,
-    q_rope: Option<(&[DeviceBuffer], &[DeviceBuffer])>,
-    k_rope: Option<(&[DeviceBuffer], &[DeviceBuffer])>,
-    kernel_rope2d: usize,
-    eps: f32,
-    attend: Attend,
-) -> DeviceBuffer {
-    let q_pre = gpu.storage((nq * inner_dim) as u64);
-    qquant_linear(ops, gpu, s, tier, q_in, &w.wq, &q_pre, nq, q_dim, inner_dim);
-    let k_pre = gpu.storage((nk * inner_dim) as u64);
-    qquant_linear(ops, gpu, s, tier, kv_in, &w.wk, &k_pre, nk, kv_dim, inner_dim);
-    let v = gpu.storage((nk * inner_dim) as u64);
-    qquant_linear(ops, gpu, s, tier, kv_in, &w.wv, &v, nk, kv_dim, inner_dim);
-
-    let q = gpu.storage((nq * inner_dim) as u64);
-    let k = gpu.storage((nk * inner_dim) as u64);
-    rmsnorm(gpu, s, &q_pre, &w.q_norm, &q, inner_dim, nq, eps);
-    rmsnorm(gpu, s, &k_pre, &w.k_norm, &k, inner_dim, nk, eps);
-
-    if let Some((cos_bufs, sin_bufs)) = q_rope {
-        for h in 0..heads {
-            let off = h * head_dim;
-            s.push(apply_rope_step(gpu, kernel_rope2d, &q, &cos_bufs[h as usize], &sin_bufs[h as usize], nq, head_dim, inner_dim, off));
-        }
-    }
-    if let Some((cos_bufs, sin_bufs)) = k_rope {
-        for h in 0..heads {
-            let off = h * head_dim;
-            s.push(apply_rope_step(gpu, kernel_rope2d, &k, &cos_bufs[h as usize], &sin_bufs[h as usize], nk, head_dim, inner_dim, off));
-        }
-    }
-
-    let ctx = attn_context(gpu, s, &q, &k, &v, heads, head_dim, inner_dim, nq, nk, attend);
-
-    // Gating stays fp32 - `to_gate_logits` is never quantized (small,
-    // fixes the gate's own numeric scale, see `crate::int8::is_never_
-    // quantized`'s doc), unchanged from [`attention`].
-    let ctx_gated = if let Some(gate) = &w.gate {
-        let logits = gpu.storage((nq * heads) as u64);
-        linear(gpu, s, q_in, &gate.w, Some(&gate.b), &logits, nq, q_dim, heads);
-        let sig = gpu.storage((nq * heads) as u64);
-        s.push(gpu.step(K_SIGMOID, &[&logits, &sig], &[nq * heads], nq * heads));
-        let expand = gpu.storage((inner_dim * heads) as u64);
-        wf(gpu, &expand, &gate_expand_matrix(heads, head_dim));
-        let gate_bc = gpu.storage((nq * inner_dim) as u64);
-        linear(gpu, s, &sig, &expand, None, &gate_bc, nq, heads, inner_dim);
-        let gated = gpu.storage((nq * inner_dim) as u64);
-        mul(gpu, s, &ctx, &gate_bc, &gated, nq * inner_dim);
-        gated
-    } else {
-        ctx
-    };
-
-    let out = gpu.storage((nq * q_dim) as u64);
-    qquant_linear(ops, gpu, s, tier, &ctx_gated, &w.wo, &out, nq, inner_dim, q_dim);
-    out
-}
-
-/// [`self_attn_and_text_ca`]'s quantized-compute twin - identical structure,
-/// [`attention_q`] instead of [`attention`].
-#[allow(clippy::too_many_arguments)]
-fn self_attn_and_text_ca_q(
-    ops: &Ops,
-    gpu: &Gpu,
-    s: &mut Vec<Step>,
-    tier: QTier,
-    w: &QBlockWeights,
+    w: &BlockWeights,
     ones: &DeviceBuffer,
     x_buf: &DeviceBuffer,
     m: &ModBufs,
@@ -2249,12 +1982,12 @@ fn self_attn_and_text_ca_q(
     ada_zero(gpu, s, ones, x_buf, one_plus_scale_msa, shift_msa, &tmp1, &tmp2, &norm_x, dim, t, eps);
     let attn1_out = if bypass_self_attn {
         let v = gpu.storage(td as u64);
-        qquant_linear(ops, gpu, s, tier, &norm_x, &w.attn1.wv, &v, t, dim, dim);
+        linear(ops, gpu, s, &norm_x, &w.attn1.wv, &v, t, dim, dim);
         let out = gpu.storage(td as u64);
-        qquant_linear(ops, gpu, s, tier, &v, &w.attn1.wo, &out, t, dim, dim);
+        linear(ops, gpu, s, &v, &w.attn1.wo, &out, t, dim, dim);
         out
     } else {
-        attention_q(ops, gpu, s, tier, &w.attn1, dim, dim, dim, heads, head_dim, &norm_x, &norm_x, t, t, Some((rope.cos, rope.sin)), Some((rope.cos, rope.sin)), K_ROPE2D, eps, Attend::SelfAttn(rope.bias))
+        attention(ops, gpu, s, &w.attn1, dim, dim, dim, heads, head_dim, &norm_x, &norm_x, t, t, Some((rope.cos, rope.sin)), Some((rope.cos, rope.sin)), K_ROPE2D, eps, Attend::SelfAttn(rope.bias))
     };
     let x_fma = gpu.storage(td as u64);
     gate_row(gpu, s, x_buf, gate_msa, &attn1_out, &x_fma, t, dim, 1);
@@ -2273,7 +2006,7 @@ fn self_attn_and_text_ca_q(
     mul(gpu, s, ctx_buf, &one_plus_scale_kv_buf, &enc_tmp1, ctxd);
     add2(gpu, s, &enc_tmp1, &shift_kv_buf, &enc_hidden, ctxd);
 
-    let ca_raw = attention_q(ops, gpu, s, tier, &w.attn2, dim, dim, dim, heads, head_dim, &attn_input, &enc_hidden, t, ctx_len, None, None, K_ROPE2D, eps, Attend::Cross);
+    let ca_raw = attention(ops, gpu, s, &w.attn2, dim, dim, dim, heads, head_dim, &attn_input, &enc_hidden, t, ctx_len, None, None, K_ROPE2D, eps, Attend::Cross);
     let ca_gated = gpu.storage(td as u64);
     mul(gpu, s, &ca_raw, gate_q, &ca_gated, td);
     let x2 = gpu.storage(td as u64);
@@ -2282,10 +2015,13 @@ fn self_attn_and_text_ca_q(
     (x2, attn1_out, ca_raw)
 }
 
-/// [`mlp_sublayer`]'s quantized-compute twin - identical structure,
-/// [`qquant_linear`] instead of [`linear`] for both FFN projections.
+/// The MLP sublayer - `x_scaled = rms_norm(x,eps)*(1+scale_mlp)+shift_mlp`,
+/// `GELU(tanh)` FFN (mult=4, `ff_bias=false`), gated residual add (this
+/// module's doc, step 5). Shared between the video-only and AV paths, same
+/// as [`self_attn_and_text_ca`]. Returns `(x3, ff_out)` - `ff_out` is the
+/// raw FFN output before the `*gate_mlp` multiply, the third internal tap.
 #[allow(clippy::too_many_arguments)]
-fn mlp_sublayer_q(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, w: &QFfWeights, tier: QTier, ones: &DeviceBuffer, x2: &DeviceBuffer, shift_mlp_buf: &DeviceBuffer, one_plus_scale_mlp_buf: &DeviceBuffer, gate_mlp_buf: &DeviceBuffer, dim: u32, t: u32, eps: f32) -> (DeviceBuffer, DeviceBuffer) {
+fn mlp_sublayer(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, w: &FfWeights, ones: &DeviceBuffer, x2: &DeviceBuffer, shift_mlp_buf: &DeviceBuffer, one_plus_scale_mlp_buf: &DeviceBuffer, gate_mlp_buf: &DeviceBuffer, dim: u32, t: u32, eps: f32) -> (DeviceBuffer, DeviceBuffer) {
     let td = t * dim;
     let mlp_tmp1 = gpu.storage(td as u64);
     let mlp_tmp2 = gpu.storage(td as u64);
@@ -2293,11 +2029,11 @@ fn mlp_sublayer_q(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, w: &QFfWeights, tier:
     ada_zero(gpu, s, ones, x2, one_plus_scale_mlp_buf, shift_mlp_buf, &mlp_tmp1, &mlp_tmp2, &x_scaled, dim, t, eps);
     let ff_dim = dim * 4;
     let h_pre = gpu.storage((t * ff_dim) as u64);
-    qquant_linear(ops, gpu, s, tier, &x_scaled, &w.w1, &h_pre, t, dim, ff_dim);
+    linear(ops, gpu, s, &x_scaled, &w.w1, &h_pre, t, dim, ff_dim);
     let h_act = gpu.storage((t * ff_dim) as u64);
     s.push(gpu.step(K_GELU, &[&h_pre, &h_act], &[t * ff_dim], t * ff_dim));
     let ff_out = gpu.storage(td as u64);
-    qquant_linear(ops, gpu, s, tier, &h_act, &w.w2, &ff_out, t, ff_dim, dim);
+    linear(ops, gpu, s, &h_act, &w.w2, &ff_out, t, ff_dim, dim);
     let x3 = gpu.storage(td as u64);
     gate_row(gpu, s, x2, gate_mlp_buf, &ff_out, &x3, t, dim, 1);
     (x3, ff_out)
@@ -2455,8 +2191,7 @@ impl AttachLora for LtxAvBlockQ {
 pub struct LtxBlockQ {
     gpu: Gpu,
     cfg: LtxDitConfig,
-    tier: QTier,
-    w: QBlockWeights,
+    w: BlockWeights,
     context_len: u32,
     ones_t: DeviceBuffer,
     /// This block's own `[9, dim]` `scale_shift_table` ON the device - 147 KB,
@@ -2476,12 +2211,12 @@ impl LtxBlockQ {
     pub fn on<'g>(gpu: &'g Gpu, cfg: &LtxDitConfig, weights: &Tensors, prefix: &str, tokens: u32, context_len: u32, tier: QTier) -> Transient<'g, LtxBlockQ> {
         cfg.assert_supported();
         let dim = cfg.inner_dim as usize;
-        let cached = QBlockWeights::quantize_host_stream(weights, prefix, Stream::Video, dim, cfg.apply_gated_attention, tier);
-        Self::on_cached(gpu, cfg, &cached, tokens, context_len, tier)
+        let cached = BlockWeights::quantize_host_stream(weights, prefix, Stream::Video, dim, cfg.apply_gated_attention, tier);
+        Self::on_cached(gpu, cfg, &cached, tokens, context_len)
     }
 
     /// [`Self::on`]'s cached twin: `cached` is an already-quantized
-    /// [`CachedQBlockWeights`] (from an earlier [`QBlockWeights::
+    /// [`CachedQBlockWeights`] (from an earlier [`BlockWeights::
     /// quantize_host`] call, or - the real point of this constructor -
     /// carried over from a PREVIOUS denoise step by
     /// [`crate::dit::forward_q_streamed`]'s per-generation cache). No GGUF
@@ -2490,8 +2225,8 @@ impl LtxBlockQ {
     /// step that Phase 8 attributed to GGUF read+dequant+quantize into a one-time cost
     /// paid on a generation's first forward call instead of on every one of
     /// its ~20-50 steps.
-    pub fn on_cached<'g>(gpu: &'g Gpu, cfg: &LtxDitConfig, cached: &CachedQBlockWeights, tokens: u32, context_len: u32, tier: QTier) -> Transient<'g, LtxBlockQ> {
-        Transient::on(gpu, Self::resident_on_cached(gpu.share(), cfg, cached, tokens, context_len, tier))
+    pub fn on_cached<'g>(gpu: &'g Gpu, cfg: &LtxDitConfig, cached: &CachedQBlockWeights, tokens: u32, context_len: u32) -> Transient<'g, LtxBlockQ> {
+        Transient::on(gpu, Self::resident_on_cached(gpu.share(), cfg, cached, tokens, context_len))
     }
 
     /// [`Self::on_cached`] for a block that is deliberately KEPT - a
@@ -2506,16 +2241,16 @@ impl LtxBlockQ {
     /// device memory is reclaimed when its SLOT is released, which is the
     /// window's job (`BlockWindow::acquire`), not a per-iteration concern.
     #[allow(clippy::too_many_arguments)]
-    pub fn resident_on_cached(gpu: Gpu, cfg: &LtxDitConfig, cached: &CachedQBlockWeights, tokens: u32, context_len: u32, tier: QTier) -> LtxBlockQ {
+    pub fn resident_on_cached(gpu: Gpu, cfg: &LtxDitConfig, cached: &CachedQBlockWeights, tokens: u32, context_len: u32) -> LtxBlockQ {
         cfg.assert_supported();
         let dim = cfg.inner_dim as usize;
-        let w = QBlockWeights::from_cached(&gpu, cached);
+        let w = BlockWeights::from_cached(&gpu, cached);
         let ones_t = gpu.storage(dim as u64);
         wf(&gpu, &ones_t, &vec![1.0f32; dim]);
         let sst_buf = gpu.storage(w.scale_shift_table.len() as u64);
         wf(&gpu, &sst_buf, &w.scale_shift_table);
         let _ = tokens;
-        LtxBlockQ { gpu, cfg: *cfg, tier, w, context_len, ones_t, sst_buf }
+        LtxBlockQ { gpu, cfg: *cfg, w, context_len, ones_t, sst_buf }
     }
 
     /// One block forward - same inputs/outputs as [`LtxBlock::forward`].
@@ -2585,8 +2320,8 @@ impl LtxBlockQ {
         let mut s: Vec<Step> = Vec::new();
         let td = t * dim;
 
-        let (x2, attn1_out, ca_raw) = self_attn_and_text_ca_q(&ops, gpu, &mut s, self.tier, &self.w, &self.ones_t, &x_buf, &mb, &ctx_buf, ctx_len, prompt_kv, SelfAttnTables::rope(cos_bufs, sin_bufs), dim, heads, head_dim, t, eps, false);
-        let (x3, ff_out) = mlp_sublayer_q(&ops, gpu, &mut s, &self.w.ff, self.tier, &self.ones_t, &x2, &mb.shift_mlp, &mb.one_plus_scale_mlp, &mb.gate_mlp, dim, t, eps);
+        let (x2, attn1_out, ca_raw) = self_attn_and_text_ca(&ops, gpu, &mut s, &self.w, &self.ones_t, &x_buf, &mb, &ctx_buf, ctx_len, prompt_kv, SelfAttnTables::rope(cos_bufs, sin_bufs), dim, heads, head_dim, t, eps, false);
+        let (x3, ff_out) = mlp_sublayer(&ops, gpu, &mut s, &self.w.ff, &self.ones_t, &x2, &mb.shift_mlp, &mb.one_plus_scale_mlp, &mb.gate_mlp, dim, t, eps);
         // Every `wf` above is a synchronous `queue.write_buffer` and NOTHING
         // computes until `submit`, so the span this closes is exactly the
         // host->device upload + graph recording cost, cleanly separated from
@@ -2723,8 +2458,8 @@ impl LtxBlockQ {
         let ops = block_ops(scratch);
         let mut s: Vec<Step> = Vec::new();
         let mb = ModBufs::derive(scratch, &mut s, adaln_buf, adaln_map_buf, &self.sst_buf, t, dim);
-        let (x2, _attn1_out, _ca_raw) = self_attn_and_text_ca_q(&ops, scratch, &mut s, self.tier, &self.w, &self.ones_t, x_buf, &mb, ctx_buf, ctx_len, prompt_kv, rope, dim, heads, head_dim, t, eps, ptb.video_self_attn);
-        let (x3, _ff_out) = mlp_sublayer_q(&ops, scratch, &mut s, &self.w.ff, self.tier, &self.ones_t, &x2, &mb.shift_mlp, &mb.one_plus_scale_mlp, &mb.gate_mlp, dim, t, eps);
+        let (x2, _attn1_out, _ca_raw) = self_attn_and_text_ca(&ops, scratch, &mut s, &self.w, &self.ones_t, x_buf, &mb, ctx_buf, ctx_len, prompt_kv, rope, dim, heads, head_dim, t, eps, ptb.video_self_attn);
+        let (x3, _ff_out) = mlp_sublayer(&ops, scratch, &mut s, &self.w.ff, &self.ones_t, &x2, &mb.shift_mlp, &mb.one_plus_scale_mlp, &mb.gate_mlp, dim, t, eps);
         timings.record_upload += s_rec.elapsed();
         let s_sub = std::time::Instant::now();
         if exec.pipelined {
@@ -2783,21 +2518,8 @@ impl LtxBlockQ {
 // a fp32 `[dim]` row, exactly as in [`LtxAvBlock::forward`].
 // ---------------------------------------------------------------------------
 
-/// [`AvCrossWeights`]'s quantized twin - both cross-modal `Attention` modules
-/// packed, both `[5, dim]` adaLN tables left fp32.
-struct QAvCrossWeights {
-    a2v: QAttnWeights,
-    v2a: QAttnWeights,
-    /// `[5, video.dim]`/`[5, audio.dim]` host copies, kept for the same
-    /// reason [`QBlockWeights::scale_shift_table`] is: the parity path
-    /// combines them with the model-level table on the HOST, the production
-    /// path adds them on the CARD, and one copy of the numbers is what stops
-    /// the two paths modulating against different tables.
-    table_video: Vec<f32>,
-    table_audio: Vec<f32>,
-}
 
-/// [`QAvCrossWeights`]'s host-only form - see [`CachedQLinear`]'s doc for why
+/// [`AvCrossWeights`]'s host-only form - see [`CachedQLinear`]'s doc for why
 /// the host/device split exists at all.
 struct CachedQAvCrossWeights {
     a2v: CachedQAttnWeights,
@@ -2816,10 +2538,10 @@ impl CachedQAvCrossWeights {
 }
 
 /// Resident quantized weights of one AV block.
-struct QAvBlockWeights {
-    vw: QBlockWeights,
-    aw: QBlockWeights,
-    avw: QAvCrossWeights,
+struct AvBlockWeights {
+    vw: BlockWeights,
+    aw: BlockWeights,
+    avw: AvCrossWeights,
 }
 
 /// [`CachedQBlockWeights`]'s audio+video twin - what an AV
@@ -2851,16 +2573,16 @@ impl CachedQAvBlockWeights {
         let table_audio = host_tensor(w, &format!("{prefix}.scale_shift_table_a2v_ca_audio"));
         assert_eq!(table_audio.len(), 5 * adim, "{prefix}.scale_shift_table_a2v_ca_audio must be [5, audio.dim]");
         CachedQAvBlockWeights {
-            vw: QBlockWeights::quantize_host_stream(w, prefix, Stream::Video, vdim, gated, tier),
-            aw: QBlockWeights::quantize_host_stream(w, prefix, Stream::Audio, adim, gated, tier),
+            vw: BlockWeights::quantize_host_stream(w, prefix, Stream::Video, vdim, gated, tier),
+            aw: BlockWeights::quantize_host_stream(w, prefix, Stream::Audio, adim, gated, tier),
             avw: CachedQAvCrossWeights {
                 // A2V's query is VIDEO (`q_dim = vdim`), its keys/values are
                 // AUDIO (`kv_dim = adim`), and it runs at AUDIO's head
                 // geometry (`inner_dim = adim`) - see [`LtxAvBlock`]'s doc.
                 // V2A is the mirror image, and `inner_dim` stays audio's in
                 // BOTH directions.
-                a2v: QAttnWeights::quantize_host(w, &format!("{prefix}.audio_to_video_attn"), gated, tier, vdim, adim, adim),
-                v2a: QAttnWeights::quantize_host(w, &format!("{prefix}.video_to_audio_attn"), gated, tier, adim, vdim, adim),
+                a2v: AttnWeights::quantize_host(w, &format!("{prefix}.audio_to_video_attn"), gated, tier, vdim, adim, adim),
+                v2a: AttnWeights::quantize_host(w, &format!("{prefix}.video_to_audio_attn"), gated, tier, adim, vdim, adim),
                 table_video,
                 table_audio,
             },
@@ -2868,7 +2590,7 @@ impl CachedQAvBlockWeights {
     }
 }
 
-impl QAvBlockWeights {
+impl AvBlockWeights {
     fn attach(&mut self, gpu: &Gpu, adapter: &RuntimeLora, prefix: &str, vdim: usize, adim: usize) {
         self.vw.attach(gpu, adapter, prefix, vdim);
         self.aw.attach(gpu, adapter, prefix, adim);
@@ -2876,13 +2598,13 @@ impl QAvBlockWeights {
         self.avw.v2a.attach(gpu, adapter, &format!("{prefix}.video_to_audio_attn"), adim, vdim, adim);
     }
 
-    fn from_cached(gpu: &Gpu, c: &CachedQAvBlockWeights) -> QAvBlockWeights {
-        QAvBlockWeights {
-            vw: QBlockWeights::from_cached(gpu, &c.vw),
-            aw: QBlockWeights::from_cached(gpu, &c.aw),
-            avw: QAvCrossWeights {
-                a2v: QAttnWeights::from_cached(gpu, &c.avw.a2v),
-                v2a: QAttnWeights::from_cached(gpu, &c.avw.v2a),
+    fn from_cached(gpu: &Gpu, c: &CachedQAvBlockWeights) -> AvBlockWeights {
+        AvBlockWeights {
+            vw: BlockWeights::from_cached(gpu, &c.vw),
+            aw: BlockWeights::from_cached(gpu, &c.aw),
+            avw: AvCrossWeights {
+                a2v: AttnWeights::from_cached(gpu, &c.avw.a2v),
+                v2a: AttnWeights::from_cached(gpu, &c.avw.v2a),
                 table_video: c.avw.table_video.clone(),
                 table_audio: c.avw.table_audio.clone(),
             },
@@ -3097,8 +2819,7 @@ fn av_block_body_q(
     ops: &Ops,
     gpu: &Gpu,
     s: &mut Vec<Step>,
-    tier: QTier,
-    w: &QAvBlockWeights,
+    w: &AvBlockWeights,
     ones_v: &DeviceBuffer,
     ones_a: &DeviceBuffer,
     vx_buf: &DeviceBuffer,
@@ -3129,9 +2850,9 @@ fn av_block_body_q(
     // ---- 1-2: each stream's self-attention + text cross-attention, run to
     // completion before the AV step touches either.
     #[rustfmt::skip]
-    let (vx1, v_attn1, v_ca) = self_attn_and_text_ca_q(ops, gpu, s, tier, &w.vw, ones_v, vx_buf, vm, v_ctx, v_ctx_len, v_prompt_kv, SelfAttnTables { cos: rope.v_cos, sin: rope.v_sin, bias: rope.v_bias }, vdim, vheads, vhd, tv, eps, ptb.video_self_attn);
+    let (vx1, v_attn1, v_ca) = self_attn_and_text_ca(ops, gpu, s, &w.vw, ones_v, vx_buf, vm, v_ctx, v_ctx_len, v_prompt_kv, SelfAttnTables { cos: rope.v_cos, sin: rope.v_sin, bias: rope.v_bias }, vdim, vheads, vhd, tv, eps, ptb.video_self_attn);
     #[rustfmt::skip]
-    let (ax1, a_attn1, a_ca) = self_attn_and_text_ca_q(ops, gpu, s, tier, &w.aw, ones_a, ax_buf, am, a_ctx, a_ctx_len, a_prompt_kv, SelfAttnTables::rope(rope.a_cos, rope.a_sin), adim, aheads, ahd, ta, eps, ptb.audio_self_attn);
+    let (ax1, a_attn1, a_ca) = self_attn_and_text_ca(ops, gpu, s, &w.aw, ones_a, ax_buf, am, a_ctx, a_ctx_len, a_prompt_kv, SelfAttnTables::rope(rope.a_cos, rope.a_sin), adim, aheads, ahd, ta, eps, ptb.audio_self_attn);
 
     // ---- 3: audio<->video cross-attention. `vx1`/`ax1` are the pre-AV
     // snapshot BOTH directions read. A cut direction (the isolated-modality
@@ -3152,7 +2873,7 @@ fn av_block_body_q(
     let a2v_ax_scaled = gpu.storage(atd as u64);
     ada_zero(gpu, s, ones_a, &ax1, &avm.scale_a2v_a, &avm.shift_a2v_a, &a_tmp1, &a_tmp2, &a2v_ax_scaled, adim, ta, eps);
     #[rustfmt::skip]
-    let a2v = attention_q(ops, gpu, s, tier, &w.avw.a2v, vdim, adim, adim, aheads, ahd, &a2v_vx_scaled, &a2v_ax_scaled, tv, ta, Some((rope.v_cross_cos, rope.v_cross_sin)), Some((rope.a_cross_cos, rope.a_cross_sin)), K_ROPE2D, eps, Attend::Cross);
+    let a2v = attention(ops, gpu, s, &w.avw.a2v, vdim, adim, adim, aheads, ahd, &a2v_vx_scaled, &a2v_ax_scaled, tv, ta, Some((rope.v_cross_cos, rope.v_cross_sin)), Some((rope.a_cross_cos, rope.a_cross_sin)), K_ROPE2D, eps, Attend::Cross);
     let vx2 = gpu.storage(vtd as u64);
     // `rows_per_cond = rows`: ONE gate row, broadcast across every token.
     gate_row(gpu, s, &vx1, cut_a2v.as_ref().unwrap_or(&avm.gate_a2v), &a2v, &vx2, tv, vdim, tv);
@@ -3166,13 +2887,13 @@ fn av_block_body_q(
     let v2a_ax_scaled = gpu.storage(atd as u64);
     ada_zero(gpu, s, ones_a, &ax1, &avm.scale_v2a_a, &avm.shift_v2a_a, &a_tmp3, &a_tmp4, &v2a_ax_scaled, adim, ta, eps);
     #[rustfmt::skip]
-    let v2a = attention_q(ops, gpu, s, tier, &w.avw.v2a, adim, vdim, adim, aheads, ahd, &v2a_ax_scaled, &v2a_vx_scaled, ta, tv, Some((rope.a_cross_cos, rope.a_cross_sin)), Some((rope.v_cross_cos, rope.v_cross_sin)), K_ROPE2D, eps, Attend::Cross);
+    let v2a = attention(ops, gpu, s, &w.avw.v2a, adim, vdim, adim, aheads, ahd, &v2a_ax_scaled, &v2a_vx_scaled, ta, tv, Some((rope.a_cross_cos, rope.a_cross_sin)), Some((rope.v_cross_cos, rope.v_cross_sin)), K_ROPE2D, eps, Attend::Cross);
     let ax2 = gpu.storage(atd as u64);
     gate_row(gpu, s, &ax1, cut_v2a.as_ref().unwrap_or(&avm.gate_v2a), &v2a, &ax2, ta, adim, ta);
 
     // ---- 4: video MLP (on the post-A2V state), then audio MLP.
-    let (vx3, v_ff) = mlp_sublayer_q(ops, gpu, s, &w.vw.ff, tier, ones_v, &vx2, &vm.shift_mlp, &vm.one_plus_scale_mlp, &vm.gate_mlp, vdim, tv, eps);
-    let (ax3, a_ff) = mlp_sublayer_q(ops, gpu, s, &w.aw.ff, tier, ones_a, &ax2, &am.shift_mlp, &am.one_plus_scale_mlp, &am.gate_mlp, adim, ta, eps);
+    let (vx3, v_ff) = mlp_sublayer(ops, gpu, s, &w.vw.ff, ones_v, &vx2, &vm.shift_mlp, &vm.one_plus_scale_mlp, &vm.gate_mlp, vdim, tv, eps);
+    let (ax3, a_ff) = mlp_sublayer(ops, gpu, s, &w.aw.ff, ones_a, &ax2, &am.shift_mlp, &am.one_plus_scale_mlp, &am.gate_mlp, adim, ta, eps);
     AvQBody { vx3, ax3, v_attn1, v_ca, v_ff, a_attn1, a_ca, a_ff, a2v, v2a }
 }
 
@@ -3184,8 +2905,7 @@ pub struct LtxAvBlockQ {
     gpu: Gpu,
     vcfg: LtxDitConfig,
     acfg: LtxAudioDitConfig,
-    tier: QTier,
-    w: QAvBlockWeights,
+    w: AvBlockWeights,
     v_ctx_len: u32,
     a_ctx_len: u32,
     ones_v: DeviceBuffer,
@@ -3205,14 +2925,14 @@ impl LtxAvBlockQ {
     #[allow(clippy::too_many_arguments)]
     pub fn on<'g>(gpu: &'g Gpu, vcfg: &LtxDitConfig, acfg: &LtxAudioDitConfig, weights: &Tensors, prefix: &str, v_ctx_len: u32, a_ctx_len: u32, tier: QTier) -> Transient<'g, LtxAvBlockQ> {
         let cached = CachedQAvBlockWeights::quantize(weights, prefix, vcfg, acfg, tier);
-        LtxAvBlockQ::on_cached(gpu, vcfg, acfg, &cached, v_ctx_len, a_ctx_len, tier)
+        LtxAvBlockQ::on_cached(gpu, vcfg, acfg, &cached, v_ctx_len, a_ctx_len)
     }
 
     /// [`Self::on`]'s cached twin - no GGUF read and no CPU quantization, only
     /// device uploads of already-quantized host bytes.
     #[allow(clippy::too_many_arguments)]
-    pub fn on_cached<'g>(gpu: &'g Gpu, vcfg: &LtxDitConfig, acfg: &LtxAudioDitConfig, cached: &CachedQAvBlockWeights, v_ctx_len: u32, a_ctx_len: u32, tier: QTier) -> Transient<'g, LtxAvBlockQ> {
-        Transient::on(gpu, Self::resident_on_cached(gpu.share(), vcfg, acfg, cached, v_ctx_len, a_ctx_len, tier))
+    pub fn on_cached<'g>(gpu: &'g Gpu, vcfg: &LtxDitConfig, acfg: &LtxAudioDitConfig, cached: &CachedQAvBlockWeights, v_ctx_len: u32, a_ctx_len: u32) -> Transient<'g, LtxAvBlockQ> {
+        Transient::on(gpu, Self::resident_on_cached(gpu.share(), vcfg, acfg, cached, v_ctx_len, a_ctx_len))
     }
 
     /// [`Self::on_cached`] for a KEPT block - the constructor
@@ -3220,9 +2940,9 @@ impl LtxAvBlockQ {
     /// (re-)upload. See [`LtxBlockQ::resident_on_cached`] for why residency
     /// gets its own named constructor instead of the guarded default.
     #[allow(clippy::too_many_arguments)]
-    pub fn resident_on_cached(gpu: Gpu, vcfg: &LtxDitConfig, acfg: &LtxAudioDitConfig, cached: &CachedQAvBlockWeights, v_ctx_len: u32, a_ctx_len: u32, tier: QTier) -> LtxAvBlockQ {
+    pub fn resident_on_cached(gpu: Gpu, vcfg: &LtxDitConfig, acfg: &LtxAudioDitConfig, cached: &CachedQAvBlockWeights, v_ctx_len: u32, a_ctx_len: u32) -> LtxAvBlockQ {
         vcfg.assert_supported();
-        let w = QAvBlockWeights::from_cached(&gpu, cached);
+        let w = AvBlockWeights::from_cached(&gpu, cached);
         let up = |v: &[f32]| -> DeviceBuffer {
             let b = gpu.storage(v.len() as u64);
             wf(&gpu, &b, v);
@@ -3239,7 +2959,7 @@ impl LtxAvBlockQ {
             gate_row_video: up(&w.avw.table_video[4 * vdim..5 * vdim]),
             gate_row_audio: up(&w.avw.table_audio[4 * adim..5 * adim]),
         };
-        LtxAvBlockQ { gpu, vcfg: *vcfg, acfg: *acfg, tier, w, v_ctx_len, a_ctx_len, ones_v, ones_a, v_sst_buf, a_sst_buf, av }
+        LtxAvBlockQ { gpu, vcfg: *vcfg, acfg: *acfg, w, v_ctx_len, a_ctx_len, ones_v, ones_a, v_sst_buf, a_sst_buf, av }
     }
 
     /// One AV block forward with the full parity tap set - same inputs and
@@ -3292,7 +3012,7 @@ impl LtxAvBlockQ {
         let ops = block_ops(gpu);
         let mut s: Vec<Step> = Vec::new();
         #[rustfmt::skip]
-        let b = av_block_body_q(&ops, gpu, &mut s, self.tier, &self.w, &self.ones_v, &self.ones_a, &vx_buf, &ax_buf, &vm, &am, &avm,
+        let b = av_block_body_q(&ops, gpu, &mut s, &self.w, &self.ones_v, &self.ones_a, &vx_buf, &ax_buf, &vm, &am, &avm,
             &v_ctx, self.v_ctx_len, &a_ctx, self.a_ctx_len, (v_prompt_kv, a_prompt_kv), rope, &self.vcfg, &self.acfg, tv, ta, ptb);
         gpu.submit(&[], &s);
         let (vtd, atd) = ((tv * vdim) as usize, (ta * adim) as usize);
@@ -3402,7 +3122,7 @@ impl LtxAvBlockQ {
         let am = ModBufs::derive(scratch, &mut s, a_adaln_buf, a_adaln_map, &self.a_sst_buf, ta, adim);
         let avm = AvModBufs::derive(scratch, &mut s, av, &self.av, tv, vdim, ta, adim);
         #[rustfmt::skip]
-        let b = av_block_body_q(&ops, scratch, &mut s, self.tier, &self.w, &self.ones_v, &self.ones_a, vx_buf, ax_buf, &vm, &am, &avm,
+        let b = av_block_body_q(&ops, scratch, &mut s, &self.w, &self.ones_v, &self.ones_a, vx_buf, ax_buf, &vm, &am, &avm,
             v_ctx, self.v_ctx_len, a_ctx, self.a_ctx_len, (av.v_prompt_kv, av.a_prompt_kv), rope, &self.vcfg, &self.acfg, tv, ta, ptb);
         timings.record_upload += s_rec.elapsed();
         let s_sub = std::time::Instant::now();
@@ -3633,6 +3353,7 @@ impl EmbeddingsConnector {
         let (cos_bufs, sin_bufs) = upload_rope_tables(gpu, &rope);
 
         let mut ops: Vec<Step> = Vec::new();
+        let op = block_ops(gpu);
         let td = s * dim;
         let x_buf = gpu.storage(td as u64);
         wf(gpu, &x_buf, &x);
@@ -3642,7 +3363,7 @@ impl EmbeddingsConnector {
         for blk in &self.blocks {
             let normed = gpu.storage(td as u64);
             rmsnorm(gpu, &mut ops, &cur, &self.ones, &normed, dim, s, self.eps);
-            let attn_out = attention(gpu, &mut ops, &blk.attn1, dim, dim, dim, self.heads, self.head_dim, &normed, &normed, s, s, Some((&cos_bufs, &sin_bufs)), Some((&cos_bufs, &sin_bufs)), K_ROPE2D, self.eps, Attend::SelfAttn(None));
+            let attn_out = attention(&op, gpu, &mut ops, &blk.attn1, dim, dim, dim, self.heads, self.head_dim, &normed, &normed, s, s, Some((&cos_bufs, &sin_bufs)), Some((&cos_bufs, &sin_bufs)), K_ROPE2D, self.eps, Attend::SelfAttn(None));
             let x2 = gpu.storage(td as u64);
             add2(gpu, &mut ops, &attn_out, &cur, &x2, td);
 
@@ -3650,11 +3371,11 @@ impl EmbeddingsConnector {
             rmsnorm(gpu, &mut ops, &x2, &self.ones, &normed2, dim, s, self.eps);
             let ff_dim = dim * 4;
             let h_pre = gpu.storage((s * ff_dim) as u64);
-            linear(gpu, &mut ops, &normed2, &blk.ff.w1, blk.ff.b1.as_ref(), &h_pre, s, dim, ff_dim);
+            linear(&op, gpu, &mut ops, &normed2, &blk.ff.w1, &h_pre, s, dim, ff_dim);
             let h_act = gpu.storage((s * ff_dim) as u64);
             ops.push(gpu.step(K_GELU, &[&h_pre, &h_act], &[s * ff_dim], s * ff_dim));
             let ff_out = gpu.storage(td as u64);
-            linear(gpu, &mut ops, &h_act, &blk.ff.w2, blk.ff.b2.as_ref(), &ff_out, s, ff_dim, dim);
+            linear(&op, gpu, &mut ops, &h_act, &blk.ff.w2, &ff_out, s, ff_dim, dim);
             let x3 = gpu.storage(td as u64);
             add2(gpu, &mut ops, &ff_out, &x2, &x3, td);
             cur = x3;

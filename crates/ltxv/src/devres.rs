@@ -756,7 +756,7 @@ impl DitSession {
                 break;
             }
             let cached = weights(g as usize, HostCopy::Release);
-            let mut blk = LtxBlockQ::resident_on_cached(scratch.share(), cfg, &cached, t as u32, context_len as u32, tier);
+            let mut blk = LtxBlockQ::resident_on_cached(scratch.share(), cfg, &cached, t as u32, context_len as u32);
             adapted(&self.adapter, &mut blk, g as usize);
             w.slots[idx] = Some((g, blk));
             w.uploads += 1;
@@ -865,7 +865,7 @@ impl DitSession {
             // cannot leave the window's cursor out of step with the stack.
             let (slot_idx, uploaded, mut up_ms) = match guard.as_mut() {
                 Some(w) => w.acquire(scratch, l, per_block, scratch.memory_device(), || {
-                    let mut blk = LtxBlockQ::resident_on_cached(scratch.share(), cfg, &weights(l, HostCopy::Keep), t as u32, context_len as u32, tier);
+                    let mut blk = LtxBlockQ::resident_on_cached(scratch.share(), cfg, &weights(l, HostCopy::Keep), t as u32, context_len as u32);
                     adapted(&self.adapter, &mut blk, l);
                     blk
                 }),
@@ -896,7 +896,7 @@ impl DitSession {
                     // stage at all.
                     let s = std::time::Instant::now();
                     let cached = weights(l, HostCopy::Keep);
-                    let mut blk = LtxBlockQ::on_cached(scratch, cfg, &cached, t as u32, context_len as u32, tier);
+                    let mut blk = LtxBlockQ::on_cached(scratch, cfg, &cached, t as u32, context_len as u32);
                     adapted(&self.adapter, &mut *blk, l);
                     up_ms += s.elapsed();
                     blk.forward_prod_dev(scratch, &x_dev, &adaln_buf, &adaln_map_buf, &ctx_buf, prompt_kv, rope, t as u32, &mut bt, perturbations.block(l), self.exec)
@@ -1079,7 +1079,7 @@ impl AvDitSession {
                 break;
             }
             let cached = weights(g as usize, HostCopy::Release);
-            let mut blk = LtxAvBlockQ::resident_on_cached(scratch.share(), &cfg.video, &cfg.audio, &cached, v_context_len as u32, a_context_len as u32, tier);
+            let mut blk = LtxAvBlockQ::resident_on_cached(scratch.share(), &cfg.video, &cfg.audio, &cached, v_context_len as u32, a_context_len as u32);
             adapted(&self.adapter, &mut blk, g as usize);
             w.slots[idx] = Some((g, blk));
             w.uploads += 1;
@@ -1155,7 +1155,7 @@ impl AvDitSession {
 
         let (tv, ta) = (inp.tv as u32, inp.ta as u32);
         let resident_build = |scratch: &Gpu, c: &CachedQAvBlockWeights, l: usize| {
-            let mut blk = LtxAvBlockQ::resident_on_cached(scratch.share(), &cfg.video, &cfg.audio, c, inp.v_context_len as u32, inp.a_context_len as u32, tier);
+            let mut blk = LtxAvBlockQ::resident_on_cached(scratch.share(), &cfg.video, &cfg.audio, c, inp.v_context_len as u32, inp.a_context_len as u32);
             adapted(&self.adapter, &mut blk, l);
             blk
         };
@@ -1179,7 +1179,7 @@ impl AvDitSession {
                     // states: an untimed upload on the arm that does nothing
                     // BUT upload reads as zero exactly when it dominates.
                     let s = std::time::Instant::now();
-                    let mut blk = LtxAvBlockQ::on_cached(scratch, &cfg.video, &cfg.audio, &weights(l, HostCopy::Keep), inp.v_context_len as u32, inp.a_context_len as u32, tier);
+                    let mut blk = LtxAvBlockQ::on_cached(scratch, &cfg.video, &cfg.audio, &weights(l, HostCopy::Keep), inp.v_context_len as u32, inp.a_context_len as u32);
                     adapted(&self.adapter, &mut *blk, l);
                     up_ms += s.elapsed();
                     blk.forward_prod_dev(scratch, &vx_dev, &ax_dev, &v_adaln_buf, &v_adaln_map, &a_adaln_buf, &a_adaln_map, &av, &v_ctx, &a_ctx, inp.rope, tv, ta, &mut bt, inp.perturbations.block(l), self.exec)
