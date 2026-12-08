@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! `crates/qwen35` and `crates/qwen35moe` both call `model::gdn_mixer::
-//! {gdn_mixer_fwd, gdn_mixer_bwd}` / `model::gqa_mixer::{gqa_mixer_fwd,
-//! gqa_mixer_bwd}` from their own thin, crate-local `layer_gdn_fwd`/
-//! `layer_gqa_fwd`/`gdn_mixer_bwd`/`gqa_mixer_bwd` wrappers, each resolving
+//! {gdn_mixer_fwd, gdn_layer_bwd}` / `model::gqa_mixer::{gqa_mixer_fwd,
+//! gqa_layer_bwd}` from their own crate-local `layer_gdn_fwd`/
+//! `layer_gqa_fwd`/`gdn_mixer_bwd`/`gqa_mixer_bwd` callers, each resolving
 //! the shared `*MixerIds` struct against its OWN pipeline list's own local
 //! kernel-index numbering (`model.rs`'s "position-dependent" convention).
 //! Since `model` cannot depend on either downstream crate (they depend on

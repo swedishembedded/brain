@@ -48,6 +48,23 @@ use crate::ops::PagedDecodeShape;
 /// read that no unit test on that backend can see.
 pub const UNREGISTERED: usize = usize::MAX;
 
+/// The backward of one of a layer's linear projections `y = x Wᵀ`, as a shared layer backward
+/// ([`crate::gdn_mixer::gdn_layer_bwd`], [`crate::gqa_mixer::gqa_layer_bwd`]) asks its model for it: the model runs
+/// it with its own weights, tiers and adapters, which is why projections stay in the model. `leaf` is the
+/// projection's checkpoint name within the layer (`out_proj`, `q_proj`, ...); `x` is the `[m, k]` input,
+/// `d_out` the `[m, nout]` output gradient, and the input gradient goes into `dx`, overwriting it unless
+/// `accumulate`. The model also writes the weight's own gradients where it trains them.
+pub struct ProjBwd<'a> {
+    pub leaf: &'static str,
+    pub d_out: &'a DeviceBuffer,
+    pub x: &'a DeviceBuffer,
+    pub dx: &'a DeviceBuffer,
+    pub m: u32,
+    pub k: u32,
+    pub nout: u32,
+    pub accumulate: bool,
+}
+
 /// Kernel-pipeline indices a model supplies from its own PIPELINES list. Only
 /// the kernels a given helper uses need valid indices; every other slot is
 /// [`UNREGISTERED`].

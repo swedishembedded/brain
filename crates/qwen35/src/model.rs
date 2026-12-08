@@ -699,12 +699,6 @@ fn gdn_mixer_decode_ids() -> model::gdn_mixer::GdnMixerDecodeIds {
     model::gdn_mixer::GdnMixerDecodeIds { conv: gdn_conv_ids(), splice: SPLICE }
 }
 
-/// Everything [`Qwen35::layer_gdn_fwd`]'s training branch saves for
-/// [`Qwen35::backward`]'s GDN mixer arm. `internals` is the LoRA-agnostic
-/// mixer math's own saved state (`model::gdn_mixer`, shared with
-/// `crates/qwen35moe`); `gated` is this crate's own `out_proj` input (the
-/// hoisted forward's return value), kept here since only the LOCAL
-/// `out_proj` backward reads it - see `model::gdn_mixer`'s own module doc.
 /// What a GDN layer's backward starts from: every intermediate of the whole
 /// sequence, or - with `TrainOpts::gdn_segment_tokens` - only the four
 /// projections and a recurrent-state snapshot per segment, the intermediates
@@ -714,6 +708,9 @@ enum GdnSaved {
     Segmented { bounds: model::gdn_segment::GdnSegmentBounds, mixed_qkv: DeviceBuffer, bproj: DeviceBuffer, aproj: DeviceBuffer, z: DeviceBuffer },
 }
 
+/// Everything [`Qwen35::layer_gdn_fwd`]'s training branch saves for
+/// [`Qwen35::backward`]'s GDN mixer arm: the mixer's own saved state and its
+/// output `gated`, `out_proj`'s input ([`model::gdn_mixer::gdn_layer_bwd`]).
 struct GdnLayerActs {
     saved: GdnSaved,
     gated: DeviceBuffer,
@@ -3320,13 +3317,7 @@ impl Qwen35 {
 
         // conv+split+l2norm+decay-gate+recurrence+gated-norm - LoRA/dtype-
         // agnostic, shared with `crates/qwen35moe` (`model::gdn_mixer`).
-        let weights = model::gdn_mixer::GdnMixerWeights {
-            conv1d_weight: self.w(&p("conv1d.weight")),
-            a_log: self.w(&p("A_log")),
-            dt_bias: self.w(&p("dt_bias")),
-            norm_weight: self.w(&p("norm.weight")),
-            ones_khd: &self.ones_khd,
-        };
+        let weights = model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd);
         // Set by the segments arm when the gated norm also wrote the E4M3 rows the output projection reads.
         let mut out_proj_act: Option<Act> = None;
         let (gated, internals) = match call {
@@ -3620,7 +3611,7 @@ impl Qwen35 {
             // Each sequence of a multi-sequence round brings its own tables below.
             Some(GqaCached::Segments(round, _)) => (&round.rows.cos, &round.rows.sin),
         };
-        let weights = model::gqa_mixer::GqaMixerWeights { q_norm: self.w(&p("q_norm.weight")), k_norm: self.w(&p("k_norm.weight")), cos, sin };
+        let weights = model::gqa_mixer::GqaMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), cos, sin);
         // Set by the decode arm that fuses the sigmoid gate into the quantiser.
         let mut o_proj_act: Option<Act> = None;
         // A sliding-window layer attends its ring (`GqaCached::Ring`, or a decode step over a ring window); the
@@ -4469,112 +4460,62 @@ impl Qwen35 {
 
     // ---- backward (training builds only) -----------------------------------
 
-    /// Reverse of [`Self::layer_gdn_fwd`]'s 11 steps. `d_out` is the upstream
-    /// gradient into this layer's mixer output; accumulates into `d_xn1`
-    /// (already zero-fresh - the FIRST touch below is a plain overwrite,
-    /// `acc=0`). Mirrors `qwen35moe::model::Qwen35::gdn_mixer_bwd` exactly
-    /// (the mixer math is identical between the two archs).
+    /// Reverse of [`Self::layer_gdn_fwd`] ([`model::gdn_mixer::gdn_layer_bwd`]): `d_out` is the gradient into the
+    /// layer's mixer output, and the input gradient is written into `d_xn1`.
     fn gdn_mixer_bwd(&self, l: usize, xn1: &DeviceBuffer, la: &GdnLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32) {
-        let g = &self.gpu;
         let c = &self.cfg;
-        let d = c.d_model;
-        let conv_dim = c.linear_conv_dim();
-        let value_dim = c.linear_value_dim();
-        let nvh = c.linear_num_value_heads;
-        let p = |s: &str| format!("blocks.{l}.linear_attn.{s}");
-
-        // out_proj backward (LoRA dispatch stays local).
-        let d_gated = g.storage((n * value_dim) as u64);
-        {
-            let mut s = Vec::new();
-            self.proj_bwd(&mut s, "out_proj", d_out, &la.gated, &p("out_proj.weight"), &d_gated, n, value_dim, d, 0);
-            g.submit(&[], &s);
-        }
-
-        // Reverse of the hoisted `model::gdn_mixer::gdn_mixer_fwd` internals.
-        let shape = model::gdn_mixer::GdnMixerShape {
-            gdn: GdnShape { b: self.b, h: nvh, t: self.run_len(), dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: self.run_chunk() },
-            nkh: c.linear_num_key_heads,
-            conv_kernel: c.linear_conv_kernel_dim,
-            rms_eps: c.rms_eps,
+        let scope = format!("blocks.{l}.linear_attn");
+        let p = |leaf: &str| format!("{scope}.{leaf}");
+        let gdn = GdnShape { b: self.b, h: c.linear_num_value_heads, t: self.run_len(), dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: self.run_chunk() };
+        let saved = match &la.saved {
+            GdnSaved::Full(acts) => model::gdn_mixer::GdnSavedRef::Full(acts),
+            GdnSaved::Segmented { bounds, mixed_qkv, bproj, aproj, z } => model::gdn_mixer::GdnSavedRef::Segmented { bounds, inputs: model::gdn_segment::GdnMixerInputs { mixed_qkv, bproj, aproj, z } },
         };
-        let weights = model::gdn_mixer::GdnMixerWeights {
-            conv1d_weight: self.w(&p("conv1d.weight")),
-            a_log: self.w(&p("A_log")),
-            dt_bias: self.w(&p("dt_bias")),
-            norm_weight: self.w(&p("norm.weight")),
-            ones_khd: &self.ones_khd,
+        let layer = model::gdn_mixer::GdnLayerBwd {
+            shape: model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps },
+            weights: model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd),
+            grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| {
+                let name = p(leaf);
+                self.trainable(&name).then(|| self.g(&name))
+            }),
+            saved,
+            xn1,
+            gated: &la.gated,
+            d_out,
+            d_xn1,
+            d_model: c.d_model,
+            n,
         };
-        let grads = model::gdn_mixer::GdnMixerGrads {
-            conv1d_weight: self.trainable(&p("conv1d.weight")).then(|| self.g(&p("conv1d.weight"))),
-            a_log: self.trainable(&p("A_log")).then(|| self.g(&p("A_log"))),
-            dt_bias: self.trainable(&p("dt_bias")).then(|| self.g(&p("dt_bias"))),
-            norm_weight: self.trainable(&p("norm.weight")).then(|| self.g(&p("norm.weight"))),
-        };
-        let (d_mixed_qkv, d_bproj, d_aproj, d_z) = match &la.saved {
-            GdnSaved::Full(acts) => model::gdn_mixer::gdn_mixer_bwd(g, &gdn_mixer_ids(), &shape, &weights, &grads, acts, &d_gated, n),
-            GdnSaved::Segmented { bounds, mixed_qkv, bproj, aproj, z } => {
-                let inp = model::gdn_segment::GdnMixerInputs { mixed_qkv, bproj, aproj, z };
-                model::gdn_segment::gdn_mixer_seg_bwd(g, &gdn_mixer_ids(), &shape, &weights, &grads, &inp, bounds, &d_gated)
-            }
-        };
-
-        // in_proj_b/a/z backward (LoRA dispatch stays local). FIRST touch to
-        // d_xn1 in this function (acc=0) -- in_proj_qkv (below) accumulates
-        // last of all.
-        {
-            let mut s = Vec::new();
-            self.proj_bwd(&mut s, "in_proj_b", &d_bproj, xn1, &p("in_proj_b.weight"), d_xn1, n, d, nvh, 0);
-            self.proj_bwd(&mut s, "in_proj_a", &d_aproj, xn1, &p("in_proj_a.weight"), d_xn1, n, d, nvh, 1);
-            self.proj_bwd(&mut s, "in_proj_z", &d_z, xn1, &p("in_proj_z.weight"), d_xn1, n, d, value_dim, 1);
-            g.submit(&[], &s);
-        }
-
-        // in_proj_qkv backward (last accumulate into d_xn1; LoRA dispatch
-        // stays local).
-        {
-            let mut s = Vec::new();
-            self.proj_bwd(&mut s, "in_proj_qkv", &d_mixed_qkv, xn1, &p("in_proj_qkv.weight"), d_xn1, n, d, conv_dim, 1);
-            g.submit(&[], &s);
-        }
+        model::gdn_mixer::gdn_layer_bwd(&self.gpu, &gdn_mixer_ids(), &layer, &mut |s, proj| self.layer_proj_bwd(s, &scope, proj));
     }
 
-    /// Reverse of [`Self::layer_gqa_fwd`]'s 7 steps. Mirrors
-    /// `qwen35moe::model::Qwen35::gqa_mixer_bwd` exactly. `prefix` matches
-    /// the forward call's own (see [`Self::layer_gqa_fwd`]'s doc).
+    /// Reverse of [`Self::layer_gqa_fwd`] ([`model::gqa_mixer::gqa_layer_bwd`]). `prefix` matches the forward call's
+    /// own (see [`Self::layer_gqa_fwd`]'s doc).
     fn gqa_mixer_bwd(&self, prefix: &str, xn1: &DeviceBuffer, la: &GqaLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32) {
-        let g = &self.gpu;
         let c = &self.cfg;
-        let d = c.d_model;
-        let (nh, nkv, hd) = (c.n_heads, c.n_kv_heads, c.head_dim);
-        let (qpd, qd, kvd) = (c.q_proj_dim(), c.q_dim(), c.kv_dim());
-        let p = |s: &str| format!("{prefix}.{s}");
-
-        // o_proj backward (LoRA dispatch stays local).
-        let d_ctx_gated = g.storage((n * qd) as u64);
-        {
-            let mut s = Vec::new();
-            self.proj_bwd(&mut s, "o_proj", d_out, &la.ctx_gated, &p("o_proj.weight"), &d_ctx_gated, n, qd, d, 0);
-            g.submit(&[], &s);
-        }
-
-        // Reverse of the hoisted `model::gqa_mixer::gqa_mixer_fwd` internals.
-        let shape = model::gqa_mixer::GqaMixerShape { b: self.b, t: self.run_len(), n_heads: nh, n_kv_heads: nkv, head_dim: hd, rotary_half: c.rotary_dim() / 2, rms_eps: c.rms_eps };
-        let weights = model::gqa_mixer::GqaMixerWeights { q_norm: self.w(&p("q_norm.weight")), k_norm: self.w(&p("k_norm.weight")), cos: &self.cos, sin: &self.sin };
-        let grads = model::gqa_mixer::GqaMixerGrads {
-            q_norm: self.trainable(&p("q_norm.weight")).then(|| self.g(&p("q_norm.weight"))),
-            k_norm: self.trainable(&p("k_norm.weight")).then(|| self.g(&p("k_norm.weight"))),
+        let p = |leaf: &str| format!("{prefix}.{leaf}");
+        let layer = model::gqa_mixer::GqaLayerBwd {
+            shape: model::gqa_mixer::GqaMixerShape { b: self.b, t: self.run_len(), n_heads: c.n_heads, n_kv_heads: c.n_kv_heads, head_dim: c.head_dim, rotary_half: c.rotary_dim() / 2, rms_eps: c.rms_eps },
+            weights: model::gqa_mixer::GqaMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.cos, &self.sin),
+            grads: model::gqa_mixer::GqaMixerGrads::by_leaf(|leaf| {
+                let name = p(leaf);
+                self.trainable(&name).then(|| self.g(&name))
+            }),
+            saved: &la.internals,
+            xn1,
+            ctx_gated: &la.ctx_gated,
+            d_out,
+            d_xn1,
+            d_model: c.d_model,
+            n,
         };
-        let (d_q_full, d_k, d_v) = model::gqa_mixer::gqa_mixer_bwd(g, &gqa_mixer_ids(), &shape, &weights, &grads, &la.internals, &d_ctx_gated, n);
+        model::gqa_mixer::gqa_layer_bwd(&self.gpu, &gqa_mixer_ids(), &layer, &mut |s, proj| self.layer_proj_bwd(s, prefix, proj));
+    }
 
-        // q/k/v proj backward (LoRA dispatch stays local).
-        {
-            let mut s = Vec::new();
-            self.proj_bwd(&mut s, "q_proj", &d_q_full, xn1, &p("q_proj.weight"), d_xn1, n, d, qpd, 0);
-            self.proj_bwd(&mut s, "k_proj", &d_k, xn1, &p("k_proj.weight"), d_xn1, n, d, kvd, 1);
-            self.proj_bwd(&mut s, "v_proj", &d_v, xn1, &p("v_proj.weight"), d_xn1, n, d, kvd, 1);
-            g.submit(&[], &s);
-        }
+    /// [`Self::proj_bwd`] for a shared layer backward's projection, its weight `{scope}.{leaf}.weight`.
+    fn layer_proj_bwd(&self, steps: &mut Vec<Step>, scope: &str, proj: &model::block::ProjBwd) {
+        let wname = format!("{scope}.{}.weight", proj.leaf);
+        self.proj_bwd(steps, proj.leaf, proj.d_out, proj.x, &wname, proj.dx, proj.m, proj.k, proj.nout, u32::from(proj.accumulate));
     }
 
     /// Reverse of [`Self::mlp_fwd`]. Returns `d_xn2` (the gradient into the

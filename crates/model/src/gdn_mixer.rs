@@ -19,12 +19,16 @@
 //! `out_proj`. [`gdn_mixer_bwd`] is the exact mirror: it takes `d_gated` (the
 //! caller's own `out_proj` backward output) and returns `(d_mixed_qkv,
 //! d_bproj, d_aproj, d_z)` for the caller's own `in_proj_*` backward.
+//! [`gdn_layer_bwd`] is the whole layer's backward around it - the order and
+//! accumulation of the five projections' backwards - with each projection's
+//! own backward asked of the model ([`ProjBwd`]), so every trainer of this
+//! layer runs one implementation of it.
 
-use gpu_core::{f, DeviceBuffer, Gpu};
+use gpu_core::{f, DeviceBuffer, Gpu, Step};
 
 use audio::conv::{conv1d_bwd, conv1d_fwd, Conv1d, ConvKernels};
 
-use crate::block::{kv_expand_bwd, kv_expand_fwd, rmsnorm_bwd, rmsnorm_fwd, KernelIds};
+use crate::block::{kv_expand_bwd, kv_expand_fwd, rmsnorm_bwd, rmsnorm_fwd, KernelIds, ProjBwd};
 use crate::gdn::{
     gdn_chunk_bwd, gdn_chunk_bwd_tokens, gdn_chunk_fwd, gdn_chunk_fwd_tokens, gdn_chunk_fwd_train, gdn_chunk_fwd_train_tokens, gdn_qk_bwd_tokens, gdn_recurrent_step, tokens_prefix_offered, GdnBwdIds, GdnBwdScratchBufs, GdnChunkMajorOut, GdnIds, GdnRecurrentScratch, GdnScratchBufs, GdnTokScratchBufs, GdnTokenInputs,
     GdnScratchTrainBufs, GdnShape,
@@ -121,6 +125,26 @@ pub struct GdnMixerGrads<'a> {
     pub a_log: Option<&'a DeviceBuffer>,
     pub dt_bias: Option<&'a DeviceBuffer>,
     pub norm_weight: Option<&'a DeviceBuffer>,
+}
+
+/// The mixer's own checkpoint leaves within a layer's `linear_attn.` scope, in [`GdnMixerWeights`] field order.
+const MIXER_LEAVES: [&str; 4] = ["conv1d.weight", "A_log", "dt_bias", "norm.weight"];
+
+impl<'a> GdnMixerWeights<'a> {
+    /// The mixer's weights, each looked up by its checkpoint leaf (`conv1d.weight`, `A_log`, `dt_bias`,
+    /// `norm.weight`) through the caller's `weight`.
+    pub fn by_leaf(weight: impl Fn(&str) -> &'a DeviceBuffer, ones_khd: &'a DeviceBuffer) -> Self {
+        let [conv1d_weight, a_log, dt_bias, norm_weight] = MIXER_LEAVES.map(weight);
+        GdnMixerWeights { conv1d_weight, a_log, dt_bias, norm_weight, ones_khd }
+    }
+}
+
+impl<'a> GdnMixerGrads<'a> {
+    /// The gradient buffers of [`GdnMixerWeights::by_leaf`]'s weights, `None` where `grad` says the leaf is frozen.
+    pub fn by_leaf(grad: impl Fn(&str) -> Option<&'a DeviceBuffer>) -> Self {
+        let [conv1d_weight, a_log, dt_bias, norm_weight] = MIXER_LEAVES.map(grad);
+        GdnMixerGrads { conv1d_weight, a_log, dt_bias, norm_weight }
+    }
 }
 
 /// Everything [`gdn_mixer_bwd`] needs beyond what it recomputes fresh -
@@ -1226,6 +1250,60 @@ fn channel_major_conv(g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, x: &Dev
 /// caller's own `in_proj_*` backward. `n` must match the forward call's own.
 pub fn gdn_mixer_bwd(g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, w: &GdnMixerWeights, gw: &GdnMixerGrads, la: &GdnMixerActs, d_gated: &DeviceBuffer, n: u32) -> (DeviceBuffer, DeviceBuffer, DeviceBuffer, DeviceBuffer) {
     gdn_mixer_stream_bwd(g, ids, shape, w, gw, la, d_gated, n, None).0
+}
+
+/// What a Gated DeltaNet layer's forward saved for its mixer's backward.
+pub enum GdnSavedRef<'a> {
+    /// Every intermediate of the whole sequence ([`gdn_mixer_fwd`]'s acts), reversed by [`gdn_mixer_bwd`].
+    Full(&'a GdnMixerActs),
+    /// The four projections and a state snapshot per segment ([`crate::gdn_segment::gdn_mixer_seg_fwd`]), the
+    /// intermediates rebuilt one segment at a time by [`crate::gdn_segment::gdn_mixer_seg_bwd`].
+    Segmented { bounds: &'a crate::gdn_segment::GdnSegmentBounds, inputs: crate::gdn_segment::GdnMixerInputs<'a> },
+}
+
+/// One Gated DeltaNet layer's backward: the mixer's shape, weights and saved state as the forward ran it, the
+/// layer's input `xn1` (`[n, d_model]`, every in-projection's input) and the mixer's output `gated` (`out_proj`'s
+/// input), the gradient `d_out` into the layer's output and `d_xn1`, which receives the input gradient.
+pub struct GdnLayerBwd<'a> {
+    pub shape: GdnMixerShape,
+    pub weights: GdnMixerWeights<'a>,
+    pub grads: GdnMixerGrads<'a>,
+    pub saved: GdnSavedRef<'a>,
+    pub xn1: &'a DeviceBuffer,
+    pub gated: &'a DeviceBuffer,
+    pub d_out: &'a DeviceBuffer,
+    pub d_xn1: &'a DeviceBuffer,
+    pub d_model: u32,
+    pub n: u32,
+}
+
+/// The reverse of a Gated DeltaNet layer - `out_proj`, the mixer, then the four in-projections - with each
+/// projection's backward run by the model's `proj_bwd` ([`ProjBwd`]). `in_proj_b` writes `d_xn1` first and
+/// `in_proj_a`, `in_proj_z` and, in a submission of its own, `in_proj_qkv` accumulate onto it.
+pub fn gdn_layer_bwd(g: &Gpu, ids: &GdnMixerIds, layer: &GdnLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, &ProjBwd)) {
+    let (d, n) = (layer.d_model, layer.n);
+    let (conv_dim, value_dim, nvh) = (layer.shape.conv_dim(), layer.shape.value_dim(), layer.shape.gdn.h);
+    let (xn1, d_xn1) = (layer.xn1, layer.d_xn1);
+    let proj = |leaf, d_out, x, dx, k, nout, accumulate| ProjBwd { leaf, d_out, x, dx, m: n, k, nout, accumulate };
+
+    let d_gated = g.storage((n * value_dim) as u64);
+    let mut s = Vec::new();
+    proj_bwd(&mut s, &proj("out_proj", layer.d_out, layer.gated, &d_gated, value_dim, d, false));
+    g.submit(&[], &s);
+
+    let (d_mixed_qkv, d_bproj, d_aproj, d_z) = match &layer.saved {
+        GdnSavedRef::Full(acts) => gdn_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, acts, &d_gated, n),
+        GdnSavedRef::Segmented { bounds, inputs } => crate::gdn_segment::gdn_mixer_seg_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, inputs, bounds, &d_gated),
+    };
+
+    let mut s = Vec::new();
+    proj_bwd(&mut s, &proj("in_proj_b", &d_bproj, xn1, d_xn1, d, nvh, false));
+    proj_bwd(&mut s, &proj("in_proj_a", &d_aproj, xn1, d_xn1, d, nvh, true));
+    proj_bwd(&mut s, &proj("in_proj_z", &d_z, xn1, d_xn1, d, value_dim, true));
+    g.submit(&[], &s);
+    let mut s = Vec::new();
+    proj_bwd(&mut s, &proj("in_proj_qkv", &d_mixed_qkv, xn1, d_xn1, d, conv_dim, true));
+    g.submit(&[], &s);
 }
 
 /// What a continued round's backward sends to the round BEFORE it.
