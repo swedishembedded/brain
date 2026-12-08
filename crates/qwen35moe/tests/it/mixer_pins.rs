@@ -9,35 +9,57 @@
 //! one forward and backward, the whole-sequence logits, and a chunked prefill followed by decode steps, at a fixed
 //! tiny model on the CPU backend. Not a parity test (that is `reference_parity`): a characterization of what the
 //! layers compute today, so code that re-homes their wiring has to leave every one of these where it was
-//! (`brain_testutil::pinned`). Every expert is routed (`top_k == n_experts`), so no routing decision can flip.
+//! (`brain_testutil::pinned`; `-- --param pins=exact` also requires every bit, on the host the digests were
+//! recorded on). Every expert is routed (`top_k == n_experts`), so no routing decision can flip.
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, Pin};
+use brain_testutil::pinned::{assert_pinned, Pins};
 use data::rng::Lcg;
 use gpu_core::Gpu;
 use qwen35moe::config::{lora_cfg, Qwen35Config};
 use qwen35moe::model::{pipelines, Qwen35};
 
 const T: u32 = 12;
-/// Within this fraction of a tensor's pinned norm: reduction-order noise, never a wiring change.
-const REL: f64 = 1e-5;
+/// Within this fraction of a tensor's pinned norm. Running the same arithmetic in another order (the layer-streamed
+/// trainer against the resident one) moved no tensor by more than 7.2e-8 of its norm; a projection backward that
+/// overwrites where it should accumulate, or reads the wrong weight, moves the shallowest layer's adapter gradients by
+/// over 1e-5 of theirs.
+const REL: f64 = 1e-6;
 
 fn config() -> Qwen35Config {
     Qwen35Config { n_layers: 4, n_experts: 3, top_k: 3, ..Qwen35Config::tiny() }
 }
 
-/// The model's own init, with every adapter `B` non-zero so each adapter's `A` receives gradient.
+/// The model's own init with three changes, each so that a wrong projection backward in any layer moves the
+/// gradients of every layer below it by far more than the tolerance (at the plain init such a change hides under it):
+/// every mixer projection is drawn at unit gain (uniform, variance one over its fan-in), so each Gated DeltaNet and
+/// attention layer adds a term of the residual's own size; the Gated DeltaNet decay is slow (`A_log = ln 0.05`,
+/// `dt_bias = -1`), so the recurrent state carries across tokens and the write strength `in_proj_b` and the decay
+/// `in_proj_a` shape the output instead of a scale its gated norm removes; and every adapter `B` is non-zero, so each
+/// adapter's `A` receives gradient.
 fn weights(cfg: &Qwen35Config) -> HashMap<String, Vec<f32>> {
     // seed: frozen - the pins below were measured at this init
     let mut w = qwen35moe::init::init_weights(cfg, 0x51ed);
-    // seed: frozen - the pins below were measured with these adapter values
-    let mut rng = Lcg::new(0xada);
-    let mut names: Vec<&String> = w.keys().filter(|n| n.ends_with(".lora_b")).collect();
+    let fan_in = |name: &str| match name.rsplit_once(".linear_attn.").or_else(|| name.rsplit_once(".self_attn.")).map(|(_, leaf)| leaf) {
+        Some("in_proj_qkv.weight" | "in_proj_z.weight" | "in_proj_b.weight" | "in_proj_a.weight" | "q_proj.weight" | "k_proj.weight" | "v_proj.weight") => Some(cfg.d_model),
+        Some("out_proj.weight") => Some(cfg.linear_value_dim()),
+        Some("o_proj.weight") => Some(cfg.q_dim()),
+        _ => None,
+    };
+    let mut names: Vec<String> = w.keys().cloned().collect();
     names.sort();
-    let names: Vec<String> = names.into_iter().cloned().collect();
+    // seed: frozen - the pins below were measured with these values
+    let mut rng = Lcg::new(0xada);
     for name in names {
-        w.get_mut(&name).expect("listed above").iter_mut().for_each(|x| *x = rng.scaled(0.3));
+        let v = w.get_mut(&name).expect("listed above");
+        match fan_in(&name) {
+            Some(k) => v.iter_mut().for_each(|x| *x = rng.scaled((3.0 / k as f32).sqrt())),
+            None if name.ends_with(".lora_b") => v.iter_mut().for_each(|x| *x = rng.scaled(0.3)),
+            None if name.ends_with(".A_log") => v.fill(0.05f32.ln()),
+            None if name.ends_with(".dt_bias") => v.fill(-1.0),
+            None => {}
+        }
     }
     w
 }
@@ -60,12 +82,12 @@ fn gradients(cfg: Qwen35Config) -> Vec<(String, Vec<f32>)> {
 
 #[brain_testutil::test]
 fn full_fine_tune_gradients_stay_pinned() {
-    assert_pinned("qwen35moe full fine-tune", &gradients(config()), FULL_FT, REL);
+    assert_pinned("qwen35moe full fine-tune", &gradients(config()), &FULL_FT, REL);
 }
 
 #[brain_testutil::test]
 fn lora_gradients_stay_pinned() {
-    assert_pinned("qwen35moe lora", &gradients(Qwen35Config { lora: Some(lora_cfg(3, 6.0)), ..config() }), LORA, REL);
+    assert_pinned("qwen35moe lora", &gradients(Qwen35Config { lora: Some(lora_cfg(3, 6.0)), ..config() }), &LORA, REL);
 }
 
 #[brain_testutil::test]
@@ -79,158 +101,167 @@ fn inference_outputs_stay_pinned() {
     for (i, &tok) in tokens[10..].iter().enumerate() {
         got.push((format!("step{i}"), m.step(tok)));
     }
-    assert_pinned("qwen35moe inference", &got, INFERENCE, REL);
+    assert_pinned("qwen35moe inference", &got, &INFERENCE, REL);
 }
 
-const FULL_FT: &[Pin] = &[
-    ("loss", 3.3771705627441406e0, 3.3771705627441406e0),
-    ("tok.weight", 1.4158930106716634e0, -1.105271654378157e0),
-    ("blocks.0.ln1.weight", 8.67033365484649e-10, -6.902290327834293e-11),
-    ("blocks.0.linear_attn.in_proj_qkv.weight", 7.635271169226316e-10, 2.0905026438017998e-10),
-    ("blocks.0.linear_attn.in_proj_z.weight", 3.1915242715442704e-10, -2.412113962819355e-10),
-    ("blocks.0.linear_attn.in_proj_b.weight", 1.0502758573281142e-13, 1.8736077691367645e-13),
-    ("blocks.0.linear_attn.in_proj_a.weight", 1.5803556849605246e-14, 1.1551752063645877e-14),
-    ("blocks.0.linear_attn.conv1d.weight", 8.249144744483284e-10, -7.395359771615595e-10),
-    ("blocks.0.linear_attn.A_log", 1.764374521869615e-13, 1.416196612663762e-13),
-    ("blocks.0.linear_attn.dt_bias", 9.817351447333982e-14, 7.878657606416417e-14),
-    ("blocks.0.linear_attn.norm.weight", 1.6795330996192287e-12, 1.6642254421609954e-12),
-    ("blocks.0.linear_attn.out_proj.weight", 3.0193878851909036e-10, 2.782391683522098e-10),
-    ("blocks.0.ln2.weight", 1.090354568447027e-6, 5.625913104267966e-7),
-    ("blocks.0.mlp.router.weight", 3.5074758143491344e-10, 2.572039072609028e-10),
-    ("blocks.0.mlp.experts.0.gate.weight", 2.856057835652039e-7, 2.893862307978834e-7),
-    ("blocks.0.mlp.experts.0.up.weight", 3.083238240682192e-7, -4.899928307058876e-7),
-    ("blocks.0.mlp.experts.0.down.weight", 3.103771923894874e-7, 2.109898225577389e-7),
-    ("blocks.0.mlp.experts.1.gate.weight", 2.773720207190889e-7, 3.187536299145699e-7),
-    ("blocks.0.mlp.experts.1.up.weight", 3.754689644291837e-7, -1.2282060757318192e-7),
-    ("blocks.0.mlp.experts.1.down.weight", 3.2138490038879646e-7, -1.1807579319844663e-7),
-    ("blocks.0.mlp.experts.2.gate.weight", 3.5322591006978284e-7, 1.1437663682833943e-7),
-    ("blocks.0.mlp.experts.2.up.weight", 3.2651214159800517e-7, 1.247813781607432e-7),
-    ("blocks.0.mlp.experts.2.down.weight", 2.6360459578731844e-7, -3.131102211534342e-8),
-    ("blocks.0.mlp.shared_expert.gate.weight", 3.7470651562521276e-7, 3.158572974976126e-7),
-    ("blocks.0.mlp.shared_expert.up.weight", 3.136358050755874e-7, -7.480892105782289e-8),
-    ("blocks.0.mlp.shared_expert.down.weight", 3.2107552211883763e-7, -1.5810159570417426e-8),
-    ("blocks.0.mlp.shared_expert_gate.weight", 7.739893811246923e-11, 6.763732559060195e-11),
-    ("blocks.1.ln1.weight", 9.644576573308297e-10, 7.452929029136413e-10),
-    ("blocks.1.linear_attn.in_proj_qkv.weight", 6.895529918517979e-10, -4.3952508780697574e-11),
-    ("blocks.1.linear_attn.in_proj_z.weight", 7.215581196578231e-10, -7.359385800079026e-10),
-    ("blocks.1.linear_attn.in_proj_b.weight", 1.2723461737562158e-13, 1.04571108295378e-13),
-    ("blocks.1.linear_attn.in_proj_a.weight", 8.896612275051561e-16, 8.088448208739177e-16),
-    ("blocks.1.linear_attn.conv1d.weight", 7.830414062423787e-10, 1.6055887431490768e-10),
-    ("blocks.1.linear_attn.A_log", 2.433177739177689e-14, 3.2751424448192025e-14),
-    ("blocks.1.linear_attn.dt_bias", 1.3549681015226232e-14, 1.823747665600174e-14),
-    ("blocks.1.linear_attn.norm.weight", 7.033337974342935e-12, -4.398734414906569e-12),
-    ("blocks.1.linear_attn.out_proj.weight", 3.682002535537673e-10, -1.30393352338427e-10),
-    ("blocks.1.ln2.weight", 1.03955474062519e-6, 6.260528753188055e-7),
-    ("blocks.1.mlp.router.weight", 3.322555707879167e-10, 5.266295063336042e-10),
-    ("blocks.1.mlp.experts.0.gate.weight", 3.8153553388464037e-7, -9.23004653818893e-8),
-    ("blocks.1.mlp.experts.0.up.weight", 3.434058964028747e-7, -1.1441788591581847e-7),
-    ("blocks.1.mlp.experts.0.down.weight", 3.423898172484505e-7, -2.4622264266360716e-7),
-    ("blocks.1.mlp.experts.1.gate.weight", 3.488980307955338e-7, -2.200373555305557e-7),
-    ("blocks.1.mlp.experts.1.up.weight", 3.8939415250855286e-7, -4.329755209919739e-8),
-    ("blocks.1.mlp.experts.1.down.weight", 3.563530681786239e-7, -2.056682604778537e-7),
-    ("blocks.1.mlp.experts.2.gate.weight", 3.7925180600934785e-7, 6.498821691208745e-7),
-    ("blocks.1.mlp.experts.2.up.weight", 3.260059300407899e-7, -1.56661381860157e-7),
-    ("blocks.1.mlp.experts.2.down.weight", 2.3945884656011536e-7, -1.0746713713372102e-7),
-    ("blocks.1.mlp.shared_expert.gate.weight", 3.857474254426031e-7, -4.432627799255684e-7),
-    ("blocks.1.mlp.shared_expert.up.weight", 3.532640405409607e-7, -1.7781340617972763e-7),
-    ("blocks.1.mlp.shared_expert.down.weight", 4.059211658853271e-7, -6.021994169991274e-8),
-    ("blocks.1.mlp.shared_expert_gate.weight", 1.1895724342941498e-10, 1.0644713539439965e-10),
-    ("blocks.2.ln1.weight", 5.237819919662247e-10, -7.420473463123911e-10),
-    ("blocks.2.linear_attn.in_proj_qkv.weight", 6.466712665709e-10, -6.635422227026881e-11),
-    ("blocks.2.linear_attn.in_proj_z.weight", 3.9105329869130517e-10, 3.163040990677876e-10),
-    ("blocks.2.linear_attn.in_proj_b.weight", 9.569971957232218e-14, -1.2005930897668093e-13),
-    ("blocks.2.linear_attn.in_proj_a.weight", 7.666981271764831e-15, -4.881898260309697e-15),
-    ("blocks.2.linear_attn.conv1d.weight", 7.910246347700036e-10, 6.219221763015953e-11),
-    ("blocks.2.linear_attn.A_log", 2.333738826165656e-13, -9.712273224360513e-14),
-    ("blocks.2.linear_attn.dt_bias", 1.2991362831198005e-13, -5.409372946239985e-14),
-    ("blocks.2.linear_attn.norm.weight", 3.5608420969771937e-12, -2.806769573704404e-12),
-    ("blocks.2.linear_attn.out_proj.weight", 3.6879101354812276e-10, -3.444191397334413e-10),
-    ("blocks.2.ln2.weight", 9.618105325467254e-7, 7.672666590963217e-8),
-    ("blocks.2.mlp.router.weight", 1.8485680912890887e-10, -1.686881948145466e-10),
-    ("blocks.2.mlp.experts.0.gate.weight", 2.693623799279217e-7, -4.026909014714919e-7),
-    ("blocks.2.mlp.experts.0.up.weight", 2.5519938381446855e-7, -2.1121057740269844e-7),
-    ("blocks.2.mlp.experts.0.down.weight", 2.867607814197716e-7, -1.605390294590059e-7),
-    ("blocks.2.mlp.experts.1.gate.weight", 1.7162875008491804e-7, -2.480530753093402e-7),
-    ("blocks.2.mlp.experts.1.up.weight", 1.9891575859771476e-7, -4.244837720213113e-8),
-    ("blocks.2.mlp.experts.1.down.weight", 2.390651839308953e-7, -2.546424048566198e-7),
-    ("blocks.2.mlp.experts.2.gate.weight", 2.7488307025382894e-7, 3.2934839355736045e-8),
-    ("blocks.2.mlp.experts.2.up.weight", 3.6335602799098184e-7, 3.0584982681908235e-7),
-    ("blocks.2.mlp.experts.2.down.weight", 2.9245041765447343e-7, 1.036014948274655e-7),
-    ("blocks.2.mlp.shared_expert.gate.weight", 2.594321611002687e-7, -4.967571037017837e-7),
-    ("blocks.2.mlp.shared_expert.up.weight", 3.339392066989979e-7, -4.6972797465572036e-7),
-    ("blocks.2.mlp.shared_expert.down.weight", 2.8351782991132307e-7, 9.289125896261297e-8),
-    ("blocks.2.mlp.shared_expert_gate.weight", 5.976754102254552e-11, 4.2467346913349635e-12),
-    ("blocks.3.ln1.weight", 1.4439760220724628e-3, -2.98891514648858e-3),
-    ("blocks.3.self_attn.q_proj.weight", 3.460661104692151e-4, 1.3991008035992535e-5),
-    ("blocks.3.self_attn.k_proj.weight", 4.150958021837204e-4, 3.993772281800645e-4),
-    ("blocks.3.self_attn.v_proj.weight", 1.5466433866508549e-3, -1.0800649877467094e-3),
-    ("blocks.3.self_attn.q_norm.weight", 8.368530121267285e-6, 1.3075530233663812e-5),
-    ("blocks.3.self_attn.k_norm.weight", 8.141028945996454e-6, 1.1079079040854367e-5),
-    ("blocks.3.self_attn.o_proj.weight", 1.279335807314752e-3, 1.2076239308527192e-3),
-    ("blocks.3.ln2.weight", 1.170171416647483e-6, 1.8328933215627785e-7),
-    ("blocks.3.mlp.router.weight", 2.873553656442171e-10, -1.7704353201574222e-12),
-    ("blocks.3.mlp.experts.0.gate.weight", 3.790011471253705e-7, 7.290924557146194e-8),
-    ("blocks.3.mlp.experts.0.up.weight", 2.9025587387081056e-7, 3.7807982143645e-7),
-    ("blocks.3.mlp.experts.0.down.weight", 4.129663003443515e-7, -6.354013563636407e-7),
-    ("blocks.3.mlp.experts.1.gate.weight", 3.705959743180839e-7, 3.115239977742254e-8),
-    ("blocks.3.mlp.experts.1.up.weight", 3.246986727756893e-7, 2.858653325738675e-7),
-    ("blocks.3.mlp.experts.1.down.weight", 2.774417572931452e-7, -4.360968436228907e-7),
-    ("blocks.3.mlp.experts.2.gate.weight", 4.5805538410958155e-7, 7.030436836030773e-7),
-    ("blocks.3.mlp.experts.2.up.weight", 4.2555485189641086e-7, -5.951964236418274e-7),
-    ("blocks.3.mlp.experts.2.down.weight", 3.1674393158365666e-7, 1.2073070380924644e-7),
-    ("blocks.3.mlp.shared_expert.gate.weight", 3.238784893235286e-7, -2.837878632488272e-7),
-    ("blocks.3.mlp.shared_expert.up.weight", 3.376860822920945e-7, -7.363757651528136e-7),
-    ("blocks.3.mlp.shared_expert.down.weight", 3.8035012974445194e-7, 3.078507277987086e-7),
-    ("blocks.3.mlp.shared_expert_gate.weight", 1.288917056211763e-10, -5.58429703235888e-11),
-    ("norm.weight", 1.8899518882570944e-2, -1.704564168903744e-2),
-    ("lm_head.weight", 1.3922356768361859e0, -3.0060282518388703e-1),
-];
+const FULL_FT: Pins = Pins {
+    bits: 0x8dece9ec04a6ef31,
+    tensors: &[
+        ("loss", 3.375164747238159e0, 3.375164747238159e0),
+        ("tok.weight", 1.4899390577055411e0, -1.911605317669455e0),
+        ("blocks.0.ln1.weight", 2.6395876778904396e-3, 1.4555198285961524e-3),
+        ("blocks.0.linear_attn.in_proj_qkv.weight", 1.845252466762294e-4, -6.639809718178569e-5),
+        ("blocks.0.linear_attn.in_proj_z.weight", 8.344536815622477e-5, -1.345544423614342e-4),
+        ("blocks.0.linear_attn.in_proj_b.weight", 7.010482684729038e-7, 5.549127414239408e-7),
+        ("blocks.0.linear_attn.in_proj_a.weight", 2.731554270948684e-8, -3.8882353933789027e-11),
+        ("blocks.0.linear_attn.conv1d.weight", 3.309909544748784e-3, 2.664209333488543e-3),
+        ("blocks.0.linear_attn.A_log", 1.0596713619563893e-6, 3.635243857047499e-7),
+        ("blocks.0.linear_attn.dt_bias", 9.096053769099225e-7, 3.1129216182534947e-7),
+        ("blocks.0.linear_attn.norm.weight", 1.2798939401236304e-5, 1.6562124983465765e-5),
+        ("blocks.0.linear_attn.out_proj.weight", 6.149557205423641e-5, -3.1119824157599396e-5),
+        ("blocks.0.ln2.weight", 1.2109784558641905e-6, 4.1494429048327675e-7),
+        ("blocks.0.mlp.router.weight", 2.880862839464266e-10, 3.212714859093411e-10),
+        ("blocks.0.mlp.experts.0.gate.weight", 3.315602751219789e-7, 2.1803180108234677e-7),
+        ("blocks.0.mlp.experts.0.up.weight", 3.896490168675179e-7, -4.5572619568334805e-7),
+        ("blocks.0.mlp.experts.0.down.weight", 3.284710480283047e-7, 1.0482293183455837e-7),
+        ("blocks.0.mlp.experts.1.gate.weight", 3.0608570665786397e-7, 3.367600885971836e-7),
+        ("blocks.0.mlp.experts.1.up.weight", 4.191183631344382e-7, -7.847263291949069e-8),
+        ("blocks.0.mlp.experts.1.down.weight", 3.4824260292234023e-7, -6.529865752280539e-8),
+        ("blocks.0.mlp.experts.2.gate.weight", 3.5777271950446754e-7, 2.680168616209233e-8),
+        ("blocks.0.mlp.experts.2.up.weight", 3.1422164455548045e-7, -7.170109207754738e-9),
+        ("blocks.0.mlp.experts.2.down.weight", 2.7906885818631e-7, 1.3215784937237185e-7),
+        ("blocks.0.mlp.shared_expert.gate.weight", 4.115589969917893e-7, 3.9544135019276005e-7),
+        ("blocks.0.mlp.shared_expert.up.weight", 3.445176065781116e-7, -8.202646653576728e-8),
+        ("blocks.0.mlp.shared_expert.down.weight", 3.4582644101539586e-7, -2.5840493467210734e-8),
+        ("blocks.0.mlp.shared_expert_gate.weight", 7.807012242671755e-11, 6.440196691367105e-11),
+        ("blocks.1.ln1.weight", 2.576330171572908e-3, -1.3841068594047101e-3),
+        ("blocks.1.linear_attn.in_proj_qkv.weight", 1.711927236999405e-4, -1.5691153652408474e-5),
+        ("blocks.1.linear_attn.in_proj_z.weight", 8.258111995627823e-5, -4.068559685599382e-6),
+        ("blocks.1.linear_attn.in_proj_b.weight", 4.350367883110132e-7, 2.4900724455295675e-7),
+        ("blocks.1.linear_attn.in_proj_a.weight", 1.9237920054308918e-8, -1.74055542613398e-9),
+        ("blocks.1.linear_attn.conv1d.weight", 2.4889690989301954e-3, 3.8649625739708426e-3),
+        ("blocks.1.linear_attn.A_log", 6.262229360612283e-7, 3.2557072060512837e-7),
+        ("blocks.1.linear_attn.dt_bias", 5.37988373172237e-7, 2.7888053111269073e-7),
+        ("blocks.1.linear_attn.norm.weight", 3.5384768128043288e-6, -3.0928024443710456e-6),
+        ("blocks.1.linear_attn.out_proj.weight", 5.8280265923680514e-5, -7.7460342938096e-5),
+        ("blocks.1.ln2.weight", 1.0622638718069733e-6, 2.858155543350449e-7),
+        ("blocks.1.mlp.router.weight", 3.365395047660878e-10, 6.150785414847648e-10),
+        ("blocks.1.mlp.experts.0.gate.weight", 3.8660181957337965e-7, -1.8383673952571122e-7),
+        ("blocks.1.mlp.experts.0.up.weight", 3.07655912098022e-7, -1.5665724489855037e-7),
+        ("blocks.1.mlp.experts.0.down.weight", 3.688396886177667e-7, -3.942944581114549e-7),
+        ("blocks.1.mlp.experts.1.gate.weight", 3.853316070943538e-7, -9.031943577764157e-8),
+        ("blocks.1.mlp.experts.1.up.weight", 4.535329074663216e-7, -2.2728226396068196e-7),
+        ("blocks.1.mlp.experts.1.down.weight", 3.653875150986991e-7, -2.5800445502266456e-7),
+        ("blocks.1.mlp.experts.2.gate.weight", 3.928250804660602e-7, 6.25302710784148e-7),
+        ("blocks.1.mlp.experts.2.up.weight", 3.528279130276792e-7, -1.47459619403989e-7),
+        ("blocks.1.mlp.experts.2.down.weight", 2.5949579203328124e-7, -1.2585583611390838e-7),
+        ("blocks.1.mlp.shared_expert.gate.weight", 4.340774368924483e-7, -2.402028814393886e-7),
+        ("blocks.1.mlp.shared_expert.up.weight", 3.387374090650572e-7, -3.6243237400146455e-7),
+        ("blocks.1.mlp.shared_expert.down.weight", 4.3271659717399064e-7, 2.360717230032172e-8),
+        ("blocks.1.mlp.shared_expert_gate.weight", 1.1059783271537693e-10, 1.166176300491928e-10),
+        ("blocks.2.ln1.weight", 2.456406363713812e-3, 2.3780264036759036e-3),
+        ("blocks.2.linear_attn.in_proj_qkv.weight", 1.372976571592826e-4, -3.851763951734366e-5),
+        ("blocks.2.linear_attn.in_proj_z.weight", 5.576422706944649e-5, 5.017249730343565e-6),
+        ("blocks.2.linear_attn.in_proj_b.weight", 4.0412517377454166e-7, -4.931682215589261e-7),
+        ("blocks.2.linear_attn.in_proj_a.weight", 1.257392656857404e-8, 1.8382881617753574e-9),
+        ("blocks.2.linear_attn.conv1d.weight", 2.5715524484952344e-3, 5.754804122943824e-4),
+        ("blocks.2.linear_attn.A_log", 6.348239350872691e-7, 6.631576692228691e-7),
+        ("blocks.2.linear_attn.dt_bias", 5.449944326866162e-7, 5.694092406471896e-7),
+        ("blocks.2.linear_attn.norm.weight", 8.211032019152181e-6, 8.94264837825176e-6),
+        ("blocks.2.linear_attn.out_proj.weight", 4.2070161826167276e-5, 5.1191101835712516e-5),
+        ("blocks.2.ln2.weight", 9.893916118472396e-7, 2.157936762614554e-8),
+        ("blocks.2.mlp.router.weight", 1.770339920615046e-10, -9.083766291245743e-11),
+        ("blocks.2.mlp.experts.0.gate.weight", 2.686868340640812e-7, -3.192692523273921e-7),
+        ("blocks.2.mlp.experts.0.up.weight", 2.4755607685524195e-7, -1.73029900150945e-7),
+        ("blocks.2.mlp.experts.0.down.weight", 3.1662149002814663e-7, -4.4578073069012625e-7),
+        ("blocks.2.mlp.experts.1.gate.weight", 1.9429411054638428e-7, -3.5494288145535707e-7),
+        ("blocks.2.mlp.experts.1.up.weight", 2.1462120681325249e-7, -9.687041980718791e-8),
+        ("blocks.2.mlp.experts.1.down.weight", 2.494218184704952e-7, -2.3951738317706806e-7),
+        ("blocks.2.mlp.experts.2.gate.weight", 2.9396084462811073e-7, -6.973684433392302e-8),
+        ("blocks.2.mlp.experts.2.up.weight", 3.6238939297027393e-7, 3.7116374408674435e-7),
+        ("blocks.2.mlp.experts.2.down.weight", 3.0936050942000675e-7, 1.862363216420526e-8),
+        ("blocks.2.mlp.shared_expert.gate.weight", 2.7677862152237765e-7, -5.827275116193631e-7),
+        ("blocks.2.mlp.shared_expert.up.weight", 3.56124973441839e-7, -5.516886525253062e-7),
+        ("blocks.2.mlp.shared_expert.down.weight", 2.934274850792807e-7, 2.0043240278599939e-7),
+        ("blocks.2.mlp.shared_expert_gate.weight", 5.738866479598046e-11, -2.079424089515558e-12),
+        ("blocks.3.ln1.weight", 5.573459109387972e-1, -7.240820820443332e-1),
+        ("blocks.3.self_attn.q_proj.weight", 1.5272916420943193e-2, -1.5772651948841254e-2),
+        ("blocks.3.self_attn.k_proj.weight", 1.281600924151095e-2, -3.058023196444992e-5),
+        ("blocks.3.self_attn.v_proj.weight", 1.795088310669246e-2, 2.112639544634476e-2),
+        ("blocks.3.self_attn.q_norm.weight", 1.714290345153877e-3, -4.181734402664006e-5),
+        ("blocks.3.self_attn.k_norm.weight", 1.7167531792245056e-3, -4.8420925850223284e-4),
+        ("blocks.3.self_attn.o_proj.weight", 3.490343864532818e-2, 9.17648188988096e-3),
+        ("blocks.3.ln2.weight", 1.1457100006529785e-6, 2.1422497642475946e-7),
+        ("blocks.3.mlp.router.weight", 1.8611792723863507e-10, -1.4578053459960642e-10),
+        ("blocks.3.mlp.experts.0.gate.weight", 3.438822933498327e-7, 8.289225211094431e-8),
+        ("blocks.3.mlp.experts.0.up.weight", 2.8284490769393907e-7, 3.593830475113677e-7),
+        ("blocks.3.mlp.experts.0.down.weight", 3.508788801667148e-7, -7.147300504217746e-7),
+        ("blocks.3.mlp.experts.1.gate.weight", 3.449245042850541e-7, 2.277208713443845e-7),
+        ("blocks.3.mlp.experts.1.up.weight", 3.0070586544096835e-7, 1.3447234286159682e-7),
+        ("blocks.3.mlp.experts.1.down.weight", 2.734824456612603e-7, -4.752742152613898e-7),
+        ("blocks.3.mlp.experts.2.gate.weight", 3.87817532175416e-7, 5.459814132087459e-7),
+        ("blocks.3.mlp.experts.2.up.weight", 3.873225459686312e-7, -4.518016312906985e-7),
+        ("blocks.3.mlp.experts.2.down.weight", 2.7956149918644024e-7, 1.293179637540387e-7),
+        ("blocks.3.mlp.shared_expert.gate.weight", 3.1484217252612067e-7, -4.812027798528976e-7),
+        ("blocks.3.mlp.shared_expert.up.weight", 3.384378058635102e-7, -4.332538645068773e-7),
+        ("blocks.3.mlp.shared_expert.down.weight", 3.056606054164855e-7, 1.3761007044976736e-7),
+        ("blocks.3.mlp.shared_expert_gate.weight", 9.492914777939279e-11, -1.265553897707725e-11),
+        ("norm.weight", 1.8315560119013384e-2, -1.5502002628636546e-2),
+        ("lm_head.weight", 1.382878527059216e0, -1.978791484143585e-1),
+    ],
+};
 
-const LORA: &[Pin] = &[
-    ("loss", 3.3529977798461914e0, 3.3529977798461914e0),
-    ("blocks.0.linear_attn.in_proj_qkv.weight.lora_a", 8.752236590079815e-10, 7.389753516138381e-10),
-    ("blocks.0.linear_attn.in_proj_qkv.weight.lora_b", 6.852366015834979e-11, 1.193303527898928e-10),
-    ("blocks.0.linear_attn.in_proj_z.weight.lora_a", 4.993245945960381e-10, -7.487031241021954e-10),
-    ("blocks.0.linear_attn.in_proj_z.weight.lora_b", 4.5504384232247884e-11, 1.9438607814321537e-11),
-    ("blocks.0.linear_attn.in_proj_b.weight.lora_a", 1.0761156678319045e-13, -8.381147493755944e-14),
-    ("blocks.0.linear_attn.in_proj_b.weight.lora_b", 8.46450068364335e-15, -1.598290414060256e-14),
-    ("blocks.0.linear_attn.in_proj_a.weight.lora_a", 7.614505902028702e-15, 1.2731729813584788e-16),
-    ("blocks.0.linear_attn.in_proj_a.weight.lora_b", 3.946802701688738e-16, -4.86704293378822e-17),
-    ("blocks.0.linear_attn.out_proj.weight.lora_a", 3.579181908739811e-10, 3.2260774813271803e-10),
-    ("blocks.0.linear_attn.out_proj.weight.lora_b", 1.9836548341206872e-11, -7.383906162829364e-12),
-    ("blocks.1.linear_attn.in_proj_qkv.weight.lora_a", 2.4853519274471993e-10, 1.3395913133103232e-10),
-    ("blocks.1.linear_attn.in_proj_qkv.weight.lora_b", 3.029709152558485e-11, 2.749472948509915e-11),
-    ("blocks.1.linear_attn.in_proj_z.weight.lora_a", 2.5535597702144474e-10, -2.817335957084645e-10),
-    ("blocks.1.linear_attn.in_proj_z.weight.lora_b", 1.627863150784858e-11, -1.846580590395214e-12),
-    ("blocks.1.linear_attn.in_proj_b.weight.lora_a", 7.424250265851135e-14, 6.83981194829296e-14),
-    ("blocks.1.linear_attn.in_proj_b.weight.lora_b", 7.417450194279196e-15, 2.33971501485646e-15),
-    ("blocks.1.linear_attn.in_proj_a.weight.lora_a", 1.9642466115584943e-15, 3.143288411162673e-16),
-    ("blocks.1.linear_attn.in_proj_a.weight.lora_b", 4.2033366493600395e-17, 4.3222147144943134e-17),
-    ("blocks.1.linear_attn.out_proj.weight.lora_a", 2.813728994409873e-10, -3.12179443753835e-10),
-    ("blocks.1.linear_attn.out_proj.weight.lora_b", 1.6878490682164198e-11, -9.070734587708282e-12),
-    ("blocks.2.linear_attn.in_proj_qkv.weight.lora_a", 6.938557425935107e-10, -2.4855644972787694e-10),
-    ("blocks.2.linear_attn.in_proj_qkv.weight.lora_b", 4.760970673314405e-11, -1.9680163450492075e-11),
-    ("blocks.2.linear_attn.in_proj_z.weight.lora_a", 1.7637663675515922e-10, 3.685508197454404e-11),
-    ("blocks.2.linear_attn.in_proj_z.weight.lora_b", 1.6995703462690068e-11, 4.383441982804578e-11),
-    ("blocks.2.linear_attn.in_proj_b.weight.lora_a", 1.1634862572710667e-13, -3.099868114980453e-14),
-    ("blocks.2.linear_attn.in_proj_b.weight.lora_b", 8.283200722977483e-15, 3.9715869560388194e-15),
-    ("blocks.2.linear_attn.in_proj_a.weight.lora_a", 3.422346164413397e-14, -6.976608257641963e-15),
-    ("blocks.2.linear_attn.in_proj_a.weight.lora_b", 7.346535129537222e-15, -1.1869255331948888e-14),
-    ("blocks.2.linear_attn.out_proj.weight.lora_a", 2.5821646114503863e-10, 2.0254230871695825e-10),
-    ("blocks.2.linear_attn.out_proj.weight.lora_b", 1.8312517587188108e-11, -9.455260671100384e-13),
-    ("blocks.3.self_attn.q_proj.weight.lora_a", 2.298024117752564e-4, 2.067364382867254e-4),
-    ("blocks.3.self_attn.q_proj.weight.lora_b", 1.0186739546180204e-5, -1.20800397958188e-5),
-    ("blocks.3.self_attn.k_proj.weight.lora_a", 1.616937629685931e-4, 3.1096343272807303e-4),
-    ("blocks.3.self_attn.k_proj.weight.lora_b", 1.581260031104694e-5, -1.1635684586508432e-5),
-    ("blocks.3.self_attn.v_proj.weight.lora_a", 6.950630414598878e-4, -1.1974483615802e-3),
-    ("blocks.3.self_attn.v_proj.weight.lora_b", 5.737458728115875e-5, 1.9042339294728095e-5),
-    ("blocks.3.self_attn.o_proj.weight.lora_a", 1.0607917556477284e-3, -8.905994079739799e-4),
-    ("blocks.3.self_attn.o_proj.weight.lora_b", 4.6871209680214346e-5, -8.168659934426614e-5),
-];
+const LORA: Pins = Pins {
+    bits: 0x2b5caa2c3b94073e,
+    tensors: &[
+        ("loss", 3.355489492416382e0, 3.355489492416382e0),
+        ("blocks.0.linear_attn.in_proj_qkv.weight.lora_a", 7.962463290404389e-5, -4.6235829358920455e-5),
+        ("blocks.0.linear_attn.in_proj_qkv.weight.lora_b", 8.351857887596489e-6, 1.4052555228349917e-6),
+        ("blocks.0.linear_attn.in_proj_z.weight.lora_a", 6.165652217893775e-5, -5.5987972437776534e-5),
+        ("blocks.0.linear_attn.in_proj_z.weight.lora_b", 1.0518245926643919e-5, 4.812348269211952e-6),
+        ("blocks.0.linear_attn.in_proj_b.weight.lora_a", 2.9750082464087533e-7, 1.3270671073151163e-7),
+        ("blocks.0.linear_attn.in_proj_b.weight.lora_b", 1.8195741468570655e-8, 4.6251092650217984e-8),
+        ("blocks.0.linear_attn.in_proj_a.weight.lora_a", 1.663605484997645e-8, -4.717540556115063e-9),
+        ("blocks.0.linear_attn.in_proj_a.weight.lora_b", 8.331967480558397e-10, -1.9440014095012392e-10),
+        ("blocks.0.linear_attn.out_proj.weight.lora_a", 5.313678334948717e-5, -6.678096701762115e-5),
+        ("blocks.0.linear_attn.out_proj.weight.lora_b", 2.684501886845359e-6, -3.761753403441759e-6),
+        ("blocks.1.linear_attn.in_proj_qkv.weight.lora_a", 3.7284637184213925e-5, 1.962953920298105e-6),
+        ("blocks.1.linear_attn.in_proj_qkv.weight.lora_b", 3.2461662227944267e-6, -3.885873636200188e-7),
+        ("blocks.1.linear_attn.in_proj_z.weight.lora_a", 1.8898896429856016e-5, -6.244284815437595e-6),
+        ("blocks.1.linear_attn.in_proj_z.weight.lora_b", 8.603382594194503e-7, -5.568755976348427e-7),
+        ("blocks.1.linear_attn.in_proj_b.weight.lora_a", 8.752103522065448e-8, 4.6792840435738725e-8),
+        ("blocks.1.linear_attn.in_proj_b.weight.lora_b", 9.086962768638948e-9, -3.8800378743264474e-9),
+        ("blocks.1.linear_attn.in_proj_a.weight.lora_a", 2.763353559871847e-9, 3.426493064978553e-10),
+        ("blocks.1.linear_attn.in_proj_a.weight.lora_b", 2.7369895175880035e-10, 4.1263393158082196e-10),
+        ("blocks.1.linear_attn.out_proj.weight.lora_a", 1.3771046706230166e-5, -9.233719737267165e-6),
+        ("blocks.1.linear_attn.out_proj.weight.lora_b", 1.2353851986783363e-6, -9.641612925825882e-7),
+        ("blocks.2.linear_attn.in_proj_qkv.weight.lora_a", 8.815545739020507e-5, -2.7310359232757264e-5),
+        ("blocks.2.linear_attn.in_proj_qkv.weight.lora_b", 6.388472264215352e-6, 6.652076184110456e-6),
+        ("blocks.2.linear_attn.in_proj_z.weight.lora_a", 6.776400667841091e-5, -4.8382277725522727e-5),
+        ("blocks.2.linear_attn.in_proj_z.weight.lora_b", 5.200402814261432e-6, 1.009845692756528e-5),
+        ("blocks.2.linear_attn.in_proj_b.weight.lora_a", 1.9812746834528283e-7, -1.5975422361369507e-7),
+        ("blocks.2.linear_attn.in_proj_b.weight.lora_b", 1.6528059681094554e-8, 4.452964608159249e-9),
+        ("blocks.2.linear_attn.in_proj_a.weight.lora_a", 9.518804852498501e-9, -3.874816958612803e-9),
+        ("blocks.2.linear_attn.in_proj_a.weight.lora_b", 7.386714760615839e-10, 3.053280232812039e-10),
+        ("blocks.2.linear_attn.out_proj.weight.lora_a", 4.3217655037393674e-5, 4.723693589525624e-5),
+        ("blocks.2.linear_attn.out_proj.weight.lora_b", 3.259732155015571e-6, 1.4639014822570573e-6),
+        ("blocks.3.self_attn.q_proj.weight.lora_a", 5.603321902678103e-3, -3.13201588761558e-3),
+        ("blocks.3.self_attn.q_proj.weight.lora_b", 3.885215586145841e-4, -4.2126965013722373e-4),
+        ("blocks.3.self_attn.k_proj.weight.lora_a", 7.616186441967038e-3, -4.448848246738635e-3),
+        ("blocks.3.self_attn.k_proj.weight.lora_b", 5.865498469538874e-4, 2.0285631774186186e-4),
+        ("blocks.3.self_attn.v_proj.weight.lora_a", 8.338668198036822e-3, 2.830198873198242e-3),
+        ("blocks.3.self_attn.v_proj.weight.lora_b", 5.943315783393245e-4, -4.2501686823470664e-4),
+        ("blocks.3.self_attn.o_proj.weight.lora_a", 1.5612958894073796e-2, -1.11798541402095e-2),
+        ("blocks.3.self_attn.o_proj.weight.lora_b", 1.341637512846251e-3, 5.413807894001366e-4),
+    ],
+};
 
-const INFERENCE: &[Pin] = &[
-    ("logits_all", 1.051811928443135e0, 2.924634129740298e-1),
-    ("prefill_chunked", 4.883688965755025e0, 5.228695087134838e0),
-    ("step0", 4.872594984194288e0, 6.405979089438915e0),
-    ("step1", 4.878470128000752e0, 1.1989893410354853e0),
-];
+const INFERENCE: Pins = Pins {
+    bits: 0x45e69863622ee0b8,
+    tensors: &[
+        ("logits_all", 1.0528636372434472e0, 1.557300395797938e-1),
+        ("prefill_chunked", 4.88515629504446e0, 4.509565711021423e0),
+        ("step0", 4.873471825688954e0, 5.796138310804963e0),
+        ("step1", 4.8788001372871825e0, 3.7423375993967056e-1),
+    ],
+};
