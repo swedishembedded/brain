@@ -12,6 +12,7 @@ mod dev_grad;
 mod dev_lora_train;
 mod device_train;
 mod finetune_ab;
+mod forward_pins;
 mod gguf_import_real;
 mod host_forward_parity;
 mod lora_inference;
