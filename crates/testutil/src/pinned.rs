@@ -104,3 +104,39 @@ pub fn assert_text_pinned(what: &str, lines: &[String], want: u64) {
     let got = text_digest(lines);
     assert!(got == want, "{what}: moved from its pin {want:#018x}, measured {got:#018x}:\n{}", lines.join("\n"));
 }
+
+/// FNV-1a over a file's bytes: what pins a writer's on-disk format, so a file written before a change is the file
+/// written after it.
+pub fn file_digest(path: &str) -> u64 {
+    std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}")).iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Assert `(name, shape, values)` tensors (an adapter's serialized form) match their pins: the names and shapes
+/// exactly ([`assert_text_pinned`] against `names`), the values as [`assert_pinned`] does, each tensor pinned by its
+/// position.
+pub fn assert_tensors_pinned(what: &str, tensors: &[(String, Vec<usize>, Vec<f32>)], names: u64, want: &Pins, rel: f64) {
+    let lines: Vec<String> = tensors.iter().map(|(name, shape, _)| format!("{name} {shape:?}")).collect();
+    assert_text_pinned(&format!("{what} names"), &lines, names);
+    let values: Vec<(String, Vec<f32>)> = tensors.iter().enumerate().map(|(i, (_, _, v))| (format!("#{i}"), v.clone())).collect();
+    assert_pinned(what, &values, want, rel);
+}
+
+/// `n` values in `[-0.5, 0.5)` from a fixed LCG, exact on every host (integer arithmetic and one exact division):
+/// the fill of a fixture whose bytes are pinned.
+pub fn lcg_fill(n: usize, seed: u64) -> Vec<f32> {
+    let mut s = seed;
+    (0..n)
+        .map(|_| {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((s >> 40) as f32 / (1u64 << 24) as f32) - 0.5
+        })
+        .collect()
+}
+
+/// Every tensor of a name-keyed map, in name order, as one pinnable tensor: a whole weight map (a fold's result)
+/// pinned as one entry.
+pub fn concat_sorted(tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Vec<(String, Vec<f32>)> {
+    let mut names: Vec<&String> = tensors.keys().collect();
+    names.sort();
+    vec![(format!("{} tensors", names.len()), names.into_iter().flat_map(|n| tensors[n].1.iter().copied()).collect())]
+}

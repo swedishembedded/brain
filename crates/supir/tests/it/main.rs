@@ -8,6 +8,7 @@
 //! others run beside it.
 
 mod import_real;
+mod lora_pins;
 mod parity;
 mod recompute;
 mod schedule_parity;
