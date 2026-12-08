@@ -13,6 +13,7 @@ mod device_memory;
 mod distributed_faults;
 mod distributed_train;
 mod dp_parity;
+mod forward_pins;
 mod kv_decode;
 mod layer_streamed;
 mod logit_bound;
