@@ -215,11 +215,29 @@ pub struct GdnWidths {
     pub conv_kernel: u32,
 }
 
+/// The parameter count of one layer's token mixer averaged over a hybrid stack of `n_linear` Gated DeltaNet and
+/// `n_full` attention layers: the per-layer mixer cost a pipeline cut balances (`model::shard::ShardCost` takes one
+/// scalar per layer). The stack counts at least one Gated DeltaNet layer.
+pub fn mean_mixer_params(gdn: &GdnWidths, gqa: &crate::gqa_mixer::GqaWidths, n_linear: usize, n_full: usize) -> f64 {
+    let total = |params: Vec<MixerParam>| params.iter().map(|p| p.numel() as f64).sum::<f64>();
+    let (n_gdn, n_gqa) = (n_linear.max(1) as f64, n_full as f64);
+    (n_gdn * total(gdn.params("")) + n_gqa * total(gqa.params(""))) / (n_gdn + n_gqa).max(1.0)
+}
+
 /// One tensor of a mixer layer's parameter list: a projection (its adapter site `leaf` and `(out, inp)` shape,
 /// which a LoRA build lists as a frozen base and its adapters) or a plain tensor.
 pub enum MixerParam {
     Linear { name: String, leaf: &'static str, out: usize, inp: usize },
     Plain { name: String, numel: usize },
+}
+
+impl MixerParam {
+    pub fn numel(&self) -> usize {
+        match self {
+            MixerParam::Linear { out, inp, .. } => out * inp,
+            MixerParam::Plain { numel, .. } => *numel,
+        }
+    }
 }
 
 impl GdnWidths {

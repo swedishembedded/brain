@@ -27,30 +27,6 @@ impl Shardable for Qwen35 {
         let d = cfg.d_model as f64;
         let vocab = cfg.vocab as f64;
 
-        // GDN (Linear) mixer: in_proj_{qkv,z,b,a} + conv1d + out_proj (norm/
-        // A_log/dt_bias are tiny, folded in for completeness, not because
-        // they move the needle).
-        let conv_dim = cfg.linear_conv_dim() as f64;
-        let vdim = cfg.linear_value_dim() as f64;
-        let nvh = cfg.linear_num_value_heads as f64;
-        let k = cfg.linear_conv_kernel_dim as f64;
-        let hvd = cfg.linear_value_head_dim as f64;
-        let cost_gdn = conv_dim * d          // in_proj_qkv
-            + vdim * d                        // in_proj_z
-            + 2.0 * nvh * d                   // in_proj_b + in_proj_a
-            + conv_dim * k                     // conv1d.weight
-            + 2.0 * nvh                        // A_log + dt_bias
-            + hvd                              // norm.weight
-            + d * vdim; // out_proj
-
-        // GQA (Full) mixer: q_proj (doubled value+gate) + k_proj + v_proj +
-        // q/k norm + o_proj.
-        let hqp = cfg.q_proj_dim() as f64;
-        let hq = cfg.q_dim() as f64;
-        let hkv = cfg.kv_dim() as f64;
-        let hd = cfg.head_dim as f64;
-        let cost_gqa = hqp * d + 2.0 * hkv * d + 2.0 * hd + d * hq;
-
         // MoE sublayer: identical on every layer regardless of mixer type
         // (`Qwen35Config::param_list`'s own doc: "MoE: every layer, both
         // mixer types") — and, at 256 experts, the dominant cost by a wide
@@ -71,10 +47,8 @@ impl Shardable for Qwen35 {
         // frequency-weighted average; the (layer-uniform) MoE cost dominates
         // regardless of how that average comes out.
         let types = cfg.layer_types();
-        let n_gdn = types.iter().filter(|t| **t == LayerType::Linear).count().max(1) as f64;
-        let n_gqa = types.iter().filter(|t| **t == LayerType::Full).count() as f64;
-        let n_layers_f = (n_gdn + n_gqa).max(1.0);
-        let mixer_avg = (n_gdn * cost_gdn + n_gqa * cost_gqa) / n_layers_f;
+        let count = |ty: LayerType| types.iter().filter(|t| **t == ty).count();
+        let mixer_avg = model::gdn_mixer::mean_mixer_params(&cfg.gdn_widths(), &cfg.gqa_widths(), count(LayerType::Linear), count(LayerType::Full));
         let per_layer = mixer_avg + cost_moe + cost_ln;
 
         // tok.weight / lm_head.weight: untied (see this module's own doc), so
