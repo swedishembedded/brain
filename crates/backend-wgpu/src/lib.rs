@@ -603,8 +603,9 @@ struct DeviceShared {
     /// The shader runtime checks every pipeline of this set is compiled with (`backend_api::checked_kernels` at
     /// registration).
     runtime_checks: wgpu::ShaderRuntimeChecks,
-    /// Whether a first-use compile has grown the driver pipeline cache since it was last persisted; `drop` persists
-    /// it then, so a later process starts warm without a file write on every first use.
+    /// Whether a compile has grown the driver pipeline cache since it was last persisted. The cache is persisted at
+    /// teardown and when the process declares it is exiting ([`set_process_exiting`]), whose hard exit never drops a
+    /// device, so a later process starts warm without a file write on every first use.
     cache_dirty: std::sync::atomic::AtomicBool,
     /// The error of each kernel that did not compile (parallel to `pipelines`).
     compile_errors: Vec<std::sync::OnceLock<String>>,
@@ -873,6 +874,23 @@ static PROCESS_EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// eviction. Only the final teardown is exempt.
 pub fn set_process_exiting() {
     PROCESS_EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    persist_pipeline_caches();
+}
+
+/// Persist the pipeline cache of every live, healthy device whose compiles grew it: what a device that is never
+/// dropped (an exiting process leaks them, and a hard exit skips every drop) would otherwise lose.
+fn persist_pipeline_caches() {
+    let devices: Vec<std::sync::Arc<DeviceShared>> = {
+        let mut reg = LIVE_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        reg.retain(|w| w.strong_count() > 0);
+        reg.iter().filter_map(std::sync::Weak::upgrade).collect()
+    };
+    // Declared after `devices`, so released before them: dropping the last handle to a device takes this lock.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _guard = init_lock();
+    for d in devices.iter().filter(|d| !d.faulted.load(std::sync::atomic::Ordering::SeqCst)) {
+        d.persist_cache();
+    }
 }
 
 /// Whether [`set_process_exiting`] has been called.
@@ -1017,8 +1035,9 @@ impl DeviceShared {
         self.try_pipeline(kind).unwrap_or_else(|e| panic!("wgpu: {e}"))
     }
 
-    /// Persist the driver pipeline cache if a first-use compile grew it, so a later process (and a later kernel set on
-    /// this device) starts warm.
+    /// Persist the driver pipeline cache if a compile grew it, so a later process (and a later kernel set on this
+    /// device) starts warm. Called under [`init_lock`] (no compile can grow the cache meanwhile) and never on a device
+    /// that has reported a hard fault, which nothing touches again.
     fn persist_cache(&self) {
         if self.cache_dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             if let Some(p) = &self.plcache {
@@ -1030,7 +1049,6 @@ impl DeviceShared {
 
 impl Drop for DeviceShared {
     fn drop(&mut self) {
-        self.persist_cache();
         // Once the process is on its way out, devices are not torn down either
         // - see [`set_process_exiting`] for the multi-device driver fault this
         // avoids and why destroying them then buys nothing.
@@ -1082,6 +1100,7 @@ impl Drop for DeviceShared {
         // device-level calls - observed as intermittent SIGSEGV in
         // "[vkps] Update" while the test suite ran concurrently.
         let _guard = init_lock();
+        self.persist_cache();
         // Bounded, not `wait_indefinitely()`: teardown must not join a wedged
         // queue forever. Best-effort only -- `drop` cannot propagate an error,
         // so a timeout here is logged and teardown proceeds regardless (the
