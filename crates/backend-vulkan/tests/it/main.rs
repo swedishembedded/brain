@@ -9,6 +9,7 @@
 
 mod async_submit;
 mod deferred_reclaim;
+mod lazy_pipelines;
 mod memory_usage;
 mod perf_contract;
 mod shared_handle;
