@@ -40,54 +40,47 @@
 //! the flash kernel's barriers.
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step, Transient};
-use model::block::{chunked_bidir_fwd, flash_bidir_fwd, flash_gate, CrossIds, FlashIds, GemmVariants, LayerNormIds};
+use model::block::{chunked_bidir_fwd, flash_bidir_fwd, flash_gate, CrossIds, FlashIds, LayerNormIds};
 use model::dispatch::LoraW;
-use model::ops::{Act, Ops, Weight};
+use model::ops::{Act, DenseRows, Ops, Weight};
 use model::lora::RuntimeLora;
 
 // Kernel-table indices (order matches KERNELS).
 pub(crate) const K_LAYERNORM: usize = 0;
 pub(crate) const K_RMSNORM: usize = 1;
-pub(crate) const K_MATMUL: usize = 2;
-pub(crate) const K_BIAS_ADD: usize = 3;
-pub(crate) const K_ROPE: usize = 4;
-pub(crate) const K_PACK_QKV: usize = 5;
-pub(crate) const K_XSCORES: usize = 6;
-pub(crate) const K_XSOFTMAX: usize = 7;
-pub(crate) const K_XAPPLY: usize = 8;
-pub(crate) const K_GATE_ROW: usize = 9;
-pub(crate) const K_ADD2: usize = 10;
-pub(crate) const K_GELU: usize = 11;
-pub(crate) const K_MATMUL_REG3: usize = 12;
-pub(crate) const K_MATMUL_GEMV: usize = 13;
-pub(crate) const K_FLASH: usize = 14;
-pub(crate) const K_FLASH_SPLIT: usize = 15;
-pub(crate) const K_LAYERNORM_ROWS: usize = 16;
-pub(crate) const K_RMSNORM_ROWS: usize = 17;
-pub(crate) const K_SOFTMAX_ROWS: usize = 18;
-/// The coalesced cross-attention scores pair, appended so every index above is
-/// unchanged: a one-off K transpose plus the scores kernel that reads it.
-pub(crate) const K_KV_K_HEADT: usize = 19;
-pub(crate) const K_XSCORES_KT: usize = 20;
-/// The register-tiled flash-attention pair, appended for the same reason: every
-/// index above is unchanged, and `model::block::flash_bidir_variant` picks
-/// between all four from the device's queried caps.
-pub(crate) const K_FLASH_REG: usize = 21;
-pub(crate) const K_FLASH_REG2: usize = 22;
-/// The epilogue of a runtime LoRA correction, `out += (A·x)·Bt`. The first
-/// half (`A·x`) is the ordinary fp32 GEMM already in this table, so this is
-/// the only kernel the adapter path adds - and it is `model::dispatch`'s, the
-/// same one flux2 dispatches. Appended, so no existing index moves; unused
-/// (and free) on an unadapted build and on the dense tiers, which fold
-/// instead - see [`QBlockLora`].
-pub(crate) const K_LORA_DELTA: usize = 23;
+pub(crate) const K_BIAS_ADD: usize = 2;
+pub(crate) const K_ROPE: usize = 3;
+pub(crate) const K_PACK_QKV: usize = 4;
+pub(crate) const K_XSCORES: usize = 5;
+pub(crate) const K_XSOFTMAX: usize = 6;
+pub(crate) const K_XAPPLY: usize = 7;
+pub(crate) const K_GATE_ROW: usize = 8;
+pub(crate) const K_ADD2: usize = 9;
+pub(crate) const K_GELU: usize = 10;
+pub(crate) const K_FLASH: usize = 11;
+pub(crate) const K_FLASH_SPLIT: usize = 12;
+pub(crate) const K_LAYERNORM_ROWS: usize = 13;
+pub(crate) const K_RMSNORM_ROWS: usize = 14;
+pub(crate) const K_SOFTMAX_ROWS: usize = 15;
+/// The coalesced cross-attention scores pair: a one-off K transpose plus the scores kernel that reads it.
+pub(crate) const K_KV_K_HEADT: usize = 16;
+pub(crate) const K_XSCORES_KT: usize = 17;
+/// The register-tiled flash-attention pair; `model::block::flash_bidir_variant` picks between all four from the
+/// device's queried caps.
+pub(crate) const K_FLASH_REG: usize = 18;
+pub(crate) const K_FLASH_REG2: usize = 19;
+/// The epilogue of a runtime LoRA correction, `out += (A·x)·Bt`. The first half (`A·x`) is the dense fp32 GEMM the
+/// linears take ([`Ops::dense_gemm`]), so this is the only kernel the adapter path adds - and it is
+/// `model::dispatch`'s, the same one flux2 dispatches. Unused (and free) on an unadapted build and on the dense tiers,
+/// which fold instead - see [`BlockLora`].
+pub(crate) const K_LORA_DELTA: usize = 20;
 
 /// The kernels this crate dispatches by index (the `K_*` constants name their positions). Nothing here is new: the
-/// whole model is existing kernels at Wan's shapes. [`KERNELS`] is this table followed by the shared façade's set.
-const INDEXED_KERNELS: [(&str, &str); 24] = [
+/// whole model is existing kernels at Wan's shapes. [`KERNELS`] is this table followed by the shared façade's set,
+/// which the linears run through.
+const INDEXED_KERNELS: [(&str, &str); 21] = [
     ("layernorm", kernels::LAYERNORM),
     ("rmsnorm", kernels::RMSNORM),
-    ("matmul", kernels::MATMUL),
     ("bias_add", kernels::BIAS_ADD),
     ("rope_interleave_table", kernels::ROPE_INTERLEAVE_TABLE),
     ("pack_qkv", kernels::PACK_QKV),
@@ -104,8 +97,6 @@ const INDEXED_KERNELS: [(&str, &str); 24] = [
     // Cooperative variants, selected through the shared seams in
     // `model::block` (never by backend name) so a device that cannot run a
     // workgroup barrier keeps the reference kernel above.
-    ("matmul_reg3", kernels::MATMUL_REG3),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
     ("flash_attn_bidir", kernels::FLASH_ATTN_BIDIR),
     ("flash_attn_bidir_split", kernels::FLASH_ATTN_BIDIR_SPLIT),
     ("layernorm_rows", kernels::LAYERNORM_ROWS),
@@ -124,12 +115,14 @@ const INDEXED_KERNELS: [(&str, &str); 24] = [
 ];
 
 /// Every kernel a `Gpu` running this crate's blocks registers: [`INDEXED_KERNELS`], then what
-/// [`model::ops::Ops`] resolves by name. The quantized tier's linears dispatch through it, so the selector, not
-/// this crate, decides which packed-int8/int4 kernel (or the float-read tile decode of a device without the packed
-/// dot) serves each product. Each name once, [`INDEXED_KERNELS`]' spelling first.
+/// [`model::ops::Ops`] resolves by name. Every linear dispatches through it ([`Ops::linear`]), so the façade, not
+/// this crate, decides which kernel serves each product at the weight's tier (for a packed one, the packed-int8/int4
+/// kernel or the float-read tile decode of a device without the packed dot). Each name once, [`INDEXED_KERNELS`]'
+/// spelling first.
 pub static KERNELS: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_KERNELS.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
     // The float-read tile decode a device without a packed-int8 kernel reads its int8/int4 weights through.
     model::ops::extend_kernel_list(&mut list, model::ops::frozen_base_kernels());
     list
@@ -225,22 +218,30 @@ pub(crate) fn read_named(src: &dyn checkpoint::TensorSource, name: &str) -> Vec<
     out
 }
 
-/// A biased linear's device weight + bias.
+/// One biased linear: its weight at the block's tier (fp32, or packed int8/int4 with a per-group fp32 scale) and
+/// its never-quantized fp32 bias.
 pub(crate) struct Linear {
-    pub w: DeviceBuffer,
-    pub b: DeviceBuffer,
+    w: Weight,
+    b: DeviceBuffer,
 }
 
 impl Linear {
-    fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str) -> Linear {
-        Linear {
-            w: upload_named(gpu, t, &format!("{prefix}.weight")),
-            b: upload_named(gpu, t, &format!("{prefix}.bias")),
-        }
+    /// `prefix`'s `[out_dim, in_dim]` weight at `tier` (`None`: fp32 as stored) and its bias.
+    fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str, tier: Option<QTier>, out_dim: usize, in_dim: usize) -> Linear {
+        let wname = format!("{prefix}.weight");
+        let w = match tier {
+            None => Weight::dense_f32(upload_named(gpu, t, &wname), out_dim as u32, in_dim as u32),
+            Some(tier) => {
+                let (wb, swb) = tier.upload(gpu, t, &wname, out_dim, in_dim);
+                Weight::from_packed(tier.dtype(), wb, swb, out_dim as u32, in_dim as u32)
+            }
+        };
+        Linear { w, b: upload_named(gpu, t, &format!("{prefix}.bias")) }
     }
 }
 
-/// Resident (upload-once) weights of one block.
+/// Resident (upload-once) weights of one block. Ten linears (self/cross attention's q/k/v/o plus the two FFN
+/// linears) at the block's tier; the QK-norm weights and the affine cross-attn LayerNorm stay fp32 at every tier.
 pub(crate) struct BlockWeights {
     pub sq: Linear,
     pub sk: Linear,
@@ -260,29 +261,37 @@ pub(crate) struct BlockWeights {
     pub xnorm_b: DeviceBuffer,
     pub ff1: Linear,
     pub ff2: Linear,
+    /// This block's runtime LoRA corrections, empty on an unadapted build and at the dense tiers (which fold). They
+    /// ride BESIDE the weights above, which are uploaded from the checkpoint untouched either way - so an adapted
+    /// and an unadapted int8 build hold byte-identical weights and differ only by these.
+    lora: BlockLora,
 }
 
 impl BlockWeights {
-    pub fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str) -> BlockWeights {
-        let lin = |n: &str| Linear::upload(gpu, t, &format!("{prefix}.{n}"));
+    /// Upload one block's weights at `tier` (`None`: fp32 as stored), plus `lora`'s runtime corrections (empty on
+    /// an unadapted build).
+    pub fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str, d: BlockDims, tier: Option<QTier>, lora: Option<&RuntimeLora>) -> BlockWeights {
+        let (dim, ffn) = (d.dim as usize, d.ffn_dim as usize);
+        let lin = |n: &str, out_dim: usize, in_dim: usize| Linear::upload(gpu, t, &format!("{prefix}.{n}"), tier, out_dim, in_dim);
         let dev = |n: &str| upload_named(gpu, t, &format!("{prefix}.{n}"));
         BlockWeights {
-            sq: lin("self_attn.q"),
-            sk: lin("self_attn.k"),
-            sv: lin("self_attn.v"),
-            so: lin("self_attn.o"),
+            lora: BlockLora::claim(gpu, lora, prefix, d),
+            sq: lin("self_attn.q", dim, dim),
+            sk: lin("self_attn.k", dim, dim),
+            sv: lin("self_attn.v", dim, dim),
+            so: lin("self_attn.o", dim, dim),
             snq: dev("self_attn.norm_q.weight"),
             snk: dev("self_attn.norm_k.weight"),
-            cq: lin("cross_attn.q"),
-            ck: lin("cross_attn.k"),
-            cv: lin("cross_attn.v"),
-            co: lin("cross_attn.o"),
+            cq: lin("cross_attn.q", dim, dim),
+            ck: lin("cross_attn.k", dim, dim),
+            cv: lin("cross_attn.v", dim, dim),
+            co: lin("cross_attn.o", dim, dim),
             cnq: dev("cross_attn.norm_q.weight"),
             cnk: dev("cross_attn.norm_k.weight"),
             xnorm_w: dev("norm3.weight"),
             xnorm_b: dev("norm3.bias"),
-            ff1: lin("ffn.0"),
-            ff2: lin("ffn.2"),
+            ff1: lin("ffn.0", ffn, dim),
+            ff2: lin("ffn.2", dim, ffn),
         }
     }
 }
@@ -430,7 +439,6 @@ impl Scratch {
 /// The kernel-selection handles a Wan graph needs, resolved once per device.
 #[derive(Clone, Copy)]
 pub(crate) struct Sel {
-    pub gemm: GemmVariants,
     pub ln: LayerNormIds,
     pub rms_rows: Option<usize>,
     pub softmax_rows: Option<usize>,
@@ -439,14 +447,8 @@ pub(crate) struct Sel {
 }
 
 impl Sel {
-    pub fn new(gpu: &Gpu) -> Sel {
-        let fast = gpu.caps().workgroup_reductions;
+    pub fn new() -> Sel {
         Sel {
-            gemm: if fast {
-                GemmVariants::Fast { gemv: Some(K_MATMUL_GEMV), tiled: K_MATMUL_REG3 }
-            } else {
-                GemmVariants::Reference(K_MATMUL)
-            },
             // Built literally, not by name: this crate owns its kernel table,
             // so the indices stay greppable and no runtime lookup is needed.
             // Both `*_rows` variants are gated inside `model::block`'s
@@ -474,11 +476,24 @@ impl Sel {
     }
 }
 
-/// `out = x·Wᵀ + b`, through the shared GEMM selection rule.
-fn linear(gpu: &Gpu, s: &mut Vec<Step>, sel: &Sel, x: &DeviceBuffer, w: &Linear, out: &DeviceBuffer, m: u32, k: u32, n: u32) {
-    let (kind, threads) = model::block::gemm_variant(sel.gemm, m, n);
-    s.push(gpu.dispatch(kind, &[x, &w.w, out], &[m, k, n], threads));
-    s.push(gpu.step(K_BIAS_ADD, &[out, &w.b], &[m, n], m * n));
+/// The dense fp32 products may take the skinny-row GEMV: the cross-attention's text rows are few.
+const DENSE_ROWS: DenseRows = DenseRows::GemvWhenFew;
+
+/// `out = x·Wᵀ + b  [+ h·Bt, h = x·Aᵀ]`: one linear at its weight's tier ([`Ops::linear`], reading `act`, which
+/// [`Ops::act_for`] made of `x` for every linear that reads `x`), then its bias, then its runtime LoRA correction if
+/// it has one. The correction reads the **fp32** activation `x` itself, after the bias rather than folded into the
+/// weight for the reason [`BlockLora`] spells out.
+#[allow(clippy::too_many_arguments)]
+fn linear(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, act: &Act, w: &Linear, lora: Option<&LoraW>, h: &DeviceBuffer, out: &DeviceBuffer, n: u32) {
+    ops.linear(s, &w.w, act, out, 0, DENSE_ROWS);
+    let (x, _, rows, k) = ops.f32_rows(act);
+    s.push(gpu.step(K_BIAS_ADD, &[out, &w.b], &[rows, n], rows * n));
+    if let Some(l) = lora {
+        // Whole tensors at offset 0 in both operands - wan fuses nothing this
+        // adapter targets - so the row/offset arguments are all zero and the
+        // shared pair records exactly `h = x·Aᵀ` then `out += h·Bt`.
+        s.extend(model::dispatch::lora_rows_off(gpu, ops.dense_gemm(DENSE_ROWS), K_LORA_DELTA, l, h, x, out, 0, 0, rows, k, n));
+    }
 }
 
 /// RMSNorm over the FULL model width, not per head.
@@ -543,92 +558,6 @@ fn push_cross(
     }
 }
 
-/// Append one block's forward steps, reading `x_in` plus the shared RoPE tables
-/// and the embedded text context, and writing into `out` (which must be
-/// distinct from `x_in`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_block_steps(
-    gpu: &Gpu,
-    s: &mut Vec<Step>,
-    sel: &Sel,
-    w: &BlockWeights,
-    m: &ModBufs,
-    x_in: &DeviceBuffer,
-    out: &DeviceBuffer,
-    scr: &Scratch,
-    cos: &DeviceBuffer,
-    sin: &DeviceBuffer,
-    ctx: &DeviceBuffer,
-    d: BlockDims,
-    t: u32,
-) {
-    let (dim, nh, hd, ff, te) = (d.dim, d.n_heads, d.head_dim, d.ffn_dim, d.text_len);
-    let half = hd / 2;
-
-    // --- self-attention -------------------------------------------------
-    s.push(model::block::layernorm_fwd(gpu, &sel.ln, x_in, &m.ln1_g, &m.ln1_b, &scr.n1, dim, t, d.eps));
-    linear(gpu, s, sel, &scr.n1, &w.sq, &scr.q, t, dim, dim);
-    linear(gpu, s, sel, &scr.n1, &w.sk, &scr.k, t, dim, dim);
-    linear(gpu, s, sel, &scr.n1, &w.sv, &scr.v, t, dim, dim);
-    qk_norm(gpu, s, sel, &scr.q, &w.snq, &scr.qn, t, dim, d.eps);
-    qk_norm(gpu, s, sel, &scr.k, &w.snk, &scr.kn, t, dim, d.eps);
-    s.push(gpu.step(K_ROPE, &[&scr.qn, cos, sin, &scr.qr], &[t, nh, hd, half], t * nh * half));
-    s.push(gpu.step(K_ROPE, &[&scr.kn, cos, sin, &scr.kr], &[t, nh, hd, half], t * nh * half));
-    s.push(gpu.step(K_PACK_QKV, &[&scr.qr, &scr.kr, &scr.v, &scr.qkv], &[t, dim], t * 3 * dim));
-    match scr.mode {
-        AttnMode::Flash => {
-            flash_bidir_fwd(gpu, sel.flash, nh, hd, dim, &scr.qkv, 3 * dim, 0, dim, 2 * dim, &scr.ctx, &[(0, t)], s)
-        }
-        // The self-attention span is the WHOLE video latent (33k rows at
-        // dim 1536), so a key-minor K would be a 200 MB scratch on the
-        // fallback path of a card that already cannot run flash attention.
-        // Cross-attention, whose K is the 512-row text memory, is where this
-        // model transposes (see `push_cross`).
-        AttnMode::Chunked => chunked_bidir_fwd(
-            gpu,
-            &sel.cross,
-            None,
-            nh,
-            hd,
-            dim,
-            &scr.qkv,
-            3 * dim,
-            0,
-            dim,
-            2 * dim,
-            &scr.ctx,
-            &scr.scores,
-            &scr.probs,
-            &[(0, t)],
-            scr.self_chunk,
-            None,
-            s,
-        ),
-    }
-    linear(gpu, s, sel, &scr.ctx, &w.so, &scr.ao, t, dim, dim);
-    // x1 = x_in + gate_msa · attn_out
-    s.push(gpu.step(K_GATE_ROW, &[x_in, &m.gate1, &scr.ao, &scr.x1], &[t, dim, t], t * dim));
-
-    // --- cross-attention into the text encoding --------------------------
-    s.push(model::block::layernorm_fwd(gpu, &sel.ln, &scr.x1, &w.xnorm_w, &w.xnorm_b, &scr.n3, dim, t, d.eps));
-    linear(gpu, s, sel, &scr.n3, &w.cq, &scr.xq, t, dim, dim);
-    linear(gpu, s, sel, ctx, &w.ck, &scr.xk, te, dim, dim);
-    linear(gpu, s, sel, ctx, &w.cv, &scr.xv, te, dim, dim);
-    qk_norm(gpu, s, sel, &scr.xq, &w.cnq, &scr.xqn, t, dim, d.eps);
-    qk_norm(gpu, s, sel, &scr.xk, &w.cnk, &scr.xkn, te, dim, d.eps);
-    push_cross(gpu, s, sel, scr, d, t, &scr.xqn, &scr.xkn, &scr.xv, &scr.xctx);
-    linear(gpu, s, sel, &scr.xctx, &w.co, &scr.xo, t, dim, dim);
-    // The cross-attention residual is UNGATED - the only one in the block.
-    s.push(gpu.step(K_ADD2, &[&scr.x1, &scr.xo, &scr.x2], &[t * dim], t * dim));
-
-    // --- FFN -------------------------------------------------------------
-    s.push(model::block::layernorm_fwd(gpu, &sel.ln, &scr.x2, &m.ln2_g, &m.ln2_b, &scr.n2, dim, t, d.eps));
-    linear(gpu, s, sel, &scr.n2, &w.ff1, &scr.h1, t, dim, ff);
-    s.push(gpu.step(K_GELU, &[&scr.h1, &scr.hg], &[t * ff], t * ff));
-    linear(gpu, s, sel, &scr.hg, &w.ff2, &scr.ff, t, ff, dim);
-    s.push(gpu.step(K_GATE_ROW, &[&scr.x2, &m.gate2, &scr.ff, out], &[t, dim, t], t * dim));
-}
-
 // ---------------------------------------------------------------------------
 // Quantized-storage (int8/int4) block path
 // ---------------------------------------------------------------------------
@@ -669,30 +598,24 @@ impl QTier {
     }
 }
 
-/// One quantized linear: packed weight + its per-output-row fp32 scale, plus
-/// the (never-quantized) fp32 bias.
-pub(crate) struct QLinear {
-    w: Weight,
-    b: DeviceBuffer,
-}
-
-impl QLinear {
-    fn upload(gpu: &Gpu, t: &dyn checkpoint::TensorSource, prefix: &str, tier: QTier, out_dim: usize, in_dim: usize) -> QLinear {
-        let wname = format!("{prefix}.weight");
-        let (wb, swb) = match tier {
+impl QTier {
+    /// `wname`'s `[out_dim, in_dim]` weight packed at this tier: its codes and its per-group fp32 scales, on the
+    /// device.
+    fn upload(self, gpu: &Gpu, t: &dyn checkpoint::TensorSource, wname: &str, out_dim: usize, in_dim: usize) -> (DeviceBuffer, DeviceBuffer) {
+        match self {
             // model::int8::upload_quantized takes the fastest route the
             // source can serve (a Q8_0 GGUF byte repack, no fp32 anywhere,
             // when it offers one).
             QTier::Int8 => {
                 let mut up = paramstore::upload::Uploader::new(gpu);
-                model::int8::upload_quantized(&mut up, t, &wname, out_dim, in_dim).unwrap_or_else(|e| panic!("wan: {e}"))
+                model::int8::upload_quantized(&mut up, t, wname, out_dim, in_dim).unwrap_or_else(|e| panic!("wan: {e}"))
             }
             // int4 has no analogous zero-fp32 GGUF fast path (no legacy
             // ggml block matches brain's int4 packing the way Q8_0 matches
             // GROUP=32 int8), so this tier keeps its own fp32 route.
             QTier::Int4 => {
                 let mut packed: Option<(Vec<u32>, Vec<f32>)> = None;
-                let found = t.with_tensor(&wname, &mut |data| {
+                let found = t.with_tensor(wname, &mut |data| {
                     packed = Some(model::int4::quantize_weight_q4(data, out_dim, in_dim));
                 });
                 assert!(found, "wan: missing {wname}");
@@ -703,8 +626,7 @@ impl QLinear {
                 wf(gpu, &swb, &sw);
                 (wb, swb)
             }
-        };
-        QLinear { w: Weight::from_packed(tier.dtype(), wb, swb, out_dim as u32, in_dim as u32), b: upload_named(gpu, t, &format!("{prefix}.bias")) }
+        }
     }
 }
 
@@ -733,7 +655,7 @@ impl QLinear {
 /// only the FFN, say) leaves the rest at the base weight, which is the same
 /// thing as a zero correction but costs no dispatches.
 #[derive(Default)]
-pub(crate) struct QBlockLora {
+pub(crate) struct BlockLora {
     sq: Option<LoraW>,
     sk: Option<LoraW>,
     sv: Option<LoraW>,
@@ -746,7 +668,7 @@ pub(crate) struct QBlockLora {
     ff2: Option<LoraW>,
 }
 
-impl QBlockLora {
+impl BlockLora {
     /// Claim this block's ten linears out of `lora` and upload what it holds
     /// for them. `prefix` is `blocks.{l}`, matching the `blocks.{l}.{leaf}
     /// .weight` keys `crate::lora`'s sites carry.
@@ -757,7 +679,7 @@ impl QBlockLora {
     /// is the check that matters here, because a target this engine silently
     /// dropped would serve base-model video from a run the user believes is
     /// adapted.
-    fn claim(gpu: &Gpu, lora: Option<&RuntimeLora>, prefix: &str, d: BlockDims) -> QBlockLora {
+    fn claim(gpu: &Gpu, lora: Option<&RuntimeLora>, prefix: &str, d: BlockDims) -> BlockLora {
         let (dim, ffn) = (d.dim as usize, d.ffn_dim as usize);
         let take = |leaf: &str, out: usize, inn: usize| -> Option<LoraW> {
             let key = format!("{prefix}.{leaf}.weight");
@@ -769,7 +691,7 @@ impl QBlockLora {
             wf(gpu, &btb, &bt);
             Some(LoraW { a: ab, bt: btb, r: delta.pair.r as u32 })
         };
-        QBlockLora {
+        BlockLora {
             sq: take("self_attn.q", dim, dim),
             sk: take("self_attn.k", dim, dim),
             sv: take("self_attn.v", dim, dim),
@@ -784,75 +706,7 @@ impl QBlockLora {
     }
 }
 
-/// Resident quantized weights of one block - the [`BlockWeights`] analogue for
-/// the int8/int4 tier. Ten linears are packed (self/cross attention's q/k/v/o
-/// plus the two FFN linears); the QK-norm weights and the affine cross-attn
-/// LayerNorm stay fp32, same as [`BlockWeights`].
-pub(crate) struct QBlockWeights {
-    sq: QLinear,
-    sk: QLinear,
-    sv: QLinear,
-    so: QLinear,
-    snq: DeviceBuffer,
-    snk: DeviceBuffer,
-    cq: QLinear,
-    ck: QLinear,
-    cv: QLinear,
-    co: QLinear,
-    cnq: DeviceBuffer,
-    cnk: DeviceBuffer,
-    xnorm_w: DeviceBuffer,
-    xnorm_b: DeviceBuffer,
-    ff1: QLinear,
-    ff2: QLinear,
-    /// This block's runtime LoRA corrections, empty on an unadapted build.
-    /// They ride BESIDE the quantized weights above, which are uploaded from
-    /// the checkpoint untouched either way - so an adapted and an unadapted
-    /// int8 build hold byte-identical weights and differ only by these.
-    lora: QBlockLora,
-}
-
-impl QBlockWeights {
-    /// Upload one block's packed weights, plus `lora`'s runtime corrections
-    /// (empty on an unadapted build). The WEIGHTS are read from `t`
-    /// untouched either way - an adapted and an unadapted build at the same
-    /// tier hold byte-identical packed weights, and differ only by what rides
-    /// beside them.
-    pub fn upload(
-        gpu: &Gpu,
-        t: &dyn checkpoint::TensorSource,
-        prefix: &str,
-        d: BlockDims,
-        tier: QTier,
-        lora: Option<&RuntimeLora>,
-    ) -> QBlockWeights {
-        let (dim, ffn) = (d.dim as usize, d.ffn_dim as usize);
-        let qlin = |n: &str, out_dim: usize, in_dim: usize| QLinear::upload(gpu, t, &format!("{prefix}.{n}"), tier, out_dim, in_dim);
-        let dev = |n: &str| upload_named(gpu, t, &format!("{prefix}.{n}"));
-        QBlockWeights {
-            lora: QBlockLora::claim(gpu, lora, prefix, d),
-            sq: qlin("self_attn.q", dim, dim),
-            sk: qlin("self_attn.k", dim, dim),
-            sv: qlin("self_attn.v", dim, dim),
-            so: qlin("self_attn.o", dim, dim),
-            snq: dev("self_attn.norm_q.weight"),
-            snk: dev("self_attn.norm_k.weight"),
-            cq: qlin("cross_attn.q", dim, dim),
-            ck: qlin("cross_attn.k", dim, dim),
-            cv: qlin("cross_attn.v", dim, dim),
-            co: qlin("cross_attn.o", dim, dim),
-            cnq: dev("cross_attn.norm_q.weight"),
-            cnk: dev("cross_attn.norm_k.weight"),
-            xnorm_w: dev("norm3.weight"),
-            xnorm_b: dev("norm3.bias"),
-            ff1: qlin("ffn.0", ffn, dim),
-            ff2: qlin("ffn.2", dim, ffn),
-        }
-    }
-
-}
-
-/// The runtime-LoRA intermediate `h = x·Aᵀ` of the quantized block path, one per ROW COUNT (`t` video tokens,
+/// The runtime-LoRA intermediate `h = x·Aᵀ` of the block path, one per ROW COUNT (`t` video tokens,
 /// `text_len` text rows), allocated once and reused across every linear of the stack. Both are sized for the
 /// WIDEST rank any target uses and allocate (almost) nothing on an unadapted build. Reused sequentially: `h` is
 /// dead the moment its `lora_delta` has read it. The quantized activations themselves are `model::ops::Ops`'s
@@ -875,36 +729,18 @@ impl QScratch {
     }
 }
 
-/// `out = x·Wᵀ + b + h·Bt`, `h = x·Aᵀ`: one quantized linear plus its runtime LoRA correction, if it has one. The
-/// product is the one [`Ops::matmul`] selects for the device and shape, reading `act` (an [`Ops::act_shared_scratch`]
-/// of `x`, shared by every linear that reads `x`); the correction reads the **fp32** activation `x` itself.
-///
-/// The correction is appended after the bias rather than folded into the
-/// weight for the reason [`QBlockLora`] spells out: folding it would put the
-/// delta on the weight's int8 grid, where most of it rounds away.
-#[allow(clippy::too_many_arguments)]
-fn qlinear(ops: &Ops, gpu: &Gpu, s: &mut Vec<Step>, sel: &Sel, act: &Act, x: &DeviceBuffer, w: &QLinear, lora: Option<&LoraW>, h: &DeviceBuffer, out: &DeviceBuffer, rows: u32, k: u32, n: u32) {
-    ops.matmul(s, &w.w, act, out, 0);
-    s.push(gpu.step(K_BIAS_ADD, &[out, &w.b], &[rows, n], rows * n));
-    if let Some(l) = lora {
-        // Whole tensors at offset 0 in both operands - wan fuses nothing this
-        // adapter targets - so the row/offset arguments are all zero and the
-        // shared pair records exactly `h = x·Aᵀ` then `out += h·Bt`.
-        s.extend(model::dispatch::lora_rows_off(gpu, sel.gemm, K_LORA_DELTA, l, h, x, out, 0, 0, rows, k, n));
-    }
-}
-
-/// [`build_block_steps`]'s quantized-storage twin: identical graph shape and
-/// identical fp32 attention/norm/RoPE math - only the ten linears run through
-/// [`qlinear`] instead of [`linear`], each group reading one quantized activation of its input. `ops` is built on
+/// Append one block's forward steps, reading `x_in` plus the shared RoPE tables and the embedded text context, and
+/// writing into `out` (which must be distinct from `x_in`). The ten linears run at whatever tier `w` holds
+/// ([`linear`]), each group reading one activation of its input ([`Ops::act_for`]: quantized once for a packed tier,
+/// the f32 rows as they are for fp32); the attention, norm and RoPE math is fp32 at every tier. `ops` is built on
 /// `gpu`'s device ([`Ops::new`] over a shared handle) and outlives the recorded steps.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_block_steps_q(
+pub(crate) fn build_block_steps(
     ops: &Ops,
     gpu: &Gpu,
     s: &mut Vec<Step>,
     sel: &Sel,
-    w: &QBlockWeights,
+    w: &BlockWeights,
     m: &ModBufs,
     x_in: &DeviceBuffer,
     out: &DeviceBuffer,
@@ -921,10 +757,10 @@ pub(crate) fn build_block_steps_q(
 
     // --- self-attention -------------------------------------------------
     s.push(model::block::layernorm_fwd(gpu, &sel.ln, x_in, &m.ln1_g, &m.ln1_b, &scr.n1, dim, t, d.eps));
-    let a = ops.act_shared_scratch(s, &scr.n1, 0, t, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.n1, &w.sq, w.lora.sq.as_ref(), &q.h_t, &scr.q, t, dim, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.n1, &w.sk, w.lora.sk.as_ref(), &q.h_t, &scr.k, t, dim, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.n1, &w.sv, w.lora.sv.as_ref(), &q.h_t, &scr.v, t, dim, dim);
+    let a = ops.act_for(s, &[&w.sq.w, &w.sk.w, &w.sv.w], &scr.n1, 0, t, dim);
+    linear(ops, gpu, s, &a, &w.sq, w.lora.sq.as_ref(), &q.h_t, &scr.q, dim);
+    linear(ops, gpu, s, &a, &w.sk, w.lora.sk.as_ref(), &q.h_t, &scr.k, dim);
+    linear(ops, gpu, s, &a, &w.sv, w.lora.sv.as_ref(), &q.h_t, &scr.v, dim);
     qk_norm(gpu, s, sel, &scr.q, &w.snq, &scr.qn, t, dim, d.eps);
     qk_norm(gpu, s, sel, &scr.k, &w.snk, &scr.kn, t, dim, d.eps);
     s.push(gpu.step(K_ROPE, &[&scr.qn, cos, sin, &scr.qr], &[t, nh, hd, half], t * nh * half));
@@ -955,35 +791,35 @@ pub(crate) fn build_block_steps_q(
             s,
         ),
     }
-    let a = ops.act_shared_scratch(s, &scr.ctx, 0, t, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.ctx, &w.so, w.lora.so.as_ref(), &q.h_t, &scr.ao, t, dim, dim);
+    let a = ops.act_for(s, &[&w.so.w], &scr.ctx, 0, t, dim);
+    linear(ops, gpu, s, &a, &w.so, w.lora.so.as_ref(), &q.h_t, &scr.ao, dim);
     s.push(gpu.step(K_GATE_ROW, &[x_in, &m.gate1, &scr.ao, &scr.x1], &[t, dim, t], t * dim));
 
     // --- cross-attention into the text encoding --------------------------
     s.push(model::block::layernorm_fwd(gpu, &sel.ln, &scr.x1, &w.xnorm_w, &w.xnorm_b, &scr.n3, dim, t, d.eps));
-    let a = ops.act_shared_scratch(s, &scr.n3, 0, t, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.n3, &w.cq, w.lora.cq.as_ref(), &q.h_t, &scr.xq, t, dim, dim);
+    let a = ops.act_for(s, &[&w.cq.w], &scr.n3, 0, t, dim);
+    linear(ops, gpu, s, &a, &w.cq, w.lora.cq.as_ref(), &q.h_t, &scr.xq, dim);
     // `ctx` is shared by every block (the embedded text encoding does not
-    // change), so this re-quantizes it once per block - wasteful next to
-    // hoisting it out of the stack, but correct, and int8 here is a memory
+    // change), so a packed tier re-quantizes it once per block - wasteful next
+    // to hoisting it out of the stack, but correct, and int8 here is a memory
     // play, not a speed one (see the module doc).
-    let a = ops.act_shared_scratch(s, ctx, 0, te, dim);
-    qlinear(ops, gpu, s, sel, &a, ctx, &w.ck, w.lora.ck.as_ref(), &q.h_te, &scr.xk, te, dim, dim);
-    qlinear(ops, gpu, s, sel, &a, ctx, &w.cv, w.lora.cv.as_ref(), &q.h_te, &scr.xv, te, dim, dim);
+    let a = ops.act_for(s, &[&w.ck.w, &w.cv.w], ctx, 0, te, dim);
+    linear(ops, gpu, s, &a, &w.ck, w.lora.ck.as_ref(), &q.h_te, &scr.xk, dim);
+    linear(ops, gpu, s, &a, &w.cv, w.lora.cv.as_ref(), &q.h_te, &scr.xv, dim);
     qk_norm(gpu, s, sel, &scr.xq, &w.cnq, &scr.xqn, t, dim, d.eps);
     qk_norm(gpu, s, sel, &scr.xk, &w.cnk, &scr.xkn, te, dim, d.eps);
     push_cross(gpu, s, sel, scr, d, t, &scr.xqn, &scr.xkn, &scr.xv, &scr.xctx);
-    let a = ops.act_shared_scratch(s, &scr.xctx, 0, t, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.xctx, &w.co, w.lora.co.as_ref(), &q.h_t, &scr.xo, t, dim, dim);
+    let a = ops.act_for(s, &[&w.co.w], &scr.xctx, 0, t, dim);
+    linear(ops, gpu, s, &a, &w.co, w.lora.co.as_ref(), &q.h_t, &scr.xo, dim);
     s.push(gpu.step(K_ADD2, &[&scr.x1, &scr.xo, &scr.x2], &[t * dim], t * dim));
 
     // --- FFN -------------------------------------------------------------
     s.push(model::block::layernorm_fwd(gpu, &sel.ln, &scr.x2, &m.ln2_g, &m.ln2_b, &scr.n2, dim, t, d.eps));
-    let a = ops.act_shared_scratch(s, &scr.n2, 0, t, dim);
-    qlinear(ops, gpu, s, sel, &a, &scr.n2, &w.ff1, w.lora.ff1.as_ref(), &q.h_t, &scr.h1, t, dim, ff);
+    let a = ops.act_for(s, &[&w.ff1.w], &scr.n2, 0, t, dim);
+    linear(ops, gpu, s, &a, &w.ff1, w.lora.ff1.as_ref(), &q.h_t, &scr.h1, ff);
     s.push(gpu.step(K_GELU, &[&scr.h1, &scr.hg], &[t * ff], t * ff));
-    let a = ops.act_shared_scratch(s, &scr.hg, 0, t, ff);
-    qlinear(ops, gpu, s, sel, &a, &scr.hg, &w.ff2, w.lora.ff2.as_ref(), &q.h_t, &scr.ff, t, ff, dim);
+    let a = ops.act_for(s, &[&w.ff2.w], &scr.hg, 0, t, ff);
+    linear(ops, gpu, s, &a, &w.ff2, w.lora.ff2.as_ref(), &q.h_t, &scr.ff, dim);
     s.push(gpu.step(K_GATE_ROW, &[&scr.x2, &m.gate2, &scr.ff, out], &[t, dim, t], t * dim));
 }
 
@@ -1000,8 +836,11 @@ pub struct WanBlock {
     ctx: DeviceBuffer,
     m: ModBufs,
     out: DeviceBuffer,
+    /// Held only to keep what the recorded steps reference alive.
     _w: BlockWeights,
     _scr: Scratch,
+    _qscr: QScratch,
+    _ops: Ops,
 }
 
 impl WanBlock {
@@ -1025,8 +864,8 @@ impl WanBlock {
     /// The one construction body both shapes above share.
     fn build(gpu: Gpu, cfg: &crate::WanConfig, t: &dyn checkpoint::TensorSource, prefix: &str, tokens: u32) -> WanBlock {
         let d = BlockDims::new(cfg);
-        let sel = Sel::new(&gpu);
-        let w = BlockWeights::upload(&gpu, t, prefix);
+        let sel = Sel::new();
+        let w = BlockWeights::upload(&gpu, t, prefix, d, None, None);
         let m = ModBufs::new(&gpu, t, prefix, d.dim);
         let scr = Scratch::new(&gpu, d, tokens);
         let x_in = gpu.storage((tokens as u64) * (d.dim as u64));
@@ -1034,9 +873,11 @@ impl WanBlock {
         let cos = gpu.storage((tokens as u64) * (d.head_dim as u64) / 2);
         let sin = gpu.storage((tokens as u64) * (d.head_dim as u64) / 2);
         let ctx = gpu.storage((d.text_len as u64) * (d.dim as u64));
+        let qscr = QScratch::new(&gpu, d, tokens, 0);
+        let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("wan: the block's Gpu lacks the shared kernel set: {e}"));
         let mut steps = Vec::new();
-        build_block_steps(&gpu, &mut steps, &sel, &w, &m, &x_in, &out, &scr, &cos, &sin, &ctx, d, tokens);
-        WanBlock { gpu, d, t: tokens, steps, x_in, cos, sin, ctx, m, out, _w: w, _scr: scr }
+        build_block_steps(&ops, &gpu, &mut steps, &sel, &w, &m, &x_in, &out, &scr, &qscr, &cos, &sin, &ctx, d, tokens);
+        WanBlock { gpu, d, t: tokens, steps, x_in, cos, sin, ctx, m, out, _w: w, _scr: scr, _qscr: qscr, _ops: ops }
     }
 
     /// Forward one block. `x`: `[t·dim]`, `e0`: `[6·dim]`, `cos`/`sin`:
@@ -1060,7 +901,7 @@ impl WanBlock {
 mod tests {
     use super::*;
 
-    /// The quantized stack builds a `model::ops::Ops` on this crate's `Gpu`, which needs the whole façade set.
+    /// Every block builds a `model::ops::Ops` on this crate's `Gpu`, which needs the whole façade set.
     #[test]
     fn the_kernel_list_registers_the_whole_ops_facade_set() {
         model::ops::assert_kernel_list_complete(&KERNELS);

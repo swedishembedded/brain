@@ -26,10 +26,7 @@ use std::collections::HashMap;
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
 
-use crate::block::{
-    build_block_steps, build_block_steps_q, BlockDims, BlockWeights, ModBufs, QBlockWeights, QScratch, QTier, Scratch, Sel,
-    KERNELS,
-};
+use crate::block::{build_block_steps, BlockDims, BlockWeights, ModBufs, QScratch, QTier, Scratch, Sel, KERNELS};
 use crate::config::WanConfig;
 use crate::model::{self, Tensors};
 use crate::rope::tables;
@@ -137,17 +134,13 @@ fn host_tensor_names() -> Vec<String> {
     v
 }
 
-/// The resident block-weight storage this engine was built with - the payload
-/// [`WanDtype`] names. Kept as an enum (not two optional fields) so a built
-/// engine can never end up holding both, or neither.
+/// The resident blocks this engine was built with, at the tier [`WanDtype`] names, and what their recorded steps
+/// reference: the LoRA scratch and the `Ops` whose activations the steps read.
 #[allow(dead_code)] // held only to keep the resident buffers alive for `steps`, same as `_scr`
-enum Blocks {
-    Dense(Vec<BlockWeights>),
-    /// Quantized-storage tier (int8/int4): the packed blocks, the LoRA scratch
-    /// and the `Ops` whose quantized activations [`build_block_steps_q`]
-    /// records, kept alive for the same reason `_scr` is - referenced by the
-    /// recorded steps.
-    Quant(Vec<QBlockWeights>, QScratch, Box<Ops>),
+struct Blocks {
+    weights: Vec<BlockWeights>,
+    qscr: QScratch,
+    ops: Ops,
 }
 
 /// A Wan DiT with the block stack resident on one device.
@@ -197,11 +190,10 @@ impl WanDitDev {
     /// stack. `taps` names block indices whose output must survive the rest
     /// of the stack (each costs one extra `[tokens, dim]` buffer).
     ///
-    /// `dtype`'s only effect is which weight upload / block-step builder runs
-    /// per block ([`BlockWeights`]/[`build_block_steps`] for
-    /// `F32`/`F16`, [`QBlockWeights`]/[`build_block_steps_q`] for
-    /// `Int8`/`Int4`) - everything else (RoPE tables, the host tensors, the
-    /// residual pool, the taps) is dtype-agnostic.
+    /// `dtype`'s only effect is the tier [`BlockWeights::upload`] holds each
+    /// linear at (fp32 for `F32`/`F16`, packed for `Int8`/`Int4`) - the
+    /// recorded graph, RoPE tables, host tensors, residual pool and taps are
+    /// dtype-agnostic.
     #[allow(clippy::too_many_arguments)]
     pub fn build_dtype(
         cfg: &WanConfig,
@@ -278,7 +270,7 @@ impl WanDitDev {
     ) -> WanDitDev {
         let gpu = Gpu::open(device, &KERNELS);
         let d = BlockDims::new(cfg);
-        let sel = Sel::new(&gpu);
+        let sel = Sel::new();
         let grid = model::patch_grid(cfg, f, h, w);
         let tokens = grid.0 * grid.1 * grid.2;
         let td = (tokens as u64) * (d.dim as u64);
@@ -314,46 +306,36 @@ impl WanDitDev {
         let mut steps = Vec::new();
         let mut cur = 0usize;
 
-        let blocks = match dtype {
-            WanDtype::F32 | WanDtype::F16 => {
-                let blocks: Vec<BlockWeights> =
-                    (0..cfg.num_layers).map(|l| BlockWeights::upload(&gpu, src, &format!("blocks.{l}"))).collect();
-                for l in 0..cfg.num_layers {
-                    let out = Self::next_out(&mut pool, &mut tap_idx, taps, l, cur, td, &gpu);
-                    build_block_steps(&gpu, &mut steps, &sel, &blocks[l], &mods[l], &pool[cur], &pool[out], &scr, &cos, &sin, &ctx, d, tokens);
-                    cur = out;
-                }
-                Blocks::Dense(blocks)
-            }
-            WanDtype::Int8 | WanDtype::Int4 => {
-                let tier = if dtype == WanDtype::Int8 { QTier::Int8 } else { QTier::Int4 };
-                let blocks: Vec<QBlockWeights> =
-                    (0..cfg.num_layers).map(|l| QBlockWeights::upload(&gpu, src, &format!("blocks.{l}"), d, tier, lora)).collect();
-                // Every rectangle the adapter carries must have been claimed
-                // by one of those ten-linear walks. One that was not is a
-                // target this engine cannot place, and shipping it silently
-                // would mean base-model video from an adapted run.
-                if let Some(l) = lora {
-                    l.assert_fully_applied();
-                }
-                // One `h` scratch for the whole stack, sized for the widest
-                // rank any correction carries - `[t, r]` is ~2 MB at 32,760
-                // tokens and rank 16, so there is nothing to gain from a
-                // per-block one and a real cost to 40 of them.
-                let rank = lora.map_or(0, RuntimeLora::max_rank) as u32;
-                let qscr = QScratch::new(&gpu, d, tokens, rank);
-                // The quantized products go through the shared façade, which selects each one's kernel for this
-                // device. Built once: the stack is recorded once and replayed, and the façade's shared activation
-                // scratch is reused across every block.
-                let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("wan: the quantized stack's Gpu lacks the shared kernel set: {e}"));
-                for l in 0..cfg.num_layers {
-                    let out = Self::next_out(&mut pool, &mut tap_idx, taps, l, cur, td, &gpu);
-                    build_block_steps_q(&ops, &gpu, &mut steps, &sel, &blocks[l], &mods[l], &pool[cur], &pool[out], &scr, &qscr, &cos, &sin, &ctx, d, tokens);
-                    cur = out;
-                }
-                Blocks::Quant(blocks, qscr, Box::new(ops))
-            }
+        let tier = match dtype {
+            WanDtype::F32 | WanDtype::F16 => None,
+            WanDtype::Int8 => Some(QTier::Int8),
+            WanDtype::Int4 => Some(QTier::Int4),
         };
+        let blocks: Vec<BlockWeights> =
+            (0..cfg.num_layers).map(|l| BlockWeights::upload(&gpu, src, &format!("blocks.{l}"), d, tier, lora)).collect();
+        // Every rectangle the adapter carries must have been claimed by one of
+        // those ten-linear walks. One that was not is a target this engine
+        // cannot place, and shipping it silently would mean base-model video
+        // from an adapted run.
+        if let Some(l) = lora {
+            l.assert_fully_applied();
+        }
+        // One `h` scratch for the whole stack, sized for the widest rank any
+        // correction carries - `[t, r]` is ~2 MB at 32,760 tokens and rank 16,
+        // so there is nothing to gain from a per-block one and a real cost to
+        // 40 of them.
+        let rank = lora.map_or(0, RuntimeLora::max_rank) as u32;
+        let qscr = QScratch::new(&gpu, d, tokens, rank);
+        // Every linear goes through the shared façade, which selects each product's kernel for this device and the
+        // weight's tier. Built once: the stack is recorded once and replayed, and the façade's shared activation
+        // scratch is reused across every block.
+        let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("wan: the stack's Gpu lacks the shared kernel set: {e}"));
+        for l in 0..cfg.num_layers {
+            let out = Self::next_out(&mut pool, &mut tap_idx, taps, l, cur, td, &gpu);
+            build_block_steps(&ops, &gpu, &mut steps, &sel, &blocks[l], &mods[l], &pool[cur], &pool[out], &scr, &qscr, &cos, &sin, &ctx, d, tokens);
+            cur = out;
+        }
+        let blocks = Blocks { weights: blocks, qscr, ops };
 
         WanDitDev {
             gpu,
