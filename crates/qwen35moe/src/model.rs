@@ -1865,6 +1865,11 @@ impl Qwen35 {
         self.ps.g(name)
     }
 
+    /// `name`'s gradient buffer where it is trained, `None` where it is frozen.
+    fn trained_grad(&self, name: &str) -> Option<&DeviceBuffer> {
+        self.trainable(name).then(|| self.g(name))
+    }
+
     /// The training LoRA's correction of a targeted linear: `y += scale *
     /// (x A^t) B^t`. No-op for an untargeted leaf. `m` x `k` is the input,
     /// `nout` the output.
@@ -2043,7 +2048,7 @@ impl Qwen35 {
     /// projection weight).
     fn rmsnorm_bwd_step(&self, steps: &mut Vec<Step>, x: &DeviceBuffer, wname: &str, dy: &DeviceBuffer, dx: &DeviceBuffer, dim: u32, rows: u32) {
         let inv = self.gpu.storage(rows as u64);
-        let gw = self.trainable(wname).then(|| self.g(wname));
+        let gw = self.trained_grad(wname);
         steps.extend(rmsnorm_bwd(&self.gpu, &kernel_ids(), x, self.w(wname), dy, dx, &inv, gw, dim, rows, self.cfg.rms_eps));
     }
 
@@ -2986,10 +2991,7 @@ impl Qwen35 {
         let layer = model::gdn_mixer::GdnLayerBwd {
             shape: model::gdn_mixer::GdnMixerShape { gdn: la.internals.shape, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps },
             weights: model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd),
-            grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| {
-                let name = p(leaf);
-                self.trainable(&name).then(|| self.g(&name))
-            }),
+            grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
             saved: model::gdn_mixer::GdnSavedRef::Full(&la.internals),
             xn1,
             gated: &la.gated,
@@ -3009,10 +3011,7 @@ impl Qwen35 {
         let layer = model::gqa_mixer::GqaLayerBwd {
             shape: model::gqa_mixer::GqaMixerShape { b: self.b, t: self.t, n_heads: c.n_heads, n_kv_heads: c.n_kv_heads, head_dim: c.head_dim, rotary_half: c.rotary_dim() / 2, rms_eps: c.rms_eps },
             weights: model::gqa_mixer::GqaMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.cos, &self.sin),
-            grads: model::gqa_mixer::GqaMixerGrads::by_leaf(|leaf| {
-                let name = p(leaf);
-                self.trainable(&name).then(|| self.g(&name))
-            }),
+            grads: model::gqa_mixer::GqaMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
             saved: &la.internals,
             xn1,
             ctx_gated: &la.ctx_gated,
@@ -3116,9 +3115,9 @@ impl Qwen35 {
             .map(|ei| {
                 let (gn, un, dn) = &self.moe_expert_names[l][ei as usize];
                 ExpertGrads {
-                    gate_w: self.trainable(gn).then(|| self.g(gn)),
-                    up_w: self.trainable(un).then(|| self.g(un)),
-                    down_w: self.trainable(dn).then(|| self.g(dn)),
+                    gate_w: self.trained_grad(gn),
+                    up_w: self.trained_grad(un),
+                    down_w: self.trained_grad(dn),
                 }
             })
             .collect();
