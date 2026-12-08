@@ -723,6 +723,9 @@ impl DecisionPipeline {
         let tail = (steps / 10).max(1);
         let mut tail_sum = 0.0f32;
         let batch = batch.max(1);
+        // The Laya head's rate: the published shape, cosine from the rate to its floor with no warmup.
+        let decay_iters = u32::try_from(steps).map_err(|_| Error::InvalidRequest(format!("{steps} steps is more than a run counts")))?;
+        let laya_head_lr = model::LrSchedule { peak: LAYA_HEAD_LR, floor: LAYA_HEAD_LR_MIN, warmup: 0, hold: 0, decay_iters };
 
         for step in 0..steps {
             // The whole step's draws first, so the two arms consume the RNG
@@ -801,8 +804,7 @@ impl DecisionPipeline {
                 Backend::Laya(b) => {
                     // The trunk is held fixed on this arm, so its rate is
                     // never consulted - see this method's doc.
-                    let lr = rlcd::reinforce::cosine_lr(LAYA_HEAD_LR, LAYA_HEAD_LR_MIN, progress);
-                    b.model.adamw_scaled(0.0, lr, scale);
+                    b.model.adamw_scaled(0.0, laya_head_lr.at(step as u32), scale);
                 }
             }
             let l = sum * scale;

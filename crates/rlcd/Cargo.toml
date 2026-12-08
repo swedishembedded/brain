@@ -22,4 +22,8 @@ path = "src/lib.rs"
 brain-data.workspace = true
 
 [dev-dependencies]
+# `model::LrSchedule`, the one warmup/cosine curve, for the published loop's
+# schedule in `tests/calibration_run.rs`; a test-only edge, so the library
+# stays reachable from every model crate.
+brain-model.workspace = true
 brain-testutil.workspace = true

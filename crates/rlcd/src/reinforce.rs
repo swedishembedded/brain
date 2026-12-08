@@ -135,13 +135,6 @@ pub fn anneal(start: f32, end: f32, progress: f32) -> f32 {
     start + (end - start) * p
 }
 
-/// The published loop's learning-rate schedule: cosine annealing from `base`
-/// to `min` with NO warmup, at `progress` in `[0, 1]`.
-pub fn cosine_lr(base: f32, min: f32, progress: f32) -> f32 {
-    let p = progress.clamp(0.0, 1.0);
-    min + 0.5 * (base - min) * (1.0 + (std::f32::consts::PI * p).cos())
-}
-
 /// One group of exploration samples and the advantage each earned - step 1
 /// through 3 of the module doc, i.e. everything the reference computes under
 /// `torch.no_grad()`.

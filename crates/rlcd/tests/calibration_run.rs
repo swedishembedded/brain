@@ -36,7 +36,8 @@
 
 use data::rng::{Lcg, Rng};
 use rlcd::metrics::{ece, nll, posterior_error};
-use rlcd::reinforce::{anneal, cosine_lr, rlcd_loss, RlcdObjective};
+use model::LrSchedule;
+use rlcd::reinforce::{anneal, rlcd_loss, RlcdObjective};
 use rlcd::scoring::softmax;
 
 const OPTIONS: usize = 3;
@@ -94,12 +95,14 @@ fn run_is_calibrated(what: &str, settings: impl Fn(f32) -> RlcdObjective) {
     let mut w = vec![0.0f32; OPTIONS * (FEATURES + 1)];
     let mut explore = Rng::new(seed ^ 0x5eed);
     let total = (EPOCHS * TRAIN) as f32;
+    // The published loop's rate: cosine from 0.2 to 0 over the run, no warmup.
+    let schedule = LrSchedule { peak: 0.2, floor: 0.0, warmup: 0, hold: 0, decay_iters: (EPOCHS * TRAIN) as u32 };
     for epoch in 0..EPOCHS {
         for (i, (x, target)) in train.iter().enumerate() {
             let progress = (epoch * TRAIN + i) as f32 / total;
             let cfg = settings(progress);
             let (_, d) = rlcd_loss(&scores(&w, x), target, false, &cfg, &mut explore);
-            let lr = cosine_lr(0.2, 0.0, progress);
+            let lr = schedule.at((epoch * TRAIN + i) as u32);
             for o in 0..OPTIONS {
                 for f in 0..=FEATURES {
                     w[o * (FEATURES + 1) + f] -= lr * d[o] * x[f];

@@ -204,6 +204,8 @@ impl Benchmark for MadCompress {
         let warmup = 20u32;
         let mut init_loss = 0f32;
         let mut final_loss = 0f32;
+        // Linear warmup then constant LR (the corpus is tiny + stationary).
+        let schedule = model::LrSchedule { peak: self.lr, floor: self.lr, warmup, hold: 0, decay_iters: 0 };
         for step in 1..=self.steps {
             // Assemble one batch of `bs` random train sequences -> features.
             let mut batch = Vec::with_capacity(bs * self.in_dim());
@@ -216,9 +218,7 @@ impl Benchmark for MadCompress {
             model.zero_grads();
             let loss = model.forward();
             model.backward();
-            // Linear warmup then constant LR (the corpus is tiny + stationary).
-            let lr = if step <= warmup { self.lr * step as f32 / warmup as f32 } else { self.lr };
-            model.adamw_step(step, lr, 0.0, Default::default(), Some(1.0), 1.0);
+            model.adamw_step(step, schedule.at(step - 1), 0.0, Default::default(), Some(1.0), 1.0);
             model.poll_wait();
             if step == 1 {
                 init_loss = loss;

@@ -3,7 +3,7 @@
 
 # engineering-cleanup
 
-Scope: parameters declared once across the RL objectives, the training-job API, the SDK and the CLI; one max-batch policy for every served language model; the environment reads still left; the published training-records contract; and the test-binary layout.
+Scope: parameters declared once across the RL objectives, the training-job API, the SDK and the CLI; training-loop lifecycle mechanics (schedule, clipping, optimizer step) implemented once; one max-batch policy for every served language model; the environment reads still left; the published training-records contract; and the test-binary layout.
 
 ## Status
 
@@ -66,6 +66,23 @@ Each configuration name means one thing: `adapter::device::LoraCfg` is a
 device adapter's (targets, kind, rank, alpha), `lora::HostLoraCfg` a host
 pair's (rank, alpha, the seed of its draw).
 
+Training-loop lifecycle (EC-9): the warmup-then-cosine learning-rate curve
+is `model::LrSchedule` for every trainer under `crates/`. textrec and the
+YOLOv8 vision-dataset run (`TrainOptions::lr_schedule`), the decision
+pipeline's Laya head with RLCD's calibration test (`rlcd::reinforce::cosine_lr`
+is gone) and the MAD-compression bench each had a copy: five implementations
+before (counting `model::LrSchedule`), one after; the samples keep three
+(EC-11). The Laya and bench curves are bit-identical (30 720 and 54 000
+checked steps). textrec's and YOLOv8's cosine phase now evaluates
+`floor + c (peak - floor)` instead of `peak (f + (1 - f) c)`: at most 2 ulp
+(2.3e-7 relative) apart, on 34% and 42% of 76 356 checked steps. Each
+trainer's `tests/it` pin of a short run (losses and kept weights) stays inside
+its 1e-5 tolerance (largest move 2.6e-8 relative); its bit digest was
+re-pinned. Global-norm gradient clipping, early stopping, the saved-activation
+policy and exact resume already had one owner each (`optim::grad_multiplier`,
+`model::train::EarlyStop`, `model::saved`, `model::train` with
+`optim::trainstate`).
+
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
 declared `.host_resolved()`; a checkpoint role is a `--<role> PATH` flag; a
@@ -73,6 +90,21 @@ pipeline over several models is one served action whose provider resolves
 each component from the store.
 
 ## Not started (outside this release)
+
+- **EC-10 Host AdamW copies.** `optim::{Adam::update, NamedMoments}` is the
+  AdamW every device kernel is gated against, but host trainers keep their
+  own: `forecast::host_train::HostAdamW` (with its own global-norm clip,
+  serving chronos2 and fincast), `modelopt::edit::target::Adam`,
+  `sdk::embed_train::adamw_step` (f64), and splat's `opt.rs` (two, f64),
+  `isp.rs` and `train.rs`. They take bias corrections from `powi`, which
+  rounds differently folded and at run time (see `optim::bias_correction`),
+  and forecast's decay is `p (1 - lr wd) - lr u`. Moving each onto `optim` is
+  an ulp-level numerical change per step; `forecast` (layer 3) would gain an
+  `optim` dependency. Safety net: a pinned short run of each before.
+- **EC-11 Sample-local schedules and optimizers.** `samples/decision/rubiks`
+  (one `lr_at`, two inline cosines) and `samples/learning/visualclick` (an
+  AdamW) copy the curve and the step; a sample may link only the SDK facade,
+  so they move once the SDK exposes the schedule and the optimizer step.
 
 - **EC-4 The environment reads that are left.** Turn the remaining reads
   into parameters: `fly` (connectome and body-model reads, mostly in

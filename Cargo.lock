@@ -2973,6 +2973,7 @@ name = "brain-rlcd"
 version = "8.0.0"
 dependencies = [
  "brain-data",
+ "brain-model",
  "brain-testutil",
 ]
 
