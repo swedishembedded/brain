@@ -89,11 +89,11 @@ use data::qwen_tokenizer::QwenBpe;
 use data::tokenizer::Tokenizer;
 use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Gpu, Step};
-use model::block::{rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, swiglu_fwd, FlashGqaIds, KernelIds};
+use model::block::{rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, swiglu_fwd, FlashGqaIds, KernelIds, ProjBwd};
 use model::gdn::{gdn_chunk_size, GdnShape};
 use model::head_ce::{HeadCe, HeadCeConfig, HeadKernels};
-use model::gdn_mixer::{gdn_layer_bwd, gdn_mixer_fwd, GdnLayerBwd, GdnMixerActs, GdnMixerGrads, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnSavedRef};
-use model::gqa_mixer::{gqa_layer_bwd, gqa_mixer_fwd_tc, GqaLayerBwd, GqaMixerActs, GqaMixerGrads, GqaMixerIds, GqaMixerShape, GqaMixerWeights};
+use model::gdn_mixer::{gdn_layer_bwd, gdn_mixer_fwd, GdnLayerActs, GdnLayerBwd, GdnMixerGrads, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnProj, GdnSaved};
+use model::gqa_mixer::{gqa_layer_bwd, gqa_mixer_fwd_tc, GqaLayerActs, GqaLayerBwd, GqaMixerGrads, GqaMixerIds, GqaMixerShape, GqaMixerWeights, GqaProj};
 use model::ops::{Ops, Weight};
 use optim::Optim;
 use model::adapter::exec::{AdapterRuntime, BoundBase};
@@ -313,8 +313,8 @@ fn bound<'a>(lora: &'a LoraStore, ops: &'a Ops, base: &'a Weight) -> BoundBase<'
     BoundBase { params: &lora.ps, ops, weight: base }
 }
 
-/// Backward for one (possibly-LoRA) streamed linear `y = x*Wᵀ`, accumulating
-/// the input gradient into `dx` (flag `acc`) - a direct kernel-dispatch
+/// Backward for one (possibly-LoRA) streamed linear `y = x*Wᵀ` (`req`) at adapter
+/// site `leaf`, writing or accumulating the input gradient into `dx` - a direct kernel-dispatch
 /// transcription of `Qwen35::proj_bwd`'s own body (see this module's own
 /// doc), with two substitutions: `self.w(wname)` (the frozen base) becomes
 /// `base` (this module's own streamed `Weight::F32`, read via [`f32_buf`]),
@@ -322,13 +322,13 @@ fn bound<'a>(lora: &'a LoraStore, ops: &'a Ops, base: &'a Weight) -> BoundBase<'
 /// base weight NEVER gets a `dW` here (it is always frozen in this module -
 /// there is no full-fine-tune path), matching `proj_bwd`'s own `None` arm
 /// restricted to `dx`-only for exactly that reason.
-#[allow(clippy::too_many_arguments)]
-fn proj_bwd_streamed(ops: &Ops, lora: &LoraStore, leaf: &str, d_out: &DeviceBuffer, x: &DeviceBuffer, base: &Weight, wname: &str, dx: &DeviceBuffer, m: u32, k: u32, nout: u32, acc: u32, s: &mut Vec<Step>) {
+fn proj_bwd_streamed(ops: &Ops, lora: &LoraStore, leaf: &str, base: &Weight, wname: &str, req: &ProjBwd, s: &mut Vec<Step>) {
+    let &ProjBwd { d_out, x, dx, m, k, nout, accumulate } = req;
     // base: dx += d_out*W (frozen weight - no dW), through the shared quantized-execution contract: any
     // resident tier (f32, bf16, NF4, FP8, ...) with no full-precision copy. An untargeted leaf, or the
     // shared head, has only this.
     debug_assert_eq!((base.n(), base.k()), (nout, k), "proj_bwd_streamed: weight shape does not match the linear");
-    let base_dx = |s: &mut Vec<Step>, dy: &DeviceBuffer| ops.matmul_dx(s, base, dy, m, dx, acc != 0);
+    let base_dx = |s: &mut Vec<Step>, dy: &DeviceBuffer| ops.matmul_dx(s, base, dy, m, dx, accumulate);
     if lora.rt.hits(leaf) {
         lora.rt.backward(ops.tensor_gemm(), s, &bound(lora, ops, base), wname, d_out, x, dx, m, k, nout, &base_dx);
     } else {
@@ -405,7 +405,7 @@ fn mlp_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, lora: &LoraStore, cfg
     let d_h = gpu.storage((n * ff) as u64);
     {
         let mut s = Vec::new();
-        proj_bwd_streamed(ops, lora, "down", d_mlp_out, &la.h, down_w, &p("down.weight"), &d_h, n, ff, d, 0, &mut s);
+        proj_bwd_streamed(ops, lora, "down", down_w, &p("down.weight"), &ProjBwd { d_out: d_mlp_out, x: &la.h, dx: &d_h, m: n, k: ff, nout: d, accumulate: false }, &mut s);
         gpu.submit(&[], &s);
     }
 
@@ -416,8 +416,8 @@ fn mlp_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, lora: &LoraStore, cfg
     let d_xn2 = gpu.storage((n * d) as u64);
     {
         let mut s = Vec::new();
-        proj_bwd_streamed(ops, lora, "up", &d_up, &la.xn2, up_w, &p("up.weight"), &d_xn2, n, d, ff, 0, &mut s);
-        proj_bwd_streamed(ops, lora, "gate", &d_gate_pre, &la.xn2, gate, &p("gate.weight"), &d_xn2, n, d, ff, 1, &mut s);
+        proj_bwd_streamed(ops, lora, "up", up_w, &p("up.weight"), &ProjBwd { d_out: &d_up, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: ff, accumulate: false }, &mut s);
+        proj_bwd_streamed(ops, lora, "gate", gate, &p("gate.weight"), &ProjBwd { d_out: &d_gate_pre, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: ff, accumulate: true }, &mut s);
         gpu.submit(&[], &s);
     }
     d_xn2
@@ -435,8 +435,7 @@ fn rmsnorm_bwd_frozen(gpu: &Gpu, ids: &TrainIds, x: &DeviceBuffer, w: &DeviceBuf
 /// what it recomputes fresh.
 struct GdnLayerActsL {
     xn1: DeviceBuffer,
-    gated: DeviceBuffer,
-    mixer: GdnMixerActs,
+    layer: GdnLayerActs,
     xmid: DeviceBuffer,
     mlp: MlpActsL,
 }
@@ -470,9 +469,9 @@ fn gdn_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
         ops.matmul_rows(&mut s, &layer.in_proj_qkv, (0, layer.in_proj_qkv.n()), &act1, &mixed_qkv, 0);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("in_proj_qkv") {
+    if lora.rt.hits(GdnProj::Qkv.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_qkv), &p("in_proj_qkv.weight"), &xn1, &mixed_qkv, n, d, conv_dim);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_qkv), &p(GdnProj::Qkv.weight()), &xn1, &mixed_qkv, n, d, conv_dim);
         gpu.submit(&[], &s);
     }
 
@@ -487,19 +486,19 @@ fn gdn_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
         ops.matmul_rows(&mut s, &layer.in_proj_z, (0, layer.in_proj_z.n()), &act1, &z, 0);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("in_proj_b") {
+    if lora.rt.hits(GdnProj::B.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_b), &p("in_proj_b.weight"), &xn1, &bproj, n, d, nvh);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_b), &p(GdnProj::B.weight()), &xn1, &bproj, n, d, nvh);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("in_proj_a") {
+    if lora.rt.hits(GdnProj::A.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_a), &p("in_proj_a.weight"), &xn1, &aproj, n, d, nvh);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_a), &p(GdnProj::A.weight()), &xn1, &aproj, n, d, nvh);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("in_proj_z") {
+    if lora.rt.hits(GdnProj::Z.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_z), &p("in_proj_z.weight"), &xn1, &z, n, d, value_dim);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.in_proj_z), &p(GdnProj::Z.weight()), &xn1, &z, n, d, value_dim);
         gpu.submit(&[], &s);
     }
 
@@ -515,9 +514,9 @@ fn gdn_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
         ops.matmul_rows(&mut s, &layer.out_proj, (0, layer.out_proj.n()), &act3, &mixer_out, 0);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("out_proj") {
+    if lora.rt.hits(GdnProj::Out.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.out_proj), &p("out_proj.weight"), &gated, &mixer_out, n, value_dim, d);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.out_proj), &p(GdnProj::Out.weight()), &gated, &mixer_out, n, value_dim, d);
         gpu.submit(&[], &s);
     }
 
@@ -532,37 +531,35 @@ fn gdn_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
     let out = gpu.storage((n * d) as u64);
     gpu.submit(&[], &[gpu.step(ids.add2, &[&xmid, &mlp_out, &out], &[n * d], n * d)]);
 
-    (out, GdnLayerActsL { xn1, gated, mixer: mixer_internals, xmid, mlp: mlp_acts })
+    (out, GdnLayerActsL { xn1, layer: GdnLayerActs { saved: GdnSaved::Full(Box::new(mixer_internals)), gated }, xmid, mlp: mlp_acts })
 }
 
 /// Reverse of the Gated DeltaNet mixer ([`gdn_layer_bwd`]) over the streamed layer's own weights, mixer aux
 /// weights (`conv1d_weight`/`a_log`/`dt_bias`/`norm_weight`) always ungraded (no aux tensor is ever a LoRA target in
 /// this module, see `crate::config::lora_targets`).
 #[allow(clippy::too_many_arguments)]
-fn gdn_mixer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Config, lora: &LoraStore, layer_idx: usize, layer: &OwnedGdnLayer, xn1: &DeviceBuffer, gated: &DeviceBuffer, mixer_acts: &GdnMixerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32, ones_khd: &DeviceBuffer) {
+fn gdn_mixer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Config, lora: &LoraStore, layer_idx: usize, layer: &OwnedGdnLayer, xn1: &DeviceBuffer, acts: &GdnLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32, ones_khd: &DeviceBuffer) {
     let gdn = GdnShape { b: 1, h: cfg.linear_num_value_heads, t: n, dk: cfg.linear_key_head_dim, dv: cfg.linear_value_head_dim, chunk: gdn_chunk_size(n) };
     let bwd = GdnLayerBwd {
         shape: GdnMixerShape { gdn, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps },
         weights: GdnMixerWeights { conv1d_weight: &layer.conv1d_weight, a_log: &layer.a_log, dt_bias: &layer.dt_bias, norm_weight: &layer.norm_weight, ones_khd },
         grads: GdnMixerGrads::by_leaf(|_| None),
-        saved: GdnSavedRef::Full(mixer_acts),
+        acts,
         xn1,
-        gated,
         d_out,
         d_xn1,
         d_model: cfg.d_model,
         n,
     };
-    let scope = format!("blocks.{layer_idx}.linear_attn");
-    let base = |leaf: &str| match leaf {
-        "in_proj_qkv" => &layer.in_proj_qkv,
-        "in_proj_z" => &layer.in_proj_z,
-        "in_proj_b" => &layer.in_proj_b,
-        "in_proj_a" => &layer.in_proj_a,
-        "out_proj" => &layer.out_proj,
-        _ => panic!("stream_train: a Gated DeltaNet layer has no projection {leaf}"),
+    let base = |proj| match proj {
+        GdnProj::Qkv => &layer.in_proj_qkv,
+        GdnProj::Z => &layer.in_proj_z,
+        GdnProj::B => &layer.in_proj_b,
+        GdnProj::A => &layer.in_proj_a,
+        GdnProj::Out => &layer.out_proj,
     };
-    gdn_layer_bwd(gpu, &ids.gdn_mixer, &bwd, &mut |s, p| proj_bwd_streamed(ops, lora, p.leaf, p.d_out, p.x, base(p.leaf), &format!("{scope}.{}.weight", p.leaf), p.dx, p.m, p.k, p.nout, u32::from(p.accumulate), s));
+    let p = |leaf: &str| format!("blocks.{layer_idx}.linear_attn.{leaf}");
+    gdn_layer_bwd(gpu, &ids.gdn_mixer, &bwd, &mut |s, proj, req| proj_bwd_streamed(ops, lora, proj.leaf(), base(proj), &p(proj.weight()), req, s));
 }
 
 /// One Gated DeltaNet layer backward: recomputes this layer's own forward
@@ -589,7 +586,7 @@ fn gdn_layer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Con
     }
 
     let d_xn1 = gpu.storage((n * d) as u64);
-    gdn_mixer_backward_lora(gpu, ops, ids, cfg, lora, layer_idx, layer, &acts.xn1, &acts.gated, &acts.mixer, &d_xmid, &d_xn1, n, ones_khd);
+    gdn_mixer_backward_lora(gpu, ops, ids, cfg, lora, layer_idx, layer, &acts.xn1, &acts.layer, &d_xmid, &d_xn1, n, ones_khd);
 
     let d_res_l = gpu.storage((n * d) as u64);
     {
@@ -605,8 +602,7 @@ fn gdn_layer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Con
 /// GQA layer forward activations needed by backward.
 struct GqaLayerActsL {
     xn1: DeviceBuffer,
-    ctx_gated: DeviceBuffer,
-    mixer: GqaMixerActs,
+    layer: GqaLayerActs,
     xmid: DeviceBuffer,
     mlp: MlpActsL,
 }
@@ -635,19 +631,19 @@ fn gqa_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
         ops.matmul_rows(&mut s, &layer.v_proj, (0, layer.v_proj.n()), &act1, &v, 0);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("q_proj") {
+    if lora.rt.hits(GqaProj::Q.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.q_proj), &p("q_proj.weight"), &xn1, &q_full, n, d, qpd);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.q_proj), &p(GqaProj::Q.weight()), &xn1, &q_full, n, d, qpd);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("k_proj") {
+    if lora.rt.hits(GqaProj::K.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.k_proj), &p("k_proj.weight"), &xn1, &k, n, d, kvd);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.k_proj), &p(GqaProj::K.weight()), &xn1, &k, n, d, kvd);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("v_proj") {
+    if lora.rt.hits(GqaProj::V.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.v_proj), &p("v_proj.weight"), &xn1, &v, n, d, kvd);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.v_proj), &p(GqaProj::V.weight()), &xn1, &v, n, d, kvd);
         gpu.submit(&[], &s);
     }
 
@@ -665,9 +661,9 @@ fn gqa_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
         ops.matmul_rows(&mut s, &layer.o_proj, (0, layer.o_proj.n()), &act2, &mixer_out, 0);
         gpu.submit(&[], &s);
     }
-    if lora.rt.hits("o_proj") {
+    if lora.rt.hits(GqaProj::O.leaf()) {
         let mut s = Vec::new();
-        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.o_proj), &p("o_proj.weight"), &ctx_gated, &mixer_out, n, shape.qd(), d);
+        lora.rt.forward(ops.tensor_gemm(), &mut s, &bound(lora, ops, &layer.o_proj), &p(GqaProj::O.weight()), &ctx_gated, &mixer_out, n, shape.qd(), d);
         gpu.submit(&[], &s);
     }
 
@@ -682,35 +678,33 @@ fn gqa_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
     let out = gpu.storage((n * d) as u64);
     gpu.submit(&[], &[gpu.step(ids.add2, &[&xmid, &mlp_out, &out], &[n * d], n * d)]);
 
-    (out, GqaLayerActsL { xn1, ctx_gated, mixer: mixer_internals, xmid, mlp: mlp_acts })
+    (out, GqaLayerActsL { xn1, layer: GqaLayerActs { internals: mixer_internals, ctx_gated }, xmid, mlp: mlp_acts })
 }
 
 /// Reverse of the GQA mixer ([`gqa_layer_bwd`]) over the streamed layer's own weights, `q_norm`/`k_norm` always
 /// ungraded (never a LoRA target).
 #[allow(clippy::too_many_arguments)]
-fn gqa_mixer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Config, lora: &LoraStore, layer_idx: usize, layer: &OwnedGqaLayer, xn1: &DeviceBuffer, ctx_gated: &DeviceBuffer, mixer_acts: &GqaMixerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32, cos: &DeviceBuffer, sin: &DeviceBuffer) {
+fn gqa_mixer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Config, lora: &LoraStore, layer_idx: usize, layer: &OwnedGqaLayer, xn1: &DeviceBuffer, acts: &GqaLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32, cos: &DeviceBuffer, sin: &DeviceBuffer) {
     cfg.require_plain_decoder("the layer-streamed trainer");
     let bwd = GqaLayerBwd {
         shape: GqaMixerShape { b: 1, t: n, n_heads: cfg.n_heads, n_kv_heads: cfg.n_kv_heads, head_dim: cfg.head_dim, rotary_half: cfg.rotary_dim() / 2, rms_eps: cfg.rms_eps },
         weights: GqaMixerWeights { q_norm: &layer.q_norm, k_norm: &layer.k_norm, cos, sin },
         grads: GqaMixerGrads::by_leaf(|_| None),
-        saved: mixer_acts,
+        acts,
         xn1,
-        ctx_gated,
         d_out,
         d_xn1,
         d_model: cfg.d_model,
         n,
     };
-    let scope = format!("blocks.{layer_idx}.self_attn");
-    let base = |leaf: &str| match leaf {
-        "q_proj" => &layer.q_proj,
-        "k_proj" => &layer.k_proj,
-        "v_proj" => &layer.v_proj,
-        "o_proj" => &layer.o_proj,
-        _ => panic!("stream_train: a GQA layer has no projection {leaf}"),
+    let base = |proj| match proj {
+        GqaProj::Q => &layer.q_proj,
+        GqaProj::K => &layer.k_proj,
+        GqaProj::V => &layer.v_proj,
+        GqaProj::O => &layer.o_proj,
     };
-    gqa_layer_bwd(gpu, &ids.gqa_mixer, &bwd, &mut |s, p| proj_bwd_streamed(ops, lora, p.leaf, p.d_out, p.x, base(p.leaf), &format!("{scope}.{}.weight", p.leaf), p.dx, p.m, p.k, p.nout, u32::from(p.accumulate), s));
+    let p = |leaf: &str| format!("blocks.{layer_idx}.self_attn.{leaf}");
+    gqa_layer_bwd(gpu, &ids.gqa_mixer, &bwd, &mut |s, proj, req| proj_bwd_streamed(ops, lora, proj.leaf(), base(proj), &p(proj.weight()), req, s));
 }
 
 /// One GQA layer backward - the GQA sibling of [`gdn_layer_backward_lora`].
@@ -731,7 +725,7 @@ fn gqa_layer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Con
     }
 
     let d_xn1 = gpu.storage((n * d) as u64);
-    gqa_mixer_backward_lora(gpu, ops, ids, cfg, lora, layer_idx, layer, &acts.xn1, &acts.ctx_gated, &acts.mixer, &d_xmid, &d_xn1, n, cos, sin);
+    gqa_mixer_backward_lora(gpu, ops, ids, cfg, lora, layer_idx, layer, &acts.xn1, &acts.layer, &d_xmid, &d_xn1, n, cos, sin);
 
     let d_res_l = gpu.storage((n * d) as u64);
     {

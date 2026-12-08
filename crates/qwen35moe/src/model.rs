@@ -124,7 +124,9 @@ use model::adapter::exec::AdapterRuntime;
 use paramstore::{ParamStore, Role};
 
 use audio::conv::ConvKernels;
-use model::block::{self, rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, KernelIds};
+use model::block::{self, rmsnorm_bwd, rmsnorm_fwd, swiglu_bwd, KernelIds, ProjBwd};
+use model::gdn_mixer::{GdnLayerActs, GdnProj, GdnSaved};
+use model::gqa_mixer::{GqaLayerActs, GqaProj};
 use model::gdn::{GdnBwdIds, GdnConvIds, GdnIds, GdnShape};
 // Re-exported (not just imported): `qwen35moe::model::gdn_chunk_size` is part
 // of this crate's own public API (`crates/npu`'s topology export and several
@@ -711,24 +713,6 @@ fn moe_bwd_ids() -> MoeIdsBwd {
 }
 
 // ---- backward activation cache (training builds only) ----------------------
-
-/// Everything [`Qwen35::layer_gdn_fwd`]'s training branch saves for
-/// [`Qwen35::backward`]'s GDN mixer arm. `internals` is the LoRA/dtype-
-/// agnostic mixer math's own saved state (`model::gdn_mixer`, shared with
-/// `crates/qwen35`); `gated` is the mixer's output, `out_proj`'s input, which
-/// the mixer does not save itself ([`model::gdn_mixer::gdn_layer_bwd`]).
-struct GdnLayerActs {
-    internals: model::gdn_mixer::GdnMixerActs,
-    gated: DeviceBuffer,
-}
-
-/// Everything [`Qwen35::layer_gqa_fwd`]'s training branch saves for
-/// [`Qwen35::backward`]'s GQA mixer arm. `internals`/`ctx_gated` split the
-/// same way as [`GdnLayerActs`] - see that struct's own doc.
-struct GqaLayerActs {
-    internals: model::gqa_mixer::GqaMixerActs,
-    ctx_gated: DeviceBuffer,
-}
 
 /// The shared expert's per-call scratch (see `Qwen35::shared_expert_steps`),
 /// kept by the training branch for backward and dropped by every other.
@@ -2014,8 +1998,8 @@ impl Qwen35 {
         }
     }
 
-    /// Backward for a (possibly-LoRA) linear `y = x·Wᵀ`. Accumulates the input
-    /// gradient into `dx` (flag `acc`). For a full weight: `dW += d_outᵀ·x`
+    /// Backward for a (possibly-LoRA) linear `y = x·Wᵀ` (`req`) of weight `wname` at
+    /// adapter site `leaf`. Writes or accumulates the input gradient into `dx`. For a full weight: `dW += d_outᵀ·x`
     /// (skipped when `wname` is Frozen - a LoRA-mode base, or an untargeted
     /// weight under a LoRA build, e.g. `mlp.router.weight`), `dx = d_out·W`.
     /// For a LoRA-targeted leaf: the base weight is always frozen (dX only, no
@@ -2023,10 +2007,11 @@ impl Qwen35 {
     /// the private `lora_a`/`lora_da` scratch) - naive `matmul_dx`/`matmul_dw`
     /// only, no tiled-GEMM selection, matching a correctness-first tiny
     /// gradcheck config. Mirrors
-    /// `qwen3::model.rs`'s own `proj_bwd` exactly.
-    #[allow(clippy::too_many_arguments)]
-    fn proj_bwd(&self, steps: &mut Vec<Step>, leaf: &str, d_out: &DeviceBuffer, x: &DeviceBuffer, wname: &str, dx: &DeviceBuffer, m: u32, k: u32, nout: u32, acc: u32) {
+    /// `qwen3::model.rs`'s own `proj_bwd`.
+    fn proj_bwd(&self, steps: &mut Vec<Step>, leaf: &str, wname: &str, req: &ProjBwd) {
         let g = &self.gpu;
+        let &ProjBwd { d_out, x, dx, m, k, nout, accumulate } = req;
+        let acc = u32::from(accumulate);
         match self.adapter.as_ref().filter(|rt| rt.hits(leaf)) {
             Some(rt) => {
                 // base: dx += d_out·W (frozen weight - no dW).
@@ -2137,19 +2122,19 @@ impl Qwen35 {
             Some(a) => a,
             None => self.linear_act(&mut s1, xn1, n, d),
         };
-        let (qkv_w, b_w, a_w, z_w) = (p("in_proj_qkv.weight"), p("in_proj_b.weight"), p("in_proj_a.weight"), p("in_proj_z.weight"));
+        let (qkv_w, b_w, a_w, z_w) = (p(GdnProj::Qkv.weight()), p(GdnProj::B.weight()), p(GdnProj::A.weight()), p(GdnProj::Z.weight()));
         let f32s = self.ops_linear_group(&mut s1, &act1, &[(&qkv_w, &mixed_qkv), (&b_w, &bproj), (&a_w, &aproj), (&z_w, &z)]);
         if f32s[0] {
-            self.lora_fwd(&mut s1, "in_proj_qkv", xn1, &qkv_w, &mixed_qkv, n, d, conv_dim);
+            self.lora_fwd(&mut s1, GdnProj::Qkv.leaf(), xn1, &qkv_w, &mixed_qkv, n, d, conv_dim);
         }
         if f32s[1] {
-            self.lora_fwd(&mut s1, "in_proj_b", xn1, &b_w, &bproj, n, d, nvh);
+            self.lora_fwd(&mut s1, GdnProj::B.leaf(), xn1, &b_w, &bproj, n, d, nvh);
         }
         if f32s[2] {
-            self.lora_fwd(&mut s1, "in_proj_a", xn1, &a_w, &aproj, n, d, nvh);
+            self.lora_fwd(&mut s1, GdnProj::A.leaf(), xn1, &a_w, &aproj, n, d, nvh);
         }
         if f32s[3] {
-            self.lora_fwd(&mut s1, "in_proj_z", xn1, &z_w, &z, n, d, value_dim);
+            self.lora_fwd(&mut s1, GdnProj::Z.leaf(), xn1, &z_w, &z, n, d, value_dim);
         }
         g.submit(&[], &s1);
 
@@ -2196,13 +2181,14 @@ impl Qwen35 {
         {
             let mut s = Vec::new();
             let act3 = if epilogue { self.quant_epilogue(0, &gated, None, n, value_dim).1 } else { self.linear_act(&mut s, &gated, n, value_dim) };
-            if self.ops_linear(&mut s, &act3, &p("out_proj.weight"), &out) {
-                self.lora_fwd(&mut s, "out_proj", &gated, &p("out_proj.weight"), &out, n, value_dim, d);
+            let out_w = p(GdnProj::Out.weight());
+            if self.ops_linear(&mut s, &act3, &out_w, &out) {
+                self.lora_fwd(&mut s, GdnProj::Out.leaf(), &gated, &out_w, &out, n, value_dim, d);
             }
             g.submit(&[], &s);
         }
 
-        let acts = internals.map(|internals| GdnLayerActs { internals, gated });
+        let acts = internals.map(|internals| GdnLayerActs { saved: GdnSaved::Full(Box::new(internals)), gated });
         (out, acts)
     }
 
@@ -2261,16 +2247,16 @@ impl Qwen35 {
             Some(a) => a,
             None => self.linear_act(&mut s1, xn1, n, d),
         };
-        let (q_w, k_w, v_w) = (p("q_proj.weight"), p("k_proj.weight"), p("v_proj.weight"));
+        let (q_w, k_w, v_w) = (p(GqaProj::Q.weight()), p(GqaProj::K.weight()), p(GqaProj::V.weight()));
         let f32s = self.ops_linear_group(&mut s1, &act1, &[(&q_w, &q_full), (&k_w, &k), (&v_w, &v)]);
         if f32s[0] {
-            self.lora_fwd(&mut s1, "q_proj", xn1, &q_w, &q_full, n, d, qpd);
+            self.lora_fwd(&mut s1, GqaProj::Q.leaf(), xn1, &q_w, &q_full, n, d, qpd);
         }
         if f32s[1] {
-            self.lora_fwd(&mut s1, "k_proj", xn1, &k_w, &k, n, d, kvd);
+            self.lora_fwd(&mut s1, GqaProj::K.leaf(), xn1, &k_w, &k, n, d, kvd);
         }
         if f32s[2] {
-            self.lora_fwd(&mut s1, "v_proj", xn1, &v_w, &v, n, d, kvd);
+            self.lora_fwd(&mut s1, GqaProj::V.leaf(), xn1, &v_w, &v, n, d, kvd);
         }
         g.submit(&[], &s1);
 
@@ -2343,8 +2329,9 @@ impl Qwen35 {
                 Some(a) => a,
                 None => self.linear_act(&mut s, &ctx_gated, n, shape.qd()),
             };
-            if self.ops_linear(&mut s, &act2, &p("o_proj.weight"), &out) {
-                self.lora_fwd(&mut s, "o_proj", &ctx_gated, &p("o_proj.weight"), &out, n, shape.qd(), d);
+            let o_w = p(GqaProj::O.weight());
+            if self.ops_linear(&mut s, &act2, &o_w, &out) {
+                self.lora_fwd(&mut s, GqaProj::O.leaf(), &ctx_gated, &o_w, &out, n, shape.qd(), d);
             }
             g.submit(&[], &s);
         }
@@ -2982,51 +2969,43 @@ impl Qwen35 {
 
     // ---- backward (training builds only) ----------------------------------
 
-    /// Reverse of [`Self::layer_gdn_fwd`] ([`model::gdn_mixer::gdn_layer_bwd`]): `d_out` is the gradient into the
-    /// layer's mixer output (`attn_out`), and the input gradient is written into `d_xn1`.
+    /// Reverse of [`Self::layer_gdn_fwd`]'s whole-sequence training forward ([`model::gdn_mixer::gdn_layer_bwd`]):
+    /// `d_out` is the gradient into the layer's mixer output (`attn_out`), and the input gradient is written into
+    /// `d_xn1`.
     fn gdn_mixer_bwd(&self, l: usize, xn1: &DeviceBuffer, la: &GdnLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32) {
         let c = &self.cfg;
-        let scope = format!("blocks.{l}.linear_attn");
-        let p = |leaf: &str| format!("{scope}.{leaf}");
+        let p = |leaf: &str| format!("blocks.{l}.linear_attn.{leaf}");
+        let gdn = GdnShape { b: self.b, h: c.linear_num_value_heads, t: self.t, dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: self.chunk };
         let layer = model::gdn_mixer::GdnLayerBwd {
-            shape: model::gdn_mixer::GdnMixerShape { gdn: la.internals.shape, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps },
+            shape: model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps },
             weights: model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd),
             grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
-            saved: model::gdn_mixer::GdnSavedRef::Full(&la.internals),
+            acts: la,
             xn1,
-            gated: &la.gated,
             d_out,
             d_xn1,
             d_model: c.d_model,
             n,
         };
-        model::gdn_mixer::gdn_layer_bwd(&self.gpu, &gdn_mixer_ids(), &layer, &mut |s, proj| self.layer_proj_bwd(s, &scope, proj));
+        model::gdn_mixer::gdn_layer_bwd(&self.gpu, &gdn_mixer_ids(), &layer, &mut |s, proj, req| self.proj_bwd(s, proj.leaf(), &p(proj.weight()), req));
     }
 
     /// Reverse of [`Self::layer_gqa_fwd`] ([`model::gqa_mixer::gqa_layer_bwd`]).
     fn gqa_mixer_bwd(&self, l: usize, xn1: &DeviceBuffer, la: &GqaLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32) {
         let c = &self.cfg;
-        let scope = format!("blocks.{l}.self_attn");
-        let p = |leaf: &str| format!("{scope}.{leaf}");
+        let p = |leaf: &str| format!("blocks.{l}.self_attn.{leaf}");
         let layer = model::gqa_mixer::GqaLayerBwd {
             shape: model::gqa_mixer::GqaMixerShape { b: self.b, t: self.t, n_heads: c.n_heads, n_kv_heads: c.n_kv_heads, head_dim: c.head_dim, rotary_half: c.rotary_dim() / 2, rms_eps: c.rms_eps },
             weights: model::gqa_mixer::GqaMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.cos, &self.sin),
             grads: model::gqa_mixer::GqaMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
-            saved: &la.internals,
+            acts: la,
             xn1,
-            ctx_gated: &la.ctx_gated,
             d_out,
             d_xn1,
             d_model: c.d_model,
             n,
         };
-        model::gqa_mixer::gqa_layer_bwd(&self.gpu, &gqa_mixer_ids(), &layer, &mut |s, proj| self.layer_proj_bwd(s, &scope, proj));
-    }
-
-    /// [`Self::proj_bwd`] for a shared layer backward's projection, its weight `{scope}.{leaf}.weight`.
-    fn layer_proj_bwd(&self, steps: &mut Vec<Step>, scope: &str, proj: &model::block::ProjBwd) {
-        let wname = format!("{scope}.{}.weight", proj.leaf);
-        self.proj_bwd(steps, proj.leaf, proj.d_out, proj.x, &wname, proj.dx, proj.m, proj.k, proj.nout, u32::from(proj.accumulate));
+        model::gqa_mixer::gqa_layer_bwd(&self.gpu, &gqa_mixer_ids(), &layer, &mut |s, proj, req| self.proj_bwd(s, proj.leaf(), &p(proj.weight()), req));
     }
 
     /// Layer `l`'s fused routed-expert banks `(gate, up, down)` of an fp32 inference build ([`MoeGrouped`]).
@@ -3104,7 +3083,7 @@ impl Qwen35 {
         let d_gate = g.storage((n * e) as u64);
         let router_weight_bwd_steps = {
             let mut s = Vec::new();
-            self.proj_bwd(&mut s, "router", &d_router_logits, &la.xn2, &p("mlp.router.weight"), &d_xn2, n, d, e, 0);
+            self.proj_bwd(&mut s, "router", &p("mlp.router.weight"), &ProjBwd { d_out: &d_router_logits, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: e, accumulate: false });
             s
         };
         let expert_weights = self.expert_weights(l);
@@ -3165,11 +3144,11 @@ impl Qwen35 {
                 g.step(ROW_DOT, &[d_moe_out, &la.sh_mlp_out, &d_gate_scalar], &[n, d, 0, 0, f(1.0)], n),
                 g.step(SIGMOID_BWD, &[&la.sh_gate_logits, &d_gate_scalar, &d_gate_logits], &[n], n),
             ];
-            self.proj_bwd(&mut s, "shared_expert_gate", &d_gate_logits, &la.xn2, &p("mlp.shared_expert_gate.weight"), &d_xn2, n, d, 1, 1);
-            self.proj_bwd(&mut s, "shared_expert_down", &d_mlp_out, &la.sh_h, &p("mlp.shared_expert.down.weight"), &d_sh_h, n, shared_ff, d, 0);
+            self.proj_bwd(&mut s, "shared_expert_gate", &p("mlp.shared_expert_gate.weight"), &ProjBwd { d_out: &d_gate_logits, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: 1, accumulate: true });
+            self.proj_bwd(&mut s, "shared_expert_down", &p("mlp.shared_expert.down.weight"), &ProjBwd { d_out: &d_mlp_out, x: &la.sh_h, dx: &d_sh_h, m: n, k: shared_ff, nout: d, accumulate: false });
             s.extend(swiglu_bwd(g, &kernel_ids(), &la.sh_gate_pre, &la.sh_up, &d_sh_h, &d_sh_gate_pre, &d_sh_up, n * shared_ff));
-            self.proj_bwd(&mut s, "shared_expert_up", &d_sh_up, &la.xn2, &p("mlp.shared_expert.up.weight"), &d_xn2, n, d, shared_ff, 1);
-            self.proj_bwd(&mut s, "shared_expert_gate_proj", &d_sh_gate_pre, &la.xn2, &p("mlp.shared_expert.gate.weight"), &d_xn2, n, d, shared_ff, 1);
+            self.proj_bwd(&mut s, "shared_expert_up", &p("mlp.shared_expert.up.weight"), &ProjBwd { d_out: &d_sh_up, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: shared_ff, accumulate: true });
+            self.proj_bwd(&mut s, "shared_expert_gate_proj", &p("mlp.shared_expert.gate.weight"), &ProjBwd { d_out: &d_sh_gate_pre, x: &la.xn2, dx: &d_xn2, m: n, k: d, nout: shared_ff, accumulate: true });
             g.submit(&[], &s);
         }
 

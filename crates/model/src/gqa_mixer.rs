@@ -21,7 +21,7 @@
 //! mirror: it takes `d_ctx_gated` (the caller's own `o_proj` backward output)
 //! and returns `(d_q_full, d_k, d_v)` for the caller's own `q_proj`/`k_proj`/
 //! `v_proj` backward. [`gqa_layer_bwd`] is the whole layer's backward around
-//! it, each projection's own backward asked of the model ([`ProjBwd`]).
+//! it, each projection's own backward asked of the model ([`ProjBwd`], [`GqaProj`]).
 
 use gpu_core::provider::attention::AttnShape;
 use gpu_core::provider::library::LibraryGemmProvider;
@@ -1057,16 +1057,54 @@ pub fn gqa_mixer_bwd(g: &Gpu, ids: &GqaMixerIds, shape: &GqaMixerShape, w: &GqaM
     (d_q_full, d_k, d_v)
 }
 
-/// One GQA layer's backward: the mixer's shape, weights and saved state as the forward ran it, the layer's input
-/// `xn1` (`[n, d_model]`, every projection's input) and the mixer's output `ctx_gated` (`o_proj`'s input), the
-/// gradient `d_out` into the layer's output and `d_xn1`, which receives the input gradient.
+/// A GQA layer's linear projections, by checkpoint name (owned here for the reason [`crate::gdn_mixer::GdnProj`]
+/// gives).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GqaProj {
+    Q,
+    K,
+    V,
+    O,
+}
+
+impl GqaProj {
+    /// The projection's checkpoint leaf within a layer's `self_attn.` scope, which is also its adapter site.
+    pub const fn leaf(self) -> &'static str {
+        match self {
+            GqaProj::Q => "q_proj",
+            GqaProj::K => "k_proj",
+            GqaProj::V => "v_proj",
+            GqaProj::O => "o_proj",
+        }
+    }
+
+    /// The projection's weight leaf, [`Self::leaf`] then `.weight`.
+    pub const fn weight(self) -> &'static str {
+        match self {
+            GqaProj::Q => "q_proj.weight",
+            GqaProj::K => "k_proj.weight",
+            GqaProj::V => "v_proj.weight",
+            GqaProj::O => "o_proj.weight",
+        }
+    }
+}
+
+/// Everything a GQA layer's training forward keeps for [`gqa_layer_bwd`]: the mixer's saved state and its output
+/// `ctx_gated`, `o_proj`'s input.
+pub struct GqaLayerActs {
+    pub internals: GqaMixerActs,
+    pub ctx_gated: DeviceBuffer,
+}
+
+/// One GQA layer's backward: the mixer's shape and weights as the forward ran it, what the forward kept (`acts`),
+/// the layer's input `xn1` (`[n, d_model]`, every projection's input), the gradient `d_out` into the layer's output
+/// and `d_xn1`, which receives the input gradient.
 pub struct GqaLayerBwd<'a> {
     pub shape: GqaMixerShape,
     pub weights: GqaMixerWeights<'a>,
     pub grads: GqaMixerGrads<'a>,
-    pub saved: &'a GqaMixerActs,
+    pub acts: &'a GqaLayerActs,
     pub xn1: &'a DeviceBuffer,
-    pub ctx_gated: &'a DeviceBuffer,
     pub d_out: &'a DeviceBuffer,
     pub d_xn1: &'a DeviceBuffer,
     pub d_model: u32,
@@ -1074,26 +1112,25 @@ pub struct GqaLayerBwd<'a> {
 }
 
 /// The reverse of a GQA layer - `o_proj`, the mixer, then `q_proj`, `k_proj` and `v_proj` - with each projection's
-/// backward run by the model's `proj_bwd` ([`ProjBwd`]). `q_proj` writes `d_xn1` first, `k_proj` and `v_proj`
-/// accumulate onto it.
-pub fn gqa_layer_bwd(g: &Gpu, ids: &GqaMixerIds, layer: &GqaLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, &ProjBwd)) {
+/// backward run by the model's `proj_bwd`. `q_proj` writes `d_xn1` first, `k_proj` and `v_proj` accumulate onto it.
+pub fn gqa_layer_bwd(g: &Gpu, ids: &GqaMixerIds, layer: &GqaLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, GqaProj, &ProjBwd)) {
     let (d, n) = (layer.d_model, layer.n);
     let (qd, kvd) = (layer.shape.qd(), layer.shape.kvd());
     let (xn1, d_xn1) = (layer.xn1, layer.d_xn1);
-    let proj = |leaf, d_out, x, dx, k, nout, accumulate| ProjBwd { leaf, d_out, x, dx, m: n, k, nout, accumulate };
+    let req = |d_out, x, dx, k, nout, accumulate| ProjBwd { d_out, x, dx, m: n, k, nout, accumulate };
 
     let d_ctx_gated = g.storage((n * qd) as u64);
     let mut s = Vec::new();
-    proj_bwd(&mut s, &proj("o_proj", layer.d_out, layer.ctx_gated, &d_ctx_gated, qd, d, false));
+    proj_bwd(&mut s, GqaProj::O, &req(layer.d_out, &layer.acts.ctx_gated, &d_ctx_gated, qd, d, false));
     g.submit(&[], &s);
 
-    let (d_q_full, d_k, d_v) = gqa_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, layer.saved, &d_ctx_gated, n);
+    let (d_q_full, d_k, d_v) = gqa_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, &layer.acts.internals, &d_ctx_gated, n);
 
     // `q_proj` produces the doubled `[value|gate]` query.
     let mut s = Vec::new();
-    proj_bwd(&mut s, &proj("q_proj", &d_q_full, xn1, d_xn1, d, 2 * qd, false));
-    proj_bwd(&mut s, &proj("k_proj", &d_k, xn1, d_xn1, d, kvd, true));
-    proj_bwd(&mut s, &proj("v_proj", &d_v, xn1, d_xn1, d, kvd, true));
+    proj_bwd(&mut s, GqaProj::Q, &req(&d_q_full, xn1, d_xn1, d, 2 * qd, false));
+    proj_bwd(&mut s, GqaProj::K, &req(&d_k, xn1, d_xn1, d, kvd, true));
+    proj_bwd(&mut s, GqaProj::V, &req(&d_v, xn1, d_xn1, d, kvd, true));
     g.submit(&[], &s);
 }
 

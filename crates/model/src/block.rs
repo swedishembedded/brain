@@ -48,14 +48,11 @@ use crate::ops::PagedDecodeShape;
 /// read that no unit test on that backend can see.
 pub const UNREGISTERED: usize = usize::MAX;
 
-/// The backward of one of a layer's linear projections `y = x Wᵀ`, as a shared layer backward
-/// ([`crate::gdn_mixer::gdn_layer_bwd`], [`crate::gqa_mixer::gqa_layer_bwd`]) asks its model for it: the model runs
-/// it with its own weights, tiers and adapters, which is why projections stay in the model. `leaf` is the
-/// projection's checkpoint name within the layer (`out_proj`, `q_proj`, ...); `x` is the `[m, k]` input,
-/// `d_out` the `[m, nout]` output gradient, and the input gradient goes into `dx`, overwriting it unless
-/// `accumulate`. The model also writes the weight's own gradients where it trains them.
+/// The backward of one linear projection `y = x Wᵀ` a model runs with its own weight, tier and adapters - which is
+/// why projections stay in the model, and why a shared layer backward ([`crate::gdn_mixer::gdn_layer_bwd`],
+/// [`crate::gqa_mixer::gqa_layer_bwd`]) hands its projections to the model as these. `x` is the `[m, k]` input,
+/// `d_out` the `[m, nout]` output gradient; the input gradient goes into `dx`, overwriting it unless `accumulate`.
 pub struct ProjBwd<'a> {
-    pub leaf: &'static str,
     pub d_out: &'a DeviceBuffer,
     pub x: &'a DeviceBuffer,
     pub dx: &'a DeviceBuffer,

@@ -122,7 +122,7 @@ impl Qwen35 {
         match (input, &acts.mixer, &acts.mlp) {
             (Input::MixerNorm, ..) => &acts.xn1,
             (Input::GdnGated, MixerActs::Gdn(g), _) => &g.gated,
-            (Input::AttnContext, MixerActs::Gqa(g), _) => &g.ctx_gated,
+            (Input::AttnContext, MixerActs::Gqa(g), _) => &g.attn.ctx_gated,
             (Input::MlpNorm, _, MlpSaved::Full(m)) => &m.xn2,
             (Input::MlpNorm, _, MlpSaved::Rows { xn2 }) => xn2,
             (Input::MlpHidden, _, MlpSaved::Full(m)) => &m.h,

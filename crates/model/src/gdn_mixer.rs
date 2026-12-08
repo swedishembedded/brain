@@ -21,7 +21,7 @@
 //! d_bproj, d_aproj, d_z)` for the caller's own `in_proj_*` backward.
 //! [`gdn_layer_bwd`] is the whole layer's backward around it - the order and
 //! accumulation of the five projections' backwards - with each projection's
-//! own backward asked of the model ([`ProjBwd`]), so every trainer of this
+//! own backward asked of the model ([`ProjBwd`], [`GdnProj`]), so every trainer of this
 //! layer runs one implementation of it.
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
@@ -129,6 +129,42 @@ pub struct GdnMixerGrads<'a> {
 
 /// The mixer's own checkpoint leaves within a layer's `linear_attn.` scope, in [`GdnMixerWeights`] field order.
 const MIXER_LEAVES: [&str; 4] = ["conv1d.weight", "A_log", "dt_bias", "norm.weight"];
+
+/// A Gated DeltaNet layer's linear projections. Their checkpoint names (here, and [`MIXER_LEAVES`] for the
+/// mixer's own weights) live in this module because the Qwen3.5 dense and MoE decoders both read them: the
+/// lowest layer the two model crates share owns them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GdnProj {
+    Qkv,
+    Z,
+    B,
+    A,
+    Out,
+}
+
+impl GdnProj {
+    /// The projection's checkpoint leaf within a layer's `linear_attn.` scope, which is also its adapter site.
+    pub const fn leaf(self) -> &'static str {
+        match self {
+            GdnProj::Qkv => "in_proj_qkv",
+            GdnProj::Z => "in_proj_z",
+            GdnProj::B => "in_proj_b",
+            GdnProj::A => "in_proj_a",
+            GdnProj::Out => "out_proj",
+        }
+    }
+
+    /// The projection's weight leaf, [`Self::leaf`] then `.weight`.
+    pub const fn weight(self) -> &'static str {
+        match self {
+            GdnProj::Qkv => "in_proj_qkv.weight",
+            GdnProj::Z => "in_proj_z.weight",
+            GdnProj::B => "in_proj_b.weight",
+            GdnProj::A => "in_proj_a.weight",
+            GdnProj::Out => "out_proj.weight",
+        }
+    }
+}
 
 impl<'a> GdnMixerWeights<'a> {
     /// The mixer's weights, each looked up by its checkpoint leaf (`conv1d.weight`, `A_log`, `dt_bias`,
@@ -1252,25 +1288,31 @@ pub fn gdn_mixer_bwd(g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, w: &GdnM
     gdn_mixer_stream_bwd(g, ids, shape, w, gw, la, d_gated, n, None).0
 }
 
-/// What a Gated DeltaNet layer's forward saved for its mixer's backward.
-pub enum GdnSavedRef<'a> {
+/// What a Gated DeltaNet layer's training forward saved for its mixer's backward.
+pub enum GdnSaved {
     /// Every intermediate of the whole sequence ([`gdn_mixer_fwd`]'s acts), reversed by [`gdn_mixer_bwd`].
-    Full(&'a GdnMixerActs),
+    Full(Box<GdnMixerActs>),
     /// The four projections and a state snapshot per segment ([`crate::gdn_segment::gdn_mixer_seg_fwd`]), the
     /// intermediates rebuilt one segment at a time by [`crate::gdn_segment::gdn_mixer_seg_bwd`].
-    Segmented { bounds: &'a crate::gdn_segment::GdnSegmentBounds, inputs: crate::gdn_segment::GdnMixerInputs<'a> },
+    Segmented { bounds: crate::gdn_segment::GdnSegmentBounds, mixed_qkv: DeviceBuffer, bproj: DeviceBuffer, aproj: DeviceBuffer, z: DeviceBuffer },
 }
 
-/// One Gated DeltaNet layer's backward: the mixer's shape, weights and saved state as the forward ran it, the
-/// layer's input `xn1` (`[n, d_model]`, every in-projection's input) and the mixer's output `gated` (`out_proj`'s
-/// input), the gradient `d_out` into the layer's output and `d_xn1`, which receives the input gradient.
+/// Everything a Gated DeltaNet layer's training forward keeps for [`gdn_layer_bwd`]: the mixer's saved state and
+/// its output `gated`, `out_proj`'s input.
+pub struct GdnLayerActs {
+    pub saved: GdnSaved,
+    pub gated: DeviceBuffer,
+}
+
+/// One Gated DeltaNet layer's backward: the mixer's shape and weights as the forward ran it, what the forward kept
+/// (`acts`), the layer's input `xn1` (`[n, d_model]`, every in-projection's input), the gradient `d_out` into the
+/// layer's output and `d_xn1`, which receives the input gradient.
 pub struct GdnLayerBwd<'a> {
     pub shape: GdnMixerShape,
     pub weights: GdnMixerWeights<'a>,
     pub grads: GdnMixerGrads<'a>,
-    pub saved: GdnSavedRef<'a>,
+    pub acts: &'a GdnLayerActs,
     pub xn1: &'a DeviceBuffer,
-    pub gated: &'a DeviceBuffer,
     pub d_out: &'a DeviceBuffer,
     pub d_xn1: &'a DeviceBuffer,
     pub d_model: u32,
@@ -1278,31 +1320,34 @@ pub struct GdnLayerBwd<'a> {
 }
 
 /// The reverse of a Gated DeltaNet layer - `out_proj`, the mixer, then the four in-projections - with each
-/// projection's backward run by the model's `proj_bwd` ([`ProjBwd`]). `in_proj_b` writes `d_xn1` first and
-/// `in_proj_a`, `in_proj_z` and, in a submission of its own, `in_proj_qkv` accumulate onto it.
-pub fn gdn_layer_bwd(g: &Gpu, ids: &GdnMixerIds, layer: &GdnLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, &ProjBwd)) {
+/// projection's backward run by the model's `proj_bwd`. `in_proj_b` writes `d_xn1` first and `in_proj_a`,
+/// `in_proj_z` and, in a submission of its own, `in_proj_qkv` accumulate onto it.
+pub fn gdn_layer_bwd(g: &Gpu, ids: &GdnMixerIds, layer: &GdnLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, GdnProj, &ProjBwd)) {
     let (d, n) = (layer.d_model, layer.n);
     let (conv_dim, value_dim, nvh) = (layer.shape.conv_dim(), layer.shape.value_dim(), layer.shape.gdn.h);
     let (xn1, d_xn1) = (layer.xn1, layer.d_xn1);
-    let proj = |leaf, d_out, x, dx, k, nout, accumulate| ProjBwd { leaf, d_out, x, dx, m: n, k, nout, accumulate };
+    let req = |d_out, x, dx, k, nout, accumulate| ProjBwd { d_out, x, dx, m: n, k, nout, accumulate };
 
     let d_gated = g.storage((n * value_dim) as u64);
     let mut s = Vec::new();
-    proj_bwd(&mut s, &proj("out_proj", layer.d_out, layer.gated, &d_gated, value_dim, d, false));
+    proj_bwd(&mut s, GdnProj::Out, &req(layer.d_out, &layer.acts.gated, &d_gated, value_dim, d, false));
     g.submit(&[], &s);
 
-    let (d_mixed_qkv, d_bproj, d_aproj, d_z) = match &layer.saved {
-        GdnSavedRef::Full(acts) => gdn_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, acts, &d_gated, n),
-        GdnSavedRef::Segmented { bounds, inputs } => crate::gdn_segment::gdn_mixer_seg_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, inputs, bounds, &d_gated),
+    let (d_mixed_qkv, d_bproj, d_aproj, d_z) = match &layer.acts.saved {
+        GdnSaved::Full(acts) => gdn_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, acts, &d_gated, n),
+        GdnSaved::Segmented { bounds, mixed_qkv, bproj, aproj, z } => {
+            let inputs = crate::gdn_segment::GdnMixerInputs { mixed_qkv, bproj, aproj, z };
+            crate::gdn_segment::gdn_mixer_seg_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, &inputs, bounds, &d_gated)
+        }
     };
 
     let mut s = Vec::new();
-    proj_bwd(&mut s, &proj("in_proj_b", &d_bproj, xn1, d_xn1, d, nvh, false));
-    proj_bwd(&mut s, &proj("in_proj_a", &d_aproj, xn1, d_xn1, d, nvh, true));
-    proj_bwd(&mut s, &proj("in_proj_z", &d_z, xn1, d_xn1, d, value_dim, true));
+    proj_bwd(&mut s, GdnProj::B, &req(&d_bproj, xn1, d_xn1, d, nvh, false));
+    proj_bwd(&mut s, GdnProj::A, &req(&d_aproj, xn1, d_xn1, d, nvh, true));
+    proj_bwd(&mut s, GdnProj::Z, &req(&d_z, xn1, d_xn1, d, value_dim, true));
     g.submit(&[], &s);
     let mut s = Vec::new();
-    proj_bwd(&mut s, &proj("in_proj_qkv", &d_mixed_qkv, xn1, d_xn1, d, conv_dim, true));
+    proj_bwd(&mut s, GdnProj::Qkv, &req(&d_mixed_qkv, xn1, d_xn1, d, conv_dim, true));
     g.submit(&[], &s);
 }
 
