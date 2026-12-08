@@ -14,6 +14,7 @@ mod caps;
 mod continuous;
 mod ensemble;
 mod forecast;
+mod forward_pins;
 mod history;
 mod layer_streamed;
 mod lifecycle;
