@@ -13,6 +13,7 @@ name = "forecast"
 path = "src/lib.rs"
 
 [dependencies]
+brain-adamw.workspace = true
 serde_json.workspace = true
 # `seed::random_seed` - the draw behind an unset request seed; a std-only leaf, so
 # this crate still depends on no model or data crate.

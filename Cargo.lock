@@ -1694,6 +1694,7 @@ dependencies = [
 name = "brain-forecast"
 version = "8.0.0"
 dependencies = [
+ "brain-adamw",
  "brain-seed",
  "brain-testutil",
  "serde_json",
