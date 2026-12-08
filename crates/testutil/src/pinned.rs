@@ -92,3 +92,15 @@ pub fn assert_pinned(what: &str, got: &[(String, Vec<f32>)], want: &Pins, rel: f
         panic!("{what}: moved from its pins:\n{}\nmeasured:\nPins {{\n    bits: {bits:#018x},\n    tensors: &[\n{table}    ],\n}}", off.join("\n"));
     }
 }
+
+/// FNV-1a over `lines`, each followed by a newline.
+pub fn text_digest(lines: &[String]) -> u64 {
+    lines.iter().flat_map(|l| l.bytes().chain(std::iter::once(b'\n'))).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Assert a computation's textual outcome (names, layouts, token ids: anything exact by nature) hashes to
+/// `want`. On a mismatch it prints every line and the measured digest, so a deliberate change re-pins by pasting it.
+pub fn assert_text_pinned(what: &str, lines: &[String], want: u64) {
+    let got = text_digest(lines);
+    assert!(got == want, "{what}: moved from its pin {want:#018x}, measured {got:#018x}:\n{}", lines.join("\n"));
+}

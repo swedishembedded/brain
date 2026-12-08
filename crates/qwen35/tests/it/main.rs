@@ -36,6 +36,7 @@ mod edgerock_serve;
 mod edit_seams;
 mod edgerock_training;
 mod exported_checkpoint;
+mod family_pins;
 mod finetune_streamed_guard;
 mod fp8_source;
 mod full_ft_precision;

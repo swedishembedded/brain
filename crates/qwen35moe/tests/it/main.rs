@@ -12,6 +12,7 @@ mod decode_step;
 mod decode_tapes;
 mod edit_seams;
 mod engine_tiers;
+mod family_pins;
 mod fast_path_parity_real;
 mod gguf_config_real;
 mod gguf_kquant_tiers;
