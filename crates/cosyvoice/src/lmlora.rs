@@ -4,15 +4,15 @@
 //! LoRA (low-rank adapters) for [`crate::lmgrad`]'s host Qwen2-style LM
 //! reference, over the generic `model::adapter` substrate.
 //!
-//! ## Why `model::lora::Pair`, not `qwen3::lora`/`qwen3::LoraCfg`
+//! ## Why `model::lora::Pair`, not the device adapters (`model::adapter::file`, `qwen3::LoraCfg`)
 //!
 //! The plan for this workstream was to wire `crate::llm::CosyVoiceLm` to
-//! `qwen3::lora` directly, the way `qwen3`'s own device-resident `Model`
+//! the device adapters directly, the way `qwen3`'s own device-resident `Model`
 //! (`Qwen::lora_fwd`/`Qwen::lora_for`) applies it during a batched forward.
 //! That is not reachable here: `crate::lmgrad` is a fresh host reference (see
 //! its module doc for why), not `qwen3::Qwen`'s own training graph, so there
 //! is no `qwen3::Qwen` instance in this crate's training path for
-//! `qwen3::lora`'s device-adapter machinery (`.lora_a`/`.lora_b` tensors in a
+//! the device-adapter machinery (`.lora_a`/`.lora_b` tensors in a
 //! live `ParamStore`) to attach to.
 //!
 //! What this module reuses instead is the OTHER LoRA family already shared

@@ -341,7 +341,7 @@ branches (`gradcheck::check_cosyvoice_lm_block`/`check_cosyvoice_lm`: worst
 `rel_err` 1.09e-9 block-level, 1.92e-6 model-level, both far inside the 1e-4/
 1e-3 gates). LoRA (`crates/cosyvoice/src/lmlora.rs`) targets `wq`/`wk`/`wv`/
 `wo` per layer via `model::lora::Pair`'s host adapter (`B = 0` at init, the
-same convention `qwen3::lora` uses, wired through the shape this crate's
+same convention the device adapters (`model::adapter::file`) use, wired through the shape this crate's
 training graph actually has) - exact no-op at init and measured descent, both
 tested. Single-example and batch overfit both collapse loss to ~5e-4
 (`crates/cosyvoice/tests/it/lm_overfit.rs`).

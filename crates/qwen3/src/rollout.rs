@@ -29,7 +29,7 @@ use data::rng::Rng;
 use model::rollout::{Completion, Rollout, RolloutParams, SchedulerRollout, SyncRollout};
 
 use crate::config::{LoraCfg, QwenConfig};
-use crate::lora::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use crate::serve::{AdapterBankConfig, Engine, LoraSite, VerifiedAdapter};
 use crate::Dtype;
 

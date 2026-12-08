@@ -57,7 +57,7 @@ pub(crate) fn scored_source(weights: &str, adapter: Option<&str>) -> (QwenConfig
 }
 
 /// Build a servable [`Qwen`] from `weights`, optionally folding a LoRA
-/// `adapter` (an adapter-only safetensors file, `qwen3::lora::save_adapter`'s
+/// `adapter` (an adapter-only safetensors file, `model::adapter::file::save_model_adapter`'s
 /// output) into the base tensors first -- the same zero-inference-overhead
 /// path a resident uses to serve a named adapter, so scoring an adapter
 /// exercises exactly what serving it would do. `dt` is the weight STORAGE

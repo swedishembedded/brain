@@ -158,7 +158,7 @@ impl TensorSource for AdapterOverlay {
 ///
 /// A fresh run (`resume_from` `None`) starts as the base: `lora_a` drawn from
 /// `seed`, `lora_b` zero, every targetable projection adapted. With
-/// `resume_from` naming an adapter file written by `crate::lora::save_adapter`
+/// `resume_from` naming an adapter file written by `model::adapter::file::save_model_adapter`
 /// the run continues ITS factors, unfolded, over the targets its card names. An
 /// adapter trained at a different rank or alpha, or whose tensors do not fit
 /// this base, is refused: its factors only mean what they mean at their own

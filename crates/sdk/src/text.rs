@@ -397,19 +397,19 @@ pub(crate) struct Engine {
 impl Engine {
     /// Fold the adapter at `path` into the resident base, one targeted linear
     /// at a time: each is read from `src`, corrected by
-    /// `qwen3::lora::fold_adapter_into` - the same arithmetic serving uses -
+    /// `model::adapter::file::fold_adapter_into` - the same arithmetic serving uses -
     /// and written over its device weight. Only for an fp32 base, where the
     /// fold is exact; decode then pays nothing for the adapter.
     fn fold_adapter(&mut self, path: &str, src: &dyn checkpoint::TensorSource) -> Result<()> {
         let identity = adapter_identity(path)?;
-        let names: Vec<String> = qwen3::lora::read_adapter(path).map_err(|e| Error::Backend(format!("{path}: {e}")))?.sites.into_iter().map(|s| s.base).collect();
+        let names: Vec<String> = model::adapter::file::read_adapter(path).map_err(|e| Error::Backend(format!("{path}: {e}")))?.sites.into_iter().map(|s| s.base).collect();
         let mut linears = std::collections::HashMap::new();
         for name in &names {
             let mut data = None;
             src.with_tensor(name, &mut |t| data = Some(t.to_vec()));
             linears.insert(name.clone(), data.ok_or_else(|| Error::Backend(format!("{path}: the base has no weight named {name}")))?);
         }
-        qwen3::lora::fold_adapter_into(&mut linears, path).map_err(|e| Error::Backend(format!("{path}: {e}")))?;
+        model::adapter::file::fold_adapter_into(&mut linears, path).map_err(|e| Error::Backend(format!("{path}: {e}")))?;
         for (name, w) in &linears {
             self.model.write_weight(name, w);
         }

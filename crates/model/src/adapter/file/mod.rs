@@ -24,7 +24,7 @@ mod folded;
 mod write;
 
 pub use folded::FoldedSource;
-pub use write::{save_adapter, save_adapter_with_lineage, save_lora_with_lineage, save_pairs, PairToSave};
+pub use write::{save_adapter, save_adapter_with_lineage, save_lora_with_lineage, save_model_adapter, save_pairs, AdapterFamily, PairToSave};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

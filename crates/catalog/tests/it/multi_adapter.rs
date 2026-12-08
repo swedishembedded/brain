@@ -92,7 +92,7 @@ fn fixture(tag: &str) -> Fixture {
     });
     let folded = [0, 1].map(|i| {
         let mut w = weights.clone();
-        qwen3::lora::fold_adapter_into(&mut w, adapters[i].to_str().unwrap()).expect("the adapter folds into the base");
+        model::adapter::file::fold_adapter_into(&mut w, adapters[i].to_str().unwrap()).expect("the adapter folds into the base");
         let path = dir.join(format!("folded-{i}.safetensors"));
         write_checkpoint(&path, &cfg, &w);
         path

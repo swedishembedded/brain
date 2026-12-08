@@ -99,6 +99,15 @@ pub struct Qwen35Config {
     pub lora: Option<LoraCfg>,
 }
 
+/// A saved adapter of this family carries the `"qwen35moe"` tag on its card ([`model::adapter::file::save_model_adapter`]).
+impl model::adapter::file::AdapterFamily for Qwen35Config {
+    const FAMILY: &'static str = "qwen35moe";
+
+    fn adapter(&self) -> Option<&LoraCfg> {
+        self.lora.as_ref()
+    }
+}
+
 impl Qwen35Config {
     /// A tiny hybrid config for tests / gradient checks. Every dimension that
     /// is distinct in the real config stays distinct here
@@ -600,5 +609,32 @@ mod tests {
         assert_eq!(expert_tensors, 256 * 3 * 40);
         let router_tensors = names.iter().filter(|(n, _)| n.ends_with("mlp.router.weight")).count();
         assert_eq!(router_tensors, 40);
+    }
+
+    /// A trained adapter saves under this family's tag and folds back onto the base: implementing
+    /// `AdapterFamily` is all this family does for its adapter files.
+    #[test]
+    fn a_saved_adapter_carries_the_family_tag_and_folds_back() {
+        if brain_testutil::gpu_tests_skipped() {
+            return;
+        }
+        use model::adapter::device::is_adapter_param;
+        let mut cfg = Qwen35Config::tiny();
+        cfg.lora = Some(crate::config::lora_cfg(2, 4.0));
+        let init = crate::init::init_weights(&cfg, 3);
+        let base: std::collections::HashMap<String, Vec<f32>> = init.iter().filter(|(n, _)| !is_adapter_param(n)).map(|(n, v)| (n.clone(), v.clone())).collect();
+        let t = cfg.block_size;
+        let model = crate::model::Qwen35::new_train(cfg, 1, t, &init);
+        // B off its zero init, so the fold has something to add.
+        for name in model.param_names().into_iter().filter(|n| n.ends_with(model::adapter::kind::LORA_B)) {
+            let n = model.read_weight(&name).len();
+            model.write_weight(&name, &vec![0.05f32; n]);
+        }
+        let file = brain_testutil::Scratch::file("qwen35moe-adapter", "safetensors");
+        model::adapter::file::save_model_adapter(file.as_str(), &model, "test-adapter", "test-base", None, None).expect("save");
+        assert_eq!(model::adapter::file::AdapterFile::read(file.as_str()).expect("read").card.family, "qwen35moe");
+        let mut folded = base.clone();
+        model::adapter::file::fold_adapter_into(&mut folded, file.as_str()).expect("fold");
+        assert!(base.iter().any(|(n, v)| folded[n] != *v), "the fold left every base weight unchanged");
     }
 }

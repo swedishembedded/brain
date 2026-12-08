@@ -191,7 +191,7 @@ impl TrainedLora {
     fn save(self, path: &str, card_id: &str, base_id: &str, dataset_id: Option<&str>, provenance: checkpoint::st::TrainingProvenance) -> std::io::Result<()> {
         match self {
             TrainedLora::Qwen3(t) => t.save_adapter_with_lineage(path, card_id, base_id, dataset_id, Some(provenance)),
-            TrainedLora::Qwen35(m) => qwen35::lora::save_adapter_with_lineage(path, &m, card_id, base_id, dataset_id, Some(provenance)),
+            TrainedLora::Qwen35(m) => model::adapter::file::save_model_adapter(path, &*m, card_id, base_id, dataset_id, Some(provenance)),
             TrainedLora::Chat(save) => save(Path::new(path), &model::finetune::AdapterLineage { card_id, base_id, dataset_id, provenance: Some(provenance) }),
         }
     }

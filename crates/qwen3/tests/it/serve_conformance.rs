@@ -14,7 +14,7 @@
 
 use model::serve::conformance::{self, Conformance, MIN_SEQ_TOKENS};
 use model::serve::AdapterId;
-use qwen3::lora::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use qwen3::serve::{AdapterBankConfig, Engine, LoraSite, VerifiedAdapter};
 use qwen3::QwenConfig;
 use std::sync::atomic::{AtomicU64, Ordering};

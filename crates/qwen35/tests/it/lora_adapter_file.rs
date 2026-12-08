@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! `qwen35::lora::save_adapter` must write ONLY the `.lora_a`/`.lora_b`
+//! `model::adapter::file::save_model_adapter` must write ONLY the `.lora_a`/`.lora_b`
 //! tensors (not the frozen base -- that's the whole point of an adapter file
 //! being small), with a `ModelCard` a consumer can use to find
 //! rank/alpha/targets and reload it. `fold_adapter_into` must reproduce the
@@ -61,12 +61,13 @@ fn adapter_file_contains_only_lora_tensors_and_is_far_smaller_than_a_full_checkp
     let dir = tmp("adapter_only");
 
     let adapter_path = dir.join("adapter.safetensors");
-    qwen35::lora::save_adapter(
+    model::adapter::file::save_model_adapter(
         adapter_path.to_str().unwrap(),
         &trained,
         "Qwen/Qwen3.8-27B:swedishembedded-com:generic-sft:latest",
         "Qwen/Qwen3.8-27B",
         Some("sha256:test"),
+        None,
     )
     .expect("save_adapter");
 
@@ -108,7 +109,7 @@ fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
 
     let scratch = tmp("fold");
     let adapter_path = scratch.join("adapter.safetensors");
-    qwen35::lora::save_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None, None).unwrap();
 
     // The base tensors an inference load would see: every non-adapter param
     // (exactly what `checkpoint::load(weights).by_role("")` returns). Note
@@ -125,7 +126,7 @@ fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
         }
     }
 
-    qwen35::lora::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
+    model::adapter::file::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
 
     let base_cfg = Qwen35Config::tiny(); // lora: None -- a plain, folded inference model
     let t = base_cfg.block_size;

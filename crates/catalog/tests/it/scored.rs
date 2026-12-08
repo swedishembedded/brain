@@ -77,7 +77,7 @@ fn scoring_under_an_adapter_is_what_the_folded_model_reports_and_runs_beside_gen
     let adapter = dir.join("one.safetensors");
     write_lora_adapter(&adapter, ONE, BASE, RANK, &linears(&cfg), 11);
     let mut folded_weights = weights.clone();
-    qwen3::lora::fold_adapter_into(&mut folded_weights, adapter.to_str().unwrap()).expect("the adapter folds");
+    model::adapter::file::fold_adapter_into(&mut folded_weights, adapter.to_str().unwrap()).expect("the adapter folds");
     let folded = dir.join("folded.safetensors");
     write_checkpoint(&folded, &cfg, &folded_weights);
 

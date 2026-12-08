@@ -61,7 +61,7 @@ fn base_and_adapter() -> (std::path::PathBuf, std::path::PathBuf, Vec<u32>) {
         m.poll_wait();
     }
     let adapter = dir.join("adapter.safetensors");
-    qwen35::lora::save_adapter(adapter.to_str().unwrap(), &m, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter.to_str().unwrap(), &m, "test/adapter", "test/base", None, None).unwrap();
     (base, adapter, x[..PROMPT].to_vec())
 }
 
@@ -78,7 +78,7 @@ fn the_overlay_decodes_as_the_folded_adapter_and_switches_off_to_the_base() {
     let (base, adapter, prompt) = base_and_adapter();
     let plain = checkpoint::load(base.to_str().unwrap()).by_role("");
     let mut folded = plain.clone();
-    qwen35::lora::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).unwrap();
+    model::adapter::file::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).unwrap();
     let (want_on, want_off) = (kv_greedy(&folded, &prompt), kv_greedy(&plain, &prompt));
     assert_ne!(want_on, want_off, "the fixture adapter must change the base's greedy output, or this test proves nothing");
 

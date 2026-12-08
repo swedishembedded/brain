@@ -49,7 +49,7 @@ fn trained_adapter(tag: &str) -> (Qwen, HashMap<String, Vec<f32>>, String) {
         trained.poll_wait();
     }
     let path = tmp(tag).join("adapter.safetensors").to_string_lossy().into_owned();
-    qwen3::lora::save_adapter(&path, &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(&path, &trained, "test/adapter", "test/base", None, None).unwrap();
     let base: HashMap<String, Vec<f32>> = trained
         .ps
         .params
@@ -95,7 +95,7 @@ fn attached_adapter_matches_the_fold_and_detach_restores_the_base_exactly() {
     }
     let (_trained, base, adapter) = trained_adapter("decode");
     let mut folded_tensors = base.clone();
-    qwen3::lora::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
+    model::adapter::file::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
     let folded = Qwen::from_tensors_decode(QwenConfig::tiny(), &folded_tensors, 32);
     let want = decode_logits(&folded);
 
@@ -125,7 +125,7 @@ fn attached_adapter_applies_in_the_batched_forward() {
     }
     let (_trained, base, adapter) = trained_adapter("batched");
     let mut folded_tensors = base.clone();
-    qwen3::lora::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
+    model::adapter::file::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
     let shard = qwen3::Shard::whole(QwenConfig::tiny().n_layers as usize);
     let folded = Qwen::new_shard(QwenConfig::tiny(), 1, 12, &folded_tensors, false, shard.clone());
     let mut m = Qwen::new_shard(QwenConfig::tiny(), 1, 12, &base, false, shard);
@@ -144,7 +144,7 @@ fn a_lora_build_decodes_with_its_own_trainable_adapter() {
     }
     let (trained, base, adapter) = trained_adapter("trainable");
     let mut folded_tensors = base;
-    qwen3::lora::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
+    model::adapter::file::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
     let folded = Qwen::from_tensors_decode(QwenConfig::tiny(), &folded_tensors, 32);
     // The training build decodes through its live, unfolded adapter.
     assert_fp32_close(&decode_logits(&trained), &decode_logits(&folded), "LoRA build decode vs folded");
@@ -167,7 +167,7 @@ fn attach_refuses_an_adapter_for_another_shape_and_keeps_serving_the_base() {
     assert_eq!(decode_logits(&m), before, "a refused attach must leave the base untouched");
 
     // A tensor that is not one of the model's linears is refused by name.
-    let mut stray = qwen3::lora::read_adapter(&adapter).unwrap();
+    let mut stray = model::adapter::file::read_adapter(&adapter).unwrap();
     stray.sites[0].base = "blocks.0.ln1.weight".into();
     let mut m = Qwen::from_tensors_decode(QwenConfig::tiny(), &qwen3::init_weights(&QwenConfig::tiny(), 5), 16);
     let err = m.attach_adapter_pairs(&stray).unwrap_err();
@@ -198,7 +198,7 @@ fn a_training_build_serves_any_adapter_or_none_and_trains_after_detach() {
 
     // Another adapter in place of the trainable one: the trained pair scaled
     // down, written through the host-side form a trainer would hand over.
-    let mut other = qwen3::lora::read_adapter(&adapter).unwrap();
+    let mut other = model::adapter::file::read_adapter(&adapter).unwrap();
     other.alpha *= 0.5;
     let mut folded = base.clone();
     for site in &other.sites {

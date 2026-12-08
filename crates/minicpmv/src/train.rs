@@ -426,7 +426,7 @@ impl Trainer {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = |f: &str| dir.join(f).to_str().map(str::to_string).ok_or_else(|| "non-UTF-8 tune path".to_string());
         match self.spec.decoder {
-            PartMode::Lora { .. } => qwen35::lora::save_adapter(&path(TUNE_DECODER_ADAPTER)?, &self.decoder, label, base_id, None).map_err(|e| e.to_string())?,
+            PartMode::Lora { .. } => model::adapter::file::save_model_adapter(&path(TUNE_DECODER_ADAPTER)?, &self.decoder, label, base_id, None, None).map_err(|e| e.to_string())?,
             PartMode::Full => {
                 let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = self.decoder.param_names().into_iter().map(|n| {
                     let v = self.decoder.read_weight(&n);

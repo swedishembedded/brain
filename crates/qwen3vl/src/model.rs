@@ -742,9 +742,9 @@ impl Qwen3Vl {
     /// Write only the decoder's `.lora_a`/`.lora_b` tensors - never the
     /// frozen base, and never the vision tower (never trainable in this
     /// composite) - to `path`. Panics if this model's decoder was not built
-    /// with a `LoraCfg`. See `qwen3::lora::save_adapter`.
+    /// with a `LoraCfg`. See `model::adapter::file::save_model_adapter`.
     pub fn save_lora_adapter(&self, path: &str, card_id: &str, base_id: &str, dataset_id: Option<&str>) -> std::io::Result<()> {
-        qwen3::lora::save_adapter(path, &self.decoder, card_id, base_id, dataset_id)
+        model::adapter::file::save_model_adapter(path, &self.decoder, card_id, base_id, dataset_id, None)
     }
 
     /// Greedy KV-cache generation for zero-or-more images + a text prompt:

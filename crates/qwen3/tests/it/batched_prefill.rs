@@ -207,7 +207,7 @@ fn trained_adapter(tag: &str) -> (HashMap<String, Vec<f32>>, String) {
         trained.poll_wait();
     }
     let path = tmp(tag).join("adapter.safetensors").to_string_lossy().into_owned();
-    qwen3::lora::save_adapter(&path, &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(&path, &trained, "test/adapter", "test/base", None, None).unwrap();
     let base = trained
         .ps
         .params
@@ -233,7 +233,7 @@ fn batched_prefill_matches_per_token_decode_with_an_attached_and_a_folded_adapte
     let inputs = tokens(&inputs_ids);
 
     let mut folded_tensors = base.clone();
-    qwen3::lora::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
+    model::adapter::file::fold_adapter_into(&mut folded_tensors, &adapter).unwrap();
     let folded = decode_model(&cfg, &folded_tensors, Dtype::F32);
     let head = folded.read_weight(cfg.head_weight());
     assert_matches_per_token(&folded, &head, &inputs, 1e-4, "folded adapter");

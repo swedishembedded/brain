@@ -34,7 +34,7 @@ fn run(gpu: Gpu) {
     let m = Qwen35::new_train_on(gpu, cfg, b, t, &init);
 
     // `param_names()` (the surface gradcheck's `directional_check` and
-    // `crate::lora::save_adapter` both walk) must list ONLY the trainable
+    // `model::adapter::file::save_model_adapter` both walk) must list ONLY the trainable
     // adapters -- never the frozen base, and never an untargeted weight.
     let names = m.param_names();
     assert!(!names.is_empty(), "a LoRA build must have at least one trainable tensor");

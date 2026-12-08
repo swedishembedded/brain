@@ -87,14 +87,14 @@ fn a_folded_adapter_exports_as_the_folded_weights() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let adapter = dir.join("adapter.safetensors");
-    qwen3::lora::save_adapter(adapter.to_str().unwrap(), &model, "acme/lora", "acme/base", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter.to_str().unwrap(), &model, "acme/lora", "acme/base", None, None).unwrap();
 
     let base: std::collections::HashMap<String, Vec<f32>> = base_cfg.param_list().into_iter().map(|(n, _)| (n.clone(), init[&n].clone())).collect();
     let out = dir.join("hf");
     export_hf(&base, &base_cfg, &out, &HfExport { dtype: HfDtype::F32, adapter: Some(adapter.to_str().unwrap()), ..Default::default() }, &mut || true).unwrap();
 
     let mut want = base.clone();
-    qwen3::lora::fold_adapter_into(&mut want, adapter.to_str().unwrap()).unwrap();
+    model::adapter::file::fold_adapter_into(&mut want, adapter.to_str().unwrap()).unwrap();
     let (_, src) = qwen3::open_checkpoint(out.to_str().unwrap()).unwrap();
     let mut changed = 0;
     for (name, w) in &want {

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! The path `brain qwen35 generate --adapter FILE` takes to serve a LoRA
-//! adapter: fold it into the base tensors (`qwen35::lora::fold_adapter_into`,
+//! adapter: fold it into the base tensors (`model::adapter::file::fold_adapter_into`,
 //! already proven exact against the live unfolded forward by
 //! `crates/qwen35/tests/it/lora_adapter_file.rs`), then build the SAME
 //! `Qwen35::new_on` KV-cache-capable model `brain qwen35 generate` already uses
@@ -64,7 +64,7 @@ fn folded_serve_matches_live_training_and_diverges_from_the_unadapted_base() {
 
     let scratch = tmp("adapter");
     let adapter_path = scratch.join("adapter.safetensors");
-    qwen35::lora::save_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None, None).unwrap();
 
     // Exactly what `checkpoint::load(weights).by_role("")` returns, feeding
     // `qwen35::caps`'s `generate` -- the real serving load path.
@@ -76,7 +76,7 @@ fn folded_serve_matches_live_training_and_diverges_from_the_unadapted_base() {
     }
     let unadapted_tensors = base_tensors.clone();
 
-    qwen35::lora::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
+    model::adapter::file::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
 
     let prompt = &x[..6];
     let live_greedy = qwen35::sample::generate_kv(&trained, prompt, 6, 0.0, 0, 1.0, &[], &mut Rng::new(data::rng::random_seed()));

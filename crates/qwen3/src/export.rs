@@ -97,7 +97,7 @@ pub struct HfExport<'a> {
     /// (`tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json`,
     /// `generation_config.json`), copied beside the weights when present.
     pub tokenizer_dir: Option<&'a Path>,
-    /// A LoRA adapter (as `qwen3::lora::save_adapter` writes it) folded into
+    /// A LoRA adapter (as `model::adapter::file::save_model_adapter` writes it) folded into
     /// the weights it targets as they are written: `W + (alpha/r)·B·A`.
     pub adapter: Option<&'a str>,
 }
@@ -659,7 +659,7 @@ fn write_gguf(src: &dyn TensorSource, cfg: &QwenConfig, path: &Path, dtype: Gguf
 }
 
 /// Write a LoRA adapter brain trained for this decoder (`adapter_path`, as
-/// `qwen3::lora::save_adapter` writes it) as a PEFT adapter directory
+/// `model::adapter::file::save_model_adapter` writes it) as a PEFT adapter directory
 /// ([`PeftAdapter::write`]): `adapter_model.safetensors` under PEFT's names
 /// (`base_model.model.<HF module>.lora_A.weight` `[r, in]`, `.lora_B.weight`
 /// `[out, r]`) and an `adapter_config.json` carrying the rank, `lora_alpha`
@@ -758,7 +758,7 @@ mod tests {
         }
         let dir = scratch("peft");
         let adapter = dir.join("adapter.safetensors");
-        crate::lora::save_adapter(adapter.to_str().unwrap(), &model, "acme/tiny-lora", "acme/tiny", None).unwrap();
+        model::adapter::file::save_model_adapter(adapter.to_str().unwrap(), &model, "acme/tiny-lora", "acme/tiny", None, None).unwrap();
         let out = dir.join("peft");
         let run = |inv: &Invocation, progress: &mut dyn FnMut(Progress)| {
             inv.cancel.check()?;

@@ -18,11 +18,10 @@ use std::collections::HashMap;
 
 use brain_testutil::pinned::{assert_pinned, Pins};
 use checkpoint::st::{Adapter, ModelCard};
-use model::adapter::device::param_name;
-use model::adapter::file::AdapterFile;
-use model::adapter::kind::{lokr_factors, DORA_A, DORA_B, DORA_M, IA3_D, LOKR_W1, LOKR_W2, LORA_A, LORA_B};
 use model::adapter::delta::low_rank;
-use model::adapter::file::{fold_adapter_into, read_adapter};
+use model::adapter::device::param_name;
+use model::adapter::file::{fold_adapter_into, read_adapter, AdapterFile};
+use model::adapter::kind::{lokr_factors, DORA_A, DORA_B, DORA_M, IA3_D, LOKR_W1, LOKR_W2, LORA_A, LORA_B};
 use model::lora::{read_external_adapter, ExternalDelta, ExternalPair, Factor, Lokr, Pair};
 
 /// `n` values in `[-1, 1)` from a fixed LCG, the same on every host.
@@ -205,6 +204,44 @@ fn a_third_party_adapter_file_reads_and_folds_as_pinned() {
         got.push((format!("{}:{}:{}", p.family(), p.base_key, p.alpha_mult), w));
     }
     assert_pinned("third-party adapter file", &got, &EXTERNAL_FILE, 1e-6);
+}
+
+/// `fold_adapter_into` adds exactly `(alpha / rank) B A` to the targeted weight and leaves every other tensor of
+/// the base bit-identical; a target the base lacks is refused by name with the base untouched (the wrong base
+/// checkpoint would otherwise serve a model that looks adapted but is not).
+#[brain_testutil::test]
+fn a_device_fold_adds_exactly_scale_b_a_and_refuses_a_missing_target() {
+    let dir = brain_testutil::Scratch::dir("brain-adapter-fold-spec");
+    let (out, inn, r) = (4usize, 3usize, 2usize);
+    let a = vec![1.0, 2.0, -1.0, 0.5, -0.5, 2.0];
+    let b = vec![1.0, 0.0, 0.0, 1.0, 2.0, -1.0, -3.0, 0.5];
+    let (alpha, scale) = (4.0f32, 2.0f32);
+    let leaf = "blocks.0.mlp.gate.weight";
+    let mut card = ModelCard::new("test-adapter", "fixture");
+    card.adapter = Some(Adapter { kind: "lora".into(), rank: Some(r as u32), base: None, alpha: Some(alpha), targets: Some(vec!["gate".into()]), dataset_id: None, per_target: None, modules_to_save: None });
+    let path = format!("{}/adapter.safetensors", dir.path().display());
+    let tensors = vec![(param_name(leaf, LORA_A), vec![(r * inn) as u64], a.clone()), (param_name(leaf, LORA_B), vec![(out * r) as u64], b.clone())];
+    checkpoint::st::save_safetensors(&path, &tensors, &serde_json::json!({}), Some(&card)).expect("write the adapter");
+
+    let target: Vec<f32> = (0..out * inn).map(|i| i as f32 * 0.1).collect();
+    let other = vec![1.0, 2.0, 3.0, 4.0];
+    let mut base: HashMap<String, Vec<f32>> = [(leaf.to_string(), target.clone()), ("blocks.0.other.weight".to_string(), other.clone())].into_iter().collect();
+    assert_eq!(fold_adapter_into(&mut base, &path).expect("fold"), (r as u32, alpha));
+    let mut want = target;
+    for o in 0..out {
+        for i in 0..inn {
+            want[o * inn + i] += scale * (0..r).map(|k| b[o * r + k] * a[k * inn + i]).sum::<f32>();
+        }
+    }
+    for (g, e) in base[leaf].iter().zip(&want) {
+        assert!((g - e).abs() < 1e-6, "folded {:?}, want {want:?}", base[leaf]);
+    }
+    assert_eq!(base["blocks.0.other.weight"], other, "a tensor the adapter does not target is untouched");
+
+    let mut short: HashMap<String, Vec<f32>> = [("blocks.0.other.weight".to_string(), other)].into_iter().collect();
+    let err = fold_adapter_into(&mut short, &path).expect_err("a target the base lacks is refused").to_string();
+    assert!(err.contains("base has no weight named"), "{err}");
+    assert_eq!(short.len(), 1, "a refused fold leaves the base untouched");
 }
 
 const HOST_DELTAS: Pins = Pins {

@@ -46,7 +46,7 @@ pub struct AdapterSampler {
 
 impl AdapterSampler {
     /// Stream `base` onto the device at `dtype` with `adapter` (a file written
-    /// by [`crate::lora::save_adapter`]) overlaid, or with an inert zero-delta
+    /// by [`model::adapter::file::save_model_adapter`]) overlaid, or with an inert zero-delta
     /// overlay when `adapter` is `None`. `len` is the longest prompt plus
     /// generation [`Self::greedy`] will be asked for.
     pub fn open(base: &Path, adapter: Option<&Path>, dtype: Dtype, len: u32) -> Result<AdapterSampler, String> {

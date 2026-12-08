@@ -160,6 +160,15 @@ pub struct Qwen35Config {
     pub mtp: bool,
 }
 
+/// A saved adapter of this family carries the `"qwen35"` tag on its card ([`model::adapter::file::save_model_adapter`]).
+impl model::adapter::file::AdapterFamily for Qwen35Config {
+    const FAMILY: &'static str = "qwen35";
+
+    fn adapter(&self) -> Option<&LoraCfg> {
+        self.lora.as_ref()
+    }
+}
+
 impl Qwen35Config {
     /// A tiny hybrid config for tests / gradient checks / the goldens parity
     /// suite - **must match `tools/goldens/qwen35_dump_reference.py`'s

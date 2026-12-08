@@ -26,7 +26,6 @@ mod train_actions;
 mod eval_actions;
 mod convert_actions;
 pub mod finetune;
-pub mod lora;
 pub mod lora_params;
 mod lora_sites;
 pub mod shard;

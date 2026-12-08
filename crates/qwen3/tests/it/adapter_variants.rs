@@ -74,7 +74,7 @@ fn folds_and_overlays(lora: LoraCfg) {
 
     let path = std::env::temp_dir().join(format!("brain-qwen3-variants-{}-{}.safetensors", std::process::id(), tag));
     let path_str = path.to_str().unwrap();
-    qwen3::lora::save_adapter(path_str, &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(path_str, &trained, "test/adapter", "test/base", None, None).unwrap();
 
     // The file carries the trained scale, and the frozen factor is its init.
     let file = model::adapter::file::read_adapter(path_str).unwrap();
@@ -97,7 +97,7 @@ fn folds_and_overlays(lora: LoraCfg) {
     let shard = || qwen3::Shard::whole(tiny.n_layers as usize);
 
     let mut folded_tensors = base.clone();
-    qwen3::lora::fold_adapter_into(&mut folded_tensors, path_str).unwrap();
+    model::adapter::file::fold_adapter_into(&mut folded_tensors, path_str).unwrap();
     let folded = Qwen::new_shard(tiny.clone(), 1, 12, &folded_tensors, false, shard());
     let scale = want.iter().fold(1e-6f32, |m, v| m.max(v.abs()));
     let fused = max_diff(&folded.logits_all(&PROMPT), &want);
@@ -138,7 +138,7 @@ fn ia3_lokr_and_dora_fold_overlay_and_reload_to_the_trained_models_logits() {
 
         let path = std::env::temp_dir().join(format!("brain-qwen3-kind-{}-{}.safetensors", std::process::id(), kind.name()));
         let path_str = path.to_str().unwrap();
-        qwen3::lora::save_adapter(path_str, &trained, "test/adapter", "test/base", None).unwrap();
+        model::adapter::file::save_model_adapter(path_str, &trained, "test/adapter", "test/base", None, None).unwrap();
         let file = model::adapter::file::AdapterFile::read(path_str).unwrap();
         assert_eq!(file.kind, kind);
         assert!(!file.dims.is_empty(), "the file records the linears' dimensions");

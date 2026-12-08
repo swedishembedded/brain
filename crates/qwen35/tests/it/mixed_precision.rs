@@ -186,7 +186,7 @@ fn lora_over_the_mixed_base_trains_and_its_adapter_saves_and_reloads() {
     let live = m.logits_all(&TOKENS);
 
     let adapter = fx.dir.join("adapter.safetensors");
-    qwen35::lora::save_adapter(adapter.to_str().unwrap(), &m, "test/adapter", "test/base", None).expect("save the adapter");
+    model::adapter::file::save_model_adapter(adapter.to_str().unwrap(), &m, "test/adapter", "test/base", None, None).expect("save the adapter");
 
     // Reload: the saved adapter over the same packed base reproduces the trained model.
     let reloaded_overlay = fx.overlay(Some(&adapter));
@@ -198,7 +198,7 @@ fn lora_over_the_mixed_base_trains_and_its_adapter_saves_and_reloads() {
     // Folding the adapter into the decoded base gives the same function.
     let mut folded = fx.decoded(&overlay);
     folded.retain(|n, _| !n.contains(".lora_"));
-    qwen35::lora::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).expect("fold");
+    model::adapter::file::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).expect("fold");
     let plain = Qwen35::new_on(Gpu::new(pipelines()), fx.cfg.clone(), 1, T as u32, &folded);
     let folded_logits = plain.logits_all(&TOKENS);
     assert!(mean_abs(&live, &folded_logits) < 1e-3, "folded base differs from the live adapter forward: {}", mean_abs(&live, &folded_logits));

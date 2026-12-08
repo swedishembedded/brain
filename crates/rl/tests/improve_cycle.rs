@@ -220,7 +220,7 @@ fn improve_cycle_end_to_end_promotes_a_genuinely_better_candidate() {
     let base = checkpoint::load(base_path.to_str().unwrap());
     let mut folded = base.by_role("");
     let before = folded.clone();
-    qwen3::lora::fold_adapter_into(&mut folded, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
+    model::adapter::file::fold_adapter_into(&mut folded, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
     let any_changed = before.iter().any(|(name, v)| folded.get(name).map(|after| after != v).unwrap_or(false));
     assert!(any_changed, "the promoted adapter must actually change the folded base weights");
 }
@@ -285,7 +285,7 @@ fn improve_cycle_rejects_a_deliberately_worse_candidate_and_retains_the_incumben
     let incumbent_path = dir.join("incumbent.safetensors");
     let base = checkpoint::load(base_path.to_str().unwrap());
     let mut folded = base.by_role("");
-    qwen3::lora::fold_adapter_into(&mut folded, good.adapter_path.as_ref().unwrap().to_str().unwrap()).expect("fold_adapter_into");
+    model::adapter::file::fold_adapter_into(&mut folded, good.adapter_path.as_ref().unwrap().to_str().unwrap()).expect("fold_adapter_into");
     let cfg = QwenConfig { lora: Some(LoraCfg::attn(4, 8.0)), ..QwenConfig::tiny() };
     let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = cfg.param_list().into_iter().map(|(name, n)| (name.clone(), vec![n as u64], folded.get(&name).unwrap().clone())).collect();
     checkpoint::save(incumbent_path.to_str().unwrap(), cfg.to_json(), &tensors);

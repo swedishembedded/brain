@@ -28,7 +28,7 @@
 use gpu_core::Gpu;
 use model::paged::BlockTable;
 use model::serve::{AdapterAvailability, AdapterId, PagedDecoder, RejectReason, Request, SampleParams, Scheduler};
-use qwen3::lora::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use qwen3::serve::{AdapterBankConfig, AdapterError, Engine, LoraSite, UnloadStatus, VerifiedAdapter};
 use qwen3::{Dtype, Qwen, QwenConfig, Shard};
 use std::collections::HashMap;
@@ -588,7 +588,7 @@ fn an_adapter_carrying_full_tensors_is_refused_by_an_engine_that_applies_factors
     let setup = Setup::new(QwenConfig::tiny_i8(), false, false);
     let mut eng = setup.engine(Some(2));
     let mut adapter = adapter(&setup.cfg, 2, 11);
-    adapter.saved = vec![qwen3::lora::SavedTensor { base: "blocks.0.ln1.weight".into(), data: vec![1.0; setup.cfg.d_model as usize] }];
+    adapter.saved = vec![model::adapter::file::SavedTensor { base: "blocks.0.ln1.weight".into(), data: vec![1.0; setup.cfg.d_model as usize] }];
     let err = eng.load_adapter(VerifiedAdapter { label: "saved".into(), digest: "sha256:saved".into(), adapter: adapter.clone() }).expect_err("refused");
     assert!(err.to_string().contains("blocks.0.ln1.weight") && err.to_string().contains("modules_to_save"), "{err}");
     adapter.saved.clear();

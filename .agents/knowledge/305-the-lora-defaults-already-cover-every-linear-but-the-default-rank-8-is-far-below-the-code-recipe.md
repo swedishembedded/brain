@@ -12,8 +12,8 @@ the published code fine-tuning recipes? (Read-only research; no default was chan
 
 What the defaults are today:
 
-- **Targets.** `crates/qwen3/src/lora.rs` carries `targets: vec![]` only in `fold_adapter_into`'s
-  return value (the fold needs rank and alpha, not the site list); it is not the training default.
+- **Targets.** `model::adapter::file::fold_adapter_into` returns only rank and alpha, no `targets` (the fold
+  needs rank and alpha, not the site list); it is not the training default.
   - The training default is `qwen3::finetune::default_lora_targets()` = `LORA_TARGETS` = all seven
     projections `wq wk wv wo gate up down` (`finetune.rs`), used by the CLI (`qwen_cli.rs`), the
     caps layer and the benches.

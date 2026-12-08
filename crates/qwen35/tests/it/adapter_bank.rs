@@ -258,7 +258,7 @@ fn a_banks_targets_group_per_model_and_attention_is_the_mixers() {
 }
 
 /// What the trainer writes is what the bank serves: an adapter saved with
-/// `qwen35::lora::save_adapter_with_lineage` is read back through the generic
+/// `model::adapter::file::save_model_adapter` is read back through the generic
 /// reader (which refuses a card whose targets differ from its tensors), its
 /// card's targets resolve against the model's sites, and the engine answers
 /// under it as the training forward does.
@@ -273,7 +273,7 @@ fn an_adapter_the_trainer_wrote_is_served() {
     let dir = std::env::temp_dir().join(format!("brain-qwen35-adapter-bank-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("adapter.safetensors");
-    qwen35::lora::save_adapter_with_lineage(path.to_str().unwrap(), &trained, "local/tiny:lab:chat:v1", "local/tiny", None, None).unwrap();
+    model::adapter::file::save_model_adapter(path.to_str().unwrap(), &trained, "local/tiny:lab:chat:v1", "local/tiny", None, None).unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
     let (adapter, card) = model::adapter::file::parse_adapter(&bytes, "adapter.safetensors").unwrap();

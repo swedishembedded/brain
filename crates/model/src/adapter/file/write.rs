@@ -12,8 +12,31 @@ use checkpoint::st::{Adapter, ModelCard};
 
 use super::LEAVES_KEY;
 use crate::adapter::kind::{LORA_A, LORA_B};
+use crate::adapter::device::LoraCfg;
 use crate::adapter::SAVED_SUFFIX;
 use crate::Model;
+
+/// A model family whose configuration carries the device adapter it was built with, and the family tag its saved
+/// adapters' cards record. Implementing it is all a family does to save adapters ([`save_model_adapter`]).
+pub trait AdapterFamily {
+    /// The `ModelCard` architecture tag of a saved adapter (`"qwen"`, `"qwen35"`, `"qwen35moe"`, `"deepseekv2"`).
+    const FAMILY: &'static str;
+
+    /// The adapter the model was built with; `None` for a model without one.
+    fn adapter(&self) -> Option<&LoraCfg>;
+}
+
+/// Write only `model`'s adapter tensors (never the frozen base) to `path` ([`save_lora_with_lineage`]), with a card
+/// naming the family ([`AdapterFamily::FAMILY`]), `base_id`, the dataset and, when given, the training run. A model
+/// built without an adapter is refused.
+pub fn save_model_adapter<M: Model>(path: &str, model: &M, card_id: &str, base_id: &str, dataset_id: Option<&str>, training: Option<checkpoint::st::TrainingProvenance>) -> std::io::Result<()>
+where
+    M::Config: AdapterFamily,
+{
+    let family = <M::Config as AdapterFamily>::FAMILY;
+    let lora = model.config().adapter().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("save_adapter: the {family} model was not built with an adapter")))?;
+    save_lora_with_lineage(path, model, lora, card_id, base_id, family, dataset_id, training)
+}
 
 /// Write only `model`'s adapter tensors - never the frozen base - to
 /// `path`, carrying a `ModelCard` with `variant_of: base_id` and an

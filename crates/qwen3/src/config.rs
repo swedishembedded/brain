@@ -48,6 +48,15 @@ pub struct QwenConfig {
     pub lora: Option<LoraCfg>,
 }
 
+/// A saved adapter of this family carries the `"qwen"` tag on its card ([`model::adapter::file::save_model_adapter`]).
+impl model::adapter::file::AdapterFamily for QwenConfig {
+    const FAMILY: &'static str = "qwen";
+
+    fn adapter(&self) -> Option<&LoraCfg> {
+        self.lora.as_ref()
+    }
+}
+
 impl QwenConfig {
     /// A tiny config for tests / gradient checks. Exercises GQA (4 q / 2 kv
     /// heads, group 2), a decoupled `head_dim` (8, vs d_model/n_heads = 4),

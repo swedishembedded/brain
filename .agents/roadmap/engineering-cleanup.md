@@ -57,6 +57,11 @@ Adam step, the fold, and the pair-file save/load (family tag, training flags,
 step counter); a model keeps only its site list and field accessors.
 `tests/it` of each pins the draw, two training steps, the folded weights and
 the saved file's bytes, bit for bit before and after.
+A device family saves its adapters by declaring `AdapterFamily` on its
+config (the card's family tag and the adapter it was built with);
+`save_model_adapter`, `fold_adapter_into` and `read_adapter` in
+`model::adapter::file` serve qwen3, qwen35, qwen35moe and deepseek2, whose
+per-crate `lora.rs` wrappers are gone.
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
@@ -106,8 +111,6 @@ each component from the store.
   both crates. Safety net: the mixer and family pins and both crates' parity
   suites.
 - **EC-8 The rest of the adapter duplication.** In order of evidence:
-  the four device `lora.rs`
-  shims (qwen3, qwen35, qwen35moe, deepseek2) differ only in the family tag;
   `lora::LoraCfg` and `adapter::device::LoraCfg` share a name for two
   configurations. Safety net: `adapter_pins.rs` and each family's adapter
   round-trip tests.

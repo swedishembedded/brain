@@ -331,7 +331,7 @@ fn streamed_train_opts(run: &StreamedRun, batch: u32, block: u32, mtp: bool) -> 
 /// LoRA fine-tune on a frozen base that is STREAMED from `base` (a
 /// HuggingFace checkpoint directory, FP8 release included, or a brain-native
 /// file) and held on the device at `run.base`, so the base never exists on the
-/// host as a whole. `out` is an ADAPTER file (`crate::lora::save_adapter`),
+/// host as a whole. `out` is an ADAPTER file (`model::adapter::file::save_model_adapter`),
 /// never a copy of the base; with `resume` and an existing `out` the run
 /// continues that adapter's factors instead of starting from zero delta.
 /// `run.recompute` rebuilds each layer's activations in the backward instead
@@ -376,7 +376,7 @@ impl StreamedFinetune<'_> {
         let resume_from = self.resume.then(|| Path::new(self.out)).filter(|p| p.exists());
         let (report, m) = finetune_lora_tuned(self.base, self.dir, self.opts, *rank, *alpha, *tuning, resume_from, self.run, step_progress_control(on_step))?;
         let provenance = checkpoint::st::TrainingProvenance::on_base("sft_lora", self.opts.seed, gpu_core::backend_name(), brain_modelstore::fetch::base_digest_sidecar(self.base)?);
-        crate::lora::save_adapter_with_lineage(self.out, &m, self.card_id, self.base_id, None, Some(provenance))?;
+        model::adapter::file::save_model_adapter(self.out, &m, self.card_id, self.base_id, None, Some(provenance))?;
         Ok(report)
     }
 }
@@ -389,7 +389,7 @@ fn unsupported(why: String) -> std::io::Error {
 /// [`finetune_streamed`]), under the caller's `control` (per-step callback and
 /// cancellation, exact-resume state, evaluation snapshots), returning the
 /// trained model rather than writing an adapter: the caller saves what it
-/// wants of it with [`crate::lora::save_adapter_with_lineage`]. `resume_from`
+/// wants of it with [`model::adapter::file::save_model_adapter`]. `resume_from`
 /// continues an adapter file's factors (same rank and alpha).
 #[allow(clippy::too_many_arguments)]
 pub fn finetune_lora_controlled(
@@ -519,7 +519,7 @@ impl model::finetune::ChatTrainer for Qwen35Trainer {
 
     fn save_adapter(trained: &Qwen35, path: &Path, lineage: &model::finetune::AdapterLineage<'_>) -> std::io::Result<()> {
         let path = path.to_str().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "adapter path is not UTF-8"))?;
-        crate::lora::save_adapter_with_lineage(path, trained, lineage.card_id, lineage.base_id, lineage.dataset_id, lineage.provenance.clone())
+        model::adapter::file::save_model_adapter(path, trained, lineage.card_id, lineage.base_id, lineage.dataset_id, lineage.provenance.clone())
     }
 
     /// The checkpoint directory holds the brain-format weights as

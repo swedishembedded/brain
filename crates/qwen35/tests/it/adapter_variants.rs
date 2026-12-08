@@ -97,7 +97,7 @@ fn an_rslora_adapter_saved_reloaded_and_served_as_an_overlay_matches_the_trainin
 
     // Save and reload: the file's alpha / rank is the trained scale.
     let path = std::env::temp_dir().join(format!("brain-qwen35-rslora-{}.safetensors", std::process::id()));
-    qwen35::lora::save_adapter(path.to_str().unwrap(), &trained, "test/rs", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(path.to_str().unwrap(), &trained, "test/rs", "test/base", None, None).unwrap();
     let reloaded = read_adapter(path.to_str().unwrap()).unwrap();
     std::fs::remove_file(&path).ok();
     let scale = cfg.lora.as_ref().unwrap().scale();
@@ -132,7 +132,7 @@ fn ia3_lokr_and_dora_fold_and_reload_on_the_hybrid_model() {
 
         let path = std::env::temp_dir().join(format!("brain-qwen35-kind-{}-{}.safetensors", std::process::id(), kind.name()));
         let path_str = path.to_str().unwrap();
-        qwen35::lora::save_adapter(path_str, &trained, "test/kind", "test/base", None).unwrap();
+        model::adapter::file::save_model_adapter(path_str, &trained, "test/kind", "test/base", None, None).unwrap();
         let file = model::adapter::file::AdapterFile::read(path_str).unwrap();
         assert_eq!(file.kind, kind);
         std::fs::remove_file(&path).ok();

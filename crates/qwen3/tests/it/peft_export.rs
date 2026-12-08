@@ -27,7 +27,7 @@ fn a_peft_export_folds_as_the_adapter_brain_trained() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let adapter = dir.join("adapter.safetensors");
-    qwen3::lora::save_adapter(adapter.to_str().unwrap(), &model, "acme/tiny-lora", "acme/tiny", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter.to_str().unwrap(), &model, "acme/tiny-lora", "acme/tiny", None, None).unwrap();
 
     let out = dir.join("peft");
     qwen3::export::export_peft(adapter.to_str().unwrap(), &out, None, &mut || true).unwrap();
@@ -45,7 +45,7 @@ fn a_peft_export_folds_as_the_adapter_brain_trained() {
     // brain's fold, over brain's names...
     let base: std::collections::HashMap<String, Vec<f32>> = cfg.param_list().into_iter().filter(|(n, _)| !n.contains(".lora_")).map(|(n, _)| (n.clone(), init[&n].clone())).collect();
     let mut brain_folded = base.clone();
-    qwen3::lora::fold_adapter_into(&mut brain_folded, adapter.to_str().unwrap()).unwrap();
+    model::adapter::file::fold_adapter_into(&mut brain_folded, adapter.to_str().unwrap()).unwrap();
     // ...and the PEFT file's, over the HF names it targets.
     let names = qwen3::hf::HfNames::CAUSAL_LM;
     let saved = checkpoint::weightio::WeightReader::open(out.join("adapter_model.safetensors").to_str().unwrap()).unwrap();

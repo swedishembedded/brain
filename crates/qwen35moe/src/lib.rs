@@ -15,7 +15,6 @@ pub mod gguf_load;
 pub mod hf_source;
 pub mod import;
 pub mod init;
-pub mod lora;
 mod lora_sites;
 pub mod model;
 pub mod nvfp4;

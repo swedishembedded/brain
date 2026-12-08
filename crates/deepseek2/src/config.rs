@@ -84,6 +84,15 @@ pub struct DeepseekV2Config {
     pub lora: Option<LoraCfg>,
 }
 
+/// A saved adapter of this family carries the `"deepseekv2"` tag on its card ([`model::adapter::file::save_model_adapter`]).
+impl model::adapter::file::AdapterFamily for DeepseekV2Config {
+    const FAMILY: &'static str = "deepseekv2";
+
+    fn adapter(&self) -> Option<&LoraCfg> {
+        self.lora.as_ref()
+    }
+}
+
 impl DeepseekV2Config {
     /// Wrap a loader-derived shape with this architecture's real router policy
     /// (no renormalisation, scale 1.0) and a caller-chosen sequence length.
@@ -476,5 +485,32 @@ mod tests {
         assert_eq!((c.n_dense_layers(), c.ffn_hidden(), c.vocab()), (1, 6848, 129280));
         assert_eq!(c.head_weight(), "lm_head.weight");
         assert!(!c.norm_topk_prob && c.routed_scaling == 1.0, "llama.cpp's compiled-in defaults for this arch");
+    }
+
+    /// A trained adapter saves under this family's tag and folds back onto the base: implementing
+    /// `AdapterFamily` is all this family does for its adapter files.
+    #[test]
+    fn a_saved_adapter_carries_the_family_tag_and_folds_back() {
+        if brain_testutil::gpu_tests_skipped() {
+            return;
+        }
+        use model::adapter::device::is_adapter_param;
+        let mut cfg = DeepseekV2Config::tiny();
+        cfg.lora = Some(crate::config::lora_cfg(2, 4.0));
+        let init = crate::init::init_weights(&cfg, 3);
+        let base: std::collections::HashMap<String, Vec<f32>> = init.iter().filter(|(n, _)| !is_adapter_param(n)).map(|(n, v)| (n.clone(), v.clone())).collect();
+        let t = cfg.block_size;
+        let model = crate::model::DeepseekV2::new_on(gpu_core::testgpu::dev(crate::model::PIPELINES), cfg, 1, t, &init, true);
+        // B off its zero init, so the fold has something to add.
+        for name in model.param_names().into_iter().filter(|n| n.ends_with(model::adapter::kind::LORA_B)) {
+            let n = model.read_weight(&name).len();
+            model.write_weight(&name, &vec![0.05f32; n]);
+        }
+        let file = brain_testutil::Scratch::file("deepseekv2-adapter", "safetensors");
+        model::adapter::file::save_model_adapter(file.as_str(), &model, "test-adapter", "test-base", None, None).expect("save");
+        assert_eq!(model::adapter::file::AdapterFile::read(file.as_str()).expect("read").card.family, "deepseekv2");
+        let mut folded = base.clone();
+        model::adapter::file::fold_adapter_into(&mut folded, file.as_str()).expect("fold");
+        assert!(base.iter().any(|(n, v)| folded[n] != *v), "the fold left every base weight unchanged");
     }
 }

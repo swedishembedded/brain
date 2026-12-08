@@ -230,7 +230,7 @@ fn lora_over_the_mixed_base_trains_and_its_adapter_saves_and_reloads() {
     let live = m.logits_all(&tokens);
 
     let adapter = fx.dir.join("adapter.safetensors");
-    qwen3::lora::save_adapter(adapter.to_str().unwrap(), &m, "test/adapter", "test/base", None).expect("save the adapter");
+    model::adapter::file::save_model_adapter(adapter.to_str().unwrap(), &m, "test/adapter", "test/base", None, None).expect("save the adapter");
     let st = checkpoint::st::load_safetensors(adapter.to_str().unwrap()).unwrap();
     assert!(st.tensors.keys().all(|k| k.ends_with(".lora_a") || k.ends_with(".lora_b")), "the adapter file holds only adapter tensors");
 
@@ -248,7 +248,7 @@ fn lora_over_the_mixed_base_trains_and_its_adapter_saves_and_reloads() {
     // Folding it into the decoded base gives the same function, and the untouched base does not.
     let mut folded = fx.decoded(&src);
     folded.retain(|n, _| !n.contains(".lora_"));
-    qwen3::lora::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).expect("fold");
+    model::adapter::file::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).expect("fold");
     let plain_cfg = QwenConfig { lora: None, ..fx.cfg.clone() };
     let plain = Qwen::new(plain_cfg, 1, BLOCK, &folded).logits_all(&tokens);
     assert!(mean_abs(&live, &plain) < 1e-3, "folded base differs from the live adapter forward: {}", mean_abs(&live, &plain));

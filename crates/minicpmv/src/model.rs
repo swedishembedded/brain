@@ -146,7 +146,7 @@ impl MiniCpmV {
         let engine = match tune.map(|t| (t.join(crate::train::TUNE_DECODER_ADAPTER), t.join(crate::train::TUNE_DECODER_FULL))) {
             Some((adapter, _)) if adapter.is_file() => {
                 let mut map = decoder_map(&src);
-                qwen35::lora::fold_adapter_into(&mut map, adapter.to_str().ok_or("non-UTF-8 adapter path")?).map_err(|e| format!("{}: {e}", adapter.display()))?;
+                model::adapter::file::fold_adapter_into(&mut map, adapter.to_str().ok_or("non-UTF-8 adapter path")?).map_err(|e| format!("{}: {e}", adapter.display()))?;
                 Engine::from_source_on(gpu, text, &map, max_seq_len, max_concurrent, kv)
             }
             Some((_, full)) if full.is_file() => {

@@ -96,7 +96,7 @@ fn an_adapter_trained_on_a_bf16_base_survives_save_and_reload() {
     }
     let trained = m.logits_all(&TOKENS);
     let path = std::env::temp_dir().join(format!("brain-qwen35-bf16-adapter-{}.safetensors", std::process::id()));
-    qwen35::lora::save_adapter(path.to_str().unwrap(), &m, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(path.to_str().unwrap(), &m, "test/adapter", "test/base", None, None).unwrap();
     let adapter = checkpoint::load(path.to_str().unwrap()).by_role("");
     std::fs::remove_file(&path).unwrap();
     assert!(adapter.keys().all(|k| k.contains(".lora_")), "the adapter file carries only adapter tensors");

@@ -1166,7 +1166,7 @@ impl Qwen {
 
     /// [`Self::from_reader_decode`], but from an in-memory tensor map instead of
     /// a mmap'd checkpoint file -- e.g. base tensors with a LoRA adapter folded
-    /// in (`qwen3::lora::fold_adapter_into`). Pays the whole-model host copy
+    /// in (`model::adapter::file::fold_adapter_into`). Pays the whole-model host copy
     /// `from_reader_decode` avoids. To switch adapters on a resident base
     /// without rebuilding, use [`Self::attach_adapter`] instead.
     pub fn from_tensors_decode(cfg: QwenConfig, tensors: &HashMap<String, Vec<f32>>, ctx: u32) -> Qwen {
@@ -4689,7 +4689,7 @@ impl Qwen {
     }
 
     /// Attach the LoRA adapter at `path` (written by
-    /// [`crate::lora::save_adapter`]) to this model's resident base, applied
+    /// [`model::adapter::file::save_model_adapter`]) to this model's resident base, applied
     /// at runtime: the base weights are neither reloaded nor modified, so
     /// [`Self::detach_adapter`] returns the model to exactly what it was, and
     /// a different adapter can be attached in its place at the cost of
@@ -4766,8 +4766,8 @@ impl Qwen {
     }
 
     /// [`Self::attach_adapter`] from an adapter already in host memory
-    /// ([`crate::lora::read_adapter`], or pairs a caller assembled itself).
-    pub fn attach_adapter_pairs(&mut self, adapter: &crate::lora::DeviceAdapter) -> Result<(), String> {
+    /// ([`model::adapter::file::read_adapter`], or pairs a caller assembled itself).
+    pub fn attach_adapter_pairs(&mut self, adapter: &model::adapter::file::DeviceAdapter) -> Result<(), String> {
         let r = adapter.rank;
         if r == 0 {
             return Err("attach_adapter: adapter rank is 0".into());

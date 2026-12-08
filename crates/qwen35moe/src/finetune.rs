@@ -141,7 +141,7 @@ impl model::finetune::ChatTrainer for Qwen35MoeTrainer {
     /// The adapter file carries no training provenance: this architecture's
     /// writer has none.
     fn save_adapter(trained: &Qwen35, path: &Path, lineage: &AdapterLineage<'_>) -> std::io::Result<()> {
-        crate::lora::save_adapter(path_str(path)?, trained, lineage.card_id, lineage.base_id, lineage.dataset_id)
+        model::adapter::file::save_model_adapter(path_str(path)?, trained, lineage.card_id, lineage.base_id, lineage.dataset_id, None)
     }
 
     fn export_checkpoint(trained: &Path, tokenizer_dir: &Path, out: &Path, adapter: Option<&Path>, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {

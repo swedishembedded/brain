@@ -1333,7 +1333,7 @@ fn l2_normalize(v: &mut [f32]) {
 /// `train_probe_split`) return a named `Result::Err` rather than panicking,
 /// so this action reports those with a plain `.map_err` instead of going
 /// through here. What remains is a check that still panics by design -
-/// `crate::lora::fold_adapter_into`'s tensor-shape validation, for instance:
+/// `model::adapter::file::fold_adapter_into`'s tensor-shape validation, for instance:
 /// every one of them is a defect in whatever produced the input, and
 /// continuing produces a flattering number. But it runs here against input
 /// that arrived over D-Bus or HTTP from a caller across a process boundary,
@@ -1810,8 +1810,8 @@ mod tests {
 
         let base_w = checkpoint::load(base.to_str().unwrap()).by_role("");
         let mut folded = base_w.clone();
-        let lora = crate::lora::fold_adapter_into(&mut folded, adapter_path.to_str().unwrap()).unwrap();
-        assert_eq!(lora.rank, 4);
+        let (rank, _alpha) = model::adapter::file::fold_adapter_into(&mut folded, adapter_path.to_str().unwrap()).unwrap();
+        assert_eq!(rank, 4);
         let wq = "blocks.0.attn.wq.weight";
         assert_ne!(folded[wq], base_w[wq], "a trained adapter must move a targeted projection");
         assert_eq!(folded["tok.weight"], base_w["tok.weight"], "the embedding is not a LoRA target and must be untouched");
@@ -1944,7 +1944,7 @@ mod tests {
         let inc_anchor = decode_first_lines(&incumbent, &tok, &anchor_q);
         drop(incumbent);
         let mut folded = checkpoint::load(base.to_str().unwrap()).by_role("");
-        crate::lora::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).unwrap();
+        model::adapter::file::fold_adapter_into(&mut folded, adapter.to_str().unwrap()).unwrap();
         let candidate = Qwen::new_shard(cfg.clone(), 1, GATE_CAP, &folded, false, crate::model::Shard::whole(cfg.n_layers as usize));
         let cand_probe = decode_first_lines(&candidate, &tok, &probe_q);
         let cand_anchor = decode_first_lines(&candidate, &tok, &anchor_q);

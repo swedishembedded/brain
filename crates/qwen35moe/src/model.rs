@@ -4079,7 +4079,7 @@ impl Qwen35 {
     /// only the trainable `.lora_a`/`.lora_b` adapter tensors (`self.ps
     /// .trainable`) -- the frozen base has no gradient buffer (see
     /// [`Self::trainable`]), so listing it here would make any `read_grad`
-    /// caller (gradcheck's `directional_check`, `crate::lora::save_adapter`)
+    /// caller (gradcheck's `directional_check`, `model::adapter::file::save_model_adapter`)
     /// panic. Mirrors `qwen3::model.rs`'s own `param_names` filter.
     pub fn param_names(&self) -> Vec<String> {
         if self.is_train && self.cfg.lora.is_some() {

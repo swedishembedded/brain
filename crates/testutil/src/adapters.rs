@@ -19,7 +19,7 @@ pub fn write_base(path: &Path, fill: f32) {
     checkpoint::st::save_safetensors(path.to_str().unwrap(), &[("embed.weight".to_string(), vec![4], vec![fill; 4])], &serde_json::json!({}), None).unwrap();
 }
 
-/// A Qwen3 LoRA adapter file as `qwen3::lora::save_adapter_with_lineage`
+/// A Qwen3 LoRA adapter file as `model::adapter::file::save_model_adapter`
 /// writes it: a card naming `base_id` and, when given, the base digest
 /// it was trained against.
 pub fn write_adapter(path: &Path, id: &str, base_id: &str, base_digest: Option<String>, fill: f32) {

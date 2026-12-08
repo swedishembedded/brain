@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(loaded.release.digest, before, "the release still names what was read");
         assert!(loaded.adapter.sites[0].a.iter().all(|&v| v == 0.5), "and the factors are the ones that digest names");
         // Parsing the bytes and reading the path agree.
-        let same = qwen3::lora::read_adapter(adapter.to_str().unwrap()).unwrap();
+        let same = model::adapter::file::read_adapter(adapter.to_str().unwrap()).unwrap();
         assert!(same.sites[0].a.iter().all(|&v| v == 9.0));
     }
 

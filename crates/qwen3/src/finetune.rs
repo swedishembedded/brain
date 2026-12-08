@@ -349,7 +349,7 @@ pub enum Trained {
 
 impl Trained {
     /// Write the trained adapter (never the frozen base) to `path`, as
-    /// [`crate::lora::save_adapter_with_lineage`].
+    /// [`model::adapter::file::save_model_adapter`].
     pub fn save_adapter_with_lineage(
         &self,
         path: &str,
@@ -359,8 +359,8 @@ impl Trained {
         training: Option<checkpoint::st::TrainingProvenance>,
     ) -> std::io::Result<()> {
         match self {
-            Trained::Single(m) => crate::lora::save_adapter_with_lineage(path, &**m, card_id, base_id, dataset_id, training),
-            Trained::Pipeline(m) => crate::lora::save_adapter_with_lineage(path, &**m, card_id, base_id, dataset_id, training),
+            Trained::Single(m) => model::adapter::file::save_model_adapter(path, &**m, card_id, base_id, dataset_id, training),
+            Trained::Pipeline(m) => model::adapter::file::save_model_adapter(path, &**m, card_id, base_id, dataset_id, training),
         }
     }
 
@@ -635,7 +635,7 @@ pub enum LoraStart<'a> {
     Fresh,
     /// Zero-delta adapters over these projections only.
     FreshOn(&'a [&'a str]),
-    /// The adapter file at this path (`crate::lora::save_adapter`'s output),
+    /// The adapter file at this path (`model::adapter::file::save_model_adapter`'s output),
     /// unfolded, so training continues ITS low-rank factors - the model
     /// starts as base plus that adapter.
     Continue(&'a str),

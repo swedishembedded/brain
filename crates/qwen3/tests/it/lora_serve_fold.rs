@@ -3,7 +3,7 @@
 
 //! The path `crates/catalog/src/resident_llm.rs`'s `QwenResident::activate` takes
 //! to serve a named LoRA adapter: fold the adapter into the base tensors
-//! (`qwen3::lora::fold_adapter_into`, already proven exact against the live
+//! (`model::adapter::file::fold_adapter_into`, already proven exact against the live
 //! unfolded forward by `crates/qwen3/tests/it/lora_adapter_file.rs`), then build
 //! a DECODE-ONLY KV-cache model from the folded tensors via
 //! `Qwen::from_tensors_decode` -- the API this test exercises, which exists
@@ -55,14 +55,14 @@ fn decode_only_model_from_folded_tensors_matches_the_live_trained_forward() {
     }
 
     let adapter_path = tmp("adapter").join("adapter.safetensors");
-    qwen3::lora::save_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None, None).unwrap();
 
     // The base tensors an inference load would see: every non-adapter param
     // (exactly what `checkpoint::load(weights).by_role("")` returns in
     // `QwenResident::activate`).
     let mut base_tensors: HashMap<String, Vec<f32>> =
         trained.ps.params.iter().filter(|(name, _)| !(name.ends_with(".lora_a") || name.ends_with(".lora_b"))).map(|(name, _)| (name.clone(), trained.read_weight(name))).collect();
-    qwen3::lora::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
+    model::adapter::file::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
 
     let prompt = &x[..6];
     let live_greedy = qwen3::sample::generate(&trained, prompt, 6, 0.0, 0, 1.0, &[], &mut Rng::random());

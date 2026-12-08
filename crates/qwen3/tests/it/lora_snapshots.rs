@@ -98,13 +98,13 @@ fn every_evaluation_of_a_lora_run_leaves_a_loadable_adapter() {
     for step in [4, 8, 12] {
         let path = snapshots.join(format!("step-{step}.safetensors"));
         assert!(path.is_file(), "an adapter after step {step}");
-        let adapter = qwen3::lora::read_adapter(path.to_str().unwrap()).unwrap();
+        let adapter = model::adapter::file::read_adapter(path.to_str().unwrap()).unwrap();
         assert_eq!((adapter.rank, adapter.alpha), (3, 6.0));
         assert!(!adapter.sites.is_empty());
     }
     // The run's own end is the last snapshot: what was written is what the
     // model holds.
-    let last = qwen3::lora::read_adapter(snapshots.join("step-12.safetensors").to_str().unwrap()).unwrap();
+    let last = model::adapter::file::read_adapter(snapshots.join("step-12.safetensors").to_str().unwrap()).unwrap();
     let held = trained.param_names().into_iter().find(|n| n.ends_with(".lora_b")).unwrap();
     let site = last
         .sites
@@ -112,6 +112,6 @@ fn every_evaluation_of_a_lora_run_leaves_a_loadable_adapter() {
         .find(|s| held.starts_with(&s.base.trim_end_matches(".weight").to_string()))
         .unwrap();
     assert_eq!(site.b, trained.read_weight(&held));
-    let first = qwen3::lora::read_adapter(snapshots.join("step-4.safetensors").to_str().unwrap()).unwrap();
+    let first = model::adapter::file::read_adapter(snapshots.join("step-4.safetensors").to_str().unwrap()).unwrap();
     assert_ne!(first.sites[0].b, last.sites[0].b, "the adapter moved between evaluations");
 }

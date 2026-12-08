@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! `qwen3::lora::save_adapter` must write ONLY the `.lora_a`/`.lora_b` tensors
+//! `model::adapter::file::save_model_adapter` must write ONLY the `.lora_a`/`.lora_b` tensors
 //! (not the frozen base -- that's the whole point of an adapter file being
 //! small), with a `ModelCard` a consumer can use to find rank/alpha/targets
 //! and reload it. `fold_adapter_into` must reproduce the LIVE (unfolded)
@@ -54,12 +54,13 @@ fn adapter_file_contains_only_lora_tensors_and_is_far_smaller_than_a_full_checkp
     let dir = tmp("adapter_only"); // one tmp() call -- it wipes its directory on every call
 
     let adapter_path = dir.join("adapter.safetensors");
-    qwen3::lora::save_adapter(
+    model::adapter::file::save_model_adapter(
         adapter_path.to_str().unwrap(),
         &trained,
         "Qwen/Qwen3-0.6B:swedishembedded-com:generic-sft:latest",
         "Qwen/Qwen3-0.6B",
         Some("sha256:test"),
+        None,
     )
     .expect("save_adapter");
 
@@ -99,7 +100,7 @@ fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
     let live_logits = trained.logits_all(&x);
 
     let adapter_path = tmp("fold").join("adapter.safetensors");
-    qwen3::lora::save_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None).unwrap();
+    model::adapter::file::save_model_adapter(adapter_path.to_str().unwrap(), &trained, "test/adapter", "test/base", None, None).unwrap();
 
     // The base tensors an inference load would see: every non-adapter param.
     let mut base_tensors: HashMap<String, Vec<f32>> = trained
@@ -110,7 +111,7 @@ fn folding_the_adapter_into_the_base_reproduces_the_live_lora_forward() {
         .map(|(name, _)| (name.clone(), trained.read_weight(name)))
         .collect();
 
-    qwen3::lora::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
+    model::adapter::file::fold_adapter_into(&mut base_tensors, adapter_path.to_str().unwrap()).expect("fold_adapter_into");
 
     let base_cfg = QwenConfig::tiny(); // no lora: None -- a plain, folded inference model
     let folded = Qwen::new(base_cfg, 1, 12, &base_tensors);
@@ -154,7 +155,7 @@ fn an_adapter_survives_a_full_checkpoint_round_trip() {
     drop(reader);
 
     let adapter = dir.join("adapter.safetensors");
-    qwen3::lora::save_adapter(adapter.to_str().expect("utf-8 path"), &reloaded, "test/adapter", "test/base", None)
+    model::adapter::file::save_model_adapter(adapter.to_str().expect("utf-8 path"), &reloaded, "test/adapter", "test/base", None, None)
         .expect("a reloaded LoRA checkpoint must still yield its adapter");
 
     let st = checkpoint::st::load_safetensors(adapter.to_str().expect("utf-8 path")).expect("read back");

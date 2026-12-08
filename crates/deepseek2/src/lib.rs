@@ -74,7 +74,6 @@ pub mod config;
 pub mod hf;
 pub mod import;
 pub mod init;
-pub mod lora;
 pub mod model;
 pub mod serve;
 pub mod shard;
