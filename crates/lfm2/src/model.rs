@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use audio::conv::{Conv1d, ConvKernels};
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block::{self, Bidir, BidirIds, CrossIds};
+use model::ops::{DenseRows, Ops, Weight};
 use model::saved::{Residuals, SavedPolicy};
 use model::streamed::StreamedStore;
 use model::segmented::SegmentedPass;
@@ -220,9 +221,23 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("gradnorm_part_bf16", kernels::GRADNORM_PART_BF16),
 ];
 
-fn linear_kernel(m: usize, n: usize) -> (usize, gpu_core::Dispatch) {
-    block::pick_gemm(m, n, MATMUL, MATMUL_REG3, false)
+/// Every kernel an `Lfm`'s device registers: [`PIPELINES`] (whose slots the `*` constants above index), the
+/// optimizer's moment kernels, then what [`Ops`] resolves by name. The linears run through [`Ops::linear`]; `matmul`
+/// and `matmul_reg3` keep their slots for the GEMM attention's own products (`block::GemmAttnIds`). A kernel is
+/// compiled on its first dispatch, so the façade kernels the encoder never runs cost nothing.
+pub fn device_kernels() -> &'static [(&'static str, &'static str)] {
+    static LIST: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut list = optim::with_moment_kernels(PIPELINES);
+        model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+        model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+        list
+    })
 }
+
+/// The dense fp32 rule every linear runs at: `block::pick_gemm`'s (the register tile once the output fills one, the
+/// naive `matmul` below it), which the encoder was measured on.
+const DENSE_ROWS: DenseRows = DenseRows::TileWhenFull;
 fn dx_kernel(m: u32, k: u32) -> (usize, gpu_core::Dispatch) {
     block::pick_gemm(m as usize, k as usize, MATMUL_DX, MATMUL_DX_REG, false)
 }
@@ -368,6 +383,8 @@ struct BwdBufs {
 
 pub struct Lfm {
     pub gpu: Gpu,
+    /// The shared façade every linear runs through.
+    ops: Ops,
     pub cfg: LfmConfig,
     pub ps: ParamStore,
     b: u32,
@@ -605,7 +622,7 @@ impl Lfm {
 
     fn new_impl_alloc_inner(cfg: LfmConfig, b: u32, t: u32, src: &dyn checkpoint::TensorSource, plan: Alloc) -> Result<Lfm, String> {
         let Alloc { chunked, train, tiny_probs, resident } = plan;
-        let gpu = Gpu::new(&optim::with_moment_kernels(PIPELINES));
+        let gpu = Gpu::new(device_kernels());
         let layer_of = |name: &str| model::streamed::blocks_layer(name);
         let roles = cfg
             .param_list()
@@ -777,6 +794,7 @@ impl Lfm {
         });
 
         Ok(Lfm {
+            ops: Ops::new(gpu.share()).map_err(|e| format!("the device lacks the shared kernel set (lfm2::model::device_kernels): {e}"))?,
             cfg,
             b,
             t,
@@ -947,17 +965,16 @@ impl Lfm {
         ConvKernels { fwd: CONV1D, dx: CONV1D_DX, dw: CONV1D_DW }
     }
 
-    /// A linear over a row range `[r0, r0+nout)` of a taller `[rows, k]` weight
-    /// (row-thirds of the conv mixer's fused `in_proj`).
-    fn sliced_linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, wname: &str, r0: u32, nout: u32, k: u32, out: &DeviceBuffer, m: u32) {
-        let (mk, mt) = linear_kernel(m as usize, nout as usize);
-        s.push(self.gpu.dispatch_sliced(
-            mk,
-            &[x, self.w(wname), out],
-            &[(0, 0), (r0 as u64 * k as u64, nout as u64 * k as u64), (0, 0)],
-            &[m, k, nout],
-            mt,
-        ));
+    /// `out[m, n] = x[m, k] @ W^T` for the `[n, k]` parameter `wname`, through the shared façade.
+    fn linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, wname: &str, out: &DeviceBuffer, (m, k, n): (u32, u32, u32)) {
+        self.ops.linear(s, &Weight::dense_f32(self.w(wname).clone(), n, k), &self.ops.act_f32(x, 0, m, k), out, 0, DENSE_ROWS);
+    }
+
+    /// Row-third `third` (B, C or X) of the conv mixer's fused `[3d, d]` `in_proj`, over `m` rows of `x`.
+    fn in_proj_third(&self, s: &mut Vec<Step>, x: &DeviceBuffer, wname: &str, third: u32, out: &DeviceBuffer, m: u32) {
+        let d = self.cfg.d_model;
+        let w = Weight::dense_f32(self.w(wname).clone(), 3 * d, d);
+        self.ops.linear_rows(s, w.rows(third * d, d), &self.ops.act_f32(x, 0, m, d), out, 0, DENSE_ROWS);
     }
 
     /// Forward RoPE over `buf` in place: the plain analytic-theta kernel
@@ -1003,12 +1020,9 @@ impl Lfm {
         let (eps, theta) = (c.norm_eps, c.rope_theta);
         let p = |name: &str| format!("blocks.{l}.{name}");
 
-        let (mk, mt) = linear_kernel(n as usize, hq as usize);
-        s.push(self.gpu.dispatch(mk, &[xn1, self.w(&p("attn.wq.weight")), &ab.q_pre], &[n, d, hq], mt));
-        let (mk, mt) = linear_kernel(n as usize, hkv as usize);
-        s.push(self.gpu.dispatch(mk, &[xn1, self.w(&p("attn.wk.weight")), &ab.k_pre], &[n, d, hkv], mt));
-        let (mk, mt) = linear_kernel(n as usize, hkv as usize);
-        s.push(self.gpu.dispatch(mk, &[xn1, self.w(&p("attn.wv.weight")), &ab.v], &[n, d, hkv], mt));
+        self.linear(s, xn1, &p("attn.wq.weight"), &ab.q_pre, (n, d, hq));
+        self.linear(s, xn1, &p("attn.wk.weight"), &ab.k_pre, (n, d, hkv));
+        self.linear(s, xn1, &p("attn.wv.weight"), &ab.v, (n, d, hkv));
         // Per-head QK-RMSNorm (head_dim rows), then RoPE in place.
         s.push(block::rmsnorm_fwd_at(&self.gpu, RMSNORM, &ab.q_pre, self.w(&p("attn.q_norm.weight")), &ab.q, hd, n * nh, eps));
         s.push(block::rmsnorm_fwd_at(&self.gpu, RMSNORM, &ab.k_pre, self.w(&p("attn.k_norm.weight")), &ab.k, hd, n * nkv, eps));
@@ -1030,9 +1044,9 @@ impl Lfm {
         let d = self.cfg.d_model;
         let p = |name: &str| format!("blocks.{l}.{name}");
         // in_proj row-thirds: B = rows 0..d, C = d..2d, X = 2d..3d.
-        self.sliced_linear(s, xn1, &p("conv.in_proj.weight"), 0, d, d, &cb.bg, n);
-        self.sliced_linear(s, xn1, &p("conv.in_proj.weight"), d, d, d, &cb.cg, n);
-        self.sliced_linear(s, xn1, &p("conv.in_proj.weight"), 2 * d, d, d, &cb.xg, n);
+        self.in_proj_third(s, xn1, &p("conv.in_proj.weight"), 0, &cb.bg, n);
+        self.in_proj_third(s, xn1, &p("conv.in_proj.weight"), 1, &cb.cg, n);
+        self.in_proj_third(s, xn1, &p("conv.in_proj.weight"), 2, &cb.xg, n);
         s.push(self.gpu.step(MUL, &[&cb.bg, &cb.xg, &cb.bx], &[n * d], n * d));
         // NLC -> NCL, depthwise symmetric conv, NCL -> NLC.
         s.push(self.gpu.step(NLC_NCL, &[&cb.bx, &cb.bx_ncl], &[n * d, d, self.t], n * d));
@@ -1047,13 +1061,10 @@ impl Lfm {
         let (d, ff, eps) = (self.cfg.d_model, self.cfg.d_ff, self.cfg.norm_eps);
         let p = |name: &str| format!("blocks.{l}.{name}");
         s.push(block::rmsnorm_fwd_at(&self.gpu, RMSNORM, &cb.xmid, self.w(&p("ln2.weight")), &cb.xn2, d, n, eps));
-        let (mk, mt) = linear_kernel(n as usize, ff as usize);
-        s.push(self.gpu.dispatch(mk, &[&cb.xn2, self.w(&p("mlp.gate.weight")), &cb.gate_pre], &[n, d, ff], mt));
-        let (mk, mt) = linear_kernel(n as usize, ff as usize);
-        s.push(self.gpu.dispatch(mk, &[&cb.xn2, self.w(&p("mlp.up.weight")), &cb.up], &[n, d, ff], mt));
+        self.linear(s, &cb.xn2, &p("mlp.gate.weight"), &cb.gate_pre, (n, d, ff));
+        self.linear(s, &cb.xn2, &p("mlp.up.weight"), &cb.up, (n, d, ff));
         s.push(self.gpu.step(SILU_MUL, &[&cb.gate_pre, &cb.up, &cb.h], &[n * ff], n * ff));
-        let (mk, mt) = linear_kernel(n as usize, d as usize);
-        s.push(self.gpu.dispatch(mk, &[&cb.h, self.w(&p("mlp.down.weight")), mlp_out], &[n, ff, d], mt));
+        self.linear(s, &cb.h, &p("mlp.down.weight"), mlp_out, (n, ff, d));
         s.push(self.gpu.step(ADD2, &[&cb.xmid, mlp_out, out], &[n * d], n * d));
     }
 
@@ -1143,8 +1154,7 @@ impl Lfm {
             Regime::Materialized { .. } => {
                 let head = c.head_weight();
                 if tiles.len() == 1 {
-                    let (mk, mt) = linear_kernel(n as usize, v as usize);
-                    s.push(self.gpu.dispatch(mk, &[&self.xn_final, self.w(head), &self.logits], &[n, d, v], mt));
+                    self.linear(&mut s, &self.xn_final, head, &self.logits, (n, d, v));
                 } else {
                     for &(v0, cnt) in &tiles {
                         s.push(self.gpu.step_sliced(
@@ -1264,14 +1274,12 @@ impl Lfm {
                         }
                     }
                 }
-                let (mk, mt) = linear_kernel(n as usize, d as usize);
-                s.push(self.gpu.dispatch(mk, &[&ab.ctx, self.w(&p("attn.wo.weight")), mixer_out], &[n, hq, d], mt));
+                self.linear(s, &ab.ctx, &p("attn.wo.weight"), mixer_out, (n, hq, d));
             }
             LayerType::Conv => {
                 let cb = conv.expect("conv bufs");
                 self.emit_conv_mixer(s, l, &common.xn1, cb, b_use);
-                let (mk, mt) = linear_kernel(n as usize, d as usize);
-                s.push(self.gpu.dispatch(mk, &[&cb.gated, self.w(&p("conv.out_proj.weight")), mixer_out], &[n, d, d], mt));
+                self.linear(s, &cb.gated, &p("conv.out_proj.weight"), mixer_out, (n, d, d));
             }
         }
         s.push(self.gpu.step(ADD2, &[self.res_of(l), mixer_out, &common.xmid], &[n * d], n * d));
@@ -1898,6 +1906,12 @@ impl model::OffDeviceState for Lfm {
 #[cfg(test)]
 mod tests {
     use super::{Lfm, LfmConfig, PIPELINES};
+
+    /// The device builds a `model::ops::Ops`, which needs the whole façade set.
+    #[test]
+    fn the_device_kernel_list_holds_the_facade_set() {
+        model::ops::assert_kernel_list_complete(super::device_kernels());
+    }
 
     /// Every kernel this model can dispatch has a cost formula - pins the
     /// FLOP/OPS accounting against silent drift when PIPELINES grows.
