@@ -21,9 +21,9 @@ fn gpt2_builds_its_layers_straight_into_the_window() {
     let y: Vec<u32> = (0..16).map(|i| (i * 5 + 2) % cfg.vocab).collect();
     let resident = model::TrainPrecision::parse("weights=f32,window=1").unwrap().resident_config(Some(7)).unwrap().expect("resident");
     // The byte comparison reads the device's own allocation tally, so it runs on a device this test owns.
-    let own = gpu_core::testgpu::private(gpt2::model::PIPELINES);
-    let build = || Gpt::new_on(own.new_like(gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init);
-    let build_streamed = || Gpt::new_resident_on(own.new_like(gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init, &resident);
+    let own = gpu_core::testgpu::private(&gpt2::model::PIPELINES);
+    let build = || Gpt::new_on(own.new_like(&gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init);
+    let build_streamed = || Gpt::new_resident_on(own.new_like(&gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init, &resident);
     let step = |m: &Gpt, t: u32, clip: Option<f32>| {
         m.zero_grads();
         Gpt::set_batch(m, &x, &y);

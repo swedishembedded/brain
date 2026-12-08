@@ -18,12 +18,12 @@ fn cpu_register_equals_cpu_naive() {
         let y = vec![gpt2::model::IGNORE; 512];
 
         gpu_core::select::set_naive_gemm(true);
-        let m1 = Gpt::new_on(gpu_core::testgpu::dev(gpt2::model::PIPELINES), c.clone(), 4, 128, &init);
+        let m1 = Gpt::new_on(gpu_core::testgpu::dev(&gpt2::model::PIPELINES), c.clone(), 4, 128, &init);
         m1.set_batch(&x, &y); m1.forward_submit();
         let naive = m1.logits_host();
 
         gpu_core::select::set_naive_gemm(false);
-        let m2 = Gpt::new_on(gpu_core::testgpu::dev(gpt2::model::PIPELINES), c.clone(), 4, 128, &init); // M=512>=128, N picks reg where >=128
+        let m2 = Gpt::new_on(gpu_core::testgpu::dev(&gpt2::model::PIPELINES), c.clone(), 4, 128, &init); // M=512>=128, N picks reg where >=128
         m2.set_batch(&x, &y); m2.forward_submit();
         let reg = m2.logits_host();
 

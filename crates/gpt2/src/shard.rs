@@ -70,7 +70,7 @@ mod tests {
     fn the_tied_embedding_table_is_the_one_replicated_parameter() {
         let cfg = GptConfig::tiny();
         let init = crate::init::init_weights(&cfg, 5);
-        let model = Gpt::new_on(gpu_core::testgpu::dev(crate::model::PIPELINES), cfg, 1, 8, &init);
+        let model = Gpt::new_on(gpu_core::testgpu::dev(&crate::model::PIPELINES), cfg, 1, 8, &init);
         assert_eq!(model.replicated_params(), vec!["tok.weight".to_string()]);
     }
 }

@@ -13,7 +13,7 @@ use model::Model;
 
 fn pipelines() -> &'static [(&'static str, &'static str)] {
     static LIST: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| optim::with_moment_kernels(gpt2::model::PIPELINES))
+    LIST.get_or_init(|| optim::with_moment_kernels(&gpt2::model::PIPELINES))
 }
 
 /// Moving the optimizer state to host memory releases exactly the two f32 moment buffers of every trainable tensor,

@@ -57,7 +57,7 @@ fn qwen3_kernels_are_all_costed() {
 
 #[test]
 fn gpt2_kernels_are_all_costed() {
-    assert_all_covered("gpt2::model::PIPELINES", gpt2::model::PIPELINES);
+    assert_all_covered("gpt2::model::PIPELINES", &gpt2::model::PIPELINES);
 }
 
 #[test]

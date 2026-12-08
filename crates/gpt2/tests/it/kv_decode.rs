@@ -54,7 +54,7 @@ fn kv_step_matches_full_recompute_within_the_roundoff_bound() {
     // seed: a fixed weight draw so the reported worst difference reproduces; the bound holds for any draw
     let mut rng = Rng::new(4321);
     let init = weights(&cfg, &mut rng, 0.08);
-    let m = Gpt::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, cfg.block_size, &init);
+    let m = Gpt::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), 1, cfg.block_size, &init);
     let head = m.read_weight("tok.weight"); // [v, d], the tied head, no bias
     let tokens: Vec<u32> = (0..seq).map(|_| (rng.next_u64() % v as u64) as u32).collect();
     let bounds = logit_bounds(&cfg, &init, seq);
@@ -86,7 +86,7 @@ fn greedy_kv_generation_equals_recompute_with_a_margin_the_bound_needs() {
     // seed: a fixed weight draw so the report reproduces; the margin assertion below is what makes the draw admissible
     let mut rng = Rng::new(1);
     let init = weights(&cfg, &mut rng, 0.05);
-    let model = Gpt::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, cfg.block_size, &init);
+    let model = Gpt::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), 1, cfg.block_size, &init);
     let prompt = vec![1u32, 5, 3];
     let new_tokens = 16;
 

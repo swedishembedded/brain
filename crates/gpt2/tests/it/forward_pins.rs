@@ -146,3 +146,9 @@ const DECODE: Pins = Pins {
     ],
 };
 const DECODE_CENSUS: u64 = 0x3a5618355cca9edb;
+
+/// The model builds a `model::ops::Ops` on its device, which needs the whole façade set.
+#[brain_testutil::test]
+fn the_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&PIPELINES);
+}

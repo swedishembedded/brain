@@ -22,8 +22,8 @@ fn gpt2_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     let x: Vec<u32> = (0..16).map(|i| (i * 5 + 1) % cfg.vocab).collect();
     let y: Vec<u32> = (0..16).map(|i| (i * 5 + 2) % cfg.vocab).collect();
     // The byte comparison reads the device's own allocation tally, so it runs on a device this test owns.
-    let own = gpu_core::testgpu::private(gpt2::model::PIPELINES);
-    let build = || Gpt::new_on(own.new_like(gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init);
+    let own = gpu_core::testgpu::private(&gpt2::model::PIPELINES);
+    let build = || Gpt::new_on(own.new_like(&gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init);
     let step = |m: &Gpt, t: u32, clip: Option<f32>| {
         m.zero_grads();
         Gpt::set_batch(m, &x, &y);
@@ -38,7 +38,7 @@ fn gpt2_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     let scratch = std::env::temp_dir().join(format!("brain-gpt2-streamed-resume-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
-    let resumable = || Gpt::new_on(gpu_core::testgpu::dev(gpt2::model::PIPELINES), cfg.clone(), 1, 8, &init);
+    let resumable = || Gpt::new_on(gpu_core::testgpu::dev(&gpt2::model::PIPELINES), cfg.clone(), 1, 8, &init);
     let resumed = model::trainprec::check_exact_resume("gpt2", resumable, 8, &scratch, "weights=f32,window=1");
     let _ = std::fs::remove_dir_all(&scratch);
     resumed.unwrap();

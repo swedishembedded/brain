@@ -55,7 +55,7 @@ fn dp_grad_parity_gpt() {
         .collect();
 
     // Single-GPU reference: accumulate all K micro-batches.
-    let single = Gpt::new_on(gpu_core::testgpu::dev(gpt2::model::PIPELINES), cfg.clone(), b, t, &init);
+    let single = Gpt::new_on(gpu_core::testgpu::dev(&gpt2::model::PIPELINES), cfg.clone(), b, t, &init);
     single.zero_grads();
     for (x, y) in &mbs {
         single.set_batch(x, y);

@@ -105,7 +105,7 @@ fn argmax_ids(logits: &[f32], vocab: usize) -> Vec<usize> {
 
 #[brain_testutil::test]
 fn the_cuda_forward_agrees_with_every_other_backend_on_this_box() {
-    let cuda = match Gpu::try_new_cuda(PIPELINES) {
+    let cuda = match Gpu::try_new_cuda(&PIPELINES) {
         Ok(g) => g,
         Err(e) => {
             brain_testutil::skip_unavailable(&format!("no usable CUDA backend: {e}"));
@@ -118,7 +118,7 @@ fn the_cuda_forward_agrees_with_every_other_backend_on_this_box() {
     let init = gpt2::init_weights(&cfg, 7);
     let vocab = cfg.vocab as usize;
 
-    let want = logits_on(Gpu::new_cpu(PIPELINES), &cfg, &init);
+    let want = logits_on(Gpu::new_cpu(&PIPELINES), &cfg, &init);
     let got = logits_on(cuda, &cfg, &init);
 
     assert!(got.iter().all(|v| v.is_finite()), "the CUDA forward produced non-finite logits");
@@ -136,7 +136,7 @@ fn the_cuda_forward_agrees_with_every_other_backend_on_this_box() {
     // failure (a box may have a driver and no ICD), but where it IS present a
     // three-way agreement is what rules out "both new paths are wrong the
     // same way".
-    match Gpu::try_new_vulkan(PIPELINES) {
+    match Gpu::try_new_vulkan(&PIPELINES) {
         Ok(vk) => {
             let vk_logits = logits_on(vk, &cfg, &init);
             let (excess, at) = worst_excess(&got, &vk_logits, &bounds);
@@ -159,8 +159,8 @@ fn the_cuda_forward_agrees_with_every_other_backend_on_this_box() {
 fn the_derived_bound_contains_the_cpu_vs_default_device_difference() {
     let cfg = config();
     let init = gpt2::init_weights(&cfg, 7);
-    let want = logits_on(Gpu::new_cpu(PIPELINES), &cfg, &init);
-    let got = logits_on(Gpu::new(PIPELINES), &cfg, &init);
+    let want = logits_on(Gpu::new_cpu(&PIPELINES), &cfg, &init);
+    let got = logits_on(Gpu::new(&PIPELINES), &cfg, &init);
     let bounds = logit_bounds(&cfg, &init, T as usize);
     let (excess, at) = worst_excess(&got, &want, &bounds);
     println!("gpt2 tiny forward, cpu vs default device: worst excess {excess:e} at logit {at}, bound there {}", bounds[at % bounds.len()]);

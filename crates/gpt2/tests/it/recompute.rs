@@ -22,8 +22,8 @@ fn gpt2_recomputes_every_layer_and_narrows_its_boundaries() {
     let x: Vec<u32> = (0..16).map(|i| (i * 5 + 1) % cfg.vocab).collect();
     let y: Vec<u32> = (0..16).map(|i| (i * 5 + 2) % cfg.vocab).collect();
     // The byte comparison reads the device's own allocation tally, so it runs on a device this test owns.
-    let own = gpu_core::testgpu::private(gpt2::model::PIPELINES);
-    let build = || Gpt::new_on(own.new_like(gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init);
+    let own = gpu_core::testgpu::private(&gpt2::model::PIPELINES);
+    let build = || Gpt::new_on(own.new_like(&gpt2::model::PIPELINES), cfg.clone(), 2, 8, &init);
     let step = |m: &Gpt| {
         m.zero_grads();
         m.set_batch(&x, &y);
