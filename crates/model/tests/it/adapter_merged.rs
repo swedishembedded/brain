@@ -144,7 +144,7 @@ fn a_bank_serves_a_merged_site_as_each_slots_effective_matrix() {
     let other = bank.register(VerifiedAdapter { label: "linear-only".into(), digest: "sha256:linear-only".into(), adapter: DeviceAdapter { rank: 2, alpha: 2.0, sites: vec![AdapterSite { base: "layers.0.wq.weight".into(), a: vec![0.1; 10], b: vec![0.1; 8] }], saved: Vec::new(), experts: Vec::new(), leaves: Default::default() } }).unwrap();
     let (s1, s2) = (resident(&mut bank, &g, id), resident(&mut bank, &g, other));
     let mut eff = base.clone();
-    model::lora::device_adapter::fold_delta(&mut eff, &a, &b, 2, 2.0);
+    model::adapter::delta::low_rank(&mut eff, &a, &b, 2, 2.0);
 
     // Every row of the base: nothing to gather.
     assert!(matches!(bank.merged_rows(QUERIES, &[LORA_SLOT_NONE; 3]), MergedRows::Base));

@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use super::device::param_name;
 use super::kind::{lokr_factors, DeviceKind, DORA_A, DORA_B, DORA_M, IA3_D, LOKR_W1, LOKR_W2};
-use crate::lora::device_adapter::fold_delta;
+use super::delta;
 
 /// A saved adapter file: card fields, per-linear dimensions and tensors.
 pub struct AdapterFile {
@@ -130,7 +130,7 @@ impl AdapterFile {
         for (name, fold) in plan {
             let w = base.get_mut(&name).expect("validated above");
             match fold {
-                Fold::Lora => fold_delta(w, self.tensor(&name, super::kind::LORA_A)?, self.tensor(&name, super::kind::LORA_B)?, self.rank as usize, scale),
+                Fold::Lora => delta::low_rank(w, self.tensor(&name, super::kind::LORA_A)?, self.tensor(&name, super::kind::LORA_B)?, self.rank as usize, scale),
                 Fold::Dora => {
                     let (a, b, mu) = (self.tensor(&name, DORA_A)?, self.tensor(&name, DORA_B)?, self.tensor(&name, DORA_M)?);
                     let r = self.rank as usize;
@@ -141,14 +141,7 @@ impl AdapterFile {
                     for o in 0..out {
                         let wo = &mut w[o * inn..(o + 1) * inn];
                         row.copy_from_slice(wo);
-                        for k in 0..r {
-                            let bok = scale * b[o * r + k];
-                            if bok != 0.0 {
-                                for i in 0..inn {
-                                    row[i] += bok * a[k * inn + i];
-                                }
-                            }
-                        }
+                        delta::low_rank(&mut row, a, &b[o * r..(o + 1) * r], r, scale);
                         let nw = wo.iter().map(|v| v * v).sum::<f32>().sqrt();
                         let nv = row.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-15);
                         let g = (1.0 + mu[o]) * nw / nv;
@@ -168,20 +161,7 @@ impl AdapterFile {
                 Fold::Lokr { out, inn } => {
                     let (w1, w2) = (self.tensor(&name, LOKR_W1)?, self.tensor(&name, LOKR_W2)?);
                     let (a, c, b, d) = lokr_factors(out, inn);
-                    for i in 0..a {
-                        for p in 0..c {
-                            let row = &mut w[(i * c + p) * inn..(i * c + p + 1) * inn];
-                            for j in 0..b {
-                                let s1 = scale * w1[i * b + j];
-                                if s1 == 0.0 {
-                                    continue;
-                                }
-                                for q in 0..d {
-                                    row[j * d + q] += s1 * w2[p * d + q];
-                                }
-                            }
-                        }
-                    }
+                    delta::kronecker(w, w1, (a, b), w2, (c, d), scale);
                 }
             }
         }

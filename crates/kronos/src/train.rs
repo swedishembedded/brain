@@ -1006,7 +1006,7 @@ impl KronosTrain {
             if let Some(lc) = self.lora.as_ref().filter(|lc| lc.target_of(&name).is_some()) {
                 let (an, bn) = model::adapter::device::lora_names(&name);
                 let (a, b) = (self.ps.read_weight(&self.gpu, &an), self.ps.read_weight(&self.gpu, &bn));
-                model::lora::device_adapter::fold_delta(&mut wv, &a, &b, lc.adapter.rank as usize, lc.adapter.scale());
+                model::adapter::delta::low_rank(&mut wv, &a, &b, lc.adapter.rank as usize, lc.adapter.scale());
             }
             w.insert(name.clone(), wv);
         }

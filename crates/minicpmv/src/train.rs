@@ -497,7 +497,7 @@ pub fn apply_vision_tune(weights: &mut HashMap<String, Vec<f32>>, tune: &Path) -
             let base = name.trim_end_matches(".lora_a");
             let b = tensors.get(&format!("{base}.lora_b")).ok_or_else(|| format!("{p}: {name} has no lora_b"))?;
             let w = weights.get_mut(base).ok_or_else(|| format!("{p}: {base} is not a vision tensor of this base"))?;
-            model::lora::device_adapter::fold_delta(w, a, b, rank as usize, scale);
+            model::adapter::delta::low_rank(w, a, b, rank as usize, scale);
         }
     }
     Ok(())

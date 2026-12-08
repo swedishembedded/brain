@@ -13,7 +13,7 @@
 //! inference -- `W_eff = W + (alpha/rank)*B*A`, applied once at load, so the
 //! forward pass pays zero extra cost versus the unadapted base.
 //!
-//! The actual save/fold I/O and `fold_delta` math live once, generically,
+//! The actual save/fold I/O lives once, generically,
 //! in `model::lora::device_adapter` (self-improve roadmap P4 -- this used to
 //! be a near-verbatim copy shared with `qwen35moe::lora`/`deepseek2::lora`;
 //! `qwen35moe`'s and `deepseek2`'s own doc comments called theirs "a direct

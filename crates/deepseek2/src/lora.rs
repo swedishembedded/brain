@@ -14,7 +14,7 @@
 //! (alpha/rank)*B*A`, applied once at load, so the forward pass pays zero
 //! extra cost versus the unadapted base.
 //!
-//! The actual save/fold I/O and `fold_delta` math live once, generically, in
+//! The actual save/fold I/O lives once, generically, in
 //! `model::lora::device_adapter` (self-improve roadmap P4 -- this used to be
 //! a near-verbatim copy of `qwen3::lora`/`qwen35moe::lora`, as this file's
 //! doc comment used to say). This module is now just the thin,

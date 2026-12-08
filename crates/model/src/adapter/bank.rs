@@ -1097,7 +1097,7 @@ impl AdapterBank {
             return Err(format!("{}: the model has not given the bank this merged site's base value (AdapterBank::set_base_saved)", site.base));
         }
         let mut delta = vec![0.0f32; numel];
-        crate::lora::device_adapter::fold_delta(&mut delta, &site.a, &site.b, r, scale);
+        super::delta::low_rank(&mut delta, &site.a, &site.b, r, scale);
         Ok(delta)
     }
 

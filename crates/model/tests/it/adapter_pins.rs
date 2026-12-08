@@ -21,7 +21,8 @@ use checkpoint::st::{Adapter, ModelCard};
 use model::adapter::device::param_name;
 use model::adapter::file::AdapterFile;
 use model::adapter::kind::{lokr_factors, DORA_A, DORA_B, DORA_M, IA3_D, LOKR_W1, LOKR_W2, LORA_A, LORA_B};
-use model::lora::device_adapter::{fold_adapter_into, fold_delta, read_adapter};
+use model::adapter::delta::low_rank;
+use model::lora::device_adapter::{fold_adapter_into, read_adapter};
 use model::lora::{read_external_adapter, ExternalDelta, ExternalPair, Factor, Lokr, Pair};
 
 /// `n` values in `[-1, 1)` from a fixed LCG, the same on every host.
@@ -138,7 +139,7 @@ fn the_host_deltas_and_projection_stay_pinned() {
     got.push(("pair.project.db".to_string(), db));
 
     let mut w = data(out * inn, 5);
-    fold_delta(&mut w, &pair.a, &pair.b, r, 1.3);
+    low_rank(&mut w, &pair.a, &pair.b, r, 1.3);
     got.push(("device.fold_delta".to_string(), w));
 
     // A third-party LoKr target: W1 [2, 3] kron W2 [3, 2] over a [6, 6] weight.

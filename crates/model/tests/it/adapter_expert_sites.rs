@@ -26,7 +26,8 @@ use model::adapter::sites::{validate, validate_with_experts, ExpertSite, LoraSit
 use model::adapter::LinearSite;
 use model::dispatch::{LORA_BANK_PIPELINES, LORA_EXPERT_BANK_PIPELINES, LORA_SLOT_NONE};
 use model::glu::GluIds;
-use model::lora::device_adapter::{fold_adapter_into, fold_delta, read_adapter, read_adapter_with_experts, save_lora_with_lineage, DeviceAdapter};
+use model::adapter::delta::low_rank;
+use model::lora::device_adapter::{fold_adapter_into, read_adapter, read_adapter_with_experts, save_lora_with_lineage, DeviceAdapter};
 use model::ops::{micro_bank_kernels, MicroScaled};
 use model::serve::AdapterAvailability;
 use model::{Batch, Model, ModelConfig};
@@ -290,7 +291,7 @@ fn a_stacked_adapter_folds_into_an_f32_bank_expert_by_expert() {
         let per = lora.n * lora.k;
         for e in 0..E as usize {
             let mut want = bank[e * per..(e + 1) * per].to_vec();
-            fold_delta(&mut want, &lora.a[e * r * lora.k..(e + 1) * r * lora.k], &lora.b[e * lora.n * r..(e + 1) * lora.n * r], r, LORA_SCALE);
+            low_rank(&mut want, &lora.a[e * r * lora.k..(e + 1) * r * lora.k], &lora.b[e * lora.n * r..(e + 1) * lora.n * r], r, LORA_SCALE);
             assert_eq!(&base[name][e * per..(e + 1) * per], want.as_slice(), "{name} expert {e}");
         }
     }

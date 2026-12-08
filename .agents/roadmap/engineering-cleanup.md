@@ -30,6 +30,17 @@ pinned by `tests/it/family_pins.rs`. jscpd (100 tokens, size limits lifted)
 between the two crates: 1129 duplicated lines in 60 clones before, 907 in
 51 after.
 
+Adapter mechanics (EC-8): the host-side weight deltas every adapter fold adds
+are written once, in `model::adapter::delta` - the low-rank `scale * B A`
+(`low_rank`, `low_rank_strided`: the host `lora::Pair`, the device adapter
+files' LoRA and DoRA folds, `FoldedSource`, the bank's merged tables, the
+third-party reader, and the kronos/minicpmv/timesfm3 folds) and the Kronecker
+`scale * (W1 kron W2)` (`kronecker`: device and third-party LoKr), three and
+two implementations before. `model::adapter` no longer imports `model::lora`
+for them. Pinned bit for bit by `crates/model/tests/it/adapter_pins.rs` (the
+deltas, the projection, a device file of every kind and a third-party file,
+with the exact bytes each writer puts on disk).
+
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
 declared `.host_resolved()`; a checkpoint role is a `--<role> PATH` flag; a
@@ -77,6 +88,19 @@ each component from the store.
   test fixtures. Sharing those needs one decoder trait or one config core over
   both crates. Safety net: the mixer and family pins and both crates' parity
   suites.
+- **EC-8 The rest of the adapter duplication.** In order of evidence:
+  `lora::device_adapter` (file I/O of the device family, about 700 lines)
+  belongs in `model::adapter`, where `adapter::file::AdapterFile` reads the
+  same files a second way (all kinds, without experts, saved tensors or
+  leaves) - one reader with a kind-general fold; the five host `LoraAdapter`
+  wrappers (flux2, ltxv, s3dit, supir, wan) each repeat the seeded init,
+  `rank`/`alpha`/`to_tensors`/`from_tensors` and the pair-file save/load
+  around a model-specific site table and field walk, which one generic host
+  adapter over a `sites + field` table would hold; the four device `lora.rs`
+  shims (qwen3, qwen35, qwen35moe, deepseek2) differ only in the family tag;
+  `lora::LoraCfg` and `adapter::device::LoraCfg` share a name for two
+  configurations. Safety net: `adapter_pins.rs` and each family's adapter
+  round-trip tests.
 - Not now, by decision: the `Objective` trait (sound); splitting `ChatScanner`
   (`crates/data/src/qwen_chat.rs`) before a non-Qwen chat format arrives;
   moving `QwenServeConfig` out of `catalog`.

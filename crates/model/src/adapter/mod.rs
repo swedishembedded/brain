@@ -14,6 +14,7 @@
 //! procure our services by sending an email to info@swedishembedded.com.
 
 pub mod bank;
+pub mod delta;
 pub mod device;
 pub mod exec;
 pub mod fold;

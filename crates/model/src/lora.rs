@@ -109,9 +109,8 @@ impl Pair {
 
     /// A pair over ALREADY-TRAINED `A [r×in]` / `B [out×r]` weights - the
     /// read-only shape a fold needs, with the Adam moments left empty because
-    /// nothing here will ever be stepped. Used by [`ExternalPair::add_delta`]
-    /// so folding a third-party LoRA reuses [`Pair::delta`] rather than
-    /// growing a second `B·A`.
+    /// nothing here will ever be stepped (a third-party LoRA's runtime
+    /// correction, [`ExternalPair::runtime_delta`]).
     pub fn from_ab(out: usize, inn: usize, r: usize, a: Vec<f32>, b: Vec<f32>) -> Pair {
         Pair { out, inn, r, a, b, ma: Vec::new(), va: Vec::new(), mb: Vec::new(), vb: Vec::new() }
     }
@@ -165,27 +164,9 @@ impl Pair {
 
     /// `out_buf[(row0+o)·row_stride + col0 + i] += scale·(B·A)[o,i]` - the
     /// fused-tensor fold: row slices use `row0`, a column split uses
-    /// `col0`/`row_stride`.
+    /// `col0`/`row_stride` ([`crate::adapter::delta::low_rank_strided`]).
     pub fn delta_strided(&self, scale: f32, out_buf: &mut [f32], row0: usize, row_stride: usize, col0: usize) {
-        // One output row per task. The rows are disjoint and each keeps its own
-        // `k` loop in ascending order, so this is bit-identical to the serial
-        // walk - which matters: a LoRA run's whole point is that `apply` at
-        // `B = 0` reproduces the base weights exactly.
-        let span = &mut out_buf[row0 * row_stride..(row0 + self.out) * row_stride];
-        par::rows_mut(span, row_stride, |o, row| {
-            let brow = &self.b[o * self.r..(o + 1) * self.r];
-            let wrow = &mut row[col0..col0 + self.inn];
-            for (k, &bk) in brow.iter().enumerate() {
-                let bok = bk * scale;
-                if bok == 0.0 {
-                    continue;
-                }
-                let arow = &self.a[k * self.inn..(k + 1) * self.inn];
-                for i in 0..self.inn {
-                    wrow[i] += bok * arow[i];
-                }
-            }
-        });
+        crate::adapter::delta::low_rank_strided(out_buf, &self.a, &self.b, self.r, scale, row0, row_stride, col0);
     }
 
     /// Project the base-weight grad `dW [out×in]` to `(dA [r×in], dB [out×r])`:
@@ -377,45 +358,10 @@ impl ExternalPair {
     pub fn add_delta(&self, scale: f32, w: &mut [f32]) {
         let s = scale * self.alpha_mult;
         match &self.delta {
-            // Reuses the ONE `B·A` implementation ([`Pair::delta`]) rather
-            // than growing a second one.
-            ExternalDelta::Lora { r, a, b } => {
-                Pair::from_ab(self.out, self.inn, *r, a.clone(), b.clone()).delta(s, w)
-            }
-            ExternalDelta::Lokr(kr) => kron_delta(kr, s, w),
+            ExternalDelta::Lora { r, a, b } => crate::adapter::delta::low_rank(w, a, b, *r, s),
+            ExternalDelta::Lokr(kr) => crate::adapter::delta::kronecker(w, &kr.w1.data, (kr.w1.rows, kr.w1.cols), &kr.w2.data, (kr.w2.rows, kr.w2.cols), s),
         }
     }
-}
-
-/// `w[i1·r2+i2, j1·c2+j2] += scale · W1[i1,j1] · W2[i2,j2]` - the Kronecker
-/// product, accumulated straight into the base tensor rather than
-/// materialized. On klein-9b's `qkv` the product is `[12288, 4096]`, 50M
-/// floats; building it only to add it once would double the peak for nothing.
-///
-/// One task per output row. The rows are disjoint and each keeps its `j1`
-/// walk in ascending order, so this is bit-identical to the serial version -
-/// the same property [`Pair::delta_strided`] is written for, and for the same
-/// reason: a fold whose result depended on the thread count would make an
-/// adapted generation irreproducible.
-fn kron_delta(kr: &Lokr, scale: f32, w: &mut [f32]) {
-    let (r1, c1) = (kr.w1.rows, kr.w1.cols);
-    let (r2, c2) = (kr.w2.rows, kr.w2.cols);
-    let stride = c1 * c2;
-    debug_assert_eq!(w.len(), r1 * r2 * stride);
-    par::rows_mut(w, stride, |o, row| {
-        let (i1, i2) = (o / r2, o % r2);
-        let w2row = &kr.w2.data[i2 * c2..(i2 + 1) * c2];
-        for j1 in 0..c1 {
-            let s = kr.w1.data[i1 * c1 + j1] * scale;
-            if s == 0.0 {
-                continue;
-            }
-            let chunk = &mut row[j1 * c2..(j1 + 1) * c2];
-            for j2 in 0..c2 {
-                chunk[j2] += s * w2row[j2];
-            }
-        }
-    });
 }
 
 /// The `(A-suffix, B-suffix)` spellings a third-party adapter may use, in the
@@ -1329,7 +1275,7 @@ pub fn randn(s: &mut u64) -> f64 {
 /// genuinely different per architecture, not folded in here) and their own
 /// public `save_adapter`/`fold_adapter_into` signatures; each is now a thin
 /// wrapper over this module's generic versions, so the actual save/fold I/O
-/// and the `fold_delta` math exist exactly once.
+/// and the delta math ([`crate::adapter::delta`]) exist exactly once.
 pub mod device_adapter {
     use std::collections::HashMap;
 
@@ -1897,14 +1843,14 @@ pub mod device_adapter {
         let scale = adapter.scale();
         for site in &adapter.sites {
             let w = base.get_mut(&site.base).expect("checked above");
-            fold_delta(w, &site.a, &site.b, adapter.rank as usize, scale);
+            crate::adapter::delta::low_rank(w, &site.a, &site.b, adapter.rank as usize, scale);
         }
         for pair in &adapter.experts {
             let (out, inn) = pair.dims(adapter.rank);
             let w = base.get_mut(&pair.base).expect("checked above");
             for (e, w_e) in w.chunks_exact_mut(out * inn).enumerate() {
                 let (a, b) = pair.expert(e, adapter.rank);
-                fold_delta(w_e, a, b, adapter.rank as usize, scale);
+                crate::adapter::delta::low_rank(w_e, a, b, adapter.rank as usize, scale);
             }
         }
         for saved in adapter.saved {
@@ -1997,7 +1943,7 @@ pub mod device_adapter {
                 assert!((off as usize).is_multiple_of(inn) && chunk.len().is_multiple_of(inn), "{name}: a chunk of {} values at {off} is not whole rows of {inn}", chunk.len());
                 let (row0, rows) = (off as usize / inn, chunk.len() / inn);
                 let mut folded = chunk.to_vec();
-                fold_delta(&mut folded, &site.a, &site.b[row0 * rank..(row0 + rows) * rank], rank, scale);
+                crate::adapter::delta::low_rank(&mut folded, &site.a, &site.b[row0 * rank..(row0 + rows) * rank], rank, scale);
                 f(off, &folded);
             })
         }
@@ -2023,29 +1969,6 @@ pub mod device_adapter {
                 return Ok(None);
             }
             self.base.load_packed(names, req, sink)
-        }
-    }
-
-    /// `W[o,i] += scale * sum_k B[o,k] * A[k,i]`, `A` is `[r,in]`, `B` is
-    /// `[out,r]`, both row-major - the convention every device-adapter
-    /// model's unfolded LoRA forward computes.
-    pub fn fold_delta(w: &mut [f32], a: &[f32], b: &[f32], r: usize, scale: f32) {
-        let inn = a.len() / r;
-        let out = b.len() / r;
-        assert_eq!(w.len(), out * inn, "fold_delta: base weight shape does not match adapter rank/dims");
-        for o in 0..out {
-            let brow = &b[o * r..o * r + r];
-            let wrow = &mut w[o * inn..o * inn + inn];
-            for (k, &bok) in brow.iter().enumerate() {
-                if bok == 0.0 {
-                    continue;
-                }
-                let bok = bok * scale;
-                let arow = &a[k * inn..k * inn + inn];
-                for i in 0..inn {
-                    wrow[i] += bok * arow[i];
-                }
-            }
         }
     }
 }

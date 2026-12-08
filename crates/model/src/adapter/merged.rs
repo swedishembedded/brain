@@ -19,7 +19,7 @@
 //!
 //! The products run on the fp32 kernels whatever the model's [`Ops::set_gemm_precision`] ([`crate::ops::fp32_kernels`]):
 //! `W_eff` is a weight, which the served adapter bank forms exactly on the host
-//! ([`crate::lora::device_adapter::fold_delta`]), and a TF32 tier would round the factors (about 5e-4 relative) into
+//! ([`crate::adapter::delta::low_rank`]), and a TF32 tier would round the factors (about 5e-4 relative) into
 //! every product that reads it; three rank-`rank` products a step gain nothing from tensor cores.
 //!
 //! The adapter's tensors are stored like any LoRA pair (`{name}.lora_a`, `{name}.lora_b`), so saving, reading back and

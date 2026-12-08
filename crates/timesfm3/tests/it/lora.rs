@@ -183,7 +183,7 @@ fn folding_the_adapter_reproduces_the_live_adapted_forward() {
     let m = f.lora(2, 4.0);
 
     // Move the adapters off their no-op init first, or the fold is folding
-    // zero and this test passes against a broken `fold_delta`.
+    // zero and this test passes against a broken low-rank fold (`model::adapter::delta::low_rank`).
     let mut state = 0xabcd_ef01_2345_6789u64;
     let mut next = || {
         state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);

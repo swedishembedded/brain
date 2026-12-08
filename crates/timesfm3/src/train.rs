@@ -984,7 +984,7 @@ impl Timesfm3Train {
             if let Some(lc) = self.lw.cfg.as_ref().filter(|lc| lc.hits(&name)) {
                 let (a_name, b_name) = adapter_names(&name);
                 let (a, b) = (self.read_weight(&a_name), self.read_weight(&b_name));
-                model::lora::device_adapter::fold_delta(&mut w, &a, &b, lc.adapter.rank as usize, lc.scale());
+                model::adapter::delta::low_rank(&mut w, &a, &b, lc.adapter.rank as usize, lc.scale());
             }
             out.insert(name, w);
         }
