@@ -13,5 +13,6 @@ mod conv_batch;
 mod fast_paths;
 mod global_pool;
 mod host_gemm;
+mod lazy_jit;
 mod matmul_family_native_fastpath;
 mod roofline;

@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! wgpu eager [`Backend`] - the portable GPU backend (Vulkan/Metal/DX12/GL on
-//! native, WebGPU on wasm). WGSL kernels are compiled into compute pipelines at
-//! init; dispatches are lazily accumulated and flushed into a single compute pass
-//! per forward (see [`WgpuBackend::submit`]).
+//! native, WebGPU on wasm). A WGSL kernel is compiled into its compute pipeline
+//! the first time a dispatch of it is recorded, not when its kernel set is
+//! registered, so a handle pays only for the kernels it runs; dispatches are
+//! lazily accumulated and flushed into a single compute pass per forward (see
+//! [`WgpuBackend::submit`]).
 //!
 //! The inherent methods operate on native `wgpu::Buffer`/[`WgpuStep`]; the thin
 //! `impl Backend` downcasts the neutral [`DeviceBuffer`]/[`Step`] handles and
@@ -592,7 +594,18 @@ struct DeviceShared {
     /// clock. See [`WgpuBackend::read_staging_allocations`].
     #[cfg(not(target_arch = "wasm32"))]
     read_staging_allocs: std::sync::atomic::AtomicU64,
-    pipelines: Vec<wgpu::ComputePipeline>,
+    /// One slot per registered kernel, compiled on its first use ([`Self::pipeline`]): registering a kernel set costs
+    /// nothing per kernel, so a handle that registers a shared catalogue (the op façade's) beside its own kernels pays
+    /// only for the ones it dispatches. The CUDA backend has always compiled this way.
+    pipelines: Vec<std::sync::OnceLock<wgpu::ComputePipeline>>,
+    /// Each kernel's WGSL source (parallel to `pipelines`), kept for its first-use compile.
+    sources: Vec<String>,
+    /// The shader runtime checks every pipeline of this set is compiled with (`backend_api::checked_kernels` at
+    /// registration).
+    runtime_checks: wgpu::ShaderRuntimeChecks,
+    /// Whether a first-use compile has grown the driver pipeline cache since it was last persisted; `drop` persists
+    /// it then, so a later process starts warm without a file write on every first use.
+    cache_dirty: std::sync::atomic::AtomicBool,
     /// Each kernel's registered name (parallel to `pipelines`), used to LABEL
     /// every bind group this device builds.
     ///
@@ -726,32 +739,7 @@ impl DeviceShared {
         } else {
             wgpu::ShaderRuntimeChecks::unchecked()
         };
-        let pipelines = kernels
-            .iter()
-            .map(|(name, src)| {
-                // SAFETY: kernels self-bound on their uniform and contain no
-                // unbounded loops (every loop is counted by a uniform field);
-                // buffer sizes are fixed by the model - the identical contract
-                // the CPU JIT has always relied on with `MemFlags::trusted()`.
-                let module = unsafe {
-                    device.create_shader_module_trusted(
-                        wgpu::ShaderModuleDescriptor {
-                            label: Some(name),
-                            source: wgpu::ShaderSource::Wgsl((*src).into()),
-                        },
-                        runtime_checks,
-                    )
-                };
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(name),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some("main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    cache: plcache.as_ref().map(|p| &p.cache),
-                })
-            })
-            .collect();
+        let pipelines = kernels.iter().map(|_| std::sync::OnceLock::new()).collect();
         #[cfg(not(target_arch = "wasm32"))]
         let gpu_profile = if want_ts {
             Some(GpuProfile {
@@ -797,11 +785,6 @@ impl DeviceShared {
         };
         #[cfg(target_arch = "wasm32")]
         let _ = want_ts;
-        // Persist the (possibly grown) blob after every compile pass, so both
-        // a later process AND a later `new_like` kernel set start warm.
-        if let Some(p) = &plcache {
-            p.persist();
-        }
         // Record hard device faults before wgpu's default handler panics on
         // them. The panic itself is wanted and unchanged (a lane catches it and
         // fails that one request); what is NOT survivable is destroying the
@@ -837,6 +820,9 @@ impl DeviceShared {
             #[cfg(not(target_arch = "wasm32"))]
             read_staging_allocs: std::sync::atomic::AtomicU64::new(0),
             pipelines,
+            sources: kernels.iter().map(|(_, src)| (*src).to_string()).collect(),
+            runtime_checks,
+            cache_dirty: std::sync::atomic::AtomicBool::new(false),
             names: kernels.iter().map(|(n, _)| (*n).to_string()).collect(),
             wgsizes: backend_api::workgroup_sizes(kernels),
             caps,
@@ -961,8 +947,56 @@ impl DeviceShared {
     }
 }
 
+impl DeviceShared {
+    /// Kernel `kind`'s compute pipeline, compiled the first time any handle on this kernel set asks for it.
+    ///
+    /// The compile runs under the device lifecycle lock that guards every other pipeline creation and every device
+    /// teardown ([`init_lock`]): this NVIDIA driver's worker threads fault under concurrent pipeline creation and
+    /// device destruction. Concurrent first uses of one kernel compile it once (the slot's `OnceLock`); a first use
+    /// never happens under [`Self::io`] (a dispatch's bind group is built, and its pipeline resolved, when the step
+    /// is recorded, before any submission), so the lock order is always lifecycle lock alone.
+    fn pipeline(&self, kind: usize) -> &wgpu::ComputePipeline {
+        self.pipelines[kind].get_or_init(|| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let _guard = init_lock();
+            let name = self.names[kind].as_str();
+            // SAFETY: kernels self-bound on their uniform and contain no
+            // unbounded loops (every loop is counted by a uniform field);
+            // buffer sizes are fixed by the model - the identical contract
+            // the CPU JIT has always relied on with `MemFlags::trusted()`.
+            let module = unsafe {
+                self.device.create_shader_module_trusted(
+                    wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Wgsl(self.sources[kind].as_str().into()) },
+                    self.runtime_checks,
+                )
+            };
+            let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: self.plcache.as_ref().map(|p| &p.cache),
+            });
+            self.cache_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            pipeline
+        })
+    }
+
+    /// Persist the driver pipeline cache if a first-use compile grew it, so a later process (and a later kernel set on
+    /// this device) starts warm.
+    fn persist_cache(&self) {
+        if self.cache_dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            if let Some(p) = &self.plcache {
+                p.persist();
+            }
+        }
+    }
+}
+
 impl Drop for DeviceShared {
     fn drop(&mut self) {
+        self.persist_cache();
         // Once the process is on its way out, devices are not torn down either
         // - see [`set_process_exiting`] for the multi-device driver fault this
         // avoids and why destroying them then buys nothing.
@@ -1142,7 +1176,12 @@ impl WgpuBackend {
     #[inline]
     fn queue(&self) -> &wgpu::Queue { &self.shared.queue }
     #[inline]
-    fn pipelines(&self) -> &[wgpu::ComputePipeline] { &self.shared.pipelines }
+    fn pipeline(&self, kind: usize) -> &wgpu::ComputePipeline { self.shared.pipeline(kind) }
+    /// How many registered kernels have been compiled into pipelines so far - the observable form of "compilation is
+    /// lazy": a kernel set nothing has dispatched from reports 0 however many kernels it registered.
+    pub fn compiled_kernel_count(&self) -> usize {
+        self.shared.pipelines.iter().filter(|p| p.get().is_some()).count()
+    }
     #[inline]
     fn wgsizes(&self) -> &[u32] { &self.shared.wgsizes }
     /// The registered name of pipeline `kind` - see `DeviceShared::names`.
@@ -2062,7 +2101,7 @@ impl WgpuBackend {
                     label: None,
                     timestamp_writes: None,
                 });
-                pass.set_pipeline(&self.pipelines()[*kind]);
+                pass.set_pipeline(self.pipeline(*kind));
                 pass.set_bind_group(0, bg, &[]);
                 pass.dispatch_workgroups(*gx, *gy, 1);
             }
@@ -2136,7 +2175,7 @@ impl WgpuBackend {
                 timestamp_writes: None,
             });
             for (kind, bg, gx, gy, _sliced) in &steps {
-                pass.set_pipeline(&self.pipelines()[*kind]);
+                pass.set_pipeline(self.pipeline(*kind));
                 pass.set_bind_group(0, bg, &[]);
                 pass.dispatch_workgroups(*gx, *gy, 1);
             }
@@ -2202,7 +2241,7 @@ impl WgpuBackend {
             });
             for (i, (kind, bg, gx, gy, _sliced)) in steps.iter().enumerate() {
                 pass.write_timestamp(&sets[i / PER_SET], (i % PER_SET) as u32);
-                pass.set_pipeline(&self.pipelines()[*kind]);
+                pass.set_pipeline(self.pipeline(*kind));
                 pass.set_bind_group(0, bg, &[]);
                 pass.dispatch_workgroups(*gx, *gy, 1);
             }
@@ -2402,7 +2441,7 @@ impl WgpuBackend {
                         end_of_pass_write_index: Some(2 * i as u32 + 1),
                     }),
                 });
-                pass.set_pipeline(&self.pipelines()[*kind]);
+                pass.set_pipeline(self.pipeline(*kind));
                 pass.set_bind_group(0, bg, &[]);
                 pass.dispatch_workgroups(*gx, *gy, 1);
             }
@@ -2602,7 +2641,7 @@ impl WgpuBackend {
                 resource: b.as_entire_binding(),
             });
         }
-        let layout = self.pipelines()[kind].get_bind_group_layout(0);
+        let layout = self.pipeline(kind).get_bind_group_layout(0);
         let bg = self.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(self.kernel_name(kind)),
             layout: &layout,
@@ -2645,7 +2684,7 @@ impl WgpuBackend {
             };
             entries.push(wgpu::BindGroupEntry { binding: (i + 1) as u32, resource });
         }
-        let layout = self.pipelines()[kind].get_bind_group_layout(0);
+        let layout = self.pipeline(kind).get_bind_group_layout(0);
         let bg = self.device().create_bind_group(&wgpu::BindGroupDescriptor { label: Some(self.kernel_name(kind)), layout: &layout, entries: &entries });
         self.stats_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (gx, gy) = backend_api::grid_ws(threads, self.wgsizes()[kind]);

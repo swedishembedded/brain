@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+
+//! Registering a kernel set compiles no pipeline: a kernel's pipeline is built the first time a dispatch of it is
+//! recorded, once, however many threads reach it first. What makes a handle that registers a shared catalogue (the op
+//! façade's) beside its own kernels cost only the kernels it dispatches; a regression to eager compilation is
+//! invisible except as a slow start.
+
+use backend_api::{Backend, BufUsage};
+use backend_wgpu::WgpuBackend;
+
+use crate::common;
+
+fn filled(b: &WgpuBackend, v: f32, n: usize) -> backend_api::DeviceBuffer {
+    let buf = Backend::buffer(b, "x", (n * 4) as u64, BufUsage::STORAGE | BufUsage::COPY_DST | BufUsage::COPY_SRC);
+    Backend::write_at(b, &buf, 0, &vec![v.to_bits(); n]);
+    buf
+}
+
+fn add2(b: &WgpuBackend, x: &backend_api::DeviceBuffer, y: &backend_api::DeviceBuffer, n: usize) -> Vec<f32> {
+    let out = filled(b, 0.0, n);
+    let step = Backend::step(b, 1, &[x, y, &out], &[n as u32], n as u32);
+    Backend::submit(b, &[], &[step]);
+    Backend::read(b, &out, n)
+}
+
+#[test]
+fn a_pipeline_is_compiled_on_its_first_dispatch_and_only_then() {
+    let Some(b) = common::backend(&[("axpy", kernels::AXPY), ("add2", kernels::ADD2)]) else { return };
+    assert_eq!(b.compiled_kernel_count(), 0, "registering the kernel set compiled a pipeline");
+    let (x, y) = (filled(&b, 1.5, 100), filled(&b, 2.0, 100));
+    assert!(add2(&b, &x, &y, 100).iter().all(|&v| v == 3.5));
+    assert_eq!(b.compiled_kernel_count(), 1, "only the dispatched kernel is compiled");
+    assert!(add2(&b, &x, &y, 100).iter().all(|&v| v == 3.5));
+    assert_eq!(b.compiled_kernel_count(), 1, "a second dispatch recompiled");
+}
+
+#[test]
+fn concurrent_first_dispatches_compile_once_and_agree() {
+    let Some(b) = common::backend(&[("axpy", kernels::AXPY), ("add2", kernels::ADD2)]) else { return };
+    let (x, y) = (filled(&b, 1.5, 100), filled(&b, 2.0, 100));
+    let results: Vec<Vec<f32>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (b, x, y) = (&b, &x, &y);
+                scope.spawn(move || add2(b, x, y, 100))
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("dispatch thread")).collect()
+    });
+    assert!(results.iter().all(|r| r.iter().all(|&v| v == 3.5)));
+    assert_eq!(b.compiled_kernel_count(), 1);
+}

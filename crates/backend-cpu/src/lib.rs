@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! Native CPU eager [`Backend`]: runs the WGSL kernels (JIT-compiled by
-//! `brain-wgsl-cpu`) across CPU cores. API-compatible with the wgpu backend so
-//! model code is backend-agnostic.
+//! Native CPU eager [`Backend`]: runs the WGSL kernels (each JIT-compiled by
+//! `brain-wgsl-cpu` on its first dispatch) across CPU cores. API-compatible with
+//! the wgpu backend so model code is backend-agnostic.
 //!
 //! Swedish Embedded AB implements neural-network inference on machines with no
 //! GPU at all, for teams that cannot assume an accelerator is present in the
@@ -119,13 +119,60 @@ impl CpuBuffer {
     }
 }
 
+/// The registered kernels, each JIT-compiled the first time it runs: registering a kernel set compiles nothing, so a
+/// backend that registers a shared catalogue (the op façade's) beside its own kernels pays only for the ones it
+/// dispatches - the contract the GPU backends keep too.
+///
+/// One `wgsl_cpu::Jit` per kernel, built by the first caller that needs it (its `OnceLock`: concurrent first uses
+/// compile it once). A kernel's index in its own `Jit` is 0.
+struct LazyJit {
+    kernels: Vec<(String, String)>,
+    jits: Vec<std::sync::OnceLock<Jit>>,
+    profile: bool,
+    checked: bool,
+}
+
+impl LazyJit {
+    fn new(kernels: &[(&str, &str)], profile: bool, checked: bool) -> LazyJit {
+        LazyJit {
+            kernels: kernels.iter().map(|(n, src)| ((*n).to_string(), (*src).to_string())).collect(),
+            jits: kernels.iter().map(|_| std::sync::OnceLock::new()).collect(),
+            profile,
+            checked,
+        }
+    }
+
+    /// Kernel `kind`'s compiled form. A kernel that fails to compile is a broken port, and panics naming it here, at
+    /// its first use.
+    fn get(&self, kind: usize) -> &Jit {
+        self.jits[kind].get_or_init(|| {
+            let (name, src) = &self.kernels[kind];
+            Jit::new_with(&[(name.as_str(), src.as_str())], self.profile, self.checked)
+                .unwrap_or_else(|e| panic!("WGSL->CPU JIT compilation failed: {e}"))
+        })
+    }
+
+    /// Whether kernel `kind` has JIT code (compiling it if it has not run yet); see `wgsl_cpu::Jit::is_compiled`.
+    fn is_compiled(&self, kind: usize) -> bool {
+        self.get(kind).is_compiled(0)
+    }
+
+    fn workgroup_size(&self, kind: usize) -> Option<u32> {
+        self.get(kind).workgroup_size(0)
+    }
+
+    fn compiled_count(&self) -> usize {
+        self.jits.iter().filter(|j| j.get().is_some()).count()
+    }
+}
+
 /// The CPU compute backend.
 /// The compiled, shareable state of a CPU backend. The CPU backend executes
 /// eagerly - there is no per-handle command stream - so a second handle
 /// ([`CpuBackend::share`], the `Backend::share` contract) is nothing but
 /// another `Arc` onto this.
 struct CpuShared {
-    jit: Jit,
+    jit: LazyJit,
     /// Whether the JIT's kernels range-check every storage access ([`CpuBackend::with_checks`]); a fault panics with the
     /// kernel and binding it names.
     checked: bool,
@@ -297,6 +344,12 @@ pub struct BindGroup {
 impl CpuBackend {
     /// Kernel `kind`'s declared workgroup size.
     #[inline]
+    /// How many registered kernels have been JIT-compiled so far - the observable form of "compilation is lazy": a
+    /// backend that has dispatched nothing reports 0 however many kernels it registered.
+    pub fn compiled_kernel_count(&self) -> usize {
+        self.shared.jit.compiled_count()
+    }
+
     fn wgsize(&self, kind: usize) -> u32 {
         self.shared.wgsizes.get(kind).copied().unwrap_or(backend_api::DEFAULT_WORKGROUP_SIZE)
     }
@@ -317,7 +370,7 @@ impl CpuBackend {
     /// [`Self::with_checks`] with the native fast paths chosen by the caller too: `fast_paths: false` keeps every
     /// kernel on the JIT, whose arithmetic is independent of the dispatch shape.
     pub fn with_options(kernels: &[(&str, &str)], checked: bool, fast_paths: bool) -> CpuBackend {
-        let jit = Jit::new_with(kernels, backend_api::profile_enabled(), checked).expect("WGSL->CPU JIT compilation failed");
+        let jit = LazyJit::new(kernels, backend_api::profile_enabled(), checked);
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         // A process can build several engine instances (e.g. the TTS pipeline
         // makes one per component); log the adapter line only once.
@@ -631,13 +684,13 @@ backend_api::check_binding_offsets(&self.shared.names[kind], offsets);
     /// As `wgsl_cpu::Jit::run`; `lens` holds one byte length per binding of `bufs` when the backend is checked.
     #[allow(clippy::too_many_arguments)]
     unsafe fn run_jit(&self, kind: usize, start: u64, end: u64, gx: u32, gy: u32, uniform: *const u32, bufs: *const *mut u8, lens: &[u64]) {
-        let jit = &self.shared.jit;
+        let jit = self.shared.jit.get(kind);
         if self.shared.checked {
-            if let Err(fault) = jit.run_checked(kind, start, end, gx, gy, uniform, bufs, lens.as_ptr()) {
+            if let Err(fault) = jit.run_checked(0, start, end, gx, gy, uniform, bufs, lens.as_ptr()) {
                 panic!("{fault}");
             }
         } else {
-            jit.run(kind, start, end, gx, gy, uniform, bufs);
+            jit.run(0, start, end, gx, gy, uniform, bufs);
         }
     }
 

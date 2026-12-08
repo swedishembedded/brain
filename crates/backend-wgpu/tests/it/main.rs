@@ -16,6 +16,7 @@ mod batch_bounded;
 mod bench_conv;
 mod bench_conv_gemm;
 mod kernel_timing;
+mod lazy_pipelines;
 mod native_f16;
 mod read_staging_reuse;
 mod serialized_batch_count;

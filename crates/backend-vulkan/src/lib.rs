@@ -6,7 +6,7 @@
 //! when no Vulkan device/ICD is present.
 //!
 //! WGSL stays the single source of truth: each kernel is compiled WGSL -> SPIR-V
-//! by naga at init ([`vulkan::shader::wgsl_to_spirv`]), reflected for its
+//! by naga on its first use ([`vulkan::shader::wgsl_to_spirv`]), reflected for its
 //! `@group(0)` bindings ([`vulkan::shader::wgsl_bindings`]) to build a matching
 //! descriptor-set layout (uniform at binding 0, storage at 1..), and compiled to a
 //! compute pipeline once. It honours the same engine invariants as the other
@@ -294,7 +294,12 @@ struct ResolvedKernel {
 /// as deadlocking the NVIDIA driver roughly half the time.
 struct VkPipelineSet {
     ctx: Arc<VkContext>,
-    pipelines: Vec<KernelPipeline>,
+    /// One slot per registered kernel, compiled on its first use ([`Self::get`]): registering a kernel set costs
+    /// nothing per kernel, so a handle that registers a shared catalogue (the op façade's) beside its own kernels pays
+    /// only for the ones it dispatches - the contract every backend keeps.
+    pipelines: Vec<std::sync::OnceLock<KernelPipeline>>,
+    /// Each kernel's WGSL source (parallel to `pipelines`), kept for its first-use compile.
+    sources: Vec<String>,
     wgsizes: Vec<u32>,
     /// Kernel names, parallel to `pipelines`/`wgsizes` — carried alongside the
     /// compiled pipelines so a `share()`'d handle (which has no `kernels` list
@@ -302,11 +307,22 @@ struct VkPipelineSet {
     names: Vec<String>,
 }
 
+impl VkPipelineSet {
+    /// Kernel `kind`'s pipeline, compiled the first time any handle on this set asks for it (concurrent first uses
+    /// compile it once). A kernel that does not compile is a broken port, and panics naming it here.
+    fn get(&self, kind: usize) -> &KernelPipeline {
+        self.pipelines[kind].get_or_init(|| {
+            let name = &self.names[kind];
+            VulkanBackend::compile_kernel(&self.ctx, name, &self.sources[kind]).unwrap_or_else(|e| panic!("vulkan: {name}: {e}"))
+        })
+    }
+}
+
 impl Drop for VkPipelineSet {
     fn drop(&mut self) {
         let dev = &self.ctx.device;
         unsafe {
-            for kp in &self.pipelines {
+            for kp in self.pipelines.iter().filter_map(std::sync::OnceLock::get) {
                 dev.destroy_pipeline(kp.pipeline, None);
                 dev.destroy_pipeline_layout(kp.layout, None);
                 dev.destroy_descriptor_set_layout(kp.set_layout, None);
@@ -786,7 +802,7 @@ impl VulkanBackend {
         };
         log_adapter(&ctx.adapter_name);
         let ctx = Arc::new(ctx);
-        let pipelines = Self::compile_pipeline_set(ctx.clone(), kernels)?;
+        let pipelines = Self::compile_pipeline_set(ctx.clone(), kernels);
         let caps = Self::query_caps(&ctx);
         let max_storage_binding = unsafe {
             ctx.instance.get_physical_device_properties(ctx.physical_device)
@@ -796,63 +812,48 @@ impl VulkanBackend {
         Self::from_shared(ctx, Arc::new(pipelines), caps, max_storage_binding, Arc::default())
     }
 
-    /// Compile `kernels` into a [`VkPipelineSet`] against an already-built
-    /// `ctx` — the shared core of both initial construction and
-    /// [`VulkanBackend::new_like`] (a fresh pipeline set on an EXISTING
-    /// device, never a new `VkContext`).
-    fn compile_pipeline_set(ctx: Arc<VkContext>, kernels: &[(&str, &str)]) -> Result<VkPipelineSet, String> {
-        let dev = &ctx.device;
-        let mut pipelines = Vec::with_capacity(kernels.len());
-        for (name, src) in kernels {
-            let spirv = shader::wgsl_to_spirv(src).map_err(|e| format!("{name}: {e}"))?;
-            let bindings = shader::wgsl_bindings(src).map_err(|e| format!("{name}: {e}"))?;
-            unsafe {
-                let module = shader::make_shader_module(dev, &spirv).map_err(|e| format!("{name}: {e}"))?;
-                let layout_bindings: Vec<vk::DescriptorSetLayoutBinding> = bindings
-                    .iter()
-                    .map(|b| {
-                        vk::DescriptorSetLayoutBinding::default()
-                            .binding(b.binding)
-                            .descriptor_type(if b.is_uniform {
-                                vk::DescriptorType::UNIFORM_BUFFER
-                            } else {
-                                vk::DescriptorType::STORAGE_BUFFER
-                            })
-                            .descriptor_count(1)
-                            .stage_flags(vk::ShaderStageFlags::COMPUTE)
-                    })
-                    .collect();
-                let set_layout = dev
-                    .create_descriptor_set_layout(
-                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&layout_bindings),
-                        None,
-                    )
-                    .map_err(|e| format!("{name}: set layout: {e}"))?;
-                let set_layouts = [set_layout];
-                let layout = dev
-                    .create_pipeline_layout(
-                        &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts),
-                        None,
-                    )
-                    .map_err(|e| format!("{name}: pipeline layout: {e}"))?;
-                let entry = std::ffi::CString::new("main").unwrap();
-                let stage = vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::COMPUTE)
-                    .module(module)
-                    .name(&entry);
-                let pipeline = dev
-                    .create_compute_pipelines(
-                        ctx.pipeline_cache(),
-                        &[vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)],
-                        None,
-                    )
-                    .map_err(|(_, e)| format!("{name}: compute pipeline: {e}"))?[0];
-                pipelines.push(KernelPipeline { module, set_layout, layout, pipeline, bindings });
-            }
-        }
+    /// Register `kernels` as a [`VkPipelineSet`] against an already-built `ctx` - the shared core of both initial
+    /// construction and [`VulkanBackend::new_like`] (a fresh pipeline set on an EXISTING device, never a new
+    /// `VkContext`). Compiles nothing: each kernel is compiled on its first use ([`VkPipelineSet::get`]).
+    fn compile_pipeline_set(ctx: Arc<VkContext>, kernels: &[(&str, &str)]) -> VkPipelineSet {
+        let pipelines = kernels.iter().map(|_| std::sync::OnceLock::new()).collect();
+        let sources = kernels.iter().map(|(_, src)| (*src).to_string()).collect();
         let wgsizes = backend_api::workgroup_sizes(kernels);
         let names = kernels.iter().map(|(n, _)| n.to_string()).collect();
-        Ok(VkPipelineSet { ctx, pipelines, wgsizes, names })
+        VkPipelineSet { ctx, pipelines, sources, wgsizes, names }
+    }
+
+    /// Compile one WGSL kernel into its pipeline on `ctx`'s device.
+    fn compile_kernel(ctx: &VkContext, name: &str, src: &str) -> Result<KernelPipeline, String> {
+        let dev = &ctx.device;
+        let spirv = shader::wgsl_to_spirv(src).map_err(|e| format!("{name}: {e}"))?;
+        let bindings = shader::wgsl_bindings(src).map_err(|e| format!("{name}: {e}"))?;
+        unsafe {
+            let module = shader::make_shader_module(dev, &spirv).map_err(|e| format!("{name}: {e}"))?;
+            let layout_bindings: Vec<vk::DescriptorSetLayoutBinding> = bindings
+                .iter()
+                .map(|b| {
+                    vk::DescriptorSetLayoutBinding::default()
+                        .binding(b.binding)
+                        .descriptor_type(if b.is_uniform { vk::DescriptorType::UNIFORM_BUFFER } else { vk::DescriptorType::STORAGE_BUFFER })
+                        .descriptor_count(1)
+                        .stage_flags(vk::ShaderStageFlags::COMPUTE)
+                })
+                .collect();
+            let set_layout = dev
+                .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&layout_bindings), None)
+                .map_err(|e| format!("{name}: set layout: {e}"))?;
+            let set_layouts = [set_layout];
+            let layout = dev
+                .create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts), None)
+                .map_err(|e| format!("{name}: pipeline layout: {e}"))?;
+            let entry = std::ffi::CString::new("main").unwrap();
+            let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(&entry);
+            let pipeline = dev
+                .create_compute_pipelines(ctx.pipeline_cache(), &[vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)], None)
+                .map_err(|(_, e)| format!("{name}: compute pipeline: {e}"))?[0];
+            Ok(KernelPipeline { module, set_layout, layout, pipeline, bindings })
+        }
     }
 
     /// Build a `VulkanBackend` handle around an existing `ctx`/`pipelines` —
@@ -1039,7 +1040,7 @@ impl VulkanBackend {
     fn resolve_kernel(&self, kind: usize) -> ResolvedKernel {
         let base = self.native_base();
         if kind < base {
-            let kp = &self.pipelines.pipelines[kind];
+            let kp = self.pipelines.get(kind);
             ResolvedKernel {
                 set_layout: kp.set_layout,
                 layout: kp.layout,
@@ -2080,8 +2081,7 @@ impl Backend for VulkanBackend {
     /// entirely separate device as a "fallback" that was actually the
     /// dangerous path, not a safe one.
     fn new_like(&self, kernels: &[(&str, &str)]) -> Option<Box<dyn Backend>> {
-        let pipelines = Self::compile_pipeline_set(self.ctx.clone(), kernels)
-            .unwrap_or_else(|e| panic!("vulkan new_like: {e}"));
+        let pipelines = Self::compile_pipeline_set(self.ctx.clone(), kernels);
         let backend = Self::from_shared(self.ctx.clone(), Arc::new(pipelines), self.caps.clone(), self.max_storage_binding, Arc::default())
             .unwrap_or_else(|e| panic!("vulkan new_like: {e}"));
         Some(Box::new(backend))

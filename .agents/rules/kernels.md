@@ -86,6 +86,15 @@ Read the header comment (it states the layout and the invariants), match the
 `Params` field order exactly, and copy the thread-count expression from an
 existing caller. Assume nothing about units.
 
+Registering a kernel compiles nothing: every backend (CPU JIT, wgpu, Vulkan,
+CUDA) compiles a kernel the first time it is dispatched, once,
+whichever thread gets there first (`compiled_kernel_count()` on each backend is
+the observable, and its tests the gate). So a model appends a shared catalogue
+(`model::ops::kernel_list()`) whole and pays only for what it dispatches, and a
+first dispatch carries its kernel's compile: about 2 ms a kernel on the CPU JIT,
+5-8 ms on lavapipe. A timing loop warms up before it measures; a decode loop pays
+it on its first token only.
+
 ## C. Writing a kernel: the four traps that actually happened
 
 1. **`var<function>` arrays and runtime-bounded loops become LOCAL memory.**

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+
+//! Registering a kernel set JIT-compiles nothing: a kernel is compiled the first time it runs, once, however many
+//! threads reach it first. What makes a backend that registers a shared catalogue (the op façade's) beside its own
+//! kernels cost only the kernels it dispatches; a regression to eager compilation is invisible except as a slow start.
+
+use backend_cpu::CpuBackend;
+
+const SCALE2: &str = r#"
+struct Params { n: u32 };
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read>       x:   array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= p.n) { return; }
+    out[gid.x] = 2.0 * x[gid.x];
+}
+"#;
+
+const ADD1: &str = r#"
+struct Params { n: u32 };
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read>       x:   array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= p.n) { return; }
+    out[gid.x] = x[gid.x] + 1.0;
+}
+"#;
+
+#[test]
+fn a_kernel_is_compiled_on_its_first_dispatch_and_only_then() {
+    let cpu = CpuBackend::with_checks(&[("scale2", SCALE2), ("add1", ADD1)], false);
+    assert_eq!(cpu.compiled_kernel_count(), 0, "registering the kernel set compiled a kernel");
+    let x = cpu.storage_init("x", &[1.5f32; 100]);
+    let out = cpu.storage(100);
+    let run = |kind: usize| {
+        cpu.submit(&[], &[cpu.step(kind, &[&x, &out], &[100], 128)]);
+        cpu.read(&out, 100)
+    };
+    assert!(run(1).iter().all(|&v| v == 2.5));
+    assert_eq!(cpu.compiled_kernel_count(), 1, "only the dispatched kernel is compiled");
+    assert!(run(1).iter().all(|&v| v == 2.5));
+    assert_eq!(cpu.compiled_kernel_count(), 1, "a second dispatch recompiled");
+    assert!(run(0).iter().all(|&v| v == 3.0));
+    assert_eq!(cpu.compiled_kernel_count(), 2);
+}
+
+#[test]
+fn concurrent_first_dispatches_compile_once_and_agree() {
+    let cpu = CpuBackend::with_checks(&[("scale2", SCALE2)], false);
+    let x = cpu.storage_init("x", &[1.5f32; 100]);
+    let results: Vec<Vec<f32>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (cpu, x) = (&cpu, &x);
+                scope.spawn(move || {
+                    let out = cpu.storage(100);
+                    cpu.submit(&[], &[cpu.step(0, &[x, &out], &[100], 128)]);
+                    cpu.read(&out, 100)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("dispatch thread")).collect()
+    });
+    assert!(results.iter().all(|r| r.iter().all(|&v| v == 3.0)));
+    assert_eq!(cpu.compiled_kernel_count(), 1);
+}
