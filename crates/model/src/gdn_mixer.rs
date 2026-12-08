@@ -191,6 +191,26 @@ pub fn init_params(params: impl IntoIterator<Item = (String, usize)>, seed: u64)
     w
 }
 
+/// Which token-mixer a Qwen3.5 hybrid decoder layer uses. Generated from
+/// `full_attention_interval` exactly like the reference's `__post_init__`:
+/// layer `i` (0-indexed) is `Full` iff `(i + 1) % interval == 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerType {
+    /// Gated DeltaNet linear attention.
+    Linear,
+    /// GQA full (softmax) attention with a sigmoid output gate.
+    Full,
+}
+
+/// Build the layer-type schedule for `n_layers` at the given
+/// `full_attention_interval` (reference default 4).
+pub fn layer_types(n_layers: u32, interval: u32) -> Vec<LayerType> {
+    assert!(interval > 0, "full_attention_interval must be > 0");
+    (0..n_layers)
+        .map(|i| if (i + 1) % interval == 0 { LayerType::Full } else { LayerType::Linear })
+        .collect()
+}
+
 /// A Gated DeltaNet layer's linear projections. Their checkpoint names (here, and [`MIXER_LEAVES`] for the
 /// mixer's own weights) live in this module because the Qwen3.5 dense and MoE decoders both read them: the
 /// lowest layer the two model crates share owns them.

@@ -68,25 +68,8 @@ pub fn lora_cfg(rank: u32, alpha: f32) -> LoraCfg {
     LoraCfg::new(rank, alpha, lora_targets())
 }
 
-/// Which token-mixer a decoder layer uses. Generated from
-/// `full_attention_interval` exactly like the reference's `__post_init__`:
-/// layer `i` (0-indexed) is `Full` iff `(i + 1) % interval == 0`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayerType {
-    /// Gated DeltaNet linear attention.
-    Linear,
-    /// GQA full (softmax) attention with a sigmoid output gate.
-    Full,
-}
-
-/// Build the layer-type schedule for `n_layers` at the given
-/// `full_attention_interval` (reference default 4).
-pub fn layer_types(n_layers: u32, interval: u32) -> Vec<LayerType> {
-    assert!(interval > 0, "full_attention_interval must be > 0");
-    (0..n_layers)
-        .map(|i| if (i + 1) % interval == 0 { LayerType::Full } else { LayerType::Linear })
-        .collect()
-}
+/// The family's layer schedule ([`model::gdn_mixer::layer_types`]), named here for this decoder's callers.
+pub use model::gdn_mixer::{layer_types, LayerType};
 
 /// The `fixed_memory_revision` value this importer understands: the Qwen3.5
 /// text decoder with a sliding window and an independent GQA anchor memory on
