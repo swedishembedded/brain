@@ -175,7 +175,7 @@ fn tiny(act: TextAct, projection: Option<u32>) -> ClipTextConfig {
 /// attention quartet against the per-layer `probs` cache, and the token +
 /// positional embedding scatters.
 pub fn check_clip(seed: u64) -> Report {
-    let h = TextHarness::new(gpu_core::testgpu::dev(TEXT_PIPELINES), tiny(TextAct::QuickGelu, None), 2, 8, seed);
+    let h = TextHarness::new(gpu_core::testgpu::dev(&TEXT_PIPELINES), tiny(TextAct::QuickGelu, None), 2, 8, seed);
     directional_check(&h, 5e-3, 4, seed ^ 0x1234)
 }
 
@@ -184,7 +184,7 @@ pub fn check_clip(seed: u64) -> Report {
 /// two activations are NOT interchangeable — see
 /// `crates/gradcheck/tests/it/quick_gelu_fd.rs`.
 pub fn check_clip_bigg(seed: u64) -> Report {
-    let h = TextHarness::new(gpu_core::testgpu::dev(TEXT_PIPELINES), tiny(TextAct::GeluErf, Some(12)), 2, 8, seed);
+    let h = TextHarness::new(gpu_core::testgpu::dev(&TEXT_PIPELINES), tiny(TextAct::GeluErf, Some(12)), 2, 8, seed);
     directional_check(&h, 5e-3, 4, seed ^ 0x1234)
 }
 
@@ -211,7 +211,7 @@ pub fn check_clip_tiled(seed: u64) -> Report {
         eos_id: 22,
         pad_id: 22,
     };
-    let h = TextHarness::new(gpu_core::testgpu::dev(TEXT_PIPELINES), cfg, 2, 64, seed);
+    let h = TextHarness::new(gpu_core::testgpu::dev(&TEXT_PIPELINES), cfg, 2, 64, seed);
     directional_check(&h, 5e-4, 4, seed ^ 0x1234)
 }
 

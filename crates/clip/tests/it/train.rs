@@ -46,14 +46,14 @@ fn training_build_forward_is_identical_to_the_inference_build() {
     let init = clip::init::init_text_weights(&cfg, 11);
     let ids = clip::init::fixed_tokens(&cfg, b, t);
 
-    let infer = ClipText::new_on(gpu_core::testgpu::dev(TEXT_PIPELINES), cfg.clone(), b, t, &init);
+    let infer = ClipText::new_on(gpu_core::testgpu::dev(&TEXT_PIPELINES), cfg.clone(), b, t, &init);
     infer.set_tokens(&ids);
     infer.forward();
     let (h0, p0) = (infer.read_hidden(), infer.read_pooled());
     assert!(!infer.is_trainable());
     drop(infer);
 
-    let train = ClipText::new_train_on(gpu_core::testgpu::dev(TEXT_PIPELINES), cfg, b, t, &init);
+    let train = ClipText::new_train_on(gpu_core::testgpu::dev(&TEXT_PIPELINES), cfg, b, t, &init);
     train.set_tokens(&ids);
     train.forward();
     assert!(train.is_trainable());
@@ -85,7 +85,7 @@ fn a_gradient_step_reduces_the_proxy_objective() {
         let init = clip::init::init_text_weights(&cfg, 23);
         let ids = clip::init::fixed_tokens(&cfg, b, t);
         let m = ClipText::new_train_on(
-            gpu_core::testgpu::dev(TEXT_PIPELINES),
+            gpu_core::testgpu::dev(&TEXT_PIPELINES),
             cfg.clone(),
             b,
             t,

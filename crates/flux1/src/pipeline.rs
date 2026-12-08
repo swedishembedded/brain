@@ -507,7 +507,7 @@ impl Flux1 {
             init.into_iter().map(|(k, (_, d))| (k, d)).collect();
         // CLIP-L is small (~0.5 GB) - rides on whichever card T5-XXL landed on
         // rather than costing its own placement slot.
-        run_on_home(home, || ClipText::new_on(Gpu::new(clip::model::TEXT_PIPELINES), cfg, 1, 77, &map))
+        run_on_home(home, || ClipText::new_on(Gpu::new(&clip::model::TEXT_PIPELINES), cfg, 1, 77, &map))
     }
 
     fn t5_xxl(&self, max_len: usize, home: gpu_core::devices::Home) -> Result<T5Encoder, String> {

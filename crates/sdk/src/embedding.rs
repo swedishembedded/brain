@@ -592,7 +592,7 @@ fn load_clip(model_id: &str, tower: String, download_policy: loader::DownloadPol
     let assembly = crate::resolve_policy::resolve_with_policy("clip", &clip::spec::ClipSpec, model_id, &overrides, download_policy)?;
     let dir = assembly.roles.get("towers").ok_or_else(|| Error::Backend(format!("clip: resolved assembly {:?} has no towers role", assembly.id)))?;
 
-    let gpu = gpu_core::Gpu::new(clip::model::TEXT_PIPELINES);
+    let gpu = gpu_core::Gpu::new(&clip::model::TEXT_PIPELINES);
     let session = clip::caps::Session::load(&dir.to_string_lossy(), gpu).map_err(Error::Backend)?;
     Ok(Backend::Clip { session: Box::new(session), tower })
 }

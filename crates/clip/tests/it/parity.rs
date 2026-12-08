@@ -190,7 +190,7 @@ fn run_text_tower(
     assert_eq!(imported.len(), cfg.tensor_manifest().len());
 
     let model = ClipText::new_on(
-        gpu_core::testgpu::dev(clip::model::TEXT_PIPELINES),
+        gpu_core::testgpu::dev(&clip::model::TEXT_PIPELINES),
         cfg.clone(),
         b,
         t,
@@ -348,7 +348,7 @@ fn eva02_l336_image_tower_parity() {
 
     let weights = to_map(imported);
     let model = EvaVision::new_on(
-        gpu_core::testgpu::dev(clip::model::VISION_PIPELINES),
+        gpu_core::testgpu::dev(&clip::model::VISION_PIPELINES),
         cfg.clone(),
         1,
         &weights,
@@ -442,7 +442,7 @@ fn eva02_l336_image_tower_parity() {
     // wrong `bsz` in the attention trio all break this and nothing else.
     drop(model);
     let batched =
-        EvaVision::new_on(gpu_core::testgpu::dev(clip::model::VISION_PIPELINES), cfg.clone(), 2, &weights);
+        EvaVision::new_on(gpu_core::testgpu::dev(&clip::model::VISION_PIPELINES), cfg.clone(), 2, &weights);
     let px = g.get("pixel_values");
     let mut px2 = Vec::with_capacity(px.len() * 2);
     px2.extend_from_slice(px);

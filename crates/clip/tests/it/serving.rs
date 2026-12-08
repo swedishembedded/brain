@@ -44,7 +44,7 @@ fn dir() -> Option<String> {
 
 fn session() -> Option<Session> {
     let d = dir()?;
-    let gpu = gpu_core::testgpu::dev(clip::model::TEXT_PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&clip::model::TEXT_PIPELINES);
     Some(Session::load(&d, gpu).expect("load clip session"))
 }
 

@@ -36,8 +36,8 @@
 //! Extending `VitBlockWeights` would change a struct literal in every ViT model
 //! in the workspace for two optional hooks; the block is composed here from the
 //! same *primitives* instead - `block::layernorm_fwd` for every LayerNorm,
-//! `block::bidir_fwd` for the whole attention trio, `block::pick_gemm` for every
-//! linear, and the `rope2d` / `silu_mul` kernels dispatched directly - so no
+//! `block::bidir_fwd` for the whole attention trio, `model::ops::Ops::linear` for
+//! every linear, and the `rope2d` / `silu_mul` kernels dispatched directly - so no
 //! math is re-implemented. (`block::swiglu_fwd` is NOT used: it is a one-line
 //! `silu_mul` dispatch behind a 16-field `block::KernelIds`, 15 of whose slots
 //! this forward-only tower has no kernel for.)
@@ -59,6 +59,7 @@ use std::collections::HashMap;
 use gpu_core::provider::library::{GemmPrecision, LibraryGemmProvider};
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use model::block;
+use model::ops::{Act, DenseRows, Ops, Weight};
 use model::saved::SavedPolicy;
 use paramstore::{ParamStore, Role};
 
@@ -72,32 +73,30 @@ const T_EMBED: usize = 0;
 const T_REGION_COPY: usize = 1;
 const T_POS_ADD: usize = 2;
 const T_LAYERNORM: usize = 3;
-const T_MATMUL: usize = 4;
-const T_MATMUL_REG3: usize = 5;
-const T_BIAS_ADD: usize = 6;
-const T_SCORES: usize = 7;
-const T_SOFTMAX: usize = 8;
-const T_APPLY: usize = 9;
-const T_ADD2: usize = 10;
-// 11-12 are the forward activations and 29-30 their adjoints - resolved BY NAME
+const T_BIAS_ADD: usize = 4;
+const T_SCORES: usize = 5;
+const T_SOFTMAX: usize = 6;
+const T_APPLY: usize = 7;
+const T_ADD2: usize = 8;
+// 9-10 are the forward activations and 27-28 their adjoints - resolved BY NAME
 // from the config's `TextAct`, like the tanh pair appended at the end.
-// `layernorm_rows` is 13 - resolved BY NAME, never indexed directly.
+// `layernorm_rows` is 11 - resolved BY NAME, never indexed directly.
 // ---- backward (appended, so every index above is unchanged) ----
-const T_LN_STATS: usize = 14;
-const T_LAYERNORM_DX: usize = 16;
-const T_LN_DGAMMA: usize = 18;
-const T_LN_DBETA: usize = 19;
-const T_MATMUL_DX: usize = 20;
-const T_MATMUL_DW: usize = 21;
-const T_MATMUL_DX_REG: usize = 22;
-const T_MATMUL_DW_REG: usize = 23;
-const T_BIAS_GRAD: usize = 24;
-const T_ATTN_DSCORES: usize = 25;
-const T_ATTN_DV: usize = 26;
-const T_ATTN_DQ: usize = 27;
-const T_ATTN_DK: usize = 28;
-const T_POS_BWD: usize = 31;
-const T_EMB_BWD: usize = 32;
+const T_LN_STATS: usize = 12;
+const T_LAYERNORM_DX: usize = 14;
+const T_LN_DGAMMA: usize = 16;
+const T_LN_DBETA: usize = 17;
+const T_MATMUL_DX: usize = 18;
+const T_MATMUL_DW: usize = 19;
+const T_MATMUL_DX_REG: usize = 20;
+const T_MATMUL_DW_REG: usize = 21;
+const T_BIAS_GRAD: usize = 22;
+const T_ATTN_DSCORES: usize = 23;
+const T_ATTN_DV: usize = 24;
+const T_ATTN_DQ: usize = 25;
+const T_ATTN_DK: usize = 26;
+const T_POS_BWD: usize = 29;
+const T_EMB_BWD: usize = 30;
 
 /// Text-tower kernels - forward AND backward, one list, so an inference build
 /// and a training build share a device handle (`gpu_core::testgpu::dev` keys on
@@ -107,14 +106,14 @@ const T_EMB_BWD: usize = 32;
 /// (2.3-9.1x on a P40).
 ///
 /// The backward half is appended, never interleaved: every `T_*` index above is
-/// a position in this list and reordering it is silently wrong.
-pub const TEXT_PIPELINES: &[(&str, &str)] = &[
+/// a position in this list and reordering it is silently wrong. [`TEXT_PIPELINES`]
+/// is this table followed by the shared façade's set, which the forward linears
+/// run through.
+const TEXT_INDEXED: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     ("region_copy", kernels::REGION_COPY),
     ("pos_add", kernels::POS_ADD),
     ("layernorm", kernels::LAYERNORM),
-    ("matmul", kernels::MATMUL),
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("bias_add", kernels::BIAS_ADD),
     ("attn_scores", kernels::ATTN_SCORES),
     ("attn_softmax", kernels::ATTN_SOFTMAX),
@@ -145,6 +144,36 @@ pub const TEXT_PIPELINES: &[(&str, &str)] = &[
     ("gelu", kernels::GELU),
     ("gelu_bwd", kernels::GELU_BWD),
 ];
+
+/// Every kernel a `Gpu` running the text tower registers: [`TEXT_INDEXED`], then
+/// what [`Ops`] resolves by name. Every forward linear runs through
+/// [`Ops::linear`]; a kernel is compiled on its first dispatch, so the façade
+/// kernels the tower never runs cost nothing.
+pub static TEXT_PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| with_facade(TEXT_INDEXED));
+
+/// `indexed` followed by the shared façade's kernels: [`model::ops::kernel_list`]
+/// (what [`Ops::new`] requires) and the dense linears' register tile. Each name
+/// once, `indexed`'s spelling first, so its fixed slots stay where its index
+/// constants expect them.
+fn with_facade(indexed: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    let mut list = indexed.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+}
+
+/// The façade over `gpu`, or a panic naming the list its kernels come from.
+fn tower_ops(gpu: &Gpu, list: &str) -> Ops {
+    Ops::new(gpu.share()).unwrap_or_else(|e| panic!("clip: the tower's Gpu lacks the shared kernel set - register clip::model::{list}: {e}"))
+}
+
+/// `y[yoff ..] = act @ W^T` for the `[n, k]` fp32 parameter `w`, through the
+/// shared façade at [`DenseRows::TileWhenFull`] (the register tile once the
+/// output fills one, the naive `matmul` below it): `block::pick_gemm`'s rule,
+/// which both towers were measured on.
+fn linear(ops: &Ops, s: &mut Vec<Step>, act: &Act, w: &DeviceBuffer, (n, k): (u32, u32), y: &DeviceBuffer, yoff: u64) {
+    ops.linear(s, &Weight::dense_f32(w.clone(), n, k), act, y, yoff, DenseRows::TileWhenFull);
+}
 
 /// One text layer's SSA activations.
 pub struct TextLayerBufs {
@@ -208,6 +237,8 @@ pub struct ClipText {
     pub gpu: Gpu,
     pub cfg: ClipTextConfig,
     pub ps: ParamStore,
+    /// The shared façade every forward linear runs through.
+    ops: Ops,
     b: u32,
     t: u32,
     tokens: DeviceBuffer,
@@ -266,7 +297,7 @@ impl ClipText {
         t: u32,
         init: &HashMap<String, Vec<f32>>,
     ) -> ClipText {
-        ClipText::new_train_on(Gpu::new(TEXT_PIPELINES), cfg, b, t, init)
+        ClipText::new_train_on(Gpu::new(&TEXT_PIPELINES), cfg, b, t, init)
     }
 
     fn build(
@@ -321,6 +352,7 @@ impl ClipText {
             text_embeds: cfg.projection.map(|p| gpu.storage(b as u64 * p as u64)),
             tokens,
             eos_rows,
+            ops: tower_ops(&gpu, "TEXT_PIPELINES"),
             gpu,
             cfg,
             ps,
@@ -369,12 +401,13 @@ impl ClipText {
         })
     }
 
-    fn gemm(&self, m: u32, n: u32) -> (usize, gpu_core::Dispatch) {
-        block::pick_gemm(m as usize, n as usize, T_MATMUL, T_MATMUL_REG3, false)
+    /// `out[m, n] = x[m, k] @ W^T` for the `[n, k]` parameter `w` ([`linear`]).
+    fn linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &str, out: &DeviceBuffer, (m, k, n): (u32, u32, u32)) {
+        linear(&self.ops, s, &self.ops.act_f32(x, 0, m, k), self.w(w), (n, k), out, 0);
     }
 
     /// Backward-GEMM kernel + dispatch threads, picked on the OUTPUT dims - the
-    /// same policy `block::pick_gemm` implements for the forward (the tiled
+    /// rule the forward's [`DenseRows::TileWhenFull`] runs (the tiled
     /// `matmul_{dx,dw}_reg` share `matmul_reg3`'s 128x128 / 256-thread shape and
     /// are bit-compatible with the naive kernels). `matmul_dw` writes `[n,k]`
     /// and `matmul_dx` writes `[m,k]`, so each passes its own output dims.
@@ -420,8 +453,7 @@ impl ClipText {
                 n,
                 c.eps,
             ));
-            let (mk, mt) = self.gemm(n, 3 * h);
-            s.push(g.dispatch(mk, &[&lb.ln1, self.w(&format!("{p}.qkv.weight")), &lb.qkv], &[n, h, 3 * h], mt));
+            self.linear(&mut s, &lb.ln1, &format!("{p}.qkv.weight"), &lb.qkv, (n, h, 3 * h));
             // `bias_add` Params: [m, n]; bufs [out(rw), bias].
             s.push(g.step(T_BIAS_ADD, &[&lb.qkv, self.w(&format!("{p}.qkv.bias"))], &[n, 3 * h], n * 3 * h));
 
@@ -433,8 +465,7 @@ impl ClipText {
             s.push(g.step(T_SOFTMAX, &[&self.scores, &lb.probs], &[b, c.heads, t], b * c.heads * t));
             s.push(g.step(T_APPLY, &[&lb.probs, &lb.qkv, &lb.ctx], &[b, c.heads, t, hd, 3 * h, 2 * h, h], b * c.heads * t * hd));
 
-            let (mk, mt) = self.gemm(n, h);
-            s.push(g.dispatch(mk, &[&lb.ctx, self.w(&format!("{p}.proj.weight")), &lb.attn_out], &[n, h, h], mt));
+            self.linear(&mut s, &lb.ctx, &format!("{p}.proj.weight"), &lb.attn_out, (n, h, h));
             s.push(g.step(T_BIAS_ADD, &[&lb.attn_out, self.w(&format!("{p}.proj.bias"))], &[n, h], n * h));
             s.push(g.step(T_ADD2, &[&self.x[l], &lb.attn_out, &lb.res], &[n * h], n * h));
 
@@ -449,12 +480,10 @@ impl ClipText {
                 n,
                 c.eps,
             ));
-            let (mk, mt) = self.gemm(n, inter);
-            s.push(g.dispatch(mk, &[&lb.ln2, self.w(&format!("{p}.fc1.weight")), &lb.h], &[n, h, inter], mt));
+            self.linear(&mut s, &lb.ln2, &format!("{p}.fc1.weight"), &lb.h, (n, h, inter));
             s.push(g.step(T_BIAS_ADD, &[&lb.h, self.w(&format!("{p}.fc1.bias"))], &[n, inter], n * inter));
             s.push(g.step(act, &[&lb.h, &lb.h_act], &[n * inter], n * inter));
-            let (mk, mt) = self.gemm(n, h);
-            s.push(g.dispatch(mk, &[&lb.h_act, self.w(&format!("{p}.fc2.weight")), &lb.mlp_out], &[n, inter, h], mt));
+            self.linear(&mut s, &lb.h_act, &format!("{p}.fc2.weight"), &lb.mlp_out, (n, inter, h));
             s.push(g.step(T_BIAS_ADD, &[&lb.mlp_out, self.w(&format!("{p}.fc2.bias"))], &[n, h], n * h));
             s.push(g.step(T_ADD2, &[&lb.res, &lb.mlp_out, &self.x[l + 1]], &[n * h], n * h));
         }
@@ -475,8 +504,7 @@ impl ClipText {
         s.push(g.step(T_EMBED, &[&self.eos_rows, &self.hidden, &self.pooled], &[h, b], b * h));
         if let Some(te) = &self.text_embeds {
             let p = c.projection.expect("text_embeds without projection dim");
-            let (mk, mt) = self.gemm(b, p);
-            s.push(g.dispatch(mk, &[&self.pooled, self.w("text_projection.weight"), te], &[b, h, p], mt));
+            self.linear(&mut s, &self.pooled, "text_projection.weight", te, (b, h, p));
         }
         s
     }
@@ -779,25 +807,24 @@ const V_REGION_COPY: usize = 2;
 const V_BIAS_ADD: usize = 3;
 const V_ADD2: usize = 4;
 const V_LAYERNORM: usize = 5;
-const V_MATMUL: usize = 6;
-const V_MATMUL_REG3: usize = 7;
-const V_ROPE2D: usize = 8;
-const V_SCORES: usize = 9;
-const V_SOFTMAX: usize = 10;
-const V_APPLY: usize = 11;
-const V_SILU_MUL: usize = 12;
-const V_L2NORM: usize = 13;
-const V_POS_ADD: usize = 14;
+const V_ROPE2D: usize = 6;
+const V_SCORES: usize = 7;
+const V_SOFTMAX: usize = 8;
+const V_APPLY: usize = 9;
+const V_SILU_MUL: usize = 10;
+const V_L2NORM: usize = 11;
+const V_POS_ADD: usize = 12;
 
-pub const VISION_PIPELINES: &[(&str, &str)] = &[
+/// The kernels [`EvaVision`] dispatches by a `V_*` position (resolved by name
+/// through [`EvaVision::k`]). [`VISION_PIPELINES`] is this table followed by the
+/// shared façade's set, which the linears run through.
+const VISION_INDEXED: &[(&str, &str)] = &[
     ("conv2d", kernels::CONV2D),
     ("nchw_nlc", kernels::NCHW_NLC),
     ("region_copy", kernels::REGION_COPY),
     ("bias_add", kernels::BIAS_ADD),
     ("add2", kernels::ADD2),
     ("layernorm", kernels::LAYERNORM),
-    ("matmul", kernels::MATMUL),
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("rope2d", kernels::ROPE2D),
     ("attn_scores_bidir", kernels::ATTN_SCORES_BIDIR),
     ("attn_softmax_bidir", kernels::ATTN_SOFTMAX_BIDIR),
@@ -807,6 +834,10 @@ pub const VISION_PIPELINES: &[(&str, &str)] = &[
     ("pos_add", kernels::POS_ADD),
     ("layernorm_rows", kernels::LAYERNORM_ROWS),
 ];
+
+/// Every kernel a `Gpu` running the EVA tower registers: [`VISION_INDEXED`],
+/// then what [`Ops`] resolves by name (see [`TEXT_PIPELINES`]).
+pub static VISION_PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| with_facade(VISION_INDEXED));
 
 /// One EVA block's SSA activations.
 pub struct EvaBlockBufs {
@@ -828,7 +859,9 @@ pub struct EvaVision {
     pub gpu: Gpu,
     pub cfg: EvaVisionConfig,
     pub ps: ParamStore,
-    /// [`VISION_PIPELINES`] positions -> this handle's pipeline indices,
+    /// The shared façade every linear runs through.
+    ops: Ops,
+    /// [`VISION_INDEXED`] positions -> this handle's pipeline indices,
     /// resolved by name once at build time. See the `V_*` constants above and
     /// [`EvaVision::k`].
     kernels: Vec<usize>,
@@ -931,7 +964,7 @@ impl EvaVision {
             norm_out: gpu.storage(n * w),
             head_out: gpu.storage(b as u64 * cfg.embed_dim as u64),
             cls_l2: gpu.storage(b as u64 * cfg.embed_dim as u64),
-            kernels: VISION_PIPELINES
+            kernels: VISION_INDEXED
                 .iter()
                 .map(|(name, _)| {
                     gpu.kernel_index(name).unwrap_or_else(|| {
@@ -939,6 +972,7 @@ impl EvaVision {
                     })
                 })
                 .collect(),
+            ops: tower_ops(&gpu, "VISION_PIPELINES"),
             gpu,
             cfg,
             ps,
@@ -956,8 +990,9 @@ impl EvaVision {
     fn k(&self, v: usize) -> usize {
         self.kernels[v]
     }
-    fn gemm(&self, m: u32, n: u32) -> (usize, gpu_core::Dispatch) {
-        block::pick_gemm(m as usize, n as usize, self.k(V_MATMUL), self.k(V_MATMUL_REG3), false)
+    /// `out[m, n] = x[m, k] @ W^T` for the `[n, k]` parameter `w` ([`linear`]).
+    fn linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &str, out: &DeviceBuffer, (m, k, n): (u32, u32, u32)) {
+        linear(&self.ops, s, &self.ops.act_f32(x, 0, m, k), self.w(w), (n, k), out, 0);
     }
 
     fn build_steps(&self) -> Vec<Step> {
@@ -1055,8 +1090,7 @@ impl EvaVision {
                 n,
                 c.eps,
             ));
-            let (mk, mt) = self.gemm(n, 3 * w);
-            s.push(g.dispatch(mk, &[&bb.norm1, self.w(&format!("{p}.qkv.weight")), &bb.qkv], &[n, w, 3 * w], mt));
+            self.linear(&mut s, &bb.norm1, &format!("{p}.qkv.weight"), &bb.qkv, (n, w, 3 * w));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.qkv, self.w(&format!("{p}.qkv.bias"))], &[n, 3 * w], n * 3 * w));
 
             // 2D RoPE on q and k, EXCLUDING the cls token: bind the fused qkv at
@@ -1092,8 +1126,7 @@ impl EvaVision {
                 n,
                 c.eps,
             ));
-            let (mk, mt) = self.gemm(n, w);
-            s.push(g.dispatch(mk, &[&bb.inner_ln, self.w(&format!("{p}.proj.weight")), &bb.attn_proj], &[n, w, w], mt));
+            self.linear(&mut s, &bb.inner_ln, &format!("{p}.proj.weight"), &bb.attn_proj, (n, w, w));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.attn_proj, self.w(&format!("{p}.proj.bias"))], &[n, w], n * w));
             s.push(g.step(self.k(V_ADD2), &[&self.x[l], &bb.attn_proj, &bb.res], &[n * w], n * w));
 
@@ -1109,11 +1142,9 @@ impl EvaVision {
                 n,
                 c.eps,
             ));
-            let (mk, mt) = self.gemm(n, m);
-            s.push(g.dispatch(mk, &[&bb.norm2, self.w(&format!("{p}.w1.weight")), &bb.w1], &[n, w, m], mt));
+            self.linear(&mut s, &bb.norm2, &format!("{p}.w1.weight"), &bb.w1, (n, w, m));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.w1, self.w(&format!("{p}.w1.bias"))], &[n, m], n * m));
-            let (mk, mt) = self.gemm(n, m);
-            s.push(g.dispatch(mk, &[&bb.norm2, self.w(&format!("{p}.w2.weight")), &bb.w2], &[n, w, m], mt));
+            self.linear(&mut s, &bb.norm2, &format!("{p}.w2.weight"), &bb.w2, (n, w, m));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.w2, self.w(&format!("{p}.w2.bias"))], &[n, m], n * m));
             // `silu_mul` Params: a SINGLE `total` (not [rows, cols]).
             s.push(g.step(self.k(V_SILU_MUL), &[&bb.w1, &bb.w2, &bb.swiglu], &[n * m], n * m));
@@ -1128,8 +1159,7 @@ impl EvaVision {
                 n,
                 c.eps,
             ));
-            let (mk, mt) = self.gemm(n, w);
-            s.push(g.dispatch(mk, &[&bb.ffn_ln, self.w(&format!("{p}.w3.weight")), &bb.mlp_out], &[n, m, w], mt));
+            self.linear(&mut s, &bb.ffn_ln, &format!("{p}.w3.weight"), &bb.mlp_out, (n, m, w));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.mlp_out, self.w(&format!("{p}.w3.bias"))], &[n, w], n * w));
             s.push(g.step(self.k(V_ADD2), &[&bb.res, &bb.mlp_out, &self.x[l + 1]], &[n * w], n * w));
         }
@@ -1147,15 +1177,9 @@ impl EvaVision {
         ));
         // head over the cls row of each sample: `use_mean_pooling=False` ->
         // `norm(x)[:, 0]`. Row `si*seq` is a multiple of 64 floats (w = 1024).
-        for si in 0..b as u64 {
-            let (mk, mt) = self.gemm(1, c.embed_dim);
-            s.push(g.dispatch_sliced(
-                mk,
-                &[&self.norm_out, self.w("head.weight"), &self.head_out],
-                &[(si * seq as u64 * w as u64, 0), (0, 0), (si * c.embed_dim as u64, 0)],
-                &[1, w, c.embed_dim],
-                mt,
-            ));
+        for si in 0..b {
+            let cls = self.ops.act_f32(&self.norm_out, si * seq, 1, w);
+            linear(&self.ops, &mut s, &cls, self.w("head.weight"), (c.embed_dim, w), &self.head_out, si as u64 * c.embed_dim as u64);
         }
         s.push(g.step(self.k(V_BIAS_ADD), &[&self.head_out, self.w("head.bias")], &[b, c.embed_dim], b * c.embed_dim));
         // PuLID's `id_cond_vit`: the L2-normalized cls embedding.

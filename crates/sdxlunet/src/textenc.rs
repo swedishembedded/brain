@@ -94,7 +94,7 @@ impl TextEncoders {
         // `new_like`: a DIFFERENT kernel set on the SAME device. Each crate
         // resolves kernel indices against the list it registered, so building a
         // ClipText on a Gpu made from sdxlunet::KERNELS binds the wrong pipelines.
-        Ok(ClipText::new_on(self.gpu.new_like(clip::model::TEXT_PIPELINES), cfg.clone(), 1, CONTEXT as u32, &map))
+        Ok(ClipText::new_on(self.gpu.new_like(&clip::model::TEXT_PIPELINES), cfg.clone(), 1, CONTEXT as u32, &map))
     }
 
     /// Encode every prompt in one pass, so the towers are built and dropped ONCE

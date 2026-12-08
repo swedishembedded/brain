@@ -78,7 +78,7 @@ fn eva_vision_resolves_its_kernels_by_name_on_a_shared_device() {
         .map(|i| (i as f32 * 0.017).sin())
         .collect();
 
-    let dev = gpu_core::testgpu::dev(VISION_PIPELINES);
+    let dev = gpu_core::testgpu::dev(&VISION_PIPELINES);
 
     let bare = EvaVision::new_on(dev.share(), cfg.clone(), 1, &w);
     bare.set_pixels(&px);
@@ -150,4 +150,12 @@ fn clip_vision_resolves_its_kernels_by_name_on_a_shared_device() {
         want,
         "ClipVision output differs on a shared device: kernels were resolved by position, not by name"
     );
+}
+
+/// Both towers build a `model::ops::Ops` over their own lists, so each list holds the whole façade set: one short of
+/// it builds here and panics on a serving engine's first request.
+#[test]
+fn the_text_and_eva_kernel_lists_hold_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&TEXT_PIPELINES);
+    model::ops::assert_kernel_list_complete(&VISION_PIPELINES);
 }
