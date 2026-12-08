@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use data::rng::Rng;
 use gpu_core::Gpu;
 use model::adapter::bank::{AdapterBankConfig, AdapterServing, AdapterTargets, VerifiedAdapter};
-use model::lora::device_adapter::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use model::paged::BlockTable;
 use model::serve::{AdapterAvailability, AdapterId, PagedDecoder};
 use qwen35::config::{lora_cfg, Qwen35Config};
@@ -276,7 +276,7 @@ fn an_adapter_the_trainer_wrote_is_served() {
     qwen35::lora::save_adapter_with_lineage(path.to_str().unwrap(), &trained, "local/tiny:lab:chat:v1", "local/tiny", None, None).unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
-    let (adapter, card) = model::lora::device_adapter::parse_adapter(&bytes, "adapter.safetensors").unwrap();
+    let (adapter, card) = model::adapter::file::parse_adapter(&bytes, "adapter.safetensors").unwrap();
     std::fs::remove_dir_all(&dir).ok();
     let descriptor = card.adapter.as_ref().unwrap();
     assert_eq!((card.family.as_str(), descriptor.kind.as_str()), ("qwen35", "lora"));

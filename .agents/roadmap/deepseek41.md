@@ -317,7 +317,7 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   façade's tensor cores (bf16-rounded activations, a TF32 candidate, or the stored GEMV/GEMM tiers) instead of the f32
   decode, `wo_a` per group through the façade, the sparse-attention backward's query pass (one thread per row and head).
   Open: the generic stack's `model::Model` / `ChatTrainer` / SDK registration (the capability map's last row), adapter
-  save and load (`model::lora::device_adapter`), a PyTorch autograd reference of the gradients (the finite differences
+  save and load (`model::adapter::file`), a PyTorch autograd reference of the gradients (the finite differences
   stand in), batches of several sequences per step, a quantized-activation (straight-through) training forward.
 - DS-42 done (GPU ladder rung 1b: direct edits of the whole release on one A100): `deepseek41::train::edit::Editor`
   is the model as `model::editing::Editable` (capability map: "Direct editing on the shared stack" below), so
@@ -460,7 +460,7 @@ What brain's shared training stack asks of a model, and where DeepSeek V4.1 stan
 | optimiser | `optim::Optim` device AdamW | done |
 | activation memory | `model::saved` policy (keep / recompute) | the trainer always recomputes per layer (activation checkpointing: each layer's input stream and collapse gains kept, the layer recomputed before its backward); `set_saved_policy` belongs to `model::Model`, which deepseek41 does not implement |
 | frozen weights that do not fit the device | (no generic layer-streamed LoRA trainer: `qwen35::stream_train` is model-local) | the model's own streaming (`Model::layer_weights`, the resident budget and the expert cache) serves forward, recompute and backward |
-| generic fine-tuners, SDK, served job, conformance | `model::Model`, `model::finetune::ChatTrainer`, `model::training::TokenObjectives`, `model::adapter::sites::LoraSites`, `sdk::study::ARCHS`, `model::conformance::Subject` | open: `model::Model::new(cfg, b, t, init)` builds a model from an f32 init map, which a 763 B checkpoint cannot be; the trainer is driven directly. Next: `LoraSites` for the four sites, `ChatTrainer::train_lora` over `Trainer` (a checkpoint path, not an init map), adapter save through `model::lora::device_adapter`, then token objectives |
+| generic fine-tuners, SDK, served job, conformance | `model::Model`, `model::finetune::ChatTrainer`, `model::training::TokenObjectives`, `model::adapter::sites::LoraSites`, `sdk::study::ARCHS`, `model::conformance::Subject` | open: `model::Model::new(cfg, b, t, init)` builds a model from an f32 init map, which a 763 B checkpoint cannot be; the trainer is driven directly. Next: `LoraSites` for the four sites, `ChatTrainer::train_lora` over `Trainer` (a checkpoint path, not an init map), adapter save through `model::adapter::file`, then token objectives |
 
 ## Direct editing on the shared stack (capability map)
 
@@ -476,7 +476,7 @@ What `modelopt::edit` (the target search, the second moments, the preservation-c
 | a residual override and its gradient (the target search) | `EditSeams::{set_residual_override, write_override, override_grad}` | done: the rows replaced in the stream before the boundary's layer, the backward run only down to the boundary |
 | an edit applied without rewriting the checkpoint | `forward::LinearAdapter` (`Model::set_adapter`) | done: each written site's difference as an f32 overlay `y += x D^T` on the device, added by the training forward and the inference forward (new hook on the shared expert's `w2`; `wo_b` had one); `read_weight` is the stored fp8 weight decoded plus the overlay |
 | edit sites | `Editable::linear_sites`, `EditSeams::mlp_output_leaf` | `ffn.shared_experts.w2` (default, the MLP output) and `attn.wo_b` of every layer; routed experts are not sites (an expert sees only the rows routed to it, so a key at one is gated by routing; open) |
-| the SDK / CLI front end (`brain edit`, `brain::ModelEditor`), adapter file | `ChatTrainer::edit`, `model::lora::device_adapter::save_pairs` | open: needs the generic `ChatTrainer` registration the training map lists; the factors `modelopt::edit` returns are already the adapter |
+| the SDK / CLI front end (`brain edit`, `brain::ModelEditor`), adapter file | `ChatTrainer::edit`, `model::adapter::file::save_pairs` | open: needs the generic `ChatTrainer` registration the training map lists; the factors `modelopt::edit` returns are already the adapter |
 
 ## What the reference does beyond the specification
 

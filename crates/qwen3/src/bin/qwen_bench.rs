@@ -1423,7 +1423,7 @@ fn lora_decode_bench(a: &[String]) {
     let t0 = Instant::now();
     let mut base = Qwen::new_shard_dt_decode(cfg.clone(), ctx, &*src, shard.clone(), qwen3::Dtype::F32);
     drop(src);
-    let folded_src = model::lora::device_adapter::FoldedSource::open(qwen3::open_checkpoint(weights).unwrap_or_else(|e| panic!("{e}")).1, adapter).unwrap_or_else(|e| panic!("{e}"));
+    let folded_src = model::adapter::file::FoldedSource::open(qwen3::open_checkpoint(weights).unwrap_or_else(|e| panic!("{e}")).1, adapter).unwrap_or_else(|e| panic!("{e}"));
     let folded = Qwen::new_shard_dt_decode(cfg.clone(), ctx, &folded_src, shard, qwen3::Dtype::F32);
     drop(folded_src);
     eprintln!("built base + folded in {:.1}s", t0.elapsed().as_secs_f32());

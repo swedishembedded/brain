@@ -64,8 +64,8 @@ use super::saved_bank::SavedBank;
 use super::sites::{ExpertSite, LoraSites, SavedSite};
 use super::LinearSite;
 use crate::dispatch::{lora_bank_group_rows, lora_bank_rows, rank_word, LoraBank, LoraBankKernels, LoraBankRows, LoraGroupBank, LoraGroupOut, LORA_GROUP_MAX, LORA_SLOT_NONE};
-use crate::lora::device_adapter::ExpertPair;
-use crate::lora::device_adapter::{AdapterSite, DeviceAdapter};
+use crate::adapter::file::ExpertPair;
+use crate::adapter::file::{AdapterSite, DeviceAdapter};
 use crate::paged::{KvNamespace, NamespaceIds, BASE_KV_NAMESPACE};
 use crate::serve::{AdapterAvailability, AdapterId};
 

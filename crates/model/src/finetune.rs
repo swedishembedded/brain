@@ -397,7 +397,7 @@ pub fn export_brain_checkpoint(family: &str, trained: &Path, tokenizer_dir: &Pat
         if !keep_going() {
             return Ok(false);
         }
-        crate::lora::device_adapter::fold_adapter_into(&mut tensors, &path(adapter)?).map_err(|e| format!("{family}: folding {}: {e}", adapter.display()))?;
+        crate::adapter::file::fold_adapter_into(&mut tensors, &path(adapter)?).map_err(|e| format!("{family}: folding {}: {e}", adapter.display()))?;
         if !keep_going() {
             return Ok(false);
         }
@@ -516,7 +516,7 @@ mod tests {
     /// as they were; an adapter naming a tensor the checkpoint lacks is refused and leaves nothing behind.
     #[test]
     fn a_brain_checkpoint_export_folds_an_adapter() {
-        use crate::lora::device_adapter::{save_pairs, PairToSave};
+        use crate::adapter::file::{save_pairs, PairToSave};
         let dir = std::env::temp_dir().join(format!("brain-export-brain-fold-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

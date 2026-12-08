@@ -42,6 +42,13 @@ deltas, the projection, a device file of every kind and a third-party file,
 with the exact bytes each writer puts on disk). Every host-Pair family reads
 its saved adapter through `adapter::pair_file::read` (wan read the header by
 hand, without the family check).
+The device adapter file (saved, read and folded by every LLM family) is one
+module, `model::adapter::file` (it was `model::lora::device_adapter` beside a
+second reader, `AdapterFile`): `AdapterFile` is the one reader of every kind,
+`into_low_rank` the checked LoRA view every low-rank consumer takes, and
+`fold_into`/`fold_adapter_into` the kind-general fold (a LoRA's stacked expert
+pairs and full tensors included; DoRA, IA3 and LoKr fold through the same
+call).
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
@@ -91,11 +98,7 @@ each component from the store.
   both crates. Safety net: the mixer and family pins and both crates' parity
   suites.
 - **EC-8 The rest of the adapter duplication.** In order of evidence:
-  `lora::device_adapter` (file I/O of the device family, about 700 lines)
-  belongs in `model::adapter`, where `adapter::file::AdapterFile` reads the
-  same files a second way (all kinds, without experts, saved tensors or
-  leaves) - one reader with a kind-general fold; the five host `LoraAdapter`
-  wrappers (flux2, ltxv, s3dit, supir, wan) each repeat the seeded init,
+  the five host `LoraAdapter` wrappers (flux2, ltxv, s3dit, supir, wan) each repeat the seeded init,
   `rank`/`alpha`/`to_tensors`/`from_tensors` and the pair-file save/load
   around a model-specific site table and field walk, which one generic host
   adapter over a `sites + field` table would hold; the four device `lora.rs`

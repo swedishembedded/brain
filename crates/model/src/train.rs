@@ -1788,7 +1788,7 @@ impl Publication<'_> {
         let path = match &self.content {
             Published::Adapter { snapshots, provenance } => {
                 let path = snapshots.path(completed);
-                crate::lora::device_adapter::save_lora_with_lineage(path.to_str().expect("utf-8 path"), model, &snapshots.lora, snapshots.card_id, snapshots.base_id, snapshots.family, None, provenance.map(|of| of(completed)))?;
+                crate::adapter::file::save_lora_with_lineage(path.to_str().expect("utf-8 path"), model, &snapshots.lora, snapshots.card_id, snapshots.base_id, snapshots.family, None, provenance.map(|of| of(completed)))?;
                 path
             }
             Published::Weights { dir } => {
@@ -2664,7 +2664,7 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
                 eprintln!("step {:>6}  lr {:.2e}  train {:.4}  eval {:.4}", step + 1, lr, loss, eval_loss);
                 if let Some(snapshots) = control.snapshots.as_ref().filter(|_| writer) {
                     let path = snapshots.path(step + 1);
-                    crate::lora::device_adapter::save_lora_with_lineage(
+                    crate::adapter::file::save_lora_with_lineage(
                         path.to_str().expect("utf-8 path"),
                         &model,
                         &snapshots.lora,

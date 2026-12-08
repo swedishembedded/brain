@@ -161,7 +161,7 @@ impl ChatTrainer for Inkling2Trainer {
             let mut engine = crate::serve::Engine::open(ops, base, opts).map_err(|e| invalid(base, e))?;
             if let Some(path) = adapter {
                 let name = path.to_str().ok_or_else(|| invalid(path, "not a UTF-8 path"))?;
-                let read = model::lora::device_adapter::read_adapter_with_experts(name)?;
+                let read = model::adapter::file::read_adapter_with_experts(name)?;
                 let mut leaves: Vec<String> = read.sites.iter().map(|s| s.base.as_str()).chain(read.experts.iter().map(|p| p.base.as_str())).map(|b| read.leaf(b).to_string()).collect();
                 leaves.sort();
                 leaves.dedup();
@@ -177,7 +177,7 @@ impl ChatTrainer for Inkling2Trainer {
     fn save_adapter(trained: &Inkling2Train, path: &Path, lineage: &AdapterLineage<'_>) -> std::io::Result<()> {
         let lora = trained.train_config().lora.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "inkling2: a full fine-tune has no adapter to save"))?;
         let name = path.to_str().ok_or_else(|| invalid(path, "not a UTF-8 path"))?;
-        model::lora::device_adapter::save_lora_with_lineage(name, trained, lora, lineage.card_id, lineage.base_id, FAMILY, lineage.dataset_id, lineage.provenance.clone())
+        model::adapter::file::save_lora_with_lineage(name, trained, lora, lineage.card_id, lineage.base_id, FAMILY, lineage.dataset_id, lineage.provenance.clone())
     }
 
     /// The trained file (a full fine-tune's save: the published names with the checkpoint's config in its header) as

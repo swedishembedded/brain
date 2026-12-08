@@ -51,7 +51,7 @@ pub struct ChatScore {
 pub(crate) fn scored_source(weights: &str, adapter: Option<&str>) -> (QwenConfig, Box<dyn checkpoint::TensorSource>) {
     let (mut cfg, src) = crate::open_checkpoint(weights).unwrap_or_else(|e| panic!("{e}"));
     let Some(a) = adapter else { return (cfg, src) };
-    let folded = model::lora::device_adapter::FoldedSource::open(src, a).expect("fold adapter into base tensors");
+    let folded = model::adapter::file::FoldedSource::open(src, a).expect("fold adapter into base tensors");
     cfg.lora = None;
     (cfg, Box::new(folded))
 }

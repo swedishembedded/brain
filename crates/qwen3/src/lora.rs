@@ -14,7 +14,7 @@
 //! forward pass pays zero extra cost versus the unadapted base.
 //!
 //! The actual save/fold I/O lives once, generically,
-//! in `model::lora::device_adapter` (self-improve roadmap P4 -- this used to
+//! in `model::adapter::file` (self-improve roadmap P4 -- this used to
 //! be a near-verbatim copy shared with `qwen35moe::lora`/`deepseek2::lora`;
 //! `qwen35moe`'s and `deepseek2`'s own doc comments called theirs "a direct
 //! port" of this file). This module is now just the thin, qwen3-specific
@@ -25,13 +25,13 @@ use std::collections::HashMap;
 use crate::config::{LoraCfg, QwenConfig};
 
 /// Write only this model's `.lora_a`/`.lora_b` tensors -- never the frozen
-/// base -- to `path`. See `model::lora::device_adapter::save_adapter`.
+/// base -- to `path`. See `model::adapter::file::save_adapter`.
 pub fn save_adapter<M: model::Model<Config = QwenConfig>>(path: &str, model: &M, card_id: &str, base_id: &str, dataset_id: Option<&str>) -> std::io::Result<()> {
     save_adapter_with_lineage(path, model, card_id, base_id, dataset_id, None)
 }
 
 /// [`save_adapter`], recording the training run that produced the adapter on
-/// its card. See `model::lora::device_adapter::save_adapter_with_lineage`.
+/// its card. See `model::adapter::file::save_adapter_with_lineage`.
 pub fn save_adapter_with_lineage<M: model::Model<Config = QwenConfig>>(
     path: &str,
     model: &M,
@@ -45,18 +45,18 @@ pub fn save_adapter_with_lineage<M: model::Model<Config = QwenConfig>>(
         .lora
         .as_ref()
         .unwrap_or_else(|| panic!("save_adapter: model was not built with a LoraCfg"));
-    model::lora::device_adapter::save_lora_with_lineage(path, model, lora, card_id, base_id, "qwen", dataset_id, training)
+    model::adapter::file::save_lora_with_lineage(path, model, lora, card_id, base_id, "qwen", dataset_id, training)
 }
 
 /// An adapter file read and validated into host memory, with no base model
 /// involved - what [`crate::Qwen::attach_adapter_pairs`] applies at runtime.
-pub use model::lora::device_adapter::{parse_adapter, read_adapter, AdapterSite, DeviceAdapter, SavedTensor};
+pub use model::adapter::file::{parse_adapter, read_adapter, AdapterSite, DeviceAdapter, SavedTensor};
 
 /// Fold an adapter saved by [`save_adapter`] into a base model's host tensor
 /// map (name -> row-major `[out, in]` data), in place. `base` must already
 /// contain every targeted linear's weight under its plain name (e.g.
-/// `blocks.0.attn.wq.weight`). See `model::lora::device_adapter::fold_adapter_into`.
+/// `blocks.0.attn.wq.weight`). See `model::adapter::file::fold_adapter_into`.
 pub fn fold_adapter_into(base: &mut HashMap<String, Vec<f32>>, adapter_path: &str) -> std::io::Result<LoraCfg> {
-    let (rank, alpha) = model::lora::device_adapter::fold_adapter_into(base, adapter_path)?;
+    let (rank, alpha) = model::adapter::file::fold_adapter_into(base, adapter_path)?;
     Ok(LoraCfg::new(rank, alpha, vec![]))
 }

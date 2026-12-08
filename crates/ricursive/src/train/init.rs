@@ -34,7 +34,7 @@ impl<'a> AdapterInit<'a> {
 
     /// The factors of `adapter` (an adapter written by a previous run) over `base`, to continue its training. The
     /// adapter must be the model's: its rank and every site are checked against `cfg`.
-    pub fn continued(cfg: &TrainConfig, base: &'a dyn TensorSource, adapter: &model::lora::device_adapter::DeviceAdapter) -> Result<AdapterInit<'a>, String> {
+    pub fn continued(cfg: &TrainConfig, base: &'a dyn TensorSource, adapter: &model::adapter::file::DeviceAdapter) -> Result<AdapterInit<'a>, String> {
         use model::adapter::sites::LoraSites;
         let lora = cfg.lora.as_ref().ok_or("ricursive: the configuration trains no adapter")?;
         if adapter.rank != lora.rank {
@@ -133,7 +133,7 @@ mod tests {
     fn a_continued_adapter_must_be_the_runs_rank() {
         let cfg = TrainConfig::tiny().with_lora(LoraCfg::new(2, 4.0, default_targets()));
         let base = TrainConfig::tiny().tiny_weights(1);
-        let wrong = model::lora::device_adapter::DeviceAdapter { rank: 3, alpha: 4.0, sites: Vec::new(), saved: Vec::new(), experts: Vec::new(), leaves: Default::default() };
+        let wrong = model::adapter::file::DeviceAdapter { rank: 3, alpha: 4.0, sites: Vec::new(), saved: Vec::new(), experts: Vec::new(), leaves: Default::default() };
         assert!(AdapterInit::continued(&cfg, &base, &wrong).err().unwrap().contains("rank 3"));
     }
 }

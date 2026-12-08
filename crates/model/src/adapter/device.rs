@@ -149,7 +149,7 @@ pub struct LoraCfg {
     pub overrides: Vec<TargetOverride>,
     /// Base tensors trained in full beside the factors (PEFT's `modules_to_save`: norm gains, a gate scalar, a whole
     /// linear), matched like targets: the whole name, a trailing dotted suffix of it, or its leaf component. The
-    /// adapter file carries them ([`crate::lora::device_adapter::SavedTensor`]) and its card lists them.
+    /// adapter file carries them ([`crate::adapter::file::SavedTensor`]) and its card lists them.
     pub modules_to_save: Vec<String>,
 }
 

@@ -112,7 +112,7 @@ fn main() {
         None => None,
         Some(path) => {
             let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read the adapter {path}: {e}"));
-            let (device_adapter, card) = model::lora::device_adapter::parse_adapter(&bytes, path).expect("the trainer's adapter parses and its card agrees with its tensors");
+            let (device_adapter, card) = model::adapter::file::parse_adapter(&bytes, path).expect("the trainer's adapter parses and its card agrees with its tensors");
             let targets = card.adapter.as_ref().and_then(|a| a.targets.clone()).unwrap_or_else(|| vec!["all".to_string()]);
             let leaves = AdapterTargets::parse(&targets.join(",")).and_then(|t| t.resolve(engine.instance().config())).unwrap_or_else(|e| panic!("{path}: {e}"));
             let slots = flag(&args, "--adapter-slots").map_or(SLOTS, |v| v.parse().expect("--adapter-slots is a number"));

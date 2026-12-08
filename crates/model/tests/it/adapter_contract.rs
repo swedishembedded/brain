@@ -12,7 +12,7 @@
 //! adapter that silently corrects something other than what was trained.
 
 use checkpoint::st::{Adapter, ModelCard};
-use model::lora::device_adapter::read_adapter;
+use model::adapter::file::read_adapter;
 
 /// The adapter file, removed when the returned guard drops (also when the test panics).
 fn write(name: &str, card_targets: Option<&[&str]>, tensor_bases: &[&str]) -> brain_testutil::Scratch {

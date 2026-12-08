@@ -22,7 +22,7 @@ use model::adapter::device::param_name;
 use model::adapter::file::AdapterFile;
 use model::adapter::kind::{lokr_factors, DORA_A, DORA_B, DORA_M, IA3_D, LOKR_W1, LOKR_W2, LORA_A, LORA_B};
 use model::adapter::delta::low_rank;
-use model::lora::device_adapter::{fold_adapter_into, read_adapter};
+use model::adapter::file::{fold_adapter_into, read_adapter};
 use model::lora::{read_external_adapter, ExternalDelta, ExternalPair, Factor, Lokr, Pair};
 
 /// `n` values in `[-1, 1)` from a fixed LCG, the same on every host.

@@ -195,8 +195,8 @@ impl DonorPatch {
             .collect();
         std::fs::create_dir_all(out_dir).map_err(|e| Error::Backend(format!("{}: {e}", out_dir.display())))?;
         let adapter = out_dir.join(PATCH_FILE);
-        let pairs: Vec<model::lora::device_adapter::PairToSave> = padded.iter().map(|p| model::lora::device_adapter::PairToSave { base: &p.name, leaf: p.leaf, dims: p.dims, a: &p.a, b: &p.b }).collect();
-        model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, rank as u32, &pairs, "donor-patch", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
+        let pairs: Vec<model::adapter::file::PairToSave> = padded.iter().map(|p| model::adapter::file::PairToSave { base: &p.name, leaf: p.leaf, dims: p.dims, a: &p.a, b: &p.b }).collect();
+        model::adapter::file::save_pairs(crate::finetune::utf8(&adapter)?, rank as u32, &pairs, "donor-patch", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
         let report = PatchReport { base: base_id, donor: donor_id, rank, sites, unchanged_sites: unchanged, energy_kept: if total > 0.0 { kept / total } else { 1.0 } };
         let report_path = out_dir.join(PATCH_REPORT_FILE);
         crate::optimize::write_json(&report_path, &report)?;

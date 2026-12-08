@@ -17,7 +17,7 @@ use model::kv_tier::KvTier;
 use model::ops::TierPolicy;
 use model::adapter::bank::{AdapterBankRequest, AdapterTargets, VerifiedAdapter};
 use model::adapter::sites::LoraSites;
-use model::lora::device_adapter::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use model::serve::conformance::{self, Conformance};
 use model::paged::BlockTable;
 use model::serve::{AdapterId, PagedDecoder, Request, Scheduler};

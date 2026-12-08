@@ -23,7 +23,7 @@ fn write_json(path: &Path, v: &Value) -> Result<(), String> {
     std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// A LoRA adapter as `model::lora::device_adapter::save_adapter` writes it: rank, alpha, the
+/// A LoRA adapter as `model::adapter::file::save_adapter` writes it: rank, alpha, the
 /// base it was trained on, and each targeted base weight's `A [r, in]` and
 /// `B [out, r]`, sorted by base name.
 pub struct LoraFile {
@@ -161,7 +161,7 @@ impl PeftAdapter {
     }
 }
 
-/// A brain LoRA adapter file (`model::lora::device_adapter::save_adapter`'s
+/// A brain LoRA adapter file (`model::adapter::file::save_adapter`'s
 /// format) as PEFT pairs, each base weight name mapped to its HF module by
 /// `hf_module` (`None`: an error naming the weight); also the base its card
 /// records.

@@ -161,7 +161,7 @@ impl Vlm {
         let decoder_cfg = &frontend.decoder_cfg;
         let mut src: Box<dyn checkpoint::TensorSource + '_> = Box::new(qwen3::import::nested_source(rd, crate::import::DECODER, decoder_cfg)?);
         if let Some(a) = adapter {
-            src = Box::new(model::lora::device_adapter::FoldedSource::open(src, a.to_str().ok_or("path is not UTF-8")?).map_err(|e| format!("{}: {e}", a.display()))?);
+            src = Box::new(model::adapter::file::FoldedSource::open(src, a.to_str().ok_or("path is not UTF-8")?).map_err(|e| format!("{}: {e}", a.display()))?);
         }
         let per_seq = ctx.div_ceil(BLOCK);
         let decoder = Engine::from_source_tier(decoder_cfg.clone(), &*src, BLOCK, per_seq, MAX_BATCH, per_seq, MAX_PREFILL, kv_int8 && qwen3::serve::kv_int8_supported(decoder_cfg), dtype);

@@ -775,16 +775,16 @@ impl ModelEditor {
         let adapter = out_dir.join(ADAPTER_FILE);
         // The leaf the edit resolved: the caller's, or the model's own MLP output projection.
         let leaf = edited.report.settings.leaf.clone().unwrap_or_default();
-        let pairs: Vec<model::lora::device_adapter::PairToSave> = edited
+        let pairs: Vec<model::adapter::file::PairToSave> = edited
             .factors
             .iter()
             .map(|(name, a, b)| {
                 let inn = a.len() / edited.rank;
                 let out = b.len() / edited.rank;
-                model::lora::device_adapter::PairToSave { base: name, leaf: &leaf, dims: (out, inn), a, b }
+                model::adapter::file::PairToSave { base: name, leaf: &leaf, dims: (out, inn), a, b }
             })
             .collect();
-        model::lora::device_adapter::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
+        model::adapter::file::save_pairs(crate::finetune::utf8(&adapter)?, edited.rank as u32, &pairs, "edit", &base_id, family, None).map_err(|e| Error::Backend(format!("writing {}: {e}", adapter.display())))?;
         // The report before the moments: the moments are the largest file and only a later edit's shortcut, so a
         // failure writing them must not lose what the edit measured.
         let report_path = out_dir.join(REPORT_FILE);

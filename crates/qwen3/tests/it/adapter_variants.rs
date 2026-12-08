@@ -77,7 +77,7 @@ fn folds_and_overlays(lora: LoraCfg) {
     qwen3::lora::save_adapter(path_str, &trained, "test/adapter", "test/base", None).unwrap();
 
     // The file carries the trained scale, and the frozen factor is its init.
-    let file = model::lora::device_adapter::read_adapter(path_str).unwrap();
+    let file = model::adapter::file::read_adapter(path_str).unwrap();
     let lora = cfg.lora.as_ref().unwrap();
     if lora.is_uniform() {
         assert!((file.scale() - lora.scale()).abs() < 1e-6, "file scale {} vs trained {}", file.scale(), lora.scale());

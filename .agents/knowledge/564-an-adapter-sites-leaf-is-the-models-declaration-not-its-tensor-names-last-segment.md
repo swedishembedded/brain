@@ -5,7 +5,7 @@
 
 **Lesson:** a card's `targets` are site leaves, and the leaf is what the model declares for a site
 (`LinearSite::leaf`, `ExpertSite::leaf`), so a reader that checks the card against the tensors must take the leaf
-from that declaration. `device_adapter::adapter_from_model` derived it from the base name's last dot segment, which
+from that declaration. `adapter::file::AdapterFile::into_low_rank` derived it from the base name's last dot segment, which
 holds only while every model names its sites `<..>.<leaf>[.weight]`. A bank of queries stored as rows of indexed
 tensors breaks it: Inkling 2's `attn_res.attn_queries.0` is an `attn_queries` site whose last segment is `0`, so an
 adapter the trainer had just saved over its depth queries did not read back ("card declares [.., attn_queries, ..]

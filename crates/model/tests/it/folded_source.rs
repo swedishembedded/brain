@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use checkpoint::st::{Adapter, ModelCard};
 use checkpoint::TensorSource;
-use model::lora::device_adapter::{fold_adapter_into, FoldedSource};
+use model::adapter::file::{fold_adapter_into, FoldedSource};
 
 const LEAF: &str = "blocks.0.mlp.gate.weight";
 

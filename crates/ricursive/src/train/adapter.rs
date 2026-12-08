@@ -9,14 +9,14 @@
 //! expertise in parameter-efficient fine-tuning interchange then you can procure our services by sending an email
 //! to info@swedishembedded.com.
 //!
-//! The file is the shared one (`model::lora::device_adapter`): a model card naming the base, and per site
+//! The file is the shared one (`model::adapter::file`): a model card naming the base, and per site
 //! `{base weight}.lora_a` `[rank, in]` and `.lora_b` `[out, rank]`; the tensor naming lives in `model::adapter`.
 //! Ripple's weight names already are the Hugging Face ones, so a PEFT module path is a base weight name without its
 //! `.weight`.
 
 use std::path::Path;
 
-pub use model::lora::device_adapter::{fold_adapter_into, parse_adapter, read_adapter, AdapterSite, DeviceAdapter};
+pub use model::adapter::file::{fold_adapter_into, parse_adapter, read_adapter, AdapterSite, DeviceAdapter};
 
 use super::Ripple;
 
@@ -28,7 +28,7 @@ impl Ripple {
     /// `base_id` it was trained on and the dataset, and the run that produced it when `training` is given.
     pub fn save_adapter(&self, path: &str, card_id: &str, base_id: &str, dataset_id: Option<&str>, training: Option<checkpoint::st::TrainingProvenance>) -> std::io::Result<()> {
         let lora = self.cfg.lora.as_ref().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "ricursive: this model was not built with an adapter"))?;
-        model::lora::device_adapter::save_lora_with_lineage(path, self, lora, card_id, base_id, FAMILY, dataset_id, training)
+        model::adapter::file::save_lora_with_lineage(path, self, lora, card_id, base_id, FAMILY, dataset_id, training)
     }
 
     /// Replace this model's adapter factors by those of `adapter` (to continue training an adapter, or to evaluate

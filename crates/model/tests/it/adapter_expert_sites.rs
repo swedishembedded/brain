@@ -27,7 +27,7 @@ use model::adapter::LinearSite;
 use model::dispatch::{LORA_BANK_PIPELINES, LORA_EXPERT_BANK_PIPELINES, LORA_SLOT_NONE};
 use model::glu::GluIds;
 use model::adapter::delta::low_rank;
-use model::lora::device_adapter::{fold_adapter_into, read_adapter, read_adapter_with_experts, save_lora_with_lineage, DeviceAdapter};
+use model::adapter::file::{fold_adapter_into, read_adapter, read_adapter_with_experts, save_lora_with_lineage, DeviceAdapter};
 use model::ops::{micro_bank_kernels, MicroScaled};
 use model::serve::AdapterAvailability;
 use model::{Batch, Model, ModelConfig};
@@ -338,8 +338,11 @@ fn malformed_or_misdirected_stacked_adapters_are_refused_by_name() {
     write(&good, r as u32, &[(a.as_str(), vec![e, r, k]), (b.as_str(), vec![e, n, r])]);
     let err = read_adapter(&good).err().expect("a linear reader refuses a stacked pair").to_string();
     assert!(err.contains(GATE_UP) && err.contains("stacked expert pair") && err.contains("read_adapter_with_experts"), "{err}");
-    let err = model::adapter::file::AdapterFile::read(&good).err().expect("the kind-general reader refuses a stacked pair").to_string();
-    assert!(err.contains(GATE_UP) && err.contains("stacked expert factor"), "{err}");
+    // The one reader takes it as the LoRA file it is; only its linear view refuses it.
+    let read = model::adapter::file::AdapterFile::read(&good).expect("the adapter file reader takes a stacked LoRA pair");
+    assert_eq!(read.kind, model::adapter::DeviceKind::Lora);
+    let err = read.into_low_rank(false).err().expect("the linear view refuses a stacked pair").to_string();
+    assert!(err.contains(GATE_UP) && err.contains("stacked expert pair"), "{err}");
 
     // The model's sites: a model without expert sites, and one whose bank has another expert count.
     let adapter: DeviceAdapter = read_adapter_with_experts(&good).unwrap();

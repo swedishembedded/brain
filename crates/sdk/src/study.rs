@@ -99,7 +99,7 @@ pub(crate) trait StudyArch {
     const ID: &'static str;
 
     /// The `ModelCard.family` tag the architecture's own adapters are saved
-    /// under (`model::lora::device_adapter::save_adapter`'s `family`).
+    /// under (`model::adapter::file::save_adapter`'s `family`).
     const FAMILY: &'static str;
 
     /// Whether `Self::M` provides [`model::training::TokenObjectives`], the

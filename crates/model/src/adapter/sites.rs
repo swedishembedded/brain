@@ -22,7 +22,7 @@ use std::fmt;
 
 use super::kind::{LORA_A, LORA_B};
 use super::LinearSite;
-use crate::lora::device_adapter::DeviceAdapter;
+use crate::adapter::file::DeviceAdapter;
 
 /// A model config that can list the linears an adapter may correct, in
 /// block order. Independent of which of them a particular adapter targets.
@@ -47,7 +47,7 @@ pub trait LoraSites {
 /// One projection of a mixture-of-experts layer stored as a stacked bank of `experts` matrices `[out, in]` (one
 /// `[experts, out, in]` tensor, the routed experts' gate/up or down projection), which an adapter corrects with one
 /// low-rank pair per expert: `{name}.lora_a` of shape `[experts, r, in]` and `{name}.lora_b` of shape
-/// `[experts, out, r]` ([`crate::lora::device_adapter::ExpertPair`]). Expert `e`'s pair corrects expert `e`'s matrix
+/// `[experts, out, r]` ([`crate::adapter::file::ExpertPair`]). Expert `e`'s pair corrects expert `e`'s matrix
 /// on the tokens routed to it, and only there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpertSite {
@@ -177,7 +177,7 @@ pub fn validate_with_experts(adapter: &DeviceAdapter, sites: &[LinearSite], expe
 mod tests {
     use super::*;
     use crate::adapter::TargetSpec;
-    use crate::lora::device_adapter::{AdapterSite, SavedTensor};
+    use crate::adapter::file::{AdapterSite, SavedTensor};
 
     fn site(name: &str, out: usize, inn: usize) -> LinearSite {
         LinearSite { name: name.to_string(), leaf: "wq", layer: Some(0), spec: TargetSpec::whole(out, inn), save_name: None }

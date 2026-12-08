@@ -79,7 +79,7 @@ fn main() {
     let (mut engine, tok, _stop) = r.activate_engine(&placed).expect("activate the real checkpoint");
 
     let bytes = std::fs::read(&adapter_path).expect("read the adapter");
-    let (adapter, card) = model::lora::device_adapter::parse_adapter(&bytes, &adapter_path).expect("the trainer's adapter parses and its card agrees with its tensors");
+    let (adapter, card) = model::adapter::file::parse_adapter(&bytes, &adapter_path).expect("the trainer's adapter parses and its card agrees with its tensors");
     let targets = AdapterTargets::parse(&card.adapter.as_ref().unwrap().targets.clone().unwrap().join(",")).unwrap();
     let leaves = targets.resolve(engine.instance().config()).expect("the card's targets are sites of the served model");
     let mut bank = AdapterBankConfig::new(2, adapter.rank, &leaves);

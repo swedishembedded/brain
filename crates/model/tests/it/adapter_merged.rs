@@ -69,7 +69,7 @@ use model::adapter::bank::{AdapterBank, AdapterBankConfig, AdapterError, Adapter
 use model::adapter::sites::LoraSites;
 use model::adapter::{LinearSite, TargetSpec};
 use model::dispatch::{LORA_BANK_PIPELINES, LORA_EXPERT_BANK_PIPELINES, LORA_SLOT_NONE};
-use model::lora::device_adapter::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use model::serve::{AdapterAvailability, AdapterId};
 
 /// A `[3, 5]` bank of queries an operator reads whole (the merged site: three parts of width 5), beside one linear.

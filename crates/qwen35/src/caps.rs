@@ -32,7 +32,7 @@
 //!   nothing when thinking is disabled), as the upstream Qwen3.8 chat
 //!   template does.
 //! - A LoRA adapter (`adapter`) is folded into each targeted base tensor as it
-//!   is read (`model::lora::device_adapter::FoldedSource`), so decoding
+//!   is read (`model::adapter::file::FoldedSource`), so decoding
 //!   is a plain adapted model at no per-token cost. No multi-GPU sharding is
 //!   wired into this action (`crate::shard` exists), and the streaming path
 //!   takes no adapter. See `crates/qwen35/src/serve.rs`'s own module doc for the
@@ -582,7 +582,7 @@ fn open_weights(weights: &str, adapter: &str, precision: &str) -> Result<(Qwen35
     let src: Box<dyn checkpoint::TensorSource> = if adapter.is_empty() {
         src
     } else {
-        Box::new(model::lora::device_adapter::FoldedSource::open(src, adapter).map_err(|e| format!("qwen35 generate: adapter {adapter:?}: {e}"))?)
+        Box::new(model::adapter::file::FoldedSource::open(src, adapter).map_err(|e| format!("qwen35 generate: adapter {adapter:?}: {e}"))?)
     };
     Ok((cfg, src, tier))
 }

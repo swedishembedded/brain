@@ -51,7 +51,7 @@ use std::sync::OnceLock;
 pub use brain_modelstore::adapter_manifest::AdapterManifest;
 use checkpoint::st::ModelCard;
 use model::adapter::bank::{AdapterServing, VerifiedAdapter};
-use model::lora::device_adapter::DeviceAdapter;
+use model::adapter::file::DeviceAdapter;
 use residency::{AdapterIdentity, PolicyLineage};
 use std::sync::Arc;
 
@@ -245,7 +245,7 @@ fn read_once(path: &Path, expect: Option<&ServedFamily>) -> Result<(LoadedAdapte
     let digest = format!("sha256:{}", brain_modelstore::fetch::bytes_digest(&bytes));
     // Stacked expert pairs (`[experts, r, in]` / `[experts, out, r]`) are read too: whether a base can hold them is the
     // engine's bank's answer (`AdapterBank::register` refuses an expert pair it has no site for, by name).
-    let (adapter, card) = model::lora::device_adapter::parse_adapter_with_experts(&bytes, &shown.to_string()).map_err(|e| match e.kind() {
+    let (adapter, card) = model::adapter::file::parse_adapter_with_experts(&bytes, &shown.to_string()).map_err(|e| match e.kind() {
         // The model crate says "has no ModelCard"; say what that means for a release.
         std::io::ErrorKind::InvalidData if e.to_string().contains("has no ModelCard") => format!("adapter {shown}: no model card, so nothing says which base it belongs to"),
         _ => e.to_string(),

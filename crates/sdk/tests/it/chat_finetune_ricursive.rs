@@ -81,7 +81,7 @@ fn a_ricursive_lora_fine_tune_exports_an_adapter_over_the_frozen_base() {
     assert_eq!(card.training.expect("the card records its run").regime, "sft_lora");
     let st = checkpoint::st::load_safetensors(adapter.to_str().unwrap()).expect("the adapter opens");
     assert!(!st.tensors.is_empty() && st.tensors.keys().all(|n| model::adapter::device::is_adapter_param(n)), "an adapter file holds adapter tensors only");
-    let read = model::lora::device_adapter::read_adapter(adapter.to_str().unwrap()).expect("the adapter validates");
+    let read = model::adapter::file::read_adapter(adapter.to_str().unwrap()).expect("the adapter validates");
     assert_eq!(read.rank, 2);
     assert_eq!(read.sites.len(), 3 * 8, "q, k, v, o, the gate and the feed-forward trio of each of the three layers");
 }
@@ -188,7 +188,7 @@ fn a_two_stage_run_trains_what_the_one_stage_run_does() {
     let (one, two) = (run(0, "one"), run(2, "two"));
     let (first, last) = ((one.initial_loss.unwrap(), one.final_loss.unwrap()), (two.initial_loss.unwrap(), two.final_loss.unwrap()));
     assert!((first.0 - last.0).abs() < 1e-5 * first.0 && (first.1 - last.1).abs() < 1e-4 * first.1.max(1e-3), "losses {first:?} vs {last:?}");
-    let read = |o: &brain::ChatFineTuneOutcome| model::lora::device_adapter::read_adapter(o.adapter.as_ref().unwrap().to_str().unwrap()).unwrap();
+    let read = |o: &brain::ChatFineTuneOutcome| model::adapter::file::read_adapter(o.adapter.as_ref().unwrap().to_str().unwrap()).unwrap();
     let (a, b) = (read(&one), read(&two));
     let worst = a.sites.iter().zip(&b.sites).flat_map(|(x, y)| x.a.iter().zip(&y.a).chain(x.b.iter().zip(&y.b))).fold(0f32, |m, (p, q)| m.max((p - q).abs()));
     assert!(worst < 1e-4, "the factors differ by {worst}");
@@ -358,7 +358,7 @@ fn a_ricursive_adapter_carries_the_norms_and_gates_it_trained() {
     let first = run("first", vec!["norms".into(), "gates".into()], None);
     assert!(first.final_loss.zip(first.initial_loss).is_some_and(|(last, start)| last < start), "{first:?}");
     let adapter = first.adapter.clone().expect("an adapter");
-    let read = model::lora::device_adapter::read_adapter(adapter.to_str().unwrap()).unwrap();
+    let read = model::adapter::file::read_adapter(adapter.to_str().unwrap()).unwrap();
     let names: Vec<&str> = read.saved.iter().map(|t| t.base.as_str()).collect();
     assert!(names.contains(&"model.norm.weight") && names.iter().any(|n| n.ends_with("value_res_lambda")) && names.iter().any(|n| n.ends_with("q_norm.weight")), "{names:?}");
     let card = checkpoint::st::read_card(adapter.to_str().unwrap()).unwrap().unwrap().adapter.unwrap();
@@ -366,7 +366,7 @@ fn a_ricursive_adapter_carries_the_norms_and_gates_it_trained() {
 
     // Continuing keeps the full tensors (the card's list is the run's) and moves them on.
     let second = run("second", Vec::new(), Some(&adapter));
-    let again = model::lora::device_adapter::read_adapter(second.adapter.unwrap().to_str().unwrap()).unwrap();
+    let again = model::adapter::file::read_adapter(second.adapter.unwrap().to_str().unwrap()).unwrap();
     assert_eq!(again.saved.iter().map(|t| &t.base).collect::<Vec<_>>(), read.saved.iter().map(|t| &t.base).collect::<Vec<_>>());
     assert!(again.saved.iter().zip(&read.saved).any(|(a, b)| a.data != b.data), "the continued run trained them further");
 

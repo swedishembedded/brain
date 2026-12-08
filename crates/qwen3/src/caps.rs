@@ -1146,7 +1146,7 @@ fn fold_and_score(
     // (a tensor name the checkpoint does not carry, a rank that does not
     // divide the factors) must fail THIS request with a message, not unwind
     // the thread serving it.
-    let tensors = guarded("adapter", || model::lora::device_adapter::FoldedSource::open(base, &adapter_path.to_string_lossy()))?
+    let tensors = guarded("adapter", || model::adapter::file::FoldedSource::open(base, &adapter_path.to_string_lossy()))?
         .map_err(|e| format!("qwen lora_gate: folding the candidate adapter: {e}"))?;
     let n_layers = cfg.n_layers as usize;
     let shard = crate::model::Shard::whole(n_layers);

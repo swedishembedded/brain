@@ -4716,7 +4716,7 @@ impl Qwen {
         if file.kind != model::adapter::DeviceKind::Lora {
             return self.attach_runtime_adapter(&file).map_err(|e| format!("{path}: {e}"));
         }
-        let adapter = crate::lora::read_adapter(path).map_err(|e| format!("{path}: {e}"))?;
+        let adapter = file.into_low_rank(false).map_err(|e| e.to_string())?;
         self.attach_adapter_pairs(&adapter)
     }
 

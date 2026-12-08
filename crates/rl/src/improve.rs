@@ -180,7 +180,7 @@ pub struct CycleArtifacts<'a> {
 }
 
 /// Everything [`cycle`] needs to save a promoted candidate as a versioned,
-/// loadable LoRA adapter via [`model::lora::device_adapter::save_adapter_with_lineage`] -
+/// loadable LoRA adapter via [`model::adapter::file::save_adapter_with_lineage`] -
 /// architecture-specific bits the CALLER supplies, so this module stays
 /// generic over `M: Model` rather than hardcoding qwen3's `LoraCfg`.
 ///
@@ -498,7 +498,7 @@ pub fn cycle<M: Model, O: Objective<M>>(
                 cycle: provenance.cycle,
                 run: None,
             };
-            model::lora::device_adapter::save_adapter_with_lineage(
+            model::adapter::file::save_adapter_with_lineage(
                 path.to_str().expect("utf-8 path"),
                 &trained_model,
                 adapter.rank,

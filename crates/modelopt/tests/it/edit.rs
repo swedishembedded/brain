@@ -12,7 +12,7 @@
 //! earlier ones, and an erasure undoes an insertion.
 
 use gpu_core::provider::library::GemmPrecision;
-use model::lora::device_adapter::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
+use model::adapter::file::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
 use model::Model;
 use modelopt::edit::batch::Shape;
 use modelopt::edit::{edit, score, Association, EditRequest, Kind, MomentSource, Probe, Settings};

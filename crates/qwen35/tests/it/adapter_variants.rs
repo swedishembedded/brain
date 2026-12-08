@@ -21,7 +21,7 @@ use data::rng::Rng;
 use gpu_core::Gpu;
 use model::adapter::bank::{AdapterBankConfig, AdapterTargets, VerifiedAdapter};
 use model::adapter::sites::LoraSites;
-use model::lora::device_adapter::{read_adapter, AdapterSite, DeviceAdapter};
+use model::adapter::file::{read_adapter, AdapterSite, DeviceAdapter};
 use model::paged::BlockTable;
 use model::serve::{AdapterAvailability, PagedDecoder};
 use qwen35::config::{lora_cfg, Qwen35Config};

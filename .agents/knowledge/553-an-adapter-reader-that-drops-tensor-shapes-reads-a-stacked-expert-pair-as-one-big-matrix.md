@@ -9,7 +9,7 @@ reader could only check that a factor's length was a multiple of the rank. A sta
 `B [E, out, r]`, one low-rank pair per routed expert) passes that check, and `AdapterSite::dims` then reads it as one
 `[E * out, E * in]` linear: a shape that exists nowhere in the model. Some consumers refused it later, by name or by
 size, with a message about the wrong thing; none could tell that it was a different kind of pair. `StModel` now carries
-`shapes`, and `lora::device_adapter` classifies every pair by its header shapes: 1-D or 2-D factors are a linear pair,
+`shapes`, and `adapter::file` classifies every pair by its header shapes: 1-D or 2-D factors are a linear pair,
 3-D factors over one expert count at the card's rank are a stacked pair, and anything else is refused naming both
 shapes. The linear readers (`read_adapter`, `parse_adapter`, `adapter::file::AdapterFile::read`) refuse a stacked
 pair by name. Only `read_adapter_with_experts` / `parse_adapter_with_experts` accept it, into

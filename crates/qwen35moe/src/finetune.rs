@@ -130,7 +130,7 @@ impl model::finetune::ChatTrainer for Qwen35MoeTrainer {
             let cfg = <crate::config::Qwen35Config as model::ModelConfig>::from_json(&reader.config());
             let src = checkpoint::packed::stored_source(reader);
             let src: Box<dyn checkpoint::TensorSource> = match adapter {
-                Some(a) => Box::new(model::lora::device_adapter::FoldedSource::open(src, path_str(a)?).map_err(std::io::Error::other)?),
+                Some(a) => Box::new(model::adapter::file::FoldedSource::open(src, path_str(a)?).map_err(std::io::Error::other)?),
                 None => src,
             };
             let engine = crate::serve::Engine::from_source(cfg, &*src, crate::serve::EngineOptions::new(max_seq_len.max(1), 1).with_tier(tiers.clone()).with_gemm_precision(gemm));

@@ -73,7 +73,7 @@ fn trained_adapter_over(dir: &Path, targets: &[&str], seed: u64, seq: u32, out: 
 }
 
 fn verified(path: &Path, seed: u64) -> VerifiedAdapter {
-    let adapter = model::lora::device_adapter::read_adapter_with_experts(path.to_str().unwrap()).expect("the saved adapter reads with its expert pairs");
+    let adapter = model::adapter::file::read_adapter_with_experts(path.to_str().unwrap()).expect("the saved adapter reads with its expert pairs");
     VerifiedAdapter { label: format!("adapter-{seed}"), digest: format!("sha256:{seed:064x}"), adapter }
 }
 
@@ -167,7 +167,7 @@ fn an_adapter_over_every_site_kind_reads_back_with_the_trainers_factors() {
     let scratch = brain_testutil::Scratch::dir("inkling2-adapter-roundtrip");
     let path = scratch.path().join("adapter.safetensors");
     let trainer = trained_adapter_over(&dir, inkling2::train::sites::DEFAULT_TARGETS, 7, 8, &path);
-    let read = model::lora::device_adapter::read_adapter_with_experts(path.to_str().unwrap()).expect("the saved adapter reads back");
+    let read = model::adapter::file::read_adapter_with_experts(path.to_str().unwrap()).expect("the saved adapter reads back");
     let cfg = inkling2::Inkling2Config::from_dir(&dir).unwrap();
     let kinds = inkling2::train::sites::lora_sites(&cfg);
     assert!(kinds.iter().any(|(_, k)| *k == inkling2::train::sites::SiteKind::Merged) && kinds.iter().any(|(_, k)| *k == inkling2::train::sites::SiteKind::Linear));

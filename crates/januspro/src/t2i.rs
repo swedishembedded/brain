@@ -149,7 +149,7 @@ impl TextToImage {
         let mut src: Box<dyn checkpoint::TensorSource + '_> = Box::new(qwen3::import::nested_source(&rd, deepseekvl::import::DECODER, &dcfg)?);
         if let Some(t) = tuned {
             let adapter = t.join(deepseekvl::train::ADAPTER_FILE);
-            src = Box::new(model::lora::device_adapter::FoldedSource::open(src, adapter.to_str().ok_or("path is not UTF-8")?).map_err(|e| format!("{}: {e}", adapter.display()))?);
+            src = Box::new(model::adapter::file::FoldedSource::open(src, adapter.to_str().ok_or("path is not UTF-8")?).map_err(|e| format!("{}: {e}", adapter.display()))?);
         }
         let per_seq = context.div_ceil(BLOCK);
         let engine = Engine::from_source_tier(dcfg, &*src, BLOCK, rows * per_seq, rows, per_seq, MAX_PREFILL, false, tier);

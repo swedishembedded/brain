@@ -50,7 +50,7 @@ impl AdapterServing for QwenConfig {}
 #[cfg(test)]
 mod tests {
     use model::adapter::sites::{tensor_names, tensor_shapes, validate};
-    use model::lora::device_adapter::{AdapterSite, DeviceAdapter};
+    use model::adapter::file::{AdapterSite, DeviceAdapter};
 
     use super::*;
     use crate::config::LoraCfg;

@@ -177,7 +177,7 @@ fn an_adapter_file_lists_and_holds_its_full_tensors() {
     // Folding replaces the base's tensors by the adapter's.
     let base = host_map(&model);
     let mut map = base.clone();
-    model::lora::device_adapter::fold_adapter_into(&mut map, file.to_str().unwrap()).unwrap();
+    model::adapter::file::fold_adapter_into(&mut map, file.to_str().unwrap()).unwrap();
     for t in &read.saved {
         assert_eq!(map[&t.base], t.data, "{}", t.base);
         assert_ne!(map[&t.base], base[&t.base], "{} was trained away from the base", t.base);
@@ -211,7 +211,7 @@ fn a_mixed_batch_serves_each_rows_own_norms_and_gates() {
     let base_train = trained(&model, &[], 13, 0);
     let (a, b) = (verified(&a_train, "test/a", tmp.path()), verified(&b_train, "test/b", tmp.path()));
     assert!(!a.adapter.saved.is_empty() && !b.adapter.saved.is_empty());
-    let stripped = VerifiedAdapter { label: "test/a-factors".into(), digest: "sha256:a-factors".into(), adapter: model::lora::device_adapter::DeviceAdapter { saved: Vec::new(), ..a.adapter.clone() } };
+    let stripped = VerifiedAdapter { label: "test/a-factors".into(), digest: "sha256:a-factors".into(), adapter: model::adapter::file::DeviceAdapter { saved: Vec::new(), ..a.adapter.clone() } };
 
     let prompt = stream(5, 12, vocab as u32);
     let next = 7u32;

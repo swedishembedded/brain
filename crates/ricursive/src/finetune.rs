@@ -92,7 +92,7 @@ impl RippleRun {
             RippleRun::Single(m) => m.save_adapter(path, card_id, base_id, dataset_id, training),
             RippleRun::Pipeline(m) => {
                 let lora = Model::config(&**m).lora.clone().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "ricursive: this model was not built with an adapter"))?;
-                model::lora::device_adapter::save_lora_with_lineage(path, &**m, &lora, card_id, base_id, crate::train::adapter::FAMILY, dataset_id, training)
+                model::adapter::file::save_lora_with_lineage(path, &**m, &lora, card_id, base_id, crate::train::adapter::FAMILY, dataset_id, training)
             }
         }
     }
@@ -217,7 +217,7 @@ impl ChatTrainer for RippleTrainer {
             asked
         };
         // The adapter being continued brings its own full tensors along: they keep training unless the run names others too.
-        let continued = lora.continue_from.map(|path| model::lora::device_adapter::read_adapter(path_str(path)?)).transpose()?;
+        let continued = lora.continue_from.map(|path| model::adapter::file::read_adapter(path_str(path)?)).transpose()?;
         let mut saved = crate::train::expand_modules_to_save(lora.modules_to_save);
         saved.extend(continued.iter().flat_map(|a| a.saved.iter().map(|t| t.base.clone())));
         let cfg = opened.train_config(opts.block_size).with_lora(LoraCfg::new(lora.rank, lora.alpha, default_targets()).with_modules_to_save(saved));

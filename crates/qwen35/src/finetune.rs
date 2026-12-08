@@ -508,7 +508,7 @@ impl model::finetune::ChatTrainer for Qwen35Trainer {
         Some((|| {
             let BaseCheckpoint { cfg, src } = open_base(base).map_err(std::io::Error::other)?;
             let src: Box<dyn checkpoint::TensorSource> = match adapter {
-                Some(a) => Box::new(model::lora::device_adapter::FoldedSource::open(src, a.to_str().ok_or_else(|| std::io::Error::other("adapter path is not UTF-8"))?).map_err(std::io::Error::other)?),
+                Some(a) => Box::new(model::adapter::file::FoldedSource::open(src, a.to_str().ok_or_else(|| std::io::Error::other("adapter path is not UTF-8"))?).map_err(std::io::Error::other)?),
                 None => src,
             };
             let mut engine = crate::serve::Engine::from_source_tier(cfg, &*src, max_seq_len.max(1), 1, model::kv_tier::KvTier::F32, tiers);

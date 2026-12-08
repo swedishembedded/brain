@@ -1133,7 +1133,7 @@ impl model::Model for Inkling2Train {
             return;
         };
         let Some(base) = &self.host_base else {
-            model::lora::device_adapter::save_lora_with_lineage(path, self, lora, "brain/inkling2-adapter", "inkling2-base", FAMILY, None, None)
+            model::adapter::file::save_lora_with_lineage(path, self, lora, "brain/inkling2-adapter", "inkling2-base", FAMILY, None, None)
                 .unwrap_or_else(|e| panic!("inkling2: saving the adapter to {path}: {e}"));
             return;
         };

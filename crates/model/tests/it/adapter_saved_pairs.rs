@@ -6,13 +6,13 @@
 // model knows without retraining it, you can procure our services by sending
 // an email to info@swedishembedded.com.
 
-//! Spec of `device_adapter::save_pairs`: factors computed without a model
+//! Spec of `adapter::file::save_pairs`: factors computed without a model
 //! build are written as an ordinary LoRA adapter, which the adapter reader
 //! accepts and the fold adds into a base as `W + B A` exactly.
 
 use std::collections::HashMap;
 
-use model::lora::device_adapter::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
+use model::adapter::file::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
 
 #[brain_testutil::test]
 fn saved_pairs_read_back_and_fold_to_the_product() {

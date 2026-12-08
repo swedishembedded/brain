@@ -232,7 +232,7 @@ fn adapter_bytes<M: Model>(checkpoint_path: &Path, scratch: &Path, rank: u32, al
     let m = M::new(cfg.clone(), 1, cfg.block_size(), &init);
     // The device-adapter family writes an adapter straight out of a model's
     // own param list, which is what a LoRA-overlaid config produces.
-    model::lora::device_adapter::save_adapter::<M>(
+    model::adapter::file::save_adapter::<M>(
         scratch.to_str().expect("utf-8 path"),
         &m,
         rank,

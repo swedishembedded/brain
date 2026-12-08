@@ -23,7 +23,7 @@
 use gpu_core::select::Dtype;
 use model::adapter::bank::{AdapterBankRequest, AdapterTargets, VerifiedAdapter};
 use model::adapter::sites::LoraSites;
-use model::lora::device_adapter::{AdapterSite, DeviceAdapter};
+use model::adapter::file::{AdapterSite, DeviceAdapter};
 use model::ops::TierPolicy;
 use model::paged::BlockTable;
 use model::serve::{AdapterId, PagedDecoder};

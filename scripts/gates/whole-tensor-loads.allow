@@ -37,7 +37,7 @@ crates/minimaxmusic3/src/depth_decoder.rs	1	class T: one whole tensor as fp32 on
 crates/minimaxmusic3/src/dit.rs	1	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/minimaxmusic3/src/vocoder.rs	1	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/model/src/int8.rs	2	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
-crates/model/src/lora.rs	1	FoldedSource forwards with_tensor of an untouched tensor to its base and folds a targeted linear a block of rows at a time through with_tensor_chunks (knowledge 337 section 1)
+crates/model/src/adapter/file/folded.rs	1	FoldedSource forwards with_tensor of an untouched tensor to its base and folds a targeted linear a block of rows at a time through with_tensor_chunks (knowledge 337 section 1)
 crates/model/src/shard.rs	1	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/model/src/train.rs	2	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/moondream3/src/import.rs	1	offline importer: one whole tensor per call into a writer sink (knowledge 337 class T); the bounded form is the packed reader
