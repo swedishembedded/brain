@@ -24,6 +24,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 - Folding a device LoRA adapter file into its base applies the file's saved full tensors too; before, `fold_adapter_into` dropped them and folded only the low-rank pairs. DoRA, IA3 and LoKr adapter files now fold through the same call instead of being refused.
 - Saving an adapter from a model built without one is an error naming the cause instead of a panic.
 - A FLUX.2 adapter file whose A and B factors are swapped is refused on load (shapes are checked, not only lengths), and a Wan adapter file is checked for its family tag like every other pair file.
+- The SDK decision pipeline's Laya head refuses a training run of more than 4,294,967,295 steps with `InvalidRequest` instead of silently truncating its learning-rate schedule.
 
 ## [8.0.0] - 2026-12-05
 
