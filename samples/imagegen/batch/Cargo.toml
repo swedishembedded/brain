@@ -25,4 +25,5 @@ serde_json.workspace = true
 # 44 -> 47: imaging encodes video in process (brain-videocodec), and residency
 # links the leaf brain-gpu-supervisor. VQGAN's training objective links brain-
 # lpips (codeformer builds on vqgan).
-max-brain-crates = 47
+# 47 -> 48: optim takes its host AdamW step from the leaf crate brain-adamw.
+max-brain-crates = 48

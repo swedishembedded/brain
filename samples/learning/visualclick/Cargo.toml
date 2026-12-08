@@ -32,4 +32,5 @@ brain = { workspace = true, features = ["decision", "viewport"] }
 # 38 -> 39: the SDK links brain-seed, the shared draw and parser for an unset seed.
 # 39 -> 40: viewport records video through imaging's in-process encoder
 # (brain-videocodec).
-max-brain-crates = 40
+# 40 -> 41: optim takes its host AdamW step from the leaf crate brain-adamw.
+max-brain-crates = 41

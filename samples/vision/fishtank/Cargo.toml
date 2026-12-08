@@ -49,4 +49,5 @@ fetch-on-build = true
 # 34 -> 38: the budget sat below the real 37 when it was set; openvino-rt's
 # stats reads the residency executor, and residency links the leaf brain-gpu-
 # supervisor.
-max-brain-crates = 38
+# 38 -> 39: optim takes its host AdamW step from the leaf crate brain-adamw.
+max-brain-crates = 39

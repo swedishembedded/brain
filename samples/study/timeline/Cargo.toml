@@ -24,4 +24,5 @@ serde_json.workspace = true
 # `make check/samples` fails if the real `cargo tree` closure exceeds this.
 # Measured at 26.
 # 26 -> 27: the SDK links brain-seed, the shared draw and parser for an unset seed.
-max-brain-crates = 27
+# 27 -> 28: optim takes its host AdamW step from the leaf crate brain-adamw.
+max-brain-crates = 28

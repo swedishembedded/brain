@@ -19,4 +19,5 @@ serde_json.workspace = true
 [package.metadata.brain]
 # `make check/samples` fails if the real `cargo tree` closure exceeds this.
 # 41 -> 42: residency links the leaf brain-gpu-supervisor.
-max-brain-crates = 42
+# 42 -> 43: optim takes its host AdamW step from the leaf crate brain-adamw.
+max-brain-crates = 43
