@@ -6,10 +6,11 @@
 //! near-verbatim copy (both copies even doc-commented "the ONE name→tier
 //! map"). The models genuinely differ (per-block vs global modulation,
 //! 3- vs 4-axis RoPE, biased vs bias-free linears), but the NUMERIC-TIER
-//! machinery - the Precision map, the packed-int8 resident weight, the
-//! K-keyed packed-activation scratch, group-wise activation quant, and the
-//! DP4A GEMM dispatch with `sx·sw` dequant - is model-agnostic; an int8 fix
-//! previously had to land twice.
+//! machinery - the Precision map, the K-keyed packed-activation scratch,
+//! group-wise activation quant, and the DP4A GEMM dispatch with `sx·sw`
+//! dequant - is model-agnostic; an int8 fix previously had to land twice.
+//! A linear's resident weight is `crate::ops::Weight` and its product
+//! `crate::ops::Ops::linear`, whatever the tier.
 //!
 //! The quantizer itself was already shared (`model::int8`); this module is
 //! the DISPATCH layer over it: which buffer a K-wide activation packs into,
@@ -48,21 +49,13 @@ impl Precision {
             Precision::Int8 => "int8",
         }
     }
-}
 
-/// One linear's resident weight: fp32, or int8 (packed `[n, k/4]` u32 +
-/// group-wise scale `[n, k/32]` - `model::int8::quantize_weight` layout). A
-/// model whose linears carry biases wraps this with its own bias buffer.
-pub enum LinW {
-    F32(DeviceBuffer),
-    I8(DeviceBuffer, DeviceBuffer),
-}
-
-impl LinW {
-    /// Whether this linear consumes the packed int8 activation (i.e. its
-    /// activation must be quantized before it runs).
-    pub fn is_i8(&self) -> bool {
-        matches!(self, LinW::I8(..))
+    /// The storage tier a quantized linear of this precision asks [`crate::ops::Weight::upload`] for.
+    pub fn dtype(&self) -> gpu_core::select::Dtype {
+        match self {
+            Precision::F32 => gpu_core::select::Dtype::F32,
+            Precision::Int8 => gpu_core::select::Dtype::I8,
+        }
     }
 }
 

@@ -5,7 +5,6 @@
 # (see check-format-logic.sh). path<TAB>count<TAB>reason. Shrink-only: lower or
 # delete the line in the commit that moves the logic into model::ops or the
 # provider. A new match is a design defect, not an allowlist addition.
-crates/flux1/src/model.rs	1	model-side tier policy that names Weight variants (frozen-base tier predicates, per-leaf upload); move behind a capability query on Weight
 crates/flux2/src/bin/flux2_bench.rs	1	format-specific call in a model crate; route through model::ops (recorded by the integrator, shrink-only)
 crates/flux2/src/devgrad.rs	1	format-specific call in a model crate; route through model::ops (recorded by the integrator, shrink-only)
 crates/flux2/src/model.rs	1	model-side tier policy that names Weight variants (frozen-base tier predicates, per-leaf upload); move behind a capability query on Weight

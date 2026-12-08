@@ -5,16 +5,17 @@
 //! kernel selector, `model::int8`/`model::int4`'s host quantizers, and
 //! `model::dispatch`'s `I8Scratch`.
 //!
-//! **The problem this exists to fix.** Today a model like `flux1`/`flux2`
-//! hand-numbers its own kernel-pipeline indices (`("matmul", kernels::MATMUL)`
-//! at a fixed slot), hand-maintains a `LinW::{F32, I8}` enum per linear, and
-//! forks `if let LinW::I8(wq, sw) = w { self.mm8(...) } else { self.mm_rows_at(...) }`
-//! at every call site (`crates/flux1/src/model.rs`, `crates/flux2/src/model.rs`).
-//! `Ops`/`Weight` collapse that into one call:
-//! `ops.matmul(&mut s, &weight, &act, &y, yoff)` - the weight's own dtype
-//! carries which kernel family it needs, and the kernel NAME is resolved
-//! once, at construction, via `Gpu::kernel_index`, rather than re-derived (or
-//! silently drifting) at every call site.
+//! **What it replaces.** A model holding a weight enum of its own per linear
+//! (`F32(buf)` / `I8(codes, scales)`), forking on it at every call site
+//! (`if let I8(..) = w { int8 product } else { fp32 product }`) and naming
+//! each product's kernel by a hand-numbered slot of its pipeline list.
+//! `Ops`/`Weight` collapse that into one call per linear:
+//! `ops.linear(&mut s, &weight, &act, &y, yoff, rows)` (or [`Ops::matmul`]):
+//! the weight's own tier carries which kernel family it needs, and every
+//! kernel NAME is resolved once, at construction, via `Gpu::kernel_index`,
+//! rather than re-derived (or silently drifting) at every call site.
+//! `crates/flux1` and `crates/flux2` hold every linear as a [`Weight`] and
+//! dispatch it through [`Ops::linear`].
 //!
 //! **Scope of B3/B4/B5.** B3 built the façade and proved it reproduces
 //! today's `dispatch.rs`/`int8.rs`/`int4.rs` numeric behaviour exactly
@@ -24,9 +25,7 @@
 //! `kernels::template::dtype_variant` produces - see `crates/model/tests/
 //! bf16_roundtrip.rs`). B5 adds the fifth, `F16` (`model::half::pack_f16` +
 //! the `#w=f16` kernel variants, magic-multiply decode - see
-//! `crates/model/tests/it/f16_roundtrip.rs`). **No model crate's call sites were
-//! migrated by any of these phases** - `crates/qwen3`, `crates/flux1`,
-//! `crates/flux2` etc. are untouched; that migration is a later phase (B7).
+//! `crates/model/tests/it/f16_roundtrip.rs`).
 //!
 //! **B10 - bf16 training tier.** [`Ops::matmul_dx`]/[`Ops::matmul_dw`] extend
 //! ONE kernel family (`matmul.wgsl`'s `Reference` variant + its `matmul_dx.
@@ -169,6 +168,19 @@ pub fn two_level_kernel_list() -> &'static [(&'static str, &'static str)] {
     })
 }
 
+/// [`kernel_list`]'s companion for a model whose linears run through [`Ops::linear`]: the register-tiled fp32 GEMM
+/// its dense products take where the device runs workgroup barriers. A model that dispatches no dense linear through
+/// the façade need not register it.
+///
+/// `matmul_reg3` rather than the façade's `matmul_reg2`: the same tiling and K accumulation order with the
+/// shared-memory bank conflicts removed, so bit-identical output, and measured faster on the FLUX.2 klein-4B mix (by
+/// the widest margin on the narrow-K boundary linears, never meaningfully slower on any of its shapes; re-measure with
+/// `crates/flux2/src/bin/flux2_bench.rs`).
+#[must_use]
+pub fn dense_linear_kernels() -> &'static [(&'static str, &'static str)] {
+    &[(kname::MATMUL_REG3, kernels::MATMUL_REG3)]
+}
+
 /// The exact kernel-name spellings this façade dispatches by. Defined ONCE so
 /// [`Ops::new`]'s registration check and [`Ops::bind`]'s (variant, dtype) →
 /// name table can never spell one differently from the other.
@@ -176,6 +188,9 @@ mod kname {
     pub const MATMUL: &str = "matmul";
     pub const MATMUL_GEMV: &str = "matmul_gemv";
     pub const MATMUL_REG2: &str = "matmul_reg2";
+    /// `matmul_reg2`'s tiling with its shared-memory bank conflicts removed, bit-identical to it: the register tile
+    /// of [`super::Ops::linear`]'s dense fp32 products. Outside [`ALL`]: [`super::dense_linear_kernels`] registers it.
+    pub const MATMUL_REG3: &str = "matmul_reg3";
     pub const MATMUL_I8_DYN: &str = "matmul_i8_dyn";
     pub const MATMUL_I8_GEMV: &str = "matmul_i8_gemv";
     pub const MATMUL_Q4_DYN: &str = "matmul_q4_dyn";
@@ -1490,6 +1505,20 @@ pub struct PagedDecodeShape {
     pub scale: f32,
 }
 
+/// How [`Ops::linear`] dispatches a dense fp32 weight's product. Both forms run the fp32 GEMM selection the dense
+/// models share ([`crate::block::gemm_variant`]: `matmul` on a device without workgroup barriers, else the register
+/// tile `matmul_reg3`), and differ only in whether the skinny-row GEMV may serve few rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DenseRows {
+    /// The workgroup-per-output GEMV `matmul_gemv` in the decode regime (at most
+    /// `select::DECODE_REGIME_MAX_ROWS` rows), the register tile above it: a model whose graph has one-row
+    /// products (per-block modulation vectors) that a tile would leave almost idle.
+    GemvWhenFew,
+    /// The register tile at every row count, so a row's result does not depend on how many rows share the
+    /// product: a batched forward then computes, bit for bit, what each sample computes alone.
+    TileAlways,
+}
+
 /// A quantized-once activation slice: rows `[xr0, xr0+rows)` of a `[.., k]`
 /// f32 buffer, ready for every [`Ops::matmul`] call that reads it (`F32`
 /// weights read the raw buffer directly; `I8`/`Q4` weights read the packed
@@ -1658,6 +1687,9 @@ pub struct Ops {
     /// The bf16-rounded activation scratch of [`Ops::act_shared_scratch`], one per (width, rows), on the same terms as
     /// [`Self::shared_quant`]: the rows a dequantize-in-register int8 candidate or a bf16 library product reads.
     shared_bf16: std::sync::Mutex<HashMap<(u32, u32), DeviceBuffer>>,
+    /// The registered slot of [`kname::MATMUL_REG3`], the register tile of [`Ops::linear`]'s dense products, when the
+    /// `Gpu` carries [`dense_linear_kernels`].
+    dense_tile: Option<usize>,
 }
 
 /// A transfer [`Gpu`] handle (own stream, bounded pinned staging ring) and the pinned-pool lease that pays for
@@ -1765,7 +1797,8 @@ impl Ops {
             idx.insert(name, i);
         }
         let gemm = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
-        Ok(Ops { gpu, caps, idx, selector, providers, gemm, linear_activations: Default::default(), float_read_packed: false, cq_activations: Default::default(), tile_budget_bytes: DEFAULT_TILE_BUDGET_BYTES, decode_dummy: std::sync::OnceLock::new(), uploads: std::sync::OnceLock::new(), decoded: Default::default(), scratch: Default::default(), shared_quant: Default::default(), shared_bf16: Default::default() })
+        let gpu_dense_tile = gpu.kernel_index(kname::MATMUL_REG3);
+        Ok(Ops { gpu, caps, idx, selector, providers, gemm, linear_activations: Default::default(), float_read_packed: false, cq_activations: Default::default(), tile_budget_bytes: DEFAULT_TILE_BUDGET_BYTES, decode_dummy: std::sync::OnceLock::new(), uploads: std::sync::OnceLock::new(), decoded: Default::default(), scratch: Default::default(), shared_quant: Default::default(), shared_bf16: Default::default(), dense_tile: gpu_dense_tile })
     }
 
     /// Choose the arithmetic of the GEMMs against bf16 weights: `Auto` takes
@@ -2366,9 +2399,8 @@ impl Ops {
             && self.gpu.fp8_linear_act(&gpu_core::fp8_params(rows, k / 4, n, (FP8_BLOCK, FP8_BLOCK))) == Some(Fp8Act::E4m3)
     }
 
-    /// The f32 rows of an activation built by [`Self::act_f32`]: the buffer, its
-    /// first row, row count and width, for a caller that dispatches a kernel
-    /// of its own over them.
+    /// The f32 rows any activation stands for (a quantized one keeps them too): the buffer, its first row, row
+    /// count and width, for a caller that dispatches a kernel of its own over them.
     pub fn f32_rows<'a>(&self, act: &'a Act) -> (&'a DeviceBuffer, u32, u32, u32) {
         (&act.x, act.xr0, act.m, act.k)
     }
@@ -2675,6 +2707,45 @@ impl Ops {
                 let mut ctx = LowerCtx { gpu: &self.gpu, caps: &self.caps, steps: s, capture: false };
                 self.providers.dispatch(&mut ctx, &req);
             }
+        }
+    }
+
+    /// The dense fp32 GEMM kernels [`Self::linear`] selects among for `rows`, resolved by name on this `Ops`'s `Gpu`:
+    /// what a caller that dispatches an fp32 product of its own beside the linears (a runtime LoRA correction's
+    /// projections) passes [`crate::block::gemm_variant`], so its products take the linears' kernels.
+    pub fn dense_gemm(&self, rows: DenseRows) -> crate::block::GemmVariants {
+        if !self.caps.workgroup_reductions {
+            return crate::block::GemmVariants::Reference(self.idx[kname::MATMUL]);
+        }
+        let tiled = self.dense_tile.unwrap_or_else(|| {
+            panic!("Ops::linear: kernel '{}' is not registered on this Gpu -- a model whose linears run through Ops::linear registers model::ops::dense_linear_kernels()", kname::MATMUL_REG3)
+        });
+        let gemv = (rows == DenseRows::GemvWhenFew).then(|| self.idx[kname::MATMUL_GEMV]);
+        crate::block::GemmVariants::Fast { gemv, tiled }
+    }
+
+    /// `y[yoff .. yoff + m*n) = act @ w^T` at whatever tier `w` is held: one call for every linear of a model, so the
+    /// model names no weight format. A dense fp32 weight runs the shared fp32 GEMM selection ([`Self::dense_gemm`] of
+    /// `rows`); every other tier is [`Self::matmul`]'s product, chosen by the selector for the device.
+    ///
+    /// Two fp32 selections exist side by side for now: this one (the dense models' `matmul_gemv` / `matmul_reg3` /
+    /// `matmul` rule) and [`Self::matmul`]'s own (the selector's head over `matmul_reg2`, and the vendor library's TF32
+    /// product where the device has it). They pick different kernels at some shapes, and moving a model from one to
+    /// the other changes what it dispatches, so each model keeps the one it was measured on until the two are made one.
+    pub fn linear(&self, s: &mut Vec<Step>, w: &Weight, act: &Act, y: &DeviceBuffer, yoff: u64, rows: DenseRows) {
+        let Weight::F32 { w: wb, n, k } = w else { return self.matmul(s, w, act, y, yoff) };
+        assert_eq!(act.k, *k, "Ops::linear: activation width {} does not match weight K {k}", act.k);
+        s.push(crate::dispatch::mm_rows_off(&self.gpu, self.dense_gemm(rows), &act.x, wb, y, act.xr0, yoff, act.m, *k, *n));
+    }
+
+    /// The activation rows `[xr0, xr0 + rows)` of `x` (`[.., k]`) as every weight of `readers` reads them, for a group
+    /// of linears that share one input: quantized once into the shared scratch ([`Self::act_shared_scratch`]) when any
+    /// of them reads quantized activations, else the f32 rows as they are ([`Self::act_f32`], no dispatch).
+    pub fn act_for(&self, s: &mut Vec<Step>, readers: &[&Weight], x: &DeviceBuffer, xr0: u32, rows: u32, k: u32) -> Act {
+        if readers.iter().all(|w| w.reads_f32_activations()) {
+            self.act_f32(x, xr0, rows, k)
+        } else {
+            self.act_shared_scratch(s, x, xr0, rows, k)
         }
     }
 

@@ -44,11 +44,9 @@ use crate::config::Flux2Config;
 use crate::import::Tensors;
 
 /// The kernels this model dispatches by index (the `K_*` constants name their positions). [`KERNELS`] is this table
-/// followed by the shared façade's set.
+/// followed by the shared façade's set, which the linears run through.
 const INDEXED_KERNELS: &[(&str, &str)] = &[
     ("layernorm", kernels::LAYERNORM),
-    ("matmul", kernels::MATMUL),
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("rmsnorm", kernels::RMSNORM),
     ("rmsnorm_rows", kernels::RMSNORM_ROWS),
     ("rope_interleave_table", kernels::ROPE_INTERLEAVE_TABLE),
@@ -71,36 +69,34 @@ const INDEXED_KERNELS: &[(&str, &str)] = &[
 ];
 
 /// Every kernel a `Gpu` running this model registers: [`INDEXED_KERNELS`], then what [`model::ops::Ops`] resolves
-/// by name. The int8 tier's linears run through it, so the selector, not this crate, decides which packed-int8
-/// kernel (or the float-read tile decode of a device without the packed dot) serves each product. Each name once,
-/// [`INDEXED_KERNELS`]' spelling first.
+/// by name. Every linear runs through it ([`Ops::linear`]), so the façade, not this crate, decides which kernel
+/// serves each product at the weight's tier. Each name once, [`INDEXED_KERNELS`]' spelling first.
 pub static KERNELS: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_KERNELS.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
     model::ops::extend_kernel_list(&mut list, model::ops::frozen_base_kernels());
     list
 });
 const K_LN: usize = 0;
-const K_MATMUL: usize = 1;
-const K_MATMUL_REG3: usize = 2;
-const K_RMSNORM: usize = 3;
-const K_RMSNORM_ROWS: usize = 4;
-const K_ROPE: usize = 5;
-const K_PACK: usize = 6;
-const K_SCORES: usize = 7;
-const K_SOFTMAX: usize = 8;
-const K_APPLY: usize = 9;
-const K_FLASH: usize = 10;
-const K_FLASH_SPLIT: usize = 11;
-const K_SILU_MUL: usize = 12;
-const K_GATE: usize = 13;
+const K_RMSNORM: usize = 1;
+const K_RMSNORM_ROWS: usize = 2;
+const K_ROPE: usize = 3;
+const K_PACK: usize = 4;
+const K_SCORES: usize = 5;
+const K_SOFTMAX: usize = 6;
+const K_APPLY: usize = 7;
+const K_FLASH: usize = 8;
+const K_FLASH_SPLIT: usize = 9;
+const K_SILU_MUL: usize = 10;
+const K_GATE: usize = 11;
 /// The register-tiled flash-attention pair, appended so every index above is
 /// unchanged. `model::block::flash_bidir_variant` picks between all four from
 /// the device's queried caps.
-const K_FLASH_REG: usize = 14;
-const K_FLASH_REG2: usize = 15;
-const K_LORA: usize = 16;
-const K_LN_ROWS: usize = 17;
+const K_FLASH_REG: usize = 12;
+const K_FLASH_REG2: usize = 13;
+const K_LORA: usize = 14;
+const K_LN_ROWS: usize = 15;
 
 const EPS: f32 = 1e-6;
 
@@ -109,11 +105,11 @@ fn f(x: f32) -> u32 {
 }
 
 
-// The numeric-tier machinery (Precision map, packed-int8 resident weight) is
-// shared with flux1 via `model::dispatch`, and the int8 products run through
-// `model::ops::Ops` - this file keeps only the FLUX.2-specific graph.
+// The numeric-tier map is shared with flux1 via `model::dispatch`, and every
+// linear is a `model::ops::Weight` run through `model::ops::Ops::linear` -
+// this file keeps only the FLUX.2-specific graph.
 pub use model::dispatch::Precision;
-use model::dispatch::{LinW as Lin, LoraW};
+use model::dispatch::LoraW;
 
 /// One linear as the forward actually evaluates it: the resident base weight,
 /// plus the runtime low-rank correction of any adapter that targets it.
@@ -126,18 +122,14 @@ use model::dispatch::{LinW as Lin, LoraW};
 /// actually does to a trained delta, and `crate::lora::runtime_adapters` for
 /// the build-level decision.
 struct LinA {
-    w: Lin,
+    w: Weight,
     lo: Option<LoraW>,
 }
 
 impl LinA {
     /// A linear no adapter touches.
-    fn plain(w: Lin) -> LinA {
+    fn plain(w: Weight) -> LinA {
         LinA { w, lo: None }
-    }
-
-    fn is_i8(&self) -> bool {
-        self.w.is_i8()
     }
 }
 
@@ -215,11 +207,18 @@ struct Scratch {
     ctx_in: DeviceBuffer,
 }
 
-// Int8 activations (made only under [`Precision::Int8`]) are the shared
-// façade's: one quantization of a slab feeds every linear reading it (n1 →
-// q/k/v and w1/w3, ctx → wo, hs → w2/wo_b), each over its own row window
+// Int8 activations (made only for a group of linears that reads them) are the
+// shared façade's: one quantization of a slab feeds every linear reading it
+// (n1 → q/k/v and w1/w3, ctx → wo, hs → w2/wo_b), each over its own row window
 // (`Ops::act_rows`); the boundary linears (img_in/txt_in/final_layer) stay fp32.
-use model::ops::{Act, Ops, Weight};
+use model::ops::{Act, DenseRows, Ops, Weight};
+
+/// The dense fp32 products take the register tile at every row count, so a batched forward computes, bit for bit,
+/// what each sample computes alone (`tests/batch_parity.rs`). Measured, not assumed: the smallest M this model
+/// dispatches on the real klein-4B forward is 512 (fp32: M in {512, 1024, 1536, 2048, 2560}; int8: {512, 1024,
+/// 1536}), so the skinny-row GEMV would serve no product of it anyway - FLUX.2's modulation is global and folded on
+/// the host, so unlike flux1 there is no one-row product on the device at all.
+const DENSE_ROWS: DenseRows = DenseRows::TileAlways;
 
 pub struct Flux2Model {
     pub cfg: Flux2Config,
@@ -230,9 +229,9 @@ pub struct Flux2Model {
     b_max: u32,
     fast: bool,
     precision: Precision,
-    /// The shared façade the int8 linears run through, on this model's device; `None` at fp32. Its per-width
-    /// activation scratch is reused by every block and every forward.
-    ops: Option<Ops>,
+    /// The shared façade every linear runs through, on this model's device. Its per-width activation scratch is
+    /// reused by every block and every forward.
+    ops: Ops,
     dbl: Vec<(StreamW, StreamW)>,
     sgl: Vec<SingleW>,
     img_in: LinA,
@@ -370,9 +369,9 @@ impl Flux2Model {
         };
         let up = |name: &str| -> DeviceBuffer { src.with_f32(name, |w| upv(w)) };
         // One linear `[n_out, k]`, uploaded at the requested tier.
-        let lin_v = |w: &[f32], n_out: usize, k: usize| -> Lin {
+        let lin_v = |w: &[f32], n_out: usize, k: usize| -> Weight {
             match precision {
-                Precision::F32 => Lin::F32(upv(w)),
+                Precision::F32 => Weight::dense_f32(upv(w), n_out as u32, k as u32),
                 Precision::Int8 => {
                     let tq = std::time::Instant::now();
                     let (packed, sw) = model::int8::quantize_weight(w, n_out, k);
@@ -386,13 +385,13 @@ impl Flux2Model {
                     let sb = gpu.storage(sw.len() as u64);
                     gpu.write(&sb, bytemuck::cast_slice(&sw));
                     write_ns.set(write_ns.get() + tw.elapsed().as_nanos());
-                    Lin::I8(pb, sb)
+                    Weight::from_packed_int8(pb, sb, n_out, k)
                 }
             }
         };
         // Upload an already-packed int8 linear (the direct-from-Q8_0 route);
         // the fp32 tier never reaches here.
-        let up_i8 = |packed: Vec<u32>, sw: Vec<f32>| -> Lin {
+        let up_i8 = |packed: Vec<u32>, sw: Vec<f32>, n_out: usize, k: usize| -> Weight {
             let tw = std::time::Instant::now();
             let pb = gpu.storage(packed.len() as u64);
             gpu.write(&pb, &packed);
@@ -402,7 +401,7 @@ impl Flux2Model {
             let sb = gpu.storage(sw.len() as u64);
             gpu.write(&sb, bytemuck::cast_slice(&sw));
             write_ns.set(write_ns.get() + tw.elapsed().as_nanos());
-            Lin::I8(pb, sb)
+            Weight::from_packed_int8(pb, sb, n_out, k)
         };
         // Whether a linear's base will be quantized. The fold-vs-correct
         // decision hangs on exactly this: folding into an fp32 destination is
@@ -451,7 +450,7 @@ impl Flux2Model {
                 let direct = src.try_i8_rect(store, stride, r0, n_out, c0, k);
                 quant_ns.set(quant_ns.get() + tq.elapsed().as_nanos());
                 if let Some((packed, sw)) = direct {
-                    return LinA { w: up_i8(packed, sw), lo };
+                    return LinA { w: up_i8(packed, sw, n_out, k), lo };
                 }
             }
             let w = if c0 == 0 && k == stride {
@@ -470,11 +469,11 @@ impl Flux2Model {
         // requantizes it afterwards.
         let lin_f32 = |name: &str, n_out: usize, k: usize| -> LinA {
             match claim(name, k, 0, n_out, 0, k) {
-                None => LinA::plain(Lin::F32(up(name))),
+                None => LinA::plain(Weight::dense_f32(up(name), n_out as u32, k as u32)),
                 Some(d) => {
                     let mut blk = src.with_f32(name, <[f32]>::to_vec);
                     d.fold_into(&mut blk);
-                    LinA::plain(Lin::F32(upv(&blk)))
+                    LinA::plain(Weight::dense_f32(upv(&blk), n_out as u32, k as u32))
                 }
             }
         };
@@ -610,7 +609,7 @@ impl Flux2Model {
             beta: (0..6).map(|_| a(bd)).collect(),
             gate: (0..5).map(|_| a(bd)).collect(),
         };
-        let ops = (precision == Precision::Int8).then(|| Ops::new(gpu.share()).unwrap_or_else(|e| panic!("flux2: the int8 model's Gpu lacks the shared kernel set: {e}")));
+        let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("flux2: the model's Gpu lacks the shared kernel set: {e}"));
 
         if gpu_core::profile::enabled() {
             let ms = |n: u128| n as f64 / 1e6;
@@ -744,114 +743,35 @@ impl Flux2Model {
         }
     }
 
-    /// The register-tiled GEMM this model dispatches. `matmul_reg3` is
-    /// `matmul_reg2` with the shared-memory bank conflicts removed: same tiling,
-    /// same K accumulation order, therefore BIT-IDENTICAL output (verified
-    /// max_abs 0.0 across all 12 of this graph's shapes), and measured faster
-    /// on the klein-4B mix - by the widest margin on the narrow-K boundary
-    /// linears, and never meaningfully slower on any shape in it (re-measure
-    /// with `crates/flux2/src/bin/flux2_bench.rs`). `matmul_reg2` stays the
-    /// default everywhere else in the
-    /// workspace until each model measures its own shapes.
-    fn mm_kernel(&self) -> usize {
-        K_MATMUL_REG3
-    }
-
-    /// The fp32 GEMM tier this model dispatches, for `model::block::gemm_variant`
-    /// — the rule shared with flux1.
-    fn gemm_tier(&self) -> model::block::GemmVariants {
-        if self.fast {
-            // `gemv: None` deliberately, and this is MEASURED, not assumed: the
-            // smallest M this model dispatches on the real klein-4B forward is
-            // **512** (fp32: M in {512, 1024, 1536, 2048, 2560}; int8: {512,
-            // 1024, 1536}), so not one GEMM would ever reach the GEMV kernel's
-            // `m <= 32` arm. That is a consequence of the design in this file's
-            // header — FLUX.2's modulation is GLOBAL and folded on the host, so
-            // unlike flux1 (whose per-block modulation issues 77 `m = 1`
-            // mat-vecs per forward) there is no skinny-M work on the device at
-            // all. Registering the kernels would add two dead pipelines, and an
-            // M-dependent kernel choice would put a hazard under
-            // `tests/batch_parity.rs`, whose bit-identity claim rests on every
-            // dispatch being independent of M.
-            model::block::GemmVariants::Fast { gemv: None, tiled: self.mm_kernel() }
-        } else {
-            model::block::GemmVariants::Reference(K_MATMUL)
-        }
-    }
-
-    fn mm(&self, x: &DeviceBuffer, w: &DeviceBuffer, o: &DeviceBuffer, m: u32, k: u32, n: u32) -> Step {
-        let (kind, threads) = model::block::gemm_variant(self.gemm_tier(), m, n);
-        self.gpu.dispatch(kind, &[x, w, o], &[m, k, n], threads)
-    }
-
-    /// Sliced matmul: read rows `xr0..xr0+m` of `x`, write rows `or0..or0+m` of
-    /// `o` (both row-major, `[.., k]` / `[.., n]`). Independent input/output row
-    /// bases are what a sample-major batch slab needs — an embedding reads its
-    /// sample's block of a compact `[B·rows, k]` input and writes into the
-    /// sample's window of the joint slab.
-    #[allow(clippy::too_many_arguments)]
-    fn mm_rows_at(&self, x: &DeviceBuffer, w: &DeviceBuffer, o: &DeviceBuffer, xr0: u32, or0: u32, m: u32, k: u32, n: u32) -> Step {
-        model::dispatch::mm_rows_off(&self.gpu, self.gemm_tier(), x, w, o, xr0, or0 as u64 * n as u64, m, k, n)
-    }
-
-    /// Int8 only (`None` under fp32): rows `r0..r1` of `x` `[.., k]` quantized once into the façade's per-width
-    /// scratch. ONE quantization feeds every int8 linear reading those rows, each over its own window
-    /// ([`Self::rows_of`]).
-    fn quant_rows(&self, s: &mut Vec<Step>, x: &DeviceBuffer, r0: u32, r1: u32, k: u32) -> Option<Act> {
-        self.ops.as_ref().map(|ops| ops.act_shared_scratch(s, x, r0, r1 - r0, k))
+    /// Rows `r0..r1` of `x` `[.., k]` as every weight of `readers` reads them: quantized once into the façade's
+    /// per-width scratch when one of them is a quantized tier (ONE quantization feeds every linear reading those
+    /// rows, each over its own window, [`Self::rows_of`]), else the f32 rows as they are.
+    fn act_rows(&self, s: &mut Vec<Step>, readers: &[&Weight], x: &DeviceBuffer, r0: u32, r1: u32, k: u32) -> Act {
+        self.ops.act_for(s, readers, x, r0, r1 - r0, k)
     }
 
     /// Rows `r0..r1` (absolute) of `act`, which starts at row 0: the window one stream or one sample reads.
-    fn rows_of(&self, act: Option<&Act>, r0: u32, r1: u32) -> Option<Act> {
-        Some(self.ops.as_ref()?.act_rows(act?, r0, r1 - r0))
-    }
-
-    /// The int8 product the shared façade selects for the device ([`Ops::matmul`]) over `act`, writing rows
-    /// `or0..or0+m` of `o` `[.., n]`.
-    #[allow(clippy::too_many_arguments)]
-    fn mm8(&self, s: &mut Vec<Step>, act: Option<&Act>, wq: &DeviceBuffer, sw: &DeviceBuffer, o: &DeviceBuffer, or0: u32, k: u32, n: u32) {
-        let ops = self.ops.as_ref().expect("flux2: an int8 linear on an fp32 model");
-        let act = act.expect("flux2: an int8 linear without its quantized activation");
-        ops.matmul(s, &Weight::from_packed_int8(wq.clone(), sw.clone(), n as usize, k as usize), act, o, or0 as u64 * n as u64);
+    fn rows_of(&self, act: &Act, r0: u32, r1: u32) -> Act {
+        self.ops.act_rows(act, r0, r1 - r0)
     }
 
     /// The runtime LoRA correction of `w`, if it has one: `o += B·(A·x)` over
     /// the same rows the base linear just wrote. Nothing at all for an
     /// unadapted linear, so an unadapted build records exactly the dispatch
     /// sequence it always did.
-    #[allow(clippy::too_many_arguments)]
-    fn push_lora(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &LinA, o: &DeviceBuffer, xr0: u32, ooff: u64, m: u32, k: u32, n: u32) {
+    fn push_lora(&self, s: &mut Vec<Step>, act: &Act, w: &LinA, o: &DeviceBuffer, ooff: u64, n: u32) {
         let Some(lo) = w.lo.as_ref() else { return };
-        s.extend(model::dispatch::lora_rows_off(&self.gpu, self.gemm_tier(), K_LORA, lo, &self.scr.lt, x, o, xr0, ooff, m, k, n));
+        let (x, xr0, m, k) = self.ops.f32_rows(act);
+        s.extend(model::dispatch::lora_rows_off(&self.gpu, self.ops.dense_gemm(DENSE_ROWS), K_LORA, lo, &self.scr.lt, x, o, xr0, ooff, m, k, n));
     }
 
-    /// One linear over rows `r0..r1` at the model's tier: fp32 [`Self::mm_rows_at`]
-    /// or the int8 product over `act` (exactly those rows, quantized), then any
-    /// runtime adapter correction.
-    #[allow(clippy::too_many_arguments)]
-    fn push_lin_rows(&self, s: &mut Vec<Step>, x: &DeviceBuffer, act: Option<&Act>, w: &LinA, o: &DeviceBuffer, r0: u32, r1: u32, k: u32, n: u32) {
-        self.push_lin_rows_at(s, x, act, w, o, r0, r0, r1 - r0, k, n);
-    }
-
-    /// [`Self::push_lin_rows`] with independent input/output row bases
-    /// ([`Self::mm_rows_at`]).
-    #[allow(clippy::too_many_arguments)]
-    fn push_lin_rows_at(&self, s: &mut Vec<Step>, x: &DeviceBuffer, act: Option<&Act>, w: &LinA, o: &DeviceBuffer, xr0: u32, or0: u32, m: u32, k: u32, n: u32) {
-        match &w.w {
-            Lin::F32(wb) => s.push(self.mm_rows_at(x, wb, o, xr0, or0, m, k, n)),
-            Lin::I8(wq, sw) => self.mm8(s, act, wq, sw, o, or0, k, n),
-        }
-        self.push_lora(s, x, w, o, xr0, or0 as u64 * n as u64, m, k, n);
-    }
-
-    /// Whole-slab linear (`m` rows from row 0) at the model's tier — the fp32
-    /// arm is the plain unsliced [`Self::mm`] (byte-identical to before).
-    fn push_lin_full(&self, s: &mut Vec<Step>, x: &DeviceBuffer, act: Option<&Act>, w: &LinA, o: &DeviceBuffer, m: u32, k: u32, n: u32) {
-        match &w.w {
-            Lin::F32(wb) => s.push(self.mm(x, wb, o, m, k, n)),
-            Lin::I8(wq, sw) => self.mm8(s, act, wq, sw, o, 0, k, n),
-        }
-        self.push_lora(s, x, w, o, 0, 0, m, k, n);
+    /// One linear over the rows of `act` at the weight's tier, written from row `or0` of `o` `[.., n]` (an input and
+    /// an output row base of their own are what a sample-major batch slab needs), then any runtime adapter
+    /// correction.
+    fn push_lin(&self, s: &mut Vec<Step>, act: &Act, w: &LinA, o: &DeviceBuffer, or0: u32, n: u32) {
+        let ooff = or0 as u64 * n as u64;
+        self.ops.linear(s, &w.w, act, o, ooff, DENSE_ROWS);
+        self.push_lora(s, act, w, o, ooff, n);
     }
 
     /// Modulated LayerNorm over rows `r0..r1` under sample `b`'s modulation:
@@ -1108,8 +1028,10 @@ impl Flux2Model {
         for b in 0..bsz {
             let base = b * n;
             let ctx_r0 = b * nt; // ctx_in is [B*txt_len, context_in_dim]
-            self.push_lin_rows_at(&mut s, &scr.ctx_in, None, &self.txt_in, &scr.x0, ctx_r0, base, nt, cfg.context_in_dim as u32, d);
-            self.push_lin_rows_at(&mut s, &scr.tok_in, None, &self.img_in, &scr.x0, b * ni, base + nt, ni, cin, d);
+            let a = self.act_rows(&mut s, &[&self.txt_in.w], &scr.ctx_in, ctx_r0, ctx_r0 + nt, cfg.context_in_dim as u32);
+            self.push_lin(&mut s, &a, &self.txt_in, &scr.x0, base, d);
+            let a = self.act_rows(&mut s, &[&self.img_in.w], &scr.tok_in, b * ni, (b + 1) * ni, cin);
+            self.push_lin(&mut s, &a, &self.img_in, &scr.x0, base + nt, d);
         }
 
         let (mut xa, mut xb) = (&scr.x0, &scr.x1);
@@ -1124,18 +1046,18 @@ impl Flux2Model {
                 s.push(self.ln_rows(xa, 2, &scr.n1, b, t0, t1)); // txt norm1
                 s.push(self.ln_rows(xa, 0, &scr.n1, b, i0, i1)); // img norm1
             }
-            let a = if txt_w.wq.is_i8() || img_w.wq.is_i8() { self.quant_rows(&mut s, &scr.n1, 0, rows, d) } else { None };
+            let a = self.act_rows(&mut s, &[&txt_w.wq.w, &txt_w.wk.w, &txt_w.wv.w, &img_w.wq.w, &img_w.wk.w, &img_w.wv.w], &scr.n1, 0, rows, d);
             for b in 0..bsz {
                 let (t0, t1) = (b * n, b * n + nt);
                 let (i0, i1) = (b * n + nt, (b + 1) * n);
-                let at = self.rows_of(a.as_ref(), t0, t1);
-                self.push_lin_rows(&mut s, &scr.n1, at.as_ref(), &txt_w.wq, &scr.q, t0, t1, d, d);
-                self.push_lin_rows(&mut s, &scr.n1, at.as_ref(), &txt_w.wk, &scr.k, t0, t1, d, d);
-                self.push_lin_rows(&mut s, &scr.n1, at.as_ref(), &txt_w.wv, &scr.v, t0, t1, d, d);
-                let ai = self.rows_of(a.as_ref(), i0, i1);
-                self.push_lin_rows(&mut s, &scr.n1, ai.as_ref(), &img_w.wq, &scr.q, i0, i1, d, d);
-                self.push_lin_rows(&mut s, &scr.n1, ai.as_ref(), &img_w.wk, &scr.k, i0, i1, d, d);
-                self.push_lin_rows(&mut s, &scr.n1, ai.as_ref(), &img_w.wv, &scr.v, i0, i1, d, d);
+                let at = self.rows_of(&a, t0, t1);
+                self.push_lin(&mut s, &at, &txt_w.wq, &scr.q, t0, d);
+                self.push_lin(&mut s, &at, &txt_w.wk, &scr.k, t0, d);
+                self.push_lin(&mut s, &at, &txt_w.wv, &scr.v, t0, d);
+                let ai = self.rows_of(&a, i0, i1);
+                self.push_lin(&mut s, &ai, &img_w.wq, &scr.q, i0, d);
+                self.push_lin(&mut s, &ai, &img_w.wk, &scr.k, i0, d);
+                self.push_lin(&mut s, &ai, &img_w.wv, &scr.v, i0, d);
                 s.push(self.qknorm_rows(&scr.q, &txt_w.nq, &scr.qn, t0, t1));
                 s.push(self.qknorm_rows(&scr.k, &txt_w.nk, &scr.kn, t0, t1));
                 s.push(self.qknorm_rows(&scr.q, &img_w.nq, &scr.qn, i0, i1));
@@ -1143,12 +1065,12 @@ impl Flux2Model {
             }
             self.push_attn_core(&mut s, bsz, n);
             // per-stream projection + gated residual (ONE ctx quant, two GEMMs)
-            let a = if txt_w.wo.is_i8() || img_w.wo.is_i8() { self.quant_rows(&mut s, &scr.ctx, 0, rows, d) } else { None };
+            let a = self.act_rows(&mut s, &[&txt_w.wo.w, &img_w.wo.w], &scr.ctx, 0, rows, d);
             for b in 0..bsz {
                 let (t0, t1) = (b * n, b * n + nt);
                 let (i0, i1) = (b * n + nt, (b + 1) * n);
-                self.push_lin_rows(&mut s, &scr.ctx, self.rows_of(a.as_ref(), t0, t1).as_ref(), &txt_w.wo, &scr.proj, t0, t1, d, d);
-                self.push_lin_rows(&mut s, &scr.ctx, self.rows_of(a.as_ref(), i0, i1).as_ref(), &img_w.wo, &scr.proj, i0, i1, d, d);
+                self.push_lin(&mut s, &self.rows_of(&a, t0, t1), &txt_w.wo, &scr.proj, t0, d);
+                self.push_lin(&mut s, &self.rows_of(&a, i0, i1), &img_w.wo, &scr.proj, i0, d);
                 s.push(self.gate_rows(xa, 2, &scr.proj, xb, b, t0, t1));
                 s.push(self.gate_rows(xa, 0, &scr.proj, xb, b, i0, i1));
             }
@@ -1160,24 +1082,24 @@ impl Flux2Model {
                 s.push(self.ln_rows(xa, 3, &scr.n1, b, t0, t1)); // txt norm2
                 s.push(self.ln_rows(xa, 1, &scr.n1, b, i0, i1)); // img norm2
             }
-            let a = if txt_w.w1.is_i8() || img_w.w1.is_i8() { self.quant_rows(&mut s, &scr.n1, 0, rows, d) } else { None };
+            let a = self.act_rows(&mut s, &[&txt_w.w1.w, &txt_w.w3.w, &img_w.w1.w, &img_w.w3.w], &scr.n1, 0, rows, d);
             for b in 0..bsz {
                 let (t0, t1) = (b * n, b * n + nt);
                 let (i0, i1) = (b * n + nt, (b + 1) * n);
-                let at = self.rows_of(a.as_ref(), t0, t1);
-                self.push_lin_rows(&mut s, &scr.n1, at.as_ref(), &txt_w.w1, &scr.h1, t0, t1, d, mlp);
-                self.push_lin_rows(&mut s, &scr.n1, at.as_ref(), &txt_w.w3, &scr.h2, t0, t1, d, mlp);
-                let ai = self.rows_of(a.as_ref(), i0, i1);
-                self.push_lin_rows(&mut s, &scr.n1, ai.as_ref(), &img_w.w1, &scr.h1, i0, i1, d, mlp);
-                self.push_lin_rows(&mut s, &scr.n1, ai.as_ref(), &img_w.w3, &scr.h2, i0, i1, d, mlp);
+                let at = self.rows_of(&a, t0, t1);
+                self.push_lin(&mut s, &at, &txt_w.w1, &scr.h1, t0, mlp);
+                self.push_lin(&mut s, &at, &txt_w.w3, &scr.h2, t0, mlp);
+                let ai = self.rows_of(&a, i0, i1);
+                self.push_lin(&mut s, &ai, &img_w.w1, &scr.h1, i0, mlp);
+                self.push_lin(&mut s, &ai, &img_w.w3, &scr.h2, i0, mlp);
             }
             s.push(self.gpu.step(K_SILU_MUL, &[&scr.h1, &scr.h2, &scr.hs], &[rows * mlp], rows * mlp));
-            let a = if txt_w.w2.is_i8() || img_w.w2.is_i8() { self.quant_rows(&mut s, &scr.hs, 0, rows, mlp) } else { None };
+            let a = self.act_rows(&mut s, &[&txt_w.w2.w, &img_w.w2.w], &scr.hs, 0, rows, mlp);
             for b in 0..bsz {
                 let (t0, t1) = (b * n, b * n + nt);
                 let (i0, i1) = (b * n + nt, (b + 1) * n);
-                self.push_lin_rows(&mut s, &scr.hs, self.rows_of(a.as_ref(), t0, t1).as_ref(), &txt_w.w2, &scr.mlp, t0, t1, mlp, d);
-                self.push_lin_rows(&mut s, &scr.hs, self.rows_of(a.as_ref(), i0, i1).as_ref(), &img_w.w2, &scr.mlp, i0, i1, mlp, d);
+                self.push_lin(&mut s, &self.rows_of(&a, t0, t1), &txt_w.w2, &scr.mlp, t0, d);
+                self.push_lin(&mut s, &self.rows_of(&a, i0, i1), &img_w.w2, &scr.mlp, i0, d);
                 s.push(self.gate_rows(xa, 3, &scr.mlp, xb, b, t0, t1));
                 s.push(self.gate_rows(xa, 1, &scr.mlp, xb, b, i0, i1));
             }
@@ -1193,22 +1115,22 @@ impl Flux2Model {
             for b in 0..bsz {
                 s.push(self.ln_rows(xa, 4, &scr.n1, b, b * n, (b + 1) * n));
             }
-            let a = if w.wq.is_i8() || w.w1.is_i8() { self.quant_rows(&mut s, &scr.n1, 0, rows, d) } else { None };
-            self.push_lin_full(&mut s, &scr.n1, a.as_ref(), &w.wq, &scr.q, rows, d, d);
-            self.push_lin_full(&mut s, &scr.n1, a.as_ref(), &w.wk, &scr.k, rows, d, d);
-            self.push_lin_full(&mut s, &scr.n1, a.as_ref(), &w.wv, &scr.v, rows, d, d);
+            let a = self.act_rows(&mut s, &[&w.wq.w, &w.wk.w, &w.wv.w, &w.w1.w, &w.w3.w], &scr.n1, 0, rows, d);
+            self.push_lin(&mut s, &a, &w.wq, &scr.q, 0, d);
+            self.push_lin(&mut s, &a, &w.wk, &scr.k, 0, d);
+            self.push_lin(&mut s, &a, &w.wv, &scr.v, 0, d);
             s.push(self.qknorm_rows(&scr.q, &w.nq, &scr.qn, 0, rows));
             s.push(self.qknorm_rows(&scr.k, &w.nk, &scr.kn, 0, rows));
             self.push_attn_core(&mut s, bsz, n);
-            self.push_lin_full(&mut s, &scr.n1, a.as_ref(), &w.w1, &scr.h1, rows, d, mlp);
-            self.push_lin_full(&mut s, &scr.n1, a.as_ref(), &w.w3, &scr.h2, rows, d, mlp);
+            self.push_lin(&mut s, &a, &w.w1, &scr.h1, 0, mlp);
+            self.push_lin(&mut s, &a, &w.w3, &scr.h2, 0, mlp);
             s.push(self.gpu.step(K_SILU_MUL, &[&scr.h1, &scr.h2, &scr.hs], &[rows * mlp], rows * mlp));
             // linear2 over cat(attn, mlp): two column-split matmuls, summed.
             // ctx is quantized only now — after w1/w3 consumed the n1 packing.
-            let a = if w.wo_a.is_i8() { self.quant_rows(&mut s, &scr.ctx, 0, rows, d) } else { None };
-            self.push_lin_full(&mut s, &scr.ctx, a.as_ref(), &w.wo_a, &scr.proj, rows, d, d);
-            let a = if w.wo_b.is_i8() { self.quant_rows(&mut s, &scr.hs, 0, rows, mlp) } else { None };
-            self.push_lin_full(&mut s, &scr.hs, a.as_ref(), &w.wo_b, &scr.mlp, rows, mlp, d);
+            let a = self.act_rows(&mut s, &[&w.wo_a.w], &scr.ctx, 0, rows, d);
+            self.push_lin(&mut s, &a, &w.wo_a, &scr.proj, 0, d);
+            let a = self.act_rows(&mut s, &[&w.wo_b.w], &scr.hs, 0, rows, mlp);
+            self.push_lin(&mut s, &a, &w.wo_b, &scr.mlp, 0, d);
             // y = x + gate ⊙ proj ; then y += gate ⊙ mlp (two gated adds), each
             // one dispatch over the batch via `rows_per_cond = n` groups.
             s.push(self.gate_grouped(xa, 4, &scr.proj, xb, rows, n));
@@ -1222,8 +1144,8 @@ impl Flux2Model {
             let p0 = b * n + nt;
             let p1 = p0 + n_pred as u32;
             s.push(self.ln_rows(xa, 5, &scr.n1, b, p0, p1));
-            let a = if self.final_w.is_i8() { self.quant_rows(&mut s, &scr.n1, p0, p1, d) } else { None };
-            self.push_lin_rows_at(&mut s, &scr.n1, a.as_ref(), &self.final_w, &scr.out, p0, b * n_pred as u32, n_pred as u32, d, cin);
+            let a = self.act_rows(&mut s, &[&self.final_w.w], &scr.n1, p0, p1, d);
+            self.push_lin(&mut s, &a, &self.final_w, &scr.out, b * n_pred as u32, cin);
         }
 
         let t_rec = t_start.elapsed();
