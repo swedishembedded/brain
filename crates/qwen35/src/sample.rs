@@ -2,13 +2,9 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! Autoregressive sampling from a [`Qwen35`] over its single-sequence
-//! incremental decode path ([`Qwen35::step`]). Mirrors
-//! `qwen35moe::sample` exactly (same temperature/top-k/top-p contract, same
-//! reasoning for why the sampling helpers
-//! below are a small, deliberate duplication of `qwen3::sample`'s private
-//! `argmax`/`sample_logits` rather than a shared crate - every model crate in
-//! this repo owns its own tiny sampling tail, not a cross-model dependency
-//! for ~60 lines of elementwise math).
+//! incremental decode path ([`Qwen35::step`]). The greedy pick and the
+//! temperature/top-k/top-p draw are `qwen3vl::sample`'s, the one
+//! implementation `qwen35moe::sample` uses too.
 //!
 //! Feeds the WHOLE prompt through [`Qwen35::step`] one token at a time.
 //! The batched alternative now exists - [`Qwen35::prefill_chunked`] (M25),
@@ -22,22 +18,12 @@ use data::rng::Rng;
 
 use crate::model::Qwen35;
 
-pub(crate) fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi
-}
-
 /// Temperature + top-k + nucleus (top-p) sampling: `temperature <= 0.0` is
 /// greedy argmax, `top_k == 0` disables top-k filtering, `top_p` outside
 /// `(0,1)` disables nucleus filtering. The one implementation is
 /// `qwen3vl::sample::sample_logits` (NaN-safe), re-exported here for this
 /// crate's generation paths and the wrappers built on its decoder.
-pub use qwen3vl::sample::sample_logits;
+pub use qwen3vl::sample::{argmax, sample_logits};
 
 /// Generate `max_new` tokens continuing `prompt` via [`Qwen35::step`].
 /// `temperature <= 0` is greedy; `top_k = 0` disables top-k; `top_p` in

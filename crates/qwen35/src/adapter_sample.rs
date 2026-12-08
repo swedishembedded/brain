@@ -25,6 +25,7 @@ use model::ops::TierPolicy;
 use model::saved::SavedPolicy;
 
 use crate::base_source::{is_frozen_only, lora_base};
+use crate::sample::argmax;
 use crate::model::{pipelines, Qwen35, TrainOpts};
 
 /// Rank and alpha of the zero-delta overlay used when no adapter is named;
@@ -108,17 +109,6 @@ impl AdapterSampler {
     }
 }
 
-/// Lowest index of the largest value; a NaN never wins.
-fn argmax(row: &[f32]) -> u32 {
-    let mut best = 0;
-    for (i, v) in row.iter().enumerate() {
-        if *v > row[best] || row[best].is_nan() {
-            best = i;
-        }
-    }
-    best as u32
-}
-
 /// Rank and alpha an adapter file was trained at, from its card.
 fn adapter_shape(file: &Path) -> Result<(u32, f32), String> {
     let name = file.to_str().ok_or_else(|| format!("{}: not a UTF-8 path", file.display()))?;
@@ -127,15 +117,4 @@ fn adapter_shape(file: &Path) -> Result<(u32, f32), String> {
     let rank = card.rank.ok_or_else(|| format!("{name}: the adapter card names no rank"))?;
     let alpha = card.alpha.ok_or_else(|| format!("{name}: the adapter card names no alpha"))?;
     Ok((rank, alpha))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::argmax;
-
-    #[test]
-    fn argmax_takes_the_first_maximum_and_ignores_nan() {
-        assert_eq!(argmax(&[0.5, 2.0, 2.0, -1.0]), 1);
-        assert_eq!(argmax(&[f32::NAN, 1.0, 0.0]), 1);
-    }
 }

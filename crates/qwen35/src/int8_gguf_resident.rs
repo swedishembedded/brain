@@ -2931,7 +2931,7 @@ impl Qwen35GgufInstance {
         let (mut dec, mut ids) = (Vec::new(), Vec::new());
         for _ in 0..steps {
             dec.push(logits.clone());
-            let next = crate::sample::argmax(&logits) as u32;
+            let next = crate::sample::argmax(&logits);
             ids.push(next);
             logits = self.stack_step(next, pos, 0)?;
             pos += 1;
@@ -3049,7 +3049,7 @@ impl Qwen35GgufInstance {
     /// argmax of `rows[i][j]`. Scoring `streams` teacher-forced on this instance reproduces `rows` position for
     /// position, which makes it the reference pass of a comparison against another precision.
     pub fn greedy_logits_batch(&self, prompts: &[Vec<u32>], positions: usize) -> Result<(Vec<Vec<u32>>, BatchLogits), String> {
-        let greedy = |row: &[f32]| crate::sample::argmax(row) as u32;
+        let greedy = |row: &[f32]| crate::sample::argmax(row);
         let rows = self.decode_logits_batch(prompts, positions, |_, _, last| greedy(last))?;
         let streams = rows.iter().map(|seq| seq.iter().map(|row| greedy(row)).collect()).collect();
         Ok((streams, rows))
@@ -3207,10 +3207,10 @@ impl Qwen35GgufInstance {
             stats.target_forwards += 1;
 
             let mut accepted = 0usize;
-            while accepted < kk && crate::sample::argmax(&logits[accepted]) as u32 == props[accepted] {
+            while accepted < kk && crate::sample::argmax(&logits[accepted]) == props[accepted] {
                 accepted += 1;
             }
-            let correction = crate::sample::argmax(&logits[accepted]) as u32;
+            let correction = crate::sample::argmax(&logits[accepted]);
 
             if accepted == kk {
                 // Nothing was rejected, so the round's own end state is the

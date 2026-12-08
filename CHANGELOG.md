@@ -18,6 +18,10 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+### Fixed
+
+- Qwen3.5-MoE sampling keeps exactly `top_k` tokens when logits tie at the cut and treats a NaN logit as least likely, as Qwen3.5 already did; it no longer panics on a NaN logit.
+
 ## [8.0.0] - 2026-12-05
 
 ### Breaking Changes

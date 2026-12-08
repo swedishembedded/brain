@@ -150,6 +150,7 @@ mod tests {
         let logits = [1.0f32, f32::NAN, 2.0, 0.5];
         let mut rng = Rng::new(random_seed());
         assert_eq!(sample_logits(&logits, 0.0, 0, 1.0, &mut rng), 2, "greedy argmax must pick the real max, not the NaN");
+        assert_eq!(argmax(&[f32::NAN, 1.0, 0.0]), 1, "a leading NaN is not the maximum either");
     }
 
     #[test]

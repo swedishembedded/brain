@@ -5,11 +5,8 @@
 //! incremental decode path ([`Qwen35::step`], P11b). Mirrors
 //! `qwen3::sample`'s structure (same temperature/top-k/top-p contract), since
 //! `Qwen35::step`'s return contract was built to match `qwen3::Qwen::step`'s
-//! byte-for-byte. The sampling helpers below are a small, deliberate
-//! duplication of `qwen3::sample`'s private `argmax`/`sample_logits` rather
-//! than a new shared crate -- every model crate in this repo (`qwen3`, and
-//! now `qwen35moe`) owns its own tiny sampling tail, not a cross-model
-//! dependency for ~60 lines of elementwise math.
+//! byte-for-byte. The draw is `qwen3vl::sample::sample_logits`, the one
+//! implementation `qwen35::sample` uses too.
 //!
 //! Feeds the WHOLE prompt through [`Qwen35::step`] one token at a time
 //! (rather than a fast batched prefill-into-cache path): correctness-first
@@ -20,70 +17,9 @@
 
 use data::rng::Rng;
 
+use qwen3vl::sample::sample_logits;
+
 use crate::model::Qwen35;
-
-fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi
-}
-
-/// Temperature + top-k + nucleus (top-p) sampling — identical contract to
-/// `qwen3::sample::sample_logits`: `temperature <= 0.0` is greedy argmax,
-/// `top_k == 0` disables top-k filtering, `top_p` outside `(0,1)` disables
-/// nucleus filtering.
-fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, rng: &mut Rng) -> u32 {
-    if temperature <= 0.0 {
-        return argmax(logits) as u32;
-    }
-    let mut scaled: Vec<f32> = logits.iter().map(|&l| l / temperature).collect();
-    if top_k > 0 && top_k < scaled.len() {
-        let mut idx: Vec<usize> = (0..scaled.len()).collect();
-        idx.sort_unstable_by(|&a, &b| scaled[b].partial_cmp(&scaled[a]).unwrap());
-        let threshold = scaled[idx[top_k - 1]];
-        for v in scaled.iter_mut() {
-            if *v < threshold {
-                *v = f32::NEG_INFINITY;
-            }
-        }
-    }
-    let max = scaled.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.0f32;
-    for v in scaled.iter_mut() {
-        *v = (*v - max).exp();
-        sum += *v;
-    }
-    if top_p > 0.0 && top_p < 1.0 && sum > 0.0 {
-        let mut idx: Vec<usize> = (0..scaled.len()).collect();
-        idx.sort_unstable_by(|&a, &b| scaled[b].partial_cmp(&scaled[a]).unwrap());
-        let mut kept = 0.0f32;
-        let mut cut = idx.len();
-        for (rank, &i) in idx.iter().enumerate() {
-            kept += scaled[i];
-            if kept / sum >= top_p {
-                cut = rank + 1;
-                break;
-            }
-        }
-        for &i in &idx[cut..] {
-            scaled[i] = 0.0;
-        }
-        sum = kept;
-    }
-    let r = rng.next_f32() * sum;
-    let mut acc = 0.0f32;
-    for (i, &p) in scaled.iter().enumerate() {
-        acc += p;
-        if acc >= r {
-            return i as u32;
-        }
-    }
-    (scaled.len() - 1) as u32
-}
 
 /// Generate `max_new` tokens continuing `prompt` via [`Qwen35::step`].
 /// `temperature <= 0` is greedy; `top_k = 0` disables top-k; `top_p` in
