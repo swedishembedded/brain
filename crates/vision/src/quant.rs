@@ -120,7 +120,7 @@ impl ActTap for RangeCollector {
 }
 
 impl RangeCollector {
-    /// A collector that takes each tensor's `percentile` magnitude (`0.9999` is the value 99.99 % of the elements
+    /// A collector that takes each tensor's `percentile` magnitude (`0.9999` is the value 99.99 percent of the elements
     /// stay within) and averages it over the set, instead of the extremes.
     pub fn clipped(percentile: f32) -> RangeCollector {
         assert!(percentile > 0.0 && percentile < 1.0, "a magnitude percentile lies strictly between 0 and 1");

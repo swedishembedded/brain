@@ -69,7 +69,7 @@ const TOL_FP32: f32 = 1e-3;
 /// quant run: how far past the reference's own perturbed envelope brain may be, per tap family (max error, 1 - cosine)
 /// and in router rows with another expert set. The envelope is a sample of a chaotic process, so a family's figure
 /// varies between samples: 4 layers, one twin, worst ratio 2.1 (`layers.3.hc_attn.comb`, 1 - cosine), median about 1;
-/// 40 layers, a family's `1 - cosine` varies up to 5.9x over 5 seeds (median 1.6x), hence the envelope over every twin.
+/// 40 layers, a family's `1 - cosine` varies up to 5.9 times over 5 seeds (median 1.6 times), hence the envelope over every twin.
 const ENVELOPE_FACTOR: f64 = 4.0;
 /// Greedy decode steps the timing runs take past the goldens' phases, so the expert cache is measured over more than
 /// six steps.

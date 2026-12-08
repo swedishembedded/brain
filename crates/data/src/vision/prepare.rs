@@ -280,8 +280,8 @@ pub struct LineAugment {
 
 impl LineAugment {
     /// Measured: the scene-strength photometric set with corner jitter 0.04
-    /// and margins down to 0 cut a CRNN's real-crop exact match from 87% (no
-    /// augmentation, 2000 steps) to 47% (6000 steps), its errors on the first
+    /// and margins down to 0 cut a CRNN's real-crop exact match from 0.87 (no
+    /// augmentation, 2000 steps) to 0.47 (6000 steps), its errors on the first
     /// and last characters. Lines take milder perturbations, and never a
     /// margin that lets jitter cut an edge character.
     ///

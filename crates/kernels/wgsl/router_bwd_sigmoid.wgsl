@@ -20,7 +20,7 @@
 //
 //   s_e = score(logit_e) ; selected set S = { e : gate_e > 0 }
 //         score 0: sigmoid,            ds/dlogit = s (1 - s)
-//         score 1: sqrt(softplus(l)),  ds/dlogit = softplus'(l) / (2 s), softplus'(l) = sigmoid(l) (1 for l > 20, as
+//         score 1: sqrt(softplus(l)),  ds/dlogit = softplus'(l) / (2*s), softplus'(l) = sigmoid(l) (1 for l > 20, as
 //                  torch's threshold); 0 where s == 0 (softplus underflowed: the forward is flat there in fp32)
 //         (the selection bias, shared or per row, only picks S and carries no gradient)
 //   no-norm:  w_e = scale * s_e

@@ -586,7 +586,7 @@ fn the_biased_forward_is_within_the_bound_and_exact_on_integer_data() {
 
 /// Whether a forward takes the direct 3x3 kernel: stride 1, pad 1, the same
 /// extent out as in, at least one full 64-channel output tile, and maps that
-/// fill at least 90% of their 16 x 16 patches.
+/// fill at least 90 percent of their 16 x 16 patches.
 fn direct_3x3(c: &Conv) -> bool {
     let patches = c.h.div_ceil(16) * c.w.div_ceil(16);
     c.k == 3 && c.s == 1 && c.pad == 1 && c.cout >= 64 && 100 * c.h * c.w / (patches * 256) >= 90

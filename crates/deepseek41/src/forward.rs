@@ -975,7 +975,7 @@ impl<'g> Model<'g> {
 
     /// A packed weight on the device as stored. Through the model's own handle: a missed expert's copy through a pinned
     /// staging ring on its own stream (`Gpu::upload_handle`) measured no faster on an A100 behind Lustre reads (the
-    /// cached decode step 2-8 % slower, DS-38), so the pageable synchronous write stays.
+    /// cached decode step came out slower, DS-38), so the pageable synchronous write stays.
     fn upload_packed(&self, pk: &Packed) -> DevPacked {
         let up = self.g;
         match pk {

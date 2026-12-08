@@ -11,9 +11,9 @@
 //! each recognizer family at the geometry it is trained at (48 x 192): a
 //! kernel wrong in part of the image (a tile edge, a partial patch) shows as a
 //! parameter whose gradient drifts, where a small overfitting test still
-//! learns. The bound, 1% of each gradient's norm, admits the rounding that
+//! learns. The bound, one percent of each gradient's norm, admits the rounding that
 //! summation orders accumulate through a dozen normalised layers (measured
-//! at most 0.5%, in the first layers); a wrong kernel is off by its whole size.
+//! at most half a percent, in the first layers); a wrong kernel is off by its whole size.
 //!
 //! ```text
 //! cargo test -p brain-textrec --test parity -- --device gpu0 --backend cuda

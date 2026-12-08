@@ -897,9 +897,9 @@ fn serves_conv3x3_shape(p: &[u32]) -> bool {
 /// 3x3 forward to serve it. A patch that hangs over the map's edge still
 /// stages, computes and discards the whole tile, and a small map has too few
 /// blocks to hide that: `conv_fwd_candidates_bench` timed the implicit GEMM
-/// 1.2x to 3.3x faster than the direct kernel on the recognizer's 24 x 96,
+/// faster than the direct kernel on the recognizer's 24 x 96,
 /// 12 x 48 and 6 x 48 maps and the detector's 40 x 40 and 20 x 20 ones (patches
-/// 75% to 39% full), and level with it on full-patch maps.
+/// 75 to 39 percent full), and level with it on full-patch maps.
 const CONV3X3_MIN_FILL_PERCENT: u64 = 90;
 
 /// The eleven-word uniform of `conv_act` and `conv_act_reg`:
@@ -3561,7 +3561,7 @@ const CONV_I8_CHUNK_WORDS: u32 = 16;
 
 /// Blocks per multiprocessor the split int8 forward aims one wave at. Measured on the YOLOv8n layers
 /// (`tests/conv_yolov8n_bench.rs`, the convolutions' sum over the 56 served layers under a shared card, alternating
-/// builds): 1 -> 2.90 ms, 2 -> 2.73 ms, 4 -> 2.96 ms, 8 -> 3.03 ms; each run beyond what hides the launch
+/// builds): two blocks per unit beat one, four and eight; each run beyond what hides the launch
 /// adds a partial-sum plane the reduction reads.
 const CONV_I8_SPLIT_BLOCKS_PER_UNIT: u32 = 2;
 

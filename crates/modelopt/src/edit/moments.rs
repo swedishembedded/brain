@@ -31,7 +31,7 @@ impl Moment {
     /// Add `inputs` (`[rows, width]`, row-major).
     ///
     /// The batch's Gram `X^T X` is one blocked GEMM in f32 (the CPU backend's
-    /// `matmul_abt` on the transposed batch, measured 3.6x faster on a
+    /// `matmul_abt` on the transposed batch, measured faster on a
     /// 1024 x 9728 batch than a tiled f64 triangle, which streamed the batch
     /// once per tile), and its lower triangle is added into the running f64
     /// sum: a batch's f32 sum over its rows is exact to about `1e-6` relative,

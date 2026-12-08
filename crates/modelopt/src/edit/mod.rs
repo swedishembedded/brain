@@ -230,7 +230,7 @@ pub struct AssociationReport {
     pub relation_subjects: Vec<String>,
 }
 
-/// How far a neighbourhood target's log-probability may move (nats, about 10% relative) and still count as kept.
+/// How far a neighbourhood target's log-probability may move (nats, about a tenth relative) and still count as kept.
 /// Whether it holds is no measure: a neighbour whose target sat at 0.48 and moved to 0.51 crosses one half and
 /// flips while having barely moved (measured on real neighbours of Qwen3-0.6B).
 pub const NEIGHBOUR_TOLERANCE: f64 = 0.1;

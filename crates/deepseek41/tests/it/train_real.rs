@@ -18,7 +18,7 @@
 //! prints each step's loss, wall time and phases, tokens per second, the device's peak and the host's peak RSS, then the
 //! held-out loss before and after, and one more step under the backend's kernel timers (device time against wall time);
 //! it asserts that the training loss on the fixed batch went down (the last pass against the first) and that the
-//! held-out loss did not blow up (within 10 % of its start).
+//! held-out loss did not blow up (within a tenth of its start).
 
 use std::time::Instant;
 

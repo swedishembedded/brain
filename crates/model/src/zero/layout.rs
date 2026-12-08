@@ -12,7 +12,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 /// Words (32-bit) every rank's chunk of a unit is a multiple of: 16 bytes, 8 bf16 or 4 f32 elements. NCCL's
-/// reduce-scatter of bf16 runs 1.8-2.6x slower than of f32 when the per-rank chunk is not a multiple of 16 bytes,
+/// reduce-scatter of bf16 runs slower than of f32 when the per-rank chunk is not a multiple of 16 bytes,
 /// while an aligned chunk runs at f32's rate (knowledge #625), so the layout pads every unit to whole chunks.
 pub const CHUNK_WORDS: u64 = 4;
 
