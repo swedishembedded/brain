@@ -13,13 +13,13 @@ use std::collections::HashMap;
 
 use brain_testutil::pinned::{assert_pinned, assert_tensors_pinned, concat_sorted, lcg_fill, Pins};
 use supir::config::SupirConfig;
-use supir::lora::{LoraCfg, SupirLora};
+use supir::lora::{HostLoraCfg, SupirLora};
 
 #[test]
 fn the_adapter_init_training_and_apply_stay_pinned() {
     let cfg = SupirConfig::tiny();
     let base = supir::init::init_weights(&cfg, 9);
-    let mut lora = SupirLora::new(&cfg, LoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
+    let mut lora = SupirLora::new(&cfg, HostLoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
     assert_tensors_pinned("supir adapter init", &lora.to_tensors(), 0x79ee9cfc814c23ad, &LIFE_INIT, 1e-6);
     for step in 0..2u64 {
         let grads: HashMap<String, Vec<f32>> = lora.names().enumerate().map(|(i, n)| (n.to_string(), lcg_fill(base[n].1.len(), 1000 * step + i as u64))).collect();

@@ -51,8 +51,8 @@ use model::adapter::{AdapterOptimization, AdapterSet, KeyStyle, LinearSite, Targ
 // The generic pair machinery (A/B init, ΔW apply, dW→(dA,dB) projection, Adam
 // moments) is model-agnostic and lives ONCE in `model::lora` - this module
 // keeps only the FLUX.2-specific block walk, fused-tensor offsets and
-// serialization naming. `LoraCfg` is re-exported for existing callers.
-pub use model::lora::{ExternalFold, LoraCfg};
+// serialization naming. `HostLoraCfg` is re-exported for existing callers.
+pub use model::lora::{ExternalFold, HostLoraCfg};
 use model::lora::{fold_placements, LoraGrads, LoraPair, Pair, Placement, RuntimeDelta, RuntimeLora};
 
 /// How FLUX.2 names itself in a wrong-base-model adapter error. One spelling,
@@ -233,13 +233,13 @@ pub struct LoraAdapter {
 
 impl LoraAdapter {
     /// Fresh adapter (B=0 → initial no-op) sized for `cfg`.
-    pub fn new(cfg: &Cfg, lc: LoraCfg) -> LoraAdapter {
+    pub fn new(cfg: &Cfg, lc: HostLoraCfg) -> LoraAdapter {
         Self::new_with_hp(cfg, TargetHp::from(lc), lc.seed)
     }
 
     /// [`Self::new`], with every [`TargetHp`] field a caller wants (rsLoRA,
     /// LoRA+'s `lr_ratio`, LoRA-FA's `freeze_a`) instead of only what
-    /// [`LoraCfg`] carries - what `brain flux2 finetune --method/--lr-ratio/
+    /// [`HostLoraCfg`] carries - what `brain flux2 finetune --method/--lr-ratio/
     /// --freeze-a` builds from. `seed` is separate from `hp` because
     /// `TargetHp` has no seed field (it is a training-time draw, not an
     /// adapter hyperparameter).
@@ -372,7 +372,7 @@ impl LoraAdapter {
 
     /// Reload an adapter (weights only; Adam state reset) from [`Self::to_tensors`]
     /// output — a fresh adapter of the right shape with `A,B` overwritten.
-    pub fn from_tensors(cfg: &Cfg, lc: LoraCfg, tensors: &std::collections::HashMap<String, Vec<f32>>) -> Result<LoraAdapter, String> {
+    pub fn from_tensors(cfg: &Cfg, lc: HostLoraCfg, tensors: &std::collections::HashMap<String, Vec<f32>>) -> Result<LoraAdapter, String> {
         Self::from_tensors_with_hp(cfg, TargetHp::from(lc), tensors)
     }
 

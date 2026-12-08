@@ -15,7 +15,7 @@
 
 use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
 use data::rng::Lcg;
-use flux2::lora::{LoraAdapter, LoraCfg};
+use flux2::lora::{LoraAdapter, HostLoraCfg};
 use flux2::modelgrad::Cfg;
 use flux2::{position_ids, DitWeights, Flux2Config, Flux2Model, Precision, Sample};
 use gpu_core::Gpu;
@@ -48,7 +48,7 @@ fn tensors(cfg: &Flux2Config) -> flux2::Tensors {
 /// linear's output.
 fn runtime_lora(cfg: &Flux2Config) -> model::lora::RuntimeLora {
     // seed: frozen - the pins below were measured with this adapter
-    let mut ad = LoraAdapter::new(&Cfg::from_flux2(cfg, 1, 1), LoraCfg::new(4, 0x10a));
+    let mut ad = LoraAdapter::new(&Cfg::from_flux2(cfg, 1, 1), HostLoraCfg::new(4, 0x10a));
     let mut rng = Lcg::new(0xb0);
     for pair in ad.pairs_mut() {
         pair.b.iter_mut().for_each(|v| *v = rng.scaled(0.05));

@@ -62,6 +62,9 @@ config (the card's family tag and the adapter it was built with);
 `save_model_adapter`, `fold_adapter_into` and `read_adapter` in
 `model::adapter::file` serve qwen3, qwen35, qwen35moe and deepseek2, whose
 per-crate `lora.rs` wrappers are gone.
+Each configuration name means one thing: `adapter::device::LoraCfg` is a
+device adapter's (targets, kind, rank, alpha), `lora::HostLoraCfg` a host
+pair's (rank, alpha, the seed of its draw).
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
@@ -110,10 +113,6 @@ each component from the store.
   test fixtures. Sharing those needs one decoder trait or one config core over
   both crates. Safety net: the mixer and family pins and both crates' parity
   suites.
-- **EC-8 The rest of the adapter duplication.** In order of evidence:
-  `lora::LoraCfg` and `adapter::device::LoraCfg` share a name for two
-  configurations. Safety net: `adapter_pins.rs` and each family's adapter
-  round-trip tests.
 - Not now, by decision: the `Objective` trait (sound); splitting `ChatScanner`
   (`crates/data/src/qwen_chat.rs`) before a non-Qwen chat format arrives;
   moving `QwenServeConfig` out of `catalog`.

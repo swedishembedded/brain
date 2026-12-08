@@ -22,7 +22,7 @@ use model::lora::RuntimeLora;
 use wan::config::WanConfig;
 use wan::dev::{WanDitDev, WanDtype};
 use wan::import::dit_manifest;
-use wan::lora::{LoraAdapter, LoraCfg};
+use wan::lora::{LoraAdapter, HostLoraCfg};
 use wan::model::Tensors;
 use wan::modelgrad::{grads, make_flow_batch, Cfg, ModelWeights};
 
@@ -70,7 +70,7 @@ fn tensors(wc: &WanConfig) -> Tensors {
 fn runtime_lora(c: &Cfg, ts: &Tensors) -> RuntimeLora {
     let base = ModelWeights::from_tensors(c, ts).expect("host weights");
     // seed: frozen - the pins below were measured with this adapter
-    let mut ad = LoraAdapter::new(c, LoraCfg::new(4, 0x10a));
+    let mut ad = LoraAdapter::new(c, HostLoraCfg::new(4, 0x10a));
     let x0: Vec<f32> = (0..c.latent_len()).map(|i| ((i % 23) as f32 / 23.0 - 0.5) * 1.1).collect();
     let noise: Vec<f32> = (0..x0.len()).map(|i| ((i % 13) as f32 / 13.0 - 0.5) * 0.8).collect();
     let rows = c.text_len - 1;

@@ -34,9 +34,9 @@ use model::adapter::host::{gaussian_init, HostAdapter};
 use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
 // The adapter mechanics (init, ΔW apply, dW→(dA,dB) projection, Adam) live
 // once in `model::adapter::host`; this module keeps only the Z-Image sites,
-// their fields and the comfy inference layout. `LoraCfg` is re-exported for
+// their fields and the comfy inference layout. `HostLoraCfg` is re-exported for
 // existing callers.
-pub use model::lora::LoraCfg;
+pub use model::lora::HostLoraCfg;
 use model::lora::{fold_placements, Placement, RuntimeDelta};
 
 fn main_field_mut<'a>(w: &'a mut ModelWeightsF32, site: &LinearSite) -> &'a mut Vec<f32> {
@@ -118,7 +118,7 @@ impl LoraAdapter {
     /// main blocks. Targets attention (`wq/wk/wv/wo`) and MLP (`w1/w2/w3`);
     /// the Gaussian σ 0.02 draw over `seed ^ 0x1234_5678_9abc_def0` is wan's
     /// and ltxv's too.
-    pub fn new(cfg: &Cfg, lc: LoraCfg) -> LoraAdapter {
+    pub fn new(cfg: &Cfg, lc: HostLoraCfg) -> LoraAdapter {
         LoraAdapter { host: HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0)) }
     }
 
@@ -193,7 +193,7 @@ impl LoraAdapter {
 
     /// Reload an adapter (weights only; Adam state reset) from `to_tensors`
     /// output — a fresh adapter of the right shape with `A,B` overwritten.
-    pub fn from_tensors(cfg: &Cfg, lc: LoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
+    pub fn from_tensors(cfg: &Cfg, lc: HostLoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
         Ok(LoraAdapter { host: HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, tensors)? })
     }
 }
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn serialization_and_comfy_fold_use_different_namespaces() {
         assert_eq!(comfy_key(3, "wq"), "layers.3.attention.to_q.weight");
-        let ad = LoraAdapter::new(&cfg(), LoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let ad = LoraAdapter::new(&cfg(), HostLoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         let tensors = ad.to_tensors();
         assert!(tensors.iter().any(|(name, _, _)| name == "blocks.0.wq.lora_a"));
         assert!(!tensors.iter().any(|(name, _, _)| name.starts_with("layers.")));
@@ -289,7 +289,7 @@ mod tests {
             flin_w: vec![],
             flin_b: vec![],
         };
-        let ad = LoraAdapter::new(&cfg, LoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let ad = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         let applied = ad.apply(&base);
         for (a, b) in base.main.iter().zip(applied.main.iter()) {
             for (x, y) in a.wq.iter().zip(b.wq.iter()) {

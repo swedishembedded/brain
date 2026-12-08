@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use s3dit::grad::Weights;
-use s3dit::lora::{LoraAdapter, LoraCfg};
+use s3dit::lora::{LoraAdapter, HostLoraCfg};
 use s3dit::modelgrad::{Cfg, ModelWeights};
 use s3dit::train::{Batch, DeviceTrainer};
 
@@ -78,7 +78,7 @@ fn lora_only_overfits_with_base_frozen() {
     let base = init(&c, &mut r).to_f32(); // FROZEN — never mutated below
     let b = batch(&c, &mut r);
     let tr = DeviceTrainer::new(c);
-    let lc = LoraCfg::new(8, 0); // seed: fixed adapter init keeps the numeric checks reproducible
+    let lc = HostLoraCfg::new(8, 0); // seed: fixed adapter init keeps the numeric checks reproducible
     let mut ad = LoraAdapter::new(&c, lc);
 
     // B=0 at init → adapter is a no-op → same loss as the bare base.
@@ -130,7 +130,7 @@ fn the_adapter_init_training_apply_and_file_stay_pinned() {
     let c = cfg();
     let mut r = rng(0x51a7);
     let base = init(&c, &mut r).to_f32();
-    let mut ad = LoraAdapter::new(&c, LoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
+    let mut ad = LoraAdapter::new(&c, HostLoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
     assert_tensors_pinned("s3dit adapter init", &ad.to_tensors(), 0xfc7aa41707a05197, &LIFE_INIT, 1e-6);
     for step in 0..2u64 {
         let w = ad.apply(&base);
@@ -162,7 +162,7 @@ fn the_adapter_init_training_apply_and_file_stay_pinned() {
     let bytes = file_digest(file.as_str());
     assert!(bytes == 0xa29af3b965537e11, "save_adapter's bytes moved ({bytes:#018x}): files written before would no longer be the files written now");
     let f = model::adapter::pair_file::read(file.as_str(), "z-image-lora").expect("read");
-    let loaded = LoraAdapter::from_tensors(&c, LoraCfg::loaded(f.rank, f.alpha), &f.map()).expect("load");
+    let loaded = LoraAdapter::from_tensors(&c, HostLoraCfg::loaded(f.rank, f.alpha), &f.map()).expect("load");
     assert_tensors_pinned("s3dit adapter file", &loaded.to_tensors(), 0xfc7aa41707a05197, &LIFE_FILE, 0.0);
 }
 

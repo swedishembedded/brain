@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use crate::lora::{LoraAdapter, LoraCfg};
+use crate::lora::{LoraAdapter, HostLoraCfg};
 use crate::modelgrad::{patchify, Cfg};
 use crate::model::ZImageConfig;
 use crate::pipeline::Paths;
@@ -203,7 +203,7 @@ pub fn save_adapter(path: &str, tensors: &[(String, Vec<usize>, Vec<f32>)], rank
 /// Load an adapter saved by [`save_adapter`].
 fn load_adapter(path: &str, cfg: &Cfg) -> Result<LoraAdapter, String> {
     let f = model::adapter::pair_file::read(path, "z-image-lora").map_err(|e| format!("z-image lora: {e}"))?;
-    LoraAdapter::from_tensors(cfg, LoraCfg::loaded(f.rank, f.alpha), &f.map())
+    LoraAdapter::from_tensors(cfg, HostLoraCfg::loaded(f.rank, f.alpha), &f.map())
 }
 
 /// Load an adapter saved by [`save_adapter`] and fold it into an inference tensor
@@ -293,7 +293,7 @@ pub fn run(
 
     // 4. trainer + adapter
     let trainer = TrainerKind::new(cfg, opts.two_gpu);
-    let mut adapter = LoraAdapter::new(&cfg, LoraCfg::new(opts.rank, opts.seed));
+    let mut adapter = LoraAdapter::new(&cfg, HostLoraCfg::new(opts.rank, opts.seed));
     let mut rng = (opts.seed ^ 0xf17e_7c7e_a5ad_a97e).wrapping_mul(2654435761).max(1);
 
     // 5. flow-matching loop

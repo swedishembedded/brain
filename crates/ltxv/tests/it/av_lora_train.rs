@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use ltxv::av_lora::{LoraAdapter, LoraCfg};
+use ltxv::av_lora::{LoraAdapter, HostLoraCfg};
 use ltxv::av_modelgrad::{grads, make_av_flow_batch, AvBatch, AvCfg, AvModelWeights};
 use ltxv::dit::av_dit_tensor_manifest;
 use ltxv::LtxAvDitConfig;
@@ -58,7 +58,7 @@ fn av_lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     let cfg = AvCfg::tiny();
     let ts = synthetic_weights(&tiny_av());
     let base = AvModelWeights::from_tensors(&cfg, &ts).expect("host weights");
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
 
     // 1. exact no-op at init: B = 0, so W_eff is the base BIT for BIT.
     assert!(ad.apply(&base) == base, "a fresh AV adapter must not change a single weight");
@@ -91,7 +91,7 @@ fn folding_into_the_av_inference_tensors_equals_applying_to_the_training_weights
     let base = AvModelWeights::from_tensors(&cfg, &ts).expect("host weights");
 
     // Train a few steps so B is non-zero - folding zeros would prove nothing.
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     let b = fixed_batch(&cfg);
     for _ in 0..3 {
         let (_l, g) = grads(&cfg, &ad.apply(&base), &b);
@@ -120,7 +120,7 @@ fn an_av_adapter_round_trips_through_the_checkpoint_container() {
     let cfg = AvCfg::tiny();
     let ts = synthetic_weights(&tiny_av());
     let base = AvModelWeights::from_tensors(&cfg, &ts).expect("host weights");
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     let b = fixed_batch(&cfg);
     for _ in 0..2 {
         let (_l, g) = grads(&cfg, &ad.apply(&base), &b);
@@ -147,7 +147,7 @@ fn the_adapter_init_training_fold_and_file_stay_pinned() {
     let ts = synthetic_weights(&tiny_av());
     let base = AvModelWeights::from_tensors(&cfg, &ts).expect("host weights");
     let b = fixed_batch(&cfg);
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
     assert_tensors_pinned("ltxv-av adapter init", &ad.to_tensors(), 0xd78c22de3e3c4ad5, &LIFE_INIT, 1e-6);
     for _ in 0..2 {
         let (_l, g) = grads(&cfg, &ad.apply(&base), &b);
@@ -164,7 +164,7 @@ fn the_adapter_init_training_fold_and_file_stay_pinned() {
         seed += 1;
         *values = lcg_fill(values.len(), seed);
     }
-    let fixed = LoraAdapter::from_tensors(&cfg, LoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, shape, v)| (n, (shape, v))).collect()).expect("build");
+    let fixed = LoraAdapter::from_tensors(&cfg, HostLoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, shape, v)| (n, (shape, v))).collect()).expect("build");
     let file = brain_testutil::Scratch::file("ltxv-av-adapter-pins", "safetensors");
     ltxv::av_lora::save_adapter(file.as_str(), &fixed).expect("save");
     let bytes = file_digest(file.as_str());

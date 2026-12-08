@@ -13,7 +13,7 @@
 //! pair machinery lives once in `model::lora`, dispatched through
 //! `model::adapter::AdapterKind`; this module keeps only the Wan-specific
 //! block walk and serialization naming. `Pair` itself is untouched by that
-//! seam and stays re-exported here (`pub use model::lora::{LoraCfg, Pair}`)
+//! seam and stays re-exported here (`pub use model::lora::{HostLoraCfg, Pair}`)
 //! for existing callers.
 //!
 //! That host route materialises a full `W_eff` per step and reads a full `dW`
@@ -51,7 +51,7 @@ use crate::grad::{BlockGrads, BlockW};
 use crate::modelgrad::{Cfg, ModelGrads, ModelWeights};
 use model::adapter::host::{gaussian_init, HostAdapter};
 use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
-pub use model::lora::{LoraCfg, Pair};
+pub use model::lora::{HostLoraCfg, Pair};
 use model::lora::LoraPair;
 
 /// The family tag a saved wan adapter carries.
@@ -144,7 +144,7 @@ impl LoraAdapter {
     /// `tests/lora_train.rs` asserts rather than assumes. The Gaussian σ 0.02
     /// draw over `seed ^ 0x1234_5678_9abc_def0` is ltxv's and s3dit's too, so a
     /// seed means the same thing across models.
-    pub fn new(cfg: &Cfg, lc: LoraCfg) -> LoraAdapter {
+    pub fn new(cfg: &Cfg, lc: HostLoraCfg) -> LoraAdapter {
         let host = HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0));
         LoraAdapter { host, n_blocks: cfg.n_layers }
     }
@@ -235,7 +235,7 @@ impl LoraAdapter {
     /// length-only check would silently accept an A/B swap.
     pub fn from_tensors(
         cfg: &Cfg,
-        lc: LoraCfg,
+        lc: HostLoraCfg,
         tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>,
     ) -> Result<LoraAdapter, String> {
         let host = HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, tensors)?;
@@ -302,12 +302,12 @@ mod tests {
         }
     }
 
-    /// The seed a fine-tune hands `LoraCfg::new` decides the initial adapter:
+    /// The seed a fine-tune hands `HostLoraCfg::new` decides the initial adapter:
     /// equal seeds start equal, different seeds start different.
     #[test]
     fn the_init_seed_decides_the_initial_adapter() {
         let cfg = Cfg::tiny();
-        let initial = |seed: u64| LoraAdapter::new(&cfg, LoraCfg::new(2, seed)).to_tensors();
+        let initial = |seed: u64| LoraAdapter::new(&cfg, HostLoraCfg::new(2, seed)).to_tensors();
         assert_eq!(initial(1), initial(1), "equal seeds must start from equal adapters");
         assert_ne!(initial(1), initial(2), "different seeds must start from different adapters");
     }
@@ -357,8 +357,8 @@ mod tests {
         let text_ctx: Vec<f32> = (0..rows * cfg.text_dim).map(|i| ((i % 7) as f32 / 7.0 - 0.5) * 1.4).collect();
         let batch = make_flow_batch(&cfg, &x0, &text_ctx, rows, 0.5, &noise);
 
-        let mut direct = LoraAdapter::new(&cfg, LoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
-        let mut via_projection = LoraAdapter::new(&cfg, LoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let mut direct = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let mut via_projection = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
 
         let (_l, g) = grads(&cfg, &direct.apply(&base), &batch);
         direct.step(&g, 0.01);

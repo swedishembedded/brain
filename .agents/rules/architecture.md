@@ -184,7 +184,10 @@ layer 6 - serving, front ends, SDK, samples
                            group from it, `exec` records one adapted linear's forward and
                            backward for every model whatever its base weight format,
                            `bank` serves many adapters as overlays
-                           over `LoraSites`),
+                           over `LoraSites`, `file` is the device adapter
+                           file every family saves, reads and folds,
+                           `host` the host-side adapter a diffusion or
+                           video trainer wraps around its own weights),
                            shared block builders (block.rs, vit.rs), paged KV,
                            the KV storage descriptor (kv_tier: element codec x
                            scale hierarchy over the checkpoint crate's QuantEncoding;

@@ -18,7 +18,7 @@
 //! fp32 engine's response to the folded adapter, whose fold is exact.
 
 use s3dit::finetune::{load_adapter_folded, runtime_lora, save_adapter, train_cfg};
-use s3dit::lora::{LoraAdapter, LoraCfg};
+use s3dit::lora::{LoraAdapter, HostLoraCfg};
 use s3dit::{Tensors, ZImageConfig, ZImageDit, ZImageDitI8};
 
 const LATENT: (u32, u32, u32) = (1, 8, 8);
@@ -115,7 +115,7 @@ fn rms(v: &[f32]) -> f64 {
 /// draw. A fresh adapter is `B = 0`, hence `B` is filled directly.
 fn saved_adapter(cfg: &ZImageConfig, base: &Tensors, frac: f64, path: &std::path::Path) {
     let tcfg = train_cfg(cfg, LATENT.1, LATENT.2, CAP_LEN);
-    let ad = LoraAdapter::new(&tcfg, LoraCfg::new(RANK, 0)); // seed: a fixed adapter init keeps the numeric checks reproducible
+    let ad = LoraAdapter::new(&tcfg, HostLoraCfg::new(RANK, 0)); // seed: a fixed adapter init keeps the numeric checks reproducible
     let mut tensors = ad.to_tensors();
     let mut r = rng(0x5EED);
     for (_, _, data) in tensors.iter_mut().filter(|(n, _, _)| n.ends_with(".lora_b")) {

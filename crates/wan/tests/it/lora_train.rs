@@ -18,7 +18,7 @@ use std::path::Path;
 
 use wan::config::WanConfig;
 use wan::import::dit_manifest;
-use wan::lora::{LoraAdapter, LoraCfg};
+use wan::lora::{LoraAdapter, HostLoraCfg};
 use wan::model::Tensors;
 use wan::modelgrad::{grads, make_flow_batch, Batch, Cfg, ModelWeights};
 
@@ -71,7 +71,7 @@ fn lora_is_a_no_op_at_init_then_descends_with_the_base_frozen() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
     let base = ModelWeights::from_tensors(&cfg, &ts).expect("host weights");
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
 
     // 1. exact no-op at init: B = 0, so W_eff is the base BIT for BIT.
     assert!(ad.apply(&base) == base, "a fresh adapter must not change a single weight");
@@ -104,7 +104,7 @@ fn folding_into_the_inference_tensors_equals_applying_to_the_training_weights() 
     let base = ModelWeights::from_tensors(&cfg, &ts).expect("host weights");
 
     // Train a few steps so B is non-zero - folding zeros would prove nothing.
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     let b = fixed_batch(&cfg);
     for _ in 0..3 {
         let (_l, g) = grads(&cfg, &ad.apply(&base), &b);
@@ -137,7 +137,7 @@ fn an_adapter_round_trips_through_the_checkpoint_container() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
     let base = ModelWeights::from_tensors(&cfg, &ts).expect("host weights");
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     let b = fixed_batch(&cfg);
     for _ in 0..2 {
         let (_l, g) = grads(&cfg, &ad.apply(&base), &b);
@@ -162,14 +162,14 @@ fn an_adapter_round_trips_through_the_checkpoint_container() {
 fn a_saved_adapter_file_keeps_its_bytes_and_loads_as_pinned() {
     let cfg = Cfg::tiny();
     let mut state: u64 = 0x5EED;
-    let mut tensors = LoraAdapter::new(&cfg, LoraCfg::new(2, 7)).to_tensors(); // seed: frozen - only the layout is used
+    let mut tensors = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 7)).to_tensors(); // seed: frozen - only the layout is used
     for (_, _, values) in tensors.iter_mut() {
         for v in values.iter_mut() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             *v = ((state >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
         }
     }
-    let saved = LoraAdapter::from_tensors(&cfg, LoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, shape, v)| (n, (shape, v))).collect()).expect("build the adapter");
+    let saved = LoraAdapter::from_tensors(&cfg, HostLoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, shape, v)| (n, (shape, v))).collect()).expect("build the adapter");
     let file = brain_testutil::Scratch::file("wan-lora-pins", "safetensors");
     wan::lora::save_adapter(file.as_str(), &saved).expect("save");
     let bytes = std::fs::read(file.path()).expect("read the saved file").iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
@@ -237,7 +237,7 @@ fn the_adapter_init_training_and_fold_stay_pinned() {
     let cfg = Cfg::tiny();
     let ts = synthetic_weights(&tiny_wan(&cfg));
     let base = ModelWeights::from_tensors(&cfg, &ts).expect("host weights");
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
     assert_tensors_pinned("wan adapter init", &ad.to_tensors(), 0x2fdee7ec03a8908d, &LIFE_INIT, 1e-6);
     let b = fixed_batch(&cfg);
     for _ in 0..2 {
@@ -497,8 +497,8 @@ fn a_concept_only_lora_lowers_held_out_concept_loss_more_than_distractor_loss() 
     println!("G1: DiT import in {:.1}s", t1.elapsed().as_secs_f32());
 
     let rank = 8;
-    let mut adapter = LoraAdapter::new(&tcfg, LoraCfg::new(rank, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
-    let fresh = LoraAdapter::new(&tcfg, LoraCfg::new(rank, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut adapter = LoraAdapter::new(&tcfg, HostLoraCfg::new(rank, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let fresh = LoraAdapter::new(&tcfg, HostLoraCfg::new(rank, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
 
     let before_concept = mean_loss(&tcfg, &base, &fresh, heldout_s, c_sigmas, c_noises);
     let before_distractor = mean_loss(&tcfg, &base, &fresh, distractor_s, d_sigmas, d_noises);

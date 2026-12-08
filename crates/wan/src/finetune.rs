@@ -51,7 +51,7 @@
 use std::path::Path;
 
 use crate::config::WanConfig;
-use crate::lora::{save_adapter, LoraAdapter, LoraCfg};
+use crate::lora::{save_adapter, LoraAdapter, HostLoraCfg};
 use crate::modelgrad::{make_flow_batch, Cfg, ModelWeights};
 use crate::train::Trainer;
 use crate::pipeline::Paths;
@@ -363,7 +363,7 @@ pub fn run(
 
     // 4. adapter + flow-matching loop
     let mut trainer = Trainer::open(&tcfg, opts.device.as_deref()).with_saved(opts.saved)?;
-    let mut adapter = LoraAdapter::new(&tcfg, LoraCfg::new(opts.rank, opts.seed));
+    let mut adapter = LoraAdapter::new(&tcfg, HostLoraCfg::new(opts.rank, opts.seed));
     // With the base frozen and resident, a step's only weight traffic is the
     // rank-sized adapter itself: `W_eff` is folded and `dL/dW_eff` projected
     // on-device.

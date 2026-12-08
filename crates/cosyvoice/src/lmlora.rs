@@ -41,7 +41,7 @@
 //! typed grads struct.
 
 use crate::lmgrad::{Fp, LmDims, LmGrads, LmWeights};
-pub use model::lora::LoraCfg;
+pub use model::lora::HostLoraCfg;
 use model::adapter::{AdapterExecution, AdapterKind, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
 use model::lora::{LoraGrads, LoraPair};
 
@@ -95,7 +95,7 @@ impl LmLora {
     /// `lora_is_an_exact_no_op_at_init` test asserts this rather than
     /// assumes it (the top-level `tests/lm_overfit.rs` in this crate does
     /// not reference this module at all).
-    pub fn new(d: &LmDims, lc: LoraCfg) -> LmLora {
+    pub fn new(d: &LmDims, lc: HostLoraCfg) -> LmLora {
         let sites = linear_sites(d);
         let hp = TargetHp::from(lc);
         let mut seed = lc.seed ^ 0x434F_5359_564F_4943; // "COSYVOIC"
@@ -187,7 +187,7 @@ mod tests {
     fn lora_is_an_exact_no_op_at_init() {
         let d = LmDims::tiny();
         let base = init_weights::<f32>(&d, 7);
-        let lora = LmLora::new(&d, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let lora = LmLora::new(&d, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         assert!(shapes_match(&d, &lora, &base));
         let applied = lora.apply(&base);
         assert!(applied == base, "a fresh LoRA adapter (B=0) must not change a single weight");
@@ -197,7 +197,7 @@ mod tests {
     fn lora_training_descends_with_the_base_frozen() {
         let d = LmDims::tiny();
         let base = init_weights::<f32>(&d, 11);
-        let mut lora = LmLora::new(&d, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let mut lora = LmLora::new(&d, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         let ex = tiny_example(&d);
 
         let (l0, _) = grads(&d, &lora.apply(&base), &ex);

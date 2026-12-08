@@ -37,26 +37,28 @@ use std::collections::HashMap;
 
 use backend_cpu::par;
 
-/// LoRA hyper-parameters. `alpha/rank` is the delta scale ([`LoraCfg::scale`]).
+/// A host [`Pair`] adapter's hyper-parameters: rank, alpha (`alpha/rank` is the delta scale,
+/// [`HostLoraCfg::scale`]) and the seed of the initial draw. The device adapters' configuration, which also names
+/// targets and a kind, is [`crate::adapter::device::LoraCfg`].
 #[derive(Clone, Copy)]
-pub struct LoraCfg {
+pub struct HostLoraCfg {
     pub rank: usize,
     pub alpha: f32,
     pub seed: u64,
 }
 
-impl LoraCfg {
+impl HostLoraCfg {
     /// A fresh adapter's hyper-parameters. `seed` draws the `A` factors'
     /// initial values: the run's own seed, so two runs that differ only in
     /// seed start from different adapters and equal seeds from equal ones.
-    pub fn new(rank: usize, seed: u64) -> LoraCfg {
-        LoraCfg { rank, alpha: rank as f32, seed }
+    pub fn new(rank: usize, seed: u64) -> HostLoraCfg {
+        HostLoraCfg { rank, alpha: rank as f32, seed }
     }
 
     /// Hyper-parameters for an adapter whose factors are read from a file:
     /// nothing is drawn, so the init seed is never consulted.
-    pub fn loaded(rank: usize, alpha: f32) -> LoraCfg {
-        LoraCfg { rank, alpha, seed: 0 }
+    pub fn loaded(rank: usize, alpha: f32) -> HostLoraCfg {
+        HostLoraCfg { rank, alpha, seed: 0 }
     }
     pub fn scale(&self) -> f32 {
         crate::adapter::TargetHp::from(*self).scale()

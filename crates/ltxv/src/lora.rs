@@ -53,7 +53,7 @@ use crate::grad::{BlockGrads, BlockW};
 use crate::modelgrad::{Cfg, ModelGrads, ModelWeights};
 use model::adapter::host::{gaussian_init, HostAdapter};
 use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
-pub use model::lora::LoraCfg;
+pub use model::lora::HostLoraCfg;
 
 /// The family tag a saved ltxv adapter carries.
 const FAMILY: &str = "ltxv-lora";
@@ -137,7 +137,7 @@ impl LoraAdapter {
     /// `tests/lora_train.rs` asserts rather than assumes. The Gaussian σ 0.02
     /// draw over `seed ^ 0x1234_5678_9abc_def0` is wan's and s3dit's too, so a
     /// seed means the same thing across models.
-    pub fn new(cfg: &Cfg, lc: LoraCfg) -> LoraAdapter {
+    pub fn new(cfg: &Cfg, lc: HostLoraCfg) -> LoraAdapter {
         LoraAdapter { host: HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KEY_STYLE, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0)) }
     }
 
@@ -173,7 +173,7 @@ impl LoraAdapter {
     }
 
     /// Reload an adapter (weights only; Adam state resets by design).
-    pub fn from_tensors(cfg: &Cfg, lc: LoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
+    pub fn from_tensors(cfg: &Cfg, lc: HostLoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
         Ok(LoraAdapter { host: HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KEY_STYLE, tensors)? })
     }
 

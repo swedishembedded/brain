@@ -18,7 +18,7 @@ use crate::arch_builds;
 
 use flux2::devgrad::BasePrecision;
 use flux2::devtrain::{DeviceTrainer, TrainerSpec};
-use flux2::lora::{LoraAdapter, LoraCfg};
+use flux2::lora::{LoraAdapter, HostLoraCfg};
 use flux2::modelgrad::{self, Batch, Cfg, ModelWeights};
 use gpu_core::select::Dtype;
 use gpu_core::Gpu;
@@ -159,7 +159,7 @@ impl LoraArch for Flux2 {
         let ctx = noise(seed ^ 2, c.txt_len * c.context_in_dim);
         let eps = noise(seed ^ 3, x0.len());
         let batch = modelgrad::make_flow_batch_paired(&c, &x0, &[], &ctx, 0.37, &eps);
-        let adapter = LoraAdapter::new(&c, LoraCfg::new(4, seed));
+        let adapter = LoraAdapter::new(&c, HostLoraCfg::new(4, seed));
         Box::new(Flux2Step { held: encoding, trainer, adapter, batch, base })
     }
 }

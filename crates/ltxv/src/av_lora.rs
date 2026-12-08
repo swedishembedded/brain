@@ -49,7 +49,7 @@ use crate::av_grad::{AvBlockGrads, AvBlockW};
 use crate::av_modelgrad::{AvCfg, AvModelGrads, AvModelWeights};
 use model::adapter::host::{gaussian_init, HostAdapter};
 use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
-pub use model::lora::LoraCfg;
+pub use model::lora::HostLoraCfg;
 
 /// The family tag a saved audio-video adapter carries.
 const FAMILY: &str = "ltxv-av-lora";
@@ -219,7 +219,7 @@ impl LoraAdapter {
     /// init** - `apply` returns weights bit-identical to the base, the same
     /// bar `crates/ltxv/tests/it/av_lora_train.rs` asserts. The init is the
     /// video-only adapter's (`crate::lora`), so a seed means the same thing.
-    pub fn new(cfg: &AvCfg, lc: LoraCfg) -> LoraAdapter {
+    pub fn new(cfg: &AvCfg, lc: HostLoraCfg) -> LoraAdapter {
         LoraAdapter { host: HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KEY_STYLE, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0)) }
     }
 
@@ -255,7 +255,7 @@ impl LoraAdapter {
     }
 
     /// Reload an adapter (weights only; Adam state resets by design).
-    pub fn from_tensors(cfg: &AvCfg, lc: LoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
+    pub fn from_tensors(cfg: &AvCfg, lc: HostLoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
         Ok(LoraAdapter { host: HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KEY_STYLE, tensors)? })
     }
 

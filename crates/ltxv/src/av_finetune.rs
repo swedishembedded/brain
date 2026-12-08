@@ -29,7 +29,7 @@
 
 use data::rng::Rng;
 
-use crate::av_lora::{save_adapter, LoraAdapter, LoraCfg};
+use crate::av_lora::{save_adapter, LoraAdapter, HostLoraCfg};
 use crate::av_modelgrad::{grads_saved, make_av_flow_batch, AvCfg, AvModelWeights};
 
 /// One named tensor: `(name, shape, row-major f32 data)`.
@@ -122,7 +122,7 @@ pub fn run(cfg: &AvCfg, base: &AvModelWeights<f32>, clips: &[SyntheticAvClip], o
     let mut rng = Rng::new(opts.seed);
     progress(0, total, format!("{} clip(s) at tv={} ta={}", clips.len(), cfg.tv, cfg.ta));
 
-    let mut adapter = LoraAdapter::new(cfg, LoraCfg::new(opts.rank, opts.seed));
+    let mut adapter = LoraAdapter::new(cfg, HostLoraCfg::new(opts.rank, opts.seed));
     let fit = model::flow::LoraFitOpts { steps: opts.steps, start: 0, lr: opts.lr, ckpt_every: opts.ckpt_every };
     model::flow::train(
         &fit,

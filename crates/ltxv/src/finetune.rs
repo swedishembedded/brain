@@ -24,7 +24,7 @@
 //! "practical training entry point" shape, LoRA-scoped, the way a real
 //! fine-tune run would be invoked once a real checkpoint exists.
 
-use crate::lora::{save_adapter, LoraAdapter, LoraCfg};
+use crate::lora::{save_adapter, LoraAdapter, HostLoraCfg};
 use crate::modelgrad::{grads_saved, make_flow_batch, Cfg, LatentGrid, ModelWeights};
 use data::rng::Rng;
 
@@ -81,7 +81,7 @@ pub fn run(cfg: &Cfg, base: &ModelWeights<f32>, opts: &TrainOpts, cancel: &capab
     let clips: Vec<SyntheticClip> = (0..opts.samples).map(|_| synthetic_clip(cfg, &mut rng)).collect();
     progress(0, total, format!("{} synthetic clip(s) at t={} context_len={}", clips.len(), cfg.t, cfg.context_len));
 
-    let mut adapter = LoraAdapter::new(cfg, LoraCfg::new(opts.rank, opts.seed));
+    let mut adapter = LoraAdapter::new(cfg, HostLoraCfg::new(opts.rank, opts.seed));
     // The synthetic clips are token sequences with no spatial extent: one latent frame per token.
     let grid = LatentGrid::line(cfg.t, SYNTHETIC_FPS);
     let fit = model::flow::LoraFitOpts { steps: opts.steps, start: 0, lr: opts.lr, ckpt_every: opts.ckpt_every };

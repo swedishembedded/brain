@@ -31,7 +31,7 @@ use model::int8::{dequantize_weight, quantize_weight};
 use wan::config::WanConfig;
 use wan::dev::{WanDitDev, WanDtype};
 use wan::import::dit_manifest;
-use wan::lora::{LoraAdapter, LoraCfg};
+use wan::lora::{LoraAdapter, HostLoraCfg};
 use wan::model::{Tensors, WanDit};
 use wan::modelgrad::{grads, make_flow_batch, Cfg, ModelWeights};
 
@@ -90,7 +90,7 @@ fn q8_grid_weights(cfg: &WanConfig) -> Tensors {
 
 fn trained_adapter(cfg: &Cfg, ts: &Tensors, rank: usize, steps: usize) -> LoraAdapter {
     let base = ModelWeights::from_tensors(cfg, ts).expect("host weights");
-    let mut ad = LoraAdapter::new(cfg, LoraCfg::new(rank, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(cfg, HostLoraCfg::new(rank, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     let x0: Vec<f32> = (0..cfg.latent_len()).map(|i| ((i % 23) as f32 / 23.0 - 0.5) * 1.1).collect();
     let noise: Vec<f32> = (0..x0.len()).map(|i| ((i % 13) as f32 / 13.0 - 0.5) * 0.8).collect();
     let rows = cfg.text_len - 1;

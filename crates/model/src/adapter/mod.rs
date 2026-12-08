@@ -147,8 +147,8 @@ impl TargetHp {
     }
 }
 
-impl From<crate::lora::LoraCfg> for TargetHp {
-    fn from(cfg: crate::lora::LoraCfg) -> TargetHp {
+impl From<crate::lora::HostLoraCfg> for TargetHp {
+    fn from(cfg: crate::lora::HostLoraCfg) -> TargetHp {
         TargetHp::new(cfg.rank, cfg.alpha)
     }
 }

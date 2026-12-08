@@ -10,7 +10,7 @@
 //! through the fused inference layout (proving the row/column offsets match
 //! the build-time split) while changing the forward output. No GPU.
 
-use flux2::lora::{load_adapter, save_adapter, LoraAdapter, LoraCfg};
+use flux2::lora::{load_adapter, save_adapter, LoraAdapter, HostLoraCfg};
 use flux2::modelgrad::{forward, grads, init_model, make_flow_batch, Batch, Cfg, ModelWeights};
 
 fn rng(seed: u64) -> impl FnMut() -> f64 {
@@ -66,7 +66,7 @@ fn lora_only_descends_with_base_frozen_and_roundtrips() {
     let base = init_model::<f32>(&c, 0x51a7); // FROZEN — never mutated below
     let mut r = rng(0xfeed_0001);
     let batches = [batch(&c, 0.35, &mut r), batch(&c, 0.7, &mut r)]; // fixed 2-sample set
-    let lc = LoraCfg::new(4, 0); // seed: fixed adapter init keeps the numeric checks reproducible
+    let lc = HostLoraCfg::new(4, 0); // seed: fixed adapter init keeps the numeric checks reproducible
     let mut ad = LoraAdapter::new(&c, lc);
 
     // B=0 at init → adapter is a no-op → same loss as the bare base.
@@ -148,7 +148,7 @@ fn lora_only_descends_with_base_frozen_and_roundtrips() {
 fn lora_strength_scales_a_brain_native_fold() {
     let c = Cfg::tiny();
     let fc = tiny_fc();
-    let mut ad = LoraAdapter::new(&c, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&c, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     // A fresh adapter is B=0, i.e. a no-op fold; train one step so the deltas
     // are non-zero and a scale has something to act on.
     let mut r = rng(0xBEEF);
@@ -189,7 +189,7 @@ fn the_adapter_init_training_fold_and_file_stay_pinned() {
     let base = init_model::<f32>(&cfg, 0x51a7);
     let mut r = rng(0xBEEF);
     let b = batch(&cfg, 0.5, &mut r);
-    let mut ad = LoraAdapter::new(&cfg, LoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
+    let mut ad = LoraAdapter::new(&cfg, HostLoraCfg::new(2, 7)); // seed: frozen - the pins below were measured at this seed
     assert_tensors_pinned("flux2 adapter init", &ad.to_tensors(), 0x68ef1fa875e15a21, &LIFE_INIT, 1e-6);
     for _ in 0..2 {
         let (_l, g) = grads(&cfg, &ad.apply(&base), &b);
@@ -206,7 +206,7 @@ fn the_adapter_init_training_fold_and_file_stay_pinned() {
         seed += 1;
         *values = lcg_fill(values.len(), seed);
     }
-    let fixed = LoraAdapter::from_tensors(&cfg, LoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, _, v)| (n, v)).collect()).expect("build");
+    let fixed = LoraAdapter::from_tensors(&cfg, HostLoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, _, v)| (n, v)).collect()).expect("build");
     let file = brain_testutil::Scratch::file("flux2-adapter-pins", "safetensors");
     save_adapter(file.as_str(), &fixed).expect("save");
     let bytes = file_digest(file.as_str());

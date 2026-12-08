@@ -64,7 +64,7 @@ use std::collections::HashMap;
 
 use model::adapter::host::{gaussian_init, HostAdapter};
 use model::adapter::{AdapterExecution, KeyStyle, LinearSite, TargetHp, TargetSpec};
-pub use model::lora::LoraCfg;
+pub use model::lora::HostLoraCfg;
 use sdxlunet::import::Tensors;
 
 use crate::config::SupirConfig;
@@ -102,7 +102,7 @@ fn named_grad<'g>(grads: &'g HashMap<String, Vec<f32>>, site: &LinearSite) -> &'
 impl SupirLora {
     /// Fresh adapter (`B = 0` -> initial no-op) over every targeted linear in
     /// `cfg.trunk`.
-    pub fn new(cfg: &SupirConfig, lc: LoraCfg) -> SupirLora {
+    pub fn new(cfg: &SupirConfig, lc: HostLoraCfg) -> SupirLora {
         let sites = linear_sites(cfg);
         assert!(!sites.is_empty(), "supir lora: no targeted linears found in the trunk manifest");
         SupirLora { host: HostAdapter::new(sites, TargetHp::from(lc), KeyStyle::Brain, &mut gaussian_init(lc.seed ^ 0x5350_4952_4c6f_5241)) }
@@ -180,7 +180,7 @@ impl SupirLora {
     /// Reload an adapter (weights only; Adam state reset) from
     /// [`Self::to_tensors`]'s output - a fresh adapter of the right shape
     /// with `A,B` overwritten.
-    pub fn from_tensors(cfg: &SupirConfig, lc: LoraCfg, tensors: &HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<SupirLora, String> {
+    pub fn from_tensors(cfg: &SupirConfig, lc: HostLoraCfg, tensors: &HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<SupirLora, String> {
         let sites = linear_sites(cfg);
         assert!(!sites.is_empty(), "supir lora: no targeted linears found in the trunk manifest");
         Ok(SupirLora { host: HostAdapter::from_tensors(sites, TargetHp::from(lc), KeyStyle::Brain, tensors)? })
@@ -221,7 +221,7 @@ mod tests {
     fn fresh_adapter_is_a_bit_exact_no_op() {
         let cfg = cfg();
         let base = crate::init::init_weights(&cfg, 5);
-        let lora = SupirLora::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let lora = SupirLora::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         assert!(lora.names().count() > 0, "no linears targeted - test is vacuous");
         let applied = lora.apply(&base);
         for name in lora.names() {
@@ -239,7 +239,7 @@ mod tests {
     fn apply_and_fold_into_agree_bit_for_bit() {
         let cfg = cfg();
         let base = crate::init::init_weights(&cfg, 6);
-        let mut lora = SupirLora::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let mut lora = SupirLora::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         // Perturb A/B away from the no-op point so a real delta is exercised.
         let grads: HashMap<String, Vec<f32>> =
             lora.names().map(|n| (n.to_string(), vec![0.37f32; base.get(n).unwrap().1.len()])).collect();
@@ -273,7 +273,7 @@ mod tests {
         use data::rng::Rng;
 
         let (cfg, base) = crate::train::tiny_setup(77);
-        let mut lora = SupirLora::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let mut lora = SupirLora::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         let folded = lora.apply(&base); // no-op at B=0
 
         // Matches `crate::finetune`'s and `gradcheck::supir`'s own scale -
@@ -329,14 +329,14 @@ mod tests {
     fn save_load_round_trips() {
         let cfg = cfg();
         let base = crate::init::init_weights(&cfg, 9);
-        let mut lora = SupirLora::new(&cfg, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+        let mut lora = SupirLora::new(&cfg, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
         let grads: HashMap<String, Vec<f32>> =
             lora.names().map(|n| (n.to_string(), vec![0.21f32; base.get(n).unwrap().1.len()])).collect();
         lora.step(&grads, 0.05);
 
         let tensors: HashMap<String, (Vec<usize>, Vec<f32>)> =
             lora.to_tensors().into_iter().map(|(n, s, d)| (n, (s, d))).collect();
-        let reloaded = SupirLora::from_tensors(&cfg, LoraCfg::new(4, 0), &tensors).expect("reload"); // seed: fixed adapter init keeps the numeric checks reproducible
+        let reloaded = SupirLora::from_tensors(&cfg, HostLoraCfg::new(4, 0), &tensors).expect("reload"); // seed: fixed adapter init keeps the numeric checks reproducible
 
         let (wa, wb) = (lora.apply(&base), reloaded.apply(&base));
         for name in lora.names() {

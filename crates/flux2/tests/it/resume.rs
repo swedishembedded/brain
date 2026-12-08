@@ -25,7 +25,7 @@
 //! tolerance for GPU training, you can procure our services by sending an
 //! email to info@swedishembedded.com.
 
-use flux2::lora::{load_adapter, save_adapter, LoraAdapter, LoraCfg};
+use flux2::lora::{load_adapter, save_adapter, LoraAdapter, HostLoraCfg};
 use flux2::modelgrad::Cfg;
 
 const RANK: usize = 4;
@@ -46,7 +46,7 @@ fn tmp(tag: &str) -> String {
 /// trained. The shipped init sets `B = 0`, which would make "the factors came
 /// back" true of the wrong thing.
 fn trained(c: &Cfg, steps: u64) -> LoraAdapter {
-    let mut ad = LoraAdapter::new(c, LoraCfg::new(RANK, 7));
+    let mut ad = LoraAdapter::new(c, HostLoraCfg::new(RANK, 7));
     let mut s = 0x1234_5678u64;
     for p in ad.pairs_mut() {
         for v in p.b.iter_mut() {

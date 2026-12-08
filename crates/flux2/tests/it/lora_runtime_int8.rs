@@ -40,7 +40,7 @@
 //! quantization can be held identical across the two deployments and the
 //! comparison is therefore exact.
 
-use flux2::lora::{fold_adapters, runtime_adapters, save_adapter, LoraAdapter, LoraCfg};
+use flux2::lora::{fold_adapters, runtime_adapters, save_adapter, LoraAdapter, HostLoraCfg};
 use flux2::modelgrad::Cfg;
 use flux2::{AdapterSpec, DitWeights, Flux2Config, Flux2Model, Precision};
 
@@ -100,7 +100,7 @@ fn rms(v: &[f32]) -> f64 {
 /// A fresh adapter is `B = 0` (no delta at all), so `B` is filled directly.
 fn brain_adapter(fc: &Flux2Config, ts: &flux2::Tensors, frac: f64, seed: u64, name: &str) -> String {
     let c = Cfg::from_flux2(fc, 1, 1);
-    let mut ad = LoraAdapter::new(&c, LoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
+    let mut ad = LoraAdapter::new(&c, HostLoraCfg::new(4, 0)); // seed: fixed adapter init keeps the numeric checks reproducible
     let mut r = rng(seed);
     for p in ad.pairs_mut() {
         for v in p.b.iter_mut() {
