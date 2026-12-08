@@ -38,8 +38,8 @@ fn horizon_recomputes_every_layer_and_narrows_its_boundaries() {
     let batch = assemble(&cfg, &refs, 32, 0.4, &mut Rng::new(data::rng::random_seed()));
     let init = horizon::init_weights(&cfg, 3);
     // The byte comparison reads the device's own allocation tally, so it runs on a device this test owns.
-    let own = gpu_core::testgpu::private(horizon::PIPELINES);
-    let build = || Horizon::new_on(own.new_like(horizon::PIPELINES), cfg.clone(), 32, &init);
+    let own = gpu_core::testgpu::private(&horizon::PIPELINES);
+    let build = || Horizon::new_on(own.new_like(&horizon::PIPELINES), cfg.clone(), 32, &init);
     let step = |m: &Horizon| {
         m.zero_grads();
         m.set_batch(&batch);

@@ -65,7 +65,7 @@ fn encoded(subjects: &[horizon::timeline::Subject], vocab: &Vocab, cfg: &Horizon
 
 #[test]
 fn the_gap_gates_decay_by_physical_time_and_pass_padding_through() {
-    let gpu = Gpu::new(PIPELINES);
+    let gpu = Gpu::new(&PIPELINES);
     let (fwd, bwd) = (
         gpu.kernel_index("gdn_gap_gate").unwrap(),
         gpu.kernel_index("gdn_gap_gate_bwd").unwrap(),
@@ -160,7 +160,7 @@ fn pair(stack: StackConfig, visits: u32) -> (Horizon, Horizon) {
     let refs: Vec<&Encoded> = enc.iter().collect();
     let hb = assemble(&cfg, &refs, 32, 0.4, &mut Rng::new(data::rng::random_seed()));
     let init = horizon::init_weights(&cfg, 3);
-    let cpu = Horizon::new_on(Gpu::new_cpu(PIPELINES), cfg.clone(), 32, &init);
+    let cpu = Horizon::new_on(Gpu::new_cpu(&PIPELINES), cfg.clone(), 32, &init);
     let dev = Horizon::new(cfg, 32, &init, &horizon::placement::Placement::Cpu);
     for m in [&cpu, &dev] {
         m.set_batch(&hb);

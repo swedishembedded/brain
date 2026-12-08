@@ -20,7 +20,7 @@ const BATCH: u32 = 16;
 
 fn pipelines() -> &'static [(&'static str, &'static str)] {
     static LIST: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| optim::with_moment_kernels(horizon::PIPELINES))
+    LIST.get_or_init(|| optim::with_moment_kernels(&horizon::PIPELINES))
 }
 
 /// A build that streams its set-encoder layers from construction never holds them all on the device, and trains what

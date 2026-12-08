@@ -25,6 +25,7 @@ use std::collections::HashMap;
 
 use gpu_core::{BufUsage, DeviceBuffer, Gpu, Step};
 use model::block::{self, Bidir, BidirIds, LayerNormIds};
+use model::ops::{DenseRows, Ops, Weight};
 use model::saved::{Residuals, SavedPolicy};
 use model::streamed::StreamedStore;
 use model::segmented::SegmentedPass;
@@ -41,79 +42,77 @@ use crate::batch::HostBatch;
 use crate::config::HorizonConfig;
 
 const EMBED: usize = 0;
-const MATMUL: usize = 1;
-const BIAS_ADD: usize = 2;
-const MATMUL_DX: usize = 3;
-const MATMUL_DW: usize = 4;
-const MUL: usize = 5;
-const ADD2: usize = 6;
-const LAYERNORM: usize = 7;
-const LN_STATS: usize = 8;
-const LN_DX: usize = 9;
-const LAYERNORM_ROWS: usize = 12;
-const LN_STATS_ROWS: usize = 13;
-const LN_DX_ROWS: usize = 14;
-const KEYPAD: usize = 22;
-const GELU: usize = 23;
-const GELU_BWD: usize = 24;
-const EMB_BWD: usize = 25;
-const ROW_SCATTER: usize = 26;
-const PEXP_VALUE: usize = 27;
-const PEXP_GRAD: usize = 28;
-const GAUSS_VALUE: usize = 29;
-const GAUSS_GRAD: usize = 30;
-const GRADNORM_SQ: usize = 31;
-const GRAD_SCALE: usize = 32;
-const ADAMW: usize = 33;
-const CLIP_COEF: usize = 34;
-const GRAD_SCALE_BUF: usize = 35;
-const MATMUL_REG3: usize = 36;
-const MATMUL_DX_REG: usize = 37;
-const MATMUL_DW_REG: usize = 38;
-const BIAS_GRAD_PART: usize = 39;
-const BIAS_GRAD_FINAL: usize = 40;
-const SEGMENT_SUM: usize = 41;
-const SEGMENT_BCAST: usize = 42;
-const CT_SCAN: usize = 43;
-const CT_SCAN_BWD: usize = 44;
-const ROPE_POS: usize = 45;
-const MATMUL_DW_SPLITK: usize = 46;
-const DW_SPLITK_REDUCE: usize = 47;
-const LN_DGAMMA_PART: usize = 48;
-const EMB_BWD_PART: usize = 49;
+const BIAS_ADD: usize = 1;
+const MATMUL_DX: usize = 2;
+const MATMUL_DW: usize = 3;
+const MUL: usize = 4;
+const ADD2: usize = 5;
+const LAYERNORM: usize = 6;
+const LN_STATS: usize = 7;
+const LN_DX: usize = 8;
+const LAYERNORM_ROWS: usize = 11;
+const LN_STATS_ROWS: usize = 12;
+const LN_DX_ROWS: usize = 13;
+const KEYPAD: usize = 21;
+const GELU: usize = 22;
+const GELU_BWD: usize = 23;
+const EMB_BWD: usize = 24;
+const ROW_SCATTER: usize = 25;
+const PEXP_VALUE: usize = 26;
+const PEXP_GRAD: usize = 27;
+const GAUSS_VALUE: usize = 28;
+const GAUSS_GRAD: usize = 29;
+const GRADNORM_SQ: usize = 30;
+const GRAD_SCALE: usize = 31;
+const ADAMW: usize = 32;
+const CLIP_COEF: usize = 33;
+const GRAD_SCALE_BUF: usize = 34;
+const MATMUL_DX_REG: usize = 35;
+const MATMUL_DW_REG: usize = 36;
+const BIAS_GRAD_PART: usize = 37;
+const BIAS_GRAD_FINAL: usize = 38;
+const SEGMENT_SUM: usize = 39;
+const SEGMENT_BCAST: usize = 40;
+const CT_SCAN: usize = 41;
+const CT_SCAN_BWD: usize = 42;
+const ROPE_POS: usize = 43;
+const MATMUL_DW_SPLITK: usize = 44;
+const DW_SPLITK_REDUCE: usize = 45;
+const LN_DGAMMA_PART: usize = 46;
+const EMB_BWD_PART: usize = 47;
 // The Gated DeltaNet recurrence (`model::gdn`) and its two gates.
-const BMM: usize = 50;
-const BMM_ACC: usize = 51;
-const GDN_CHUNK_CUMSUM_STEP: usize = 52;
-const GDN_DECAY_MASK: usize = 53;
-const GDN_MASK_STRICT_LOWER: usize = 54;
-const GDN_UT_STEP: usize = 55;
-const GDN_ADD_IDENTITY: usize = 56;
-const SCALE_ROW: usize = 57;
-const GDN_ROW_SCALE_OFF: usize = 58;
-const GDN_DECAY_SCALE: usize = 59;
-const GDN_STATE_DECAY: usize = 60;
-const EXP: usize = 61;
-const SUB: usize = 62;
-const REGION_COPY: usize = 63;
-const SPLICE_ADD: usize = 64;
-const ROW_DOT: usize = 65;
-const SCALE_ADD: usize = 66;
-const GDN_CHUNK_REVERSE_CUMSUM_STEP: usize = 67;
-const GDN_UT_BWD_DATTN0: usize = 68;
-const GDN_UT_BWD_DTMAT: usize = 69;
-const GDN_MASK_STRICT_LOWER_BWD: usize = 70;
-const GDN_DECAY_MASK_BWD: usize = 71;
-const GDN_DECAY_SCALE_BWD: usize = 72;
-const GDN_DECAY_SCALE_BWD_LAST: usize = 73;
-const GDN_STATE_DECAY_BWD_DSCALE: usize = 74;
-const GDN_UT_FWD: usize = 75;
-const BMM_TILED: usize = 76;
-const GDN_LAYOUT_PERMUTE: usize = 77;
-const L2NORM_SCALE: usize = 78;
-const L2NORM_SCALE_DX: usize = 79;
-const GDN_GAP_GATE: usize = 80;
-const GDN_GAP_GATE_BWD: usize = 81;
+const BMM: usize = 48;
+const BMM_ACC: usize = 49;
+const GDN_CHUNK_CUMSUM_STEP: usize = 50;
+const GDN_DECAY_MASK: usize = 51;
+const GDN_MASK_STRICT_LOWER: usize = 52;
+const GDN_UT_STEP: usize = 53;
+const GDN_ADD_IDENTITY: usize = 54;
+const SCALE_ROW: usize = 55;
+const GDN_ROW_SCALE_OFF: usize = 56;
+const GDN_DECAY_SCALE: usize = 57;
+const GDN_STATE_DECAY: usize = 58;
+const EXP: usize = 59;
+const SUB: usize = 60;
+const REGION_COPY: usize = 61;
+const SPLICE_ADD: usize = 62;
+const ROW_DOT: usize = 63;
+const SCALE_ADD: usize = 64;
+const GDN_CHUNK_REVERSE_CUMSUM_STEP: usize = 65;
+const GDN_UT_BWD_DATTN0: usize = 66;
+const GDN_UT_BWD_DTMAT: usize = 67;
+const GDN_MASK_STRICT_LOWER_BWD: usize = 68;
+const GDN_DECAY_MASK_BWD: usize = 69;
+const GDN_DECAY_SCALE_BWD: usize = 70;
+const GDN_DECAY_SCALE_BWD_LAST: usize = 71;
+const GDN_STATE_DECAY_BWD_DSCALE: usize = 72;
+const GDN_UT_FWD: usize = 73;
+const BMM_TILED: usize = 74;
+const GDN_LAYOUT_PERMUTE: usize = 75;
+const L2NORM_SCALE: usize = 76;
+const L2NORM_SCALE_DX: usize = 77;
+const GDN_GAP_GATE: usize = 78;
+const GDN_GAP_GATE_BWD: usize = 79;
 /// Partial gradients the token-table backward may hold at once: bounds its
 /// row blocks for a large vocabulary.
 const EMB_PART_ELEMS: u64 = 1 << 22;
@@ -130,13 +129,13 @@ const DW_SPLITK_MAX_SLICES: u32 = 128;
 const BIAS_GRAD_CHUNKS: u32 = 64;
 
 const BIDIR: BidirIds = BidirIds {
-    scores: 15,
-    softmax: 16,
-    apply: 17,
-    dscores: 18,
-    dv: 19,
-    dq: 20,
-    dk: 21,
+    scores: 14,
+    softmax: 15,
+    apply: 16,
+    dscores: 17,
+    dv: 18,
+    dq: 19,
+    dk: 20,
 };
 const LN_IDS: LayerNormIds = LayerNormIds {
     layernorm: LAYERNORM,
@@ -148,10 +147,10 @@ const LN_IDS: LayerNormIds = LayerNormIds {
 };
 const LN_EPS: f32 = 1e-5;
 
-/// The kernels this model dispatches, in index order.
-pub const PIPELINES: &[(&str, &str)] = &[
+/// The kernels this model dispatches by index, in index order (every slot constant above is a position in this
+/// list). [`PIPELINES`] is this table followed by the shared façade's set, which the linears run through.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
-    ("matmul", kernels::MATMUL),
     ("bias_add", kernels::BIAS_ADD),
     ("matmul_dx", kernels::MATMUL_DX),
     ("matmul_dw", kernels::MATMUL_DW),
@@ -189,7 +188,6 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("clip_coef", kernels::CLIP_COEF),
     ("grad_scale_buf", kernels::GRAD_SCALE_BUF),
     // The tiled GEMMs and the two-stage bias gradient, chosen per shape.
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("matmul_dx_reg", kernels::MATMUL_DX_REG),
     ("matmul_dw_reg", kernels::MATMUL_DW_REG),
     ("bias_grad_part", kernels::BIAS_GRAD_PART),
@@ -250,6 +248,16 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("gradnorm_part_bf16", kernels::GRADNORM_PART_BF16),
 ];
 
+/// Every kernel a `Gpu` running the model registers: [`INDEXED_PIPELINES`], then what [`Ops`] resolves by name. Every
+/// linear runs through [`Ops::linear`]; a kernel is compiled on its first dispatch, so the façade kernels the model
+/// never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
+
 #[derive(Clone)]
 struct Layer {
     ln1_out: DeviceBuffer,
@@ -302,6 +310,8 @@ fn emb_blocks(cfg: &HorizonConfig) -> u32 {
 pub struct Horizon {
     /// The device.
     pub gpu: Gpu,
+    /// The shared façade every linear runs through.
+    ops: Ops,
     /// Its configuration.
     pub cfg: HorizonConfig,
     /// Its parameters (weights, gradients, moments).
@@ -387,7 +397,7 @@ pub struct Horizon {
 impl Horizon {
     /// Build on `placement`.
     pub fn new(cfg: HorizonConfig, b: u32, init: &dyn checkpoint::TensorSource, placement: &crate::placement::Placement) -> Horizon {
-        Horizon::new_on(placement.open(&optim::with_moment_kernels(PIPELINES)), cfg, b, init)
+        Horizon::new_on(placement.open(&optim::with_moment_kernels(&PIPELINES)), cfg, b, init)
     }
 
     /// Build on an existing device handle (created with [`PIPELINES`]).
@@ -496,6 +506,7 @@ impl Horizon {
             })
             .collect();
         let mut m = Horizon {
+            ops: Ops::new(gpu.share()).map_err(|e| format!("the device lacks the shared kernel set (horizon::PIPELINES): {e}"))?,
             b,
             sets,
             inp,
@@ -637,19 +648,14 @@ impl Horizon {
         }
     }
 
-    /// `out = x @ w^T` (`[m, k] x [n, k]`), tiled when the shape pays for it.
-    #[allow(clippy::too_many_arguments)]
-    fn mm(
-        &self,
-        x: &DeviceBuffer,
-        w: &DeviceBuffer,
-        out: &DeviceBuffer,
-        m: u32,
-        k: u32,
-        n: u32,
-    ) -> Step {
-        let (kern, grid) = block::pick_gemm(m as usize, n as usize, MATMUL, MATMUL_REG3, false);
-        self.gpu.dispatch(kern, &[x, w, out], &[m, k, n], grid)
+    /// `out = x @ w^T` (`[m, k] x [n, k]`), through the shared façade at [`DenseRows::TileWhenFull`] (the register
+    /// tile once the output fills one): `block::pick_gemm`'s rule, which the model was measured on. A dense fp32
+    /// linear is one dispatch, the one step returned.
+    fn mm(&self, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) -> Step {
+        let mut steps = Vec::with_capacity(1);
+        self.ops.linear(&mut steps, &Weight::dense_f32(w.clone(), n, k), &self.ops.act_f32(x, 0, m, k), out, 0, DenseRows::TileWhenFull);
+        let [step]: [Step; 1] = steps.try_into().unwrap_or_else(|s: Vec<Step>| panic!("horizon: a dense fp32 linear dispatched {} steps", s.len()));
+        step
     }
 
     /// `dx = dy @ w` (`[m, n] x [n, k]`), assigned or (`acc = 1`) accumulated.
@@ -1658,7 +1664,7 @@ impl model::Model for Horizon {
         Horizon::new(cfg, b, init, &crate::placement::Placement::Process)
     }
     fn new_resident(cfg: HorizonConfig, b: u32, _t: u32, init: &HashMap<String, Vec<f32>>, resident: &model::resident_ft::ResidentFtConfig) -> Result<Self, String> {
-        Horizon::new_resident_on(crate::placement::Placement::Process.open(&optim::with_moment_kernels(PIPELINES)), cfg, b, init, resident)
+        Horizon::new_resident_on(crate::placement::Placement::Process.open(&optim::with_moment_kernels(&PIPELINES)), cfg, b, init, resident)
     }
     fn init_weights(cfg: &HorizonConfig, seed: u64) -> HashMap<String, Vec<f32>> {
         crate::init::init_weights(cfg, seed)

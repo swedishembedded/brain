@@ -334,3 +334,9 @@ const HYBRID: Pins = Pins {
     ],
 };
 const HYBRID_CENSUS: u64 = 0x111b8a256591cf34;
+
+/// The model builds a `model::ops::Ops` on its device, which needs the whole façade set.
+#[test]
+fn the_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&PIPELINES);
+}

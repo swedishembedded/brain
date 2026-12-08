@@ -19,7 +19,7 @@ use model::Model as _;
 
 fn pipelines() -> &'static [(&'static str, &'static str)] {
     static LIST: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| optim::with_moment_kernels(horizon::PIPELINES))
+    LIST.get_or_init(|| optim::with_moment_kernels(&horizon::PIPELINES))
 }
 
 #[test]
