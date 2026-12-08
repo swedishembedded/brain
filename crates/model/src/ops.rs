@@ -804,6 +804,14 @@ impl Weight {
         Weight::F32 { w, n, k }
     }
 
+    /// The rows `[first, first + count)` of this `[n, k]` weight, as [`Ops::linear_rows`] reads them: a linear over
+    /// part of a taller weight (one third of a fused projection). Panics on a window outside the weight.
+    #[must_use]
+    pub fn rows(&self, first: u32, count: u32) -> WeightRows<'_> {
+        assert!(count > 0 && first as u64 + count as u64 <= self.n() as u64, "Weight::rows: rows {first}+{count} outside the {} rows of the weight", self.n());
+        WeightRows { w: self, first, count }
+    }
+
     /// A rotated-codebook weight (`crate::cq::Cq`) uploaded as it is stored: index words, fp16 norms and the
     /// codebook levels, 2-4 bits per weight resident. Always the tier asked for, never promoted.
     pub fn cq(ops: &Ops, name: &str, cq: &crate::cq::Cq) -> Weight {
@@ -1503,6 +1511,14 @@ pub struct PagedDecodeShape {
     pub cap: u32,
     pub max_bt: u32,
     pub scale: f32,
+}
+
+/// A row window of a [`Weight`] ([`Weight::rows`]): the weight operand of [`Ops::linear_rows`].
+#[derive(Clone, Copy)]
+pub struct WeightRows<'a> {
+    w: &'a Weight,
+    first: u32,
+    count: u32,
 }
 
 /// How [`Ops::linear`] dispatches a dense fp32 weight's product: one of the two fp32 GEMM selections the dense models
@@ -2758,11 +2774,22 @@ impl Ops {
     /// product where the device has it). They pick different kernels at some shapes, and moving a model from one to
     /// the other changes what it dispatches, so each model keeps the one it was measured on until the two are made one.
     pub fn linear(&self, s: &mut Vec<Step>, w: &Weight, act: &Act, y: &DeviceBuffer, yoff: u64, rows: DenseRows) {
-        let Weight::F32 { w: wb, n, k } = w else { return self.matmul(s, w, act, y, yoff) };
+        self.linear_rows(s, w.rows(0, w.n()), act, y, yoff, rows);
+    }
+
+    /// [`Self::linear`] against a row window of the weight: `y[m, count] = act @ W[first..first+count, :]^T`. A dense
+    /// fp32 weight runs the `rows` selection on the window's `count` output columns; every other tier is
+    /// [`Self::matmul_rows`]'s product. A window that is not the whole weight must start on a 256-byte binding offset.
+    pub fn linear_rows(&self, s: &mut Vec<Step>, window: WeightRows<'_>, act: &Act, y: &DeviceBuffer, yoff: u64, rows: DenseRows) {
+        let WeightRows { w, first, count } = window;
+        let Weight::F32 { w: wb, n, k } = w else {
+            return if (first, count) == (0, w.n()) { self.matmul(s, w, act, y, yoff) } else { self.matmul_rows(s, w, (first, count), act, y, yoff) };
+        };
         assert_eq!(act.k, *k, "Ops::linear: activation width {} does not match weight K {k}", act.k);
-        let (kind, grid) = self.dense_product(rows, act.m, *n);
+        let (kind, grid) = self.dense_product(rows, act.m, count);
         let xo = (act.xr0 as u64 * *k as u64, act.m as u64 * *k as u64);
-        s.push(self.gpu.dispatch_sliced(kind, &[&act.x, wb, y], &[xo, (0, 0), (yoff, act.m as u64 * *n as u64)], &[act.m, *k, *n], grid));
+        let wo = Self::row_window(first, count, *n, *k, 1);
+        s.push(self.gpu.dispatch_sliced(kind, &[&act.x, wb, y], &[xo, wo, (yoff, act.m as u64 * count as u64)], &[act.m, *k, count], grid));
     }
 
     /// The activation rows `[xr0, xr0 + rows)` of `x` (`[.., k]`) as every weight of `readers` reads them, for a group
