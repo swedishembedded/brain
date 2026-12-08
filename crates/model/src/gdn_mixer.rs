@@ -165,6 +165,32 @@ pub struct GdnMixerGrads<'a> {
 /// The mixer's own checkpoint leaves within a layer's `linear_attn.` scope, in [`GdnMixerWeights`] field order.
 const MIXER_LEAVES: [&str; 4] = ["conv1d.weight", "A_log", "dt_bias", "norm.weight"];
 
+/// A fresh Qwen3.5 hybrid decoder: every one of `params` (`name`, element count) from one `Lcg` stream at
+/// `seed`, as the reference's `_init_weights` does it. RMSNorm gains (`*norm.weight`) and `dt_bias` are ones;
+/// `A_log` is `ln(A)`, `A ~ Uniform(0, 16)` floored at `1e-4` so it is never `-inf`; an adapter tensor follows its
+/// own init (`model::adapter::device::init_of`: `B` zero, `A` drawn); every other tensor is drawn uniform with
+/// standard deviation 0.02.
+pub fn init_params(params: impl IntoIterator<Item = (String, usize)>, seed: u64) -> std::collections::HashMap<String, Vec<f32>> {
+    use crate::adapter::device::init_of;
+    use crate::adapter::ParamInit;
+    let mut rng = data::rng::Lcg::new(seed);
+    let std = 0.02f32;
+    let mut w = std::collections::HashMap::new();
+    for (name, numel) in params {
+        let v = if name.ends_with("norm.weight") || name.ends_with(".dt_bias") {
+            vec![1.0f32; numel]
+        } else if name.ends_with(".A_log") {
+            (0..numel).map(|_| (rng.unit() * 16.0).max(1e-4).ln()).collect()
+        } else if init_of(&name) == Some(ParamInit::Zeros) {
+            vec![0.0f32; numel]
+        } else {
+            rng.vec_scaled(numel, std)
+        };
+        w.insert(name, v);
+    }
+    w
+}
+
 /// A Gated DeltaNet layer's linear projections. Their checkpoint names (here, and [`MIXER_LEAVES`] for the
 /// mixer's own weights) live in this module because the Qwen3.5 dense and MoE decoders both read them: the
 /// lowest layer the two model crates share owns them.

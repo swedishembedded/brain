@@ -60,6 +60,23 @@ pub fn init_of(name: &str) -> Option<ParamInit> {
     kind.params(&TargetHp::new(1, 1.0), &TargetSpec::whole(1, 1)).into_iter().find(|p| p.suffix == suffix).map(|p| p.init)
 }
 
+/// Fresh values for the adapter tensors among `params` alone (`name`, element count), skipping every base weight
+/// without drawing for it: `ParamInit::Zeros` tensors are zero (the adapter starts as a no-op), drawn ones uniform
+/// with standard deviation `std` from one `Lcg` stream at `seed`. What a fine-tune of a real checkpoint merges
+/// over that checkpoint, so no second full-size base map is ever allocated.
+pub fn init_adapters(params: impl IntoIterator<Item = (String, usize)>, seed: u64, std: f32) -> std::collections::HashMap<String, Vec<f32>> {
+    let mut rng = data::rng::Lcg::new(seed);
+    let mut out = std::collections::HashMap::new();
+    for (name, numel) in params {
+        match init_of(&name) {
+            Some(ParamInit::Zeros) => out.insert(name, vec![0.0; numel]),
+            Some(ParamInit::Drawn) => out.insert(name, rng.vec_scaled(numel, std)),
+            None => None,
+        };
+    }
+    out
+}
+
 /// The training group of the adapter tensor `name` under `hp`; `None` for a
 /// base weight.
 pub fn group_of(name: &str, hp: &TargetHp) -> Option<ParamGroup> {
