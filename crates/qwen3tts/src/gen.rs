@@ -200,7 +200,7 @@ impl TalkerGen {
         self.gpu.dispatch(kind, &[x, w, out], &[m, k, n], threads)
     }
 
-    fn decoder_param_list(cfg: &TalkerConfig) -> Vec<(String, usize)> {
+    pub(crate) fn decoder_param_list(cfg: &TalkerConfig) -> Vec<(String, usize)> {
         let d = cfg.d_model as usize;
         let ff = cfg.d_ff as usize;
         let hq = cfg.q_dim() as usize;

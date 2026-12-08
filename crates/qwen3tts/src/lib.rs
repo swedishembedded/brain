@@ -19,6 +19,8 @@ pub mod config;
 pub mod encode;
 pub mod engine;
 pub mod export;
+#[cfg(test)]
+mod forward_pins;
 pub mod gen;
 pub mod gen_kv;
 pub mod gen_kv_mtp;
