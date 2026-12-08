@@ -3029,21 +3029,6 @@ impl Qwen35 {
         self.proj_bwd(steps, proj.leaf, proj.d_out, proj.x, &wname, proj.dx, proj.m, proj.k, proj.nout, u32::from(proj.accumulate));
     }
 
-    /// Reverse of [`Self::moe_sublayer`]. Returns `d_xn2` (the gradient into
-    /// the pre-MoE-norm hidden state, i.e. `ln2`'s output) -- the caller still
-    /// owes `ln2`'s own backward to fold that into `d_xmid`.
-    ///
-    /// **Ordering, matching [`model::moe::moe_layer_bwd`]'s own documented
-    /// phase contract exactly** (Phase A: every expert's `d_gate` column ->
-    /// Phase B: router backward, kernel-level, THEN the router weight's own
-    /// dense-linear backward (`router_weight_bwd`, supplied here as the
-    /// FIRST touch to `d_xn2`, `acc=0`) -> Phase C: every expert's SwiGLU
-    /// backward, accumulating into `d_xn2`) runs FIRST, fully establishing
-    /// `d_xn2`'s value; the shared expert's OWN backward (no composed helper
-    /// exists for it in `model::moe` -- hand-derived here) runs SECOND, its
-    /// three `d_xn2` touches all `acc=1` on top of the routed-MoE total.
-    /// Layer `l`'s routed experts' weights. `w_off = 0`: this crate's import fans the stacked experts out into one
-    /// tensor per expert, not a fused bank.
     /// Layer `l`'s fused routed-expert banks `(gate, up, down)` of an fp32 inference build ([`MoeGrouped`]).
     fn expert_banks(&self, l: usize) -> (&DeviceBuffer, &DeviceBuffer, &DeviceBuffer) {
         let bank = self.moe_grouped.as_ref().and_then(|mg| mg.banks[l].as_ref());
@@ -3080,6 +3065,8 @@ impl Qwen35 {
         shard_param_list(&self.cfg, &self.shard).into_iter().filter(|(n, _)| self.ps.holds(n) || self.expert_slice(n).is_some()).collect()
     }
 
+    /// Layer `l`'s routed experts' weights. `w_off = 0`: this crate's import fans the stacked experts out into one
+    /// tensor per expert, not a fused bank.
     fn expert_weights(&self, l: usize) -> Vec<ExpertWeights> {
         self.moe_expert_names[l]
             .iter()
@@ -3087,6 +3074,19 @@ impl Qwen35 {
             .collect()
     }
 
+    /// Reverse of [`Self::moe_sublayer`]. Returns `d_xn2` (the gradient into
+    /// the pre-MoE-norm hidden state, i.e. `ln2`'s output) -- the caller still
+    /// owes `ln2`'s own backward to fold that into `d_xmid`.
+    ///
+    /// **Ordering, matching [`model::moe::moe_layer_bwd`]'s own documented
+    /// phase contract exactly** (Phase A: every expert's `d_gate` column ->
+    /// Phase B: router backward, kernel-level, THEN the router weight's own
+    /// dense-linear backward (`router_weight_bwd`, supplied here as the
+    /// FIRST touch to `d_xn2`, `acc=0`) -> Phase C: every expert's SwiGLU
+    /// backward, accumulating into `d_xn2`) runs FIRST, fully establishing
+    /// `d_xn2`'s value; the shared expert's OWN backward (no composed helper
+    /// exists for it in `model::moe` -- hand-derived here) runs SECOND, its
+    /// three `d_xn2` touches all `acc=1` on top of the routed-MoE total.
     fn moe_sublayer_bwd(&self, l: usize, la: &MoeLayerActs, d_moe_out: &DeviceBuffer, n: u32) -> DeviceBuffer {
         let g = &self.gpu;
         let c = &self.cfg;
