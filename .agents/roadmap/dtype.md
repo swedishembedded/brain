@@ -74,6 +74,10 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   is the shared `vae::blocks` prefix slot and its `KERNELS` is a compile-time
   array composed into the serving set; moving it means making both lists
   runtime ones first.
+  decide's encoder is not on `pick_gemm`'s rule (it narrows a full tile to
+  `matmul_reg3_64` where 128x128 tiles leave the card idle, measured in
+  `Encoder::gemm`), so it moves only with a `DenseRows` form of that rule; its
+  kernels already resolve by name, so its head alone would gain nothing.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`
