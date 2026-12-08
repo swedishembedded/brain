@@ -70,7 +70,7 @@ fn weights(cfg: &EvaVisionConfig) -> HashMap<String, Vec<f32>> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn eva_vision_resolves_its_kernels_by_name_on_a_shared_device() {
     let cfg = tiny();
     let w = weights(&cfg);
@@ -115,7 +115,7 @@ fn eva_vision_resolves_its_kernels_by_name_on_a_shared_device() {
 /// pooling kernel (Moondream). `CLIP_VISION_PIPELINES` placed AFTER another
 /// tower's list shifts every one of its positions; the SigLIP stem at the
 /// tanh-GELU is the configuration that list order reaches last.
-#[test]
+#[brain_testutil::test]
 fn clip_vision_resolves_its_kernels_by_name_on_a_shared_device() {
     let cfg = ClipVisionConfig {
         shape: gguf::deepseek_ocr_vision::ClipConfig {
@@ -154,7 +154,7 @@ fn clip_vision_resolves_its_kernels_by_name_on_a_shared_device() {
 
 /// Both towers build a `model::ops::Ops` over their own lists, so each list holds the whole façade set: one short of
 /// it builds here and panics on a serving engine's first request.
-#[test]
+#[brain_testutil::test]
 fn the_text_and_eva_kernel_lists_hold_the_facade_set() {
     model::ops::assert_kernel_list_complete(&TEXT_PIPELINES);
     model::ops::assert_kernel_list_complete(&VISION_PIPELINES);

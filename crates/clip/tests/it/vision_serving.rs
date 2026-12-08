@@ -38,7 +38,7 @@ fn relative_error(got: &[f32], want: &[f32]) -> f32 {
     got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max) / scale
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_serving_build_tracks_the_tap_build() {
     let cfg = config();
     let init = clip::init::init_vision_weights(&cfg, 79);
@@ -75,7 +75,7 @@ fn the_serving_build_tracks_the_tap_build() {
 
 /// **No product of the serving tower falls back to fp32 CUDA cores.** The tower has no convolution on the served path (the patch
 /// tokens come from SAM), so every product is a tensor-core one on the device's own kernel timer.
-#[test]
+#[brain_testutil::test]
 fn the_serving_tower_runs_its_products_on_tensor_cores() {
     let cfg = config();
     let init = clip::init::init_vision_weights(&cfg, 79);

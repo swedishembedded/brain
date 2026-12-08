@@ -78,7 +78,7 @@ fn check(tag: &str, cfg: &ClipVisionConfig, src: PatchSource) {
     assert!(recompute < keep, "{tag}: recomputing holds {recompute} device bytes, keeping {keep}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_image_tower_recomputes_its_blocks_exactly() {
     check("clip pixels", &config(VisionStem::Clip), PatchSource::Pixels);
     check("clip tokens", &config(VisionStem::Clip), PatchSource::Tokens { grid: (3, 7) });

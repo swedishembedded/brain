@@ -100,14 +100,17 @@ impl Dev {
     }
 }
 
-/// Both backends the workspace gates on: the default (wgpu/Vulkan) device and
-/// the CPU Cranelift JIT.
+/// Both backends the workspace gates on: the GPU the binary's `--device` names
+/// and the CPU Cranelift JIT. Without a `--device` naming a GPU the process runs
+/// on the CPU, so `default` would be the CPU JIT a second time under the GPU's
+/// contracts (bit-identity across `matmul` and `matmul_rows`, which are two
+/// summation orders on the CPU): the matrix is the CPU alone then, and says so.
 fn devices() -> Vec<(&'static str, Dev)> {
     let mut v: Vec<(&'static str, Dev)> = Vec::new();
-    // A machine opt-out reports itself (gpu_tests_skipped prints the skip), so the matrix never drops its GPU half in
-    // silence.
-    if !brain_testutil::gpu_tests_skipped() {
+    if brain_testutil::device::device().is_gpu() {
         v.push(("default", Dev::Default));
+    } else {
+        eprintln!("clip vision: the CPU half of the device matrix only; --device naming a GPU runs the other");
     }
     v.push(("cpu-jit", Dev::CpuJit));
     v
@@ -153,7 +156,7 @@ fn host_patch_tokens(cfg: &ClipVisionConfig, b: u32, px: &[f32], w: &[f32]) -> V
 
 /// **The required test.** `encode(Pixels(px))` and
 /// `encode(Tokens{ conv_patch_embed(px), grid })` are bit-identical.
-#[test]
+#[brain_testutil::test]
 fn pixels_and_tokens_paths_are_bit_identical() {
     let cfg = tiny(TextAct::QuickGelu);
     let init = clip::init::init_vision_weights(&cfg, 11);
@@ -195,7 +198,7 @@ fn pixels_and_tokens_paths_are_bit_identical() {
 /// The seam refuses the two ways it could silently lie: uploading tokens into a
 /// build whose conv would overwrite them, and uploading pixels into a build that
 /// has no conv.
-#[test]
+#[brain_testutil::test]
 fn the_seam_refuses_the_wrong_input() {
     let cfg = tiny(TextAct::QuickGelu);
     let init = clip::init::init_vision_weights(&cfg, 3);
@@ -220,7 +223,7 @@ fn the_seam_refuses_the_wrong_input() {
 /// for bit - `align_corners = 0` puts every output sample exactly on an input
 /// sample, where the 4-tap cubic kernel collapses to weight 1 on one tap. If
 /// this ever stops holding, every real-checkpoint forward drifts silently.
-#[test]
+#[brain_testutil::test]
 fn native_grid_pos_embed_is_the_table_bit_for_bit() {
     let cfg = tiny(TextAct::QuickGelu);
     let init = clip::init::init_vision_weights(&cfg, 17);
@@ -240,7 +243,7 @@ fn native_grid_pos_embed_is_the_table_bit_for_bit() {
 /// through untouched, the patch rows are a real resample (they differ from any
 /// table row), and a CONSTANT table resamples to that same constant - the
 /// cheapest proof the four cubic weights sum to 1 in both axes.
-#[test]
+#[brain_testutil::test]
 fn non_native_grid_pos_embed_is_a_real_resample() {
     let cfg = tiny(TextAct::QuickGelu);
     let d = cfg.d_model() as usize;
@@ -387,7 +390,7 @@ fn gate(checks: Vec<(String, f32, f32)>, what: &str) {
 /// `blocks.N.attn.qkv.weight` at 3072 entries, where a ±1 direction at `5e-3` is
 /// an L2 step of 0.28 in weight space - outside the region where a softmax is
 /// locally linear.
-#[test]
+#[brain_testutil::test]
 fn clip_vision_tokens_path_grads_match_finite_differences() {
     for (label, dev) in devices() {
         let h = Harness::new(dev.gpu(), tiny(TextAct::QuickGelu), PatchSource::Tokens { grid: TOKEN_GRID }, 7);
@@ -397,7 +400,7 @@ fn clip_vision_tokens_path_grads_match_finite_differences() {
 
 /// The `Pixels` path: the same tower plus `conv2d` / `conv2d_dw`, at the
 /// checkpoint's native grid.
-#[test]
+#[brain_testutil::test]
 fn clip_vision_pixels_path_grads_match_finite_differences() {
     for (label, dev) in devices() {
         let h = Harness::new(dev.gpu(), tiny(TextAct::QuickGelu), PatchSource::Pixels, 7);
@@ -408,7 +411,7 @@ fn clip_vision_pixels_path_grads_match_finite_differences() {
 /// The second activation. `quick_gelu_bwd` standing in for `gelu_erf_bwd` (or
 /// the reverse) is a real, otherwise-invisible bug - see
 /// `crates/gradcheck/tests/it/gelu_erf_fd.rs`.
-#[test]
+#[brain_testutil::test]
 fn clip_vision_gelu_erf_grads_match_finite_differences() {
     let h = Harness::new(Dev::CpuJit.gpu(), tiny(TextAct::GeluErf), PatchSource::Tokens { grid: TOKEN_GRID }, 7);
     gate(directional(&h, 5e-4, 4, 0x1234), "ClipVision/gelu_erf [cpu-jit]");
@@ -417,7 +420,7 @@ fn clip_vision_gelu_erf_grads_match_finite_differences() {
 /// The gradient w.r.t. the INJECTED tokens - what DeepSeek-OCR's SAM branch
 /// needs to keep training through the seam, and the one gradient no parameter
 /// check covers.
-#[test]
+#[brain_testutil::test]
 fn injected_token_gradient_matches_finite_differences() {
     let cfg = tiny(TextAct::QuickGelu);
     let h = Harness::new(Dev::CpuJit.gpu(), cfg, PatchSource::Tokens { grid: TOKEN_GRID }, 7);
@@ -450,7 +453,7 @@ fn injected_token_gradient_matches_finite_differences() {
 // 4. the training build does not perturb the forward
 // ---------------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn training_build_forward_is_identical_to_the_inference_build() {
     let cfg = tiny(TextAct::QuickGelu);
     let init: HashMap<String, Vec<f32>> = clip::init::init_vision_weights(&cfg, 23);
@@ -529,7 +532,7 @@ fn reference_pipelines() -> &'static [(&'static str, &'static str)] {
 /// every model that drives `ClipVision` (DeepSeek-OCR's DeepEncoder, LLaVA),
 /// and "agrees to five decimals" is not a property their own real-weight
 /// parity gates could absorb.
-#[test]
+#[brain_testutil::test]
 fn the_tiled_gemm_is_bit_identical_to_the_naive_one() {
     let cfg = tiled(TextAct::GeluErf);
     let init = clip::init::init_vision_weights(&cfg, 41);
@@ -563,7 +566,7 @@ fn the_tiled_gemm_is_bit_identical_to_the_naive_one() {
 /// One host gradient-descent step must reduce the same proxy objective the
 /// gradient was taken of. A backward whose sign or scale is wrong passes a
 /// finite-difference check that compares it against nothing else.
-#[test]
+#[brain_testutil::test]
 fn a_gradient_step_reduces_the_proxy_objective() {
     let h = Harness::new(Dev::CpuJit.gpu(), tiny(TextAct::QuickGelu), PatchSource::Tokens { grid: TOKEN_GRID }, 31);
     let l0 = h.loss();
@@ -694,7 +697,7 @@ fn host_siglip(cfg: &ClipVisionConfig, w: &HashMap<String, Vec<f32>>, b: u32, px
 /// both backends. A stem that kept the class row, dropped the bias or skipped
 /// the post-norm fails the length check or lands orders of magnitude outside
 /// the tolerance.
-#[test]
+#[brain_testutil::test]
 fn siglip_stem_matches_the_host_reference() {
     let cfg = tiny_siglip(TextAct::GeluTanh);
     let init = clip::init::init_vision_weights(&cfg, 61);
@@ -716,7 +719,7 @@ fn siglip_stem_matches_the_host_reference() {
 /// The SigLIP stem's backward - the conv bias, the per-patch position rows and
 /// the post-norm are all new adjoints - through the pixels path at the exact
 /// GELU DeepSeek-VL and Janus run.
-#[test]
+#[brain_testutil::test]
 fn siglip_pixels_path_grads_match_finite_differences() {
     for (label, dev) in devices() {
         let h = Harness::new(dev.gpu(), tiny_siglip(TextAct::GeluErf), PatchSource::Pixels, 71);
@@ -726,7 +729,7 @@ fn siglip_pixels_path_grads_match_finite_differences() {
 
 /// The tanh-GELU arm (Moondream's `gelu_approx`), through the injected-token
 /// path: `gelu_bwd` must be the adjoint the forward slot's `gelu` needs.
-#[test]
+#[brain_testutil::test]
 fn siglip_gelu_tanh_grads_match_finite_differences() {
     let h = Harness::new(Dev::CpuJit.gpu(), tiny_siglip(TextAct::GeluTanh), PatchSource::Tokens { grid: (4, 4) }, 73);
     gate(directional(&h, 5e-4, 4, 0x5162), "ClipVision/siglip gelu_tanh [cpu-jit]");
@@ -738,7 +741,7 @@ fn siglip_gelu_tanh_grads_match_finite_differences() {
 /// resident graph's per-block activation cache - bit-identical on the GPU, for
 /// both stems. And a per-sample run must reproduce its rows of the batched one
 /// bit for bit on either backend - each sample is its own attention span.
-#[test]
+#[brain_testutil::test]
 fn encode_at_any_batch_is_the_resident_forward() {
     for cfg in [tiny_siglip(TextAct::GeluTanh), tiny(TextAct::QuickGelu)] {
         let stem = cfg.stem;

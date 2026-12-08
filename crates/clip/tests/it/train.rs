@@ -39,7 +39,7 @@ fn tiny(act: TextAct, projection: Option<u32>) -> ClipTextConfig {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn training_build_forward_is_identical_to_the_inference_build() {
     let cfg = tiny(TextAct::QuickGelu, None);
     let (b, t) = (2u32, 8u32);
@@ -71,7 +71,7 @@ fn training_build_forward_is_identical_to_the_inference_build() {
 
 /// One host gradient-descent step must reduce `L = <r_h, hidden> + <r_o, out>`.
 /// Run for both activations and both head shapes.
-#[test]
+#[brain_testutil::test]
 fn a_gradient_step_reduces_the_proxy_objective() {
     for (label, act, projection) in [
         ("clip_l (quick_gelu)", TextAct::QuickGelu, None),

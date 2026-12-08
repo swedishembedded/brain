@@ -70,19 +70,19 @@ fn text_forward(cfg: ClipTextConfig) -> Vec<(String, Vec<f32>)> {
     outs
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_quick_gelu_text_forward_stays_pinned() {
     check("clip quick-gelu text forward", &QUICK_GELU_TEXT, QUICK_GELU_TEXT_CENSUS, || text_forward(text_cfg(TextAct::QuickGelu, None)));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_projected_erf_gelu_text_forward_stays_pinned() {
     check("clip projected text forward", &PROJECTED_TEXT, PROJECTED_TEXT_CENSUS, || text_forward(text_cfg(TextAct::GeluErf, Some(128))));
 }
 
 /// Every parameter's gradient after one forward and backward of the trainable build, seeded with fixed adjoints of
 /// the hidden state and the projected output.
-#[test]
+#[brain_testutil::test]
 fn the_text_backward_stays_pinned() {
     let cfg = text_cfg(TextAct::GeluErf, Some(128));
     // seed: frozen - the pins below were measured at this init and these adjoints
@@ -103,7 +103,7 @@ fn the_text_backward_stays_pinned() {
     });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_eva_vision_forward_stays_pinned() {
     // 2 x 17 token rows: qkv, proj, w1, w2 and w3 fill a tile, the per-sample cls head does not.
     let cfg = EvaVisionConfig { image_size: 16, patch: 4, width: 128, layers: 2, heads: 4, mlp_hidden: 192, embed_dim: 64, eps: 1e-6, pt_seq_len: 4, rope_theta: 10000.0, mean: [0.0; 3], std: [1.0; 3] };

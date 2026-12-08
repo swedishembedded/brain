@@ -58,7 +58,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 /// The batched path must agree with the single-item path **exactly** — it is a
 /// different graph (built at `b = N`), so this is the gate that stops
 /// `run_batch` quietly returning a different answer than `run`.
-#[test]
+#[brain_testutil::test]
 fn a_batch_agrees_with_one_at_a_time() {
     let Some(s) = session() else { return };
     let texts: Vec<String> =
@@ -77,7 +77,7 @@ fn a_batch_agrees_with_one_at_a_time() {
 /// Different strings must produce different embeddings. Guards the degenerate
 /// failure this action could have — returning the pad/EOS row of an empty
 /// sequence for everything, which still has the right shape and norm.
-#[test]
+#[brain_testutil::test]
 fn distinct_texts_give_distinct_embeddings() {
     let Some(s) = session() else { return };
     let v = s
@@ -90,7 +90,7 @@ fn distinct_texts_give_distinct_embeddings() {
 
 /// Both towers serve, at their own widths. SDXL conditions on both, so a mixed
 /// batch is two forwards and the widths must not be swapped.
-#[test]
+#[brain_testutil::test]
 fn both_towers_serve_at_their_own_width() {
     let Some(s) = session() else { return };
     let t = vec!["a photo of a cat".to_string()];
@@ -103,7 +103,7 @@ fn both_towers_serve_at_their_own_width() {
 /// An unknown tower is an error naming the tower, never a silent fallback to
 /// `clip_l` — a caller asking for bigG and receiving a 768-d CLIP-L vector would
 /// have no way to tell.
-#[test]
+#[brain_testutil::test]
 fn an_unknown_tower_is_an_error() {
     let Some(s) = session() else { return };
     let e = s.embed_text_batch("clip_h", &["x".to_string()]).unwrap_err();

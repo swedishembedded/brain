@@ -43,7 +43,7 @@ fn identity(rd: &WeightReader, prefix: &str) -> Option<(i64, i64)> {
     Some((width, layers))
 }
 
-#[test]
+#[brain_testutil::test]
 fn deepseek_vl_low_res_tower_matches_the_reference() {
     let Some(dir) = brain_testutil::model_dir("deepseek-ai/deepseek-vl-7b-chat").filter(|d| Path::new(d).is_dir()) else {
         return brain_testutil::skip("deepseek-ai/deepseek-vl-7b-chat is not in the model store");
@@ -83,7 +83,7 @@ fn deepseek_vl_low_res_tower_matches_the_reference() {
     eprintln!("DeepSeek-VL low-res SigLIP parity: worst cosine {worst:.7}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn janus_pro_understanding_tower_imports_with_two_way_coverage() {
     let Some(dir) = brain_testutil::model_dir("deepseek-ai/Janus-Pro-7B").filter(|d| Path::new(d).is_dir()) else {
         return brain_testutil::skip("deepseek-ai/Janus-Pro-7B is not in the model store");

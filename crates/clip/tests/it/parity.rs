@@ -261,7 +261,7 @@ fn run_text_tower(
     (model, hidden, pen)
 }
 
-#[test]
+#[brain_testutil::test]
 fn sdxl_text_towers_and_conditioning_parity() {
     let Some(sdxl) = env_path("BRAIN_SDXL", "the sdxl-base-1.0 directory") else { return };
     let (Some(gl), Some(gg)) =
@@ -302,7 +302,7 @@ fn sdxl_text_towers_and_conditioning_parity() {
 // EVA02 image tower
 // ---------------------------------------------------------------------------
 
-#[test]
+#[brain_testutil::test]
 fn eva02_l336_image_tower_parity() {
     let Some(ckpt) = env_path("BRAIN_EVA_CLIP", "EVA02_CLIP_L_336_psz14_s6B.pt") else { return };
     let Some(g) = Golden::open("clip/eva02_l336/image.safetensors") else { return };
