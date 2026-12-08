@@ -3064,6 +3064,14 @@ impl backend_api::WeakBackend for WeakWgpu {
 }
 
 impl Backend for WgpuBackend {
+    fn compile_all(&self) -> Result<(), String> {
+        let failed: Vec<String> = (0..self.shared.pipelines.len()).filter_map(|k| self.shared.try_pipeline(k).err().map(str::to_string)).collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
     fn kind(&self) -> &'static str {
         "wgpu"
     }

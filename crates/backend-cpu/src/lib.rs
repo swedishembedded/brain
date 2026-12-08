@@ -158,6 +158,16 @@ impl LazyJit {
             .map_err(String::as_str)
     }
 
+    /// Compile every kernel now, collecting each failure by name.
+    fn compile_all(&self) -> Result<(), String> {
+        let failed: Vec<String> = (0..self.kernels.len()).filter_map(|k| self.try_get(k).err().map(str::to_string)).collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
     /// [`Self::try_get`] for a dispatch: a kernel that fails to compile is a broken port, and panics naming it here.
     fn get(&self, kind: usize) -> &Jit {
         self.try_get(kind).unwrap_or_else(|e| panic!("WGSL->CPU JIT compilation failed: {e}"))
@@ -1479,6 +1489,9 @@ impl backend_api::WeakBackend for WeakCpu {
 }
 
 impl Backend for CpuBackend {
+    fn compile_all(&self) -> Result<(), String> {
+        self.shared.jit.compile_all()
+    }
     fn kind(&self) -> &'static str {
         "cpu"
     }

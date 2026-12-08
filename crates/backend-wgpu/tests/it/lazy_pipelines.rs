@@ -72,3 +72,14 @@ fn concurrent_first_dispatches_compile_once_and_agree() {
     assert!(results.iter().all(|r| r.iter().all(|&v| v == 3.5)));
     assert_eq!(b.compiled_kernel_count(), 1, "concurrent first dispatches compiled the pipeline more than once");
 }
+
+#[test]
+fn compiling_the_whole_set_names_the_kernel_that_does_not_compile() {
+    let Some(b) = common::backend(&[("add2", kernels::ADD2), ("broken", BROKEN)]) else { return };
+    let err = Backend::compile_all(&b).expect_err("a broken kernel compiled");
+    assert!(err.contains("broken"), "the error does not name the kernel: {err}");
+    assert_eq!(b.compiled_kernel_count(), 2, "compile_all compiles every kernel once");
+    Backend::compile_all(&b).expect_err("the failure is kept");
+    assert_eq!(b.compiled_kernel_count(), 2, "a failed kernel is not recompiled");
+    assert!(!b.device_faulted());
+}

@@ -3762,6 +3762,14 @@ mod native_facade {
         /// model opts in purely by adding the kernel to its PIPELINES list.
         /// A model with fixed indices should still pass them explicitly - this
         /// is for the shared builders, not for hot per-element lookups.
+        /// Compile every kernel this handle registered, now (`backend_api::Backend::compile_all`). Every backend
+        /// compiles a kernel on its first dispatch instead, so a handle pays only for what it runs; a caller that must
+        /// never compile on its serving path (or a gate that every kernel compiles) warms the whole set up front.
+        /// `Err` names each kernel that does not compile.
+        pub fn compile_all(&self) -> Result<(), String> {
+            self.inner.compile_all()
+        }
+
         pub fn kernel_index(&self, name: &str) -> Option<usize> {
             self.names.iter().position(|n| n == name)
         }
@@ -4112,6 +4120,11 @@ mod wasm_facade {
         /// The pipeline slot a kernel name occupies - see the native facade's
         /// `kernel_index`; shared block builders use it to pick an optional
         /// kernel variant without changing every model's `KernelIds`.
+        /// See the native facade's `compile_all`.
+        pub fn compile_all(&self) -> Result<(), String> {
+            backend_api::Backend::compile_all(&self.inner)
+        }
+
         pub fn kernel_index(&self, name: &str) -> Option<usize> {
             self.names.iter().position(|n| n == name)
         }

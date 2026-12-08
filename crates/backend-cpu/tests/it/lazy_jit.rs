@@ -6,6 +6,7 @@
 //! compiled up front). What makes a backend that registers a shared catalogue (the op façade's) beside its own kernels
 //! cost only the kernels it dispatches; a regression to eager compilation is invisible except as a slow start.
 
+use backend_api::Backend;
 use backend_cpu::CpuBackend;
 
 const SCALE2: &str = r#"
@@ -76,4 +77,13 @@ fn concurrent_first_dispatches_compile_once_and_agree() {
     });
     assert!(results.iter().all(|r| r.iter().all(|&v| v == 3.0)));
     assert_eq!(cpu.compiled_kernel_count(), 1, "concurrent first dispatches compiled the kernel more than once");
+}
+#[test]
+fn compiling_the_whole_set_names_the_kernel_that_does_not_compile() {
+    let cpu = CpuBackend::with_checks(&[("scale2", SCALE2), ("broken", BROKEN)], false);
+    let err = Backend::compile_all(&cpu).expect_err("a broken kernel compiled");
+    assert!(err.contains("broken"), "the error does not name the kernel: {err}");
+    assert_eq!(cpu.compiled_kernel_count(), 2, "compile_all compiles every kernel once");
+    Backend::compile_all(&cpu).expect_err("the failure is kept");
+    assert_eq!(cpu.compiled_kernel_count(), 2, "a failed kernel is not recompiled");
 }

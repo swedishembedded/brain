@@ -2123,6 +2123,14 @@ impl backend_api::WeakBackend for WeakVulkan {
 /// Neutral-handle bridge: downcast the opaque [`DeviceBuffer`]/[`Step`] back to
 /// `VkOwnedBuffer`/[`VkStep`] and delegate to the inherent methods.
 impl Backend for VulkanBackend {
+    fn compile_all(&self) -> Result<(), String> {
+        let failed: Vec<String> = (0..self.pipelines.pipelines.len()).filter_map(|k| self.pipelines.try_get(k).err().map(str::to_string)).collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
     fn kind(&self) -> &'static str {
         "vulkan"
     }

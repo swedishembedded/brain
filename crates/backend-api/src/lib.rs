@@ -1556,6 +1556,10 @@ pub trait Backend: Send + Sync {
     fn share_rows(&self, buf: &DeviceBuffer) {
         let _ = buf;
     }
+    /// Compile every registered kernel now. Registering a kernel set compiles nothing (each kernel is compiled on its
+    /// first dispatch, once); this is the warm-up a caller runs when no dispatch may compile - a server loading a
+    /// model it is about to serve, a gate that every kernel compiles. `Err` names each kernel that does not.
+    fn compile_all(&self) -> Result<(), String>;
     /// Record a dispatch with a fresh single-use uniform buffer.
     fn step(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], threads: u32) -> Step;
     /// Record a dispatch where each buffer binds the sub-range `offsets[i]`.
@@ -2622,6 +2626,10 @@ pub trait Backend {
     fn uniform_dynamic(&self, len: usize) -> DeviceBuffer;
     /// Overwrite `buf`'s contents with host `data` (after prior compute completes).
     fn write(&self, buf: &DeviceBuffer, data: &[u32]);
+    /// Compile every registered kernel now. Registering a kernel set compiles nothing (each kernel is compiled on its
+    /// first dispatch, once); this is the warm-up a caller runs when no dispatch may compile - a server loading a
+    /// model it is about to serve, a gate that every kernel compiles. `Err` names each kernel that does not.
+    fn compile_all(&self) -> Result<(), String>;
     /// Record a dispatch with a fresh single-use uniform buffer.
     fn step(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], threads: u32) -> Step;
     /// Record a dispatch where each buffer binds the sub-range `offsets[i]`.

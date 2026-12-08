@@ -153,8 +153,9 @@ fn host_group_gemm(xq: &[i8], wq: &[i8], sx: &[f32], sw: &[f32], m: usize, k: us
 
 /// Every kernel `crates/kernels` ships (`kernels::ALL`, the single most
 /// complete catalogue in the workspace - a strict superset of
-/// `model::ops::Ops::REQUIRED_KERNELS`'s 29-name façade) registers and
-/// compiles cleanly on the CURRENTLY ACTIVE default backend, built the exact
+/// `model::ops::Ops::REQUIRED_KERNELS`'s 29-name façade) registers and, asked
+/// to compile the whole set (`Gpu::compile_all`), compiles cleanly on the
+/// CURRENTLY ACTIVE default backend, built the exact
 /// way a real model does (`Gpu::new`, ambient hardware detection - no
 /// override).
 #[brain_testutil::test]
@@ -178,6 +179,18 @@ fn whole_kernel_catalog_registers_on_the_active_default_backend() {
         gpu.kind(),
         missing
     );
+    // Registering compiles nothing (each kernel compiles on its first dispatch), so the compile is asked for - of
+    // every kernel this device can run at all: one declaring a wider workgroup than the device allows is gated on its
+    // queried caps by the model that uses it, never dispatched here.
+    let max = caps.max_workgroup_size;
+    let (runnable, gated): (Vec<_>, Vec<_>) = kernels::ALL.iter().copied().partition(|(_, src)| backend_api::workgroup_size_of(src) <= max);
+    if !gated.is_empty() {
+        eprintln!("kernel_catalog_validation: {} kernel(s) declare a workgroup wider than this device's {max}: {:?}", gated.len(), gated.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+    }
+    let runnable: &'static [(&'static str, &'static str)] = Box::leak(runnable.into_boxed_slice());
+    if let Err(e) = gpu_core::testgpu::dev(runnable).compile_all() {
+        panic!("kernels failed to compile on the active default backend ({:?}): {e}", gpu.kind());
+    }
 }
 
 /// The matmul family (`matmul`, `matmul_gemv`, `matmul_reg2`, `matmul_reg3`,

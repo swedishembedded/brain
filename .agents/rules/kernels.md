@@ -87,13 +87,17 @@ Read the header comment (it states the layout and the invariants), match the
 existing caller. Assume nothing about units.
 
 Registering a kernel compiles nothing: every backend (CPU JIT, wgpu, Vulkan,
-CUDA) compiles a kernel the first time it is dispatched, once,
-whichever thread gets there first (`compiled_kernel_count()` on each backend is
-the observable, and its tests the gate). So a model appends a shared catalogue
-(`model::ops::kernel_list()`) whole and pays only for what it dispatches, and a
-first dispatch carries its kernel's compile: about 2 ms a kernel on the CPU JIT,
-5-8 ms on lavapipe. A timing loop warms up before it measures; a decode loop pays
-it on its first token only.
+CUDA) compiles a kernel the first time it is dispatched, once, whichever thread
+gets there first (`compiled_kernel_count()` counts compiles on each backend, and
+its tests are the gate; Vulkan still translates every shader at registration, so
+an untranslatable one fails construction and `Gpu::new` falls back to wgpu). So
+a model appends a shared catalogue (`model::ops::kernel_list()`) whole and pays
+only for what it dispatches, and a first dispatch carries its kernel's compile:
+about 2 ms a kernel on the CPU JIT, 5-8 ms on lavapipe, behind the process-wide
+device lifecycle lock that another device's creation or bounded teardown drain
+can hold (`--gpu-wait-s`). A model whose serving path must never compile, and
+every gate that kernels compile, calls `Gpu::compile_all()` up front; a timing
+loop warms up before it measures.
 
 ## C. Writing a kernel: the four traps that actually happened
 

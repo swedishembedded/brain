@@ -70,3 +70,12 @@ fn a_kernel_the_translator_rejects_fails_construction_by_name() {
     };
     assert!(e.contains("broken"), "the error does not name the kernel: {e}");
 }
+
+#[test]
+fn compiling_the_whole_set_creates_every_pipeline_once() {
+    let Some(be) = backend(&[("axpy", kernels::AXPY), ("add2", kernels::ADD2)]) else { return };
+    backend_api::Backend::compile_all(&be).expect("both kernels compile");
+    assert_eq!(be.compiled_kernel_count(), 2);
+    assert!(add2(&be, 100).iter().all(|&v| v == 3.5));
+    assert_eq!(be.compiled_kernel_count(), 2, "a dispatch after compile_all recompiled");
+}

@@ -1530,6 +1530,24 @@ fn query_caps(ctx: &exec::Context) -> Result<DeviceCaps, String> {
 }
 
 impl backend_api::Backend for CudaBackend {
+    /// Compile every WGSL catalogue kernel; a kernel this backend cannot translate or NVRTC rejects (which a dispatch
+    /// would panic on) is collected by name.
+    fn compile_all(&self) -> Result<(), String> {
+        let failed: Vec<String> = (0..self.native_base())
+            .filter_map(|kind| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.compiled_for(kind);
+                }))
+                .err()
+                .map(|p| p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| format!("kernel {kind}")))
+            })
+            .collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
     fn storage(&self, n: u64) -> DeviceBuffer {
         let mem = self.alloc(n * 4, "storage");
         // Zeroed, because every other backend hands back zeroed storage and
