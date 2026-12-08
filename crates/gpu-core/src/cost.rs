@@ -590,6 +590,13 @@ pub fn kernel_cost(name: &str, params: Option<&[u32]>, threads: u32) -> Option<C
             let (m, k, count) = (p(0)?, p(1)?, p(2)?);
             f(2 * m * k * count, count * k + count * k / 32 + 4 * (m * k + m * count))
         }
+        // Weight-only int8 GEMV: params [m, k, n] with `k` the LOGICAL K (not `kg`). Each code is widened to f32 and
+        // multiplied against the f32 activation, so the K MACs per output are fp32 flops (the shifts that unpack a
+        // word are bookkeeping, as in the stored-format GEMVs above); one byte per code plus an f32 scale per 32.
+        "matmul_w8_gemv" => {
+            let (m, k, n) = (p(0)?, p(1)?, p(2)?);
+            f(2 * m * k * n, n * k + 4 * n * (k / 32) + 4 * (m * k + m * n))
+        }
         // int8 DP4A GEMMs: params [m, kg = K/4, n]. The MACs are INTEGER ops
         // (K = 4·kg of them per output); the per-group dequant (acc·sw·sx) is fp32.
         // `matmul_i8` is the static-scale sibling of the two below and was the
@@ -2382,6 +2389,15 @@ mod tests {
         assert_eq!(c.flops, 12);
         let g = cost("matmul_i8_gemv", &[2, 8, 3], 3 * 64);
         assert_eq!(g.int_ops, 384);
+    }
+
+    #[test]
+    fn weight_only_int8_gemv_is_fp32_math_over_byte_weights() {
+        // [m=1, k=64 (LOGICAL), n=3]: the codes are widened to f32 and multiplied against the f32 row, so the
+        // 3 x 64 MACs are fp32 flops; the weights stream at a byte a code plus an f32 scale per 32.
+        let c = cost("matmul_w8_gemv", &[1, 64, 3], 1);
+        assert_eq!((c.flops, c.int_ops), (2 * 64 * 3, 0));
+        assert_eq!(c.bytes, 3 * 64 + 4 * 3 * 2 + 4 * (64 + 3));
     }
 
     #[test]
