@@ -100,6 +100,8 @@ sdxlunet	SDXL UNet2DConditionModel, ~2.6B - fits one GPU's fp32 budget comfortab
 splat	3D Gaussian Splatting rasterizer, well under 1B params - single GPU by design.
 supir	SDXL + GLVControl + ZeroSFT photo restoration - not yet audited/migrated onto model::shard; backlog.
 t5encoder	T5-XXL is ~11B - fp32-promoted residency on Pascal likely exceeds one 24GB GPU; not yet migrated onto model::shard; backlog.
+textrec	Compact fully convolutional CTC text-line recognizer (one 1x1 classifier over a few conv stages, input a single line crop) - single GPU by design.
+textspot	A YOLO detector plus compact textrec recognizers kept resident together on one card by construction (Reader::load_ensemble) - single GPU by design.
 timesfm3	default_ref google/timesfm-3.0-pytorch, a forecasting-scale mixing transformer - single GPU by design.
 toyautoencoder	Toy task, trivially small - single GPU by design.
 toymoe	Toy task, trivially small - single GPU by design.
