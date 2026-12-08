@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+#
+# Dependencies declared on purpose without being named in their crate's sources
+# (crate<TAB>dependency<TAB>reason). Shrink-only: delete the line in the commit that
+# removes the dependency or starts naming it; a stale line fails the gate.
+brain-web	wasm-bindgen-futures	the expansion of the async #[wasm_bindgen] exports in web.rs calls wasm_bindgen_futures::future_to_promise; wasm32 only
+brain-web	wgpu	selects the webgpu and wgsl wgpu features for the wasm32 build; no source names it

@@ -424,7 +424,7 @@ test/slow:
 # "green because skipped" risk.
 ## test/full - release gate: test + test/doc + test/slow + test/e2e + test/conformance + test/rl + test/gradcheck + test/package + every check/* gate
 ##   + test/parity + test/parity/strict (needs make testdata/fetch) + test/perf
-test/full: test test/doc test/slow test/e2e test/conformance test/rl test/gradcheck test/package check/scripts check/env-reads check/env-writes check/test-skips check/seed-literals check/serve-conformance test/gates check/spdx check/copyright check/paths check/scope check/metrics-fields check/saved-policy check/ops-kernel-lists check/packed-dispatch check/agents-md check/files check/samples check/sdk-features check/make-targets check/generated check/book test/parity test/parity/strict test/perf
+test/full: test test/doc test/slow test/e2e test/conformance test/rl test/gradcheck test/package check/scripts check/env-reads check/env-writes check/test-skips check/seed-literals check/serve-conformance check/unused-deps test/gates check/spdx check/copyright check/paths check/scope check/metrics-fields check/saved-policy check/ops-kernel-lists check/packed-dispatch check/agents-md check/files check/samples check/sdk-features check/make-targets check/generated check/book test/parity test/parity/strict test/perf
 
 # Rank every test binary by wall time; --budget fails if any exceeds it. This is
 # what keeps the fast lane fast.
@@ -816,6 +816,14 @@ check/serve-conformance:
 check/seed-literals:
 	bash scripts/gates/check-seed-literals.sh
 
+# A `[dependencies]` entry its crate never names is a compile edge for nothing.
+# Textual scan over `cargo metadata --no-deps`, no compilation; justified
+# exceptions are listed with a reason in scripts/gates/unused-deps.allow. See
+# scripts/gates/check-unused-deps.py.
+## check/unused-deps - no declared-but-unused crate dependency in any workspace member; allowlist entries must still exist
+check/unused-deps:
+	python3 scripts/gates/check-unused-deps.py
+
 # Test code may fix a seed only where determinism is necessary, with a
 # `// seed: <reason>` on the line or the line above. Not part of `check` yet:
 # it lists the test literals that still lack their reason.
@@ -824,8 +832,8 @@ check/seed-literals/tests:
 	bash scripts/gates/check-seed-literals.sh --tests
 
 # Spec for the gate above, run against throwaway trees (needs only bats).
-## test/gates - default: every gate self-test (env-reads, env-writes, test-skips, seed-literals, group-kernels, crate-layers, whole-tensor-loads, format-logic, adapter-naming, placement-accounting, training-capabilities, model-flags, tier-gemm, suite-report, cancellable-actions, book-epub, no-perf-numbers)
-test/gates: test/gates/env-reads test/gates/env-writes test/gates/test-skips test/gates/seed-literals test/gates/group-kernels test/gates/crate-layers test/gates/whole-tensor-loads test/gates/format-logic test/gates/packed-dispatch test/gates/adapter-naming test/gates/placement-accounting test/gates/training-capabilities test/gates/model-flags test/gates/tier-gemm test/gates/suite-report test/gates/cancellable-actions test/gates/book-epub test/gates/no-perf-numbers
+## test/gates - default: every gate self-test (env-reads, env-writes, test-skips, seed-literals, group-kernels, crate-layers, whole-tensor-loads, format-logic, adapter-naming, placement-accounting, training-capabilities, model-flags, tier-gemm, suite-report, cancellable-actions, book-epub, no-perf-numbers, unused-deps)
+test/gates: test/gates/env-reads test/gates/env-writes test/gates/test-skips test/gates/seed-literals test/gates/group-kernels test/gates/crate-layers test/gates/whole-tensor-loads test/gates/format-logic test/gates/packed-dispatch test/gates/adapter-naming test/gates/placement-accounting test/gates/training-capabilities test/gates/model-flags test/gates/tier-gemm test/gates/suite-report test/gates/cancellable-actions test/gates/book-epub test/gates/no-perf-numbers test/gates/unused-deps
 
 ## test/gates/book-epub - the book's EPUB numbers figures per chapter, adopts a chapter's own caption, breaks long formulas where a typesetter would, keeps equation numbers, and its verifier fails raw HTML, TeX left in a formula, a missing element and a dangling anchor
 test/gates/book-epub:
@@ -854,6 +862,10 @@ test/gates/env-writes:
 ## test/gates/seed-literals - the seed-literal ratchet fails on a new literal, a stale entry and (in test mode) a bare test seed
 test/gates/seed-literals:
 	bats tests/gates/seed_literals.bats
+
+## test/gates/unused-deps - the unused-dependency gate fails on a dependency its crate never names, matches renamed lib names, skips feature-forwarded and allowlisted ones, and fails on a stale allowlist entry
+test/gates/unused-deps:
+	bats tests/gates/unused_deps.bats
 
 ## test/gates/crate-layers - the layer map gate fails on an unassigned package, an upward dependency, a stale allowlist entry and a drifted crate table
 test/gates/crate-layers:
@@ -1149,7 +1161,7 @@ ci:
 
 # Tier 1, build/static: no model files, no GPU, no build beyond the gate scripts' own.
 ## ci/static - build/static tier: every static gate and every gate self-test
-ci/static: ci/static/scripts check/env-reads check/env-writes check/test-skips check/seed-literals check/serve-conformance check/spdx check/copyright check/paths check/scope check/metrics-fields check/saved-policy check/ops-kernel-lists check/packed-dispatch check/agents-md check/files check/make-targets check/generated/kernels-wgsl-table check/generated/kernels-cuda-table check/generated/samples-manifest check/generated/knowledge-index check/generated/roadmap-index ci/static/gate-specs
+ci/static: ci/static/scripts check/env-reads check/env-writes check/test-skips check/seed-literals check/serve-conformance check/unused-deps check/spdx check/copyright check/paths check/scope check/metrics-fields check/saved-policy check/ops-kernel-lists check/packed-dispatch check/agents-md check/files check/make-targets check/generated/kernels-wgsl-table check/generated/kernels-cuda-table check/generated/samples-manifest check/generated/knowledge-index check/generated/roadmap-index ci/static/gate-specs
 
 # The tier is the gates a hosted runner can run: `check/generated/book` is left out because a runner has no
 # worked-example cache and recomputing every worked example from cold takes more than half an hour; it is run
@@ -2416,7 +2428,7 @@ help:
         test/gpu test/gpu/ripple test/gpu/ripple/suites test/gpu/ripple/cargo test/gpu/ripple/e2e \
         test/e2e/claude-code test/e2e/scheduler test/e2e/quickstart test/e2e/deb \
         test/e2e/results-hygiene test/e2e/s3dit-int8 \
-        check check/workspace check/clippy check/scripts check/env-reads check/test-skips check/seed-literals check/seed-literals/tests check/serve-conformance test/gates test/gates/env-reads test/gates/test-skips test/gates/seed-literals test/gates/group-kernels test/gates/book-epub _train/need-wrapper qwen35 qwen35/train qwen35/train/probe qwen35/train/step check/spdx check/copyright check/paths check/scope check/metrics-fields check/saved-policy check/ops-kernel-lists check/packed-dispatch check/hf-fixtures \
+        check check/workspace check/clippy check/scripts check/env-reads check/test-skips check/seed-literals check/seed-literals/tests check/serve-conformance check/unused-deps test/gates test/gates/env-reads test/gates/unused-deps test/gates/test-skips test/gates/seed-literals test/gates/group-kernels test/gates/book-epub _train/need-wrapper qwen35 qwen35/train qwen35/train/probe qwen35/train/step check/spdx check/copyright check/paths check/scope check/metrics-fields check/saved-policy check/ops-kernel-lists check/packed-dispatch check/hf-fixtures \
         check/files check/samples check/sdk-features check/make-targets \
         ci ci/static ci/static/scripts ci/static/gate-specs ci/cpu ci/cpu/unit ci/cpu/e2e \
         ci/cpu/e2e/api-conformance ci/cpu/e2e/video-api ci/cpu/e2e/shutdown ci/cpu/e2e/ready ci/gpu ci/gpu/parity ci/matrix \
