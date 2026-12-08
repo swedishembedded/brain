@@ -28,12 +28,12 @@ attention unpacking is stubbed (it only feeds that model), and the method is sto
 by an accelerator whose `num_processes` raises: the locals are read from the frame of that exception. Nothing is
 downloaded at run time and nothing here is on the build or test path; regenerate only when the pinned source changes:
 
-    /tmp/marsch-venvs/trl-golden/bin/python -I -B tools/goldens/trl_score_centring_reference.py \\
+    <venv>/bin/python -I -B tools/goldens/trl_score_centring_reference.py \\
         --trl ~/resources/reference/trl/src
 
 Pinned: TRL source tree at commit 6267b72 (its `trainer/async_grpo_trainer.py` SHA-256 is recorded in the fixture and
 checked here), torch 2.14.1+cpu, transformers 5.24.1, accelerate 1.16.0, datasets 5.2.0, numpy 2.5.5, Python 3.14,
-in an isolated, node-local venv (`python3 -m venv /tmp/marsch-venvs/trl-golden`, never on a shared project disk; torch
+in an isolated, node-local venv (`python3 -m venv <venv>` on node-local storage, never on a shared project disk; torch
 from the PyTorch CPU index, the rest from PyPI).
 """
 

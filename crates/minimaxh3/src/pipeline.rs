@@ -79,7 +79,9 @@ pub const MAX_DURATION_S: f32 = 15.0;
 /// `MiniMaxH3ModularPipeline.keyframe_noise_aug` - the `t` a keyframe anchor
 /// is held at (just short of clean, `t=1` in H3's own convention).
 pub const KEYFRAME_NOISE_AUG: f32 = 0.999;
-/// `MiniMaxH3ModularPipeline.text_encoder_layer` - the confirmed depth.
+/// `MiniMaxH3ModularPipeline.text_encoder_layer` - the confirmed depth
+/// (`tools/goldens/minimaxh3_text_encoder_real_dump_reference.py` prints the
+/// stock encoder's statistics at this layer for comparison with brain's).
 pub const TEXT_ENCODER_LAYER: usize = 50;
 
 /// The linear tier a generation holds its DiT resident at: the packed int8

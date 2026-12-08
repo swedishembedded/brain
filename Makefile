@@ -1786,6 +1786,15 @@ perf/gate/wm: build/release
 perf/gate/qwen-serving: build/release
 	scripts/gates/qwen-serving-perf-gate.sh
 
+# LTX-2.5 denoise-step regression gate: the residency executor running
+# `ltxv::caps::generate_on` (tiny random-weight DiT, real kernels) through
+# `brain perf run latency` at a fixed small shape, vs a local baseline
+# (scripts/gates/ltxv-perf-baselines/, gitignored - `--update` to capture it).
+# Needs the LTX-2.5 VAE in the model store; SKIPS (not fails) without it.
+## perf/gate/ltxv - LTX-2.5 denoise-step regression gate (vs a local baseline; skips without the VAE)
+perf/gate/ltxv: build/release
+	scripts/gates/ltxv-perf-gate.sh
+
 # ---- qwen35 training-step instrument (device time by component) ------------
 # The probe (random weights, real 27B shape) or the finetune CLI, run under an
 # exclusive-GPU wrapper that refuses to start when another compute context is on
@@ -2447,7 +2456,7 @@ help:
         bench/compare bench/char \
         perf perf/scenario $(PERF_SCENARIO_TARGETS) perf/compare perf/smoke \
         perf/model perf/model/lfm perf/model/flux2 perf/model/wan \
-        perf/gate perf/gate/forecast perf/gate/wm perf/gate/qwen-serving \
+        perf/gate perf/gate/forecast perf/gate/wm perf/gate/qwen-serving perf/gate/ltxv \
         samples $(SAMPLE_CATEGORY_TARGETS) $(SAMPLE_NAME_TARGETS) \
         $(SAMPLE_BUILD_TARGETS) $(SAMPLE_RUN_TARGETS) \
         crates $(EXAMPLE_CRATE_TARGETS) $(EXAMPLE_GROUP_TARGETS) $(EXAMPLE_NAME_TARGETS) \
