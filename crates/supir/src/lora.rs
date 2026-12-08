@@ -62,9 +62,9 @@
 
 use std::collections::HashMap;
 
-use model::adapter::{AdapterExecution, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
+use model::adapter::host::{gaussian_init, HostAdapter};
+use model::adapter::{AdapterExecution, KeyStyle, LinearSite, TargetHp, TargetSpec};
 pub use model::lora::LoraCfg;
-use model::lora::{LoraGrads, LoraPair};
 use sdxlunet::import::Tensors;
 
 use crate::config::SupirConfig;
@@ -90,8 +90,13 @@ pub fn linear_sites(cfg: &SupirConfig) -> Vec<LinearSite> {
 
 /// A LoRA adapter over the trunk's attention/MLP projections.
 pub struct SupirLora {
-    set: AdapterSet<LoraPair>,
-    hp: TargetHp,
+    host: HostAdapter,
+}
+
+/// A targeted linear's `dL/dW_eff`, by its base tensor name. A name the map does not carry is a hard error, not a
+/// silent skip.
+fn named_grad<'g>(grads: &'g HashMap<String, Vec<f32>>, site: &LinearSite) -> &'g Vec<f32> {
+    grads.get(&site.name).unwrap_or_else(|| panic!("supir lora: step: missing gradient for {:?} - every targeted tensor's gradient is required", site.name))
 }
 
 impl SupirLora {
@@ -100,24 +105,20 @@ impl SupirLora {
     pub fn new(cfg: &SupirConfig, lc: LoraCfg) -> SupirLora {
         let sites = linear_sites(cfg);
         assert!(!sites.is_empty(), "supir lora: no targeted linears found in the trunk manifest");
-        let hp = TargetHp::from(lc);
-        let mut rng: u64 = lc.seed ^ 0x5350_4952_4c6f_5241;
-        let mut init = move || (model::lora::randn(&mut rng) * 0.02) as f32;
-        let set = AdapterSet::build(sites, hp, KeyStyle::Brain, &mut init);
-        SupirLora { set, hp }
+        SupirLora { host: HostAdapter::new(sites, TargetHp::from(lc), KeyStyle::Brain, &mut gaussian_init(lc.seed ^ 0x5350_4952_4c6f_5241)) }
     }
 
     /// Every base tensor name this adapter targets.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.set.iter().map(|(site, _)| site.name.as_str())
+        self.host.set().iter().map(|(site, _)| site.name.as_str())
     }
 
     pub fn rank(&self) -> usize {
-        self.hp.rank
+        self.host.rank()
     }
 
     pub fn alpha(&self) -> f32 {
-        self.hp.alpha
+        self.host.alpha()
     }
 
     /// `base_w + scale·B·A` for the ONE named tensor - the per-tensor
@@ -126,7 +127,7 @@ impl SupirLora {
     /// one already-read-back host `Vec<f32>`) reduce to.
     pub fn apply_one(&self, name: &str, base_w: &[f32]) -> Vec<f32> {
         let mut w = base_w.to_vec();
-        let (_, k) = self.set.iter().find(|(site, _)| site.name == name).unwrap_or_else(|| panic!("supir lora: {name} is not targeted"));
+        let (_, k) = self.host.set().iter().find(|(site, _)| site.name == name).unwrap_or_else(|| panic!("supir lora: {name} is not targeted"));
         k.delta_into(1.0, &mut w);
         w
     }
@@ -137,7 +138,7 @@ impl SupirLora {
     /// [`model::adapter::LinearSite::name`], so [`model::adapter::AdapterSet::fold_into`]
     /// - the same validate-then-write whole-tensor fold every other
     ///   architecture's `AdapterSet` uses - covers this without any
-    ///   SUPIR-specific placement table. `self.set`'s entries are a `Vec` in
+    ///   SUPIR-specific placement table. The adapter's entries are a `Vec` in
     ///   the fixed canonical order [`linear_sites`] built, so a run is
     ///   reproducible without an extra sort.
     ///
@@ -152,7 +153,7 @@ impl SupirLora {
         // a separate base-model inference route that never reads this map - if
         // that ever changes, the new caller has to name `Quantized` here and
         // will be refused a fold, which is the point.
-        self.set.fold_into(base, model::adapter::BaseStorage::Dense, 1.0).unwrap_or_else(|e| panic!("supir lora: {e}"));
+        self.host.fold_into(base, model::adapter::BaseStorage::Dense, 1.0).unwrap_or_else(|e| panic!("supir lora: {e}"));
     }
 
     /// A cloned copy of `base` with every targeted delta added - see the
@@ -168,22 +169,12 @@ impl SupirLora {
     /// targeted pair's `(dA, dB)` and Adam-update it. A name `grads` does
     /// not carry is now a hard error, not a silent skip.
     pub fn step(&mut self, grads: &HashMap<String, Vec<f32>>, lr: f32) {
-        let projected: Vec<LoraGrads> = self
-            .set
-            .iter()
-            .map(|(site, k)| {
-                let dw = grads.get(&site.name).unwrap_or_else(|| {
-                    panic!("supir lora: step: missing gradient for {:?} - every targeted tensor's gradient is required", site.name)
-                });
-                k.project(dw)
-            })
-            .collect();
-        self.set.step_projected(&projected, lr);
+        self.host.step(grads, named_grad, lr);
     }
 
     /// Serialise to `(name, shape, data)` tensors - `<stem>.lora_{a,b}`.
     pub fn to_tensors(&self) -> Vec<(String, Vec<usize>, Vec<f32>)> {
-        self.set.to_tensors()
+        self.host.to_tensors()
     }
 
     /// Reload an adapter (weights only; Adam state reset) from
@@ -192,9 +183,7 @@ impl SupirLora {
     pub fn from_tensors(cfg: &SupirConfig, lc: LoraCfg, tensors: &HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<SupirLora, String> {
         let sites = linear_sites(cfg);
         assert!(!sites.is_empty(), "supir lora: no targeted linears found in the trunk manifest");
-        let hp = TargetHp::from(lc);
-        let set = AdapterSet::from_tensors(sites, hp, KeyStyle::Brain, tensors)?;
-        Ok(SupirLora { set, hp })
+        Ok(SupirLora { host: HostAdapter::from_tensors(sites, TargetHp::from(lc), KeyStyle::Brain, tensors)? })
     }
 }
 

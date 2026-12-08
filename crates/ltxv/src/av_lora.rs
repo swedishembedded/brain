@@ -47,9 +47,20 @@
 
 use crate::av_grad::{AvBlockGrads, AvBlockW};
 use crate::av_modelgrad::{AvCfg, AvModelGrads, AvModelWeights};
-use model::adapter::{AdapterExecution, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
+use model::adapter::host::{gaussian_init, HostAdapter};
+use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
 pub use model::lora::LoraCfg;
-use model::lora::{LoraGrads, LoraPair};
+
+/// The family tag a saved audio-video adapter carries.
+const FAMILY: &str = "ltxv-av-lora";
+
+fn block_field_mut<'a>(w: &'a mut AvModelWeights<f32>, site: &LinearSite) -> &'a mut Vec<f32> {
+    field_mut(&mut w.blocks[site.layer.expect("ltxv av_lora: every site has a layer index")], site.leaf)
+}
+
+fn block_field<'a>(g: &'a AvModelGrads<f32>, site: &LinearSite) -> &'a Vec<f32> {
+    field(&g.blocks[site.layer.expect("ltxv av_lora: every site has a layer index")], site.leaf)
+}
 
 /// The checkpoint leaf each pair adapts, in a fixed order - one table so the
 /// walk, the serializer and the fold cannot disagree about which tensor is
@@ -200,32 +211,24 @@ const KEY_STYLE: KeyStyle = KeyStyle::Peft { prefix: "diffusion_model." };
 
 /// A LoRA adapter over every block of the AV DiT.
 pub struct LoraAdapter {
-    set: AdapterSet<LoraPair>,
-    hp: TargetHp,
+    host: HostAdapter,
 }
 
 impl LoraAdapter {
     /// Fresh adapter sized for `cfg`. `B = 0`, so it is an **exact no-op at
     /// init** - `apply` returns weights bit-identical to the base, the same
-    /// bar `crates/ltxv/tests/it/av_lora_train.rs` asserts.
+    /// bar `crates/ltxv/tests/it/av_lora_train.rs` asserts. The init is the
+    /// video-only adapter's (`crate::lora`), so a seed means the same thing.
     pub fn new(cfg: &AvCfg, lc: LoraCfg) -> LoraAdapter {
-        let sites = linear_sites(cfg);
-        let hp = TargetHp::from(lc);
-        let mut rng = lc.seed ^ 0x1234_5678_9abc_def0;
-        // Gaussian σ 0.02, the same init distribution `crate::lora`/
-        // `wan::lora`/`s3dit::lora` use, so a seed means the same thing
-        // across models.
-        let mut init = move || (model::lora::randn(&mut rng) * 0.02) as f32;
-        let set = AdapterSet::build(sites, hp, KEY_STYLE, &mut init);
-        LoraAdapter { set, hp }
+        LoraAdapter { host: HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KEY_STYLE, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0)) }
     }
 
     pub fn rank(&self) -> usize {
-        self.hp.rank
+        self.host.rank()
     }
 
     pub fn alpha(&self) -> f32 {
-        self.hp.alpha
+        self.host.alpha()
     }
 
     /// Effective weights `W_eff = W + scale·B·A` (base cloned; every other
@@ -233,10 +236,7 @@ impl LoraAdapter {
     /// frozen).
     pub fn apply(&self, base: &AvModelWeights<f32>) -> AvModelWeights<f32> {
         let mut w = base.clone();
-        for (site, k) in self.set.iter() {
-            let l = site.layer.expect("ltxv av_lora: every site has a layer index");
-            k.delta_into(1.0, field_mut(&mut w.blocks[l], site.leaf));
-        }
+        self.host.apply_into(&mut w, block_field_mut);
         w
     }
 
@@ -244,61 +244,43 @@ impl LoraAdapter {
     /// the adapter grads and Adam-update `A,B`. `grads` must be `dL/dW_eff`
     /// from a forward on this adapter's own [`LoraAdapter::apply`] output.
     pub fn step(&mut self, grads: &AvModelGrads<f32>, lr: f32) {
-        let projected: Vec<LoraGrads> = self
-            .set
-            .iter()
-            .map(|(site, k)| {
-                let l = site.layer.expect("ltxv av_lora: every site has a layer index");
-                k.project(field(&grads.blocks[l], site.leaf))
-            })
-            .collect();
-        self.set.step_projected(&projected, lr);
+        self.host.step(grads, block_field, lr);
     }
 
     /// Serialise to `(name, shape, data)` in the ComfyUI key layout -
     /// `diffusion_model.transformer_blocks.{l}.{leaf}.lora_A/B.weight` -
     /// same convention `crate::lora`'s own doc explains.
     pub fn to_tensors(&self) -> Vec<(String, Vec<usize>, Vec<f32>)> {
-        self.set.to_tensors()
+        self.host.to_tensors()
     }
 
     /// Reload an adapter (weights only; Adam state resets by design).
     pub fn from_tensors(cfg: &AvCfg, lc: LoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
-        let sites = linear_sites(cfg);
-        let hp = TargetHp::from(lc);
-        let set = AdapterSet::from_tensors(sites, hp, KEY_STYLE, tensors)?;
-        Ok(LoraAdapter { set, hp })
+        Ok(LoraAdapter { host: HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KEY_STYLE, tensors)? })
     }
 
     /// Fold this adapter into an **inference** tensor map (`crate::dit::
     /// av_dit_tensor_manifest`'s own bare naming), so the unchanged
-    /// generation path produces adapter-conditioned output.
-    ///
-    /// Every target is a whole `[out, in]` tensor at offset 0 keyed by its
-    /// site name - [`model::adapter::AdapterSet::fold_into`] already covers
-    /// this generically, the same shared fold the video-only adapter next
-    /// door uses, differing only in [`LEAVES`].
+    /// generation path produces adapter-conditioned output. Every target is a
+    /// whole `[out, in]` tensor at offset 0 keyed by its site name; the map is
+    /// read as fp32 tensors (`BaseStorage::Dense`), and the quantized route
+    /// may not be pointed at a folded one.
     pub fn fold_into_tensors(&self, ts: &mut vae::blocks::Tensors) -> Result<(), String> {
-        // Dense, for the same reason spelled out on `crate::lora`'s twin: this
-        // map is read as fp32 tensors, and the quantized route may not be
-        // pointed at a folded one.
-        self.set.fold_into(ts, model::adapter::BaseStorage::Dense, 1.0)
+        self.host.fold_into(ts, model::adapter::BaseStorage::Dense, 1.0)
     }
 }
 
-/// Save an adapter to brain's checkpoint container, header
-/// `{"model":"ltxv-av-lora","rank":R,"alpha":A}` ([`model::adapter::pair_file`]
-/// owns the format).
+/// Save an adapter to brain's checkpoint container, config
+/// `{"model":"ltxv-av-lora","rank":R,"alpha":A}` ([`HostAdapter::save`]).
 pub fn save_adapter(path: &str, ad: &LoraAdapter) -> Result<(), String> {
-    let config = serde_json::json!({"model": "ltxv-av-lora", "rank": ad.rank(), "alpha": ad.alpha()});
-    model::adapter::pair_file::write(path, config, &ad.to_tensors()).map_err(|e| format!("ltxv av lora: {e}"))
+    ad.host.save(path, FAMILY, serde_json::json!({})).map_err(|e| format!("ltxv av lora: {e}"))
 }
 
 /// Load an adapter written by [`save_adapter`], shapes included so an A/B
 /// swap is refused rather than folded.
 pub fn load_adapter(path: &str, cfg: &AvCfg) -> Result<LoraAdapter, String> {
-    let f = model::adapter::pair_file::read(path, "ltxv-av-lora").map_err(|e| format!("ltxv av lora: {e}"))?;
-    LoraAdapter::from_tensors(cfg, LoraCfg::loaded(f.rank, f.alpha), &f.map())
+    let (host, _) = HostAdapter::load(path, FAMILY, linear_sites(cfg), KEY_STYLE).map_err(|e| format!("ltxv av lora: {e}"))?;
+    Ok(LoraAdapter { host })
 }
 
 #[cfg(test)]

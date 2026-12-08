@@ -49,9 +49,21 @@
 
 use crate::grad::{BlockGrads, BlockW};
 use crate::modelgrad::{Cfg, ModelGrads, ModelWeights};
-use model::adapter::{AdapterExecution, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
+use model::adapter::host::{gaussian_init, HostAdapter};
+use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
 pub use model::lora::{LoraCfg, Pair};
 use model::lora::LoraPair;
+
+/// The family tag a saved wan adapter carries.
+const FAMILY: &str = "wan-lora";
+
+fn block_field_mut<'a>(w: &'a mut ModelWeights<f32>, site: &LinearSite) -> &'a mut Vec<f32> {
+    field_mut(&mut w.blocks[site.layer.expect("wan lora: every site has a layer index")], site.leaf)
+}
+
+fn block_field<'a>(g: &'a ModelGrads<f32>, site: &LinearSite) -> &'a Vec<f32> {
+    field(&g.blocks[site.layer.expect("wan lora: every site has a layer index")], site.leaf)
+}
 
 /// The checkpoint leaf each pair adapts, in a fixed order. One table so the
 /// walk, the serializer and the fold cannot disagree about which tensor is
@@ -122,37 +134,32 @@ pub struct LoraGrads {
 
 /// A LoRA adapter over every block of the DiT.
 pub struct LoraAdapter {
-    set: AdapterSet<LoraPair>,
-    hp: TargetHp,
+    host: HostAdapter,
     n_blocks: usize,
 }
 
 impl LoraAdapter {
     /// Fresh adapter sized for `cfg`. `B = 0`, so it is an **exact no-op at
     /// init** - `apply` returns weights bit-identical to the base, which
-    /// `tests/lora_train.rs` asserts rather than assumes.
+    /// `tests/lora_train.rs` asserts rather than assumes. The Gaussian σ 0.02
+    /// draw over `seed ^ 0x1234_5678_9abc_def0` is ltxv's and s3dit's too, so a
+    /// seed means the same thing across models.
     pub fn new(cfg: &Cfg, lc: LoraCfg) -> LoraAdapter {
-        let sites = linear_sites(cfg);
-        let hp = TargetHp::from(lc);
-        let mut rng = lc.seed ^ 0x1234_5678_9abc_def0;
-        // Gaussian σ 0.02, the same init distribution the other two adapters
-        // use, so a seed means the same thing across models.
-        let mut init = move || (model::lora::randn(&mut rng) * 0.02) as f32;
-        let set = AdapterSet::build(sites, hp, KeyStyle::Brain, &mut init);
-        LoraAdapter { set, hp, n_blocks: cfg.n_layers }
+        let host = HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0));
+        LoraAdapter { host, n_blocks: cfg.n_layers }
     }
 
     pub fn rank(&self) -> usize {
-        self.hp.rank
+        self.host.rank()
     }
 
     pub fn alpha(&self) -> f32 {
-        self.hp.alpha
+        self.host.alpha()
     }
 
     /// The delta scale `α/r`.
     pub fn scale(&self) -> f32 {
-        self.hp.scale()
+        self.host.scale()
     }
 
     pub fn n_blocks(&self) -> usize {
@@ -162,7 +169,8 @@ impl LoraAdapter {
     /// Block `l`'s ten `(A, B)` pairs in [`LEAVES`] order - the operands a
     /// device-side fold and projection upload.
     pub fn block_ab(&self, l: usize) -> Vec<(&[f32], &[f32])> {
-        self.set
+        self.host
+            .set()
             .iter()
             .filter(|(site, _)| site.layer == Some(l))
             .map(|(_, k)| {
@@ -176,10 +184,7 @@ impl LoraAdapter {
     /// tensor - biases, norms, the conditioning path - passes through frozen).
     pub fn apply(&self, base: &ModelWeights<f32>) -> ModelWeights<f32> {
         let mut w = base.clone();
-        for (site, k) in self.set.iter() {
-            let l = site.layer.expect("wan lora: every site has a layer index");
-            k.delta_into(1.0, field_mut(&mut w.blocks[l], site.leaf));
-        }
+        self.host.apply_into(&mut w, block_field_mut);
         w
     }
 
@@ -187,15 +192,7 @@ impl LoraAdapter {
     /// adapter grads and Adam-update `A,B`. `grads` must be `dL/dW_eff` from a
     /// forward on this adapter's own [`LoraAdapter::apply`] output.
     pub fn step(&mut self, grads: &ModelGrads<f32>, lr: f32) {
-        let projected: Vec<model::lora::LoraGrads> = self
-            .set
-            .iter()
-            .map(|(site, k)| {
-                let l = site.layer.expect("wan lora: every site has a layer index");
-                k.project(field(&grads.blocks[l], site.leaf))
-            })
-            .collect();
-        self.set.step_projected(&projected, lr);
+        self.host.step(grads, block_field, lr);
     }
 
     /// The projection half of [`LoraAdapter::step`] on its own: `dL/dW_eff` for
@@ -203,10 +200,8 @@ impl LoraAdapter {
     /// is checked against.
     pub fn project(&self, grads: &ModelGrads<f32>) -> LoraGrads {
         let mut blocks: Vec<crate::devgrad::AdapterGrads> = (0..self.n_blocks).map(|_| Vec::with_capacity(LEAVES.len())).collect();
-        for (site, k) in self.set.iter() {
-            let l = site.layer.expect("wan lora: every site has a layer index");
-            let g = k.project(field(&grads.blocks[l], site.leaf));
-            blocks[l].push((g.da, g.db));
+        for ((site, _), g) in self.host.set().iter().zip(self.host.project(grads, block_field)) {
+            blocks[site.layer.expect("wan lora: every site has a layer index")].push((g.da, g.db));
         }
         LoraGrads { blocks }
     }
@@ -225,30 +220,26 @@ impl LoraAdapter {
             })
             .map(|(da, db)| model::lora::LoraGrads { da: da.clone(), db: db.clone() })
             .collect();
-        self.set.step_projected(&flat, lr);
+        self.host.set_mut().step_projected(&flat, lr);
     }
 
     /// Serialise to `(name, shape, data)` - `blocks.{l}.{leaf}.lora_{a,b}`,
     /// where `{leaf}` is the checkpoint's own tensor path.
     pub fn to_tensors(&self) -> Vec<(String, Vec<usize>, Vec<f32>)> {
-        self.set.to_tensors()
+        self.host.to_tensors()
     }
 
-    /// Reload an adapter (weights only; Adam state resets by design).
-    ///
-    /// Validates the FULL shape of every `lora_a`/`lora_b` tensor, not just its
-    /// element count: `A [r,in]` and `B [out,r]` can have equal length for
-    /// square-ish targets, so a length-only check would silently accept an
-    /// A/B swap.
+    /// Reload an adapter (weights only; Adam state resets by design). The FULL
+    /// shape of every factor is checked, not just its element count: `A [r,in]`
+    /// and `B [out,r]` can have equal length for square-ish targets, so a
+    /// length-only check would silently accept an A/B swap.
     pub fn from_tensors(
         cfg: &Cfg,
         lc: LoraCfg,
         tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>,
     ) -> Result<LoraAdapter, String> {
-        let sites = linear_sites(cfg);
-        let hp = TargetHp::from(lc);
-        let set = AdapterSet::from_tensors(sites, hp, KeyStyle::Brain, tensors)?;
-        Ok(LoraAdapter { set, hp, n_blocks: cfg.n_layers })
+        let host = HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, tensors)?;
+        Ok(LoraAdapter { host, n_blocks: cfg.n_layers })
     }
 
     /// **How this adapter must reach a build whose base weights are stored at
@@ -262,45 +253,37 @@ impl LoraAdapter {
     /// it that loses). [`crate::dev::WanDtype::base_storage`] is the mapping,
     /// so no caller re-derives it.
     pub fn delivery(&self, storage: model::adapter::BaseStorage, strength: f32) -> Result<model::adapter::Delivery<'_, LoraPair>, String> {
-        self.set.delivery(storage, strength)
+        self.host.set().delivery(storage, strength)
     }
 
     /// Fold this adapter into an **inference** tensor map (what
     /// [`crate::WanDit`] / [`crate::WanDitDev`] build from), so the unchanged
     /// generation path produces adapter-conditioned video. Errors by name if a
     /// targeted tensor is absent or the wrong size - and errors outright for a
-    /// quantized base, which has no safe fold.
-    ///
-    /// Every targeted linear is an UNFUSED whole tensor here (wan's
-    /// checkpoint stores `q`/`k`/`v` separately), so this is a table of
-    /// whole-tensor placements and nothing else - the validation contract and
-    /// the `B·A` arithmetic are the shared engine's, shared with every other
-    /// architecture's fold.
+    /// quantized base, which has no safe fold. Every targeted linear is an
+    /// unfused whole tensor here (wan's checkpoint stores `q`/`k`/`v`
+    /// separately).
     pub fn fold_into_tensors(&self, ts: &mut crate::model::Tensors, storage: model::adapter::BaseStorage) -> Result<(), String> {
-        self.set.fold_into(ts, storage, 1.0)
+        self.host.fold_into(ts, storage, 1.0)
     }
 }
 
-/// Save an adapter to brain's checkpoint container, header
-/// `{"model":"wan-lora","rank":R,"alpha":A}`.
-///
-/// Returns the write error instead of swallowing it: a failed periodic
-/// checkpoint (disk full, permissions) must be visible to the caller, not
-/// discovered only when the run finishes and the adapter is missing.
+/// Save an adapter to brain's checkpoint container, config
+/// `{"model":"wan-lora","rank":R,"alpha":A}`. A failed write (disk full,
+/// permissions) is returned, not swallowed: a periodic checkpoint that did not
+/// land must be visible to the caller.
 pub fn save_adapter(path: &str, ad: &LoraAdapter) -> Result<(), String> {
-    let config = serde_json::json!({"model": "wan-lora", "rank": ad.rank(), "alpha": ad.alpha()});
-    model::adapter::pair_file::write(path, config, &ad.to_tensors()).map_err(|e| format!("wan lora: {e}"))
+    ad.host.save(path, FAMILY, serde_json::json!({})).map_err(|e| format!("wan lora: {e}"))
 }
 
-/// Load an adapter written by [`save_adapter`], through
-/// [`model::adapter::pair_file::read`]: the shapes the file records reach
-/// [`LoraAdapter::from_tensors`], so an A/B swap is refused rather than
-/// folded, and a file another family saved is refused by name. A missing or
+/// Load an adapter written by [`save_adapter`] ([`HostAdapter::load`]: the
+/// shapes the file records are checked, so an A/B swap is refused rather than
+/// folded, and a file another family saved is refused by name). A missing or
 /// corrupt file is an error naming the path, never a panic: a resident server
 /// loads these from a caller-supplied `--adapter` path.
 pub fn load_adapter(path: &str, cfg: &Cfg) -> Result<LoraAdapter, String> {
-    let f = model::adapter::pair_file::read(path, "wan-lora").map_err(|e| format!("wan lora: {e}"))?;
-    LoraAdapter::from_tensors(cfg, LoraCfg::loaded(f.rank, f.alpha), &f.map())
+    let (host, _) = HostAdapter::load(path, FAMILY, linear_sites(cfg), KeyStyle::Brain).map_err(|e| format!("wan lora: {e}"))?;
+    Ok(LoraAdapter { host, n_blocks: cfg.n_layers })
 }
 
 #[cfg(test)]

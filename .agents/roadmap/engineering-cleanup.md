@@ -49,6 +49,14 @@ second reader, `AdapterFile`): `AdapterFile` is the one reader of every kind,
 `fold_into`/`fold_adapter_into` the kind-general fold (a LoRA's stacked expert
 pairs and full tensors included; DoRA, IA3 and LoKr fold through the same
 call).
+The host-side adapters of the diffusion and video models (flux2, ltxv video
+and audio-video, s3dit, supir, wan) are one `model::adapter::host::HostAdapter`
+each: it owns the seeded draw (`gaussian_init`; flux2 keeps its uniform one),
+`W_eff = W + scale B A` over the model's weight struct, the projection and
+Adam step, the fold, and the pair-file save/load (family tag, training flags,
+step counter); a model keeps only its site list and field accessors.
+`tests/it` of each pins the draw, two training steps, the folded weights and
+the saved file's bytes, bit for bit before and after.
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
@@ -98,10 +106,7 @@ each component from the store.
   both crates. Safety net: the mixer and family pins and both crates' parity
   suites.
 - **EC-8 The rest of the adapter duplication.** In order of evidence:
-  the five host `LoraAdapter` wrappers (flux2, ltxv, s3dit, supir, wan) each repeat the seeded init,
-  `rank`/`alpha`/`to_tensors`/`from_tensors` and the pair-file save/load
-  around a model-specific site table and field walk, which one generic host
-  adapter over a `sites + field` table would hold; the four device `lora.rs`
+  the four device `lora.rs`
   shims (qwen3, qwen35, qwen35moe, deepseek2) differ only in the family tag;
   `lora::LoraCfg` and `adapter::device::LoraCfg` share a name for two
   configurations. Safety net: `adapter_pins.rs` and each family's adapter

@@ -18,6 +18,7 @@ pub mod delta;
 pub mod device;
 pub mod exec;
 pub mod fold;
+pub mod host;
 pub mod file;
 pub mod kind;
 pub mod merged;

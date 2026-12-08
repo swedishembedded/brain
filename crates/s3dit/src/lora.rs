@@ -30,13 +30,22 @@
 
 use crate::grad::{GradsF32, WeightsF32};
 use crate::modelgrad::{Cfg, ModelGradsF32, ModelWeightsF32};
-use model::adapter::{AdapterExecution, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
-// The generic pair machinery (A/B init, ΔW apply, dW→(dA,dB) projection, Adam
-// moments) is model-agnostic and lives ONCE in `model::lora` — this module
-// keeps only the Z-Image-specific block walk and serialization naming.
-// `LoraCfg` is re-exported for existing callers.
+use model::adapter::host::{gaussian_init, HostAdapter};
+use model::adapter::{KeyStyle, LinearSite, TargetHp, TargetSpec};
+// The adapter mechanics (init, ΔW apply, dW→(dA,dB) projection, Adam) live
+// once in `model::adapter::host`; this module keeps only the Z-Image sites,
+// their fields and the comfy inference layout. `LoraCfg` is re-exported for
+// existing callers.
 pub use model::lora::LoraCfg;
-use model::lora::{fold_placements, LoraGrads, LoraPair, Placement, RuntimeDelta};
+use model::lora::{fold_placements, Placement, RuntimeDelta};
+
+fn main_field_mut<'a>(w: &'a mut ModelWeightsF32, site: &LinearSite) -> &'a mut Vec<f32> {
+    field_mut(&mut w.main[site.layer.expect("s3dit lora: every site has a layer index")], site.leaf)
+}
+
+fn main_field<'a>(g: &'a ModelGradsF32, site: &LinearSite) -> &'a Vec<f32> {
+    field(&g.main[site.layer.expect("s3dit lora: every site has a layer index")], site.leaf)
+}
 
 /// The seven leaves targeted per block, `(leaf, out, inn)` given `dim`/`hidden`.
 fn leaf_shapes(dim: usize, hidden: usize) -> [(&'static str, usize, usize); 7] {
@@ -101,32 +110,23 @@ fn field<'a>(g: &'a GradsF32, leaf: &str) -> &'a Vec<f32> {
 
 /// A LoRA adapter over all `main` blocks of the DiT.
 pub struct LoraAdapter {
-    set: AdapterSet<LoraPair>,
-    hp: TargetHp,
+    host: HostAdapter,
 }
 
 impl LoraAdapter {
     /// Fresh adapter (B=0 → initial no-op) sized for `cfg`, over `cfg.n_layers`
-    /// main blocks. Targets attention (`wq/wk/wv/wo`) and MLP (`w1/w2/w3`).
+    /// main blocks. Targets attention (`wq/wk/wv/wo`) and MLP (`w1/w2/w3`);
+    /// the Gaussian σ 0.02 draw over `seed ^ 0x1234_5678_9abc_def0` is wan's
+    /// and ltxv's too.
     pub fn new(cfg: &Cfg, lc: LoraCfg) -> LoraAdapter {
-        let sites = linear_sites(cfg);
-        let hp = TargetHp::from(lc);
-        let mut rng = lc.seed ^ 0x1234_5678_9abc_def0;
-        // Same init distribution as before the model::lora hoist (gaussian,
-        // σ 0.02) so existing seeds reproduce bit-identical adapters.
-        let mut init = move || (model::lora::randn(&mut rng) * 0.02) as f32;
-        let set = AdapterSet::build(sites, hp, KeyStyle::Brain, &mut init);
-        LoraAdapter { set, hp }
+        LoraAdapter { host: HostAdapter::new(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, &mut gaussian_init(lc.seed ^ 0x1234_5678_9abc_def0)) }
     }
 
     /// Build the effective weights `W_eff = W + scale·B·A` (base cloned, adapters
     /// added onto each targeted `main` linear).
     pub fn apply(&self, base: &ModelWeightsF32) -> ModelWeightsF32 {
         let mut w = base.clone();
-        for (site, k) in self.set.iter() {
-            let l = site.layer.expect("s3dit lora: every site has a layer index");
-            k.delta_into(1.0, field_mut(&mut w.main[l], site.leaf));
-        }
+        self.host.apply_into(&mut w, main_field_mut);
         w
     }
 
@@ -134,28 +134,20 @@ impl LoraAdapter {
     /// grads and Adam-update `A,B`. `grads` is `dL/dW_eff` from the frozen-base
     /// forward on the current `apply()`ed weights.
     pub fn step(&mut self, grads: &ModelGradsF32, lr: f32) {
-        let projected: Vec<LoraGrads> = self
-            .set
-            .iter()
-            .map(|(site, k)| {
-                let l = site.layer.expect("s3dit lora: every site has a layer index");
-                k.project(field(&grads.main[l], site.leaf))
-            })
-            .collect();
-        self.set.step_projected(&projected, lr);
+        self.host.step(grads, main_field, lr);
     }
 
     /// Serialise to `(name, shape, data)` tensors — `blocks.{l}.{lin}.lora_{a,b}`.
     pub fn to_tensors(&self) -> Vec<(String, Vec<usize>, Vec<f32>)> {
-        self.set.to_tensors()
+        self.host.to_tensors()
     }
 
     pub fn rank(&self) -> usize {
-        self.hp.rank
+        self.host.rank()
     }
 
     pub fn alpha(&self) -> f32 {
-        self.hp.alpha
+        self.host.alpha()
     }
 
     /// Fold this adapter's deltas into an **inference** tensor map (the
@@ -170,7 +162,7 @@ impl LoraAdapter {
     /// [`model::lora::fold_placements`], which owns the validation contract
     /// and the `B·A` arithmetic for every architecture's fold.
     pub fn fold_into_comfy(&self, t: &mut crate::block::Tensors) -> Result<(), String> {
-        fold_placements(t, self.hp.scale(), &self.placements())
+        fold_placements(t, self.host.scale(), &self.placements())
     }
 
     /// This adapter as runtime corrections over the same whole-tensor
@@ -180,7 +172,7 @@ impl LoraAdapter {
     /// int8 grid, where most of it rounds away (see
     /// [`model::dispatch::LoraW`]).
     pub fn runtime_deltas(&self) -> Vec<RuntimeDelta> {
-        let scale = self.hp.scale();
+        let scale = self.host.scale();
         self.placements().iter().map(|p| RuntimeDelta::from_placement(p, scale)).collect()
     }
 
@@ -189,7 +181,8 @@ impl LoraAdapter {
     /// dispositions of an adapter (fold, runtime) read, so they target the
     /// same linears by construction.
     fn placements(&self) -> Vec<Placement<'_>> {
-        self.set
+        self.host
+            .set()
             .iter()
             .map(|(site, k)| {
                 let l = site.layer.expect("s3dit lora: every site has a layer index");
@@ -201,10 +194,7 @@ impl LoraAdapter {
     /// Reload an adapter (weights only; Adam state reset) from `to_tensors`
     /// output — a fresh adapter of the right shape with `A,B` overwritten.
     pub fn from_tensors(cfg: &Cfg, lc: LoraCfg, tensors: &std::collections::HashMap<String, (Vec<usize>, Vec<f32>)>) -> Result<LoraAdapter, String> {
-        let sites = linear_sites(cfg);
-        let hp = TargetHp::from(lc);
-        let set = AdapterSet::from_tensors(sites, hp, KeyStyle::Brain, tensors)?;
-        Ok(LoraAdapter { set, hp })
+        Ok(LoraAdapter { host: HostAdapter::from_tensors(linear_sites(cfg), TargetHp::from(lc), KeyStyle::Brain, tensors)? })
     }
 }
 

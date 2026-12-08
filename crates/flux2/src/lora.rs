@@ -46,7 +46,8 @@
 
 use crate::grad::{SingleW, StreamG, StreamW};
 use crate::modelgrad::{Cfg, ModelGrads, ModelWeights};
-use model::adapter::{AdapterExecution, AdapterOptimization, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
+use model::adapter::host::HostAdapter;
+use model::adapter::{AdapterOptimization, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
 // The generic pair machinery (A/B init, ΔW apply, dW→(dA,dB) projection, Adam
 // moments) is model-agnostic and lives ONCE in `model::lora` - this module
 // keeps only the FLUX.2-specific block walk, fused-tensor offsets and
@@ -162,6 +163,34 @@ fn single_field<'a>(g: &'a crate::grad::SingleGrads<f32>, short: &str) -> &'a Ve
     }
 }
 
+/// The family tag a saved flux2 adapter carries.
+const FAMILY: &str = "flux2-lora";
+
+/// The training weight a site adapts: a double block's image or text stream (`img.`/`txt.` leaves), else a single
+/// block's.
+fn weight_field_mut<'a>(w: &'a mut ModelWeights<f32>, site: &LinearSite) -> &'a mut Vec<f32> {
+    let n = site.layer.expect("flux2 lora: every site has a layer index");
+    if let Some(short) = site.leaf.strip_prefix("img.") {
+        stream_field_mut(&mut w.dbl[n].img, short)
+    } else if let Some(short) = site.leaf.strip_prefix("txt.") {
+        stream_field_mut(&mut w.dbl[n].txt, short)
+    } else {
+        single_field_mut(&mut w.sgl[n], site.leaf)
+    }
+}
+
+/// [`weight_field_mut`]'s gradient.
+fn grad_field<'a>(g: &'a ModelGrads<f32>, site: &LinearSite) -> &'a Vec<f32> {
+    let n = site.layer.expect("flux2 lora: every site has a layer index");
+    if let Some(short) = site.leaf.strip_prefix("img.") {
+        stream_field(&g.dbl[n].img, short)
+    } else if let Some(short) = site.leaf.strip_prefix("txt.") {
+        stream_field(&g.dbl[n].txt, short)
+    } else {
+        single_field(&g.sgl[n], site.leaf)
+    }
+}
+
 /// Every linear this crate offers to a PEFT adapter: for each double block,
 /// the image stream's seven leaves then the text stream's; then each single
 /// block's seven - the SAME canonical order [`LoraAdapter::new`] drew its
@@ -198,8 +227,7 @@ pub fn linear_sites(cfg: &Cfg) -> Vec<LinearSite> {
 /// A LoRA adapter over every double- and single-block linear of the DiT
 /// (qk-norm scales and the global embed/modulation/final linears stay frozen).
 pub struct LoraAdapter {
-    set: AdapterSet<LoraPair>,
-    hp: TargetHp,
+    host: HostAdapter,
     depth_double: usize,
 }
 
@@ -216,22 +244,20 @@ impl LoraAdapter {
     /// `TargetHp` has no seed field (it is a training-time draw, not an
     /// adapter hyperparameter).
     pub fn new_with_hp(cfg: &Cfg, hp: TargetHp, seed: u64) -> LoraAdapter {
-        let sites = linear_sites(cfg);
         let mut rng = data::rng::Rng::new(seed ^ 0xf1a2_b3c4_d5e6_0789);
-        // Same init distribution as before the model::lora hoist (uniform,
-        // ±0.02) so existing seeds reproduce bit-identical adapters.
+        // Uniform ±0.02, flux2's own draw since its first adapter, so existing
+        // seeds reproduce bit-identical adapters.
         let mut init = move || (rng.next_f64() - 0.5) as f32 * 0.04;
-        let set = AdapterSet::build(sites, hp, KeyStyle::Brain, &mut init);
-        LoraAdapter { set, hp, depth_double: cfg.depth_double }
+        LoraAdapter { host: HostAdapter::new(linear_sites(cfg), hp, KeyStyle::Brain, &mut init), depth_double: cfg.depth_double }
     }
 
     pub fn rank(&self) -> usize {
-        self.hp.rank
+        self.host.rank()
     }
     /// The full hyperparameter set this adapter was built with - what a
     /// caller checks a resumed run's request against (see `finetune::run`).
     pub fn hp(&self) -> TargetHp {
-        self.hp
+        self.host.hp()
     }
     /// Optimiser steps already folded into this adapter. Persisted in the
     /// checkpoint header so an interrupted run can pick up its schedule -
@@ -239,19 +265,19 @@ impl LoraAdapter {
     /// functions of it, and restarting them at zero would silently retrain
     /// the same first steps rather than continue.
     pub fn steps_done(&self) -> u64 {
-        self.set.steps()
+        self.host.set().steps()
     }
     /// Restore the step counter on reload. Separate from the tensors because
     /// it is metadata, not a parameter.
     pub fn set_steps_done(&mut self, t: u64) {
-        self.set.set_steps(t);
+        self.host.set_mut().set_steps(t);
     }
     pub fn alpha(&self) -> f32 {
-        self.hp.alpha
+        self.host.alpha()
     }
     /// The delta scale `α/r` every pair's `B·A` is multiplied by.
     pub fn scale(&self) -> f32 {
-        self.hp.scale()
+        self.host.scale()
     }
 
     /// Every adapter pair in ONE canonical order: for each double block the
@@ -260,19 +286,19 @@ impl LoraAdapter {
     /// device trainer holds its own device-side pairs in this order and steps
     /// them in lockstep, so the two cannot drift.
     pub fn pairs(&self) -> Vec<&Pair> {
-        self.set.iter().map(|(_, k)| k.pair()).collect()
+        self.host.set().iter().map(|(_, k)| k.pair()).collect()
     }
 
     /// [`Self::pairs`], mutably - what an optimiser step writes through.
     pub fn pairs_mut(&mut self) -> Vec<&mut Pair> {
-        self.set.iter_mut().map(|(_, k)| k.pair_mut()).collect()
+        self.host.set_mut().iter_mut().map(|(_, k)| k.pair_mut()).collect()
     }
 
     /// Adam-step every pair from gradients already in `(dA, dB)` form -
     /// what the device trainer produces directly, without ever materialising
     /// the dense `dW` [`Self::step`] projects.
     pub fn step_projected(&mut self, grads: &[(Vec<f32>, Vec<f32>)], lr: f32) {
-        assert_eq!(self.set.len(), grads.len(), "adapter has {} pairs, got {} gradient pairs", self.set.len(), grads.len());
+        assert_eq!(self.host.set().len(), grads.len(), "adapter has {} pairs, got {} gradient pairs", self.host.set().len(), grads.len());
         let owned: Vec<LoraGrads> = grads.iter().map(|(da, db)| LoraGrads { da: da.clone(), db: db.clone() }).collect();
         // Chunk length 1 inside AdapterSet::step_projected - bit-identical to
         // a serial walk, which matters because a training trajectory that
@@ -280,7 +306,7 @@ impl LoraAdapter {
         // parallel because it is not small: at klein-4b rank 16 the adapter
         // is tens of millions of parameters and Adam touches seven floats
         // per parameter, measured as the largest single HOST cost of a step.
-        self.set.step_projected(&owned, lr);
+        self.host.set_mut().step_projected(&owned, lr);
     }
 
     /// Build the effective weights `W_eff = W + scale·B·A` (base cloned).
@@ -302,37 +328,14 @@ impl LoraAdapter {
     /// `w` must be the **pristine** base: the deltas are additive and applying
     /// them twice is not the same model.
     pub fn apply_into(&self, w: &mut ModelWeights<f32>) {
-        for (site, k) in self.set.iter() {
-            let n = site.layer.expect("flux2 lora: every site has a layer index");
-            if let Some(short) = site.leaf.strip_prefix("img.") {
-                k.delta_into(1.0, stream_field_mut(&mut w.dbl[n].img, short));
-            } else if let Some(short) = site.leaf.strip_prefix("txt.") {
-                k.delta_into(1.0, stream_field_mut(&mut w.dbl[n].txt, short));
-            } else {
-                k.delta_into(1.0, single_field_mut(&mut w.sgl[n], site.leaf));
-            }
-        }
+        self.host.apply_into(w, weight_field_mut);
     }
 
     /// One optimisation step: project the trainer's base-weight grads
     /// (`dL/dW_eff` from the frozen-base forward on `apply()`ed weights) to
     /// adapter grads and Adam-update `A,B`.
     pub fn step(&mut self, grads: &ModelGrads<f32>, lr: f32) {
-        let projected: Vec<LoraGrads> = self
-            .set
-            .iter()
-            .map(|(site, k)| {
-                let n = site.layer.expect("flux2 lora: every site has a layer index");
-                if let Some(short) = site.leaf.strip_prefix("img.") {
-                    k.project(stream_field(&grads.dbl[n].img, short))
-                } else if let Some(short) = site.leaf.strip_prefix("txt.") {
-                    k.project(stream_field(&grads.dbl[n].txt, short))
-                } else {
-                    k.project(single_field(&grads.sgl[n], site.leaf))
-                }
-            })
-            .collect();
-        self.set.step_projected(&projected, lr);
+        self.host.step(grads, grad_field, lr);
     }
 
     /// Open one optimisation step whose block gradients arrive **one block at
@@ -355,16 +358,16 @@ impl LoraAdapter {
     /// `modelgrad`'s `timestep_embedding` is a deliberate second
     /// implementation of `hostmath`'s.
     pub fn stepper(&mut self, lr: f32) -> LoraStep<'_> {
-        let t = self.set.steps() + 1;
-        self.set.set_steps(t);
-        LoraStep { t, lr, depth_double: self.depth_double, set: &mut self.set }
+        let t = self.host.set().steps() + 1;
+        self.host.set_mut().set_steps(t);
+        LoraStep { t, lr, depth_double: self.depth_double, set: self.host.set_mut() }
     }
 
     /// Serialise to `(name, shape, data)` tensors —
     /// `double_blocks.{n}.{img|txt}.{leaf}.lora_{a,b}` /
     /// `single_blocks.{n}.{leaf}.lora_{a,b}`.
     pub fn to_tensors(&self) -> Vec<(String, Vec<usize>, Vec<f32>)> {
-        self.set.to_tensors()
+        self.host.to_tensors()
     }
 
     /// Reload an adapter (weights only; Adam state reset) from [`Self::to_tensors`]
@@ -381,8 +384,7 @@ impl LoraAdapter {
         // so `LoraPair::load_tensors` falls back to its length check, the
         // same tolerance ltxv's adapter files already need.
         let shaped: std::collections::HashMap<String, (Vec<usize>, Vec<f32>)> = tensors.iter().map(|(k, v)| (k.clone(), (Vec::new(), v.clone()))).collect();
-        let set = AdapterSet::from_tensors(sites, hp, KeyStyle::Brain, &shaped)?;
-        Ok(LoraAdapter { set, hp, depth_double: cfg.depth_double })
+        Ok(LoraAdapter { host: HostAdapter::from_tensors(sites, hp, KeyStyle::Brain, &shaped)?, depth_double: cfg.depth_double })
     }
 
     /// Fold this adapter's deltas into an **inference** tensor map (the
@@ -431,7 +433,7 @@ impl LoraAdapter {
     fn placements(&self) -> Vec<Placement<'_>> {
         let mut v = Vec::new();
         for n in 0..self.depth_double {
-            let block = &self.set.as_slice()[n * 14..n * 14 + 14];
+            let block = &self.host.set().as_slice()[n * 14..n * 14 + 14];
             for (j, s) in STREAMS.iter().enumerate() {
                 // Positional, not a leaf search over the whole model: every
                 // block shares the same compound leaf strings ("img.wq" etc),
@@ -458,9 +460,9 @@ impl LoraAdapter {
             }
         }
         let single_start = self.depth_double * 14;
-        for n in 0..(self.set.len() - single_start) / 7 {
+        for n in 0..(self.host.set().len() - single_start) / 7 {
             let base = single_start + n * 7;
-            let entries = &self.set.as_slice()[base..base + 7];
+            let entries = &self.host.set().as_slice()[base..base + 7];
             let pair_for = |short: &str| entries.iter().find(|(site, _)| site.leaf == short).map(|(_, k)| k.pair()).expect("site exists");
             let (wq, wk, wv, w1, w3, wo_a, wo_b) = (pair_for("wq"), pair_for("wk"), pair_for("wv"), pair_for("w1"), pair_for("w3"), pair_for("wo_a"), pair_for("wo_b"));
             let d = wq.inn;
@@ -709,24 +711,22 @@ pub fn fold_external_adapter(
     model::lora::fold_external_into(path, ts, scale, ARCH)
 }
 
-/// Save an adapter to brain's checkpoint format (header
-/// `{"model":"flux2-lora","rank":R,"alpha":A}`), reloadable by
-/// [`load_adapter`].
+/// Save an adapter to brain's checkpoint format (config
+/// `{"model":"flux2-lora","rank":R,"alpha":A,"steps":..,"rs":..,"lr_ratio":..,"freeze_a":..}`),
+/// reloadable by [`load_adapter`]. The step counter and the training flags are
+/// additive: a reader from before they existed uses their documented defaults
+/// and gets plain LoRA - exactly what every adapter saved before them was.
 pub fn save_adapter(path: &str, ad: &LoraAdapter) -> Result<(), String> {
     let hp = ad.hp();
-    let config = serde_json::json!({
-        "model": "flux2-lora", "rank": ad.rank(), "alpha": ad.alpha(), "steps": ad.steps_done(),
-        // Additive: a reader from before these existed uses their
-        // documented defaults (see load_adapter) and gets plain LoRA -
-        // exactly what every adapter saved before this change was.
-        "rs": hp.rank_stabilized, "lr_ratio": hp.lr_ratio, "freeze_a": hp.freeze_a,
-    });
-    model::adapter::pair_file::write(path, config, &ad.to_tensors()).map_err(|e| format!("flux2 lora: {e}"))
+    let extra = serde_json::json!({"steps": ad.steps_done(), "rs": hp.rank_stabilized, "lr_ratio": hp.lr_ratio, "freeze_a": hp.freeze_a});
+    ad.host.save(path, FAMILY, extra).map_err(|e| format!("flux2 lora: {e}"))
 }
 
-/// Load an adapter saved by [`save_adapter`] (rank/alpha from the header).
+/// Load an adapter saved by [`save_adapter`] ([`HostAdapter::load`]: rank,
+/// alpha and the training flags from the config, plain LoRA for a file saved
+/// before the flags existed; the shapes the file records are checked).
 ///
-/// The step counter is restored from the header's `steps` when present - a
+/// The step counter is restored from the config's `steps` when present - a
 /// checkpoint written before that field existed simply resumes from 0. The
 /// Adam MOMENTS are not stored and do reset: they are a few hundred MB of
 /// state that no inference path reads, and a restarted moment estimate costs
@@ -734,17 +734,8 @@ pub fn save_adapter(path: &str, ad: &LoraAdapter) -> Result<(), String> {
 /// `1 - beta^t`, so the first resumed updates are small and grow back) rather
 /// than a wrong answer.
 pub fn load_adapter(path: &str, cfg: &Cfg) -> Result<LoraAdapter, String> {
-    let f = model::adapter::pair_file::read(path, "flux2-lora")?;
-    // Additive fields, defaulting to plain LoRA for a file saved before they
-    // existed: no rank-stabilization, no LoRA+ ratio, A trainable.
-    let rank_stabilized = f.config["rs"].as_bool().unwrap_or(false);
-    let lr_ratio = f.config["lr_ratio"].as_f64().unwrap_or(1.0) as f32;
-    let freeze_a = f.config["freeze_a"].as_bool().unwrap_or(false);
-    let hp = TargetHp { rank: f.rank, alpha: f.alpha, rank_stabilized, dropout: 0.0, lr_ratio, freeze_a };
-    let map: std::collections::HashMap<String, Vec<f32>> = f.tensors.into_iter().map(|t| (t.name, t.data)).collect();
-    let mut ad = LoraAdapter::from_tensors_with_hp(cfg, hp, &map)?;
-    ad.set_steps_done(f.config["steps"].as_u64().unwrap_or(0));
-    Ok(ad)
+    let (host, _) = HostAdapter::load(path, FAMILY, linear_sites(cfg), KeyStyle::Brain)?;
+    Ok(LoraAdapter { host, depth_double: cfg.depth_double })
 }
 
 #[cfg(test)]
