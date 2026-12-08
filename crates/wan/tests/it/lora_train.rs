@@ -154,6 +154,81 @@ fn an_adapter_round_trips_through_the_checkpoint_container() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The file-format contract of a wan adapter (a file written before a change loads to the same factors after it),
+/// held by two pins over one file: the exact bytes `save_adapter` writes and what `load_adapter` makes of them
+/// (`brain_testutil::pinned`; `-- --param pins=exact` requires every bit). Rank 2, alpha 3, non-zero `A` and `B`
+/// over `Cfg::tiny`; tensor files are never committed, so it is written into a scratch directory each run.
+#[brain_testutil::test]
+fn a_saved_adapter_file_keeps_its_bytes_and_loads_as_pinned() {
+    let cfg = Cfg::tiny();
+    let mut state: u64 = 0x5EED;
+    let mut tensors = LoraAdapter::new(&cfg, LoraCfg::new(2, 7)).to_tensors(); // seed: frozen - only the layout is used
+    for (_, _, values) in tensors.iter_mut() {
+        for v in values.iter_mut() {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *v = ((state >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
+        }
+    }
+    let saved = LoraAdapter::from_tensors(&cfg, LoraCfg::loaded(2, 3.0), &tensors.into_iter().map(|(n, shape, v)| (n, (shape, v))).collect()).expect("build the adapter");
+    let file = brain_testutil::Scratch::file("wan-lora-pins", "safetensors");
+    wan::lora::save_adapter(file.as_str(), &saved).expect("save");
+    let bytes = std::fs::read(file.path()).expect("read the saved file").iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    assert_eq!(bytes, 0x85af_f898_1222_3efb, "save_adapter's bytes moved ({bytes:#018x}): files written before would no longer be the files written now");
+    let ad = wan::lora::load_adapter(file.as_str(), &cfg).expect("load the saved adapter");
+    assert_eq!((ad.rank(), ad.alpha()), (2, 3.0));
+    let tensors = ad.to_tensors();
+    let names: Vec<String> = tensors.iter().map(|(name, shape, _)| format!("{name} {shape:?}")).collect();
+    brain_testutil::pinned::assert_text_pinned("wan adapter file names", &names, 0x2fdee7ec03a8908d);
+    let got: Vec<(String, Vec<f32>)> = tensors.into_iter().enumerate().map(|(i, (_, _, data))| (format!("#{i}"), data)).collect();
+    brain_testutil::pinned::assert_pinned("wan adapter file", &got, &ADAPTER_FILE, 1e-6);
+}
+
+const ADAPTER_FILE: brain_testutil::pinned::Pins = brain_testutil::pinned::Pins {
+    bits: 0x616da508834bf4ac,
+    tensors: &[
+        ("#0", 1.8702163081907375e0, 3.846479594707489e0),
+        ("#1", 1.971328181162418e0, 1.7810457944869995e-1),
+        ("#2", 2.018127109547645e0, -9.254583120346069e-1),
+        ("#3", 2.001592274922046e0, -1.3350671529769897e0),
+        ("#4", 1.8813225653979295e0, 2.7604567408561707e0),
+        ("#5", 2.066754541211714e0, 1.2494582533836365e0),
+        ("#6", 2.152345399345531e0, -1.0412818193435669e-1),
+        ("#7", 1.742377358927331e0, 8.35527777671814e-2),
+        ("#8", 2.2843341205143366e0, 4.347800612449646e-1),
+        ("#9", 2.048153805889107e0, -3.3226072192192078e0),
+        ("#10", 2.0338857673344597e0, -1.7332337498664856e0),
+        ("#11", 1.880525454126683e0, -2.8887611627578735e-1),
+        ("#12", 2.0088906164534412e0, 4.926523506641388e0),
+        ("#13", 1.9340424378826337e0, -1.113767385482788e0),
+        ("#14", 1.878045342664824e0, -4.684799909591675e-2),
+        ("#15", 1.9052723233457234e0, -7.815854549407959e-1),
+        ("#16", 1.8606162414802412e0, 5.393155217170715e-1),
+        ("#17", 1.3683634622420426e0, -9.690811038017273e-1),
+        ("#18", 1.3342050511812182e0, 1.5085488557815552e-1),
+        ("#19", 2.0445837322181792e0, -3.6555689573287964e-1),
+        ("#20", 2.1392303445100525e0, 1.0838125348091125e0),
+        ("#21", 1.8137099061894357e0, 1.9561885595321655e0),
+        ("#22", 2.1757729261116934e0, 2.1334463357925415e-1),
+        ("#23", 1.9536945577757865e0, 1.887175738811493e0),
+        ("#24", 1.9599587746173388e0, 1.2558228969573975e0),
+        ("#25", 1.8909456996026697e0, 2.579276204109192e0),
+        ("#26", 1.9269609703960455e0, -8.362770676612854e-1),
+        ("#27", 2.1378707994162722e0, 1.4944956302642822e0),
+        ("#28", 1.9653798937740912e0, -9.788549542427063e-1),
+        ("#29", 2.1781757763544163e0, 3.5198681950569153e0),
+        ("#30", 2.0985640044194094e0, 3.4232667684555054e0),
+        ("#31", 2.0555105780859773e0, 7.202183604240417e-1),
+        ("#32", 2.1477144687302365e0, 1.6144829392433167e0),
+        ("#33", 2.051378294512129e0, -1.2854344844818115e0),
+        ("#34", 2.147483037019303e0, -2.657127380371094e-1),
+        ("#35", 1.956987315556787e0, -8.614846467971802e-1),
+        ("#36", 1.9368435320141728e0, -2.503477692604065e0),
+        ("#37", 1.2980231205180774e0, -5.443686246871948e-2),
+        ("#38", 1.3769884635352014e0, 5.603888630867004e-1),
+        ("#39", 2.1564297071129666e0, 1.1397641897201538e-1),
+    ],
+};
+
 // ================= G1: held-out loss (real weights, real data, SMOKE scale) =================
 //
 // Trains a real adapter on a HANDFUL of the procedural concept clips

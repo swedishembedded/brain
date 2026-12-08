@@ -21,6 +21,7 @@ mod adapter_expert_sites;
 mod adapter_grad_kernels;
 mod adapter_lora_fa;
 mod adapter_per_target_rank;
+mod adapter_pins;
 mod adapter_pool_roundtrip;
 mod adapter_rslora;
 mod adapter_saved_pairs;
