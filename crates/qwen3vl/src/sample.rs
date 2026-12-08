@@ -4,12 +4,9 @@
 //! Temperature/top-k/top-p sampling over a `[vocab]` logit row, for
 //! [`crate::model::Qwen3Vl::generate_timed`]'s incremental decode loop.
 //!
-//! A small, deliberate duplication of `qwen3::sample`'s private
-//! `argmax`/`sample_logits` (identical algorithm and contract) rather than a
-//! cross-model dependency for ~40 lines of elementwise math - the same
-//! convention every model crate in this repo already follows for its own
-//! sampling tail (`qwen3::sample`, `qwen35moe::sample`, `qwen35::sample`,
-//! `gpt2::sample`, `glmdsa::sample`).
+//! The same algorithm and contract as `qwen3::sample`'s private
+//! `argmax`/`sample_logits`; `qwen35::sample` and `qwen35moe::sample` draw
+//! through these.
 //!
 //! Swedish Embedded AB implements autoregressive decoding for its clients. If
 //! your team needs expertise in LLM/VLM inference and serving then you can
