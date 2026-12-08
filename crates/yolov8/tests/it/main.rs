@@ -31,3 +31,4 @@ mod p7_unit;
 mod p8_names;
 mod parity;
 mod recompute;
+mod train_pins;

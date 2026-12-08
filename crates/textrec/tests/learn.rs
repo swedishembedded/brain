@@ -9,14 +9,17 @@
 //! Every recognizer family learns: on the card named on the command line (the
 //! CPU without one), each overfits a handful of synthetic lines including a
 //! doubled character, keeps its best checkpoint and reads the lines back after
-//! a reload.
+//! a reload. A short run's losses and kept weights are pinned as well (bit for
+//! bit with `--param pins=exact` on the CPU backend).
 //!
 //! ```text
 //! cargo test -p brain-textrec --test learn -- --device gpu0 --backend cuda
+//! cargo test -p brain-textrec --test learn -- --device cpu --param pins=exact
 //! ```
 
 use std::path::Path;
 
+use brain_testutil::pinned::{assert_pinned, Pins};
 use data::vision::{Dataset, Object, Sample, Split};
 use textrec::model::{device, TextRec};
 use textrec::train::{evaluate, run, TrainOptions};
@@ -88,4 +91,32 @@ fn every_architecture_overfits_a_few_lines_and_keeps_its_best_checkpoint() {
     }
 }
 
-brain_testutil::card_tests!(every_architecture_overfits_a_few_lines_and_keeps_its_best_checkpoint);
+/// What a short run produces, pinned (`brain_testutil::pinned`): the loss of every step and the weights it keeps.
+/// The run crosses the warmup into the cosine decay, so a change to the learning-rate schedule, the step order or
+/// the optimizer has to show what it moved.
+fn a_short_run_stays_pinned() {
+    let texts = ["0112", "3456", "7890", "2244"];
+    let dir = tempfile::tempdir().unwrap();
+    dataset(dir.path(), &texts, &texts);
+    let save = dir.path().join("rec.safetensors");
+    // seed: frozen - the pins below were measured at this seed
+    let opts = TrainOptions { arch: Arch::Lcnet, height: 16, width: 64, steps: 8, batch: 4, lr: 3e-3, warmup: 3, seed: 3, workers: 1, augment: false, eval_every: 0, ..TrainOptions::default() };
+    let mut losses = Vec::new();
+    run(dir.path(), None, save.to_str().unwrap(), &opts, &mut |_, _, loss| {
+        losses.push(loss);
+        true
+    })
+    .unwrap();
+    // Every kept tensor, concatenated in name order: one row is enough to show that the weights moved.
+    let mut kept = checkpoint::load(save.to_str().unwrap()).tensors;
+    kept.sort_by(|a, b| a.name.cmp(&b.name));
+    let weights: Vec<f32> = kept.into_iter().flat_map(|t| t.data).collect();
+    assert_pinned("textrec run", &[("losses".to_string(), losses), ("weights".to_string(), weights)], &RUN, 1e-5);
+}
+
+const RUN: Pins = Pins {
+    bits: 0xbed8fc3fb460488c,
+    tensors: &[("losses", 5.707310225883578e1, 1.1878316879272461e1), ("weights", 1.0255717490887825e2, 1.5724728279629744e1)],
+};
+
+brain_testutil::card_tests!(every_architecture_overfits_a_few_lines_and_keeps_its_best_checkpoint, a_short_run_stays_pinned);
