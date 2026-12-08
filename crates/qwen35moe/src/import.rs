@@ -165,41 +165,12 @@ pub fn config_from_gguf(mg: &MmapGguf) -> Result<Qwen35Config, String> {
     let top_k = kv.req_u32("expert_used_count")?;
     let moe_intermediate_size = kv.req_u32("expert_feed_forward_length")?;
     let shared_expert_intermediate_size = kv.req_u32("expert_shared_feed_forward_length")?;
-    let linear_conv_kernel_dim = kv.req_u32("ssm.conv_kernel")?;
 
     // Derive linear-attention head shapes from the FIRST Gated-DeltaNet
     // block's real tensor shapes, per this function's own doc comment.
     let types = layer_types(n_layers, full_attention_interval);
     let first_linear = types.iter().position(|t| *t == LayerType::Linear).ok_or("qwen35: no linear-attention layer found")?;
-    let qkv_shape = mg
-        .shape(&format!("blk.{first_linear}.attn_qkv.weight"))
-        .ok_or_else(|| format!("qwen35: missing blk.{first_linear}.attn_qkv.weight"))?;
-    let gate_shape = mg
-        .shape(&format!("blk.{first_linear}.attn_gate.weight"))
-        .ok_or_else(|| format!("qwen35: missing blk.{first_linear}.attn_gate.weight"))?;
-    let norm_shape = mg
-        .shape(&format!("blk.{first_linear}.ssm_norm.weight"))
-        .ok_or_else(|| format!("qwen35: missing blk.{first_linear}.ssm_norm.weight"))?;
-    // torch shapes: attn_qkv [2*key_dim+value_dim, hidden]; attn_gate
-    // [value_dim, hidden]; ssm_norm [head_v_dim].
-    let value_dim = *gate_shape.first().ok_or("qwen35: attn_gate.weight has no leading dim")?;
-    let head_v_dim = *norm_shape.first().ok_or("qwen35: ssm_norm.weight has no leading dim")?;
-    let qkv_width = *qkv_shape.first().ok_or("qwen35: attn_qkv.weight has no leading dim")?;
-    let key_dim = (qkv_width - value_dim) / 2;
-    let linear_num_value_heads = (value_dim / head_v_dim) as u32;
-    let linear_value_head_dim = head_v_dim as u32;
-    // key_head_dim: cross-check against ssm.state_size if present, else
-    // assume it equals the value head dim (true for every released Qwen3.5
-    // config so far) and derive num_key_heads from key_dim.
-    let linear_key_head_dim = kv.u32_or("ssm.state_size", linear_value_head_dim);
-    let linear_num_key_heads = (key_dim as u32) / linear_key_head_dim;
-    if let Some(group_count) = kv.u32("ssm.group_count") {
-        if group_count != linear_num_key_heads {
-            return Err(format!(
-                "qwen35: ssm.group_count={group_count} disagrees with tensor-shape-derived linear_num_key_heads={linear_num_key_heads}"
-            ));
-        }
-    }
+    let gdn = gguf::GdnGeometry::read(mg, &kv, first_linear)?;
 
     Ok(Qwen35Config {
         vocab: mg.shape("token_embd.weight").and_then(|s| s.first().copied()).ok_or("qwen35: missing token_embd.weight")? as u32,
@@ -219,11 +190,11 @@ pub fn config_from_gguf(mg: &MmapGguf) -> Result<Qwen35Config, String> {
         mrope_section: [11, 11, 10],
 
         full_attention_interval,
-        linear_num_key_heads,
-        linear_num_value_heads,
-        linear_key_head_dim,
-        linear_value_head_dim,
-        linear_conv_kernel_dim,
+        linear_num_key_heads: gdn.num_key_heads,
+        linear_num_value_heads: gdn.num_value_heads,
+        linear_key_head_dim: gdn.key_head_dim,
+        linear_value_head_dim: gdn.value_head_dim,
+        linear_conv_kernel_dim: gdn.conv_kernel,
 
         n_experts,
         top_k,

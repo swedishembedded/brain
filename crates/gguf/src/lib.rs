@@ -53,7 +53,7 @@ pub mod leaf;
 pub mod route;
 pub mod upload;
 
-pub use gdn_order::{GdnFixSource, GdnHeadOrder, GdnLeaf};
+pub use gdn_order::{GdnFixSource, GdnGeometry, GdnHeadOrder, GdnLeaf};
 pub use import::{ImportStats, Mapped};
 pub use int8_direct::try_i8_rect;
 pub use kquant::{try_kq_rect, KqLayout, KqRect};

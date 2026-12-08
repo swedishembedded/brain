@@ -113,31 +113,7 @@ pub fn config_from_gguf(mg: &MmapGguf) -> Result<Qwen35Config, String> {
 
     let types = crate::config::layer_types(n_layers, full_attention_interval);
     let first_linear = types.iter().position(|t| *t == LayerType::Linear).ok_or("qwen35: no linear-attention layer found")?;
-    let qkv_shape = mg
-        .shape(&format!("blk.{first_linear}.attn_qkv.weight"))
-        .ok_or_else(|| format!("qwen35: missing blk.{first_linear}.attn_qkv.weight"))?;
-    let gate_shape = mg
-        .shape(&format!("blk.{first_linear}.attn_gate.weight"))
-        .ok_or_else(|| format!("qwen35: missing blk.{first_linear}.attn_gate.weight"))?;
-    let norm_shape = mg
-        .shape(&format!("blk.{first_linear}.ssm_norm.weight"))
-        .ok_or_else(|| format!("qwen35: missing blk.{first_linear}.ssm_norm.weight"))?;
-    let value_dim = *gate_shape.first().ok_or("qwen35: attn_gate.weight has no leading dim")?;
-    let head_v_dim = *norm_shape.first().ok_or("qwen35: ssm_norm.weight has no leading dim")?;
-    let qkv_width = *qkv_shape.first().ok_or("qwen35: attn_qkv.weight has no leading dim")?;
-    let key_dim = (qkv_width - value_dim) / 2;
-    let linear_num_value_heads = (value_dim / head_v_dim) as u32;
-    let linear_value_head_dim = head_v_dim as u32;
-    let linear_key_head_dim = kv.u32_or("ssm.state_size", linear_value_head_dim);
-    let linear_num_key_heads = (key_dim as u32) / linear_key_head_dim;
-    if let Some(group_count) = kv.u32("ssm.group_count") {
-        if group_count != linear_num_key_heads {
-            return Err(format!(
-                "qwen35: ssm.group_count={group_count} disagrees with tensor-shape-derived linear_num_key_heads={linear_num_key_heads}"
-            ));
-        }
-    }
-    let linear_conv_kernel_dim = kv.req_u32("ssm.conv_kernel")?;
+    let gdn = gguf::GdnGeometry::read(mg, &kv, first_linear)?;
 
     Ok(Qwen35Config {
         vocab: mg.shape("token_embd.weight").and_then(|s| s.first().copied()).ok_or("qwen35: missing token_embd.weight")? as u32,
@@ -157,11 +133,11 @@ pub fn config_from_gguf(mg: &MmapGguf) -> Result<Qwen35Config, String> {
         mrope_section,
 
         full_attention_interval,
-        linear_num_key_heads,
-        linear_num_value_heads,
-        linear_key_head_dim,
-        linear_value_head_dim,
-        linear_conv_kernel_dim,
+        linear_num_key_heads: gdn.num_key_heads,
+        linear_num_value_heads: gdn.num_value_heads,
+        linear_key_head_dim: gdn.key_head_dim,
+        linear_value_head_dim: gdn.value_head_dim,
+        linear_conv_kernel_dim: gdn.conv_kernel,
 
         intermediate_size: kv.req_u32("feed_forward_length")?,
 

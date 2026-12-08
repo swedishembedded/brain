@@ -45,6 +45,8 @@ use std::borrow::Cow;
 use checkpoint::gguf::BlockLayout;
 use checkpoint::TensorSource;
 
+use model::gdn_mixer::GdnProj;
+
 use crate::import::ElemOp;
 
 /// The eight value-head-indexed leaves a Gated-DeltaNet layer owns, named by
@@ -69,13 +71,49 @@ impl GdnLeaf {
             ("linear_attn.A_log", GdnLeaf::ALog),
             ("linear_attn.dt_bias", GdnLeaf::DtBias),
             ("linear_attn.conv1d.weight", GdnLeaf::Conv1d),
-            ("linear_attn.in_proj_qkv.weight", GdnLeaf::InProjQkv),
-            ("linear_attn.in_proj_a.weight", GdnLeaf::InProjA),
-            ("linear_attn.in_proj_b.weight", GdnLeaf::InProjB),
-            ("linear_attn.in_proj_z.weight", GdnLeaf::InProjZ),
-            ("linear_attn.out_proj.weight", GdnLeaf::OutProj),
+            (GdnProj::Qkv.tensor(), GdnLeaf::InProjQkv),
+            (GdnProj::A.tensor(), GdnLeaf::InProjA),
+            (GdnProj::B.tensor(), GdnLeaf::InProjB),
+            (GdnProj::Z.tensor(), GdnLeaf::InProjZ),
+            (GdnProj::Out.tensor(), GdnLeaf::OutProj),
         ];
         LEAVES.iter().find(|(suffix, _)| brain_name.ends_with(suffix)).map(|&(_, leaf)| leaf)
+    }
+}
+
+/// A Qwen3.5-family GGUF's Gated DeltaNet geometry: the head counts and widths read off the first linear-attention
+/// block's tensors (`attn_qkv` `[2*key_dim + value_dim, d]`, `attn_gate` `[value_dim, d]`, `ssm_norm`
+/// `[value_head_dim]`), the key head width from `ssm.state_size` (else the value head width, as every release so
+/// far), cross-checked against `ssm.group_count` when the file has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GdnGeometry {
+    pub num_key_heads: u32,
+    pub num_value_heads: u32,
+    pub key_head_dim: u32,
+    pub value_head_dim: u32,
+    pub conv_kernel: u32,
+}
+
+impl GdnGeometry {
+    /// The geometry of `mg`, whose first linear-attention block is `blk.{first_linear}`.
+    pub fn read(mg: &checkpoint::gguf::MmapGguf, kv: &crate::ArchKv, first_linear: usize) -> Result<GdnGeometry, String> {
+        let leading = |leaf: &str| -> Result<usize, String> {
+            let name = format!("blk.{first_linear}.{leaf}");
+            let shape = mg.shape(&name).ok_or_else(|| format!("qwen35: missing {name}"))?;
+            shape.first().copied().ok_or_else(|| format!("qwen35: {leaf} has no leading dim"))
+        };
+        let (qkv_width, value_dim, head_v_dim) = (leading("attn_qkv.weight")?, leading("attn_gate.weight")?, leading("ssm_norm.weight")?);
+        let key_dim = (qkv_width - value_dim) / 2;
+        let value_head_dim = head_v_dim as u32;
+        let key_head_dim = kv.u32_or("ssm.state_size", value_head_dim);
+        let num_key_heads = (key_dim as u32) / key_head_dim;
+        if let Some(group_count) = kv.u32("ssm.group_count") {
+            if group_count != num_key_heads {
+                return Err(format!("qwen35: ssm.group_count={group_count} disagrees with tensor-shape-derived linear_num_key_heads={num_key_heads}"));
+            }
+        }
+        let conv_kernel = kv.req_u32("ssm.conv_kernel")?;
+        Ok(GdnGeometry { num_key_heads, num_value_heads: (value_dim / head_v_dim) as u32, key_head_dim, value_head_dim, conv_kernel })
     }
 }
 
