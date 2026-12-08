@@ -69,7 +69,8 @@ pub fn open_dir_with(dir: &Path, cfg: &Qwen35Config, block: usize, foreign: &[&s
     let reader = PackedReader::open(dir).map_err(|e| format!("qwen35 source: {e}"))?.with_fp8_block(block as u32);
     let bindings = bindings_for(&reader, cfg, foreign)?;
     let src = PackedSource::new(Box::new(reader), CodecRegistry::reference(), bindings).map_err(|e| format!("qwen35 source: {e}"))?;
-    check_coverage(&src, cfg)?;
+    let base: Vec<(String, usize)> = cfg.param_list().into_iter().filter(|(n, _)| !model::adapter::device::is_adapter_param(n)).collect();
+    src.check_covers(&base, "qwen35 source")?;
     Ok(src)
 }
 
@@ -249,30 +250,6 @@ pub fn write_converted_base(dir: &Path, cfg: &Qwen35Config, block: usize, out: &
         }
     }
     converted
-}
-
-/// Two-way coverage against `cfg.param_list()` from shapes alone.
-fn check_coverage(src: &PackedSource, cfg: &Qwen35Config) -> Result<(), String> {
-    let expected: Vec<(String, usize)> = cfg.param_list().into_iter().filter(|(n, _)| !model::adapter::device::is_adapter_param(n)).collect();
-    let mut problems = Vec::new();
-    for (name, numel) in &expected {
-        match src.numel(name) {
-            None => problems.push(format!("missing {name}")),
-            Some(n) if n != *numel => problems.push(format!("{name} has {n} elements, config expects {numel}")),
-            Some(_) => {}
-        }
-    }
-    let want: std::collections::HashSet<&str> = expected.iter().map(|(n, _)| n.as_str()).collect();
-    for name in src.names().into_iter().filter(|n| !want.contains(n)) {
-        problems.push(format!("{name} is in the checkpoint but not in the config's parameter list"));
-    }
-    if problems.is_empty() {
-        return Ok(());
-    }
-    problems.sort();
-    let total = problems.len();
-    problems.truncate(16);
-    Err(format!("qwen35 source: checkpoint does not match the config ({total} problems): {}", problems.join("; ")))
 }
 
 /// The [`Qwen35Config`] of the HF checkpoint in `dir`, read from its

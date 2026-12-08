@@ -96,6 +96,30 @@ impl PackedSource {
     }
 
     /// Canonical names served, sorted.
+    /// `Ok` when this source holds exactly the tensors `expected` lists (`name`, element count): none missing, none
+    /// of another size, none extra. Otherwise up to 16 of the problems, sorted, after `what` (`"qwen35 source"`).
+    pub fn check_covers(&self, expected: &[(String, usize)], what: &str) -> Result<(), String> {
+        let mut problems = Vec::new();
+        for (name, numel) in expected {
+            match TensorSource::numel(self, name) {
+                None => problems.push(format!("missing {name}")),
+                Some(n) if n != *numel => problems.push(format!("{name} has {n} elements, config expects {numel}")),
+                Some(_) => {}
+            }
+        }
+        let want: std::collections::HashSet<&str> = expected.iter().map(|(n, _)| n.as_str()).collect();
+        for name in self.names().into_iter().filter(|n| !want.contains(n)) {
+            problems.push(format!("{name} is in the checkpoint but not in the config's parameter list"));
+        }
+        if problems.is_empty() {
+            return Ok(());
+        }
+        problems.sort();
+        let total = problems.len();
+        problems.truncate(16);
+        Err(format!("{what}: checkpoint does not match the config ({total} problems): {}", problems.join("; ")))
+    }
+
     pub fn names(&self) -> Vec<&str> {
         let mut v: Vec<&str> = self.tensors.keys().map(String::as_str).collect();
         v.sort_unstable();
