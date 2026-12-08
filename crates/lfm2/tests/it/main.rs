@@ -11,6 +11,7 @@ mod chunked_equiv;
 mod cancel;
 mod chunked_train_equiv;
 mod flops;
+mod forward_pins;
 mod layer_streamed;
 mod optimizer_state;
 mod parity;
