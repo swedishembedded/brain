@@ -292,25 +292,15 @@ pub fn save_adapter(path: &str, ad: &LoraAdapter) -> Result<(), String> {
     model::adapter::pair_file::write(path, config, &ad.to_tensors()).map_err(|e| format!("wan lora: {e}"))
 }
 
-/// Load an adapter written by [`save_adapter`]. Reads the header (for
-/// `rank`/`alpha`) and the tensors (for their real shapes, per D3) from two
-/// views of the same file - `checkpoint::load` never carried shapes, and
-/// carrying them is what lets [`LoraAdapter::from_tensors`] catch an A/B swap.
-///
-/// A missing file is a `Result::Err` naming the path, never a panic:
-/// `checkpoint::load` panics on a read failure, which is fine for a one-shot
-/// tool but would take down a resident server on a typo'd `--adapter` path.
+/// Load an adapter written by [`save_adapter`], through
+/// [`model::adapter::pair_file::read`]: the shapes the file records reach
+/// [`LoraAdapter::from_tensors`], so an A/B swap is refused rather than
+/// folded, and a file another family saved is refused by name. A missing or
+/// corrupt file is an error naming the path, never a panic: a resident server
+/// loads these from a caller-supplied `--adapter` path.
 pub fn load_adapter(path: &str, cfg: &Cfg) -> Result<LoraAdapter, String> {
-    if !std::path::Path::new(path).exists() {
-        return Err(format!("wan lora: adapter file not found: {path}"));
-    }
-    let c = checkpoint::load(path);
-    let rank = c.header["config"]["rank"].as_u64().ok_or("adapter: missing rank in header")? as usize;
-    let alpha = c.header["config"]["alpha"].as_f64().unwrap_or(rank as f64) as f32;
-    let shaped = checkpoint::safetensors::read(path)?;
-    let map: std::collections::HashMap<String, (Vec<usize>, Vec<f32>)> =
-        shaped.into_iter().map(|t| (t.name, (t.shape, t.data))).collect();
-    LoraAdapter::from_tensors(cfg, LoraCfg::loaded(rank, alpha), &map)
+    let f = model::adapter::pair_file::read(path, "wan-lora").map_err(|e| format!("wan lora: {e}"))?;
+    LoraAdapter::from_tensors(cfg, LoraCfg::loaded(f.rank, f.alpha), &f.map())
 }
 
 #[cfg(test)]

@@ -39,7 +39,9 @@ third-party reader, and the kronos/minicpmv/timesfm3 folds) and the Kronecker
 two implementations before. `model::adapter` no longer imports `model::lora`
 for them. Pinned bit for bit by `crates/model/tests/it/adapter_pins.rs` (the
 deltas, the projection, a device file of every kind and a third-party file,
-with the exact bytes each writer puts on disk).
+with the exact bytes each writer puts on disk). Every host-Pair family reads
+its saved adapter through `adapter::pair_file::read` (wan read the header by
+hand, without the family check).
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
