@@ -7,6 +7,7 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it.
 
+mod forward_pins;
 mod parity;
 mod smoke;
 mod tiny_ref;
