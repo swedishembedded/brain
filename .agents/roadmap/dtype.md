@@ -20,32 +20,43 @@ served honouring each tensor's stored quant, never with a silent fp32 upcast
 
 ## Open: every model's linears on `Ops` (B7)
 
-flux1, flux2 and wan's device stack hold every linear as a `Weight` and run
-it through `Ops::linear` (`Weight::upload` with a `TierPolicy` in flux1): the
-shared `model::dispatch::LinW` enum and its per-call-site `F32`/`I8` forks are
-gone, wan builds one block graph for every tier where it had a dense and a
-quantized twin, and none of them registers a matmul kernel at a numbered slot.
-Their forward outputs and kernel census are pinned at every tier
-(`crates/{flux1,flux2,wan}/tests/it/forward_pins.rs`) and stayed bit-identical
-through the move on the CPU backend and on lavapipe (GEMV, `matmul_reg3`,
-DP4A).
+flux1, flux2, wan's device stack and t5encoder's encoder run every linear
+through `Ops::linear` (`Weight::upload` with a `TierPolicy` in flux1,
+`Weight::dense_f32` over the parameter store in t5encoder): the shared
+`model::dispatch::LinW` enum and its per-call-site `F32`/`I8` forks are gone,
+wan builds one block graph for every tier where it had a dense and a quantized
+twin, and none of them registers a matmul kernel at a numbered slot. Their
+outputs and kernel census are pinned (`tests/it/forward_pins.rs` in each crate)
+and stayed bit-identical through the move on the CPU backend and on lavapipe
+(GEMV, `matmul_reg3`, DP4A). Every backend compiles a kernel on its first
+dispatch, so registering the façade set beside a model's own costs nothing for
+the kernels it never runs (qwen3tts' 19 kernels plus the façade build in 4-7 ms
+on the CPU backend, 137-144 ms before; 42-45 ms on lavapipe, 661-714 ms before).
 What remains, by size (counted over the `src` trees of the layer-4 crates):
 
-- Two fp32 GEMM selections live in `model::ops`: `Ops::linear`'s dense rule
-  (`gemm_variant` over `matmul_gemv`/`matmul_reg3`/`matmul`) and
-  `Ops::matmul`'s (selector head over `matmul_reg2`, `Ops::matmul_rows` over
-  `matmul_reg2`/`matmul`, the vendor TF32 product where the device has it).
-  Making them one changes what one side dispatches, so it needs the
-  `matmul_reg2` to `matmul_reg3` swap measured for every `Ops::matmul` fp32
-  caller and a decision on TF32 for the dense models.
-- fp32 linears dispatched by hand-numbered slot: 320 `("matmul*",
-  kernels::MATMUL*)` registrations in 58 model crates and 57
+- Three dense fp32 selections live in `model::ops`, and stay three. Two are
+  `Ops::linear`'s named `DenseRows` policies: `gemm_variant`'s (GEMV or tile by
+  the device's workgroup barriers; flux1, flux2, wan) and `pick_gemm`'s
+  (`TileWhenFull`: tile from 8 rows and 128 output columns on any device,
+  `--naive-gemm`; t5encoder). They select different kernels at shape classes
+  their callers dispatch: on a device without barriers (`matmul` against
+  `matmul_reg3` when full), at 8-32 rows (GEMV against tile), and at outputs
+  under 128 columns or under 8 rows (the GEMV or the tile against `matmul`; t5encoder's
+  `[16, 64]` output projection is one), so one rule would move one side's
+  dispatches. The third is `Ops::matmul`'s (selector head over `matmul_reg2`,
+  `Ops::matmul_rows` over `matmul_reg2`/`matmul`, the vendor TF32 product where
+  the device has it); joining it needs the `matmul_reg2` to `matmul_reg3` swap
+  measured for every fp32 caller and a decision on TF32 for the dense models.
+- fp32 linears dispatched by hand-numbered slot: 318 `("matmul*",
+  kernels::MATMUL*)` registrations in 58 model crates and 56
   `gemm_variant`/`mm_rows_off`/`pick_gemm` calls in 19. Largest: qwen3 (27
-  rows, 10 calls), minimaxmusic3 (26, 4), clip (13, 3), qwen3tts (11, 2),
-  lfm2 (9, 3), t5encoder (8, 3), decide (8, 6), gpt2, horizon,
-  codeformer (7, 3 each), wan's trainer (`devgrad`, 6, 6). A model that already runs the `gemm_variant` rule
-  over those three kernels moves by holding `Weight::dense_f32` and calling
-  `Ops::linear`, with no change in what it dispatches.
+  rows, 10 calls; its server has its own selection: TF32, split-K, exact
+  decode), minimaxmusic3 (26, 4), clip (13, 3), qwen3tts (11, 2), lfm2 (9, 3),
+  decide (8, 6), gpt2, horizon, codeformer (7, 3 each), t5encoder's trainer
+  and wan's (`devgrad`). A `pick_gemm` model moves at `DenseRows::TileWhenFull`
+  and a `gemm_variant` one at its `gemm_variant` form, with no change in what
+  it dispatches; ltxv's `block.rs` (dense and quantized twin builders, as wan
+  had) is the largest single one.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`

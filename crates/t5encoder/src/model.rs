@@ -81,6 +81,7 @@ use std::collections::HashMap;
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use model::block;
+use model::ops::{DenseRows, Ops, Weight};
 use paramstore::{ParamStore, Role};
 
 use crate::config::T5Config;
@@ -89,27 +90,22 @@ const K_EMBED_TILE: usize = 0;
 const K_EMBED: usize = 1;
 const K_NLC_NCHW: usize = 2;
 const K_RMSNORM: usize = 3;
-const K_MATMUL: usize = 4;
-const K_MATMUL_REG3: usize = 5;
-const K_SCORES: usize = 6;
-const K_SOFTMAX: usize = 7;
-const K_APPLY: usize = 8;
-const K_ADD2: usize = 9;
-const K_GELU: usize = 10;
-const K_MUL: usize = 11;
-const K_RMSNORM_ROWS: usize = 12;
-const K_KEYPAD: usize = 13;
+const K_SCORES: usize = 4;
+const K_SOFTMAX: usize = 5;
+const K_APPLY: usize = 6;
+const K_ADD2: usize = 7;
+const K_GELU: usize = 8;
+const K_MUL: usize = 9;
+const K_RMSNORM_ROWS: usize = 10;
+const K_KEYPAD: usize = 11;
 
-/// The encoder's kernels. Forward only — the backward workstream appends its
-/// own, which is why nothing here may be reordered (every `K_*` above is a
-/// position in this list).
-pub const PIPELINES: &[(&str, &str)] = &[
+/// The kernels this encoder dispatches by index (every `K_*` above is a position in this list). [`PIPELINES`] is this
+/// table followed by the shared façade's set, which the linears run through.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("embed_tile", kernels::EMBED_TILE),
     ("embed", kernels::EMBED),
     ("nlc_nchw", kernels::NLC_NCHW),
     ("rmsnorm", kernels::RMSNORM),
-    ("matmul", kernels::MATMUL),
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("attn_scores_bidir_bias", kernels::ATTN_SCORES_BIDIR_BIAS),
     ("attn_softmax_bidir", kernels::ATTN_SOFTMAX_BIDIR),
     ("attn_apply_bidir", kernels::ATTN_APPLY_BIDIR),
@@ -119,6 +115,16 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("rmsnorm_rows", kernels::RMSNORM_ROWS),
     ("attn_keypad_mask", kernels::ATTN_KEYPAD_MASK),
 ];
+
+/// Every kernel a `Gpu` running the encoder registers: [`INDEXED_PIPELINES`], then what [`model::ops::Ops`] resolves
+/// by name. Every linear runs through it ([`Ops::linear`]); a kernel is compiled on its first dispatch, so the façade
+/// kernels the encoder never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
 
 /// One block's SSA activations.
 pub struct BlockBufs {
@@ -205,6 +211,8 @@ pub enum Tap {
 
 pub struct T5Encoder {
     pub gpu: Gpu,
+    /// The shared op façade every linear runs through, on this encoder's device.
+    ops: Ops,
     pub cfg: T5Config,
     pub ps: ParamStore,
     b: u32,
@@ -339,6 +347,7 @@ impl T5Encoder {
             tokens,
             keep,
             buckets,
+            ops: Ops::new(gpu.share()).unwrap_or_else(|e| panic!("t5encoder: the encoder's Gpu lacks the shared kernel set: {e}")),
             gpu,
             cfg,
             ps,
@@ -374,8 +383,12 @@ impl T5Encoder {
         assert_eq!(self.taps, Taps::Every, "t5encoder: {what} needs an encoder built with Taps::Every");
     }
 
-    fn gemm(&self, m: u32, n: u32) -> (usize, gpu_core::Dispatch) {
-        block::pick_gemm(m as usize, n as usize, K_MATMUL, K_MATMUL_REG3, false)
+    /// `out[m, n] = x[m, k] @ W^T` for the `[n, k]` parameter `w`, through the shared façade at
+    /// [`DenseRows::TileWhenFull`] (the register tile once the output fills one).
+    #[allow(clippy::too_many_arguments)]
+    fn linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &str, out: &DeviceBuffer, m: u32, k: u32, n: u32) {
+        let weight = Weight::dense_f32(self.w(w).clone(), n, k);
+        self.ops.linear(s, &weight, &self.ops.act_f32(x, 0, m, k), out, 0, DenseRows::TileWhenFull);
     }
 
     /// RMSNorm with the coalesced workgroup-per-row kernel wherever the device
@@ -449,13 +462,7 @@ impl T5Encoder {
             }
             s.push(self.rmsnorm(self.residual(l), self.w(&format!("{p}.attn_norm.weight")), &bb.attn_norm, n));
 
-            let (mk, mt) = self.gemm(n, 3 * inner);
-            s.push(g.dispatch(
-                mk,
-                &[&bb.attn_norm, self.w(&format!("{p}.qkv.weight")), &bb.qkv],
-                &[n, d, 3 * inner],
-                mt,
-            ));
+            self.linear(&mut s, &bb.attn_norm, &format!("{p}.qkv.weight"), &bb.qkv, n, d, 3 * inner);
 
             // Bidirectional attention with the learned bias and NO scaling.
             // `attn_scores_bidir_bias` Params:
@@ -485,24 +492,20 @@ impl T5Encoder {
                 b * heads * t * hd,
             ));
 
-            let (mk, mt) = self.gemm(n, d);
-            s.push(g.dispatch(mk, &[&bb.ctx, self.w(&format!("{p}.o.weight")), &bb.attn_out], &[n, inner, d], mt));
+            self.linear(&mut s, &bb.ctx, &format!("{p}.o.weight"), &bb.attn_out, n, inner, d);
             // `add2` Params: a single `total`. The residual is UNSCALED — T5
             // does not rescale the stream at a block boundary.
             s.push(g.step(K_ADD2, &[self.residual(l), &bb.attn_out, &bb.res], &[n * d], n * d));
 
             s.push(self.rmsnorm(&bb.res, self.w(&format!("{p}.ff_norm.weight")), &bb.ff_norm, n));
-            let (mk, mt) = self.gemm(n, ff);
-            s.push(g.dispatch(mk, &[&bb.ff_norm, self.w(&format!("{p}.wi_0.weight")), &bb.wi0], &[n, d, ff], mt));
-            let (mk, mt) = self.gemm(n, ff);
-            s.push(g.dispatch(mk, &[&bb.ff_norm, self.w(&format!("{p}.wi_1.weight")), &bb.wi1], &[n, d, ff], mt));
+            self.linear(&mut s, &bb.ff_norm, &format!("{p}.wi_0.weight"), &bb.wi0, n, d, ff);
+            self.linear(&mut s, &bb.ff_norm, &format!("{p}.wi_1.weight"), &bb.wi1, n, d, ff);
             // `gelu` Params: a single `total` — the tanh form, == HF `gelu_new`.
             s.push(g.step(K_GELU, &[&bb.wi0, &bb.act], &[n * ff], n * ff));
             // `mul` Params: a single `n`. GEGLU is documented in its header as
             // exactly this composition (gelu into a fresh SSA buffer, then mul).
             s.push(g.step(K_MUL, &[&bb.act, &bb.wi1, &bb.gated], &[n * ff], n * ff));
-            let (mk, mt) = self.gemm(n, d);
-            s.push(g.dispatch(mk, &[&bb.gated, self.w(&format!("{p}.wo.weight")), &bb.ff_out], &[n, ff, d], mt));
+            self.linear(&mut s, &bb.gated, &format!("{p}.wo.weight"), &bb.ff_out, n, ff, d);
             s.push(g.step(K_ADD2, &[&bb.res, &bb.ff_out, self.residual(l + 1)], &[n * d], n * d));
         }
 

@@ -394,7 +394,7 @@ fn a_gpu_trained_concept_lora_lowers_held_out_concept_loss_more_than_distractor_
         .expect("tokenizer");
         let t5cfg = t5encoder::config::T5Config::umt5_xxl();
         let imported = t5encoder::import::import_wan(read_pth(&paths.t5).expect("read t5"), &t5cfg).expect("import t5");
-        let gpu = gpu_core::Gpu::new_cpu(t5encoder::model::PIPELINES);
+        let gpu = gpu_core::Gpu::new_cpu(&t5encoder::model::PIPELINES);
         let enc = t5encoder::model::T5Encoder::new_on(gpu, t5cfg, 1, cfg.text_len as u32, &t5encoder::import::to_init(imported));
         train_clips
             .iter()

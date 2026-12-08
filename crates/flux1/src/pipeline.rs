@@ -516,7 +516,7 @@ impl Flux1 {
         let tensors = t5encoder::import::read_encoder(&dir)?;
         let init: std::collections::HashMap<String, Vec<f32>> =
             t5encoder::import::import_hf(tensors, &cfg)?.into_iter().map(|(k, (_, d))| (k, d)).collect();
-        run_on_home(home, || T5Encoder::new_with(Gpu::new(t5encoder::model::PIPELINES), cfg, 1, max_len as u32, &init, TE_TAPS))
+        run_on_home(home, || T5Encoder::new_with(Gpu::new(&t5encoder::model::PIPELINES), cfg, 1, max_len as u32, &init, TE_TAPS))
     }
 
     /// `(pooled[768], ctx[max_len*4096])` - CLIP-L's pooled EOS row (it does

@@ -172,7 +172,7 @@ fn umt5_xxl_encoder_stage_parity() {
     // opaque `wgpu error: Out of Memory` from inside `ParamStore` - is a worse
     // failure than a skip that says so. `BRAIN_WAN_T5_FORCE_GPU=1` runs it
     // anyway on a card that can hold it.
-    let gpu = gpu_core::testgpu::dev(t5encoder::model::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&t5encoder::model::PIPELINES);
     let forced = std::env::var("BRAIN_WAN_T5_FORCE_GPU").is_ok_and(|v| v == "1");
     if gpu.caps().class != gpu_core::DeviceClass::Cpu && !forced {
         brain_testutil::skip_unavailable(&format!("umT5-XXL is {:.2} GB in fp32 plus ~4 GB of activations at B=2, T=512, \

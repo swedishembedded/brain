@@ -112,7 +112,7 @@ fn tiny_reference_stage_parity_with_distinct_dims() {
     assert_eq!(imported.len(), cfg.tensor_manifest().len());
 
     let m = T5Encoder::new_on(
-        gpu_core::testgpu::dev(t5encoder::model::PIPELINES),
+        gpu_core::testgpu::dev(&t5encoder::model::PIPELINES),
         cfg.clone(),
         b,
         t,

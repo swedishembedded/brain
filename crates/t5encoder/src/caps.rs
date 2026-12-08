@@ -267,7 +267,7 @@ impl Action for T5encoderAction {
     }
     fn run(&self, inv: &Invocation, _progress: &mut dyn FnMut(Progress)) -> ActionResult {
         inv.cancel.check()?;
-        let session = self.hot.get_cloned(self.dir.clone(), || Ok(Arc::new(Session::load(&self.dir, Gpu::new(crate::model::PIPELINES))?)))?;
+        let session = self.hot.get_cloned(self.dir.clone(), || Ok(Arc::new(Session::load(&self.dir, Gpu::new(&crate::model::PIPELINES))?)))?;
         session.run("encode", inv)
     }
 }

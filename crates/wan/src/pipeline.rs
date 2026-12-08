@@ -276,11 +276,11 @@ fn encode_text(
     // The request's `te_device`, else the CPU: 22.72 GB of fp32 weights
     // leave a 24 GB card no room for the encoder's activations.
     let gpu = match o.te_device.as_deref().unwrap_or("cpu") {
-        "cpu" => gpu_core::Gpu::new_cpu(t5encoder::model::PIPELINES),
-        "gpu" | "wgpu" => gpu_core::Gpu::new_gpu(t5encoder::model::PIPELINES),
+        "cpu" => gpu_core::Gpu::new_cpu(&t5encoder::model::PIPELINES),
+        "gpu" | "wgpu" => gpu_core::Gpu::new_gpu(&t5encoder::model::PIPELINES),
         // Anything else defers to the global `--device` selection, which is
         // what a caller who knows their card holds 22.72 GB would use.
-        _ => gpu_core::Gpu::new(t5encoder::model::PIPELINES),
+        _ => gpu_core::Gpu::new(&t5encoder::model::PIPELINES),
     };
     let enc = t5encoder::model::T5Encoder::new_with(gpu, t5cfg, 2, cfg.text_len as u32, &t5encoder::import::to_init(imported), t5encoder::model::Taps::Output);
     enc.set_tokens(&ids);

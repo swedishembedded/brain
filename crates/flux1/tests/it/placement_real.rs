@@ -75,7 +75,7 @@ fn the_text_encoder_estimate_matches_its_measured_peak() {
     let tensors = t5encoder::import::read_encoder(&std::path::Path::new(&root).join("text_encoder_2")).expect("T5-XXL shards");
     let init: std::collections::HashMap<String, Vec<f32>> =
         t5encoder::import::import_hf(tensors, &cfg).expect("T5-XXL import").into_iter().map(|(k, (_, d))| (k, d)).collect();
-    let gpu = gpu_core::devices::with_gpu(card, || Gpu::new(t5encoder::model::PIPELINES)).expect("card");
+    let gpu = gpu_core::devices::with_gpu(card, || Gpu::new(&t5encoder::model::PIPELINES)).expect("card");
     let baseline = free_on(card);
     let (hidden, measured) = peak_while(card, baseline, move || {
         let t5 = t5encoder::model::T5Encoder::new_with(gpu, cfg, 1, MAX_TXT_LEN, &init, TE_TAPS);

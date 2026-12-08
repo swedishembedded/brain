@@ -231,9 +231,9 @@ pub fn encode_samples(
         // Same rule as `pipeline::encode_text`: the request's `te_device`,
         // else the CPU (umT5-XXL is 22.72 GB in fp32).
         let gpu = match te_device.unwrap_or("cpu") {
-            "cpu" => gpu_core::Gpu::new_cpu(t5encoder::model::PIPELINES),
-            "gpu" | "wgpu" => gpu_core::Gpu::new_gpu(t5encoder::model::PIPELINES),
-            _ => gpu_core::Gpu::new(t5encoder::model::PIPELINES),
+            "cpu" => gpu_core::Gpu::new_cpu(&t5encoder::model::PIPELINES),
+            "gpu" | "wgpu" => gpu_core::Gpu::new_gpu(&t5encoder::model::PIPELINES),
+            _ => gpu_core::Gpu::new(&t5encoder::model::PIPELINES),
         };
         let enc = t5encoder::model::T5Encoder::new_with(gpu, t5cfg, 1, cfg.text_len as u32, &t5encoder::import::to_init(imported), t5encoder::model::Taps::Output);
         // A real clip set repeats a handful of caption templates across many

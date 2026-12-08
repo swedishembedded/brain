@@ -78,7 +78,7 @@ use paramstore::{ParamStore, Role};
 
 use crate::config::T5Config;
 
-// ---- forward kernels (same set, same order, as `crate::model::PIPELINES`) ----
+// ---- forward kernels (same set, same order, as `&crate::model::PIPELINES`) ----
 const K_EMBED_TILE: usize = 0;
 const K_EMBED: usize = 1;
 const K_NLC_NCHW: usize = 2;
@@ -750,7 +750,7 @@ mod tests {
         let ids = fixed_tokens(&cfg, b, t);
 
         let inf = crate::model::T5Encoder::new_on(
-            gpu_core::testgpu::dev(crate::model::PIPELINES),
+            gpu_core::testgpu::dev(&crate::model::PIPELINES),
             cfg.clone(),
             b,
             t,

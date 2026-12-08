@@ -67,7 +67,7 @@ fn tiny_forward_runs_every_step_kind() {
         assert!(model::block::vocab_tiles(cfg.vocab as u64, cfg.d_model as u64).len() > 1);
 
         let init = fake_init(&cfg);
-        let m = T5Encoder::new_on(gpu_core::testgpu::dev(t5encoder::model::PIPELINES), cfg.clone(), b, t, &init);
+        let m = T5Encoder::new_on(gpu_core::testgpu::dev(&t5encoder::model::PIPELINES), cfg.clone(), b, t, &init);
         let ids: Vec<u32> = (0..b * t).map(|i| (i * 7 + 3) % cfg.vocab).collect();
         m.set_tokens(&ids);
         m.forward();
@@ -124,7 +124,7 @@ fn position_bias_is_the_bucket_gather_permuted() {
                 .flat_map(|bk| (0..heads).map(move |h| (bk * 10 + h) as f32))
                 .collect(),
         );
-        let m = T5Encoder::new_on(gpu_core::testgpu::dev(t5encoder::model::PIPELINES), cfg.clone(), b, t, &init);
+        let m = T5Encoder::new_on(gpu_core::testgpu::dev(&t5encoder::model::PIPELINES), cfg.clone(), b, t, &init);
         m.set_tokens(&vec![1u32; (b * t) as usize]);
         m.forward();
 
@@ -179,7 +179,7 @@ fn each_block_uses_its_own_relative_position_table() {
                     .collect(),
             );
         }
-        let m = T5Encoder::new_on(gpu_core::testgpu::dev(t5encoder::model::PIPELINES), cfg.clone(), b, t, &init);
+        let m = T5Encoder::new_on(gpu_core::testgpu::dev(&t5encoder::model::PIPELINES), cfg.clone(), b, t, &init);
         m.set_tokens(&vec![1u32; (b * t) as usize]);
         m.set_mask(&vec![1u32; (b * t) as usize]);
         m.forward();
@@ -217,7 +217,7 @@ fn masking_the_pad_keys_equals_never_having_padded() {
         let cfg = tiny_umt5();
         let (b, keep, pad) = (2u32, 8u32, 4u32);
         let init = fake_init(&cfg);
-        let dev = || gpu_core::testgpu::dev(t5encoder::model::PIPELINES);
+        let dev = || gpu_core::testgpu::dev(&t5encoder::model::PIPELINES);
         let content: Vec<u32> = (0..b * keep).map(|i| (i * 7 + 3) % cfg.vocab).collect();
 
         let short = T5Encoder::new_on(dev(), cfg.clone(), b, keep, &init);
@@ -283,7 +283,7 @@ fn an_output_only_build_matches_the_per_block_build_bit_for_bit() {
             let init = fake_init(&cfg);
             let ids: Vec<u32> = (0..b * t).map(|i| (i * 5 + 1) % cfg.vocab).collect();
             let hidden = |taps: Taps| {
-                let m = T5Encoder::new_with(gpu_core::testgpu::dev(t5encoder::model::PIPELINES), cfg.clone(), b, t, &init, taps);
+                let m = T5Encoder::new_with(gpu_core::testgpu::dev(&t5encoder::model::PIPELINES), cfg.clone(), b, t, &init, taps);
                 m.set_tokens(&ids);
                 m.forward();
                 m.read_hidden()
@@ -292,4 +292,10 @@ fn an_output_only_build_matches_the_per_block_build_bit_for_bit() {
             assert!(device_bytes(&cfg, b, t, Taps::Output) < device_bytes(&cfg, b, t, Taps::Every));
         }
     })
+}
+
+/// The encoder builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
+#[test]
+fn the_pipeline_list_registers_the_whole_ops_facade_set() {
+    model::ops::assert_kernel_list_complete(&t5encoder::model::PIPELINES);
 }

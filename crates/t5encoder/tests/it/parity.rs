@@ -189,7 +189,7 @@ fn t5_xxl_encoder_stage_parity() {
 
     // ---- rungs 2-3: stage + single-forward parity ------------------------
     let m = T5Encoder::new_on(
-        gpu_core::testgpu::dev(t5encoder::model::PIPELINES),
+        gpu_core::testgpu::dev(&t5encoder::model::PIPELINES),
         cfg.clone(),
         b,
         t,
