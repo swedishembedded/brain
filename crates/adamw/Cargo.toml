@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+
+[package]
+name = "brain-adamw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+description = "The one host AdamW step: moment updates, correctly rounded bias corrections, decoupled weight decay and the global-norm clip multiplier, in f32 (the device kernels' reference) and f64. A LEAF crate with no dependencies, so a trainer at any layer steps through it."
+
+[lib]
+name = "adamw"
+path = "src/lib.rs"

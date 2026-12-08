@@ -91,16 +91,18 @@ each component from the store.
 
 ## Not started (outside this release)
 
-- **EC-10 Host AdamW copies.** `optim::{Adam::update, NamedMoments}` is the
-  AdamW every device kernel is gated against, but host trainers keep their
-  own: `forecast::host_train::HostAdamW` (with its own global-norm clip,
-  serving chronos2 and fincast), `modelopt::edit::target::Adam`,
+- **EC-10 Host AdamW copies.** `adamw::{Adam::update, Adam64,
+  NamedMoments}` (a dependency-free layer-1 crate `optim` re-exports, so a
+  light crate takes it without the device stack) is the AdamW every device
+  kernel is gated against, but host trainers keep their own:
+  `forecast::host_train::HostAdamW` (with its own global-norm clip, serving
+  chronos2 and fincast), `modelopt::edit::target::Adam`,
   `sdk::embed_train::adamw_step` (f64), and splat's `opt.rs` (two, f64),
   `isp.rs` and `train.rs`. They take bias corrections from `powi`, which
-  rounds differently folded and at run time (see `optim::bias_correction`),
-  and forecast's decay is `p (1 - lr wd) - lr u`. Moving each onto `optim` is
-  an ulp-level numerical change per step; `forecast` (layer 3) would gain an
-  `optim` dependency. Safety net: a pinned short run of each before.
+  rounds differently folded and at run time (see `adamw::bias_correction`),
+  and forecast's decay is `p (1 - lr wd) - lr u`. Moving each onto `adamw`
+  is an ulp-level numerical change per step. Safety net: a pinned short run
+  of each before.
 - **EC-11 Sample-local schedules and optimizers.** `samples/decision/rubiks`
   (one `lr_at`, two inline cosines) and `samples/learning/visualclick` (an
   AdamW) copy the curve and the step; a sample may link only the SDK facade,

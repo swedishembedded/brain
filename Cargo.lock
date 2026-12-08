@@ -657,6 +657,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-adamw"
+version = "8.0.0"
+
+[[package]]
 name = "brain-apiserve"
 version = "8.0.0"
 dependencies = [
@@ -2580,6 +2584,7 @@ dependencies = [
 name = "brain-optim"
 version = "8.0.0"
 dependencies = [
+ "brain-adamw",
  "brain-backend-cpu",
  "brain-checkpoint",
  "brain-gpu-core",

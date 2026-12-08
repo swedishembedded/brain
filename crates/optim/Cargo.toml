@@ -13,6 +13,7 @@ name = "optim"
 path = "src/lib.rs"
 
 [dependencies]
+brain-adamw.workspace = true
 brain-gpu-core.workspace = true
 brain-paramstore.workspace = true
 brain-checkpoint.workspace = true

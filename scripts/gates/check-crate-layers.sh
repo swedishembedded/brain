@@ -36,7 +36,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 
 # Crates that must remain usable from a layer-4 model crate.
-LEAF_CRATES="brain-promote brain-rlcd brain-search brain-audit brain-survival brain-seed"
+LEAF_CRATES="brain-promote brain-rlcd brain-search brain-audit brain-survival brain-seed brain-adamw"
 
 # Layers 1-3 of .agents/rules/architecture.md, read from the single layer map
 # (crate-layers.map). Everything else in the workspace is layer 4 or above and

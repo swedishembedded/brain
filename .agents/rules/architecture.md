@@ -52,7 +52,8 @@ diagram is stale.
 <!-- crate-layers:begin (generated from scripts/gates/crate-layers.map; edit the map, then run scripts/gates/crate-layers.py --write-doc) -->
 ```text
 layer 1 - kernels, architecture registry, device-neutral contracts
-    arch, backend-api, gpu-supervisor, kernels, kernels-cuda, memauth, seed, testutil-macros
+    adamw, arch, backend-api, gpu-supervisor, kernels, kernels-cuda, memauth, seed, testutil-
+    macros
 layer 2 - accelerator seam: backends and the gpu-core facade
     backend-cpu, backend-cuda, backend-vulkan, backend-wgpu, cuda-aot, gpu-core, gpu-worker,
     rknpu, vulkan, wgsl-cpu, wgsl-cuda
@@ -114,6 +115,13 @@ layer 6 - serving, front ends, SDK, samples
                   sits below `checkpoint` (layer 3) in the stack - every
                   layer above it, `checkpoint` and `model` included, is free
                   to depend on it.
+   adamw          the one host AdamW step: `Adam::update` (the f32 element
+                  update every device AdamW kernel is gated against), its
+                  f64 twin `Adam64`, correctly rounded bias corrections,
+                  the global-norm clip multiplier and `NamedMoments`.
+                  Dependency-free so a light trainer (`forecast`, `splat`)
+                  steps through it without the device stack; `optim`
+                  re-exports it.
 
  ─── 2. the accelerator seam ───────────────────────────────────────────────
    backend-api    Backend/GraphBackend traits + neutral buffer/step handles
@@ -412,7 +420,7 @@ before relying on one.
 | codec decode/encode, quantized GEMM tiles, fused optimizer-update kernels | 1 `kernels`, `kernels-cuda` | kernel text lives only here; portable WGSL reference first |
 | kernel choice from operand descriptors + device caps | 2 `gpu-core` provider | the one selection seam (`check-kernel-selection.sh`); no model crate picks a kernel by format, nor names a packed int8/int4 kernel (`check-packed-dispatch.sh`: its products are `Ops::act*` + `Ops::matmul`) |
 | tensor descriptor, quantization encoding, codec registry, packed tensor reader/sink, memory budget, load plan executor, declarative name/layout mapping (`remap.rs`) | 3 `checkpoint` | the lowest layer that needs a shared type owns it; no wgpu dependency |
-| trainable parameter with independent storage/gradient/optimizer-state dtype, optimizer state formats and storage, transactional state | 3 `paramstore`, `optim` | one AdamW definition; state formats are data, not new optimizers per format |
+| trainable parameter with independent storage/gradient/optimizer-state dtype, optimizer state formats and storage, transactional state | 3 `paramstore`, `optim` (the host step in 1 `adamw`) | one AdamW definition; state formats are data, not new optimizers per format |
 | `Weight` variants and generic quantized forward/input-grad/weight-grad ops, adapter runtime (definition, execution, optimization), KV storage descriptor, saved-activation policy, generic trainers and objectives, parameter manifest and capability traits | 3 `model` | extend `model::ops`, `adapter::sites`, `model::training`, `model::conformance` rather than adding parallel seams |
 | graph, parameter manifest (roles, adapter targets), declarative checkpoint mapping, I/O and objectives, custom ops | 4 model crates | nothing else: no codec, loader, adapter, optimizer or trainer code |
 | model optimization: sensitivity, constrained precision/structure search, plan measurement and reports (`.agents/roadmap/modelopt.md`) | 5 `modelopt` | composes `Model`, `Weight::round_trip`/`bytes_for` and `TierPolicy`; a codec, a training objective or a cost probe it needs is added to its lower-layer owner, never here. A model family joins by declaring `Model::{linear_sites, coupled_tensors, prunable_dims}` and `ChatTrainer::{SERVED_WEIGHTS, serving_engine}`; `rl/tests/served_conformance.rs` holds every family to them |

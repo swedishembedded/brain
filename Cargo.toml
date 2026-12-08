@@ -45,6 +45,7 @@ default-members = [
     "crates/gguf",
     "crates/paramstore",
     "crates/optim",
+    "crates/adamw",
     "crates/promote",
     "crates/rlcd",
     "crates/seed",
@@ -227,6 +228,7 @@ brain-checkpoint = { path = "crates/checkpoint" }
 brain-gguf = { path = "crates/gguf" }
 brain-paramstore = { path = "crates/paramstore" }
 brain-optim = { path = "crates/optim" }
+brain-adamw = { path = "crates/adamw" }
 brain-solve = { path = "crates/solve" }
 brain-promote = { path = "crates/promote" }
 brain-search = { path = "crates/search" }

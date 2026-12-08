@@ -26,6 +26,7 @@
 
 
 # layer 1: kernels, architecture registry, device-neutral contracts
+brain-adamw	1
 brain-arch	1
 brain-backend-api	1
 brain-kernels	1
