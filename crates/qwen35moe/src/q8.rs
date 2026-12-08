@@ -79,6 +79,8 @@
 
 use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Gpu, Step};
+use model::gdn_mixer::GdnProj;
+use model::gqa_mixer::GqaProj;
 use model::moe_kq::{KqBank, KqKernels};
 use model::ops::{TierPolicy, Weight};
 
@@ -207,18 +209,8 @@ impl Qwen35Q8 {
 
     /// Is `name` one of the GDN/GQA mixer projections (held as a `model::ops::Weight`)?
     pub fn is_mixer_linear(name: &str) -> bool {
-        const MIXER_LINEARS: [&str; 9] = [
-            "linear_attn.in_proj_qkv.weight",
-            "linear_attn.in_proj_z.weight",
-            "linear_attn.in_proj_a.weight",
-            "linear_attn.in_proj_b.weight",
-            "linear_attn.out_proj.weight",
-            "self_attn.q_proj.weight",
-            "self_attn.k_proj.weight",
-            "self_attn.v_proj.weight",
-            "self_attn.o_proj.weight",
-        ];
-        name.strip_prefix("blocks.").and_then(|r| r.split_once('.')).is_some_and(|(_, leaf)| MIXER_LINEARS.contains(&leaf))
+        let mixer = |leaf: &str| GdnProj::ALL.iter().any(|p| p.tensor() == leaf) || GqaProj::ALL.iter().any(|p| p.tensor() == leaf);
+        name.strip_prefix("blocks.").and_then(|r| r.split_once('.')).is_some_and(|(_, leaf)| mixer(leaf))
     }
 
     /// Is `name` one routed expert's gate, up or down projection

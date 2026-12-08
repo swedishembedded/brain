@@ -61,6 +61,8 @@ use std::collections::HashSet;
 use checkpoint::gguf::{GgufValue, MmapGguf};
 use checkpoint::st::ModelCard;
 use checkpoint::weightio::StWriter;
+use model::gdn_mixer::GdnProj;
+use model::gqa_mixer::GqaProj;
 use gguf::import::{self, ImportStats, Leaf, Mapped};
 use gguf::leaf::Role;
 use gguf::ArchKv;
@@ -220,22 +222,22 @@ pub(crate) fn block_leaf_suffix(role: Role, ty: LayerType) -> Option<&'static st
         (Role::FfnUp, _) => "mlp.up.weight",
         (Role::FfnDown, _) => "mlp.down.weight",
 
-        (Role::AttnQ, LayerType::Full) => "self_attn.q_proj.weight",
-        (Role::AttnK, LayerType::Full) => "self_attn.k_proj.weight",
-        (Role::AttnV, LayerType::Full) => "self_attn.v_proj.weight",
+        (Role::AttnQ, LayerType::Full) => GqaProj::Q.tensor(),
+        (Role::AttnK, LayerType::Full) => GqaProj::K.tensor(),
+        (Role::AttnV, LayerType::Full) => GqaProj::V.tensor(),
         (Role::AttnQNorm, LayerType::Full) => "self_attn.q_norm.weight",
         (Role::AttnKNorm, LayerType::Full) => "self_attn.k_norm.weight",
-        (Role::AttnOutput, LayerType::Full) => "self_attn.o_proj.weight",
+        (Role::AttnOutput, LayerType::Full) => GqaProj::O.tensor(),
 
-        (Role::AttnQkv, LayerType::Linear) => "linear_attn.in_proj_qkv.weight",
-        (Role::AttnGate, LayerType::Linear) => "linear_attn.in_proj_z.weight",
-        (Role::SsmAlpha, LayerType::Linear) => "linear_attn.in_proj_a.weight",
-        (Role::SsmBeta, LayerType::Linear) => "linear_attn.in_proj_b.weight",
+        (Role::AttnQkv, LayerType::Linear) => GdnProj::Qkv.tensor(),
+        (Role::AttnGate, LayerType::Linear) => GdnProj::Z.tensor(),
+        (Role::SsmAlpha, LayerType::Linear) => GdnProj::A.tensor(),
+        (Role::SsmBeta, LayerType::Linear) => GdnProj::B.tensor(),
         (Role::SsmConv1d, LayerType::Linear) => "linear_attn.conv1d.weight",
         (Role::SsmA, LayerType::Linear) => "linear_attn.A_log",
         (Role::SsmDtBias, LayerType::Linear) => "linear_attn.dt_bias",
         (Role::SsmNorm, LayerType::Linear) => "linear_attn.norm.weight",
-        (Role::SsmOut, LayerType::Linear) => "linear_attn.out_proj.weight",
+        (Role::SsmOut, LayerType::Linear) => GdnProj::Out.tensor(),
 
         _ => return None,
     })

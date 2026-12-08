@@ -1438,15 +1438,7 @@ impl Qwen35 {
             (Some(fwd), Some(bwd_dq), Some(bwd_dkv)) => Some(model::block::FlashGqaIds { fwd, bwd_dq, bwd_dkv, native: !ops.tensor_gemm().is_reference_pinned() }),
             _ => None,
         };
-        let (d_u, conv_dim_u, vdim_u, nvh_u, hqp_u, hkv_u, hq_u) = (
-            cfg.d_model as usize,
-            cfg.linear_conv_dim() as usize,
-            cfg.linear_value_dim() as usize,
-            cfg.linear_num_value_heads as usize,
-            cfg.q_proj_dim() as usize,
-            cfg.kv_dim() as usize,
-            cfg.q_dim() as usize,
-        );
+        let d_u = cfg.d_model as usize;
         let nv = if nv_on { Some(Qwen35Nv::build(&gpu, &ops, src, &cfg).unwrap_or_else(|e| panic!("{e}"))) } else { None };
         let staging = checkpoint::packed::BoundedWorkspace::new(checkpoint::packed::MemoryBudget::new(WEIGHT_STAGING_BYTES, 0));
         let mut weights: HashMap<String, Weight> = HashMap::new();
@@ -1465,22 +1457,12 @@ impl Qwen35 {
             if !shard.owns(l) {
                 continue;
             }
-            match ty {
-                LayerType::Linear => {
-                    let p = |s: &str| format!("blocks.{l}.linear_attn.{s}");
-                    upload(p("in_proj_qkv.weight"), conv_dim_u, d_u);
-                    upload(p("in_proj_z.weight"), vdim_u, d_u);
-                    upload(p("in_proj_b.weight"), nvh_u, d_u);
-                    upload(p("in_proj_a.weight"), nvh_u, d_u);
-                    upload(p("out_proj.weight"), d_u, vdim_u);
-                }
-                LayerType::Full => {
-                    let p = |s: &str| format!("blocks.{l}.self_attn.{s}");
-                    upload(p("q_proj.weight"), hqp_u, d_u);
-                    upload(p("k_proj.weight"), hkv_u, d_u);
-                    upload(p("v_proj.weight"), hkv_u, d_u);
-                    upload(p("o_proj.weight"), d_u, hq_u);
-                }
+            let projections: Vec<(&str, (u32, u32))> = match ty {
+                LayerType::Linear => GdnProj::ALL.iter().map(|p| (p.tensor(), p.dims(&cfg.gdn_widths()))).collect(),
+                LayerType::Full => GqaProj::ALL.iter().map(|p| (p.tensor(), p.dims(&cfg.gqa_widths()))).collect(),
+            };
+            for (tensor, (out, inp)) in projections {
+                upload(format!("blocks.{l}.{tensor}"), out as usize, inp as usize);
             }
         }
 

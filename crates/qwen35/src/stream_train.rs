@@ -200,9 +200,11 @@ fn build_layer(cfg: &Qwen35Config, l: usize, t: &dyn LayerTensors) -> OwnedStrea
 
     match ty {
         LayerType::Linear => {
-            let conv_dim = cfg.linear_conv_dim() as usize;
-            let value_dim = cfg.linear_value_dim() as usize;
-            let nvh = cfg.linear_num_value_heads as usize;
+            let widths = cfg.gdn_widths();
+            let proj = |pj: GdnProj| {
+                let (out, inp) = pj.dims(&widths);
+                t.weight(&p(pj.tensor()), out as usize, inp as usize)
+            };
             OwnedStreamedLayer::Linear(OwnedGdnLayer {
                 ln1: t.small(&p("ln1.weight")),
                 ln2: t.small(&p("ln2.weight")),
@@ -210,29 +212,31 @@ fn build_layer(cfg: &Qwen35Config, l: usize, t: &dyn LayerTensors) -> OwnedStrea
                 a_log: t.small(&p("linear_attn.A_log")),
                 dt_bias: t.small(&p("linear_attn.dt_bias")),
                 norm_weight: t.small(&p("linear_attn.norm.weight")),
-                in_proj_qkv: t.weight(&p("linear_attn.in_proj_qkv.weight"), conv_dim, d),
-                in_proj_z: t.weight(&p("linear_attn.in_proj_z.weight"), value_dim, d),
-                in_proj_b: t.weight(&p("linear_attn.in_proj_b.weight"), nvh, d),
-                in_proj_a: t.weight(&p("linear_attn.in_proj_a.weight"), nvh, d),
-                out_proj: t.weight(&p("linear_attn.out_proj.weight"), d, value_dim),
+                in_proj_qkv: proj(GdnProj::Qkv),
+                in_proj_z: proj(GdnProj::Z),
+                in_proj_b: proj(GdnProj::B),
+                in_proj_a: proj(GdnProj::A),
+                out_proj: proj(GdnProj::Out),
                 mlp_gate,
                 mlp_up,
                 mlp_down,
             })
         }
         LayerType::Full => {
-            let hqp = cfg.q_proj_dim() as usize;
-            let hkv = cfg.kv_dim() as usize;
-            let hq = cfg.q_dim() as usize;
+            let widths = cfg.gqa_widths();
+            let proj = |pj: GqaProj| {
+                let (out, inp) = pj.dims(&widths);
+                t.weight(&p(pj.tensor()), out as usize, inp as usize)
+            };
             OwnedStreamedLayer::Full(OwnedGqaLayer {
                 ln1: t.small(&p("ln1.weight")),
                 ln2: t.small(&p("ln2.weight")),
                 q_norm: t.small(&p("self_attn.q_norm.weight")),
                 k_norm: t.small(&p("self_attn.k_norm.weight")),
-                q_proj: t.weight(&p("self_attn.q_proj.weight"), hqp, d),
-                k_proj: t.weight(&p("self_attn.k_proj.weight"), hkv, d),
-                v_proj: t.weight(&p("self_attn.v_proj.weight"), hkv, d),
-                o_proj: t.weight(&p("self_attn.o_proj.weight"), d, hq),
+                q_proj: proj(GqaProj::Q),
+                k_proj: proj(GqaProj::K),
+                v_proj: proj(GqaProj::V),
+                o_proj: proj(GqaProj::O),
                 mlp_gate,
                 mlp_up,
                 mlp_down,

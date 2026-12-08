@@ -1421,15 +1421,15 @@ pub(crate) fn shard_param_list(cfg: &Qwen35Config, shard: &Shard) -> Vec<(String
 /// - none of their leaf names appear here.
 pub(crate) fn is_quantizable_linear(name: &str) -> bool {
     const LEAVES: &[&str] = &[
-        "in_proj_qkv.weight",
-        "in_proj_z.weight",
-        "in_proj_b.weight",
-        "in_proj_a.weight",
-        "out_proj.weight",
-        "q_proj.weight",
-        "k_proj.weight",
-        "v_proj.weight",
-        "o_proj.weight",
+        GdnProj::Qkv.weight(),
+        GdnProj::Z.weight(),
+        GdnProj::B.weight(),
+        GdnProj::A.weight(),
+        GdnProj::Out.weight(),
+        GqaProj::Q.weight(),
+        GqaProj::K.weight(),
+        GqaProj::V.weight(),
+        GqaProj::O.weight(),
         "gate.weight",
         "up.weight",
         "down.weight",
@@ -1462,9 +1462,9 @@ impl Fusion {
     /// The checkpoint leaves (under `blocks.{l}.`) the group replaces, in row order.
     fn parts(self) -> &'static [&'static str] {
         match self {
-            Self::Qkvz => &["linear_attn.in_proj_qkv.weight", "linear_attn.in_proj_z.weight"],
+            Self::Qkvz => &const { [GdnProj::Qkv.tensor(), GdnProj::Z.tensor()] },
             Self::GateUp => &["mlp.gate.weight", "mlp.up.weight"],
-            Self::Qkv => &["self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight"],
+            Self::Qkv => &const { [GqaProj::Q.tensor(), GqaProj::K.tensor(), GqaProj::V.tensor()] },
         }
     }
 

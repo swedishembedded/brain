@@ -127,6 +127,10 @@ impl GdnMixerShape {
     pub fn conv_dim(&self) -> u32 {
         2 * self.key_dim() + self.value_dim()
     }
+    /// The widths the layer's projections map between, at residual width `d_model`.
+    pub fn widths(&self, d_model: u32) -> GdnWidths {
+        GdnWidths { d_model, conv_dim: self.conv_dim(), value_dim: self.value_dim(), value_heads: self.gdn.h, value_head_dim: self.gdn.dv, conv_kernel: self.conv_kernel }
+    }
     /// GQA-style repeat factor for the linear-attention heads
     /// (`num_v_heads / num_k_heads`).
     pub fn group(&self) -> u32 {
@@ -173,7 +177,70 @@ pub enum GdnProj {
     Out,
 }
 
+/// The widths a Gated DeltaNet layer's tensors are sized by: the residual, the `in_proj_qkv` output
+/// (`2 * key_dim + value_dim`), the value width, the value-head count and width, and the causal conv's taps.
+#[derive(Clone, Copy, Debug)]
+pub struct GdnWidths {
+    pub d_model: u32,
+    pub conv_dim: u32,
+    pub value_dim: u32,
+    pub value_heads: u32,
+    pub value_head_dim: u32,
+    pub conv_kernel: u32,
+}
+
+/// One tensor of a mixer layer's parameter list: a projection (its adapter site `leaf` and `(out, inp)` shape,
+/// which a LoRA build lists as a frozen base and its adapters) or a plain tensor.
+pub enum MixerParam {
+    Linear { name: String, leaf: &'static str, out: usize, inp: usize },
+    Plain { name: String, numel: usize },
+}
+
+impl GdnWidths {
+    /// The layer's mixer parameters under `prefix` (`blocks.{l}.`), in checkpoint order: the four in-projections,
+    /// the conv taps, `A_log`, `dt_bias`, the gated norm's gain and `out_proj`.
+    pub fn params(&self, prefix: &str) -> Vec<MixerParam> {
+        let linear = |proj: GdnProj| {
+            let (out, inp) = proj.dims(self);
+            MixerParam::Linear { name: format!("{prefix}{}", proj.tensor()), leaf: proj.leaf(), out: out as usize, inp: inp as usize }
+        };
+        let plain = |leaf: &str, numel: u32| MixerParam::Plain { name: format!("{prefix}{}.{leaf}", GdnProj::SCOPE), numel: numel as usize };
+        let mut params: Vec<MixerParam> = [GdnProj::Qkv, GdnProj::Z, GdnProj::B, GdnProj::A].map(linear).into();
+        let numels = [self.conv_dim * self.conv_kernel, self.value_heads, self.value_heads, self.value_head_dim];
+        params.extend(MIXER_LEAVES.iter().zip(numels).map(|(leaf, numel)| plain(leaf, numel)));
+        params.push(linear(GdnProj::Out));
+        params
+    }
+}
+
 impl GdnProj {
+    /// Every projection, in the order a layer's parameters, adapter sites and weight tables list them.
+    pub const ALL: [GdnProj; 5] = [GdnProj::Qkv, GdnProj::Z, GdnProj::B, GdnProj::A, GdnProj::Out];
+
+    /// The mixer's checkpoint scope within a layer (`blocks.{l}.linear_attn.*`).
+    pub const SCOPE: &'static str = "linear_attn";
+
+    /// The projection's weight `(out, in)`.
+    pub const fn dims(self, w: &GdnWidths) -> (u32, u32) {
+        match self {
+            GdnProj::Qkv => (w.conv_dim, w.d_model),
+            GdnProj::Z => (w.value_dim, w.d_model),
+            GdnProj::B | GdnProj::A => (w.value_heads, w.d_model),
+            GdnProj::Out => (w.d_model, w.value_dim),
+        }
+    }
+
+    /// The projection's weight within a layer: `linear_attn.` then [`Self::weight`].
+    pub const fn tensor(self) -> &'static str {
+        match self {
+            GdnProj::Qkv => "linear_attn.in_proj_qkv.weight",
+            GdnProj::Z => "linear_attn.in_proj_z.weight",
+            GdnProj::B => "linear_attn.in_proj_b.weight",
+            GdnProj::A => "linear_attn.in_proj_a.weight",
+            GdnProj::Out => "linear_attn.out_proj.weight",
+        }
+    }
+
     /// The projection's checkpoint leaf within a layer's `linear_attn.` scope, which is also its adapter site.
     pub const fn leaf(self) -> &'static str {
         match self {
@@ -1381,14 +1448,17 @@ pub struct GdnLayerBwd<'a> {
 /// projection's backward run by the model's `proj_bwd`. `in_proj_b` writes `d_xn1` first and `in_proj_a`,
 /// `in_proj_z` and, in a submission of its own, `in_proj_qkv` accumulate onto it.
 pub fn gdn_layer_bwd(g: &Gpu, ids: &GdnMixerIds, layer: &GdnLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, GdnProj, &ProjBwd)) {
-    let (d, n) = (layer.d_model, layer.n);
-    let (conv_dim, value_dim, nvh) = (layer.shape.conv_dim(), layer.shape.value_dim(), layer.shape.gdn.h);
+    let n = layer.n;
+    let widths = layer.shape.widths(layer.d_model);
     let (xn1, d_xn1) = (layer.xn1, layer.d_xn1);
-    let req = |d_out, x, dx, k, nout, accumulate| ProjBwd { d_out, x, dx, m: n, k, nout, accumulate };
+    let mut run = |s: &mut Vec<Step>, proj: GdnProj, d_out, x, dx, accumulate| {
+        let (nout, k) = proj.dims(&widths);
+        proj_bwd(s, proj, &ProjBwd { d_out, x, dx, m: n, k, nout, accumulate });
+    };
 
-    let d_gated = g.storage((n * value_dim) as u64);
+    let d_gated = g.storage((n * widths.value_dim) as u64);
     let mut s = Vec::new();
-    proj_bwd(&mut s, GdnProj::Out, &req(layer.d_out, &layer.acts.gated, &d_gated, value_dim, d, false));
+    run(&mut s, GdnProj::Out, layer.d_out, &layer.acts.gated, &d_gated, false);
     g.submit(&[], &s);
 
     let (d_mixed_qkv, d_bproj, d_aproj, d_z) = match &layer.acts.saved {
@@ -1400,12 +1470,12 @@ pub fn gdn_layer_bwd(g: &Gpu, ids: &GdnMixerIds, layer: &GdnLayerBwd, proj_bwd: 
     };
 
     let mut s = Vec::new();
-    proj_bwd(&mut s, GdnProj::B, &req(&d_bproj, xn1, d_xn1, d, nvh, false));
-    proj_bwd(&mut s, GdnProj::A, &req(&d_aproj, xn1, d_xn1, d, nvh, true));
-    proj_bwd(&mut s, GdnProj::Z, &req(&d_z, xn1, d_xn1, d, value_dim, true));
+    run(&mut s, GdnProj::B, &d_bproj, xn1, d_xn1, false);
+    run(&mut s, GdnProj::A, &d_aproj, xn1, d_xn1, true);
+    run(&mut s, GdnProj::Z, &d_z, xn1, d_xn1, true);
     g.submit(&[], &s);
     let mut s = Vec::new();
-    proj_bwd(&mut s, GdnProj::Qkv, &req(&d_mixed_qkv, xn1, d_xn1, d, conv_dim, true));
+    run(&mut s, GdnProj::Qkv, &d_mixed_qkv, xn1, d_xn1, true);
     g.submit(&[], &s);
 }
 

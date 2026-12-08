@@ -109,6 +109,8 @@ use checkpoint::gguf::MmapGguf;
 use checkpoint::st::ModelCard;
 use gguf::import::{self, Mapped};
 use gguf::ArchKv;
+use model::gdn_mixer::GdnProj;
+use model::gqa_mixer::GqaProj;
 
 use crate::config::{layer_types, LayerType, Qwen35Config};
 
@@ -270,26 +272,26 @@ pub(crate) fn classify(name: &str, cfg: &Qwen35Config) -> Mapped {
         Role::AttnNorm => Mapped::Simple(p("ln1.weight")),
         Role::FfnNorm => Mapped::Simple(p("ln2.weight")),
         // Full attention.
-        Role::AttnQ => Mapped::Simple(p("self_attn.q_proj.weight")),
-        Role::AttnK => Mapped::Simple(p("self_attn.k_proj.weight")),
-        Role::AttnV => Mapped::Simple(p("self_attn.v_proj.weight")),
+        Role::AttnQ => Mapped::Simple(p(GqaProj::Q.tensor())),
+        Role::AttnK => Mapped::Simple(p(GqaProj::K.tensor())),
+        Role::AttnV => Mapped::Simple(p(GqaProj::V.tensor())),
         Role::AttnQNorm => Mapped::Simple(p("self_attn.q_norm.weight")),
         Role::AttnKNorm => Mapped::Simple(p("self_attn.k_norm.weight")),
-        Role::AttnOutput => Mapped::Simple(p("self_attn.o_proj.weight")),
+        Role::AttnOutput => Mapped::Simple(p(GqaProj::O.tensor())),
         // Gated DeltaNet (linear attention). Eight of these leaves are indexed
         // by VALUE head, which llama.cpp stores group-major; the model wants
         // sub-major (see `gguf::gdn_order`). `ssm_a` additionally holds
         // `-exp(A_log)`, which `GdnLeaf::ALog`'s fix undoes too - a plain
         // `ElemOp::LnNeg` here was the original defect's other half.
-        Role::AttnQkv => gdn(p("linear_attn.in_proj_qkv.weight")),
-        Role::AttnGate => gdn(p("linear_attn.in_proj_z.weight")),
-        Role::SsmAlpha => gdn(p("linear_attn.in_proj_a.weight")),
-        Role::SsmBeta => gdn(p("linear_attn.in_proj_b.weight")),
+        Role::AttnQkv => gdn(p(GdnProj::Qkv.tensor())),
+        Role::AttnGate => gdn(p(GdnProj::Z.tensor())),
+        Role::SsmAlpha => gdn(p(GdnProj::A.tensor())),
+        Role::SsmBeta => gdn(p(GdnProj::B.tensor())),
         Role::SsmConv1d => gdn(p("linear_attn.conv1d.weight")),
         Role::SsmA => gdn(p("linear_attn.A_log")),
         Role::SsmDtBias => gdn(p("linear_attn.dt_bias")),
         Role::SsmNorm => Mapped::Simple(p("linear_attn.norm.weight")),
-        Role::SsmOut => gdn(p("linear_attn.out_proj.weight")),
+        Role::SsmOut => gdn(p(GdnProj::Out.tensor())),
         // MoE.
         Role::FfnGateInp => Mapped::Simple(p("mlp.router.weight")),
         Role::FfnGateInpShexp => Mapped::Simple(p("mlp.shared_expert_gate.weight")),

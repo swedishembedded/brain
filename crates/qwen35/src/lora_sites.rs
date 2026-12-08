@@ -19,28 +19,18 @@
 
 use model::adapter::sites::LoraSites;
 use model::adapter::{LinearSite, TargetSpec};
+use model::gdn_mixer::GdnProj;
+use model::gqa_mixer::GqaProj;
 
 use crate::config::{LayerType, Qwen35Config};
 
 impl LoraSites for Qwen35Config {
     fn lora_sites(&self) -> Vec<LinearSite> {
         let (d, ff) = (self.d_model as usize, self.intermediate_size as usize);
-        let (conv, value) = (self.linear_conv_dim() as usize, self.linear_value_dim() as usize);
-        let heads = self.linear_num_value_heads as usize;
-        let (q_proj, q, kv) = (self.q_proj_dim() as usize, self.q_dim() as usize, self.kv_dim() as usize);
-        let gdn: [(&'static str, &str, usize, usize); 5] = [
-            ("in_proj_qkv", "linear_attn.in_proj_qkv.weight", conv, d),
-            ("in_proj_z", "linear_attn.in_proj_z.weight", value, d),
-            ("in_proj_b", "linear_attn.in_proj_b.weight", heads, d),
-            ("in_proj_a", "linear_attn.in_proj_a.weight", heads, d),
-            ("out_proj", "linear_attn.out_proj.weight", d, value),
-        ];
-        let gqa: [(&'static str, &str, usize, usize); 4] = [
-            ("q_proj", "self_attn.q_proj.weight", q_proj, d),
-            ("k_proj", "self_attn.k_proj.weight", kv, d),
-            ("v_proj", "self_attn.v_proj.weight", kv, d),
-            ("o_proj", "self_attn.o_proj.weight", d, q),
-        ];
+        let site = |leaf: &'static str, tail: &'static str, (out, inp): (u32, u32)| (leaf, tail, out as usize, inp as usize);
+        let (gdn_widths, gqa_widths) = (self.gdn_widths(), self.gqa_widths());
+        let gdn = GdnProj::ALL.map(|p| site(p.leaf(), p.tensor(), p.dims(&gdn_widths)));
+        let gqa = GqaProj::ALL.map(|p| site(p.leaf(), p.tensor(), p.dims(&gqa_widths)));
         let mlp: [(&'static str, &str, usize, usize); 3] = [("gate", "mlp.gate.weight", ff, d), ("up", "mlp.up.weight", ff, d), ("down", "mlp.down.weight", d, ff)];
         let mut sites = Vec::new();
         for (layer, ty) in self.layer_types().into_iter().enumerate() {

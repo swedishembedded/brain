@@ -23,6 +23,9 @@ use model::dispatch::LORA_SLOT_NONE;
 use model::paged::{KvNamespace, BASE_KV_NAMESPACE};
 use model::serve::{AdapterAvailability, AdapterId};
 
+use model::gdn_mixer::GdnProj;
+use model::gqa_mixer::GqaProj;
+
 use crate::config::Qwen35Config;
 use crate::model::Qwen35;
 
@@ -30,14 +33,16 @@ impl AdapterServing for Qwen35Config {
     /// The token mixers of both layer kinds: the GDN projections and the GQA
     /// projections. (The MLP linears are `gate`, `up` and `down`.)
     fn attention_leaves(&self) -> Vec<&'static str> {
-        vec!["in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "out_proj", "q_proj", "k_proj", "v_proj", "o_proj"]
+        GdnProj::ALL.iter().map(|p| p.leaf()).chain(GqaProj::ALL.iter().map(|p| p.leaf())).collect()
     }
 
     /// The linears that read one normed activation: a Gated-DeltaNet layer's
     /// four input projections, a full-attention layer's q/k/v, and the MLP's
     /// gate and up. (`out_proj`, `o_proj` and `down` each read their own.)
     fn input_groups(&self) -> Vec<Vec<&'static str>> {
-        vec![vec!["in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"], vec!["q_proj", "k_proj", "v_proj"], vec!["gate", "up"]]
+        let gdn = [GdnProj::Qkv, GdnProj::Z, GdnProj::B, GdnProj::A].map(GdnProj::leaf).to_vec();
+        let gqa = [GqaProj::Q, GqaProj::K, GqaProj::V].map(GqaProj::leaf).to_vec();
+        vec![gdn, gqa, vec!["gate", "up"]]
     }
 }
 

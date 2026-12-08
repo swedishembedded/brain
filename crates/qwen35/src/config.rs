@@ -26,6 +26,8 @@
 //! default here mirrors the *reference's* default, not "off".
 
 use model::kv_tier::KvTier;
+use model::gdn_mixer::{GdnProj, GdnWidths, MixerParam};
+use model::gqa_mixer::{GqaProj, GqaWidths};
 use serde_json::Value;
 
 pub use qwen3::LoraCfg;
@@ -39,10 +41,8 @@ pub use qwen3::LoraCfg;
 /// no experts to exclude, and `crates/qwen3`'s own dense-MLP LoRA support
 /// already targets these exact leaf names, so extending here is mechanical).
 pub fn lora_targets() -> Vec<String> {
-    ["in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "out_proj", "q_proj", "k_proj", "v_proj", "o_proj", "gate", "up", "down"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+    let mixers = GdnProj::ALL.iter().map(|p| p.leaf()).chain(GqaProj::ALL.iter().map(|p| p.leaf()));
+    mixers.chain(["gate", "up", "down"]).map(str::to_string).collect()
 }
 
 /// The LoRA target names of an EdgeRock anchor memory's seven read-side linears (`memory.<leaf>`): the query,
@@ -466,6 +466,21 @@ impl Qwen35Config {
         let w = u64::from;
         model::memplan::DecoderWidths { layers: w(self.n_layers), d_model: w(self.d_model), q_width: w(2 * self.q_dim()), kv_width: w(self.kv_dim()), ffn_width: w(self.intermediate_size), vocab: w(self.vocab) }
     }
+    /// The widths a Gated DeltaNet layer's tensors are sized by.
+    pub fn gdn_widths(&self) -> GdnWidths {
+        GdnWidths {
+            d_model: self.d_model,
+            conv_dim: self.linear_conv_dim(),
+            value_dim: self.linear_value_dim(),
+            value_heads: self.linear_num_value_heads,
+            value_head_dim: self.linear_value_head_dim,
+            conv_kernel: self.linear_conv_kernel_dim,
+        }
+    }
+    /// The widths a full-attention layer's tensors are sized by.
+    pub fn gqa_widths(&self) -> GqaWidths {
+        GqaWidths { d_model: self.d_model, q_proj_dim: self.q_proj_dim(), q_dim: self.q_dim(), kv_dim: self.kv_dim(), head_dim: self.head_dim }
+    }
     pub fn group(&self) -> u32 {
         self.n_heads / self.n_kv_heads
     }
@@ -563,30 +578,10 @@ impl Qwen35Config {
     pub fn layer_leaves(&self, ty: LayerType) -> Vec<(&'static str, u32, u32)> {
         let d = self.d_model;
         let ff = self.intermediate_size;
-        let mut leaves = match ty {
-            LayerType::Linear => {
-                let conv_dim = self.linear_conv_dim();
-                let value_dim = self.linear_value_dim();
-                let nvh = self.linear_num_value_heads;
-                vec![
-                    ("linear_attn.in_proj_qkv.weight", conv_dim, d),
-                    ("linear_attn.in_proj_z.weight", value_dim, d),
-                    ("linear_attn.in_proj_b.weight", nvh, d),
-                    ("linear_attn.in_proj_a.weight", nvh, d),
-                    ("linear_attn.out_proj.weight", d, value_dim),
-                ]
-            }
-            LayerType::Full => {
-                let hqp = self.q_proj_dim();
-                let hkv = self.kv_dim();
-                let hq = self.q_dim();
-                vec![
-                    ("self_attn.q_proj.weight", hqp, d),
-                    ("self_attn.k_proj.weight", hkv, d),
-                    ("self_attn.v_proj.weight", hkv, d),
-                    ("self_attn.o_proj.weight", d, hq),
-                ]
-            }
+        let leaf = |(tensor, (out, inp)): (&'static str, (u32, u32))| (tensor, out, inp);
+        let mut leaves: Vec<(&'static str, u32, u32)> = match ty {
+            LayerType::Linear => GdnProj::ALL.iter().map(|p| leaf((p.tensor(), p.dims(&self.gdn_widths())))).collect(),
+            LayerType::Full => GqaProj::ALL.iter().map(|p| leaf((p.tensor(), p.dims(&self.gqa_widths())))).collect(),
         };
         leaves.push(("mlp.gate.weight", ff, d));
         leaves.push(("mlp.up.weight", ff, d));
@@ -904,6 +899,14 @@ impl Qwen35Config {
                 out_v.push((name, o * i));
             }
         };
+        let push_mixer = |out_v: &mut Vec<(String, usize)>, params: Vec<MixerParam>| {
+            for param in params {
+                match param {
+                    MixerParam::Linear { name, leaf, out, inp } => lin(out_v, name, leaf, out, inp),
+                    MixerParam::Plain { name, numel } => out_v.push((name, numel)),
+                }
+            }
+        };
         let mut out: Vec<(String, usize)> = vec![("tok.weight".to_string(), v * d)];
 
         let types = self.layer_types();
@@ -912,45 +915,20 @@ impl Qwen35Config {
             let p = |s: &str| format!("blocks.{l}.{s}");
             out.push((p("ln1.weight"), d));
 
-            match ty {
-                LayerType::Linear => {
-                    let kdim = self.linear_key_dim() as usize;
-                    let vdim = self.linear_value_dim() as usize;
-                    let conv_dim = self.linear_conv_dim() as usize;
-                    let k = self.linear_conv_kernel_dim as usize;
-                    let nvh = self.linear_num_value_heads as usize;
-                    let hvd = self.linear_value_head_dim as usize;
-                    lin(&mut out, p("linear_attn.in_proj_qkv.weight"), "in_proj_qkv", conv_dim, d);
-                    lin(&mut out, p("linear_attn.in_proj_z.weight"), "in_proj_z", vdim, d);
-                    lin(&mut out, p("linear_attn.in_proj_b.weight"), "in_proj_b", nvh, d);
-                    lin(&mut out, p("linear_attn.in_proj_a.weight"), "in_proj_a", nvh, d);
-                    out.push((p("linear_attn.conv1d.weight"), conv_dim * k));
-                    out.push((p("linear_attn.A_log"), nvh));
-                    out.push((p("linear_attn.dt_bias"), nvh));
-                    out.push((p("linear_attn.norm.weight"), hvd));
-                    lin(&mut out, p("linear_attn.out_proj.weight"), "out_proj", d, vdim);
-                    let _ = kdim; // kept for readability of the shape derivation above
-                }
-                LayerType::Full => {
-                    let hq = self.q_dim() as usize;
-                    let hqp = self.q_proj_dim() as usize;
-                    let hkv = self.kv_dim() as usize;
-                    let hd = self.head_dim as usize;
-                    lin(&mut out, p("self_attn.q_proj.weight"), "q_proj", hqp, d);
-                    lin(&mut out, p("self_attn.k_proj.weight"), "k_proj", hkv, d);
-                    lin(&mut out, p("self_attn.v_proj.weight"), "v_proj", hkv, d);
-                    out.push((p("self_attn.q_norm.weight"), hd));
-                    out.push((p("self_attn.k_norm.weight"), hd));
-                    lin(&mut out, p("self_attn.o_proj.weight"), "o_proj", d, hq);
-                    // Never a quantized tier. The read-side linears are LoRA sites under their own
-                    // `memory.` target names; the norms, the read gate and the admission scorer are plain.
-                    let linears = self.memory_linears();
-                    for (leaf, numel) in self.memory_leaves() {
-                        let name = p(&format!("memory.{leaf}"));
-                        match linears.iter().find(|(l, _, _)| *l == leaf) {
-                            Some(&(_, o, i)) => lin(&mut out, name, &format!("memory.{}", leaf.trim_end_matches(".weight")), o, i),
-                            None => out.push((name, numel)),
-                        }
+            let mixer = match ty {
+                LayerType::Linear => self.gdn_widths().params(&p("")),
+                LayerType::Full => self.gqa_widths().params(&p("")),
+            };
+            push_mixer(&mut out, mixer);
+            if *ty == LayerType::Full {
+                // Never a quantized tier. The read-side linears are LoRA sites under their own
+                // `memory.` target names; the norms, the read gate and the admission scorer are plain.
+                let linears = self.memory_linears();
+                for (leaf, numel) in self.memory_leaves() {
+                    let name = p(&format!("memory.{leaf}"));
+                    match linears.iter().find(|(l, _, _)| *l == leaf) {
+                        Some(&(_, o, i)) => lin(&mut out, name, &format!("memory.{}", leaf.trim_end_matches(".weight")), o, i),
+                        None => out.push((name, numel)),
                     }
                 }
             }
@@ -981,16 +959,7 @@ impl Qwen35Config {
             lin(&mut out, "mtp.fc_h.weight".to_string(), "fc_h", d, d);
 
             out.push(("mtp.layers.0.ln1.weight".to_string(), d));
-            let hq = self.q_dim() as usize;
-            let hqp = self.q_proj_dim() as usize;
-            let hkv = self.kv_dim() as usize;
-            let hd = self.head_dim as usize;
-            lin(&mut out, "mtp.layers.0.self_attn.q_proj.weight".to_string(), "q_proj", hqp, d);
-            lin(&mut out, "mtp.layers.0.self_attn.k_proj.weight".to_string(), "k_proj", hkv, d);
-            lin(&mut out, "mtp.layers.0.self_attn.v_proj.weight".to_string(), "v_proj", hkv, d);
-            out.push(("mtp.layers.0.self_attn.q_norm.weight".to_string(), hd));
-            out.push(("mtp.layers.0.self_attn.k_norm.weight".to_string(), hd));
-            lin(&mut out, "mtp.layers.0.self_attn.o_proj.weight".to_string(), "o_proj", d, hq);
+            push_mixer(&mut out, self.gqa_widths().params("mtp.layers.0."));
             out.push(("mtp.layers.0.ln2.weight".to_string(), d));
             lin(&mut out, "mtp.layers.0.mlp.gate.weight".to_string(), "gate", ff, d);
             lin(&mut out, "mtp.layers.0.mlp.up.weight".to_string(), "up", ff, d);

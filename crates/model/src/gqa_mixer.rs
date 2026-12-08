@@ -30,6 +30,7 @@ use gpu_core::{DeviceBuffer, Gpu, Step};
 use crate::flash_ext::{flash_ext_bwd, flash_ext_fwd, flash_ext_paged_fwd, paged_index, AttnInputGrads, AttnInputs, AttnOptions, Contiguous, FlashExtIds, HeadShape, KvPlanes, PagedKv, PagedSeq};
 use crate::kv_tier::{KvKernels, KvLayer};
 use crate::block::{flash_gqa_causal_bwd, flash_gqa_causal_fwd, gqa_bwd, gqa_fwd, rmsnorm_bwd, rmsnorm_fwd, rope2d_partial_bwd, rope2d_partial_fwd, FlashGqaIds, Gqa, KernelIds, ProjBwd};
+use crate::gdn_mixer::MixerParam;
 
 /// Kernel-pipeline indices [`gqa_mixer_fwd`]/[`gqa_mixer_bwd`] dispatch,
 /// beyond `kernels`. Resolved by the calling model against its own
@@ -91,6 +92,11 @@ impl GqaMixerShape {
     pub fn kvd(&self) -> u32 {
         self.n_kv_heads * self.head_dim
     }
+    /// The widths the layer's projections map between, at residual width `d_model` (`q_proj` emits the doubled
+    /// `[value|gate]` query).
+    pub fn widths(&self, d_model: u32) -> GqaWidths {
+        GqaWidths { d_model, q_proj_dim: 2 * self.qd(), q_dim: self.qd(), kv_dim: self.kvd(), head_dim: self.head_dim }
+    }
 }
 
 /// The mixer's non-projection weights - never a LoRA target, never
@@ -110,18 +116,23 @@ pub struct GqaMixerGrads<'a> {
     pub k_norm: Option<&'a DeviceBuffer>,
 }
 
+/// The QK-norm gains' checkpoint leaves within a layer's `self_attn.` scope.
+const QK_NORM_LEAVES: [&str; 2] = ["q_norm.weight", "k_norm.weight"];
+
 impl<'a> GqaMixerWeights<'a> {
     /// The QK-norm gains looked up by their checkpoint leaves (`q_norm.weight`, `k_norm.weight`) through the caller's
     /// `weight`, beside the rotary tables the call attends with.
     pub fn by_leaf(weight: impl Fn(&str) -> &'a DeviceBuffer, cos: &'a DeviceBuffer, sin: &'a DeviceBuffer) -> Self {
-        GqaMixerWeights { q_norm: weight("q_norm.weight"), k_norm: weight("k_norm.weight"), cos, sin }
+        let [q_norm, k_norm] = QK_NORM_LEAVES.map(weight);
+        GqaMixerWeights { q_norm, k_norm, cos, sin }
     }
 }
 
 impl<'a> GqaMixerGrads<'a> {
     /// The gradient buffers of [`GqaMixerWeights::by_leaf`]'s gains, `None` where `grad` says the leaf is frozen.
     pub fn by_leaf(grad: impl Fn(&str) -> Option<&'a DeviceBuffer>) -> Self {
-        GqaMixerGrads { q_norm: grad("q_norm.weight"), k_norm: grad("k_norm.weight") }
+        let [q_norm, k_norm] = QK_NORM_LEAVES.map(grad);
+        GqaMixerGrads { q_norm, k_norm }
     }
 }
 
@@ -1085,7 +1096,57 @@ pub enum GqaProj {
     O,
 }
 
+/// The widths a GQA layer's tensors are sized by: the residual, the doubled `[value|gate]` query, the query value
+/// width, the key/value width and the head width (the QK-norm gains).
+#[derive(Clone, Copy, Debug)]
+pub struct GqaWidths {
+    pub d_model: u32,
+    pub q_proj_dim: u32,
+    pub q_dim: u32,
+    pub kv_dim: u32,
+    pub head_dim: u32,
+}
+
+impl GqaWidths {
+    /// The layer's attention parameters under `prefix` (`blocks.{l}.`), in checkpoint order: `q_proj`, `k_proj`,
+    /// `v_proj`, the two QK-norm gains and `o_proj`.
+    pub fn params(&self, prefix: &str) -> Vec<MixerParam> {
+        let linear = |proj: GqaProj| {
+            let (out, inp) = proj.dims(self);
+            MixerParam::Linear { name: format!("{prefix}{}", proj.tensor()), leaf: proj.leaf(), out: out as usize, inp: inp as usize }
+        };
+        let norm = |leaf: &str| MixerParam::Plain { name: format!("{prefix}{}.{leaf}", GqaProj::SCOPE), numel: self.head_dim as usize };
+        let [q_norm, k_norm] = QK_NORM_LEAVES.map(norm);
+        vec![linear(GqaProj::Q), linear(GqaProj::K), linear(GqaProj::V), q_norm, k_norm, linear(GqaProj::O)]
+    }
+}
+
 impl GqaProj {
+    /// Every projection, in the order a layer's parameters, adapter sites and weight tables list them.
+    pub const ALL: [GqaProj; 4] = [GqaProj::Q, GqaProj::K, GqaProj::V, GqaProj::O];
+
+    /// The attention's checkpoint scope within a layer (`blocks.{l}.self_attn.*`).
+    pub const SCOPE: &'static str = "self_attn";
+
+    /// The projection's weight `(out, in)`.
+    pub const fn dims(self, w: &GqaWidths) -> (u32, u32) {
+        match self {
+            GqaProj::Q => (w.q_proj_dim, w.d_model),
+            GqaProj::K | GqaProj::V => (w.kv_dim, w.d_model),
+            GqaProj::O => (w.d_model, w.q_dim),
+        }
+    }
+
+    /// The projection's weight within a layer: `self_attn.` then [`Self::weight`].
+    pub const fn tensor(self) -> &'static str {
+        match self {
+            GqaProj::Q => "self_attn.q_proj.weight",
+            GqaProj::K => "self_attn.k_proj.weight",
+            GqaProj::V => "self_attn.v_proj.weight",
+            GqaProj::O => "self_attn.o_proj.weight",
+        }
+    }
+
     /// The projection's checkpoint leaf within a layer's `self_attn.` scope, which is also its adapter site.
     pub const fn leaf(self) -> &'static str {
         match self {
@@ -1132,23 +1193,25 @@ pub struct GqaLayerBwd<'a> {
 /// The reverse of a GQA layer - `o_proj`, the mixer, then `q_proj`, `k_proj` and `v_proj` - with each projection's
 /// backward run by the model's `proj_bwd`. `q_proj` writes `d_xn1` first, `k_proj` and `v_proj` accumulate onto it.
 pub fn gqa_layer_bwd(g: &Gpu, ids: &GqaMixerIds, layer: &GqaLayerBwd, proj_bwd: &mut dyn FnMut(&mut Vec<Step>, GqaProj, &ProjBwd)) {
-    let (d, n) = (layer.d_model, layer.n);
-    let (qd, kvd) = (layer.shape.qd(), layer.shape.kvd());
+    let n = layer.n;
+    let widths = layer.shape.widths(layer.d_model);
     let (xn1, d_xn1) = (layer.xn1, layer.d_xn1);
-    let req = |d_out, x, dx, k, nout, accumulate| ProjBwd { d_out, x, dx, m: n, k, nout, accumulate };
+    let mut run = |s: &mut Vec<Step>, proj: GqaProj, d_out, x, dx, accumulate| {
+        let (nout, k) = proj.dims(&widths);
+        proj_bwd(s, proj, &ProjBwd { d_out, x, dx, m: n, k, nout, accumulate });
+    };
 
-    let d_ctx_gated = g.storage((n * qd) as u64);
+    let d_ctx_gated = g.storage((n * widths.q_dim) as u64);
     let mut s = Vec::new();
-    proj_bwd(&mut s, GqaProj::O, &req(layer.d_out, &layer.acts.ctx_gated, &d_ctx_gated, qd, d, false));
+    run(&mut s, GqaProj::O, layer.d_out, &layer.acts.ctx_gated, &d_ctx_gated, false);
     g.submit(&[], &s);
 
     let (d_q_full, d_k, d_v) = gqa_mixer_bwd(g, ids, &layer.shape, &layer.weights, &layer.grads, &layer.acts.internals, &d_ctx_gated, n);
 
-    // `q_proj` produces the doubled `[value|gate]` query.
     let mut s = Vec::new();
-    proj_bwd(&mut s, GqaProj::Q, &req(&d_q_full, xn1, d_xn1, d, 2 * qd, false));
-    proj_bwd(&mut s, GqaProj::K, &req(&d_k, xn1, d_xn1, d, kvd, true));
-    proj_bwd(&mut s, GqaProj::V, &req(&d_v, xn1, d_xn1, d, kvd, true));
+    run(&mut s, GqaProj::Q, &d_q_full, xn1, d_xn1, false);
+    run(&mut s, GqaProj::K, &d_k, xn1, d_xn1, true);
+    run(&mut s, GqaProj::V, &d_v, xn1, d_xn1, true);
     g.submit(&[], &s);
 }
 
