@@ -19,7 +19,6 @@ brain-yolov8-faces.workspace = true
 brain-invoke.workspace = true
 brain-capability.workspace = true
 brain-loader.workspace = true
-brain-imaging.workspace = true
 # The NPU route: the ONNX writer, INT8 calibration and the OpenVINO session.
 brain-npu.workspace = true
 brain-onnx.workspace = true

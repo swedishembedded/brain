@@ -14,7 +14,6 @@ path = "src/lib.rs"
 
 [dependencies]
 brain-gpu-core.workspace = true
-brain-backend-cpu.workspace = true
 brain-kernels.workspace = true
 brain-audio.workspace = true
 brain-onnx.workspace = true

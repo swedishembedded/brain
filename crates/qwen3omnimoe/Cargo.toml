@@ -32,7 +32,6 @@ brain-capability.workspace = true
 brain-data.workspace = true
 brain-residency.workspace = true
 serde_json.workspace = true
-minijinja.workspace = true
 
 [dev-dependencies]
 brain-capability-mock.workspace = true

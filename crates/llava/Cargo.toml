@@ -22,10 +22,7 @@ brain-capability.workspace = true
 brain-captioner.workspace = true
 brain-model.workspace = true
 brain-gpu-core.workspace = true
-brain-kernels.workspace = true
-brain-paramstore.workspace = true
 serde_json.workspace = true
-bytemuck.workspace = true
 # The caption provider tokenizes (data) and reads safetensors (checkpoint)
 # at run time, not just in tests.
 brain-data.workspace = true

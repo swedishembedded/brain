@@ -678,7 +678,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonschema",
- "libc",
  "rand 0.10.4",
  "rustls",
  "serde",
@@ -881,7 +880,6 @@ name = "brain-campplus"
 version = "8.0.0"
 dependencies = [
  "brain-audio",
- "brain-backend-cpu",
  "brain-gpu-core",
  "brain-kernels",
  "brain-onnx",
@@ -943,7 +941,6 @@ dependencies = [
  "brain-deepseek2ocr",
  "brain-deepseekocr2",
  "brain-deepseekvl",
- "brain-dflash2",
  "brain-diamond",
  "brain-events",
  "brain-fastvlm",
@@ -1051,10 +1048,7 @@ dependencies = [
  "brain-kernels",
  "brain-model",
  "brain-modelstore",
- "brain-optim",
- "brain-paramstore",
  "brain-testutil",
- "bytemuck",
  "serde_json",
 ]
 
@@ -1087,7 +1081,6 @@ dependencies = [
  "brain-deepseek2ocr",
  "brain-deepseekocr2",
  "brain-deepseekvl",
- "brain-ecapatdnn",
  "brain-eval",
  "brain-events",
  "brain-fastvlm",
@@ -1113,7 +1106,6 @@ dependencies = [
  "brain-lpips",
  "brain-ltxv",
  "brain-memauth",
- "brain-mimi",
  "brain-minicpmv",
  "brain-minimaxh3",
  "brain-minimaxmusic3",
@@ -1161,16 +1153,13 @@ dependencies = [
  "brain-vulkan",
  "brain-wan",
  "brain-yolov8",
- "clap",
  "crossterm",
  "libc",
  "ratatui",
- "serde",
  "serde_json",
  "serde_norway",
  "tokio",
  "tower",
- "ureq",
 ]
 
 [[package]]
@@ -1207,7 +1196,6 @@ dependencies = [
  "brain-paramstore",
  "brain-testutil",
  "brain-vae",
- "brain-vision",
  "brain-vqgan",
  "serde_json",
 ]
@@ -1568,7 +1556,6 @@ dependencies = [
  "brain-qwen3",
  "brain-testutil",
  "brain-vision",
- "bytemuck",
  "serde_json",
 ]
 
@@ -1599,10 +1586,7 @@ dependencies = [
  "brain-kernels",
  "brain-model",
  "brain-modelstore",
- "brain-optim",
- "brain-paramstore",
  "brain-testutil",
- "bytemuck",
  "serde_json",
 ]
 
@@ -1798,7 +1782,6 @@ dependencies = [
  "brain-paramstore",
  "brain-testutil",
  "bytemuck",
- "pollster",
  "serde_json",
  "wgpu",
 ]
@@ -1925,7 +1908,6 @@ dependencies = [
  "brain-paramstore",
  "brain-survival",
  "brain-testutil",
- "bytemuck",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2116,13 +2098,10 @@ dependencies = [
  "brain-gguf",
  "brain-gpu-core",
  "brain-imaging",
- "brain-kernels",
  "brain-model",
  "brain-modelstore",
- "brain-paramstore",
  "brain-qwen3",
  "brain-testutil",
- "bytemuck",
  "serde_json",
 ]
 
@@ -2511,7 +2490,6 @@ dependencies = [
 name = "brain-npu"
 version = "8.0.0"
 dependencies = [
- "brain-backend-api",
  "brain-capability",
  "brain-checkpoint",
  "brain-chronos2",
@@ -2544,7 +2522,6 @@ dependencies = [
  "brain-worldmirror2",
  "brain-yolov8",
  "brain-zipdepth",
- "bytemuck",
  "openvino",
  "serde_json",
 ]
@@ -2611,7 +2588,6 @@ dependencies = [
  "brain-testutil",
  "bytemuck",
  "libc",
- "pollster",
  "serde_json",
  "wgpu",
 ]
@@ -2643,7 +2619,6 @@ dependencies = [
  "brain-kernels",
  "brain-testutil",
  "bytemuck",
- "pollster",
  "wgpu",
 ]
 
@@ -2758,7 +2733,6 @@ dependencies = [
  "brain-testutil",
  "brain-weightset",
  "bytemuck",
- "pollster",
  "serde_json",
  "wgpu",
 ]
@@ -2782,7 +2756,6 @@ dependencies = [
  "brain-qwen3vl",
  "brain-testutil",
  "bytemuck",
- "pollster",
  "serde_json",
  "wgpu",
 ]
@@ -2830,7 +2803,6 @@ dependencies = [
  "brain-qwen3vl",
  "brain-residency",
  "brain-testutil",
- "minijinja",
  "safetensors",
  "serde_json",
 ]
@@ -3250,7 +3222,6 @@ dependencies = [
  "brain-paramstore",
  "brain-seed",
  "brain-testutil",
- "bytemuck",
  "serde_json",
 ]
 
@@ -3415,7 +3386,6 @@ dependencies = [
  "brain-paramstore",
  "brain-seed",
  "brain-testutil",
- "bytemuck",
  "serde_json",
 ]
 
@@ -3469,7 +3439,6 @@ dependencies = [
  "brain-seed",
  "brain-testutil",
  "bytemuck",
- "pollster",
  "serde_json",
  "wgpu",
 ]
@@ -8085,7 +8054,6 @@ dependencies = [
 name = "sample-models-diamond"
 version = "8.0.0"
 dependencies = [
- "brain-capability",
  "brain-diamond",
  "brain-invoke",
  "brain-wm-display",
@@ -8271,7 +8239,6 @@ dependencies = [
  "brain-invoke",
  "brain-server",
  "brain-timesfm3",
- "serde_json",
 ]
 
 [[package]]
@@ -8320,7 +8287,6 @@ dependencies = [
  "brain-capability",
  "brain-checkpoint",
  "brain-data",
- "brain-imaging",
  "brain-invoke",
  "brain-loader",
  "brain-model",

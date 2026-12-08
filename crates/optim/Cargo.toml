@@ -27,7 +27,6 @@ brain-backend-cpu.workspace = true
 # The file-backed optimizer state releases its pages from the page cache as it streams (`storage::FileBacking`).
 libc.workspace = true
 wgpu.workspace = true
-pollster.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl"] }

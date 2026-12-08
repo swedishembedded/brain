@@ -77,8 +77,6 @@ brain-qwen3tts.workspace = true
 brain-minimaxmusic3.workspace = true
 brain-minimaxh3.workspace = true
 brain-cosyvoice.workspace = true
-brain-mimi.workspace = true
-brain-ecapatdnn.workspace = true
 brain-audio.workspace = true
 brain-nemotronasr.workspace = true
 brain-qwen3asr.workspace = true
@@ -128,7 +126,6 @@ brain-loader.workspace = true
 # the ONE global `tracing_subscriber` install. Only this binary installs one;
 # every library crate emits through the plain `tracing` facade.
 brain-trace.workspace = true
-clap.workspace = true
 # `brain models list`'s interactive tree (TTY only - piped/`--plain` output
 # never touches either of these, same split `braintop` draws between its TUI
 # and `--cli` paths).
@@ -151,9 +148,6 @@ brain-fincast.workspace = true
 brain-timesfm3.workspace = true
 brain-onnx.workspace = true
 brain-npu.workspace = true
-# `document-study`'s dataset/report boundary: typed, `deny_unknown_fields`
-# structs at the point of entry rather than permissive `Value` indexing.
-serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 brain-vulkan = { workspace = true, optional = true }
@@ -170,9 +164,6 @@ brain-deepseek2ocr.workspace = true
 # DeepSeek-OCR-2: `deepseekocr2::caps` and `deepseekocr2::import`, same shape.
 brain-deepseekocr2.workspace = true
 brain-imgpipe.workspace = true
-# `brain pull`: a blocking, streaming HTTP client (rustls, no system OpenSSL)
-# is enough for a one-shot CLI download; no need to pull tokio in for this.
-ureq.workspace = true
 
 [dev-dependencies]
 # The SDK's perception pipeline, for the CLI-equals-SDK acceptance test.

@@ -21,7 +21,6 @@ brain-forecast.workspace = true
 brain-forecastops.workspace = true
 # The JSONL server over stdio or a Unix socket.
 brain-server.workspace = true
-serde_json.workspace = true
 
 [package.metadata.brain]
 # `make check/samples` fails if the real `cargo tree` closure exceeds this.

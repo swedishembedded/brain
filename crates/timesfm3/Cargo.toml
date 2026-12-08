@@ -25,7 +25,6 @@ brain-forecast.workspace = true
 brain-capability.workspace = true
 brain-modelstore.workspace = true
 serde_json.workspace = true
-bytemuck.workspace = true
 
 [dev-dependencies]
 brain-data.workspace = true

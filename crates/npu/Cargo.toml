@@ -14,11 +14,6 @@ name = "npu"
 path = "src/lib.rs"
 
 [dependencies]
-# The shared hardware-contention primitives (`backend_api::hardware`): this
-# crate opens a real accelerator through a vendor runtime, so it takes the
-# same kind of cross-thread AND cross-process device-init lock the GPU
-# backends do - on its own key, since the NPU is physically separate silicon.
-brain-backend-api.workspace = true
 # The OpenVINO runtime seam (re-exported as `npu::openvino`).
 brain-openvino-rt.workspace = true
 # `capability::scratch`: where an exported graph is staged, private to this user.
@@ -48,7 +43,6 @@ brain-eval.workspace = true
 # OpenVINO bench paths report the same p50/p99/mean definition the rest of the
 # performance suite does, instead of a locally reimplemented one.
 brain-stats.workspace = true
-bytemuck.workspace = true
 serde_json.workspace = true
 
 # OpenVINO is a DEFAULT dependency on x86_64 linux/windows (the only platforms

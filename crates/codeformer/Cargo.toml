@@ -19,7 +19,6 @@ brain-model.workspace = true
 brain-checkpoint.workspace = true
 brain-vae.workspace = true
 brain-vqgan.workspace = true
-brain-vision.workspace = true
 brain-imaging.workspace = true
 # `caps.rs` — the serving contract's capability surface.
 brain-capability.workspace = true

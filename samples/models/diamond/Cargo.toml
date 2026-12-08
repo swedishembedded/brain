@@ -16,7 +16,6 @@ publish = false
 # directly (samples/README.md rule 1).
 brain-diamond.workspace = true
 brain-invoke.workspace = true
-brain-capability.workspace = true
 # The play window and the episode recorder it tees into.
 brain-wm-display.workspace = true
 
