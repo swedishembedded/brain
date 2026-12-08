@@ -16,7 +16,10 @@ configuration shared by online GRPO and the recorded-rollout objective
 (`--device`/`--backend`, `Placement`); `BRAIN_DEVICE` and `BRAIN_BACKEND` are
 unread under `crates/*/src` (`scripts/gates/check-device-env-unread.sh`), test
 binaries take `-- --device gpuN --backend cuda`, and the env-read allowlist
-went from 725 reads to about 455.
+went from 725 reads to about 455. The Qwen3.5 Gated DeltaNet and GQA layer
+backward is one implementation (`model::gdn_mixer::gdn_layer_bwd`,
+`model::gqa_mixer::gqa_layer_bwd`) for the dense, MoE and layer-streamed
+trainers, pinned by each crate's `tests/it/mixer_pins.rs`.
 
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
@@ -51,6 +54,18 @@ each component from the store.
 - **EC-6 Loose integration-test binaries**: fold those that need no device of
   their own into `tests/it` (`crates/rl/tests` has 23, the SDK 18, `qwen35`
   11); `gpu-core` keeps one device per binary.
+- **EC-7 The rest of the qwen35 / qwen35moe duplication.** The layer forwards
+  share their mixer core but not their serving forms: the MoE crate lacks the
+  dense crate's fused single-sequence decode, pooled multi-sequence rounds,
+  verify rows and `storage_uninit` outputs, so its `layer_gdn_fwd_pre` and
+  `layer_gqa_fwd_pre` are a smaller second wiring of the same layer; adopting
+  the dense forms in MoE (a measured behaviour change) is what lets one forward
+  serve both. The kernel-id builders (`gdn_ids`, `gdn_bwd_ids`,
+  `gdn_mixer_ids`, `gqa_mixer_ids`, ...) are the same bodies over each crate's
+  own `const` indices; one builder needs the ids resolved by name once per
+  model. jscpd also reports `caps.rs`, `shard.rs`, `sample.rs`, `lora_sites.rs`,
+  `init.rs`, `vl.rs` and the GGUF/HF import helpers. Safety net: the mixer pins
+  and both crates' parity suites.
 - Not now, by decision: the `Objective` trait (sound); splitting `ChatScanner`
   (`crates/data/src/qwen_chat.rs`) before a non-Qwen chat format arrives;
   moving `QwenServeConfig` out of `catalog`.
