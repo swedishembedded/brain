@@ -33,10 +33,6 @@ fn logits_of(cfg: &Qwen35Config, src: &dyn checkpoint::TensorSource, tier: &mode
     m.logits_all(tokens)
 }
 
-fn argmax(row: &[f32]) -> usize {
-    row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0)
-}
-
 fn main() {
     // `--device`/`--backend` (or `BRAIN_DEVICE`/`BRAIN_BACKEND`): the one card every handle below opens.
     gpu_core::select_single_device_from_args(&std::env::args().collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e}"));
@@ -73,6 +69,6 @@ fn main() {
     for pos in 0..t {
         let (a, b) = (&hf[pos * v..(pos + 1) * v], &gg[pos * v..(pos + 1) * v]);
         let (dot, na, nb) = a.iter().zip(b).fold((0f64, 0f64, 0f64), |s, (x, y)| (s.0 + *x as f64 * *y as f64, s.1 + (*x as f64).powi(2), s.2 + (*y as f64).powi(2)));
-        println!("{pos:>4} {:>8} {:>8} {:>9.5}  {:?}", argmax(a), argmax(b), dot / (na.sqrt() * nb.sqrt()).max(1e-12), tok.decode(&[tokens[pos]]));
+        println!("{pos:>4} {:>8} {:>8} {:>9.5}  {:?}", model::hostmath::argmax_row(a), model::hostmath::argmax_row(b), dot / (na.sqrt() * nb.sqrt()).max(1e-12), tok.decode(&[tokens[pos]]));
     }
 }

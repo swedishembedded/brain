@@ -227,10 +227,6 @@ mod tests {
         (0..out).map(|o| (0..inn).map(|i| w[o * inn + i] * x[i]).sum()).collect()
     }
 
-    fn argmax(v: &[f32]) -> usize {
-        (0..v.len()).max_by(|&a, &b| v[a].total_cmp(&v[b])).unwrap()
-    }
-
     #[test]
     fn margins_raise_only_the_wanted_class_and_only_where_needed() {
         let logits = [1.0, 3.0, 0.0, 5.0, 1.0, 0.0];
@@ -257,7 +253,7 @@ mod tests {
             })
             .collect();
         let prototypes: Vec<Vec<f32>> = (0..3).map(|_| rng.vec_scaled(inn, 1.0)).collect();
-        let wanted_of: Vec<u32> = prototypes.iter().map(|x| ((argmax(&matvec(&w, out, x)) + 1) % out) as u32).collect();
+        let wanted_of: Vec<u32> = prototypes.iter().map(|x| ((model::hostmath::argmax_row(&matvec(&w, out, x)) as usize + 1) % out) as u32).collect();
         let (mut rows, mut wanted) = (Vec::new(), Vec::new());
         for _ in 0..60 {
             for (p, &c) in prototypes.iter().zip(&wanted_of) {
@@ -271,9 +267,9 @@ mod tests {
         ed.preserve(&preserved.concat()).unwrap();
         assert_eq!(ed.add(&rows.concat(), &changes).unwrap(), 180);
         let edited = ed.solve(&w, 1e-4, 0.99).unwrap();
-        let right = rows.iter().zip(&wanted).filter(|(x, &c)| argmax(&matvec(&edited.weight, out, x)) as u32 == c).count();
+        let right = rows.iter().zip(&wanted).filter(|(x, &c)| model::hostmath::argmax_row(&matvec(&edited.weight, out, x)) == c).count();
         assert!(right >= 176, "{right} of 180 edited rows emit their wanted class");
-        let kept = preserved.iter().filter(|x| argmax(&matvec(&edited.weight, out, x)) == argmax(&matvec(&w, out, x))).count();
+        let kept = preserved.iter().filter(|x| model::hostmath::argmax_row(&matvec(&edited.weight, out, x)) == model::hostmath::argmax_row(&matvec(&w, out, x))).count();
         assert!(kept >= 196, "{kept} of 200 preserved rows kept their class");
         let d = &edited.diagnostics;
         assert_eq!((d.rows, d.asking_rows, d.preserved_rows), (180, 180, 200));

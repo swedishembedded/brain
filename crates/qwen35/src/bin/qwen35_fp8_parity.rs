@@ -55,10 +55,6 @@ fn window(text: &str, p: usize, ptoks: usize) -> &str {
     &text[slice..end]
 }
 
-fn argmax(v: &[f32]) -> usize {
-    v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0)
-}
-
 fn margin(v: &[f32]) -> f32 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| b.total_cmp(a));
@@ -156,7 +152,7 @@ fn main() {
     for (p, (ids, ref_logits)) in reference.iter().enumerate() {
         let got = inst.teacher_forced_logits(&prompt_ids[p], ids).expect("teacher-forced logits");
         for (i, (g, r)) in got.iter().zip(ref_logits).enumerate() {
-            let (ga, ra) = (argmax(g), argmax(r));
+            let (ga, ra) = (model::hostmath::argmax_row(g), model::hostmath::argmax_row(r));
             let rel = rel_l2(g, r);
             sum_rel += rel;
             worst_rel = worst_rel.max(rel);
