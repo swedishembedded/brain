@@ -70,6 +70,11 @@ ENTRY = re.compile(
 # rather than as a bare pair. Resolving them here keeps the registry free to
 # say WHY a floor is what it is; a literal pair is still accepted.
 CC_CONST = re.compile(r"pub const (\w+): Cc = \((\d+)\s*,\s*(\d+)\);")
+# `pub use backend_api::select::X as NAME;` - a floor the selection policy owns (`I8_MMA_MIN_CC`), re-exported under the
+# registry's name and resolved from `pub const X: (u32, u32) = (major, minor);` in `select.rs`.
+CC_REEXPORT = re.compile(r"pub use backend_api::select::(\w+) as (\w+);")
+SELECT_CC_CONST = re.compile(r"pub const (\w+): \(u32, u32\) = \((\d+)\s*,\s*(\d+)\);")
+SELECT = ROOT / "crates" / "backend-api" / "src" / "select.rs"
 FIELD = {
     "name": re.compile(r'name:\s*"([^"]*)"'),
     "op": re.compile(r"op:\s*Op::(\w+)"),
@@ -89,6 +94,10 @@ FIELD = {
 def parse_registry(text):
     """Every entry of `ALL`, as dicts, in declaration order."""
     cc_consts = {m.group(1): (m.group(2), m.group(3)) for m in CC_CONST.finditer(text)}
+    select_consts = {m.group(1): (m.group(2), m.group(3)) for m in SELECT_CC_CONST.finditer(SELECT.read_text())}
+    for m in CC_REEXPORT.finditer(text):
+        if m.group(1) in select_consts:
+            cc_consts[m.group(2)] = select_consts[m.group(1)]
     block = ALL_BLOCK.search(text)
     if block is None:
         sys.exit("gen-cuda-kernel-table: no `pub const ALL: &[CudaKernel]` in the registry")
@@ -106,7 +115,7 @@ def parse_registry(text):
             if named not in cc_consts:
                 sys.exit(
                     f'gen-cuda-kernel-table: {row["name"][0]} declares min_cc `{named}`, which is '
-                    "not a `pub const <NAME>: Cc = (major, minor);` in the registry"
+                    "not a `pub const <NAME>: Cc = (major, minor);` in the registry nor a re-exported selection floor"
                 )
             major, minor = cc_consts[named]
         entries.append(
