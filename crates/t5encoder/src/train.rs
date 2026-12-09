@@ -78,7 +78,7 @@ use paramstore::{ParamStore, Role};
 
 use crate::config::T5Config;
 
-// ---- forward kernels (same set, same order, as `&crate::model::PIPELINES`) ----
+// ---- forward kernels ----
 const K_EMBED_TILE: usize = 0;
 const K_EMBED: usize = 1;
 const K_NLC_NCHW: usize = 2;

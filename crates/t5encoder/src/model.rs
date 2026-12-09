@@ -81,7 +81,7 @@ use std::collections::HashMap;
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use model::block;
-use model::ops::{DenseRows, Ops, Weight};
+use model::ops::{DenseRows, NormRows, Ops, Weight};
 use paramstore::{ParamStore, Role};
 
 use crate::config::T5Config;
@@ -89,15 +89,13 @@ use crate::config::T5Config;
 const K_EMBED_TILE: usize = 0;
 const K_EMBED: usize = 1;
 const K_NLC_NCHW: usize = 2;
-const K_RMSNORM: usize = 3;
-const K_SCORES: usize = 4;
-const K_SOFTMAX: usize = 5;
-const K_APPLY: usize = 6;
-const K_ADD2: usize = 7;
-const K_GELU: usize = 8;
-const K_MUL: usize = 9;
-const K_RMSNORM_ROWS: usize = 10;
-const K_KEYPAD: usize = 11;
+const K_SCORES: usize = 3;
+const K_SOFTMAX: usize = 4;
+const K_APPLY: usize = 5;
+const K_ADD2: usize = 6;
+const K_GELU: usize = 7;
+const K_MUL: usize = 8;
+const K_KEYPAD: usize = 9;
 
 /// The kernels this encoder dispatches by index (every `K_*` above is a position in this list). [`PIPELINES`] is this
 /// table followed by the shared façade's set, which the linears run through.
@@ -105,24 +103,24 @@ const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("embed_tile", kernels::EMBED_TILE),
     ("embed", kernels::EMBED),
     ("nlc_nchw", kernels::NLC_NCHW),
-    ("rmsnorm", kernels::RMSNORM),
     ("attn_scores_bidir_bias", kernels::ATTN_SCORES_BIDIR_BIAS),
     ("attn_softmax_bidir", kernels::ATTN_SOFTMAX_BIDIR),
     ("attn_apply_bidir", kernels::ATTN_APPLY_BIDIR),
     ("add2", kernels::ADD2),
     ("gelu", kernels::GELU),
     ("mul", kernels::MUL),
-    ("rmsnorm_rows", kernels::RMSNORM_ROWS),
     ("attn_keypad_mask", kernels::ATTN_KEYPAD_MASK),
 ];
 
 /// Every kernel a `Gpu` running the encoder registers: [`INDEXED_PIPELINES`], then what [`model::ops::Ops`] resolves
-/// by name. Every linear runs through it ([`Ops::linear`]); a kernel is compiled on its first dispatch, so the façade
-/// kernels the encoder never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
+/// by name. Every linear and RMSNorm runs through it ([`Ops::linear`], [`Ops::rmsnorm`]); a kernel is compiled on its
+/// first dispatch, so the façade kernels the encoder never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]'
+/// spelling first.
 pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_PIPELINES.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
     model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
     list
 });
 
@@ -391,18 +389,11 @@ impl T5Encoder {
         self.ops.linear(s, &weight, &self.ops.act_f32(x, 0, m, k), out, 0, DenseRows::TileWhenFull);
     }
 
-    /// RMSNorm with the coalesced workgroup-per-row kernel wherever the device
-    /// supports workgroup reductions (19.4x on a P40 — see `rmsnorm_rows.wgsl`),
-    /// else the per-element reference. Same Params and same math either way;
-    /// the selection is `model::block::rms_variant`'s (the RMSNorm twin of
-    /// `ln_variant`), so the policy lives in `backend_api::select`
-    /// (`Op::RmsNorm`) and there is one copy of it for every model.
-    fn rmsnorm(&self, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, rows: u32) -> Step {
-        let d = self.cfg.d_model;
-        let (kind, threads) =
-            block::rms_variant(&self.gpu, K_RMSNORM, Some(K_RMSNORM_ROWS), rows, d);
-        // `rmsnorm_eps` / `rmsnorm_rows` Params: [d_model, rows, eps(f32 bits)].
-        self.gpu.dispatch(kind, &[x, w, out], &[d, rows, f(self.cfg.eps)], threads)
+    /// RMSNorm at the checkpoint's epsilon through [`Ops::rmsnorm`]: the coalesced workgroup-per-row kernel wherever
+    /// the device supports workgroup reductions (19.4x on a P40, see `rmsnorm_rows.wgsl`), else the per-element
+    /// reference.
+    fn rmsnorm(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, rows: u32) {
+        self.ops.rmsnorm(s, NormRows { dim: self.cfg.d_model, rows, eps: self.cfg.eps }, x, w, out);
     }
 
     fn build_steps(&self) -> Vec<Step> {
@@ -460,7 +451,7 @@ impl T5Encoder {
             if c.per_block_rel_bias {
                 bias_step(&mut s, l);
             }
-            s.push(self.rmsnorm(self.residual(l), self.w(&format!("{p}.attn_norm.weight")), &bb.attn_norm, n));
+            self.rmsnorm(&mut s, self.residual(l), self.w(&format!("{p}.attn_norm.weight")), &bb.attn_norm, n);
 
             self.linear(&mut s, &bb.attn_norm, &format!("{p}.qkv.weight"), &bb.qkv, n, d, 3 * inner);
 
@@ -497,7 +488,7 @@ impl T5Encoder {
             // does not rescale the stream at a block boundary.
             s.push(g.step(K_ADD2, &[self.residual(l), &bb.attn_out, &bb.res], &[n * d], n * d));
 
-            s.push(self.rmsnorm(&bb.res, self.w(&format!("{p}.ff_norm.weight")), &bb.ff_norm, n));
+            self.rmsnorm(&mut s, &bb.res, self.w(&format!("{p}.ff_norm.weight")), &bb.ff_norm, n);
             self.linear(&mut s, &bb.ff_norm, &format!("{p}.wi_0.weight"), &bb.wi0, n, d, ff);
             self.linear(&mut s, &bb.ff_norm, &format!("{p}.wi_1.weight"), &bb.wi1, n, d, ff);
             // `gelu` Params: a single `total` — the tanh form, == HF `gelu_new`.
@@ -509,7 +500,7 @@ impl T5Encoder {
             s.push(g.step(K_ADD2, &[&bb.res, &bb.ff_out, self.residual(l + 1)], &[n * d], n * d));
         }
 
-        s.push(self.rmsnorm(self.residual(c.layers as usize), self.w("final_norm.weight"), &self.hidden, n));
+        self.rmsnorm(&mut s, self.residual(c.layers as usize), self.w("final_norm.weight"), &self.hidden, n);
         s
     }
 
