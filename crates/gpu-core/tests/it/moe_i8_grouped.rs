@@ -188,6 +188,12 @@ fn the_grouped_gemm_is_bit_identical_to_the_gather_gemv() {
     .iter()
     .enumerate()
     {
+        // The bank is one storage binding of `ne * n * k` int8 bytes; a device that binds less cannot run the case.
+        let bank = (ne * n * k) as u64;
+        if bank > gpu.max_storage_binding_bytes() {
+            brain_testutil::skip_unavailable(&format!("ne={ne} k={k} n={n}: a {bank}-byte expert bank exceeds this device's {}-byte storage binding", gpu.max_storage_binding_bytes()));
+            continue;
+        }
         grouped_matches_gather(&gpu, slots, k, n, xdiv, ne, skew, 5000 + i as u64);
     }
 }

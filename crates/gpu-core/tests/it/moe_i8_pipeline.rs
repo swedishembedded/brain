@@ -162,6 +162,12 @@ fn the_gather_gemv_is_bit_identical_to_its_documented_arithmetic() {
     .iter()
     .enumerate()
     {
+        // The bank is one storage binding of `blocks * n * k` int8 bytes; a device that binds less cannot run the case.
+        let bank = (blocks * n * k) as u64;
+        if bank > gpu.max_storage_binding_bytes() {
+            brain_testutil::skip_unavailable(&format!("blocks={blocks} k={k} n={n}: a {bank}-byte expert bank exceeds this device's {}-byte storage binding", gpu.max_storage_binding_bytes()));
+            continue;
+        }
         run_gather(&gpu, slots, k, n, xdiv, blocks, 1000 + i as u64);
     }
 }
