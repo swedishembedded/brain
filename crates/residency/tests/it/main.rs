@@ -15,6 +15,7 @@ mod hosted_adapter_model;
 mod hosted_multi_model;
 mod hosted_tier_model;
 mod late_join_model;
+mod lifecycle;
 mod plan;
 mod recovery;
 mod retired_models;
