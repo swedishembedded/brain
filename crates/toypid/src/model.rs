@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use gpu_core::{f, Gpu, Step};
+use model::ops::{LayerNormGrad, NormRows, Ops};
 use model::saved::{Residuals, SavedPolicy};
 use model::streamed::StreamedStore;
 use model::segmented::SegmentedPass;
@@ -38,66 +39,47 @@ pub const VOCAB_SIZE: u32 = 263;
 pub const U_BINS: u32 = 81;
 pub const IGNORE: u32 = 0xFFFF_FFFF;
 
-// ---- kernel indices (order matches PIPELINES) ----
+// ---- kernel indices (order matches INDEXED_PIPELINES) ----
 const EMBED: usize = 0;
 const POS_ADD: usize = 1;
-const LAYERNORM: usize = 2;
-const LN_STATS: usize = 3;
-const LN_DX: usize = 4;
-const LN_DGAMMA: usize = 5;
-const LN_DBETA: usize = 6;
-const MATMUL: usize = 7;
-const BIAS_ADD: usize = 8;
-const BIAS_GRAD: usize = 9;
-const ATTN_SCORES: usize = 10;
-const ATTN_SOFTMAX: usize = 11;
-const ATTN_APPLY: usize = 12;
-const SILU: usize = 13;
-const SILU_DA: usize = 14;
-const SILU_DB: usize = 15;
-const CE_VALUE: usize = 16;
-const CE_GRAD: usize = 17;
-const MATMUL_DX: usize = 18;
-const MATMUL_DW: usize = 19;
-const ATTN_DSCORES: usize = 20;
-const ATTN_DV: usize = 21;
-const ATTN_DQ: usize = 22;
-const ATTN_DK: usize = 23;
-const POS_BWD: usize = 24;
-const EMB_BWD: usize = 25;
-const ADD2: usize = 26;
-const GRADNORM_SQ: usize = 27;
-const GRAD_SCALE: usize = 28;
-const ADAMW: usize = 29;
-const CLIP_COEF: usize = 30;
-const GRAD_SCALE_BUF: usize = 31;
-// Workgroup-per-row LayerNorm (2.3-9.1x the per-element kernels on a P40 — see
-// `model::block::LayerNormIds`). Appended, so every index above is unchanged.
-const LAYERNORM_ROWS: usize = 32;
-const LN_STATS_ROWS: usize = 33;
-const LN_DX_ROWS: usize = 34;
-
-/// The LayerNorm family this model dispatches through `model::block`, which
-/// picks the coalesced variant per device (`backend_api::select`).
-const LN_IDS: model::block::LayerNormIds = model::block::LayerNormIds {
-    layernorm: LAYERNORM,
-    layernorm_rows: Some(LAYERNORM_ROWS),
-    ln_stats: LN_STATS,
-    ln_stats_rows: Some(LN_STATS_ROWS),
-    layernorm_dx: LN_DX,
-    layernorm_dx_rows: Some(LN_DX_ROWS),
-};
+const MATMUL: usize = 2;
+const BIAS_ADD: usize = 3;
+const BIAS_GRAD: usize = 4;
+const ATTN_SCORES: usize = 5;
+const ATTN_SOFTMAX: usize = 6;
+const ATTN_APPLY: usize = 7;
+const SILU: usize = 8;
+const SILU_DA: usize = 9;
+const SILU_DB: usize = 10;
+const CE_VALUE: usize = 11;
+const CE_GRAD: usize = 12;
+const MATMUL_DX: usize = 13;
+const MATMUL_DW: usize = 14;
+const ATTN_DSCORES: usize = 15;
+const ATTN_DV: usize = 16;
+const ATTN_DQ: usize = 17;
+const ATTN_DK: usize = 18;
+const POS_BWD: usize = 19;
+const EMB_BWD: usize = 20;
+const ADD2: usize = 21;
+const GRADNORM_SQ: usize = 22;
+const GRAD_SCALE: usize = 23;
+const ADAMW: usize = 24;
+const CLIP_COEF: usize = 25;
+const GRAD_SCALE_BUF: usize = 26;
 
 
-/// Every kernel a `Gpu` running the model registers (the optimizer's moment kernels are appended where it trains).
-pub const PIPELINES: &[(&str, &str)] = &[
+
+/// `rows` LayerNorm rows of `d`, at the model's epsilon.
+fn ln_rows(d: u32, rows: u32) -> NormRows {
+    NormRows { dim: d, rows, eps: 1e-5 }
+}
+
+/// The kernels this model dispatches by index (every slot constant above is a position in this list). [`PIPELINES`]
+/// is this table followed by what [`Ops`] resolves by name.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     ("pos_add", kernels::POS_ADD),
-    ("layernorm", kernels::LAYERNORM),
-    ("ln_stats", kernels::LN_STATS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
     ("matmul", kernels::MATMUL),
     ("bias_add", kernels::BIAS_ADD),
     ("bias_grad", kernels::BIAS_GRAD),
@@ -123,9 +105,6 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("adamw", kernels::ADAMW),
     ("clip_coef", kernels::CLIP_COEF),
     ("grad_scale_buf", kernels::GRAD_SCALE_BUF),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
     // Cooperative grad-norm (optimiser): `gradnorm_part` + `clip_coef_wg` replace
     // the single-threaded `gradnorm_sq`/`clip_coef` walk. `optim::Optim` resolves
     // them BY NAME, so appending them here (and only here) is the whole opt-in.
@@ -140,6 +119,17 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("copy_cols", kernels::COPY_COLS),
     ("gradnorm_part_bf16", kernels::GRADNORM_PART_BF16),
 ];
+
+/// Every kernel a `Gpu` running the model registers (the optimizer's moment kernels are appended where it trains):
+/// [`INDEXED_PIPELINES`], then the shared façade's set, through which every LayerNorm runs ([`Ops::layernorm`],
+/// [`Ops::layernorm_bwd`]); a kernel is compiled on its first dispatch, so the façade kernels the model never runs
+/// cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
+    list
+});
 
 #[derive(Clone)]
 pub struct PidConfig {
@@ -234,6 +224,8 @@ struct Layer {
 
 pub struct Pid {
     pub gpu: Gpu,
+    /// The shared façade every LayerNorm runs through.
+    ops: Ops,
     pub cfg: PidConfig,
     pub ps: ParamStore,
     opt: Optim,
@@ -293,7 +285,7 @@ impl Pid {
     /// blocking executor, so build the model with `new_async` instead.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
-        let gpu = Gpu::new(&optim::with_moment_kernels(PIPELINES));
+        let gpu = Gpu::new(&optim::with_moment_kernels(&PIPELINES));
         Pid::new_on(gpu, cfg, b, t, init)
     }
 
@@ -301,7 +293,7 @@ impl Pid {
     /// buffer-allocation logic is shared with the native path via `new_on`.
     #[cfg(target_arch = "wasm32")]
     pub async fn new_async(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
-        let gpu = Gpu::new_async(PIPELINES).await;
+        let gpu = Gpu::new_async(&PIPELINES).await;
         Pid::new_on(gpu, cfg, b, t, init)
     }
 
@@ -316,7 +308,7 @@ impl Pid {
     /// so a model larger than it trains. The embeddings, the head and the final norm load as usual.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new_resident_on(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>, resident: &model::resident_ft::ResidentFtConfig) -> Result<Pid, String> {
-        let gpu = Gpu::new(&optim::with_moment_kernels(PIPELINES));
+        let gpu = Gpu::new(&optim::with_moment_kernels(&PIPELINES));
         Pid::build(gpu, cfg, b, t, init, Some(resident))
     }
 
@@ -403,6 +395,7 @@ impl Pid {
             streamed,
             backward_pending: Cell::new(false),
             ce_grad_uni,
+            ops: Ops::new(gpu.share()).map_err(|e| format!("the device lacks the shared kernel set (toypid::PIPELINES): {e}"))?,
             gpu,
         };
         pid.build_graphs();
@@ -439,7 +432,7 @@ impl Pid {
         let lb = &self.layers[l];
         let p = |name: &str| format!("blocks.{l}.{name}");
         // attention sub-layer
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.res[l], self.w(&p("ln1.weight")), self.w(&p("ln1.bias")), &lb.ln1_out, d, n, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, n), &self.res[l], (self.w(&p("ln1.weight")), self.w(&p("ln1.bias"))), &lb.ln1_out);
         s.push(self.gpu.step(MATMUL, &[&lb.ln1_out, self.w(&p("attn.qkv.weight")), &lb.qkv], &[n, d, 3 * d], n * 3 * d));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.qkv, self.w(&p("attn.qkv.bias"))], &[n, 3 * d], n * 3 * d));
         s.push(self.gpu.step(ATTN_SCORES, &[&lb.qkv, &self.tokens, &lb.scores], &[b_use, c.n_heads, t_use, hd, 3 * d, 0, d, PAD], b_use * c.n_heads * t_use * t_use));
@@ -449,7 +442,7 @@ impl Pid {
         s.push(self.gpu.step(BIAS_ADD, &[&self.proj, self.w(&p("attn.out.bias"))], &[n, d], n * d));
         s.push(self.gpu.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
         // SwiGLU FFN sub-layer
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &lb.xmid, self.w(&p("ln2.weight")), self.w(&p("ln2.bias")), &lb.ln2_out, d, n, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, n), &lb.xmid, (self.w(&p("ln2.weight")), self.w(&p("ln2.bias"))), &lb.ln2_out);
         s.push(self.gpu.step(MATMUL, &[&lb.ln2_out, self.w(&p("ffn.value.weight")), &lb.val], &[n, d, ff], n * ff));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.val, self.w(&p("ffn.value.bias"))], &[n, ff], n * ff));
         s.push(self.gpu.step(MATMUL, &[&lb.ln2_out, self.w(&p("ffn.gate.weight")), &lb.gate], &[n, d, ff], n * ff));
@@ -484,7 +477,7 @@ impl Pid {
 
         // final norm + head + loss
         let last = c.n_layers as usize;
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.res[last], self.w("ln.weight"), self.w("ln.bias"), &self.xn_final, d, n, 1e-5));
+        self.ops.layernorm(&mut s, ln_rows(d, n), &self.res[last], (self.w("ln.weight"), self.w("ln.bias")), &self.xn_final);
         s.push(self.gpu.step(MATMUL, &[&self.xn_final, self.w("u_head.weight"), &self.logits], &[n, d, u], n * u));
         s.push(self.gpu.step(BIAS_ADD, &[&self.logits, self.w("u_head.bias")], &[n, u], n * u));
         s.push(self.gpu.step(CE_VALUE, &[&self.logits, &self.targets, &self.ce_buf], &[n, u, IGNORE], n));
@@ -564,11 +557,9 @@ impl Pid {
             self.gpu.step(BIAS_GRAD, &[&self.d_logits, g("u_head.bias")], &[n, u], u),
             self.gpu.step(MATMUL_DW, &[&self.d_logits, &self.xn_final, g("u_head.weight")], &[n, d, u], u * d),
             self.gpu.step(MATMUL_DX, &[&self.d_logits, self.w("u_head.weight"), &self.d_xn], &[n, d, u, 0], n * d),
-            model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.res[last], &self.ln_mean, &self.ln_inv, d, n, 1e-5),
-            self.gpu.step(LN_DGAMMA, &[&self.d_xn, &self.res[last], &self.ln_mean, &self.ln_inv, g("ln.weight")], &[d, n], d),
-            self.gpu.step(LN_DBETA, &[&self.d_xn, g("ln.bias")], &[d, n], d),
-            model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.res[last], self.w("ln.weight"), &self.d_xn, &self.dres[last], d, n, 1e-5),
         ]);
+        let grad = LayerNormGrad { x: &self.res[last], gamma: self.w("ln.weight"), dy: &self.d_xn, dx: &self.dres[last], mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g("ln.weight"), dbeta: g("ln.bias") };
+        self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
         pass.segment(&mut s, None);
 
         for l in (0..c.n_layers as usize).rev() {
@@ -590,10 +581,8 @@ impl Pid {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.d_gate, g(&p(l, "ffn.gate.bias"))], &[n, ff], ff));
             s.push(self.gpu.step(MATMUL_DW, &[&self.d_gate, &lb.ln2_out, g(&p(l, "ffn.gate.weight"))], &[n, d, ff], ff * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.d_gate, self.w(&p(l, "ffn.gate.weight")), &self.d_branch], &[n, d, ff, 1], n * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &lb.xmid, &self.ln_mean, &self.ln_inv, d, n, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &lb.xmid, &self.ln_mean, &self.ln_inv, g(&p(l, "ln2.weight"))], &[d, n], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p(l, "ln2.bias"))], &[d, n], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &lb.xmid, self.w(&p(l, "ln2.weight")), &self.d_branch, &self.d_tmp, d, n, 1e-5));
+            let grad = LayerNormGrad { x: &lb.xmid, gamma: self.w(&p(l, "ln2.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p(l, "ln2.weight")), dbeta: g(&p(l, "ln2.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
             s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &self.d_tmp, &self.dxmid], &[n * d], n * d));
 
             // ---- attention backward (input grad = dxmid) ----
@@ -607,10 +596,8 @@ impl Pid {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.d_qkv, g(&p(l, "attn.qkv.bias"))], &[n, 3 * d], 3 * d));
             s.push(self.gpu.step(MATMUL_DW, &[&self.d_qkv, &lb.ln1_out, g(&p(l, "attn.qkv.weight"))], &[n, d, 3 * d], 3 * d * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.d_qkv, self.w(&p(l, "attn.qkv.weight")), &self.d_branch], &[n, d, 3 * d, 0], n * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.res[l], &self.ln_mean, &self.ln_inv, d, n, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &self.res[l], &self.ln_mean, &self.ln_inv, g(&p(l, "ln1.weight"))], &[d, n], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p(l, "ln1.bias"))], &[d, n], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.res[l], self.w(&p(l, "ln1.weight")), &self.d_branch, &self.d_tmp, d, n, 1e-5));
+            let grad = LayerNormGrad { x: &self.res[l], gamma: self.w(&p(l, "ln1.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p(l, "ln1.weight")), dbeta: g(&p(l, "ln1.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
             s.push(self.gpu.step(ADD2, &[&self.dxmid, &self.d_tmp, &self.dres[l]], &[n * d], n * d));
             pass.segment(&mut s, Some(l));
         }
@@ -997,7 +984,7 @@ mod tests {
         let mut cfg = PidConfig::default_small();
         cfg.block_size = 16;
         let init = crate::data::init_weights(&cfg, 3);
-        let model = Pid::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, 8, &init);
+        let model = Pid::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), 1, 8, &init);
         // a BOS + a few event-ish tokens; label one DECIDE position
         let x: Vec<u32> = vec![BOS, EV_START, 1, 50, 50, 50, EV_END, DECIDE];
         let mut y = vec![IGNORE; 8];
@@ -1020,7 +1007,7 @@ mod tests {
         let mut cfg = PidConfig::default_small();
         cfg.block_size = 16;
         let init = crate::data::init_weights(&cfg, 4);
-        let model = Pid::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, 8, &init);
+        let model = Pid::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), 1, 8, &init);
         let x: Vec<u32> = vec![BOS, EV_START, 1, 50, 50, 50, EV_END, DECIDE];
         let mut y = vec![IGNORE; 8];
         y[7] = 30;
@@ -1041,7 +1028,7 @@ mod tests {
         let mut cfg = PidConfig::default_small();
         cfg.block_size = 16;
         let init = crate::data::init_weights(&cfg, 5);
-        let model = Pid::new_on(gpu_core::testgpu::dev(PIPELINES), cfg, 1, 16, &init);
+        let model = Pid::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg, 1, 16, &init);
         let ctx: Vec<u32> = vec![BOS, EV_START, 1, 50, 50, 50, EV_END, DECIDE];
         let (mean, min, max) = model.profile_inference(&ctx, 3, 1, &mut || true).unwrap();
         assert!(mean.is_finite() && mean > 0.0);

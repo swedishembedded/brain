@@ -54,6 +54,12 @@ fn the_training_step_stays_pinned() {
     assert_text_pinned("toypid training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
+/// The model builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
+#[brain_testutil::test]
+fn the_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&PIPELINES);
+}
+
 const TRAIN_STEP: Pins = Pins {
     bits: 0x32ab3957bee9e18f,
     tensors: &[
