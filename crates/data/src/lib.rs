@@ -28,6 +28,9 @@ pub mod toolcall;
 pub mod bpe;
 pub mod bytebpe;
 pub mod clip_bpe;
+// Positioned file reads (`checkpoint::pio`) exist on native targets only, so the on-disk
+// datasets built on them (episodes, vision shards) and their writers are native.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod episode;
 pub mod fim;
 pub mod generation;
@@ -50,7 +53,9 @@ pub mod tokenizer;
 pub mod tokenizer_identity;
 pub mod unigram;
 pub mod wordpiece;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod videoset;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod vision;
 
 // Dataset generators (one module per source), ported 1:1 from
@@ -59,6 +64,7 @@ pub mod vision;
 pub mod gen_calculator;
 pub mod gen_clips;
 pub mod gen_detect;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod gen_pong;
 pub mod gen_reverser;
 pub mod gen_timeseries;
