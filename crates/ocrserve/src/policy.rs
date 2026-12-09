@@ -24,11 +24,19 @@ use gpu_core::provider::library::GemmPrecision;
 use model::kv_tier::KvTier;
 use model::policy::{PolicySupport, ServePolicy};
 
-use crate::{MAX_CONTEXT, MAX_BATCH, POOL_TOKENS, PREFILL_CHUNK};
+use crate::MAX_CONTEXT;
 
 /// What an OCR model honours of the model-agnostic serving policy.
 pub const OCR_POLICY: PolicySupport = PolicySupport { model: "deepseek-ocr", weights: &[], weight_rules: false, kv_cache: &["f32", "bf16"], gemm: true, fuse_norm: false, kv_calibration: false, exact_decode: false, act_precision: false, gdn_state: false, linear_activations: false, sparse_attention: false, draft_model: false };
 
+/// Pages decoded together: the batch the decoder's step buffers are sized for. A decode step reads the weights once for every row, so
+/// the more rows share it the cheaper each token (a step at 64 rows costs far less than twice a step at 32, `engine_bench`), and a recorded step is kept
+/// per row count up to this many.
+pub const MAX_BATCH: u32 = 64;
+/// Tokens of K/V the pool holds across all pages in flight: 2048 per row at a full batch, in bf16 (7.5 GiB at DeepSeek-OCR's 61,440 bytes a token).
+pub const POOL_TOKENS: u32 = 128 * 1024;
+/// Prefill rows per forward.
+pub const PREFILL_CHUNK: u32 = 512;
 /// Most pages one engine decodes together: its step buffers and recorded steps are sized by it.
 pub const MAX_BATCH_CEILING: u32 = 128;
 

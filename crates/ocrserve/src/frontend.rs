@@ -34,16 +34,8 @@ use qwen3::chat::ToolChoice;
 
 use crate::{DecoderDevice, DEFAULT_INSTRUCTION, DEFAULT_MAX_NEW, MAX_CONTEXT};
 
-/// Pages decoded together: the batch the decoder's step buffers are sized for. A decode step reads the weights once for every row, so
-/// the more rows share it the cheaper each token (a step at 64 rows costs far less than twice a step at 32, `engine_bench`), and a recorded step is kept
-/// per row count up to this many.
-pub const MAX_BATCH: u32 = 64;
-/// Tokens of K/V the pool holds across all pages in flight: 2048 per row at a full batch, in bf16 (7.5 GiB at DeepSeek-OCR's 61,440 bytes a token).
-pub const POOL_TOKENS: u32 = 128 * 1024;
 /// Pages the vision encoders take at once: each is a full set of towers on the card (~4.5 GiB for DeepSeek-OCR).
 pub const ENCODE_WORKERS: usize = 2;
-/// Prefill rows per forward.
-pub const PREFILL_CHUNK: u32 = 512;
 /// Prompt rows prefilled between two decode steps: one chunk. The scheduler's default of two chunks makes every step that admits a
 /// page longer for every page already decoding; with one, 8 full pages and 8 clients of small crops (best of two alternating
 /// runs per setting, a neighbour on the card): the crops' median latency fell by about half and the pages' throughput
