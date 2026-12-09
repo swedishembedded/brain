@@ -58,7 +58,7 @@ impl TrackRequest {
 /// the tracking model on `gpu`. `Scope::Video` refuses an unmatched key in
 /// either direction, so a memory bank left at random init is not reachable.
 pub fn load_video(weights: &str, cfg: Sam2Config, gpu: Gpu) -> Result<Sam2, String> {
-    let tensors = crate::caps::read_checkpoint(weights)?;
+    let tensors = crate::import::read_checkpoint(weights)?;
     let (tensors, _report) = crate::import::import_scoped(tensors, &cfg, Scope::Video)?;
     Ok(Sam2::new_video(gpu, cfg, &tensors))
 }

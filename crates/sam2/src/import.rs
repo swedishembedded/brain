@@ -75,6 +75,27 @@ pub struct ImportReport {
     pub scope: Scope,
 }
 
+/// One checkpoint tensor: its name, shape and values.
+pub type NamedTensor = (String, Vec<usize>, Vec<f32>);
+
+/// The tensors of a SAM 2.1 release checkpoint (`sam2.1_hiera_*.pt`, or an
+/// equivalent `.safetensors`), named as the importer expects.
+///
+/// The archive root is `{"model": state_dict}` and `checkpoint::torchpt`
+/// flattens with `'.'`, so the `model.` prefix is stripped here exactly as
+/// `tests/parity.rs` does - one convention, two call sites, no third spelling.
+pub fn read_checkpoint(weights: &str) -> Result<Vec<NamedTensor>, String> {
+    let raw: Vec<NamedTensor> = if weights.ends_with(".safetensors") {
+        checkpoint::safetensors::read(weights)?.into_iter().map(|t| (t.name, t.shape, t.data)).collect()
+    } else {
+        checkpoint::torchpt::read(weights)?.into_iter().map(|t| (t.name, t.shape, t.data)).collect()
+    };
+    if raw.is_empty() {
+        return Err(format!("sam2: {weights} contains no tensors"));
+    }
+    Ok(raw.into_iter().map(|(n, s, d)| (n.strip_prefix("model.").unwrap_or(&n).to_string(), s, d)).collect())
+}
+
 /// Import a SAM 2 `state_dict` (already read to fp32, e.g. by
 /// `checkpoint::torchpt::read` on `sam2.1_hiera_*.pt`, or by
 /// `checkpoint::safetensors`) into the image-path weight map.
