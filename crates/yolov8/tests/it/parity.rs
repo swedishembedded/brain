@@ -48,7 +48,7 @@ fn max_abs_err(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
 }
 
-#[test]
+#[brain_testutil::test]
 fn yolov8n_reference_parity() {
     let weights_path = match std::env::var("YOLO_PARITY_WEIGHTS") {
         Ok(p) if std::path::Path::new(&p).exists() => p,

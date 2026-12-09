@@ -44,7 +44,7 @@ fn randvec(seed: u64, n: usize) -> Vec<f32> {
 // ===========================================================================
 // SiLU forward
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn silu_forward() {
     let gpu = Gpu::new_cpu(&[("silu", kernels::SILU)]);
     let x = randvec(1, 257); // odd, > 64 to exercise the grid mask
@@ -62,7 +62,7 @@ fn silu_forward() {
 // ===========================================================================
 // SiLU backward vs central differences
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn silu_backward_fd() {
     let n = 128usize;
     let x = randvec(2, n);
@@ -125,7 +125,7 @@ fn ref_maxpool2d_s1(x: &[f32], n: usize, c: usize, h: usize, w: usize, k: usize,
     (y, am)
 }
 
-#[test]
+#[brain_testutil::test]
 fn maxpool2d_forward_and_argmax() {
     let (n, c, h, w, k, pad) = (1usize, 2, 5, 5, 5, 2);
     let total = n * c * h * w;
@@ -157,7 +157,7 @@ fn maxpool2d_forward_and_argmax() {
 // ===========================================================================
 // maxpool2d_dx — exact analytic gather grad.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn maxpool2d_dx_exact() {
     let (n, c, h, w, k, pad) = (1usize, 2, 5, 5, 5, 2);
     let total = n * c * h * w;
@@ -207,7 +207,7 @@ fn maxpool2d_dx_exact() {
 // ===========================================================================
 // upsample2 forward
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn upsample2_forward() {
     let (n, c, h, w) = (1usize, 2, 3, 4);
     let total_in = n * c * h * w;
@@ -240,7 +240,7 @@ fn upsample2_forward() {
 // ===========================================================================
 // upsample2_dx — exact: dx == sum over 2x2 output block.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn upsample2_dx_exact() {
     let (n, c, h, w) = (1usize, 2, 3, 4);
     let total_in = n * c * h * w;
@@ -286,7 +286,7 @@ fn upsample2_dx_exact() {
 // ===========================================================================
 // concat2 forward
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn concat2_forward() {
     let (n, ca, cb, h, w) = (1usize, 2, 3, 3, 4);
     let na = n * ca * h * w;
@@ -325,7 +325,7 @@ fn concat2_forward() {
 // ===========================================================================
 // concat_split — splitting a concat2 grad back to a,b reconstructs dy exactly.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn concat_split_reconstructs() {
     let (n, ca, cb, h, w) = (1usize, 2, 3, 3, 4);
     let ctot = ca + cb;

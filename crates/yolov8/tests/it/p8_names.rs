@@ -43,7 +43,7 @@ fn classify(name: &str) -> &'static str {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_name_matches_documented_scheme() {
     let cfg = YoloConfig::yolov8n();
     let plist = cfg.full_param_list();
@@ -68,7 +68,7 @@ fn every_name_matches_documented_scheme() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bn_groups_are_complete() {
     // Every `<p>.conv.weight` must have its full set of 4 BN tensors at the same
     // prefix `<p>`. (The export fold rule: brain Conv is bias-free; the 4 BN
@@ -86,7 +86,7 @@ fn bn_groups_are_complete() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn yolov8n_tensor_and_param_counts() {
     let cfg = YoloConfig::yolov8n();
     let plist = cfg.full_param_list();
@@ -135,7 +135,7 @@ fn yolov8n_tensor_and_param_counts() {
 /// `cargo test -p brain-yolo --test p8_names dump_brain_names -- --nocapture`
 /// to regenerate the checked-in `brain_names.txt` the export script verifies
 /// against.
-#[test]
+#[brain_testutil::test]
 fn dump_brain_names() {
     let cfg = YoloConfig::yolov8n();
     for (n, c) in cfg.full_param_list() {

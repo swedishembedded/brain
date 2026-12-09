@@ -23,7 +23,7 @@
 //! notice and returns OK (so plain `cargo test` is green everywhere, matching
 //! `crates/yolo/tests/parity.rs`'s convention for the same reason).
 
-#[test]
+#[brain_testutil::test]
 fn imports_a_real_yolov8n_checkpoint_with_exact_coverage() {
     let path = match std::env::var("YOLO_RAW_PT") {
         Ok(p) if std::path::Path::new(&p).is_file() => p,
@@ -54,7 +54,7 @@ fn imports_a_real_yolov8n_checkpoint_with_exact_coverage() {
 /// A real `yolov8n.pt` served as downloaded: `Yolo::load` reads the `.pt`
 /// itself and computes exactly what the same weights converted to a brain
 /// checkpoint compute.
-#[test]
+#[brain_testutil::test]
 fn a_real_yolov8n_pt_serves_as_its_conversion_does() {
     let Some(path) = std::env::var("YOLO_RAW_PT").ok().filter(|p| std::path::Path::new(p).is_file()) else {
         brain_testutil::skip("a_real_yolov8n_pt_serves_as_its_conversion_does: set YOLO_RAW_PT to a real yolov8n.pt");

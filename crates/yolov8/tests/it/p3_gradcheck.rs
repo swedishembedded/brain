@@ -48,7 +48,7 @@ fn check_yolo(seed: u64) -> Report {
     directional_check(&model, 5e-4, 3, seed ^ 0x1234)
 }
 
-#[test]
+#[brain_testutil::test]
 fn yolo_analytic_grads_match_finite_differences() {
     let t0 = std::time::Instant::now();
     let report = check_yolo(7);
@@ -72,7 +72,7 @@ fn yolo_analytic_grads_match_finite_differences() {
 
 /// Forward-shape gate: tiny config at input 128 -> A = 16^2 + 8^2 + 4^2 = 336
 /// anchors; cls logits [N,336,nc], box logits [N,336,4*reg_max].
-#[test]
+#[brain_testutil::test]
 fn forward_shapes() {
     let cfg = YoloConfig::tiny(2);
     let b = 2u32;

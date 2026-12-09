@@ -129,7 +129,7 @@ fn overfit(cfg: &YoloConfig, chw: &[f32], gts: &[GtBox], update_running: bool, s
 // ===========================================================================
 // The eval-mode inference recovery gate.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn eval_mode_detect_recovers_overfit_objects() {
     if skip() {
         return;

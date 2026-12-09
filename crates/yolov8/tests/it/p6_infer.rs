@@ -26,7 +26,7 @@ fn randvec(seed: u64, n: usize) -> Vec<f32> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn detect_runs_end_to_end_finite() {
     if skip() {
         return;
@@ -54,7 +54,7 @@ fn detect_runs_end_to_end_finite() {
     eprintln!("detect smoke produced {} boxes", dets.len());
 }
 
-#[test]
+#[brain_testutil::test]
 fn set_eval_toggle_is_reversible_and_changes_nothing_structural() {
     if skip() {
         return;
@@ -73,7 +73,7 @@ fn set_eval_toggle_is_reversible_and_changes_nothing_structural() {
 /// upload bit for bit, so the raw logits of the two paths are identical. Odd
 /// pads in both orientations (96x65 and 65x96 onto the 128 square), batch of 2
 /// so the second image checks the slot offset.
-#[test]
+#[brain_testutil::test]
 fn device_letterbox_input_equals_host_letterbox_input_bitwise() {
     let cfg = YoloConfig::tiny(2);
     let size = cfg.input;
@@ -102,7 +102,7 @@ fn device_letterbox_input_equals_host_letterbox_input_bitwise() {
 /// A model that starts in train-mode BN (the loaded default) must not re-collapse its BatchNorm
 /// statistics on every `detect`: the call flips to eval mode and back, and that round trip changes
 /// no statistic, so only the first call may read the normalisation parameters back.
-#[test]
+#[brain_testutil::test]
 fn repeated_detect_reads_back_only_its_logits() {
     if skip() {
         return;
@@ -127,7 +127,7 @@ fn repeated_detect_reads_back_only_its_logits() {
 
 /// The device buffers a frame is staged through are kept between frames and rebuilt when the frame's geometry
 /// changes: a stream mixing sizes detects each frame exactly as a model that has seen nothing else does.
-#[test]
+#[brain_testutil::test]
 fn detect_is_independent_of_the_frames_before_it() {
     if skip() {
         return;
@@ -145,7 +145,7 @@ fn detect_is_independent_of_the_frames_before_it() {
 
 /// A photograph detected from its 8-bit bytes gives exactly the detections of its `byte / 255` floats: the
 /// bytes are uploaded and widened on the device, the network sees the same input.
-#[test]
+#[brain_testutil::test]
 fn an_rgb8_photograph_detects_like_its_float_pixels() {
     if skip() {
         return;

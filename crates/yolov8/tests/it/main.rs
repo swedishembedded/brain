@@ -32,3 +32,5 @@ mod p8_names;
 mod parity;
 mod recompute;
 mod train_pins;
+
+brain_testutil::main!();

@@ -184,7 +184,7 @@ impl_block!(Branch);
 
 const N: u32 = 4; // batch >= 4 for well-conditioned BN batch stats
 
-#[test]
+#[brain_testutil::test]
 fn conv_stride1_k3() {
     let g = gpu();
     let in_shape = Shape::new(N, 3, 8, 8);
@@ -197,7 +197,7 @@ fn conv_stride1_k3() {
     assert_grads(&h, 101, "conv_s1_k3");
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv_stride2_k3() {
     let g = gpu();
     let in_shape = Shape::new(N, 3, 8, 8);
@@ -210,7 +210,7 @@ fn conv_stride2_k3() {
     assert_grads(&h, 202, "conv_s2_k3");
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv_k1() {
     let g = gpu();
     let in_shape = Shape::new(N, 4, 6, 6);
@@ -223,7 +223,7 @@ fn conv_k1() {
     assert_grads(&h, 303, "conv_k1");
 }
 
-#[test]
+#[brain_testutil::test]
 fn bottleneck_shortcut_on() {
     let g = gpu();
     let in_shape = Shape::new(N, 6, 6, 6);
@@ -237,7 +237,7 @@ fn bottleneck_shortcut_on() {
     assert_grads(&h, 404, "bottleneck_shortcut_on");
 }
 
-#[test]
+#[brain_testutil::test]
 fn bottleneck_shortcut_off() {
     let g = gpu();
     let in_shape = Shape::new(N, 4, 6, 6);
@@ -251,7 +251,7 @@ fn bottleneck_shortcut_off() {
     assert_grads(&h, 505, "bottleneck_shortcut_off");
 }
 
-#[test]
+#[brain_testutil::test]
 fn c2f_block() {
     let g = gpu();
     let in_shape = Shape::new(N, 6, 6, 6);
@@ -265,7 +265,7 @@ fn c2f_block() {
     assert_grads(&h, 606, "c2f");
 }
 
-#[test]
+#[brain_testutil::test]
 fn sppf_block() {
     let g = gpu();
     let in_shape = Shape::new(N, 8, 6, 6);
@@ -278,7 +278,7 @@ fn sppf_block() {
     assert_grads(&h, 707, "sppf");
 }
 
-#[test]
+#[brain_testutil::test]
 fn head_cls_branch() {
     let g = gpu();
     let in_shape = Shape::new(N, 8, 5, 5);
@@ -292,7 +292,7 @@ fn head_cls_branch() {
     assert_grads(&h, 808, "head_cls");
 }
 
-#[test]
+#[brain_testutil::test]
 fn head_reg_branch() {
     let g = gpu();
     let in_shape = Shape::new(N, 8, 5, 5);

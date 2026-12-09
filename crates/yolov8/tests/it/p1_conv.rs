@@ -201,7 +201,7 @@ fn check_forward(cfg: Cfg, seed: u32) {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_stride1_pad1() {
     check_forward(
         Cfg { n: 1, cin: 2, h: 4, w: 4, cout: 3, k: 3, stride: 1, pad: 1 },
@@ -209,7 +209,7 @@ fn forward_stride1_pad1() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_stride1_pad0() {
     check_forward(
         Cfg { n: 2, cin: 2, h: 5, w: 5, cout: 3, k: 3, stride: 1, pad: 0 },
@@ -217,7 +217,7 @@ fn forward_stride1_pad0() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_stride2_pad1() {
     check_forward(
         Cfg { n: 1, cin: 2, h: 5, w: 5, cout: 3, k: 3, stride: 2, pad: 1 },
@@ -225,7 +225,7 @@ fn forward_stride2_pad1() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn forward_stride2_pad0() {
     check_forward(
         Cfg { n: 2, cin: 3, h: 6, w: 7, cout: 2, k: 3, stride: 2, pad: 0 },
@@ -299,7 +299,7 @@ fn check_dw(cfg: Cfg, seed: u32) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn dx_stride1_pad1() {
     check_dx(
         Cfg { n: 1, cin: 2, h: 4, w: 4, cout: 3, k: 3, stride: 1, pad: 1 },
@@ -307,7 +307,7 @@ fn dx_stride1_pad1() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn dx_stride2_pad1() {
     check_dx(
         Cfg { n: 1, cin: 2, h: 5, w: 5, cout: 3, k: 3, stride: 2, pad: 1 },
@@ -315,7 +315,7 @@ fn dx_stride2_pad1() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn dx_stride2_pad0() {
     check_dx(
         Cfg { n: 2, cin: 2, h: 6, w: 6, cout: 2, k: 3, stride: 2, pad: 0 },
@@ -323,7 +323,7 @@ fn dx_stride2_pad0() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn dw_stride1_pad1() {
     check_dw(
         Cfg { n: 1, cin: 2, h: 4, w: 4, cout: 3, k: 3, stride: 1, pad: 1 },
@@ -331,7 +331,7 @@ fn dw_stride1_pad1() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn dw_stride2_pad1() {
     check_dw(
         Cfg { n: 1, cin: 2, h: 5, w: 5, cout: 3, k: 3, stride: 2, pad: 1 },
@@ -339,7 +339,7 @@ fn dw_stride2_pad1() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn dw_stride2_pad0() {
     check_dw(
         Cfg { n: 2, cin: 2, h: 6, w: 6, cout: 2, k: 3, stride: 2, pad: 0 },

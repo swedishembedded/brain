@@ -49,7 +49,7 @@ fn run(model: &Yolo, img: &[f32]) -> (f32, Vec<(String, Vec<f32>)>) {
     (loss, grads)
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_gradient_on_the_device_matches_the_cpu_backend() {
     let dev = gpu_core::testgpu::dev(PIPELINES);
     if dev.kind() == "cpu" {

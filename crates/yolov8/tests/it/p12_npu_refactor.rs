@@ -46,7 +46,7 @@ fn tiny_model() -> (Yolo, usize) {
     (model, 3 * side * side)
 }
 
-#[test]
+#[brain_testutil::test]
 fn identity_tap_matches_untapped() {
     if skip() {
         return;
@@ -76,7 +76,7 @@ fn identity_tap_matches_untapped() {
     assert!(maxd < 1e-5, "identity tap perturbed logits by {maxd}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn dfl_cpu_matches_gpu_kernel() {
     if skip() {
         return;
@@ -111,7 +111,7 @@ impl ActTap for NameTap {
 /// export keeps in full precision. A site the export does not have would give
 /// the calibrator a scale the fake-quant simulation then applies to an input
 /// the device never quantizes.
-#[test]
+#[brain_testutil::test]
 fn the_tap_sites_are_exactly_the_quantized_conv_units() {
     if skip() {
         return;

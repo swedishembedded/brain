@@ -29,7 +29,7 @@ const IDENT: fn(u32) -> u32 = |c| c;
 // ===========================================================================
 // Localization: can it put a box where the object is? (single fixed class)
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn localization_decent_box_map_and_iou() {
     if skip() {
         return;
@@ -76,7 +76,7 @@ fn localization_decent_box_map_and_iou() {
 // Classification: fixed centered geometry, vary color/class. Class accuracy
 // high + off-diagonal low.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn classification_high_accuracy_low_offdiagonal() {
     if skip() {
         return;
@@ -142,7 +142,7 @@ fn classification_high_accuracy_low_offdiagonal() {
 // Background suppression: >=50% empty val images. Few/zero false positives at a
 // chosen conf threshold while positive recall stays up.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn background_suppression_few_false_positives() {
     if skip() {
         return;
@@ -229,7 +229,7 @@ fn background_suppression_few_false_positives() {
 // weakest, which is EXPECTED for an anchor-free detector at low resolution.
 // Run with: ... --test p7_capability -- --ignored --nocapture
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 #[ignore = "heavier capability task; run with --ignored"]
 fn scale_small_medium_large_ap() {
     if skip() {
@@ -286,7 +286,7 @@ fn scale_small_medium_large_ap() {
 // ===========================================================================
 // Multi-object (IGNORED by default — heavier): precision/recall + count error.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 #[ignore = "heavier capability task; run with --ignored"]
 fn multi_object_precision_recall_and_count() {
     if skip() {

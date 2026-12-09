@@ -85,7 +85,7 @@ fn build_model(seed: u64) -> (Yolo, YoloConfig) {
     (model, cfg)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow: ~60s finite-difference gradcheck - run via `make test/slow` or `make test/gradcheck`"]
 fn detection_loss_gradcheck_frozen_assignment() {
     let (model, _cfg) = build_model(7);
@@ -127,7 +127,7 @@ fn detection_loss_gradcheck_frozen_assignment() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn detection_forward_finite_positive_and_backward_finite() {
     let (model, _cfg) = build_model(11);
     let l = model.forward();
@@ -141,7 +141,7 @@ fn detection_forward_finite_positive_and_backward_finite() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn detection_empty_targets_finite() {
     let cfg = YoloConfig::tiny(2);
     let b = 2u32;
@@ -169,7 +169,7 @@ fn detection_empty_targets_finite() {
 /// logits back and run the whole loss again - and must produce bit-identical
 /// gradients to the recomputing path, which a backward without its own forward
 /// (here: after a mode reset) still takes.
-#[test]
+#[brain_testutil::test]
 fn backward_reuses_the_forwards_loss_gradient() {
     let (model, _cfg) = build_model(11);
     let grads = |m: &Yolo| -> Vec<Vec<u32>> { m.param_names().iter().map(|n| m.read_grad(n).iter().map(|v| v.to_bits()).collect()).collect() };

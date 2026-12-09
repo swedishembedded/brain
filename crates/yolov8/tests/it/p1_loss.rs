@@ -92,7 +92,7 @@ fn decode_gpu(gpu: &Gpu, logits: &[f32], a: u32, reg_max: u32) -> Vec<f32> {
     gpu.read(&db, (a * 4) as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn dfl_decode_two_hot_roundtrip() {
     // target 3.25 -> bins 3:0.75, 4:0.25 -> decode 3.25.
     // Encode by setting logits = log(weights) (softmax recovers the weights).
@@ -112,7 +112,7 @@ fn dfl_decode_two_hot_roundtrip() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn dfl_decode_peaked() {
     // A logit distribution sharply peaked at bin 5 decodes to ~5.
     let reg_max = 8u32;
@@ -130,7 +130,7 @@ fn dfl_decode_peaked() {
 }
 
 // L = <dE, E(logits)>. dfl_grad must equal dL/dlogits.
-#[test]
+#[brain_testutil::test]
 fn dfl_grad_finite_difference() {
     let a = 3u32;
     let reg_max = 8u32;
@@ -183,7 +183,7 @@ fn dfl_loss_gpu(gpu: &Gpu, logits: &[f32], tdist: &[f32], a: u32, reg_max: u32) 
     gpu.read(&ob, a as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn dfl_loss_grad_finite_difference() {
     let a = 3u32;
     let reg_max = 8u32;
@@ -235,7 +235,7 @@ fn bce_gpu(gpu: &Gpu, logits: &[f32], tgt: &[f32]) -> Vec<f32> {
     gpu.read(&ob, total as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn bce_logits_value_golden() {
     // t=1, z=0 -> loss = log(2). t=0, z=0 -> log(2).
     let gpu = Gpu::new_cpu(&kernels());
@@ -244,7 +244,7 @@ fn bce_logits_value_golden() {
     assert!((out[1] - 2.0f32.ln()).abs() < 1e-5);
 }
 
-#[test]
+#[brain_testutil::test]
 fn bce_logits_grad_finite_difference() {
     let total = 24usize;
     let mut rng = Lcg::new(data::rng::random_seed());
@@ -347,7 +347,7 @@ fn ciou_value_gpu(gpu: &Gpu, pred: &[f32], tgt: &[f32], a: u32) -> Vec<f32> {
     gpu.read(&ob, a as usize)
 }
 
-#[test]
+#[brain_testutil::test]
 fn ciou_identical_box_zero_loss() {
     let pred = vec![10.0, 20.0, 50.0, 80.0];
     let tgt = pred.clone();
@@ -356,7 +356,7 @@ fn ciou_identical_box_zero_loss() {
     assert!(out[0].abs() < 1e-4, "identical box loss = {}", out[0]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn ciou_partial_overlap_golden() {
     // Two equal-size 2x2 boxes offset by (1,1): pred [0,0,2,2], tgt [1,1,3,3].
     // inter = 1, union = 4+4-1 = 7, IoU = 1/7.
@@ -372,7 +372,7 @@ fn ciou_partial_overlap_golden() {
     assert!((out[0] - ciou_loss_one(&pred, &tgt)).abs() < 1e-4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn ciou_grad_finite_difference() {
     // Random well-separated, positive-area boxes with PARTIAL overlap so the
     // gradient is smooth (avoid IoU=1 and disjoint-box degeneracies).

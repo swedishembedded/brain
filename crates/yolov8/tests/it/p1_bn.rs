@@ -186,7 +186,7 @@ fn gpu_train_forward(
     (mean, var, y)
 }
 
-#[test]
+#[brain_testutil::test]
 fn bn_train_forward_matches_reference() {
     let (n, c, h, w) = (4usize, 3usize, 2usize, 2usize);
     let total = n * c * h * w;
@@ -216,7 +216,7 @@ fn bn_train_forward_matches_reference() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bn_eval_matches_running_stat_forward() {
     // bn_eval uses provided (running) stats directly — no recompute.
     let (n, c, h, w) = (2usize, 3usize, 2usize, 2usize);
@@ -249,7 +249,7 @@ fn bn_eval_matches_running_stat_forward() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bn_running_momentum_update() {
     let c = 4usize;
     let m = 0.1f32;
@@ -281,7 +281,7 @@ fn bn_running_momentum_update() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn bn_backward_finite_difference() {
     let (n, c, h, w) = (4usize, 3usize, 2usize, 2usize);
     let (nu, cu, hu, wu) = (n as u32, c as u32, h as u32, w as u32);

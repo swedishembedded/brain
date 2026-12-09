@@ -61,7 +61,7 @@ fn fixed_gts() -> Vec<GtBox> {
 // ===========================================================================
 // A. Save / load equivalence.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn save_load_roundtrip_identical_logits() {
     let cfg = YoloConfig::tiny(3);
     let b = 1u32;
@@ -117,7 +117,7 @@ fn save_load_roundtrip_identical_logits() {
 // ===========================================================================
 // B. One-step parameter update: weights move, grads finite, zero_grads clears.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn one_step_update_moves_weights_and_clears_grads() {
     let cfg = YoloConfig::tiny(3);
     let b = 1u32;
@@ -214,7 +214,7 @@ fn sanitize_gts(gts: &[GtBox], nc: u32) -> Vec<GtBox> {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn sanitize_rejects_and_clips_malformed_labels() {
     let nc = 3u32;
     let raw = vec![
@@ -238,7 +238,7 @@ fn sanitize_rejects_and_clips_malformed_labels() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn empty_and_degenerate_targets_give_finite_loss_and_backward() {
     let cfg = YoloConfig::tiny(3);
     let b = 1u32;
@@ -296,7 +296,7 @@ fn empty_and_degenerate_targets_give_finite_loss_and_backward() {
 /// `(case name, cx, cy, w, h, img_size, expected xyxy)`.
 type XywhnCase<'a> = (&'a str, f32, f32, f32, f32, f32, [f32; 4]);
 
-#[test]
+#[brain_testutil::test]
 fn xywhn_pixel_xyxy_edge_cases_round_trip() {
     // (img_w, img_h via a square `img_size` arg — xywhn_to_xyxy uses one scale,
     // so non-square is exercised by an explicit pixel build/compare below.)
@@ -349,7 +349,7 @@ fn xywhn_pixel_xyxy_edge_cases_round_trip() {
 //    after, leaving the optimiser to update only neck+head. This avoids any graph
 //    change while still proving the head learns independently of a frozen trunk.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn frozen_backbone_unchanged_head_changes() {
     let cfg = YoloConfig::tiny(3);
     let b = 1u32;

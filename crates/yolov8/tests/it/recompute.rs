@@ -19,7 +19,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| optim::with_moment_kernels(yolov8::net::PIPELINES))
 }
 
-#[test]
+#[brain_testutil::test]
 fn yolov8_recomputes_its_units_exactly() {
     let nc = 3u32;
     let cfg = YoloConfig::tiny(nc);

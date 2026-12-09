@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use brain_testutil::pinned::{assert_pinned, Pins};
+use brain_testutil::pinned::{assert_device_pinned, PerBackend, Pins};
 use data::vision::{Dataset, Object, Sample, Split};
 
 /// A white box on black at sizes that are not the model's: four train and two val images.
@@ -33,7 +33,7 @@ fn dataset(dir: &Path) {
     Dataset::write(dir, "boxes", &["box".into()], &samples).unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_short_vision_run_stays_pinned() {
     let dir = tempfile::tempdir().unwrap();
     dataset(dir.path());
@@ -50,10 +50,19 @@ fn a_short_vision_run_stays_pinned() {
     let mut kept = checkpoint::load(save.to_str().unwrap()).tensors;
     kept.sort_by(|a, b| a.name.cmp(&b.name));
     let weights: Vec<f32> = kept.into_iter().flat_map(|t| t.data).collect();
-    assert_pinned("yolov8 vision run", &[("losses".to_string(), losses), ("weights".to_string(), weights)], &RUN, 1e-5);
+    assert_device_pinned("yolov8 vision run", &[("losses".to_string(), losses), ("weights".to_string(), weights)], RUN, 1e-5);
 }
 
-const RUN: Pins = Pins {
+const RUN: &PerBackend = &[
+("cpu", Pins {
     bits: 0x9eb2a8e906c5e5ce,
     tensors: &[("losses", 5.627679320344407e2, 3.202226257324219e1), ("weights", 8.884530025239505e1, 7.512517079674171e1)],
-};
+}),
+("software", Pins {
+    bits: 0x0d5685ad0900fd16,
+    tensors: &[
+        ("losses", 5.62764174301581e2, 3.205235290527344e1),
+        ("weights", 8.884213133448809e1, 7.51783481364489e1),
+    ],
+}),
+];

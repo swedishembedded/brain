@@ -116,7 +116,7 @@ const CLS_LEN: usize = 4 * 336 * 2; // 2,688
 const BOX_LEN: usize = 4 * 336 * 32; // 43,008
 
 /// EVAL-mode forward (collapsed BN + fused conv_act_reg path), pinned bitwise.
-#[test]
+#[brain_testutil::test]
 fn eval_forward_logits_are_bit_stable() {
     if !goldens_apply() {
         return;
@@ -138,7 +138,7 @@ fn eval_forward_logits_are_bit_stable() {
 /// batch's own mean/var in train and by the running estimates in eval — so the
 /// two tests pin genuinely different computations, and a refactor that collapsed
 /// one into the other would be caught here rather than in a training curve.
-#[test]
+#[brain_testutil::test]
 fn train_forward_logits_are_bit_stable() {
     if !goldens_apply() {
         return;
@@ -163,7 +163,7 @@ fn train_forward_logits_are_bit_stable() {
 /// property directly rather than trusting it, since a future kernel that reduces
 /// across invocations would silently break it AND make the goldens above
 /// machine-dependent.
-#[test]
+#[brain_testutil::test]
 fn forward_is_independent_of_thread_split() {
     let a = {
         let (m, _) = fixture(false);

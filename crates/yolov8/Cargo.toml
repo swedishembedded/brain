@@ -63,3 +63,8 @@ harness = false
 name = "perf"
 path = "tests/perf.rs"
 harness = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

@@ -140,7 +140,7 @@ fn boxes_for_img(img: u32, dboxes: &[data::binio::DetectBox]) -> Vec<GtBox> {
 // ===========================================================================
 // One-image overfit: the canonical "the whole pipeline learns" gate.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn one_image_overfit_recovers_objects() {
     if skip() {
         return;
@@ -221,7 +221,7 @@ fn one_image_overfit_recovers_objects() {
 // ===========================================================================
 // Tiny-dataset overfit: a handful of mixed-preset scenes (incl. empties).
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn tiny_dataset_overfit_high_recall() {
     if skip() {
         return;

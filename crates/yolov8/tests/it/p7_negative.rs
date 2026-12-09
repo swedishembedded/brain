@@ -29,7 +29,7 @@ use crate::p7::*;
 // ===========================================================================
 // Shuffled-label control: clean mAP high, shuffled mAP collapses.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn shuffled_label_control_collapses() {
     if skip() {
         return;
@@ -101,7 +101,7 @@ fn shuffled_label_control_collapses() {
 // ===========================================================================
 // Random-image control: labels kept, images are noise -> mAP near chance.
 // ===========================================================================
-#[test]
+#[brain_testutil::test]
 fn random_image_control_near_chance() {
     if skip() {
         return;

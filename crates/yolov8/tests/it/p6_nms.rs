@@ -14,7 +14,7 @@ use yolov8::{nms, nms_agnostic};
 
 // ---------------------------------------------------------------- IoU golden
 
-#[test]
+#[brain_testutil::test]
 fn iou_identical_disjoint_and_one_seventh() {
     let b = [10.0, 20.0, 50.0, 80.0];
     assert!((iou(b, b) - 1.0).abs() < 1e-6, "identical IoU must be 1");
@@ -31,7 +31,7 @@ fn iou_identical_disjoint_and_one_seventh() {
 
 // -------------------------------------------------- DFL decode round trip
 
-#[test]
+#[brain_testutil::test]
 fn dfl_decode_target_3_25() {
     // target 3.25 expressed as bins 3:0.75, 4:0.25 (a two-spike distribution
     // whose expectation E = 3*0.75 + 4*0.25 = 3.25). We feed LOGITS whose softmax
@@ -53,7 +53,7 @@ fn dfl_decode_target_3_25() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn dist_box_round_trip_known() {
     // anchor (ax,ay) = (50,60) in feature units, stride 1 -> distances are pixels.
     // ltrb [10,20,30,40] -> box [40,40,80,100] and back.
@@ -67,7 +67,7 @@ fn dist_box_round_trip_known() {
 
 // ---------------------------------------------------- Letterbox golden
 
-#[test]
+#[brain_testutil::test]
 fn letterbox_recovers_rect_within_1px() {
     // square, wide, tall — recover a rectangle within <= 1px.
     for &(w0, h0) in &[(100u32, 100u32), (200, 100), (100, 200)] {
@@ -85,7 +85,7 @@ fn letterbox_recovers_rect_within_1px() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn letterbox_rgb_layout() {
     // 4x2 RGB -> 8x8 input; finite, correct length, pad value present.
     let src: Vec<f32> = (0..4 * 2 * 3).map(|i| (i as f32) / 100.0).collect();
@@ -101,7 +101,7 @@ fn d(x1: f32, y1: f32, x2: f32, y2: f32, conf: f32, cls: f32) -> [f32; 6] {
     [x1, y1, x2, y2, conf, cls]
 }
 
-#[test]
+#[brain_testutil::test]
 fn nms_two_identical_same_class_keep_highest() {
     let dets = vec![d(0.0, 0.0, 10.0, 10.0, 0.9, 0.0), d(0.0, 0.0, 10.0, 10.0, 0.8, 0.0)];
     let out = nms(&dets, 0.5, 100);
@@ -109,13 +109,13 @@ fn nms_two_identical_same_class_keep_highest() {
     assert!((out[0][4] - 0.9).abs() < 1e-6, "must keep the 0.9 box");
 }
 
-#[test]
+#[brain_testutil::test]
 fn nms_overlapping_different_class_aware_keeps_both() {
     let dets = vec![d(0.0, 0.0, 10.0, 10.0, 0.9, 0.0), d(0.0, 0.0, 10.0, 10.0, 0.8, 1.0)];
     assert_eq!(nms(&dets, 0.5, 100).len(), 2, "class-aware keeps both classes");
 }
 
-#[test]
+#[brain_testutil::test]
 fn nms_overlapping_agnostic_suppresses_lower() {
     let dets = vec![d(0.0, 0.0, 10.0, 10.0, 0.9, 0.0), d(0.0, 0.0, 10.0, 10.0, 0.8, 1.0)];
     let out = nms_agnostic(&dets, 0.5, 100);
@@ -123,13 +123,13 @@ fn nms_overlapping_agnostic_suppresses_lower() {
     assert!((out[0][4] - 0.9).abs() < 1e-6);
 }
 
-#[test]
+#[brain_testutil::test]
 fn nms_non_overlapping_keeps_both() {
     let dets = vec![d(0.0, 0.0, 10.0, 10.0, 0.9, 0.0), d(100.0, 100.0, 110.0, 110.0, 0.8, 0.0)];
     assert_eq!(nms(&dets, 0.5, 100).len(), 2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn nms_threshold_boundary_strict_gt() {
     // Two boxes with IoU exactly 1/7. With iou_thresh = 1/7 the comparison is
     // STRICT `>`, so 1/7 is NOT > 1/7 -> both survive. Just above (1/7 - eps)
@@ -142,7 +142,7 @@ fn nms_threshold_boundary_strict_gt() {
     assert_eq!(below.len(), 1, "threshold just below IoU suppresses the lower box");
 }
 
-#[test]
+#[brain_testutil::test]
 fn nms_respects_max_det() {
     let dets: Vec<[f32; 6]> = (0..10)
         .map(|i| d(i as f32 * 100.0, 0.0, i as f32 * 100.0 + 10.0, 10.0, 1.0 - i as f32 * 0.05, 0.0))
