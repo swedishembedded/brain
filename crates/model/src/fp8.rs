@@ -78,36 +78,21 @@ fn dequant_row(raw_row: &[f32], scale_inv: &[f32], cb: usize, br: usize, block: 
 /// pairing mix-up is exactly the "params struct wrong order" class of bug
 /// that must fail loudly, not silently compute over the wrong slice.
 ///
-/// Native (non-wasm32) builds fan the row loop out across
-/// [`backend_cpu::par`]'s pool - every row is an independent write with no
-/// cross-row reduction, so this changes nothing about the arithmetic itself
-/// (same per-element `raw * scale`, same fp order within a row), only the
-/// schedule. wasm32 (no `backend-cpu` dependency there, see this crate's
-/// `Cargo.toml`) keeps the equivalent sequential loop over the same
-/// per-block-not-per-element addressing.
+/// The row loop fans out across [`backend_cpu::par`]'s pool - every row is an
+/// independent write with no cross-row reduction, so this changes nothing
+/// about the arithmetic itself (same per-element `raw * scale`, same fp order
+/// within a row), only the schedule.
 pub fn dequant_block128(raw: &[f32], scale_inv: &[f32], rows: usize, cols: usize, block: usize) -> Vec<f32> {
     assert_eq!(raw.len(), rows * cols, "dequant_block128: raw len {} != rows*cols {}", raw.len(), rows * cols);
     let (rb, cb) = scale_shape(rows, cols, block);
     assert_eq!(scale_inv.len(), rb * cb, "dequant_block128: scale_inv len {} != {rb}*{cb}", scale_inv.len());
     let mut out = vec![0f32; raw.len()];
 
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        backend_cpu::par::rows_mut(&mut out, cols, |r, out_row| {
-            let br = r / block;
-            let raw_row = &raw[r * cols..r * cols + cols];
-            dequant_row(raw_row, scale_inv, cb, br, block, cols, out_row);
-        });
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        for r in 0..rows {
-            let br = r / block;
-            let raw_row = &raw[r * cols..r * cols + cols];
-            let out_row = &mut out[r * cols..r * cols + cols];
-            dequant_row(raw_row, scale_inv, cb, br, block, cols, out_row);
-        }
-    }
+    backend_cpu::par::rows_mut(&mut out, cols, |r, out_row| {
+        let br = r / block;
+        let raw_row = &raw[r * cols..r * cols + cols];
+        dequant_row(raw_row, scale_inv, cb, br, block, cols, out_row);
+    });
     out
 }
 

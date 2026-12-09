@@ -263,7 +263,6 @@ pub fn select_gpus<'a>(all: &'a [DeviceId], set: &ComputeSet) -> Vec<&'a DeviceI
 
 /// [`select_gpus`] over the machine's cards and the process's compute set
 /// (`--device`).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn schedulable_gpus() -> Vec<&'static DeviceId> {
     select_gpus(gpus(), ambient_compute_set())
 }
@@ -383,7 +382,6 @@ pub fn ambient_gpu() -> Option<u32> {
     // compute set (`Gpu::try_new_cuda` in a test binary) still lands on the
     // selected card. A pin already written (the CLI's `--device`, an explicit
     // `set_ambient_gpu`) is never overridden by this late resolution.
-    #[cfg(not(target_arch = "wasm32"))]
     if pin().is_none() {
         ambient_compute_set();
     }
@@ -423,7 +421,6 @@ pub fn current_gpu() -> Option<u32> {
 pub fn selected_device() -> Option<&'static DeviceId> {
     // A process whose compute set schedules no card (the CPU: the default of a process nothing configured) has no card
     // to select, and probes none to find that out, unless a scope names one explicitly.
-    #[cfg(not(target_arch = "wasm32"))]
     if SCOPED.with(|s| s.borrow().is_empty()) {
         let set = ambient_compute_set();
         if set.gpus.is_empty() && !set.software {
@@ -716,9 +713,9 @@ fn placer() -> Option<std::sync::Arc<dyn Placer>> {
 /// Ask the installed policy where each part of a model goes.
 ///
 /// With no policy installed - a library test, a `brain-` crate used as a
-/// dependency, wasm - every part is answered with the device the caller would
-/// have got anyway ([`selected_device`]), so a model written against this API
-/// behaves identically in both worlds.
+/// dependency - every part is answered with the device the caller would have
+/// got anyway ([`selected_device`]), so a model written against this API
+/// behaves identically with or without one.
 pub fn place(needs: &[Need]) -> Result<Homes, String> {
     if let Some(p) = placer() {
         let homes = p.place(needs)?;
@@ -843,7 +840,6 @@ impl DeviceSpec {
     }
 
     /// [`Self::resolve`] against this machine, probing its GPUs only when the spec [`Self::reads_gpus`].
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn resolve_here(&self) -> Result<ComputeSet, String> {
         self.resolve(&if self.reads_gpus() { Inventory::probe() } else { Inventory::probe_host() })
     }
@@ -1102,13 +1098,11 @@ impl Inventory {
 
     /// The machine's cores and NPUs, with no GPU enumerated: what a [`DeviceSpec`] that does not
     /// [`DeviceSpec::reads_gpus`] resolves against.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn probe_host() -> Inventory {
         Inventory { gpus: 0, cpu_cores: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), npus: npu_count(), gpu_backend: Backend::Cpu, cuda_cards: 0, cuda_hidden: 0 }
     }
 
     /// Probe the current machine.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn probe() -> Inventory {
         Inventory {
             // Not `discrete_gpu_count`: the default (`--device` absent) set must
@@ -1138,7 +1132,6 @@ pub enum NpuKind {
 /// The NPU family present, by device node; `None` without one. Runtimes are
 /// loaded at run time, so presence is a device-node question, not a linkage
 /// one.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn npu_kind() -> Option<NpuKind> {
     if intel_npu_nodes() > 0 {
         Some(NpuKind::Intel)
@@ -1149,7 +1142,6 @@ pub fn npu_kind() -> Option<NpuKind> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn intel_npu_nodes() -> u32 {
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir("/dev/accel") {
@@ -1163,7 +1155,6 @@ fn intel_npu_nodes() -> u32 {
 }
 
 /// The NPUs on this machine, by device node: no GPU is enumerated to count them.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn npu_count() -> u32 {
     match npu_kind() {
         Some(NpuKind::Intel) => intel_npu_nodes(),
@@ -1321,7 +1312,6 @@ impl ComputeSet {
     /// * selects the host backend;
     /// * pins the registry's ambient GPU selection when exactly one card is
     ///   schedulable, so every later `Gpu::new` binds that physical card.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn apply_backend(&self) -> Result<(), String> {
         crate::set_default_backend(match self.backend {
             Backend::Wgpu => crate::Backend::Wgpu,
@@ -1350,7 +1340,6 @@ impl ComputeSet {
     ///
     /// Note this bounds **compute**, not memory: host RAM and disk remain
     /// available as cache/spill tiers regardless.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn apply(&self) -> Result<(), String> {
         self.apply_backend()?;
 
@@ -1375,7 +1364,6 @@ impl ComputeSet {
 /// True when the process runs on the software Vulkan adapter (`--device
 /// software`). `Gpu::new` then builds there and never on a physical card or the
 /// CPU JIT, whatever a placement policy says.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn software_adapter_selected() -> bool {
     ambient_compute_set().software
 }
@@ -1392,7 +1380,6 @@ static AMBIENT_COMPUTE: std::sync::OnceLock<ComputeSet> = std::sync::OnceLock::n
 /// compute set. Called once by `crates/cli`'s `select_backend`, before any
 /// model is built, so [`ambient_compute_set`] returns exactly what the CLI
 /// resolved rather than falling back to the CPU.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn publish_compute_set(set: ComputeSet) {
     let _ = AMBIENT_COMPUTE.set(set);
 }
@@ -1401,7 +1388,6 @@ pub fn publish_compute_set(set: ComputeSet) {
 /// before that has happened (a process with no CLI in the loop at all, or a
 /// caller running before `select_backend` - use [`ambient_compute_set`]
 /// there instead, which always resolves to something).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn published_compute_set() -> Option<&'static ComputeSet> {
     AMBIENT_COMPUTE.get()
 }
@@ -1413,7 +1399,6 @@ pub fn published_compute_set() -> Option<&'static ComputeSet> {
 /// and probes no card to decide that: a device is asked for explicitly, by flag or by a caller's own placement, never
 /// guessed from what the shell exported. Only the backend half applies ([`ComputeSet::apply_backend`], never the
 /// CLI-only thread-pool and affinity side effects of [`ComputeSet::apply`]), once per process.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn ambient_compute_set() -> &'static ComputeSet {
     AMBIENT_COMPUTE.get_or_init(|| {
         let set = DeviceSpec::parse("cpu").and_then(|spec| spec.resolve(&Inventory::probe_host())).expect("the CPU always resolves");
@@ -1463,7 +1448,6 @@ pub fn open_target(token: &str, probe: &Inventory, ambient: &ComputeSet, current
 
 /// The compute set of a brain CLI run given no `--device`: every device this machine has. The CLI is configured by
 /// its flags alone. **CLI-only**: a process with no CLI in the loop runs on [`ambient_compute_set`], the CPU.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_cli_default_compute_set() -> ComputeSet {
     DeviceSpec::default().resolve(&Inventory::probe()).expect("the empty/default device spec always resolves")
 }
@@ -1474,7 +1458,6 @@ pub fn resolve_cli_default_compute_set() -> ComputeSet {
 /// binary), taking the same grammar. Like [`ComputeSet::apply_backend`] it never
 /// resizes the rayon pool or pins CPU affinity. Call it once, before building
 /// anything on a device.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn select_compute(device: &str, backend: Option<&str>) -> Result<ComputeSet, String> {
     let spec = DeviceSpec::parse(device).map_err(|e| format!("--device {device:?}: {e}"))?;
     let mut set = spec.resolve_here().map_err(|e| format!("--device {device:?}: {e}"))?;
@@ -1526,7 +1509,6 @@ pub fn device_flags(args: &[String]) -> Result<(Option<String>, Option<String>),
 /// flags in the CLI's grammar, resolved and published by [`select_compute`], or with neither flag the machine's default
 /// as the brain CLI takes it ([`resolve_cli_default_compute_set`]). A tool with a command line is configured by its flags
 /// alone.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn select_compute_from_args(args: &[String]) -> Result<ComputeSet, String> {
     match device_flags(args)? {
         (None, None) => {
@@ -1554,7 +1536,6 @@ fn single_card(set: &ComputeSet) -> Result<Option<u32>, String> {
 
 /// [`select_compute_from_args`] for a program that builds ONE device: the selection must be one card (or none), which
 /// becomes the ambient pin, so every `Gpu::new` after this lands on it. Returns the set.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn select_single_device_from_args(args: &[String]) -> Result<ComputeSet, String> {
     let set = select_compute_from_args(args)?;
     if let Some(card) = single_card(&set)? {
@@ -1564,13 +1545,11 @@ pub fn select_single_device_from_args(args: &[String]) -> Result<ComputeSet, Str
 }
 
 /// The backend a library caller asked for with [`request_backend`], if any.
-#[cfg(not(target_arch = "wasm32"))]
 static REQUESTED_BACKEND: std::sync::Mutex<Option<Backend>> = std::sync::Mutex::new(None);
 
 /// Ask for `backend` to drive the hardware of every device set a library
 /// caller resolves from now on - the `--backend` flag, for a program that is
 /// not the brain CLI. Refused when it is not a backend name.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn request_backend(name: &str) -> Result<(), String> {
     let backend = Backend::parse(name).map_err(|e| format!("backend {name:?}: {e}"))?;
     *REQUESTED_BACKEND.lock().unwrap_or_else(|e| e.into_inner()) = Some(backend);
@@ -1578,7 +1557,6 @@ pub fn request_backend(name: &str) -> Result<(), String> {
 }
 
 /// Whether a backend was asked for with [`request_backend`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn backend_requested() -> bool {
     REQUESTED_BACKEND.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
@@ -1587,7 +1565,6 @@ pub fn backend_requested() -> bool {
 /// library caller that resolved its own [`DeviceSpec`] does not silently run on
 /// whatever the probe preferred (Vulkan on a CUDA host). An unsatisfiable
 /// request is an error, never a quiet demotion.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn apply_requested_backend(set: &mut ComputeSet) -> Result<(), String> {
     let requested = *REQUESTED_BACKEND.lock().unwrap_or_else(|e| e.into_inner());
     match requested {
@@ -1610,7 +1587,6 @@ pub fn apply_requested_backend(set: &mut ComputeSet) -> Result<(), String> {
 /// Reads [`ambient_compute_set`] (the same single resolution `--device` goes
 /// through everywhere else), so it agrees with what `Gpu::new` can actually
 /// reach - a caller never needs its own env/CLI parsing to answer this.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn schedulable_gpu_count() -> usize {
     ambient_compute_set().gpus.len()
 }
@@ -1623,7 +1599,7 @@ pub fn schedulable_gpu_count() -> usize {
 /// reason) - `libc` is pure Rust with no build-time C toolchain and is already
 /// a transitive dependency here via `cranelift-jit` and `wgpu-hal`, so it costs
 /// nothing and gets `cpu_set_t`'s real size and proper errno reporting right.
-#[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
+#[cfg(target_os = "linux")]
 pub fn pin_to_cores(cores: &[usize]) -> Result<(), String> {
     let ncpu = libc::CPU_SETSIZE as usize;
     // SAFETY: zeroed cpu_set_t is the documented empty set; CPU_SET only writes
@@ -1646,7 +1622,7 @@ pub fn pin_to_cores(cores: &[usize]) -> Result<(), String> {
 
 /// Non-Linux: affinity is not portable, so the core *count* still sizes the
 /// thread pool but placement is left to the OS.
-#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
+#[cfg(not(target_os = "linux"))]
 pub fn pin_to_cores(_cores: &[usize]) -> Result<(), String> {
     Ok(())
 }

@@ -32,7 +32,7 @@
 //! |---|---|---|
 //! | [`letterbox::Letterbox`] / [`letterbox_rgb`] | `yolov8::boxmath` | **moved**; `boxmath` re-exports, one definition |
 //! | [`nms::iou`] / [`nms::nms`] / [`nms::Detection`] | `yolov8::{boxmath, nms}` | **moved**; both re-export, one definition |
-//! | [`codec::decode_p6`] / [`codec::encode_p6`] | `events::ppm` | **re-exported**; `events` keeps the definition (it is wasm-reachable and must not gain `image`) |
+//! | [`codec::decode_p6`] / [`codec::encode_p6`] | `events::ppm` | **re-exported**; `events` keeps the definition |
 //! | [`Shape`] | `vision::net` | **re-exported**; no second NCHW type |
 //! | [`device::NONE`] | `vision::ids` | **re-exported**; one sentinel |
 //! | [`Ctx`], [`mask`], [`tiling`], [`Normalization`] | - | net-new, or a kernel dispatch replacing host code |

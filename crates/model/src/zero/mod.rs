@@ -109,10 +109,7 @@ impl Sharding {
             }
             // The parameter-sharded build's own rule, applied before anything is built.
             Sharding::Parameters => match precision.resident_config(None)? {
-                #[cfg(not(target_arch = "wasm32"))]
                 Some(resident) => crate::resident_shard::check_config(&resident),
-                #[cfg(target_arch = "wasm32")]
-                Some(_) => Err("parameter sharding needs a data-parallel group, which this target has none of".into()),
                 None => Err("parameter sharding gathers each block where it is used through a layer-streamed resident build; ask for one with train_precision weights=bf16,grad=bf16,window=N".into()),
             },
         }
@@ -126,25 +123,19 @@ pub const DEFAULT_UNIT_ELEMS: u64 = 32 << 20;
 mod layout;
 pub use layout::{Piece, ShardLayout, Unit, CHUNK_WORDS};
 
-#[cfg(not(target_arch = "wasm32"))]
 mod checkpoint;
-#[cfg(not(target_arch = "wasm32"))]
 mod optimizer;
-#[cfg(not(target_arch = "wasm32"))]
 pub use checkpoint::{commit_generation, read_logical, LogicalState};
-#[cfg(not(target_arch = "wasm32"))]
 pub use optimizer::{read_elems, write_elems, DeviceParam, DeviceParams, ReducedStep, Reduction, StateTier, StepArgs, StepOutcome, UnitUpdate, ZeroOptimizer, KERNELS};
 
 /// The group a parameter-sharded model gathers and reduces its units over: shared, because the model holds it for
 /// its whole life (its forward gathers layers too), and this rank's place in it.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct ShardGroup {
     pub collective: std::sync::Arc<dyn crate::Collective>,
     pub rank: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for ShardGroup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShardGroup").field("rank", &self.rank).field("world", &self.collective.world_size()).finish()

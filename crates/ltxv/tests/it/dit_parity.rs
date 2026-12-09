@@ -271,7 +271,6 @@ fn ltxv_dit_tiny_gated_matches_reference() {
 /// `crates/ltxv/tests/it/gguf_quant_real.rs` uses). Either absent skips loudly
 /// (`BRAIN_REQUIRE_FIXTURES=1` upgrades to a failure), matching every other
 /// real-weight test in this crate.
-#[cfg(not(target_arch = "wasm32"))]
 mod real_weight {
     use checkpoint::gguf::MmapGguf;
     use ltxv::dit::dit_tensor_manifest;

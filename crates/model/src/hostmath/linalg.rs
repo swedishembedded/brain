@@ -41,13 +41,7 @@ impl std::error::Error for NotPositiveDefinite {}
 /// Run `f(i, row)` over consecutive `row_len`-wide rows of `buf`, in parallel
 /// where the host has threads to spare.
 fn rows_par(buf: &mut [f64], row_len: usize, work_per_row: usize, f: impl Fn(usize, &mut [f64]) + Sync) {
-    #[cfg(not(target_arch = "wasm32"))]
     backend_cpu::par::items_mut(buf, row_len, work_per_row, f);
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = work_per_row;
-        buf.chunks_mut(row_len).enumerate().for_each(|(i, row)| f(i, row));
-    }
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {

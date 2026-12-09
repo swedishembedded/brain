@@ -179,23 +179,15 @@ pub fn e5m2_to_f32(b: u8) -> f32 {
 /// multiply downstream of it and the GPU forward compute after that (both
 /// well under a second). The LUT made each element's OWN cost O(1); it never
 /// made the WALK over tens of millions of elements per tensor use more than
-/// one core. Native builds fix that here, the same way `model::int8::
+/// one core. This fixes that, the same way `model::int8::
 /// quantize_weight`/`model::fp8::dequant_block128` already fan their own
 /// host-parallel work out across `backend_cpu::par` ("rayon lives in exactly
 /// one crate" - that module's own doc) rather than adding a second, competing
-/// thread pool. wasm32 has no `backend_cpu` (Cranelift JIT + rayon do not
-/// target it) and keeps the sequential loop - identical math, not fanned out.
+/// thread pool.
 pub fn decode_e4m3_bytes(raw: &[u8]) -> Vec<f32> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut out = vec![0f32; raw.len()];
-        backend_cpu::par::each_mut(&mut out, |i, v| *v = e4m3fn_to_f32(raw[i]));
-        out
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        raw.iter().map(|&b| e4m3fn_to_f32(b)).collect()
-    }
+    let mut out = vec![0f32; raw.len()];
+    backend_cpu::par::each_mut(&mut out, |i, v| *v = e4m3fn_to_f32(raw[i]));
+    out
 }
 
 fn e4m3fn_to_f32_scalar(b: u8) -> f32 {
@@ -227,7 +219,6 @@ fn e4m3fn_to_f32_scalar(b: u8) -> f32 {
 /// real checkpoint: a multi-billion-parameter bf16 file is billions of
 /// independent 2-byte decodes, and it was running on one core while the other
 /// forty-seven idled.
-#[cfg(not(target_arch = "wasm32"))]
 fn decode_elems(raw: &[u8], width: usize, f: fn(&[u8]) -> f32) -> Vec<f32> {
     let mut out = Vec::new();
     decode_elems_into(raw, width, f, &mut out);
@@ -246,7 +237,6 @@ fn decode_elems(raw: &[u8], width: usize, f: fn(&[u8]) -> f32) -> Vec<f32> {
 /// multi-GB import actually takes - still decoded billions of elements on a
 /// single core. Sharing the implementation is what stops that from silently
 /// happening again.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn decode_elems_into(raw: &[u8], width: usize, f: fn(&[u8]) -> f32, out: &mut Vec<f32>) {
     // Large enough that the per-chunk dispatch is noise, small enough that a
     // lopsided tensor still spreads over the pool.
@@ -272,13 +262,6 @@ pub(crate) fn decode_elems_into(raw: &[u8], width: usize, f: fn(&[u8]) -> f32, o
     });
 }
 
-/// The serial decode [`decode_elems`] documents - wasm has no threads and does
-/// not build `backend-cpu`.
-#[cfg(target_arch = "wasm32")]
-fn decode_elems(raw: &[u8], width: usize, f: fn(&[u8]) -> f32) -> Vec<f32> {
-    raw.chunks_exact(width).map(f).collect()
-}
-
 /// Split a safetensors buffer into its parsed header and the tensor blob
 /// behind it. `source` names the file (or buffer) in errors.
 fn header_and_blob<'a>(bytes: &'a [u8], source: &str) -> Result<(Value, &'a [u8]), String> {
@@ -294,7 +277,6 @@ fn header_and_blob<'a>(bytes: &'a [u8], source: &str) -> Result<(Value, &'a [u8]
 
 /// The tensors' on-disk byte total declared by the header - what a
 /// [`crate::load_progress::LoadMeter`] for this file counts against.
-#[cfg(not(target_arch = "wasm32"))]
 fn tensor_byte_total(bytes: &[u8], source: &str) -> Result<u64, String> {
     let (header, _) = header_and_blob(bytes, source)?;
     let obj = header.as_object().ok_or("safetensors: header is not an object")?;
@@ -410,7 +392,6 @@ fn parse_inner(bytes: &[u8], source: &str, mut on_tensor: impl FnMut(usize)) -> 
 /// into anonymous memory the kernel cannot drop.
 ///
 /// The parsed result is unchanged - [`parse`] sees exactly the same bytes.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read(path: &str) -> Result<Vec<StTensor>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     // SAFETY: weight files are treated as immutable for the mapping's
@@ -466,7 +447,6 @@ pub fn has_model_weights(dir: &std::path::Path) -> bool {
 /// the HuggingFace directory that holds one - the shape every importer's
 /// `--weights` actually has. The streaming twin is
 /// [`crate::weightio::WeightReader::open_any`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_any(path: &str) -> Result<Vec<StTensor>, String> {
     let p = std::path::Path::new(path);
     if p.is_dir() {
@@ -487,7 +467,6 @@ pub fn read_any(path: &str) -> Result<Vec<StTensor>, String> {
 /// declared (file) order is preserved. The caller (an importer) remaps by name,
 /// so the exact interleaving does not matter - only that every tensor appears
 /// exactly once.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_model_dir(dir: &std::path::Path) -> Result<Vec<StTensor>, String> {
     // A component can be shipped as a bare file rather than a directory - a
     // swapped-in text encoder is the usual case. Mirrors
@@ -799,7 +778,6 @@ mod tests {
     }
 
     /// Build a one-tensor F32 safetensors byte buffer for the shard tests.
-    #[cfg(not(target_arch = "wasm32"))]
     fn one_tensor_bytes(name: &str, vals: &[f32]) -> Vec<u8> {
         let hdr = serde_json::json!({
             name: {"dtype": "F32", "shape": [vals.len()], "data_offsets": [0, vals.len() * 4]},
@@ -814,7 +792,6 @@ mod tests {
         buf
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn read_model_dir_sharded_and_single() {
         let base = std::env::temp_dir().join(format!("brain-st-shard-{}", std::process::id()));

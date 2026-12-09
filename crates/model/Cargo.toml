@@ -34,11 +34,7 @@ hex.workspace = true
 # reader). The WGSL DEVICE-side decode (`kernels::template::dtype_variant`'s
 # f16 arm) still has to be bespoke -- no crate can help there.
 half.workspace = true
-
-# The CPU scheduler's parallel primitives (host reductions). Native-only:
-# backend-cpu (Cranelift JIT) does not build on wasm, and the modules using it
-# are the multi-GPU / offload paths that never run in a browser.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The CPU scheduler's parallel primitives (host reductions).
 brain-backend-cpu = { workspace = true }
 ring.workspace = true
 # `collective::Collective`'s ops are async (M7.2) so `dyn Collective` composes
@@ -46,12 +42,7 @@ ring.workspace = true
 # is a plain OS thread, not an async task, so it drives that future the same
 # way this repo's own native async boundary already does -
 # `pollster::block_on` (`backend_wgpu::WgpuBackend::new` wrapping
-# `new_async`) - rather than pulling in a second async runtime. Gated non-wasm
-# because its one non-test caller (`distributed::FlatAdam::step`/
-# `fed_avg_flat`) is already wasm-gated (a thread-per-rank collective has no
-# business in a browser build) - this repo has no wasm test lane, so
-# `collective`/`grid`'s own (ungated) `#[cfg(test)]` modules using it too is
-# not a real wasm-build hazard in practice.
+# `new_async`) - rather than pulling in a second async runtime.
 pollster.workspace = true
 
 # brain-gradcheck depends on brain-model (its CheckModel impl for the

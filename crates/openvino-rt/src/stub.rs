@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! Stub OpenVINO runtime for targets where OpenVINO is unavailable (wasm,
-//! aarch64, macOS). The API matches [`super::real`] so the CLI compiles
+//! Stub OpenVINO runtime for targets where OpenVINO is unavailable (aarch64,
+//! macOS). The API matches [`super::real`] so the CLI compiles
 //! everywhere; every entry point reports the platform is unsupported.
 
 use super::{BenchResult, DeviceInfo, HeadOutputs, NpuConfig, NpuDevice, NpuError};

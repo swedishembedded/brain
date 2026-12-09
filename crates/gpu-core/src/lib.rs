@@ -17,17 +17,14 @@
 //!
 //! ## Backend selection
 //!
-//! Native builds carry all three backends; a given `Gpu` uses exactly one, chosen
-//! by [`set_default_backend`] (the CLI's `--device` flag); a process nothing configured runs on the CPU. On
-//! wasm only the wgpu/WebGPU backend exists, so `Gpu` wraps it directly (no
-//! `dyn`, and async device init / read-back via `new_async` / `read_async`).
+//! Every backend is built in; a given `Gpu` uses exactly one, chosen by
+//! [`set_default_backend`] (the CLI's `--device` flag); a process nothing configured runs on the CPU.
 
 pub use backend_api::{
     f, AllocPolicy, BufUsage, CollectiveDtype, CollectiveId, CommAborter, DeviceBuffer, DeviceCaps, DeviceClass, DeviceOutOfMemory, DeviceStats, LiveResources, LiveTally,
     MemAdvice, MemoryLimits, MemoryUsage, Lowering, NumericSupport, PlacementFacts, PortableDispatch, PrefetchTarget, Step, StepMeta,
     STORAGE_BINDING_OFFSET_ALIGN_BYTES,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use backend_api::hardware;
 pub use backend_api::panic_payload;
 pub use backend_api::runtime;
@@ -169,7 +166,6 @@ pub fn parse_written_bindings(src: &str) -> u32 {
 /// even when the CPU backend runs it, and the error names no kernel. This is the
 /// check that names it, from the kernel's own declared access, so the CPU test path
 /// catches the class. Two read-only bindings of one buffer stay legal.
-#[cfg(not(target_arch = "wasm32"))]
 #[track_caller]
 fn refuse_aliased_writes(name: &str, grid: Option<KernelGrid>, bufs: &[&DeviceBuffer]) {
     // A source declaring no read_write binding is one this reading did not
@@ -290,40 +286,31 @@ pub use act_precision::{ActChoice, ActPrecision};
 pub mod cost;
 
 /// File-backed persistence for measured kernel choices (S5).
-#[cfg(not(target_arch = "wasm32"))]
 pub mod tune;
 /// The workspace's one cache-directory resolution - see [`tune::cache_dir`].
-#[cfg(not(target_arch = "wasm32"))]
 pub use tune::cache_dir;
 /// Name the workspace's cache directory ([`cache_dir`]), from the CLI's `--cache-dir`.
-#[cfg(not(target_arch = "wasm32"))]
 pub use backend_api::set_cache_dir;
 /// The backends' build-time options, set by the application before it builds a device: range-checked kernels
 /// (`--checked-kernels`), the graphics API's validation (`--gpu-validation`) and the CPU backend's native fast paths (`--no-cpu-fast-paths`).
-#[cfg(not(target_arch = "wasm32"))]
 pub use backend_api::{checked_kernels, cpu_fast_paths, set_checked_kernels, set_cpu_fast_paths};
 pub use backend_api::{gpu_validation, set_gpu_validation, GpuValidation};
 
 /// The device's own measured roofline - the denominator every "% of peak"
 /// claim in this engine divides by, so that claim is about the device that ran.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod roof;
 /// Per-launch device timings and the guard that flags them when the card is shared.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod launch_stats;
 /// What one card does, measured with brain's best kernels: the device rows of `brain perf roofline`.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod device_rates;
 /// The vendor's published peaks per device: the comparison column of `brain
 /// perf roofline`, never a grading denominator.
 pub mod published_peak;
 /// Collectives over several cards: device all-reduce and all-gather when the
 /// backend has them, the host otherwise, with the reason stated once.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod devgroup;
 /// How two cards reach each other: topology, measured bandwidth, and the
 /// once-stated reason when a transfer has to go through the host.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod link;
 
 /// Named host ranges on the driver-native profiler's timeline (NVTX on NVIDIA),
@@ -332,30 +319,23 @@ pub mod markers;
 
 /// Per-kernel-kind profiling of a recorded pass - the one implementation the
 /// model benches share.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod profile;
 
 /// Recorded dispatches a hot loop replays instead of rebuilding - see
-/// [`Gpu::enable_step_cache`]. Native-only: the browser facade has its own
-/// `step` and no such loop.
-#[cfg(not(target_arch = "wasm32"))]
+/// [`Gpu::enable_step_cache`].
 mod stepcache;
 
 /// Drop-in fast kernels a model inherits without editing its dispatch sites.
 mod upgrade;
 
 /// [`upgrade`]'s second tier: a native kernel in place of the
-/// WGSL fast variant, on a backend that can compile it. Native-only, like the
-/// `register_native` seam it dispatches through.
-#[cfg(not(target_arch = "wasm32"))]
+/// WGSL fast variant, on a backend that can compile it, through the
+/// `register_native` seam.
 mod native_upgrade;
-#[cfg(not(target_arch = "wasm32"))]
 mod native_tune;
-#[cfg(not(target_arch = "wasm32"))]
 mod gdn_prefill_tune;
 
 /// Native kernels a model asks for by name - see [`native_upgrade::Fused`].
-#[cfg(not(target_arch = "wasm32"))]
 pub use native_upgrade::{
     fp8_block_generic, fp8_params, grouped_dq_params, native_kernels_enabled, set_native_kernels, Fp32Gemm, Fp8Block, Fused, StoredBank, BF16_GEMV_SPLITK_MAX_ROWS, FP8_BLOCK_128, GROUPED_DQ_SLOTS, GROUPED_TC_SLOTS,
 };
@@ -369,24 +349,17 @@ pub enum Fp8Act {
     E4m3,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use native_tune::{check_grouped as native_check_grouped, time_grouped as native_time_grouped, check_grouped_dq as native_check_grouped_dq, time_grouped_dq as native_time_grouped_dq, time_mxfp4_gemv as native_time_mxfp4_gemv, REFERENCE as NATIVE_REFERENCE, check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
 
 /// The `OperatorProvider` ABI, registry, WGSL reference provider and
 /// cross-provider parity harness (`kernel-performance.md` Phase 8, M8.3).
-/// Native-only: `backend_api::Backend::register_native`/`step_native` (what
-/// a wave-2 non-WGSL provider dispatches through) are native-only, and this
-/// module's own tests build a `Gpu` via `testgpu`, itself native-only.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod provider;
 
-/// Recorded dispatch tapes: build a pass once, replay it as one submission.
-/// Native-only, like the backends' graph capture it exists to feed.
-#[cfg(not(target_arch = "wasm32"))]
+/// Recorded dispatch tapes: build a pass once, replay it as one submission,
+/// feeding the backends' graph capture.
 pub mod tape;
 
 /// Replay arena for the per-iteration scratch of a repeated pass.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod scratch;
 
 /// Device prefix scan and stable radix sort.
@@ -394,12 +367,10 @@ pub mod sort;
 
 /// Which stream of a device work runs on: the urgent lane a decode step takes
 /// while a prefill keeps the device busy.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod lane;
 
 /// Defaults chosen from the hardware: ranked candidates per setting, the first
 /// that fits the machine wins.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod defaults;
 
 /// Per-iteration device objects that reclaim their own memory - the one
@@ -414,21 +385,16 @@ pub mod lower;
 
 /// 1D convolution and transposed convolution `Step`-builders (direct and
 /// GEMM-lowered), their CPU reference oracles and the weight-norm fold.
-/// Native-only, like the library GEMM provider the lowering may route through.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod conv;
 
 /// `--device` parsing and resolution: which compute is *schedulable*.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod devices;
 
 /// What memory each card has FREE right now - the one live hardware probe
 /// every budget in brain is built from. Lives beside the device registry
 /// because it is keyed by it, and so that any crate that can name a device can
 /// also ask what that device has left.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod capacity;
-#[cfg(not(target_arch = "wasm32"))]
 pub use devices::{
     ambient_compute_set, publish_compute_set, published_compute_set, select_compute, select_compute_from_args, select_single_device_from_args, ComputeSet, DeviceSpec,
     Inventory,
@@ -438,7 +404,6 @@ pub use devices::{
 /// rather than destroyed - see `backend_wgpu::set_process_exiting` for the
 /// measured multi-device teardown fault this exists to avoid. Call it once,
 /// from a process's own shutdown path, never from library code.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn set_process_exiting() {
     backend_wgpu::set_process_exiting();
 }
@@ -451,7 +416,6 @@ pub fn set_process_exiting() {
 /// step in normal operation - call it once, right before
 /// [`set_process_exiting`] and `std::process::exit`, from a process's own
 /// shutdown path, never from library code.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn drain_all_devices(timeout: std::time::Duration) {
     backend_wgpu::drain_all_devices(timeout);
 }
@@ -475,7 +439,6 @@ pub fn drain_all_devices(timeout: std::time::Duration) {
 /// moment output is redirected to a file/pipe rather than a TTY) would
 /// otherwise silently truncate a caller's own answer - a worse regression
 /// than the crash this works around.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn hard_exit(code: i32) -> ! {
     use std::io::Write;
     let _ = std::io::stdout().flush();
@@ -505,14 +468,12 @@ pub fn hard_exit(code: i32) -> ! {
 /// Production code must NOT use this: it states its sharing explicitly at its
 /// own call sites (`Gpu::share` / `Gpu::new_like`), and a process that exits
 /// drops its engines first.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod testgpu {
     use super::{Gpu, WeakGpu};
 
     /// The cards a test may open: the GPUs the process's selection names (`--device`, through the
     /// one ambient compute set), and none at all when the selected backend is the CPU. On a shared node the other cards
     /// belong to someone else; a test that enumerates "every GPU" opens these instead.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn cards() -> Vec<&'static crate::devices::DeviceId> {
         if crate::backend_name() == "cpu" {
             return Vec::new();
@@ -525,7 +486,6 @@ pub mod testgpu {
     /// `brain_testutil::gpu_unavailable` so it skips by name instead of panicking inside the adapter request. The
     /// selection decides, as for every device test: with the CPU backend selected (`--device cpu`,
     /// `--backend cpu`) or no card visible (no Vulkan ICD or wgpu adapter, no CUDA device), there is none.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn missing_gpu() -> Option<String> {
         if !cards().is_empty() {
             return None;
@@ -539,7 +499,6 @@ pub mod testgpu {
     /// The canonical indices of the `n` cards a multi-card test places its stages on: `requested` (a test's
     /// `--param shard-gpus`) when given, else the first `n` of [`cards`]. `Err` names why the selection cannot serve it,
     /// for the test's `skip_unavailable`; a requested card the selection does not name is refused, never opened.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn stage_cards(requested: Option<&[usize]>, n: usize) -> Result<Vec<usize>, String> {
         let selected: Vec<u32> = cards().iter().map(|d| d.index).collect();
         admit_cards(requested, n, &selected)
@@ -561,7 +520,6 @@ pub mod testgpu {
 
     /// The card behind canonical index `index`, refused (a panic naming the selection) unless the selection names it:
     /// how a test opens one card by index.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn card(index: u32) -> &'static crate::devices::DeviceId {
         cards().into_iter().find(|d| d.index == index).unwrap_or_else(|| {
             let selected: Vec<u32> = cards().iter().map(|d| d.index).collect();
@@ -862,7 +820,6 @@ pub mod testgpu {
 
 // ---- native facade ----------------------------------------------------------
 
-#[cfg(not(target_arch = "wasm32"))]
 mod native_facade {
     /// The arena [`Gpu::scratch_scope`] draws from: the one every caller that
     /// does not name its own shares.
@@ -2039,7 +1996,6 @@ mod native_facade {
         /// position-indexed enumeration was observed to reorder between calls).
         /// GPU-less boxes fall back to the single-enumeration position path so
         /// its "need N GPUs" assertion still reports honestly.
-        #[cfg(not(target_arch = "wasm32"))]
         pub fn new_wgpu_multi(kernels: &[(&str, &str)], count: usize) -> Vec<Gpu> {
             let kernels = &Self::expanded(kernels, false);
             let names = Self::kernel_names(kernels);
@@ -3920,7 +3876,6 @@ mod native_facade {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Where [`Gpu::new`] would build: see [`build_target`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildTarget {
@@ -3932,23 +3887,19 @@ pub enum BuildTarget {
     CpuFallback(&'static str),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use native_facade::{
     adapter_info, backend_name, backend_selected, build_target, device_caps, discrete_gpu_count,
     available_gpu_backends, selected_backend, set_default_backend, visible_gpu_count, with_backend, backend_scope, BackendScope, wgpu_visible_gpus, Backend, Gpu, PassScope, ScratchMark,
     ScratchScope, TapeRecording, WeakGpu,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native_facade::with_transient_charges;
 
 /// Process-wide, monotonic CUDA host-call totals (allocations, individual
 /// launches, graph replays) - what a decode profile differences around a token
 /// to show that a steady-state token pays none of the first two. All zero when
 /// the CUDA backend is not in use.
-#[cfg(not(target_arch = "wasm32"))]
 pub use backend_cuda::{call_totals as cuda_call_totals, zeroed_by_size as cuda_zeroed_by_size, CallTotals as CudaCallTotals};
 /// Where the CUDA backend finds ahead-of-time kernel images and NVRTC (set by the application before it opens a device).
-#[cfg(not(target_arch = "wasm32"))]
 pub use backend_cuda::{aot as cuda_aot, nvrtc as cuda_nvrtc};
 
 /// What `Gpu::try_storage` and friends return when the process-wide ceiling
@@ -3956,254 +3907,6 @@ pub use backend_cuda::{aot as cuda_aot, nvrtc as cuda_nvrtc};
 /// Re-exported so a caller handling a refusal needs no direct `memauth`
 /// dependency of its own.
 pub use memauth::Denied;
-
-// ---- wasm facade ------------------------------------------------------------
-
-// On wasm there is only the wgpu/WebGPU backend; `Gpu` wraps it concretely (no
-// `dyn`), and device init / read-back are async (no blocking executor / poll in
-// the browser). Model code that uses `gpu_core::{Gpu, DeviceBuffer, Step}`
-// compiles unchanged against either target.
-#[cfg(target_arch = "wasm32")]
-mod wasm_facade {
-    use super::{DeviceBuffer, Step};
-    use backend_api::{Backend, BufUsage, StepMeta};
-    use backend_wgpu::WgpuBackend;
-    use std::sync::Mutex;
-
-    pub struct Gpu {
-        inner: WgpuBackend,
-        names: crate::KernelSet,
-        counters: Mutex<crate::cost::CostReport>,
-        /// See the native facade: online tallying is off until
-        /// `reset_ops_counters` arms it.
-        cost_enabled: std::sync::atomic::AtomicBool,
-        /// See the native facade / [`crate::upgrade`].
-        upgrades: Vec<crate::upgrade::Active>,
-    }
-
-    impl Gpu {
-        /// Async device init + pipeline compile (the browser has no blocking
-        /// executor, so there is no synchronous `new`).
-        pub async fn new_async(kernels: &[(&str, &str)]) -> Gpu {
-            let expanded = crate::upgrade::expand(kernels, false);
-            let kernels: &[(&str, &str)] = expanded.as_deref().unwrap_or(kernels);
-            let inner = WgpuBackend::new_async(kernels).await;
-            // The one place this facade sees kernel SOURCE, so it is where
-            // each kernel's thread mapping is read. Without it
-            // `Dispatch::Workgroups` would find no recorded workgroup size
-            // here and quietly multiply by one.
-            let names = crate::KernelSet::new(kernels);
-            let upgrades = crate::upgrade::resolve(&names, &Backend::caps(&inner));
-            Gpu { inner, names, counters: Mutex::new(Default::default()), cost_enabled: std::sync::atomic::AtomicBool::new(false), upgrades }
-        }
-
-        pub fn storage(&self, n: u64) -> DeviceBuffer {
-            Backend::storage(&self.inner, n)
-        }
-        pub fn storage_init(&self, name: &str, data: &[f32]) -> DeviceBuffer {
-            Backend::storage_init(&self.inner, name, data)
-        }
-        pub fn buffer(&self, label: &str, size: u64, usage: BufUsage) -> DeviceBuffer {
-            Backend::buffer(&self.inner, label, size, usage)
-        }
-        pub fn uniform_dynamic(&self, len: usize) -> DeviceBuffer {
-            Backend::uniform_dynamic(&self.inner, len)
-        }
-        pub fn write(&self, buf: &DeviceBuffer, data: &[u32]) {
-            Backend::write(&self.inner, buf, data)
-        }
-        /// [`Self::write`] for a host `f32` slice. Kept in step with the native
-        /// facade so a model is written once against one `Gpu` surface.
-        pub fn write_f32(&self, buf: &DeviceBuffer, data: &[f32]) {
-            self.write(buf, bytemuck::cast_slice(data))
-        }
-        /// [`Self::write`] starting at word `offset_words` of `buf`: WebGPU's
-        /// `queue.writeBuffer` at a byte offset.
-        pub fn write_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[u32]) {
-            Backend::write_at(&self.inner, buf, offset_words, data)
-        }
-        /// [`Self::write_at`] for a host `f32` slice.
-        pub fn write_f32_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[f32]) {
-            self.write_at(buf, offset_words, bytemuck::cast_slice(data))
-        }
-        /// See the native facade's `Gpu::dispatch`. Kept in step with it so a
-        /// model states its dispatch unit once and compiles for either target.
-        pub fn dispatch(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], grid: crate::Dispatch) -> Step {
-            let threads = self.threads_for(kind, grid);
-            self.step_unchecked(kind, bufs, params, threads)
-        }
-        /// [`Self::dispatch`] for a kernel reading bound sub-ranges.
-        pub fn dispatch_sliced(
-            &self,
-            kind: usize,
-            bufs: &[&DeviceBuffer],
-            offsets: &[(u64, u64)],
-            params: &[u32],
-            grid: crate::Dispatch,
-        ) -> Step {
-            let threads = self.threads_for(kind, grid);
-            self.step_sliced_unchecked(kind, bufs, offsets, params, threads)
-        }
-        /// This handle's thread mapping for kernel slot `kind`.
-        pub fn kernel_grid_at(&self, kind: usize) -> Option<crate::KernelGrid> {
-            self.names.grid(kind)
-        }
-        /// See the native facade's `Gpu::priced_as_chain`.
-        pub fn priced_as_chain(&self, step: Step, chain: &[Step]) -> Step {
-            crate::cost::priced_as_chain(&self.names, step, chain)
-        }
-        /// See the native facade's `Gpu::portable_work`.
-        pub fn portable_work(&self, steps: &[Step]) -> Option<Vec<backend_api::PortableDispatch>> {
-            crate::cost::portable_work(&self.names, steps)
-        }
-        /// See the native facade's `Gpu::threads_for`.
-        pub fn threads_for(&self, kind: usize, grid: crate::Dispatch) -> u32 {
-            match grid {
-                crate::Dispatch::Threads(n) => n,
-                crate::Dispatch::Workgroups(n) => {
-                    n.saturating_mul(self.kernel_grid_at(kind).map(|g| g.wg_size).unwrap_or(1))
-                }
-            }
-        }
-        /// Panic if `kind` names a kernel whose threads share one item - the
-        /// native facade's `refuse_cooperative`, for the same reason.
-        fn refuse_cooperative(&self, kind: usize) {
-            if let Some(g) = self.kernel_grid_at(kind) {
-                assert!(
-                    !g.cooperative,
-                    "kernel '{}' is workgroup-cooperative ({} threads per workgroup share one item), \
-                     so a raw thread count cannot describe its dispatch. Use \
-                     dispatch(kind, bufs, params, Dispatch::Workgroups(items)).",
-                    self.names.get(kind).map(String::as_str).unwrap_or("?"),
-                    g.wg_size
-                );
-            }
-        }
-        pub fn step(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], threads: u32) -> Step {
-            self.refuse_cooperative(kind);
-            self.step_unchecked(kind, bufs, params, threads)
-        }
-        fn step_unchecked(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], threads: u32) -> Step {
-            crate::assert_no_output_alias(bufs);
-            let (k, t) = crate::upgrade::apply(&self.upgrades, kind, Some(params), threads);
-            crate::refuse_short_params(self.names.get(k).map(String::as_str).unwrap_or("?"), self.kernel_grid_at(k), params);
-            Backend::step(&self.inner, k, bufs, params, t)
-                .with_meta(StepMeta { kernel: kind, params: Some(params.to_vec()), threads })
-        }
-        pub fn step_sliced(&self, kind: usize, bufs: &[&DeviceBuffer], offsets: &[(u64, u64)], params: &[u32], threads: u32) -> Step {
-            self.refuse_cooperative(kind);
-            self.step_sliced_unchecked(kind, bufs, offsets, params, threads)
-        }
-        fn step_sliced_unchecked(&self, kind: usize, bufs: &[&DeviceBuffer], offsets: &[(u64, u64)], params: &[u32], threads: u32) -> Step {
-            let (k, t) = crate::upgrade::apply(&self.upgrades, kind, Some(params), threads);
-            crate::refuse_short_params(self.names.get(k).map(String::as_str).unwrap_or("?"), self.kernel_grid_at(k), params);
-            Backend::step_sliced(&self.inner, k, bufs, offsets, params, t)
-                .with_meta(StepMeta { kernel: kind, params: Some(params.to_vec()), threads })
-        }
-        pub fn step_buf(&self, kind: usize, ubuf: &DeviceBuffer, bufs: &[&DeviceBuffer], threads: u32) -> Step {
-            let (k, t) = crate::upgrade::apply(&self.upgrades, kind, None, threads);
-            Backend::step_buf(&self.inner, k, ubuf, bufs, t)
-                .with_meta(StepMeta { kernel: kind, params: None, threads })
-        }
-        /// See the native facade's `step_buf_shaped` - closes the same
-        /// `crate::upgrade` blind spot for the wasm/WebGPU target.
-        pub fn step_buf_shaped(
-            &self,
-            kind: usize,
-            ubuf: &DeviceBuffer,
-            bufs: &[&DeviceBuffer],
-            shape: &[u32],
-            threads: u32,
-        ) -> Step {
-            let (k, t) = crate::upgrade::apply(&self.upgrades, kind, Some(shape), threads);
-            Backend::step_buf(&self.inner, k, ubuf, bufs, t)
-                .with_meta(StepMeta { kernel: kind, params: Some(shape.to_vec()), threads })
-        }
-        pub fn submit(&self, clears: &[&DeviceBuffer], steps: &[Step]) {
-            // Off until armed - see the native facade's `submit`.
-            if !steps.is_empty() && self.cost_enabled.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut ctr = self.counters.lock().unwrap_or_else(|e| e.into_inner());
-                crate::cost::tally(&mut ctr, &self.names, steps);
-            }
-            // Thread-scoped offline recording - see the native facade's `submit`.
-            if crate::cost::record_submitted(&self.names, steps) {
-                return;
-            }
-            Backend::submit(&self.inner, clears, steps)
-        }
-
-        /// OFFLINE cost of a recorded step list - see the native facade.
-        pub fn cost_of(&self, steps: &[Step]) -> crate::cost::CostReport {
-            let mut r = crate::cost::CostReport::default();
-            crate::cost::tally(&mut r, &self.names, steps);
-            r
-        }
-
-        /// ONLINE counters accumulated at `submit` - see the native facade.
-        pub fn ops_counters(&self) -> crate::cost::CostReport {
-            self.counters.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        }
-
-        /// Reset the online counters and arm tallying - see the native facade.
-        pub fn reset_ops_counters(&self) {
-            self.cost_enabled.store(true, std::sync::atomic::Ordering::Relaxed);
-            *self.counters.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
-        }
-
-        /// Async buffer readback (browser): awaits the map callback.
-        pub async fn read_async(&self, buf: &DeviceBuffer, n: usize) -> Vec<f32> {
-            self.inner.read_async_buf(buf, n).await
-        }
-
-        /// Device capabilities (the browser floor plus whatever WebGPU reports).
-        pub fn caps(&self) -> backend_api::DeviceCaps {
-            Backend::caps(&self.inner)
-        }
-
-        /// See the native facade: the largest storage binding, read from the
-        /// limits the WebGPU device was granted.
-        pub fn max_storage_binding_bytes(&self) -> u64 {
-            self.inner.max_storage_binding_bytes()
-        }
-
-        /// See the native facade: the largest single buffer, read from the
-        /// limits the WebGPU device was granted.
-        pub fn max_buffer_bytes(&self) -> u64 {
-            self.inner.max_buffer_bytes()
-        }
-
-        /// The registered name of pipeline slot `kind` on this handle.
-        pub fn kernel_name(&self, kind: usize) -> Option<&str> {
-            self.names.get(kind).map(|s| s.as_str())
-        }
-
-        /// The pipeline slot a kernel name occupies - see the native facade's
-        /// `kernel_index`; shared block builders use it to pick an optional
-        /// kernel variant without changing every model's `KernelIds`.
-        /// See the native facade's `compile_all`.
-        pub fn compile_all(&self) -> Result<(), String> {
-            backend_api::Backend::compile_all(&self.inner)
-        }
-
-        pub fn kernel_index(&self, name: &str) -> Option<usize> {
-            self.names.iter().position(|n| n == name)
-        }
-
-        /// See the native facade's `twin_of`.
-        pub fn twin_of(&self, kind: usize) -> Option<usize> {
-            self.twin_for(kind, crate::select::KernelVariant::WorkgroupPerOutput)
-        }
-
-        /// [`Self::twin_of`] for the twin of another candidate family (`select::KernelVariant::RowTiled`: the extended
-        /// attention's query-tiled form), or `None` when that kernel has none or this handle does not carry it.
-        pub fn twin_for(&self, kind: usize, variant: crate::select::KernelVariant) -> Option<usize> {
-            self.kernel_index(crate::upgrade::twin_name(self.names.get(kind)?, variant)?)
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub use wasm_facade::Gpu;
 
 /// Reject a dispatch that binds its OUTPUT buffer as an input as well.
 ///
@@ -4469,7 +4172,6 @@ mod tests {
     /// device/ICD is present. Skips (does not fail) on hosts without Vulkan, so CI
     /// stays green; on a real device it validates the ash pipeline/descriptor/
     /// barrier/readback path against the CPU reference result.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn vulkan_dispatch_storage_and_readback() {
         let gpu = match Gpu::try_new_vulkan(&[("add2", kernels::ADD2)]) {

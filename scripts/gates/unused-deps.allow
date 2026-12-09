@@ -4,6 +4,3 @@
 # Dependencies declared on purpose without being named in their crate's sources
 # (crate<TAB>dependency<TAB>reason). Shrink-only: delete the line in the commit that
 # removes the dependency or starts naming it; a stale line fails the gate.
-brain-optim	wgpu	selects the webgpu and wgsl wgpu features for the wasm32 build; no source names it
-brain-paramstore	wgpu	selects the webgpu and wgsl wgpu features for the wasm32 build; no source names it
-brain-toypid	wgpu	selects the webgpu and wgsl wgpu features for the wasm32 build; no source names it

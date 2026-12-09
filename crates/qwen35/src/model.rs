@@ -446,26 +446,14 @@ const GDN_PAD_QUANTUM: u32 = 64;
 /// has to be passed explicitly here - see [`rms_step`].
 const RMS_EPS: f32 = 1e-6;
 
-/// The native fused residual-add + RMSNorm launch (`add_rmsnorm_fwd`), `None` off CUDA and on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// The native fused residual-add + RMSNorm launch (`add_rmsnorm_fwd`), `None` off CUDA.
 fn native_add_rmsnorm(g: &Gpu, bufs: [&DeviceBuffer; 5], d: u32, rows: u32, eps: f32) -> Option<Step> {
     gpu_core::provider::cuda::add_rmsnorm_fwd_step(g, &bufs, d, rows, eps)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn native_add_rmsnorm(_g: &Gpu, _bufs: [&DeviceBuffer; 5], _d: u32, _rows: u32, _eps: f32) -> Option<Step> {
-    None
-}
-
-/// The native RMSNorm backward with the residual gradient added (`rmsnorm_dx_add`), `None` off CUDA and on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// The native RMSNorm backward with the residual gradient added (`rmsnorm_dx_add`), `None` off CUDA.
 fn native_rmsnorm_dx_add(g: &Gpu, bufs: [&DeviceBuffer; 5], d: u32, rows: u32, eps: f32) -> Option<Step> {
     gpu_core::provider::cuda::rmsnorm_dx_add_step(g, &bufs, d, rows, eps)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_rmsnorm_dx_add(_g: &Gpu, _bufs: [&DeviceBuffer; 5], _d: u32, _rows: u32, _eps: f32) -> Option<Step> {
-    None
 }
 
 

@@ -40,23 +40,13 @@ impl Drop for Range {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn push(name: &std::ffi::CStr) -> bool {
     backend_cuda::nvtx::push(name)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn pop() {
     backend_cuda::nvtx::pop()
 }
-
-#[cfg(target_arch = "wasm32")]
-fn push(_name: &std::ffi::CStr) -> bool {
-    false
-}
-
-#[cfg(target_arch = "wasm32")]
-fn pop() {}
 
 #[cfg(test)]
 mod tests {

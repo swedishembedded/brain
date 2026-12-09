@@ -59,28 +59,16 @@ pub mod panic_payload;
 pub mod runtime;
 pub use memory::{AllocPolicy, DeviceOutOfMemory, MemAdvice, MemoryLimits, MemoryTally, MemoryUsage, PlacementFacts, PrefetchTarget};
 
-// The neutral handles and the `Backend` trait are `Send + Sync` on native (the
-// CPU backend hands disjoint buffer sub-ranges to rayon workers, and models cross
-// threads), but NOT on wasm: WebGPU's `wgpu::Buffer`/`Device` are `Rc`-based and
-// single-threaded, so requiring `Send + Sync` there would be unsatisfiable. The
-// cfg alias below carries that difference in one place.
+// The neutral handles and the `Backend` trait are `Send + Sync`: the CPU backend
+// hands disjoint buffer sub-ranges to rayon workers, and models cross threads.
 
-/// The erased-handle inner type: `Send + Sync` on native, bare on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// The erased-handle inner type.
 type Erased = dyn Any + Send + Sync;
-#[cfg(target_arch = "wasm32")]
-type Erased = dyn Any;
 
-/// `Send + Sync` on native, empty on wasm - the bound a value must meet to be
-/// wrapped in a neutral handle. (A blanket impl makes it automatic.)
-#[cfg(not(target_arch = "wasm32"))]
+/// `Send + Sync` - the bound a value must meet to be wrapped in a neutral
+/// handle. (A blanket impl makes it automatic.)
 pub trait ThreadSafe: Send + Sync {}
-#[cfg(not(target_arch = "wasm32"))]
 impl<T: Send + Sync + ?Sized> ThreadSafe for T {}
-#[cfg(target_arch = "wasm32")]
-pub trait ThreadSafe {}
-#[cfg(target_arch = "wasm32")]
-impl<T: ?Sized> ThreadSafe for T {}
 
 /// Max workgroups per grid dimension (downlevel/Vulkan guarantee). Every backend
 /// reproduces the same tiling so the kernels' index math is identical.
@@ -1465,15 +1453,8 @@ impl Step {
 
 /// The eager, per-step compute device. Implemented by wgpu, the native CPU JIT,
 /// and native Vulkan. All methods take `&self` and use only neutral handle types,
-/// so `dyn Backend` is object-safe and the facade is a trivial forwarder.
-///
-/// `read`/`poll_wait` are native-only: on wasm the browser drives the device via
-/// its event loop (no blocking poll) and read-back is async, handled by the
-/// wgpu backend's inherent `read_async` rather than a trait method. The trait is
-/// `Send + Sync` on native (backends run across threads); on wasm it is not,
-/// because WebGPU handles are single-threaded (see the `Erased`/`ThreadSafe`
-/// note above).
-#[cfg(not(target_arch = "wasm32"))]
+/// so `dyn Backend` is object-safe and the facade is a trivial forwarder. It is
+/// `Send + Sync`: backends run across threads.
 pub trait Backend: Send + Sync {
     /// Allocate `n` f32 words of zeroed device storage.
     fn storage(&self, n: u64) -> DeviceBuffer;
@@ -1493,8 +1474,7 @@ pub trait Backend: Send + Sync {
     /// Overwrite `buf`'s contents with host `data` (after prior compute completes).
     fn write(&self, buf: &DeviceBuffer, data: &[u32]);
     /// Overwrite `buf` starting at `offset_words` (u32 words from the buffer's
-    /// start) with host `data`. Native-only, like `read`/`poll_wait` below: it
-    /// exists so a large host upload (an importer streaming multi-GB weight
+    /// start) with host `data`. It exists so a large host upload (an importer streaming multi-GB weight
     /// tensors) can be split into bounded chunks instead of one `write` call
     /// sized to the whole tensor - on this engine's non-ReBAR discrete GPUs,
     /// wgpu's internal write-staging allocation is kept (not freed) for reuse
@@ -2227,7 +2207,6 @@ pub fn gpu_validation() -> GpuValidation {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static CPU_FAST_PATHS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the CPU backend may route a kernel to its native SIMD implementation (`true`, the default) or keeps every
@@ -2235,24 +2214,20 @@ static CPU_FAST_PATHS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::At
 /// does not depend on the shape of a dispatch, so it is the reference a bit-exact comparison needs; the fast paths
 /// reassociate sums per shape. A backend takes it when it is built, so the application sets it first. Never read from
 /// the environment.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn set_cpu_fast_paths(on: bool) {
     CPU_FAST_PATHS_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether CPU fast paths are allowed ([`set_cpu_fast_paths`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn cpu_fast_paths() -> bool {
     !CPU_FAST_PATHS_OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static CACHE_DIR: std::sync::RwLock<Option<std::path::PathBuf>> = std::sync::RwLock::new(None);
 
 /// Name the directory derived data persists in (`None` restores the platform's cache location); the CLI's `--cache-dir`.
 /// Set before devices are built: pipeline blobs, autotune records and kernel images are found there. Never read from the
 /// environment.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn set_cache_dir(dir: Option<std::path::PathBuf>) {
     *CACHE_DIR.write().unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
 }
@@ -2271,13 +2246,11 @@ pub fn set_cache_dir(dir: Option<std::path::PathBuf>) {
 /// The directory is answered only once it exists (it is created on first ask). One that cannot be created - a link
 /// into a wiped data drive, a read-only home - is reported once on stderr and answered as `None`, so the stores under
 /// it are skipped by name instead of each failing in silence while every start recompiles and re-tunes.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn cache_dir() -> Option<std::path::PathBuf> {
     let dir = configured_cache_dir()?;
     usable_cache_dir(dir)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn configured_cache_dir() -> Option<std::path::PathBuf> {
     if let Some(d) = CACHE_DIR.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
         return Some(d);
@@ -2290,10 +2263,8 @@ fn configured_cache_dir() -> Option<std::path::PathBuf> {
 
 /// The last directory checked and whether it could hold files: a cache lookup happens per compiled kernel, the
 /// filesystem check once per directory.
-#[cfg(not(target_arch = "wasm32"))]
 static CHECKED_CACHE_DIR: std::sync::Mutex<Option<(std::path::PathBuf, bool)>> = std::sync::Mutex::new(None);
 
-#[cfg(not(target_arch = "wasm32"))]
 fn usable_cache_dir(dir: std::path::PathBuf) -> Option<std::path::PathBuf> {
     let mut checked = CHECKED_CACHE_DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((seen, usable)) = checked.as_ref() {
@@ -2607,55 +2578,6 @@ impl std::fmt::Debug for LiveTally {
     }
 }
 
-/// wasm variant: no `Send + Sync` (WebGPU is single-threaded) and no blocking
-/// `read`/`poll_wait` (read-back is async via the wgpu backend's `read_async`).
-#[cfg(target_arch = "wasm32")]
-pub trait Backend {
-    /// Allocate `n` f32 words of zeroed device storage.
-    fn storage(&self, n: u64) -> DeviceBuffer;
-    /// Allocate `n` f32 words of device storage with UNSPECIFIED contents, for a buffer whose every
-    /// word a kernel writes before anything reads it. A backend that can skip the clear does (the CUDA
-    /// backend, which otherwise enqueues a memset per allocation); the default is the zeroed
-    /// [`Self::storage`], so a backend without the optimisation is simply correct.
-    fn storage_uninit(&self, n: u64) -> DeviceBuffer {
-        self.storage(n)
-    }
-    /// Allocate device storage initialised from host `data`.
-    fn storage_init(&self, name: &str, data: &[f32]) -> DeviceBuffer;
-    /// Allocate a buffer of `size` bytes with the given usage.
-    fn buffer(&self, label: &str, size: u64, usage: BufUsage) -> DeviceBuffer;
-    /// A writable uniform buffer sized for `len` u32s, updated later via `write`.
-    fn uniform_dynamic(&self, len: usize) -> DeviceBuffer;
-    /// Overwrite `buf`'s contents with host `data` (after prior compute completes).
-    fn write(&self, buf: &DeviceBuffer, data: &[u32]);
-    /// [`Self::write`] starting at word `offset_words` of `buf`, leaving the rest as it is.
-    fn write_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[u32]);
-    /// Compile every registered kernel now. Registering a kernel set compiles nothing (each kernel is compiled on its
-    /// first dispatch, once); this is the warm-up a caller runs when no dispatch may compile - a server loading a
-    /// model it is about to serve, a gate that every kernel compiles. `Err` names each kernel that does not.
-    fn compile_all(&self) -> Result<(), String>;
-    /// Record a dispatch with a fresh single-use uniform buffer.
-    fn step(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], threads: u32) -> Step;
-    /// Record a dispatch where each buffer binds the sub-range `offsets[i]`.
-    fn step_sliced(
-        &self,
-        kind: usize,
-        bufs: &[&DeviceBuffer],
-        offsets: &[(u64, u64)],
-        params: &[u32],
-        threads: u32,
-    ) -> Step;
-    /// Record a dispatch around an already-allocated uniform buffer.
-    fn step_buf(&self, kind: usize, ubuf: &DeviceBuffer, bufs: &[&DeviceBuffer], threads: u32) -> Step;
-    /// Clear the given buffers, then run all recorded steps.
-    fn submit(&self, clears: &[&DeviceBuffer], steps: &[Step]);
-    /// What this device can actually do - see [`DeviceCaps`]. The default is
-    /// the browser floor, which is exactly what wasm is.
-    fn caps(&self) -> DeviceCaps {
-        DeviceCaps::portable_baseline(DeviceClass::Browser)
-    }
-}
-
 /// A weak reference to a backend's shared device state - see [`Backend::downgrade`].
 pub trait WeakBackend: ThreadSafe {
     /// A fresh strong handle, if the device is still alive.
@@ -2666,10 +2588,8 @@ pub trait WeakBackend: ThreadSafe {
 //
 // A backend registers a factory under a name; the facade constructs one by name.
 // This is what lets a new backend be a standalone crate - implement `Backend`,
-// call `register_backend`, and the dispatch core never changes. Native-only: the
-// wasm build has exactly one backend (wgpu) and the facade holds it concretely.
+// call `register_backend`, and the dispatch core never changes.
 
-#[cfg(not(target_arch = "wasm32"))]
 mod registry {
     use super::Backend;
     use std::collections::HashMap;
@@ -2706,7 +2626,6 @@ mod registry {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use registry::{backend_registered, create_backend, register_backend, Factory};
 
 pub use impl_source::ImplSource;

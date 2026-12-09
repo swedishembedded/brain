@@ -1359,7 +1359,7 @@ impl Qwen {
     ///   kernel variant with plain integer/bitcast WGSL. The arithmetic stays
     ///   fp32, so **no device feature** (`wgpu::Features::SHADER_F16` and
     ///   friends) is required and the tier is available identically on the CPU
-    ///   JIT, wgpu and in the browser.
+    ///   JIT and wgpu.
     /// * [`Dtype::Q4`] - W4A8, same shape as `I8`.
     ///
     /// The tier is a REQUEST, not a guarantee: `Weight::upload` runs it

@@ -208,7 +208,6 @@ fn decode_elements(el: Element, payload: &[u8], n: usize, out: &mut Vec<f32>) ->
 }
 
 /// Elements decoded per parallel work item: large enough that dispatch is noise, small enough to spread one tile.
-#[cfg(not(target_arch = "wasm32"))]
 const DECODE_CHUNK: usize = 1 << 16;
 
 /// Decode the first `n` fixed-width codes of `payload` into `out` (replacing its contents), `decode` mapping one
@@ -218,16 +217,11 @@ fn fill_decoded<const W: usize>(payload: &[u8], n: usize, out: &mut Vec<f32>, de
     let codes = &payload.as_chunks::<W>().0[..n.min(payload.len() / W)];
     // Every element is written below.
     crate::sized_for_fill(out, codes.len());
-    #[cfg(not(target_arch = "wasm32"))]
     backend_cpu::par::chunks_mut(out, DECODE_CHUNK, |c, dst| {
         for (d, &code) in dst.iter_mut().zip(&codes[c * DECODE_CHUNK..]) {
             *d = decode(code);
         }
     });
-    #[cfg(target_arch = "wasm32")]
-    for (d, &code) in out.iter_mut().zip(codes) {
-        *d = decode(code);
-    }
 }
 
 fn decode_nibbles(payload: &[u8], n: usize, table: &[f32; 16], out: &mut Vec<f32>) {

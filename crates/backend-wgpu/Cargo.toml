@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "wgpu (Vulkan/Metal/DX12/GL/WebGPU) eager Backend implementation for brain."
+description = "wgpu (Vulkan/Metal/DX12/GL) eager Backend implementation for brain."
 
 [lib]
 name = "backend_wgpu"
@@ -15,26 +15,19 @@ path = "src/lib.rs"
 [dependencies]
 brain-backend-api.workspace = true
 bytemuck.workspace = true
-# Native GPU stack: full wgpu (desktop backends) + a blocking executor. `ash`
+# The GPU stack: full wgpu (desktop backends) + a blocking executor. `ash`
 # (same 0.38 as wgpu-hal's) is for the `Adapter::as_hal` identity queries —
 # PCI bus id / deviceUUID off the raw Vulkan physical device, which
 # `wgpu::AdapterInfo` does not expose.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu.workspace = true
 pollster.workspace = true
 ash.workspace = true
 # The `tracing` FACADE only - never a subscriber. `--trace-gpu <0-5>` (the
 # `brain` CLI installs the one subscriber) turns these events on; with none
-# installed every macro in the native
+# installed every macro in the
 # device code is a predictable-branch no-op. Targets default to this crate's module path (`backend_wgpu`), which is what labels each
 # line with the component it came from.
 tracing.workspace = true
-
-# Browser GPU stack: wgpu's WebGPU backend only, plus async-readback glue.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl"] }
-futures-channel = "0.3"
-web-sys = { version = "0.3", features = ["console"] }
 
 [dev-dependencies]
 brain-testutil.workspace = true

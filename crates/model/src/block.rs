@@ -797,79 +797,46 @@ pub fn gqa_chunk_fused(g: &Gpu, k: &GqaChunkIds, head_dim: u32) -> Option<usize>
 }
 
 /// [`gpu_core::provider::cuda::paged_flash_prefill_step`] where a native
-/// backend exists at all; `None` (the portable kernel) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// backend exists at all; `None` (the portable kernel) elsewhere.
 pub fn native_paged_flash_prefill(g: &Gpu, head_dim: u32, bufs: &[&DeviceBuffer; 6], params: &[u32], blocks: u32) -> Option<Step> {
     gpu_core::provider::cuda::paged_flash_prefill_step(g, head_dim, bufs, params, blocks)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn native_paged_flash_prefill(_g: &Gpu, _head_dim: u32, _bufs: &[&DeviceBuffer; 6], _params: &[u32], _blocks: u32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::add_rmsnorm_fwd_step`] (`sum = a + b; out = rmsnorm(sum) * w` as one launch) where a
-/// native backend exists at all; `None` (an `add2` and a norm) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// native backend exists at all; `None` (an `add2` and a norm) elsewhere.
 pub fn native_add_rmsnorm(g: &Gpu, bufs: &[&DeviceBuffer; 5], d: u32, rows: u32, eps: f32) -> Option<Step> {
     gpu_core::provider::cuda::add_rmsnorm_fwd_step(g, bufs, d, rows, eps)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn native_add_rmsnorm(_g: &Gpu, _bufs: &[&DeviceBuffer; 5], _d: u32, _rows: u32, _eps: f32) -> Option<Step> {
-    None
-}
-
 /// [`native_add_rmsnorm`] writing the normalised rows (`bufs[4]`) as the packed bf16 operand of the tensor-core product
 /// that reads them; `None` where no native backend runs it.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn native_add_rmsnorm_bf16(g: &Gpu, bufs: &[&DeviceBuffer; 5], d: u32, rows: u32, eps: f32) -> Option<Step> {
     gpu_core::provider::cuda::add_rmsnorm_fwd_bf16_step(g, bufs, d, rows, eps)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn native_add_rmsnorm_bf16(_g: &Gpu, _bufs: &[&DeviceBuffer; 5], _d: u32, _rows: u32, _eps: f32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::paged_decode_batched_step`] where a native backend exists at all; `None` (the
-/// portable triad) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// portable triad) elsewhere.
 pub fn native_paged_decode_batched(g: &Gpu, int8: bool, bufs: &[&DeviceBuffer], params: &[u32]) -> Option<Step> {
     gpu_core::provider::cuda::paged_decode_batched_step(g, int8, bufs, params)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn native_paged_decode_batched(_g: &Gpu, _int8: bool, _bufs: &[&DeviceBuffer], _params: &[u32]) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::paged_flash_prefill_bf16_step`], the bf16-KV form.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn native_paged_flash_prefill_bf16(g: &Gpu, head_dim: u32, bufs: &[&DeviceBuffer; 6], params: &[u32], blocks: u32) -> Option<Step> {
     gpu_core::provider::cuda::paged_flash_prefill_bf16_step(g, head_dim, bufs, params, blocks)
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn native_paged_flash_prefill_bf16(_g: &Gpu, _head_dim: u32, _bufs: &[&DeviceBuffer; 6], _params: &[u32], _blocks: u32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::paged_flash_prefill_kv8_step`], the int8-KV form.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn native_paged_flash_prefill_kv8(g: &Gpu, head_dim: u32, bufs: &[&DeviceBuffer; 8], params: &[u32], blocks: u32) -> Option<Step> {
     gpu_core::provider::cuda::paged_flash_prefill_kv8_step(g, head_dim, bufs, params, blocks)
 }
 
 /// [`gpu_core::provider::cuda::paged_flash_prefill_kvfp8_step`], the FP8 E4M3-KV form.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn native_paged_flash_prefill_kvfp8(g: &Gpu, head_dim: u32, bufs: &[&DeviceBuffer; 8], params: &[u32], blocks: u32) -> Option<Step> {
     gpu_core::provider::cuda::paged_flash_prefill_kvfp8_step(g, head_dim, bufs, params, blocks)
 }
 
 /// [`gpu_core::provider::cuda::paged_flash_prefill_wg_steps`], the warpgroup form over an fp32, bf16, int8 or FP8 E4M3 KV
 /// cache of ONE sequence (`bufs` the six of an fp32 or bf16 cache, the eight of an 8-bit one), with the round's own scratch.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn native_paged_flash_prefill_wg(g: &Gpu, head_dim: u32, bufs: &[&DeviceBuffer], params: &[u32], keys: u32, element: crate::kv_tier::KvElement) -> Option<Vec<Step>> {
     use crate::kv_tier::KvElement;
     use gpu_core::provider::cuda::{Scaled8, WgKv};
@@ -880,21 +847,6 @@ pub fn native_paged_flash_prefill_wg(g: &Gpu, head_dim: u32, bufs: &[&DeviceBuff
         KvElement::Fp8E4m3 => WgKv::Scaled(Scaled8::Fp8E4m3),
     };
     gpu_core::provider::cuda::paged_flash_prefill_wg_steps(g, head_dim, bufs, params, keys, kv, None)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn native_paged_flash_prefill_wg(_g: &Gpu, _head_dim: u32, _bufs: &[&DeviceBuffer], _params: &[u32], _keys: u32, _element: crate::kv_tier::KvElement) -> Option<Vec<Step>> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn native_paged_flash_prefill_kvfp8(_g: &Gpu, _head_dim: u32, _bufs: &[&DeviceBuffer; 8], _params: &[u32], _blocks: u32) -> Option<Step> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn native_paged_flash_prefill_kv8(_g: &Gpu, _head_dim: u32, _bufs: &[&DeviceBuffer; 8], _params: &[u32], _blocks: u32) -> Option<Step> {
-    None
 }
 
 /// One CHUNK of a prefill's GQA attention: append `n` already-QK-normed +
@@ -1311,15 +1263,9 @@ pub fn flash_gqa_causal_fwd_portable(g: &Gpu, kernel: usize, a: &Gqa, q: &Device
 }
 
 /// [`gpu_core::provider::cuda::flash_causal_gqa_fwd_step`] where a native backend exists at all; `None` (the
-/// portable kernel) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// portable kernel) elsewhere.
 fn native_flash_gqa_fwd(g: &Gpu, bufs: &[&DeviceBuffer; 5], params: &[u32]) -> Option<Step> {
     gpu_core::provider::cuda::flash_causal_gqa_fwd_step(g, bufs, params)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_flash_gqa_fwd(_g: &Gpu, _bufs: &[&DeviceBuffer; 5], _params: &[u32]) -> Option<Step> {
-    None
 }
 
 /// Largest `head_dim` the flash trio's tiles hold: `CH = 32` channels per lane
@@ -1445,16 +1391,10 @@ pub fn flash_gqa_causal_bwd(
 }
 
 /// [`gpu_core::provider::cuda::flash_causal_gqa_bwd_steps`] where a native backend exists at all; `None` (the
-/// portable pair) on wasm. `bufs` is `[q, k, v, ctx, d_ctx, lse, dsum, d_q, d_k, d_v]`.
-#[cfg(not(target_arch = "wasm32"))]
+/// portable pair) elsewhere. `bufs` is `[q, k, v, ctx, d_ctx, lse, dsum, d_q, d_k, d_v]`.
 fn native_flash_gqa_bwd(g: &Gpu, bufs: [&DeviceBuffer; 10], params: &[u32]) -> Option<Vec<Step>> {
     let [q, k, v, o, d_o, lse, dsum, d_q, d_k, d_v] = bufs;
     gpu_core::provider::cuda::flash_causal_gqa_bwd_steps(g, &gpu_core::provider::cuda::FlashBwdBufs { q, k, v, o, d_o, lse, dsum, d_q, d_k, d_v }, params)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_flash_gqa_bwd(_g: &Gpu, _bufs: [&DeviceBuffer; 10], _params: &[u32]) -> Option<Vec<Step>> {
-    None
 }
 
 /// The single-token incremental-decode twin of [`gqa_attn_sublayer_fwd`]:
@@ -4112,15 +4052,9 @@ pub fn swiglu_fwd(g: &Gpu, k: &KernelIds, gate: &DeviceBuffer, up: &DeviceBuffer
     g.step(k.silu_mul, &[gate, up, h], &[total], total)
 }
 
-/// The fused native SwiGLU backward where a CUDA provider offers it; `None` elsewhere (and on wasm).
-#[cfg(not(target_arch = "wasm32"))]
+/// The fused native SwiGLU backward where a CUDA provider offers it; `None` elsewhere.
 fn native_swiglu_bwd(g: &Gpu, bufs: [&DeviceBuffer; 5], total: u32) -> Option<Step> {
     gpu_core::provider::cuda::swiglu_bwd_fused_step(g, &bufs, total)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_swiglu_bwd(_g: &Gpu, _bufs: [&DeviceBuffer; 5], _total: u32) -> Option<Step> {
-    None
 }
 
 /// SwiGLU backward: grads w.r.t. the gate pre-activation and the up projection. One native launch on a CUDA

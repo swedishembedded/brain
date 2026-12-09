@@ -11,8 +11,8 @@
 //! the codebook IQ*/TQ*/MXFP4 families return a clear "not yet implemented"
 //! error (rare; a documented follow-up).
 //!
-//! The core [`parse_gguf`] works from a byte slice (no `Seek`, no fs) so it is
-//! usable from wasm; the native [`read`] wrapper maps the file then calls it -
+//! The core [`parse_gguf`] works from a byte slice (no `Seek`, no fs); the
+//! [`read`] wrapper maps the file then calls it -
 //! mirroring the `parse`/`load` split in `lib.rs` and `st.rs`. (There is a
 //! whole-file `load_gguf` too, but it is `#[cfg(test)]`: see its own doc.)
 //!
@@ -22,7 +22,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::safetensors::StTensor;
 use crate::st::ModelCard;
 
@@ -669,7 +668,6 @@ fn file_type_name(ft: u32) -> Option<&'static str> {
 /// for a name [`FILE_TYPES`] carries. `pub(crate)` for `crate::quantize::
 /// Tier::file_type_id`, the only caller - deciding what to WRITE from the
 /// same table this reads, rather than a second hand-maintained copy.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_type_id(name: &str) -> Option<u32> {
     FILE_TYPES.iter().find(|&&(_, n)| n == name).map(|&(id, _)| id)
 }
@@ -837,7 +835,6 @@ fn parse_header(bytes: &[u8]) -> Result<Header, String> {
 /// doesn't fit, which is right for a loader but wrong for detecting a
 /// truncated file - the caller here needs the two numbers (declared vs.
 /// actual), not an error that discards them.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn declared_data_extent(path: &str) -> Result<u64, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("gguf: open {path}: {e}"))?;
     // SAFETY: same immutable-for-the-mapping's-lifetime contract every other
@@ -872,7 +869,6 @@ pub fn declared_data_extent(path: &str) -> Result<u64, String> {
 /// validating up front is that a missing or mismatched part is reported as
 /// itself, not discovered as "tensor X not found" after decoding has
 /// already started.
-#[cfg(not(target_arch = "wasm32"))]
 fn validate_split(part_paths: &[String], part_kv: &[BTreeMap<String, GgufValue>], part_infos: &[Vec<Info>]) -> Result<(), String> {
     let arch0 = part_kv[0].get("general.architecture").and_then(|v| v.as_str());
     let mut declared_tensor_count: Option<u64> = None;
@@ -958,7 +954,7 @@ pub fn parse_gguf(bytes: &[u8]) -> Result<GgufModel, String> {
 /// the file). The `#[cfg(test)]` is the gate - a production reference does not
 /// compile, so this cannot regress into a load path by inattention the way a
 /// doc-comment warning could.
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub fn load_gguf(path: &str) -> Result<GgufModel, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("gguf: open {path}: {e}"))?;
     parse_gguf(&bytes)
@@ -979,7 +975,6 @@ pub fn load_gguf(path: &str) -> Result<GgufModel, String> {
 /// expansion it is about to produce. Mapped, the decode faults pages in as it
 /// reads them, from the page cache when the file is warm, and the peak drops
 /// by the file's own size.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read(path: &str) -> Result<Vec<StTensor>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("gguf: open {path}: {e}"))?;
     // SAFETY: weight files are treated as immutable for the mapping's
@@ -1009,7 +1004,6 @@ pub fn read(path: &str) -> Result<Vec<StTensor>, String> {
 /// Thin wrapper over [`GgmlType::name`] - see its doc for why there is only
 /// one table now. A type this reader can decode always has a name and one it
 /// cannot never gets an invented one.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ggml_type_name(ty: u32) -> Option<&'static str> {
     GgmlType::from_id(ty).map(GgmlType::name)
 }
@@ -1139,7 +1133,7 @@ pub(crate) fn dequantize(ty: u32, raw: &[u8], numel: usize) -> Result<Vec<f32>, 
 /// truncate to `numel` (the last block may be partially used).
 ///
 /// Blocks are independent - block `i` reads only `raw[i*block_bytes..]` and
-/// owns exactly its own span of the output - so on native the walk is split
+/// owns exactly its own span of the output - so the walk is split
 /// across the CPU scheduler's pool. The result is bit-identical to the serial
 /// walk: every `f` call is unchanged and lands at the same output offset, only
 /// the order in which the calls happen changes. `crates/checkpoint`'s own
@@ -1155,14 +1149,12 @@ pub(crate) fn dequantize(ty: u32, raw: &[u8], numel: usize) -> Result<Vec<f32>, 
 /// copied into the output. The temporary is what lets each `f` keep its
 /// existing "append to a Vec" signature (all twelve decoders share it), and at
 /// this size it stays in cache, so the copy costs far less than the
-/// parallelism buys. On wasm (no threads, and `backend-cpu` does not build
-/// there) the serial walk is kept verbatim.
+/// parallelism buys.
 ///
 /// A range of at most [`SERIAL_MAX_BLOCKS`] blocks is walked serially here too: handing a few groups to the pool from
 /// a thread outside it costs a cold injection and a blocking wait, tens of microseconds, against about as many
 /// nanoseconds of decode per block. A served 27B prompt round gathered 512 embedding rows one `tensor_range` each,
 /// and that hand-off kept the device idle at the start of every round (`qwen35` `embedding_gather_timing_at_a_prompt_round`).
-#[cfg(not(target_arch = "wasm32"))]
 fn deq_blocks(raw: &[u8], numel: usize, block_bytes: usize, f: fn(&[u8], &mut Vec<f32>)) -> Vec<f32> {
     const GROUP: usize = 64;
     let nblocks = raw.len() / block_bytes;
@@ -1191,14 +1183,7 @@ fn deq_blocks(raw: &[u8], numel: usize, block_bytes: usize, f: fn(&[u8], &mut Ve
     out
 }
 
-/// The serial walk [`deq_blocks`] documents - the whole of it on wasm, which has neither threads nor `backend-cpu`.
-#[cfg(target_arch = "wasm32")]
-fn deq_blocks(raw: &[u8], numel: usize, block_bytes: usize, f: fn(&[u8], &mut Vec<f32>)) -> Vec<f32> {
-    deq_blocks_serial(raw, numel, block_bytes, f)
-}
-
 /// Blocks at or under which [`deq_blocks`] decodes on the calling thread (four of its parallel groups).
-#[cfg(not(target_arch = "wasm32"))]
 const SERIAL_MAX_BLOCKS: usize = 256;
 
 /// [`deq_blocks`]' block walk on the calling thread.
@@ -1639,7 +1624,6 @@ fn deq_tq2_0(b: &[u8], out: &mut Vec<f32>) {
 /// `mmaps` therefore holds one mapping per part (`mmaps[0]` is always
 /// part 1) instead of the single-file case's one-element vec, and
 /// `index` records which part each tensor's bytes live in.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct MmapGguf {
     mmaps: Vec<memmap2::Mmap>,
     kv: BTreeMap<String, GgufValue>,
@@ -1653,7 +1637,6 @@ pub struct MmapGguf {
     meter: crate::load_progress::LoadMeter,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl MmapGguf {
     /// Open + mmap `path` (and, if it names one part of a split GGUF, every
     /// sibling part) and parse only the header(s) (no tensor bytes are read).
@@ -1895,7 +1878,6 @@ impl MmapGguf {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl crate::TensorSource for MmapGguf {
     /// Streaming source: dequantize exactly one tensor from the mmap, lend it
     /// to `f`, drop it on return — the same peak-host-≈-one-tensor contract
@@ -2039,7 +2021,6 @@ impl crate::TensorSource for MmapGguf {
 }
 
 /// Convert one GGUF metadata value to `serde_json::Value` (arrays recurse).
-#[cfg(not(target_arch = "wasm32"))]
 fn gval_json(v: &GgufValue) -> serde_json::Value {
     use serde_json::json;
     match v {
@@ -2650,7 +2631,6 @@ mod tests {
     ///   carrying none of them (asserting every new field lands on its
     ///   documented default: `None` for scalars, empty for `Vec`s).
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn tokenizer_from_kv_reads_every_m20_field() {
         let path = std::env::temp_dir().join(format!("brain-gguf-tok-m20-{}.gguf", std::process::id()));
         let path = path.to_str().unwrap().to_string();
@@ -2753,7 +2733,6 @@ mod tests {
 
     /// Build a tiny two-tensor GGUF (one BF16, one F32) in memory and read it
     /// via the native `read` path (preserved for the FLUX.2 importer).
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn synthetic_roundtrip() {
         use std::io::Write;
@@ -2809,7 +2788,6 @@ mod tests {
     /// `MmapGguf`'s `TensorSource` impl must stream the same values `tensor()`
     /// returns directly, and report absent names as `false` (not panic) so a
     /// two-way-coverage import check gets a real "missing" signal.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn mmap_gguf_tensor_source_streams_present_tensors_and_reports_absent_ones() {
         use crate::gguf_write::{write, TensorOut};
@@ -2847,7 +2825,6 @@ mod tests {
     /// d_model]` table that cannot be decoded whole, so "reads only the
     /// blocks it needs" and "reads exactly the right values" are the same
     /// requirement.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn tensor_range_matches_the_whole_tensor_decode_including_mid_block_starts() {
         use crate::gguf_write::{write, TensorOut};
@@ -2904,7 +2881,6 @@ mod tests {
     /// made `raw_words(name).or_else(|| numel(name))` panic "missing" on a
     /// tensor that was actually there). `raw_words` fires zero-copy for the
     /// F32 tensor, declines (but still reports a `numel`) for the Q4_0 one.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn raw_words_and_numel_see_every_present_tensor() {
         use crate::gguf_write::{write, TensorOut};
@@ -2965,7 +2941,6 @@ mod tests {
     /// both an F32 and a Q8_0 tensor, and `None` for an absent name - the
     /// same three cases [`raw_words_and_numel_see_every_present_tensor`]
     /// exercises for the OTHER raw-access path.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn raw_tensor_bytes_returns_the_exact_on_disk_block_and_type() {
         use crate::gguf_write::{write, TensorOut};
@@ -3033,7 +3008,6 @@ mod tests {
     /// dequantizes the whole file to fp32 in host memory, so picking an
     /// arbitrary one would let a 7 GB 14B checkpoint turn this smoke test into
     /// a 57 GB allocation.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn real_gguf_smoke() {
         const REPO: &str = "ggml-org/DeepSeek-OCR-GGUF";

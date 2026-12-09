@@ -738,7 +738,6 @@ const NPU_NOT_BENCHMARKABLE: &str =
 ///
 /// Cheap: GPU enumeration is a process-wide `OnceLock` in
 /// `gpu_core::devices::registry`, and the NPU count is a directory listing.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn devices() -> Vec<DeviceInfo> {
     use gpu_core::devices;
@@ -818,7 +817,6 @@ pub struct DeviceProfile {
 /// tier [`Outcome::Unsupported`] with the reason. A machine profile with a
 /// device silently missing from it is worse than one that says why the device
 /// has no numbers.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn profile(device: &DeviceInfo, plan: &Plan) -> DeviceProfile {
     let started = Instant::now();
@@ -890,7 +888,6 @@ pub fn profile(device: &DeviceInfo, plan: &Plan) -> DeviceProfile {
 /// Devices are profiled one at a time and each device handle is dropped
 /// before the next is opened, so the peak memory this costs is one device's
 /// probe buffers rather than every device's at once.
-#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn machine(plan: &Plan) -> Vec<DeviceProfile> {
     // A card outside `--device` is not ours to open (shared nodes), so only

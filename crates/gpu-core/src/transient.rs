@@ -174,14 +174,7 @@ pub fn reclaiming<R>(gpu: &Gpu, f: impl FnOnce() -> R) -> R {
 /// a bare `SIGABRT` and lose the original message. A process that is already
 /// unwinding is also not one whose next allocation needs the memory.
 fn reclaim(gpu: &Gpu) {
-    #[cfg(not(target_arch = "wasm32"))]
     if !std::thread::panicking() {
         gpu.poll_wait();
     }
-    // wasm: the browser drives the device from its own event loop and there
-    // is no blocking poll to call (see `backend_wgpu::WgpuBackend::poll_wait`,
-    // which is native-only for the same reason). Model code stays identical
-    // on both targets.
-    #[cfg(target_arch = "wasm32")]
-    let _ = gpu;
 }

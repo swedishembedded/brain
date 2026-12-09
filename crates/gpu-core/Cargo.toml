@@ -27,11 +27,8 @@ bytemuck.workspace = true
 # and cannot cycle. With no ceiling published it costs one relaxed atomic load
 # per allocation and nothing else.
 brain-memauth.workspace = true
-
-# Native builds carry all three eager backends; the active one is chosen at
-# runtime per `Gpu` instance (registry lookup by name). wasm keeps only the
-# wgpu/WebGPU backend (Cranelift/ash can't target the browser).
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Every eager backend is built in; the active one is chosen at runtime per
+# `Gpu` instance (registry lookup by name).
 # Linux CPU affinity for `--device cpu<N>`, and `_exit` for `hard_exit` on
 # every native system (Linux, macOS, Windows' CRT). Pure Rust bindings; no
 # bindgen/libclang in the build path, already present via cranelift-jit / wgpu-hal.
@@ -45,21 +42,15 @@ brain-backend-vulkan.workspace = true
 # reports an ordinary `Err` when it is absent.
 brain-backend-cuda.workspace = true
 # The native CUDA kernel registry `provider::cuda::CudaProvider` dispatches
-# from. Source text and metadata only (no CUDA build dependency), but there is
-# no driver to register it with on wasm, so the provider and this edge are
-# both native-only.
+# from. Source text and metadata only (no CUDA build dependency).
 brain-kernels-cuda.workspace = true
 # The `tracing` FACADE only - never a subscriber. `--trace-gpu <0-5>` (the
 # `brain` CLI installs the one subscriber) turns these events on; with none
-# installed every macro in the native
+# installed every macro in the
 # device code is a predictable-branch no-op. Targets default
 # to this crate's module path (`gpu_core`), which is what labels each line
 # with the component it came from.
 tracing.workspace = true
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-brain-backend-wgpu.workspace = true
-
 
 [dev-dependencies]
 brain-testutil.workspace = true

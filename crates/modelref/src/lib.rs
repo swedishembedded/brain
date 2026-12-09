@@ -7,7 +7,7 @@
 //! This is deliberately a leaf crate — no filesystem access, no network, no
 //! dependency on any other brain crate — so it can be depended on from
 //! `checkpoint`, `modelstore`, `apiserve`, `dbus`, `cli`, and any model crate's
-//! `caps.rs` without creating a dependency cycle, and it stays usable from wasm.
+//! `caps.rs` without creating a dependency cycle.
 //!
 //! # Grammar
 //!

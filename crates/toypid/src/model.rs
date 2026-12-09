@@ -281,24 +281,13 @@ pub struct Pid {
 }
 
 impl Pid {
-    /// Native blocking constructor (CLI / training / tests). On wasm there is no
-    /// blocking executor, so build the model with `new_async` instead.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Blocking constructor (CLI / training / tests) on a fresh device.
     pub fn new(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
         let gpu = Gpu::new(&optim::with_moment_kernels(&PIPELINES));
         Pid::new_on(gpu, cfg, b, t, init)
     }
 
-    /// Async constructor for wasm: awaits device init, then builds the model. The
-    /// buffer-allocation logic is shared with the native path via `new_on`.
-    #[cfg(target_arch = "wasm32")]
-    pub async fn new_async(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
-        let gpu = Gpu::new_async(&PIPELINES).await;
-        Pid::new_on(gpu, cfg, b, t, init)
-    }
-
-    /// Build the model on an already-initialised `Gpu` that registers [`PIPELINES`]. Target-agnostic: only device
-    /// init differs between native and wasm.
+    /// Build the model on an already-initialised `Gpu` that registers [`PIPELINES`].
     pub fn new_on(gpu: Gpu, cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
         Pid::build(gpu, cfg, b, t, init, None).unwrap_or_else(|e| panic!("toypid: {e}"))
     }
@@ -306,7 +295,6 @@ impl Pid {
     /// A build whose per-layer tensors stream through a device window under `resident` from the start (see
     /// [`model::streamed`]): they are read from `init` into the window's host state and never all reach the device,
     /// so a model larger than it trains. The embeddings, the head and the final norm load as usual.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn new_resident_on(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>, resident: &model::resident_ft::ResidentFtConfig) -> Result<Pid, String> {
         let gpu = Gpu::new(&optim::with_moment_kernels(&PIPELINES));
         Pid::build(gpu, cfg, b, t, init, Some(resident))
@@ -501,9 +489,7 @@ impl Pid {
     }
 
     /// Mean cross-entropy of the most recently submitted forward (reads the
-    /// per-position ce buffer back to the host -- call sparingly). Native only:
-    /// the wasm build runs inference (logits) only, not loss/training readback.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// per-position ce buffer back to the host -- call sparingly).
     pub fn loss(&self) -> f32 {
         let n = (self.b * self.t) as usize;
         let losses = self.gpu.read(&self.ce_buf, n);
@@ -511,7 +497,6 @@ impl Pid {
     }
 
     /// Convenience: forward + loss. Used by validation/tests, not the hot loop.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn forward(&self) -> f32 {
         self.forward_submit();
         self.loss()
@@ -617,7 +602,6 @@ impl Pid {
     /// transient per-submit memory. Call once per training step; without it the
     /// submit-only hot loop exhausts the GPU aperture and a later allocation
     /// fails (see `Gpu::poll_wait`).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn poll_wait(&self) {
         self.gpu.poll_wait();
     }
@@ -663,7 +647,6 @@ impl Pid {
     /// Stream every per-layer tensor through a device window under `cfg` (see [`model::streamed`]): the layers' f32
     /// values and optimizer state move to the host, the device keeps the window's slots. The embeddings, the head and
     /// the final norm stay in the store under its own optimizer.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_resident(&mut self, cfg: &model::resident_ft::ResidentFtConfig) -> Result<(), String> {
         if self.streamed.is_some() {
             return Err("toypid: the layers already stream".into());
@@ -677,12 +660,10 @@ impl Pid {
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_grad(&self, name: &str) -> Vec<f32> {
         assert!(!self.streamed.as_ref().is_some_and(|s| s.holds(name)), "toypid: {name} streams through a layer window; no gradient outlives its layer");
         self.ps.read_grad(&self.gpu, name)
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_weight(&self, name: &str) -> Vec<f32> {
         match &self.streamed {
             Some(stream) if stream.holds(name) => stream.read_weight(&self.gpu, name).unwrap_or_else(|e| panic!("toypid: reading {name}: {e}")),
@@ -691,7 +672,6 @@ impl Pid {
     }
     /// Overwrite a parameter's weights from host data (required by gradcheck via
     /// the `Model` trait, and by any host-driven weight surgery).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn write_weight(&self, name: &str, data: &[f32]) {
         match &self.streamed {
             Some(stream) if stream.holds(name) => stream.write_weight(&self.gpu, name, data).unwrap_or_else(|e| panic!("toypid: writing {name}: {e}")),
@@ -699,19 +679,16 @@ impl Pid {
         }
     }
     /// Logits for the current batch (n_rows = b*t), shape [n_rows, u_bins].
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_logits(&self) -> Vec<f32> {
         self.gpu.read(&self.logits, (self.b * self.t * self.cfg.u_bins) as usize)
     }
     /// Debug: embedding+positional output res[0], shape [b*t, d_model].
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_res0(&self) -> Vec<f32> {
         assert!(self.res.format() == model::saved::SavedFormat::F32, "toypid: read_res0: boundaries held in {:?} are not addressable", self.res.format());
         self.gpu.read(&self.res[0], (self.b * self.t * self.cfg.d_model) as usize)
     }
 
-    /// Submit a single-sequence forward over `tokens` (B=1). Shared prologue for
-    /// both the native and wasm logits paths; only the readback differs.
+    /// Submit a single-sequence forward over `tokens` (B=1).
     fn submit_logits(&self, tokens: &[u32]) -> u32 {
         let t_use = tokens.len() as u32;
         assert!(t_use <= self.t && self.b == 1, "decoder sized too small");
@@ -723,33 +700,14 @@ impl Pid {
 
     /// Inference: full logits for every position of a single sequence (B=1).
     /// `self` must have been built with b=1 and t>=tokens.len().
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn logits_all(&self, tokens: &[u32]) -> Vec<f32> {
         let t_use = self.submit_logits(tokens);
         self.gpu.read(&self.logits, (t_use * self.cfg.u_bins) as usize)
     }
 
     /// U-bin logits at the last position (the DECIDE token in a rollout).
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn logits_last(&self, tokens: &[u32]) -> Vec<f32> {
         let all = self.logits_all(tokens);
-        let u = self.cfg.u_bins as usize;
-        all[all.len() - u..].to_vec()
-    }
-
-    /// Async logits for wasm: same forward pass, async buffer readback.
-    #[cfg(target_arch = "wasm32")]
-    pub async fn logits_all_async(&self, tokens: &[u32]) -> Vec<f32> {
-        let t_use = self.submit_logits(tokens);
-        self.gpu
-            .read_async(&self.logits, (t_use * self.cfg.u_bins) as usize)
-            .await
-    }
-
-    /// U-bin logits at the last position (the DECIDE token), async for wasm.
-    #[cfg(target_arch = "wasm32")]
-    pub async fn logits_last_async(&self, tokens: &[u32]) -> Vec<f32> {
-        let all = self.logits_all_async(tokens).await;
         let u = self.cfg.u_bins as usize;
         all[all.len() - u..].to_vec()
     }
@@ -761,7 +719,6 @@ impl Pid {
     /// (mean, min, max) seconds per inference over `cycles`, after `warmup`
     /// untimed iterations (to amortise pipeline warm-up / allocator effects).
     /// `keep_going` is asked before every inference; `None` means it said no.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn profile_inference(&self, tokens: &[u32], cycles: usize, warmup: usize, keep_going: &mut dyn FnMut() -> bool) -> Option<(f64, f64, f64)> {
         for _ in 0..warmup {
             if !keep_going() {
@@ -786,7 +743,6 @@ impl Pid {
         Some((total / cycles.max(1) as f64, min, max))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self, path: &str) {
         let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = self
             .ps
@@ -805,9 +761,7 @@ impl Pid {
 // two-slice upload (`ys` already carries IGNORE at non-DECIDE positions), the
 // trait `forward()` is PID's existing `forward_submit()+loss()` wrapper, and
 // `logits_all` wraps the always-present u_head in `Some`. With `write_weight`
-// added, PID is now gradient-checked by construction (ADR §8). The wasm
-// inference path (`new_async`/`logits_*_async`) is untouched — the `Model`
-// trait is native-only because its methods read back from the device.
+// added, PID is now gradient-checked by construction (ADR §8).
 
 impl model::ModelConfig for PidConfig {
     fn param_list(&self) -> Vec<(String, usize)> {
@@ -832,7 +786,6 @@ impl model::ModelConfig for PidConfig {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl model::OffDeviceState for Pid {
     fn commit(&self, dir: &std::path::Path, step: u32) -> std::io::Result<()> {
         let stream = self.streamed.as_ref().ok_or_else(|| std::io::Error::other("toypid: no streamed state to commit"))?;
@@ -847,7 +800,6 @@ impl model::OffDeviceState for Pid {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl model::Model for Pid {
     fn optimizer_state(&mut self) -> Option<model::OptimizerState<'_>> {
         Some(model::OptimizerState { gpu: &self.gpu, store: &mut self.ps, optim: &self.opt })

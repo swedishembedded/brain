@@ -11,7 +11,6 @@
 //! well-known scalar fields mirrored as flat keys for human/tool inspection.
 
 use std::collections::{BTreeMap, HashMap};
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::{self, Read, Write};
 
 use serde::{Deserialize, Serialize};
@@ -373,9 +372,8 @@ fn decode(dtype: safetensors::Dtype, raw: &[u8]) -> Result<Vec<f32>, String> {
     })
 }
 
-/// Parse a safetensors byte buffer into fp32 tensors + metadata. Portable core
-/// (the browser entry point passes fetched bytes; native `load_safetensors`
-/// reads the file first).
+/// Parse a safetensors byte buffer into fp32 tensors + metadata
+/// (`load_safetensors` reads the file first).
 pub fn parse_safetensors(bytes: &[u8]) -> Result<StModel, String> {
     let st = safetensors::SafeTensors::deserialize(bytes).map_err(|e| format!("st: {e}"))?;
     let (mut tensors, mut shapes) = (HashMap::new(), HashMap::new());
@@ -415,7 +413,6 @@ pub fn parse_safetensors(bytes: &[u8]) -> Result<StModel, String> {
 /// decodes the same dtypes from the same bytes, `MADV_DONTNEED` on a
 /// read-only mapping loses nothing (dropped pages re-fault from the file),
 /// and the release happens only after the tensor has been decoded.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load_safetensors(path: &str) -> io::Result<StModel> {
     // `open_populated`, not `open`: every tensor in the file is about to be
     // decoded (the loop below), so the mapping should be pre-faulted in one
@@ -451,7 +448,6 @@ pub fn load_safetensors(path: &str) -> io::Result<StModel> {
 /// `safetensors` already uses. A header that somehow does not fit is left
 /// exactly as written: a correct file with an arbitrary key order beats a
 /// corrupted one.
-#[cfg(not(target_arch = "wasm32"))]
 fn canonical_header(mut out: Vec<u8>) -> io::Result<Vec<u8>> {
     let Some(len_bytes) = out.get(..8) else { return Ok(out) };
     let claimed = u64::from_le_bytes(len_bytes.try_into().expect("8 bytes"));
@@ -476,7 +472,6 @@ fn canonical_header(mut out: Vec<u8>) -> io::Result<Vec<u8>> {
 /// and durable: a temporary file is written and fsynced, renamed over `path`,
 /// and the directory is fsynced where the platform allows (see
 /// [`write_durable`]), mirroring the custom-format `save`.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn save_safetensors(
     path: &str,
     tensors: &[(String, Vec<u64>, Vec<f32>)],
@@ -495,7 +490,6 @@ pub fn save_safetensors(
 /// map: for a format whose header carries its own keys instead of brain's
 /// `brain.config` / card. Same canonical header and atomic write as
 /// [`save_safetensors`], which is this function with brain's keys.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn save_safetensors_with_metadata(
     path: &str,
     tensors: &[(String, Vec<u64>, Vec<f32>)],
@@ -539,7 +533,6 @@ pub fn save_safetensors_with_metadata(
 /// The temporary is per-process: several ranks of one job may write the same
 /// path (their replicas are bit-identical), and a shared temporary would let
 /// them interleave into a corrupt file before the rename.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_durable(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
@@ -557,7 +550,6 @@ pub fn write_durable(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 /// leaves the previous file; after it, the new one, never a short file under
 /// the final name. The caller syncs the temporary's data first. The directory
 /// sync is best-effort (not every platform or file system can open one).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn durable_rename(tmp: &std::path::Path, path: &std::path::Path) -> io::Result<()> {
     std::fs::rename(tmp, path)?;
     if let Some(parent) = path.parent() {
@@ -572,7 +564,6 @@ pub(crate) fn durable_rename(tmp: &std::path::Path, path: &std::path::Path) -> i
 /// Read only the leading `[u64 len][JSON header]` of a safetensors file, never
 /// the tensor blob: the header's byte length and its parsed JSON. The length
 /// prefix is validated against the file's size before anything is allocated.
-#[cfg(not(target_arch = "wasm32"))]
 fn read_header(path: &str) -> io::Result<(u64, Value)> {
     let mut file = std::fs::File::open(path)?;
     let file_len = file.metadata()?.len();
@@ -586,7 +577,6 @@ fn read_header(path: &str) -> io::Result<(u64, Value)> {
 }
 
 /// Read the `__metadata__` map from a safetensors header without loading tensors.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_metadata(path: &str) -> io::Result<BTreeMap<String, String>> {
     let (_, header) = read_header(path)?;
     let mut out = BTreeMap::new();
@@ -601,7 +591,6 @@ pub fn read_metadata(path: &str) -> io::Result<BTreeMap<String, String>> {
 }
 
 /// Read the [`ModelCard`] from a safetensors header without loading tensors.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_card(path: &str) -> io::Result<Option<ModelCard>> {
     Ok(ModelCard::from_metadata(&read_metadata(path)?))
 }
@@ -614,7 +603,6 @@ pub fn read_card(path: &str) -> io::Result<Option<ModelCard>> {
 /// on a multi-gigabyte file and, unlike opening the file as a full
 /// [`crate::mmap::MmapSafetensors`], succeeds on a file truncated partway
 /// through the tensor blob (the case this exists to detect).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn declared_data_extent(path: &str) -> io::Result<u64> {
     let (hlen, header) = read_header(path)?;
     let obj = header.as_object().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "st: header not an object"))?;
@@ -631,7 +619,6 @@ pub fn declared_data_extent(path: &str) -> io::Result<u64> {
 }
 
 /// Sum tensor element counts from a safetensors header without loading tensors.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn param_count_from_header(path: &str) -> io::Result<u64> {
     let (_, header) = read_header(path)?;
     let obj = header
@@ -653,7 +640,7 @@ pub fn param_count_from_header(path: &str) -> io::Result<u64> {
     Ok(total)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

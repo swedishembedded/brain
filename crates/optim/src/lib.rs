@@ -66,30 +66,21 @@ use std::cell::{Cell, RefCell};
 
 use gpu_core::{f, Gpu, Step};
 use paramstore::ParamStore;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod offload;
-#[cfg(not(target_arch = "wasm32"))]
 pub use offload::OffloadAdam;
 
 mod par;
 pub mod codec;
-/// The device grad-norm reduction a host-side trainer reads back: native only (a blocking read).
-#[cfg(not(target_arch = "wasm32"))]
+/// The device grad-norm reduction a host-side trainer reads back (a blocking read).
 pub mod gradnorm;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod deferred;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod encoded;
 pub mod factored;
 pub mod projected;
 pub mod rule;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod checkpoint;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod storage;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod streamed;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod trainstate;
 
 /// The host AdamW step - the element update every device kernel here is gated against, its bias corrections, the
@@ -180,7 +171,6 @@ pub struct Optim {
     last_scale: Cell<f32>,
     /// The host optimizer of the store's offloaded parameters ([`paramstore::Role::Offload`]): their moments live in
     /// host memory. Built on the first step that has such parameters, seeded with [`Self::rounding_seed`].
-    #[cfg(not(target_arch = "wasm32"))]
     host: RefCell<Option<OffloadAdam>>,
 }
 
@@ -203,7 +193,6 @@ impl Optim {
             cache: RefCell::new(None),
             rounding_seed: Cell::new(random),
             last_scale: Cell::new(1.0),
-            #[cfg(not(target_arch = "wasm32"))]
             host: RefCell::new(None),
         }
     }
@@ -212,10 +201,7 @@ impl Optim {
     /// moment buffers were replaced (`ParamStore::apply_state_policy`).
     pub fn invalidate(&self) {
         *self.cache.borrow_mut() = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            *self.host.borrow_mut() = None;
-        }
+        *self.host.borrow_mut() = None;
     }
 
     /// Pin the stochastic-rounding seed of int8 moments (checkpoint resume).
@@ -229,9 +215,7 @@ impl Optim {
     }
 }
 
-/// The host-offloaded optimizer and the read-backs: native only, the browser has neither a host optimizer pool nor a
-/// blocking device read.
-#[cfg(not(target_arch = "wasm32"))]
+/// The host-offloaded optimizer and the read-backs.
 impl Optim {
     /// Run `f` on the host optimizer of `ps`'s offloaded parameters, building it on first use.
     fn with_host<R>(&self, gpu: &Gpu, ps: &ParamStore, f: impl FnOnce(&mut OffloadAdam) -> R) -> R {
@@ -465,14 +449,9 @@ impl Optim {
                 clip.is_none() || ps.opt_params().is_empty(),
                 "Optim::step: a clipped step over a store whose moments are split between the device and the host"
             );
-            #[cfg(target_arch = "wasm32")]
-            panic!("Optim::step: host-offloaded optimizer state (Role::Offload) is native only");
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.with_host(gpu, ps, |host| host.step(gpu, ps, t, lr, wd, adam, clip, extra_scale));
-                if ps.opt_params().is_empty() {
-                    return;
-                }
+            self.with_host(gpu, ps, |host| host.step(gpu, ps, t, lr, wd, adam, clip, extra_scale));
+            if ps.opt_params().is_empty() {
+                return;
             }
         }
         let (bc1, bc2) = adam.bias_corrections(t);
@@ -517,8 +496,7 @@ impl Optim {
 }
 
 /// `name`'s AdamW moments as f32, whatever format the device holds them in (f32, bf16, int8 blocks); `None` for a
-/// parameter with no device moments (frozen, or offloaded to the host optimizer). Native only: a blocking read.
-#[cfg(not(target_arch = "wasm32"))]
+/// parameter with no device moments (frozen, or offloaded to the host optimizer). A blocking read.
 pub fn read_moments(gpu: &Gpu, ps: &ParamStore, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
     if ps.moment_scales.contains_key(name) {
         return read_moments_q8(gpu, ps, name);
@@ -537,7 +515,6 @@ pub fn write_moments(gpu: &Gpu, ps: &ParamStore, name: &str, m: &[f32], v: &[f32
 /// Decode the blockwise-int8 moments of `name` from the device into f32
 /// (`(first, second)`), through the same codec the host optimiser uses. `None`
 /// when the parameter's moments are not int8 (use `ParamStore::read_moments`).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_moments_q8(gpu: &Gpu, ps: &ParamStore, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
     use codec::{SlotKind, StateCodec};
     use paramstore::precision::StateFormat;

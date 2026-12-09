@@ -786,14 +786,8 @@ pub enum DecodeContext<'a> {
     Bf16(&'a DeviceBuffer),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn native_combine_bf16(g: &Gpu, part: &DeviceBuffer, ctx: &DeviceBuffer, params: [u32; 4]) -> Option<Step> {
     gpu_core::provider::cuda::flash_decode_combine_bf16_step(g, part, ctx, params)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_combine_bf16(_g: &Gpu, _part: &DeviceBuffer, _ctx: &DeviceBuffer, _params: [u32; 4]) -> Option<Step> {
-    None
 }
 
 /// What a batched append writes: `batch` token rows (one per sequence, or one

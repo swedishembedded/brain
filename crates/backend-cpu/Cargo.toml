@@ -12,7 +12,6 @@ description = "Native CPU eager Backend: WGSL kernels JIT-compiled (Cranelift) a
 name = "backend_cpu"
 path = "src/lib.rs"
 
-# Native only: the WGSL->Cranelift JIT cannot target wasm.
 [dependencies]
 brain-backend-api.workspace = true
 brain-wgsl-cpu.workspace = true

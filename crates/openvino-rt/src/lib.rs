@@ -15,7 +15,7 @@
 //! `runtime-linking` defers loading the OpenVINO shared library to run time, so
 //! the build stays green on machines without OpenVINO installed — a missing
 //! runtime surfaces as [`NpuError::RuntimeNotFound`] only when a session is
-//! actually opened. On other targets (wasm/aarch64/macos) a stub with the same
+//! actually opened. On other targets (aarch64, macOS) a stub with the same
 //! API reports [`NpuError::Unsupported`].
 
 use std::fmt;

@@ -10,7 +10,6 @@ use std::collections::HashMap;
 
 use crate::model::{PidConfig, BOS, DECIDE, EV_END, EV_START, FX_END, FX_START, IGNORE, PAD, U_BINS};
 // `Pid` (the decoder) is only used by the native blocking closed-loop rollout.
-#[cfg(not(target_arch = "wasm32"))]
 use crate::model::Pid;
 
 pub const DT: f32 = 0.05;
@@ -285,8 +284,7 @@ pub fn eval_step_schedule(t: usize) -> f32 {
     sp
 }
 
-// Used only by `rollout_on_plant`, which is native-only.
-#[cfg(not(target_arch = "wasm32"))]
+// Used only by `rollout_on_plant`.
 fn steady_state_error(rows: &[(usize, f32, f32)]) -> f32 {
     // rows: (t, setpoint, y); mean |sp-y| over the last 10 of each 45-step hold.
     let mut errs = 0.0;
@@ -322,11 +320,9 @@ pub fn run_oracle_closed_loop(spec: &PlantSpec, steps: usize) -> Vec<(usize, f32
 
 /// Closed-loop rollout with the model controlling the plant (no PID). Returns
 /// (rows, mse, ss_err). `dec` must be a Pid built with b=1, t>=block_size.
-/// Native only: drives the model with the blocking `logits_last` readback. The
-/// browser build performs single inferences via `Pid::logits_last_async`.
+/// Drives the model with the blocking `logits_last` readback.
 /// `keep_going` is asked before every step (one forward each); `None` means it
 /// said no and the rollout stopped.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn rollout_on_plant(dec: &Pid, cfg: &PidConfig, spec: &PlantSpec, steps: usize, keep_going: &mut dyn FnMut() -> bool) -> Option<(f32, f32)> {
     let mut plant = Plant::new(*spec);
     let mut context: Vec<u32> = vec![BOS];

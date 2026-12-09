@@ -12,7 +12,7 @@
 //! source that cannot serve a range (a torch pickle, a computed checkpoint)
 //! reports an error at [`PackedTensorReader::descriptor`] time instead of
 //! quietly decoding the tensor whole. The file-backed implementation,
-//! [`PackedReader`](super::reader::PackedReader), is native only.
+//! [`PackedReader`](super::reader::PackedReader), lives in its own module.
 
 use std::ops::Range;
 

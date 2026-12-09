@@ -52,7 +52,6 @@ fn orthonormalize(y: &mut [f64], rows: usize, cols: usize) {
 /// `d [out, in] * m [in, cols]`.
 fn mul(d: &[f64], out: usize, inn: usize, m: &[f64], cols: usize) -> Vec<f64> {
     let mut r = vec![0.0f64; out * cols];
-    #[cfg(not(target_arch = "wasm32"))]
     backend_cpu::par::items_mut(&mut r, cols, inn * cols, |o, row| {
         for (k, &dk) in d[o * inn..(o + 1) * inn].iter().enumerate() {
             if dk != 0.0 {
@@ -60,15 +59,6 @@ fn mul(d: &[f64], out: usize, inn: usize, m: &[f64], cols: usize) -> Vec<f64> {
             }
         }
     });
-    #[cfg(target_arch = "wasm32")]
-    for o in 0..out {
-        for k in 0..inn {
-            let dk = d[o * inn + k];
-            for c in 0..cols {
-                r[o * cols + c] += dk * m[k * cols + c];
-            }
-        }
-    }
     r
 }
 

@@ -153,14 +153,8 @@ fn rounds_work(g: &Gpu, k: ReadoutKernels, rows: u32, vocab: u32, stride: u32, c
     Some((0..count).flat_map(round).collect())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn native_draw(g: &Gpu, logits: &DeviceBuffer, spec: &DeviceBuffer, out: &DeviceBuffer, rows: u32, vocab: u32, step: u32) -> Option<Step> {
     gpu_core::provider::cuda::draw_rows_step(g, &[logits, spec, out], rows, vocab, step)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_draw(_g: &Gpu, _logits: &DeviceBuffer, _spec: &DeviceBuffer, _out: &DeviceBuffer, _rows: u32, _vocab: u32, _step: u32) -> Option<Step> {
-    None
 }
 
 /// Whether [`RowDrawer::steps`] draws with the native one-launch kernel on `g` at this shape (diagnostics and tests).
@@ -169,14 +163,8 @@ pub fn draws_natively(g: &Gpu, rows: u32, vocab: u32) -> bool {
     native_draw(g, &probe(rows as u64 * vocab as u64), &probe(rows as u64 * 9), &probe(rows as u64 * 4), rows, vocab, 0).is_some()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn native_topk(g: &Gpu, logits: &DeviceBuffer, vals: &DeviceBuffer, idx: &DeviceBuffer, rows: u32, vocab: u32, cap: u32) -> Option<Step> {
     gpu_core::provider::cuda::topk_rows_step(g, &[logits, vals, idx], rows, vocab, cap)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_topk(_g: &Gpu, _logits: &DeviceBuffer, _vals: &DeviceBuffer, _idx: &DeviceBuffer, _rows: u32, _vocab: u32, _cap: u32) -> Option<Step> {
-    None
 }
 
 /// Slices each row is cut into by the keyed draw's partial stage (`draw_part`): the threads a row reduces over.

@@ -942,14 +942,12 @@ pub fn parse(bytes: &[u8]) -> Result<ReadReport, String> {
 
 /// Read a `.pt` checkpoint from disk, returning every tensor plus the count
 /// of skipped non-tensor leaves.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_report(path: &str) -> Result<ReadReport, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     parse(&bytes)
 }
 
 /// Read a `.pt` checkpoint from disk (tensors-only convenience).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read(path: &str) -> Result<Vec<NamedTensor>, String> {
     read_report(path).map(|r| r.tensors)
 }
@@ -965,14 +963,12 @@ pub fn parse_shapes(bytes: &[u8]) -> Result<Vec<(String, Vec<usize>)>, String> {
 /// without materializing a single value. Mmap'd, so classifying (or
 /// shape-checking) a multi-gigabyte checkpoint costs a handful of small reads
 /// near the zip's central directory, never a read of the weights themselves.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_shapes(path: &str) -> Result<Vec<(String, Vec<usize>)>, String> {
     Ok(MmapTorch::open(path)?.tensors.into_iter().map(|(name, t)| (name, t.size)).collect())
 }
 
 /// One tensor of a [`MmapTorch`]: where its storage lives and how the tensor
 /// views it. Owned plain data, so the reader is `Send + Sync`.
-#[cfg(not(target_arch = "wasm32"))]
 struct TorchTensor {
     key: String,
     dtype: DType,
@@ -988,7 +984,6 @@ struct TorchTensor {
 /// then decodes exactly the storage the named tensor views, so streaming a
 /// multi-gigabyte shard holds one tensor's fp32 expansion at a time, never the
 /// whole file. [`read`] is the eager reader for small checkpoints.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct MmapTorch {
     mmap: memmap2::Mmap,
     entries: HashMap<String, (usize, usize)>,
@@ -997,7 +992,6 @@ pub struct MmapTorch {
     by_name: HashMap<String, usize>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl MmapTorch {
     /// Map `path` and parse its pickle index. No storage is read.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<MmapTorch, String> {

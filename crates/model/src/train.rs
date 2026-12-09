@@ -11,16 +11,11 @@ use data::rng::Rng;
 
 use crate::objective::{Objective, StepVerdict};
 use crate::{Model, ModelConfig};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::{Batch, Split};
-#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 use std::path::Path;
-#[cfg(not(target_arch = "wasm32"))]
 use data::binio::{self, Meta};
-#[cfg(not(target_arch = "wasm32"))]
 use data::loader::{BatchConfig, TokenDataset};
-#[cfg(not(target_arch = "wasm32"))]
 use data::packing::RowPacker;
 
 /// Cross-entropy ignore index (masked target positions). The data loader emits
@@ -133,7 +128,6 @@ pub struct FitOpts {
     /// The group a parameter-sharded resident build ([`crate::zero::Sharding::Parameters`]) shards over: what a
     /// trainer that builds the model for such a run hands its resident state ([`Self::resident_config`]). Not part of
     /// a run's identity beyond [`Self::sharding`].
-    #[cfg(not(target_arch = "wasm32"))]
     pub parameter_group: Option<crate::zero::ShardGroup>,
     /// Batches the loss estimate taken before the first step averages ([`FitReport::initial_loss`]); `0` takes the
     /// first step's own loss instead, measured before its update by the forward the step runs anyway, so a run
@@ -151,7 +145,6 @@ impl FitOpts {
     /// by the run's seed, sharded over [`Self::parameter_group`] when the run shards its parameters.
     pub fn resident_config(&self) -> Result<Option<crate::resident_ft::ResidentFtConfig>, String> {
         let resident = self.precision.resident_config(Some(self.seed))?;
-        #[cfg(not(target_arch = "wasm32"))]
         let resident = resident.map(|mut r| {
             if self.sharding == crate::zero::Sharding::Parameters {
                 r.shard = self.parameter_group.clone();
@@ -249,7 +242,6 @@ impl Default for FitOpts {
             native_sparse: None,
             strict_updates: false,
             sharding: crate::zero::Sharding::Replicated,
-            #[cfg(not(target_arch = "wasm32"))]
             parameter_group: None,
             initial_probe_batches: 5,
             exit_entropy: 0.0,
@@ -340,7 +332,6 @@ pub fn cosine_lr(it: u32, opts: &FitOpts) -> f32 {
 }
 
 /// A loaded char/BPE dataset: train/val token splits + optional vocab metadata.
-#[cfg(not(target_arch = "wasm32"))]
 struct Loaded {
     train: TokenDataset,
     val: TokenDataset,
@@ -354,7 +345,6 @@ struct Loaded {
 /// Public masked-dataset loader for callers running their own training loop
 /// (e.g. the full-vs-LoRA finetune comparison). Returns `(train, val, batch_cfg,
 /// vocab)` — the token-level `train.mask.bin` (chat/tool-call) is honoured.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load_dataset(
     dir: &Path,
     opts: &FitOpts,
@@ -367,7 +357,6 @@ pub fn load_dataset(
 /// (`itos`) when the dataset carries one - for callers (`crates/rl`'s
 /// `fit_weighted`) that must carry it into their own checkpoints, the way
 /// [`fit`] already does via [`Model::save_with_itos`].
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 pub fn load_dataset_with_itos(
     dir: &Path,
@@ -382,7 +371,6 @@ pub fn load_dataset_with_itos(
 /// [`load_dataset_with_itos`] for a trainer that reads the dataset's images ([`data::chat_media`]) through the
 /// model ([`Batch::LmExamples`]). The other loaders refuse a dataset with images: trained as text, a conversation
 /// about a picture would teach the model to answer without looking at one.
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 pub fn load_dataset_with_images(
     dir: &Path,
@@ -395,7 +383,6 @@ pub fn load_dataset_with_images(
 
 /// [`load_dataset_with_images`] for a trainer that reads the rewards of rollouts ([`data::chat_rollout`]): the
 /// supervised loaders refuse such a dataset, because imitating every record would ignore the reward.
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
 pub fn load_rollout_dataset(
     dir: &Path,
@@ -406,7 +393,6 @@ pub fn load_rollout_dataset(
 }
 
 /// Refuse a dataset directory whose records are rollouts: a supervised trainer would imitate them all.
-#[cfg(not(target_arch = "wasm32"))]
 fn refuse_rollouts(dir: &Path) -> std::io::Result<()> {
     match ["train", "val"].into_iter().find(|split| data::chat_rollout::holds_rollouts(dir, split)) {
         Some(split) => Err(std::io::Error::new(
@@ -418,7 +404,6 @@ fn refuse_rollouts(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Refuse a dataset directory that holds images: the caller's trainer would train on its text alone.
-#[cfg(not(target_arch = "wasm32"))]
 fn refuse_images(dir: &Path) -> std::io::Result<()> {
     let split = ["train", "val"].into_iter().find(|split| dir.join(format!("{split}.img.bin")).exists());
     match split {
@@ -436,7 +421,6 @@ fn refuse_images(dir: &Path) -> std::io::Result<()> {
 /// [`data::chat::LEGACY_EXAMPLE_SEPARATOR`] in band; its examples are found
 /// there when the stream holds that id and the vocabulary covers it. `None`:
 /// a token stream without example boundaries, sampled in windows.
-#[cfg(not(target_arch = "wasm32"))]
 fn example_starts(dir: &Path, split: &str, tok: &[u32], vocab: u32) -> std::io::Result<Option<Vec<usize>>> {
     let index = dir.join(format!("{split}.ex.bin"));
     if index.exists() {
@@ -455,7 +439,6 @@ fn example_starts(dir: &Path, split: &str, tok: &[u32], vocab: u32) -> std::io::
 /// `<split>.mask.bin`), the mask when it has one. A mask that exists but cannot
 /// be read, or does not cover exactly the `tokens` of the split, is an error:
 /// training would otherwise run unmasked and supervise prompt tokens.
-#[cfg(not(target_arch = "wasm32"))]
 fn read_supervision_mask(dir: &Path, split: &str, tokens: usize) -> std::io::Result<Option<Vec<bool>>> {
     let path = dir.join(format!("{split}.mask.bin"));
     if !path.exists() {
@@ -468,7 +451,6 @@ fn read_supervision_mask(dir: &Path, split: &str, tokens: usize) -> std::io::Res
     Ok(Some(mask))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn load(dir: &Path, opts: &FitOpts) -> std::io::Result<Loaded> {
     // Width-detecting read: `train.u32.bin` (large-vocab, e.g. Qwen) wins over
     // `train.bin` (u16, char/GPT-2), both surfaced as `u32`.
@@ -596,7 +578,6 @@ fn load(dir: &Path, opts: &FitOpts) -> std::io::Result<Loaded> {
 
 /// i32 targets from the loader (`-1` = ignore) reinterpreted as the model's
 /// `u32` IGNORE sentinel.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn targets_to_u32(y: &[i32]) -> Vec<u32> {
     y.iter().map(|&v| if v < 0 { IGNORE } else { v as u32 }).collect()
 }
@@ -635,7 +616,6 @@ impl std::fmt::Display for StartKind {
 /// learning-rate schedule's position, the data order and the generator all begin again. It is announced
 /// as a warm start and returned as [`StartKind::WarmStart`]; continuing a run exactly is
 /// [`FitControl::state`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn build_or_warm_start<M: Model>(cfg: M::Config, opts: &FitOpts, out: Option<&Path>, dataset_vocab: u32) -> (M, StartKind) {
     let warm = out.filter(|p| p.exists());
     let (cfg, init) = if let Some(p) = warm {
@@ -689,7 +669,6 @@ pub fn build_for<M: Model>(cfg: M::Config, opts: &FitOpts, init: &std::collectio
 /// model must provide [`crate::training::TokenObjectives`]; one that does not
 /// is refused in [`Objective::prepare`]. A dataset without weights takes the
 /// unweighted path unchanged.
-#[cfg(not(target_arch = "wasm32"))]
 struct CausalLm {
     train: TokenDataset,
     val: TokenDataset,
@@ -722,7 +701,6 @@ struct CausalLm {
 /// One drawn training batch: its rows, their targets, and how many of the rows'
 /// tokens are real record tokens. A row is laid out in a `block_size` row and
 /// holds its example's tokens followed by padding, which is not useful.
-#[cfg(not(target_arch = "wasm32"))]
 struct Drawn {
     x: Vec<u32>,
     y: Vec<i32>,
@@ -736,20 +714,17 @@ struct Drawn {
 }
 
 /// An example's length in tokens, of a dataset a packed run already checked holds examples.
-#[cfg(not(target_arch = "wasm32"))]
 fn example_len(ds: &TokenDataset, example: usize) -> usize {
     ds.example_len(example).unwrap_or_else(|| panic!("example {example} is not in the dataset the packer draws from"))
 }
 
 /// The packed batch of `rows` (examples the packer laid out, so they fit).
-#[cfg(not(target_arch = "wasm32"))]
 fn packed_drawn(ds: &TokenDataset, cfg: &BatchConfig, rows: &[Vec<usize>]) -> Drawn {
     let batch = ds.packed_batch(cfg, rows).unwrap_or_else(|e| panic!("the packer laid out rows the dataset refuses: {e}"));
     Drawn { x: batch.tokens, y: batch.targets, useful_tokens: batch.useful_tokens, picks: vec![None; rows.len()], weights: None, segments: Some(batch.segments) }
 }
 
 /// The token half of a micro-step's [`StepWork`]: what the drawn batch holds.
-#[cfg(not(target_arch = "wasm32"))]
 fn work_of(drawn: &Drawn, targets: &[u32]) -> StepWork {
     StepWork { useful_tokens: drawn.useful_tokens, supervised_positions: targets.iter().filter(|&&t| t != IGNORE).count() as u64, ..StepWork::default() }
 }
@@ -760,7 +735,6 @@ fn work_of(drawn: &Drawn, targets: &[u32]) -> StepWork {
 /// The order of an epoch is a function of the seed and the epoch alone, and a
 /// draw's place in it of the count of draws before it, so a run resumed at
 /// draw `n` continues the order a straight run follows.
-#[cfg(not(target_arch = "wasm32"))]
 struct EpochOrder {
     seed: u64,
     examples: usize,
@@ -770,7 +744,6 @@ struct EpochOrder {
     permutation: Vec<usize>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// The order `examples` are trained in during `epoch`: a fresh shuffle per
 /// epoch, seeded by the run's seed and the epoch number, so a resumed run
 /// continues the order a straight run would have followed.
@@ -813,7 +786,6 @@ impl EpochOrder {
 /// `qwen3::finetune`, `qwen3tts::sft`, `qwen35::finetune`) can still run the
 /// one shared loop instead of copy-pasting it a fourth time. Takes exactly
 /// the four fields [`load_dataset_with_itos`] returns.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn causal_lm<M: Model>(
     train: TokenDataset,
     val: TokenDataset,
@@ -825,7 +797,6 @@ pub fn causal_lm<M: Model>(
 
 /// [`causal_lm`] whose batches name the dataset example in every row ([`Batch::LmExamples`]), for a model that
 /// reads inputs of its own per example (the images of a vision-language record).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn causal_lm_examples<M: Model>(
     train: TokenDataset,
     val: TokenDataset,
@@ -841,7 +812,6 @@ pub fn causal_lm_examples<M: Model>(
 /// packed the same way. The model must read packed rows ([`Model::reads_packed_rows`]), or the run is refused before
 /// its first step ([`crate::training::Capability::PackedRows`]). Refused for a plain token stream (it has no
 /// documents) and for a dataset with per-token loss weights; a packed run cannot be sharded yet.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn causal_lm_packed<M: Model>(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>) -> std::io::Result<impl Objective<M>> {
     if train.example_count().is_none() || val.example_count().is_none() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, data::packing::PackingError::NoExamples.to_string()));
@@ -852,7 +822,6 @@ pub fn causal_lm_packed<M: Model>(train: TokenDataset, val: TokenDataset, batch_
     Ok(CausalLm { packer: Some(RowPacker::new()), ..CausalLm::new(train, val, batch_cfg, itos) })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<M: Model> Objective<M> for CausalLm {
     fn regime(&self) -> &'static str {
         "causal_lm"
@@ -1053,7 +1022,6 @@ impl<M: Model> Objective<M> for CausalLm {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl CausalLm {
     fn new(train: TokenDataset, val: TokenDataset, batch_cfg: BatchConfig, itos: Option<Vec<char>>) -> CausalLm {
         let weighted = train.has_weights() || val.has_weights();
@@ -1275,7 +1243,6 @@ const BEST_IN_MEMORY_FLOATS: usize = 64 << 20;
 /// checkpoint, which is what this replaces. Reading stops as soon as the
 /// budget is passed, so an oversized model is not fully copied just to
 /// discover it does not fit.
-#[cfg(not(target_arch = "wasm32"))]
 fn hold_trainable<M: Model>(model: &M, budget: usize) -> Option<HashMap<String, Vec<f32>>> {
     let mut held = HashMap::new();
     let mut floats = 0usize;
@@ -1293,13 +1260,11 @@ fn hold_trainable<M: Model>(model: &M, budget: usize) -> Option<HashMap<String, 
 /// The file the best parameters of a run are spilled to when they are too large to hold in
 /// memory and the run has no checkpoint path: beside its training state, so it survives the
 /// process exactly as the state does.
-#[cfg(not(target_arch = "wasm32"))]
 fn spill_path(state: &Path) -> std::path::PathBuf {
     state.with_extension("best")
 }
 
 /// Write the trainable parameters to `path`, atomically (a crash leaves the previous best).
-#[cfg(not(target_arch = "wasm32"))]
 fn write_spill<M: Model>(model: &M, path: &Path) -> std::io::Result<()> {
     let tensors: Vec<(String, Vec<u64>, Vec<f32>)> = model
         .param_names()
@@ -1314,7 +1279,6 @@ fn write_spill<M: Model>(model: &M, path: &Path) -> std::io::Result<()> {
 }
 
 /// The parameters [`write_spill`] wrote.
-#[cfg(not(target_arch = "wasm32"))]
 fn read_spill(path: &Path) -> std::io::Result<HashMap<String, Vec<f32>>> {
     let path_str = path.to_str().ok_or_else(|| std::io::Error::other(format!("{}: not a UTF-8 path", path.display())))?;
     Ok(checkpoint::st::load_safetensors(path_str)?.tensors)
@@ -2202,39 +2166,8 @@ pub fn fit_controlled_sync<M: Model, O: Objective<M>>(model: M, obj: O, opts: &F
     fit_controlled_sharded(model, obj, opts, out, control, grad_sync, None)
 }
 
-/// [`fit_controlled_sync`] with each rank training on its own shard of the
-/// batch stream ([`Objective::shard`]), so the gradients being averaged come
-/// from different batches rather than the same one computed `world` times.
-///
-/// `shard` is `(rank, world)` and must describe the same rank and group as
-/// `grad_sync` when both are given: a rank training on one shard while
-/// contributing to another position's group would combine batches that do not
-/// belong together. Without an explicit `shard`, a `grad_sync` (given here or
-/// named by [`FitControl::grad_sync`]) shards the training stream by its own
-/// rank and world size.
-///
-/// Only rank 0 writes: the checkpoint (`out`) and the evaluation snapshots. The
-/// replicas are bit-identical, so one writer is enough, and several ranks
-/// writing one path at once would corrupt it.
-///
-/// For the same reason rank 0 alone scores a due held-out evaluation: the
-/// replicas hold identical weights, so a second rank's pass over the same
-/// held-out split adds nothing to the number and costs a full evaluation on
-/// every replica. The scalar is broadcast to the rest of the group, so every
-/// rank drives its selection and early stopping from the same value.
-#[cfg(target_arch = "wasm32")]
-fn publish_commit(_: CheckpointIdentity<'_>, _: &Path, _: u32, _: usize) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn verify_resume(_: CheckpointIdentity<'_>, _: &Path, _: usize) -> std::io::Result<()> {
-    Ok(())
-}
-
 /// Publish the checkpoint `out` as a committed generation for `identity`, so a
 /// restart can verify what it resumes from and another system can find it.
-#[cfg(not(target_arch = "wasm32"))]
 fn publish_commit(identity: CheckpointIdentity<'_>, out: &Path, step: u32, world: usize) -> std::io::Result<()> {
     let absolute = std::fs::canonicalize(out).map_err(|e| std::io::Error::other(format!("locating {} for its commit: {e}", out.display())))?;
     let dir = absolute.parent().ok_or_else(|| std::io::Error::other(format!("{} has no directory to commit into", out.display())))?;
@@ -2246,7 +2179,6 @@ fn publish_commit(identity: CheckpointIdentity<'_>, out: &Path, step: u32, world
 
 /// Refuse to resume unless the newest committed generation beside `out` agrees
 /// with this job, plan and world and every file still verifies.
-#[cfg(not(target_arch = "wasm32"))]
 fn verify_resume(identity: CheckpointIdentity<'_>, out: &Path, world: usize) -> std::io::Result<()> {
     let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let Some(commit) = crate::job::CheckpointCommit::latest(dir).map_err(|e| std::io::Error::other(format!("reading the commits in {}: {e}", dir.display())))? else {
@@ -2278,6 +2210,26 @@ fn identity_with_world(identity: &serde_json::Value, world: usize) -> std::io::R
     Ok(serde_json::Value::Object(object))
 }
 
+/// [`fit_controlled_sync`] with each rank training on its own shard of the
+/// batch stream ([`Objective::shard`]), so the gradients being averaged come
+/// from different batches rather than the same one computed `world` times.
+///
+/// `shard` is `(rank, world)` and must describe the same rank and group as
+/// `grad_sync` when both are given: a rank training on one shard while
+/// contributing to another position's group would combine batches that do not
+/// belong together. Without an explicit `shard`, a `grad_sync` (given here or
+/// named by [`FitControl::grad_sync`]) shards the training stream by its own
+/// rank and world size.
+///
+/// Only rank 0 writes: the checkpoint (`out`) and the evaluation snapshots. The
+/// replicas are bit-identical, so one writer is enough, and several ranks
+/// writing one path at once would corrupt it.
+///
+/// For the same reason rank 0 alone scores a due held-out evaluation: the
+/// replicas hold identical weights, so a second rank's pass over the same
+/// held-out split adds nothing to the number and costs a full evaluation on
+/// every replica. The scalar is broadcast to the rest of the group, so every
+/// rank drives its selection and early stopping from the same value.
 pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
     mut model: M,
     mut obj: O,
@@ -2888,10 +2840,6 @@ pub fn fit_controlled_sharded<M: Model, O: Objective<M>>(
 /// resume/eval/checkpoint semantics, no GPT-specific code. Delegates to
 /// [`build_or_warm_start`] + [`fit_with`] over the `CausalLm` objective; the
 /// loop body itself lives once, in `fit_with`.
-///
-/// Native-only: it reads token `.bin` datasets and writes checkpoints, neither
-/// of which exists on the wasm32 inference build.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn fit<M: Model>(dir: &Path, cfg: M::Config, opts: &FitOpts, out: Option<&Path>) -> std::io::Result<(f32, f32)> {
     refuse_images(dir)?;
     let loaded = load(dir, opts)?;
@@ -2904,7 +2852,6 @@ pub fn fit<M: Model>(dir: &Path, cfg: M::Config, opts: &FitOpts, out: Option<&Pa
 /// stop the run there (a served action's cancellation). The checkpoint at
 /// `out` is written either way, with the steps that ran. Returns the run's
 /// [`FitReport`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn fit_watched<M: Model>(dir: &Path, cfg: M::Config, opts: &FitOpts, out: Option<&Path>, on_step: &mut dyn FnMut(&StepReport) -> bool) -> std::io::Result<FitReport> {
     refuse_images(dir)?;
     let loaded = load(dir, opts)?;
@@ -2930,7 +2877,6 @@ pub fn fit_watched<M: Model>(dir: &Path, cfg: M::Config, opts: &FitOpts, out: Op
 /// Tensors absent from `init` fall back to the architecture's own fresh
 /// initialisation - which is what a LoRA overlay needs, since the base
 /// checkpoint has no `.lora_a`/`.lora_b` in it.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn fit_from<M: Model>(
     dir: &Path,
     cfg: M::Config,
@@ -2993,7 +2939,6 @@ pub fn fit_from<M: Model>(
 /// rank 0 writes `out`: the replicas are bit-identical, so one writer is
 /// enough, and several ranks writing one path at once would corrupt it. The
 /// other ranks still read `out` to resume.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn fit_distributed<M: Model>(
     dir: &Path,
     cfg: M::Config,

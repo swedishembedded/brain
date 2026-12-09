@@ -43,31 +43,19 @@ impl Moment {
         if rows == 0 {
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut xt = vec![0.0f32; w * rows];
-            backend_cpu::par::items_mut(&mut xt, rows, rows, |i, col| {
-                for (r, v) in col.iter_mut().enumerate() {
-                    *v = inputs[r * w + i];
-                }
-            });
-            let mut gram = vec![0.0f32; w * w];
-            backend_cpu::fast_ops::matmul_abt(&xt, &xt, &mut gram, w, rows, w);
-            backend_cpu::par::items_mut(&mut self.sum, w, w, |i, row| {
-                for (acc, &g) in row[..=i].iter_mut().zip(&gram[i * w..i * w + i + 1]) {
-                    *acc += f64::from(g);
-                }
-            });
-        }
-        #[cfg(target_arch = "wasm32")]
-        for r in 0..rows {
-            let x = &inputs[r * w..(r + 1) * w];
-            for i in 0..w {
-                for j in 0..=i {
-                    self.sum[i * w + j] += f64::from(x[i]) * f64::from(x[j]);
-                }
+        let mut xt = vec![0.0f32; w * rows];
+        backend_cpu::par::items_mut(&mut xt, rows, rows, |i, col| {
+            for (r, v) in col.iter_mut().enumerate() {
+                *v = inputs[r * w + i];
             }
-        }
+        });
+        let mut gram = vec![0.0f32; w * w];
+        backend_cpu::fast_ops::matmul_abt(&xt, &xt, &mut gram, w, rows, w);
+        backend_cpu::par::items_mut(&mut self.sum, w, w, |i, row| {
+            for (acc, &g) in row[..=i].iter_mut().zip(&gram[i * w..i * w + i + 1]) {
+                *acc += f64::from(g);
+            }
+        });
         self.rows += rows as u64;
     }
 

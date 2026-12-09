@@ -229,9 +229,6 @@ impl FinetuneOpts {
 /// weights are frozen; only the attention LoRA
 /// adapters (`*.lora_a`/`*.lora_b`) train. Writes the adapted checkpoint to `out`
 /// and returns `(initial_loss, final_loss)`.
-///
-/// Native-only (reads `.bin` datasets, writes a checkpoint).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn finetune_lora(base: &str, dir: &Path, out: &str, opts: &FinetuneOpts, on_step: &mut dyn FnMut(&model::StepReport) -> bool) -> std::io::Result<(f32, f32)> {
     use qwen3::{LoraCfg, QwenConfig};
 
@@ -261,9 +258,6 @@ pub fn finetune_lora(base: &str, dir: &Path, out: &str, opts: &FinetuneOpts, on_
 /// triples the optimizer state over the frozen-base LoRA path, and this is
 /// the one knob that keeps that affordable. Writes the fine-tuned checkpoint
 /// to `out` and returns `(initial_loss, final_loss)`.
-///
-/// Native-only (reads `.bin` datasets, writes a checkpoint).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn finetune_full(base: &str, dir: &Path, out: &str, opts: &FinetuneOpts, on_step: &mut dyn FnMut(&model::StepReport) -> bool) -> std::io::Result<(f32, f32)> {
     use qwen3::QwenConfig;
 
@@ -304,7 +298,6 @@ pub fn finetune_full(base: &str, dir: &Path, out: &str, opts: &FinetuneOpts, on_
 /// the previous `(initial_val_eval, min(final_val_eval, last_train))` this
 /// loop used to compute by hand. Callers reading the returned pair (the CLI's
 /// printed summary) were updated for this at the same time.
-#[cfg(not(target_arch = "wasm32"))]
 fn run_finetune(
     cfg: qwen3::QwenConfig,
     init: std::collections::HashMap<String, Vec<f32>>,

@@ -672,15 +672,15 @@ pub enum Weight {
     /// exactly like the `F32` tier does). Decoded inline to f32 on load by
     /// the `#w=bf16` kernel variant (`kernels::template::dtype_variant`) -
     /// no device feature required, so this tier is available identically on
-    /// the CPU JIT, any GPU backend, and in the browser.
+    /// the CPU JIT and any GPU backend.
     BF16 { w: DeviceBuffer, n: u32, k: u32 },
     /// f16 (real binary16, not bf16's truncated-f32 shortcut) storage tier
     /// (B5): same packed-two-per-`u32`, flat-`[n*k]` layout as `BF16`
     /// (`model::half::pack_f16`), decoded inline by the `#w=f16` kernel
     /// variant via `dtype_variant`'s magic-multiply expression - real 5-bit
     /// exponent re-biasing, still pure integer/bitcast WGSL, so this tier is
-    /// available identically on the CPU JIT, any GPU backend, and in the
-    /// browser, exactly like `BF16`.
+    /// available identically on the CPU JIT and any GPU backend, exactly like
+    /// `BF16`.
     F16 { w: DeviceBuffer, n: u32, k: u32 },
     /// DP4A int8: `w` packed `[n, k/4]` u32 (`model::int8::quantize_weight`'s
     /// layout), `s` the GROUP-WISE scale `[n, k/32]`

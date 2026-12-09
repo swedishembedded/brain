@@ -47,7 +47,7 @@ serde_json.workspace = true
 
 # OpenVINO is a DEFAULT dependency on x86_64 linux/windows (the only platforms
 # the NPU path targets), so `--device npu` works with no special rebuild. It is
-# platform-gated here only because the crate cannot build for wasm/etc. Thanks to
+# platform-gated here because the crate builds only for those targets. Thanks to
 # `runtime-linking` it does NOT link at build time — the OpenVINO shared library
 # is loaded at run time — so `cargo build`/`make test` stay green on machines
 # without OpenVINO installed; a missing runtime surfaces only when a session is

@@ -12,7 +12,7 @@ description = "Native CUDA Driver API backend for brain (runtime-loaded libcuda.
 name = "backend_cuda"
 path = "src/lib.rs"
 
-# Native only, and deliberately dependency-light: the CUDA Driver API is
+# Deliberately dependency-light: the CUDA Driver API is
 # reached by `dlopen`ing `libcuda.so.1` at run time, so this crate builds and
 # its tests run on a box with no NVIDIA driver and no CUDA toolkit installed.
 [dependencies]

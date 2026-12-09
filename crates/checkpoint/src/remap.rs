@@ -619,11 +619,7 @@ mod tests {
     /// as its `numel` (not the source's), a non-block-aligned `Slice`
     /// declines rather than widening, and `Concat` always declines - the
     /// same shape `raw_words` already has, extended to the quantized case.
-    ///
-    /// Native-only: needs `MmapGguf`/`gguf_write`, which do not build on
-    /// wasm (`remap.rs` itself is portable and has no such gate).
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn raw_blocks_forwards_whole_slices_block_aligned_and_declines_concat() {
         use crate::gguf::{GgmlType, MmapGguf};
         use crate::gguf_write::{write, TensorOut};
@@ -680,7 +676,6 @@ mod tests {
     /// reads and the quantized blocks all see the same reordered tensor, and
     /// the quantized one is moved block-row by block-row, never dequantized.
     #[test]
-    #[cfg(not(target_arch = "wasm32"))]
     fn rows_reorders_whole_rows_on_every_read_path() {
         use crate::gguf::{GgmlType, MmapGguf};
         use crate::gguf_write::{write, TensorOut};

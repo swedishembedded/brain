@@ -782,67 +782,38 @@ impl GdnBwdScratchBufs {
 }
 
 /// [`gpu_core::provider::cuda::gdn_chunk_loop_step`] where a native backend
-/// exists at all; `None` (the portable chunk loop) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// exists at all; `None` (the portable chunk loop) elsewhere.
 #[allow(clippy::too_many_arguments)]
 fn native_chunk_loop(g: &Gpu, bufs: &[&DeviceBuffer; 10], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_loop_step(g, bufs, bh, c, dk, dv, n_chunks, scale)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop(_g: &Gpu, _bufs: &[&DeviceBuffer; 10], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32, _scale: f32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::gdn_chunk_loop_train_step`] where a native
-/// backend exists at all; `None` (the portable chunk loop) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// backend exists at all; `None` (the portable chunk loop) elsewhere.
 #[allow(clippy::too_many_arguments)]
 fn native_chunk_loop_train(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_loop_train_step(g, bufs, bh, c, dk, dv, n_chunks, scale)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_train(_g: &Gpu, _bufs: &[&DeviceBuffer; 12], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32, _scale: f32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::gdn_bwd_sweep_step`] where a native backend
-/// exists at all; `None` (the host walk of the reverse sweep) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// exists at all; `None` (the host walk of the reverse sweep) elsewhere.
 fn native_bwd_sweep(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_bwd_sweep_step(g, bufs, bh, c, dk, dv, n_chunks)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn native_bwd_sweep(_g: &Gpu, _bufs: &[&DeviceBuffer; 12], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32) -> Option<Step> {
-    None
-}
-
-/// [`gpu_core::provider::cuda::gdn_bwd_sweep_tc_step`] where a native backend exists at all; `None` on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// [`gpu_core::provider::cuda::gdn_bwd_sweep_tc_step`] where a native backend exists at all; `None` elsewhere.
 #[allow(clippy::too_many_arguments)]
 fn native_bwd_sweep_tc(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_bwd_sweep_tc_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_bwd_sweep_tc(_g: &Gpu, _bufs: &[&DeviceBuffer; 12], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32, _scale: f32, _heads_tok: u32) -> Option<Step> {
-    None
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_bwd_post_tc_step`] where a native backend exists at all; `None` on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// [`gpu_core::provider::cuda::gdn_chunk_bwd_post_tc_step`] where a native backend exists at all; `None` elsewhere.
 #[allow(clippy::too_many_arguments)]
 fn native_bwd_post_tc(g: &Gpu, bufs: &[&DeviceBuffer; 21], bhc: u32, c: u32, dk: u32, dv: u32, bh: u32, scale: f32, heads_tok: u32, n_chunks: u32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_bwd_post_tc_step(g, bufs, bhc, c, dk, dv, bh, scale, heads_tok, n_chunks)
 }
 
-/// [`gpu_core::provider::cuda::gdn_qk_bwd_tok_step`] where a native backend exists at all; `None` on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// [`gpu_core::provider::cuda::gdn_qk_bwd_tok_step`] where a native backend exists at all; `None` elsewhere.
 fn native_qk_bwd_tok(g: &Gpu, bufs: &[&DeviceBuffer; 6], shape: &GdnShape, group: u32, l2_eps: f32) -> Option<Step> {
     let layout = gpu_core::provider::cuda::GdnQkBwdLayout {
         tokens: shape.b * shape.t,
@@ -857,67 +828,30 @@ fn native_qk_bwd_tok(g: &Gpu, bufs: &[&DeviceBuffer; 6], shape: &GdnShape, group
     gpu_core::provider::cuda::gdn_qk_bwd_tok_step(g, bufs, layout)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn native_qk_bwd_tok(_g: &Gpu, _bufs: &[&DeviceBuffer; 6], _shape: &GdnShape, _group: u32, _l2_eps: f32) -> Option<Step> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_bwd_post_tc(_g: &Gpu, _bufs: &[&DeviceBuffer; 21], _bhc: u32, _c: u32, _dk: u32, _dv: u32, _bh: u32, _scale: f32, _heads_tok: u32, _n_chunks: u32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::gdn_chunk_prep_step`] where a native backend
-/// exists at all; `None` (the portable whole-tensor prefix) on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// exists at all; `None` (the portable whole-tensor prefix) elsewhere.
 fn native_chunk_prep(g: &Gpu, bufs: &[&DeviceBuffer; 10], bhc: u32, c: u32, dk: u32, dv: u32, scale: f32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_prep_step(g, bufs, bhc, c, dk, dv, scale)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn native_chunk_prep(_g: &Gpu, _bufs: &[&DeviceBuffer; 10], _bhc: u32, _c: u32, _dk: u32, _dv: u32, _scale: f32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::gdn_chunk_prep_train_step`] where a native
-/// backend exists at all; `None` on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// backend exists at all; `None` elsewhere.
 fn native_chunk_prep_train(g: &Gpu, bufs: &[&DeviceBuffer; 17], bhc: u32, c: u32, dk: u32, dv: u32, scale: f32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_prep_train_step(g, bufs, bhc, c, dk, dv, scale)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn native_chunk_prep_train(_g: &Gpu, _bufs: &[&DeviceBuffer; 17], _bhc: u32, _c: u32, _dk: u32, _dv: u32, _scale: f32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::gdn_chunk_loop_tc_step`] where a native backend
-/// exists at all; `None` on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// exists at all; `None` elsewhere.
 #[allow(clippy::too_many_arguments)]
 fn native_chunk_loop_tc(g: &Gpu, bufs: &[&DeviceBuffer; 10], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_loop_tc_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_tc(_g: &Gpu, _bufs: &[&DeviceBuffer; 10], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32, _scale: f32, _heads_tok: u32) -> Option<Step> {
-    None
-}
-
 /// [`gpu_core::provider::cuda::gdn_chunk_loop_train_tc_step`] where a native
-/// backend exists at all; `None` on wasm.
-#[cfg(not(target_arch = "wasm32"))]
+/// backend exists at all; `None` elsewhere.
 #[allow(clippy::too_many_arguments)]
 fn native_chunk_loop_train_tc(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_loop_train_tc_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
-}
-
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_train_tc(_g: &Gpu, _bufs: &[&DeviceBuffer; 12], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32, _scale: f32, _heads_tok: u32) -> Option<Step> {
-    None
 }
 
 /// Whether the caller opted in to the tensor-core kernels (the fused prefix and the
@@ -1672,13 +1606,8 @@ pub fn gdn_chunk_fwd_tokens(
     Some((vec![prep, recurrence], false))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type TokLayout = gpu_core::provider::cuda::GdnTokenLayout;
 
-#[cfg(target_arch = "wasm32")]
-type TokLayout = ();
-
-#[cfg(not(target_arch = "wasm32"))]
 fn tok_layout(shape: &GdnShape, tok: &GdnTokenInputs) -> TokLayout {
     gpu_core::provider::cuda::GdnTokenLayout {
         bhc: shape.bhc(),
@@ -1692,60 +1621,26 @@ fn tok_layout(shape: &GdnShape, tok: &GdnTokenInputs) -> TokLayout {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn tok_layout(_shape: &GdnShape, _tok: &GdnTokenInputs) -> TokLayout {}
-
 /// Whether the measured selection of this device chose the bf16 prefill form ([`gpu_core::provider::cuda::gdn_bf16_prefill_selected`]).
-#[cfg(not(target_arch = "wasm32"))]
 fn bf16_prefill_selected(g: &Gpu) -> bool {
     gpu_core::provider::cuda::gdn_bf16_prefill_selected(g)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn bf16_prefill_selected(_g: &Gpu) -> bool {
-    false
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn native_chunk_prep_tok_bf16(g: &Gpu, bufs: &[&DeviceBuffer; 12], layout: TokLayout) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_prep_tok_bf16_step(g, bufs, layout)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 fn native_chunk_loop_bf16(g: &Gpu, bufs: &[&DeviceBuffer; 10], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_loop_bf16_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn native_chunk_prep_tok_bf16(_g: &Gpu, _bufs: &[&DeviceBuffer; 12], _layout: TokLayout) -> Option<Step> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_bf16(_g: &Gpu, _bufs: &[&DeviceBuffer; 10], _bh: u32, _c: u32, _dk: u32, _dv: u32, _n_chunks: u32, _scale: f32, _heads_tok: u32) -> Option<Step> {
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn native_chunk_prep_tok_train(g: &Gpu, bufs: &[&DeviceBuffer; 21], layout: TokLayout) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_prep_tok_train_step(g, bufs, layout)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn native_chunk_prep_tok(g: &Gpu, bufs: &[&DeviceBuffer; 12], layout: TokLayout) -> Option<Step> {
     gpu_core::provider::cuda::gdn_chunk_prep_tok_step(g, bufs, layout)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_chunk_prep_tok(_g: &Gpu, _bufs: &[&DeviceBuffer; 12], _layout: TokLayout) -> Option<Step> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_chunk_prep_tok_train(_g: &Gpu, _bufs: &[&DeviceBuffer; 21], _layout: TokLayout) -> Option<Step> {
-    None
 }
 
 /// Every scratch buffer [`gdn_chunk_bwd`] needs, beyond the forward-saved

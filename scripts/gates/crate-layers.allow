@@ -26,7 +26,7 @@ brain-flux2	{lora, model, pipeline, weights}	pipeline assembles model, weights a
 brain-flux2	{build, caps, request}	caps binds variants through build and plans requests through request, which both read caps' licence and tuning tables
 brain-gguf	{gdn_order, import}	gdn_order emits import's ElemOp reorderings while import applies gdn_order's head order to Gated DeltaNet leaves
 brain-gpt2	{init, model}	model's trainable delegates init_weights to init, which reads model's GptConfig
-brain-gpu-core	{defaults, device_rates, devices, gdn_prefill_tune, link, native_facade, native_tune, native_upgrade, provider, roof, tune}	the native tuning stack: device enumeration, defaults, rooflines, tuned kernel choice and the provider consult each other, and native_facade re-exports their results through the crate root that they in turn import
+brain-gpu-core	{defaults, device_rates, devices, gdn_prefill_tune, launch_stats, link, native_facade, native_tune, native_upgrade, provider, roof, tune}	the native tuning stack: device enumeration, defaults, rooflines, launch timing, tuned kernel choice and the provider consult each other, and native_facade re-exports their results through the crate root that they in turn import
 brain-horizon	{calibration, saved, support}	saved persists calibration and support assessments, both of which read back through saved::Saved
 brain-horizon	{caps, lifecycle}	caps registers lifecycle's calibrate/eval/train specs while lifecycle defaults to caps' DEFAULT_TIMES
 brain-januspro	{t2i, train}	train renders prompts through t2i while t2i reads the GENERATION_FILE that train writes

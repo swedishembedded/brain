@@ -179,14 +179,7 @@ pub const WHOLE_GRAPH_MAX_BYTES: u64 = 18 << 30;
 /// direction to be wrong in, against a driver-level out-of-memory in the last
 /// stage of a generation that has already paid for every denoise step.
 pub fn whole_graph_budget() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        gpu_core::capacity::available_here().unwrap_or(WHOLE_GRAPH_MAX_BYTES)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        WHOLE_GRAPH_MAX_BYTES
-    }
+    gpu_core::capacity::available_here().unwrap_or(WHOLE_GRAPH_MAX_BYTES)
 }
 
 /// Whether a decode producing `px` output pixels should take the tiled path:

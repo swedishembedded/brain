@@ -1313,48 +1313,22 @@ fn conv_tokens_offered(g: &Gpu, ids: &GdnIds, shape: &GdnMixerShape) -> bool {
     crate::gdn::tensor_core_enabled(g, ids) && shape.conv_kernel == 4
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 type ConvLayout = gpu_core::provider::cuda::GdnConvLayout;
 
-#[cfg(target_arch = "wasm32")]
-type ConvLayout = ();
-
-#[cfg(not(target_arch = "wasm32"))]
 fn conv_layout(shape: &GdnMixerShape, n: u32) -> ConvLayout {
     gpu_core::provider::cuda::GdnConvLayout { rows: n, conv_dim: shape.conv_dim(), seq_len: shape.gdn.t, key_dim: shape.key_dim(), value_dim: shape.value_dim(), kernel: shape.conv_kernel }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn conv_layout(_shape: &GdnMixerShape, _n: u32) -> ConvLayout {}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn native_conv_fwd(g: &Gpu, bufs: &[&DeviceBuffer; 7], l: ConvLayout, has_hist: bool, save_pre: bool) -> Option<gpu_core::Step> {
     gpu_core::provider::cuda::gdn_conv_silu_tok_step(g, bufs, l, has_hist, save_pre)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn native_conv_hist(g: &Gpu, bufs: &[&DeviceBuffer; 2], l: ConvLayout) -> Option<gpu_core::Step> {
     gpu_core::provider::cuda::gdn_conv_hist_tok_step(g, bufs, l)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn native_conv_bwd(g: &Gpu, bufs: &[&DeviceBuffer; 7], l: ConvLayout, ctx: u32) -> Option<gpu_core::Step> {
     gpu_core::provider::cuda::gdn_conv_silu_bwd_tok_step(g, bufs, l, ctx)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_conv_fwd(_g: &Gpu, _bufs: &[&DeviceBuffer; 7], _l: ConvLayout, _has_hist: bool, _save_pre: bool) -> Option<gpu_core::Step> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_conv_hist(_g: &Gpu, _bufs: &[&DeviceBuffer; 2], _l: ConvLayout) -> Option<gpu_core::Step> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-fn native_conv_bwd(_g: &Gpu, _bufs: &[&DeviceBuffer; 7], _l: ConvLayout, _ctx: u32) -> Option<gpu_core::Step> {
-    None
 }
 
 /// What [`conv_fused_fwd`] produced.

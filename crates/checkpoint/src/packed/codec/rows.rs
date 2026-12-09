@@ -175,7 +175,6 @@ fn bf16_bits(v: f32) -> u16 {
 }
 
 /// Elements encoded per parallel work item.
-#[cfg(not(target_arch = "wasm32"))]
 const ENCODE_CHUNK: usize = 1 << 16;
 
 /// Whole blocks one parallel task of a blocked encoder scales and codes.
@@ -187,16 +186,11 @@ fn fill_encoded<const W: usize>(vals: &[f32], out: &mut Vec<u8>, encode: impl Fn
     // Every byte is written below.
     crate::sized_for_fill(out, vals.len() * W);
     let codes = out.as_chunks_mut::<W>().0;
-    #[cfg(not(target_arch = "wasm32"))]
     backend_cpu::par::chunks_mut(codes, ENCODE_CHUNK, |c, dst| {
         for (d, &v) in dst.iter_mut().zip(&vals[c * ENCODE_CHUNK..]) {
             *d = encode(v);
         }
     });
-    #[cfg(target_arch = "wasm32")]
-    for (d, &v) in codes.iter_mut().zip(vals) {
-        *d = encode(v);
-    }
 }
 
 /// Encode tile `elems` (`values`, row-major) of `desc` into `out`.
@@ -236,29 +230,20 @@ pub(super) fn encode(desc: &TensorDescriptor, elems: &Range<u64>, values: &[f32]
             crate::sized_for_fill(&mut out.payload, values.len());
             // Blocks are independent: each task scales and codes its own run of whole blocks, so the bytes are the
             // serial loop's whatever the thread count.
-            #[cfg(not(target_arch = "wasm32"))]
             backend_cpu::par::chunks2_mut(&mut out.payload, ENCODE_BLOCKS * n, &mut scales, ENCODE_BLOCKS, |i, codes, scales| {
                 let vals = &values[i * ENCODE_BLOCKS * n..][..codes.len()];
                 int8_block_scales(vals, n, scales);
                 int8_codes(vals, n, scales, codes);
             });
-            #[cfg(target_arch = "wasm32")]
-            {
-                int8_block_scales(values, n, &mut scales);
-                int8_codes(values, n, &scales, &mut out.payload);
-            }
             out.scales.push(Vec::new());
             f32s_to_le(&scales, &mut out.scales[0]);
         }
         EncodeKind::Nf4Block(n) => {
             let mut scales = vec![0f32; values.len() / n];
             let mut words = vec![0u32; values.len() / 8];
-            #[cfg(not(target_arch = "wasm32"))]
             backend_cpu::par::chunks2_mut(&mut words, ENCODE_BLOCKS * n / 8, &mut scales, ENCODE_BLOCKS, |i, words, scales| {
                 codebook4_quantize_row(&values[i * ENCODE_BLOCKS * n..][..scales.len() * n], n, &NF4_CODEBOOK, words, scales)
             });
-            #[cfg(target_arch = "wasm32")]
-            codebook4_quantize_row(values, n, &NF4_CODEBOOK, &mut words, &mut scales);
             words_to_le(&words, &mut out.payload);
             out.scales.push(Vec::new());
             f32s_to_le(&scales, &mut out.scales[0]);
@@ -296,10 +281,7 @@ pub(super) fn transcode_to_int8(name: &str, elems: &Range<u64>, payload: &[u8], 
         int8_block_scales(&values, n, scales);
         int8_codes(&values, n, scales, codes);
     };
-    #[cfg(not(target_arch = "wasm32"))]
     backend_cpu::par::chunks2_mut(&mut out.payload, run, &mut scales, ENCODE_BLOCKS, code_run);
-    #[cfg(target_arch = "wasm32")]
-    code_run(0, &mut out.payload, &mut scales);
     out.scales.clear();
     out.scales.push(Vec::new());
     f32s_to_le(&scales, &mut out.scales[0]);

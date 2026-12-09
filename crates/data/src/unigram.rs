@@ -221,8 +221,7 @@ impl Precompiled {
             return Err(format!("precompiled_charsmap: trie length {trie_bytes} is not a multiple of 4"));
         }
         // `4 + trie_bytes` is computed once, checked: the header is attacker-
-        // controlled and `u32::MAX + 4` overflows a 32-bit `usize` (this crate
-        // builds for wasm32).
+        // controlled and `u32::MAX + 4` overflows a 32-bit `usize`.
         let blob_at = 4usize
             .checked_add(trie_bytes)
             .ok_or_else(|| format!("precompiled_charsmap: trie length {trie_bytes} overflows"))?;

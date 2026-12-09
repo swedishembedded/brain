@@ -295,7 +295,6 @@ impl PoolProbe for FixedProbe {
 /// cliff, not a valid placement. `MemAvailable` (present on any kernel since
 /// 3.14) already accounts for reclaimable cache, which `MemTotal - used`
 /// does not.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct HostProbe {
     host_pool: PoolId,
     other_totals: HashMap<PoolId, u64>,
@@ -304,7 +303,6 @@ pub struct HostProbe {
     cgroup_root: String,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl HostProbe {
     pub fn new(host_pool: PoolId) -> HostProbe {
         HostProbe {
@@ -405,7 +403,6 @@ impl HostProbe {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl PoolProbe for HostProbe {
     fn total(&self, pool: PoolId) -> u64 {
         if pool == self.host_pool {
@@ -830,7 +827,6 @@ mod tests {
         assert_eq!(a.headroom(Device::Cpu), 100 * GB, "every grant released must leave the ledger exactly as it started");
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn cgroup_limit_beats_meminfo() {
         let dir = std::env::temp_dir().join(format!("memauth-cgroup-test-{}", std::process::id()));
@@ -860,7 +856,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_cgroup_v1_job_limit_beats_meminfo() {
         let dir = std::env::temp_dir().join(format!("memauth-cgroup-v1-test-{}", std::process::id()));
@@ -890,7 +885,6 @@ MemAvailable:   508559360 kB
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn no_cgroup_falls_back_to_meminfo_alone() {
         let dir = std::env::temp_dir().join(format!("memauth-nocgroup-test-{}", std::process::id()));

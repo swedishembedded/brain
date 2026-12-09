@@ -292,7 +292,6 @@ pub trait TensorManifest: crate::TensorSource {
     fn tensor_shape(&self, name: &str) -> Option<Vec<usize>>;
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl TensorManifest for crate::weightio::WeightReader {
     fn tensor_names(&self) -> Vec<String> {
         self.names().map(|n| n.to_string()).collect()
@@ -302,7 +301,6 @@ impl TensorManifest for crate::weightio::WeightReader {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl TensorManifest for crate::gguf::MmapGguf {
     fn tensor_names(&self) -> Vec<String> {
         self.names().to_vec()
@@ -420,7 +418,6 @@ pub fn plan(src: &dyn TensorManifest, tier: Tier, policy: &Policy) -> Result<Vec
 /// Errors name the tensor. A source that cannot produce a tensor it
 /// enumerated, or produces the wrong number of elements for the shape it
 /// declared, is a hard error - never a zero fill.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn convert(
     src: &dyn TensorManifest,
     tier: Tier,

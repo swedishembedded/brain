@@ -64,8 +64,6 @@
 //! carries [`WAIT_TIMEOUT_MARK`], so a scheduler can quarantine the device
 //! the abandoned thread is stuck on.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 

@@ -398,12 +398,9 @@ brain-wgsl-cpu = { path = "crates/wgsl-cpu" }
 brain-wgsl-cuda = { path = "crates/wgsl-cuda" }
 
 # Third-party. fp32-only, core-compute-only GPU stack - see crates/kernels.
-# wgpu/pollster: ONE workspace pin for the native GPU stack - the version was
+# wgpu/pollster: ONE workspace pin for the GPU stack - the version was
 # previously copied into 6+ crate manifests, where one crate bumping alone
-# would split the workspace across two wgpu majors. The wasm-target wgpu
-# entries ([target.'cfg(target_arch = "wasm32")'.dependencies]) stay explicit
-# in their crates: they need `default-features = false`, which a member cannot
-# apply on top of a defaulted workspace entry.
+# would split the workspace across two wgpu majors.
 # The published 29 and 30 carry a Vulkan staging-memory defect that costs this
 # project real VRAM on every upload; the fix and how to consume it are in the
 # `[patch]` note at the very bottom of this file.
@@ -471,7 +468,7 @@ unicode-normalization = "0.1"
 # declares (`\s+(?!\S)`): `regex` alone cannot compile them.
 fancy-regex = "0.20"
 # Safetensors read/write (HF's official pure-Rust container) + half for
-# f16/bf16<->f32. Both are wasm-compatible.
+# f16/bf16<->f32.
 safetensors = "0.8"
 half = "2"
 clap = { version = "4", default-features = false, features = ["std", "help", "error-context", "string"] }

@@ -12,7 +12,7 @@ description = "Native Vulkan (ash + naga WGSL->SPIR-V) eager Backend implementat
 name = "backend_vulkan"
 path = "src/lib.rs"
 
-# Native only: ash + naga WGSL->SPIR-V compute.
+# ash + naga WGSL->SPIR-V compute.
 [dependencies]
 brain-backend-api.workspace = true
 brain-vulkan.workspace = true

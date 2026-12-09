@@ -28,12 +28,6 @@
 //! caller holds across a whole load rather than in a free function each
 //! caller has to remember to imitate.
 //!
-//! In the browser (wasm32) only the first applies: the weights arrive from
-//! memory rather than disk, and the WebGPU queue owns its own write staging
-//! and offers no blocking wait, so the staging reclaim of point 2 compiles
-//! away there ([`Uploader::account`] only counts, [`Uploader::maybe_drain`]
-//! does nothing and [`Uploader::drain`] is native only).
-//!
 //! Note the separate, *backend-level* cost this cannot touch: on the default
 //! wgpu backend a non-ReBAR Pascal card holds double each uploaded buffer
 //! resident (`crates/gpu-core/tests/it/vram_overhead.rs`). Chunking the write
@@ -48,7 +42,6 @@ use crate::UPLOAD_CHUNK_WORDS;
 /// Bytes uploaded between forced drains. A one-element readback costs a
 /// round trip; amortized over a GiB it is negligible, and it is what actually
 /// reclaims wgpu's write staging (see this module's doc).
-#[cfg(not(target_arch = "wasm32"))]
 const DRAIN_EVERY_BYTES: u64 = 1 << 30;
 
 /// A bounded weight uploader bound to one device. Hold ONE across a whole
@@ -90,7 +83,6 @@ impl<'g> Uploader<'g> {
     /// accumulates every iteration's group on the device until it OOMs - the
     /// exact failure this exists to prevent - even though its live set is one
     /// group. Costs one round trip.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn drain(&mut self, buf: &DeviceBuffer) {
         let _ = self.gpu.read(buf, 1);
         self.since_drain = 0;
@@ -197,7 +189,6 @@ impl<'g> Uploader<'g> {
     /// still wants this uploader's cross-tensor staging discipline - pair it
     /// with [`Self::maybe_drain`].
     pub fn account(&mut self, bytes: u64) {
-        #[cfg(not(target_arch = "wasm32"))]
         self.gpu.poll_wait();
         self.since_drain += bytes;
     }
@@ -216,13 +207,10 @@ impl<'g> Uploader<'g> {
     /// they just filled (the store loops do); it is separate from
     /// `finish_tensor` only because that method does not own the buffer.
     pub fn maybe_drain(&mut self, buf: &DeviceBuffer) {
-        #[cfg(not(target_arch = "wasm32"))]
         if self.since_drain > DRAIN_EVERY_BYTES {
             let _ = self.gpu.read(buf, 1);
             self.since_drain = 0;
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = buf;
     }
 }
 

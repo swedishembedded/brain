@@ -4,10 +4,9 @@
 //! Generic target selection over a model's [`super::LinearSite`]s, plus a
 //! dependency-free glob matcher. No `regex`: the crate is layer 3
 //! (`brain-model`), reachable from every model crate AND `brain-rl`'s
-//! leaf-crate closure (`scripts/gates/check-crate-layers.sh`) AND the wasm
-//! build, and `regex` sits in `Cargo.lock` only transitively today - adding
-//! it as a direct dependency here would put a full regex engine in all
-//! three. The glob below covers every pattern a PEFT config actually needs
+//! leaf-crate closure (`scripts/gates/check-crate-layers.sh`), and `regex`
+//! sits in `Cargo.lock` only transitively today - adding it as a direct
+//! dependency here would put a full regex engine in both. The glob below covers every pattern a PEFT config actually needs
 //! (`blocks.*.attn.q`, `**.ffn.*`, `blocks.{0,1,2}.*`).
 
 use super::sites::ExpertSite;

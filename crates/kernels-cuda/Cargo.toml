@@ -16,7 +16,7 @@ path = "src/lib.rs"
 
 # Source text only: the `.cu` bodies are `include_str!`ed and compiled at run
 # time by the backend (NVRTC or a prebuilt cubin), so this crate has no CUDA
-# build dependency and stays buildable on any target, including wasm.
+# build dependency and stays buildable on any target.
 # `brain-backend-api` supplies `select::Op` and `ImplSource` - the vocabulary
 # the WGSL catalogue and a tier policy are already stated in - and is itself
 # dependency-free, so this remains a leaf.

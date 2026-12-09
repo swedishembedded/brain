@@ -17,10 +17,6 @@
 //! safetensors writer that plans offsets up front (sizes only) and appends each
 //! tensor's bytes as the caller yields them, so a converter never builds the
 //! whole output in RAM (unlike `safetensors::serialize` / [`crate::st`]).
-//!
-//! Native-only: mmap and fs do not exist on wasm, which keeps the eager
-//! byte-slice paths in [`crate::st`] / [`crate::gguf`].
-#![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::HashMap;
 use std::fs::File;

@@ -98,7 +98,7 @@ pub fn interned(
 /// byte-identical, returned unchanged) and a packed-2-per-`u32` bf16/f16
 /// storage variant that decodes inline to f32 for compute - no device
 /// feature required (pure integer/bitcast WGSL, so it runs on the CPU JIT, a
-/// Pascal-class GPU with no fast bf16/f16 path, and in the browser), and no
+/// Pascal-class GPU with no fast bf16/f16 path), and no
 /// second physical kernel file to keep in sync.
 ///
 /// Rewrites, on the source TEXT (comment-stripped scan, same "scan the code,

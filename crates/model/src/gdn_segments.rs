@@ -38,9 +38,7 @@ pub struct SegmentSpan {
 
 /// A round's segment table, on the device, shared by all its layers.
 pub struct GdnSegmentRound {
-    #[cfg(not(target_arch = "wasm32"))]
     table: gpu_core::provider::cuda::GdnSegmentTable,
-    #[cfg(not(target_arch = "wasm32"))]
     buf: DeviceBuffer,
 }
 
@@ -52,7 +50,6 @@ pub struct GdnSegmentPools<'a> {
     pub bf16: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GdnSegmentRound {
     /// The table for `spans`, or `None` when this device does not select the bf16 prefill form (the only form the segment
     /// kernels implement) or has no tensor-core kernels.
@@ -66,13 +63,6 @@ impl GdnSegmentRound {
         let buf = g.storage_uninit(table.words().len() as u64);
         g.write(&buf, table.words());
         Some(Self { table, buf })
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl GdnSegmentRound {
-    pub fn new(_g: &Gpu, _spans: &[SegmentSpan]) -> Option<Self> {
-        None
     }
 }
 
@@ -93,7 +83,6 @@ pub struct SegmentsOut {
 /// output), the convolution's query, key and value and the recurrence output are bf16, and since the E4M3 rows are what the
 /// output projection reads (`e4m3` is required) the fp32 `gated` rows of the segments are not stored - only the leading decode
 /// rows' are, by the caller. Every kernel still accumulates in f32.
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub fn gdn_mixer_segments_fwd(
     g: &Gpu,
@@ -160,25 +149,4 @@ pub fn gdn_mixer_segments_fwd(
 
     g.submit(&[], &[conv, prep, recurrence, norm]);
     Some(SegmentsOut { gated, e4m3: e4m3.then_some((q, s)) })
-}
-
-#[cfg(target_arch = "wasm32")]
-#[allow(clippy::too_many_arguments)]
-pub fn gdn_mixer_segments_fwd(
-    _g: &Gpu,
-    _ids: &GdnMixerIds,
-    _shape: &GdnMixerShape,
-    _w: &GdnMixerWeights,
-    _round: &GdnSegmentRound,
-    _pools: &GdnSegmentPools,
-    _mixed_qkv: &DeviceBuffer,
-    _bproj: &DeviceBuffer,
-    _aproj: &DeviceBuffer,
-    _z: &DeviceBuffer,
-    _n: u32,
-    _lead: u32,
-    _e4m3: bool,
-    _bf16: bool,
-) -> Option<SegmentsOut> {
-    None
 }

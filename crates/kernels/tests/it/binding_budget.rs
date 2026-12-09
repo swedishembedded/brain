@@ -6,7 +6,7 @@
 //! This is the WebGPU guarantee (`maxStorageBuffersPerShaderStage` is 8 in the
 //! spec's own minimum limits), and it is the rule `crates/kernels/src/lib.rs`
 //! and `AGENTS.md` both state: "single bind group, <=8 storage buffers/kernel".
-//! It is what keeps the engine portable to old GPUs and to a browser tab, and
+//! It is what keeps the engine portable to old and small GPUs, and
 //! the splat backward kernels sit exactly on it.
 //!
 //! Nothing enforced it until this file. The rule was documented in two places

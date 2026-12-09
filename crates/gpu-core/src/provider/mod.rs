@@ -46,16 +46,12 @@ use backend_api::ImplSource;
 
 use crate::{DeviceBuffer, Gpu, Step};
 
-// M8.9: the first non-WGSL provider (cooperative-matrix). Native-only - it
-// registers a real SPIR-V pipeline through `backend_vulkan::coopmat`, which
-// (like every other Vulkan/ash path in this workspace) cannot target wasm.
-#[cfg(not(target_arch = "wasm32"))]
+// M8.9: the first non-WGSL provider (cooperative-matrix). It registers a real
+// SPIR-V pipeline through `backend_vulkan::coopmat`.
 pub mod coopmat;
 /// Native CUDA kernels (`brain-kernels-cuda`'s registry), resolved
-/// against the compute capability the driver reported. Native-only: it
-/// registers CUDA C++ source through `Backend::register_native`, which no
-/// wasm target has a driver for.
-#[cfg(not(target_arch = "wasm32"))]
+/// against the compute capability the driver reported. It registers CUDA
+/// C++ source through `Backend::register_native`.
 pub mod cuda;
 /// CPU ISA-pack provider (AVX2 F32 GEMM hoist + AVX2 int8 GEMM) -
 /// `kernel-performance.md` M8.10/M8.11, this ABI's first non-reference
@@ -63,10 +59,8 @@ pub mod cuda;
 pub mod cpu_isa;
 /// Dense bf16 GEMMs on the vendor library's tensor cores, chosen by queried
 /// capability with the fp32 kernels as the transparent fallback.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 /// Causal grouped-query attention for training on the library's tensor cores.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod attention;
 pub mod native_f16;
 pub mod parity;
@@ -426,14 +420,10 @@ impl ProviderRegistry {
     /// checked; none of those three has one yet.
     pub fn for_gpu(gpu: &crate::Gpu, selector: Arc<dyn select::KernelSelector>) -> ProviderRegistry {
         let reg = ProviderRegistry::reference(selector);
-        #[cfg(not(target_arch = "wasm32"))]
-        let reg = match cuda::CudaProvider::for_gpu(gpu) {
+        match cuda::CudaProvider::for_gpu(gpu) {
             Some(p) => reg.prefer(Arc::new(p)),
             None => reg,
-        };
-        #[cfg(target_arch = "wasm32")]
-        let _ = gpu;
-        reg
+        }
     }
 
     /// Whether the provider named `name` is in the chain and not disabled ([`set_disabled_providers`]): a native tier that

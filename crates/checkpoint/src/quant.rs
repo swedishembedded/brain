@@ -822,7 +822,6 @@ fn quantize_block(ty: u32, block: &[f32]) -> Vec<u8> {
 /// Serial encoding is fine per tensor and hopeless per checkpoint: a real
 /// 13-billion-parameter conversion is ~410 million blocks, and the encoder
 /// is the whole cost once the source is a memory map.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn quantize_par(ty: u32, data: &[f32]) -> Result<Vec<u8>, String> {
     let (block_elems, block_bytes) = geometry_for(ty, data.len())?;
     // Blocks per work item. Large enough that per-item scheduling overhead
@@ -1077,7 +1076,6 @@ mod tests {
     /// a short tail group), and a tolerance would hide exactly that. Sized
     /// past one work group (`GROUP = 64` blocks) with a deliberately ragged
     /// tail so the last group is partial.
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn quantize_par_is_bit_identical_to_serial() {
         for ty in ALL_TYPES {
@@ -1090,7 +1088,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn quantize_par_rejects_the_same_inputs_serial_does() {
         let x = vec![0.0f32; 5];

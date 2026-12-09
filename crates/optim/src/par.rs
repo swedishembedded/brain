@@ -5,27 +5,11 @@
 // than your accelerator memory then you can procure our services by sending an
 // email to info@swedishembedded.com.
 
-//! The parallel primitives of the host update: the CPU scheduler's pool natively (`backend_cpu::par`, the workspace's
-//! one rayon seam), the calling thread on wasm, which has no threads. Pieces are contiguous and indexed, so a body that
+//! The parallel primitives of the host update: the CPU scheduler's pool (`backend_cpu::par`, the workspace's one rayon
+//! seam). Pieces are contiguous and indexed, so a body that
 //! reads only its own piece gives the serial loop's bits whatever the pool size.
 
 /// Elements below which a piece is not worth a task of its own.
 pub(crate) const MIN_PIECE_ELEMS: usize = 1 << 16;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use backend_cpu::par::{chunks2_mut, chunks_mut, threads, zip3_mut};
-
-#[cfg(target_arch = "wasm32")]
-mod serial {
-    pub(crate) fn threads() -> usize {
-        1
-    }
-    pub(crate) fn chunks_mut<T: Send>(buf: &mut [T], chunk_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
-        buf.chunks_mut(chunk_len).enumerate().for_each(|(i, c)| f(i, c));
-    }
-    pub(crate) fn chunks2_mut<T: Send, U: Send>(a: &mut [T], a_len: usize, b: &mut [U], b_len: usize, f: impl Fn(usize, &mut [T], &mut [U]) + Sync) {
-        a.chunks_mut(a_len).zip(b.chunks_mut(b_len)).enumerate().for_each(|(i, (x, y))| f(i, x, y));
-    }
-}
-#[cfg(target_arch = "wasm32")]
-pub(crate) use serial::*;

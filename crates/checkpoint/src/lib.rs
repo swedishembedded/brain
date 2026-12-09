@@ -15,27 +15,18 @@ pub mod safetensors;
 pub mod st;
 pub mod gguf;
 pub mod quant;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod gguf_write;
-/// Native only: it writes a GGUF, and `gguf_write` needs `std::fs`.
-#[cfg(not(target_arch = "wasm32"))]
+/// Quantize a checkpoint and write it as a GGUF.
 pub mod quantize;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod mmap;
 /// Positioned file I/O and page-cache hints for every supported system.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod pio;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod weightio;
-/// Native only: it wraps `gguf::MmapGguf`, which needs `std::fs`/mmap.
-#[cfg(not(target_arch = "wasm32"))]
+/// A tensor source over `gguf::MmapGguf`.
 pub mod gguf_src;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod license;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod load_progress;
 pub mod remap;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod rewrite;
 pub mod packed;
 pub mod split;
@@ -307,14 +298,12 @@ pub fn read_range_into(src: &dyn TensorSource, name: &str, start: usize, out: &m
 }
 
 /// Elements below which a copy stays on the calling thread.
-#[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_COPY_MIN: usize = 1 << 20;
 
 /// `dst.copy_from_slice(src)`, cut into contiguous pieces on the CPU pool when it is large: one core does not saturate
 /// the memory system, and a tile is megabytes.
 fn copy_slice_parallel<T: Copy + Send + Sync>(dst: &mut [T], src: &[T]) {
     assert_eq!(dst.len(), src.len(), "copy_slice_parallel: {} into {}", src.len(), dst.len());
-    #[cfg(not(target_arch = "wasm32"))]
     if dst.len() >= PARALLEL_COPY_MIN {
         return backend_cpu::par::chunks_mut(dst, PARALLEL_COPY_MIN, |i, d| d.copy_from_slice(&src[i * PARALLEL_COPY_MIN..i * PARALLEL_COPY_MIN + d.len()]));
     }
@@ -322,7 +311,6 @@ fn copy_slice_parallel<T: Copy + Send + Sync>(dst: &mut [T], src: &[T]) {
 }
 
 /// Replace `dst` with `src`, copied across the CPU pool (see [`sized_for_fill`] for the buffer it writes into).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn copy_parallel(dst: &mut Vec<u8>, src: &[u8]) {
     sized_for_fill(dst, src.len());
     copy_slice_parallel(dst, src);
@@ -417,10 +405,8 @@ impl Container {
     }
 }
 
-/// Parse a weight container from an in-memory byte slice. This is the portable
-/// core: native `load` reads the file then calls this; the browser entry point
-/// (`web::run_inference`) passes the fetched bytes directly, since there is no
-/// `std::fs` in a browser. Backed by safetensors; every tensor gets role `""`.
+/// Parse a weight container from an in-memory byte slice; `load` reads the file
+/// then calls this. Backed by safetensors; every tensor gets role `""`.
 pub fn parse(bytes: &[u8]) -> Container {
     container(st::parse_safetensors(bytes).expect("parse safetensors"))
 }
@@ -445,14 +431,12 @@ fn container(m: st::StModel) -> Container {
 /// file plus the model. A caller that wants only the config should reach for
 /// [`read_config`], and one that wants one tensor at a time for
 /// [`weightio::WeightReader`].
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load(path: &str) -> Container {
     container(st::load_safetensors(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}")))
 }
 
 /// Every tensor of `r` as f32, with its config - [`load`] for a reader, such
 /// as a [`weightio::DerivedCheckpoint`] view of a download.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load_reader(r: &weightio::WeightReader) -> Result<Container, String> {
     let tensors = r
         .names()
@@ -471,7 +455,6 @@ pub fn load_reader(r: &weightio::WeightReader) -> Result<Container, String> {
 /// path or a checkpoint of another model is an ordinary user mistake, not a
 /// panic. Whole-tensor fp32 by design: such a model trains on the host, so its
 /// weights are already a `name -> Vec<f32>` map in memory.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn load_host_weights<C>(
     path: &str,
     parse_config: impl FnOnce(&Value) -> Result<(C, Vec<(String, usize)>), String>,
@@ -504,7 +487,6 @@ pub fn load_host_weights<C>(
 /// Reads **both** container formats, sniffed by content: a brain-native
 /// safetensors answers with its `brain.config`, a GGUF with its KV map (which
 /// is where a GGUF keeps the same information).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_config(path: &str) -> Value {
     weightio::WeightReader::open(path)
         .unwrap_or_else(|e| panic!("cannot read {path}: {e}"))
@@ -514,7 +496,6 @@ pub fn read_config(path: &str) -> Value {
 /// Write a checkpoint: `config` is the model config object, `tensors` is an
 /// ordered list of (name, shape, data). Delegates to [`st::save_safetensors`],
 /// which writes atomically (tmp + rename).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn save(path: &str, config: Value, tensors: &[(String, Vec<u64>, Vec<f32>)]) {
     st::save_safetensors(path, tensors, &config, None).expect("save safetensors");
 }
@@ -526,7 +507,6 @@ pub fn save(path: &str, config: Value, tensors: &[(String, Vec<u64>, Vec<f32>)])
 /// call sites (training/research crates that were never meant to be
 /// servable) stay untouched; only a family's real save path that wants to
 /// be auto-discoverable switches to this one.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn save_carded(path: &str, config: Value, tensors: &[(String, Vec<u64>, Vec<f32>)], card: &st::ModelCard) {
     st::save_safetensors(path, tensors, &config, Some(card)).expect("save safetensors");
 }

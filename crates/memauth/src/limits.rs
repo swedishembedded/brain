@@ -111,16 +111,8 @@ impl Limits {
     }
 
     /// [`Self::authority_with_host`] over the real machine.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn authority(&self) -> Option<MemoryAuthority> {
         self.authority_with_host(Arc::new(crate::HostProbe::new(HOST_POOL)))
-    }
-
-    /// wasm has no `/proc/meminfo`; the host pool is simply unbounded there
-    /// (the VRAM ceiling still applies).
-    #[cfg(target_arch = "wasm32")]
-    pub fn authority(&self) -> Option<MemoryAuthority> {
-        self.authority_with_host(Arc::new(Unbounded))
     }
 }
 
@@ -156,19 +148,6 @@ impl PoolProbe for LimitProbe {
     }
     fn available(&self, pool: PoolId) -> u64 {
         self.bound(pool, || self.host.available(pool))
-    }
-}
-
-/// An always-unbounded probe (wasm, where there is no host view to read).
-#[cfg(target_arch = "wasm32")]
-struct Unbounded;
-#[cfg(target_arch = "wasm32")]
-impl PoolProbe for Unbounded {
-    fn total(&self, _pool: PoolId) -> u64 {
-        u64::MAX
-    }
-    fn available(&self, _pool: PoolId) -> u64 {
-        u64::MAX
     }
 }
 

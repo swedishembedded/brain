@@ -138,7 +138,6 @@ mod tests {
         assert_read_paths_agree(&Lying(vec![1.0]), "w", 1);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     mod gguf_backed {
         use super::*;
         use crate::gguf::{MmapGguf, T_Q8_0};

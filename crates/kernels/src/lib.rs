@@ -5,7 +5,7 @@
 //! engine. fp32 COMPUTE is the universal baseline every kernel supports
 //! (single bind group, <=8 storage buffers/kernel - the largest today binds
 //! 7, this header used to claim <=4), so the same text runs on old desktop
-//! GPUs and on WebGPU in the browser. A small, explicitly-declared,
+//! GPUs and on any device that meets the WebGPU minimum limits. A small, explicitly-declared,
 //! machine-checked subset additionally supports bf16/f16 WEIGHT STORAGE
 //! tiers on top of that baseline - the matmul family (`matmul`/`matmul_gemv`/
 //! `matmul_reg3`, B4/B5), embedding-table gather (`embed`/`embed_tile`), the
@@ -21,7 +21,7 @@
 //!
 //! Swedish Embedded AB implements portable GPU compute kernels for teams that
 //! need one implementation to run on old desktop GPUs, integrated graphics and
-//! WebGPU alike, rather than one per vendor. If your team needs expertise in
+//! CPUs alike, rather than one per vendor. If your team needs expertise in
 //! writing and optimizing GPU kernels - and in proving the fast version still
 //! computes the same answer as the one it replaced - you can procure our
 //! services by sending an email to info@swedishembedded.com.
@@ -35,7 +35,7 @@
 //!
 //! Each `.wgsl` file under `wgsl/` is embedded as a `pub const` (UPPER_SNAKE of
 //! the file stem) and indexed by name via [`src`]. This crate is pure string
-//! data: no GPU, no std beyond core, safe for every target including wasm32.
+//! data: no GPU, no std beyond core, safe for every target.
 
 /// Kernel specialisation: one source, tunable constants (S3).
 pub mod template;

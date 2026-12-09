@@ -157,7 +157,6 @@ pub struct ResidentFtConfig {
     /// gathered into its window slots where the forward or the backward uses it, its gradient is reduce-scattered to
     /// its owners once complete, and each owner updates its slice ([`crate::zero`]). Needs a window, bf16 values and
     /// gradients, an f32 master and f32 AdamW state. `None`: this rank holds the whole state.
-    #[cfg(not(target_arch = "wasm32"))]
     pub shard: Option<crate::zero::ShardGroup>,
 }
 
@@ -381,14 +380,8 @@ pub fn check_projected(cfg: &ResidentFtConfig, s: &ResidentSpec, rank: u32) -> R
     Err(format!("{}: a projected gradient (rank {rank}, K {}) is refused: {why}", s.name, s.k))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn is_sharded(cfg: &ResidentFtConfig) -> bool {
     cfg.shard.is_some()
-}
-
-#[cfg(target_arch = "wasm32")]
-fn is_sharded(_: &ResidentFtConfig) -> bool {
-    false
 }
 
 fn invalid(msg: String) -> io::Error {
@@ -483,7 +476,6 @@ pub fn demands(cfg: &ResidentFtConfig, specs: &[ResidentSpec]) -> Result<Vec<Dem
     };
     // Parameter-sharded: the host holds nothing; the card holds this rank's slices (an f32 master, two f32 moments and
     // a bf16 value: 14 bytes an element) and the staging of the largest unit, twice, besides the window and lanes.
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(group) = &cfg.shard {
         let world = group.collective.world_size().max(1) as u64;
         let largest: u64 = layers_of(specs).values().map(|t| t.iter().map(|&i| specs[i].numel() as u64).sum::<u64>()).chain(specs.iter().filter(|s| s.is_table()).map(|s| s.numel() as u64)).max().unwrap_or(0);
@@ -924,7 +916,6 @@ pub struct ResidentFullFt {
     gpu: Gpu,
     /// Parameter sharding ([`ResidentFtConfig::shard`]): this rank's slices of every unit and the group, in place of
     /// the host copy of the stored values and the whole-model optimizer state.
-    #[cfg(not(target_arch = "wasm32"))]
     sharded: Option<crate::resident_shard::ShardedLayers>,
 }
 
@@ -976,7 +967,6 @@ impl ResidentFullFt {
                 if s.is_table() || cfg.window.is_none() {
                     return Err(format!("{}: a device copy widened to f32 is a layer-streamed linear's (it is rewritten as its layer loads); a table or a build without a window holds its stored encoding", s.name));
                 }
-                #[cfg(not(target_arch = "wasm32"))]
                 if cfg.shard.is_some() {
                     return Err(format!("{}: a parameter-sharded build gathers its slots in the stored encoding; a device copy widened to f32 is not sharded", s.name));
                 }
@@ -1021,11 +1011,7 @@ impl ResidentFullFt {
             export_values(&mut init, std::slice::from_ref(d), &registry, &mut sink, tile).map_err(|e| e.to_string())?;
             sink.take_weight().ok_or_else(|| format!("{}: the upload produced no weight", d.name))
         };
-        #[cfg(not(target_arch = "wasm32"))]
         let sharding = cfg.shard.clone();
-        #[cfg(target_arch = "wasm32")]
-        let sharding: Option<()> = None;
-        #[cfg(not(target_arch = "wasm32"))]
         if sharding.is_some() {
             crate::resident_shard::check_config(&cfg)?;
         }
@@ -1111,7 +1097,6 @@ impl ResidentFullFt {
         };
         gpu_core::profile::stage_time("resident build: read the base once, seed the master, encode and upload the weights", upload_clock);
         let carry = vec![None; specs.len()];
-        #[cfg(not(target_arch = "wasm32"))]
         let sharded = match &sharding {
             Some(group) => Some(crate::resident_shard::ShardedLayers::new(group.clone(), &specs, &weights, &grads, src, gpu)?),
             None => None,
@@ -1133,11 +1118,9 @@ impl ResidentFullFt {
             carry,
             bases,
             gpu: ops.gpu().share(),
-            #[cfg(not(target_arch = "wasm32"))]
             sharded,
         };
         // A sharded build's tables come from the group's slices (the forward reads them without asking to load).
-        #[cfg(not(target_arch = "wasm32"))]
         if ft.sharded.is_some() {
             if let Some(w) = &mut ft.window {
                 w.slot_holds.iter_mut().for_each(|h| *h = None);
@@ -1345,7 +1328,6 @@ impl ResidentFullFt {
 
     /// Per-tensor precision choices and the physical byte totals.
     pub fn report(&self) -> String {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &self.sharded {
             return sh.report();
         }
@@ -1353,7 +1335,6 @@ impl ResidentFullFt {
     }
 
     pub fn step_count(&self) -> u32 {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &self.sharded {
             return sh.step;
         }
@@ -1362,7 +1343,6 @@ impl ResidentFullFt {
 
     /// Sum the remainder's gradients `grads` (parameters every rank holds whole) over a parameter-sharded build's
     /// group, each rank's weighted by its share of the step.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn reduce_remainder(&self, grads: &crate::DeviceGrads) -> io::Result<()> {
         match &self.sharded {
             Some(sh) => sh.reduce_remainder(grads),
@@ -1372,10 +1352,7 @@ impl ResidentFullFt {
 
     /// Whether this build shards its parameters over a group ([`ResidentFtConfig::shard`]).
     pub fn parameter_sharded(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.sharded.is_some();
-        #[cfg(target_arch = "wasm32")]
-        false
+        self.sharded.is_some()
     }
 
     /// The cause of the first failure of a parameter-sharded build's collective (a lost or stalled peer), `None`
@@ -1383,21 +1360,16 @@ impl ResidentFullFt {
     /// this rank's state is no step's result (some units of the failed step may be updated, others not): the trainer
     /// ends the run as the job's failure and the job restarts from its last commit.
     pub fn collective_failure(&self) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        return self.sharded.as_ref().and_then(|sh| sh.failure().map(str::to_string));
-        #[cfg(target_arch = "wasm32")]
-        None
+        self.sharded.as_ref().and_then(|sh| sh.failure().map(str::to_string))
     }
 
     /// The group a parameter-sharded build reduces over and this rank's place in it.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn shard_group(&self) -> Option<&crate::zero::ShardGroup> {
         self.sharded.as_ref().map(|sh| &sh.group)
     }
 
     /// This rank's share of the next step's items (`local / total`): every gradient this rank reduces is weighted by
     /// it. Only for a parameter-sharded build.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_shard_weight(&mut self, share: f32) -> Result<(), String> {
         let sh = self.sharded.as_mut().ok_or("this build does not shard its parameters")?;
         sh.scale = share;
@@ -1512,7 +1484,6 @@ impl ResidentFullFt {
     /// Copy the stored values of `tensors` from the host into their device slots, where a slot does not already hold
     /// the current value.
     fn load_tensors(&mut self, ops: &dyn DeviceIo, tensors: &[usize]) -> io::Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let (Some(sh), Some(w)) = (&mut self.sharded, &mut self.window) {
             return sh.load(ops, tensors, &mut w.slot_holds, &w.slot_of, &w.versions, &w.by_layer);
         }
@@ -1580,14 +1551,11 @@ impl ResidentFullFt {
     pub fn begin_pass(&mut self, pass: StreamPass) {
         let n = self.specs.len();
         let updating = !matches!(pass, StreamPass::Measure);
-        #[cfg(not(target_arch = "wasm32"))]
         let step = match &mut self.sharded {
             Some(sh) => sh.begin_pass(updating),
             None if updating => self.state.begin_step(),
             None => 0,
         };
-        #[cfg(target_arch = "wasm32")]
-        let step = if updating { self.state.begin_step() } else { 0 };
         if let Some(w) = &mut self.window {
             w.pass = Some(PassState { pass, tensor_sum: vec![None; n], updated: vec![false; n], running: 0.0, min_multiplier: f32::INFINITY, step, reduced: None });
         }
@@ -1682,7 +1650,6 @@ impl ResidentFullFt {
     }
 
     fn finish_layer_in(&mut self, ops: &dyn DeviceIo, pass: &mut PassState, tensors: &[usize]) -> io::Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let (Some(sh), Some(w)) = (&mut self.sharded, &mut self.window) {
             // The previous layer's reduction ran under this layer's backward: read it now, before this layer's
             // reduction joins the queue its scalar all-reduce would otherwise wait behind.
@@ -1734,7 +1701,6 @@ impl ResidentFullFt {
     /// the pass does it; a trainer that issues other collectives after the backward calls it first, so every rank's
     /// operations keep the layers' order. A no-op otherwise.
     pub fn finish_reductions(&mut self) -> io::Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
         if let (Some(sh), Some(w)) = (&mut self.sharded, &mut self.window) {
             if let Some(pass) = w.pass.as_mut() {
                 return complete_sharded(sh, &mut w.versions, pass, self.cfg.rule);
@@ -1765,7 +1731,6 @@ impl ResidentFullFt {
             _ => pass.tensor_sum.iter().flatten().sum(),
         };
         // A parameter-sharded rank measured its slices: the pass's norm is the group's.
-        #[cfg(not(target_arch = "wasm32"))]
         let sum_sq = match (&self.sharded, pass.pass) {
             // A running pass summed the group's norm layer by layer already.
             (Some(sh), StreamPass::Measure | StreamPass::Update { .. }) => sh.global_sum(sum_sq)?,
@@ -1783,7 +1748,6 @@ impl ResidentFullFt {
     /// its trainer counts the tables with the parameters it holds itself.
     pub fn table_grad_sum_sq(&mut self, ops: &dyn DeviceIo) -> io::Result<f64> {
         let tables = self.tables();
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &mut self.sharded {
             return sh.tables_sum_sq(ops, &tables);
         }
@@ -1803,7 +1767,6 @@ impl ResidentFullFt {
             return Err(invalid("update_tables: a resident build updates its tables in step_scaled".into()));
         }
         let tables = self.tables();
-        #[cfg(not(target_arch = "wasm32"))]
         if let (Some(sh), Some(w)) = (&mut self.sharded, &mut self.window) {
             sh.update_tables(ops, &tables, lr, grad_multiplier, self.cfg.rule)?;
             for &ti in &tables {
@@ -1908,7 +1871,6 @@ impl ResidentFullFt {
     /// [`Self::export`].
     pub fn export_collective(&mut self, ops: &dyn DeviceIo, dst: &[QuantEncoding], sink: Option<&mut dyn TensorSink>) -> io::Result<()> {
         let descs = self.export_descriptors(dst)?;
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &self.sharded {
             ops.gpu().flush();
             let tile = lcm(aligned_tile(&descs, self.tile) as u64, 4) as usize;
@@ -1999,7 +1961,6 @@ impl ResidentFullFt {
     /// Atomically commit values, master, moments, step, seed and the trainer's schedule.
     pub fn commit(&mut self, ops: &dyn DeviceIo, dir: &CheckpointDir, run: &RunState) -> io::Result<PathBuf> {
         // A parameter-sharded rank commits its slices (and the group's layout), one file of its own.
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &self.sharded {
             ops.gpu().flush();
             return sh.save(dir.root(), run.step);
@@ -2010,7 +1971,6 @@ impl ResidentFullFt {
 
     /// The run state to commit now, given the trainer's schedule scalars and RNG counter.
     pub fn run_state(&self, rng_counter: u64, schedule: Vec<(String, f64)>) -> RunState {
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &self.sharded {
             return RunState { step: sh.step, seed: self.state.seed(), rng_counter, schedule };
         }
@@ -2030,7 +1990,6 @@ impl ResidentFullFt {
     pub fn restore_at(&mut self, ops: &dyn DeviceIo, dir: &CheckpointDir, step: u32) -> io::Result<Option<RunState>> {
         // A parameter-sharded rank restores its slices (from its own file, or resliced from every rank's when the
         // layout changed); every slot is then stale and the tables are gathered again. A collective: every rank calls.
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(sh) = &mut self.sharded {
             ops.gpu().flush();
             sh.restore(dir.root(), step)?;
@@ -2204,7 +2163,6 @@ pub fn adamw_step(host: &dyn ResidentBackward, ft: &RefCell<ResidentFullFt>, ops
             }
         })?;
         // A parameter-sharded rank holds the remainder whole: its gradient is the group's, summed now.
-        #[cfg(not(target_arch = "wasm32"))]
         if ft.borrow().parameter_sharded() {
             ft.borrow_mut().finish_reductions()?;
             host.flush_backward();
@@ -2253,7 +2211,6 @@ pub fn adamw_step(host: &dyn ResidentBackward, ft: &RefCell<ResidentFullFt>, ops
 
 /// Read the reduction `pass` left pending on `sh` (see [`PassState::reduced`]): add the layer's norm to the pass and,
 /// in an updating pass, update its slices by the multiplier the norm so far decides and mark its stored values stale.
-#[cfg(not(target_arch = "wasm32"))]
 fn complete_sharded(sh: &mut crate::resident_shard::ShardedLayers, versions: &mut [u64], pass: &mut PassState, rule: Rule) -> io::Result<()> {
     let Some(tensors) = pass.reduced.take() else { return Ok(()) };
     let local = sh.layer_sum_sq(&tensors);

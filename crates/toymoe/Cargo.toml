@@ -12,7 +12,6 @@ description = "Sparse Mixture-of-Experts Transformer: inference (model) + traini
 name = "toymoe"
 path = "src/lib.rs"
 
-# Training writes checkpoints / reads files and blocks on GPU readback — native only.
 [dependencies]
 brain-capability.workspace = true
 brain-gpu-core.workspace = true

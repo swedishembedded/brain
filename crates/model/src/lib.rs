@@ -42,14 +42,11 @@ pub mod depth_attn;
 pub mod acceptance;
 pub mod conformance;
 pub mod conformance_adapter;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod conformance_faults;
 pub mod conformance_grad;
 pub mod conformance_head;
 pub mod conformance_trainable;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod conformance_zero;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod finetune;
 pub mod flash_ext;
 pub mod flow;
@@ -61,9 +58,7 @@ pub mod readout;
 pub mod rowemit;
 pub mod serve;
 pub mod snapshot_prefix;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod distributed;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod job;
 pub mod jobfault;
 pub mod job_params;
@@ -103,21 +98,12 @@ pub mod moe;
 pub mod moe_i8;
 pub mod moe_kq;
 pub mod objective;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod score;
 pub mod ops;
-// wasm-gated like `distributed`/`parallel`/`shard`: a TCP transport has no
-// business compiling into the browser build, and its `pub use` below broke
-// the wasm build the crate declares support for (the re-exports referenced
-// modules whose declarations WERE gated).
-#[cfg(not(target_arch = "wasm32"))]
 pub mod devcollective;
 pub mod gradbucket;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod netcollective;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod sealedwire;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod parallel;
 pub mod plan;
 pub mod postable;
@@ -128,13 +114,11 @@ pub mod probe;
 pub mod hostopt;
 pub mod projgrad;
 pub mod resident_ft;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod resident_shard;
 pub mod rollout;
 pub mod routing;
 pub mod saved;
 pub mod segmented;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod shard;
 pub mod short_conv;
 pub mod sparse_attn_sink;
@@ -154,21 +138,14 @@ pub mod zero;
 pub use collective::{broadcast_words, Collective, HostCollective, TransportReport};
 pub use collective::{payload_bytes, CollectiveProfile, OpKind, OpSnapshot, ShapedCollective, SimulatedLink, Snapshot, TimedCollective};
 pub use optim::{grad_multiplier, Adam};
-#[cfg(not(target_arch = "wasm32"))]
 pub use distributed::{federated_average, reduce_grads, reduce_grads_weighted, DdpOptimizer};
-#[cfg(not(target_arch = "wasm32"))]
 pub use netcollective::NetworkCollective;
-#[cfg(not(target_arch = "wasm32"))]
 pub use devcollective::{CollectivePath, JobCollective};
-#[cfg(not(target_arch = "wasm32"))]
 pub use job::{CheckpointCommit, CommitFile, JobContext, JobPlan};
-#[cfg(not(target_arch = "wasm32"))]
 pub use sealedwire::JobSecret;
 pub use grid::{Axis, Coord, Grid, LocalGroups};
-#[cfg(not(target_arch = "wasm32"))]
 pub use parallel::DataParallel;
 pub use plan::{plan_tp, Hardware, ModelShape, TpPlan};
-#[cfg(not(target_arch = "wasm32"))]
 pub use shard::{plan_balanced, plan_stage_layout, Pipeline, PipelineModel, Shard, ShardCost, Shardable, StreamPlan};
 
 pub use objective::{Objective, StepVerdict, Supply};
@@ -205,10 +182,8 @@ impl DeviceGrads {
 }
 
 pub use trainprec::{apply_train_precision, OptimizerParts, OptimizerState, ResidentRequest, StateSupport, TrainPrecision, TrainPrecisionSupport};
-#[cfg(not(target_arch = "wasm32"))]
 pub use score::{example_rows, score_base, score_dataset, score_tuned, supervised_positions, ScoredSet};
 pub use train::{cosine_lr, generate, FitOpts, LrSchedule, NativeSparse, IGNORE};
-#[cfg(not(target_arch = "wasm32"))]
 pub use train::{build_or_warm_start, StartKind, causal_lm, causal_lm_examples, causal_lm_packed, fit, fit_controlled, fit_controlled_sharded, fit_controlled_sync, fit_distributed, fit_from, fit_with, load_dataset, load_dataset_with_images, load_dataset_with_itos, load_rollout_dataset, Publication, Published, AdapterSnapshots, CheckpointIdentity, FitControl, FitReport, GradSync, LoopTime, StepReport, StepWork};
 
 /// What a batch looks like for a given model. Decoder-LM and seq2seq differ in
@@ -604,7 +579,6 @@ pub trait Model {
     /// order: what a sharded optimizer ([`zero::ZeroOptimizer`]) reduces, updates and gathers back. The default
     /// answers from the parameter store ([`Model::optimizer_parts`]) when it holds every one of them; a model whose
     /// parameters live elsewhere answers why, and a sharded run of it is refused by that reason.
-    #[cfg(not(target_arch = "wasm32"))]
     fn device_params(&self) -> Result<zero::DeviceParams, String> {
         let parts = self.optimizer_parts().ok_or("this model keeps no parameter store a sharded optimizer can reach")?;
         let names = self.param_names();
@@ -615,7 +589,6 @@ pub trait Model {
     /// that way: it gathers, reduces and updates its own units, so a data-parallel fit loop neither reduces its
     /// gradients nor shards an optimizer of its own around it. `None` (the default) for a model that holds every
     /// parameter.
-    #[cfg(not(target_arch = "wasm32"))]
     fn parameter_shards(&self) -> Option<zero::ShardGroup> {
         None
     }

@@ -511,16 +511,9 @@ pub fn matvec(w: &[f32], x: &[f32], out: usize, inn: usize) -> Vec<f32> {
     // AND vectorises each dot (8-wide FMA). Strictly beats both the scalar loop
     // and the rayon-scalar `matvec_par`. fp reassociation vs the scalar order is
     // within the models' cosine gates.
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut y = vec![0f32; out];
-        backend_cpu::fast_ops::matmul_abt(w, &x[..inn], &mut y, out, inn, 1);
-        y
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        (0..out).map(|o| w[o * inn..o * inn + inn].iter().zip(x).map(|(a, b)| a * b).sum()).collect()
-    }
+    let mut y = vec![0f32; out];
+    backend_cpu::fast_ops::matmul_abt(w, &x[..inn], &mut y, out, inn, 1);
+    y
 }
 
 /// [`matvec`] — since [`matvec`] is now the AVX2+FMA `matmul_abt` (rayon over
@@ -528,7 +521,6 @@ pub fn matvec(w: &[f32], x: &[f32], out: usize, inn: usize) -> Vec<f32> {
 /// the big LM-head shape (one hidden row against a `[vocab, d]` table), which a
 /// scalar single core turned into hundreds of ms per token (measured: 277
 /// ms/token in the caption decode).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn matvec_par(w: &[f32], x: &[f32], out: usize, inn: usize) -> Vec<f32> {
     matvec(w, x, out, inn)
 }
@@ -580,24 +572,17 @@ pub fn linear_rows(x: &[f32], w: &[f32], rows: usize, inn: usize, out: usize) ->
     if rows == 0 || out == 0 {
         return Vec::new();
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        // `matmul_abt` emits `[out, rows]` (one column per input row); the
-        // callers all want `[rows, out]`, so transpose the small result.
-        let mut c = vec![0f32; out * rows];
-        backend_cpu::fast_ops::matmul_abt(w, &x[..rows * inn], &mut c, out, inn, rows);
-        let mut y = vec![0f32; rows * out];
-        for o in 0..out {
-            for r in 0..rows {
-                y[r * out + o] = c[o * rows + r];
-            }
+    // `matmul_abt` emits `[out, rows]` (one column per input row); the
+    // callers all want `[rows, out]`, so transpose the small result.
+    let mut c = vec![0f32; out * rows];
+    backend_cpu::fast_ops::matmul_abt(w, &x[..rows * inn], &mut c, out, inn, rows);
+    let mut y = vec![0f32; rows * out];
+    for o in 0..out {
+        for r in 0..rows {
+            y[r * out + o] = c[o * rows + r];
         }
-        y
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        (0..rows).flat_map(|r| matvec(w, &x[r * inn..(r + 1) * inn], out, inn)).collect()
-    }
+    y
 }
 
 /// [`linear_rows`] backward: `dx = dy @ w` (`[rows, inn]`), `dw += dyᵀ @ x`

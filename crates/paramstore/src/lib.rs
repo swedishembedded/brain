@@ -306,12 +306,8 @@ impl ParamStore {
         // bytes into it) or the periodic staging-reclaim drain (`Uploader::
         // maybe_drain`) dominated it. Silent, and no clock read, unless
         // `--kernel-profile` is set, same gate `deepseekocr`/`wgsl-cpu` already
-        // use. The browser has neither the flag nor a clock (`Instant::now`
-        // panics on wasm32).
-        #[cfg(not(target_arch = "wasm32"))]
+        // use.
         let profile = gpu_core::profile::enabled();
-        #[cfg(target_arch = "wasm32")]
-        let profile = false;
         let mut t_upload = std::time::Duration::ZERO;
         let mut t_flush = std::time::Duration::ZERO;
         let mut up = upload::Uploader::new(gpu);
@@ -548,17 +544,14 @@ impl ParamStore {
         gpu.submit(&clears, &[]);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_weight(&self, gpu: &Gpu, name: &str) -> Vec<f32> {
         gpu.read(self.w(name), self.numel(name))
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_grad(&self, gpu: &Gpu, name: &str) -> Vec<f32> {
         gpu.read(self.g(name), self.numel(name))
     }
     /// Replace a parameter's gradient, e.g. with a gradient another rank
     /// contributed to. The length must equal the parameter's.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn write_grad(&self, gpu: &Gpu, name: &str, data: &[f32]) {
         assert_eq!(data.len(), self.numel(name), "gradient length mismatch for {name}");
         gpu.write(self.g(name), bytemuck::cast_slice(data));
@@ -569,7 +562,6 @@ impl ParamStore {
     /// to the offloading optimiser's host copy). With the weights, the step
     /// index and the batch stream, these are everything an AdamW run carries
     /// from one step to the next.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn read_moments(&self, gpu: &Gpu, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
         if self.moment_scales.contains_key(name) {
             return None; // int8 moments: decode with `optim::read_moments_q8`

@@ -63,7 +63,6 @@ pub const NVIDIA: u32 = 0x10de;
 
 impl Hardware {
     /// The machine this process runs on, probed once.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn detected() -> &'static Hardware {
         static HW: std::sync::OnceLock<Hardware> = std::sync::OnceLock::new();
         HW.get_or_init(|| {
