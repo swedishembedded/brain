@@ -11,7 +11,7 @@
 //! factors it returns are exactly the change it wrote, a later group keeps the
 //! earlier ones, and an erasure undoes an insertion.
 
-use brain_testutil::pinned::{assert_pinned, Pins};
+use brain_testutil::pinned::{assert_device_pinned, PerBackend, Pins};
 use gpu_core::provider::library::GemmPrecision;
 use model::adapter::file::{fold_adapter_into, read_adapter, save_pairs, PairToSave};
 use model::Model;
@@ -53,7 +53,7 @@ fn request<'a>(assocs: &'a [Association], settings: &'a Settings, preserved: &'a
     EditRequest { associations: assocs, settings, shape: Shape { rows: ROWS, block: BLOCK }, preserved, moments: None, source: MomentSource { weights: "random".into(), text: "random".into() } }
 }
 
-#[test]
+#[brain_testutil::test]
 fn inserted_associations_hold_and_the_factors_are_the_change() {
     let mut m = build();
     let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert), association("b", vec![11, 12, 13, 14], vec![15], Kind::Insert)];
@@ -104,7 +104,7 @@ fn inserted_associations_hold_and_the_factors_are_the_change() {
 /// What an edit produces, pinned (`brain_testutil::pinned`): the target search's loss at every step and the factors
 /// it writes. The search moves each association's target with its own Adam step, so a change to that step shows here;
 /// a small rate and a high margin keep it searching for nine steps.
-#[test]
+#[brain_testutil::test]
 fn an_edit_stays_pinned() {
     let mut m = build();
     let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert), association("b", vec![11, 12, 13, 14], vec![15], Kind::Insert)];
@@ -122,10 +122,11 @@ fn an_edit_stays_pinned() {
         got.push((format!("{name} A"), a.clone()));
         got.push((format!("{name} B"), b.clone()));
     }
-    assert_pinned("modelopt edit", &got, &EDIT, 1e-5);
+    assert_device_pinned("modelopt edit", &got, EDIT, 1e-5);
 }
 
-const EDIT: Pins = Pins {
+const EDIT: &PerBackend = &[
+("cpu", Pins {
     bits: 0xe6f1593a48a42571,
     tensors: &[
         ("target losses", 2.565867400305526e1, 2.0240696827648208e1),
@@ -134,12 +135,23 @@ const EDIT: Pins = Pins {
         ("blocks.2.mlp.down.weight A", 6.599050870039405e1, -2.1955692934570834e1),
         ("blocks.2.mlp.down.weight B", 5.730497303258725e-2, 9.478825755650178e-2),
     ],
-};
+}),
+("software", Pins {
+    bits: 0x5488609374d39227,
+    tensors: &[
+        ("target losses", 2.565867327736283e1, 2.024069449189119e1),
+        ("blocks.1.mlp.down.weight A", 1.4254343804487897e2, 3.292939639091492e1),
+        ("blocks.1.mlp.down.weight B", 6.267106500847612e-2, 9.44936960877385e-2),
+        ("blocks.2.mlp.down.weight A", 6.599054887457807e1, -2.195557097683195e1),
+        ("blocks.2.mlp.down.weight B", 5.730498806523341e-2, 9.478835779009387e-2),
+    ],
+}),
+];
 
 /// An association's target search is its own: searched beside another association it takes the same steps to the
 /// same representation as alone. (On this small model the search reaches its clamp in a step, so the decay's balance
 /// is held by `own_gradient`'s unit test instead.)
-#[test]
+#[brain_testutil::test]
 fn an_association_searches_the_same_alone_as_beside_another() {
     let a = association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert);
     let b = association("b", vec![11, 12, 13, 14, 16, 17], vec![15], Kind::Insert);
@@ -155,7 +167,7 @@ fn an_association_searches_the_same_alone_as_beside_another() {
     assert!((alone.1 - beside.1).abs() < 1e-4 * alone.1.max(1e-6), "shift alone {alone:?}, beside another {beside:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
     let mut m = build();
     let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert), association("b", vec![11, 12, 13, 14], vec![15], Kind::Insert)];
@@ -179,7 +191,7 @@ fn a_later_group_keeps_the_earlier_one_and_an_erasure_undoes_an_insertion() {
 
 /// A kept prompt constrains the solve: its target's log-probability moves far less than without it, and the
 /// inserted association still holds.
-#[test]
+#[brain_testutil::test]
 fn a_kept_prompt_stays_where_it_was() {
     let neighbour = Probe { prompt: vec![1, 2, 3, 6], target: vec![7] };
     let shift = |keep: bool| {
@@ -199,7 +211,7 @@ fn a_kept_prompt_stays_where_it_was() {
 }
 
 /// Scoring a model is what an edit's report calls before and after: the same scores, the same rates, nothing changed.
-#[test]
+#[brain_testutil::test]
 fn scoring_a_model_reads_what_an_edit_reports_before_and_after() {
     let mut m = build();
     let assocs = vec![association("a", vec![1, 2, 3, 4, 5], vec![9], Kind::Insert)];

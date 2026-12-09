@@ -51,7 +51,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
     dir
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen3s_frozen_base_build_takes_an_edit() {
     let cfg = qwen3::QwenConfig { d_model: 64, d_ff: 96, n_layers: 4, block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, tie_embeddings: false, ..qwen3::QwenConfig::tiny() };
     let mut init = qwen3::init_weights(&cfg, 5);
@@ -68,7 +68,7 @@ fn qwen3s_frozen_base_build_takes_an_edit() {
 
 /// A base too large for its card in fp32 is held in bf16 with only the edited projections in fp32: the edit reads and
 /// writes those in place and holds as it does on an fp32 base.
-#[test]
+#[brain_testutil::test]
 fn qwen3s_bf16_frozen_base_takes_an_edit_at_its_fp32_sites() {
     let cfg = qwen3::QwenConfig { d_model: 64, d_ff: 96, n_layers: 4, block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, tie_embeddings: false, ..qwen3::QwenConfig::tiny() };
     let mut init = qwen3::init_weights(&cfg, 5);
@@ -84,7 +84,7 @@ fn qwen3s_bf16_frozen_base_takes_an_edit_at_its_fp32_sites() {
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35s_frozen_base_build_takes_an_edit() {
     let cfg = qwen35::config::Qwen35Config { block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, ..qwen35::config::Qwen35Config::tiny() };
     let mut init = qwen35::init::init_weights(&cfg, 5);
@@ -99,7 +99,7 @@ fn qwen35s_frozen_base_build_takes_an_edit() {
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }
 
-#[test]
+#[brain_testutil::test]
 fn ripples_frozen_base_build_takes_an_edit() {
     let cfg = ricursive::TrainConfig { block_size: BLOCK as u32, ..ricursive::TrainConfig::tiny() };
     let vocab = cfg.model.vocab_size as u32;
@@ -115,7 +115,7 @@ fn ripples_frozen_base_build_takes_an_edit() {
     assert_eq!(edited.report.after.efficacy, Some(1.0), "{:?}", edited.report.associations[0].after.target);
 }
 
-#[test]
+#[brain_testutil::test]
 fn qwen35moes_frozen_base_build_takes_an_edit() {
     let cfg = qwen35moe::config::Qwen35Config { block_size: BLOCK as u32, max_position_embeddings: BLOCK as u32, ..qwen35moe::config::Qwen35Config::tiny() };
     let mut init = qwen35moe::init::init_weights(&cfg, 5);

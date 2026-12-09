@@ -54,7 +54,7 @@ fn shuffle_within_shapes(sites: &[modelopt::Site], plan: &[Assignment], rng: &mu
 
 const TIERS: [Dtype; 5] = [Dtype::F32, Dtype::BF16, Dtype::I8, Dtype::NF4, Dtype::Q4];
 
-#[test]
+#[brain_testutil::test]
 fn searched_policy_beats_every_uniform_tier_within_its_budget() {
     let mut rng = data::rng::Rng::random();
     let m = trained(&mut rng);
@@ -98,7 +98,7 @@ fn searched_policy_beats_every_uniform_tier_within_its_budget() {
     eprintln!("original {original}, searched {} at {:.2} bits/weight ({}), shuffled median {}, baselines {:?}", report.plan_loss, report.bits_per_weight, policy.summary(), shuffled[4], report.baselines);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_search_refuses_to_accept_on_the_data_it_ranked_on() {
     let mut rng = data::rng::Rng::random();
     let cfg = qwen3::QwenConfig::tiny_i8();
@@ -113,7 +113,7 @@ fn a_search_refuses_to_accept_on_the_data_it_ranked_on() {
 /// slow), a latency limit keeps the plan off the slow tier even where its
 /// bytes would fit, every distinct product shape is timed once per tier, and
 /// the report carries the seconds of the plan and of each baseline.
-#[test]
+#[brain_testutil::test]
 fn a_latency_limit_keeps_a_slow_tier_out_of_the_plan() {
     let mut rng = data::rng::Rng::random();
     let m = trained(&mut rng);
@@ -150,7 +150,7 @@ fn a_latency_limit_keeps_a_slow_tier_out_of_the_plan() {
 /// that candidate everywhere, which measures as the original. (Loss need not
 /// fall as bytes grow: on a small model, rounding noise can lower held-out
 /// loss, which is why every point is measured rather than assumed.)
-#[test]
+#[brain_testutil::test]
 fn a_frontier_spans_the_trade_off_between_bytes_and_loss() {
     let mut rng = data::rng::Rng::random();
     let m = trained(&mut rng);

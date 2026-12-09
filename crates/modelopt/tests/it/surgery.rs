@@ -156,7 +156,7 @@ fn graph(ck: &Checkpoint) -> model::surgery::SurgeryGraph {
     qwen3tts::surgery::graph(&ck.config, &|n| ck.tensors.contains_key(n)).unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn narrower_channels_and_fewer_layers_predict_what_the_masked_checkpoint_predicts() {
     let ck = tiny(config(24, 16, 3, 2), 0x7a1); // seed: fixed fixture
     let ex = examples(&ck, &TEXTS);
@@ -189,7 +189,7 @@ fn narrower_channels_and_fewer_layers_predict_what_the_masked_checkpoint_predict
     assert_same("channels and layers", &predict(&masked, &ex).0, &predict(&cut, &ex).0, 1e-4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_folded_text_path_predicts_what_the_masked_projection_predicts() {
     let ck = tiny(config(24, 16, 2, 2), 0xf01); // seed: fixed fixture
     let ex = examples(&ck, &TEXTS);
@@ -204,7 +204,7 @@ fn a_folded_text_path_predicts_what_the_masked_projection_predicts() {
     assert_same("text fold", &predict(&masked, &ex).0, &predict(&folded, &ex).0, 1e-4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_trimmed_vocabulary_predicts_the_same_for_sequences_of_kept_tokens() {
     let ck = tiny(config(24, 16, 2, 2), 0xb0c); // seed: fixed fixture
     let g = graph(&ck);
@@ -270,7 +270,7 @@ fn in_basis(examples: &[Example], basis: &surgery::Basis, k: usize) -> Vec<Examp
     examples.iter().map(|e| Example { xvector: basis.project(&e.xvector, k), ..e.clone() }).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_full_width_rotation_predicts_what_the_original_predicts() {
     let ck = tiny(config(24, 16, 2, 2), 0x0ca); // seed: fixed fixture
     let ex = examples(&ck, &TEXTS);
@@ -294,7 +294,7 @@ fn a_full_width_rotation_predicts_what_the_original_predicts() {
     assert!(max_diff(&want.talker, &got.talker) <= 1e-4, "the talker's head is exact under any rotation");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_narrower_stream_is_a_working_checkpoint_of_the_new_width() {
     let ck = tiny(config(24, 16, 2, 2), 0x0cb); // seed: fixed fixture
     let mut cut = ck.clone();
@@ -341,7 +341,7 @@ fn write_release(ck: &Checkpoint, dir: &std::path::Path) {
     w.finish().unwrap();
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_edited_export_reads_back_exactly_and_brain_loads_it() {
     let scratch = brain_testutil::Scratch::dir("modelopt-surgery-export");
     let ck = tiny(config(24, 16, 3, 2), 0xe11); // seed: fixed fixture
@@ -382,7 +382,7 @@ fn base_of(ck: &Checkpoint) -> Base {
     Base::from_parts(&ck.config, &|n| ck.get(n).ok().map(|t| t.shape.iter().map(|&d| d as u64).collect()), &|n| ck.get(n).ok().map(|t| t.data.clone())).unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_calibrated_plan_edits_the_checkpoint_and_its_measurement_sees_the_cost() {
     use qwen3tts::speech_sft::calibrate::{calibrate, CalibrationOpts, Inputs};
     let ck = tiny(config(24, 16, 3, 2), 0xca1); // seed: fixed fixture
@@ -439,7 +439,7 @@ fn a_calibrated_plan_edits_the_checkpoint_and_its_measurement_sees_the_cost() {
 
 /// The talker's final norm is shared with the raw codec embeddings (both enter `small_to_mtp_projection`): a general
 /// rotation cannot keep both inputs of that projection exact, a rotation within channels of equal gain does.
-#[test]
+#[brain_testutil::test]
 fn a_pca_rotation_within_equal_gains_keeps_the_shared_norm_exact() {
     let mut ck = tiny(config(24, 16, 2, 2), 0x9a1); // seed: fixed fixture
     let gains = [1.0f32, 2.5, -0.5, 4.0];
@@ -465,7 +465,7 @@ fn a_pca_rotation_within_equal_gains_keeps_the_shared_norm_exact() {
 
 /// Measured against a reference, a checkpoint's distance is to the reference's predictions on the same records: zero
 /// for the reference itself, and the unedited checkpoint's own distance becomes the baseline.
-#[test]
+#[brain_testutil::test]
 fn an_evaluator_against_a_reference_measures_the_distance_to_it() {
     use qwen3tts::speech_sft::calibrate::{CalibrationOpts, Evaluator, Inputs};
     let (ck, other) = (tiny(config(24, 16, 3, 2), 0xca1), tiny(config(24, 16, 3, 2), 0xca2)); // seed: fixed fixtures

@@ -32,7 +32,7 @@ fn rows(n: usize, len: usize, seed: u64) -> Vec<Vec<u32>> {
     model::hostmath::randn(n * len, seed).chunks(len).map(|r| r.iter().map(|x| ((x.abs() * 7919.0) as u32) % 29).collect()).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_hybrid_model_takes_an_edit_through_its_own_seams() {
     let mut m = build();
     let assoc = Association {

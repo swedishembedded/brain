@@ -36,3 +36,8 @@ brain-qwen3tts.workspace = true
 # `tests/it/edit_trainers.rs` edits a tiny Ripple through its LoRA build.
 brain-ricursive.workspace = true
 brain-testutil.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

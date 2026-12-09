@@ -22,7 +22,7 @@ use modelopt::{channel_importance, measure_pruned, plan_prune, pruned_weights, P
 use crate::common;
 use common::{as_batches, batches, trained, ROWS};
 
-#[test]
+#[brain_testutil::test]
 fn importance_pruning_keeps_what_the_model_needs_and_exports_a_narrower_model() {
     let mut rng = data::rng::Rng::random();
     let m = trained(&mut rng);
