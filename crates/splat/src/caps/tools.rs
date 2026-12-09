@@ -19,7 +19,7 @@ use capability::bounds::{SIDE_PX, TRAIN_COUNT, UNIT};
 use capability::{ActionResult, ActionSpec, Blob, BlobSpec, Invocation, Media, Outcome, ParamSpec, ParamType, Progress};
 use serde_json::json;
 
-use crate::caps::{MAX_GAUSSIANS, MAX_WEIGHT};
+use super::{MAX_GAUSSIANS, MAX_WEIGHT};
 use crate::tools::{self, CameraSet, PruneCfg};
 use crate::types::{cameras_from_json, Splats};
 

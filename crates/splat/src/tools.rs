@@ -5,7 +5,7 @@
 //! scene, and turning photographs into the target views a fit needs.
 //!
 //! Everything here is plain host code over [`Splats`] and camera files; the
-//! served actions in [`crate::caps`] and [`crate::caps_tools`] are thin
+//! served actions in [`crate::caps`] and [`crate::caps::tools`] are thin
 //! wrappers that decode their inputs, call these and encode the result, so a
 //! program embedding the crate and a remote caller run the same logic.
 //!

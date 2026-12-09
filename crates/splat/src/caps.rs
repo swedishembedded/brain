@@ -15,11 +15,11 @@
 //!   those and the scene bytes - the same shape `vqgan::caps::VqAction`
 //!   caches its built graph on `(weights, size)`, adapted to a model whose
 //!   "weights" are per-request bytes rather than a checkpoint path.
-//! * **`fit`** ([`crate::caps_fit`]) - `.streaming()`: an initial scene plus N
+//! * **`fit`** ([`fit`]) - `.streaming()`: an initial scene plus N
 //!   posed target views in, the optimized scene out, reporting
 //!   [`Progress::step`] and honouring [`Invocation::cancel`].
 //! * **`info`**, **`orient`**, **`merge`**, **`prune`**
-//!   ([`crate::caps_tools`]) - inspecting, re-framing, chaining and thinning
+//!   ([`tools`]) - inspecting, re-framing, chaining and thinning
 //!   scenes, over [`crate::tools`].
 //!
 //! The interactive fly-through is an application, not a capability (it has no
@@ -41,6 +41,9 @@ use serde_json::json;
 use crate::renderer::{rgba_to_rgb, sorted_by_depth, GpuSplats, Renderer};
 use crate::types::{auto_camera_from_bounds, cameras_from_json, Camera, Mode, RenderOpts, Splats};
 use crate::{Kernels, PIPELINES};
+
+mod fit;
+mod tools;
 
 /// The model id used on the CLI (`brain do splat …`), over D-Bus and in the
 /// residency manifest.
@@ -107,7 +110,7 @@ pub fn manifest() -> Manifest {
     Manifest::new(
         MODEL,
         "3D Gaussian Splatting: render a posed view of a scene, fit a scene to posed target images, and inspect, re-frame, chain and thin scenes.",
-        vec![render_spec(), crate::caps_fit::fit_spec(), crate::caps_tools::info_spec(), crate::caps_tools::orient_spec(), crate::caps_tools::merge_spec(), crate::caps_tools::prune_spec()],
+        vec![render_spec(), fit::fit_spec(), tools::info_spec(), tools::orient_spec(), tools::merge_spec(), tools::prune_spec()],
     )
 }
 
@@ -319,11 +322,11 @@ impl Provider for SplatProvider {
         let tool = |spec: fn() -> ActionSpec, run: ToolRun| Some(Arc::new(ToolAction { spec, run }) as Arc<dyn Action>);
         match name {
             "render" => Some(Arc::new(RenderAction { hot: self.hot.clone() }) as Arc<dyn Action>),
-            "fit" => tool(crate::caps_fit::fit_spec, crate::caps_fit::fit),
-            "info" => tool(crate::caps_tools::info_spec, |inv, _| crate::caps_tools::info(inv)),
-            "orient" => tool(crate::caps_tools::orient_spec, |inv, _| crate::caps_tools::orient(inv)),
-            "merge" => tool(crate::caps_tools::merge_spec, crate::caps_tools::merge),
-            "prune" => tool(crate::caps_tools::prune_spec, crate::caps_tools::prune),
+            "fit" => tool(fit::fit_spec, fit::fit),
+            "info" => tool(tools::info_spec, |inv, _| tools::info(inv)),
+            "orient" => tool(tools::orient_spec, |inv, _| tools::orient(inv)),
+            "merge" => tool(tools::merge_spec, tools::merge),
+            "prune" => tool(tools::prune_spec, tools::prune),
             _ => None,
         }
     }
@@ -549,7 +552,7 @@ mod caps_tests {
     }
 
     fn fit_spec_for_test() -> ActionSpec {
-        crate::caps_fit::fit_spec()
+        fit::fit_spec()
     }
 
     /// A render of a camera from the `cameras` input takes that camera's own

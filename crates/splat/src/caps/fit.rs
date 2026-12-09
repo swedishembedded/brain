@@ -25,7 +25,7 @@ use capability::{ActionResult, ActionSpec, Blob, BlobSpec, Invocation, Media, Ou
 use gpu_core::Gpu;
 use serde_json::json;
 
-use crate::caps::{MAX_GAUSSIANS, MAX_RATIO, MAX_WEIGHT};
+use super::{MAX_GAUSSIANS, MAX_RATIO, MAX_WEIGHT};
 use crate::opt::{fit_bundle, CameraRefine, Densify, FitCfg, TargetView};
 use crate::types::{cameras_from_json, cameras_to_json, Camera};
 use crate::{Kernels, PIPELINES};

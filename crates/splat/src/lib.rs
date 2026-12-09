@@ -15,8 +15,6 @@
 
 pub mod align;
 pub mod caps;
-mod caps_fit;
-mod caps_tools;
 pub mod carve;
 pub mod density;
 pub mod env;
