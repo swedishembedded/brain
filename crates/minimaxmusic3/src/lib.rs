@@ -112,6 +112,8 @@ pub mod dit_int8;
 pub mod dit_lora;
 pub mod dit_shard;
 pub mod dit_train;
+#[cfg(test)]
+mod forward_pins;
 pub mod generate;
 pub mod global_llm;
 pub mod lora;
