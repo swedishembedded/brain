@@ -15,7 +15,9 @@
 //! kernel NAME is resolved once, at construction, via `Gpu::kernel_index`,
 //! rather than re-derived (or silently drifting) at every call site.
 //! `crates/flux1` and `crates/flux2` hold every linear as a [`Weight`] and
-//! dispatch it through [`Ops::linear`].
+//! dispatch it through [`Ops::linear`]. RMSNorm and LayerNorm take the same
+//! route ([`Ops::rmsnorm`], [`Ops::layernorm`], [`Ops::layernorm_bwd`] over
+//! [`norm_kernels`]) instead of a model's numbered norm slots.
 //!
 //! **Scope of B3/B4/B5.** B3 built the façade and proved it reproduces
 //! today's `dispatch.rs`/`int8.rs`/`int4.rs` numeric behaviour exactly
@@ -1722,6 +1724,8 @@ pub struct Ops {
     /// The registered slot of [`kname::MATMUL_REG3`], the register tile of [`Ops::linear`]'s dense products, when the
     /// `Gpu` carries [`dense_linear_kernels`].
     dense_tile: Option<usize>,
+    /// Where [`norm_kernels`] sit on `gpu`, resolved once ([`Ops::rmsnorm`], [`Ops::layernorm`]).
+    norm: norm::NormSlots,
 }
 
 /// A transfer [`Gpu`] handle (own stream, bounded pinned staging ring) and the pinned-pool lease that pays for
@@ -1735,6 +1739,8 @@ mod sink;
 mod upload_source;
 mod tiled;
 mod decoded;
+mod norm;
+pub use norm::{norm_kernels, LayerNormGrad, NormRows, Span};
 pub use sink::{micro_bank_kernels, rewrite_tile, upload_micro_bank, DeviceWeightSink, MicroBank, MicroRoute, MICRO_GROUPED_SLOTS};
 pub use device_io::{store_device_kernels, DeviceIo, StoreDevice};
 mod device_io;
@@ -1830,7 +1836,8 @@ impl Ops {
         }
         let gemm = LibraryGemmProvider::for_gpu(&gpu, GemmPrecision::Auto);
         let gpu_dense_tile = gpu.kernel_index(kname::MATMUL_REG3);
-        Ok(Ops { gpu, caps, idx, selector, providers, gemm, linear_activations: Default::default(), float_read_packed: false, cq_activations: Default::default(), tile_budget_bytes: DEFAULT_TILE_BUDGET_BYTES, decode_dummy: std::sync::OnceLock::new(), uploads: std::sync::OnceLock::new(), decoded: Default::default(), scratch: Default::default(), shared_quant: Default::default(), shared_bf16: Default::default(), dense_tile: gpu_dense_tile })
+        let norm = norm::NormSlots::resolve(&gpu);
+        Ok(Ops { gpu, caps, idx, selector, providers, gemm, linear_activations: Default::default(), float_read_packed: false, cq_activations: Default::default(), tile_budget_bytes: DEFAULT_TILE_BUDGET_BYTES, decode_dummy: std::sync::OnceLock::new(), uploads: std::sync::OnceLock::new(), decoded: Default::default(), scratch: Default::default(), shared_quant: Default::default(), shared_bf16: Default::default(), dense_tile: gpu_dense_tile, norm })
     }
 
     /// Choose the arithmetic of the GEMMs against bf16 weights: `Auto` takes

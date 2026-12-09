@@ -134,6 +134,7 @@ mod ops_kquant;
 mod ops_lowered_cost;
 mod ops_matmul_group;
 mod ops_matmul_step_identity;
+mod ops_norms;
 mod ops_nf4_weight;
 mod ops_act_rows;
 mod ops_int8_without_packed_dot;
