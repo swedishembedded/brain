@@ -168,7 +168,8 @@ validate() {
 }
 
 # POST helper: post_json <provider> <path> <json-body> — writes status to $STATUS,
-# response JSON to $CONF_DIR/resp.json (echoed as the last line for `run`).
+# response JSON to $CONF_DIR/resp.json. Each call prints its status and the head of
+# the body, which bats shows only for a failing test.
 post_json() {
   local prov="$1" path="$2" body="$3"
   local out="$CONF_DIR/resp.json"
@@ -176,6 +177,7 @@ post_json() {
     -H "$(auth_hdr "$prov")" -H 'content-type: application/json' \
     -X POST "$(base "$prov")$path" -d "$body")
   RESP="$out"
+  echo "POST $prov $path -> $STATUS: $(head -c 300 "$out" 2>/dev/null)"
 }
 
 # GET helper: get <provider> <path>
@@ -185,6 +187,7 @@ get_url() {
   STATUS=$(curl -sS --max-time 15 -o "$out" -w '%{http_code}' \
     -H "$(auth_hdr "$prov")" "$(base "$prov")$path")
   RESP="$out"
+  echo "GET $prov $path -> $STATUS: $(head -c 300 "$out" 2>/dev/null)"
 }
 
 # ------------------------------------------------------------------ /models
