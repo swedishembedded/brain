@@ -90,17 +90,23 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   parts `layernorm_stats` / `layernorm_dx`; over `model::ops::norm_kernels`,
   twins chosen by `block::rms_variant` / `ln_variant` as before) carry the
   LayerNorms of gpt2, clip's text and EVA towers, horizon (whose split-K
-  gain gradient stays its own), toyseq2seq and toypid, forward and adjoint, t5encoder's RMSNorms and
-  flux1's LayerNorms and QK-RMSNorms.
+  gain gradient stays its own), toyseq2seq and toypid, forward and adjoint,
+  t5encoder's RMSNorms and flux1's LayerNorms and QK-RMSNorms.
   Hand-numbered norm rows (`rmsnorm*`, `layernorm*`, `ln_*`, `gn_*`,
   `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 331, was 379.
-  Not on the façade yet: the RMSNorm backward (two rules today:
-  `block::rmsnorm_bwd`'s coalesced dx and split gain gradient,
-  `rmsnorm_bwd_at`'s per-element ones), `rmsnorm_fwd_at`'s always-per-element
-  forward (lfm2 and others; moving it to the twin moves bits by ~3e-6),
-  horizon's split-K gain gradient, `ClipVision` (its list is the shared
-  `CLIP_VISION_PIPELINES` other towers compose), GroupNorm, `l2norm_scale`
-  and the fused QK-norm/RoPE kernels.
+  Not on the façade yet:
+  - decide, sam1 and sam2's LayerNorms (the common four-step adjoint): none
+    builds an `Ops` or has pins yet, and `sam1::PIPELINES` is a `const` that
+    deepseekocr2, deepseek2ocr, deepseekvl and gradcheck compose.
+  - The RMSNorm backward, two rules: `block::rmsnorm_bwd` (coalesced dx,
+    gain gradient split from 2048 rows) and `rmsnorm_bwd_at` (per-element,
+    one stage). An `Ops` form would delegate to either without a third
+    copy, but no model on `Ops` adopts one unchanged yet: lfm2's backward
+    pairs with `rmsnorm_fwd_at`, t5encoder's trainer builds no `Ops`.
+  - `rmsnorm_fwd_at`'s always-per-element forward (lfm2 and others; moving
+    it to the twin moves bits by ~3e-6), `ClipVision` (its list is the
+    shared `CLIP_VISION_PIPELINES`), GroupNorm, `l2norm_scale` and the
+    fused QK-norm/RoPE kernels.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`
