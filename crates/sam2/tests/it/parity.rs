@@ -115,7 +115,7 @@ fn run_model(dir: &str, cfg: Sam2Config, ckpt: &str) {
         rep.source, rep.imported, rep.skipped_video
     );
 
-    let gpu = gpu_core::testgpu::dev(sam2::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&sam2::PIPELINES);
     let m = Sam2::new(gpu, cfg, &weights);
 
     // ---- image encoder ----

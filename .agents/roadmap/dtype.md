@@ -91,13 +91,12 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   twins chosen by `block::rms_variant` / `ln_variant` as before) carry the
   LayerNorms of gpt2, clip's text and EVA towers, horizon (whose split-K
   gain gradient stays its own), toyseq2seq, toypid, decide's encoder and
-  head and sam1's blocks, forward and adjoint,
+  head, sam1's blocks and sam2's token-row norms (trunk, decoder, memory
+  attention and fuser, mask-decoder trainer), forward and adjoint,
   t5encoder's RMSNorms and flux1's LayerNorms and QK-RMSNorms.
   Hand-numbered norm rows (`rmsnorm*`, `layernorm*`, `ln_*`, `gn_*`,
-  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 315, was 379.
+  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 307, was 379.
   Not on the façade yet:
-  - sam2's LayerNorms (the common four-step adjoint): it builds no `Ops`
-    yet.
   - The RMSNorm backward, two rules: `block::rmsnorm_bwd` (coalesced dx,
     gain gradient split from 2048 rows) and `rmsnorm_bwd_at` (per-element,
     one stage). An `Ops` form would delegate to either without a third
@@ -105,8 +104,9 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
     pairs with `rmsnorm_fwd_at`, t5encoder's trainer builds no `Ops`.
   - `rmsnorm_fwd_at`'s always-per-element forward (lfm2 and others; moving
     it to the twin moves bits by ~3e-6), `ClipVision` (its list is the
-    shared `CLIP_VISION_PIPELINES`), GroupNorm, `l2norm_scale` and the
-    fused QK-norm/RoPE kernels.
+    shared `CLIP_VISION_PIPELINES`), `vision::LayerNorm2d` (sam1's and
+    sam2's channels-first norms; it resolves the `norm_kernels` by name),
+    GroupNorm, `l2norm_scale` and the fused QK-norm/RoPE kernels.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`

@@ -56,7 +56,7 @@
 use std::cell::Cell;
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
-use model::block;
+use model::ops::{LayerNormGrad, NormRows};
 use model::saved::SavedPolicy;
 use model::vit::{gather_rows, row_index_buffer, scatter_rows};
 use vision::{Act, ConvTrSpec, ConvTranspose, Ctx, LayerNorm2d, Ln2dNames, Shape};
@@ -143,8 +143,6 @@ struct BwdIds {
     matmul_dx: usize,
     matmul_dw: usize,
     bias_grad: usize,
-    ln_dgamma: usize,
-    ln_dbeta: usize,
     dscores: usize,
     dv: usize,
     dq: usize,
@@ -167,8 +165,6 @@ impl BwdIds {
             matmul_dx: idx(g, "matmul_dx"),
             matmul_dw: idx(g, "matmul_dw"),
             bias_grad: idx(g, "bias_grad"),
-            ln_dgamma: idx(g, "layernorm_dgamma"),
-            ln_dbeta: idx(g, "layernorm_dbeta"),
             dscores: idx(g, "attn_bwd_dscores_cross"),
             dv: idx(g, "attn_bwd_dv_cross"),
             dq: idx(g, "attn_bwd_dq_cross"),
@@ -762,17 +758,8 @@ impl MaskDecoderTrainer {
     }
 
     fn ln_fwd(&self, s: &mut Vec<Step>, x: &DeviceBuffer, out: &DeviceBuffer, prefix: &str, rows: u32, d: u32) {
-        s.push(block::layernorm_fwd(
-            self.g(),
-            &self.sam.ids.ln,
-            x,
-            self.w(&format!("{prefix}.weight")),
-            self.w(&format!("{prefix}.bias")),
-            out,
-            d,
-            rows,
-            self.eps,
-        ));
+        let gain = (self.w(&format!("{prefix}.weight")), self.w(&format!("{prefix}.bias")));
+        self.sam.ops.layernorm(s, NormRows { dim: d, rows, eps: self.eps }, x, gain, out);
     }
 
     /// LayerNorm backward. `mean`/`inv` are recomputed from the cached input (a
@@ -789,12 +776,9 @@ impl MaskDecoderTrainer {
         dy: &DeviceBuffer,
         dx: &DeviceBuffer,
     ) {
-        let g = self.g();
         let (wn, bn) = (format!("{prefix}.weight"), format!("{prefix}.bias"));
-        s.push(block::ln_stats_fwd(g, &self.sam.ids.ln, x, &self.ln_mean, &self.ln_inv, d, rows, self.eps));
-        s.push(g.step(self.bwd.ln_dgamma, &[dy, x, &self.ln_mean, &self.ln_inv, self.gd(&wn)], &[d, rows], d));
-        s.push(g.step(self.bwd.ln_dbeta, &[dy, self.gd(&bn)], &[d, rows], d));
-        s.push(block::layernorm_dx_bwd(g, &self.sam.ids.ln, x, self.w(&wn), dy, dx, d, rows, self.eps));
+        let grad = LayerNormGrad { x, gamma: self.w(&wn), dy, dx, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: self.gd(&wn), dbeta: self.gd(&bn) };
+        self.sam.ops.layernorm_bwd(s, NormRows { dim: d, rows, eps: self.eps }, &grad);
     }
 
     // -----------------------------------------------------------------------

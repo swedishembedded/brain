@@ -139,7 +139,7 @@ fn randbuf(g: &gpu_core::Gpu, label: &str, rng: &mut Rng, n: usize, scale: f32) 
 /// tensor. `Gpu` comes from the pooled test device, so this shares one device
 /// with the rest of the binary (`gpu_core::testgpu`).
 pub fn check_sam2(seed: u64) -> Report {
-    check_sam2_on(gpu_core::testgpu::dev(sam2::PIPELINES), seed)
+    check_sam2_on(gpu_core::testgpu::dev(&sam2::PIPELINES), seed)
 }
 
 /// [`check_sam2`] on a caller-supplied device (so a backend-parity harness can

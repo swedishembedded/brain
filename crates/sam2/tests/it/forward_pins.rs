@@ -93,6 +93,12 @@ fn the_training_step_stays_pinned() {
     assert_text_pinned("sam2 training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
+/// The model builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
+#[brain_testutil::test]
+fn the_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&PIPELINES);
+}
+
 const VIDEO: Pins = Pins {
     bits: 0xc1f0fbce95bdbf0c,
     tensors: &[

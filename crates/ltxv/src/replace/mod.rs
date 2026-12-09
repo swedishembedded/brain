@@ -599,7 +599,7 @@ fn write_masks(dir: &Path, m: &[Vec<bool>], w: usize, h: usize, fps: usize) -> R
 fn load_tracker(components: &dyn Components, overrides: &BTreeMap<String, String>) -> Result<sam2::Sam2, String> {
     let assembly = components.resolve("sam2", overrides)?;
     let variant = assembly.variant.clone().ok_or("ltxv replace: the resolved SAM 2 checkpoint has no variant")?;
-    sam2::track::load_video(&assembly.role_path("weights")?, sam2::caps::variant_config(&variant)?, gpu_core::Gpu::new(sam2::PIPELINES))
+    sam2::track::load_video(&assembly.role_path("weights")?, sam2::caps::variant_config(&variant)?, gpu_core::Gpu::new(&sam2::PIPELINES))
 }
 
 /// The object `points` pick, tracked through `frames`: one mask per frame,

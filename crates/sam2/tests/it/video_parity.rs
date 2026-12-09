@@ -79,7 +79,7 @@ fn build(base: &Path, dir: &str, ckpt: &str, cfg: Sam2Config) -> Option<Sam2> {
     println!("  import: {} source, {} imported, {} skipped", rep.source, rep.imported, rep.skipped_video);
     assert_eq!(rep.skipped_video, 0, "Scope::Video must skip nothing");
     assert_eq!(rep.imported + 1, rep.source, "two-way coverage must close exactly");
-    let gpu = gpu_core::testgpu::dev(sam2::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&sam2::PIPELINES);
     Some(Sam2::new_video(gpu, cfg, &weights))
 }
 

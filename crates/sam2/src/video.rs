@@ -53,7 +53,7 @@
 use std::collections::BTreeMap;
 
 use gpu_core::{f, DeviceBuffer, Step};
-use model::block;
+use model::ops::NormRows;
 use vision::{Act, Conv, ConvNames, ConvSpec, LayerNorm2d, Ln2dNames, Norm, Shape};
 
 use crate::hostpe;
@@ -507,20 +507,10 @@ impl Sam2 {
         g.submit(&[], &steps);
         let normed = {
             let out = g.storage(n as u64);
-            g.submit(
-                &[],
-                &[block::layernorm_fwd(
-                    g,
-                    &self.ids.ln,
-                    &nlc,
-                    self.ps.w(&format!("{p}.norm.weight")),
-                    self.ps.w(&format!("{p}.norm.bias")),
-                    &out,
-                    d,
-                    hw,
-                    cfg.ln2d_eps,
-                )],
-            );
+            let mut steps = Vec::new();
+            let gain = (self.ps.w(&format!("{p}.norm.weight")), self.ps.w(&format!("{p}.norm.bias")));
+            self.ops.layernorm(&mut steps, NormRows { dim: d, rows: hw, eps: cfg.ln2d_eps }, &nlc, gain, &out);
+            g.submit(&[], &steps);
             out
         };
         let h = g.storage(hw as u64 * 4 * d as u64);

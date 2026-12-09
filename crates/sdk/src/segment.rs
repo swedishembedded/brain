@@ -244,7 +244,7 @@ impl SegmentPipelineBuilder {
         let variant = assembly.variant.as_deref().ok_or_else(|| Error::Backend(format!("sam2: resolved assembly {:?} has no variant", assembly.id)))?;
 
         let cfg = sam2::caps::variant_config(variant).map_err(Error::Backend)?;
-        let gpu = gpu_core::Gpu::new(sam2::PIPELINES);
+        let gpu = gpu_core::Gpu::new(&sam2::PIPELINES);
         let model = sam2::caps::load(&weights.to_string_lossy(), cfg, gpu).map_err(Error::Backend)?;
 
         Ok(SegmentPipeline { session: Mutex::new(sam2::caps::Session::new(model)) })

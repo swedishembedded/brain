@@ -29,7 +29,7 @@ struct Measured {
 /// One training step under `policy`.
 fn measured(policy: SavedPolicy) -> Measured {
     // The byte comparison reads the device's own allocation tally, so it runs on a device this test owns.
-    let own = gpu_core::testgpu::private(sam2::PIPELINES);
+    let own = gpu_core::testgpu::private(&sam2::PIPELINES);
     let mut t = trainer(own.share());
     t.set_saved_policy(policy).unwrap();
     let gpu = &t.sam.gpu;
@@ -64,7 +64,7 @@ fn sam2_recomputes_its_two_way_layers_exactly() {
     }
 
     // Narrow saved formats do not apply, and a recomputing trainer does not go back to keeping.
-    let mut t = trainer(gpu_core::testgpu::dev(sam2::PIPELINES));
+    let mut t = trainer(gpu_core::testgpu::dev(&sam2::PIPELINES));
     assert!(t.set_saved_policy(SavedPolicy::Quantized(SavedFormat::Bf16)).unwrap_err().contains("sam2"));
     t.set_saved_policy(SavedPolicy::Recompute).unwrap();
     assert!(t.set_saved_policy(SavedPolicy::Keep).unwrap_err().contains("sam2"));

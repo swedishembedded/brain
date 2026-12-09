@@ -9,8 +9,8 @@
 //!     `MaxPool2d` on the attention query only) and `cross_q_fwd` (attention
 //!     with independent q and kv extents - the reason `q_pool` works at all);
 //!   * `model::block` - `chunked_bidir_fwd` (span + query-chunked bidirectional
-//!     attention, used for every block whose query is NOT pooled) and the
-//!     `LayerNormIds` seam that picks the coalesced `layernorm_rows`;
+//!     attention, used for every block whose query is NOT pooled);
+//!   * `model::ops::Ops` - every LayerNorm over token rows;
 //!   * `vision::blocks` - `Conv` (patch embed, FPN laterals, `conv_s0`/`conv_s1`,
 //!     the mask-prompt downsampling), `ConvTranspose` (the mask decoder's two 2x
 //!     upscalings) and `LayerNorm2d` (channels-first, eps 1e-6).
@@ -33,9 +33,11 @@
 //! uniformly, and gathers the valid rows back out afterwards.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
-use model::block::{self, CrossIds, LayerNormIds};
+use model::block::{self, CrossIds};
+use model::ops::{NormRows, Ops};
 use model::vit::{
     cross_q_fwd, q_pool_fwd, row_index_buffer, scatter_rows, window_partition, window_reverse,
     AttnSpan, QPoolCache, QPoolPlan, VitPermuteIds, VitQPoolIds, VitShape, WindowIndex, WindowPlan,
@@ -47,19 +49,13 @@ use crate::config::{BlockSpec, Sam2Config};
 use crate::hostpe;
 use crate::import::{self, Scope, Tensors, NO_MEM_EMBED};
 
-/// Kernels this model dispatches, by name. `vision::ConvKernelIds::resolve` and
-/// `Gpu::kernel_index` both key on the NAME, so the order here is irrelevant -
-/// nothing in this crate holds a positional kernel index.
-pub const PIPELINES: &[(&str, &str)] = &[
+/// The kernels this model dispatches by its own name lookups. `vision::ConvKernelIds::resolve` and
+/// `Gpu::kernel_index` both key on the NAME, so the order here is irrelevant - nothing in this crate holds a
+/// positional kernel index.
+const OWN_PIPELINES: &[(&str, &str)] = &[
     ("conv_bias", kernels::CONV_BIAS),
     ("convtr2d", kernels::CONVTR2D),
     ("add_chan_inplace", kernels::ADD_CHAN_INPLACE),
-    ("layernorm", kernels::LAYERNORM),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats", kernels::LN_STATS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
     ("nchw_nlc", kernels::NCHW_NLC),
     ("nlc_nchw", kernels::NLC_NCHW),
     ("gelu_erf", kernels::GELU_ERF),
@@ -93,8 +89,6 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("matmul_dx", kernels::MATMUL_DX),
     ("matmul_dw", kernels::MATMUL_DW),
     ("bias_grad", kernels::BIAS_GRAD),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
     ("attn_bwd_dscores_cross", kernels::ATTN_BWD_DSCORES_CROSS),
     ("attn_bwd_dv_cross", kernels::ATTN_BWD_DV_CROSS),
     ("attn_bwd_dq_cross", kernels::ATTN_BWD_DQ_CROSS),
@@ -163,8 +157,18 @@ pub(crate) struct Ids {
     pub(crate) key_minor: (usize, usize),
     pub(crate) permute: VitPermuteIds,
     qpool: VitQPoolIds,
-    pub(crate) ln: LayerNormIds,
 }
+
+/// Every kernel a `Gpu` running the model registers: [`OWN_PIPELINES`], then the shared façade's set, through which
+/// every LayerNorm over token rows runs ([`Ops::layernorm`], [`Ops::layernorm_bwd`]); the channels-first
+/// `LayerNorm2d` blocks resolve the same LayerNorm kernels by name. A kernel is compiled on its first dispatch, so the
+/// façade kernels the model never runs cost nothing. Each name once, [`OWN_PIPELINES`]' spelling first.
+pub static PIPELINES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    let mut list = OWN_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
+    list
+});
 
 pub(crate) fn idx(g: &Gpu, name: &str) -> usize {
     g.kernel_index(name).unwrap_or_else(|| panic!("sam2: kernel {name} is not in PIPELINES"))
@@ -207,11 +211,6 @@ impl Ids {
                 maxpool2d: idx(g, "maxpool2d"),
                 maxpool2d_dx: idx(g, "maxpool2d_dx"),
             },
-            // Full resolve (forward + backward): `ln_stats`, `layernorm_dx` and
-            // the coalesced `*_rows` twins are all in PIPELINES, so the
-            // forward-only variant would leave the training path's LN backward
-            // pointing at the forward kernel.
-            ln: LayerNormIds::resolve(g, idx(g, "layernorm"), idx(g, "ln_stats"), idx(g, "layernorm_dx")),
         }
     }
 }
@@ -239,6 +238,8 @@ pub struct Sam2 {
     pub ps: ParamStore,
     pub(crate) ids: Ids,
     pub(crate) conv_ids: vision::ConvKernelIds,
+    /// The shared façade every LayerNorm over token rows runs through, on a handle shared with [`Self::gpu`].
+    pub(crate) ops: Ops,
     host: HostConsts,
 }
 
@@ -352,7 +353,7 @@ impl Sam2 {
         let init: HashMap<String, Vec<f32>> = import::init_map(weights);
         let ps = ParamStore::new_with_roles(&gpu, params, &init);
         let ids = Ids::resolve(&gpu);
-        let conv_ids = vision::ConvKernelIds::resolve(PIPELINES);
+        let conv_ids = vision::ConvKernelIds::resolve(&PIPELINES);
         let take = |n: &str| -> Vec<f32> { weights.get(n).unwrap_or_else(|| panic!("sam2: missing {n}")).1.clone() };
         let host = HostConsts {
             gauss: take("sam_prompt_encoder.pe_layer.positional_encoding_gaussian_matrix"),
@@ -369,7 +370,8 @@ impl Sam2 {
             no_obj_ptr: take(NO_OBJ_PTR),
         };
         assert_eq!(host.gauss.len(), cfg.d_model as usize, "gaussian matrix is [2, d/2]");
-        Sam2 { gpu, cfg, scope, ps, ids, conv_ids, host }
+        let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("sam2: the model's Gpu lacks the shared kernel set (sam2::PIPELINES): {e}"));
+        Sam2 { gpu, cfg, scope, ps, ids, conv_ids, ops, host }
     }
 
     pub(crate) fn ctx(&self) -> Ctx<'_> {
@@ -586,17 +588,8 @@ impl Sam2 {
         // ---- phase 1: norm1, and the (projected, pooled) residual shortcut ----
         let mut steps = Vec::new();
         let ln1 = g.storage(rows_in as u64 * c as u64);
-        steps.push(block::layernorm_fwd(
-            g,
-            &self.ids.ln,
-            x,
-            self.ps.w(&format!("{p}.norm1.weight")),
-            self.ps.w(&format!("{p}.norm1.bias")),
-            &ln1,
-            c,
-            rows_in,
-            cfg.trunk_eps,
-        ));
+        let norm1 = (self.ps.w(&format!("{p}.norm1.weight")), self.ps.w(&format!("{p}.norm1.bias")));
+        self.ops.layernorm(&mut steps, NormRows { dim: c, rows: rows_in, eps: cfg.trunk_eps }, x, norm1, &ln1);
         // `shortcut = do_pool(self.proj(norm1(x)), self.pool)` - note the
         // projection reads norm1's OUTPUT, not the block input, and the pool runs
         // over the FULL grid (not per window).
@@ -788,17 +781,8 @@ impl Sam2 {
         let res = g.storage(rows_out as u64 * co as u64);
         steps.push(g.step(self.ids.add2, &[shortcut, branch, &res], &[rows_out * co], rows_out * co));
         let ln2 = g.storage(rows_out as u64 * co as u64);
-        steps.push(block::layernorm_fwd(
-            g,
-            &self.ids.ln,
-            &res,
-            self.ps.w(&format!("{p}.norm2.weight")),
-            self.ps.w(&format!("{p}.norm2.bias")),
-            &ln2,
-            co,
-            rows_out,
-            cfg.trunk_eps,
-        ));
+        let norm2 = (self.ps.w(&format!("{p}.norm2.weight")), self.ps.w(&format!("{p}.norm2.bias")));
+        self.ops.layernorm(&mut steps, NormRows { dim: co, rows: rows_out, eps: cfg.trunk_eps }, &res, norm2, &ln2);
         let m = co * cfg.mlp_ratio;
         let h1 = g.storage(rows_out as u64 * m as u64);
         self.linear(&mut steps, &ln2, &h1, rows_out, co, m, &format!("{p}.mlp.layers.0.weight"), &format!("{p}.mlp.layers.0.bias"));
@@ -1318,20 +1302,10 @@ impl Sam2 {
 
     pub(crate) fn layernorm(&self, x: &DeviceBuffer, prefix: &str, rows: u32, d: u32) -> DeviceBuffer {
         let out = self.gpu.storage(rows as u64 * d as u64);
-        self.gpu.submit(
-            &[],
-            &[block::layernorm_fwd(
-                &self.gpu,
-                &self.ids.ln,
-                x,
-                self.ps.w(&format!("{prefix}.weight")),
-                self.ps.w(&format!("{prefix}.bias")),
-                &out,
-                d,
-                rows,
-                self.cfg.ln_eps,
-            )],
-        );
+        let mut steps = Vec::new();
+        let gain = (self.ps.w(&format!("{prefix}.weight")), self.ps.w(&format!("{prefix}.bias")));
+        self.ops.layernorm(&mut steps, NormRows { dim: d, rows, eps: self.cfg.ln_eps }, x, gain, &out);
+        self.gpu.submit(&[], &steps);
         out
     }
 

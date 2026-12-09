@@ -523,7 +523,7 @@ impl Action for SegmentAction {
         let key = format!("{}:{variant}", self.weights);
         self.hot.try_get_mut(
             key,
-            || Ok(Session::new(load(&self.weights, variant_config(&variant)?, Gpu::new(PIPELINES))?)),
+            || Ok(Session::new(load(&self.weights, variant_config(&variant)?, Gpu::new(&PIPELINES))?)),
             |s| s.segment(inv),
         )
     }
@@ -543,7 +543,7 @@ impl Action for TrackAction {
         let call = track_call(inv)?;
         let variant = inv.get_str("variant").unwrap_or_else(|| "tiny".into());
         let key = format!("{}:{variant}", self.weights);
-        self.hot.try_get_mut(key, || crate::track::load_video(&self.weights, variant_config(&variant)?, Gpu::new(PIPELINES)), |m| run_track(m, &call, progress))
+        self.hot.try_get_mut(key, || crate::track::load_video(&self.weights, variant_config(&variant)?, Gpu::new(&PIPELINES)), |m| run_track(m, &call, progress))
     }
 }
 
