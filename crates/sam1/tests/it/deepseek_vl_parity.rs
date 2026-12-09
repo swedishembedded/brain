@@ -35,7 +35,7 @@ const PREFIX: &str = "vision_model.vision_tower_high.vision_tower.";
 const DUMPER: &str = "tools/goldens/deepseek_vl_sam_dump_reference.py";
 const FLOOR: f64 = 0.9999;
 
-#[test]
+#[brain_testutil::test]
 fn deepseek_vl_sam_tower_matches_the_reference() {
     if brain_testutil::gpu_tests_skipped() {
         return;

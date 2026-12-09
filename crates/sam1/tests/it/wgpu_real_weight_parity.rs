@@ -41,7 +41,7 @@ fn mmproj_path() -> Option<std::path::PathBuf> {
     p.exists().then_some(p)
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_mmproj_sam_tower_agrees_cpu_vs_wgpu_at_full_depth() {
     if brain_testutil::gpu_unavailable(gpu_core::testgpu::missing_gpu()) {
         return;

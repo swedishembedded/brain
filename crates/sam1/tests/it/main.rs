@@ -10,8 +10,11 @@
 
 mod deepseek_vl_parity;
 mod flash_relpos;
+mod forward_pins;
 mod gradcheck;
 mod recompute;
 mod tensor_core;
 mod wgpu_block_count_corruption;
 mod wgpu_real_weight_parity;
+
+brain_testutil::main!();

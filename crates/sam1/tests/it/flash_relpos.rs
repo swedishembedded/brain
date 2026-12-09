@@ -39,7 +39,7 @@ fn compare(label: &str, cfg: &SamViTConfig) {
     assert!(err <= 1e-4 * scale.max(1.0), "{label}: the fused attention differs from the materialized chain by {err} against scale {scale}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_attention_equals_the_materialized_chain() {
     let tiny = SamViTConfig::tiny();
     compare("tiny", &tiny);

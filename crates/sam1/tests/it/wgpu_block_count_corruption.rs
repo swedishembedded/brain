@@ -169,7 +169,7 @@ fn skip() -> bool {
 /// Control: the CPU backend must hold the invariant. If this fails the
 /// fixture itself is broken (e.g. the two configs do not actually share
 /// block 0/1's weights), not the wgpu backend.
-#[test]
+#[brain_testutil::test]
 fn cpu_backend_block0_is_unaffected_by_a_third_block() {
     assert_prefix_unaffected_by_a_later_block(
         "cpu",
@@ -185,7 +185,7 @@ fn cpu_backend_block0_is_unaffected_by_a_third_block() {
 /// `#[ignore]`d: not for flakiness (this module's doc comment records the
 /// root cause as fixed and confirmed under heavy induced contention), but
 /// because it builds a real `wgpu` adapter with no GPU-absence self-skip.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a real GPU adapter (no auto-skip) - confirmed fixed, see this module's doc comment"]
 fn wgpu_backend_block0_is_unaffected_by_a_third_block() {
     if skip() {
@@ -212,7 +212,7 @@ fn wgpu_backend_block0_is_unaffected_by_a_third_block() {
 /// passing 8/8 under heavy induced contention with `BRAIN_GPU_CHECKED=1`
 /// (the confirmation run's stream D), consistent with it being the SAME
 /// sliced-binding race as the other tests here, now fixed, not a second one.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a real GPU adapter (no auto-skip) - confirmed fixed, see this module's doc comment"]
 fn wgpu_backend_block1_is_unaffected_at_five_layers() {
     if skip() {
@@ -238,7 +238,7 @@ fn wgpu_backend_block1_is_unaffected_at_five_layers() {
 /// 8x each (16 total trials, half with `BRAIN_GPU_CHECKED=1`) under induced
 /// ~load-average-20 contention with zero failures - see this module's doc
 /// comment.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a real GPU adapter (no auto-skip) - confirmed fixed, see this module's doc comment"]
 fn wgpu_backend_block0_is_unaffected_at_full_twelve_layers() {
     if skip() {
@@ -266,7 +266,7 @@ fn wgpu_backend_block0_is_unaffected_at_full_twelve_layers() {
 /// now met (32 fresh-process trials, four separate concurrent streams, zero
 /// failures) - kept `#[ignore]`d regardless, same GPU-adapter reason as the
 /// other tests in this file, not because more re-derivation is still wanted.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs a real GPU adapter (no auto-skip) - slow (10x device re-init), confirmed fixed"]
 fn wgpu_backend_block0_is_unaffected_by_a_third_block_repeated_10x() {
     if skip() {

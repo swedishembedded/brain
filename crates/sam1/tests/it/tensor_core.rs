@@ -36,7 +36,7 @@ fn output(enc: &SamEncoder) -> Vec<f32> {
     enc.gpu.read(enc.output(), enc.out_len())
 }
 
-#[test]
+#[brain_testutil::test]
 fn tf32_linears_track_the_fp32_reference() {
     let (fast, reference) = (encoder(GemmPrecision::Auto, false), encoder(GemmPrecision::Fp32Reference, false));
     assert!(!reference.uses_tensor_cores(), "the pinned reference runs the fp32 kernels");
@@ -54,7 +54,7 @@ fn tf32_linears_track_the_fp32_reference() {
     assert!(err <= 5e-3 * scale, "TF32 products drifted {err} from the fp32 reference (scale {scale})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_training_build_never_uses_tensor_cores() {
     assert!(!encoder(GemmPrecision::Auto, true).uses_tensor_cores());
 }
@@ -66,7 +66,7 @@ const CONVOLUTIONS: &[&str] = &["conv2d", "conv2d_fwd_f32", "conv2d_bias_fwd_f32
 
 /// **No product of the inference tower falls back to fp32 CUDA cores** except the declared convolutions: the QKV, projection and
 /// MLP linears and the global blocks' attention products are tensor-core kernels on the device's own kernel timer.
-#[test]
+#[brain_testutil::test]
 fn the_tower_runs_its_products_on_tensor_cores() {
     let enc = encoder(GemmPrecision::Auto, false);
     if !enc.uses_tensor_cores() {
@@ -86,7 +86,7 @@ fn the_tower_runs_its_products_on_tensor_cores() {
 
 /// An inference tower builds its relative-position tables once (they depend on weights alone), so a weight written after a
 /// pass must still reach the next one: the tower agrees with a fresh build holding the same weights.
-#[test]
+#[brain_testutil::test]
 fn a_weight_written_between_passes_reaches_the_cached_tables() {
     let name = "vision.sam.blocks.0.attn.rel_pos_h";
     let reused = encoder(GemmPrecision::Fp32Reference, false);

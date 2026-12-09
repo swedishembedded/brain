@@ -52,7 +52,7 @@ fn measured(policy: SavedPolicy) -> Measured {
     Measured { objective, grads, live, peak }
 }
 
-#[test]
+#[brain_testutil::test]
 fn sam1_recomputes_its_blocks_exactly() {
     let keep = measured(SavedPolicy::Keep);
     let recompute = measured(SavedPolicy::Recompute);

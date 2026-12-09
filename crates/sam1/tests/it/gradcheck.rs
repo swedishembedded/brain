@@ -169,7 +169,7 @@ fn gate(report: Report, what: &str) {
 }
 
 /// The gate.
-#[test]
+#[brain_testutil::test]
 fn sam1_analytic_grads_match_finite_differences() {
     if skip() {
         return;
@@ -199,7 +199,7 @@ fn sam1_analytic_grads_match_finite_differences() {
 /// integral `src`, whose weight is 0. `Report::dead_gradients` therefore does
 /// not flag them (it needs a nonzero NUMERIC derivative), and the downsample
 /// path is still covered by the 9 rows that do move.
-#[test]
+#[brain_testutil::test]
 fn windowed_block_rel_pos_tables_are_the_sum_over_windows() {
     if skip() {
         return;
@@ -229,7 +229,7 @@ fn windowed_block_rel_pos_tables_are_the_sum_over_windows() {
 /// **44 of 48 entries RED, worst rel 1.41**.
 ///
 /// 48 entries, so 96 extra forwards.
-#[test]
+#[brain_testutil::test]
 fn windowed_pad_rows_contribute_to_the_qkv_bias_gradient() {
     if skip() {
         return;
@@ -241,7 +241,7 @@ fn windowed_pad_rows_contribute_to_the_qkv_bias_gradient() {
 /// The eps probe, run as a gate: it asserts [`EPS`] is not sitting on a knee and
 /// prints the table if a future change moves it. The repo's rule when a
 /// gradcheck fails is to probe this and report it, never to widen the bound.
-#[test]
+#[brain_testutil::test]
 fn eps_plateau() {
     if skip() {
         return;
@@ -265,7 +265,7 @@ fn eps_plateau() {
 /// The zero-gradient half is the structural guard `gradcheck::zero_grad_params`
 /// exists for -- a backend-specific kernel that silently returns all-zero
 /// gradients presents as a *passing* directional check at small dims.
-#[test]
+#[brain_testutil::test]
 fn every_parameter_is_live() {
     if skip() {
         return;
