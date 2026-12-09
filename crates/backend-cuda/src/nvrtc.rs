@@ -136,6 +136,47 @@ fn discovered_under(given: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// Where a pip-installed `nvidia-cuda-nvrtc` wheel puts the library, for a machine with no toolkit: the wheel's
+/// `nvidia/cuda_nvrtc/lib` under the user site directories (`~/.local/lib/python3.*/site-packages`), under a
+/// `pip install --target ~/.local/lib/nvrtc` tree, then under the system ones (`/usr/local/lib/python3.*` and
+/// `/usr/lib/python3*`, `dist-packages` or `site-packages`). Searched after every other place, so an installed toolkit
+/// wins; found by listing directories, without running Python.
+fn pip_nvrtc_dirs() -> Vec<PathBuf> {
+    let system = [PathBuf::from("/usr/local/lib"), PathBuf::from("/usr/lib")];
+    pip_nvrtc_dirs_under(std::env::home_dir().as_deref(), &system)
+}
+
+/// [`pip_nvrtc_dirs`] for a home directory and the system `lib` prefixes, newest Python first within each; only
+/// directories that exist.
+fn pip_nvrtc_dirs_under(home: Option<&std::path::Path>, system: &[PathBuf]) -> Vec<PathBuf> {
+    const WHEEL_LIB: &str = "nvidia/cuda_nvrtc/lib";
+    let pythons = |lib: &std::path::Path, sites: &[&str]| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(lib)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("python3"))
+            .flat_map(|e| sites.iter().map(move |site| e.path().join(site).join(WHEEL_LIB)))
+            .collect();
+        // python3.12 before python3.10 before python3: numeric on the minor version, not lexical
+        found.sort_by_key(|p| {
+            let minor = p.components().find_map(|c| c.as_os_str().to_str()?.strip_prefix("python3.")?.parse::<u32>().ok());
+            std::cmp::Reverse(minor)
+        });
+        found
+    };
+    let mut out = Vec::new();
+    if let Some(home) = home {
+        out.extend(pythons(&home.join(".local/lib"), &["site-packages"]));
+        out.push(home.join(".local/lib/nvrtc").join(WHEEL_LIB));
+    }
+    for lib in system {
+        out.extend(pythons(lib, &["dist-packages", "site-packages"]));
+    }
+    out.retain(|d| d.is_dir());
+    out
+}
+
 struct Nvrtc {
     _lib: libloading::Library,
     version: unsafe extern "C" fn(*mut c_int, *mut c_int) -> NvrtcResult,
@@ -163,6 +204,14 @@ unsafe impl Send for Nvrtc {}
 unsafe impl Sync for Nvrtc {}
 
 static NVRTC: std::sync::OnceLock<Result<Nvrtc, String>> = std::sync::OnceLock::new();
+static LOADED_FROM: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// The library NVRTC was loaded from (a path, or a SONAME the system loader resolved), loading it if it has not been;
+/// `Err` names every place tried. What a diagnostic reports as the compiler in use.
+pub fn library() -> Result<String, String> {
+    nvrtc().map_err(str::to_string)?;
+    Ok(LOADED_FROM.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone().unwrap_or_default())
+}
 
 fn nvrtc() -> Result<&'static Nvrtc, &'static str> {
     match NVRTC.get_or_init(load) {
@@ -175,7 +224,9 @@ fn load() -> Result<Nvrtc, String> {
     let mut tried = Vec::new();
     let explicit = LIBRARY.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     let cuda_path = std::env::var(ENV_CUDA_PATH).ok();
-    for soname in &candidate_libraries(explicit.as_deref(), cuda_path.as_deref(), &discovered_dirs()) {
+    let mut dirs = discovered_dirs();
+    dirs.extend(pip_nvrtc_dirs());
+    for soname in &candidate_libraries(explicit.as_deref(), cuda_path.as_deref(), &dirs) {
         // SAFETY: loading a shared object runs its initialisers; NVRTC's are
         // the ordinary CUDA toolkit ones.
         let lib = match unsafe { libloading::Library::new(soname) } {
@@ -213,15 +264,16 @@ fn load() -> Result<Nvrtc, String> {
         };
         match built {
             Ok(n) => {
-                tracing::debug!("{soname} loaded");
+                tracing::info!("NVRTC loaded from {soname}");
+                *LOADED_FROM.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(soname.clone());
                 return Ok(n);
             }
             Err(e) => tried.push(format!("{soname}: {e}")),
         }
     }
     Err(format!(
-        "no usable NVRTC ({}); put a CUDA toolkit where brain looks (a directory `cuda*` with `lib64` under brain's data directory), \
-         point CUDA_PATH at one, or name the library with --nvrtc",
+        "no usable NVRTC ({}); install the `nvidia-cuda-nvrtc-cu12` wheel with pip, put a CUDA toolkit where brain looks (a \
+         directory `cuda*` with `lib64` under brain's data directory), point CUDA_PATH at one, or name the library with --nvrtc",
         tried.join("; ")
     ))
 }
@@ -660,6 +712,44 @@ mod tests {
         let first_found = c.iter().position(|l| l.starts_with(&*data.to_string_lossy())).unwrap();
         assert!(loader < first_found, "the loader is asked before a guess: {c:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A pip-installed NVRTC wheel is found with no configuration: user site directories newest Python first, then the
+    /// `--target` tree, then the system site directories; only directories that exist, and only after every other place,
+    /// so a toolkit the machine has wins.
+    #[test]
+    fn a_pip_installed_nvrtc_is_found_after_every_other_place() {
+        let tmp = brain_testutil::Scratch::dir("nvrtc-pip");
+        let (home, usr_local, usr) = (tmp.path().join("home"), tmp.path().join("usr/local/lib"), tmp.path().join("usr/lib"));
+        let wheel = "nvidia/cuda_nvrtc/lib";
+        for d in [
+            home.join(".local/lib/python3.10/site-packages").join(wheel),
+            home.join(".local/lib/python3.12/site-packages").join(wheel),
+            home.join(".local/lib/nvrtc").join(wheel),
+            usr_local.join("python3.11/dist-packages").join(wheel),
+            usr.join("python3/dist-packages").join(wheel),
+            usr.join("python3.12/site-packages/numpy"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let found = pip_nvrtc_dirs_under(Some(&home), &[usr_local.clone(), usr.clone()]);
+        assert_eq!(
+            found,
+            [
+                home.join(".local/lib/python3.12/site-packages").join(wheel),
+                home.join(".local/lib/python3.10/site-packages").join(wheel),
+                home.join(".local/lib/nvrtc").join(wheel),
+                usr_local.join("python3.11/dist-packages").join(wheel),
+                usr.join("python3/dist-packages").join(wheel),
+            ]
+        );
+        assert!(pip_nvrtc_dirs_under(None, &[tmp.path().join("absent")]).is_empty());
+        let data = PathBuf::from("data/cuda-12.9/lib64");
+        let c = candidate_libraries(None, None, &[data.clone(), found[0].clone()]);
+        let at = |prefix: &std::path::Path| c.iter().position(|l| l.starts_with(&*prefix.to_string_lossy())).unwrap();
+        let loader = c.iter().position(|l| l == "libnvrtc.so.12").unwrap();
+        assert!(loader < at(&data) && at(&data) < at(&found[0]), "loader, then brain's data directory, then the wheel: {c:?}");
+        assert_eq!(candidate_libraries(Some("pinned"), None, &found), ["pinned"], "--nvrtc keeps priority");
     }
 
     /// The flags are part of the contract, not an implementation detail: the

@@ -101,7 +101,7 @@ impl Hardware {
         let why = self.cuda_unusable.as_ref()?;
         let card = self.cards.iter().find(|c| c.vendor_id == NVIDIA)?;
         Some(format!(
-            "NVIDIA {} is present but the CUDA backend cannot load ({why}); falling back to the {backend} backend, which runs slower and lacks the CUDA-only kernels (speculation among them). Make the CUDA driver library (libcuda.so.1) and NVRTC (libnvrtc.so) findable, for example on LD_LIBRARY_PATH, to run on CUDA",
+            "NVIDIA {} is present but the CUDA backend cannot load ({why}); falling back to the {backend} backend, which runs slower and lacks the CUDA-only kernels (speculation among them). Make the CUDA driver library (libcuda.so.1) findable and install NVRTC (a CUDA toolkit, or `pip install nvidia-cuda-nvrtc-cu12`, which brain finds by itself) to run on CUDA",
             card.name
         ))
     }

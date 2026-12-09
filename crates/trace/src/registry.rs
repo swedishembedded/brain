@@ -42,12 +42,13 @@ pub struct Family {
 pub const FAMILIES: &[Family] = &[
     Family {
         name: "gpu",
-        // The compute-device facade plus the three backends that can each
-        // fail differently at device-open time. Instrumentation calls inside
+        // The compute-device facade plus the backends that can each fail
+        // differently at device-open time (CUDA's among them: which NVRTC it
+        // loaded, and from where). Instrumentation calls inside
         // these crates are added separately from the flag itself - the flag,
         // the registry entry and the filter it builds are complete and
         // functional regardless of how many events those crates emit today.
-        targets: &["gpu_core", "backend_wgpu", "backend_vulkan", "vulkan"],
+        targets: &["gpu_core", "backend_wgpu", "backend_vulkan", "vulkan", "backend_cuda"],
         about: "device registry, adapter enumeration, backend open/submit/wait",
     },
     Family {

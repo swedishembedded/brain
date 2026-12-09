@@ -31,10 +31,16 @@ one tried when given), then the toolkit under `CUDA_PATH` (`lib64`, then `lib`),
 then the system loader (`LD_LIBRARY_PATH`, the loader's cache), trying
 `libnvrtc.so.13`, `.12`, `.11` and the unversioned name, then the places a
 toolkit is usually put, newest first within each: a `cuda*` directory (with
-`lib64` or `lib`) under brain's data directory (`~/.local/share/brain`). A machine therefore needs
-no environment setting: one toolkit placed or linked in brain's data directory
-is found by every machine that shares it, such as the nodes of a cluster with
-a shared home. cuBLAS and NCCL are searched the same way.
+`lib64` or `lib`) under brain's data directory (`~/.local/share/brain`), and
+last NVRTC alone from a pip install of the `nvidia-cuda-nvrtc-cu12` wheel
+(`nvidia/cuda_nvrtc/lib` under `~/.local/lib/python3.*/site-packages`, a
+`pip install --target ~/.local/lib/nvrtc` tree, `/usr/local/lib/python3.*` and
+`/usr/lib/python3*`). A machine therefore needs no environment setting: one
+toolkit placed or linked in brain's data directory is found by every machine
+that shares it, such as the nodes of a cluster with a shared home, and a
+machine with only the driver needs only `pip install nvidia-cuda-nvrtc-cu12`.
+`--trace-gpu 3` logs the library NVRTC was loaded from. cuBLAS and NCCL are
+searched the same way, except for the pip wheel.
 
 ### Compile targets
 

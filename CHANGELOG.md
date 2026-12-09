@@ -20,6 +20,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Added
 
+- CUDA works out of the box with a pip-installed NVRTC: the loader also finds the `nvidia-cuda-nvrtc-cu12` wheel's library in the user and system Python site directories and in a `pip install --target ~/.local/lib/nvrtc` tree, after `--nvrtc`, `CUDA_PATH`, the system loader and brain's data directory, and `--trace-gpu` logs which library it loaded.
 - SDK feature `text-only`: text embedding, retrieval and generation without the Qwen3.5 and Qwen3.5-MoE backends (and their vision stack). `text` is `text-only` plus those two backends, as before; a `text-only` build refuses a Qwen3.5 checkpoint naming `text`.
 
 ### Fixed
