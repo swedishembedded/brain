@@ -280,7 +280,7 @@ pub fn resolve_preset(params: &mut GenParams, paths: &Paths) -> Result<(), Strin
     if params.adapter.is_some() || params.vsa_gate.is_some() {
         return Err(format!("minimaxh3: preset '{}' names its own adapter and gates; drop the explicit adapter/vsa_gate or the preset", params.preset));
     }
-    let release = std::path::Path::new(&paths.text_encoder).parent().filter(|r| crate::spec::is_h3_pipeline_root(r)).ok_or("minimaxh3: a preset is served from a model-store release")?;
+    let release = std::path::Path::new(&paths.text_encoder).parent().filter(|r| is_h3_pipeline_root(r)).ok_or("minimaxh3: a preset is served from a model-store release")?;
     let store = release.parent().and_then(std::path::Path::parent).ok_or("minimaxh3: the release is not inside a model store")?;
     let file = |(vendor, repo, name): (&str, &str, &str)| {
         let path = brain_modelstore::Store::new(store).repo_dir(&brain_modelref::ModelRef::new(vendor, repo, None)).join(name);
@@ -667,6 +667,14 @@ pub fn av_outcome(av: &pipeline::GeneratedAv, seed: u64) -> capability::Outcome 
 
 // ===================== resident weight source =====================
 
+/// A diffusers pipeline root whose `model_index.json` declares the released
+/// `MiniMaxH3ModularPipeline` - the layout [`Paths::resolve`]
+/// maps onto its component subfolders.
+pub fn is_h3_pipeline_root(path: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(path.join("model_index.json")) else { return false };
+    serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get("_class_name").and_then(|c| c.as_str()).map(str::to_string)).as_deref() == Some("MiniMaxH3ModularPipeline")
+}
+
 /// Every component directory one MiniMax-H3 checkout needs. Weights resolve
 /// through the model-store resolver (`crate::spec::H3Spec`, wired into
 /// `crates/catalog`'s `ModelEntry`) via [`Paths::from_assembly`], or from
@@ -746,7 +754,7 @@ impl Paths {
     /// text encoder came from, so they are found there rather than resolved.
     pub fn from_roles(role: &dyn Fn(&str) -> Result<String, String>) -> Result<Paths, String> {
         let text_encoder = role("text_encoder")?;
-        let root = std::path::Path::new(&text_encoder).parent().filter(|p| crate::spec::is_h3_pipeline_root(p));
+        let root = std::path::Path::new(&text_encoder).parent().filter(|p| is_h3_pipeline_root(p));
         let (processor, dit_ref) = root.map(Paths::release_extras).unwrap_or_default();
         Ok(Paths {
             dit: role("dit")?,
@@ -773,7 +781,7 @@ impl Paths {
     /// that root, and the component is its fixed subfolder.
     pub fn component(assembly: &capability::Assembly, role: &str) -> Result<String, String> {
         let path = assembly.roles.get(role).and_then(|p| p.to_str()).ok_or_else(|| format!("minimaxh3: assembly '{}' has no {role} role", assembly.id))?;
-        if !crate::spec::is_h3_pipeline_root(std::path::Path::new(path)) {
+        if !is_h3_pipeline_root(std::path::Path::new(path)) {
             return Ok(path.to_string());
         }
         let p = Paths::resolve(path);

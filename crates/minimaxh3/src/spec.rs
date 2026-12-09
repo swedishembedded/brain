@@ -125,14 +125,6 @@ fn classify_hfdir(idx: usize, rec: &ArtifactRecord, out: &mut Vec<(usize, String
     }
 }
 
-/// A diffusers pipeline root whose `model_index.json` declares the released
-/// `MiniMaxH3ModularPipeline` - the layout [`crate::caps::Paths::resolve`]
-/// maps onto its component subfolders.
-pub fn is_h3_pipeline_root(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path.join("model_index.json")) else { return false };
-    serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v.get("_class_name").and_then(|c| c.as_str()).map(str::to_string)).as_deref() == Some("MiniMaxH3ModularPipeline")
-}
-
 /// The DiT's `context_embedder.weight` projects the text encoder's states
 /// into the DiT's width: `[hidden, text_dim]` (PyTorch `nn.Linear`'s
 /// `[out, in]`), so its second dimension IS `text_dim`.
@@ -189,7 +181,7 @@ impl ArchSpec for H3Spec {
                 // component's subfolder outright, which is a declaration the
                 // loose shards inside it (block-prefixed DiT names, a VAE
                 // split across shards) cannot make one file at a time.
-                ArtifactKind::PipelineDir if is_h3_pipeline_root(&rec.path) => {
+                ArtifactKind::PipelineDir if crate::caps::is_h3_pipeline_root(&rec.path) => {
                     out.extend(ROLES.iter().map(|role| (idx, role.to_string(), Confidence::Recorded)));
                 }
                 _ => {}
