@@ -81,6 +81,14 @@ same way `BRAIN_REQUIRE_FIXTURES=1` does for `brain_testutil::skip`.
 
 ## Not started (outside this release)
 
+- Open: whether the FP8 storage tiers' `Reference` and `RegisterTiled` MatMul
+  are row-count invariant like BF16's. `KernelVariant::row_count_invariant`
+  declares them only for F32/BF16/F16, so `row_invariant_candidates` is empty
+  for F8E4M3/F8E5M2 wherever the GEMV is unavailable (no `fp8_storage` or no
+  barriers: 940800 of 1075200 decision-table cells) where BF16 falls back to
+  `Reference` (`selection_table.golden`); an exact-decode caller refuses FP8
+  weights there. Declaring it needs the F8 decode-to-f32 kernels shown to sum
+  each output in one accumulator, `k` ascending, as `matmul_reg3.wgsl` does.
 - Phase 1 leftovers: the call sites in `check-kernel-selection.sh`'s allowlist
   (glmdsa's LayerNorm, huginn's ParamStore-dispatched matmuls and their
   backward) onto the selector seams.
