@@ -5,18 +5,18 @@
 // team needs expertise in changing how a model dispatches its linears without moving its numbers then you can procure
 // our services by sending an email to info@swedishembedded.com.
 
-//! The FLUX.1 forward's numbers and dispatches, pinned at a fixed tiny model on the CPU backend, at each weight tier
-//! the model builds (fp32, and int8 with its fp32 boundary linears): the predicted tokens of a Kontext-shaped call
-//! (text, a generated image and one reference) and the per-kernel census of what that forward dispatched (kernel
-//! name, calls, and the work its parameters describe). Not a parity test (that is `dit_parity`): a characterization
-//! of what the forward computes today, so a change to how its linears are held or dispatched has to leave both where
-//! they were (`brain_testutil::pinned`). The census is exact by nature; the outputs are compared within `REL` of
-//! their norm, and each run prints its bit digest so a refactor that must not move a bit compares them.
+//! The FLUX.1 forward's numbers and dispatches, pinned at a fixed tiny model on the device the binary's `--device`
+//! names (the CPU by default), at each weight tier the model builds (fp32, and int8 with its fp32 boundary linears):
+//! the predicted tokens of a Kontext-shaped call (text, a generated image and one reference) and the per-kernel census
+//! of what that forward dispatched (kernel name, calls, and the work its parameters describe). Not a parity test (that
+//! is `dit_parity`): a characterization of what the forward computes today, so a change to how it dispatches has to
+//! leave both where they were (`brain_testutil::pinned`). The census is exact by nature; the outputs are compared
+//! within `REL` of their norm, and each run prints its bit digest so a refactor that must not move a bit compares
+//! them (`-- --param pins=exact` also requires every bit, on the host the digests were recorded on).
 
 use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
 use data::rng::Lcg;
 use flux1::{position_ids, Flux1Config, Flux1Model, Precision};
-use gpu_core::Gpu;
 
 /// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
 /// absorbs another host's math library.
@@ -55,7 +55,7 @@ fn tensors(cfg: &Flux1Config) -> flux1::Tensors {
 /// The predicted noise span and the dispatch census of one forward at `precision`.
 fn forward(precision: Precision) -> (Vec<f32>, Vec<String>) {
     let cfg = tiny();
-    let gpu = Gpu::new_cpu(&flux1::KERNELS);
+    let gpu = gpu_core::testgpu::dev(&flux1::KERNELS);
     let (nt, n_img) = (64usize, 4 * 4 + 2 * 2);
     let model = Flux1Model::new_with(&cfg, &tensors(&cfg), gpu, (nt + n_img) as u32, precision);
     let ids = position_ids(nt, 4, 4, &[(2, 2)]);
@@ -81,12 +81,12 @@ fn check(what: &str, precision: Precision, pins: &Pins, census_pin: u64) {
     assert_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fp32_forward_stays_pinned() {
     check("flux1 fp32 forward", Precision::F32, &F32, F32_CENSUS);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_int8_forward_stays_pinned() {
     check("flux1 int8 forward", Precision::Int8, &INT8, INT8_CENSUS);
 }

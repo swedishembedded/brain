@@ -65,7 +65,7 @@ fn estimate_of(name: &str, precision: Precision, n_joint: u64) -> u64 {
     part_needs(&Flux1Config::dev(), precision, n_joint, 0).into_iter().find(|n| n.name == name).expect("declared part").vram
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow (real): builds T5-XXL from FLUX.1-dev on a GPU and runs one 512-token forward"]
 fn the_text_encoder_estimate_matches_its_measured_peak() {
     let Some(root) = checkpoint() else { return };
@@ -87,7 +87,7 @@ fn the_text_encoder_estimate_matches_its_measured_peak() {
     assert_within("te (T5-XXL, 512 tokens)", estimate, measured);
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "slow (real): builds the int8 FLUX.1-dev DiT on a GPU and runs one 256 px forward"]
 fn the_int8_dit_estimate_matches_its_measured_peak() {
     let Some(root) = checkpoint() else { return };

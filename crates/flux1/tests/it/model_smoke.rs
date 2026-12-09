@@ -52,7 +52,7 @@ fn run(cfg: &Flux1Config, precision: Precision) -> Vec<f32> {
     model.forward(&img, &ctx, &pooled, 0.7, 3.5, &ids, 16)
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_forward_runs_and_is_finite() {
     let cfg = tiny();
     let out = run(&cfg, Precision::F32);
@@ -64,7 +64,7 @@ fn tiny_forward_runs_and_is_finite() {
 
 /// The traced forward must produce the same prediction as the plain one — the
 /// trace only inserts submit/readback boundaries, never changes the math.
-#[test]
+#[brain_testutil::test]
 fn traced_forward_matches_and_taps_every_block() {
     let cfg = tiny();
     let gpu = gpu_core::testgpu::dev(&flux1::KERNELS);
@@ -89,7 +89,7 @@ fn traced_forward_matches_and_taps_every_block() {
 /// the 77 `m = 1` modulation products, and the output loosely tracks fp32. On
 /// any device: where there is no packed-int8 dot the selector reads the codes
 /// through the float-read tile decode.
-#[test]
+#[brain_testutil::test]
 fn tiny_forward_int8_runs_and_tracks_fp32() {
     let cfg = tiny();
     let a = run(&cfg, Precision::F32);
@@ -107,7 +107,7 @@ fn tiny_forward_int8_runs_and_tracks_fp32() {
 }
 
 /// The int8 tier builds a `model::ops::Ops` on this crate's `Gpu`, which needs the whole façade set.
-#[test]
+#[brain_testutil::test]
 fn the_kernel_list_registers_the_whole_ops_facade_set() {
     model::ops::assert_kernel_list_complete(&flux1::KERNELS);
 }

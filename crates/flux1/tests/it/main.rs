@@ -11,3 +11,5 @@ mod dit_parity;
 mod forward_pins;
 mod model_smoke;
 mod placement_real;
+
+brain_testutil::main!();

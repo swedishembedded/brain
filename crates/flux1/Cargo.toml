@@ -41,3 +41,8 @@ brain-capability-mock.workspace = true
 # `brain` itself would make rather than on the no-policy default.
 brain-loader.workspace = true
 serde_json.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

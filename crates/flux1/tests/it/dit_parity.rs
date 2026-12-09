@@ -154,7 +154,7 @@ fn run_case(model: &Flux1Model, cfg: &Flux1Config, path: &str, floor: f64) -> bo
 }
 
 /// The exact-math gate: reduced depth, fp32, real weights.
-#[test]
+#[brain_testutil::test]
 fn reduced_depth_fp32_parity() {
     let manifest = testdata("flux1/kontext-dev/manifest.json");
     let (sd, ss) = match std::fs::read_to_string(&manifest) {
@@ -186,7 +186,7 @@ fn reduced_depth_fp32_parity() {
 /// The full 12 B model at int8 (~12 GiB). Opt-in: it needs ~60 GiB of host RAM
 /// to import and a >=16 GiB card. Reports the measured cosine; the fp32
 /// full-depth forward is NOT run here (44.3 GiB does not fit one P40).
-#[test]
+#[brain_testutil::test]
 fn full_depth_int8_parity() {
     if std::env::var("BRAIN_FLUX1_FULL").is_err() {
         brain_testutil::skip_unavailable("set BRAIN_FLUX1_FULL=1 for the full-depth int8 run");
