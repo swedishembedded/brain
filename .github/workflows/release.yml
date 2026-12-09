@@ -325,7 +325,7 @@ jobs:
       # replace it with the commit, as the actions above, when it is.
       - name: Attest build provenance
         if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true') }}
-        uses: actions/attest-build-provenance@v2.4.0
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: |
             dist/brain-*
