@@ -94,6 +94,7 @@ mod projected_full_ft;
 mod resident_full_ft;
 mod rope_scaling_model;
 mod serve_conformance;
+mod serve_replay_pins;
 mod served_prompt_template;
 mod shard_microbatch;
 mod shard_parity;

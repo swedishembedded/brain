@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const BLOCK: u32 = 4;
 const R_MAX: u32 = 4;
 
-fn engine(kv_int8: bool) -> Engine {
+pub(crate) fn engine(kv_int8: bool) -> Engine {
     let cfg = QwenConfig::tiny();
     let w = qwen3::init_weights(&cfg, 7);
     let blocks_per_seq = (MIN_SEQ_TOKENS as u32).div_ceil(BLOCK);
@@ -61,7 +61,7 @@ fn verified(cfg: &QwenConfig, rank: u32, seed: u64) -> VerifiedAdapter {
 }
 
 
-fn load_adapter(e: &mut Engine) -> AdapterId {
+pub(crate) fn load_adapter(e: &mut Engine) -> AdapterId {
     static NEXT: AtomicU64 = AtomicU64::new(100);
     let seed = NEXT.fetch_add(1, Ordering::SeqCst);
     let cfg = QwenConfig::tiny();
