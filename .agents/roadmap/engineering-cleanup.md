@@ -83,6 +83,21 @@ policy and exact resume already had one owner each (`optim::grad_multiplier`,
 `model::train::EarlyStop`, `model::saved`, `model::train` with
 `optim::trainstate`).
 
+Host AdamW (EC-10): every host AdamW under `crates/` steps through the
+dependency-free layer-1 crate `adamw` (`optim` re-exports it): `Adam::update`,
+the element every device AdamW kernel is gated against, its f64 twin `Adam64`,
+correctly rounded bias corrections, the clip multiplier and `NamedMoments`.
+Seven copies before, none after; the sample `visualclick` keeps one (EC-11).
+splat's three f64 steps (camera model, environment, camera refinement) and the
+SDK's embedding head (f64 over f32 moments) are bit-identical: f64
+square-and-multiply equals `powi` at run time. The f32 copies took bias
+corrections from f32 `powi`, up to 176 ulp (1.4e-5 relative) off the correctly
+rounded value by step 10 000. Pinned runs, each within its 1e-5 norm pins
+with the bit digest re-pinned: forecast's fine-tune (chronos2, fincast; also
+its decay order, 1 ulp of the decayed weight) moved its weights at most
+5.2e-6 relative, splat's device step at most 2.8e-5 relative per value, and
+modelopt's target search at most 2.5e-6 of each factor's largest value.
+
 Decisions that hold for what is left: no environment variables (a knob is a
 parameter flowing along the call path); a knob only a host can set is a param
 declared `.host_resolved()`; a checkpoint role is a `--<role> PATH` flag; a
@@ -91,23 +106,6 @@ each component from the store.
 
 ## Not started (outside this release)
 
-- **EC-10 Host AdamW copies.** `adamw::{Adam::update, Adam64,
-  NamedMoments}` (a dependency-free layer-1 crate `optim` re-exports, so a
-  light crate takes it without the device stack) is the AdamW every device
-  kernel is gated against. `forecast::host_train::HostAdamW` (chronos2,
-  fincast) steps through it: its pinned run's weights moved at most 5.2e-6
-  relative (71 ulp), from the bias corrections (`powi` in f32 was up to 176
-  ulp off the correctly rounded value) and from the decay's operation order
-  (at most 1 ulp of the decayed weight). splat's f64 steps (the camera
-  model in `isp.rs`, the environment and the camera refinement in `opt.rs`)
-  are `adamw::Adam64`, bit-identical (`tests/it/s30_optimizer_pins.rs`);
-  its device step takes its bias corrections from `adamw::Adam`, which moved
-  that pinned fit by at most 2.8e-5 relative (438 ulp; 1.3e-7 absolute on
-  the camera model). `modelopt::edit`'s target search steps through
-  `Adam::update_slice`: its pinned nine-step edit moved at most 2.5e-6 of
-  each factor's largest value, the bias corrections alone. Left:
-  `sdk::embed_train::adamw_step` (f64). Safety net: a pinned short run
-  before.
 - **EC-11 Sample-local schedules and optimizers.** `samples/decision/rubiks`
   (one `lr_at`, two inline cosines) and `samples/learning/visualclick` (an
   AdamW) copy the curve and the step; a sample may link only the SDK facade,

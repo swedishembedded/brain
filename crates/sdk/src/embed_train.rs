@@ -41,6 +41,8 @@
 //! (Matryoshka-style truncation is a different, unbuilt feature) - input and
 //! output dimension are the same.
 
+use adamw::Adam64;
+
 use crate::embedding::Embedding;
 
 /// A contrastively-trained linear refinement over frozen embeddings, plus
@@ -112,8 +114,8 @@ impl EmbeddingTrainer {
         let p: Vec<&[f32]> = positives.iter().map(|e| e.as_slice()).collect();
         let (loss, d_w, d_b) = info_nce_backward(&self.w, &self.b, self.dim, &a, &p, self.temperature);
         self.step += 1;
-        adamw_step(&mut self.w, &mut self.m_w, &mut self.v_w, &d_w, lr, self.step);
-        adamw_step(&mut self.b, &mut self.m_b, &mut self.v_b, &d_b, lr, self.step);
+        adam_step(&mut self.w, &mut self.m_w, &mut self.v_w, &d_w, lr, self.step);
+        adam_step(&mut self.b, &mut self.m_b, &mut self.v_b, &d_b, lr, self.step);
         loss
     }
 }
@@ -264,18 +266,15 @@ fn info_nce_backward(w: &[f32], b: &[f32], dim: usize, anchors: &[&[f32]], posit
 /// One plain Adam step (not decoupled weight decay - there is no weight
 /// decay here at all, the same choice `crates/decide`'s own small objective
 /// makes implicitly by never applying one to a host-side update).
-fn adamw_step(p: &mut [f32], m: &mut [f32], v: &mut [f32], grad: &[f32], lr: f32, t: u32) {
-    let (beta1, beta2, eps) = (0.9f64, 0.999f64, 1e-8f64);
-    let t = t as i32;
-    let bias1 = 1.0 - beta1.powi(t);
-    let bias2 = 1.0 - beta2.powi(t);
+/// One Adam step (no weight decay) through [`adamw::Adam64`]: f64 arithmetic over moments stored in f32.
+fn adam_step(p: &mut [f32], m: &mut [f32], v: &mut [f32], grad: &[f32], lr: f32, t: u32) {
+    let adam = Adam64::with_eps(1e-8);
+    let bc = adam.bias_corrections(t);
     for i in 0..p.len() {
-        let g = grad[i] as f64;
-        m[i] = (beta1 * m[i] as f64 + (1.0 - beta1) * g) as f32;
-        v[i] = (beta2 * v[i] as f64 + (1.0 - beta2) * g * g) as f32;
-        let m_hat = m[i] as f64 / bias1;
-        let v_hat = v[i] as f64 / bias2;
-        p[i] -= (lr as f64 * m_hat / (v_hat.sqrt() + eps)) as f32;
+        let (mut mi, mut vi) = (f64::from(m[i]), f64::from(v[i]));
+        adam.moments(f64::from(grad[i]), &mut mi, &mut vi);
+        (m[i], v[i]) = (mi as f32, vi as f32);
+        p[i] -= adam.descent(bc, f64::from(lr), f64::from(m[i]), f64::from(v[i])) as f32;
     }
 }
 
@@ -374,6 +373,24 @@ mod tests {
         let cos = e.cosine_similarity(&out);
         assert!(cos > 0.95, "expected near-identity projection, cosine similarity was {cos}");
     }
+
+    /// What a short run produces, pinned (`brain_testutil::pinned`): every step's loss and the head it ends at, so a
+    /// change to the objective or to the optimizer step shows what it moved.
+    #[test]
+    fn a_short_run_stays_pinned() {
+        let dim = 6;
+        let anchors: Vec<Embedding> = (0..4).map(|i| Embedding::from(rand_unit(dim, 500 + i as u64))).collect();
+        let positives: Vec<Embedding> = (0..4).map(|i| Embedding::from(rand_unit(dim, 600 + i as u64))).collect();
+        let mut trainer = EmbeddingTrainer::new(dim, 7);
+        let losses: Vec<f32> = (0..12).map(|_| trainer.step(&anchors, &positives, 0.05)).collect();
+        let got = [("losses".to_string(), losses), ("w".to_string(), trainer.w.clone()), ("b".to_string(), trainer.b.clone())];
+        brain_testutil::pinned::assert_pinned("embedding head run", &got, &RUN, 1e-5);
+    }
+
+    const RUN: brain_testutil::pinned::Pins = brain_testutil::pinned::Pins {
+        bits: 0xae6a94c76f3f0442,
+        tensors: &[("losses", 6.202890091149911e0, 5.631408587098122e0), ("w", 3.017945430195087e0, -1.85000716522336e0), ("b", 6.239080696525962e-1, 7.605110630393028e-1)],
+    };
 
     /// Training must reduce the batch's own loss - the one end-to-end
     /// contract `step` owes a caller, independent of the hand-derived
