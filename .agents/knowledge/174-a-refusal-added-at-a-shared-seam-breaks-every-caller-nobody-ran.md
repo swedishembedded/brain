@@ -18,7 +18,7 @@ exercised. From then on they panicked instead of dispatching:
 - `vae::blocks` and `vae::blocks3d`'s lowered convolutions (`matmul_reg3` and the `nlc_bias_nchw`
   epilogue), so every VAE conv above the GEMM threshold, and their backward (`matmul_dw_reg`,
   `matmul_dw_reg_splitk`, `matmul_dx_reg`);
-- `audio::conv`'s lowered conv1d, `model::block`'s fused hd256 paged prefill, gpt2's and flux2's
+- `gpu_core::conv`'s lowered conv1d, `model::block`'s fused hd256 paged prefill, gpt2's and flux2's
   backward GEMMs, `vision::PReLU`'s backward.
 
 ## Why

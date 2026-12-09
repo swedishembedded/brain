@@ -10,7 +10,7 @@
 //! (read directly, not from the paper). See `hift_config`'s module doc for
 //! the CausalHiFTGenerator (CosyVoice 3) gap this does not cover.
 //!
-//! Every conv reuses `audio::conv`'s CPU reference kernels
+//! Every conv reuses `gpu_core::conv`'s CPU reference kernels
 //! (`conv1d_ref`/`convtr1d_ref`, the same math `wgsl/conv1d.wgsl` computes -
 //! see that module's doc), `audio::snake`/`audio::act` for the Snake/ELU
 //! activations, and `audio::istft` for the STFT/ISTFT pair - a host (not
@@ -57,7 +57,7 @@
 //! production RNG choice) - NOT bit-exact with the reference.
 
 use audio::act::elu_ref;
-use audio::conv::{conv1d_ref, convtr1d_ref, Conv1d};
+use gpu_core::conv::{conv1d_ref, convtr1d_ref, Conv1d};
 use audio::istft::{istft as istft_overlap_add, stft as stft_forward, StftConfig};
 use audio::snake::{snake1d_ref, Snake1d};
 use data::rng::Rng;

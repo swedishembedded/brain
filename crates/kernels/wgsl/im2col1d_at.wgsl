@@ -39,7 +39,7 @@
 // `K = 1` does NOT come here: at `stride = 1, pad = 0` the col operand would be
 // x transposed, and the transpose-free lowering is instead
 // `matmul_dx_reg`'s NN form straight over the native NCL input (see
-// `audio::conv`).
+// `gpu_core::conv`).
 //
 // Threads are indexed by the col element, so the WRITE is fully coalesced and
 // the read gathers x in `K`-float runs - the same trade `im2col_at` measured

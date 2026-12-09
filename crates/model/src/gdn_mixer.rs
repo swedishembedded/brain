@@ -26,7 +26,7 @@
 
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 
-use audio::conv::{conv1d_bwd, conv1d_fwd, Conv1d, ConvKernels};
+use gpu_core::conv::{conv1d_bwd, conv1d_fwd, Conv1d, ConvKernels};
 
 use crate::block::{kv_expand_bwd, kv_expand_fwd, rmsnorm_bwd, rmsnorm_fwd, KernelIds, ProjBwd};
 use crate::gdn::{
@@ -42,7 +42,7 @@ use crate::gdn::{
 pub struct GdnMixerIds {
     /// `rmsnorm`/`rms_inv`/`rmsnorm_dx`/`rmsnorm_dw` for the gated RMSNorm.
     pub kernels: KernelIds,
-    /// Depthwise causal conv1d fwd/dx/dw (`crates/audio/src/conv.rs`).
+    /// Depthwise causal conv1d fwd/dx/dw (`crates/gpu-core/src/conv.rs`).
     pub conv: ConvKernels,
     /// [`crate::gdn::gdn_chunk_fwd`]/[`crate::gdn::gdn_chunk_fwd_train`]'s own ids.
     pub chunk: GdnIds,

@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! Correctness gate for [`audio::conv::fold_weight_norm`], hoisted out of
+//! Correctness gate for [`gpu_core::conv::fold_weight_norm`], hoisted out of
 //! `crates/minimaxmusic3/src/vocoder.rs` (a previously-paid-for bug class:
 //! `weight_norm`'s `dim=0` is dim 0 of the STORED tensor, which for
 //! `ConvTranspose1d` is `Cin`, not `Cout` - getting that axis wrong is
 //! silent, not a shape error, since `Cin` and `Cout` are often both plausible
 //! dimensions).
 
-use audio::conv::fold_weight_norm;
+use gpu_core::conv::fold_weight_norm;
 
-#[test]
+#[brain_testutil::test]
 fn matches_pytorch_dim0_formula() {
     // d0=2 rows, rest=3: v = [[3,4,0],[0,0,5]] -> ||v[0]||=5, ||v[1]||=5.
     let v = [3.0f32, 4.0, 0.0, 0.0, 0.0, 5.0];
@@ -24,7 +24,7 @@ fn matches_pytorch_dim0_formula() {
     assert!((out[5] - 10.0).abs() < 1e-6);
 }
 
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "weight_g")]
 fn mismatched_d0_panics() {
     let v = [1.0f32; 6];

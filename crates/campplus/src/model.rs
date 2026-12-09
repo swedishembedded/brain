@@ -12,7 +12,7 @@
 //!   take one scalar `stride`). `conv3d`'s NCTHW layout at `T=1` is
 //!   bit-identical to NCHW and it happens to carry a fused bias - see
 //!   `crate::import`'s module doc.
-//! * **`xvector.*` runs as `audio::conv::Conv1d` + `conv1d_fwd`**, with bias
+//! * **`xvector.*` runs as `gpu_core::conv::Conv1d` + `conv1d_fwd`**, with bias
 //!   added separately via `add_chan_inplace` (the kernel has no bias input).
 //! * **The `FCM -> xvector.tdnn` reshape (`(C,Hf,T) -> (C*Hf,T)`) is not a
 //!   dispatch at all.** Both sides are row-major NCHW with `W=T`, so merging
@@ -46,7 +46,7 @@
 
 use std::collections::HashMap;
 
-use audio::conv::{conv1d_fwd, Conv1d, ConvKernels};
+use gpu_core::conv::{conv1d_fwd, Conv1d, ConvKernels};
 use gpu_core::{DeviceBuffer, Gpu};
 
 use crate::config::CampplusConfig;

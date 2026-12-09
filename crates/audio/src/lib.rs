@@ -5,11 +5,6 @@
 //! spectrogram- or waveform-based model composes from, all fp32 and
 //! dependency-light so they share the brain engine's portability constraints:
 //!   * [`wav`]   - canonical PCM WAV read/write (f32, mono or per channel).
-//!   * [`conv`]  - 1D conv / transposed-conv `Step`-builders over the shared
-//!     WGSL engine (+ CPU reference oracles), the audio analogue of
-//!     `model::block`. Backs the codec, ECAPA speaker encoder and GAN vocoder.
-//!     Also hosts [`conv::fold_weight_norm`], the `nn.utils.weight_norm`
-//!     fold every weight-normalized checkpoint import needs.
 //!   * [`act`] - elementwise activation `Step`-builders (currently ELU).
 //!   * [`mel`] - STFT + mel-spectrogram features and the log-mel backward (the
 //!     gradient wrt the waveform), with a mixed-radix FFT for non-power-of-two `n_fft`.
@@ -29,7 +24,6 @@
 pub mod act;
 pub mod asr_caps;
 pub mod asr_frontend;
-pub mod conv;
 pub mod decode;
 pub mod istft;
 pub mod kaldi_fbank;

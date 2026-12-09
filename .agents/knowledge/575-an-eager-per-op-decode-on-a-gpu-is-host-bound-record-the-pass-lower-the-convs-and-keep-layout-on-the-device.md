@@ -17,7 +17,7 @@ visible in a correctness test:
   ConvNeXt LayerNorm and GELU read back a `[L, 4C]` activation to compute on the host.
 
 What fixed it, all from parts that already existed: a `Pass` that records its steps and submits them in batches
-(`mimi::model`), `audio::conv::conv1d_bias_fwd` / `convtr1d_bias_fwd` for every conv (GEMM lowering with the bias fused,
+(`mimi::model`), `gpu_core::conv::conv1d_bias_fwd` / `convtr1d_bias_fwd` for every conv (GEMM lowering with the bias fused,
 the direct kernel where the selector says so), the `nchw_nlc` / `nlc_nchw` permute kernels, the `layernorm` kernel with
 the reference's eps as its parameter and `gelu_erf`, and `hold_freed_blocks` / `retain_freed_blocks` so a repeated decode
 takes its blocks from the backend's pool instead of the driver. Only the final waveform read crosses to the host.

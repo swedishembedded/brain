@@ -47,7 +47,7 @@
 //! for why `language_model/` specifically, not the checkpoint's other,
 //! same-shaped but architecturally different `qwen_7B/qwen_7B/` directory),
 //! `data::qwen_tokenizer::QwenBpe` for tokenization,
-//! `audio::conv` (forward AND backward) for every conv/conv-transpose in the
+//! `gpu_core::conv` (forward AND backward) for every conv/conv-transpose in the
 //! vocoder, `model::block`'s `Bidir`/`rope2d_partial`/`LayerNorm`/`swiglu`/
 //! `kv_expand` Step-builders for the DiT's bidirectional partial-RoPE
 //! transformer blocks, and `diffusion::FlowMatchEulerScheduler` (with its new

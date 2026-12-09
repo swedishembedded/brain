@@ -283,7 +283,7 @@ fn gather_codebook(w: &W, table: &str, codes: &[i64], col: usize, nq: usize, t: 
 }
 
 fn full_causal_conv(w: &W, prefix: &str, x: &[f32], cin: usize, cout: usize, k: usize, dil: usize, groups: usize, l: usize) -> Vec<f32> {
-    use audio::conv::{conv1d_ref, Conv1d};
+    use gpu_core::conv::{conv1d_ref, Conv1d};
     let ctx = dil * (k - 1);
     let lin = ctx + l;
     let mut xin = vec![0.0f32; cin * lin];

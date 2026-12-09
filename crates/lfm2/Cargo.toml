@@ -19,7 +19,6 @@ brain-kernels.workspace = true
 brain-model.workspace = true
 brain-paramstore.workspace = true
 brain-optim.workspace = true
-brain-audio.workspace = true
 brain-capability.workspace = true
 brain-data.workspace = true
 brain-modelstore.workspace = true

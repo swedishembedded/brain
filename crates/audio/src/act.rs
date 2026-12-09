@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! ELU activation Step-builders, plus a CPU reference oracle used as a test
-//! oracle. Same shape as [`crate::conv`]/[`crate::snake`]: pure dispatch
+//! oracle. Same shape as [`gpu_core::conv`]/[`crate::snake`]: pure dispatch
 //! assembly over `kernels::ELU`/`kernels::ELU_BWD` - shapes + buffers in,
 //! `Step`s out. Added for CosyVoice's `ConvRNNF0Predictor` (5 conv layers
 //! with ELU activation, despite the name no RNN), but kept general: any

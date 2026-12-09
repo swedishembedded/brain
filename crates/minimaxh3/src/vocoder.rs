@@ -64,7 +64,7 @@
 
 use std::collections::HashMap;
 
-use audio::conv::{ConvGemmKernels, ConvKernels, ConvScratch};
+use gpu_core::conv::{ConvGemmKernels, ConvKernels, ConvScratch};
 use gpu_core::{DeviceBuffer, Gpu};
 use vae::blocks::Tensors;
 
@@ -313,11 +313,11 @@ impl<'a> Ctx<'a> {
 /// Symmetric "same" plain `conv1d` (stride 1, `Lo == L`, `pad = dilation*(k-1)/2`).
 fn conv1d_same(cx: &mut Ctx, prefix: &str, c: u32, k: u32, dilation: u32, l: u32, x: &DeviceBuffer) -> DeviceBuffer {
     let pad = dilation * (k - 1) / 2;
-    let cfg = audio::conv::Conv1d { n: 1, cin: c, l, cout: c, k, stride: 1, pad, dilation, groups: 1, lo: l };
+    let cfg = gpu_core::conv::Conv1d { n: 1, cin: c, l, cout: c, k, stride: 1, pad, dilation, groups: 1, lo: l };
     let wgt = cx.upload(&format!("{prefix}.weight"));
     let bias = cx.upload(&format!("{prefix}.bias"));
     let y = cx.gpu.storage((c * l) as u64);
-    let steps = audio::conv::conv1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id()), &cfg, x, &wgt, &bias, &y, &mut cx.scratch);
+    let steps = gpu_core::conv::conv1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id()), &cfg, x, &wgt, &bias, &y, &mut cx.scratch);
     cx.gpu.submit(&[], &steps);
     y
 }
@@ -329,23 +329,23 @@ fn conv1d_same(cx: &mut Ctx, prefix: &str, c: u32, k: u32, dilation: u32, l: u32
 /// zeroed bias rather than a second code path, so the selector's decision is
 /// shared.
 fn conv1d_kx(cx: &mut Ctx, prefix: &str, cin: u32, cout: u32, k: u32, l: u32, has_bias: bool, x: &DeviceBuffer) -> DeviceBuffer {
-    let cfg = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride: 1, pad: k / 2, dilation: 1, groups: 1, lo: l };
+    let cfg = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride: 1, pad: k / 2, dilation: 1, groups: 1, lo: l };
     let wgt = cx.upload(&format!("{prefix}.weight"));
     let bias = if has_bias { cx.upload(&format!("{prefix}.bias")) } else { cx.zero_bias_for(cout) };
     let y = cx.gpu.storage((cout * l) as u64);
-    let steps = audio::conv::conv1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id()), &cfg, x, &wgt, &bias, &y, &mut cx.scratch);
+    let steps = gpu_core::conv::conv1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id()), &cfg, x, &wgt, &bias, &y, &mut cx.scratch);
     cx.gpu.submit(&[], &steps);
     y
 }
 
 fn convtr1d(cx: &mut Ctx, prefix: &str, cin: u32, cout: u32, k: u32, stride: u32, l: u32, x: &DeviceBuffer) -> (DeviceBuffer, u32) {
     let pad = (k - stride) / 2;
-    let lo = audio::conv::Conv1d::out_len_transposed(l, k, stride, pad, 0, 1);
-    let cfg = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
+    let lo = gpu_core::conv::Conv1d::out_len_transposed(l, k, stride, pad, 0, 1);
+    let cfg = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
     let wgt = cx.upload(&format!("{prefix}.weight"));
     let bias = cx.upload(&format!("{prefix}.bias"));
     let y = cx.gpu.storage((cout * lo) as u64);
-    let steps = audio::conv::convtr1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id_tr()), &cfg, x, &wgt, &bias, &y, &mut cx.scratch);
+    let steps = gpu_core::conv::convtr1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id_tr()), &cfg, x, &wgt, &bias, &y, &mut cx.scratch);
     cx.gpu.submit(&[], &steps);
     (y, lo)
 }
@@ -375,11 +375,11 @@ fn antialias_upsample(cx: &mut Ctx, filter_name: &str, c: u32, l: u32, x: &Devic
     let (pbuf, lp) = cx.pad_edge(x, c, l, pad, pad);
     let fbuf = cx.filter(filter_name, c, AA_RATIO as f32);
     let crop = pad * AA_RATIO + (AA_K - AA_RATIO) / 2; // 15
-    let lo = audio::conv::Conv1d::out_len_transposed(lp, AA_K, AA_RATIO, crop, 0, 1);
+    let lo = gpu_core::conv::Conv1d::out_len_transposed(lp, AA_K, AA_RATIO, crop, 0, 1);
     debug_assert_eq!(lo, 2 * l, "antialias_upsample: {lo}, expected {}", 2 * l);
-    let cfg = audio::conv::Conv1d { n: 1, cin: c, l: lp, cout: c, k: AA_K, stride: AA_RATIO, pad: crop, dilation: 1, groups: c, lo };
+    let cfg = gpu_core::conv::Conv1d { n: 1, cin: c, l: lp, cout: c, k: AA_K, stride: AA_RATIO, pad: crop, dilation: 1, groups: c, lo };
     let y = cx.gpu.storage((c * lo) as u64);
-    cx.gpu.submit(&[], &[audio::conv::convtr1d_fwd(&cx.gpu, &kernels_id_tr(), &cfg, &pbuf, &fbuf, &y)]);
+    cx.gpu.submit(&[], &[gpu_core::conv::convtr1d_fwd(&cx.gpu, &kernels_id_tr(), &cfg, &pbuf, &fbuf, &y)]);
     y
 }
 
@@ -392,9 +392,9 @@ fn antialias_downsample(cx: &mut Ctx, filter_name: &str, c: u32, l: u32, x: &Dev
     let fbuf = cx.filter(filter_name, c, 1.0);
     let lo = (lp - AA_K) / AA_RATIO + 1;
     debug_assert_eq!(lo, l / 2, "antialias_downsample: {lo}, expected {}", l / 2);
-    let cfg = audio::conv::Conv1d { n: 1, cin: c, l: lp, cout: c, k: AA_K, stride: AA_RATIO, pad: 0, dilation: 1, groups: c, lo };
+    let cfg = gpu_core::conv::Conv1d { n: 1, cin: c, l: lp, cout: c, k: AA_K, stride: AA_RATIO, pad: 0, dilation: 1, groups: c, lo };
     let y = cx.gpu.storage((c * lo) as u64);
-    cx.gpu.submit(&[], &[audio::conv::conv1d_fwd(&cx.gpu, &kernels_id(), &cfg, &pbuf, &fbuf, &y)]);
+    cx.gpu.submit(&[], &[gpu_core::conv::conv1d_fwd(&cx.gpu, &kernels_id(), &cfg, &pbuf, &fbuf, &y)]);
     y
 }
 

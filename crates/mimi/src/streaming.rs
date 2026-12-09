@@ -20,7 +20,7 @@
 //!
 //! Both are exact (see the tests): concatenating the per-chunk outputs equals the
 //! one-shot output, which equals the reference causal op. Built on the pure-CPU
-//! [`audio::conv`] references so the state math is validated without a GPU/NPU.
+//! [`gpu_core::conv`] references so the state math is validated without a GPU/NPU.
 
 use backend_cpu::par;
 
@@ -350,7 +350,7 @@ mod tests {
     /// `StreamConvTr1dSym`'s ONE-SHOT call (not just its own chunked-vs-full
     /// self-consistency, which `stream_convtr1d_sym_chunked_equals_full`
     /// already proves) against the REAL GPU kernel dispatch
-    /// (`audio::conv::convtr1d_fwd`, the exact call `mimi::model::Codec::
+    /// (`gpu_core::conv::convtr1d_fwd`, the exact call `mimi::model::Codec::
     /// causal_convtr_sym` makes) on the SAME weights -- an independent
     /// witness, not a self-check, so this test cannot pass merely because
     /// the streaming primitive and its own oracle share a bug.
@@ -368,12 +368,12 @@ mod tests {
 
         // Real kernel dispatch, same params causal_convtr_sym itself builds.
         let g = gpu_core::testgpu::dev(&[("convtr1d", kernels::CONVTR1D)]);
-        let ck = audio::conv::ConvKernels { fwd: 0, dx: 0, dw: 0 };
-        let c = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
+        let ck = gpu_core::conv::ConvKernels { fwd: 0, dx: 0, dw: 0 };
+        let c = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
         let xb = g.storage_init("x", &x);
         let wb = g.storage_init("w", &w);
         let out = g.storage((cout * lo) as u64);
-        g.submit(&[], &[audio::conv::convtr1d_fwd(&g, &ck, &c, &xb, &wb, &out)]);
+        g.submit(&[], &[gpu_core::conv::convtr1d_fwd(&g, &ck, &c, &xb, &wb, &out)]);
         let mut want = g.read(&out, (cout * lo) as usize).to_vec();
         // The kernel dispatch has no bias add (causal_convtr_sym adds it
         // separately via add_ncl_bias) -- add it here to compare apples to

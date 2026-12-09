@@ -7,7 +7,7 @@
 //! `#[ignore]`d: it is a benchmark, not a gate. Run it with
 //!
 //! ```text
-//! cargo test --release -p brain-audio --test bench_conv1d_lowering -- --ignored --nocapture
+//! cargo test --release --offline -p brain-gpu-core --test it -- bench_conv1d_lowering --ignored --nocapture
 //! ```
 //!
 //! Method, following this repo's kernel-measurement discipline:
@@ -26,7 +26,7 @@
 //! The shapes are the MiniMax-Music-3 vocoder's own: a k=7 pad-3 residual conv
 //! and a `K = 2·stride` upsampling transposed conv, at the lengths those run at.
 
-use audio::conv::{conv1d_bias_fwd, conv1d_ref, convtr1d_bias_fwd, convtr1d_ref, Conv1d, ConvGemmKernels, ConvKernels, ConvScratch};
+use gpu_core::conv::{conv1d_bias_fwd, conv1d_ref, convtr1d_bias_fwd, convtr1d_ref, Conv1d, ConvGemmKernels, ConvKernels, ConvScratch};
 use data::rng::Lcg;
 use gpu_core::{DeviceBuffer, Gpu, Step};
 
@@ -154,7 +154,7 @@ fn sweep(label: &str, g: &Gpu, transposed: bool, shape: impl Fn(u32) -> Conv1d) 
     }
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore]
 fn bench_conv1d_lowering_crossover() {
     let g = Gpu::new_gpu(PIPELINES);

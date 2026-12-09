@@ -85,7 +85,7 @@ impl GraphBuilder {
     }
 
     /// Append a 1-D `ConvTranspose`: registers the weight (`[Cin, Cout/group, K]`,
-    /// the brain `audio::conv` layout) and optional bias (`[Cout]`) as
+    /// the brain `gpu_core::conv` layout) and optional bias (`[Cout]`) as
     /// initializers, then the node. `node_name` names both the op and its
     /// weight/bias initializers; the output tensor is `out`. See
     /// [`crate::conv::ConvTranspose1d`] for the shape/padding conventions.

@@ -6,7 +6,7 @@
 //! Front-end log-mel (its own STFT in `mel`, `audio::mel`'s filterbank) -> initial TDNN block -> 3× SE-Res2Net
 //! blocks (Res2Net dilated convs + Squeeze-Excitation) -> multi-layer feature
 //! aggregation -> attentive statistics pooling -> 1×1 conv -> speaker embedding.
-//! All convs are 1D (`audio::conv`); imports the official `speaker_encoder.*`
+//! All convs are 1D (`gpu_core::conv`); imports the official `speaker_encoder.*`
 //! weights from the 0.6B/1.7B checkpoints.
 
 pub mod config;

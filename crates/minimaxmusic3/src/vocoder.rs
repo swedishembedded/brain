@@ -8,7 +8,7 @@
 //! (stereo) by treating each channel as its own `latent_channels/2`-wide
 //! stream (`batch*2` in the NCL layout).
 //!
-//! Every conv/conv-transpose reuses `audio::conv`'s device kernels (forward
+//! Every conv/conv-transpose reuses `gpu_core::conv`'s device kernels (forward
 //! AND backward already exist there); the Snake activation is
 //! `audio::snake` (this port's own single-parameter form - the checkpoint's
 //! `Snake1d`, not `kernels::SNAKE_BETA`'s two-parameter log-space BigVGAN
@@ -17,7 +17,7 @@
 //! so it belongs on the same tape-based device engine every other serving
 //! path uses.
 
-use audio::conv::{conv1d_bias_fwd, convtr1d_bias_fwd, fold_weight_norm, Conv1d, ConvGemmKernels, ConvKernels, ConvScratch};
+use gpu_core::conv::{conv1d_bias_fwd, convtr1d_bias_fwd, fold_weight_norm, Conv1d, ConvGemmKernels, ConvKernels, ConvScratch};
 use audio::snake::{snake1d_fwd, Snake1d, SnakeKernels};
 use checkpoint::safetensors::{self, StTensor};
 use gpu_core::{DeviceBuffer, Gpu, Step};
@@ -29,7 +29,7 @@ use crate::config::VocoderConfig;
 /// This crate's own kernel list for the vocoder's device forward. Index
 /// order fixes the constants below - keep them in lockstep with any edit here.
 ///
-/// Slots 5..10 are `audio::conv`'s GEMM lowering (`im2col1d_at`,
+/// Slots 5..10 are `gpu_core::conv`'s GEMM lowering (`im2col1d_at`,
 /// `matmul_reg3`, `matmul_dx_reg`, `matmul_dw_reg_splitk`, `nlc_bias_nchw`,
 /// `col2im1d_bias`). They are APPENDED, so nothing that indexes this list by
 /// the first five moves, and `conv1d`/`convtr1d` stay registered because the
@@ -71,7 +71,7 @@ const SNAKE_EPS: f32 = 1e-9;
 /// per-conv scratch would keep all 28 of them resident at once (~4 GB here)
 /// instead of one buffer sized for the largest. Reuse is safe because
 /// dispatches execute in submit order with the backend's inter-dispatch
-/// barriers - see `audio::conv::ConvScratch`.
+/// barriers - see `gpu_core::conv::ConvScratch`.
 #[derive(Default)]
 struct Tape {
     steps: Vec<Step>,
@@ -315,7 +315,7 @@ mod tests {
     use super::*;
 
     // `fold_weight_norm`'s own correctness gate now lives with the hoisted
-    // implementation: `crates/audio/tests/it/weight_norm.rs`.
+    // implementation: `crates/gpu-core/tests/it/weight_norm.rs`.
 
     #[test]
     fn even_stride_transposed_conv_output_length_is_exactly_l_times_stride() {

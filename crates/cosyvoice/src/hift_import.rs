@@ -3,7 +3,7 @@
 
 //! Import `hift.pt` (a `torch.save`'d `HiFTGenerator.state_dict()`) into
 //! [`HiftWeights`], folding every `nn.utils.parametrizations.weight_norm`
-//! pair at import time via `audio::conv::fold_weight_norm` (already hoisted;
+//! pair at import time via `gpu_core::conv::fold_weight_norm` (already hoisted;
 //! not reimplemented here).
 //!
 //! **Real gotcha, verified against the actual checkpoint (not assumed):**
@@ -24,12 +24,12 @@
 
 use std::collections::HashMap;
 
-use audio::conv::fold_weight_norm;
+use gpu_core::conv::fold_weight_norm;
 use checkpoint::torchpt::NamedTensor;
 
 use crate::hift_config::HiftConfig;
 
-/// A conv's folded weight + bias, ready for `audio::conv::conv1d_ref` /
+/// A conv's folded weight + bias, ready for `gpu_core::conv::conv1d_ref` /
 /// `convtr1d_ref`.
 #[derive(Clone)]
 pub struct ConvW {
@@ -90,7 +90,7 @@ impl TensorMap {
     /// A weight-normed conv (the new `parametrizations.weight.{original0,
     /// original1}` key pair - see this module's doc), folded at import time.
     /// `d0` is `weight_v`'s (== `original1`'s) leading dim: `Cout` for a
-    /// plain `Conv1d`, `Cin` for a `ConvTranspose1d` (`audio::conv::
+    /// plain `Conv1d`, `Cin` for a `ConvTranspose1d` (`gpu_core::conv::
     /// fold_weight_norm`'s own contract).
     fn wn_conv(&mut self, prefix: &str, d0: usize) -> Result<ConvW, String> {
         let g = self.take(&format!("{prefix}.parametrizations.weight.original0"))?.data;
@@ -148,7 +148,7 @@ pub fn import_hift_pt(path: &str, cfg: &HiftConfig) -> Result<HiftWeights, Strin
 
     let mut ups: Vec<ConvW> = Vec::with_capacity(3);
     for (i, _) in cfg.upsample_rates.iter().enumerate() {
-        // ConvTranspose1d weight_norm dim=0 is Cin (audio::conv's documented
+        // ConvTranspose1d weight_norm dim=0 is Cin (gpu_core::conv's documented
         // contract): Cin = base_channels / 2^i for stage i.
         let cin = base / (1 << i);
         ups.push(map.wn_conv(&format!("ups.{i}"), cin)?);

@@ -45,7 +45,7 @@
 // consecutive `li` for a given tap, so an active tap's lanes touch a contiguous
 // run instead of striding by `Cout*K`.
 //
-// Groups: `G = 1` only (`audio::conv`'s selector keeps grouped transposed
+// Groups: `G = 1` only (`gpu_core::conv`'s selector keeps grouped transposed
 // convs on the direct kernel), so `co_local == co`.
 //
 // One invocation per OUTPUT element; writes are contiguous in `lo`.

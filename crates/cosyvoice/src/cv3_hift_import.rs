@@ -44,7 +44,7 @@
 
 use std::collections::HashMap;
 
-use audio::conv::fold_weight_norm;
+use gpu_core::conv::fold_weight_norm;
 use checkpoint::torchpt::NamedTensor;
 
 use crate::cv3_hift_config::Cv3HiftConfig;

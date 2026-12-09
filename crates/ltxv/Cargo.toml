@@ -60,7 +60,7 @@ brain-imaging.workspace = true
 # crate's module path (`ltxv::pipeline`, `ltxv::dit`), which is what labels
 # each line with the component it came from.
 tracing.workspace = true
-# `audio::conv::{Conv1d, conv1d_fwd, convtr1d_fwd}` - the vocoder's 1D
+# `gpu_core::conv::{Conv1d, conv1d_fwd, convtr1d_fwd}` - the vocoder's 1D
 # (transposed) conv `Step`-builders, reused rather than reimplemented.
 brain-audio.workspace = true
 # The real Gemma-4-12B text encoder (`crate::pipeline`'s real-checkpoint

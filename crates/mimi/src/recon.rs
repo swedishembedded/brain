@@ -18,7 +18,7 @@
 //!   * [`StraightThroughVq`] - vector-quantize each frame to its nearest codebook entry; the decoder sees the
 //!     quantized vectors, the gradient flows to the encoder by the **straight-through estimator** (identity) plus a
 //!     commitment term `beta ||z - sg(q)||^2`;
-//!   * [`ConvReconAE`] - a tiny causal-conv encoder/decoder over the shared WGSL engine (`audio::conv` fwd +
+//!   * [`ConvReconAE`] - a tiny causal-conv encoder/decoder over the shared WGSL engine (`gpu_core::conv` fwd +
 //!     `conv1d_dx`/`conv1d_dw` bwd), so the conv gradients are the real kernel gradients.
 //!
 //! [`ConvReconAE::gradcheck`] freezes the VQ assignment (the argmin is piecewise constant; the straight-through
@@ -36,7 +36,7 @@
 //! The published codec recipe also distils a WavLM teacher into the first quantizer's output; that needs a teacher
 //! model brain does not have and is not part of this trainer.
 
-use audio::conv::{Conv1d, ConvKernels};
+use gpu_core::conv::{Conv1d, ConvKernels};
 use audio::mel::{log_mel, log_mel_backward, MelConfig};
 use bytemuck::cast_slice;
 use gpu_core::{BufUsage, DeviceBuffer, Gpu};
@@ -295,7 +295,7 @@ impl ConvReconAE {
         let web = self.up(&self.we);
         let zb = self.gpu.storage((self.c * l) as u64);
         let c = self.conv(1, self.c, l);
-        self.gpu.submit(&[], &[audio::conv::conv1d_fwd(&self.gpu, &ConvKernels { fwd: RC_CONV1D, dx: 0, dw: 0 }, &c, &xb, &web, &zb)]);
+        self.gpu.submit(&[], &[gpu_core::conv::conv1d_fwd(&self.gpu, &ConvKernels { fwd: RC_CONV1D, dx: 0, dw: 0 }, &c, &xb, &web, &zb)]);
         (self.gpu.read(&zb, (self.c * l) as usize), l)
     }
 
@@ -306,7 +306,7 @@ impl ConvReconAE {
         let wdb = self.up(&self.wd);
         let yb = self.gpu.storage(l as u64);
         let c = self.conv(self.c, 1, l);
-        self.gpu.submit(&[], &[audio::conv::conv1d_fwd(&self.gpu, &ConvKernels { fwd: RC_CONV1D, dx: 0, dw: 0 }, &c, &qb, &wdb, &yb)]);
+        self.gpu.submit(&[], &[gpu_core::conv::conv1d_fwd(&self.gpu, &ConvKernels { fwd: RC_CONV1D, dx: 0, dw: 0 }, &c, &qb, &wdb, &yb)]);
         self.gpu.read(&yb, l as usize)
     }
 
@@ -420,7 +420,7 @@ impl ConvReconAE {
         let dqb = self.gpu.storage((self.c * l) as u64);
         let dwdb = self.gpu.storage((self.c * self.k) as u64);
         self.gpu.write(&dwdb, cast_slice(&vec![0.0f32; (self.c * self.k) as usize]));
-        self.gpu.submit(&[], &audio::conv::conv1d_bwd(&self.gpu, &kdec, &cdec, &dyb, &qb, &wdb, Some(&dqb), Some(&dwdb)));
+        self.gpu.submit(&[], &gpu_core::conv::conv1d_bwd(&self.gpu, &kdec, &cdec, &dyb, &qb, &wdb, Some(&dqb), Some(&dwdb)));
         let dq = self.gpu.read(&dqb, (self.c * l) as usize); // [c,L] NCL
         let dwd = self.gpu.read(&dwdb, (self.c * self.k) as usize);
 
@@ -440,7 +440,7 @@ impl ConvReconAE {
         let web = self.up(&self.we);
         let dweb = self.gpu.storage((self.c * self.k) as u64);
         self.gpu.write(&dweb, cast_slice(&vec![0.0f32; (self.c * self.k) as usize]));
-        self.gpu.submit(&[], &audio::conv::conv1d_bwd(&self.gpu, &kenc, &cenc, &dzb, &xb, &web, None, Some(&dweb)));
+        self.gpu.submit(&[], &gpu_core::conv::conv1d_bwd(&self.gpu, &kenc, &cenc, &dzb, &xb, &web, None, Some(&dweb)));
         let dwe = self.gpu.read(&dweb, (self.c * self.k) as usize);
         (dwe, dwd)
     }

@@ -5,7 +5,7 @@
 //! vocoder backward (`minimaxmusic3::train::Trainer`).
 //!
 //! Device style (like `check_sam2`), not host-f64: the vocoder's backward
-//! is composed from shipped WGSL (`audio::conv`'s existing conv/conv-transpose
+//! is composed from shipped WGSL (`gpu_core::conv`'s existing conv/conv-transpose
 //! kernels plus the new `snake1d`/`bias_grad_ncl`/`tanh_act_bwd`), so the
 //! only thing worth checking is those kernels running for real, not a
 //! second host implementation.

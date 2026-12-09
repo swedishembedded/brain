@@ -884,7 +884,6 @@ dependencies = [
 name = "brain-campplus"
 version = "8.0.0"
 dependencies = [
- "brain-audio",
  "brain-gpu-core",
  "brain-kernels",
  "brain-onnx",
@@ -2075,7 +2074,6 @@ dependencies = [
 name = "brain-lfm2"
 version = "8.0.0"
 dependencies = [
- "brain-audio",
  "brain-capability",
  "brain-capability-mock",
  "brain-checkpoint",
@@ -2318,7 +2316,6 @@ dependencies = [
 name = "brain-model"
 version = "8.0.0"
 dependencies = [
- "brain-audio",
  "brain-backend-cpu",
  "brain-capability",
  "brain-capability-mock",
@@ -2716,7 +2713,6 @@ dependencies = [
 name = "brain-qwen35"
 version = "8.0.0"
 dependencies = [
- "brain-audio",
  "brain-backend-cuda",
  "brain-capability",
  "brain-capability-mock",
@@ -3047,7 +3043,7 @@ dependencies = [
 name = "brain-s3tokenizer"
 version = "8.0.0"
 dependencies = [
- "brain-audio",
+ "brain-gpu-core",
  "brain-model",
  "brain-onnx",
  "brain-testutil",

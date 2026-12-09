@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-//! The GEMM-lowered 1D convolutions (`audio::conv::conv1d_bias_fwd` /
+//! The GEMM-lowered 1D convolutions (`gpu_core::conv::conv1d_bias_fwd` /
 //! `convtr1d_bias_fwd`) against a HOST oracle, across the shape space the
 //! lowering has to cover.
 //!
@@ -20,7 +20,7 @@
 //! fallbacks here are real (narrow `Cout`, grouping, no workgroup reductions),
 //! so "it agreed" is only meaningful beside "and it was the lowered form".
 
-use audio::conv::{conv1d_bias_fwd, conv1d_ref, convtr1d_bias_fwd, convtr1d_ref, Conv1d, ConvGemmKernels, ConvKernels, ConvScratch};
+use gpu_core::conv::{conv1d_bias_fwd, conv1d_ref, convtr1d_bias_fwd, convtr1d_ref, Conv1d, ConvGemmKernels, ConvKernels, ConvScratch};
 
 use data::rng::Lcg;
 
@@ -93,7 +93,7 @@ fn conv_case(label: &'static str, n: u32, cin: u32, l: u32, cout: u32, k: u32, s
     Case { label, c: Conv1d { n, cin, l, cout, k, stride, pad, dilation, groups, lo }, want }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lowered_conv1d_matches_the_host_oracle() {
     let g = gpu_core::testgpu::dev(PIPELINES);
     let coop = g.caps().workgroup_reductions;
@@ -149,7 +149,7 @@ fn lowered_conv1d_matches_the_host_oracle() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lowered_convtr1d_matches_the_host_oracle() {
     let g = gpu_core::testgpu::dev(PIPELINES);
     let coop = g.caps().workgroup_reductions;
@@ -209,7 +209,7 @@ fn lowered_convtr1d_matches_the_host_oracle() {
 /// chunking bug at all: `im2col1d_at` ignoring its `pos0` window origin - the
 /// exact defect the windowing exists to get right - passed the entire
 /// shape-coverage test above unnoticed, and is caught here.
-#[test]
+#[brain_testutil::test]
 fn the_chunked_conv1d_matches_the_host_oracle_across_chunk_boundaries() {
     let g = gpu_core::testgpu::dev(PIPELINES);
     if !g.caps().workgroup_reductions {
@@ -270,7 +270,7 @@ fn the_chunked_conv1d_matches_the_host_oracle_across_chunk_boundaries() {
 /// It also pins the thing that forced `matmul_dw_reg_splitk` over
 /// `matmul_dw_reg`: with an ACCUMULATING GEMM the second transposed conv in a
 /// chain would fold the first one's `col` into its own and this would go red.
-#[test]
+#[brain_testutil::test]
 fn a_shared_scratch_survives_a_chain_of_convs() {
     let g = gpu_core::testgpu::dev(PIPELINES);
     if !g.caps().workgroup_reductions {

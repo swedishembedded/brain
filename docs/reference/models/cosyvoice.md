@@ -156,7 +156,7 @@ hift_config,hift_import}.rs`:
 `ConvRNNF0Predictor` (despite the name, no RNN) -> NSF harmonic source
 excitation (`SourceModuleHnNSF`/`SineGen2`) -> BigVGAN-style conv trunk
 (Snake `ResBlock`s, source-fused per upsample stage) -> ISTFT head -> 24 kHz
-waveform. No new kernels - every conv reuses `audio::conv`'s reference
+waveform. No new kernels - every conv reuses `gpu_core::conv`'s reference
 kernels, `audio::snake`/`audio::act` for activations, `audio::istft` for the
 STFT/ISTFT pair.
 

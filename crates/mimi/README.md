@@ -15,7 +15,7 @@ Mirrors the HuggingFace `MimiModel` encoder (`encoder.*` in the checkpoint):
    then 4 downsample stages `[4,5,6,8]` (each: a Snakeless ELU residual block +
    an ELU + a strided causal conv `k=2r`), then a tail ELU + conv to
    `hidden=512`. Causal `MimiConv1d` = LEFT pad `effective_kernel - stride`,
-   output length `ceil(L/stride)` (`audio::conv`, zero pad on the right).
+   output length `ceil(L/stride)` (`gpu_core::conv`, zero pad on the right).
 2. **Encoder transformer** (`encoder.encoder_transformer.layers.*`) — 8 pre-LN
    layers, `nn.LayerNorm` (with bias, eps 1e-5), RoPE GQA (scaling `1/√head_dim`),
    `gelu` MLP `fc2(gelu(fc1))`, per-channel LayerScale. Reuses `model::block`.
@@ -72,7 +72,7 @@ discriminator loss = LSGAN over multi-period + multi-scale waveform discriminato
   waveform discriminators on `conv1d` forward and backward, with LSGAN and feature-matching losses
   and their own AdamW; every weight and the input gradient are gradchecked against an f64 oracle.
 - `ConvReconAE` - tiny causal-conv encoder/decoder over the shared WGSL engine
-  (`audio::conv` fwd + `conv1d_dx`/`conv1d_dw` bwd). `gradcheck()` verifies the reconstruction
+  (`gpu_core::conv` fwd + `conv1d_dx`/`conv1d_dw` bwd). `gradcheck()` verifies the reconstruction
   path against central differences of the straight-through surrogate (frozen VQ assignment, the
   decoder fed `z + (q0 - z0)` with the offset latched, so it decodes `q` at the latch).
   `train_step_report` takes one step and returns every term.

@@ -122,7 +122,7 @@
 //! (the per-token state update, validated against this module's own
 //! [`gdn_chunk_fwd`] at `chunk=1` - see that function's doc) and
 //! [`gdn_causal_conv1d_step`] (the streaming ring-buffer sibling of
-//! `audio::conv::conv1d_fwd`'s whole-sequence causal conv, validated against
+//! `gpu_core::conv::conv1d_fwd`'s whole-sequence causal conv, validated against
 //! it the same way).
 //!
 //! ## Backward
@@ -2476,7 +2476,7 @@ pub fn gdn_recurrent_step(
 // Qwen3.5's GDN layer runs `in_proj_qkv`'s output through a causal depthwise
 // `Conv1d` (`kernel_size=4`, `groups=conv_dim`, i.e. one independent K-tap FIR
 // filter per channel) before the recurrence above ever sees `query`/`key`/
-// `value`. `audio::conv::conv1d_fwd` (`conv1d.wgsl`) already computes this for
+// `value`. `gpu_core::conv::conv1d_fwd` (`conv1d.wgsl`) already computes this for
 // a WHOLE sequence at once (causal expressed as a left `pad=K-1`); decode
 // needs the streaming, one-token-at-a-time sibling, since re-running the
 // whole-sequence kernel over a growing sequence every step would be O(T^2).
@@ -2484,7 +2484,7 @@ pub fn gdn_recurrent_step(
 // [`gdn_causal_conv1d_step`] is a thin `Step` wrapper around the new
 // `causal_conv1d_step.wgsl` kernel (see that file's own header for the exact
 // per-`(n,c)` math and why NO existing kernel fit without an `N`x memory
-// cost before adding it). Kept in this module (rather than `audio::conv`,
+// cost before adding it). Kept in this module (rather than `gpu_core::conv`,
 // where `conv1d_fwd` itself lives)
 // because its only caller is GDN-shaped decode and its state -- a per-`(n,c)`
 // history ring buffer -- is exactly the kind of persisted-across-calls decode

@@ -4,9 +4,10 @@
 //! 1D convolution Step-builders over the shared WGSL engine, plus tiny CPU
 //! reference implementations used as test oracles.
 //!
-//! The codec conv encoder/decoder, the ECAPA speaker encoder, and the GAN
-//! vocoder are all stacks of (transposed) 1D convolutions; these builders are
-//! the audio analogue of `model::block`'s RMSNorm/RoPE/GQA/SwiGLU helpers. They
+//! The codec conv encoder/decoder, the ECAPA speaker encoder and the GAN
+//! vocoder are stacks of (transposed) 1D convolutions, and the Gated DeltaNet
+//! mixer and LFM2 run a short causal one; every one of them builds its convs
+//! here, beside [`crate::lower`] whose arithmetic the GEMM lowering uses. They
 //! are pure dispatch assembly — shapes + buffers in, `Step`s out — and carry no
 //! ParamStore / model concerns. Both NCL convolutions use grouping + dilation;
 //! causal convs are expressed as a LEFT pad of `dilation*(K-1)` with `lo == l`.
@@ -32,8 +33,8 @@
 //! Cin/G, K]` is `[Cout, Cin*K]` row-major, and `[Cin, Cout/G, K]` is `[Cin,
 //! Cout*K]`. No transpose, no permute, on either side.
 
-use gpu_core::select::{DefaultSelector, KernelSelector, KernelVariant, Op, OpShape};
-use gpu_core::{DeviceBuffer, Gpu, Step};
+use crate::select::{DefaultSelector, KernelSelector, KernelVariant, Op, OpShape};
+use crate::{DeviceBuffer, Gpu, Step};
 
 /// Shape + hyperparameters of a 1D convolution (forward and both gradients share
 /// this, since the kernels take an identical 10-word uniform).
@@ -188,7 +189,7 @@ pub struct ConvGemmKernels {
 /// Two slots, grown on demand and never shrunk:
 ///
 /// * `col` - the chunked `im2col1d_at` operand, bounded by
-///   [`gpu_core::lower::col_budget_floats`];
+///   [`crate::lower::col_budget_floats`];
 /// * `out` - the GEMM's output before the epilogue (`[Lo, Cout]` for
 ///   `conv1d`, `[Cout*K, L]` for `convtr1d`). The two never overlap in time,
 ///   so one buffer serves both and the peak is the larger.
@@ -204,7 +205,7 @@ pub struct ConvScratch {
     budget_mib: u64,
     /// The vendor GEMM the lowered products take when it is active ([`Self::with_gemm`]), in binary32 throughout:
     /// the same precision as the register-tiled kernels, a different summation order. `None` keeps the kernels.
-    gemm: Option<gpu_core::provider::library::LibraryGemmProvider>,
+    gemm: Option<crate::provider::library::LibraryGemmProvider>,
 }
 
 impl Default for ConvScratch {
@@ -227,7 +228,7 @@ impl ConvScratch {
     /// bug at all (a mutation that ignored `pos0` passed the whole
     /// shape-coverage suite until a case forced three chunks).
     ///
-    /// `gpu_core::lower::set_col_budget_mib` still wins over this, since an operator capping
+    /// `crate::lower::set_col_budget_mib` still wins over this, since an operator capping
     /// device memory means it.
     pub fn with_budget_mib(mib: u64) -> ConvScratch {
         ConvScratch { budget_mib: mib.max(1), ..ConvScratch::default() }
@@ -235,13 +236,13 @@ impl ConvScratch {
 
     /// The same scratch with the lowered convs' products taken by `gemm`'s fp32 GEMM wherever it is active and
     /// takes the shape; a product it declines keeps the register-tiled kernel.
-    pub fn with_gemm(mut self, gemm: gpu_core::provider::library::LibraryGemmProvider) -> ConvScratch {
+    pub fn with_gemm(mut self, gemm: crate::provider::library::LibraryGemmProvider) -> ConvScratch {
         self.gemm = Some(gemm);
         self
     }
 
     /// Push the provider's step for one of the lowered products, or answer `false` to dispatch the kernel.
-    fn library(&self, product: impl FnOnce(&gpu_core::provider::library::LibraryGemmProvider) -> bool) -> bool {
+    fn library(&self, product: impl FnOnce(&crate::provider::library::LibraryGemmProvider) -> bool) -> bool {
         self.gemm.as_ref().is_some_and(product)
     }
 
@@ -258,7 +259,7 @@ impl ConvScratch {
 }
 
 /// Scratch budget for the 1D `col` operand, in MiB. Shared knob - see
-/// [`gpu_core::lower::col_budget_floats`].
+/// [`crate::lower::col_budget_floats`].
 ///
 /// # 128, swept - not the VAE lowering's 512
 ///
@@ -293,13 +294,13 @@ fn batch_sliceable(n: u32, x_row: u64, y_row: u64) -> bool {
     n <= 1 || (x_row.is_multiple_of(SLICE_ALIGN_F32) && y_row.is_multiple_of(SLICE_ALIGN_F32))
 }
 
-/// Ask [`gpu_core::select`] whether this conv's lowered GEMM is the one to
+/// Ask [`crate::select`] whether this conv's lowered GEMM is the one to
 /// run. `RegisterTiled` names the whole lowering (im2col/col2im included), and
 /// carries the `workgroup_reductions` requirement the register-tiled GEMMs
 /// need - which is what keeps the CPU JIT, whose split-at-barrier model
 /// mis-executes them, on the direct kernels without a backend-name test.
 fn lowered(g: &Gpu, op: Op, m: u32, n: u32, k: u32) -> bool {
-    let shape = OpShape { m, n, k, dtype: gpu_core::select::Dtype::F32 };
+    let shape = OpShape { m, n, k, dtype: crate::select::Dtype::F32 };
     DefaultSelector.select(op, shape, &g.caps()) == KernelVariant::RegisterTiled
 }
 
@@ -319,7 +320,7 @@ impl Conv1d {
 /// `x:[N,Cin,L]`, `w:[Cout,Cin/G,K]`, `bias:[Cout]`, `y:[N,Cout,Lo]`, all NCL,
 /// identical to [`conv1d_fwd`]'s contract with the bias folded in (the direct
 /// path appends `add_chan_inplace`, the lowered ones fuse it into their
-/// epilogue). Three lowerings, chosen by `gpu_core::select`:
+/// epilogue). Three lowerings, chosen by `crate::select`:
 ///
 /// * **direct** - `conv1d` + `add_chan_inplace`. One thread per output element
 ///   with a serial `Cin*K` reduction: measured at **a low single-digit percent
@@ -331,7 +332,7 @@ impl Conv1d {
 ///   i.e. `y[Lo, Cout] = col[Lo, Cin*K] · Wᵀ`. The native `[Cout, Cin/G, K]`
 ///   weight IS `[Cout, Cin*K]` row-major at `G = 1`, so `matmul_reg3` consumes
 ///   the checkpoint tensor with no permute. Chunked over output positions -
-///   see [`gpu_core::lower`] and `im2col1d_at.wgsl` for why that is mandatory
+///   see [`crate::lower`] and `im2col1d_at.wgsl` for why that is mandatory
 ///   rather than tidy.
 /// * **lowered, `K == 1`** (stride 1, no pad) - `matmul_dx_reg`'s NN form
 ///   straight over the native operands: `y[Cout, Lo] = W[Cout, Cin] · x[Cin,
@@ -365,11 +366,11 @@ pub fn conv1d_bias_fwd(
         // width, so the NN GEMM writes the final NCL tensor and the bias is
         // the one shared `add_chan_inplace` over the whole batch.
         for nn in 0..u64::from(c.n) {
-            use gpu_core::provider::library::Operand;
+            use crate::provider::library::Operand;
             let (xs, ys) = ((nn * x_row, x_row), (nn * y_row, y_row));
             let on_library = scratch.library(|p| p.dx_f32(g, &mut steps, &Operand { buf: w, range: (0, 0) }, &Operand { buf: x, range: xs }, &Operand { buf: y, range: ys }, c.cout, c.cin, c.lo, false));
             if !on_library {
-                steps.push(g.dispatch_sliced(k.matmul_nn, &[w, x, y], &[(0, 0), xs, ys], &[c.cout, c.lo, c.cin, 0], gpu_core::Dispatch::Workgroups(reg_tiles(c.cout, c.lo))));
+                steps.push(g.dispatch_sliced(k.matmul_nn, &[w, x, y], &[(0, 0), xs, ys], &[c.cout, c.lo, c.cin, 0], crate::Dispatch::Workgroups(reg_tiles(c.cout, c.lo))));
             }
         }
         steps.push(bias_step(g, k, c, y, bias));
@@ -381,8 +382,8 @@ pub fn conv1d_bias_fwd(
     }
     for nn in 0..u64::from(c.n) {
         let (xo, yo) = ((nn * x_row, x_row), (nn * y_row, y_row));
-        let budget = gpu_core::lower::col_budget_floats(scratch.budget_mib);
-        let chunk = gpu_core::lower::col_chunk_rows(budget, u64::from(cink), GEMM_TILE, c.lo);
+        let budget = crate::lower::col_budget_floats(scratch.budget_mib);
+        let chunk = crate::lower::col_chunk_rows(budget, u64::from(cink), GEMM_TILE, c.lo);
         let col = ConvScratch::grow(&mut scratch.col, g, u64::from(chunk) * u64::from(cink));
         let nlc = ConvScratch::grow(&mut scratch.out, g, y_row);
         let mut pos = 0u32;
@@ -397,14 +398,14 @@ pub fn conv1d_bias_fwd(
             ));
             let out = (u64::from(pos) * u64::from(c.cout), u64::from(cnt) * u64::from(c.cout));
             let on_library = {
-                use gpu_core::provider::library::Operand;
+                use crate::provider::library::Operand;
                 let mut pushed = Vec::new();
                 let taken = scratch.library(|p| p.forward_f32(g, &mut pushed, &Operand { buf: &col, range: (0, u64::from(cnt) * u64::from(cink)) }, &Operand { buf: w, range: (0, 0) }, &Operand { buf: &nlc, range: out }, cnt, c.cout, cink));
                 steps.extend(pushed);
                 taken
             };
             if !on_library {
-                steps.push(g.dispatch_sliced(k.matmul, &[&col, w, &nlc], &[(0, 0), (0, 0), out], &[cnt, cink, c.cout], gpu_core::Dispatch::Workgroups(reg_tiles(cnt, c.cout))));
+                steps.push(g.dispatch_sliced(k.matmul, &[&col, w, &nlc], &[(0, 0), (0, 0), out], &[cnt, cink, c.cout], crate::Dispatch::Workgroups(reg_tiles(cnt, c.cout))));
             }
             pos += cnt;
         }
@@ -413,7 +414,7 @@ pub fn conv1d_bias_fwd(
             &[&nlc, bias, y],
             &[(0, 0), (0, 0), yo],
             &[c.lo * c.cout, c.cout, c.lo],
-            gpu_core::Dispatch::Workgroups(c.cout.div_ceil(64) * c.lo.div_ceil(64)),
+            crate::Dispatch::Workgroups(c.cout.div_ceil(64) * c.lo.div_ceil(64)),
         ));
     }
     steps
@@ -429,8 +430,8 @@ pub fn conv1d_bias_fwd(
 /// 16-byte aligned, taps reaching past the padded input, or a device list without the permute kernels.
 #[allow(clippy::too_many_arguments)]
 fn conv1d_taps(g: &Gpu, k: &ConvGemmKernels, c: &Conv1d, x: &DeviceBuffer, w: &DeviceBuffer, bias: &DeviceBuffer, y: &DeviceBuffer, scratch: &mut ConvScratch) -> Option<Vec<Step>> {
-    use gpu_core::provider::library::Operand;
-    if !scratch.gemm.as_ref().is_some_and(gpu_core::provider::library::LibraryGemmProvider::is_active) || c.stride != 1 || c.groups != 1 || c.k < 2 || !c.cin.is_multiple_of(4) || !c.cout.is_multiple_of(4) {
+    use crate::provider::library::Operand;
+    if !scratch.gemm.as_ref().is_some_and(crate::provider::library::LibraryGemmProvider::is_active) || c.stride != 1 || c.groups != 1 || c.k < 2 || !c.cin.is_multiple_of(4) || !c.cout.is_multiple_of(4) {
         return None;
     }
     let rows = c.pad + c.l;
@@ -463,7 +464,7 @@ fn conv1d_taps(g: &Gpu, k: &ConvGemmKernels, c: &Conv1d, x: &DeviceBuffer, w: &D
             &[&nlc, bias, y],
             &[(0, 0), (0, 0), (nn * y_row, y_row)],
             &[c.lo * c.cout, c.cout, c.lo],
-            gpu_core::Dispatch::Workgroups(c.cout.div_ceil(64) * c.lo.div_ceil(64)),
+            crate::Dispatch::Workgroups(c.cout.div_ceil(64) * c.lo.div_ceil(64)),
         ));
     }
     Some(steps)
@@ -519,11 +520,11 @@ pub fn convtr1d_bias_fwd(
     for nn in 0..u64::from(c.n) {
         let (xo, yo) = ((nn * x_row, x_row), (nn * y_row, y_row));
         let on_library = {
-            use gpu_core::provider::library::Operand;
+            use crate::provider::library::Operand;
             scratch.library(|p| p.dw_f32(g, &mut steps, &Operand { buf: w, range: (0, 0) }, &Operand { buf: x, range: xo }, &Operand { buf: &col, range: (0, col_len) }, c.cin, c.cout * c.k, c.l, false))
         };
         if !on_library {
-            steps.push(g.dispatch_sliced(k.matmul_tn, &[w, x, &col], &[(0, 0), xo, (0, 0)], &[c.cin, c.l, c.cout * c.k, 1], gpu_core::Dispatch::Workgroups(reg_tiles(c.cout * c.k, c.l))));
+            steps.push(g.dispatch_sliced(k.matmul_tn, &[w, x, &col], &[(0, 0), xo, (0, 0)], &[c.cin, c.l, c.cout * c.k, 1], crate::Dispatch::Workgroups(reg_tiles(c.cout * c.k, c.l))));
         }
         steps.push(g.step_sliced(
             k.col2im,

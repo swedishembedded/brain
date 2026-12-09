@@ -41,7 +41,7 @@ brain-modelstore.workspace = true
 # (chunk-independent, no feat cache - see `video_vae.rs`'s own module doc).
 brain-vae.workspace = true
 # `crate::audio_vae`: DAC-lineage strided causal convs + BigVGAN decoder,
-# reusing `audio::conv`'s 1D (transposed) conv Step-builders wherever the op
+# reusing `gpu_core::conv`'s 1D (transposed) conv Step-builders wherever the op
 # already exists (SnakeBeta activation is the one genuinely new piece).
 brain-audio.workspace = true
 # `qwen3vl::Qwen3Vl::encode_hidden`/`encode_hiddens` - H3's text

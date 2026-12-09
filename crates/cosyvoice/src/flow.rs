@@ -68,7 +68,7 @@
 
 use crate::flow_config::FlowConfig;
 use crate::flow_import::{CfmBlockW, ConformerLayerW, EstimatorW, FlowWeights, LinearW, ResnetBlockW, SubsampleW};
-use audio::conv::{conv1d_ref, Conv1d};
+use gpu_core::conv::{conv1d_ref, Conv1d};
 use model::hostmath::{l2_normalize, layernorm_rows, linear_rows, matvec, softmax, timestep_embedding};
 
 #[path = "torch_rng.rs"]

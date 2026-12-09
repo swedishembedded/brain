@@ -26,7 +26,7 @@
 //! mask` and the attention mask bias are both omitted because they are
 //! provably identity for that case, not because they were overlooked.
 
-use audio::conv::{conv1d_ref, Conv1d};
+use gpu_core::conv::{conv1d_ref, Conv1d};
 use model::hostmath::{gelu_exact, layernorm_rows, linear_rows, rope_neox, softmax};
 use onnx::walk::Tensors;
 

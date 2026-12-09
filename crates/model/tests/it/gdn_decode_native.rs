@@ -21,7 +21,7 @@
 //! delta-rule update and most layout mix-ups invisible - and cover every key
 //! head count and group size the block shape serves.
 
-use audio::conv::ConvKernels;
+use gpu_core::conv::ConvKernels;
 use data::rng::{random_seed, Lcg};
 use gpu_core::Gpu;
 use model::block::{KernelIds, UNREGISTERED};

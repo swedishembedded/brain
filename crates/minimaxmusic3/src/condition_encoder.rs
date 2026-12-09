@@ -8,7 +8,7 @@
 //! ~200-frame denoise chunk, not per token or per layer, and the whole
 //! tensor at real dims is a few MB - a device round trip would be pure
 //! overhead with nothing to parallelize across. The conv reuses
-//! `audio::conv::conv1d_ref`, the exact reference oracle the WGSL `conv1d`
+//! `gpu_core::conv::conv1d_ref`, the exact reference oracle the WGSL `conv1d`
 //! kernel is gradient-checked against elsewhere, so this stays consistent
 //! with the device engine's own math even though it never dispatches to it.
 //!
@@ -19,7 +19,7 @@
 //! nearest-neighbor resample from the 25 Hz frame rate to the Flow-VAE
 //! latent rate -> `[B, latent_length, out_dim]`.
 
-use audio::conv::{conv1d_ref, Conv1d};
+use gpu_core::conv::{conv1d_ref, Conv1d};
 use checkpoint::safetensors;
 use model::hostmath::softmax;
 use std::path::Path;

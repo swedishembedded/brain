@@ -406,6 +406,12 @@ pub use transient::{reclaiming, Transient};
 /// and 3D lowerings share.
 pub mod lower;
 
+/// 1D convolution and transposed convolution `Step`-builders (direct and
+/// GEMM-lowered), their CPU reference oracles and the weight-norm fold.
+/// Native-only, like the library GEMM provider the lowering may route through.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod conv;
+
 /// `--device` parsing and resolution: which compute is *schedulable*.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod devices;

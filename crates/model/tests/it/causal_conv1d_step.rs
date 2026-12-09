@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! `model::gdn::gdn_causal_conv1d_step` (the streaming, ring-buffer-state
-//! causal depthwise Conv1d decode step) vs. `audio::conv::conv1d_fwd`'s
+//! causal depthwise Conv1d decode step) vs. `gpu_core::conv::conv1d_fwd`'s
 //! existing whole-sequence causal conv (`pad = K-1`, `stride=1`,
 //! `dilation=1`, `groups=Cin` — the causal expression that module's own doc
 //! names), on a real, non-degenerate shape (`N,C,K,L` all pairwise distinct).
@@ -11,7 +11,7 @@
 //!   cargo test -p brain-model --test causal_conv1d_step
 //!   BRAIN_DEVICE=cpu cargo test -p brain-model --test causal_conv1d_step
 
-use audio::conv::{conv1d_fwd, Conv1d, ConvKernels};
+use gpu_core::conv::{conv1d_fwd, Conv1d, ConvKernels};
 use data::rng::{random_seed, Lcg};
 use model::gdn::{gdn_causal_conv1d_step, GdnConvIds, GdnConvShape};
 

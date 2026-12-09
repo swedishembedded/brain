@@ -21,11 +21,6 @@ brain-checkpoint.workspace = true
 brain-data.workspace = true
 # `job_params`: the distributed-job parameters every trainer action declares.
 brain-capability.workspace = true
-# The Gated DeltaNet mixer hoist (`gdn_mixer.rs`) reuses the depthwise causal
-# conv1d fwd/bwd `crates/audio/src/conv.rs` already implements and every GDN
-# model already depends on directly - no circular dependency (`audio` does
-# not depend on `model`).
-brain-audio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The checkpoint commit names each file by its sha256, the spelling brain's
@@ -70,13 +65,6 @@ brain-capability-mock.workspace = true
 # Test-only: parses and validates every sparse-attention kernel variant, which the CPU JIT cannot execute.
 naga.workspace = true
 brain-gradcheck.workspace = true
-# Test-only: `crates/model/tests/it/causal_conv1d_step.rs` gates
-# `gdn::gdn_causal_conv1d_step` against `audio::conv::conv1d_fwd`'s
-# whole-sequence causal conv (the existing oracle the porting task named).
-# `brain-audio` does not depend on `brain-model`, so this is a plain
-# dev-dependency, not the "test crate depends on the crate under test" cycle
-# shape `brain-gradcheck` above is.
-brain-audio.workspace = true
 
 [[test]]
 name = "moe_block_gradcheck"

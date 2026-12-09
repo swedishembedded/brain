@@ -18,7 +18,7 @@
 //! prefill's last round is ragged and `gdn::gdn_chunk_size` picks a different
 //! chunk for it.
 
-use audio::conv::ConvKernels;
+use gpu_core::conv::ConvKernels;
 use data::rng::{random_seed, Lcg};
 use gpu_core::Gpu;
 use model::block::{KernelIds, UNREGISTERED};

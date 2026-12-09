@@ -3,7 +3,7 @@
 
 //! LFM2.5-Encoder - bidirectional hybrid short-conv/attention encoder as WGSL
 //! compute dispatches, sharing the engine (`gpu_core`, `paramstore`, `kernels`)
-//! and the composable Step-builders (`model::block`, `audio::conv`).
+//! and the composable Step-builders (`model::block`, `gpu_core::conv`).
 //!
 //! Per pre-norm layer (no biases anywhere), mixer chosen by `layer_types`:
 //!   h = RMSNorm(x)·ln1                                  (eps from checkpoint)
@@ -31,7 +31,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use audio::conv::{Conv1d, ConvKernels};
+use gpu_core::conv::{Conv1d, ConvKernels};
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block::{self, Bidir, BidirIds, CrossIds};
 use model::ops::{DenseRows, Ops, Weight};
@@ -1050,7 +1050,7 @@ impl Lfm {
         s.push(self.gpu.step(MUL, &[&cb.bg, &cb.xg, &cb.bx], &[n * d], n * d));
         // NLC -> NCL, depthwise symmetric conv, NCL -> NLC.
         s.push(self.gpu.step(NLC_NCL, &[&cb.bx, &cb.bx_ncl], &[n * d, d, self.t], n * d));
-        s.push(audio::conv::conv1d_fwd(&self.gpu, &Self::conv_kernels(), &self.conv_shape_b(b_use), &cb.bx_ncl, self.w(&p("conv.conv.weight")), &cb.conv_ncl));
+        s.push(gpu_core::conv::conv1d_fwd(&self.gpu, &Self::conv_kernels(), &self.conv_shape_b(b_use), &cb.bx_ncl, self.w(&p("conv.conv.weight")), &cb.conv_ncl));
         s.push(self.gpu.step(NCL_NLC, &[&cb.conv_ncl, &cb.conv_out], &[n * d, d, self.t], n * d));
         s.push(self.gpu.step(MUL, &[&cb.cg, &cb.conv_out, &cb.gated], &[n * d], n * d));
     }
@@ -1473,7 +1473,7 @@ impl Lfm {
                     s.push(self.gpu.step(MUL, &[&bw.d_mix1, &cv.cg, &bw.d_mix3], &[n * d], n * d));
                     // Permute adjoint (NLC→NCL), conv backward, permute back.
                     s.push(self.gpu.step(NLC_NCL, &[&bw.d_mix3, &bw.d_mix4], &[n * d, d, self.t], n * d));
-                    s.extend(audio::conv::conv1d_bwd(
+                    s.extend(gpu_core::conv::conv1d_bwd(
                         &self.gpu,
                         &Self::conv_kernels(),
                         &self.conv_shape_b(self.b),

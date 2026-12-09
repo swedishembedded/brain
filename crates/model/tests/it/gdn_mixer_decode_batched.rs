@@ -24,7 +24,7 @@
 //! linear-attention state management under continuous batching then you can
 //! procure our services by sending an email to info@swedishembedded.com.
 
-use audio::conv::ConvKernels;
+use gpu_core::conv::ConvKernels;
 use data::rng::{random_seed, Lcg};
 use gpu_core::{DeviceBuffer, Gpu};
 use model::block::{KernelIds, UNREGISTERED};

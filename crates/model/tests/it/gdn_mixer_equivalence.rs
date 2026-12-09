@@ -20,7 +20,7 @@
 //! the ids - the actual guarantee the `Ids`-struct indirection exists to
 //! provide.
 
-use audio::conv::ConvKernels;
+use gpu_core::conv::ConvKernels;
 use data::rng::Lcg;
 use gpu_core::Gpu;
 use model::block::KernelIds;

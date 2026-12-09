@@ -20,7 +20,7 @@
 //! reference pipeline runs one sequence at a time - the chunked-denoise
 //! loop is a Python `for` loop over windows, never a batched tensor).
 
-use audio::conv::{conv1d_fwd, Conv1d, ConvKernels};
+use gpu_core::conv::{conv1d_fwd, Conv1d, ConvKernels};
 use checkpoint::safetensors::{self, StTensor};
 use gpu_core::{DeviceBuffer, Gpu};
 use model::block::{self, bidir_fwd, layernorm_fwd, rope2d_partial_fwd, swiglu_fwd, Bidir, BidirIds, KernelIds, LayerNormIds};

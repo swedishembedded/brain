@@ -36,7 +36,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use audio::conv::{ConvGemmKernels, ConvKernels, ConvScratch};
+use gpu_core::conv::{ConvGemmKernels, ConvKernels, ConvScratch};
 use backend_cpu::par;
 use bytemuck::cast_slice;
 use gpu_core::{f, BufUsage, DeviceBuffer, Gpu, Step};
@@ -394,14 +394,14 @@ impl<'a> Pass<'a> {
             y
         };
         let l = lay.n * lay.s;
-        let c = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride: 1, pad, dilation, groups: 1, lo: l };
+        let c = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride: 1, pad, dilation, groups: 1, lo: l };
         Seg { buf: self.relu(&self.conv(&c, &input, &format!("{prefix}.weight"), &format!("{prefix}.bias")), lay.numel(cout)), c: cout }
     }
 
     /// `conv1d` of `x` by `wname` with the bias `bname` fused, into a fresh buffer.
-    fn conv(&self, c: &audio::conv::Conv1d, x: &DeviceBuffer, wname: &str, bname: &str) -> DeviceBuffer {
+    fn conv(&self, c: &gpu_core::conv::Conv1d, x: &DeviceBuffer, wname: &str, bname: &str) -> DeviceBuffer {
         let y = self.st(c.n * c.cout * c.lo);
-        self.run_all(audio::conv::conv1d_bias_fwd(self.gpu(), &CONV, c, x, self.w(wname), self.w(bname), &y, &mut self.scratch.borrow_mut()));
+        self.run_all(gpu_core::conv::conv1d_bias_fwd(self.gpu(), &CONV, c, x, self.w(wname), self.w(bname), &y, &mut self.scratch.borrow_mut()));
         y
     }
     fn relu(&self, x: &DeviceBuffer, total: u32) -> DeviceBuffer {
@@ -524,7 +524,7 @@ impl<'a> Pass<'a> {
         self.bias_add(&term, "asp.tdnn.conv.bias", n, att);
         let term = self.per_row(&term, n, att);
         let l = n * lay.s;
-        let pointwise = |cin: u32, cout: u32| audio::conv::Conv1d { n: 1, cin, l, cout, k: 1, stride: 1, pad: 0, dilation: 1, groups: 1, lo: l };
+        let pointwise = |cin: u32, cout: u32| gpu_core::conv::Conv1d { n: 1, cin, l, cout, k: 1, stride: 1, pad: 0, dilation: 1, groups: 1, lo: l };
         let h = self.conv(&pointwise(x.c, att), &x.buf, ASP_X, ASP_ZERO_BIAS);
         let total = lay.numel(att);
         self.run(self.gpu().step(ADD_CHAN_INPLACE, &[&h, &term], &[total, att * n, lay.s], total));

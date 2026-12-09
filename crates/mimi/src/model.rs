@@ -25,7 +25,7 @@
 //!
 //! The whole decode is a device pass ([`Pass`]): the steps are recorded and
 //! submitted in a few batches, the convs take the GEMM lowering with the bias
-//! fused (`audio::conv::conv1d_bias_fwd` / `convtr1d_bias_fwd`), ConvNeXt's
+//! fused (`gpu_core::conv::conv1d_bias_fwd` / `convtr1d_bias_fwd`), ConvNeXt's
 //! `LayerNorm` (eps 1e-6) and exact-erf `GELU` are device kernels, and the
 //! only host transfer is the final waveform read (plus the clamp to [-1, 1]
 //! on it). The encoder ([`Codec::encode_batch`]) is a device pass over a batch
@@ -34,7 +34,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use audio::conv::{ConvGemmKernels, ConvKernels, ConvScratch};
+use gpu_core::conv::{ConvGemmKernels, ConvKernels, ConvScratch};
 use bytemuck::cast_slice;
 use gpu_core::select::{DefaultSelector, Dtype, KernelSelector, KernelVariant, Op, OpShape, VQ_TILE_ROWS};
 use gpu_core::{f, BufUsage, DeviceBuffer, Gpu, Step};
@@ -60,7 +60,7 @@ const SNAKE: usize = 12;
 const SCALE_CHAN: usize = 13;
 const AXPY: usize = 14;
 const GQA_SCORES_WIN: usize = 15;
-// The GEMM conv lowering (`audio::conv::ConvGemmKernels`) and the layout/norm
+// The GEMM conv lowering (`gpu_core::conv::ConvGemmKernels`) and the layout/norm
 // kernels the device decode pass uses in place of host round trips.
 const ADD_CHAN_INPLACE: usize = 16;
 const IM2COL1D_AT: usize = 17;
@@ -73,7 +73,7 @@ const NCHW_NLC: usize = 23;
 const NLC_NCHW: usize = 24;
 const LAYERNORM: usize = 25;
 const GELU_ERF: usize = 26;
-// 27 is `nchw_nlc_at`, resolved by name by `audio::conv`.
+// 27 is `nchw_nlc_at`, resolved by name by `gpu_core::conv`.
 // The batched encoder pass: ELU, the per-clip length mask and replicate pad,
 // and the residual quantizer on the device.
 const ELU: usize = 28;
@@ -115,7 +115,7 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("nlc_nchw", kernels::NLC_NCHW),
     ("layernorm", kernels::LAYERNORM),
     ("gelu_erf", kernels::GELU_ERF),
-    // The tap-sum conv lowering places its input channels-last behind its padding (`audio::conv`).
+    // The tap-sum conv lowering places its input channels-last behind its padding (`gpu_core::conv`).
     ("nchw_nlc_at", kernels::NCHW_NLC_AT),
     // The batched encoder pass.
     ("elu", kernels::ELU),
@@ -316,7 +316,7 @@ impl Codec {
     /// the two conventions agree and [`Self::causal_convtr`] is reused unchanged;
     /// the SEANet decoder's own transposed convs (`K = 2*stride`, `pad =
     /// stride`) need the symmetric crop, so this function calls the
-    /// `audio::conv` primitives directly for those with an explicit `pad`
+    /// `gpu_core::conv` primitives directly for those with an explicit `pad`
     /// (`convtr1d.wgsl`'s `pad` param already matches PyTorch `ConvTranspose1d`'s
     /// native symmetric `padding` semantics -- confirmed by reading the kernel;
     /// no new device math). Verified against a real golden
@@ -642,16 +642,16 @@ impl<'a> Pass<'a> {
     #[allow(clippy::too_many_arguments)]
     fn causal_conv(&self, x: &DeviceBuffer, prefix: &str, cin: u32, cout: u32, l: u32, k: u32, dilation: u32, groups: u32) -> DeviceBuffer {
         let pad = dilation * (k - 1);
-        let c = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride: 1, pad, dilation, groups, lo: l };
+        let c = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride: 1, pad, dilation, groups, lo: l };
         self.conv(&c, x, prefix)
     }
 
     /// `conv1d` of `x` by `{prefix}.conv.{weight,bias}` into a fresh
     /// `[N, Cout, Lo]` buffer: the GEMM lowering where the device selector picks
     /// it, the direct kernel otherwise, the bias fused either way.
-    fn conv(&self, c: &audio::conv::Conv1d, x: &DeviceBuffer, prefix: &str) -> DeviceBuffer {
+    fn conv(&self, c: &gpu_core::conv::Conv1d, x: &DeviceBuffer, prefix: &str) -> DeviceBuffer {
         let out = self.st((c.n * c.cout * c.lo) as usize);
-        let steps = audio::conv::conv1d_bias_fwd(
+        let steps = gpu_core::conv::conv1d_bias_fwd(
             &self.gpu,
             &conv_kernels(CONV1D),
             c,
@@ -685,9 +685,9 @@ impl<'a> Pass<'a> {
     /// Qwen3-TTS codec's own (right-only-crop) convention).
     #[allow(clippy::too_many_arguments)]
     fn causal_convtr_sym(&self, x: &DeviceBuffer, prefix: &str, cin: u32, cout: u32, l: u32, k: u32, stride: u32, pad: u32, lo: u32) -> DeviceBuffer {
-        let c = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
+        let c = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
         let out = self.st((cout * lo) as usize);
-        let steps = audio::conv::convtr1d_bias_fwd(
+        let steps = gpu_core::conv::convtr1d_bias_fwd(
             &self.gpu,
             &conv_kernels(CONVTR1D),
             &c,
@@ -979,7 +979,7 @@ impl Pass<'_> {
     fn enc_conv(&self, x: &DeviceBuffer, prefix: &str, n: u32, cin: u32, cout: u32, l: u32, k: u32, stride: u32) -> (DeviceBuffer, u32) {
         let pad = k - stride;
         let lo = l.div_ceil(stride);
-        let c = audio::conv::Conv1d { n, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
+        let c = gpu_core::conv::Conv1d { n, cin, l, cout, k, stride, pad, dilation: 1, groups: 1, lo };
         (self.conv(&c, x, prefix), lo)
     }
 
@@ -1017,9 +1017,9 @@ impl Pass<'_> {
         let padded = self.st((n * c * lp) as usize);
         let lb = self.lens(lens);
         self.run(self.gpu.step(PAD1D_EDGE_LENS, &[x, &padded, &lb], &[n * c * lp, c, l, left, lp], n * c * lp));
-        let conv = audio::conv::Conv1d { n, cin: c, l: lp, cout: c, k, stride, pad: 0, dilation: 1, groups: 1, lo };
+        let conv = gpu_core::conv::Conv1d { n, cin: c, l: lp, cout: c, k, stride, pad: 0, dilation: 1, groups: 1, lo };
         let out = self.st((n * c * lo) as usize);
-        self.run(audio::conv::conv1d_fwd(&self.gpu, &audio::conv::ConvKernels { fwd: CONV1D, dx: 0, dw: 0 }, &conv, &padded, self.w("encoder.downsample.conv.weight"), &out));
+        self.run(gpu_core::conv::conv1d_fwd(&self.gpu, &gpu_core::conv::ConvKernels { fwd: CONV1D, dx: 0, dw: 0 }, &conv, &padded, self.w("encoder.downsample.conv.weight"), &out));
         (out, lo)
     }
 

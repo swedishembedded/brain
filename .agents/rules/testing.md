@@ -529,7 +529,7 @@ tiled-matmul binding-size budget, process-wide or for one thread).
 host RAM instead of device memory).
 
 **Conv-as-GEMM scratch budget:** `brain --conv-col-mib <MiB>` caps the im2col
-scratch for every conv lowering - 1D (`audio::conv`), 2D and 3D (`vae::blocks`,
+scratch for every conv lowering - 1D (`gpu_core::conv`), 2D and 3D (`vae::blocks`,
 `vae::blocks3d`).
 
 **Per-model dev/debug knobs:** the developer binaries take their checkpoints and switches as arguments:

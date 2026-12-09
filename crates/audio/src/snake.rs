@@ -5,7 +5,7 @@
 //! single-parameter periodic activation - `y = x + (alpha+eps)^-1 *
 //! sin(alpha*x)^2`, distinct from `kernels::SNAKE_BETA`'s two-parameter,
 //! log-space BigVGAN v2 form), plus a CPU reference oracle used as a test
-//! oracle. Same shape as [`crate::conv`]: pure dispatch assembly, shapes +
+//! oracle. Same shape as [`gpu_core::conv`]: pure dispatch assembly, shapes +
 //! buffers in, `Step`s out.
 
 use gpu_core::{DeviceBuffer, Gpu, Step};

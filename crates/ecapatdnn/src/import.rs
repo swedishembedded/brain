@@ -7,7 +7,7 @@
 //!
 //! Pure 1:1 name remap: every `speaker_encoder.*` tensor is kept verbatim (just
 //! the `speaker_encoder.` prefix stripped) with its PyTorch layout untouched —
-//! conv weights stay `[Cout, Cin/G, K]` (what `audio::conv::conv1d` expects) and
+//! conv weights stay `[Cout, Cin/G, K]` (what `gpu_core::conv::conv1d` expects) and
 //! all biases stay 1-D. There is **no BatchNorm** in this ECAPA variant (the
 //! `TimeDelayNetBlock` is Conv1d + ReLU only), so nothing is folded; the encoder
 //! consumes the conv weight/bias pairs directly. The view's config is the

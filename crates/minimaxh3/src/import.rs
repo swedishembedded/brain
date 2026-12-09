@@ -8,7 +8,7 @@
 //! `weight_norm` pair (`{prefix}.weight_g`/`{prefix}.weight_v`, PyTorch's
 //! OLDER `nn.utils.weight_norm` API - confirmed against the real checkpoint
 //! header, NOT the newer `parametrizations.weight.original0/1` naming a
-//! different torch build/API would use) via `audio::conv::fold_weight_norm`
+//! different torch build/API would use) via `gpu_core::conv::fold_weight_norm`
 //! at import time. The vocoder forward never sees a `weight_g`/`weight_v`
 //! pair, only the folded `.weight`.
 //!
@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 
-use audio::conv::fold_weight_norm;
+use gpu_core::conv::fold_weight_norm;
 use vae::blocks::Tensors;
 
 use crate::video_vae::VideoVaeConfig;

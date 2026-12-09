@@ -9,7 +9,7 @@
 //!   3. weight grad: `conv1d_dw`/`convtr1d_dw` == finite differences w.r.t. w.
 
 use data::rng::Lcg;
-use audio::conv::{conv1d_ref, convtr1d_ref, Conv1d};
+use gpu_core::conv::{conv1d_ref, convtr1d_ref, Conv1d};
 use gpu_core::{BufUsage, DeviceBuffer, Gpu};
 
 const PIPES: &[(&str, &str)] = &[
@@ -100,43 +100,43 @@ fn params(c: &Conv1d) -> [u32; 10] {
     [c.n, c.cin, c.l, c.cout, c.k, c.stride, c.pad, c.dilation, c.groups, c.lo]
 }
 
-#[test]
+#[brain_testutil::test]
 fn conv1d_plain() {
     let l = 9;
     let c = Conv1d { n: 2, cin: 3, l, cout: 4, k: 3, stride: 1, pad: 0, dilation: 1, groups: 1, lo: Conv1d::out_len(l, 3, 1, 0, 0, 1) };
     check(c, false, 1);
 }
-#[test]
+#[brain_testutil::test]
 fn conv1d_causal() {
     let (l, k) = (10u32, 4u32);
     let c = Conv1d { n: 1, cin: 2, l, cout: 5, k, stride: 1, pad: k - 1, dilation: 1, groups: 1, lo: l };
     check(c, false, 2);
 }
-#[test]
+#[brain_testutil::test]
 fn conv1d_dilated_causal() {
     let (l, k, dil) = (16u32, 3u32, 2u32);
     let c = Conv1d { n: 1, cin: 4, l, cout: 4, k, stride: 1, pad: dil * (k - 1), dilation: dil, groups: 1, lo: l };
     check(c, false, 3);
 }
-#[test]
+#[brain_testutil::test]
 fn conv1d_grouped() {
     let l = 8;
     let c = Conv1d { n: 2, cin: 6, l, cout: 6, k: 3, stride: 1, pad: 1, dilation: 1, groups: 3, lo: Conv1d::out_len(l, 3, 1, 1, 1, 1) };
     check(c, false, 4);
 }
-#[test]
+#[brain_testutil::test]
 fn conv1d_strided() {
     let l = 12;
     let c = Conv1d { n: 1, cin: 2, l, cout: 3, k: 4, stride: 2, pad: 1, dilation: 1, groups: 1, lo: Conv1d::out_len(l, 4, 2, 1, 1, 1) };
     check(c, false, 5);
 }
-#[test]
+#[brain_testutil::test]
 fn convtr1d_upsample() {
     let (l, k, s) = (5u32, 4u32, 2u32);
     let c = Conv1d { n: 2, cin: 3, l, cout: 4, k, stride: s, pad: 1, dilation: 1, groups: 1, lo: Conv1d::out_len_transposed(l, k, s, 1, 0, 1) };
     check(c, true, 6);
 }
-#[test]
+#[brain_testutil::test]
 fn convtr1d_grouped() {
     let (l, k, s) = (6u32, 4u32, 2u32);
     let c = Conv1d { n: 1, cin: 4, l, cout: 4, k, stride: s, pad: 1, dilation: 1, groups: 2, lo: Conv1d::out_len_transposed(l, k, s, 1, 0, 1) };

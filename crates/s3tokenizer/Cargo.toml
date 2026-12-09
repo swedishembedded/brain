@@ -16,8 +16,9 @@ path = "src/lib.rs"
 # Pure host math (`AGENTS.md`): the encoder runs once per reference clip at a
 # few hundred frames, so a device round trip buys nothing to parallelise
 # across, and exact-integer FSQ parity is easiest to hold when the whole
-# forward is one deterministic f32 code path (see `model` module doc).
-brain-audio.workspace = true
+# forward is one deterministic f32 code path (see `model` module doc), so of
+# the conv builders only `gpu_core::conv::conv1d_ref`, the CPU reference, is used.
+brain-gpu-core.workspace = true
 brain-model.workspace = true
 brain-onnx.workspace = true
 

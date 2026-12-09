@@ -728,7 +728,7 @@ pub const GEMM_TILE_MIN_COLS: u32 = 128;
 /// bottleneck as a kernel, so each pair earns its own measured crossover
 /// rather than inheriting another pair's.
 ///
-/// Swept by `crates/audio/tests/it/bench_conv1d_lowering.rs` (`--ignored`), best
+/// Swept by `crates/gpu-core/tests/it/bench_conv1d_lowering.rs` (`--ignored`), best
 /// of 5, warm-up excluded, box otherwise idle; that test is what to re-run on
 /// another card. `lowered` is the WHOLE lowering including its im2col and
 /// epilogue passes. The sub-threshold half needs `set_conv1d_gemm(Some(true))` (`--conv1d-gemm force`):

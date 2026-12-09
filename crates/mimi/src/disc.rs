@@ -44,7 +44,7 @@ use gpu_core::{f, BufUsage, DeviceBuffer, Gpu};
 use optim::{Adam, Optim};
 use paramstore::{ParamStore, Role};
 
-use audio::conv::{Conv1d, ConvKernels};
+use gpu_core::conv::{Conv1d, ConvKernels};
 
 /// Every kernel the discriminators dispatch: the convolution and both gradients, the bias, LeakyReLU, the bias
 /// gradient, the accumulations, and AdamW.
@@ -287,7 +287,7 @@ impl WaveDiscriminators {
             let total = n * c.cout * c.lo;
             let pre = self.gpu.storage(u64::from(total));
             let input = if i == 0 { x } else { &outs[i - 1] };
-            let mut steps = vec![audio::conv::conv1d_fwd(&self.gpu, &self.conv, &c, input, self.ps.w(&stack.weight(i)), &pre)];
+            let mut steps = vec![gpu_core::conv::conv1d_fwd(&self.gpu, &self.conv, &c, input, self.ps.w(&stack.weight(i)), &pre)];
             steps.push(self.gpu.step(self.k_add_chan, &[&pre, self.ps.w(&stack.bias(i))], &[total, c.cout, c.lo], total));
             let out = if layer.act {
                 let post = self.gpu.storage(u64::from(total));
@@ -367,7 +367,7 @@ impl WaveDiscriminators {
             let (prev, l) = pooled.last().expect("the waveform is the first pooled copy");
             let c = Self::pool_desc(*l);
             let out = self.gpu.storage(u64::from(c.lo));
-            self.gpu.submit(&[], &[audio::conv::conv1d_fwd(&self.gpu, &self.conv, &c, prev, &self.pool_w, &out)]);
+            self.gpu.submit(&[], &[gpu_core::conv::conv1d_fwd(&self.gpu, &self.conv, &c, prev, &self.pool_w, &out)]);
             pooled.push((out, c.lo));
         }
         self.stacks
@@ -461,7 +461,7 @@ impl WaveDiscriminators {
                 let need_dx = i > 0 || to_input;
                 let d_in = need_dx.then(|| self.gpu.storage(u64::from(n * c.cin * c.l)));
                 let (wname, bname) = (stack.weight(i), stack.bias(i));
-                let mut steps = audio::conv::conv1d_bwd(&self.gpu, &self.conv, &c, d_pre, input, self.ps.w(&wname), d_in.as_ref(), Some(self.ps.g(&wname)));
+                let mut steps = gpu_core::conv::conv1d_bwd(&self.gpu, &self.conv, &c, d_pre, input, self.ps.w(&wname), d_in.as_ref(), Some(self.ps.g(&wname)));
                 let db = self.gpu.storage(u64::from(c.cout));
                 steps.push(self.gpu.step(self.k_bias_grad, &[d_pre, &db], &[n, c.cout, c.lo], c.cout));
                 steps.push(self.gpu.step(self.k_axpy, &[self.ps.g(&bname), &db], &[c.cout, f(1.0)], c.cout));
@@ -507,7 +507,7 @@ impl WaveDiscriminators {
                 let c = Self::pool_desc(lens[depth]);
                 let (dy, dx) = (self.upload(&from_deeper), self.gpu.storage(u64::from(lens[depth])));
                 // The pool's input gradient only: its weights are constants (no dw), so the `x` operand is unused.
-                let steps = audio::conv::conv1d_bwd(&self.gpu, &self.conv, &c, &dy, &dy, &self.pool_w, Some(&dx), None);
+                let steps = gpu_core::conv::conv1d_bwd(&self.gpu, &self.conv, &c, &dy, &dy, &self.pool_w, Some(&dx), None);
                 self.gpu.submit(&[], &steps);
                 for (a, b) in g.iter_mut().zip(self.gpu.read(&dx, lens[depth] as usize)) {
                     *a += b;

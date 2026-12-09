@@ -27,7 +27,7 @@
 //!    consumes `latent_dist.mode()`, so `logs_proj` is never evaluated.
 //!
 //! The waveform convolutions - a 32 kHz stream at up to 2048 channels, the
-//! cost of this module - run on the device through `audio::conv`'s selected
+//! cost of this module - run on the device through `gpu_core::conv`'s selected
 //! lowering and the shared `snake1d` kernel, on the vocoder's own device
 //! context ([`crate::vocoder`]). `pre_block` runs over the 40 Hz latent rows,
 //! at most a few hundred per reference clip, on the host.
@@ -156,7 +156,7 @@ pub fn import_audio_vae_encoder(dir: &str, cfg: &AudioEncoderConfig) -> Result<T
             let cout = shape[0];
             let g = read(&format!("{name}_g"), cout)?;
             let v = read(&format!("{name}_v"), numel)?;
-            audio::conv::fold_weight_norm(&g, &v, cout)
+            gpu_core::conv::fold_weight_norm(&g, &v, cout)
         } else {
             read(&name, numel)?
         };
@@ -210,12 +210,12 @@ fn residual_unit(cx: &mut Ctx, p: &str, c: u32, dilation: u32, l: u32, x: &Devic
 /// A biased `Conv1d` over NCL `[cin, l]`, zero padding `pad` both sides.
 #[allow(clippy::too_many_arguments)]
 fn conv(cx: &mut Ctx, p: &str, cin: u32, cout: u32, k: u32, stride: u32, pad: u32, dilation: u32, l: u32, x: &DeviceBuffer) -> (DeviceBuffer, u32) {
-    let lo = audio::conv::Conv1d::out_len(l, k, stride, pad, pad, dilation);
-    let cfg = audio::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation, groups: 1, lo };
+    let lo = gpu_core::conv::Conv1d::out_len(l, k, stride, pad, pad, dilation);
+    let cfg = gpu_core::conv::Conv1d { n: 1, cin, l, cout, k, stride, pad, dilation, groups: 1, lo };
     let w = cx.upload(&format!("{p}.weight"));
     let b = cx.upload(&format!("{p}.bias"));
     let y = cx.gpu.storage((cout * lo) as u64);
-    let steps = audio::conv::conv1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id()), &cfg, x, &w, &b, &y, &mut cx.scratch);
+    let steps = gpu_core::conv::conv1d_bias_fwd(&cx.gpu, &gemm_kernels(kernels_id()), &cfg, x, &w, &b, &y, &mut cx.scratch);
     cx.gpu.submit(&[], &steps);
     (y, lo)
 }

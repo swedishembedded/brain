@@ -9,11 +9,7 @@
 
 mod act_kernels;
 mod audio_io;
-mod bench_conv1d_lowering;
 mod bias_ncl_kernels;
-mod conv1d_gemm_lowering;
-mod conv_kernels;
 mod resample_rational;
 mod resample_torchaudio;
 mod snake_kernels;
-mod weight_norm;

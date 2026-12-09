@@ -21,7 +21,7 @@
 //! [`crate::discriminator::generator_adversarial`]) and continues the same backward from it;
 //! [`crate::adversarial::GanTrainer`] owns that joint generator-discriminator loop.
 
-use audio::conv::{conv1d_bwd, conv1d_fwd, convtr1d_bwd, convtr1d_fwd, Conv1d, ConvKernels};
+use gpu_core::conv::{conv1d_bwd, conv1d_fwd, convtr1d_bwd, convtr1d_fwd, Conv1d, ConvKernels};
 use audio::snake::{snake1d_bwd_dalpha, snake1d_bwd_dx, snake1d_fwd, Snake1d, SnakeKernels};
 use data::rng::Lcg;
 use gpu_core::{DeviceBuffer, Gpu, Step};

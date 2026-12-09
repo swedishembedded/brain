@@ -14,7 +14,7 @@
 //! positions per GEMM.
 //!
 //! That arithmetic lived in three private copies (`vae::blocks`,
-//! `vae::blocks3d`, and now `audio::conv`), two of them byte-identical. It is
+//! `vae::blocks3d`, and now `gpu_core::conv`), two of them byte-identical. It is
 //! here so a caller tuning device memory tunes every lowering at once, and so
 //! the "snap the chunk to a whole GEMM tile" rule cannot be got right in one
 //! copy and wrong in another.

@@ -49,7 +49,7 @@
 //! argument exists here at all.
 
 use audio::act::elu_ref;
-use audio::conv::{conv1d_ref, Conv1d};
+use gpu_core::conv::{conv1d_ref, Conv1d};
 use audio::istft::{istft as istft_overlap_add, stft as stft_forward, StftConfig};
 use audio::snake::{snake1d_ref, Snake1d};
 use data::rng::Rng;
@@ -71,7 +71,7 @@ fn add_bias_ncl(y: &mut [f32], bias: &[f32], l: usize) {
 }
 
 /// One fully-general conv1d call: `pad` shifts the read origin (a pure
-/// index shift, per `audio::conv::conv1d_ref`'s own out-of-range-is-zero
+/// index shift, per `gpu_core::conv::conv1d_ref`'s own out-of-range-is-zero
 /// convention - the same trick `crate::flow`'s conv helpers exploit for
 /// one-sided padding), `lo` is the caller-computed output length.
 #[allow(clippy::too_many_arguments)]
