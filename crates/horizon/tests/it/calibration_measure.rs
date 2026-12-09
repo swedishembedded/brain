@@ -212,7 +212,7 @@ fn events_by(obs: &[Obs], t: f64) -> usize {
     obs.iter().filter(|o| o.time <= t && o.cause == Some(0)).count()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement: trains models on the device; run under the shared device lock"]
 fn calibrators_on_a_trained_model() {
     let seeds: Vec<u64> = env_list("CAL_SEEDS", "1,2,3");
@@ -266,7 +266,7 @@ fn distorted(p: f64, a: f64, b: f64) -> f64 {
     sigmoid(a + b * logit(p))
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "a measurement; CPU only"]
 fn calibrators_on_a_known_distortion() {
     let seeds: Vec<u64> = env_list("CAL_SEEDS", "1,2,3");

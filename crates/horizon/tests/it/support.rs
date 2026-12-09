@@ -50,7 +50,7 @@ fn kinds(saved: &Saved, s: &Subject) -> Vec<Warning> {
     saved.assess(std::slice::from_ref(s), &AssessOptions::default()).unwrap().remove(0).warnings
 }
 
-#[test]
+#[brain_testutil::test]
 fn what_is_outside_the_training_support_is_flagged_and_what_is_inside_is_not() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -154,7 +154,7 @@ fn lines(out: &capability::Outcome) -> Vec<Json> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_unsupported_subject_gets_no_probability_and_the_support_travels_with_the_model() {
     if brain_testutil::gpu_tests_skipped() {
         return;

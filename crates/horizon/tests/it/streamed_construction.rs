@@ -25,7 +25,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
 
 /// A build that streams its set-encoder layers from construction never holds them all on the device, and trains what
 /// the build streamed after construction does (`model::streamed::check_streamed_construction`).
-#[test]
+#[brain_testutil::test]
 fn horizon_builds_its_layers_straight_into_the_window() {
     let gaps = Gaps { last: (0.0, 2.0), between: (0.5, 3.0), visits: (1, 5) };
     let (subjects, _) = drifting::population(400, 5, &gaps, 6.0);

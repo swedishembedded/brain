@@ -41,7 +41,7 @@ fn model(train: &[Subject]) -> Saved {
     Saved::new(model, vocab)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_mismatched_unit_is_rejected_by_name_and_survives_save_and_load() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -67,7 +67,7 @@ fn a_mismatched_unit_is_rejected_by_name_and_survives_save_and_load() {
     assert!(loaded.assess(&other, &AssessOptions::default()).is_err());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_unit_for_an_unitless_variable_is_an_advisory_and_never_withholds() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -94,7 +94,7 @@ fn a_unit_for_an_unitless_variable_is_an_advisory_and_never_withholds() {
 /// A request the served actions refuse for what it carries (a unit the model was not trained on, a time past its
 /// range, a malformed dataset, a training setting it cannot take) is the caller's to fix: it is classed as an invalid
 /// request, so a surface returns its message instead of a generic failure, and the message still names what is wrong.
-#[test]
+#[brain_testutil::test]
 fn a_refused_request_is_an_invalid_request_that_names_what_is_wrong() {
     if brain_testutil::gpu_tests_skipped() {
         return;

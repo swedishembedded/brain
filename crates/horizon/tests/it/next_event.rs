@@ -54,7 +54,7 @@ fn vocab_for(s: &Subject) -> (Vocab, HorizonConfig) {
 
 /// The next-event group's exposure ends at the first event among its codes
 /// (or the subject's death, or the window), and only that event counts.
-#[test]
+#[brain_testutil::test]
 fn the_first_event_among_the_group_ends_exposure_and_is_the_only_one_scored() {
     // knots 0, 1, 2.5, 4. dx at +1.5, a fall at +3 (after dx), death at +3.5.
     let s = subject(
@@ -79,7 +79,7 @@ fn the_first_event_among_the_group_ends_exposure_and_is_the_only_one_scored() {
 
 /// A death that is not in the group still ends follow-up for the group, and
 /// an event dated before entry is history, not the next event.
-#[test]
+#[brain_testutil::test]
 fn a_death_outside_the_group_and_history_are_handled() {
     let s = subject(r#"{"t":44,"code":"fall"},{"t":52,"code":"death"}"#, 60.0);
     let opts = FitOptions {
@@ -104,7 +104,7 @@ fn a_death_outside_the_group_and_history_are_handled() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_group_must_be_declared_consistently() {
     let s = subject("", 60.0);
     let (v, _) = vocab_for(&s);
@@ -124,7 +124,7 @@ fn the_group_must_be_declared_consistently() {
 /// Trained on the synthetic population, the model's first-event distribution
 /// matches the generator's, closer than the covariate-blind mean, and the
 /// outcome codes' own curves are untouched by the group's presence in the head.
-#[test]
+#[brain_testutil::test]
 fn a_trained_model_recovers_the_true_first_event_distribution() {
     if skip_gpu() {
         return;

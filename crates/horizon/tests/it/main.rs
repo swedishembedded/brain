@@ -31,3 +31,5 @@ mod streamed_construction;
 mod support;
 mod units;
 mod streamed_load;
+
+brain_testutil::main!();

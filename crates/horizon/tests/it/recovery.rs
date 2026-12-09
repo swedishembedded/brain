@@ -19,7 +19,7 @@ fn skip_gpu() -> bool {
     brain_testutil::gpu_tests_skipped()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_trained_model_recovers_the_true_cumulative_incidence() {
     if skip_gpu() {
         return;
@@ -29,7 +29,7 @@ fn a_trained_model_recovers_the_true_cumulative_incidence() {
 
 /// The truth is additive on the log-hazard scale, so the additive baseline
 /// must recover it too: it is the model the set encoder is compared against.
-#[test]
+#[brain_testutil::test]
 fn the_additive_baseline_recovers_an_additive_truth() {
     if skip_gpu() {
         return;

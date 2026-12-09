@@ -5,17 +5,18 @@
 // clients. If your team needs expertise in changing how a model dispatches its linears without moving its numbers
 // then you can procure our services by sending an email to info@swedishembedded.com.
 
-//! Horizon's numbers and dispatches, pinned at fixed small models on the CPU backend, one training step per head and
-//! backbone the model builds: the set encoder with a forecast head, the additive baseline, and the visit backbones
-//! (the continuous-time state, attention over visits, and a hybrid Gated DeltaNet/attention stack). Each pins the
-//! loss, the log-hazards and every parameter gradient, and the per-kernel census of what the step dispatched (kernel
-//! name, calls, and the work its parameters describe). Not a parity test (that is `parity`): a characterization, so a
-//! change to how the model's linears are dispatched has to leave both where they were (`brain_testutil::pinned`). The
-//! census is exact by nature; each run prints its bit digest, so a refactor that must not move a bit compares them.
+//! Horizon's numbers and dispatches, pinned at fixed small models on the device the binary's `--device` names (the
+//! CPU by default), one training step per head and backbone the model builds: the set encoder with a forecast head,
+//! the additive baseline, and the visit backbones (the continuous-time state, attention over visits, and a hybrid
+//! Gated DeltaNet/attention stack). Each pins the loss, the log-hazards and every parameter gradient, and the
+//! per-kernel census of what the step dispatched (kernel name, calls, and the work its parameters describe). Not a
+//! parity test (that is `parity`): a characterization, so a change to how the model dispatches has to leave both
+//! where they were (`brain_testutil::pinned`). The census is exact by nature; each run prints its bit digest, so a
+//! refactor that must not move a bit compares them (`-- --param pins=exact` also requires every bit, on the host the
+//! digests were recorded on).
 
 use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
 use data::rng::Rng;
-use gpu_core::Gpu;
 use horizon::batch::assemble;
 use horizon::encode::{encode, Encoded};
 use horizon::synthetic::drifting::{self, Gaps};
@@ -56,7 +57,7 @@ fn check(what: &str, pins: &Pins, census_pin: u64, shape: impl FnOnce(&mut Horiz
     let refs: Vec<&Encoded> = encoded.iter().collect();
     let batch = assemble(&cfg, &refs, B as usize, 0.4, &mut Rng::new(0x40));
     let init = horizon::init_weights(&cfg, 3);
-    let m = Horizon::new_on(Gpu::new_cpu(&PIPELINES), cfg, B, &init);
+    let m = Horizon::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg, B, &init);
     let recording = gpu_core::cost::Recording::live();
     m.zero_grads();
     m.set_batch(&batch);
@@ -76,7 +77,7 @@ fn check(what: &str, pins: &Pins, census_pin: u64, shape: impl FnOnce(&mut Horiz
     assert_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_set_encoder_with_a_forecast_head_stays_pinned() {
     check("horizon set encoder", &SET_ENCODER, SET_ENCODER_CENSUS, |cfg| {
         cfg.forecasts = 2;
@@ -84,17 +85,17 @@ fn the_set_encoder_with_a_forecast_head_stays_pinned() {
     });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_additive_baseline_stays_pinned() {
     check("horizon additive", &ADDITIVE, ADDITIVE_CENSUS, |cfg| cfg.additive = true);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_state_backbone_stays_pinned() {
     check("horizon state backbone", &STATE, STATE_CENSUS, |cfg| cfg.visits = 3);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_attention_backbone_stays_pinned() {
     check("horizon attention backbone", &ATTENTION, ATTENTION_CENSUS, |cfg| {
         cfg.visits = 3;
@@ -102,7 +103,7 @@ fn the_attention_backbone_stays_pinned() {
     });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_hybrid_stack_stays_pinned() {
     check("horizon hybrid stack", &HYBRID, HYBRID_CENSUS, |cfg| {
         cfg.visits = 3;
@@ -336,7 +337,7 @@ const HYBRID: Pins = Pins {
 const HYBRID_CENSUS: u64 = 0x111b8a256591cf34;
 
 /// The model builds a `model::ops::Ops` on its device, which needs the whole façade set.
-#[test]
+#[brain_testutil::test]
 fn the_pipeline_list_holds_the_facade_set() {
     model::ops::assert_kernel_list_complete(&PIPELINES);
 }

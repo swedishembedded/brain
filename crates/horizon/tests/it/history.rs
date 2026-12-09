@@ -61,7 +61,7 @@ fn numbers(f: &RiskForecast) -> (String, String) {
     )
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_new_checkup_changes_the_forecast_and_a_repeat_or_a_reordering_does_not() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -97,7 +97,7 @@ fn a_new_checkup_changes_the_forecast_and_a_repeat_or_a_reordering_does_not() {
     assert_eq!(one(&saved, &shuffled), appended);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_future_never_reaches_the_model() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -117,7 +117,7 @@ fn the_future_never_reaches_the_model() {
     assert!(matches!(kinds[2], HistoryWarning::EventAtAsOf { code, .. } if code == "dx:today"));
 }
 
-#[test]
+#[brain_testutil::test]
 fn units_are_checked_against_the_model_and_a_malformed_one_never_gets_that_far() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -140,7 +140,7 @@ fn units_are_checked_against_the_model_and_a_malformed_one_never_gets_that_far()
     assert!(err.contains("events[0]") && err.contains("unit"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_forecast_reports_its_coverage_horizons_and_identity_and_refuses_what_it_cannot_say() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -194,7 +194,7 @@ fn one_with(saved: &Saved, horizons: &[f64]) -> RiskForecast {
         .remove(0)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_history_outside_the_training_support_gets_no_numbers() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -219,7 +219,7 @@ fn a_history_outside_the_training_support_gets_no_numbers() {
     assert!(f.is_available());
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_ensemble_averages_its_members_and_reports_their_range() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -238,7 +238,7 @@ fn an_ensemble_averages_its_members_and_reports_their_range() {
     assert!(RiskForecast::ensemble(&[]).is_err());
 }
 
-#[test]
+#[brain_testutil::test]
 fn evaluation_reports_what_it_can_and_leaves_out_what_has_too_few_events() {
     if brain_testutil::gpu_tests_skipped() {
         return;

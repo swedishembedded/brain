@@ -65,7 +65,7 @@ fn json_lines(outcome: &Outcome) -> Vec<Value> {
         .collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn train_eval_calibrate_predict_through_the_capability_layer() {
     if skip_gpu() {
         return;
@@ -161,7 +161,7 @@ fn train_eval_calibrate_predict_through_the_capability_layer() {
     std::fs::remove_dir_all(&work).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_training_leaves_no_model_directory() {
     if skip_gpu() {
         return;
@@ -203,7 +203,7 @@ fn a_cancelled_training_leaves_no_model_directory() {
 
 /// `eval` and `calibrate` report one progress step per (code, horizon) cell and stop at the next cell once the token
 /// fires.
-#[test]
+#[brain_testutil::test]
 fn eval_and_calibrate_stop_at_the_next_cell() {
     use capability_mock::cancellation::{certify, Bound};
     if skip_gpu() {
@@ -225,7 +225,7 @@ fn eval_and_calibrate_stop_at_the_next_cell() {
     let _ = std::fs::remove_dir_all(&work);
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bad_dataset_is_named_and_trains_nothing() {
     let work = scratch("bad");
     let (train, _) = population(20, 1);
@@ -245,7 +245,7 @@ fn a_bad_dataset_is_named_and_trains_nothing() {
     std::fs::remove_dir_all(&work).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_activations_choice_the_action_does_not_offer_trains_nothing() {
     let work = scratch("activations");
     let (train, _) = population(20, 1);
@@ -256,7 +256,7 @@ fn an_activations_choice_the_action_does_not_offer_trains_nothing() {
     std::fs::remove_dir_all(&work).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn training_with_recomputed_activations_completes_through_the_capability_layer() {
     if skip_gpu() {
         return;
@@ -275,7 +275,7 @@ fn training_with_recomputed_activations_completes_through_the_capability_layer()
 /// What a served caller can choose of the model's shape and its training reaches the model it gets: the additive
 /// baseline and its token budget, and, on the other run, attention over the visits with a forecast head weighted as
 /// asked.
-#[test]
+#[brain_testutil::test]
 fn the_shape_and_training_choices_of_a_train_call_reach_the_saved_model() {
     if skip_gpu() {
         return;
@@ -334,7 +334,7 @@ fn the_shape_and_training_choices_of_a_train_call_reach_the_saved_model() {
 /// A served predict answers what the model was trained to say beyond the outcome curves: which next event comes
 /// first and by when, and the quantiles of a measurement ahead. A model that was not trained for one refuses it by
 /// name instead of answering without it.
-#[test]
+#[brain_testutil::test]
 fn predict_answers_next_event_curves_and_value_forecasts() {
     if skip_gpu() {
         return;
@@ -385,7 +385,7 @@ fn predict_answers_next_event_curves_and_value_forecasts() {
 /// `eval` answers each subject's own event NLL when asked, so a caller can pair two models' scores subject by
 /// subject (or cluster by cluster) from one call per model; their weighted mean is the model's event NLL. Without
 /// the bootstrap a large evaluation pays only for the metrics.
-#[test]
+#[brain_testutil::test]
 fn eval_answers_each_subjects_event_nll_and_can_skip_the_bootstrap() {
     if skip_gpu() {
         return;
@@ -423,7 +423,7 @@ fn eval_answers_each_subjects_event_nll_and_can_skip_the_bootstrap() {
     std::fs::remove_dir_all(&work).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_action_schemas_are_discoverable() {
     let m = manifest();
     let names: Vec<&str> = m.actions.iter().map(|a| a.name.as_str()).collect();

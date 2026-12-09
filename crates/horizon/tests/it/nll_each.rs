@@ -11,7 +11,7 @@ use horizon::train::{event_nll, event_nll_each};
 use horizon::vocab::{FitOptions, Vocab};
 use horizon::{Horizon, HorizonConfig};
 
-#[test]
+#[brain_testutil::test]
 fn each_subjects_nll_equals_scoring_it_alone_and_averages_to_the_total() {
     if brain_testutil::gpu_tests_skipped() {
         return;

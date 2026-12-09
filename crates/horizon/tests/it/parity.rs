@@ -59,7 +59,7 @@ fn models(visits: u32, backbone: Backbone) -> (Horizon, Horizon) {
     (cpu, dev)
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "opens a GPU: run with --ignored on a machine with a free one"]
 fn a_gpu_matches_the_cpu() {
     for (visits, backbone) in [

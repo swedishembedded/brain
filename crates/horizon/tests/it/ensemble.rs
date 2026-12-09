@@ -82,7 +82,7 @@ fn request(subjects: &[Subject]) -> Invocation {
     Invocation::new().set("times", json!("2,5")).blob("subjects", jsonl(subjects))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_seeded_ensemble_saves_loads_and_predicts_identically() {
     if skip_gpu() {
         return;
@@ -138,7 +138,7 @@ fn a_seeded_ensemble_saves_loads_and_predicts_identically() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_member_that_is_not_the_one_trained_is_refused() {
     if skip_gpu() {
         return;
@@ -167,7 +167,7 @@ fn a_member_that_is_not_the_one_trained_is_refused() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_bootstrap_ensemble_records_the_groups_each_member_drew() {
     if skip_gpu() {
         return;
@@ -192,7 +192,7 @@ fn a_bootstrap_ensemble_records_the_groups_each_member_drew() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_ensemble_needs_two_members() {
     let (train_set, _) = population(20, 1);
     let err = Ensemble::train(&train_set, &train_set, &spec(), 1, Kind::Seeded, &mut |_, _| {}, &|| false)
@@ -209,7 +209,7 @@ const HISTORY: &str = r#"{"id": "p1", "as_of": 55.0, "calendar": 2000.5, "events
 /// A patient history sent to an ensemble comes back as ONE forecast: the mean
 /// of the members, the range they span at every horizon and each member's
 /// identity.
-#[test]
+#[brain_testutil::test]
 fn a_history_sent_to_an_ensemble_gets_the_mean_forecast_and_the_member_range() {
     if skip_gpu() {
         return;
@@ -244,7 +244,7 @@ fn run(action: &str, inv: &Invocation) -> Result<Outcome, String> {
 /// An ensemble is judged and calibrated as the model it serves: its evaluation scores the members' mean risk, and
 /// its calibration is one per member, written beside each, so a predict answers the mean calibrated risk. Served,
 /// where nothing is written, the calibrations come back in member order.
-#[test]
+#[brain_testutil::test]
 fn an_ensemble_is_evaluated_and_calibrated_as_the_mean_it_predicts() {
     if skip_gpu() {
         return;

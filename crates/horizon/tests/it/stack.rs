@@ -63,7 +63,7 @@ fn encoded(subjects: &[horizon::timeline::Subject], vocab: &Vocab, cfg: &Horizon
     subjects.iter().map(|s| encode(s, vocab, cfg)).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_gap_gates_decay_by_physical_time_and_pass_padding_through() {
     let gpu = Gpu::new(&PIPELINES);
     let (fwd, bwd) = (
@@ -169,7 +169,7 @@ fn pair(stack: StackConfig, visits: u32) -> (Horizon, Horizon) {
     (cpu, dev)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_selected_device_matches_the_cpu() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -212,7 +212,7 @@ fn log_hazards(cfg: &HorizonConfig, init: &std::collections::HashMap<String, Vec
     all[..per * enc.len()].to_vec()
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_subjects_prediction_does_not_depend_on_its_batch() {
     let (subjects, vocab) = population(60, 7);
     for (name, stack) in stacks() {
@@ -239,7 +239,7 @@ fn a_subjects_prediction_does_not_depend_on_its_batch() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_gated_deltanet_stack_forgets_a_history_a_century_back() {
     let (subjects, vocab) = population(60, 9);
     let cfg = config(&vocab, 6, StackConfig::new(Mixer::GatedDeltaNet, 2));

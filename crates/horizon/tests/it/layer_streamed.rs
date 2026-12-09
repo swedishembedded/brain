@@ -31,7 +31,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| optim::with_moment_kernels(&horizon::PIPELINES))
 }
 
-#[test]
+#[brain_testutil::test]
 fn horizon_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     let gaps = Gaps { last: (0.0, 2.0), between: (0.5, 3.0), visits: (1, 5) };
     let (subjects, _) = drifting::population(400, 5, &gaps, 6.0);

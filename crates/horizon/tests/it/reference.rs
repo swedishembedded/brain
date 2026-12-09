@@ -60,7 +60,7 @@ fn setup(r: &Value) -> (Vec<Subject>, Vocab, HorizonConfig) {
     (subjects, vocab, cfg)
 }
 
-#[test]
+#[brain_testutil::test]
 fn exposure_and_event_pieces_match_the_reference_rules() {
     let r = reference();
     let (subjects, vocab, cfg) = setup(&r);
@@ -80,7 +80,7 @@ fn exposure_and_event_pieces_match_the_reference_rules() {
 
 /// The weighted negative log-likelihood and its gradient, computed by the
 /// loss kernels on the CPU backend from the encoder's exposure and events.
-#[test]
+#[brain_testutil::test]
 fn the_loss_and_its_gradient_match_autograd() {
     let r = reference();
     let (subjects, vocab, cfg) = setup(&r);
@@ -135,7 +135,7 @@ fn the_loss_and_its_gradient_match_autograd() {
 
 /// Survival and cumulative incidence, including a time past the last knot
 /// (held at its value there).
-#[test]
+#[brain_testutil::test]
 fn survival_and_cumulative_incidence_match_the_matrix_exponential() {
     let r = reference();
     let (subjects, _, cfg) = setup(&r);

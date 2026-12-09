@@ -54,7 +54,7 @@ fn round_trip(name: &str, configure: impl Fn(&mut HorizonConfig)) {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_additive_baseline_survives_save_and_load() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -62,7 +62,7 @@ fn the_additive_baseline_survives_save_and_load() {
     round_trip("additive", |c| c.additive = true);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_forecast_head_survives_save_and_load() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -73,7 +73,7 @@ fn the_forecast_head_survives_save_and_load() {
     });
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_set_encoder_survives_save_and_load() {
     if brain_testutil::gpu_tests_skipped() {
         return;

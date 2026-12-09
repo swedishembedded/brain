@@ -43,7 +43,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("horizon-cal-{name}-{}", std::process::id()))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_calibration_survives_save_and_load_and_is_served() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -116,7 +116,7 @@ fn a_calibration_survives_save_and_load_and_is_served() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_calibration_of_other_weights_is_refused_and_an_old_directory_loads_uncalibrated() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -157,7 +157,7 @@ fn a_calibration_of_other_weights_is_refused_and_an_old_directory_loads_uncalibr
     std::fs::remove_dir_all(&dir_b).ok();
 }
 
-#[test]
+#[brain_testutil::test]
 fn too_few_events_calibrate_nothing_and_a_bad_request_is_refused() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -177,7 +177,7 @@ fn too_few_events_calibrate_nothing_and_a_bad_request_is_refused() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_logistic_calibration_survives_save_and_load_and_is_served_without_an_interval() {
     if brain_testutil::gpu_tests_skipped() {
         return;

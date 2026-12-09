@@ -13,7 +13,7 @@ use horizon::vocab::{FitOptions, Vocab};
 use horizon::{Horizon, HorizonConfig};
 use serde_json::{json, Value};
 
-#[test]
+#[brain_testutil::test]
 fn predict_serves_what_the_saved_model_predicts() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -115,7 +115,7 @@ const HISTORY: &str = r#"{"id": "p1", "as_of": 55.0, "calendar": 2000.5, "events
 /// lines and as the `forecasts` output (what `--json` prints). A request that
 /// gives both inputs, or a unit the model was not trained on, fails alone
 /// while a request beside it in the same batch is answered.
-#[test]
+#[brain_testutil::test]
 fn predict_takes_a_patient_history_and_answers_with_a_forecast() {
     if brain_testutil::gpu_tests_skipped() {
         return;

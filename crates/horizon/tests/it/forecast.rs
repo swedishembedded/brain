@@ -15,7 +15,7 @@ use horizon::train::{predict_forecasts, TimelineObjective};
 use horizon::vocab::{FitOptions, Vocab};
 use horizon::{Horizon, HorizonConfig};
 
-#[test]
+#[brain_testutil::test]
 fn the_forecast_head_recovers_a_known_trajectory() {
     if brain_testutil::gpu_tests_skipped() {
         return;

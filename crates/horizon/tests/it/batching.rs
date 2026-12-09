@@ -74,7 +74,7 @@ fn assert_same(a: &Value, b: &Value, what: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn batched_requests_equal_each_request_alone_and_fail_alone() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -115,7 +115,7 @@ fn batched_requests_equal_each_request_alone_and_fail_alone() {
     assert!(batched[0].is_ok() && batched[2].is_ok() && batched[6].is_ok(), "bad neighbours fail nobody else");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_subjects_prediction_ignores_its_neighbours_and_padding() {
     if brain_testutil::gpu_tests_skipped() {
         return;

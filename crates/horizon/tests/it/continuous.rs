@@ -98,7 +98,7 @@ fn error(saved: &Saved, subjects: &[Subject], best: &[Posterior]) -> f64 {
         / best.len() as f64
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_state_across_visits_extrapolates_over_long_gaps() {
     if brain_testutil::gpu_tests_skipped() {
         return;
