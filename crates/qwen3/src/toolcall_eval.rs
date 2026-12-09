@@ -14,16 +14,6 @@ use data::toolcall::{self, ToolCase};
 
 use crate::model::Qwen;
 
-fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi
-}
-
 /// Teacher-forced tool-call eval over `cases`, each rendered through the
 /// checkpoint's own chat template `tmpl`: the answer is the trained span of
 /// the rendered conversation, its end-of-turn token included. Returns
@@ -52,7 +42,7 @@ pub fn eval_while(model: &Qwen, t: &QwenBpe, tmpl: &ChatTemplate, cases: &[ToolC
         let mut preds = Vec::with_capacity(resp.len());
         let mut correct = 0usize;
         for j in 0..resp.len() {
-            let pred = argmax(&logits[(p - 1 + j) * vocab..(p + j) * vocab]) as u32;
+            let pred = ::model::hostmath::argmax_row(&logits[(p - 1 + j) * vocab..(p + j) * vocab]);
             preds.push(pred);
             if pred == resp[j] {
                 correct += 1;

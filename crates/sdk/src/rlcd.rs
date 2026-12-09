@@ -630,7 +630,7 @@ impl Stages for RlcdPipeline {
         for ex in &eval {
             let scores = self.model.score(&ex.state, std::slice::from_ref(&q)).map_err(Error::Backend)?;
             let p = softmax(&scores[0]);
-            correct.push(argmax(&p) == argmax(&ex.target));
+            correct.push(::model::hostmath::argmax_row(&p) == ::model::hostmath::argmax_row(&ex.target));
             probs.push(p);
             targets.push(ex.target.clone());
         }
@@ -696,10 +696,6 @@ impl Stages for RlcdPipeline {
 /// than unhelpful - see [`RlcdSpec::actions`].
 fn action_name(actions: &[String], i: usize) -> String {
     actions.get(i).cloned().unwrap_or_else(|| format!("action {i}"))
-}
-
-fn argmax(v: &[f32]) -> usize {
-    v.iter().enumerate().fold((0, f32::NEG_INFINITY), |(bi, bv), (i, &x)| if x > bv { (i, x) } else { (bi, bv) }).0
 }
 
 /// The task contract and base-encoder reference a saved head carries, read
@@ -858,12 +854,6 @@ mod tests {
         assert_eq!(action_name(&actions, chosen), "block");
         assert_ne!(action_name(&actions, chosen), outcomes[chosen], "the two index spaces must not be interchangeable");
         assert_eq!(action_name(&[], 1), "action 1", "an unnamed action reports its index, never an outcome");
-    }
-
-    #[test]
-    fn argmax_picks_the_largest_and_the_first_on_a_tie() {
-        assert_eq!(argmax(&[0.1, 0.7, 0.2]), 1);
-        assert_eq!(argmax(&[0.5, 0.5]), 0);
     }
 
     #[test]

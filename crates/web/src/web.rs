@@ -20,6 +20,8 @@ use toypid::data::{
     velocity_pi_bin, Plant, PlantSpec,
 };
 
+/// The first index of the largest value; a NaN never wins (`x > best` is false for it). `model::hostmath::argmax_row`
+/// holds the same rule; this wasm crate does not link `brain-model`.
 fn argmax(v: &[f32]) -> u32 {
     v.iter()
         .enumerate()

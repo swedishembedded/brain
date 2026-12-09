@@ -97,7 +97,7 @@ use model::ops::{Act, Ops, Weight};
 
 use crate::config::{LayerType, Qwen35Config};
 use crate::import::{import_layer, import_mtp};
-use crate::sample::{argmax, sample_logits};
+use crate::sample::sample_logits;
 
 /// This model's own [`weightset::ResidencyPlan`] choice for a single
 /// streaming forward pass: the fully-known schedule ([`weightset::Schedule::
@@ -1357,7 +1357,7 @@ fn generate_mtp_accelerated(
         // 1. The model's own true prediction for what follows the confirmed
         // history - independent of whatever `pending` guessed.
         let row_last_confirmed = row_of(last_confirmed_pos);
-        let candidate_1 = argmax(&head_logits(&state, cfg, final_norm_buf, head, &row_last_confirmed));
+        let candidate_1 = ::model::hostmath::argmax_row(&head_logits(&state, cfg, final_norm_buf, head, &row_last_confirmed));
 
         if eos.contains(&candidate_1) {
             generated.push(candidate_1);
@@ -1371,7 +1371,7 @@ fn generate_mtp_accelerated(
             // position, from the SAME pass.
             let pending_pos = last_confirmed_pos + 1;
             let row_pending = row_of(pending_pos);
-            let candidate_2 = argmax(&head_logits(&state, cfg, final_norm_buf, head, &row_pending));
+            let candidate_2 = ::model::hostmath::argmax_row(&head_logits(&state, cfg, final_norm_buf, head, &row_pending));
 
             if eos.contains(&candidate_2) {
                 generated.push(candidate_2);
@@ -1383,7 +1383,7 @@ fn generate_mtp_accelerated(
                     let embed_c2 = embed_rows(outside, embed_name, &[candidate_2], d)?;
                     let hidden_buf = state.gpu.storage_init("mtp.hidden", &row_pending);
                     let mtp_logits = mtp_forward(&state, cfg, &mtp, head, &embed_c2, &hidden_buf, pending_pos);
-                    Some(argmax(&mtp_logits))
+                    Some(::model::hostmath::argmax_row(&mtp_logits))
                 } else {
                     None
                 };
@@ -1400,7 +1400,7 @@ fn generate_mtp_accelerated(
                 let embed_c1 = embed_rows(outside, embed_name, &[candidate_1], d)?;
                 let hidden_buf = state.gpu.storage_init("mtp.hidden", &row_last_confirmed);
                 let mtp_logits = mtp_forward(&state, cfg, &mtp, head, &embed_c1, &hidden_buf, last_confirmed_pos);
-                Some(argmax(&mtp_logits))
+                Some(::model::hostmath::argmax_row(&mtp_logits))
             } else {
                 None
             };

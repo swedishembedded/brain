@@ -83,10 +83,6 @@ fn dry_run(path: &str, text: &str, prompts: usize, ptoks: usize, raw: bool) {
     }
 }
 
-fn argmax(v: &[f32]) -> usize {
-    v.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i).unwrap_or(0)
-}
-
 fn margin(v: &[f32]) -> f32 {
     let mut s = v.to_vec();
     s.sort_by(|a, b| b.total_cmp(a));
@@ -211,7 +207,7 @@ fn main() {
                         .iter()
                         .zip(b)
                         .enumerate()
-                        .filter(|(_, (x, y))| argmax(x) != argmax(y))
+                        .filter(|(_, (x, y))| model::hostmath::argmax_row(x) != model::hostmath::argmax_row(y))
                         .map(|(i, (_, y))| format!("step {i} (orig margin {:.3})", margin(y)))
                         .collect();
                     let mean_kl = rows.iter().zip(b).map(|(x, y)| kl(y, x)).sum::<f64>() / rows.len() as f64;
@@ -263,7 +259,7 @@ fn main() {
                 .iter()
                 .zip(&alone[p])
                 .enumerate()
-                .filter(|(_, (x, y))| argmax(x) != argmax(y))
+                .filter(|(_, (x, y))| model::hostmath::argmax_row(x) != model::hostmath::argmax_row(y))
                 .map(|(i, (_, y))| format!("step {i} (alone margin {:.3})", margin(y)))
                 .collect();
             let mean_kl = together[p].iter().zip(&alone[p]).map(|(x, y)| kl(y, x)).sum::<f64>() / rels.len() as f64;

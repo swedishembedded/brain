@@ -25,7 +25,6 @@ use model::ops::TierPolicy;
 use model::saved::SavedPolicy;
 
 use crate::base_source::{is_frozen_only, lora_base};
-use crate::sample::argmax;
 use crate::model::{pipelines, Qwen35, TrainOpts};
 
 /// Rank and alpha of the zero-delta overlay used when no adapter is named;
@@ -98,7 +97,7 @@ impl AdapterSampler {
             padded.resize(self.len as usize, 0);
             let logits = self.model.logits_all(&padded);
             let at = (tokens.len() - 1) * vocab;
-            let next = argmax(&logits[at..at + vocab]);
+            let next = ::model::hostmath::argmax_row(&logits[at..at + vocab]);
             out.push(next);
             tokens.push(next);
             if eos.contains(&next) {

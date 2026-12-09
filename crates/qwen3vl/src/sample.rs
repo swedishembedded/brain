@@ -5,8 +5,8 @@
 //! [`crate::model::Qwen3Vl::generate_timed`]'s incremental decode loop.
 //!
 //! The same algorithm and contract as `qwen3::sample`'s private
-//! `argmax`/`sample_logits`; `qwen35::sample` and `qwen35moe::sample` draw
-//! through these.
+//! `sample_logits`; `qwen35::sample` and `qwen35moe::sample` draw through it.
+//! A greedy pick is `model::hostmath::argmax_row`.
 //!
 //! Swedish Embedded AB implements autoregressive decoding for its clients. If
 //! your team needs expertise in LLM/VLM inference and serving then you can
@@ -29,18 +29,6 @@ fn cmp_nan_last(a: f32, b: f32) -> std::cmp::Ordering {
     }
 }
 
-/// Greedy pick over one `[vocab]` logit row; ties (and an all-NaN row) go to
-/// the lowest index.
-pub fn argmax(logits: &[f32]) -> u32 {
-    let mut best = 0usize;
-    for i in 1..logits.len() {
-        if cmp_nan_last(logits[i], logits[best]) == std::cmp::Ordering::Greater {
-            best = i;
-        }
-    }
-    best as u32
-}
-
 /// Temperature + top-k + nucleus (top-p) sampling - identical contract to
 /// `qwen3::sample::sample_logits`: `temperature <= 0.0` is greedy argmax,
 /// `top_k == 0` disables top-k filtering (otherwise exactly `top_k` tokens survive, lowest id first on ties), `top_p` outside `(0,1)` disables
@@ -48,7 +36,7 @@ pub fn argmax(logits: &[f32]) -> u32 {
 /// `-inf`), so a serving process never panics on one.
 pub fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, rng: &mut Rng) -> u32 {
     if temperature <= 0.0 {
-        return argmax(logits);
+        return ::model::hostmath::argmax_row(logits);
     }
     let mut scaled: Vec<f32> = logits.iter().map(|&l| if l.is_nan() { f32::NEG_INFINITY } else { l / temperature }).collect();
     if top_k > 0 && top_k < scaled.len() {
@@ -106,8 +94,9 @@ mod tests {
     }
 
     #[test]
-    fn ties_break_to_the_lowest_index() {
-        assert_eq!(argmax(&[1.0, 3.0, 3.0, 0.0]), 1);
+    fn greedy_ties_break_to_the_lowest_index() {
+        let mut rng = Rng::new(random_seed());
+        assert_eq!(sample_logits(&[1.0, 3.0, 3.0, 0.0], 0.0, 0, 1.0, &mut rng), 1);
     }
 
     /// Top-k keeps exactly `k` tokens and, among equal logits, the lowest ids
@@ -147,7 +136,7 @@ mod tests {
         let logits = [1.0f32, f32::NAN, 2.0, 0.5];
         let mut rng = Rng::new(random_seed());
         assert_eq!(sample_logits(&logits, 0.0, 0, 1.0, &mut rng), 2, "greedy argmax must pick the real max, not the NaN");
-        assert_eq!(argmax(&[f32::NAN, 1.0, 0.0]), 1, "a leading NaN is not the maximum either");
+        assert_eq!(sample_logits(&[f32::NAN, 1.0, 0.0], 0.0, 0, 1.0, &mut rng), 1, "a leading NaN is not the maximum either");
     }
 
     #[test]

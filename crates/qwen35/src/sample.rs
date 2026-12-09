@@ -23,7 +23,7 @@ use crate::model::Qwen35;
 /// `(0,1)` disables nucleus filtering. The one implementation is
 /// `qwen3vl::sample::sample_logits` (NaN-safe), re-exported here for this
 /// crate's generation paths and the wrappers built on its decoder.
-pub use qwen3vl::sample::{argmax, sample_logits};
+pub use qwen3vl::sample::sample_logits;
 
 /// Generate `max_new` tokens continuing `prompt` via [`Qwen35::step`].
 /// `temperature <= 0` is greedy; `top_k = 0` disables top-k; `top_p` in

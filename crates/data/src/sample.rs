@@ -48,7 +48,7 @@ pub fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, rng: &mut R
 }
 
 /// The first index of the largest value; a NaN never wins (`x > best` is false for it). `model::hostmath::argmax_row`
-/// keeps the same rule a layer up, where this crate cannot reach.
+/// keeps the same rule a layer up, which this crate cannot depend on.
 fn argmax(v: &[f32]) -> usize {
     v.iter()
         .enumerate()

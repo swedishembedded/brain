@@ -113,16 +113,6 @@ pub struct Draw {
     pub prob: f32,
 }
 
-fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi
-}
-
 /// The reference's `suppress_tokens` mask, in place: blank the top
 /// [`SUPPRESS_WINDOW`] vocab entries, restoring the codec EOS only when
 /// `allow_eos` (the `min_new_tokens` guard) permits it.
@@ -225,7 +215,7 @@ pub fn apply_top_p(scaled: &mut [f32], top_p: f32) {
 /// here, never in a second copy of the arithmetic.
 pub fn draw_from_logits(logits: &[f32], cfg: &SamplerCfg, rng: &mut Rng) -> Draw {
     if cfg.is_greedy() {
-        return Draw { token: argmax(logits) as u32, prob: 1.0 };
+        return Draw { token: ::model::hostmath::argmax_row(logits), prob: 1.0 };
     }
     let mut scaled: Vec<f32> = logits.iter().map(|&l| l / cfg.temperature).collect();
     apply_top_k(&mut scaled, cfg.top_k);

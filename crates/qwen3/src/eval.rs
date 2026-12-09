@@ -78,16 +78,6 @@ fn load_scored_model(weights: &str, adapter: Option<&str>, t: u32, dt: Dtype) ->
     Qwen::new_shard_dt(cfg, 1, t, &*src, shard, dt)
 }
 
-fn argmax(s: &[f32]) -> u32 {
-    let mut bi = 0usize;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi as u32
-}
-
 /// Score `weights` (optionally with `adapter` folded in) against `samples`,
 /// teacher-forced: for each sample's `(ids, mask)`, position `i` predicts
 /// `ids[i+1]` from context `ids[..=i]`, counted only where `mask[i+1]` is
@@ -338,7 +328,7 @@ pub fn score_chat_paged_while(weights: &str, adapter: Option<&str>, set: &Scored
             let log_prob = model::logprobs::row_logprob(&logits, target);
             total_nll -= log_prob as f64;
             positions += 1;
-            if argmax(&logits) as usize == target {
+            if ::model::hostmath::argmax_row(&logits) as usize == target {
                 correct += 1;
             }
         }
