@@ -162,7 +162,7 @@ pub struct RequestStat {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
-    /// Coarse phase (`queued` | `running` | ...).
+    /// Coarse phase: `queued`, `building` (its instance is being built or promoted) or `running`.
     pub phase: String,
     /// Milliseconds since the request was observed.
     pub since_ms: u64,
