@@ -18,6 +18,7 @@ use data::binio::Meta;
 use data::loader::{BatchConfig, TokenDataset};
 use data::rng::Rng;
 use data::tokenizer::{CharTokenizer, Tokenizer};
+use model::hostmath::argmax_row;
 use crate::Gpt;
 
 /// Block size recorded in a checkpoint header.
@@ -102,7 +103,7 @@ fn greedy_until_newline(model: &Gpt, prompt: &[u32], max_new: usize, tok: &CharT
         let logits = model.logits_all(&window);
         let vocab = model.cfg.vocab as usize;
         let last = &logits[logits.len() - vocab..];
-        let next = argmax(last) as u32;
+        let next = argmax_row(last);
         let ch = tok.decode(&[next]);
         if ch == "\n" {
             break;
@@ -111,13 +112,6 @@ fn greedy_until_newline(model: &Gpt, prompt: &[u32], max_new: usize, tok: &CharT
         ctx.push(next);
     }
     out
-}
-
-fn argmax(v: &[f32]) -> usize {
-    v.iter()
-        .enumerate()
-        .fold((0, f32::NEG_INFINITY), |(bi, bv), (i, &x)| if x > bv { (i, x) } else { (bi, bv) })
-        .0
 }
 
 #[cfg(test)]
@@ -191,13 +185,6 @@ mod tests {
             text.push('\n');
         }
         text
-    }
-
-    #[test]
-    fn argmax_takes_the_first_of_equal_maxima() {
-        assert_eq!(argmax(&[0.0, 2.0, 1.0]), 1);
-        assert_eq!(argmax(&[3.0, 3.0, 1.0]), 0);
-        assert_eq!(argmax(&[f32::NEG_INFINITY, -5.0]), 1);
     }
 
     /// Perplexity is `exp(mean cross-entropy)`: a model that knows nothing

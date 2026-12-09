@@ -24,6 +24,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Fixed
 
+- Greedy decoding through the shared host argmax (`model::hostmath::argmax_row`: the scheduler's greedy pick and whole-row draws, and every engine that reads its logits back) treats a NaN logit as least likely wherever it sits; a NaN as the first logit used to win.
 - The CPU backend runs a mixture-of-experts gated product and its combine whose routing weights start inside a longer list (DeepSeek V4.1's per-expert path) instead of panicking with an index out of bounds.
 - Qwen3.5-MoE sampling keeps exactly `top_k` tokens when logits tie at the cut and treats a NaN logit as least likely, as Qwen3.5 already did; it no longer panics on a NaN logit.
 - Folding a device LoRA adapter file into its base applies the file's saved full tensors too; before, `fold_adapter_into` dropped them and folded only the low-rank pairs. DoRA, IA3 and LoKr adapter files now fold through the same call instead of being refused.

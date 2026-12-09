@@ -684,16 +684,17 @@ pub fn softmax(x: &mut [f32]) {
 /// `argmax_part`/`argmax_final` pair states it in its own header), so a host
 /// readout of a model's pick and the device's agree on a near tie.
 ///
-/// Panics on an empty row: there is no index to return.
+/// A NaN is the least likely value wherever it sits: it never beats a real one (`-inf` included), and an all-NaN
+/// row answers index 0. Panics on an empty row: there is no index to return.
 pub fn argmax_row(row: &[f32]) -> u32 {
-    let mut best = 0usize;
+    assert!(!row.is_empty(), "hostmath::argmax_row: empty row");
+    let mut best: Option<usize> = None;
     for (i, &v) in row.iter().enumerate() {
-        if v > row[best] {
-            best = i;
+        if !v.is_nan() && best.is_none_or(|b| v > row[b]) {
+            best = Some(i);
         }
     }
-    assert!(!row.is_empty(), "hostmath::argmax_row: empty row");
-    best as u32
+    best.unwrap_or(0) as u32
 }
 
 /// The E4M3 value nearest `y` (`0 <= y <= 448`), ties to even: `act_qdq_nvfp4_mxfp8.wgsl`'s encoder and decoder.
@@ -923,6 +924,17 @@ mod embed_tests {
         // A device reduction breaks a tie to the lowest index; so does this.
         assert_eq!(argmax_row(&[1.0, 4.0, 4.0, 0.0]), 1);
         assert_eq!(argmax_row(&[-3.0]), 0);
+    }
+
+    /// A NaN logit is the least likely token wherever it sits: it never wins over a real value, and a row of NaN
+    /// answers an in-bounds index (the first) instead of panicking.
+    #[test]
+    fn argmax_row_treats_nan_as_least_likely() {
+        assert_eq!(argmax_row(&[f32::NAN, 1.0, 5.0, 2.0]), 2, "a NaN first never sticks as the answer");
+        assert_eq!(argmax_row(&[1.0, 5.0, f32::NAN, 2.0]), 1);
+        assert_eq!(argmax_row(&[f32::NAN, f32::NEG_INFINITY, -1.0]), 2);
+        assert_eq!(argmax_row(&[f32::NAN, f32::NEG_INFINITY]), 1, "-inf still beats NaN");
+        assert_eq!(argmax_row(&[f32::NAN, f32::NAN]), 0);
     }
 
 

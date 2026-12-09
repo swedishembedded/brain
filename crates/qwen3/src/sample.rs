@@ -6,6 +6,7 @@
 //! a KV-cache fast path is a separate inference optimisation.
 
 use data::rng::Rng;
+use model::hostmath::argmax_row;
 
 use crate::model::{PrefillInput, Qwen};
 
@@ -229,7 +230,7 @@ fn generate_kv_core(
 /// up (the crash this function used to hit); and `f32::total_cmp` alone is
 /// NOT a safe drop-in either, since IEEE 754 places positive-payload NaNs
 /// ABOVE `+inf` in its total order, which would make a NaN logit WIN
-/// `argmax`/top-k selection outright instead of losing it. A text-generation
+/// `argmax_row`/top-k selection outright instead of losing it. A text-generation
 /// sampler must never crash on a NaN logit, and if one shows up it must never
 /// be preferred over a real (finite) alternative, so NaN is defined here as
 /// the least-preferred value, full stop, regardless of its sign or payload.
@@ -241,22 +242,6 @@ fn cmp_nan_last(a: f32, b: f32) -> std::cmp::Ordering {
         (false, true) => std::cmp::Ordering::Greater,
         (false, false) => a.total_cmp(&b),
     }
-}
-
-fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        // Plain `s[i] > s[bi]` is NaN-unsound: comparisons against NaN are
-        // always false, so a NaN at `s[bi]` (e.g. `s[0]`) could never be
-        // displaced by a later, genuinely larger finite value - argmax would
-        // silently and permanently lock onto the NaN position instead of
-        // picking the best real logit. `cmp_nan_last` treats NaN as
-        // least-preferred so a finite value always beats it.
-        if cmp_nan_last(s[i], s[bi]) == std::cmp::Ordering::Greater {
-            bi = i;
-        }
-    }
-    bi
 }
 
 /// Temperature + top-k + nucleus (top-p) sampling. `top_p` in (0,1) keeps the
@@ -276,7 +261,7 @@ fn argmax(s: &[f32]) -> usize {
 /// disfavoring the one bad logit).
 fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, top_p: f32, rng: &mut Rng) -> u32 {
     if temperature <= 0.0 {
-        return argmax(logits) as u32;
+        return argmax_row(logits);
     }
     let mut scaled: Vec<f32> =
         logits.iter().map(|&l| if l.is_nan() { f32::NEG_INFINITY } else { l / temperature }).collect();
@@ -420,7 +405,7 @@ mod kv_gen_tests {
         let mut hidden = model.prefill(&prompt.iter().map(|&t| PrefillInput::Token(t)).collect::<Vec<_>>());
         let mut host = Vec::new();
         for _ in 0..12 {
-            let next = argmax(&model::hostmath::matvec_par(&head, &hidden, vocab, d)) as u32;
+            let next = argmax_row(&model::hostmath::matvec_par(&head, &hidden, vocab, d));
             host.push(next);
             hidden = model.step(next);
         }
@@ -566,19 +551,5 @@ mod kv_gen_tests {
                 assert_ne!(picked, 1, "NaN logit (index 1) must never be picked over a finite alternative");
             }
         }
-    }
-
-    /// Regression: `argmax`'s naive `s[i] > s[bi]` is NaN-unsound - comparisons
-    /// against NaN are always false, so a NaN sitting at the initial best index
-    /// (`s[0]`) could never be displaced by a later, genuinely larger finite
-    /// value. Covers a NaN at the front, in the middle, and an all-NaN input
-    /// (which must return some in-bounds index, not panic).
-    #[test]
-    fn argmax_skips_nan_regardless_of_position() {
-        assert_eq!(argmax(&[f32::NAN, 1.0, 5.0, 2.0]), 2, "NaN at the front must not stick as the answer");
-        assert_eq!(argmax(&[1.0, 5.0, f32::NAN, 2.0]), 1, "NaN in the middle must not beat a real max before it");
-        assert_eq!(argmax(&[1.0, 2.0, 3.0, f32::NAN]), 2, "NaN at the end must not beat a real max before it");
-        let all_nan = argmax(&[f32::NAN, f32::NAN, f32::NAN]);
-        assert!(all_nan < 3, "an all-NaN input must return an in-bounds index, not panic");
     }
 }

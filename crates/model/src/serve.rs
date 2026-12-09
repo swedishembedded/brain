@@ -290,7 +290,7 @@ pub trait PagedDecoder {
     /// (`qwen3::serve::Engine`) overrides this to never ship that vector to
     /// the host at all.
     fn admit_greedy(&self, hidden: &[f32]) -> u32 {
-        argmax(&self.logits(hidden))
+        crate::hostmath::argmax_row(&self.logits(hidden))
     }
 
     /// Admission's non-greedy candidates (token id, logit) for
@@ -1247,20 +1247,6 @@ pub fn apply_no_repeat_ngram(logits: &mut [f32], history: &[u32], ngram_size: us
             *l = f32::NEG_INFINITY;
         }
     }
-}
-
-/// Greedy argmax of a logits/score vector — pure host math, no decoder
-/// dependency, so it is a free function rather than a [`PagedDecoder`] method.
-fn argmax(s: &[f32]) -> u32 {
-    let mut bi = 0usize;
-    let mut bv = f32::NEG_INFINITY;
-    for (i, &v) in s.iter().enumerate() {
-        if v > bv {
-            bv = v;
-            bi = i;
-        }
-    }
-    bi as u32
 }
 
 /// A submitted generation request.

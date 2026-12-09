@@ -31,7 +31,8 @@
 use data::rng::Rng;
 
 use super::sampler::{apply_processors_to_row, ProcessorState, SampleContext};
-use super::{argmax, draw_truncated, truncated_weights_of, SampleParams};
+use super::{draw_truncated, truncated_weights_of, SampleParams};
+use crate::hostmath::argmax_row;
 
 /// The first width of the sorted prefix a nucleus is searched in.
 const FIRST_PREFIX: usize = 64;
@@ -72,7 +73,7 @@ pub fn sample_logits_row(row: &mut [f32], params: SampleParams, ctx: &SampleCont
     assert!(!row.is_empty(), "sample_logits_row: empty logits row");
     apply_processors_to_row(row, &params, ctx, state);
     if params.is_greedy() {
-        return (argmax(row), 0.0);
+        return (argmax_row(row), 0.0);
     }
     let mut entries: Vec<(u32, f32)> = row.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
     if params.top_k > 0 && params.top_k < row.len() {
@@ -117,7 +118,7 @@ pub(super) fn survivor_prefix(entries: &mut [(u32, f32)], params: SampleParams, 
 fn draw_over_row(entries: &mut [(u32, f32)], params: SampleParams, rng: &mut Rng) -> (u32, f32) {
     let temp = params.temp.max(1e-6);
     let Some(best) = best_logit(entries) else {
-        return (argmax(&entries.iter().map(|e| e.1).collect::<Vec<_>>()), 0.0);
+        return (argmax_row(&entries.iter().map(|e| e.1).collect::<Vec<_>>()), 0.0);
     };
     let weight = |l: f32| weight_of(l, temp, best);
     let total: f64 = entries.iter().map(|e| weight(e.1) as f64).sum();
@@ -217,7 +218,7 @@ impl Survivors {
 pub(super) fn survivors_of_row(row: &[f32], params: SampleParams) -> Survivors {
     assert!(!row.is_empty(), "survivors_of_row: empty logits row");
     if params.is_greedy() {
-        return Survivors { tokens: vec![argmax(row)], weights: vec![1.0], kept_sum: 1.0 };
+        return Survivors { tokens: vec![argmax_row(row)], weights: vec![1.0], kept_sum: 1.0 };
     }
     let mut entries: Vec<(u32, f32)> = row.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
     if params.top_k > 0 && params.top_k < row.len() {
@@ -225,7 +226,7 @@ pub(super) fn survivors_of_row(row: &[f32], params: SampleParams) -> Survivors {
     }
     let temp = params.temp.max(1e-6);
     let Some(best) = best_logit(&entries) else {
-        return Survivors { tokens: vec![argmax(row)], weights: vec![1.0], kept_sum: 1.0 };
+        return Survivors { tokens: vec![argmax_row(row)], weights: vec![1.0], kept_sum: 1.0 };
     };
     let weight = |l: f32| weight_of(l, temp, best);
     let total: f64 = entries.iter().map(|e| weight(e.1) as f64).sum();

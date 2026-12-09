@@ -193,7 +193,7 @@ pub fn draw_row(row: &[f32], d: RowDraw) -> (u32, f32) {
     let temp = d.temp.max(1e-6);
     let best = row.iter().filter(|l| !l.is_nan()).map(|&l| l / temp).fold(f32::NEG_INFINITY, f32::max);
     if best == f32::NEG_INFINITY {
-        return (super::argmax(row), 0.0);
+        return (crate::hostmath::argmax_row(row), 0.0);
     }
     let mut kept = 0.0f64;
     let (mut token, mut top, mut scaled) = (0u32, f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -235,7 +235,7 @@ pub fn draw_row_traced(row: &[f32], d: RowDraw) -> Drawn {
 fn draw_truncated_row(row: &[f32], d: RowDraw) -> (u32, f32) {
     let mut entries: Vec<(u32, f32)> = row.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
     let Some(best) = super::fullrow::best_logit(&entries) else {
-        return (super::argmax(row), 0.0);
+        return (crate::hostmath::argmax_row(row), 0.0);
     };
     if d.keeps_top_k(row.len()) {
         let list = super::fullrow::best_first(&mut entries, d.top_k);
@@ -290,7 +290,7 @@ pub fn draw_row_supported(row: &[f32], d: RowDraw) -> Drawn {
     let temp = d.temp.max(1e-6);
     let mut entries: Vec<(u32, f32)> = row.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
     let Some(best) = super::fullrow::best_logit(&entries) else {
-        let token = super::argmax(row);
+        let token = crate::hostmath::argmax_row(row);
         return Drawn::Supported(Supported { token, sampler: 0.0, whole: 0.0, support: Some(vec![token]), top: None });
     };
     let drawn_from = if d.keeps_top_k(row.len()) { d.top_k } else { d.support_list(row.len()) };
