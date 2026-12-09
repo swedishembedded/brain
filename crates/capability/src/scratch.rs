@@ -77,9 +77,13 @@ pub fn scratch_dir(purpose: &str) -> io::Result<PathBuf> {
     let root = private_root()?;
     loop {
         let dir = root.join(format!("{purpose}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let builder = {
+            let mut builder = builder;
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+        };
         match builder.create(&dir) {
             Ok(()) => return Ok(dir),
             // Left by an earlier process with this pid: take the next name.

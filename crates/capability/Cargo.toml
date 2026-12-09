@@ -15,6 +15,8 @@ path = "src/lib.rs"
 [dependencies]
 # `Invocation::seed` parses the request's `seed` with the shared seed rules.
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 # `scratch::private_dir`: the effective uid a private directory must belong to.
 libc.workspace = true
 
