@@ -13,15 +13,15 @@
 //! (`brain_testutil::pinned`; `-- --param pins=exact` also requires every bit, on the host the digests were recorded
 //! on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use decide::config::EncoderConfig;
 use decide::head::{tensor_manifest as head_manifest, Head};
 use decide::init::{init_head, init_weights};
 use decide::kern::PIPELINES;
 use decide::model::Encoder;
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// One state span and two option spans of different lengths, so the ragged attention and the head's gathers both run.
@@ -77,8 +77,8 @@ fn the_training_step_stays_pinned() {
         (name, g)
     }));
     println!("decide training step: census {:#018x}", text_digest(&lines));
-    assert_pinned("decide training step", &outs, &TRAIN_STEP, REL);
-    assert_text_pinned("decide training step census", &lines, TRAIN_STEP_CENSUS);
+    assert_device_pinned("decide training step", &outs, TRAIN_STEP, REL);
+    assert_device_text_pinned("decide training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
 /// The encoder and the head each build a `model::ops::Ops` on their `Gpu`, which needs the whole façade set.
@@ -87,7 +87,8 @@ fn the_pipeline_list_holds_the_facade_set() {
     model::ops::assert_kernel_list_complete(&PIPELINES);
 }
 
-const TRAIN_STEP: Pins = Pins {
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0xc897c606649ffab2,
     tensors: &[
         ("scores", 4.1859485422226833e-1, -5.772994607686996e-1),
@@ -130,5 +131,6 @@ const TRAIN_STEP: Pins = Pins {
         ("head.score.weight", 3.77429346314524e0, -1.7768096346408129e0),
         ("head.score.bias", 3.999999761581421e-1, -3.999999761581421e-1),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0x5f156f3e307a8246;
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x5f156f3e307a8246)];

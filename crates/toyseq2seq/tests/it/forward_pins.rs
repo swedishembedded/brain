@@ -12,11 +12,11 @@
 //! to leave both where they were (`brain_testutil::pinned`; `-- --param pins=exact` also requires every bit, on the
 //! host the digests were recorded on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use toyseq2seq::{Seq2Seq, Seq2SeqConfig, IGNORE};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 const B: u32 = 2;
@@ -57,8 +57,8 @@ fn the_training_step_stays_pinned() {
         (name, g)
     }));
     println!("toyseq2seq training step: census {:#018x}", text_digest(&lines));
-    assert_pinned("toyseq2seq training step", &outs, &TRAIN_STEP, REL);
-    assert_text_pinned("toyseq2seq training step census", &lines, TRAIN_STEP_CENSUS);
+    assert_device_pinned("toyseq2seq training step", &outs, TRAIN_STEP, REL);
+    assert_device_text_pinned("toyseq2seq training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
 /// The model builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
@@ -67,7 +67,8 @@ fn the_pipeline_list_holds_the_facade_set() {
     model::ops::assert_kernel_list_complete(&toyseq2seq::model::PIPELINES);
 }
 
-const TRAIN_STEP: Pins = Pins {
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0x58a48f8dbcdd4539,
     tensors: &[
         ("loss", 3.190356731414795e0, 3.190356731414795e0),
@@ -142,5 +143,6 @@ const TRAIN_STEP: Pins = Pins {
         ("ln.bias", 2.6454870773637694e-2, 1.90879141446203e-2),
         ("lm_head.weight", 1.8281537951690576e0, -1.5723445995827205e0),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0x0a43e93ca1e813d0;
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x0a43e93ca1e813d0)];

@@ -15,13 +15,13 @@
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Lcg;
 use lfm2::config::{LayerType, LfmConfig};
 use lfm2::model::{Lfm, IGNORE};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 const B: u32 = 2;
@@ -73,13 +73,13 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
 }
 
 /// Run `f` under a dispatch recording and pin its tensors and census.
-fn check(what: &str, pins: &Pins, census_pin: u64, f: impl FnOnce() -> Vec<(String, Vec<f32>)>) {
+fn check(what: &str, pins: &PerBackend, census_pin: &PerBackend<u64>, f: impl FnOnce() -> Vec<(String, Vec<f32>)>) {
     let recording = gpu_core::cost::Recording::live();
     let outs = f();
     let lines = census(recording.take());
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &outs, pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &outs, pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 /// The loss, the logits and every parameter's gradient of one materialized forward and backward, every third
@@ -91,7 +91,7 @@ fn the_materialized_training_step_stays_pinned() {
     let y: Vec<u32> = x.iter().enumerate().map(|(i, &tk)| if i % 3 == 0 { tk } else { IGNORE }).collect();
     let m = Lfm::new_train(cfg.clone(), B, T, &init(&cfg));
     m.set_batch(&x, &y);
-    check("lfm2 materialized training step", &TRAIN_STEP, TRAIN_STEP_CENSUS, || {
+    check("lfm2 materialized training step", TRAIN_STEP, TRAIN_STEP_CENSUS, || {
         let loss = m.forward();
         m.zero_grads();
         m.backward();
@@ -115,13 +115,14 @@ fn the_chunked_forward_stays_pinned() {
     assert_eq!(m.chunk(), Some(64), "the slab budget no longer makes two chunks");
     m.set_tokens(&tokens(&cfg));
     m.set_probe_rows(&probe_rows);
-    check("lfm2 chunked forward", &CHUNKED, CHUNKED_CENSUS, || {
+    check("lfm2 chunked forward", CHUNKED, CHUNKED_CENSUS, || {
         m.forward();
         vec![("hidden".into(), m.read_hidden()), ("probe_logits".into(), m.read_probe_logits())]
     });
 }
 
-const TRAIN_STEP: Pins = Pins {
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0x0a5044a56e447f10,
     tensors: &[
         ("loss", 3.8686702251434326e0, 3.8686702251434326e0),
@@ -156,13 +157,16 @@ const TRAIN_STEP: Pins = Pins {
         ("blocks.2.mlp.down.weight", 8.369891062357792e-1, -1.531778816559381e0),
         ("norm.weight", 1.1656669633510619e-1, -1.143240051533212e-1),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0x30f46009a355b692;
-const CHUNKED: Pins = Pins {
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x30f46009a355b692)];
+const CHUNKED: &PerBackend = &[
+("cpu", Pins {
     bits: 0x7e912aa455213b84,
     tensors: &[
         ("hidden", 1.3618920465686463e2, 2.3014027048746357e1),
         ("probe_logits", 1.623623269972827e1, -1.1173008292913437e1),
     ],
-};
-const CHUNKED_CENSUS: u64 = 0xc942aca19b314fdc;
+}),
+];
+const CHUNKED_CENSUS: &PerBackend<u64> = &[("cpu", 0xc942aca19b314fdc)];

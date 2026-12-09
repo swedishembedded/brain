@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Lcg;
 use model::adapter::{BaseStorage, Delivery};
 use model::lora::RuntimeLora;
@@ -26,8 +26,8 @@ use wan::lora::{LoraAdapter, HostLoraCfg};
 use wan::model::Tensors;
 use wan::modelgrad::{grads, make_flow_batch, Cfg, ModelWeights};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// Widths a multiple of the int8/int4 group (32); 72 latent tokens (past the skinny-row GEMV's 32, so the video rows
@@ -115,38 +115,46 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
     covered.chain(uncovered).collect()
 }
 
-fn check(what: &str, (dtype, lora): (WanDtype, bool), pins: &Pins, census_pin: u64) {
+fn check(what: &str, (dtype, lora): (WanDtype, bool), pins: &PerBackend, census_pin: &PerBackend<u64>) {
     let (out, lines) = forward(dtype, lora);
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &[("out".to_string(), out)], pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &[("out".to_string(), out)], pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 #[brain_testutil::test]
 fn the_fp32_forward_stays_pinned() {
-    check("wan fp32 forward", (WanDtype::F32, false), &F32, F32_CENSUS);
+    check("wan fp32 forward", (WanDtype::F32, false), F32, F32_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int8_forward_stays_pinned() {
-    check("wan int8 forward", (WanDtype::Int8, false), &INT8, INT8_CENSUS);
+    check("wan int8 forward", (WanDtype::Int8, false), INT8, INT8_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int4_forward_stays_pinned() {
-    check("wan int4 forward", (WanDtype::Int4, false), &INT4, INT4_CENSUS);
+    check("wan int4 forward", (WanDtype::Int4, false), INT4, INT4_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int8_runtime_lora_forward_stays_pinned() {
-    check("wan int8 runtime-LoRA forward", (WanDtype::Int8, true), &INT8_LORA, INT8_LORA_CENSUS);
+    check("wan int8 runtime-LoRA forward", (WanDtype::Int8, true), INT8_LORA, INT8_LORA_CENSUS);
 }
 
-const F32: Pins = Pins { bits: 0xb92783c3af6825b8, tensors: &[("out", 8.310313829534312e0, -3.4246523769106716e0)] };
-const F32_CENSUS: u64 = 0x8679e5418898a86d;
-const INT8: Pins = Pins { bits: 0xdce3ef3c4580a6f3, tensors: &[("out", 8.31187494454015e0, -3.422742980066687e0)] };
-const INT8_CENSUS: u64 = 0x8c349c4da08ab29e;
-const INT4: Pins = Pins { bits: 0x514a09a3a1c08fa8, tensors: &[("out", 8.246603038543656e0, -3.5821700284723192e0)] };
-const INT4_CENSUS: u64 = 0xeb54b5bf102d8bf7;
-const INT8_LORA: Pins = Pins { bits: 0x06eb8c6b58bb3c91, tensors: &[("out", 7.730325409765408e0, -3.740774940000847e0)] };
-const INT8_LORA_CENSUS: u64 = 0x753bb440092f7319;
+const F32: &PerBackend = &[
+("cpu", Pins { bits: 0xb92783c3af6825b8, tensors: &[("out", 8.310313829534312e0, -3.4246523769106716e0)] }),
+];
+const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x8679e5418898a86d)];
+const INT8: &PerBackend = &[
+("cpu", Pins { bits: 0xdce3ef3c4580a6f3, tensors: &[("out", 8.31187494454015e0, -3.422742980066687e0)] }),
+];
+const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x8c349c4da08ab29e)];
+const INT4: &PerBackend = &[
+("cpu", Pins { bits: 0x514a09a3a1c08fa8, tensors: &[("out", 8.246603038543656e0, -3.5821700284723192e0)] }),
+];
+const INT4_CENSUS: &PerBackend<u64> = &[("cpu", 0xeb54b5bf102d8bf7)];
+const INT8_LORA: &PerBackend = &[
+("cpu", Pins { bits: 0x06eb8c6b58bb3c91, tensors: &[("out", 7.730325409765408e0, -3.740774940000847e0)] }),
+];
+const INT8_LORA_CENSUS: &PerBackend<u64> = &[("cpu", 0x753bb440092f7319)];

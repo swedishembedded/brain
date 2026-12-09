@@ -12,12 +12,12 @@
 //! has to leave both where they were (`brain_testutil::pinned`; `-- --param pins=exact` also requires every bit, on the
 //! host the digests were recorded on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use toypid::data::init_weights;
 use toypid::{Pid, PidConfig, PIPELINES};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// One line per dispatched kernel: its name, calls and the work its parameters describe.
@@ -50,8 +50,8 @@ fn the_training_step_stays_pinned() {
         (name, g)
     }));
     println!("toypid training step: census {:#018x}", text_digest(&lines));
-    assert_pinned("toypid training step", &outs, &TRAIN_STEP, REL);
-    assert_text_pinned("toypid training step census", &lines, TRAIN_STEP_CENSUS);
+    assert_device_pinned("toypid training step", &outs, TRAIN_STEP, REL);
+    assert_device_text_pinned("toypid training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
 /// The model builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
@@ -60,7 +60,8 @@ fn the_pipeline_list_holds_the_facade_set() {
     model::ops::assert_kernel_list_complete(&PIPELINES);
 }
 
-const TRAIN_STEP: Pins = Pins {
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0x32ab3957bee9e18f,
     tensors: &[
         ("loss", 4.4357147216796875e0, 4.4357147216796875e0),
@@ -100,5 +101,6 @@ const TRAIN_STEP: Pins = Pins {
         ("u_head.weight", 9.767019867919127e-1, 5.454914108449884e-1),
         ("u_head.bias", 1.3723125639263722e-1, -1.9942706637084484e-1),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0xcc2a1e45c5a53e96;
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0xcc2a1e45c5a53e96)];

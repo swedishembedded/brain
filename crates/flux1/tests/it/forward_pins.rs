@@ -14,12 +14,12 @@
 //! within `REL` of their norm, and each run prints its bit digest so a refactor that must not move a bit compares
 //! them (`-- --param pins=exact` also requires every bit, on the host the digests were recorded on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Lcg;
 use flux1::{position_ids, Flux1Config, Flux1Model, Precision};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// Every sliced width a multiple of 64 floats and 64 text rows, which the int8 tier's binding alignment needs.
@@ -74,24 +74,28 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
     covered.chain(uncovered).collect()
 }
 
-fn check(what: &str, precision: Precision, pins: &Pins, census_pin: u64) {
+fn check(what: &str, precision: Precision, pins: &PerBackend, census_pin: &PerBackend<u64>) {
     let (out, lines) = forward(precision);
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &[("out".to_string(), out)], pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &[("out".to_string(), out)], pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 #[brain_testutil::test]
 fn the_fp32_forward_stays_pinned() {
-    check("flux1 fp32 forward", Precision::F32, &F32, F32_CENSUS);
+    check("flux1 fp32 forward", Precision::F32, F32, F32_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int8_forward_stays_pinned() {
-    check("flux1 int8 forward", Precision::Int8, &INT8, INT8_CENSUS);
+    check("flux1 int8 forward", Precision::Int8, INT8, INT8_CENSUS);
 }
 
-const F32: Pins = Pins { bits: 0xad729a97711071a3, tensors: &[("out", 1.6399882094761097e1, -2.066431747749448e0)] };
-const F32_CENSUS: u64 = 0x4a80c0f42d97d3fc;
-const INT8: Pins = Pins { bits: 0xe7721f2636e55103, tensors: &[("out", 1.6399097140044464e1, -2.0465184655040503e0)] };
-const INT8_CENSUS: u64 = 0x0403b5889721d3dc;
+const F32: &PerBackend = &[
+("cpu", Pins { bits: 0xad729a97711071a3, tensors: &[("out", 1.6399882094761097e1, -2.066431747749448e0)] }),
+];
+const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x4a80c0f42d97d3fc)];
+const INT8: &PerBackend = &[
+("cpu", Pins { bits: 0xe7721f2636e55103, tensors: &[("out", 1.6399097140044464e1, -2.0465184655040503e0)] }),
+];
+const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x0403b5889721d3dc)];

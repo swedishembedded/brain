@@ -13,15 +13,15 @@
 //! change to how its linears are held or dispatched has to leave both where they were (`brain_testutil::pinned`;
 //! `-- --param pins=exact` also requires every bit, on the host the digests were recorded on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Lcg;
 use flux2::lora::{LoraAdapter, HostLoraCfg};
 use flux2::modelgrad::Cfg;
 use flux2::{position_ids, DitWeights, Flux2Config, Flux2Model, Precision, Sample};
 use gpu_core::Gpu;
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// The smallest FLUX.2 the int8 tier's binding alignment admits (text rows, hidden and mlp widths multiples of 64).
@@ -90,38 +90,46 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
     covered.chain(uncovered).collect()
 }
 
-fn check(what: &str, (precision, samples, lora): (Precision, usize, bool), pins: &Pins, census_pin: u64) {
+fn check(what: &str, (precision, samples, lora): (Precision, usize, bool), pins: &PerBackend, census_pin: &PerBackend<u64>) {
     let (outs, lines) = forward(precision, samples, lora);
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &outs, pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &outs, pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 #[brain_testutil::test]
 fn the_fp32_forward_stays_pinned() {
-    check("flux2 fp32 forward", (Precision::F32, 1, false), &F32, F32_CENSUS);
+    check("flux2 fp32 forward", (Precision::F32, 1, false), F32, F32_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int8_forward_stays_pinned() {
-    check("flux2 int8 forward", (Precision::Int8, 1, false), &INT8, INT8_CENSUS);
+    check("flux2 int8 forward", (Precision::Int8, 1, false), INT8, INT8_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int8_batched_forward_stays_pinned() {
-    check("flux2 int8 batched forward", (Precision::Int8, 2, false), &INT8_BATCH, INT8_BATCH_CENSUS);
+    check("flux2 int8 batched forward", (Precision::Int8, 2, false), INT8_BATCH, INT8_BATCH_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_int8_runtime_lora_forward_stays_pinned() {
-    check("flux2 int8 runtime-LoRA forward", (Precision::Int8, 1, true), &INT8_LORA, INT8_LORA_CENSUS);
+    check("flux2 int8 runtime-LoRA forward", (Precision::Int8, 1, true), INT8_LORA, INT8_LORA_CENSUS);
 }
 
-const F32: Pins = Pins { bits: 0xe74fd999130db460, tensors: &[("out0", 5.072369595739474e0, -6.832368571311235e0)] };
-const F32_CENSUS: u64 = 0x3cb48fa5941412ce;
-const INT8: Pins = Pins { bits: 0xfbc0459dc6f3c984, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0)] };
-const INT8_CENSUS: u64 = 0x87b18c4b2f36b347;
-const INT8_BATCH: Pins = Pins { bits: 0xb900ac3802b46747, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0), ("out1", 5.1297003816028965e0, -7.423701170831919e0)] };
-const INT8_BATCH_CENSUS: u64 = 0x72610631ec22f44e;
-const INT8_LORA: Pins = Pins { bits: 0xef8a891740250d7d, tensors: &[("out0", 5.071063895916961e0, -6.829323962330818e0)] };
-const INT8_LORA_CENSUS: u64 = 0xa4c571a7c79ec82c;
+const F32: &PerBackend = &[
+("cpu", Pins { bits: 0xe74fd999130db460, tensors: &[("out0", 5.072369595739474e0, -6.832368571311235e0)] }),
+];
+const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x3cb48fa5941412ce)];
+const INT8: &PerBackend = &[
+("cpu", Pins { bits: 0xfbc0459dc6f3c984, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0)] }),
+];
+const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x87b18c4b2f36b347)];
+const INT8_BATCH: &PerBackend = &[
+("cpu", Pins { bits: 0xb900ac3802b46747, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0), ("out1", 5.1297003816028965e0, -7.423701170831919e0)] }),
+];
+const INT8_BATCH_CENSUS: &PerBackend<u64> = &[("cpu", 0x72610631ec22f44e)];
+const INT8_LORA: &PerBackend = &[
+("cpu", Pins { bits: 0xef8a891740250d7d, tensors: &[("out0", 5.071063895916961e0, -6.829323962330818e0)] }),
+];
+const INT8_LORA_CENSUS: &PerBackend<u64> = &[("cpu", 0xa4c571a7c79ec82c)];

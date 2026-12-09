@@ -15,14 +15,14 @@
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Lcg;
 use gpu_core::Gpu;
 use t5encoder::config::T5Config;
 use t5encoder::model::T5Encoder;
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// Toy dims whose linears land on both sides of the tile threshold: 16 rows against output widths of 64 (naive) and
@@ -73,24 +73,28 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
     covered.chain(uncovered).collect()
 }
 
-fn check(what: &str, cfg: T5Config, pins: &Pins, census_pin: u64) {
+fn check(what: &str, cfg: T5Config, pins: &PerBackend, census_pin: &PerBackend<u64>) {
     let (out, lines) = forward(cfg);
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &[("hidden".to_string(), out)], pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &[("hidden".to_string(), out)], pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 #[brain_testutil::test]
 fn the_t5_forward_stays_pinned() {
-    check("t5encoder t5 forward", tiny(T5Config::xxl()), &T5, T5_CENSUS);
+    check("t5encoder t5 forward", tiny(T5Config::xxl()), T5, T5_CENSUS);
 }
 
 #[brain_testutil::test]
 fn the_umt5_forward_stays_pinned() {
-    check("t5encoder umt5 forward", tiny(T5Config::umt5_xxl()), &UMT5, UMT5_CENSUS);
+    check("t5encoder umt5 forward", tiny(T5Config::umt5_xxl()), UMT5, UMT5_CENSUS);
 }
 
-const T5: Pins = Pins { bits: 0xa89b55c1b4301ca6, tensors: &[("hidden", 3.217775399248553e1, -1.891110555792693e1)] };
-const T5_CENSUS: u64 = 0x78fd50a2c32ec9e8;
-const UMT5: Pins = Pins { bits: 0x9f84678755f5775d, tensors: &[("hidden", 3.1895573423459137e1, -4.351497251845285e1)] };
-const UMT5_CENSUS: u64 = 0x30366b351032cabb;
+const T5: &PerBackend = &[
+("cpu", Pins { bits: 0xa89b55c1b4301ca6, tensors: &[("hidden", 3.217775399248553e1, -1.891110555792693e1)] }),
+];
+const T5_CENSUS: &PerBackend<u64> = &[("cpu", 0x78fd50a2c32ec9e8)];
+const UMT5: &PerBackend = &[
+("cpu", Pins { bits: 0x9f84678755f5775d, tensors: &[("hidden", 3.1895573423459137e1, -4.351497251845285e1)] }),
+];
+const UMT5_CENSUS: &PerBackend<u64> = &[("cpu", 0x30366b351032cabb)];

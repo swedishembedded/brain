@@ -12,11 +12,11 @@
 //! change to how the tower dispatches has to leave both where they were (`brain_testutil::pinned`;
 //! `-- --param pins=exact` also requires every bit, on the host the digests were recorded on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use sam1::{init_dense, SamEncoder, SamViTConfig, PIPELINES};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// seed: frozen - the pins below were measured at this init
@@ -48,8 +48,8 @@ fn the_training_step_stays_pinned() {
         (name, g)
     }));
     println!("sam1 training step: census {:#018x}", text_digest(&lines));
-    assert_pinned("sam1 training step", &outs, &TRAIN_STEP, REL);
-    assert_text_pinned("sam1 training step census", &lines, TRAIN_STEP_CENSUS);
+    assert_device_pinned("sam1 training step", &outs, TRAIN_STEP, REL);
+    assert_device_text_pinned("sam1 training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
 /// The output of an inference build (frozen weights, no backward scratch), which takes the fused attention where the
@@ -65,8 +65,8 @@ fn the_inference_forward_stays_pinned() {
     let lines = census(recording.take());
     let outs = vec![("output".to_string(), t.gpu.read(t.output(), t.out_len()))];
     println!("sam1 inference forward: census {:#018x}", text_digest(&lines));
-    assert_pinned("sam1 inference forward", &outs, &INFERENCE, REL);
-    assert_text_pinned("sam1 inference forward census", &lines, INFERENCE_CENSUS);
+    assert_device_pinned("sam1 inference forward", &outs, INFERENCE, REL);
+    assert_device_text_pinned("sam1 inference forward census", &lines, INFERENCE_CENSUS);
 }
 
 /// The tower builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
@@ -75,7 +75,8 @@ fn the_pipeline_list_holds_the_facade_set() {
     model::ops::assert_kernel_list_complete(&PIPELINES);
 }
 
-const TRAIN_STEP: Pins = Pins {
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0x8f4f718a6a19436b,
     tensors: &[
         ("objective", 7.656496047973633e0, -7.656496047973633e0),
@@ -141,12 +142,15 @@ const TRAIN_STEP: Pins = Pins {
         ("vision.sam.patch_embed.weight", 1.4890777114211152e1, -4.874175296165049e0),
         ("vision.sam.pos_embed", 1.5028244113589082e1, 1.703185890149325e1),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0xf7e04b22fb278e8e;
-const INFERENCE: Pins = Pins {
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0xf7e04b22fb278e8e)];
+const INFERENCE: &PerBackend = &[
+("cpu", Pins {
     bits: 0x3d7f7b71ec8bc87a,
     tensors: &[
         ("output", 1.6417499531368207e1, -4.244924813508987e0),
     ],
-};
-const INFERENCE_CENSUS: u64 = 0x249ce684f07719e7;
+}),
+];
+const INFERENCE_CENSUS: &PerBackend<u64> = &[("cpu", 0x249ce684f07719e7)];

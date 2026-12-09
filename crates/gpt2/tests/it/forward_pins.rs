@@ -15,12 +15,12 @@
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Lcg;
 use gpt2::model::{Gpt, GptConfig, IGNORE, PIPELINES};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 const B: u32 = 2;
@@ -53,13 +53,13 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
 }
 
 /// Run `f` under a dispatch recording and pin its tensors and census.
-fn check(what: &str, pins: &Pins, census_pin: u64, f: impl FnOnce() -> Vec<(String, Vec<f32>)>) {
+fn check(what: &str, pins: &PerBackend, census_pin: &PerBackend<u64>, f: impl FnOnce() -> Vec<(String, Vec<f32>)>) {
     let recording = gpu_core::cost::Recording::live();
     let outs = f();
     let lines = census(recording.take());
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &outs, pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &outs, pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 fn tokens(cfg: &GptConfig, n: u32) -> Vec<u32> {
@@ -75,7 +75,7 @@ fn the_training_step_stays_pinned() {
     let y: Vec<u32> = (0..B * T).map(|i| if i % T == 0 { IGNORE } else { x[((i + 1) % (B * T)) as usize] }).collect();
     let m = Gpt::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), B, T, &init(&cfg));
     m.set_batch(&x, &y);
-    check("gpt2 training step", &TRAIN_STEP, TRAIN_STEP_CENSUS, || {
+    check("gpt2 training step", TRAIN_STEP, TRAIN_STEP_CENSUS, || {
         m.zero_grads();
         let loss = m.forward();
         m.backward();
@@ -95,10 +95,11 @@ fn the_kv_decode_stays_pinned() {
     let cfg = cfg();
     let m = Gpt::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), 1, T, &init(&cfg));
     m.reset_cache();
-    check("gpt2 kv decode", &DECODE, DECODE_CENSUS, || tokens(&cfg, 6).into_iter().enumerate().map(|(i, tok)| (format!("step{i}"), m.step(tok))).collect());
+    check("gpt2 kv decode", DECODE, DECODE_CENSUS, || tokens(&cfg, 6).into_iter().enumerate().map(|(i, tok)| (format!("step{i}"), m.step(tok))).collect());
 }
 
-const TRAIN_STEP: Pins = Pins {
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0x82a0070d8fc82ef9,
     tensors: &[
         ("loss", 5.299848556518555e0, 5.299848556518555e0),
@@ -132,9 +133,11 @@ const TRAIN_STEP: Pins = Pins {
         ("ln.weight", 9.485366943055877e-2, 2.736848969652783e-2),
         ("ln.bias", 8.368823432968939e-2, 9.794796048663557e-2),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0x0df07b1597c0e568;
-const DECODE: Pins = Pins {
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x0df07b1597c0e568)];
+const DECODE: &PerBackend = &[
+("cpu", Pins {
     bits: 0xa09a612daeff787b,
     tensors: &[
         ("step0", 1.1192916149207827e1, -2.4519788548350334e0),
@@ -144,8 +147,9 @@ const DECODE: Pins = Pins {
         ("step4", 1.1102574346133395e1, -1.0017013140022755e0),
         ("step5", 1.1140992178790194e1, -1.0810670191422105e1),
     ],
-};
-const DECODE_CENSUS: u64 = 0x3a5618355cca9edb;
+}),
+];
+const DECODE_CENSUS: &PerBackend<u64> = &[("cpu", 0x3a5618355cca9edb)];
 
 /// The model builds a `model::ops::Ops` on its device, which needs the whole façade set.
 #[brain_testutil::test]

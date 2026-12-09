@@ -16,14 +16,14 @@
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use clip::config::{ClipTextConfig, EvaVisionConfig, TextAct};
 use clip::model::{ClipText, EvaVision, TEXT_PIPELINES, VISION_PIPELINES};
 use data::rng::Lcg;
 use gpu_core::Gpu;
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// Widths whose linears land on both sides of the register tile's threshold (8 rows and 128 output columns): over
@@ -48,13 +48,13 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
 }
 
 /// Run `f` under a dispatch recording and pin its tensors and census.
-fn check(what: &str, pins: &Pins, census_pin: u64, f: impl FnOnce() -> Vec<(String, Vec<f32>)>) {
+fn check(what: &str, pins: &PerBackend, census_pin: &PerBackend<u64>, f: impl FnOnce() -> Vec<(String, Vec<f32>)>) {
     let recording = gpu_core::cost::Recording::live();
     let outs = f();
     let lines = census(recording.take());
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &outs, pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &outs, pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 const B: u32 = 2;
@@ -73,12 +73,12 @@ fn text_forward(cfg: ClipTextConfig) -> Vec<(String, Vec<f32>)> {
 
 #[brain_testutil::test]
 fn the_quick_gelu_text_forward_stays_pinned() {
-    check("clip quick-gelu text forward", &QUICK_GELU_TEXT, QUICK_GELU_TEXT_CENSUS, || text_forward(text_cfg(TextAct::QuickGelu, None)));
+    check("clip quick-gelu text forward", QUICK_GELU_TEXT, QUICK_GELU_TEXT_CENSUS, || text_forward(text_cfg(TextAct::QuickGelu, None)));
 }
 
 #[brain_testutil::test]
 fn the_projected_erf_gelu_text_forward_stays_pinned() {
-    check("clip projected text forward", &PROJECTED_TEXT, PROJECTED_TEXT_CENSUS, || text_forward(text_cfg(TextAct::GeluErf, Some(128))));
+    check("clip projected text forward", PROJECTED_TEXT, PROJECTED_TEXT_CENSUS, || text_forward(text_cfg(TextAct::GeluErf, Some(128))));
 }
 
 /// Every parameter's gradient after one forward and backward of the trainable build, seeded with fixed adjoints of
@@ -93,7 +93,7 @@ fn the_text_backward_stays_pinned() {
     let mut rng = Lcg::new(0xd0);
     let d_hidden = rng.vec_scaled((B * T * cfg.hidden) as usize, 1.0);
     let d_out = rng.vec_scaled((B * 128) as usize, 1.0);
-    check("clip text backward", &TEXT_BACKWARD, TEXT_BACKWARD_CENSUS, || {
+    check("clip text backward", TEXT_BACKWARD, TEXT_BACKWARD_CENSUS, || {
         m.forward();
         m.zero_grads();
         m.backward(&d_hidden, &d_out);
@@ -113,31 +113,36 @@ fn the_eva_vision_forward_stays_pinned() {
     let w: HashMap<String, Vec<f32>> = cfg.tensor_manifest().into_iter().map(|(n, s)| { let len = s.iter().product(); (n, rng.vec_scaled(len, 0.1)) }).collect();
     let px = rng.vec_scaled((2 * 3 * cfg.image_size * cfg.image_size) as usize, 1.0);
     let m = EvaVision::new_on(vision_device(), cfg, 2, &w);
-    check("clip eva vision forward", &EVA_VISION, EVA_VISION_CENSUS, || {
+    check("clip eva vision forward", EVA_VISION, EVA_VISION_CENSUS, || {
         m.set_pixels(&px);
         m.forward();
         vec![("head".into(), m.read_head_out())]
     });
 }
 
-const QUICK_GELU_TEXT: Pins = Pins {
+const QUICK_GELU_TEXT: &PerBackend = &[
+("cpu", Pins {
     bits: 0x8ed249d456445c44,
     tensors: &[
         ("hidden", 3.1834067948343982e1, -7.111894863657653e0),
         ("pooled", 1.1305270753205836e1, -2.9734029738232493e1),
     ],
-};
-const QUICK_GELU_TEXT_CENSUS: u64 = 0x32edffc23e645685;
-const PROJECTED_TEXT: Pins = Pins {
+}),
+];
+const QUICK_GELU_TEXT_CENSUS: &PerBackend<u64> = &[("cpu", 0x32edffc23e645685)];
+const PROJECTED_TEXT: &PerBackend = &[
+("cpu", Pins {
     bits: 0x36d8b106bba2c36d,
     tensors: &[
         ("hidden", 3.183480425279619e1, -7.08670187741518e0),
         ("pooled", 1.13072415063333e1, -2.9996996136382222e1),
         ("text_embeds", 1.5543338938429073e1, -1.3295860379934311e1),
     ],
-};
-const PROJECTED_TEXT_CENSUS: u64 = 0x394b3970a3a2aa54;
-const TEXT_BACKWARD: Pins = Pins {
+}),
+];
+const PROJECTED_TEXT_CENSUS: &PerBackend<u64> = &[("cpu", 0x394b3970a3a2aa54)];
+const TEXT_BACKWARD: &PerBackend = &[
+("cpu", Pins {
     bits: 0x47d2f4904481026a,
     tensors: &[
         ("blocks.0.fc1.bias", 1.5733789684489818e1, 9.942506853491068e0),
@@ -170,12 +175,15 @@ const TEXT_BACKWARD: Pins = Pins {
         ("text_projection.weight", 7.162933265913342e1, -9.148319521103986e1),
         ("tok.weight", 4.7228146686903145e1, -9.99341302011162e1),
     ],
-};
-const TEXT_BACKWARD_CENSUS: u64 = 0xfe38b2e495d2f51b;
-const EVA_VISION: Pins = Pins {
+}),
+];
+const TEXT_BACKWARD_CENSUS: &PerBackend<u64> = &[("cpu", 0xfe38b2e495d2f51b)];
+const EVA_VISION: &PerBackend = &[
+("cpu", Pins {
     bits: 0xd8d3a2caedb47a3a,
     tensors: &[
         ("head", 9.222775339999667e-1, 1.0877505810931325e0),
     ],
-};
-const EVA_VISION_CENSUS: u64 = 0xacf87c7d9fc421b3;
+}),
+];
+const EVA_VISION_CENSUS: &PerBackend<u64> = &[("cpu", 0xacf87c7d9fc421b3)];

@@ -328,6 +328,13 @@ binding at 128 MiB, so a test that binds a larger weight fails in
 `create_bind_group`; that is its limit, not a kernel defect. No timing from it is
 a GPU number. Outcomes: `.agents/roadmap/lsa.md`.
 
+A characterization pin (`brain_testutil::pinned`, each model's
+`tests/it/forward_pins.rs`) of a computation that runs on `--device` holds one
+table and one kernel census per backend, so a run under `--device software`
+guards the WGSL kernels against lavapipe's own bits, as a CPU run guards the CPU
+backend's; a backend without a pin fails and prints the entry to paste (the
+module doc of `crates/testutil/src/pinned.rs` has the contract).
+
 ## Test-only environment variables
 
 These gate test fixtures, weight-required test paths, or benchmark knobs. None

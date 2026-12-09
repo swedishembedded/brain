@@ -14,13 +14,13 @@
 //! (`brain_testutil::pinned`; `-- --param pins=exact` also requires every bit, on the host the digests were recorded
 //! on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, lcg_fill, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, lcg_fill, text_digest, PerBackend, Pins};
 use sam2::{Prompt, Sam2, Scope, Tracker, PIPELINES};
 
 use super::tiny::{config, trainer, weights};
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// One line per dispatched kernel: its name, calls and the work its parameters describe.
@@ -67,8 +67,8 @@ fn the_video_forward_stays_pinned() {
         ("tracked.object_score".to_string(), vec![tracked.object_score]),
     ];
     println!("sam2 video forward: census {:#018x}", text_digest(&lines));
-    assert_pinned("sam2 video forward", &outs, &VIDEO, REL);
-    assert_text_pinned("sam2 video forward census", &lines, VIDEO_CENSUS);
+    assert_device_pinned("sam2 video forward", &outs, VIDEO, REL);
+    assert_device_text_pinned("sam2 video forward census", &lines, VIDEO_CENSUS);
 }
 
 /// The loss and every trained parameter's gradient of one mask-decoder training step.
@@ -89,8 +89,8 @@ fn the_training_step_stays_pinned() {
         (name, g)
     }));
     println!("sam2 training step: census {:#018x}", text_digest(&lines));
-    assert_pinned("sam2 training step", &outs, &TRAIN_STEP, REL);
-    assert_text_pinned("sam2 training step census", &lines, TRAIN_STEP_CENSUS);
+    assert_device_pinned("sam2 training step", &outs, TRAIN_STEP, REL);
+    assert_device_text_pinned("sam2 training step census", &lines, TRAIN_STEP_CENSUS);
 }
 
 /// The model builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
@@ -99,7 +99,8 @@ fn the_pipeline_list_holds_the_facade_set() {
     model::ops::assert_kernel_list_complete(&PIPELINES);
 }
 
-const VIDEO: Pins = Pins {
+const VIDEO: &PerBackend = &[
+("cpu", Pins {
     bits: 0xc1f0fbce95bdbf0c,
     tensors: &[
         ("image_embed", 2.1205504037898703e2, 5.266815106421709e2),
@@ -110,9 +111,11 @@ const VIDEO: Pins = Pins {
         ("tracked.low_res_mask", 2.100299157891687e2, -1.7996895736455917e2),
         ("tracked.object_score", 6.08207106590271e-1, 6.08207106590271e-1),
     ],
-};
-const VIDEO_CENSUS: u64 = 0xeed7f18085b0847b;
-const TRAIN_STEP: Pins = Pins {
+}),
+];
+const VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0xeed7f18085b0847b)];
+const TRAIN_STEP: &PerBackend = &[
+("cpu", Pins {
     bits: 0xe5cb20eedc0a8f4e,
     tensors: &[
         ("loss", 1.2046969413757324e1, 1.2046969413757324e1),
@@ -281,6 +284,7 @@ const TRAIN_STEP: Pins = Pins {
         ("sam_mask_decoder.transformer.norm_final_attn.weight", 1.8565814945489214e0, -1.185791965574026e0),
         ("sam_prompt_encoder.no_mask_embed.weight", 1.4420645873801525e0, -1.891989786643535e0),
     ],
-};
-const TRAIN_STEP_CENSUS: u64 = 0x4b74c3f1e320cb8a;
+}),
+];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x4b74c3f1e320cb8a)];
 

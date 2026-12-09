@@ -12,14 +12,33 @@
 //! `s_i` come from a fixed hash of the index, so a permutation, a sign flip or a doubled accumulation moves it even
 //! where the norm stays - and one digest of every tensor's exact bits.
 //!
-//! [`assert_pinned`] always compares the per-tensor numbers within `rel` of the pinned norm, which absorbs a
-//! reduction reordered on another host and nothing a wiring change does. Run with `--param pins=exact` it also
-//! requires the bit digest: that is the check a refactor that must not move a single bit runs, on the host the
-//! digest was recorded on (another CPU's math library may round a transcendental differently, which is why the
-//! digest is not the default). Whenever a check fails it prints the measured table, digest included, in the source
-//! form the test holds, so a deliberate numerical change re-pins by pasting it.
+//! # Which backend a pin guards
+//!
+//! A table is the arithmetic of the backend it was recorded on: the CPU backend's kernels, lavapipe's (the WGSL
+//! kernels on a software Vulkan adapter) and a card's round and reduce differently, by up to ~1e-5 of a tensor's
+//! norm, and a tensor that is mathematically zero (a bias gradient a softmax's shift invariance cancels) is pure
+//! rounding noise there. So a computation that runs on the harness's `--device` pins one table per backend,
+//! [`PerBackend`], and [`assert_device_pinned`] compares against the table of the backend the test binary runs on,
+//! as [`backend`] names it: `cpu` (the CPU backend), `software` (lavapipe through wgpu, `--device software`), or
+//! `<backend> <card>` for a card (e.g. `cuda Tesla P40`). What the backend's capabilities decide - the census of
+//! kernels a pass dispatches - is pinned per backend the same way ([`assert_device_text_pinned`]). On a backend with
+//! no pin the test fails, printing the measured entry in source form: adding the backend is running the suite there
+//! twice, under `--param pins=exact` once its tables are in (a pin is only as good as its backend's determinism),
+//! and pasting each entry into its list. It never falls back to another backend's pin or skips.
+//!
+//! A computation whose arithmetic does not follow `--device` - host math, or a model built explicitly on the CPU
+//! backend - pins one table with [`assert_pinned`]: it is the same on every backend the suite runs on.
+//!
+//! # How a table compares
+//!
+//! A check always compares the per-tensor numbers within `rel` of the pinned norm, which absorbs a reduction
+//! reordered on another host and nothing a wiring change does. Run with `--param pins=exact` it also requires the
+//! bit digest: that is the check a refactor that must not move a single bit runs, on the host the digest was
+//! recorded on (another CPU's math library may round a transcendental differently, which is why the digest is not
+//! the default). Whenever a check fails it prints the measured table, digest included, in the source form the test
+//! holds, so a deliberate numerical change re-pins by pasting it.
 
-use crate::param;
+use crate::{device::device, param};
 
 /// `(name, l2 norm, signed checksum)` of one pinned tensor.
 pub type Pin = (&'static str, f64, f64);
@@ -55,9 +74,58 @@ pub fn bits_digest(tensors: &[(String, Vec<f32>)]) -> u64 {
         .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// One computation pinned on every backend it was recorded on: `(backend, pin)`, the backend as [`backend`] names
+/// it. The pin is its [`Pins`] table, or (`PerBackend<u64>`) a [`text_digest`] such as the census of the kernels a
+/// pass dispatched, which a backend's capabilities choose.
+pub type PerBackend<T = Pins> = [(&'static str, T)];
+
+/// The pin `want` holds for the backend this binary runs on, with that backend's name; `None` for a backend it was
+/// not recorded on.
+fn on_this_backend<T>(want: &PerBackend<T>) -> (String, Option<&T>) {
+    let on = backend();
+    let pin = want.iter().find(|(b, _)| *b == on).map(|(_, p)| p);
+    (on, pin)
+}
+
+/// The backends `want` was recorded on, for a message.
+fn recorded_on<T>(want: &PerBackend<T>) -> String {
+    want.iter().map(|(b, _)| *b).collect::<Vec<_>>().join(", ")
+}
+
+/// The backend this test binary's computations run on, as a [`PerBackend`] table is keyed: `cpu`, `software`
+/// (lavapipe), or `<backend> <card>` (the first card the harness named). A thread's `gpu_core::with_backend` scope
+/// counts, as it does for the device the computation builds on.
+pub fn backend() -> String {
+    let set = &device().set;
+    match gpu_core::backend_name() {
+        "cpu" => "cpu".to_string(),
+        _ if set.software => "software".to_string(),
+        name => {
+            let card = set.gpus.first().and_then(|&i| gpu_core::devices::device(i).ok()).map_or_else(|| "unknown card".to_string(), |d| d.identity.name.clone());
+            format!("{name} {card}")
+        }
+    }
+}
+
 /// Assert `got` matches `want`: the same tensors in the same order, each within `rel` of its pinned norm, and,
-/// under `--param pins=exact`, bit for bit. `what` names the computation in the messages.
+/// under `--param pins=exact`, bit for bit. `what` names the computation in the messages. For a computation that
+/// does not follow `--device`; one that does pins per backend with [`assert_device_pinned`].
 pub fn assert_pinned(what: &str, got: &[(String, Vec<f32>)], want: &Pins, rel: f64) {
+    check(what, got, Ok(want), rel, None);
+}
+
+/// [`assert_pinned`] against the table of the backend this binary runs on ([`backend`]); a backend `want` holds no
+/// table for fails, printing the measured `(backend, table)` entry to paste.
+pub fn assert_device_pinned(what: &str, got: &[(String, Vec<f32>)], want: &PerBackend, rel: f64) {
+    let (on, table) = on_this_backend(want);
+    let table = table.ok_or_else(|| format!("no table for backend `{on}` (recorded on: {})", recorded_on(want)));
+    check(what, got, table, rel, Some(&on));
+}
+
+/// Compare `got` with `want` (`Err`: why there is no table to compare with) and panic with the measured table in
+/// source form on any difference; `on` is the backend when the pin is keyed by backend, and the table is then
+/// printed as its `(backend, table)` entry.
+fn check(what: &str, got: &[(String, Vec<f32>)], want: Result<&Pins, String>, rel: f64, on: Option<&str>) {
     let exact = match param("pins", String::new()).as_str() {
         "" => false,
         "exact" => true,
@@ -71,25 +139,37 @@ pub fn assert_pinned(what: &str, got: &[(String, Vec<f32>)], want: &Pins, rel: f
             (name.as_str(), l2, signed)
         })
         .collect();
-    let names_match = measured.len() == want.tensors.len() && measured.iter().zip(want.tensors).all(|(m, w)| m.0 == w.0);
+    let headline = if want.is_ok() { "moved from its pins" } else { "is not pinned on this backend" };
     let mut off = Vec::new();
-    if !names_match {
-        off.push("the pinned tensors are not the measured ones".to_string());
-    } else {
-        for (m, w) in measured.iter().zip(want.tensors) {
-            let tol = rel * w.1.max(f64::MIN_POSITIVE);
-            if (m.1 - w.1).abs() > tol || (m.2 - w.2).abs() > tol {
-                off.push(format!("{}: l2 {} (pinned {}), checksum {} (pinned {})", m.0, m.1, w.1, m.2, w.2));
+    match want {
+        Err(missing) => off.push(missing),
+        Ok(want) => {
+            let names_match = measured.len() == want.tensors.len() && measured.iter().zip(want.tensors).all(|(m, w)| m.0 == w.0);
+            if !names_match {
+                off.push("the pinned tensors are not the measured ones".to_string());
+            } else {
+                for (m, w) in measured.iter().zip(want.tensors) {
+                    let tol = rel * w.1.max(f64::MIN_POSITIVE);
+                    if (m.1 - w.1).abs() > tol || (m.2 - w.2).abs() > tol {
+                        off.push(format!("{}: l2 {} (pinned {}), checksum {} (pinned {})", m.0, m.1, w.1, m.2, w.2));
+                    }
+                }
+            }
+            if exact && bits != want.bits {
+                off.push(format!("bits {bits:#018x}, pinned {:#018x}", want.bits));
             }
         }
     }
-    if exact && bits != want.bits {
-        off.push(format!("bits {bits:#018x}, pinned {:#018x}", want.bits));
-    }
-    println!("{what}: bits {bits:#018x}{}", if exact { " (exact)" } else { "" });
+    let label = on.map_or(String::new(), |b| format!(" on {b}"));
+    println!("{what}{label}: bits {bits:#018x}{}", if exact { " (exact)" } else { "" });
     if !off.is_empty() {
         let table: String = measured.iter().map(|(n, l2, s)| format!("        (\"{n}\", {l2:e}, {s:e}),\n")).collect();
-        panic!("{what}: moved from its pins:\n{}\nmeasured:\nPins {{\n    bits: {bits:#018x},\n    tensors: &[\n{table}    ],\n}}", off.join("\n"));
+        let source = format!("Pins {{\n    bits: {bits:#018x},\n    tensors: &[\n{table}    ],\n}}");
+        let source = match on {
+            Some(b) => format!("(\"{b}\", {source}),"),
+            None => source,
+        };
+        panic!("{what}{label}: {headline}:\n{}\nmeasured:\n{source}", off.join("\n"));
     }
 }
 
@@ -103,6 +183,17 @@ pub fn text_digest(lines: &[String]) -> u64 {
 pub fn assert_text_pinned(what: &str, lines: &[String], want: u64) {
     let got = text_digest(lines);
     assert!(got == want, "{what}: moved from its pin {want:#018x}, measured {got:#018x}:\n{}", lines.join("\n"));
+}
+
+/// [`assert_text_pinned`] against the digest of the backend this binary runs on ([`backend`]): for text a backend
+/// decides, such as which kernels a pass dispatches. A backend `want` holds no digest for fails, printing the
+/// measured `(backend, digest)` entry to paste.
+pub fn assert_device_text_pinned(what: &str, lines: &[String], want: &PerBackend<u64>) {
+    let got = text_digest(lines);
+    match on_this_backend(want) {
+        (on, Some(&pin)) => assert!(got == pin, "{what} on {on}: moved from its pin {pin:#018x}, measured {got:#018x}:\n{}\nmeasured:\n(\"{on}\", {got:#018x}),", lines.join("\n")),
+        (on, None) => panic!("{what} on {on}: is not pinned on this backend:\nno digest for backend `{on}` (recorded on: {}):\n{}\nmeasured:\n(\"{on}\", {got:#018x}),", recorded_on(want), lines.join("\n")),
+    }
 }
 
 /// FNV-1a over a file's bytes: what pins a writer's on-disk format, so a file written before a change is the file

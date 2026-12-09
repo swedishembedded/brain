@@ -15,7 +15,7 @@
 //! refactor that must not move a bit compares them (`-- --param pins=exact` also requires every bit, on the host the
 //! digests were recorded on).
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, text_digest, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, text_digest, PerBackend, Pins};
 use data::rng::Rng;
 use horizon::batch::assemble;
 use horizon::encode::{encode, Encoded};
@@ -24,8 +24,8 @@ use horizon::vocab::{FitOptions, Vocab};
 use horizon::{Backbone, Horizon, HorizonConfig, Mixer, StackConfig, PIPELINES};
 use model::Model as _;
 
-/// Within this fraction of a tensor's pinned norm: the CPU backend reorders no reduction between runs, so this only
-/// absorbs another host's math library.
+/// Within this fraction of a tensor's pinned norm in its backend's own table: a backend reorders no reduction
+/// between runs, so this only absorbs another host's math library.
 const REL: f64 = 1e-6;
 
 /// Subjects per batch.
@@ -41,7 +41,7 @@ fn census(report: gpu_core::cost::CostReport) -> Vec<String> {
 /// One training step of the model `shape` configures, pinned: its loss, log-hazards and every parameter gradient,
 /// and the census of the step's dispatches. The widths put the 256 token rows' linears over a register tile and the
 /// per-subject heads under one.
-fn check(what: &str, pins: &Pins, census_pin: u64, shape: impl FnOnce(&mut HorizonConfig)) {
+fn check(what: &str, pins: &PerBackend, census_pin: &PerBackend<u64>, shape: impl FnOnce(&mut HorizonConfig)) {
     let gaps = Gaps { last: (0.0, 2.0), between: (0.5, 3.0), visits: (1, 5) };
     // seed: frozen - the pins below were measured on this population, batch draw and init
     let (subjects, _) = drifting::population(200, 5, &gaps, 6.0);
@@ -73,13 +73,13 @@ fn check(what: &str, pins: &Pins, census_pin: u64, shape: impl FnOnce(&mut Horiz
     }));
     let lines = census(recording.take());
     println!("{what}: census {:#018x}", text_digest(&lines));
-    assert_pinned(what, &outs, pins, REL);
-    assert_text_pinned(&format!("{what} census"), &lines, census_pin);
+    assert_device_pinned(what, &outs, pins, REL);
+    assert_device_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
 #[brain_testutil::test]
 fn the_set_encoder_with_a_forecast_head_stays_pinned() {
-    check("horizon set encoder", &SET_ENCODER, SET_ENCODER_CENSUS, |cfg| {
+    check("horizon set encoder", SET_ENCODER, SET_ENCODER_CENSUS, |cfg| {
         cfg.forecasts = 2;
         cfg.forecast_weight = 0.5;
     });
@@ -87,17 +87,17 @@ fn the_set_encoder_with_a_forecast_head_stays_pinned() {
 
 #[brain_testutil::test]
 fn the_additive_baseline_stays_pinned() {
-    check("horizon additive", &ADDITIVE, ADDITIVE_CENSUS, |cfg| cfg.additive = true);
+    check("horizon additive", ADDITIVE, ADDITIVE_CENSUS, |cfg| cfg.additive = true);
 }
 
 #[brain_testutil::test]
 fn the_state_backbone_stays_pinned() {
-    check("horizon state backbone", &STATE, STATE_CENSUS, |cfg| cfg.visits = 3);
+    check("horizon state backbone", STATE, STATE_CENSUS, |cfg| cfg.visits = 3);
 }
 
 #[brain_testutil::test]
 fn the_attention_backbone_stays_pinned() {
-    check("horizon attention backbone", &ATTENTION, ATTENTION_CENSUS, |cfg| {
+    check("horizon attention backbone", ATTENTION, ATTENTION_CENSUS, |cfg| {
         cfg.visits = 3;
         cfg.backbone = Backbone::Attention;
     });
@@ -105,13 +105,14 @@ fn the_attention_backbone_stays_pinned() {
 
 #[brain_testutil::test]
 fn the_hybrid_stack_stays_pinned() {
-    check("horizon hybrid stack", &HYBRID, HYBRID_CENSUS, |cfg| {
+    check("horizon hybrid stack", HYBRID, HYBRID_CENSUS, |cfg| {
         cfg.visits = 3;
         cfg.backbone = Backbone::Stack(StackConfig::new(Mixer::Hybrid, 4));
     });
 }
 
-const SET_ENCODER: Pins = Pins {
+const SET_ENCODER: &PerBackend = &[
+("cpu", Pins {
     bits: 0xc6d927d04c880c7c,
     tensors: &[
         ("loss", 1.3286535739898682e0, 1.3286535739898682e0),
@@ -148,9 +149,11 @@ const SET_ENCODER: Pins = Pins {
         ("value_head.bias", 1.2713083931593308e-1, 4.161900281906128e-2),
         ("value_head.weight", 1.3886702012661047e0, 2.355921314447187e0),
     ],
-};
-const SET_ENCODER_CENSUS: u64 = 0xb601f4bd087bf789;
-const ADDITIVE: Pins = Pins {
+}),
+];
+const SET_ENCODER_CENSUS: &PerBackend<u64> = &[("cpu", 0xb601f4bd087bf789)];
+const ADDITIVE: &PerBackend = &[
+("cpu", Pins {
     bits: 0x50cdd5bfe3b0c67b,
     tensors: &[
         ("loss", 6.516707539558411e-1, 6.516707539558411e-1),
@@ -163,9 +166,11 @@ const ADDITIVE: Pins = Pins {
         ("tok.gamma", 4.115434360565786e-4, 8.370162781545787e-5),
         ("value_bins.weight", 1.6225339679610683e-3, -1.0618057500408895e-3),
     ],
-};
-const ADDITIVE_CENSUS: u64 = 0x5296990f8d30c3ee;
-const STATE: Pins = Pins {
+}),
+];
+const ADDITIVE_CENSUS: &PerBackend<u64> = &[("cpu", 0x5296990f8d30c3ee)];
+const STATE: &PerBackend = &[
+("cpu", Pins {
     bits: 0x4decaf945c795273,
     tensors: &[
         ("loss", 1.3040683269500732e0, 1.3040683269500732e0),
@@ -199,9 +204,11 @@ const STATE: Pins = Pins {
         ("visit.in.weight", 1.1511080948418165e-2, -3.6731659632025307e-3),
         ("visit.state", 1.3712368858630156e-3, 5.762734144640347e-4),
     ],
-};
-const STATE_CENSUS: u64 = 0x6624f464e803ca52;
-const ATTENTION: Pins = Pins {
+}),
+];
+const STATE_CENSUS: &PerBackend<u64> = &[("cpu", 0x6624f464e803ca52)];
+const ATTENTION: &PerBackend = &[
+("cpu", Pins {
     bits: 0xaf71e41fce72fddb,
     tensors: &[
         ("loss", 1.3017102479934692e0, 1.3017102479934692e0),
@@ -237,9 +244,11 @@ const ATTENTION: Pins = Pins {
         ("visit.attn.qkv.weight", 9.270383585064913e-3, 2.5014674423811042e-3),
         ("visit.query", 2.0758941947639042e-3, 6.415743089860371e-3),
     ],
-};
-const ATTENTION_CENSUS: u64 = 0x9fd96eeeedcf4c2b;
-const HYBRID: Pins = Pins {
+}),
+];
+const ATTENTION_CENSUS: &PerBackend<u64> = &[("cpu", 0x9fd96eeeedcf4c2b)];
+const HYBRID: &PerBackend = &[
+("cpu", Pins {
     bits: 0x452d48c275690b8f,
     tensors: &[
         ("loss", 1.3033487796783447e0, 1.3033487796783447e0),
@@ -333,8 +342,9 @@ const HYBRID: Pins = Pins {
         ("visit.ln_f.weight", 3.3715413371031675e-3, -6.1415613203053e-3),
         ("visit.query", 4.76831593678163e-2, -3.0730397221304884e-2),
     ],
-};
-const HYBRID_CENSUS: u64 = 0x111b8a256591cf34;
+}),
+];
+const HYBRID_CENSUS: &PerBackend<u64> = &[("cpu", 0x111b8a256591cf34)];
 
 /// The model builds a `model::ops::Ops` on its device, which needs the whole façade set.
 #[brain_testutil::test]
