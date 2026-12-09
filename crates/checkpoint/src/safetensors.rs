@@ -272,13 +272,6 @@ pub(crate) fn decode_elems_into(raw: &[u8], width: usize, f: fn(&[u8]) -> f32, o
     });
 }
 
-/// The serial counterpart of [`decode_elems_into`] - wasm has no threads.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn decode_elems_into(raw: &[u8], width: usize, f: fn(&[u8]) -> f32, out: &mut Vec<f32>) {
-    out.clear();
-    out.extend(raw.chunks_exact(width).map(f));
-}
-
 /// The serial decode [`decode_elems`] documents - wasm has no threads and does
 /// not build `backend-cpu`.
 #[cfg(target_arch = "wasm32")]
@@ -301,6 +294,7 @@ fn header_and_blob<'a>(bytes: &'a [u8], source: &str) -> Result<(Value, &'a [u8]
 
 /// The tensors' on-disk byte total declared by the header - what a
 /// [`crate::load_progress::LoadMeter`] for this file counts against.
+#[cfg(not(target_arch = "wasm32"))]
 fn tensor_byte_total(bytes: &[u8], source: &str) -> Result<u64, String> {
     let (header, _) = header_and_blob(bytes, source)?;
     let obj = header.as_object().ok_or("safetensors: header is not an object")?;
@@ -428,18 +422,6 @@ pub fn read(path: &str) -> Result<Vec<StTensor>, String> {
     parse_inner(&mmap, path, |raw| meter.note(raw as u64))
 }
 
-/// Read all tensors from a HuggingFace model directory, handling both the
-/// single-file (`model.safetensors`) and sharded
-/// (`model.safetensors.index.json` + `model-0000k-of-000NN.safetensors`)
-/// layouts. Large models (e.g. GLM) ship sharded; small ones (e.g. Qwen3-0.6B)
-/// ship a single file. When both are present the index wins.
-///
-/// Tensors are returned in a deterministic order: shards are read in the sorted
-/// order they first appear in the index `weight_map`, and within each shard the
-/// declared (file) order is preserved. The caller (an importer) remaps by name,
-/// so the exact interleaving does not matter — only that every tensor appears
-/// exactly once.
-#[cfg(not(target_arch = "wasm32"))]
 /// HF-transformers and diffusers checkpoints name their shard index
 /// differently (`model.safetensors.index.json` vs.
 /// `diffusion_pytorch_model.safetensors.index.json`); both must resolve to
@@ -484,6 +466,7 @@ pub fn has_model_weights(dir: &std::path::Path) -> bool {
 /// the HuggingFace directory that holds one - the shape every importer's
 /// `--weights` actually has. The streaming twin is
 /// [`crate::weightio::WeightReader::open_any`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_any(path: &str) -> Result<Vec<StTensor>, String> {
     let p = std::path::Path::new(path);
     if p.is_dir() {
@@ -493,6 +476,18 @@ pub fn read_any(path: &str) -> Result<Vec<StTensor>, String> {
     }
 }
 
+/// Read all tensors from a HuggingFace model directory, handling both the
+/// single-file (`model.safetensors`) and sharded
+/// (`model.safetensors.index.json` + `model-0000k-of-000NN.safetensors`)
+/// layouts. Large models (e.g. GLM) ship sharded; small ones (e.g. Qwen3-0.6B)
+/// ship a single file. When both are present the index wins.
+///
+/// Tensors are returned in a deterministic order: shards are read in the sorted
+/// order they first appear in the index `weight_map`, and within each shard the
+/// declared (file) order is preserved. The caller (an importer) remaps by name,
+/// so the exact interleaving does not matter - only that every tensor appears
+/// exactly once.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_model_dir(dir: &std::path::Path) -> Result<Vec<StTensor>, String> {
     // A component can be shipped as a bare file rather than a directory - a
     // swapped-in text encoder is the usual case. Mirrors

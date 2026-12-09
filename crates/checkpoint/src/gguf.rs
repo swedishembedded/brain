@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::safetensors::StTensor;
 use crate::st::ModelCard;
 
@@ -668,6 +669,7 @@ fn file_type_name(ft: u32) -> Option<&'static str> {
 /// for a name [`FILE_TYPES`] carries. `pub(crate)` for `crate::quantize::
 /// Tier::file_type_id`, the only caller - deciding what to WRITE from the
 /// same table this reads, rather than a second hand-maintained copy.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn file_type_id(name: &str) -> Option<u32> {
     FILE_TYPES.iter().find(|&&(_, n)| n == name).map(|&(id, _)| id)
 }
@@ -1007,6 +1009,7 @@ pub fn read(path: &str) -> Result<Vec<StTensor>, String> {
 /// Thin wrapper over [`GgmlType::name`] - see its doc for why there is only
 /// one table now. A type this reader can decode always has a name and one it
 /// cannot never gets an invented one.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ggml_type_name(ty: u32) -> Option<&'static str> {
     GgmlType::from_id(ty).map(GgmlType::name)
 }

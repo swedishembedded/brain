@@ -25,7 +25,7 @@ use std::ops::Range;
 use super::budget::{resident_file_bytes, BoundedWorkspace, Pool};
 use super::codec::{scale_at, CodecRegistry, EncodeCtx, Tile, TileBuf};
 use super::encoding::{Element, FloatFormat, QuantEncoding, ScaleGranularity, TensorDescriptor};
-use super::reader::PackedTensorReader;
+use super::tensor_reader::PackedTensorReader;
 use super::sink::TensorSink;
 use crate::gguf::GgmlType;
 

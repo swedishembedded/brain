@@ -24,7 +24,7 @@ use std::ops::Range;
 
 use super::codec::TileBuf;
 use super::encoding::{ScaleGranularity, TensorDescriptor};
-use super::reader::PackedTensorReader;
+use super::tensor_reader::PackedTensorReader;
 
 struct View {
     source: TensorDescriptor,

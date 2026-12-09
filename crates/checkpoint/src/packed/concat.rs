@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use super::codec::TileBuf;
 use super::encoding::{ScaleGranularity, TensorDescriptor};
-use super::reader::PackedTensorReader;
+use super::tensor_reader::PackedTensorReader;
 
 pub(super) struct ConcatView<'a> {
     reader: &'a dyn PackedTensorReader,

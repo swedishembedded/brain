@@ -437,7 +437,6 @@ pub fn load_safetensors(path: &str) -> io::Result<StModel> {
     Ok(StModel { tensors, metadata: m.metadata().clone(), shapes })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Rewrite a serialised file's header with its keys in sorted order.
 ///
 /// `safetensors` writes `__metadata__` straight out of the `HashMap` it is
@@ -452,6 +451,7 @@ pub fn load_safetensors(path: &str) -> io::Result<StModel> {
 /// `safetensors` already uses. A header that somehow does not fit is left
 /// exactly as written: a correct file with an arbitrary key order beats a
 /// corrupted one.
+#[cfg(not(target_arch = "wasm32"))]
 fn canonical_header(mut out: Vec<u8>) -> io::Result<Vec<u8>> {
     let Some(len_bytes) = out.get(..8) else { return Ok(out) };
     let claimed = u64::from_le_bytes(len_bytes.try_into().expect("8 bytes"));
@@ -476,6 +476,7 @@ fn canonical_header(mut out: Vec<u8>) -> io::Result<Vec<u8>> {
 /// and durable: a temporary file is written and fsynced, renamed over `path`,
 /// and the directory is fsynced where the platform allows (see
 /// [`write_durable`]), mirroring the custom-format `save`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_safetensors(
     path: &str,
     tensors: &[(String, Vec<u64>, Vec<f32>)],
@@ -494,6 +495,7 @@ pub fn save_safetensors(
 /// map: for a format whose header carries its own keys instead of brain's
 /// `brain.config` / card. Same canonical header and atomic write as
 /// [`save_safetensors`], which is this function with brain's keys.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_safetensors_with_metadata(
     path: &str,
     tensors: &[(String, Vec<u64>, Vec<f32>)],
@@ -537,6 +539,7 @@ pub fn save_safetensors_with_metadata(
 /// The temporary is per-process: several ranks of one job may write the same
 /// path (their replicas are bit-identical), and a shared temporary would let
 /// them interleave into a corrupt file before the rename.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_durable(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
@@ -554,6 +557,7 @@ pub fn write_durable(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 /// leaves the previous file; after it, the new one, never a short file under
 /// the final name. The caller syncs the temporary's data first. The directory
 /// sync is best-effort (not every platform or file system can open one).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn durable_rename(tmp: &std::path::Path, path: &std::path::Path) -> io::Result<()> {
     std::fs::rename(tmp, path)?;
     if let Some(parent) = path.parent() {

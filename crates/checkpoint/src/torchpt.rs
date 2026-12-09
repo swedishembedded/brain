@@ -972,6 +972,7 @@ pub fn read_shapes(path: &str) -> Result<Vec<(String, Vec<usize>)>, String> {
 
 /// One tensor of a [`MmapTorch`]: where its storage lives and how the tensor
 /// views it. Owned plain data, so the reader is `Send + Sync`.
+#[cfg(not(target_arch = "wasm32"))]
 struct TorchTensor {
     key: String,
     dtype: DType,

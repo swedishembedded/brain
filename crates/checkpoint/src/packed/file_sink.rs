@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 
 use super::codec::Tile;
 use super::encoding::{Codebook, Element, FloatFormat, ScaleGranularity, TensorDescriptor};
-use super::reader::PACKED_METADATA_KEY;
+use super::tensor_reader::PACKED_METADATA_KEY;
 use super::sink::TensorSink;
 use crate::st::CONFIG_KEY;
 

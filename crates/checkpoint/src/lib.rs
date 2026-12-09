@@ -32,6 +32,7 @@ pub mod weightio;
 pub mod gguf_src;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod license;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod load_progress;
 pub mod remap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -321,6 +322,7 @@ fn copy_slice_parallel<T: Copy + Send + Sync>(dst: &mut [T], src: &[T]) {
 }
 
 /// Replace `dst` with `src`, copied across the CPU pool (see [`sized_for_fill`] for the buffer it writes into).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn copy_parallel(dst: &mut Vec<u8>, src: &[u8]) {
     sized_for_fill(dst, src.len());
     copy_slice_parallel(dst, src);
