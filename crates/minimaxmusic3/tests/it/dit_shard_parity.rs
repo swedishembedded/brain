@@ -38,7 +38,7 @@ fn single_shard_matches_the_non_sharded_reference() {
     let cfg = DitConfig::tiny();
     let (w, latents, condition, timestep, length) = fixture(&cfg, 81);
 
-    let gpu = Gpu::new_cpu(dit::PIPELINES);
+    let gpu = Gpu::new_cpu(&dit::PIPELINES);
     let want = dit::forward(&gpu, &cfg, &w, &latents, &condition, timestep, length);
 
     let init = flatten_weights(&w);
@@ -59,7 +59,7 @@ fn two_stage_boundary_handoff_matches_the_non_sharded_reference() {
     assert_eq!(cfg.num_layers, 2, "test assumes exactly 2 layers so a 1-block-per-stage split is meaningful");
     let (w, latents, condition, timestep, length) = fixture(&cfg, 91);
 
-    let gpu = Gpu::new_cpu(dit::PIPELINES);
+    let gpu = Gpu::new_cpu(&dit::PIPELINES);
     let want = dit::forward(&gpu, &cfg, &w, &latents, &condition, timestep, length);
 
     let init = flatten_weights(&w);

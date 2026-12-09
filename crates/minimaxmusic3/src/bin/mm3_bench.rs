@@ -253,7 +253,7 @@ fn dit_mode(device: Option<&str>, length: usize, reps: usize) {
     };
     println!("weights: {}", src.describe());
 
-    let gpu = Gpu::open(device, dit::PIPELINES);
+    let gpu = Gpu::open(device, &dit::PIPELINES);
     let roofs = device_header(&gpu);
 
     // The weight upload is a per-CHUNK cost, not a per-evaluation one (that is
@@ -347,8 +347,8 @@ fn vocoder_mode(device: Option<&str>, length: usize, reps: usize) {
 /// tree reported all three candidates disagreeing when the *harness* was
 /// dispatching a `@workgroup_size(256)` kernel at 64 threads.
 ///
-/// `dit::linear_step` selects through `model::block::gemm_variant`, so what is
-/// swept here is also what the selection rule is choosing between. The shapes
+/// `dit::linear_step` selects by `model::block::gemm_variant`'s rule (`Ops::linear` at
+/// `DenseRows::GemvWhenFew`), so what is swept here is also what the selection rule is choosing between. The shapes
 /// are the six linears every one of the 36 blocks dispatches.
 fn gemm_mode(device: Option<&str>, reps: usize) {
     let kernels: &[(&str, &str)] = &[
@@ -478,7 +478,7 @@ fn dit_train_mode(device: Option<&str>, layers: u32, length: usize, reps: usize)
     let condition = r.vec_scaled(length * cfg.condition_dim as usize, 0.3);
     let target = r.vec_scaled(cfg.in_channels as usize * length, 0.3);
 
-    let gpu = Gpu::open(device, dit_train::PIPELINES);
+    let gpu = Gpu::open(device, &dit_train::PIPELINES);
     let _ = device_header(&gpu);
     println!(
         "dit_train: {} layers of DitConfig::real() ({} inner, {} ff_inner), {length} latents -> {} rows, {}",
@@ -952,7 +952,7 @@ fn depth_mode(device: Option<&str>, frames: usize, reps: usize) {
     // JIT's rendering of the same graph. Running the dispatch graph through
     // the JIT at these dims would take minutes per frame and would measure a
     // configuration nothing ships.
-    let gpu = Gpu::open(device, depth_decoder::PIPELINES);
+    let gpu = Gpu::open(device, &depth_decoder::PIPELINES);
     println!();
     let roofs = device_header(&gpu);
     if gpu.kind() == "cpu" {

@@ -80,7 +80,7 @@ fn check(tag: &str, cfg: &DitConfig, weights_dir: &Path) {
     // `testgpu::dev` honours the ambient `--device`/`BRAIN_DEVICE`
     // selection and shares one device per test binary, per the
     // one-device-per-process rule.
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let got = forward(&gpu, cfg, &w, &hidden_states, &encoder_hidden_states, timestep, length);
     assert_eq!(got.len(), want.len(), "dit[{tag}]: output length mismatch");
 

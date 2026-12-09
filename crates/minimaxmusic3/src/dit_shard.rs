@@ -375,7 +375,7 @@ impl DitStage {
         let batch = batch_ref.as_ref().expect("DitStage::run_stage_forward: no batch (call load_shard_batch first)");
         let length = batch.length;
         let rows = length + 1;
-        let gpu = Gpu::new_cpu(dit::PIPELINES);
+        let gpu = Gpu::new_cpu(&dit::PIPELINES);
 
         let x0 = if self.shard.embed {
             let hidden_lc = dit::preprocess_hidden_lc(&gpu, cfg, &self.weight("preprocess_conv.weight"), &batch.latents, &batch.condition, length);
@@ -404,9 +404,10 @@ impl DitStage {
 
         let local_blocks: Vec<BlockW> = (self.shard.start..self.shard.end).map(|l| block_from_flat(&self.w, l)).collect();
         let device_blocks = dit::upload_blocks(&gpu, &local_blocks);
+        let ops = dit::ops_on(&gpu);
         let mut x = gpu.storage_init("x_stage_in", &x0);
         for db in &device_blocks {
-            x = dit::block_fwd(&gpu, cfg, db, &x, &cos_b, &sin_b, rows);
+            x = dit::block_fwd(&gpu, &ops, cfg, db, &x, &cos_b, &sin_b, rows);
         }
         let x_final = gpu.read(&x, rows * inner);
         *self.res_out.borrow_mut() = Some(x_final.clone());

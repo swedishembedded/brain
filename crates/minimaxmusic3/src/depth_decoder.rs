@@ -57,7 +57,8 @@
 
 use checkpoint::safetensors::{self, StTensor};
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
-use model::block::{self, GemmVariants, KernelIds};
+use model::block::{self, KernelIds};
+use model::ops::{DenseRows, Ops, Weight};
 use model::hostmath::{linear_rows, linear_rows_bwd, matvec, silu, softmax};
 use model::saved::{BlockStack, SavedPolicy};
 use std::collections::HashMap;
@@ -615,9 +616,9 @@ pub fn step_batch(w: &DepthDecoderWeights, cfg: &DepthDecoderConfig, caches: &mu
 /// * RMSNorm -> `rmsnorm_eps` / `rmsnorm_rows` through `block::rms_variant`
 ///   (the cooperative one is the coalescing fix, and at `rows = 2` the
 ///   per-element kernel would be TWO threads walking 4096 floats each).
-/// * every projection -> `block::gemm_variant`, which resolves to
-///   `matmul_gemv` in this decode regime (`m = 2 <= 32`), the naive `matmul`
-///   on a backend without workgroup reductions.
+/// * every projection -> `model::ops::Ops::linear` at `block::gemm_variant`'s
+///   rule, which resolves to `matmul_gemv` in this decode regime (`m = 2 <=
+///   32`), the naive `matmul` on a backend without workgroup reductions.
 /// * KV append + attention -> the batched paged decode trio with `group = 1`
 ///   (this architecture is plain MHA, so `n_kv_heads == n_heads`). Paging is
 ///   not a complication here, it is the mechanism that makes attention
@@ -631,12 +632,13 @@ pub fn step_batch(w: &DepthDecoderWeights, cfg: &DepthDecoderConfig, caches: &mu
 /// `block::gqa_attn_sublayer_decode_step` looks like it would do the whole
 /// attention sublayer, and is deliberately NOT used: it dispatches RoPE
 /// unconditionally (this architecture has none) and is `b = 1`.
-pub const PIPELINES: &[(&str, &str)] = &[
+///
+/// [`PIPELINES`] is this module's indexed table followed by the shared
+/// façade's set, which the projections run through; a kernel is compiled on
+/// its first dispatch, so the façade kernels never run cost nothing.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("rmsnorm", kernels::RMSNORM),
     ("rmsnorm_rows", kernels::RMSNORM_ROWS),
-    ("matmul", kernels::MATMUL),
-    ("matmul_reg3", kernels::MATMUL_REG3),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
     ("paged_kv_append_batched", kernels::PAGED_KV_APPEND_BATCHED),
     ("paged_decode_scores_batched", kernels::PAGED_DECODE_SCORES_BATCHED),
     ("decode_softmax_batched", kernels::DECODE_SOFTMAX_BATCHED),
@@ -644,17 +646,22 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("silu_mul", kernels::SILU_MUL),
     ("add2", kernels::ADD2),
 ];
+
+/// Every kernel [`Resident`] dispatches: the indexed table above, then the façade set.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
 const K_RMSNORM: usize = 0;
 const K_RMSNORM_ROWS: usize = 1;
-const K_MATMUL: usize = 2;
-const K_MATMUL_REG3: usize = 3;
-const K_MATMUL_GEMV: usize = 4;
-const K_KV_APPEND: usize = 5;
-const K_SCORES: usize = 6;
-const K_SOFTMAX: usize = 7;
-const K_APPLY: usize = 8;
-const K_SILU_MUL: usize = 9;
-const K_ADD2: usize = 10;
+const K_KV_APPEND: usize = 2;
+const K_SCORES: usize = 3;
+const K_SOFTMAX: usize = 4;
+const K_APPLY: usize = 5;
+const K_SILU_MUL: usize = 6;
+const K_ADD2: usize = 7;
 
 /// Only `silu_mul` is ever read out of this - `block::swiglu_fwd` touches
 /// nothing else - so every other slot is a dummy index this module never
@@ -695,19 +702,13 @@ fn rms_step(gpu: &Gpu, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, r
     gpu.dispatch(kind, &[x, w, out], &[d, rows, f(RMS_EPS)], threads)
 }
 
-/// `out = x @ Wᵀ` for `x: [m,k]`, `w: [n,k]` - through the shared
-/// `block::gemm_variant` selection rule, so this module inherits whatever the
-/// selector learns next without a change here. The 256-thread tiled kernel and
-/// the GEMV are gated on the device's QUERIED `workgroup_reductions`, never on
-/// a backend name, so the Cranelift JIT keeps the reference `matmul`.
-fn linear_step(gpu: &Gpu, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) -> Step {
-    let variant = if gpu.caps().workgroup_reductions {
-        GemmVariants::Fast { gemv: Some(K_MATMUL_GEMV), tiled: K_MATMUL_REG3 }
-    } else {
-        GemmVariants::Reference(K_MATMUL)
-    };
-    let (kind, threads) = block::gemm_variant(variant, m, n);
-    gpu.dispatch(kind, &[x, w, out], &[m, k, n], threads)
+/// `out = x @ Wᵀ` for `x: [m,k]`, `w: [n,k]` - through [`Ops::linear`] at
+/// `block::gemm_variant`'s rule ([`DenseRows::GemvWhenFew`]). The 256-thread
+/// tiled kernel and the GEMV are gated on the device's QUERIED
+/// `workgroup_reductions`, never on a backend name, so the Cranelift JIT keeps
+/// the reference `matmul`.
+fn linear(ops: &Ops, steps: &mut Vec<Step>, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) {
+    ops.linear(steps, &Weight::dense_f32(w.clone(), n, k), &ops.act_f32(x, 0, m, k), out, 0, DenseRows::GemvWhenFew);
 }
 
 /// One layer's weights on the device, plus that layer's own KV pool.
@@ -777,6 +778,8 @@ struct Scratch {
 /// puts the two Global LLM instances on gpu0/gpu1; this sits beside the first
 /// of them.
 pub struct Resident {
+    /// The shared façade the projections run through, on the device the layers live on.
+    ops: Ops,
     layers: Vec<DeviceLayer>,
     norm: DeviceBuffer,
     s: Scratch,
@@ -835,7 +838,8 @@ impl Resident {
             seq_lens: gpu.storage(b),
         };
         gpu.write(&s.pages, &(0..batch as u32).collect::<Vec<u32>>());
-        Resident { layers, norm: gpu.storage_init("norm.weight", &w.norm), s, batch, cap, pos: 0 }
+        let ops = Ops::new(gpu.share()).unwrap_or_else(|e| panic!("depth_decoder::Resident: the device lacks the shared kernel set (depth_decoder::PIPELINES): {e}"));
+        Resident { ops, layers, norm: gpu.storage_init("norm.weight", &w.norm), s, batch, cap, pos: 0 }
     }
 
     /// How many sequences this residency steps in lockstep.
@@ -906,24 +910,24 @@ impl Resident {
         for l in &self.layers {
             let s = &self.s;
             steps.push(rms_step(gpu, &s.x, &l.ln1, &s.xn, bu, du));
-            steps.push(linear_step(gpu, &s.xn, &l.wq, &s.q, bu, du, du));
-            steps.push(linear_step(gpu, &s.xn, &l.wk, &s.k, bu, du, du));
-            steps.push(linear_step(gpu, &s.xn, &l.wv, &s.v, bu, du, du));
+            linear(&self.ops, &mut steps, &s.xn, &l.wq, &s.q, bu, du, du);
+            linear(&self.ops, &mut steps, &s.xn, &l.wk, &s.k, bu, du, du);
+            linear(&self.ops, &mut steps, &s.xn, &l.wv, &s.v, bu, du, du);
             steps.push(gpu.step(K_KV_APPEND, &[&s.k, &s.pages, &s.offsets, &l.pool_k], &[bu, du, cap], bu * du));
             steps.push(gpu.step(K_KV_APPEND, &[&s.v, &s.pages, &s.offsets, &l.pool_v], &[bu, du, cap], bu * du));
             steps.push(gpu.step(K_SCORES, &[&s.q, &l.pool_k, &s.pages, &s.seq_lens, &s.scores], &scores_params, bu * heads * cap));
             steps.push(gpu.step(K_SOFTMAX, &[&s.scores, &s.seq_lens, &s.probs], &[bu, heads, cap], bu * heads));
             steps.push(gpu.step(K_APPLY, &[&s.probs, &l.pool_v, &s.pages, &s.seq_lens, &s.ctx], &attn, bu * heads * hd));
-            steps.push(linear_step(gpu, &s.ctx, &l.wo, &s.attn_out, bu, du, du));
+            linear(&self.ops, &mut steps, &s.ctx, &l.wo, &s.attn_out, bu, du, du);
             steps.push(gpu.step(K_ADD2, &[&s.x, &s.attn_out, &s.mid], &[bu * du], bu * du));
             steps.push(rms_step(gpu, &s.mid, &l.ln2, &s.norm2, bu, du));
-            steps.push(linear_step(gpu, &s.norm2, &l.gate, &s.gate, bu, du, inter));
-            steps.push(linear_step(gpu, &s.norm2, &l.up, &s.up, bu, du, inter));
+            linear(&self.ops, &mut steps, &s.norm2, &l.gate, &s.gate, bu, du, inter);
+            linear(&self.ops, &mut steps, &s.norm2, &l.up, &s.up, bu, du, inter);
             // `silu_mul` takes a SINGLE `total`, not `[rows, cols]` - the
             // contract that once produced a silently wrong forward at cosine
             // 0.504 elsewhere in this workspace.
             steps.push(block::swiglu_fwd(gpu, &kids, &s.gate, &s.up, &s.act, bu * inter));
-            steps.push(linear_step(gpu, &s.act, &l.down, &s.down, bu, inter, du));
+            linear(&self.ops, &mut steps, &s.act, &l.down, &s.down, bu, inter, du);
             // Back into `x`: the layer's own input is dead by now, and this
             // makes the next layer read the same buffer the first one did.
             steps.push(gpu.step(K_ADD2, &[&s.mid, &s.down, &s.x], &[bu * du], bu * du));
@@ -1202,7 +1206,7 @@ mod tests {
     fn the_device_step_matches_the_host_forward_on_the_cpu_backend() {
         let cfg = DepthDecoderConfig::tiny();
         let w = random_weights(&cfg, 0x0DEC);
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         check_device_against_forward(&gpu, &cfg, &w, 0x0DED, "tiny/cpu");
     }
 
@@ -1213,7 +1217,7 @@ mod tests {
     fn the_device_step_matches_the_host_forward_on_the_default_device() {
         let cfg = DepthDecoderConfig::tiny();
         let w = random_weights(&cfg, 0x0DEC);
-        let gpu = gpu_core::testgpu::dev(PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&PIPELINES);
         check_device_against_forward(&gpu, &cfg, &w, 0x0DED, "tiny/device");
     }
 
@@ -1231,7 +1235,7 @@ mod tests {
         };
         let cfg = DepthDecoderConfig::real();
         let w = import(&dir, &cfg).expect("depth decoder import");
-        let gpu = gpu_core::testgpu::dev(PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&PIPELINES);
         check_device_against_forward(&gpu, &cfg, &w, 0x0DEE, "real/device");
     }
 
@@ -1245,7 +1249,7 @@ mod tests {
         let d = cfg.hidden_size as usize;
         let mut r = Lcg::new(data::rng::random_seed());
         let rows: Vec<Vec<f32>> = (0..cfg.num_codebooks as usize).map(|_| r.vec_scaled(d, 0.5)).collect();
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         for mut dec in [Decoder::host(&cfg, 2), Decoder::device(&gpu, &cfg, &w, 2)] {
             let run = |dec: &mut Decoder| -> Vec<Vec<f32>> {
                 dec.reset(&cfg);

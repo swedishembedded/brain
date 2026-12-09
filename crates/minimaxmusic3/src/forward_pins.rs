@@ -57,7 +57,7 @@ fn the_dit_forward_stays_pinned() {
     let cfg = DitConfig::tiny();
     // seed: frozen - the pins below were measured at these weights and this chunk
     let (w, (latents, condition, _)) = (dit_train::random_weights(&cfg, 0x31), chunk(&cfg, 0x32));
-    let gpu = gpu_core::testgpu::dev(dit::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&dit::PIPELINES);
     check("minimaxmusic3 dit forward", &DIT_FORWARD, DIT_FORWARD_CENSUS, || vec![("velocity".to_string(), dit::forward(&gpu, &cfg, &w, &latents, &condition, 0.4, LENGTH))]);
 }
 
@@ -68,7 +68,7 @@ fn the_dit_training_step_stays_pinned() {
     let cfg = DitConfig { num_layers: 1, attention_head_dim: 64, ff_inner_dim: 128, rotary_dim: 32, ..DitConfig::tiny() };
     // seed: frozen - the pins below were measured at these weights and this chunk
     let (w, (latents, condition, target)) = (dit_train::random_weights(&cfg, 0x33), chunk(&cfg, 0x34));
-    let t = dit_train::Trainer::new_on(gpu_core::testgpu::dev(dit_train::PIPELINES), cfg, &w, latents, condition, 0.4, LENGTH, target);
+    let t = dit_train::Trainer::new_on(gpu_core::testgpu::dev(&dit_train::PIPELINES), cfg, &w, latents, condition, 0.4, LENGTH, target);
     check("minimaxmusic3 dit training step", &DIT_TRAIN_STEP, DIT_TRAIN_STEP_CENSUS, || {
         t.zero_grads();
         let loss = t.loss();
@@ -90,7 +90,7 @@ fn the_depth_decoder_steps_stay_pinned() {
     // seed: frozen - the pins below were measured at these weights and inputs
     let w = depth_decoder::random_weights(&cfg, 0x35);
     let inputs = Lcg::new(0x36).vec_scaled(4 * 2 * d, 1.0);
-    let gpu = gpu_core::testgpu::dev(depth_decoder::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&depth_decoder::PIPELINES);
     let mut res = depth_decoder::Resident::new(&gpu, &cfg, &w, 2);
     check("minimaxmusic3 depth decoder steps", &DEPTH_STEPS, DEPTH_STEPS_CENSUS, || {
         (0..4)
@@ -100,6 +100,15 @@ fn the_depth_decoder_steps_stay_pinned() {
             })
             .collect()
     });
+}
+
+/// The DiT, its trainer and the depth decoder each build a `model::ops::Ops` on their device, which needs the whole
+/// façade set.
+#[test]
+fn the_pipeline_lists_hold_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&dit::PIPELINES);
+    model::ops::assert_kernel_list_complete(&dit_train::PIPELINES);
+    model::ops::assert_kernel_list_complete(&depth_decoder::PIPELINES);
 }
 
 const DIT_FORWARD: Pins = Pins {

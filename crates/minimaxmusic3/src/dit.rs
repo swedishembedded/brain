@@ -24,16 +24,18 @@ use audio::conv::{conv1d_fwd, Conv1d, ConvKernels};
 use checkpoint::safetensors::{self, StTensor};
 use gpu_core::{DeviceBuffer, Gpu};
 use model::block::{self, bidir_fwd, layernorm_fwd, rope2d_partial_fwd, swiglu_fwd, Bidir, BidirIds, KernelIds, LayerNormIds};
+use model::ops::{DenseRows, Ops, Weight};
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::config::DitConfig;
 
-pub const PIPELINES: &[(&str, &str)] = &[
+/// The kernels this module dispatches by index (every slot constant below is a position in this list). [`PIPELINES`]
+/// is this table followed by the shared façade's set, which the block linears run through.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("conv1d", kernels::CONV1D),
     ("conv1d_dx", kernels::CONV1D_DX),
     ("conv1d_dw", kernels::CONV1D_DW),
-    ("matmul", kernels::MATMUL),
     ("layernorm", kernels::LAYERNORM),
     ("ln_stats", kernels::LN_STATS),
     ("layernorm_dx", kernels::LAYERNORM_DX),
@@ -52,21 +54,13 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("silu_mul", kernels::SILU_MUL),
     ("silu_bwd_da", kernels::SILU_BWD_DA),
     ("silu_bwd_db", kernels::SILU_BWD_DB),
-    // The fast GEMM family. Registering ONLY the naive `matmul` above meant
-    // every projection in all 36 blocks ran the one-thread-per-output
-    // reference kernel - measured at tens of seconds per denoise step, which
-    // is the defect class AGENTS.md calls this repo's most expensive ("a
-    // fast kernel a later model never learned about").
-    ("matmul_reg3", kernels::MATMUL_REG3),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
     // The fused bidirectional flash-attention family, all four rungs, so
     // `model::block::flash_bidir_variant` walks the whole ladder from this
     // device's queried caps (§F.7) and this crate inherits any rung the
     // shared selector learns about later without a change here.
     //
-    // Same defect class as the GEMM note above, and the same size: with only
-    // the materialized `attn_scores/softmax/apply_bidir` trio registered, the
-    // three of them measured as three quarters of this DiT's device time at
+    // With only the materialized `attn_scores/softmax/apply_bidir` trio
+    // registered, the three of them measured as three quarters of this DiT's device time at
     // `DitConfig::real()` / 689 latents, each at a low single-digit percent or
     // less of that card's own measured memory roof - all three flagged DEFECT
     // by `mm3_bench dit` against its own floor, while the GEMMs beside them
@@ -76,37 +70,45 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("flash_attn_bidir_reg", kernels::FLASH_ATTN_BIDIR_REG),
     ("flash_attn_bidir_reg2", kernels::FLASH_ATTN_BIDIR_REG2),
 ];
+
+/// Every kernel a `Gpu` running the DiT registers: [`INDEXED_PIPELINES`], then what [`Ops`] resolves by name. Every
+/// block linear runs through [`Ops::linear`]; a kernel is compiled on its first dispatch, so the façade kernels the
+/// model never runs cost nothing.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
+
 const CONV1D: usize = 0;
 const CONV1D_DX: usize = 1;
 const CONV1D_DW: usize = 2;
-const MATMUL: usize = 3;
-const LAYERNORM: usize = 4;
-const LN_STATS: usize = 5;
-const LAYERNORM_DX: usize = 6;
-const ADD2: usize = 7;
-const BIAS_ADD: usize = 8;
+const LAYERNORM: usize = 3;
+const LN_STATS: usize = 4;
+const LAYERNORM_DX: usize = 5;
+const ADD2: usize = 6;
+const BIAS_ADD: usize = 7;
 #[allow(dead_code)]
-const BIAS_GRAD_NCL: usize = 9;
-const KV_EXPAND: usize = 10;
-const ROPE2D_PARTIAL: usize = 11;
-const ATTN_SCORES_BIDIR: usize = 12;
-const ATTN_SOFTMAX_BIDIR: usize = 13;
-const ATTN_APPLY_BIDIR: usize = 14;
-const ATTN_BWD_DSCORES_BIDIR: usize = 15;
-const ATTN_BWD_DV_BIDIR: usize = 16;
-const ATTN_BWD_DQ_BIDIR: usize = 17;
-const ATTN_BWD_DK_BIDIR: usize = 18;
-const SILU_MUL: usize = 19;
+const BIAS_GRAD_NCL: usize = 8;
+const KV_EXPAND: usize = 9;
+const ROPE2D_PARTIAL: usize = 10;
+const ATTN_SCORES_BIDIR: usize = 11;
+const ATTN_SOFTMAX_BIDIR: usize = 12;
+const ATTN_APPLY_BIDIR: usize = 13;
+const ATTN_BWD_DSCORES_BIDIR: usize = 14;
+const ATTN_BWD_DV_BIDIR: usize = 15;
+const ATTN_BWD_DQ_BIDIR: usize = 16;
+const ATTN_BWD_DK_BIDIR: usize = 17;
+const SILU_MUL: usize = 18;
 #[allow(dead_code)]
-const SILU_BWD_DA: usize = 20;
+const SILU_BWD_DA: usize = 19;
 #[allow(dead_code)]
-const SILU_BWD_DB: usize = 21;
-const MATMUL_REG3: usize = 22;
-const MATMUL_GEMV: usize = 23;
-const FLASH_ATTN_BIDIR: usize = 24;
-const FLASH_ATTN_BIDIR_SPLIT: usize = 25;
-const FLASH_ATTN_BIDIR_REG: usize = 26;
-const FLASH_ATTN_BIDIR_REG2: usize = 27;
+const SILU_BWD_DB: usize = 20;
+const FLASH_ATTN_BIDIR: usize = 21;
+const FLASH_ATTN_BIDIR_SPLIT: usize = 22;
+const FLASH_ATTN_BIDIR_REG: usize = 23;
+const FLASH_ATTN_BIDIR_REG2: usize = 24;
 
 const LN_EPS: f32 = 1e-5;
 
@@ -152,51 +154,26 @@ fn kernel_ids() -> KernelIds {
         rmsnorm_rows: block::UNREGISTERED,
     }
 }
-/// The forward-GEMM pipeline indices one module of this crate registered.
-///
-/// A struct rather than three arguments because [`linear_step`] is shared with
-/// [`crate::dit_train`], whose PIPELINES list is its own and numbers these
-/// kernels differently: the SELECTION RULE has one home, the indices stay with
-/// whoever registered them.
-#[derive(Clone, Copy)]
-pub(crate) struct GemmIds {
-    /// `matmul.wgsl` - the portable reference (`@opt 2`, one thread per output
-    /// element, serial inner reduction). The only tier a device without
-    /// workgroup reductions can run.
-    pub reference: usize,
-    /// `matmul_reg3.wgsl` - 128x128 register-tiled, `@workgroup_size(256)`.
-    pub tiled: usize,
-    /// `matmul_gemv.wgsl` where registered; `None` where it is not. Requires
-    /// `m <= 32`, which [`model::block::gemm_variant`] enforces.
-    pub gemv: Option<usize>,
+
+/// The dense fp32 rule every block linear runs at (here and in [`crate::dit_train`]), `block::gemm_variant`'s: the
+/// workgroup-per-output GEMV in the decode regime, the 128x128 register tile above it, the naive reference on a
+/// device without workgroup barriers (the CPU JIT reports none; that backend routes the reference to its native
+/// GEMM). Every variant is bit-identical; only the thread mapping differs. The naive kernel alone put the DiT at a
+/// fraction of a percent of a P40's fp32 peak.
+const DENSE_ROWS: DenseRows = DenseRows::GemvWhenFew;
+
+/// The façade on `gpu`, which must hold this module's [`PIPELINES`] (or [`crate::dit_train::PIPELINES`]).
+pub(crate) fn ops_on(gpu: &Gpu) -> Ops {
+    Ops::new(gpu.share()).unwrap_or_else(|e| panic!("minimaxmusic3: the device lacks the shared kernel set (dit::PIPELINES): {e}"))
 }
 
-/// `out = x @ W^T` for `x: [m,k]`, `w: [n,k]` - through
-/// `model::block::gemm_variant`, the SAME shared GEMM selection rule
-/// `ltxv::block::linear` and `wan::block::linear` use.
-///
-/// Both this module and [`crate::dit_train`] used to hardcode the naive
-/// `matmul` at every one of their dispatch sites. That is the reference kernel
-/// (`@opt 2`); the register-tiled `matmul_reg3` (`@opt 5`) is what every other
-/// transformer in this workspace dispatches. On a real P40 the naive kernel put
-/// the DiT at a fraction of a percent of the card's fp32 peak.
-///
-/// The 256-thread tiled/GEMV kernels are gated on the device's QUERIED
-/// `workgroup_reductions` capability, so the CPU JIT (which reports it
-/// false) keeps the reference kernel and stays correct.
-pub(crate) fn linear_step(gpu: &Gpu, ids: GemmIds, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) -> gpu_core::Step {
-    let variant = if gpu.caps().workgroup_reductions {
-        block::GemmVariants::Fast { gemv: ids.gemv, tiled: ids.tiled }
-    } else {
-        block::GemmVariants::Reference(ids.reference)
-    };
-    let (kind, threads) = block::gemm_variant(variant, m, n);
-    gpu.dispatch(kind, &[x, w, out], &[m, k, n], threads)
-}
-
-/// This module's own indices for [`linear_step`].
-fn gemm_ids() -> GemmIds {
-    GemmIds { reference: MATMUL, tiled: MATMUL_REG3, gemv: Some(MATMUL_GEMV) }
+/// `out = x @ W^T` for `x: [m,k]`, `w: [n,k]` - one dispatch, through [`Ops::linear`] at [`DENSE_ROWS`] (shared with
+/// [`crate::dit_train`]).
+pub(crate) fn linear_step(ops: &Ops, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) -> gpu_core::Step {
+    let mut steps = Vec::with_capacity(1);
+    ops.linear(&mut steps, &Weight::dense_f32(w.clone(), n, k), &ops.act_f32(x, 0, m, k), out, 0, DENSE_ROWS);
+    let [step] = <[gpu_core::Step; 1]>::try_from(steps).unwrap_or_else(|s| panic!("a dense fp32 linear is one dispatch, not {}", s.len()));
+    step
 }
 
 /// Whether this block's self-attention takes the fused flash path.
@@ -204,7 +181,7 @@ fn gemm_ids() -> GemmIds {
 /// Two conditions, neither of them a backend name:
 ///
 /// * `DeviceCaps::workgroup_reductions` - the QUERIED capability
-///   [`linear_step`] already gates the tiled GEMMs on. Every kernel in the
+///   the block linears' GEMM rule already gates the tiled GEMMs on. Every kernel in the
 ///   flash family is workgroup-cooperative and needs two or three top-level
 ///   barriers where the Cranelift CPU JIT supports one, so on that backend
 ///   this is false and the materialized `attn_scores/softmax/apply_bidir`
@@ -456,8 +433,7 @@ pub(crate) fn upload_blocks(gpu: &Gpu, blocks: &[BlockW]) -> Vec<DeviceBlock> {
 /// ff_out -> residual`. `x` is `[rows, inner]`; returns the updated `x`.
 ///
 /// Stays on the device end to end - no host round trip anywhere in here.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn block_fwd(gpu: &Gpu, cfg: &DitConfig, db: &DeviceBlock, x: &DeviceBuffer, cos_b: &DeviceBuffer, sin_b: &DeviceBuffer, rows: usize) -> DeviceBuffer {
+pub(crate) fn block_fwd(gpu: &Gpu, ops: &Ops, cfg: &DitConfig, db: &DeviceBlock, x: &DeviceBuffer, cos_b: &DeviceBuffer, sin_b: &DeviceBuffer, rows: usize) -> DeviceBuffer {
     let inner = cfg.inner_dim() as usize;
     let heads = cfg.num_attention_heads;
     let hd = cfg.attention_head_dim;
@@ -474,9 +450,9 @@ pub(crate) fn block_fwd(gpu: &Gpu, cfg: &DitConfig, db: &DeviceBlock, x: &Device
     gpu.submit(
         &[],
         &[
-            linear_step(gpu, gemm_ids(), &xn1, &db.wq, &q_tmp, rows as u32, inner as u32, inner as u32),
-            linear_step(gpu, gemm_ids(), &xn1, &db.wk, &k_tmp, rows as u32, inner as u32, inner as u32),
-            linear_step(gpu, gemm_ids(), &xn1, &db.wv, &v_tmp, rows as u32, inner as u32, inner as u32),
+            linear_step(ops, &xn1, &db.wq, &q_tmp, rows as u32, inner as u32, inner as u32),
+            linear_step(ops, &xn1, &db.wk, &k_tmp, rows as u32, inner as u32, inner as u32),
+            linear_step(ops, &xn1, &db.wv, &v_tmp, rows as u32, inner as u32, inner as u32),
         ],
     );
 
@@ -522,7 +498,7 @@ pub(crate) fn block_fwd(gpu: &Gpu, cfg: &DitConfig, db: &DeviceBlock, x: &Device
 
     let proj = gpu.storage((rows * inner) as u64);
     let xmid = gpu.storage((rows * inner) as u64);
-    gpu.submit(&[], &[linear_step(gpu, gemm_ids(), &ctx, &db.wo, &proj, rows as u32, inner as u32, inner as u32)]);
+    gpu.submit(&[], &[linear_step(ops, &ctx, &db.wo, &proj, rows as u32, inner as u32, inner as u32)]);
     gpu.submit(&[], &[gpu.step(ADD2, &[x, &proj, &xmid], &[(rows * inner) as u32], (rows * inner) as u32)]);
 
     let xn2 = gpu.storage((rows * inner) as u64);
@@ -555,8 +531,8 @@ pub(crate) fn block_fwd(gpu: &Gpu, cfg: &DitConfig, db: &DeviceBlock, x: &Device
     gpu.submit(
         &[],
         &[
-            linear_step(gpu, gemm_ids(), &xn2, &db.ff_in_up_w, &up_b, rows as u32, inner as u32, ff_inner as u32),
-            linear_step(gpu, gemm_ids(), &xn2, &db.ff_in_gate_w, &gate_b, rows as u32, inner as u32, ff_inner as u32),
+            linear_step(ops, &xn2, &db.ff_in_up_w, &up_b, rows as u32, inner as u32, ff_inner as u32),
+            linear_step(ops, &xn2, &db.ff_in_gate_w, &gate_b, rows as u32, inner as u32, ff_inner as u32),
             gpu.step(BIAS_ADD, &[&up_b, &db.ff_in_up_b], &[rows as u32, ff_inner as u32], (rows * ff_inner) as u32),
             gpu.step(BIAS_ADD, &[&gate_b, &db.ff_in_gate_b], &[rows as u32, ff_inner as u32], (rows * ff_inner) as u32),
         ],
@@ -569,7 +545,7 @@ pub(crate) fn block_fwd(gpu: &Gpu, cfg: &DitConfig, db: &DeviceBlock, x: &Device
     gpu.submit(
         &[],
         &[
-            linear_step(gpu, gemm_ids(), &act, &db.ff_out_w, &ff_out, rows as u32, ff_inner as u32, inner as u32),
+            linear_step(ops, &act, &db.ff_out_w, &ff_out, rows as u32, ff_inner as u32, inner as u32),
             gpu.step(BIAS_ADD, &[&ff_out, &db.ff_out_b], &[rows as u32, inner as u32], (rows * inner) as u32),
         ],
     );
@@ -718,6 +694,8 @@ pub(crate) fn proj_out_postprocess(gpu: &Gpu, cfg: &DitConfig, proj_out_w: &[f32
 /// stage's own block scope in `generate::generate` is what bounds them: the
 /// DiT must be gone before the vocoder loads.
 pub struct Resident {
+    /// The shared façade the block linears run through, on the device the blocks live on.
+    ops: Ops,
     blocks: Vec<DeviceBlock>,
     cos_b: DeviceBuffer,
     sin_b: DeviceBuffer,
@@ -732,6 +710,7 @@ impl Resident {
         let rows = length + 1;
         let (cos_t, sin_t) = rope_tables(rows, cfg.rotary_dim as usize, 10000.0);
         Resident {
+            ops: ops_on(gpu),
             blocks: upload_blocks(gpu, &w.blocks),
             cos_b: gpu.storage_init("rope.cos", &cos_t),
             sin_b: gpu.storage_init("rope.sin", &sin_t),
@@ -800,7 +779,7 @@ pub fn forward_resident(gpu: &Gpu, cfg: &DitConfig, w: &DitWeights, res: &Reside
 
     let mut x = gpu.storage_init("x0", &x_host);
     for db in &res.blocks {
-        x = block_fwd(gpu, cfg, db, &x, &res.cos_b, &res.sin_b, rows);
+        x = block_fwd(gpu, &res.ops, cfg, db, &x, &res.cos_b, &res.sin_b, rows);
     }
 
     let x_final = gpu.read(&x, rows * inner);
@@ -895,7 +874,7 @@ mod tests {
     #[test]
     fn no_unused_kernel_slot_can_reach_a_dispatched_kernel() {
         let cfg = DitConfig::tiny();
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         let w = dit_train::random_weights(&cfg, 0xD17);
         let length = 3usize;
         let mut r = Lcg::new(data::rng::random_seed());
@@ -909,7 +888,7 @@ mod tests {
         // `KernelIds` to, and it reads `silu_mul` alone. The two `silu_bwd_*`
         // slots hold their own kernels\' indices (registered, never dispatched
         // here), which the gate covers rather than exempts.
-        slot_gate::assert_unused_slots_unreachable(&kernel_ids(), &["silu_mul"], PIPELINES, &seen);
+        slot_gate::assert_unused_slots_unreachable(&kernel_ids(), &["silu_mul"], &PIPELINES, &seen);
     }
 
     /// A [`Resident`] REUSED across several timesteps and both CFG branches
@@ -923,7 +902,7 @@ mod tests {
     #[test]
     fn a_reused_resident_matches_a_fresh_upload_bit_for_bit() {
         let cfg = DitConfig::tiny();
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         let w = dit_train::random_weights(&cfg, 0xD17);
         let length = 3usize;
         let mut r = Lcg::new(data::rng::random_seed());
@@ -972,7 +951,8 @@ mod tests {
     /// would never touch `matmul_reg3` - the kernel the real forward runs.
     #[test]
     fn splitting_the_ff_in_weight_matches_the_fused_linear_bit_for_bit() {
-        let gpu = gpu_core::testgpu::dev(PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&PIPELINES);
+        let ops = &ops_on(&gpu);
         for (rows, inner, ff_inner) in [(640usize, 256usize, 256usize), (130, 100, 100)] {
             let mut r = Lcg::new(data::rng::random_seed());
             let x = r.vec_scaled(rows * inner, 0.7);
@@ -988,7 +968,7 @@ mod tests {
             gpu.submit(
                 &[],
                 &[
-                    linear_step(&gpu, gemm_ids(), &xb, &wb, &fused, rows as u32, inner as u32, (2 * ff_inner) as u32),
+                    linear_step(ops, &xb, &wb, &fused, rows as u32, inner as u32, (2 * ff_inner) as u32),
                     gpu.step(BIAS_ADD, &[&fused, &bb], &[rows as u32, (2 * ff_inner) as u32], (rows * 2 * ff_inner) as u32),
                 ],
             );
@@ -1012,8 +992,8 @@ mod tests {
             gpu.submit(
                 &[],
                 &[
-                    linear_step(&gpu, gemm_ids(), &xb, &up_w, &up, rows as u32, inner as u32, ff_inner as u32),
-                    linear_step(&gpu, gemm_ids(), &xb, &gate_w, &gate, rows as u32, inner as u32, ff_inner as u32),
+                    linear_step(ops, &xb, &up_w, &up, rows as u32, inner as u32, ff_inner as u32),
+                    linear_step(ops, &xb, &gate_w, &gate, rows as u32, inner as u32, ff_inner as u32),
                     gpu.step(BIAS_ADD, &[&up, &up_bias], &[rows as u32, ff_inner as u32], (rows * ff_inner) as u32),
                     gpu.step(BIAS_ADD, &[&gate, &gate_bias], &[rows as u32, ff_inner as u32], (rows * ff_inner) as u32),
                 ],
@@ -1040,7 +1020,7 @@ mod tests {
     fn a_forward_reads_back_three_times_whatever_the_depth() {
         let cfg = DitConfig::tiny();
         assert!(cfg.num_layers >= 2, "a depth-independent count needs depth to vary");
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         let w = dit_train::random_weights(&cfg, 0xD19);
         let length = 3usize;
         let mut r = Lcg::new(data::rng::random_seed());
@@ -1067,7 +1047,7 @@ mod tests {
     #[test]
     fn a_rebound_resident_matches_one_built_at_that_length_bit_for_bit() {
         let cfg = DitConfig::tiny();
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         let w = dit_train::random_weights(&cfg, 0xD19);
         let mut r = Lcg::new(data::rng::random_seed());
 
@@ -1092,7 +1072,7 @@ mod tests {
     #[should_panic(expected = "build one Resident per chunk length")]
     fn a_rebound_resident_refuses_its_previous_chunk_length() {
         let cfg = DitConfig::tiny();
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         let w = dit_train::random_weights(&cfg, 0xD1A);
         let mut res = Resident::new(&gpu, &cfg, &w, 3);
         res.rebind(&gpu, &cfg, 5);
@@ -1107,7 +1087,7 @@ mod tests {
     #[should_panic(expected = "build one Resident per chunk length")]
     fn a_resident_refuses_a_different_chunk_length() {
         let cfg = DitConfig::tiny();
-        let gpu = Gpu::new_cpu(PIPELINES);
+        let gpu = Gpu::new_cpu(&PIPELINES);
         let w = dit_train::random_weights(&cfg, 0xD18);
         let res = Resident::new(&gpu, &cfg, &w, 3);
         let latents = vec![0.1f32; cfg.in_channels as usize * 4];

@@ -203,7 +203,7 @@ fn depth_decoder_device(cond_dev: Option<u32>) -> Result<Option<Gpu>, String> {
     let Some(&index) = cond_dev.as_ref().or(gpus.first()) else {
         return Ok(None);
     };
-    Gpu::new_on_index(index, depth_decoder::PIPELINES).map(Some).map_err(|e| format!("minimaxmusic3: the depth decoder could not open gpu{index}: {e}"))
+    Gpu::new_on_index(index, &depth_decoder::PIPELINES).map(Some).map_err(|e| format!("minimaxmusic3: the depth decoder could not open gpu{index}: {e}"))
 }
 
 /// `--device`-shaped tokens for the denoise and vocoder stages.

@@ -609,7 +609,7 @@ mod tests {
         let mut r = Lcg::new(data::rng::random_seed());
         let hidden_cond = r.vec_scaled(d, 0.3);
         let hidden_uncond = r.vec_scaled(d, 0.3);
-        let gpu = gpu_core::Gpu::new_cpu(depth_decoder::PIPELINES);
+        let gpu = gpu_core::Gpu::new_cpu(&depth_decoder::PIPELINES);
 
         let mut host = depth_decoder::Decoder::host(&cfg, 2);
         let mut dev = depth_decoder::Decoder::device(&gpu, &cfg, &w, 2);

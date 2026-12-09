@@ -131,7 +131,7 @@ pub fn check_dit_tiled(seed: u64) -> crate::Report {
     let condition = r.vec_scaled(length * cfg.condition_dim as usize, 0.3);
     let target = r.vec_scaled(cfg.in_channels as usize * length, 0.3);
 
-    let gpu = gpu_core::testgpu::dev(minimaxmusic3::dit_train::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&minimaxmusic3::dit_train::PIPELINES);
     let trainer = minimaxmusic3::dit_train::Trainer::new_on(gpu, cfg, &w, latents, condition, 0.4, length, target);
     crate::directional_check(&DitCheck(trainer), 5e-3, 4, seed)
 }

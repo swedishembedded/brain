@@ -133,14 +133,14 @@ impl CfgDevices {
     /// the bit-identity gate drives so it can build both shapes on one box.
     pub fn open_placed(place: Placement, stage_device: Option<&str>) -> CfgDevices {
         if !place.cfg_is_parallel() {
-            return CfgDevices::single(Gpu::open(stage_device, dit::PIPELINES));
+            return CfgDevices::single(Gpu::open(stage_device, &dit::PIPELINES));
         }
         let (cond, uncond) = (place.cond.expect("a parallel placement names both cards"), place.uncond.expect("a parallel placement names both cards"));
         // By canonical index, not through a formatted `gpu<i>` token: the
         // index came from `ambient_compute_set()` already, and an
         // out-of-range one is an error here rather than a silent fall-through
         // to the ambient card (AGENTS.md: never a silent clamp).
-        let on = |i: u32| Gpu::new_on_index(i, dit::PIPELINES).unwrap_or_else(|e| panic!("minimaxmusic3: the CFG placement named gpu{i}, which this machine refused: {e}"));
+        let on = |i: u32| Gpu::new_on_index(i, &dit::PIPELINES).unwrap_or_else(|e| panic!("minimaxmusic3: the CFG placement named gpu{i}, which this machine refused: {e}"));
         CfgDevices { cond: on(cond), cond_card: Some(cond), uncond: Some((uncond, on(uncond))) }
     }
 
@@ -433,7 +433,7 @@ mod tests {
         // The pooled test device for the sequential arm (AGENTS.md: test
         // binaries share one device rather than building a fixture each);
         // the concurrent arm must open the two cards its placement names.
-        let seq = CfgDevices::single(gpu_core::testgpu::dev(dit::PIPELINES));
+        let seq = CfgDevices::single(gpu_core::testgpu::dev(&dit::PIPELINES));
         let (c0, u0) = ChunkResidents::new(&seq, &cfg, &w, length).cfg_pair(&cfg, &w, &latents, &condition, &zero, t, length);
 
         let place = DevicePlan::Auto.resolve(None);
@@ -467,7 +467,7 @@ mod tests {
         let cond_cfg = ConditionEncoderConfig::tiny();
         let dit_w = dit_train::random_weights(&dit_cfg, 1);
         let cond_w = random_condition_weights(&cond_cfg, 2);
-        let devices = CfgDevices::single(Gpu::new_cpu(dit::PIPELINES));
+        let devices = CfgDevices::single(Gpu::new_cpu(&dit::PIPELINES));
 
         let num_frames = 5usize;
         let per_frame = (cond_cfg.num_condition_layers * cond_cfg.condition_hidden_dim) as usize;
@@ -498,7 +498,7 @@ mod tests {
         let cond_cfg = ConditionEncoderConfig::tiny();
         let dit_w = dit_train::random_weights(&dit_cfg, 11);
         let cond_w = random_condition_weights(&cond_cfg, 12);
-        let devices = CfgDevices::single(Gpu::new_cpu(dit::PIPELINES));
+        let devices = CfgDevices::single(Gpu::new_cpu(&dit::PIPELINES));
 
         let num_frames = 5usize;
         let per_frame = (cond_cfg.num_condition_layers * cond_cfg.condition_hidden_dim) as usize;
@@ -532,7 +532,7 @@ mod tests {
         let cond_cfg = ConditionEncoderConfig::tiny();
         let dit_w = dit_train::random_weights(&dit_cfg, data::rng::random_seed());
         let cond_w = random_condition_weights(&cond_cfg, data::rng::random_seed());
-        let devices = CfgDevices::single(Gpu::new_cpu(dit::PIPELINES));
+        let devices = CfgDevices::single(Gpu::new_cpu(&dit::PIPELINES));
         let num_frames = 5usize;
         let per_frame = (cond_cfg.num_condition_layers * cond_cfg.condition_hidden_dim) as usize;
         let frame_hiddens = Lcg::new(data::rng::random_seed()).vec_scaled(num_frames * per_frame, 0.3);
@@ -567,7 +567,7 @@ mod tests {
         let cond_cfg = ConditionEncoderConfig::tiny();
         let dit_w = dit_train::random_weights(&dit_cfg, 31);
         let cond_w = random_condition_weights(&cond_cfg, 32);
-        let devices = CfgDevices::single(Gpu::new_cpu(dit::PIPELINES));
+        let devices = CfgDevices::single(Gpu::new_cpu(&dit::PIPELINES));
 
         let num_frames = 6usize;
         let per_frame = (cond_cfg.num_condition_layers * cond_cfg.condition_hidden_dim) as usize;
@@ -605,7 +605,7 @@ mod tests {
         let cond_cfg = ConditionEncoderConfig::tiny();
         let dit_w = dit_train::random_weights(&dit_cfg, 11);
         let cond_w = random_condition_weights(&cond_cfg, 12);
-        let devices = CfgDevices::single(Gpu::new_cpu(dit::PIPELINES));
+        let devices = CfgDevices::single(Gpu::new_cpu(&dit::PIPELINES));
 
         // Small enough that `chunk_starts` still only emits [0], but we
         // drive `denoise_chunk` twice by hand (at real scale `chunk_starts`

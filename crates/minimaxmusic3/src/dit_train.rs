@@ -36,9 +36,11 @@ use std::collections::HashMap;
 
 use crate::config::DitConfig;
 use crate::dit::{linear_step, AttnW, BlockW, DitWeights};
+use model::ops::Ops;
 
-pub const PIPELINES: &[(&str, &str)] = &[
-    ("matmul", kernels::MATMUL),
+/// The kernels this module dispatches by index (every slot constant below is a position in this list). [`PIPELINES`]
+/// is this table followed by the shared façade's set, which the block linears run through.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("matmul_dx", kernels::MATMUL_DX),
     ("matmul_dw", kernels::MATMUL_DW),
     ("layernorm", kernels::LAYERNORM),
@@ -62,11 +64,9 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("silu_mul", kernels::SILU_MUL),
     ("silu_bwd_da", kernels::SILU_BWD_DA),
     ("silu_bwd_db", kernels::SILU_BWD_DB),
-    // The fast GEMM family, forward and backward. Registering only the naive
-    // `matmul`/`matmul_dx`/`matmul_dw` above meant every projection in all 36
-    // blocks - and both of its adjoints - ran the one-thread-per-output
-    // reference kernel, the same defect `dit::PIPELINES` records for the served
-    // forward. Appended at the END so no index above moves.
+    // The register-tiled backward pair. Registering only the naive
+    // `matmul_dx`/`matmul_dw` above meant both adjoints of every projection in
+    // all 36 blocks ran the one-thread-per-output reference kernel.
     //
     // Split-K (`matmul_reg3_splitk` / `matmul_dw_reg_splitk` + a fold) was
     // measured against these at `DitConfig::real()` and REJECTED: it exists for
@@ -76,39 +76,45 @@ pub const PIPELINES: &[(&str, &str)] = &[
     // decision is re-measurable rather than remembered. Split-K is also GPU-only
     // with no `backend-cpu` native path, which is what makes leaving it out the
     // safe default rather than merely the fast one.
-    ("matmul_reg3", kernels::MATMUL_REG3),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
     ("matmul_dx_reg", kernels::MATMUL_DX_REG),
     ("matmul_dw_reg", kernels::MATMUL_DW_REG),
 ];
-const MATMUL: usize = 0;
-const MATMUL_DX: usize = 1;
-const MATMUL_DW: usize = 2;
-const LAYERNORM: usize = 3;
-const LN_STATS: usize = 4;
-const LAYERNORM_DX: usize = 5;
-const LAYERNORM_DGAMMA: usize = 6;
-const LAYERNORM_DBETA: usize = 7;
-const ADD2: usize = 8;
-const BIAS_ADD: usize = 9;
-const BIAS_GRAD: usize = 10;
-const KV_EXPAND: usize = 11;
-const KV_EXPAND_BWD: usize = 12;
-const ROPE2D_PARTIAL: usize = 13;
-const ATTN_SCORES_BIDIR: usize = 14;
-const ATTN_SOFTMAX_BIDIR: usize = 15;
-const ATTN_APPLY_BIDIR: usize = 16;
-const ATTN_BWD_DSCORES_BIDIR: usize = 17;
-const ATTN_BWD_DV_BIDIR: usize = 18;
-const ATTN_BWD_DQ_BIDIR: usize = 19;
-const ATTN_BWD_DK_BIDIR: usize = 20;
-const SILU_MUL: usize = 21;
-const SILU_BWD_DA: usize = 22;
-const SILU_BWD_DB: usize = 23;
-const MATMUL_REG3: usize = 24;
-const MATMUL_GEMV: usize = 25;
-const MATMUL_DX_REG: usize = 26;
-const MATMUL_DW_REG: usize = 27;
+
+/// Every kernel a `Gpu` running the trainer registers: [`INDEXED_PIPELINES`], then what [`model::ops::Ops`] resolves
+/// by name. The forward linears run through [`crate::dit::linear_step`] (the served forward's rule); the backward pair
+/// stays on its slots (`pick_gemm`'s rule on any device, where `Ops::matmul_dx`/`matmul_dw` tile by the device's
+/// workgroup barriers). A kernel is compiled on its first dispatch, so the façade kernels never run cost nothing.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
+const MATMUL_DX: usize = 0;
+const MATMUL_DW: usize = 1;
+const LAYERNORM: usize = 2;
+const LN_STATS: usize = 3;
+const LAYERNORM_DX: usize = 4;
+const LAYERNORM_DGAMMA: usize = 5;
+const LAYERNORM_DBETA: usize = 6;
+const ADD2: usize = 7;
+const BIAS_ADD: usize = 8;
+const BIAS_GRAD: usize = 9;
+const KV_EXPAND: usize = 10;
+const KV_EXPAND_BWD: usize = 11;
+const ROPE2D_PARTIAL: usize = 12;
+const ATTN_SCORES_BIDIR: usize = 13;
+const ATTN_SOFTMAX_BIDIR: usize = 14;
+const ATTN_APPLY_BIDIR: usize = 15;
+const ATTN_BWD_DSCORES_BIDIR: usize = 16;
+const ATTN_BWD_DV_BIDIR: usize = 17;
+const ATTN_BWD_DQ_BIDIR: usize = 18;
+const ATTN_BWD_DK_BIDIR: usize = 19;
+const SILU_MUL: usize = 20;
+const SILU_BWD_DA: usize = 21;
+const SILU_BWD_DB: usize = 22;
+const MATMUL_DX_REG: usize = 23;
+const MATMUL_DW_REG: usize = 24;
 
 const LN_EPS: f32 = 1e-5;
 
@@ -117,8 +123,8 @@ fn bidir_ids() -> BidirIds {
 }
 /// `swiglu_fwd`/`swiglu_bwd` only ever touch `silu_mul`/`silu_da`/`silu_db`, so
 /// every RMSNorm/RoPE/GQA slot is [`block::UNREGISTERED`] - the sentinel, never
-/// `0`. Index `0` here is `matmul`, a kernel this module dispatches on every
-/// linear, so a slot holding it would misroute rather than fail (see
+/// `0`. Index `0` here is `matmul_dx`, a kernel this module dispatches on every
+/// linear's backward, so a slot holding it would misroute rather than fail (see
 /// `model::block::UNREGISTERED`'s own doc for why that is silent on
 /// `backend-cpu`, which is the backend every test in this crate uses).
 fn kernel_ids() -> KernelIds {
@@ -142,13 +148,6 @@ fn kernel_ids() -> KernelIds {
         silu_db: SILU_BWD_DB,
         rmsnorm_rows: block::UNREGISTERED,
     }
-}
-
-/// This module's own indices for [`crate::dit::linear_step`] - the SAME
-/// selection rule `dit::forward` uses for the served forward, over this
-/// module's own PIPELINES numbering.
-fn gemm_ids() -> crate::dit::GemmIds {
-    crate::dit::GemmIds { reference: MATMUL, tiled: MATMUL_REG3, gemv: Some(MATMUL_GEMV) }
 }
 
 /// `dX[m,k] = dY[m,n] . W[n,k]`, `accumulate` selecting overwrite (0) or add
@@ -322,7 +321,8 @@ struct BlockCache {
 
 /// One block forward, device-dispatched, caching every activation its own
 /// backward needs. Mirrors `dit::block_fwd` exactly except for the caching.
-fn block_fwd(gpu: &Gpu, cfg: &DitConfig, bd: &BlockD, cos_b: &DeviceBuffer, sin_b: &DeviceBuffer, x: &DeviceBuffer, rows: usize) -> (BlockCache, DeviceBuffer) {
+fn block_fwd(ops: &Ops, cfg: &DitConfig, bd: &BlockD, cos_b: &DeviceBuffer, sin_b: &DeviceBuffer, x: &DeviceBuffer, rows: usize) -> (BlockCache, DeviceBuffer) {
+    let gpu = ops.gpu();
     let inner = cfg.inner_dim() as usize;
     let heads = cfg.num_attention_heads;
     let hd = cfg.attention_head_dim;
@@ -344,9 +344,9 @@ fn block_fwd(gpu: &Gpu, cfg: &DitConfig, bd: &BlockD, cos_b: &DeviceBuffer, sin_
     gpu.submit(
         &[],
         &[
-            linear_step(gpu, gemm_ids(), &xn1, &bd.wq.w, &q_tmp, rows as u32, inner as u32, inner as u32),
-            linear_step(gpu, gemm_ids(), &xn1, &bd.wk.w, &k_tmp, rows as u32, inner as u32, inner as u32),
-            linear_step(gpu, gemm_ids(), &xn1, &bd.wv.w, &v_tmp, rows as u32, inner as u32, inner as u32),
+            linear_step(ops, &xn1, &bd.wq.w, &q_tmp, rows as u32, inner as u32, inner as u32),
+            linear_step(ops, &xn1, &bd.wk.w, &k_tmp, rows as u32, inner as u32, inner as u32),
+            linear_step(ops, &xn1, &bd.wv.w, &v_tmp, rows as u32, inner as u32, inner as u32),
         ],
     );
 
@@ -375,7 +375,7 @@ fn block_fwd(gpu: &Gpu, cfg: &DitConfig, bd: &BlockD, cos_b: &DeviceBuffer, sin_
 
     let proj = gpu.storage((rows * inner) as u64);
     let xmid = gpu.storage((rows * inner) as u64);
-    gpu.submit(&[], &[linear_step(gpu, gemm_ids(), &ctx, &bd.wo.w, &proj, rows as u32, inner as u32, inner as u32)]);
+    gpu.submit(&[], &[linear_step(ops, &ctx, &bd.wo.w, &proj, rows as u32, inner as u32, inner as u32)]);
     gpu.submit(&[], &[gpu.step(ADD2, &[x, &proj, &xmid], &[(rows * inner) as u32], (rows * inner) as u32)]);
 
     let mean2 = gpu.storage(rows as u64);
@@ -393,7 +393,7 @@ fn block_fwd(gpu: &Gpu, cfg: &DitConfig, bd: &BlockD, cos_b: &DeviceBuffer, sin_
     gpu.submit(
         &[],
         &[
-            linear_step(gpu, gemm_ids(), &xn2, &bd.ff_in_w.w, &ff_raw, rows as u32, inner as u32, (2 * ff_inner) as u32),
+            linear_step(ops, &xn2, &bd.ff_in_w.w, &ff_raw, rows as u32, inner as u32, (2 * ff_inner) as u32),
             gpu.step(BIAS_ADD, &[&ff_raw, &bd.ff_in_b.w], &[rows as u32, (2 * ff_inner) as u32], (rows * 2 * ff_inner) as u32),
         ],
     );
@@ -414,7 +414,7 @@ fn block_fwd(gpu: &Gpu, cfg: &DitConfig, bd: &BlockD, cos_b: &DeviceBuffer, sin_
     gpu.submit(
         &[],
         &[
-            linear_step(gpu, gemm_ids(), &act, &bd.ff_out_w.w, &ff_out, rows as u32, ff_inner as u32, inner as u32),
+            linear_step(ops, &act, &bd.ff_out_w.w, &ff_out, rows as u32, ff_inner as u32, inner as u32),
             gpu.step(BIAS_ADD, &[&ff_out, &bd.ff_out_b.w], &[rows as u32, inner as u32], (rows * inner) as u32),
         ],
     );
@@ -583,7 +583,9 @@ struct ForwardCache {
 /// and an MSE reconstruction loss - enough to gradient-check every
 /// backward pass here, not a real training loss.
 pub struct Trainer {
-    gpu: Gpu,
+    /// The shared façade the forward linears run through; it owns the device handle every dispatch, upload and
+    /// readback of this trainer goes through, so they share one command stream.
+    ops: Ops,
     cfg: DitConfig,
     blocks: Vec<BlockD>,
     host: RefCell<HostGlue>,
@@ -610,7 +612,7 @@ impl Trainer {
     /// GEMM tier this module registers is capability-gated, so it is only
     /// reachable that way.
     pub fn new(cfg: DitConfig, w: &DitWeights, latents: Vec<f32>, condition: Vec<f32>, timestep: f32, length: usize, target: Vec<f32>) -> Trainer {
-        Trainer::new_on(Gpu::new_cpu(PIPELINES), cfg, w, latents, condition, timestep, length, target)
+        Trainer::new_on(Gpu::new_cpu(&PIPELINES), cfg, w, latents, condition, timestep, length, target)
     }
 
     /// Build on a caller-supplied device (tests pass `gpu_core::testgpu::dev`,
@@ -649,11 +651,12 @@ impl Trainer {
             sizes.insert(format!("{p}.ff_out.bias"), b.ff_out_b.len());
         }
 
-        Trainer { gpu, cfg, blocks, host: RefCell::new(host), host_grad: RefCell::new(host_grad), sizes, latents, condition, timestep, length, target, cache: RefCell::new(None), saved: SavedPolicy::Keep }
+        let ops = Ops::new(gpu).unwrap_or_else(|e| panic!("dit_train::Trainer: the device lacks the shared kernel set (dit_train::PIPELINES): {e}"));
+        Trainer { ops, cfg, blocks, host: RefCell::new(host), host_grad: RefCell::new(host_grad), sizes, latents, condition, timestep, length, target, cache: RefCell::new(None), saved: SavedPolicy::Keep }
     }
 
     fn run_forward(&self) -> f32 {
-        let gpu = &self.gpu;
+        let gpu = self.gpu();
         let cfg = &self.cfg;
         let host = self.host.borrow();
         let (cin, cdim, concat) = (cfg.in_channels as usize, cfg.condition_dim as usize, cfg.concat_channels() as usize);
@@ -707,7 +710,7 @@ impl Trainer {
         let mut x = gpu.storage_init("x0", &x_host);
         let mut block_caches = BlockStack::new("minimaxmusic3 dit", self.saved).expect("set_saved_policy accepted the policy");
         for bd in &self.blocks {
-            let (bc, x_next) = block_fwd(gpu, cfg, bd, &cos_b, &sin_b, &x, rows);
+            let (bc, x_next) = block_fwd(&self.ops, cfg, bd, &cos_b, &sin_b, &x, rows);
             block_caches.push(&x, bc);
             x = x_next;
         }
@@ -744,7 +747,7 @@ impl Trainer {
         let cache = cache_ref.as_ref().expect("Trainer::backward called before a forward (loss()) ran");
         let host = self.host.borrow();
         let mut hg = self.host_grad.borrow_mut();
-        let gpu = &self.gpu;
+        let gpu = self.gpu();
         let cfg = &self.cfg;
         let (cin, concat) = (cfg.in_channels as usize, cfg.concat_channels() as usize);
         let inner = cfg.inner_dim() as usize;
@@ -786,7 +789,7 @@ impl Trainer {
         let sin_b = gpu.storage_init("rope.sin", &sin_t);
 
         cache.blocks.rev_for_each(
-            |i, x| block_fwd(gpu, cfg, &self.blocks[i], &cos_b, &sin_b, x, rows).0,
+            |i, x| block_fwd(&self.ops, cfg, &self.blocks[i], &cos_b, &sin_b, x, rows).0,
             |i, bc| d_x_next = block_bwd(gpu, cfg, &self.blocks[i], bc, &cos_b, &sin_b, &d_x_next, rows),
         );
         let d_x0 = gpu.read(&d_x_next, rows * inner);
@@ -849,20 +852,20 @@ impl Trainer {
 
     pub fn read_weight(&self, name: &str) -> Vec<f32> {
         if let Some(p) = self.block_pair(name) {
-            return self.gpu.read(&p.w, self.size_of(name));
+            return self.gpu().read(&p.w, self.size_of(name));
         }
         self.host.borrow_mut().field_mut(name).unwrap_or_else(|| panic!("no such weight {name:?}")).clone()
     }
     pub fn write_weight(&self, name: &str, data: &[f32]) {
         if let Some(p) = self.block_pair(name) {
-            self.gpu.write_f32(&p.w, data);
+            self.gpu().write_f32(&p.w, data);
             return;
         }
         *self.host.borrow_mut().field_mut(name).unwrap_or_else(|| panic!("no such weight {name:?}")) = data.to_vec();
     }
     pub fn read_grad(&self, name: &str) -> Vec<f32> {
         if let Some(p) = self.block_pair(name) {
-            return self.gpu.read(&p.dw, self.size_of(name));
+            return self.gpu().read(&p.dw, self.size_of(name));
         }
         self.host_grad.borrow_mut().field_mut(name).unwrap_or_else(|| panic!("no such grad {name:?}")).clone()
     }
@@ -870,7 +873,7 @@ impl Trainer {
         for bd in &self.blocks {
             for p in bd.pairs() {
                 let n = self.size_of(&p.name);
-                self.gpu.write(&p.dw, &vec![0u32; n]);
+                self.gpu().write(&p.dw, &vec![0u32; n]);
             }
         }
         *self.host_grad.borrow_mut() = self.host.borrow().zero_like();
@@ -898,11 +901,9 @@ impl Trainer {
         self.run_backward();
     }
 
-    /// The device this trainer dispatches on - test-only, for the gate that
-    /// reads its per-kernel dispatch counters back.
-    #[cfg(test)]
+    /// The device this trainer dispatches on (the gate that reads its per-kernel dispatch counters back uses it too).
     pub(crate) fn gpu(&self) -> &Gpu {
-        &self.gpu
+        self.ops.gpu()
     }
 
     /// The last forward's output - test-only, to check this module's own
@@ -994,7 +995,7 @@ mod tests {
         // `swiglu_fwd`/`swiglu_bwd` are the only `model::block` builders this
         // module hands a `KernelIds` to, and between them they read exactly
         // these three slots.
-        dit::slot_gate::assert_unused_slots_unreachable(&kernel_ids(), &["silu_mul", "silu_da", "silu_db"], PIPELINES, &seen);
+        dit::slot_gate::assert_unused_slots_unreachable(&kernel_ids(), &["silu_mul", "silu_da", "silu_db"], &PIPELINES, &seen);
     }
 
     /// A config whose GEMM output dims clear `block::pick_gemm`'s measured
@@ -1057,7 +1058,7 @@ mod tests {
             };
 
             let host = Trainer::new(cfg, &w, latents.clone(), condition.clone(), 0.4, length, target.clone());
-            let dev = Trainer::new_on(gpu_core::testgpu::dev(PIPELINES), cfg, &w, latents, condition, 0.4, length, target);
+            let dev = Trainer::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg, &w, latents, condition, 0.4, length, target);
             let (ga, seen_cpu) = run(&host);
             let (gb, seen_dev) = run(&dev);
 
@@ -1112,7 +1113,7 @@ mod tests {
         let cfg = DitConfig::tiny();
         let (w, latents, condition, timestep, length, target) = fixture(&cfg, 41);
 
-        let gpu = Gpu::new_cpu(dit::PIPELINES);
+        let gpu = Gpu::new_cpu(&dit::PIPELINES);
         let served = dit::forward(&gpu, &cfg, &w, &latents, &condition, timestep, length);
 
         let trainer = Trainer::new(cfg, &w, latents, condition, timestep, length, target);

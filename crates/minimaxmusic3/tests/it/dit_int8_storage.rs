@@ -90,7 +90,7 @@ fn to_tensors_round_trips_through_from_tensors() {
     let cfg = DitConfig::tiny();
     let (w, latents, condition, timestep, length) = fixture(&cfg, 1);
 
-    let gpu = Gpu::new_cpu(dit::PIPELINES);
+    let gpu = Gpu::new_cpu(&dit::PIPELINES);
     let want = dit::forward(&gpu, &cfg, &w, &latents, &condition, timestep, length);
 
     let w2 = dit::from_tensors(to_tensors(&w, &cfg), &cfg, "test").unwrap();
@@ -121,7 +121,7 @@ fn dit_forward_stays_close_after_int8_storage_round_trip() {
     // Exactly the DiT's 6 per-block linears, per block.
     assert_eq!(q.int8.len(), cfg.num_layers as usize * 6, "unexpected int8-eligible tensor count");
 
-    let gpu = Gpu::new_cpu(dit::PIPELINES);
+    let gpu = Gpu::new_cpu(&dit::PIPELINES);
     let w_f32 = dit::from_tensors(tensors, &cfg, "f32").unwrap();
     let out_f32 = dit::forward(&gpu, &cfg, &w_f32, &latents, &condition, timestep, length);
 
