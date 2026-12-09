@@ -64,6 +64,17 @@ chains) adopts and counts in one call (`adopt_into`, `stats`), as
 
 ## Not started (outside this release)
 
+- One host sampler for Qwen3: `qwen3::sample::sample_logits` (the
+  single-model `generate_kv` path) draws by inverse CDF in vocabulary order
+  over a `top_k` threshold that keeps ties, where `model::serve`'s
+  `sample_logits_row` draws in rank order over exactly `top_k` tokens; moving
+  it onto the shared sampler changes seeded streams (a behaviour change to
+  state, not a refactor). The host argmax copies differ only on NaN rows
+  (`model::serve`'s private one prefers a finite value over a leading NaN,
+  `hostmath::argmax_row` keeps index 0, `qwen3::sample` orders NaN last); one
+  NaN rule chosen for all is the same kind of change.
+  `qwen3::serve::Engine::generate_greedy` stays as the engine's host-head
+  greedy reference (tests, `qwen_bench serve-accuracy` and `serve-calls`).
 - Where the remaining batched cost goes is not profiled. Candidates: the
   single-sequence split count gives every row the alone-row's workgroup count
   in the int8 attention (most splits idle at these lengths), and the pinned
