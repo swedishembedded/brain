@@ -5,13 +5,14 @@
 // your team needs expertise in changing how a model dispatches its linears without moving its numbers then you can
 // procure our services by sending an email to info@swedishembedded.com.
 
-//! The CLIP text tower's and the EVA vision tower's numbers and dispatches, pinned at fixed tiny models on the CPU
-//! backend: the text tower's last hidden state and pooled output (CLIP-L's quick-GELU form, and bigG's erf-GELU with a
+//! The CLIP text tower's and the EVA vision tower's numbers and dispatches, pinned at fixed tiny models on the device
+//! the binary's `--device` names (the CPU by default): the text tower's last hidden state and pooled output (CLIP-L's quick-GELU form, and bigG's erf-GELU with a
 //! projection), its every parameter gradient after one backward of the trainable build, and the vision tower's
 //! output. Each pins the tensors and the per-kernel census of what the pass dispatched (kernel name, calls, and the
 //! work its parameters describe). Not a parity test (that is `parity`): a characterization, so a change to how the
 //! towers' linears are dispatched has to leave both where they were (`brain_testutil::pinned`). The census is exact
-//! by nature; each run prints its bit digest, so a refactor that must not move a bit compares them.
+//! by nature; each run prints its bit digest, so a refactor that must not move a bit compares them (`-- --param
+//! pins=exact` also requires every bit, on the host the digests were recorded on).
 
 use std::collections::HashMap;
 
@@ -32,11 +33,11 @@ fn text_cfg(act: TextAct, projection: Option<u32>) -> ClipTextConfig {
 }
 
 fn text_device() -> Gpu {
-    Gpu::new_cpu(&TEXT_PIPELINES)
+    gpu_core::testgpu::dev(&TEXT_PIPELINES)
 }
 
 fn vision_device() -> Gpu {
-    Gpu::new_cpu(&VISION_PIPELINES)
+    gpu_core::testgpu::dev(&VISION_PIPELINES)
 }
 
 /// One line per dispatched kernel: its name, calls and the work its parameters describe.
