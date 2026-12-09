@@ -241,29 +241,48 @@ fn the_int8_audio_visual_forward_stays_pinned() {
 
 const FP32_VIDEO: &PerBackend = &[
 ("cpu", Pins { bits: 0x4d183f2a7b178f55, tensors: &[("out", 1.1513950417366088e1, -7.692925918483525e0)] }),
+("software", Pins { bits: 0x4d183f2a7b178f55, tensors: &[("out", 1.1513950417366088e1, -7.692925918483525e0)] }),
 ];
-const FP32_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0x49c499e3b64de401)];
+const FP32_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0x49c499e3b64de401), ("software", 0x49c499e3b64de401)];
 const FP32_GATED_VIDEO: &PerBackend = &[
 ("cpu", Pins { bits: 0x4f9842f629d49e96, tensors: &[("out", 6.968611956735209e0, 6.919844655727502e0)] }),
+("software", Pins { bits: 0x4f9842f629d49e96, tensors: &[("out", 6.968611956735209e0, 6.919844655727502e0)] }),
 ];
-const FP32_GATED_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0x298b83d1e23b597c)];
+const FP32_GATED_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0x298b83d1e23b597c), ("software", 0x298b83d1e23b597c)];
 const INT8_VIDEO: &PerBackend = &[
 ("cpu", Pins { bits: 0xd7c22ad9b9aa6bb3, tensors: &[("out", 1.151395506242671e1, -7.692947416217066e0)] }),
+("software", Pins { bits: 0xd7c22ad9b9aa6bb3, tensors: &[("out", 1.151395506242671e1, -7.692947416217066e0)] }),
 ];
-const INT8_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0x850340412ca2fc45)];
+const INT8_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0x850340412ca2fc45), ("software", 0x850340412ca2fc45)];
 const INT4_VIDEO: &PerBackend = &[
 ("cpu", Pins { bits: 0xa6911ce909e67d6d, tensors: &[("out", 1.1513944883994213e1, -7.708978322480107e0)] }),
+("software", Pins { bits: 0xa6911ce909e67d6d, tensors: &[("out", 1.1513944883994213e1, -7.708978322480107e0)] }),
 ];
-const INT4_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0xbe60ca1805af3fbc)];
+const INT4_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0xbe60ca1805af3fbc), ("software", 0xbe60ca1805af3fbc)];
 const INT8_LORA_VIDEO: &PerBackend = &[
 ("cpu", Pins { bits: 0xdd79b8dd9ee00830, tensors: &[("out", 1.1523587586953893e1, -6.730768408742733e0)] }),
+("software", Pins { bits: 0xdd79b8dd9ee00830, tensors: &[("out", 1.1523587586953893e1, -6.730768408742733e0)] }),
 ];
-const INT8_LORA_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0xe1c665479841f906)];
+const INT8_LORA_VIDEO_CENSUS: &PerBackend<u64> = &[("cpu", 0xe1c665479841f906), ("software", 0xe1c665479841f906)];
 const FP32_AUDIO_VISUAL: &PerBackend = &[
 ("cpu", Pins { bits: 0x7ae2e45b6d0466a0, tensors: &[("video", 1.0524688754436927e1, 8.529779231757857e0), ("audio", 7.530564074175308e0, 8.488589910033625e0)] }),
+("software", Pins {
+    bits: 0x7ae2e45b6d0466a0,
+    tensors: &[
+        ("video", 1.0524688754436927e1, 8.529779231757857e0),
+        ("audio", 7.530564074175308e0, 8.488589910033625e0),
+    ],
+}),
 ];
-const FP32_AUDIO_VISUAL_CENSUS: &PerBackend<u64> = &[("cpu", 0x089973382ab791cc)];
+const FP32_AUDIO_VISUAL_CENSUS: &PerBackend<u64> = &[("cpu", 0x089973382ab791cc), ("software", 0x089973382ab791cc)];
 const INT8_AUDIO_VISUAL: &PerBackend = &[
 ("cpu", Pins { bits: 0x4e7993f379f9e754, tensors: &[("video", 1.052467078958669e1, 8.529878088476835e0), ("audio", 7.530558909789647e0, 8.48867376317503e0)] }),
+("software", Pins {
+    bits: 0x4e7993f379f9e754,
+    tensors: &[
+        ("video", 1.052467078958669e1, 8.529878088476835e0),
+        ("audio", 7.530558909789647e0, 8.48867376317503e0),
+    ],
+}),
 ];
-const INT8_AUDIO_VISUAL_CENSUS: &PerBackend<u64> = &[("cpu", 0x2e56a674cf53efb2)];
+const INT8_AUDIO_VISUAL_CENSUS: &PerBackend<u64> = &[("cpu", 0x2e56a674cf53efb2), ("software", 0x2e56a674cf53efb2)];

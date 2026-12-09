@@ -36,9 +36,9 @@ twin, ltxv's attention, MLP and text-cross-attention sublayers are one function
 each for every tier (its fp32 and quantized block runners stay two: they differ
 in residency and caching, not in what a sublayer computes), and none of them
 registers a matmul kernel at a numbered slot. Their
-outputs and kernel census are pinned (`tests/it/forward_pins.rs` in each crate)
-and stayed bit-identical through the move on the CPU backend and on lavapipe
-(GEMV, `matmul_reg3`, DP4A). Every backend compiles a kernel on its first
+outputs and kernel census are pinned per backend, CPU and lavapipe
+(`tests/it/forward_pins.rs` in each crate), and stayed bit-identical through the
+move on both (GEMV, `matmul_reg3`, DP4A). Every backend compiles a kernel on its first
 dispatch, so registering the façade set beside a model's own costs nothing for
 the kernels it never runs (qwen3tts' 19 kernels plus the façade build in 4-7 ms
 on the CPU backend, 137-144 ms before; 42-45 ms on lavapipe, 661-714 ms before).

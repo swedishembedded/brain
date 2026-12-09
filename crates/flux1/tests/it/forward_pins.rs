@@ -93,9 +93,11 @@ fn the_int8_forward_stays_pinned() {
 
 const F32: &PerBackend = &[
 ("cpu", Pins { bits: 0xad729a97711071a3, tensors: &[("out", 1.6399882094761097e1, -2.066431747749448e0)] }),
+("software", Pins { bits: 0x271c0f95d7c40480, tensors: &[("out", 1.6399882876641648e1, -2.066425444558263e0)] }),
 ];
-const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x4a80c0f42d97d3fc)];
+const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x4a80c0f42d97d3fc), ("software", 0xc03405d0aca3dbfe)];
 const INT8: &PerBackend = &[
 ("cpu", Pins { bits: 0xe7721f2636e55103, tensors: &[("out", 1.6399097140044464e1, -2.0465184655040503e0)] }),
+("software", Pins { bits: 0xc43d87ec2289afc2, tensors: &[("out", 1.6395983094085032e1, -2.08083426207304e0)] }),
 ];
-const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x0403b5889721d3dc)];
+const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x0403b5889721d3dc), ("software", 0xf1ec1816e868ebf1)];

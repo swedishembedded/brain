@@ -92,9 +92,11 @@ fn the_umt5_forward_stays_pinned() {
 
 const T5: &PerBackend = &[
 ("cpu", Pins { bits: 0xa89b55c1b4301ca6, tensors: &[("hidden", 3.217775399248553e1, -1.891110555792693e1)] }),
+("software", Pins { bits: 0xaf6e7fb8fdb33757, tensors: &[("hidden", 3.2177754044217814e1, -1.8911094384966418e1)] }),
 ];
-const T5_CENSUS: &PerBackend<u64> = &[("cpu", 0x78fd50a2c32ec9e8)];
+const T5_CENSUS: &PerBackend<u64> = &[("cpu", 0x78fd50a2c32ec9e8), ("software", 0x913b291a2ed29558)];
 const UMT5: &PerBackend = &[
 ("cpu", Pins { bits: 0x9f84678755f5775d, tensors: &[("hidden", 3.1895573423459137e1, -4.351497251845285e1)] }),
+("software", Pins { bits: 0x7973c4fc8187a940, tensors: &[("hidden", 3.1895574452081966e1, -4.351493475268944e1)] }),
 ];
-const UMT5_CENSUS: &PerBackend<u64> = &[("cpu", 0x30366b351032cabb)];
+const UMT5_CENSUS: &PerBackend<u64> = &[("cpu", 0x30366b351032cabb), ("software", 0x28529e6c8f36f341)];

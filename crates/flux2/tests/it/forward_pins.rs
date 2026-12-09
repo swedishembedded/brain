@@ -119,17 +119,27 @@ fn the_int8_runtime_lora_forward_stays_pinned() {
 
 const F32: &PerBackend = &[
 ("cpu", Pins { bits: 0xe74fd999130db460, tensors: &[("out0", 5.072369595739474e0, -6.832368571311235e0)] }),
+("software", Pins { bits: 0xe74fd999130db460, tensors: &[("out0", 5.072369595739474e0, -6.832368571311235e0)] }),
 ];
-const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x3cb48fa5941412ce)];
+const F32_CENSUS: &PerBackend<u64> = &[("cpu", 0x3cb48fa5941412ce), ("software", 0x3cb48fa5941412ce)];
 const INT8: &PerBackend = &[
 ("cpu", Pins { bits: 0xfbc0459dc6f3c984, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0)] }),
+("software", Pins { bits: 0xfbc0459dc6f3c984, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0)] }),
 ];
-const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x87b18c4b2f36b347)];
+const INT8_CENSUS: &PerBackend<u64> = &[("cpu", 0x87b18c4b2f36b347), ("software", 0x87b18c4b2f36b347)];
 const INT8_BATCH: &PerBackend = &[
 ("cpu", Pins { bits: 0xb900ac3802b46747, tensors: &[("out0", 5.072220947319889e0, -6.832593083381653e0), ("out1", 5.1297003816028965e0, -7.423701170831919e0)] }),
+("software", Pins {
+    bits: 0xb900ac3802b46747,
+    tensors: &[
+        ("out0", 5.072220947319889e0, -6.832593083381653e0),
+        ("out1", 5.1297003816028965e0, -7.423701170831919e0),
+    ],
+}),
 ];
-const INT8_BATCH_CENSUS: &PerBackend<u64> = &[("cpu", 0x72610631ec22f44e)];
+const INT8_BATCH_CENSUS: &PerBackend<u64> = &[("cpu", 0x72610631ec22f44e), ("software", 0x72610631ec22f44e)];
 const INT8_LORA: &PerBackend = &[
 ("cpu", Pins { bits: 0xef8a891740250d7d, tensors: &[("out0", 5.071063895916961e0, -6.829323962330818e0)] }),
+("software", Pins { bits: 0xef8a891740250d7d, tensors: &[("out0", 5.071063895916961e0, -6.829323962330818e0)] }),
 ];
-const INT8_LORA_CENSUS: &PerBackend<u64> = &[("cpu", 0xa4c571a7c79ec82c)];
+const INT8_LORA_CENSUS: &PerBackend<u64> = &[("cpu", 0xa4c571a7c79ec82c), ("software", 0xa4c571a7c79ec82c)];
