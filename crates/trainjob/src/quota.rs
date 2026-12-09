@@ -169,10 +169,11 @@ impl StoreLedger {
         self.books.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Starts a publish into the store at `root`: counts what the directory holds now and refuses when it is already full.
-    pub(crate) fn begin(&self, root: &Path) -> Result<Claim<'_>, StoreFull> {
+    /// Starts a publish: recounts what the store holds now (`published`, read under the ledger's lock so a publish
+    /// finishing meanwhile is counted once) and refuses when it is already full.
+    pub(crate) fn begin(&self, published: impl FnOnce() -> u64) -> Result<Claim<'_>, StoreFull> {
         let mut books = self.lock();
-        books.committed = published_bytes(root);
+        books.committed = published();
         if books.committed >= self.limit {
             return Err(StoreFull);
         }
@@ -220,16 +221,6 @@ impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.ledger.lock().in_flight -= self.held;
     }
-}
-
-/// The bytes of the artifacts in `root`: the files named by a digest, not the temporaries of running publishes.
-fn published_bytes(root: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
-    entries
-        .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| crate::store::Digest::parse(n).is_ok()))
-        .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
-        .sum()
 }
 
 #[cfg(test)]

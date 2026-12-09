@@ -68,7 +68,6 @@ brain-textrec	{caps, model, train}	caps drives model and train while model stamp
 brain-toyautoencoder	{init, model}	model's trainable delegates init_weights to init, which reads model's AutoencoderConfig
 brain-toypid	{data, model}	model delegates init_weights to data, which encodes episodes with model's token constants and PidConfig
 brain-toyseq2seq	{init, model}	model's trainable delegates init_weights to init, which reads model's Seq2SeqConfig
-brain-trainjob	{quota, store}	store charges quota's ledger while quota parses store's Digest
 brain-trainjob	{consolidate, job, parallel, request, stream}	job runs a request through stream, parallel and consolidate, each of which reads job's environment and request's parameters back
 brain-vision	{net, quant}	net quantises through quant::Quant while quant taps activations with net's ActTap through the root re-export
 brain-yolov8	{caps, evaluate, finetune, infer, loss, model, train, train_vision}	caps drives evaluate and train and model stamps caps' MODEL id, while model computes loss and decodes through infer, which read model's GtBox and buffers

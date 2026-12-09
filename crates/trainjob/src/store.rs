@@ -270,7 +270,7 @@ impl ArtifactStore {
     /// Publishes what `input` yields, `expected` bytes by its source's own account (a file's length).
     fn publish_from(&self, input: &mut dyn Read, expected: u64) -> Result<(Digest, u64), StoreError> {
         let store_full = || StoreError::StoreQuota { limit: self.ledger.limit() };
-        let mut claim = self.ledger.begin(&self.root).map_err(|_| store_full())?;
+        let mut claim = self.ledger.begin(|| published_bytes(&self.root)).map_err(|_| store_full())?;
         // The expected size is claimed whole before a byte is copied: claimed chunk by chunk, concurrent publishes
         // could each hold part of the room and all be refused, though any one of them alone fits. A source that
         // yields more than it said claims the rest as it goes, so the bytes of concurrent publishes together never
@@ -382,6 +382,16 @@ fn copy_hashing(from: &mut dyn Read, to: &mut dyn Write, limit: u64, reserve: &m
 /// The digest `bytes` would be published under.
 pub fn digest_of(bytes: &[u8]) -> Digest {
     Digest::of(&blake3::hash(bytes))
+}
+
+/// The bytes of the artifacts in `root`: the files named by a digest, not the temporaries of running publishes.
+fn published_bytes(root: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(root) else { return 0 };
+    entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| Digest::parse(n).is_ok()))
+        .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
+        .sum()
 }
 
 #[cfg(test)]
