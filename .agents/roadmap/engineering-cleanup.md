@@ -103,9 +103,11 @@ each component from the store.
   are `adamw::Adam64`, bit-identical (`tests/it/s30_optimizer_pins.rs`);
   its device step takes its bias corrections from `adamw::Adam`, which moved
   that pinned fit by at most 2.8e-5 relative (438 ulp; 1.3e-7 absolute on
-  the camera model). Host trainers that keep their own:
-  `modelopt::edit::target::Adam` and `sdk::embed_train::adamw_step` (f64).
-  Safety net: a pinned short run of each before.
+  the camera model). `modelopt::edit`'s target search steps through
+  `Adam::update_slice`: its pinned nine-step edit moved at most 2.5e-6 of
+  each factor's largest value, the bias corrections alone. Left:
+  `sdk::embed_train::adamw_step` (f64). Safety net: a pinned short run
+  before.
 - **EC-11 Sample-local schedules and optimizers.** `samples/decision/rubiks`
   (one `lr_at`, two inline cosines) and `samples/learning/visualclick` (an
   AdamW) copy the curve and the step; a sample may link only the SDK facade,

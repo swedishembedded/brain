@@ -71,23 +71,18 @@ pub(crate) fn search_sequences(assocs: &[Association], prefixes: &[Vec<u32>]) ->
     seqs
 }
 
-struct Adam {
+/// One association's search state for [`model::Adam`] at its defaults. No weight decay: the objective carries its
+/// own (`own_gradient`).
+struct TargetMoments {
     m: Vec<f32>,
     v: Vec<f32>,
-    t: i32,
+    t: u32,
 }
 
-impl Adam {
+impl TargetMoments {
     fn step(&mut self, x: &mut [f32], g: &[f32], lr: f32) {
-        const B1: f32 = 0.9;
-        const B2: f32 = 0.999;
         self.t += 1;
-        let (c1, c2) = (1.0 - B1.powi(self.t), 1.0 - B2.powi(self.t));
-        for i in 0..x.len() {
-            self.m[i] = B1 * self.m[i] + (1.0 - B1) * g[i];
-            self.v[i] = B2 * self.v[i] + (1.0 - B2) * g[i] * g[i];
-            x[i] -= lr * (self.m[i] / c1) / ((self.v[i] / c2).sqrt() + 1e-8);
-        }
+        model::Adam::default().update_slice(self.t, lr, 0.0, 1.0, x, &mut self.m, &mut self.v, g);
     }
 }
 
@@ -156,7 +151,7 @@ pub(crate) fn search<M: Editable>(model: &mut M, shape: Shape, boundary: usize, 
     let g_norm: Vec<f32> = first.iter().map(|&s| norm(gains_of(s)).max(1e-6)).collect();
 
     let mut delta = vec![0.0f32; assocs.len() * dw];
-    let mut adam: Vec<Adam> = (0..assocs.len()).map(|_| Adam { m: vec![0.0; dw], v: vec![0.0; dw], t: 0 }).collect();
+    let mut moments: Vec<TargetMoments> = (0..assocs.len()).map(|_| TargetMoments { m: vec![0.0; dw], v: vec![0.0; dw], t: 0 }).collect();
     let mut done = vec![false; assocs.len()];
     // The best vector each search has measured (a step's update is measured only by the next step, and an
     // oscillating step can end worse than one before it): what the search returns. Ranked by how far the weakest
@@ -290,7 +285,7 @@ pub(crate) fn search<M: Editable>(model: &mut M, shape: Shape, boundary: usize, 
                 let x = &mut delta[e * dw..(e + 1) * dw];
                 let scale = 2.0 * settings.target_decay * g_norm[e] * g_norm[e] / (h_norm[e] * h_norm[e]);
                 let g = own_gradient(&grad[e * dw..(e + 1) * dw], active_tokens, count[e], scale, x);
-                adam[e].step(x, &g, settings.target_lr);
+                moments[e].step(x, &g, settings.target_lr);
                 let cap = settings.target_clamp * h_norm[e] / g_norm[e];
                 let n = norm(x);
                 if n > cap {
