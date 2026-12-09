@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+#
+# Swedish Embedded AB implements solutions for keeping large Rust inference and
+# training stacks layered and buildable for its clients. If your team needs
+# expertise in architectural dependency enforcement then you can procure our
+# services by sending an email to info@swedishembedded.com.
+#
+# Module tiers of the large crates (scripts/gates/check-crate-layers.sh): one
+# line per top-level module, <package><TAB><module><TAB><tier>. A package with
+# any line here must list every one of its modules, and a module may use only
+# modules of its own tier or a lower-numbered one - the crate layering of
+# crate-layers.map, one level down. A new module takes the lowest tier its
+# imports allow; a module that needs a higher tier is a module in the wrong
+# place.
+#
+# brain-gpu-core
+#   1  device-neutral records and helpers (costs, lanes, markers, tapes, scratch)
+#   2  the device: enumeration, defaults, rooflines, native tuning and providers
+#   3  what runs on a device: capacity, convolution, profiling, the test device
+#
+# brain-model
+#   1  numeric formats, host math, collectives, paged KV, small shared records
+#   2  the kernel-selection core: ops, block, kv_tier, policy, plans, rope tables
+#   3  layers and mixers built on ops (MoE/GLU, GDN, flash extensions, probes)
+#   4  the training and serving engines, adapters, resident fine-tuning, ZeRO
+#   5  drivers and harnesses over the engines: sessions, sharding, streaming,
+#      editing, finetune, conformance and acceptance suites
+
+brain-gpu-core	act_precision	1
+brain-gpu-core	cost	1
+brain-gpu-core	devgroup	1
+brain-gpu-core	lane	1
+brain-gpu-core	launch_stats	1
+brain-gpu-core	lower	1
+brain-gpu-core	markers	1
+brain-gpu-core	published_peak	1
+brain-gpu-core	scratch	1
+brain-gpu-core	sort	1
+brain-gpu-core	stepcache	1
+brain-gpu-core	tape	1
+brain-gpu-core	transient	1
+brain-gpu-core	upgrade	1
+brain-gpu-core	wasm_facade	1
+brain-gpu-core	defaults	2
+brain-gpu-core	device_rates	2
+brain-gpu-core	devices	2
+brain-gpu-core	gdn_prefill_tune	2
+brain-gpu-core	link	2
+brain-gpu-core	native_facade	2
+brain-gpu-core	native_tune	2
+brain-gpu-core	native_upgrade	2
+brain-gpu-core	provider	2
+brain-gpu-core	roof	2
+brain-gpu-core	tune	2
+brain-gpu-core	capacity	3
+brain-gpu-core	conv	3
+brain-gpu-core	profile	3
+brain-gpu-core	testgpu	3
+
+brain-model	act_quant	1
+brain-model	actstats	1
+brain-model	attninject	1
+brain-model	collective	1
+brain-model	cq	1
+brain-model	ctc	1
+brain-model	devcollective	1
+brain-model	distributed	1
+brain-model	eigen	1
+brain-model	engram	1
+brain-model	flow	1
+brain-model	fp8	1
+brain-model	gradbucket	1
+brain-model	grid	1
+brain-model	half	1
+brain-model	hostmath	1
+brain-model	index_share	1
+brain-model	int4	1
+brain-model	int8	1
+brain-model	kquant	1
+brain-model	kv_compress	1
+brain-model	layer_stream	1
+brain-model	lightning_index	1
+brain-model	logitscale	1
+brain-model	looped	1
+brain-model	lossw	1
+brain-model	lut4	1
+brain-model	mhc	1
+brain-model	moe_i8	1
+brain-model	moe_kq	1
+brain-model	netcollective	1
+brain-model	offload	1
+brain-model	paged	1
+brain-model	postable	1
+brain-model	projector	1
+brain-model	prunable	1
+brain-model	rope_scaling	1
+brain-model	routing	1
+brain-model	saved	1
+brain-model	sealedwire	1
+brain-model	segmented	1
+brain-model	short_conv	1
+brain-model	stepgate	1
+brain-model	surgery	1
+brain-model	vlm	1
+brain-model	yarn	1
+brain-model	block	2
+brain-model	depth_attn	2
+brain-model	dispatch	2
+brain-model	kv_offload	2
+brain-model	kv_tier	2
+brain-model	lsa	2
+brain-model	ops	2
+brain-model	paged_sparse	2
+brain-model	plan	2
+brain-model	policy	2
+brain-model	rope_table	2
+brain-model	vit	2
+brain-model	anchor_memory	3
+brain-model	flash_ext	3
+brain-model	gdn	3
+brain-model	glu	3
+brain-model	kvcalib	3
+brain-model	memplan	3
+brain-model	message_gate	3
+brain-model	moe	3
+brain-model	probe	3
+brain-model	projgrad	3
+brain-model	rowemit	3
+brain-model	training	3
+brain-model	adapter	4
+brain-model	gdn_mixer	4
+brain-model	gdn_segment	4
+brain-model	gqa_mixer	4
+brain-model	grouped_oproj	4
+brain-model	head_transform	4
+brain-model	job	4
+brain-model	jobfault	4
+brain-model	logprobs	4
+brain-model	lora	4
+brain-model	objective	4
+brain-model	readout	4
+brain-model	resident_ft	4
+brain-model	resident_shard	4
+brain-model	rollout	4
+brain-model	serve	4
+brain-model	snapshot_prefix	4
+brain-model	train	4
+brain-model	trainprec	4
+brain-model	zero	4
+brain-model	acceptance	5
+brain-model	conformance	5
+brain-model	conformance_adapter	5
+brain-model	conformance_faults	5
+brain-model	conformance_grad	5
+brain-model	conformance_head	5
+brain-model	conformance_trainable	5
+brain-model	conformance_zero	5
+brain-model	editing	5
+brain-model	finetune	5
+brain-model	gdn_segments	5
+brain-model	gdn_verify	5
+brain-model	head_ce	5
+brain-model	hostopt	5
+brain-model	job_params	5
+brain-model	parallel	5
+brain-model	score	5
+brain-model	session	5
+brain-model	shard	5
+brain-model	sparse_attn_sink	5
+brain-model	streamed	5
+brain-model	training_plan	5
