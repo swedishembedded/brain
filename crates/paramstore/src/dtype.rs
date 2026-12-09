@@ -115,12 +115,15 @@ pub fn device_bytes(dtype: Option<&str>, stored_numel: u64) -> u64 {
 /// declared dtype and its own shape, per tensor. `None` when the checkpoint
 /// does not have the tensor at all - never a panic and never a silent 0, since
 /// a missing tensor means the caller's shape model and the checkpoint disagree
-/// and a plan built on a 0 would overrun the card it was placed on.
+/// and a plan built on a 0 would overrun the card it was placed on. Native
+/// only: it reads a checkpoint file's header, and the browser has no files.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tensor_device_bytes(reader: &checkpoint::weightio::WeightReader, name: &str) -> Option<u64> {
     tensor_placement_bytes(reader, name, Destination::F32)
 }
 
 /// [`tensor_device_bytes`] for an explicit destination encoding.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tensor_placement_bytes(reader: &checkpoint::weightio::WeightReader, name: &str, dest: Destination) -> Option<u64> {
     let numel: u64 = reader.shape(name)?.iter().product();
     Some(placement_bytes(reader.dtype(name), numel, dest))

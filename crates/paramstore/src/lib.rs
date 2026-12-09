@@ -304,10 +304,14 @@ impl ParamStore {
         // was never known whether the source read + device upload (`Uploader::
         // tensor`, which allocates the device buffer AND streams the source's
         // bytes into it) or the periodic staging-reclaim drain (`Uploader::
-        // maybe_drain`) dominated it. Kept cheap (a couple `Instant::now()`
-        // calls per tensor) and silent unless `--kernel-profile` is set, same
-        // gate `deepseekocr`/`wgsl-cpu` already use.
+        // maybe_drain`) dominated it. Silent, and no clock read, unless
+        // `--kernel-profile` is set, same gate `deepseekocr`/`wgsl-cpu` already
+        // use. The browser has neither the flag nor a clock (`Instant::now`
+        // panics on wasm32).
+        #[cfg(not(target_arch = "wasm32"))]
         let profile = gpu_core::profile::enabled();
+        #[cfg(target_arch = "wasm32")]
+        let profile = false;
         let mut t_upload = std::time::Duration::ZERO;
         let mut t_flush = std::time::Duration::ZERO;
         let mut up = upload::Uploader::new(gpu);
@@ -317,16 +321,14 @@ impl ParamStore {
                 params.push((name.clone(), *numel));
                 continue;
             }
-            let t0 = std::time::Instant::now();
+            let t0 = profile.then(std::time::Instant::now);
             let wbuf = up
                 .tensor(source, name, *numel)
                 .unwrap_or_else(|e| panic!("missing init weight {name}: {e}"));
-            if profile {
-                t_upload += t0.elapsed();
-            }
-            let t1 = std::time::Instant::now();
+            let t1 = profile.then(std::time::Instant::now);
             up.maybe_drain(&wbuf);
-            if profile {
+            if let (Some(t0), Some(t1)) = (t0, t1) {
+                t_upload += t1 - t0;
                 t_flush += t1.elapsed();
             }
             // This tensor is now fully uploaded (and drained) into `wbuf` -
