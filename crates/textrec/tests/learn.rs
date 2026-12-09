@@ -9,17 +9,18 @@
 //! Every recognizer family learns: on the card named on the command line (the
 //! CPU without one), each overfits a handful of synthetic lines including a
 //! doubled character, keeps its best checkpoint and reads the lines back after
-//! a reload. A short run's losses and kept weights are pinned as well (bit for
-//! bit with `--param pins=exact` on the CPU backend).
+//! a reload. A short run's losses and kept weights are pinned per backend as well
+//! (bit for bit with `--param pins=exact`).
 //!
 //! ```text
 //! cargo test -p brain-textrec --test learn -- --device gpu0 --backend cuda
 //! cargo test -p brain-textrec --test learn -- --device cpu --param pins=exact
+//! cargo test -p brain-textrec --test learn -- --device software --param pins=exact
 //! ```
 
 use std::path::Path;
 
-use brain_testutil::pinned::{assert_pinned, Pins};
+use brain_testutil::pinned::{assert_device_pinned, PerBackend, Pins};
 use data::vision::{Dataset, Object, Sample, Split};
 use textrec::model::{device, TextRec};
 use textrec::train::{evaluate, run, TrainOptions};
@@ -111,12 +112,20 @@ fn a_short_run_stays_pinned() {
     let mut kept = checkpoint::load(save.to_str().unwrap()).tensors;
     kept.sort_by(|a, b| a.name.cmp(&b.name));
     let weights: Vec<f32> = kept.into_iter().flat_map(|t| t.data).collect();
-    assert_pinned("textrec run", &[("losses".to_string(), losses), ("weights".to_string(), weights)], &RUN, 1e-5);
+    assert_device_pinned("textrec run", &[("losses".to_string(), losses), ("weights".to_string(), weights)], RUN, 1e-5);
 }
 
-const RUN: Pins = Pins {
+const RUN: &PerBackend = &[("cpu", Pins {
     bits: 0xccf0db98d287d840,
     tensors: &[("losses", 5.707310225883578e1, 1.1878316879272461e1), ("weights", 1.0255717490901789e2, 1.5724728176387543e1)],
-};
+}),
+("software", Pins {
+    bits: 0x724bae4dd974684c,
+    tensors: &[
+        ("losses", 5.705972113919286e1, 1.1896413803100586e1),
+        ("weights", 1.0256308368768097e2, 1.6113272126791344e1),
+    ],
+}),
+];
 
 brain_testutil::card_tests!(every_architecture_overfits_a_few_lines_and_keeps_its_best_checkpoint, a_short_run_stays_pinned);
