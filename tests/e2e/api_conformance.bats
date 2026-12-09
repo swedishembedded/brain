@@ -1048,11 +1048,11 @@ upload() {
   RESP="$out"
 }
 
-@test "transcription: the speech-only mock is listed as audio in, text out" {
+@test "transcription: the speech-only mock is listed as audio in, transcription out" {
   get_url openai /v1/models
   [ "$(jq -r '.data[] | select(.id == "brain/mock-asr") | .capabilities | join(",")' "$RESP")" = "transcription" ]
   get_url openrouter /models
-  [ "$(jq -r '.data[] | select(.id == "brain/mock-asr") | .architecture.modality' "$RESP")" = "audio->text" ]
+  [ "$(jq -r '.data[] | select(.id == "brain/mock-asr") | .architecture.modality' "$RESP")" = "audio->transcription" ]
   validate openrouter.json ModelsListResponse "$RESP"
   get_url anthropic /v1/models
   [ "$(jq -r '.data | map(.id) | index("brain/mock-asr")' "$RESP")" = "null" ]
