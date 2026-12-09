@@ -229,10 +229,13 @@ action below names it, and every checkpoint, by digest.
 
 | Action | What it does |
 |---|---|
+| `vision_pack` | checks a `vision.dataset/v1` directory, sent as a ustar archive by `archive_digest`, and packs it into one shard by digest, with its sample, split and object counts |
+| `vision_merge` | merges shards (`sources`: `DIGEST`, `DIGEST:split[,split]` or `DIGEST:split[,split]:xN` to take a source's train records N times) into one shard `name` by digest |
 | `recognizer_train` | trains a CTC text recognizer (`crnn`, `mixer`, `lcnet`) on the text lines of `dataset_digest`, from fresh weights, a `base` in the model store or a `start_digest` checkpoint; the params are `brain/textrec`'s `train` params |
 | `detector_train` | trains a YOLOv8 detector on the boxes of `dataset_digest`; the params are `brain/yolov8`'s |
 | `recognizer_eval` | reads the text lines of a `split` with `recognizer_digest`: exact-match accuracy, character error rate, and `readings.jsonl` (truth beside prediction) by digest |
 | `vision_eval` | reads every image of a `split` with `detector_digest` then `recognizer_digest`: `predictions.jsonl` by digest, with per-stage latency |
+| `vision_score` | scores `vision_eval`'s `predictions_digest` against a `split` of `dataset_digest` at an `iou`: detection recall and precision, mAP50, end-to-end recall, character error rates, per-region metrics, timing percentiles and every miss and misread, as a report by digest |
 | `recognizer_edit` | edits the classifier of `recognizer_digest` so it reads the lines of `edit_split` of `dataset_digest` as labelled, keeping its readings of `preserve_split` (of `preserve_digest`, or the same shard) |
 
 `recognizer_edit` is a repair, not training: each edited line's frames are aligned to its label on the current logits,

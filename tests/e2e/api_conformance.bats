@@ -729,7 +729,7 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
 @test "training: it is offered like any model, with no param that names a path" {
   get_url openai /v1/capabilities
   [ "$STATUS" -eq 200 ]
-  jq -e '[.data[] | select(.model=="brain/train") | .action] | sort == ["check_dataset","full_train","init_model","merge","pretrain","timeline_train","train"]' "$RESP"
+  jq -e '[.data[] | select(.model=="brain/train") | .action] | sort == ["check_dataset","detector_train","edit","full_train","init_model","install_checkpoint","merge","pretrain","recognizer_edit","recognizer_eval","recognizer_train","serve_adapter","speech_sft","speech_surgery","timeline_calibrate","timeline_synthesize","timeline_train","train","vision_eval","vision_merge","vision_pack","vision_score","withdraw_adapter"]' "$RESP"
   jq -e '[.data[] | select(.model=="brain/train") | .params[].name] | all(. != "weights" and . != "out_dir" and . != "path" and . != "models_dir" and . != "save")' "$RESP"
 }
 
