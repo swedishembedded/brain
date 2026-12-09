@@ -303,7 +303,7 @@ volumes:
         question: "What does it take to build, train and verify a small network end to end?"
         introduces: [autoencoder, reconstruction-loss, learned-controller, end-to-end-training-loop]
         requires: [multilayer-perceptron, adamw, gradient-check, mean-squared-error, training-set]
-        brain: [toyautoencoder, toypid, web]
+        brain: [toyautoencoder, toypid]
 
       - id: project-neural-network
         title: "Project: A Neural Network Library with Proven Gradients"

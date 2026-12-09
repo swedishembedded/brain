@@ -37,19 +37,18 @@ WGSL kernels:
 
 | Backend | Crate | Notes |
 |---|---|---|
-| wgpu (default) | `backend-wgpu` | Vulkan, Metal, DirectX 12, OpenGL and WebGPU |
+| wgpu (default) | `backend-wgpu` | Vulkan, Metal, DirectX 12 and OpenGL |
 | Vulkan | `backend-vulkan` | Vulkan driven directly through `ash`; WGSL is compiled to SPIR-V |
 | CUDA | `backend-cuda` | the CUDA driver API loaded at run time (no build-time CUDA dependency); WGSL is translated to CUDA C++ and compiled lazily, with native CUDA kernels in `kernels-cuda` for the hottest operations |
 | CPU | `backend-cpu` | WGSL compiled to native code with a Cranelift JIT, spread across cores |
 
 The Intel NPU is not a fifth backend. It is a separate whole-graph path
 (`onnx` exports, `npu` runs through OpenVINO) that exists for a subset of
-models and does not share the WGSL kernels. A browser is a build target of the
-wgpu backend (`crates/web`).
+models and does not share the WGSL kernels.
 
 The portable kernels are core-compute only: a single bind group, no atomics, no
 subgroups and no `f16`, so the same source runs on old desktop GPUs and on
-WebGPU. Activations are fp32; INT8 (including DP4A dot-product kernels) is a
+any device that meets the WebGPU minimum limits. Activations are fp32; INT8 (including DP4A dot-product kernels) is a
 first-class compute path rather than storage-only quantization.
 
 ## Conventions

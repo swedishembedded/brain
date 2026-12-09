@@ -1,8 +1,7 @@
 # Hardware support
 
 brain runs the same model code across a wide range of hardware: discrete
-GPUs old and new, plain CPU cores, Intel NPUs, and even a browser tab via
-WebGPU. This page covers what that portability rests on and how to pick a
+GPUs old and new, plain CPU cores and Intel NPUs. This page covers what that portability rests on and how to pick a
 device for your workload.
 
 ## Why one binary runs everywhere
@@ -10,8 +9,8 @@ device for your workload.
 brain's architecture is a **portable baseline plus capability-gated fast
 tiers, with automatic fallback** - not a single fixed set of GPU features.
 Every kernel is written once, in WGSL, against a portable fp32 baseline that
-every backend (old desktop cards, current-generation GPUs, CPUs, and
-browsers alike) can run unchanged. Faster numeric tiers - bf16, f16, INT8,
+every backend (old desktop cards, current-generation GPUs and CPUs alike)
+can run unchanged. Faster numeric tiers - bf16, f16, INT8,
 and block-quantized formats - are declared per kernel and dispatched only on
 a device that actually supports them; a device that can't run a given tier
 correctly falls back to the fp32 baseline rather than producing wrong
@@ -37,11 +36,10 @@ correction against the (also easy to misread) "fp32-only" phrasing.
 Within that fp32 baseline, the kernels also stay off a further set of GPU
 features - no atomics, no subgroup operations, no kernel that needs a large
 number of bindings - because those vary enough across old desktop cards,
-current GPUs, CPUs, and browsers that relying on any of them would break
+current GPUs and CPUs that relying on any of them would break
 portability somewhere. That's a deliberately chosen baseline, not a ceiling
 on what brain will ever compute in: it's what lets the exact same baseline
-kernel source run on a decade-old GPU, a modern one, a CPU, or in WebGPU in a
-browser tab today, while the capability-gated tiers above it are where
+kernel source run on a decade-old GPU, a modern one or a CPU today, while the capability-gated tiers above it are where
 device-specific speed is meant to come from as they land.
 
 ## Listing your hardware

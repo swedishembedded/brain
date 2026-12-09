@@ -564,7 +564,7 @@ to say they have none) were refused their correct dispatches. The reading is now
 The repository's rule (`AGENTS.md`) is that the reference shaders live in
 `crates/kernels/wgsl/` and stay core-compute: fp32 arithmetic, at most 8 storage buffers, no atomics, no subgroups, no
 half-precision. Faster providers (tensor cores, CUDA, cooperative matrices) are selected through a seam and gated against them. The
-reason is portability: the same files run on old desktop GPUs, in the browser and on the CPU compiler, and the portable subset is
+reason is portability: the same files run on old desktop GPUs, on new ones and on the CPU compiler, and the portable subset is
 what all of them accept. For subgroups, a program may not assume that 32 invocations move in lockstep: some devices run 64, and the
 baseline exposes no subgroup operation at all (`DeviceCaps::subgroup_size` is `None` there, and where it is reported it is a
 minimum). So a reduction is never written as a lane-to-lane shuffle. It goes through shared memory and a barrier, which every

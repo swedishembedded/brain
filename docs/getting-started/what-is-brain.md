@@ -10,7 +10,7 @@ same kernels run on four backends. All four (wgpu, Vulkan, CUDA and CPU) are
 compiled into every native build and are chosen at run time with `--backend`:
 
 - **wgpu** (the default GPU backend) - any modern GPU through Vulkan, Metal or
-  DirectX 12, and the browser through WebGPU;
+  DirectX 12;
 - **native Vulkan** - Vulkan driven directly;
 - **CUDA** - NVIDIA GPUs through the NVIDIA driver: the portable kernels are
   translated to CUDA and compiled on first use, and the paths that matter most
@@ -18,9 +18,6 @@ compiled into every native build and are chosen at run time with `--backend`:
   ([Running on NVIDIA GPUs](../guides/hardware/cuda.md));
 - **CPU** - the same kernels compiled to native code for the CPU's cores, so no
   GPU is needed at all.
-
-A **web browser** is a build target of the wgpu backend: a wasm build runs the
-same kernel source as the native one.
 
 A portable kernel either gives the same answer on every backend or it is a
 bug. Each native CUDA kernel is checked against the portable kernel it
@@ -68,7 +65,7 @@ full, current list of models and what each supports.
 
 brain is built by **Swedish Embedded AB**. We build AI that runs on hardware
 that ships - the GPU already in the machine, a CPU with no accelerator at all,
-an Intel NPU, an embedded Linux board, or a browser tab. This engine is that
+an Intel NPU, or an embedded Linux board. This engine is that
 work done in the open.
 
 If your team is trying to get a model onto real hardware, fit a large model

@@ -4,8 +4,8 @@ brain is built by **Swedish Embedded AB**.
 
 We are an engineering company that puts AI on hardware that ships. Not on a
 rented cluster, not behind somebody else's API: on the GPU already in the
-machine, on a CPU with no accelerator at all, on an Intel NPU, on an embedded
-Linux board in the field, or in a browser tab.
+machine, on a CPU with no accelerator at all, on an Intel NPU, or on an
+embedded Linux board in the field.
 
 Everything in this documentation is that work done in the open. The WGSL
 kernels, the finite-difference gradient checker that gates every backward pass
@@ -17,7 +17,7 @@ these are the tools we build systems with, and brain is where they live.
 ## What we can be hired for
 
 **Running models on the hardware you already have.** GPUs, CPUs with no
-accelerator, Intel NPUs, embedded Linux boards, WebGPU in the browser. One
+accelerator, Intel NPUs, embedded Linux boards. One
 model, one implementation, every target - which is the entire design premise of
 this engine and not a claim we make lightly.
 

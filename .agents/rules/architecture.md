@@ -6,7 +6,7 @@ CUDA kernels. The portable WGSL is **core-compute-only** (single bind group,
 <=8 storage buffers/kernel, no atomics/subgroups, no `shader-f16` extension,
 `@workgroup_size(64)` apart from the register-tiled matmuls at 256) so the
 exact same kernels run on old desktop
-GPUs and on WebGPU in the browser. The portable WGSL path is the reference and
+GPUs and on any device that meets the WebGPU minimum limits. The portable WGSL path is the reference and
 the fallback; it is never the only path:
 
 - **Activations and master parameters are fp32** on the portable path. Reduced
@@ -106,7 +106,7 @@ layer 6 - serving, front ends, SDK, samples
    arch           the canonical architecture registry (`brain_arch::ARCHS`):
                   one row per architecture - id, display name, domain, HF
                   class names, GGUF spelling, default checkpoint ref. Zero
-                  deps, wasm-safe - the CLI resolver, GGUF import, HF fetch
+                  deps - the CLI resolver, GGUF import, HF fetch
                   and ModelCard all read this ONE table instead of their own
                   drifting copy. Naming rule: `id` is `[a-z0-9]+` (no
                   underscore/hyphen) - llama.cpp's `LLM_ARCH_*` vocabulary
@@ -136,7 +136,7 @@ layer 6 - serving, front ends, SDK, samples
         │   │   └────── backend-vulkan ash + naga (WGSL -> SPIR-V)
         │   └────────── backend-cpu    wgsl-cpu (naga IR -> Cranelift JIT),
         │                              rayon across cores, AVX2 fast paths
-        └────────────── backend-wgpu   wgpu: Vulkan/Metal/DX12/GL/WebGPU [default]
+        └────────────── backend-wgpu   wgpu: Vulkan/Metal/DX12/GL [default]
                             │
    gpu-core       ◄─────────┘  device facade: ONE Gpu/DeviceBuffer/Step API.
                   Picks a backend at runtime (--device / --backend /
@@ -167,7 +167,7 @@ layer 6 - serving, front ends, SDK, samples
                            parameter names and roles only; formats, rules and
                            storage are added here without touching it.
    checkpoint              .safetensors container + manifest/SHA-256 + expert
-                           shards; target-agnostic, no wgpu, no fs on wasm.
+                           shards; no wgpu.
                            `checkpoint::packed` is the quantized-tensor seam:
                            TensorDescriptor/QuantEncoding (what bytes mean),
                            the codec registry (reference tile decode/encode),

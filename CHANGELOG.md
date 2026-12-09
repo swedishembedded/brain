@@ -23,6 +23,10 @@ major version; a new capability bumps the minor version, a fix the patch version
 - CUDA works out of the box with a pip-installed NVRTC: the loader also finds the `nvidia-cuda-nvrtc-cu12` wheel's library in the user and system Python site directories and in a `pip install --target ~/.local/lib/nvrtc` tree, after `--nvrtc`, `CUDA_PATH`, the system loader and brain's data directory, and `--trace-gpu` logs which library it loaded.
 - SDK feature `text-only`: text embedding, retrieval and generation without the Qwen3.5 and Qwen3.5-MoE backends (and their vision stack). `text` is `text-only` plus those two backends, as before; a `text-only` build refuses a Qwen3.5 checkpoint naming `text`.
 
+### Removed
+
+- The browser target: the `brain-web` WebGPU demo of `toypid` (`crates/web`, `make web`, `web/dev`, `web/build`) and every wasm32 build path of the engine crates. Nothing had built it since August and `brain-model` no longer compiled for wasm32; `docs/adr/0002-retire-the-browser-target.md` records the decision and how to restore it. Native builds (Linux, Windows, macOS) and every backend are unchanged.
+
 ### Fixed
 
 - A SAM 2 configuration whose `pos_sine_num_pos_feats` differs from `d_model` (or, for the video path, whose `mem_pos_sine_num_pos_feats` differs from `mem_dim`) is refused with an error naming both fields and values; the video path read the narrower sine encoding as `d_model` channels, past the end of its buffer, and produced run-to-run varying NaN.

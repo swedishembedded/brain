@@ -181,7 +181,7 @@ disclosure bug `api-security.md` exists to catch.
 A caller says `Device::Auto` or `Device::Cuda(0)`
 (`gpu_core::devices::DeviceSpec`, re-exported as `brain::Device` - not
 reinvented) and `DType::Int8` (`model::dispatch::Precision`, re-exported as
-`brain::DType`), never a raw backend handle, a CUDA stream, or a WebGPU
+`brain::DType`), never a raw backend handle, a CUDA stream, or a wgpu
 buffer. `crates/sdk`'s rule for this is explicit in `lib.rs`'s own doc:
 **re-export the type the CLI's own `--device`/`--precision` parse into,
 never invent a parallel one** - two types for the same concept is how a

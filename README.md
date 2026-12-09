@@ -38,7 +38,7 @@ Most AI applications begin with someone else's runtime, hardware assumptions and
 | What you need | What brain provides |
 | --- | --- |
 | **Independence from a framework runtime** | A Rust-native engine with its own WGSL compute kernels, native CUDA fast paths, tensor/model implementations, training code and serving runtime. No Python or PyTorch is required to build or operate the core engine. |
-| **One implementation across different machines** | Runtime-selectable CPU, wgpu, native Vulkan and CUDA backends. Browser WebGPU and selected NPU integrations extend the hardware story without pretending every device executes identically. |
+| **One implementation across different machines** | Runtime-selectable CPU, wgpu, native Vulkan and CUDA backends. Selected NPU integrations extend the hardware story without pretending every device executes identically. |
 | **Training, not just inference** | Training from scratch, full fine-tuning, parameter-efficient adapters, preference and feedback learning, policy-gradient updates, distillation, evaluation and resumable checkpoints, where supported by the architecture. |
 | **Large models under finite budgets** | Quantized execution, GGUF and safetensors workflows, layer-streamed training, memory-aware model placement, KV-cache management and measured model optimization. |
 | **Real application integration** | A unified capability registry, CLI, embeddable Rust SDK, authenticated HTTP APIs, D-Bus and an event-driven stdio interface. |
@@ -141,12 +141,12 @@ For more task-oriented walkthroughs, use the full [quickstart](docs/getting-star
                                      |
                  Portable WGSL kernels + optimized paths
                                      |
-             +-----------+------------+-----------+-----------+
-             |           |            |           |           |
-           CPU JIT      wgpu       Vulkan       CUDA      WebGPU*
+             +-----------+------------+-----------+
+             |           |            |           |
+           CPU JIT      wgpu       Vulkan       CUDA
 
-        * Browser target; selected NPU paths use separate graph/runtime
-          integrations rather than the common eager WGSL backend.
+        Selected NPU paths use separate graph/runtime integrations rather
+        than the common eager WGSL backend.
 ```
 
 The same architecture's declared actions are discoverable with `brain caps <architecture>` and accessible from the command line or supported served interfaces. Model-specific configuration, accepted inputs and action outputs come from a typed capability manifest, rather than separate hand-maintained wrappers.
@@ -158,13 +158,13 @@ The same architecture's declared actions are discoverable with `brain caps <arch
 **Portable baseline, hardware-aware execution.** brain's WGSL kernel catalog is the common mathematical implementation used by four native execution paths:
 
 - **CPU:** WGSL compiled to native code using a Cranelift JIT, with multicore execution.
-- **wgpu:** GPU execution across supported Vulkan, Metal and DirectX drivers, with a WebGPU browser target.
+- **wgpu:** GPU execution across supported Vulkan, Metal and DirectX drivers.
 - **Native Vulkan:** direct Vulkan execution with WGSL translated to SPIR-V.
 - **CUDA:** an NVIDIA driver-based backend that can compile translated WGSL for the target GPU and use native CUDA kernels for supported high-performance operations. Ahead-of-time CUDA kernel packages are also supported.
 
 `brain devices` lists what was found; select hardware with `--device` and how it is driven with `--backend`. Precision and fast-kernel paths are **capability-gated**: the portable numerical baseline remains available when a device lacks a specialized format or instruction. brain also has **separate, model-specific NPU integrations**, including Intel NPU execution via ONNX/OpenVINO and an embedded Rockchip sample; these are not interchangeable fifth/sixth eager backends.
 
-This design matters when moving workloads between a workstation, an accelerator server, a browser and a constrained device: model code does not need a new implementation for every compute backend. Performance still depends on the model, precision, kernels and hardware; portability is not a promise of equal speed.
+This design matters when moving workloads between a workstation, an accelerator server and a constrained device: model code does not need a new implementation for every compute backend. Performance still depends on the model, precision, kernels and hardware; portability is not a promise of equal speed.
 
 [Hardware support](docs/guides/hardware/choosing-hardware.md) · [CUDA](docs/guides/hardware/cuda.md) · [WGSL kernels](docs/reference/kernels/index.md) · [Native CUDA kernels](docs/reference/kernels/cuda.md) · [Rockchip NPU sample](samples/npu/rockchip/README.md)
 
@@ -249,9 +249,9 @@ brain owns **model execution and learning**: architectures, kernels, checkpoint 
 
 brain's source code is licensed under **[Apache License 2.0](LICENSE)**. Documentation and individual assets may carry their own SPDX notices. Downloaded model weights, datasets and third-party assets retain their respective licenses and restrictions; see [third-party model licensing](docs/compliance/third-party-models.md) and [NOTICE](NOTICE.md).
 
-Built in the open by **[Swedish Embedded AB](https://swedishembedded.com/)**. We build AI that runs on hardware that ships: the GPU you already have, a CPU with no GPU at all, an Intel NPU, a board in the field or a browser tab. If your team needs any of this, you can procure our services:
+Built in the open by **[Swedish Embedded AB](https://swedishembedded.com/)**. We build AI that runs on hardware that ships: the GPU you already have, a CPU with no GPU at all, an Intel NPU or a board in the field. If your team needs any of this, you can procure our services:
 
-* **Running models on the hardware you have**: NVIDIA and other GPUs, CPUs, Intel NPUs, embedded Linux boards, the browser.
+* **Running models on the hardware you have**: NVIDIA and other GPUs, CPUs, Intel NPUs, embedded Linux boards.
 * **Making a large model fit**: quantization, weight streaming, splitting a model across GPUs.
 * **Porting a model** from a paper or a PyTorch checkpoint, with its results checked against the original.
 * **Making GPU code fast**, and proving it is still correct afterwards.
