@@ -6,7 +6,8 @@
 // needs expertise in GPU kernel selection for transformer models then you can
 // procure our services by sending an email to info@swedishembedded.com.
 
-//! RMSNorm and LayerNorm on the façade: [`Ops::rmsnorm`], [`Ops::layernorm`] and [`Ops::layernorm_bwd`].
+//! RMSNorm and LayerNorm on the façade: [`Ops::rmsnorm`], [`Ops::layernorm`] and its adjoint ([`Ops::layernorm_bwd`],
+//! or its parts [`Ops::layernorm_stats`] and [`Ops::layernorm_dx`]).
 //!
 //! A model registers [`norm_kernels`] beside the façade's set and calls these instead of numbering `rmsnorm`,
 //! `layernorm` and their coalesced `*_rows` twins in its own pipeline list. The kernel names are resolved once, when
@@ -168,17 +169,31 @@ impl Ops {
         s.push(self.row_norm(kind, x.into(), &[gamma, beta], out.into(), rows));
     }
 
-    /// The adjoint of [`Ops::layernorm`], in four steps: the row statistics (`ln_stats`, into `mean`/`inv`), the gain
-    /// and bias gradients (`layernorm_dgamma`, `layernorm_dbeta`, one thread per channel, accumulated) and the input
-    /// gradient (`layernorm_dx`, assigned). The statistics and `dx` take [`ln_variant`]'s choice of their twins.
+    /// The adjoint of [`Ops::layernorm`], in four steps: [`Ops::layernorm_stats`] (into `mean`/`inv`), the gain and
+    /// bias gradients (`layernorm_dgamma`, `layernorm_dbeta`, one thread per channel, accumulated) and
+    /// [`Ops::layernorm_dx`].
     pub fn layernorm_bwd(&self, s: &mut Vec<Step>, rows: NormRows, g: &LayerNormGrad<'_>) {
         let n = &self.norm;
         let (d, r) = (rows.dim, rows.rows);
-        let (stats, grid) = ln_variant(&self.gpu, required(n.ln_stats, LN_STATS), n.ln_stats_rows, r, d);
-        s.push(self.gpu.dispatch(stats, &[g.x, g.mean, g.inv], &rows.params(), grid));
+        self.layernorm_stats(s, rows, g.x, g.mean, g.inv);
         s.push(self.gpu.step(required(n.layernorm_dgamma, LAYERNORM_DGAMMA), &[g.dy, g.x, g.mean, g.inv, g.dgamma], &[d, r], d));
         s.push(self.gpu.step(required(n.layernorm_dbeta, LAYERNORM_DBETA), &[g.dy, g.dbeta], &[d, r], d));
-        let (dx, grid) = ln_variant(&self.gpu, required(n.layernorm_dx, LAYERNORM_DX), n.layernorm_dx_rows, r, d);
-        s.push(self.gpu.dispatch(dx, &[g.x, g.gamma, g.dy, g.dx], &rows.params(), grid));
+        self.layernorm_dx(s, rows, (g.x, g.gamma), g.dy, g.dx);
+    }
+
+    /// Each row's mean and `1 / sqrt(var + eps)` (`ln_stats`, or its twin by [`ln_variant`]): what a LayerNorm's
+    /// parameter gradients read. For a model that reduces those gradients its own way; [`Ops::layernorm_bwd`] runs it.
+    pub fn layernorm_stats(&self, s: &mut Vec<Step>, rows: NormRows, x: &DeviceBuffer, mean: &DeviceBuffer, inv: &DeviceBuffer) {
+        let n = &self.norm;
+        let (kind, grid) = ln_variant(&self.gpu, required(n.ln_stats, LN_STATS), n.ln_stats_rows, rows.rows, rows.dim);
+        s.push(self.gpu.dispatch(kind, &[x, mean, inv], &rows.params(), grid));
+    }
+
+    /// The input gradient of a LayerNorm (`layernorm_dx`, or its twin by [`ln_variant`]), assigned to `dx`; the row
+    /// statistics are recomputed from `x`.
+    pub fn layernorm_dx(&self, s: &mut Vec<Step>, rows: NormRows, (x, gamma): (&DeviceBuffer, &DeviceBuffer), dy: &DeviceBuffer, dx: &DeviceBuffer) {
+        let n = &self.norm;
+        let (kind, grid) = ln_variant(&self.gpu, required(n.layernorm_dx, LAYERNORM_DX), n.layernorm_dx_rows, rows.rows, rows.dim);
+        s.push(self.gpu.dispatch(kind, &[x, gamma, dy, dx], &rows.params(), grid));
     }
 }
