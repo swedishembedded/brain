@@ -93,7 +93,7 @@ layer 6 - serving, front ends, SDK, samples
     study-timeline, sample-text-chat-full-finetune, sample-text-embed, sample-text-embed-train,
     sample-text-encoder-finetune, sample-text-knowledge-edit, sample-text-retrieve, sample-text-
     retrieve-json, sample-text-spectral-lm, sample-tts-clone, sample-vision-fishtank, sample-
-    vision-perception, server, serving, trainjob, web
+    vision-perception, server, serving, trainjob
 ```
 <!-- crate-layers:end -->
 
@@ -342,7 +342,6 @@ layer 6 - serving, front ends, SDK, samples
                   to `brain-<short>` (commented in root Cargo.toml and in
                   the crate's own Cargo.toml).
    cli            the `brain` binary - aggregates everything
-   web            wasm32+WebGPU toypid demo; compiles to nothing off wasm32
    vulkan         optional coopmat matmul (`vulkan-coopmat`); NOT a default
                   member, so the default build stays pure-wgpu
 ```
@@ -468,8 +467,6 @@ rather than keeping its own).
 - **Default build is pure wgpu.** `crates/vulkan` is excluded from
   `default-members`; build it with `cargo build -p brain-vulkan` or enable the
   cli `vulkan-coopmat` feature.
-- **The web surface is additive.** `brain-web` is the only wasm/WebGPU crate and
-  is empty off `wasm32`; the native `brain` binary never depends on it.
 - **Backprop is gated by `gradcheck`** (finite differences), not by a Python
   oracle - brain is self-contained and pure-Rust.
 - Short lib names (`gpu_core`, `kernels`, `toymoe`, `toypid`, …) on `brain-*` packages.
@@ -487,12 +484,10 @@ make test                   # full suite, on the CPU (make test/vulkan, test/cud
 make test/gradcheck              # finite-difference backprop gate
 make test/parity                 # cross-backend parity gate: CPU == Vulkan == NPU
 make generate/kernels/registry          # after adding/removing a crates/kernels/wgsl/*.wgsl
-make web/dev                # wasm32 + WebGPU demo (crates/web)
 ```
 
-The two non-default targets are built explicitly:
+The non-default target is built explicitly:
 
 ```bash
 cargo build -p brain-vulkan # optional coopmat path
-cargo build -p brain-web --target wasm32-unknown-unknown --features webgpu
 ```

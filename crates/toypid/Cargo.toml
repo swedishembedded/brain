@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "PID event/effect control Transformer (LayerNorm, learned positions, biased linears) + plant/oracle data. Drives the WebGPU demo."
+description = "PID event/effect control Transformer (LayerNorm, learned positions, biased linears) + plant/oracle data."
 
 [lib]
 name = "toypid"

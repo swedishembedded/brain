@@ -194,7 +194,6 @@ default-members = [
     "crates/shutdown",
     "crates/apiserve",
     "crates/braintop",
-    "crates/web",
 ]
 
 [workspace.package]

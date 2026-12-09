@@ -6,7 +6,6 @@
 # Pure Rust + WGSL training/eval engine. These targets generate datasets, train
 # the GPT baseline, evaluate it (perplexity + task exact-match), run the
 # gradient-check correctness gate, and drive the federated-MoE artifact pipeline.
-# The browser/WebGPU demo lives in crates/web (delegated below).
 #
 # Quick start (`make help` prints every target as a tree):
 #   make build/release
@@ -1508,19 +1507,6 @@ federated/demo: build/release
 	$(BRAIN) federated merge $(OUT)/shards --out $(OUT)/moe-reassembled.safetensors
 	@echo "federated round-trip complete: $(OUT)/moe-reassembled.safetensors"
 
-# ---- web (delegate to the web crate's Makefile) ---------------------------
-## web - lists the WebGPU browser demo targets (crates/web); does nothing
-web:
-	$(LIST_CHILDREN)
-
-## web/dev - build the wasm and start the WebGPU browser demo dev server (crates/web)
-web/dev:
-	$(MAKE) -C crates/web web/dev
-
-## web/build - production build of the WebGPU browser demo (crates/web)
-web/build:
-	$(MAKE) -C crates/web web/build
-
 # ---------------------------------------------------------------------------
 ##@ Benchmarks and performance
 ## `bench` asks whether an architecture LEARNS a task; `perf` asks how much
@@ -2378,7 +2364,7 @@ release/major: _release/preflight
 _release/finalize:
 	cargo update --workspace
 	sed -i 's/^## \[Unreleased\]$$/## [Unreleased]\n\n## [$(BRAIN_VERSION)] - '"$$(date -u +%F)"'/' CHANGELOG.md
-	git commit -m "chore: release v$(BRAIN_VERSION)" -- .bumpversion.cfg Cargo.toml Cargo.lock Makefile crates/web/app/package.json CHANGELOG.md
+	git commit -m "chore: release v$(BRAIN_VERSION)" -- .bumpversion.cfg Cargo.toml Cargo.lock Makefile CHANGELOG.md
 	git tag -a "v$(BRAIN_VERSION)" -m "Release v$(BRAIN_VERSION)"
 
 # Slice the tag's own CHANGELOG section, no running header: this is the GitHub
@@ -2454,7 +2440,7 @@ help:
         qwen qwen/finetune depth depth/demo depth/smoke depth/camera depth/train \
         tts tts/data \
         flux2 flux2/generate flux2/edit wan wan/t2v forecast forecast/compare forecast/serve \
-        wm wm/play wm/fixtures federated federated/demo web web/dev web/build \
+        wm wm/play wm/fixtures federated federated/demo \
         bench bench/run $(BENCH_RUN_TARGETS) bench/scaling bench/distributed bench/eval bench/scale bench/advise \
         bench/compare bench/char \
         perf perf/scenario $(PERF_SCENARIO_TARGETS) perf/compare perf/smoke \

@@ -78,7 +78,6 @@ crates/toypid/src/train.rs	2	class T: one whole tensor as fp32 on the host, then
 crates/toyseq2seq/src/model.rs	2	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/wan/src/block.rs	2	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/wan/src/pipeline.rs	2	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
-crates/web/src/web.rs	2	class T: one whole tensor as fp32 on the host, then Weight::upload or a device copy (knowledge 337)
 crates/worldmirror2/src/import.rs	1	offline importer: one whole tensor per call into a writer sink (knowledge 337 class T); the bounded form is the packed reader
 crates/yolov8/src/import.rs	1	offline importer: one whole tensor per call into a writer sink (knowledge 337 class T); the bounded form is the packed reader
 crates/model/src/ops/upload_source.rs	2	fallback of upload_from_source for a source with no packed view (a plain f32 map, a computed or wrapped source): one tensor at a time, delete as sources gain packed views

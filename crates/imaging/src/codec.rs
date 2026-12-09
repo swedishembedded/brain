@@ -16,10 +16,7 @@
 //!
 //! Intended end state, for the migrator: once `crates/events` can be edited, the
 //! `ppm` module moves *into* this file and `events` re-exports it from here,
-//! flipping this dependency edge. Do that with `imaging`'s `image` dependency
-//! behind a default feature that `events` turns off — otherwise the wasm build
-//! (`crates/web` -> `events`) grows a JPEG decoder it cannot use. That is the
-//! deliberate decision the survey's §6.1 asks for; it is not automatic.
+//! flipping this dependency edge.
 //!
 //! ## PNG / JPEG
 //!

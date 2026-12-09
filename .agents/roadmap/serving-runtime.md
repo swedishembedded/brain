@@ -33,8 +33,7 @@ chains) adopts and counts in one call (`adopt_into`, `stats`), as
 `SnapshotPrefixCache` does on lookup, so no engine keeps counters beside it.
 Every host greedy pick above `data` is `model::hostmath::argmax_row` (first
 maximum, NaN least likely); `data::sample` keeps the same rule below `model`,
-and `crates/web` (wasm, no `brain-model`) and the samples (SDK facade only)
-keep their own.
+and the samples (SDK facade only) keep their own.
 
 ## Needs a GPU run or hardware
 

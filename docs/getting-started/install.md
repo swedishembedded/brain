@@ -24,8 +24,6 @@ A few things are optional, needed only for specific paths:
 
 - **A GPU with a Vulkan/Metal/DX12 driver** — for the GPU backend. Not
   required: brain also runs entirely on CPU (see [Hardware](../guides/hardware/choosing-hardware.md)).
-- **Node.js 18+ and a WebGPU-capable browser** (Chrome/Edge 113+) — only for
-  the in-browser WebGPU demo (`make web/dev`).
 - **ffmpeg** - only to read an input video in a codec other than AV1 (an
   H.264 phone clip, say) from the command line; brain hands such a file to the
   `ffmpeg` CLI when it is on `PATH`. A clip a client sends to `brain serve` is
