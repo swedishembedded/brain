@@ -131,20 +131,41 @@ pub struct InFlightJob {
     pub since_ms: u64,
 }
 
-/// A job the dispatcher has handed to a lane and is tracking as running. Retained
-/// until the lane's `Done` for its group arrives. Mirrors the fields
-/// [`InFlightJob`] needs so the pending `Pending` can be dropped into the lane.
+/// A job the dispatcher has handed to a lane, as its group keeps it until the
+/// lane's `Done`: the fields [`InFlightJob`] needs, so the `Pending` itself can
+/// go to the lane.
 struct RunningJob {
     id: u64,
     model: String,
     action: String,
-    key: InstanceKey,
     enqueued: Instant,
-    /// True from the moment this group is claimed until its [`Msg::Built`]
-    /// arrives (deferred activate/promote still in progress on the lane) -
-    /// see [`InFlightJob::phase`].
-    building: bool,
 }
+
+impl RunningJob {
+    fn of(p: &Pending) -> RunningJob {
+        RunningJob { id: p.id, model: p.model.clone(), action: p.action.clone(), enqueued: p.enqueued }
+    }
+}
+
+/// A group a lane runs, from its claim in `assign` to its lane's `Done`: the
+/// dispatcher's one record of it, by instance key, so a group's end is one
+/// removal.
+struct RunningGroup {
+    /// The devices it occupies.
+    devices: Vec<Device>,
+    /// From the claim until the lane's [`Msg::Built`]: its instance is still
+    /// being built or promoted (see [`InFlightJob::phase`]).
+    building: bool,
+    /// A workload's group: its devices are held from serving unless lent ([`Stats::serving_held`]).
+    workload: bool,
+    /// Where it takes late jobs of its instance, when its model declared a batch limit.
+    late: Option<LateJoins>,
+    /// The jobs it runs: those it was claimed with and the late ones it took.
+    jobs: Vec<RunningJob>,
+}
+
+/// The running groups, by instance key.
+type Groups = HashMap<InstanceKey, RunningGroup>;
 
 /// Live scheduler counters - proof that batching and eviction happen, and the
 /// numbers to profile with. Cumulative unless noted.
@@ -369,13 +390,10 @@ impl Inbox {
     }
 }
 
-/// The dispatcher's record of a running group that still accepts late jobs.
-struct OpenGroup {
+/// How a running group takes late jobs: those of `action` for its instance, through `inbox`.
+struct LateJoins {
     action: String,
     inbox: Arc<Inbox>,
-    /// The devices the group occupies: it takes no late job while one of them
-    /// is held for a workload ([`crate::contract::Contract::late_joins`]).
-    devices: Vec<Device>,
 }
 
 /// Cheap-to-clone submission handle (many front-ends can submit concurrently).
@@ -965,23 +983,16 @@ struct Dispatcher {
     /// Workloads asking for their lent devices back, granted once nothing runs on them; until then nothing new
     /// starts there and running serving groups there take no late jobs.
     reclaims: Vec<Reclaim>,
-    /// The devices of each running workload group: held from serving unless lent ([`Stats::serving_held`]).
-    workload_devices: HashMap<InstanceKey, Vec<Device>>,
     /// The dispatcher's own inbox, for the threads that drop abandoned instances.
     done: Sender<Msg>,
     stats: Arc<Mutex<Stats>>,
     /// Device health, when the executor runs supervised.
     health: Option<Arc<Health<Device>>>,
     queue: Vec<Pending>,
-    /// Instances a lane is running a group of.
-    running: HashSet<InstanceKey>,
+    /// The groups a lane is running, by instance key.
+    groups: Groups,
     /// Devices a lane is occupied on (a group or a probe).
     busy: HashSet<Device>,
-    /// Jobs handed to a lane and running now - tracked here (not in `queue`) so the
-    /// in-flight query can report them, keyed by the group's instance key.
-    running_jobs: Vec<RunningJob>,
-    /// Running groups that still take late jobs of their instance, by key.
-    open_groups: HashMap<InstanceKey, OpenGroup>,
     /// What was routed to each replica of the models that run several: the dispatcher's record of their prefix caches.
     replica_routes: ReplicaRoutes,
     /// Devices held for workloads that have waited their guaranteed time ([`crate::contract`]).
@@ -1006,15 +1017,12 @@ impl Dispatcher {
             workload_lanes: lanes.workloads,
             lent: HashSet::new(),
             reclaims: Vec::new(),
-            workload_devices: HashMap::new(),
             done,
             stats,
             health,
             queue: Vec::new(),
-            running: HashSet::new(),
+            groups: HashMap::new(),
             busy: HashSet::new(),
-            running_jobs: Vec::new(),
-            open_groups: HashMap::new(),
             replica_routes: ReplicaRoutes::default(),
             holds: Holds::default(),
             next_id: 0,
@@ -1027,7 +1035,7 @@ impl Dispatcher {
     /// waited its guaranteed time (releasing the hold of any that left).
     fn enforce_contract(&mut self, now: Instant) {
         let contract = self.policy.admission;
-        let Dispatcher { queue, mgr, stats, running_jobs, open_groups, holds, health, .. } = self;
+        let Dispatcher { queue, mgr, stats, groups, holds, health, .. } = self;
         // A job that waited for memory its card holds now says so: the deadline is when it gave up, the shortage is why.
         let refusal = |p: &Pending, holds: &Holds| match contract.decide(&p.waiting(), now, holds) {
             Decision::Refuse(why) => {
@@ -1051,14 +1059,15 @@ impl Dispatcher {
         // so it is answered at its deadline like one in the queue. It was
         // counted admitted when it moved in, so it leaves that count again.
         let mut from_inboxes = 0u64;
-        for group in open_groups.values() {
-            let mut st = group.inbox.lock();
+        for RunningGroup { late, jobs, .. } in groups.values_mut() {
+            let Some(late) = late else { continue };
+            let mut st = late.inbox.lock();
             let mut j = 0;
             while j < st.jobs.len() {
                 match refusal(&st.jobs[j], holds) {
                     Some(why) => {
                         let p = st.jobs.remove(j);
-                        running_jobs.retain(|r| r.id != p.id);
+                        jobs.retain(|r| r.id != p.id);
                         from_inboxes += 1;
                         expired.push((p, why));
                     }
@@ -1091,8 +1100,8 @@ impl Dispatcher {
     /// queue deadline, or the moment a workload is owed its slot.
     fn next_wake(&self, now: Instant) -> Option<Instant> {
         let mut waiting: Vec<Waiting> = self.queue.iter().map(Pending::waiting).collect();
-        for group in self.open_groups.values() {
-            waiting.extend(group.inbox.lock().jobs.iter().map(Pending::waiting));
+        for late in self.groups.values().filter_map(|g| g.late.as_ref()) {
+            waiting.extend(late.inbox.lock().jobs.iter().map(Pending::waiting));
         }
         self.policy.admission.next_change(&waiting, now)
     }
@@ -1193,7 +1202,7 @@ fn dispatch_loop(rx: Receiver<Msg>, mut d: Dispatcher, capacity: Option<Capacity
             eprintln!("[residency] dispatcher: panic granting a lent device back: {} -- continuing", panic_message(p.as_ref()));
         }
         let reclaiming = d.reclaiming();
-        refill_open_groups(&mut d.queue, &d.open_groups, &d.running, &mut d.running_jobs, &d.stats, &d.policy.admission, &d.holds, &reclaiming);
+        refill_open_groups(&mut d.queue, &mut d.groups, &d.stats, &d.policy.admission, &d.holds, &reclaiming);
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.assign())) {
             eprintln!("[residency] dispatcher: panic during assign: {} -- continuing", panic_message(p.as_ref()));
         }
@@ -1203,11 +1212,11 @@ fn dispatch_loop(rx: Receiver<Msg>, mut d: Dispatcher, capacity: Option<Capacity
         if let Some(health) = &d.health {
             start_probes(health, &d.lanes, &mut d.busy);
         }
-        // After `assign`, so a job it just claimed is in `running_jobs` and a
+        // After `assign`, so a job it just claimed is in its group and a
         // retired model it names is kept until that job's group is done.
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let Dispatcher { mgr, queue, running_jobs, .. } = &mut d;
-            mgr.sweep_retired(|model| queue.iter().any(|j| j.model == model) || running_jobs.iter().any(|j| j.model == model));
+            let Dispatcher { mgr, queue, groups, .. } = &mut d;
+            mgr.sweep_retired(|model| queue.iter().any(|j| j.model == model) || groups.values().flat_map(|g| &g.jobs).any(|j| j.model == model));
         })) {
             eprintln!("[residency] dispatcher: panic retiring a model: {} -- continuing", panic_message(p.as_ref()));
         }
@@ -1227,13 +1236,13 @@ fn dispatch_loop(rx: Receiver<Msg>, mut d: Dispatcher, capacity: Option<Capacity
         }
         if last_metrics.is_none_or(|t| t.elapsed() >= METRICS_REFRESH) {
             // A running group holds its instance: what it last published stands for it.
-            let published: HashMap<InstanceKey, Vec<(String, serde_json::Value)>> = d.open_groups.iter().filter_map(|(k, g)| g.inbox.lock().published.clone().map(|m| (k.clone(), m))).collect();
+            let published: HashMap<InstanceKey, Vec<(String, serde_json::Value)>> = d.groups.iter().filter_map(|(k, g)| g.late.as_ref()?.inbox.lock().published.clone().map(|m| (k.clone(), m))).collect();
             let metrics = d.mgr.all_metrics(&published);
             let serving_held = d.serving_held();
             if let Ok(mut s) = d.stats.lock() {
                 s.metrics = metrics;
                 s.serving_held = serving_held;
-                s.load = instance_loads(&d.queue, &d.running_jobs);
+                s.load = instance_loads(&d.queue, &d.groups);
             }
             last_metrics = Some(Instant::now());
         }
@@ -1246,13 +1255,13 @@ impl Dispatcher {
     fn serving_held(&self) -> bool {
         let budgets = self.mgr.budgets();
         let mut computing = budgets.devices().filter(|&d| d != Device::Cpu || budgets.cpu_computes()).peekable();
-        let held: HashSet<Device> = self.workload_devices.values().flatten().filter(|d| !self.lent.contains(d)).copied().collect();
+        let held = held_for_workloads(&self.groups, &self.lent);
         computing.peek().is_some() && computing.all(|d| held.contains(&d))
     }
 
     /// Apply one message to the dispatcher's state.
     fn on_msg(&mut self, msg: Msg) {
-        let Dispatcher { queue, mgr, policy, running, busy, stats, running_jobs, open_groups, replica_routes, next_id, done, lent, reclaims, workload_devices, observers, .. } = self;
+        let Dispatcher { queue, mgr, policy, groups, busy, stats, replica_routes, next_id, done, lent, reclaims, observers, .. } = self;
         match msg {
             Msg::Submit(mut job) => match mgr.instance_key_for(&job.model, &job.action, &job.inv) {
                 Some(key) => {
@@ -1268,7 +1277,7 @@ impl Dispatcher {
                         return;
                     }
                     mgr.stamp(&job.model, &mut job.inv);
-                    let key = replica_routes.route(mgr, &job.model, &job.inv, key, queue, running_jobs);
+                    let key = replica_routes.route(mgr, &job.model, &job.inv, key, queue, groups);
                     let id = *next_id;
                     *next_id += 1;
                     if mgr.is_transient(&job.model) {
@@ -1316,20 +1325,16 @@ impl Dispatcher {
                 // Deferred activate()/promote() finished -- this group is no longer
                 // "building" (see InFlightJob::phase's doc), even though it may keep
                 // running for a while yet.
-                for r in running_jobs.iter_mut() {
-                    if r.key == key {
-                        r.building = false;
-                    }
+                if let Some(group) = groups.get_mut(&key) {
+                    group.building = false;
                 }
             }
             Msg::BuiltMulti { key, handle } => {
                 // `mgr.adopt_multi` itself logs "built {key} (multi-device)".
                 mgr.adopt_multi(&key, handle);
                 // See Msg::Built's identical building-flip, above.
-                for r in running_jobs.iter_mut() {
-                    if r.key == key {
-                        r.building = false;
-                    }
+                if let Some(group) = groups.get_mut(&key) {
+                    group.building = false;
                 }
             }
             Msg::Plan { model, action, inv, reply } => {
@@ -1339,12 +1344,12 @@ impl Dispatcher {
                 let _ = tx.send(mgr.report());
             }
             Msg::Observe(tx) => {
-                let held: HashSet<Device> = workload_devices.values().flatten().filter(|d| !lent.contains(d)).copied().collect();
+                let held = held_for_workloads(groups, lent);
                 let _ = tx.send(crate::observe::Observation { cards: mgr.cards(&held), lives: mgr.lives() });
             }
             Msg::InFlight(tx) => {
                 let now = Instant::now();
-                let mut jobs: Vec<InFlightJob> = Vec::with_capacity(queue.len() + running_jobs.len());
+                let mut jobs: Vec<InFlightJob> = Vec::with_capacity(queue.len() + groups.values().map(|g| g.jobs.len()).sum::<usize>());
                 for p in queue.iter() {
                     jobs.push(InFlightJob {
                         id: p.id,
@@ -1354,14 +1359,16 @@ impl Dispatcher {
                         since_ms: now.saturating_duration_since(p.enqueued).as_millis() as u64,
                     });
                 }
-                for r in running_jobs.iter() {
-                    jobs.push(InFlightJob {
-                        id: r.id,
-                        model: r.model.clone(),
-                        action: r.action.clone(),
-                        phase: if r.building { "building" } else { "running" }.to_string(),
-                        since_ms: now.saturating_duration_since(r.enqueued).as_millis() as u64,
-                    });
+                for group in groups.values() {
+                    for r in &group.jobs {
+                        jobs.push(InFlightJob {
+                            id: r.id,
+                            model: r.model.clone(),
+                            action: r.action.clone(),
+                            phase: if group.building { "building" } else { "running" }.to_string(),
+                            since_ms: now.saturating_duration_since(r.enqueued).as_millis() as u64,
+                        });
+                    }
                 }
                 jobs.sort_by_key(|j| j.id); // stable, submit-order
                 let _ = tx.send(jobs);
@@ -1378,10 +1385,7 @@ impl Dispatcher {
                 // one model, a dead device. A failed group's instance, the one
                 // most likely to panic or block in its teardown, is never
                 // dropped on this thread (`drop_elsewhere`).
-                running.remove(&key);
-                open_groups.remove(&key);
-                workload_devices.remove(&key);
-                running_jobs.retain(|r| r.key != key); // group finished - drop its jobs
+                groups.remove(&key);
                 busy.remove(&device);
                 if failed {
                     crate::log::warn(&format!("model activation/run failed: {key} on {device:?}"));
@@ -1404,10 +1408,7 @@ impl Dispatcher {
             }
             Msg::DoneMulti { key, devices, batch, failed } => {
                 // See `Msg::Done`'s identical reordering + doc, above.
-                running.remove(&key);
-                open_groups.remove(&key);
-                workload_devices.remove(&key);
-                running_jobs.retain(|r| r.key != key);
+                groups.remove(&key);
                 for &d in &devices {
                     busy.remove(&d);
                 }
@@ -1470,15 +1471,20 @@ impl Dispatcher {
 }
 
 /// Jobs queued and running per instance key.
-fn instance_loads(queue: &[Pending], running_jobs: &[RunningJob]) -> HashMap<InstanceKey, InstanceLoad> {
+fn instance_loads(queue: &[Pending], groups: &Groups) -> HashMap<InstanceKey, InstanceLoad> {
     let mut loads: HashMap<InstanceKey, InstanceLoad> = HashMap::new();
     for p in queue {
         loads.entry(p.key.clone()).or_default().queued += 1;
     }
-    for r in running_jobs {
-        loads.entry(r.key.clone()).or_default().running += 1;
+    for (key, group) in groups.iter().filter(|(_, g)| !g.jobs.is_empty()) {
+        loads.entry(key.clone()).or_default().running += group.jobs.len();
     }
     loads
+}
+
+/// The devices running workload groups hold from serving: all of theirs not lent ([`Stats::serving_held`]).
+fn held_for_workloads(groups: &Groups, lent: &HashSet<Device>) -> HashSet<Device> {
+    groups.values().filter(|g| g.workload).flat_map(|g| &g.devices).filter(|d| !lent.contains(d)).copied().collect()
 }
 
 /// The record the dispatcher keeps to route a job to one replica of a model that runs several: what it routed to each, by
@@ -1492,13 +1498,13 @@ impl ReplicaRoutes {
     /// The instance key `key`'s job runs on. A model with one replica keeps `key`. A model that declares no routing
     /// ([`ResidentModel::replica_routing`]) gets its jobs spread by load ([`least_loaded_replica`]); one that does fills
     /// its replicas in turn and follows its prefix caches ([`choose_replica`]).
-    fn route(&mut self, mgr: &ResidencyManager, model: &str, inv: &Invocation, key: InstanceKey, queue: &[Pending], running_jobs: &[RunningJob]) -> InstanceKey {
+    fn route(&mut self, mgr: &ResidencyManager, model: &str, inv: &Invocation, key: InstanceKey, queue: &[Pending], groups: &Groups) -> InstanceKey {
         let replicas = mgr.replicas(model);
         if replicas <= 1 {
             return key;
         }
         let base = key.base();
-        let loads = instance_loads(queue, running_jobs);
+        let loads = instance_loads(queue, groups);
         let load_of = |k: &InstanceKey| loads.get(k).map_or(0, |l| l.queued + l.running);
         let Some(routing) = mgr.replica_routing(model) else {
             return least_loaded_replica(replicas, key, &load_of, &|k| mgr.replica_can_run(k, model));
@@ -1603,7 +1609,7 @@ impl Dispatcher {
     /// Assign as many runnable groups as there are free device lanes.
     fn assign(&mut self) {
         let reclaiming = self.reclaiming();
-        let Dispatcher { queue, mgr, policy, lanes, workload_lanes, lent, done, running, busy, stats, running_jobs, open_groups, health: supervised, holds, manifests, workload_devices, .. } = self;
+        let Dispatcher { queue, mgr, policy, lanes, workload_lanes, lent, done, groups, busy, stats, health: supervised, holds, manifests, .. } = self;
         let health = supervised.as_deref();
         let contract = policy.admission;
         // Quarantined devices are excluded exactly like busy ones, so a group is
@@ -1611,8 +1617,8 @@ impl Dispatcher {
         // could ever take is refused once the quarantine is a long one.
         let quarantined: HashSet<Device> = health.map(|h| h.quarantined().into_iter().collect()).unwrap_or_default();
         if let Some(h) = health.filter(|_| !quarantined.is_empty()) {
-            move_off_quarantined(queue, mgr, running, &quarantined, h, done);
-            refuse_quarantined(queue, mgr, running, &quarantined, h);
+            move_off_quarantined(queue, mgr, groups, &quarantined, h, done);
+            refuse_quarantined(queue, mgr, groups, &quarantined, h);
         }
         // Groups whose claim came back `NoCapacity` THIS round. They are skipped
         // for the rest of it, and reconsidered on the next one (a lane finishing,
@@ -1632,7 +1638,7 @@ impl Dispatcher {
             let now = Instant::now();
             // A device a workload asks back takes nothing new.
             let exclude: HashSet<Device> = busy.iter().chain(&quarantined).chain(&reclaiming).copied().collect();
-            let rows = group_rows(queue, now, running);
+            let rows = group_rows(queue, now, groups);
             // The contract's word on each group: where it may be claimed (a
             // serving group avoids the devices held for a workload), or not at
             // all this round (a deadline that passed since the round began is
@@ -1805,14 +1811,10 @@ impl Dispatcher {
                 continue;
             }
 
-            running.insert(ckey.clone());
             let group_devices: Vec<Device> = match &outcome {
                 ClaimOutcome::Single(_, device) => vec![*device],
                 ClaimOutcome::Multi(_, devices) => devices.clone(),
             };
-            if workload {
-                workload_devices.insert(ckey.clone(), group_devices.clone());
-            }
             let target = match outcome {
                 ClaimOutcome::Single(work, device) => {
                     busy.insert(device);
@@ -1851,9 +1853,9 @@ impl Dispatcher {
                 }
             }
 
-            // Track these jobs as running so the in-flight query keeps reporting them
-            // (they've left `queue`); cleared on this group's `Done`. `building` starts
-            // true for anything but an already-hot handle -- a deferred Build/Promote
+            // The group keeps these jobs so the in-flight query keeps reporting them
+            // (they've left `queue`) until its `Done`. `building` starts true for
+            // anything but an already-hot handle -- a deferred Build/Promote
             // (single-device) or Build (multi-device) still has to run
             // activate()/promote()/activate_multi() on the lane before Msg::Built/
             // BuiltMulti flips it to false (see on_msg's Msg::Built/BuiltMulti arms).
@@ -1865,9 +1867,7 @@ impl Dispatcher {
                 };
                 crate::log::info(&format!("model activating: {ckey} on {cards}"));
             }
-            for j in jobs.iter() {
-                running_jobs.push(RunningJob { id: j.id, model: j.model.clone(), action: j.action.clone(), key: ckey.clone(), enqueued: j.enqueued, building });
-            }
+            let running_jobs: Vec<RunningJob> = jobs.iter().map(RunningJob::of).collect();
 
             // Sync residency counters immediately - a claim may have built/evicted, and
             // that must be visible before the lane's Done (which lags the actual run).
@@ -1885,9 +1885,8 @@ impl Dispatcher {
             // the inbox at once and the lane runs whatever slipped in).
             let limit = mgr.batch_limit(&model);
             let inbox = Inbox::new(limit.is_some(), limit.map_or(0, |l| l.saturating_sub(jobs.len())), supervised.as_ref(), &group_devices);
-            if limit.is_some() {
-                open_groups.insert(ckey.clone(), OpenGroup { action: action.clone(), inbox: inbox.clone(), devices: group_devices });
-            }
+            let late = limit.is_some().then(|| LateJoins { action: action.clone(), inbox: inbox.clone() });
+            groups.insert(ckey.clone(), RunningGroup { devices: group_devices, building, workload, late, jobs: running_jobs });
             // Hand to the home lane (which builds the instance first when cold).
             let _ = lane[&home].send(LaneMsg::Run(RunReq { target, action, jobs, key: ckey, inbox }));
         }
@@ -1900,10 +1899,10 @@ impl Dispatcher {
 /// once, so such jobs wait the moment it takes instead of paying a rebuild.
 /// The old instance is dropped off this thread ([`drop_elsewhere`]): its
 /// teardown goes through the driver that stopped answering.
-fn move_off_quarantined(queue: &[Pending], mgr: &mut ResidencyManager, running: &HashSet<InstanceKey>, quarantined: &HashSet<Device>, health: &Health<Device>, done: &Sender<Msg>) {
+fn move_off_quarantined(queue: &[Pending], mgr: &mut ResidencyManager, running: &Groups, quarantined: &HashSet<Device>, health: &Health<Device>, done: &Sender<Msg>) {
     let mut seen: HashSet<&InstanceKey> = HashSet::new();
     for p in queue {
-        if running.contains(&p.key) || !seen.insert(&p.key) {
+        if running.contains_key(&p.key) || !seen.insert(&p.key) {
             continue;
         }
         let Some(device) = mgr.resident_device(&p.key) else { continue };
@@ -1947,11 +1946,11 @@ fn drop_elsewhere(abandoned: Abandoned, done: &Sender<Msg>) {
 /// could hold it, so [`move_off_quarantined`] kept it) needs that device. A multi-device
 /// model has one placement (the devices it is built across), so its jobs are
 /// refused once any device of it is quarantined with a tripped breaker.
-fn refuse_quarantined(queue: &mut Vec<Pending>, mgr: &ResidencyManager, running: &HashSet<InstanceKey>, quarantined: &HashSet<Device>, health: &Health<Device>) {
+fn refuse_quarantined(queue: &mut Vec<Pending>, mgr: &ResidencyManager, running: &Groups, quarantined: &HashSet<Device>, health: &Health<Device>) {
     let tripped = |d: &Device| health.status(d).tripped;
     let mut refused: HashSet<InstanceKey> = HashSet::new();
     for p in queue.iter() {
-        if running.contains(&p.key) || refused.contains(&p.key) {
+        if running.contains_key(&p.key) || refused.contains(&p.key) {
             continue;
         }
         let refuse = if mgr.is_multi(&p.model) {
@@ -1998,15 +1997,6 @@ fn start_probes(health: &Health<Device>, lanes: &HashMap<Device, Sender<LaneMsg>
     }
 }
 
-/// Move queued jobs into the running groups that accept them: for every open
-/// group, the oldest queued jobs of its instance and action, up to its room.
-///
-/// A group stops taking late jobs the moment a job of ANOTHER instance that is not running is
-/// waiting (one that is running, such as a sibling replica on its own card, needs no device this group holds, and is
-/// fed by its own group; blocking on it would starve both groups for as long as each had jobs queued): the device would otherwise be held by a busy model for as long as
-/// its own traffic keeps coming, and the scheduler's age and fairness policy
-/// would never get to pick the waiting model. The group then drains and the
-/// policy chooses the next one.
 /// How many jobs beyond its free slots a running group may hold in its inbox, waiting.
 const INBOX_LOOKAHEAD: usize = 32;
 
@@ -2027,25 +2017,43 @@ fn shed_cancelled(queue: &mut Vec<Pending>, stats: &Arc<Mutex<Stats>>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn refill_open_groups(queue: &mut Vec<Pending>, open_groups: &HashMap<InstanceKey, OpenGroup>, running: &HashSet<InstanceKey>, running_jobs: &mut Vec<RunningJob>, stats: &Arc<Mutex<Stats>>, contract: &crate::contract::Contract, holds: &Holds, reclaiming: &HashSet<Device>) {
-    for (key, group) in open_groups {
-        if !queue.iter().any(|p| &p.key == key && p.action == group.action) {
-            continue;
-        }
-        if contract.late_joins(&group.devices, holds) == Decision::Shrink {
-            crate::log::debug(&format!("group {key} takes no late job: its device is held for a workload"));
-            continue;
-        }
-        if group.devices.iter().any(|d| reclaiming.contains(d)) {
-            crate::log::debug(&format!("group {key} takes no late job: the workload that lent its device wants it back"));
-            continue;
-        }
-        if let Some(other) = queue.iter().find(|p| &p.key != key && !running.contains(&p.key)) {
-            crate::log::debug(&format!("group {key} takes no late job: {} ({}) of instance {} is waiting", other.model, other.action, other.key));
-            continue;
-        }
-        let mut state = group.inbox.lock();
+/// Move queued jobs into the running groups that accept them: for every open
+/// group, the oldest queued jobs of its instance and action, up to its room.
+///
+/// A group stops taking late jobs the moment a job of ANOTHER instance that is not running is
+/// waiting (one that is running, such as a sibling replica on its own card, needs no device this group holds, and is
+/// fed by its own group; blocking on it would starve both groups for as long as each had jobs queued): the device would otherwise be held by a busy model for as long as
+/// its own traffic keeps coming, and the scheduler's age and fairness policy
+/// would never get to pick the waiting model. The group then drains and the
+/// policy chooses the next one.
+fn refill_open_groups(queue: &mut Vec<Pending>, groups: &mut Groups, stats: &Arc<Mutex<Stats>>, contract: &crate::contract::Contract, holds: &Holds, reclaiming: &HashSet<Device>) {
+    // A job of an instance no group runs, waiting: it needs a device some group holds.
+    let other_waiting = |key: &InstanceKey| queue.iter().find(|p| &p.key != key && !groups.contains_key(&p.key)).map(|p| format!("{} ({}) of instance {}", p.model, p.action, p.key));
+    let taking: Vec<InstanceKey> = groups
+        .iter()
+        .filter_map(|(key, group)| {
+            let late = group.late.as_ref()?;
+            if !queue.iter().any(|p| &p.key == key && p.action == late.action) {
+                return None;
+            }
+            if contract.late_joins(&group.devices, holds) == Decision::Shrink {
+                crate::log::debug(&format!("group {key} takes no late job: its device is held for a workload"));
+                return None;
+            }
+            if group.devices.iter().any(|d| reclaiming.contains(d)) {
+                crate::log::debug(&format!("group {key} takes no late job: the workload that lent its device wants it back"));
+                return None;
+            }
+            if let Some(other) = other_waiting(key) {
+                crate::log::debug(&format!("group {key} takes no late job: {other} is waiting"));
+                return None;
+            }
+            Some(key.clone())
+        })
+        .collect();
+    for key in taking {
+        let Some(RunningGroup { late: Some(late), jobs: running_jobs, .. }) = groups.get_mut(&key) else { continue };
+        let mut state = late.inbox.lock();
         // The inbox holds the jobs the group can start now (`room`) and a few
         // more that wait in it for a slot: the group looks at those to turn away
         // what can never run ([`crate::model::JobFeed::screen`]), which it could not
@@ -2055,15 +2063,13 @@ fn refill_open_groups(queue: &mut Vec<Pending>, open_groups: &HashMap<InstanceKe
             crate::log::debug(&format!("group {key} takes no late job: inbox open={} space={space}", state.open));
             continue;
         }
-        let mut idxs: Vec<usize> = queue.iter().enumerate().filter(|(_, p)| &p.key == key && p.action == group.action).map(|(i, _)| i).collect();
+        let mut idxs: Vec<usize> = queue.iter().enumerate().filter(|(_, p)| p.key == key && p.action == late.action).map(|(i, _)| i).collect();
         idxs.sort_by_key(|&i| queue[i].enqueued);
         idxs.truncate(space);
         idxs.sort_unstable_by(|a, b| b.cmp(a));
         let mut jobs: Vec<Pending> = idxs.into_iter().map(|i| queue.remove(i)).collect();
         jobs.reverse();
-        for j in jobs.iter() {
-            running_jobs.push(RunningJob { id: j.id, model: j.model.clone(), action: j.action.clone(), key: key.clone(), enqueued: j.enqueued, building: false });
-        }
+        running_jobs.extend(jobs.iter().map(RunningJob::of));
         if let Ok(mut s) = stats.lock() {
             s.admitted += jobs.len() as u64;
             s.queue_depth = queue.len();
@@ -2091,10 +2097,10 @@ struct GroupRow {
     oldest: Waiting,
 }
 
-fn group_rows(queue: &[Pending], now: Instant, running: &HashSet<InstanceKey>) -> Vec<GroupRow> {
+fn group_rows(queue: &[Pending], now: Instant, running: &Groups) -> Vec<GroupRow> {
     let mut rows: Vec<GroupRow> = Vec::new();
     for p in queue {
-        if running.contains(&p.key) {
+        if running.contains_key(&p.key) {
             continue; // its instance is busy in a lane; wait for it to free
         }
         let age = now.saturating_duration_since(p.enqueued).as_millis() as u64;
@@ -3273,7 +3279,7 @@ mod tests {
         /// Route a request and queue it on the replica chosen, as the dispatcher does.
         fn submit(&mut self, prompt: &str) -> usize {
             let inv = Invocation::new().set("prompt", serde_json::json!(prompt));
-            let key = self.routes.route(&self.mgr, "routed", &inv, self.key.clone(), &self.queue, &[]);
+            let key = self.routes.route(&self.mgr, "routed", &inv, self.key.clone(), &self.queue, &Groups::new());
             self.queue_on(key.replica_index());
             key.replica_index()
         }
