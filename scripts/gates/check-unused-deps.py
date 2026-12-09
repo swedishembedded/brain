@@ -9,10 +9,14 @@
 """No declared-but-unused normal dependency in any workspace member.
 
 For every member, each `[dependencies]` entry (any `cfg` target table
-included) must be named, as its lib name, somewhere in that member's `.rs`
-files (src, tests, examples, benches, build.rs, doc tests). Lib names come
-from `cargo metadata --no-deps --offline`, so renamed crates are matched by
-the name they are imported under (`brain-capability` is `capability`).
+included) must be used, by its lib name, in that member's `.rs` files (src,
+tests, examples, benches, build.rs): as a path (`name::`), a macro (`name!`),
+an attribute (`#[name]`), or a `use` / `extern crate` item. Comments (doc
+comments included) and string and char literals are stripped first, so a name
+that only appears as a word, in a comment or in a string is not a use. Lib
+names come from `cargo metadata --no-deps --offline`, so renamed crates are
+matched by the name they are imported under (`brain-capability` is
+`capability`).
 
 An unused dependency costs a compile edge in every build that includes the
 crate, and hides the real dependency graph. Two cases are not "unused" and are
@@ -38,6 +42,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+RAW_STRING_OPEN = re.compile(r'b?r(#*)"')
+CHAR_LITERAL = re.compile(r"'(?:[^\\'\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.))'")
 
 
 def load_allow(path):
@@ -50,6 +56,54 @@ def load_allow(path):
             sys.exit(f"{path}:{n}: want <crate>\\t<dependency>\\t<reason>")
         entries[(parts[0], parts[1])] = parts[2]
     return entries
+
+
+def strip_comments_and_literals(text):
+    """Blank out comments (block comments nest), string, raw string and char literals."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        two = text[i:i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif two == "/*":
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text[i:i + 2] == "/*":
+                    depth, i = depth + 1, i + 2
+                elif text[i:i + 2] == "*/":
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+        elif (m := RAW_STRING_OPEN.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            close = '"' + "#" * len(m.group(1))
+            j = text.find(close, m.end())
+            i = n if j < 0 else j + len(close)
+            out.append('""')
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            out.append('""')
+        elif c == "'" and (m := CHAR_LITERAL.match(text, i)):
+            i = m.end()
+            out.append("''")
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def names_crate(source, name):
+    """True when `source` uses the crate `name` as a path, macro, attribute or use/extern item."""
+    n = re.escape(name)
+    use = (rf"(?:(?<![\w:])|(?<=[^\w:]::)){n}\s*(?:::|!)"
+           rf"|\bextern\s+crate\s+{n}\b|\buse\s+(?:::)?{n}\b|#!?\[\s*{n}\b")
+    return re.search(use, source) is not None
 
 
 def import_name(dep):
@@ -80,8 +134,8 @@ def main():
     unused = []
     for p in pkgs:
         crate_dir = Path(p["manifest_path"]).parent
-        src = "".join(
-            f.read_text(errors="ignore")
+        src = "\n".join(
+            strip_comments_and_literals(f.read_text(errors="ignore"))
             for f in crate_dir.rglob("*.rs")
             if "target" not in f.relative_to(crate_dir).parts
         )
@@ -98,7 +152,7 @@ def main():
             name = import_name(dep)
             if dep["name"] in forwarded or (dep.get("rename") or dep["name"]) in forwarded:
                 continue
-            if re.search(r"\b%s\b" % re.escape(name), src):
+            if names_crate(src, name):
                 continue
             key = (p["name"], dep["name"])
             if key in allow:
@@ -108,7 +162,7 @@ def main():
 
     stale = sorted(set(allow) - used_allow)
     for crate, dep, name in unused:
-        print(f"check-unused-deps: UNUSED {crate} -> {dep} (`{name}` is never named in its sources)")
+        print(f"check-unused-deps: UNUSED {crate} -> {dep} (`{name}` is never used in its sources)")
     for crate, dep in stale:
         print(f"check-unused-deps: STALE allowlist entry {crate} {dep}: the dependency is gone or is now used; delete the line")
     if unused:

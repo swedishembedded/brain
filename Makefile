@@ -863,7 +863,7 @@ test/gates/env-writes:
 test/gates/seed-literals:
 	bats tests/gates/seed_literals.bats
 
-## test/gates/unused-deps - the unused-dependency gate fails on a dependency its crate never names, matches renamed lib names, skips feature-forwarded and allowlisted ones, and fails on a stale allowlist entry
+## test/gates/unused-deps - the unused-dependency gate fails on a dependency its crate never uses (a word, comment or string is not a use), matches renamed lib names, skips feature-forwarded and allowlisted ones, and fails on a stale allowlist entry
 test/gates/unused-deps:
 	bats tests/gates/unused_deps.bats
 
