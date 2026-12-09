@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+#
+# Installs the Rust toolchain pinned in rust-toolchain.toml (channel,
+# components and targets), so no workflow names a toolchain of its own.
+name: Rust toolchain
+description: Install the toolchain pinned in rust-toolchain.toml
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned toolchain
+      shell: bash
+      run: |
+        rustup show active-toolchain || rustup toolchain install
+        rustc --version
