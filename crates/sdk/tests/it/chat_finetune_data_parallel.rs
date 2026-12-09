@@ -12,7 +12,7 @@
 //! would end with different adapters; with it they end byte-identical, and the
 //! run's report records the group it ran as.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 use std::path::Path;
 

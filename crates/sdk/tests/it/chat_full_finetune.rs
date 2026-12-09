@@ -6,7 +6,7 @@
 // expertise in consolidating what a model learned into its own weights, you
 // can procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ChatFullFineTune` and `brain::merge_adapter` end to end on a
 //! synthetic chat model, on the CPU backend.

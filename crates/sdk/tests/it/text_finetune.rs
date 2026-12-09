@@ -6,7 +6,7 @@
 // in teaching a model a body of text without breaking its chat behaviour, you can
 // procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! Raw-text records (`{"text": ...}`) through the supervised fine-tune and the dataset check, on the synthetic chat
 //! model with a chat template that refuses every conversation: a text record trains with every token supervised and

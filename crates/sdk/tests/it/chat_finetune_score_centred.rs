@@ -6,7 +6,7 @@
 // unbiased when the sampler lags the learner then you can procure our services by sending an email to
 // info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ChatFineTune::policy_gradient` with the score-centred estimator, end to end on the CPU, on a tiny `qwen3`
 //! and a tiny `qwen35` base: records of rollouts carrying the sampler's behaviour log-probabilities and its top-K on

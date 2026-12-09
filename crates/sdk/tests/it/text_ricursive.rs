@@ -7,7 +7,7 @@
 // fine-tuned language models then you can procure our services by sending an
 // email to info@swedishembedded.com.
 
-#![cfg(feature = "text")]
+#![cfg(feature = "text-only")]
 
 //! `TextGenerationPipeline` over a Ripple directory: `.adapter(path)` serves a trained adapter, and attaching,
 //! switching and detaching one never reloads the base (CPU backend).

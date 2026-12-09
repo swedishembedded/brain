@@ -155,7 +155,7 @@ pub(crate) fn training_error(context: &str, e: std::io::Error) -> Error {
 /// [`Error::Cancelled`], everything else [`Error::Backend`] verbatim. The one
 /// place that mapping lives, for every surface that passes a caller's
 /// [`capability::CancelToken`] down to a model.
-#[cfg(any(feature = "image", feature = "text", feature = "audio", feature = "video", feature = "multimodal"))]
+#[cfg(any(feature = "image", feature = "text-only", feature = "audio", feature = "video", feature = "multimodal"))]
 pub(crate) fn backend_or_cancelled(e: String) -> Error {
     if e == capability::failure::CANCELLED {
         Error::Cancelled
@@ -256,7 +256,7 @@ mod tests {
 
     /// The cancellation literal a model answers with reaches the caller as
     /// [`Error::Cancelled`]; every other message stays [`Error::Backend`] verbatim.
-    #[cfg(any(feature = "image", feature = "text", feature = "audio", feature = "video", feature = "multimodal"))]
+    #[cfg(any(feature = "image", feature = "text-only", feature = "audio", feature = "video", feature = "multimodal"))]
     #[test]
     fn a_model_error_is_cancelled_only_for_the_contract_literal() {
         assert!(matches!(backend_or_cancelled(capability::failure::CANCELLED.to_string()), Error::Cancelled));

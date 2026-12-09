@@ -7,7 +7,7 @@
 pub mod common;
 pub use common::{cpu, TempDir};
 // Only the test of several architectures at once takes it through this module.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub use common::qwen35_model_dir;
 
 /// The model directory: `model.safetensors`, `tokenizer.json`,

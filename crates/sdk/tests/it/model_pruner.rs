@@ -7,7 +7,7 @@
 // compression then you can procure our services by sending an email to
 // info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ModelPruner` end to end on a synthetic chat model: the pruned
 //! checkpoint is a directory any brain command opens, narrower where the

@@ -5,7 +5,7 @@
 // short records, for its clients. If your team needs expertise in exact batched fine-tuning and policy-gradient
 // training then you can procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `ChatFineTune::micro_batch_rows` on the CPU backend: a step's records trained several to a micro-batch are the same
 //! training as trained one at a time. The supervised loss, the policy-gradient statistics (importance ratio, clip

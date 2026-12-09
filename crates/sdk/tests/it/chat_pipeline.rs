@@ -3,7 +3,7 @@
 
 // The whole file is about the `text` surface's chat half, so it compiles only
 // with it.
-#![cfg(feature = "text")]
+#![cfg(feature = "text-only")]
 
 //! `brain::ChatPipeline` through the public SDK only.
 //!

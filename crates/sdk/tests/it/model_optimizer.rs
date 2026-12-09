@@ -6,7 +6,7 @@
 // your team needs expertise in mixed-precision model compression then you can
 // procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ModelOptimizer` end to end on a synthetic chat model.
 //!

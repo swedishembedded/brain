@@ -64,7 +64,7 @@ fn fetch(reference: &brain_modelref::ModelRef, model_id: &str) -> Result<()> {
 ///   "always go through plan/execute" reading
 ///   `loader::supply::ensure_default_weights_with` already established for
 ///   this variant, not a second one invented here.
-#[cfg(any(feature = "audio", feature = "image", feature = "multimodal", feature = "text", feature = "video", feature = "vision"))]
+#[cfg(any(feature = "audio", feature = "image", feature = "multimodal", feature = "text-only", feature = "video", feature = "vision"))]
 pub(crate) fn resolve_with_policy(arch: &str, spec: &dyn ArchSpec, model_id: &str, overrides: &BTreeMap<String, String>, download_policy: loader::DownloadPolicy) -> Result<capability::Assembly> {
     // The SDK takes no models-directory argument here, so the store is the
     // resolver's documented default (the published data root, then XDG/HOME).
@@ -73,7 +73,7 @@ pub(crate) fn resolve_with_policy(arch: &str, spec: &dyn ArchSpec, model_id: &st
 
 /// [`resolve_with_policy`] against the store `models_dir` names (`None`: no store at all), for a builder that lets
 /// its caller choose the models directory instead of leaving it to the environment.
-#[cfg(any(feature = "audio", feature = "image", feature = "multimodal", feature = "text", feature = "video", feature = "vision"))]
+#[cfg(any(feature = "audio", feature = "image", feature = "multimodal", feature = "text-only", feature = "video", feature = "vision"))]
 pub(crate) fn resolve_with_policy_in(models_dir: Option<std::path::PathBuf>, arch: &str, spec: &dyn ArchSpec, model_id: &str, overrides: &BTreeMap<String, String>, download_policy: loader::DownloadPolicy) -> Result<capability::Assembly> {
     let reference = brain_modelref::ModelRef::parse(model_id).map_err(|e| Error::ModelNotFound(format!("{model_id}: {e}")))?;
 

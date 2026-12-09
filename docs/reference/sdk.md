@@ -1005,9 +1005,9 @@ One type, three backbones, dispatched from `model_id`: CLIP's text towers
 (CLIP-L by default; `.builder(id).tower("openclip_bigg")` for the larger
 one, behind the `vision` Cargo feature), the Qwen3 decoder used the way
 Qwen3-Embedding is meant to be - last-token pooled, L2-normalized, a real
-32768-token context (behind the `text` Cargo feature) - and LFM2.5-Encoder,
-a bidirectional encoder with its own long-context YaRN scaling (also
-`text`). Neither feature is named `embedding` - every backbone already has a
+32768-token context (behind the `text` or `text-only` Cargo feature) - and
+LFM2.5-Encoder, a bidirectional encoder with its own long-context YaRN
+scaling (also `text` or `text-only`). Neither feature is named `embedding` - every backbone already has a
 registered architecture domain in this workspace (CLIP's `Vision`, Qwen3's
 and LFM2's `Text`).
 
@@ -1133,6 +1133,7 @@ Name the surfaces you use and you get their dependencies and nothing else:
 | `creature` | `Creature`, `View` - a connectome running a body, and a window onto it |
 | `forecast` | `ForecastPipeline` - time-series forecasting |
 | `text` | `TextGenerationPipeline` - text generation, from a local checkpoint path or a hub id; `ChatPipeline` - multi-turn chat with tool calling, streaming and cancellation; also the Qwen3/LFM2.5-Encoder backbones of `EmbeddingPipeline` (32768-token context), `EmbeddingTrainer` (contrastive fine-tuning over frozen embeddings), and `EncoderFineTuner` (full-encoder contrastive fine-tuning, LFM2 only) |
+| `text-only` | everything `text` adds except the Qwen3.5 and Qwen3.5-MoE generation backends, whose crates carry the Qwen3-VL vision stack: ten fewer crates for an application that embeds or decodes with Qwen3, Ripple or LFM2.5-Encoder; a Qwen3.5 checkpoint is refused by name |
 | `study` | `ChatFineTune`, `score_chat`, `score_tokens`, `score_tokens_qwen35` (per-position log-probability and argmax from the 27B trainer's own forward, for train-serve agreement), `emit_held_out_records` (a dataset's held-out split as the ids and masks the trainer encodes) - LoRA fine-tuning of a Qwen3 chat model and its held-out score; `ChatFullFineTune`, `merge_adapter` - full-parameter fine-tuning into a checkpoint directory, and folding an adapter into the weights; `PreferenceFineTune`, `score_preference` - its DPO counterpart; `DocumentStudy` - teaching a model documents behind a gate; `promote` - the promotion gate and its paired sign test (`promote::stats::sign_test`) for deciding whether a trained model replaces the one before |
 | `vision` | `EmbeddingPipeline` - CLIP text embedding (named for CLIP's registered domain, not the capability) |
 | `multimodal` | `VisionLanguagePipeline` - Qwen3-VL, images and text in, text out, from a Hugging Face directory or a GGUF release |

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 // Fine-tuning is the `study` surface; serving the result is `text`.
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ChatFineTune` end to end on a synthetic chat model, on the CPU
 //! backend: train, export, score, serve the adapter; continue an adapter;

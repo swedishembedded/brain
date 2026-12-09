@@ -5,7 +5,7 @@
 // for its clients. If your team needs expertise in fast, falsifiable tests of fine-tuning pipelines then you can
 // procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! The toy checkpoint ([`brain::toy`]) learns a held-out-checkable task: a random model answers a three-letter
 //! cipher prompt wrongly, a LoRA fine-tune on 150 prompts answers 100 *unseen* prompts. This guards the fixture every method smoke

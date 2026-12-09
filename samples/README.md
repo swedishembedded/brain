@@ -80,7 +80,8 @@ executable and SPDX-headed, no stray committed fixtures.)
    brain = { workspace = true, features = ["image"] }
    ```
 
-   It may name only *surface* features (the `brain_arch::Domain` names) - never
+   It may name only *surface* features (the `brain_arch::Domain` names, or a
+   narrowing of one such as `text-only`) - never
    the `device`/`resolve` infrastructure tiers, never `full`, never a
    dependency's own feature. The workspace baseline sets
    `default-features = false` for `brain`, so a sample that names nothing gets

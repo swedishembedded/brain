@@ -13,7 +13,7 @@ make samples/text/embed/run ARGS="--weights /models/qwen3-embedding-0.6b.safeten
 
 * **One SDK type, two backbones.** `EmbeddingPipeline` resolves either to
   CLIP's text towers (`vision` feature, unaffected by this sample) or to a
-  Qwen3-Embedding-shaped checkpoint (`text` feature, what this sample links):
+  Qwen3-Embedding-shaped checkpoint (`text-only` feature, what this sample links):
   last-token pooled, L2-normalized, over a real 32768-token native context. A
   literal local checkpoint path always resolves to Qwen3 - see the SDK's own
   module doc for why a bare file can never be CLIP's release-directory shape.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
-#![cfg(feature = "text")]
+#![cfg(feature = "text-only")]
 
 //! The question-generation stages draw a seed when none is given and report
 //! the one they use, so a generated training set can be regenerated.

@@ -8,7 +8,7 @@
 //! through the chat surface with its own template and end token.
 
 // The whole file is about the `text` surface, so it compiles only with it.
-#![cfg(feature = "text")]
+#![cfg(feature = "text-only")]
 
 // The shared fixtures' qwen3 safetensors writer is not needed here.
 #[allow(dead_code)]

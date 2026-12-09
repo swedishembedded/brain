@@ -5,7 +5,7 @@
 // clients. If your team needs expertise in reinforcement learning from externally collected agent trajectories then you
 // can procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ChatFineTune::policy_gradient` on every trainable architecture of the CPU harness (`qwen3`, `qwen35`; toy
 //! width): the objective is written once over the shared training contract, so the same spec holds for each. Records

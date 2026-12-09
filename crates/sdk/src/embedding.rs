@@ -55,9 +55,9 @@
 //! # Ok::<(), brain::Error>(())
 //! ```
 
-#[cfg(any(feature = "vision", feature = "text"))]
+#[cfg(any(feature = "vision", feature = "text-only"))]
 use std::collections::BTreeMap;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 use std::path::Path;
 
 use crate::{Device, Error, Result};
@@ -200,7 +200,7 @@ enum Backend {
         /// silently change what a caller's stored vectors mean.
         tower: String,
     },
-    #[cfg(feature = "text")]
+    #[cfg(feature = "text-only")]
     Qwen3 {
         /// Boxed, like `Lfm2`'s resident model: the backends are otherwise
         /// kilobytes apart in size, and the enum would be as large as its
@@ -220,7 +220,7 @@ enum Backend {
     /// pair, rebuilt only when the request length changes - the same
     /// rebuild-on-length-change rule that capability action uses, behind a
     /// `Mutex` because `EmbeddingPipeline::embed`/`embed_batch` take `&self`.
-    #[cfg(feature = "text")]
+    #[cfg(feature = "text-only")]
     Lfm2 {
         weights: String,
         tok: data::qwen_tokenizer::QwenBpe,
@@ -238,9 +238,9 @@ impl std::fmt::Debug for EmbeddingPipeline {
         match &self.backend {
             #[cfg(feature = "vision")]
             Backend::Clip { tower, .. } => f.debug_struct("EmbeddingPipeline").field("backend", &"clip").field("tower", tower).finish(),
-            #[cfg(feature = "text")]
+            #[cfg(feature = "text-only")]
             Backend::Qwen3 { capacity, .. } => f.debug_struct("EmbeddingPipeline").field("backend", &"qwen3").field("capacity", capacity).finish(),
-            #[cfg(feature = "text")]
+            #[cfg(feature = "text-only")]
             Backend::Lfm2 { capacity, .. } => f.debug_struct("EmbeddingPipeline").field("backend", &"lfm2").field("capacity", capacity).finish(),
         }
     }
@@ -300,9 +300,9 @@ impl EmbeddingPipeline {
                 let owned: Vec<String> = texts.iter().map(|s| s.to_string()).collect();
                 session.embed_text_batch(tower, &owned).map_err(Error::Backend)?
             }
-            #[cfg(feature = "text")]
+            #[cfg(feature = "text-only")]
             Backend::Qwen3 { model, tok, capacity } => texts.iter().map(|t| qwen3_embed_one(model, tok, *capacity, t, &opts)).collect::<Result<Vec<_>>>()?,
-            #[cfg(feature = "text")]
+            #[cfg(feature = "text-only")]
             Backend::Lfm2 { weights, tok, capacity, hot } => {
                 if opts.instruction.is_some() {
                     return Err(Error::Backend("embedding: 'instruction' is a Qwen3-Embedding option; this pipeline resolved to the LFM2.5-Encoder backend".to_string()));
@@ -334,7 +334,7 @@ impl EmbeddingPipeline {
 /// here directly against `qwen3::Qwen` rather than through
 /// `capability::Invocation` dispatch (this crate's "wrap, don't re-export"
 /// convention - see `crate::text`'s `generate_with` for the same shape).
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn qwen3_embed_one(model: &qwen3::Qwen, tok: &data::qwen_tokenizer::QwenBpe, capacity: u32, text: &str, opts: &EmbeddingOptions) -> Result<Vec<f32>> {
     use data::tokenizer::Tokenizer;
 
@@ -376,7 +376,7 @@ fn qwen3_embed_one(model: &qwen3::Qwen, tok: &data::qwen_tokenizer::QwenBpe, cap
 /// value `lfm2::caps`'s own `EncoderAction` uses (that constant is private
 /// to that module, so this is a second literal, not a shared one; see that
 /// module's own doc for the derivation).
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 const LFM2_SLAB_BUDGET: u64 = 512 << 20;
 
 /// One LFM2.5-Encoder call: mean pooling over every hidden-state row (the
@@ -392,7 +392,7 @@ const LFM2_SLAB_BUDGET: u64 = 512 << 20;
 /// length whenever it changes (`hot`'s own doc) - a real, different cost
 /// profile from Qwen3's KV-cache reuse, which is why this is a `Mutex`, not
 /// a plain field: [`EmbeddingPipeline::embed`]/`embed_batch` take `&self`.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn lfm2_embed_one(weights: &str, tok: &data::qwen_tokenizer::QwenBpe, capacity: u32, hot: &std::sync::Mutex<Option<(u32, Box<lfm2::Lfm>)>>, text: &str, opts: &EmbeddingOptions) -> Result<Vec<f32>> {
     use data::tokenizer::Tokenizer;
 
@@ -516,7 +516,7 @@ impl EmbeddingPipelineBuilder {
 /// `vision`-only build: unchanged from before the Qwen3 backend existed -
 /// every `model_id` resolves against CLIP's `"towers"` role, exactly as
 /// [`EmbeddingPipelineBuilder::load`]'s doc below describes.
-#[cfg(all(feature = "vision", not(feature = "text")))]
+#[cfg(all(feature = "vision", not(feature = "text-only")))]
 impl EmbeddingPipelineBuilder {
     /// Resolve `model_id` and build a real [`EmbeddingPipeline`] over CLIP.
     ///
@@ -535,7 +535,7 @@ impl EmbeddingPipelineBuilder {
 
 /// `text`-only build: every `model_id` resolves against Qwen3 or LFM2 - see
 /// [`resolve_text_backend`]'s own doc for how the two are told apart.
-#[cfg(all(feature = "text", not(feature = "vision")))]
+#[cfg(all(feature = "text-only", not(feature = "vision")))]
 impl EmbeddingPipelineBuilder {
     /// Resolve `model_id` and build a real [`EmbeddingPipeline`] over Qwen3
     /// or LFM2. See [`resolve_text_backend`]'s own doc for the rule.
@@ -552,7 +552,7 @@ impl EmbeddingPipelineBuilder {
 /// default behavior exactly, for a caller who never asked for the `text`
 /// feature's new capability) and the text backends are the fallback when
 /// CLIP's resolution reports the model genuinely missing.
-#[cfg(all(feature = "vision", feature = "text"))]
+#[cfg(all(feature = "vision", feature = "text-only"))]
 impl EmbeddingPipelineBuilder {
     pub fn load(self) -> Result<EmbeddingPipeline> {
         crate::device::apply(&self.device)?;
@@ -614,7 +614,7 @@ fn load_clip(model_id: &str, tower: String, download_policy: loader::DownloadPol
 /// resolution reports the model genuinely `Missing`, the same two-way
 /// tie-break [`EmbeddingPipelineBuilder::load`]'s CLIP-vs-text cascade
 /// already uses one level up.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn resolve_text_backend(model_id: &str, capacity: u32, tokenizer: Option<String>, download_policy: loader::DownloadPolicy) -> Result<Backend> {
     if Path::new(model_id).is_file() {
         if let Ok(Some(card)) = checkpoint::st::read_card(model_id) {
@@ -645,7 +645,7 @@ fn resolve_text_backend(model_id: &str, capacity: u32, tokenizer: Option<String>
 /// hub-resolution logic a second time. `tokenizer`: an explicit
 /// [`EmbeddingPipelineBuilder::tokenizer`] always wins over anything
 /// resolved, same precedence `TextGenerationPipelineBuilder::load` uses.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn load_qwen3(model_id: &str, capacity: u32, tokenizer: Option<String>, download_policy: loader::DownloadPolicy) -> Result<Backend> {
     let (weights, resolved_tokenizer) = if Path::new(model_id).is_file() {
         crate::text::check_local_weights_architecture(model_id)?;
@@ -706,7 +706,7 @@ fn load_qwen3(model_id: &str, capacity: u32, tokenizer: Option<String>, download
 /// all - see [`lfm2::spec`]'s own doc) - an explicit
 /// [`EmbeddingPipelineBuilder::tokenizer`] or the resolver's own pick is the
 /// only two sources, checked in that order.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn load_lfm2(model_id: &str, capacity: u32, tokenizer: Option<String>, download_policy: loader::DownloadPolicy) -> Result<Backend> {
     let (weights, resolved_tokenizer) = if Path::new(model_id).is_file() {
         (model_id.to_string(), None)

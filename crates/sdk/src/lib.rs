@@ -35,7 +35,8 @@
 //! | `image` | [`ImagePipeline`], [`Image`] -- text-to-image and image editing; [`UpscalePipeline`] -- super-resolution; [`RestorePipeline`] -- blind face restoration |
 //! | `creature` | [`Creature`], [`View`] -- a connectome running a body, and a window onto it |
 //! | `forecast` | [`ForecastPipeline`] -- time-series forecasting (kronos, timesfm3) |
-//! | `text` | [`TextGenerationPipeline`] -- text generation (qwen3, from a local checkpoint path or a hub id); [`ChatPipeline`] -- multi-turn chat with tool calling, streaming and cancellation on the same model, optionally with a LoRA adapter; [`EmbeddingPipeline`]'s Qwen3/LFM2.5-Encoder backends (long-context text embedding); [`EmbeddingTrainer`] -- contrastive training of a frozen-backbone projection head; [`EncoderFineTuner`] -- full-encoder contrastive fine-tuning (LFM2.5-Encoder only, via its seeded backward pass) |
+//! | `text` | [`TextGenerationPipeline`] -- text generation (Qwen3, Ripple, Qwen3.5 and Qwen3.5-MoE, from a local checkpoint path or a hub id); [`ChatPipeline`] -- multi-turn chat with tool calling, streaming and cancellation on the same model, optionally with a LoRA adapter; [`EmbeddingPipeline`]'s Qwen3/LFM2.5-Encoder backends (long-context text embedding); [`EmbeddingTrainer`] -- contrastive training of a frozen-backbone projection head; [`EncoderFineTuner`] -- full-encoder contrastive fine-tuning (LFM2.5-Encoder only, via its seeded backward pass) |
+//! | `text-only` | everything `text` adds except the Qwen3.5 and Qwen3.5-MoE generation backends, whose crates carry the Qwen3-VL vision stack; a Qwen3.5 checkpoint is refused by name |
 //! | `study` | [`ChatFineTune`], [`score_chat`] -- LoRA fine-tuning of a Qwen3 chat model (fresh or continuing an adapter, with replay, progress, cancellation and exact resume) and its held-out score; [`ChatFullFineTune`], [`merge_adapter`] -- full-parameter fine-tuning of the same models into a checkpoint directory that is a base like any other, and folding an adapter into the weights it targets; [`PreferenceFineTune`], [`score_preference`] -- DPO (preference) LoRA fine-tuning of the same models on `generic-preference-v1` chosen/rejected pairs against a frozen reference, with the same guarantees, and its preference score; [`FeedbackFineTune`] -- KTO on `generic-feedback-v1` desirable and undesirable completions; [`DistillFineTune`] -- an adapter distilled from the same base's top-K distributions, on its own or with an adapter; [`DocumentStudy`] -- teaching a model documents behind a gate |
 //! | `vision` | [`EmbeddingPipeline`] -- text embedding (CLIP); [`DetectionPipeline`] -- object detection (YOLOv8, YOLOv5); [`SegmentPipeline`] -- promptable segmentation (SAM 2.1); [`DepthPipeline`] -- monocular depth (ZipDepth); [`GroundingPipeline`] -- open-vocabulary visual grounding (Florence-2); [`PerceptionPipeline`] -- structured perception, describe and form extraction (Mirage); named for the `brain_arch::Domain` they resolve under, not the capability, since there is no `Embedding`/`Detection`/`Segmentation`/`Depth`/`Grounding` domain |
 //! | `audio` | [`TranscribePipeline`] -- speech-to-text (qwen3-asr, offline); [`TtsPipeline`] -- text-to-speech (Qwen3-TTS: speak/clone_voice/design; CosyVoice: clone_voice); [`MusicPipeline`] -- lyrics+caption-to-song (MiniMax Music 3) |
@@ -105,11 +106,11 @@ mod device;
 #[cfg(feature = "device")]
 pub use device::{gpu_memory, select_backend, GpuMemory};
 mod error;
-#[cfg(any(feature = "vision", feature = "text"))]
+#[cfg(any(feature = "vision", feature = "text-only"))]
 mod embedding;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 mod embed_train;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 mod embed_finetune;
 #[cfg(feature = "forecast")]
 mod forecast;
@@ -378,16 +379,16 @@ pub use rlcd::{
 pub mod flow;
 pub use flow::{EvalReport, Flow, Stages, TrainReport};
 
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub mod artifact;
 /// `brain::ChatPipeline` - multi-turn chat with tool calling, streaming and
 /// cancellation, over the model a [`TextGenerationPipeline`] loads. The
 /// request, message, tool and response types live here; the ones every
 /// caller names are also re-exported at the top level.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub mod chat;
 /// Token ids of a chat prompt, and back: what a loop that trains on ids needs.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub mod chat_tokens;
 #[cfg(feature = "resolve")]
 mod resolve_policy;
@@ -395,15 +396,15 @@ mod resolve_policy;
 mod restore;
 #[cfg(feature = "vision")]
 mod segment;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 mod text;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 mod text_ricursive;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 mod text_served;
 #[cfg(feature = "three-d")]
 mod three_d;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub mod qa;
 #[cfg(feature = "audio")]
 mod tts;
@@ -474,11 +475,11 @@ pub use depth::{DepthMap, DepthOptions, DepthPipeline, DepthPipelineBuilder};
 pub use three_d::{Reconstruction, ReconstructionBuilder};
 #[cfg(feature = "vision")]
 pub use detect::{DetectOptions, Detection, DetectionPipeline, DetectionPipelineBuilder};
-#[cfg(any(feature = "vision", feature = "text"))]
+#[cfg(any(feature = "vision", feature = "text-only"))]
 pub use embedding::{Embedding, EmbeddingOptions, EmbeddingPipeline, EmbeddingPipelineBuilder};
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub use embed_train::EmbeddingTrainer;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub use embed_finetune::EncoderFineTuner;
 #[cfg(feature = "forecast")]
 pub use forecast::{ForecastPipeline, ForecastPipelineBuilder};
@@ -501,18 +502,18 @@ pub use pipeline::{ImageGenerationOptions, ImagePipeline, ImagePipelineBuilder};
 pub use restore::{RestoreOptions, RestorePipeline, RestorePipelineBuilder};
 #[cfg(feature = "vision")]
 pub use segment::{Mask, Prompt, SegmentOptions, SegmentPipeline, SegmentPipelineBuilder};
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub use text::{chat_footprint_bytes, GeneratedText, TextGenerationOptions, TextGenerationPipeline, TextGenerationPipelineBuilder};
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub use chat::{ChatMessage, ChatPipeline, ChatRequest, ChatResponse};
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 pub use chat_tokens::ChatTokenizer;
 /// Cooperative cancellation for a streaming call such as
 /// [`ChatPipeline::generate_stream`]. Re-exported, not reinvented: the SAME
 /// token every served invocation carries. Make one with
 /// `CancelToken::armed()` - a `default()` token is unarmed and never fires.
 /// [`ChatFineTune::run_with`] and the resident synthesizer's streaming calls take the same token.
-#[cfg(any(feature = "text", feature = "study", feature = "audio", feature = "video"))]
+#[cfg(any(feature = "text-only", feature = "study", feature = "audio", feature = "video"))]
 pub use capability::CancelToken;
 #[cfg(feature = "audio")]
 pub use tts::{Audio, PolicyOptions, PolicyStats, PolicyUpdate, ResidentTts, Take, TtsOptions, TtsPipeline, TtsPipelineBuilder, TtsPolicy};

@@ -4,7 +4,7 @@
 // The file covers both `EmbeddingPipeline` backends; each test group is
 // gated on the feature its backend actually needs, so `--features text`
 // alone and `--features vision` alone each still compile and run their half.
-#![cfg(any(feature = "vision", feature = "text"))]
+#![cfg(any(feature = "vision", feature = "text-only"))]
 
 //! End-to-end coverage of `EmbeddingPipeline::from_pretrained`'s resolution
 //! path against a real local, synthetic, fully offline fixture - mirroring
@@ -150,7 +150,7 @@ fn download_policy_offline_never_touches_the_network() {
 /// network access. `vocab` only needs to cover the 256-entry byte alphabet -
 /// unlike `document_study.rs`'s fixture, nothing here runs through
 /// `data::chat`, so there is no `ENDOFTEXT` floor to also cover.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn write_qwen3_embed_base(dir: &Path, block: u32) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
 
@@ -177,7 +177,7 @@ fn write_qwen3_embed_base(dir: &Path, block: u32) -> std::path::PathBuf {
 /// L2-normalized - unit norm is not a tautology here, it is the one number
 /// that proves `l2_normalize` actually ran over whatever `Qwen::prefill`
 /// returned.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn qwen3_backend_embeds_a_real_checkpoint_and_returns_a_unit_norm_vector() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-qwen3-embed");
@@ -191,7 +191,7 @@ fn qwen3_backend_embeds_a_real_checkpoint_and_returns_a_unit_norm_vector() {
     assert!((norm - 1.0).abs() < 1e-4, "expected unit norm, got {norm}");
 }
 
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn cosine_similarity_of_a_vector_with_itself_is_one() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-qwen3-embed-cosine");
@@ -205,7 +205,7 @@ fn cosine_similarity_of_a_vector_with_itself_is_one() {
 /// `EmbeddingOptions::dimensions` truncates AND renormalizes by default - the
 /// deliberate difference from the HTTP `/v1/embeddings` endpoint this
 /// module's own doc names.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn dimensions_option_truncates_and_renormalizes() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-qwen3-embed-dims");
@@ -223,7 +223,7 @@ fn dimensions_option_truncates_and_renormalizes() {
 /// A request past the pipeline's BUILT capacity is refused with a message
 /// naming the capacity, not silently truncated or rebuilt - the same
 /// contract `TextGenerationPipeline::generate_with` carries for `max_new`.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn a_request_past_the_built_capacity_is_refused() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-qwen3-embed-capacity");
@@ -250,7 +250,7 @@ fn a_request_past_the_built_capacity_is_refused() {
 /// always calls the carded path (`lfm2::import::remap`), so this fixture
 /// matches that, not the card-less convenience every other test here uses
 /// for a checkpoint nothing needs to classify.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 fn write_lfm2_embed_base(dir: &Path, block: u32) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
 
@@ -280,7 +280,7 @@ fn write_lfm2_embed_base(dir: &Path, block: u32) -> std::path::PathBuf {
 /// LFM2 backend, not the pre-existing Qwen3 default - proving
 /// `resolve_text_backend` actually distinguishes the two rather than always
 /// falling through to Qwen3 the way it did before this backend existed.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn lfm2_backend_embeds_a_real_checkpoint_and_returns_a_unit_norm_vector() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-lfm2-embed");
@@ -298,7 +298,7 @@ fn lfm2_backend_embeds_a_real_checkpoint_and_returns_a_unit_norm_vector() {
 /// inputs on the SAME pipeline must both succeed and both come back unit
 /// norm - proving the mutex-guarded resident cache correctly rebuilds rather
 /// than reusing a graph sized for the wrong length.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn lfm2_backend_rebuilds_when_the_request_length_changes() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-lfm2-embed-rebuild");
@@ -315,7 +315,7 @@ fn lfm2_backend_rebuilds_when_the_request_length_changes() {
 /// `instruction` is a Qwen3-Embedding-only option (see
 /// `EmbeddingOptions::instruction`'s own doc) - an LFM2-backed pipeline must
 /// refuse it, not silently ignore it.
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[test]
 fn lfm2_backend_refuses_the_instruction_option() {
     let root = Scratch::dir("brain-sdk-embedding-pipeline-lfm2-embed-instruction");

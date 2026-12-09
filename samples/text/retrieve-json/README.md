@@ -19,7 +19,7 @@ make samples/text/retrieve-json/run ARGS="--embed-weights /models/qwen3-embeddin
 
 * **An embedding backbone feeding a decoder, in one program.** Two
   `brain::EmbeddingPipeline`/`brain::TextGenerationPipeline` instances, both
-  built from the `text` surface - retrieval decides WHAT the decoder sees,
+  built from the `text-only` surface - retrieval decides WHAT the decoder sees,
   the decoder decides WHAT TO SAY about it, and the boundary between the two
   is exactly the numbered passage list in the prompt.
 * **brain has no grammar-constrained or JSON-schema-constrained decoding,
@@ -59,8 +59,9 @@ make samples/text/retrieve-json/run ARGS="--embed-weights /models/qwen3-embeddin
 
 `--embed-weights` and `--gen-weights` are deliberately separate: a
 checkpoint trained for embedding (`Qwen/Qwen3-Embedding-0.6B`) and one
-trained for chat (`Qwen/Qwen3-4B-Instruct-2507`, or any registered
-architecture `brain::TextGenerationPipeline` loads) are different files, and
+trained for chat (`Qwen/Qwen3-4B-Instruct-2507`, or any architecture
+`brain::TextGenerationPipeline` loads under `text-only`: Qwen3, Llama,
+Qwen2 or Ripple) are different files, and
 this sample never assumes they are the same one.
 
 ## What it needs

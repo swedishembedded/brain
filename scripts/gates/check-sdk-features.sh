@@ -8,8 +8,9 @@
 # The SDK is where a consumer (a sample, a product) names what it needs, so the
 # vocabulary has to stay small, predictable and honest:
 #
-#   1. Surface names come from `brain_arch::Domain`, so the SDK and the arch
-#      registry do not grow two different words for the same modality.
+#   1. Surface names come from `brain_arch::Domain` (or narrow one), so the
+#      SDK and the arch registry do not grow two different words for the same
+#      modality.
 #   2. `default` is exactly `full`, so `cargo add brain` works with no
 #      configuration AND `cargo test -p brain` keeps exercising every surface.
 #   3. `crates/catalog` has NO features - see the catalog check below for why.
@@ -61,7 +62,21 @@ TIERS = {"device", "resolve", "imagetype", "full", "default", "viewport"}
 # is `study` plus the model-free continual-reader policy, cross-cutting for
 # the same reason.
 CROSS_CUTTING = {"auto", "study", "reader"}
-surfaces = sorted(set(feats) - TIERS - CROSS_CUTTING)
+# A narrowing is a Domain surface minus backends whose crates a consumer of the
+# rest never runs, named `<domain>-<qualifier>`. The Domain surface must select
+# its narrowing, so the narrowing is a strict subset and the Domain name keeps
+# meaning everything. `text-only` is `text` without the Qwen3.5 family, whose
+# crates carry the Qwen3-VL vision stack.
+NARROWINGS = {"text-only": "text"}
+for narrow, domain in NARROWINGS.items():
+    if narrow not in feats:
+        continue
+    if not narrow.startswith(domain + "-"):
+        bad(f"crates/sdk: narrowing '{narrow}' must be named '{domain}-<qualifier>'")
+    if narrow not in feats.get(domain, []):
+        bad(f"crates/sdk: '{domain}' does not select its narrowing '{narrow}', so "
+            f"'{narrow}' is not a subset of it")
+surfaces = sorted(set(feats) - TIERS - CROSS_CUTTING - set(NARROWINGS))
 
 # 1. surface names are brain_arch::Domain variants, kebab-cased.
 arch = open("crates/arch/src/lib.rs").read()
@@ -105,7 +120,7 @@ if cat.get("features"):
         "the one model crate's Provider directly; the generic dispatch machinery "
         "is in brain-capability, not here.")
 
-print(f"  surfaces: {', '.join(sorted(surfaces) + sorted(CROSS_CUTTING & set(feats))) or '(none)'}")
+print(f"  surfaces: {', '.join(sorted(surfaces) + sorted((CROSS_CUTTING | set(NARROWINGS)) & set(feats))) or '(none)'}")
 sys.exit(0 if ok else 1)
 PY
 

@@ -5,7 +5,7 @@
 // its own earlier versions produced, for its clients. If your team needs expertise in online full-weight
 // reinforcement learning then you can procure our services by sending an email to info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ChatFullFineTune::run_publishing` on a `qwen3` base (toy width, CPU backend): every `publish_every` steps
 //! the run hands its publisher the weights it holds as a checkpoint directory a server opens as a base, in the tier

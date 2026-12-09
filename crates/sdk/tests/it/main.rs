@@ -15,7 +15,7 @@
 #[cfg(feature = "study")]
 #[path = "../chat_fixture/mod.rs"]
 mod chat_fixture;
-#[cfg(feature = "text")]
+#[cfg(feature = "text-only")]
 #[path = "../common/mod.rs"]
 mod common;
 

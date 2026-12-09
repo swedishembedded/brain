@@ -16,15 +16,13 @@ publish = false
 [dependencies]
 # The ONLY brain dependency a sample may have is the SDK facade, and it must
 # NAME the surfaces it uses - see samples/README.md rules 1 and 2.
-brain = { workspace = true, features = ["text"] }
+brain = { workspace = true, features = ["text-only"] }
 
 [package.metadata.brain]
 # `make check/samples` fails if the real `cargo tree` closure exceeds this.
-# Same closure as every other samples/text/* program: the `text` surface
-# pulls in the whole qwen3 + lfm2 engine stack once, regardless of which
-# backend a given run actually resolves to.
-# 32 -> 35: the text surface no longer links the catalog (129 crates before),
-# and serves Ripple through its own resident: brain-ricursive, its brain-
-# dflash2 drafter and brain-llmserve; residency links the leaf brain-gpu-
-# supervisor.
+# Measured at 35 under `text-only`: the Qwen3 engine stack (kernels,
+# gpu-core, model, checkpoint, data), brain-lfm2 (the LFM2.5-Encoder
+# backend), Ripple's resident (brain-ricursive, its brain-dflash2 drafter,
+# brain-llmserve, residency's brain-gpu-supervisor) and brain-adamw (the
+# embedding head's Adam). `text` adds the Qwen3.5 family's vision stack (46).
 max-brain-crates = 35

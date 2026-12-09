@@ -6,7 +6,7 @@
 // learning from agent trajectories then you can procure our services by sending an email to
 // info@swedishembedded.com.
 
-#![cfg(all(feature = "study", feature = "text"))]
+#![cfg(all(feature = "study", feature = "text-only"))]
 
 //! `brain::ChatFullFineTune::projected_gradients` on a `qwen3` base (toy width, CPU backend): the linears' weight
 //! gradients are formed in bases fitted to the model's own activations while the policy gradient trains the base's

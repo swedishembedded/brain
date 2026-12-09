@@ -3,7 +3,7 @@
 
 // The whole file is about the `text` surface, so it compiles only with it -
 // the same reason `tests/image_pipeline.rs` gates itself on `image`.
-#![cfg(feature = "text")]
+#![cfg(feature = "text-only")]
 
 //! End-to-end coverage of `TextGenerationPipeline::builder(...).load()`'s
 //! construction sequence, against a real (if minimal) local checkpoint, with

@@ -88,7 +88,14 @@ creature = ["device", "dep:brain-fly", "dep:brain-connectome", "dep:brain-flybod
 # guesses between the two. Selects `resolve` now that `Qwen3Spec` exists to
 # resolve a hub id against. `brain-lfm2` is the `EmbeddingPipeline` and
 # `EncoderFineTuner` backend.
-text = ["resolve", "dep:brain-adamw", "dep:brain-llmserve", "dep:brain-residency", "dep:brain-ricursive", "dep:brain-qwen3", "dep:brain-qwen35", "dep:brain-qwen35moe", "dep:brain-lfm2", "dep:brain-data", "dep:brain-checkpoint", "dep:serde_json", "dep:serde"]
+text = ["text-only", "dep:brain-qwen35", "dep:brain-qwen35moe"]
+# `text` without the Qwen3.5 family: every text surface type over the
+# architectures with no vision tower (Qwen3, Ripple, LFM2.5-Encoder). The
+# Qwen3.5 and Qwen3.5-MoE crates carry the Qwen3-VL vision stack (tower,
+# imaging, video codec), ten crates a consumer that embeds or decodes with
+# Qwen3 never runs. A `text-only` build refuses a Qwen3.5 checkpoint by name.
+# A narrowing of the `text` Domain surface, not a new modality.
+text-only = ["resolve", "dep:brain-adamw", "dep:brain-llmserve", "dep:brain-residency", "dep:brain-ricursive", "dep:brain-qwen3", "dep:brain-lfm2", "dep:brain-data", "dep:brain-checkpoint", "dep:serde_json", "dep:serde"]
 # `brain::EmbeddingPipeline` (CLIP text embedding), `brain::
 # DetectionPipeline` (YOLOv8 object detection) and `brain::SegmentPipeline`
 # (SAM 2.1 promptable segmentation) - three public types under one feature.
