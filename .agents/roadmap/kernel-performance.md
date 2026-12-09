@@ -22,6 +22,11 @@ Phase 1 (the wrong kernel unreachable) has its gate,
 `scripts/gates/check-kernel-selection.sh`, whose allowlist is the M1.3
 inventory of call sites not yet on a selector seam. Distributed execution
 moved to `distributed-execution.md`.
+Every pure answer of `backend_api::select` (`candidates`,
+`row_invariant_candidates`, `exact_decode_group_rows`, `i8_gemv_max_rows`) is
+recorded per op and dtype over a domain straddling each threshold it states and
+every capability it reads (`crates/backend-api/tests/selection_table.rs`, 896
+rows, about 935M cells): a refactor that moves one cell's kernel fails it.
 
 ## Decisions this ledger encodes
 

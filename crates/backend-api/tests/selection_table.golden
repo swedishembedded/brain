@@ -1,0 +1,902 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+#
+# The kernel-selection decision table (selection_table.rs): one row per function and (op, dtype), the cell count,
+# a digest of every cell in domain order and the cells per distinct answer. Re-record a row only in the change that
+# moves the selection it records.
+candidates MatMul F32 cells=1075200 digest=fec67930f2c5eadd [reference]=645120 [workgroup_per_output,reference]=247296 [workgroup_per_output,register_tiled,reference]=75264 [register_tiled,reference]=107520
+row_invariant_candidates MatMul F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+candidates MatMul F16 cells=1075200 digest=97c9ba5c1c661c6d [reference]=913920 [workgroup_per_output,reference]=92736 [workgroup_per_output,register_tiled,reference]=28224 [register_tiled,reference]=40320
+row_invariant_candidates MatMul F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+candidates MatMul BF16 cells=1075200 digest=eb1e9885b43e130a [reference]=913920 [workgroup_per_output,reference]=92736 [workgroup_per_output,register_tiled,reference]=28224 [register_tiled,reference]=40320
+row_invariant_candidates MatMul BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+candidates MatMul I8 cells=1075200 digest=5a6b06d2c7f9a59f [reference]=806400 [packed_int8]=188160 [workgroup_per_output,packed_int8]=72576 [packed_int8,workgroup_per_output]=8064
+row_invariant_candidates MatMul I8 cells=1075200 digest=56618068f1b4b3fb []=940800 [workgroup_per_output]=134400
+candidates MatMul Q4 cells=1075200 digest=5a6b06d2c7f9a59f [reference]=806400 [packed_int8]=188160 [workgroup_per_output,packed_int8]=72576 [packed_int8,workgroup_per_output]=8064
+row_invariant_candidates MatMul Q4 cells=1075200 digest=56618068f1b4b3fb []=940800 [workgroup_per_output]=134400
+candidates MatMul Q4K cells=1075200 digest=5a6b06d2c7f9a59f [reference]=806400 [packed_int8]=188160 [workgroup_per_output,packed_int8]=72576 [packed_int8,workgroup_per_output]=8064
+row_invariant_candidates MatMul Q4K cells=1075200 digest=56618068f1b4b3fb []=940800 [workgroup_per_output]=134400
+candidates MatMul Q8K cells=1075200 digest=5a6b06d2c7f9a59f [reference]=806400 [packed_int8]=188160 [workgroup_per_output,packed_int8]=72576 [packed_int8,workgroup_per_output]=8064
+row_invariant_candidates MatMul Q8K cells=1075200 digest=56618068f1b4b3fb []=940800 [workgroup_per_output]=134400
+candidates MatMul NF4 cells=1075200 digest=5a6b06d2c7f9a59f [reference]=806400 [packed_int8]=188160 [workgroup_per_output,packed_int8]=72576 [packed_int8,workgroup_per_output]=8064
+row_invariant_candidates MatMul NF4 cells=1075200 digest=56618068f1b4b3fb []=940800 [workgroup_per_output]=134400
+candidates MatMul F4E2M1 cells=1075200 digest=5a6b06d2c7f9a59f [reference]=806400 [packed_int8]=188160 [workgroup_per_output,packed_int8]=72576 [packed_int8,workgroup_per_output]=8064
+row_invariant_candidates MatMul F4E2M1 cells=1075200 digest=56618068f1b4b3fb []=940800 [workgroup_per_output]=134400
+candidates MatMul F8E4M3 cells=1075200 digest=2e7127b563e4c3bc [reference]=967680 [workgroup_per_output,reference]=61824 [workgroup_per_output,register_tiled,reference]=18816 [register_tiled,reference]=26880
+row_invariant_candidates MatMul F8E4M3 cells=1075200 digest=d9f71685a33ecaaa []=940800 [workgroup_per_output]=134400
+candidates MatMul F8E5M2 cells=1075200 digest=2e7127b563e4c3bc [reference]=967680 [workgroup_per_output,reference]=61824 [workgroup_per_output,register_tiled,reference]=18816 [register_tiled,reference]=26880
+row_invariant_candidates MatMul F8E5M2 cells=1075200 digest=d9f71685a33ecaaa []=940800 [workgroup_per_output]=134400
+candidates MatMul Cq2 cells=1075200 digest=486800d4ff5e0bde [reference]=537600 [workgroup_per_output,reference]=397824 [register_tiled,workgroup_per_output,reference]=139776
+row_invariant_candidates MatMul Cq2 cells=1075200 digest=9e114678353f95de []=537600 [workgroup_per_output]=537600
+candidates MatMul Cq3 cells=1075200 digest=486800d4ff5e0bde [reference]=537600 [workgroup_per_output,reference]=397824 [register_tiled,workgroup_per_output,reference]=139776
+row_invariant_candidates MatMul Cq3 cells=1075200 digest=9e114678353f95de []=537600 [workgroup_per_output]=537600
+candidates MatMul Cq4 cells=1075200 digest=486800d4ff5e0bde [reference]=537600 [workgroup_per_output,reference]=397824 [register_tiled,workgroup_per_output,reference]=139776
+row_invariant_candidates MatMul Cq4 cells=1075200 digest=9e114678353f95de []=537600 [workgroup_per_output]=537600
+candidates RmsNorm F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RmsNorm F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates RmsNorm F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates RmsNorm BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RmsNorm F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RmsNorm Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RmsNorm Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RmsNorm Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RmsNorm Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates LayerNorm F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates LayerNorm F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates LayerNorm BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates LayerNorm F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates LayerNorm Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates LayerNorm Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LayerNorm Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates LayerNorm Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow F32 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow F16 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow BF16 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow I8 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow Q4 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow Q4K cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow Q8K cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow NF4 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow F4E2M1 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow F8E4M3 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow F8E5M2 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow Cq2 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow Cq3 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ArgMaxRow Cq4 cells=1075200 digest=96ec47141a09b8cc [reference,split_reduction]=998400 [split_reduction,reference]=76800
+row_invariant_candidates ArgMaxRow Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm F32 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm F16 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm BF16 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm I8 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm Q4 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm Q4K cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm Q8K cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm NF4 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm F4E2M1 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm F8E4M3 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm F8E5M2 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm Cq2 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm Cq3 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GradNorm Cq4 cells=1075200 digest=067eaee781cd1963 [reference]=537600 [split_reduction,reference]=537600
+row_invariant_candidates GradNorm Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AdamWQ8 F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates AdamWQ8 F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates AdamWQ8 BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AdamWQ8 F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AdamWQ8 Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AdamWQ8 Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AdamWQ8 Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AdamWQ8 Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates MaxAbsRow F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates MaxAbsRow F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates MaxAbsRow BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates MaxAbsRow F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates MaxAbsRow Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates MaxAbsRow Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MaxAbsRow Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates MaxAbsRow Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d F32 cells=1075200 digest=f877041d674835d0 [reference]=652800 [register_tiled,reference]=422400
+row_invariant_candidates Conv1d F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d F16 cells=1075200 digest=25ae793d1eb7e951 [reference]=916800 [register_tiled,reference]=158400
+row_invariant_candidates Conv1d F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d BF16 cells=1075200 digest=588dee4e5a52b435 [reference]=916800 [register_tiled,reference]=158400
+row_invariant_candidates Conv1d BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d I8 cells=1075200 digest=4141c1e5b0d17813 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d Q4 cells=1075200 digest=4141c1e5b0d17813 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d Q4K cells=1075200 digest=4141c1e5b0d17813 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d Q8K cells=1075200 digest=4141c1e5b0d17813 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d NF4 cells=1075200 digest=4141c1e5b0d17813 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d F4E2M1 cells=1075200 digest=4141c1e5b0d17813 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d F8E4M3 cells=1075200 digest=ef4d5c9b3963fbe1 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d F8E5M2 cells=1075200 digest=ef4d5c9b3963fbe1 [reference]=969600 [register_tiled,reference]=105600
+row_invariant_candidates Conv1d F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d Cq2 cells=1075200 digest=f877041d674835d0 [reference]=652800 [register_tiled,reference]=422400
+row_invariant_candidates Conv1d Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d Cq3 cells=1075200 digest=f877041d674835d0 [reference]=652800 [register_tiled,reference]=422400
+row_invariant_candidates Conv1d Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv1d Cq4 cells=1075200 digest=f877041d674835d0 [reference]=652800 [register_tiled,reference]=422400
+row_invariant_candidates Conv1d Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d F32 cells=1075200 digest=570566958966214d [reference]=595200 [register_tiled,reference]=480000
+row_invariant_candidates ConvTranspose1d F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d F16 cells=1075200 digest=d69b47d80f5c42bd [reference]=895200 [register_tiled,reference]=180000
+row_invariant_candidates ConvTranspose1d F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d BF16 cells=1075200 digest=44d50f14bfd3d439 [reference]=895200 [register_tiled,reference]=180000
+row_invariant_candidates ConvTranspose1d BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d I8 cells=1075200 digest=31151cddc0487efe [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d Q4 cells=1075200 digest=31151cddc0487efe [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d Q4K cells=1075200 digest=31151cddc0487efe [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d Q8K cells=1075200 digest=31151cddc0487efe [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d NF4 cells=1075200 digest=31151cddc0487efe [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d F4E2M1 cells=1075200 digest=31151cddc0487efe [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d F8E4M3 cells=1075200 digest=429fb56aaf7ee468 [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d F8E5M2 cells=1075200 digest=429fb56aaf7ee468 [reference]=955200 [register_tiled,reference]=120000
+row_invariant_candidates ConvTranspose1d F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d Cq2 cells=1075200 digest=570566958966214d [reference]=595200 [register_tiled,reference]=480000
+row_invariant_candidates ConvTranspose1d Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d Cq3 cells=1075200 digest=570566958966214d [reference]=595200 [register_tiled,reference]=480000
+row_invariant_candidates ConvTranspose1d Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates ConvTranspose1d Cq4 cells=1075200 digest=570566958966214d [reference]=595200 [register_tiled,reference]=480000
+row_invariant_candidates ConvTranspose1d Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates Softmax F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates Softmax F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates Softmax BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates Softmax F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates Softmax Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates Softmax Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Softmax Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates Softmax Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AttnBwdDScores F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates AttnBwdDScores F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates AttnBwdDScores BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates AttnBwdDScores F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AttnBwdDScores Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AttnBwdDScores Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates AttnBwdDScores Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates AttnBwdDScores Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates DepthAttention F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates DepthAttention F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates DepthAttention BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates DepthAttention F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates DepthAttention Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates DepthAttention Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates DepthAttention Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates DepthAttention Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RouterGate F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates RouterGate F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates RouterGate BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates RouterGate F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RouterGate Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RouterGate Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates RouterGate Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates RouterGate Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign F32 cells=1075200 digest=a8b4ab85f8fe4bbe [reference]=537600 [workgroup_per_output,reference]=349440 [row_tiled,workgroup_per_output,reference]=188160
+row_invariant_candidates VqAssign F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign F16 cells=1075200 digest=27f7495a1a701e5d [reference]=873600 [workgroup_per_output,reference]=131040 [row_tiled,workgroup_per_output,reference]=70560
+row_invariant_candidates VqAssign F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign BF16 cells=1075200 digest=c88f723193e3fa1e [reference]=873600 [workgroup_per_output,reference]=131040 [row_tiled,workgroup_per_output,reference]=70560
+row_invariant_candidates VqAssign BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign I8 cells=1075200 digest=6f2c2a1f5641d540 [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign Q4 cells=1075200 digest=6f2c2a1f5641d540 [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign Q4K cells=1075200 digest=6f2c2a1f5641d540 [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign Q8K cells=1075200 digest=6f2c2a1f5641d540 [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign NF4 cells=1075200 digest=6f2c2a1f5641d540 [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign F4E2M1 cells=1075200 digest=6f2c2a1f5641d540 [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign F8E4M3 cells=1075200 digest=87825d083784ce8a [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign F8E5M2 cells=1075200 digest=87825d083784ce8a [reference]=940800 [workgroup_per_output,reference]=87360 [row_tiled,workgroup_per_output,reference]=47040
+row_invariant_candidates VqAssign F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign Cq2 cells=1075200 digest=a8b4ab85f8fe4bbe [reference]=537600 [workgroup_per_output,reference]=349440 [row_tiled,workgroup_per_output,reference]=188160
+row_invariant_candidates VqAssign Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign Cq3 cells=1075200 digest=a8b4ab85f8fe4bbe [reference]=537600 [workgroup_per_output,reference]=349440 [row_tiled,workgroup_per_output,reference]=188160
+row_invariant_candidates VqAssign Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates VqAssign Cq4 cells=1075200 digest=a8b4ab85f8fe4bbe [reference]=537600 [workgroup_per_output,reference]=349440 [row_tiled,workgroup_per_output,reference]=188160
+row_invariant_candidates VqAssign Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates SparseAttention F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates SparseAttention F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates SparseAttention BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates SparseAttention F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates SparseAttention Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates SparseAttention Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates SparseAttention Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates SparseAttention Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates HcMixes F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates HcMixes F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates HcMixes BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes I8 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes Q4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes Q4K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes Q8K cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes NF4 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes F4E2M1 cells=1075200 digest=e09d4237ce7e813b [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates HcMixes F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes Cq2 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates HcMixes Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes Cq3 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates HcMixes Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates HcMixes Cq4 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates HcMixes Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt F32 cells=1075200 digest=9d64f4d9c0a7af7f [reference]=537600 [workgroup_per_output,reference]=387072 [row_tiled,workgroup_per_output,reference]=150528
+row_invariant_candidates FlashAttentionExt F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt F16 cells=1075200 digest=89431f4684a63a8a [reference]=873600 [workgroup_per_output,reference]=145152 [row_tiled,workgroup_per_output,reference]=56448
+row_invariant_candidates FlashAttentionExt F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt BF16 cells=1075200 digest=bdcdabe60d2ce02d [reference]=873600 [workgroup_per_output,reference]=145152 [row_tiled,workgroup_per_output,reference]=56448
+row_invariant_candidates FlashAttentionExt BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt I8 cells=1075200 digest=b164a4423f20e9e7 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt Q4 cells=1075200 digest=b164a4423f20e9e7 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt Q4K cells=1075200 digest=b164a4423f20e9e7 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt Q8K cells=1075200 digest=b164a4423f20e9e7 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt NF4 cells=1075200 digest=b164a4423f20e9e7 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt F4E2M1 cells=1075200 digest=b164a4423f20e9e7 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt F8E4M3 cells=1075200 digest=ec302a24186f3f16 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt F8E5M2 cells=1075200 digest=ec302a24186f3f16 [reference]=940800 [workgroup_per_output,reference]=96768 [row_tiled,workgroup_per_output,reference]=37632
+row_invariant_candidates FlashAttentionExt F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt Cq2 cells=1075200 digest=9d64f4d9c0a7af7f [reference]=537600 [workgroup_per_output,reference]=387072 [row_tiled,workgroup_per_output,reference]=150528
+row_invariant_candidates FlashAttentionExt Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt Cq3 cells=1075200 digest=9d64f4d9c0a7af7f [reference]=537600 [workgroup_per_output,reference]=387072 [row_tiled,workgroup_per_output,reference]=150528
+row_invariant_candidates FlashAttentionExt Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttentionExt Cq4 cells=1075200 digest=9d64f4d9c0a7af7f [reference]=537600 [workgroup_per_output,reference]=387072 [row_tiled,workgroup_per_output,reference]=150528
+row_invariant_candidates FlashAttentionExt Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention F32 cells=1075200 digest=3a9179290f49d50b [reference]=537600 [workgroup_per_output,reference]=537600
+row_invariant_candidates PagedAttention F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention F16 cells=1075200 digest=1cbd8879ab94ec17 [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates PagedAttention F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention BF16 cells=1075200 digest=1a54d40c08581f1f [reference]=873600 [workgroup_per_output,reference]=201600
+row_invariant_candidates PagedAttention BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention F8E4M3 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates PagedAttention F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention F8E5M2 cells=1075200 digest=37e915697266b817 [reference]=940800 [workgroup_per_output,reference]=134400
+row_invariant_candidates PagedAttention F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttention Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttention Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear I8 cells=1075200 digest=d62405cd69ea70ee [reference]=806400 [packed_int8]=268800
+row_invariant_candidates MoeExpertLinear I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear Q4 cells=1075200 digest=d62405cd69ea70ee [reference]=806400 [packed_int8]=268800
+row_invariant_candidates MoeExpertLinear Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear Q4K cells=1075200 digest=d62405cd69ea70ee [reference]=806400 [packed_int8]=268800
+row_invariant_candidates MoeExpertLinear Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear Q8K cells=1075200 digest=d62405cd69ea70ee [reference]=806400 [packed_int8]=268800
+row_invariant_candidates MoeExpertLinear Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear NF4 cells=1075200 digest=d62405cd69ea70ee [reference]=806400 [packed_int8]=268800
+row_invariant_candidates MoeExpertLinear NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear F4E2M1 cells=1075200 digest=d62405cd69ea70ee [reference]=806400 [packed_int8]=268800
+row_invariant_candidates MoeExpertLinear F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MoeExpertLinear Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MoeExpertLinear Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d F32 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv2d F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d F16 cells=1075200 digest=27d9bd43aa921896 [reference]=1047840 [register_tiled,reference]=27360
+row_invariant_candidates Conv2d F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d BF16 cells=1075200 digest=97853d5939223931 [reference]=1047840 [register_tiled,reference]=27360
+row_invariant_candidates Conv2d BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d I8 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d Q4 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d Q4K cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d Q8K cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d NF4 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d F4E2M1 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d F8E4M3 cells=1075200 digest=f54cd88f99f3b1a4 [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d F8E5M2 cells=1075200 digest=f54cd88f99f3b1a4 [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv2d F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d Cq2 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv2d Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d Cq3 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv2d Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2d Cq4 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv2d Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused F32 cells=1075200 digest=447f5f66918658b8 [reference]=1008000 [fused_flash,reference]=67200
+row_invariant_candidates PagedAttentionFused F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused I8 cells=1075200 digest=beed2519b89f879f [reference]=1011200 [fused_flash,reference]=64000
+row_invariant_candidates PagedAttentionFused I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates PagedAttentionFused Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates PagedAttentionFused Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates GatedDeltaChunkLoop Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates GatedDeltaChunkLoop Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates BatchNormReduce Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates BatchNormReduce Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Elementwise Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Elementwise Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates FlashAttention Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates FlashAttention Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d F32 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv3d F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d F16 cells=1075200 digest=27d9bd43aa921896 [reference]=1047840 [register_tiled,reference]=27360
+row_invariant_candidates Conv3d F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d BF16 cells=1075200 digest=97853d5939223931 [reference]=1047840 [register_tiled,reference]=27360
+row_invariant_candidates Conv3d BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d I8 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d Q4 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d Q4K cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d Q8K cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d NF4 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d F4E2M1 cells=1075200 digest=1071a6b3163f6dab [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d F8E4M3 cells=1075200 digest=f54cd88f99f3b1a4 [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d F8E5M2 cells=1075200 digest=f54cd88f99f3b1a4 [reference]=1056960 [register_tiled,reference]=18240
+row_invariant_candidates Conv3d F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d Cq2 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv3d Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d Cq3 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv3d Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv3d Cq4 cells=1075200 digest=c0a46b8f5339c46e [reference]=1002240 [register_tiled,reference]=72960
+row_invariant_candidates Conv3d Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward F32 cells=1075200 digest=bf0f57f50ea092d8 [reference]=710400 [register_tiled,reference]=364800
+row_invariant_candidates Conv2dBackward F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward F16 cells=1075200 digest=4666a565cf905f59 [reference]=938400 [register_tiled,reference]=136800
+row_invariant_candidates Conv2dBackward F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward BF16 cells=1075200 digest=be8de3a19d597551 [reference]=938400 [register_tiled,reference]=136800
+row_invariant_candidates Conv2dBackward BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward I8 cells=1075200 digest=2520d1ea5c7268df [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward Q4 cells=1075200 digest=2520d1ea5c7268df [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward Q4K cells=1075200 digest=2520d1ea5c7268df [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward Q8K cells=1075200 digest=2520d1ea5c7268df [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward NF4 cells=1075200 digest=2520d1ea5c7268df [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward F4E2M1 cells=1075200 digest=2520d1ea5c7268df [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward F8E4M3 cells=1075200 digest=567701c4ee899ae7 [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward F8E5M2 cells=1075200 digest=567701c4ee899ae7 [reference]=984000 [register_tiled,reference]=91200
+row_invariant_candidates Conv2dBackward F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward Cq2 cells=1075200 digest=bf0f57f50ea092d8 [reference]=710400 [register_tiled,reference]=364800
+row_invariant_candidates Conv2dBackward Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward Cq3 cells=1075200 digest=bf0f57f50ea092d8 [reference]=710400 [register_tiled,reference]=364800
+row_invariant_candidates Conv2dBackward Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Conv2dBackward Cq4 cells=1075200 digest=bf0f57f50ea092d8 [reference]=710400 [register_tiled,reference]=364800
+row_invariant_candidates Conv2dBackward Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates Embed Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates Embed Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDx Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDx Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw F32 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw F16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw BF16 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw I8 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw Q4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw Q4K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw Q8K cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw NF4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw F4E2M1 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw F8E4M3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw F8E5M2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw Cq2 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw Cq3 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates MatMulDw Cq4 cells=1075200 digest=d6347710f2fb3a5e [reference]=1075200
+row_invariant_candidates MatMulDw Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject F32 cells=1075200 digest=b9d0aaddd05beb1f [reference]=537600 [workgroup_per_output,reference]=274944 [row_tiled,workgroup_per_output,reference]=262656
+row_invariant_candidates LoraBankProject F32 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject F16 cells=1075200 digest=b13ef9a921b6c189 [reference]=873600 [workgroup_per_output,reference]=103104 [row_tiled,workgroup_per_output,reference]=98496
+row_invariant_candidates LoraBankProject F16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject BF16 cells=1075200 digest=da97a9594704e53a [reference]=873600 [workgroup_per_output,reference]=103104 [row_tiled,workgroup_per_output,reference]=98496
+row_invariant_candidates LoraBankProject BF16 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject I8 cells=1075200 digest=66d67dcadca2071b [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject I8 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject Q4 cells=1075200 digest=66d67dcadca2071b [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject Q4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject Q4K cells=1075200 digest=66d67dcadca2071b [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject Q4K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject Q8K cells=1075200 digest=66d67dcadca2071b [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject Q8K cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject NF4 cells=1075200 digest=66d67dcadca2071b [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject NF4 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject F4E2M1 cells=1075200 digest=66d67dcadca2071b [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject F4E2M1 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject F8E4M3 cells=1075200 digest=175628a8d1cf5f2e [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject F8E4M3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject F8E5M2 cells=1075200 digest=175628a8d1cf5f2e [reference]=940800 [workgroup_per_output,reference]=68736 [row_tiled,workgroup_per_output,reference]=65664
+row_invariant_candidates LoraBankProject F8E5M2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject Cq2 cells=1075200 digest=b9d0aaddd05beb1f [reference]=537600 [workgroup_per_output,reference]=274944 [row_tiled,workgroup_per_output,reference]=262656
+row_invariant_candidates LoraBankProject Cq2 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject Cq3 cells=1075200 digest=b9d0aaddd05beb1f [reference]=537600 [workgroup_per_output,reference]=274944 [row_tiled,workgroup_per_output,reference]=262656
+row_invariant_candidates LoraBankProject Cq3 cells=1075200 digest=6849754b9dec632a []=1075200
+candidates LoraBankProject Cq4 cells=1075200 digest=b9d0aaddd05beb1f [reference]=537600 [workgroup_per_output,reference]=274944 [row_tiled,workgroup_per_output,reference]=262656
+row_invariant_candidates LoraBankProject Cq4 cells=1075200 digest=6849754b9dec632a []=1075200
+exact_decode_group_rows - F32 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - F32 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - F16 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - F16 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - BF16 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - BF16 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - I8 cells=256 digest=151f6e8ec5c9df25 8=64 32=64 4=128
+i8_gemv_max_rows - I8 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - Q4 cells=256 digest=151f6e8ec5c9df25 8=64 32=64 4=128
+i8_gemv_max_rows - Q4 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - Q4K cells=256 digest=151f6e8ec5c9df25 8=64 32=64 4=128
+i8_gemv_max_rows - Q4K cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - Q8K cells=256 digest=151f6e8ec5c9df25 8=64 32=64 4=128
+i8_gemv_max_rows - Q8K cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - NF4 cells=256 digest=151f6e8ec5c9df25 8=64 32=64 4=128
+i8_gemv_max_rows - NF4 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - F4E2M1 cells=256 digest=151f6e8ec5c9df25 8=64 32=64 4=128
+i8_gemv_max_rows - F4E2M1 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - F8E4M3 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - F8E4M3 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - F8E5M2 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - F8E5M2 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - Cq2 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - Cq2 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - Cq3 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - Cq3 cells=256 digest=35a29c972ce020c8 8=64 32=192
+exact_decode_group_rows - Cq4 cells=256 digest=b8cfe5959783e3ae 32=256
+i8_gemv_max_rows - Cq4 cells=256 digest=35a29c972ce020c8 8=64 32=192
