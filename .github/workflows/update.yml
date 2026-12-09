@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+#
+# Weekly dependency and toolchain refresh. Cargo.lock and rust-toolchain.toml
+# are pinned (every build is --locked), so they move only through a reviewed
+# pull request: this workflow runs `cargo update`, moves the pinned channel to
+# the current stable Rust when that is newer, runs the same checks as ci.yml
+# on the result, and opens the pull request only if they pass. A failing
+# update leaves the branch and the red run for a person to pick up.
+name: Update
+run-name: "Update - dependencies and toolchain"
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+env:
+  UPDATE_BRANCH: ci/weekly-update
+
+jobs:
+  update:
+    name: Refresh Cargo.lock and the pinned toolchain
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes UPDATE_BRANCH
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0 # check-linear-history reads the whole history
+
+      - name: Move the pinned channel to the current stable release
+        run: |
+          latest=$(curl -fsSL --proto '=https' https://static.rust-lang.org/dist/channel-rust-stable.toml \
+            | python3 -c 'import sys,tomllib; print(tomllib.loads(sys.stdin.read())["pkg"]["rust"]["version"].split()[0])')
+          current=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml","rb"))["toolchain"]["channel"])')
+          newer=$(python3 -c 'import sys; v=lambda s: tuple(map(int, s.split("."))); print(v(sys.argv[1]) > v(sys.argv[2]))' "$latest" "$current")
+          echo "pinned $current, stable $latest"
+          if [ "$newer" = "True" ]; then
+            sed -i "s/^channel = \".*\"/channel = \"$latest\"/" rust-toolchain.toml
+          fi
+
+      - uses: ./.github/actions/toolchain
+
+      - name: Update Cargo.lock
+        run: cargo update
+
+      - name: Commit the update to its branch
+        id: diff
+        run: |
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing to update."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deps: refresh Cargo.lock and the pinned toolchain"
+          git push --force origin "HEAD:refs/heads/$UPDATE_BRANCH"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Checks on the update
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ci/weekly-update # keep equal to UPDATE_BRANCH (env is not available to `with`)
+
+  pull-request:
+    name: Open the pull request
+    needs: [update, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Open it unless one is already open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -n "$(gh pr list --head "$UPDATE_BRANCH" --state open --json number --jq '.[].number')" ]; then
+            echo "A pull request for $UPDATE_BRANCH is already open; the branch update refreshed it."
+            exit 0
+          fi
+          gh pr create --base main --head "$UPDATE_BRANCH" \
+            --title "deps: refresh Cargo.lock and the pinned toolchain" \
+            --body "Weekly refresh: \`cargo update\` and, when newer, the current stable Rust in \`rust-toolchain.toml\`. The CI checks passed on this branch (update.yml); see docs/contributing/index.md."
