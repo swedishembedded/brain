@@ -11,12 +11,13 @@
 pub use crate::rng::Rng;
 
 /// Sample a token index from `logits`. `temperature <= 0` → greedy argmax;
-/// `top_k == 0` disables top-k filtering. Mirrors `gpt2::sample::sample_logits`.
+/// `top_k == 0` disables top-k filtering. A NaN logit is the least likely
+/// token: greedy skips it and a draw gives it no mass.
 pub fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, rng: &mut Rng) -> u32 {
     if temperature <= 0.0 {
         return argmax(logits) as u32;
     }
-    let mut scaled: Vec<f32> = logits.iter().map(|&l| l / temperature).collect();
+    let mut scaled: Vec<f32> = logits.iter().map(|&l| if l.is_nan() { f32::NEG_INFINITY } else { l / temperature }).collect();
 
     if top_k > 0 && top_k < scaled.len() {
         let mut idx: Vec<usize> = (0..scaled.len()).collect();
@@ -46,6 +47,8 @@ pub fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, rng: &mut R
     (scaled.len() - 1) as u32
 }
 
+/// The first index of the largest value; a NaN never wins (`x > best` is false for it). `model::hostmath::argmax_row`
+/// keeps the same rule a layer up, where this crate cannot reach.
 fn argmax(v: &[f32]) -> usize {
     v.iter()
         .enumerate()
@@ -61,6 +64,21 @@ mod tests {
     fn greedy_picks_argmax() {
         let mut rng = Rng::new(crate::rng::random_seed());
         assert_eq!(sample_logits(&[0.1, 5.0, 0.2, -1.0], 0.0, 0, &mut rng), 1);
+    }
+
+    /// A NaN logit is the least likely token: greedy and every draw skip it, and a `top_k` cut over a row holding
+    /// one does not panic.
+    #[test]
+    fn a_nan_logit_is_never_drawn() {
+        let mut rng = Rng::new(crate::rng::random_seed());
+        let logits = [f32::NAN, 0.5, 2.0, f32::NAN, 1.0];
+        assert_eq!(sample_logits(&logits, 0.0, 0, &mut rng), 2);
+        for top_k in [0, 2, 4] {
+            for _ in 0..50 {
+                let t = sample_logits(&logits, 1.0, top_k, &mut rng);
+                assert!(t != 0 && t != 3, "top_k {top_k}: drew the NaN logit {t}");
+            }
+        }
     }
 
     #[test]
