@@ -24,6 +24,7 @@ use model::block::{self, KernelIds};
 use model::dispatch::I8Scratch;
 use model::ops::{Ops, TierPolicy, Weight};
 use model::kv_offload::{HostKvPool, KvOffload, KvOffloadError, OffloadStats};
+use model::hostmath::argmax_row;
 use model::kv_tier::{FlashDecode, FlashDecodeShape, KvTier};
 use model::paged::{BlockAllocator, BlockTable, KvNamespace, PrefixCache, BASE_KV_NAMESPACE};
 use model::serve::{Drawn, RowDraw};
@@ -4515,16 +4516,6 @@ impl Engine {
         self.gpu.submit(&[], &steps);
     }
 
-    fn argmax(s: &[f32]) -> u32 {
-        let mut bi = 0;
-        for i in 1..s.len() {
-            if s[i] > s[bi] {
-                bi = i;
-            }
-        }
-        bi as u32
-    }
-
     /// Prefill every prompt, then read back the K/V rows each one wrote and
     /// accumulate per-`(layer, K|V, kv_head)` activation-magnitude statistics
     /// (`model::actstats`) - the design input for a calibrated INT8 KV scale
@@ -4620,7 +4611,7 @@ impl Engine {
         for (i, prompt) in prompts.iter().enumerate() {
             assert!(!prompt.is_empty(), "empty prompt");
             let hidden = self.prefill(&mut seqs[i].table, prompt);
-            let first = Self::argmax(&self.logits(&hidden));
+            let first = argmax_row(&self.logits(&hidden));
             seqs[i].generated.push(first);
             if Some(first) == eos {
                 seqs[i].done = true;
@@ -4646,7 +4637,7 @@ impl Engine {
             };
             let d = self.cfg.d_model as usize;
             for (bi, &si) in active.iter().enumerate() {
-                let next = Self::argmax(&self.logits(&hidden[bi * d..(bi + 1) * d]));
+                let next = argmax_row(&self.logits(&hidden[bi * d..(bi + 1) * d]));
                 seqs[si].generated.push(next);
                 if Some(next) == eos {
                     seqs[si].done = true;
@@ -5497,8 +5488,8 @@ mod tests {
         let mut t1 = BlockTable::new();
         let h0 = eng.prefill(&mut t0, &[1u32, 5, 3]);
         let h1 = eng.prefill(&mut t1, &[7u32, 2, 4]);
-        let tok0 = Engine::argmax(&eng.logits(&h0));
-        let tok1 = Engine::argmax(&eng.logits(&h1));
+        let tok0 = argmax_row(&eng.logits(&h0));
+        let tok1 = argmax_row(&eng.logits(&h1));
 
         // Step 1 at bsz=2: cache miss - builds and records the tape.
         let bg_before = per_dispatch_objects(&eng);
@@ -5512,8 +5503,8 @@ mod tests {
         // cache, so the cache assertion below is taken immediately before/
         // after ONLY the second `forward_batched` call.
         let d = cfg.d_model as usize;
-        let tok0b = Engine::argmax(&eng.logits(&out1[..d]));
-        let tok1b = Engine::argmax(&eng.logits(&out1[d..2 * d]));
+        let tok0b = argmax_row(&eng.logits(&out1[..d]));
+        let tok1b = argmax_row(&eng.logits(&out1[d..2 * d]));
 
         // Step 2 at the SAME bsz=2 with DIFFERENT token/position inputs
         // (positions advanced, new tokens): cache hit.
@@ -5971,7 +5962,7 @@ mod tests {
         let mut inputs = Vec::new();
         for (t, p) in tables.iter_mut().zip(prompts.iter()) {
             let h = eng.prefill(t, p);
-            inputs.push(Engine::argmax(&eng.logits(&h)));
+            inputs.push(argmax_row(&eng.logits(&h)));
         }
         for _ in 0..4 {
             let hidden = {
@@ -5985,7 +5976,7 @@ mod tests {
             // reduced by a plain host linear-scan argmax instead.
             let d = eng.cfg.d_model as usize;
             let host: Vec<u32> =
-                (0..inputs.len()).map(|i| Engine::argmax(&eng.logits(&hidden[i * d..(i + 1) * d]))).collect();
+                (0..inputs.len()).map(|i| argmax_row(&eng.logits(&hidden[i * d..(i + 1) * d]))).collect();
             assert_eq!(dev, host, "device head picked a different token than the host head");
             inputs = host;
         }
@@ -6657,7 +6648,7 @@ mod tests {
         let mut inputs = Vec::new();
         for (t, p) in tables.iter_mut().zip(prompts.iter()) {
             let h = eng.prefill(t, p);
-            inputs.push(Engine::argmax(&eng.logits(&h)));
+            inputs.push(argmax_row(&eng.logits(&h)));
         }
         let k = 40usize;
         let bsz = inputs.len() as u32;
@@ -6752,7 +6743,7 @@ mod tests {
         let mut inputs = Vec::new();
         for (t, p) in tables.iter_mut().zip(prompts.iter()) {
             let h = eng.prefill(t, p);
-            inputs.push(Engine::argmax(&eng.logits(&h)));
+            inputs.push(argmax_row(&eng.logits(&h)));
         }
         for _ in 0..3 {
             let hidden = {
@@ -6766,7 +6757,7 @@ mod tests {
             let dev = eng.greedy_from_hidden(inputs.len() as u32);
             let d = eng.cfg.d_model as usize;
             let host: Vec<u32> =
-                (0..inputs.len()).map(|i| Engine::argmax(&eng.logits(&hidden[i * d..(i + 1) * d]))).collect();
+                (0..inputs.len()).map(|i| argmax_row(&eng.logits(&hidden[i * d..(i + 1) * d]))).collect();
             assert_eq!(dev, host, "split argmax diverged from the host head");
             inputs = host;
         }
@@ -7258,7 +7249,7 @@ mod tests {
             let mut t = BlockTable::new();
             let mut hidden = e.prefill(&mut t, &prompt);
             for _ in 0..6 {
-                let next = Engine::argmax(&e.logits(&hidden));
+                let next = argmax_row(&e.logits(&hidden));
                 let mut one = [&mut t];
                 hidden = e.forward_batched(&mut one, &[next]);
             }
