@@ -309,6 +309,15 @@ sha2.workspace = true
 name = "chat_finetune"
 required-features = ["study"]
 
+# Both call `study`-gated entry points of the fine-tune surface.
+[[example]]
+name = "emit_held_out_records"
+required-features = ["study"]
+
+[[example]]
+name = "score_tokens_qwen35"
+required-features = ["study"]
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
