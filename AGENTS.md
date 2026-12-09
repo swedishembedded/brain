@@ -78,8 +78,8 @@ Enforced by `make check/scope`; `CHANGELOG.md` is exempt.
 
 ## Commands
 
-Build and test through the Makefile, never raw `cargo`: the targets share one
-`./target` and the flags the project expects. `make help` lists every target.
+Build and test through the Makefile, never raw `cargo` (one `./target`, `--locked`,
+the pinned toolchain; updating pins: `docs/contributing/index.md`). `make help` lists targets.
 
 ```bash
 make build/debug | build/release     # the brain binary

@@ -22,6 +22,26 @@ How the gates map onto continuous integration and the release is in
 Every source file carries an SPDX identifier and a copyright line; `make check/spdx`
 verifies them.
 
+## Pinned inputs
+
+The compiler is pinned in `rust-toolchain.toml` (channel, components and the
+macOS cross targets) and the dependencies in the committed `Cargo.lock`. Every
+Makefile target, gate and workflow runs cargo with `--locked`, so a lock that
+no longer matches the manifests fails instead of being re-resolved; if you
+change a dependency, commit the new `Cargo.lock` with it.
+
+Both move on purpose, in a reviewed change:
+
+```bash
+cargo update                  # dependencies: review `git diff Cargo.lock`
+# toolchain: edit `channel` in rust-toolchain.toml, then `rustup toolchain install`
+make check/clippy             # and the scoped tests for what moved
+```
+
+The weekly `update` workflow (`.github/workflows/update.yml`, also runnable by
+hand) does the same, runs the CI checks on the result and opens a pull request.
+`dependabot.yml` keeps the pinned GitHub Actions current.
+
 ## Documentation
 
 The documentation lives in `docs/` and is the source of truth for the website.

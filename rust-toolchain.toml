@@ -3,7 +3,7 @@
 #
 # The one compiler every developer, CI job and release build uses. It moves
 # only through a reviewed change (the weekly update workflow opens one); see
-# docs/development/dependencies.md. The macOS targets are the ones ci.yml and
+# docs/contributing/index.md. The macOS targets are the ones ci.yml and
 # release.yml cross-build.
 [toolchain]
 channel = "1.100.0"
