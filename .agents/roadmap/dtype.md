@@ -90,15 +90,14 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   parts `layernorm_stats` / `layernorm_dx`; over `model::ops::norm_kernels`,
   twins chosen by `block::rms_variant` / `ln_variant` as before) carry the
   LayerNorms of gpt2, clip's text and EVA towers, horizon (whose split-K
-  gain gradient stays its own), toyseq2seq, toypid and decide's encoder and
-  head, forward and adjoint,
+  gain gradient stays its own), toyseq2seq, toypid, decide's encoder and
+  head and sam1's blocks, forward and adjoint,
   t5encoder's RMSNorms and flux1's LayerNorms and QK-RMSNorms.
   Hand-numbered norm rows (`rmsnorm*`, `layernorm*`, `ln_*`, `gn_*`,
-  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 323, was 379.
+  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 315, was 379.
   Not on the façade yet:
-  - sam1 and sam2's LayerNorms (the common four-step adjoint): neither
-    builds an `Ops` yet, and `sam1::PIPELINES` is a `const` that
-    deepseekocr2, deepseek2ocr, deepseekvl and gradcheck compose.
+  - sam2's LayerNorms (the common four-step adjoint): it builds no `Ops`
+    yet.
   - The RMSNorm backward, two rules: `block::rmsnorm_bwd` (coalesced dx,
     gain gradient split from 2048 rows) and `rmsnorm_bwd_at` (per-element,
     one stage). An `Ops` form would delegate to either without a third

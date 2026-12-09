@@ -158,7 +158,7 @@ fn profile_mode() {
     let cfg = SamViTConfig::deepseek_ocr();
     let init: HashMap<String, Vec<f32>> = init_dense(&cfg, 7);
     let image = synthetic_image(&cfg);
-    let gpu = Gpu::new_cpu(PIPELINES);
+    let gpu = Gpu::new_cpu(&PIPELINES);
     let t_build = Instant::now();
     let enc = SamEncoder::new_on(gpu.share(), cfg, &init, 7, false);
     enc.write_image(&image);
@@ -190,7 +190,7 @@ fn main() {
     }
     let reps: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(5);
 
-    bench_backend("CPU", Gpu::new_cpu(PIPELINES), reps);
+    bench_backend("CPU", Gpu::new_cpu(&PIPELINES), reps);
 
     if std::env::args().any(|a| a == "--cpu-only") {
         println!("\n--cpu-only: skipping the wgpu comparison.");
@@ -200,5 +200,5 @@ fn main() {
     // (crates/sam1/tests/it/wgpu_block_count_corruption.rs) -- not shipped, not
     // used for anything but this timing reference. This model is served on the
     // CPU backend regardless of what this number shows.
-    bench_backend("wgpu (NOT shipped -- known output corruption, timing reference only)", Gpu::new_gpu(PIPELINES), reps);
+    bench_backend("wgpu (NOT shipped -- known output corruption, timing reference only)", Gpu::new_gpu(&PIPELINES), reps);
 }

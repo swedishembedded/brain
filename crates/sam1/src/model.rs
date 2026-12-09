@@ -9,8 +9,8 @@
 //!     resample+gather, itself composed from `embed`/`scale_row`/`add2`) and
 //!     `RelPos` (the six `attn_relpos_*` dispatches);
 //!   * `model::block` -- `chunked_bidir_fwd` / `chunked_bidir_bwd` with the
-//!     rel-pos `Option` engaged, and the `LayerNormIds` seam that picks the
-//!     coalesced `layernorm_rows` family;
+//!     rel-pos `Option` engaged;
+//!   * `model::ops::Ops` -- the block LayerNorms, forward and adjoint;
 //!   * `vision::blocks` -- `Conv` (patch embed, the two neck convs, the two
 //!     compressor convs) and `LayerNorm2d` (channels-first, forward+backward).
 //!
@@ -70,10 +70,12 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use gpu_core::provider::library::{BatchedProduct, GemmPrecision, LibraryGemmProvider, Operand};
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
-use model::block::{self, CrossBwdIds, CrossIds, LayerNormIds};
+use model::block::{self, CrossBwdIds, CrossIds};
+use model::ops::{LayerNormGrad, NormRows, Ops};
 use model::saved::SavedPolicy;
 use model::vit::{
     scatter_rows, window_partition, window_reverse, RelPos, RelPosAxis, RelPosBwd, RelPosIds, RelPosTableIds,
@@ -84,10 +86,9 @@ use vision::{Act, Conv, ConvNames, ConvSpec, Ctx, LayerNorm2d, Ln2dNames, Norm, 
 
 use crate::config::{SamViTConfig, HD_ALPHA, NECK, NECK_HD};
 
-/// Kernels this crate dispatches, by name. Nothing here holds a positional
-/// index: `vision::ConvKernelIds::resolve` and `Gpu::kernel_index` both key on
-/// the name, so the order is irrelevant.
-pub const PIPELINES: &[(&str, &str)] = &[
+/// The kernels this crate dispatches by its own name lookups. Nothing here holds a positional index:
+/// `vision::ConvKernelIds::resolve` and `Gpu::kernel_index` both key on the name, so the order is irrelevant.
+const OWN_PIPELINES: &[(&str, &str)] = &[
     // ---- conv half (patch embed, neck, compressor) ----
     ("conv2d", kernels::CONV2D),
     ("conv2d_dx", kernels::CONV2D_DX),
@@ -95,15 +96,6 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("conv_bias", kernels::CONV_BIAS),
     ("nchw_nlc", kernels::NCHW_NLC),
     ("nlc_nchw", kernels::NLC_NCHW),
-    // ---- LayerNorm family (block norms + the two LayerNorm2d) ----
-    ("layernorm", kernels::LAYERNORM),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats", kernels::LN_STATS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
     // ---- linear algebra ----
     ("matmul", kernels::MATMUL),
     ("matmul_reg3", kernels::MATMUL_REG3),
@@ -161,6 +153,18 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("bias_grad_final", kernels::BIAS_GRAD_FINAL),
 ];
 
+/// Every kernel a `Gpu` running the tower registers, and what a caller building one for it (a vision tower that
+/// embeds SAM-1) passes: [`OWN_PIPELINES`], then the shared façade's set, through which the block LayerNorms run
+/// ([`Ops::layernorm`], [`Ops::layernorm_bwd`]); the neck's `LayerNorm2d` resolves the same LayerNorm kernels by name.
+/// A kernel is compiled on its first dispatch, so the façade kernels the tower never runs cost nothing. Each name
+/// once, [`OWN_PIPELINES`]' spelling first.
+pub static PIPELINES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    let mut list = OWN_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
+    list
+});
+
 /// Partial sums per `hd_alpha` gradient reduction: `bias_grad_part` over a
 /// single column, so this is the reduction's whole parallelism. At DeepSeek-VL's
 /// 1024x24x24 output each partial folds 2304 elements.
@@ -168,9 +172,6 @@ const ALPHA_GRAD_P: u32 = 256;
 
 /// Pipeline indices resolved by NAME.
 struct Ids {
-    ln: LayerNormIds,
-    ln_dgamma: usize,
-    ln_dbeta: usize,
     matmul: usize,
     matmul_reg3: usize,
     matmul_dx: usize,
@@ -210,9 +211,6 @@ impl Ids {
     fn new(g: &Gpu) -> Ids {
         let k = |n: &str| g.kernel_index(n).unwrap_or_else(|| panic!("sam1: kernel {n:?} not registered"));
         Ids {
-            ln: LayerNormIds::resolve(g, k("layernorm"), k("ln_stats"), k("layernorm_dx")),
-            ln_dgamma: k("layernorm_dgamma"),
-            ln_dbeta: k("layernorm_dbeta"),
             matmul: k("matmul"),
             matmul_reg3: k("matmul_reg3"),
             matmul_dx: k("matmul_dx"),
@@ -792,6 +790,8 @@ struct HdBwd {
 /// the full analytic backward of a scalar objective on that output.
 pub struct SamEncoder {
     pub gpu: Gpu,
+    /// The shared façade the block LayerNorms run through, on a handle shared with [`Self::gpu`].
+    ops: Ops,
     pub cfg: SamViTConfig,
     pub ps: ParamStore,
     ids: Ids,
@@ -875,7 +875,7 @@ impl SamEncoder {
     ) -> SamEncoder {
         cfg.check_bindable();
         let ids = Ids::new(&gpu);
-        let conv_ids = vision::ConvKernelIds::resolve(PIPELINES);
+        let conv_ids = vision::ConvKernelIds::resolve(&PIPELINES);
         let role = if train { Role::Trainable } else { Role::Frozen };
         let roles: Vec<(String, usize, Role)> =
             cfg.param_list().into_iter().map(|(n, numel)| (n, numel, role)).collect();
@@ -960,6 +960,7 @@ impl SamEncoder {
             dir,
             fwd_done: Cell::new(false),
             saved: SavedPolicy::Keep,
+            ops: Ops::new(gpu.share()).unwrap_or_else(|e| panic!("sam1: the tower's Gpu lacks the shared kernel set (sam1::PIPELINES): {e}")),
             gpu,
             cfg,
             ps,
@@ -1231,7 +1232,8 @@ impl SamEncoder {
         if !self.tables_ready.get() {
             b.build_tables(g, &self.ids, &self.ps, &mut steps);
         }
-        steps.push(block::layernorm_fwd(g, &self.ids.ln, x, w("norm1.weight"), w("norm1.bias"), &b.ln1, c, rows, cfg.eps));
+        let ln = NormRows { dim: c, rows, eps: cfg.eps };
+        self.ops.layernorm(&mut steps, ln, x, (w("norm1.weight"), w("norm1.bias")), &b.ln1);
 
         // Zero-padded window partition. The sentinel row of `ln1` is zero
         // because the submit below clears the whole buffer first, so a pad
@@ -1281,7 +1283,7 @@ impl SamEncoder {
         };
         steps.push(g.step(self.ids.add2, &[x, branch, &b.res], &[rows * c], rows * c));
 
-        steps.push(block::layernorm_fwd(g, &self.ids.ln, &b.res, w("norm2.weight"), w("norm2.bias"), &b.ln2, c, rows, cfg.eps));
+        self.ops.layernorm(&mut steps, ln, &b.res, (w("norm2.weight"), w("norm2.bias")), &b.ln2);
         self.linear(&mut steps, &b.ln2, w("mlp.fc1.weight"), &b.h, (rows, c, m));
         steps.push(g.step(self.ids.bias_add, &[&b.h, w("mlp.fc1.bias")], &[rows, m], rows * m));
         steps.push(g.step(self.ids.gelu, &[&b.h, &b.h2], &[rows * m], rows * m));
@@ -1389,10 +1391,9 @@ impl SamEncoder {
         steps.push(g.step(self.ids.matmul_dx, &[&bb.d_h, w("mlp.fc1.weight"), &bb.d_ln], &[rows, c, m, 0], rows * c));
         steps.push(g.step(self.ids.matmul_dw, &[&bb.d_h, &b.ln2, gr("mlp.fc1.weight")], &[rows, c, m], m * c));
         steps.push(g.step(self.ids.bias_grad, &[&bb.d_h, gr("mlp.fc1.bias")], &[rows, m], m));
-        steps.push(block::ln_stats_fwd(g, &self.ids.ln, &b.res, &bb.mean, &bb.inv, c, rows, cfg.eps));
-        steps.push(g.step(self.ids.ln_dgamma, &[&bb.d_ln, &b.res, &bb.mean, &bb.inv, gr("norm2.weight")], &[c, rows], c));
-        steps.push(g.step(self.ids.ln_dbeta, &[&bb.d_ln, gr("norm2.bias")], &[c, rows], c));
-        steps.push(block::layernorm_dx_bwd(g, &self.ids.ln, &b.res, w("norm2.weight"), &bb.d_ln, &bb.tmp, c, rows, cfg.eps));
+        let ln = NormRows { dim: c, rows, eps: cfg.eps };
+        let grad = LayerNormGrad { x: &b.res, gamma: w("norm2.weight"), dy: &bb.d_ln, dx: &bb.tmp, mean: &bb.mean, inv: &bb.inv, dgamma: gr("norm2.weight"), dbeta: gr("norm2.bias") };
+        self.ops.layernorm_bwd(&mut steps, ln, &grad);
         steps.push(g.step(self.ids.add2, &[d_out, &bb.tmp, &bb.d_res], &[rows * c], rows * c));
 
         // ---- attention half (upstream d_res) ----
@@ -1443,10 +1444,8 @@ impl SamEncoder {
             }
             None => &bb.d_wm,
         };
-        steps.push(block::ln_stats_fwd(g, &self.ids.ln, x, &bb.mean, &bb.inv, c, rows, cfg.eps));
-        steps.push(g.step(self.ids.ln_dgamma, &[d_ln1, x, &bb.mean, &bb.inv, gr("norm1.weight")], &[c, rows], c));
-        steps.push(g.step(self.ids.ln_dbeta, &[d_ln1, gr("norm1.bias")], &[c, rows], c));
-        steps.push(block::layernorm_dx_bwd(g, &self.ids.ln, x, w("norm1.weight"), d_ln1, &bb.tmp, c, rows, cfg.eps));
+        let grad = LayerNormGrad { x, gamma: w("norm1.weight"), dy: d_ln1, dx: &bb.tmp, mean: &bb.mean, inv: &bb.inv, dgamma: gr("norm1.weight"), dbeta: gr("norm1.bias") };
+        self.ops.layernorm_bwd(&mut steps, ln, &grad);
         steps.push(g.step(self.ids.add2, &[&bb.d_res, &bb.tmp, &bb.d_x], &[rows * c], rows * c));
         // `d_proj` is the ONE gradient buffer here that is not fully assigned by
         // its writer: the scatter touches only the real rows, and the pad slots

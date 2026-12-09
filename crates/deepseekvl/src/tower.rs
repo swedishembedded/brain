@@ -102,7 +102,7 @@ impl HybridTower {
         let sam_src = sam1::hf::source(rd, rd.names(), crate::import::SAM_PREFIX, &sam_cfg, sam1::hf::Spelling::DeepseekVl)?;
 
         let gpu = Gpu::new(PROJECTOR_PIPELINES);
-        let sam = SamEncoder::new_inference(gpu.new_like(sam1::PIPELINES), sam_cfg, &sam_src, 0);
+        let sam = SamEncoder::new_inference(gpu.new_like(&sam1::PIPELINES), sam_cfg, &sam_src, 0);
         let siglip = ClipVision::new_on(gpu.new_like(CLIP_VISION_PIPELINES), siglip_cfg, 1, PatchSource::Pixels, &siglip_w);
         let aligner = MlpProjector::new_frozen(&gpu, pcfg, rows, &aligner_w)?;
         let high_in = gpu.storage((rows * cfg.high.output_dim) as u64);

@@ -74,7 +74,7 @@ fn real_weight_composite_greedy_decode_global_view() {
     println!("== deepseek-ocr-2 real-weight composed loop (prompt {}, +{N_NEW} greedy, image rows {:?})", prompt.len(), prompt.image_run());
 
     // ---- real SAM, global view, constant fill ----------------------------
-    let gpu_sam = gpu_core::testgpu::dev(sam1::PIPELINES);
+    let gpu_sam = gpu_core::testgpu::dev(&sam1::PIPELINES);
     let vision_init = import::vision_reader(&files).expect("open the vision expansion");
     let sam = SamEncoder::new_inference(gpu_sam, vision_cfg.sam.clone(), &vision_init, 0);
     let image = vec![0.5f32; (3 * vision_cfg.sam.image_h() * vision_cfg.sam.image_w()) as usize];

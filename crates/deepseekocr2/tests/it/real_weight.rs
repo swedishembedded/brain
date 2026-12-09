@@ -70,7 +70,7 @@ fn real_weight_composite_forward_global_view() {
     mem("vision config derived");
 
     // ---- real SAM, global view, constant fill ----------------------------
-    let gpu_sam = gpu_core::testgpu::dev(sam1::PIPELINES);
+    let gpu_sam = gpu_core::testgpu::dev(&sam1::PIPELINES);
     let vision_init = import::vision_reader(&files).expect("open the vision expansion");
     let sam = SamEncoder::new_inference(gpu_sam, vision_cfg.sam.clone(), &vision_init, 0);
     let image = vec![0.5f32; (3 * vision_cfg.sam.image_h() * vision_cfg.sam.image_w()) as usize];

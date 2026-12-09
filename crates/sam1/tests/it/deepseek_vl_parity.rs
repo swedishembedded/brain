@@ -64,7 +64,7 @@ fn deepseek_vl_sam_tower_matches_the_reference() {
 
     let reader = WeightReader::open_hf_dir(std::path::Path::new(&dir)).expect("open the DeepSeek-VL checkpoint");
     let weights = sam1::hf::source(&reader, reader.names(), PREFIX, &cfg, Spelling::DeepseekVl).expect("two-way coverage of the SAM tower");
-    let gpu = gpu_core::testgpu::dev(sam1::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&sam1::PIPELINES);
     let enc = SamEncoder::new_inference(gpu, cfg.clone(), &weights, 0);
 
     // The checkpoint's own scale, exactly, and what the reference ran with:

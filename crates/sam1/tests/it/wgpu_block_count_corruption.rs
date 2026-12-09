@@ -173,9 +173,9 @@ fn skip() -> bool {
 fn cpu_backend_block0_is_unaffected_by_a_third_block() {
     assert_prefix_unaffected_by_a_later_block(
         "cpu",
-        Gpu::new_cpu(sam1::PIPELINES),
+        Gpu::new_cpu(&sam1::PIPELINES),
         2,
-        Gpu::new_cpu(sam1::PIPELINES),
+        Gpu::new_cpu(&sam1::PIPELINES),
         3,
     );
 }
@@ -193,9 +193,9 @@ fn wgpu_backend_block0_is_unaffected_by_a_third_block() {
     }
     assert_prefix_unaffected_by_a_later_block(
         "wgpu",
-        Gpu::new_wgpu(sam1::PIPELINES),
+        Gpu::new_wgpu(&sam1::PIPELINES),
         2,
-        Gpu::new_wgpu(sam1::PIPELINES),
+        Gpu::new_wgpu(&sam1::PIPELINES),
         3,
     );
 }
@@ -220,9 +220,9 @@ fn wgpu_backend_block1_is_unaffected_at_five_layers() {
     }
     assert_prefix_unaffected_by_a_later_block(
         "wgpu",
-        Gpu::new_wgpu(sam1::PIPELINES),
+        Gpu::new_wgpu(&sam1::PIPELINES),
         2,
-        Gpu::new_wgpu(sam1::PIPELINES),
+        Gpu::new_wgpu(&sam1::PIPELINES),
         5,
     );
 }
@@ -246,9 +246,9 @@ fn wgpu_backend_block0_is_unaffected_at_full_twelve_layers() {
     }
     assert_prefix_unaffected_by_a_later_block(
         "wgpu",
-        Gpu::new_wgpu(sam1::PIPELINES),
+        Gpu::new_wgpu(&sam1::PIPELINES),
         2,
-        Gpu::new_wgpu(sam1::PIPELINES),
+        Gpu::new_wgpu(&sam1::PIPELINES),
         12,
     );
 }
@@ -276,9 +276,9 @@ fn wgpu_backend_block0_is_unaffected_by_a_third_block_repeated_10x() {
     for i in 0..N {
         assert_prefix_unaffected_by_a_later_block(
             &format!("wgpu run {}/{N}", i + 1),
-            Gpu::new_wgpu(sam1::PIPELINES),
+            Gpu::new_wgpu(&sam1::PIPELINES),
             2,
-            Gpu::new_wgpu(sam1::PIPELINES),
+            Gpu::new_wgpu(&sam1::PIPELINES),
             3,
         );
     }

@@ -143,7 +143,7 @@ impl DeepEncoder {
         let (gh, gw) = cfg.token_grid();
         let n = gh * gw;
 
-        let sam = SamEncoder::new_on(dev(sam1::model::PIPELINES), cfg.sam.clone(), init, seed, train);
+        let sam = SamEncoder::new_on(dev(&sam1::model::PIPELINES), cfg.sam.clone(), init, seed, train);
         assert_eq!(sam.out_len(), (n * cfg.compressor_out()) as usize, "compressor output disagrees with the token grid");
 
         let (clip_cfg, clip_src) = (cfg.clip.clone(), PatchSource::Tokens { grid: (gh, gw) });

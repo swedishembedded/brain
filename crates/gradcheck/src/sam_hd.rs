@@ -76,7 +76,7 @@ impl CheckModel for Check {
 }
 
 fn fixture(seed: u64) -> Check {
-    let g = gpu_core::testgpu::dev(sam1::PIPELINES);
+    let g = gpu_core::testgpu::dev(&sam1::PIPELINES);
     let enc = SamEncoder::with_dense_init(g, SamViTConfig::tiny_hd(), seed);
     enc.write_weight(HD_ALPHA, &[ALPHA]);
     Check(enc)

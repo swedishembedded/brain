@@ -171,9 +171,9 @@ pub fn load(dir: &str, placement: DecoderDevice) -> Result<DeepseekOcr2Instance,
     // One set of towers per encoder thread: their scratch is per instance, so two pages encode at once only with two sets.
     let towers: Vec<(SamEncoder, SamEncoder, Resampler)> = (0..ocrserve::ENCODE_WORKERS)
         .map(|_| {
-            let mut sam_global = SamEncoder::new_inference(ocrserve::serving_gpu(sam1::PIPELINES), cfg.sam.clone(), &vision, 0);
+            let mut sam_global = SamEncoder::new_inference(ocrserve::serving_gpu(&sam1::PIPELINES), cfg.sam.clone(), &vision, 0);
             let tile_weights = GridSource::new(&vision, (cfg.sam.grid_h, cfg.sam.grid_w), (tile_grid, tile_grid), cfg.sam.d_model);
-            let mut sam_tile = SamEncoder::new_inference(ocrserve::serving_gpu(sam1::PIPELINES), cfg.sam.at_grid(tile_grid, tile_grid), &tile_weights, 0);
+            let mut sam_tile = SamEncoder::new_inference(ocrserve::serving_gpu(&sam1::PIPELINES), cfg.sam.at_grid(tile_grid, tile_grid), &tile_weights, 0);
             let mut resampler = Resampler::new_on(ocrserve::serving_gpu(crate::encoder::PIPELINES), cfg.clone(), &vision, false);
             if let Some(precision) = ocrserve::config().gemm {
                 sam_global.set_gemm_precision(precision);

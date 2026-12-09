@@ -62,13 +62,13 @@ fn real_mmproj_sam_tower_agrees_cpu_vs_wgpu_at_full_depth() {
     // reused because it is already proven not to hide an axis-order bug.
     let px = vec![0.5f32; 3 * cfg.image_h() as usize * cfg.image_w() as usize];
 
-    let cpu = gpu_core::Gpu::new_cpu(sam1::PIPELINES);
+    let cpu = gpu_core::Gpu::new_cpu(&sam1::PIPELINES);
     let enc_cpu = SamEncoder::new_inference(cpu, cfg.clone(), &weights, 0);
     enc_cpu.write_image(&px);
     let obj_cpu = enc_cpu.objective();
     assert!(obj_cpu.is_finite(), "CPU forward produced a non-finite objective");
 
-    let wgpu = gpu_core::Gpu::new_wgpu(sam1::PIPELINES);
+    let wgpu = gpu_core::Gpu::new_wgpu(&sam1::PIPELINES);
     let enc_wgpu = SamEncoder::new_inference(wgpu, cfg.clone(), &weights, 0);
     enc_wgpu.write_image(&px);
     let obj_wgpu = enc_wgpu.objective();

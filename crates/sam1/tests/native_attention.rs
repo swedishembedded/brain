@@ -23,7 +23,7 @@ fn config() -> SamViTConfig {
 fn build(native: bool) -> SamEncoder {
     let cfg = config();
     gpu_core::set_native_kernels(native);
-    let enc = SamEncoder::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), &init_dense(&cfg, 5), 0, false);
+    let enc = SamEncoder::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), &init_dense(&cfg, 5), 0, false);
     gpu_core::set_native_kernels(true);
     enc
 }

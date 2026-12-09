@@ -69,6 +69,12 @@ fn the_inference_forward_stays_pinned() {
     assert_text_pinned("sam1 inference forward census", &lines, INFERENCE_CENSUS);
 }
 
+/// The tower builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
+#[brain_testutil::test]
+fn the_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&PIPELINES);
+}
+
 const TRAIN_STEP: Pins = Pins {
     bits: 0x8f4f718a6a19436b,
     tensors: &[

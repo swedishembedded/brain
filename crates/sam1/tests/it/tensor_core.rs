@@ -22,7 +22,7 @@ fn config() -> SamViTConfig {
 
 fn encoder(precision: GemmPrecision, train: bool) -> SamEncoder {
     let cfg = config();
-    let mut enc = SamEncoder::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), &init_dense(&cfg, 5), 0, train);
+    let mut enc = SamEncoder::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), &init_dense(&cfg, 5), 0, train);
     enc.set_gemm_precision(precision);
     enc
 }

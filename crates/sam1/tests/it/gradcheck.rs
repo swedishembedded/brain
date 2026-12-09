@@ -143,7 +143,7 @@ impl CheckModel for Check {
 fn fixture(seed: u64) -> Check {
     // The pooled test device, never a fresh `Gpu::new` -- the entry points below
     // share one device per test binary.
-    let g = gpu_core::testgpu::dev(sam1::PIPELINES);
+    let g = gpu_core::testgpu::dev(&sam1::PIPELINES);
     Check(SamEncoder::with_dense_init(g, SamViTConfig::tiny(), seed))
 }
 

@@ -19,7 +19,7 @@ use sam1::init::init_dense;
 use sam1::{SamEncoder, SamViTConfig, PIPELINES};
 
 fn run(cfg: &SamViTConfig, weights: &std::collections::HashMap<String, Vec<f32>>, train: bool, image: &[f32]) -> Vec<f32> {
-    let mut enc = SamEncoder::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), weights, 0, train);
+    let mut enc = SamEncoder::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg.clone(), weights, 0, train);
     // This spec is about the attention: both builds multiply in fp32 (the linears' own spec is `tensor_core.rs`).
     enc.set_gemm_precision(GemmPrecision::Fp32Reference);
     enc.write_image(image);

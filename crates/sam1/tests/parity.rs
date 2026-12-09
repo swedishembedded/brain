@@ -151,7 +151,7 @@ fn real_mmproj_sam_tower_matches_llamacpp() {
     assert_eq!(fill, 0.5, "the fixture's recorded input fill changed");
     let px = vec![fill; 3 * cfg.image_h() as usize * cfg.image_w() as usize];
 
-    let gpu = gpu_core::testgpu::dev(sam1::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&sam1::PIPELINES);
     // Forward parity: an INFERENCE build. Every parameter is `Role::Frozen` and
     // no backward scratch is allocated, which at this 1024x1024 shape is the
     // difference between ~5.8 GiB and ~2.4 GiB of peak RSS. The forward graph

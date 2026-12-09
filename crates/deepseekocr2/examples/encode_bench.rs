@@ -57,10 +57,10 @@ fn main() {
     let files = deepseekocr2::import::Files::locate(&dir).expect("locate");
     let (cfg, _) = deepseekocr2::import::configs(&files, 1).expect("configs");
     let vision = deepseekocr2::import::vision_reader(&files).expect("vision weights");
-    let sam_global = SamEncoder::new_inference(Gpu::new(sam1::PIPELINES), cfg.sam.clone(), &vision, 0);
+    let sam_global = SamEncoder::new_inference(Gpu::new(&sam1::PIPELINES), cfg.sam.clone(), &vision, 0);
     let tile_grid = TILE_SIDE / cfg.sam.patch_size;
     let tile_weights = GridSource::new(&vision, (cfg.sam.grid_h, cfg.sam.grid_w), (tile_grid, tile_grid), cfg.sam.d_model);
-    let sam_tile = SamEncoder::new_inference(Gpu::new(sam1::PIPELINES), cfg.sam.at_grid(tile_grid, tile_grid), &tile_weights, 0);
+    let sam_tile = SamEncoder::new_inference(Gpu::new(&sam1::PIPELINES), cfg.sam.at_grid(tile_grid, tile_grid), &tile_weights, 0);
     let resampler = Resampler::new_on(Gpu::new(deepseekocr2::encoder::PIPELINES), cfg.clone(), &vision, false);
 
     let (sam_global_ms, global_tokens) = time_sam(&cfg, &sam_global, 1024, cfg.encoder.n_query_global, runs);
