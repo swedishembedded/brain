@@ -23,7 +23,6 @@ brain-checkpoint	{mmap, st}	mmap reads st's CONFIG_KEY and ModelCard from a mapp
 brain-cli	{caps_cli, resolve}	caps_cli resolves models and samples through resolve, and resolve dispatches the caps subcommand back into caps_cli
 brain-cli	{perf_cli, perf_engine, perf_longctx, perf_ouro, perf_ricursive}	perf_cli dispatches to the engine, long-context, ouro and ricursive runners, which share perf_cli's SynthSpec, spec flags and labels and perf_longctx's device-memory probes
 brain-data	{chat, chat_media, chat_rollout, chat_template, dsml_scan, message_scan, qwen_chat, toolcall}	the chat sample, its media, rollouts, template and the scanners that split rendered messages and tool calls share one record/anomaly vocabulary spread over the eight modules
-brain-data	{generation, qwen_tokenizer}	generation decodes with qwen_tokenizer's QwenBpe while qwen_tokenizer reads its EOS through generation::tokenizer_config_eos
 brain-decisions	{engine, laya_head, manifest, select, store}	engine's Backend is the key of the manifest, store and selection, while engine and manifest read laya_head's base reference and store lists manifest files
 brain-diamond	{caps, import, npu, train, worldrun}	caps registers the import, npu export, train and worldrun actions, and import stamps caps' MODEL id on the checkpoints the other modules load
 brain-flux2	{lora, model, pipeline, weights}	pipeline assembles model, weights and lora, while lora and weights take the root AdapterSpec that pipeline defines and re-exports

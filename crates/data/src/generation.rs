@@ -18,7 +18,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::qwen_tokenizer::QwenBpe;
+use crate::qwen_tokenizer::{tokenizer_config_eos, QwenBpe};
 
 /// The fields of a `generation_config.json` that decide where generation
 /// stops and what it starts from.
@@ -128,13 +128,6 @@ impl SamplingDefaults {
             repetition_penalty: within("repetition_penalty", repetition_penalty, 0.0, 100.0)?.map(|x| x as f32),
         })
     }
-}
-
-/// `tokenizer_config.json`'s `eos_token` (a string, or `{"content": ...}`).
-pub(crate) fn tokenizer_config_eos(dir: &Path) -> Option<String> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("tokenizer_config.json")).ok()?).ok()?;
-    let eos = &v["eos_token"];
-    eos.as_str().or_else(|| eos["content"].as_str()).map(str::to_string)
 }
 
 /// The ids that end a generation from the checkpoint in `dir`: its

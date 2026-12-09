@@ -28,6 +28,13 @@ use crate::hf_pretok::{Normalizer, PreTokenizer};
 use crate::special_match::{strip_marks, SpecialMatcher};
 use crate::tokenizer::Tokenizer;
 
+/// `tokenizer_config.json`'s `eos_token` (a string, or `{"content": ...}`).
+pub(crate) fn tokenizer_config_eos(dir: &std::path::Path) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("tokenizer_config.json")).ok()?).ok()?;
+    let eos = &v["eos_token"];
+    eos.as_str().or_else(|| eos["content"].as_str()).map(str::to_string)
+}
+
 pub struct QwenBpe {
     encoder: HashMap<String, u32>,
     decoder: HashMap<u32, String>,
@@ -68,7 +75,7 @@ impl QwenBpe {
     pub fn from_file(path: &str) -> Result<QwenBpe, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("read {path}: {e}"))?;
         let mut tok = Self::from_json_bytes(&bytes)?;
-        tok.eos = std::path::Path::new(path).parent().and_then(crate::generation::tokenizer_config_eos);
+        tok.eos = std::path::Path::new(path).parent().and_then(tokenizer_config_eos);
         Ok(tok)
     }
 
@@ -115,7 +122,7 @@ impl QwenBpe {
         });
         let added = from_added_tokens_json.or_else(|| Self::added_tokens_from_tokenizer_config(dir)).unwrap_or(serde_json::Value::Array(Vec::new()));
         let mut tok = Self::from_split_files(&vocab, &merges_txt, added)?;
-        tok.eos = crate::generation::tokenizer_config_eos(std::path::Path::new(dir));
+        tok.eos = tokenizer_config_eos(std::path::Path::new(dir));
         Ok(tok)
     }
 
