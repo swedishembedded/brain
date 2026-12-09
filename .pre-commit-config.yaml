@@ -164,17 +164,19 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
       - id: crate-layers
-        name: "Every workspace crate is on a layer and no crate depends upward"
+        name: "Every workspace crate is on a layer and no crate or module depends upward"
         description: >-
           scripts/gates/crate-layers.map assigns EVERY workspace package a
           layer (1-6); a normal dependency on a higher-numbered layer fails
           unless listed with a reason in scripts/gates/crate-layers.allow
           (shrink-only), and the crate table in .agents/rules/architecture.md
-          must match the map. See scripts/gates/check-crate-layers.sh. Also run
-          by `make check/scripts`.
+          must match the map. Inside a crate, its top-level modules form no
+          cycle unless crate-layers.allow lists it, and a crate with module
+          tiers (crate-layers.modules) uses only its own tier or a lower one.
+          See scripts/gates/check-crate-layers.sh. Also run by `make check/scripts`.
         entry: bash scripts/gates/check-crate-layers.sh
         language: system
-        files: '(^crates/.*Cargo\.toml$|^Cargo\.toml$|^scripts/gates/(crate-layers\.|check-crate-layers\.sh)|^\.agents/rules/architecture\.md$)'
+        files: '(^(crates|samples)/.*(Cargo\.toml|\.rs)$|^Cargo\.toml$|^scripts/gates/(crate-layers\.|check-crate-layers\.sh|module_graph\.py)|^\.agents/rules/architecture\.md$)'
         pass_filenames: false
         stages: [pre-commit]
       - id: whole-tensor-loads

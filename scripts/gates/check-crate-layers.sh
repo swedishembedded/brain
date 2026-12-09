@@ -46,7 +46,9 @@ LAYER_1_TO_3="$(awk -F'\t' '!/^#/ && NF >= 2 && $2 <= 3 {print $1}' scripts/gate
 fail=0
 
 # Whole-workspace layer map: every package assigned, no upward dependency
-# beyond the reasoned allowlist, architecture.md's crate table in agreement.
+# beyond the reasoned allowlist, architecture.md's crate table in agreement;
+# inside each crate, no module cycle beyond the allowlist and no upward module
+# tier (crate-layers.modules).
 python3 scripts/gates/crate-layers.py || fail=1
 
 

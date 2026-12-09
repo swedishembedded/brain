@@ -867,7 +867,7 @@ test/gates/seed-literals:
 test/gates/unused-deps:
 	bats tests/gates/unused_deps.bats
 
-## test/gates/crate-layers - the layer map gate fails on an unassigned package, an upward dependency, a stale allowlist entry and a drifted crate table
+## test/gates/crate-layers - the layer map gate fails on an unassigned package, an upward dependency, a stale allowlist entry and a drifted crate table, and inside a crate on an unreadable module path, an unlisted or outgrown module cycle and an upward module tier
 test/gates/crate-layers:
 	bats tests/gates/crate_layers.bats
 
@@ -965,6 +965,9 @@ check/clippy: check/workspace
 # `backend_api::select` seam and outside its own reasoned allow-list - see
 # that script for the full rationale and the M1.3 entry in
 # .agents/roadmap/kernel-performance.md for the inventory it produced.
+# check-crate-layers.sh holds the same layering inside each crate: no cycle
+# among a crate's top-level modules unless crate-layers.allow lists it, and
+# module tiers (crate-layers.modules) where a crate declares them.
 # check-crate-layers.sh additionally requires every crate that exists so a
 # MODEL crate can depend on it to keep a dependency closure within layers 1-3
 # - the layering in .agents/rules/architecture.md is otherwise unenforced, and

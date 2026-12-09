@@ -351,6 +351,34 @@ Distinct from `backend-vulkan`: `crates/vulkan` is the older cooperative-matrix
 *acceleration* experiment, while `backend-vulkan` is a full eager backend behind
 `backend-api`. Only the latter is a default member.
 
+### Modules inside a crate
+
+The same rule holds one level down. A crate's top-level modules form a
+dependency graph (`a -> b` when code under `a` names a path into `b`), and it
+must be acyclic: a module cycle is the crate-level cycle in miniature, two
+concepts that can no longer be understood, tested or moved apart.
+`scripts/gates/check-crate-layers.sh` reads the graph of every package's
+library (of each binary when it has none) from the sources, without building
+(`scripts/gates/module_graph.py`): it follows the `mod` tree, resolves
+`crate::`, `super::`, `self::` and the root's re-exports to the module that
+owns the name, and ignores `#[cfg(test)]` and `#[test]` code. A `crate::` path
+it cannot place, or a glob import of the crate root, fails the gate rather
+than being dropped.
+
+- **No module cycle.** The cycles that predate the rule are listed in
+  `scripts/gates/crate-layers.allow` by exactly their modules
+  (`package<TAB>{a, b}<TAB>reason`). The list only shrinks: an entry whose
+  cycle is gone, shrank or split fails until it is deleted or tightened, and a
+  cycle that grows past its entry fails.
+- **Break a cycle by moving the concept to its owner**, not by hiding the
+  path: the constant, type or helper that both sides use goes to the module
+  (or a new leaf module, or the crate root) that defines what it means, and
+  the other side imports it from there.
+- **Module tiers for large crates.** `scripts/gates/crate-layers.modules`
+  (`package<TAB>module<TAB>tier`) numbers the modules of a crate that declares
+  them; every module then needs a tier and may use only modules of its own
+  tier or a lower one, so the crate keeps the shape of the workspace.
+
 ## Serving path
 
 One request path serves every model; a new model plugs into it rather than

@@ -4,3 +4,84 @@
 # Allowed upward dependencies (from<TAB>to<TAB>reason). Shrink-only: delete the
 # line in the commit that removes the edge. A new upward dependency is a design
 # defect; fix the layering instead of adding a line here.
+#
+# Module cycles inside one crate (package<TAB>{module, ...}<TAB>reason), named by
+# exactly the modules of the cycle. Shrink-only the same way: delete or tighten
+# the line in the commit that breaks or shrinks the cycle. A new module cycle is
+# a design defect; move what one side needs to the module that owns it.
+brain	{chat, text, text_ricursive, text_served}	chat's session drives text's Engine and Sampling while every text front end (text, text_ricursive, text_served) stamps chat's ModelIdentity/WeightsIdentity on what it loads
+brain	{chat_dataset, finetune, rollout_stream}	finetune validates chat datasets and streams rollouts, and both of those reuse finetune's tokenizer_and_template, image_reader and Asked request type
+brain-apiserve	{auth, bridge, capabilities, health, hooks, state, stream_queue, video}	state is the shared AppState every handler module takes, and AppState holds each handler's own registry (authenticator, hooks, async jobs, video jobs, stream defaults)
+brain-arch	{support, support_table}	support_table is the SERVING data typed by support::Support, and support answers queries from that table
+brain-audio	{asr_caps, decode}	decode checks asr_caps' ASR_SAMPLE_RATE and is_wav while asr_caps resamples through decode::to_speech_rate
+brain-audit	{reader, run}	run drives reader's ReaderConfig/Row/Outcome while reader records into run's Run, RunError and ReaderState
+brain-backend-cpu	{fast_conv, fast_ops}	the host ISA probe (IsaTier, avx2/avx512/neon detection) lives in fast_conv and fast_ops dispatches on it, while fast_conv applies fast_ops' fused affine epilogues
+brain-backend-cuda	{backend, graph, nccl}	CudaBackend records into graph's Plan/GraphCache and opens nccl groups, while graph replays backend's Compiled kernels and nccl ranks hold the CudaBackend
+brain-catalog	{forecast_actions, resident_forecast}	forecast_actions serves through resident_forecast's resident models, which register forecast_actions' import and finetune specs
+brain-catalog	{resident_qwen35, resident_qwen35moe}	resident_qwen35 builds the MoE GGUF serve config from resident_qwen35moe, which sizes itself with resident_qwen35's Qwen35Sizing
+brain-checkpoint	{mmap, st}	mmap reads st's CONFIG_KEY and ModelCard from a mapped file while st opens its files through mmap::MmapSafetensors
+brain-cli	{caps_cli, resolve}	caps_cli resolves models and samples through resolve, and resolve dispatches the caps subcommand back into caps_cli
+brain-cli	{perf_cli, perf_engine, perf_longctx, perf_ouro, perf_ricursive}	perf_cli dispatches to the engine, long-context, ouro and ricursive runners, which share perf_cli's SynthSpec, spec flags and labels and perf_longctx's device-memory probes
+brain-data	{chat, chat_media, chat_rollout, chat_template, dsml_scan, message_scan, qwen_chat, toolcall}	the chat sample, its media, rollouts, template and the scanners that split rendered messages and tool calls share one record/anomaly vocabulary spread over the eight modules
+brain-data	{generation, qwen_tokenizer}	generation decodes with qwen_tokenizer's QwenBpe while qwen_tokenizer reads its EOS through generation::tokenizer_config_eos
+brain-decisions	{engine, laya_head, manifest, select, store}	engine's Backend is the key of the manifest, store and selection, while engine and manifest read laya_head's base reference and store lists manifest files
+brain-deepseek2ocr	{caps, serve}	caps loads the engine through serve::load while serve prompts with caps' DEFAULT_INSTRUCTION
+brain-deepseekocr2	{caps, serve}	caps loads the engine through serve::load while serve prompts with caps' DEFAULT_INSTRUCTION
+brain-diamond	{caps, import, npu, train, worldrun}	caps registers the import, npu export, train and worldrun actions, and import stamps caps' MODEL id on the checkpoints the other modules load
+brain-flux2	{lora, model, pipeline, weights}	pipeline assembles model, weights and lora, while lora and weights take the root AdapterSpec that pipeline defines and re-exports
+brain-flux2	{build, caps, request}	caps binds variants through build and plans requests through request, which both read caps' licence and tuning tables
+brain-gemma4	{gguf_src, import}	gguf_src checks names against import's tensor manifest while import names GGUF sources through gguf_src::source_name
+brain-gguf	{gdn_order, import}	gdn_order emits import's ElemOp reorderings while import applies gdn_order's head order to Gated DeltaNet leaves
+brain-gpt2	{init, model}	model's trainable delegates init_weights to init, which reads model's GptConfig
+brain-gpu-core	{defaults, device_rates, devices, gdn_prefill_tune, link, native_facade, native_tune, native_upgrade, provider, roof, tune}	the native tuning stack: device enumeration, defaults, rooflines, tuned kernel choice and the provider consult each other, and native_facade re-exports their results through the crate root that they in turn import
+brain-horizon	{calibration, saved, support}	saved persists calibration and support assessments, both of which read back through saved::Saved
+brain-horizon	{caps, lifecycle}	caps registers lifecycle's calibrate/eval/train specs while lifecycle defaults to caps' DEFAULT_TIMES
+brain-januspro	{t2i, train}	train renders prompts through t2i while t2i reads the GENERATION_FILE that train writes
+brain-ltxv	{audio, av_stream, block, devres, dit, duration_head, gguf_src, guidance, import, lora, modelgrad, na_decoder, pipeline, refcond, vocoder, weightcache}	pipeline owns the VAE scales, the shared adapter and the pixel/timestep helpers that the DiT, audio, reference-conditioning and gradient modules read, while it drives all of them
+brain-minicpmv	{import, vision}	import maps the vision tower through vision::import, which filters on import's VISION_PREFIXES
+brain-minimaxh3	{adaln, block, dit_shard, model, pipeline, video_vae, vsa}	the DiT stack: model and dit_shard share adaln and block, vsa reads block's kernels and pipeline's Segment, and pipeline drives model, dit_shard and the VAE
+brain-minimaxh3	{caps, spec}	caps detects the pipeline root through spec while spec resolves component paths through caps::Paths
+brain-mirage	{caps, device, memory_cache, model, resolver}	caps drives device, memory_cache and model, and resolver names checkpoints with caps' MODEL id that model's deployment lookup reaches
+brain-model	{block, dispatch, kv_tier, ops, policy, vit}	ops, block and kv_tier are the kernel-selection core: ops picks GEMMs from block, block records kv_tier's KV layouts, kv_tier calls block's paged flash prefill, and policy ties ops' tiers to kv_tier's
+brain-model	{lsa, paged_sparse}	lsa drives paged_sparse's packed KV attention while paged_sparse takes lsa's Selection
+brain-model	{adapter, gdn_mixer, gdn_segment, gqa_mixer, head_transform, job, jobfault, logprobs, lora, objective, readout, resident_ft, resident_shard, rollout, serve, snapshot_prefix, train, trainprec, zero}	train and serve are the two engines of the crate and each reaches the other's types (rollouts sample through serve, serve and logprobs share train's re-exported records), with adapters, mixers, resident fine-tuning and ZeRO sharding between them
+brain-model	{conformance, conformance_adapter, conformance_grad, conformance_head, conformance_trainable}	the conformance suite: conformance runs every check module, and each check builds its subject with conformance's Subject and builders
+brain-model	{glu, moe}	moe's experts are glu blocks while glu's routed variant takes moe's ids and shape
+brain-modelopt	{measure, search, sensitivity, solve}	the four stages exchange their results (Assignment, Site, Choice, Progress) through the crate root that re-exports each stage
+brain-modelstore	{plan, recipe}	plan selects recipe's artifact recipes while recipe reports plan's PlanError and reads plan's revision and architecture helpers
+brain-npu	{qwen_topology, topo}	qwen_topology builds on topo's TopoBase while topo quantises with qwen_topology's Quant
+brain-ocrserve	{frontend, policy}	frontend reads policy::config while policy bounds itself by frontend's MAX_BATCH, MAX_CONTEXT and pool constants through the root re-export
+brain-openseeface	{import, model}	model loads through import::import while import folds weights with model::residual
+brain-perf	{devicetel, env, schema}	env records devicetel's static info, devicetel fills schema's resource record, and schema embeds env's Env
+brain-qwen3	{config, gguf_import}	config parses GGUF metadata through gguf_import, which returns config's QwenConfig
+brain-qwen3	{caps, convert_actions, eval, eval_actions, finetune, footprint, import, lora_params, model, open, sample, serve, toolcall_eval, train_actions}	caps registers every action module and model stamps caps' MODEL id, so every module that builds on model is on the cycle through caps
+brain-qwen35	{adapter_sample, adapter_serving, base_source, caps, decode_state, decode_tape, finetune, int8_gguf_resident, model, resident_checkpoint, sample, sample_actions, score, serve, stream, train_actions, vision_sft}	caps registers every action module, while the int8 GGUF resident reads caps' template default and model reads base_source's LORA_BASES, so every module that builds on model is on the cycle through caps
+brain-qwen35moe	{gguf_load, q8}	gguf_load builds q8's Qwen35Q8 while q8 names its tensors with gguf_load::bank_name
+brain-qwen3asr	{caps, model}	caps runs model's Qwen3Asr while model builds its prompt from caps' PROMPT_PREFIX/SUFFIX and window_features
+brain-qwen3omnimoe	{caps, generate, int8_resident, int8_thinker_resident, talker, talker_generate, thinker}	caps drives generation of thinker and talker, both of which hold int8_resident experts, and int8_thinker_resident reads caps' chat spec and format
+brain-qwen3tts	{npu_gen, pipeline}	pipeline loads npu_gen's talker tables while npu_gen samples with pipeline's GenOpts and sample_cb0
+brain-qwen3vl	{encoder, import}	encoder maps its weights with import's mapping functions while import lists encoder's BLOCK_LEAVES
+brain-qwen3vl	{caps, footprint}	caps estimates memory through footprint while footprint takes caps' Precision
+brain-residency	{model, multi}	model wraps multi's MultiDeviceResidentModel while multi implements model's ResidentModel through the root re-export
+brain-residency	{manager, observe}	manager records observe's CardObservation while observe reads manager's InstanceLife
+brain-residency	{admission, contract, executor, scheduler, supply}	executor runs contract's decisions with scheduler's policy and supply's fetches, while contract reads admission's deadline and admission and supply name the Executor through the root re-export
+brain-ricursive	{layer, ops}	layer runs ops' kernels and feed-forward while ops reuses layer::sigmoid
+brain-ricursive	{serve, stage}	serve drives stage's Stage and plans while stage reads serve's ServeConfig
+brain-s3dit	{finetune, pipeline}	finetune trains through pipeline's paths and checks while pipeline folds finetune's adapters into the model
+brain-sam2	{caps, track}	caps runs track's clip tracking while track reads checkpoints through caps::read_checkpoint
+brain-spectrallm	{decode, mixer, model}	model holds mixer's basis and decode's state, while decode and mixer take model's SpectralLm
+brain-splat	{density, mcmc, opt}	opt runs density control and MCMC steps, which jitter through opt and share mcmc's relocation
+brain-splat	{caps, caps_fit, caps_tools}	caps registers the fit and tool actions, which bound themselves by caps' MAX_GAUSSIANS and MAX_WEIGHT
+brain-textrec	{caps, model, train}	caps drives model and train while model stamps caps' MODEL id
+brain-toyautoencoder	{init, model}	model's trainable delegates init_weights to init, which reads model's AutoencoderConfig
+brain-toypid	{data, model}	model delegates init_weights to data, which encodes episodes with model's token constants and PidConfig
+brain-toyseq2seq	{init, model}	model's trainable delegates init_weights to init, which reads model's Seq2SeqConfig
+brain-trainjob	{quota, store}	store charges quota's ledger while quota parses store's Digest
+brain-trainjob	{consolidate, job, parallel, request, stream}	job runs a request through stream, parallel and consolidate, each of which reads job's environment and request's parameters back
+brain-vision	{net, quant}	net quantises through quant::Quant while quant taps activations with net's ActTap through the root re-export
+brain-worldmirror2	{dpt, model}	model runs dpt's heads while dpt offsets tokens by model's PATCH_START
+brain-yolov8	{caps, evaluate, finetune, infer, loss, model, train, train_vision}	caps drives evaluate and train and model stamps caps' MODEL id, while model computes loss and decodes through infer, which read model's GtBox and buffers
+sample-decision-doom	{action, memory, obs}	memory classifies obs' things for action's range checks, and obs recalls memory's threats
+sample-decision-doom	{env, search}	env marks states with search's digest while search steps env's DoomEnv
+sample-learning-visualclick	{screen, vision}	screen renders through vision while vision reads screen's size and widgets
+sample-models-kronos	{actions, npu_forecast}	actions runs npu_forecast while npu_forecast resolves actions' Checkpoints
