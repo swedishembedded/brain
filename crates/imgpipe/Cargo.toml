@@ -14,9 +14,6 @@ path = "src/lib.rs"
 
 [dependencies]
 brain-gpu-core.workspace = true
-brain-kernels.workspace = true
-brain-model.workspace = true
-brain-checkpoint.workspace = true
 brain-capability.workspace = true
 brain-imaging.workspace = true
 serde_json.workspace = true

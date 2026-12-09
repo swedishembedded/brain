@@ -28,7 +28,6 @@ brain-toymoe.workspace = true
 brain-qwen3.workspace = true
 brain-glmdsa.workspace = true
 brain-toyautoencoder.workspace = true
-brain-checkpoint.workspace = true
 # `metrics::sign_test`/`SignTest` - re-exported, not reimplemented. They were
 # defined here until a model crate needed the promote/reject gate built on
 # them and could not have it: this crate links every model it benchmarks, so

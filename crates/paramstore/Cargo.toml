@@ -18,9 +18,6 @@ brain-kernels.workspace = true
 brain-checkpoint.workspace = true
 bytemuck.workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wgpu.workspace = true
-
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl"] }
 

@@ -39,14 +39,7 @@ brain-checkpoint.workspace = true
 # The serving surface (`src/caps.rs`): manifests, typed actions, and the ONE
 # image-blob codec (`capability::blob`) every provider decodes through.
 brain-capability.workspace = true
-# `qwen3::chat::stream_delta` -- the UTF-8-safe streaming-delta rule, ONE
-# implementation shared with `qwen3vl::caps` rather than a fourth copy of
-# "strip a trailing replacement char, emit the suffix". Nothing else of
-# `crates/qwen3` is used here.
-brain-qwen3.workspace = true
 brain-modelstore.workspace = true
-# The scheduler-driven instance (`src/serve.rs`): `llmserve::ScheduledInstance` over the paged engine.
-brain-llmserve.workspace = true
 brain-residency.workspace = true
 brain-ocrserve.workspace = true
 serde_json.workspace = true

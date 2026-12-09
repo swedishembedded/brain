@@ -20,10 +20,7 @@ webgpu = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:console_error_pan
 
 # Only meaningful on wasm32; on every other target this crate is empty.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-brain-gpu-core.workspace = true
 brain-checkpoint.workspace = true
-brain-optim.workspace = true
-brain-paramstore.workspace = true
 brain-toypid.workspace = true
 serde_json.workspace = true
 wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl"] }

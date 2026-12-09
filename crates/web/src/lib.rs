@@ -11,7 +11,7 @@
 //!
 //! The native CLI lives in the `brain` binary (`brain-cli`) and does NOT depend
 //! on this crate, so the native build and its parity gates are unaffected. The
-//! shared engine (`gpu_core`, `checkpoint`, `optim`, `paramstore`, `pid`) is
+//! shared engine (`checkpoint`, `toypid`) is
 //! pulled in as ordinary workspace crates; only the `#[wasm_bindgen]` entry
 //! point ([`web`]) is defined here, gated to `wasm32 + webgpu`. On every other
 //! target this crate compiles to nothing.

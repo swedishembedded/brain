@@ -16,7 +16,6 @@ path = "src/lib.rs"
 brain-residency.workspace = true
 brain-capability.workspace = true
 brain-events.workspace = true
-brain-checkpoint.workspace = true
 brain-shutdown.workspace = true
 brain-modelref.workspace = true
 brain-imaging.workspace = true

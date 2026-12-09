@@ -671,7 +671,6 @@ dependencies = [
  "brain-arch",
  "brain-audio",
  "brain-capability",
- "brain-checkpoint",
  "brain-events",
  "brain-imaging",
  "brain-modelref",
@@ -834,7 +833,6 @@ dependencies = [
 name = "brain-bench"
 version = "8.0.0"
 dependencies = [
- "brain-checkpoint",
  "brain-data",
  "brain-eval",
  "brain-fcbench",
@@ -983,7 +981,6 @@ dependencies = [
  "brain-ocrserve",
  "brain-onnx",
  "brain-ouro",
- "brain-paramstore",
  "brain-perf",
  "brain-pulid",
  "brain-qwen3",
@@ -1010,7 +1007,6 @@ dependencies = [
  "brain-timesfm3",
  "brain-toymoe",
  "brain-toypid",
- "brain-vae",
  "brain-vqgan",
  "brain-wan",
  "brain-worldmirror2",
@@ -1066,7 +1062,6 @@ dependencies = [
  "brain-appopts",
  "brain-arcface",
  "brain-arch",
- "brain-audio",
  "brain-backend-cpu",
  "brain-backend-vulkan",
  "brain-bench",
@@ -1077,31 +1072,21 @@ dependencies = [
  "brain-chronos2",
  "brain-clip",
  "brain-codeformer",
- "brain-controlnet",
- "brain-cosyvoice",
  "brain-data",
  "brain-dbus",
  "brain-decisions",
- "brain-deepseek2ocr",
- "brain-deepseekocr2",
- "brain-deepseekvl",
  "brain-eval",
  "brain-events",
  "brain-fastvlm",
  "brain-fcbench",
  "brain-fincast",
- "brain-florence2",
- "brain-flux1",
  "brain-flux2",
  "brain-forecast",
  "brain-gguf",
  "brain-gpt2",
  "brain-gpu-core",
- "brain-huginn",
  "brain-imaging",
- "brain-imgpipe",
  "brain-invoke",
- "brain-januspro",
  "brain-kronos",
  "brain-lfm2",
  "brain-llava",
@@ -1110,27 +1095,19 @@ dependencies = [
  "brain-lpips",
  "brain-ltxv",
  "brain-memauth",
- "brain-minicpmv",
- "brain-minimaxh3",
- "brain-minimaxmusic3",
- "brain-mirage",
  "brain-model",
  "brain-modelcost",
  "brain-modelref",
  "brain-modelstore",
- "brain-moondream3",
  "brain-nemotronasr",
  "brain-npu",
  "brain-ocrserve",
- "brain-onnx",
- "brain-ouro",
  "brain-perf",
  "brain-pulid",
  "brain-qwen3",
  "brain-qwen35",
  "brain-qwen35moe",
  "brain-qwen3asr",
- "brain-qwen3omnimoe",
  "brain-qwen3tts",
  "brain-qwen3vl",
  "brain-residency",
@@ -1141,18 +1118,13 @@ dependencies = [
  "brain-s3dit",
  "brain-sam2",
  "brain-scrfd",
- "brain-sdxlunet",
  "brain-serving",
  "brain-shutdown",
- "brain-supir",
- "brain-t5encoder",
  "brain-testutil",
  "brain-timesfm3",
- "brain-toypid",
  "brain-trace",
  "brain-trainjob",
  "brain-vae",
- "brain-vision",
  "brain-vqgan",
  "brain-vulkan",
  "brain-wan",
@@ -1181,7 +1153,6 @@ dependencies = [
  "brain-modelstore",
  "brain-paramstore",
  "brain-testutil",
- "brain-vision",
  "serde_json",
 ]
 
@@ -1237,14 +1208,12 @@ name = "brain-cosyvoice"
 version = "8.0.0"
 dependencies = [
  "brain-audio",
- "brain-backend-cpu",
  "brain-campplus",
  "brain-capability",
  "brain-capability-mock",
  "brain-checkpoint",
  "brain-data",
  "brain-gpu-core",
- "brain-kernels",
  "brain-model",
  "brain-modelstore",
  "brain-qwen3",
@@ -1372,12 +1341,10 @@ dependencies = [
  "brain-gpu-core",
  "brain-imaging",
  "brain-kernels",
- "brain-llmserve",
  "brain-model",
  "brain-modelstore",
  "brain-ocrserve",
  "brain-paramstore",
- "brain-qwen3",
  "brain-residency",
  "brain-sam1",
  "brain-testutil",
@@ -1788,7 +1755,6 @@ dependencies = [
  "brain-testutil",
  "bytemuck",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -1959,11 +1925,8 @@ version = "8.0.0"
 dependencies = [
  "brain-capability",
  "brain-capability-mock",
- "brain-checkpoint",
  "brain-gpu-core",
  "brain-imaging",
- "brain-kernels",
- "brain-model",
  "brain-testutil",
  "serde_json",
 ]
@@ -2632,7 +2595,6 @@ version = "8.0.0"
 dependencies = [
  "axum",
  "brain-capability",
- "brain-checkpoint",
  "brain-data",
  "brain-gpu-core",
  "brain-model",
@@ -2706,7 +2668,6 @@ dependencies = [
  "pollster",
  "serde",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -2737,7 +2698,6 @@ dependencies = [
  "brain-weightset",
  "bytemuck",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -2759,7 +2719,6 @@ dependencies = [
  "brain-testutil",
  "bytemuck",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -3631,9 +3590,6 @@ name = "brain-web"
 version = "8.0.0"
 dependencies = [
  "brain-checkpoint",
- "brain-gpu-core",
- "brain-optim",
- "brain-paramstore",
  "brain-toypid",
  "console_error_panic_hook",
  "serde_json",
@@ -3706,7 +3662,6 @@ dependencies = [
  "brain-recon",
  "brain-splat",
  "brain-testutil",
- "brain-vision",
  "serde_json",
 ]
 
@@ -8149,7 +8104,6 @@ name = "sample-models-ouro"
 version = "8.0.0"
 dependencies = [
  "brain",
- "brain-checkpoint",
  "brain-data",
  "brain-ouro",
  "serde_json",

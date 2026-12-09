@@ -61,32 +61,14 @@ brain-qwen3vl.workspace = true
 brain-captioner.workspace = true
 brain-fastvlm.workspace = true
 brain-llava.workspace = true
-# `catalog`/`resident_moondream3` - Moondream 3's caps surface and residency adapter.
-brain-moondream3.workspace = true
-# `catalog`/`resident_deepseekvl` - DeepSeek-VL's caps surface and residency adapter.
-brain-deepseekvl.workspace = true
-# `catalog`/`resident_minicpmv` - MiniCPM-V's caps surface and residency adapter.
-brain-minicpmv.workspace = true
-brain-mirage.workspace = true
-# `catalog`/`resident_januspro` - Janus-Pro's caps surface and residency adapter.
-brain-januspro.workspace = true
 brain-lfm2.workspace = true
-brain-ouro.workspace = true
-brain-huginn.workspace = true
 brain-qwen3tts.workspace = true
-brain-minimaxmusic3.workspace = true
-brain-minimaxh3.workspace = true
-brain-cosyvoice.workspace = true
-brain-audio.workspace = true
 brain-nemotronasr.workspace = true
 brain-qwen3asr.workspace = true
-brain-qwen3omnimoe.workspace = true
-brain-toypid.workspace = true
 brain-yolov8.workspace = true
 brain-sam2.workspace = true
 brain-lpips.workspace = true
 brain-scrfd.workspace = true
-brain-florence2.workspace = true
 brain-arcface.workspace = true
 brain-vqgan.workspace = true
 # `brain perf flops --model flux2|ltxv`: the VAE decode stage of a generation is
@@ -95,7 +77,6 @@ brain-vqgan.workspace = true
 brain-vae.workspace = true
 brain-codeformer.workspace = true
 brain-rrdbnet.workspace = true
-brain-vision.workspace = true
 brain-imaging.workspace = true
 brain-model.workspace = true
 brain-data.workspace = true
@@ -146,24 +127,12 @@ brain-chronos2.workspace = true
 brain-kronos.workspace = true
 brain-fincast.workspace = true
 brain-timesfm3.workspace = true
-brain-onnx.workspace = true
 brain-npu.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 brain-vulkan = { workspace = true, optional = true }
 brain-clip.workspace = true
-brain-t5encoder.workspace = true
-brain-sdxlunet.workspace = true
-brain-controlnet.workspace = true
-brain-supir.workspace = true
-brain-flux1.workspace = true
 brain-pulid.workspace = true
-# DeepSeek-OCR: `deepseek2ocr::caps` (the manifest + the served `generate`) and
-# `deepseek2ocr::import` (the checkpoint layout `resident_deepseekocr` locates).
-brain-deepseek2ocr.workspace = true
-# DeepSeek-OCR-2: `deepseekocr2::caps` and `deepseekocr2::import`, same shape.
-brain-deepseekocr2.workspace = true
-brain-imgpipe.workspace = true
 
 [dev-dependencies]
 # The SDK's perception pipeline, for the CLI-equals-SDK acceptance test.

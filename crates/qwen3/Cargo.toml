@@ -36,7 +36,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 bytemuck.workspace = true
 # `export` writes BF16/F16 safetensors.
 half.workspace = true
-wgpu.workspace = true
 pollster.workspace = true
 
 [dev-dependencies]
