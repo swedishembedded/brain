@@ -214,9 +214,11 @@ impl FaultJob {
         let coordinator = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string();
         let mut plan = JobPlan::new(name.to_string(), world, coordinator);
         plan.handshake_timeout_ms = 120_000;
-        // A stalled peer is noticed within this; short so the test is. On the cards a rank's first state save also
-        // compiles its kernels (seconds) while its peer waits in the vote, so the device run allows more.
-        plan.op_timeout_ms = if device { 30_000 } else { 4_000 };
+        // A stalled peer is noticed within this, so it bounds how long the test waits on a stall. It must also cover
+        // a healthy peer's work between two votes: each commit writes and fsyncs its state, its manifest and their
+        // directories (single fsyncs of several seconds on a loaded overlay filesystem), and on the cards a rank's
+        // first state save also compiles its kernels. A shorter bound declares a slow-disk peer lost.
+        plan.op_timeout_ms = 30_000;
         if device {
             plan.collectives = crate::CollectivePath::Device;
         }
