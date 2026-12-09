@@ -9,7 +9,7 @@ carry then you can procure our services by sending an email to
 info@swedishembedded.com.
 -->
 
-# 0001. Retire the browser target
+# 0002. Retire the browser target
 
 ## Status
 
