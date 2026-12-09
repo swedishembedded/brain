@@ -1872,18 +1872,29 @@ mod tests {
             .filter(|&cc| backend_cuda::nvrtc::compile(PROBE, &backend_cuda::nvrtc::Target::plain(cc), &[]).is_ok())
             .collect();
         assert!(!archs.is_empty(), "NVRTC {}.{} targets none of the architectures", toolkit.0, toolkit.1);
-        let mut failures = Vec::new();
-        for k in kernels_cuda::ALL {
-            for &cc in archs.iter().filter(|&&cc| cc >= k.min_cc) {
-                let target = match backend_cuda::nvrtc::Target::resolve(cc, backend_api::ArchFeatures::Preferred, toolkit) {
-                    Ok(t) => t,
-                    Err(_) => continue,
-                };
-                if let Err(e) = backend_cuda::nvrtc::compile(k.src, &target, &[]) {
-                    failures.push(format!("{} on sm_{}{} (floor {}.{}): {}", k.name, cc.0, cc.1, k.min_cc.0, k.min_cc.1, e.lines().find(|l| l.contains("error")).unwrap_or(&e)));
-                }
-            }
-        }
+        // Every (kernel, architecture) pair is an independent NVRTC program: compiled across the host's cores, as one thread
+        // takes the better part of an hour over the registry.
+        let jobs: Vec<(&kernels_cuda::CudaKernel, kernels_cuda::Cc)> = kernels_cuda::ALL.iter().flat_map(|k| archs.iter().filter(|&&cc| cc >= k.min_cc).map(move |&cc| (k, cc))).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let mut failures: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        while let Some(&(k, cc)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                            let Ok(target) = backend_cuda::nvrtc::Target::resolve(cc, backend_api::ArchFeatures::Preferred, toolkit) else { continue };
+                            if let Err(e) = backend_cuda::nvrtc::compile(k.src, &target, &[]) {
+                                mine.push(format!("{} on sm_{}{} (floor {}.{}): {}", k.name, cc.0, cc.1, k.min_cc.0, k.min_cc.1, e.lines().find(|l| l.contains("error")).unwrap_or(&e)));
+                            }
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().expect("a compile worker panicked")).collect()
+        });
+        failures.sort();
         assert!(failures.is_empty(), "kernels that do not compile on an architecture their floor admits:\n{}", failures.join("\n"));
     }
 
