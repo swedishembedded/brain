@@ -83,7 +83,7 @@ fn a_short_fit_of_scene_cameras_camera_model_and_environment_stays_pinned() {
 }
 
 const FIT: Pins = Pins {
-    bits: 0x37928c3f69fcd6fe,
+    bits: 0x698980139bc3c703,
     tensors: &[
         ("losses", 7.412221921463886e-3, 2.478957932908088e-3),
         ("means", 3.596648087151876e1, 1.9574824036564678e1),

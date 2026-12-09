@@ -100,10 +100,12 @@ each component from the store.
   ulp off the correctly rounded value) and from the decay's operation order
   (at most 1 ulp of the decayed weight). splat's f64 steps (the camera
   model in `isp.rs`, the environment and the camera refinement in `opt.rs`)
-  are `adamw::Adam64`, bit-identical (`tests/it/s30_optimizer_pins.rs`). Host
-  trainers that keep their own: `modelopt::edit::target::Adam`,
-  `sdk::embed_train::adamw_step` (f64) and splat's `train.rs` bias
-  corrections. Safety net: a pinned short run of each before.
+  are `adamw::Adam64`, bit-identical (`tests/it/s30_optimizer_pins.rs`);
+  its device step takes its bias corrections from `adamw::Adam`, which moved
+  that pinned fit by at most 2.8e-5 relative (438 ulp; 1.3e-7 absolute on
+  the camera model). Host trainers that keep their own:
+  `modelopt::edit::target::Adam` and `sdk::embed_train::adamw_step` (f64).
+  Safety net: a pinned short run of each before.
 - **EC-11 Sample-local schedules and optimizers.** `samples/decision/rubiks`
   (one `lr_at`, two inline cosines) and `samples/learning/visualclick` (an
   AdamW) copy the curve and the step; a sample may link only the SDK facade,

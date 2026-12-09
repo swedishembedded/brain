@@ -26,6 +26,7 @@
 //! device then you can procure our services by sending an email to
 //! info@swedishembedded.com.
 
+use adamw::Adam;
 use gpu_core::{f, DeviceBuffer, Gpu};
 
 use crate::renderer::{GpuSplats, SplatGrads};
@@ -384,8 +385,8 @@ impl DeviceScene {
 
     /// One optimizer step at global timestep `t` (1-based).
     pub fn step(&self, gpu: &Gpu, ks: &Kernels, t: usize, r: &Rates, b: &Bounds) {
-        let (b1, b2) = (0.9f32, 0.999f32);
-        let (bc1, bc2) = (1.0 - b1.powi(t as i32), 1.0 - b2.powi(t as i32));
+        let opt = Adam { beta1: 0.9, beta2: 0.999, eps: 1e-15 };
+        let (bc1, bc2) = opt.bias_corrections(t as u32);
         let ln = |v: f32| if v > 1.0 { v.ln() } else { 0.0 };
         let params = [
             self.n as u32,
@@ -396,9 +397,9 @@ impl DeviceScene {
             f(r.scale),
             f(r.rotation),
             f(r.opacity),
-            f(b1),
-            f(b2),
-            f(1e-15),
+            f(opt.beta1),
+            f(opt.beta2),
+            f(opt.eps),
             f(bc1),
             f(bc2),
             r.noise_seed as u32,
@@ -419,7 +420,7 @@ impl DeviceScene {
         );
         gpu.submit(&[], &[geo]);
         let adam = |lr: f32, bufs: [&DeviceBuffer; 4], desc: &DeviceBuffer, numel: usize| {
-            gpu.write(&self.hparams, &[f(lr), f(b1), f(b2), f(1e-15), f(0.0), f(bc1), f(bc2), f(1.0)]);
+            gpu.write(&self.hparams, &[f(lr), f(opt.beta1), f(opt.beta2), f(opt.eps), f(0.0), f(bc1), f(bc2), f(1.0)]);
             let s = gpu.step_buf(ks.adamw, &self.hparams, &[bufs[0], bufs[1], bufs[2], bufs[3], desc, &self.unit_coef], numel as u32);
             gpu.submit(&[], &[s]);
         };
