@@ -28,6 +28,7 @@ mod s26_device_memory;
 mod s27_diagnostics;
 mod s28_free_space;
 mod s29_large_frame;
+mod s30_optimizer_pins;
 mod s2_tiled_parity;
 mod s5_bwd_fit;
 mod s6_prune;

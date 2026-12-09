@@ -13,6 +13,7 @@ name = "splat"
 path = "src/lib.rs"
 
 [dependencies]
+brain-adamw.workspace = true
 # `seed::random_seed` - the draw behind an unset fit/matching seed.
 brain-seed.workspace = true
 # `camera::{Intrinsics, Lens}` - the one lens model; the ray renderer images

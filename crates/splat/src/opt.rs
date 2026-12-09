@@ -30,6 +30,7 @@
 //! photogrammetry then you can procure our services by sending an email to
 //! info@swedishembedded.com.
 
+use adamw::Adam64;
 use gpu_core::{DeviceBuffer, Gpu};
 
 use crate::density::{self, Evidence};
@@ -711,7 +712,7 @@ struct EnvFit {
     grad: Vec<f64>,
     m: Vec<f64>,
     v: Vec<f64>,
-    t: i32,
+    t: u32,
 }
 
 impl EnvFit {
@@ -735,13 +736,10 @@ impl EnvFit {
     /// One Adam step on the gradient accumulated since the last one.
     fn step(&mut self, gpu: &Gpu, lr: f32) {
         self.t += 1;
-        let (b1, b2) = (0.9f64, 0.999f64);
-        let (c1, c2) = (1.0 - b1.powi(self.t), 1.0 - b2.powi(self.t));
+        let adam = Adam64::with_eps(1e-15);
+        let bc = adam.bias_corrections(self.t);
         for i in 0..self.map.coeffs.len() {
-            let g = self.grad[i];
-            self.m[i] = b1 * self.m[i] + (1.0 - b1) * g;
-            self.v[i] = b2 * self.v[i] + (1.0 - b2) * g * g;
-            self.map.coeffs[i] -= (lr as f64 * (self.m[i] / c1) / ((self.v[i] / c2).sqrt() + 1e-15)) as f32;
+            self.map.coeffs[i] -= adam.step(bc, lr as f64, self.grad[i], &mut self.m[i], &mut self.v[i]) as f32;
             self.grad[i] = 0.0;
         }
         self.dev.upload(gpu, &self.map);
@@ -801,7 +799,7 @@ struct Level {
 struct PoseState {
     m: [f64; 12],
     v: [f64; 12],
-    t: i32,
+    t: u32,
 }
 
 /// Adam state of one sensor's calibration.
@@ -809,7 +807,7 @@ struct PoseState {
 struct LensState {
     m: Vec<f64>,
     v: Vec<f64>,
-    t: i32,
+    t: u32,
 }
 
 /// The device scratch one fit's iterations share.
@@ -1255,11 +1253,10 @@ impl<'a> Fit<'a> {
             return;
         }
         let cr = self.cfg.camera;
-        let (b1, b2) = (0.9f64, 0.999f64);
-        let adam = |m: &mut f64, v: &mut f64, g: f64, t: i32, lr: f64| -> f64 {
-            *m = b1 * *m + (1.0 - b1) * g;
-            *v = b2 * *v + (1.0 - b2) * g * g;
-            -lr * (*m / (1.0 - b1.powi(t))) / ((*v / (1.0 - b2.powi(t))).sqrt() + 1e-12)
+        // The parameter change: the negated descent, since a pose or lens step is applied through its own map.
+        let adam = |m: &mut f64, v: &mut f64, g: f64, t: u32, lr: f64| -> f64 {
+            let a = Adam64::with_eps(1e-12);
+            -a.step(a.bias_corrections(t), lr, g, m, v)
         };
         if pose {
             // Gauge: while the scene moves too, the first camera does not

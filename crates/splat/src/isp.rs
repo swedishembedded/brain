@@ -96,6 +96,7 @@
 //! balance, tone mapping or HDR brackets turned into consistent scenes, you can
 //! procure our services by sending an email to info@swedishembedded.com.
 
+use adamw::Adam64;
 use gpu_core::{DeviceBuffer, Gpu};
 
 use crate::types::{Camera, Splats};
@@ -506,7 +507,7 @@ pub struct Isp {
     grad: Vec<f64>,
     m: Vec<f64>,
     v: Vec<f64>,
-    t: i32,
+    t: u32,
 }
 
 impl Isp {
@@ -796,19 +797,15 @@ impl Isp {
         };
         self.add_priors();
         self.t += 1;
-        let (b1, b2) = (0.9f64, 0.999f64);
-        let (bc1, bc2) = (1.0 - b1.powi(self.t), 1.0 - b2.powi(self.t));
+        let adam = Adam64::with_eps(1e-12);
+        let bc = adam.bias_corrections(self.t);
         let grid_lr = cfg.grid.map_or(0.0, |g| g.lr) as f64;
         for k in 0..self.theta.len() {
             if progress < starts(k) {
                 continue;
             }
-            let g = self.grad[k];
-            self.m[k] = b1 * self.m[k] + (1.0 - b1) * g;
-            self.v[k] = b2 * self.v[k] + (1.0 - b2) * g * g;
             let lr = if k >= grids_at { grid_lr } else { cfg.lr as f64 };
-            let step = lr * (self.m[k] / bc1) / ((self.v[k] / bc2).sqrt() + 1e-12);
-            self.theta[k] -= step as f32;
+            self.theta[k] -= adam.step(bc, lr, self.grad[k], &mut self.m[k], &mut self.v[k]) as f32;
         }
         self.grad.fill(0.0);
         self.fix_gauges();
