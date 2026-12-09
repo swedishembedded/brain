@@ -40,7 +40,7 @@ fn the_training_step_stays_pinned() {
     let cfg = cfg();
     // seed: frozen - the pins below were measured at this init
     let init = toyseq2seq::init_weights(&cfg, 0x5e2);
-    let m = Seq2Seq::new_on(gpu_core::testgpu::dev(toyseq2seq::model::PIPELINES), cfg.clone(), B, T, &init);
+    let m = Seq2Seq::new_on(gpu_core::testgpu::dev(&toyseq2seq::model::PIPELINES), cfg.clone(), B, T, &init);
     let src: Vec<u32> = (0..B * 5).map(|i| (i * 7 + 1) % cfg.vocab).collect();
     let tgt: Vec<u32> = (0..B * T).map(|i| (i * 5 + 2) % cfg.vocab).collect();
     let labels: Vec<u32> = (0..B * T).map(|i| if i % 4 == 0 { IGNORE } else { (i * 3 + 4) % cfg.vocab }).collect();
@@ -59,6 +59,12 @@ fn the_training_step_stays_pinned() {
     println!("toyseq2seq training step: census {:#018x}", text_digest(&lines));
     assert_pinned("toyseq2seq training step", &outs, &TRAIN_STEP, REL);
     assert_text_pinned("toyseq2seq training step census", &lines, TRAIN_STEP_CENSUS);
+}
+
+/// The model builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
+#[brain_testutil::test]
+fn the_pipeline_list_holds_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&toyseq2seq::model::PIPELINES);
 }
 
 const TRAIN_STEP: Pins = Pins {

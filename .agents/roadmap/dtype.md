@@ -89,11 +89,11 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
 - Norms: `Ops::rmsnorm`, `Ops::layernorm` and `Ops::layernorm_bwd` (or its
   parts `layernorm_stats` / `layernorm_dx`; over `model::ops::norm_kernels`,
   twins chosen by `block::rms_variant` / `ln_variant` as before) carry the
-  LayerNorms of gpt2, clip's text and EVA towers and horizon (whose split-K
-  gain gradient stays its own), forward and adjoint, t5encoder's RMSNorms and
+  LayerNorms of gpt2, clip's text and EVA towers, horizon (whose split-K
+  gain gradient stays its own) and toyseq2seq, forward and adjoint, t5encoder's RMSNorms and
   flux1's LayerNorms and QK-RMSNorms.
   Hand-numbered norm rows (`rmsnorm*`, `layernorm*`, `ln_*`, `gn_*`,
-  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 347, was 379.
+  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 339, was 379.
   Not on the façade yet: the RMSNorm backward (two rules today:
   `block::rmsnorm_bwd`'s coalesced dx and split gain gradient,
   `rmsnorm_bwd_at`'s per-element ones), `rmsnorm_fwd_at`'s always-per-element

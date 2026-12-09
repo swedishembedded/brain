@@ -41,6 +41,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use gpu_core::{f, Gpu, Step};
+use model::ops::{LayerNormGrad, NormRows, Ops};
 use model::saved::{Residuals, SavedPolicy};
 use model::streamed::StreamedStore;
 use model::segmented::SegmentedPass;
@@ -50,82 +51,63 @@ use paramstore::ParamStore;
 /// Cross-entropy ignore index (masked label positions). Mirrors `gpt2::IGNORE`.
 pub const IGNORE: u32 = 0xFFFF_FFFF;
 
-// ---- kernel indices (order matches PIPELINES) ----
+// ---- kernel indices (order matches INDEXED_PIPELINES) ----
 const EMBED: usize = 0;
 const POS_ADD: usize = 1;
-const LAYERNORM: usize = 2;
-const LN_STATS: usize = 3;
-const LN_DX: usize = 4;
-const LN_DGAMMA: usize = 5;
-const LN_DBETA: usize = 6;
-const MATMUL: usize = 7;
-const BIAS_ADD: usize = 8;
-const BIAS_GRAD: usize = 9;
-const GELU: usize = 10;
-const GELU_BWD: usize = 11;
-const CE_VALUE: usize = 12;
-const CE_GRAD: usize = 13;
-const MATMUL_DX: usize = 14;
-const MATMUL_DW: usize = 15;
-const POS_BWD: usize = 16;
-const EMB_BWD: usize = 17;
-const ADD2: usize = 18;
+const MATMUL: usize = 2;
+const BIAS_ADD: usize = 3;
+const BIAS_GRAD: usize = 4;
+const GELU: usize = 5;
+const GELU_BWD: usize = 6;
+const CE_VALUE: usize = 7;
+const CE_GRAD: usize = 8;
+const MATMUL_DX: usize = 9;
+const MATMUL_DW: usize = 10;
+const POS_BWD: usize = 11;
+const EMB_BWD: usize = 12;
+const ADD2: usize = 13;
 // causal self-attention (decoder)
-const ATTN_SCORES: usize = 19;
-const ATTN_SOFTMAX: usize = 20;
-const ATTN_APPLY: usize = 21;
-const ATTN_DSCORES: usize = 22;
-const ATTN_DV: usize = 23;
-const ATTN_DQ: usize = 24;
-const ATTN_DK: usize = 25;
+const ATTN_SCORES: usize = 14;
+const ATTN_SOFTMAX: usize = 15;
+const ATTN_APPLY: usize = 16;
+const ATTN_DSCORES: usize = 17;
+const ATTN_DV: usize = 18;
+const ATTN_DQ: usize = 19;
+const ATTN_DK: usize = 20;
 // bidirectional self-attention (encoder)
-const ATTN_SCORES_BIDIR: usize = 26;
-const ATTN_SOFTMAX_BIDIR: usize = 27;
-const ATTN_APPLY_BIDIR: usize = 28;
-const ATTN_DSCORES_BIDIR: usize = 29;
-const ATTN_DV_BIDIR: usize = 30;
-const ATTN_DQ_BIDIR: usize = 31;
-const ATTN_DK_BIDIR: usize = 32;
+const ATTN_SCORES_BIDIR: usize = 21;
+const ATTN_SOFTMAX_BIDIR: usize = 22;
+const ATTN_APPLY_BIDIR: usize = 23;
+const ATTN_DSCORES_BIDIR: usize = 24;
+const ATTN_DV_BIDIR: usize = 25;
+const ATTN_DQ_BIDIR: usize = 26;
+const ATTN_DK_BIDIR: usize = 27;
 // cross-attention (decoder -> encoder memory)
-const ATTN_SCORES_CROSS: usize = 33;
-const ATTN_SOFTMAX_CROSS: usize = 34;
-const ATTN_APPLY_CROSS: usize = 35;
-const ATTN_DSCORES_CROSS: usize = 36;
-const ATTN_DV_CROSS: usize = 37;
-const ATTN_DQ_CROSS: usize = 38;
-const ATTN_DK_CROSS: usize = 39;
+const ATTN_SCORES_CROSS: usize = 28;
+const ATTN_SOFTMAX_CROSS: usize = 29;
+const ATTN_APPLY_CROSS: usize = 30;
+const ATTN_DSCORES_CROSS: usize = 31;
+const ATTN_DV_CROSS: usize = 32;
+const ATTN_DQ_CROSS: usize = 33;
+const ATTN_DK_CROSS: usize = 34;
 // optimizer
-const GRADNORM_SQ: usize = 40;
-const GRAD_SCALE: usize = 41;
-const ADAMW: usize = 42;
-const CLIP_COEF: usize = 43;
-const GRAD_SCALE_BUF: usize = 44;
-// Workgroup-per-row LayerNorm (2.3-9.1x the per-element kernels on a P40 — see
-// `model::block::LayerNormIds`). Appended, so every index above is unchanged.
-const LAYERNORM_ROWS: usize = 45;
-const LN_STATS_ROWS: usize = 46;
-const LN_DX_ROWS: usize = 47;
-
-/// The LayerNorm family this model dispatches through `model::block`, which
-/// picks the coalesced variant per device (`backend_api::select`).
-const LN_IDS: model::block::LayerNormIds = model::block::LayerNormIds {
-    layernorm: LAYERNORM,
-    layernorm_rows: Some(LAYERNORM_ROWS),
-    ln_stats: LN_STATS,
-    ln_stats_rows: Some(LN_STATS_ROWS),
-    layernorm_dx: LN_DX,
-    layernorm_dx_rows: Some(LN_DX_ROWS),
-};
+const GRADNORM_SQ: usize = 35;
+const GRAD_SCALE: usize = 36;
+const ADAMW: usize = 37;
+const CLIP_COEF: usize = 38;
+const GRAD_SCALE_BUF: usize = 39;
 
 
-pub const PIPELINES: &[(&str, &str)] = &[
+/// `rows` LayerNorm rows of `d`, at the model's epsilon.
+fn ln_rows(d: u32, rows: u32) -> NormRows {
+    NormRows { dim: d, rows, eps: 1e-5 }
+}
+
+/// The kernels this model dispatches by index (every slot constant above is a position in this list). [`PIPELINES`]
+/// is this table followed by what [`Ops`] resolves by name.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     ("pos_add", kernels::POS_ADD),
-    ("layernorm", kernels::LAYERNORM),
-    ("ln_stats", kernels::LN_STATS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
     ("matmul", kernels::MATMUL),
     ("bias_add", kernels::BIAS_ADD),
     ("bias_grad", kernels::BIAS_GRAD),
@@ -164,9 +146,6 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("adamw", kernels::ADAMW),
     ("clip_coef", kernels::CLIP_COEF),
     ("grad_scale_buf", kernels::GRAD_SCALE_BUF),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
     // Cooperative grad-norm (optimiser): `gradnorm_part` + `clip_coef_wg` replace
     // the single-threaded `gradnorm_sq`/`clip_coef` walk. `optim::Optim` resolves
     // them BY NAME, so appending them here (and only here) is the whole opt-in.
@@ -181,6 +160,17 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("copy_cols", kernels::COPY_COLS),
     ("gradnorm_part_bf16", kernels::GRADNORM_PART_BF16),
 ];
+
+/// Every kernel a `Gpu` running the model registers: [`INDEXED_PIPELINES`], then the shared façade's set, through
+/// which every LayerNorm runs ([`Ops::layernorm`], [`Ops::layernorm_bwd`]); a kernel is compiled on its first
+/// dispatch, so the façade kernels the model never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]'
+/// spelling first.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
+    list
+});
 
 /// Encoder-decoder configuration. `vocab`/`block_size` follow the `ModelConfig`
 /// convention (`block_size` is the *decoder* block size, i.e. the seq length the
@@ -365,6 +355,8 @@ fn layer_of(n_enc: u32, name: &str) -> Option<u32> {
 
 pub struct Seq2Seq {
     pub gpu: Gpu,
+    /// The shared façade every LayerNorm runs through.
+    ops: Ops,
     pub cfg: Seq2SeqConfig,
     pub ps: ParamStore,
     opt: Optim,
@@ -451,7 +443,7 @@ impl Seq2Seq {
     }
 
     pub fn new(cfg: Seq2SeqConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Seq2Seq {
-        Seq2Seq::new_on(Gpu::new(&optim::with_moment_kernels(PIPELINES)), cfg, b, t, init)
+        Seq2Seq::new_on(Gpu::new(&optim::with_moment_kernels(&PIPELINES)), cfg, b, t, init)
     }
 
     /// Build on an existing device handle — see `Gpt::new_on`.
@@ -614,6 +606,7 @@ impl Seq2Seq {
             streamed,
             backward_pending: Cell::new(false),
             ce_grad_uni,
+            ops: Ops::new(gpu.share()).map_err(|e| format!("the device lacks the shared kernel set (toyseq2seq::model::PIPELINES): {e}"))?,
             gpu,
         };
         m.fwd_steps = m.forward_steps();
@@ -671,7 +664,7 @@ impl Seq2Seq {
         let ne = self.b * self.t_enc;
         let lb = &self.enc_layers[l];
         let p = |name: &str| format!("enc.blocks.{l}.{name}");
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.enc_res[l], self.w(&p("ln1.weight")), self.w(&p("ln1.bias")), &lb.ln1_out, d, ne, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, ne), &self.enc_res[l], (self.w(&p("ln1.weight")), self.w(&p("ln1.bias"))), &lb.ln1_out);
         s.push(self.gpu.step(MATMUL, &[&lb.ln1_out, self.w(&p("attn.qkv.weight")), &lb.qkv], &[ne, d, 3 * d], ne * 3 * d));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.qkv, self.w(&p("attn.qkv.bias"))], &[ne, 3 * d], ne * 3 * d));
         // bidir self-attn via the shared builder: q_off=0, k_off=d, v_off=2d
@@ -680,7 +673,7 @@ impl Seq2Seq {
         s.push(self.gpu.step(BIAS_ADD, &[&lb.proj, self.w(&p("attn.out.bias"))], &[ne, d], ne * d));
         s.push(self.gpu.step(ADD2, &[&self.enc_res[l], &lb.proj, &lb.xmid], &[ne * d], ne * d));
         // MLP
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &lb.xmid, self.w(&p("ln2.weight")), self.w(&p("ln2.bias")), &lb.ln2_out, d, ne, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, ne), &lb.xmid, (self.w(&p("ln2.weight")), self.w(&p("ln2.bias"))), &lb.ln2_out);
         s.push(self.gpu.step(MATMUL, &[&lb.ln2_out, self.w(&p("mlp.fc.weight")), &lb.fc], &[ne, d, ff], ne * ff));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.fc, self.w(&p("mlp.fc.bias"))], &[ne, ff], ne * ff));
         s.push(self.gpu.step(GELU, &[&lb.fc, &lb.gelu], &[ne * ff], ne * ff));
@@ -701,7 +694,7 @@ impl Seq2Seq {
         let lb = &self.dec_layers[l];
         let p = |name: &str| format!("dec.blocks.{l}.{name}");
         // causal self-attention
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.dec_res[l], self.w(&p("ln1.weight")), self.w(&p("ln1.bias")), &lb.ln1_out, d, nd, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, nd), &self.dec_res[l], (self.w(&p("ln1.weight")), self.w(&p("ln1.bias"))), &lb.ln1_out);
         s.push(self.gpu.step(MATMUL, &[&lb.ln1_out, self.w(&p("attn.qkv.weight")), &lb.qkv], &[nd, d, 3 * d], nd * 3 * d));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.qkv, self.w(&p("attn.qkv.bias"))], &[nd, 3 * d], nd * 3 * d));
         s.push(self.gpu.step(ATTN_SCORES, &[&lb.qkv, &lb.scores], &[b, h, td, hd, 3 * d, 0, d], b * h * td * td));
@@ -712,7 +705,7 @@ impl Seq2Seq {
         s.push(self.gpu.step(ADD2, &[&self.dec_res[l], &lb.sa_proj, &lb.xa], &[nd * d], nd * d));
 
         // cross-attention to encoder memory
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &lb.xa, self.w(&p("ln2.weight")), self.w(&p("ln2.bias")), &lb.ln2_out, d, nd, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, nd), &lb.xa, (self.w(&p("ln2.weight")), self.w(&p("ln2.bias"))), &lb.ln2_out);
         // q = ln2_out @ Wq + bq  -> contiguous [nd, d] (q_stride=d)
         s.push(self.gpu.step(MATMUL, &[&lb.ln2_out, self.w(&p("cross.q.weight")), &lb.cq], &[nd, d, d], nd * d));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.cq, self.w(&p("cross.q.bias"))], &[nd, d], nd * d));
@@ -728,7 +721,7 @@ impl Seq2Seq {
         s.push(self.gpu.step(ADD2, &[&lb.xa, &lb.ca_proj, &lb.xc], &[nd * d], nd * d));
 
         // MLP
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &lb.xc, self.w(&p("ln3.weight")), self.w(&p("ln3.bias")), &lb.ln3_out, d, nd, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, nd), &lb.xc, (self.w(&p("ln3.weight")), self.w(&p("ln3.bias"))), &lb.ln3_out);
         s.push(self.gpu.step(MATMUL, &[&lb.ln3_out, self.w(&p("mlp.fc.weight")), &lb.fc], &[nd, d, ff], nd * ff));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.fc, self.w(&p("mlp.fc.bias"))], &[nd, ff], nd * ff));
         s.push(self.gpu.step(GELU, &[&lb.fc, &lb.gelu], &[nd * ff], nd * ff));
@@ -774,7 +767,7 @@ impl Seq2Seq {
         }
 
         let last = c.n_dec as usize;
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.dec_res[last], self.w("ln.weight"), self.w("ln.bias"), &self.xn_final, d, nd, 1e-5));
+        self.ops.layernorm(&mut s, ln_rows(d, nd), &self.dec_res[last], (self.w("ln.weight"), self.w("ln.bias")), &self.xn_final);
         s.push(self.gpu.step(MATMUL, &[&self.xn_final, self.w("lm_head.weight"), &self.logits], &[nd, d, v], nd * v));
         s.push(self.gpu.step(CE_VALUE, &[&self.logits, &self.labels, &self.ce_buf], &[nd, v, IGNORE], nd));
         pass.segment(&mut s, None);
@@ -845,10 +838,8 @@ impl Seq2Seq {
         s.push(self.gpu.step(MATMUL_DW, &[&self.d_logits, &self.xn_final, g("lm_head.weight")], &[nd, d, v], v * d));
         s.push(self.gpu.step(MATMUL_DX, &[&self.d_logits, self.w("lm_head.weight"), &self.d_xn], &[nd, d, v, 0], nd * d));
         let last = c.n_dec as usize;
-        s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.dec_res[last], &self.ln_mean, &self.ln_inv, d, nd, 1e-5));
-        s.push(self.gpu.step(LN_DGAMMA, &[&self.d_xn, &self.dec_res[last], &self.ln_mean, &self.ln_inv, g("ln.weight")], &[d, nd], d));
-        s.push(self.gpu.step(LN_DBETA, &[&self.d_xn, g("ln.bias")], &[d, nd], d));
-        s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.dec_res[last], self.w("ln.weight"), &self.d_xn, &self.dec_dres[last], d, nd, 1e-5));
+        let grad = LayerNormGrad { x: &self.dec_res[last], gamma: self.w("ln.weight"), dy: &self.d_xn, dx: &self.dec_dres[last], mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g("ln.weight"), dbeta: g("ln.bias") };
+        self.ops.layernorm_bwd(&mut s, ln_rows(d, nd), &grad);
 
         // ---- DECODER blocks (reverse) ----
         // d_enc_mem accumulates cross-attn K/V grads from every decoder layer; it
@@ -871,10 +862,8 @@ impl Seq2Seq {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.d_fc, g(&p("mlp.fc.bias"))], &[nd, ff], ff));
             s.push(self.gpu.step(MATMUL_DW, &[&self.d_fc, &lb.ln3_out, g(&p("mlp.fc.weight"))], &[nd, d, ff], ff * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.d_fc, self.w(&p("mlp.fc.weight")), &self.d_branch], &[nd, d, ff, 0], nd * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &lb.xc, &self.ln_mean, &self.ln_inv, d, nd, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &lb.xc, &self.ln_mean, &self.ln_inv, g(&p("ln3.weight"))], &[d, nd], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p("ln3.bias"))], &[d, nd], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &lb.xc, self.w(&p("ln3.weight")), &self.d_branch, &self.d_tmp, d, nd, 1e-5));
+            let grad = LayerNormGrad { x: &lb.xc, gamma: self.w(&p("ln3.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p("ln3.weight")), dbeta: g(&p("ln3.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, nd), &grad);
             // grad into xc residual = dec_dres[l+1] + d_tmp
             s.push(self.gpu.step(ADD2, &[&self.dec_dres[l + 1], &self.d_tmp, &self.d_acc], &[nd * d], nd * d));
 
@@ -891,10 +880,8 @@ impl Seq2Seq {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.d_cq, g(&p("cross.q.bias"))], &[nd, d], d));
             s.push(self.gpu.step(MATMUL_DW, &[&self.d_cq, &lb.ln2_out, g(&p("cross.q.weight"))], &[nd, d, d], d * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.d_cq, self.w(&p("cross.q.weight")), &self.d_branch], &[nd, d, d, 0], nd * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &lb.xa, &self.ln_mean, &self.ln_inv, d, nd, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &lb.xa, &self.ln_mean, &self.ln_inv, g(&p("ln2.weight"))], &[d, nd], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p("ln2.bias"))], &[d, nd], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &lb.xa, self.w(&p("ln2.weight")), &self.d_branch, &self.d_tmp, d, nd, 1e-5));
+            let grad = LayerNormGrad { x: &lb.xa, gamma: self.w(&p("ln2.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p("ln2.weight")), dbeta: g(&p("ln2.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, nd), &grad);
             // grad into xa residual = d_acc + d_tmp (self-attn-branch input grad).
             // Out-of-place into d_acc2 (avoid binding d_acc as read + read_write).
             s.push(self.gpu.step(ADD2, &[&self.d_acc, &self.d_tmp, &self.d_acc2], &[nd * d], nd * d));
@@ -918,10 +905,8 @@ impl Seq2Seq {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.d_qkv, g(&p("attn.qkv.bias"))], &[nd, 3 * d], 3 * d));
             s.push(self.gpu.step(MATMUL_DW, &[&self.d_qkv, &lb.ln1_out, g(&p("attn.qkv.weight"))], &[nd, d, 3 * d], 3 * d * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.d_qkv, self.w(&p("attn.qkv.weight")), &self.d_branch], &[nd, d, 3 * d, 0], nd * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.dec_res[l], &self.ln_mean, &self.ln_inv, d, nd, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &self.dec_res[l], &self.ln_mean, &self.ln_inv, g(&p("ln1.weight"))], &[d, nd], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p("ln1.bias"))], &[d, nd], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.dec_res[l], self.w(&p("ln1.weight")), &self.d_branch, &self.d_tmp, d, nd, 1e-5));
+            let grad = LayerNormGrad { x: &self.dec_res[l], gamma: self.w(&p("ln1.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p("ln1.weight")), dbeta: g(&p("ln1.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, nd), &grad);
             // grad into dec_res[l] = d_acc2 + d_tmp
             s.push(self.gpu.step(ADD2, &[&self.d_acc2, &self.d_tmp, &self.dec_dres[l]], &[nd * d], nd * d));
             pass.segment(&mut s, Some(c.n_enc as usize + l));
@@ -954,10 +939,8 @@ impl Seq2Seq {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.enc_d_fc, g(&p("mlp.fc.bias"))], &[ne, ff], ff));
             s.push(self.gpu.step(MATMUL_DW, &[&self.enc_d_fc, &lb.ln2_out, g(&p("mlp.fc.weight"))], &[ne, d, ff], ff * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.enc_d_fc, self.w(&p("mlp.fc.weight")), &self.enc_d_branch], &[ne, d, ff, 0], ne * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &lb.xmid, &self.enc_ln_mean, &self.enc_ln_inv, d, ne, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.enc_d_branch, &lb.xmid, &self.enc_ln_mean, &self.enc_ln_inv, g(&p("ln2.weight"))], &[d, ne], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.enc_d_branch, g(&p("ln2.bias"))], &[d, ne], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &lb.xmid, self.w(&p("ln2.weight")), &self.enc_d_branch, &self.enc_d_tmp, d, ne, 1e-5));
+            let grad = LayerNormGrad { x: &lb.xmid, gamma: self.w(&p("ln2.weight")), dy: &self.enc_d_branch, dx: &self.enc_d_tmp, mean: &self.enc_ln_mean, inv: &self.enc_ln_inv, dgamma: g(&p("ln2.weight")), dbeta: g(&p("ln2.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, ne), &grad);
             s.push(self.gpu.step(ADD2, &[upstream, &self.enc_d_tmp, &self.enc_d_acc], &[ne * d], ne * d));
 
             // bidir self-attention backward; input grad = enc_d_acc
@@ -971,10 +954,8 @@ impl Seq2Seq {
             s.push(self.gpu.step(BIAS_GRAD, &[&self.enc_d_qkv, g(&p("attn.qkv.bias"))], &[ne, 3 * d], 3 * d));
             s.push(self.gpu.step(MATMUL_DW, &[&self.enc_d_qkv, &lb.ln1_out, g(&p("attn.qkv.weight"))], &[ne, d, 3 * d], 3 * d * d));
             s.push(self.gpu.step(MATMUL_DX, &[&self.enc_d_qkv, self.w(&p("attn.qkv.weight")), &self.enc_d_branch], &[ne, d, 3 * d, 0], ne * d));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.enc_res[l], &self.enc_ln_mean, &self.enc_ln_inv, d, ne, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.enc_d_branch, &self.enc_res[l], &self.enc_ln_mean, &self.enc_ln_inv, g(&p("ln1.weight"))], &[d, ne], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.enc_d_branch, g(&p("ln1.bias"))], &[d, ne], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.enc_res[l], self.w(&p("ln1.weight")), &self.enc_d_branch, &self.enc_d_tmp, d, ne, 1e-5));
+            let grad = LayerNormGrad { x: &self.enc_res[l], gamma: self.w(&p("ln1.weight")), dy: &self.enc_d_branch, dx: &self.enc_d_tmp, mean: &self.enc_ln_mean, inv: &self.enc_ln_inv, dgamma: g(&p("ln1.weight")), dbeta: g(&p("ln1.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, ne), &grad);
             s.push(self.gpu.step(ADD2, &[&self.enc_d_acc, &self.enc_d_tmp, &self.enc_dres[l]], &[ne * d], ne * d));
             pass.segment(&mut s, Some(l));
         }
@@ -1156,7 +1137,7 @@ impl model::Model for Seq2Seq {
     }
 
     fn new_resident(cfg: Seq2SeqConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>, resident: &model::resident_ft::ResidentFtConfig) -> Result<Self, String> {
-        Seq2Seq::new_resident_on(Gpu::new(&optim::with_moment_kernels(PIPELINES)), cfg, b, t, init, resident)
+        Seq2Seq::new_resident_on(Gpu::new(&optim::with_moment_kernels(&PIPELINES)), cfg, b, t, init, resident)
     }
 
     fn init_weights(cfg: &Seq2SeqConfig, seed: u64) -> HashMap<String, Vec<f32>> {
