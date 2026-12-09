@@ -31,13 +31,11 @@ struct Mock {
     prefix: PrefixCache,
     /// Token stored at each slot of each physical block.
     kv: HashMap<u32, Vec<u32>>,
-    hit_tokens: u64,
-    lookup_tokens: u64,
 }
 
 impl Mock {
     fn new(blocks: u32) -> Mock {
-        Mock { alloc: BlockAllocator::new(blocks, BLOCK), prefix: PrefixCache::new(), kv: HashMap::new(), hit_tokens: 0, lookup_tokens: 0 }
+        Mock { alloc: BlockAllocator::new(blocks, BLOCK), prefix: PrefixCache::new(), kv: HashMap::new() }
     }
 
     fn write(&mut self, block: u32, offset: u32, token: u32) {
@@ -99,11 +97,7 @@ impl PagedDecoder for Mock {
     fn prefill(&mut self, table: &mut BlockTable, prompt: &[u32]) -> Vec<f32> {
         // Always compute the last token: its hidden state is what the caller samples from.
         let hits = self.prefix.lookup_in(table.kv_namespace(), prompt, BLOCK, prompt.len() - 1);
-        self.lookup_tokens += prompt.len() as u64;
-        self.hit_tokens += hits.len() as u64 * BLOCK as u64;
-        if !hits.is_empty() {
-            table.adopt_prefix(&hits, &mut self.alloc);
-        }
+        self.prefix.adopt_into(table, &hits, prompt.len(), &mut self.alloc);
         let cached = table.len() as usize;
         let start = table.reserve((prompt.len() - cached) as u32, &mut self.alloc).expect("the scheduler admitted a prompt the pool cannot hold");
         for (i, &t) in prompt[cached..].iter().enumerate() {
@@ -138,7 +132,7 @@ impl PagedDecoder for Mock {
         1
     }
     fn prefix_stats(&self) -> (u64, u64, usize) {
-        (self.hit_tokens, self.lookup_tokens, self.prefix.len())
+        self.prefix.stats()
     }
     fn device_stats(&self) -> Option<gpu_core::DeviceStats> {
         None

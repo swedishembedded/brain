@@ -32,7 +32,6 @@ struct Mock {
     alloc: BlockAllocator,
     prefix: PrefixCache,
     kv: HashMap<u32, Vec<u32>>,
-    hit_tokens: u64,
     /// Whether this decoder honours [`PagedDecoder::hint_shared_prefix`].
     hints: bool,
     /// Whether several sequences prefill per iteration (so requests arriving together are admitted together, as on
@@ -44,7 +43,7 @@ struct Mock {
 
 impl Mock {
     fn new(hints: bool, batched: bool) -> Mock {
-        Mock { alloc: BlockAllocator::new(512, BLOCK), prefix: PrefixCache::new(), kv: HashMap::new(), hit_tokens: 0, hints, batched, wanted: Vec::new() }
+        Mock { alloc: BlockAllocator::new(512, BLOCK), prefix: PrefixCache::new(), kv: HashMap::new(), hints, batched, wanted: Vec::new() }
     }
 
     fn write(&mut self, block: u32, offset: u32, token: u32) {
@@ -126,10 +125,7 @@ impl PagedDecoder for Mock {
     fn prefill_chunk(&mut self, table: &mut BlockTable, prompt: &[u32], budget: usize) -> PrefillProgress {
         if table.is_empty() {
             let hits = self.prefix.lookup_in(table.kv_namespace(), prompt, BLOCK, prompt.len() - 1);
-            self.hit_tokens += hits.len() as u64 * BLOCK as u64;
-            if !hits.is_empty() {
-                table.adopt_prefix(&hits, &mut self.alloc);
-            }
+            self.prefix.adopt_into(table, &hits, prompt.len(), &mut self.alloc);
         }
         let from = table.len() as usize;
         let to = (from + budget.max(1)).min(prompt.len());
@@ -178,7 +174,7 @@ impl PagedDecoder for Mock {
         1
     }
     fn prefix_stats(&self) -> (u64, u64, usize) {
-        (self.hit_tokens, 0, self.prefix.len())
+        self.prefix.stats()
     }
     fn device_stats(&self) -> Option<gpu_core::DeviceStats> {
         None

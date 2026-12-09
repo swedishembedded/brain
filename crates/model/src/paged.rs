@@ -535,12 +535,18 @@ impl BlockTable {
 /// releases least-recently-used chain tails under pool pressure. Only entries
 /// whose block is cache-only (refcount 1) are evictable — a block still backing
 /// a live sequence stays.
+///
+/// It also reports its own effectiveness ([`Self::stats`]), counted where a
+/// prefill adopts what it found ([`Self::adopt_into`]).
 #[derive(Debug, Default)]
 pub struct PrefixCache {
     map: std::collections::HashMap<PrefixKey, PrefixEntry>,
     /// Reverse index for eviction bookkeeping.
     by_block: std::collections::HashMap<u32, PrefixKey>,
     tick: u64,
+    /// Prompt tokens served from cached blocks, and prompt tokens whose prefill looked the cache up.
+    hit_tokens: u64,
+    lookup_tokens: u64,
 }
 
 /// `(namespace, parent physical block or [`PREFIX_ROOT`], token ids)`.
@@ -566,6 +572,23 @@ impl PrefixCache {
     }
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// `(prompt tokens served from the cache, prompt tokens looked up, full blocks currently cached)`: the
+    /// [`crate::serve::PagedDecoder::prefix_stats`] figures.
+    pub fn stats(&self) -> (u64, u64, usize) {
+        (self.hit_tokens, self.lookup_tokens, self.map.len())
+    }
+
+    /// Start a prefill of `prompt_tokens` tokens: `table` (fresh) adopts `blocks`, the chain [`Self::lookup_in`]
+    /// returned for it in the table's namespace (possibly cut shorter by the caller), and the prefill is counted for
+    /// [`Self::stats`] (a cold one, `blocks` empty, too).
+    pub fn adopt_into(&mut self, table: &mut BlockTable, blocks: &[u32], prompt_tokens: usize, alloc: &mut BlockAllocator) {
+        self.lookup_tokens += prompt_tokens as u64;
+        self.hit_tokens += blocks.len() as u64 * u64::from(alloc.block_size());
+        if !blocks.is_empty() {
+            table.adopt_prefix(blocks, alloc);
+        }
     }
 
     /// The longest cached chain matching `prompt`'s leading full blocks,
@@ -915,6 +938,29 @@ mod tests {
         // Full match walks the whole chain, bounded by max_tokens.
         assert_eq!(cache.lookup(&pa, 4, 8), ta.blocks().to_vec());
         assert_eq!(cache.lookup(&pa, 4, 7).len(), 1, "max_tokens caps the chain");
+    }
+
+    /// The cache reports its own reuse: every prefill counts its prompt as looked up and the blocks it adopted as
+    /// served, a cold prompt included; an adopted chain is shared, not copied.
+    #[test]
+    fn prefix_cache_counts_what_it_serves() {
+        let mut a = BlockAllocator::new(16, 4);
+        let mut cache = PrefixCache::new();
+        let prompt: Vec<u32> = (1..=10).collect();
+        let mut cold = BlockTable::new();
+        let hits = cache.lookup(&prompt, 4, prompt.len() - 1);
+        cache.adopt_into(&mut cold, &hits, prompt.len(), &mut a);
+        assert!(cold.is_empty(), "nothing cached yet");
+        cold.reserve(10, &mut a).unwrap();
+        cache.insert_chain(&prompt, cold.blocks(), 0, &mut a);
+        assert_eq!(cache.stats(), (0, 10, 2));
+
+        let mut warm = BlockTable::new();
+        let hits = cache.lookup(&prompt, 4, prompt.len() - 1);
+        cache.adopt_into(&mut warm, &hits, prompt.len(), &mut a);
+        assert_eq!(warm.blocks(), &cold.blocks()[..2], "the warm prompt shares the cold one's full blocks");
+        assert_eq!(warm.len(), 8);
+        assert_eq!(cache.stats(), (8, 20, 2));
     }
 
     /// The cache's reference keeps a block alive after its sequence releases

@@ -28,6 +28,9 @@ loop is gone, and the conformance suite's `speculation_equals_plain_greedy`
 holds the engine at both KV tiers. `crates/qwen3/tests/it/serve_replay_pins.rs`
 pins a mixed concurrent workload (adapters, seeded draws, a stop, a cancel,
 speculation, exact decode) for restructurings of the serving path.
+Every prefix cache counts its own reuse: `model::paged::PrefixCache` (block
+chains) adopts and counts in one call (`adopt_into`, `stats`), as
+`SnapshotPrefixCache` does on lookup, so no engine keeps counters beside it.
 
 ## Needs a GPU run or hardware
 

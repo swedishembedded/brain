@@ -1064,11 +1064,8 @@ pub struct Engine {
     /// Prompt-prefix cache (D): full prompt blocks are indexed after prefill
     /// and adopted (shared, refcounted) by later prompts with the same prefix,
     /// so prefill computes only the unmatched tail. Purely a prefill
-    /// optimisation - decode never touches it.
+    /// optimisation - decode never touches it. It counts its own reuse.
     prefix: PrefixCache,
-    /// Prefix-reuse counters: tokens looked up / tokens served from the cache.
-    prefix_lookup_tokens: u64,
-    prefix_hit_tokens: u64,
     pool_k: Vec<DeviceBuffer>,
     pool_v: Vec<DeviceBuffer>,
     /// Per layer, the packed `[bq; bk; bv]` bias added to the fused WQKV
@@ -1784,8 +1781,6 @@ impl Engine {
             splitk_cap,
             alloc: BlockAllocator::new(num_blocks, block_size),
             prefix: PrefixCache::new(),
-            prefix_lookup_tokens: 0,
-            prefix_hit_tokens: 0,
             pool_k,
             pool_v,
             qkv_bias,
@@ -4133,11 +4128,7 @@ impl Engine {
             hits.truncate(exact::ExactDecode::reusable_blocks(hits.len(), bs, chunk));
         }
         let matched = hits.len();
-        if matched > 0 {
-            table.adopt_prefix(&hits, &mut self.alloc);
-        }
-        self.prefix_lookup_tokens += inputs.len() as u64;
-        self.prefix_hit_tokens += (matched as u64) * bs as u64;
+        self.prefix.adopt_into(table, &hits, inputs.len(), &mut self.alloc);
         let mut last = Vec::new();
         let mut start = matched as u32 * bs;
         while start < n {
@@ -4269,7 +4260,7 @@ impl Engine {
     /// Prefix-cache effectiveness: `(tokens served from cache, tokens looked
     /// up, full blocks currently cached)`.
     pub fn prefix_stats(&self) -> (u64, u64, usize) {
-        (self.prefix_hit_tokens, self.prefix_lookup_tokens, self.prefix.len())
+        self.prefix.stats()
     }
 
     /// Device-op accounting for this engine's handle (K) - what a benchmark
