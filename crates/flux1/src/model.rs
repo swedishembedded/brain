@@ -11,11 +11,10 @@
 //! RoPE table build — 3 axes at theta 10000 here instead of 4 at 2000),
 //! `model::block::flash_bidir_step` (joint bidirectional attention),
 //! `model::int8` (group-wise symmetric weight packing), `model::ops::Ops`
-//! (every linear at its weight tier, the kernel chosen by the façade),
-//! `model::hostmath` (the conditioning mat-vecs), and the kernels
-//! `layernorm(_rows)`, `film_row`, `gate_row`, `bias_add`, `gelu`,
-//! `rmsnorm_rows`, `rope_interleave_table`, `pack_qkv`, `matmul_reg3`,
-//! `matmul_gemv`. **No kernel is added.**
+//! (every linear at its weight tier and every LayerNorm and QK-RMSNorm, the
+//! kernel chosen by the façade), `model::hostmath` (the conditioning
+//! mat-vecs), and the kernels `film_row`, `gate_row`, `bias_add`, `gelu`,
+//! `rope_interleave_table`, `pack_qkv`. **No kernel is added.**
 //!
 //! Different, and why the code cannot simply be flux2's:
 //!
@@ -68,10 +67,6 @@ use crate::import::Tensors;
 /// The kernels this crate dispatches by index (the `K_*` constants name their positions). [`KERNELS`] is this table
 /// followed by the shared façade's set, which the linears run through.
 const INDEXED_KERNELS: &[(&str, &str)] = &[
-    ("layernorm", kernels::LAYERNORM),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("rmsnorm", kernels::RMSNORM),
-    ("rmsnorm_rows", kernels::RMSNORM_ROWS),
     ("rope_interleave_table", kernels::ROPE_INTERLEAVE_TABLE),
     ("pack_qkv", kernels::PACK_QKV),
     ("attn_scores_bidir", kernels::ATTN_SCORES_BIDIR),
@@ -88,39 +83,32 @@ const INDEXED_KERNELS: &[(&str, &str)] = &[
 ];
 
 /// Every kernel a `Gpu` running this model registers: [`INDEXED_KERNELS`], then what [`model::ops::Ops`] resolves
-/// by name. Every linear runs through it ([`Ops::linear`]), so the façade, not this crate, decides which kernel
-/// serves each product at the weight's tier. Each name once, [`INDEXED_KERNELS`]' spelling first.
+/// by name. Every linear and norm runs through it ([`Ops::linear`], [`Ops::layernorm`], [`Ops::rmsnorm`]), so the
+/// façade, not this crate, decides which kernel serves each. Each name once, [`INDEXED_KERNELS`]' spelling first.
 pub static KERNELS: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_KERNELS.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
     model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
     model::ops::extend_kernel_list(&mut list, model::ops::frozen_base_kernels());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
     list
 });
-const K_LN: usize = 0;
-const K_LN_ROWS: usize = 1;
-const K_RMSNORM: usize = 2;
-const K_RMSNORM_ROWS: usize = 3;
-const K_ROPE: usize = 4;
-const K_PACK: usize = 5;
-const K_SCORES: usize = 6;
-const K_SOFTMAX: usize = 7;
-const K_APPLY: usize = 8;
-const K_FLASH: usize = 9;
-const K_FLASH_SPLIT: usize = 10;
-const K_GELU: usize = 11;
-const K_FILM: usize = 12;
-const K_GATE: usize = 13;
-const K_BIAS: usize = 14;
+const K_ROPE: usize = 0;
+const K_PACK: usize = 1;
+const K_SCORES: usize = 2;
+const K_SOFTMAX: usize = 3;
+const K_APPLY: usize = 4;
+const K_FLASH: usize = 5;
+const K_FLASH_SPLIT: usize = 6;
+const K_GELU: usize = 7;
+const K_FILM: usize = 8;
+const K_GATE: usize = 9;
+const K_BIAS: usize = 10;
 /// The register-tiled flash-attention pair, appended so every index above is
 /// unchanged. `model::block::flash_bidir_variant` picks between all four from
 /// the device's queried caps.
-const K_FLASH_REG: usize = 15;
-const K_FLASH_REG2: usize = 16;
-
-fn f(x: f32) -> u32 {
-    x.to_bits()
-}
+const K_FLASH_REG: usize = 11;
+const K_FLASH_REG2: usize = 12;
 
 // DiT numeric tier — `model::dispatch::Precision`, shared with flux2 (the
 // ONE name→tier map). For THIS model: fp32 is the parity reference (44.3 GiB
@@ -212,7 +200,7 @@ struct Scratch {
     ln_beta: DeviceBuffer,
 }
 
-use model::ops::{Act, DenseRows, Ops, Weight};
+use model::ops::{Act, DenseRows, NormRows, Ops, Span, Weight};
 
 /// The dense fp32 products may take the skinny-row GEMV: the 77 one-row modulation products would leave a register
 /// tile almost idle.
@@ -583,21 +571,15 @@ impl Flux1Model {
         s.push(self.gpu.step_sliced(K_BIAS, &[o, bias], &[oo, (0, 0)], &[m, n], m * n));
     }
 
-    /// Affine-free LayerNorm over rows `r0..r1`, coalesced where the device
-    /// supports it (`Op::LayerNorm` selection — the per-element kernel gives
-    /// one thread a whole 3072-float row and reads at 1/8 of bandwidth).
-    fn ln_rows(&self, x: &DeviceBuffer, o: &DeviceBuffer, r0: u32, r1: u32) -> Step {
+    /// Affine-free LayerNorm over rows `r0..r1` (unit gamma, zero beta), coalesced where the device supports it
+    /// ([`Ops::layernorm`]; the per-element kernel gives one thread a whole 3072-float row and reads at 1/8 of
+    /// bandwidth).
+    fn ln_rows(&self, s: &mut Vec<Step>, x: &DeviceBuffer, o: &DeviceBuffer, r0: u32, r1: u32) {
         let d = self.cfg.hidden as u32;
         let m = r1 - r0;
         let off = (r0 as u64 * d as u64, m as u64 * d as u64);
-        let (kind, threads) = model::block::ln_variant(&self.gpu, K_LN, Some(K_LN_ROWS), m, d);
-        self.gpu.dispatch_sliced(
-            kind,
-            &[x, &self.scr.ln_gamma, &self.scr.ln_beta, o],
-            &[off, (0, 0), (0, 0), off],
-            &[d, m, f(self.cfg.norm_eps)],
-            threads,
-        )
+        let rows = NormRows { dim: d, rows: m, eps: self.cfg.norm_eps };
+        self.ops.layernorm(s, rows, Span { buf: x, range: off }, (&self.scr.ln_gamma, &self.scr.ln_beta), Span { buf: o, range: off });
     }
 
     /// `y = x·(1 + scale) + shift` over rows `r0..r1`, reading the `(scale,
@@ -629,18 +611,14 @@ impl Flux1Model {
         )
     }
 
-    /// QK-RMSNorm over rows `r0..r1` (per-head rows of `head_dim`), coalesced
-    /// where the device supports it (measured an order of magnitude at exactly this shape).
-    fn qknorm_rows(&self, x: &DeviceBuffer, scale: &DeviceBuffer, o: &DeviceBuffer, r0: u32, r1: u32) -> Step {
+    /// QK-RMSNorm over rows `r0..r1` (per-head rows of `head_dim`), coalesced where the device supports it
+    /// ([`Ops::rmsnorm`]; measured an order of magnitude at exactly this shape).
+    fn qknorm_rows(&self, s: &mut Vec<Step>, x: &DeviceBuffer, scale: &DeviceBuffer, o: &DeviceBuffer, r0: u32, r1: u32) {
         let d = self.cfg.hidden as u32;
-        let hd = self.cfg.head_dim() as u32;
-        let nh = self.cfg.n_heads as u32;
         let m = r1 - r0;
         let off = (r0 as u64 * d as u64, m as u64 * d as u64);
-        let rows = m * nh;
-        let (kind, threads) =
-            model::block::rms_variant(&self.gpu, K_RMSNORM, Some(K_RMSNORM_ROWS), rows, hd);
-        self.gpu.dispatch_sliced(kind, &[x, scale, o], &[off, (0, 0), off], &[hd, rows, f(self.cfg.norm_eps)], threads)
+        let rows = NormRows { dim: self.cfg.head_dim() as u32, rows: m * self.cfg.n_heads as u32, eps: self.cfg.norm_eps };
+        self.ops.rmsnorm(s, rows, Span { buf: x, range: off }, scale, Span { buf: o, range: off });
     }
 
     /// RoPE + pack + joint bidirectional attention over the whole `n`-row slab.
@@ -828,7 +806,7 @@ impl Flux1Model {
             // Both streams' modulated norms land in their own rows of n2, then ONE quantization of the slab feeds
             // every stream's q/k/v over its row window.
             for (moff, r0, r1) in [(b.off_txt, 0, nt), (b.off_img, nt, n)] {
-                s.push(self.ln_rows(xa, &scr.n1, r0, r1));
+                self.ln_rows(&mut s, xa, &scr.n1, r0, r1);
                 s.push(self.film_rows(&scr.n1, moff, &scr.n2, r0, r1));
             }
             let a = self.act_rows(&mut s, &[&b.txt.wq.w, &b.txt.wk.w, &b.txt.wv.w, &b.img.wq.w, &b.img.wk.w, &b.img.wv.w], &scr.n2, 0, n, d);
@@ -837,8 +815,8 @@ impl Flux1Model {
                 self.lin_rows(&mut s, &a, &w.wq, &scr.q, r0, d);
                 self.lin_rows(&mut s, &a, &w.wk, &scr.k, r0, d);
                 self.lin_rows(&mut s, &a, &w.wv, &scr.v, r0, d);
-                s.push(self.qknorm_rows(&scr.q, &w.nq, &scr.qn, r0, r1));
-                s.push(self.qknorm_rows(&scr.k, &w.nk, &scr.kn, r0, r1));
+                self.qknorm_rows(&mut s, &scr.q, &w.nq, &scr.qn, r0, r1);
+                self.qknorm_rows(&mut s, &scr.k, &w.nk, &scr.kn, r0, r1);
             }
             self.push_attn_core(&mut s, n);
             let a = self.act_rows(&mut s, &[&b.txt.wo.w, &b.img.wo.w], &scr.ctx, 0, n, d);
@@ -849,7 +827,7 @@ impl Flux1Model {
             std::mem::swap(&mut xa, &mut xb);
             // MLP halves (second modulation triple, at +3D within the site)
             for (moff, r0, r1) in [(b.off_txt, 0, nt), (b.off_img, nt, n)] {
-                s.push(self.ln_rows(xa, &scr.n1, r0, r1));
+                self.ln_rows(&mut s, xa, &scr.n1, r0, r1);
                 s.push(self.film_rows(&scr.n1, moff + 3 * d as u64, &scr.n2, r0, r1));
             }
             let a = self.act_rows(&mut s, &[&b.txt.w1.w, &b.img.w1.w], &scr.n2, 0, n, d);
@@ -875,15 +853,15 @@ impl Flux1Model {
         for (bi, w) in self.sgl.iter().enumerate() {
             // parallel attn ‖ MLP over ONE shared modulated norm — every op is
             // stream-agnostic, so the whole slab goes through in one dispatch.
-            s.push(self.ln_rows(xa, &scr.n1, 0, n));
+            self.ln_rows(&mut s, xa, &scr.n1, 0, n);
             s.push(self.film_rows(&scr.n1, w.off, &scr.n2, 0, n));
             let a = self.act_rows(&mut s, &[&w.wq.w, &w.wk.w, &w.wv.w, &w.wm.w], &scr.n2, 0, n, d);
             self.lin_rows(&mut s, &a, &w.wq, &scr.q, 0, d);
             self.lin_rows(&mut s, &a, &w.wk, &scr.k, 0, d);
             self.lin_rows(&mut s, &a, &w.wv, &scr.v, 0, d);
             self.lin_rows(&mut s, &a, &w.wm, &scr.h1, 0, mlp);
-            s.push(self.qknorm_rows(&scr.q, &w.nq, &scr.qn, 0, n));
-            s.push(self.qknorm_rows(&scr.k, &w.nk, &scr.kn, 0, n));
+            self.qknorm_rows(&mut s, &scr.q, &w.nq, &scr.qn, 0, n);
+            self.qknorm_rows(&mut s, &scr.k, &w.nk, &scr.kn, 0, n);
             self.push_attn_core(&mut s, n);
             s.push(self.gpu.step(K_GELU, &[&scr.h1, &scr.hs], &[n * mlp], n * mlp));
             // linear2 over cat(attn, gelu(mlp)): two column-split matmuls whose
@@ -915,7 +893,7 @@ impl Flux1Model {
         }
         let p0 = nt;
         let p1 = nt + n_pred as u32;
-        s.push(self.ln_rows(xa, &scr.n1, p0, p1));
+        self.ln_rows(&mut s, xa, &scr.n1, p0, p1);
         s.push(self.film_rows(&scr.n1, self.final_off, &scr.n2, p0, p1));
         let a = self.act_rows(&mut s, &[&self.final_w.w], &scr.n2, p0, p1, d);
         self.lin_at(&mut s, &a, &self.final_w, &scr.out, 0, cin);
