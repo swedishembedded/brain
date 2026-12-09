@@ -72,6 +72,10 @@ fn every_stored_bank_candidate_is_admitted_against_the_f64_product() {
 #[brain_testutil::test]
 fn every_mxfp4_gemv_candidate_is_admitted_against_the_f64_product() {
     let gpu = gpu_core::testgpu::dev(kernels());
+    if !gpu.caps().workgroup_reductions {
+        brain_testutil::skip_unavailable("the MXFP4 GEMV is a workgroup-cooperative kernel (`@cpu no`): no reference to admit against on the CPU JIT");
+        return;
+    }
     for m in [1, 2, 3, 4, 5, 8] {
         for (k, n) in [(256, 96), (640, 33), (5120, 2304)] {
             let verdicts = gpu_core::native_time_mxfp4_gemv(&gpu, m, k, n, false);
