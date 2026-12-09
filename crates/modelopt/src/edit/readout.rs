@@ -34,10 +34,29 @@ use model::hostmath::linalg;
 use serde::Serialize;
 
 use super::moments::Moment;
-use super::solve::Preservation;
+use super::solve::{Preservation, MAX_RELATIVE_RIDGE};
 
 /// The most asking rows kept to calibrate `lambda` on (an even spread of all of them).
 const CALIBRATION_ROWS: usize = 4096;
+
+/// How exactly [`Moment`] accumulates a Gram matrix: each batch is summed in f32 (see [`Moment::add`]).
+const GRAM_ROUNDING: f64 = 1e-6;
+
+/// Factor the normal matrix `a` (`[w, w]`) with `ridge` added to its diagonal. `K K^T` is accumulated in f32, so in
+/// a direction where `lambda (C + eps I)` is below its rounding (a share near 1, edited rows far larger than the
+/// preserved ones) `a` can factor as indefinite; the ridge then grows from that rounding, tenfold, until it factors,
+/// up to [`MAX_RELATIVE_RIDGE`] of the mean diagonal.
+fn factor_normal(a: &[f64], w: usize, ridge: f64) -> Result<Vec<f64>, String> {
+    let scale = (0..w).map(|i| a[i * w + i]).sum::<f64>() / w.max(1) as f64;
+    let mut ridge = ridge;
+    loop {
+        match linalg::cholesky(a, w, ridge) {
+            Ok(factor) => return Ok(factor),
+            Err(e) if ridge >= MAX_RELATIVE_RIDGE * scale => return Err(format!("the edit's normal matrix: {e}")),
+            Err(_) => ridge = (ridge * 10.0).max(GRAM_ROUNDING * scale).min(MAX_RELATIVE_RIDGE * scale),
+        }
+    }
+}
 
 /// The logit change each row asks for (`[n, out]`): the wanted class raised
 /// to `margin` above the best other class, or zero where it already is.
@@ -188,7 +207,7 @@ impl ReadoutEdit {
         for (v, &m) in a.iter_mut().zip(&c) {
             *v += lambda * m;
         }
-        let factor = linalg::cholesky(&a, w, lambda * pres.ridge).map_err(|e| format!("the edit's normal matrix: {e}"))?;
+        let factor = factor_normal(&a, w, lambda * pres.ridge)?;
         let mut dw = self.target.clone();
         linalg::cholesky_solve_rows(&factor, w, &mut dw);
         // ||dW K - R||^2 = sum_o dw_o^T (K K^T) dw_o - 2 dw_o . (R K^T)_o + ||R||^2.
@@ -275,5 +294,31 @@ mod tests {
         assert_eq!((d.rows, d.asking_rows, d.preserved_rows), (180, 180, 200));
         assert!(d.residual_fraction < 0.5, "{d:?}");
         assert!(ReadoutEdit::new(out, inn).unwrap().solve(&w, 1e-4, 0.99).is_err(), "an edit with nothing asked is refused");
+    }
+
+    /// A small preservation weight (a share near 1, a median asking row the
+    /// preserved inputs already span) beside edited rows far larger than the
+    /// rest leaves `lambda (C + eps I)` below the rounding of `K K^T` in the
+    /// directions neither spans: the normal matrix still factors.
+    #[test]
+    fn a_share_near_one_beside_large_edited_rows_still_solves() {
+        let (inn, out) = (48usize, 4usize);
+        let mut rng = data::rng::Lcg::new(11);
+        let w = rng.vec_scaled(out * inn, 1.0);
+        let basis: Vec<Vec<f32>> = (0..6).map(|_| rng.vec_scaled(inn, 1.0)).collect();
+        let span = |rng: &mut data::rng::Lcg, scale: f32| -> Vec<f32> {
+            let c = rng.vec_scaled(basis.len(), scale);
+            (0..inn).map(|i| basis.iter().zip(&c).map(|(b, a)| b[i] * a).sum()).collect()
+        };
+        let preserved: Vec<f32> = (0..64).flat_map(|_| span(&mut rng, 1.0)).collect();
+        // Most asking rows are huge and off the preserved span; the median one is a preserved-like row.
+        let mut rows: Vec<Vec<f32>> = (0..40).map(|_| rng.vec_scaled(inn, 1e4)).collect();
+        rows.extend((0..41).map(|_| span(&mut rng, 1.0)));
+        let changes: Vec<f32> = rows.iter().flat_map(|_| [1.0f32, 0.0, 0.0, 0.0]).collect();
+        let mut ed = ReadoutEdit::new(out, inn).unwrap();
+        ed.preserve(&preserved).unwrap();
+        ed.add(&rows.concat(), &changes).unwrap();
+        let edited = ed.solve(&w, 1e-4, 0.999).unwrap();
+        assert!(edited.weight.iter().all(|v| v.is_finite()));
     }
 }
