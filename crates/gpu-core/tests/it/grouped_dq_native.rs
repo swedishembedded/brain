@@ -41,7 +41,7 @@ fn build_kernels() -> Vec<(&'static str, &'static str)> {
 /// Whether this device compiles the candidates: a CUDA device at their floor.
 fn has_candidates(gpu: &Gpu) -> bool {
     let cc = gpu.caps().arch.compute_capability.unwrap_or((0, 0));
-    gpu.kind() == "cuda" && kernels_cuda::get("matmul_grouped_dq_fp4_nt_x128").is_some_and(|k| k.min_cc <= cc)
+    gpu.kind() == "cuda" && kernels_cuda::get_at("matmul_grouped_dq_fp4_nt_x128", cc).is_some()
 }
 
 /// Every candidate of both directions and both formats, and the portable path, is admitted on ragged rounds; a device at the

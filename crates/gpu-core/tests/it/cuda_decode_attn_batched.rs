@@ -36,7 +36,7 @@ impl Rng {
 
 fn open() -> Option<Gpu> {
     match Gpu::try_new_cuda(&[]) {
-        Ok(g) if g.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get("decode_attn_batched_i8").is_some_and(|k| k.min_cc <= cc)) => Some(g),
+        Ok(g) if g.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get_at("decode_attn_batched_i8", cc).is_some()) => Some(g),
         _ => {
             brain_testutil::skip_unavailable("cuda_decode_attn_batched: no CUDA device");
             None

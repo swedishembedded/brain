@@ -31,6 +31,9 @@ Whether a device has int8 tensor cores is one answer,
 `select::int8_tensor_cores` over `select::I8_MMA_MIN_CC` (which
 `kernels_cuda::MMA_S8_MIN_CC` re-exports), for the policy, the CUDA provider,
 the tuners and the fine-tune planner.
+A native kernel asked for by name is eligible by one rule,
+`kernels_cuda::get_at` (its floor at or below the device's capability), the
+by-name counterpart of `kernels_cuda::find`.
 
 ## Decisions this ledger encodes
 

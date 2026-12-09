@@ -73,7 +73,7 @@ impl Target {
     fn resolve(self, cc: kernels_cuda::Cc) -> Option<&'static kernels_cuda::CudaKernel> {
         match self {
             Target::Operator { op, weight } => kernels_cuda::find(op, weight, cc),
-            Target::Named(name) => kernels_cuda::get(name).filter(|k| k.min_cc <= cc),
+            Target::Named(name) => kernels_cuda::get_at(name, cc),
         }
     }
 }
@@ -4349,7 +4349,7 @@ impl Fused {
     /// Whether a CUDA device of capability `cc` is offered this kernel - what a
     /// memory plan asks before any device is opened.
     pub fn offered_at(self, cc: kernels_cuda::Cc) -> bool {
-        !disabled() && kernels_cuda::get(self.registry_name_on(cc)).is_some_and(|k| k.min_cc <= cc)
+        !disabled() && kernels_cuda::get_at(self.registry_name_on(cc), cc).is_some()
     }
 
     /// Activation rows the tensor-core NVFP4 build serves (its accumulators hold `8 * tiles` columns).

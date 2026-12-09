@@ -709,7 +709,7 @@ fn measure_int8(gpu: &Gpu) -> Option<f32> {
         .caps()
         .arch
         .compute_capability
-        .and_then(|cc| kernels_cuda::get("roof_dp4a").filter(|k| k.min_cc <= cc))
+        .and_then(|cc| kernels_cuda::get_at("roof_dp4a", cc))
         .and_then(|k| gpu.native_kernel(k, NATIVE_DP4A_BINDINGS).map(|id| (id, k.block_dim)));
     let deadline = Instant::now() + ROOF_BUDGET;
     let mut iters: u32 = 256;

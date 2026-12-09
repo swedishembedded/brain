@@ -330,7 +330,7 @@ pub fn gdn_chunk_loop_train_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_loop_train_f32").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_loop_train_f32", cc)?;
     let id = gpu.native_kernel(kernel, GDN_CHUNK_LOOP_TRAIN_BINDINGS)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 12], &[bh, c_len, dk, dv, n_chunks, scale.to_bits()], bh * GDN_CHUNK_LOOP_SPLITS)
 }
@@ -383,7 +383,7 @@ pub fn gdn_bwd_sweep_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_bwd_sweep_f32").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_bwd_sweep_f32", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_BWD_SWEEP_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_BWD_SWEEP_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 12], &[bh, c_len, dk, dv, n_chunks], bh)
@@ -510,7 +510,7 @@ pub fn gdn_chunk_prep_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer;
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_prep_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_prep_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_PREP_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_PREP_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 10], &[bhc, c_len, dk, dv, 0, scale.to_bits()], bhc)
@@ -525,7 +525,7 @@ pub fn gdn_chunk_prep_train_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceB
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_prep_train_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_prep_train_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_PREP_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_PREP_TRAIN_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 17], &[bhc, c_len, dk, dv, 0, scale.to_bits()], bhc)
@@ -563,7 +563,7 @@ pub fn gdn_chunk_loop_tc_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_loop_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_loop_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_LOOP_TC_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_LOOP_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 10], &[bh, c_len, dk, dv, n_chunks, scale.to_bits(), heads_tok], bh * GDN_CHUNK_LOOP_TC_SPLITS)
@@ -587,7 +587,7 @@ pub fn gdn_chunk_loop_train_tc_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_loop_train_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_loop_train_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_LOOP_TC_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_LOOP_TRAIN_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 12], &[bh, c_len, dk, dv, n_chunks, scale.to_bits(), heads_tok], bh * GDN_CHUNK_LOOP_TC_SPLITS)
@@ -636,7 +636,7 @@ pub fn gdn_chunk_loop_bf16_step(
         }
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_loop_bf16").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_loop_bf16", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_LOOP_BF16_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_LOOP_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 10], &[bh, c_len, dk, dv, n_chunks, scale.to_bits(), heads_tok], bh * GDN_CHUNK_LOOP_TC_SPLITS)
@@ -715,7 +715,7 @@ pub fn gdn_chunk_loop_wg_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_loop_wg").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_loop_wg", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_LOOP_WG_DYNAMIC_SHARED_BYTES, shared_opt_in: true, arch: backend_api::ArchFeatures::Required, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_LOOP_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 10], &[bh, c_len, dk, dv, n_chunks, scale.to_bits(), heads_tok], bh)
@@ -758,7 +758,7 @@ pub fn gdn_chunk_prep_tok_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuf
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_prep_tok_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_prep_tok_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_PREP_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_PREP_TOK_BINDINGS, launch)?;
     let params = [l.bhc, l.c_len, l.head_dim, l.head_dim, 0, l.scale.to_bits(), l.heads, l.n_chunks, l.group, l.eps.to_bits()];
@@ -772,7 +772,7 @@ pub fn gdn_chunk_prep_tok_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_prep_tok_bf16").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_prep_tok_bf16", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_PREP_BF16_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_PREP_TOK_BINDINGS, launch)?;
     let params = [l.bhc, l.c_len, l.head_dim, l.head_dim, 0, l.scale.to_bits(), l.heads, l.n_chunks, l.group, l.eps.to_bits()];
@@ -855,7 +855,7 @@ pub fn gdn_segment_kernels_served(gpu: &crate::Gpu) -> bool {
     let Some(cc) = gpu.caps().arch.compute_capability else { return false };
     gdn_bf16_prefill_selected(gpu)
         && !super::cuda_disabled()
-        && ["gdn_conv_silu_seg", "gdn_chunk_prep_seg_bf16", "gdn_chunk_loop_seg_bf16", "gdn_gated_norm"].iter().all(|name| kernels_cuda::get(name).is_some_and(|k| k.min_cc <= cc))
+        && ["gdn_conv_silu_seg", "gdn_chunk_prep_seg_bf16", "gdn_chunk_loop_seg_bf16", "gdn_gated_norm"].iter().all(|name| kernels_cuda::get_at(name, cc).is_some())
 }
 
 /// `draw_rows_f32`: logits, spec (read); out (written).
@@ -871,7 +871,7 @@ pub fn draw_rows_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer; 3], 
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("draw_rows_f32").filter(|k| k.min_cc <= cc && !super::cuda_disabled())?;
+    let kernel = kernels_cuda::get_at("draw_rows_f32", cc).filter(|_| !super::cuda_disabled())?;
     let id = gpu.native_kernel(kernel, &DRAW_ROWS_BINDINGS)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 3], &[rows, vocab, step], rows)
 }
@@ -891,7 +891,7 @@ pub fn topk_rows_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer; 3], 
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("topk_rows_f32").filter(|k| k.min_cc <= cc && !super::cuda_disabled())?;
+    let kernel = kernels_cuda::get_at("topk_rows_f32", cc).filter(|_| !super::cuda_disabled())?;
     let id = gpu.native_kernel(kernel, &TOPK_ROWS_BINDINGS)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 3], &[rows, vocab, cap], rows)
 }
@@ -911,7 +911,7 @@ pub fn gdn_gated_norm_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer;
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_gated_norm").filter(|k| k.min_cc <= cc && !super::cuda_disabled())?;
+    let kernel = kernels_cuda::get_at("gdn_gated_norm", cc).filter(|_| !super::cuda_disabled())?;
     let id = gpu.native_kernel(kernel, &GDN_GATED_NORM_BINDINGS)?;
     let blocks = head_rows.saturating_sub(first).div_ceil(16); // four warps of four head rows (`ROWS` in the kernel)
     gpu.step_native_sliced(id, bufs, &[(0, 0); 6], &[head_rows, first, eps.to_bits(), e4m3 as u32 | if bf16 { 2 | 4 | 8 } else { 0 }], blocks)
@@ -933,7 +933,7 @@ pub fn gdn_conv_silu_seg_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuff
     l.served(gpu)?;
     if bf16 {
         let cc = gpu.caps().arch.compute_capability?;
-        let kernel = kernels_cuda::get("gdn_conv_silu_seg_vec").filter(|k| k.min_cc <= cc)?;
+        let kernel = kernels_cuda::get_at("gdn_conv_silu_seg_vec", cc)?;
         if [l.conv_dim, l.key_dim, l.value_dim].iter().any(|d| d % 128 != 0) {
             return None;
         }
@@ -959,7 +959,7 @@ pub fn gdn_chunk_prep_seg_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_prep_seg_bf16").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_prep_seg_bf16", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_PREP_BF16_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, &GDN_CHUNK_PREP_SEG_BINDINGS, launch)?;
     let blocks = table.chunks * l.heads;
@@ -972,7 +972,7 @@ pub fn gdn_chunk_prep_seg_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
 /// itself, and the prep writes no scaled chunk-major copies of them (`gdn_chunk_prep_seg_bf16_step` consults the same answer).
 pub fn gdn_seg_loop_folds(gpu: &crate::Gpu, bf16: bool) -> bool {
     let Some(cc) = gpu.caps().arch.compute_capability else { return false };
-    bf16 && gdn_wg_loop_selected(gpu) && kernels_cuda::get("gdn_chunk_loop_seg_wg_half").is_some_and(|k| k.min_cc <= cc)
+    bf16 && gdn_wg_loop_selected(gpu) && kernels_cuda::get_at("gdn_chunk_loop_seg_wg_half", cc).is_some()
 }
 
 /// The bf16 recurrence over every segment of the round, on the pool's state rows in place: `bufs` is `kd, qs, w, u, g_cs,
@@ -993,7 +993,7 @@ pub fn gdn_chunk_loop_seg_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
             GdnLoopForm::Half => ("gdn_chunk_loop_seg_wg_half", GDN_CHUNK_LOOP_WG_HALF_DYNAMIC_SHARED_BYTES, blocks),
             GdnLoopForm::Lean => ("gdn_chunk_loop_seg_wg_lean", GDN_CHUNK_LOOP_WG_LEAN_DYNAMIC_SHARED_BYTES, blocks),
         };
-        let kernel = kernels_cuda::get(kernel).filter(|k| k.min_cc <= cc)?;
+        let kernel = kernels_cuda::get_at(kernel, cc)?;
         let launch = backend_api::CudaLaunch { dynamic_shared_bytes: smem, shared_opt_in: true, arch: backend_api::ArchFeatures::Required, ..backend_api::CudaLaunch::NONE };
         let id = gpu.native_kernel_launched(kernel, &GDN_CHUNK_LOOP_SEG_BINDINGS, launch)?;
         let flags = u32::from(bf16) | if pool_bf16 { 2 } else { 0 } | 4;
@@ -1001,7 +1001,7 @@ pub fn gdn_chunk_loop_seg_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
         return gpu.step_native_sliced(id, bufs, &[(0, 0); 9], &params, blocks);
     }
     if gdn_wg_loop_selected(gpu) {
-        if let Some(kernel) = kernels_cuda::get("gdn_chunk_loop_seg_wg").filter(|k| k.min_cc <= cc) {
+        if let Some(kernel) = kernels_cuda::get_at("gdn_chunk_loop_seg_wg", cc) {
             let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_LOOP_WG_DYNAMIC_SHARED_BYTES, shared_opt_in: true, arch: backend_api::ArchFeatures::Required, ..backend_api::CudaLaunch::NONE };
             let id = gpu.native_kernel_launched(kernel, &GDN_CHUNK_LOOP_SEG_BINDINGS, launch)?;
             let blocks = table.segments * heads;
@@ -1009,7 +1009,7 @@ pub fn gdn_chunk_loop_seg_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
             return gpu.step_native_sliced(id, bufs, &[(0, 0); 9], &params, blocks);
         }
     }
-    let kernel = kernels_cuda::get("gdn_chunk_loop_seg_bf16").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_loop_seg_bf16", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_LOOP_BF16_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, &GDN_CHUNK_LOOP_SEG_BINDINGS, launch)?;
     let blocks = table.segments * heads * GDN_CHUNK_LOOP_TC_SPLITS;
@@ -1033,7 +1033,7 @@ pub fn gdn_chunk_loop_seg_bf16_step(gpu: &crate::Gpu, bufs: &[&backend_api::Devi
 /// chunk loop): a CUDA device at their registered floor. A `true` is not a promise - the backend may
 /// still decline a launch, and each step builder's `None` is the authority.
 pub fn gdn_tensor_core_offered(gpu: &crate::Gpu) -> bool {
-    gpu.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get("gdn_chunk_prep_tok_train_tc").is_some_and(|k| k.min_cc <= cc))
+    gpu.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get_at("gdn_chunk_prep_tok_train_tc", cc).is_some())
 }
 
 pub fn gdn_chunk_prep_tok_train_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer; 21], l: GdnTokenLayout) -> Option<crate::Step> {
@@ -1041,7 +1041,7 @@ pub fn gdn_chunk_prep_tok_train_step(gpu: &crate::Gpu, bufs: &[&backend_api::Dev
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_prep_tok_train_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_prep_tok_train_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_PREP_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, GDN_CHUNK_PREP_TOK_TRAIN_BINDINGS, launch)?;
     let params = [l.bhc, l.c_len, l.head_dim, l.head_dim, 0, l.scale.to_bits(), l.heads, l.n_chunks, l.group, l.eps.to_bits()];
@@ -1109,7 +1109,7 @@ pub fn gdn_bwd_sweep_tc_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_bwd_sweep_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_bwd_sweep_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_BWD_SWEEP_TC_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, &GDN_BWD_SWEEP_TC_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 12], &[bh, c_len, dk, dv, n_chunks, scale.to_bits(), heads_tok], bh * GDN_BWD_SWEEP_TC_SPLITS)
@@ -1144,7 +1144,7 @@ pub fn gdn_chunk_bwd_post_tc_step(
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_chunk_bwd_post_tc").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_chunk_bwd_post_tc", cc)?;
     let launch = backend_api::CudaLaunch { dynamic_shared_bytes: GDN_CHUNK_BWD_POST_TC_DYNAMIC_SHARED_BYTES, shared_opt_in: true, ..backend_api::CudaLaunch::NONE };
     let id = gpu.native_kernel_launched(kernel, &GDN_CHUNK_BWD_POST_TC_BINDINGS, launch)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 21], &[bhc, c_len, dk, dv, bh, scale.to_bits(), heads_tok, n_chunks], bhc)
@@ -1190,7 +1190,7 @@ pub fn gdn_qk_bwd_tok_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer;
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("gdn_qk_bwd_tok").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("gdn_qk_bwd_tok", cc)?;
     let id = gpu.native_kernel(kernel, &GDN_QK_BWD_TOK_BINDINGS)?;
     let params = [l.tokens, l.kv_heads, l.group, l.heads, l.c_len, l.seq_len, l.batch, l.eps.to_bits()];
     let blocks = (2 * l.tokens * l.kv_heads).div_ceil(GDN_QK_BWD_ROWS_PER_BLOCK);
@@ -1235,7 +1235,7 @@ impl GdnConvLayout {
             return None;
         }
         let cc = gpu.caps().arch.compute_capability?;
-        kernels_cuda::get("gdn_conv_silu_tok").filter(|k| k.min_cc <= cc)
+        kernels_cuda::get_at("gdn_conv_silu_tok", cc)
     }
 
     /// Blocks of a launch over `rows` output rows: channel tiles fastest.
@@ -1303,7 +1303,7 @@ pub fn swiglu_bwd_fused_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffe
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("swiglu_bwd_fused").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("swiglu_bwd_fused", cc)?;
     let id = gpu.native_kernel(kernel, &SWIGLU_BWD_FUSED_BINDINGS)?;
     // Four elements a thread when the total allows it, else one.
     let per_block = if total.is_multiple_of(4) { SWIGLU_BWD_BLOCK_ELEMS } else { SWIGLU_BWD_BLOCK_ELEMS / 4 };
@@ -1317,11 +1317,11 @@ static RMSNORM_DX_ADD_BINDINGS: [BindKind; 6] = bwd_tc_bindings(4);
 
 /// Shared checks of the fused RMSNorm kernels: rows of a multiple of four, no `cuda` in the disabled providers.
 fn rmsnorm_fused_kernel(gpu: &crate::Gpu, name: &str, d: u32, rows: u32) -> Option<&'static kernels_cuda::CudaKernel> {
-    if d == 0 || rows == 0 || !d.is_multiple_of(4) || super::disabled_providers().iter().any(|x| x == "cuda") {
+    if d == 0 || rows == 0 || !d.is_multiple_of(4) || super::cuda_disabled() {
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    kernels_cuda::get(name).filter(|k| k.min_cc <= cc)
+    kernels_cuda::get_at(name, cc)
 }
 
 /// `sum = a + b; out = rmsnorm(sum) * w` as one launch (`add_rmsnorm_fwd`), for `rows` rows of width `d`.
@@ -1368,11 +1368,11 @@ static FLASH_COMBINE_BF16_BINDINGS: [BindKind; 3] = bwd_tc_bindings(1);
 /// served (a head width over 256 or odd, more splits than the kernel holds), `cuda` is disabled, or the device declines.
 pub fn flash_decode_combine_bf16_step(gpu: &crate::Gpu, part: &backend_api::DeviceBuffer, ctx_bf16: &backend_api::DeviceBuffer, params: [u32; 4]) -> Option<crate::Step> {
     let [batch, heads, hd, splits] = params;
-    if batch == 0 || heads == 0 || !(2..=256).contains(&hd) || !hd.is_multiple_of(2) || !(1..=4096).contains(&splits) || super::disabled_providers().iter().any(|x| x == "cuda") {
+    if batch == 0 || heads == 0 || !(2..=256).contains(&hd) || !hd.is_multiple_of(2) || !(1..=4096).contains(&splits) || super::cuda_disabled() {
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("paged_flash_decode_gqa_combine_bf16").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("paged_flash_decode_gqa_combine_bf16", cc)?;
     let id = gpu.native_kernel(kernel, &FLASH_COMBINE_BF16_BINDINGS)?;
     let step = gpu.step_native_sliced(id, &[part, ctx_bf16], &[(0, 0); 2], &params, batch * heads * hd.div_ceil(64))?;
     let merge = backend_api::PortableDispatch { kernel: "paged_flash_decode_gqa_combine".into(), params: params.to_vec(), threads: batch * heads * 256 };
@@ -1388,11 +1388,11 @@ static KV_APPEND_I8_KV_BINDINGS: [BindKind; 11] = bwd_tc_bindings(6);
 /// appends. `None` when the shape is not one the kernel takes, `cuda` is disabled, or the device declines.
 pub fn kv_append_i8_kv_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceBuffer; 10], params: [u32; 4]) -> Option<crate::Step> {
     let [batch, kv_stride, block_size, hd] = params;
-    if batch == 0 || block_size == 0 || hd < 4 || !hd.is_multiple_of(4) || kv_stride < hd || !kv_stride.is_multiple_of(hd) || super::disabled_providers().iter().any(|x| x == "cuda") {
+    if batch == 0 || block_size == 0 || hd < 4 || !hd.is_multiple_of(4) || kv_stride < hd || !kv_stride.is_multiple_of(hd) || super::cuda_disabled() {
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get("kv_append_i8_clipped_kv").filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at("kv_append_i8_clipped_kv", cc)?;
     let id = gpu.native_kernel(kernel, &KV_APPEND_I8_KV_BINDINGS)?;
     let pairs = batch * (kv_stride / hd);
     let step = gpu.step_native_sliced(id, bufs, &[(0, 0); 10], &params, (2 * pairs).div_ceil(kernel.tile.0))?;
@@ -1434,7 +1434,7 @@ pub fn paged_flash_prefill_step(gpu: &crate::Gpu, head_dim: u32, bufs: &[&backen
     }
     let cc = gpu.caps().arch.compute_capability?;
     let kernel = match head_dim {
-        128 => kernels_cuda::get("flash_prefill_f16_hd128").filter(|k| k.min_cc <= cc)?,
+        128 => kernels_cuda::get_at("flash_prefill_f16_hd128", cc)?,
         _ => kernels_cuda::find(select::Op::PagedAttentionFused, Dtype::F32, cc)?,
     };
     let id = gpu.native_kernel(kernel, PAGED_FLASH_PREFILL_BINDINGS)?;
@@ -1483,12 +1483,12 @@ pub fn paged_flash_prefill_bf16_step(gpu: &crate::Gpu, head_dim: u32, bufs: &[&b
     }
     let cc = gpu.caps().arch.compute_capability?;
     if head_dim == 256 && flash_prefill_v2() {
-        if let Some(kernel) = kernels_cuda::get("flash_prefill_f16_hd256_v2_bf16").filter(|k| k.min_cc <= cc) {
+        if let Some(kernel) = kernels_cuda::get_at("flash_prefill_f16_hd256_v2_bf16", cc) {
             let id = gpu.native_kernel_launched(kernel, PAGED_FLASH_PREFILL_BINDINGS, FLASH_PREFILL_V2_LAUNCH)?;
             return gpu.step_native_sliced(id, bufs, &[(0, 0); 6], params, blocks);
         }
     }
-    let kernel = kernels_cuda::get(if head_dim == 128 { "flash_prefill_f16_hd128_bf16" } else { "flash_prefill_f16_hd256_bf16" }).filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at(if head_dim == 128 { "flash_prefill_f16_hd128_bf16" } else { "flash_prefill_f16_hd256_bf16" }, cc)?;
     let id = gpu.native_kernel(kernel, PAGED_FLASH_PREFILL_BINDINGS)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 6], params, blocks)
 }
@@ -1560,12 +1560,12 @@ fn paged_flash_prefill_scaled8_step(gpu: &crate::Gpu, head_dim: u32, bufs: &[&ba
     let cc = gpu.caps().arch.compute_capability?;
     let suffix = codec.suffix();
     if head_dim == 256 && flash_prefill_v2() {
-        if let Some(kernel) = kernels_cuda::get(&format!("flash_prefill_f16_hd256_v2_{suffix}")).filter(|k| k.min_cc <= cc) {
+        if let Some(kernel) = kernels_cuda::get_at(&format!("flash_prefill_f16_hd256_v2_{suffix}"), cc) {
             let id = gpu.native_kernel_launched(kernel, PAGED_FLASH_PREFILL_KV8_BINDINGS, FLASH_PREFILL_V2_LAUNCH)?;
             return gpu.step_native_sliced(id, bufs, &[(0, 0); 8], params, blocks);
         }
     }
-    let kernel = kernels_cuda::get(&format!("flash_prefill_f16_hd{head_dim}_{suffix}")).filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at(&format!("flash_prefill_f16_hd{head_dim}_{suffix}"), cc)?;
     let id = gpu.native_kernel(kernel, PAGED_FLASH_PREFILL_KV8_BINDINGS)?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 8], params, blocks)
 }
@@ -1739,7 +1739,7 @@ impl WgPrefillScratch {
 /// Whether this device can run the warpgroup prefill at `head_dim` ([`paged_flash_prefill_wg_steps`] may still decline a
 /// round of the decode regime): what a caller asks before it allocates a [`WgPrefillScratch`] to share.
 pub fn flash_prefill_wg_available(gpu: &crate::Gpu, head_dim: u32) -> bool {
-    let wg_kernel = || gpu.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get(&format!("flash_prefill_f16_hd{head_dim}_wgs")).is_some_and(|k| k.min_cc <= cc));
+    let wg_kernel = || gpu.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get_at(&format!("flash_prefill_f16_hd{head_dim}_wgs"), cc).is_some());
     matches!(head_dim, 128 | 256)
         && FLASH_PREFILL_WG.with(std::cell::Cell::get)
         && !FLASH_PREFILL_PORTABLE.load(std::sync::atomic::Ordering::Relaxed)
@@ -1773,7 +1773,7 @@ pub fn paged_flash_prefill_wg_steps(gpu: &crate::Gpu, head_dim: u32, bufs: &[&ba
     let staged = !in_block_form || (min_rows != u32::MAX && (params[0] >= min_rows || keys >= FLASH_PREFILL_STAGED_MIN_KEYS));
     let cc = gpu.caps().arch.compute_capability?;
     let nsm = gpu.caps().compute_units?;
-    let merge = kernels_cuda::get(&format!("flash_prefill_f16_hd{head_dim}_wg_combine")).filter(|k| k.min_cc <= cc)?;
+    let merge = kernels_cuda::get_at(&format!("flash_prefill_f16_hd{head_dim}_wg_combine"), cc)?;
     let merge_id = gpu.native_kernel_launched(merge, PAGED_FLASH_PREFILL_COMBINE_BINDINGS, backend_api::CudaLaunch { arch: backend_api::ArchFeatures::Required, ..backend_api::CudaLaunch::NONE })?;
     let (rows, n_heads, n_kv_heads) = (params[0], params[1], params[2]);
     let splits = flash_prefill_wg_splits(rows);
@@ -1797,10 +1797,10 @@ pub fn paged_flash_prefill_wg_steps(gpu: &crate::Gpu, head_dim: u32, bufs: &[&ba
     let (q, ctx, lens) = (bufs[0], bufs[5], bufs[4]);
     let mut steps = Vec::with_capacity(3);
     if staged {
-        let widen = kernels_cuda::get(&format!("flash_prefill_f16_hd{head_dim}_wgs_widen_{}", kv.suffix())).filter(|k| k.min_cc <= cc)?;
+        let widen = kernels_cuda::get_at(&format!("flash_prefill_f16_hd{head_dim}_wgs_widen_{}", kv.suffix()), cc)?;
         // The records of an fp32 or bf16 cache carry unit row scales, which their attention variant leaves out of the inner loop.
         let unit = matches!(kv, WgKv::F32 | WgKv::Bf16);
-        let main = kernels_cuda::get(&format!("flash_prefill_f16_hd{head_dim}_wgs{}", if unit { "_bf16" } else { "" })).filter(|k| k.min_cc <= cc)?;
+        let main = kernels_cuda::get_at(&format!("flash_prefill_f16_hd{head_dim}_wgs{}", if unit { "_bf16" } else { "" }), cc)?;
         let widen_bindings = if unit { PAGED_FLASH_PREFILL_WGS_WIDEN_BF16_BINDINGS } else { PAGED_FLASH_PREFILL_WGS_WIDEN_BINDINGS };
         let widen_id = gpu.native_kernel_launched(widen, widen_bindings, backend_api::CudaLaunch { arch: backend_api::ArchFeatures::Required, ..backend_api::CudaLaunch::NONE })?;
         let launch = backend_api::CudaLaunch { dynamic_shared_bytes: kernels_cuda::flash_prefill_wgs_dynamic_shared_bytes(head_dim), ..FLASH_PREFILL_WGS_LAUNCH };
@@ -1811,7 +1811,7 @@ pub fn paged_flash_prefill_wg_steps(gpu: &crate::Gpu, head_dim: u32, bufs: &[&ba
         steps.push(gpu.step_native_sliced(widen_id, &widen_bufs, &[(0, 0); 7][..widen_bufs.len()], &p, tiles_cap * n_kv_heads)?);
         steps.push(gpu.step_native_sliced(main_id, &[q, &scratch.stage, lens, ctx, &scratch.part], &[(0, 0); 5], &p, blocks)?);
     } else {
-        let main = kernels_cuda::get(&format!("flash_prefill_f16_hd256_wg_{}", kv.suffix())).filter(|k| k.min_cc <= cc)?;
+        let main = kernels_cuda::get_at(&format!("flash_prefill_f16_hd256_wg_{}", kv.suffix()), cc)?;
         let main_id = gpu.native_kernel_launched(main, PAGED_FLASH_PREFILL_WG_BINDINGS, FLASH_PREFILL_WG_LAUNCH)?;
         let mut main_bufs = bufs.to_vec();
         main_bufs.push(&scratch.part);
@@ -1852,7 +1852,7 @@ pub fn flash_causal_gqa_fwd_step(gpu: &crate::Gpu, bufs: &[&backend_api::DeviceB
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get(name).filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at(name, cc)?;
     let id = gpu.native_kernel(kernel, FLASH_GQA_FWD_BINDINGS)?;
     let blocks = u32::try_from(u64::from(b) * u64::from(n_heads) * u64::from(t.div_ceil(64))).ok()?;
     gpu.step_native_sliced(id, bufs, &[(0, 0); 5], params, blocks)
@@ -1934,7 +1934,7 @@ pub fn flash_causal_gqa_bwd_steps(gpu: &crate::Gpu, bufs: &FlashBwdBufs<'_>, par
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let get = |name: &str| kernels_cuda::get(name).filter(|k| k.min_cc <= cc);
+    let get = |name: &str| kernels_cuda::get_at(name, cc);
     let (absmax_k, scale_k, dq_k, dkv_k) = (get("flash_bwd_absmax")?, get("flash_bwd_scale")?, get(dq_name)?, get(dkv_name)?);
     let (absmax_id, scale_id, dq_id, dkv_id) = (gpu.native_kernel(absmax_k, FLASH_BWD_SCALE_BINDINGS)?, gpu.native_kernel(scale_k, FLASH_BWD_SCALE_BINDINGS)?, gpu.native_kernel(dq_k, FLASH_BWD_DQ_BINDINGS)?, gpu.native_kernel(dkv_k, FLASH_BWD_DKV_BINDINGS)?);
     let tiles = u64::from(t.div_ceil(64));
@@ -1987,7 +1987,7 @@ pub fn paged_decode_batched_step(gpu: &crate::Gpu, int8: bool, bufs: &[&backend_
         return None;
     }
     let cc = gpu.caps().arch.compute_capability?;
-    let kernel = kernels_cuda::get(name).filter(|k| k.min_cc <= cc)?;
+    let kernel = kernels_cuda::get_at(name, cc)?;
     let id = gpu.native_kernel(kernel, if int8 { DECODE_ATTN_I8_BINDINGS } else { PAGED_FLASH_PREFILL_BINDINGS })?;
     let blocks = bsz.checked_mul(n_kv)?;
     gpu.step_native_sliced(id, bufs, &vec![(0, 0); bufs.len()], params, blocks)

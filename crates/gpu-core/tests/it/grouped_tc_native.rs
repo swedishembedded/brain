@@ -29,7 +29,7 @@ const KERNELS: &[(&str, &str)] = &[
 /// Whether this device compiles the candidates: a CUDA device at their floor.
 fn has_candidates(gpu: &Gpu) -> bool {
     let cc = gpu.caps().arch.compute_capability.unwrap_or((0, 0));
-    gpu.kind() == "cuda" && ["matmul_grouped_bf16_nt", "matmul_grouped_bf16_nn", "matmul_grouped_bf16_dw"].iter().all(|n| kernels_cuda::get(n).is_some_and(|k| k.min_cc <= cc))
+    gpu.kind() == "cuda" && ["matmul_grouped_bf16_nt", "matmul_grouped_bf16_nn", "matmul_grouped_bf16_dw"].iter().all(|n| kernels_cuda::get_at(n, cc).is_some())
 }
 
 /// Every alternative of every slot is admitted on ragged rounds, and a device at the candidates' floor offers its native

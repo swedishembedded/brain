@@ -32,7 +32,7 @@ fn is_cuda(gpu: &Gpu) -> bool {
 /// serve, so the gate holds on any device.
 fn runs_here(gpu: &Gpu, name: &str) -> bool {
     let cc = gpu.caps().arch.compute_capability.unwrap_or((0, 0));
-    kernels_cuda::get(name).is_some_and(|k| k.min_cc <= cc)
+    kernels_cuda::get_at(name, cc).is_some()
 }
 
 fn is_dequant(name: &str) -> bool {

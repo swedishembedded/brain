@@ -6492,6 +6492,12 @@ pub fn get(name: &str) -> Option<&'static CudaKernel> {
     ALL.iter().find(|k| k.name == name)
 }
 
+/// The kernel registered as `name`, when a device of capability `cc` meets its floor: the by-name counterpart of
+/// [`find`], and the one eligibility rule every dispatch that asks for a kernel by name applies.
+pub fn get_at(name: &str, cc: Cc) -> Option<&'static CudaKernel> {
+    get(name).filter(|k| k.min_cc <= cc)
+}
+
 /// `src` with `//` comments removed - what the instruction scans in
 /// [`check_table`] must look at.
 ///
@@ -6883,6 +6889,18 @@ mod tests {
             src.contains(&format!("#define BRAIN_F32G_ROWS {F32_GEMV_TILE_ROWS}\n")),
             "matmul_f32_gemv.cu must define BRAIN_F32G_ROWS as {F32_GEMV_TILE_ROWS}"
         );
+    }
+
+    /// Every registered kernel is offered by name from its own floor upward and never below it.
+    #[test]
+    fn a_named_kernel_is_offered_exactly_from_its_own_floor() {
+        for k in ALL {
+            let below = if k.min_cc.1 > 0 { (k.min_cc.0, k.min_cc.1 - 1) } else { (k.min_cc.0 - 1, 9) };
+            assert!(get_at(k.name, below).is_none(), "{} offered below its floor", k.name);
+            for cc in [k.min_cc, (k.min_cc.0, k.min_cc.1 + 1), (k.min_cc.0 + 1, 0)] {
+                assert_eq!(get_at(k.name, cc).map(|g| g.name), Some(k.name), "{} not offered at {cc:?}", k.name);
+            }
+        }
     }
 
     #[test]

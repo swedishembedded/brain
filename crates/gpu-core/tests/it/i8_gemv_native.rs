@@ -480,7 +480,7 @@ fn every_candidate_of_the_slot_agrees_with_the_wgsl_reference() {
         .map(String::from)
         .into_iter()
         .chain(kernels_cuda::I8_STREAM_SPLITS.iter().flat_map(|s| ["s", "w"].map(|w| format!("matmul_i8_stream_{w}{s}"))))
-        .filter(|n| kernels_cuda::get(n).is_some_and(|k| k.min_cc <= cc))
+        .filter(|n| kernels_cuda::get_at(n, cc).is_some())
         .collect();
     let mut served = std::collections::BTreeSet::new();
     for forced in &candidates {

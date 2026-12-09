@@ -81,7 +81,7 @@ fn rms(v: &[f32]) -> f32 {
 fn open() -> Option<Gpu> {
     let list: &[(&str, &str)] = &[("flash_attn_causal_gqa", kernels::FLASH_ATTN_CAUSAL_GQA)];
     match Gpu::try_new_cuda(list) {
-        Ok(g) if g.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get("flash_attn_fwd_f16_hd128").is_some_and(|k| k.min_cc <= cc)) => Some(g),
+        Ok(g) if g.caps().arch.compute_capability.is_some_and(|cc| kernels_cuda::get_at("flash_attn_fwd_f16_hd128", cc).is_some()) => Some(g),
         _ => {
             brain_testutil::skip_unavailable("cuda_flash_attn_fwd: no CUDA device at the kernel's capability floor");
             None
