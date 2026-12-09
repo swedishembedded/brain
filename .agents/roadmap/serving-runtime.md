@@ -31,6 +31,10 @@ speculation, exact decode) for restructurings of the serving path.
 Every prefix cache counts its own reuse: `model::paged::PrefixCache` (block
 chains) adopts and counts in one call (`adopt_into`, `stats`), as
 `SnapshotPrefixCache` does on lookup, so no engine keeps counters beside it.
+Every host greedy pick above `data` is `model::hostmath::argmax_row` (first
+maximum, NaN least likely); `data::sample` keeps the same rule below `model`,
+and `crates/web` (wasm, no `brain-model`) and the samples (SDK facade only)
+keep their own.
 
 ## Needs a GPU run or hardware
 
@@ -69,12 +73,7 @@ chains) adopts and counts in one call (`adopt_into`, `stats`), as
   over a `top_k` threshold that keeps ties, where `model::serve`'s
   `sample_logits_row` draws in rank order over exactly `top_k` tokens; moving
   it onto the shared sampler changes seeded streams (a behaviour change to
-  state, not a refactor). The host argmax has one NaN rule (least likely) in
-  `hostmath::argmax_row`, which the scheduler, `qwen3::sample` and gpt2 call,
-  and in `data::sample` below it; about fifteen model crates (bench, decide,
-  decisions, deepseek2, glmdsa, huginn, kronos, mirage, modelopt, npu, ouro,
-  qwen3asr, nemotronasr, ricursive, two binaries) still keep a private
-  argmax to fold onto it.
+  state, not a refactor).
   `qwen3::serve::Engine::generate_greedy` stays as the engine's host-head
   greedy reference (tests, `qwen_bench serve-accuracy` and `serve-calls`).
 - Where the remaining batched cost goes is not profiled. Candidates: the
