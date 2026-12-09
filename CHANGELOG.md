@@ -24,6 +24,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Fixed
 
+- The roofline probe behind `brain perf flops` and the % of roof figures measures DRAM bandwidth with buffers the device can bind; on a device whose largest storage binding is under 256 MiB (a software Vulkan rasteriser) it faulted the device with a wgpu validation error.
 - Qwen3-TTS greedy codec decoding and the Qwen3 held-out and tool-call evaluations treat a NaN logit as least likely; a NaN first logit used to win.
 - A decision's choice never falls on an option whose probability is NaN; one listed first used to win.
 - Greedy decoding of DeepSeek-V2, GLM-DSA and the NPU Qwen3 and GLM decoders treats a NaN logit as least likely (a NaN first logit won, and the NPU GLM decoder panicked on one); the NPU GLM decoder breaks an exact tie to the lower token id, as every other decoder does.

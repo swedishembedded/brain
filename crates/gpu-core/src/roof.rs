@@ -268,7 +268,8 @@ const FMA_FLOPS_PER_ITER: u64 = 16;
 
 /// Elements per bandwidth-probe buffer. Two buffers of 64 Mi f32 = 512 MiB
 /// resident, and 768 MiB of traffic per pass - far past any LLC, so the number
-/// is DRAM bandwidth rather than cache bandwidth.
+/// is DRAM bandwidth rather than cache bandwidth. A device that binds less than
+/// one such buffer probes with the largest it binds ([`dram_probe_elems`]).
 const BW_ELEMS: u64 = 64 << 20;
 /// Elements per CACHE-roof probe buffer. Two buffers of 1 MiB = 2 MiB resident,
 /// which fits a Pascal GP102's 3 MiB L2 and is large enough that the dispatch is
@@ -559,7 +560,7 @@ pub fn measure(gpu: &Gpu) -> Option<Roofs> {
     // The device memory's triad with the backend's native stream kernel where it has one, timed by device events:
     // the portable axpy reaches that backend as one word a thread through a translated kernel and reads as a
     // third of the device memory's bandwidth on a Hopper card (knowledge 505).
-    let gbs = crate::device_rates::native_triad_gbs(&g, BW_ELEMS * 4).or_else(|| measure_bandwidth(&g, BW_ELEMS))?;
+    let gbs = crate::device_rates::native_triad_gbs(&g, BW_ELEMS * 4).or_else(|| measure_bandwidth(&g, dram_probe_elems(&g)))?;
     // The same triad over a working set chosen to stay in cache. Never report a
     // cache roof BELOW the DRAM roof: on a device whose cache is smaller than
     // the probe (or which has none worth the name) the two converge, and the
@@ -788,6 +789,13 @@ pub(crate) fn measure_f16(gpu: &Gpu) -> Option<f32> {
         let want = (iters as f64 * MIN_PROBE_SECONDS / secs.max(1e-9)).ceil();
         iters = (want as u32).max(iters.saturating_mul(2)).min(1 << 20);
     }
+}
+
+/// Elements of the portable DRAM probe's buffers on `gpu`: [`BW_ELEMS`], or fewer where the device's largest storage
+/// binding holds fewer words. Each buffer is ONE binding of `axpy`; a binding past the device's limit is a validation
+/// error that faults the device (a software rasteriser binds 128 MiB), not a slower measurement.
+fn dram_probe_elems(gpu: &Gpu) -> u64 {
+    BW_ELEMS.min(gpu.max_storage_binding_bytes() / 4)
 }
 
 fn measure_bandwidth(gpu: &Gpu, elems: u64) -> Option<f32> {
