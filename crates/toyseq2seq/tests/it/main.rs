@@ -8,7 +8,10 @@
 //! others run beside it.
 
 mod convergence;
+mod forward_pins;
 mod layer_streamed;
 mod optimizer_state;
 mod recompute;
 mod streamed_construction;
+
+brain_testutil::main!();

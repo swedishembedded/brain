@@ -63,7 +63,7 @@ impl Objective<Seq2Seq> for Pairs {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn toyseq2seq_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     // Two encoder and two decoder layers: both stacks stream, each layer under its own index.
     let cfg = Seq2SeqConfig { n_enc: 2, n_dec: 2, ..Seq2SeqConfig::tiny() };

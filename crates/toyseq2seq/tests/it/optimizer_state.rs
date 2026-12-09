@@ -16,7 +16,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| optim::with_moment_kernels(toyseq2seq::model::PIPELINES))
 }
 
-#[test]
+#[brain_testutil::test]
 fn seq2seq_trains_with_narrow_optimizer_state() {
     let cfg = Seq2SeqConfig::tiny();
     let init = toyseq2seq::init_weights(&cfg, 11);

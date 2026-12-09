@@ -71,7 +71,7 @@ impl Task {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn engine_learns_copy_via_cross_attention() {
     if skip() {
         return;

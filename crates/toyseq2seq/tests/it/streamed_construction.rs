@@ -18,7 +18,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
 
 /// A build that streams its encoder and decoder layers from construction never holds them all on the device, and
 /// trains what the build streamed after construction does (`model::streamed::check_streamed_construction`).
-#[test]
+#[brain_testutil::test]
 fn toyseq2seq_builds_its_layers_straight_into_the_window() {
     let cfg = Seq2SeqConfig { n_enc: 2, n_dec: 2, ..Seq2SeqConfig::tiny() };
     let init = toyseq2seq::init_weights(&cfg, 11);

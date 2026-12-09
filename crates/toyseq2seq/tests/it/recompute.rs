@@ -20,7 +20,7 @@ fn pipelines() -> &'static [(&'static str, &'static str)] {
     LIST.get_or_init(|| optim::with_moment_kernels(toyseq2seq::model::PIPELINES))
 }
 
-#[test]
+#[brain_testutil::test]
 fn toyseq2seq_recomputes_every_layer_and_narrows_its_boundaries() {
     // Six encoder and six decoder layers: more boundaries than each narrow store's two f32 working buffers.
     let cfg = Seq2SeqConfig { vocab: 32, block_size: 16, src_block_size: 16, n_enc: 6, n_dec: 6, d_model: 32, n_heads: 4, d_ff: 64 };
