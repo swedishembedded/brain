@@ -4017,6 +4017,15 @@ mod wasm_facade {
         pub fn write_f32(&self, buf: &DeviceBuffer, data: &[f32]) {
             self.write(buf, bytemuck::cast_slice(data))
         }
+        /// [`Self::write`] starting at word `offset_words` of `buf`: WebGPU's
+        /// `queue.writeBuffer` at a byte offset.
+        pub fn write_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[u32]) {
+            Backend::write_at(&self.inner, buf, offset_words, data)
+        }
+        /// [`Self::write_at`] for a host `f32` slice.
+        pub fn write_f32_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[f32]) {
+            self.write_at(buf, offset_words, bytemuck::cast_slice(data))
+        }
         /// See the native facade's `Gpu::dispatch`. Kept in step with it so a
         /// model states its dispatch unit once and compiles for either target.
         pub fn dispatch(&self, kind: usize, bufs: &[&DeviceBuffer], params: &[u32], grid: crate::Dispatch) -> Step {
@@ -4149,6 +4158,18 @@ mod wasm_facade {
         /// Device capabilities (the browser floor plus whatever WebGPU reports).
         pub fn caps(&self) -> backend_api::DeviceCaps {
             Backend::caps(&self.inner)
+        }
+
+        /// See the native facade: the largest storage binding, read from the
+        /// limits the WebGPU device was granted.
+        pub fn max_storage_binding_bytes(&self) -> u64 {
+            self.inner.max_storage_binding_bytes()
+        }
+
+        /// See the native facade: the largest single buffer, read from the
+        /// limits the WebGPU device was granted.
+        pub fn max_buffer_bytes(&self) -> u64 {
+            self.inner.max_buffer_bytes()
         }
 
         /// The registered name of pipeline slot `kind` on this handle.

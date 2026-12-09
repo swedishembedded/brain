@@ -2108,9 +2108,16 @@ impl WgpuBackend {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn max_storage_binding_bytes(&self) -> u64 {
+    /// The largest storage binding this device was granted, in bytes. Inherent
+    /// so the wasm facade, which holds this backend concretely, reads it too.
+    pub fn max_storage_binding_bytes(&self) -> u64 {
         self.device().limits().max_storage_buffer_binding_size
+    }
+
+    /// The largest single buffer this device was granted, in bytes: the
+    /// adapter's own maximum (`from_adapter` requests it), never a constant.
+    pub fn max_buffer_bytes(&self) -> u64 {
+        self.device().limits().max_buffer_size
     }
 
     /// Record all pending dispatches into ONE compute pass and submit. Idempotent.
@@ -3191,7 +3198,7 @@ impl Backend for WgpuBackend {
     // is the real number for THIS card, never a constant.
     #[cfg(not(target_arch = "wasm32"))]
     fn max_buffer_bytes(&self) -> u64 {
-        self.device().limits().max_buffer_size
+        WgpuBackend::max_buffer_bytes(self)
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn share(&self) -> Option<Box<dyn Backend>> {
@@ -3220,7 +3227,6 @@ impl Backend for WgpuBackend {
     fn write(&self, buf: &DeviceBuffer, data: &[u32]) {
         WgpuBackend::write(self, wbuf(buf), data)
     }
-    #[cfg(not(target_arch = "wasm32"))]
     fn write_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[u32]) {
         WgpuBackend::write_at(self, wbuf(buf), offset_words, data)
     }
