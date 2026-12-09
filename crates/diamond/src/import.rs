@@ -24,7 +24,7 @@ pub const CARD_FAMILY: &str = "diamond";
 
 /// The card an imported or fine-tuned checkpoint is written with.
 pub fn card() -> checkpoint::st::ModelCard {
-    checkpoint::st::ModelCard::new(crate::caps::MODEL, CARD_FAMILY)
+    checkpoint::st::ModelCard::new(crate::MODEL, CARD_FAMILY)
 }
 
 /// Import `src` (.pt) to `out` (.safetensors). `num_actions` must match the game

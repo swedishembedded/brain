@@ -25,9 +25,8 @@ use serde_json::json;
 
 use crate::train::{DiamondTrainer, FinetuneConfig, Transition};
 use crate::worldrun::{self, Kind, ModelRequest, RolloutTargets, VerifyRequest};
+use crate::MODEL;
 
-/// The model id the catalog serves DIAMOND under.
-pub const MODEL: &str = "brain/diamond";
 
 /// Most game actions an import may declare (the reference games have at most 18).
 const MAX_ACTIONS: f64 = 1_024.0;

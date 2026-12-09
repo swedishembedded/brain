@@ -12,7 +12,8 @@
 
 use capability::{Invocation, Registry};
 use checkpoint::torchpt_write::TensorOut;
-use diamond::caps::{DiamondProvider, MODEL};
+use diamond::caps::DiamondProvider;
+use diamond::MODEL;
 use diamond::DiamondConfig;
 use serde_json::json;
 

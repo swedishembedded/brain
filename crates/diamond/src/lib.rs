@@ -30,6 +30,9 @@ pub mod spec;
 pub mod train;
 pub mod worldrun;
 
+/// The model id the catalog serves DIAMOND under.
+pub const MODEL: &str = "brain/diamond";
+
 pub use config::DiamondConfig;
 pub use model::{DiamondUNet, Tensors};
 pub use play::DiamondWorldModel;
