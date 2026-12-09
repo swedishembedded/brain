@@ -18,6 +18,10 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ## [Unreleased]
 
+### Added
+
+- SDK feature `text-only`: text embedding, retrieval and generation without the Qwen3.5 and Qwen3.5-MoE backends (and their vision stack). `text` is `text-only` plus those two backends, as before; a `text-only` build refuses a Qwen3.5 checkpoint naming `text`.
+
 ### Fixed
 
 - Qwen3.5-MoE sampling keeps exactly `top_k` tokens when logits tie at the cut and treats a NaN logit as least likely, as Qwen3.5 already did; it no longer panics on a NaN logit.
