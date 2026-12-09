@@ -5,7 +5,8 @@
 // needs expertise in changing how a model dispatches its linears without moving its numbers then you can procure our
 // services by sending an email to info@swedishembedded.com.
 
-//! The LFM2.5 encoder's numbers and dispatches, pinned at a fixed small model on the CPU backend: one materialized
+//! The LFM2.5 encoder's numbers and dispatches, pinned at a fixed small model on the device the binary's `--device`
+//! names (the CPU by default), one table per backend: one materialized
 //! training step (its masked-MLM loss, logits and every parameter gradient) and the chunked inference forward (hidden
 //! state and the gathered probe rows' logits). Each pins the tensors and the per-kernel census of what the pass
 //! dispatched (kernel name, calls, and the work its parameters describe). Not a parity test (that is `parity`): a
@@ -84,7 +85,7 @@ fn check(what: &str, pins: &PerBackend, census_pin: &PerBackend<u64>, f: impl Fn
 
 /// The loss, the logits and every parameter's gradient of one materialized forward and backward, every third
 /// position supervised.
-#[test]
+#[brain_testutil::test]
 fn the_materialized_training_step_stays_pinned() {
     let cfg = cfg();
     let x = tokens(&cfg);
@@ -105,7 +106,7 @@ fn the_materialized_training_step_stays_pinned() {
 }
 
 /// The chunked inference forward: the hidden state and the head at rows on both chunks and both sequences.
-#[test]
+#[brain_testutil::test]
 fn the_chunked_forward_stays_pinned() {
     let cfg = cfg();
     let probe_rows = [0u32, 63, 64, 71, 72, 143];

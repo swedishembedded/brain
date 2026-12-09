@@ -22,7 +22,7 @@ use lfm2::model::Lfm;
 /// tests cannot share one via `gpu_core::testgpu::dev` the way most GPU tests
 /// do. Each test already builds/drops sequentially WITHIN itself (this file's
 /// own module doc), but under `cargo test`'s default multi-threaded run nothing
-/// stopped the two `#[test]` functions running concurrently on separate threads
+/// stopped the two test functions running concurrently on separate threads
 /// and racing their own independent device builds against each other - several
 /// concurrent devices on one card are hostile to the driver
 /// (`gpu_core::Gpu::share`'s own doc comment), the same hazard
@@ -47,7 +47,7 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(&x, &y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_matches_materialized() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = LfmConfig::tiny();
@@ -96,7 +96,7 @@ fn chunked_matches_materialized() {
 /// `qkv`/`ctx_pack` scratch buffers then have zero slack over the raw
 /// (unpadded) per-span size, so this also regresses the buffer-size audit —
 /// padding without enlarging those allocations would overflow them.
-#[test]
+#[brain_testutil::test]
 fn chunked_matches_materialized_b1() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = LfmConfig::tiny();
@@ -165,7 +165,7 @@ fn narrow_batch_matches_materialized() {
     assert!(d_h <= 1e-5, "narrow batched chunked hidden diverges: {d_h:.2e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_matches_materialized_for_a_narrow_batch() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     narrow_batch_matches_materialized();
@@ -173,7 +173,7 @@ fn chunked_matches_materialized_for_a_narrow_batch() {
 
 /// The same on the CPU backend, which has no workgroup reductions, so the chunked regime runs the cross trio
 /// (`block::chunked_bidir_fwd`) whatever device the process selected.
-#[test]
+#[brain_testutil::test]
 fn chunked_matches_materialized_for_a_narrow_batch_on_the_cpu_backend() {
     let _serial = DEVICE_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     gpu_core::devices::with_host_tier(narrow_batch_matches_materialized);

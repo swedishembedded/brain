@@ -18,7 +18,7 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(&x, &y)| (x - y).abs()).fold(0.0, f32::max)
 }
 
-#[test]
+#[brain_testutil::test]
 fn chunked_training_matches_materialized() {
     let cfg = LfmConfig::tiny();
     let (b, t) = (2u32, 200u32);

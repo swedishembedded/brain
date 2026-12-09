@@ -137,12 +137,12 @@ fn run_parity(env_var: &str, fixture_name: &str, cfg: LfmConfig) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn lfm25_encoder_230m_matches_reference() {
     run_parity("BRAIN_LFM25_230M", "lfm25_encoder_230m", LfmConfig::lfm25_encoder_230m());
 }
 
-#[test]
+#[brain_testutil::test]
 fn lfm25_encoder_350m_matches_reference() {
     run_parity("BRAIN_LFM25_350M", "lfm25_encoder_350m", LfmConfig::lfm25_encoder_350m());
 }
@@ -151,7 +151,7 @@ fn lfm25_encoder_350m_matches_reference() {
 /// real checkpoints name-for-name and count-for-count (asserted live when the
 /// weights are present; the always-on shape/uniqueness checks live in
 /// `crates/lfm/src/config.rs` tests).
-#[test]
+#[brain_testutil::test]
 fn t0_param_layout_matches_checkpoint() {
     for (env_var, cfg) in [
         ("BRAIN_LFM25_230M", LfmConfig::lfm25_encoder_230m()),

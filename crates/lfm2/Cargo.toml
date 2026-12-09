@@ -30,3 +30,8 @@ bytemuck.workspace = true
 # absent fixture can be made fatal and absent hardware cannot.
 brain-testutil.workspace = true
 brain-capability-mock.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

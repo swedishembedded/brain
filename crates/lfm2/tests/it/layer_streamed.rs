@@ -17,7 +17,7 @@ use lfm2::config::{LayerType, LfmConfig};
 use lfm2::model::{Lfm, IGNORE};
 use model::Model;
 
-#[test]
+#[brain_testutil::test]
 fn lfm2_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     // The constructor builds its own device, with its own allocation tally; only one such device may be alive at a time.
     let _exclusive = gpu_core::testgpu::exclusive();

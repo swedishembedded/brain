@@ -11,7 +11,7 @@
 
 use lfm2::{Lfm, LfmConfig};
 
-#[test]
+#[brain_testutil::test]
 fn lfm2_trains_with_narrow_optimizer_state() {
     let cfg = LfmConfig::tiny();
     let init = lfm2::init::init_weights(&cfg, 11);

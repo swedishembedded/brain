@@ -14,7 +14,7 @@ use capability::{Invocation, Outcome, Progress};
 use capability_mock::cancellation::{certify, Bound};
 use lfm2::{Lfm, LfmConfig};
 
-#[test]
+#[brain_testutil::test]
 fn eval_stops_at_the_next_validation_batch() {
     let cfg = LfmConfig::tiny();
     let init = lfm2::init::init_weights(&cfg, 5);

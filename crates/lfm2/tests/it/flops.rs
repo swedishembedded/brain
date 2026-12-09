@@ -12,7 +12,7 @@ use lfm2::config::LfmConfig;
 use lfm2::init::init_weights;
 use lfm2::model::Lfm;
 
-#[test]
+#[brain_testutil::test]
 fn offline_matches_online_and_covers_everything() {
     gpu_core::with_backend(Backend::Cpu, || {
         let cfg = LfmConfig::tiny();
