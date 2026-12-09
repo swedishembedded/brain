@@ -2790,12 +2790,18 @@ mod native_facade {
         pub fn max_word_binding_bytes(&self) -> u64 {
             self.inner.max_word_binding_bytes()
         }
+        /// Whether the device refuses a binding past [`Self::max_word_binding_bytes`] (`Backend::enforces_binding_limit`):
+        /// wgpu and Vulkan validate every bind group; the CPU JIT and CUDA bind raw memory.
+        pub fn enforces_binding_limit(&self) -> bool {
+            self.inner.enforces_binding_limit()
+        }
         /// `Ok` when a word buffer of `bytes` that a kernel binds whole (a fused expert bank) fits one binding on this
-        /// device ([`Self::max_word_binding_bytes`]); else the refusal a loader returns before allocating it, naming
-        /// `what`, its size and the device's limit. Binding it anyway is a validation error that faults the device.
+        /// device ([`Self::max_word_binding_bytes`]), or the device enforces no binding limit
+        /// ([`Self::enforces_binding_limit`]); else the refusal a loader returns before allocating it, naming `what`, its
+        /// size and the device's limit. Binding it anyway is a validation error that faults the device.
         pub fn binds_whole(&self, what: &str, bytes: u64) -> Result<(), String> {
             let limit = self.max_word_binding_bytes();
-            if bytes <= limit {
+            if bytes <= limit || !self.enforces_binding_limit() {
                 return Ok(());
             }
             Err(format!(

@@ -2225,6 +2225,12 @@ impl backend_api::Backend for CudaBackend {
         memory_limits_for(self.ctx.device_info().total_mem, 0).max_binding_bytes
     }
 
+    /// Kernels take raw device pointers: the driver validates no binding, and the declared limits are the `u32`
+    /// index reach ([`BINDABLE_BYTES_MAX`]) a kernel addresses without a wrap.
+    fn enforces_binding_limit(&self) -> bool {
+        false
+    }
+
     /// A binding of 4-byte elements: a `u32` element index reaches 2^32 of
     /// them (see [`WORD_BINDABLE_BYTES_MAX`]), four times the byte figure.
     fn max_word_binding_bytes(&self) -> u64 {

@@ -81,8 +81,8 @@ same way `BRAIN_REQUIRE_FIXTURES=1` does for `brain_testutil::skip`.
 
 ## Not started (outside this release)
 
-- Expert banks past a device's storage binding: refused at load today
-  (`Gpu::binds_whole`). Serving them means splitting a bank into
+- Expert banks past a device's storage binding: refused at load today on a
+  device that validates bindings (`Gpu::binds_whole`, `enforces_binding_limit`). Serving them means splitting a bank into
   binding-sized pieces, which the gather and grouped kernels cannot take as
   they are: a slot indexes any expert of the one bound buffer by id, so a split
   needs either a dispatch per piece over ids remapped to it or kernels that

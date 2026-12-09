@@ -1734,6 +1734,14 @@ pub trait Backend: Send + Sync {
         self.max_storage_binding_bytes()
     }
 
+    /// Whether binding a buffer past [`Self::max_word_binding_bytes`] whole is refused by the device: a driver that
+    /// validates every bind group (wgpu, Vulkan) faults the device on one. A backend that hands its kernels raw
+    /// pointers and validates no binding answers `false`; its declared limits then size tiles, not what a kernel may
+    /// bind. The default is the validating answer.
+    fn enforces_binding_limit(&self) -> bool {
+        true
+    }
+
     /// The largest SINGLE allocation this device will accept, in bytes - a
     /// different ceiling from [`Self::max_storage_binding_bytes`] and usually
     /// the larger of the two: a buffer may legally be bigger than any one

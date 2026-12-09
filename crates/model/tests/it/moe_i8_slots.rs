@@ -212,18 +212,26 @@ fn a_shared_expert_slot_adds_its_gated_output_to_the_routed_experts() {
 }
 
 /// An expert bank the device cannot bind whole is refused when it is built, naming its size and the device's limit,
-/// before the source is read or anything is allocated: the slot kernels bind a bank as ONE storage binding, and binding
-/// one past the limit is a validation error that faults the device at the first decode step. The source is empty, so a
-/// bank that got past the check would be refused for the missing tensor instead.
+/// before the source is read or anything is allocated: the slot kernels bind a bank as ONE storage binding, and on a
+/// device that validates its bindings (wgpu, Vulkan) one past the limit faults the device at the first decode step. A
+/// device that enforces no binding limit (the CPU JIT) takes the same bank, as it always did. The source is empty, so a
+/// bank that gets past the check is refused for the missing tensor instead.
 #[brain_testutil::test]
-fn a_bank_past_the_devices_binding_limit_is_refused_when_it_is_built() {
+fn a_bank_past_the_devices_binding_limit_is_refused_only_where_the_device_enforces_it() {
     let g = gpu_core::testgpu::dev(pipelines());
     let limit = g.max_word_binding_bytes();
     let (n, k) = (1024usize, 1024usize);
     let blocks = (limit as usize).div_ceil(n * k) + 1;
     let src: std::collections::HashMap<String, Vec<f32>> = std::collections::HashMap::new();
-    let err = I8Bank::from_source(&g, &src, "gate", blocks, n, k).err().expect("a bank past the binding limit is refused");
-    let bank_bytes = (blocks * n * k) as u64;
-    assert!(err.contains(&format!("{bank_bytes} bytes")) && err.contains(&format!("at most {limit} bytes")), "the refusal names the bank's bytes and the limit: {err}");
+    let err = I8Bank::from_source(&g, &src, "gate", blocks, n, k).err().expect("an empty source builds no bank");
+    // wgpu and Vulkan validate every bind group; the CPU JIT and CUDA bind raw memory.
+    let validates = matches!(g.kind(), "wgpu" | "vulkan");
+    assert_eq!(g.enforces_binding_limit(), validates, "a {} device's binding-limit fact", g.kind());
+    if validates {
+        let bank_bytes = (blocks * n * k) as u64;
+        assert!(err.contains(&format!("{bank_bytes} bytes")) && err.contains(&format!("at most {limit} bytes")), "the refusal names the bank's bytes and the limit: {err}");
+    } else {
+        assert!(err.contains("no tensor"), "a {} device enforces no binding limit, so the bank gets past the check: {err}", g.kind());
+    }
     assert!(I8Bank::from_source(&g, &src, "gate", 1, n, k).err().is_some_and(|e| e.contains("no tensor")), "a bank that fits gets past the binding check");
 }

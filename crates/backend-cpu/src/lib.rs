@@ -1489,6 +1489,11 @@ impl backend_api::WeakBackend for WeakCpu {
 }
 
 impl Backend for CpuBackend {
+    /// The JIT reads its bindings as host slices: no bind group is validated, and a word binding is addressed to its
+    /// `u32` element reach whatever [`Backend::max_word_binding_bytes`] declares for tile budgets.
+    fn enforces_binding_limit(&self) -> bool {
+        false
+    }
     fn compile_all(&self) -> Result<(), String> {
         self.shared.jit.compile_all()
     }
