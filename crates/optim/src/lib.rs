@@ -68,10 +68,13 @@ use gpu_core::{f, Gpu, Step};
 use paramstore::ParamStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod offload;
+#[cfg(not(target_arch = "wasm32"))]
 pub use offload::OffloadAdam;
 
 mod par;
 pub mod codec;
+/// The device grad-norm reduction a host-side trainer reads back: native only (a blocking read).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod gradnorm;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod deferred;
@@ -177,6 +180,7 @@ pub struct Optim {
     last_scale: Cell<f32>,
     /// The host optimizer of the store's offloaded parameters ([`paramstore::Role::Offload`]): their moments live in
     /// host memory. Built on the first step that has such parameters, seeded with [`Self::rounding_seed`].
+    #[cfg(not(target_arch = "wasm32"))]
     host: RefCell<Option<OffloadAdam>>,
 }
 
@@ -190,16 +194,45 @@ impl Optim {
     ) -> Optim {
         use std::hash::{BuildHasher, Hasher};
         let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
-        Optim { adamw, gradnorm_sq, grad_scale, clip_coef, grad_scale_buf, cache: RefCell::new(None), rounding_seed: Cell::new(random), last_scale: Cell::new(1.0), host: RefCell::new(None) }
+        Optim {
+            adamw,
+            gradnorm_sq,
+            grad_scale,
+            clip_coef,
+            grad_scale_buf,
+            cache: RefCell::new(None),
+            rounding_seed: Cell::new(random),
+            last_scale: Cell::new(1.0),
+            #[cfg(not(target_arch = "wasm32"))]
+            host: RefCell::new(None),
+        }
     }
 
     /// Drop the recorded update graph: the next [`Self::step`] records it again from the store. Call after the store's
     /// moment buffers were replaced (`ParamStore::apply_state_policy`).
     pub fn invalidate(&self) {
         *self.cache.borrow_mut() = None;
-        *self.host.borrow_mut() = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            *self.host.borrow_mut() = None;
+        }
     }
 
+    /// Pin the stochastic-rounding seed of int8 moments (checkpoint resume).
+    pub fn set_rounding_seed(&self, seed: u64) {
+        self.rounding_seed.set(seed);
+    }
+
+    /// The seed in use; record it with the run so it can be resumed.
+    pub fn rounding_seed(&self) -> u64 {
+        self.rounding_seed.get()
+    }
+}
+
+/// The host-offloaded optimizer and the read-backs: native only, the browser has neither a host optimizer pool nor a
+/// blocking device read.
+#[cfg(not(target_arch = "wasm32"))]
+impl Optim {
     /// Run `f` on the host optimizer of `ps`'s offloaded parameters, building it on first use.
     fn with_host<R>(&self, gpu: &Gpu, ps: &ParamStore, f: impl FnOnce(&mut OffloadAdam) -> R) -> R {
         let mut slot = self.host.borrow_mut();
@@ -234,16 +267,6 @@ impl Optim {
         self.host.borrow().as_ref().map(OffloadAdam::host_bytes)
     }
 
-    /// Pin the stochastic-rounding seed of int8 moments (checkpoint resume).
-    pub fn set_rounding_seed(&self, seed: u64) {
-        self.rounding_seed.set(seed);
-    }
-
-    /// The seed in use; record it with the run so it can be resumed.
-    pub fn rounding_seed(&self) -> u64 {
-        self.rounding_seed.get()
-    }
-
     /// The global gradient norm the latest clipped [`Self::step`] measured (of the gradient after its
     /// `extra_scale`, the norm `clip` bounds); `None` before one, or when the step did not clip - an
     /// unclipped step measures nothing. Reads the device's partial sums, so it waits for the step.
@@ -257,7 +280,9 @@ impl Optim {
         let sum_sq: f64 = gpu.read(&ps.norms, graph.n_norm_inputs as usize).iter().map(|&v| f64::from(v)).sum();
         Some((sum_sq.sqrt() * f64::from(self.last_scale.get())) as f32)
     }
+}
 
+impl Optim {
     /// Build the dispatch graph. `clipped` selects whether the grad-norm ->
     /// clip-coefficient stage precedes AdamW; the AdamW stage itself is
     /// otherwise identical either way (see the module doc).
@@ -440,9 +465,14 @@ impl Optim {
                 clip.is_none() || ps.opt_params().is_empty(),
                 "Optim::step: a clipped step over a store whose moments are split between the device and the host"
             );
-            self.with_host(gpu, ps, |host| host.step(gpu, ps, t, lr, wd, adam, clip, extra_scale));
-            if ps.opt_params().is_empty() {
-                return;
+            #[cfg(target_arch = "wasm32")]
+            panic!("Optim::step: host-offloaded optimizer state (Role::Offload) is native only");
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.with_host(gpu, ps, |host| host.step(gpu, ps, t, lr, wd, adam, clip, extra_scale));
+                if ps.opt_params().is_empty() {
+                    return;
+                }
             }
         }
         let (bc1, bc2) = adam.bias_corrections(t);
@@ -487,7 +517,8 @@ impl Optim {
 }
 
 /// `name`'s AdamW moments as f32, whatever format the device holds them in (f32, bf16, int8 blocks); `None` for a
-/// parameter with no device moments (frozen, or offloaded to the host optimizer).
+/// parameter with no device moments (frozen, or offloaded to the host optimizer). Native only: a blocking read.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_moments(gpu: &Gpu, ps: &ParamStore, name: &str) -> Option<(Vec<f32>, Vec<f32>)> {
     if ps.moment_scales.contains_key(name) {
         return read_moments_q8(gpu, ps, name);
@@ -534,7 +565,6 @@ pub fn read_moments_q8(gpu: &Gpu, ps: &ParamStore, name: &str) -> Option<(Vec<f3
 /// Restore `name`'s blockwise-int8 moments from decoded values - the inverse of [`read_moments_q8`]. Values that
 /// were decoded from the device re-encode to the same codes (each block's scale is its largest decoded magnitude and
 /// nearest rounding returns every level to itself), so a read-back and restore is exact.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn write_moments_q8(gpu: &Gpu, ps: &ParamStore, name: &str, m: &[f32], v: &[f32]) -> Result<(), String> {
     use codec::{SlotKind, StateCodec};
     use paramstore::precision::StateFormat;

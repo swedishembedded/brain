@@ -26,11 +26,6 @@ mod serial {
     pub(crate) fn chunks2_mut<T: Send, U: Send>(a: &mut [T], a_len: usize, b: &mut [U], b_len: usize, f: impl Fn(usize, &mut [T], &mut [U]) + Sync) {
         a.chunks_mut(a_len).zip(b.chunks_mut(b_len)).enumerate().for_each(|(i, (x, y))| f(i, x, y));
     }
-    pub(crate) fn zip3_mut(a: &mut [f32], b: &mut [f32], c: &mut [f32], d: &[f32], f: impl Fn(&mut f32, &mut f32, &mut f32, &f32) + Sync) {
-        for (((x, y), z), w) in a.iter_mut().zip(b).zip(c).zip(d) {
-            f(x, y, z, w);
-        }
-    }
 }
 #[cfg(target_arch = "wasm32")]
 pub(crate) use serial::*;
