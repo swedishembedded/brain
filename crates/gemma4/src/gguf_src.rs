@@ -39,7 +39,7 @@ use checkpoint::gguf::MmapGguf;
 use checkpoint::gguf_src::GgufSource;
 
 use crate::config::Gemma4Config;
-use crate::import::gemma4_tensor_manifest;
+use crate::import::{gemma4_tensor_manifest, source_name};
 
 /// `general.architecture` a Gemma-4 text-tower GGUF must declare - what
 /// `brain quantize --arch gemma4` writes, and what this refuses to open
@@ -51,18 +51,6 @@ pub const GGUF_ARCHITECTURE: &str = "gemma4";
 /// name space.
 pub struct Gemma4GgufSource {
     src: GgufSource,
-}
-
-/// This crate's canonical name -> the checkpoint name a GGUF stores it under.
-/// The exact inverse of `crate::import::classify`'s `Weight` arm: everything
-/// the text tower owns is `model.`-prefixed in the checkpoint except the
-/// `text_embedding_projection.*` head, which LTX adds at the top level.
-pub(crate) fn source_name(canonical: &str) -> String {
-    if canonical.starts_with("text_embedding_projection.") {
-        canonical.to_string()
-    } else {
-        format!("model.{canonical}")
-    }
 }
 
 impl Gemma4GgufSource {

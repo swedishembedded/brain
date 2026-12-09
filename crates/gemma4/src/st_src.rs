@@ -22,8 +22,7 @@ use checkpoint::mmap::MmapSafetensors;
 use checkpoint::remap::{Fetch, RemapSource};
 
 use crate::config::Gemma4Config;
-use crate::gguf_src::source_name;
-use crate::import::gemma4_tensor_manifest;
+use crate::import::{gemma4_tensor_manifest, source_name};
 
 /// The embedded tokenizer's tensor name, the same in every LTX encoder file.
 const TOKENIZER_TENSOR: &str = "tokenizer_json";

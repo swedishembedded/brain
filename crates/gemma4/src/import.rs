@@ -178,6 +178,18 @@ fn validate_manifest(map: Tensors, manifest: &[(String, Vec<usize>)], who: &str)
     checkpoint::coverage::validate(&map, manifest, &format!("gemma4 {who} import")).map(|()| map)
 }
 
+/// This crate's canonical name -> the checkpoint name a GGUF stores it under.
+/// The exact inverse of [`classify`]'s `Weight` arm: everything
+/// the text tower owns is `model.`-prefixed in the checkpoint except the
+/// `text_embedding_projection.*` head, which LTX adds at the top level.
+pub(crate) fn source_name(canonical: &str) -> String {
+    if canonical.starts_with("text_embedding_projection.") {
+        canonical.to_string()
+    } else {
+        format!("model.{canonical}")
+    }
+}
+
 /// Validate a checkpoint's tensor names and sizes against the text tower,
 /// both ways, before a single tensor byte is decoded: every manifest tensor
 /// present (at its checkpoint name) with the right element count, and every
@@ -188,7 +200,7 @@ fn validate_manifest(map: Tensors, manifest: &[(String, Vec<usize>)], who: &str)
 pub fn check_checkpoint_names<'a>(path: &str, cfg: &Gemma4Config, names: impl Iterator<Item = &'a str>, numel: impl Fn(&str) -> Option<usize>) -> Result<(), String> {
     let mut expected = std::collections::BTreeSet::new();
     for (name, shape) in gemma4_tensor_manifest(cfg) {
-        let src = crate::gguf_src::source_name(&name);
+        let src = source_name(&name);
         let want: usize = shape.iter().product();
         match numel(&src) {
             None => return Err(format!("gemma4: {path} is missing tensor {src}")),

@@ -26,7 +26,6 @@ brain-decisions	{engine, laya_head, manifest, select, store}	engine's Backend is
 brain-diamond	{caps, import, npu, train, worldrun}	caps registers the import, npu export, train and worldrun actions, and import stamps caps' MODEL id on the checkpoints the other modules load
 brain-flux2	{lora, model, pipeline, weights}	pipeline assembles model, weights and lora, while lora and weights take the root AdapterSpec that pipeline defines and re-exports
 brain-flux2	{build, caps, request}	caps binds variants through build and plans requests through request, which both read caps' licence and tuning tables
-brain-gemma4	{gguf_src, import}	gguf_src checks names against import's tensor manifest while import names GGUF sources through gguf_src::source_name
 brain-gguf	{gdn_order, import}	gdn_order emits import's ElemOp reorderings while import applies gdn_order's head order to Gated DeltaNet leaves
 brain-gpt2	{init, model}	model's trainable delegates init_weights to init, which reads model's GptConfig
 brain-gpu-core	{defaults, device_rates, devices, gdn_prefill_tune, link, native_facade, native_tune, native_upgrade, provider, roof, tune}	the native tuning stack: device enumeration, defaults, rooflines, tuned kernel choice and the provider consult each other, and native_facade re-exports their results through the crate root that they in turn import
