@@ -24,6 +24,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Fixed
 
+- The CPU backend runs a mixture-of-experts gated product and its combine whose routing weights start inside a longer list (DeepSeek V4.1's per-expert path) instead of panicking with an index out of bounds.
 - Qwen3.5-MoE sampling keeps exactly `top_k` tokens when logits tie at the cut and treats a NaN logit as least likely, as Qwen3.5 already did; it no longer panics on a NaN logit.
 - Folding a device LoRA adapter file into its base applies the file's saved full tensors too; before, `fold_adapter_into` dropped them and folded only the low-rank pairs. DoRA, IA3 and LoKr adapter files now fold through the same call instead of being refused.
 - Saving an adapter from a model built without one is an error naming the cause instead of a panic.

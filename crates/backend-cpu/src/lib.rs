@@ -1026,7 +1026,7 @@ backend_api::check_binding_offsets(&self.shared.names[kind], offsets);
                 let w_off = pu[5] as usize;
                 let x = std::slice::from_raw_parts(bufs[0] as *const f32, m * k);
                 let w = std::slice::from_raw_parts((bufs[1] as *const f32).add(w_off), n * k);
-                let gate = std::slice::from_raw_parts(bufs[2] as *const f32, m * ne);
+                let gate = std::slice::from_raw_parts(bufs[2] as *const f32, moe_gate_len(m, ne, e));
                 let out = std::slice::from_raw_parts_mut(bufs[3] as *mut f32, m * n);
                 fast_ops::moe_linear_gated_fwd(x, w, gate, out, m, k, n, ne, e);
             }
@@ -1040,7 +1040,7 @@ backend_api::check_binding_offsets(&self.shared.names[kind], offsets);
                 let w_off = pu[6] as usize;
                 let dy = std::slice::from_raw_parts(bufs[0] as *const f32, m * n);
                 let w = std::slice::from_raw_parts((bufs[1] as *const f32).add(w_off), n * k);
-                let gate = std::slice::from_raw_parts(bufs[2] as *const f32, m * ne);
+                let gate = std::slice::from_raw_parts(bufs[2] as *const f32, moe_gate_len(m, ne, e));
                 let dx = std::slice::from_raw_parts_mut(bufs[3] as *mut f32, m * k);
                 fast_ops::moe_linear_gated_dx(dy, w, gate, dx, m, k, n, ne, e, acc);
             }
@@ -1053,7 +1053,7 @@ backend_api::check_binding_offsets(&self.shared.names[kind], offsets);
                 let w_off = pu[5] as usize;
                 let dy = std::slice::from_raw_parts(bufs[0] as *const f32, m * n);
                 let x = std::slice::from_raw_parts(bufs[1] as *const f32, m * k);
-                let gate = std::slice::from_raw_parts(bufs[2] as *const f32, m * ne);
+                let gate = std::slice::from_raw_parts(bufs[2] as *const f32, moe_gate_len(m, ne, e));
                 let dw = std::slice::from_raw_parts_mut((bufs[3] as *mut f32).add(w_off), n * k);
                 fast_ops::moe_linear_gated_dw(dy, x, gate, dw, m, k, n, ne, e);
             }
@@ -1401,7 +1401,7 @@ backend_api::check_binding_offsets(&self.shared.names[kind], offsets);
                 let pu = std::slice::from_raw_parts(uniform, 5);
                 let (seq_len, d_model, n_experts, e_idx, accumulate) =
                     (pu[0] as usize, pu[1] as usize, pu[2] as usize, pu[3] as usize, pu[4] != 0);
-                let gate = std::slice::from_raw_parts(bufs[0] as *const f32, seq_len * n_experts);
+                let gate = std::slice::from_raw_parts(bufs[0] as *const f32, moe_gate_len(seq_len, n_experts, e_idx));
                 let src = std::slice::from_raw_parts(bufs[1] as *const f32, seq_len * d_model);
                 let acc = std::slice::from_raw_parts_mut(bufs[2] as *mut f32, seq_len * d_model);
                 fast_ops::scale_add(gate, src, acc, seq_len, d_model, n_experts, e_idx, accumulate);
@@ -1691,6 +1691,17 @@ impl Backend for CpuBackend {
     fn step_native(&self, id: backend_api::NativeId, bufs: &[&DeviceBuffer], params: &[u32], threads: u32) -> Option<Step> {
         let bs: Vec<&CpuBuffer> = bufs.iter().map(|b| b.downcast_ref::<CpuBuffer>()).collect();
         Some(Step::new(CpuBackend::step_native(self, id, &bs, params, threads)))
+    }
+}
+
+/// The gate entries a `moe_linear_gated{,_dx,_dw}` or `scale_add` dispatch reads: row `r`'s is `gate[r * n_experts + e_idx]`, as the
+/// kernels index it. `e_idx` may lie past `n_experts` (a one-expert product over rows whose gates start at `e_idx` of a
+/// longer list), so the slice ends at the last row's entry, not at `m * n_experts`.
+fn moe_gate_len(m: usize, n_experts: usize, e_idx: usize) -> usize {
+    if m == 0 {
+        0
+    } else {
+        (m - 1) * n_experts + e_idx + 1
     }
 }
 
