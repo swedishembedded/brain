@@ -40,3 +40,6 @@ pub mod spec;
 pub mod tokenizer;
 pub mod train;
 pub mod vision;
+
+/// The model id used on the CLI (`brain do mirage …`), over the bus and in the residency manifest.
+pub const MODEL: &str = "Cactus-Compute/mirage";

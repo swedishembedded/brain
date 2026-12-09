@@ -77,7 +77,7 @@ impl ArchSpec for MirageSpec {
 
     fn assemble(&self, chosen: &BTreeMap<String, usize>, _records: &[ArtifactRecord], _overrides: &BTreeMap<String, String>) -> Result<AssembleOutcome, String> {
         chosen.get("weights").ok_or("mirage assemble: no weights chosen")?;
-        Ok(AssembleOutcome::Assembled(AssembledVariant { id: crate::caps::MODEL.to_string(), variant: None }))
+        Ok(AssembleOutcome::Assembled(AssembledVariant { id: crate::MODEL.to_string(), variant: None }))
     }
 
     fn validate(&self, assembly: &Assembly) -> Result<(), String> {
@@ -135,7 +135,7 @@ mod tests {
         let root = tmp("pulled");
         let repo = root.join("Cactus-Compute").join("mirage");
         write_checkpoint(&repo, "mirage", true);
-        let manifest = brain_modelstore::CompoundManifest { id: crate::caps::MODEL.to_string(), family: "mirage".to_string(), roles: BTreeMap::from([("weights".to_string(), ".".to_string())]) };
+        let manifest = brain_modelstore::CompoundManifest { id: crate::MODEL.to_string(), family: "mirage".to_string(), roles: BTreeMap::from([("weights".to_string(), ".".to_string())]) };
         std::fs::write(repo.join(brain_modelstore::MANIFEST_FILE), serde_json::to_vec(&manifest).unwrap()).unwrap();
         // A second vendor keeps the scan root at `root` rather than at the single repository.
         std::fs::create_dir_all(root.join("other")).unwrap();

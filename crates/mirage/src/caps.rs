@@ -53,9 +53,8 @@ use crate::form::{self, FieldKind, FormError};
 use crate::memory_cache::{MemoryCache, MemoryKey};
 use crate::model::{Mirage, ModelError, Precision};
 use crate::vision::dense::{MAX_OBJECTS, MAX_TEXT};
+use crate::MODEL;
 
-/// The model id used on the CLI (`brain do mirage …`), over the bus and in the residency manifest.
-pub const MODEL: &str = "Cactus-Compute/mirage";
 
 /// Version of the preprocessing (letterbox, canvas, normalisation) a cached decoder memory was computed with.
 /// Bump it whenever those change, so no old memory is ever reused.

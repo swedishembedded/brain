@@ -31,7 +31,8 @@
 //! stops costing decoder steps once every request of the group has stopped.
 
 use capability::{ActionResult, Invocation, Manifest, Progress};
-use mirage::caps::{MirageSession, MAX_BATCH, MODEL};
+use mirage::caps::{MirageSession, MAX_BATCH};
+use mirage::MODEL;
 use mirage::model::Precision;
 use residency::{Device, Instance, InstanceKey, MemCost, ResidentModel};
 
