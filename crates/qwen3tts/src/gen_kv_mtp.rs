@@ -389,7 +389,7 @@ mod tests {
             return;
         }
         let gpu = MtpModel::build_on(
-            gpu_core::testgpu::dev(crate::mtp::PIPELINES),
+            gpu_core::testgpu::dev(&crate::mtp::PIPELINES),
             cfg.clone(),
             decoder,
             codec_embedding,

@@ -93,7 +93,7 @@ fn the_mtp_forward_stays_pinned() {
     let cfg = MtpConfig::tiny();
     let e = cfg.embedding_dim as usize;
     // seed: frozen - the pins below were measured at this init
-    let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(MTP_PIPELINES), cfg.clone(), 0x3d);
+    let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(&MTP_PIPELINES), cfg.clone(), 0x3d);
     let mut rng = Rng::new(0x53);
     let (hidden, cb0) = (gaussian(&mut rng, e, 1.0), gaussian(&mut rng, e, 1.0));
     let residual: Vec<u32> = (0..cfg.num_code_groups - 2).map(|i| (i * 5 + 2) % cfg.vocab).collect();
@@ -110,7 +110,7 @@ fn the_mtp_training_step_stays_pinned() {
     let cfg = MtpConfig::tiny();
     let e = cfg.embedding_dim as usize;
     // seed: frozen - the pins below were measured at this init and frame
-    let mut m = MtpModel::new_trainable_on(gpu_core::testgpu::dev(MTP_TRAIN_PIPELINES), cfg.clone(), 0x3e);
+    let mut m = MtpModel::new_trainable_on(gpu_core::testgpu::dev(&MTP_TRAIN_PIPELINES), cfg.clone(), 0x3e);
     let mut rng = Rng::new(0x54);
     let (hidden, cb0) = (gaussian(&mut rng, e, 1.0), gaussian(&mut rng, e, 1.0));
     let targets: Vec<u32> = (0..cfg.n_residual()).map(|i| (i * 7 + 3) % cfg.vocab).collect();
@@ -127,6 +127,14 @@ fn the_mtp_training_step_stays_pinned() {
         }));
         outs
     });
+}
+
+/// The Talker and the MTP each build a `model::ops::Ops` on their device, which needs the whole façade set.
+#[test]
+fn the_pipeline_lists_hold_the_facade_set() {
+    model::ops::assert_kernel_list_complete(&crate::gen::PIPELINES);
+    model::ops::assert_kernel_list_complete(&MTP_PIPELINES);
+    model::ops::assert_kernel_list_complete(&MTP_TRAIN_PIPELINES);
 }
 
 const TALKER_FORWARD: Pins = Pins {

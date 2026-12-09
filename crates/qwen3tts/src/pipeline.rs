@@ -1153,7 +1153,7 @@ mod sampling_tests {
         }
         let cfg = crate::config::MtpConfig::tiny();
         let d = cfg.d_model as usize;
-        let m = crate::mtp::MtpModel::new_synthetic_on(gpu_core::testgpu::dev(crate::mtp::PIPELINES), cfg, 3);
+        let m = crate::mtp::MtpModel::new_synthetic_on(gpu_core::testgpu::dev(&crate::mtp::PIPELINES), cfg, 3);
         let th = vec![0.3f32; d];
         let cb0 = vec![-0.2f32; d];
         let (greedy_codes, _) = m.generate_residuals(&th, &cb0);

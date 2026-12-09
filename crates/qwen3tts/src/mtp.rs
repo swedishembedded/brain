@@ -39,43 +39,35 @@
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block::{self, Gqa, KernelIds};
+use model::ops::{DenseRows, Ops, Weight};
 use paramstore::ParamStore;
 
 use crate::config::MtpConfig;
 
 // ---- kernel pipeline table (forward subset; indices match block::KernelIds) ----
-const MATMUL: usize = 0;
-const RMSNORM: usize = 1;
-const RMS_INV: usize = 2;
-const ROPE: usize = 3;
-const GQA_SCORES: usize = 4;
-const ATTN_SOFTMAX: usize = 5;
-const GQA_APPLY: usize = 6;
-const SILU_MUL: usize = 7;
-const ADD2: usize = 8;
+// The linears are not here: they run through `model::ops::Ops::linear`, which resolves its kernels by name.
+const RMSNORM: usize = 0;
+const RMS_INV: usize = 1;
+const ROPE: usize = 2;
+const GQA_SCORES: usize = 3;
+const ATTN_SOFTMAX: usize = 4;
+const GQA_APPLY: usize = 5;
+const SILU_MUL: usize = 6;
+const ADD2: usize = 7;
 // Coalesced RMSNorm - the throughput twin of `RMSNORM`, selected by
 // `block::rms_variant` inside `block::rmsnorm_fwd`.
-const RMSNORM_ROWS: usize = 9;
+const RMSNORM_ROWS: usize = 8;
 // Incremental KV-cache decode kernels (one new position vs the growing
 // per-frame cache) - the same five the Talker's own decode tape uses.
-const ATTN_DECODE_SCORES: usize = 10;
-const DECODE_SOFTMAX: usize = 11;
-const ATTN_DECODE_APPLY: usize = 12;
-const KV_APPEND: usize = 13;
-const ROPE_AT: usize = 14;
-// The fp32 GEMM tier `block::gemm_variant` selects between: the
-// workgroup-per-output-column decode GEMV (`matmul_gemv`, which
-// `gpu_core::upgrade` transparently substitutes `matmul_gemv_reg` for on a
-// capable device) and the 128x128 register-tiled GEMM. Both are bit-identical
-// to the naive `MATMUL` they replace; only the thread mapping differs.
-const MATMUL_GEMV: usize = 15;
-const MATMUL_REG3: usize = 16;
+const ATTN_DECODE_SCORES: usize = 9;
+const DECODE_SOFTMAX: usize = 10;
+const ATTN_DECODE_APPLY: usize = 11;
+const KV_APPEND: usize = 12;
+const ROPE_AT: usize = 13;
 
-// Appended, never reordered: `qwen3omnimoe` builds its own `Gpu` from this
-// exact table (`caps.rs`'s `new_like(qwen3tts::mtp::PIPELINES)`), so every
-// index above is part of this module's contract with that crate.
-pub const PIPELINES: &[(&str, &str)] = &[
-    ("matmul", kernels::MATMUL),
+/// The forward kernels this model dispatches by index (every forward slot constant above is a position in it). Both
+/// [`PIPELINES`] and [`TRAIN_PIPELINES`] begin with it, so a forward slot indexes either handle identically.
+const FORWARD_PIPELINES: &[(&str, &str)] = &[
     ("rmsnorm", kernels::RMSNORM),
     ("rms_inv", kernels::RMS_INV),
     ("rope_base", kernels::ROPE_BASE),
@@ -90,54 +82,29 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("attn_decode_apply", kernels::ATTN_DECODE_APPLY),
     ("kv_append", kernels::KV_APPEND),
     ("rope_at", kernels::ROPE_AT),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
-    ("matmul_reg3", kernels::MATMUL_REG3),
 ];
 
 // ---- backward kernel table (present only in TRAIN_PIPELINES) ----
-// These slots sit PAST the end of `PIPELINES`, so an inference-built handle
-// cannot reach them: `only_fwd_ids` still names `block::UNREGISTERED` in every
-// backward slot, and a served MTP compiles exactly the kernels it dispatches.
-const RMSNORM_DX: usize = 17;
-const RMSNORM_DX_ROWS: usize = 18;
-const RMSNORM_DW: usize = 19;
-const ROPE_BWD: usize = 20;
-const GQA_DSCORES: usize = 21;
-const GQA_DV: usize = 22;
-const GQA_DQ: usize = 23;
-const GQA_DK: usize = 24;
-const SILU_DA: usize = 25;
-const SILU_DB: usize = 26;
-const MATMUL_DX: usize = 27;
-const MATMUL_DW: usize = 28;
+// These slots sit past the end of `FORWARD_PIPELINES` and index only a training
+// handle: `only_fwd_ids` names `block::UNREGISTERED` in every backward slot, and
+// only a `new_trainable` build (which checks its handle by name) dispatches them.
+const RMSNORM_DX: usize = 14;
+const RMSNORM_DX_ROWS: usize = 15;
+const RMSNORM_DW: usize = 16;
+const ROPE_BWD: usize = 17;
+const GQA_DSCORES: usize = 18;
+const GQA_DV: usize = 19;
+const GQA_DQ: usize = 20;
+const GQA_DK: usize = 21;
+const SILU_DA: usize = 22;
+const SILU_DB: usize = 23;
+// The linears' backward products stay on numbered slots: the backward tape dispatches the naive dX/dW kernels
+// on every device, where `Ops::matmul_dx`/`matmul_dw` tile by the device's workgroup barriers.
+const MATMUL_DX: usize = 24;
+const MATMUL_DW: usize = 25;
 
-/// [`PIPELINES`] plus the backward half, for [`MtpModel::new_trainable`].
-///
-/// A separate table rather than a longer `PIPELINES` because a served MTP
-/// dispatches none of these and would otherwise pay their compilation on every
-/// load. The first `PIPELINES.len()` entries are `PIPELINES` verbatim and in
-/// order (gated by `train_pipelines_extends_the_inference_table`), so every
-/// forward-slot const above indexes both tables identically and a trainable
-/// model can replay the very same forward tape an inference one records.
-pub const TRAIN_PIPELINES: &[(&str, &str)] = &[
-    ("matmul", kernels::MATMUL),
-    ("rmsnorm", kernels::RMSNORM),
-    ("rms_inv", kernels::RMS_INV),
-    ("rope_base", kernels::ROPE_BASE),
-    ("gqa_scores", kernels::GQA_SCORES),
-    ("attn_softmax", kernels::ATTN_SOFTMAX),
-    ("gqa_apply", kernels::GQA_APPLY),
-    ("silu_mul", kernels::SILU_MUL),
-    ("add2", kernels::ADD2),
-    ("rmsnorm_rows", kernels::RMSNORM_ROWS),
-    ("attn_decode_scores", kernels::ATTN_DECODE_SCORES),
-    ("decode_softmax", kernels::DECODE_SOFTMAX),
-    ("attn_decode_apply", kernels::ATTN_DECODE_APPLY),
-    ("kv_append", kernels::KV_APPEND),
-    ("rope_at", kernels::ROPE_AT),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
-    ("matmul_reg3", kernels::MATMUL_REG3),
-    // ---- backward half ----
+/// The backward half, at the slots above (after [`FORWARD_PIPELINES`]).
+const BACKWARD_PIPELINES: &[(&str, &str)] = &[
     ("rmsnorm_dx", kernels::RMSNORM_DX),
     ("rmsnorm_dx_rows", kernels::RMSNORM_DX_ROWS),
     ("rmsnorm_dw", kernels::RMSNORM_DW),
@@ -151,6 +118,34 @@ pub const TRAIN_PIPELINES: &[(&str, &str)] = &[
     ("matmul_dx", kernels::MATMUL_DX),
     ("matmul_dw", kernels::MATMUL_DW),
 ];
+
+/// `tables` in order, then the shared façade's set (each name once, the first spelling kept).
+fn with_facade(tables: &[&[(&'static str, &'static str)]]) -> Vec<(&'static str, &'static str)> {
+    let mut list: Vec<(&'static str, &'static str)> = tables.concat();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+}
+
+/// Every kernel an inference `Gpu` registers: [`FORWARD_PIPELINES`], then what [`Ops`] resolves by name (the linears).
+/// A kernel is compiled on its first dispatch, so the façade kernels the model never runs cost nothing.
+/// `qwen3omnimoe` builds the code predictor's `Gpu` from this list too (`caps.rs`).
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| with_facade(&[FORWARD_PIPELINES]));
+
+/// [`FORWARD_PIPELINES`] and the backward half, then the façade set, for [`MtpModel::new_trainable`].
+///
+/// A separate list rather than a longer [`PIPELINES`] because a served MTP
+/// dispatches none of the backward kernels and would otherwise carry them in
+/// every handle. Both lists begin with [`FORWARD_PIPELINES`], so every
+/// forward-slot const indexes both identically and a trainable model replays
+/// the very same forward tape an inference one records.
+pub static TRAIN_PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| with_facade(&[FORWARD_PIPELINES, BACKWARD_PIPELINES]));
+
+/// The dense fp32 rule every linear runs at, `block::gemm_variant`'s: the workgroup-per-output GEMV in the decode
+/// regime (every MTP product: its rows are the frame's code groups), the register tile above it, the naive reference
+/// on a device without workgroup barriers (the CPU backend routes it to its native GEMM). Every variant is
+/// bit-identical; only the thread mapping differs.
+const DENSE_ROWS: DenseRows = DenseRows::GemvWhenFew;
 
 /// One-row scratch for the incremental (KV-cached) decode tape. The
 /// full-recompute tape keeps a per-layer `Layer` because it holds all
@@ -218,6 +213,8 @@ struct Layer {
 pub struct MtpModel {
     pub cfg: MtpConfig,
     gpu: Gpu,
+    /// The shared façade every linear runs through.
+    ops: Ops,
     ps: ParamStore,
     t: u32,
     // GPU forward scratch
@@ -346,24 +343,9 @@ fn host_param(name: &str) -> Option<HostParam> {
 }
 
 impl MtpModel {
-    /// The fp32 GEMM tier for this device - the same rule `qwen3::serve`,
-    /// `flux1`/`flux2` and `model::rowemit` use. Both fast kernels cooperate
-    /// across a workgroup, so a device without `workgroup_reductions`
-    /// (`backend-cpu`) keeps the naive reference, which that backend routes to
-    /// its AVX2 GEMM anyway. Every variant is bit-identical to that reference;
-    /// only the thread mapping differs.
-    fn gemm_tier(&self) -> block::GemmVariants {
-        if self.gpu.caps().workgroup_reductions {
-            block::GemmVariants::Fast { gemv: Some(MATMUL_GEMV), tiled: MATMUL_REG3 }
-        } else {
-            block::GemmVariants::Reference(MATMUL)
-        }
-    }
-
-    /// One `out[m,n] = x[m,k] @ w[n,k]^T` dispatch through [`Self::gemm_tier`].
-    fn mm(&self, tier: block::GemmVariants, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) -> Step {
-        let (kind, threads) = block::gemm_variant(tier, m, n);
-        self.gpu.dispatch(kind, &[x, w, out], &[m, k, n], threads)
+    /// `out[m, n] = x[m, k] @ W^T` for the `[n, k]` weight `w`, through the shared façade at [`DENSE_ROWS`].
+    fn linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) {
+        self.ops.linear(s, &Weight::dense_f32(w.clone(), n, k), &self.ops.act_f32(x, 0, m, k), out, 0, DENSE_ROWS);
     }
 
     fn only_fwd_ids() -> KernelIds {
@@ -560,6 +542,7 @@ impl MtpModel {
             lm_head,
             small_to_mtp_projection,
             train: None,
+            ops: Ops::new(gpu.share()).unwrap_or_else(|e| panic!("MtpModel: the device lacks the shared kernel set (qwen3tts::mtp::PIPELINES): {e}")),
             gpu,
         };
         m.fwd_steps = m.forward_steps();
@@ -601,7 +584,6 @@ impl MtpModel {
         let nh = c.n_heads;
         let nkv = c.n_kv_heads;
         let ids = Self::only_fwd_ids();
-        let tier = self.gemm_tier();
         let ga = Gqa {
             b: 1,
             t: n,
@@ -626,9 +608,9 @@ impl MtpModel {
                 d,
                 n, self.cfg.rms_norm_eps,
             ));
-            s.push(self.mm(tier, &lb.xn1, w(&p("attn.wq.weight")), &lb.q_pre, n, d, hq));
-            s.push(self.mm(tier, &lb.xn1, w(&p("attn.wk.weight")), &lb.k_pre, n, d, hkv));
-            s.push(self.mm(tier, &lb.xn1, w(&p("attn.wv.weight")), &lb.v, n, d, hkv));
+            self.linear(&mut s, &lb.xn1, w(&p("attn.wq.weight")), &lb.q_pre, n, d, hq);
+            self.linear(&mut s, &lb.xn1, w(&p("attn.wk.weight")), &lb.k_pre, n, d, hkv);
+            self.linear(&mut s, &lb.xn1, w(&p("attn.wv.weight")), &lb.v, n, d, hkv);
             s.push(block::rmsnorm_fwd(
                 g,
                 &ids,
@@ -660,7 +642,7 @@ impl MtpModel {
                 &lb.probs,
                 &lb.ctx,
             ));
-            s.push(self.mm(tier, &lb.ctx, w(&p("attn.wo.weight")), &self.proj, n, hq, d));
+            self.linear(&mut s, &lb.ctx, w(&p("attn.wo.weight")), &self.proj, n, hq, d);
             s.push(g.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
             s.push(block::rmsnorm_fwd(
                 g,
@@ -671,8 +653,8 @@ impl MtpModel {
                 d,
                 n, self.cfg.rms_norm_eps,
             ));
-            s.push(self.mm(tier, &lb.xn2, w(&p("mlp.gate.weight")), &lb.gate_pre, n, d, ff));
-            s.push(self.mm(tier, &lb.xn2, w(&p("mlp.up.weight")), &lb.up, n, d, ff));
+            self.linear(&mut s, &lb.xn2, w(&p("mlp.gate.weight")), &lb.gate_pre, n, d, ff);
+            self.linear(&mut s, &lb.xn2, w(&p("mlp.up.weight")), &lb.up, n, d, ff);
             s.push(block::swiglu_fwd(
                 g,
                 &ids,
@@ -681,7 +663,7 @@ impl MtpModel {
                 &lb.h,
                 n * ff,
             ));
-            s.push(self.mm(tier, &lb.h, w(&p("mlp.down.weight")), &self.mlp_out, n, ff, d));
+            self.linear(&mut s, &lb.h, w(&p("mlp.down.weight")), &self.mlp_out, n, ff, d);
             s.push(g.step(
                 ADD2,
                 &[&lb.xmid, &self.mlp_out, &self.res[l + 1]],
@@ -720,7 +702,6 @@ impl MtpModel {
         let g = &self.gpu;
         let sc = &self.dec;
         let ids = Self::only_fwd_ids();
-        let tier = self.gemm_tier();
         let w = |name: &str| self.ps.w(name);
         let mut s: Vec<Step> = Vec::new();
         // The position uniforms depend on the position alone, so every layer
@@ -731,9 +712,9 @@ impl MtpModel {
         for l in 0..c.n_layers as usize {
             let p = |name: &str| format!("blocks.{l}.{name}");
             s.push(block::rmsnorm_fwd(g, &ids, &self.res[l], w(&p("ln1.weight")), &sc.xn1, d, 1, self.cfg.rms_norm_eps));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wq.weight")), &sc.q_pre, 1, d, hq));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wk.weight")), &sc.k_pre, 1, d, hkv));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wv.weight")), &sc.v, 1, d, hkv));
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wq.weight")), &sc.q_pre, 1, d, hq);
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wk.weight")), &sc.k_pre, 1, d, hkv);
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wv.weight")), &sc.v, 1, d, hkv);
             s.push(block::rmsnorm_fwd(g, &ids, &sc.q_pre, w(&p("attn.q_norm.weight")), &sc.q, hd, nh, self.cfg.rms_norm_eps));
             s.push(block::rmsnorm_fwd(g, &ids, &sc.k_pre, w(&p("attn.k_norm.weight")), &sc.k, hd, nkv, self.cfg.rms_norm_eps));
             s.push(g.step_buf(ROPE_AT, &u_rope, &[&sc.q], nh * half));
@@ -743,18 +724,18 @@ impl MtpModel {
             s.push(g.step_buf(ATTN_DECODE_SCORES, &u_scores, &[&sc.q, &self.kcache[l], &sc.scores], nh * cap));
             s.push(g.step_buf(DECODE_SOFTMAX, &u_softmax, &[&sc.scores, &sc.probs], nh));
             s.push(g.step_buf(ATTN_DECODE_APPLY, &u_apply, &[&sc.probs, &self.vcache[l], &sc.ctx], nh * hd));
-            s.push(self.mm(tier, &sc.ctx, w(&p("attn.wo.weight")), &sc.proj, 1, hq, d));
+            self.linear(&mut s, &sc.ctx, w(&p("attn.wo.weight")), &sc.proj, 1, hq, d);
             s.push(g.step(ADD2, &[&self.res[l], &sc.proj, &sc.xmid], &[d], d));
             s.push(block::rmsnorm_fwd(g, &ids, &sc.xmid, w(&p("ln2.weight")), &sc.xn2, d, 1, self.cfg.rms_norm_eps));
-            s.push(self.mm(tier, &sc.xn2, w(&p("mlp.gate.weight")), &sc.gate_pre, 1, d, ff));
-            s.push(self.mm(tier, &sc.xn2, w(&p("mlp.up.weight")), &sc.up, 1, d, ff));
+            self.linear(&mut s, &sc.xn2, w(&p("mlp.gate.weight")), &sc.gate_pre, 1, d, ff);
+            self.linear(&mut s, &sc.xn2, w(&p("mlp.up.weight")), &sc.up, 1, d, ff);
             s.push(block::swiglu_fwd(g, &ids, &sc.gate_pre, &sc.up, &sc.h, ff));
-            s.push(self.mm(tier, &sc.h, w(&p("mlp.down.weight")), &sc.mlp_out, 1, ff, d));
+            self.linear(&mut s, &sc.h, w(&p("mlp.down.weight")), &sc.mlp_out, 1, ff, d);
             s.push(g.step(ADD2, &[&sc.xmid, &sc.mlp_out, &self.res[l + 1]], &[d], d));
         }
         s.push(block::rmsnorm_fwd(g, &ids, &self.res[c.n_layers as usize], w("norm.weight"), &sc.xn_final, d, 1, self.cfg.rms_norm_eps));
         if let Some(heads) = &self.heads {
-            s.push(self.mm(tier, &sc.xn_final, heads, &sc.logits, 1, d, c.vocab * (self.t - 1)));
+            self.linear(&mut s, &sc.xn_final, heads, &sc.logits, 1, d, c.vocab * (self.t - 1));
         }
         let uniforms = vec![
             (u_rope, PosUniform::Rope),
@@ -1086,7 +1067,7 @@ impl MtpModel {
     /// Load an inference-only MTP from a brain checkpoint written by
     /// [`crate::import::import_mtp`].
     pub fn load_inference(path: &str) -> MtpModel {
-        Self::load_inference_on(Gpu::new(PIPELINES), path)
+        Self::load_inference_on(Gpu::new(&PIPELINES), path)
     }
 
     /// Build on an existing device handle (see `gpu_core::Gpu::share`).
@@ -1121,7 +1102,7 @@ impl MtpModel {
 
     /// Build a randomly-initialised MTP for tests.
     pub fn new_synthetic(cfg: MtpConfig, seed: u64) -> MtpModel {
-        Self::new_synthetic_on(Gpu::new(PIPELINES), cfg, seed)
+        Self::new_synthetic_on(Gpu::new(&PIPELINES), cfg, seed)
     }
 
     pub(crate) fn new_synthetic_on(gpu: Gpu, cfg: MtpConfig, seed: u64) -> MtpModel {
@@ -1201,7 +1182,7 @@ impl MtpModel {
     /// over any of that. `crate::sft`'s `finetune_lora`/`finetune_full` train
     /// the Talker only.
     pub fn new_trainable(cfg: MtpConfig, seed: u64) -> MtpModel {
-        Self::new_trainable_on(Gpu::new(TRAIN_PIPELINES), cfg, seed)
+        Self::new_trainable_on(Gpu::new(&TRAIN_PIPELINES), cfg, seed)
     }
 
     /// [`Self::new_trainable`] on an existing device handle, which MUST have
@@ -1625,16 +1606,15 @@ mod tests {
         brain_testutil::gpu_tests_skipped()
     }
 
-    /// Every forward-slot const in this module indexes BOTH tables, and the
+    /// Every forward-slot const in this module indexes BOTH lists, and the
     /// trainable model replays the very forward tape an inference one records,
-    /// so `TRAIN_PIPELINES` must begin with `PIPELINES` verbatim and in order.
-    /// Appending a forward kernel to one table and not the other would
-    /// otherwise shift the backward slots under the training tape and dispatch
-    /// whichever kernel happened to land there.
+    /// so both must begin with `FORWARD_PIPELINES` verbatim and in order, and
+    /// every backward slot must name its kernel in `TRAIN_PIPELINES`.
     #[test]
     fn train_pipelines_extends_the_inference_table() {
-        assert_eq!(&TRAIN_PIPELINES[..PIPELINES.len()], PIPELINES);
-        assert_eq!(TRAIN_PIPELINES.len(), MATMUL_DW + 1);
+        assert_eq!(&PIPELINES[..FORWARD_PIPELINES.len()], FORWARD_PIPELINES);
+        assert_eq!(&TRAIN_PIPELINES[..FORWARD_PIPELINES.len()], FORWARD_PIPELINES);
+        assert_eq!(FORWARD_PIPELINES.len() + BACKWARD_PIPELINES.len(), MATMUL_DW + 1);
         for (slot, name) in [
             (RMSNORM_DX, "rmsnorm_dx"),
             (RMSNORM_DX_ROWS, "rmsnorm_dx_rows"),
@@ -1662,7 +1642,7 @@ mod tests {
         let t = cfg.num_code_groups as usize;
         let d = cfg.d_model as usize;
         let v = cfg.vocab as usize;
-        let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(PIPELINES), cfg, 5);
+        let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(&PIPELINES), cfg, 5);
         let embeds: Vec<f32> = (0..t * d).map(|i| ((i % 7) as f32 - 3.0) * 0.1).collect();
         let logits = m.logits(&embeds);
         assert_eq!(logits.len(), (t - 1) * v);
@@ -1676,7 +1656,7 @@ mod tests {
         }
         let cfg = MtpConfig::tiny(); // num_code_groups = 4 -> residual_codes len 2
         let d = cfg.d_model as usize;
-        let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(PIPELINES), cfg, 1);
+        let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(&PIPELINES), cfg, 1);
         let th = vec![0.5f32; d];
         let cb0 = vec![-0.5f32; d];
         let embeds = m.assemble(&th, &cb0, &[1, 2]);
@@ -1702,7 +1682,7 @@ mod tests {
         let cfg = MtpConfig::tiny_projected();
         let (d, e) = (cfg.d_model as usize, cfg.embedding_dim as usize);
         assert_ne!(d, e, "test config must actually exercise the projection");
-        let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(PIPELINES), cfg, 1);
+        let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(&PIPELINES), cfg, 1);
         let th = vec![0.5f32; e];
         let cb0 = vec![-0.5f32; e];
         // Would panic before the fix (assert_eq! on mismatched widths); now
@@ -1740,7 +1720,7 @@ mod tests {
         for cfg in [MtpConfig::tiny(), MtpConfig::tiny_projected()] {
             let e = cfg.embedding_dim as usize;
             let nres = cfg.num_code_groups as usize - 1;
-            let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(PIPELINES), cfg, 11);
+            let m = MtpModel::new_synthetic_on(gpu_core::testgpu::dev(&PIPELINES), cfg, 11);
             let mut rng = data::rng::Rng::new(data::rng::random_seed());
             let th: Vec<f32> = (0..e).map(|_| rng.next_gaussian() as f32 * 0.5).collect();
             let cb0: Vec<f32> = (0..e).map(|_| rng.next_gaussian() as f32 * 0.5).collect();
@@ -1788,7 +1768,7 @@ mod rmsnorm_variant_agreement {
         // replayed 15 times per audio frame. Real MTP: d_model 1024, 16/8
         // heads of 128, num_code_groups 16.
         let shapes = [(16, 1024, "ln1/ln2/final norm"), (256, 128, "q_norm (t*n_heads)"), (128, 128, "k_norm (t*n_kv_heads)")];
-        let gpu = gpu_core::testgpu::dev(PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&PIPELINES);
         model::block::assert_rmsnorm_variant_agrees(&gpu, &MtpModel::only_fwd_ids(), crate::config::MtpConfig::tiny().rms_norm_eps, &shapes);
     }
 }

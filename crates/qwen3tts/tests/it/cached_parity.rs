@@ -93,8 +93,8 @@ fn cached_matches_cachefree() {
     // own `generation_config.json` sampling knobs.
     let opts = GenOpts { max_frames: 16, min_new: 2, sampling: SamplingRequest::greedy(), ..GenOpts::default() };
 
-    let gen = TalkerGen::load_on(gpu_core::testgpu::dev(qwen3tts::gen::PIPELINES), &TALKER, 16 + 32);
-    let mtp = MtpModel::load_inference_on(gpu_core::testgpu::dev(qwen3tts::mtp::PIPELINES), &MTP);
+    let gen = TalkerGen::load_on(gpu_core::testgpu::dev(&qwen3tts::gen::PIPELINES), &TALKER, 16 + 32);
+    let mtp = MtpModel::load_inference_on(gpu_core::testgpu::dev(&qwen3tts::mtp::PIPELINES), &MTP);
     let prompt =
         prompt::build_xvector_prompt(&gen, &sp, &role_ids, &text_ids, Some(&xvec), language_id);
 
@@ -243,7 +243,7 @@ fn cached_clone_audio_quality() {
     let ids = tok.encode("<|im_start|>assistant\nTesting one two three.<|im_end|>\n<|im_start|>assistant\n");
     let role_ids = ids[..3].to_vec();
     let text_ids = ids[3..ids.len() - 5].to_vec();
-    let gen = TalkerGen::load_on(gpu_core::testgpu::dev(qwen3tts::gen::PIPELINES), &TALKER, 24 + 32);
+    let gen = TalkerGen::load_on(gpu_core::testgpu::dev(&qwen3tts::gen::PIPELINES), &TALKER, 24 + 32);
     let promptx =
         prompt::build_xvector_prompt(&gen, &sp, &role_ids, &text_ids, Some(&xvec), language_id);
 

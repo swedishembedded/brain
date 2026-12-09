@@ -100,7 +100,7 @@ fn matches_the_real_code_predictor() {
     let codec_embedding: Vec<Vec<f32>> = (0..n_residual).map(|i| get(&format!("talker.code_predictor.model.codec_embedding.{i}.weight"))).collect();
     let lm_head: Vec<Vec<f32>> = (0..n_residual).map(|i| get(&format!("talker.code_predictor.lm_head.{i}.weight"))).collect();
 
-    let gpu = gpu_core::Gpu::new(qwen3tts::mtp::PIPELINES);
+    let gpu = gpu_core::Gpu::new(&qwen3tts::mtp::PIPELINES);
     let model = MtpModel::build_on(gpu, cfg.clone(), decoder, codec_embedding, lm_head);
 
     let golden = MmapSafetensors::open(&golden_path).expect("open golden");

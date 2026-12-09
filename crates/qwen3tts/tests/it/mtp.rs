@@ -65,7 +65,7 @@ fn checkable(cfg: MtpConfig, seed: u64) -> Checkable {
     let nres = cfg.num_code_groups as usize - 1;
     let vocab = cfg.vocab;
     let mut m = MtpModel::new_trainable_on(
-        gpu_core::testgpu::dev(qwen3tts::mtp::TRAIN_PIPELINES),
+        gpu_core::testgpu::dev(&qwen3tts::mtp::TRAIN_PIPELINES),
         cfg,
         seed,
     );
@@ -210,7 +210,7 @@ fn mtp_real_import_and_forward() {
     let out = std::env::temp_dir().join("brain_mtp_test.safetensors");
     let out = out.to_str().unwrap();
     qwen3tts::import::import_mtp(&dir, out, &mut || true).expect("mtp import");
-    let m = MtpModel::load_inference_on(gpu_core::testgpu::dev(qwen3tts::mtp::PIPELINES), out);
+    let m = MtpModel::load_inference_on(gpu_core::testgpu::dev(&qwen3tts::mtp::PIPELINES), out);
     assert_eq!(m.cfg.vocab, 2048);
     assert_eq!(m.cfg.num_code_groups, 16);
     let d = m.cfg.d_model as usize;

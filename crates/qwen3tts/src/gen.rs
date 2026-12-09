@@ -22,50 +22,45 @@
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block::{self, Gqa, KernelIds};
+use model::ops::{DenseRows, Ops, Weight};
 use paramstore::ParamStore;
 
 use crate::config::TalkerConfig;
 use crate::talker::TextProjection;
 
 // ---- kernel pipeline table (forward subset; indices match block::KernelIds) ----
-const MATMUL: usize = 0;
-const RMSNORM: usize = 1;
-const RMS_INV: usize = 2;
-const ROPE: usize = 3;
-const GQA_SCORES: usize = 4;
-const ATTN_SOFTMAX: usize = 5;
-const GQA_APPLY: usize = 6;
-const SILU_MUL: usize = 7;
-const ADD2: usize = 8;
+// The linears are not here: they run through `model::ops::Ops::linear`, which resolves its kernels by name.
+const RMSNORM: usize = 0;
+const RMS_INV: usize = 1;
+const ROPE: usize = 2;
+const GQA_SCORES: usize = 3;
+const ATTN_SOFTMAX: usize = 4;
+const GQA_APPLY: usize = 5;
+const SILU_MUL: usize = 6;
+const ADD2: usize = 7;
 // Incremental KV-cache decode kernels (single new token vs the growing cache).
-const ATTN_DECODE_SCORES: usize = 9;
-const DECODE_SOFTMAX: usize = 10;
-const ATTN_DECODE_APPLY: usize = 11;
-const KV_APPEND: usize = 12;
-const ROPE_AT: usize = 13;
+const ATTN_DECODE_SCORES: usize = 8;
+const DECODE_SOFTMAX: usize = 9;
+const ATTN_DECODE_APPLY: usize = 10;
+const KV_APPEND: usize = 11;
+const ROPE_AT: usize = 12;
 // Coalesced RMSNorm - the throughput twin of `RMSNORM`, selected by
 // `block::rms_variant` inside `block::rmsnorm_fwd`.
-const RMSNORM_ROWS: usize = 14;
-// The fp32 GEMM tier `block::gemm_variant` selects between: the
-// workgroup-per-output-column decode GEMV (`matmul_gemv`, which
-// `gpu_core::upgrade` transparently substitutes `matmul_gemv_reg` for on a
-// capable device) and the 128x128 register-tiled GEMM. Both are bit-identical
-// to the naive `MATMUL` they replace; only the thread mapping differs.
-const MATMUL_GEMV: usize = 15;
-const MATMUL_REG3: usize = 16;
+const RMSNORM_ROWS: usize = 13;
 // M4.5: fuses RMSNORM_ROWS + ROPE_BASE into one dispatch, the non-paged
 // sibling of qwen3::serve's `qknorm_rope_fused` (M4.2) - see
 // `qknorm_rope_base_fused.wgsl`'s own header for the derivation.
-const QKNORM_ROPE_BASE_FUSED: usize = 17;
+const QKNORM_ROPE_BASE_FUSED: usize = 14;
 // M4.6: fuses RMSNORM_ROWS + ROPE_AT into one dispatch for the cached-tape
 // decode step - the incremental-decode sibling of QKNORM_ROPE_BASE_FUSED,
 // with an explicit rewritable `pos_base` uniform in place of a row-derived
 // position - see `qknorm_rope_at_fused.wgsl`'s own header for the
 // derivation.
-const QKNORM_ROPE_AT_FUSED: usize = 18;
+const QKNORM_ROPE_AT_FUSED: usize = 15;
 
-pub const PIPELINES: &[(&str, &str)] = &[
-    ("matmul", kernels::MATMUL),
+/// The kernels this engine dispatches by index (every slot constant above is a position in this list). [`PIPELINES`]
+/// is this table followed by the shared façade's set, which the linears run through.
+const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("rmsnorm", kernels::RMSNORM),
     ("rms_inv", kernels::RMS_INV),
     ("rope_base", kernels::ROPE_BASE),
@@ -80,11 +75,23 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("kv_append", kernels::KV_APPEND),
     ("rope_at", kernels::ROPE_AT),
     ("rmsnorm_rows", kernels::RMSNORM_ROWS),
-    ("matmul_gemv", kernels::MATMUL_GEMV),
-    ("matmul_reg3", kernels::MATMUL_REG3),
     ("qknorm_rope_base_fused", kernels::QKNORM_ROPE_BASE_FUSED),
     ("qknorm_rope_at_fused", kernels::QKNORM_ROPE_AT_FUSED),
 ];
+
+/// Every kernel a `Gpu` running the engine registers: [`INDEXED_PIPELINES`], then what [`Ops`] resolves by name. A
+/// kernel is compiled on its first dispatch, so the façade kernels the engine never runs cost nothing.
+pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
+    let mut list = INDEXED_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    list
+});
+
+/// The dense fp32 rule every linear runs at, `block::gemm_variant`'s: the workgroup-per-output GEMV in the decode
+/// regime, the register tile above it, the naive reference on a device without workgroup barriers (the CPU backend
+/// routes it to its native GEMM). Every variant is bit-identical; only the thread mapping differs.
+const DENSE_ROWS: DenseRows = DenseRows::GemvWhenFew;
 
 /// Which position-dependent uniform a cached decode step needs refreshed each token.
 #[derive(Clone, Copy)]
@@ -135,6 +142,8 @@ type DecodeTape = (Vec<Step>, Vec<(DeviceBuffer, PosUniform)>);
 pub struct TalkerGen {
     pub cfg: TalkerConfig,
     gpu: Gpu,
+    /// The shared façade every linear runs through.
+    ops: Ops,
     ps: ParamStore,
     max_t: u32,
     // residual stream snapshots between layers (res[0] = input embeds).
@@ -180,24 +189,9 @@ fn only_fwd_ids() -> KernelIds {
 }
 
 impl TalkerGen {
-    /// The fp32 GEMM tier for this device - the same rule `qwen3::serve`,
-    /// `flux1`/`flux2` and `model::rowemit` use. Both fast kernels cooperate
-    /// across a workgroup, so a device without `workgroup_reductions`
-    /// (`backend-cpu`) keeps the naive reference, which that backend routes to
-    /// its AVX2 GEMM anyway. Every variant is bit-identical to that reference;
-    /// only the thread mapping differs.
-    fn gemm_tier(&self) -> block::GemmVariants {
-        if self.gpu.caps().workgroup_reductions {
-            block::GemmVariants::Fast { gemv: Some(MATMUL_GEMV), tiled: MATMUL_REG3 }
-        } else {
-            block::GemmVariants::Reference(MATMUL)
-        }
-    }
-
-    /// One `out[m,n] = x[m,k] @ w[n,k]^T` dispatch through [`Self::gemm_tier`].
-    fn mm(&self, tier: block::GemmVariants, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) -> Step {
-        let (kind, threads) = block::gemm_variant(tier, m, n);
-        self.gpu.dispatch(kind, &[x, w, out], &[m, k, n], threads)
+    /// `out[m, n] = x[m, k] @ W^T` for the `[n, k]` weight `w`, through the shared façade at [`DENSE_ROWS`].
+    fn linear(&self, s: &mut Vec<Step>, x: &DeviceBuffer, w: &DeviceBuffer, out: &DeviceBuffer, m: u32, k: u32, n: u32) {
+        self.ops.linear(s, &Weight::dense_f32(w.clone(), n, k), &self.ops.act_f32(x, 0, m, k), out, 0, DENSE_ROWS);
     }
 
     pub(crate) fn decoder_param_list(cfg: &TalkerConfig) -> Vec<(String, usize)> {
@@ -229,7 +223,7 @@ impl TalkerGen {
     /// by [`crate::import::import_talker`]. `max_t` is the largest context length
     /// (prefix + generated frames) the buffers are sized for.
     pub fn load(path: &str, max_t: u32) -> TalkerGen {
-        Self::load_on(Gpu::new(PIPELINES), path, max_t)
+        Self::load_on(Gpu::new(&PIPELINES), path, max_t)
     }
 
     /// Build on an existing device handle (see `gpu_core::Gpu::share`) so a
@@ -321,6 +315,7 @@ impl TalkerGen {
 
         TalkerGen {
             cfg,
+            ops: Self::ops_on(&gpu),
             gpu,
             ps,
             max_t,
@@ -340,7 +335,7 @@ impl TalkerGen {
     /// `decoder_param_list` leaves), for KV-parity tests without a checkpoint.
     #[cfg(test)]
     pub(crate) fn from_decoder_map(cfg: TalkerConfig, map: &std::collections::HashMap<String, Vec<f32>>, max_t: u32) -> TalkerGen {
-        let gpu = gpu_core::testgpu::dev(PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&PIPELINES);
         let roles = Self::decoder_param_list(&cfg).into_iter().map(|(n, c)| (n, c, paramstore::Role::Frozen)).collect();
         let ps = ParamStore::new_with_roles(&gpu, roles, map);
         let d = cfg.d_model as u64;
@@ -390,7 +385,12 @@ impl TalkerGen {
             out: 0,
             text_vocab: 0,
         };
-        TalkerGen { cfg, gpu, ps, max_t, res, sc, kcache, vcache, dec_pos: std::cell::Cell::new(0), dec_cache: std::cell::RefCell::new(None), text, codec_embedding: Vec::new(), codec_head: Vec::new() }
+        TalkerGen { cfg, ops: Self::ops_on(&gpu), gpu, ps, max_t, res, sc, kcache, vcache, dec_pos: std::cell::Cell::new(0), dec_cache: std::cell::RefCell::new(None), text, codec_embedding: Vec::new(), codec_head: Vec::new() }
+    }
+
+    /// The façade on `gpu`, which must hold [`PIPELINES`].
+    fn ops_on(gpu: &Gpu) -> Ops {
+        Ops::new(gpu.share()).unwrap_or_else(|e| panic!("TalkerGen: the device lacks the shared kernel set (qwen3tts::gen::PIPELINES): {e}"))
     }
 
     /// d_model.
@@ -453,7 +453,6 @@ impl TalkerGen {
         let nh = c.n_heads;
         let nkv = c.n_kv_heads;
         let ids = only_fwd_ids();
-        let tier = self.gemm_tier();
         let ga = Gqa {
             b: 1,
             t: n,
@@ -470,21 +469,21 @@ impl TalkerGen {
         for l in 0..c.n_layers as usize {
             let p = |name: &str| format!("blocks.{l}.{name}");
             s.push(block::rmsnorm_fwd(g, &ids, &self.res[l], w(&p("ln1.weight")), &sc.xn1, d, n, self.cfg.rms_norm_eps));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wq.weight")), &sc.q_pre, n, d, hq));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wk.weight")), &sc.k_pre, n, d, hkv));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wv.weight")), &sc.v, n, d, hkv));
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wq.weight")), &sc.q_pre, n, d, hq);
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wk.weight")), &sc.k_pre, n, d, hkv);
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wv.weight")), &sc.v, n, d, hkv);
             // M4.5: fused QK-norm+RoPE (2 dispatches) in place of the four
             // separate rmsnorm/rope pairs above.
             self.qk_norm_rope_base(&mut s, &ids, &sc.q_pre, w(&p("attn.q_norm.weight")), &sc.q, hd, nh, n, theta);
             self.qk_norm_rope_base(&mut s, &ids, &sc.k_pre, w(&p("attn.k_norm.weight")), &sc.k, hd, nkv, n, theta);
             s.extend(block::gqa_fwd(g, &ids, &ga, &sc.q, &sc.k, &sc.v, &sc.scores, &sc.probs, &sc.ctx));
-            s.push(self.mm(tier, &sc.ctx, w(&p("attn.wo.weight")), &sc.proj, n, hq, d));
+            self.linear(&mut s, &sc.ctx, w(&p("attn.wo.weight")), &sc.proj, n, hq, d);
             s.push(g.step(ADD2, &[&self.res[l], &sc.proj, &sc.xmid], &[n * d], n * d));
             s.push(block::rmsnorm_fwd(g, &ids, &sc.xmid, w(&p("ln2.weight")), &sc.xn2, d, n, self.cfg.rms_norm_eps));
-            s.push(self.mm(tier, &sc.xn2, w(&p("mlp.gate.weight")), &sc.gate_pre, n, d, ff));
-            s.push(self.mm(tier, &sc.xn2, w(&p("mlp.up.weight")), &sc.up, n, d, ff));
+            self.linear(&mut s, &sc.xn2, w(&p("mlp.gate.weight")), &sc.gate_pre, n, d, ff);
+            self.linear(&mut s, &sc.xn2, w(&p("mlp.up.weight")), &sc.up, n, d, ff);
             s.push(block::swiglu_fwd(g, &ids, &sc.gate_pre, &sc.up, &sc.h, n * ff));
-            s.push(self.mm(tier, &sc.h, w(&p("mlp.down.weight")), &sc.mlp_out, n, ff, d));
+            self.linear(&mut s, &sc.h, w(&p("mlp.down.weight")), &sc.mlp_out, n, ff, d);
             s.push(g.step(ADD2, &[&sc.xmid, &sc.mlp_out, &self.res[l + 1]], &[n * d], n * d));
         }
         let last = c.n_layers as usize;
@@ -573,7 +572,6 @@ impl TalkerGen {
         let g = &self.gpu;
         let sc = &self.sc;
         let ids = only_fwd_ids();
-        let tier = self.gemm_tier();
         let w = |name: &str| self.ps.w(name);
         let mut s: Vec<Step> = Vec::new();
         let mut pus: Vec<(DeviceBuffer, PosUniform)> = Vec::new();
@@ -604,9 +602,9 @@ impl TalkerGen {
         for l in 0..c.n_layers as usize {
             let p = |name: &str| format!("blocks.{l}.{name}");
             s.push(block::rmsnorm_fwd(g, &ids, &self.res[l], w(&p("ln1.weight")), &sc.xn1, d, 1, self.cfg.rms_norm_eps));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wq.weight")), &sc.q_pre, 1, d, hq));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wk.weight")), &sc.k_pre, 1, d, hkv));
-            s.push(self.mm(tier, &sc.xn1, w(&p("attn.wv.weight")), &sc.v, 1, d, hkv));
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wq.weight")), &sc.q_pre, 1, d, hq);
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wk.weight")), &sc.k_pre, 1, d, hkv);
+            self.linear(&mut s, &sc.xn1, w(&p("attn.wv.weight")), &sc.v, 1, d, hkv);
             // M4.6: fused QKNORM_ROPE_AT_FUSED (2 dispatches, both
             // pos-dependent - see qknorm_rope_at_fused.wgsl's own header)
             // when the device supports cooperative reductions, in place of
@@ -625,13 +623,13 @@ impl TalkerGen {
             add_pos(&mut s, &mut pus, posstep(ATTN_DECODE_SCORES, 7, &[&sc.q, &self.kcache[l], &sc.scores], nh * cap, PosUniform::Scores), PosUniform::Scores);
             add_pos(&mut s, &mut pus, posstep(DECODE_SOFTMAX, 3, &[&sc.scores, &sc.probs], nh, PosUniform::Softmax), PosUniform::Softmax);
             add_pos(&mut s, &mut pus, posstep(ATTN_DECODE_APPLY, 6, &[&sc.probs, &self.vcache[l], &sc.ctx], nh * hd, PosUniform::Apply), PosUniform::Apply);
-            s.push(self.mm(tier, &sc.ctx, w(&p("attn.wo.weight")), &sc.proj, 1, hq, d));
+            self.linear(&mut s, &sc.ctx, w(&p("attn.wo.weight")), &sc.proj, 1, hq, d);
             s.push(g.step(ADD2, &[&self.res[l], &sc.proj, &sc.xmid], &[d], d));
             s.push(block::rmsnorm_fwd(g, &ids, &sc.xmid, w(&p("ln2.weight")), &sc.xn2, d, 1, self.cfg.rms_norm_eps));
-            s.push(self.mm(tier, &sc.xn2, w(&p("mlp.gate.weight")), &sc.gate_pre, 1, d, ff));
-            s.push(self.mm(tier, &sc.xn2, w(&p("mlp.up.weight")), &sc.up, 1, d, ff));
+            self.linear(&mut s, &sc.xn2, w(&p("mlp.gate.weight")), &sc.gate_pre, 1, d, ff);
+            self.linear(&mut s, &sc.xn2, w(&p("mlp.up.weight")), &sc.up, 1, d, ff);
             s.push(block::swiglu_fwd(g, &ids, &sc.gate_pre, &sc.up, &sc.h, ff));
-            s.push(self.mm(tier, &sc.h, w(&p("mlp.down.weight")), &sc.mlp_out, 1, ff, d));
+            self.linear(&mut s, &sc.h, w(&p("mlp.down.weight")), &sc.mlp_out, 1, ff, d);
             s.push(g.step(ADD2, &[&sc.xmid, &sc.mlp_out, &self.res[l + 1]], &[d], d));
         }
         let last = c.n_layers as usize;
@@ -995,7 +993,7 @@ mod rmsnorm_variant_agreement {
         // `TalkerConfig`). `build_dec_cache` dispatches ln1/ln2/final at
         // `rows = 1` and the two QK-norms at a HEAD count.
         let shapes = [(1, 1024, "ln1/ln2/final norm at decode"), (16, 128, "q_norm at decode"), (8, 128, "k_norm at decode")];
-        let gpu = gpu_core::testgpu::dev(PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&PIPELINES);
         block::assert_rmsnorm_variant_agrees(&gpu, &only_fwd_ids(), crate::config::TalkerConfig::tiny().rms_norm_eps, &shapes);
     }
 }
