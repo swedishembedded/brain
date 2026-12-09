@@ -33,6 +33,9 @@ use paramstore::{ParamStore, Role};
 
 use crate::config::{Downsample, MiniCpmVConfig};
 
+/// Tensor-name prefixes of the vision tower and merger; the decoder's importer skips them.
+pub const VISION_PREFIXES: &[&str] = &["model.vision_tower.", "model.merger."];
+
 /// The kernels the tower dispatches, by name.
 pub const VISION_PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
@@ -609,7 +612,7 @@ pub fn hf_sources(cfg: &MiniCpmVConfig) -> Vec<(String, Vec<String>)> {
 /// names: the attention projections fused into `qkv` (q, k, v row blocks),
 /// the patch convolution flattened to `[C, 3*p*p]`. Two-way: every manifest
 /// tensor must be produced at its size, and every source tensor under
-/// [`crate::import::VISION_PREFIXES`] (`source_names`) must be consumed.
+/// [`VISION_PREFIXES`] (`source_names`) must be consumed.
 pub fn import(source_names: &[String], read: &mut dyn FnMut(&str) -> Option<Vec<f32>>, cfg: &MiniCpmVConfig) -> Result<HashMap<String, Vec<f32>>, String> {
     let mut used = std::collections::HashSet::new();
     let mut out = HashMap::new();
@@ -633,7 +636,7 @@ pub fn import(source_names: &[String], read: &mut dyn FnMut(&str) -> Option<Vec<
     problems.extend(
         source_names
             .iter()
-            .filter(|n| crate::import::VISION_PREFIXES.iter().any(|p| n.starts_with(p)) && !used.contains(n.as_str()))
+            .filter(|n| VISION_PREFIXES.iter().any(|p| n.starts_with(p)) && !used.contains(n.as_str()))
             .map(|n| format!("{n} is in the checkpoint but maps to nothing")),
     );
     if !problems.is_empty() {

@@ -13,9 +13,7 @@ use checkpoint::packed::PackedSource;
 use qwen35::fp8_source::{self, hf_fp8_block_size};
 
 use crate::config::MiniCpmVConfig;
-
-/// Tensor-name prefixes this crate owns; the decoder's importer skips them.
-pub const VISION_PREFIXES: &[&str] = &["model.vision_tower.", "model.merger."];
+use crate::vision::VISION_PREFIXES;
 
 /// The decoder's tensors under `brain-qwen35`'s canonical names, streamed
 /// from the checkpoint in `dir` with two-way coverage of its own scope.
