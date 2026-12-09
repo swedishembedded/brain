@@ -59,7 +59,7 @@ fn tiled_embedding<R>(f: impl FnOnce() -> R) -> R {
     model::block::with_tile_budget_words(4096, f)
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_forward_runs_every_step_kind() {
     tiled_embedding(|| {
         let cfg = tiny();
@@ -110,7 +110,7 @@ fn tiny_forward_runs_every_step_kind() {
     })
 }
 
-#[test]
+#[brain_testutil::test]
 fn position_bias_is_the_bucket_gather_permuted() {
     tiled_embedding(|| {
         let cfg = tiny();
@@ -164,7 +164,7 @@ fn tiny_umt5() -> T5Config {
 /// `bucket*10 + head + 100*l`, a port that shares block 0's table produces a
 /// perfectly plausible slab that is off by a constant per block - which is
 /// exactly what makes the bug survive an eyeball and a rough cosine.
-#[test]
+#[brain_testutil::test]
 fn each_block_uses_its_own_relative_position_table() {
     tiled_embedding(|| {
         let cfg = tiny_umt5();
@@ -211,7 +211,7 @@ fn each_block_uses_its_own_relative_position_table() {
 /// This is the weight-free gate on the mask. It would catch a mask applied on
 /// the query axis, applied after the softmax, or dropped in some blocks - none
 /// of which a cosine on a real prompt reliably separates from rounding.
-#[test]
+#[brain_testutil::test]
 fn masking_the_pad_keys_equals_never_having_padded() {
     tiled_embedding(|| {
         let cfg = tiny_umt5();
@@ -274,7 +274,7 @@ fn masking_the_pad_keys_equals_never_having_padded() {
 /// scratch and two residual buffers reused by every block) answers exactly
 /// what the per-block build answers, for the shared position bias (T5 v1.1)
 /// and the per-block one (umT5), and its device figure is the smaller one.
-#[test]
+#[brain_testutil::test]
 fn an_output_only_build_matches_the_per_block_build_bit_for_bit() {
     use t5encoder::model::{device_bytes, Taps};
     tiled_embedding(|| {
@@ -295,7 +295,7 @@ fn an_output_only_build_matches_the_per_block_build_bit_for_bit() {
 }
 
 /// The encoder builds a `model::ops::Ops` on its `Gpu`, which needs the whole façade set.
-#[test]
+#[brain_testutil::test]
 fn the_pipeline_list_registers_the_whole_ops_facade_set() {
     model::ops::assert_kernel_list_complete(&t5encoder::model::PIPELINES);
 }

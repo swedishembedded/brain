@@ -155,7 +155,7 @@ fn env_path(var: &str) -> Option<PathBuf> {
     Some(p)
 }
 
-#[test]
+#[brain_testutil::test]
 fn t5_xxl_encoder_stage_parity() {
     let Some(g) = Golden::open("t5/t5xxl/encoder.safetensors") else { return };
     let Some(weights) = env_path("BRAIN_T5ENCODER_XXL") else {

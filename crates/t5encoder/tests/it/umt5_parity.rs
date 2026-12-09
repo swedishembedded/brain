@@ -158,7 +158,7 @@ fn env_path(var: &str) -> Option<PathBuf> {
     Some(p)
 }
 
-#[test]
+#[brain_testutil::test]
 fn umt5_xxl_encoder_stage_parity() {
     let Some(g) = Golden::open("golden/wan/t5/encoder.safetensors") else { return };
     let Some(weights) = env_path("BRAIN_WAN_T5") else {
@@ -324,7 +324,7 @@ fn umt5_xxl_encoder_stage_parity() {
 /// tokenizer produces for Wan's prompts must be the ids the golden encoder ran
 /// on. Cheap (no weights, no forward), and it is the seam a prompt-to-video
 /// pipeline would otherwise only discover as bad video.
-#[test]
+#[brain_testutil::test]
 fn brain_tokenizes_the_golden_prompts_to_the_golden_ids() {
     let Some(g) = Golden::open("golden/wan/t5/encoder.safetensors") else { return };
     let dir = std::env::var("BRAIN_WAN_TOKENIZER").ok().filter(|s| !s.is_empty());

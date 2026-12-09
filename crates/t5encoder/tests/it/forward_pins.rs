@@ -5,12 +5,13 @@
 // needs expertise in changing how a model dispatches its linears without moving its numbers then you can procure our
 // services by sending an email to info@swedishembedded.com.
 
-//! The T5 encoder's numbers and dispatches, pinned at a fixed tiny model on the CPU backend, for the shared-bias
-//! T5 v1.1 topology and the per-block-bias, key-masked umT5 one: the last hidden state and the per-kernel census of
-//! what the forward dispatched (kernel name, calls, and the work its parameters describe). Not a parity test (that is
-//! `parity`): a characterization of what the encoder computes today, so a change to how its linears are dispatched has
-//! to leave both where they were (`brain_testutil::pinned`). The census is exact by nature; each run prints its bit
-//! digest, so a refactor that must not move a bit compares them.
+//! The T5 encoder's numbers and dispatches, pinned at a fixed tiny model on the device the binary's `--device` names
+//! (the CPU by default), for the shared-bias T5 v1.1 topology and the per-block-bias, key-masked umT5 one: the last
+//! hidden state and the per-kernel census of what the forward dispatched (kernel name, calls, and the work its
+//! parameters describe). Not a parity test (that is `parity`): a characterization of what the encoder computes today,
+//! so a change to how it dispatches has to leave both where they were (`brain_testutil::pinned`). The census is exact
+//! by nature; each run prints its bit digest, so a refactor that must not move a bit compares them (`-- --param
+//! pins=exact` also requires every bit, on the host the digests were recorded on).
 
 use std::collections::HashMap;
 
@@ -46,7 +47,7 @@ fn init(cfg: &T5Config) -> HashMap<String, Vec<f32>> {
 
 /// The device the encoder is built on.
 fn device() -> Gpu {
-    Gpu::new_cpu(&t5encoder::model::PIPELINES)
+    gpu_core::testgpu::dev(&t5encoder::model::PIPELINES)
 }
 
 /// The last hidden state and the dispatch census of one forward over two 8-token rows (the second padded at its
@@ -79,12 +80,12 @@ fn check(what: &str, cfg: T5Config, pins: &Pins, census_pin: u64) {
     assert_text_pinned(&format!("{what} census"), &lines, census_pin);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_t5_forward_stays_pinned() {
     check("t5encoder t5 forward", tiny(T5Config::xxl()), &T5, T5_CENSUS);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_umt5_forward_stays_pinned() {
     check("t5encoder umt5 forward", tiny(T5Config::umt5_xxl()), &UMT5, UMT5_CENSUS);
 }

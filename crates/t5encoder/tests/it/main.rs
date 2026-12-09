@@ -12,3 +12,5 @@ mod parity;
 mod smoke;
 mod tiny_ref;
 mod umt5_parity;
+
+brain_testutil::main!();

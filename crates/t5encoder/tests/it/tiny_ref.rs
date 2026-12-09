@@ -82,7 +82,7 @@ fn tiny() -> T5Config {
     T5Config { vocab: 256, d_model: 64, d_ff: 128, d_kv: 64, layers: 2, heads: 2, ..T5Config::xxl() }
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_reference_stage_parity_with_distinct_dims() {
     let (ckpt, golden) = (testdata("t5/tiny/ckpt"), testdata("t5/tiny/golden.safetensors"));
     if !ckpt.exists() || !golden.exists() {

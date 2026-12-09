@@ -31,3 +31,7 @@ serde_json.workspace = true
 # The shared testdata resolution + the parity report's rel_l2.
 brain-testutil.workspace = true
 
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false
