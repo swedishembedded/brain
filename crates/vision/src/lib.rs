@@ -67,9 +67,9 @@ pub use blocks::{
 };
 pub use bn::{BatchNorm, BnNames};
 pub use fold::{fold_bn, quantize_weight_per_channel, BN_EPS};
-pub use quant::{symmetric_act_scale, Quant, RangeCollector};
+pub use quant::{symmetric_act_scale, ActTap, Quant, RangeCollector};
 pub use footprint::Footprint;
 pub use ids::{ConvKernelIds, NONE};
-pub use net::{ActTap, Ctx, Shape};
+pub use net::{Ctx, Shape};
 pub use plumbing::{Acc, Cat, Up};
 pub use se::{SeSpec, SqueezeExcite};

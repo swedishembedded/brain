@@ -34,6 +34,7 @@
 use gpu_core::{Gpu, Step};
 
 use crate::ids::ConvKernelIds;
+use crate::quant::{ActTap, Quant};
 
 /// An NCHW feature-map shape. Carried alongside buffers so blocks can compute
 /// thread counts and the spatial dims kernels need.
@@ -84,22 +85,6 @@ impl Shape {
     }
 }
 
-/// An activation tap: observe (and optionally rewrite, in place) each conv's
-/// input activation during a forward pass. Used by the NPU INT8 quantizer
-/// (`brain-npu`) to (a) collect per-conv activation ranges for calibration
-/// (read-only) and (b) simulate the INT8 quant→dequant effect in fp32 for the
-/// hardware-free accuracy-parity gate (in-place rewrite). `name` is the conv's
-/// unique prefix, which MUST match the exported ONNX node name — the calibrator
-/// keys its scale map on it, so a prefix-format change silently maps ranges to
-/// the wrong tensors.
-///
-/// The tap is only consulted on the eval-mode (inference) forward path, and only
-/// when one is installed via [`Ctx::with_tap`] — every normal inference runs with
-/// no tap and pays zero cost.
-pub trait ActTap {
-    fn tap(&self, name: &str, x: &mut [f32]);
-}
-
 /// Block-build context: a thin wrapper over the device that hands out fresh
 /// activation buffers and records dispatch [`Step`]s. Held by reference while a
 /// block records its forward/backward steps.
@@ -115,7 +100,7 @@ pub struct Ctx<'g> {
     /// The calibrated activation scales that put the eval-mode conv units on the int8 forward ([`Ctx::with_int8`]):
     /// a unit whose prefix holds a scale and whose shape the device serves runs int8, every other unit stays fp32.
     /// `None` on every normal forward.
-    pub int8: Option<&'g crate::quant::Quant>,
+    pub int8: Option<&'g Quant>,
     /// Per-role temporaries shared by every block this context drives ([`Ctx::scratch`]): the largest request so far
     /// and its buffer.
     scratch: std::cell::RefCell<std::collections::HashMap<&'static str, (u32, gpu_core::DeviceBuffer)>>,
@@ -132,7 +117,7 @@ impl<'g> Ctx<'g> {
     }
     /// A context whose eval-mode conv units run the int8 forward where `quant` holds their activation scale and the
     /// device serves their shape ([`crate::Conv::forward`]).
-    pub fn with_int8(gpu: &'g Gpu, ids: &'g ConvKernelIds, quant: &'g crate::quant::Quant) -> Ctx<'g> {
+    pub fn with_int8(gpu: &'g Gpu, ids: &'g ConvKernelIds, quant: &'g Quant) -> Ctx<'g> {
         Ctx { gpu, ids, tap: None, int8: Some(quant), scratch: Default::default() }
     }
     /// A temporary of at least `n` f32 elements for `role`, shared by every block driven through this context: a

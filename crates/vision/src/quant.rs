@@ -20,7 +20,21 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::ActTap;
+/// An activation tap: observe (and optionally rewrite, in place) each conv's
+/// input activation during a forward pass. Used by the NPU INT8 quantizer
+/// (`brain-npu`) to (a) collect per-conv activation ranges for calibration
+/// (read-only) and (b) simulate the INT8 quant→dequant effect in fp32 for the
+/// hardware-free accuracy-parity gate (in-place rewrite). `name` is the conv's
+/// unique prefix, which MUST match the exported ONNX node name - the calibrator
+/// keys its scale map on it, so a prefix-format change silently maps ranges to
+/// the wrong tensors.
+///
+/// The tap is only consulted on the eval-mode (inference) forward path, and only
+/// when one is installed via [`crate::Ctx::with_tap`] - every normal inference runs with
+/// no tap and pays zero cost.
+pub trait ActTap {
+    fn tap(&self, name: &str, x: &mut [f32]);
+}
 
 /// Calibrated INT8 quantization parameters: one activation scale per quantized
 /// conv (symmetric, zero-point 0).
