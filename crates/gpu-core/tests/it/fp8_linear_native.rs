@@ -33,7 +33,7 @@ fn is_cuda_hopper(gpu: &Gpu) -> bool {
 /// Whether this is a CUDA device with warp-level bf16 tensor cores (compute capability 8.0): the floor of the block-generic
 /// dequantising GEMM (`matmul_fp8_dq_mma*`), the FP8 candidate of a device without warpgroup MMA.
 fn is_cuda_sm80(gpu: &Gpu) -> bool {
-    gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC)
+    gpu.kind() == "cuda" && gpu_core::select::int8_tensor_cores(gpu.caps().arch.compute_capability)
 }
 
 /// Every candidate that serves a shape passes the admission rule on it. Returns the candidates that served some shape.

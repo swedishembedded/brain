@@ -121,7 +121,7 @@ fn check(gpu: &Gpu, m: u32, kg: u32, ns: &[u32], seed: u64) {
         let single = bits(gpu.read(&outs_single[i], (m * n) as usize));
         assert_eq!(got, single, "matrix {i} differs from its own single-matrix launch: m={m} kg={kg} ns={ns:?}");
         let want = bits(gpu.read(&outs_ref[i], (m * n) as usize));
-        let tensor_core = m >= kernels_cuda::I8_GEMV_MMA_MIN_ROWS && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC);
+        let tensor_core = m >= kernels_cuda::I8_GEMV_MMA_MIN_ROWS && gpu_core::select::int8_tensor_cores(gpu.caps().arch.compute_capability);
         if tensor_core {
             let (g, w): (Vec<f32>, Vec<f32>) = (got.iter().map(|b| f32::from_bits(*b)).collect(), want.iter().map(|b| f32::from_bits(*b)).collect());
             assert!(g.iter().all(|x| x.is_finite()), "matrix {i}: an output was left unwritten: m={m} kg={kg} ns={ns:?}");

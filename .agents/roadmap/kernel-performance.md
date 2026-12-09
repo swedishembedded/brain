@@ -27,6 +27,10 @@ Every pure answer of `backend_api::select` (`candidates`,
 recorded per op and dtype over a domain straddling each threshold it states and
 every capability it reads (`crates/backend-api/tests/selection_table.rs`, 896
 rows, about 935M cells): a refactor that moves one cell's kernel fails it.
+Whether a device has int8 tensor cores is one answer,
+`select::int8_tensor_cores` over `select::I8_MMA_MIN_CC` (which
+`kernels_cuda::MMA_S8_MIN_CC` re-exports), for the policy, the CUDA provider,
+the tuners and the fine-tune planner.
 
 ## Decisions this ledger encodes
 

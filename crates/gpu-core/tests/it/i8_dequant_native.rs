@@ -25,7 +25,7 @@ use gpu_core::{Gpu, NativeVerdict};
 const KERNELS: &[(&str, &str)] = &[("matmul_i8_gemv", kernels::MATMUL_I8_GEMV), ("matmul_i8_dyn", kernels::MATMUL_I8_DYN)];
 
 fn is_cuda(gpu: &Gpu) -> bool {
-    gpu.kind() == "cuda" && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC)
+    gpu.kind() == "cuda" && gpu_core::select::int8_tensor_cores(gpu.caps().arch.compute_capability)
 }
 
 /// Whether this card can run the named kernel at all (its instruction floor): a family it cannot run is not expected to

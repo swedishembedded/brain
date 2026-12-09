@@ -1427,7 +1427,7 @@ impl ChatFineTune {
         let (family, base_tier_reason) = if explicit {
             (family, "asked for".to_string())
         } else if let Some((params, layers, width)) = shape {
-            let native = !cards.is_empty() && gpu_core::Gpu::new(&[]).caps().arch.compute_capability.is_some_and(|cc| cc >= gpu_core::select::I8_MMA_MIN_CC);
+            let native = !cards.is_empty() && gpu_core::select::int8_tensor_cores(gpu_core::Gpu::new(&[]).caps().arch.compute_capability);
             let row = family.with_tier(BaseTierChoice::Bf16).row_bytes(&open, params, layers, width, block, rank, !cards.is_empty())?;
             let (choice, reason) = choose_base_tier(matches!(family, ChatFamily::Qwen35(_)), native, params, row, block, family.quantised_base_bytes(params), &cards).map_err(Error::Backend)?;
             (family.with_tier(choice), reason)

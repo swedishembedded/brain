@@ -617,18 +617,11 @@ fn sweep(configs: &[(u32, u32, u32, u32, u32)], shapes: &[(u32, u32, u32)]) {
     }
 }
 
-/// The selector hands rows to the tensor-core GEMM from the capability the kernel
-/// itself needs; the two constants are one fact stated in two crates.
-fn the_selector_and_the_kernel_agree_on_the_tensor_core_floor() {
-    assert_eq!(select::I8_MMA_MIN_CC, kernels_cuda::MMA_S8_MIN_CC);
-}
-
 brain_testutil::card_tests!(
     the_int8_tensor_core_gemm_is_routed_to_and_agrees_with_the_portable_kernel_on_real_shapes,
     the_int8_tensor_core_gemm_is_materially_faster_than_the_portable_kernel,
     every_tile_of_the_int8_gemm_gives_the_same_bits,
     every_prefill_candidate_agrees_with_the_f64_oracle_on_ragged_shapes,
-    ; host: the_selector_and_the_kernel_agree_on_the_tensor_core_floor,
     ; ignored: sweep_tile_configurations, sweep_skinny_tile_configurations,
     sweep_decode_tile_configurations, sweep_prefill_configurations, prefill_selection_report,
 );

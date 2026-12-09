@@ -58,10 +58,12 @@ pub type Cc = (u32, u32);
 pub const DP4A_MIN_CC: Cc = (6, 1);
 
 /// The compute capability that introduced the warp-level `mma.sync` int8
-/// tensor-core instructions (`m16n8k32`) and `cp.async`. Like [`DP4A_MIN_CC`]
-/// this is a property of the instruction set, not of a device: it exists so
-/// a kernel whose body issues them cannot declare a lower floor.
-pub const MMA_S8_MIN_CC: Cc = (8, 0);
+/// tensor-core instructions (`m16n8k32`) and `cp.async`: the selection policy's
+/// [`backend_api::select::I8_MMA_MIN_CC`], so the floor a kernel declares and
+/// the capability the policy hands it rows from are one value. Like
+/// [`DP4A_MIN_CC`] this is a property of the instruction set, not of a device:
+/// it exists so a kernel whose body issues them cannot declare a lower floor.
+pub use backend_api::select::I8_MMA_MIN_CC as MMA_S8_MIN_CC;
 
 /// Output tile edge of the grouped expert GEMMs on tensor cores (`matmul_grouped_bf16_*`): a block covers 128 compacted rows
 /// of one expert (the forward's per-expert row tile) by 128 output columns, or a 128 x 128 tile of an expert's weight

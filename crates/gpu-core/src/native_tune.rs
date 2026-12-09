@@ -449,8 +449,7 @@ fn time_probe(gpu: &Gpu, kernel: &'static kernels_cuda::CudaKernel, bindings: &'
 /// The device's int8 tensor-core roof in TOPS: the fastest of its matrix-multiply paths (`mma.sync`, and the
 /// warpgroup path where the device has it) on register operands; `None` where no probe compiles or runs.
 pub(crate) fn measure_int8_roof(gpu: &Gpu) -> Option<f32> {
-    let cc = gpu.caps().arch.compute_capability?;
-    if cc < kernels_cuda::MMA_S8_MIN_CC {
+    if !backend_api::select::int8_tensor_cores(gpu.caps().arch.compute_capability) {
         return None;
     }
     let blocks = gpu.caps().compute_units.unwrap_or(16) * 4;

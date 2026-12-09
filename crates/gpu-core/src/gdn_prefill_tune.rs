@@ -85,7 +85,7 @@ static MEASURED: std::sync::Mutex<Vec<(String, Choice)>> = std::sync::Mutex::new
 /// problem's buffers are never charged to (or held by) the model's own handle.
 pub(crate) fn choose(gpu: &Gpu) -> Choice {
     let cc = gpu.caps().arch.compute_capability;
-    if !cc.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC) || kernels_cuda::get("gdn_chunk_loop_bf16").is_none() {
+    if !backend_api::select::int8_tensor_cores(cc) || kernels_cuda::get("gdn_chunk_loop_bf16").is_none() {
         return Choice::EXACT;
     }
     let key = format!("{}-{cc:?}-{}sm", crate::adapter_info().map(|(d, _)| d).unwrap_or_else(|| gpu.kind().to_owned()), gpu.caps().compute_units.unwrap_or(0));

@@ -626,9 +626,15 @@ pub const I8_GEMV_MAX_ROWS: u32 = 8;
 /// `kernels-cuda` re-exports it and a test holds it to the kernel source's own define.
 pub const I8_GEMV_MMA_MIN_ROWS: u32 = 5;
 
-/// The first compute capability with the int8 tensor-core GEMM (Ampere);
-/// `gpu-core` pins this to the kernel's own floor in a test.
+/// The first compute capability with the int8 tensor-core GEMM (Ampere): the warp-level `mma.sync` int8 instructions
+/// (`m16n8k32`) and `cp.async`. `kernels-cuda` re-exports it as the floor no kernel issuing them may declare below.
 pub const I8_MMA_MIN_CC: (u32, u32) = (8, 0);
+
+/// Whether a device reporting `compute_capability` has the int8 tensor cores ([`I8_MMA_MIN_CC`]); a device that reports
+/// none has none. The one answer the policy, the CUDA provider and the planners ask.
+pub fn int8_tensor_cores(compute_capability: Option<(u32, u32)>) -> bool {
+    compute_capability.is_some_and(|cc| cc >= I8_MMA_MIN_CC)
+}
 
 /// The int8 GEMV/tile crossover on `caps`. A device that runs the native
 /// kernels keeps the GEMV through the whole decode regime: the native GEMV
@@ -672,8 +678,7 @@ pub fn i8_gemv_max_rows_at(compute_capability: Option<(u32, u32)>) -> u32 {
 pub fn exact_decode_group_rows(caps: &DeviceCaps, dtype: Dtype) -> u32 {
     match dtype {
         Dtype::I8 | Dtype::Q4 | Dtype::Q4K | Dtype::Q8K | Dtype::NF4 | Dtype::F4E2M1 => {
-            let tensor_core = caps.arch.compute_capability.is_some_and(|cc| cc >= I8_MMA_MIN_CC);
-            if tensor_core {
+            if int8_tensor_cores(caps.arch.compute_capability) {
                 (I8_GEMV_MMA_MIN_ROWS - 1).min(I8_GEMV_MAX_ROWS)
             } else {
                 i8_gemv_max_rows(caps)

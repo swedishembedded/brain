@@ -173,7 +173,7 @@ fn run(gpu: &Gpu, c: &Case) -> (Vec<u32>, Vec<u32>) {
 /// (`kernels_cuda::I8_GEMV_MMA_MIN_ROWS`): there the result agrees with the WGSL kernel to f32
 /// rounding of the running sum, not bit for bit.
 fn tensor_core_rows(gpu: &Gpu, m: u32) -> bool {
-    m >= kernels_cuda::I8_GEMV_MMA_MIN_ROWS && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC)
+    m >= kernels_cuda::I8_GEMV_MMA_MIN_ROWS && gpu_core::select::int8_tensor_cores(gpu.caps().arch.compute_capability)
 }
 
 /// The native output against the WGSL kernel's: the same bits where the dp4a block ran, and within

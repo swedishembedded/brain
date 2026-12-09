@@ -179,7 +179,7 @@ fn the_register_kernel_is_byte_identical_and_exact() {
             // block, which is not bit-identical to the WGSL kernel (the oracle bound below holds it).
             let tensor_core = gpu.kind() == "cuda"
                 && m >= kernels_cuda::I8_GEMV_MMA_MIN_ROWS
-                && gpu.caps().arch.compute_capability.is_some_and(|cc| cc >= kernels_cuda::MMA_S8_MIN_CC);
+                && gpu_core::select::int8_tensor_cores(gpu.caps().arch.compute_capability);
             if !tensor_core {
                 assert_eq!(
                     bits(&up),
