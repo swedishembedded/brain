@@ -15,6 +15,7 @@ mod dit_parity;
 mod dit_shard_parity;
 mod dit_train_devices;
 mod e2e_short_generation;
+mod forward_pins;
 mod global_llm_int8_tier;
 mod global_llm_parity;
 mod vocoder_parity;
