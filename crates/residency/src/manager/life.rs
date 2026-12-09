@@ -10,14 +10,16 @@
 //! demoted or evicted, and when its last build and eviction happened and how long they took.
 //!
 //! Recorded at the manager's own transitions (claim of a cold or warm instance, adoption, a failed build, every way an
-//! instance leaves its device), so it cannot disagree with the residency it describes. A workload's instances
+//! instance leaves its device), and its state read from the instance's slot, so it cannot disagree with the residency
+//! it describes. A workload's instances
 //! ([`ResidentModel::transient`](crate::ResidentModel::transient)) are not recorded: each run builds its own and
 //! drops it, and the job's own record says what it did.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::ResidencyManager;
-use crate::{Device, InstanceKey, Tier};
+use super::{MultiSlot, ResidencyManager};
+use crate::lru::Slot;
+use crate::{Device, InstanceKey};
 
 /// Milliseconds since the Unix epoch now.
 fn unix_ms_now() -> u64 {
@@ -42,10 +44,9 @@ pub struct EvictionRecord {
     pub demoted: bool,
 }
 
-/// What the manager records of one instance between its transitions.
+/// What the manager records of one instance between its transitions; when a build in progress started is its slot's.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Life {
-    building_since: Option<Instant>,
     resident_since: Option<Instant>,
     last_build: Option<BuildRecord>,
     last_eviction: Option<EvictionRecord>,
@@ -101,14 +102,13 @@ impl ResidencyManager {
     /// `key` was claimed cold or warm: its build starts now.
     pub(super) fn life_building(&mut self, key: &InstanceKey) {
         if !self.transient_key(key) {
-            self.lives.entry(key.clone()).or_default().building_since = Some(Instant::now());
+            self.lives.entry(key.clone()).or_default();
         }
     }
 
-    /// `key`'s build ended, built or not.
-    pub(super) fn life_built(&mut self, key: &InstanceKey, succeeded: bool) {
-        let Some(life) = self.lives.get_mut(key) else { return };
-        let Some(since) = life.building_since.take() else { return };
+    /// `key`'s build that started at `since` ended, built or not; nothing to record without a build in progress.
+    pub(super) fn life_built(&mut self, key: &InstanceKey, since: Option<Instant>, succeeded: bool) {
+        let (Some(life), Some(since)) = (self.lives.get_mut(key), since) else { return };
         life.last_build = Some(BuildRecord { ended_unix_ms: unix_ms_now(), duration: since.elapsed(), succeeded });
         if succeeded {
             life.resident_since = Some(Instant::now());
@@ -118,7 +118,6 @@ impl ResidencyManager {
     /// `key` left its device: dropped, abandoned, or `demoted` to the warm tier.
     pub(super) fn life_evicted(&mut self, key: &InstanceKey, demoted: bool) {
         let Some(life) = self.lives.get_mut(key) else { return };
-        life.building_since = None;
         let resident_for = life.resident_since.take().map(|t| t.elapsed());
         life.last_eviction = Some(EvictionRecord { at_unix_ms: unix_ms_now(), resident_for, demoted });
     }
@@ -134,24 +133,26 @@ impl ResidencyManager {
             .lives
             .iter()
             .map(|(key, life)| {
-                let single = self.residents.get(key).map(|e| (vec![e.device], e.tier));
-                let multi = self.multi_residents.get(key).map(|e| (e.devices.clone(), Tier::Hot));
-                let placed = single.or(multi);
-                let state = match (&placed, life.building_since) {
-                    (_, Some(_)) => LifeState::Building,
-                    (Some((_, Tier::Hot)), None) if self.instances.contains_key(key) => LifeState::Resident,
-                    (Some(_), None) => LifeState::Warm,
-                    (None, None) if life.last_eviction.is_some() => LifeState::Evicted,
-                    (None, None) => LifeState::NotLoaded,
+                let (state, devices, since) = match (self.residents.slot(key), self.multi_residents.get(key)) {
+                    (Some(slot), _) => {
+                        let state = match slot {
+                            Slot::Building { .. } | Slot::Promoting { .. } => LifeState::Building,
+                            Slot::Running(_) | Slot::Idle(_) => LifeState::Resident,
+                            Slot::Warm(_) => LifeState::Warm,
+                        };
+                        (state, self.residents.get(key).map(|e| e.device).into_iter().collect(), slot.building_since())
+                    }
+                    (None, Some(e)) => {
+                        let state = match e.slot {
+                            MultiSlot::Building { .. } => LifeState::Building,
+                            MultiSlot::Running(_) | MultiSlot::Idle(_) => LifeState::Resident,
+                        };
+                        (state, e.devices.clone(), e.slot.building_since())
+                    }
+                    (None, None) if life.last_eviction.is_some() => (LifeState::Evicted, Vec::new(), None),
+                    (None, None) => (LifeState::NotLoaded, Vec::new(), None),
                 };
-                InstanceLife {
-                    key: key.clone(),
-                    state,
-                    devices: placed.map(|(d, _)| d).unwrap_or_default(),
-                    building_for: life.building_since.map(|t| t.elapsed()),
-                    last_build: life.last_build,
-                    last_eviction: life.last_eviction,
-                }
+                InstanceLife { key: key.clone(), state, devices, building_for: since.map(|t| t.elapsed()), last_build: life.last_build, last_eviction: life.last_eviction }
             })
             .collect();
         lives.sort_by(|a, b| (&a.key.model, &a.key.config).cmp(&(&b.key.model, &b.key.config)));

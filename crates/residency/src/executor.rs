@@ -1784,10 +1784,10 @@ impl Dispatcher {
             let lane = if workload { &*workload_lanes } else { &*lanes };
             if !lane.contains_key(&home) {
                 match outcome {
-                    // Promote reuses the existing (Warm) instance, same as Hot --
-                    // just unpin it, don't unwind it out of existence.
-                    ClaimOutcome::Single(Claimed::Hot(_), _) | ClaimOutcome::Single(Claimed::Promote(_), _) => mgr.release(&ckey),
-                    ClaimOutcome::Single(Claimed::Build(_), _) => mgr.build_failed(&ckey),
+                    // A hot instance just ends its claim; a build or a promotion that
+                    // will never run is unwound (the warm instance goes with it).
+                    ClaimOutcome::Single(Claimed::Hot(_), _) => mgr.release(&ckey),
+                    ClaimOutcome::Single(Claimed::Build(_) | Claimed::Promote(_), _) => mgr.build_failed(&ckey),
                     ClaimOutcome::Multi(ClaimedMulti::Hot(_), _) => mgr.release_multi(&ckey),
                     ClaimOutcome::Multi(ClaimedMulti::Build(_) | ClaimedMulti::Cards(_), _) => mgr.build_failed_multi(&ckey),
                 }

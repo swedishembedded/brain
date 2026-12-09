@@ -242,7 +242,7 @@ pub fn budget_from_limits() -> Option<u64> {
 /// IS the reload cost in bytes - precisely the signal `CostAware::score`
 /// (GDSF: `uses * bytes / age`) consumes.
 fn score(slot: &Slot, now: u64) -> f64 {
-    let e = residency::lru::Entry { cost: MemCost::new(0, slot.bytes), device: Device::Cpu, last_use: slot.last_use, uses: slot.uses, pinned: false, tier: Tier::Warm };
+    let e = residency::lru::Entry { cost: MemCost::new(0, slot.bytes), device: Device::Cpu, last_use: slot.last_use, uses: slot.uses, tier: Tier::Warm };
     CostAware.score(&e, now)
 }
 

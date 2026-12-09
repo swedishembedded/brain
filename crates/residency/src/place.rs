@@ -6,7 +6,7 @@
 //! [`pick_device`] chooses where a new instance goes: the device with the most free
 //! budget that already fits it (balancing models across GPUs). If nothing fits
 //! outright, [`plan_eviction`] picks the least-recently-used victims on the best
-//! candidate device to make room — never touching pinned (actively-running) or the
+//! candidate device to make room, never touching claimed (building or running) or the
 //! keep-set. Both are pure functions of the budget + resident tables, so they are
 //! fully unit-tested without a GPU.
 
@@ -354,8 +354,8 @@ mod policy_tests {
         let mut r = Residents::new();
         let hot = InstanceKey::new("hot4gb", "cfg");
         let cold = InstanceKey::new("cold200mb", "cfg");
-        r.insert(hot.clone(), MemCost::new(4 * GB, 0), Device::Gpu(0));
-        r.insert(cold.clone(), MemCost::new(200 << 20, 0), Device::Gpu(0));
+        r.insert(hot.clone(), MemCost::new(4 * GB, 0), Device::Gpu(0), crate::lru::idle());
+        r.insert(cold.clone(), MemCost::new(200 << 20, 0), Device::Gpu(0), crate::lru::idle());
         // The hot model is used many times; the cold one once, but LAST.
         for _ in 0..50 {
             r.touch(&hot);
@@ -447,8 +447,8 @@ mod tests {
 
         // Residents on gpu1: old=8GB (LRU), new=12GB.
         let mut r = Residents::new();
-        r.insert(ik("old"), vram(8), Device::Gpu(1));
-        r.insert(ik("new"), vram(12), Device::Gpu(1));
+        r.insert(ik("old"), vram(8), Device::Gpu(1), crate::lru::idle());
+        r.insert(ik("new"), vram(12), Device::Gpu(1), crate::lru::idle());
         r.touch(&ik("new"));
         // Need 13 GB; gpu1 free=2, deficit=11 → evicting `old`(8) alone isn't enough,
         // so both are evicted (LRU order: old then new).
@@ -464,8 +464,8 @@ mod tests {
         b.alloc(Device::Gpu(0), 20 * GB);
         b.alloc(Device::Gpu(1), 20 * GB);
         let mut r = Residents::new();
-        r.insert(ik("big_old"), vram(14), Device::Gpu(0));
-        r.insert(ik("small_new"), vram(6), Device::Gpu(0));
+        r.insert(ik("big_old"), vram(14), Device::Gpu(0), crate::lru::idle());
+        r.insert(ik("small_new"), vram(6), Device::Gpu(0), crate::lru::idle());
         r.touch(&ik("small_new"));
         // Need 13 on a card with free=2, deficit=11; big_old(14) is LRU and covers it.
         let plan = plan_eviction(&vram(13), &b, &r, &[], &no_exclude()).expect("plan");
@@ -500,7 +500,7 @@ mod tests {
         cpu_only.set(Device::Cpu, 32 * GB, 0);
         cpu_only.alloc(Device::Cpu, 30 * GB);
         let mut r = Residents::new();
-        r.insert(ik("warm_leftover"), MemCost::new(0, 30 * GB), Device::Cpu);
+        r.insert(ik("warm_leftover"), MemCost::new(0, 30 * GB), Device::Cpu, crate::lru::idle());
 
         let plan = plan_eviction(&MemCost::new(0, 20 * GB), &cpu_only, &r, &[], &no_exclude()).expect("a host-tier plan");
         assert_eq!(plan.device, Device::Cpu);
@@ -516,7 +516,7 @@ mod tests {
         b.alloc(Device::Gpu(0), 22 * GB);
         b.alloc(Device::Gpu(1), 22 * GB);
         let mut r = Residents::new();
-        r.insert(ik("old"), vram(22), Device::Gpu(1));
+        r.insert(ik("old"), vram(22), Device::Gpu(1), crate::lru::idle());
         let plan = plan_eviction(&vram(20), &b, &r, &[], &no_exclude()).expect("a plan");
         assert_eq!(plan.device, Device::Gpu(1), "evicting a card beats running on the CPU");
         assert_eq!(plan.victims, vec![ik("old")]);
@@ -572,7 +572,7 @@ mod tests {
         b.alloc(Device::Gpu(0), 22 * GB);
         b.alloc(Device::Gpu(1), 22 * GB);
         let mut r = Residents::new();
-        r.insert(ik("keepme"), vram(22), Device::Gpu(0));
+        r.insert(ik("keepme"), vram(22), Device::Gpu(0), crate::lru::idle());
         // Only resident is protected → can't free enough on gpu0; gpu1 empty-usable=22<23? no, need 5.
         let plan = plan_eviction(&vram(5), &b, &r, &[ik("keepme")], &no_exclude());
         // gpu1 has nothing to evict and free=0 (22 alloc, 2 reserve) → deficit stays; gpu0 keepme protected.

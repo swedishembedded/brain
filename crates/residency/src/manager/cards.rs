@@ -11,7 +11,7 @@
 //!
 //! It differs from [`ResidencyManager::claim_multi`] in who chooses the devices: a multi-device model names its own
 //! device set in its estimate, while a cards claim names a count and the manager picks the cards. The bookkeeping is
-//! the multi-device one (a [`MultiEntry`] charged on every card, pinned while it runs), so release, failure and the
+//! the multi-device one (a [`MultiEntry`] charged on every card, claimed while it builds and runs), so release, failure and the
 //! executor's lanes treat it as a multi-device group.
 //!
 //! Every claim is planned before anything is mutated ([`ResidencyManager::plan_cards`]):
@@ -21,7 +21,7 @@
 //! * cards that hold a share now are taken first, the ones with the most room first;
 //! * the rest come one card at a time from the card where evicting **idle** residents makes room with the fewest
 //!   victims: single-device residents on that card, residents on several cards that span it (one victim frees all
-//!   of its cards, which the next card counts), or both. A pinned resident, one a job runs on, is never a victim;
+//!   of its cards, which the next card counts), or both. A claimed resident, building or running a job, is never a victim;
 //! * when that is still short, nothing is evicted and the claim waits ([`ClaimError::NoCapacity`]).
 
 use std::cmp::Reverse;
@@ -29,7 +29,7 @@ use std::collections::HashSet;
 
 use capability::Invocation;
 
-use super::{device_order, synth_cost_for, ClaimError, ClaimedMulti, MultiEntry, ResidencyManager};
+use super::{device_order, synth_cost_for, ClaimError, ClaimedMulti, MultiEntry, MultiSlot, ResidencyManager};
 use crate::multi::MultiDeviceCost;
 use crate::place::plan_eviction_with;
 use crate::{Device, InstanceKey, ResidentModel};
@@ -141,7 +141,7 @@ impl ResidencyManager {
         }
         self.charge_multi_host(&plan.cost, &plan.devices);
         self.multi_claims += 1;
-        self.multi_residents.insert(key.clone(), MultiEntry { cost: plan.cost, devices: plan.devices.clone(), pinned: true, last_claimed: self.multi_claims });
+        self.multi_residents.insert(key.clone(), MultiEntry { cost: plan.cost, devices: plan.devices.clone(), slot: MultiSlot::Building { since: std::time::Instant::now() }, last_claimed: self.multi_claims });
         self.life_building(&key);
         self.event(format!("promote {key} -> {:?} (building, {} cards)", plan.devices, plan.devices.len()));
         Ok((ClaimedMulti::Cards(m), plan.devices, key))
@@ -178,7 +178,7 @@ impl ResidencyManager {
             plan_eviction_with(&*self.eviction, &synth_cost_for(d, still), &self.budgets, &self.residents, &[], &only).map(|plan| plan.victims)
         };
         let mut candidates: Vec<(&InstanceKey, u64)> =
-            self.multi_residents.iter().filter(|(k, e)| !e.pinned && e.devices.contains(&d) && !spanning.contains(k)).map(|(k, e)| (k, e.cost.on(d))).collect();
+            self.multi_residents.iter().filter(|(k, e)| !e.slot.claimed() && e.devices.contains(&d) && !spanning.contains(k)).map(|(k, e)| (k, e.cost.on(d))).collect();
         candidates.sort_by(|(a, x), (b, y)| x.cmp(y).then_with(|| a.to_string().cmp(&b.to_string())));
         let mut options: Vec<Freeing> = Vec::new();
         if let Some(victims) = singles(0) {

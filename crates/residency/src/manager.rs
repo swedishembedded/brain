@@ -22,12 +22,12 @@
 //! tracked in [`crate::lru::Residents`] (whose `Entry` is single-device by
 //! construction), so the cost-aware scoring never picks one. They give way
 //! in two other ways: a single-device claim that finds no room evicts an
-//! unpinned one (`evict_multi_to_fit`), and a multi-device claim that cannot
-//! be satisfied by evicting single-device residents evicts the unpinned
+//! idle one (`evict_multi_to_fit`), and a multi-device claim that cannot
+//! be satisfied by evicting single-device residents evicts the idle
 //! multi-device ones that hold the room, least recently claimed first, and
 //! only when that is enough (`plan_multi_eviction`: nothing is destroyed for
-//! a claim that still would not fit). A pinned instance, one a lane is running
-//! a job on, is never taken. `crate::executor` layers the async `Executor`
+//! a claim that still would not fit). A claimed instance (building, or a lane
+//! running a job on it) is never taken. `crate::executor` layers the async `Executor`
 //! dispatch this module's synchronous `claim_multi` needed on top.
 //!
 //! **A workload on any N cards.** A model whose [`ResidentModel::cards`] is
@@ -38,24 +38,24 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use capability::{ActionResult, Invocation, Manifest, Progress};
 
 use crate::budget::Budgets;
-use crate::lru::Residents;
+use crate::lru::{Residents, Slot};
 use crate::multi::{pick_devices, MultiDeviceCost, MultiDeviceResidentModel};
 use crate::runplan::{Eviction, PlanError, Placement, RunPlan};
 use crate::place::{could_ever_fit, fits_when_empty, no_exclude, pick_device, plan_eviction_with, CostAware, EvictionPolicy};
-use crate::{Device, Instance, InstanceKey, MemCost, ResidentModel, Tier};
+use crate::{Device, InstanceKey, MemCost, ResidentModel, Tier};
 
 mod cards;
 mod life;
 
 pub use life::{BuildRecord, EvictionRecord, InstanceLife, LifeState};
 
-/// A hot instance handle: the (mutex-guarded) instance plus the device it lives on.
-/// The scheduler runs it outside the manager lock; the key stays pinned meanwhile.
-pub type InstanceHandle = Arc<Mutex<Box<dyn Instance>>>;
+/// A hot instance handle; the scheduler runs it outside the manager lock while its slot stays claimed.
+pub use crate::model::InstanceHandle;
 
 /// An instance taken out of residency but not dropped: the caller drops it
 /// where a slow or wedged teardown (a driver that stopped answering) cannot
@@ -114,7 +114,7 @@ impl From<ClaimError> for String {
 }
 
 /// What a successful claim yields: an already-hot instance, or a placed,
-/// pre-accounted, pinned slot whose **build is deferred to the caller's
+/// pre-accounted, claimed slot whose **build is deferred to the caller's
 /// thread**. Deferring matters: `activate()` can take seconds (weight load,
 /// NPU graph compile) or hang outright, and it must never run on the
 /// dispatcher thread where it would freeze ALL scheduling. The caller runs
@@ -250,7 +250,6 @@ pub struct ResidencyManager {
     multi_residents: HashMap<InstanceKey, MultiEntry>,
     /// Counts multi-device claims, for [`MultiEntry::last_claimed`].
     multi_claims: u64,
-    instances: HashMap<InstanceKey, InstanceHandle>,
     /// Each built instance's metrics as [`Self::all_metrics`] last read them: what a busy instance reports.
     last_metrics: HashMap<InstanceKey, Vec<(String, serde_json::Value)>>,
     /// Eviction/promotion audit log (most recent last) for reporting/tests.
@@ -281,11 +280,41 @@ pub struct ResidencyManager {
 struct MultiEntry {
     cost: MultiDeviceCost,
     devices: Vec<Device>,
-    /// True while a job is actively running - must not be evicted/dropped.
-    pinned: bool,
+    slot: MultiSlot,
     /// The manager's claim counter at this entry's latest claim: the
-    /// least recently claimed unpinned entry is the first made to give way.
+    /// least recently claimed idle entry is the first made to give way.
     last_claimed: u64,
+}
+
+/// Where a multi-device instance is in its life: [`Slot`] without the warm
+/// tier, which no multi-device instance is demoted to.
+enum MultiSlot {
+    /// Placed, charged on every device and claimed; the claimer builds the instance.
+    Building { since: Instant },
+    /// Built, a group running on it.
+    Running(InstanceHandle),
+    /// Built and idle: it may give way to another claim.
+    Idle(InstanceHandle),
+}
+
+impl MultiSlot {
+    fn claimed(&self) -> bool {
+        !matches!(self, MultiSlot::Idle(_))
+    }
+
+    fn instance(&self) -> Option<&InstanceHandle> {
+        match self {
+            MultiSlot::Building { .. } => None,
+            MultiSlot::Running(h) | MultiSlot::Idle(h) => Some(h),
+        }
+    }
+
+    fn building_since(&self) -> Option<Instant> {
+        match self {
+            MultiSlot::Building { since } => Some(*since),
+            _ => None,
+        }
+    }
 }
 
 impl ResidencyManager {
@@ -298,7 +327,6 @@ impl ResidencyManager {
             residents: Residents::new(),
             multi_residents: HashMap::new(),
             multi_claims: 0,
-            instances: HashMap::new(),
             last_metrics: HashMap::new(),
             events: std::collections::VecDeque::new(),
             builds: 0,
@@ -358,7 +386,7 @@ impl ResidencyManager {
 
     /// Number of resident (budget-accounted) instances. Counted from the
     /// accounting map, not the built-instance map: a deferred build is already
-    /// resident (placed, budgeted, pinned) while its lane is still activating.
+    /// resident (placed, budgeted, claimed) while its lane is still activating.
     pub fn resident_count(&self) -> usize {
         self.residents.iter().count()
     }
@@ -375,9 +403,9 @@ impl ResidencyManager {
     /// instances that were working: a loaded fleet's `/health` said every slot
     /// was free and named no KV in every sample (knowledge #608).
     pub fn all_metrics(&mut self, published: &HashMap<InstanceKey, Vec<(String, serde_json::Value)>>) -> HashMap<InstanceKey, Vec<(String, serde_json::Value)>> {
-        let instances = &self.instances;
-        self.last_metrics.retain(|k, _| instances.contains_key(k));
-        for (k, h) in &self.instances {
+        let built = self.built();
+        self.last_metrics.retain(|k, _| built.iter().any(|(b, _)| b == k));
+        for (k, h) in &built {
             match h.try_lock() {
                 Ok(inst) => {
                     self.last_metrics.insert(k.clone(), inst.metrics());
@@ -396,6 +424,13 @@ impl ResidencyManager {
             }
         }
         self.last_metrics.clone()
+    }
+
+    /// Every built instance, single- and multi-device: each slot that holds one.
+    fn built(&self) -> Vec<(InstanceKey, InstanceHandle)> {
+        let single = self.residents.slots().filter_map(|(k, s)| s.instance().map(|h| (k.clone(), h.clone())));
+        let multi = self.multi_residents.iter().filter_map(|(k, e)| e.slot.instance().map(|h| (k.clone(), h.clone())));
+        single.chain(multi).collect()
     }
 
     pub fn register(&mut self, model: Arc<dyn ResidentModel>) {
@@ -1121,34 +1156,29 @@ impl ResidencyManager {
             .clone();
         let key = m.instance_key(action, inv).replica(replica);
         // Cross-registry guard: a key resident as a MULTI-device instance
-        // must never be claimed through the single-device path - before this
-        // check, the handle lookup below found the shared `instances` entry,
-        // then the `residents` expect() panicked ON THE DISPATCHER THREAD,
-        // killing scheduling for the whole server.
+        // must never be claimed through the single-device path (a panic here
+        // would be on the dispatcher thread, killing scheduling for the whole
+        // server).
         if self.multi_residents.contains_key(&key) {
             return Err(ClaimError::Activate(format!("{key}: resident as a multi-device instance - claim it via claim_multi, not claim")));
         }
-        // The instance object existing is still the real guard (matches the
-        // pre-Warm invariant exactly): a cold build's `residents.insert`
-        // pre-accounts the slot before `self.instances` gets the handle
-        // (via `adopt`, on the caller's thread) - so `residents` can have a
-        // NOT-yet-adopted entry for `key` while a build is in flight, and
-        // that in-flight window must keep falling into the cold-build path
-        // below (which is itself made a no-op-ish re-place by the budget
-        // already being charged), never this branch.
-        if let Some(handle) = self.instances.get(&key).cloned() {
-            // Never expect() here: this runs on the dispatcher thread, where a
-            // panic kills scheduling for every model. A handle with no
-            // residency entry is a registry-wiring bug - fail the one claim.
-            let entry = *self
-                .residents
-                .get(&key)
-                .ok_or_else(|| ClaimError::Activate(format!("{key}: instance handle exists but has no single-device residency entry (registry mismatch)")))?;
-            if entry.tier == Tier::Hot {
+        let warm = match self.residents.resident(&key) {
+            None => None,
+            Some((entry, Slot::Idle(handle))) => {
+                let handle = handle.clone();
                 self.residents.touch(&key);
-                self.residents.set_pinned(&key, true);
+                self.residents.set_slot(&key, |_| Some(Slot::Running(handle.clone())));
                 return Ok((Claimed::Hot(handle), entry.device, key));
             }
+            Some((entry, Slot::Warm(handle))) => Some((entry, handle.clone())),
+            // One claim at a time: a second one would charge the budget twice
+            // (a build in flight) or hand one instance to two groups, the
+            // first of whose release would make it evictable under the second.
+            Some((_, Slot::Building { .. } | Slot::Promoting { .. } | Slot::Running(_))) => {
+                return Err(ClaimError::NoCapacity(format!("{key}: already claimed (a build or a group in flight) - retry when that claim ends")));
+            }
+        };
+        if let Some((entry, handle)) = warm {
             // Warm: place it like a cold build (pick a device, evict if
             // needed - the entry itself is never a candidate victim of its
             // own placement, same as a cold build's `keep`), but hand back
@@ -1179,28 +1209,15 @@ impl ResidencyManager {
             self.refuse_host_short(&key, &hot_cost, Some(device), held)?;
             self.refund(&entry.cost, entry.device);
             self.charge(&hot_cost, device);
-            self.residents.retier(&key, hot_cost, device, Tier::Hot);
-            self.residents.set_pinned(&key, true);
+            let promoting = Slot::Promoting { instance: handle.clone(), since: Instant::now() };
+            self.residents.replace(&key, hot_cost, device, |_| Some(promoting));
             self.life_building(&key);
             self.event(format!("promote {key} -> {device:?} (warm->hot)"));
             return Ok((Claimed::Promote(handle), device, key));
         }
-        // Cold: place + pre-account + pin NOW (so nothing steals the budget or
+        // Cold: place + pre-account + claim NOW (so nothing steals the budget or
         // evicts the slot), but defer the potentially slow/hanging activate() to
         // the caller's thread.
-        //
-        // A key can be in `residents` WITHOUT being in `instances` while such
-        // a deferred build is in flight (insert happens here, adopt happens on
-        // the lane). Re-claiming it then would double-charge the budget and
-        // overwrite the LRU entry without releasing the old cost - previously
-        // documented as a "no-op-ish re-place" (it wasn't) and unreachable
-        // only because the Executor's `running` set happens to serialize
-        // same-key groups. The manager now enforces its own invariant.
-        if self.residents.get(&key).is_some() {
-            return Err(ClaimError::NoCapacity(format!(
-                "{key}: a deferred build for this key is already in flight - retry when it adopts or fails"
-            )));
-        }
         // A defaulted plan sized when the card was busier grows into the room the card has now, beside everything that
         // stays resident (knowledge #616).
         let room: Vec<(Device, u64)> = self.budgets.gpus().into_iter().chain(self.budgets.npus()).filter(|d| !exclude.contains(d)).map(|d| (d, self.budgets.free_on(d))).collect();
@@ -1230,18 +1247,23 @@ impl ResidencyManager {
         };
         self.refuse_host_short(&key, &cost, Some(device), 0)?;
         self.charge(&cost, device);
-        self.residents.insert(key.clone(), cost, device);
-        self.residents.set_pinned(&key, true);
+        self.residents.insert(key.clone(), cost, device, Slot::Building { since: Instant::now() });
         self.life_building(&key);
         self.event(format!("promote {key} -> {device:?} (building)"));
         Ok((Claimed::Build(m), device, key))
     }
 
     /// A deferred build succeeded: adopt the instance so later claims find it hot.
+    /// Without a build or promotion in flight for `key` there is nothing to adopt
+    /// into: that is logged, and the instance is not recorded.
     pub fn adopt(&mut self, key: &InstanceKey, handle: InstanceHandle) -> InstanceHandle {
-        self.instances.insert(key.clone(), handle.clone());
+        let since = self.residents.slot(key).and_then(Slot::building_since);
+        if since.is_none() || !self.residents.set_slot(key, |_| Some(Slot::Running(handle.clone()))) {
+            self.event(format!("adopt {key}: no build in flight - the instance is not recorded"));
+            return handle;
+        }
         self.builds += 1;
-        self.life_built(key, true);
+        self.life_built(key, since, true);
         self.event(format!("built {key}"));
         handle
     }
@@ -1251,13 +1273,12 @@ impl ResidencyManager {
     /// here; without one the budget is released at once. The claim is over -
     /// do NOT also call [`release`](Self::release).
     pub fn unwind_failed(&mut self, key: &InstanceKey) -> Option<Abandoned> {
-        let entry = self.residents.get(key).copied()?;
-        let Some(instance) = self.instances.remove(key) else {
+        let Some(instance) = self.residents.slot(key)?.instance().cloned() else {
             self.build_failed(key);
             return None;
         };
-        self.residents.remove(key);
-        self.life_built(key, false);
+        let (entry, slot) = self.residents.remove(key)?;
+        self.life_built(key, slot.building_since(), false);
         self.life_evicted(key, false);
         self.event(format!("build-failed {key} (instance abandoned)"));
         Some(Abandoned { key: key.clone(), charges: self.single_charges(&entry.cost, entry.device), instance })
@@ -1265,10 +1286,7 @@ impl ResidencyManager {
 
     /// [`Self::unwind_failed`]'s multi-device sibling.
     pub fn unwind_failed_multi(&mut self, key: &InstanceKey) -> Option<Abandoned> {
-        if !self.multi_residents.contains_key(key) {
-            return None;
-        }
-        let Some(instance) = self.instances.remove(key) else {
+        let Some(instance) = self.multi_residents.get(key)?.slot.instance().cloned() else {
             self.build_failed_multi(key);
             return None;
         };
@@ -1277,7 +1295,7 @@ impl ResidencyManager {
         if self.charges_multi_host(&entry.cost, &entry.devices) {
             charges.push((Device::Cpu, entry.cost.ram()));
         }
-        self.life_built(key, false);
+        self.life_built(key, entry.slot.building_since(), false);
         self.life_evicted(key, false);
         self.event(format!("build-failed {key} (multi-device, instance abandoned)"));
         Some(Abandoned { key: key.clone(), charges, instance })
@@ -1286,15 +1304,13 @@ impl ResidencyManager {
     /// Take an idle resident off its device without dropping it, so a later
     /// claim builds the key afresh elsewhere: for an instance on a device that
     /// stopped working, whose teardown may block in its driver. `None` when
-    /// the key is not resident, is running, or has no instance (then nothing
-    /// is held and its slot is simply freed).
+    /// the key is not resident or is claimed.
     pub fn abandon_resident(&mut self, key: &InstanceKey) -> Option<Abandoned> {
-        let entry = self.residents.get(key).copied().filter(|e| !e.pinned)?;
-        let Some(instance) = self.instances.remove(key) else {
-            self.build_failed(key);
-            return None;
+        let instance = match self.residents.slot(key)? {
+            Slot::Idle(h) | Slot::Warm(h) => h.clone(),
+            Slot::Building { .. } | Slot::Promoting { .. } | Slot::Running(_) => return None,
         };
-        self.residents.remove(key);
+        let (entry, _slot) = self.residents.remove(key)?;
         self.evictions += 1;
         self.life_evicted(key, false);
         self.event(format!("abandon {key} <- {:?}", entry.device));
@@ -1309,22 +1325,35 @@ impl ResidencyManager {
         self.event(format!("dropped {key}"));
     }
 
-    /// A deferred build failed: unwind the pre-accounted budget + resident slot.
+    /// A deferred build failed: unwind the pre-accounted budget + resident slot
+    /// (a warm instance whose promotion failed is dropped with it).
     /// The claim is over - do NOT also call [`release`](Self::release).
     pub fn build_failed(&mut self, key: &InstanceKey) {
-        if let Some(entry) = self.residents.remove(key) {
-            self.refund(&entry.cost, entry.device);
-        }
-        self.instances.remove(key);
-        self.life_built(key, false);
+        let since = match self.residents.remove(key) {
+            Some((entry, slot)) => {
+                self.refund(&entry.cost, entry.device);
+                slot.building_since()
+            }
+            None => None,
+        };
+        self.life_built(key, since, false);
         self.event(format!("build-failed {key}"));
     }
 
-    /// Unpin an instance after a run and mark it most-recently-used. An instance of a
+    /// End a claim: a running instance becomes idle and most-recently-used. An instance of a
     /// [transient](ResidentModel::transient) model (a workload) is dropped instead, returning its
-    /// reservation.
+    /// reservation. A claim that never adopted an instance (released while building or promoting) has
+    /// nothing to keep and is unwound as a failed build.
     pub fn release(&mut self, key: &InstanceKey) {
-        self.residents.set_pinned(key, false);
+        if self.residents.slot(key).is_some_and(|s| s.building_since().is_some()) {
+            self.event(format!("release {key}: its build never adopted - unwound"));
+            self.build_failed(key);
+            return;
+        }
+        self.residents.set_slot(key, |s| match s {
+            Slot::Running(h) => Some(Slot::Idle(h.clone())),
+            _ => None,
+        });
         if self.models.get(&key.model).is_some_and(|m| m.transient()) {
             self.evict_entry(key);
             return;
@@ -1379,33 +1408,23 @@ impl ResidencyManager {
         let key = m.instance_key(action, inv).replica(replica);
         // Cross-registry guard, symmetric to `claim`'s: a key resident as a
         // SINGLE-device instance must not be claimed through the multi path
-        // (the old expect("multi-resident") below panicked the dispatcher).
+        // (a panic here would be on the dispatcher thread).
         if self.residents.get(&key).is_some() {
             return Err(ClaimError::Activate(format!("{key}: resident as a single-device instance - claim it via claim, not claim_multi")));
         }
-        if let Some(handle) = self.instances.get(&key).cloned() {
-            let entry = self
-                .multi_residents
-                .get_mut(&key)
-                .ok_or_else(|| ClaimError::Activate(format!("{key}: instance handle exists but has no multi-device residency entry (registry mismatch)")))?;
-            entry.pinned = true;
+        if let Some(entry) = self.multi_residents.get_mut(&key) {
+            // One claim at a time, as for `claim`: a build in flight would be
+            // charged on every device a second time, a running instance handed
+            // to two groups.
+            let MultiSlot::Idle(handle) = &entry.slot else {
+                return Err(ClaimError::NoCapacity(format!("{key}: already claimed (a build or a group in flight) - retry when that claim ends")));
+            };
+            let handle = handle.clone();
+            entry.slot = MultiSlot::Running(handle.clone());
             self.multi_claims += 1;
             entry.last_claimed = self.multi_claims;
             let devices = entry.devices.clone();
             return Ok((ClaimedMulti::Hot(handle), devices, key));
-        }
-        // A build for this key is already reserved (present in `multi_residents`,
-        // budget already allocated on every device) but not yet adopted (absent
-        // from `instances`) -- i.e. between a PRIOR `claim_multi`'s `Build` result
-        // and its caller's `adopt_multi`. Re-running the placement logic below
-        // would allocate budget a SECOND time on every device for the same
-        // instance. The `Executor` never triggers this in practice (its `running`
-        // set keeps a key out of `group_rows` for exactly this window), but
-        // `ResidencyManager` itself has no other guard against a caller that
-        // isn't protected that way, so make the double-claim impossible here
-        // rather than relying on every future caller getting it right.
-        if self.multi_residents.contains_key(&key) {
-            return Err(ClaimError::NoCapacity(format!("{key}: build already in flight")));
         }
         let cost = self.hot_cost_multi(&*m, &key);
         let wanted: Vec<Device> = cost.devices().collect();
@@ -1516,7 +1535,7 @@ impl ResidencyManager {
         }
         self.charge_multi_host(&cost, &devices);
         self.multi_claims += 1;
-        self.multi_residents.insert(key.clone(), MultiEntry { cost, devices: devices.clone(), pinned: true, last_claimed: self.multi_claims });
+        self.multi_residents.insert(key.clone(), MultiEntry { cost, devices: devices.clone(), slot: MultiSlot::Building { since: Instant::now() }, last_claimed: self.multi_claims });
         self.life_building(&key);
         self.event(format!("promote {key} -> {devices:?} (building, multi-device)"));
         Ok((ClaimedMulti::Build(m), devices, key))
@@ -1524,10 +1543,10 @@ impl ResidencyManager {
 
     /// The idle multi-device instances to evict so `cost` fits, the least
     /// recently claimed first, or `None` when evicting every idle one would
-    /// still not make room (nothing is destroyed on a `None`, and a pinned
-    /// instance, one a job is running on, is never a candidate).
+    /// still not make room (nothing is destroyed on a `None`, and a claimed
+    /// instance is never a candidate).
     fn plan_multi_eviction(&self, cost: &MultiDeviceCost) -> Option<Vec<InstanceKey>> {
-        let mut idle: Vec<(&InstanceKey, &MultiEntry)> = self.multi_residents.iter().filter(|(_, e)| !e.pinned).collect();
+        let mut idle: Vec<(&InstanceKey, &MultiEntry)> = self.multi_residents.iter().filter(|(_, e)| !e.slot.claimed()).collect();
         idle.sort_by_key(|(_, e)| e.last_claimed);
         let mut chosen: Vec<&MultiEntry> = Vec::new();
         let mut keys = Vec::new();
@@ -1544,9 +1563,14 @@ impl ResidencyManager {
 
     /// [`Self::adopt`]'s multi-device sibling.
     pub fn adopt_multi(&mut self, key: &InstanceKey, handle: InstanceHandle) -> InstanceHandle {
-        self.instances.insert(key.clone(), handle.clone());
+        let Some(entry) = self.multi_residents.get_mut(key).filter(|e| matches!(e.slot, MultiSlot::Building { .. })) else {
+            self.event(format!("adopt {key}: no multi-device build in flight - the instance is not recorded"));
+            return handle;
+        };
+        let since = entry.slot.building_since();
+        entry.slot = MultiSlot::Running(handle.clone());
         self.builds += 1;
-        self.life_built(key, true);
+        self.life_built(key, since, true);
         self.event(format!("built {key} (multi-device)"));
         handle
     }
@@ -1554,25 +1578,32 @@ impl ResidencyManager {
     /// [`Self::build_failed`]'s multi-device sibling: unwinds the
     /// pre-accounted budget on EVERY device this claim reserved.
     pub fn build_failed_multi(&mut self, key: &InstanceKey) {
-        if let Some(entry) = self.multi_residents.remove(key) {
-            for &d in &entry.devices {
-                self.budgets.release(d, entry.cost.on(d));
+        let since = match self.multi_residents.remove(key) {
+            Some(entry) => {
+                self.refund_multi(&entry);
+                entry.slot.building_since()
             }
-            self.refund_multi_host(&entry.cost, &entry.devices);
-        }
-        self.instances.remove(key);
-        self.life_built(key, false);
+            None => None,
+        };
+        self.life_built(key, since, false);
         self.event(format!("build-failed {key} (multi-device)"));
     }
 
     /// [`Self::release`]'s multi-device sibling. An instance of a [transient](ResidentModel::transient) model (a
     /// workload on several cards, [`Self::claim_cards`]) is dropped instead, returning every card's charge.
     pub fn release_multi(&mut self, key: &InstanceKey) {
-        if let Some(entry) = self.multi_residents.get_mut(key) {
-            entry.pinned = false;
-            if self.models.get(&key.model).is_some_and(|m| m.transient()) {
-                self.evict_multi(key);
+        let Some(entry) = self.multi_residents.get_mut(key) else { return };
+        let handle = match &entry.slot {
+            MultiSlot::Building { .. } => {
+                self.event(format!("release {key}: its multi-device build never adopted - unwound"));
+                self.build_failed_multi(key);
+                return;
             }
+            MultiSlot::Running(h) | MultiSlot::Idle(h) => h.clone(),
+        };
+        entry.slot = MultiSlot::Idle(handle);
+        if self.models.get(&key.model).is_some_and(|m| m.transient()) {
+            self.evict_multi(key);
         }
     }
 
@@ -1584,37 +1615,36 @@ impl ResidencyManager {
     /// directly.
     ///
     /// Refuses (returns `false`, evicts nothing) while the instance is
-    /// PINNED - a lane is actively running a job against it (`claim_multi`
-    /// pins on every claim; `release_multi` unpins after). Evicting out from
-    /// under a running job would drop the `Instance` (freeing its GPU memory)
-    /// while a lane still holds a strong `Arc` to it and is mid-call - the
-    /// budget would say the memory is free while the lane is still using it,
-    /// exactly the kind of lying figure this crate's `multi` module exists to
-    /// avoid. Returns `true` if an unpinned entry was found and evicted;
-    /// `true` is also NOT returned for a key that was never resident (no-op,
-    /// same as `false`) - check separately if the caller needs to
-    /// distinguish "refused" from "nothing to evict".
+    /// CLAIMED - building, or a lane is running a job against it. Evicting
+    /// out from under a running job would drop the `Instance` (freeing its GPU
+    /// memory) while a lane still holds a strong `Arc` to it and is mid-call -
+    /// the budget would say the memory is free while the lane is still using
+    /// it, exactly the kind of lying figure this crate's `multi` module exists
+    /// to avoid. Returns `true` if an idle entry was found and evicted; a key
+    /// that was never resident answers `false` too - check separately if the
+    /// caller needs to distinguish "refused" from "nothing to evict".
     pub fn evict_multi(&mut self, key: &InstanceKey) -> bool {
-        match self.multi_residents.get(key) {
-            None => false,
-            Some(entry) if entry.pinned => false,
-            Some(_) => {
-                let entry = self.multi_residents.remove(key).expect("checked Some above");
-                for &d in &entry.devices {
-                    self.budgets.release(d, entry.cost.on(d));
-                }
-                self.refund_multi_host(&entry.cost, &entry.devices);
-                self.instances.remove(key);
-                self.evictions += 1;
-                self.life_evicted(key, false);
-                self.event(format!("evict {key} <- {:?} (multi-device)", entry.devices));
-                true
-            }
+        if self.multi_residents.get(key).is_none_or(|e| e.slot.claimed()) {
+            return false;
         }
+        let Some(entry) = self.multi_residents.remove(key) else { return false };
+        self.refund_multi(&entry);
+        self.evictions += 1;
+        self.life_evicted(key, false);
+        self.event(format!("evict {key} <- {:?} (multi-device)", entry.devices));
+        true
+    }
+
+    /// Give back everything a multi-device entry is charged, on every device and the host.
+    fn refund_multi(&mut self, entry: &MultiEntry) {
+        for &d in &entry.devices {
+            self.budgets.release(d, entry.cost.on(d));
+        }
+        self.refund_multi_host(&entry.cost, &entry.devices);
     }
 
     /// Run several same-key invocations of one action on a single hot instance -
-    /// the hot-path-reuse batch. The instance is promoted once and pinned for the
+    /// the hot-path-reuse batch. The instance is promoted once and claimed for the
     /// whole group (so it can't be evicted between jobs), then its `run_batch` runs
     /// them (a model with real batch support does one forward; others loop).
     pub fn run_batch(&mut self, model: &str, action: &str, invs: &[Invocation], progress: &mut dyn FnMut(Progress)) -> Result<Vec<ActionResult>, String> {
@@ -1626,42 +1656,24 @@ impl ResidencyManager {
     }
 
     /// Public single-device sibling of [`Self::evict_multi`] - same
-    /// pinned-refusal contract: refuses (returns `false`, evicts nothing)
-    /// while a job is actively running against `key`, or if it isn't
+    /// claimed-refusal contract: refuses (returns `false`, evicts nothing)
+    /// while `key` is building or a job is running against it, or if it isn't
     /// resident at all. For a caller that genuinely wants a specific
     /// instance gone right now - e.g. swapping in a newly-trained LoRA
     /// adapter (self-improve roadmap P4/P5's continuous-training hot-swap:
     /// bump the served model-card's adapter path, then call this so the
     /// NEXT claim rebuilds against it instead of reusing the stale Hot/Warm
     /// instance) - as opposed to [`Self::evict_entry`] below, the automatic
-    /// make-room-for-something-else path, whose only caller already
-    /// excludes pinned candidates upstream (`Residents::lru_on`) and so
-    /// never needed its own check.
+    /// make-room-for-something-else path, whose callers are offered only
+    /// idle candidates (`Residents::lru_on`).
     pub fn evict(&mut self, key: &InstanceKey) -> bool {
-        match self.residents.get(key) {
-            None => false,
-            Some(e) if e.pinned => false,
-            Some(_) => {
-                self.evict_entry(key);
-                true
-            }
+        if self.residents.slot(key).is_none_or(Slot::claimed) {
+            return false;
         }
+        self.evict_entry(key);
+        true
     }
 
-    /// Demote (drop) an instance, freeing its device memory.
-    /// Free `key`'s device slot to make room for something else. Tries a
-    /// soft demotion to `Tier::Warm` first (releases the device buffers,
-    /// keeps the `Instance` and its host bytes alive, so a later claim for
-    /// the same key can [`Instance::promote`] straight back instead of
-    /// rebuilding from the checkpoint) - this is the entire "made real"
-    /// part of `Tier::Warm`: every existing caller of `evict_entry` gets it
-    /// for free, with zero behaviour change for a model that hasn't opted
-    /// in, since `demote` defaults to `Err` and this falls straight through
-    /// to the original full-drop below whenever it does.
-    ///
-    /// Not pinned-checked: its only caller (the eviction-planner path above)
-    /// already excludes pinned candidates before this ever runs - see
-    /// [`Self::evict`] for the pinned-safe public entry point.
     /// Re-size each accelerator's budget from a LIVE measurement of how much
     /// of it is free, so a neighbouring process taking or releasing VRAM
     /// changes what this scheduler believes it may use.
@@ -1717,7 +1729,7 @@ impl ResidencyManager {
     /// `plan_eviction_with` offers the host tier as its last class, which is
     /// what makes "never fail" true. It is still the slowest possible answer,
     /// so before taking it, try the one victim class that planner cannot see:
-    /// an unpinned multi-device resident sitting on a card
+    /// an idle multi-device resident sitting on a card
     /// ([`Self::evict_multi_to_fit`]). Order of preference, fastest first:
     /// single-device eviction on an accelerator, then multi-device eviction on
     /// an accelerator, then the host tier.
@@ -1742,7 +1754,7 @@ impl ResidencyManager {
         Some(p.device)
     }
 
-    /// Free a CARD for a single-device claim by dropping unpinned
+    /// Free a CARD for a single-device claim by dropping idle
     /// multi-device residents that occupy it.
     ///
     /// `plan_eviction_with` reads `self.residents` only; `multi_residents` is
@@ -1768,7 +1780,7 @@ impl ResidencyManager {
     }
 
     /// Read-only half of [`Self::evict_multi_to_fit`]: the card a single-device `cost` could be given by dropping
-    /// unpinned multi-device residents, and which ones, or `None` when no card can be freed enough. Shared with
+    /// idle multi-device residents, and which ones, or `None` when no card can be freed enough. Shared with
     /// [`Self::placeable`], which must agree with what `claim` will do: a job `placeable` rejects is never claimed,
     /// so it would wait out its admission deadline although `claim` would have made room.
     fn plan_multi_victims(&self, cost: &MemCost, exclude: &HashSet<Device>) -> Option<(Device, Vec<InstanceKey>)> {
@@ -1785,7 +1797,7 @@ impl ResidencyManager {
             let mut victims: Vec<(InstanceKey, u64)> = self
                 .multi_residents
                 .iter()
-                .filter(|(_, e)| !e.pinned && e.devices.contains(&d))
+                .filter(|(_, e)| !e.slot.claimed() && e.devices.contains(&d))
                 .map(|(k, e)| (k.clone(), e.cost.on(d)))
                 .collect();
             victims.sort_by_key(|(k, bytes)| (*bytes, format!("{k}")));
@@ -1901,45 +1913,57 @@ impl ResidencyManager {
         cost.ram() > 0 && !devices.contains(&Device::Cpu) && self.budgets.get(Device::Cpu).is_some_and(|b| b.total > 0)
     }
 
+    /// Free `key`'s device slot to make room for something else. Tries a
+    /// soft demotion to `Tier::Warm` first (releases the device buffers,
+    /// keeps the `Instance` and its host bytes alive, so a later claim for
+    /// the same key can [`Instance::promote`] straight back instead of
+    /// rebuilding from the checkpoint); a model that hasn't opted in
+    /// (`demote` defaults to `Err`) is dropped. A claimed slot is never
+    /// taken: the planners only offer idle ones, and one that is claimed
+    /// anyway is refused here, where the slot says so.
     fn evict_entry(&mut self, key: &InstanceKey) {
-        if let Some(entry) = self.residents.get(key).copied() {
-            if entry.tier == Tier::Hot {
-                if let (Some(handle), Some(model)) = (self.instances.get(key).cloned(), self.models.get(&key.model).cloned()) {
-                    let warm_cost = model.estimate_at(key, Tier::Warm);
-                    // The Warm copy is a real host-RAM charge - it must FIT
-                    // (pool-aware: on a unified-memory box the HOST_POOL is
-                    // the same physical bytes the accelerators use). Checked
-                    // BEFORE `demote()` releases anything: repeated multi-GB
-                    // demotions that nothing refuses are exactly the swap
-                    // cliff memauth's doc warns about. When it doesn't fit,
-                    // fall through to the full drop below - freeing the
-                    // device slot is the caller's actual requirement; keeping
-                    // a warm copy is only an optimization. What the Hot
-                    // entry already holds on the host is freed by the same
-                    // move, so only the difference has to fit.
-                    //
-                    // An instance whose demotion keeps a device context of its own (a worker process's) stays Warm
-                    // on its card, charged that context there: the context is what is left of it on the card.
-                    let home = if warm_cost.context > 0 { entry.device } else { Device::Cpu };
-                    let held = host_part(&self.single_charges(&entry.cost, entry.device));
-                    let need = host_part(&self.single_charges(&warm_cost, home)).saturating_sub(held);
-                    if self.budgets.fits_on(Device::Cpu, need) && handle.lock().unwrap().demote(Tier::Warm).is_ok() {
-                        self.refund(&entry.cost, entry.device);
-                        self.charge(&warm_cost, home);
-                        self.residents.retier(key, warm_cost, home, Tier::Warm);
-                        self.life_evicted(key, true);
-                        self.event(format!("demote {key} <- {:?} (warm)", entry.device));
-                        return;
-                    }
-                }
+        let (entry, idle) = match self.residents.resident(key) {
+            None => return,
+            Some((entry, Slot::Idle(handle))) => (entry, Some(handle.clone())),
+            Some((entry, Slot::Warm(_))) => (entry, None),
+            Some((_, Slot::Building { .. } | Slot::Promoting { .. } | Slot::Running(_))) => {
+                self.event(format!("evict {key}: refused, a claim holds it"));
+                return;
+            }
+        };
+        if let (Some(handle), Some(model)) = (idle, self.models.get(&key.model).cloned()) {
+            let warm_cost = model.estimate_at(key, Tier::Warm);
+            // The Warm copy is a real host-RAM charge - it must FIT
+            // (pool-aware: on a unified-memory box the HOST_POOL is
+            // the same physical bytes the accelerators use). Checked
+            // BEFORE `demote()` releases anything: repeated multi-GB
+            // demotions that nothing refuses are exactly the swap
+            // cliff memauth's doc warns about. When it doesn't fit,
+            // fall through to the full drop below - freeing the
+            // device slot is the caller's actual requirement; keeping
+            // a warm copy is only an optimization. What the Hot
+            // entry already holds on the host is freed by the same
+            // move, so only the difference has to fit.
+            //
+            // An instance whose demotion keeps a device context of its own (a worker process's) stays Warm
+            // on its card, charged that context there: the context is what is left of it on the card.
+            let home = if warm_cost.context > 0 { entry.device } else { Device::Cpu };
+            let held = host_part(&self.single_charges(&entry.cost, entry.device));
+            let need = host_part(&self.single_charges(&warm_cost, home)).saturating_sub(held);
+            if self.budgets.fits_on(Device::Cpu, need) && handle.lock().unwrap().demote(Tier::Warm).is_ok() {
+                self.refund(&entry.cost, entry.device);
+                self.charge(&warm_cost, home);
+                self.residents.replace(key, warm_cost, home, |_| Some(Slot::Warm(handle.clone())));
+                self.life_evicted(key, true);
+                self.event(format!("demote {key} <- {:?} (warm)", entry.device));
+                return;
             }
         }
-        // Full drop: today's only behaviour, and the fallback whenever
-        // `demote` isn't supported, the entry was already below Hot, or the
-        // model/instance lookup above came up empty.
-        if let Some(entry) = self.residents.remove(key) {
+        // Full drop: the fallback whenever `demote` isn't supported, the
+        // instance was already Warm, or its model is gone. Dropping the slot
+        // drops the Instance, which frees the device.
+        if let Some((entry, _slot)) = self.residents.remove(key) {
             self.refund(&entry.cost, entry.device);
-            self.instances.remove(key); // drops the Instance → frees the GPU
             self.evictions += 1;
             self.life_evicted(key, false);
             self.event(format!("evict {key} <- {:?}", entry.device));
@@ -2685,7 +2709,7 @@ mod tests {
         assert!(report.placements.is_empty(), "a multi-device instance must not also appear in the single-device placements list");
 
         mgr.release_multi(&key);
-        drop(handle); // drop this test's OWN strong ref -- evict_multi's removal from `instances` is not the last one otherwise
+        drop(handle); // drop this test's OWN strong ref -- evict_multi's removal of the slot is not the last one otherwise
         mgr.evict_multi(&key);
         assert_eq!(live.load(Ordering::SeqCst), 0, "evict_multi must free every device");
         assert_eq!(mgr.budgets().get(Device::Gpu(0)).unwrap().used, 0);

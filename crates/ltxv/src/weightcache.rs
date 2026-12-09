@@ -198,7 +198,7 @@ impl WeightStore {
 /// policy object rather than transcribing its formula is the point: when the
 /// residency benchmark re-tunes it, this cache inherits the new rule.
 fn score<W>(slot: &Slot<W>, now: u64) -> f64 {
-    let e = Entry { cost: MemCost::new(0, slot.bytes), device: Device::Cpu, last_use: slot.last_use, uses: slot.uses, pinned: false, tier: Tier::Warm };
+    let e = Entry { cost: MemCost::new(0, slot.bytes), device: Device::Cpu, last_use: slot.last_use, uses: slot.uses, tier: Tier::Warm };
     CostAware.score(&e, now)
 }
 

@@ -360,6 +360,10 @@ pub const METRICS_PUBLISH_INTERVAL: std::time::Duration = std::time::Duration::f
 /// ([`crate::Executor::model_decode_slots`]).
 pub const ADMITTED_WIDTH: &str = "admitted_width";
 
+/// A built instance as the manager holds it: shared with the lane that runs it,
+/// which runs it outside the manager lock.
+pub type InstanceHandle = std::sync::Arc<std::sync::Mutex<Box<dyn Instance>>>;
+
 /// A built, Hot model instance. Dropping it frees the device memory (RAII), so the
 /// manager demotes simply by dropping. Actions run on the manager's worker thread,
 /// never on an async/bus thread.

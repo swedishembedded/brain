@@ -324,6 +324,41 @@ fn a_multi_device_claim_is_charged_on_every_device_and_released_from_each() {
     assert_eq!(live.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn one_claim_at_a_time_and_a_claim_that_never_adopted_is_unwound_by_its_release() {
+    let live = Arc::new(AtomicI64::new(0));
+    let mut mgr = manager(&live);
+    // Building, promoting or running, a second claim of the same key is refused: it would charge the build twice or
+    // hand one instance to two groups.
+    let (claimed, device, key) = mgr.claim("s0", "a0", &inv(), 0, &no_exclude()).expect("claims");
+    assert!(matches!(mgr.claim("s0", "a0", &inv(), 0, &no_exclude()), Err(ClaimError::NoCapacity(_))), "building");
+    let _ = adopt(&mut mgr, claimed, device, &key);
+    assert!(matches!(mgr.claim("s0", "a0", &inv(), 0, &no_exclude()), Err(ClaimError::NoCapacity(_))), "running");
+    mgr.release(&key);
+    assert!(mgr.evict(&key));
+    let (claimed, _, _) = mgr.claim("s0", "a0", &inv(), 0, &no_exclude()).expect("claims warm");
+    assert!(matches!(claimed, Claimed::Promote(_)));
+    assert!(matches!(mgr.claim("s0", "a0", &inv(), 0, &no_exclude()), Err(ClaimError::NoCapacity(_))), "promoting");
+    drop(claimed);
+    // Released before it adopted, a promotion never happened: unwound, the warm instance dropped with it.
+    mgr.release(&key);
+    assert!(!mgr.is_resident(&key));
+    assert_eq!((used(&mgr, device), used(&mgr, Device::Cpu), live.load(Ordering::SeqCst)), (0, 0, 0));
+    // The same for a cold build, single- and multi-device.
+    let (_, device, key) = mgr.claim("s1", "a0", &inv(), 0, &no_exclude()).expect("claims");
+    mgr.release(&key);
+    assert_eq!((mgr.is_resident(&key), used(&mgr, device)), (false, 0));
+    let (_, _, key) = mgr.claim_multi("m0", "a0", &inv(), 0, &no_exclude()).expect("claims");
+    assert!(matches!(mgr.claim_multi("m0", "a0", &inv(), 0, &no_exclude()), Err(ClaimError::NoCapacity(_))));
+    mgr.release_multi(&key);
+    assert_eq!((mgr.is_resident(&key), used(&mgr, Device::Gpu(0)), used(&mgr, Device::Gpu(1))), (false, 0, 0));
+    // An instance adopted with no build in flight is not recorded: nothing is charged for it, nothing claims it.
+    let stray = InstanceKey::new("s2", "a0");
+    let _ = mgr.adopt(&stray, Arc::new(Mutex::new(built(&stray, true, &live))));
+    assert!(!mgr.is_resident(&stray));
+    assert_eq!(live.load(Ordering::SeqCst), 0, "the caller's handle was the last one");
+}
+
 // ------------------------------------------------------------ random sequences
 
 /// Where the test believes a key is.
