@@ -463,17 +463,7 @@ impl Horizon {
         ];
         for (l, blk) in k.blocks.iter().enumerate() {
             let pn = |name: &str| format!("visit.blocks.{l}.{name}");
-            steps.push(block::layernorm_fwd(
-                g,
-                &LN_IDS,
-                &k.x[l],
-                self.w(&pn("ln1.weight")),
-                self.w(&pn("ln1.bias")),
-                &blk.ln1_out,
-                d,
-                rows,
-                LN_EPS,
-            ));
+            self.ops.layernorm(&mut steps, ln_rows(d, rows), &k.x[l], (self.w(&pn("ln1.weight")), self.w(&pn("ln1.bias"))), &blk.ln1_out);
             match &blk.mixer {
                 MixerBufs::Attention(a) => steps.extend(self.stack_attention_forward(k, blk, a, &pn)),
                 MixerBufs::Gdn(gb) => steps.extend(self.stack_gdn_forward(k, blk, gb, &pn)),
@@ -492,20 +482,8 @@ impl Horizon {
                 &k.x[l + 1],
             ));
         }
-        steps.extend([
-            block::layernorm_fwd(
-                g,
-                &LN_IDS,
-                k.x.last().expect("a stack has a state"),
-                self.w("visit.ln_f.weight"),
-                self.w("visit.ln_f.bias"),
-                &k.xf,
-                d,
-                rows,
-                LN_EPS,
-            ),
-            g.step(EMBED, &[&k.query_rows, &k.xf, &self.z], &[d, b], b * d),
-        ]);
+        self.ops.layernorm(&mut steps, ln_rows(d, rows), k.x.last().expect("a stack has a state"), (self.w("visit.ln_f.weight"), self.w("visit.ln_f.bias")), &k.xf);
+        steps.push(g.step(EMBED, &[&k.query_rows, &k.xf, &self.z], &[d, b], b * d));
         steps
     }
 

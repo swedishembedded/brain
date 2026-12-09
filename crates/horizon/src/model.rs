@@ -24,8 +24,8 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use gpu_core::{BufUsage, DeviceBuffer, Gpu, Step};
-use model::block::{self, Bidir, BidirIds, LayerNormIds};
-use model::ops::{DenseRows, Ops, Weight};
+use model::block::{self, Bidir, BidirIds};
+use model::ops::{DenseRows, NormRows, Ops, Weight};
 use model::saved::{Residuals, SavedPolicy};
 use model::streamed::StreamedStore;
 use model::segmented::SegmentedPass;
@@ -47,72 +47,66 @@ const MATMUL_DX: usize = 2;
 const MATMUL_DW: usize = 3;
 const MUL: usize = 4;
 const ADD2: usize = 5;
-const LAYERNORM: usize = 6;
-const LN_STATS: usize = 7;
-const LN_DX: usize = 8;
-const LAYERNORM_ROWS: usize = 11;
-const LN_STATS_ROWS: usize = 12;
-const LN_DX_ROWS: usize = 13;
-const KEYPAD: usize = 21;
-const GELU: usize = 22;
-const GELU_BWD: usize = 23;
-const EMB_BWD: usize = 24;
-const ROW_SCATTER: usize = 25;
-const PEXP_VALUE: usize = 26;
-const PEXP_GRAD: usize = 27;
-const GAUSS_VALUE: usize = 28;
-const GAUSS_GRAD: usize = 29;
-const GRADNORM_SQ: usize = 30;
-const GRAD_SCALE: usize = 31;
-const ADAMW: usize = 32;
-const CLIP_COEF: usize = 33;
-const GRAD_SCALE_BUF: usize = 34;
-const MATMUL_DX_REG: usize = 35;
-const MATMUL_DW_REG: usize = 36;
-const BIAS_GRAD_PART: usize = 37;
-const BIAS_GRAD_FINAL: usize = 38;
-const SEGMENT_SUM: usize = 39;
-const SEGMENT_BCAST: usize = 40;
-const CT_SCAN: usize = 41;
-const CT_SCAN_BWD: usize = 42;
-const ROPE_POS: usize = 43;
-const MATMUL_DW_SPLITK: usize = 44;
-const DW_SPLITK_REDUCE: usize = 45;
-const LN_DGAMMA_PART: usize = 46;
-const EMB_BWD_PART: usize = 47;
+const KEYPAD: usize = 13;
+const GELU: usize = 14;
+const GELU_BWD: usize = 15;
+const EMB_BWD: usize = 16;
+const ROW_SCATTER: usize = 17;
+const PEXP_VALUE: usize = 18;
+const PEXP_GRAD: usize = 19;
+const GAUSS_VALUE: usize = 20;
+const GAUSS_GRAD: usize = 21;
+const GRADNORM_SQ: usize = 22;
+const GRAD_SCALE: usize = 23;
+const ADAMW: usize = 24;
+const CLIP_COEF: usize = 25;
+const GRAD_SCALE_BUF: usize = 26;
+const MATMUL_DX_REG: usize = 27;
+const MATMUL_DW_REG: usize = 28;
+const BIAS_GRAD_PART: usize = 29;
+const BIAS_GRAD_FINAL: usize = 30;
+const SEGMENT_SUM: usize = 31;
+const SEGMENT_BCAST: usize = 32;
+const CT_SCAN: usize = 33;
+const CT_SCAN_BWD: usize = 34;
+const ROPE_POS: usize = 35;
+const MATMUL_DW_SPLITK: usize = 36;
+const DW_SPLITK_REDUCE: usize = 37;
+const LN_DGAMMA_PART: usize = 38;
+const EMB_BWD_PART: usize = 39;
 // The Gated DeltaNet recurrence (`model::gdn`) and its two gates.
-const BMM: usize = 48;
-const BMM_ACC: usize = 49;
-const GDN_CHUNK_CUMSUM_STEP: usize = 50;
-const GDN_DECAY_MASK: usize = 51;
-const GDN_MASK_STRICT_LOWER: usize = 52;
-const GDN_UT_STEP: usize = 53;
-const GDN_ADD_IDENTITY: usize = 54;
-const SCALE_ROW: usize = 55;
-const GDN_ROW_SCALE_OFF: usize = 56;
-const GDN_DECAY_SCALE: usize = 57;
-const GDN_STATE_DECAY: usize = 58;
-const EXP: usize = 59;
-const SUB: usize = 60;
-const REGION_COPY: usize = 61;
-const SPLICE_ADD: usize = 62;
-const ROW_DOT: usize = 63;
-const SCALE_ADD: usize = 64;
-const GDN_CHUNK_REVERSE_CUMSUM_STEP: usize = 65;
-const GDN_UT_BWD_DATTN0: usize = 66;
-const GDN_UT_BWD_DTMAT: usize = 67;
-const GDN_MASK_STRICT_LOWER_BWD: usize = 68;
-const GDN_DECAY_MASK_BWD: usize = 69;
-const GDN_DECAY_SCALE_BWD: usize = 70;
-const GDN_DECAY_SCALE_BWD_LAST: usize = 71;
-const GDN_STATE_DECAY_BWD_DSCALE: usize = 72;
-const GDN_UT_FWD: usize = 73;
-const BMM_TILED: usize = 74;
-const GDN_LAYOUT_PERMUTE: usize = 75;
-const L2NORM_SCALE: usize = 76;
-const L2NORM_SCALE_DX: usize = 77;
-const GDN_GAP_GATE: usize = 78;
-const GDN_GAP_GATE_BWD: usize = 79;
+const BMM: usize = 40;
+const BMM_ACC: usize = 41;
+const GDN_CHUNK_CUMSUM_STEP: usize = 42;
+const GDN_DECAY_MASK: usize = 43;
+const GDN_MASK_STRICT_LOWER: usize = 44;
+const GDN_UT_STEP: usize = 45;
+const GDN_ADD_IDENTITY: usize = 46;
+const SCALE_ROW: usize = 47;
+const GDN_ROW_SCALE_OFF: usize = 48;
+const GDN_DECAY_SCALE: usize = 49;
+const GDN_STATE_DECAY: usize = 50;
+const EXP: usize = 51;
+const SUB: usize = 52;
+const REGION_COPY: usize = 53;
+const SPLICE_ADD: usize = 54;
+const ROW_DOT: usize = 55;
+const SCALE_ADD: usize = 56;
+const GDN_CHUNK_REVERSE_CUMSUM_STEP: usize = 57;
+const GDN_UT_BWD_DATTN0: usize = 58;
+const GDN_UT_BWD_DTMAT: usize = 59;
+const GDN_MASK_STRICT_LOWER_BWD: usize = 60;
+const GDN_DECAY_MASK_BWD: usize = 61;
+const GDN_DECAY_SCALE_BWD: usize = 62;
+const GDN_DECAY_SCALE_BWD_LAST: usize = 63;
+const GDN_STATE_DECAY_BWD_DSCALE: usize = 64;
+const GDN_UT_FWD: usize = 65;
+const BMM_TILED: usize = 66;
+const GDN_LAYOUT_PERMUTE: usize = 67;
+const L2NORM_SCALE: usize = 68;
+const L2NORM_SCALE_DX: usize = 69;
+const GDN_GAP_GATE: usize = 70;
+const GDN_GAP_GATE_BWD: usize = 71;
 /// Partial gradients the token-table backward may hold at once: bounds its
 /// row blocks for a large vocabulary.
 const EMB_PART_ELEMS: u64 = 1 << 22;
@@ -129,23 +123,18 @@ const DW_SPLITK_MAX_SLICES: u32 = 128;
 const BIAS_GRAD_CHUNKS: u32 = 64;
 
 const BIDIR: BidirIds = BidirIds {
-    scores: 14,
-    softmax: 15,
-    apply: 16,
-    dscores: 17,
-    dv: 18,
-    dq: 19,
-    dk: 20,
+    scores: 6,
+    softmax: 7,
+    apply: 8,
+    dscores: 9,
+    dv: 10,
+    dq: 11,
+    dk: 12,
 };
-const LN_IDS: LayerNormIds = LayerNormIds {
-    layernorm: LAYERNORM,
-    layernorm_rows: Some(LAYERNORM_ROWS),
-    ln_stats: LN_STATS,
-    ln_stats_rows: Some(LN_STATS_ROWS),
-    layernorm_dx: LN_DX,
-    layernorm_dx_rows: Some(LN_DX_ROWS),
-};
-const LN_EPS: f32 = 1e-5;
+/// `rows` LayerNorm rows of `d`, at the model's epsilon.
+fn ln_rows(d: u32, rows: u32) -> NormRows {
+    NormRows { dim: d, rows, eps: 1e-5 }
+}
 
 /// The kernels this model dispatches by index, in index order (every slot constant above is a position in this
 /// list). [`PIPELINES`] is this table followed by the shared façade's set, which the linears run through.
@@ -156,16 +145,6 @@ const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("matmul_dw", kernels::MATMUL_DW),
     ("mul", kernels::MUL),
     ("add2", kernels::ADD2),
-    ("layernorm", kernels::LAYERNORM),
-    ("ln_stats", kernels::LN_STATS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    // Unused since the two-stage LayerNorm gradients; kept so the indices
-    // after them stay put.
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
     ("attn_scores_bidir", kernels::ATTN_SCORES_BIDIR),
     ("attn_softmax_bidir", kernels::ATTN_SOFTMAX_BIDIR),
     ("attn_apply_bidir", kernels::ATTN_APPLY_BIDIR),
@@ -249,12 +228,14 @@ const INDEXED_PIPELINES: &[(&str, &str)] = &[
 ];
 
 /// Every kernel a `Gpu` running the model registers: [`INDEXED_PIPELINES`], then what [`Ops`] resolves by name. Every
-/// linear runs through [`Ops::linear`]; a kernel is compiled on its first dispatch, so the façade kernels the model
-/// never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
+/// linear runs through [`Ops::linear`] and every LayerNorm through [`Ops::layernorm`] (its statistics and input
+/// gradient through [`Ops::layernorm_stats`] / [`Ops::layernorm_dx`]); a kernel is compiled on its first dispatch, so
+/// the façade kernels the model never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
 pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_PIPELINES.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
     model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
     list
 });
 
@@ -794,28 +775,10 @@ impl Horizon {
         rows: u32,
     ) -> Vec<Step> {
         let d = self.cfg.d_model;
-        let mut s = vec![block::ln_stats_fwd(
-            &self.gpu,
-            &LN_IDS,
-            x,
-            &self.ln_mean,
-            &self.ln_inv,
-            d,
-            rows,
-            LN_EPS,
-        )];
+        let mut s = Vec::new();
+        self.ops.layernorm_stats(&mut s, ln_rows(d, rows), x, &self.ln_mean, &self.ln_inv);
         s.extend(self.ln_param_grads(dy, x, self.ps.g(gamma), self.ps.g(beta), d, rows));
-        s.push(block::layernorm_dx_bwd(
-            &self.gpu,
-            &LN_IDS,
-            x,
-            self.w(gamma),
-            dy,
-            dx,
-            d,
-            rows,
-            LN_EPS,
-        ));
+        self.ops.layernorm_dx(&mut s, ln_rows(d, rows), (x, self.w(gamma)), dy, dx);
         s
     }
 
@@ -834,18 +797,9 @@ impl Horizon {
         let g = &self.gpu;
         let (d, ff) = (self.cfg.d_model, self.cfg.d_ff);
         let pn = |name: &str| self.w(&format!("{prefix}{name}"));
-        vec![
-            block::layernorm_fwd(
-                g,
-                &LN_IDS,
-                x_mid,
-                pn("ln2.weight"),
-                pn("ln2.bias"),
-                ln2_out,
-                d,
-                rows,
-                LN_EPS,
-            ),
+        let mut s = Vec::new();
+        self.ops.layernorm(&mut s, ln_rows(d, rows), x_mid, (pn("ln2.weight"), pn("ln2.bias")), ln2_out);
+        s.extend([
             self.mm(ln2_out, pn("ffn.up.weight"), up_pre, rows, d, ff),
             g.step(
                 BIAS_ADD,
@@ -862,7 +816,8 @@ impl Horizon {
                 rows * d,
             ),
             g.step(ADD2, &[x_mid, ffn_out, out], &[rows * d], rows * d),
-        ]
+        ]);
+        s
     }
 
     /// The adjoint of [`Self::mlp_forward_steps`]: from `d_out` (the gradient
@@ -964,17 +919,7 @@ impl Horizon {
         let a = self.bidir();
         let lb = &self.layers[l];
         let pn = |name: &str| format!("blocks.{l}.{name}");
-        s.push(block::layernorm_fwd(
-            g,
-            &LN_IDS,
-            &self.res[l],
-            self.w(&pn("ln1.weight")),
-            self.w(&pn("ln1.bias")),
-            &lb.ln1_out,
-            d,
-            bn,
-            LN_EPS,
-        ));
+        self.ops.layernorm(s, ln_rows(d, bn), &self.res[l], (self.w(&pn("ln1.weight")), self.w(&pn("ln1.bias"))), &lb.ln1_out);
         s.push(self.mm(
             &lb.ln1_out,
             self.w(&pn("attn.qkv.weight")),
@@ -1053,18 +998,8 @@ impl Horizon {
             pass.segment(&mut s, Some(l));
         }
         let last = &self.res[c.n_layers as usize];
+        self.ops.layernorm(&mut s, ln_rows(d, bn), last, (self.w("ln_f.weight"), self.w("ln_f.bias")), &self.xf);
         s.extend([
-            block::layernorm_fwd(
-                g,
-                &LN_IDS,
-                last,
-                self.w("ln_f.weight"),
-                self.w("ln_f.bias"),
-                &self.xf,
-                d,
-                bn,
-                LN_EPS,
-            ),
             // value head
             self.mm(&self.xf, self.w("value_head.weight"), &self.vpred, bn, d, 2),
             g.step(
