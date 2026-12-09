@@ -209,12 +209,12 @@ fn run_model(dir: &str, cfg: Sam2Config, ckpt: &str) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn hiera_tiny_forward_parity() {
     run_model("hiera-tiny", Sam2Config::hiera_tiny(), "sam2.1_hiera_tiny.pt");
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "hiera-large is a 48-block trunk at 1024x1024; run explicitly"]
 fn hiera_large_forward_parity() {
     run_model("hiera-large", Sam2Config::hiera_large(), "sam2.1_hiera_large.pt");

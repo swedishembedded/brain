@@ -117,7 +117,7 @@ fn looks_like_default_init(w: &[f32], fan_in: usize) -> bool {
     (0.97..=1.03).contains(&ratio) && kurt < 2.0
 }
 
-#[test]
+#[brain_testutil::test]
 fn video_weights_are_trained_not_at_default_init() {
     let base = testdata("sam2/hiera-tiny");
     let cfg = Sam2Config::hiera_tiny();
@@ -173,7 +173,7 @@ fn video_weights_are_trained_not_at_default_init() {
 // submodule parity
 // ===========================================================================
 
-#[test]
+#[brain_testutil::test]
 fn memory_attention_parity() {
     let base = testdata("sam2/hiera-tiny");
     let path = base.join("memattn.safetensors");
@@ -214,7 +214,7 @@ fn memory_attention_parity() {
     t.assert_clean();
 }
 
-#[test]
+#[brain_testutil::test]
 fn memory_encoder_parity() {
     let base = testdata("sam2/hiera-tiny");
     let path = base.join("memenc.safetensors");
@@ -259,7 +259,7 @@ fn memory_encoder_parity() {
 
 /// `get_1d_sine_pe(Δt / t_diff_max, d_model)` then `obj_ptr_tpos_proj` - the
 /// object pointer's temporal encoding, which is host arithmetic in this port.
-#[test]
+#[brain_testutil::test]
 fn object_pointer_temporal_encoding_parity() {
     let base = testdata("sam2/hiera-tiny");
     let path = base.join("video.safetensors");
@@ -297,7 +297,7 @@ fn object_pointer_temporal_encoding_parity() {
 // end to end: a point on frame 0 propagated through the clip
 // ===========================================================================
 
-#[test]
+#[brain_testutil::test]
 fn video_propagation_parity() {
     let base = testdata("sam2/hiera-tiny");
     let path = base.join("video.safetensors");

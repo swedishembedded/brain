@@ -7,6 +7,10 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it.
 
+mod forward_pins;
 mod parity;
 mod recompute;
+mod tiny;
 mod video_parity;
+
+brain_testutil::main!();
