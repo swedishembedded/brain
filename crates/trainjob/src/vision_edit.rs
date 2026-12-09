@@ -48,6 +48,15 @@ pub struct EditOptions {
     pub preserve_lines: usize,
 }
 
+impl Default for EditOptions {
+    /// The action's defaults. `share` writes nearly all of the median frame's change: a frame that needs more
+    /// than the median still gets most of it, so an edited line's frames flip together, and the preserved lines'
+    /// readings are kept by the solve's preservation term, not by writing less.
+    fn default() -> EditOptions {
+        EditOptions { margin: 2.0, share: 0.99, relative_ridge: 1e-4, preserve_lines: 20000 }
+    }
+}
+
 /// What an edit did, read greedily before and after.
 #[derive(Clone, Debug, Serialize)]
 pub struct EditReport {
@@ -104,6 +113,7 @@ fn split_param(name: &str, default: &str, what: &str) -> ParamSpec {
 }
 
 pub fn spec() -> ActionSpec {
+    let defaults = EditOptions::default();
     ActionSpec::new(ACTION, "edit a text recognizer's classifier (a checkpoint file by digest) so it reads the text lines of one split of a vision dataset shard as labelled while its readings of another split stay as they were: a closed-form, preservation-constrained edit of the readout alone; the checkpoint leaves by digest with the readings before and after").cancellable()
         .training()
         .param(ParamSpec::new("recognizer_digest", ParamType::Str, "the recognizer checkpoint (its model.safetensors), as a digest").required())
@@ -111,10 +121,10 @@ pub fn spec() -> ActionSpec {
         .param(split_param("edit_split", "train", "the split whose lines the edited recognizer reads as labelled"))
         .param(ParamSpec::new("preserve_digest", ParamType::Str, "the vision.shard/v1 file holding the lines whose readings are kept, as a digest; the edited shard when not given"))
         .param(split_param("preserve_split", "train", "the split whose lines' readings are kept"))
-        .param(ParamSpec::new("preserve_lines", ParamType::Int, "the most preserved lines read (an even spread)").min(1.0).max(10_000_000.0).default(json!(20000)))
-        .param(ParamSpec::new("margin", ParamType::Float, "logits each frame's aligned class is raised above the best other one").min(0.0).max(100.0).default(json!(2.0)))
-        .param(ParamSpec::new("share", ParamType::Float, "the share of the median frame's change written; the rest keeps the preserved lines").min(0.01).max(0.999).default(json!(0.9)))
-        .param(ParamSpec::new("relative_ridge", ParamType::Float, "the preserved moment's ridge relative to its mean diagonal").min(0.0).max(0.01).default(json!(1e-4)))
+        .param(ParamSpec::new("preserve_lines", ParamType::Int, "the most preserved lines read (an even spread)").min(1.0).max(10_000_000.0).default(json!(defaults.preserve_lines)))
+        .param(ParamSpec::new("margin", ParamType::Float, "logits each frame's aligned class is raised above the best other one").min(0.0).max(100.0).default(json!(defaults.margin)))
+        .param(ParamSpec::new("share", ParamType::Float, "the share of the median frame's change written; the rest keeps the preserved lines").min(0.01).max(0.999).default(json!(defaults.share)))
+        .param(ParamSpec::new("relative_ridge", ParamType::Float, "the preserved moment's ridge relative to its mean diagonal").min(0.0).max(0.01).default(json!(defaults.relative_ridge)))
         .param(ParamSpec::new("batch", ParamType::Int, "lines per forward").min(1.0).max(4096.0).default(json!(64)))
         .param(ParamSpec::new("install_as", ParamType::Str, "also install the checkpoint in the server's model store as `local/<this name>`"))
 }
@@ -139,11 +149,12 @@ pub fn run(env: &JobEnv, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -
     let store = env.store.as_ref().ok_or_else(|| format!("{ACTION}: this server has no artifact store"))?;
     let split = |name: &str| Split::parse(&inv.get_str(name).unwrap_or_else(|| "train".into()));
     let (edit_split, preserve_split) = (split("edit_split")?, split("preserve_split")?);
+    let d = EditOptions::default();
     let opts = EditOptions {
-        margin: inv.get_f64("margin").unwrap_or(2.0) as f32,
-        share: inv.get_f64("share").unwrap_or(0.9),
-        relative_ridge: inv.get_f64("relative_ridge").unwrap_or(1e-4),
-        preserve_lines: inv.get_i64("preserve_lines").unwrap_or(20000).max(1) as usize,
+        margin: inv.get_f64("margin").map_or(d.margin, |m| m as f32),
+        share: inv.get_f64("share").unwrap_or(d.share),
+        relative_ridge: inv.get_f64("relative_ridge").unwrap_or(d.relative_ridge),
+        preserve_lines: inv.get_i64("preserve_lines").map_or(d.preserve_lines, |n| n.max(1) as usize),
     };
     let batch = inv.get_i64("batch").unwrap_or(64).max(1) as u32;
     let work = Workdir::create(env)?;
@@ -215,7 +226,7 @@ mod tests {
         Dataset::open(dir).unwrap()
     }
 
-    /// A recognizer trained on lines of the digits 0-6, edited toward two lines
+    /// A recognizer trained on lines of the digits 0-6, edited with the action's defaults toward two lines
     /// holding the 7, 8 and 9 it never learned, reads them as labelled and
     /// reads every line it was trained on as it did before.
     #[test]
@@ -226,7 +237,7 @@ mod tests {
         let train = textrec::train::TrainOptions { arch: textrec::Arch::Lcnet, height: 16, width: 64, charset: "0123456789".into(), steps: 200, batch: 4, lr: 3e-3, warmup: 20, seed: 3, workers: 2, augment: false, eval_every: 0, ..Default::default() };
         textrec::train::run(dir.path(), None, save.to_str().unwrap(), &train, &mut |_, _, _| true).unwrap();
         let model = TextRec::load(textrec::model::device(), save.to_str().unwrap(), 4, false).unwrap();
-        let opts = EditOptions { margin: 2.0, share: 0.9, relative_ridge: 1e-4, preserve_lines: 100 };
+        let opts = EditOptions { preserve_lines: 100, ..EditOptions::default() };
         let r = edit(&model, (&ds, Split::Val), (&ds, Split::Train), &opts).unwrap();
         assert_eq!((r.edit_lines, r.unalignable, r.preserved_lines), (2, 0, 6), "{r:?}");
         assert_eq!(r.preserved_before.exact, 6, "the fixture trains to read its lines: {r:?}");
