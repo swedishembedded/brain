@@ -72,7 +72,10 @@ fn batched_streams_match_the_per_stream_device_path_and_each_other() {
 #[brain_testutil::test]
 fn the_stored_precision_decoder_matches_the_fp32_one() {
     let _serial = brain_testutil::env_lock();
-    let Some(paths) = crate::store::store_paths() else { return };
+    let Some(store) = crate::store::store_paths() else { return };
+    // The checkpoint as published, read where it was downloaded: a store's manifest may still name an fp32 import
+    // beside it (written before a pull named the download), whose stored tier is fp32 and proves nothing here.
+    let paths = TtsPaths::new(&store.ckpt_dir, store.ckpt_dir.clone());
     let sp = TtsSpecials::from_config_dir(&paths.ckpt_dir).unwrap();
     let gpu = gpu_core::Gpu::new(&[]);
     let mut f32_dec = BatchedDecoder::load_on(&gpu, &paths, 1, WeightTier::F32).unwrap();
