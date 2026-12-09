@@ -2343,9 +2343,12 @@ impl<'g> Model<'g> {
             }
             let names: Vec<String> = list.iter().flat_map(|&e| ["w1", "w3", "w2"].map(|p| format!("layers.{l}.ffn.experts.{e}.{p}.weight"))).collect();
             // an expert-parallel rank holding its whole contiguous share of the layer keeps it as one stored bank per
-            // projection, for the grouped expert pass
+            // projection, for the grouped expert pass, where the device binds a projection's bank whole (MXFP4 codes,
+            // `ff * dim / 2` bytes an expert); else its experts are cached one by one like any other rank's
             let contiguous = list.windows(2).all(|w| w[1] == w[0] + 1);
-            if self.ep.is_some() && !device_bound && contiguous && (0..ne).filter(|&e| wanted(l, e)).count() == list.len() {
+            let bank_bytes = (list.len() * self.cfg.moe_inter as usize * self.cfg.dim as usize / 2) as u64;
+            let binds = self.g.binds_whole("deepseek41 expert bank", bank_bytes).is_ok();
+            if self.ep.is_some() && !device_bound && binds && contiguous && (0..ne).filter(|&e| wanted(l, e)).count() == list.len() {
                 let bytes = self.bank_layer(l, &list, &names)?;
                 cache.used += bytes;
                 if keep_free > 0 {

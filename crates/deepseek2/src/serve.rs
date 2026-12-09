@@ -385,11 +385,13 @@ impl Engine {
             let mlp = if c.is_moe_layer(l) {
                 let bank = |proj: &str, n: u32, k: u32| -> Result<I8Bank, String> {
                     let name = p(&format!("mlp.experts.{proj}.weight"));
-                    I8Bank::from_source(g, src, &name, e as usize, n as usize, k as usize).ok_or_else(|| format!("deepseek2 engine: the checkpoint has no tensor '{name}'"))
+                    I8Bank::from_source(g, src, &name, e as usize, n as usize, k as usize).map_err(|err| format!("deepseek2 engine: {err}"))
                 };
                 let experts = if fast {
                     Experts::I8(I8Experts { gate: bank("gate", ff, d)?, up: bank("up", ff, d)?, down: bank("down", d, ff)? })
                 } else {
+                    // Each projection's experts are one fp32 bank the expert kernels bind whole.
+                    g.binds_whole(&format!("deepseek2 engine: layer {l}'s fp32 expert banks ({e} x [{ff}, {d}])"), 4 * u64::from(e) * u64::from(ff) * u64::from(d))?;
                     Experts::F32 {
                         gate: upload(&p("mlp.experts.gate.weight"), (e * ff * d) as usize)?,
                         up: upload(&p("mlp.experts.up.weight"), (e * ff * d) as usize)?,

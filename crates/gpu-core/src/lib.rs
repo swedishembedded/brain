@@ -2790,6 +2790,19 @@ mod native_facade {
         pub fn max_word_binding_bytes(&self) -> u64 {
             self.inner.max_word_binding_bytes()
         }
+        /// `Ok` when a word buffer of `bytes` that a kernel binds whole (a fused expert bank) fits one binding on this
+        /// device ([`Self::max_word_binding_bytes`]); else the refusal a loader returns before allocating it, naming
+        /// `what`, its size and the device's limit. Binding it anyway is a validation error that faults the device.
+        pub fn binds_whole(&self, what: &str, bytes: u64) -> Result<(), String> {
+            let limit = self.max_word_binding_bytes();
+            if bytes <= limit {
+                return Ok(());
+            }
+            Err(format!(
+                "{what}: {bytes} bytes are bound whole as one storage binding, and this device binds at most {limit} bytes; \
+                 place the model on a device that binds it or hold the experts at a narrower tier"
+            ))
+        }
         /// The device's memory limits as four separate answers - allocation,
         /// binding, workspace and working set. See `backend_api::MemoryLimits`
         /// for which consumer reads which; tile and slab budgets read the

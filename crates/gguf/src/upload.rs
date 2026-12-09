@@ -129,7 +129,12 @@ pub fn upload_kq_bank(g: &Gpu, src: &dyn TensorSource, parts: &[(String, usize)]
             if held_tier(layout.ty) != want {
                 return Err(format!("{name}: stored as {}, which is not held at {want:?}", layout.ty.name()));
             }
-            let [pq, psm, pd] = planes.get_or_insert_with(|| [layout.words_per_row(), layout.wsm_words_per_row(), layout.wd_words_per_row()].map(|w| g.storage((total_rows * w) as u64)));
+            if planes.is_none() {
+                // Each plane is bound whole by the K-quant gather; the codes are the widest.
+                g.binds_whole(&format!("K-quant expert bank of {total_rows} rows of {k}"), 4 * (total_rows * layout.words_per_row()) as u64)?;
+                planes = Some([layout.words_per_row(), layout.wsm_words_per_row(), layout.wd_words_per_row()].map(|w| g.storage((total_rows * w) as u64)));
+            }
+            let [pq, psm, pd] = planes.as_ref().expect("allocated above");
             g.write_at(pq, (bank_row * layout.words_per_row()) as u64, &wq);
             g.write_at(psm, (bank_row * layout.wsm_words_per_row()) as u64, &wsm);
             g.write_at(pd, (bank_row * layout.wd_words_per_row()) as u64, &wd);

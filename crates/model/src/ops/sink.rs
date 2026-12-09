@@ -464,6 +464,7 @@ pub fn upload_micro_bank(ops: &Ops, src: &dyn checkpoint::TensorSource, names: &
     }
     let (pb, sb) = (probe.payload_bytes(), probe.scale_bytes(probe.encoding.scales.len().saturating_sub(1)));
     let gpu = ops.upload_gpu();
+    gpu.binds_whole(&format!("{first}: a {} expert bank of {blocks} x [{n}, {k}]", probe.encoding), pb * u64::from(blocks))?;
     let mut sink = MicroBankSink {
         ops,
         w: gpu.storage_uninit((pb * blocks as u64).div_ceil(4)),

@@ -81,6 +81,12 @@ same way `BRAIN_REQUIRE_FIXTURES=1` does for `brain_testutil::skip`.
 
 ## Not started (outside this release)
 
+- Expert banks past a device's storage binding: refused at load today
+  (`Gpu::binds_whole`). Serving them means splitting a bank into
+  binding-sized pieces, which the gather and grouped kernels cannot take as
+  they are: a slot indexes any expert of the one bound buffer by id, so a split
+  needs either a dispatch per piece over ids remapped to it or kernels that
+  bind several pieces.
 - Open: whether the FP8 storage tiers' `Reference` and `RegisterTiled` MatMul
   are row-count invariant like BF16's. `KernelVariant::row_count_invariant`
   declares them only for F32/BF16/F16, so `row_invariant_candidates` is empty

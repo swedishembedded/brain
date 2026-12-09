@@ -837,6 +837,12 @@ impl DeepseekV2 {
         // same `--kernel-profile` convention `deepseek2ocr::stage_time` and
         // `wgsl-cpu::Jit::new` already print through, so a load-time profile
         // shows all three brackets on one timeline.
+        // Each MoE layer holds its routed experts as three `[n_experts, out, in]` fp32 parameters the expert kernels bind
+        // whole (`moe::bank_offset` addresses an expert inside one): refused here, before any is uploaded.
+        if (0..cfg.n_layers()).any(|l| cfg.is_moe_layer(l)) {
+            let bank = 4 * u64::from(cfg.n_experts()) * u64::from(cfg.moe_ff()) * u64::from(cfg.d_model());
+            gpu.binds_whole(&format!("deepseekv2: an fp32 expert bank ({} x [{}, {}])", cfg.n_experts(), cfg.moe_ff(), cfg.d_model()), bank)?;
+        }
         let profile = gpu_core::profile::enabled();
         let t_ps = std::time::Instant::now();
         let n_params = roles.len();

@@ -758,6 +758,12 @@ impl<'m, 'g> Trainer<'m, 'g> {
         let n = sel.len();
         // (rows, cols) of w1, w3, w2
         let dims = [(ff, d), (ff, d), (d, ff)];
+        // each projection's bank is bound whole by the grouped products: fp32 decoded, or the stored MXFP4 codes
+        let bank_bytes = match self.opts.banks {
+            ExpertBanks::Decoded => 4 * (n * ff * d) as u64,
+            ExpertBanks::Stored => (n * ff * d / 2) as u64,
+        };
+        g.binds_whole(&format!("train: layer {l}'s bank of {n} selected experts"), bank_bytes)?;
         match self.opts.banks {
             ExpertBanks::Decoded => {
                 let b = dims.map(|(r, c)| g.storage((n * r * c) as u64));

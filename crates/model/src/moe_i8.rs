@@ -121,14 +121,18 @@ pub struct I8Bank {
 
 impl I8Bank {
     /// Quantise tensor `name` (`blocks` stacked `[n, k]` matrices, `blocks * n * k` values) from `source` into a
-    /// bank on `g`, or `None` when the source does not hold it. `k` must be a multiple of [`GROUP`].
-    pub fn from_source(g: &Gpu, source: &dyn checkpoint::TensorSource, name: &str, blocks: usize, n: usize, k: usize) -> Option<I8Bank> {
-        let (words, scales) = crate::int8::quantize_from(source, name, blocks * n, k)?;
+    /// bank on `g`. `k` must be a multiple of [`GROUP`]. Refused, before anything is read or allocated, when the device
+    /// cannot bind the bank whole ([`Gpu::binds_whole`]: the gather and grouped kernels bind it as one binding), and when
+    /// the source does not hold the tensor.
+    pub fn from_source(g: &Gpu, source: &dyn checkpoint::TensorSource, name: &str, blocks: usize, n: usize, k: usize) -> Result<I8Bank, String> {
+        let rows = (blocks * n) as u64;
+        g.binds_whole(&format!("int8 expert bank '{name}' ({blocks} x [{n}, {k}])"), rows * k as u64)?;
+        let (words, scales) = crate::int8::quantize_from(source, name, blocks * n, k).ok_or_else(|| format!("the checkpoint has no tensor '{name}'"))?;
         let packed = g.storage(words.len() as u64);
         let scale = g.storage(scales.len() as u64);
         g.write(&packed, &words);
         g.write_f32(&scale, &scales);
-        Some(I8Bank { packed, scale, n: n as u32, k: k as u32, blocks: blocks as u32 })
+        Ok(I8Bank { packed, scale, n: n as u32, k: k as u32, blocks: blocks as u32 })
     }
 
     /// Device bytes the bank holds.

@@ -1403,6 +1403,7 @@ impl Qwen35 {
                     if !shard.owns(l) {
                         return None;
                     }
+                    gpu.binds_whole(&format!("qwen35moe: layer {l}'s fp32 expert banks ({e} x [{moe_ff}, {d}])"), 4 * (per_expert * e as usize) as u64).unwrap_or_else(|err| panic!("{err}"));
                     let bank = || gpu.storage((per_expert * e as usize) as u64);
                     let (gate_buf, up_buf, down_buf) = (bank(), bank(), bank());
                     for (ei, (gn, un, dn)) in moe_expert_names[l].iter().enumerate() {

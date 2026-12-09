@@ -409,6 +409,7 @@ fn build_bank(up: &mut paramstore::upload::Uploader, source: &dyn checkpoint::Te
     }
     assert_eq!(want, Dtype::I8, "qwen35moe: layer {layer} {proj} experts at {want:?}: only int8 and K-quant banks are built");
     let rows: usize = parts.iter().map(|p| p.1).sum();
+    gpu.binds_whole(&format!("qwen35moe: layer {layer}'s int8 {proj} expert bank ({blocks} x [{n}, {k}])"), (rows * k) as u64).unwrap_or_else(|err| panic!("{err}"));
     let (packed, scale) = (gpu.storage((rows * k / 4) as u64), gpu.storage((rows * k / model::int8::GROUP) as u64));
     let (mut word_off, mut scale_off) = (0u64, 0u64);
     for (name, part_rows) in &parts {
