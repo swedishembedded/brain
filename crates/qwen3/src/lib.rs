@@ -35,6 +35,9 @@ pub mod toolcall_eval;
 pub mod toy;
 pub mod tp;
 
+/// The model id used on the CLI (`brain do qwen …`) and the event API.
+pub const MODEL: &str = "brain/qwen3";
+
 pub use config::{LoraCfg, QwenConfig};
 pub use open::{checkpoint_config, open_checkpoint, source_weight_tier, store_checkpoint_path, stored_weight_policy, stored_weight_tier};
 pub use init::{init_weights, init_weights_where};

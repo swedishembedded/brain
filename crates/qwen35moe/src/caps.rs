@@ -53,8 +53,8 @@ use crate::model::Qwen35;
 /// upstream vendor/repo provenance of their own here) — the real upstream id
 /// is `Qwen/Qwen3.5-35B-A3B`, used where a
 /// checkpoint's actual provenance matters (import/fetch), not as this
-/// catalog entry's id — matching every other `caps.rs`'s `MODEL` convention
-/// (`qwen3::caps::MODEL == "brain/qwen3"`, `qwen3omnimoe::caps::MODEL == "brain/qwen3omnimoe"`).
+/// catalog entry's id - matching every other model id's `brain/` convention
+/// (`qwen3::MODEL == "brain/qwen3"`, `qwen3omnimoe::caps::MODEL == "brain/qwen3omnimoe"`).
 pub const MODEL: &str = "brain/qwen35moe";
 
 /// Default generated-token budget.

@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use capability::{Invocation, Provider, Registry};
-use qwen3::caps::{QwenProvider, MODEL};
+use qwen3::caps::QwenProvider;
+use qwen3::MODEL;
 use qwen3::config::QwenConfig;
 use serde_json::json;
 

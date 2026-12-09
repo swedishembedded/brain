@@ -45,7 +45,7 @@ brain-ocrserve	{frontend, policy}	frontend reads policy::config while policy bou
 brain-openseeface	{import, model}	model loads through import::import while import folds weights with model::residual
 brain-perf	{devicetel, env, schema}	env records devicetel's static info, devicetel fills schema's resource record, and schema embeds env's Env
 brain-qwen3	{config, gguf_import}	config parses GGUF metadata through gguf_import, which returns config's QwenConfig
-brain-qwen3	{caps, convert_actions, eval, eval_actions, finetune, footprint, import, lora_params, model, open, sample, serve, toolcall_eval, train_actions}	caps registers every action module and model stamps caps' MODEL id, so every module that builds on model is on the cycle through caps
+brain-qwen3	{import, model, open}	model reads open's stored quant tiers, open reads model's linear dims and builds sources through import, and import maps shards with the root-re-exported Shard from model
 brain-qwen35	{adapter_sample, adapter_serving, base_source, caps, decode_state, decode_tape, finetune, int8_gguf_resident, model, resident_checkpoint, sample, sample_actions, score, serve, stream, train_actions, vision_sft}	caps registers every action module, while the int8 GGUF resident reads caps' template default and model reads base_source's LORA_BASES, so every module that builds on model is on the cycle through caps
 brain-qwen3asr	{caps, model}	caps runs model's Qwen3Asr while model builds its prompt from caps' PROMPT_PREFIX/SUFFIX and window_features
 brain-qwen3omnimoe	{caps, generate, int8_resident, int8_thinker_resident, talker, talker_generate, thinker}	caps drives generation of thinker and talker, both of which hold int8_resident experts, and int8_thinker_resident reads caps' chat spec and format

@@ -4972,7 +4972,7 @@ impl Qwen {
     /// A base checkpoint carries the `qwen` card, so the model store resolves it (`crate::spec::Qwen3Spec`); a
     /// checkpoint extended with LoRA tensors is a training artifact, not a base.
     fn card(&self) -> Option<checkpoint::st::ModelCard> {
-        self.cfg.lora.is_none().then(|| checkpoint::st::ModelCard::new(crate::caps::MODEL, crate::spec::CARD_FAMILY))
+        self.cfg.lora.is_none().then(|| checkpoint::st::ModelCard::new(crate::MODEL, crate::spec::CARD_FAMILY))
     }
 
     pub fn save_with_itos(&self, path: &str, itos: Option<&[char]>) {

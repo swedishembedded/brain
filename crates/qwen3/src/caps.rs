@@ -86,10 +86,8 @@ use serde_json::json;
 use crate::chat::{parse_request_as, ChatFormat, ParsedRequest, SeqState};
 use crate::model::Qwen;
 use crate::served::{Resolved, StoredAdapter};
+use crate::MODEL;
 use model::job_params::JobRequest;
-
-/// The model id used on the CLI (`brain do qwen …`) and the event API.
-pub const MODEL: &str = "brain/qwen3";
 
 /// Default generated-token budget.
 ///
