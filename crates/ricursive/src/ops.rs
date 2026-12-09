@@ -137,6 +137,11 @@ pub(crate) fn sigmoid(gpu: &Gpu, s: &mut Vec<Step>, x: &DeviceBuffer, n: u32) ->
 }
 
 /// The value residual's input, `(1 - mix) * x0 + mix * xn` over `[rows, hidden]`.
+/// The value residual's gate `m = sigmoid(value_res_lambda)` for one learned lambda.
+pub(crate) fn value_res_mix(lambda: f32) -> f32 {
+    1.0 / (1.0 + (-lambda).exp())
+}
+
 pub(crate) fn value_mix(gpu: &Gpu, s: &mut Vec<Step>, x0: &DeviceBuffer, xn: &DeviceBuffer, mix: f32, rows: u32, hidden: u32) -> DeviceBuffer {
     // The same coefficients on every row.
     let coeffs: Vec<f32> = (0..rows).flat_map(|_| [1.0 - mix, mix]).collect();
@@ -196,7 +201,7 @@ impl<'a> SavedRows<'a> {
             .slots
             .iter()
             .flat_map(|&slot| {
-                let m = self.bank.saved().value(name, slot).map_or(base_mix, |v| crate::layer::sigmoid(v[0]));
+                let m = self.bank.saved().value(name, slot).map_or(base_mix, |v| value_res_mix(v[0]));
                 [1.0 - m, m]
             })
             .collect();

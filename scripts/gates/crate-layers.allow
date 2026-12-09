@@ -65,7 +65,6 @@ brain-qwen3vl	{caps, footprint}	caps estimates memory through footprint while fo
 brain-residency	{model, multi}	model wraps multi's MultiDeviceResidentModel while multi implements model's ResidentModel through the root re-export
 brain-residency	{manager, observe}	manager records observe's CardObservation while observe reads manager's InstanceLife
 brain-residency	{admission, contract, executor, scheduler, supply}	executor runs contract's decisions with scheduler's policy and supply's fetches, while contract reads admission's deadline and admission and supply name the Executor through the root re-export
-brain-ricursive	{layer, ops}	layer runs ops' kernels and feed-forward while ops reuses layer::sigmoid
 brain-ricursive	{serve, stage}	serve drives stage's Stage and plans while stage reads serve's ServeConfig
 brain-s3dit	{finetune, pipeline}	finetune trains through pipeline's paths and checks while pipeline folds finetune's adapters into the model
 brain-sam2	{caps, track}	caps runs track's clip tracking while track reads checkpoints through caps::read_checkpoint

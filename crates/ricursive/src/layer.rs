@@ -56,10 +56,6 @@ pub(crate) fn read_small(src: &dyn TensorSource, name: &str, n: usize) -> Result
     Ok(out)
 }
 
-pub(crate) fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
-}
-
 /// Device-resident weights of one layer: the linears at their tier, the norms and gains in f32.
 pub(crate) struct LayerWeights {
     pub input_ln: DeviceBuffer,
@@ -104,7 +100,7 @@ impl LayerWeights {
             src.advise_drop(&name);
             Ok(w)
         };
-        let value_mix = if cfg.use_valres { Some(sigmoid(read_small(src, &layer_tensor(layer, "self_attn.value_res_lambda"), 1)?[0])) } else { None };
+        let value_mix = if cfg.use_valres { Some(ops::value_res_mix(read_small(src, &layer_tensor(layer, "self_attn.value_res_lambda"), 1)?[0])) } else { None };
         Ok(LayerWeights {
             input_ln,
             post_attn_ln,
