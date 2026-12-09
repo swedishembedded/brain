@@ -174,7 +174,7 @@ pub fn representative_bench(axis: &str) -> Option<&'static str> {
 /// Construct the representative benchmark for an axis at the given smoke budget.
 /// Returns the boxed [`Benchmark`] plus whether it is informational.
 fn build_bench(name: &str, cfg: &CapScaleConfig) -> Option<(Box<dyn Benchmark>, bool)> {
-    use crate::*;
+    use crate::{mad_compress, mad_memorize, mad_selective_copy, mod_add, mqar, parity};
     let steps = cfg.steps;
     let n = cfg.n_sequences;
     let e = cfg.eval_sequences;
