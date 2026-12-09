@@ -158,7 +158,7 @@ jobs:
           mkdir -p sbom
           mv crates/cli/brain.cdx.json sbom/brain.cdx.json
           test -s sbom/brain.cdx.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
           path: sbom/
@@ -207,7 +207,7 @@ jobs:
           cp target/release/brain-gpu-worker dist/brain-gpu-worker-linux-${{ matrix.arch }}
           cp target/debian/brain_*_${{ matrix.deb_arch }}.deb dist/brain-linux-${{ matrix.arch }}.deb
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
           path: dist/
@@ -246,7 +246,7 @@ jobs:
           lipo -info dist/brain-darwin-universal
           dist/brain-darwin-universal --version
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
           path: dist/
@@ -282,7 +282,7 @@ jobs:
           mkdir -p dist
           cp target/release/brain.exe dist/brain-windows-x86_64.exe
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: dist/
