@@ -14,11 +14,12 @@
 //! two adapters beside the base, samples one request with a fixed seed, cancels one mid-stream, speculates with an
 //! n-gram drafter, and repeats the prefix waves under the exact-decode regime (whose prefix reuse stops at chunk
 //! boundaries). Token ids, finish reasons and counters are exact by nature, so they are pinned as text; the sampled
-//! request's log-probabilities are pinned as numbers (bit for bit under `--param pins=exact`).
+//! request's log-probabilities are pinned as numbers (bit for bit under `--param pins=exact`). A backend's
+//! rounding can move a sampled token, so every pin holds one entry per backend.
 
 use std::collections::HashMap;
 
-use brain_testutil::pinned::{assert_pinned, assert_text_pinned, Pins};
+use brain_testutil::pinned::{assert_device_pinned, assert_device_text_pinned, PerBackend, Pins};
 use model::serve::{NgramDrafter, Request, SampleParams, Scheduler};
 use qwen3::serve::Engine;
 
@@ -69,7 +70,7 @@ fn accounting(sched: &Scheduler<Engine>, wave: &str) -> String {
 }
 
 /// The log-probabilities of every wave-1 request that completed (greedy `base` reports zeros).
-const LOGPROBS: Pins = Pins {
+const LOGPROBS: &PerBackend = &[("cpu", Pins {
     bits: 0x3160_9233_0c92_1c42,
     tensors: &[
         ("base", 0e0, 0e0),
@@ -78,7 +79,20 @@ const LOGPROBS: Pins = Pins {
         ("adapter-a", 6.704538583857526e0, -3.496131896972656e-1),
         ("short", 7.1575192042609235e0, 2.5040171146392822e0),
     ],
-};
+}),
+("software", Pins {
+    bits: 0x6f5e840ec65c8d64,
+    tensors: &[
+        ("base", 0e0, 0e0),
+        ("sampled", 9.15322611041642e0, -4.878152132034302e0),
+        ("stops", 5.282429035217229e0, -1.9941766262054443e0),
+        ("adapter-a", 6.704538740048571e0, -3.496122360229492e-1),
+        ("short", 7.157519123262738e0, 2.504016876220703e0),
+    ],
+}),
+];
+const REPLAY: &PerBackend<u64> = &[("cpu", 0x2059_b9bb_e360_a28f), ("software", 0x2059_b9bb_e360_a28f)];
+const EXACT_REPLAY: &PerBackend<u64> = &[("cpu", 0xee62_3d4e_ad9f_e88a), ("software", 0xee62_3d4e_ad9f_e88a)];
 
 #[brain_testutil::test]
 fn a_mixed_concurrent_workload_replays_its_pinned_streams_and_accounting() {
@@ -122,9 +136,9 @@ fn a_mixed_concurrent_workload_replays_its_pinned_streams_and_accounting() {
     lines.extend(drain(&mut sched, &spec, None).0);
     lines.push(accounting(&sched, "speculation"));
 
-    assert_text_pinned("qwen3 serving replay", &lines, 0x2059_b9bb_e360_a28f);
+    assert_device_text_pinned("qwen3 serving replay", &lines, REPLAY);
     let drawn: Vec<(String, Vec<f32>)> = wave1.iter().filter(|(_, id)| *id != cancelled).map(|(name, id)| (name.to_string(), logprobs[id].clone())).collect();
-    assert_pinned("qwen3 serving replay: log-probabilities", &drawn, &LOGPROBS, 1e-6);
+    assert_device_pinned("qwen3 serving replay: log-probabilities", &drawn, LOGPROBS, 1e-6);
 }
 
 /// The prefix waves again under the exact-decode regime, where only whole prefill chunks are reused and published.
@@ -146,5 +160,5 @@ fn the_exact_decode_regime_replays_its_pinned_prefix_reuse() {
     let wave2 = [("base-extended", sched.submit_sampled(request(longer, 8, vec![]), sampled, 3)), ("base-again", sched.submit_sampled(request(shared, 8, vec![]), sampled, 1))];
     lines.extend(drain(&mut sched, &wave2, None).0);
     lines.push(accounting(&sched, "exact wave 2"));
-    assert_text_pinned("qwen3 exact-decode serving replay", &lines, 0xee62_3d4e_ad9f_e88a);
+    assert_device_text_pinned("qwen3 exact-decode serving replay", &lines, EXACT_REPLAY);
 }
