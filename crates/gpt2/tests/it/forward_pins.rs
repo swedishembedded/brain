@@ -134,8 +134,43 @@ const TRAIN_STEP: &PerBackend = &[
         ("ln.bias", 8.368823432968939e-2, 9.794796048663557e-2),
     ],
 }),
+("software", Pins {
+    bits: 0x7a8fafb4be60a969,
+    tensors: &[
+        ("loss", 5.299848556518555e0, 5.299848556518555e0),
+        ("logits", 3.6274692768984714e1, -3.1851857302594e1),
+        ("tok.weight", 2.2631000612583834e0, -3.3997727316256032e0),
+        ("pos.weight", 1.0785486151333257e0, 7.67502658534795e-1),
+        ("blocks.0.ln1.weight", 6.571571088157334e-2, -2.4500169442035258e-2),
+        ("blocks.0.ln1.bias", 1.416348597539535e-1, -1.129385719250422e-1),
+        ("blocks.0.attn.qkv.weight", 1.3941628525542078e0, -1.5971722508227515e0),
+        ("blocks.0.attn.qkv.bias", 2.632231558223321e-1, 7.697256845649036e-2),
+        ("blocks.0.attn.out.weight", 1.4271582557015883e0, -2.7166791518920945e0),
+        ("blocks.0.attn.out.bias", 4.8755972704786327e-1, 3.0309811467304826e-1),
+        ("blocks.0.ln2.weight", 6.48679656289273e-2, -2.6761688175611198e-2),
+        ("blocks.0.ln2.bias", 5.820261055642689e-2, -3.631143669190351e-2),
+        ("blocks.0.mlp.fc.weight", 1.4951103405198114e0, -1.140952057951381e0),
+        ("blocks.0.mlp.fc.bias", 1.308635446452687e-1, 2.4433734215563163e-2),
+        ("blocks.0.mlp.proj.weight", 1.4512046253267594e0, -4.641887019074602e-1),
+        ("blocks.0.mlp.proj.bias", 2.8952094463599654e-1, 6.11898658098653e-1),
+        ("blocks.1.ln1.weight", 4.876546164004332e-2, -2.6118251760635758e-2),
+        ("blocks.1.ln1.bias", 5.002443249715843e-2, 7.866198325791629e-2),
+        ("blocks.1.attn.qkv.weight", 1.103957942419046e0, 1.189397308463242e0),
+        ("blocks.1.attn.qkv.bias", 1.1329883335525176e-1, -6.775412705389527e-2),
+        ("blocks.1.attn.out.weight", 1.1129918635221192e0, 1.30822546042873e0),
+        ("blocks.1.attn.out.bias", 2.2711948622847614e-1, 2.9942792013753206e-1),
+        ("blocks.1.ln2.weight", 3.702368510244199e-2, 4.8982178734149784e-2),
+        ("blocks.1.ln2.bias", 4.128596151573153e-2, 1.3982523101731203e-2),
+        ("blocks.1.mlp.fc.weight", 1.0092753792324347e0, -1.982899551792343e-1),
+        ("blocks.1.mlp.fc.bias", 8.49309100477297e-2, 1.0640973443514667e-1),
+        ("blocks.1.mlp.proj.weight", 9.73398780331932e-1, 1.269046658880825e0),
+        ("blocks.1.mlp.proj.bias", 1.9310181507208768e-1, 2.87500127684325e-1),
+        ("ln.weight", 9.485366698945084e-2, 2.736849219945725e-2),
+        ("ln.bias", 8.368823417461056e-2, 9.794798897928558e-2),
+    ],
+}),
 ];
-const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x0df07b1597c0e568)];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x0df07b1597c0e568), ("software", 0x91fdbc1f13653d08)];
 const DECODE: &PerBackend = &[
 ("cpu", Pins {
     bits: 0xa09a612daeff787b,
@@ -148,8 +183,19 @@ const DECODE: &PerBackend = &[
         ("step5", 1.1140992178790194e1, -1.0810670191422105e1),
     ],
 }),
+("software", Pins {
+    bits: 0xe2c5b70babe90af9,
+    tensors: &[
+        ("step0", 1.1192916127249712e1, -2.4519805274903774e0),
+        ("step1", 1.1189479779403527e1, 5.624785304069519e0),
+        ("step2", 1.1220957155341367e1, -3.5335760302841663e0),
+        ("step3", 1.1194892249912536e1, -8.834962798282504e-1),
+        ("step4", 1.1102574287076145e1, -1.0017089508473873e0),
+        ("step5", 1.1140990582544008e1, -1.0810665760189295e1),
+    ],
+}),
 ];
-const DECODE_CENSUS: &PerBackend<u64> = &[("cpu", 0x3a5618355cca9edb)];
+const DECODE_CENSUS: &PerBackend<u64> = &[("cpu", 0x3a5618355cca9edb), ("software", 0x0e6a7088f6294f4b)];
 
 /// The model builds a `model::ops::Ops` on its device, which needs the whole façade set.
 #[brain_testutil::test]

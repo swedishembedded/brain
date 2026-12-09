@@ -159,8 +159,44 @@ const TRAIN_STEP: &PerBackend = &[
         ("norm.weight", 1.1656669633510619e-1, -1.143240051533212e-1),
     ],
 }),
+("software", Pins {
+    bits: 0x249f2170a5e83fc7,
+    tensors: &[
+        ("loss", 3.8686702251434326e0, 3.8686702251434326e0),
+        ("logits", 8.088317590918466e1, 2.784416503412649e1),
+        ("tok.weight", 3.7610345167951107e0, 2.5015228861120704e0),
+        ("blocks.0.ln1.weight", 3.1136677270500866e-2, 1.2460598594771e-2),
+        ("blocks.0.conv.in_proj.weight", 7.088276581846298e-1, 1.9795482498830665e0),
+        ("blocks.0.conv.conv.weight", 4.120450739595683e-1, 5.43870047229575e-1),
+        ("blocks.0.conv.out_proj.weight", 4.192311602274642e-1, -5.788542840342643e-1),
+        ("blocks.0.ln2.weight", 1.7565019137205823e-1, 2.5155020121019334e-2),
+        ("blocks.0.mlp.gate.weight", 2.3772694876460454e0, -1.3535983941633276e0),
+        ("blocks.0.mlp.up.weight", 2.2494479322662695e0, 2.8380961842208308e0),
+        ("blocks.0.mlp.down.weight", 2.3632152501814874e0, -2.792921553609631e-1),
+        ("blocks.1.ln1.weight", 7.919548485225732e-2, 8.303206411073916e-2),
+        ("blocks.1.attn.wq.weight", 8.705623690727428e-1, 8.792050127685798e-1),
+        ("blocks.1.attn.wk.weight", 8.697082311649994e-1, 1.0895373934545205e-2),
+        ("blocks.1.attn.wv.weight", 9.658061875299985e-1, 9.561494227118601e-1),
+        ("blocks.1.attn.q_norm.weight", 3.9592661476722815e-2, 4.059276765110553e-2),
+        ("blocks.1.attn.k_norm.weight", 3.7817092854664024e-2, 6.275809847284108e-2),
+        ("blocks.1.attn.wo.weight", 9.831810547928468e-1, 1.5705571943724408e0),
+        ("blocks.1.ln2.weight", 1.0373575984781906e-1, 6.7014889064012095e-3),
+        ("blocks.1.mlp.gate.weight", 1.2201380905717079e0, 5.21356111047794e-1),
+        ("blocks.1.mlp.up.weight", 1.166038011301562e0, -3.7936695695307776e-1),
+        ("blocks.1.mlp.down.weight", 1.156876647042212e0, 3.6634488690674516e-1),
+        ("blocks.2.ln1.weight", 4.722631507402567e-3, 2.691045682922777e-3),
+        ("blocks.2.conv.in_proj.weight", 1.0516594671520085e-1, -2.1514448656441232e-1),
+        ("blocks.2.conv.conv.weight", 6.175119456375291e-2, 9.297900366573231e-2),
+        ("blocks.2.conv.out_proj.weight", 5.68731851761962e-2, 1.5549991904691751e-2),
+        ("blocks.2.ln2.weight", 8.471638409174102e-2, 4.285539616830647e-4),
+        ("blocks.2.mlp.gate.weight", 8.693230152298099e-1, 2.4301869033308776e-1),
+        ("blocks.2.mlp.up.weight", 8.576733846071166e-1, -3.510047881909486e-1),
+        ("blocks.2.mlp.down.weight", 8.369891041107194e-1, -1.5317794290581332e0),
+        ("norm.weight", 1.1656671330080251e-1, -1.143239840894239e-1),
+    ],
+}),
 ];
-const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x30f46009a355b692)];
+const TRAIN_STEP_CENSUS: &PerBackend<u64> = &[("cpu", 0x30f46009a355b692), ("software", 0x30f46009a355b692)];
 const CHUNKED: &PerBackend = &[
 ("cpu", Pins {
     bits: 0x7e912aa455213b84,
@@ -169,5 +205,12 @@ const CHUNKED: &PerBackend = &[
         ("probe_logits", 1.623623269972827e1, -1.1173008292913437e1),
     ],
 }),
+("software", Pins {
+    bits: 0xe0538c9cd908e9c3,
+    tensors: &[
+        ("hidden", 1.3618920428190523e2, 2.3013821136933984e1),
+        ("probe_logits", 1.623623237879183e1, -1.1173010288737714e1),
+    ],
+}),
 ];
-const CHUNKED_CENSUS: &PerBackend<u64> = &[("cpu", 0xc942aca19b314fdc)];
+const CHUNKED_CENSUS: &PerBackend<u64> = &[("cpu", 0xc942aca19b314fdc), ("software", 0x7ce3c828cc7cfde8)];
