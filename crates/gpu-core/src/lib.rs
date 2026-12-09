@@ -27,6 +27,7 @@ pub use backend_api::{
     MemAdvice, MemoryLimits, MemoryUsage, Lowering, NumericSupport, PlacementFacts, PortableDispatch, PrefetchTarget, Step, StepMeta,
     STORAGE_BINDING_OFFSET_ALIGN_BYTES,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use backend_api::hardware;
 pub use backend_api::panic_payload;
 pub use backend_api::runtime;
@@ -168,6 +169,7 @@ pub fn parse_written_bindings(src: &str) -> u32 {
 /// even when the CPU backend runs it, and the error names no kernel. This is the
 /// check that names it, from the kernel's own declared access, so the CPU test path
 /// catches the class. Two read-only bindings of one buffer stay legal.
+#[cfg(not(target_arch = "wasm32"))]
 #[track_caller]
 fn refuse_aliased_writes(name: &str, grid: Option<KernelGrid>, bufs: &[&DeviceBuffer]) {
     // A source declaring no read_write binding is one this reading did not
@@ -291,6 +293,7 @@ pub mod cost;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod tune;
 /// The workspace's one cache-directory resolution - see [`tune::cache_dir`].
+#[cfg(not(target_arch = "wasm32"))]
 pub use tune::cache_dir;
 /// Name the workspace's cache directory ([`cache_dir`]), from the CLI's `--cache-dir`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -346,6 +349,7 @@ mod upgrade;
 /// `register_native` seam it dispatches through.
 #[cfg(not(target_arch = "wasm32"))]
 mod native_upgrade;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_tune;
 #[cfg(not(target_arch = "wasm32"))]
 mod gdn_prefill_tune;
@@ -365,6 +369,7 @@ pub enum Fp8Act {
     E4m3,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use native_tune::{check_grouped as native_check_grouped, time_grouped as native_time_grouped, check_grouped_dq as native_check_grouped_dq, time_grouped_dq as native_time_grouped_dq, time_mxfp4_gemv as native_time_mxfp4_gemv, REFERENCE as NATIVE_REFERENCE, check_portable as native_check_portable, PORTABLE as NATIVE_PORTABLE, check_fp8_bf16_out as native_check_fp8_bf16_out, time_fp8_bf16_out as native_time_fp8_bf16_out, check_fp8_shape as native_check_fp8_shape, check_shape as native_check_shape, clear_forced as clear_forced_candidates, force_candidate, offered as native_candidates_offered, report as native_selection_report, report_for_default_device as native_selection_report_for_default_device, set_autotune as set_native_autotune, set_retune as set_native_retune, graded as native_selection_graded, tune_and_grade as native_tune_and_grade, ClassBound as NativeClassBound, ClassRow as NativeClassRow, ExtraRoofs as NativeExtraRoofs, Roof as NativeRoof, SlotVerdict as NativeSlotVerdict, TableReport as NativeTableReport, verdict_line as native_verdict_line, read_roof as native_read_roof, time_fp8_candidates as native_time_fp8_candidates, time_fp8_shape as native_time_fp8_shape, unknown_forced as unknown_forced_candidates, pin_candidate, CandidatePin, Verdict as NativeVerdict};
 
 /// The `OperatorProvider` ABI, registry, WGSL reference provider and
@@ -381,6 +386,7 @@ pub mod provider;
 pub mod tape;
 
 /// Replay arena for the per-iteration scratch of a repeated pass.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod scratch;
 
 /// Device prefix scan and stable radix sort.
@@ -3926,6 +3932,7 @@ pub enum BuildTarget {
     CpuFallback(&'static str),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use native_facade::{
     adapter_info, backend_name, backend_selected, build_target, device_caps, discrete_gpu_count,
     available_gpu_backends, selected_backend, set_default_backend, visible_gpu_count, with_backend, backend_scope, BackendScope, wgpu_visible_gpus, Backend, Gpu, PassScope, ScratchMark,
