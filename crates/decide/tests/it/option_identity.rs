@@ -47,7 +47,7 @@ const NAMES: [&str; 6] =
 
 /// Different options must get DIFFERENT scores. Equal scores mean the option
 /// text never reached the scorer.
-#[test]
+#[brain_testutil::test]
 fn an_options_own_text_changes_its_score() {
     let cfg = EncoderConfig::mini_lm_l6();
     let Some(mut m) = model(&cfg) else { return };
@@ -65,7 +65,7 @@ fn an_options_own_text_changes_its_score() {
 /// Permuting the option list must permute the scores the same way. This is
 /// the property that makes the option space genuinely runtime-defined: an
 /// option's score may not depend on where in the list it was supplied.
-#[test]
+#[brain_testutil::test]
 fn scores_follow_the_options_when_the_list_is_permuted() {
     let cfg = EncoderConfig::mini_lm_l6();
     let Some(mut m) = model(&cfg) else { return };
@@ -87,7 +87,7 @@ fn scores_follow_the_options_when_the_list_is_permuted() {
 }
 
 /// Which stage of the head is dead, when one is.
-#[test]
+#[brain_testutil::test]
 fn every_forward_stage_of_the_head_produces_something() {
     let cfg = EncoderConfig::mini_lm_l6();
     let Some(mut m) = model(&cfg) else { return };
@@ -112,7 +112,7 @@ fn every_forward_stage_of_the_head_produces_something() {
 /// by name and reads the flat buffer, and is useless to anyone else. A reader
 /// outside this repository would have to be told the shapes out of band,
 /// which is the one thing a safetensors file exists to prevent.
-#[test]
+#[brain_testutil::test]
 fn a_saved_head_says_what_shape_it_is_and_what_it_attaches_to() {
     let cfg = EncoderConfig::mini_lm_l6();
     let Some(mut d) = model(&cfg) else {

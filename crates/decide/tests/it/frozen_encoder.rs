@@ -67,7 +67,7 @@ fn drift(frozen: bool) -> Option<(f32, f32)> {
     Some((enc_moved, head_moved))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_frozen_encoder_does_not_move_and_the_head_still_learns() {
     let Some((enc_frozen, head_frozen)) = drift(true) else { return };
     let Some((enc_live, head_live)) = drift(false) else { return };
@@ -95,7 +95,7 @@ fn a_frozen_encoder_does_not_move_and_the_head_still_learns() {
 /// once and reused - which is only worth anything if it is exactly the same
 /// number. An approximation here would be a silent one: training would still
 /// run, still converge to something, and be wrong.
-#[test]
+#[brain_testutil::test]
 fn kept_features_score_exactly_as_the_text_does() {
     let Some(mut m) = tiny_model(true) else { return };
     let q = question();
@@ -123,7 +123,7 @@ fn kept_features_score_exactly_as_the_text_does() {
 
 /// And it refuses to run when the encoder is NOT frozen, where the features
 /// would be one update stale and the ratio PPO clips would be wrong.
-#[test]
+#[brain_testutil::test]
 fn kept_features_are_refused_on_a_trainable_encoder() {
     let Some(mut m) = tiny_model(true) else { return };
     let q = question();
@@ -138,7 +138,7 @@ fn kept_features_are_refused_on_a_trainable_encoder() {
 /// it identically - the whole reason `from_parts` exists is to let a caller
 /// EDIT specific rows (splicing in rows the encoder never produced) between
 /// reading a `Features` apart and handing a new one back.
-#[test]
+#[brain_testutil::test]
 fn features_from_parts_round_trips_and_edited_rows_change_the_score() {
     let Some(mut m) = tiny_model(true) else { return };
     let q = question();
@@ -175,7 +175,7 @@ fn features_from_parts_round_trips_and_edited_rows_change_the_score() {
 /// encoder, so its head is a perfectly reproducible artifact - and it would
 /// equally have ACCEPTED a run that fine-tuned the encoder and then froze it,
 /// which is the case the refusal exists for.
-#[test]
+#[brain_testutil::test]
 fn a_head_only_save_is_refused_only_once_the_encoder_has_actually_moved() {
     let Some(mut m) = tiny_model(false) else { return };
     let path = std::env::temp_dir().join(format!("decide-head-{}.safetensors", std::process::id()));
@@ -222,7 +222,7 @@ fn a_head_only_save_is_refused_only_once_the_encoder_has_actually_moved() {
 /// Running the SAME features through the SAME objective twice is what makes
 /// that visible: nothing between the two calls changes any weight, so the two
 /// gradients have to be identical.
-#[test]
+#[brain_testutil::test]
 fn the_kept_path_leaves_this_steps_gradient_not_a_running_sum() {
     let Some(mut m) = tiny_model(true) else { return };
     let q = question();

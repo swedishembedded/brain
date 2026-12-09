@@ -12,7 +12,7 @@
 
 use decide::kern::PIPELINES;
 
-#[test]
+#[brain_testutil::test]
 fn a_shared_handle_sees_the_other_handles_buffer() {
     let a = gpu_core::testgpu::dev(PIPELINES);
     let b = a.share();

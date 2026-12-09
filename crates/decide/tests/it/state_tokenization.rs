@@ -53,7 +53,7 @@ fn states(n: usize, symbols: usize) -> Vec<Vec<char>> {
 /// Whitespace is what buys it. `BertPreTokenizer` cuts on whitespace before
 /// WordPiece ever runs, so a single-character word is looked up whole and
 /// every checkpoint of this family has all 26 letters in its vocabulary.
-#[test]
+#[brain_testutil::test]
 fn whitespace_separated_symbols_tokenize_one_for_one() {
     let Some(tok) = tokenizer() else { return };
     for state in states(64, 54) {
@@ -84,7 +84,7 @@ fn whitespace_separated_symbols_tokenize_one_for_one() {
 /// This is not a claim about one bad string. It is why "write the state down
 /// compactly" is not a free choice: the encoding decides whether position
 /// survives at all.
-#[test]
+#[brain_testutil::test]
 fn run_packed_symbols_lose_their_positions() {
     let Some(tok) = tokenizer() else { return };
     let mut lengths = std::collections::BTreeSet::new();

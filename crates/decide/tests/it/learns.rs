@@ -98,7 +98,7 @@ fn accuracy(model: &mut Decide, data: &Banking77, rows: &[&decide::banking77::Ro
     hit as f32 / rows.len().max(1) as f32
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_model_learns_a_banking_intent_decision() {
     let Some(fx) = fixture() else { return };
     let cfg = decide::config::EncoderConfig::mini_lm_l6();

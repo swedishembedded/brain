@@ -58,7 +58,7 @@ fn step(init: &decide::Tensors, policy: SavedPolicy) -> Measured {
     (grads, held)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_decision_encoder_recomputes_its_layers_exactly() {
     let init = decide::init::init_weights(&config(), data::rng::random_seed());
     let (want_grads, keep) = step(&init, SavedPolicy::Keep);

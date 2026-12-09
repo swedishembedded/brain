@@ -26,7 +26,7 @@
 
 use decide::kern::PIPELINES;
 
-#[test]
+#[brain_testutil::test]
 fn the_cooperative_gradnorm_pair_is_registered() {
     for name in ["gradnorm_part", "clip_coef_wg"] {
         assert!(
@@ -38,7 +38,7 @@ fn the_cooperative_gradnorm_pair_is_registered() {
 }
 
 /// Resolving by name is only half of it - the names have to reach the device.
-#[test]
+#[brain_testutil::test]
 fn the_device_built_from_pipelines_can_resolve_them() {
     let gpu = gpu_core::testgpu::dev(PIPELINES);
     for name in ["gradnorm_part", "clip_coef_wg", "gradnorm_sq", "clip_coef", "adamw"] {

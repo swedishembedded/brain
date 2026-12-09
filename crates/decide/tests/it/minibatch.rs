@@ -57,7 +57,7 @@ fn grads(m: &Decide) -> Vec<f32> {
     m.head.read_grad("head.score.weight")
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_minibatch_gradient_is_the_sum_of_its_examples() {
     let Some(mut m) = model() else { return };
     let ce = decide::loss::LossConfig::cross_entropy();
@@ -102,7 +102,7 @@ fn a_minibatch_gradient_is_the_sum_of_its_examples() {
 
 /// Scaling the accumulated gradient by `1/n` must be what makes one learning
 /// rate mean the same thing at any batch size.
-#[test]
+#[brain_testutil::test]
 fn scaling_turns_an_accumulated_sum_into_a_mean() {
     let Some(mut m) = model() else { return };
     let ce = decide::loss::LossConfig::cross_entropy();
@@ -160,7 +160,7 @@ fn scaling_turns_an_accumulated_sum_into_a_mean() {
 /// changes (the head is called once per example either way), and it is the
 /// half that would be wrong if the seed buffer were cleared per example
 /// instead of per pass.
-#[test]
+#[brain_testutil::test]
 fn a_batched_pass_is_the_same_gradient_as_separate_passes() {
     let ce = decide::loss::LossConfig::cross_entropy();
     let question = q();
@@ -216,7 +216,7 @@ fn close(got: &[f32], want: &[f32], what: &str) {
 
 /// ...and one optimizer step over a batch moves the weights the way that
 /// gradient says, which is what `Decide::train_batch` adds on top.
-#[test]
+#[brain_testutil::test]
 fn a_batch_step_takes_the_mean_gradient() {
     let Some(mut m) = model_with(true) else { return };
     let ce = decide::loss::LossConfig::cross_entropy();

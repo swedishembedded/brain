@@ -82,7 +82,7 @@ fn accumulate_once(m: &mut Decide) -> Vec<f32> {
     grads(m)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_fused_span_backward_is_the_per_span_one() {
     let Some(mut m) = model() else { return };
 

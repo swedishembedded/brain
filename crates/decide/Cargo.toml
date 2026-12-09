@@ -30,3 +30,8 @@ serde_json.workspace = true
 # under BRAIN_REQUIRE_FIXTURES=1), and a golden dumped from the wrong tier is
 # refused rather than compared.
 brain-testutil.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

@@ -59,7 +59,7 @@ fn encoder() -> (Encoder, EncoderConfig) {
 
 /// New tokens at a shape the device has already been given are not a new
 /// forward graph.
-#[test]
+#[brain_testutil::test]
 fn the_forward_graph_is_recorded_once_per_batch_shape() {
     let (mut enc, cfg) = encoder();
     let t = types(&cfg);
@@ -88,7 +88,7 @@ fn the_forward_graph_is_recorded_once_per_batch_shape() {
 /// a training run its wall clock: every decision of every rollout, DAgger
 /// round and counterfactual probe sets a batch, and not one of them runs a
 /// backward.
-#[test]
+#[brain_testutil::test]
 fn setting_a_batch_does_not_record_a_reverse_pass() {
     let (mut enc, cfg) = encoder();
     let t = types(&cfg);
@@ -107,7 +107,7 @@ fn setting_a_batch_does_not_record_a_reverse_pass() {
 /// And the pass that runs is never one recorded for a different batch. That
 /// is the failure the deferral could buy, and it would not look like a bug -
 /// it would look like a gradient.
-#[test]
+#[brain_testutil::test]
 fn preparing_records_exactly_what_the_deferral_skipped() {
     let (mut enc, cfg) = encoder();
     let t = types(&cfg);
@@ -132,7 +132,7 @@ fn preparing_records_exactly_what_the_deferral_skipped() {
 /// A batch the reverse pass has not been prepared for is refused rather than
 /// run. Without this the saving above is only safe as long as every caller
 /// remembers, and the cost of forgetting is silently wrong gradients.
-#[test]
+#[brain_testutil::test]
 #[should_panic(expected = "prepare_reverse")]
 fn a_reverse_pass_will_not_run_against_a_batch_it_does_not_describe() {
     let (mut enc, cfg) = encoder();

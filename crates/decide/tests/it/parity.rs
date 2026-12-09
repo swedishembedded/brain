@@ -168,7 +168,7 @@ fn cmp(name: &str, got: &[f32], g: &Golden, key: &str, lens: &[usize], width: us
     eprintln!("  {name:14} max |diff| {worst:.3e}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn minilm_forward_matches_the_reference_stage_by_stage() {
     let Some((g, cfg, init)) = load() else { return };
     let p = packed(&g);
@@ -201,7 +201,7 @@ fn minilm_forward_matches_the_reference_stage_by_stage() {
 /// The importer must account for every tensor in the released checkpoint:
 /// mapped, or dropped for a stated reason. A silent drop is how a model loads
 /// cleanly and runs with an untrained tensor.
-#[test]
+#[brain_testutil::test]
 fn every_checkpoint_tensor_is_accounted_for() {
     let Some(hf) = brain_testutil::model_dir("sentence-transformers/all-MiniLM-L6-v2") else { return };
     let w = Path::new(&hf).join("model.safetensors");

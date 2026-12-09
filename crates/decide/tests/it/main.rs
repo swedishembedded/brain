@@ -8,6 +8,7 @@
 //! others run beside it.
 
 mod flash_spans;
+mod forward_pins;
 mod frozen_encoder;
 mod gemm_tiles;
 mod graph_records;
@@ -20,3 +21,5 @@ mod recompute;
 mod share_probe;
 mod spans_bwd;
 mod state_tokenization;
+
+brain_testutil::main!();
