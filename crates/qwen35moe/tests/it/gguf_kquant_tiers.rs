@@ -25,7 +25,7 @@ use model::kv_tier::KvTier;
 use model::ops::TierPolicy;
 use model::paged::BlockTable;
 use qwen35moe::config::Qwen35Config;
-use qwen35moe::gguf_load::{bank_name, held_tiers, resident_config, source};
+use qwen35moe::gguf_load::{held_tiers, resident_config, source};
 use qwen35moe::import::testing::write_kquant_gguf;
 use qwen35moe::model::pipelines;
 use qwen35moe::q8::Qwen35Q8;
@@ -93,7 +93,7 @@ fn leaves() -> Vec<(String, String)> {
     }
     for l in 0..2 {
         for proj in ["gate", "up", "down"] {
-            v.push((bank_name(l, proj), format!("blk.{l}.ffn_{proj}_exps.weight")));
+            v.push((Qwen35Q8::bank_name(l, proj), format!("blk.{l}.ffn_{proj}_exps.weight")));
             v.push((Qwen35Q8::shared_leaf(l, proj), format!("blk.{l}.ffn_{proj}_shexp.weight")));
         }
     }
@@ -222,7 +222,7 @@ fn uniform_int8_would_re_encode_the_k_quant_tensors() {
     }
     let ck = Checkpoint::write("control", Shared::WithTheRoutedExperts);
     let e = engine(&gpu, &ck, TierPolicy::uniform(Dtype::I8));
-    assert_eq!(e.held_tiers().get(&bank_name(0, "gate")), Some(&Dtype::I8), "uniform int8 holds a Q4_K bank as int8");
+    assert_eq!(e.held_tiers().get(&Qwen35Q8::bank_name(0, "gate")), Some(&Dtype::I8), "uniform int8 holds a Q4_K bank as int8");
     assert_ne!(held_as("blk.0.ffn_gate_exps.weight", format_of(ck.shared, "blk.0.ffn_gate_exps.weight")), Dtype::I8);
 }
 

@@ -232,6 +232,13 @@ impl Qwen35Q8 {
         format!("blocks.{layer}.mlp.experts.0.{proj}.weight")
     }
 
+    /// The brain name under which a layer's whole expert stack of one projection
+    /// (`gate`, `up` or `down`) is served: every expert's `[out, in]` matrix back
+    /// to back in expert order, exactly llama.cpp's own layout.
+    pub fn bank_name(layer: usize, proj: &str) -> String {
+        format!("blocks.{layer}.mlp.experts.{proj}.bank")
+    }
+
     /// Layer `layer`'s shared-expert projection `proj`.
     pub fn shared_leaf(layer: usize, proj: &str) -> String {
         format!("blocks.{layer}.mlp.shared_expert.{proj}.weight")
@@ -290,7 +297,7 @@ impl Qwen35Q8 {
     /// Each bank is held at the tier `tier` names for it
     /// ([`Self::bank_tier`]): int8, or a K-quant exactly as a K-quant
     /// checkpoint stores it. A source that lends llama.cpp's stacked tensors
-    /// under `gguf_load::bank_name` is read whole (a Q8_0 stack is a byte
+    /// under [`Qwen35Q8::bank_name`] is read whole (a Q8_0 stack is a byte
     /// repack, a K-quant stack a row-by-row relayout); any other source (the
     /// tiny test checkpoints) is read expert by expert and assembled, so both
     /// land in the same bank layout.
@@ -387,7 +394,7 @@ fn build_bank(up: &mut paramstore::upload::Uploader, source: &dyn checkpoint::Te
     let BankSpec { layer, proj, n, k, experts: e, with_shared, want } = spec;
     // (source tensor, rows it contributes)
     let mut parts: Vec<(String, usize)> = Vec::new();
-    let stacked = crate::gguf_load::bank_name(layer, proj);
+    let stacked = Qwen35Q8::bank_name(layer, proj);
     if source.numel(&stacked) == Some(e * n * k) {
         parts.push((stacked, e * n));
     } else {

@@ -4116,14 +4116,14 @@ impl Qwen35 {
 
     /// The tier this instance holds each quantizable leaf at on its device, by name: every mixer linear, the untied
     /// head, the int8-held embedding table and a shared expert held outside the banks as the `Weight` it is; each
-    /// layer's routed bank under [`crate::gguf_load::bank_name`], and a shared expert riding in the banks under its
+    /// layer's routed bank under [`crate::q8::Qwen35Q8::bank_name`], and a shared expert riding in the banks under its
     /// own name at its bank's tier. What a device without the packed int8 dot cannot hold natively is `F32`:
     /// the tier a policy asked for is promoted there, as every upload does.
     pub fn held_tiers(&self) -> std::collections::BTreeMap<String, Dtype> {
         let mut held: std::collections::BTreeMap<String, Dtype> = self.weights.iter().map(|(name, w)| (name.clone(), w.dtype())).collect();
         for (l, layer) in self.q8.iter().flat_map(|q| q.moe.iter()).enumerate() {
             for (proj, bank) in [("gate", &layer.gate), ("up", &layer.up), ("down", &layer.down)] {
-                held.insert(crate::gguf_load::bank_name(l, proj), bank.tier());
+                held.insert(crate::q8::Qwen35Q8::bank_name(l, proj), bank.tier());
                 if layer.shared_in_bank() {
                     held.insert(Qwen35Q8::shared_leaf(l, proj), bank.tier());
                 }

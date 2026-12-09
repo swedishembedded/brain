@@ -26,7 +26,7 @@
 //! [`Fetch::Slice`] of llama.cpp's `[n_experts, out, in]` stack (expert `e`
 //! is the contiguous element range `e*out*in .. (e+1)*out*in`), which keeps a
 //! Q8_0 expert on the zero-copy block path; the whole stack is also exposed
-//! under one name per layer and projection ([`bank_name`]) for a builder that
+//! under one name per layer and projection ([`Qwen35Q8::bank_name`]) for a builder that
 //! wants the fused bank.
 
 use std::collections::HashMap;
@@ -80,7 +80,7 @@ pub fn held_tiers(mg: &MmapGguf, cfg: &Qwen35Config) -> Result<TierPolicy, Strin
     let bank_weights = (cfg.n_experts as u64) * (cfg.moe_intermediate_size as u64) * (cfg.d_model as u64);
     for layer in 0..cfg.n_layers as usize {
         for proj in ["gate", "up", "down"] {
-            leaves.push((Qwen35Q8::bank_leaf(layer, proj), stored(&bank_name(layer, proj)), bank_weights));
+            leaves.push((Qwen35Q8::bank_leaf(layer, proj), stored(&Qwen35Q8::bank_name(layer, proj)), bank_weights));
         }
     }
     let shared = (0..cfg.n_layers as usize).flat_map(|l| ["gate", "up", "down"].map(|p| Qwen35Q8::shared_leaf(l, p)));
@@ -96,13 +96,6 @@ pub fn tokenizer(mg: &MmapGguf) -> Result<data::qwen_tokenizer::QwenBpe, String>
     data::qwen_tokenizer::QwenBpe::from_gguf(&gt).map_err(|e| format!("{MODEL}: embedded tokenizer: {e}"))
 }
 
-/// The brain name under which a layer's whole expert stack of one projection
-/// (`gate`, `up` or `down`) is served: every expert's `[out, in]` matrix back
-/// to back in expert order, exactly llama.cpp's own layout.
-pub fn bank_name(layer: usize, proj: &str) -> String {
-    format!("blocks.{layer}.mlp.experts.{proj}.bank")
-}
-
 /// [`crate::import::config_from_gguf`] with `block_size` set to the
 /// per-sequence capacity the caller will serve (purely descriptive here).
 pub fn resident_config(mg: &MmapGguf, cap: u32) -> Result<Qwen35Config, String> {
@@ -112,7 +105,7 @@ pub fn resident_config(mg: &MmapGguf, cap: u32) -> Result<Qwen35Config, String> 
 }
 
 /// The name-to-[`Fetch`] plan over `mg`: every parameter in
-/// `cfg.param_list()` plus one [`bank_name`] per layer and projection.
+/// `cfg.param_list()` plus one [`Qwen35Q8::bank_name`] per layer and projection.
 ///
 /// Fails by name when the GGUF offers no tensor for a planned parameter.
 pub fn fetch_plan(mg: &MmapGguf, cfg: &Qwen35Config) -> Result<HashMap<String, Fetch>, String> {
@@ -132,7 +125,7 @@ pub fn fetch_plan(mg: &MmapGguf, cfg: &Qwen35Config) -> Result<HashMap<String, F
                     plan.insert(brain, Fetch::Slice { name: name.clone(), start: e * len, len });
                 }
                 if let Some((layer, proj)) = expert_stack_of(name) {
-                    plan.insert(bank_name(layer, proj), Fetch::Whole(name.clone()));
+                    plan.insert(Qwen35Q8::bank_name(layer, proj), Fetch::Whole(name.clone()));
                 }
             }
             Mapped::Permuted { .. } | Mapped::Dropped(_) => {}
@@ -209,9 +202,9 @@ mod tests {
         let src = source(&mg, &cfg).unwrap();
         let stack = mg.tensor("blk.0.ffn_gate_exps.weight").unwrap().unwrap();
         let mut got = Vec::new();
-        assert!(src.with_tensor(&bank_name(0, "gate"), &mut |d| got = d.to_vec()));
+        assert!(src.with_tensor(&Qwen35Q8::bank_name(0, "gate"), &mut |d| got = d.to_vec()));
         assert_eq!(got, stack);
-        assert_eq!(src.numel(&bank_name(0, "gate")), Some((cfg.n_experts * cfg.moe_intermediate_size * cfg.d_model) as usize));
+        assert_eq!(src.numel(&Qwen35Q8::bank_name(0, "gate")), Some((cfg.n_experts * cfg.moe_intermediate_size * cfg.d_model) as usize));
         std::fs::remove_file(&path).ok();
     }
 
