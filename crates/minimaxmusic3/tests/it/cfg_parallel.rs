@@ -128,7 +128,7 @@ fn run(place: Placement, label: &str, dit_cfg: &DitConfig, dit_w: &dit::DitWeigh
 /// change between runs. Run it explicitly (see this module's doc), on a box
 /// whose cards are otherwise idle - a neighbour holding a few GB lands
 /// entirely on the concurrent arm and under-reports the speedup.
-#[test]
+#[brain_testutil::test]
 #[ignore = "needs the real DiT checkpoint (BRAIN_MINIMAXMUSIC3_DIT) and ~9.7 GB on each of two idle cards"]
 fn concurrent_two_card_cfg_is_bit_identical_to_sequential_one_card() {
     let Some(dir) = std::env::var("BRAIN_MINIMAXMUSIC3_DIT").ok().filter(|s| !s.is_empty()) else {

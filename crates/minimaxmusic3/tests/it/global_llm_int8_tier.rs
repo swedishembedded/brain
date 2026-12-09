@@ -27,7 +27,7 @@ use qwen3::{Dtype, Qwen};
 /// beside the parity gates.
 const LAYERS: usize = 2;
 
-#[test]
+#[brain_testutil::test]
 fn the_real_checkpoint_loads_its_linears_as_int8() {
     let Ok(weights_dir) = std::env::var("BRAIN_MINIMAXMUSIC3_LM") else {
         brain_testutil::skip("BRAIN_MINIMAXMUSIC3_LM unset");

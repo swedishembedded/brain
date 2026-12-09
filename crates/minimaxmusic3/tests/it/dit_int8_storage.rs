@@ -68,7 +68,7 @@ fn to_tensors(w: &DitWeights, cfg: &DitConfig) -> Vec<StTensor> {
     out
 }
 
-/// Same fixture shape `dit_train.rs`'s own `#[cfg(test)]` tests use:
+/// Same fixture shape `dit_train.rs`'s own unit tests use:
 /// `length=3`, deterministic `latents`/`condition`/`timestep` via
 /// `data::rng::Lcg`.
 fn fixture(cfg: &DitConfig, seed: u64) -> (DitWeights, Vec<f32>, Vec<f32>, f32, usize) {
@@ -81,7 +81,7 @@ fn fixture(cfg: &DitConfig, seed: u64) -> (DitWeights, Vec<f32>, Vec<f32>, f32, 
     (w, latents, condition, timestep, length)
 }
 
-#[test]
+#[brain_testutil::test]
 fn to_tensors_round_trips_through_from_tensors() {
     // Sanity check demanded by the plan: to_tensors -> dit::from_tensors
     // must reconstruct the SAME DitWeights, confirmed by an exact
@@ -109,7 +109,7 @@ fn tiny_quantizable() -> DitConfig {
     DitConfig { attention_head_dim: 16, ff_inner_dim: 64, ..DitConfig::tiny() }
 }
 
-#[test]
+#[brain_testutil::test]
 fn dit_forward_stays_close_after_int8_storage_round_trip() {
     let cfg = tiny_quantizable();
     let (w, latents, condition, timestep, length) = fixture(&cfg, 2);

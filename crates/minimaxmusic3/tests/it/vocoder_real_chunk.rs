@@ -27,7 +27,7 @@ use minimaxmusic3::vocoder::{forward, import, PIPELINES};
 /// `condition_encoder::latent_length` yields for 200 AR frames.
 const REAL_CHUNK_LATENTS: usize = 689;
 
-#[test]
+#[brain_testutil::test]
 fn decodes_a_full_denoise_chunk_without_exhausting_the_device() {
     let Ok(dir) = std::env::var("BRAIN_MINIMAXMUSIC3_VOCODER") else {
         brain_testutil::skip("BRAIN_MINIMAXMUSIC3_VOCODER unset");

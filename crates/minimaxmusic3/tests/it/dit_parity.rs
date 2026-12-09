@@ -91,14 +91,14 @@ fn check(tag: &str, cfg: &DitConfig, weights_dir: &Path) {
     assert!(rel <= REL_L2_CEIL, "dit[{tag}]: rel_l2 {rel} above ceiling {REL_L2_CEIL}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_matches_diffusers_reference() {
     let cfg = DitConfig::tiny();
     let weights = testdata_path("golden/minimaxmusic3/dit_tiny_state_dict.safetensors");
     check("tiny", &cfg, &weights);
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_matches_diffusers_reference() {
     let Ok(dir) = std::env::var("BRAIN_MINIMAXMUSIC3_DIT") else {
         brain_testutil::skip("BRAIN_MINIMAXMUSIC3_DIT unset");

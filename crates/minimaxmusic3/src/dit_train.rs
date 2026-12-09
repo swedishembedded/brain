@@ -901,8 +901,8 @@ impl Trainer {
         self.run_backward();
     }
 
-    /// The device this trainer dispatches on (the gate that reads its per-kernel dispatch counters back uses it too).
-    pub(crate) fn gpu(&self) -> &Gpu {
+    /// The device this trainer dispatches on: what a gate reading its per-kernel dispatch counters back reads.
+    pub fn gpu(&self) -> &Gpu {
         self.ops.gpu()
     }
 
@@ -996,96 +996,6 @@ mod tests {
         // module hands a `KernelIds` to, and between them they read exactly
         // these three slots.
         dit::slot_gate::assert_unused_slots_unreachable(&kernel_ids(), &["silu_mul", "silu_da", "silu_db"], &PIPELINES, &seen);
-    }
-
-    /// A config whose GEMM output dims clear `block::pick_gemm`'s measured
-    /// tile-fill crossover (`m >= 8` rows, `n >= 128` cols), so the backward
-    /// really dispatches `matmul_dx_reg`/`matmul_dw_reg` instead of the naive
-    /// pair. `DitConfig::tiny` is far below it and exercises only the naive
-    /// arm - which is why the cross-backend gate below runs both.
-    fn tiled_config() -> (DitConfig, usize) {
-        (
-            DitConfig {
-                in_channels: 4,
-                condition_dim: 6,
-                num_layers: 1,
-                num_attention_heads: 2,
-                attention_head_dim: 64, // inner_dim = 128
-                ff_inner_dim: 128,
-                rotary_dim: 32,
-                fourier_embedding_dim: 8,
-            },
-            8, // rows = length + 1 = 9 >= GEMM_TILE_MIN_ROWS
-        )
-    }
-
-    /// The GEMM tier this module registers is gated on the device's queried
-    /// capabilities, so `backend-cpu` never reaches the register-tiled forward
-    /// kernel and the split of `pick_gemm`'s two arms is invisible there. Run
-    /// the SAME graph on the pooled test device and require every gradient to
-    /// agree with the CPU trainer's, at BOTH a shape below the tile-fill
-    /// crossover and one above it.
-    ///
-    /// This is what keeps the fast tier honest. `matmul_reg3`/`matmul_gemv`/
-    /// `matmul_dx_reg`/`matmul_dw_reg` all carry workgroup barriers the CPU JIT
-    /// refuses (it says so out loud: "not JIT-compiled ... must use a native
-    /// fast path or the GPU"), so on `backend-cpu` they are correct only
-    /// because that backend intercepts them by kernel identity and routes them
-    /// to its AVX2 GEMMs. A kernel that fell out of BOTH - the JIT and the
-    /// intercept - would return an untouched, all-zero gradient buffer and
-    /// every finite-difference check on the naive arm would still pass. The
-    /// dispatch-counter assertions below are what stop this test from quietly
-    /// covering the naive arm twice.
-    #[test]
-    fn gradients_match_between_the_cpu_and_the_pooled_test_device() {
-        if brain_testutil::gpu_tests_skipped() {
-            return;
-        }
-        for (label, cfg, length) in [("below the tile crossover", DitConfig::tiny(), 3usize), ("above it", tiled_config().0, tiled_config().1)] {
-            let w = random_weights(&cfg, 71);
-            let mut r = Lcg::new(data::rng::random_seed());
-            let latents = r.vec_scaled(cfg.in_channels as usize * length, 0.3);
-            let condition = r.vec_scaled(length * cfg.condition_dim as usize, 0.3);
-            let target = r.vec_scaled(cfg.in_channels as usize * length, 0.3);
-
-            let run = |t: &Trainer| -> (Vec<(String, Vec<f32>)>, std::collections::BTreeSet<String>) {
-                let seen = dit::slot_gate::dispatched(t.gpu(), || {
-                    t.zero_grads();
-                    let _ = t.loss();
-                    t.backward();
-                });
-                (t.param_names().into_iter().map(|n| (n.clone(), t.read_grad(&n))).collect(), seen)
-            };
-
-            let host = Trainer::new(cfg, &w, latents.clone(), condition.clone(), 0.4, length, target.clone());
-            let dev = Trainer::new_on(gpu_core::testgpu::dev(&PIPELINES), cfg, &w, latents, condition, 0.4, length, target);
-            let (ga, seen_cpu) = run(&host);
-            let (gb, seen_dev) = run(&dev);
-
-            if label == "above it" {
-                // `pick_gemm` is device-blind, so BOTH backends take the
-                // register-tiled backward here - the CPU one through its native
-                // intercept. If either stops, this shape has silently become a
-                // second copy of the naive one.
-                for seen in [&seen_cpu, &seen_dev] {
-                    assert!(seen.contains("matmul_dx_reg"), "{label}: the register-tiled dX kernel was never dispatched");
-                    assert!(seen.contains("matmul_dw_reg"), "{label}: the register-tiled dW kernel was never dispatched");
-                }
-                assert!(
-                    seen_dev.contains("matmul_reg3") || seen_dev.contains("matmul_gemv"),
-                    "{label}: the device forward stayed on the naive `matmul` - the fast tier is unreachable"
-                );
-            }
-
-            assert_eq!(ga.len(), gb.len());
-            for ((na, a), (nb, b)) in ga.iter().zip(&gb) {
-                assert_eq!(na, nb);
-                assert!(a.iter().any(|v| v.abs() > 0.0), "{label}: gradient for {na} is all-zero on the host - the comparison would be vacuous");
-                let scale = a.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
-                let worst = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
-                assert!(worst <= 1e-3 * scale, "{label}: gradient for {na} diverged across backends: max|delta|={worst}, scale={scale}");
-            }
-        }
     }
 
     /// Spec: recomputing the block stack on the device gives the loss and gradients of keeping it, bit for bit,

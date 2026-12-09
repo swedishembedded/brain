@@ -37,7 +37,7 @@ fn env_dir(name: &str) -> Option<String> {
     Some(dir)
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_short_generation_produces_a_playable_wav() {
     let (Some(lm), Some(depth), Some(condition), Some(dit), Some(vocoder), Some(tokenizer)) = (
         env_dir("BRAIN_MINIMAXMUSIC3_LM"),

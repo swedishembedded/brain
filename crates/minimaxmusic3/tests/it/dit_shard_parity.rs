@@ -33,7 +33,7 @@ fn fixture(cfg: &DitConfig, seed: u64) -> (dit::DitWeights, Vec<f32>, Vec<f32>, 
     (w, latents, condition, timestep, length)
 }
 
-#[test]
+#[brain_testutil::test]
 fn single_shard_matches_the_non_sharded_reference() {
     let cfg = DitConfig::tiny();
     let (w, latents, condition, timestep, length) = fixture(&cfg, 81);
@@ -53,7 +53,7 @@ fn single_shard_matches_the_non_sharded_reference() {
     assert!(cos >= 0.999999, "single-shard forward diverged from dit::forward: cosine {cos}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn two_stage_boundary_handoff_matches_the_non_sharded_reference() {
     let cfg = DitConfig::tiny();
     assert_eq!(cfg.num_layers, 2, "test assumes exactly 2 layers so a 1-block-per-stage split is meaningful");

@@ -13,8 +13,11 @@ mod depth_decoder_parity;
 mod dit_int8_storage;
 mod dit_parity;
 mod dit_shard_parity;
+mod dit_train_devices;
 mod e2e_short_generation;
 mod global_llm_int8_tier;
 mod global_llm_parity;
 mod vocoder_parity;
 mod vocoder_real_chunk;
+
+brain_testutil::main!();

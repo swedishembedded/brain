@@ -54,7 +54,7 @@ fn check(tag: &str, cfg: &ConditionEncoderConfig, ident: &[(&str, i64)], weights
     assert!(cos >= COS_FLOOR, "condition_encoder[{tag}]: cosine {cos} below floor {COS_FLOOR}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_matches_diffusers_reference() {
     let cfg = ConditionEncoderConfig::tiny();
     let ident: &[(&str, i64)] = &[
@@ -66,7 +66,7 @@ fn tiny_matches_diffusers_reference() {
     check("tiny", &cfg, ident, &weights);
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_matches_diffusers_reference() {
     let Ok(dir) = std::env::var("BRAIN_MINIMAXMUSIC3_CONDITION") else {
         brain_testutil::skip("BRAIN_MINIMAXMUSIC3_CONDITION unset");

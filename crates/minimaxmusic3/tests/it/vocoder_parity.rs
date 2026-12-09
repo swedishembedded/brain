@@ -88,14 +88,14 @@ fn ident(cfg: &VocoderConfig) -> Vec<(&'static str, i64)> {
     ]
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_matches_diffusers_reference() {
     let cfg = VocoderConfig::tiny();
     let weights = testdata_path("golden/minimaxmusic3/vocoder_tiny_state_dict.safetensors");
     check("tiny", &cfg, &ident(&cfg), &weights);
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_matches_diffusers_reference() {
     let Ok(dir) = std::env::var("BRAIN_MINIMAXMUSIC3_VOCODER") else {
         brain_testutil::skip("BRAIN_MINIMAXMUSIC3_VOCODER unset");

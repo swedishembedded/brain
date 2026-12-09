@@ -30,7 +30,7 @@ const DUMPER: &str = "tools/goldens/minimaxmusic3_global_llm_dump_reference.py";
 const COS_FLOOR: f64 = 0.999;
 const LAYER: usize = 0;
 
-#[test]
+#[brain_testutil::test]
 fn real_layer_matches_transformers() {
     let dir = testdata_path(&format!("golden/minimaxmusic3/global_llm_layer_{LAYER}"));
     let meta = dir.join("manifest.json");

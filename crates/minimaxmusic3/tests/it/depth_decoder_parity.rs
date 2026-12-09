@@ -113,14 +113,14 @@ fn check(tag: &str, cfg: &DepthDecoderConfig, weights_dir: &Path) {
     assert!(worst_cos >= COS_FLOOR, "depth_decoder[{tag}] audio_heads: worst cosine {worst_cos} below floor {COS_FLOOR}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiny_matches_diffusers_reference() {
     let cfg = DepthDecoderConfig::tiny();
     let weights = testdata_path("golden/minimaxmusic3/depth_decoder_tiny_state_dict.safetensors");
     check("tiny", &cfg, &weights);
 }
 
-#[test]
+#[brain_testutil::test]
 fn real_matches_diffusers_reference() {
     let Ok(dir) = std::env::var("BRAIN_MINIMAXMUSIC3_DEPTH") else {
         brain_testutil::skip("BRAIN_MINIMAXMUSIC3_DEPTH unset");
