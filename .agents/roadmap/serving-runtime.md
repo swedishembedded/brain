@@ -22,6 +22,13 @@ optimisation inside one engine is debt unless it lands as a shared mechanism.
 Kernel selection and rooflines belong to `kernel-performance.md` and `probe.md`;
 machine facts to `gh200.md`; this ledger references them rather than restating.
 
+Qwen3 decodes speculatively only through the scheduler (`model::serve::speculate`
+over the engine's `RowsForward`); its own single-sequence `Engine::spec_decode`
+loop is gone, and the conformance suite's `speculation_equals_plain_greedy`
+holds the engine at both KV tiers. `crates/qwen3/tests/it/serve_replay_pins.rs`
+pins a mixed concurrent workload (adapters, seeded draws, a stop, a cancel,
+speculation, exact decode) for restructurings of the serving path.
+
 ## Needs a GPU run or hardware
 
 - Qwen3.8-27B-FP8: `--exact-decode` makes a repeated single request

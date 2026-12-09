@@ -4281,7 +4281,7 @@ impl Engine {
 
     /// `logits = hidden @ head^T` for ONE row - what a host-side caller doing
     /// its own argmax/sampling over the full vocabulary needs
-    /// ([`Self::generate_greedy`], [`Self::spec_decode`], `qwen3::eval`).
+    /// ([`Self::generate_greedy`], `qwen3::eval`).
     /// Writes `hidden` into `sc.xn_final` and reuses [`Self::head_steps`] -
     /// the SAME device dispatch [`Self::submit_greedy_head`]/
     /// [`Self::submit_topk_head`] build on - so this head matmul takes the
@@ -4667,94 +4667,6 @@ impl Engine {
         }
         seqs.into_iter().map(|s| s.generated).collect()
     }
-
-    /// **Speculative decoding** (greedy): a `draft` proposes up to `k` tokens from
-    /// the running context; the target verifies them in ONE batched forward,
-    /// accepting the longest correct prefix plus a bonus/correction token, and
-    /// rolling the paged cache back over any rejected tokens. The output is
-    /// identical to plain greedy target decoding - the win is fewer (expensive)
-    /// target forwards when the draft guesses well. `draft(ctx, want) -> tokens`.
-    /// A verify forward is a decode step of `1 + proposals` rows, so `k` is held to `max_batch - 1` (the served
-    /// verify's own bound, `PagedDecoder::spec_max_draft`).
-    /// Returns `(generated_tokens, target_forward_count)`.
-    pub fn spec_decode<D: FnMut(&[u32], u32) -> Vec<u32>>(&mut self, prompt: &[u32], max_new: usize, k: u32, mut draft: D) -> (Vec<u32>, usize) {
-        assert!(!prompt.is_empty() && k >= 1);
-        let k = k.min(self.max_batch.saturating_sub(1));
-        let d = self.cfg.d_model as usize;
-        let mut table = BlockTable::new();
-        // Prefill all but the last prompt token; the last is the first `pending`.
-        if prompt.len() > 1 {
-            self.prefill(&mut table, &prompt[..prompt.len() - 1]);
-        }
-        let mut pending = *prompt.last().unwrap();
-        let mut ctx: Vec<u32> = prompt.to_vec();
-        let mut generated: Vec<u32> = Vec::new();
-        let mut forwards = 0usize;
-
-        while generated.len() < max_new {
-            let want = ((max_new - generated.len()) as u32).min(k);
-            let mut props = draft(&ctx, want);
-            props.truncate(want as usize);
-            let kk = props.len() as u32;
-
-            // Verify forward over [pending, props...] at positions base..=base+kk.
-            let base = table.len();
-            let inputs: Vec<u32> = std::iter::once(pending).chain(props.iter().copied()).collect();
-            let rows = kk + 1;
-            self.lsa_prepare_chunk(&mut table, base, rows);
-            table.reserve_or_raise(rows, &mut self.alloc);
-            let meta = self.chunk_meta(&table, base, rows);
-            // `causal_chunk = false`: this verify-forward structurally
-            // matches the fused kernel's contract too (one sequence, one
-            // shared block table, causally-increasing `seqlens`) but is left
-            // on the triad for THIS milestone - `paged_flash_prefill`'s own
-            // correctness gate and M2.4's own wiring test only cover
-            // `Engine::prefill`/`score_positions`'s own construction; wiring
-            // this call site in as well is a follow-on, not re-litigated here.
-            let hidden = self.run_batched(&meta, Input::Tokens(&inputs), false);
-            forwards += 1;
-
-            // hidden[j] gives the target distribution that should have produced
-            // props[j]; accept while it matches, else take the target's own token.
-            //
-            // `admit_greedy`, not `argmax(logits(...))`: identical greedy pick
-            // (same head matmul, same argmax reduction - `admit_greedy`'s own
-            // doc), but entirely on the device. The verify loop used to ship a
-            // full `[vocab]` block to the host per row just to argmax it back
-            // down to one token id, once per proposed row PLUS the bonus row -
-            // a real per-token PCIe/host round-trip on a hot serving path, and
-            // exactly the primitive `admit_greedy` already exists to avoid
-            // (M4.4, `kernel-performance.md`).
-            let mut accepted = 0usize;
-            let correction;
-            loop {
-                if accepted < kk as usize {
-                    let pred = self.admit_greedy(&hidden[accepted * d..(accepted + 1) * d]);
-                    if pred == props[accepted] {
-                        accepted += 1;
-                        continue;
-                    }
-                    correction = pred;
-                    break;
-                }
-                // All drafts accepted → the bonus token from the last position.
-                correction = self.admit_greedy(&hidden[kk as usize * d..(kk as usize + 1) * d]);
-                break;
-            }
-            for prop in props.iter().take(accepted) {
-                generated.push(*prop);
-                ctx.push(*prop);
-            }
-            generated.push(correction);
-            ctx.push(correction);
-            // Commit pending + accepted drafts; the correction is the next pending.
-            table.truncate(base + accepted as u32 + 1, &mut self.alloc);
-            pending = correction;
-        }
-        generated.truncate(max_new);
-        table.release(&mut self.alloc);
-        (generated, forwards)
-    }
 }
 
 // The continuous-batching scheduler (`Request`, `RejectReason`, `QueueState`,
@@ -4823,7 +4735,7 @@ impl KvOffload for Engine {
 }
 
 impl Engine {
-    /// Forward `inputs` as the next `inputs.len()` rows of `table` (the `spec_decode` verify of one sequence), leaving
+    /// Forward `inputs` as the next `inputs.len()` rows of `table` (a speculative verify of one sequence), leaving
     /// their hidden states in the batch buffers for a head to read; returns the row count.
     fn forward_chunk(&mut self, table: &mut BlockTable, inputs: &[u32]) -> u32 {
         let n = inputs.len() as u32;
@@ -4839,7 +4751,7 @@ impl Engine {
 
 impl model::serve::rows::RowsForward for Engine {
     /// One batched forward per sequence over its `1 + proposals` rows (the
-    /// `spec_decode` verify), reading the top-`cands` of every row from the
+    /// scheduler's speculative verify), reading the top-`cands` of every row from the
     /// device. Sequences are forwarded one after another: each row set is a
     /// causal chunk of a single block table.
     fn forward_rows(&mut self, tables: &mut [&mut BlockTable], rows: &[Vec<u32>], cands: usize) -> Vec<Vec<Vec<(u32, f32)>>> {
@@ -7593,45 +7505,6 @@ mod tests {
             let submits_4chunks = submits_for(&long, 4);
             assert_eq!(submits_2chunks, 2 * submits_long, "kv_int8={kv_int8}: 2 chunks must cost exactly 2 x 1 chunk's submits, not scale with the (unchanged) token count: {submits_2chunks} vs 2 x {submits_long}. A CONSTANT excess (2 x n + c) is a fixed per-run cost baselined into the measurement, not a prefill regression - see the flush above.");
             assert_eq!(submits_4chunks, 4 * submits_long, "kv_int8={kv_int8}: 4 chunks must cost exactly 4 x 1 chunk's submits - prefill cost must be proportional to chunks, with no fixed term: {submits_4chunks} vs 4 x {submits_long}");
-        }
-    }
-
-    /// Speculative decoding output equals plain greedy - with a good (oracle)
-    /// draft it takes far fewer target forwards; with a bad draft it falls back to
-    /// ~one token per forward. Either way the tokens are identical. G4: at BOTH
-    /// KV dtypes - the accept/reject mechanism, and `BlockTable::truncate` on a
-    /// rejection, must agree with plain greedy at int8 too, not just fp32; the
-    /// three engines below are built at the SAME dtype within an iteration (a
-    /// within-dtype question, not a cross-dtype one), so this is
-    /// `assert_eq!` on tokens either way, unaffected by the cross-engine
-    /// floating-point noise the other gates account for.
-    #[test]
-    fn spec_decode_matches_greedy() {
-        let cfg = QwenConfig::tiny();
-        let map = tiny_weights(&cfg);
-        let prompt = vec![1u32, 5, 3, 9];
-        let max_new = 20usize;
-
-        for kv_int8 in [false, true] {
-            let mut e_ref = Engine::from_map_with_gpu(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), &map, 4, 64, 1, 8, 32, kv_int8, false);
-            let greedy = e_ref.generate_greedy(std::slice::from_ref(&prompt), max_new, None)[0].clone();
-            let full: Vec<u32> = prompt.iter().copied().chain(greedy.iter().copied()).collect();
-
-            // Oracle draft: proposes the true continuation → all accepted.
-            // Five sequences: a verify of four proposals is a five-row decode step.
-            let mut e1 = Engine::from_map_with_gpu(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), &map, 4, 64, 5, 8, 32, kv_int8, false);
-            let (out_oracle, fwd_oracle) = e1.spec_decode(&prompt, max_new, 4, |ctx, want| {
-                (0..want as usize).map(|i| full.get(ctx.len() + i).copied().unwrap_or(0)).collect()
-            });
-            // Bad draft: always proposes token 0 → mostly rejected.
-            let mut e2 = Engine::from_map_with_gpu(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), &map, 4, 64, 5, 8, 32, kv_int8, false);
-            let (out_bad, fwd_bad) = e2.spec_decode(&prompt, max_new, 4, |_ctx, want| vec![0u32; want as usize]);
-
-            println!("kv_int8={kv_int8}: spec decode: greedy={max_new} tokens | oracle-draft {fwd_oracle} target-forwards | bad-draft {fwd_bad} forwards");
-            assert_eq!(out_oracle, greedy, "kv_int8={kv_int8}: spec (oracle draft) != greedy");
-            assert_eq!(out_bad, greedy, "kv_int8={kv_int8}: spec (bad draft) != greedy");
-            assert!(fwd_oracle < max_new, "kv_int8={kv_int8}: oracle draft should cut target forwards ({fwd_oracle} vs {max_new})");
-            assert!(fwd_bad >= fwd_oracle, "kv_int8={kv_int8}: bad draft should need more forwards");
         }
     }
 
