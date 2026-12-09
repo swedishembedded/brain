@@ -144,7 +144,7 @@ print('\n'.join(sorted(set(f) - {'device','resolve','imagetype','full','default'
 		local label=$1 out
 		shift
 		printf '  compiling %s ... ' "$label"
-		if ! out=$(cargo check -p brain --lib --tests --no-default-features "$@" --message-format short 2>&1); then
+		if ! out=$(cargo check --locked -p brain --lib --tests --no-default-features "$@" --message-format short 2>&1); then
 			echo FAIL; fail=1
 			return
 		fi

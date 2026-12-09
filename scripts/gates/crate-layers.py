@@ -255,7 +255,7 @@ def main():
         meta = json.load(open(a.metadata))
     else:
         meta = json.loads(subprocess.run(
-            ["cargo", "metadata", "--offline", "--format-version", "1", "--no-deps"],
+            ["cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps"],
             check=True, capture_output=True, text=True, cwd=here.parent.parent).stdout)
     pkgs = {p["name"]: p for p in meta["packages"]}
     layers = {c: int(l) for c, l in read_tsv(a.map, 2)}

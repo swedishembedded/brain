@@ -41,4 +41,4 @@ if [ -z "${CUDA_PATH:-}" ]; then
   exit 2
 fi
 
-exec cargo run --release -p brain-cuda-aot -- "$@"
+exec cargo run --locked --release -p brain-cuda-aot -- "$@"

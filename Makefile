@@ -132,15 +132,15 @@ build:
 # `build/release` below stays the separate, slower target everything else runs.
 ## build/debug - dev-profile 'brain' binary and its 'brain-gpu-worker' (what the fast e2e suites drive)
 build/debug:
-	cargo build
+	cargo build --locked
 
 ## build/release - optimised 'brain' binary and its device worker 'brain-gpu-worker' beside it
 build/release:
-	cargo build --release
+	cargo build --locked --release
 
 ## build/profiling - the release binary with line tables, for host CPU/cache/lock profiling (target/profiling/brain)
 build/profiling:
-	cargo build --profile profiling -p brain-cli -p brain-gpu-worker
+	cargo build --locked --profile profiling -p brain-cli -p brain-gpu-worker
 
 ## package - lists the package targets; builds nothing
 package:
@@ -216,7 +216,7 @@ cuda/install:
 # generation only.
 ## cuda/coverage - which WGSL kernels the CUDA backend runs on this device (-> cuda-coverage.json)
 cuda/coverage:
-	BRAIN_CUDA_COVERAGE_OUT=$(or $(OUT),cuda-coverage.json) cargo test --release --offline -p brain-backend-cuda --test catalogue_coverage -- --nocapture
+	BRAIN_CUDA_COVERAGE_OUT=$(or $(OUT),cuda-coverage.json) cargo test --locked --release --offline -p brain-backend-cuda --test catalogue_coverage -- --nocapture
 
 ## gh200 - lists the GH200 memory probes; does nothing
 gh200:
@@ -333,7 +333,7 @@ TEST_THREADS ?= 8
 # the 2xP40 box, so the guard sits at 2400. Making the suite faster is real
 # work (slow-lane moves), not a tighter timeout.
 TEST_TIMEOUT ?= 2400
-CARGO_TEST   ?= cargo test --profile fast --offline
+CARGO_TEST   ?= cargo test --locked --profile fast --offline
 
 # Build first WITHOUT the timeout, then run WITH it. The deadlock guard is a
 # statement about *running tests* - a cold rebuild after an engine change takes
@@ -368,7 +368,7 @@ test:
 # has not been run against the full workspace end to end, only smoke-tested.
 ## test/nextest - the fast lane under cargo-nextest: one process and one timeout per test
 test/nextest:
-	cargo nextest run --cargo-profile fast --offline --lib --bins --tests
+	cargo nextest run --locked --cargo-profile fast --offline --lib --bins --tests
 
 # One crate, optionally one test target and filter, for the edit-test loop:
 # `make test/one P=brain-qwen35 T=gguf_mixed_step ARGS="--device gpu1"`.
@@ -1568,7 +1568,7 @@ bench/scaling: build/release
 # Pass flags through ARGS, e.g. `ARGS="--steps 5 --worlds 1,2"`.
 ## bench/distributed - distributed-training profile on one machine: world 1/2/4 x host/loopback/shaped, one JSON document (ARGS="--steps 5")
 bench/distributed:
-	cargo run --release --offline -p brain-bench --bin distributed_profile -- $(ARGS)
+	cargo run --locked --release --offline -p brain-bench --bin distributed_profile -- $(ARGS)
 
 # `make bench/collectives` runs the device-collective benchmark as one rank of a
 # job plan (`brain bench collectives --help`); every rank of the job runs it, so
@@ -1756,7 +1756,7 @@ QWEN35_BATCHES ?= 1,4,8,16,32,64
 ## perf/model/qwen35-batch - Qwen3.8-27B batch sweep (QWEN35_GGUF=<Q8_0.gguf>, QWEN35_CTX, QWEN35_KV=f32|bf16|int8, QWEN35_BATCHES=1,4,..)
 perf/model/qwen35-batch:
 	@test -n "$(QWEN35_GGUF)" || (echo "set QWEN35_GGUF=<path to Qwen3.8-27B Q8_0 .gguf>"; exit 2)
-	cargo run --release -p brain-qwen35 --bin qwen35_batch_sweep -- $(QWEN35_GGUF) \
+	cargo run --locked --release -p brain-qwen35 --bin qwen35_batch_sweep -- $(QWEN35_GGUF) \
 		--ctx $(QWEN35_CTX) --kv $(QWEN35_KV) --prompt-tokens $(QWEN35_PROMPT_TOKENS) --batches $(QWEN35_BATCHES)
 
 ## perf/gate - lists the perf regression gates; runs nothing
@@ -1834,7 +1834,7 @@ qwen35/train:
 ## qwen35/train/probe - PROBE lines + device time by component from the sizing probe (GPU_WRAPPER=..., ARGS='--tokens 8192 --base nf4 ...')
 ##   Use --steps 3 or more: the last step of a profiled run is the one tabulated.
 qwen35/train/probe: _train/need-wrapper
-	cargo build --release -p brain-qwen35 --bin qwen35_train_probe
+	cargo build --locked --release -p brain-qwen35 --bin qwen35_train_probe
 	$(call train_run,target/release/qwen35_train_probe --profile $(ARGS),probe)
 
 ## qwen35/train/step - the same through `brain qwen35 finetune` (GPU_WRAPPER=..., ARGS='--data DIR --weights BASE --save F ...')
@@ -1916,7 +1916,7 @@ $(SAMPLE_NAME_TARGETS):
 sample_fetches_on_build = $(shell grep -qE '^fetch-on-build *= *true' samples/$(1)/Cargo.toml 2>/dev/null && echo yes)
 ## samples/<category>/<name>/build - build one sample (shares brain's ./target cache), and fetch its data if it opts in
 $(SAMPLE_BUILD_TARGETS): samples/%/build:
-	cargo build $(SAMPLE_CARGO_FLAGS) -p $(call sample_pkg,$*)
+	cargo build --locked $(SAMPLE_CARGO_FLAGS) -p $(call sample_pkg,$*)
 	$(if $(call sample_fetches_on_build,$*),samples/$*/fetch-data.sh)
 
 ## samples/<category>/<name>/run - run a built sample, printing when it was built (ARGS=...)
@@ -2062,7 +2062,7 @@ $(EXAMPLE_NAME_TARGETS):
 
 ## crates/<crate>/examples/<name>/build - build one crate example in release mode
 $(EXAMPLE_BUILD_TARGETS): crates/%/build:
-	cargo build --release --offline -p $(example_pkg) --example $(example_name)
+	cargo build --locked --release --offline -p $(example_pkg) --example $(example_name)
 
 ## crates/<crate>/examples/<name>/run - run a built crate example, printing when it was built (ARGS=..., ENV=...)
 $(EXAMPLE_RUN_TARGETS): crates/%/run:

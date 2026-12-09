@@ -164,7 +164,7 @@ trap 'rm -f "$out"' EXIT
 # union every sample's declared SDK features into a configuration nothing
 # else uses. Samples are linted by scripts/gates/check-samples.sh, one
 # `cargo clippy -p <sample>` each, in their own declared configuration.
-cargo clippy --all-targets $(bash "$(dirname "$0")/../build/engine-pkgs.sh") \
+cargo clippy --locked --all-targets $(bash "$(dirname "$0")/../build/engine-pkgs.sh") \
     --message-format=short >"$out" 2>&1
 rc=$?
 

@@ -72,41 +72,41 @@ run() { local desc="$1"; shift; echo "=== $desc ==="; if "$@"; then echo "  PASS
 # (0) the upstream anchor. Skips without checkpoints or goldens; FAILS without
 # them under BRAIN_REQUIRE_FIXTURES=1.
 run "kronos == upstream reference, rung by rung (tokens exact, rollout exact)" \
-    cargo test --release -q -p brain-kronos --test parity -- "${inputs[@]}"
+    cargo test --locked --release -q -p brain-kronos --test parity -- "${inputs[@]}"
 
 # (0b) the upstream anchor for TRAINING: the causal dependency mask (structural,
 # always runs) and the training-mode logits/objective against the reference's own
 # training forward (golden-gated).
 run "kronos TRAINING forward == upstream (causal dependency mask)" \
-    cargo test --release -q -p brain-kronos --test train_parity -- "${inputs[@]}"
+    cargo test --locked --release -q -p brain-kronos --test train_parity -- "${inputs[@]}"
 
 # (1) batched-training gates - self-contained (KronosConfig::tiny random weights).
 run "batched training == gradcheck + == mean-of-singles" \
-    cargo test --release -q -p brain-kronos --test train_gradcheck batched -- "${inputs[@]}"
+    cargo test --locked --release -q -p brain-kronos --test train_gradcheck batched -- "${inputs[@]}"
 
 # (2) KV-cache == brain's own un-cached rollout.
 run "kronos KV-cache == un-cached rollout (cosine 1.0)" \
-    cargo test --release -q -p brain-kronos --test kvcache_parity -- "${inputs[@]}"
+    cargo test --locked --release -q -p brain-kronos --test kvcache_parity -- "${inputs[@]}"
 
 # (3,4) shared-prefill + cross-section bit-identity. ONE filter per invocation:
 # `cargo test` takes a single positional TESTNAME, so passing both names exits
 # with a usage error rather than running anything.
 run "kronos shared-prefill == serial (bit-identical)" \
-    cargo test --release -q -p brain-kronos --test bench_cpu \
+    cargo test --locked --release -q -p brain-kronos --test bench_cpu \
     shared_prefill_parity_and_speed -- --ignored "${inputs[@]}"
 run "kronos cross-section == serial (bit-identical)" \
-    cargo test --release -q -p brain-kronos --test bench_cpu \
+    cargo test --locked --release -q -p brain-kronos --test bench_cpu \
     crosssection_batch_parity_and_speed -- --ignored "${inputs[@]}"
 
 # (5) the CSV boundary on its own, weight-free: every rejection class, and the
 # Panel the parser builds. Runs on any machine, with or without checkpoints.
 run "OHLCV CSV validated structurally + semantically at entry" \
-    cargo test --release -q -p brain-forecast csv::
+    cargo test --locked --release -q -p brain-forecast csv::
 
 # (6) the user-facing path end to end. Skips without checkpoints; FAILS without
 # them under BRAIN_REQUIRE_FIXTURES=1.
 run "CSV -> panel -> kronos -> an anchored, widening, informative band" \
-    cargo test --release -q -p brain-kronos --test csv_forecast_e2e -- "${inputs[@]}"
+    cargo test --locked --release -q -p brain-kronos --test csv_forecast_e2e -- "${inputs[@]}"
 
 if [ "$fail" -eq 0 ]; then echo "forecast-parity-gate: PASS"; else echo "forecast-parity-gate: FAIL"; fi
 exit "$fail"

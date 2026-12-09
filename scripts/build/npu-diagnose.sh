@@ -256,7 +256,7 @@ if ! command -v cargo >/dev/null 2>&1; then
   skip "no cargo on PATH -- this layer only runs inside the devcontainer"
 else
   export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-  brain_out="$(cargo test -p brain-npu --release --test npu_live -- --nocapture 2>&1)"
+  brain_out="$(cargo test --locked -p brain-npu --release --test npu_live -- --nocapture 2>&1)"
   brain_rc=$?
   verbose "$brain_out"
   if [ "$brain_rc" -ne 0 ]; then

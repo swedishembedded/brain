@@ -120,7 +120,7 @@ def main():
         md = json.load(open(args.metadata))
     else:
         md = json.loads(subprocess.check_output(
-            ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1", "--offline"],
             cwd=ROOT))
     pkgs = md["packages"]
     lib_of = {}

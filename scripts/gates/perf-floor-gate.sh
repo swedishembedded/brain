@@ -59,7 +59,7 @@ for backend in "${backends[@]}"; do
     echo "=== perf floors: $backend on $device ==="
     log=$(mktemp)
     start=$SECONDS
-    if ! cargo test --release -q -p brain-gpu-core --test perf_floor \
+    if ! cargo test --locked --release -q -p brain-gpu-core --test perf_floor \
         -- --device "$device" --backend "$backend" --ignored --nocapture --test-threads=1 >"$log" 2>&1; then
         echo "  FAIL: the timing binary failed on $backend"; sed 's/^/    /' "$log" | tail -20
         fail=1; rm -f "$log"; continue

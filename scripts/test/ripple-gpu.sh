@@ -122,7 +122,7 @@ run_cargo() {
             continue
         fi
         # shellcheck disable=SC2086
-        cargo test --profile "$profile" --offline $args -- "${suite_args[@]}" --test-threads=1 --nocapture $filters >"$log" 2>&1
+        cargo test --locked --profile "$profile" --offline $args -- "${suite_args[@]}" --test-threads=1 --nocapture $filters >"$log" 2>&1
         rc=$?
         grep -E "^test result" "$log" | sed 's/^/    /'
         # --nocapture above: a test that skipped by name prints its reason, a passing test would hide it.

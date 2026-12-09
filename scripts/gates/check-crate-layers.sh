@@ -53,7 +53,7 @@ python3 scripts/gates/crate-layers.py || fail=1
 
 
 for leaf in $LEAF_CRATES; do
-    if ! tree=$(cargo tree --offline --edges normal --prefix none --all-features -p "$leaf" 2>&1); then
+    if ! tree=$(cargo tree --locked --offline --edges normal --prefix none --all-features -p "$leaf" 2>&1); then
         echo "check-crate-layers: FAIL - cannot resolve $leaf"
         echo "$tree" | sed 's/^/    /'
         fail=1

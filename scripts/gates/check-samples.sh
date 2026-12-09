@@ -226,7 +226,7 @@ for m in sys.argv[1:]:
             ok = False
 
     tree = subprocess.run(
-        ["cargo", "tree", "-p", pkg, "--edges", "normal", "--prefix", "none"],
+        ["cargo", "tree", "--locked", "-p", pkg, "--edges", "normal", "--prefix", "none"],
         capture_output=True, text=True)
     if tree.returncode != 0:
         print(f"FAIL {pkg}: cargo tree failed:\n{tree.stderr.strip()[:400]}")
@@ -261,7 +261,7 @@ for m in sys.argv[1:]:
         allowed |= crates_of(f)
     for crate in sorted(allowed):
         t = subprocess.run(
-            ["cargo", "tree", "-p", crate, "--edges", "normal", "--prefix", "none"],
+            ["cargo", "tree", "--locked", "-p", crate, "--edges", "normal", "--prefix", "none"],
             capture_output=True, text=True)
         if t.returncode == 0:
             allowed |= {ln.split()[0] for ln in t.stdout.splitlines()
@@ -305,7 +305,7 @@ else
 		# with the SDK's own defaults and silently ignore the declaration.
 		cargo build --release -p "$pkg" >/dev/null 2>&1 || bad "$pkg: does not build"
 		clippy_log="$(mktemp)"
-		if ! cargo clippy --release -p "$pkg" --all-targets --message-format=short >"$clippy_log" 2>&1; then
+		if ! cargo clippy --locked --release -p "$pkg" --all-targets --message-format=short >"$clippy_log" 2>&1; then
 			bad "$pkg: clippy failed"
 		else
 			# Zero warnings for a sample too, test targets included: its clippy output used to be discarded.
@@ -320,7 +320,7 @@ else
 	last="$(dirname "${manifests[-1]}")"
 	rel="${last#samples/}"; pkg="sample-${rel//\//-}"
 	find "$last/src" -name '*.rs' -exec touch {} +
-	out="$(cargo build --release -p "$pkg" --message-format short 2>&1 || true)"
+	out="$(cargo build --locked --release -p "$pkg" --message-format short 2>&1 || true)"
 	brain_units="$(printf '%s\n' "$out" | grep -c '^ *Compiling brain' || true)"
 	all_units="$(printf '%s\n' "$out" | grep -c '^ *Compiling' || true)"
 	if [ "$brain_units" -ne 0 ]; then
