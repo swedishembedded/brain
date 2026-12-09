@@ -54,6 +54,7 @@ use crate::Tensors;
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block;
+use model::ops::{LayerNormGrad, NormRows, Ops};
 use paramstore::{ParamStore, Role};
 
 use crate::config::EncoderConfig;
@@ -96,7 +97,8 @@ struct Bwd {
 }
 
 pub struct Head {
-    gpu: Gpu,
+    /// The device handle, and the shared façade the LayerNorm runs through.
+    ops: Ops,
     k: crate::kern::Ids,
     cfg: EncoderConfig,
     pub ps: ParamStore,
@@ -173,27 +175,27 @@ impl Head {
             score: st(s),
             steps: Vec::new(),
             bwd: None,
-            gpu,
+            ops: Ops::new(gpu).unwrap_or_else(|e| panic!("decide: the device lacks the shared kernel set (decide::kern::PIPELINES): {e}")),
             cfg,
             ps,
         };
         if train {
             head.bwd = Some(Bwd {
-                d_score: head.gpu.buffer(
+                d_score: head.gpu().buffer(
                     "d_score",
                     s * 4,
                     gpu_core::BufUsage::STORAGE | gpu_core::BufUsage::COPY_DST,
                 ),
-                d_out: head.gpu.storage(s * h),
-                d_sum: head.gpu.storage(s * h),
-                d_q: head.gpu.storage(s * h),
-                d_q_total: head.gpu.storage(s * h),
-                d_kv: head.gpu.storage(r * 2 * h),
-                d_scores_attn: head.gpu.storage(slab),
-                d_cls: head.gpu.storage(s * h),
-                d_state: head.gpu.storage(r * h),
-                mean: head.gpu.storage(s),
-                inv: head.gpu.storage(s),
+                d_out: head.gpu().storage(s * h),
+                d_sum: head.gpu().storage(s * h),
+                d_q: head.gpu().storage(s * h),
+                d_q_total: head.gpu().storage(s * h),
+                d_kv: head.gpu().storage(r * 2 * h),
+                d_scores_attn: head.gpu().storage(slab),
+                d_cls: head.gpu().storage(s * h),
+                d_state: head.gpu().storage(r * h),
+                mean: head.gpu().storage(s),
+                inv: head.gpu().storage(s),
                 steps: Vec::new(),
             });
         }
@@ -233,8 +235,8 @@ impl Head {
         assert!(!state_rows.is_empty(), "a call needs at least one state row");
         assert!(cls_rows.len() <= self.cap_slots as usize, "{} slots > capacity {}", cls_rows.len(), self.cap_slots);
         assert!(!cls_rows.is_empty(), "a call needs at least one option");
-        self.gpu.write(&self.state_rows, state_rows);
-        self.gpu.write(&self.cls_rows, cls_rows);
+        self.gpu().write(&self.state_rows, state_rows);
+        self.gpu().write(&self.cls_rows, cls_rows);
         self.n_state = state_rows.len() as u32;
         self.n_slots = cls_rows.len() as u32;
         // Rebuilt unconditionally: the step list holds the encoder's hidden
@@ -247,8 +249,8 @@ impl Head {
     /// Run the head over `hidden` (the encoder's `[rows, H]` output) and
     /// return one raw score per option, in the order the slots were packed.
     pub fn forward(&self) -> Vec<f32> {
-        self.gpu.submit(&[], &self.steps);
-        self.gpu.read(&self.score, self.n_slots as usize)
+        self.gpu().submit(&[], &self.steps);
+        self.gpu().read(&self.score, self.n_slots as usize)
     }
 
     /// Every head parameter as `(name, values)`, for checkpointing.
@@ -257,7 +259,7 @@ impl Head {
             .into_iter()
             .map(|(name, shape)| {
                 let n: usize = shape.iter().product();
-                let v = self.gpu.read(self.w(&name), n);
+                let v = self.gpu().read(self.w(&name), n);
                 (name, v)
             })
             .collect()
@@ -271,7 +273,7 @@ impl Head {
     /// when the loop happens to stop are not the weights the run earned.
     pub fn set_weights(&self, w: &[(String, Vec<f32>)]) {
         for (name, values) in w {
-            self.gpu.write_f32(self.w(name), values);
+            self.gpu().write_f32(self.w(name), values);
         }
     }
 
@@ -292,12 +294,12 @@ impl Head {
         clip: Option<f32>,
         scale: f32,
     ) {
-        opt.step(&self.gpu, &self.ps, t, lr, wd, optim::Adam::default(), clip, scale);
+        opt.step(self.gpu(), &self.ps, t, lr, wd, optim::Adam::default(), clip, scale);
     }
 
     /// Block until this device has finished what it was given.
     pub fn poll_wait(&self) {
-        self.gpu.poll_wait();
+        self.gpu().poll_wait();
     }
 
     /// The head's post-LayerNorm output for one option - the representation
@@ -309,7 +311,7 @@ impl Head {
     pub fn decision_repr(&self, slot: usize) -> Vec<f32> {
         assert!(slot < self.n_slots as usize, "slot {slot} of {} options", self.n_slots);
         let h = self.cfg.d_model as usize;
-        let all = self.gpu.read(&self.out, self.n_slots as usize * h);
+        let all = self.gpu().read(&self.out, self.n_slots as usize * h);
         all[slot * h..(slot + 1) * h].to_vec()
     }
 
@@ -323,7 +325,7 @@ impl Head {
         let s = self.n_slots as usize;
         let r = self.n_state as usize;
         let n = |b: &DeviceBuffer, len: usize| -> f32 {
-            self.gpu.read(b, len).iter().map(|v| v * v).sum::<f32>().sqrt()
+            self.gpu().read(b, len).iter().map(|v| v * v).sum::<f32>().sqrt()
         };
         vec![
             ("cls", n(&self.cls, s * h)),
@@ -345,12 +347,12 @@ impl Head {
             .find(|(n, _)| n == name)
             .map(|(_, s)| s.iter().product())
             .unwrap_or_else(|| panic!("no head parameter {name:?}"));
-        self.gpu.read(self.ps.g(name), n)
+        self.gpu().read(self.ps.g(name), n)
     }
 
     /// This half's device handle - what a profiler times its steps on.
     pub fn gpu(&self) -> &Gpu {
-        &self.gpu
+        self.ops.gpu()
     }
 
     /// The recorded forward dispatches, for a profiler.
@@ -364,10 +366,10 @@ impl Head {
     }
 
     fn build_steps(&self, hidden: &DeviceBuffer) -> Vec<Step> {
-        let g = &self.gpu;
+        let g = self.gpu();
         let (h, hd) = (self.cfg.d_model, self.cfg.head_dim());
         let (s, r, heads) = (self.n_slots, self.n_state, self.cfg.n_heads);
-        let ln = block::LayerNormIds::resolve(g, self.k.layernorm, self.k.ln_stats, self.k.layernorm_dx);
+        let ln = NormRows { dim: h, rows: s, eps: self.cfg.eps };
         let mut st = vec![
             // Slot representations: gather each slot's [CLS] row out of the
             // encoder's hidden states. `embed` Params: [width, rows].
@@ -393,17 +395,7 @@ impl Head {
 
         // Residual onto the option's own query, then normalize, then score.
         st.push(g.step(self.k.add2, &[&self.ctx, &self.q, &self.sum], &[s * h], s * h));
-        st.push(block::layernorm_fwd(
-            g,
-            &ln,
-            &self.sum,
-            self.w("head.ln.weight"),
-            self.w("head.ln.bias"),
-            &self.out,
-            h,
-            s,
-            self.cfg.eps,
-        ));
+        self.ops.layernorm(&mut st, ln, &self.sum, (self.w("head.ln.weight"), self.w("head.ln.bias")), &self.out);
         let (mk, mt) = self.gemm(s, 1);
         st.push(g.dispatch(mk, &[&self.out, self.w("head.score.weight"), &self.score], &[s, h, 1], mt));
         st.push(g.step(self.k.bias_add, &[&self.score, self.w("head.score.bias")], &[s, 1], s));
@@ -425,7 +417,7 @@ impl Head {
     }
 
     pub fn zero_grads(&self) {
-        self.ps.zero_grads(&self.gpu);
+        self.ps.zero_grads(self.gpu());
     }
 
     /// Zero the encoder's seed buffer, ONCE per encoder pass.
@@ -446,7 +438,7 @@ impl Head {
     /// submitted on the HEAD's handle, so it is ordered against the `backward`
     /// calls that follow it there.
     pub fn clear_seed(&self, d_hidden_out: &DeviceBuffer) {
-        self.gpu.submit(&[d_hidden_out], &[]);
+        self.gpu().submit(&[d_hidden_out], &[]);
     }
 
     /// Seed with `dL/d(score)` (one per option, host-computed by the loss) and
@@ -461,16 +453,16 @@ impl Head {
     pub fn backward(&self, d_score: &[f32]) {
         let b = self.bwd.as_ref().expect("backward on an inference head");
         assert_eq!(d_score.len(), self.n_slots as usize, "one score gradient per option");
-        self.gpu.write_f32(&b.d_score, d_score);
-        self.gpu.submit(&[], &b.steps);
+        self.gpu().write_f32(&b.d_score, d_score);
+        self.gpu().submit(&[], &b.steps);
     }
 
     fn build_bwd_steps(&self, d_hidden_out: &DeviceBuffer) -> Vec<Step> {
-        let g = &self.gpu;
+        let g = self.gpu();
         let b = self.bwd.as_ref().expect("training mode only");
         let (h, hd) = (self.cfg.d_model, self.cfg.head_dim());
         let (s, r, heads) = (self.n_slots, self.n_state, self.cfg.n_heads);
-        let ln = block::LayerNormIds::resolve(g, self.k.layernorm, self.k.ln_stats, self.k.layernorm_dx);
+        let ln = NormRows { dim: h, rows: s, eps: self.cfg.eps };
         let gr = |n: &str| self.ps.g(n);
         let dw = |m: u32, k: u32| block::pick_gemm(m as usize, k as usize, self.k.matmul_dw, self.k.matmul_dw_reg, false);
         let dx = |m: u32, k: u32| block::pick_gemm(m as usize, k as usize, self.k.matmul_dx, self.k.matmul_dx_reg, false);
@@ -484,10 +476,8 @@ impl Head {
         st.push(g.dispatch(k, &[&b.d_score, self.w("head.score.weight"), &b.d_out], &[s, h, 1, 0], t));
 
         // ---- LayerNorm ----
-        st.push(block::ln_stats_fwd(g, &ln, &self.sum, &b.mean, &b.inv, h, s, self.cfg.eps));
-        st.push(g.step(self.k.ln_dgamma, &[&b.d_out, &self.sum, &b.mean, &b.inv, gr("head.ln.weight")], &[h, s], h));
-        st.push(g.step(self.k.ln_dbeta, &[&b.d_out, gr("head.ln.bias")], &[h, s], h));
-        st.push(block::layernorm_dx_bwd(g, &ln, &self.sum, self.w("head.ln.weight"), &b.d_out, &b.d_sum, h, s, self.cfg.eps));
+        let grad = LayerNormGrad { x: &self.sum, gamma: self.w("head.ln.weight"), dy: &b.d_out, dx: &b.d_sum, mean: &b.mean, inv: &b.inv, dgamma: gr("head.ln.weight"), dbeta: gr("head.ln.bias") };
+        self.ops.layernorm_bwd(&mut st, ln, &grad);
 
         // ---- cross-attention ----
         // `sum = ctx + q` passes the gradient through unchanged, so `d_ctx` IS

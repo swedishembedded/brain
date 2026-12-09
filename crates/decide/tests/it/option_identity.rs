@@ -22,7 +22,7 @@ fn model(cfg: &EncoderConfig) -> Option<Decide> {
         return None;
     }
     let tok = WordPiece::from_file(tok_path.to_str().expect("path")).expect("tokenizer");
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let limits = Limits { cap_rows: 512, cap_slots: 32, max_span: 128, overlap: 16 };
     Some(Decide::new_on(
         gpu,

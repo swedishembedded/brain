@@ -1324,7 +1324,7 @@ impl DecisionPipelineBuilder {
 pub(crate) fn load_decide(dir: &str, head: Option<&str>, device: &Device, limits: Limits, seed: u64) -> Result<Decide> {
     let weights = DecideWeights::read(dir, head, seed).map_err(Error::Backend)?;
     crate::device::resolve(device)?;
-    let gpu = gpu_core::Gpu::new(decide::kern::PIPELINES);
+    let gpu = gpu_core::Gpu::new(&decide::kern::PIPELINES);
     Ok(weights.build(gpu, limits, true))
 }
 

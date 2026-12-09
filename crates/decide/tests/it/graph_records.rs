@@ -52,7 +52,7 @@ fn encoder() -> (Encoder, EncoderConfig) {
     let init = decide::init::init_weights(&cfg, 7);
     let rows: u32 = SPANS.iter().map(|&(_, l)| l).sum();
     let max_span = SPANS.iter().map(|&(_, l)| l).max().expect("SPANS is not empty");
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let enc = Encoder::new_train_on(gpu, cfg.clone(), rows, max_span, &init);
     (enc, cfg)
 }

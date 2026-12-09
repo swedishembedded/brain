@@ -174,7 +174,7 @@ fn minilm_forward_matches_the_reference_stage_by_stage() {
     let p = packed(&g);
     let (lens, max_span) = (&p.lens, p.spans.iter().map(|&(_, l)| l).max().unwrap());
 
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let mut enc = Encoder::new_on(gpu, cfg.clone(), p.ids.len() as u32, max_span, &init);
     enc.set_batch(&p.ids, &p.types, &p.spans);
     enc.forward();

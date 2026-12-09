@@ -36,6 +36,7 @@ use crate::Tensors;
 
 use gpu_core::{DeviceBuffer, Gpu, Step};
 use model::block;
+use model::ops::{LayerNormGrad, NormRows, Ops};
 use model::saved::SavedPolicy;
 use paramstore::{ParamStore, Role};
 
@@ -124,7 +125,8 @@ struct Bwd {
 
 
 pub struct Encoder {
-    pub gpu: Gpu,
+    /// The device handle, and the shared façade every LayerNorm runs through.
+    ops: Ops,
     k: crate::kern::Ids,
     pub cfg: EncoderConfig,
     pub ps: ParamStore,
@@ -327,7 +329,7 @@ impl Encoder {
             reverse_stale: false,
             records: (0, 0),
             saved: SavedPolicy::Keep,
-            gpu,
+            ops: Ops::new(gpu).unwrap_or_else(|e| panic!("decide: the device lacks the shared kernel set (decide::kern::PIPELINES): {e}")),
             cfg,
             ps,
         };
@@ -335,7 +337,7 @@ impl Encoder {
         e.spans = vec![(0, cap_rows.min(max_span))];
         e.steps = e.build_steps();
         if train {
-            let st = |w: u64| e.gpu.storage(w);
+            let st = |w: u64| e.gpu().storage(w);
             e.bwd = Some(Bwd {
                 // COPY_DST because the objective's seed is uploaded into
                 // `dx[n_layers]` directly rather than copied in on device.
@@ -346,7 +348,7 @@ impl Encoder {
                 // writes there regardless of whether the encoder is frozen.
                 dx: (0..=cfg_layers)
                     .map(|_| {
-                        e.gpu.buffer(
+                        e.gpu().buffer(
                             "dx",
                             n * h * 4,
                             gpu_core::BufUsage::STORAGE | gpu_core::BufUsage::COPY_DST | gpu_core::BufUsage::COPY_SRC,
@@ -415,7 +417,7 @@ impl Encoder {
         if kind != self.k.matmul_reg3 {
             return (kind, threads);
         }
-        match block::gemm_tile(m, n, &self.gpu.caps()) {
+        match block::gemm_tile(m, n, &self.gpu().caps()) {
             block::GemmTile::Wide => (self.k.matmul_reg3, threads),
             // A 64x64 tile, so the tile COUNT differs from `pick_gemm`'s even
             // though the workgroup size does not.
@@ -493,16 +495,16 @@ impl Encoder {
                 pos[(row0 + i) as usize] = i;
             }
         }
-        self.gpu.write(&self.ids, ids);
-        self.gpu.write(&self.pos_ids, &pos);
-        self.gpu.write(&self.type_ids, type_ids);
+        self.gpu().write(&self.ids, ids);
+        self.gpu().write(&self.pos_ids, &pos);
+        self.gpu().write(&self.type_ids, type_ids);
         // Built from the SAME slices that were just uploaded, never from the
         // capacity-sized buffers: a `uniq` list that misses an id silently
         // drops that table row's gradient.
         let mut uniq_n = [0u32; 3];
         for (i, src) in [ids, &pos, type_ids].into_iter().enumerate() {
             let u = block::uniq_u32(src);
-            self.gpu.write(&self.uniq[i], &u);
+            self.gpu().write(&self.uniq[i], &u);
             uniq_n[i] = u.len() as u32;
         }
         // Two conditions, because the two graphs bake in different things.
@@ -524,14 +526,14 @@ impl Encoder {
             // table: the two must describe the same spans or the kernel reads
             // a row range that is not the one it was dispatched for.
             let table = block::flash_spans_table(self.cfg.n_heads, &self.spans);
-            self.gpu.write(&self.flash_work, &table);
+            self.gpu().write(&self.flash_work, &table);
             // The reverse pass' own span tables, on the same condition and for
             // the same reason: a dispatch is sized from them, so they and the
             // recorded steps must describe one set of spans.
             let w = block::spans_bwd_work(self.cfg.n_heads, self.cfg.head_dim(), &self.spans);
             self.spans_fit = w.score_floats <= self.score_floats;
             if self.spans_fit {
-                self.spans_counts = self.spans_work.upload(&self.gpu, &w);
+                self.spans_counts = self.spans_work.upload(self.gpu(), &w);
             }
             self.steps = self.build_steps();
             self.records.0 += 1;
@@ -571,19 +573,19 @@ impl Encoder {
     }
 
     pub fn forward(&self) {
-        self.gpu.submit(&[], &self.steps);
+        self.gpu().submit(&[], &self.steps);
     }
 
     /// Layer `l`'s forward, from the residual `x[l]` to `x[l + 1]`, recorded into `s`. A recomputing backward
     /// replays it to refill the intermediates its layer's backward reads.
     fn layer_forward(&self, l: usize, s: &mut Vec<Step>) {
-        let g = &self.gpu;
+        let g = self.gpu();
         let c = &self.cfg;
         let n = self.rows;
         let h = c.d_model;
         let ff = c.d_ff;
         let hd = c.head_dim();
-        let ln = block::LayerNormIds::resolve(g, self.k.layernorm, self.k.ln_stats, self.k.layernorm_dx);
+        let ln = NormRows { dim: h, rows: n, eps: c.eps };
         let cross = block::CrossIds { scores: self.k.scores_cross, softmax: self.k.softmax_cross, apply: self.k.apply_cross };
         // K read key-minor. The transpose is one dispatch per span, hoisted
         // out of the query-chunk loop by `chunked_bidir_fwd`, and it is what
@@ -690,17 +692,7 @@ impl Encoder {
         s.push(g.step(self.k.bias_add, &[&lb.attn_out, self.w(&format!("{p}.proj.bias"))], &[n, h], n * h));
         // POST-LayerNorm: the residual is added first and normalized after.
         s.push(g.step(self.k.add2, &[&self.x[l], &lb.attn_out, &lb.res_pre], &[n * h], n * h));
-        s.push(block::layernorm_fwd(
-            g,
-            &ln,
-            &lb.res_pre,
-            self.w(&format!("{p}.ln1.weight")),
-            self.w(&format!("{p}.ln1.bias")),
-            &lb.res,
-            h,
-            n,
-            c.eps,
-        ));
+        self.ops.layernorm(s, ln, &lb.res_pre, (self.w(&format!("{p}.ln1.weight")), self.w(&format!("{p}.ln1.bias"))), &lb.res);
 
         let (mk, mt) = self.gemm(n, ff);
         s.push(g.dispatch(mk, &[&lb.res, self.w(&format!("{p}.fc1.weight")), &lb.h], &[n, h, ff], mt));
@@ -710,25 +702,15 @@ impl Encoder {
         s.push(g.dispatch(mk, &[&lb.h_act, self.w(&format!("{p}.fc2.weight")), &lb.mlp_out], &[n, ff, h], mt));
         s.push(g.step(self.k.bias_add, &[&lb.mlp_out, self.w(&format!("{p}.fc2.bias"))], &[n, h], n * h));
         s.push(g.step(self.k.add2, &[&lb.res, &lb.mlp_out, &lb.ffn_pre], &[n * h], n * h));
-        s.push(block::layernorm_fwd(
-            g,
-            &ln,
-            &lb.ffn_pre,
-            self.w(&format!("{p}.ln2.weight")),
-            self.w(&format!("{p}.ln2.bias")),
-            &self.x[l + 1],
-            h,
-            n,
-            c.eps,
-        ));
+        self.ops.layernorm(s, ln, &lb.ffn_pre, (self.w(&format!("{p}.ln2.weight")), self.w(&format!("{p}.ln2.bias"))), &self.x[l + 1]);
     }
 
     fn build_steps(&self) -> Vec<Step> {
-        let g = &self.gpu;
+        let g = self.gpu();
         let c = &self.cfg;
         let n = self.rows;
         let h = c.d_model;
-        let ln = block::LayerNormIds::resolve(g, self.k.layernorm, self.k.ln_stats, self.k.layernorm_dx);
+        let ln = NormRows { dim: h, rows: n, eps: c.eps };
         // ---- embeddings ----
         // `embed` Params: [width, rows]; bufs [index(u32), table, out]. The
         // position and segment tables are gathered the same way as the token
@@ -741,17 +723,7 @@ impl Encoder {
         ];
         s.push(g.step(self.k.add2, &[&self.e_tok, &self.e_pos, &self.sum1], &[n * h], n * h));
         s.push(g.step(self.k.add2, &[&self.sum1, &self.e_type, &self.sum2], &[n * h], n * h));
-        s.push(block::layernorm_fwd(
-            g,
-            &ln,
-            &self.sum2,
-            self.w("emb_ln.weight"),
-            self.w("emb_ln.bias"),
-            &self.x[0],
-            h,
-            n,
-            c.eps,
-        ));
+        self.ops.layernorm(&mut s, ln, &self.sum2, (self.w("emb_ln.weight"), self.w("emb_ln.bias")), &self.x[0]);
 
         for l in 0..c.n_layers as usize {
             self.layer_forward(l, &mut s);
@@ -783,7 +755,7 @@ impl Encoder {
     /// Zero every parameter gradient. Call once per step BEFORE
     /// [`Encoder::backward`], which accumulates into them.
     pub fn zero_grads(&self) {
-        self.ps.zero_grads(&self.gpu);
+        self.ps.zero_grads(self.gpu());
     }
 
     /// Seed the reverse pass with the objective's gradient on the final hidden
@@ -793,8 +765,8 @@ impl Encoder {
         let bw = self.bwd.as_ref().expect("backward on an inference build");
         let want = (self.rows * self.cfg.d_model) as usize;
         assert_eq!(d_hidden.len(), want, "d_hidden must be [rows, H] = {want}");
-        self.gpu.write_f32(&bw.dx[self.cfg.n_layers as usize], d_hidden);
-        self.gpu.submit(&[], &bw.steps);
+        self.gpu().write_f32(&bw.dx[self.cfg.n_layers as usize], d_hidden);
+        self.gpu().submit(&[], &bw.steps);
     }
 
     /// Apply one AdamW update to this half's parameters, on this half's own
@@ -819,12 +791,12 @@ impl Encoder {
         clip: Option<f32>,
         scale: f32,
     ) {
-        opt.step(&self.gpu, &self.ps, t, lr, wd, optim::Adam::default(), clip, scale);
+        opt.step(self.gpu(), &self.ps, t, lr, wd, optim::Adam::default(), clip, scale);
     }
 
     /// Block until this device has finished what it was given.
     pub fn poll_wait(&self) {
-        self.gpu.poll_wait();
+        self.gpu().poll_wait();
     }
 
     /// The final hidden states' device buffer - what the head reads.
@@ -859,7 +831,7 @@ impl Encoder {
 
     /// This half's device handle - what a profiler times its steps on.
     pub fn gpu(&self) -> &Gpu {
-        &self.gpu
+        self.ops.gpu()
     }
 
     /// The recorded forward dispatches, for a profiler. Borrowed rather than
@@ -877,18 +849,18 @@ impl Encoder {
     pub fn backward_seeded(&self) {
         assert!(!self.reverse_stale, "backward before prepare_reverse: the recorded reverse pass describes a different batch");
         let bw = self.bwd.as_ref().expect("backward on an inference build");
-        self.gpu.submit(&[], &bw.steps);
+        self.gpu().submit(&[], &bw.steps);
     }
 
     /// Read one parameter's current value.
     pub fn read_weight(&self, name: &str) -> Vec<f32> {
-        self.gpu.read(self.w(name), self.numel(name))
+        self.gpu().read(self.w(name), self.numel(name))
     }
 
     /// Overwrite one parameter - the finite-difference checker's perturbation.
     pub fn set_weight(&self, name: &str, data: &[f32]) {
         assert_eq!(data.len(), self.numel(name), "{name}");
-        self.gpu.write_f32(self.w(name), data);
+        self.gpu().write_f32(self.w(name), data);
     }
 
     fn numel(&self, name: &str) -> usize {
@@ -902,7 +874,7 @@ impl Encoder {
 
     /// Read one parameter's accumulated gradient.
     pub fn read_grad(&self, name: &str) -> Vec<f32> {
-        self.gpu.read(self.ps.g(name), self.numel(name))
+        self.gpu().read(self.ps.g(name), self.numel(name))
     }
 
     /// The exact adjoint of [`Encoder::build_steps`], walked bottom up.
@@ -914,14 +886,14 @@ impl Encoder {
     /// plausible gradients - which is why it is finite-difference checked on
     /// both backends rather than reasoned about.
     fn build_bwd_steps(&self) -> Vec<Step> {
-        let g = &self.gpu;
+        let g = self.gpu();
         let c = &self.cfg;
         let bw = self.bwd.as_ref().expect("build_bwd_steps in training mode only");
         let n = self.rows;
         let h = c.d_model;
         let ff = c.d_ff;
         let hd = c.head_dim();
-        let ln = block::LayerNormIds::resolve(g, self.k.layernorm, self.k.ln_stats, self.k.layernorm_dx);
+        let ln = NormRows { dim: h, rows: n, eps: c.eps };
         let cross = block::CrossIds { scores: self.k.scores_cross, softmax: self.k.softmax_cross, apply: self.k.apply_cross };
         let cross_bwd = block::CrossBwdIds::resolve(
             g,
@@ -947,10 +919,8 @@ impl Encoder {
             // ---- LN2, then the FFN branch ----
             // `layernorm_dgamma` Params: [d_model, n_rows]; bufs [dy, x, mean, inv, dgamma].
             // `layernorm_dbeta`  Params: [d_model, n_rows]; bufs [dy, dbeta].
-            s.push(block::ln_stats_fwd(g, &ln, &lb.ffn_pre, &bw.mean, &bw.inv, h, n, c.eps));
-            s.push(g.step(self.k.ln_dgamma, &[d_out, &lb.ffn_pre, &bw.mean, &bw.inv, gr(&format!("{p}.ln2.weight"))], &[h, n], h));
-            s.push(g.step(self.k.ln_dbeta, &[d_out, gr(&format!("{p}.ln2.bias"))], &[h, n], h));
-            s.push(block::layernorm_dx_bwd(g, &ln, &lb.ffn_pre, self.w(&format!("{p}.ln2.weight")), d_out, &bw.d_ffn_pre, h, n, c.eps));
+            let grad = LayerNormGrad { x: &lb.ffn_pre, gamma: self.w(&format!("{p}.ln2.weight")), dy: d_out, dx: &bw.d_ffn_pre, mean: &bw.mean, inv: &bw.inv, dgamma: gr(&format!("{p}.ln2.weight")), dbeta: gr(&format!("{p}.ln2.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln, &grad);
 
             // `ffn_pre = res + mlp_out`, so the MLP branch's incoming grad IS
             // `d_ffn_pre` and `res` also receives it directly.
@@ -973,10 +943,8 @@ impl Encoder {
             s.push(g.step(self.k.add2, &[&bw.d_ffn_pre, &bw.d_tmp, &bw.d_res], &[n * h], n * h));
 
             // ---- LN1, then the attention branch ----
-            s.push(block::ln_stats_fwd(g, &ln, &lb.res_pre, &bw.mean, &bw.inv, h, n, c.eps));
-            s.push(g.step(self.k.ln_dgamma, &[&bw.d_res, &lb.res_pre, &bw.mean, &bw.inv, gr(&format!("{p}.ln1.weight"))], &[h, n], h));
-            s.push(g.step(self.k.ln_dbeta, &[&bw.d_res, gr(&format!("{p}.ln1.bias"))], &[h, n], h));
-            s.push(block::layernorm_dx_bwd(g, &ln, &lb.res_pre, self.w(&format!("{p}.ln1.weight")), &bw.d_res, &bw.d_res_pre, h, n, c.eps));
+            let grad = LayerNormGrad { x: &lb.res_pre, gamma: self.w(&format!("{p}.ln1.weight")), dy: &bw.d_res, dx: &bw.d_res_pre, mean: &bw.mean, inv: &bw.inv, dgamma: gr(&format!("{p}.ln1.weight")), dbeta: gr(&format!("{p}.ln1.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln, &grad);
 
             s.push(g.step(self.k.bias_grad, &[&bw.d_res_pre, gr(&format!("{p}.proj.bias"))], &[n, h], h));
             let (dw, dwt) = dw_gemm(h, h);
@@ -1051,10 +1019,8 @@ impl Encoder {
         }
 
         // ---- embeddings ----
-        s.push(block::ln_stats_fwd(g, &ln, &self.sum2, &bw.mean, &bw.inv, h, n, c.eps));
-        s.push(g.step(self.k.ln_dgamma, &[&bw.dx[0], &self.sum2, &bw.mean, &bw.inv, gr("emb_ln.weight")], &[h, n], h));
-        s.push(g.step(self.k.ln_dbeta, &[&bw.dx[0], gr("emb_ln.bias")], &[h, n], h));
-        s.push(block::layernorm_dx_bwd(g, &ln, &self.sum2, self.w("emb_ln.weight"), &bw.dx[0], &bw.d_sum, h, n, c.eps));
+        let grad = LayerNormGrad { x: &self.sum2, gamma: self.w("emb_ln.weight"), dy: &bw.dx[0], dx: &bw.d_sum, mean: &bw.mean, inv: &bw.inv, dgamma: gr("emb_ln.weight"), dbeta: gr("emb_ln.bias") };
+        self.ops.layernorm_bwd(&mut s, ln, &grad);
         // Three gathers summed: addition fans the gradient out unchanged, so
         // every table scatters the SAME `d_sum` through its own index buffer.
         let eb = block::EmbBwdIds::resolve(g, self.k.emb_bwd);
@@ -1119,7 +1085,7 @@ impl Encoder {
     /// Layer `l`'s FFN hidden after its GELU, `[rows, d_ff]`.
     pub fn ffn_act(&self, l: usize) -> Vec<f32> {
         self.assert_layer_taps();
-        self.gpu.read(&self.layers[l].h_act, (self.rows * self.cfg.d_ff) as usize)
+        self.gpu().read(&self.layers[l].h_act, (self.rows * self.cfg.d_ff) as usize)
     }
 
     /// Mean of the final hidden states over each span - the sentence-transformer
@@ -1148,6 +1114,6 @@ impl Encoder {
     /// Read the live prefix of a `[cap_rows, H]` buffer - the rows this call
     /// actually packed, not the capacity.
     fn read(&self, b: &DeviceBuffer) -> Vec<f32> {
-        self.gpu.read(b, (self.rows * self.cfg.d_model) as usize)
+        self.gpu().read(b, (self.rows * self.cfg.d_model) as usize)
     }
 }

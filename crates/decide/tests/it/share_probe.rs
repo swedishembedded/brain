@@ -14,7 +14,7 @@ use decide::kern::PIPELINES;
 
 #[brain_testutil::test]
 fn a_shared_handle_sees_the_other_handles_buffer() {
-    let a = gpu_core::testgpu::dev(PIPELINES);
+    let a = gpu_core::testgpu::dev(&PIPELINES);
     let b = a.share();
     let src = a.storage(8);
     a.write_f32(&src, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);

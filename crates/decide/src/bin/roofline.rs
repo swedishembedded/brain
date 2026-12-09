@@ -38,7 +38,7 @@ fn main() {
         gpu_core::devices::set_ambient_gpu(Some(idx));
         println!("pinned to GPU {idx}");
     }
-    let gpu = Gpu::new(decide::kern::PIPELINES);
+    let gpu = Gpu::new(&decide::kern::PIPELINES);
     let Some(r) = gpu_core::roof::ensure(&gpu) else {
         println!("no measured roof on this device");
         return;

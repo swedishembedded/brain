@@ -102,7 +102,7 @@ fn main() {
             decide::init::init_head(&cfg, seed)
         }
     };
-    let gpu = gpu_core::Gpu::new(decide::kern::PIPELINES);
+    let gpu = gpu_core::Gpu::new(&decide::kern::PIPELINES);
     let limits = Limits { cap_rows: 8192, cap_slots: 8, max_span: 256, overlap: 32 };
     let mut m = Decide::new_on(gpu, cfg.clone(), tok, limits, &enc_init, &head_init, true);
     println!("head: {}\n", head_path.as_deref().unwrap_or("(fresh, untrained)"));

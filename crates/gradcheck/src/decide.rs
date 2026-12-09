@@ -71,7 +71,7 @@ pub fn probe(seed: u64) -> Probe {
     let init = decide::init::init_weights(&cfg, seed);
     let rows: u32 = SPANS.iter().map(|&(_, l)| l).sum();
     let max_span = SPANS.iter().map(|&(_, l)| l).max().expect("SPANS is not empty");
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let mut enc = Encoder::new_train_on(gpu, cfg.clone(), rows, max_span, &init);
 
     let ids: Vec<u32> = (0..rows).map(|i| (i * 5 + 1) % cfg.vocab).collect();

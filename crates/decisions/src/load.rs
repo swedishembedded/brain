@@ -34,7 +34,7 @@ use crate::store::{inspect, Readiness};
 /// The kernel set an architecture builds its device handle with.
 pub fn pipelines(backend: Backend) -> &'static [(&'static str, &'static str)] {
     match backend {
-        Backend::Decide => decide::kern::PIPELINES,
+        Backend::Decide => &decide::kern::PIPELINES,
         Backend::Laya => modernbert::kern::PIPELINES,
     }
 }

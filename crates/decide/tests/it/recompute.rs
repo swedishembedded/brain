@@ -38,7 +38,7 @@ fn max_span() -> u32 {
 
 fn step(init: &decide::Tensors, policy: SavedPolicy) -> Measured {
     let cfg = config();
-    let gpu = gpu_core::testgpu::private(PIPELINES);
+    let gpu = gpu_core::testgpu::private(&PIPELINES);
     let before = gpu.memory_usage().expect("the test device reports its memory").live;
     let mut enc = Encoder::new_train_on(gpu.share(), cfg.clone(), rows(), max_span(), init);
     enc.set_saved_policy(policy).unwrap();
@@ -71,7 +71,7 @@ fn the_decision_encoder_recomputes_its_layers_exactly() {
     assert!(recompute < keep, "recomputing holds {recompute} device bytes, keeping {keep}");
 
     // Narrow saved formats do not apply, and a recomputing encoder does not go back to keeping.
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let mut enc = Encoder::new_train_on(gpu, config(), rows(), max_span(), &init);
     assert!(enc.set_saved_policy(SavedPolicy::Quantized(SavedFormat::Bf16)).unwrap_err().contains("decide"));
     enc.set_saved_policy(SavedPolicy::Recompute).unwrap();

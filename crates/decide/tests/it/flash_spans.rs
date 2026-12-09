@@ -41,7 +41,7 @@ fn rand(n: usize, seed: u64) -> Vec<f32> {
 
 #[brain_testutil::test]
 fn one_dispatch_over_ragged_spans_matches_one_dispatch_per_span() {
-    let gpu = Gpu::new(decide::kern::PIPELINES);
+    let gpu = Gpu::new(&decide::kern::PIPELINES);
     let caps = gpu.caps();
     if !block::flash_spans_supported(&caps) {
         brain_testutil::skip("this device cannot run the ragged-span kernel");

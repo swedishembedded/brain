@@ -436,7 +436,7 @@ mod tests {
     fn decide_model() -> (Scratch, Session) {
         let d = Scratch::dir("caps-decide");
         write_decide(&d, 5);
-        let gpu = gpu_core::testgpu::dev(decide::kern::PIPELINES);
+        let gpu = gpu_core::testgpu::dev(&decide::kern::PIPELINES);
         let weights = DecideWeights::read(d.to_str().unwrap(), None, 0).unwrap();
         let engine = Engine::Decide(Box::new(weights.build(gpu, decide::decide::Limits::default(), false)));
         (d, Session::new(Served::new("t/decide"), engine))

@@ -34,7 +34,7 @@ fn model() -> Option<Decide> {
     let cfg = decide::config::EncoderConfig::mini_lm_l6();
     let enc: HashMap<String, Vec<f32>> = decide::init::init_weights(&cfg, 1);
     let head: HashMap<String, Vec<f32>> = decide::init::init_head(&cfg, 2);
-    let gpu = gpu_core::testgpu::dev(decide::kern::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&decide::kern::PIPELINES);
     // Deliberately short windows, so one state is several spans and the packing
     // is ragged in BOTH directions - long windows and short option slots.
     let limits = Limits { cap_rows: 512, cap_slots: 16, max_span: 32, overlap: 4 };

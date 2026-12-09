@@ -39,7 +39,7 @@ fn rand(n: usize, seed: u64) -> Vec<f32> {
 
 #[brain_testutil::test]
 fn the_two_tilings_compute_the_same_matmul() {
-    let gpu = Gpu::new(decide::kern::PIPELINES);
+    let gpu = Gpu::new(&decide::kern::PIPELINES);
     let caps = gpu.caps();
     // The narrow tile is only ever chosen where it runs: never on the CPU, never below 256-thread workgroups.
     if caps.class == gpu_core::DeviceClass::Cpu || caps.max_workgroup_size < 256 {

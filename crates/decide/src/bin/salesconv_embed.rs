@@ -44,7 +44,7 @@ fn main() {
     let init = decide::import::brain_init_from_hf(tensors, &cfg).unwrap();
     let tok = data::wordpiece::WordPiece::from_file(dir.join("tokenizer.json").to_str().unwrap()).unwrap();
     let head = decide::init::init_head(&cfg, 0);
-    let gpu = gpu_core::Gpu::new(decide::kern::PIPELINES);
+    let gpu = gpu_core::Gpu::new(&decide::kern::PIPELINES);
     let limits = Limits { cap_rows: 8192, cap_slots: 8, max_span: 256, overlap: 32 };
     // INFERENCE mode: this reads the encoder's forward output and nothing
     // else, so building a reverse tape per call - which a training build does,

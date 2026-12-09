@@ -14,10 +14,12 @@
 //! kernel a model forgot to register fails by name at construction instead of
 //! running whatever happens to sit at that index.
 
+use std::sync::LazyLock;
+
 use gpu_core::Gpu;
 
-/// Every kernel either half dispatches, forward and backward.
-pub const PIPELINES: &[(&str, &str)] = &[
+/// The kernels either half dispatches by its own [`Ids`], forward and backward.
+const OWN_PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     // The `embed` gather's inverse for UNIQUE indices, ASSIGNING rather than
     // accumulating. The head reads its state rows out of the packed hidden
@@ -72,17 +74,6 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("add2", kernels::ADD2),
     ("gelu_erf", kernels::GELU_ERF),
     ("gelu_erf_bwd", kernels::GELU_ERF_BWD),
-    ("layernorm", kernels::LAYERNORM),
-    ("ln_stats", kernels::LN_STATS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
-    // The cooperative LayerNorm trio. Never indexed directly: `block::
-    // LayerNormIds::resolve` finds these by name and selects between them and
-    // the reference per device.
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
     ("attn_scores_cross", kernels::ATTN_SCORES_CROSS),
     ("attn_softmax_cross", kernels::ATTN_SOFTMAX_CROSS),
     ("attn_apply_cross", kernels::ATTN_APPLY_CROSS),
@@ -134,6 +125,17 @@ pub const PIPELINES: &[(&str, &str)] = &[
     ("clip_coef_wg", kernels::CLIP_COEF_WG),
 ];
 
+/// Every kernel a `Gpu` running the model registers: [`OWN_PIPELINES`], then the shared façade's set, through which
+/// every LayerNorm runs (`model::ops::Ops::layernorm`, `Ops::layernorm_bwd`); a kernel is compiled on its first
+/// dispatch, so the façade kernels the model never runs cost nothing. Each name once, [`OWN_PIPELINES`]' spelling
+/// first.
+pub static PIPELINES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    let mut list = OWN_PIPELINES.to_vec();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
+    list
+});
+
 macro_rules! ids {
     ($($f:ident => $n:literal),+ $(,)?) => {
         /// One resolved index per kernel, built once per device.
@@ -178,11 +180,6 @@ ids! {
     add2 => "add2",
     gelu_erf => "gelu_erf",
     gelu_erf_bwd => "gelu_erf_bwd",
-    layernorm => "layernorm",
-    ln_stats => "ln_stats",
-    layernorm_dx => "layernorm_dx",
-    ln_dgamma => "layernorm_dgamma",
-    ln_dbeta => "layernorm_dbeta",
     scores_cross => "attn_scores_cross",
     softmax_cross => "attn_softmax_cross",
     apply_cross => "attn_apply_cross",

@@ -29,7 +29,7 @@ fn tiny_model(frozen: bool) -> Option<Decide> {
     let cfg = decide::config::EncoderConfig::mini_lm_l6();
     let enc: HashMap<String, Vec<f32>> = decide::init::init_weights(&cfg, 1);
     let head: HashMap<String, Vec<f32>> = decide::init::init_head(&cfg, 2);
-    let gpu = gpu_core::testgpu::dev(decide::kern::PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&decide::kern::PIPELINES);
     let limits = Limits { cap_rows: 512, cap_slots: 8, max_span: 128, overlap: 16 };
     let mut m = Decide::new_on(gpu, cfg, tok, limits, &enc, &head, true);
     m.set_encoder_frozen(frozen);

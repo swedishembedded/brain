@@ -128,7 +128,7 @@ fn the_model_learns_a_banking_intent_decision() {
         "every intent must be represented in the evaluation set, got {per_intent:?}"
     );
 
-    let gpu = gpu_core::testgpu::dev(PIPELINES);
+    let gpu = gpu_core::testgpu::dev(&PIPELINES);
     let limits = Limits { cap_rows: 1024, cap_slots: 64, max_span: 128, overlap: 16 };
     let mut model = Decide::new_on(
         gpu,

@@ -111,7 +111,7 @@ fn main() {
     let cfg = decide::config::EncoderConfig::mini_lm_l6();
     let enc_init = decide::init::init_weights(&cfg, 1);
     let head_init = decide::init::init_head(&cfg, 2);
-    let gpu = gpu_core::Gpu::new(decide::kern::PIPELINES);
+    let gpu = gpu_core::Gpu::new(&decide::kern::PIPELINES);
     let roofs = gpu_core::roof::ensure(&gpu);
     let mut m = Decide::new_on(gpu, cfg, tok, Limits::default(), &enc_init, &head_init, true);
 
