@@ -26,10 +26,9 @@ use data::qwen_tokenizer::QwenBpe;
 use imaging::pixels::{hwc_to_rgb8, ChannelPolicy};
 use imaging::views::{mosaic_tiles, pad_square, tile_grid, to_chw_half};
 use model::serve::PromptEmbeds;
-use ocrserve::{DecoderDevice, Encoded, OcrFrontend, OcrInstance, PageEncoder as OcrPageEncoder, PageRequest};
+use ocrserve::{DecoderDevice, Encoded, OcrFrontend, OcrInstance, PageEncoder as OcrPageEncoder, PageRequest, DEFAULT_INSTRUCTION};
 use sam1::resample::GridSource;
 
-use crate::caps::DEFAULT_INSTRUCTION;
 use crate::config::{DeepseekOcrConfig, IMAGE_NEWLINE, VIEW_SEPARATOR};
 use crate::encoder::DeepEncoder;
 use crate::import::{self, Files};
