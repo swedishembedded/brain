@@ -20,9 +20,9 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+use checkpoint::pio::PositionedIo;
 use serde::{Deserialize, Serialize};
 
 use super::manifest::{Header, Sample};
