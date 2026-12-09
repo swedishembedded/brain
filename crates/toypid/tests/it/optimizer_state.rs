@@ -13,7 +13,7 @@
 use toypid::data::init_weights;
 use toypid::{Pid, PidConfig, BOS, DECIDE, EV_END, EV_START, IGNORE};
 
-#[test]
+#[brain_testutil::test]
 fn pid_trains_with_narrow_optimizer_state() {
     let cfg = PidConfig { block_size: 16, ..PidConfig::default_small() };
     let init = init_weights(&cfg, 3);

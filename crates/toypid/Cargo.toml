@@ -34,3 +34,8 @@ wgpu = { version = "30", default-features = false, features = ["webgpu", "wgsl"]
 brain-testutil.workspace = true
 brain-seed.workspace = true
 brain-capability-mock.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+harness = false

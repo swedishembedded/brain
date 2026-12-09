@@ -15,7 +15,7 @@
 use toypid::data::init_weights;
 use toypid::{Pid, PidConfig};
 
-#[test]
+#[brain_testutil::test]
 fn toypid_recomputes_every_layer_and_narrows_its_boundaries() {
     // The constructor builds its own device, with its own allocation tally; only one such device may be alive at a time.
     let _exclusive = gpu_core::testgpu::exclusive();

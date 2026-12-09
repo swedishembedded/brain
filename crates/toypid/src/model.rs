@@ -89,7 +89,8 @@ const LN_IDS: model::block::LayerNormIds = model::block::LayerNormIds {
 };
 
 
-const PIPELINES: &[(&str, &str)] = &[
+/// Every kernel a `Gpu` running the model registers (the optimizer's moment kernels are appended where it trains).
+pub const PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     ("pos_add", kernels::POS_ADD),
     ("layernorm", kernels::LAYERNORM),
@@ -293,20 +294,20 @@ impl Pid {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
         let gpu = Gpu::new(&optim::with_moment_kernels(PIPELINES));
-        Pid::from_gpu(gpu, cfg, b, t, init)
+        Pid::new_on(gpu, cfg, b, t, init)
     }
 
     /// Async constructor for wasm: awaits device init, then builds the model. The
-    /// buffer-allocation logic is shared with the native path via `from_gpu`.
+    /// buffer-allocation logic is shared with the native path via `new_on`.
     #[cfg(target_arch = "wasm32")]
     pub async fn new_async(cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
         let gpu = Gpu::new_async(PIPELINES).await;
-        Pid::from_gpu(gpu, cfg, b, t, init)
+        Pid::new_on(gpu, cfg, b, t, init)
     }
 
-    /// Build the model from an already-initialised `Gpu`. Target-agnostic: only
-    /// device init differs between native and wasm.
-    fn from_gpu(gpu: Gpu, cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
+    /// Build the model on an already-initialised `Gpu` that registers [`PIPELINES`]. Target-agnostic: only device
+    /// init differs between native and wasm.
+    pub fn new_on(gpu: Gpu, cfg: PidConfig, b: u32, t: u32, init: &HashMap<String, Vec<f32>>) -> Pid {
         Pid::build(gpu, cfg, b, t, init, None).unwrap_or_else(|e| panic!("toypid: {e}"))
     }
 
@@ -996,7 +997,7 @@ mod tests {
         let mut cfg = PidConfig::default_small();
         cfg.block_size = 16;
         let init = crate::data::init_weights(&cfg, 3);
-        let model = Pid::from_gpu(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, 8, &init);
+        let model = Pid::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, 8, &init);
         // a BOS + a few event-ish tokens; label one DECIDE position
         let x: Vec<u32> = vec![BOS, EV_START, 1, 50, 50, 50, EV_END, DECIDE];
         let mut y = vec![IGNORE; 8];
@@ -1019,7 +1020,7 @@ mod tests {
         let mut cfg = PidConfig::default_small();
         cfg.block_size = 16;
         let init = crate::data::init_weights(&cfg, 4);
-        let model = Pid::from_gpu(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, 8, &init);
+        let model = Pid::new_on(gpu_core::testgpu::dev(PIPELINES), cfg.clone(), 1, 8, &init);
         let x: Vec<u32> = vec![BOS, EV_START, 1, 50, 50, 50, EV_END, DECIDE];
         let mut y = vec![IGNORE; 8];
         y[7] = 30;
@@ -1040,7 +1041,7 @@ mod tests {
         let mut cfg = PidConfig::default_small();
         cfg.block_size = 16;
         let init = crate::data::init_weights(&cfg, 5);
-        let model = Pid::from_gpu(gpu_core::testgpu::dev(PIPELINES), cfg, 1, 16, &init);
+        let model = Pid::new_on(gpu_core::testgpu::dev(PIPELINES), cfg, 1, 16, &init);
         let ctx: Vec<u32> = vec![BOS, EV_START, 1, 50, 50, 50, EV_END, DECIDE];
         let (mean, min, max) = model.profile_inference(&ctx, 3, 1, &mut || true).unwrap();
         assert!(mean.is_finite() && mean > 0.0);

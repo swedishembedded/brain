@@ -7,7 +7,10 @@
 //! process-wide state (the current directory, environment variables): the
 //! others run beside it.
 
+mod forward_pins;
 mod layer_streamed;
 mod optimizer_state;
 mod recompute;
 mod streamed_construction;
+
+brain_testutil::main!();

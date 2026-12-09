@@ -14,7 +14,7 @@ use toypid::{Pid, PidConfig};
 
 /// A build that streams its layers from construction never holds them all on the device, and trains what the build
 /// streamed after construction does (`model::streamed::check_streamed_construction`).
-#[test]
+#[brain_testutil::test]
 fn toypid_builds_its_layers_straight_into_the_window() {
     // The constructor builds its own device, with its own allocation tally; only one such device may be alive at a time.
     let _exclusive = gpu_core::testgpu::exclusive();

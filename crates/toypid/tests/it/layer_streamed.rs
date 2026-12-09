@@ -17,7 +17,7 @@ use model::Model;
 use toypid::data::init_weights;
 use toypid::{Pid, PidConfig};
 
-#[test]
+#[brain_testutil::test]
 fn toypid_streams_its_layers_through_a_one_layer_window_and_resumes_exactly() {
     // The constructor builds its own device, with its own allocation tally; only one such device may be alive at a time.
     let _exclusive = gpu_core::testgpu::exclusive();
