@@ -22,7 +22,7 @@ use chronos2::Chronos2Config;
 use onnx::builder::GraphBuilder;
 use onnx::graph::Node;
 
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 use crate::topology::WeightSource;
 
 /// Assemble the Chronos-2 graph into `g` (fp32).

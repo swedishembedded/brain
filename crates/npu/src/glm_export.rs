@@ -29,7 +29,7 @@ pub fn build_glm_int8_bytes(weights_path: &str, seq_len: usize) -> std::io::Resu
     let reader = checkpoint::weightio::WeightReader::open(weights_path)?;
     let cfg = GlmConfig::from_json(&reader.config());
     let mut g = GraphBuilder::new("glm_decoder_int8");
-    crate::glm_topology::build_glm_graph_quant(&cfg, &reader, seq_len, &mut g, crate::qwen_topology::Quant::Int8);
+    crate::glm_topology::build_glm_graph_quant(&cfg, &reader, seq_len, &mut g, crate::topo::Quant::Int8);
     Ok((g.finish(), cfg))
 }
 

@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use capability::{Action, ActionResult, ActionSpec, Assembly, Blob, BlobSpec, Invocation, Manifest, Media, Outcome, ParamSpec, ParamType, Progress, Provider};
 use npu::openvino::{LfmSession, NpuDevice};
-use npu::qwen_topology::Quant;
+use npu::topo::Quant;
 use serde_json::json;
 
 /// Cosine below which the NPU's fp16 forward is not the same encoder as brain's fp32 one.

@@ -21,8 +21,30 @@
 
 use onnx::{GraphBuilder, Node};
 
-pub use crate::qwen_topology::Quant;
 use crate::topology::WeightSource;
+
+/// Weight quantization for the linear layers. `Int8`/`Int4` store weights as
+/// symmetric integers with one scale per group of `QUANT_GROUP` weights (per
+/// row when the row length is not a multiple of it), dequantised in-graph
+/// ([`linear_quant`]: Cast, Reshape, Mul, Reshape -> MatMul): a quarter /
+/// an eighth of fp32's bytes, so the 1.7B Talker fits
+/// the NPU and - being weight-bandwidth bound - decodes faster. Norms/RoPE/mask stay fp32.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Quant {
+    F32,
+    Int8,
+    Int4,
+}
+
+impl Quant {
+    pub fn from_bool(int8: bool) -> Quant {
+        if int8 {
+            Quant::Int8
+        } else {
+            Quant::F32
+        }
+    }
+}
 
 /// The shared graph-builder core: the wrapped graph, the temp-name counter and
 /// the emission DSL. Model builders hold one and `Deref` to it.

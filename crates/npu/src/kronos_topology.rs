@@ -26,7 +26,7 @@ use kronos::KronosConfig;
 use onnx::builder::GraphBuilder;
 use onnx::graph::Node;
 
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 use crate::topology::WeightSource;
 
 /// Assemble the Kronos decoder `decode_s1` graph into `g` (fp32).

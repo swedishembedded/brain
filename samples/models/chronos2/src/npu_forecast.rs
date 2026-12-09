@@ -87,7 +87,7 @@ impl Action for NpuForecast {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             model.forecast_quantiles_with_core(&context, horizon, |emb, mask, n_out| {
                 let s = emb.len() / d;
-                let bytes = npu::chronos2_export::export_onnx(&self.weights, s, n_out, npu::qwen_topology::Quant::F32).expect("export chronos2 core onnx");
+                let bytes = npu::chronos2_export::export_onnx(&self.weights, s, n_out, npu::topo::Quant::F32).expect("export chronos2 core onnx");
                 let mut sess = Chronos2Session::load_bytes(&bytes, &cfg).expect("compile chronos2 core");
                 *device.borrow_mut() = sess.device().to_string();
                 let tc = Instant::now();

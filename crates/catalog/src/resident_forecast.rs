@@ -302,7 +302,7 @@ impl<'a> Chronos2NpuModel<'a> {
 impl npu::NpuModel for Chronos2NpuModel<'_> {
     fn build(&self, g: &mut onnx::GraphBuilder) -> Result<(), String> {
         let (reader, cfg) = chronos2::import::open_weights(self.path)?;
-        npu::chronos2_topology::build_chronos2_graph_quant(&cfg, &reader, self.s, self.n_out, g, npu::qwen_topology::Quant::F32);
+        npu::chronos2_topology::build_chronos2_graph_quant(&cfg, &reader, self.s, self.n_out, g, npu::topo::Quant::F32);
         Ok(())
     }
     fn cache_key(&self) -> String {
@@ -483,7 +483,7 @@ impl<'a> FincastNpuModel<'a> {
 impl npu::NpuModel for FincastNpuModel<'_> {
     fn build(&self, g: &mut onnx::GraphBuilder) -> Result<(), String> {
         let (reader, cfg) = fincast::import::open_weights(self.path)?;
-        npu::fincast_topology::build_fincast_graph_quant(&cfg, &reader, self.s, g, npu::qwen_topology::Quant::F32);
+        npu::fincast_topology::build_fincast_graph_quant(&cfg, &reader, self.s, g, npu::topo::Quant::F32);
         Ok(())
     }
     fn cache_key(&self) -> String {
@@ -864,7 +864,7 @@ impl KronosNpuInstance {
         if self.cached.borrow().contains_key(&(t, cap)) {
             return Ok(());
         }
-        let q = npu::qwen_topology::Quant::F32;
+        let q = npu::topo::Quant::F32;
         let (s1p, s1d, depp, depd) = npu::kronos_export::export_cached_onnx(&self.dec_dir, t, cap, q)?;
         let mk = |b: &[u8]| NpuGraph::compile_bytes(b, &self.cfg).map_err(|e| e.to_string());
         let core = KronosCachedNpu::new(self.forecaster.model().decoder_config(), cap, mk(&s1p)?, mk(&s1d)?, mk(&depp)?, mk(&depd)?);

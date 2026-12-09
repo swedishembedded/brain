@@ -18,6 +18,7 @@ use onnx::builder::GraphBuilder;
 use onnx::graph::Node;
 use qwen3::config::QwenConfig;
 
+use crate::topo::Quant;
 use crate::topology::WeightSource;
 
 /// Assembles the decoder graph into `g`. `w` is the brain checkpoint's tensors
@@ -520,29 +521,6 @@ fn build_stack(tp: &mut Topo, cfg: &QwenConfig, w: &dyn WeightSource, t: usize, 
     }
 
     tp.rmsnorm(&x, "norm.weight", w, d)
-}
-
-/// Weight quantization for the linear layers. `Int8`/`Int4` store weights as
-/// symmetric integers with one scale per group of `topo::QUANT_GROUP` weights (per
-/// row when the row length is not a multiple of it), dequantised in-graph
-/// (`topo::linear_quant`: Cast, Reshape, Mul, Reshape -> MatMul): a quarter /
-/// an eighth of fp32's bytes, so the 1.7B Talker fits
-/// the NPU and - being weight-bandwidth bound - decodes faster. Norms/RoPE/mask stay fp32.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Quant {
-    F32,
-    Int8,
-    Int4,
-}
-
-impl Quant {
-    pub fn from_bool(int8: bool) -> Quant {
-        if int8 {
-            Quant::Int8
-        } else {
-            Quant::F32
-        }
-    }
 }
 
 /// ONNX graph assembly helper: unique temp names + node/initializer emission.

@@ -36,7 +36,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use npu::openvino::{DecoderSession, KvSession, NpuConfig, NpuDevice, PrefillSession};
-use npu::qwen_topology::Quant;
+use npu::topo::Quant;
 use qwen3::config::QwenConfig;
 
 struct Opts {

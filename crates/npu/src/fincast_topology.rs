@@ -24,7 +24,7 @@ use fincast::FincastConfig;
 use onnx::builder::GraphBuilder;
 use onnx::graph::Node;
 
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 use crate::topology::WeightSource;
 
 /// Assemble the FinCast core graph into `g` (fp32).

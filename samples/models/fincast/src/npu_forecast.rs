@@ -70,7 +70,7 @@ fn rounded(row: impl Iterator<Item = f32>) -> Vec<f32> {
 fn compile_core(weights: &str, s: usize, cfg: &NpuConfig) -> Result<FincastSession, String> {
     let dir = capability::scratch::scratch_dir("fincast-npu").map_err(|e| format!("a scratch directory: {e}"))?;
     let onnx = dir.join("core.onnx");
-    let compiled = npu::fincast_export::export_external(weights, s, npu::qwen_topology::Quant::F32, &onnx.to_string_lossy())
+    let compiled = npu::fincast_export::export_external(weights, s, npu::topo::Quant::F32, &onnx.to_string_lossy())
         .and_then(|()| FincastSession::load_path(&onnx.to_string_lossy(), cfg).map_err(|e| format!("compile fincast core: {e}")));
     let _ = std::fs::remove_dir_all(&dir);
     compiled

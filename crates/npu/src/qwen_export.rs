@@ -79,21 +79,21 @@ fn export_talker_hidden(reader: &WeightReader, out_path: &str, seq_len: usize, q
 /// Export the **KV-cache decode-step** Talker graph (one token + per-layer
 /// past/present K/V) for `cap` cache slots; `quant` selects weight-only INT8.
 pub fn export_talker_decode_fp32(reader: &WeightReader, out_path: &str, cap: usize) -> std::io::Result<()> {
-    export_talker_decode(reader, out_path, cap, crate::qwen_topology::Quant::F32)
+    export_talker_decode(reader, out_path, cap, crate::topo::Quant::F32)
 }
 
 /// INT8 weight-only variant of [`export_talker_decode_fp32`].
 pub fn export_talker_decode_int8(reader: &WeightReader, out_path: &str, cap: usize) -> std::io::Result<()> {
-    export_talker_decode(reader, out_path, cap, crate::qwen_topology::Quant::Int8)
+    export_talker_decode(reader, out_path, cap, crate::topo::Quant::Int8)
 }
 
 /// INT4 weight-only variant (an eighth of fp32's bytes; weight-bandwidth-bound decode
 /// runs faster and RAM roughly halves vs INT8). Lossier than INT8 — validate quality.
 pub fn export_talker_decode_int4(reader: &WeightReader, out_path: &str, cap: usize) -> std::io::Result<()> {
-    export_talker_decode(reader, out_path, cap, crate::qwen_topology::Quant::Int4)
+    export_talker_decode(reader, out_path, cap, crate::topo::Quant::Int4)
 }
 
-fn export_talker_decode(reader: &WeightReader, out_path: &str, cap: usize, quant: crate::qwen_topology::Quant) -> std::io::Result<()> {
+fn export_talker_decode(reader: &WeightReader, out_path: &str, cap: usize, quant: crate::topo::Quant) -> std::io::Result<()> {
     let cfg = QwenConfig::from_reader(reader).map_err(std::io::Error::other)?;
     let mut g = GraphBuilder::new("qwen_talker_decode");
     crate::qwen_topology::build_talker_decode_graph(&cfg, reader, cap, quant, &mut g);
@@ -102,8 +102,8 @@ fn export_talker_decode(reader: &WeightReader, out_path: &str, cap: usize, quant
 
 /// Serialize `g`: INT4 needs ONNX opset 21 / IR 10 (the version that introduced the
 /// 4-bit tensor types + `DequantizeLinear`-int4); INT8/fp32 use the default (13/8).
-fn finish_quant(g: &GraphBuilder, out_path: &str, quant: crate::qwen_topology::Quant) -> std::io::Result<()> {
-    if quant == crate::qwen_topology::Quant::Int4 {
+fn finish_quant(g: &GraphBuilder, out_path: &str, quant: crate::topo::Quant) -> std::io::Result<()> {
+    if quant == crate::topo::Quant::Int4 {
         g.finish_external_with(out_path, EXTERNAL_THRESHOLD, 21, 10)
     } else {
         g.finish_external(out_path, EXTERNAL_THRESHOLD)
@@ -149,7 +149,7 @@ fn export_mtp_decode(reader: &WeightReader, out_path: &str, cap: usize, quant: b
         rope_scaling: None,
     };
     let mut g = GraphBuilder::new("qwen_mtp_decode");
-    crate::qwen_topology::build_talker_decode_graph(&cfg, reader, cap, crate::qwen_topology::Quant::from_bool(quant), &mut g);
+    crate::qwen_topology::build_talker_decode_graph(&cfg, reader, cap, crate::topo::Quant::from_bool(quant), &mut g);
     g.finish_external(out_path, EXTERNAL_THRESHOLD)
 }
 
@@ -190,21 +190,21 @@ pub fn export_mtp_fused(reader: &WeightReader, out_path: &str) -> std::io::Resul
 /// Export the **prefill** Talker graph (full context -> hidden + per-layer K/V) to
 /// seed the decode KV cache in one inference. `quant` selects weight-only INT8.
 pub fn export_talker_prefill_fp32(reader: &WeightReader, out_path: &str, seq_len: usize) -> std::io::Result<()> {
-    export_talker_prefill(reader, out_path, seq_len, crate::qwen_topology::Quant::F32)
+    export_talker_prefill(reader, out_path, seq_len, crate::topo::Quant::F32)
 }
 
 /// INT8 weight-only variant of [`export_talker_prefill_fp32`].
 pub fn export_talker_prefill_int8(reader: &WeightReader, out_path: &str, seq_len: usize) -> std::io::Result<()> {
-    export_talker_prefill(reader, out_path, seq_len, crate::qwen_topology::Quant::Int8)
+    export_talker_prefill(reader, out_path, seq_len, crate::topo::Quant::Int8)
 }
 
 /// INT4 weight-only variant of [`export_talker_prefill_fp32`] (pairs with the INT4
 /// decode graph so the prefill-seeded cache and the decode steps use matching weights).
 pub fn export_talker_prefill_int4(reader: &WeightReader, out_path: &str, seq_len: usize) -> std::io::Result<()> {
-    export_talker_prefill(reader, out_path, seq_len, crate::qwen_topology::Quant::Int4)
+    export_talker_prefill(reader, out_path, seq_len, crate::topo::Quant::Int4)
 }
 
-fn export_talker_prefill(reader: &WeightReader, out_path: &str, seq_len: usize, quant: crate::qwen_topology::Quant) -> std::io::Result<()> {
+fn export_talker_prefill(reader: &WeightReader, out_path: &str, seq_len: usize, quant: crate::topo::Quant) -> std::io::Result<()> {
     let cfg = QwenConfig::from_reader(reader).map_err(std::io::Error::other)?;
     let mut g = GraphBuilder::new("qwen_talker_prefill");
     crate::qwen_topology::build_talker_prefill_graph(&cfg, reader, seq_len, quant, &mut g);

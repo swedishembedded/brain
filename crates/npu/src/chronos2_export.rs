@@ -8,7 +8,7 @@
 use onnx::builder::GraphBuilder;
 
 use crate::chronos2_topology::build_chronos2_graph_quant;
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 
 /// Build the Chronos-2 core ONNX bytes from a brain `.safetensors` container or a released checkpoint, for a
 /// fixed sequence length `s` and forecast-patch count `n_out`.

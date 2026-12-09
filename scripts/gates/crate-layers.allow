@@ -44,7 +44,6 @@ brain-model	{conformance, conformance_adapter, conformance_grad, conformance_hea
 brain-model	{glu, moe}	moe's experts are glu blocks while glu's routed variant takes moe's ids and shape
 brain-modelopt	{measure, search, sensitivity, solve}	the four stages exchange their results (Assignment, Site, Choice, Progress) through the crate root that re-exports each stage
 brain-modelstore	{plan, recipe}	plan selects recipe's artifact recipes while recipe reports plan's PlanError and reads plan's revision and architecture helpers
-brain-npu	{qwen_topology, topo}	qwen_topology builds on topo's TopoBase while topo quantises with qwen_topology's Quant
 brain-ocrserve	{frontend, policy}	frontend reads policy::config while policy bounds itself by frontend's MAX_BATCH, MAX_CONTEXT and pool constants through the root re-export
 brain-openseeface	{import, model}	model loads through import::import while import folds weights with model::residual
 brain-perf	{devicetel, env, schema}	env records devicetel's static info, devicetel fills schema's resource record, and schema embeds env's Env

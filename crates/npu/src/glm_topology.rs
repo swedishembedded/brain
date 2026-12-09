@@ -16,7 +16,7 @@ use onnx::builder::GraphBuilder;
 use onnx::graph::Node;
 use glmdsa::config::GlmConfig;
 
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 use crate::topology::WeightSource;
 
 /// Assemble the GLM decoder graph into `g` (fp32). `w` = checkpoint tensors (role "").

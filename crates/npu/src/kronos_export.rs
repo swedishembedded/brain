@@ -12,7 +12,7 @@ use crate::kronos_topology::{
     build_kronos_decoder_graph_quant, build_kronos_dep_decode_graph_quant, build_kronos_dep_graph_quant,
     build_kronos_dep_prefill_graph_quant, build_kronos_s1_decode_graph_quant, build_kronos_s1_prefill_graph_quant,
 };
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 
 /// Build the four KV-cached Kronos graphs from one checkpoint load, for a fixed
 /// context length `t` and cache capacity `cap` (>= `t + horizon`). Returns their

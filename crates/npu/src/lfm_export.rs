@@ -9,7 +9,7 @@
 use lfm2::config::LfmConfig;
 use onnx::builder::GraphBuilder;
 
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 
 /// Export `<weights>` at sequence length `s` to `out` (external-data sidecar
 /// `<out>.data` for the 256 MB embedding + linears). `int8` selects

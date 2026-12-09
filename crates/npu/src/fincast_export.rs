@@ -8,7 +8,7 @@
 use onnx::builder::GraphBuilder;
 
 use crate::fincast_topology::build_fincast_graph_quant;
-use crate::qwen_topology::Quant;
+use crate::topo::Quant;
 
 /// Build the FinCast core ONNX bytes from a brain `.safetensors` container or a released checkpoint, for a
 /// fixed sequence length `s` (= number of patch tokens).

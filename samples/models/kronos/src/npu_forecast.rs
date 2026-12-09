@@ -116,7 +116,7 @@ impl Action for NpuForecast {
         let (s1_ctx, s2_ctx) = model.tokenize(&synthetic_bars(t_win, feat), t_win);
         let dec = model.decoder();
 
-        let quant = npu::qwen_topology::Quant::F32;
+        let quant = npu::topo::Quant::F32;
         let s1_bytes = npu::kronos_export::export_onnx(&self.0.decoder, t_win, quant).map_err(|e| format!("kronos npu-forecast: export decode_s1: {e}"))?;
         let s2_bytes = npu::kronos_export::export_dep_onnx(&self.0.decoder, t_win, quant).map_err(|e| format!("kronos npu-forecast: export decode_s2: {e}"))?;
         let mut s1_sess = KronosS1Session::load_bytes(&s1_bytes, &cfg).map_err(|e| format!("kronos npu-forecast: compile decode_s1: {e}"))?;
