@@ -88,15 +88,17 @@ What remains, by size (counted over the `src` trees of the layer-4 crates):
   kernels already resolve by name, so its head alone would gain nothing.
 - Norms: `Ops::rmsnorm`, `Ops::layernorm` and `Ops::layernorm_bwd` (over
   `model::ops::norm_kernels`, twins chosen by `block::rms_variant` /
-  `ln_variant` as before) carry gpt2's LayerNorms, forward and adjoint.
+  `ln_variant` as before) carry the LayerNorms of gpt2 and of clip's text
+  and EVA towers, forward and adjoint.
   Hand-numbered norm rows (`rmsnorm*`, `layernorm*`, `ln_*`, `gn_*`,
-  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 371, was 379.
+  `l2norm*`, fused QK-norm kernels) in the layer-4 crates: 361, was 379.
   Not on the façade yet: the RMSNorm backward (two rules today:
   `block::rmsnorm_bwd`'s coalesced dx and split gain gradient,
   `rmsnorm_bwd_at`'s per-element ones), `rmsnorm_fwd_at`'s always-per-element
   forward (lfm2 and others; moving it to the twin moves bits by ~3e-6),
-  horizon's split-K gain gradient, GroupNorm, `l2norm_scale` and the fused
-  QK-norm/RoPE kernels.
+  horizon's split-K gain gradient, `ClipVision` (its list is the shared
+  `CLIP_VISION_PIPELINES` other towers compose), GroupNorm, `l2norm_scale`
+  and the fused QK-norm/RoPE kernels.
 - Model-local tier enums and int8 helpers: `flux2::devgrad::Base` (`F32`/`I8`)
   and its trainer's own matmul slots, `gemma4::block::Proj`, hand-dispatched
   int8 products in `s3dit` (7 call sites) and `qwen3::serve::Engine::mm8`

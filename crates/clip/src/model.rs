@@ -35,7 +35,7 @@
 //! GELU-activated pair where EVA's is a SwiGLU with an interior `ffn_ln`.
 //! Extending `VitBlockWeights` would change a struct literal in every ViT model
 //! in the workspace for two optional hooks; the block is composed here from the
-//! same *primitives* instead - `block::layernorm_fwd` for every LayerNorm,
+//! same *primitives* instead - `Ops::layernorm` for every LayerNorm,
 //! `block::bidir_fwd` for the whole attention trio, `model::ops::Ops::linear` for
 //! every linear, and the `rope2d` / `silu_mul` kernels dispatched directly - so no
 //! math is re-implemented. (`block::swiglu_fwd` is NOT used: it is a one-line
@@ -59,7 +59,7 @@ use std::collections::HashMap;
 use gpu_core::provider::library::{GemmPrecision, LibraryGemmProvider};
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use model::block;
-use model::ops::{Act, DenseRows, Ops, Weight};
+use model::ops::{Act, DenseRows, LayerNormGrad, NormRows, Ops, Weight};
 use model::saved::SavedPolicy;
 use paramstore::{ParamStore, Role};
 
@@ -72,38 +72,30 @@ use crate::config::{ClipTextConfig, EvaVisionConfig, VisionStem};
 const T_EMBED: usize = 0;
 const T_REGION_COPY: usize = 1;
 const T_POS_ADD: usize = 2;
-const T_LAYERNORM: usize = 3;
-const T_BIAS_ADD: usize = 4;
-const T_SCORES: usize = 5;
-const T_SOFTMAX: usize = 6;
-const T_APPLY: usize = 7;
-const T_ADD2: usize = 8;
-// 9-10 are the forward activations and 27-28 their adjoints - resolved BY NAME
+const T_BIAS_ADD: usize = 3;
+const T_SCORES: usize = 4;
+const T_SOFTMAX: usize = 5;
+const T_APPLY: usize = 6;
+const T_ADD2: usize = 7;
+// 8-9 are the forward activations and 19-20 their adjoints - resolved BY NAME
 // from the config's `TextAct`, like the tanh pair appended at the end.
-// `layernorm_rows` is 11 - resolved BY NAME, never indexed directly.
 // ---- backward (appended, so every index above is unchanged) ----
-const T_LN_STATS: usize = 12;
-const T_LAYERNORM_DX: usize = 14;
-const T_LN_DGAMMA: usize = 16;
-const T_LN_DBETA: usize = 17;
-const T_MATMUL_DX: usize = 18;
-const T_MATMUL_DW: usize = 19;
-const T_MATMUL_DX_REG: usize = 20;
-const T_MATMUL_DW_REG: usize = 21;
-const T_BIAS_GRAD: usize = 22;
-const T_ATTN_DSCORES: usize = 23;
-const T_ATTN_DV: usize = 24;
-const T_ATTN_DQ: usize = 25;
-const T_ATTN_DK: usize = 26;
-const T_POS_BWD: usize = 29;
-const T_EMB_BWD: usize = 30;
+const T_MATMUL_DX: usize = 10;
+const T_MATMUL_DW: usize = 11;
+const T_MATMUL_DX_REG: usize = 12;
+const T_MATMUL_DW_REG: usize = 13;
+const T_BIAS_GRAD: usize = 14;
+const T_ATTN_DSCORES: usize = 15;
+const T_ATTN_DV: usize = 16;
+const T_ATTN_DQ: usize = 17;
+const T_ATTN_DK: usize = 18;
+const T_POS_BWD: usize = 21;
+const T_EMB_BWD: usize = 22;
 
 /// Text-tower kernels - forward AND backward, one list, so an inference build
 /// and a training build share a device handle (`gpu_core::testgpu::dev` keys on
-/// the slice address). `layernorm_rows` / `ln_stats_rows` / `layernorm_dx_rows`
-/// are registered but never indexed directly: `block::LayerNormIds::resolve`
-/// picks them up BY NAME wherever the device supports workgroup reductions
-/// (2.3-9.1x on a P40).
+/// the slice address). The LayerNorm family is not here: it runs through
+/// [`Ops::layernorm`] / [`Ops::layernorm_bwd`] over [`model::ops::norm_kernels`].
 ///
 /// The backward half is appended, never interleaved: every `T_*` index above is
 /// a position in this list and reordering it is silently wrong. [`TEXT_PIPELINES`]
@@ -113,7 +105,6 @@ const TEXT_INDEXED: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     ("region_copy", kernels::REGION_COPY),
     ("pos_add", kernels::POS_ADD),
-    ("layernorm", kernels::LAYERNORM),
     ("bias_add", kernels::BIAS_ADD),
     ("attn_scores", kernels::ATTN_SCORES),
     ("attn_softmax", kernels::ATTN_SOFTMAX),
@@ -121,13 +112,6 @@ const TEXT_INDEXED: &[(&str, &str)] = &[
     ("add2", kernels::ADD2),
     ("quick_gelu", kernels::QUICK_GELU),
     ("gelu_erf", kernels::GELU_ERF),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats", kernels::LN_STATS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
     ("matmul_dx", kernels::MATMUL_DX),
     ("matmul_dw", kernels::MATMUL_DW),
     ("matmul_dx_reg", kernels::MATMUL_DX_REG),
@@ -152,13 +136,15 @@ const TEXT_INDEXED: &[(&str, &str)] = &[
 pub static TEXT_PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| with_facade(TEXT_INDEXED));
 
 /// `indexed` followed by the shared façade's kernels: [`model::ops::kernel_list`]
-/// (what [`Ops::new`] requires) and the dense linears' register tile. Each name
+/// (what [`Ops::new`] requires), the dense linears' register tile and the norm
+/// kernels ([`model::ops::norm_kernels`]). Each name
 /// once, `indexed`'s spelling first, so its fixed slots stay where its index
 /// constants expect them.
 fn with_facade(indexed: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
     let mut list = indexed.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
     model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
     list
 }
 
@@ -423,10 +409,6 @@ impl ClipText {
         let h = c.hidden;
         let inter = c.intermediate;
         let hd = c.head_dim();
-        // Same handle the backward uses; for the forward only `layernorm` /
-        // `layernorm_rows` are consulted, so this is identical to the
-        // `resolve_fwd` an inference-only tower would build.
-        let ln = block::LayerNormIds::resolve(g, T_LAYERNORM, T_LN_STATS, T_LAYERNORM_DX);
         let act = self.act_kernel(c.act.kernel());
         let mut s = Vec::new();
 
@@ -442,17 +424,13 @@ impl ClipText {
         for l in 0..c.layers as usize {
             let lb = &self.layers[l];
             let p = format!("blocks.{l}");
-            s.push(block::layernorm_fwd(
-                g,
-                &ln,
+            self.ops.layernorm(
+                &mut s,
+                NormRows { dim: h, rows: n, eps: c.eps },
                 &self.x[l],
-                self.w(&format!("{p}.ln1.weight")),
-                self.w(&format!("{p}.ln1.bias")),
+                (self.w(&format!("{p}.ln1.weight")), self.w(&format!("{p}.ln1.bias"))),
                 &lb.ln1,
-                h,
-                n,
-                c.eps,
-            ));
+            );
             self.linear(&mut s, &lb.ln1, &format!("{p}.qkv.weight"), &lb.qkv, (n, h, 3 * h));
             // `bias_add` Params: [m, n]; bufs [out(rw), bias].
             s.push(g.step(T_BIAS_ADD, &[&lb.qkv, self.w(&format!("{p}.qkv.bias"))], &[n, 3 * h], n * 3 * h));
@@ -469,17 +447,13 @@ impl ClipText {
             s.push(g.step(T_BIAS_ADD, &[&lb.attn_out, self.w(&format!("{p}.proj.bias"))], &[n, h], n * h));
             s.push(g.step(T_ADD2, &[&self.x[l], &lb.attn_out, &lb.res], &[n * h], n * h));
 
-            s.push(block::layernorm_fwd(
-                g,
-                &ln,
+            self.ops.layernorm(
+                &mut s,
+                NormRows { dim: h, rows: n, eps: c.eps },
                 &lb.res,
-                self.w(&format!("{p}.ln2.weight")),
-                self.w(&format!("{p}.ln2.bias")),
+                (self.w(&format!("{p}.ln2.weight")), self.w(&format!("{p}.ln2.bias"))),
                 &lb.ln2,
-                h,
-                n,
-                c.eps,
-            ));
+            );
             self.linear(&mut s, &lb.ln2, &format!("{p}.fc1.weight"), &lb.h, (n, h, inter));
             s.push(g.step(T_BIAS_ADD, &[&lb.h, self.w(&format!("{p}.fc1.bias"))], &[n, inter], n * inter));
             s.push(g.step(act, &[&lb.h, &lb.h_act], &[n * inter], n * inter));
@@ -488,17 +462,13 @@ impl ClipText {
             s.push(g.step(T_ADD2, &[&lb.res, &lb.mlp_out, &self.x[l + 1]], &[n * h], n * h));
         }
 
-        s.push(block::layernorm_fwd(
-            g,
-            &ln,
+        self.ops.layernorm(
+            &mut s,
+            NormRows { dim: h, rows: n, eps: c.eps },
             &self.x[c.layers as usize],
-            self.w("final_norm.weight"),
-            self.w("final_norm.bias"),
+            (self.w("final_norm.weight"), self.w("final_norm.bias")),
             &self.hidden,
-            h,
-            n,
-            c.eps,
-        ));
+        );
         // EOS pooling as a row gather: `embed` with the ABSOLUTE row indices
         // `b*T + eos_index[b]` and the hidden states as the "table".
         s.push(g.step(T_EMBED, &[&self.eos_rows, &self.hidden, &self.pooled], &[h, b], b * h));
@@ -541,7 +511,6 @@ impl ClipText {
         let h = c.hidden;
         let inter = c.intermediate;
         let hd = c.head_dim();
-        let ln = block::LayerNormIds::resolve(g, T_LAYERNORM, T_LN_STATS, T_LAYERNORM_DX);
         let act_bwd = self.act_kernel(c.act.bwd_kernel());
         let gr = |name: &str| self.ps.g(name);
         let mut s: Vec<Step> = Vec::new();
@@ -572,12 +541,8 @@ impl ClipText {
 
         // ---- final LayerNorm ----
         let last = c.layers as usize;
-        s.push(block::ln_stats_fwd(g, &ln, &self.x[last], &bw.mean, &bw.inv, h, n, c.eps));
-        // `layernorm_dgamma` Params: [d_model, n_rows]; bufs [dy, x, mean, inv, dgamma].
-        s.push(g.step(T_LN_DGAMMA, &[&bw.d_hidden, &self.x[last], &bw.mean, &bw.inv, gr("final_norm.weight")], &[h, n], h));
-        // `layernorm_dbeta` Params: [d_model, n_rows]; bufs [dy, dbeta].
-        s.push(g.step(T_LN_DBETA, &[&bw.d_hidden, gr("final_norm.bias")], &[h, n], h));
-        s.push(block::layernorm_dx_bwd(g, &ln, &self.x[last], self.w("final_norm.weight"), &bw.d_hidden, &bw.dx[last], h, n, c.eps));
+        let grad = LayerNormGrad { x: &self.x[last], gamma: self.w("final_norm.weight"), dy: &bw.d_hidden, dx: &bw.dx[last], mean: &bw.mean, inv: &bw.inv, dgamma: gr("final_norm.weight"), dbeta: gr("final_norm.bias") };
+        self.ops.layernorm_bwd(&mut s, NormRows { dim: h, rows: n, eps: c.eps }, &grad);
 
         for l in (0..c.layers as usize).rev() {
             let lb = &self.layers[l];
@@ -599,10 +564,8 @@ impl ClipText {
             s.push(g.dispatch(dw, &[&bw.d_h, &lb.ln2, gr(&format!("{p}.fc1.weight"))], &[n, h, inter], dwt));
             let (dx, dxt) = self.bwd_gemm(n, h, T_MATMUL_DX, T_MATMUL_DX_REG);
             s.push(g.dispatch(dx, &[&bw.d_h, self.w(&format!("{p}.fc1.weight")), &bw.d_branch], &[n, h, inter, 0], dxt));
-            s.push(block::ln_stats_fwd(g, &ln, &lb.res, &bw.mean, &bw.inv, h, n, c.eps));
-            s.push(g.step(T_LN_DGAMMA, &[&bw.d_branch, &lb.res, &bw.mean, &bw.inv, gr(&format!("{p}.ln2.weight"))], &[h, n], h));
-            s.push(g.step(T_LN_DBETA, &[&bw.d_branch, gr(&format!("{p}.ln2.bias"))], &[h, n], h));
-            s.push(block::layernorm_dx_bwd(g, &ln, &lb.res, self.w(&format!("{p}.ln2.weight")), &bw.d_branch, &bw.d_tmp, h, n, c.eps));
+            let grad = LayerNormGrad { x: &lb.res, gamma: self.w(&format!("{p}.ln2.weight")), dy: &bw.d_branch, dx: &bw.d_tmp, mean: &bw.mean, inv: &bw.inv, dgamma: gr(&format!("{p}.ln2.weight")), dbeta: gr(&format!("{p}.ln2.bias")) };
+            self.ops.layernorm_bwd(&mut s, NormRows { dim: h, rows: n, eps: c.eps }, &grad);
             // residual re-join: d_res = d_out (pass-through) + branch grad.
             s.push(g.step(T_ADD2, &[d_out, &bw.d_tmp, &bw.d_res], &[n * h], n * h));
 
@@ -628,10 +591,8 @@ impl ClipText {
             s.push(g.dispatch(dw, &[&bw.d_qkv, &lb.ln1, gr(&format!("{p}.qkv.weight"))], &[n, h, 3 * h], dwt));
             let (dx, dxt) = self.bwd_gemm(n, h, T_MATMUL_DX, T_MATMUL_DX_REG);
             s.push(g.dispatch(dx, &[&bw.d_qkv, self.w(&format!("{p}.qkv.weight")), &bw.d_branch], &[n, h, 3 * h, 0], dxt));
-            s.push(block::ln_stats_fwd(g, &ln, &self.x[l], &bw.mean, &bw.inv, h, n, c.eps));
-            s.push(g.step(T_LN_DGAMMA, &[&bw.d_branch, &self.x[l], &bw.mean, &bw.inv, gr(&format!("{p}.ln1.weight"))], &[h, n], h));
-            s.push(g.step(T_LN_DBETA, &[&bw.d_branch, gr(&format!("{p}.ln1.bias"))], &[h, n], h));
-            s.push(block::layernorm_dx_bwd(g, &ln, &self.x[l], self.w(&format!("{p}.ln1.weight")), &bw.d_branch, &bw.d_tmp, h, n, c.eps));
+            let grad = LayerNormGrad { x: &self.x[l], gamma: self.w(&format!("{p}.ln1.weight")), dy: &bw.d_branch, dx: &bw.d_tmp, mean: &bw.mean, inv: &bw.inv, dgamma: gr(&format!("{p}.ln1.weight")), dbeta: gr(&format!("{p}.ln1.bias")) };
+            self.ops.layernorm_bwd(&mut s, NormRows { dim: h, rows: n, eps: c.eps }, &grad);
             s.push(g.step(T_ADD2, &[&bw.d_res, &bw.d_tmp, &bw.dx[l]], &[n * h], n * h));
         }
 
@@ -806,14 +767,13 @@ const V_NCHW_NLC: usize = 1;
 const V_REGION_COPY: usize = 2;
 const V_BIAS_ADD: usize = 3;
 const V_ADD2: usize = 4;
-const V_LAYERNORM: usize = 5;
-const V_ROPE2D: usize = 6;
-const V_SCORES: usize = 7;
-const V_SOFTMAX: usize = 8;
-const V_APPLY: usize = 9;
-const V_SILU_MUL: usize = 10;
-const V_L2NORM: usize = 11;
-const V_POS_ADD: usize = 12;
+const V_ROPE2D: usize = 5;
+const V_SCORES: usize = 6;
+const V_SOFTMAX: usize = 7;
+const V_APPLY: usize = 8;
+const V_SILU_MUL: usize = 9;
+const V_L2NORM: usize = 10;
+const V_POS_ADD: usize = 11;
 
 /// The kernels [`EvaVision`] dispatches by a `V_*` position (resolved by name
 /// through [`EvaVision::k`]). [`VISION_PIPELINES`] is this table followed by the
@@ -824,7 +784,6 @@ const VISION_INDEXED: &[(&str, &str)] = &[
     ("region_copy", kernels::REGION_COPY),
     ("bias_add", kernels::BIAS_ADD),
     ("add2", kernels::ADD2),
-    ("layernorm", kernels::LAYERNORM),
     ("rope2d", kernels::ROPE2D),
     ("attn_scores_bidir", kernels::ATTN_SCORES_BIDIR),
     ("attn_softmax_bidir", kernels::ATTN_SOFTMAX_BIDIR),
@@ -832,7 +791,6 @@ const VISION_INDEXED: &[(&str, &str)] = &[
     ("silu_mul", kernels::SILU_MUL),
     ("l2norm_scale", kernels::L2NORM_SCALE),
     ("pos_add", kernels::POS_ADD),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
 ];
 
 /// Every kernel a `Gpu` running the EVA tower registers: [`VISION_INDEXED`],
@@ -1007,7 +965,6 @@ impl EvaVision {
         let grid = c.grid();
         let hd = c.head_dim();
         let half = c.rope_half();
-        let ln = block::LayerNormIds::resolve_fwd(g, self.k(V_LAYERNORM));
         // The four backward slots are deliberately unregistered in this
         // forward-only tower. `usize::MAX` makes any future `block::bidir_bwd`
         // call panic on the pipeline lookup instead of silently dispatching some
@@ -1079,17 +1036,13 @@ impl EvaVision {
         for l in 0..c.layers as usize {
             let bb = &self.blocks[l];
             let p = format!("blocks.{l}");
-            s.push(block::layernorm_fwd(
-                g,
-                &ln,
+            self.ops.layernorm(
+                &mut s,
+                NormRows { dim: w, rows: n, eps: c.eps },
                 &self.x[l],
-                self.w(&format!("{p}.norm1.weight")),
-                self.w(&format!("{p}.norm1.bias")),
+                (self.w(&format!("{p}.norm1.weight")), self.w(&format!("{p}.norm1.bias"))),
                 &bb.norm1,
-                w,
-                n,
-                c.eps,
-            ));
+            );
             self.linear(&mut s, &bb.norm1, &format!("{p}.qkv.weight"), &bb.qkv, (n, w, 3 * w));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.qkv, self.w(&format!("{p}.qkv.bias"))], &[n, 3 * w], n * 3 * w));
 
@@ -1115,66 +1068,50 @@ impl EvaVision {
             s.extend(block::bidir_fwd(g, &bidir_ids, &bidir, &bb.qkv, &self.scores, &self.probs, &bb.ctx));
 
             // subln: the attention context is LayerNorm'd BEFORE `proj`.
-            s.push(block::layernorm_fwd(
-                g,
-                &ln,
+            self.ops.layernorm(
+                &mut s,
+                NormRows { dim: w, rows: n, eps: c.eps },
                 &bb.ctx,
-                self.w(&format!("{p}.inner_ln.weight")),
-                self.w(&format!("{p}.inner_ln.bias")),
+                (self.w(&format!("{p}.inner_ln.weight")), self.w(&format!("{p}.inner_ln.bias"))),
                 &bb.inner_ln,
-                w,
-                n,
-                c.eps,
-            ));
+            );
             self.linear(&mut s, &bb.inner_ln, &format!("{p}.proj.weight"), &bb.attn_proj, (n, w, w));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.attn_proj, self.w(&format!("{p}.proj.bias"))], &[n, w], n * w));
             s.push(g.step(self.k(V_ADD2), &[&self.x[l], &bb.attn_proj, &bb.res], &[n * w], n * w));
 
             // ---- naive SwiGLU MLP with the interior ffn_ln ----
-            s.push(block::layernorm_fwd(
-                g,
-                &ln,
+            self.ops.layernorm(
+                &mut s,
+                NormRows { dim: w, rows: n, eps: c.eps },
                 &bb.res,
-                self.w(&format!("{p}.norm2.weight")),
-                self.w(&format!("{p}.norm2.bias")),
+                (self.w(&format!("{p}.norm2.weight")), self.w(&format!("{p}.norm2.bias"))),
                 &bb.norm2,
-                w,
-                n,
-                c.eps,
-            ));
+            );
             self.linear(&mut s, &bb.norm2, &format!("{p}.w1.weight"), &bb.w1, (n, w, m));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.w1, self.w(&format!("{p}.w1.bias"))], &[n, m], n * m));
             self.linear(&mut s, &bb.norm2, &format!("{p}.w2.weight"), &bb.w2, (n, w, m));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.w2, self.w(&format!("{p}.w2.bias"))], &[n, m], n * m));
             // `silu_mul` Params: a SINGLE `total` (not [rows, cols]).
             s.push(g.step(self.k(V_SILU_MUL), &[&bb.w1, &bb.w2, &bb.swiglu], &[n * m], n * m));
-            s.push(block::layernorm_fwd(
-                g,
-                &ln,
+            self.ops.layernorm(
+                &mut s,
+                NormRows { dim: m, rows: n, eps: c.eps },
                 &bb.swiglu,
-                self.w(&format!("{p}.ffn_ln.weight")),
-                self.w(&format!("{p}.ffn_ln.bias")),
+                (self.w(&format!("{p}.ffn_ln.weight")), self.w(&format!("{p}.ffn_ln.bias"))),
                 &bb.ffn_ln,
-                m,
-                n,
-                c.eps,
-            ));
+            );
             self.linear(&mut s, &bb.ffn_ln, &format!("{p}.w3.weight"), &bb.mlp_out, (n, m, w));
             s.push(g.step(self.k(V_BIAS_ADD), &[&bb.mlp_out, self.w(&format!("{p}.w3.bias"))], &[n, w], n * w));
             s.push(g.step(self.k(V_ADD2), &[&bb.res, &bb.mlp_out, &self.x[l + 1]], &[n * w], n * w));
         }
 
-        s.push(block::layernorm_fwd(
-            g,
-            &ln,
+        self.ops.layernorm(
+            &mut s,
+            NormRows { dim: w, rows: n, eps: c.eps },
             &self.x[c.layers as usize],
-            self.w("norm.weight"),
-            self.w("norm.bias"),
+            (self.w("norm.weight"), self.w("norm.bias")),
             &self.norm_out,
-            w,
-            n,
-            c.eps,
-        ));
+        );
         // head over the cls row of each sample: `use_mean_pooling=False` ->
         // `norm(x)[:, 0]`. Row `si*seq` is a multiple of 64 floats (w = 1024).
         for si in 0..b {
