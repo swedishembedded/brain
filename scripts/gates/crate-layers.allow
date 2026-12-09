@@ -64,7 +64,8 @@ brain-toyautoencoder	{init, model}	model's trainable delegates init_weights to i
 brain-toypid	{data, model}	model delegates init_weights to data, which encodes episodes with model's token constants and PidConfig
 brain-toyseq2seq	{init, model}	model's trainable delegates init_weights to init, which reads model's Seq2SeqConfig
 brain-trainjob	{consolidate, job, parallel, request, stream}	job runs a request through stream, parallel and consolidate, each of which reads job's environment and request's parameters back
-brain-yolov8	{caps, evaluate, finetune, infer, loss, model, train, train_vision}	caps drives evaluate and train and model stamps caps' MODEL id, while model computes loss and decodes through infer, which read model's GtBox and buffers
+brain-yolov8	{infer, loss, model}	model computes its loss through loss and decodes boxes through infer, while loss reads model's GtBox and infer runs on the root-re-exported Yolo
+brain-yolov8	{train, train_vision}	train dispatches vision runs to train_vision, which trains through train's options, freezes and model builder
 sample-decision-doom	{action, memory, obs}	memory classifies obs' things for action's range checks, and obs recalls memory's threats
 sample-decision-doom	{env, search}	env marks states with search's digest while search steps env's DoomEnv
 sample-learning-visualclick	{screen, vision}	screen renders through vision while vision reads screen's size and widgets

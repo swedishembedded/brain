@@ -38,9 +38,7 @@ use crate::evaluate::{self, Split};
 use crate::identity::{parse_embedding, FaceVerifier, IdentityGate, Labeled, VerifyRequest};
 use crate::model::Yolo;
 use crate::train::{self, Arch, TrainOptions};
-
-/// The model id the catalog serves YOLOv8 under.
-pub const MODEL: &str = "brain/yolov8";
+use crate::MODEL;
 
 /// Most images one training step may hold.
 const MAX_BATCH: f64 = 1_024.0;

@@ -194,7 +194,7 @@ fn a_yolov8_checkpoint_still_resolves_to_yolov8() {
     let root = Scratch::dir("brain-sdk-detection-pipeline-yolov8-still");
     write_complete_yolo_checkpoint(&root.join("local").join("yolov8-both").join("model.safetensors"), &YoloConfig::tiny(4));
     let pipe = with_models_dir(&root, || brain::DetectionPipeline::from_pretrained("local/yolov8-both")).expect("must build");
-    assert_eq!(pipe.capabilities().model, yolov8::caps::MODEL);
+    assert_eq!(pipe.capabilities().model, yolov8::MODEL);
 }
 
 /// The real Rockchip ReLU export through the facade, against the onnxruntime

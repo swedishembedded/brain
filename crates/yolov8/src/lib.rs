@@ -36,6 +36,10 @@ pub mod train_vision;
 /// The pixel forms a detection takes (8-bit photographs upload as their bytes).
 pub use imaging::device::Pixels;
 pub use boxmath::Letterbox;
+
+/// The model id the catalog serves YOLOv8 under.
+pub const MODEL: &str = "brain/yolov8";
+
 pub use config::YoloConfig;
 pub use init::init_model as init_weights;
 pub use model::{GtBox, LossMode, Yolo};

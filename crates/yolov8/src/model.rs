@@ -1159,7 +1159,7 @@ impl Yolo {
         // "brain/yolov8" is the id the model store files a YOLOv8 checkpoint
         // under (`YoloSpec`, `YoloResident::from_store`), so a checkpoint saved here
         // is found like a pulled one.
-        let card = checkpoint::st::ModelCard::new(crate::caps::MODEL, "yolo");
+        let card = checkpoint::st::ModelCard::new(crate::MODEL, "yolo");
         checkpoint::st::save_safetensors(path, &tensors, &self.cfg.to_json(), Some(&card)).map_err(|e| format!("writing {path}: {e}"))
     }
 }

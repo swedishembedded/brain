@@ -35,7 +35,7 @@ impl YoloResident {
     /// The checkpoint the model store resolves, under the model's own id.
     pub fn from_store(store: &loader::served::ServedStore) -> Option<YoloResident> {
         let path = loader::served::served_assembly(store, "yolov8", &yolov8::spec::YoloSpec)?.role_path("weights").ok()?;
-        Some(Self::from_card(&path, &checkpoint::st::ModelCard::new(yolov8::caps::MODEL, "yolo"), None))
+        Some(Self::from_card(&path, &checkpoint::st::ModelCard::new(yolov8::MODEL, "yolo"), None))
     }
 
     /// Construct under the card's id. `_tokenizer` is unused: the class names
