@@ -15,13 +15,6 @@ path = "src/lib.rs"
 [dependencies]
 brain-backend-api.workspace = true
 bytemuck.workspace = true
-# The `tracing` FACADE only - never a subscriber. `--trace-gpu <0-5>` (the
-# `brain` CLI installs the one subscriber) turns these events on; with none
-# installed every macro below is a predictable-branch no-op. Targets default
-# to this crate's module path (`backend_wgpu`), which is what labels each
-# line with the component it came from.
-tracing.workspace = true
-
 # Native GPU stack: full wgpu (desktop backends) + a blocking executor. `ash`
 # (same 0.38 as wgpu-hal's) is for the `Adapter::as_hal` identity queries —
 # PCI bus id / deviceUUID off the raw Vulkan physical device, which
@@ -30,6 +23,12 @@ tracing.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 ash.workspace = true
+# The `tracing` FACADE only - never a subscriber. `--trace-gpu <0-5>` (the
+# `brain` CLI installs the one subscriber) turns these events on; with none
+# installed every macro in the native
+# device code is a predictable-branch no-op. Targets default to this crate's module path (`backend_wgpu`), which is what labels each
+# line with the component it came from.
+tracing.workspace = true
 
 # Browser GPU stack: wgpu's WebGPU backend only, plus async-readback glue.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

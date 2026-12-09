@@ -2168,36 +2168,30 @@ pub trait Backend: Send + Sync {
 ///
 /// They each used to carry their own parse of an environment variable and had drifted (one turned profiling ON for the
 /// value that meant OFF everywhere else). One switch, one meaning.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn profile_enabled() -> bool {
     PROFILE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Ask every backend and model crate for profiling output: per-kernel dispatch timing printed at exit and the host-side
 /// stage timings (the CLI's `--kernel-profile`). A backend takes it when it is built, so the application sets it first.
 /// Never read from the environment.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn set_profile(on: bool) {
     PROFILE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static CHECKED_KERNELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Ask the backends that can for range-checked kernels: every storage load and store compared with the length of its
 /// binding, a fault reported as an error that names the kernel and the binding instead of an out-of-bounds access. A
 /// backend takes it when it is built, so the application sets it first. The CPU backend also turns it on by itself in
 /// debug builds; the wgpu and Vulkan backends compile bounds-checked shaders. Never read from the environment.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn set_checked_kernels(on: bool) {
     CHECKED_KERNELS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether range-checked kernels were asked for ([`set_checked_kernels`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn checked_kernels() -> bool {
     CHECKED_KERNELS.load(std::sync::atomic::Ordering::Relaxed)
 }

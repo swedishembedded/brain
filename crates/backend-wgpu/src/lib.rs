@@ -360,6 +360,7 @@ fn log_adapter(info: &wgpu::AdapterInfo) {
 /// `None` before any filesystem call.
 struct PlCache {
     cache: wgpu::PipelineCache,
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser never has a pipeline cache to persist"))]
     path: std::path::PathBuf,
 }
 
@@ -367,7 +368,11 @@ impl PlCache {
     /// Where cache blobs live: the workspace's one cache directory (`backend_api::cache_dir`). `None` = nowhere to
     /// persist, which simply disables the warm start.
     fn dir() -> Option<std::path::PathBuf> {
-        backend_api::cache_dir()
+        #[cfg(not(target_arch = "wasm32"))]
+        return backend_api::cache_dir();
+        // A browser has no directory to persist under: no warm start.
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// Open (or freshly create) the persisted cache for this adapter.
@@ -392,6 +397,7 @@ impl PlCache {
         Some(PlCache { cache, path })
     }
 
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "a browser never has a pipeline cache to persist"))]
     /// Persist the current blob (atomic rename so readers never see a torn
     /// write). Best-effort: a read-only filesystem just loses the warm start.
     fn persist(&self) {
@@ -645,6 +651,7 @@ struct DeviceShared {
     /// Pure observability - the non-profiling flush path is untouched.
     #[cfg(not(target_arch = "wasm32"))]
     gpu_profile: Option<GpuProfile>,
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "read only by native-only code (the profiler, the blocking wait, the submit statistics)"))]
     /// Set by `device.set_device_lost_callback` - read by the bounded wait
     /// helper so a timeout can be reported as "device lost" instead of a bare
     /// "wedged submit" when the driver actually dropped the device out from
@@ -874,9 +881,11 @@ static PROCESS_EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// eviction. Only the final teardown is exempt.
 pub fn set_process_exiting() {
     PROCESS_EXITING.store(true, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(target_arch = "wasm32"))]
     persist_pipeline_caches();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Persist the pipeline cache of every live, healthy device whose compiles grew it: what a device that is never
 /// dropped (an exiting process leaks them, and a hard exit skips every drop) would otherwise lose.
 fn persist_pipeline_caches() {
@@ -898,17 +907,20 @@ pub fn process_exiting() -> bool {
     PROCESS_EXITING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Every [`DeviceShared`] this process has ever constructed, held weakly so
 /// registering here never keeps one alive past its real owners. Populated by
 /// [`DeviceShared::compile`]; drained by [`drain_all_devices`].
 static LIVE_DEVICES: std::sync::Mutex<Vec<std::sync::Weak<DeviceShared>>> = std::sync::Mutex::new(Vec::new());
 
+#[cfg(not(target_arch = "wasm32"))]
 fn register_live_device(shared: &std::sync::Arc<DeviceShared>) {
     let mut reg = LIVE_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
     reg.retain(|w| w.strong_count() > 0); // prune dead entries as we go
     reg.push(std::sync::Arc::downgrade(shared));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Wait every still-live device this process built idle, each bounded by
 /// `timeout` - a one-shot CLI's LAST action before it exits, not a step in
 /// normal operation.
@@ -961,7 +973,6 @@ pub fn drain_all_devices(timeout: std::time::Duration) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[cfg(not(target_arch = "wasm32"))]
 impl DeviceShared {
     /// Drop the cached read-staging buffer, if any. Idempotent.
@@ -1035,6 +1046,7 @@ impl DeviceShared {
         self.try_pipeline(kind).unwrap_or_else(|e| panic!("wgpu: {e}"))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     /// Persist the driver pipeline cache if a compile grew it, so a later process (and a later kernel set on this
     /// device) starts warm. Called under [`init_lock`] (no compile can grow the cache meanwhile) and never on a device
     /// that has reported a hard fault, which nothing touches again.
@@ -1047,6 +1059,7 @@ impl DeviceShared {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for DeviceShared {
     fn drop(&mut self) {
         // Once the process is on its way out, devices are not torn down either
@@ -1168,10 +1181,12 @@ pub struct WgpuBackend {
     /// batch was split into (see `stats_serialized_extra`). This is what `Backend::stats` reports as `submits`, the
     /// property callers budget ("a layer costs a constant number of submits"), independent of the adapter.
     stats_submit: std::sync::atomic::AtomicU64,
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "read only by native-only code (the profiler, the blocking wait, the submit statistics)"))]
     /// Queue submissions beyond the first that `flush_serialized` issued: it submits each step of a batch on its
     /// own, so a batch of `n` steps costs `n - 1` more than `stats_submit` counts. `queue_submits` adds it back.
     stats_serialized_extra: std::sync::atomic::AtomicU64,
     stats_dispatch: std::sync::atomic::AtomicU64,
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code, reason = "read only by native-only code (the profiler, the blocking wait, the submit statistics)"))]
     stats_read: std::sync::atomic::AtomicU64,
     stats_write: std::sync::atomic::AtomicU64,
 }
@@ -1325,6 +1340,7 @@ const MAX_PENDING_TICK_BATCHES: usize = 256;
 /// slow dispatch, only the multi-order-of-magnitude driver glitch (M6.6).
 pub const IMPLAUSIBLE_DISPATCH_MS: f64 = 2000.0;
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Fold one batch's bracketing `ticks` into `acc`, keyed by `kinds[i]` for
 /// `ticks[base+i*stride]..ticks[base+i*stride+span]`. Shared by
 /// `flush_timed` (`stride=1, span=1, base=0`, ticks[i]/ticks[i+1] bracket
@@ -1565,6 +1581,7 @@ impl WgpuBackend {
         // Serialised like `new`: pipeline creation is a device-level operation,
         // and the NVIDIA driver's worker threads segfault under many concurrent
         // pipeline-set compilations/teardowns on one device.
+        #[cfg(not(target_arch = "wasm32"))]
         let _guard = init_lock();
         let profile_on = backend_api::profile_enabled();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1587,6 +1604,7 @@ impl WgpuBackend {
             // fresh counter that would hide the other kernel set's leaks.
             self.shared.pending_reclaim_bytes.clone(),
         ));
+        #[cfg(not(target_arch = "wasm32"))]
         register_live_device(&shared);
         WgpuBackend::from_shared(shared, profile_on)
     }
@@ -1873,6 +1891,7 @@ impl WgpuBackend {
             identity,
             std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         ));
+        #[cfg(not(target_arch = "wasm32"))]
         register_live_device(&shared);
         WgpuBackend::from_shared(shared, profile_on)
     }
@@ -2089,6 +2108,7 @@ impl WgpuBackend {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn max_storage_binding_bytes(&self) -> u64 {
         self.device().limits().max_storage_buffer_binding_size
     }
@@ -2800,13 +2820,16 @@ impl WgpuBackend {
         // THEN `pending`, so taking them in the other order here would be a
         // lock-order inversion between two paths a caller can hit
         // concurrently.
-        let added: u64 = steps.iter().map(|s| u64::from(s.2) * u64::from(s.3)).sum();
-        let before = self
-            .pending_workgroups
-            .fetch_add(added, std::sync::atomic::Ordering::Relaxed);
-        if before + added >= backend_api::hardware::max_unsynced_workgroups() {
-            self.flush();
-            self.poll_wait();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let added: u64 = steps.iter().map(|s| u64::from(s.2) * u64::from(s.3)).sum();
+            let before = self
+                .pending_workgroups
+                .fetch_add(added, std::sync::atomic::Ordering::Relaxed);
+            if before + added >= backend_api::hardware::max_unsynced_workgroups() {
+                self.flush();
+                self.poll_wait();
+            }
         }
     }
 
@@ -3051,10 +3074,12 @@ impl WgpuBackend {
 // methods take resolution priority, so `WgpuBackend::method(self, …)` is
 // unambiguous.
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Weak handle onto a [`DeviceShared`] - see `backend_api::Backend::downgrade`.
 /// Holds no strong count, so the device still dies with its last real handle.
 struct WeakWgpu(std::sync::Weak<DeviceShared>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl backend_api::WeakBackend for WeakWgpu {
     fn upgrade(&self) -> Option<Box<dyn Backend>> {
         let shared = self.0.upgrade()?;
@@ -3072,6 +3097,7 @@ impl Backend for WgpuBackend {
             Err(failed.join("; "))
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn kind(&self) -> &'static str {
         "wgpu"
     }
@@ -3090,6 +3116,7 @@ impl Backend for WgpuBackend {
     fn supports_native_f16(&self) -> bool {
         self.supports_shader_f16()
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn set_kernel_timing(&self, on: bool) -> bool {
         match &self.shared.gpu_profile {
             Some(p) => {
@@ -3100,6 +3127,7 @@ impl Backend for WgpuBackend {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn kernel_times(&self) -> Option<Vec<(String, f64, u64)>> {
         // Deferred batches are part of the answer, so fold them in FIRST (a
         // no-op when this backend has no profile at all). Without it a caller
@@ -3118,6 +3146,7 @@ impl Backend for WgpuBackend {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn reset_kernel_times(&self) {
         if let Some(p) = &self.shared.gpu_profile {
             // Unresolved batches measured work that happened BEFORE the reset,
@@ -3129,11 +3158,13 @@ impl Backend for WgpuBackend {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn queue_submits(&self) -> u64 {
         use std::sync::atomic::Ordering::Relaxed;
         self.stats_submit.load(Relaxed) + self.stats_serialized_extra.load(Relaxed)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn stats(&self) -> Option<backend_api::DeviceStats> {
         use std::sync::atomic::Ordering::Relaxed;
         Some(backend_api::DeviceStats {
@@ -3162,12 +3193,15 @@ impl Backend for WgpuBackend {
     fn max_buffer_bytes(&self) -> u64 {
         self.device().limits().max_buffer_size
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn share(&self) -> Option<Box<dyn Backend>> {
         Some(Box::new(self.share_device()))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn new_like(&self, kernels: &[(&str, &str)]) -> Option<Box<dyn Backend>> {
         Some(Box::new(self.new_like_device(kernels)))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn downgrade(&self) -> Option<Box<dyn backend_api::WeakBackend>> {
         Some(Box::new(WeakWgpu(std::sync::Arc::downgrade(&self.shared))))
     }
@@ -3186,6 +3220,7 @@ impl Backend for WgpuBackend {
     fn write(&self, buf: &DeviceBuffer, data: &[u32]) {
         WgpuBackend::write(self, wbuf(buf), data)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn write_at(&self, buf: &DeviceBuffer, offset_words: u64, data: &[u32]) {
         WgpuBackend::write_at(self, wbuf(buf), offset_words, data)
     }
@@ -3223,13 +3258,16 @@ impl Backend for WgpuBackend {
         // Submit the accumulated compute pass; no wait - the point is overlap.
         WgpuBackend::flush(self);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn pending_reclaim_bytes(&self) -> u64 {
         self.shared.pending_reclaim_bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     /// The device's live buffers, plus those dropped and awaiting reclaim (still allocated until the next poll).
     fn memory_usage(&self) -> Option<backend_api::MemoryUsage> {
         Some(self.shared.alloc.memory.usage(self.shared.pending_reclaim_bytes.load(std::sync::atomic::Ordering::Relaxed)))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn reset_memory_peak(&self) {
         self.shared.alloc.memory.reset_peak();
     }
