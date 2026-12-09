@@ -125,7 +125,7 @@ fn run_fp8(gpu: &Gpu, c: &Fp8Case, seed: u64) {
     let x = Lcg::new(seed + 2).vec_scaled((m + 2) * k, 1.0);
     let xr0 = 2usize; // activation rows start after two rows that must not be read
     let (xb, wb, sb) = (gpu.storage_init("x", &x), upload_u32(gpu, &words_of(&w)), gpu.storage_init("s", &grid));
-    let params = [m as u32, k as u32, count as u32, first as u32, block as u32, cb as u32, xr0 as u32, 1];
+    let params = [m as u32, k as u32, count as u32, first as u32, block as u32, cb as u32, xr0 as u32, 1, 0, 0, 0, 0];
     let (native, reference) = (gpu.storage((m * count) as u64), gpu.storage((m * count) as u64));
     gpu.write(&native, &vec![0x7fc0_dead; m * count]);
     gpu.write(&reference, &vec![0x7fc0_dead; m * count]);

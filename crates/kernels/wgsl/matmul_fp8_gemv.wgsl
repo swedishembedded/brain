@@ -19,12 +19,13 @@
 // token; this kernel reads each weight byte once and keeps the decode in registers, so a step costs the weight's own
 // bytes. At up to eight rows the activations (a few KiB) sit in cache and the weight is read once for all of them.
 //
-//   params : u32 [m, k, count, first, block, cb, xr0, rpw]   k a multiple of 16, block a multiple of 16; rpw = 4-row tiles
+//   params : u32 [m, k, count, first, block, cb, xr0, rpw, y0, pad, pad, pad]   k a multiple of 16, block a multiple of 16; rpw = 4-row tiles
 //            one workgroup walks (amortising the table): `ceil(count / 4 / rpw)` workgroups are dispatched
 //   x      : [xr0 + m, k] f32           rows xr0 .. xr0 + m are the activations
 //   w      : [n, k/4] u32               four E4M3 bytes per word
 //   s      : [ceil(n/block), cb] f32    cb = ceil(k / block)
-//   y      : [m, count] f32             y[mi, c] for the weight rows first .. first + count
+//   y      : [y0 + m * count] f32       y[y0 + mi * count + c] for the weight rows first .. first + count
+//            y0 = the word the product starts at in `y` (bound whole: an offset need not be bindable)
 //
 // ## Order of the arithmetic
 //
@@ -41,6 +42,10 @@ struct Params {
     cb: u32,
     xr0: u32,
     rpw: u32,
+    y0: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -110,7 +115,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
             for (var r = 0u; r < p.m; r = r + 1u) {
                 var t = 0.0;
                 for (var i = 0u; i < LANES; i = i + 1u) { t = t + partial[bank + (c0 + i) * MAXM + r]; }
-                y[r * p.count + col] = t;
+                y[p.y0 + r * p.count + col] = t;
             }
         }
     }

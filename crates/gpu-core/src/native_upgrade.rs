@@ -1212,19 +1212,19 @@ fn moe_nvfp4_grouped_blocks(p: &[u32], _tile: (u32, u32)) -> u32 {
 /// Weight rows one block of the stored-format GEMV kernels covers (`BRAIN_QG_COLS`).
 const QGEMV_COLS: u32 = 16;
 
-/// The FP8 GEMV's `[m, k, count, first, block, cb, xr0, rpw]`: up to 8 activation rows, `k` and the scale block whole
-/// 16-weight chunks.
+/// The FP8 GEMV's `[m, k, count, first, block, cb, xr0, rpw, y0, pad, pad, pad]`: up to 8 activation rows, `k` and the
+/// scale block whole 16-weight chunks.
 fn serves_fp8_gemv(p: &[u32]) -> bool {
-    matches!(p, [m, k, count, _, block, _, _, _] if (1..=8).contains(m) && *count >= 1 && *k >= 16 && k % 16 == 0 && *block >= 16 && block % 16 == 0)
+    matches!(p, [m, k, count, _, block, _, _, _, _, _, _, _] if (1..=8).contains(m) && *count >= 1 && *k >= 16 && k % 16 == 0 && *block >= 16 && block % 16 == 0)
 }
 
-/// The NVFP4 GEMV's `[m, k, count, first, xr0, global_bits, rpw, pad]`: up to 8 activation rows, `k` whole 64-weight rows
+/// The NVFP4 GEMV's `[m, k, count, first, xr0, global_bits, rpw, y0]`: up to 8 activation rows, `k` whole 64-weight rows
 /// (the scale bytes of a row are four to a word).
 fn serves_nvfp4_gemv(p: &[u32]) -> bool {
     matches!(p, [m, k, count, ..] if (1..=8).contains(m) && *count >= 1 && *k >= 64 && k % 64 == 0)
 }
 
-/// The MXFP4 GEMV's `[m, k, count, first, xr0, pad, rpw, pad]`: up to `CAP` activation rows, `k` whole 128-weight rows of
+/// The MXFP4 GEMV's `[m, k, count, first, xr0, pad, rpw, y0]`: up to `CAP` activation rows, `k` whole 128-weight rows of
 /// scale words (the WGSL kernel's own contract).
 /// A slot of capacity `CAP` is dispatched for the rows its next-smaller capacity cannot hold.
 fn serves_mxfp4_gemv<const CAP: u32>(p: &[u32]) -> bool {

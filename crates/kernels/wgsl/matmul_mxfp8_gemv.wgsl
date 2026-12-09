@@ -17,11 +17,11 @@
 // 2^(e8m0(s[row, k / 32]) - 127)`, `row = first + c`. The weight's bytes are read once, decoded in registers, and
 // applied to every activation row of the launch. No global scale exists (MXFP8 has none).
 //
-//   params : u32 [m, k, count, first, xr0, pad, pad, pad]   k a multiple of 128 (a row's scales start on a word)
+//   params : u32 [m, k, count, first, xr0, y0, pad, pad]   k a multiple of 128 (a row's scales start on a word)
 //   x      : [xr0 + m, k] f32
 //   w      : [n, k/4] u32       four E4M3 bytes per word
 //   s      : [n, k/128] u32     four E8M0 scale bytes per word
-//   y      : [m, count] f32
+//   y      : [y0 + m * count] f32   the product starts at word y0 (bound whole: an offset need not be bindable)
 //
 // Dispatch: `ceil(count / 4)` workgroups of 64 (four weight rows each).
 //
@@ -38,7 +38,7 @@ struct Params {
     count: u32,
     first: u32,
     xr0: u32,
-    pad0: u32,
+    y0: u32,
     pad1: u32,
     pad2: u32,
 };
@@ -114,7 +114,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
         for (var r = 0u; r < p.m; r = r + 1u) {
             var t = 0.0;
             for (var i = 0u; i < LANES; i = i + 1u) { t = t + partial[(c0 + i) * MAXM + r]; }
-            y[r * p.count + col2] = t;
+            y[p.y0 + r * p.count + col2] = t;
         }
     }
 }

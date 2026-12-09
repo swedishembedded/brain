@@ -1179,7 +1179,18 @@ impl<'g> Model<'g> {
     fn ops_product(&self, p: &DevPacked, cols: (usize, usize), act: &Act, y: &DeviceBuffer, yoff: usize) -> Vec<Step> {
         let ops = self.ops().expect("Route::Ops is taken only where the op façade exists");
         let mut steps = Vec::new();
-        model::ops::fp8_bf16_activations(|| ops.matmul_rows(&mut steps, &p.weight(), ((p.row0 + cols.0) as u32, cols.1 as u32), act, y, yoff as u64));
+        let window = ((p.row0 + cols.0) as u32, cols.1 as u32);
+        // The op façade binds its output at `yoff`, which a device takes only on a 256-byte boundary; a product packed at
+        // another word (a group of the grouped output projection, an expert's rows of the sorted output) lands in a
+        // scratch of its own and is copied there.
+        if (yoff as u64 * 4).is_multiple_of(gpu_core::STORAGE_BINDING_OFFSET_ALIGN_BYTES) {
+            model::ops::fp8_bf16_activations(|| ops.matmul_rows(&mut steps, &p.weight(), window, act, y, yoff as u64));
+            return steps;
+        }
+        let (m, n) = (act.rows(), cols.1 as u32);
+        let tmp = self.g.storage(u64::from(m) * u64::from(n));
+        model::ops::fp8_bf16_activations(|| ops.matmul_rows(&mut steps, &p.weight(), window, act, &tmp, 0));
+        steps.push(self.g.step(self.k.copy_cols, &[&tmp, y], &[m, n, n, 0, n, yoff as u32], m * n));
         steps
     }
 

@@ -16,13 +16,14 @@
 //   brain_moe_nvfp4_gemv_gather    out[s, c] = global[e] * (the same product over expert e = ids[s]'s row c, x row s / xdiv)
 //   brain_matmul_mxfp4_gemv        y[r, c] = sum_k x[xr0 + r, k] * e2m1(w[first + c, k]) * 2^(e8m0(scale[k / 32]) - 127)
 //
-//   fp8    params : u32 [m, k, count, first, block, cb, xr0, rpw]   m <= 8, k % 16 == 0, block % 16 == 0
-//          x f32 [.., k]; w u32 [n, k/4] (four E4M3 bytes per word); s f32 [ceil(n/block), cb]; y f32 [m, count]
-//   nvfp4  params : u32 [m, k, count, first, xr0, global_bits, rpw, pad]   m <= 8, k % 64 == 0
-//          x f32; w u32 [n, k/8] (eight E2M1 codes per word); s u32 [n, k/64] (four E4M3 bytes per word); y f32 [m, count]
+//   fp8    params : u32 [m, k, count, first, block, cb, xr0, rpw, y0, pad, pad, pad]   m <= 8, k % 16 == 0, block % 16 == 0
+//          x f32 [.., k]; w u32 [n, k/4] (four E4M3 bytes per word); s f32 [ceil(n/block), cb]; y f32 [y0 + m * count]
+//   nvfp4  params : u32 [m, k, count, first, xr0, global_bits, rpw, y0]   m <= 8, k % 64 == 0
+//          x f32; w u32 [n, k/8] (eight E2M1 codes per word); s u32 [n, k/64] (four E4M3 bytes per word); y f32 [y0 + m * count]
 //   gather params : u32 [slots, k, n, xdiv]   k % 64 == 0
-//   mxfp4  params : u32 [m, k, count, first, xr0, pad, rpw, pad]   m <= 8, k % 128 == 0 (`matmul_mxfp4_gemv.wgsl`)
-//          x f32; w u32 [n, k/8]; s u32 [n, k/128] (four E8M0 bytes per word, one per 32 weights); y f32 [m, count]
+//   mxfp4  params : u32 [m, k, count, first, xr0, pad, rpw, y0]   m <= 8, k % 128 == 0 (`matmul_mxfp4_gemv.wgsl`)
+//          x f32; w u32 [n, k/8]; s u32 [n, k/128] (four E8M0 bytes per word, one per 32 weights); y f32 [y0 + m * count]
+//   y0 is the word the product starts at in `y`, which the GEMVs bind whole: an entry offsets `y` by it before the body runs.
 //          x f32 [rows, k]; ids u32 [slots]; w, s as above for the bank [blocks * n]; gl f32 [blocks]; out f32 [slots, n]
 //
 // Why these kernels exist
@@ -53,6 +54,9 @@
 #define BRAIN_QG_LANES 16
 #define BRAIN_QG_THREADS (BRAIN_QG_COLS * BRAIN_QG_LANES)
 #define BRAIN_QG_MAXM 8
+// The params word holding y0 (the product's first word in `y`): fp8, then nvfp4 and mxfp4.
+#define BRAIN_QG_FP8_Y0 8
+#define BRAIN_QG_FP4_Y0 7
 
 // 16-byte weight load that does not allocate in L1 (the weights stream through once).
 __device__ __forceinline__ uint4 brain_qg_ld_stream(const uint4* p) {
@@ -268,12 +272,12 @@ __device__ __forceinline__ void brain_matmul_fp8_gemv_body(const unsigned int* p
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 4)
 brain_matmul_fp8_gemv_m1(const unsigned int* params, const float* x, const unsigned int* w, const float* s, float* y) {
-    brain_matmul_fp8_gemv_body<1>(params, x, w, s, y);
+    brain_matmul_fp8_gemv_body<1>(params, x, w, s, y + params[BRAIN_QG_FP8_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
 brain_matmul_fp8_gemv(const unsigned int* params, const float* x, const unsigned int* w, const float* s, float* y) {
-    brain_matmul_fp8_gemv_staged<BRAIN_QG_MAXM>(params, x, w, s, y);
+    brain_matmul_fp8_gemv_staged<BRAIN_QG_MAXM>(params, x, w, s, y + params[BRAIN_QG_FP8_Y0]);
 }
 
 // ---- NVFP4 ---------------------------------------------------------------------------------------------------------
@@ -699,27 +703,27 @@ __device__ __forceinline__ void brain_matmul_nvfp4_gemv_m1_xs_body(const unsigne
 // warp doubles the shared-memory reads a weight and lost (lm_head 474 us).
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 3)
 brain_matmul_nvfp4_gemv_m1_xs(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_m1_xs_body<2, 2>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_m1_xs_body<2, 2>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
 brain_matmul_nvfp4_gemv_m1(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_rb_body<1>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_rb_body<1>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
 brain_matmul_nvfp4_gemv_m2(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_rb_body<2>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_rb_body<2>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
 brain_matmul_nvfp4_gemv_m4(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_staged_rb<4>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_staged_rb<4>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
 brain_matmul_nvfp4_gemv(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_staged_rb<BRAIN_QG_MAXM>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_staged_rb<BRAIN_QG_MAXM>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 // ---- MXFP4 ---------------------------------------------------------------------------------------------------------
@@ -728,22 +732,22 @@ brain_matmul_nvfp4_gemv(const unsigned int* params, const float* x, const unsign
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
 brain_matmul_mxfp4_gemv_m1(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_rb_body<1, true>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_rb_body<1, true>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
 brain_matmul_mxfp4_gemv_m2(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_rb_body<2, true>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_rb_body<2, true>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 2)
 brain_matmul_mxfp4_gemv_m4(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_staged_rb<4, true>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_staged_rb<4, true>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 extern "C" __global__ void __launch_bounds__(BRAIN_QG_THREADS, 1)
 brain_matmul_mxfp4_gemv(const unsigned int* params, const float* x, const unsigned int* w, const unsigned int* s, float* y) {
-    brain_matmul_nvfp4_gemv_staged_rb<BRAIN_QG_MAXM, true>(params, x, w, s, y);
+    brain_matmul_nvfp4_gemv_staged_rb<BRAIN_QG_MAXM, true>(params, x, w, s, y + params[BRAIN_QG_FP4_Y0]);
 }
 
 // ---- NVFP4 tensor-core product ---------------------------------------------------------------------------------------

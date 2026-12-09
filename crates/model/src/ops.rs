@@ -1593,6 +1593,13 @@ pub struct Act {
     shared_scratch: bool,
 }
 
+impl Act {
+    /// The activation rows a product over this activation computes (`m`).
+    pub fn rows(&self) -> u32 {
+        self.m
+    }
+}
+
 thread_local! {
     static ROW_COUNT_INVARIANT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FP32_KERNELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

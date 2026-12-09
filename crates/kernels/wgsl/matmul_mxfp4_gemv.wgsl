@@ -18,12 +18,12 @@
 // stored codes are read once and decoded in registers; nothing but the weight's own bytes is read per step, where the
 // tile decode would write the f32 weight out and read it back. No global scale exists (MXFP4 has none).
 //
-//   params : u32 [m, k, count, first, xr0, pad, rpw, pad]   k a multiple of 128 (a row's scales start on a word); rpw =
+//   params : u32 [m, k, count, first, xr0, pad, rpw, y0]   k a multiple of 128 (a row's scales start on a word); rpw =
 //            4-row tiles one workgroup walks (amortising the table): `ceil(count / 4 / rpw)` workgroups are dispatched
 //   x      : [xr0 + m, k] f32
 //   w      : [n, k/8] u32       eight codes per word, element 2i in the low nibble of its byte
 //   s      : [n, k/128] u32     four E8M0 scale bytes per word, one per 32 weights
-//   y      : [m, count] f32
+//   y      : [y0 + m * count] f32   the product starts at word y0 (bound whole: an offset need not be bindable)
 //
 // ## Order of the arithmetic
 //
@@ -41,7 +41,7 @@ struct Params {
     xr0: u32,
     pad0: u32,
     rpw: u32,
-    pad1: u32,
+    y0: u32,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -123,7 +123,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
             for (var r = 0u; r < p.m; r = r + 1u) {
                 var t = 0.0;
                 for (var i = 0u; i < LANES; i = i + 1u) { t = t + partial[bank + (c0 + i) * MAXM + r]; }
-                y[r * p.count + col] = t;
+                y[p.y0 + r * p.count + col] = t;
             }
         }
     }

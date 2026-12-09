@@ -18,12 +18,12 @@
 // `row = first + c`. The arithmetic and layout are `moe_nvfp4_gemv_gather.wgsl`'s with a plain row index in place of an
 // expert's block, so a projection and an expert agree to the bit on equal inputs.
 //
-//   params : u32 [m, k, count, first, xr0, global_bits, rpw, pad]   k a multiple of 64; rpw = 4-row tiles one workgroup
+//   params : u32 [m, k, count, first, xr0, global_bits, rpw, y0]   k a multiple of 64; rpw = 4-row tiles one workgroup
 //            walks (amortising the table): `ceil(count / 4 / rpw)` workgroups are dispatched
 //   x      : [xr0 + m, k] f32
 //   w      : [n, k/8] u32       eight codes per word
 //   s      : [n, k/64] u32      four E4M3 scale bytes per word
-//   y      : [m, count] f32
+//   y      : [y0 + m * count] f32   the product starts at word y0 (bound whole: an offset need not be bindable)
 
 struct Params {
     m: u32,
@@ -33,7 +33,7 @@ struct Params {
     xr0: u32,
     global_bits: u32,
     rpw: u32,
-    pad1: u32,
+    y0: u32,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -119,7 +119,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>,
             for (var r = 0u; r < p.m; r = r + 1u) {
                 var t = 0.0;
                 for (var i = 0u; i < LANES; i = i + 1u) { t = t + partial[bank + (c0 + i) * MAXM + r]; }
-                y[r * p.count + col] = t * bitcast<f32>(p.global_bits);
+                y[p.y0 + r * p.count + col] = t * bitcast<f32>(p.global_bits);
             }
         }
     }

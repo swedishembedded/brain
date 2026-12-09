@@ -130,7 +130,7 @@ fn fp8_gemv_portable(gpu: &Gpu, out: &mut Out) {
         let idx = gpu.kernel_index(&kernels::template::gemv_kernel_name(FP8, m)).expect("FP8 GEMV registered");
         let tiles = n.div_ceil(4);
         let rpw = (tiles / 528).clamp(1, 16);
-        let step = gpu.dispatch(idx, &[&x, &w, &s, &y], &[m, k, n, 0, block, cb, 0, rpw], Dispatch::Workgroups(tiles.div_ceil(rpw)));
+        let step = gpu.dispatch(idx, &[&x, &w, &s, &y], &[m, k, n, 0, block, cb, 0, rpw, 0, 0, 0, 0], Dispatch::Workgroups(tiles.div_ceil(rpw)));
         let secs = best_secs(gpu, &[step], 16, 5);
         out.rate(&format!("fp8_gemv_portable_m{m}_{k}x{n}"), f64::from(n) * f64::from(k) / secs / 1e9, "GB/s");
     }

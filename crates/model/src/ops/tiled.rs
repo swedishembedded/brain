@@ -300,28 +300,30 @@ pub fn stored_gemv_step(gpu: &gpu_core::Gpu, w: &Weight, rows: (u32, u32), x: &D
     let tiles = count.div_ceil(4);
     let rpw = (tiles / GEMV_TARGET_WORKGROUPS).clamp(1, GEMV_MAX_ROUNDS);
     let grid = gpu_core::Dispatch::Workgroups(tiles.div_ceil(rpw));
-    let out = (yoff, m as u64 * count as u64);
+    // `y` is bound whole and the product's first word is a param (`y0`): a sub-range binding must start on a 256-byte
+    // boundary, and a caller packing several products into one output (a grouped projection) starts them anywhere.
+    let y0 = u32::try_from(yoff).ok().filter(|&y0| u64::from(y0) + u64::from(m) * u64::from(count) <= u64::from(u32::MAX))?;
     let kernel = |base: &str| gpu.kernel_index(&kernels::template::gemv_kernel_name(base, m));
     match w {
         Weight::FP8 { w: wb, s: sb, fmt: Fp8Format::E4M3, block, .. } if k.is_multiple_of(16) && block.is_multiple_of(16) => {
             let cb = k.div_ceil(*block);
-            let params = [m, k, count, first, *block, cb, xr0, rpw];
-            Some(gpu.dispatch_sliced(kernel("matmul_fp8_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid))
+            let params = [m, k, count, first, *block, cb, xr0, rpw, y0, 0, 0, 0];
+            Some(gpu.dispatch(kernel("matmul_fp8_gemv")?, &[x, wb, sb, y], &params, grid))
         }
         Weight::Micro { w: wb, s: sb, kind: MicroScaled::Nvfp4, global, .. } if k.is_multiple_of(64) => {
-            let params = [m, k, count, first, xr0, global.to_bits(), rpw, 0];
-            Some(gpu.dispatch_sliced(kernel("matmul_nvfp4_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid))
+            let params = [m, k, count, first, xr0, global.to_bits(), rpw, y0];
+            Some(gpu.dispatch(kernel("matmul_nvfp4_gemv")?, &[x, wb, sb, y], &params, grid))
         }
         // MXFP4 has no global scale; a row's E8M0 scales start on a word when `k` is a multiple of 128.
         Weight::Micro { w: wb, s: sb, kind: MicroScaled::Mxfp4, .. } if k.is_multiple_of(128) => {
-            let params = [m, k, count, first, xr0, 0, rpw, 0];
-            Some(gpu.dispatch_sliced(kernel("matmul_mxfp4_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, grid))
+            let params = [m, k, count, first, xr0, 0, rpw, y0];
+            Some(gpu.dispatch(kernel("matmul_mxfp4_gemv")?, &[x, wb, sb, y], &params, grid))
         }
         // MXFP8 has no global scale; a row's E8M0 scales start on a word when `k` is a multiple of 128. One round of
         // four rows a workgroup (the kernel keeps no decode table to amortise).
         Weight::Micro { w: wb, s: sb, kind: MicroScaled::Mxfp8E4m3, .. } if k.is_multiple_of(128) => {
-            let params = [m, k, count, first, xr0, 0, 0, 0];
-            Some(gpu.dispatch_sliced(kernel("matmul_mxfp8_gemv")?, &[x, wb, sb, y], &[WHOLE, WHOLE, WHOLE, out], &params, gpu_core::Dispatch::Workgroups(tiles)))
+            let params = [m, k, count, first, xr0, y0, 0, 0];
+            Some(gpu.dispatch(kernel("matmul_mxfp8_gemv")?, &[x, wb, sb, y], &params, gpu_core::Dispatch::Workgroups(tiles)))
         }
         _ => None,
     }

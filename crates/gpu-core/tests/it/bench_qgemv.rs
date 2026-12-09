@@ -64,7 +64,7 @@ fn decode_gemv_cost_at_the_35b_a3b_shapes() {
         let grid = u64::from(n.div_ceil(128) * k.div_ceil(128));
         let s = gpu.storage_init("s", &vec![0.01f32; grid as usize]);
         let y = gpu.storage(u64::from(n));
-        let params = [1, k, n, 0, 128, k.div_ceil(128), 0, 1];
+        let params = [1, k, n, 0, 128, k.div_ceil(128), 0, 1, 0, 0, 0, 0];
         let step = gpu.dispatch(0, &[&x, &w, &s, &y], &params, Dispatch::Workgroups(n.div_ceil(16)));
         let us = timed(&gpu, &step, "matmul_fp8_gemv");
         let bytes = u64::from(n) * u64::from(k) + grid * 4;

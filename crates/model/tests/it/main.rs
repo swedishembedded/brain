@@ -202,6 +202,7 @@ mod norm_clip_ops;
 mod short_conv;
 mod softcap;
 mod split_cols;
+mod stored_gemv_offset;
 mod tensor_parallel;
 mod tier_policy;
 mod upload_from_source;
