@@ -22,7 +22,7 @@ use model::vit::{vit_block_fwd, VitBlockWeights, VitKernelIds, VitScratch, VitSh
 use paramstore::{ParamStore, Role};
 
 use crate::cam::{record_cam_head, CamBufs, CamKernels, CamWeights};
-use crate::config::MirrorConfig;
+use crate::config::{MirrorConfig, PATCH_START};
 use crate::dpt::{DptCtx, DptKernels, DptScratch, GsBranch, HeadWeights};
 use imaging::{IMAGENET_MEAN, IMAGENET_STD};
 
@@ -117,9 +117,6 @@ const VGT: &str = "visual_geometry_transformer";
 /// trunk blocks use torch's default 1e-5.
 const DINO_EPS: f32 = 1e-6;
 const TRUNK_EPS: f32 = 1e-5;
-/// Per-frame special tokens: cam(1) + reg(4) + pose(1) + ray(1); pose/ray are
-/// ZERO in the no-prior path but the layout keeps them (patch_start_idx = 7).
-pub const PATCH_START: usize = 7;
 /// Global-attention score-slab budget (auto-chunks queries under it).
 const ATTN_BUDGET: u64 = 1 << 30;
 

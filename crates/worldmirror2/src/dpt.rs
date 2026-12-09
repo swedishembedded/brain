@@ -298,7 +298,7 @@ impl<'a> DptCtx<'a> {
         let p = ph * pw;
         let (h, w) = (ph * cfg.patch, pw * cfg.patch);
         let f2 = cfg.dpt_feat;
-        let patch_row0 = (frame * td + crate::model::PATCH_START) as u64;
+        let patch_row0 = (frame * td + crate::config::PATCH_START) as u64;
 
         let dims = [
             (f2, 4 * ph, 4 * pw),

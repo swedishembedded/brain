@@ -19,6 +19,10 @@
 /// `[in, out, kh, kw]`, LayerNorm/bias `[n]`.
 pub type Param = (String, Vec<usize>);
 
+/// Per-frame special tokens: cam(1) + reg(4) + pose(1) + ray(1); pose/ray are
+/// ZERO in the no-prior path but the layout keeps them (patch_start_idx = 7).
+pub const PATCH_START: usize = 7;
+
 #[derive(Clone, Debug)]
 pub struct MirrorConfig {
     /// Trunk levels (frame+global block pairs) and DINOv2 depth.

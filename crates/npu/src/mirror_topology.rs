@@ -327,7 +327,7 @@ pub fn build_trunk_graph(
 ) {
     const VGT: &str = "visual_geometry_transformer";
     let patches = (hp * wp) as i64;
-    let td = worldmirror2::model::PATCH_START as i64 + patches;
+    let td = worldmirror2::config::PATCH_START as i64 + patches;
     let sb = s as i64;
     g.input_f32("patch_tokens", &[sb, patches, C]);
     g.init_f32("mir_eps5", &[1], vec![1e-5]);
@@ -339,7 +339,7 @@ pub fn build_trunk_graph(
     let mut tp = Topo { b: crate::topo::TopoBase::new(g), w };
     // special head rows [s, 7, C]: cam+reg variant 0 for frame 0, variant 1
     // for later frames; pose/ray rows zero (no-prior path).
-    let ps = worldmirror2::model::PATCH_START;
+    let ps = worldmirror2::config::PATCH_START;
     let cam_t = tp.host(&format!("{VGT}.cam_token")).clone();
     let reg_t = tp.host(&format!("{VGT}.reg_token")).clone();
     let c = C as usize;

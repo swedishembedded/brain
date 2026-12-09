@@ -60,7 +60,7 @@ fn s3_forward_is_finite() {
     let mut model = Mirror::new(gpu, cfg, &init, 0);
     model.forward(&frames, s, hp, wp);
 
-    let td = worldmirror2::model::PATCH_START + hp * wp;
+    let td = worldmirror2::config::PATCH_START + hp * wp;
     // DINOv2 per frame
     let po = model.gpu().read(model.patch_tokens(), s * hp * wp * 64);
     for fi in 0..s {
