@@ -41,7 +41,7 @@ use data::binio::{self, Meta};
 use data::rng::Rng;
 
 use crate::metrics::{associative_recall, Metrics};
-use crate::model::{argmax, DecoderLm, TrainConfig};
+use crate::model::{DecoderLm, TrainConfig};
 use crate::Benchmark;
 
 /// Token id of the newline / end-of-sequence marker (maps to `'\n'`).
@@ -269,7 +269,7 @@ impl Benchmark for Mqar {
             for &(ans_pos, ans_tok) in &answers {
                 // Predict the answer token from the logits at the previous position.
                 let row = &logits[(ans_pos - 1) * v..ans_pos * v];
-                predicted.push(argmax(row) as u32);
+                predicted.push(::model::hostmath::argmax_row(row));
                 expected.push(ans_tok as u32);
             }
         }

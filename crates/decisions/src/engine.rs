@@ -359,7 +359,7 @@ impl LayaEngine {
                     ));
                 }
                 Answer::Choice {
-                    choice: options[argmax(&p)].name.clone(),
+                    choice: options[::model::hostmath::argmax_row(&p) as usize].name.clone(),
                     probabilities: options.iter().map(|o| o.name.clone()).zip(p.iter().copied()).collect(),
                     confidence: confidence(&p),
                 }
@@ -414,17 +414,6 @@ fn laya_question(q: &Question) -> modernbert::Question {
             modernbert::Question::Noul { ins: instructions.clone(), false_text: no.clone(), true_text: yes.clone() }
         }
     }
-}
-
-/// First maximal index, so ties resolve to the option the caller listed first.
-pub fn argmax(p: &[f32]) -> usize {
-    let mut best = 0;
-    for (i, &v) in p.iter().enumerate() {
-        if v > p[best] {
-            best = i;
-        }
-    }
-    best
 }
 
 /// Divide raw scores by a serving temperature before the softmax; a no-op on a
@@ -596,11 +585,6 @@ mod tests {
         assert_eq!(base_reference(Path::new("/m/convaiinnovations/laya")), "convaiinnovations/laya");
         assert_eq!(base_reference(Path::new("laya")), "laya");
         assert_eq!(base_reference(Path::new("")), "");
-    }
-
-    #[test]
-    fn argmax_resolves_ties_to_the_first() {
-        assert_eq!(argmax(&[0.2, 0.4, 0.4]), 1);
     }
 
     #[test]

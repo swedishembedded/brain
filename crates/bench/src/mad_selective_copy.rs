@@ -46,7 +46,7 @@ use data::binio::{self, Meta};
 use data::rng::Rng;
 
 use crate::metrics::{exact_match, Metrics};
-use crate::model::{argmax, DecoderLm, TrainConfig};
+use crate::model::{DecoderLm, TrainConfig};
 use crate::Benchmark;
 
 /// Token id of the newline / end-of-sequence marker (maps to `'\n'`).
@@ -251,7 +251,7 @@ impl Benchmark for MadSelectiveCopy {
             for k in 0..selected.len() {
                 let p = copy_start + k;
                 let row = &logits[(p - 1) * v..p * v];
-                pred.push(argmax(row) as u32);
+                pred.push(::model::hostmath::argmax_row(row));
             }
             let expected: Vec<u32> = selected.iter().map(|&t| t as u32).collect();
             pairs.push((pred, expected));

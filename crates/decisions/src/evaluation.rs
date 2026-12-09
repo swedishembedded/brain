@@ -218,10 +218,6 @@ fn contract_confidence(p: &[f32]) -> f32 {
     (1.0 - h / (p.len() as f64).ln()).clamp(0.0, 1.0) as f32
 }
 
-fn argmax(p: &[f32]) -> usize {
-    p.iter().enumerate().fold(0, |best, (i, &x)| if x > p[best] { i } else { best })
-}
-
 /// A scored example: what the model said about it.
 struct Scored<'a> {
     example: &'a DecisionExample,
@@ -250,7 +246,7 @@ fn score_all<'a>(scorer: &mut dyn Scorer, examples: &[&'a DecisionExample]) -> R
             if (sum - 1.0).abs() > 1e-3 {
                 return Err(format!("line {}: the probabilities sum to {sum}, not 1", e.line));
             }
-            let top = argmax(&p);
+            let top = ::model::hostmath::argmax_row(&p) as usize;
             Ok(Scored { example: e, probabilities: p, top })
         })
         .collect()
@@ -272,7 +268,7 @@ fn order_instability(scorer: &mut dyn Scorer, scored: &[Scored], seed: u64) -> R
         if p.len() != texts.len() {
             return Err(format!("line {}: the model returned {} probabilities for {} options", e.line, p.len(), texts.len()));
         }
-        let winner = order[argmax(&p)];
+        let winner = order[::model::hostmath::argmax_row(&p) as usize];
         if winner != s.top {
             changed += 1;
         }

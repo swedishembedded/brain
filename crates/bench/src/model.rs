@@ -86,7 +86,7 @@ pub trait Scorer {
         let v = self.vocab();
         let logits = self.logits_all(tokens);
         let last = &logits[logits.len() - v..];
-        argmax(last) as u32
+        ::model::hostmath::argmax_row(last)
     }
 }
 
@@ -211,13 +211,6 @@ pub fn greedy_until_newline(
     out
 }
 
-pub(crate) fn argmax(v: &[f32]) -> usize {
-    v.iter()
-        .enumerate()
-        .fold((0, f32::NEG_INFINITY), |(bi, bv), (i, &x)| if x > bv { (i, x) } else { (bi, bv) })
-        .0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,12 +221,6 @@ mod tests {
         assert_eq!(c.n_layers, 2);
         assert_eq!(c.d_model, 64);
         assert!(c.mask_before.is_none());
-    }
-
-    #[test]
-    fn argmax_picks_largest() {
-        assert_eq!(argmax(&[0.1, 0.9, 0.3]), 1);
-        assert_eq!(argmax(&[5.0, -1.0, 2.0]), 0);
     }
 
     #[test]

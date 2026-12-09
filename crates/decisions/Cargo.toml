@@ -17,6 +17,8 @@ brain-capability.workspace = true
 brain-checkpoint.workspace = true
 brain-data.workspace = true
 brain-decide.workspace = true
+# The host argmax (`hostmath::argmax_row`) the option choice and the evaluation's top pick read.
+brain-model.workspace = true
 brain-gpu-core.workspace = true
 brain-modelstore.workspace = true
 brain-modernbert.workspace = true

@@ -155,7 +155,7 @@ pub use decide::primitives::{Answer, Opt, Question};
 /// rendering a response the same way it read the request.
 pub use modernbert::{write_json, OrderedJson, State};
 
-use decisions::engine::{argmax, scaled, DecideWeights, LayaEngine, LayaWeights};
+use decisions::engine::{scaled, DecideWeights, LayaEngine, LayaWeights};
 
 use crate::flow::{EvalReport, Flow, Stages, TrainReport};
 use crate::{Device, Error, Result};
@@ -347,7 +347,7 @@ fn laya_choose(l: &mut LayaEngine, state: &str, instructions: &str, options: &[&
     let q = Question::Choice { instructions: instructions.to_string(), options: options.iter().map(|o| Opt::new(*o)).collect() };
     match l.ask(&State::Str(state.to_string()), &q).map_err(Error::Backend)? {
         Answer::Choice { choice, probabilities, confidence } => {
-            let index = argmax(&probabilities.iter().map(|(_, p)| *p).collect::<Vec<f32>>());
+            let index = ::model::hostmath::argmax_row(&probabilities.iter().map(|(_, p)| *p).collect::<Vec<f32>>()) as usize;
             Ok(Choice { choice, index, probabilities, confidence })
         }
         other => Err(Error::Backend(format!("laya: a choice question answered as {other:?}"))),

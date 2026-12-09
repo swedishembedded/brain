@@ -1301,6 +1301,7 @@ dependencies = [
  "brain-data",
  "brain-decide",
  "brain-gpu-core",
+ "brain-model",
  "brain-modelstore",
  "brain-modernbert",
  "brain-residency",

@@ -68,7 +68,7 @@ use data::binio::{self, Meta};
 use data::rng::Rng;
 
 use crate::metrics::{associative_recall, Metrics};
-use crate::model::{argmax, DecoderLm, TrainConfig};
+use crate::model::{DecoderLm, TrainConfig};
 use crate::Benchmark;
 
 /// A `(a, b)` operand-pair fact from the `p*p` modular-addition table.
@@ -283,7 +283,7 @@ impl Benchmark for ModAdd {
             let logits = scorer.logits_all(&toks);
             let v = scorer.vocab();
             let row = &logits[(ans_pos - 1) * v..ans_pos * v];
-            predicted.push(argmax(row) as u32);
+            predicted.push(::model::hostmath::argmax_row(row));
             expected.push(ans_tok as u32);
         }
 

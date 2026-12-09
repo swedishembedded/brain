@@ -203,7 +203,7 @@ impl Question {
         let p = softmax(scores);
         match self {
             Question::Choice { options, .. } => {
-                let best = argmax(&p);
+                let best = ::model::hostmath::argmax_row(&p) as usize;
                 Answer::Choice {
                     choice: options[best].name.clone(),
                     probabilities: options.iter().map(|o| o.name.clone()).zip(p.iter().copied()).collect(),
@@ -227,18 +227,6 @@ impl Question {
             Question::Noul { .. } => Answer::Noul { noul: sigmoid(scores[0]) },
         }
     }
-}
-
-/// First maximal index, so ties resolve to the option the caller listed first
-/// rather than to whichever the float comparison happened to visit last.
-fn argmax(p: &[f32]) -> usize {
-    let mut best = 0;
-    for (i, &v) in p.iter().enumerate() {
-        if v > p[best] {
-            best = i;
-        }
-    }
-    best
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Fixed
 
+- A decision's choice never falls on an option whose probability is NaN; one listed first used to win.
 - Greedy decoding of DeepSeek-V2, GLM-DSA and the NPU Qwen3 and GLM decoders treats a NaN logit as least likely (a NaN first logit won, and the NPU GLM decoder panicked on one); the NPU GLM decoder breaks an exact tie to the lower token id, as every other decoder does.
 - GPT-2 sampling and the shared `data::sample` sampler (Janus-Pro image tokens) treat a NaN logit as least likely; a `top_k` cut over a row holding one panicked, and a draw spread NaN over the whole row.
 - Greedy decoding through the shared host argmax (`model::hostmath::argmax_row`: the scheduler's greedy pick and whole-row draws, and every engine that reads its logits back) treats a NaN logit as least likely wherever it sits; a NaN as the first logit used to win.

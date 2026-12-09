@@ -85,7 +85,7 @@ use data::binio::{self, Meta};
 use data::rng::Rng;
 
 use crate::metrics::{exact_match, Metrics};
-use crate::model::{argmax, DecoderLm, TrainConfig};
+use crate::model::{DecoderLm, TrainConfig};
 use crate::Benchmark;
 
 /// Token id of the newline / end-of-sequence marker (maps to `'\n'`).
@@ -386,7 +386,7 @@ impl Benchmark for Toolcall {
             for _ in 0..call_len {
                 let logits = scorer.logits_all(&ctx);
                 let last = &logits[logits.len() - v..];
-                let tok = argmax(last) as u16;
+                let tok = ::model::hostmath::argmax_row(last) as u16;
                 predicted.push(tok);
                 ctx.push(tok as u32);
             }
