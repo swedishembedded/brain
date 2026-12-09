@@ -11,8 +11,8 @@
 //! reference implementation so exporters can self-check numerics on CPU without
 //! an external runtime.
 //!
-//! **Weight layout.** ONNX `ConvTranspose` weights are `[C_in, C_out/group, k…]`
-//! - *identical* to brain's `gpu_core::conv` transposed-conv weight
+//! **Weight layout.** ONNX `ConvTranspose` weights are `[C_in, C_out/group, k…]`,
+//! *identical* to brain's `gpu_core::conv` transposed-conv weight
 //! (`w[(ci·Cout_g + co_local)·K + kw]`), so no transpose is needed on export.
 //!
 //! **Output length (1-D).** With input length `L`, the spatial output is
