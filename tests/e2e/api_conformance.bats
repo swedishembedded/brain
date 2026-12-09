@@ -691,10 +691,14 @@ train_body() { # train_body <extra params json fragment, with a leading comma or
   local st
   st=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"model":"brain/mock","input":"hi"}' "$(base openai)/v1/audio/speech")
   [ "$st" -eq 401 ]
-  post_json openai /v1/audio/speech '{"model":"brain/mock","input":"hi","voice":"alloy"}'
+  # A custom voice object: brain keeps no stored voices, refused before any model is looked up.
+  post_json openai /v1/audio/speech '{"model":"brain/mock","input":"hi","voice":{"id":"alloy"}}'
   [ "$STATUS" -eq 400 ]
   grep -qF voice "$RESP"
   validate openai.json ErrorResponse "$RESP"
+  # A preset voice name is a valid request; the mock is no speech model.
+  post_json openai /v1/audio/speech '{"model":"brain/mock","input":"hi","voice":"alloy"}'
+  [ "$STATUS" -eq 404 ]
   post_json openai /v1/audio/speech '{"model":"brain/mock","input":"hi"}'
   [ "$STATUS" -eq 404 ]
 }
