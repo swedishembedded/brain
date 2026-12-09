@@ -128,8 +128,15 @@ const QUICK_GELU_TEXT: &PerBackend = &[
         ("pooled", 1.1305270753205836e1, -2.9734029738232493e1),
     ],
 }),
+("software", Pins {
+    bits: 0x58e55621b85b592f,
+    tensors: &[
+        ("hidden", 3.1834068677501097e1, -7.111898587085307e0),
+        ("pooled", 1.1305271530835055e1, -2.9734034014865756e1),
+    ],
+}),
 ];
-const QUICK_GELU_TEXT_CENSUS: &PerBackend<u64> = &[("cpu", 0x32edffc23e645685)];
+const QUICK_GELU_TEXT_CENSUS: &PerBackend<u64> = &[("cpu", 0x32edffc23e645685), ("software", 0xd5431e7c6367738b)];
 const PROJECTED_TEXT: &PerBackend = &[
 ("cpu", Pins {
     bits: 0x36d8b106bba2c36d,
@@ -139,8 +146,16 @@ const PROJECTED_TEXT: &PerBackend = &[
         ("text_embeds", 1.5543338938429073e1, -1.3295860379934311e1),
     ],
 }),
+("software", Pins {
+    bits: 0x28f2c4f8a9357eb5,
+    tensors: &[
+        ("hidden", 3.18348044029615e1, -7.086695468053222e0),
+        ("pooled", 1.1307242768858458e1, -2.9996997160837054e1),
+        ("text_embeds", 1.5543341004244965e1, -1.3295858794823289e1),
+    ],
+}),
 ];
-const PROJECTED_TEXT_CENSUS: &PerBackend<u64> = &[("cpu", 0x394b3970a3a2aa54)];
+const PROJECTED_TEXT_CENSUS: &PerBackend<u64> = &[("cpu", 0x394b3970a3a2aa54), ("software", 0x8b4580e3e11dc804)];
 const TEXT_BACKWARD: &PerBackend = &[
 ("cpu", Pins {
     bits: 0x47d2f4904481026a,
@@ -176,8 +191,42 @@ const TEXT_BACKWARD: &PerBackend = &[
         ("tok.weight", 4.7228146686903145e1, -9.99341302011162e1),
     ],
 }),
+("software", Pins {
+    bits: 0x63681e9cd95bf0ef,
+    tensors: &[
+        ("blocks.0.fc1.bias", 1.5733790798431293e1, 9.942517066374421e0),
+        ("blocks.0.fc1.weight", 1.1150234815251186e2, 8.502839196892455e1),
+        ("blocks.0.fc2.bias", 2.257869231439508e1, 1.817563420534134e1),
+        ("blocks.0.fc2.weight", 1.5211027079556905e2, 2.3585450487979688e2),
+        ("blocks.0.ln1.bias", 3.331393911362681e1, 5.4169890351593494e1),
+        ("blocks.0.ln1.weight", 2.2172172856480323e1, -2.6278073973953724e1),
+        ("blocks.0.ln2.bias", 1.4151361725371038e1, 3.2094390392303467e0),
+        ("blocks.0.ln2.weight", 1.3558115120843075e1, -1.5597532033920288e1),
+        ("blocks.0.proj.bias", 2.674799458681663e1, 2.349165853857994e1),
+        ("blocks.0.proj.weight", 1.3804633547309606e2, 1.2137693828903139e2),
+        ("blocks.0.qkv.bias", 3.2135329388308875e1, 3.995320181408897e1),
+        ("blocks.0.qkv.weight", 1.8707933738409096e2, 3.894830165700987e2),
+        ("blocks.1.fc1.bias", 1.0149333149289648e1, 1.5678713843226433e-1),
+        ("blocks.1.fc1.weight", 8.00540335805208e1, -9.924810359359253e1),
+        ("blocks.1.fc2.bias", 1.324642163202702e1, 1.7839456260204315e1),
+        ("blocks.1.fc2.weight", 1.0572649631055465e2, 1.5425413281656802e1),
+        ("blocks.1.ln1.bias", 1.6125917364385074e1, 1.0465422458946705e1),
+        ("blocks.1.ln1.weight", 1.2891883210822494e1, 6.939406655728817e0),
+        ("blocks.1.ln2.bias", 1.035771848089459e1, -7.73206802457571e0),
+        ("blocks.1.ln2.weight", 9.217562813459502e0, 1.3727257251739502e0),
+        ("blocks.1.proj.bias", 1.4665657693323809e1, 1.121388828754425e1),
+        ("blocks.1.proj.weight", 8.782386272351512e1, 3.965786868426949e1),
+        ("blocks.1.qkv.bias", 1.6543571852249837e1, 3.717188604793046e1),
+        ("blocks.1.qkv.weight", 1.0673366497188886e2, 1.737173045729287e1),
+        ("final_norm.bias", 1.8143643491058565e1, 1.833475512266159e1),
+        ("final_norm.weight", 2.03766739422905e1, 6.5957580134272575e0),
+        ("pos.weight", 4.728402495272916e1, -4.491336712613702e1),
+        ("text_projection.weight", 7.162934067827507e1, -9.148316632816568e1),
+        ("tok.weight", 4.7228149746610605e1, -9.993415975011885e1),
+    ],
+}),
 ];
-const TEXT_BACKWARD_CENSUS: &PerBackend<u64> = &[("cpu", 0xfe38b2e495d2f51b)];
+const TEXT_BACKWARD_CENSUS: &PerBackend<u64> = &[("cpu", 0xfe38b2e495d2f51b), ("software", 0x84dafdbe389a964b)];
 const EVA_VISION: &PerBackend = &[
 ("cpu", Pins {
     bits: 0xd8d3a2caedb47a3a,
@@ -185,5 +234,6 @@ const EVA_VISION: &PerBackend = &[
         ("head", 9.222775339999667e-1, 1.0877505810931325e0),
     ],
 }),
+("software", Pins { bits: 0x9b2fd69978ddf34e, tensors: &[("head", 9.222776069553219e-1, 1.0877506979741156e0)] }),
 ];
-const EVA_VISION_CENSUS: &PerBackend<u64> = &[("cpu", 0xacf87c7d9fc421b3)];
+const EVA_VISION_CENSUS: &PerBackend<u64> = &[("cpu", 0xacf87c7d9fc421b3), ("software", 0x079ddee23a36a345)];
