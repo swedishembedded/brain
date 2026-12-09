@@ -108,7 +108,6 @@ emb_bwd	crates/toyseq2seq/src/model.rs	Two-stage replacement emb_bwd_part + dw_s
 layernorm	crates/glmdsa/src/model.rs	Not yet migrated onto the existing Op::LayerNorm seam - Phase 1 M1.4 / Phase 5 backlog item (see this gate's M1.3 inventory in kernel-performance.md), not fixed here.
 layernorm_dgamma	crates/minimaxmusic3/src/dit_train.rs	Two-stage replacement layernorm_dgamma_part + bias_grad_final exists (horizon uses it); not a drop-in single dispatch (needs a chunk scratch), migrating this model is backlog.
 matmul	crates/fincast/src/model.rs	Not yet migrated onto the existing Op::MatMul/model::ops::Ops seam - Phase 1 M1.4 / Phase 5 backlog item, not fixed here.
-matmul	crates/gpt2/src/model.rs	Not yet migrated onto the existing Op::MatMul/model::ops::Ops seam - Phase 1 M1.4 / Phase 5 backlog item, not fixed here.
 matmul	crates/huginn/src/model.rs	Not yet migrated onto the existing Op::MatMul/model::ops::Ops seam - this model holds its fp32 weights in a ParamStore and dispatches by name, not as model::ops Weights; Phase 1 M1.4 / Phase 5 backlog item (see kernel-performance.md), not fixed here.
 matmul	crates/kronos/src/train.rs	Not yet migrated onto the existing Op::MatMul/model::ops::Ops seam - Phase 1 M1.4 / Phase 5 backlog item, not fixed here.
 matmul	crates/mimi/src/model.rs	Not yet migrated onto the existing Op::MatMul/model::ops::Ops seam - Phase 1 M1.4 / Phase 5 backlog item, not fixed here.
