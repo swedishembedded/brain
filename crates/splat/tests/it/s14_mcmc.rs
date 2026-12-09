@@ -85,7 +85,7 @@ fn one_gaussian(opacity: f32) -> Splats {
 /// in the loss that the optimizer spends the next hundred iterations undoing.
 /// Eq. 9 of the paper solves for the opacity and scale that keep the alpha
 /// integral along a ray equal to what one gaussian gave.
-#[test]
+#[brain_testutil::test]
 fn copies_of_a_gaussian_render_as_the_gaussian_did() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -126,7 +126,7 @@ fn copies_of_a_gaussian_render_as_the_gaussian_did() {
 /// catch: the correction has to be applied to the SOURCE as well as to the
 /// gaussians that landed on it, and the multiplicity has to be the number
 /// that ended up at that site rather than two.
-#[test]
+#[brain_testutil::test]
 fn relocating_dead_gaussians_preserves_the_image() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -209,7 +209,7 @@ fn relocating_dead_gaussians_preserves_the_image() {
 /// paper's proposal distribution: a site that is already explaining something
 /// is where another sample is most likely to be useful, and a site that is
 /// nearly transparent is about to be recycled itself.
-#[test]
+#[brain_testutil::test]
 fn relocation_targets_are_drawn_by_opacity() {
     let mut s = Splats::default();
     // two live gaussians, one nine times as opaque as the other, and a crowd
@@ -336,7 +336,7 @@ fn wasteful(live_cells: usize, dead: usize) -> Splats {
 /// its default, because beating the default would only be beating a growth
 /// rate. The rate is the heuristic's own problem here (at its default it
 /// reaches 55 of the 400 it was allowed) but it is not the interesting one.
-#[test]
+#[brain_testutil::test]
 fn mcmc_reconstructs_better_than_the_heuristic_at_the_same_budget() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -422,7 +422,7 @@ fn mcmc_reconstructs_better_than_the_heuristic_at_the_same_budget() {
 /// carried on from flat colour, having thrown away the only thing that can
 /// represent a surface that looks different from different sides. Both
 /// strategies move gaussians, so both have to carry it.
-#[test]
+#[brain_testutil::test]
 fn density_control_carries_view_dependent_colour() {
     const K: usize = 9; // degree 1: 3 coefficients x 3 channels
     let mut base = Splats::default();
@@ -474,7 +474,7 @@ fn density_control_carries_view_dependent_colour() {
 
 /// The default must not change: MCMC is opt-in, and a `FitCfg` that does not
 /// ask for it gets the density control it always got.
-#[test]
+#[brain_testutil::test]
 fn the_heuristic_is_still_the_default() {
     assert!(matches!(FitCfg::default().strategy, Densify::Heuristic));
 }
@@ -482,7 +482,7 @@ fn the_heuristic_is_still_the_default() {
 /// An unset seed is random, so two fits that said nothing differ in how they
 /// densify, and the fit reports the seed it ran with: passing it back
 /// reproduces the result.
-#[test]
+#[brain_testutil::test]
 fn a_fit_without_a_seed_draws_one_and_reports_it() {
     assert_ne!(FitCfg::default().seed, FitCfg::default().seed);
 

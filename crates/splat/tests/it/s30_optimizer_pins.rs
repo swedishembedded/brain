@@ -9,7 +9,7 @@
 //! optimizes - the gaussians, the cameras' poses and lenses, the photometric camera model and the environment. Each
 //! of those has its own Adam step, so a change to any of them has to show what it moved.
 
-use brain_testutil::pinned::{assert_pinned, Pins};
+use brain_testutil::pinned::{assert_device_pinned, PerBackend, Pins};
 use splat::isp::IspCfg;
 use splat::opt::{fit_full, CameraRefine, FitCfg, TargetView};
 use splat::renderer::{rgba_to_rgb, GpuSplats, Renderer};
@@ -35,7 +35,7 @@ fn ball(n: usize, shift: f32) -> Splats {
     s
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_short_fit_of_scene_cameras_camera_model_and_environment_stays_pinned() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -79,10 +79,11 @@ fn a_short_fit_of_scene_cameras_camera_model_and_environment_stays_pinned() {
         ("camera model".to_string(), fit.isp.expect("the fit was asked for a camera model").params().to_vec()),
         ("environment".to_string(), fit.env.expect("the fit was asked for an environment").coeffs),
     ];
-    assert_pinned("splat fit", &got, &FIT, 1e-5);
+    assert_device_pinned("splat fit", &got, FIT, 1e-5);
 }
 
-const FIT: Pins = Pins {
+const FIT: &PerBackend = &[
+("cpu", Pins {
     bits: 0x698980139bc3c703,
     tensors: &[
         ("losses", 7.412221921463886e-3, 2.478957932908088e-3),
@@ -95,4 +96,19 @@ const FIT: Pins = Pins {
         ("camera model", 5.578235165901285e-1, 5.669301180168986e-1),
         ("environment", 8.211212772598957e-1, 6.475214753882028e-1),
     ],
-};
+}),
+("software", Pins {
+    bits: 0x876a435b097eb75b,
+    tensors: &[
+        ("losses", 7.41221670141163e-3, 2.4789617164060473e-3),
+        ("means", 3.596648016244697e1, 1.9574835065286607e1),
+        ("scales", 1.7963162825558538e0, 8.366325534880161e-1),
+        ("quats", 8.914395207242833e0, -3.8539405565243214e0),
+        ("opacities", 8.085322937131897e0, 5.658759474754333e-1),
+        ("colors", 6.695793324854187e0, -2.2802416514605284e-1),
+        ("cameras", 6.345893505655103e1, 8.546514683804708e1),
+        ("camera model", 5.578234902190623e-1, 5.669302018359303e-1),
+        ("environment", 8.211212789379614e-1, 6.47521434671944e-1),
+    ],
+}),
+];

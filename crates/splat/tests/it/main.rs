@@ -36,3 +36,5 @@ mod s6_reconstruction_quality;
 mod s7_rasterizer_fidelity;
 mod s8_densification;
 mod s9_orient;
+
+brain_testutil::main!();

@@ -281,12 +281,12 @@ fn depth_gradcheck(g: &Gpu) {
     assert!(worst.0 < 0.05, "worst disagreement {:.1}%: {}", 100.0 * worst.0, worst.1);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_depth_vjp_matches_finite_differences_cpu() {
     depth_gradcheck(&Gpu::new_cpu(splat::PIPELINES));
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_depth_vjp_matches_finite_differences_gpu() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -303,7 +303,7 @@ fn the_depth_vjp_matches_finite_differences_gpu() {
 /// a disagreement between them is a kernel that reads or writes the record
 /// stride differently on one of them - exactly the failure widening the
 /// gradient record invites, and one that is silent otherwise.
-#[test]
+#[brain_testutil::test]
 fn the_depth_gradients_are_the_same_on_both_backends() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -369,7 +369,7 @@ fn the_depth_gradients_are_the_same_on_both_backends() {
 /// The RGB loss is already at its minimum here - not merely small, identically
 /// zero along this direction - so an RGB-only fit cannot move the scene. The
 /// depth term must, and a test that does not check BOTH halves proves nothing.
-#[test]
+#[brain_testutil::test]
 fn a_scene_at_the_wrong_depth_is_pulled_back_only_by_the_depth_term() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -449,7 +449,7 @@ fn a_scene_at_the_wrong_depth_is_pulled_back_only_by_the_depth_term() {
 /// identical, and along the viewing ray there is no RGB gradient competing
 /// for the direction. Confidence is a RELATIVE weight between pixels, which is
 /// what this measures and what a fusion's agreement count actually provides.
-#[test]
+#[brain_testutil::test]
 fn a_biased_depth_prior_moves_only_the_pixels_it_is_trusted_at() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -519,7 +519,7 @@ fn a_biased_depth_prior_moves_only_the_pixels_it_is_trusted_at() {
 /// bad match) from dragging the geometry, so the 3:1 run then settles
 /// towards the MORE trusted prior rather than at the mean - still between
 /// the two, still decided by the confidences.
-#[test]
+#[brain_testutil::test]
 fn conflicting_depth_priors_settle_where_their_confidences_balance() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -596,7 +596,7 @@ fn conflicting_depth_priors_settle_where_their_confidences_balance() {
 /// change nothing at all; and what is reported has to be the MSE of the
 /// pixels that were kept, so a masked run stays comparable with an unmasked
 /// one instead of looking better for having excluded half the frame.
-#[test]
+#[brain_testutil::test]
 fn masked_pixels_reach_neither_the_loss_nor_the_gradient() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);

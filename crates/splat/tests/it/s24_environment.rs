@@ -41,7 +41,7 @@ fn sky(degree: u32) -> EnvMap {
     e
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_basis_is_orthonormal_over_the_sphere() {
     let degree = 6;
     let n = coeffs(degree);
@@ -66,7 +66,7 @@ fn the_basis_is_orthonormal_over_the_sphere() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_composite_is_the_host_formula_through_the_lens() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -93,7 +93,7 @@ fn the_device_composite_is_the_host_formula_through_the_lens() {
     assert!(worst < 1e-4, "device composite differs from the host formula by {worst}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_backward_is_the_derivative_of_the_composite() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -137,7 +137,7 @@ fn the_backward_is_the_derivative_of_the_composite() {
 /// environment the fit puts the sky where it belongs - at infinity - and
 /// the background of a view it never trained on matches; without one, the
 /// sky becomes gaussians hanging somewhere behind the ball.
-#[test]
+#[brain_testutil::test]
 fn a_fit_explains_the_sky_with_the_environment() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let ks = Kernels::at(0);

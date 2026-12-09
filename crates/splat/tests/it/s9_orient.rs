@@ -86,7 +86,7 @@ fn cam_from(m: &[f64; 16], w: u32, h: u32) -> Camera {
     Camera::pinhole(c2w, 180.0, 180.0, w as f32 / 2.0, h as f32 / 2.0, w, h)
 }
 
-#[test]
+#[brain_testutil::test]
 fn re_framing_is_rigid_and_the_picture_does_not_move() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -125,7 +125,7 @@ fn re_framing_is_rigid_and_the_picture_does_not_move() {
 }
 
 /// And it has to actually straighten the scene, or it is an expensive no-op.
-#[test]
+#[brain_testutil::test]
 fn the_scene_comes_out_with_its_orbit_axis_vertical() {
     let cams = orbit(9);
     let (rot, centre) = frame_from_cameras(&cams, -1.0);
@@ -159,7 +159,7 @@ fn the_scene_comes_out_with_its_orbit_axis_vertical() {
 /// the cameras it had before is a scene nobody can render. Composing them by
 /// hand at each call site is how that gets forgotten, so the composition is
 /// the library's job and this is the gate on it.
-#[test]
+#[brain_testutil::test]
 fn upright_moves_the_cameras_with_the_scene() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -235,7 +235,7 @@ fn tilted_ground(n: usize, deg: f64) -> Splats {
 /// The surface the capture is OF is a much better witness - a reconstruction
 /// aligns its gaussians to measured normals, so the dominant surface's normal
 /// IS the up the viewer expects - and reading it costs no forward pass.
-#[test]
+#[brain_testutil::test]
 fn levelling_straightens_a_scene_its_cameras_could_not() {
     for deg in [7.0f64, 18.0, 31.0] {
         let s = tilted_ground(6000, deg);
@@ -294,7 +294,7 @@ fn ball_of_discs(n: usize) -> Splats {
 /// vector: it converges on whichever way the noise leans. Refusing is the only
 /// honest answer, and a silent wrong one is worse than a tilted scene because
 /// nothing downstream can tell it happened.
-#[test]
+#[brain_testutil::test]
 fn a_scene_with_no_dominant_surface_is_refused() {
     let ball = ball_of_discs(8000);
     assert!(
@@ -342,7 +342,7 @@ fn a_scene_with_no_dominant_surface_is_refused() {
 /// strung along a straight street, which no orbit fit can read, come out
 /// with the known up on world up (-Y), rigidly, each camera tipped exactly
 /// as far from vertical as it was.
-#[test]
+#[brain_testutil::test]
 fn a_known_up_lands_on_world_up_whatever_the_path() {
     // a rotated world whose up is `up`; the cameras walk along a line in it
     let (ax, ang) = ([0.36f64, 0.48, 0.8], 1.1f64);

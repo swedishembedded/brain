@@ -37,7 +37,7 @@ fn board(cells: usize) -> Splats {
     s
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_transient_in_some_photographs_is_not_baked_into_the_scene() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let ks = Kernels::at(0);

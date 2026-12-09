@@ -87,13 +87,13 @@ fn check_tiled_vs_reference(g: &Gpu, tol: f32) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiled_matches_reference_cpu() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     check_tiled_vs_reference(&g, 1.0 / 255.0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn tiled_matches_reference_gpu() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -102,7 +102,7 @@ fn tiled_matches_reference_gpu() {
     check_tiled_vs_reference(&g, 1.0 / 255.0);
 }
 
-#[test]
+#[brain_testutil::test]
 fn order_invariance_cpu() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -141,7 +141,7 @@ fn order_invariance_cpu() {
     );
 }
 
-#[test]
+#[brain_testutil::test]
 fn rgba8_pack_matches_f32() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -161,7 +161,7 @@ fn rgba8_pack_matches_f32() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn instance_cap_clamps_gracefully() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -184,7 +184,7 @@ fn instance_cap_clamps_gracefully() {
 // perf-number: measured calibration recorded as the rationale for this test bound; reproduced by running this test
 /// density control reads it as dead - measured on a sparse-start fit as 41%
 /// of the scene.
-#[test]
+#[brain_testutil::test]
 fn a_growable_renderer_never_drops_splats() {
     let g = gpu_core::Gpu::new_cpu(splat::PIPELINES);
     let ks = splat::Kernels::at(0);

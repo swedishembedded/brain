@@ -68,7 +68,7 @@ fn depth_spread(s: &Splats) -> f32 {
 /// Two half-transparent copies of a surface, 0.4 apart in depth, render
 /// almost like the surface. Depth distortion pulls them together; RGB alone
 /// barely does.
-#[test]
+#[brain_testutil::test]
 fn depth_distortion_collapses_layers_onto_one_surface() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (48u32, 48u32);
@@ -117,7 +117,7 @@ fn alignment(s: &Splats) -> f32 {
 /// Discs on a plane with their flat axes pointing anywhere. Normal
 /// consistency against the rendered depth's own normals - and, separately, a
 /// supervised normal prior - turns them onto the plane.
-#[test]
+#[brain_testutil::test]
 fn normal_terms_turn_discs_onto_the_surface() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (48u32, 48u32);

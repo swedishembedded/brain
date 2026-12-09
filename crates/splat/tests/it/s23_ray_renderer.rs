@@ -109,7 +109,7 @@ fn orbit(deg: f32, w: u32, h: u32) -> Camera {
     Camera::look_at([-4.0 * sn, 0.0, 4.0 - 4.0 * cs], [0.0, 0.0, 4.0], [0.0, -1.0, 0.0], 70.0, w, h)
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_forward_is_the_oracle_through_every_lens() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     // intersecting gaussians first: each pixel composites them in its own order
@@ -148,7 +148,7 @@ fn the_forward_is_the_oracle_through_every_lens() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn small_distant_gaussians_render_as_their_ewa_splats() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let s = scene(60, 0x55, 8.0, 0.05);
@@ -308,7 +308,7 @@ impl Checker {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn every_gaussian_gradient_matches_a_central_difference() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     for (name, cam) in cameras(28, 22) {
@@ -368,7 +368,7 @@ fn moved(c: &Camera, omega: [f64; 3], tau: [f64; 3]) -> Camera {
     out
 }
 
-#[test]
+#[brain_testutil::test]
 fn camera_gradients_match_central_differences() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let mut ck = Checker::new();
@@ -432,7 +432,7 @@ fn jumps(frames: &[Vec<f32>]) -> Vec<usize> {
 /// pixel in its own range order draws the seam where the surfaces actually
 /// cross, which moves by a fraction of a pixel per step, so any step changes
 /// only a thin band of pixels.
-#[test]
+#[brain_testutil::test]
 fn an_orbit_over_intersecting_gaussians_does_not_pop() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let s = crossing_scene();
@@ -473,7 +473,7 @@ fn an_orbit_over_intersecting_gaussians_does_not_pop() {
 /// are judged against a floor of 0.2 accordingly: a backward that replayed
 /// any other order than the forward's would be off by a sizeable fraction of
 /// the gradients of the overlapping discs, which run to 2.
-#[test]
+#[brain_testutil::test]
 fn gradients_follow_each_pixels_order() {
     const FLOOR: f64 = 0.2;
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
@@ -551,7 +551,7 @@ fn backward(g: &Gpu, s: &Splats, cam: &Camera, o: &RenderOpts, probe: &Probe, pe
 /// that is not a whole number of tiles, a lens and a rolling shutter - every
 /// accumulated gradient and density statistic agrees with the per-pixel
 /// reference to summation-order rounding.
-#[test]
+#[brain_testutil::test]
 fn the_tile_backward_is_the_per_pixel_backward() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let cam = cameras(70, 53).into_iter().find(|c| c.0 == "rolling shutter").expect("listed").1;

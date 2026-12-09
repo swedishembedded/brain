@@ -34,7 +34,7 @@ fn can_address(g: &Gpu, records: usize) -> bool {
     g.max_word_binding_bytes() >= (records * RAY_RECORD_WORDS * 4) as u64
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_gradient_reduction_reads_records_past_four_gib() {
     let g = Gpu::new(splat::PIPELINES);
     let records = past_the_byte_ceiling(&g);
@@ -80,7 +80,7 @@ fn the_gradient_reduction_reads_records_past_four_gib() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_frame_past_the_old_record_ceiling_is_differentiated() {
     let g = Gpu::new(splat::PIPELINES);
     let want = past_the_byte_ceiling(&g);

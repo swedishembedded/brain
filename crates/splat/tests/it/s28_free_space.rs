@@ -35,7 +35,7 @@ fn one(x: f32, y: f32, z: f32) -> Splats {
     Splats { means: vec![x, y, z], quats: vec![1.0, 0.0, 0.0, 0.0], scales: vec![0.03; 3], opacities: vec![0.9], colors: vec![0.9, 0.1, 0.1], sh_rest: None }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_floater_is_where_the_cameras_saw_empty_space() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let (w, h) = (64u32, 48u32);
@@ -76,7 +76,7 @@ fn a_floater_is_where_the_cameras_saw_empty_space() {
 /// carving. A floater every view images cannot be carved against the
 /// scene's own render - each view renders the floater itself there - so
 /// independent measurements are what carving needs.
-#[test]
+#[brain_testutil::test]
 fn a_fit_that_carves_leaves_no_floater() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let (w, h) = (64u32, 48u32);

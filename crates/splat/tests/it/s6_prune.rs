@@ -21,7 +21,7 @@ fn splats3() -> (Splats, Vec<f32>) {
     (s, weights)
 }
 
-#[test]
+#[brain_testutil::test]
 fn merges_shared_voxel_weighted() {
     let (s, w) = splats3();
     let out = voxel_merge(&s, &w, 0.1, 0);
@@ -47,7 +47,7 @@ fn merges_shared_voxel_weighted() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn singleton_opacity_is_weight_scaled() {
     // Reference semantics: even a lone gaussian gets opacity w²·1/w = w — NOT
     // its own opacity. The merged opacity depends only on the weights.
@@ -56,7 +56,7 @@ fn singleton_opacity_is_weight_scaled() {
     assert!((out.opacities[1] - 0.5).abs() < 1e-6, "got {}", out.opacities[1]);
 }
 
-#[test]
+#[brain_testutil::test]
 fn negative_coords_group_by_floor() {
     let mut s = Splats::default();
     // floor(-0.001/0.1) = -1 vs floor(0.001/0.1) = 0 — distinct voxels
@@ -69,7 +69,7 @@ fn negative_coords_group_by_floor() {
     assert_eq!(out.len(), 2);
 }
 
-#[test]
+#[brain_testutil::test]
 fn max_points_keeps_heaviest() {
     let (s, w) = splats3();
     // voxel (0,0,0) has Σw = 1.0, voxel (1,0,0) has Σw = 0.5

@@ -98,7 +98,7 @@ fn image(rng: &mut Lcg, px: usize) -> Vec<f32> {
 /// with a non-trivial per-pixel mask: checked against central differences of
 /// the f64 oracle at every pixel of a frame smaller than the window, so the
 /// zero padding is exercised on every side.
-#[test]
+#[brain_testutil::test]
 fn gradient_matches_an_independent_oracle() {
     let (w, h) = (13usize, 9usize);
     let px = w * h;
@@ -133,7 +133,7 @@ fn gradient_matches_an_independent_oracle() {
 /// What SSIM is FOR: at equal squared error, a blurred edge costs more than a
 /// uniform offset. MSE cannot tell the two apart by construction; the
 /// structural term has to.
-#[test]
+#[brain_testutil::test]
 fn structure_is_charged_more_than_the_same_energy_as_an_offset() {
     let (w, h) = (32usize, 32usize);
     let px = w * h;

@@ -40,7 +40,7 @@ fn render(g: &Gpu, s: &Splats, c: &Camera) -> Vec<f32> {
     rgba_to_rgb(&r.read_rgba(g, c.width, c.height))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_half_size_view_is_the_same_view() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let truth = board(12, false);
@@ -53,7 +53,7 @@ fn a_half_size_view_is_the_same_view() {
     assert!(p > 30.0, "rendering through the half camera and box-averaging the full render agree to {p:.1} dB");
 }
 
-#[test]
+#[brain_testutil::test]
 fn switching_resolution_part_way_matches_a_full_resolution_fit_for_less_compute() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (64u32, 64u32);

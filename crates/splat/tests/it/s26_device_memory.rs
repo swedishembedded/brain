@@ -22,7 +22,7 @@ use splat::opt::{fit_full, FitCfg, TargetView};
 use splat::types::{Camera, Splats};
 use splat::Kernels;
 
-#[test]
+#[brain_testutil::test]
 fn a_fit_returns_its_device_memory() {
     gpu_core::hardware::set_reclaim_ceiling(Some(65536));
     let g = gpu_core::Gpu::new(splat::PIPELINES);

@@ -59,7 +59,7 @@ fn render(g: &Gpu, s: &Splats, c: &Camera, aa: bool) -> Vec<f32> {
     rgba_to_rgb(&r.read_rgba(g, c.width, c.height))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_sparse_start_becomes_sharper_not_fog() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (48u32, 48u32);
@@ -110,7 +110,7 @@ fn a_sparse_start_becomes_sharper_not_fog() {
 /// point, 29.8 dB on its training views under the median's rate and 40.2 dB
 /// under each gaussian's own - is `crates/recon/examples/synthetic_e2e.rs
 /// --bare-sphere`, which needs a GPU.
-#[test]
+#[brain_testutil::test]
 fn an_unseeded_region_is_grown_in() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (48u32, 48u32);
@@ -168,7 +168,7 @@ fn an_unseeded_region_is_grown_in() {
 /// response - 2.5 dB lost on the training views of a synthetic capture with
 /// no photometric variation at all, and 1.3 dB held-out on a real one. So
 /// the preset leaves it off, and a capture that does vary turns it on.
-#[test]
+#[brain_testutil::test]
 fn the_sparse_start_preset_leaves_the_camera_model_off() {
     assert!(FitCfg::from_sparse_points(1000, 1000, 16).isp.is_none());
 }
@@ -180,7 +180,7 @@ fn the_sparse_start_preset_leaves_the_camera_model_off() {
 /// preset fits under the dilation the viewers use - which on a synthetic
 /// capture was also better on held-out views (37.29 dB against 36.76, and
 /// 0.80 of the truth's detail against 0.69).
-#[test]
+#[brain_testutil::test]
 fn the_sparse_start_preset_fits_what_viewers_render() {
     let cfg = FitCfg::from_sparse_points(1000, 1000, 16);
     assert!(!cfg.antialiased, "the preset fits under the Mip filter's compensation, which viewers do not render");

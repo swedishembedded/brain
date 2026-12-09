@@ -109,7 +109,7 @@ fn recentre_err(a: &[[f64; 16]], b: &[[f64; 16]], m: &Sim3) -> f64 {
         .fold(0.0, f64::max)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_chunk_with_its_own_scale_and_heading_lands_on_the_first() {
     let a = sweep(6, 0.0, 1.2);
     let w = own_world();
@@ -120,7 +120,7 @@ fn a_chunk_with_its_own_scale_and_heading_lands_on_the_first() {
     assert!(e < 1e-4, "shared cameras land {e:.2e} from where they should");
 }
 
-#[test]
+#[brain_testutil::test]
 fn three_overlap_frames_of_a_smooth_sweep_align_despite_being_collinear() {
     // 3 consecutive frames spanning 3 degrees: the centres are collinear to
     // well within any tolerance, so only the cameras' HEADINGS pin the roll.
@@ -143,7 +143,7 @@ fn three_overlap_frames_of_a_smooth_sweep_align_despite_being_collinear() {
     assert!(e < 1e-3, "collinear overlap left the alignment {e:.2e} off");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_merged_chunk_looks_the_same_as_it_did_in_its_own_world() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -195,7 +195,7 @@ fn inverse(m: &Sim3) -> Sim3 {
 /// Concatenating scenes keeps every gaussian's view-dependent colour: a
 /// scene with harmonics merged with one without renders, gaussian for
 /// gaussian, as each did alone.
-#[test]
+#[brain_testutil::test]
 fn concatenation_keeps_view_dependent_colour() {
     let one = |x: f32, sh: Option<(u32, Vec<f32>)>| Splats {
         means: vec![x, 0.0, 3.0],

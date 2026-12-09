@@ -52,7 +52,7 @@ fn join(parts: &[Splats]) -> Splats {
 
 /// The credit pass is exact bookkeeping: contributions sum to the frame's
 /// rendered alpha, and the residual lands on the gaussian that caused it.
-#[test]
+#[brain_testutil::test]
 fn credit_assignment_attributes_the_residual_to_its_cause() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let c = cam(48, 48);
@@ -94,7 +94,7 @@ fn credit_assignment_attributes_the_residual_to_its_cause() {
 /// range prior, the residual a gaussian is credited with includes how far
 /// the rendered range misses it, so density control refines geometry the
 /// photographs alone call finished.
-#[test]
+#[brain_testutil::test]
 fn a_gaussian_at_the_wrong_depth_is_credited_with_the_error() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let c = cam(48, 48);
@@ -130,7 +130,7 @@ fn a_gaussian_at_the_wrong_depth_is_credited_with_the_error() {
 /// Splitting along the long axis with the parent's mean and covariance
 /// preserved changes the render far less than the reference split, which
 /// shrinks every axis by 1.6 and moves the children half a sigma.
-#[test]
+#[brain_testutil::test]
 fn the_long_axis_split_preserves_the_image() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let c = cam(64, 64);
@@ -182,7 +182,7 @@ fn board(cells: usize, flat: bool) -> Splats {
 /// only, which leaves a coarse BLOB as coarse as it was in two directions
 /// out of three; it measured 0.009053, behind the heuristic. Splitting by
 /// shape is what the margin is.
-#[test]
+#[brain_testutil::test]
 fn credit_assigned_density_beats_the_heuristic_at_an_equal_budget() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (64u32, 64u32);
@@ -228,7 +228,7 @@ fn credit_assigned_density_beats_the_heuristic_at_an_equal_budget() {
 /// where a view's error is large and the scene there is empty or at the wrong
 /// depth, a new gaussian goes where that pixel's range prior (or the
 /// scene's own rendered range) puts the surface.
-#[test]
+#[brain_testutil::test]
 fn an_object_nothing_was_seeded_near_is_grown_where_the_photographs_show_it() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let (w, h) = (64u32, 64u32);
@@ -302,7 +302,7 @@ fn an_object_nothing_was_seeded_near_is_grown_where_the_photographs_show_it() {
 /// suppressed and keeps its place when it recovers, one starved two rounds
 /// running is reclaimed, and one that starves every other round - which a
 /// rule that forgets each recovery would keep forever - is reclaimed too.
-#[test]
+#[brain_testutil::test]
 fn reclaiming_follows_a_gaussians_record_not_its_last_round() {
     let three = join(&[
         gaussian(-0.5, 0.0, [0.1; 3], [1.0, 0.0, 0.0, 0.0], [0.5; 3]),
@@ -332,7 +332,7 @@ fn reclaiming_follows_a_gaussians_record_not_its_last_round() {
 /// A flat gaussian is a piece of surface. Its clones, and the samples grown
 /// at it, are displaced across that surface, never off it: a child pushed
 /// along the normal is a floater the fit then has to pull back or prune.
-#[test]
+#[brain_testutil::test]
 fn children_of_a_surface_gaussian_stay_in_its_surface() {
     // a disc tilted about x, normal (0, -sin, cos)
     let (s, c) = (0.5f32.sin(), 0.5f32.cos());
@@ -361,7 +361,7 @@ fn children_of_a_surface_gaussian_stay_in_its_surface() {
 /// that level's pixels - a sixteenth of them two halvings down - and a
 /// gaussian a full-resolution view renders plainly must not be suppressed
 /// for looking small at a quarter of the resolution.
-#[test]
+#[brain_testutil::test]
 fn starvation_is_judged_at_full_resolution() {
     let g = |x: f32| gaussian(x, 0.0, [0.02; 3], [1.0, 0.0, 0.0, 0.0], [0.5; 3]);
     let mut scene = join(&[g(-0.3), g(0.3)]);
@@ -378,7 +378,7 @@ fn starvation_is_judged_at_full_resolution() {
 /// A gaussian free-space carving condemns (`splat::carve`: views saw empty
 /// space where it sits) is reclaimed at the round, whatever its record; one
 /// merely unobserved is not.
-#[test]
+#[brain_testutil::test]
 fn a_carved_gaussian_is_reclaimed() {
     let g = |x: f32| gaussian(x, 0.0, [0.1; 3], [1.0, 0.0, 0.0, 0.0], [0.5; 3]);
     let mut scene = join(&[g(-0.5), g(0.0), g(0.5)]);

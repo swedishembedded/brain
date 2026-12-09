@@ -98,7 +98,7 @@ fn pose_err(a: &Camera, b: &Camera) -> (f32, f32) {
     (((tr - 1.0) * 0.5).clamp(-1.0, 1.0).acos().to_degrees(), t)
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_fit_can_recover_cameras_that_were_handed_to_it_wrong() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);

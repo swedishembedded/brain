@@ -17,7 +17,7 @@ use splat::renderer::{rgba_to_rgb, GpuSplats, Renderer};
 use splat::types::{Camera, RenderOpts, Splats};
 use splat::Kernels;
 
-#[test]
+#[brain_testutil::test]
 fn bands_that_have_not_switched_on_stay_at_zero() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (32u32, 32u32);
@@ -70,7 +70,7 @@ fn bands_that_have_not_switched_on_stay_at_zero() {
 /// So the sparse-start preset gives a capture degree `d` only once it has
 /// `8 (d+1)²` views: flat colour below 32, full degree 3 from 128 - the
 /// capture sizes 3DGS was defined on.
-#[test]
+#[brain_testutil::test]
 fn a_sparse_capture_gets_flat_colour_and_a_dense_one_full_sh() {
     let degree = |views: usize| FitCfg::from_sparse_points(1000, 1000, views).sh_degree;
     assert_eq!(degree(13), 0);
@@ -90,7 +90,7 @@ fn a_sparse_capture_gets_flat_colour_and_a_dense_one_full_sh() {
 /// own views support (`8 (d+1)²` of them, spread over enough of a turn to
 /// tell directions apart), and a gaussian above that degree neither renders
 /// nor learns the bands it cannot support.
-#[test]
+#[brain_testutil::test]
 fn each_gaussian_gets_the_view_dependence_its_own_views_support() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let (w, h) = (24u32, 24u32);

@@ -109,7 +109,7 @@ fn pct(v: &mut [f32], q: f32) -> f32 {
 /// The fit must fix the colour and leave the geometry where it found it. Both
 /// halves are asserted, because a fit that simply refuses to move satisfies
 /// the stability half trivially and is no use.
-#[test]
+#[brain_testutil::test]
 fn fit_refines_colour_without_relocating_geometry() {
     let g = Gpu::new(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -175,7 +175,7 @@ fn fit_refines_colour_without_relocating_geometry() {
 /// The relative step on the CPU backend, and proof that it is the relative
 /// step doing the work: the same numeric rate taken in world units instead
 /// moves these small gaussians several times as far.
-#[test]
+#[brain_testutil::test]
 fn the_relative_position_step_binds_on_the_cpu_backend() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);

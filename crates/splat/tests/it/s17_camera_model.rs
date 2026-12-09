@@ -142,7 +142,7 @@ fn base_cfg(iters: usize) -> FitCfg {
 /// lens. With the camera model the fit recovers the exposures it was never
 /// told, and the scene it returns renders like the truth from the neutral
 /// camera; without it, the scene absorbs the disagreement.
-#[test]
+#[brain_testutil::test]
 fn exposure_white_balance_and_vignetting_are_explained_by_the_camera() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (48u32, 48u32);
@@ -201,7 +201,7 @@ fn exposure_white_balance_and_vignetting_are_explained_by_the_camera() {
 /// space with the sRGB transfer inside the camera, a fit recovers radiance
 /// above the clipping point of any single exposure; a display-referred fit
 /// cannot represent it at all.
-#[test]
+#[brain_testutil::test]
 fn exposure_brackets_recover_radiance_beyond_one_exposure() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (40u32, 40u32);
@@ -249,7 +249,7 @@ fn exposure_brackets_recover_radiance_beyond_one_exposure() {
 /// them is what compositing does; scene-linear, the camera encodes after it
 /// integrates, so a half-resolution sRGB target is the encoding of the mean
 /// light - a black-and-white 2x2 block is encode(0.5) = 0.735, not 0.5.
-#[test]
+#[brain_testutil::test]
 fn a_coarser_level_averages_light_in_a_scene_linear_fit() {
     let cam = Camera::look_at([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], 60.0, 2, 2);
     let rgb = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
@@ -283,7 +283,7 @@ fn mat_inv(m: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
 /// its own colour correction matrix. Only a DIFFERENCE between sensors is
 /// observable - the scene's colours absorb whatever the two have in common -
 /// so what is recovered is the second's matrix relative to the first's.
-#[test]
+#[brain_testutil::test]
 fn a_second_sensors_colour_matrix_is_recovered_relative_to_the_first() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (40u32, 40u32);
@@ -326,7 +326,7 @@ fn tone(y: f32) -> f32 {
 /// different parts of the curve. It is recovered up to the scene's colour -
 /// each channel's radiance scale is the scene's to choose - so channel c's
 /// `f_c(y)` is compared with `tone(k_c y)` for its best `k_c`.
-#[test]
+#[brain_testutil::test]
 fn a_response_curve_is_recovered_from_exposure_brackets() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (40u32, 40u32);
@@ -364,7 +364,7 @@ fn a_response_curve_is_recovered_from_exposure_brackets() {
 /// phone's local tone mapping): neither a per-view gain nor a lens explains
 /// it, so without a local model the scene absorbs it. A per-view bilateral
 /// grid does, and the scene seen from the neutral camera is the truth.
-#[test]
+#[brain_testutil::test]
 fn a_bilateral_grid_explains_local_tone_the_global_camera_cannot() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (48u32, 48u32);
@@ -398,7 +398,7 @@ fn a_bilateral_grid_explains_local_tone_the_global_camera_cannot() {
 /// every camera parameter's gradient, on a frame that is not a whole number
 /// of workgroups, through two sensors, both colour spaces, a bilateral grid
 /// and a novel view's neutral camera.
-#[test]
+#[brain_testutil::test]
 fn the_device_camera_is_the_host_camera() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let (w, h) = (37u32, 23u32);

@@ -163,7 +163,7 @@ fn run(g: &Gpu, ks: Kernels, k: f32) -> Outcome {
 }
 
 /// Shrink the world by a hundred and grow it by a hundred. Nothing should move.
-#[test]
+#[brain_testutil::test]
 fn a_fit_gives_the_same_answer_whatever_the_scene_is_measured_in() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -203,7 +203,7 @@ fn a_fit_gives_the_same_answer_whatever_the_scene_is_measured_in() {
 
 /// Scale invariance is worth nothing if the fit is bad at every scale, so pin
 /// the quality too - and pin it on a view the fit never saw.
-#[test]
+#[brain_testutil::test]
 fn and_the_answer_it_gives_is_a_good_one() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);

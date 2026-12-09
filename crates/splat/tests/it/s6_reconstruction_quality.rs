@@ -96,7 +96,7 @@ fn views(g: &Gpu, ks: Kernels, truth: &Splats, w: u32, h: u32) -> (Vec<TargetVie
 
 /// The gate. A scene knocked out of alignment and fitted back must land close
 /// to the photographs AND as sharp as them.
-#[test]
+#[brain_testutil::test]
 fn a_fitted_scene_reproduces_its_views_sharply_and_not_merely_closely() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -149,7 +149,7 @@ fn a_fitted_scene_reproduces_its_views_sharply_and_not_merely_closely() {
 /// blurred render of the correct scene, must fail on sharpness while passing
 /// on accuracy. Without this, a band that happened to be too wide would look
 /// exactly like a passing gate.
-#[test]
+#[brain_testutil::test]
 fn the_gate_rejects_a_blurred_render_that_accuracy_alone_accepts() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -206,7 +206,7 @@ fn the_gate_rejects_a_blurred_render_that_accuracy_alone_accepts() {
 /// So one view is held OUT of the fit and scored afterwards. That is the
 /// number that says whether a scene models the subject or merely reproduces
 /// its inputs.
-#[test]
+#[brain_testutil::test]
 fn a_fitted_scene_is_still_right_from_a_view_it_never_saw() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);

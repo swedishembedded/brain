@@ -73,7 +73,7 @@ fn targets(g: &Gpu, ks: Kernels, truth: &Splats, w: u32, h: u32) -> Vec<TargetVi
 /// same area. No amount of moving, recolouring or resizing 64 gaussians makes
 /// a 16x16 checkerboard, so a fit that cannot add any is capped by its
 /// initialization and a fit that can is not.
-#[test]
+#[brain_testutil::test]
 fn a_fit_that_can_add_gaussians_beats_one_that_cannot() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -136,7 +136,7 @@ fn a_fit_that_can_add_gaussians_beats_one_that_cannot() {
 /// Density control must not run away: a scene that ALREADY represents its
 /// targets has no under-reconstructed region to subdivide, so the count must
 /// stay in the same order of magnitude rather than doubling every interval.
-#[test]
+#[brain_testutil::test]
 fn density_control_leaves_an_adequate_scene_alone() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -166,7 +166,7 @@ fn density_control_leaves_an_adequate_scene_alone() {
 /// scene after 400 iterations of fitting was 40.7% needles at up to 3000:1 -
 /// entirely manufactured by the fit, and entirely invisible to a metric that
 /// only renders the views it was fitted to.
-#[test]
+#[brain_testutil::test]
 fn fitting_does_not_stretch_gaussians_into_needles() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -240,7 +240,7 @@ fn fitting_does_not_stretch_gaussians_into_needles() {
 /// from every pixel left of centre is the exact negative of its mirror on the
 /// right, so the summed criterion is zero by symmetry while every pixel is
 /// telling the gaussian something.
-#[test]
+#[brain_testutil::test]
 fn the_split_criterion_sees_a_gaussian_that_straddles_a_detail() {
     use splat::renderer::{BwdScratch, SplatGrads};
 
@@ -301,7 +301,7 @@ fn the_split_criterion_sees_a_gaussian_that_straddles_a_detail() {
 /// which is how a shiny object turns into a smear of duplicated surfaces at
 /// slightly different depths. Give it somewhere honest to put the variation
 /// and it stops doing that.
-#[test]
+#[brain_testutil::test]
 fn a_view_dependent_surface_needs_view_dependent_colour() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -443,7 +443,7 @@ fn inflatable_scene(g: &Gpu, ks: Kernels) -> (Splats, Vec<TargetView>) {
 /// turns a scene into fog seen from anywhere it was not fitted. A bound
 /// relative to each gaussian's own starting size is scene-adaptive by
 /// construction.
-#[test]
+#[brain_testutil::test]
 fn a_fit_may_not_inflate_a_splat_far_past_where_it_started() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -491,7 +491,7 @@ fn a_fit_may_not_inflate_a_splat_far_past_where_it_started() {
 /// to and like hair from every other.
 ///
 /// The bound that means something is in pixels, through the cameras.
-#[test]
+#[brain_testutil::test]
 fn a_fit_may_not_grow_a_splat_past_what_its_cameras_resolve() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);

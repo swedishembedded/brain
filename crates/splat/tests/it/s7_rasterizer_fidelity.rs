@@ -98,7 +98,7 @@ fn camera(w: u32, h: u32) -> Camera {
 /// With the dilation off, the rasterizer must give back very nearly the image
 /// the scene encodes. This is the ceiling: if it is not near 1.0, no scene can
 /// render sharply and the fault is in the rasterizer, not the reconstruction.
-#[test]
+#[brain_testutil::test]
 fn the_rasterizer_can_resolve_one_splat_per_pixel() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (128u32, 128u32);
@@ -121,7 +121,7 @@ fn the_rasterizer_can_resolve_one_splat_per_pixel() {
 /// And what the dilation costs, on the same scene. Both bounds matter: the
 /// upper one catches the rasterizer getting blurrier, the lower one catches
 /// the dilation quietly changing and every render in the repo with it.
-#[test]
+#[brain_testutil::test]
 fn the_antialias_dilation_costs_most_of_the_fine_detail() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (128u32, 128u32);
@@ -162,7 +162,7 @@ fn the_antialias_dilation_costs_most_of_the_fine_detail() {
 /// sharpness ratio near 1.0 is not evidence of anything on its own - the
 /// quality gate in this suite exists because of precisely that - so the
 /// coupling is pinned on the measure that cannot be fooled this way.
-#[test]
+#[brain_testutil::test]
 fn a_scene_must_be_rendered_at_the_dilation_it_was_fitted_under() {
     use splat::opt::{fit, FitCfg, TargetView};
 
@@ -233,7 +233,7 @@ fn halve(img: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// footprint and leaves its opacity alone, so the result is both blurred and
 /// too bright; Mip-Splatting's 2D Mip filter scales opacity by
 /// `sqrt(|S| / |S + eps I|)` and lands much closer.
-#[test]
+#[brain_testutil::test]
 fn zooming_out_needs_the_energy_the_dilation_throws_away() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (128u32, 128u32);
@@ -262,7 +262,7 @@ fn zooming_out_needs_the_energy_the_dilation_throws_away() {
 /// any of its own cameras could resolve, and none has been widened much past
 /// it either. That is the whole contract, and it is what stops a fit from
 /// hiding error in splats smaller than a pixel.
-#[test]
+#[brain_testutil::test]
 fn band_limiting_leaves_no_gaussian_below_what_its_cameras_sampled() {
     let (w, h) = (96u32, 96u32);
     let cam = camera(w, h);
@@ -305,7 +305,7 @@ fn band_limiting_leaves_no_gaussian_below_what_its_cameras_sampled() {
 /// The damage does not look like a shift, which is what makes it survive
 /// inspection. It looks like the scene is slightly out of focus, and it caps
 /// reconstruction quality at a number low enough to be blamed on the model.
-#[test]
+#[brain_testutil::test]
 fn unprojecting_a_pixel_must_use_its_centre() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let (w, h) = (128u32, 128u32);

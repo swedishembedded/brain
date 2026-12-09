@@ -38,7 +38,7 @@ fn one_gaussian() -> (Splats, Camera) {
     (s, cam)
 }
 
-#[test]
+#[brain_testutil::test]
 fn analytic_isotropic_projection() {
     let (s, cam) = one_gaussian();
     // The closed form below is Inria's: dilate by 0.3, leave opacity alone.
@@ -67,7 +67,7 @@ fn analytic_isotropic_projection() {
     assert!((img[px + 3] - alpha).abs() < 1e-5);
 }
 
-#[test]
+#[brain_testutil::test]
 fn culling() {
     let (mut s, cam) = one_gaussian();
     let o = RenderOpts::default();
@@ -131,13 +131,13 @@ fn check_device_vs_oracle(g: &Gpu, tol: f32) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn device_naive_matches_oracle_cpu() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     check_device_vs_oracle(&g, 2e-4);
 }
 
-#[test]
+#[brain_testutil::test]
 fn device_naive_matches_oracle_gpu() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -146,7 +146,7 @@ fn device_naive_matches_oracle_gpu() {
     check_device_vs_oracle(&g, 2e-3);
 }
 
-#[test]
+#[brain_testutil::test]
 fn ply_roundtrip() {
     let (s, _) = random_scene(64, 42);
     let dir = std::env::temp_dir().join("splat_ply_test");
@@ -172,7 +172,7 @@ fn ply_roundtrip() {
 /// `write()` (file) and `serialize()` (in-memory) must produce byte-identical
 /// output for the same `Splats` - one function writing the same bytes twice,
 /// via degree-0 and degree-1 (variable-width header) fixtures.
-#[test]
+#[brain_testutil::test]
 fn ply_serialize_matches_write_exactly() {
     let dir = std::env::temp_dir().join("splat_ply_test");
     std::fs::create_dir_all(&dir).unwrap();
@@ -202,7 +202,7 @@ fn ply_serialize_matches_write_exactly() {
 /// `parse(serialize(s))` must reproduce the fixture within the same
 /// activation-inversion tolerances as `ply_roundtrip` above (not exact, since
 /// write() inverts opacity/scale/color activations and clamps at extremes).
-#[test]
+#[brain_testutil::test]
 fn ply_serialize_roundtrip_within_tolerance() {
     let (s, _) = random_scene(64, 7);
     let bytes = splat::ply::serialize(&s).unwrap();
@@ -241,7 +241,7 @@ fn ply_serialize_roundtrip_within_tolerance() {
 /// its mass by exactly `(v + eps) / v`, so preserving energy means scaling
 /// opacity by `v / (v + eps)`. Anything else and a dilated splat is brighter
 /// than the one it replaced, which is the error the filter exists to undo.
-#[test]
+#[brain_testutil::test]
 fn the_mip_filter_scales_opacity_by_exactly_the_energy_it_spreads() {
     let (s, cam) = one_gaussian();
     let o = RenderOpts { antialiased: true, eps2d: 0.1, ..Default::default() };

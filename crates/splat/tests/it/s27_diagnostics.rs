@@ -42,7 +42,7 @@ fn scene(n: usize, seed: u64) -> Splats {
     s
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_diagnostics_are_the_oracles_through_every_lens() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let pin = Camera::look_at([0.1, -0.05, 0.0], [0.0, 0.0, 4.0], [0.0, -1.0, 0.0], 70.0, 40, 30);
@@ -73,7 +73,7 @@ fn the_device_diagnostics_are_the_oracles_through_every_lens() {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_stack_is_told_from_a_surface_its_expected_range_matches() {
     let g = gpu_core::testgpu::dev(splat::PIPELINES);
     let cam = Camera::look_at([0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, -1.0, 0.0], 40.0, 32, 32);

@@ -67,7 +67,7 @@ fn loss(img: &[f32], wimg: &[f32]) -> f64 {
     l
 }
 
-#[test]
+#[brain_testutil::test]
 fn gradcheck_vs_autograd() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -133,7 +133,7 @@ fn gradcheck_vs_autograd() {
     assert!(checked > 40, "too few non-trivial gradients exercised ({checked})");
 }
 
-#[test]
+#[brain_testutil::test]
 fn fit_recovers_perturbed_scene() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -209,7 +209,7 @@ fn fit_recovers_perturbed_scene() {
 /// An optimizer that cannot tell it is diverging is not finished. This pins
 /// the weakest useful guarantee - never return something worse than the input
 /// - which is what makes a hot rate a slow fit rather than a destroyed scene.
-#[test]
+#[brain_testutil::test]
 fn a_fit_that_starts_diverging_recovers_instead_of_running_on() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -267,7 +267,7 @@ fn a_fit_that_starts_diverging_recovers_instead_of_running_on() {
 /// enough scene aborts the whole fit. It must grow to whatever the pass needs,
 /// and the gradients it then produces must be the same ones an amply-sized
 /// scratch would have produced.
-#[test]
+#[brain_testutil::test]
 fn a_scratch_too_small_for_the_scene_grows_instead_of_aborting() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -316,7 +316,7 @@ fn a_scratch_too_small_for_the_scene_grows_instead_of_aborting() {
 /// allows, and which knob shrinks the scene, rather than growing past the limit
 /// and letting the backend reject the bind group with a validation error that
 /// mentions neither gaussians nor records.
-#[test]
+#[brain_testutil::test]
 fn a_scene_too_dense_for_one_binding_says_so_in_its_own_terms() {
     // what wgpu actually reports on this class of card: i32::MAX rounded down
     let limit = 2_147_483_644u64;
@@ -349,7 +349,7 @@ fn a_scene_too_dense_for_one_binding_says_so_in_its_own_terms() {
 /// against the frustum before projecting it (the standard EWA
 /// `lim_y_pos = (height - cy)/fy + 0.3*tan_fovy`), so a shorter camera is a
 /// different projection and a different function to differentiate.
-#[test]
+#[brain_testutil::test]
 fn a_frame_past_the_record_ceiling_is_differentiated_in_bands_cpu() {
     band_equivalence(&Gpu::new_cpu(splat::PIPELINES), 20);
 }
@@ -358,14 +358,14 @@ fn a_frame_past_the_record_ceiling_is_differentiated_in_bands_cpu() {
 /// too: every pixel of it still walks the whole list, and each band writes
 /// only its own run of instances. The distant ground near a horizon puts
 /// tens of thousands of instances into one tile, which used to fail the pass.
-#[test]
+#[brain_testutil::test]
 fn a_tile_past_one_band_is_split_across_bands_cpu() {
     band_equivalence(&Gpu::new_cpu(splat::PIPELINES), 3);
 }
 
 /// The band origins ride in a uniform block the two backends lay out
 /// independently, so the same check has to run on the device.
-#[test]
+#[brain_testutil::test]
 fn a_frame_past_the_record_ceiling_is_differentiated_in_bands_gpu() {
     if brain_testutil::gpu_tests_skipped() {
         return;
@@ -432,7 +432,7 @@ fn band_equivalence(g: &Gpu, band: u64) {
 /// not model optimises the wrong thing.
 ///
 /// Finite differences, so this needs no external reference.
-#[test]
+#[brain_testutil::test]
 fn the_mip_filters_opacity_compensation_is_differentiated() {
     let g = Gpu::new_cpu(splat::PIPELINES);
     let ks = Kernels::at(0);
@@ -519,7 +519,7 @@ fn the_mip_filters_opacity_compensation_is_differentiated() {
 /// the 2 GiB binding a P40 (and WebGPU's floor) allows - and the growth
 /// path's clamp never got a chance to apply. Sized per gaussian now, a large
 /// enough scene would do the same without the clamp.
-#[test]
+#[brain_testutil::test]
 fn the_starting_record_buffer_fits_one_binding() {
     let limit = 2047u64 << 20;
     let cap = splat::renderer::initial_record_capacity(8 << 20, 0, limit);
