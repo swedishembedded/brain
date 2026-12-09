@@ -173,7 +173,7 @@ impl Qwen3Asr {
         // incremental greedy decode
         let mut out = Vec::new();
         while out.len() < max_new {
-            let next = argmax(&self.decoder.decode_logits());
+            let next = model::hostmath::argmax_row(&self.decoder.decode_logits());
             out.push(next);
             if eos.contains(&next) || !keep_going(out.len()) {
                 break;
@@ -182,16 +182,4 @@ impl Qwen3Asr {
         }
         out
     }
-}
-
-fn argmax(v: &[f32]) -> u32 {
-    let mut best = 0u32;
-    let mut bv = f32::NEG_INFINITY;
-    for (i, &x) in v.iter().enumerate() {
-        if x > bv {
-            bv = x;
-            best = i as u32;
-        }
-    }
-    best
 }

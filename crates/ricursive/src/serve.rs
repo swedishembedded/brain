@@ -1068,10 +1068,6 @@ impl RicursiveEngine {
     }
 }
 
-fn argmax(logits: &[f32]) -> u32 {
-    logits.iter().enumerate().fold((0usize, f32::NEG_INFINITY), |best, (i, &v)| if v > best.1 { (i, v) } else { best }).0 as u32
-}
-
 impl RicursiveEngine {
     /// A verify's rows forwarded as consecutive new positions of each sequence, and the `[rows, vocab]` logits of
     /// every row (sequence by sequence, in `rows` order).
@@ -1301,7 +1297,7 @@ impl PagedDecoder for RicursiveEngine {
         self.last().project(hidden, self.cfg.vocab_size)
     }
     fn forward_batched_greedy(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32]) -> Vec<u32> {
-        self.decode_logits(tables, inputs).iter().map(|l| argmax(l)).collect()
+        self.decode_logits(tables, inputs).iter().map(|l| model::hostmath::argmax_row(l)).collect()
     }
     fn forward_batched_greedy_window(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32], k: usize) -> Vec<Vec<u32>> {
         assert!((1..=self.decode_window_capacity()).contains(&k), "window {k} exceeds this engine's decode_window_capacity {}", self.decode_window_capacity());

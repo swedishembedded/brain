@@ -143,10 +143,6 @@ pub fn windows(strip: &Resized) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn argmax(row: &[f32]) -> usize {
-    row.iter().enumerate().fold((0, f32::NEG_INFINITY), |best, (i, &v)| if v > best.1 { (i, v) } else { best }).0
-}
-
 /// The frames window `j` of a `strip_w`-wide strip contributes to the joined sequence: from 0 (first window) or
 /// [`LEFT_TRIM`], up to the strip's end when the window reaches it, else [`RIGHT_END`].
 pub fn frame_range(j: usize, strip_w: usize) -> (usize, usize) {
@@ -168,7 +164,7 @@ pub fn decode_windows(logits: &[Vec<f32>], strip_w: usize, charset: &[char]) -> 
     for (j, lg) in logits.iter().enumerate() {
         let (lo, hi) = frame_range(j, strip_w);
         for f in lo..hi {
-            let label = argmax(&lg[f * READER_CLASSES..(f + 1) * READER_CLASSES]);
+            let label = model::hostmath::argmax_row(&lg[f * READER_CLASSES..(f + 1) * READER_CLASSES]) as usize;
             if label != 0 && label != prev {
                 if let Some(&c) = charset.get(label - 1) {
                     text.push(c);

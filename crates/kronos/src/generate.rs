@@ -585,7 +585,7 @@ impl KronosModel {
 /// Sample a token id from logits per [`GenOpts`].
 fn sample(logits: &[f32], opts: &GenOpts, rng: &mut SplitMix64) -> u32 {
     if opts.argmax {
-        return argmax(logits);
+        return model::hostmath::argmax_row(logits);
     }
     // temperature
     let temp = opts.temperature.max(1e-6);
@@ -608,18 +608,6 @@ fn sample(logits: &[f32], opts: &GenOpts, rng: &mut SplitMix64) -> u32 {
         }
     }
     (exps.len() - 1) as u32
-}
-
-fn argmax(x: &[f32]) -> u32 {
-    let mut bi = 0usize;
-    let mut bv = f32::NEG_INFINITY;
-    for (i, &v) in x.iter().enumerate() {
-        if v > bv {
-            bv = v;
-            bi = i;
-        }
-    }
-    bi as u32
 }
 
 fn keep_top_k(lg: &mut [f32], k: usize) {

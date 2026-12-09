@@ -403,23 +403,6 @@ fn shared_expert_bwd_ids() -> SharedExpertBwdIds {
     }
 }
 
-/// Index of the greatest element, ties resolving to the LOWEST index.
-///
-/// The strict `>` scanning upwards is llama.cpp's greedy sampler's own rule, so
-/// two identical logits cannot make brain and the reference pick differently.
-/// A leading `NaN` would win by default (nothing compares greater than it);
-/// that is not a case a finite forward produces, and the caller that would care
-/// gates finiteness upstream rather than hiding it here.
-fn argmax(v: &[f32]) -> usize {
-    let mut best = 0usize;
-    for (i, x) in v.iter().enumerate().skip(1) {
-        if *x > v[best] {
-            best = i;
-        }
-    }
-    best
-}
-
 /// Per-layer MLP variant, holding the activations its backward reads back.
 enum Mlp {
     /// Blocks `[0, n_dense_layers)`: a plain SwiGLU MLP at `ffn_hidden` width.
@@ -1726,7 +1709,7 @@ impl DeepseekV2 {
             let full = self.logits_all(&ids);
             let mut logits = full[full.len() - vocab..].to_vec();
             filter(&ids[prompt_ids.len()..], &mut logits);
-            let next = argmax(&logits) as u32;
+            let next = model::hostmath::argmax_row(&logits);
             ids.push(next);
             if !on_token(i, next) {
                 break;
@@ -2217,7 +2200,7 @@ impl DeepseekV2 {
         self.dec_pos.set(prompt_ids.len() as u32);
 
         filter(&ids[prompt_ids.len()..], &mut logits);
-        let mut next = argmax(&logits) as u32;
+        let mut next = model::hostmath::argmax_row(&logits);
         ids.push(next);
         if !on_token(0, next) {
             return ids;
@@ -2225,7 +2208,7 @@ impl DeepseekV2 {
         for i in 1..n_new as usize {
             let mut logits = self.step(next);
             filter(&ids[prompt_ids.len()..], &mut logits);
-            next = argmax(&logits) as u32;
+            next = model::hostmath::argmax_row(&logits);
             ids.push(next);
             if !on_token(i, next) {
                 break;
@@ -2521,14 +2504,14 @@ mod tests {
         // Each step's id IS the last row's argmax over the prefix before it.
         for i in prompt.len()..all.len() {
             let logits = m.logits_all(&all[..i]);
-            assert_eq!(all[i] as usize, argmax(&logits[logits.len() - v..]), "step {i} did not take the final position's argmax");
+            assert_eq!(all[i], model::hostmath::argmax_row(&logits[logits.len() - v..]), "step {i} did not take the final position's argmax");
         }
         // ... and the first row of that same forward disagrees, so claim 3 is
         // testing something. (Deterministic for this seed and config.)
         let logits = m.logits_all(&prompt);
         assert_ne!(
-            argmax(&logits[..v]),
-            argmax(&logits[logits.len() - v..]),
+            model::hostmath::argmax_row(&logits[..v]),
+            model::hostmath::argmax_row(&logits[logits.len() - v..]),
             "fixture degenerated: rows 0 and t-1 now share an argmax, so reading the wrong one would pass"
         );
     }

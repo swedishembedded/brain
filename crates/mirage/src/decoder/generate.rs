@@ -83,10 +83,6 @@ pub fn absent_references(cfg: &MirageConfig, objects: usize, text: usize) -> Vec
     (base + objects as u32..objects_end).chain(objects_end + text as u32..objects_end + cfg.regions as u32).collect()
 }
 
-pub(crate) fn argmax(row: &[f32]) -> u32 {
-    row.iter().enumerate().fold((0, f32::NEG_INFINITY), |b, (i, &v)| if v > b.1 { (i, v) } else { b }).0 as u32
-}
-
 /// Whether the text so far gives a reason to stop.
 pub(crate) fn guard(text: &str, max_rank: i32) -> Option<Stop> {
     let (_, after) = text.split_once("</think>")?;
@@ -137,7 +133,7 @@ fn generate_inner(dec: &Decoder, cross: &CrossMemory, tok: &Tokenizer, p: &Gener
         for &b in p.banned {
             logits[b as usize] = f32::NEG_INFINITY;
         }
-        let next = argmax(&logits);
+        let next = model::hostmath::argmax_row(&logits);
         tokens.push(next);
         if next == eos {
             break Stop::Eos;

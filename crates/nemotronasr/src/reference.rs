@@ -911,18 +911,6 @@ pub fn joint(enc_t: &[f32], dec_u: &[f32], w: &W, cfg: &NemotronConfig) -> Vec<f
     logits
 }
 
-fn argmax(v: &[f32]) -> u32 {
-    let mut best = 0u32;
-    let mut bv = f32::NEG_INFINITY;
-    for (i, &x) in v.iter().enumerate() {
-        if x > bv {
-            bv = x;
-            best = i as u32;
-        }
-    }
-    best
-}
-
 /// BPTT backward of the LSTM prediction network over a token sequence. Given the
 /// grad of each step's decoder output `d_dec[steps][dh]`, returns the gradient of
 /// the embedding table rows used (`d_embed[vocab*dh]`). Exercises the full
@@ -1081,7 +1069,7 @@ pub fn rnnt_greedy(pooler: &[f32], valid: usize, w: &W, cfg: &NemotronConfig) ->
     let mut emitted = Vec::new();
     while frame < valid {
         let logits = joint(&pooler[frame * dh..frame * dh + dh], &dec, w, cfg);
-        let token = argmax(&logits);
+        let token = model::hostmath::argmax_row(&logits);
         if token == blank || symbols >= cfg.max_symbols_per_step {
             frame += 1;
             symbols = 0; // blank: LSTM state / dec unchanged

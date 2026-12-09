@@ -18,10 +18,6 @@ pub struct GlmNpuRun {
     pub int8: bool,
 }
 
-fn argmax(s: &[f32]) -> usize {
-    (0..s.len()).max_by(|&a, &b| s[a].partial_cmp(&s[b]).unwrap()).unwrap()
-}
-
 /// Greedily generate `max_new` tokens continuing `prompt_ids` on OpenVINO
 /// `device`. `seq` pins the compiled context length (`prompt+max_new <= seq`);
 /// `None` uses exactly `prompt+max_new`. `int8` selects the INT8 weight-only graph.
@@ -68,7 +64,7 @@ pub fn generate(
         ids[..len].copy_from_slice(&ctx);
         let logits = sess.run_ids(&ids)?;
         let last = &logits[(len - 1) * vocab..len * vocab];
-        let next = argmax(last) as u32;
+        let next = model::hostmath::argmax_row(last);
         ctx.push(next as i64);
         out.push(next);
     }

@@ -19,16 +19,6 @@ use std::path::{Path, PathBuf};
 use crate::openvino::{DecoderSession, NpuConfig, NpuDevice, NpuError};
 use crate::qwen_export::export_qwen_fp32;
 
-fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi
-}
-
 /// Timing + result of an OpenVINO decode run.
 pub struct NpuRun {
     pub tokens: Vec<u32>,
@@ -158,7 +148,7 @@ pub fn generate(
         ids[..len].copy_from_slice(&ctx);
         let logits = sess.run_ids(&ids)?;
         let last = &logits[(len - 1) * vocab..len * vocab];
-        let next = argmax(last) as u32;
+        let next = model::hostmath::argmax_row(last);
         ctx.push(next as i64);
         out.push(next);
     }

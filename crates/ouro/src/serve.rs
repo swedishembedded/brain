@@ -711,7 +711,7 @@ impl PagedDecoder for Engine {
     }
 
     fn forward_batched_greedy(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32]) -> Vec<u32> {
-        self.forward_batched_logit_rows(tables, inputs).iter().map(|row| argmax(row)).collect()
+        self.forward_batched_logit_rows(tables, inputs).iter().map(|row| ::model::hostmath::argmax_row(row)).collect()
     }
 
     fn forward_batched_greedy_window(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32], k: usize) -> Vec<Vec<u32>> {
@@ -769,17 +769,5 @@ impl PagedDecoder for Engine {
     fn kv_pool_capacity_tokens(&self) -> u64 {
         self.pool_tokens as u64
     }
-}
-
-fn argmax(s: &[f32]) -> u32 {
-    let mut bi = 0usize;
-    let mut bv = f32::NEG_INFINITY;
-    for (i, &v) in s.iter().enumerate() {
-        if v > bv {
-            bv = v;
-            bi = i;
-        }
-    }
-    bi as u32
 }
 

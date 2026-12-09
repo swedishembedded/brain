@@ -808,7 +808,7 @@ impl PagedDecoder for Engine {
             let t: &mut BlockTable = t;
             let row = self.ensure_row(t);
             let hidden = self.advance(t, row, *input);
-            out.push(argmax(&self.logits(&hidden)));
+            out.push(::model::hostmath::argmax_row(&self.logits(&hidden)));
         }
         out
     }
@@ -882,16 +882,4 @@ fn locate_all(t: &BlockTable, n: u32, block_size: u32) -> (Vec<u32>, Vec<u32>) {
         offsets[i] = o;
     }
     (blocks, offsets)
-}
-
-fn argmax(s: &[f32]) -> u32 {
-    let mut bi = 0usize;
-    let mut bv = f32::NEG_INFINITY;
-    for (i, &v) in s.iter().enumerate() {
-        if v > bv {
-            bv = v;
-            bi = i;
-        }
-    }
-    bi as u32
 }

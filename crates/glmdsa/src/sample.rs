@@ -89,19 +89,9 @@ pub fn generate_kv(
     out
 }
 
-fn argmax(s: &[f32]) -> usize {
-    let mut bi = 0;
-    for i in 1..s.len() {
-        if s[i] > s[bi] {
-            bi = i;
-        }
-    }
-    bi
-}
-
 fn sample_logits(logits: &[f32], temperature: f32, top_k: usize, rng: &mut Rng) -> u32 {
     if temperature <= 0.0 {
-        return argmax(logits) as u32;
+        return model::hostmath::argmax_row(logits);
     }
     let mut scaled: Vec<f32> = logits.iter().map(|&l| l / temperature).collect();
     if top_k > 0 && top_k < scaled.len() {
