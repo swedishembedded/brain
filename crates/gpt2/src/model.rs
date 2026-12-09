@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use gpu_core::{f, Gpu, Step};
-use model::ops::{DenseRows, Ops, Weight};
+use model::ops::{DenseRows, LayerNormGrad, NormRows, Ops, Weight};
 use model::saved::{Residuals, SavedPolicy};
 use model::streamed::StreamedStore;
 use model::segmented::SegmentedPass;
@@ -86,86 +86,65 @@ pub const IGNORE: u32 = 0xFFFF_FFFF;
 // ---- kernel indices (order matches INDEXED_PIPELINES) ----
 const EMBED: usize = 0;
 const POS_ADD: usize = 1;
-const LAYERNORM: usize = 2;
-const LN_STATS: usize = 3;
-const LN_DX: usize = 4;
-const LN_DGAMMA: usize = 5;
-const LN_DBETA: usize = 6;
-const BIAS_ADD: usize = 7;
-const BIAS_GRAD: usize = 8;
-const ATTN_SCORES: usize = 9;
-const ATTN_SOFTMAX: usize = 10;
-const ATTN_APPLY: usize = 11;
-const GELU: usize = 12;
-const GELU_BWD: usize = 13;
-const CE_VALUE: usize = 14;
+const BIAS_ADD: usize = 2;
+const BIAS_GRAD: usize = 3;
+const ATTN_SCORES: usize = 4;
+const ATTN_SOFTMAX: usize = 5;
+const ATTN_APPLY: usize = 6;
+const GELU: usize = 7;
+const GELU_BWD: usize = 8;
+const CE_VALUE: usize = 9;
 #[allow(dead_code)]
-const CE_GRAD: usize = 15;
-const MATMUL_DX: usize = 16;
-const MATMUL_DW: usize = 17;
-const ATTN_DSCORES: usize = 18;
-const ATTN_DV: usize = 19;
-const ATTN_DQ: usize = 20;
-const ATTN_DK: usize = 21;
-const POS_BWD: usize = 22;
-const EMB_BWD: usize = 23;
-const ADD2: usize = 24;
-const GRADNORM_SQ: usize = 25;
-const GRAD_SCALE: usize = 26;
-const ADAMW: usize = 27;
-const CLIP_COEF: usize = 28;
-const GRAD_SCALE_BUF: usize = 29;
-const MATMUL_DX_REG: usize = 30;
-const MATMUL_DW_REG: usize = 31;
-const CE_STATS: usize = 32;
-const CE_GRAD_STATS: usize = 33;
+const CE_GRAD: usize = 10;
+const MATMUL_DX: usize = 11;
+const MATMUL_DW: usize = 12;
+const ATTN_DSCORES: usize = 13;
+const ATTN_DV: usize = 14;
+const ATTN_DQ: usize = 15;
+const ATTN_DK: usize = 16;
+const POS_BWD: usize = 17;
+const EMB_BWD: usize = 18;
+const ADD2: usize = 19;
+const GRADNORM_SQ: usize = 20;
+const GRAD_SCALE: usize = 21;
+const ADAMW: usize = 22;
+const CLIP_COEF: usize = 23;
+const GRAD_SCALE_BUF: usize = 24;
+const MATMUL_DX_REG: usize = 25;
+const MATMUL_DW_REG: usize = 26;
+const CE_STATS: usize = 27;
+const CE_GRAD_STATS: usize = 28;
 // Incremental KV-cache decode kernels (single new token vs the growing cache).
-const ATTN_DECODE_SCORES: usize = 34;
-const DECODE_SOFTMAX: usize = 35;
-const ATTN_DECODE_APPLY: usize = 36;
-const KV_APPEND: usize = 37;
-// Workgroup-per-row LayerNorm (2.3-9.1x the per-element kernels on a P40 — see
-// `model::block::LayerNormIds`). Appended, so every index above is unchanged.
-const LAYERNORM_ROWS: usize = 38;
-const LN_STATS_ROWS: usize = 39;
-const LN_DX_ROWS: usize = 40;
+const ATTN_DECODE_SCORES: usize = 29;
+const DECODE_SOFTMAX: usize = 30;
+const ATTN_DECODE_APPLY: usize = 31;
+const KV_APPEND: usize = 32;
 // Vocab-tiled embedding gather (`model::block::vocab_tiles_on` + this kernel):
 // each dispatch binds only a slice of `tok.weight`, so a `[vocab, d_model]`
 // table larger than the device's max storage-binding size can still be
 // gathered, the same pattern `qwen3::model`'s `embed_tiled` uses. Appended, so
 // every index above is unchanged.
-const EMBED_TILE: usize = 43;
+const EMBED_TILE: usize = 35;
 // Cooperative one-workgroup-per-row attn_bwd_dscores (M5.2): thread t no
 // longer owns the whole query row t (Op::AttnBwdDScores, see
 // `dscores_kernel`). Appended, so every index above is unchanged.
-const ATTN_BWD_DSCORES_ROWS: usize = 44;
+const ATTN_BWD_DSCORES_ROWS: usize = 36;
 // Per-row CE-gradient scale (`model::lossw::WeightedCe::hook`, self-improve
 // P9) - `Batch::LmWeighted` opt-in only (`enable_weighted_loss`). Appended
 // here (and only here) is the whole opt-in: an instance that never calls
 // `enable_weighted_loss` never pushes this step and pays no extra dispatch.
-const SCALE_ROW: usize = 45;
+const SCALE_ROW: usize = 37;
 
-/// The LayerNorm family this model dispatches through `model::block`, which
-/// picks the coalesced variant per device (`backend_api::select`).
-const LN_IDS: model::block::LayerNormIds = model::block::LayerNormIds {
-    layernorm: LAYERNORM,
-    layernorm_rows: Some(LAYERNORM_ROWS),
-    ln_stats: LN_STATS,
-    ln_stats_rows: Some(LN_STATS_ROWS),
-    layernorm_dx: LN_DX,
-    layernorm_dx_rows: Some(LN_DX_ROWS),
-};
+/// `rows` LayerNorm rows of `d`: GPT-2 normalises at `layer_norm_epsilon = 1e-5`.
+fn ln_rows(d: u32, rows: u32) -> NormRows {
+    NormRows { dim: d, rows, eps: 1e-5 }
+}
 
 /// The kernels this model dispatches by index (every slot constant above is a position in this list). [`PIPELINES`]
 /// is this table followed by the shared façade's set, which the linears run through.
 const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("embed", kernels::EMBED),
     ("pos_add", kernels::POS_ADD),
-    ("layernorm", kernels::LAYERNORM),
-    ("ln_stats", kernels::LN_STATS),
-    ("layernorm_dx", kernels::LAYERNORM_DX),
-    ("layernorm_dgamma", kernels::LAYERNORM_DGAMMA),
-    ("layernorm_dbeta", kernels::LAYERNORM_DBETA),
     ("bias_add", kernels::BIAS_ADD),
     ("bias_grad", kernels::BIAS_GRAD),
     ("attn_scores", kernels::ATTN_SCORES),
@@ -197,9 +176,6 @@ const INDEXED_PIPELINES: &[(&str, &str)] = &[
     ("decode_softmax", kernels::DECODE_SOFTMAX),
     ("attn_decode_apply", kernels::ATTN_DECODE_APPLY),
     ("kv_append", kernels::KV_APPEND),
-    ("layernorm_rows", kernels::LAYERNORM_ROWS),
-    ("ln_stats_rows", kernels::LN_STATS_ROWS),
-    ("layernorm_dx_rows", kernels::LAYERNORM_DX_ROWS),
     // Cooperative grad-norm (optimiser): `gradnorm_part` + `clip_coef_wg` replace
     // the single-threaded `gradnorm_sq`/`clip_coef` walk. `optim::Optim` resolves
     // them BY NAME, so appending them here (and only here) is the whole opt-in.
@@ -219,12 +195,14 @@ const INDEXED_PIPELINES: &[(&str, &str)] = &[
 ];
 
 /// Every kernel a `Gpu` running the model registers: [`INDEXED_PIPELINES`], then what [`Ops`] resolves by name. Every
-/// linear runs through [`Ops::linear`]; a kernel is compiled on its first dispatch, so the façade kernels the model
-/// never runs cost nothing. Each name once, [`INDEXED_PIPELINES`]' spelling first.
+/// linear runs through [`Ops::linear`] and every LayerNorm through [`Ops::layernorm`] / [`Ops::layernorm_bwd`]; a
+/// kernel is compiled on its first dispatch, so the façade kernels the model never runs cost nothing. Each name once,
+/// [`INDEXED_PIPELINES`]' spelling first.
 pub static PIPELINES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
     let mut list = INDEXED_PIPELINES.to_vec();
     model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
     model::ops::extend_kernel_list(&mut list, model::ops::dense_linear_kernels());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
     list
 });
 
@@ -755,7 +733,7 @@ impl Gpt {
             return pass;
         }
         let last = c.n_layers as usize;
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.res[last], self.w("ln.weight"), self.w("ln.bias"), &self.xn_final, d, n, 1e-5));
+        self.ops.layernorm(&mut s, ln_rows(d, n), &self.res[last], (self.w("ln.weight"), self.w("ln.bias")), &self.xn_final);
         self.linear(&mut s, &self.xn_final, self.w("tok.weight"), &self.logits, (n, d, v));
         if let Some(scale) = &self.logit_scale {
             scale.hook(&self.gpu, &mut s, GRAD_SCALE_BUF, &self.logits, n * v);
@@ -775,7 +753,7 @@ impl Gpt {
         let lb = &self.layers[l];
         let p = |name: &str| format!("blocks.{l}.{name}");
         // attention
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &self.res[l], self.w(&p("ln1.weight")), self.w(&p("ln1.bias")), &lb.ln1_out, d, n, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, n), &self.res[l], (self.w(&p("ln1.weight")), self.w(&p("ln1.bias"))), &lb.ln1_out);
         self.linear(s, &lb.ln1_out, self.w(&p("attn.qkv.weight")), &lb.qkv, (n, d, 3 * d));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.qkv, self.w(&p("attn.qkv.bias"))], &[n, 3 * d], n * 3 * d));
         s.push(self.gpu.step(ATTN_SCORES, &[&lb.qkv, &lb.scores], &[b_use, c.n_heads, t_use, hd, 3 * d, 0, d], b_use * c.n_heads * t_use * t_use));
@@ -785,7 +763,7 @@ impl Gpt {
         s.push(self.gpu.step(BIAS_ADD, &[&self.proj, self.w(&p("attn.out.bias"))], &[n, d], n * d));
         s.push(self.gpu.step(ADD2, &[&self.res[l], &self.proj, &lb.xmid], &[n * d], n * d));
         // MLP: fc -> GELU -> proj
-        s.push(model::block::layernorm_fwd(&self.gpu, &LN_IDS, &lb.xmid, self.w(&p("ln2.weight")), self.w(&p("ln2.bias")), &lb.ln2_out, d, n, 1e-5));
+        self.ops.layernorm(s, ln_rows(d, n), &lb.xmid, (self.w(&p("ln2.weight")), self.w(&p("ln2.bias"))), &lb.ln2_out);
         self.linear(s, &lb.ln2_out, self.w(&p("mlp.fc.weight")), &lb.fc, (n, d, ff));
         s.push(self.gpu.step(BIAS_ADD, &[&lb.fc, self.w(&p("mlp.fc.bias"))], &[n, ff], n * ff));
         s.push(self.gpu.step(GELU, &[&lb.fc, &lb.gelu], &[n * ff], n * ff));
@@ -904,10 +882,8 @@ impl Gpt {
             s.push(self.gpu.dispatch(bk, &[d_logits_bw, self.w("tok.weight"), &self.d_xn], &[n, d, v, 0], bt));
             let last = c.n_layers as usize;
             self.res.restore(&self.gpu, &mut s, last);
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.res[last], &self.ln_mean, &self.ln_inv, d, n, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_xn, &self.res[last], &self.ln_mean, &self.ln_inv, g("ln.weight")], &[d, n], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_xn, g("ln.bias")], &[d, n], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.res[last], self.w("ln.weight"), &self.d_xn, &self.dres[last], d, n, 1e-5));
+            let grad = LayerNormGrad { x: &self.res[last], gamma: self.w("ln.weight"), dy: &self.d_xn, dx: &self.dres[last], mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g("ln.weight"), dbeta: g("ln.bias") };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
         }
 
         pass.segment(&mut s, None);
@@ -930,10 +906,8 @@ impl Gpt {
             s.push(self.gpu.dispatch(bk, &[&self.d_fc, &lb.ln2_out, g(&p(l, "mlp.fc.weight"))], &[n, d, ff], bt));
             let (bk, bt) = dx_kernel(n as usize, d as usize);
             s.push(self.gpu.dispatch(bk, &[&self.d_fc, self.w(&p(l, "mlp.fc.weight")), &self.d_branch], &[n, d, ff, 0], bt));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &lb.xmid, &self.ln_mean, &self.ln_inv, d, n, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &lb.xmid, &self.ln_mean, &self.ln_inv, g(&p(l, "ln2.weight"))], &[d, n], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p(l, "ln2.bias"))], &[d, n], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &lb.xmid, self.w(&p(l, "ln2.weight")), &self.d_branch, &self.d_tmp, d, n, 1e-5));
+            let grad = LayerNormGrad { x: &lb.xmid, gamma: self.w(&p(l, "ln2.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p(l, "ln2.weight")), dbeta: g(&p(l, "ln2.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
             s.push(self.gpu.step(ADD2, &[&self.dres[l + 1], &self.d_tmp, &self.dxmid], &[n * d], n * d));
 
             // attention backward (input grad = dxmid)
@@ -952,10 +926,8 @@ impl Gpt {
             s.push(self.gpu.dispatch(bk, &[&self.d_qkv, &lb.ln1_out, g(&p(l, "attn.qkv.weight"))], &[n, d, 3 * d], bt));
             let (bk, bt) = dx_kernel(n as usize, d as usize);
             s.push(self.gpu.dispatch(bk, &[&self.d_qkv, self.w(&p(l, "attn.qkv.weight")), &self.d_branch], &[n, d, 3 * d, 0], bt));
-            s.push(model::block::ln_stats_fwd(&self.gpu, &LN_IDS, &self.res[l], &self.ln_mean, &self.ln_inv, d, n, 1e-5));
-            s.push(self.gpu.step(LN_DGAMMA, &[&self.d_branch, &self.res[l], &self.ln_mean, &self.ln_inv, g(&p(l, "ln1.weight"))], &[d, n], d));
-            s.push(self.gpu.step(LN_DBETA, &[&self.d_branch, g(&p(l, "ln1.bias"))], &[d, n], d));
-            s.push(model::block::layernorm_dx_bwd(&self.gpu, &LN_IDS, &self.res[l], self.w(&p(l, "ln1.weight")), &self.d_branch, &self.d_tmp, d, n, 1e-5));
+            let grad = LayerNormGrad { x: &self.res[l], gamma: self.w(&p(l, "ln1.weight")), dy: &self.d_branch, dx: &self.d_tmp, mean: &self.ln_mean, inv: &self.ln_inv, dgamma: g(&p(l, "ln1.weight")), dbeta: g(&p(l, "ln1.bias")) };
+            self.ops.layernorm_bwd(&mut s, ln_rows(d, n), &grad);
             s.push(self.gpu.step(ADD2, &[&self.dxmid, &self.d_tmp, &self.dres[l]], &[n * d], n * d));
             pass.segment(&mut s, Some(l));
         }
@@ -1264,7 +1236,7 @@ impl Gpt {
         for l in 0..c.n_layers as usize {
             let p = |name: &str| format!("blocks.{l}.{name}");
             // --- attention: LN -> fused-QKV (as three contiguous slices) -> attend ---
-            s.push(model::block::layernorm_fwd(g, &LN_IDS, &dec.res[l], w(&p("ln1.weight")), w(&p("ln1.bias")), &dec.xn1, d, 1, 1e-5));
+            self.ops.layernorm(&mut s, ln_rows(d, 1), &dec.res[l], (w(&p("ln1.weight")), w(&p("ln1.bias"))), &dec.xn1);
             // q/k/v via the fused `attn.qkv.weight [3d,d]` sliced by output-row block
             // (offsets d*d, 2*d*d are large + 256B-aligned) -> contiguous [d] buffers.
             let qkv = Weight::dense_f32(w(&p("attn.qkv.weight")).clone(), 3 * d, d);
@@ -1286,7 +1258,7 @@ impl Gpt {
             s.push(g.step(BIAS_ADD, &[&dec.proj, w(&p("attn.out.bias"))], &[1, d], d));
             s.push(g.step(ADD2, &[&dec.res[l], &dec.proj, &dec.xmid], &[d], d));
             // --- MLP: LN -> fc -> GELU -> proj ---
-            s.push(model::block::layernorm_fwd(g, &LN_IDS, &dec.xmid, w(&p("ln2.weight")), w(&p("ln2.bias")), &dec.ln2_out, d, 1, 1e-5));
+            self.ops.layernorm(&mut s, ln_rows(d, 1), &dec.xmid, (w(&p("ln2.weight")), w(&p("ln2.bias"))), &dec.ln2_out);
             self.linear(&mut s, &dec.ln2_out, w(&p("mlp.fc.weight")), &dec.fc, (1, d, ff));
             s.push(g.step(BIAS_ADD, &[&dec.fc, w(&p("mlp.fc.bias"))], &[1, ff], ff));
             s.push(g.step(GELU, &[&dec.fc, &dec.gelu], &[ff], ff));
@@ -1295,7 +1267,7 @@ impl Gpt {
             s.push(g.step(ADD2, &[&dec.xmid, &dec.ffn_out, &dec.res[l + 1]], &[d], d));
         }
         let last = c.n_layers as usize;
-        s.push(model::block::layernorm_fwd(g, &LN_IDS, &dec.res[last], w("ln.weight"), w("ln.bias"), &dec.xn_final, d, 1, 1e-5));
+        self.ops.layernorm(&mut s, ln_rows(d, 1), &dec.res[last], (w("ln.weight"), w("ln.bias")), &dec.xn_final);
         g.submit(&[], &s);
         g.read(&dec.xn_final, dd)
     }
