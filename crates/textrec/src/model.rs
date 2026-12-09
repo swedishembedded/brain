@@ -263,7 +263,7 @@ impl TextRec {
     pub fn save(&self, path: &str) -> Result<(), String> {
         let tensors: Vec<(String, Vec<u64>, Vec<f32>)> =
             self.ps.params.iter().map(|(name, n)| (name.clone(), vec![*n as u64], self.ps.read_weight(&self.gpu, name))).collect();
-        let card = checkpoint::st::ModelCard::new(crate::caps::MODEL, "textrec");
+        let card = checkpoint::st::ModelCard::new(crate::MODEL, "textrec");
         checkpoint::st::save_safetensors(path, &tensors, &self.cfg.to_json(), Some(&card)).map_err(|e| format!("writing {path}: {e}"))
     }
 }

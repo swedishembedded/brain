@@ -62,7 +62,6 @@ brain-s3dit	{finetune, pipeline}	finetune trains through pipeline's paths and ch
 brain-spectrallm	{decode, mixer, model}	model holds mixer's basis and decode's state, while decode and mixer take model's SpectralLm
 brain-splat	{density, mcmc, opt}	opt runs density control and MCMC steps, which jitter through opt and share mcmc's relocation
 brain-splat	{caps, caps_fit, caps_tools}	caps registers the fit and tool actions, which bound themselves by caps' MAX_GAUSSIANS and MAX_WEIGHT
-brain-textrec	{caps, model, train}	caps drives model and train while model stamps caps' MODEL id
 brain-toyautoencoder	{init, model}	model's trainable delegates init_weights to init, which reads model's AutoencoderConfig
 brain-toypid	{data, model}	model delegates init_weights to data, which encodes episodes with model's token constants and PidConfig
 brain-toyseq2seq	{init, model}	model's trainable delegates init_weights to init, which reads model's Seq2SeqConfig

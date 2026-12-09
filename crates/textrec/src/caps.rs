@@ -21,9 +21,8 @@ use serde_json::json;
 use crate::config::Arch;
 use crate::model::{device, TextRec};
 use crate::train::{self, TrainOptions};
+use crate::MODEL;
 
-/// The id the catalog serves recognizers under.
-pub const MODEL: &str = "brain/textrec";
 
 /// Most lines one training step may hold.
 const MAX_BATCH: f64 = 4096.0;

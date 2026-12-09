@@ -20,5 +20,8 @@ pub mod net;
 pub mod spec;
 pub mod train;
 
+/// The id the catalog serves recognizers under.
+pub const MODEL: &str = "brain/textrec";
+
 pub use config::{Arch, TextRecConfig};
 pub use model::TextRec;
