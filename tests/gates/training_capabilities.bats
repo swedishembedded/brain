@@ -95,7 +95,7 @@ gate() { run bash "$REPO/scripts/gates/check-training-capabilities.sh" --root "$
 # A synthetic registry and catalog: qwen3 and lpips are served, toyx is a toy
 # and imgpipe a pipeline; qwen3 certifies every cell the support level needs.
 serving_tree() {
-  mkdir -p "$T/crates/arch/src" "$T/crates/catalog/src"
+  mkdir -p "$T/crates/arch/src/support" "$T/crates/catalog/src"
   printf 'pub const ARCHS: &[Arch] = &[\n    arch!("qwen3", "Qwen3", Text, LlamaCpp, "brain-qwen3"),\n    arch!("lpips", "LPIPS", Vision, Brain, "brain-lpips"),\n    arch!("toyx", "Toy", Domain::Toy, Source::Toy, "brain-toyx"),\n];\n' >"$T/crates/arch/src/lib.rs"
   printf 'pub fn models() -> Vec<ModelEntry> {\n    vec![\n        ModelEntry { manifest: lpips::caps::manifest },\n        ModelEntry { manifest: resident_qwen3::direct_manifest },\n        ModelEntry { manifest: toyx::caps::manifest },\n        ModelEntry { manifest: imgpipe::caps::manifest },\n    ]\n}\n' >"$T/crates/catalog/src/lib.rs"
   for c in parity serve cancel batch; do printf 'qwen3\t%s\t\tqwen3/tests/t.rs::lora_works\n' "$c" >>"$BATS_TEST_TMPDIR/decl.tsv"; done
@@ -113,7 +113,7 @@ regenerate() { python3 "$REPO/scripts/gates/training-capabilities.py" --root "$T
   grep -qE '^\| `qwen3` \|.*\| production \|$' "$page"
   grep -qE '^\| `lpips` \|.*\| preview \|$' "$page"
   ! grep -qE '^\| `toyx` \|' "$page"
-  table="$T/crates/arch/src/support_table.rs"
+  table="$T/crates/arch/src/support/table.rs"
   grep -qF '("qwen3", Support::Production),' "$table"
   grep -qF '("lpips", Support::Preview),' "$table"
   ! grep -qF '"toyx"' "$table"
@@ -122,10 +122,10 @@ regenerate() { python3 "$REPO/scripts/gates/training-capabilities.py" --root "$T
 @test "a support table that differs from the matrix fails and --write repairs it" {
   serving_tree
   regenerate
-  sed -i 's/("lpips", Support::Preview)/("lpips", Support::Production)/' "$T/crates/arch/src/support_table.rs"
+  sed -i 's/("lpips", Support::Preview)/("lpips", Support::Production)/' "$T/crates/arch/src/support/table.rs"
   gate
   [ "$status" -ne 0 ]
-  [[ "$output" == *"DRIFT"*"support_table.rs"* ]]
+  [[ "$output" == *"DRIFT"*"support/table.rs"* ]]
   regenerate
   gate
   [ "$status" -eq 0 ]

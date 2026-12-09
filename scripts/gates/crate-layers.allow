@@ -12,7 +12,6 @@
 brain	{chat, text, text_ricursive, text_served}	chat's session drives text's Engine and Sampling while every text front end (text, text_ricursive, text_served) stamps chat's ModelIdentity/WeightsIdentity on what it loads
 brain	{chat_dataset, finetune, rollout_stream}	finetune validates chat datasets and streams rollouts, and both of those reuse finetune's tokenizer_and_template, image_reader and Asked request type
 brain-apiserve	{auth, bridge, capabilities, health, hooks, state, stream_queue, video}	state is the shared AppState every handler module takes, and AppState holds each handler's own registry (authenticator, hooks, async jobs, video jobs, stream defaults)
-brain-arch	{support, support_table}	support_table is the SERVING data typed by support::Support, and support answers queries from that table
 brain-audio	{asr_caps, decode}	decode checks asr_caps' ASR_SAMPLE_RATE and is_wav while asr_caps resamples through decode::to_speech_rate
 brain-audit	{reader, run}	run drives reader's ReaderConfig/Row/Outcome while reader records into run's Run, RunError and ReaderState
 brain-backend-cuda	{backend, graph, nccl}	CudaBackend records into graph's Plan/GraphCache and opens nccl groups, while graph replays backend's Compiled kernels and nccl ranks hold the CudaBackend

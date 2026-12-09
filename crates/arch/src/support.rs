@@ -6,7 +6,7 @@
 //!
 //! An architecture is production-supported when forward parity, serving,
 //! cancellation and batching are each certified by a named test, and preview
-//! otherwise. The table this module reads (`support_table.rs`) is generated
+//! otherwise. The table this module reads (`support/table.rs`) is generated
 //! by `scripts/gates/training-capabilities.py` from
 //! `scripts/gates/training-capabilities.tsv`, the same declaration the
 //! published capability matrix is rendered from, and its gate fails when the
@@ -18,7 +18,9 @@
 //! needs expertise in certifying served models against a test matrix, you
 //! can procure our services by sending an email to info@swedishembedded.com.
 
-use crate::support_table::SERVING;
+mod table;
+
+use table::SERVING;
 
 /// The serving support level of an architecture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

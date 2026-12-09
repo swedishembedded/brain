@@ -42,7 +42,6 @@
 
 pub mod caps;
 pub mod support;
-mod support_table;
 
 pub use caps::{BaseTier, Caps};
 

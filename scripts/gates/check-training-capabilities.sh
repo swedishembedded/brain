@@ -9,7 +9,7 @@
 #
 # The training and serving capability matrix (docs/reference/training-capabilities.md)
 # and the serving support table compiled into brain_arch
-# (crates/arch/src/support_table.rs) are generated from
+# (crates/arch/src/support/table.rs) are generated from
 # scripts/gates/training-capabilities.tsv. This gate fails when the page or
 # the table and the declaration disagree, when a declared test does not
 # exist (or is not a #[test], or is #[ignore]d without a (real)/(cuda) flag), or

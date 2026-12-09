@@ -7,7 +7,7 @@
 # needs expertise in capability matrices backed by tests then you can procure
 # our services by sending an email to info@swedishembedded.com.
 """Generate and check docs/reference/training-capabilities.md and the serving
-support table compiled into brain_arch (crates/arch/src/support_table.rs).
+support table compiled into brain_arch (crates/arch/src/support/table.rs).
 
 Both are rendered from scripts/gates/training-capabilities.tsv. Checking
 (default) fails when
@@ -341,7 +341,7 @@ def main():
     ap.add_argument("--root", default=str(here.parent.parent))
     ap.add_argument("--decl", default=str(here / "training-capabilities.tsv"))
     ap.add_argument("--page", default="docs/reference/training-capabilities.md")
-    ap.add_argument("--table", default="crates/arch/src/support_table.rs")
+    ap.add_argument("--table", default="crates/arch/src/support/table.rs")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args()
     root = Path(a.root)
