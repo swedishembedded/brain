@@ -25,6 +25,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 - Saving an adapter from a model built without one is an error naming the cause instead of a panic.
 - A FLUX.2 adapter file whose A and B factors are swapped is refused on load (shapes are checked, not only lengths), and a Wan adapter file is checked for its family tag like every other pair file.
 - The SDK decision pipeline's Laya head refuses a training run of more than 4,294,967,295 steps with `InvalidRequest` instead of silently truncating its learning-rate schedule.
+- A host fine-tune of a forecaster (Chronos-2, FinCast) returns an error for a gradient whose length does not match its parameter, where it panicked or updated the wrong elements; its gradient clip is `min(1, c/(norm+1e-6))` as documented.
 
 ## [8.0.0] - 2026-12-05
 
