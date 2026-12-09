@@ -17,7 +17,7 @@ pub fn silu(x: &[f32], out: &mut [f32]) {
     let n = x.len().min(out.len());
     // Resolved once, before the chunk fan-out, not re-checked per chunk.
     #[cfg(target_arch = "x86_64")]
-    let use_avx2 = crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar;
+    let use_avx2 = crate::isa::isa_tier() != crate::isa::IsaTier::Scalar;
     // Spans of whole 8-lane vectors, so which elements take the vector path and which the scalar tail does not
     // depend on the split, and a call below the grain runs inline.
     par::spans_mut(&mut out[..n], SIMD_LANES, SIMD_LANES, |off, o| {
@@ -74,7 +74,7 @@ pub fn silu_mul(a: &[f32], b: &[f32], out: &mut [f32]) {
     let n = a.len().min(b.len()).min(out.len());
     // Resolved once, before the chunk fan-out, not re-checked per chunk.
     #[cfg(target_arch = "x86_64")]
-    let use_avx2 = crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar;
+    let use_avx2 = crate::isa::isa_tier() != crate::isa::IsaTier::Scalar;
     // Whole-vector spans, as in `silu`.
     par::spans_mut(&mut out[..n], SIMD_LANES, 2 * SIMD_LANES, |off, o| {
         let lo = off * SIMD_LANES;
@@ -160,21 +160,21 @@ pub fn matmul_abt(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: us
         return;
     }
     #[cfg(target_arch = "aarch64")]
-    if crate::fast_conv::neon_available() {
+    if crate::isa::neon_available() {
         neon_gemm::abt(a, b, c, m, k, n, false);
         return;
     }
     // Resolved once, before `row` is defined, not re-walked per row.
     #[cfg(target_arch = "x86_64")]
-    let tier = crate::fast_conv::isa_tier();
+    let tier = crate::isa::isa_tier();
     let row = |arow: &[f32], crow: &mut [f32]| {
         #[cfg(target_arch = "x86_64")]
-        if tier == crate::fast_conv::IsaTier::Avx512 {
+        if tier == crate::isa::IsaTier::Avx512 {
             unsafe { row_abt_avx512(arow, b, crow, k, n) };
             return;
         }
         #[cfg(target_arch = "x86_64")]
-        if tier == crate::fast_conv::IsaTier::Avx2 {
+        if tier == crate::isa::IsaTier::Avx2 {
             unsafe { row_abt_avx2(arow, b, crow, k, n) };
             return;
         }
@@ -212,7 +212,7 @@ pub fn matmul_abt(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: us
     #[cfg(target_arch = "x86_64")]
     const B_RESIDENT_FLOATS: usize = 512 * 1024; // 2 MB, past any per-core cache share
     #[cfg(target_arch = "x86_64")]
-    let col_outer = (tier == crate::fast_conv::IsaTier::Avx2 || tier == crate::fast_conv::IsaTier::Avx512) && n >= 4 && n * k > B_RESIDENT_FLOATS && n >= (m / threads).max(1);
+    let col_outer = (tier == crate::isa::IsaTier::Avx2 || tier == crate::isa::IsaTier::Avx512) && n >= 4 && n * k > B_RESIDENT_FLOATS && n >= (m / threads).max(1);
     #[cfg(not(target_arch = "x86_64"))]
     let col_outer = false;
     // Column-outer wants the FEWEST, TALLEST chunks it can get - its whole
@@ -481,7 +481,7 @@ unsafe fn row_abt_avx2(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) 
 /// AVX-512 twin of [`row_abt_avx2`] - same 4-column register-blocked
 /// accumulation, same tail handling, `__m512` (16-wide) lanes instead of
 /// `__m256` (8-wide) and `_mm512_reduce_add_ps` instead of the ad-hoc
-/// `hsum`. Gated behind [`crate::fast_conv::avx512_available`] - see that
+/// `hsum`. Gated behind [`crate::isa::avx512_available`] - see that
 /// function's doc comment for why this microkernel is compiled and
 /// shape-tested but NOT execution-verified on this development machine (no
 /// AVX-512 host available). Deliberately kept structurally identical to
@@ -635,7 +635,7 @@ pub fn matmul_i8_dyn(xq: &[u32], wq: &[u32], sx: &[f32], sw: &[f32], out: &mut [
 
 /// The ISA tier [`matmul_i8_dyn`] dispatches its per-group dot product at -
 /// `Avx512Vnni` (`kernel-performance.md` M8.12) beats `Avx2` (M8.11) beats
-/// `Scalar`, the identical priority shape `fast_conv::IsaTier`/`isa_tier()`
+/// `Scalar`, the identical priority shape `isa::IsaTier`/`isa_tier()`
 /// already established for the f32 GEMM family, kept as its own enum rather
 /// than widening that one: this is a DIFFERENT function tree (the int8
 /// kernels), gated on a DIFFERENT CPUID bit (VNNI, orthogonal to plain
@@ -656,16 +656,16 @@ enum Int8IsaTier {
 
 impl Int8IsaTier {
     /// Resolved once per process via a `OnceLock`, the same convention
-    /// `fast_conv::isa_tier()` uses - call ONCE per hot-loop function
+    /// `isa::isa_tier()` uses - call ONCE per hot-loop function
     /// (`matmul_i8_dyn` does), never per group.
     fn current() -> Int8IsaTier {
         static TIER: std::sync::OnceLock<Int8IsaTier> = std::sync::OnceLock::new();
         *TIER.get_or_init(|| {
             #[cfg(target_arch = "x86_64")]
             {
-                if crate::fast_conv::avx512_vnni_available() {
+                if crate::isa::avx512_vnni_available() {
                     Int8IsaTier::Avx512Vnni
-                } else if crate::fast_conv::avx2_available() {
+                } else if crate::isa::avx2_available() {
                     Int8IsaTier::Avx2
                 } else {
                     Int8IsaTier::Scalar
@@ -673,7 +673,7 @@ impl Int8IsaTier {
             }
             #[cfg(target_arch = "aarch64")]
             {
-                if crate::fast_conv::neon_dotprod_available() {
+                if crate::isa::neon_dotprod_available() {
                     Int8IsaTier::Neon
                 } else {
                     Int8IsaTier::Scalar
@@ -746,7 +746,7 @@ unsafe fn dot32_i8_avx2(a: &[u32], b: &[u32]) -> i32 {
 /// doc / the `kernel-performance.md` M8.12 ledger entry for why that is not
 /// attempted blind.
 ///
-/// UNVALIDATED ON THIS BOX - see `fast_conv::avx512_vnni_available`'s own
+/// UNVALIDATED ON THIS BOX - see `isa::avx512_vnni_available`'s own
 /// honesty note and [`tests::avx512vnni_int8_dot_matches_scalar_reference`]'s
 /// `skip_unvalidated_capability` call. Compiled and shape-tested only.
 #[cfg(target_arch = "x86_64")]
@@ -784,7 +784,7 @@ unsafe fn dot32_i8_avx512vnni(a: &[u32], b: &[u32]) -> i32 {
 ///
 /// Compiled and execution-verified on aarch64 (NVIDIA Grace) by
 /// `tests::neon_int8_dot_matches_scalar_on_sign_corners`; selected at run time
-/// as `Int8IsaTier::Neon` whenever `fast_conv::neon_dotprod_available()`.
+/// as `Int8IsaTier::Neon` whenever `isa::neon_dotprod_available()`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,dotprod")]
 unsafe fn dot32_i8_neon(a: &[u32], b: &[u32]) -> i32 {
@@ -838,7 +838,7 @@ pub(crate) fn affine_relu_inplace(buf: &mut [f32], s: f32, b: f32) {
 /// gate-producing convs). AVX2 via the shared `exp256_ps` when available.
 pub(crate) fn affine_sigmoid_inplace(buf: &mut [f32], s: f32, b: f32) {
     #[cfg(target_arch = "x86_64")]
-    if crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar {
+    if crate::isa::isa_tier() != crate::isa::IsaTier::Scalar {
         unsafe { affine_sigmoid_avx2(buf, s, b) };
         return;
     }
@@ -876,7 +876,7 @@ unsafe fn affine_sigmoid_avx2(buf: &mut [f32], s: f32, b: f32) {
 /// fallback; AVX2 variant below.
 pub(crate) fn affine_silu_inplace(buf: &mut [f32], s: f32, b: f32) {
     #[cfg(target_arch = "x86_64")]
-    if crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar {
+    if crate::isa::isa_tier() != crate::isa::IsaTier::Scalar {
         unsafe { affine_silu_avx2(buf, s, b) };
         return;
     }
@@ -969,7 +969,7 @@ pub fn bn_eval(params: &[u32], x: &[f32], mv: &[f32], gb: &[f32], out: &mut [f32
     // stays negligible vs the per-plane affine.
     // Resolved once, before the per-plane fan-out, not re-checked per plane.
     #[cfg(target_arch = "x86_64")]
-    let use_avx2 = crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar;
+    let use_avx2 = crate::isa::isa_tier() != crate::isa::IsaTier::Scalar;
     par::spans_mut(&mut out[..n * c * hw], hw, hw, |plane0, chunk| {
         for (k, o) in chunk.chunks_mut(hw).enumerate() {
             let plane = plane0 + k;
@@ -1272,7 +1272,7 @@ pub fn matmul_dx(dy: &[f32], w: &[f32], dx: &mut [f32], m: usize, k: usize, n: u
     // On NEON hosts the backward is the forward's blocked GEMM over a transposed weight: `dX = dY · W` is
     // `dY · (Wᵀ)ᵀ`, one `[n, k]` transpose (the weight, small next to the activations) per call.
     #[cfg(target_arch = "aarch64")]
-    if crate::fast_conv::neon_available() && n > 0 {
+    if crate::isa::neon_available() && n > 0 {
         let wt = transpose(w, n, k);
         neon_gemm::abt(dy, &wt, dx, m, n, k, acc);
         return;
@@ -1312,7 +1312,7 @@ pub fn matmul_dw(dy: &[f32], x: &[f32], dw: &mut [f32], m: usize, k: usize, n: u
     // On NEON hosts `dW += dYᵀ · X` is the blocked GEMM with the row count `m` as its reduction: both operands
     // transposed once (the loop below streams the whole of X once per output row instead).
     #[cfg(target_arch = "aarch64")]
-    if crate::fast_conv::neon_available() && m > 0 {
+    if crate::isa::neon_available() && m > 0 {
         let dyt = transpose(dy, m, n);
         let xt = transpose(x, m, k);
         neon_gemm::abt(&dyt, &xt, dw, n, m, k, true);
@@ -1353,7 +1353,7 @@ fn axpy(dst: &mut [f32], scale: f32, src: &[f32]) {
         return;
     }
     #[cfg(target_arch = "x86_64")]
-    if crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar {
+    if crate::isa::isa_tier() != crate::isa::IsaTier::Scalar {
         unsafe { axpy_avx2(dst, scale, src) };
         return;
     }
@@ -1424,7 +1424,7 @@ pub fn scale_add(
     }
     // Resolved once, before `row` is defined, not re-checked per row.
     #[cfg(target_arch = "x86_64")]
-    let use_avx2 = crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar;
+    let use_avx2 = crate::isa::isa_tier() != crate::isa::IsaTier::Scalar;
     let row = |t: usize, srow: &[f32], arow: &mut [f32]| {
         let g = gate[t * n_experts + e_idx];
         if accumulate {
@@ -1477,24 +1477,24 @@ pub fn moe_linear_gated_fwd(
     }
     // Resolved once, before `row` is defined, not re-walked per row.
     #[cfg(target_arch = "x86_64")]
-    let tier = crate::fast_conv::isa_tier();
+    let tier = crate::isa::isa_tier();
     let row = |r: usize, xrow: &[f32], orow: &mut [f32]| {
         if gate[r * n_experts + e_idx] <= 0.0 {
             orow.iter_mut().for_each(|v| *v = 0.0);
             return;
         }
         #[cfg(target_arch = "x86_64")]
-        if tier == crate::fast_conv::IsaTier::Avx512 {
+        if tier == crate::isa::IsaTier::Avx512 {
             unsafe { row_abt_avx512(xrow, w, orow, k, n) };
             return;
         }
         #[cfg(target_arch = "x86_64")]
-        if tier == crate::fast_conv::IsaTier::Avx2 {
+        if tier == crate::isa::IsaTier::Avx2 {
             unsafe { row_abt_avx2(xrow, w, orow, k, n) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if crate::fast_conv::neon_available() {
+        if crate::isa::neon_available() {
             neon_gemm::abt_unsplit(xrow, w, orow, 1, k, n);
             return;
         }
@@ -1590,20 +1590,20 @@ fn gemv_cols(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
     debug_assert_eq!(a.len(), k);
     debug_assert_eq!(c.len(), n);
     #[cfg(target_arch = "x86_64")]
-    let tier = crate::fast_conv::isa_tier();
+    let tier = crate::isa::isa_tier();
     let run = |b: &[f32], c: &mut [f32], cols: usize| {
         #[cfg(target_arch = "x86_64")]
-        if tier == crate::fast_conv::IsaTier::Avx512 {
+        if tier == crate::isa::IsaTier::Avx512 {
             unsafe { row_abt_avx512(a, b, c, k, cols) };
             return;
         }
         #[cfg(target_arch = "x86_64")]
-        if tier == crate::fast_conv::IsaTier::Avx2 {
+        if tier == crate::isa::IsaTier::Avx2 {
             unsafe { row_abt_avx2(a, b, c, k, cols) };
             return;
         }
         #[cfg(target_arch = "aarch64")]
-        if crate::fast_conv::neon_available() {
+        if crate::isa::neon_available() {
             neon_gemm::abt_unsplit(a, b, c, 1, k, cols);
             return;
         }
@@ -1994,7 +1994,7 @@ fn gqa_bwd_kv(s: &[f32], x: &[f32], out: &mut [f32], bsz: usize, n_heads: usize,
 /// `C (+)= A·Bᵀ`: [`matmul_abt`] when writing, its accumulating form when `accumulate`.
 fn neon_or_plain_abt(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize, accumulate: bool) {
     #[cfg(target_arch = "aarch64")]
-    if crate::fast_conv::neon_available() {
+    if crate::isa::neon_available() {
         neon_gemm::abt(a, b, c, m, k, n, accumulate);
         return;
     }
@@ -2378,14 +2378,14 @@ pub fn roof_fma(inp: &[f32], out: &mut [f32], iters: u32, c: f32, d: f32) {
 
 fn roof_fma_run(inp: &[f32], out: &mut [f32], iters: u32, c: f32, d: f32) {
     #[cfg(target_arch = "aarch64")]
-    if crate::fast_conv::neon_available() {
+    if crate::isa::neon_available() {
         let whole = inp.len() / 8 * 8;
         let sve = std::arch::is_aarch64_feature_detected!("sve");
         unsafe { roof_fma_neon(&inp[..whole], &mut out[..whole], iters, c, d, sve) };
         return roof_fma_scalar(&inp[whole..], &mut out[whole..], iters, c, d);
     }
     #[cfg(target_arch = "x86_64")]
-    if crate::fast_conv::isa_tier() != crate::fast_conv::IsaTier::Scalar {
+    if crate::isa::isa_tier() != crate::isa::IsaTier::Scalar {
         let whole = inp.len() / 8 * 8;
         unsafe { roof_fma_avx2(&inp[..whole], &mut out[..whole], iters, c, d) };
         return roof_fma_scalar(&inp[whole..], &mut out[whole..], iters, c, d);
@@ -2941,18 +2941,18 @@ mod tests {
     fn gemv_unsplit_ref(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
         #[cfg(target_arch = "x86_64")]
         {
-            let tier = crate::fast_conv::isa_tier();
-            if tier == crate::fast_conv::IsaTier::Avx512 {
+            let tier = crate::isa::isa_tier();
+            if tier == crate::isa::IsaTier::Avx512 {
                 unsafe { row_abt_avx512(a, b, c, k, n) };
                 return;
             }
-            if tier == crate::fast_conv::IsaTier::Avx2 {
+            if tier == crate::isa::IsaTier::Avx2 {
                 unsafe { row_abt_avx2(a, b, c, k, n) };
                 return;
             }
         }
         #[cfg(target_arch = "aarch64")]
-        if crate::fast_conv::neon_available() {
+        if crate::isa::neon_available() {
             neon_gemm::abt_unsplit(a, b, c, 1, k, n);
             return;
         }
@@ -4053,14 +4053,14 @@ mod tests {
 
     // AVX-512 tier: gated on `avx512_available()`, exactly like every other
     // fast-path microkernel's own test in this module - EXCEPT that on this
-    // development machine (no AVX-512 host, see `fast_conv::avx512_available`'s
+    // development machine (no AVX-512 host, see `isa::avx512_available`'s
     // doc) the gate is always false, so this test can only prove the kernel
     // compiles and is shape-correct when skipped; it explicitly reports that
     // rather than silently passing as if verified.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn row_abt_avx512_matches_scalar_when_available() {
-        if !crate::fast_conv::avx512_available() {
+        if !crate::isa::avx512_available() {
             brain_testutil::skip_unavailable("row_abt_avx512: AVX-512 not available");
             return;
         }
@@ -4246,7 +4246,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn dot32_i8_avx2_matches_scalar_on_sign_corners() {
-        if !crate::fast_conv::avx2_available() {
+        if !crate::isa::avx2_available() {
             eprintln!("skip: dot32_i8_avx2_matches_scalar_on_sign_corners needs AVX2, absent on this host");
             return;
         }
@@ -4285,7 +4285,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn avx512vnni_int8_dot_matches_scalar_on_sign_corners() {
-        if !crate::fast_conv::avx512_vnni_available() {
+        if !crate::isa::avx512_vnni_available() {
             brain_testutil::skip_unvalidated_capability(
                 "avx512-vnni",
                 "fast_ops::dot32_i8_avx512vnni (kernel-performance.md M8.12) needs AVX-512-VNNI \
@@ -4308,7 +4308,7 @@ mod tests {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn neon_int8_dot_matches_scalar_on_sign_corners() {
-        if !crate::fast_conv::neon_dotprod_available() {
+        if !crate::isa::neon_dotprod_available() {
             brain_testutil::skip_unvalidated_capability(
                 "neon-dotprod",
                 "fast_ops::dot32_i8_neon (kernel-performance.md M8.13) needs ARMv8.2-A NEON dot-product \

@@ -22,6 +22,7 @@
 //! delegates to them.
 
 mod fast_conv;
+mod isa;
 pub mod fast_ops;
 pub mod host_gemm;
 pub mod roofline;
@@ -413,7 +414,7 @@ impl CpuBackend {
         // keeps every kernel it can compile; a kernel it cannot compile - the tiled GEMMs, whose
         // barrier-in-the-K-loop structure it has no model for - still takes its native route, which falls back to
         // scalar code, so it is correct on any host.
-        let all_native = fast_conv::avx2_available() || fast_conv::neon_available();
+        let all_native = isa::avx2_available() || isa::neon_available();
         let fast = if fast_off {
             FastIdx::default()
         } else {
@@ -1545,12 +1546,12 @@ impl Backend for CpuBackend {
                 ..Default::default()
             },
         );
-        // Reuses `fast_conv`'s own runtime CPUID probes - never reprobed
+        // Reuses `isa`'s runtime CPUID probes - never reprobed
         // here. `avx2_available`/`avx512_available` each already require FMA/
         // VL/DQ alongside the base bit, so both ISA fields mirror the same
         // call rather than inventing a separate FMA-only probe.
         // `avx512_vnni` (M8.12): a real probe now exists
-        // (`fast_conv::avx512_vnni_available`), unlike M8.1's own "no VNNI/
+        // (`isa::avx512_vnni_available`), unlike M8.1's own "no VNNI/
         // AMX/NEON probe exists yet" floor - `amx_bf16`/`amx_int8` stay the
         // honest default (`false`, never probed): AMX detection AND
         // intrinsics are both still `#![feature(x86_amx_intrinsics)]`-gated
@@ -1562,15 +1563,15 @@ impl Backend for CpuBackend {
         // M8.12's own ledger entry for this as a documented follow-up, not a
         // silent omission.
         // `neon`/`neon_dotprod` (M8.13): real probes, `#[cfg(target_arch =
-        // "aarch64")]`-gated inside `fast_conv` itself - always `false` on
+        // "aarch64")]`-gated inside `isa` itself - always `false` on
         // x86_64, and measured on real aarch64 (Grace) hardware otherwise.
         arch.isa = IsaFeatures {
-            avx2: fast_conv::avx2_available(),
-            fma: fast_conv::avx2_available(),
-            avx512f: fast_conv::avx512_available(),
-            avx512_vnni: fast_conv::avx512_vnni_available(),
-            neon: fast_conv::neon_available(),
-            neon_dotprod: fast_conv::neon_dotprod_available(),
+            avx2: isa::avx2_available(),
+            fma: isa::avx2_available(),
+            avx512f: isa::avx512_available(),
+            avx512_vnni: isa::avx512_vnni_available(),
+            neon: isa::neon_available(),
+            neon_dotprod: isa::neon_dotprod_available(),
             ..IsaFeatures::default()
         };
 

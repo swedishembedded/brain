@@ -15,7 +15,6 @@ brain-apiserve	{auth, bridge, capabilities, health, hooks, state, stream_queue, 
 brain-arch	{support, support_table}	support_table is the SERVING data typed by support::Support, and support answers queries from that table
 brain-audio	{asr_caps, decode}	decode checks asr_caps' ASR_SAMPLE_RATE and is_wav while asr_caps resamples through decode::to_speech_rate
 brain-audit	{reader, run}	run drives reader's ReaderConfig/Row/Outcome while reader records into run's Run, RunError and ReaderState
-brain-backend-cpu	{fast_conv, fast_ops}	the host ISA probe (IsaTier, avx2/avx512/neon detection) lives in fast_conv and fast_ops dispatches on it, while fast_conv applies fast_ops' fused affine epilogues
 brain-backend-cuda	{backend, graph, nccl}	CudaBackend records into graph's Plan/GraphCache and opens nccl groups, while graph replays backend's Compiled kernels and nccl ranks hold the CudaBackend
 brain-catalog	{forecast_actions, resident_forecast}	forecast_actions serves through resident_forecast's resident models, which register forecast_actions' import and finetune specs
 brain-catalog	{resident_qwen35, resident_qwen35moe}	resident_qwen35 builds the MoE GGUF serve config from resident_qwen35moe, which sizes itself with resident_qwen35's Qwen35Sizing
