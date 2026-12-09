@@ -628,5 +628,6 @@ navigation:
     pages:
       - docs/about.md
 exclude:
+  - docs/adr/**
   - docs/pandoc/**
 
