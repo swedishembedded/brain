@@ -1024,13 +1024,20 @@ mod native_facade {
     /// Where a [`Gpu::new`] on this thread would build, and whether a CPU build was asked for: what a caller that
     /// must not run on the CPU by accident (a training run) checks before it builds anything.
     pub fn build_target() -> BuildTarget {
-        if crate::devices::software_adapter_selected() {
+        if builds_on_software_adapter() {
             return BuildTarget::Device("wgpu");
         }
         let name = resolve_backend_name();
         let degraded = degrades_to_host_tier(name);
         let name = if degraded { "cpu" } else { name };
         classify_build(name, scoped_backend() == Some(Backend::Cpu), crate::devices::ambient_compute_set(), crate::devices::on_host_tier() || degraded)
+    }
+
+    /// Whether a [`Gpu::new`] on this thread builds on the software Vulkan adapter: the process runs there (`--device
+    /// software`) and this thread did not ask for the CPU backend. A [`with_backend`]`(Cpu)` scope outranks the process's
+    /// choice as every scope does ([`resolve_backend_name`]); the CPU backend needs no adapter to honour it.
+    fn builds_on_software_adapter() -> bool {
+        crate::devices::software_adapter_selected() && scoped_backend() != Some(Backend::Cpu)
     }
 
     /// Whether a [`Gpu::new`] that resolved `name` builds on the CPU backend instead: no preference was expressed
@@ -1603,7 +1610,7 @@ mod native_facade {
         pub fn new(kernels: &[(&str, &str)]) -> Gpu {
             register_builtins();
             let mut name = resolve_backend_name();
-            if crate::devices::software_adapter_selected() {
+            if builds_on_software_adapter() {
                 return Self::new_software(kernels);
             }
             // No preference was expressed AND the installed placement policy
