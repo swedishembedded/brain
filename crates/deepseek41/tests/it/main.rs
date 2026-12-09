@@ -28,6 +28,7 @@ mod manifest;
 mod products_real;
 mod reply;
 mod serve;
+mod serve_conformance;
 mod tokenize;
 mod train;
 mod train_real;

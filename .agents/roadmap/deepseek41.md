@@ -244,7 +244,9 @@ Scope: DeepSeek V4.1 Flash (`DeepseekV41ForCausalLM`, arch id `deepseek41` after
   budget). Parity unchanged: tiny 2,901 taps both numerics; 4 layers fp32 router rows 0 of 100, quant 10 (reference 21);
   whole model fp32 2 of 1,000 at exact ties, quant 295 (reference 315), greedy 7 of 7; expert-parallel batch1 the same.
   New tests: three sequences batched (one joining later) equal their single runs (worst logits 1.6e-6 fp32, 2.9e-7
-  quant); the shared `Scheduler` over `Engine` serves four prompts with each one's own greedy tokens. Throughput (quant,
+  quant); the shared `Scheduler` over `Engine` serves four prompts with each one's own greedy tokens; `Engine` reads its
+  decode rows back whole (`full_row_readback`) and passes `model::serve::conformance::run_all` on a tiny random checkpoint
+  in the release's encodings on the CPU backend (`tests/it/serve_conformance.rs`). Throughput (quant,
   no taps, random prompts of 19 tokens beside the scenario's; `forward_real::the_batched_decode_throughput_on_one_device`,
   `forward_ep::the_batched_decode_throughput_expert_parallel`, ignored harnesses; checkpoint in the node's page cache):
   | batch | 1 A100 prefill tok/s | 1 A100 decode tok/s (s/step) | 4 A100 EP prefill tok/s | 4 A100 EP decode tok/s (s/step) |

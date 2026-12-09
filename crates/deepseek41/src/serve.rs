@@ -206,6 +206,16 @@ impl PagedDecoder for Engine<'_> {
     fn topk_capacity(&self) -> usize {
         self.model.cfg.vocab as usize
     }
+
+    /// A decode step's logits come back as whole rows already ([`Engine::decode`]), so a request the candidate list
+    /// cannot answer exactly (a wide nucleus, `min_p`, penalties) is sampled from the row itself.
+    fn full_row_readback(&self) -> bool {
+        true
+    }
+
+    fn forward_batched_logit_rows(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32]) -> Vec<Vec<f32>> {
+        self.decode(tables, inputs)
+    }
 }
 
 #[cfg(test)]
