@@ -522,6 +522,34 @@ impl Sam2Config {
         v
     }
 
+    /// Reject configurations whose sine position encodings do not match the
+    /// features they are added to. `PositionEmbeddingSine(num_pos_feats)` yields
+    /// exactly `num_pos_feats` channels and the reference adds it to `d_model`
+    /// FPN features (and, in the memory encoder, to `mem_dim` memory features),
+    /// so a different width is not a variant the architecture supports.
+    pub fn validate_image(&self) -> Result<(), String> {
+        if self.pos_sine_num_pos_feats != self.d_model {
+            return Err(format!(
+                "sam2 config: pos_sine_num_pos_feats {} must equal d_model {} (the sine encoding is added to d_model-channel features)",
+                self.pos_sine_num_pos_feats, self.d_model
+            ));
+        }
+        Ok(())
+    }
+
+    /// [`Self::validate_image`] plus the memory bank's own widths, for a model
+    /// that holds the video path.
+    pub fn validate_video(&self) -> Result<(), String> {
+        self.validate_image()?;
+        if self.mem_pos_sine_num_pos_feats != self.mem_dim {
+            return Err(format!(
+                "sam2 config: mem_pos_sine_num_pos_feats {} must equal mem_dim {} (the memory sine encoding is added to mem_dim-channel memories)",
+                self.mem_pos_sine_num_pos_feats, self.mem_dim
+            ));
+        }
+        Ok(())
+    }
+
     /// Tokens one `d_model` object pointer is split into for the memory
     /// attention (`d_model / mem_dim`).
     pub fn obj_ptr_tokens(&self) -> u32 {
@@ -634,6 +662,30 @@ fn mlp_manifest(v: &mut Vec<(String, Vec<usize>)>, prefix: &str, input: usize, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sine_encoding_narrower_than_d_model_is_refused_naming_both_fields() {
+        let cfg = Sam2Config { d_model: 32, pos_sine_num_pos_feats: 16, ..Sam2Config::hiera_tiny() };
+        for e in [cfg.validate_image().unwrap_err(), cfg.validate_video().unwrap_err()] {
+            assert!(e.contains("pos_sine_num_pos_feats 16") && e.contains("d_model 32"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_memory_sine_encoding_that_is_not_mem_dim_wide_is_refused_at_video_scope_only() {
+        let cfg = Sam2Config { mem_pos_sine_num_pos_feats: 32, ..Sam2Config::hiera_tiny() };
+        let e = cfg.validate_video().unwrap_err();
+        assert!(e.contains("mem_pos_sine_num_pos_feats 32") && e.contains("mem_dim 64"), "{e}");
+        cfg.validate_image().unwrap();
+    }
+
+    #[test]
+    fn the_released_configs_validate() {
+        for cfg in [Sam2Config::hiera_tiny(), Sam2Config::hiera_large()] {
+            cfg.validate_image().unwrap();
+            cfg.validate_video().unwrap();
+        }
+    }
 
     #[test]
     fn large_block_table_matches_the_reference_schedule() {

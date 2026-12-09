@@ -343,6 +343,13 @@ impl Sam2 {
         scope: Scope,
         trainable: &dyn Fn(&str) -> bool,
     ) -> Sam2 {
+        let checked = match scope {
+            Scope::Image => cfg.validate_image(),
+            Scope::Video => cfg.validate_video(),
+        };
+        if let Err(e) = checked {
+            panic!("{e}");
+        }
         let params: Vec<(String, usize, Role)> = import::param_list_scoped(&cfg, scope)
             .into_iter()
             .map(|(n, c)| {

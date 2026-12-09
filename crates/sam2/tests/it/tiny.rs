@@ -35,7 +35,7 @@ pub(crate) fn config() -> Sam2Config {
     cfg.transformer_heads = 4;
     cfg.transformer_mlp_dim = 24;
     cfg.iou_head_hidden_dim = 12;
-    cfg.pos_sine_num_pos_feats = 16;
+    cfg.pos_sine_num_pos_feats = 32;
     cfg.mask_in_chans = 8;
     cfg
 }

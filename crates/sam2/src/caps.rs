@@ -122,6 +122,7 @@ pub fn manifest() -> Manifest {
 
 /// Read a SAM 2.1 release checkpoint and build the image model on `gpu`.
 pub fn load(weights: &str, cfg: Sam2Config, gpu: Gpu) -> Result<Sam2, String> {
+    cfg.validate_image()?;
     let (weights, _report) = crate::import::import(crate::import::read_checkpoint(weights)?, &cfg)?;
     Ok(Sam2::new(gpu, cfg, &weights))
 }

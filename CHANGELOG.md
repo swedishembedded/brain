@@ -25,6 +25,7 @@ major version; a new capability bumps the minor version, a fix the patch version
 
 ### Fixed
 
+- A SAM 2 configuration whose `pos_sine_num_pos_feats` differs from `d_model` (or, for the video path, whose `mem_pos_sine_num_pos_feats` differs from `mem_dim`) is refused with an error naming both fields and values; the video path read the narrower sine encoding as `d_model` channels, past the end of its buffer, and produced run-to-run varying NaN.
 - A request that joins a running group of its model's instance while that instance is still being built or promoted reports `phase` `building` in the D-Bus `StatsSnapshot` request list (`requests[].phase`), like the group's other requests; it said `running` before the build was done.
 - `recognizer_edit` writes 0.99 of the median frame's change by default (`share`, was 0.9), so an edited line's frames flip together: on the edit fixture, eight recognizers trained from different seeds read both edited lines as labelled after the edit (two of eight at 0.9), with no preserved reading changed in any of them. A `share` near 1 beside edited lines far brighter than the preserved ones no longer fails with "the edit's normal matrix: the matrix is not positive definite".
 - The decode GEMVs over stored FP8, NVFP4, MXFP4 and MXFP8 weights write their product at any word of the output, and DeepSeek V4.1's op-façade products packed at an unaligned word go through a scratch; a DeepSeek V4.1 decode step whose grouped output projection or expert rows started off a 256-byte boundary panicked with a binding-offset error on a GPU.
