@@ -25,3 +25,5 @@ mod store;
 mod talker;
 mod talker_policy;
 mod tokenizer;
+
+brain_testutil::main!();

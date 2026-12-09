@@ -32,7 +32,7 @@ fn gen_cfg() -> TtsGenConfig {
 
 /// From-scratch: a tiny Talker decoder trained on `text->codes` must drop its
 /// loss substantially (it can essentially memorise the deterministic rule).
-#[test]
+#[brain_testutil::test]
 fn talker_from_scratch_overfits() {
     if skip() {
         return;
@@ -64,7 +64,7 @@ fn talker_from_scratch_overfits() {
 
 /// LoRA fine-tune: train a base from scratch, then adapt it with attention LoRA
 /// on the same task. Only the adapters train; the loss must still decrease.
-#[test]
+#[brain_testutil::test]
 fn talker_lora_finetune_decreases_loss() {
     if skip() {
         return;

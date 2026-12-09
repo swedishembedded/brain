@@ -14,7 +14,7 @@ fn gpu_disabled() -> bool {
     brain_testutil::gpu_tests_skipped()
 }
 
-#[test]
+#[brain_testutil::test]
 fn talker_forward_finite_correct_shape() {
     if gpu_disabled() {
         return;
@@ -63,7 +63,7 @@ impl gradcheck::CheckModel for Checkable {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn talker_analytic_grads_match_finite_differences() {
     if gpu_disabled() {
         return;
@@ -91,7 +91,7 @@ fn talker_analytic_grads_match_finite_differences() {
 /// Real-checkpoint import + forward over the model store's Qwen3-TTS
 /// (skipped when it holds none). Verifies the import consumes every Talker
 /// tensor with matching shapes and produces finite `[T, 3072]` codebook-0 logits.
-#[test]
+#[brain_testutil::test]
 fn talker_real_import_and_forward() {
     let Some(paths) = crate::store::store_paths() else {
         return;

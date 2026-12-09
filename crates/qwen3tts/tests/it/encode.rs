@@ -39,7 +39,7 @@ fn words<const N: usize>(blob: &Blob) -> Vec<[u8; N]> {
     chunks.to_vec()
 }
 
-#[test]
+#[brain_testutil::test]
 fn encode_returns_the_codec_codes_the_x_vector_and_the_generation_token_ids_of_a_real_clip() {
     let Some((paths, bytes)) = fixture() else { return };
     let text = "Det här är en mening på svenska.";
@@ -97,7 +97,7 @@ fn encode_returns_the_codec_codes_the_x_vector_and_the_generation_token_ids_of_a
 /// its own gives: its rows of the concatenated codes (at `frame_offsets`), its
 /// x-vector row, its token ids (at `text_offsets`) and its frames, seconds and
 /// rate, in order, a clip without a transcript included.
-#[test]
+#[brain_testutil::test]
 fn a_many_clip_request_gives_each_clip_its_own_encoding() {
     let Some((paths, bytes)) = fixture() else { return };
     let wav = audio::wav::parse(&bytes).unwrap();
@@ -144,7 +144,7 @@ fn a_many_clip_request_gives_each_clip_its_own_encoding() {
 /// Audio seconds encoded per wall second on this machine through one loaded
 /// encoder (the resident instance's shape): one request at a time, and
 /// batches of 8 and 32 ten-second recordings encoded together.
-#[test]
+#[brain_testutil::test]
 #[ignore = "timing measurement, not a gate"]
 fn encode_throughput() {
     let Some((paths, bytes)) = fixture() else { return };

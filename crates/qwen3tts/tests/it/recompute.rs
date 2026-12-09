@@ -40,7 +40,7 @@ fn check_always_recomputes(name: &str, mut set: impl FnMut(SavedPolicy) -> Resul
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_talker_accepts_recompute_and_refuses_what_it_cannot_do() {
     let seed = data::rng::random_seed();
     let model = TalkerModel::new_trainable(config(), 1, 6, seed);

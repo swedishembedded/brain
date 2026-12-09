@@ -101,7 +101,7 @@ fn longest_cb0_run(cb0: &[u32]) -> (usize, u32) {
     best
 }
 
-#[test]
+#[brain_testutil::test]
 fn default_sampled_decode_does_not_collapse_to_silence() {
     let Some(paths) = crate::store::store_paths() else {
         return;

@@ -37,7 +37,7 @@ fn config(dir: &Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(dir.join("config.json")).unwrap()).unwrap()
 }
 
-#[test]
+#[brain_testutil::test]
 fn an_export_with_nothing_trained_keeps_every_tensor_and_carried_file_byte_for_byte() {
     let Some(base) = base() else { return };
     let scratch = brain_testutil::Scratch::dir("qwen3tts-export-unchanged");
@@ -64,7 +64,7 @@ fn an_export_with_nothing_trained_keeps_every_tensor_and_carried_file_byte_for_b
     assert_eq!(manifest.roles.get("ckpt").map(String::as_str), Some("."));
 }
 
-#[test]
+#[brain_testutil::test]
 fn trained_tensors_reload_through_brain_as_their_bf16_values_with_the_new_language_and_voices_named() {
     let Some(base) = base() else { return };
     let scratch = brain_testutil::Scratch::dir("qwen3tts-export-trained");
@@ -107,7 +107,7 @@ fn trained_tensors_reload_through_brain_as_their_bf16_values_with_the_new_langua
 /// Trained tensors, languages, voices, and a word the refusal names.
 type Case = (Vec<(String, Vec<u64>, Vec<f32>)>, BTreeMap<String, u32>, BTreeMap<String, u32>, &'static str);
 
-#[test]
+#[brain_testutil::test]
 fn an_export_naming_a_wrong_tensor_shape_or_id_is_refused_and_leaves_nothing() {
     let Some(base) = base() else { return };
     let scratch = brain_testutil::Scratch::dir("qwen3tts-export-refused");

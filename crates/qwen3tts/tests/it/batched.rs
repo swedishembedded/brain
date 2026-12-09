@@ -40,7 +40,7 @@ fn decode(dec: &mut BatchedDecoder, sp: &TtsSpecials, jobs: Vec<Job>) -> Vec<Vec
     out.into_iter().map(|o| o.expect("every job finished")).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 fn batched_streams_match_the_per_stream_device_path_and_each_other() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = crate::store::store_paths() else { return };
@@ -69,7 +69,7 @@ fn batched_streams_match_the_per_stream_device_path_and_each_other() {
 /// The decoder at the checkpoint's own precision (bf16 weights, half-precision tensor-core products) against the
 /// fp32 one: after each prompt the first codebook's distribution is the same to within a small KL with the same best
 /// code, and greedy decoding from both starts with (nearly) the same frame.
-#[test]
+#[brain_testutil::test]
 fn the_stored_precision_decoder_matches_the_fp32_one() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = crate::store::store_paths() else { return };

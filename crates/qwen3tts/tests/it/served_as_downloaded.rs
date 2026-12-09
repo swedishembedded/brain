@@ -26,7 +26,7 @@ fn assert_same(what: &str, view: &WeightReader, file: &WeightReader) {
     }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_downloaded_checkpoint_reads_as_its_import() {
     let Some(dir) = brain_testutil::model_dir("Qwen/Qwen3-TTS-12Hz-0.6B-Base") else {
         brain_testutil::skip("Qwen/Qwen3-TTS-12Hz-0.6B-Base not downloaded");

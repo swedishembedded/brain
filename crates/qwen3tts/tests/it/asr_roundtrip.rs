@@ -17,7 +17,7 @@
 use eval::asr::{normalize, word_error_rate};
 use qwen3tts::GenOpts;
 
-#[test]
+#[brain_testutil::test]
 fn synth_then_transcribe_recovers_the_text() {
     let Ok(asr_ckpt) = std::env::var("BRAIN_NEMOTRONASR") else {
         brain_testutil::skip("BRAIN_NEMOTRONASR not set");

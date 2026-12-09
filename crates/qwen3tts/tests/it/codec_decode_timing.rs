@@ -20,7 +20,7 @@ fn random_codes(frames: usize) -> Vec<u32> {
     (0..frames * 16).map(|_| rng.next_u64() as u32 % 2048).collect()
 }
 
-#[test]
+#[brain_testutil::test]
 #[ignore = "timing measurement, not a gate"]
 fn codec_decode_timing_on_the_device() {
     let Some(paths) = crate::store::store_paths() else { return };
@@ -40,7 +40,7 @@ fn codec_decode_timing_on_the_device() {
 
 /// Wall time of `mimi::Codec::encode` on the device for the audio a decode makes, warm: what building a training set
 /// of codes from recordings costs per second of speech.
-#[test]
+#[brain_testutil::test]
 #[ignore = "timing measurement, not a gate"]
 fn codec_encode_timing_on_the_device() {
     let Some(paths) = crate::store::store_paths() else { return };
@@ -63,7 +63,7 @@ fn codec_encode_timing_on_the_device() {
 /// Wall time of the speaker encoder's x-vector (`ecapatdnn::SpeakerEncoder::embed_wav`) on the device and on the host
 // perf-number: the lengths of the audio the test feeds, not a timing
 /// for 8 s and 48 s of audio, warm: the other half of building a training set from recordings.
-#[test]
+#[brain_testutil::test]
 #[ignore = "timing measurement, not a gate"]
 fn speaker_embedding_timing() {
     let Some(paths) = crate::store::store_paths() else { return };

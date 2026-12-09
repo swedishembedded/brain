@@ -109,7 +109,7 @@ fn checkable(cfg: MtpConfig, seed: u64) -> Checkable {
 /// every other model's gate.
 const FD_EPS: f32 = 1e-3;
 
-#[test]
+#[brain_testutil::test]
 fn mtp_analytic_grads_match_finite_differences() {
     if gpu_disabled() {
         return;
@@ -147,7 +147,7 @@ fn mtp_analytic_grads_match_finite_differences() {
 /// Perturbing one entry at a time removes both effects, so the tensor that
 /// only the 1.7B family even has - the one whose absence of any gate let a
 /// real width-mismatch bug ship - gets the stronger check.
-#[test]
+#[brain_testutil::test]
 fn mtp_projection_grads_match_elementwise_finite_differences() {
     if gpu_disabled() {
         return;
@@ -181,7 +181,7 @@ fn mtp_projection_grads_match_elementwise_finite_differences() {
 /// INPUTS (positions 2 and 3), so `codec_embedding.2` - the table that would
 /// embed codebook 3 at position 4, which does not exist - is legitimately
 /// dead here and is exempted by name rather than by tolerance.
-#[test]
+#[brain_testutil::test]
 fn every_mtp_parameter_family_receives_gradient() {
     if gpu_disabled() {
         return;
@@ -198,7 +198,7 @@ fn every_mtp_parameter_family_receives_gradient() {
     assert!(dead.is_empty(), "MTP parameters with an all-zero gradient: {dead:?}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn mtp_real_import_and_forward() {
     let Some(paths) = crate::store::store_paths() else {
         return;

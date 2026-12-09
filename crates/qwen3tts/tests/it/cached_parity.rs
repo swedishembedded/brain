@@ -63,7 +63,7 @@ fn ready() -> bool {
     true
 }
 
-#[test]
+#[brain_testutil::test]
 fn cached_matches_cachefree() {
         let CKPT = testdata("tts/ckpt/Qwen3-TTS-12Hz-0.6B-Base");
         let TALKER = repo_path("out/tts/talker.safetensors");
@@ -192,7 +192,7 @@ fn rms(x: &[f32]) -> f32 {
 /// must produce real voice (rms ~0.09) close to the reference speaker (sim ~0.95).
 /// Writes a verification wav to the OS temp directory. Gated as above. Set
 /// `TTS_PROFILE=1` for stage timers.
-#[test]
+#[brain_testutil::test]
 fn cached_clone_audio_quality() {
         let CKPT = testdata("tts/ckpt/Qwen3-TTS-12Hz-0.6B-Base");
         let TALKER = repo_path("out/tts/talker.safetensors");

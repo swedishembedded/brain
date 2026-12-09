@@ -10,7 +10,7 @@
 //! real-checkpoint tests.
 
 use capability::CancelToken;
-use qwen3tts::engine::{Placement, ResidentEngine, Rollout};
+use qwen3tts::engine::{ResidentEngine, Rollout};
 use qwen3tts::train::{Sample, TalkerTrainer, UpdateOpts};
 use qwen3tts::{GenOpts, SamplingRequest, TtsPaths};
 
@@ -51,14 +51,14 @@ struct Setup {
 
 fn setup(paths: &TtsPaths) -> Setup {
     let never = CancelToken::default();
-    let mut engine = ResidentEngine::load_with(paths, Placement::Device).unwrap();
+    let mut engine = crate::store::device_engine(paths);
     let good = engine.rollout(TEXT, "english", None, &sampled(11), &never).unwrap();
     let bad = engine.rollout(TEXT, "english", None, &sampled(12), &never).unwrap();
     let trainer = TalkerTrainer::load(&paths.talker, BLOCK, 8, 16.0, 1).unwrap();
     Setup { engine, trainer, good, bad }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_trainer_forward_equals_the_inference_path_at_the_start() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
@@ -72,7 +72,7 @@ fn the_trainer_forward_equals_the_inference_path_at_the_start() {
     assert!(worst < 0.05, "worst difference {worst}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_step_raises_the_likelihood_of_what_earned_credit_and_lowers_what_did_not() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
@@ -100,7 +100,7 @@ fn a_step_raises_the_likelihood_of_what_earned_credit_and_lowers_what_did_not() 
     assert!(after.1 < before.1 - 0.01, "the penalised rollout became less likely");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_folded_adapter_gives_the_inference_talker_the_trainers_weights() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
@@ -124,7 +124,7 @@ fn the_folded_adapter_gives_the_inference_talker_the_trainers_weights() {
     assert!(worst < 0.05, "folded inference weights equal the trained ones: {worst}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_saved_adapter_folds_back_to_the_weights_it_was_saved_from() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };

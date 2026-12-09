@@ -28,7 +28,7 @@ fn read_f32(path: &str) -> Option<Vec<f32>> {
     Some(b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
 }
 
-#[test]
+#[brain_testutil::test]
 fn talker_logits_match_reference() {
     let ckpt = testdata("tts/ckpt/Qwen3-TTS-12Hz-0.6B-Base");
     let dump = testdata("tts/dumps/talker_ref");

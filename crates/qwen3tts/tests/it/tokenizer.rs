@@ -49,7 +49,7 @@ fn split_file_checkpoint() -> String {
     dir.to_str().unwrap().to_string()
 }
 
-#[test]
+#[brain_testutil::test]
 fn split_file_checkpoint_uses_the_qwen2_pre_tokenizer() {
     let tok = load_tokenizer(&split_file_checkpoint()).unwrap();
     // Expected ids from transformers' Qwen2TokenizerFast on the same files.
@@ -61,7 +61,7 @@ fn split_file_checkpoint_uses_the_qwen2_pre_tokenizer() {
 /// Real vocabulary: Swedish training transcripts on which the serving
 /// tokenizer and the reference disagreed. Ids are the reference's
 /// (`Qwen2TokenizerFast`, `add_special_tokens=False`).
-#[test]
+#[brain_testutil::test]
 fn swedish_transcripts_encode_like_the_reference_on_the_real_checkpoint() {
     let Some(paths) = crate::store::store_paths() else {
         brain_testutil::skip("no Qwen3-TTS checkpoint in the model store (brain pull Qwen/Qwen3-TTS-12Hz-0.6B-Base)");

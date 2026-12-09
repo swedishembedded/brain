@@ -6,8 +6,10 @@
 //! Both are greedy and deterministic. They run the same model in the same
 //! fp32 but a different reduction order, so a long clip may part ways at a
 //! near-tie; what is asserted is that they agree on the start of the clip,
-//! stop at about the same length, and that the device engine is the fast one.
-//! Skipped when the model store holds no Qwen3-TTS checkpoint, like the other
+//! stop at about the same length, and, on a GPU, that the device engine is the
+//! fast one. The binary takes the device as `-- --device gpu0`; without one the
+//! "device" engine runs on the CPU JIT, where no speed claim is made. Skipped
+//! when the model store holds no Qwen3-TTS checkpoint, like the other
 //! real-checkpoint tests.
 
 use std::time::Instant;
@@ -26,7 +28,7 @@ fn greedy(max_frames: usize) -> GenOpts {
     GenOpts { max_frames, sampling: SamplingRequest::greedy(), ..GenOpts::default() }
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_engine_speaks_the_same_start_as_the_host_engine_and_faster() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
@@ -38,7 +40,7 @@ fn the_device_engine_speaks_the_same_start_as_the_host_engine_and_faster() {
     let host_time = began.elapsed();
     drop(host);
 
-    let mut device = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut device = crate::store::device_engine(&paths);
     // The first request pays for kernel compilation and graph capture.
     device.speak_codes(TEXT, "english", &greedy(8), &never).unwrap();
     let began = Instant::now();
@@ -51,30 +53,36 @@ fn the_device_engine_speaks_the_same_start_as_the_host_engine_and_faster() {
     assert_eq!(&on_device[..head], &on_host[..head], "the first twelve frames are the same codes");
     let (a, b) = (frames(&on_host) as i64, frames(&on_device) as i64);
     assert!((a - b).abs() <= 3, "lengths {a} and {b} frames");
-    assert!(device_time < host_time, "device {device_time:?} is not faster than host {host_time:?}");
+    // A speed claim only means something on a card: the CPU JIT (and a software adapter, which is the CPU too)
+    // renders the device graph slower than the host's native kernels.
+    if brain_testutil::device::device().set.gpu_enabled() {
+        assert!(device_time < host_time, "device {device_time:?} is not faster than host {host_time:?}");
+    } else {
+        eprintln!("resident_device: no GPU named (--device), so the device engine is not held to being faster");
+    }
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_cancelled_device_request_leaves_the_engine_usable() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
-    let mut device = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut device = crate::store::device_engine(&paths);
     let cancel = CancelToken::armed();
     cancel.cancel();
     assert_eq!(device.speak_codes(TEXT, "english", &greedy(40), &cancel).unwrap_err(), "cancelled");
     assert!(!device.speak_codes(TEXT, "english", &greedy(16), &CancelToken::default()).unwrap().is_empty());
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_request_that_does_not_fit_the_device_context_is_refused() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
-    let mut device = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut device = crate::store::device_engine(&paths);
     let err = device.speak_codes(TEXT, "english", &greedy(5_000), &CancelToken::default()).unwrap_err();
     assert!(err.contains("does not fit"), "{err}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_device_codec_decodes_the_same_audio_as_the_host_codec() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
@@ -85,7 +93,7 @@ fn the_device_codec_decodes_the_same_audio_as_the_host_codec() {
     let on_host = host.decode(&codes, &mut |_, _| {}).unwrap();
     drop(host);
 
-    let mut device = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut device = crate::store::device_engine(&paths);
     let mut chunks = 0;
     let on_device = device.decode(&codes, &mut |_, _| chunks += 1).unwrap();
 
@@ -98,12 +106,12 @@ fn the_device_codec_decodes_the_same_audio_as_the_host_codec() {
     assert!(relative < 0.02, "relative rms error {relative}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_streamed_utterance_is_the_same_audio_and_its_first_sound_comes_before_it_is_finished() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
     let never = CancelToken::default();
-    let mut engine = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut engine = crate::store::device_engine(&paths);
     // Warm the kernels so the timing below is of the engine, not of the compiler.
     engine.speak_codes(TEXT, "english", &greedy(8), &never).unwrap();
 
@@ -137,12 +145,12 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
     dot / (norm(a) * norm(b))
 }
 
-#[test]
+#[brain_testutil::test]
 fn a_pinned_voice_holds_the_speaker_tighter_than_the_free_voice_which_already_varies_little_across_seeds() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
     let never = CancelToken::default();
-    let mut engine = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut engine = crate::store::device_engine(&paths);
     let sampled = |seed: u64| GenOpts { max_frames: 60, seed, sampling: SamplingRequest::default(), ..GenOpts::default() };
 
     // The reference is the engine's own rendering: a synthetic voice.
@@ -175,12 +183,12 @@ fn a_pinned_voice_holds_the_speaker_tighter_than_the_free_voice_which_already_va
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
+#[brain_testutil::test]
 fn the_rows_rebuilt_from_a_rollout_reproduce_the_policy_that_made_it() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
     let never = CancelToken::default();
-    let mut engine = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut engine = crate::store::device_engine(&paths);
     // Greedy: every sampled first codebook is the argmax of the logits at its row.
     let rollout = engine.rollout(TEXT, "english", None, &greedy(40), &never).unwrap();
     let rows = engine.policy_rows(&rollout).unwrap();
@@ -203,11 +211,11 @@ fn the_rows_rebuilt_from_a_rollout_reproduce_the_policy_that_made_it() {
     assert!(checked * 10 >= total * 9, "the rebuilt rows must reproduce the policy: {checked} of {total}");
 }
 
-#[test]
+#[brain_testutil::test]
 fn requests_served_together_are_each_the_request_served_alone() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
-    let mut engine = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut engine = crate::store::device_engine(&paths);
     let texts = [TEXT, "A short one.", "Tomorrow the board boots on the first try."];
     let request = |text: &str| Request {
         text: text.to_string(),
@@ -233,14 +241,14 @@ fn requests_served_together_are_each_the_request_served_alone() {
 /// The codec's encoder on the device codes a recording as the same encoder on the CPU backend does: the codes are a
 /// training set's targets, so a device path that moved them would change what a model learns. Measured as the share of
 /// identical codes per codebook (a nearest-row search can flip at a near-tie when sums reassociate).
-#[test]
+#[brain_testutil::test]
 fn the_device_encoder_codes_a_recording_as_the_cpu_backend_does() {
     let _serial = brain_testutil::env_lock();
     let Some(paths) = paths() else { return };
     let device = mimi::Codec::load_inference_on(gpu_core::Gpu::new(mimi::PIPELINES), &paths.codec);
     let host = mimi::Codec::load_inference_on(gpu_core::Gpu::new_cpu(mimi::PIPELINES), &paths.codec);
     // A recording: speech the model makes, 2 s of it.
-    let mut engine = ResidentEngine::load_with(&paths, Placement::Device).unwrap();
+    let mut engine = crate::store::device_engine(&paths);
     let mut wav = engine.speak(TEXT, "english", &greedy(25), &CancelToken::default(), &mut |_, _| {}).unwrap();
     drop(engine);
     wav.truncate(48_000);

@@ -18,3 +18,19 @@ pub fn store_paths() -> Option<TtsPaths> {
     }
     found
 }
+
+/// The resident engine on the device the binary's `--device` names, its batched decoder as wide as the card's free
+/// memory holds (the served engine's own re-plan, `engine::device_streams_within`, over the same estimate: the f32
+/// weights with a third on top, plus the decoder's KV pool). Without a card the decoder is the default width.
+pub fn device_engine(paths: &TtsPaths) -> qwen3tts::ResidentEngine {
+    let free = brain_testutil::device::cards().first().and_then(|&card| brain_testutil::device::driver_free_mib(card)).map(|mib| mib << 20);
+    let streams = match free {
+        Some(bytes) => {
+            let weights = paths.f32_weight_bytes();
+            let cost = |n| weights + weights / 3 + qwen3tts::batched::kv_pool_bytes(paths, n).unwrap_or(0);
+            qwen3tts::engine::device_streams_within(bytes, cost).expect("not even a one-stream decoder fits the card")
+        }
+        None => qwen3tts::engine::DEVICE_STREAMS,
+    };
+    qwen3tts::ResidentEngine::load_streams(paths, qwen3tts::engine::Placement::Device, streams).unwrap()
+}
