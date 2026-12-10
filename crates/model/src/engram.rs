@@ -54,6 +54,12 @@ pub struct NgramHashLayout {
     pub heads: usize,
     /// The compressed id that stands in for a look-back past the sequence start or across a dead position.
     pub pad_id: i64,
+    /// Whether a dead position blocks its own hash as well as every look-back through it (DeepSeek-V4: yes, the
+    /// position's whole row is then pad). `false`: the position itself still stands as `pad_id` at look-back 0, but the
+    /// look-backs behind it are live; only look-backs that reach or cross a dead position are blocked. With the dead
+    /// tokens being end-of-sequence and `pad_id` its id, that is a boundary token that is hashed like any other and
+    /// never looked through (Qwen4's PLE).
+    pub dead_blocks_own_hash: bool,
     pub layers: Vec<NgramHashLayer>,
 }
 
@@ -105,7 +111,14 @@ impl NgramHashLayout {
             }
             layers.push(NgramHashLayer { multipliers: m.clone(), primes: flat, offsets });
         }
-        Ok(NgramHashLayout { max_ngram, heads, pad_id, layers })
+        Ok(NgramHashLayout { max_ngram, heads, pad_id, dead_blocks_own_hash: true, layers })
+    }
+
+    /// The layout whose dead positions keep their own look-backs live ([`NgramHashLayout::dead_blocks_own_hash`]).
+    #[must_use]
+    pub fn with_live_own_hash(mut self) -> NgramHashLayout {
+        self.dead_blocks_own_hash = false;
+        self
     }
 
     /// Hash columns per layer: `(max_ngram - 1) * heads`.
@@ -318,6 +331,12 @@ impl NgramHistory {
         NgramHistory::default()
     }
 
+    /// The last `max_ngram - 1` positions hashed (fewer before that many have been seen), oldest first: the state a
+    /// decode step continues from.
+    pub fn tail(&self) -> &[Option<i64>] {
+        &self.tail
+    }
+
     /// Positions hashed so far.
     pub fn len(&self) -> usize {
         self.seen
@@ -341,8 +360,11 @@ impl NgramHistory {
             for (s, tok) in toks.iter_mut().enumerate() {
                 // position pos - s; before the sequence start when s exceeds what has been seen
                 let src = if s < len { window[len - 1 - s] } else { None };
-                blocked = blocked || s >= len || src.is_none();
-                *tok = if blocked { layout.pad_id } else { src.expect("live") };
+                blocked = blocked || s >= len || (src.is_none() && (s > 0 || layout.dead_blocks_own_hash));
+                *tok = match src {
+                    Some(id) if !blocked => id,
+                    _ => layout.pad_id,
+                };
             }
             layout.hash_position(&toks, &mut out);
             if window.len() > n - 1 {
@@ -559,6 +581,30 @@ mod tests {
             assert_eq!(got, whole, "split at {split}");
             assert_eq!(h.len(), cids.len());
         }
+    }
+
+    /// A dead position keeps its own look-backs live when the layout says so, and nothing looks through it either way.
+    #[test]
+    fn a_dead_position_can_keep_its_own_lookbacks_live() {
+        let layout = NgramHashLayout::new(3, 1, 7, &[vec![3, 5, 11]], &consecutive_primes(1, 3, 1, 1000)).unwrap();
+        let live = layout.clone().with_live_own_hash();
+        let hash = |l: &NgramHashLayout, cids: &[Option<i64>]| NgramHistory::new().hash(l, cids);
+        let row = |toks: [i64; 3]| {
+            let mut out = Vec::new();
+            layout.hash_position(&toks, &mut out);
+            out
+        };
+        let cids = [Some(4), Some(9), None, Some(6), Some(8)];
+        let got = hash(&live, &cids);
+        // positions: 0 start-padded; 1 sees 4; 2 is dead (own id = pad) yet still sees 9 and 4; 3 cannot see through 2;
+        // 4 sees 6 then is blocked by 2.
+        let want: Vec<i64> = [[4, 7, 7], [9, 4, 7], [7, 9, 4], [6, 7, 7], [8, 6, 7]].into_iter().flat_map(row).collect();
+        assert_eq!(got, want);
+        // The default layout blocks the dead position's own row completely.
+        let blocked = hash(&layout, &cids);
+        assert_eq!(&blocked[4..6], &row([7, 7, 7])[..], "default: the dead position is all pad");
+        assert_eq!(&blocked[..4], &got[..4]);
+        assert_eq!(&blocked[6..], &got[6..]);
     }
 
     #[test]
