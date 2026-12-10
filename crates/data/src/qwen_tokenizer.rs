@@ -519,9 +519,24 @@ impl QwenBpe {
             rest = &rest[pos + len..];
         }
         items.extend(self.pretokenize(&strip_marks(rest)).into_iter().map(Item::Piece));
+        self.encode_items_parallel(&items, out);
+    }
+
+    /// `text` as ordinary text: no special-token literal in it is recognized (`<|im_end|>` becomes the byte-level
+    /// pieces that spell it) and no [`LITERAL_MARK`](crate::special_match::LITERAL_MARK) is interpreted, which is
+    /// what a reference tokenizer's "special tokens disallowed" encoding gives.
+    pub fn encode_literal(&self, text: &str) -> Vec<u32> {
+        let items: Vec<Item> = self.pretokenize(text).into_iter().map(Item::Piece).collect();
+        let mut out = Vec::new();
+        self.encode_items_parallel(&items, &mut out);
+        out
+    }
+
+    /// The ids of `items` in order, the BPE of long runs spread over threads.
+    fn encode_items_parallel(&self, items: &[Item], out: &mut Vec<u32>) {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len() / PIECES_PER_THREAD).min(MAX_ENCODE_THREADS);
         if threads < 2 {
-            self.encode_items(&items, out);
+            self.encode_items(items, out);
             return;
         }
         let runs: Vec<Vec<u32>> = std::thread::scope(|scope| {
@@ -803,6 +818,17 @@ mod tests {
             "added_tokens": [{"content": "<|a|>", "id": 256u32}, {"content": "<|a|b|>", "id": 257u32}],
         });
         QwenBpe::from_json_bytes(json.to_string().as_bytes()).unwrap()
+    }
+
+    /// `encode_literal` never produces a special, wherever the literal stands, and equals `encode` on text with none.
+    #[test]
+    fn encode_literal_spells_a_special_out_as_text() {
+        let t = byte_tok();
+        let spelled: Vec<u32> = "x<|a|>y".bytes().map(u32::from).collect();
+        assert_eq!(t.encode("x<|a|>y"), vec![b'x' as u32, 256, b'y' as u32]);
+        assert_eq!(t.encode_literal("x<|a|>y"), spelled);
+        assert_eq!(t.encode_literal("plain text"), t.encode("plain text"));
+        assert_eq!(t.encode_literal("a\u{E000}<|a|>"), "a\u{E000}<|a|>".bytes().map(u32::from).collect::<Vec<_>>(), "the literal mark is text");
     }
 
     /// The incremental detokenizer is `decode` fed in pieces: whatever the
