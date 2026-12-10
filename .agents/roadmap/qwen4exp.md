@@ -50,10 +50,16 @@ forward are not started. Facts established from the official checkpoint and refe
   groups plus the always-visible tail), so real-checkpoint parity under 2.1K
   tokens never exercises selection; selection is covered by a tiny-budget config
   and explicit goldens around 2047-2049 tokens.
-- QSA equals dense causal attention below about 2051 tokens (512 complete
-  groups plus the always-visible tail), so real-checkpoint parity under 2.1K
-  tokens never exercises selection; selection is covered by a tiny-budget config
-  and explicit goldens around 2047-2049 tokens.
+- QSA layer math is `model::qsa` (CPU host reference, prefill and cached decode through one path). It matches the
+  tiny goldens for ratio 2 and ratio 4 at max rel 2.8e-6 (indexer scores) and below 5e-7 (projections, attention,
+  gated output, `o_proj`, cached keys, values, pooled keys, tail); the selected token sets are exact and the
+  selecting and self-excluded row counts equal the dumper's (118/44 and 106/16). Pooling is the mean of the raw
+  indexer keys of `ratio` tokens, then `k_layernorm`, then the partial rotate-half RoPE at the group's first token;
+  the reference's cache also holds a pooled row for the open group (mean over zero padding, never selectable), which
+  the port does not keep. Ties go to the higher group (`lightning_index`'s device rule); the goldens have a top-k
+  margin of at least 7.6e-4, so no tie decides a golden selection. Op boundary for the device path: scores are
+  `lightning_index_scores` with a constant head weight `1/sqrt(d)`, the list is `index_topk_*`, the read is an
+  `lsa::Selection` (the `paged_sparse` kernels), rotations are `rope2d_partial`; only the pooling lacks a kernel.
 - Reference goldens: `tools/goldens/qwen4exp_dump_reference.py` writes a tiny
   6-layer model in the release naming plus stage, decode and cache taps into
   `testdata/golden/qwen4exp/tiny/` for two QSA settings (ratio 2 and the real
@@ -97,8 +103,8 @@ forward are not started. Facts established from the official checkpoint and refe
   whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
-- Forward pass on CPU, then CUDA/Vulkan: PLE projections and norms on the device, QSA indexer extension of
-  `model::lightning_index`, MTP, vision.
+- Forward pass on CPU, then CUDA/Vulkan: PLE projections and norms on the device, QSA device kernels (group pooling) and
+  its attention generic over the float type for the f64 gradcheck, MTP, vision.
 - Serving state (recurrent state, compressed indexer cache, sparse KV),
   residency and cost-aware scheduling, speculative decode. Multi-GPU paged
   serving is shared work tracked in `qwen35moe.md` and is proven on an existing

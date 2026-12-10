@@ -17,6 +17,7 @@ mod import;
 mod manifest;
 mod ple;
 mod ple_layer;
+mod qsa;
 mod support;
 
 brain_testutil::main!();
