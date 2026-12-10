@@ -15,12 +15,17 @@ path = "src/lib.rs"
 [dependencies]
 # Header-only checkpoint reads, packed (BF16, FP8) tensors and per-expert views.
 brain-checkpoint.workspace = true
+# The byte-level BPE vocabulary and the JSON reader of the chat encoding.
+brain-data.workspace = true
+fancy-regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 brain-arch.workspace = true
 brain-testutil.workspace = true
+hex.workspace = true
+sha2.workspace = true
 
 [[test]]
 name = "it"
