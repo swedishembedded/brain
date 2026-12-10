@@ -183,7 +183,7 @@ fn offers_gdn_streaming(g: &gpu_core::Gpu) -> bool {
 fn check(g: &Gpu, nkh: u32, group: u32, seed: u64) {
     let (dk, dv, kw) = (128u32, 128u32, 4u32);
     let nvh = nkh * group;
-    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
     let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
     let state_len = (nvh * dk * dv) as usize;
     let hist_len = (conv_dim * (kw - 1)) as usize;
@@ -222,7 +222,7 @@ fn check(g: &Gpu, nkh: u32, group: u32, seed: u64) {
 fn the_fused_step_is_offered_only_where_it_can_run() {
     let g = gpu_core::testgpu::dev(KERNELS);
     let (nkh, group) = (2u32, 3u32);
-    let shape = |dk: u32, dv: u32, kw: u32| GdnMixerShape { gdn: GdnShape { b: 1, h: nkh * group, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+    let shape = |dk: u32, dv: u32, kw: u32| GdnMixerShape { gdn: GdnShape { b: 1, h: nkh * group, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
     let dummy = g.storage(4);
     let w = GdnMixerWeights { conv1d_weight: &dummy, a_log: &dummy, dt_bias: &dummy, norm_weight: &dummy, ones_khd: &dummy };
     let stream = GdnStream { state: &dummy, hist: &dummy };
@@ -267,7 +267,7 @@ fn a_run_of_steps_stays_byte_identical() {
     }
     let (nkh, group, dk, dv, kw) = (4u32, 3u32, 128u32, 128u32, 4u32);
     let nvh = nkh * group;
-    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
     let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
     let state_len = (nvh * dk * dv) as usize;
     let hist_len = (conv_dim * (kw - 1)) as usize;
@@ -310,7 +310,7 @@ fn a_pooled_batch_is_byte_identical_to_the_staged_chain() {
     let cases: [(u32, u32, &[u32], u32); 4] = [(2, 3, &[1], 3), (2, 2, &[3, 0, 2], 5), (16, 2, &[5, 1, 7, 0, 3, 6], 8), (1, 1, &[2, 4, 0, 1, 3], 5)];
     for (case, &(nkh, group, picked, pool_rows)) in cases.iter().enumerate() {
         let (nvh, b) = (nkh * group, picked.len() as u32);
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = (conv_dim * (kw - 1)) as usize;
@@ -359,7 +359,7 @@ fn a_multi_row_launch_is_byte_identical_to_the_same_rows_one_step_at_a_time() {
     let (dk, dv, kw) = (128u32, 128u32, 4u32);
     for (nkh, group, rows) in [(1u32, 1u32, 2u32), (2, 3, 1), (2, 3, 3), (4, 3, 5), (16, 3, 8)] {
         let nvh = nkh * group;
-        let step_shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let step_shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let rows_shape = GdnMixerShape { gdn: GdnShape { t: rows, ..step_shape.gdn }, ..step_shape };
         let (value_dim, conv_dim) = (step_shape.value_dim(), step_shape.conv_dim());
         let state_len = (nvh * dk * dv) as usize;
@@ -445,7 +445,7 @@ fn the_wide_candidate_agrees_with_the_exact_body_within_a_stated_tolerance() {
     let unpack = |w: &[f32]| w.iter().flat_map(|x| [f32::from_bits(x.to_bits() << 16), f32::from_bits(x.to_bits() & 0xFFFF_0000)]).collect::<Vec<f32>>();
     for (case, &(nkh, group, picked, pool_rows)) in [(2u32, 2u32, &[1u32][..], 3u32), (16, 2, &[5, 1, 7, 0, 3, 6], 8), (4, 1, &[2, 4, 0], 5), (16, 3, &[6, 2, 9, 0, 4, 7, 1], 10)].iter().enumerate() {
         let (nvh, b) = (nkh * group, picked.len() as u32);
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = (conv_dim * (kw - 1)) as usize;
@@ -506,7 +506,7 @@ fn the_streaming_decode_reads_qkv_and_z_in_place_from_one_fused_product() {
     let cases = [(2u32, 3u32, &[1u32][..], 3u32), (16, 3, &[5, 1, 7, 0, 3, 6], 8), (4, 2, &[2, 4, 0], 5), (16, 3, &[9, 2, 6, 0, 4, 7, 1, 3, 5, 8, 10, 11, 12, 13, 14, 15], 16)];
     for (&(nkh, group, picked, pool_rows), bf16) in cases.iter().flat_map(|c| [(c, true), (c, false)]) {
         let (nvh, b) = (nkh * group, picked.len() as u32);
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim() as usize, shape.conv_dim() as usize);
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = conv_dim * (kw as usize - 1);
@@ -570,7 +570,7 @@ fn the_f32_streaming_decode_agrees_with_the_exact_body_over_many_steps() {
     let rel_l2 = |a: &[f32], b: &[f32]| (a.iter().zip(b).map(|(x, y)| f64::from(x - y).powi(2)).sum::<f64>() / b.iter().map(|y| f64::from(*y).powi(2)).sum::<f64>().max(1e-30)).sqrt();
     for &(nkh, group, picked, pool_rows) in &[(2u32, 3u32, &[1u32][..], 3u32), (16, 3, &[5, 1, 7, 0, 3, 6], 8), (4, 2, &[2, 4, 0], 5), (3, 1, &[0, 1], 2), (16, 3, &[9, 2, 6, 0, 4, 7, 1, 3, 5, 8, 10, 11, 12, 13, 14, 15], 17)] {
         let (nvh, b) = (nkh * group, picked.len() as u32);
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim() as usize, shape.conv_dim() as usize);
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = conv_dim * (kw as usize - 1);
@@ -636,7 +636,7 @@ fn the_split_pooled_decode_is_byte_identical_to_the_single_launch_body() {
     let pack = |v: &[f32]| v.chunks(2).map(|p| f32::from_bits(u32::from(round(p[0])) | u32::from(round(p[1])) << 16)).collect::<Vec<f32>>();
     for &(nkh, group, picked, pool_rows) in &[(2u32, 3u32, &[1u32][..], 3u32), (16, 3, &[5, 1, 7, 0, 3, 6], 8), (4, 2, &[2, 4, 0], 5), (3, 1, &[0, 1], 2)] {
         let (nvh, b) = (nkh * group, picked.len() as u32);
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = (conv_dim * (kw - 1)) as usize;
@@ -701,7 +701,7 @@ fn gdn_decode_pool_production_shape() {
     let (dk, dv, kw, nkh, group) = (128u32, 128u32, 4u32, 16u32, 3u32);
     let nvh = nkh * group;
     for (bf16, b) in [false, true].into_iter().flat_map(|t| [1u32, 4, 16, 64].map(move |b| (t, b))) {
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
         let state_len = (nvh * dk * dv) as usize / if bf16 { 2 } else { 1 };
         let hist_len = (conv_dim * (kw - 1)) as usize / if bf16 { 2 } else { 1 };
@@ -763,7 +763,7 @@ fn a_fused_decode_launch_is_priced_as_the_chain_it_replaces() {
     let (dk, dv, kw) = (128u32, 128u32, 4u32);
     for (nkh, group, b) in [(1u32, 1u32, 1u32), (2, 3, 1), (2, 2, 3)] {
         let nvh = nkh * group;
-        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim(), shape.conv_dim());
         let (state_len, hist_len) = ((nvh * dk * dv) as u64, (conv_dim * (kw - 1)) as u64);
         let (conv_w, a_log, dt_bias, norm_w, ones) = (g.storage((conv_dim * kw) as u64), g.storage(nvh as u64), g.storage(nvh as u64), g.storage(dv as u64), g.storage(dk as u64));

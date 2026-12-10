@@ -106,7 +106,7 @@ pub fn gdn_mixer_segments_fwd(
     let (nvh, khd, vhd) = (gdn.h, gdn.dk, gdn.dv);
     let (conv_dim, key_dim, value_dim, group) = (shape.conv_dim(), shape.key_dim(), shape.value_dim(), shape.group());
     let chunk_shape = GdnShape { b: 1, h: nvh, t: n, dk: khd, dv: vhd, chunk: 64 };
-    if !tokens_prefix_offered(g, &ids.chunk, &chunk_shape, group) || shape.conv_kernel != 4 {
+    if !shape.native_gate() || !tokens_prefix_offered(g, &ids.chunk, &chunk_shape, group) || shape.conv_kernel != 4 {
         return None;
     }
     let table = &round.table;

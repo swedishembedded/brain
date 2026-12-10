@@ -506,7 +506,7 @@ fn gdn_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
         gpu.submit(&[], &s);
     }
 
-    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: n, dk: khd, dv: vhd, chunk: gdn_chunk_size(n) }, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps };
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: n, dk: khd, dv: vhd, chunk: gdn_chunk_size(n) }, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
     let mix_w = GdnMixerWeights { conv1d_weight: &layer.conv1d_weight, a_log: &layer.a_log, dt_bias: &layer.dt_bias, norm_weight: &layer.norm_weight, ones_khd };
     let (gated, mixer_internals) = gdn_mixer_fwd(gpu, &ids.gdn_mixer, &shape, &mix_w, &mixed_qkv, &bproj, &aproj, &z, n, true);
     let mixer_internals = mixer_internals.expect("stream_train: gdn_mixer_fwd(is_train=true) must return acts");
@@ -545,7 +545,7 @@ fn gdn_layer_forward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Conf
 fn gdn_mixer_backward_lora(gpu: &Gpu, ops: &Ops, ids: &TrainIds, cfg: &Qwen35Config, lora: &LoraStore, layer_idx: usize, layer: &OwnedGdnLayer, xn1: &DeviceBuffer, acts: &GdnLayerActs, d_out: &DeviceBuffer, d_xn1: &DeviceBuffer, n: u32, ones_khd: &DeviceBuffer) {
     let gdn = GdnShape { b: 1, h: cfg.linear_num_value_heads, t: n, dk: cfg.linear_key_head_dim, dv: cfg.linear_value_head_dim, chunk: gdn_chunk_size(n) };
     let bwd = GdnLayerBwd {
-        shape: GdnMixerShape { gdn, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps },
+        shape: GdnMixerShape { gdn, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu },
         weights: GdnMixerWeights { conv1d_weight: &layer.conv1d_weight, a_log: &layer.a_log, dt_bias: &layer.dt_bias, norm_weight: &layer.norm_weight, ones_khd },
         grads: GdnMixerGrads::by_leaf(|_| None),
         acts,

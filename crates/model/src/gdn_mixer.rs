@@ -28,7 +28,7 @@ use gpu_core::{f, DeviceBuffer, Gpu, Step};
 
 use gpu_core::conv::{conv1d_bwd, conv1d_fwd, Conv1d, ConvKernels};
 
-use crate::block::{kv_expand_bwd, kv_expand_fwd, rmsnorm_bwd, rmsnorm_fwd, KernelIds, ProjBwd};
+use crate::block::{kv_expand_bwd, kv_expand_fwd, rmsnorm_bwd, rmsnorm_fwd, KernelIds, ProjBwd, UNREGISTERED};
 use crate::gdn::{
     gdn_chunk_bwd, gdn_chunk_bwd_tokens, gdn_chunk_fwd, gdn_chunk_fwd_tokens, gdn_chunk_fwd_train, gdn_chunk_fwd_train_tokens, gdn_qk_bwd_tokens, gdn_recurrent_step, tokens_prefix_offered, GdnBwdIds, GdnBwdScratchBufs, GdnChunkMajorOut, GdnIds, GdnRecurrentScratch, GdnScratchBufs, GdnTokScratchBufs, GdnTokenInputs,
     GdnScratchTrainBufs, GdnShape,
@@ -97,7 +97,103 @@ impl GdnMixerIds {
             bias_grad: k("bias_grad"),
         }
     }
+
+    /// The slots [`gdn_mixer_stream_fwd`] dispatches for an inference forward, resolved by name in `g`'s pipeline list
+    /// (which must hold [`FORWARD_KERNELS`]); every backward slot is [`UNREGISTERED`], so a backward on these ids fails
+    /// loudly instead of running the kernel at index 0.
+    pub fn resolve_forward(g: &Gpu) -> GdnMixerIds {
+        let k = |name: &str| crate::block::kernel_slot(g, name);
+        let bwd = UNREGISTERED;
+        let kernels = KernelIds {
+            rmsnorm: k("rmsnorm"),
+            rms_inv: bwd,
+            rmsnorm_dx: bwd,
+            rmsnorm_dx_rows: bwd,
+            rmsnorm_dw: bwd,
+            rope: bwd,
+            rope_bwd: bwd,
+            gqa_scores: bwd,
+            gqa_apply: bwd,
+            attn_softmax: bwd,
+            gqa_dscores: bwd,
+            gqa_dv: bwd,
+            gqa_dq: bwd,
+            gqa_dk: bwd,
+            silu_mul: bwd,
+            silu_da: bwd,
+            silu_db: bwd,
+            rmsnorm_rows: g.kernel_index("rmsnorm_rows").unwrap_or(UNREGISTERED),
+        };
+        let chunk_bwd = GdnBwdIds {
+            splice_add: bwd,
+            row_dot: bwd,
+            scale_add: bwd,
+            reverse_cumsum_step: bwd,
+            ut_bwd_dattn0: bwd,
+            ut_bwd_dtmat: bwd,
+            mask_strict_lower_bwd: bwd,
+            decay_mask_bwd: bwd,
+            decay_scale_bwd: bwd,
+            decay_scale_bwd_last: bwd,
+            state_decay_bwd_dscale: bwd,
+        };
+        GdnMixerIds {
+            kernels,
+            conv: ConvKernels { fwd: k("conv1d"), dx: bwd, dw: bwd },
+            chunk: GdnIds::resolve(g),
+            chunk_bwd,
+            nlc_nchw: k("nlc_nchw"),
+            nchw_nlc: k("nchw_nlc"),
+            silu: k("silu"),
+            silu_bwd: bwd,
+            concat_split: k("concat_split"),
+            concat2: k("concat2"),
+            l2norm_scale: k("l2norm_scale"),
+            l2norm_scale_dx: bwd,
+            sigmoid: k("sigmoid"),
+            sigmoid_bwd: bwd,
+            gdn_decay_gate: k("gdn_decay_gate"),
+            gdn_decay_gate_bwd: bwd,
+            kv_expand: k("kv_expand"),
+            kv_expand_bwd: bwd,
+            gdn_layout_permute: k("gdn_layout_permute"),
+            mul: k("mul"),
+            bias_grad: bwd,
+        }
+    }
 }
+
+/// The kernels an inference [`gdn_mixer_stream_fwd`] dispatches ([`GdnMixerIds::resolve_forward`]), for a model's
+/// pipeline list.
+pub const FORWARD_KERNELS: &[(&str, &str)] = &[
+    ("rmsnorm", kernels::RMSNORM),
+    ("conv1d", kernels::CONV1D),
+    ("bmm", kernels::BMM),
+    ("bmm_acc", kernels::BMM_ACC),
+    ("gdn_chunk_cumsum_step", kernels::GDN_CHUNK_CUMSUM_STEP),
+    ("gdn_decay_mask", kernels::GDN_DECAY_MASK),
+    ("gdn_mask_strict_lower", kernels::GDN_MASK_STRICT_LOWER),
+    ("gdn_ut_step", kernels::GDN_UT_STEP),
+    ("gdn_add_identity", kernels::GDN_ADD_IDENTITY),
+    ("scale_row", kernels::SCALE_ROW),
+    ("gdn_row_scale_off", kernels::GDN_ROW_SCALE_OFF),
+    ("gdn_decay_scale", kernels::GDN_DECAY_SCALE),
+    ("gdn_state_decay", kernels::GDN_STATE_DECAY),
+    ("exp", kernels::EXP),
+    ("sub", kernels::SUB),
+    ("mul", kernels::MUL),
+    ("region_copy", kernels::REGION_COPY),
+    ("nlc_nchw", kernels::NLC_NCHW),
+    ("nchw_nlc", kernels::NCHW_NLC),
+    ("silu", kernels::SILU),
+    ("concat_split", kernels::CONCAT_SPLIT),
+    ("concat2", kernels::CONCAT2),
+    ("l2norm_scale", kernels::L2NORM_SCALE),
+    ("sigmoid", kernels::SIGMOID),
+    ("gdn_decay_gate", kernels::GDN_DECAY_GATE),
+    ("kv_expand", kernels::KV_EXPAND),
+    ("gdn_layout_permute", kernels::GDN_LAYOUT_PERMUTE),
+];
 
 /// The mixer's shape, beyond the pure chunked-recurrence [`GdnShape`] it
 /// wraps (`gdn.h`/`gdn.dk`/`gdn.dv` are `linear_num_value_heads`/
@@ -115,9 +211,35 @@ pub struct GdnMixerShape {
     pub conv_kernel: u32,
     /// The gated output RMSNorm's epsilon (the checkpoint's `rms_norm_eps`).
     pub rms_eps: f32,
+    /// The activation of the gated RMSNorm's gate `z`.
+    pub out_gate: GdnOutputGate,
+}
+
+/// The activation the gated RMSNorm applies to its gate `z`: `normed * act(z)`. Qwen3.5 uses SiLU; Qwen4's release
+/// config (`output_gate_type`) selects the sigmoid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GdnOutputGate {
+    Silu,
+    Sigmoid,
+}
+
+impl GdnOutputGate {
+    /// The forward and backward kernel slots of the activation (`silu`/`silu_bwd` or `sigmoid`/`sigmoid_bwd`: both
+    /// backwards take the pre-activation).
+    fn kernels(self, ids: &GdnMixerIds) -> (usize, usize) {
+        match self {
+            GdnOutputGate::Silu => (ids.silu, ids.silu_bwd),
+            GdnOutputGate::Sigmoid => (ids.sigmoid, ids.sigmoid_bwd),
+        }
+    }
 }
 
 impl GdnMixerShape {
+    /// Whether the native fused decode, verify and segment kernels serve this gate: their gated norm is SiLU-only.
+    pub(crate) fn native_gate(&self) -> bool {
+        self.out_gate == GdnOutputGate::Silu
+    }
+
     pub fn key_dim(&self) -> u32 {
         self.nkh * self.gdn.dk
     }
@@ -389,7 +511,8 @@ pub struct GdnMixerActs {
     // gated RMSNorm ("norm before gate").
     pub normed: DeviceBuffer,
     pub z: DeviceBuffer,
-    pub z_silu: DeviceBuffer,
+    /// `act(z)` of the shape's [`GdnOutputGate`].
+    pub z_gate: DeviceBuffer,
 }
 
 /// What the convolution leaves for the backward: the layout depends on which forward ran.
@@ -725,16 +848,16 @@ pub fn gdn_mixer_stream_fwd(
     };
 
     // Gated RMSNorm ("norm before gate"): normed = RMSNorm(out_tok)*weight,
-    // THEN * SiLU(z).
+    // THEN * act(z).
     let normed = g.storage_uninit((n * value_dim) as u64);
-    let z_silu = g.storage_uninit((n * value_dim) as u64);
+    let z_gate = g.storage_uninit((n * value_dim) as u64);
     let gated = g.storage_uninit((n * value_dim) as u64);
     g.submit(
         &[],
         &[
             rmsnorm_fwd(g, &ids.kernels, &out_tok, w.norm_weight, &normed, vhd, n * nvh, shape.rms_eps),
-            g.step(ids.silu, &[z, &z_silu], &[n * value_dim], n * value_dim),
-            g.step(ids.mul, &[&normed, &z_silu, &gated], &[n * value_dim], n * value_dim),
+            g.step(shape.out_gate.kernels(ids).0, &[z, &z_gate], &[n * value_dim], n * value_dim),
+            g.step(ids.mul, &[&normed, &z_gate, &gated], &[n * value_dim], n * value_dim),
         ],
     );
 
@@ -759,7 +882,7 @@ pub fn gdn_mixer_stream_fwd(
             out_tok,
             normed,
             z: z.clone(),
-            z_silu,
+            z_gate,
         }
     });
     (gated, acts)
@@ -1029,14 +1152,14 @@ pub fn gdn_mixer_decode_state_fwd(
 
     // 7. Gated RMSNorm (norm before gate).
     let normed = g.storage((b * value_dim) as u64);
-    let z_silu = g.storage((b * value_dim) as u64);
+    let z_gate = g.storage((b * value_dim) as u64);
     let gated = g.storage((b * value_dim) as u64);
     g.submit(
         &[],
         &[
             rmsnorm_fwd(g, &ids.kernels, &out_bh, w.norm_weight, &normed, vhd, bh, shape.rms_eps),
-            g.step(ids.silu, &[z, &z_silu], &[b * value_dim], b * value_dim),
-            g.step(ids.mul, &[&normed, &z_silu, &gated], &[b * value_dim], b * value_dim),
+            g.step(shape.out_gate.kernels(ids).0, &[z, &z_gate], &[b * value_dim], b * value_dim),
+            g.step(ids.mul, &[&normed, &z_gate, &gated], &[b * value_dim], b * value_dim),
         ],
     );
 
@@ -1091,7 +1214,7 @@ pub fn gdn_mixer_decode_fused(
 /// a whole pass up front asks this and [`Gpu::has_fused`] before starting.
 fn rows_fused_shape_ok(shape: &GdnMixerShape) -> bool {
     let gdn = shape.gdn;
-    gdn.b == 1 && gdn.dk == 128 && gdn.dv == 128 && shape.conv_kernel == 4 && shape.nkh != 0 && gdn.h.is_multiple_of(shape.nkh) && (1..=3).contains(&shape.group())
+    shape.native_gate() && gdn.b == 1 && gdn.dk == 128 && gdn.dv == 128 && shape.conv_kernel == 4 && shape.nkh != 0 && gdn.h.is_multiple_of(shape.nkh) && (1..=3).contains(&shape.group())
 }
 
 /// Whether the chain's gated RMSNorm over `rows` rows of the layer's value heads is the cooperative `rmsnorm_rows`, whose
@@ -1185,7 +1308,7 @@ pub fn gdn_mixer_decode_pooled_fused_into(
     gated: &DeviceBuffer,
 ) -> bool {
     let gdn = shape.gdn;
-    if gdn.t != 1 || gdn.dk != 128 || gdn.dv != 128 || shape.conv_kernel != 4 || shape.nkh == 0 || !gdn.h.is_multiple_of(shape.nkh) {
+    if !shape.native_gate() || gdn.t != 1 || gdn.dk != 128 || gdn.dv != 128 || shape.conv_kernel != 4 || shape.nkh == 0 || !gdn.h.is_multiple_of(shape.nkh) {
         return false;
     }
     let params = [shape.nkh, gdn.h, shape.group(), f(1e-6), f(shape.rms_eps), f(1.0f32 / (gdn.dk as f32).sqrt()), gdn.b, 0];
@@ -1232,7 +1355,8 @@ pub fn gdn_mixer_decode_pooled_fused_into(
 /// conv, at most three value heads per key head) and the device is offered both kernels.
 pub(crate) fn stream_split_offered(g: &Gpu, shape: &GdnMixerShape, pool: &GdnPoolRows) -> bool {
     let gdn = shape.gdn;
-    !pool.bf16
+    shape.native_gate()
+        && !pool.bf16
         && pool.wide
         && gdn.dk == 128
         && gdn.dv == 128
@@ -1266,7 +1390,8 @@ fn stream_split_step(g: &Gpu, shape: &GdnMixerShape, w: &GdnMixerWeights, mixed:
 #[must_use]
 pub fn qkvz_in_place_offered(g: &Gpu, shape: &GdnMixerShape, pool: &GdnPoolRows) -> bool {
     let gdn = shape.gdn;
-    pool.fuse
+    shape.native_gate()
+        && pool.fuse
         && pool.wide
         && gdn.dk == 128
         && gdn.dv == 128
@@ -1541,17 +1666,17 @@ pub fn gdn_mixer_stream_bwd(
     let (b, t, chunk) = (gdn.b, gdn.t, gdn.chunk);
     let n_chunks = t / chunk;
 
-    // ---- gated RMSNorm backward: gated = normed*z_silu; z_silu = silu(z); normed = rmsnorm(out_tok) ----
+    // ---- gated RMSNorm backward: gated = normed*z_gate; z_gate = act(z); normed = rmsnorm(out_tok) ----
     let d_normed = g.storage((n * value_dim) as u64);
-    let d_z_silu = g.storage((n * value_dim) as u64);
+    let d_z_gate = g.storage((n * value_dim) as u64);
     let d_z = g.storage((n * value_dim) as u64);
     let d_out_tok = g.storage((n * value_dim) as u64);
     {
         let inv = g.storage((n * nvh) as u64);
         let mut s = vec![
-            g.step(ids.mul, &[d_gated, &la.z_silu, &d_normed], &[n * value_dim], n * value_dim),
-            g.step(ids.mul, &[d_gated, &la.normed, &d_z_silu], &[n * value_dim], n * value_dim),
-            g.step(ids.silu_bwd, &[&la.z, &d_z_silu, &d_z], &[n * value_dim], n * value_dim),
+            g.step(ids.mul, &[d_gated, &la.z_gate, &d_normed], &[n * value_dim], n * value_dim),
+            g.step(ids.mul, &[d_gated, &la.normed, &d_z_gate], &[n * value_dim], n * value_dim),
+            g.step(shape.out_gate.kernels(ids).1, &[&la.z, &d_z_gate, &d_z], &[n * value_dim], n * value_dim),
         ];
         s.extend(rmsnorm_bwd(g, &ids.kernels, &la.out_tok, w.norm_weight, &d_normed, &d_out_tok, &inv, gw.norm_weight, vhd, n * nvh, shape.rms_eps));
         g.submit(&[], &s);

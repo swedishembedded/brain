@@ -206,7 +206,7 @@ fn gdn_shape() -> GdnMixerShape {
     // nvh=2, khd=3, vhd=4, nkh=1 (group=2), chunk=2, t=4 (2 chunks) - every
     // dim pairwise distinct where it matters, small enough to run instantly
     // on the CPU JIT backend.
-    GdnMixerShape { gdn: GdnShape { b: 1, h: 2, t: 4, dk: 3, dv: 4, chunk: 2 }, nkh: 1, conv_kernel: 3, rms_eps: 1e-6 }
+    GdnMixerShape { gdn: GdnShape { b: 1, h: 2, t: 4, dk: 3, dv: 4, chunk: 2 }, nkh: 1, conv_kernel: 3, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu }
 }
 
 /// `(gated, d_mixed_qkv, d_bproj, d_aproj, d_z, a_log_grad, dt_bias_grad, conv1d_weight_grad, norm_weight_grad)`.

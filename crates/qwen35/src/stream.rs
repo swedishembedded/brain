@@ -472,6 +472,7 @@ impl StreamState {
             nkh: cfg.linear_num_key_heads,
             conv_kernel: cfg.linear_conv_kernel_dim,
             rms_eps: cfg.rms_eps,
+            out_gate: model::gdn_mixer::GdnOutputGate::Silu,
         };
         let weights = GdnMixerWeights {
             conv1d_weight: &l.conv1d_weight,

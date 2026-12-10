@@ -28,7 +28,7 @@ use model::gdn_mixer::{gdn_mixer_bwd, gdn_mixer_fwd, GdnMixerShape};
 use model::gdn_segment::{gdn_mixer_seg_bwd, gdn_mixer_seg_fwd, segment_spans, GdnMixerInputs};
 
 fn shape(t: u32) -> GdnMixerShape {
-    GdnMixerShape { gdn: GdnShape { b: 1, h: 2, t, dk: 3, dv: 4, chunk: 2 }, nkh: 1, conv_kernel: 3, rms_eps: 1e-6 }
+    GdnMixerShape { gdn: GdnShape { b: 1, h: 2, t, dk: 3, dv: 4, chunk: 2 }, nkh: 1, conv_kernel: 3, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu }
 }
 
 /// Everything a layer hands back to its caller, host-side.

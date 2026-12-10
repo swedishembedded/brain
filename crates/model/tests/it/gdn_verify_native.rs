@@ -119,7 +119,7 @@ fn verify_equals_single_steps(bf16: bool, stream: bool) {
         let nvh = nkh * group;
         let b = counts.len() as u32;
         let n: u32 = counts.iter().sum();
-        let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim() as usize, shape.conv_dim() as usize);
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = conv_dim * (kw as usize - 1);
@@ -252,7 +252,7 @@ fn verify_reads_qkv_and_z_in_place_from_one_fused_product() {
         let nvh = nkh * group;
         let b = counts.len() as u32;
         let n: u32 = counts.iter().sum();
-        let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+        let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         let (value_dim, conv_dim) = (shape.value_dim() as usize, shape.conv_dim() as usize);
         let state_len = (nvh * dk * dv) as usize;
         let hist_len = conv_dim * (kw as usize - 1);
@@ -323,7 +323,7 @@ fn qkvz_back_to_back_stress() {
     }
     let (dk, dv, kw, nkh, group, pool_rows) = (128u32, 128u32, 4u32, 16u32, 3u32, 64u32);
     let nvh = nkh * group;
-    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6 };
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t: 1, dk, dv, chunk: 1 }, nkh, conv_kernel: kw, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
     let (value_dim, conv_dim) = (shape.value_dim() as usize, shape.conv_dim() as usize);
     let (state_len, hist_len) = ((nvh * dk * dv) as usize, conv_dim * (kw as usize - 1));
     let mut r = Lcg::new(random_seed());

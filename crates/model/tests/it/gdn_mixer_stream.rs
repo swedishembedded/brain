@@ -18,132 +18,16 @@
 //! prefill's last round is ragged and `gdn::gdn_chunk_size` picks a different
 //! chunk for it.
 
-use gpu_core::conv::ConvKernels;
 use data::rng::{random_seed, Lcg};
 use gpu_core::Gpu;
-use model::block::{KernelIds, UNREGISTERED};
-use model::gdn::{GdnBwdIds, GdnIds, GdnShape};
-use model::gdn_mixer::{gdn_mixer_fwd, gdn_mixer_stream_fwd, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnStream};
-
-/// Forward-only kernel set for the GDN mixer (no backward tier - this gate
-/// never builds a training forward).
-const KERNELS: &[(&str, &str)] = &[
-    ("rmsnorm", kernels::RMSNORM),
-    ("conv1d", kernels::CONV1D),
-    ("bmm", kernels::BMM),
-    ("bmm_acc", kernels::BMM_ACC),
-    ("gdn_chunk_cumsum_step", kernels::GDN_CHUNK_CUMSUM_STEP),
-    ("gdn_decay_mask", kernels::GDN_DECAY_MASK),
-    ("gdn_mask_strict_lower", kernels::GDN_MASK_STRICT_LOWER),
-    ("gdn_ut_step", kernels::GDN_UT_STEP),
-    ("gdn_add_identity", kernels::GDN_ADD_IDENTITY),
-    ("scale_row", kernels::SCALE_ROW),
-    ("gdn_row_scale_off", kernels::GDN_ROW_SCALE_OFF),
-    ("gdn_decay_scale", kernels::GDN_DECAY_SCALE),
-    ("gdn_state_decay", kernels::GDN_STATE_DECAY),
-    ("exp", kernels::EXP),
-    ("sub", kernels::SUB),
-    ("mul", kernels::MUL),
-    ("region_copy", kernels::REGION_COPY),
-    ("nlc_nchw", kernels::NLC_NCHW),
-    ("nchw_nlc", kernels::NCHW_NLC),
-    ("silu", kernels::SILU),
-    ("concat_split", kernels::CONCAT_SPLIT),
-    ("concat2", kernels::CONCAT2),
-    ("l2norm_scale", kernels::L2NORM_SCALE),
-    ("sigmoid", kernels::SIGMOID),
-    ("gdn_decay_gate", kernels::GDN_DECAY_GATE),
-    ("kv_expand", kernels::KV_EXPAND),
-    ("gdn_layout_permute", kernels::GDN_LAYOUT_PERMUTE),
-];
-
-fn idx(g: &Gpu, name: &str) -> usize {
-    g.kernel_index(name).unwrap_or_else(|| panic!("kernel '{name}' not registered"))
-}
-
-fn ids(g: &Gpu) -> GdnMixerIds {
-    // Every slot the forward never dispatches is UNREGISTERED, per
-    // `model::block::UNREGISTERED`'s own contract (a 0 there would silently
-    // run whatever kernel sits at index 0).
-    let bwd = UNREGISTERED;
-    GdnMixerIds {
-        kernels: KernelIds {
-            rmsnorm: idx(g, "rmsnorm"),
-            rms_inv: bwd,
-            rmsnorm_dx: bwd,
-            rmsnorm_dx_rows: bwd,
-            rmsnorm_dw: bwd,
-            rope: bwd,
-            rope_bwd: bwd,
-            gqa_scores: bwd,
-            gqa_apply: bwd,
-            attn_softmax: bwd,
-            gqa_dscores: bwd,
-            gqa_dv: bwd,
-            gqa_dq: bwd,
-            gqa_dk: bwd,
-            silu_mul: bwd,
-            silu_da: bwd,
-            silu_db: bwd,
-            rmsnorm_rows: bwd,
-        },
-        conv: ConvKernels { fwd: idx(g, "conv1d"), dx: bwd, dw: bwd },
-        chunk: GdnIds {
-            bmm: idx(g, "bmm"),
-            bmm_acc: idx(g, "bmm_acc"),
-            cumsum_step: idx(g, "gdn_chunk_cumsum_step"),
-            decay_mask: idx(g, "gdn_decay_mask"),
-            mask_strict_lower: idx(g, "gdn_mask_strict_lower"),
-            ut_step: idx(g, "gdn_ut_step"),
-            add_identity: idx(g, "gdn_add_identity"),
-            row_scale: idx(g, "scale_row"),
-            row_scale_off: idx(g, "gdn_row_scale_off"),
-            decay_scale: idx(g, "gdn_decay_scale"),
-            state_decay: idx(g, "gdn_state_decay"),
-            exp: idx(g, "exp"),
-            sub: idx(g, "sub"),
-            mul: idx(g, "mul"),
-            region_copy: idx(g, "region_copy"),
-            fast: None,
-        },
-        chunk_bwd: GdnBwdIds {
-            splice_add: bwd,
-            row_dot: bwd,
-            scale_add: bwd,
-            reverse_cumsum_step: bwd,
-            ut_bwd_dattn0: bwd,
-            ut_bwd_dtmat: bwd,
-            mask_strict_lower_bwd: bwd,
-            decay_mask_bwd: bwd,
-            decay_scale_bwd: bwd,
-            decay_scale_bwd_last: bwd,
-            state_decay_bwd_dscale: bwd,
-        },
-        nlc_nchw: idx(g, "nlc_nchw"),
-        nchw_nlc: idx(g, "nchw_nlc"),
-        silu: idx(g, "silu"),
-        silu_bwd: bwd,
-        concat_split: idx(g, "concat_split"),
-        concat2: idx(g, "concat2"),
-        l2norm_scale: idx(g, "l2norm_scale"),
-        l2norm_scale_dx: bwd,
-        sigmoid: idx(g, "sigmoid"),
-        sigmoid_bwd: bwd,
-        gdn_decay_gate: idx(g, "gdn_decay_gate"),
-        gdn_decay_gate_bwd: bwd,
-        kv_expand: idx(g, "kv_expand"),
-        kv_expand_bwd: bwd,
-        gdn_layout_permute: idx(g, "gdn_layout_permute"),
-        mul: idx(g, "mul"),
-        bias_grad: bwd,
-    }
-}
+use model::gdn::GdnShape;
+use model::gdn_mixer::{gdn_mixer_fwd, gdn_mixer_stream_fwd, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnOutputGate, GdnStream, FORWARD_KERNELS};
 
 /// nvh=2, khd=3, vhd=4, nkh=1 (group 2), conv kernel 3 - the same tiny,
 /// pairwise-distinct shape `gdn_mixer_equivalence.rs` uses, with `t`/`chunk`
 /// supplied per call.
 fn shape(t: u32, chunk: u32) -> GdnMixerShape {
-    GdnMixerShape { gdn: GdnShape { b: 1, h: 2, t, dk: 3, dv: 4, chunk }, nkh: 1, conv_kernel: 3, rms_eps: 1e-6 }
+    GdnMixerShape { gdn: GdnShape { b: 1, h: 2, t, dk: 3, dv: 4, chunk }, nkh: 1, conv_kernel: 3, rms_eps: 1e-6, out_gate: GdnOutputGate::Silu }
 }
 
 fn maxabs(a: &[f32], b: &[f32]) -> f32 {
@@ -153,7 +37,7 @@ fn maxabs(a: &[f32], b: &[f32]) -> f32 {
 
 #[brain_testutil::test]
 fn threading_the_stream_state_across_rounds_matches_the_whole_sequence_forward() {
-    let g = Gpu::new_cpu(KERNELS);
+    let g = Gpu::new_cpu(FORWARD_KERNELS);
     let whole = shape(8, 2);
     let (conv_dim, value_dim, nvh, khd, vhd) = (whole.conv_dim(), whole.value_dim(), whole.gdn.h, whole.gdn.dk, whole.gdn.dv);
     let t = whole.gdn.t;
@@ -169,7 +53,7 @@ fn threading_the_stream_state_across_rounds_matches_the_whole_sequence_forward()
     let norm_weight = g.storage_init("norm_weight", &rng.vec_scaled(vhd as usize, 1.0));
     let ones_khd = g.storage_init("ones_khd", &vec![1.0f32; khd as usize]);
     let w = GdnMixerWeights { conv1d_weight: &conv1d_weight, a_log: &a_log, dt_bias: &dt_bias, norm_weight: &norm_weight, ones_khd: &ones_khd };
-    let ids = ids(&g);
+    let ids = GdnMixerIds::resolve_forward(&g);
 
     // Reference: the whole 8 rows in one call, fresh state.
     let want = {
@@ -205,4 +89,38 @@ fn threading_the_stream_state_across_rounds_matches_the_whole_sequence_forward()
     let err = maxabs(&got, &want);
     println!("gdn_mixer_stream: 3+5 rounds vs one 8-row forward, maxabs = {err:e}");
     assert!(err < 1e-5, "streamed rounds diverged from the whole-sequence forward: maxabs={err}");
+}
+
+/// The gated norm's gate activation is the shape's: a sigmoid gate (Qwen4's `output_gate_type`) scales the same normed
+/// output by `sigmoid(z)` where the default scales it by `silu(z) = z * sigmoid(z)`, so the two outputs differ by exactly
+/// the factor `z` per element.
+#[brain_testutil::test]
+fn the_sigmoid_output_gate_scales_the_normed_output_by_sigmoid_z() {
+    let g = Gpu::new_cpu(FORWARD_KERNELS);
+    let silu_shape = shape(6, 2);
+    let sigmoid_shape = GdnMixerShape { out_gate: GdnOutputGate::Sigmoid, ..silu_shape };
+    let (conv_dim, value_dim, nvh, khd, vhd, t) = (silu_shape.conv_dim(), silu_shape.value_dim(), silu_shape.gdn.h, silu_shape.gdn.dk, silu_shape.gdn.dv, silu_shape.gdn.t);
+
+    let mut rng = Lcg::new(random_seed());
+    let mixed_qkv = g.storage_init("mixed_qkv", &rng.vec_scaled((t * conv_dim) as usize, 1.0));
+    let bproj = g.storage_init("bproj", &rng.vec_scaled((t * nvh) as usize, 1.0));
+    let aproj = g.storage_init("aproj", &rng.vec_scaled((t * nvh) as usize, 1.0));
+    let z_h = rng.vec_scaled((t * value_dim) as usize, 1.0);
+    let z = g.storage_init("z", &z_h);
+    let conv1d_weight = g.storage_init("conv1d_weight", &rng.vec_scaled(conv_dim as usize * silu_shape.conv_kernel as usize, 1.0));
+    let a_log = g.storage_init("a_log", &rng.vec_scaled(nvh as usize, 1.0));
+    let dt_bias = g.storage_init("dt_bias", &rng.vec_scaled(nvh as usize, 1.0));
+    let norm_weight = g.storage_init("norm_weight", &rng.vec_scaled(vhd as usize, 1.0));
+    let ones_khd = g.storage_init("ones_khd", &vec![1.0f32; khd as usize]);
+    let w = GdnMixerWeights { conv1d_weight: &conv1d_weight, a_log: &a_log, dt_bias: &dt_bias, norm_weight: &norm_weight, ones_khd: &ones_khd };
+    let ids = GdnMixerIds::resolve_forward(&g);
+    let run = |sh: &GdnMixerShape| {
+        let (gated, _) = gdn_mixer_fwd(&g, &ids, sh, &w, &mixed_qkv, &bproj, &aproj, &z, t, false);
+        g.read(&gated, (t * value_dim) as usize)
+    };
+    let (by_silu, by_sigmoid) = (run(&silu_shape), run(&sigmoid_shape));
+    let scale = by_silu.iter().fold(0f32, |m, v| m.max(v.abs()));
+    let err = by_sigmoid.iter().zip(&by_silu).zip(&z_h).fold(0f32, |m, ((s, l), z)| m.max((s * z - l).abs())) / scale;
+    assert!(err < 1e-5, "sigmoid-gated output times z differs from the SiLU-gated output by {err:e} (relative)");
+    assert!(by_sigmoid.iter().zip(&by_silu).any(|(s, l)| (s - l).abs() > 1e-3 * scale), "the two gates must differ");
 }

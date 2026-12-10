@@ -3060,7 +3060,7 @@ impl Qwen35 {
             GdnCall::Decode(_) | GdnCall::DecodePool(_) | GdnCall::VerifyPool { .. } => GdnShape { b: n, h: nvh, t: 1, dk: khd, dv: vhd, chunk: 1 },
             GdnCall::Rows(_) => GdnShape { b: 1, h: nvh, t: n, dk: khd, dv: vhd, chunk: 1 },
         };
-        let shape = model::gdn_mixer::GdnMixerShape { gdn: gdn_shape, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps };
+        let shape = model::gdn_mixer::GdnMixerShape { gdn: gdn_shape, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
         // A decode or verify step of a layer holding `in_proj_qkv | in_proj_z` as one weight multiplies it in ONE product, and the
         // mixer reads the qkv and z columns of the product's rows in place.
         let fused_decode = self.qkvz_decode_weight(&p(FUSED_QKVZ_LEAF), &call, &shape, n);
@@ -4266,7 +4266,7 @@ impl Qwen35 {
         let p = |leaf: &str| format!("blocks.{l}.linear_attn.{leaf}");
         let gdn = GdnShape { b: self.b, h: c.linear_num_value_heads, t: self.run_len(), dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: self.run_chunk() };
         let layer = model::gdn_mixer::GdnLayerBwd {
-            shape: model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps },
+            shape: model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu },
             weights: model::gdn_mixer::GdnMixerWeights::by_leaf(|leaf| self.w(&p(leaf)), &self.ones_khd),
             grads: model::gdn_mixer::GdnMixerGrads::by_leaf(|leaf| self.trained_grad(&p(leaf))),
             acts: la,
@@ -6233,6 +6233,7 @@ impl Qwen35 {
             nkh: c.linear_num_key_heads,
             conv_kernel: c.linear_conv_kernel_dim,
             rms_eps: c.rms_eps,
+            out_gate: model::gdn_mixer::GdnOutputGate::Silu,
         };
         // A short round steps rows one at a time through the decode tape; a windowed, memory-carrying round has its
         // own chunk path (ring and bank), so it never takes this one.
@@ -7456,7 +7457,7 @@ impl Qwen35 {
             ("out_tok", g.read(&ia.out_tok, n * value_dim)),
             ("normed", g.read(&ia.normed, n * value_dim)),
             ("z", g.read(&ia.z, n * value_dim)),
-            ("z_silu", g.read(&ia.z_silu, n * value_dim)),
+            ("z_silu", g.read(&ia.z_gate, n * value_dim)),
             ("gated", g.read(&gdn.gated, n * value_dim)),
         ]
     }

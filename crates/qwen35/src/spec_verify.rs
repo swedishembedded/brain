@@ -169,7 +169,7 @@ impl Qwen35 {
     fn gdn_verify_shape(&self) -> model::gdn_mixer::GdnMixerShape {
         let c = &self.cfg;
         let gdn = model::gdn::GdnShape { b: 1, h: c.linear_num_value_heads, t: 1, dk: c.linear_key_head_dim, dv: c.linear_value_head_dim, chunk: 1 };
-        model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps }
+        model::gdn_mixer::GdnMixerShape { gdn, nkh: c.linear_num_key_heads, conv_kernel: c.linear_conv_kernel_dim, rms_eps: c.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu }
     }
 
     /// Whether this stage's device offers every kernel a verify pass runs and

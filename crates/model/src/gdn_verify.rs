@@ -102,7 +102,7 @@ pub fn gdn_mixer_verify_pooled_fused(
     snaps: &GdnRowSnapshots,
 ) -> Option<DeviceBuffer> {
     let gdn = shape.gdn;
-    if gdn.dk != 128 || gdn.dv != 128 || shape.conv_kernel != 4 || shape.nkh == 0 || !gdn.h.is_multiple_of(shape.nkh) {
+    if !shape.native_gate() || gdn.dk != 128 || gdn.dv != 128 || shape.conv_kernel != 4 || shape.nkh == 0 || !gdn.h.is_multiple_of(shape.nkh) {
         return None;
     }
     let gated = g.storage(n_tokens as u64 * shape.value_dim() as u64);

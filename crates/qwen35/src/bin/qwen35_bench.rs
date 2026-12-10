@@ -180,7 +180,7 @@ fn bench_gdn(gpu: &Gpu, cfg: &Qwen35Config, t: u32, reps: usize) {
     let ones_khd = gpu.storage_init("ones_khd", &vec![1.0f32; khd as usize]);
 
     let ids = GdnMixerIds::resolve(gpu);
-    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t, dk: khd, dv: vhd, chunk: model::gdn::gdn_chunk_size(t) }, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps };
+    let shape = GdnMixerShape { gdn: GdnShape { b: 1, h: nvh, t, dk: khd, dv: vhd, chunk: model::gdn::gdn_chunk_size(t) }, nkh: cfg.linear_num_key_heads, conv_kernel: cfg.linear_conv_kernel_dim, rms_eps: cfg.rms_eps, out_gate: model::gdn_mixer::GdnOutputGate::Silu };
     let weights = GdnMixerWeights { conv1d_weight: &conv1d_weight, a_log: &a_log, dt_bias: &dt_bias, norm_weight: &norm_weight, ones_khd: &ones_khd };
 
     report(gpu, &format!("GDN layer (T={t})"), reps, || {

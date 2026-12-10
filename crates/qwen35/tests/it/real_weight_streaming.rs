@@ -194,6 +194,7 @@ fn run_layer_parity(l: usize) {
                 nkh: cfg.linear_num_key_heads,
                 conv_kernel: cfg.linear_conv_kernel_dim,
                 rms_eps: cfg.rms_eps,
+                out_gate: model::gdn_mixer::GdnOutputGate::Silu,
             };
             let ones_khd = g.storage_init("ones_khd", &vec![1.0f32; khd as usize]);
             let weights = GdnMixerWeights {

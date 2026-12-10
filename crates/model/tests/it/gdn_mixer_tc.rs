@@ -31,7 +31,7 @@ use model::gdn_mixer::{gdn_mixer_bwd, gdn_mixer_fwd, GdnMixerGrads, GdnMixerShap
 use model::gdn_segment::{gdn_mixer_seg_bwd, gdn_mixer_seg_fwd, GdnMixerInputs};
 
 fn shape(t: u32, chunk: u32) -> GdnMixerShape {
-    GdnMixerShape { gdn: GdnShape { b: 1, h: 6, t, dk: 128, dv: 128, chunk }, nkh: 2, conv_kernel: 4, rms_eps: 1e-6 }
+    GdnMixerShape { gdn: GdnShape { b: 1, h: 6, t, dk: 128, dv: 128, chunk }, nkh: 2, conv_kernel: 4, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu }
 }
 
 struct Run {

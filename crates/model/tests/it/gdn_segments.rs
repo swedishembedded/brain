@@ -25,7 +25,7 @@ use model::gdn_segments::{gdn_mixer_segments_fwd, GdnSegmentPools, GdnSegmentRou
 const HEADS: u32 = 6;
 
 fn shape(t: u32, chunk: u32) -> GdnMixerShape {
-    GdnMixerShape { gdn: GdnShape { b: 1, h: HEADS, t, dk: 128, dv: 128, chunk }, nkh: 2, conv_kernel: 4, rms_eps: 1e-6 }
+    GdnMixerShape { gdn: GdnShape { b: 1, h: HEADS, t, dk: 128, dv: 128, chunk }, nkh: 2, conv_kernel: 4, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu }
 }
 
 fn max_rel(a: &[f32], reference: &[f32]) -> f64 {

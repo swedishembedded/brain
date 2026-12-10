@@ -73,7 +73,7 @@ impl Drop for PeakSampler {
 }
 
 fn real_shape(t: u32) -> GdnMixerShape {
-    GdnMixerShape { gdn: GdnShape { b: 1, h: 48, t, dk: 128, dv: 128, chunk: 64 }, nkh: 16, conv_kernel: 4, rms_eps: 1e-6 }
+    GdnMixerShape { gdn: GdnShape { b: 1, h: 48, t, dk: 128, dv: 128, chunk: 64 }, nkh: 16, conv_kernel: 4, rms_eps: 1e-6, out_gate: model::gdn_mixer::GdnOutputGate::Silu }
 }
 
 fn mib(b: u64) -> f64 {
