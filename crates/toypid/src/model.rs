@@ -688,20 +688,14 @@ impl Pid {
         self.gpu.read(&self.res[0], (self.b * self.t * self.cfg.d_model) as usize)
     }
 
-    /// Submit a single-sequence forward over `tokens` (B=1).
-    fn submit_logits(&self, tokens: &[u32]) -> u32 {
+    /// Inference: full logits for every position of a single sequence (B=1).
+    /// `self` must have been built with b=1 and t>=tokens.len().
+    pub fn logits_all(&self, tokens: &[u32]) -> Vec<f32> {
         let t_use = tokens.len() as u32;
         assert!(t_use <= self.t && self.b == 1, "decoder sized too small");
         let ignore = vec![IGNORE; t_use as usize];
         self.set_batch(tokens, &ignore);
         self.submit_forward(&self.forward_steps(1, t_use));
-        t_use
-    }
-
-    /// Inference: full logits for every position of a single sequence (B=1).
-    /// `self` must have been built with b=1 and t>=tokens.len().
-    pub fn logits_all(&self, tokens: &[u32]) -> Vec<f32> {
-        let t_use = self.submit_logits(tokens);
         self.gpu.read(&self.logits, (t_use * self.cfg.u_bins) as usize)
     }
 
