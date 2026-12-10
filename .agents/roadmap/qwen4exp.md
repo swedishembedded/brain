@@ -11,8 +11,9 @@ Scope: Qwen4-35B-A3B (`qwen4_moe`) hybrid MoE decoder (`crates/qwen4exp`), GGUF
 Registry row, the typed configuration (`config.rs`), the tensor manifest (`manifest.rs`), the PLE buffer
 derivation (`ple.rs`) and the safetensors importer (`import.rs`, BF16 and FP8) are in. The manifest derived from the
 config equals the real BF16 and FP8 headers name for name, dtype and shape (fixtures under `tests/fixtures`), the
-derived PLE buffers equal the stored ones, and both real headers open through the importer. GGUF import and the
-forward are not started. Facts established from the official checkpoint and reference implementation:
+derived PLE buffers equal the stored ones, and both real headers open through the importer. The text decoder runs on
+CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; GGUF import, the MTP head and vision are not
+started. Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -60,6 +61,21 @@ forward are not started. Facts established from the official checkpoint and refe
   margin of at least 7.6e-4, so no tie decides a golden selection. Op boundary for the device path: scores are
   `lightning_index_scores` with a constant head weight `1/sqrt(d)`, the list is `index_topk_*`, the read is an
   `lsa::Selection` (the `paged_sparse` kernels), rotations are `rope2d_partial`; only the pooling lacks a kernel.
+- The composed decoder (`Qwen4Model`, CPU): PLE contribution added to all four streams before the layer's attention
+  gated residual, then the token mixer (GDN or QSA) and the MoE block, each through its own gated residual; the
+  model-level mixer's read goes straight into `lm_head`. Weights are read per use by canonical name (`weights.rs`;
+  only selected experts, the tokens' embedding rows and the head in row blocks), so a release never becomes an f32
+  copy. Against the tiny goldens (r2 and r4, 66-token prefill plus two cached decode steps) every recorded stage of
+  every layer, the final read, the logits and the state after each phase (GDN recurrent state and convolution window,
+  QSA keys, values, pooled and open keys, PLE window and context) are within relative L2 6e-6 (logits about 1.1e-6,
+  worst a single-row shared-expert gate logit at 5.8e-6); expert indices and hashed ids exact. Token-by-token decode
+  equals one prefill to 4e-7 and the reference's uncached 68-token forward to 1e-6. Flipping the GDN gate back to
+  SiLU fails the gate. Not materialised by the port (pinned by later stages): GDN `conv.out`/`core.out`, QSA
+  `q_norm`/`k_norm`/probabilities/indexer internals (QSA's own test compares those), PLE `norm_key`/`norm_query`.
+  The GDN gated norm's gate is `GdnMixerShape::out_gate` (sigmoid here); the SiLU-only native decode, verify and
+  segment kernels decline a sigmoid gate, so a device path needs native sigmoid variants or runs the portable chain.
+  The reference's GDN convolution cache keeps the last `kernel` inputs per channel, the port the `kernel - 1` the
+  next step reads.
 - Reference goldens: `tools/goldens/qwen4exp_dump_reference.py` writes a tiny
   6-layer model in the release naming plus stage, decode and cache taps into
   `testdata/golden/qwen4exp/tiny/` for two QSA settings (ratio 2 and the real
@@ -103,8 +119,10 @@ forward are not started. Facts established from the official checkpoint and refe
   whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
-- Forward pass on CPU, then CUDA/Vulkan: PLE projections and norms on the device, QSA device kernels (group pooling) and
-  its attention generic over the float type for the f64 gradcheck, MTP, vision.
+- The MTP head (the next item: a full hybrid block, oracle the llama.cpp MTP artifact), then vision.
+- The forward on CUDA/Vulkan: projections, norms and gated residuals on the device, PLE projections and norms on the
+  device, QSA device kernels (group pooling), native GDN decode kernels with the sigmoid gate. Real-checkpoint parity
+  on a reduced real-weight slice.
 - Serving state (recurrent state, compressed indexer cache, sparse KV),
   residency and cost-aware scheduling, speculative decode. Multi-GPU paged
   serving is shared work tracked in `qwen35moe.md` and is proven on an existing

@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 homepage.workspace = true
-description = "Qwen4-35B-A3B hybrid Gated-DeltaNet/QSA sparse-MoE decoder with gated residual streams and N-gram embeddings: the typed configuration."
+description = "Qwen4-35B-A3B hybrid Gated-DeltaNet/QSA sparse-MoE decoder with gated residual streams and N-gram embeddings: configuration, import and the CPU forward."
 
 [lib]
 name = "qwen4exp"
@@ -17,8 +17,10 @@ path = "src/lib.rs"
 brain-checkpoint.workspace = true
 # The byte-level BPE vocabulary and the JSON reader of the chat encoding.
 brain-data.workspace = true
-# The PLE forward: engram hash and gate, dilated short convolution, host math, and the device that runs them.
+# The forward: PLE, GDN, MoE, QSA and gated-residual math from the shared layers, and the device that runs them.
 brain-gpu-core.workspace = true
+# The MoE block's kernel sources, registered by name.
+brain-kernels.workspace = true
 brain-model.workspace = true
 fancy-regex.workspace = true
 serde.workspace = true

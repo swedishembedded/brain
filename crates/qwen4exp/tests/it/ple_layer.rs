@@ -19,7 +19,7 @@ use brain_testutil::parity::Report;
 use checkpoint::safetensors;
 use gpu_core::Gpu;
 use qwen4exp::config::TextConfig;
-use qwen4exp::ple_layer::{self, NgramRows, PleLayer, PleOutput, PleState, PleWeights, ReleaseRows};
+use qwen4exp::ple_layer::{self, LayerRows, NgramRows, PleLayer, PleOutput, PleState, PleWeights};
 use qwen4exp::Qwen4Config;
 
 use crate::support::{tiny_config, value, Release, TempDir};
@@ -211,14 +211,14 @@ fn a_layer_loaded_from_a_release_reads_its_tensors_and_table_rows() {
     let config = tiny_config();
     let source = qwen4exp::import::open_dir(dir.path(), &config, qwen4exp::import::ImportScope::default()).unwrap_or_else(|e| panic!("{e}"));
 
-    let weights = PleWeights::from_source(&source, 1).unwrap_or_else(|e| panic!("{e}"));
+    let weights = PleWeights::from_weights(&source, 1).unwrap_or_else(|e| panic!("{e}"));
     let stored = "model.language_model.layers.1.ple.key_proj.weight";
     assert_eq!(weights.key_proj, (0..weights.key_proj.len() as u64).map(|i| value(stored, i)).collect::<Vec<_>>());
     let gain = "model.language_model.layers.1.ple.norm_conv.weight";
     assert_eq!(weights.norm_conv, (0..weights.norm_conv.len() as u64).map(|i| 1.0 + value(gain, i)).collect::<Vec<_>>(), "gains are served as applied (1 + w)");
 
     let layer = PleLayer::new(&config.text, 0, weights).unwrap_or_else(|e| panic!("{e}"));
-    let table = ReleaseRows { source: &source, layer: 1 };
+    let table = LayerRows { weights: &source, layer: 1 };
     let g = gpu();
     let (tokens, c) = ([3u32, 17, 17, 40], config.text.hc.count * config.text.hidden_size);
     let hidden: Vec<f32> = (0..tokens.len() * c).map(|i| ((i * 7 % 23) as f32 - 11.0) / 8.0).collect();

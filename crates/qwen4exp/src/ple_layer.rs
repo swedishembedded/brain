@@ -32,8 +32,8 @@ use model::hostmath;
 use model::short_conv::{self, conv_state_tail_step, short_conv_fwd, BaseLayout, ShortConvIds, ShortConvShape};
 
 use crate::config::TextConfig;
-use crate::import::Qwen4Source;
 use crate::ple::{self, PleBuffers};
+use crate::weights::Weights;
 
 /// The floor under `|dot|` before the gate's square root.
 const GATE_CLAMP: f32 = 1e-6;
@@ -52,15 +52,15 @@ pub trait NgramRows {
     fn rows(&self, rows: &[u64]) -> Result<Vec<f32>, String>;
 }
 
-/// The table of decoder layer `layer` in an opened release: its shards stay on disk and only the asked rows are read.
-pub struct ReleaseRows<'a> {
-    pub source: &'a Qwen4Source,
+/// Decoder layer `layer`'s N-gram table, served from its [`Weights`].
+pub struct LayerRows<'a> {
+    pub weights: &'a dyn Weights,
     pub layer: usize,
 }
 
-impl NgramRows for ReleaseRows<'_> {
+impl NgramRows for LayerRows<'_> {
     fn rows(&self, rows: &[u64]) -> Result<Vec<f32>, String> {
-        self.source.ple_rows(self.layer, rows).map_err(|e| e.to_string())
+        self.weights.ple_rows(self.layer, rows)
     }
 }
 
@@ -81,13 +81,9 @@ pub struct PleWeights {
 }
 
 impl PleWeights {
-    /// The tensors of decoder layer `layer` of an opened release, decoded to f32.
-    pub fn from_source(source: &Qwen4Source, layer: usize) -> Result<PleWeights, String> {
-        let read = |leaf: &str| -> Result<Vec<f32>, String> {
-            let name = format!("blocks.{layer}.ple.{leaf}");
-            let n = source.packed().descriptor(&name).ok_or_else(|| format!("{name} is not served"))?.numel();
-            source.packed().read_range(&name, 0, n).map_err(|e| format!("{name}: {e}"))?.ok_or_else(|| format!("{name}: not readable"))
-        };
+    /// The tensors of decoder layer `layer`, decoded to f32.
+    pub fn from_weights(weights: &dyn Weights, layer: usize) -> Result<PleWeights, String> {
+        let read = |leaf: &str| weights.tensor(&format!("blocks.{layer}.ple.{leaf}"));
         Ok(PleWeights {
             key_proj: read("key_proj.weight")?,
             value_proj: read("value_proj.weight")?,
@@ -108,9 +104,24 @@ pub struct PleState {
 }
 
 impl PleState {
+    /// The state of a sequence that has seen nothing, for a PLE layer of `text`.
+    pub fn new(text: &TextConfig) -> PleState {
+        let window = text.hc.count * text.hidden_size * (text.ple.conv_kernel_size - 1) * text.ple.ngram_size;
+        PleState { history: NgramHistory::new(), window: vec![0.0; window] }
+    }
+
     /// The convolution's input window, `[hc * hidden, (taps - 1) * dilation]`.
     pub fn window(&self) -> &[f32] {
         &self.window
+    }
+
+    /// The last `ngram_size - 1` token ids the sequence has seen, oldest first, padded in front with `pad` (the
+    /// end-of-sequence id): the reference's cached context.
+    pub fn context(&self, ngram_size: usize, pad: i64) -> Vec<i64> {
+        let tail = self.history.tail();
+        let mut ids = vec![pad; (ngram_size - 1).saturating_sub(tail.len())];
+        ids.extend(tail.iter().map(|t| t.unwrap_or(pad)));
+        ids
     }
 }
 
@@ -192,12 +203,7 @@ impl PleLayer {
     /// The last `ngram_size - 1` token ids a sequence has seen, oldest first, padded in front with the
     /// end-of-sequence id: the reference's cached context.
     pub fn context(&self, state: &PleState) -> Vec<i64> {
-        let pad = self.layout.pad_id;
-        let want = self.layout.max_ngram - 1;
-        let tail = state.history.tail();
-        let mut ids = vec![pad; want - tail.len()];
-        ids.extend(tail.iter().map(|t| t.unwrap_or(pad)));
-        ids
+        state.context(self.layout.max_ngram, self.layout.pad_id)
     }
 
     fn channels(&self) -> usize {

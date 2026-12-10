@@ -15,6 +15,7 @@ mod encoding;
 mod gated_residual;
 mod import;
 mod manifest;
+mod model;
 mod ple;
 mod ple_layer;
 mod qsa;

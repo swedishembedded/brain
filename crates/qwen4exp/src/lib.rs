@@ -11,17 +11,29 @@
 //! - [`encoding`]: the chat protocol, messages to token ids and generated tokens back to messages.
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
 //! - [`manifest`]: every tensor the configuration implies, as stored and as the model asks for it.
+//! - [`model`]: the text decoder, token ids to logits, for a prefill chunk or one decoded token.
+//! - [`layer`]: one decoder layer and the per-sequence state it carries.
 //! - [`ple`]: the integer buffers of a per-layer-embedding layer, derived from the configuration.
 //! - [`ple_layer`]: the per-layer-embedding forward, for a prefill chunk or one decoded token.
+//! - [`trace`]: a forward's intermediate tensors under the reference's module paths.
+//! - [`weights`]: where the forward reads its parameters, decoded per use.
 
 pub mod config;
 pub mod encoding;
+mod gdn_layer;
 pub mod import;
+pub mod layer;
 pub mod manifest;
+pub mod model;
+mod moe_layer;
 pub mod ple;
 pub mod ple_layer;
+mod qsa_layer;
+pub mod trace;
+pub mod weights;
 
 pub use config::{ConfigError, LayerType, Qwen4Config};
+pub use model::{Qwen4Model, Qwen4State};
 
 /// The `general.architecture` value of the release's GGUF files, the spelling of the `qwen4exp` row in `brain-arch`.
 pub const GGUF_ARCHITECTURE: &str = "qwen4exp";

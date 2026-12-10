@@ -42,10 +42,16 @@ pub fn half_split_table(head_dim: usize, theta: f32, t: usize) -> RopeTable {
 /// `torch.polar(ones, outer(arange(t), freqs))` holds them. The table carries no YaRN `attention_factor`: a caller
 /// whose reference applies none (DeepSeek V4) simply drops it, one that does scales its scores.
 pub fn inv_freq_table(inv_freq: &[f32], t: usize) -> RopeTable {
+    inv_freq_rows(inv_freq, 0, t)
+}
+
+/// [`inv_freq_table`]'s rows for positions `start..start + t` only, row `0` holding position `start`: what a cached
+/// decode step needs without building the table of every earlier position.
+pub fn inv_freq_rows(inv_freq: &[f32], start: usize, t: usize) -> RopeTable {
     let half = inv_freq.len();
     let mut cos = Vec::with_capacity(t * half);
     let mut sin = Vec::with_capacity(t * half);
-    for pos in 0..t {
+    for pos in start..start + t {
         for inv in inv_freq {
             let angle = pos as f32 * inv;
             cos.push(angle.cos());
