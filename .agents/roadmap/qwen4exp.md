@@ -8,9 +8,11 @@ Scope: Qwen4-35B-A3B (`qwen4_moe`) hybrid MoE decoder (`crates/qwen4exp`), GGUF
 
 ## Status
 
-Registry row and the typed configuration (`crates/qwen4exp`, `config.rs`, checked against the official
-config fixture) are in. No tensor manifest, import or forward yet. Facts established from the official checkpoint and
-reference implementation:
+Registry row, the typed configuration (`config.rs`), the tensor manifest (`manifest.rs`), the PLE buffer
+derivation (`ple.rs`) and the safetensors importer (`import.rs`, BF16 and FP8) are in. The manifest derived from the
+config equals the real BF16 and FP8 headers name for name, dtype and shape (fixtures under `tests/fixtures`), the
+derived PLE buffers equal the stored ones, and both real headers open through the importer. GGUF import and the
+forward are not started. Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -71,8 +73,11 @@ reference implementation:
 
 ## Not started
 
-- Tensor manifest, safetensors (BF16, FP8) and
-  GGUF import including the row-lazy IQ4_NL PLE table.
+- GGUF import including the row-lazy IQ4_NL PLE table.
+- Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
+  not one contiguous slice, and `gqa_mixer` reads it so); the MTP head's `pre_fc_norm_*` gains have no reference, so
+  whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention
+  (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
 - Forward pass on CPU, then CUDA/Vulkan: gated residual streams, PLE (with a
   dilation parameter in `model::short_conv`), QSA indexer extension of

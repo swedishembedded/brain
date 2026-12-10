@@ -13,6 +13,8 @@ name = "qwen4exp"
 path = "src/lib.rs"
 
 [dependencies]
+# Header-only checkpoint reads, packed (BF16, FP8) tensors and per-expert views.
+brain-checkpoint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

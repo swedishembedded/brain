@@ -10,7 +10,7 @@ use crate::manifest::real_config;
 
 const STORED: &str = include_str!("../fixtures/ple-buffers.json");
 
-fn stored(key: &str) -> Vec<i64> {
+pub fn stored(key: &str) -> Vec<i64> {
     let v: Value = serde_json::from_str(STORED).unwrap();
     v[key].as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect()
 }

@@ -161,6 +161,25 @@ pub struct Entry {
     pub site: Site,
     pub trainability: Trainability,
     pub origin: Origin,
+    /// A norm gain stored as `w` and applied as `1 + w` (the release's `RMSNorm` initializes it to zero). The gated
+    /// DeltaNet norm is a plain weight and is not one. The MTP head's input norms are unreferenced by any
+    /// implementation of the release, so they are not marked.
+    pub zero_centered: bool,
+}
+
+/// The norm gains the release applies as `1 + w`.
+fn is_zero_centered(canonical: &str) -> bool {
+    const SUFFIXES: [&str; 8] = [
+        "hc_norm.weight",
+        "self_attn.q_norm.weight",
+        "self_attn.k_norm.weight",
+        "indexer.q_layernorm.weight",
+        "indexer.k_layernorm.weight",
+        "ple.norm_key.weight",
+        "ple.norm_query.weight",
+        "ple.norm_conv.weight",
+    ];
+    SUFFIXES.iter().any(|s| canonical == *s || canonical.ends_with(&format!(".{s}")))
 }
 
 impl Entry {
@@ -211,7 +230,8 @@ impl Builder<'_> {
     }
 
     fn entry(&mut self, canonical: String, shape: Vec<u64>, role: Role, site: Site, trainability: Trainability, origin: Origin) {
-        self.entries.push(Entry { canonical, shape, role, site, trainability, origin });
+        let zero_centered = is_zero_centered(&canonical);
+        self.entries.push(Entry { canonical, shape, role, site, trainability, origin, zero_centered });
     }
 
     /// A BF16 tensor stored and used whole: `<scope.stored>.<stored_leaf>` as `<scope.canonical>.<canonical_leaf>`.

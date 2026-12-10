@@ -2832,6 +2832,7 @@ name = "brain-qwen4exp"
 version = "8.0.0"
 dependencies = [
  "brain-arch",
+ "brain-checkpoint",
  "brain-testutil",
  "serde",
  "serde_json",

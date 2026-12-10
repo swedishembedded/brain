@@ -11,11 +11,11 @@ use qwen4exp::manifest::{Layout, Manifest, Origin, Role, Site, StoredDtype, Trai
 use qwen4exp::Qwen4Config;
 
 const CONFIG: &str = include_str!("../fixtures/config.json");
-const BF16_TENSORS: &str = include_str!("../fixtures/bf16-tensors.tsv");
-const FP8_TENSORS: &str = include_str!("../fixtures/fp8-tensors.tsv");
+pub const BF16_TENSORS: &str = include_str!("../fixtures/bf16-tensors.tsv");
+pub const FP8_TENSORS: &str = include_str!("../fixtures/fp8-tensors.tsv");
 
 /// The scale block of the FP8 release's `quantization_config`.
-const FP8_BLOCK: u32 = 128;
+pub const FP8_BLOCK: u32 = 128;
 
 pub fn real_config() -> Qwen4Config {
     Qwen4Config::from_json_checked(CONFIG).unwrap_or_else(|e| panic!("{e}"))
@@ -34,7 +34,7 @@ fn expand(pattern: &str) -> Vec<String> {
 }
 
 /// The fixture's tensors: name to (dtype, shape).
-fn parse(fixture: &str) -> BTreeMap<String, (String, Vec<u64>)> {
+pub fn parse(fixture: &str) -> BTreeMap<String, (String, Vec<u64>)> {
     let mut out = BTreeMap::new();
     for line in fixture.lines() {
         let [pattern, dtype, shape] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("fixture line {line:?}") };
