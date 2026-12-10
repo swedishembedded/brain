@@ -27,6 +27,7 @@
 //! remain is written once.
 
 pub mod linalg;
+pub mod scalar;
 
 /// `y = x * rsqrt(mean(x²) + eps) * g`, row-wise over `rows × d`.
 ///

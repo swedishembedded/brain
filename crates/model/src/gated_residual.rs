@@ -26,52 +26,7 @@
 //! its backward needs as [`Saved`]; a trainer that keeps them calls [`Mixer::backward`] directly, one that
 //! recomputes calls [`Mixer::forward`] again from the stored stream input first (`model::saved::SavedPolicy`).
 
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
-
-/// Scalar the mixer math is generic over.
-pub trait Fp:
-    Copy
-    + PartialOrd
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
-    + AddAssign
-    + 'static
-{
-    const ZERO: Self;
-    const ONE: Self;
-    /// `v` rounded to this type.
-    fn fr(v: f64) -> Self;
-    fn to_f64(self) -> f64;
-    fn exp(self) -> Self;
-    fn sqrt(self) -> Self;
-}
-
-macro_rules! fp_impl {
-    ($t:ty) => {
-        impl Fp for $t {
-            const ZERO: Self = 0.0;
-            const ONE: Self = 1.0;
-            fn fr(v: f64) -> Self {
-                v as $t
-            }
-            fn to_f64(self) -> f64 {
-                self as f64
-            }
-            fn exp(self) -> Self {
-                <$t>::exp(self)
-            }
-            fn sqrt(self) -> Self {
-                <$t>::sqrt(self)
-            }
-        }
-    };
-}
-
-fp_impl!(f32);
-fp_impl!(f64);
+use crate::hostmath::scalar::Fp;
 
 fn sigmoid<T: Fp>(x: T) -> T {
     T::ONE / (T::ONE + (-x).exp())
@@ -200,7 +155,7 @@ impl<'a, T: Fp> Mixer<'a, T> {
         let Shape { hc, d, rank, eps } = self.shape;
         let width = self.shape.width();
         self.check_rows("stream input", x.len(), width, rows)?;
-        let (eps, hc_t) = (T::fr(eps), T::fr(hc as f64));
+        let (eps, hc_t) = (T::from_f64(eps), T::from_f64(hc as f64));
         let inject_rows = if self.w.inject.is_some() { hc } else { 0 };
         let mut out = Forward {
             read: vec![T::ZERO; rows * d],
@@ -217,7 +172,7 @@ impl<'a, T: Fp> Mixer<'a, T> {
             let n = &mut out.saved.normed[r * width..(r + 1) * width];
             for g in 0..hc {
                 let xg = &xr[g * d..(g + 1) * d];
-                let mean_sq = xg.iter().fold(T::ZERO, |a, &v| a + v * v) / T::fr(d as f64);
+                let mean_sq = xg.iter().fold(T::ZERO, |a, &v| a + v * v) / T::from_f64(d as f64);
                 let inv = T::ONE / (mean_sq + eps).sqrt();
                 out.saved.inv_rms[r * hc + g] = inv;
                 for j in 0..d {
@@ -240,7 +195,7 @@ impl<'a, T: Fp> Mixer<'a, T> {
             if let Some(inject) = self.w.inject {
                 for g in 0..hc {
                     let q = dot(&inject[g * width..(g + 1) * width], n) / hc_t;
-                    out.inject[r * hc + g] = T::fr(2.0) * sigmoid(q);
+                    out.inject[r * hc + g] = T::from_f64(2.0) * sigmoid(q);
                 }
             }
         }
@@ -270,7 +225,7 @@ impl<'a, T: Fp> Mixer<'a, T> {
         self.check_rows("saved inverse rms", saved.inv_rms.len(), hc, rows)?;
         self.check_rows("saved pre-activation", saved.pre_act.len(), rank, rows)?;
         self.check_rows("saved gate", saved.gate.len(), width, rows)?;
-        let hc_t = T::fr(hc as f64);
+        let hc_t = T::from_f64(hc as f64);
         let mut grads = WeightGrads {
             norm_gain: vec![T::ZERO; width],
             down: vec![T::ZERO; rank * width],
@@ -315,8 +270,8 @@ impl<'a, T: Fp> Mixer<'a, T> {
             // inject = 2 sigmoid(W n / hc)
             if let (Some(wi), Some(gi)) = (self.w.inject, grads.inject.as_mut()) {
                 for g in 0..hc {
-                    let s = inject[r * hc + g] / T::fr(2.0);
-                    let dq = dinject[r * hc + g] * T::fr(2.0) * s * (T::ONE - s) / hc_t;
+                    let s = inject[r * hc + g] / T::from_f64(2.0);
+                    let dq = dinject[r * hc + g] * T::from_f64(2.0) * s * (T::ONE - s) / hc_t;
                     for i in 0..width {
                         gi[g * width + i] += dq * n[i];
                         dn[i] += wi[g * width + i] * dq;
