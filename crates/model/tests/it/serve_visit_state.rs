@@ -177,7 +177,7 @@ impl Looped {
                 let hist = self.pool.conv_rows(g, visit, state, &states);
                 let s = ShortConvShape::static_taps(n, c, TAPS, BaseLayout::ChannelMajor).residual_scaled(CONV_SCALE).with_history();
                 let tail = g.storage(u64::from(c * (TAPS - 1)));
-                g.submit(&[], &[short_conv_fwd(g, &self.conv_ids, &s, x, None, base, None, Some(&hist), &y), conv_state_tail_step(g, &self.conv_ids, n, c, TAPS, x, &hist, &tail)]);
+                g.submit(&[], &[short_conv_fwd(g, &self.conv_ids, &s, x, None, base, None, Some(&hist), &y), conv_state_tail_step(g, &self.conv_ids, &s, x, &hist, &tail)]);
                 self.pool.store_conv_rows(g, visit, state, &states, &tail);
             }
             Rows::Decode { tables } => {

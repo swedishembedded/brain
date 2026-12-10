@@ -4,7 +4,7 @@
 //! Spec of the short causal convolution family (`model::short_conv`): for static and dynamic taps, with and without the
 //! fused residual and scale, document segments and a carried history,
 //!
-//! - the forward equals an f64 oracle of the formula;
+//! - the forward equals an f64 oracle of the formula, dilated (taps `dilation` rows apart) or not;
 //! - the backward (dx, d-base, d-dyn) equals central differences of that oracle;
 //! - the single-token step over a ring state, token by token, equals the whole-block forward;
 //! - a chunked prefill with the state a chunk leaves equals the unchunked forward;
@@ -73,6 +73,13 @@ fn case(rng: &mut Lcg, dynamic: bool, layout: BaseLayout, res: Option<f32>, segm
     }
 }
 
+/// The same case with taps `dilation` rows apart and a history long enough for the widest reach.
+fn dilated(mut cs: Case, rng: &mut Lcg, dilation: u32) -> Case {
+    cs.shape.dilation = dilation;
+    cs.hist = rng.vec_scaled((C * cs.shape.state_len()) as usize, 1.0);
+    cs
+}
+
 fn tap_index(shape: &ShortConvShape, j: usize, c: usize) -> usize {
     shape.base_off as usize + if shape.base_layout == BaseLayout::ChannelMajor { c * TAPS as usize + (TAPS as usize - 1 - j) } else { j * C as usize + c }
 }
@@ -87,11 +94,12 @@ fn oracle(cs: &Case, x: &[f64], dyn_taps: &[f64], base: &[f64]) -> Vec<f64> {
             let mut acc = 0.0;
             for j in 0..taps {
                 let in_block = t % sh.block as usize;
-                let xv = if j <= in_block {
-                    let s = t - j;
+                let back = j * sh.dilation as usize;
+                let xv = if back <= in_block {
+                    let s = t - back;
                     if sh.segments && cs.seg[s] != cs.seg[t] { 0.0 } else { x[s * c + ci] }
                 } else if sh.history && (!sh.segments || cs.seg[0] == cs.seg[t]) {
-                    f64::from(cs.hist[ci * (taps - 1) + (taps - 1 - j + t)])
+                    f64::from(cs.hist[ci * sh.state_len() as usize + (sh.state_len() as usize - back + t)])
                 } else {
                     0.0
                 };
@@ -160,6 +168,13 @@ fn matrix(rng: &mut Lcg) -> Vec<Case> {
         }
     }
     out.push(case(rng, true, BaseLayout::TapMajor, None, false, false, 1)); // blocks of one row: no history at all
+    let plain = out.len();
+    for dilation in [2, 3] {
+        for i in 0..plain {
+            let copy = Case { shape: out[i].shape, x: out[i].x.clone(), dyn_taps: out[i].dyn_taps.clone(), base: out[i].base.clone(), seg: out[i].seg.clone(), hist: Vec::new() };
+            out.push(dilated(copy, rng, dilation));
+        }
+    }
     out
 }
 
@@ -220,16 +235,16 @@ fn stepping_token_by_token_equals_the_whole_block() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
     let mut rng = Lcg::new(random_seed());
-    for dynamic in [false, true] {
+    for (dynamic, dilation) in [(false, 1), (true, 1), (false, 3), (true, 3)] {
         for res in [None, Some(1.0 / 3.0f32)] {
             let layout = if dynamic { BaseLayout::TapMajor } else { BaseLayout::ChannelMajor };
-            let cs = case(&mut rng, dynamic, layout, res, false, false, N);
+            let cs = dilated(case(&mut rng, dynamic, layout, res, false, false, N), &mut rng, dilation);
             let whole = forward(&g, &ids, &cs).y;
             // One sequence, one token at a time.
             let mut shape = cs.shape;
             shape.n = 1;
             shape.block = 1;
-            let hist = g.storage_init("hist", &vec![0.0; (C * (TAPS - 1)) as usize]);
+            let hist = g.storage_init("hist", &vec![0.0; (C * shape.state_len()) as usize]);
             let base = g.storage_init("base", &cs.base);
             for t in 0..N as usize {
                 let x = g.storage_init("x", &cs.x[t * C as usize..(t + 1) * C as usize]);
@@ -250,28 +265,31 @@ fn a_chunked_prefill_over_the_carried_state_equals_the_unchunked_forward() {
     let g = gpu_core::testgpu::dev(pipes());
     let ids = ids(&g);
     let mut rng = Lcg::new(random_seed());
-    let cs = case(&mut rng, true, BaseLayout::TapMajor, Some(1.0 / 3.0), false, false, N);
-    let whole = forward(&g, &ids, &cs).y;
-    // Chunks of 5, 1 (shorter than the state) and 5 rows.
-    let (base, mut hist) = (g.storage_init("base", &cs.base), g.storage_init("hist", &vec![0.0; (C * (TAPS - 1)) as usize]));
-    let mut at = 0usize;
-    for rows in [5usize, 1, 5] {
-        let mut shape = cs.shape;
-        shape.n = rows as u32;
-        shape.block = rows as u32;
-        shape.history = true;
-        let x = g.storage_init("x", &cs.x[at * C as usize..(at + rows) * C as usize]);
-        // The per-token taps of these rows, still addressed from the start of the chunk's own projection rows.
-        let d = g.storage_init("dyn", &cs.dyn_taps[at * STRIDE as usize..(at + rows) * STRIDE as usize]);
-        let y = g.storage(rows as u64 * u64::from(C));
-        let next = g.storage(u64::from(C * (TAPS - 1)));
-        g.submit(&[], &[short_conv_fwd(&g, &ids, &shape, &x, Some(&d), &base, None, Some(&hist), &y), conv_state_tail_step(&g, &ids, rows as u32, C, TAPS, &x, &hist, &next)]);
-        let got = g.read(&y, rows * C as usize);
-        for i in 0..rows * C as usize {
-            near(got[i], f64::from(whole[at * C as usize + i]), &format!("chunk at {at}"), i);
+    for dilation in [1, 3] {
+        let cs = dilated(case(&mut rng, true, BaseLayout::TapMajor, Some(1.0 / 3.0), false, false, N), &mut rng, dilation);
+        let whole = forward(&g, &ids, &cs).y;
+        // Chunks of 5, 1 (shorter than the state) and 5 rows.
+        let state = (C * cs.shape.state_len()) as usize;
+        let (base, mut hist) = (g.storage_init("base", &cs.base), g.storage_init("hist", &vec![0.0; state]));
+        let mut at = 0usize;
+        for rows in [5usize, 1, 5] {
+            let mut shape = cs.shape;
+            shape.n = rows as u32;
+            shape.block = rows as u32;
+            shape.history = true;
+            let x = g.storage_init("x", &cs.x[at * C as usize..(at + rows) * C as usize]);
+            // The per-token taps of these rows, still addressed from the start of the chunk's own projection rows.
+            let d = g.storage_init("dyn", &cs.dyn_taps[at * STRIDE as usize..(at + rows) * STRIDE as usize]);
+            let y = g.storage(rows as u64 * u64::from(C));
+            let next = g.storage(state as u64);
+            g.submit(&[], &[short_conv_fwd(&g, &ids, &shape, &x, Some(&d), &base, None, Some(&hist), &y), conv_state_tail_step(&g, &ids, &shape, &x, &hist, &next)]);
+            let got = g.read(&y, rows * C as usize);
+            for i in 0..rows * C as usize {
+                near(got[i], f64::from(whole[at * C as usize + i]), &format!("dilation {dilation} chunk at {at}"), i);
+            }
+            hist = next;
+            at += rows;
         }
-        hist = next;
-        at += rows;
     }
 }
 

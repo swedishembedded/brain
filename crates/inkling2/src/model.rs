@@ -1154,7 +1154,7 @@ impl Inkling2 {
                 self.flush(s);
                 let hist = pool.conv_rows(g, visit, state, states);
                 let tail = g.storage(u64::from(c * (k - 1)));
-                g.submit(&[], &[short_conv_fwd(g, &self.k.conv, &shape.with_history(), x, dynamic, base, None, Some(&hist), &y), conv_state_tail_step(g, &self.k.conv, t, c, k, x, &hist, &tail)]);
+                g.submit(&[], &[short_conv_fwd(g, &self.k.conv, &shape.with_history(), x, dynamic, base, None, Some(&hist), &y), conv_state_tail_step(g, &self.k.conv, &shape, x, &hist, &tail)]);
                 pool.store_conv_rows(g, visit, state, states, &tail);
             }
             Rows::Decode { pool, rows, .. } => {
@@ -1177,7 +1177,7 @@ impl Inkling2 {
         let g = self.g();
         let zero = g.storage(u64::from(c * (taps - 1)));
         let state = g.storage(u64::from(c * (taps - 1)));
-        s.push(model::short_conv::conv_state_tail_step(g, &self.k.conv, t, c, taps, x, &zero, &state));
+        s.push(model::short_conv::conv_state_tail_step(g, &self.k.conv, &ShortConvShape::static_taps(t, c, taps, BaseLayout::ChannelMajor), x, &zero, &state));
         self.tap(s, probe, key, &state, c * (taps - 1));
     }
 

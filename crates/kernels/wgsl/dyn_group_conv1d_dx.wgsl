@@ -16,7 +16,7 @@
 // Backward of dyn_group_conv1d.wgsl (same params, buffers and flags) w.r.t. x. With gg[t,c] = dy[t,c] * res_scale
 // (or dy when FLAG_RES_SCALE is off) the gradient of source row s is the sum over the taps j that read it:
 //
-//   dx[s,c] = sum_j [row t = s+j is in s's block, and (FLAG_SEG off or seg[t] == seg[s])] gg[t,c] * w(t,j,c)
+//   dx[s,c] = sum_j [row t = s+j*dilation is in s's block, and (FLAG_SEG off or seg[t] == seg[s])] gg[t,c] * w(t,j,c)
 //             + (FLAG_RES_SCALE ? gg[s,c] : 0)
 //   w(t,j,c) = base tap j of c + (FLAG_NO_DYN off ? dyn[t, j, group(c)] : 0)
 //
@@ -39,6 +39,7 @@ struct Params {
     dyn_stride: u32,
     dyn_off: u32,
     base_off: u32,
+    dilation: u32,
     block: u32,
     flags: u32,
     res_scale: f32,
@@ -69,10 +70,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
 
     var acc = 0.0;
     for (var j: u32 = 0u; j < p.taps; j = j + 1u) {
-        let t = s + j;
+        let back = j * p.dilation;
+        let t = s + back;
         if (t >= p.n) { break; }
-        // The reader row t must be at least j rows into its block, i.e. s is in the same block.
-        if (t % p.block < j) { continue; }
+        // The reader row t must be at least `back` rows into its block, i.e. s is in the same block.
+        if (t % p.block < back) { continue; }
         if (use_seg && seg[t] != seg[s]) { continue; }
         var w = 0.0;
         if ((p.flags & FLAG_BASE_CK) != 0u) { w = base[p.base_off + ci * p.taps + (p.taps - 1u - j)]; }

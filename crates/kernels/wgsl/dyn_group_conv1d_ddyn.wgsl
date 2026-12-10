@@ -15,7 +15,7 @@
 //
 // Backward of dyn_group_conv1d.wgsl (same params and flags, FLAG_NO_DYN off) w.r.t. `dyn`:
 //
-//   ddyn[t, j, g] = [j <= t % block, and (FLAG_SEG off or seg[t-j] == seg[t])] * sum_{c in group g} gg[t,c] * x[t-j,c]
+//   ddyn[t, j, g] = [j*dilation <= t % block, and (FLAG_SEG off or seg[t-j*dilation] == seg[t])] * sum_{c in group g} gg[t,c] * x[t-j*dilation,c]
 //
 // with gg = dy * res_scale (dy without FLAG_RES_SCALE). The gradient of the `taps * groups` window at `dyn_off` of
 // row t is OVERWRITTEN (other columns of the row, e.g. a second convolution's window, are not touched), at
@@ -36,6 +36,7 @@ struct Params {
     dyn_stride: u32,
     dyn_off: u32,
     base_off: u32,
+    dilation: u32,
     block: u32,
     flags: u32,
     res_scale: f32,
@@ -61,11 +62,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     if ((p.flags & FLAG_RES_SCALE) != 0u) { gs = p.res_scale; }
 
     var acc = 0.0;
-    let reach = j <= t % p.block;
-    if (reach && ((p.flags & FLAG_SEG) == 0u || seg[t - j] == seg[t])) {
+    let back = j * p.dilation;
+    let reach = back <= t % p.block;
+    if (reach && ((p.flags & FLAG_SEG) == 0u || seg[t - back] == seg[t])) {
         for (var k: u32 = 0u; k < p.group_size; k = k + 1u) {
             let ci = g * p.group_size + k;
-            acc = acc + dy[t * p.c + ci] * gs * x[(t - j) * p.c + ci];
+            acc = acc + dy[t * p.c + ci] * gs * x[(t - back) * p.c + ci];
         }
     }
     ddyn[t * p.dyn_stride + p.dyn_off + r] = acc;

@@ -12,9 +12,9 @@
 //
 // A causal depthwise conv over a short block whose weight is not a weight:
 //
-//   y[t,c] = sum_{j=0}^{K-1} (base[j,c] + dyn[t,j,group(c)]) * x[t-j,c]
+//   y[t,c] = sum_{j=0}^{K-1} (base[j,c] + dyn[t,j,group(c)]) * x[t-j*dilation,c]
 //
-// with `x[t-j,c] = 0` for `t < j` (the same implicit left zero-pad
+// with `x[t-j*dilation,c] = 0` for `t < j*dilation` (the same implicit left zero-pad
 // `conv1d.wgsl` applies via `pad = K-1`), `group(c) = c / group_size`, and
 // `dyn` PRODUCED BY A PROJECTION OF THE ACTIVATIONS - a different set of taps
 // for every token of every call.
@@ -51,7 +51,7 @@
 //           reads it), so a published convolution weight is read as it is.
 //   y    : `[n, c]`
 //   seg  : `[n]` u32 document id of each row; read only with FLAG_SEG
-//   hist : `[c, taps-1]` the previous `taps-1` inputs of each channel, oldest
+//   hist : `[c, state_len]`, `state_len = (taps-1)*dilation`: the previous `state_len` inputs of each channel, oldest
 //          first (`causal_conv1d_step`'s `hist`); read only with FLAG_HIST
 //
 // `n` is a whole number of blocks of `block` rows; pass `block = n` for one.
@@ -90,6 +90,7 @@ struct Params {
     dyn_stride: u32,
     dyn_off: u32,
     base_off: u32,
+    dilation: u32,
     block: u32,
     flags: u32,
     res_scale: f32,
@@ -119,12 +120,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     var acc = 0.0;
     for (var j: u32 = 0u; j < p.taps; j = j + 1u) {
         var xv = 0.0;
-        if (j <= in_block) {
-            let s = t - j;
+        let back = j * p.dilation;
+        if (back <= in_block) {
+            let s = t - back;
             if (!use_seg || seg[s] == seg[t]) { xv = x[s * p.c + ci]; }
         } else if (use_hist) {
-            // `block == n`, so `t == in_block` and the tap reaches `j - t` rows before the first row.
-            if (!use_seg || seg[0] == seg[t]) { xv = hist[ci * (p.taps - 1u) + (p.taps - 1u - j + t)]; }
+            // `block == n`, so `t == in_block` and the tap reaches `back - t` rows before the first row.
+            let state_len = (p.taps - 1u) * p.dilation;
+            if (!use_seg || seg[0] == seg[t]) { xv = hist[ci * state_len + (state_len - back + t)]; }
         } else {
             break;
         }

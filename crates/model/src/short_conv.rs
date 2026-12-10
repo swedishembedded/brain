@@ -16,7 +16,9 @@
 //! - **Dynamic** taps ([`ShortConvShape::dynamic_taps`]): the per-token taps come from a projection's output.
 //! - **Residual and scale**: `y = (conv(x) + x) * s` in the kernel ([`ShortConvShape::residual_scaled`]).
 //! - **Segments**: a document id per row; rows of different documents never convolve with each other.
-//! - **History**: the previous `taps-1` inputs of a sequence, for a chunk that continues it.
+//! - **Dilation**: tap `j` reads the input `j * dilation` rows back (a dilated depthwise convolution, Qwen4's PLE
+//!   branch: 4 taps, dilation 3). The ring state is `(taps - 1) * dilation` inputs ([`ShortConvShape::state_len`]).
+//! - **History**: the previous `state_len` inputs of a sequence, for a chunk that continues it.
 //!
 //! Everything is f32. With none of the options on, a convolution is exactly what it was before they existed.
 //! `ShortConvIds` names the kernels, resolved by the calling model against its registered pipeline list.
@@ -85,6 +87,8 @@ pub struct ShortConvShape {
     pub n: u32,
     pub c: u32,
     pub taps: u32,
+    /// Rows between neighbouring taps: tap `j` reads the input `j * dilation` rows back. `1` is the plain convolution.
+    pub dilation: u32,
     /// `None`: static taps only.
     pub dynamic: Option<DynTaps>,
     /// Element offset of the base kernel inside its tensor.
@@ -103,12 +107,23 @@ pub struct ShortConvShape {
 impl ShortConvShape {
     /// A static convolution of `n` rows, one sequence, over a base tensor in `layout`.
     pub fn static_taps(n: u32, c: u32, taps: u32, layout: BaseLayout) -> Self {
-        ShortConvShape { n, c, taps, dynamic: None, base_off: 0, base_layout: layout, block: n.max(1), res_scale: None, segments: false, history: false }
+        ShortConvShape { n, c, taps, dilation: 1, dynamic: None, base_off: 0, base_layout: layout, block: n.max(1), res_scale: None, segments: false, history: false }
     }
 
     /// A convolution whose taps are the static base plus per-token taps from a projection.
     pub fn dynamic_taps(n: u32, c: u32, taps: u32, dynamic: DynTaps) -> Self {
         ShortConvShape { dynamic: Some(dynamic), base_layout: BaseLayout::TapMajor, ..Self::static_taps(n, c, taps, BaseLayout::TapMajor) }
+    }
+
+    /// Tap `j` reads the input `j * dilation` rows back.
+    pub fn dilated(mut self, dilation: u32) -> Self {
+        self.dilation = dilation;
+        self
+    }
+
+    /// Inputs of history a sequence carries per channel: `(taps - 1) * dilation`.
+    pub fn state_len(&self) -> u32 {
+        (self.taps - 1) * self.dilation
     }
 
     /// `y = (conv(x) + x) * scale`.
@@ -136,7 +151,7 @@ impl ShortConvShape {
     }
 
     fn validate(&self) {
-        assert!(self.taps >= 1 && self.c >= 1 && self.block >= 1, "short conv: taps, c and block must be positive");
+        assert!(self.taps >= 1 && self.c >= 1 && self.block >= 1 && self.dilation >= 1, "short conv: taps, c, block and dilation must be positive");
         assert_eq!(self.n % self.block, 0, "short conv: n ({}) is not a whole number of blocks of {}", self.n, self.block);
         if let Some(d) = self.dynamic {
             assert!(d.group_size >= 1 && self.c.is_multiple_of(d.group_size), "short conv: group_size {} does not divide c {}", d.group_size, self.c);
@@ -167,7 +182,7 @@ impl ShortConvShape {
     /// The `dyn_group_conv1d*` parameter words (the step kernel's lack `block`).
     fn words(&self, with_history: bool, with_block: bool) -> Vec<u32> {
         let d = self.dynamic.unwrap_or(DynTaps { group_size: self.c, stride: 0, off: 0 });
-        let mut w = vec![self.n, self.c, self.taps, d.group_size, self.c / d.group_size, d.stride, d.off, self.base_off];
+        let mut w = vec![self.n, self.c, self.taps, d.group_size, self.c / d.group_size, d.stride, d.off, self.base_off, self.dilation];
         if with_block {
             w.push(self.block);
         }
@@ -178,7 +193,7 @@ impl ShortConvShape {
 }
 
 /// The convolution of `x [n, c]` into `y [n, c]`. `dyn_taps` is the projection output (required for dynamic taps),
-/// `seg` the per-row document ids, one `u32` per row (required with segments), `hist` the `[c, taps-1]` history
+/// `seg` the per-row document ids, one `u32` per row (required with segments), `hist` the `[c, state_len]` history
 /// (required with history).
 #[allow(clippy::too_many_arguments)]
 pub fn short_conv_fwd(
@@ -232,7 +247,7 @@ pub fn short_conv_bwd(
     steps
 }
 
-/// One decode token for each of `s.n` sequences, over the ring state `hist [n, c, taps-1]` (zeroed for a fresh
+/// One decode token for each of `s.n` sequences, over the ring state `hist [n, c, state_len]` (zeroed for a fresh
 /// sequence; shifted in place). `s.block`, segments and history do not apply.
 pub fn short_conv_step(g: &Gpu, ids: &ShortConvIds, s: &ShortConvShape, x: &DeviceBuffer, dyn_taps: Option<&DeviceBuffer>, base: &DeviceBuffer, hist: &DeviceBuffer, y: &DeviceBuffer) -> Step {
     s.validate();
@@ -241,9 +256,10 @@ pub fn short_conv_step(g: &Gpu, ids: &ShortConvIds, s: &ShortConvShape, x: &Devi
     g.step(ids.step, &[x, dyn_taps.unwrap_or(x), base, hist, y], &s.words(false, false), s.n * s.c)
 }
 
-/// The ring state after a prefill chunk of `t` rows of `c` channels (`x [t, c]`) that continued `hist_in`
-/// (`[c, taps-1]`, zeroed for a fresh sequence): the last `taps-1` inputs, into the separate `hist_out`.
-pub fn conv_state_tail_step(g: &Gpu, ids: &ShortConvIds, t: u32, c: u32, taps: u32, x: &DeviceBuffer, hist_in: &DeviceBuffer, hist_out: &DeviceBuffer) -> Step {
-    assert!(taps >= 2, "conv_state_tail_step: a single-tap convolution has no state");
-    g.step(ids.state_tail, &[x, hist_in, hist_out], &[t, c, taps], c * (taps - 1))
+/// The ring state after a prefill chunk of `s.n` rows (`x [n, c]`) that continued `hist_in` (`[c, state_len]`, zeroed
+/// for a fresh sequence): the last `state_len` inputs, into the separate `hist_out`.
+pub fn conv_state_tail_step(g: &Gpu, ids: &ShortConvIds, s: &ShortConvShape, x: &DeviceBuffer, hist_in: &DeviceBuffer, hist_out: &DeviceBuffer) -> Step {
+    s.validate();
+    assert!(s.taps >= 2, "conv_state_tail_step: a single-tap convolution has no state");
+    g.step(ids.state_tail, &[x, hist_in, hist_out], &[s.n, s.c, s.state_len()], s.c * s.state_len())
 }
