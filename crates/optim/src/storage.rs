@@ -72,7 +72,7 @@ impl MemBacking {
         const PAGE: usize = 4096;
         const PREFAULT_CHUNK: usize = 1 << 24;
         let mut bytes = vec![0u8; len as usize];
-        crate::par::chunks_mut(&mut bytes, PREFAULT_CHUNK, |_, chunk| chunk.iter_mut().step_by(PAGE).for_each(|b| *b = 0));
+        backend_cpu::par::chunks_mut(&mut bytes, PREFAULT_CHUNK, |_, chunk| chunk.iter_mut().step_by(PAGE).for_each(|b| *b = 0));
         MemBacking(bytes)
     }
 }
@@ -83,12 +83,12 @@ const PARALLEL_COPY_MIN: usize = 1 << 20;
 /// `dst.copy_from_slice(src)`, cut into contiguous pieces on the CPU pool when it is large: one core does not saturate
 /// the memory system, and a tile of optimizer state is megabytes.
 fn copy_parallel(dst: &mut [u8], src: &[u8]) {
-    let pieces = crate::par::threads().min(dst.len() / PARALLEL_COPY_MIN);
+    let pieces = backend_cpu::par::threads().min(dst.len() / PARALLEL_COPY_MIN);
     if pieces <= 1 {
         return dst.copy_from_slice(src);
     }
     let piece = dst.len().div_ceil(pieces);
-    crate::par::chunks_mut(dst, piece, |i, d| d.copy_from_slice(&src[i * piece..i * piece + d.len()]));
+    backend_cpu::par::chunks_mut(dst, piece, |i, d| d.copy_from_slice(&src[i * piece..i * piece + d.len()]));
 }
 
 impl Backing for MemBacking {

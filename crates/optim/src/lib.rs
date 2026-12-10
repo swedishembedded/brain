@@ -69,7 +69,6 @@ use paramstore::ParamStore;
 pub mod offload;
 pub use offload::OffloadAdam;
 
-mod par;
 pub mod codec;
 /// The device grad-norm reduction a host-side trainer reads back (a blocking read).
 pub mod gradnorm;
@@ -213,10 +212,7 @@ impl Optim {
     pub fn rounding_seed(&self) -> u64 {
         self.rounding_seed.get()
     }
-}
 
-/// The host-offloaded optimizer and the read-backs.
-impl Optim {
     /// Run `f` on the host optimizer of `ps`'s offloaded parameters, building it on first use.
     fn with_host<R>(&self, gpu: &Gpu, ps: &ParamStore, f: impl FnOnce(&mut OffloadAdam) -> R) -> R {
         let mut slot = self.host.borrow_mut();

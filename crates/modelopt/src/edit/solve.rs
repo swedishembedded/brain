@@ -208,9 +208,9 @@ impl<'a> HeldShare<'a> {
         linalg::cholesky_solve_rows(&pres.factor, inn, &mut z);
         let a: Vec<f64> = (0..ne).map(|j| dot(&k[j * inn..(j + 1) * inn], &y[j * inn..(j + 1) * inn])).collect();
         let mut b = vec![0.0f64; ne * nh];
-        par_rows(&mut b, nh, nh * inn, |j, row| row.iter_mut().enumerate().for_each(|(i, v)| *v = dot(&h[i * inn..(i + 1) * inn], &y[j * inn..(j + 1) * inn])));
+        backend_cpu::par::items_mut(&mut b, nh, nh * inn, |j, row| row.iter_mut().enumerate().for_each(|(i, v)| *v = dot(&h[i * inn..(i + 1) * inn], &y[j * inn..(j + 1) * inn])));
         let mut t = vec![0.0f64; nh * nh];
-        par_rows(&mut t, nh, nh * inn, |i, row| row.iter_mut().enumerate().for_each(|(j, v)| *v = dot(&h[i * inn..(i + 1) * inn], &z[j * inn..(j + 1) * inn])));
+        backend_cpu::par::items_mut(&mut t, nh, nh * inn, |i, row| row.iter_mut().enumerate().for_each(|(j, v)| *v = dot(&h[i * inn..(i + 1) * inn], &z[j * inn..(j + 1) * inn])));
         symmetrize(&mut t, nh);
         Ok(HeldShare::Dual { a, b, t, nh })
     }
@@ -258,7 +258,7 @@ fn symmetrize(s: &mut [f64], n: usize) {
 fn gram_of_rows(rows: &[f64], n: usize, width: usize) -> Vec<f64> {
     let cols: Vec<f64> = (0..width).flat_map(|c| (0..n).map(move |r| rows[r * width + c])).collect();
     let mut g = vec![0.0f64; width * width];
-    par_rows(&mut g, width, width * n, |i, row| row.iter_mut().enumerate().for_each(|(j, v)| *v = dot(&cols[i * n..(i + 1) * n], &cols[j * n..(j + 1) * n])));
+    backend_cpu::par::items_mut(&mut g, width, width * n, |i, row| row.iter_mut().enumerate().for_each(|(j, v)| *v = dot(&cols[i * n..(i + 1) * n], &cols[j * n..(j + 1) * n])));
     g
 }
 
@@ -297,11 +297,6 @@ pub struct Diagnostics {
     pub keys_rcond_bound: f64,
 }
 
-/// Run `f(i, row)` over consecutive `row_len`-wide rows of `buf`, in parallel where the host has threads to spare.
-fn par_rows(buf: &mut [f64], row_len: usize, work_per_row: usize, f: impl Fn(usize, &mut [f64]) + Sync) {
-    backend_cpu::par::items_mut(buf, row_len, work_per_row, f);
-}
-
 fn norm(v: impl Iterator<Item = f64>) -> f64 {
     v.map(|x| x * x).sum::<f64>().sqrt()
 }
@@ -334,7 +329,7 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
     xt.iter_mut().for_each(|v| *v /= lambda);
     // S = I + K^T X, symmetric positive definite (rows in parallel).
     let mut s = vec![0.0f64; n * n];
-    par_rows(&mut s, n, n * inn, |i, row| {
+    backend_cpu::par::items_mut(&mut s, n, n * inn, |i, row| {
         let ki = &k[i * inn..(i + 1) * inn];
         for (j, v) in row.iter_mut().enumerate() {
             *v = ki.iter().zip(&xt[j * inn..(j + 1) * inn]).map(|(a, b)| a * b).sum::<f64>() + if i == j { 1.0 } else { 0.0 };
@@ -372,13 +367,13 @@ pub fn solve(w: &[f32], out: usize, keys: &[f32], changes: &[f32], pres: &Preser
         // ||B A||_F^2 = tr(A A^T B^T B), both Grams built row by row in parallel.
         let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
         let mut aat = vec![0.0f64; n * n];
-        par_rows(&mut aat, n, n * inn, |i, row| {
+        backend_cpu::par::items_mut(&mut aat, n, n * inn, |i, row| {
             let ai = &a64[i * inn..(i + 1) * inn];
             row.iter_mut().enumerate().for_each(|(j, v)| *v = ai.iter().zip(&a64[j * inn..(j + 1) * inn]).map(|(x, y)| x * y).sum());
         });
         let bt: Vec<f64> = (0..n).flat_map(|j| (0..out).map(move |o| (o, j))).map(|(o, j)| f64::from(b[o * n + j])).collect();
         let mut btb = vec![0.0f64; n * n];
-        par_rows(&mut btb, n, n * out, |i, row| {
+        backend_cpu::par::items_mut(&mut btb, n, n * out, |i, row| {
             let bi = &bt[i * out..(i + 1) * out];
             row.iter_mut().enumerate().for_each(|(j, v)| *v = bi.iter().zip(&bt[j * out..(j + 1) * out]).map(|(x, y)| x * y).sum());
         });
@@ -442,9 +437,9 @@ pub fn solve_held(w: &[f32], out: usize, keys: &[f32], changes: &[f32], held: &[
     // Diagnostics: P = A K_all^T (`[n, total]`), and dW k_r = B P[:, r] for every key r, against what it asked.
     let a_used: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
     let mut p = vec![0.0f64; n * total];
-    par_rows(&mut p, total, total * inn, |j, row| row.iter_mut().enumerate().for_each(|(r, v)| *v = dot(&a_used[j * inn..(j + 1) * inn], &all[r * inn..(r + 1) * inn])));
+    backend_cpu::par::items_mut(&mut p, total, total * inn, |j, row| row.iter_mut().enumerate().for_each(|(r, v)| *v = dot(&a_used[j * inn..(j + 1) * inn], &all[r * inn..(r + 1) * inn])));
     let mut err = vec![0.0f64; total];
-    par_rows(&mut err, 1, out * n, |r, e| {
+    backend_cpu::par::items_mut(&mut err, 1, out * n, |r, e| {
         e[0] = (0..out)
             .map(|o| {
                 let got: f64 = (0..n).map(|j| f64::from(b[o * n + j]) * p[j * total + r]).sum();
@@ -457,7 +452,7 @@ pub fn solve_held(w: &[f32], out: usize, keys: &[f32], changes: &[f32], held: &[
     let drift: f64 = err[n..].iter().sum();
     let want: f64 = changes.iter().map(|&v| f64::from(v).powi(2)).sum();
     let mut aat = vec![0.0f64; n * n];
-    par_rows(&mut aat, n, n * inn, |i, row| row.iter_mut().enumerate().for_each(|(j, v)| *v = dot(&a_used[i * inn..(i + 1) * inn], &a_used[j * inn..(j + 1) * inn])));
+    backend_cpu::par::items_mut(&mut aat, n, n * inn, |i, row| row.iter_mut().enumerate().for_each(|(j, v)| *v = dot(&a_used[i * inn..(i + 1) * inn], &a_used[j * inn..(j + 1) * inn])));
     let bt: Vec<f64> = (0..n).flat_map(|j| (0..out).map(move |o| (o, j))).map(|(o, j)| f64::from(b[o * n + j])).collect();
     let btb: Vec<f64> = (0..n * n).map(|ij| dot(&bt[(ij / n) * out..(ij / n + 1) * out], &bt[(ij % n) * out..(ij % n + 1) * out])).collect();
     let dw_norm = aat.iter().zip(&btb).map(|(x, y)| x * y).sum::<f64>().max(0.0).sqrt();

@@ -35,6 +35,9 @@
 
 use paramstore::precision::StateFormat;
 
+/// Elements below which a piece is not worth a task of its own.
+const MIN_PIECE_ELEMS: usize = 1 << 16;
+
 /// Sign domain of a state slot; selects the 8-bit code map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotKind {
@@ -141,7 +144,7 @@ impl StateCodec {
         if pieces <= 1 {
             return self.decode_serial(data, scales, out);
         }
-        crate::par::chunks_mut(out, piece, |i, chunk| {
+        backend_cpu::par::chunks_mut(out, piece, |i, chunk| {
             let e0 = i * piece;
             let (d0, s0) = (self.data_bytes(e0), self.scale_bytes(e0));
             let (d1, s1) = (d0 + self.data_bytes(chunk.len()), s0 + self.scale_bytes(chunk.len()));
@@ -149,11 +152,12 @@ impl StateCodec {
         });
     }
 
-    /// Pieces (and their length in elements, a whole number of blocks) a tile of `n` elements is worked in:
+    /// Pieces (and their length in elements, a whole number of blocks) a tile of `n` elements is worked in, on
+    /// the CPU scheduler's pool; a body that reads only its own piece gives the serial loop's bits whatever the pool size:
     /// one piece unless the tile is large and the format costs more than a copy.
     fn split(&self, n: usize) -> (usize, usize) {
         let block = self.format.block().max(2);
-        let threads = crate::par::threads().min(n / crate::par::MIN_PIECE_ELEMS);
+        let threads = backend_cpu::par::threads().min(n / MIN_PIECE_ELEMS);
         if threads <= 1 {
             return (1, n.max(1));
         }
@@ -199,8 +203,8 @@ impl StateCodec {
             self.encode_serial(&vals[from..(from + piece).min(vals.len())], d, sc, rnd, base + from as u64);
         };
         match self.scale_bytes(piece) {
-            0 => crate::par::chunks_mut(data, self.data_bytes(piece), |i, d| encode_piece(i, d, &mut [])),
-            sb => crate::par::chunks2_mut(data, self.data_bytes(piece), scales, sb, encode_piece),
+            0 => backend_cpu::par::chunks_mut(data, self.data_bytes(piece), |i, d| encode_piece(i, d, &mut [])),
+            sb => backend_cpu::par::chunks2_mut(data, self.data_bytes(piece), scales, sb, encode_piece),
         }
     }
 

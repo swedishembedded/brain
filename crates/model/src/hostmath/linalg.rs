@@ -38,12 +38,6 @@ impl std::fmt::Display for NotPositiveDefinite {
 
 impl std::error::Error for NotPositiveDefinite {}
 
-/// Run `f(i, row)` over consecutive `row_len`-wide rows of `buf`, in parallel
-/// where the host has threads to spare.
-fn rows_par(buf: &mut [f64], row_len: usize, work_per_row: usize, f: impl Fn(usize, &mut [f64]) + Sync) {
-    backend_cpu::par::items_mut(buf, row_len, work_per_row, f);
-}
-
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -63,7 +57,7 @@ pub fn cholesky(a: &[f64], n: usize, ridge: f64) -> Result<Vec<f64>, NotPositive
         let diag = pivot.sqrt();
         row_j[j] = diag;
         let row_j = &row_j[..j];
-        rows_par(tail, n, j + 1, |k, row_i| {
+        backend_cpu::par::items_mut(tail, n, j + 1, |k, row_i| {
             let i = j + 1 + k;
             row_i[j] = (a[i * n + j] - dot(&row_i[..j], row_j)) / diag;
         });
@@ -79,7 +73,7 @@ pub fn cholesky_solve_rows(l: &[f64], n: usize, rhs: &mut [f64]) {
     if n == 0 {
         return;
     }
-    rows_par(rhs, n, n * n, |_, x| {
+    backend_cpu::par::items_mut(rhs, n, n * n, |_, x| {
         // L y = b, by rows of L.
         for i in 0..n {
             let li = &l[i * n..i * n + i];

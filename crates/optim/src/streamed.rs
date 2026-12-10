@@ -231,7 +231,7 @@ fn apply_rule_serial(rule: &Rule, scalars: StepScalars, w: &mut [f32], g: &[f32]
 
 /// Update every element of a tile with `rule`, spread over the CPU pool; the result is the same bits as the serial loop.
 fn apply_rule(rule: &Rule, scalars: StepScalars, w: &mut [f32], g: &[f32], s0: &mut [f32], s1: &mut [f32]) {
-    crate::par::zip3_mut(w, s0, s1, g, |w, s0, s1, g| {
+    backend_cpu::par::zip3_mut(w, s0, s1, g, |w, s0, s1, g| {
         let mut st = [*s0, *s1];
         rule.update(scalars, w, *g, &mut st);
         [*s0, *s1] = st;
@@ -710,7 +710,7 @@ impl<S: OptimizerStateStorage> StreamedOptimizer<S> {
             tasks.push(FusedPiece { slots, w, g, base: (start + i * piece) as u64 });
         }
         let rule = &self.rule;
-        crate::par::chunks_mut(&mut tasks, 1, |_, t| update_piece(&mut t[0], rule, scalars, nslots, rounds));
+        backend_cpu::par::chunks_mut(&mut tasks, 1, |_, t| update_piece(&mut t[0], rule, scalars, nslots, rounds));
         Ok(())
     }
 
