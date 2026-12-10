@@ -35,6 +35,21 @@ forward are not started. Facts established from the official checkpoint and refe
   I64 buffers (`layer_multipliers`, head offsets, head vocab sizes) are derived
   (splitmix64 and primes at or above the base vocabulary) and asserted equal to
   the stored values; the safetensors reader is float-only.
+  `qwen4exp::ple_layer` is the layer forward for a prefill chunk or one decoded token (hash, row gather, key and
+  value, gate, normalised dilated-convolution branch; the contribution is `gated + silu(conv(norm(gated)))`). It matches
+  every tiny-golden tap (hashed ids exactly; rows, key, value, gate, branch, contribution within 1.5e-6 absolute,
+  relative L2 at most 6.1e-7) for the prefill and both decode steps, and the convolution window (9 raw inputs per
+  channel, oldest first) and the 2 cached context ids after each. Non-obvious: the hash is the engram hash with EOS as the
+  dead position, but an EOS token still hashes with live look-backs (the dead position keeps its own row; only
+  look-backs through it are cut), which is `NgramHashLayout::with_live_own_hash`; the engram gate kernel's weight is
+  `norm_query gain * norm_key gain` (all three PLE norms are zero-centred, gain `1 + w`) and its `x + gate * value` output
+  is unused, the gated value being `gate * value` from its saved gate; the tiny golden is an F32 checkpoint the
+  importer does not open, so its test reads the F32 tensors directly and the importer path is tested on a tiny BF16
+  release. Projections, norms and SiLU run as host math; the gate and the convolution are kernels.
+- QSA equals dense causal attention below about 2051 tokens (512 complete
+  groups plus the always-visible tail), so real-checkpoint parity under 2.1K
+  tokens never exercises selection; selection is covered by a tiny-budget config
+  and explicit goldens around 2047-2049 tokens.
 - QSA equals dense causal attention below about 2051 tokens (512 complete
   groups plus the always-visible tail), so real-checkpoint parity under 2.1K
   tokens never exercises selection; selection is covered by a tiny-budget config
@@ -82,8 +97,7 @@ forward are not started. Facts established from the official checkpoint and refe
   whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
-- Forward pass on CPU, then CUDA/Vulkan: PLE (with a
-  dilation parameter in `model::short_conv`), QSA indexer extension of
+- Forward pass on CPU, then CUDA/Vulkan: PLE projections and norms on the device, QSA indexer extension of
   `model::lightning_index`, MTP, vision.
 - Serving state (recurrent state, compressed indexer cache, sparse KV),
   residency and cost-aware scheduling, speculative decode. Multi-GPU paged

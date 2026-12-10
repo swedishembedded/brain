@@ -16,6 +16,7 @@ mod gated_residual;
 mod import;
 mod manifest;
 mod ple;
+mod ple_layer;
 mod support;
 
 brain_testutil::main!();

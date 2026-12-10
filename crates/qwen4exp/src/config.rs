@@ -148,6 +148,9 @@ pub struct TextConfig {
     pub mtp: MtpConfig,
     pub output_gate_type: OutputGateType,
     pub vocab_size: usize,
+    /// The end-of-sequence id (the first of a list): the padding of an N-gram look-back and the token after which a
+    /// look-back never reaches.
+    pub eos_token_id: usize,
     pub rms_norm_eps: f64,
     pub max_position_embeddings: usize,
     pub tie_word_embeddings: bool,
@@ -251,9 +254,18 @@ struct RawText {
     mtp_use_dedicated_embeddings: bool,
     output_gate_type: OutputGateType,
     vocab_size: usize,
+    eos_token_id: EosTokenId,
     rms_norm_eps: f64,
     max_position_embeddings: usize,
     tie_word_embeddings: bool,
+}
+
+/// `eos_token_id` is one id or a list of them in a release's `config.json`; the first is the one the model pads with.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EosTokenId {
+    One(usize),
+    Many(Vec<usize>),
 }
 
 fn is_positive_finite(x: f64) -> bool {
@@ -357,6 +369,13 @@ impl RawText {
             return invalid("rms_norm_eps", "must be positive");
         }
 
+        let eos_token_id = match self.eos_token_id {
+            EosTokenId::One(id) => id,
+            EosTokenId::Many(ids) => match ids.first() {
+                Some(&id) => id,
+                None => return invalid("eos_token_id", "an empty list"),
+            },
+        };
         Ok(TextConfig {
             hidden_size: self.hidden_size,
             num_hidden_layers: layers,
@@ -410,6 +429,7 @@ impl RawText {
             },
             output_gate_type: self.output_gate_type,
             vocab_size: self.vocab_size,
+            eos_token_id,
             rms_norm_eps: self.rms_norm_eps,
             max_position_embeddings: self.max_position_embeddings,
             tie_word_embeddings: self.tie_word_embeddings,

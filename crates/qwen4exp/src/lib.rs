@@ -12,12 +12,14 @@
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
 //! - [`manifest`]: every tensor the configuration implies, as stored and as the model asks for it.
 //! - [`ple`]: the integer buffers of a per-layer-embedding layer, derived from the configuration.
+//! - [`ple_layer`]: the per-layer-embedding forward, for a prefill chunk or one decoded token.
 
 pub mod config;
 pub mod encoding;
 pub mod import;
 pub mod manifest;
 pub mod ple;
+pub mod ple_layer;
 
 pub use config::{ConfigError, LayerType, Qwen4Config};
 

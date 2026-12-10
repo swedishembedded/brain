@@ -17,13 +17,15 @@ path = "src/lib.rs"
 brain-checkpoint.workspace = true
 # The byte-level BPE vocabulary and the JSON reader of the chat encoding.
 brain-data.workspace = true
+# The PLE forward: engram hash and gate, dilated short convolution, host math, and the device that runs them.
+brain-gpu-core.workspace = true
+brain-model.workspace = true
 fancy-regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
 brain-arch.workspace = true
-brain-model.workspace = true
 brain-testutil.workspace = true
 hex.workspace = true
 sha2.workspace = true
