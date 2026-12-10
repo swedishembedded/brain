@@ -12,6 +12,7 @@ mod corrupt_header;
 mod e4m3_decode_bench;
 mod gguf_read_mapped;
 mod gguf_split;
+mod i64_buffers;
 mod mmap_decode_parallel;
 mod parameter_groups_release;
 mod quantize_to_gguf;

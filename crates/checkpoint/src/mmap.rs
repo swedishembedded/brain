@@ -367,6 +367,15 @@ impl MmapSafetensors {
         Some(raw.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
     }
 
+    /// One `I64` tensor, exact. The float readers decode `I64` through `f32`, which rounds the large integers (hash
+    /// multipliers, table offsets) a model stores as buffers. `None` for an unknown name or a tensor of another dtype.
+    pub fn tensor_i64(&self, name: &str) -> Option<Vec<i64>> {
+        let m = self.index.get(name).filter(|m| m.dtype == "I64")?;
+        self.meter.note((m.end - m.start) as u64);
+        let raw = &self.mmap[self.blob_start + m.start..self.blob_start + m.end];
+        Some(raw.as_chunks::<8>().0.iter().map(|b| i64::from_le_bytes(*b)).collect())
+    }
+
     /// One tensor as an [`StTensor`] (shape + f32 data).
     pub fn tensor(&self, name: &str) -> Option<StTensor> {
         let m = self.index.get(name)?;

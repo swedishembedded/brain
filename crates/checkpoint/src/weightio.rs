@@ -443,6 +443,12 @@ impl WeightReader {
         }
     }
 
+    /// One `I64` tensor of a safetensors checkpoint, exact (see [`MmapSafetensors::tensor_i64`]). `None` for an
+    /// unknown name, a tensor of another dtype, or a checkpoint that is not safetensors.
+    pub fn tensor_i64(&self, name: &str) -> Option<Vec<i64>> {
+        self.st_for(name)?.tensor_i64(name)
+    }
+
     /// Stream every tensor, one at a time: for each, decode it, call `f`, then
     /// drop it before the next. Peak extra allocation is one tensor's fp32.
     pub fn for_each<F: FnMut(&str, &[u64], Vec<f32>)>(&self, f: F) {
