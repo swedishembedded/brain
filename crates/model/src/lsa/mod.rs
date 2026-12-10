@@ -58,6 +58,8 @@ pub mod tree_device;
 pub mod tree_engine;
 pub mod ward;
 
+use crate::hostmath::scalar::Fp;
+
 pub use config::{EarlyBudget, LsaConfig};
 pub use index::{cluster_block, BucketIndex, ClosedBlock};
 pub use select::{read_scores, select, Selection};
@@ -95,8 +97,8 @@ pub fn check_unit_rows(what: &str, rows: &[f32], dim: usize) -> Result<(), Strin
 /// Scores decide a discrete ranking, so their summation order is part of the
 /// result; f64 accumulation makes that ranking independent of how a caller
 /// happened to chunk the sum.
-pub(crate) fn dot(a: &[f32], b: &[f32]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| *x as f64 * *y as f64).sum()
+pub(crate) fn dot<T: Fp>(a: &[T], b: &[T]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x.to_f64() * y.to_f64()).sum()
 }
 
 #[cfg(test)]

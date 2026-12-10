@@ -6,8 +6,8 @@
 
 use data::rng::Lcg;
 
-use super::{QsaCache, QsaNorms, QsaRows, QsaShape, QsaStep};
-use crate::lsa::attend::{dense_selection, sparse_attention, AttentionShape};
+use super::{attend, QsaCache, QsaNorms, QsaRows, QsaShape, QsaStep};
+use crate::lsa::attend::{dense_selection, sparse_attention, sparse_attention_backward, AttentionShape};
 
 fn shape(ratio: usize, budget: usize) -> QsaShape {
     QsaShape { heads: 4, kv_heads: 2, head_dim: 8, rope_half: 2, index_heads: 3, index_head_dim: 8, ratio, budget, eps: 1e-6 }
@@ -166,5 +166,57 @@ fn cached_decode_equals_the_prefill_of_the_same_tokens() {
         }
         assert_eq!((cache.keys(), cache.values(), cache.pooled_keys(), cache.open_keys(), cache.open_rope()), (whole.keys(), whole.values(), whole.pooled_keys(), whole.open_keys(), whole.open_rope()));
         assert_eq!(cache.pooled_keys().len(), t / ratio * sh.index_head_dim, "ratio {ratio}: complete groups only");
+    }
+}
+
+/// Central finite differences of `loss` at `x[i]`, for every `i`.
+fn numeric_grad(x: &[f64], mut loss: impl FnMut(&[f64]) -> f64) -> Vec<f64> {
+    const H: f64 = 1e-6;
+    let mut probe = x.to_vec();
+    (0..x.len())
+        .map(|i| {
+            probe[i] = x[i] + H;
+            let hi = loss(&probe);
+            probe[i] = x[i] - H;
+            let lo = loss(&probe);
+            probe[i] = x[i];
+            (hi - lo) / (2.0 * H)
+        })
+        .collect()
+}
+
+#[test]
+fn the_attention_backward_matches_f64_finite_differences_for_a_fixed_sparse_selection() {
+    let sh = shape(2, 8);
+    let t = 3 * sh.budget + 1;
+    let mut rng = Lcg::random();
+    let x = Inputs::new(&mut rng, &sh, t);
+    let mut cache = QsaCache::new();
+    let step = x.run(&sh, &mut cache, 0, t);
+    let causal = (0..t).map(|p| p + 1).sum::<usize>();
+    let read: usize = (0..t).map(|r| step.selection.row(r).len()).sum();
+    assert!(read < causal, "the selection is sparse ({read} of {causal} causal reads), so the check differentiates a real selection");
+
+    let wide = |v: &[f32]| v.iter().map(|&x| f64::from(x)).collect::<Vec<f64>>();
+    let (q, k, v) = (wide(&rotated_queries(&x, &sh, t)), wide(cache.keys()), wide(cache.values()));
+    let gate = (0..t * sh.out_dim()).map(|_| f64::from(rng.scaled(1.0))).collect::<Vec<f64>>();
+    let weight = (0..t * sh.out_dim()).map(|_| f64::from(rng.scaled(1.0))).collect::<Vec<f64>>();
+    let loss = |q: &[f64], k: &[f64], v: &[f64]| {
+        let (attn, _) = attend(&sh, q, k, v, &gate, &step.selection).unwrap();
+        attn.iter().zip(&weight).map(|(a, w)| a * w).sum::<f64>()
+    };
+
+    let shape = AttentionShape { n_heads: sh.heads, n_kv_heads: sh.kv_heads, head_dim: sh.head_dim };
+    let scale = 1.0 / (sh.head_dim as f64).sqrt();
+    let grads = sparse_attention_backward(&q, &k, &v, &weight, shape, scale, &step.selection).unwrap();
+
+    for (name, analytic, numeric) in [
+        ("q", &grads.dq, numeric_grad(&q, |q| loss(q, &k, &v))),
+        ("k", &grads.dk, numeric_grad(&k, |k| loss(&q, k, &v))),
+        ("v", &grads.dv, numeric_grad(&v, |v| loss(&q, &k, v))),
+    ] {
+        let worst = analytic.iter().zip(&numeric).map(|(a, n)| (a - n).abs() / (1.0 + n.abs())).fold(0.0, f64::max);
+        assert!(worst < 1e-6, "d{name}: analytic and finite-difference gradients differ by {worst:e}");
+        assert!(analytic.iter().any(|g| g.abs() > 1e-3), "d{name} is not trivially zero");
     }
 }

@@ -43,6 +43,7 @@
 
 use crate::hostmath;
 use crate::lightning_index::{host as index_host, IndexerShape, Span};
+use crate::hostmath::scalar::Fp;
 use crate::lsa::attend::{sparse_attention, AttentionShape};
 use crate::lsa::Selection;
 
@@ -191,6 +192,18 @@ pub struct QsaCache {
     open_rope: Vec<f32>,
     /// Tokens held.
     len: usize,
+}
+
+/// The differentiable part of the layer: each query's softmax read of its `selection`, then the sigmoid gate.
+/// Returns `(attn, gated)` as [`QsaStep`] holds them. `q` is the normed and rotated query `[rows, heads * head_dim]`,
+/// `k` and `v` the cached rows, `gate` the gate half of `q_full`. Generic over the scalar so an `f64` instantiation
+/// can be differentiated by finite differences with the selection held fixed; `f32` is the shipped path.
+pub fn attend<T: Fp>(sh: &QsaShape, q: &[T], k: &[T], v: &[T], gate: &[T], selection: &Selection) -> Result<(Vec<T>, Vec<T>), String> {
+    let shape = AttentionShape { n_heads: sh.heads, n_kv_heads: sh.kv_heads, head_dim: sh.head_dim };
+    let scale = T::ONE / T::from_f64(sh.head_dim as f64).sqrt();
+    let attn = sparse_attention(q, k, v, shape, scale, selection)?;
+    let gated = attn.iter().zip(gate).map(|(&a, &g)| a * (T::ONE / (T::ONE + (-g).exp()))).collect();
+    Ok((attn, gated))
 }
 
 /// `rms(x; 1 + w)` over rows of `d`.
@@ -355,9 +368,7 @@ impl QsaCache {
             selection.lens.push(tokens.len() as u32);
         }
 
-        let shape = AttentionShape { n_heads: sh.heads, n_kv_heads: sh.kv_heads, head_dim: hd };
-        let attn = sparse_attention(&q, &self.keys, &self.values, shape, 1.0 / (hd as f32).sqrt(), &selection)?;
-        let gated = attn.iter().zip(&gate).map(|(a, g)| a * (1.0 / (1.0 + (-g).exp()))).collect();
+        let (attn, gated) = attend(sh, &q, &self.keys, &self.values, &gate, &selection)?;
         Ok(QsaStep { selection, attn, gated })
     }
 }
