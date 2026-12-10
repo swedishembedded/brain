@@ -1319,18 +1319,6 @@ fn conv_layout(shape: &GdnMixerShape, n: u32) -> ConvLayout {
     gpu_core::provider::cuda::GdnConvLayout { rows: n, conv_dim: shape.conv_dim(), seq_len: shape.gdn.t, key_dim: shape.key_dim(), value_dim: shape.value_dim(), kernel: shape.conv_kernel }
 }
 
-fn native_conv_fwd(g: &Gpu, bufs: &[&DeviceBuffer; 7], l: ConvLayout, has_hist: bool, save_pre: bool) -> Option<gpu_core::Step> {
-    gpu_core::provider::cuda::gdn_conv_silu_tok_step(g, bufs, l, has_hist, save_pre)
-}
-
-fn native_conv_hist(g: &Gpu, bufs: &[&DeviceBuffer; 2], l: ConvLayout) -> Option<gpu_core::Step> {
-    gpu_core::provider::cuda::gdn_conv_hist_tok_step(g, bufs, l)
-}
-
-fn native_conv_bwd(g: &Gpu, bufs: &[&DeviceBuffer; 7], l: ConvLayout, ctx: u32) -> Option<gpu_core::Step> {
-    gpu_core::provider::cuda::gdn_conv_silu_bwd_tok_step(g, bufs, l, ctx)
-}
-
 /// What [`conv_fused_fwd`] produced.
 struct FusedConvFwd {
     query: DeviceBuffer,
@@ -1356,9 +1344,9 @@ fn conv_fused_fwd(g: &Gpu, ids: &GdnMixerIds, shape: &GdnMixerShape, w: &GdnMixe
     let (query, key, value) = (g.storage_uninit((n * key_dim) as u64), g.storage_uninit((n * key_dim) as u64), g.storage_uninit((n * value_dim) as u64));
     let pre = g.storage_uninit(if is_train { (n * conv_dim) as u64 } else { 1 });
     let hist = cont.map(|st| st.hist);
-    let fwd = native_conv_fwd(g, &[mixed_qkv, w.conv1d_weight, hist.unwrap_or(w.conv1d_weight), &query, &key, &value, &pre], layout, cont.is_some(), is_train)?;
+    let fwd = gpu_core::provider::cuda::gdn_conv_silu_tok_step(g, &[mixed_qkv, w.conv1d_weight, hist.unwrap_or(w.conv1d_weight), &query, &key, &value, &pre], layout, cont.is_some(), is_train)?;
     let tail = match hist {
-        Some(hist) => Some(native_conv_hist(g, &[mixed_qkv, hist], layout)?),
+        Some(hist) => Some(gpu_core::provider::cuda::gdn_conv_hist_tok_step(g, &[mixed_qkv, hist], layout)?),
         None => None,
     };
     // The history the training backward starts from, taken before the update below overwrites it.
@@ -1406,7 +1394,7 @@ fn conv_fused_bwd(
             &placeholder
         }
     };
-    let step = native_conv_bwd(g, &[d_query, d_key, d_value, pre, w.conv1d_weight, &d_mixed_qkv, d_hist_buf], conv_layout(shape, n), ctx)?;
+    let step = gpu_core::provider::cuda::gdn_conv_silu_bwd_tok_step(g, &[d_query, d_key, d_value, pre, w.conv1d_weight, &d_mixed_qkv, d_hist_buf], conv_layout(shape, n), ctx)?;
     g.submit(&[], &[step]);
     Some((d_mixed_qkv, d_hist))
 }

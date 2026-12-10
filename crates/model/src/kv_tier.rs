@@ -771,7 +771,7 @@ impl FlashDecode {
         };
         let combine = match ctx {
             DecodeContext::F32(ctx) => g.step(self.combine.expect("checked by available"), &[part, ctx], &[s.batch, s.n_heads, s.head_dim, n_splits], s.batch * s.n_heads * 256),
-            DecodeContext::Bf16(ctx) => native_combine_bf16(g, part, ctx, [s.batch, s.n_heads, s.head_dim, n_splits])?,
+            DecodeContext::Bf16(ctx) => gpu_core::provider::cuda::flash_decode_combine_bf16_step(g, part, ctx, [s.batch, s.n_heads, s.head_dim, n_splits])?,
         };
         Some(vec![split, combine])
     }
@@ -784,10 +784,6 @@ pub enum DecodeContext<'a> {
     F32(&'a DeviceBuffer),
     /// The same values as packed bf16 (two a word), what a tensor-core output projection reads.
     Bf16(&'a DeviceBuffer),
-}
-
-fn native_combine_bf16(g: &Gpu, part: &DeviceBuffer, ctx: &DeviceBuffer, params: [u32; 4]) -> Option<Step> {
-    gpu_core::provider::cuda::flash_decode_combine_bf16_step(g, part, ctx, params)
 }
 
 /// What a batched append writes: `batch` token rows (one per sequence, or one
@@ -1070,8 +1066,8 @@ impl KvKernels {
                 let bufs = [q, &k.data, &v.data, block_ids, seq_lens, ctx];
                 crate::block::native_paged_flash_prefill_wg(g, s.head_dim, &bufs, &params, s.keys, self.tier.element).or_else(|| {
                     match self.tier.element {
-                        KvElement::F32 => crate::block::native_paged_flash_prefill(g, s.head_dim, &bufs, &params, blocks),
-                        KvElement::Bf16 => crate::block::native_paged_flash_prefill_bf16(g, s.head_dim, &bufs, &params, blocks),
+                        KvElement::F32 => gpu_core::provider::cuda::paged_flash_prefill_step(g, s.head_dim, &bufs, &params, blocks),
+                        KvElement::Bf16 => gpu_core::provider::cuda::paged_flash_prefill_bf16_step(g, s.head_dim, &bufs, &params, blocks),
                         KvElement::Int8 | KvElement::Fp8E4m3 => None,
                     }
                     .map(|step| vec![step])
@@ -1082,9 +1078,9 @@ impl KvKernels {
                 let fp8 = self.tier.element == KvElement::Fp8E4m3;
                 crate::block::native_paged_flash_prefill_wg(g, s.head_dim, &bufs, &params, s.keys, self.tier.element).or_else(|| {
                     if fp8 {
-                        crate::block::native_paged_flash_prefill_kvfp8(g, s.head_dim, &bufs, &params, blocks)
+                        gpu_core::provider::cuda::paged_flash_prefill_kvfp8_step(g, s.head_dim, &bufs, &params, blocks)
                     } else {
-                        crate::block::native_paged_flash_prefill_kv8(g, s.head_dim, &bufs, &params, blocks)
+                        gpu_core::provider::cuda::paged_flash_prefill_kv8_step(g, s.head_dim, &bufs, &params, blocks)
                     }
                     .map(|step| vec![step])
                 })

@@ -238,7 +238,7 @@ pub struct GdnFastIds {
     /// serves both `bmm` and `bmm_acc` (bit-identical to them).
     pub bmm_tiled: usize,
     /// Whether the fused tensor-core prefix (`gdn_chunk_prep_tc`, see
-    /// `native_chunk_prep`) may replace the whole-tensor steps 1-9 on a device
+    /// `gpu_core::provider::cuda::gdn_chunk_prep_step`) may replace the whole-tensor steps 1-9 on a device
     /// that offers it. Unlike the other fast kernels it is NOT bit-identical to
     /// the portable path (three-pass TF32 products, agreement about 1e-6
     /// relative), so a caller that needs the portable numbers - or a parity
@@ -781,38 +781,6 @@ impl GdnBwdScratchBufs {
     }
 }
 
-/// [`gpu_core::provider::cuda::gdn_chunk_loop_step`] where a native backend
-/// exists at all; `None` (the portable chunk loop) elsewhere.
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop(g: &Gpu, bufs: &[&DeviceBuffer; 10], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_loop_step(g, bufs, bh, c, dk, dv, n_chunks, scale)
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_loop_train_step`] where a native
-/// backend exists at all; `None` (the portable chunk loop) elsewhere.
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_train(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_loop_train_step(g, bufs, bh, c, dk, dv, n_chunks, scale)
-}
-
-/// [`gpu_core::provider::cuda::gdn_bwd_sweep_step`] where a native backend
-/// exists at all; `None` (the host walk of the reverse sweep) elsewhere.
-fn native_bwd_sweep(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_bwd_sweep_step(g, bufs, bh, c, dk, dv, n_chunks)
-}
-
-/// [`gpu_core::provider::cuda::gdn_bwd_sweep_tc_step`] where a native backend exists at all; `None` elsewhere.
-#[allow(clippy::too_many_arguments)]
-fn native_bwd_sweep_tc(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_bwd_sweep_tc_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_bwd_post_tc_step`] where a native backend exists at all; `None` elsewhere.
-#[allow(clippy::too_many_arguments)]
-fn native_bwd_post_tc(g: &Gpu, bufs: &[&DeviceBuffer; 21], bhc: u32, c: u32, dk: u32, dv: u32, bh: u32, scale: f32, heads_tok: u32, n_chunks: u32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_bwd_post_tc_step(g, bufs, bhc, c, dk, dv, bh, scale, heads_tok, n_chunks)
-}
-
 /// [`gpu_core::provider::cuda::gdn_qk_bwd_tok_step`] where a native backend exists at all; `None` elsewhere.
 fn native_qk_bwd_tok(g: &Gpu, bufs: &[&DeviceBuffer; 6], shape: &GdnShape, group: u32, l2_eps: f32) -> Option<Step> {
     let layout = gpu_core::provider::cuda::GdnQkBwdLayout {
@@ -826,32 +794,6 @@ fn native_qk_bwd_tok(g: &Gpu, bufs: &[&DeviceBuffer; 6], shape: &GdnShape, group
         eps: l2_eps,
     };
     gpu_core::provider::cuda::gdn_qk_bwd_tok_step(g, bufs, layout)
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_prep_step`] where a native backend
-/// exists at all; `None` (the portable whole-tensor prefix) elsewhere.
-fn native_chunk_prep(g: &Gpu, bufs: &[&DeviceBuffer; 10], bhc: u32, c: u32, dk: u32, dv: u32, scale: f32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_prep_step(g, bufs, bhc, c, dk, dv, scale)
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_prep_train_step`] where a native
-/// backend exists at all; `None` elsewhere.
-fn native_chunk_prep_train(g: &Gpu, bufs: &[&DeviceBuffer; 17], bhc: u32, c: u32, dk: u32, dv: u32, scale: f32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_prep_train_step(g, bufs, bhc, c, dk, dv, scale)
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_loop_tc_step`] where a native backend
-/// exists at all; `None` elsewhere.
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_tc(g: &Gpu, bufs: &[&DeviceBuffer; 10], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_loop_tc_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
-}
-
-/// [`gpu_core::provider::cuda::gdn_chunk_loop_train_tc_step`] where a native
-/// backend exists at all; `None` elsewhere.
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_train_tc(g: &Gpu, bufs: &[&DeviceBuffer; 12], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_loop_train_tc_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
 }
 
 /// Whether the caller opted in to the tensor-core kernels (the fused prefix and the
@@ -1127,7 +1069,7 @@ pub fn gdn_chunk_fwd(
     // device offer it; the portable whole-tensor sequence otherwise.
     let fused = if tensor_core_enabled(g, ids) {
         let bufs = [query, key, value, raw_g, beta, scratch.g_cs, scratch.exp_g_cs, scratch.u, scratch.w, scratch.intra_scores];
-        native_chunk_prep(g, &bufs, shape.bhc(), c, dk, dv, scale)
+        gpu_core::provider::cuda::gdn_chunk_prep_step(g, &bufs, shape.bhc(), c, dk, dv, scale)
     } else {
         None
     };
@@ -1182,8 +1124,8 @@ pub fn gdn_chunk_fwd(
     // `final_state` itself, so the state copy and the whole chunk loop are what it replaces, and what it is priced as.
     if ids.fast.is_some() && use_fast_kernels(g) {
         let bufs = [key, query, scratch.w, scratch.u, scratch.g_cs, scratch.exp_g_cs, scratch.intra_scores, initial_state, out, final_state];
-        let tc = if tensor_core_enabled(g, ids) { native_chunk_loop_tc(g, &bufs, bh, c, dk, dv, n_chunks, scale, 0) } else { None };
-        if let Some(step) = tc.or_else(|| native_chunk_loop(g, &bufs, bh, c, dk, dv, n_chunks, scale)) {
+        let tc = if tensor_core_enabled(g, ids) { gpu_core::provider::cuda::gdn_chunk_loop_tc_step(g, &bufs, bh, c, dk, dv, n_chunks, scale, 0) } else { None };
+        if let Some(step) = tc.or_else(|| gpu_core::provider::cuda::gdn_chunk_loop_step(g, &bufs, bh, c, dk, dv, n_chunks, scale)) {
             steps.push(g.priced_as_chain(step, &chunk_loop()));
             return steps;
         }
@@ -1339,7 +1281,7 @@ pub fn gdn_chunk_fwd_train(
             scratch.t_mat,
             scratch.raw_intra,
         ];
-        native_chunk_prep_train(g, &bufs, shape.bhc(), c, dk, dv, scale)
+        gpu_core::provider::cuda::gdn_chunk_prep_train_step(g, &bufs, shape.bhc(), c, dk, dv, scale)
     } else {
         None
     };
@@ -1398,8 +1340,8 @@ fn gdn_chunk_loop_train(
             scratch.state_history,
             scratch.decay_scale_hist,
         ];
-        let tc = if tensor_core_enabled(g, ids) { native_chunk_loop_train_tc(g, &bufs, bh, c, dk, dv, n_chunks, scale, 0) } else { None };
-        if let Some(step) = tc.or_else(|| native_chunk_loop_train(g, &bufs, bh, c, dk, dv, n_chunks, scale)) {
+        let tc = if tensor_core_enabled(g, ids) { gpu_core::provider::cuda::gdn_chunk_loop_train_tc_step(g, &bufs, bh, c, dk, dv, n_chunks, scale, 0) } else { None };
+        if let Some(step) = tc.or_else(|| gpu_core::provider::cuda::gdn_chunk_loop_train_step(g, &bufs, bh, c, dk, dv, n_chunks, scale)) {
             steps.push(step);
             return steps;
         }
@@ -1522,7 +1464,7 @@ pub fn gdn_chunk_fwd_train_tokens(
         cm.value_cm,
         cm.beta_cm,
     ];
-    let prep = native_chunk_prep_tok_train(g, &bufs, layout)?;
+    let prep = gpu_core::provider::cuda::gdn_chunk_prep_tok_train_step(g, &bufs, layout)?;
     // The recurrence's output rows in the mixer's token-major layout straight from the tensor-core loop, when
     // asked for and served; otherwise the chunk-major `out` the portable loops write.
     if out_token_major {
@@ -1541,7 +1483,7 @@ pub fn gdn_chunk_fwd_train_tokens(
             scratch.state_history,
             scratch.decay_scale_hist,
         ];
-        if let Some(recurrence) = native_chunk_loop_train_tc(g, &loop_bufs, bh, c, shape.dk, shape.dv, n_chunks, 1.0f32 / (shape.dk as f32).sqrt(), shape.h) {
+        if let Some(recurrence) = gpu_core::provider::cuda::gdn_chunk_loop_train_tc_step(g, &loop_bufs, bh, c, shape.dk, shape.dv, n_chunks, 1.0f32 / (shape.dk as f32).sqrt(), shape.h) {
             return Some((vec![prep, recurrence], true));
         }
     }
@@ -1589,20 +1531,20 @@ pub fn gdn_chunk_fwd_tokens(
     // The bf16 form of the prefill (prep writes the loop's operands as bf16, the loop multiplies them on bf16 tensor
     // cores with an fp32 state) where the device's measured selection chose it; the exact TF32 form otherwise.
     if out_token_major && bf16_prefill_selected(g) {
-        if let (Some(prep), Some(recurrence)) = (native_chunk_prep_tok_bf16(g, &bufs, tok_layout(shape, tok)), native_chunk_loop_bf16(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale, shape.h)) {
+        if let (Some(prep), Some(recurrence)) = (gpu_core::provider::cuda::gdn_chunk_prep_tok_bf16_step(g, &bufs, tok_layout(shape, tok)), gpu_core::provider::cuda::gdn_chunk_loop_bf16_step(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale, shape.h)) {
             return Some((vec![prep, recurrence], true));
         }
     }
-    let prep = native_chunk_prep_tok(g, &bufs, tok_layout(shape, tok))?;
+    let prep = gpu_core::provider::cuda::gdn_chunk_prep_tok_step(g, &bufs, tok_layout(shape, tok))?;
     // The recurrence: one tensor-core launch, else the fp32 one. A device that took the prefix above
     // takes at least the fp32 loop (same compute-capability floor family); if neither is offered the
     // whole call declines so the caller runs its portable sequence from the start.
     if out_token_major {
-        if let Some(recurrence) = native_chunk_loop_tc(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale, shape.h) {
+        if let Some(recurrence) = gpu_core::provider::cuda::gdn_chunk_loop_tc_step(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale, shape.h) {
             return Some((vec![prep, recurrence], true));
         }
     }
-    let recurrence = native_chunk_loop_tc(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale, 0).or_else(|| native_chunk_loop(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale))?;
+    let recurrence = gpu_core::provider::cuda::gdn_chunk_loop_tc_step(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale, 0).or_else(|| gpu_core::provider::cuda::gdn_chunk_loop_step(g, &loop_bufs, bh, c, dk, dv, n_chunks, scale))?;
     Some((vec![prep, recurrence], false))
 }
 
@@ -1624,23 +1566,6 @@ fn tok_layout(shape: &GdnShape, tok: &GdnTokenInputs) -> TokLayout {
 /// Whether the measured selection of this device chose the bf16 prefill form ([`gpu_core::provider::cuda::gdn_bf16_prefill_selected`]).
 fn bf16_prefill_selected(g: &Gpu) -> bool {
     gpu_core::provider::cuda::gdn_bf16_prefill_selected(g)
-}
-
-fn native_chunk_prep_tok_bf16(g: &Gpu, bufs: &[&DeviceBuffer; 12], layout: TokLayout) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_prep_tok_bf16_step(g, bufs, layout)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn native_chunk_loop_bf16(g: &Gpu, bufs: &[&DeviceBuffer; 10], bh: u32, c: u32, dk: u32, dv: u32, n_chunks: u32, scale: f32, heads_tok: u32) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_loop_bf16_step(g, bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)
-}
-
-fn native_chunk_prep_tok_train(g: &Gpu, bufs: &[&DeviceBuffer; 21], layout: TokLayout) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_prep_tok_train_step(g, bufs, layout)
-}
-
-fn native_chunk_prep_tok(g: &Gpu, bufs: &[&DeviceBuffer; 12], layout: TokLayout) -> Option<Step> {
-    gpu_core::provider::cuda::gdn_chunk_prep_tok_step(g, bufs, layout)
 }
 
 /// Every scratch buffer [`gdn_chunk_bwd`] needs, beyond the forward-saved
@@ -1809,8 +1734,8 @@ fn bwd_tensor_core(
         d_raw_g,
         d_beta,
     ];
-    let sweep = native_bwd_sweep_tc(g, &sweep_bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)?;
-    let post = native_bwd_post_tc(g, &post_bufs, bhc, c, dk, dv, bh, scale, heads_tok, n_chunks)?;
+    let sweep = gpu_core::provider::cuda::gdn_bwd_sweep_tc_step(g, &sweep_bufs, bh, c, dk, dv, n_chunks, scale, heads_tok)?;
+    let post = gpu_core::provider::cuda::gdn_chunk_bwd_post_tc_step(g, &post_bufs, bhc, c, dk, dv, bh, scale, heads_tok, n_chunks)?;
     Some(vec![sweep, post])
 }
 
@@ -2032,7 +1957,7 @@ pub fn gdn_chunk_bwd(
     // ---- the sequential part: the running d_state, newest chunk first ----
     // One native launch (the state gradient stays in shared memory across all chunks)
     // where the device offers it, else the host walk below.
-    let native_sweep = native_bwd_sweep(
+    let native_sweep = gpu_core::provider::cuda::gdn_bwd_sweep_step(
         g,
         &[
             bwd.v_new_all,

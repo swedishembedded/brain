@@ -2104,7 +2104,7 @@ impl Engine {
         vec![if self.kv_int8 {
             let bufs = [&sc.q, &self.pool_k[l], &self.pool_v[l], &sc.bt_buf, &sc.seqlen_buf, &sc.ctx, &self.scales_k[l], &self.scales_v[l]];
             let tc = native
-                .then(|| if self.kv_fp8.is_some() { block::native_paged_flash_prefill_kvfp8(g, hd, &bufs, &params, nh * ntiles_q) } else { block::native_paged_flash_prefill_kv8(g, hd, &bufs, &params, nh * ntiles_q) })
+                .then(|| if self.kv_fp8.is_some() { gpu_core::provider::cuda::paged_flash_prefill_kvfp8_step(g, hd, &bufs, &params, nh * ntiles_q) } else { gpu_core::provider::cuda::paged_flash_prefill_kv8_step(g, hd, &bufs, &params, nh * ntiles_q) })
                 .flatten();
             tc.unwrap_or_else(|| {
                 g.dispatch(
@@ -2116,7 +2116,7 @@ impl Engine {
             })
         } else {
             let bufs = [&sc.q, &self.pool_k[l], &self.pool_v[l], &sc.bt_buf, &sc.seqlen_buf, &sc.ctx];
-            let tc = native.then(|| block::native_paged_flash_prefill(g, hd, &bufs, &params, nh * ntiles_q)).flatten();
+            let tc = native.then(|| gpu_core::provider::cuda::paged_flash_prefill_step(g, hd, &bufs, &params, nh * ntiles_q)).flatten();
             tc.unwrap_or_else(|| g.dispatch(PAGED_FLASH_PREFILL, &bufs, &params, gpu_core::Dispatch::Workgroups(nh * ntiles_q)))
         }]
     }
@@ -3352,8 +3352,8 @@ impl Engine {
         // `bf16`: write the normalised rows only as that packed bf16 operand (every reader is a bf16 library product).
         let add_rms = |s: &mut Vec<Step>, a: &DeviceBuffer, b2: &DeviceBuffer, nw: &DeviceBuffer, sum: &DeviceBuffer, out: &DeviceBuffer, quant: bool, bf16: Option<&DeviceBuffer>| -> bool {
             let step = match (&self.i8_scratch, bf16) {
-                (None, Some(xb)) => native.then(|| block::native_add_rmsnorm_bf16(g, &[a, b2, nw, sum, xb], d, b, self.cfg.rms_eps)).flatten(),
-                (None, None) => native.then(|| block::native_add_rmsnorm(g, &[a, b2, nw, sum, out], d, b, self.cfg.rms_eps)).flatten(),
+                (None, Some(xb)) => native.then(|| gpu_core::provider::cuda::add_rmsnorm_fwd_bf16_step(g, &[a, b2, nw, sum, xb], d, b, self.cfg.rms_eps)).flatten(),
+                (None, None) => native.then(|| gpu_core::provider::cuda::add_rmsnorm_fwd_step(g, &[a, b2, nw, sum, out], d, b, self.cfg.rms_eps)).flatten(),
                 (Some(scratch), _) if native && quant && self.caps.workgroup_reductions && g.has_fused(gpu_core::Fused::AddRmsQuant) && gpu_core::Fused::AddRmsQuant.serves(&[d, b, 0, 1]) => {
                     g.fused_step(gpu_core::Fused::AddRmsQuant, &[a, b2, nw, sum, out, scratch.xq_for(d), &scratch.sx], &[d, b, gpu_core::f(self.cfg.rms_eps), 1])
                 }
@@ -3495,7 +3495,7 @@ impl Engine {
                         ctx_bf16 = merged.is_some();
                         s.extend(merged.unwrap_or_else(|| flash.dispatch(g, &sc.q, &self.pool_k[l], &self.pool_v[l], scales, &sc.bt_buf, &sc.seqlen_buf, &sc.part, &sc.ctx, shape)));
                     } else if let Some(step) = (!causal_chunk && exact.is_none() && !self.gemm.is_reference_pinned() && self.kv_fp8.is_none())
-                        .then(|| block::native_paged_decode_batched(g, true, &[&sc.q, &self.pool_k[l], &self.pool_v[l], &self.scales_k[l], &self.scales_v[l], &sc.bt_buf, &sc.seqlen_buf, &sc.ctx], &[b, nh, nkv, hd, group, bs, mbt]))
+                        .then(|| gpu_core::provider::cuda::paged_decode_batched_step(g, true, &[&sc.q, &self.pool_k[l], &self.pool_v[l], &self.scales_k[l], &self.scales_v[l], &sc.bt_buf, &sc.seqlen_buf, &sc.ctx], &[b, nh, nkv, hd, group, bs, mbt]))
                         .flatten()
                     {
                         // The whole triad as one launch where the fused GQA decode above is not registered for this shape.
@@ -3545,7 +3545,7 @@ impl Engine {
                         ctx_bf16 = merged.is_some();
                         s.extend(merged.unwrap_or_else(|| flash.dispatch(g, &sc.q, &self.pool_k[l], &self.pool_v[l], None, &sc.bt_buf, &sc.seqlen_buf, &sc.part, &sc.ctx, shape)));
                     } else if let Some(step) = (!causal_chunk && exact.is_none() && !self.gemm.is_reference_pinned())
-                        .then(|| block::native_paged_decode_batched(g, false, &[&sc.q, &self.pool_k[l], &self.pool_v[l], &sc.bt_buf, &sc.seqlen_buf, &sc.ctx], &[b, nh, nkv, hd, group, bs, mbt]))
+                        .then(|| gpu_core::provider::cuda::paged_decode_batched_step(g, false, &[&sc.q, &self.pool_k[l], &self.pool_v[l], &sc.bt_buf, &sc.seqlen_buf, &sc.ctx], &[b, nh, nkv, hd, group, bs, mbt]))
                         .flatten()
                     {
                         s.push(step);
