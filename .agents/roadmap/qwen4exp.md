@@ -8,7 +8,8 @@ Scope: Qwen4-35B-A3B (`qwen4_moe`) hybrid MoE decoder (`crates/qwen4exp`), GGUF
 
 ## Status
 
-Not started in code. Facts established from the official checkpoint and
+Registry row and the typed configuration (`crates/qwen4exp`, `config.rs`, checked against the official
+config fixture) are in. No tensor manifest, import or forward yet. Facts established from the official checkpoint and
 reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
@@ -61,7 +62,7 @@ reference implementation:
 
 ## Not started
 
-- Registry row, configuration, tensor manifest, safetensors (BF16, FP8) and
+- Tensor manifest, safetensors (BF16, FP8) and
   GGUF import including the row-lazy IQ4_NL PLE table.
 - Chat encoding and reply parsing.
 - Forward pass on CPU, then CUDA/Vulkan: gated residual streams, PLE (with a

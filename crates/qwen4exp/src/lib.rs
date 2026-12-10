@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+// Swedish Embedded AB implements solutions for running new model architectures on edge hardware for its clients.
+// If your team needs expertise in model porting and inference engineering then you can procure our services by
+// sending an email to info@swedishembedded.com.
+
+//! Qwen4-35B-A3B (`Qwen4MoeForConditionalGeneration`, llama.cpp's `qwen4exp`): a hybrid Gated-DeltaNet / Qwen Sparse
+//! Attention sparse-MoE decoder with gated residual streams and N-gram embeddings.
+//!
+//! - [`config`]: the published `config.json`, typed and validated for internal consistency.
+
+pub mod config;
+
+pub use config::{ConfigError, LayerType, Qwen4Config};
+
+/// The `general.architecture` value of the release's GGUF files, the spelling of the `qwen4exp` row in `brain-arch`.
+pub const GGUF_ARCHITECTURE: &str = "qwen4exp";

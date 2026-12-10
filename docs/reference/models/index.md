@@ -164,6 +164,7 @@ today. Each has its own page with the full status:
 
 - [`instantid`](instantid.md) - identity-conditioned image generation (SDXL)
 - [`deepseek41`](deepseek41.md) - DeepSeek V4.1 Flash: configuration and checkpoint checks only, no forward pass yet
+- [`qwen4exp`](qwen4exp.md) - Qwen4-35B-A3B: configuration checks only, no forward pass yet
 
 ## Components
 

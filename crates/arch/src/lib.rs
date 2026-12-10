@@ -343,6 +343,11 @@ pub const ARCHS: &[Arch] = &[
     // convention as the dense `qwen35` row below.
     arch!("qwen35moe", "Qwen3.5-35B-A3B hybrid GDN/GQA MoE decoder", Text, LlamaCpp, "brain-qwen35moe", gguf: Some("qwen35moe"), hf: &["Qwen3_5MoeForConditionalGeneration", "Qwen3_5MoeForCausalLM", "qwen3_5_moe"],
         caps: Caps::NONE.full_ft().lora(&[BaseTier::F32])),
+    // Qwen4-35B-A3B: `Qwen4MoeFor*` and `model_type` `qwen4_moe` only. Transformers' `qwen4_exp` (and the dense
+    // `qwen4`) are different models and must not resolve here. No capability is declared until the matrix names a test.
+    arch!("qwen4exp", "Qwen4-35B-A3B hybrid GDN/QSA MoE decoder with gated residual streams and N-gram embeddings", Text, LlamaCpp, "brain-qwen4exp", gguf: Some("qwen4exp"), hf: &["Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM", "qwen4_moe"],
+        default_ref: Some("Qwen/Qwen4-35B-A3B"),
+        variants: &[Variant { reference: "Qwen/Qwen4-35B-A3B", params: 0, quants: &[], license: Some("apache-2.0") }]),
     // The DENSE sibling of qwen35moe - llama.cpp registers the two as
     // separate architectures (`LLM_ARCH_QWEN35` vs `LLM_ARCH_QWEN35MOE`)
     // despite sharing one HF `model_type` ("qwen3_5"): same hybrid Gated
@@ -1070,6 +1075,17 @@ mod tests {
         assert_eq!(by_gguf("qwen35moe").map(|a| a.id), Some("qwen35moe"));
         assert_eq!(by_hf("Qwen3_5ForConditionalGeneration").map(|a| a.id), Some("qwen35"));
         assert_eq!(by_hf("qwen3_5").map(|a| a.id), Some("qwen35"));
+    }
+
+    #[test]
+    fn qwen4exp_resolves_by_its_three_names_and_not_by_transformers_qwen4_exp() {
+        for name in ["Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM", "qwen4_moe"] {
+            assert_eq!(by_hf(name).map(|a| a.id), Some("qwen4exp"), "{name}");
+        }
+        assert_eq!(by_hf("qwen4_exp"), None);
+        assert_eq!(by_id("qwen4exp").map(|a| a.package), Some("brain-qwen4exp"));
+        assert_eq!(by_gguf("qwen4exp").map(|a| a.id), Some("qwen4exp"));
+        assert_eq!(by_id("qwen4exp").map(|a| a.caps), Some(Caps::NONE));
     }
 
     #[test]

@@ -66,6 +66,7 @@ default-members = [
     "crates/gpt2",
     "crates/qwen3",
     "crates/qwen35moe",
+    "crates/qwen4exp",
     "crates/qwen35",
     "crates/lfm2",
     "crates/ouro",

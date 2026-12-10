@@ -100,6 +100,7 @@ navigation:
           - docs/reference/models/januspro.md
           - docs/reference/models/deepseekocr2.md
           - docs/reference/models/deepseek41.md
+          - docs/reference/models/qwen4exp.md
           - docs/reference/models/asr.md
           - docs/reference/models/qwen3asr.md
           - docs/reference/models/nemotronasr.md

@@ -2828,6 +2828,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brain-qwen4exp"
+version = "8.0.0"
+dependencies = [
+ "brain-arch",
+ "brain-testutil",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "brain-recon"
 version = "8.0.0"
 dependencies = [
