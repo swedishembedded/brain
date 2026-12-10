@@ -41,10 +41,10 @@ brain-gpu-core	defaults	2
 brain-gpu-core	devgroup	2
 brain-gpu-core	device_rates	2
 brain-gpu-core	devices	2
+brain-gpu-core	facade	2
 brain-gpu-core	gdn_prefill_tune	2
 brain-gpu-core	launch_stats	2
 brain-gpu-core	link	2
-brain-gpu-core	native_facade	2
 brain-gpu-core	native_tune	2
 brain-gpu-core	native_upgrade	2
 brain-gpu-core	provider	2

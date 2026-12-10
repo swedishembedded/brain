@@ -1795,7 +1795,7 @@ mod tests {
     /// build the hardware or the placer chose is a fallback with its reason, and a device build is neither.
     #[test]
     fn a_cpu_build_is_asked_for_by_name_and_anything_else_is_a_fallback() {
-        use crate::native_facade::classify_build;
+        use crate::facade::classify_build;
         use crate::BuildTarget;
         let gpuless = resolve("", inv(0, 8, 0)).unwrap();
         assert!(matches!(classify_build("cpu", false, &gpuless, false), BuildTarget::CpuFallback(why) if why.contains("no GPU")));

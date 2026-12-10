@@ -818,9 +818,9 @@ pub mod testgpu {
     }
 }
 
-// ---- native facade ----------------------------------------------------------
+// ---- facade ------------------------------------------------------------------
 
-mod native_facade {
+mod facade {
     /// The arena [`Gpu::scratch_scope`] draws from: the one every caller that
     /// does not name its own shares.
     const DEFAULT_ARENA: &str = "";
@@ -3887,12 +3887,12 @@ pub enum BuildTarget {
     CpuFallback(&'static str),
 }
 
-pub use native_facade::{
+pub use facade::{
     adapter_info, backend_name, backend_selected, build_target, device_caps, discrete_gpu_count,
     available_gpu_backends, selected_backend, set_default_backend, visible_gpu_count, with_backend, backend_scope, BackendScope, wgpu_visible_gpus, Backend, Gpu, PassScope, ScratchMark,
     ScratchScope, TapeRecording, WeakGpu,
 };
-pub(crate) use native_facade::with_transient_charges;
+pub(crate) use facade::with_transient_charges;
 
 /// Process-wide, monotonic CUDA host-call totals (allocations, individual
 /// launches, graph replays) - what a decode profile differences around a token
