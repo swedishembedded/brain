@@ -104,6 +104,12 @@ fn pct(v: &mut [f32], q: f32) -> f32 {
     v[((v.len() - 1) as f32 * q / 100.0) as usize]
 }
 
+/// The fit's length. The CPU backend runs the ray backward per pixel (it has no
+/// workgroup reductions), a cost that grows with gaussians x iterations x
+/// views, so the scene and the schedule are sized to finish in about two
+/// minutes there; 4000 gaussians over 300 iterations took over an hour.
+const ITERS: usize = 50;
+
 /// The gate. Geometry is already correct; only colour is wrong.
 ///
 /// The fit must fix the colour and leave the geometry where it found it. Both
@@ -113,7 +119,7 @@ fn pct(v: &mut [f32], q: f32) -> f32 {
 fn fit_refines_colour_without_relocating_geometry() {
     let g = Gpu::new(splat::PIPELINES);
     let ks = Kernels::at(0);
-    let truth = shell(4000, 7);
+    let truth = shell(800, 7);
     let cams = views(160, 120);
     let tgts = targets(&g, ks, &truth, &cams);
 
@@ -128,10 +134,10 @@ fn fit_refines_colour_without_relocating_geometry() {
     // fit: what a caller with metric geometry declares. Colour moves at its
     // own rate, unaffected.
     let cfg = FitCfg {
-        iters: 300,
+        iters: ITERS,
         relative_position: true,
-        lr_position: 4.65 / 300.0,
-        lr_scale: 0.4 / 300.0,
+        lr_position: 4.65 / ITERS as f32,
+        lr_scale: 0.4 / ITERS as f32,
         log_every: 0,
         ..Default::default()
     };
