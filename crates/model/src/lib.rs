@@ -93,6 +93,7 @@ pub mod lightning_index;
 pub mod lsa;
 pub mod lossw;
 pub mod lut4;
+pub mod gated_residual;
 pub mod glu;
 pub mod moe;
 pub mod moe_i8;

@@ -12,6 +12,7 @@
 
 mod config;
 mod encoding;
+mod gated_residual;
 mod import;
 mod manifest;
 mod ple;

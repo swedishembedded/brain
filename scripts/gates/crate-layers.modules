@@ -67,6 +67,7 @@ brain-model	devcollective	1
 brain-model	distributed	1
 brain-model	eigen	1
 brain-model	engram	1
+brain-model	gated_residual	1
 brain-model	flow	1
 brain-model	fp8	1
 brain-model	gradbucket	1

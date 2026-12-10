@@ -24,7 +24,10 @@ forward are not started. Facts established from the official checkpoint and refe
   block math is the gated residual: `hc_norm` replaces both pre-norms, there is
   no final norm, read is `mean(sigmoid(up(silu(down(n)/hc))) * n)` over four
   streams, write is `x + out * 2*sigmoid(W n / hc)` (low-rank 256). It shares
-  little with `model::mhc`.
+  no math with `model::mhc` (no Sinkhorn matrix, no one-sublayer lag). `model::gated_residual` holds the generic-float
+  forward, backward and write (read-only variant for the model-level and MTP mixers); it matches every tiny-golden
+  tap (`hc_norm`, read, inject, write, model-level mixer; prefill and both decode phases) within 2e-7 relative and
+  its backward matches f64 finite differences.
 - PLE (config `ple_layer_ids: [2]`, one-indexed, so tensors sit on layer index 1)
   is the Engram hash and gate of `model::engram` plus a depthwise convolution
   branch (kernel 4, dilation 3, SiLU): raw token ids, pad = EOS id with segment
@@ -79,7 +82,7 @@ forward are not started. Facts established from the official checkpoint and refe
   whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
-- Forward pass on CPU, then CUDA/Vulkan: gated residual streams, PLE (with a
+- Forward pass on CPU, then CUDA/Vulkan: PLE (with a
   dilation parameter in `model::short_conv`), QSA indexer extension of
   `model::lightning_index`, MTP, vision.
 - Serving state (recurrent state, compressed indexer cache, sparse KV),
