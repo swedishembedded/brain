@@ -40,7 +40,8 @@
 //! `minimaxmusic3::depth_lora::read_layer_grad` already uses for its own
 //! typed grads struct.
 
-use crate::lmgrad::{Fp, LmDims, LmGrads, LmWeights};
+use model::hostmath::scalar::Fp;
+use crate::lmgrad::{LmDims, LmGrads, LmWeights};
 pub use model::lora::HostLoraCfg;
 use model::adapter::{AdapterExecution, AdapterKind, AdapterSet, KeyStyle, LinearSite, TargetHp, TargetSpec};
 use model::lora::{LoraGrads, LoraPair};

@@ -223,7 +223,7 @@ pub fn ref_dropped(step: u64, seed: u64, p: f32) -> bool {
 ///
 /// The velocity target is untouched - it is a property of the sample, not of
 /// what the model was shown.
-pub fn blank_references<T: crate::grad::Fp>(b: &mut Batch<T>, cfg: &Cfg) {
+pub fn blank_references<T: model::hostmath::scalar::Fp>(b: &mut Batch<T>, cfg: &Cfg) {
     let n_gen = cfg.n_gen() * cfg.in_channels;
     for v in &mut b.img[n_gen..] {
         *v = T::ZERO;

@@ -31,70 +31,7 @@
 //! [`Fp::matvec`] hot-loop hook: `f32` routes through the sanctioned
 //! `model::hostmath::matvec_par`, `f64` (oracle-only sizes) stays serial.
 
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
-
-/// Scalar the reference math is generic over. See the module doc for why both
-/// instantiations exist and why this is not a duplicate implementation.
-pub trait Fp:
-    Copy
-    + PartialOrd
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
-    + AddAssign
-    + 'static
-{
-    const ZERO: Self;
-    const ONE: Self;
-    fn fr(v: f64) -> Self;
-    fn f64(self) -> f64;
-    fn exp(self) -> Self;
-    fn sqrt(self) -> Self;
-    /// `y[o] = Σ_i w[o·inn+i]·x[i]` — the hot inner product of every linear.
-    fn matvec(w: &[Self], x: &[Self], out: usize, inn: usize) -> Vec<Self>;
-}
-
-impl Fp for f64 {
-    const ZERO: f64 = 0.0;
-    const ONE: f64 = 1.0;
-    fn fr(v: f64) -> f64 {
-        v
-    }
-    fn f64(self) -> f64 {
-        self
-    }
-    fn exp(self) -> f64 {
-        f64::exp(self)
-    }
-    fn sqrt(self) -> f64 {
-        f64::sqrt(self)
-    }
-    fn matvec(w: &[f64], x: &[f64], out: usize, inn: usize) -> Vec<f64> {
-        (0..out).map(|o| w[o * inn..o * inn + inn].iter().zip(x).map(|(a, b)| a * b).sum()).collect()
-    }
-}
-
-impl Fp for f32 {
-    const ZERO: f32 = 0.0;
-    const ONE: f32 = 1.0;
-    fn fr(v: f64) -> f32 {
-        v as f32
-    }
-    fn f64(self) -> f64 {
-        self as f64
-    }
-    fn exp(self) -> f32 {
-        f32::exp(self)
-    }
-    fn sqrt(self) -> f32 {
-        f32::sqrt(self)
-    }
-    fn matvec(w: &[f32], x: &[f32], out: usize, inn: usize) -> Vec<f32> {
-        model::hostmath::matvec_par(w, x, out, inn)
-    }
-}
+use model::hostmath::scalar::Fp;
 
 /// LayerNorm / QK-RMSNorm epsilon — 1e-6 in every FLUX.2 variant (`model::EPS`).
 const EPS: f64 = 1e-6;
@@ -330,7 +267,7 @@ pub fn linear_bwd<T: Fp>(x: &[T], rows: usize, inn: usize, w: &[T], out: usize, 
 pub fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize) -> (Vec<T>, Vec<T>) {
     let mut y = vec![T::ZERO; rows * d];
     let mut inv = vec![T::ZERO; rows];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let mut mean = T::ZERO;
@@ -343,7 +280,7 @@ pub fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize) -> (Vec<T>, Vec<T>) {
             var += (v - mean) * (v - mean);
         }
         var = var / dn;
-        let iv = T::ONE / (var + T::fr(EPS)).sqrt();
+        let iv = T::ONE / (var + T::from_f64(EPS)).sqrt();
         inv[r] = iv;
         for c in 0..d {
             y[r * d + c] = (xr[c] - mean) * iv;
@@ -356,7 +293,7 @@ pub fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize) -> (Vec<T>, Vec<T>) {
 /// `dx = inv·(dxhat − mean(dxhat) − xhat·mean(dxhat⊙xhat))`.
 pub fn layernorm_bwd<T: Fp>(xhat: &[T], inv: &[T], rows: usize, d: usize, dxhat: &[T]) -> Vec<T> {
     let mut dx = vec![T::ZERO; rows * d];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let (mut mdy, mut mdyx) = (T::ZERO, T::ZERO);
         for c in 0..d {
@@ -378,14 +315,14 @@ pub fn layernorm_bwd<T: Fp>(xhat: &[T], inv: &[T], rows: usize, d: usize, dxhat:
 pub fn rmsnorm<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T]) -> (Vec<T>, Vec<T>) {
     let mut y = vec![T::ZERO; rows * d];
     let mut inv = vec![T::ZERO; rows];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let mut ss = T::ZERO;
         for &v in xr {
             ss += v * v;
         }
-        let iv = T::ONE / (ss / dn + T::fr(EPS)).sqrt();
+        let iv = T::ONE / (ss / dn + T::from_f64(EPS)).sqrt();
         inv[r] = iv;
         for c in 0..d {
             y[r * d + c] = w[c] * xr[c] * iv;
@@ -398,7 +335,7 @@ pub fn rmsnorm<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T]) -> (Vec<T>, Vec<T
 /// `dx`: `dx[c] = inv·g[c] − x[c]·inv³·(1/d)·Σ_k g[k]·x[k]`, `g[c]=w[c]·dy[c]`.
 pub fn rmsnorm_bwd<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], inv: &[T], dy: &[T], dw: &mut [T]) -> Vec<T> {
     let mut dx = vec![T::ZERO; rows * d];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let iv = inv[r];
@@ -458,13 +395,13 @@ pub fn rope_bwd<T: Fp>(dy: &[T], n: usize, nh: usize, hd: usize, cos: &[T], sin:
 /// Joint bidirectional multi-head attention over all `n` rows, scale
 /// `1/√hd`. Returns `(probs[nh·n·n], ctx[n·d])`.
 fn attn_fwd<T: Fp>(qr: &[T], kr: &[T], v: &[T], n: usize, nh: usize, hd: usize) -> (Vec<T>, Vec<T>) {
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     let mut probs = vec![T::ZERO; nh * n * n];
     let mut ctx = vec![T::ZERO; n * nh * hd];
     for h in 0..nh {
         for i in 0..n {
             let mut row = vec![T::ZERO; n];
-            let mut mx = T::fr(f64::NEG_INFINITY);
+            let mut mx = T::from_f64(f64::NEG_INFINITY);
             for j in 0..n {
                 let mut s = T::ZERO;
                 for dd in 0..hd {
@@ -495,7 +432,7 @@ fn attn_fwd<T: Fp>(qr: &[T], kr: &[T], v: &[T], n: usize, nh: usize, hd: usize) 
 /// Attention backward: `dctx` → `(dqr, dkr, dv)`.
 #[allow(clippy::too_many_arguments)]
 fn attn_bwd<T: Fp>(probs: &[T], qr: &[T], kr: &[T], v: &[T], n: usize, nh: usize, hd: usize, dctx: &[T]) -> (Vec<T>, Vec<T>, Vec<T>) {
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     let d = nh * hd;
     let mut dqr = vec![T::ZERO; n * d];
     let mut dkr = vec![T::ZERO; n * d];

@@ -49,7 +49,8 @@
 
 use crate::av_grad::{av_block_backward, av_block_forward, AvBlockCache, AvBlockGrads, AvBlockW, AvCrossW, AvDims, CrossAttnGrads, CrossAttnW};
 use crate::config::LtxAvDitConfig;
-use crate::grad::{dsilu, linear, linear_bwd, silu, AttnGrads, AttnW, Dims, Fp, Lin, LinNB};
+use model::hostmath::scalar::Fp;
+use crate::grad::{dsilu, linear, linear_bwd, silu, AttnGrads, AttnW, Dims, Lin, LinNB};
 use crate::modelgrad::{layernorm, layernorm_bwd, timestep_embedding};
 use crate::rope::{ltx_rope_tables, LtxRopeTables};
 use model::saved::{BlockStack, SavedPolicy};
@@ -515,19 +516,19 @@ pub fn forward<T: Fp>(cfg: &AvCfg, w: &AvModelWeights<T>, inputs: &AvInputs<'_, 
 pub fn loss<T: Fp>(v_pred: &[T], v_target: &[T], a_pred: &[T], a_target: &[T]) -> (f64, Vec<T>, Vec<T>) {
     assert_eq!(v_pred.len(), v_target.len(), "av loss: video prediction/target size");
     assert_eq!(a_pred.len(), a_target.len(), "av loss: audio prediction/target size");
-    let n = T::fr((v_pred.len() + a_pred.len()) as f64);
-    let two = T::fr(2.0);
+    let n = T::from_f64((v_pred.len() + a_pred.len()) as f64);
+    let two = T::from_f64(2.0);
     let mut l = 0.0;
     let mut dv = vec![T::ZERO; v_pred.len()];
     for i in 0..v_pred.len() {
         let err = v_pred[i] - v_target[i];
-        l += (err * err / n).f64();
+        l += (err * err / n).to_f64();
         dv[i] = two * err / n;
     }
     let mut da = vec![T::ZERO; a_pred.len()];
     for i in 0..a_pred.len() {
         let err = a_pred[i] - a_target[i];
-        l += (err * err / n).f64();
+        l += (err * err / n).to_f64();
         da[i] = two * err / n;
     }
     (l, dv, da)
@@ -670,7 +671,7 @@ pub fn make_av_flow_batch<T: Fp>(cfg: &AvCfg, v_x0: &[T], a_x0: &[T], v_ctx: &[T
     assert_eq!(a_noise.len(), a_x0.len(), "av flow batch: a_noise size");
 
     let mix = |x0: &[T], noise: &[T], sigma: f64| -> Vec<T> {
-        let s = T::fr(sigma);
+        let s = T::from_f64(sigma);
         x0.iter().zip(noise).map(|(&x, &e)| (T::ONE - s) * x + s * e).collect()
     };
     let target = |x0: &[T], noise: &[T]| -> Vec<T> { x0.iter().zip(noise).map(|(&x, &e)| e - x).collect() };
@@ -678,7 +679,7 @@ pub fn make_av_flow_batch<T: Fp>(cfg: &AvCfg, v_x0: &[T], a_x0: &[T], v_ctx: &[T
     let v_positions = cfg.simple_positions_v();
     let a_positions = cfg.simple_positions_a();
     let (v_rope, a_rope, v_cross_rope, a_cross_rope) = cfg.rope_tables_f32(&v_positions, &a_positions);
-    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::fr(x as f64)).collect() };
+    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::from_f64(x as f64)).collect() };
 
     AvBatch {
         v_latent: mix(v_x0, v_noise, v_sigma),
@@ -807,7 +808,7 @@ impl AvModelWeights<f32> {
 /// for the AV DiT - see this crate's roadmap ledger).
 pub fn init_model<T: Fp>(cfg: &AvCfg, seed: u64) -> AvModelWeights<T> {
     let mut rng = data::rng::Rng::new(seed);
-    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::fr((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
+    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::from_f64((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
     let gain = |n: usize, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> Vec<T> { r(n, 0.1).iter().map(|&x| T::ONE + x).collect() };
     let lin = |out: usize, inn: usize, s: f64, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> Lin<T> { Lin { w: r(out * inn, s), b: r(out, 0.05) } };
     let lin_nb = |out: usize, inn: usize, s: f64, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> LinNB<T> { LinNB { w: r(out * inn, s) } };

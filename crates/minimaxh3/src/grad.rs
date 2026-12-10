@@ -80,7 +80,7 @@
 //! references for new architectures, you can procure our services by
 //! sending an email to info@swedishembedded.com.
 
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use model::hostmath::scalar::Fp;
 
 use crate::config::{H3TransformerConfig, MODALITY_NUM, TAG_AUDIO, TAG_TEXT, TAG_VIDEO};
 use crate::model::adaln_indices;
@@ -90,59 +90,6 @@ use model::saved::{BlockStack, SavedPolicy};
 const TIME_MAX_PERIOD: f64 = 10000.0;
 
 // ---- scalar abstraction ----
-
-/// Scalar the reference math is generic over. See the module doc for why
-/// both instantiations exist.
-pub trait Fp: Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self> + AddAssign + 'static {
-    const ZERO: Self;
-    const ONE: Self;
-    fn fr(v: f64) -> Self;
-    fn f64(self) -> f64;
-    fn exp(self) -> Self;
-    fn sqrt(self) -> Self;
-    /// `y[o] = Σ_i w[o·inn+i]·x[i]` - the hot inner product of every linear.
-    fn matvec(w: &[Self], x: &[Self], out: usize, inn: usize) -> Vec<Self>;
-}
-
-impl Fp for f64 {
-    const ZERO: f64 = 0.0;
-    const ONE: f64 = 1.0;
-    fn fr(v: f64) -> f64 {
-        v
-    }
-    fn f64(self) -> f64 {
-        self
-    }
-    fn exp(self) -> f64 {
-        f64::exp(self)
-    }
-    fn sqrt(self) -> f64 {
-        f64::sqrt(self)
-    }
-    fn matvec(w: &[f64], x: &[f64], out: usize, inn: usize) -> Vec<f64> {
-        (0..out).map(|o| w[o * inn..o * inn + inn].iter().zip(x).map(|(a, b)| a * b).sum()).collect()
-    }
-}
-
-impl Fp for f32 {
-    const ZERO: f32 = 0.0;
-    const ONE: f32 = 1.0;
-    fn fr(v: f64) -> f32 {
-        v as f32
-    }
-    fn f64(self) -> f64 {
-        self as f64
-    }
-    fn exp(self) -> f32 {
-        f32::exp(self)
-    }
-    fn sqrt(self) -> f32 {
-        f32::sqrt(self)
-    }
-    fn matvec(w: &[f32], x: &[f32], out: usize, inn: usize) -> Vec<f32> {
-        model::hostmath::matvec_par(w, x, out, inn)
-    }
-}
 
 fn sigmoid<T: Fp>(x: T) -> T {
     T::ONE / (T::ONE + (-x).exp())
@@ -256,14 +203,14 @@ fn linear_nb_bwd<T: Fp>(x: &[T], rows: usize, inn: usize, w: &[T], out: usize, d
 fn rmsnorm<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], eps: f64) -> (Vec<T>, Vec<T>) {
     let mut y = vec![T::ZERO; rows * d];
     let mut inv = vec![T::ZERO; rows];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let mut ss = T::ZERO;
         for &v in xr {
             ss += v * v;
         }
-        let iv = T::ONE / (ss / dn + T::fr(eps)).sqrt();
+        let iv = T::ONE / (ss / dn + T::from_f64(eps)).sqrt();
         inv[r] = iv;
         for c in 0..d {
             y[r * d + c] = w[c] * xr[c] * iv;
@@ -275,7 +222,7 @@ fn rmsnorm<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], eps: f64) -> (Vec<T>,
 /// [`rmsnorm`] backward. Accumulates the scale grad into `dw` (len `d`).
 fn rmsnorm_bwd<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], inv: &[T], dy: &[T], dw: &mut [T]) -> Vec<T> {
     let mut dx = vec![T::ZERO; rows * d];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let iv = inv[r];
@@ -420,13 +367,13 @@ fn rope_h3_bwd<T: Fp>(dy: &[T], seq_len: usize, heads: usize, head_dim: usize, h
 
 #[allow(clippy::too_many_arguments)]
 fn attn_fwd<T: Fp>(q: &[T], nq: usize, k: &[T], v: &[T], nk: usize, nh: usize, hd: usize) -> (Vec<T>, Vec<T>) {
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     let mut probs = vec![T::ZERO; nh * nq * nk];
     let mut out = vec![T::ZERO; nq * nh * hd];
     let mut row = vec![T::ZERO; nk];
     for h in 0..nh {
         for i in 0..nq {
-            let mut mx = T::fr(f64::NEG_INFINITY);
+            let mut mx = T::from_f64(f64::NEG_INFINITY);
             for (j, slot) in row.iter_mut().enumerate() {
                 let mut s = T::ZERO;
                 for dd in 0..hd {
@@ -456,7 +403,7 @@ fn attn_fwd<T: Fp>(q: &[T], nq: usize, k: &[T], v: &[T], nk: usize, nh: usize, h
 
 #[allow(clippy::too_many_arguments)]
 fn attn_bwd<T: Fp>(probs: &[T], q: &[T], k: &[T], v: &[T], nq: usize, nk: usize, nh: usize, hd: usize, dout: &[T]) -> (Vec<T>, Vec<T>, Vec<T>) {
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     let d = nh * hd;
     let mut dq = vec![T::ZERO; nq * d];
     let mut dk = vec![T::ZERO; nk * d];
@@ -899,8 +846,8 @@ fn timestep_embedding<T: Fp>(t: f64, dim: usize) -> Vec<T> {
     for k in 0..half {
         let freq = (-(TIME_MAX_PERIOD.ln()) * k as f64 / half as f64).exp();
         let arg = t * freq;
-        e[k] = T::fr(arg.cos());
-        e[half + k] = T::fr(arg.sin());
+        e[k] = T::from_f64(arg.cos());
+        e[half + k] = T::from_f64(arg.sin());
     }
     e
 }
@@ -1143,8 +1090,8 @@ pub fn forward<T: Fp>(cfg: &Cfg, w: &ModelW<T>, b: &Batch<T>, saved: SavedPolicy
     };
 
     let rt = build_tables(&cfg.tcfg, &b.position_ids);
-    let cos: Vec<T> = rt.cos.iter().map(|&v| T::fr(v as f64)).collect();
-    let sin: Vec<T> = rt.sin.iter().map(|&v| T::fr(v as f64)).collect();
+    let cos: Vec<T> = rt.cos.iter().map(|&v| T::from_f64(v as f64)).collect();
+    let sin: Vec<T> = rt.sin.iter().map(|&v| T::from_f64(v as f64)).collect();
 
     let (temb_silu, time_cache) = build_temb(&w.time_embedder_l1, &w.time_embedder_l2, &b.timestep, cfg.freq_dim(), cfg.time_embed_hidden_dim(), cfg.time_embed_dim());
 
@@ -1294,19 +1241,19 @@ pub fn backward<T: Fp>(cfg: &Cfg, w: &ModelW<T>, cache: &ModelCache<T>, dvideo_p
 pub fn loss<T: Fp>(video_pred: &[T], video_target: &[T], audio_pred: &[T], audio_target: &[T]) -> (f64, Vec<T>, Vec<T>) {
     assert_eq!(video_pred.len(), video_target.len(), "minimaxh3 loss: video prediction/target size");
     assert_eq!(audio_pred.len(), audio_target.len(), "minimaxh3 loss: audio prediction/target size");
-    let n = T::fr((video_pred.len() + audio_pred.len()) as f64);
-    let two = T::fr(2.0);
+    let n = T::from_f64((video_pred.len() + audio_pred.len()) as f64);
+    let two = T::from_f64(2.0);
     let mut l = 0.0;
     let mut dv = vec![T::ZERO; video_pred.len()];
     for i in 0..video_pred.len() {
         let err = video_pred[i] - video_target[i];
-        l += (err * err / n).f64();
+        l += (err * err / n).to_f64();
         dv[i] = two * err / n;
     }
     let mut da = vec![T::ZERO; audio_pred.len()];
     for i in 0..audio_pred.len() {
         let err = audio_pred[i] - audio_target[i];
-        l += (err * err / n).f64();
+        l += (err * err / n).to_f64();
         da[i] = two * err / n;
     }
     (l, dv, da)
@@ -1371,7 +1318,7 @@ pub fn make_flow_batch<T: Fp>(cfg: &Cfg, video_x0: &[T], audio_x0: &[T], text_ct
     let mut video_latent = vec![T::ZERO; video_x0.len()];
     let mut video_target = vec![T::ZERO; video_x0.len()];
     for (n, _) in video_indices.iter().enumerate() {
-        let s = T::fr(timestep[n % cfg.num_timesteps]);
+        let s = T::from_f64(timestep[n % cfg.num_timesteps]);
         for c in 0..vpd {
             let idx = n * vpd + c;
             video_latent[idx] = (T::ONE - s) * video_x0[idx] + s * video_noise[idx];
@@ -1382,7 +1329,7 @@ pub fn make_flow_batch<T: Fp>(cfg: &Cfg, video_x0: &[T], audio_x0: &[T], text_ct
     let mut audio_latent = vec![T::ZERO; audio_x0.len()];
     let mut audio_target = vec![T::ZERO; audio_x0.len()];
     for (n, _) in audio_indices.iter().enumerate() {
-        let s = T::fr(timestep[n % cfg.num_timesteps]);
+        let s = T::from_f64(timestep[n % cfg.num_timesteps]);
         for c in 0..apd {
             let idx = n * apd + c;
             audio_latent[idx] = (T::ONE - s) * audio_x0[idx] + s * audio_noise[idx];
@@ -1398,7 +1345,7 @@ pub fn make_flow_batch<T: Fp>(cfg: &Cfg, video_x0: &[T], audio_x0: &[T], text_ct
 /// Deterministic random init at any scalar type.
 pub fn init_model<T: Fp>(cfg: &Cfg, seed: u64) -> ModelW<T> {
     let mut rng = data::rng::Rng::new(seed);
-    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::fr((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
+    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::from_f64((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
     let gain = |n: usize, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> Vec<T> { r(n, 0.1).iter().map(|&x| T::ONE + x).collect() };
     let lin = |out: usize, inn: usize, s: f64, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> Lin<T> { Lin { w: r(out * inn, s), b: r(out, 0.05) } };
     let lin_nb = |out: usize, inn: usize, s: f64, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> LinNB<T> { LinNB { w: r(out * inn, s) } };

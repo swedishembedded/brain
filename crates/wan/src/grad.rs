@@ -49,77 +49,7 @@
 //! `1/sqrt(head_dim)` attention scaling, `gelu`'s tanh approximation and
 //! `gate_row`'s per-channel gated residual.
 
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
-
-/// Scalar the reference math is generic over. See the module doc for why both
-/// instantiations exist and why this is not a duplicate implementation.
-pub trait Fp:
-    Copy
-    + PartialOrd
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
-    + AddAssign
-    + 'static
-{
-    const ZERO: Self;
-    const ONE: Self;
-    fn fr(v: f64) -> Self;
-    fn f64(self) -> f64;
-    fn exp(self) -> Self;
-    fn sqrt(self) -> Self;
-    fn tanh(self) -> Self;
-    /// `y[o] = Σ_i w[o·inn+i]·x[i]` - the hot inner product of every linear.
-    fn matvec(w: &[Self], x: &[Self], out: usize, inn: usize) -> Vec<Self>;
-}
-
-impl Fp for f64 {
-    const ZERO: f64 = 0.0;
-    const ONE: f64 = 1.0;
-    fn fr(v: f64) -> f64 {
-        v
-    }
-    fn f64(self) -> f64 {
-        self
-    }
-    fn exp(self) -> f64 {
-        f64::exp(self)
-    }
-    fn sqrt(self) -> f64 {
-        f64::sqrt(self)
-    }
-    fn tanh(self) -> f64 {
-        f64::tanh(self)
-    }
-    fn matvec(w: &[f64], x: &[f64], out: usize, inn: usize) -> Vec<f64> {
-        (0..out).map(|o| w[o * inn..o * inn + inn].iter().zip(x).map(|(a, b)| a * b).sum()).collect()
-    }
-}
-
-impl Fp for f32 {
-    const ZERO: f32 = 0.0;
-    const ONE: f32 = 1.0;
-    fn fr(v: f64) -> f32 {
-        v as f32
-    }
-    fn f64(self) -> f64 {
-        self as f64
-    }
-    fn exp(self) -> f32 {
-        f32::exp(self)
-    }
-    fn sqrt(self) -> f32 {
-        f32::sqrt(self)
-    }
-    fn tanh(self) -> f32 {
-        f32::tanh(self)
-    }
-    fn matvec(w: &[f32], x: &[f32], out: usize, inn: usize) -> Vec<f32> {
-        model::hostmath::matvec_par(w, x, out, inn)
-    }
-}
+use model::hostmath::scalar::Fp;
 
 /// Shape of the block being differentiated. `t` latent tokens attend over
 /// themselves and cross-attend into `te` text rows; `dim = nh·hd`.
@@ -258,16 +188,16 @@ const GELU_C: f64 = 0.044_715;
 /// GELU, tanh approximation - `nn.GELU(approximate='tanh')`, the function
 /// `gelu.wgsl` implements and [`crate::model::gelu_tanh`] mirrors on f32.
 pub(crate) fn gelu<T: Fp>(x: T) -> T {
-    let u = T::fr(GELU_K) * (x + T::fr(GELU_C) * x * x * x);
-    T::fr(0.5) * x * (T::ONE + u.tanh())
+    let u = T::from_f64(GELU_K) * (x + T::from_f64(GELU_C) * x * x * x);
+    T::from_f64(0.5) * x * (T::ONE + u.tanh())
 }
 
 /// `d gelu(x) / dx` for the same tanh approximation.
 pub(crate) fn dgelu<T: Fp>(x: T) -> T {
-    let inner = x + T::fr(GELU_C) * x * x * x;
-    let th = (T::fr(GELU_K) * inner).tanh();
-    let dinner = T::ONE + T::fr(3.0 * GELU_C) * x * x;
-    T::fr(0.5) * (T::ONE + th) + T::fr(0.5) * x * (T::ONE - th * th) * T::fr(GELU_K) * dinner
+    let inner = x + T::from_f64(GELU_C) * x * x * x;
+    let th = (T::from_f64(GELU_K) * inner).tanh();
+    let dinner = T::ONE + T::from_f64(3.0 * GELU_C) * x * x;
+    T::from_f64(0.5) * (T::ONE + th) + T::from_f64(0.5) * x * (T::ONE - th * th) * T::from_f64(GELU_K) * dinner
 }
 
 /// `y = x @ wᵀ + b`, `x:[rows,inn]`, `w:[out,inn]` -> `y:[rows,out]` - the
@@ -324,7 +254,7 @@ pub fn linear_bwd<T: Fp>(x: &[T], rows: usize, inn: usize, w: &[T], out: usize, 
 pub fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize, eps: f64) -> (Vec<T>, Vec<T>) {
     let mut y = vec![T::ZERO; rows * d];
     let mut inv = vec![T::ZERO; rows];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let mut mean = T::ZERO;
@@ -337,7 +267,7 @@ pub fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize, eps: f64) -> (Vec<T>, Ve
             var += (v - mean) * (v - mean);
         }
         var = var / dn;
-        let iv = T::ONE / (var + T::fr(eps)).sqrt();
+        let iv = T::ONE / (var + T::from_f64(eps)).sqrt();
         inv[r] = iv;
         for c in 0..d {
             y[r * d + c] = (xr[c] - mean) * iv;
@@ -350,7 +280,7 @@ pub fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize, eps: f64) -> (Vec<T>, Ve
 /// `dx = inv·(dxhat − mean(dxhat) − xhat·mean(dxhat⊙xhat))`.
 pub fn layernorm_bwd<T: Fp>(xhat: &[T], inv: &[T], rows: usize, d: usize, dxhat: &[T]) -> Vec<T> {
     let mut dx = vec![T::ZERO; rows * d];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let (mut mdy, mut mdyx) = (T::ZERO, T::ZERO);
         for c in 0..d {
@@ -408,14 +338,14 @@ pub(crate) fn affine_bwd<T: Fp>(xhat: &[T], g: &[T], rows: usize, d: usize, dy: 
 pub fn rmsnorm<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], eps: f64) -> (Vec<T>, Vec<T>) {
     let mut y = vec![T::ZERO; rows * d];
     let mut inv = vec![T::ZERO; rows];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let mut ss = T::ZERO;
         for &v in xr {
             ss += v * v;
         }
-        let iv = T::ONE / (ss / dn + T::fr(eps)).sqrt();
+        let iv = T::ONE / (ss / dn + T::from_f64(eps)).sqrt();
         inv[r] = iv;
         for c in 0..d {
             y[r * d + c] = w[c] * xr[c] * iv;
@@ -428,7 +358,7 @@ pub fn rmsnorm<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], eps: f64) -> (Vec
 /// `dx`: `dx[c] = inv·g[c] − x[c]·inv³·(1/d)·Σ_k g[k]·x[k]`, `g[c]=w[c]·dy[c]`.
 pub fn rmsnorm_bwd<T: Fp>(x: &[T], rows: usize, d: usize, w: &[T], inv: &[T], dy: &[T], dw: &mut [T]) -> Vec<T> {
     let mut dx = vec![T::ZERO; rows * d];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let iv = inv[r];
@@ -491,13 +421,13 @@ pub fn rope_bwd<T: Fp>(dy: &[T], n: usize, nh: usize, hd: usize, cos: &[T], sin:
 /// text rows. Returns `(probs[nh·nq·nk], out[nq·nh·hd])`.
 #[allow(clippy::too_many_arguments)]
 fn attn_fwd<T: Fp>(q: &[T], nq: usize, k: &[T], v: &[T], nk: usize, nh: usize, hd: usize) -> (Vec<T>, Vec<T>) {
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     let mut probs = vec![T::ZERO; nh * nq * nk];
     let mut out = vec![T::ZERO; nq * nh * hd];
     let mut row = vec![T::ZERO; nk];
     for h in 0..nh {
         for i in 0..nq {
-            let mut mx = T::fr(f64::NEG_INFINITY);
+            let mut mx = T::from_f64(f64::NEG_INFINITY);
             for (j, slot) in row.iter_mut().enumerate() {
                 let mut s = T::ZERO;
                 for dd in 0..hd {
@@ -528,7 +458,7 @@ fn attn_fwd<T: Fp>(q: &[T], nq: usize, k: &[T], v: &[T], nk: usize, nh: usize, h
 /// [`attn_fwd`] backward: `dout` -> `(dq, dk, dv)`.
 #[allow(clippy::too_many_arguments)]
 fn attn_bwd<T: Fp>(probs: &[T], q: &[T], k: &[T], v: &[T], nq: usize, nk: usize, nh: usize, hd: usize, dout: &[T]) -> (Vec<T>, Vec<T>, Vec<T>) {
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     let d = nh * hd;
     let mut dq = vec![T::ZERO; nq * d];
     let mut dk = vec![T::ZERO; nk * d];

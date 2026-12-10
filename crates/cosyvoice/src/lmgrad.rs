@@ -75,47 +75,7 @@
 //! than skipped for one of them.
 
 use model::saved::{BlockStack, SavedPolicy};
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
-
-/// Scalar type the reference math is generic over - see the module doc.
-pub trait Fp:
-    Copy
-    + PartialOrd
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
-    + AddAssign
-    + 'static
-{
-    const ZERO: Self;
-    const ONE: Self;
-    fn fr(v: f64) -> Self;
-    fn f64(self) -> f64;
-}
-
-impl Fp for f64 {
-    const ZERO: f64 = 0.0;
-    const ONE: f64 = 1.0;
-    fn fr(v: f64) -> f64 {
-        v
-    }
-    fn f64(self) -> f64 {
-        self
-    }
-}
-
-impl Fp for f32 {
-    const ZERO: f32 = 0.0;
-    const ONE: f32 = 1.0;
-    fn fr(v: f64) -> f32 {
-        v as f32
-    }
-    fn f64(self) -> f64 {
-        self as f64
-    }
-}
+use model::hostmath::scalar::Fp;
 
 fn acc<T: Fp>(dst: &mut [T], src: &[T]) {
     for (d, s) in dst.iter_mut().zip(src) {
@@ -164,10 +124,10 @@ fn linear_bwd<T: Fp>(w: &[T], x: &[T], dy: &[T], out: usize, inn: usize) -> (Vec
 fn rmsnorm_fwd<T: Fp>(x: &[T], gamma: &[T], eps: f64, d: usize) -> (Vec<T>, T) {
     let mut ss = 0.0f64;
     for &xi in x {
-        ss += xi.f64() * xi.f64();
+        ss += xi.to_f64() * xi.to_f64();
     }
     let mean = ss / d as f64;
-    let inv = T::fr(1.0 / (mean + eps).sqrt());
+    let inv = T::from_f64(1.0 / (mean + eps).sqrt());
     let y: Vec<T> = (0..d).map(|i| x[i] * inv * gamma[i]).collect();
     (y, inv)
 }
@@ -183,7 +143,7 @@ fn rmsnorm_bwd<T: Fp>(x: &[T], gamma: &[T], inv: T, dy: &[T], d: usize) -> (Vec<
         dxhat[i] = dy[i] * gamma[i];
         sum_dx += dxhat[i] * x[i];
     }
-    let inv3_over_d = inv * inv * inv * T::fr(1.0 / d as f64);
+    let inv3_over_d = inv * inv * inv * T::from_f64(1.0 / d as f64);
     let dx: Vec<T> = (0..d).map(|j| inv * dxhat[j] - inv3_over_d * x[j] * sum_dx).collect();
     (dx, dgamma)
 }
@@ -200,7 +160,7 @@ fn rope_apply<T: Fp>(buf: &mut [T], n_heads: usize, hd: usize, pos: usize, theta
             let inv_freq = theta.powf(-2.0 * (i as f64) / (hd as f64));
             let ang = pos as f64 * inv_freq;
             let (s, c) = ang.sin_cos();
-            let (cs, sn) = (T::fr(c), T::fr(s));
+            let (cs, sn) = (T::from_f64(c), T::from_f64(s));
             let x1 = buf[base + i];
             let x2 = buf[base + half + i];
             buf[base + i] = x1 * cs - x2 * sn;
@@ -219,7 +179,7 @@ fn rope_bwd<T: Fp>(dbuf: &mut [T], n_heads: usize, hd: usize, pos: usize, theta:
             let inv_freq = theta.powf(-2.0 * (i as f64) / (hd as f64));
             let ang = pos as f64 * inv_freq;
             let (s, c) = ang.sin_cos();
-            let (cs, sn) = (T::fr(c), T::fr(s));
+            let (cs, sn) = (T::from_f64(c), T::from_f64(s));
             let dy1 = dbuf[base + i];
             let dy2 = dbuf[base + half + i];
             dbuf[base + i] = cs * dy1 + sn * dy2;
@@ -373,7 +333,7 @@ impl<T: Fp> LmWeights<T> {
 
 fn fill<T: Fp>(v: &mut [T], scale: f64, rng: &mut data::rng::Lcg) {
     for x in v.iter_mut() {
-        *x = T::fr(rng.signed() as f64 * scale);
+        *x = T::from_f64(rng.signed() as f64 * scale);
     }
 }
 
@@ -495,7 +455,7 @@ pub fn layer_forward<T: Fp>(d: &LmDims, w: &LayerW<T>, x_in: &[T], n: usize) -> 
 
     let mut probs = vec![T::ZERO; nh * n * n];
     let mut ctx = vec![T::ZERO; n * hq];
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     for h in 0..nh {
         let kvh = h / grp;
         for t in 0..n {
@@ -509,11 +469,11 @@ pub fn layer_forward<T: Fp>(d: &LmDims, w: &LayerW<T>, x_in: &[T], n: usize) -> 
                 }
                 scores[s] = a * scale;
             }
-            let maxv = scores.iter().fold(scores[0], |a, &b| if b.f64() > a.f64() { b } else { a });
+            let maxv = scores.iter().fold(scores[0], |a, &b| if b.to_f64() > a.to_f64() { b } else { a });
             let mut exps = vec![T::ZERO; t + 1];
             let mut sum = T::ZERO;
             for s in 0..=t {
-                let e = T::fr((scores[s] - maxv).f64().exp());
+                let e = T::from_f64((scores[s] - maxv).to_f64().exp());
                 exps[s] = e;
                 sum += e;
             }
@@ -558,7 +518,7 @@ pub fn layer_forward<T: Fp>(d: &LmDims, w: &LayerW<T>, x_in: &[T], n: usize) -> 
         let u = linear_fwd(&w.up, None, xr, ff, dm);
         for i in 0..ff {
             let gi = g[i];
-            let sig = T::fr(1.0 / (1.0 + (-gi.f64()).exp()));
+            let sig = T::from_f64(1.0 / (1.0 + (-gi.to_f64()).exp()));
             h_act[t * ff + i] = gi * sig * u[i];
         }
         gate_pre[t * ff..(t + 1) * ff].copy_from_slice(&g);
@@ -595,7 +555,7 @@ pub fn layer_backward<T: Fp>(d: &LmDims, w: &LayerW<T>, c: &LayerCache<T>, dout:
     let mut d_up = vec![T::ZERO; n * ff];
     for i in 0..n * ff {
         let gi = c.gate_pre[i];
-        let sig = T::fr(1.0 / (1.0 + (-gi.f64()).exp()));
+        let sig = T::from_f64(1.0 / (1.0 + (-gi.to_f64()).exp()));
         let silu = gi * sig;
         // d(silu)/dgate = sigmoid(x)*(1 + x*(1-sigmoid(x)))
         let dsilu = sig * (T::ONE + gi * (T::ONE - sig));
@@ -634,7 +594,7 @@ pub fn layer_backward<T: Fp>(d: &LmDims, w: &LayerW<T>, c: &LayerCache<T>, dout:
     let mut d_qr = vec![T::ZERO; n * hq];
     let mut d_kr = vec![T::ZERO; n * hkv];
     let mut d_v = vec![T::ZERO; n * hkv];
-    let scale = T::fr(1.0 / (hd as f64).sqrt());
+    let scale = T::from_f64(1.0 / (hd as f64).sqrt());
     for h in 0..nh {
         let kvh = h / grp;
         for t in 0..n {
@@ -794,22 +754,22 @@ pub fn loss<T: Fp>(d: &LmDims, cache: &LmCache<T>, targets: &[usize]) -> (f64, V
     let mut dlogits = vec![T::ZERO; n_pred * v];
     for i in 0..n_pred {
         let row = &cache.logits[i * v..(i + 1) * v];
-        let maxv = row.iter().fold(row[0], |a, &b| if b.f64() > a.f64() { b } else { a });
+        let maxv = row.iter().fold(row[0], |a, &b| if b.to_f64() > a.to_f64() { b } else { a });
         let mut sumexp = 0.0f64;
         let mut exps = vec![0.0f64; v];
         for j in 0..v {
-            let e = (row[j] - maxv).f64().exp();
+            let e = (row[j] - maxv).to_f64().exp();
             exps[j] = e;
             sumexp += e;
         }
         let logsumexp = sumexp.ln();
         let tgt = targets[i];
-        let logp_t = (row[tgt] - maxv).f64() - logsumexp;
+        let logp_t = (row[tgt] - maxv).to_f64() - logsumexp;
         total += -logp_t;
         for j in 0..v {
             let p = exps[j] / sumexp;
             let ind = if j == tgt { 1.0 } else { 0.0 };
-            dlogits[i * v + j] = T::fr((p - ind) / n_pred as f64);
+            dlogits[i * v + j] = T::from_f64((p - ind) / n_pred as f64);
         }
     }
     (total / n_pred as f64, dlogits)

@@ -38,8 +38,9 @@
 use crate::config::WanConfig;
 use crate::grad::{
     affine, affine_bwd, block_backward, block_forward, dgelu, dsilu, gelu, layernorm, layernorm_bwd, linear, linear_bwd, silu,
-    BlockCache, BlockGrads, BlockW, Dims, Fp, Lin,
+    BlockCache, BlockGrads, BlockW, Dims, Lin,
 };
+use model::hostmath::scalar::Fp;
 use model::saved::{BlockStack, SavedPolicy};
 
 /// Shape of the training problem: the [`WanConfig`] fields the host path needs
@@ -209,8 +210,8 @@ pub fn timestep_embedding<T: Fp>(t: f64, dim: usize) -> Vec<T> {
     for k in 0..half {
         let freq = (-(10000.0f64.ln()) * k as f64 / half as f64).exp();
         let arg = t * freq;
-        e[k] = T::fr(arg.cos());
-        e[half + k] = T::fr(arg.sin());
+        e[k] = T::from_f64(arg.cos());
+        e[half + k] = T::from_f64(arg.sin());
     }
     e
 }
@@ -391,13 +392,13 @@ pub fn forward<T: Fp>(cfg: &Cfg, w: &ModelWeights<T>, inputs: &Inputs<'_, T>, sa
 /// Flow-matching velocity-MSE loss + its `dpred`: `L = mean((pred − v)²)`.
 pub fn loss<T: Fp>(pred: &[T], v_target: &[T]) -> (f64, Vec<T>) {
     assert_eq!(pred.len(), v_target.len(), "loss: prediction/target size");
-    let n = T::fr(pred.len() as f64);
-    let two = T::fr(2.0);
+    let n = T::from_f64(pred.len() as f64);
+    let two = T::from_f64(2.0);
     let mut l = 0.0;
     let mut dpred = vec![T::ZERO; pred.len()];
     for i in 0..pred.len() {
         let err = pred[i] - v_target[i];
-        l += (err * err / n).f64();
+        l += (err * err / n).to_f64();
         dpred[i] = two * err / n;
     }
     (l, dpred)
@@ -518,13 +519,13 @@ pub fn make_flow_batch<T: Fp>(cfg: &Cfg, x0: &[T], ctx: &[T], rows: usize, sigma
     assert_eq!(noise.len(), x0.len(), "noise size");
     assert!(rows <= cfg.text_len, "context has {rows} rows, text_len is {}", cfg.text_len);
     assert_eq!(ctx.len(), rows * cfg.text_dim, "caption size");
-    let s = T::fr(sigma);
+    let s = T::from_f64(sigma);
     let latent: Vec<T> = x0.iter().zip(noise).map(|(&x, &e)| (T::ONE - s) * x + s * e).collect();
     let target: Vec<T> = x0.iter().zip(noise).map(|(&x, &e)| e - x).collect();
     let mut padded = vec![T::ZERO; cfg.text_len * cfg.text_dim];
     padded[..ctx.len()].copy_from_slice(ctx);
     let tables = cfg.rope_tables();
-    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::fr(x as f64)).collect() };
+    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::from_f64(x as f64)).collect() };
     Batch { latent, ctx: padded, t: sigma * TRAIN_TIMESTEPS, cos: cast(&tables.cos), sin: cast(&tables.sin), target }
 }
 
@@ -597,7 +598,7 @@ impl ModelWeights<f32> {
 /// training tests (real runs import a checkpoint).
 pub fn init_model<T: Fp>(cfg: &Cfg, seed: u64) -> ModelWeights<T> {
     let mut rng = data::rng::Rng::new(seed);
-    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::fr((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
+    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::from_f64((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
     let (dim, ffn) = (cfg.dim, cfg.ffn_dim);
     // Norm gains sit near 1: a gain near 0 would zero every downstream
     // activation and make an FD check pass against an all-zero signal.

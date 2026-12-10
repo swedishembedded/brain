@@ -24,9 +24,10 @@
 use crate::config::Flux2Config;
 use crate::grad::{
     double_backward, double_forward, layernorm, layernorm_bwd, linear, linear_bwd, single_backward,
-    single_forward, dsilu, silu, Dims, DoubleCache, DoubleGrads, DoubleMods, DoubleW, Fp, Mod,
+    single_forward, dsilu, silu, Dims, DoubleCache, DoubleGrads, DoubleMods, DoubleW, Mod,
     ModGrad, SingleCache, SingleGrads, SingleW, StreamW,
 };
+use model::hostmath::scalar::Fp;
 use model::saved::{BlockStack, SavedPolicy};
 
 /// Minimal config for the training reference - the [`Flux2Config`] fields the
@@ -195,8 +196,8 @@ pub fn timestep_embedding<T: Fp>(t: f64) -> Vec<T> {
     for i in 0..half {
         let freq = (-(10000.0f64.ln()) * i as f64 / half as f64).exp();
         let arg = x * freq;
-        emb[i] = T::fr(arg.cos());
-        emb[half + i] = T::fr(arg.sin());
+        emb[i] = T::from_f64(arg.cos());
+        emb[half + i] = T::from_f64(arg.sin());
     }
     emb
 }
@@ -358,17 +359,17 @@ pub fn loss<T: Fp>(pred: &[T], v_target: &[T]) -> (f64, Vec<T>) {
 /// comparable at all.
 pub fn loss_weighted<T: Fp>(pred: &[T], v_target: &[T], w: &[T]) -> (f64, Vec<T>) {
     debug_assert!(w.is_empty() || w.len() == pred.len(), "a loss weight covers every predicted element or none");
-    let n = T::fr(pred.len() as f64);
-    let two = T::fr(2.0);
+    let n = T::from_f64(pred.len() as f64);
+    let two = T::from_f64(2.0);
     let mut l = 0.0;
     let mut dpred = vec![T::ZERO; pred.len()];
     for i in 0..pred.len() {
         let e = pred[i] - v_target[i];
         if w.is_empty() {
-            l += (e * e / n).f64();
+            l += (e * e / n).to_f64();
             dpred[i] = two * e / n;
         } else {
-            l += (w[i] * e * e / n).f64();
+            l += (w[i] * e * e / n).to_f64();
             dpred[i] = two * w[i] * e / n;
         }
     }
@@ -599,7 +600,7 @@ pub fn make_flow_batch_paired<T: Fp>(cfg: &Cfg, x0: &[T], refs: &[T], ctx: &[T],
     assert_eq!(refs.len(), cfg.n_ref() * cin, "reference token size");
     assert_eq!(noise.len(), x0.len(), "noise size");
     assert_eq!(ctx.len(), cfg.txt_len * cfg.context_in_dim, "caption size");
-    let s = T::fr(sigma);
+    let s = T::from_f64(sigma);
     let x_sigma: Vec<T> = x0.iter().zip(noise).map(|(&x, &e)| (T::ONE - s) * x + s * e).collect();
     let target: Vec<T> = x0.iter().zip(noise).map(|(&x, &e)| e - x).collect();
 
@@ -609,7 +610,7 @@ pub fn make_flow_batch_paired<T: Fp>(cfg: &Cfg, x0: &[T], refs: &[T], ctx: &[T],
     debug_assert_eq!(img.len(), layout.n_img() * cin);
 
     let tables = layout.rope(cfg.axes_dim, cfg.rope_theta);
-    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::fr(x as f64)).collect() };
+    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::from_f64(x as f64)).collect() };
     Batch { img, ctx: ctx.to_vec(), t: sigma, cos: cast(&tables.cos), sin: cast(&tables.sin), target, w: Vec::new() }
 }
 
@@ -786,7 +787,7 @@ impl ModelWeights<f32> {
 pub fn init_model<T: Fp>(cfg: &Cfg, seed: u64) -> ModelWeights<T> {
     let mut rng = data::rng::Rng::new(seed);
     let mut v = |n: usize, s: f64| -> Vec<T> {
-        (0..n).map(|_| T::fr((rng.next_f64() - 0.5) * 2.0 * s)).collect()
+        (0..n).map(|_| T::from_f64((rng.next_f64() - 0.5) * 2.0 * s)).collect()
     };
     let (d, hd, mlp) = (cfg.hidden, cfg.head_dim(), cfg.mlp);
     let stream = |v: &mut dyn FnMut(usize, f64) -> Vec<T>| StreamW {

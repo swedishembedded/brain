@@ -59,7 +59,8 @@
 //! [`crate::finetune`] drives - one implementation, no oracle/trainer drift.
 
 use crate::config::LtxDitConfig;
-use crate::grad::{block_backward, block_forward, dsilu, linear, linear_bwd, silu, BlockCache, BlockGrads, BlockW, Dims, Fp, Lin};
+use model::hostmath::scalar::Fp;
+use crate::grad::{block_backward, block_forward, dsilu, linear, linear_bwd, silu, BlockCache, BlockGrads, BlockW, Dims, Lin};
 use crate::rope::ltx_rope_tables;
 use model::saved::{BlockStack, SavedPolicy};
 
@@ -196,8 +197,8 @@ pub fn timestep_embedding<T: Fp>(t: f64, dim: usize) -> Vec<T> {
     for k in 0..half {
         let freq = (-(10000.0f64.ln()) * k as f64 / half as f64).exp();
         let arg = t * freq;
-        e[k] = T::fr(arg.cos());
-        e[half + k] = T::fr(arg.sin());
+        e[k] = T::from_f64(arg.cos());
+        e[half + k] = T::from_f64(arg.sin());
     }
     e
 }
@@ -334,7 +335,7 @@ pub fn forward<T: Fp>(cfg: &Cfg, w: &ModelWeights<T>, inputs: &Inputs<'_, T>, sa
 pub(crate) fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize, eps: f64) -> (Vec<T>, Vec<T>) {
     let mut y = vec![T::ZERO; rows * d];
     let mut inv = vec![T::ZERO; rows];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let xr = &x[r * d..r * d + d];
         let mut mean = T::ZERO;
@@ -347,7 +348,7 @@ pub(crate) fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize, eps: f64) -> (Vec
             var += (v - mean) * (v - mean);
         }
         var = var / dn;
-        let iv = T::ONE / (var + T::fr(eps)).sqrt();
+        let iv = T::ONE / (var + T::from_f64(eps)).sqrt();
         inv[r] = iv;
         for c in 0..d {
             y[r * d + c] = (xr[c] - mean) * iv;
@@ -359,7 +360,7 @@ pub(crate) fn layernorm<T: Fp>(x: &[T], rows: usize, d: usize, eps: f64) -> (Vec
 /// [`layernorm`] backward from the cached `xhat`.
 pub(crate) fn layernorm_bwd<T: Fp>(xhat: &[T], inv: &[T], rows: usize, d: usize, dxhat: &[T]) -> Vec<T> {
     let mut dx = vec![T::ZERO; rows * d];
-    let dn = T::fr(d as f64);
+    let dn = T::from_f64(d as f64);
     for r in 0..rows {
         let (mut mdy, mut mdyx) = (T::ZERO, T::ZERO);
         for c in 0..d {
@@ -392,8 +393,8 @@ pub fn loss_tokens<T: Fp>(pred: &[T], v_target: &[T], token_mask: &[f64]) -> (f6
     if kept == 0 {
         return (0.0, dpred);
     }
-    let n = T::fr((kept * channels) as f64);
-    let two = T::fr(2.0);
+    let n = T::from_f64((kept * channels) as f64);
+    let two = T::from_f64(2.0);
     let mut l = 0.0;
     for (tok, &m) in token_mask.iter().enumerate() {
         if m <= 0.0 {
@@ -401,7 +402,7 @@ pub fn loss_tokens<T: Fp>(pred: &[T], v_target: &[T], token_mask: &[f64]) -> (f6
         }
         for i in tok * channels..(tok + 1) * channels {
             let err = pred[i] - v_target[i];
-            l += (err * err / n).f64();
+            l += (err * err / n).to_f64();
             dpred[i] = two * err / n;
         }
     }
@@ -579,14 +580,14 @@ pub fn make_flow_batch<T: Fp>(cfg: &Cfg, grid: &LatentGrid, x0: &[T], ctx: &[T],
     let c = cfg.in_channels;
     let latent: Vec<T> = (0..x0.len())
         .map(|i| {
-            let s = T::fr(timesteps[i / c]);
+            let s = T::from_f64(timesteps[i / c]);
             (T::ONE - s) * x0[i] + s * noise[i]
         })
         .collect();
     let target: Vec<T> = x0.iter().zip(noise).map(|(&x, &e)| e - x).collect();
     let positions = crate::pipeline::real_pixel_positions(grid.frames, grid.height, grid.width, grid.fps);
     let tables = cfg.rope_tables_f32(&positions);
-    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::fr(x as f64)).collect() };
+    let cast = |v: &[f32]| -> Vec<T> { v.iter().map(|&x| T::from_f64(x as f64)).collect() };
     let keyframes_mask = crate::pipeline::first_frame_keyframes_mask(cfg.t, grid.height, grid.width).into_iter().map(f64::from).collect();
     let loss_mask = denoise_mask.map_or_else(|| vec![1.0; cfg.t], |m| m.iter().map(|&m| if m > 0.0 { 1.0 } else { 0.0 }).collect());
     Batch { latent, ctx: ctx.to_vec(), timesteps, keyframes_mask, positions, cos: cast(&tables.cos), sin: cast(&tables.sin), target, loss_mask }
@@ -656,7 +657,7 @@ impl ModelWeights<f32> {
 /// [`ModelWeights::from_tensors`]).
 pub fn init_model<T: Fp>(cfg: &Cfg, seed: u64) -> ModelWeights<T> {
     let mut rng = data::rng::Rng::new(seed);
-    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::fr((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
+    let mut v = |n: usize, s: f64| -> Vec<T> { (0..n).map(|_| T::from_f64((rng.next_f64() - 0.5) * 2.0 * s)).collect() };
     // Norm gains sit near 1: a gain near 0 would zero every downstream
     // activation and make an FD check pass against an all-zero signal.
     let gain = |n: usize, r: &mut dyn FnMut(usize, f64) -> Vec<T>| -> Vec<T> { r(n, 0.1).iter().map(|&x| T::ONE + x).collect() };

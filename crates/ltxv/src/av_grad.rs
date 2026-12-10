@@ -63,9 +63,10 @@
 //! (`crates/ltxv/tests/it/av_block_grad.rs`), `f32` is the host trainer
 //! [`crate::av_modelgrad`] drives.
 
+use model::hostmath::scalar::Fp;
 use crate::grad::{
     add_table, attn_bwd, attn_fwd, dgelu, gate_bcast, gate_bcast_bwd, gate_elemwise, gate_elemwise_bwd, gelu, linear, linear_bwd, mlp_bwd, mlp_fwd, mod_affine, mod_affine_bwd, one_plus_plane,
-    plane, rmsnorm, rmsnorm_bwd, rope_ltx, rope_ltx_bwd, self_attn_and_text_ca_bwd, self_attn_and_text_ca_fwd, write_plane, AttnGrads, AttnW, Dims, Fp, Lin, LinNB, MlpCache, SattCaCache,
+    plane, rmsnorm, rmsnorm_bwd, rope_ltx, rope_ltx_bwd, self_attn_and_text_ca_bwd, self_attn_and_text_ca_fwd, write_plane, AttnGrads, AttnW, Dims, Lin, LinNB, MlpCache, SattCaCache,
 };
 
 /// Shape of the AV block: each stream's own [`Dims`] (`t`/`te`/`dim`/`nh`
