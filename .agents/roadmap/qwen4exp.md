@@ -8,38 +8,70 @@ Scope: Qwen4-35B-A3B (`qwen4_moe`) hybrid MoE decoder (`crates/qwen4exp`), GGUF
 
 ## Status
 
-Not started in code. Reference facts established from the official checkpoint:
+Not started in code. Facts established from the official checkpoint and
+reference implementation:
 
-- 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers in a
-  3:1 pattern; 256 routed experts (top-8) plus one gated shared expert on every
-  layer; hidden size 2048; vocabulary 248320 (the Qwen3.5 BPE vocabulary).
-- Four gated residual streams (low-rank 256) around every attention and FFN
-  sublayer, plus a final stream mixer.
-- Per-layer N-gram embedding (PLE) on one layer (config `ple_layer_ids: [2]`,
-  one-indexed): a 10M-row, 3-gram, 8-head table stored as 128 checkpoint shards.
-- One hybrid multi-token-prediction layer; a 27-layer ViT for image and video.
-- The official GGUF files report `general.architecture = qwen4exp`.
-- The tokenizer reuses the Qwen3.5 vocabulary; the chat protocol (reasoning
-  effort `off|low|high|xhigh`, preserved thinking, control tokens distinct at
-  id level) is new.
+- 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
+  (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
+  expert on every layer; hidden size 2048; vocabulary 248320 (the Qwen3.5 BPE
+  vocabulary).
+- GDN, gated GQA projections and the MoE block are tensor-for-tensor the
+  `qwen35moe` layouts (`linear_attn.*`, fused `experts.gate_up_proj`, doubled
+  `q_proj`); they reuse `gdn_mixer`, `gqa_mixer` and `moe` unchanged. The new
+  block math is the gated residual: `hc_norm` replaces both pre-norms, there is
+  no final norm, read is `mean(sigmoid(up(silu(down(n)/hc))) * n)` over four
+  streams, write is `x + out * 2*sigmoid(W n / hc)` (low-rank 256). It shares
+  little with `model::mhc`.
+- PLE (config `ple_layer_ids: [2]`, one-indexed, so tensors sit on layer index 1)
+  is the Engram hash and gate of `model::engram` plus a depthwise convolution
+  branch (kernel 4, dilation 3, SiLU): raw token ids, pad = EOS id with segment
+  reset after EOS, 2- and 3-grams x 8 heads, 128 checkpoint shards. Three
+  I64 buffers (`layer_multipliers`, head offsets, head vocab sizes) are derived
+  (splitmix64 and primes at or above the base vocabulary) and asserted equal to
+  the stored values; the safetensors reader is float-only.
+- QSA equals dense causal attention below about 2051 tokens (512 complete
+  groups plus the always-visible tail), so real-checkpoint parity under 2.1K
+  tokens never exercises selection; selection is covered by a tiny-budget config
+  and explicit goldens around 2047-2049 tokens.
+- MTP is a full hybrid block (own 256-expert MoE, two gated residuals, QSA with
+  indexer, `fc_hidden`/`fc_embedding`), about 1.9B parameters, with no
+  Transformers reference (the reference drops `mtp.*`). The llama.cpp MTP
+  artifact is its oracle. The MTP weights were updated after the first release;
+  reference manifests pin repository revisions.
+- The official "Q4_K" GGUF is mixed precision (PLE table IQ4_NL, gated-residual
+  weights BF16, small non-expert tensors Q8_0); the stored encoding is served.
+- The official GGUF files report `general.architecture = qwen4exp`. Only the
+  two 35B-A3B repositories are public; Transformers also defines dense `qwen4`
+  and `qwen4_exp` types, which are different models. The registry row lists only
+  `Qwen4MoeForConditionalGeneration`, `Qwen4MoeForCausalLM` and `qwen4_moe`.
+- The tokenizer reuses `data::qwen_tokenizer::QwenBpe`. New is the chat
+  encoding: user text is encoded with special-token matching off, the reasoning
+  effort system line (`off|low|high|xhigh`), `preserve_thinking`, reply parsing.
 
 ## Needs a GPU run or hardware
 
-- Full-checkpoint validation (BF16 about 114 GB, FP8 about 60 GB) runs only on
-  request; layer-by-layer parity uses a reduced real-weight slice.
-- NPU execution: export is implemented to the same depth as the other MoE
-  families; a device run is outstanding.
+- Full-checkpoint validation (BF16 about 114 GB, FP8 about 60 GB, Q4_K about
+  33 GB) runs only on request and one artifact at a time; layer-by-layer parity
+  uses a reduced real-weight slice. An fp32 whole-model CPU reference does not
+  fit in host memory: the reference dump upcasts one layer at a time with the PLE
+  shards memory-mapped, and llama.cpp on the same GGUF is the second oracle.
+- Native FP8 execution (Pascal has none; FP8 goes through dequantizing kernels).
+- NPU execution: export is implemented to the depth of the other MoE families;
+  a device run is outstanding.
 
 ## Not started
 
 - Registry row, configuration, tensor manifest, safetensors (BF16, FP8) and
-  GGUF import.
+  GGUF import including the row-lazy IQ4_NL PLE table.
 - Chat encoding and reply parsing.
-- Forward pass on CPU, then CUDA/Vulkan: gated residual streams, GDN, PLE, QSA
-  indexer and block-sparse attention, MoE with shared expert, MTP, vision.
-- Serving state (recurrent state, compressed indexer cache, sparse KV), host-
-  and mmap-resident PLE, residency and cost-aware scheduling, speculative decode.
+- Forward pass on CPU, then CUDA/Vulkan: gated residual streams, PLE (with a
+  dilation parameter in `model::short_conv`), QSA indexer extension of
+  `model::lightning_index`, MTP, vision.
+- Serving state (recurrent state, compressed indexer cache, sparse KV),
+  residency and cost-aware scheduling, speculative decode. Multi-GPU paged
+  serving is shared work tracked in `qwen35moe.md` and is proven on an existing
+  model first.
 - LoRA and full fine-tuning with single- and batch-overfit validation; model
   editing seams over the four residual streams.
-- Dense Qwen4 variant (config-driven, same crate) once weights are published.
+- Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, after correctness is established.
