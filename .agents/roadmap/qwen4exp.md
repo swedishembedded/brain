@@ -34,6 +34,15 @@ reference implementation:
   groups plus the always-visible tail), so real-checkpoint parity under 2.1K
   tokens never exercises selection; selection is covered by a tiny-budget config
   and explicit goldens around 2047-2049 tokens.
+- Reference goldens: `tools/goldens/qwen4exp_dump_reference.py` writes a tiny
+  6-layer model in the release naming plus stage, decode and cache taps into
+  `testdata/golden/qwen4exp/tiny/` for two QSA settings (ratio 2 and the real
+  ratio 4, budgets small enough to select). Its header records the PLE hash and
+  multiplier derivation. Behaviour the port must match: QSA has no forced local
+  window (a query whose own group is complete sees itself only if that group is
+  selected); indexer scores are summed `relu(q . k)` without head weights, so
+  exact-zero ties occur and `torch.topk` breaks them unspecified; the GDN output
+  gate is a sigmoid in the release config, not Qwen3.5's SiLU.
 - MTP is a full hybrid block (own 256-expert MoE, two gated residuals, QSA with
   indexer, `fc_hidden`/`fc_embedding`), about 1.9B parameters, with no
   Transformers reference (the reference drops `mtp.*`). The llama.cpp MTP

@@ -316,6 +316,8 @@ ORIGIN="tools/goldens/inkling2_dump_reference.py tiny (needs no checkpoint: it w
 golden_tree "inkling2"     "golden/inkling2"
 ORIGIN="tools/goldens/deepseek41_dump_reference.py --ref <checkout of deepseek-ai/DeepSeek-V4.1-Flash-1017 at 08c8657f> (needs no checkpoint weights: it writes its own tiny random weights in the release naming)"
 golden_tree "deepseek41"   "golden/deepseek41"
+ORIGIN="tools/goldens/qwen4exp_dump_reference.py --ref <qwen4exp reference resources>, seed as its manifest records (needs no checkpoint: it writes its own tiny random weights in the release naming)"
+golden_tree "qwen4exp"     "golden/qwen4exp"
 
 # --- SAM 2.1 stage goldens (promptable segmentation, image path) -------------
 # The CHECKPOINTS come from the store above (`facebook/sam2.1-hiera-*`), which is
