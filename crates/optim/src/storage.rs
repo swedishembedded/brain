@@ -140,6 +140,7 @@ pub struct FileBacking {
     file: File,
     len: u64,
     /// The range written last, whose write-back was started but not waited for ([`Self::release_written`]).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only Linux starts a write-back to wait for"))]
     pending: Option<(u64, usize)>,
 }
 
