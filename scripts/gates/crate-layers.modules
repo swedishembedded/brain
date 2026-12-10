@@ -114,6 +114,7 @@ brain-model	ops	2
 brain-model	paged_sparse	2
 brain-model	plan	2
 brain-model	policy	2
+brain-model	qsa	2
 brain-model	rope_table	2
 brain-model	vit	2
 brain-model	anchor_memory	3

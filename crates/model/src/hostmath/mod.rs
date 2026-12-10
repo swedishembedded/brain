@@ -431,6 +431,27 @@ pub fn rope_neox_row(buf: &mut [f32], heads: usize, hd: usize, pos: usize, theta
     rope_neox(buf, 1, heads, hd, pos, theta);
 }
 
+/// The reference of `kernels::ROPE2D_PARTIAL` (`rope2d_partial.wgsl`) with one table row per buffer row: rotate the
+/// first `2 * half` channels of each of the `heads` `head_dim`-wide heads of every row of `buf` (`[rows, heads,
+/// head_dim]`), pairing channel `d` with `d + half` (`rotate_half`), row `r` by `cos`/`sin` row `r` (`[rows, half]`).
+/// The channels past `2 * half` pass through.
+pub fn rope2d_partial_rows(buf: &mut [f32], rows: usize, heads: usize, head_dim: usize, half: usize, cos: &[f32], sin: &[f32]) {
+    assert!(2 * half <= head_dim, "rope2d_partial: rotary width {} exceeds head_dim {head_dim}", 2 * half);
+    assert!(buf.len() >= rows * heads * head_dim, "rope2d_partial: buffer too small");
+    assert!(cos.len() >= rows * half && sin.len() >= rows * half, "rope2d_partial: one table row per buffer row");
+    for r in 0..rows {
+        for h in 0..heads {
+            let base = (r * heads + h) * head_dim;
+            for d in 0..half {
+                let (c, s) = (cos[r * half + d], sin[r * half + d]);
+                let (x1, x2) = (buf[base + d], buf[base + d + half]);
+                buf[base + d] = x1 * c - x2 * s;
+                buf[base + d + half] = x2 * c + x1 * s;
+            }
+        }
+    }
+}
+
 /// The reference of `kernels::ROPE2D_PAIRS`: rotate the adjacent channel pairs `(2d, 2d + 1)` of every head of the
 /// `[rows, row_stride]` buffer's region starting at column `off`, with the per-pair angle `cos`/`sin` of table row
 /// `row % tmod` (`[tmod, half]`). `sign` is `1.0` forward and `-1.0` for the exact inverse rotation.
