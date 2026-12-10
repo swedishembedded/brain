@@ -1993,17 +1993,6 @@ impl WgpuBackend {
         }
     }
 
-    /// The largest storage binding this device was granted, in bytes.
-    pub fn max_storage_binding_bytes(&self) -> u64 {
-        self.device().limits().max_storage_buffer_binding_size
-    }
-
-    /// The largest single buffer this device was granted, in bytes: the
-    /// adapter's own maximum (`from_adapter` requests it), never a constant.
-    pub fn max_buffer_bytes(&self) -> u64 {
-        self.device().limits().max_buffer_size
-    }
-
     /// Record all pending dispatches into ONE compute pass and submit. Idempotent.
     /// wgpu inserts the necessary inter-dispatch barriers within the pass, so the
     /// per-block read-after-write dependencies are preserved.
@@ -2982,14 +2971,14 @@ impl Backend for WgpuBackend {
     // card, too LARGE for a downlevel device, where an oversized binding is a
     // validation error at dispatch.
     fn max_storage_binding_bytes(&self) -> u64 {
-        WgpuBackend::max_storage_binding_bytes(self)
+        self.device().limits().max_storage_buffer_binding_size
     }
     // The other, larger ceiling: the biggest single allocation the driver
     // accepts. Read from the same `device.limits()` the adapter granted at
     // request time (`from_adapter` asks for the adapter's own maxima), so this
     // is the real number for THIS card, never a constant.
     fn max_buffer_bytes(&self) -> u64 {
-        WgpuBackend::max_buffer_bytes(self)
+        self.device().limits().max_buffer_size
     }
     fn share(&self) -> Option<Box<dyn Backend>> {
         Some(Box::new(self.share_device()))
