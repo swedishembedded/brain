@@ -662,7 +662,7 @@ fn fill(n: usize, seed: usize) -> Vec<f32> {
 ///
 /// A projection of `backend_api::DeviceClass` that this module owns, so a
 /// consumer can render a machine profile without linking the backend API
-/// directly and without a `Browser` variant that cannot appear on a host.
+/// directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DeviceKind {
     /// The host CPU through brain's Cranelift JIT backend - a real
@@ -749,9 +749,7 @@ pub fn devices() -> Vec<DeviceInfo> {
                 gpu_core::DeviceClass::DiscreteGpu => DeviceKind::DiscreteGpu,
                 gpu_core::DeviceClass::IntegratedGpu => DeviceKind::IntegratedGpu,
                 gpu_core::DeviceClass::Npu => DeviceKind::Npu,
-                gpu_core::DeviceClass::Cpu | gpu_core::DeviceClass::Browser => {
-                    DeviceKind::Other
-                }
+                gpu_core::DeviceClass::Cpu => DeviceKind::Other,
             },
             index: dev.index,
             name: dev.identity.name.clone(),

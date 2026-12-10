@@ -23,7 +23,6 @@ fn class_name(class: gpu_core::DeviceClass) -> &'static str {
         gpu_core::DeviceClass::IntegratedGpu => "integrated",
         gpu_core::DeviceClass::DiscreteGpu => "discrete",
         gpu_core::DeviceClass::Npu => "npu",
-        _ => "other",
     }
 }
 

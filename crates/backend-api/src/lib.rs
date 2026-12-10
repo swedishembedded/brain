@@ -65,11 +65,6 @@ pub use memory::{AllocPolicy, DeviceOutOfMemory, MemAdvice, MemoryLimits, Memory
 /// The erased-handle inner type.
 type Erased = dyn Any + Send + Sync;
 
-/// `Send + Sync` - the bound a value must meet to be wrapped in a neutral
-/// handle. (A blanket impl makes it automatic.)
-pub trait ThreadSafe: Send + Sync {}
-impl<T: Send + Sync + ?Sized> ThreadSafe for T {}
-
 /// Max workgroups per grid dimension (downlevel/Vulkan guarantee). Every backend
 /// reproduces the same tiling so the kernels' index math is identical.
 pub const MAX_GROUPS_PER_DIM: u32 = 65535;
@@ -192,9 +187,6 @@ pub enum DeviceClass {
     /// [`Backend`]; the class exists so caps recorded from that path share the
     /// same vocabulary.
     Npu,
-    /// WebGPU in a browser - the portability floor: no subgroups, no f16,
-    /// no native queries beyond the WebGPU limits.
-    Browser,
 }
 
 /// Numeric paths a device supports beyond the always-present fp32 baseline.
@@ -1283,7 +1275,7 @@ pub struct DeviceBuffer(Arc<Erased>);
 
 impl DeviceBuffer {
     /// Wrap a backend-native buffer.
-    pub fn new<T: Any + ThreadSafe>(inner: T) -> DeviceBuffer {
+    pub fn new<T: Any + Send + Sync>(inner: T) -> DeviceBuffer {
         DeviceBuffer(Arc::new(inner))
     }
     /// Identity of the underlying allocation. Two `DeviceBuffer`s alias the
@@ -1395,7 +1387,7 @@ pub struct Program {
 
 impl Program {
     /// Wrap a backend-native program.
-    pub fn new<T: Any + ThreadSafe>(inner: T) -> Program {
+    pub fn new<T: Any + Send + Sync>(inner: T) -> Program {
         Program { inner: Arc::new(inner) }
     }
     /// Recover the native program. Panics on a backend mismatch.
@@ -1415,7 +1407,7 @@ pub struct Step {
 
 impl Step {
     /// Wrap a backend-native dispatch record.
-    pub fn new<T: Any + ThreadSafe>(inner: T) -> Step {
+    pub fn new<T: Any + Send + Sync>(inner: T) -> Step {
         Step { inner: Arc::new(inner), meta: None, lowering: None }
     }
     /// Attach the neutral dispatch record (facade `step*` does this; backends
@@ -2579,7 +2571,7 @@ impl std::fmt::Debug for LiveTally {
 }
 
 /// A weak reference to a backend's shared device state - see [`Backend::downgrade`].
-pub trait WeakBackend: ThreadSafe {
+pub trait WeakBackend: Send + Sync {
     /// A fresh strong handle, if the device is still alive.
     fn upgrade(&self) -> Option<Box<dyn Backend>>;
 }

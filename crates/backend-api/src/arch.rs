@@ -11,7 +11,7 @@
 //! polyfill) and "this runs on dedicated int8 hardware" (true only where a
 //! backend queried a real DP4A property). `backend-wgpu` hardcoded the first
 //! meaning; `backend-vulkan` reported the second. A selector reading one bool
-//! could not tell a real DP4A P40 from a polyfilling browser. [`TierLevel`]
+//! could not tell a real DP4A P40 from a polyfilling device. [`TierLevel`]
 //! separates the two facts into distinct levels instead of one bool per
 //! dtype: `Emulated` ("executes, no claim about speed") and `Native` ("a
 //! real device query says dedicated hardware runs this") are different
