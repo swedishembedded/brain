@@ -443,6 +443,13 @@ impl WeightReader {
         }
     }
 
+    /// Bytes `bytes` (relative to the tensor's start) of the safetensors tensor `name`, borrowed from the mapping: no
+    /// decode and no copy, for a caller that addresses rows of a table too large to assemble. `None` for an unknown
+    /// name, a range outside the tensor, or a checkpoint that is not safetensors.
+    pub fn raw_range(&self, name: &str, bytes: std::ops::Range<usize>) -> Option<&[u8]> {
+        self.st_for(name)?.raw_range(name, bytes)
+    }
+
     /// One `I64` tensor of a safetensors checkpoint, exact (see [`MmapSafetensors::tensor_i64`]). `None` for an
     /// unknown name, a tensor of another dtype, or a checkpoint that is not safetensors.
     pub fn tensor_i64(&self, name: &str) -> Option<Vec<i64>> {

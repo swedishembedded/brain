@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 //! An `I64` tensor (a hash multiplier, a table offset) is read back bit-exact, where the float readers would round
-//! it through `f32`; a tensor of another dtype and an unknown name are `None`.
+//! it through `f32`; a tensor of another dtype and an unknown name are `None`. The raw bytes of a tensor can be
+//! borrowed by range.
 
 use checkpoint::weightio::WeightReader;
 
@@ -10,7 +11,7 @@ use checkpoint::weightio::WeightReader;
 const LARGE: i64 = 23_703_573_157_769;
 
 #[test]
-fn an_i64_tensor_is_read_exactly() {
+fn an_i64_tensor_is_read_exactly_and_raw_ranges_are_borrowed() {
     let dir = std::env::temp_dir().join(format!("brain-i64-buffers-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -33,5 +34,11 @@ fn an_i64_tensor_is_read_exactly() {
     assert_ne!(r.tensor("ints").unwrap()[0] as i64, LARGE, "the float read of an I64 rounds, which is why the exact read exists");
     assert_eq!(r.tensor_i64("float"), None);
     assert_eq!(r.tensor_i64("absent"), None);
+
+    // The raw bytes of a tensor are borrowed as stored, from any offset, and a range outside it is refused.
+    assert_eq!(r.raw_range("ints", 8..16), Some(&(-1i64).to_le_bytes()[..]));
+    assert_eq!(r.raw_range("float", 0..4), Some(&1.5f32.to_le_bytes()[..]));
+    assert_eq!(r.raw_range("float", 0..5), None);
+    assert_eq!(r.raw_range("absent", 0..1), None);
     std::fs::remove_dir_all(&dir).ok();
 }
