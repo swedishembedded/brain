@@ -12,7 +12,8 @@ use std::rc::Rc;
 use model::saved::SavedPolicy;
 
 use super::graph::Graph;
-use super::real::{r, Real};
+use super::real::r;
+use model::hostmath::scalar::Fp;
 use super::tape::{Grads, Id, Tape};
 use crate::config::MirageConfig;
 use crate::import::Checkpoint;
@@ -21,13 +22,13 @@ use crate::import::Checkpoint;
 pub type Params<R> = BTreeMap<String, Vec<R>>;
 
 /// The checkpoint's tensors converted to the graph's scalar type.
-pub fn params_from_checkpoint<R: Real>(ck: &Checkpoint) -> Params<R> {
+pub fn params_from_checkpoint<R: Fp>(ck: &Checkpoint) -> Params<R> {
     ck.tensors.iter().map(|(name, t)| (name.clone(), t.data.iter().map(|&v| r::<R>(f64::from(v))).collect())).collect()
 }
 
 /// A low-rank update for some dense kernels: `y = x W + scale * (x A) B`, keyed by kernel (see [`Net::proj`]).
 #[derive(Debug, Clone)]
-pub struct AdapterSet<R: Real> {
+pub struct AdapterSet<R: Fp> {
     /// `alpha / rank`.
     pub scale: R,
     /// Rank.
@@ -49,7 +50,7 @@ pub fn check_saved_policy(policy: SavedPolicy) -> Result<(), String> {
 type Build<'a, R, T> = Rc<dyn Fn(&mut Net<'a, R, T>) -> Vec<Id>>;
 
 /// One sealed recompute block: how to rebuild it, and the outputs the forward kept.
-struct Block<'a, R: Real, T: Graph<R>> {
+struct Block<'a, R: Fp, T: Graph<R>> {
     run: Build<'a, R, T>,
     outs: Vec<Id>,
 }
@@ -57,7 +58,7 @@ struct Block<'a, R: Real, T: Graph<R>> {
 /// A graph under construction over fixed parameters.
 ///
 /// `T` evaluates the graph: the host [`Tape`] (default) or the device tape.
-pub struct Net<'a, R: Real, T: Graph<R> = Tape<R>> {
+pub struct Net<'a, R: Fp, T: Graph<R> = Tape<R>> {
     /// The tape.
     pub tape: T,
     /// The model configuration.
@@ -73,14 +74,14 @@ pub struct Net<'a, R: Real, T: Graph<R> = Tape<R>> {
     replaying: bool,
 }
 
-impl<'a, R: Real> Net<'a, R> {
+impl<'a, R: Fp> Net<'a, R> {
     /// A fresh host graph over `params`, optionally with an adapter on some dense kernels.
     pub fn new(cfg: &'a MirageConfig, params: &'a Params<R>, adapter: Option<&'a AdapterSet<R>>) -> Net<'a, R> {
         Net { tape: Tape::new(), cfg, params: Some(params), adapter, ids: HashMap::new(), stacked: HashMap::new(), lora_ids: BTreeMap::new(), saved: SavedPolicy::Keep, blocks: Vec::new(), replaying: false }
     }
 }
 
-impl<'a, R: Real, T: Graph<R>> Net<'a, R, T> {
+impl<'a, R: Fp, T: Graph<R>> Net<'a, R, T> {
     /// A graph over an evaluator that holds the parameters (and any adapter) itself.
     pub fn resident(cfg: &'a MirageConfig, tape: T) -> Net<'a, R, T> {
         Net { tape, cfg, params: None, adapter: None, ids: HashMap::new(), stacked: HashMap::new(), lora_ids: BTreeMap::new(), saved: SavedPolicy::Keep, blocks: Vec::new(), replaying: false }
@@ -224,7 +225,7 @@ impl<'a, R: Real, T: Graph<R>> Net<'a, R, T> {
     }
 }
 
-impl<R: Real> Net<'_, R> {
+impl<R: Fp> Net<'_, R> {
     /// Gradients of every parameter the graph used.
     pub fn param_grads(&self, grads: &mut Grads<R>) -> BTreeMap<String, Vec<R>> {
         self.ids.iter().map(|(name, &id)| (name.clone(), grads.take(id, self.params.expect("host graph")[name].len()))).collect()

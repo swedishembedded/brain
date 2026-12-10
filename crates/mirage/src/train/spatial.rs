@@ -5,7 +5,8 @@
 //! banded channel convolution and global response normalisation, each with its backward.
 
 use super::ops::{rows, NORM_EPS};
-use super::real::{r, Real};
+use super::real::r;
+use model::hostmath::scalar::Fp;
 use super::tape::{Id, Tape};
 use crate::vision::ops::Map;
 
@@ -48,7 +49,7 @@ impl Geo {
     }
 }
 
-impl<R: Real> Tape<R> {
+impl<R: Fp> Tape<R> {
     /// Depthwise convolution, kernel `[kh * kw, c]`, zero padding `k / 2`.
     pub fn depthwise(&mut self, x: Id, m: Map, kernel: Id, kh: usize, kw: usize, sy: usize, sx: usize) -> (Id, Map) {
         let geo = Geo::new(m, kh, kw, sy, sx);
@@ -273,7 +274,7 @@ impl<R: Real> Tape<R> {
     }
 }
 
-fn grn_energy<R: Real>(y: &[R], d: usize, valid: &[bool]) -> Vec<R> {
+fn grn_energy<R: Fp>(y: &[R], d: usize, valid: &[bool]) -> Vec<R> {
     let mut e = vec![R::ZERO; d];
     for (row, ok) in y.chunks_exact(d).zip(valid) {
         if *ok {
@@ -285,7 +286,7 @@ fn grn_energy<R: Real>(y: &[R], d: usize, valid: &[bool]) -> Vec<R> {
 
 /// Normalised sequency Walsh transform of each row of width `n`, in place (same arithmetic as the inference
 /// operator).
-pub(crate) fn walsh_rows<R: Real>(x: &mut [R], n: usize) {
+pub(crate) fn walsh_rows<R: Fp>(x: &mut [R], n: usize) {
     let scale = R::ONE / r::<R>((n as f64).sqrt());
     rows(x, n, |_, row| {
         let mut scratch = vec![R::ZERO; n];

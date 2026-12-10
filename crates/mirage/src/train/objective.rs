@@ -25,7 +25,8 @@ use std::collections::BTreeMap;
 use super::graph::Graph;
 use super::net::Net;
 use super::ops::Seg;
-use super::real::{r, Real};
+use super::real::r;
+use model::hostmath::scalar::Fp;
 use super::tape::Id;
 use crate::config::{MirageConfig, DENSE_OUT_CHANNELS, MASK_RANK};
 use crate::vision::masks::round_box;
@@ -403,12 +404,12 @@ pub struct SampleLoss {
     pub terms: BTreeMap<&'static str, f64>,
 }
 
-fn channel<R: Real, T: Graph<R>>(net: &mut Net<'_, R, T>, map: Id, cells: usize, ch: usize) -> Id {
+fn channel<R: Fp, T: Graph<R>>(net: &mut Net<'_, R, T>, map: Id, cells: usize, ch: usize) -> Id {
     net.tape.plan(map, cells, (0..cells).map(|i| Seg::copy(i, i * DENSE_OUT_CHANNELS + ch, 1)).collect())
 }
 
 /// Build the loss graph of one sample. `target` is the decoder sequence (see [`text_target`]).
-pub fn sample_loss<R: Real, T: Graph<R>>(net: &mut Net<'_, R, T>, s: &Sample, target: Option<&TextTarget>, w: &TrainWeights) -> Option<SampleLoss> {
+pub fn sample_loss<R: Fp, T: Graph<R>>(net: &mut Net<'_, R, T>, s: &Sample, target: Option<&TextTarget>, w: &TrainWeights) -> Option<SampleLoss> {
     let cfg = net.cfg;
     let mut terms: BTreeMap<&'static str, f64> = BTreeMap::new();
     let mut parts: Vec<Id> = Vec::new();

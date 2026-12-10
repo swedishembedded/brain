@@ -55,7 +55,7 @@ pub trait Fp:
     fn tanh(self) -> Self;
     /// Absolute value.
     fn abs(self) -> Self;
-    /// Larger of two values (the other one when either is NaN).
+    /// Larger of two values (`self` when either is NaN, unlike `f32::max`).
     fn max(self, other: Self) -> Self;
     /// `y[o] = Σ_i w[o·inn+i]·x[i]` - the hot inner product of every linear.
     /// `f32` takes the parallel host matvec; `f64` (oracle-only sizes) stays
@@ -98,7 +98,11 @@ macro_rules! fp_impl {
             }
             #[inline]
             fn max(self, other: Self) -> Self {
-                <$t>::max(self, other)
+                if other > self {
+                    other
+                } else {
+                    self
+                }
             }
             fn matvec(w: &[Self], x: &[Self], out: usize, inn: usize) -> Vec<Self> {
                 $matvec(w, x, out, inn)

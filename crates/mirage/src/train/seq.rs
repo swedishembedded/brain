@@ -5,7 +5,8 @@
 //! lane mixing and the Kronecker rotations of the Hadamard MLP, each with its backward.
 
 use super::ops::{rows, rows_pair};
-use super::real::{r, Real};
+use super::real::r;
+use model::hostmath::scalar::Fp;
 use super::tape::{Id, Tape};
 
 /// Shape of an attention call: `tq` queries over `tk` keys, `hq` query heads sharing `hk` key/value heads.
@@ -37,7 +38,7 @@ impl AttnShape {
     }
 }
 
-impl<R: Real> Tape<R> {
+impl<R: Fp> Tape<R> {
     /// Rotate pairs `(j, j + hd/2)` of every head of every row by `angles[row * hd/2 + j]` (radians).
     pub fn rope(&mut self, x: Id, heads: usize, hd: usize, angles: &[f64]) -> Id {
         let pairs = hd / 2;
@@ -367,7 +368,7 @@ impl<R: Real> Tape<R> {
 }
 
 /// `row = A^T row B` for one row viewed as `[fa, fb]`.
-fn kron_row<R: Real>(row: &mut [R], a: &[R], b: &[R], fa: usize, fb: usize) {
+fn kron_row<R: Fp>(row: &mut [R], a: &[R], b: &[R], fa: usize, fb: usize) {
     let n = fa * fb;
     let mut tmp = vec![R::ZERO; n];
     for i in 0..fa {
@@ -382,27 +383,27 @@ fn kron_row<R: Real>(row: &mut [R], a: &[R], b: &[R], fa: usize, fb: usize) {
     }
 }
 
-fn log_sum_exp<R: Real>(values: impl Iterator<Item = R> + Clone) -> R {
+fn log_sum_exp<R: Fp>(values: impl Iterator<Item = R> + Clone) -> R {
     let first = values.clone().next().unwrap_or(R::ZERO);
     let max = values.clone().fold(first, |a, b| a.max(b));
     max + values.map(|v| (v - max).exp()).sum::<R>().ln()
 }
 
-fn normalise_rows<R: Real>(l: &mut [R], n: usize) {
+fn normalise_rows<R: Fp>(l: &mut [R], n: usize) {
     for i in 0..n {
         let lse = log_sum_exp(l[i * n..(i + 1) * n].iter().copied());
         l[i * n..(i + 1) * n].iter_mut().for_each(|v| *v -= lse);
     }
 }
 
-fn normalise_cols<R: Real>(l: &mut [R], n: usize) {
+fn normalise_cols<R: Fp>(l: &mut [R], n: usize) {
     for j in 0..n {
         let lse = log_sum_exp((0..n).map(|i| l[i * n + j]));
         (0..n).for_each(|i| l[i * n + j] -= lse);
     }
 }
 
-fn sinkhorn_trajectory<R: Real>(l: &mut [R], n: usize, iters: usize) {
+fn sinkhorn_trajectory<R: Fp>(l: &mut [R], n: usize, iters: usize) {
     for _ in 0..iters {
         normalise_rows(l, n);
         normalise_cols(l, n);

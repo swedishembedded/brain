@@ -13,14 +13,14 @@
 //! The graph code is written once against this trait, so the two evaluations cannot drift structurally.
 
 use super::ops::Seg;
-use super::real::Real;
+use model::hostmath::scalar::Fp;
 use super::seq::AttnShape;
 use super::tape::{Id, Mark, Tape};
 use crate::vision::ops::Map;
 
 /// Reverse-mode primitives. Every method records its output and the backward that distributes the output gradient.
 #[allow(clippy::too_many_arguments)]
-pub trait Graph<R: Real> {
+pub trait Graph<R: Fp> {
     /// A value with no producing operation (an input or a constant).
     fn leaf(&mut self, v: Vec<R>) -> Id;
     /// Element count of `id`.
@@ -110,7 +110,7 @@ macro_rules! host_graph {
     };
 }
 
-impl<R: Real> Graph<R> for Tape<R> {
+impl<R: Fp> Graph<R> for Tape<R> {
     fn leaf(&mut self, v: Vec<R>) -> Id {
         Tape::leaf(self, v)
     }

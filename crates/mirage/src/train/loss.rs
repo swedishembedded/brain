@@ -7,7 +7,8 @@
 //! These are brain's own objective terms; the vendor did not publish a training recipe (see the crate ledger).
 
 use super::ops::rows;
-use super::real::{r, sigmoid, Real};
+use super::real::{r, sigmoid};
+use model::hostmath::scalar::Fp;
 use super::tape::{Id, Tape};
 
 /// Focal-loss exponent on the prediction error (CenterNet).
@@ -17,12 +18,12 @@ const FOCAL_BETA: i32 = 4;
 /// Floor inside logarithms.
 const LOG_FLOOR: f64 = 1e-12;
 
-fn softplus<R: Real>(x: R) -> R {
+fn softplus<R: Fp>(x: R) -> R {
     // log(1 + e^x), stable for either sign.
     x.max(R::ZERO) + (R::ONE + (-(x.abs())).exp()).ln()
 }
 
-impl<R: Real> Tape<R> {
+impl<R: Fp> Tape<R> {
     /// `sum_r weight[r] * (logsumexp(logits[r]) - logits[r][target[r]])` over rows of width `v`. A row with weight
     /// zero is ignored (its target is not read). The caller normalises the weights.
     pub fn softmax_ce(&mut self, logits: Id, v: usize, targets: &[u32], weights: &[f64]) -> Id {
@@ -174,7 +175,7 @@ impl<R: Real> Tape<R> {
 }
 
 /// `(sum of binary cross-entropy terms, sum p, sum p t, sum t)` of logits against a 0/1 target.
-fn dice_parts<R: Real>(xs: &[R], target: &[f64]) -> (R, R, R, R) {
+fn dice_parts<R: Fp>(xs: &[R], target: &[f64]) -> (R, R, R, R) {
     let (mut bce, mut sp, mut spt, mut st) = (R::ZERO, R::ZERO, R::ZERO, R::ZERO);
     for (x, t) in xs.iter().zip(target) {
         let t = r::<R>(*t);
@@ -197,13 +198,13 @@ trait PowI: Sized {
     fn powi_(self, e: i32) -> Self;
 }
 
-impl<R: Real> PowI for R {
+impl<R: Fp> PowI for R {
     fn powi_(self, e: i32) -> R {
         (0..e).fold(R::ONE, |acc, _| acc * self)
     }
 }
 
-fn log_add<R: Real>(a: R, b: R) -> R {
+fn log_add<R: Fp>(a: R, b: R) -> R {
     let neg_inf = r::<R>(-1e300);
     if a <= neg_inf {
         return b;
@@ -216,7 +217,7 @@ fn log_add<R: Real>(a: R, b: R) -> R {
 }
 
 /// `(-log p(labels|x), d loss / d logits)` in log space.
-fn ctc_forward_backward<R: Real>(logits: &[R], frames: usize, classes: usize, labels: &[u32]) -> (R, Vec<R>) {
+fn ctc_forward_backward<R: Fp>(logits: &[R], frames: usize, classes: usize, labels: &[u32]) -> (R, Vec<R>) {
     let neg_inf = r::<R>(-1e300);
     // Log-softmax per frame.
     let mut lp = logits.to_vec();

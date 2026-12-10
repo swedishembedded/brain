@@ -10,7 +10,8 @@ use std::rc::Rc;
 use super::graph::Graph;
 use super::net::Net;
 use super::ops::Seg;
-use super::real::{r, Real};
+use super::real::r;
+use model::hostmath::scalar::Fp;
 use super::seq::AttnShape;
 use super::tape::Id;
 use crate::config::{DENSE_BLOCKS, DENSE_OUT_CHANNELS, MASK_BRANCH_BLOCKS, MASK_RANK, READER_MIX_KERNEL, READER_STAGES};
@@ -38,7 +39,7 @@ pub struct DenseT {
     pub head: Id,
 }
 
-impl<R: Real, T: Graph<R>> Net<'_, R, T> {
+impl<R: Fp, T: Graph<R>> Net<'_, R, T> {
     /// `HConvGLU(ZC(x, hconv_norm))` of the block `prefix` on `rows` rows.
     pub fn hconv(&mut self, x: Id, prefix: &str) -> Id {
         let (n, k) = (self.cfg.dim, self.cfg.hconv_kernel);

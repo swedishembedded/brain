@@ -8,21 +8,22 @@
 
 use backend_cpu::par;
 
-use super::real::{gelu_tanh, gelu_tanh_grad, r, sigmoid, silu, silu_grad, Real};
+use super::real::{gelu_tanh, gelu_tanh_grad, r, sigmoid, silu, silu_grad};
+use model::hostmath::scalar::Fp;
 use super::tape::{Id, Tape};
 
 /// Epsilon inside the square root of the zero-centred RMS norm.
 pub const NORM_EPS: f64 = 1e-6;
 
 /// Run `f(row_index, row)` over the rows of `buf` in parallel.
-pub(crate) fn rows<R: Real>(buf: &mut [R], width: usize, f: impl Fn(usize, &mut [R]) + Sync) {
+pub(crate) fn rows<R: Fp>(buf: &mut [R], width: usize, f: impl Fn(usize, &mut [R]) + Sync) {
     if !buf.is_empty() {
         par::chunks_mut(buf, width, f);
     }
 }
 
 /// Like [`rows`] over two buffers at once: row `i` of `a` (width `wa`) with row `i` of `b` (width `wb`).
-pub(crate) fn rows_pair<R: Real>(a: &mut [R], wa: usize, b: &mut [R], wb: usize, f: impl Fn(usize, &mut [R], &mut [R]) + Sync) {
+pub(crate) fn rows_pair<R: Fp>(a: &mut [R], wa: usize, b: &mut [R], wb: usize, f: impl Fn(usize, &mut [R], &mut [R]) + Sync) {
     if !a.is_empty() {
         par::chunks2_mut(a, wa, b, wb, f);
     }
@@ -30,7 +31,7 @@ pub(crate) fn rows_pair<R: Real>(a: &mut [R], wa: usize, b: &mut [R], wb: usize,
 
 /// One weighted copy of a plan: `out[dst..dst+len] += w * src[src..src+len]`.
 #[derive(Debug, Clone, Copy)]
-pub struct Seg<R: Real> {
+pub struct Seg<R: Fp> {
     /// Offset in the output.
     pub dst: usize,
     /// Offset in the source.
@@ -41,14 +42,14 @@ pub struct Seg<R: Real> {
     pub w: R,
 }
 
-impl<R: Real> Seg<R> {
+impl<R: Fp> Seg<R> {
     /// A unit-weight copy.
     pub fn copy(dst: usize, src: usize, len: usize) -> Seg<R> {
         Seg { dst, src, len, w: R::ONE }
     }
 }
 
-impl<R: Real> Tape<R> {
+impl<R: Fp> Tape<R> {
     /// `a + b` (equal lengths).
     pub fn add(&mut self, a: Id, b: Id) -> Id {
         assert_eq!(self.len(a), self.len(b), "add: operand lengths differ");
@@ -394,13 +395,13 @@ impl<R: Real> Tape<R> {
 
 /// `1 / sqrt(mean(row^2) + eps)`.
 #[inline]
-pub(crate) fn inv_rms<R: Real>(row: &[R], d: usize) -> R {
+pub(crate) fn inv_rms<R: Fp>(row: &[R], d: usize) -> R {
     let ms = row.iter().map(|v| *v * *v).sum::<R>() / r::<R>(d as f64);
     R::ONE / (ms + r::<R>(NORM_EPS)).sqrt()
 }
 
 /// Numerically stable softmax of one row, in place.
-pub(crate) fn softmax_in_place<R: Real>(row: &mut [R]) {
+pub(crate) fn softmax_in_place<R: Fp>(row: &mut [R]) {
     let max = row.iter().copied().fold(row[0], |a, b| a.max(b));
     let mut sum = R::ZERO;
     for v in row.iter_mut() {

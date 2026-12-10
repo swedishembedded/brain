@@ -8,18 +8,18 @@
 //! each primitive is written out in `ops` and checked against central finite differences of the same forward in
 //! `f64`. Models are compositions of primitives, so a model's backward is the chain rule over checked pieces.
 
-use super::real::Real;
+use model::hostmath::scalar::Fp;
 
 /// A value on the tape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Id(pub(crate) usize);
 
 /// Gradient accumulators, one per tape value, created on first use.
-pub struct Grads<R: Real> {
+pub struct Grads<R: Fp> {
     g: Vec<Option<Vec<R>>>,
 }
 
-impl<R: Real> Grads<R> {
+impl<R: Fp> Grads<R> {
     /// The accumulator of `id`, zeroed to `n` elements on first touch.
     pub fn slot(&mut self, id: Id, n: usize) -> &mut [R] {
         let s = self.g[id.0].get_or_insert_with(|| vec![R::ZERO; n]);
@@ -60,7 +60,7 @@ impl Mark {
     }
 }
 
-struct Node<R: Real> {
+struct Node<R: Fp> {
     out: Id,
     bwd: Backward<R>,
     /// `Some(i)` marks the barrier a sealed recompute block left in place of its nodes (see [`Tape::seal`]).
@@ -68,26 +68,26 @@ struct Node<R: Real> {
 }
 
 /// A backward in progress: the gradients so far and the next node to run (counting down).
-struct Reverse<R: Real> {
+struct Reverse<R: Fp> {
     grads: Grads<R>,
     cursor: usize,
 }
 
 /// The recorded computation.
-pub struct Tape<R: Real> {
+pub struct Tape<R: Fp> {
     vals: Vec<Vec<R>>,
     nodes: Vec<Node<R>>,
     reverse: Option<Reverse<R>>,
     finished: Option<Grads<R>>,
 }
 
-impl<R: Real> Default for Tape<R> {
+impl<R: Fp> Default for Tape<R> {
     fn default() -> Self {
         Tape { vals: Vec::new(), nodes: Vec::new(), reverse: None, finished: None }
     }
 }
 
-impl<R: Real> Tape<R> {
+impl<R: Fp> Tape<R> {
     /// An empty tape.
     pub fn new() -> Tape<R> {
         Tape::default()
