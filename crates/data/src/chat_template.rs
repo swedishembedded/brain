@@ -37,6 +37,7 @@ use std::ops::Range;
 use minijinja::Environment;
 
 use crate::pyjson::py_float_json;
+use crate::tokenizer::Tokenizer;
 /// The value type templates render and [`parse_json_ordered`] produces.
 pub use minijinja::Value;
 /// What kind of value a [`Value`] is (a map, a string, ...).
@@ -309,8 +310,27 @@ fn without_generation_tags(src: &str) -> String {
     out
 }
 
+/// A family's own chat protocol, for one whose conversations are not the text of a Jinja template: its encoder is
+/// the authority for the token ids of a training record and for which of them are supervised. Attached to the
+/// family's template ([`ChatTemplate::with_encoder`]), it replaces the render-and-tokenize step of
+/// [`crate::chat::ChatSample::encode_with`], and a record is encoded whole, never as the per-answer renderings
+/// ([`crate::chat::ChatSample::answers_as_asked`] and its siblings, which are the template's text); everything else a
+/// template answers (replies, prompts) stays the template's.
+pub trait ConversationEncoder: Send + Sync {
+    /// The ids of the conversation and, per id, whether it is supervised. `messages` is a JSON list in the OpenAI
+    /// wire shape (`role`, `content`, `reasoning_content`, `tool_calls` with the call's arguments as JSON text,
+    /// `tool_call_id`), each message also carrying its `train` flag; `tools` is the JSON list of tool definitions
+    /// (`[]` for none). Both keep the order they were written in.
+    ///
+    /// # Errors
+    /// The conversation cannot be encoded, or its `train` flags ask for a supervision the protocol does not have.
+    fn encode(&self, tok: &dyn Tokenizer, messages: &str, tools: &str) -> Result<(Vec<u32>, Vec<bool>), String>;
+}
+
 pub struct ChatTemplate {
     env: Environment<'static>,
+    /// The family's own conversation encoder, when its protocol is not this template's text.
+    encoder: Option<std::sync::Arc<dyn ConversationEncoder>>,
     /// Context defaults injected under every render, overridable per call via
     /// `extra` — today `bos_token`/`eos_token` parsed out of the same
     /// `tokenizer_config.json` the template came from ([`Self::from_model_dir`]).
@@ -378,7 +398,7 @@ impl ChatTemplate {
         // for real inference/training, so this OVERRIDES the built-in filter.
         env.add_filter("tojson", tojson_filter);
         env.add_template_owned("chat", without_generation_tags(jinja_src)).map_err(|e| TemplateError::new(format!("{e:#}")))?;
-        Ok(ChatTemplate { env, defaults: BTreeMap::new(), source: jinja_src.to_string(), argument_objects: std::sync::OnceLock::new() })
+        Ok(ChatTemplate { env, encoder: None, defaults: BTreeMap::new(), source: jinja_src.to_string(), argument_objects: std::sync::OnceLock::new() })
     }
 
     /// Compile the `chat_template` field out of `<model_dir>/tokenizer_config.json`
@@ -447,6 +467,18 @@ impl ChatTemplate {
             }
         }
         Ok(t)
+    }
+
+    /// This template with `encoder` as the encoder of training records ([`ConversationEncoder`]).
+    #[must_use]
+    pub fn with_encoder(mut self, encoder: std::sync::Arc<dyn ConversationEncoder>) -> ChatTemplate {
+        self.encoder = Some(encoder);
+        self
+    }
+
+    /// The family's own conversation encoder, when it has one.
+    pub fn encoder(&self) -> Option<&dyn ConversationEncoder> {
+        self.encoder.as_deref()
     }
 
     /// Compile the `tokenizer.chat_template` field out of a GGUF's embedded
@@ -667,6 +699,10 @@ impl ChatTemplate {
     /// template's no-think prompt has no such tag - a model that never reasons.
     #[must_use]
     pub fn no_think_block(&self) -> Option<String> {
+        if self.encoder.is_some() {
+            // The encoder's protocol states the reasoning effort itself; there is no block to prefill.
+            return None;
+        }
         let probe = || parse_json_ordered(r#"[{"role":"user","content":"x"}]"#).ok();
         // Plain is rendered with the switches off too: a template that adds
         // reasoning instructions to the system turn while thinking is on

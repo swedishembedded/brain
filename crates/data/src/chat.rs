@@ -181,6 +181,47 @@ impl ChatMessage {
     }
 }
 
+/// The conversation `messages` as the JSON list a [`crate::chat_template::ConversationEncoder`] reads: the OpenAI wire
+/// shape, each message with its `train` flag, a call's arguments as the raw JSON text.
+fn wire_messages(messages: &[ChatMessage]) -> String {
+    #[derive(serde::Serialize)]
+    struct WireFunction<'a> {
+        name: &'a str,
+        arguments: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct WireToolCall<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<&'a str>,
+        r#type: &'a str,
+        function: WireFunction<'a>,
+    }
+    #[derive(serde::Serialize)]
+    struct WireMessage<'a> {
+        role: &'a str,
+        content: &'a str,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<WireToolCall<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning_content: Option<&'a str>,
+        train: bool,
+    }
+    let wire: Vec<WireMessage<'_>> = messages
+        .iter()
+        .map(|m| WireMessage {
+            role: &m.role,
+            content: &m.content,
+            tool_calls: m.tool_calls.iter().map(|c| WireToolCall { id: c.id.as_deref(), r#type: "function", function: WireFunction { name: &c.name, arguments: &c.arguments } }).collect(),
+            tool_call_id: m.tool_call_id.as_deref(),
+            reasoning_content: m.reasoning_content.as_deref(),
+            train: m.train,
+        })
+        .collect();
+    serde_json::to_string(&wire).expect("a list of strings and flags serializes")
+}
+
 /// A call's arguments as a template reads them: the parsed object when the
 /// template iterates them and the text is JSON, else the text itself.
 fn template_arguments(raw: &str, as_object: bool) -> minijinja::Value {
@@ -401,6 +442,9 @@ impl ChatSample {
     /// # Errors
     /// The template renders an answer that does not follow its prompt.
     pub fn answers_as_asked(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<Vec<ChatSample>>, TemplateError> {
+        if tmpl.encoder().is_some() {
+            return Ok(None);
+        }
         if self.messages.iter().any(|m| m.train && m.role != "assistant") {
             return Ok(None);
         }
@@ -466,6 +510,9 @@ impl ChatSample {
     /// rendered with an end-of-turn marker in the next answer's prompt: no
     /// boundary is guessed.
     pub fn answers_packed(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<ChatSample>, TemplateError> {
+        if tmpl.encoder().is_some() {
+            return Ok(None);
+        }
         if !self.messages.iter().any(|m| m.train) || self.messages.iter().any(|m| m.train && m.role != "assistant") {
             return Ok(None);
         }
@@ -548,6 +595,9 @@ impl ChatSample {
     /// template does not place a supervised content verbatim and exactly once:
     /// no boundary is guessed.
     pub fn observations_in_place(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<ChatSample>, TemplateError> {
+        if tmpl.encoder().is_some() {
+            return Ok(None);
+        }
         let supervised: Vec<usize> = (0..self.messages.len()).filter(|&at| self.messages[at].train).collect();
         let Some(&observation) = supervised.iter().find(|&&at| self.messages[at].role != "assistant") else { return Ok(None) };
         let role = &self.messages[observation].role;
@@ -630,6 +680,9 @@ impl ChatSample {
     /// # Errors
     /// The template renders the answer so that it does not follow its prompt.
     pub fn final_turn_as_asked(&self, tmpl: &ChatTemplate, thinking: bool) -> Result<Option<ChatSample>, TemplateError> {
+        if tmpl.encoder().is_some() {
+            return Ok(None);
+        }
         if !self.supervises_only_final_turn() {
             return Ok(None);
         }
@@ -809,6 +862,15 @@ impl ChatSample {
             return Err(TemplateError::new("\"behavior_logprobs\" and \"teacher_logprobs\" are placed on an answer rendered as the model is asked for it; this sample still holds whole messages (render it with answers_as_asked or answers_packed)".to_string()));
         }
         self.validate().map_err(TemplateError::new)?;
+        if let Some(encoder) = tmpl.encoder() {
+            if let Some(at) = self.messages.iter().position(|m| m.loss_weight != 1.0) {
+                return Err(TemplateError::new(format!("messages[{at}]: this family's own chat encoding does not weight the loss per message; drop \"loss_weight\"")));
+            }
+            let tools = serde_json::to_string(&self.tools).map_err(|e| TemplateError::new(format!("tools: {e}")))?;
+            let (ids, mask) = encoder.encode(tok, &wire_messages(&self.messages), &tools).map_err(TemplateError::new)?;
+            let behavior = vec![f32::NAN; ids.len()];
+            return Ok(EncodedSample { ids, mask, behavior, loss_weights: None, teacher: None, teacher_logprobs: Vec::new(), truncated: self.rollout.as_ref().is_some_and(|r| r.truncated), behavior_top: None, behavior_support: None, provenance: self.provenance() });
+        }
         let messages: Vec<ChatMessage> = if opts.keep_reasoning {
             self.messages
                 .iter()

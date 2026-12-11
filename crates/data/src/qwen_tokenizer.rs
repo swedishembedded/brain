@@ -462,6 +462,10 @@ impl Tokenizer for QwenBpe {
         self.specials.escape(text)
     }
 
+    fn encode_literal(&self, text: &str) -> Vec<u32> {
+        QwenBpe::encode_literal(self, text)
+    }
+
     /// The `ByteLevel` decoder's rule, for every token alike: one whose
     /// chars are all byte-map chars decodes through the map, any other is its
     /// own UTF-8 text. A special token spelled with a space or fullwidth bar

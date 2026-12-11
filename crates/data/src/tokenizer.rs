@@ -33,6 +33,11 @@ pub trait Tokenizer {
     fn escape_untrusted(&self, text: &str) -> String {
         text.to_string()
     }
+    /// `text` as ordinary text: no special-token literal in it is recognized, so it encodes to the tokens that spell
+    /// it. What a protocol that tokenizes its own delimiters apart from client text encodes the client text with.
+    fn encode_literal(&self, text: &str) -> Vec<u32> {
+        self.encode(&self.escape_untrusted(text))
+    }
 }
 
 /// Character-level tokenizer: each distinct `char` is one token.
