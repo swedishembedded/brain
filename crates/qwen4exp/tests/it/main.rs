@@ -12,6 +12,7 @@
 
 mod config;
 mod device;
+mod edit_seams;
 mod encoding;
 mod gated_residual;
 mod gguf;

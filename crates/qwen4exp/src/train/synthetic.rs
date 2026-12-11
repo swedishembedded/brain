@@ -20,6 +20,11 @@ use crate::weights::Weights;
 
 /// The configuration: hidden size 16, two streams, layers GDN (with PLE), QSA, GDN; vocabulary 32.
 pub fn config() -> Qwen4Config {
+    config_with_streams(2)
+}
+
+/// [`config`] with `hc` residual streams (the release carries four).
+pub fn config_with_streams(hc: usize) -> Qwen4Config {
     let text = json!({
         "hidden_size": 16, "num_hidden_layers": 3,
         "layer_types": ["linear_attention", "full_attention", "linear_attention"],
@@ -28,7 +33,7 @@ pub fn config() -> Qwen4Config {
         "linear_num_key_heads": 1, "linear_num_value_heads": 2, "linear_key_head_dim": 4, "linear_value_head_dim": 4,
         "linear_conv_kernel_dim": 4,
         "num_experts": 4, "num_experts_per_tok": 2, "moe_intermediate_size": 8, "shared_expert_intermediate_size": 8,
-        "hc_count": 2, "hc_lowrank": 4,
+        "hc_count": hc, "hc_lowrank": 4,
         "indexer_budget": 4, "indexer_compress_ratio": 2, "indexer_head_dim": 8, "indexer_kv_heads": 1, "indexer_n_heads": 2,
         "ple_layer_ids": [1], "ple_embed_dim": 8, "ple_conv_kernel_size": 4, "ngram_size": 3, "heads_per_ngram": 2,
         "ngram_vocab_size_base": 50, "make_ngram_vocab_size_divisible_by": 8, "split_ngram_parts": 2,

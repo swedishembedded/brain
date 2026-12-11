@@ -109,14 +109,76 @@ pub struct StepResult<T> {
     pub routes: Vec<Routes>,
 }
 
+/// The layers' inputs, and their caches under the saved-activation policy.
+type Stack<T> = BlockStack<Vec<T>, Option<LayerCache<T>>>;
+
 /// Per sequence, what the head and the loss leave for the backward.
-struct Tape<T> {
+pub(crate) struct Tape<T> {
     /// A rebuilt cache is `None` only when its rebuild failed (the error is reported, never trained on).
-    stack: BlockStack<Vec<T>, Option<LayerCache<T>>>,
+    stack: Stack<T>,
     x_final: Vec<T>,
     read: Forward<T>,
     logits: Vec<T>,
     routes: Routes,
+}
+
+impl<T> Tape<T> {
+    /// The logits `[n, vocab]` of the sequence.
+    pub(crate) fn logits(&self) -> &[T] {
+        &self.logits
+    }
+}
+
+/// Rows of one sequence's residual streams replaced at a boundary: each a position and its `hc * hidden` values.
+pub(crate) struct Replace<'r, T> {
+    pub boundary: usize,
+    pub rows: Vec<(usize, &'r [T])>,
+}
+
+/// What the MLP sublayer of the layer that just ran held, for an edit to read (`rows` = positions of the sequence).
+pub(crate) struct MlpTap<'c, T> {
+    pub layer: usize,
+    /// `[rows, hc]`: the gain with which each stream takes the block's output.
+    pub inject: &'c [T],
+    /// `[rows, shared_expert_intermediate_size]`: the shared expert's SwiGLU product scaled by its sigmoid gate.
+    pub shared_key: Vec<T>,
+}
+
+/// A reader of a boundary's streams (`[rows, hc * hidden]`), told which boundary.
+pub(crate) type BoundaryReader<'p, T> = &'p mut dyn FnMut(usize, &[T]);
+/// A reader of a layer's MLP sublayer.
+pub(crate) type MlpReader<'p, T> = &'p mut dyn FnMut(MlpTap<'_, T>);
+
+/// What an edit does to one forward: replaces rows of the streams at a boundary and reads what the layers hold.
+pub(crate) struct Probe<'p, T> {
+    pub replace: Option<Replace<'p, T>>,
+    /// Called with every boundary the forward reaches (`l`: the streams entering layer `l`, after any replacement;
+    /// the last is the head's input).
+    pub boundary: Option<BoundaryReader<'p, T>>,
+    /// Called after each layer's forward with its MLP sublayer's activations.
+    pub mlp: Option<MlpReader<'p, T>>,
+}
+
+impl<T: Fp> Probe<'_, T> {
+    /// A probe that changes and reads nothing.
+    pub(crate) fn none() -> Self {
+        Probe { replace: None, boundary: None, mlp: None }
+    }
+
+    /// The forward reached boundary `at` with streams `x` of `width` values a row: replace the rows asked for, then
+    /// tell the reader.
+    fn reach(&mut self, at: usize, x: &mut [T], width: usize) {
+        if let Some(r) = self.replace.as_ref().filter(|r| r.boundary == at) {
+            for &(p, row) in &r.rows {
+                if let Some(dst) = x.get_mut(p * width..(p + 1) * width) {
+                    dst.copy_from_slice(row);
+                }
+            }
+        }
+        if let Some(f) = self.boundary.as_mut() {
+            f(at, x);
+        }
+    }
 }
 
 fn residual_names(prefix: &str, inject: bool) -> [Option<String>; 4] {
@@ -220,17 +282,25 @@ impl<'a, T: Fp> Net<'a, T> {
         }
     }
 
-    /// The forward over one sequence, keeping what `saved` names for the backward.
-    fn forward(&self, tokens: &[u32], replay: Option<&Routes>, saved: SavedPolicy) -> Result<Tape<T>, String> {
+    /// The streams after the first `depth` layers over one sequence, keeping what `saved` names for the backward and
+    /// letting `probe` replace and read along the way.
+    fn layers(&self, tokens: &[u32], replay: Option<&Routes>, saved: SavedPolicy, depth: usize, probe: &mut Probe<T>) -> Result<(Vec<T>, Stack<T>, Routes), String> {
         let text = self.text;
-        let (d, hc, n) = (text.hidden_size, text.hc.count, tokens.len());
+        let (d, hc) = (text.hidden_size, text.hc.count);
         let tok = self.w.get("tok.weight")?;
         let mut x: Vec<T> = tokens.iter().flat_map(|&t| tok[t as usize * d..(t as usize + 1) * d].iter().cycle().take(hc * d).copied()).collect();
         let mut stack = BlockStack::new("qwen4exp", saved)?;
         let mut routes = Routes { experts: Vec::new(), selections: Vec::new() };
-        for layer in 0..text.num_hidden_layers {
+        for layer in 0..=depth {
+            probe.reach(layer, &mut x, hc * d);
+            if layer == depth {
+                break;
+            }
             let r = replay.map(|r| (r.experts[layer].as_slice(), r.selections[layer].as_ref()));
             let (out, cache) = self.layer_forward(layer, tokens, &x, r)?;
+            if let Some(tap) = probe.mlp.as_mut() {
+                tap(MlpTap { layer, inject: &cache.mlp.inject, shared_key: cache.moe.shared_key() });
+            }
             routes.experts.push(cache.moe.selected.clone());
             routes.selections.push(match &cache.mixer {
                 MixerCache::Qsa(q) => Some(q.selection.clone()),
@@ -239,25 +309,42 @@ impl<'a, T: Fp> Net<'a, T> {
             stack.push(&x, Some(cache));
             x = out;
         }
-        let read = self.mixer("hyper_connection_mixer", false)?.forward(&x, n)?;
-        let logits = linear(&read.read, self.w.get(self.head_name())?, n, d, text.vocab_size);
+        Ok((x, stack, routes))
+    }
+
+    /// The forward over one sequence, `probe` applied, keeping what `saved` names for the backward.
+    pub(crate) fn forward(&self, tokens: &[u32], replay: Option<&Routes>, saved: SavedPolicy, probe: &mut Probe<T>) -> Result<Tape<T>, String> {
+        let text = self.text;
+        let (x, stack, routes) = self.layers(tokens, replay, saved, text.num_hidden_layers, probe)?;
+        let read = self.mixer("hyper_connection_mixer", false)?.forward(&x, tokens.len())?;
+        let logits = linear(&read.read, self.w.get(self.head_name())?, tokens.len(), text.hidden_size, text.vocab_size);
         Ok(Tape { stack, x_final: x, read, logits, routes })
+    }
+
+    /// Run the first `depth` layers over one sequence for `probe` to read; no head, no backward state kept.
+    pub(crate) fn read_layers(&self, tokens: &[u32], depth: usize, probe: &mut Probe<T>) -> Result<(), String> {
+        self.layers(tokens, None, SavedPolicy::recompute_if(true), depth, probe).map(|_| ())
     }
 
     /// The weighted cross-entropy sum of `ex` and its logit gradient scaled by `1 / total_weight`.
     fn loss_rows(&self, ex: &Example, logits: &[T], total_weight: f64) -> (f64, Vec<T>) {
+        let n = ex.tokens.len();
+        let targets: Vec<Option<u32>> = (0..n).map(|t| ex.tokens.get(t + 1).copied()).collect();
+        let weights: Vec<f64> = (0..n).map(|t| if t + 1 < n { ex.weight(t) } else { 0.0 }).collect();
+        self.weighted_ce(logits, &targets, &weights, total_weight)
+    }
+
+    /// `sum_t w_t CE(logits_t, target_t)` over the positions with a target and a non-zero weight, and its logit
+    /// gradient scaled by `1 / total_weight`.
+    pub(crate) fn weighted_ce(&self, logits: &[T], targets: &[Option<u32>], weights: &[f64], total_weight: f64) -> (f64, Vec<T>) {
         let v = self.text.vocab_size;
         let mut dlogits = vec![T::ZERO; logits.len()];
         let mut sum = 0f64;
-        for t in 0..ex.tokens.len() - 1 {
-            let wt = ex.weight(t);
-            if wt == 0.0 {
-                continue;
-            }
+        for (t, (&target, &wt)) in targets.iter().zip(weights).enumerate() {
+            let Some(target) = target.map(|t| t as usize).filter(|_| wt != 0.0) else { continue };
             let row = &logits[t * v..(t + 1) * v];
             let mx = row.iter().fold(f64::NEG_INFINITY, |m, x| m.max(x.to_f64()));
             let total: f64 = row.iter().map(|x| (x.to_f64() - mx).exp()).sum();
-            let target = ex.tokens[t + 1] as usize;
             sum += wt * (total.ln() + mx - row[target].to_f64());
             for (j, x) in row.iter().enumerate() {
                 let p = (x.to_f64() - mx).exp() / total;
@@ -286,10 +373,10 @@ impl<'a, T: Fp> Net<'a, T> {
         let mut grads = self.w.zeros_like(wanted)?;
         let (mut loss, mut all_routes) = (0f64, Vec::with_capacity(batch.len()));
         for (i, ex) in batch.iter().enumerate() {
-            let tape = self.forward(&ex.tokens, replay.map(|r| &r[i]), saved)?;
+            let tape = self.forward(&ex.tokens, replay.map(|r| &r[i]), saved, &mut Probe::none())?;
             let (sum, dlogits) = self.loss_rows(ex, &tape.logits, total_weight);
             loss += sum / total_weight;
-            self.backward(&ex.tokens, &tape, &dlogits, &mut grads)?;
+            self.backward(&ex.tokens, &tape, &dlogits, &mut grads, 0)?;
             all_routes.push(tape.routes);
         }
         Ok(StepResult { loss, grads, routes: all_routes })
@@ -302,10 +389,12 @@ impl<'a, T: Fp> Net<'a, T> {
 
     /// The logits `[n, vocab]` of one sequence (the comparison with the serving forward).
     pub fn logits(&self, tokens: &[u32]) -> Result<Vec<f32>, String> {
-        Ok(super::math::cast(&self.forward(tokens, None, SavedPolicy::Keep)?.logits))
+        Ok(super::math::cast(&self.forward(tokens, None, SavedPolicy::Keep, &mut Probe::none())?.logits))
     }
 
-    fn backward(&self, tokens: &[u32], tape: &Tape<T>, dlogits: &[T], grads: &mut Grads<T>) -> Result<(), String> {
+    /// The backward of one sequence from `dlogits` down to the streams entering layer `floor`, whose gradient it
+    /// returns (`[n, hc * hidden]`). The layers below `floor` are not run; at `0` the embedding's gradient is added too.
+    pub(crate) fn backward(&self, tokens: &[u32], tape: &Tape<T>, dlogits: &[T], grads: &mut Grads<T>, floor: usize) -> Result<Vec<T>, String> {
         let text = self.text;
         let (d, n) = (text.hidden_size, tokens.len());
         let head = self.head_name();
@@ -314,11 +403,14 @@ impl<'a, T: Fp> Net<'a, T> {
         let failure = std::cell::RefCell::new(None);
         tape.stack.rev_for_each(
             |layer, x| {
+                if layer < floor {
+                    return None;
+                }
                 let replay = Some((tape.routes.experts[layer].as_slice(), tape.routes.selections[layer].as_ref()));
                 self.layer_forward(layer, tokens, x, replay).map(|(_, c)| c).map_err(|e| failure.borrow_mut().get_or_insert(e).clone()).ok()
             },
             |layer, cache| {
-                if failure.borrow().is_some() {
+                if layer < floor || failure.borrow().is_some() {
                     return;
                 }
                 let result = cache.as_ref().ok_or_else(|| format!("qwen4exp train: layer {layer} was not rebuilt")).and_then(|c| self.layer_backward(layer, c, &dx, grads));
@@ -331,14 +423,16 @@ impl<'a, T: Fp> Net<'a, T> {
         if let Some(e) = failure.into_inner() {
             return Err(e);
         }
-        if let Some(s) = grads.slot("tok.weight") {
-            let hc = text.hc.count;
-            for (t, &id) in tokens.iter().enumerate() {
-                for g in 0..hc {
-                    super::math::add_into(&mut s[id as usize * d..(id as usize + 1) * d], &dx[(t * hc + g) * d..(t * hc + g + 1) * d]);
+        if floor == 0 {
+            if let Some(s) = grads.slot("tok.weight") {
+                let hc = text.hc.count;
+                for (t, &id) in tokens.iter().enumerate() {
+                    for g in 0..hc {
+                        super::math::add_into(&mut s[id as usize * d..(id as usize + 1) * d], &dx[(t * hc + g) * d..(t * hc + g + 1) * d]);
+                    }
                 }
             }
         }
-        Ok(())
+        Ok(dx)
     }
 }

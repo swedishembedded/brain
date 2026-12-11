@@ -47,6 +47,20 @@ pub(crate) struct MoeCache<T> {
     s_logit: Vec<T>,
 }
 
+impl<T: Fp> MoeCache<T> {
+    /// The shared expert's SwiGLU product scaled by its sigmoid gate, `[n, shared_expert_intermediate_size]`: what
+    /// multiplies the shared `down` weight in the block's output, so a change `dW` of that weight changes the output by
+    /// `dW` times exactly this row.
+    pub(crate) fn shared_key(&self) -> Vec<T> {
+        let rows = self.s_logit.len();
+        let sff = self.s_h.len() / rows.max(1);
+        (0..rows).flat_map(|r| {
+            let s = sigmoid(self.s_logit[r]);
+            self.s_h[r * sff..(r + 1) * sff].iter().map(move |&h| s * h)
+        }).collect()
+    }
+}
+
 fn name(layer: usize, leaf: &str) -> String {
     format!("blocks.{layer}.mlp.{leaf}")
 }

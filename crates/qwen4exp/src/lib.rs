@@ -9,6 +9,7 @@
 //!
 //! - [`config`]: the published `config.json`, typed and validated for internal consistency.
 //! - [`device`]: the text decoder with every stage a kernel on one device, weights and state resident.
+//! - [`edit_seams`]: the text decoder as a direct-edit target (`model::editing::Editable`) over its four residual streams.
 //! - [`encoding`]: the chat protocol, messages to token ids and generated tokens back to messages.
 //! - [`gguf`]: the official GGUF release (text model), served in the encoding it is stored in.
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
@@ -26,6 +27,7 @@
 
 pub mod config;
 pub mod device;
+pub mod edit_seams;
 pub mod encoding;
 mod gdn_layer;
 pub mod gguf;

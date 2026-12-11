@@ -198,6 +198,7 @@ with their gradient read back. These offer them:
 | Qwen3.5 (gated-delta and full attention layers) | each layer's MLP `down` |
 | Qwen3.5-MoE | each layer's shared expert's `down`, keyed on its gated input (the routed experts are left alone) |
 | Ripple | each layer's MLP `down_proj` |
+| Qwen4 (four gated residual streams) | each layer's shared expert's `down`, keyed on its gated input and written into all four streams through the MLP gated residual's gains |
 
 Any other architecture is refused by name; Inkling2 is, because its MLPs are
 routed experts only and its layers are revisited through retained states, so

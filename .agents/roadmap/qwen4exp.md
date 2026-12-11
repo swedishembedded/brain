@@ -243,6 +243,13 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   (the trainer decodes the base to f32 at load); routed-expert adapters stored as stacked banks
   (`model::adapter::sites::ExpertSite`) for an adapter bank to serve them; the `model::finetune::ChatTrainer`
   registration (SDK, CLI, DPO/GRPO/distillation reuse the shared trainers once it exists; `Example::weights` is the
-  per-token weight they need); model editing seams over the four residual streams.
+  per-token weight they need).
+- Model editing: `edit_seams::Qwen4Editor` is `model::editing::Editable` over the host trainer's forward and backward
+  (`modelopt::edit` runs on it; tests in `tests/it/edit_seams.rs`). The residual row is the whole four-stream state
+  entering a layer (`hc * hidden` words, the serving forward's `layers.{l}.in`); the edited linear is each layer's
+  shared expert `down`, keyed on its SwiGLU product times its sigmoid gate, and its output reaches stream `g` scaled by
+  the MLP gated residual's `inject_g` (`Tap::WriteGains`). Routed experts are not edit sites (a routed expert sees only
+  its routed rows). Open: the SDK and CLI surface (needs the `ChatTrainer` registration above), and a device editor
+  for the real size (the editor holds the model in host f32).
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, after correctness is established.

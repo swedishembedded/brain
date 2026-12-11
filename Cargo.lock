@@ -2843,6 +2843,7 @@ dependencies = [
  "brain-model",
  "brain-qwen3vl",
  "brain-testutil",
+ "brain-modelopt",
  "fancy-regex 0.20.2",
  "hex",
  "serde",

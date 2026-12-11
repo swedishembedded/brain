@@ -35,6 +35,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 brain-arch.workspace = true
+# `tests/it/edit_seams.rs` runs `modelopt::edit` (the direct weight edit) on the decoder through its seams.
+brain-modelopt.workspace = true
 brain-testutil.workspace = true
 hex.workspace = true
 sha2.workspace = true
