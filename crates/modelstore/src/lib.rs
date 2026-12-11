@@ -520,7 +520,12 @@ impl Store {
     fn local_adapter(&self, reference: &ModelRef, dir: &Path) -> Option<LocalModel> {
         let base_ref = reference.without_adapter();
         let (base_weights, format) = match base_ref.quant() {
-            Some(q) => (dir.join(format!("{}.gguf", q.as_str())), Format::Gguf),
+            Some(q) => {
+                // A split quant's weights are its first part (`<QUANT>-00001-of-MMMMM.gguf`), as `local_quant` finds them.
+                let single = dir.join(format!("{}.gguf", q.as_str()));
+                let weights = if single.is_file() { single } else { Self::split_quant_part1(dir, q.as_str()).unwrap_or(single) };
+                (weights, Format::Gguf)
+            }
             None => (dir.join(BASE_WEIGHTS_FILE), Format::Safetensors),
         };
         let adapter_path = self.adapter_weights_path(reference)?;
@@ -1039,6 +1044,24 @@ mod tests {
         let card = found.card.expect("adapter file's card");
         assert_eq!(card.id, "Qwen/Qwen3-0.6B:swedishembedded-com:generic-sft:latest");
         assert_eq!(card.adapter.unwrap().rank, Some(8));
+    }
+
+    /// A release stored as one split quant (`<QUANT>-NNNNN-of-MMMMM.gguf`, the only quant of its repo) has the adapters
+    /// trained over it listed against that quant, their weights its first part.
+    #[test]
+    fn a_scan_lists_the_adapter_of_a_split_quant_against_its_first_part() {
+        let store = test_store("modelstore-lib-test-adapter-split-quant");
+        let base = ModelRef::new("ggml-org", "Qwen4-35B-A3B-GGUF", None);
+        let dir = store.repo_dir(&base);
+        std::fs::create_dir_all(&dir).unwrap();
+        checkpoint::gguf_write::write_split(dir.to_str().unwrap(), "Q4_K_M", &[], &three_split_parts(), 32).unwrap();
+        write_adapter_fixture(&store, "ggml-org", "Qwen4-35B-A3B-GGUF", "local", "chat", "latest");
+
+        let adapters: Vec<LocalModel> = store.scan().into_iter().filter(|m| m.adapter.is_some()).collect();
+        assert_eq!(adapters.len(), 1, "{adapters:?}");
+        assert_eq!(adapters[0].reference.to_string(), "ggml-org/Qwen4-35B-A3B-GGUF-Q4_K_M:local:chat:latest");
+        assert_eq!(adapters[0].weights, dir.join("Q4_K_M-00001-of-00003.gguf"));
+        assert_eq!(adapters[0].format, Format::Gguf);
     }
 
     #[test]
