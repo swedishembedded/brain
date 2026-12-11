@@ -10,8 +10,9 @@ Scope: Qwen3.5-35B-A3B hybrid MoE decoder (`crates/qwen35moe`).
 Qwen3.5-35B-A3B: a hybrid decoder mixing Gated DeltaNet (chunked linear-attention) layers with GQA full-attention layers, a 256-expert sparse MoE on every layer, and a natively-multimodal vision tower.
 
 K-quant expert banks (a GGUF's Q4_K / Q5_K routed experts held as stored) run the grouped product (`moe_kq_grouped`,
-native `moe_kq4_grouped` / `moe_kq8_grouped`) from `KqKernels::grouped_min_rows` (7 rows where the native candidate
-serves it, 128 on the WGSL reference), the gather below; an int8 bank keeps the engine's `moe_grouped_min_rows`
+native `moe_kq4_grouped` / `moe_kq8_grouped`) from `KqKernels::grouped_min_rows` (36 rows where the native candidates
+serve it, 128 on the WGSL reference), the gather below (native `moe_kq4_gather` / `moe_kq8_gather` on the grouped form's
+tile code, so a slot's output is the same bits on either side); an int8 bank keeps the engine's `moe_grouped_min_rows`
 (`gguf_kquant_tiers.rs` `a_prefill_chunk_runs_the_k_quant_banks_grouped_by_expert`). Measured on a P40 (CUDA) over the
 synthetic Q4_K_M mix of that test (4 experts of `[256, 256]`, top-2, two layers; `measure_the_k_quant_banks_at_prefill`):
 the expert kernels of a 128-row prefill 1.14 -> 0.42 ms, of a 512-row prefill 4.52 -> 1.07 ms (the whole prefill 9.87 ->

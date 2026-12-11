@@ -44,14 +44,16 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 What is verified: the host and device forwards against the release's own
 reference on tiny models at both QSA ratios, stage by stage through prefill and
 cached decode; the first four layers of the real weights against the official
-implementation (logits within about 1e-6 relative), and served with its layers
-split over two cards with the single card's tokens; the vision tower on real
-weights; the MTP head against a composed oracle on tiny models, on the host and
-the device; speculative decoding served with greedy output equal to plain
-decoding token for token (tiny models, and the real four-layer slice with a
-synthetic head); the stored GGUF encodings on synthetic files. The MTP head has
-not been run on trained weights here, so its acceptance rate is not known yet.
-A whole release has not been run end to end here yet.
+implementation (logits within about 1e-6 relative); the vision tower on real
+weights; the MTP head against a composed oracle on tiny models. On the whole
+official Q4_K GGUF (all 40 layers, on one card or split over two): the embedded
+tokenizer and the chat encoding give llama.cpp's token ids, and the next-token
+distributions follow llama.cpp's on the same file (the same top token and the
+same greedy continuation on chat prompts up to 2300 tokens, past the length
+where QSA starts selecting); it is served through `brain serve` with thinking,
+reasoning efforts, tool calls, batching and prefix reuse; the release's MTP head
+drafts with most of its proposals accepted on chat text, and greedy output with
+it is plain decoding's.
 
 ## Formats and quantization
 
@@ -84,6 +86,11 @@ brain qwen4exp generate --prompt "Name a prime number." --reasoning_effort off
 brain serve --openai 8788                       # the paged engine, every release in the store
 ```
 
+A GGUF goes in the store as `brain pull` writes it: the text model's parts named
+by their quant (`ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M-00001-of-00003.gguf` and
+the other parts), the MTP file beside them under its release name. It is served
+under its store reference (`ggml-org/Qwen4-35B-A3B-GGUF`).
+
 `generate` places the model over the cards' free memory on first use and keeps
 it for the next request. `--reasoning_effort` is `off`, `low`, `high` (the default) or
 `xhigh`, told to the model in the first system turn; tools are passed as for
@@ -98,9 +105,13 @@ brain serve --openai 8788 --speculative mtp --draft-max 3
 `mtp` drafts with the release's MTP head, `ngram` by prompt lookup; `auto`
 decodes plainly for this model. `--draft-max` (default 3, at most 7) bounds the
 proposals a sequence verifies in one step; the scheduler shortens or switches
-off a sequence's drafting while its proposals are rejected. Greedy requests get
-plain decoding's tokens; sampled requests keep the model's distribution
-(rejection sampling over whole logits rows).
+off a sequence's drafting while its proposals are rejected. A greedy request
+gets plain decoding's tokens when a verify step carries at most eight rows (on
+a card without a tensor-core tile product; one sequence with up to seven
+proposals, or four with one each); a wider step computes its rows with other
+kernels, and the int8 activations can then turn a near tie into a different
+greedy token. Sampled requests keep the model's distribution (rejection sampling
+over whole logits rows).
 
 ## Memory
 

@@ -191,8 +191,9 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   slice (CUDA, random prompts; the BF16 outlier channels amplify the reduction order); through the scheduler a
   request joining, a cancelled one, a prefix resume and chunked prefill between decode steps answer as each alone. The
   int8 slot banks run `moe_i8_grouped` from `moe_i8::GROUPED_MIN_ROWS` rows (prefill chunks, wide batches), the K-quant
-  banks `moe_kq_grouped` from `KqKernels::grouped_min_rows` (7 rows where the native `moe_kq4_grouped` serves it, 128 on
-  the WGSL reference): the GGUF mix test holds 2e-2 (9.2e-3 measured before the grouped K-quant product). Measured (`batch.rs`
+  banks `moe_kq_grouped` from `KqKernels::grouped_min_rows` (36 rows where the native `moe_kq4_grouped` serves it, 128 on
+  the WGSL reference; the native gather `moe_kq4_gather` below it shares the grouped form's tile code, so a slot's output
+  is the same bits on either side): the GGUF mix test holds 2e-2 (9.2e-3 measured before the grouped K-quant product). Measured (`batch.rs`
   `measure_the_real_slice_batch_one_against_four`, release build, one P40, CUDA, the real four-layer slice held as BF16,
   32-token prompts then 100 greedy decode steps): batch 1 decodes 16.8 rows a second, batch 4 26.1 (1.56x); four
   128-token prompts prefill at 160 rows a second one after the other and 260 as one batch. The BF16 expert bank runs
@@ -263,6 +264,47 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   at one sequence, 83 -> 42 us at four; one layer step with its host submit 138 -> 66 us
   (`measure_the_sigmoid_gated_decode_step_against_the_chain`). The recurrence still reads its 2 MB of state at about 100
   GB/s (32 blocks of 4 warps). Measured on the P40 only; a card with `cp.async` takes the same pair at one row.
+- The whole official Q4_K GGUF (`ggml-org/Qwen4-35B-A3B-GGUF` at the pinned revision; three text parts, 32.9 GB, and
+  the Q8_0 MTP file, 2.0 GB, sha256 equal to the LFS metadata) against llama.cpp 62e9a6c5 (CPU) on the same file
+  (`tests/it/device/real_gguf.rs`, `tests/it/mtp/real_gguf.rs`; inputs by `--input qwen4exp-gguf=`, `qwen4exp-mtp-gguf=`,
+  `qwen4exp-oracle=`; `tools/goldens/qwen4exp_llama_oracle.py` writes the oracle). Three chat prompts at effort off (36,
+  601, 2296 tokens; the last past QSA's 2051-token dense range), 32 greedy tokens each:
+  - Tokenizer and chat encoding: brain's ids equal llama.cpp's for all three.
+  - Logits, llama.cpp's greedy tokens fed back (96 rows): top-1 96/96, top-5 overlap 437/480, KL(llama || brain) at most
+    6.1e-2 nats (mean 4.5e-3 / 1.7e-3 / 2.3e-3); median cosine 0.996 to 0.997, worst 0.915 (a row whose top logit leads by
+    4.7: the tail sets the cosine). brain's own greedy continuation equals llama.cpp's for 96/96 tokens. One card and split
+    20 + 20 give the same numbers.
+  - Why the logits are not closer: the device against the f32 host forward on the same file (36-token prompt) drifts
+    smoothly from rel L2 1.5e-2 at layer 0 to 1.2e-1 at layer 39 (no stage jumps), last-row cosine 0.991; host against
+    llama.cpp 0.975, device against llama.cpp 0.980. The first divergence is layer 0's attention gated-residual read: its
+    projections are Q8_0 in this release, and the device and llama.cpp both quantize those activations in blocks of 32,
+    so there they agree with each other (sums -221.78 and -221.71 over the prompt; llama.cpp's eval callback) and the f32
+    host stands apart (-214.70). Int8 activation noise, compounded over 40 layers with top-8 routing.
+  - Placement and memory (P40 pair, 6.4 GiB of gpu1 held by another process): one sequence fits gpu0 alone (planner: 20.76
+    GiB, peak 21.7 GiB); `brain serve --ctx 4096 --max-batch 4` plans gpu0 layers 0..24 13.4 GiB + gpu1 24..40 9.1 GiB
+    (peaks 13.4 and 9.1 GiB of brain's own); with `--speculative mtp` 0..25 13.9 + 25..40 9.6 GiB (peaks 14.0 and 9.5
+    GiB). Cold load 120 to 127 s.
+  - Served (`brain serve`, OpenAI dialect, both cards, the cards otherwise idle): thinking at effort high answers with
+    its reasoning; efforts off/low/high/xhigh give 0/15/111/131 reasoning tokens on one question; a tool request (effort
+    off and low) returns `get_weather {"city": "Paris", "unit": "celsius"}`; four concurrent requests each answer as
+    alone, 2.07x faster than one after the other; a repeated 2296-token prompt is served from the prefix cache (2296 cached tokens, 15.3
+    -> 5.4 s). Rates (median of three, release build): decode batch 1 24.7 tokens a second (after the native K-quant
+    gather; 22.9 before), four concurrent 257-token replies 40 rows a second, prefill 231 tokens a second on 2300
+    tokens over the two-card split.
+  - MTP (the Q8_0 head held on the last card): greedy output with the head drafting equals plain decoding token for token
+    alone, and for four fresh concurrent chat prompts at one proposal each; 79.3 % of 271 proposals accepted on the three
+    prompts (alone 42/52 and 44/51), llama.cpp's own `draft-mtp` (`--spec-draft-p-min 0`, 3 a step) 42/60 and 45/54 on the
+    same two prompts. Served batch-1 decode with `--speculative mtp --draft-max 3`: 26 tokens a second against 25 plain:
+    once verify rounds are timed the scheduler's round-cost check declines most decode-only rounds.
+  - Batch invariance: plain batched decode of 1 to 8 one-row sequences gives each its lone logits bit for bit, and a
+    verify forward of one sequence equals the plain decode steps; from 9 rows the rows move by up to rel L2 0.11
+    (`the_rows_of_a_batch_on_the_real_release_are_each_rows_own_up_to_the_decode_products_row_cap`).
+  - Fixed for this release: `MmapGguf` refused a split whose later parts omit `general.architecture` (llama.cpp's
+    gguf-split writes metadata into part 1 only); the GGUF pre-tokenizer `qwen4` was not read (the qwen35 split with
+    `ignore_merges`); the native grouped K-quant expert product and the WGSL gather differed in the last bits, which the
+    next int8 requantization turned into rel L2 0.1 at the logits from 7 batched rows (now a native gather on the same
+    tile code, also 2.5x faster at one row); the model-dir scan served the GGUF under its metadata name, not its store
+    reference. The store finds a GGUF by quant name (`Q4_K_M-00001-of-00003.gguf`), as `brain pull` writes it.
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
   the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the
@@ -431,27 +473,27 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
 
 ## Needs a GPU run or hardware
 
-- User request: the full-checkpoint serving run (the Q4_K GGUF text model, about 33 GB, through `brain serve` on the
-  cards; greedy continuation of a fixed prompt against llama.cpp) needs disk the development machine does not have.
-- Full-checkpoint validation (BF16 about 114 GB, FP8 about 60 GB, Q4_K about
-  33 GB) runs only on request and one artifact at a time; layer-by-layer parity
-  uses a reduced real-weight slice. An fp32 whole-model CPU reference does not
-  fit in host memory: the reference dump upcasts one layer at a time with the PLE
-  shards memory-mapped, and llama.cpp on the same GGUF is the second oracle.
+- Full-checkpoint validation of the BF16 (about 114 GB) and FP8 (about 60 GB) releases runs only on request and one
+  artifact at a time; layer-by-layer parity uses a reduced real-weight slice. An fp32 whole-model CPU reference does not
+  fit in host memory: the reference dump upcasts one layer at a time with the PLE shards memory-mapped, and llama.cpp
+  on the same GGUF is the second oracle (done for the Q4_K release, above).
 - Native FP8 execution (Pascal has none; FP8 goes through dequantizing kernels).
-- User request: the MTP head on real weights against llama.cpp (`draft-mtp` acceptance and the head's logits on a fixed
-  prompt), which needs the MTP GGUF (about 1.9B parameters with its embedding and head copies) and the text GGUF (about
-  33 GB). Until then no acceptance rate or speculative speedup is known: the tests use random heads, whose acceptance
-  means nothing.
 - NPU execution: export is implemented to the depth of the other MoE families;
   a device run is outstanding.
 
 ## Not started
 
-- GGUF: the end-to-end gate on the real Q4_K files (above, a user request); the device's K-quant path is tested on a
-  synthetic file only.
-- Serving gaps: the multi-card resident is verified on the real slice and by the planner on the real manifests; the
-  Q4_K model on two cards through `brain serve` is the user-request run above; an idle instance gives way to other
+- Batch-invariant dense products: past eight rows on a P40 (one on a card with the library's tile product) the bf16 and
+  int8 dense products leave their GEMV kernels for GEMMs with another reduction order, and the next int8 requantization
+  turns the last-bit difference into rel L2 0.1 at the logits. So a verify step wider than that (four sequences with
+  three proposals each: 16 rows) or a decode batch past it can change a near-tied greedy token: served with
+  `--speculative mtp --draft-max 3`, four concurrent greedy requests answer differently from alone (and take 8.5 s
+  against 5.8 s plain). Fix in `model::ops`: a decode-path row cap the engine's `spec_row_budget` can read, or GEMMs
+  that keep the GEMV's per-output order.
+- MTP speedup: no decode speedup measured on the P40 pair (26 against 25 tokens a second at batch 1): the round-cost
+  check prices a decode-only verify (Gated DeltaNet rows stepped one at a time with a state fork each, the head's
+  catch-up) above what 80 % acceptance earns. Lever: the sigmoid-gate verify kernels (below).
+- Serving gaps: an idle instance gives way to other
   claims only as every multi-device instance does (`residency::manager`: least recently claimed, when that is enough).
   Multi-GPU paged serving beyond the sequential layer split (overlapped stages, P2P) is shared work (`qwen35moe.md`). In a batched
   step the QSA layers dispatch their cache work per sequence (each cache its own buffers; a pooled paged cache with
@@ -473,7 +515,7 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   sigmoid variants would replace the loop); a draft step reads every drafting row's whole logits back for a host argmax
   (a device argmax would return one id); the head's catch-up runs over every row the target runs, also while the
   scheduler decodes plainly; `spec_cost_aware` is off (the scheduler's acceptance windows decide, not measured round
-  times); `--speculative auto` decodes plainly until a trained head is measured.
+  times); `--speculative auto` decodes plainly (the trained head measured no decode speedup on the P40 pair, MTP speedup above).
 - Native GDN chunk (prefill), pooled and verify kernels with the sigmoid gate (the one-sequence decode kernel has it).
   Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path allocates its
   scratch per call from held blocks (no tape or arena yet). The device PLE layer and test weights duplicate the host's
