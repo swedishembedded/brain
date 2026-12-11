@@ -313,6 +313,83 @@ fn an_edit_through_the_trainers_lora_build_raises_its_target() {
     assert!(a.after.target.logprob > a.before.target.logprob + 0.5, "the target's log-probability {} -> {}", a.before.target.logprob, a.after.target.logprob);
 }
 
+/// The change an edit writes into each edited linear, `B A` (`[out, in]`) of its factors.
+fn written_change(edited: &modelopt::edit::Edited) -> Vec<(String, Vec<f32>)> {
+    let r = edited.rank;
+    edited
+        .factors
+        .iter()
+        .map(|(name, a, b)| {
+            let (inn, out) = (a.len() / r, b.len() / r);
+            (name.clone(), (0..out).flat_map(|o| (0..inn).map(move |i| (o, i))).map(|(o, i)| (0..r).map(|k| b[o * r + k] * a[k * inn + i]).sum()).collect())
+        })
+        .collect()
+}
+
+/// An edit over the base held as the release stores it and streamed one layer at a time on the device (its captures
+/// the device's forward, its target search the device's forward and a backward that stops at the overridden boundary,
+/// its write an f32 difference beside the stored linear) writes the change the host editor writes over the decoded base,
+/// and decodes no base on the host.
+#[brain_testutil::test]
+fn an_edit_over_the_stored_base_streamed_on_the_device_writes_the_host_editors_change() {
+    let Some(gpu) = trainer_device() else {
+        brain_testutil::skip_unavailable("the stored-base edit runs the device trainer's kernels (QSA needs workgroup reductions)");
+        return;
+    };
+    let dir = Scratch::new("edit-stored");
+    let release = dir.0.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let Some(cfg) = tiny_release(&release) else { return };
+    const BLOCK: usize = 16;
+    const ROWS: usize = 4;
+    let (mut train_cfg, table) = qwen4exp::train::finetune::open_release(&release, BLOCK as u32).unwrap();
+    train_cfg.lora = Some(model::adapter::device::LoraCfg::new(1, 1.0, Vec::new()));
+    let adapter = || Adapter::new(&cfg.text, LoraTargets::default(), HostLoraCfg { rank: 1, alpha: 1.0, seed: 7 });
+    let assoc = Association {
+        id: "a".into(),
+        kind: Kind::Insert,
+        prompt: vec![5, 9, 14, 3, 21, 8],
+        subject_last: 3,
+        target: vec![40],
+        phrasings: Vec::new(),
+        paraphrases: Vec::new(),
+        neighbourhood: vec![Probe { prompt: vec![17, 2, 25, 11, 6], target: vec![30] }],
+        recovery: Vec::new(),
+        keep: Vec::new(),
+    };
+    let preserved = records(11, 12, cfg.text.vocab_size);
+    // a fixed number of search steps on both (no margin is reached), so both solve from the same search
+    let settings = Settings { layers: vec![1, 2], target_steps: 12, target_lr: 8.0, target_decay: 0.0, target_margin: 1.0, ..Settings::default() };
+    let request = || EditRequest { associations: std::slice::from_ref(&assoc), settings: &settings, shape: Shape { rows: ROWS, block: BLOCK }, preserved: &preserved, moments: None, source: MomentSource { weights: "tiny".into(), text: "random".into() } };
+    let params = qwen4exp::train::load(&cfg, &*table).unwrap();
+    let mut host = Qwen4Train::lora(train_cfg.clone(), params, Rc::clone(&table), ROWS, adapter()).unwrap();
+    let on_host = modelopt::edit::edit(&mut host, &request(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+    let mut stored = Qwen4Train::lora_stored(train_cfg, Rc::clone(&table), ROWS, adapter(), gpu, qwen4exp::train::device::BaseResidency::Streamed).unwrap();
+    stored.set_saved_policy(model::saved::SavedPolicy::Recompute).unwrap();
+    let on_device = modelopt::edit::edit(&mut stored, &request(), &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!stored.base_decoded_on_host(), "the stored-base edit decodes no base on the host");
+    let (h, d) = (&on_host.report.associations[0], &on_device.report.associations[0]);
+    println!(
+        "stored-base edit ({}): target {:.4} -> {:.4} on the host, {:.4} -> {:.4} on the device; control {:.4} -> {:.4} / {:.4} -> {:.4}",
+        gpu_core::backend_name(),
+        h.before.target.logprob,
+        h.after.target.logprob,
+        d.before.target.logprob,
+        d.after.target.logprob,
+        h.before.neighbourhood[0].logprob,
+        h.after.neighbourhood[0].logprob,
+        d.before.neighbourhood[0].logprob,
+        d.after.neighbourhood[0].logprob
+    );
+    assert!(d.after.target.logprob > d.before.target.logprob + 0.5, "the stored-base edit raises its target");
+    for ((name, want), (dname, got)) in written_change(&on_host).iter().zip(&written_change(&on_device)) {
+        assert_eq!(name, dname);
+        let rel = rel_l2(got, want);
+        println!("  {name}: the device's change against the host's rel L2 {rel:.2e} (|dW| {:.3e})", want.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>().sqrt());
+        assert!(rel < 1e-4, "{name}: the stored-base edit writes rel L2 {rel:.3e} from the host editor's change");
+    }
+}
+
 #[brain_testutil::test]
 fn a_full_fine_tune_lowers_the_loss_and_is_exported_as_a_release_that_serves_it() {
     let dir = Scratch::new("full");

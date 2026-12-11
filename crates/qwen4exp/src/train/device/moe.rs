@@ -66,6 +66,16 @@ struct ExpertActs {
     out: DeviceBuffer,
 }
 
+impl MoeActs {
+    /// `[rows, shared_expert_intermediate_size]`: the shared expert's SwiGLU product scaled by its sigmoid gate, what
+    /// multiplies its `down` weight in the block's output (an edit's key; the host trainer's `shared_key`).
+    pub(crate) fn shared_key(&self, t: &DeviceTrainer, rows: u32) -> Vec<f32> {
+        let sff = t.text.moe.shared_expert_intermediate_size;
+        let (h, scale) = (t.g.read(&self.s_h, rows as usize * sff), t.g.read(&self.s_scale, rows as usize));
+        h.chunks_exact(sff).zip(scale).flat_map(|(row, s)| row.iter().map(move |&v| s * v)).collect()
+    }
+}
+
 fn name(layer: usize, leaf: &str) -> String {
     format!("blocks.{layer}.mlp.{leaf}")
 }

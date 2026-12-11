@@ -33,6 +33,7 @@
 //! ([`DeviceTrainer::stream_layers`], `model::streamed::StreamedStore`): a layer's weights are loaded into the window
 //! before its forward and its backward, and it is updated as soon as its gradient is complete.
 
+mod edit;
 mod gdn;
 mod moe;
 mod ple;
@@ -52,6 +53,8 @@ use paramstore::{ParamStore, Role};
 use crate::config::{LayerType, Qwen4Config, TextConfig};
 use crate::train::{Example, FullConfig, Params, Routes};
 use crate::weights::Weights;
+
+pub use edit::{Captured, RowReplacement};
 
 /// The ignore sentinel of the cross-entropy kernels' targets.
 const IGNORE: u32 = u32::MAX;
@@ -256,6 +259,11 @@ pub struct DeviceTrainer<'a> {
     stored: HashMap<String, Weight>,
     /// The decoder layers' frozen linears of a streamed stored base, one layer on the device at a time.
     base_window: Option<BaseWindow>,
+    /// Edits written into frozen linears held in their stored encoding: each linear's f32 difference `D [n, k]` from
+    /// its stored value, added by every product of it (`y += D x`), so the stored weight is never rewritten.
+    deltas: RefCell<HashMap<String, (DeviceBuffer, Weight)>>,
+    /// Whether a backward computes input gradients only (an edit's residual gradient): no trained tensor's gradient.
+    input_only: Cell<bool>,
     /// Whether the routed experts run one by one through the trainer's linears (adapted or stored experts).
     linear_experts: bool,
     /// Host copies of the QSA layers' indexer tensors (frozen): the selection is made on the host.
@@ -303,6 +311,8 @@ struct Pending {
     stack: Stack,
     heads: Vec<Head>,
     routes: Vec<Vec<LayerRoute>>,
+    /// The boundary whose rows the forward replaced, when it replaced some.
+    replaced: Option<usize>,
 }
 
 /// What one sublayer stack's forward keeps for the backward, per sequence.
@@ -501,7 +511,7 @@ impl<'a> DeviceTrainer<'a> {
             Tuning::Full(c) => c.saved,
             Tuning::Lora { .. } => SavedPolicy::Keep,
         };
-        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, base_window, linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
+        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, base_window, deltas: RefCell::new(HashMap::new()), input_only: Cell::new(false), linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
     }
 
     /// How many frozen linears are held in their stored encoding ([`Self::lora_stored`]), by the tier holding them.
@@ -544,13 +554,28 @@ impl<'a> DeviceTrainer<'a> {
         Ok(())
     }
 
-    /// The current value of parameter `name`.
+    /// The current value of parameter `name`; a frozen linear held in its stored encoding decoded from the release,
+    /// with any edit written into it.
     pub fn read_weight(&self, name: &str) -> Result<Vec<f32>, String> {
         if let Some(s) = self.stream.as_ref().filter(|s| s.holds(name)) {
             return s.read_weight(&self.g, name).map_err(|e| e.to_string());
         }
+        if self.holds_stored(name) {
+            let mut w = self.table.tensor(name)?;
+            if let Some((d, _)) = self.deltas.borrow().get(name) {
+                let (n, k) = self.shape_of(name);
+                let delta = self.g.read(d, (n * k) as usize);
+                w.iter_mut().zip(delta).for_each(|(v, dv)| *v += dv);
+            }
+            return Ok(w);
+        }
         self.check(name)?;
         Ok(self.ps.read_weight(&self.g, name))
+    }
+
+    /// Whether `name` is a frozen linear held in its stored encoding (resident or streamed by layer).
+    fn holds_stored(&self, name: &str) -> bool {
+        self.stored.contains_key(name) || self.base_window.as_ref().is_some_and(|w| w.layers.iter().flatten().any(|(n, _)| n == name))
     }
 
     /// The gradient [`Self::gradients`] left for trained parameter `name`.
@@ -567,7 +592,7 @@ impl<'a> DeviceTrainer<'a> {
     }
 
     fn check(&self, name: &str) -> Result<(), String> {
-        if self.stored.contains_key(name) {
+        if self.holds_stored(name) {
             return Err(format!("qwen4exp device trainer: {name} is a frozen base linear held in its stored encoding"));
         }
         if self.ps.holds(name) {
@@ -636,7 +661,7 @@ impl<'a> DeviceTrainer<'a> {
 
     /// The gradient buffer of `name` when it trains.
     pub(crate) fn grad(&self, name: &str) -> Option<&DeviceBuffer> {
-        self.trainable.contains(name).then(|| self.ps.g(name))
+        (!self.input_only.get() && self.trainable.contains(name)).then(|| self.ps.g(name))
     }
 
     /// The gain `name` as the kernels apply it: `1 + w` for a zero-centred gain, `w` otherwise. Its gradient is the
@@ -669,6 +694,13 @@ impl<'a> DeviceTrainer<'a> {
             let total = rows * w.n();
             s.push(self.g.step(self.slots.axpy, &[&y, &delta], &[total, f(site.scale)], total));
         }
+        if let Some((_, d)) = self.deltas.borrow().get(name) {
+            let edit = self.g.storage(u64::from(rows) * u64::from(w.n()));
+            let act = self.ops.act_for(s, &[d], x, 0, rows, d.k());
+            self.ops.matmul(s, d, &act, &edit, 0);
+            let total = rows * w.n();
+            s.push(self.g.step(self.slots.axpy, &[&y, &edit], &[total, f(1.0)], total));
+        }
         y
     }
 
@@ -685,18 +717,26 @@ impl<'a> DeviceTrainer<'a> {
         }
         if let Some(site) = self.lora.get(name) {
             let (a, b, r) = (self.weight(&site.a), self.weight(&site.b), site.rank);
-            let xa = self.g.storage(u64::from(rows * r));
-            let act = self.ops.act_for(s, &[&a], x, 0, rows, k);
-            self.ops.matmul(s, &a, &act, &xa, 0);
+            let train = !self.input_only.get();
             let (dys, step) = self.scaled(dy, site.scale, rows * n);
             s.push(step);
-            self.ops.matmul_dw(s, &xa, &dys, rows, n, r, self.ps.g(&site.b));
+            if train {
+                let xa = self.g.storage(u64::from(rows * r));
+                let act = self.ops.act_for(s, &[&a], x, 0, rows, k);
+                self.ops.matmul(s, &a, &act, &xa, 0);
+                self.ops.matmul_dw(s, &xa, &dys, rows, n, r, self.ps.g(&site.b));
+            }
             let dxa = self.g.storage(u64::from(rows * r));
             self.ops.matmul_dx(s, &b, &dys, rows, &dxa, false);
-            self.ops.matmul_dw(s, x, &dxa, rows, r, k, self.ps.g(&site.a));
+            if train {
+                self.ops.matmul_dw(s, x, &dxa, rows, r, k, self.ps.g(&site.a));
+            }
             if let Some((dx, _)) = dx {
                 self.ops.matmul_dx(s, &a, &dxa, rows, dx, true);
             }
+        }
+        if let (Some((_, d)), Some((dx, _))) = (self.deltas.borrow().get(name), dx) {
+            self.ops.matmul_dx(s, d, dy, rows, dx, true);
         }
     }
 
@@ -1002,13 +1042,18 @@ impl<'a> DeviceTrainer<'a> {
             .collect()
     }
 
-    /// The forward of every layer over the batch, layer by layer, loading each layer of a streamed build first.
-    fn forward(&self, seqs: &[Seq], replay: Option<&[Routes]>) -> Result<Forwarded, String> {
-        let layers = self.text.num_hidden_layers;
+    /// The forward of the first `probe.depth` layers over the batch, layer by layer, loading each layer of a streamed
+    /// build first, `probe` replacing and reading along the way.
+    fn forward(&self, seqs: &[Seq], replay: Option<&[Routes]>, probe: &mut edit::LayerProbe<'_>) -> Result<Forwarded, String> {
+        let layers = probe.depth.min(self.text.num_hidden_layers);
         let mut xs: Vec<DeviceBuffer> = seqs.iter().map(|s| self.embed(s)).collect();
         let mut stack: Stack = BlockStack::new("qwen4exp", self.saved)?;
         let mut routes: Vec<Vec<LayerRoute>> = vec![Vec::with_capacity(layers); seqs.len()];
-        for layer in 0..layers {
+        for layer in 0..=layers {
+            probe.reach(self, seqs, &xs, layer)?;
+            if layer == layers {
+                break;
+            }
             if let Some(stream) = &self.stream {
                 self.g.flush();
                 stream.load_layer(&self.g, layer).map_err(|e| e.to_string())?;
@@ -1020,6 +1065,7 @@ impl<'a> DeviceTrainer<'a> {
                 let rp = replay.map(|r| LayerRoute::of(&r[i], layer));
                 let mut route = LayerRoute::default();
                 let (out, a) = self.layer_fwd(layer, seq, &xs[i], rp.as_ref(), &mut route)?;
+                probe.ran(self, i, seq, layer, &a);
                 routes[i].push(route);
                 outs.push(out);
                 acts.push(a);
@@ -1051,7 +1097,13 @@ impl<'a> DeviceTrainer<'a> {
     /// The forward and the head of a step (the loss and each sequence's per-position cross-entropy); the backward is
     /// the returned pass.
     fn prepare(&self, seqs: Vec<Seq>, denom: f64, replay: Option<&[Routes]>) -> Result<(f64, Vec<Vec<f32>>, Pending), String> {
-        let (xs, stack, routes) = self.forward(&seqs, replay)?;
+        self.prepare_probed(seqs, denom, replay, None)
+    }
+
+    /// [`Self::prepare`] with `replace`'s rows put in place of the streams at its boundary.
+    fn prepare_probed(&self, seqs: Vec<Seq>, denom: f64, replay: Option<&[Routes]>, replace: Option<&RowReplacement>) -> Result<(f64, Vec<Vec<f32>>, Pending), String> {
+        let mut probe = edit::LayerProbe::whole(self.text.num_hidden_layers, replace);
+        let (xs, stack, routes) = self.forward(&seqs, replay, &mut probe)?;
         let mut loss = 0f64;
         let mut heads = Vec::with_capacity(seqs.len());
         let mut ces = Vec::with_capacity(seqs.len());
@@ -1061,16 +1113,23 @@ impl<'a> DeviceTrainer<'a> {
             heads.push(head);
             ces.push(ce);
         }
-        Ok((loss, ces, Pending { seqs, stack, heads, routes }))
+        Ok((loss, ces, Pending { seqs, stack, heads, routes, replaced: replace.map(|r| r.boundary) }))
     }
 
     /// The backward of `pending`, every trained gradient added into the store.
     fn run_backward(&self, pending: &Pending) -> Result<(), String> {
-        let pass = Backward { t: self, p: pending, failure: RefCell::new(None), index: Cell::new(0) };
+        self.run_backward_to(pending, 0).map(drop)
+    }
+
+    /// The backward of `pending` through the layers at and above `stop`: each sequence's gradient of the streams
+    /// entering layer `stop` (boundary `stop`; the head's input when it is the last), every trained gradient added into
+    /// the store unless the build differentiates inputs only.
+    fn run_backward_to(&self, pending: &Pending, stop: usize) -> Result<Vec<DeviceBuffer>, String> {
+        let pass = Backward::new(self, pending, stop);
         pass.submit_hooked(&self.g, &mut |_| {});
         pass.finish()?;
         self.g.flush();
-        Ok(())
+        Ok(pass.inputs.take())
     }
 
     fn unstreamed(&self, what: &str) -> Result<(), String> {
@@ -1093,7 +1152,7 @@ impl<'a> DeviceTrainer<'a> {
             let (rows, total) = self.example_rows(batch)?;
             let seqs = self.sequences(rows)?;
             let (loss, _, pending) = self.prepare(seqs, total, None)?;
-            let pass = Backward { t: self, p: &pending, failure: RefCell::new(None), index: Cell::new(0) };
+            let pass = Backward::new(self, &pending, 0);
             let args = model::resident_ft::StepArgs { step: self.t, lr, wd, adam, clip, extra_scale: 1.0 };
             // A window runs the backward inside the update, layer by layer; every layer held runs it first.
             if !stream.is_layer_streamed() {
@@ -1128,6 +1187,10 @@ impl<'a> DeviceTrainer<'a> {
     /// saved-activation policy): the loss and each row's per-position log-probability of its target (0 where the
     /// position is not scored). An empty batch holds nothing and has loss 0.
     pub fn forward_rows(&mut self, rows: Vec<Row>, denom: f64) -> Result<(f64, Vec<Vec<f32>>), String> {
+        self.forward_rows_with(rows, denom, None)
+    }
+
+    fn forward_rows_with(&mut self, rows: Vec<Row>, denom: f64, replace: Option<&RowReplacement>) -> Result<(f64, Vec<Vec<f32>>), String> {
         self.unstreamed("runs its backward inside its update")?;
         self.pending = None;
         if rows.is_empty() {
@@ -1137,7 +1200,7 @@ impl<'a> DeviceTrainer<'a> {
             return Err(format!("qwen4exp device trainer: a loss denominator of {denom}"));
         }
         let seqs = self.sequences(rows)?;
-        let (loss, ces, pending) = self.prepare(seqs, denom, None)?;
+        let (loss, ces, pending) = self.prepare_probed(seqs, denom, None, replace)?;
         let logprobs = pending.seqs.iter().zip(ces).map(|(seq, ce)| ce.iter().zip(&seq.row.targets).map(|(&c, &t)| if t == IGNORE { 0.0 } else { -c }).collect()).collect();
         self.pending = Some(pending);
         Ok((loss, logprobs))
@@ -1147,6 +1210,9 @@ impl<'a> DeviceTrainer<'a> {
     /// second call without a forward between them is refused.
     pub fn backward(&mut self) -> Result<(), String> {
         let pending = self.pending.take().ok_or("qwen4exp device trainer: a backward without a forward before it")?;
+        if pending.replaced.is_some() {
+            return Err("qwen4exp device trainer: a forward with replaced rows is differentiated only to them (replaced_rows_grad)".into());
+        }
         self.run_backward(&pending)
     }
 
@@ -1176,7 +1242,7 @@ impl<'a> DeviceTrainer<'a> {
         let row = Row { tokens: tokens.to_vec(), targets: vec![IGNORE; n], weights: vec![0.0; n] };
         let seqs = self.sequences(vec![row])?;
         let saved = std::mem::replace(&mut self.saved, SavedPolicy::Recompute);
-        let forwarded = self.forward(&seqs, None);
+        let forwarded = self.forward(&seqs, None, &mut edit::LayerProbe::whole(self.text.num_hidden_layers, None));
         self.saved = saved;
         let (xs, _, _) = forwarded?;
         let read = self.residual_fwd("hyper_connection_mixer", &xs[0], n as u32, false);
@@ -1186,20 +1252,26 @@ impl<'a> DeviceTrainer<'a> {
         Ok(self.g.read(&logits, n * self.text.vocab_size))
     }
 
-    /// Replace the value of parameter `name` (trained or frozen).
-    /// A frozen linear held in its stored encoding is replaced by an f32 one holding `data` (an edit's write).
+    /// Replace the value of parameter `name` (trained or frozen). A frozen linear held in its stored encoding (resident
+    /// or streamed by layer) keeps it: `data`'s difference from the stored value is held in f32 beside it and added by
+    /// every product (an edit's write), none when `data` is the stored value.
     pub fn write_weight(&mut self, name: &str, data: &[f32]) -> Result<(), String> {
         self.unstreamed("holds its layers off the device")?;
-        if self.stored.contains_key(name) {
+        if self.holds_stored(name) {
             let (n, k) = self.shape_of(name);
             if data.len() != (n * k) as usize {
                 return Err(format!("qwen4exp device trainer: {} values for {name} of {}", data.len(), n * k));
             }
-            self.stored.insert(name.to_string(), Weight::dense_f32(self.g.storage_init("qwen4exp_train_written", data), n, k));
+            let stored = self.table.tensor(name)?;
+            let delta: Vec<f32> = data.iter().zip(&stored).map(|(v, s)| v - s).collect();
+            let mut deltas = self.deltas.borrow_mut();
+            if delta.iter().all(|&v| v == 0.0) {
+                deltas.remove(name);
+            } else {
+                let buf = self.g.storage_init("qwen4exp_train_edit_delta", &delta);
+                deltas.insert(name.to_string(), (buf.clone(), Weight::dense_f32(buf, n, k)));
+            }
             return Ok(());
-        }
-        if self.base_window.as_ref().is_some_and(|w| w.layers.iter().flatten().any(|(n, _)| n == name)) {
-            return Err(format!("qwen4exp device trainer: {name} streams from the release on every step and is not written"));
         }
         self.check(name)?;
         if data.len() != self.ps.numel(name) {
@@ -1253,6 +1325,10 @@ struct Backward<'p, 'a> {
     p: &'p Pending,
     failure: RefCell<Option<String>>,
     index: Cell<usize>,
+    /// The lowest layer differentiated: the pass stops at boundary `stop` (0: through the embedding).
+    stop: usize,
+    /// Each sequence's gradient of the streams at boundary `stop`, once the pass has run.
+    inputs: RefCell<Vec<DeviceBuffer>>,
 }
 
 impl Pending {
@@ -1261,7 +1337,11 @@ impl Pending {
     }
 }
 
-impl Backward<'_, '_> {
+impl<'p, 'a> Backward<'p, 'a> {
+    fn new(t: &'p DeviceTrainer<'a>, p: &'p Pending, stop: usize) -> Backward<'p, 'a> {
+        Backward { t, p, failure: RefCell::new(None), index: Cell::new(0), stop, inputs: RefCell::new(Vec::new()) }
+    }
+
     fn finish(&self) -> Result<(), String> {
         self.failure.borrow_mut().take().map_or(Ok(()), Err)
     }
@@ -1295,7 +1375,7 @@ impl LayeredPass for Backward<'_, '_> {
         let edge = RefCell::new(edge);
         p.stack.rev_for_each(
             |layer, inputs| {
-                if self.failure.borrow().is_some() {
+                if self.failure.borrow().is_some() || layer < self.stop {
                     return None;
                 }
                 self.edge_before(*edge.borrow_mut(), layer);
@@ -1314,7 +1394,7 @@ impl LayeredPass for Backward<'_, '_> {
                 Some(rebuilt)
             },
             |layer, acts| {
-                if self.failure.borrow().is_some() {
+                if self.failure.borrow().is_some() || layer < self.stop {
                     return;
                 }
                 if announced.take() != Some(layer) {
@@ -1336,10 +1416,11 @@ impl LayeredPass for Backward<'_, '_> {
                 self.edge_after(*edge.borrow_mut(), layer);
             },
         );
-        if self.failure.borrow().is_none() {
+        if self.failure.borrow().is_none() && self.stop == 0 {
             for (seq, d) in p.seqs.iter().zip(&dx) {
                 t.embed_bwd(seq, d);
             }
         }
+        *self.inputs.borrow_mut() = dx;
     }
 }

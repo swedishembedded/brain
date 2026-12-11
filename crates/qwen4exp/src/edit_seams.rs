@@ -34,15 +34,19 @@
 //!
 //! # What it runs on
 //!
-//! The model is held as f32 parameters on the host (every tensor the trainer holds), so an edit applies to a
-//! checkpoint that fits host memory in f32: the tiny and synthetic configurations and the real-weight slices, not the
-//! 35B release. A capture runs only the layers it needs. A residual override replaces rows of one boundary in the
-//! forward and reads their gradient from a backward that stops at that boundary (the layers below do not depend on
-//! the replaced rows); no weight gradient is computed. The MoE selection and the QSA selection are the forward's own
-//! for every override value, as they are in the served forward.
-
+//! Where the build runs. On the host the model is held as f32 parameters (every tensor the trainer holds), so a host
+//! edit applies to a checkpoint that fits host memory in f32: the tiny and synthetic configurations and the real-weight
+//! slices. On a device (`Qwen4Train::lora_stored`, the registered trainer's build over a release held as stored, every
+//! layer resident or streamed one at a time) the seams are the device trainer's (`crate::train::device`'s `edit`):
+//! a capture is one forward of every asked row through the layers it needs, an override replaces the rows in the
+//! device forward and reads their gradient from a backward through the layers above the boundary only, and the edited
+//! linear keeps its stored encoding with the edit's f32 difference added to every product. Neither decodes the base:
+//! an edit's read of the linear it changes decodes that one tensor. A capture runs only the layers it needs; no weight
+//! gradient is computed for an override. The MoE selection and the QSA selection are the forward's own for every
+//! override value, as they are in the served forward.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use model::editing::{EditSeams, Position, Tap};
 
@@ -93,19 +97,14 @@ fn capture(train: &Qwen4Train<'_>, taps: &[Tap<'_>], positions: &[Position]) -> 
         })
         .collect();
     let out: RefCell<Vec<Vec<f32>>> = RefCell::new(widths.iter().map(|w| vec![0.0f32; positions.len() * w]).collect());
-    let rows: std::collections::BTreeSet<usize> = positions.iter().map(|&(r, _)| r as usize).collect();
+    let rows: BTreeSet<usize> = positions.iter().map(|&(r, _)| r as usize).collect();
+    let tokens = capture_rows(train, &rows, positions)?;
+    if train.is_on_device() {
+        return device_capture(train, &Asked { taps, sites: &sites, widths: &widths, depth }, positions, &rows, &tokens);
+    }
     train.with_net(|net| {
-        for r in rows {
-            if r >= train.rows {
-                return Err(format!("qwen4exp edit: sequence {r} of a batch of {}", train.rows));
-            }
-            let (tokens, _, scored) = train.row(r)?;
-            let mine: Vec<(usize, usize)> = positions.iter().enumerate().filter(|(_, p)| p.0 as usize == r).map(|(i, p)| (i, p.1 as usize)).collect();
-            // as far as the scoring forward runs the row: a row's values do not depend on later positions
-            let len = mine.iter().map(|&(_, p)| p + 1).max().expect("a row with positions").max(scored);
-            if len > train.block {
-                return Err(format!("qwen4exp edit: position {} is past the block of {}", len - 1, train.block));
-            }
+        for (r, tokens) in rows.iter().zip(&tokens) {
+            let mine: Vec<(usize, usize)> = positions.iter().enumerate().filter(|(_, p)| p.0 as usize == *r).map(|(i, p)| (i, p.1 as usize)).collect();
             let mut on_boundary = |at: usize, x: &[f32]| {
                 let mut out = out.borrow_mut();
                 for (slot, tap) in taps.iter().enumerate() {
@@ -131,11 +130,62 @@ fn capture(train: &Qwen4Train<'_>, taps: &[Tap<'_>], positions: &[Position]) -> 
                     }
                 }
             };
-            net.read_layers(&tokens[..len], depth, &mut Probe { replace: None, boundary: Some(&mut on_boundary), mlp: Some(&mut on_mlp) })?;
+            net.read_layers(tokens, depth, &mut Probe { replace: None, boundary: Some(&mut on_boundary), mlp: Some(&mut on_mlp) })?;
         }
         Ok(())
     })?;
     Ok(out.into_inner())
+}
+
+/// Each row of the batch `rows` names, up to its last asked position or its last scored one, whichever is later (as far
+/// as the scoring forward runs the row: a row's values do not depend on later positions): the tokens a capture runs.
+fn capture_rows(train: &Qwen4Train<'_>, rows: &BTreeSet<usize>, positions: &[Position]) -> Result<Vec<Vec<u32>>, String> {
+    rows.iter()
+        .map(|&r| {
+            if r >= train.rows {
+                return Err(format!("qwen4exp edit: sequence {r} of a batch of {}", train.rows));
+            }
+            let (tokens, _, scored) = train.row(r)?;
+            let len = positions.iter().filter(|p| p.0 as usize == r).map(|p| p.1 as usize + 1).max().expect("a row with positions").max(scored);
+            if len > train.block {
+                return Err(format!("qwen4exp edit: position {} is past the block of {}", len - 1, train.block));
+            }
+            Ok(tokens[..len].to_vec())
+        })
+        .collect()
+}
+
+/// [`capture`] on the device the build runs on: every row in one forward through the layers the taps need (a streamed
+/// base loads each layer once for all of them).
+/// What a capture reads: the taps, the layer of each site tap, each tap's width and the layers the forward runs.
+struct Asked<'a, 't> {
+    taps: &'a [Tap<'t>],
+    sites: &'a [Option<usize>],
+    widths: &'a [usize],
+    depth: usize,
+}
+
+fn device_capture(train: &Qwen4Train<'_>, asked: &Asked<'_, '_>, positions: &[Position], rows: &BTreeSet<usize>, tokens: &[Vec<u32>]) -> Result<Vec<Vec<f32>>, String> {
+    let Asked { taps, sites, widths, depth } = *asked;
+    let boundaries: BTreeSet<usize> = taps.iter().filter_map(|t| if let Tap::Residual(b) = t { Some(*b) } else { None }).collect();
+    let layers: BTreeSet<usize> = sites.iter().flatten().copied().collect();
+    let got = train.device_capture(tokens, depth, &boundaries, &layers).expect("the build runs on a device")?;
+    let order: Vec<usize> = rows.iter().copied().collect();
+    let mut out: Vec<Vec<f32>> = widths.iter().map(|w| vec![0.0f32; positions.len() * w]).collect();
+    for (slot, ((tap, site), &w)) in taps.iter().zip(sites).zip(widths).enumerate() {
+        for (i, &(r, p)) in positions.iter().enumerate() {
+            let seq = order.iter().position(|&o| o == r as usize).expect("every position's row ran");
+            let source = match (tap, site) {
+                (Tap::Residual(b), _) => &got.boundaries[&(seq, *b)],
+                (Tap::LinearInput(_), Some(l)) => &got.keys[&(seq, *l)],
+                (_, Some(l)) => &got.gains[&(seq, *l)],
+                _ => unreachable!("every site tap has its layer"),
+            };
+            let p = p as usize;
+            out[slot][i * w..(i + 1) * w].copy_from_slice(&source[p * w..(p + 1) * w]);
+        }
+    }
+    Ok(out)
 }
 
 impl EditSeams for Qwen4Train<'_> {

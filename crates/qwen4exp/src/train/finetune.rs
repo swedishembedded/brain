@@ -13,7 +13,8 @@
 //! training onto a device ([`crate::train::device::DeviceTrainer`], the same math as kernels): the forward keeps its
 //! pass under the saved-activation policy, the backward adds into the device's gradients, and AdamW and its moments
 //! live there; the host keeps the base and copies the trained tensors back when it reads them (a saved adapter, an
-//! export, an edit's seams, which run on the host). [`Qwen4Trainer`] trains on the device when one with the
+//! export). An edit's seams run where the build runs: on the device they read and override the device's forward and
+//! write an edit beside the stored linear (`crate::edit_seams`). [`Qwen4Trainer`] trains on the device when one with the
 //! trainer's kernels is selected and the run fits it ([`training_device`]), on the host otherwise. A full fine-tune trains what
 //! [`super::full_trainable`] names (the QSA indexer and the PLE projections stay frozen); LoRA trains the factors of
 //! [`super::Adapter`] over a frozen base, each site's effective weight `W + scale B A`. A batch is the generic
@@ -184,6 +185,8 @@ struct OnDevice<'t> {
     synced: Cell<bool>,
     /// Whether the latest forward ran on the device, so its backward does too.
     forwarded: Cell<bool>,
+    /// The batch row of each sequence the latest device forward ran (rows with nothing scored are not run).
+    ran: RefCell<Vec<usize>>,
 }
 
 impl<'t> Qwen4Train<'t> {
@@ -212,7 +215,7 @@ impl<'t> Qwen4Train<'t> {
         let scale = model::adapter::TargetHp::new(lora.rank as usize, lora.alpha).scale();
         let trainer = DeviceTrainer::lora_stored(gpu, &cfg.model, Rc::clone(&table), &adapter.to_tensors(), scale, 0.0, residency)?;
         let mut m = Self::build(cfg, None, table, rows, Tuning::Lora { adapter })?;
-        m.device = Some(OnDevice { trainer: RefCell::new(trainer), synced: Cell::new(true), forwarded: Cell::new(false) });
+        m.device = Some(OnDevice { trainer: RefCell::new(trainer), synced: Cell::new(true), forwarded: Cell::new(false), ran: RefCell::new(Vec::new()) });
         Ok(m)
     }
 
@@ -276,8 +279,13 @@ impl<'t> Qwen4Train<'t> {
                 }
             }
         };
-        self.device = Some(OnDevice { trainer: RefCell::new(trainer), synced: Cell::new(true), forwarded: Cell::new(false) });
+        self.device = Some(OnDevice { trainer: RefCell::new(trainer), synced: Cell::new(true), forwarded: Cell::new(false), ran: RefCell::new(Vec::new()) });
         Ok(self)
+    }
+
+    /// A capture of the edit seams on the device ([`DeviceTrainer::capture`]) when the build runs there, else `None`.
+    pub(crate) fn device_capture(&self, tokens: &[Vec<u32>], depth: usize, boundaries: &BTreeSet<usize>, layers: &BTreeSet<usize>) -> Option<Result<crate::train::device::Captured, String>> {
+        self.device.as_ref().map(|dev| dev.trainer.borrow_mut().capture(tokens, depth, boundaries, layers))
     }
 
     /// Whether the build trains on a device.
@@ -430,11 +438,8 @@ impl<'t> Qwen4Train<'t> {
     }
 
     fn forward_impl(&self) -> Result<f32, String> {
-        if let Some(dev) = self.device.as_ref().filter(|_| self.ovr.borrow().is_none()) {
-            return self.device_forward(dev);
-        }
         if let Some(dev) = &self.device {
-            dev.forwarded.set(false);
+            return self.device_forward(dev);
         }
         let (width, vocab) = (self.width(), self.text().vocab_size);
         let denom = f64::from(self.denom());
@@ -474,7 +479,8 @@ impl<'t> Qwen4Train<'t> {
         Ok(loss as f32)
     }
 
-    /// [`Self::forward_impl`] on the device: each row through its last scored position, the pass held there.
+    /// [`Self::forward_impl`] on the device: each row through its last scored position (an edit's override in place),
+    /// the pass held there.
     fn device_forward(&self, dev: &OnDevice<'t>) -> Result<f32, String> {
         let loss_weights = self.weights.borrow();
         let mut rows = Vec::with_capacity(self.rows);
@@ -489,24 +495,43 @@ impl<'t> Qwen4Train<'t> {
             at.push(r);
         }
         self.saved.borrow_mut().clear();
-        let (loss, row_logprobs) = dev.trainer.borrow_mut().forward_rows(rows, f64::from(self.denom()))?;
+        let replacement = self.ovr.borrow().as_ref().map(|o| {
+            let width = self.width();
+            let mut placed = Vec::with_capacity(o.positions.len());
+            for (i, &(r, p)) in o.positions.iter().enumerate() {
+                let Some(seq) = at.iter().position(|&a| a == r as usize) else { continue };
+                if (p as usize) < rows[seq].tokens.len() {
+                    placed.push((seq, p as usize, o.values[i * width..(i + 1) * width].to_vec()));
+                }
+            }
+            crate::train::device::RowReplacement { boundary: o.boundary, rows: placed }
+        });
+        dev.forwarded.set(false);
+        let mut trainer = dev.trainer.borrow_mut();
+        let (loss, row_logprobs) = match &replacement {
+            Some(r) => trainer.forward_rows_replacing(rows, f64::from(self.denom()), r)?,
+            None => trainer.forward_rows(rows, f64::from(self.denom()))?,
+        };
+        drop(trainer);
         let mut logprobs = vec![0.0f32; self.rows * self.block];
-        for (r, lp) in at.into_iter().zip(row_logprobs) {
+        for (&r, lp) in at.iter().zip(row_logprobs) {
             logprobs[r * self.block..r * self.block + lp.len()].copy_from_slice(&lp);
         }
         *self.logprobs.borrow_mut() = logprobs;
+        *dev.ran.borrow_mut() = at;
         dev.forwarded.set(true);
         Ok(loss as f32)
     }
 
     fn backward_impl(&self) -> Result<(), String> {
         if let Some(dev) = &self.device {
-            if dev.forwarded.replace(false) {
-                return dev.trainer.borrow_mut().backward();
-            }
-            if self.ovr.borrow().is_none() {
+            if !dev.forwarded.replace(false) {
                 return Err("qwen4exp: a backward on the device without a device forward before it".into());
             }
+            let Some(o) = self.ovr.borrow().as_ref().map(|o| (o.positions.clone(), o.rows)) else {
+                return dev.trainer.borrow_mut().backward();
+            };
+            return self.device_override_backward(dev, &o.0, o.1);
         }
         let saved = std::mem::take(&mut *self.saved.borrow_mut());
         if let Some(o) = self.ovr.borrow().as_ref() {
@@ -531,6 +556,25 @@ impl<'t> Qwen4Train<'t> {
         for (name, v) in named {
             super::math::add_into(grads.get_mut(&name)?, &v);
         }
+        Ok(())
+    }
+
+    /// The gradient of the override's rows (`positions`, `rows` of them) from the device's backward that stops at the
+    /// boundary.
+    fn device_override_backward(&self, dev: &OnDevice<'t>, positions: &[model::editing::Position], rows: usize) -> Result<(), String> {
+        let width = self.width();
+        let per_seq = dev.trainer.borrow_mut().replaced_rows_grad()?;
+        let ran = dev.ran.borrow();
+        let mut grad = vec![0.0f32; rows * width];
+        for (i, &(r, p)) in positions.iter().enumerate() {
+            let Some(seq) = ran.iter().position(|&a| a == r as usize) else { continue };
+            let p = p as usize;
+            if let Some(row) = per_seq[seq].get(p * width..(p + 1) * width) {
+                grad[i * width..(i + 1) * width].copy_from_slice(row);
+            }
+        }
+        let ovr = self.ovr.borrow();
+        *ovr.as_ref().expect("an override is set").grad.borrow_mut() = grad;
         Ok(())
     }
 
@@ -775,8 +819,9 @@ impl<'t> model::Model for Qwen4Train<'t> {
         sites(self.text(), LoraTargets { experts: true, head: true })
     }
 
-    /// A factor of a LoRA build (read without the base: saving an adapter decodes nothing), else a base tensor as the
-    /// forward multiplies it (a site at its effective weight).
+    /// A factor of a LoRA build (read without the base: saving an adapter decodes nothing), else a base tensor: on a
+    /// device the trainer's (a linear held as stored decoded alone, with any edit written into it, so an edit's read
+    /// decodes one linear, not the base), on the host as the forward multiplies it (a site at its effective weight).
     fn read_weight(&self, name: &str) -> Vec<f32> {
         self.pull().unwrap_or_else(|e| panic!("{e}"));
         if let Tuning::Lora { adapter } = &*self.tuning.borrow() {
@@ -784,21 +829,28 @@ impl<'t> model::Model for Qwen4Train<'t> {
                 return f.to_vec();
             }
         }
+        if let Some(dev) = &self.device {
+            return dev.trainer.borrow().read_weight(name).unwrap_or_else(|e| panic!("{e}"));
+        }
         self.host_view().unwrap_or_else(|e| panic!("{e}"));
         self.with_net(|net| net.tensor(name).map(<[f32]>::to_vec)).unwrap_or_else(|e| panic!("{e}"))
     }
 
     /// A factor of a LoRA build (written without the base: restoring a saved state decodes nothing), else the base
-    /// tensor (an edit's write; a LoRA build's site keeps its adapter on top).
+    /// tensor (an edit's write; a LoRA build's site keeps its adapter on top): on a device the trainer's (a linear held
+    /// as stored keeps its stored value and adds the difference), and the host's copy too when the host holds the base.
     fn write_weight(&self, name: &str, data: &[f32]) {
         let factor = matches!(&*self.tuning.borrow(), Tuning::Lora { adapter } if adapter.factor(name).is_some());
         if factor {
             self.pull().unwrap_or_else(|e| panic!("{e}"));
-        } else {
+        } else if self.device.is_none() {
             self.host_view().unwrap_or_else(|e| panic!("{e}"));
         }
         if let Some(dev) = &self.device {
             dev.trainer.borrow_mut().write_weight(name, data).unwrap_or_else(|e| panic!("{e}"));
+            if !factor && !self.base_on_host.get() {
+                return;
+            }
         }
         let mut tuning = self.tuning.borrow_mut();
         let slot = match &mut *tuning {
