@@ -57,7 +57,7 @@ pub use gdn_order::{GdnFixSource, GdnGeometry, GdnHeadOrder, GdnLeaf};
 pub use import::{ImportStats, Mapped};
 pub use int8_direct::try_i8_rect;
 pub use kquant::{try_kq_rect, KqLayout, KqRect};
-pub use kv::{architecture, ArchKv};
+pub use kv::{architecture, ArchKv, KvScope};
 pub use leaf::{role, Role};
 pub use route::{route, route_path, Route};
 pub use upload::{held_tier, held_tier_of, stored_block_tier, upload_fused_weight, upload_kq_bank, upload_weight};
