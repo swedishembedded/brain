@@ -33,7 +33,7 @@ use crate::support::{tiny_config, Release, TempDir};
 const PROMPT: [u32; 11] = [3, 17, 42, 5, 63, 0, 9, 9, 28, 51, 12];
 const DECODED: [u32; 2] = [7, 33];
 
-fn gpu() -> Gpu {
+pub(super) fn gpu() -> Gpu {
     static PIPES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
     gpu_core::testgpu::dev(PIPES.get_or_init(pipelines))
 }
@@ -69,7 +69,7 @@ fn run<W: Weights, V: Weights>(host: &Qwen4Model<W>, device: &Qwen4Device<V>, ca
 }
 
 /// A BF16 value of magnitude at most 1/8, exact: the tiny release's values (multiples of 1/8 in [-4, 4]) over 32.
-fn shrink_bf16(bytes: &mut [u8]) {
+pub(super) fn shrink_bf16(bytes: &mut [u8]) {
     for pair in bytes.chunks_exact_mut(2) {
         let v = f32::from_bits(u32::from(u16::from_le_bytes([pair[0], pair[1]])) << 16) / 32.0;
         pair.copy_from_slice(&((v.to_bits() >> 16) as u16).to_le_bytes());

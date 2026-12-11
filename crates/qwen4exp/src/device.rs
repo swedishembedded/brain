@@ -101,6 +101,21 @@ pub fn pipelines() -> Vec<(&'static str, &'static str)> {
     list
 }
 
+/// Device bytes one sequence's state holds after `tokens` tokens: every Gated DeltaNet layer's recurrent state and
+/// convolution window, every QSA cache at the capacity it has grown to, every PLE layer's convolution window.
+#[must_use]
+pub fn state_bytes(text: &TextConfig, tokens: usize) -> u64 {
+    let g = &text.gdn;
+    let (key_dim, value_dim) = (g.num_key_heads * g.key_head_dim, g.num_value_heads * g.value_head_dim);
+    let gdn = 4 * (g.num_value_heads * g.key_head_dim * g.value_head_dim + (2 * key_dim + value_dim) * (g.conv_kernel_dim - 1)) as u64;
+    let ple = 4 * (text.hc.count * text.hidden_size * (text.ple.conv_kernel_size - 1) * text.ple.ngram_size) as u64;
+    let layers = text.layer_types.iter().map(|t| match t {
+        LayerType::LinearAttention => gdn,
+        LayerType::FullAttention => qsa::QsaCache::bytes(text, tokens),
+    });
+    layers.sum::<u64>() + ple * text.ple.layers.len() as u64
+}
+
 /// Kernel slots on the model's device, resolved by name once.
 #[derive(Clone, Copy)]
 pub(crate) struct Slots {
@@ -516,6 +531,36 @@ impl<W: Weights> Qwen4Device<W> {
         DeviceState { layers, len: 0 }
     }
 
+    /// A copy of `state` on the device: a sequence resumed from it continues exactly as `state` would.
+    pub fn fork_state(&self, state: &DeviceState) -> DeviceState {
+        let c = &self.c;
+        let layers = self
+            .layers
+            .iter()
+            .zip(&state.layers)
+            .map(|(layer, s)| {
+                let fork_ple = |ple: &Option<ple::PleState>| ple.as_ref().map(|p| layer.ple.as_ref().expect("a PLE state belongs to a PLE layer").fork_state(c, p));
+                match (&layer.mixer, s) {
+                    (Mixer::Gdn(g), LayerState::Gdn { gdn, ple }) => LayerState::Gdn { gdn: g.fork_state(c, gdn), ple: fork_ple(ple) },
+                    (Mixer::Qsa(_), LayerState::Qsa { cache, ple }) => LayerState::Qsa { cache: cache.fork(c), ple: fork_ple(ple) },
+                    _ => unreachable!("a state is made for its model's layers"),
+                }
+            })
+            .collect();
+        DeviceState { layers, len: state.len }
+    }
+
+    /// Device bytes one sequence's state holds after `tokens` tokens ([`state_bytes`]).
+    pub fn state_bytes(&self, tokens: usize) -> u64 {
+        state_bytes(&self.c.text, tokens)
+    }
+
+    /// The next-token logits `[vocab]` after `tokens` (a prompt chunk or one decoded token), advancing `state`: the
+    /// head runs on the last row only.
+    pub fn forward_last(&self, state: &mut DeviceState, tokens: &[u32]) -> Result<Vec<f32>, String> {
+        self.run(state, tokens, None, true)
+    }
+
     /// GDN layer `layer`'s recurrent state and convolution window in `state`, read back; `None` for a QSA layer.
     pub fn gdn_state(&self, state: &DeviceState, layer: usize) -> Option<GdnStateView> {
         match (&self.layers[layer].mixer, &state.layers[layer]) {
@@ -543,7 +588,12 @@ impl<W: Weights> Qwen4Device<W> {
     /// The logits `[rows, vocab]` of the next `tokens` of the sequence `state` holds (a prompt chunk, or one decoded
     /// token), advancing `state`; the stages a host forward records under the same names recorded in `trace` when one
     /// is given.
-    pub fn forward(&self, state: &mut DeviceState, tokens: &[u32], mut trace: Option<&mut Trace>) -> Result<Vec<f32>, String> {
+    pub fn forward(&self, state: &mut DeviceState, tokens: &[u32], trace: Option<&mut Trace>) -> Result<Vec<f32>, String> {
+        self.run(state, tokens, trace, false)
+    }
+
+    /// [`Self::forward`], the head over every row or the last.
+    fn run(&self, state: &mut DeviceState, tokens: &[u32], mut trace: Option<&mut Trace>, last_only: bool) -> Result<Vec<f32>, String> {
         let c = &self.c;
         let text = &c.text;
         let (d, hc, vocab) = (text.hidden_size as u32, text.hc.count as u32, text.vocab_size);
@@ -574,9 +624,16 @@ impl<W: Weights> Qwen4Device<W> {
 
         let read = self.mixer.read(c, &x, rows, "hyper_connection_mixer", &mut trace);
         let mut s = Vec::new();
-        let logits = c.linear(&mut s, &self.head, &read.read, rows);
+        let (head_in, head_rows) = if last_only && rows > 1 {
+            let last = c.g.storage(u64::from(d));
+            s.push(c.copy_rows(&read.read, &last, 1, d, (d, (rows - 1) * d), (d, 0)));
+            (last, 1)
+        } else {
+            (read.read, rows)
+        };
+        let logits = c.linear(&mut s, &self.head, &head_in, head_rows);
         c.g.submit(&[], &s);
-        let logits = c.g.read(&logits, rows as usize * vocab);
+        let logits = c.g.read(&logits, head_rows as usize * vocab);
         if let Some(trace) = trace {
             trace.put(|| "logits".into(), &logits);
         }

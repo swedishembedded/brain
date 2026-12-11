@@ -111,6 +111,16 @@ impl GdnLayer {
         GdnState { state: zeros(&c.g, "gdn_state", self.state_len()), hist: zeros(&c.g, "gdn_hist", self.window_len()) }
     }
 
+    /// A copy of `s` on the device.
+    pub(crate) fn fork_state(&self, c: &Ctx, s: &GdnState) -> GdnState {
+        let copy = |src: &DeviceBuffer, len: usize| {
+            let dst = c.g.storage(len as u64);
+            c.g.submit(&[], &[c.copy_rows(src, &dst, 1, len as u32, (len as u32, 0), (len as u32, 0))]);
+            dst
+        };
+        GdnState { state: copy(&s.state, self.state_len()), hist: copy(&s.hist, self.window_len()) }
+    }
+
     pub(crate) fn read_state(&self, c: &Ctx, s: &GdnState) -> GdnStateView {
         GdnStateView { recurrent: c.g.read(&s.state, self.state_len()), window: c.g.read(&s.hist, self.window_len()) }
     }

@@ -14,6 +14,7 @@
 //! same code runs on the CPU backend and on a GPU.
 
 
+mod serve;
 mod stored;
 
 use std::collections::{BTreeMap, HashMap};

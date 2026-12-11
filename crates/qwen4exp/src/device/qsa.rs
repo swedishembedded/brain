@@ -82,6 +82,29 @@ impl QsaCache {
         }
     }
 
+    /// A copy of the cache on the device, at the same capacity.
+    pub(crate) fn fork(&self, c: &Ctx) -> QsaCache {
+        let mut copy = QsaCache::new(c);
+        copy.reserve(c, self.capacity);
+        let t = &c.text;
+        let (kv, id, ratio) = ((t.num_key_value_heads * t.head_dim) as u32, t.indexer.head_dim as u32, t.indexer.compress_ratio as u32);
+        let rows = |src: &DeviceBuffer, dst: &DeviceBuffer, words: u32| (words > 0).then(|| c.copy_rows(src, dst, 1, words, (words, 0), (words, 0)));
+        let steps = [rows(&self.keys, &copy.keys, self.len * kv), rows(&self.values, &copy.values, self.len * kv), rows(&self.index_keys, &copy.index_keys, self.len * id), rows(&self.pooled, &copy.pooled, self.len / ratio * id)];
+        c.g.submit(&[], &steps.into_iter().flatten().collect::<Vec<_>>());
+        copy.len = self.len;
+        copy
+    }
+
+    /// Device bytes a cache that has seen `tokens` tokens holds (its capacity doubles from the first one).
+    pub(crate) fn bytes(text: &crate::config::TextConfig, tokens: usize) -> u64 {
+        let (kv, id, ratio) = ((text.num_key_value_heads * text.head_dim) as u64, text.indexer.head_dim as u64, text.indexer.compress_ratio as u64);
+        let mut cap = u64::from(INITIAL_CAPACITY);
+        while cap < tokens as u64 {
+            cap *= 2;
+        }
+        4 * (cap * (2 * kv + id) + (cap / ratio).max(1) * id + 1)
+    }
+
     /// Room for `need` tokens: each buffer reallocated at twice the capacity (or `need`), its rows copied.
     fn reserve(&mut self, c: &Ctx, need: u32) {
         if need <= self.capacity {

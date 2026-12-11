@@ -101,6 +101,14 @@ impl PleLayer {
         PleState { history: NgramHistory::new(), window: c.g.storage_init("ple_window", &vec![0.0; (self.channels() * self.window_len()) as usize]) }
     }
 
+    /// A copy of `s`, its window on the device.
+    pub(crate) fn fork_state(&self, c: &Ctx, s: &PleState) -> PleState {
+        let len = self.channels() * self.window_len();
+        let window = c.g.storage(u64::from(len));
+        c.g.submit(&[], &[c.copy_rows(&s.window, &window, 1, len, (len, 0), (len, 0))]);
+        PleState { history: s.history.clone(), window }
+    }
+
     /// The convolution window and the last `ngram_size - 1` token ids (oldest first, padded in front with the
     /// end-of-sequence id), as the host model's `PleState` reports them.
     pub(crate) fn read_state(&self, c: &Ctx, s: &PleState) -> (Vec<f32>, Vec<i64>) {

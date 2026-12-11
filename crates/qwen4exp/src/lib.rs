@@ -17,6 +17,7 @@
 //! - [`layer`]: one decoder layer and the per-sequence state it carries.
 //! - [`ple`]: the integer buffers of a per-layer-embedding layer, derived from the configuration.
 //! - [`ple_layer`]: the per-layer-embedding forward, for a prefill chunk or one decoded token.
+//! - [`serve`]: the device forward as a paged serving engine: chunked prefill, decode, snapshot prefix reuse.
 //! - [`trace`]: a forward's intermediate tensors under the reference's module paths.
 //! - [`train`]: LoRA and full fine-tuning of the text decoder, one host implementation generic over the float type.
 //! - [`vision`]: images and video: the vision tower, placeholder expansion, three-axis positions and the row splice.
@@ -35,6 +36,7 @@ mod moe_layer;
 pub mod ple;
 pub mod ple_layer;
 mod qsa_layer;
+pub mod serve;
 pub mod trace;
 pub mod train;
 pub mod vision;
