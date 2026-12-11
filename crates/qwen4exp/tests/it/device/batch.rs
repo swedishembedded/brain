@@ -147,7 +147,7 @@ fn check<W: Weights>(case: &str, model: &Qwen4Device<W>, seqs: &[Seq], chunk: us
 }
 
 /// `n` random ids below `vocab`.
-fn ids(rng: &mut data::rng::Lcg, vocab: u32, n: usize) -> Vec<u32> {
+pub(super) fn ids(rng: &mut data::rng::Lcg, vocab: u32, n: usize) -> Vec<u32> {
     (0..n).map(|_| rng.next_u32() % vocab).collect()
 }
 
@@ -185,7 +185,7 @@ fn ratio_four_decodes_batched_as_each_sequence_alone_across_group_boundaries() {
 // ---- the real four-layer slice ---------------------------------------------------------------------------------------
 
 /// The slice's configuration and a maker of its weights, or `None` (skipped by name) when it is absent.
-fn real_slice() -> Option<(Qwen4Config, impl Fn() -> qwen4exp::import::Qwen4Source)> {
+pub(super) fn real_slice() -> Option<(Qwen4Config, impl Fn() -> qwen4exp::import::Qwen4Source)> {
     let slice = brain_testutil::testdata_path("qwen4exp/slice4");
     if !slice.join("model.safetensors.index.json").exists() {
         brain_testutil::skip(&format!("the real-weight slice {} is absent (run tools/goldens/qwen4exp_dump_real_slice.py)", slice.display()));

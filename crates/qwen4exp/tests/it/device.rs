@@ -15,6 +15,7 @@
 
 
 mod batch;
+mod release_mix;
 mod serve;
 mod served_slice;
 pub(crate) mod sharded;
