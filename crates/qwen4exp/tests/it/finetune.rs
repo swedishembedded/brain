@@ -177,6 +177,7 @@ fn a_lora_run_lowers_the_loss_and_its_adapter_folds_into_a_release_that_serves_i
     let adapter = dir.0.join("adapter.safetensors");
     let lineage = AdapterLineage { card_id: "test/qwen4exp-adapter", base_id: "test/qwen4exp-tiny", dataset_id: None, provenance: None };
     Qwen4Trainer::save_adapter(&trained, &adapter, &lineage).unwrap();
+    assert!(!trained.is_on_device() || !trained.base_decoded_on_host(), "saving the adapter of a run over a stored base decodes no base on the host");
     let probe = &rows[0];
     let want = trained.logits_all(probe).unwrap();
     let (read, _) = read_adapter(&cfg.text, &adapter, HostLoraCfg { rank: RANK as usize, alpha: ALPHA, seed }).unwrap();
@@ -220,6 +221,7 @@ fn a_stopped_lora_run_resumes_to_the_adapter_of_the_run_that_was_not_stopped() {
     assert!(first.interrupted && first.steps_completed == 3, "{first:?}");
     let (second, resumed) = lora_run(&release, &prepared, 6, seed, Some(&state), None);
     assert_placed(&resumed);
+    assert!(!resumed.is_on_device() || !resumed.base_decoded_on_host(), "restoring the adapter of a run over a stored base decodes no base on the host");
     assert_eq!((second.resumed_at, second.steps_completed), (Some(3), 6), "{second:?}");
     let bits = |m: &Qwen4Train<'static>| m.adapter_tensors().unwrap().into_iter().map(|(n, _, v)| (n, v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())).collect::<Vec<_>>();
     assert!(bits(&resumed) == bits(&whole), "the resumed run ends on the uninterrupted run's adapter");

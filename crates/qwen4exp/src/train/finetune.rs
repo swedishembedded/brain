@@ -285,6 +285,12 @@ impl<'t> Qwen4Train<'t> {
         self.device.is_some()
     }
 
+    /// Whether the host holds a decoded copy of the base: always for a host build, for a build over a stored base only
+    /// once something read the base on the host ([`Self::lora_stored`]).
+    pub fn base_decoded_on_host(&self) -> bool {
+        self.base_on_host.get()
+    }
+
     /// The host's base, decoded from the release the first time it is read when the build holds it only on the device
     /// ([`Self::lora_stored`]); refused when the decoded base does not fit host memory.
     fn ensure_base(&self) -> Result<(), String> {
@@ -769,20 +775,28 @@ impl<'t> model::Model for Qwen4Train<'t> {
         sites(self.text(), LoraTargets { experts: true, head: true })
     }
 
-    /// A factor of a LoRA build, else a base tensor as the forward multiplies it (a site at its effective weight).
+    /// A factor of a LoRA build (read without the base: saving an adapter decodes nothing), else a base tensor as the
+    /// forward multiplies it (a site at its effective weight).
     fn read_weight(&self, name: &str) -> Vec<f32> {
-        self.host_view().unwrap_or_else(|e| panic!("{e}"));
+        self.pull().unwrap_or_else(|e| panic!("{e}"));
         if let Tuning::Lora { adapter } = &*self.tuning.borrow() {
             if let Some(f) = adapter.factor(name) {
                 return f.to_vec();
             }
         }
+        self.host_view().unwrap_or_else(|e| panic!("{e}"));
         self.with_net(|net| net.tensor(name).map(<[f32]>::to_vec)).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    /// A factor of a LoRA build, else the base tensor (an edit's write; a LoRA build's site keeps its adapter on top).
+    /// A factor of a LoRA build (written without the base: restoring a saved state decodes nothing), else the base
+    /// tensor (an edit's write; a LoRA build's site keeps its adapter on top).
     fn write_weight(&self, name: &str, data: &[f32]) {
-        self.host_view().unwrap_or_else(|e| panic!("{e}"));
+        let factor = matches!(&*self.tuning.borrow(), Tuning::Lora { adapter } if adapter.factor(name).is_some());
+        if factor {
+            self.pull().unwrap_or_else(|e| panic!("{e}"));
+        } else {
+            self.host_view().unwrap_or_else(|e| panic!("{e}"));
+        }
         if let Some(dev) = &self.device {
             dev.trainer.borrow_mut().write_weight(name, data).unwrap_or_else(|e| panic!("{e}"));
         }
