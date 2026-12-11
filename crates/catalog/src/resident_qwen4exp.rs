@@ -39,8 +39,9 @@
 //!
 //! Opt-in (`--speculative`): `mtp` drafts with the release's multi-token-prediction head (the `mtp.*` tensors of a
 //! safetensors directory, or the MTP GGUF found beside the text file), held on the card of the last layer and charged
-//! there with every sequence's head cache; `ngram` drafts by prompt lookup; `auto` decodes plainly until speculation is
-//! measured on real weights; `dflash` is refused. `--draft-max` bounds the proposals a sequence verifies a step.
+//! there with every sequence's head cache; `ngram` drafts by prompt lookup; `auto` decodes plainly (the trained head
+//! accepts most proposals on chat text but its verify rounds have not paid for themselves in decode speed); `dflash` is
+//! refused. `--draft-max` bounds the proposals a sequence verifies a step.
 //!
 //! Scope: `EngineOptions` (`brain serve --ctx`, `--max-batch`) sizes every instance; see `qwen4exp::serve` for what the
 //! engine batches and caches.
@@ -97,7 +98,7 @@ impl Drafting {
         match mode {
             None | Some(SpeculativeMode::Off) => Ok(Drafting::Off),
             Some(SpeculativeMode::Auto) => {
-                eprintln!("brain: {id}: --speculative auto decodes plainly: speculation is opt-in for this model (--speculative mtp or ngram) until it is measured on real weights");
+                eprintln!("brain: {id}: --speculative auto decodes plainly: speculation is opt-in for this model (--speculative mtp or ngram)");
                 Ok(Drafting::Off)
             }
             Some(SpeculativeMode::Ngram) => Ok(Drafting::Ngram),
