@@ -242,7 +242,6 @@ pub(crate) struct LayerActs {
     attn: ResidualActs,
     mixer: MixerActs,
     mixer_out: DeviceBuffer,
-    mid: DeviceBuffer,
     mlp: ResidualActs,
     moe: moe::MoeActs,
     moe_out: DeviceBuffer,
@@ -284,6 +283,9 @@ pub struct DeviceStep {
 
 /// The layers' inputs (one stream buffer per sequence) and their caches, under the saved-activation policy.
 type Stack = BlockStack<Vec<DeviceBuffer>, Option<Vec<LayerActs>>>;
+
+/// A batch after its layers: each sequence's final streams, the stack and each sequence's per-layer routes.
+type Forwarded = (Vec<DeviceBuffer>, Stack, Vec<Vec<LayerRoute>>);
 
 impl<'a> DeviceTrainer<'a> {
     /// A full fine-tune of `model` from `params` (the stored convention, [`crate::train::load`]) on `gpu` (holding
@@ -652,7 +654,7 @@ impl<'a> DeviceTrainer<'a> {
 
     fn layer_fwd(&self, layer: usize, seq: &Seq, x: &DeviceBuffer, replay: Option<&LayerRoute>, routes: &mut LayerRoute) -> Result<(DeviceBuffer, LayerActs), String> {
         let text = &self.text;
-        let (rows, width) = (seq.rows, seq.rows * text.hc.count as u32 * text.hidden_size as u32);
+        let rows = seq.rows;
         let (ple, x) = match text.ple.layers.iter().position(|&l| l == layer) {
             Some(index) => {
                 let (out, acts) = ple::forward(self, layer, index, &seq.ex.tokens, x)?;
@@ -677,8 +679,7 @@ impl<'a> DeviceTrainer<'a> {
         let (moe_out, moe, experts) = moe::forward(self, layer, &mlp.read, rows, replay.map(|r| r.experts.as_slice()))?;
         routes.experts = experts;
         let out = self.write(&mid, &moe_out, mlp.inject.as_ref().expect("an MLP residual injects"), rows);
-        debug_assert_eq!(width as usize, width as usize);
-        Ok((out, LayerActs { ple, attn, mixer, mixer_out, mid, mlp, moe, moe_out }))
+        Ok((out, LayerActs { ple, attn, mixer, mixer_out, mlp, moe, moe_out }))
     }
 
     fn layer_bwd(&self, layer: usize, seq: &Seq, a: &LayerActs, dout: &DeviceBuffer) -> Result<DeviceBuffer, String> {
@@ -698,7 +699,6 @@ impl<'a> DeviceTrainer<'a> {
         let dx_r = self.residual_bwd(&format!("blocks.{layer}.attn_hyper_connection"), &a.attn, &dread, Some(&dq1), rows);
         let (dx, step) = self.add(&dx_r, &dmid, width);
         self.g.submit(&[], &[step]);
-        let _ = &a.mid;
         match &a.ple {
             Some(p) => Ok(ple::backward(self, layer, p, &dx, rows)),
             None => Ok(dx),
@@ -805,7 +805,7 @@ impl<'a> DeviceTrainer<'a> {
     }
 
     /// The forward of every layer over the batch, layer by layer, loading each layer of a streamed build first.
-    fn forward(&self, seqs: &[Seq], replay: Option<&[Routes]>) -> Result<(Vec<DeviceBuffer>, Stack, Vec<Vec<LayerRoute>>), String> {
+    fn forward(&self, seqs: &[Seq], replay: Option<&[Routes]>) -> Result<Forwarded, String> {
         let layers = self.text.num_hidden_layers;
         let mut xs: Vec<DeviceBuffer> = seqs.iter().map(|s| self.embed(s)).collect();
         let mut stack: Stack = BlockStack::new("qwen4exp", self.saved)?;
@@ -871,12 +871,11 @@ impl<'a> DeviceTrainer<'a> {
             Tuning::Lora { lr, adam } => (*lr, 0.0, *adam, None),
         };
         self.t += 1;
-        if self.stream.is_some() {
+        if let Some(stream) = &self.stream {
             self.ps.zero_grads(&self.g);
             let (seqs, total) = self.sequences(batch)?;
             let (loss, pass) = self.prepare(&seqs, total, None)?;
             let args = model::resident_ft::StepArgs { step: self.t, lr, wd, adam, clip, extra_scale: 1.0 };
-            let stream = self.stream.as_ref().expect("checked");
             // A window runs the backward inside the update, layer by layer; every layer held runs it first.
             if !stream.is_layer_streamed() {
                 pass.submit_hooked(&self.g, &mut |_| {});
