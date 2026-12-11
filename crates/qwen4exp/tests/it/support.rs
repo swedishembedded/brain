@@ -18,6 +18,11 @@ pub const TINY_FP8_BLOCK: u32 = 16;
 
 /// Four layers (three Gated DeltaNet, one QSA), two PLE layers, a one-layer MTP head and a two-block vision tower.
 pub fn tiny_config() -> Qwen4Config {
+    Qwen4Config::from_json_checked(&tiny_config_json().to_string()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`tiny_config`] as the `config.json` a release of it carries.
+pub fn tiny_config_json() -> Value {
     let mut v: Value = serde_json::from_str(REAL_CONFIG).unwrap();
     let t = &mut v["text_config"];
     for (key, value) in [
@@ -65,7 +70,7 @@ pub fn tiny_config() -> Qwen4Config {
     ] {
         vision[key] = value;
     }
-    Qwen4Config::from_json_checked(&v.to_string()).unwrap_or_else(|e| panic!("{e}"))
+    v
 }
 
 /// A directory removed on drop.

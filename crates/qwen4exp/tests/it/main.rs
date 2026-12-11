@@ -15,6 +15,7 @@ mod device;
 mod device_train;
 mod edit_seams;
 mod encoding;
+mod export_fp8;
 mod finetune;
 mod gated_residual;
 mod gguf;
