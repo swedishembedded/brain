@@ -12,8 +12,9 @@ Registry row, the typed configuration (`config.rs`), the tensor manifest (`manif
 derivation (`ple.rs`) and the safetensors importer (`import.rs`, BF16 and FP8) are in. The manifest derived from the
 config equals the real BF16 and FP8 headers name for name, dtype and shape (fixtures under `tests/fixtures`), the
 derived PLE buffers equal the stored ones, and both real headers open through the importer. The text decoder runs on
-CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; the GGUF text model (`gguf`) is served as stored; the MTP head and vision are
-not started. Facts established from the official checkpoint and reference implementation:
+CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; the same forward runs with every stage a kernel
+on one device (`device.rs`, CPU backend, CUDA and Vulkan); the GGUF text model (`gguf`) is served as stored; the MTP
+head and vision are not started. Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -84,6 +85,20 @@ not started. Facts established from the official checkpoint and reference implem
   (`qwen4exp_dump_real.py`, 24- and 70-token prompts, the second with an end-of-text token inside). Every tap of every
   layer, the mixer read and the logits agree within relative L2 3.1e-6 (cosine 1.0000000), hashed ids and expert indices
   exactly. Prompts under about 2052 tokens never select in QSA, so selection stays covered by the tiny goldens only.
+- The device forward (`qwen4exp::device::Qwen4Device`, `DeviceState`): weights resident as dense f32 `model::ops`
+  weights, every linear through `Ops`, the per-sequence state (GDN recurrent state and window, QSA keys, values, raw
+  and pooled index keys, PLE window) on the device; per call only the token ids, the PLE hash's table rows (read from
+  the `Weights`) and the rotary rows go up and the logits come back. Kernels: `rmsnorm_streams` (`hc_norm` and the PLE
+  grouped norm), `gated_residual_read`/`_write` (the `/ hc` of the down and inject projections folded into their
+  weights at upload, exact for a power-of-two stream count), `engram_gated_value`, `qsa_pool_keys`, `qsa_selection_rows`
+  (the `index_topk_list` group list expanded to `paged_sparse` selection rows), and `paged_sparse_attn`, the CPU-JIT
+  reference of the paged sparse read whose twin `paged_sparse_flash_decode` runs where `Op::SparseAttention` picks the
+  workgroup form; the MoE is the grouped device path (no routing readback). The GDN gated norm's sigmoid gate runs the
+  portable chain on every backend (`GdnMixerShape::native_gate` declines the SiLU-only native kernels). Against the host
+  forward on the r2 and r4 goldens (prefill and both decode steps, every device-recorded stage, logits, state after
+  each phase) the worst relative L2 is 1.0e-6 on the CPU backend, 2.4e-6 on CUDA and 2.2e-6 on Vulkan (P40); logits
+  4.2e-7 / 7.7e-7 / 7.9e-7 against the host and at most 1.1e-6 against the reference on all three. A 300-token
+  sequence in four chunks (past the QSA cache's first capacity of 256, which grows by doubling) matches to 8.9e-7.
 - Reference goldens: `tools/goldens/qwen4exp_dump_reference.py` writes a tiny
   6-layer model in the release naming plus stage, decode and cache taps into
   `testdata/golden/qwen4exp/tiny/` for two QSA settings (ratio 2 and the real
@@ -148,8 +163,12 @@ not started. Facts established from the official checkpoint and reference implem
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
 - Chat encoding and reply parsing.
 - The MTP head (the next item: a full hybrid block, oracle the llama.cpp MTP artifact), then vision.
-- The forward on CUDA/Vulkan: projections, norms and gated residuals on the device, PLE projections and norms on the
-  device, QSA device kernels (group pooling), native GDN decode kernels with the sigmoid gate.
+- The device forward at the release's size: f32-resident weights do not fit a card (35B parameters), so the linears
+  and expert banks need the stored tiers (`Ops` weights from the source's encoding, `GroupedBank::Stored`) or layer
+  streaming; then real-slice parity on the device. Native GDN kernels with the sigmoid gate (decode is on the portable
+  chain). Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
+  allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
+  hash-layout and golden-reader setup, to fold into shared helpers.
 - Serving state (recurrent state, compressed indexer cache, sparse KV),
   residency and cost-aware scheduling, speculative decode. Multi-GPU paged
   serving is shared work tracked in `qwen35moe.md` and is proven on an existing

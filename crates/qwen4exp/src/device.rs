@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
+// Swedish Embedded AB implements solutions for running new model architectures on edge hardware for its clients. If
+// your team needs expertise in model porting and GPU inference engineering then you can procure our services by
+// sending an email to info@swedishembedded.com.
+
+//! The Qwen4 text decoder on a device: [`crate::model::Qwen4Model`]'s forward with every stage a kernel, its
+//! weights resident on the device and the per-sequence state ([`DeviceState`]) held there between calls.
+//!
+//! ```text
+//! x      = embed(tokens) repeated into hc streams       Ops::embed, kv_expand
+//! layer  = ple (PLE layers) -> gated residual(GDN | QSA) -> gated residual(MoE)
+//! h      = read of the model-level mixer                 no final norm
+//! logits = lm_head(h)                                    Ops::matmul
+//! ```
+//!
+//! A gated residual is `rmsnorm_streams` (`hc_norm`), the down projection, SiLU, the up projection and
+//! `gated_residual_read` into the sublayer input, the inject projection beside it, and `gated_residual_write` after
+//! the sublayer. Its two projections that divide by the stream count (`down(n) / hc`, `W n / hc`) carry the division
+//! in their weights, folded once at upload; for a power-of-two stream count that is exact.
+//!
+//! What crosses to the host per call: the token ids (and, on PLE layers, the N-gram hash of them and the table rows it
+//! names, read from the [`Weights`]) go up; the logits come back. Nothing else is read back unless a [`Trace`] asks
+//! for its taps. Every linear runs through `model::ops::Ops` (the provider and kernel-selection seam) on dense f32
+//! weights; the reference kernels a faster candidate replaces are named where they are dispatched.
+
+mod gdn;
+mod moe;
+mod ple;
+mod qsa;
+
+use gpu_core::{f, DeviceBuffer, Gpu, Step};
+use model::ops::{Ops, Weight};
+
+use crate::config::{LayerType, TextConfig};
+use crate::import::Qwen4Source;
+use crate::trace::Trace;
+use crate::weights::Weights;
+use crate::Qwen4Config;
+
+pub use gdn::GdnStateView;
+pub use qsa::QsaCacheView;
+
+/// Elements of a tensor read from the [`Weights`] and uploaded at a time.
+const UPLOAD_BLOCK: u64 = 1 << 22;
+
+/// The kernels the device forward dispatches beyond the host model's and the op façade's.
+const KERNELS: &[(&str, &str)] = &[
+    ("rmsnorm_streams", kernels::RMSNORM_STREAMS),
+    ("gated_residual_read", kernels::GATED_RESIDUAL_READ),
+    ("gated_residual_write", kernels::GATED_RESIDUAL_WRITE),
+    ("qsa_pool_keys", kernels::QSA_POOL_KEYS),
+    ("qsa_selection_rows", kernels::QSA_SELECTION_ROWS),
+    ("paged_sparse_attn", kernels::PAGED_SPARSE_ATTN),
+    ("engram_gated_value", kernels::ENGRAM_GATED_VALUE),
+    ("rope2d_partial", kernels::ROPE2D_PARTIAL),
+    ("copy_cols", kernels::COPY_COLS),
+    ("kv_expand", kernels::KV_EXPAND),
+    ("mirage_sigmoid_mul", kernels::MIRAGE_SIGMOID_MUL),
+    ("silu", kernels::SILU),
+    ("add2", kernels::ADD2),
+    ("router_topk_compact", kernels::ROUTER_TOPK_COMPACT),
+    ("moe_group_counts", kernels::MOE_GROUP_COUNTS),
+    ("moe_group_perm_emit", kernels::MOE_GROUP_PERM_EMIT),
+    ("moe_group_combine", kernels::MOE_GROUP_COMBINE),
+    ("scan_block", kernels::SCAN_BLOCK),
+    ("scan_add", kernels::SCAN_ADD),
+    ("matmul_reg3_grouped", kernels::MATMUL_REG3_GROUPED),
+];
+
+/// Every kernel a [`Qwen4Device`]'s `Gpu` must hold: the host model's ([`crate::model::pipelines`]), the op façade's
+/// (`model::ops::kernel_list`, its norms), the indexer's (`model::lightning_index::KERNELS`) and the device forward's own.
+#[must_use]
+pub fn pipelines() -> Vec<(&'static str, &'static str)> {
+    let mut list = crate::model::pipelines();
+    model::ops::extend_kernel_list(&mut list, model::ops::kernel_list());
+    model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
+    model::ops::extend_kernel_list(&mut list, &model::lightning_index::KERNELS);
+    model::ops::extend_kernel_list(&mut list, KERNELS);
+    list
+}
+
+/// Kernel slots on the model's device, resolved by name once.
+#[derive(Clone, Copy)]
+pub(crate) struct Slots {
+    rmsnorm_streams: usize,
+    read: usize,
+    write: usize,
+    kv_expand: usize,
+    silu: usize,
+    add2: usize,
+    copy_cols: usize,
+}
+
+impl Slots {
+    fn resolve(g: &Gpu) -> Slots {
+        let k = |name: &str| model::block::kernel_slot(g, name);
+        Slots {
+            rmsnorm_streams: k("rmsnorm_streams"),
+            read: k("gated_residual_read"),
+            write: k("gated_residual_write"),
+            kv_expand: k("kv_expand"),
+            silu: k("silu"),
+            add2: k("add2"),
+            copy_cols: k("copy_cols"),
+        }
+    }
+}
+
+/// What every sublayer forward shares: the device, the op façade, the kernel slots and the configuration.
+pub(crate) struct Ctx {
+    pub(crate) g: Gpu,
+    pub(crate) ops: Ops,
+    pub(crate) slots: Slots,
+    pub(crate) text: TextConfig,
+}
+
+impl Ctx {
+    /// `y [rows, n] = x [rows, k] @ wᵀ` through the op façade, appended to `s`.
+    pub(crate) fn linear(&self, s: &mut Vec<Step>, w: &Weight, x: &DeviceBuffer, rows: u32) -> DeviceBuffer {
+        let y = self.g.storage(u64::from(rows) * u64::from(w.n()));
+        let act = self.ops.act_for(s, &[w], x, 0, rows, w.k());
+        self.ops.matmul(s, w, &act, &y, 0);
+        y
+    }
+
+    /// `out = a + b` over `total` elements.
+    pub(crate) fn add(&self, a: &DeviceBuffer, b: &DeviceBuffer, total: u32) -> (DeviceBuffer, Step) {
+        let out = self.g.storage(u64::from(total));
+        let step = self.g.step(self.slots.add2, &[a, b, &out], &[total], total);
+        (out, step)
+    }
+
+    /// `out = silu(x)` over `total` elements.
+    pub(crate) fn silu(&self, x: &DeviceBuffer, total: u32) -> (DeviceBuffer, Step) {
+        let out = self.g.storage(u64::from(total));
+        let step = self.g.step(self.slots.silu, &[x, &out], &[total], total);
+        (out, step)
+    }
+
+    /// `out [rows, streams * d] = rms(x per d-wide stream) * gain`, the gain spanning the row.
+    pub(crate) fn rmsnorm_streams(&self, x: &DeviceBuffer, gain: &DeviceBuffer, rows: u32, streams: u32, d: u32) -> (DeviceBuffer, Step) {
+        let out = self.g.storage(u64::from(rows * streams * d));
+        let step = self.g.dispatch(self.slots.rmsnorm_streams, &[x, gain, &out], &[d, streams, rows, f(self.text.rms_norm_eps as f32)], gpu_core::Dispatch::Workgroups(rows * streams));
+        (out, step)
+    }
+
+    /// Copies `rows` rows of `cnt` words from `src` (row stride `src_stride`) to `dst` (row stride `dst_stride`,
+    /// starting at word `dst_off`).
+    pub(crate) fn copy_rows(&self, src: &DeviceBuffer, dst: &DeviceBuffer, rows: u32, cnt: u32, (src_stride, src_off): (u32, u32), (dst_stride, dst_off): (u32, u32)) -> Step {
+        self.g.step(self.slots.copy_cols, &[src, dst], &[rows, cnt, src_stride, src_off, dst_stride, dst_off], rows * cnt)
+    }
+
+    /// Records `rows x width` words of `buf` under `name` when a trace is on.
+    pub(crate) fn tap(&self, trace: &mut Option<&mut Trace>, name: impl FnOnce() -> String, buf: &DeviceBuffer, len: usize) {
+        if let Some(trace) = trace {
+            let values = self.g.read(buf, len);
+            trace.put(name, &values);
+        }
+    }
+}
+
+/// Reads canonical tensors from a [`Weights`] onto the device in bounded blocks.
+pub(crate) struct Upload<'a> {
+    pub(crate) g: &'a Gpu,
+    pub(crate) w: &'a dyn Weights,
+}
+
+impl Upload<'_> {
+    /// `name` whole, each value through `map`.
+    pub(crate) fn mapped(&self, name: &str, map: impl Fn(f32) -> f32) -> Result<DeviceBuffer, String> {
+        self.stacked(&[name], map)
+    }
+
+    /// `name` whole.
+    pub(crate) fn tensor(&self, name: &str) -> Result<DeviceBuffer, String> {
+        self.mapped(name, |v| v)
+    }
+
+    /// The tensors `names` concatenated in order (rows stacked for row-major weights), each value through `map`.
+    pub(crate) fn stacked(&self, names: &[&str], map: impl Fn(f32) -> f32) -> Result<DeviceBuffer, String> {
+        let sizes = names.iter().map(|n| self.w.numel(n)).collect::<Result<Vec<u64>, String>>()?;
+        let buf = self.g.storage(sizes.iter().sum::<u64>().max(1));
+        let mut at = 0u64;
+        for (name, &numel) in names.iter().zip(&sizes) {
+            for start in (0..numel).step_by(UPLOAD_BLOCK as usize) {
+                let len = UPLOAD_BLOCK.min(numel - start);
+                let values: Vec<f32> = self.w.read(name, start, len)?.into_iter().map(&map).collect();
+                self.g.write_f32_at(&buf, at + start, &values);
+            }
+            at += numel;
+        }
+        Ok(buf)
+    }
+
+    /// The `[n, k]` linear `name` as an op-façade weight.
+    pub(crate) fn linear(&self, name: &str, n: usize, k: usize) -> Result<Weight, String> {
+        self.linear_mapped(&[name], n, k, |v| v)
+    }
+
+    /// The linears `names` stacked into one `[n, k]` weight, each value through `map`.
+    pub(crate) fn linear_mapped(&self, names: &[&str], n: usize, k: usize, map: impl Fn(f32) -> f32) -> Result<Weight, String> {
+        let total: u64 = names.iter().map(|name| self.w.numel(name)).sum::<Result<u64, String>>()?;
+        if total != (n * k) as u64 {
+            return Err(format!("qwen4exp: {names:?} hold {total} values, a [{n}, {k}] linear needs {}", n * k));
+        }
+        Ok(Weight::dense_f32(self.stacked(names, map)?, n as u32, k as u32))
+    }
+}
+
+/// One gated residual's weights on the device: the `hc_norm` gain as applied, the low-rank read gate and (except for
+/// the read-only model-level mixer) the inject projection, both divisions by the stream count folded in.
+pub(crate) struct Residual {
+    gain: DeviceBuffer,
+    down: Weight,
+    up: Weight,
+    inject: Option<Weight>,
+}
+
+/// What a gated residual's read produced: the sublayer input and the inject logits `W n / hc`.
+pub(crate) struct Read {
+    pub(crate) read: DeviceBuffer,
+    inject: Option<DeviceBuffer>,
+}
+
+impl Residual {
+    fn upload(up: &Upload, text: &TextConfig, prefix: &str, with_inject: bool) -> Result<Residual, String> {
+        let (hc, width, rank) = (text.hc.count, text.hc.count * text.hidden_size, text.hc.lowrank);
+        let per_stream = 1.0 / hc as f32;
+        let name = |leaf: &str| format!("{prefix}.{leaf}.weight");
+        let inject = if with_inject { Some(up.linear_mapped(&[&name("block_inject_weight")], hc, width, |v| v * per_stream)?) } else { None };
+        Ok(Residual {
+            gain: up.tensor(&name("hc_norm"))?,
+            down: up.linear_mapped(&[&name("input_mix_weight_down")], rank, width, |v| v * per_stream)?,
+            up: up.linear(&name("input_mix_weight_up"), width, rank)?,
+            inject,
+        })
+    }
+
+    /// The sublayer input `[rows, hidden]` of the streams `x [rows, hc * hidden]` and the inject logits, traced under
+    /// `prefix`.
+    fn read(&self, c: &Ctx, x: &DeviceBuffer, rows: u32, prefix: &str, trace: &mut Option<&mut Trace>) -> Read {
+        let (hc, d) = (c.text.hc.count as u32, c.text.hidden_size as u32);
+        let mut s = Vec::new();
+        let (normed, step) = c.rmsnorm_streams(x, &self.gain, rows, hc, d);
+        s.push(step);
+        let pre = c.linear(&mut s, &self.down, &normed, rows);
+        let (hidden, step) = c.silu(&pre, rows * self.down.n());
+        s.push(step);
+        let logits = c.linear(&mut s, &self.up, &hidden, rows);
+        let read = c.g.storage(u64::from(rows * d));
+        s.push(c.g.step(c.slots.read, &[&normed, &logits, &read], &[rows, hc, d], rows * d));
+        let inject = self.inject.as_ref().map(|w| c.linear(&mut s, w, &normed, rows));
+        c.g.submit(&[], &s);
+        let len = (rows * hc * d) as usize;
+        c.tap(trace, || format!("{prefix}.in"), x, len);
+        c.tap(trace, || format!("{prefix}.hc_norm.out"), &normed, len);
+        c.tap(trace, || format!("{prefix}.read"), &read, (rows * d) as usize);
+        Read { read, inject }
+    }
+
+    /// `x + 2 sigmoid(inject) * out` into every stream, a new `[rows, hc * hidden]` buffer.
+    fn write(&self, c: &Ctx, x: &DeviceBuffer, out: &DeviceBuffer, read: &Read, rows: u32) -> DeviceBuffer {
+        let (hc, d) = (c.text.hc.count as u32, c.text.hidden_size as u32);
+        let inject = read.inject.as_ref().expect("qwen4exp: a read-only gated residual has no write");
+        let y = c.g.storage(u64::from(rows * hc * d));
+        c.g.submit(&[], &[c.g.step(c.slots.write, &[x, out, inject, &y], &[rows, hc, d], rows * hc * d)]);
+        y
+    }
+}
+
+/// One decoder layer's token mixer on the device (boxed: the two differ in size by their kernel slots).
+enum Mixer {
+    Gdn(Box<gdn::GdnLayer>),
+    Qsa(Box<qsa::QsaLayer>),
+}
+
+struct Layer {
+    ple: Option<ple::PleLayer>,
+    attn: Residual,
+    mixer: Mixer,
+    mlp: Residual,
+    moe: moe::MoeLayer,
+}
+
+/// What one sequence carries in one layer on the device.
+enum LayerState {
+    /// A Gated DeltaNet layer: its recurrent state and convolution window.
+    Gdn { gdn: gdn::GdnState, ple: Option<ple::PleState> },
+    /// A QSA layer: its key/value and indexer cache.
+    Qsa { cache: qsa::QsaCache, ple: Option<ple::PleState> },
+}
+
+/// One sequence's state in every layer, on the device, and how many tokens it has seen.
+pub struct DeviceState {
+    layers: Vec<LayerState>,
+    len: usize,
+}
+
+impl DeviceState {
+    /// Tokens the sequence has seen.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// The Qwen4 text decoder with every stage on one device, weights resident there.
+pub struct Qwen4Device<W: Weights> {
+    weights: W,
+    c: Ctx,
+    embed: Weight,
+    head: Weight,
+    mixer: Residual,
+    layers: Vec<Layer>,
+}
+
+impl Qwen4Device<Qwen4Source> {
+    /// The decoder of an opened release.
+    pub fn from_release(gpu: Gpu, cfg: &Qwen4Config, source: Qwen4Source) -> Result<Self, String> {
+        Self::new(gpu, cfg.text.clone(), source)
+    }
+}
+
+impl<W: Weights> Qwen4Device<W> {
+    /// The decoder `text` describes over `weights`, uploaded to `gpu`, whose pipeline list must hold [`pipelines`].
+    pub fn new(gpu: Gpu, text: TextConfig, weights: W) -> Result<Self, String> {
+        if let Some((name, _)) = pipelines().into_iter().find(|(name, _)| gpu.kernel_index(name).is_none()) {
+            return Err(format!("qwen4exp: kernel {name} is not in the device's pipeline list"));
+        }
+        let ops = Ops::new(gpu.share())?;
+        let slots = Slots::resolve(&gpu);
+        let (d, vocab) = (text.hidden_size, text.vocab_size);
+        let (embed, head, mixer, layers) = {
+            let up = Upload { g: &gpu, w: &weights };
+            let embed = up.linear("tok.weight", vocab, d)?;
+            let head = if text.tie_word_embeddings { Weight::dense_f32(embed.dense_buffer().expect("an f32 table").clone(), vocab as u32, d as u32) } else { up.linear("lm_head.weight", vocab, d)? };
+            let mixer = Residual::upload(&up, &text, "hyper_connection_mixer", false)?;
+            let mut layers = Vec::with_capacity(text.num_hidden_layers);
+            for l in 0..text.num_hidden_layers {
+                let ple_index = text.ple.layers.iter().position(|&p| p == l);
+                let block = |sub: &str| format!("blocks.{l}.{sub}");
+                layers.push(Layer {
+                    ple: ple_index.map(|i| ple::PleLayer::upload(&up, &text, l, i)).transpose()?,
+                    attn: Residual::upload(&up, &text, &block("attn_hyper_connection"), true)?,
+                    mixer: match text.layer_types[l] {
+                        LayerType::LinearAttention => Mixer::Gdn(Box::new(gdn::GdnLayer::upload(&up, &text, l)?)),
+                        LayerType::FullAttention => Mixer::Qsa(Box::new(qsa::QsaLayer::upload(&up, &text, l)?)),
+                    },
+                    mlp: Residual::upload(&up, &text, &block("mlp_hyper_connection"), true)?,
+                    moe: moe::MoeLayer::upload(&up, &text, l)?,
+                });
+            }
+            (embed, head, mixer, layers)
+        };
+        Ok(Qwen4Device { weights, c: Ctx { g: gpu, ops, slots, text }, embed, head, mixer, layers })
+    }
+
+    pub fn text(&self) -> &TextConfig {
+        &self.c.text
+    }
+
+    /// The device the model runs on.
+    pub fn gpu(&self) -> &Gpu {
+        &self.c.g
+    }
+
+    /// The state of a sequence that has seen nothing.
+    pub fn fresh_state(&self) -> DeviceState {
+        let layers = self
+            .layers
+            .iter()
+            .map(|layer| {
+                let ple = layer.ple.as_ref().map(|p| p.fresh_state(&self.c));
+                match &layer.mixer {
+                    Mixer::Gdn(gdn) => LayerState::Gdn { gdn: gdn.fresh_state(&self.c), ple },
+                    Mixer::Qsa(_) => LayerState::Qsa { cache: qsa::QsaCache::new(&self.c), ple },
+                }
+            })
+            .collect();
+        DeviceState { layers, len: 0 }
+    }
+
+    /// GDN layer `layer`'s recurrent state and convolution window in `state`, read back; `None` for a QSA layer.
+    pub fn gdn_state(&self, state: &DeviceState, layer: usize) -> Option<GdnStateView> {
+        match (&self.layers[layer].mixer, &state.layers[layer]) {
+            (Mixer::Gdn(g), LayerState::Gdn { gdn, .. }) => Some(g.read_state(&self.c, gdn)),
+            _ => None,
+        }
+    }
+
+    /// QSA layer `layer`'s cache in `state`, read back; `None` for a GDN layer.
+    pub fn qsa_cache(&self, state: &DeviceState, layer: usize) -> Option<QsaCacheView> {
+        match (&self.layers[layer].mixer, &state.layers[layer]) {
+            (Mixer::Qsa(q), LayerState::Qsa { cache, .. }) => Some(q.read_cache(&self.c, cache)),
+            _ => None,
+        }
+    }
+
+    /// PLE layer `layer`'s convolution window (read back) and cached context ids in `state`; `None` for another layer.
+    pub fn ple_state(&self, state: &DeviceState, layer: usize) -> Option<(Vec<f32>, Vec<i64>)> {
+        let ple_state = match &state.layers[layer] {
+            LayerState::Gdn { ple, .. } | LayerState::Qsa { ple, .. } => ple.as_ref()?,
+        };
+        Some(self.layers[layer].ple.as_ref()?.read_state(&self.c, ple_state))
+    }
+
+    /// The logits `[rows, vocab]` of the next `tokens` of the sequence `state` holds (a prompt chunk, or one decoded
+    /// token), advancing `state`; the stages a host forward records under the same names recorded in `trace` when one
+    /// is given.
+    pub fn forward(&self, state: &mut DeviceState, tokens: &[u32], mut trace: Option<&mut Trace>) -> Result<Vec<f32>, String> {
+        let c = &self.c;
+        let text = &c.text;
+        let (d, hc, vocab) = (text.hidden_size as u32, text.hc.count as u32, text.vocab_size);
+        if tokens.is_empty() {
+            return Err("qwen4exp: no tokens to run".into());
+        }
+        if let Some(t) = tokens.iter().find(|&&t| t as usize >= vocab) {
+            return Err(format!("qwen4exp: token id {t} is outside the {vocab}-token vocabulary"));
+        }
+        if state.layers.len() != self.layers.len() {
+            return Err(format!("qwen4exp: a state of {} layers for a {}-layer model", state.layers.len(), self.layers.len()));
+        }
+        let rows = u32::try_from(tokens.len()).map_err(|_| "qwen4exp: too many tokens in one call".to_string())?;
+        let ids = c.g.storage(u64::from(rows));
+        c.g.write_at(&ids, 0, tokens);
+        let mut s = Vec::new();
+        let embedded = c.g.storage(u64::from(rows * d));
+        c.ops.embed(&mut s, &self.embed, &ids, rows, &embedded);
+        let mut x = c.g.storage(u64::from(rows * hc * d));
+        s.push(c.g.step(c.slots.kv_expand, &[&embedded, &x], &[rows, hc, hc, d, d, hc * d, 0], rows * hc * d));
+        c.g.submit(&[], &s);
+        c.tap(&mut trace, || "embed_tokens.out".into(), &embedded, (rows * d) as usize);
+
+        for (l, (layer, layer_state)) in self.layers.iter().zip(state.layers.iter_mut()).enumerate() {
+            x = self.layer(l, layer, layer_state, tokens, &x, rows, &mut trace)?;
+        }
+        state.len += tokens.len();
+
+        let read = self.mixer.read(c, &x, rows, "hyper_connection_mixer", &mut trace);
+        let mut s = Vec::new();
+        let logits = c.linear(&mut s, &self.head, &read.read, rows);
+        c.g.submit(&[], &s);
+        let logits = c.g.read(&logits, rows as usize * vocab);
+        if let Some(trace) = trace {
+            trace.put(|| "logits".into(), &logits);
+        }
+        Ok(logits)
+    }
+
+    /// Decoder layer `l` over the streams `x [rows, hc * hidden]`, the new streams returned, `state` advanced.
+    #[allow(clippy::too_many_arguments)]
+    fn layer(&self, l: usize, layer: &Layer, state: &mut LayerState, tokens: &[u32], x: &DeviceBuffer, rows: u32, trace: &mut Option<&mut Trace>) -> Result<DeviceBuffer, String> {
+        let c = &self.c;
+        let width = (c.text.hc.count * c.text.hidden_size) as u32;
+        c.tap(trace, || format!("layers.{l}.in"), x, (rows * width) as usize);
+        let (ple_state, mixer_state) = match state {
+            LayerState::Gdn { gdn, ple } => (ple.as_mut(), MixerState::Gdn(gdn)),
+            LayerState::Qsa { cache, ple } => (ple.as_mut(), MixerState::Qsa(cache)),
+        };
+        let mut x = x.clone();
+        if let (Some(ple), Some(ple_state)) = (&layer.ple, ple_state) {
+            let contribution = ple.forward(c, &self.weights, ple_state, tokens, &x)?;
+            c.tap(trace, || format!("layers.{l}.ple.out"), &contribution, (rows * width) as usize);
+            let (sum, step) = c.add(&x, &contribution, rows * width);
+            c.g.submit(&[], &[step]);
+            x = sum;
+        }
+
+        let read = layer.attn.read(c, &x, rows, &format!("layers.{l}.attn_hyper_connection"), trace);
+        let out = match (&layer.mixer, mixer_state) {
+            (Mixer::Gdn(gdn), MixerState::Gdn(st)) => gdn.forward(c, l, st, &read.read, rows, trace),
+            (Mixer::Qsa(qsa), MixerState::Qsa(cache)) => qsa.forward(c, l, cache, &read.read, rows, trace)?,
+            _ => return Err(format!("qwen4exp: layer {l}'s state is for another mixer")),
+        };
+        let x = layer.attn.write(c, &x, &out, &read, rows);
+        c.tap(trace, || format!("layers.{l}.attn_hyper_connection.write"), &x, (rows * width) as usize);
+
+        let read = layer.mlp.read(c, &x, rows, &format!("layers.{l}.mlp_hyper_connection"), trace);
+        let out = layer.moe.forward(c, l, &read.read, rows, trace);
+        let x = layer.mlp.write(c, &x, &out, &read, rows);
+        c.tap(trace, || format!("layers.{l}.out"), &x, (rows * width) as usize);
+        Ok(x)
+    }
+}
+
+/// A layer's mixer state, borrowed apart from its PLE state.
+enum MixerState<'a> {
+    Gdn(&'a mut gdn::GdnState),
+    Qsa(&'a mut qsa::QsaCache),
+}

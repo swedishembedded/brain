@@ -8,6 +8,7 @@
 //! Attention sparse-MoE decoder with gated residual streams and N-gram embeddings.
 //!
 //! - [`config`]: the published `config.json`, typed and validated for internal consistency.
+//! - [`device`]: the text decoder with every stage a kernel on one device, weights and state resident.
 //! - [`encoding`]: the chat protocol, messages to token ids and generated tokens back to messages.
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
 //! - [`manifest`]: every tensor the configuration implies, as stored and as the model asks for it.
@@ -19,6 +20,7 @@
 //! - [`weights`]: where the forward reads its parameters, decoded per use.
 
 pub mod config;
+pub mod device;
 pub mod encoding;
 mod gdn_layer;
 pub mod import;
