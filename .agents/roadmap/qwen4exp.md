@@ -227,6 +227,28 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   so a frozen random head bounds the logit margin (without it the loss stalls near 2.4). A folded adapter
   (`Adapter::fold`, `ServedWeights`) runs in `Qwen4Model` at rel L2 4.6e-7 to the trained one. A full fine-tune
   (AdamW lr 4e-3) overfits four 20-token sequences to 1.0e-3 in 168 steps, moving exactly the trainable tensors.
+- Device training (`qwen4exp::device_train::DeviceTrainer`; `tests/it/device_train.rs`): the host trainer's math as
+  kernels, fp32 parameters, gradients and AdamW state (`optim::Optim`) on the card. Gated residual read, write and
+  per-stream RMSNorm have their own backward kernels (`gated_residual_read_bwd`, `gated_residual_write_bwd`,
+  `rmsnorm_streams_bwd`; within rel L2 2.1e-7 of f64 differences on the CPU JIT, CUDA and Vulkan); GDN is
+  `model::gdn_mixer`'s portable chain forward and backward (it takes the sigmoid gate); QSA given its selection is
+  native sparse attention (`model::lsa::native`, 256-wide heads, up to 8 query heads per KV head, so not on the CPU
+  JIT), the rotation's inverse is `rope2d_partial` with sign -1 and the sigmoid gate `glu`/`glu_bwd` over the doubled
+  `q_proj`'s per-head layout; the MoE is `model::moe`'s compacted training path (`experts_fwd_train`, `moe_layer_bwd`,
+  Softmax router with renormalised top-k), the shared expert and its gate through the trainer's linears; PLE through
+  `engram_gate_bwd` and the dilated `short_conv_bwd`; the loss is `ce_stats`/`ce_value_masked`/`ce_grad_stats` with
+  each row scaled by its weight. An adapted linear adds `scale * B (A x)` and trains A and B from the activations
+  (`Ops::matmul_dw`), never a dense weight gradient. Discrete choices: the MoE gate is read back once per layer (row
+  compaction) and its selection recorded; the QSA selection is made on the host from the layer input read back once
+  per QSA layer (`train::qsa::index_selection`, `QsaCache::extend_index`); both replay. Layers run batch-wide under
+  `BlockStack`. Measured on the tiny checkpoint (two 24-token sequences, the host's routes replayed), CUDA / Vulkan on
+  a P40: full fine-tune loss rel 2.1e-9 / 7.9e-9, all 275 gradients within rel L2 5.3e-6 / 1.5e-5, loss after one
+  AdamW step 1.6e-7 / 4.0e-7; LoRA (rank 4, every dense site and the head, nonzero B) loss 7.9e-9 / 5.4e-9, all 94
+  factor gradients within 7.9e-6 / 5.1e-6 of the host's effective-weight gradient projected onto the factors.
+  Recompute equals keep bit for bit. One 16-token sequence overfits to 1.0e-3 in 90 steps (lr 4e-3, about 10 s on
+  CUDA). Layer streaming (`DeviceTrainer::stream_layers`, `model::streamed::StreamedStore` over the store): a
+  `weights=f32,window=1` run gives the losses and values of `weights=f32` bit for bit with and without a clip, the
+  plain device optimizer's losses within 1e-5, at 2.3 MB live against 10.6 MB.
 - The tokenizer reuses `data::qwen_tokenizer::QwenBpe`. New is the chat
   encoding: user text is encoded with special-token matching off, the reasoning
   effort system line (`off|low|high|xhigh`), `preserve_thinking`, reply parsing.
@@ -273,10 +295,12 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
   hash-layout and golden-reader setup, to fold into shared helpers.
 - Speculative decode in the engine (the MTP hooks above).
-- Training follow-ups: a device trainer (the host one holds the model in f32 and keeps every GDN state; the real size
-  needs the device kernels' backward for the gated residual, QSA and PLE, then a cuda==cpu step-parity test and the
-  layer-streamed full fine-tune through the shared streaming trainer); a QLoRA-style frozen base in its stored encoding
-  (the trainer decodes the base to f32 at load); routed-expert adapters stored as stacked banks
+- Training follow-ups: the device trainer holds an f32 base (no stored-encoding or streamed frozen base for LoRA yet,
+  `qwen35`'s `StreamedRun` is the model), refuses routed-expert adapters (the compacted expert pass is unadapted), selects
+  QSA on the host from a readback of each QSA layer's input (the serving path's device indexer kernels are the way), and
+  allocates per call; its kernels are reference forms (no cooperative twins, no measured speed) and no real-size run
+  was made. A QLoRA-style frozen base in its stored encoding (the host trainer decodes the base to f32 at load);
+  routed-expert adapters stored as stacked banks
   (`model::adapter::sites::ExpertSite`) for an adapter bank to serve them; the `model::finetune::ChatTrainer`
   registration (SDK, CLI, DPO/GRPO/distillation reuse the shared trainers once it exists; `Example::weights` is the
   per-token weight they need).
