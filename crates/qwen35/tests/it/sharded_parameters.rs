@@ -151,7 +151,7 @@ fn a_parameter_sharded_run_resumes_exactly_and_writes_a_checkpoint() {
     let got = qwen35::base_source::open_base(&straight_out).unwrap();
     let want = qwen35::base_source::open_base(&single_out).unwrap();
     assert_eq!(got.cfg.n_layers, want.cfg.n_layers);
-    for (name, numel) in cfg().param_list().into_iter().filter(|(n, _)| !model::adapter::device::is_adapter_param(n)) {
+    for (name, numel) in cfg().param_list().into_iter().filter(|(n, _)| !model::adapter::device::is_adapter_param(n) && !has_zero_gradient(n)) {
         let (a, b) = (read_all(&*got.src, &name, numel), read_all(&*want.src, &name, numel));
         let scale = b.iter().fold(1e-6f32, |m, v| m.max(v.abs()));
         let worst = a.iter().zip(&b).fold(0f32, |m, (x, y)| m.max((x - y).abs()));
@@ -161,6 +161,16 @@ fn a_parameter_sharded_run_resumes_exactly_and_writes_a_checkpoint() {
         assert!(worst <= bound, "{name}: {worst:e} from the single-rank run (bound {bound:e})");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The query and key projections and their norms of a full-attention layer. On this dataset every position holds the
+/// same token, so every value row is the same and the softmax adjoint `P * (dP - sum(P dP))` is exactly zero: these
+/// tensors' true gradient is zero and what reaches the optimiser is summation noise, which AdamW's normalised step
+/// turns into steps of up to the learning rate. Which way each element of that noise falls depends on the order a
+/// backend sums in, which a sharded and an unsharded CUDA run do not share, so the two agree on these tensors only by
+/// luck; every other tensor has a real gradient and is compared.
+fn has_zero_gradient(name: &str) -> bool {
+    name.contains(".self_attn.") && ["q_proj", "k_proj", "q_norm", "k_norm"].iter().any(|t| name.contains(t))
 }
 
 fn losses_to(dir: &Path, opts: &model::FitOpts, out: &Path) {
