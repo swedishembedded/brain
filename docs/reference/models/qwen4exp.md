@@ -131,13 +131,33 @@ MTP head (0.86B parameters at their stored tiers) and every sequence's head
 cache are charged to the card of the last layer. When other processes take
 memory on a card, the next load is placed again over what the cards have free.
 
+## Adapters
+
+A LoRA adapter trained over a Qwen4 release (the `train` job, `brain models
+list-adapters` lists it) is served as a model of its own under its card id,
+`<base>:<owner>:<name>:<tag>`, for example
+`ggml-org/Qwen4-35B-A3B-GGUF:local:chat:latest`. `brain serve` finds it in the
+model store beside its base, at `<vendor>/<repo>/adapters/<owner>/<name>/<tag>/`,
+and a request names it as it names any model; the base's id answers with the
+release alone, token for token as without the adapter.
+
+The adapter is folded into the release as the load streams it: each adapted
+linear is `W + scale B A`, held at the tier the release stores it at, so a Q4_K
+release with an adapter takes the memory the release takes and no weight is
+decoded to f32 on the host. The adapted model is a separate instance from the
+base (it holds its own copy of the weights on the cards), so the server's memory
+plan charges each model its full weights, plus the adapter's factors on the
+host, and the scheduler decides which are resident at once. An adapter that
+names a linear the release does not hold, or one of another size, is not listed
+and the server says why.
+
 ## Not yet available
 
 A full fine-tune of the 35B release (its fp32 weights and moments fit neither
 a card nor host memory), a direct edit of the 35B release (the editor reads the
-model in fp32 on the host), serving an adapter trained over the GGUF through
-`brain serve`, and exporting or merging one into it (that would write a
-converted copy of every weight), one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
+model in fp32 on the host), exporting or merging an adapter into the GGUF
+(that would write a converted copy of every weight), several adapters sharing
+one copy of the weights in a batch, one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
 as a BF16 release), vision in serving, native FP8 execution, and an NPU
 run. The architecture is recognized by its HF classes
 `Qwen4MoeForConditionalGeneration` and `Qwen4MoeForCausalLM`, `model_type`
