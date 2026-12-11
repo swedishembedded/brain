@@ -188,7 +188,12 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   slice (CUDA, random prompts; the BF16 outlier channels amplify the reduction order); through the scheduler a
   request joining, a cancelled one, a prefix resume and chunked prefill between decode steps answer as each alone. The
   int8 slot banks run `moe_i8_grouped` from `moe_i8::GROUPED_MIN_ROWS` rows (prefill chunks, wide batches; K-quant
-  banks keep the gather): the GGUF mix test holds 9.2e-3.
+  banks keep the gather): the GGUF mix test holds 9.2e-3. Measured (`batch.rs`
+  `measure_the_real_slice_batch_one_against_four`, release build, one P40, CUDA, the real four-layer slice held as BF16,
+  32-token prompts then 100 greedy decode steps): batch 1 decodes 16.8 rows a second, batch 4 26.1 (1.56x); four
+  128-token prompts prefill at 160 rows a second one after the other and 260 as one batch. The BF16 expert bank runs
+  one gated product per expert over every row whatever the routing, so the experts' cost barely shrinks per row with
+  the batch: that path, not the batching, bounds these numbers.
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
   the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the
