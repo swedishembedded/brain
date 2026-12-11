@@ -258,8 +258,8 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
     the same with the target split 3 + 3 (head on the second card); over a written MTP GGUF with `eh_proj` in Q8_0
     (held int8): logits 1.6e-7 (CPU) and 9.3e-3 (CUDA, int8 activations) against the host head over the same file. On
     the real four-layer slice with a synthetic head (every `mtp.*` tensor of the configuration from a fixed hash,
-    BF16-exact, held as BF16; the slice has no MTP weights): worst stage 1.65e-6 against the host head over the
-    target's real streams (CUDA).
+    BF16-exact, held as BF16; the slice has no MTP weights): worst stage 1.65e-6 (CUDA) / 2.25e-6 (CPU backend)
+    against the host head over the target's real streams.
   - Device verify (`Qwen4Device::forward_verify`/`commit_verify`, `device/verify.rs`): each sequence's next input and
     proposals as rows of one batched forward. Gated DeltaNet rows are decode steps taken one row at a time (row `r` of
     every sequence that has one as one batched decode step, the plain step's kernels), the state and window forked
@@ -277,7 +277,7 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
     cancellation while verify steps run and a prefix resume, drafted by the head (random: nothing accepted) and by a
     scripted drafter right for some sequences and wrong for others (76 of 115 proposals accepted), CPU backend and
     CUDA; the conformance suite's speculation property passes on one card and split; on the real slice with the
-    synthetic head, one card and split 2 + 2 (CUDA). Sampling goes through the shared module's rejection sampling over
+    synthetic head, one card (CPU backend, CUDA) and split 2 + 2 (CUDA). Sampling goes through the shared module's rejection sampling over
     whole logits rows (`full_row_readback`); its correctness is the shared module's tests, not a Qwen4 test.
   - Placement and price: `placement::StateShape::mtp` charges the head's weights and every sequence's head cache to the
     last card (BF16, 8 caches of 32k tokens: 2.76 GiB); `cost::mtp_step_cost` sums the head's pass from small dry builds
