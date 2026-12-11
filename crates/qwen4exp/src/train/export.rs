@@ -171,3 +171,27 @@ fn write_release(cfg: &Qwen4Config, params: &Params<f32>, base: &Path, (base_rea
     }
     Ok(())
 }
+
+/// Write the checkpoint directory `src` (a release whose tensors are stored wider than the release stores them, an f32
+/// reference dump) into `out` in the release's own encoding (the BF16 layout's dtypes), with its configuration: a
+/// directory [`crate::import::open_dir`] opens. The derived integer buffers are left out.
+pub fn encode_release(src: &Path, out: &Path) -> Result<(), String> {
+    let config = std::fs::read_to_string(src.join("config.json")).map_err(|e| format!("{}: config.json: {e}", src.display()))?;
+    let cfg = Qwen4Config::from_json_checked(&config).map_err(|e| format!("{}: {e}", src.display()))?;
+    let manifest = Manifest::from_config(&cfg, Layout::Bf16)?;
+    let reader = PackedReader::open(src)?;
+    let requests: Vec<(String, LoadPolicy)> = reader
+        .names()
+        .into_iter()
+        .filter_map(|n| {
+            let stored = manifest.stored().iter().find(|t| t.name == n && t.required)?;
+            let policy = if stored.dtype == StoredDtype::Bf16 { LoadPolicy::Convert(QuantEncoding::bf16()) } else { LoadPolicy::Preserve };
+            Some((n, policy))
+        })
+        .collect();
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let codecs = CodecRegistry::reference();
+    let loader = Loader { reader: &reader, codecs: &codecs, workspace: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), config: LoadConfig::default() };
+    checkpoint::packed::convert_to_file(&loader, &requests, &out.join(WEIGHTS_FILE), &serde_json::json!({}))?;
+    std::fs::write(out.join("config.json"), config).map_err(|e| format!("{}: {e}", out.display()))
+}

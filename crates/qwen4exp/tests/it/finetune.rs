@@ -17,7 +17,6 @@
 
 use std::path::{Path, PathBuf};
 
-use checkpoint::packed::{BoundedWorkspace, CodecRegistry, LoadConfig, LoadPolicy, Loader, MemoryBudget, PackedReader, PackedTensorReader, QuantEncoding};
 use gpu_core::select::Dtype;
 use model::finetune::{AdapterLineage, CausalLmFit, ChatTrainer, LoraRequest, ModelFit};
 use model::lora::HostLoraCfg;
@@ -25,7 +24,6 @@ use model::ops::TierPolicy;
 use model::{Batch, FitControl, FitOpts, FitReport, Model, IGNORE};
 use modelopt::edit::batch::Shape;
 use modelopt::edit::{Association, EditRequest, Kind, MomentSource, Probe, Settings};
-use qwen4exp::manifest::{Layout, Manifest, StoredDtype};
 use qwen4exp::train::finetune::{open_base, read_adapter, Qwen4Train, Qwen4Trainer};
 use qwen4exp::Qwen4Config;
 
@@ -53,32 +51,13 @@ impl Drop for Scratch {
     }
 }
 
-/// The tiny reference checkpoint as the release stores it (BF16 where the release is BF16, the buffers as they are)
-/// in `dir`, `None` when the goldens are not fetched.
+/// The tiny reference checkpoint as the release stores it (BF16 where the release is BF16) in `dir`, `None` when the
+/// goldens are not fetched.
 fn tiny_release(dir: &Path) -> Option<Qwen4Config> {
     let golden = brain_testutil::testdata_path(GOLDEN);
     brain_testutil::golden::Source::open(&golden, DUMPER)?;
-    let checkpoint = golden.join("checkpoint");
-    let config = std::fs::read_to_string(checkpoint.join("config.json")).unwrap();
-    let cfg = Qwen4Config::from_json_checked(&config).unwrap_or_else(|e| panic!("{e}"));
-    let manifest = Manifest::from_config(&cfg, Layout::Bf16).unwrap();
-    let reader = PackedReader::open(&checkpoint).unwrap();
-    let requests: Vec<(String, LoadPolicy)> = reader
-        .names()
-        .into_iter()
-        // the integer buffers are derived from the configuration; a release may omit them
-        .filter(|n| manifest.stored().iter().any(|t| &t.name == n && t.required))
-        .map(|n| {
-            let bf16 = manifest.stored().iter().any(|t| t.name == n && t.dtype == StoredDtype::Bf16);
-            let policy = if bf16 { LoadPolicy::Convert(QuantEncoding::bf16()) } else { LoadPolicy::Preserve };
-            (n, policy)
-        })
-        .collect();
-    let codecs = CodecRegistry::reference();
-    let loader = Loader { reader: &reader, codecs: &codecs, workspace: BoundedWorkspace::new(MemoryBudget::new(64 << 20, 0)), config: LoadConfig::default() };
-    checkpoint::packed::convert_to_file(&loader, &requests, &dir.join("model.safetensors"), &serde_json::json!({})).unwrap();
-    std::fs::write(dir.join("config.json"), config).unwrap();
-    Some(cfg)
+    qwen4exp::train::export::encode_release(&golden.join("checkpoint"), dir).unwrap_or_else(|e| panic!("{e}"));
+    Some(Qwen4Config::from_json_checked(&std::fs::read_to_string(dir.join("config.json")).unwrap()).unwrap())
 }
 
 /// `n` records of [`SEQ`] tokens of `vocab`, drawn from `seed`.

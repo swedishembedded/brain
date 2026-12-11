@@ -20,7 +20,7 @@
 //! selection) are made by the forward or replayed from a record ([`Routes`]) and carry no gradient; the QSA indexer
 //! and the PLE tables are never trained, and the tables are read row by row, never densified.
 
-mod export;
+pub mod export;
 pub mod finetune;
 pub mod full;
 mod gdn;
