@@ -7,8 +7,10 @@
 // you can procure our services by sending an email to info@swedishembedded.com.
 //
 // Skinny-M affine K-quant matmul (GGUF Q4_K / Q5_K, `model::kquant`'s device
-// layout) - the native CUDA form of `matmul_kq_gemv.wgsl`, with its buffer
-// layout and uniform:
+// layout) - the native CUDA form of `matmul_kq_gemv.wgsl`, and with the same
+// block over the slots of one expert the native form of `moe_kq_grouped.wgsl`
+// (`brain_moe_kq4_grouped`, `brain_moe_kq8_grouped`, described at their block
+// function). The GEMV's buffer layout and uniform:
 //
 //   params : u32 [m, k, n]       the RAW logical K, a multiple of 32
 //   xq     : [M, K/4] u32        activations, 4 signed int8 per word
@@ -176,13 +178,30 @@ struct BrainKqXShared {
     uint4 x[2][ROWS][XVECS];
 };
 
+// Which rows a tile reads and writes. Tile row r of a dense product reads x
+// row `m0 + r` and writes output row `m0 + r`; tile row r of a grouped expert
+// product is a routed slot: it reads the activation row of its token and
+// writes the slot's own output row, both staged in shared memory by the block.
+struct BrainKqgDenseRows {
+    unsigned int m0;
+    __device__ __forceinline__ unsigned int x(unsigned int r) const { return m0 + r; }
+    __device__ __forceinline__ unsigned int o(unsigned int r) const { return m0 + r; }
+};
+
+struct BrainKqgSlotRows {
+    const unsigned int* xrow;
+    const unsigned int* orow;
+    __device__ __forceinline__ unsigned int x(unsigned int r) const { return xrow[r]; }
+    __device__ __forceinline__ unsigned int o(unsigned int r) const { return orow[r]; }
+};
+
 // `MR` rows of x (of a block of ROWS) against C weight rows per thread,
 // sixteen threads per weight row; lane j owns groups j, j + 16, ... of its
 // rows. Weight row c of col-thread t is `col0 + c * 16 + t`.
-template <int BITS, int ROWS, int UNROLL, int C, int MR, bool VEC>
+template <int BITS, int ROWS, int UNROLL, int C, int MR, bool VEC, class Rows>
 __device__ __forceinline__ void brain_kqg_tile(BrainKqXShared<ROWS, UNROLL>& xs, const unsigned int* xq, const unsigned int* wq, const float* sx,
                                                const unsigned int* wsm, const unsigned int* wd, float* out, unsigned int mrows,
-                                               unsigned int m0, unsigned int k, unsigned int n, unsigned int col0) {
+                                               Rows rows, unsigned int k, unsigned int n, unsigned int col0) {
     constexpr int XVECS = BrainKqXShared<ROWS, UNROLL>::XVECS;
     static_assert(MR <= ROWS, "the shared tile is sized for the block's rows");
     const unsigned int lane = threadIdx.x % BRAIN_KQG_LANES;
@@ -236,7 +255,7 @@ __device__ __forceinline__ void brain_kqg_tile(BrainKqXShared<ROWS, UNROLL>& xs,
             const int v = e - r * XVECS;
             const unsigned int gv = 2u * i0 * BRAIN_KQG_LANES + v;
             if (r < MR && static_cast<unsigned int>(r) < mrows && gv < xvecs) {
-                xs.x[buf][r][v] = brain_kqg_load_x<VEC>(xq + (unsigned long long)(m0 + r) * (k >> 2) + 4ull * gv);
+                xs.x[buf][r][v] = brain_kqg_load_x<VEC>(xq + (unsigned long long)rows.x(r) * (k >> 2) + 4ull * gv);
             }
         }
         __syncthreads();
@@ -262,7 +281,7 @@ __device__ __forceinline__ void brain_kqg_tile(BrainKqXShared<ROWS, UNROLL>& xs,
                     for (int j = 0; j < 8; ++j) { sum = brain_kqg_dp4a(x[j], 0x01010101, sum); }
                     const float sf = static_cast<float>(sum);
                     // Rows past `mrows` fold zeros and are never stored.
-                    const float ax = static_cast<unsigned int>(r) < mrows ? __ldg(sx + (unsigned long long)(m0 + r) * groups + g) : 0.0f;
+                    const float ax = static_cast<unsigned int>(r) < mrows ? __ldg(sx + (unsigned long long)rows.x(r) * groups + g) : 0.0f;
 #pragma unroll
                     for (int c = 0; c < C; ++c) {
                         const float term = __fmaf_rn(-s[c].y, sf, __fmul_rn(s[c].x, static_cast<float>(brain_kqg_dot(x, op[c]))));
@@ -281,22 +300,22 @@ __device__ __forceinline__ void brain_kqg_tile(BrainKqXShared<ROWS, UNROLL>& xs,
             float total = acc[r][c];
 #pragma unroll
             for (int off = BRAIN_KQG_LANES / 2; off > 0; off >>= 1) { total += __shfl_xor_sync(0xffffffffu, total, off, BRAIN_KQG_LANES); }
-            if (lane == 0 && live[c] && static_cast<unsigned int>(r) < mrows) { out[(unsigned long long)(m0 + r) * n + col] = total; }
+            if (lane == 0 && live[c] && static_cast<unsigned int>(r) < mrows) { out[(unsigned long long)rows.o(r) * n + col] = total; }
         }
     }
 }
 
-template <int BITS, int ROWS, int UNROLL, int C, bool VEC>
+template <int BITS, int ROWS, int UNROLL, int C, bool VEC, class Rows>
 __device__ __forceinline__ void brain_kqg_select(BrainKqXShared<ROWS, UNROLL>& xs, const unsigned int* xq, const unsigned int* wq, const float* sx,
                                                  const unsigned int* wsm, const unsigned int* wd, float* out, unsigned int mrows,
-                                                 unsigned int m0, unsigned int k, unsigned int n, unsigned int col0) {
+                                                 Rows rows, unsigned int k, unsigned int n, unsigned int col0) {
     if (ROWS > 8) {
-        if (mrows <= 12u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, (ROWS > 12 ? 12 : ROWS), VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0); }
-        else              { brain_kqg_tile<BITS, ROWS, UNROLL, C, ROWS, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0); }
-    } else if (mrows <= 1u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, 1, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0); }
-    else if (mrows <= 2u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, 2, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0); }
-    else if (mrows <= 4u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, 4, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0); }
-    else                  { brain_kqg_tile<BITS, ROWS, UNROLL, C, ROWS, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0); }
+        if (mrows <= 12u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, (ROWS > 12 ? 12 : ROWS), VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0); }
+        else              { brain_kqg_tile<BITS, ROWS, UNROLL, C, ROWS, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0); }
+    } else if (mrows <= 1u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, 1, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0); }
+    else if (mrows <= 2u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, 2, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0); }
+    else if (mrows <= 4u) { brain_kqg_tile<BITS, ROWS, UNROLL, C, 4, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0); }
+    else                  { brain_kqg_tile<BITS, ROWS, UNROLL, C, ROWS, VEC>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0); }
 }
 
 // One block's share: the `tile_m`-th group of up to ROWS rows of x against
@@ -322,10 +341,74 @@ __device__ __forceinline__ void brain_kqg_block(const unsigned int* params, cons
 
     __shared__ BrainKqXShared<ROWS, UNROLL> xs;
     const bool aligned = ((reinterpret_cast<unsigned long long>(xq) | reinterpret_cast<unsigned long long>(wq)) & 15ull) == 0ull;
+    const BrainKqgDenseRows rows{m0};
     if (aligned) {
-        brain_kqg_select<BITS, ROWS, UNROLL, C, true>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0);
+        brain_kqg_select<BITS, ROWS, UNROLL, C, true>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0);
     } else {
-        brain_kqg_select<BITS, ROWS, UNROLL, C, false>(xs, xq, wq, sx, wsm, wd, out, mrows, m0, k, n, col0);
+        brain_kqg_select<BITS, ROWS, UNROLL, C, false>(xs, xq, wq, sx, wsm, wd, out, mrows, rows, k, n, col0);
+    }
+}
+
+// The grouped sparse-MoE form (`moe_kq_grouped.wgsl`'s contract): one block is
+// one tile of the router's tables (up to 8 slots of one expert, ordered by
+// `moe_route_*`) against 16 * C rows of that expert's matrix in the fused bank,
+// so an expert's codes are streamed and decoded once per tile of its slots
+// instead of once per slot. Slot s reads activation row s / xdiv and writes
+// output row s.
+//
+//   params : u32 [tiles, k, n, xdiv, ne]   k the RAW K; tiles the grid's bound
+//            of the tables' tile count (`ne + ceil(slots / 8)`)
+//   xq [rows, k/4], sx [rows, k/32], tab [2 * (ne + 1)], perm [slots],
+//   wq / wsm / wd the bank's planes ([ne * n, ..]), out [slots, n]
+//
+// Blocks are numbered tile fastest: the tiles of one expert are adjacent and
+// read the same weight rows, so those rows come from L2 after the first.
+template <int BITS, int UNROLL, int C>
+__device__ __forceinline__ void brain_kqg_grouped_block(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* tab,
+                                                        const unsigned int* perm, const unsigned int* wq, const unsigned int* wsm,
+                                                        const unsigned int* wd, float* out) {
+    const unsigned int tiles = params[0];
+    const unsigned int k = params[1];
+    const unsigned int n = params[2];
+    const unsigned int xdiv = params[3];
+    const unsigned int ne = params[4];
+    const unsigned int blk = blockIdx.y * gridDim.x + blockIdx.x;
+    if (tiles == 0u || n == 0u) { return; }
+    const unsigned int tile = blk % tiles;
+    const unsigned int tile_n = blk / tiles;
+    if (tile >= __ldg(tab + 2u * ne + 1u)) { return; }  // block-uniform: past the tables' real tile count
+    // The expert whose tile range holds `tile`: the last e with tile_start[e] <= tile.
+    unsigned int lo = 0u, hi = ne;
+    while (hi - lo > 1u) {
+        const unsigned int mid = (lo + hi) / 2u;
+        if (__ldg(tab + ne + 1u + mid) <= tile) { lo = mid; } else { hi = mid; }
+    }
+    const unsigned int e = lo;
+    const unsigned int first = __ldg(tab + e) + (tile - __ldg(tab + ne + 1u + e)) * BRAIN_KQG_ROWS;
+    const unsigned int mrows = min(__ldg(tab + e + 1u) - first, (unsigned int)BRAIN_KQG_ROWS);
+    const unsigned int col0 = tile_n * BRAIN_KQG_COL_THREADS * C;
+
+    __shared__ BrainKqXShared<BRAIN_KQG_ROWS, UNROLL> xs;
+    __shared__ unsigned int xrow[BRAIN_KQG_ROWS];
+    __shared__ unsigned int orow[BRAIN_KQG_ROWS];
+    if (threadIdx.x < mrows) {
+        const unsigned int slot = __ldg(perm + first + threadIdx.x);
+        orow[threadIdx.x] = slot;
+        xrow[threadIdx.x] = slot / xdiv;
+    }
+    __syncthreads();
+    // Expert e's matrix: rows e * n .. (e + 1) * n of every plane.
+    const unsigned long long w0 = (unsigned long long)e * n;
+    const unsigned int groups = k >> 5;
+    const unsigned int* wq_e = wq + w0 * ((unsigned long long)k * BITS / 32u);
+    const unsigned int* wsm_e = wsm + w0 * ((groups + 1u) / 2u);
+    const unsigned int* wd_e = wd + w0 * ((groups + BRAIN_KQG_GPS - 1u) / BRAIN_KQG_GPS);
+    const BrainKqgSlotRows rows{xrow, orow};
+    const bool aligned = ((reinterpret_cast<unsigned long long>(xq) | reinterpret_cast<unsigned long long>(wq_e)) & 15ull) == 0ull;
+    if (aligned) {
+        brain_kqg_select<BITS, BRAIN_KQG_ROWS, UNROLL, C, true>(xs, xq, wq_e, sx, wsm_e, wd_e, out, mrows, rows, k, n, col0);
+    } else {
+        brain_kqg_select<BITS, BRAIN_KQG_ROWS, UNROLL, C, false>(xs, xq, wq_e, sx, wsm_e, wd_e, out, mrows, rows, k, n, col0);
     }
 }
 
@@ -373,4 +456,17 @@ brain_matmul_kq8_gemv_wide(const unsigned int* params, const unsigned int* xq, c
     BRAIN_PDL_ENTRY();
     (void)xgs;
     brain_kqg_block<8, BRAIN_KQG_WIDE_ROWS, BRAIN_KQG_WIDE_UNROLL, BRAIN_KQG_WIDE_C>(params, xq, wq, sx, wsm, wd, out);
+}
+
+// The grouped expert products: Q4_K and Q5_K banks, up to 8 slots of one expert a block.
+extern "C" __global__ void __launch_bounds__(BRAIN_KQG_THREADS, BRAIN_KQG_WIDE_MIN_BLOCKS)
+brain_moe_kq4_grouped(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* tab, const unsigned int* perm,
+                      const unsigned int* wq, const unsigned int* wsm, const unsigned int* wd, float* out) {
+    brain_kqg_grouped_block<4, BRAIN_KQG_WIDE_UNROLL, BRAIN_KQG_WIDE_C>(params, xq, sx, tab, perm, wq, wsm, wd, out);
+}
+
+extern "C" __global__ void __launch_bounds__(BRAIN_KQG_THREADS, BRAIN_KQG_WIDE_MIN_BLOCKS)
+brain_moe_kq8_grouped(const unsigned int* params, const unsigned int* xq, const float* sx, const unsigned int* tab, const unsigned int* perm,
+                      const unsigned int* wq, const unsigned int* wsm, const unsigned int* wd, float* out) {
+    brain_kqg_grouped_block<8, BRAIN_KQG_WIDE_UNROLL, BRAIN_KQG_WIDE_C>(params, xq, sx, tab, perm, wq, wsm, wd, out);
 }

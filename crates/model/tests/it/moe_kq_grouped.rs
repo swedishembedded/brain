@@ -5,11 +5,13 @@
 // their quantized weights for its clients. If your team needs expertise in serving K-quant expert banks without
 // re-encoding them, then you can procure our services by sending an email to info@swedishembedded.com.
 
-//! `moe_kq_grouped.wgsl` through `model::moe_kq::KqKernels::grouped`: the slots of a sublayer call ordered by expert
-//! (`moe_route_*`), each weight group decoded once for up to eight of them. Every slot's output equals the gather
-//! kernel's (`moe_kq_gemv_gather`) BIT FOR BIT, and both match the f64 host oracle at the affine K-quant tolerance.
-//! Both code widths, both activation divisors, experts with more slots than one tile, unused experts, and a width that
-//! is not a multiple of the 4-row tile.
+//! The grouped K-quant expert product (`model::moe_kq::KqKernels::grouped`): the slots of a sublayer call ordered by
+//! expert (`moe_route_*`), each weight group decoded once for up to eight of them. The WGSL reference
+//! (`moe_kq_grouped.wgsl`, dispatched under a name no native table knows) equals the gather kernel
+//! (`moe_kq_gemv_gather`) BIT FOR BIT; what the dispatch runs (the native candidate on a CUDA device, which rounds once
+//! per group) matches the f64 host oracle at the affine K-quant tolerance and is no further from it than twice the
+//! reference's own error. Both code widths, both activation divisors, experts with more slots than one tile, unused
+//! experts, and a width that is not a multiple of the 4-row tile.
 
 use gpu_core::{DeviceBuffer, Dispatch, Gpu};
 use model::moe_i8::{SlotKernels, GROUPED_MR};
@@ -36,10 +38,24 @@ fn routes(g: &Gpu, k: &SlotKernels, ids: &DeviceBuffer, slots: u32, experts: u32
     (tab, perm)
 }
 
+/// The WGSL reference of the grouped product under a name no native table knows, for `bits`-wide codes.
+fn reference_name(bits: u32) -> String {
+    format!("moe_kq_grouped_reference#CODE_BITS={bits}")
+}
+
+fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
+    let (d2, w2) = got.iter().zip(want).fold((0f64, 0f64), |(d, w), (&g, &r)| (d + (f64::from(g) - f64::from(r)).powi(2), w + f64::from(r).powi(2)));
+    (d2 / w2.max(1e-300)).sqrt()
+}
+
 fn run(tier: gpu_core::select::Dtype, k: usize, n: usize, ids: &[u32], xdiv: u32, n_blocks: usize) {
     let bits = code_bits(tier).unwrap();
     let mut pipes = KqKernels::pipelines();
     pipes.extend(SlotKernels::pipelines());
+    let reference: Vec<(&'static str, &'static str)> = [4u32, 8]
+        .map(|b| (&*Box::leak(reference_name(b).into_boxed_str()), kernels::template::interned("moe_kq_grouped", kernels::MOE_KQ_GROUPED, &[("CODE_BITS", b)]).unwrap().1))
+        .to_vec();
+    pipes.extend(reference);
     let g = Gpu::new(&pipes);
     if crate::barrier_kernels::unavailable(&g, "moe_kq_grouped") {
         return;
@@ -78,20 +94,39 @@ fn run(tier: gpu_core::select::Dtype, k: usize, n: usize, ids: &[u32], xdiv: u32
         bits,
     };
     let (tab, perm) = routes(&g, &slot, &ids_buf, slots as u32, n_blocks as u32);
-    let (gathered, grouped) = (g.storage((slots * n) as u64), g.storage((slots * n) as u64));
+    let [gathered, grouped, wgsl] = [0; 3].map(|_| g.storage((slots * n) as u64));
     let routes = Routes { tab: &tab, perm: &perm, slots: slots as u32, experts: n_blocks as u32 };
+    let tiles = n_blocks as u32 + (slots as u32).div_ceil(GROUPED_MR);
+    let reference = g.kernel_index(&reference_name(bits)).unwrap();
     g.submit(
         &[],
         &[
             kq.gather(&g, &bank, slots as u32, &xq, &sx_buf, &xgs, &ids_buf, xdiv, &gathered),
             kq.grouped(&g, &bank, &routes, &SlotAct { xq: &xq, sx: &sx_buf, xdiv }, &grouped),
+            g.dispatch(
+                reference,
+                &[&xq, &sx_buf, &tab, &perm, &bank.wq, &bank.wsm, &bank.wd, &wgsl],
+                &[tiles, k as u32, n as u32, xdiv, n_blocks as u32],
+                Dispatch::Workgroups(tiles * (n as u32).div_ceil(model::moe_i8::GROUPED_COLS)),
+            ),
         ],
     );
     let case = format!("moe_kq_grouped {tier:?} k={k} n={n} xdiv={xdiv} slots={slots}");
-    let (gathered, grouped) = (g.read(&gathered, slots * n), g.read(&grouped, slots * n));
-    assert_matches_oracle(&case, &grouped, &want);
-    let differ = gathered.iter().zip(&grouped).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
-    assert_eq!(differ, 0, "{case}: {differ} of {} outputs differ from the gather kernel's bits", slots * n);
+    // A CUDA device with a packed int8 dot runs the native candidate; every other device the reference.
+    let native = g.kind() == "cuda" && g.caps().arch.compute_capability.is_some() && gpu_core::native_kernels_enabled() && g.caps().numeric.int8_dot;
+    let slot_kernel = g.kernel_index(&format!("moe_kq_grouped#CODE_BITS={bits}")).unwrap();
+    let want_native = native.then_some(if bits == 4 { "moe_kq4_grouped" } else { "moe_kq8_grouped" });
+    assert_eq!(g.native_kernel_for(slot_kernel, &[tiles, k as u32, n as u32, xdiv, n_blocks as u32]), want_native, "{case}");
+    let [gathered, grouped, wgsl] = [gathered, grouped, wgsl].map(|b| g.read(&b, slots * n));
+    let differ = gathered.iter().zip(&wgsl).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+    assert_eq!(differ, 0, "{case}: {differ} of {} reference outputs differ from the gather kernel's bits", slots * n);
+    assert_matches_oracle(&case, &wgsl, &want);
+    // The dispatched product: within the oracle's relative L2 bound and no further from it than twice the reference
+    // (a native candidate rounds per group, so a single near-cancelling output may sit past the reference's per-output
+    // margin while the product as a whole is as accurate).
+    let (e_run, e_ref) = (rel_l2(&grouped, &want), rel_l2(&wgsl, &want));
+    assert!(grouped.iter().all(|v| v.is_finite()), "{case}: a non-finite output");
+    assert!(e_run <= 1e-6 && e_run <= 2.0 * e_ref, "{case}: the dispatched product is {e_run:e} from the oracle, the reference {e_ref:e}");
 }
 
 /// `slots` routed experts drawn from the first `used` of `n_blocks`: some experts take several tiles, the rest none.

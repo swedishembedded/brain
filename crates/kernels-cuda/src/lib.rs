@@ -2351,6 +2351,43 @@ pub const ALL: &[CudaKernel] = &[
         src: include_str!("../cu/matmul_kq_gemv.cu"),
     },
     CudaKernel {
+        name: "moe_kq4_grouped",
+        // The K-quant GEMV's block over the slots of one expert, asked for by name by `gpu_core::native_upgrade` in
+        // place of `moe_kq_grouped.wgsl` (Q4_K codes).
+        op: Op::MoeExpertLinear,
+        weight: Dtype::Q4K,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_moe_kq4_grouped",
+        what: "sparse-MoE affine K-quant (Q4_K) GEMM over a fused expert bank, slots grouped by expert: the K-quant GEMV's block on one tile of up to 8 slots of an expert, its activation rows staged by the routing permutation",
+        reported: "native:moe_kq4_grouped",
+        block_dim: 256,
+        // One tile of the router's tables (8 slots of one expert) by 64 weight rows per block, tile-major.
+        tile: (1, 64),
+        // The double-buffered 8-row tile of x (`BrainKqXShared<8, 1>`) and the tile's row maps.
+        shared_bytes: 2 * 8 * 32 * 16 + 2 * 8 * 4,
+        programmatic: false,
+        src: include_str!("../cu/matmul_kq_gemv.cu"),
+    },
+    CudaKernel {
+        name: "moe_kq8_grouped",
+        // `moe_kq4_grouped` over Q5_K banks (8-bit code slots).
+        op: Op::MoeExpertLinear,
+        weight: Dtype::Q8K,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_moe_kq8_grouped",
+        what: "sparse-MoE affine K-quant (Q5_K) GEMM over a fused expert bank, slots grouped by expert: the K-quant GEMV's block on one tile of up to 8 slots of an expert, its activation rows staged by the routing permutation",
+        reported: "native:moe_kq8_grouped",
+        block_dim: 256,
+        tile: (1, 64),
+        shared_bytes: 2 * 8 * 32 * 16 + 2 * 8 * 4,
+        programmatic: false,
+        src: include_str!("../cu/matmul_kq_gemv.cu"),
+    },
+    CudaKernel {
         name: "matmul_f32_gemv",
         // The native twin of `matmul_gemv_reg.wgsl` for one row of x, redirected to BY NAME by
         // `gpu_core::native_upgrade`; the (MatMul, F32) answer stays `matmul_f32_tiled`.

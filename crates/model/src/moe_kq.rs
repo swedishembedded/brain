@@ -77,6 +77,13 @@ impl KqBank {
     }
 }
 
+/// Rows of a sublayer call from which the grouped product's WGSL reference beats the gather: it re-reads an expert's
+/// codes once per tile of eight slots but decodes them in a generated loop, so it pays only once every expert holds
+/// many slots (measured on a P40 at the 35B-A3B's Q4_K expert shapes, top-8: 1.00x the gather at 128 rows, 0.77x at
+/// 512). Where a native candidate serves the product the crossover is [`crate::moe_i8::GROUPED_MIN_ROWS`]
+/// ([`KqKernels::grouped_min_rows`]).
+pub const REFERENCE_GROUPED_MIN_ROWS: u32 = 128;
+
 /// The slots of a sublayer call ordered by expert: `moe_route_scan`'s table and `moe_route_emit`'s permutation.
 pub struct Routes<'a> {
     pub tab: &'a DeviceBuffer,
@@ -134,6 +141,20 @@ impl KqKernels {
     pub fn gather(&self, g: &Gpu, bank: &KqBank, slots: u32, xq: &DeviceBuffer, sx: &DeviceBuffer, xgs: &DeviceBuffer, ids: &DeviceBuffer, xdiv: u32, out: &DeviceBuffer) -> Step {
         let kernel = self.gather[usize::from(bank.bits == 8)];
         g.dispatch(kernel, &[xq, sx, ids, &bank.wq, &bank.wsm, &bank.wd, xgs, out], &[slots, bank.k, bank.n, xdiv], Dispatch::Workgroups(slots * bank.n.div_ceil(GATHER_COLS)))
+    }
+
+    /// The row count from which a sublayer call over `bank` on `g` orders its slots by expert and runs
+    /// [`Self::grouped`] instead of [`Self::gather`]: [`crate::moe_i8::GROUPED_MIN_ROWS`] where the device runs the
+    /// grouped product natively (measured on a P40 at the 35B-A3B's Q4_K expert shapes: 0.89x the gather at 6 rows,
+    /// 0.75x at 12, 0.21x at 512; 1.77x slower at one row), [`REFERENCE_GROUPED_MIN_ROWS`] on the WGSL reference.
+    pub fn grouped_min_rows(&self, g: &Gpu, bank: &KqBank) -> u32 {
+        let kernel = self.grouped[usize::from(bank.bits == 8)];
+        let params = [bank.blocks + 1, bank.k, bank.n, 1, bank.blocks];
+        if g.native_kernel_for(kernel, &params).is_some() {
+            crate::moe_i8::GROUPED_MIN_ROWS
+        } else {
+            REFERENCE_GROUPED_MIN_ROWS
+        }
     }
 
     /// One launch computing every slot's projection over `bank` with the slots ordered by expert (`routes`): each weight

@@ -632,6 +632,28 @@ fn serves_moe_i8_grouped(p: &[u32]) -> bool {
     }
 }
 
+/// `moe_kq_grouped.wgsl`'s bindings: params, `xq`, `sx`, `tab`, `perm`, `wq`, `wsm`, `wd`, `out`.
+const MOE_KQ_GROUPED_BINDINGS: &[BindKind] = &[
+    BindKind::Uniform,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageReadWrite,
+];
+
+/// `moe_kq_grouped`'s `Params { tiles, k, n, xdiv, ne }` with the RAW `k`: a whole number of 32-element groups (the
+/// WGSL kernel's own contract) and routing tables `ne` experts wide.
+fn serves_moe_kq_grouped(p: &[u32]) -> bool {
+    match p {
+        [tiles, k, n, xdiv, ne, ..] => *tiles >= 1 && *n >= 1 && *k >= 32 && k % 32 == 0 && *xdiv >= 1 && *ne >= 1,
+        _ => false,
+    }
+}
+
 /// Whether a `moe_i8_grouped` dispatch is a round dense enough for the staged runs and narrow enough for a
 /// registration sized for `kg_max`: at least two full tiles an expert on average (the host sizes `tiles` as `ne` plus
 /// the slots' full tiles), so a run of an expert's tiles shares its staged rows. A decode step (a slot or two an expert)
@@ -2784,6 +2806,31 @@ pub(crate) const ROWS: &[Row] = &[
         bindings: GROUPED_DW_BINDINGS,
         serves: serves_grouped,
         blocks: grouped_dw_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The grouped K-quant expert products: the K-quant GEMV's block on one tile of an expert's slots. They round once
+    // per 32-element group where the WGSL tier rounds per quad, so they are held to the fp32 summation bound against an
+    // f64 oracle and to no worse than the WGSL tier (`model`'s `moe_kq_grouped` tests).
+    Row {
+        slow: "moe_kq_grouped#CODE_BITS=4",
+        target: Target::Named("moe_kq4_grouped"),
+        bindings: MOE_KQ_GROUPED_BINDINGS,
+        serves: serves_moe_kq_grouped,
+        blocks: gemm_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    Row {
+        slow: "moe_kq_grouped#CODE_BITS=8",
+        target: Target::Named("moe_kq8_grouped"),
+        bindings: MOE_KQ_GROUPED_BINDINGS,
+        serves: serves_moe_kq_grouped,
+        blocks: gemm_blocks,
         requires_wgsl_upgrade: false,
         align_words: 1,
         input: Input::PACKED,
