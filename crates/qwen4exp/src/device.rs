@@ -575,6 +575,10 @@ impl<W: Weights> Qwen4Device<W> {
             let mut ops = Ops::new(gpu.share())?;
             // Int8 and K-quant weights stay packed on every device: one without native int8 products reads them as floats.
             ops.hold_packed_by_float_read();
+            // Every call allocates its temporaries afresh (a decode step a few hundred): both handles keep the freed
+            // blocks for the next call instead of returning them to the driver, whose free waits for the device.
+            gpu.hold_freed_blocks(true);
+            ops.gpu().hold_freed_blocks(true);
             let slots = Slots::resolve(&gpu);
             let stored_banks = {
                 let up = Upload::new(&gpu, &ops, &weights);

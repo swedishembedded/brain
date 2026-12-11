@@ -224,6 +224,18 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   (the head 0.57 GB), 3.9 ms at the card's 226 GB/s: the device time is at 59 % of it, the wall time at 33 %. The whole
   release (30 GDN, 10 QSA layers) reads about 3.4 GB a decoded token, 15 ms at the roof on one card (the layer split
   over two cards runs the halves one after the other, so the same per token). What remains is listed under Not started.
+- Second optimization pass (the same measurement and card, host load about 3, best of three interleaved runs per
+  binary; each row against the row above it):
+
+  | change | decode 1, ms a step | decode 4, rows a second | prefill 512, rows a second |
+  |---|---|---|---|
+  | start (the pass above) | 10.54 | 180.6 | 1577 |
+  | freed blocks held for reuse | 6.97 | 274.2 | 2373 |
+
+  Freed blocks held: an nsys trace of a batch-1 decode step (268 launches, 5.7 ms of kernels) showed 224 `cuMemAlloc` and
+  224 `cuMemFree` a step, the frees waiting for the device; `Qwen4Device` now has both of a stage's handles (its own and
+  the `Ops` share) keep freed blocks (`Gpu::hold_freed_blocks`), so a step's temporaries come from the stream-ordered
+  pool.
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
   the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the
