@@ -1547,7 +1547,9 @@ mod tests {
         let tok_path = dir.join("tokenizer.json");
         let tok = tok_path.to_str();
 
-        for arch in ["qwen35moe", "qwen35"] {
+        // `qwen4exp` has no resident that reads GGUF, so it stays off `family_reads_gguf`: its file is answered with
+        // the advice, never handed to a loader that cannot open it.
+        for arch in ["qwen35moe", "qwen35", "qwen4exp"] {
             let file = format!("{arch}.gguf");
             write_gguf(&dir, &file, arch, &format!("toy-{arch}-gguf"));
             let p = dir.join(&file);
