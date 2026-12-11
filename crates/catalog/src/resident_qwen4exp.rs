@@ -19,6 +19,17 @@
 //! reasoning-effort system turn, tool definitions, client text with control tokens switched off; the reply is read
 //! as reasoning, content and `<function=...>` tool calls.
 //!
+//! # Adapters
+//!
+//! A LoRA adapter the model store holds for a release (`<repo>/adapters/<owner>/<name>/<tag>/`, where a served
+//! `train` job's adapter is filed) is served as a model of its own under its card id ([`Qwen4Resident::with_adapter`]):
+//! the release read through [`qwen4exp::train::Folded`], each adapted linear `W + scale B A` as the device load streams
+//! it and held again at the tier the release stores it at. The adapted model takes the memory the release takes, and
+//! no base tensor is decoded to f32 on the host. A request names the adapter by its model id; the base's id answers
+//! with the release alone. The two are separate instances (the engine has no per-row adapter slots), so the planner
+//! prices each at the full weights plus the adapter's factors on the host, and the residency manager decides which
+//! are resident at once.
+//!
 //! # Over the cards
 //!
 //! A resident served on cards ([`Qwen4Resident::place_on`]) is a [`MultiDeviceResidentModel`]: its layers go over the
@@ -67,6 +78,7 @@ use qwen4exp::manifest::{Layout, Manifest as TensorManifest};
 use qwen4exp::mtp::GgufMtpSource;
 use qwen4exp::placement::StateShape;
 use qwen4exp::serve::{Engine, EngineOptions};
+use qwen4exp::train::Folded;
 use qwen4exp::weights::Weights;
 use qwen4exp::Qwen4Config;
 use residency::multi::{MultiDeviceCost, MultiDeviceResidentModel};
@@ -139,6 +151,8 @@ enum Release {
 pub enum ReleaseWeights {
     Dir(Box<Qwen4Source>),
     Gguf(Box<GgufSource>),
+    /// A release with a LoRA adapter folded into its linears as they are read ([`Qwen4Resident::with_adapter`]).
+    Folded(Box<Folded<ReleaseWeights>>),
 }
 
 impl ReleaseWeights {
@@ -146,6 +160,7 @@ impl ReleaseWeights {
         match self {
             ReleaseWeights::Dir(w) => w.as_ref(),
             ReleaseWeights::Gguf(w) => w.as_ref(),
+            ReleaseWeights::Folded(w) => w.as_ref(),
         }
     }
 }
@@ -181,6 +196,16 @@ pub struct Qwen4Resident {
     cards: Cards,
     /// Device bytes of the weights at the tiers they are held at: what a demoted instance keeps mapped.
     weight_bytes: u64,
+    /// The adapter folded into the release when this resident serves one ([`Qwen4Resident::with_adapter`]).
+    adapter: Option<FoldedAdapter>,
+}
+
+/// A LoRA adapter file served folded into a release.
+#[derive(Clone, Debug)]
+struct FoldedAdapter {
+    path: PathBuf,
+    /// Host bytes its factors take while a load folds them: the file's size, the factors being stored as it holds them.
+    bytes: u64,
 }
 
 impl Qwen4Resident {
@@ -228,7 +253,7 @@ impl Qwen4Resident {
         let weight_bytes = bytes(StateShape { max_seq_len: 1, sequences: 0, mtp })?.total();
         let cost = bytes(StateShape { max_seq_len: opts.max_seq_len, sequences: opts.max_batch + opts.prefix_entries, mtp })?;
         let cards = Cards::new(cost, qwen4exp::serve::activation_bytes(&cfg.text, &opts));
-        Ok(Qwen4Resident { id: id.to_string(), release, cfg, tokenizer, opts, drafting, cards, weight_bytes })
+        Ok(Qwen4Resident { id: id.to_string(), release, cfg, tokenizer, opts, drafting, cards, weight_bytes, adapter: None })
     }
 
     /// The device forward over `stages` with the MTP head attached when the resident drafts with it.
@@ -274,8 +299,40 @@ impl Qwen4Resident {
         Ok((tok, stop))
     }
 
-    /// The release opened for reading.
+    /// This release served under `id` with the LoRA adapter at `adapter` folded into it: a model of its own with the
+    /// release's sizing and cost, not yet placed on cards. Refused by name when the adapter names a linear the release
+    /// does not hold (or one of another size), or the release has no stored form to fold into.
+    pub fn with_adapter(&self, adapter: &Path, id: &str) -> Result<Qwen4Resident, String> {
+        let bytes = std::fs::metadata(adapter).map_err(|e| format!("{FAMILY}: {}: {e}", adapter.display()))?.len();
+        Folded::open(self.open_release()?, adapter).map_err(|e| format!("{FAMILY}: {id}: {e}"))?;
+        Ok(Qwen4Resident {
+            id: id.to_string(),
+            release: self.release.clone(),
+            cfg: self.cfg.clone(),
+            tokenizer: self.tokenizer.clone(),
+            opts: self.opts,
+            drafting: self.drafting.clone(),
+            cards: Cards::new(self.cards.cost.clone(), self.cards.workspace),
+            weight_bytes: self.weight_bytes,
+            adapter: Some(FoldedAdapter { path: adapter.to_path_buf(), bytes }),
+        })
+    }
+
+    /// Host bytes this resident holds beside the cards': the adapter's factors while a load folds them.
+    fn host_bytes(&self) -> u64 {
+        self.adapter.as_ref().map_or(0, |a| a.bytes)
+    }
+
+    /// The release opened for reading, with the adapter folded in when this resident serves one.
     pub fn open(&self) -> Result<ReleaseWeights, String> {
+        let release = self.open_release()?;
+        match &self.adapter {
+            Some(a) => Folded::open(release, &a.path).map(|f| ReleaseWeights::Folded(Box::new(f))).map_err(|e| format!("{FAMILY}: {}: {e}", self.id)),
+            None => Ok(release),
+        }
+    }
+
+    fn open_release(&self) -> Result<ReleaseWeights, String> {
         match &self.release {
             Release::Dir(dir) => open_dir(Path::new(dir), &self.cfg, ImportScope::default()).map(|s| ReleaseWeights::Dir(Box::new(s))).map_err(|e| format!("{FAMILY}: {dir}: {e}")),
             Release::Gguf(path) => GgufSource::open(path).map(|s| ReleaseWeights::Gguf(Box::new(s))).map_err(|e| format!("{FAMILY}: {path}: {e}")),
@@ -347,11 +404,12 @@ impl Cards {
         self.stages.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Each card's share and the activations every card keeps free; no device when the resident is not on cards.
-    fn cost(&self) -> MultiDeviceCost {
+    /// Each card's share and the activations every card keeps free, and `host_bytes` beside them; no device when the
+    /// resident is not on cards.
+    fn cost(&self, host_bytes: u64) -> MultiDeviceCost {
         match self.stages() {
-            Some(stages) => MultiDeviceCost::new(stages.iter().map(|p| (Device::Gpu(p.shard.gpu_index as u32), p.bytes)).collect(), 0).with_activation(self.workspace),
-            None => MultiDeviceCost::new(Vec::new(), 0),
+            Some(stages) => MultiDeviceCost::new(stages.iter().map(|p| (Device::Gpu(p.shard.gpu_index as u32), p.bytes)).collect(), host_bytes).with_activation(self.workspace),
+            None => MultiDeviceCost::new(Vec::new(), host_bytes),
         }
     }
 
@@ -493,13 +551,13 @@ impl ResidentModel for Qwen4Resident {
     /// The whole model on one device: the host tier's cost for a server without cards. A resident placed on cards is
     /// claimed through [`MultiDeviceResidentModel::estimate_multi`].
     fn estimate(&self, _key: &InstanceKey) -> MemCost {
-        MemCost::new(self.cards.cost.total(), 0).with_activation(self.cards.workspace)
+        MemCost::new(self.cards.cost.total(), self.host_bytes()).with_activation(self.cards.workspace)
     }
     fn estimate_at(&self, key: &InstanceKey, tier: Tier) -> MemCost {
         match tier {
             Tier::Hot => self.estimate(key),
             // Demoted, the release is only its mapping.
-            Tier::Warm | Tier::Cold => MemCost::new(0, 0).with_mapped(self.weight_bytes),
+            Tier::Warm | Tier::Cold => MemCost::new(0, self.host_bytes()).with_mapped(self.weight_bytes),
         }
     }
     fn activate(&self, _key: &InstanceKey, device: Device) -> Result<Box<dyn Instance>, String> {
@@ -513,7 +571,7 @@ impl ResidentModel for Qwen4Resident {
 
 impl MultiDeviceResidentModel for Qwen4Resident {
     fn estimate_multi(&self, _key: &InstanceKey) -> MultiDeviceCost {
-        self.cards.cost()
+        self.cards.cost(self.host_bytes())
     }
 
     fn unavailable_reason(&self, _key: &InstanceKey) -> Option<String> {
@@ -693,7 +751,7 @@ mod tests {
 
     /// What the scheduler charges on each card: its share and the declared activations.
     fn on(cards: &Cards) -> Vec<(Device, u64)> {
-        let cost = cards.cost().placed(0);
+        let cost = cards.cost(0).placed(0);
         cost.devices().map(|d| (d, cost.on(d))).collect()
     }
 
