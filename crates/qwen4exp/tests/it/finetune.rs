@@ -13,7 +13,9 @@
 //!   adapter folded in it opens as a base and serves the trained function within the BF16 rounding of the release;
 //! - a run stopped at a step boundary and resumed from its state ends on the adapter of the run that was not stopped,
 //!   bit for bit;
-//! - a direct edit through the trainer's LoRA build (the SDK's and the served `edit` job's path) raises its target.
+//! - a direct edit through the trainer's LoRA build (the SDK's and the served `edit` job's path) raises its target;
+//! - a full fine-tune of the generic fit loop lowers the loss, and the file it saves, exported as a release, opens as a
+//!   base and serves the trained function within the BF16 rounding of the release.
 
 use std::path::{Path, PathBuf};
 
@@ -234,4 +236,32 @@ fn an_edit_through_the_trainers_lora_build_raises_its_target() {
     let a = &edited.report.associations[0];
     println!("target {} -> {}, control {} -> {}", a.before.target.logprob, a.after.target.logprob, a.before.neighbourhood[0].logprob, a.after.neighbourhood[0].logprob);
     assert!(a.after.target.logprob > a.before.target.logprob + 0.5, "the target's log-probability {} -> {}", a.before.target.logprob, a.after.target.logprob);
+}
+
+#[brain_testutil::test]
+fn a_full_fine_tune_lowers_the_loss_and_is_exported_as_a_release_that_serves_it() {
+    let dir = Scratch::new("full");
+    let release = dir.0.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let Some(cfg) = tiny_release(&release) else { return };
+    let rows = records(data::rng::random_seed(), 2, cfg.text.vocab_size);
+    let prepared = dir.0.join("prepared");
+    prepare(&prepared, &rows, cfg.text.vocab_size);
+    let o = FitOpts { lr: 2e-3, min_lr: 2e-3, ..opts(20, data::rng::random_seed()) };
+    let trained_file = dir.0.join("trained.safetensors");
+    let mut fit = CausalLmFit { dir: &prepared, opts: &o, out: Some(&trained_file), control: Some(FitControl::default()) };
+    let (report, trained) = model::finetune::fit_full_with::<Qwen4Trainer>(&release, &o, model::finetune::OptimizerState::Device, &trained_file, &mut fit).unwrap_or_else(|e| panic!("{e}"));
+    let (_, base) = Qwen4Trainer::train_full(&release, &o, model::finetune::OptimizerState::Device, &mut Build).unwrap();
+    let (before, after) = (loss_of(&base, &rows), loss_of(&trained, &rows));
+    println!("full fine-tune, fixed batch loss: {before:.4} -> {after:.4} ({} steps)", report.steps_completed);
+    assert!(after < 0.8 * before, "the full fine-tune lowers the fixed batch's loss: {before} -> {after}");
+
+    let exported = dir.0.join("exported");
+    Qwen4Trainer::export_checkpoint(&trained_file, &release, &exported, None, &mut || true).unwrap_or_else(|e| panic!("{e}"));
+    let (ecfg, eparams, etable) = open_base(&exported, SEQ as u32).unwrap_or_else(|e| panic!("{e}"));
+    let reopened = Qwen4Train::full(ecfg, eparams, etable, 1, Default::default()).unwrap();
+    let probe = &rows[0];
+    let err = rel_l2(&reopened.logits_all(probe).unwrap(), &trained.logits_all(probe).unwrap());
+    println!("exported release vs trained: rel L2 {err:.2e}");
+    assert!(err < 2e-2, "the exported release serves the trained function within its BF16 rounding: rel L2 {err:.3e}");
 }

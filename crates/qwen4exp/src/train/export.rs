@@ -65,11 +65,15 @@ fn text_params(cfg: &Qwen4Config, trained: &Path) -> Result<Params<f32>, String>
 /// Fold the adapter file at `adapter` into `params` (`model::adapter::file::fold_adapter_into`, canonical site names).
 fn fold(params: &Params<f32>, adapter: &Path) -> Result<Params<f32>, String> {
     let path = adapter.to_str().ok_or_else(|| format!("{}: not a UTF-8 path", adapter.display()))?;
-    // a pair is named against its site's stem; the parameters are named `<stem>.weight`
-    let mut tensors: HashMap<String, Vec<f32>> = params.iter().map(|(n, v)| (n.strip_suffix(".weight").unwrap_or(n).to_string(), v.to_vec())).collect();
+    // A trained adapter names a pair against its site's stem (`model::adapter`'s spelling); an edit's pairs are named
+    // against the stored weight (`<stem>.weight`). The parameters are keyed the way this file names its pairs.
+    let reader = checkpoint::weightio::WeightReader::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let by_weight = reader.names().any(|n| n.contains(".weight.lora_"));
+    let key = |n: &str| if by_weight { n.to_string() } else { n.strip_suffix(".weight").unwrap_or(n).to_string() };
+    let mut tensors: HashMap<String, Vec<f32>> = params.iter().map(|(n, v)| (key(n), v.to_vec())).collect();
     model::adapter::file::fold_adapter_into(&mut tensors, path).map_err(|e| format!("qwen4exp: folding {path}: {e}"))?;
     let named = params.names().map(|n| {
-        let values = tensors.remove(n.strip_suffix(".weight").unwrap_or(n)).expect("every parameter was handed to the fold");
+        let values = tensors.remove(&key(n)).expect("every parameter was handed to the fold");
         (n.to_string(), values)
     });
     Ok(Params::new(named.collect()))
