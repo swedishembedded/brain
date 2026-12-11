@@ -312,9 +312,11 @@ impl<'a> DeviceTrainer<'a> {
         let mut roles = Vec::new();
         let mut init: HashMap<String, Vec<f32>> = HashMap::new();
         for (name, shape, zc) in &held {
+            // A vector is one row; a higher-rank tensor (a depthwise convolution's `[c, 1, taps]`) its first axis by
+            // the rest.
             let (n, k) = match shape.as_slice() {
-                [n, k] => (*n as u32, *k as u32),
                 [len] => (1, *len as u32),
+                [n, rest @ ..] if !rest.is_empty() => (*n as u32, rest.iter().product::<usize>() as u32),
                 other => return Err(format!("qwen4exp device trainer: {name} has shape {other:?}")),
             };
             shapes.insert(name.clone(), (n, k));
