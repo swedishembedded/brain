@@ -12,6 +12,8 @@
 //! here. The head's state is its QSA cache, one row per position of the sequence: the caller runs every position the
 //! target has run through the head too (its catch-up), so the head's next position is the target's.
 
+use checkpoint::TensorSource;
+use gpu_core::select::Dtype;
 use gpu_core::Gpu;
 use model::gated_residual::Shape;
 use model::hostmath::{linear_rows, rmsnorm_rows};
@@ -68,18 +70,30 @@ pub struct MtpHead {
     block: usize,
 }
 
-/// The weights `inner` serves, with the head's block (`mtp.blocks.0.*`) also under decoder layer `block`'s names.
-struct BlockView<'a> {
+/// The weights `inner` serves, with the head's block (`mtp.blocks.0.*`) also under decoder layer `block`'s names, so the
+/// decoder's own layer code (host and device) runs it. Its stored form is renamed the same way, so a device load keeps
+/// every tensor's stored encoding.
+pub(crate) struct BlockView<'a> {
     inner: &'a dyn Weights,
     prefix: String,
 }
 
-impl BlockView<'_> {
+impl<'a> BlockView<'a> {
+    /// `inner` with `mtp.blocks.0.*` also served as `blocks.<block>.*`.
+    pub(crate) fn new(inner: &'a dyn Weights, block: usize) -> BlockView<'a> {
+        BlockView { inner, prefix: format!("blocks.{block}.") }
+    }
+
     fn name(&self, name: &str) -> String {
-        match name.strip_prefix(&self.prefix) {
-            Some(leaf) => format!("mtp.blocks.0.{leaf}"),
-            None => name.to_string(),
-        }
+        rename(&self.prefix, name)
+    }
+}
+
+/// `name` under decoder layer `prefix` (`blocks.<n>.`) as the head's block tensor, any other name as it is.
+fn rename(prefix: &str, name: &str) -> String {
+    match name.strip_prefix(prefix) {
+        Some(leaf) => format!("mtp.blocks.0.{leaf}"),
+        None => name.to_string(),
     }
 }
 
@@ -95,27 +109,84 @@ impl Weights for BlockView<'_> {
     fn ple_rows(&self, layer: usize, _rows: &[u64]) -> Result<Vec<f32>, String> {
         Err(format!("the MTP head reads no N-gram table (asked for layer {layer})"))
     }
+
+    fn stored(&self) -> Option<Box<dyn TensorSource + '_>> {
+        Some(Box::new(RenamedSource { inner: self.inner.stored()?, prefix: self.prefix.clone() }))
+    }
+
+    fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+        self.inner.stored_tier(&self.name(name))
+    }
+}
+
+/// A stored view read under [`BlockView`]'s names: every read forwarded under the head's own name.
+struct RenamedSource<'a> {
+    inner: Box<dyn TensorSource + 'a>,
+    prefix: String,
+}
+
+impl TensorSource for RenamedSource<'_> {
+    fn with_tensor(&self, name: &str, f: &mut dyn FnMut(&[f32])) -> bool {
+        TensorSource::with_tensor(&*self.inner, &rename(&self.prefix, name), f)
+    }
+    fn raw_words(&self, name: &str) -> Option<&[u32]> {
+        self.inner.raw_words(&rename(&self.prefix, name))
+    }
+    fn with_tensor_chunks(&self, name: &str, max_elems: usize, f: &mut dyn FnMut(u64, &[f32])) -> bool {
+        self.inner.with_tensor_chunks(&rename(&self.prefix, name), max_elems, f)
+    }
+    fn with_tensor_range(&self, name: &str, start: usize, len: usize, f: &mut dyn FnMut(&[f32])) -> bool {
+        TensorSource::with_tensor_range(&*self.inner, &rename(&self.prefix, name), start, len, f)
+    }
+    fn with_tensor_u32_chunks(&self, name: &str, max_elems: usize, f: &mut dyn FnMut(u64, &[u32])) -> bool {
+        self.inner.with_tensor_u32_chunks(&rename(&self.prefix, name), max_elems, f)
+    }
+    fn numel(&self, name: &str) -> Option<usize> {
+        self.inner.numel(&rename(&self.prefix, name))
+    }
+    fn raw_blocks(&self, name: &str) -> Option<(checkpoint::gguf::BlockLayout, std::borrow::Cow<'_, [u8]>)> {
+        self.inner.raw_blocks(&rename(&self.prefix, name))
+    }
+    fn raw_block_layout(&self, name: &str) -> Option<checkpoint::gguf::BlockLayout> {
+        self.inner.raw_block_layout(&rename(&self.prefix, name))
+    }
+    fn advise_drop(&self, name: &str) {
+        self.inner.advise_drop(&rename(&self.prefix, name))
+    }
+    fn packed_descriptor(&self, name: &str) -> Option<checkpoint::packed::TensorDescriptor> {
+        self.inner.packed_descriptor(&rename(&self.prefix, name))
+    }
+    fn load_packed(&self, names: &[&str], req: &checkpoint::packed::LoadRequest<'_>, sink: &mut dyn checkpoint::packed::TensorSink) -> Result<Option<checkpoint::packed::LoadReport>, String> {
+        let renamed: Vec<String> = names.iter().map(|n| rename(&self.prefix, n)).collect();
+        self.inner.load_packed(&renamed.iter().map(String::as_str).collect::<Vec<_>>(), req, sink)
+    }
+}
+
+/// Refuses a head llama.cpp's graph does not describe: anything but one hybrid full-attention block that shares the
+/// target's embedding, head and rotary base.
+pub(crate) fn check_layout(text: &TextConfig) -> Result<(), String> {
+    let m = &text.mtp;
+    if !m.hybrid || m.layer_types != [LayerType::FullAttention] {
+        return Err(format!("qwen4exp mtp: one hybrid full-attention block is the known layout, got hybrid {} and {:?}", m.hybrid, m.layer_types));
+    }
+    if m.use_dedicated_embeddings {
+        return Err("qwen4exp mtp: a head with dedicated embeddings has no known layout".into());
+    }
+    // llama.cpp builds the block with the model's rotary base; a head with another one is a different model.
+    if m.rope_theta != text.rope.theta {
+        return Err(format!("qwen4exp mtp: rope_theta {} differs from the model's {}", m.rope_theta, text.rope.theta));
+    }
+    Ok(())
 }
 
 impl MtpHead {
-    /// The head `text` describes, on `gpu`, whose pipeline list must hold [`crate::model::pipelines`]. Refuses a head
-    /// llama.cpp's graph does not describe: anything but one hybrid full-attention block that shares the target's
-    /// embedding, head and rotary base.
+    /// The head `text` describes, on `gpu`, whose pipeline list must hold [`crate::model::pipelines`]; a head
+    /// [`check_layout`] refuses is refused.
     pub fn new(gpu: Gpu, text: &TextConfig) -> Result<MtpHead, String> {
         if let Some((name, _)) = crate::model::pipelines().into_iter().find(|(name, _)| gpu.kernel_index(name).is_none()) {
             return Err(format!("qwen4exp mtp: kernel {name} is not in the device's pipeline list"));
         }
-        let m = &text.mtp;
-        if !m.hybrid || m.layer_types != [LayerType::FullAttention] {
-            return Err(format!("qwen4exp mtp: one hybrid full-attention block is the known layout, got hybrid {} and {:?}", m.hybrid, m.layer_types));
-        }
-        if m.use_dedicated_embeddings {
-            return Err("qwen4exp mtp: a head with dedicated embeddings has no known layout".into());
-        }
-        // llama.cpp builds the block with the model's rotary base; a head with another one is a different model.
-        if m.rope_theta != text.rope.theta {
-            return Err(format!("qwen4exp mtp: rope_theta {} differs from the model's {}", m.rope_theta, text.rope.theta));
-        }
+        check_layout(text)?;
         let residual = Shape { hc: text.hc.count, d: text.hidden_size, rank: text.hc.lowrank, eps: text.rms_norm_eps };
         let layers = Layers { residual, gdn: GdnGeometry::new(text, &gpu), qsa: QsaGeometry::new(text)?, moe: MoeGeometry::new(text, &gpu), text: text.clone() };
         Ok(MtpHead { gpu, layers, block: text.num_hidden_layers })
@@ -165,7 +236,7 @@ impl MtpHead {
         }
         trace.put(|| "mtp.fc.out".into(), &x);
 
-        let view = BlockView { inner: w, prefix: format!("blocks.{}.", self.block) };
+        let view = BlockView::new(w, self.block);
         self.layers.forward(Run { g: &self.gpu, w: &view }, self.block, &mut state.block, tokens, &mut x, None, trace)?;
 
         let mixer = ResidualWeights::read(w, "mtp.hyper_connection_mixer", false)?;

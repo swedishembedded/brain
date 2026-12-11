@@ -98,6 +98,19 @@ impl QsaCache {
         copy
     }
 
+    /// Tokens the cache holds.
+    pub(crate) fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Forget every token from position `len` on: the rows stay where they are and the next call overwrites them. A
+    /// pooled key is read only for a group complete below the length, and the call that completes a group again pools
+    /// it again, so the cut needs no copy.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        assert!(len <= self.len as usize, "qwen4exp: a QSA cache of {} tokens cut to {len}", self.len);
+        self.len = len as u32;
+    }
+
     /// Device bytes a cache that has seen `tokens` tokens holds (its capacity doubles from the first one).
     pub(crate) fn bytes(text: &crate::config::TextConfig, tokens: usize) -> u64 {
         let (kv, id, ratio) = ((text.num_key_value_heads * text.head_dim) as u64, text.indexer.head_dim as u64, text.indexer.compress_ratio as u64);

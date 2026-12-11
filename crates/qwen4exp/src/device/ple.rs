@@ -124,14 +124,29 @@ impl PleLayer {
 
     /// The layer's contribution `[rows, hc * hidden]` for the stacked rows of the sequences `spans`: `tokens[i]` the
     /// next tokens of sequence `i`, whose state is `states[i]`; `x` the streams entering the layer. Advances every state.
-    pub(crate) fn forward(&self, c: &Ctx, w: &dyn Weights, states: &mut [&mut PleState], tokens: &[&[u32]], spans: &[Span], x: &DeviceBuffer) -> Result<DeviceBuffer, String> {
+    ///
+    /// With `after_rows` (a speculative verify), `after_rows[i]` receives sequence `i`'s state after each of its rows but
+    /// the last (the last is the state the call leaves): the hash history continued over the first `k` tokens and the
+    /// convolution window continued over the first `k` rows, so a rejected tail is undone by taking one of them.
+    pub(crate) fn forward(&self, c: &Ctx, w: &dyn Weights, states: &mut [&mut PleState], tokens: &[&[u32]], spans: &[Span], x: &DeviceBuffer, mut after_rows: Option<&mut [Vec<PleState>]>) -> Result<DeviceBuffer, String> {
         let g = &c.g;
         let n: u32 = spans.iter().map(|s| s.rows).sum();
         let (ch, hc, d) = (self.channels(), self.hc, self.hidden);
         let eos = self.layout.pad_id;
         let mut ids: Vec<u64> = Vec::with_capacity(n as usize);
+        let mut histories: Vec<Vec<NgramHistory>> = Vec::with_capacity(states.len());
         for (s, tokens) in states.iter_mut().zip(tokens) {
             let live: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(t)).filter(|&t| t != eos)).collect();
+            if after_rows.is_some() {
+                // The history after each prefix of the call's tokens: hashing continues it token by token.
+                let mut each = Vec::with_capacity(live.len().saturating_sub(1));
+                let mut h = s.history.clone();
+                for t in &live[..live.len().saturating_sub(1)] {
+                    h.hash(&self.layout, std::slice::from_ref(t));
+                    each.push(h.clone());
+                }
+                histories.push(each);
+            }
             ids.extend(s.history.hash(&self.layout, &live).into_iter().map(|id| id as u64));
         }
         let rows = g.storage_init("ple_rows", &w.ple_rows(self.layer, &ids)?);
@@ -150,13 +165,23 @@ impl PleLayer {
 
         // Each sequence's rows through its own convolution window.
         let branch = g.storage(u64::from(n * ch));
-        for (span, s) in spans.iter().zip(states.iter_mut()) {
+        for (i, (span, s)) in spans.iter().zip(states.iter_mut()).enumerate() {
             let input = c.span_rows(&normed, ch, *span, n);
             let conv = ShortConvShape::static_taps(span.rows, ch, self.taps, BaseLayout::ChannelMajor).dilated(self.dilation).with_history();
             let part = if spans.len() == 1 { branch.clone() } else { g.storage(u64::from(span.rows * ch)) };
             let next = g.storage(u64::from(ch * self.window_len()));
             g.submit(&[], &[short_conv_fwd(g, &self.short_conv, &conv, &input, None, &self.conv, None, Some(&s.window), &part), conv_state_tail_step(g, &self.short_conv, &conv, &input, &s.window, &next)]);
             c.put_span_rows(&part, &branch, ch, *span);
+            if let Some(after) = after_rows.as_deref_mut() {
+                // The window after the first `k` rows: the same tail step over those rows alone.
+                for (k, history) in (1..span.rows).zip(std::mem::take(&mut histories[i])) {
+                    let head = c.span_rows(&input, ch, Span { start: 0, rows: k }, span.rows);
+                    let shape = ShortConvShape::static_taps(k, ch, self.taps, BaseLayout::ChannelMajor).dilated(self.dilation).with_history();
+                    let window = g.storage(u64::from(ch * self.window_len()));
+                    g.submit(&[], &[conv_state_tail_step(g, &self.short_conv, &shape, &head, &s.window, &window)]);
+                    after[i].push(PleState { history, window });
+                }
+            }
             s.window = next;
         }
         let mut steps = Vec::new();

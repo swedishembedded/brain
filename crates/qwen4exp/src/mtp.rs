@@ -26,6 +26,11 @@
 //! - [`speculate`]: draft with the head, verify with the target in one forward, keep the longest agreeing prefix
 //!   (`model::serve::verify_proposals`) and roll the target's state back to it.
 
+/// The name a stored MTP file serves its joined fusion projection under: `[hidden, 2 * hidden]`, each row the row of
+/// `fc_embedding` followed by the row of `fc_hidden` (llama.cpp's `nextn.eh_proj`). A device load runs the fusion as this
+/// one product when the weights serve it.
+pub const EH_PROJ: &str = "mtp.eh_proj.weight";
+
 pub mod gguf;
 pub mod head;
 pub mod speculate;

@@ -26,12 +26,27 @@
 //! [`EngineOptions::prefix_entries`] of them, evicted least recently used; each holds the blocks its tokens cover, so
 //! the pool accounts for it and [`PagedDecoder::reclaim_prefix`] gives them back.
 //!
+//! # Speculative decoding
+//!
+//! The engine verifies proposals through the scheduler's speculation hooks (`model::serve::speculate`): a verify step is
+//! one batched forward over each sequence's next input and its proposals (`Qwen4Device::forward_verify`: the Gated
+//! DeltaNet rows decode steps one row at a time, the QSA and PLE rows a chunk), every row's logits returned, and
+//! [`PagedDecoder::commit_verified`] returns each sequence to the state after its kept rows (the per-row Gated DeltaNet
+//! and PLE states the verify kept, the QSA caches cut). Proposals come from the scheduler's drafter or, with an MTP
+//! head attached to the model (`Qwen4Device::attach_mtp`), from the head: every row the target runs (prompt chunks,
+//! decode steps, kept verify rows) is also run through the head paired with the target's streams (its catch-up), so a
+//! draft step starts from the last streams and the next token, chained [`EngineOptions::spec_draft`] deep at most. A
+//! sequence whose prefill began while the scheduler had drafter preparation off (`set_spec_prefill`) has no head state
+//! and decodes without drafts. Greedy output equals plain decoding token for token up to the reduction order of the
+//! batched products (as for any batch); a sampled request is settled by the shared module's rejection sampling over
+//! whole logits rows.
+//!
 //! # Scope
 //!
 //! A decode step is one batched forward over every running sequence (`Qwen4Device::forward_last_batch`: the rows
 //! stacked, every weight read once per step, each sequence's GDN, QSA and PLE state read and advanced in place); a
 //! prefill runs one sequence's chunk of at most [`EngineOptions::prefill_chunk`] tokens. The model may be split by
-//! layer range over several cards. Not built: speculative decoding, adapters, scoring passes.
+//! layer range over several cards. Not built: adapters, scoring passes.
 
 use std::collections::HashMap;
 
@@ -39,7 +54,7 @@ use model::paged::{BlockAllocator, BlockTable, KvNamespace};
 use model::serve::{PagedDecoder, PrefillProgress};
 
 use crate::config::TextConfig;
-use crate::device::{DeviceState, Qwen4Device};
+use crate::device::{DeviceState, HeadSeq, Qwen4Device, Verified};
 use crate::weights::Weights;
 
 /// Positions one block of the token accounting spans.
@@ -47,6 +62,12 @@ pub const BLOCK_TOKENS: u32 = 16;
 
 /// Candidates a decode step's top-k list holds at most.
 const TOPK_CAPACITY: usize = 64;
+
+/// Proposals a sequence verifies at most per step unless configured otherwise.
+pub const DEFAULT_SPEC_DRAFT: u32 = 3;
+
+/// The longest draft a verify takes: the scheduler's window bound.
+pub const MAX_SPEC_DRAFT: u32 = 7;
 
 /// How an engine is sized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,12 +80,15 @@ pub struct EngineOptions {
     pub prefill_chunk: u32,
     /// Prompt snapshots the prefix cache keeps (0 turns reuse off).
     pub prefix_entries: u32,
+    /// Proposals a sequence verifies at most per step (0: the engine does not speculate; at most [`MAX_SPEC_DRAFT`]).
+    pub spec_draft: u32,
 }
 
 impl EngineOptions {
-    /// `max_batch` sequences of up to `max_seq_len` tokens, prefilled 512 tokens at a time, four cached prompts.
+    /// `max_batch` sequences of up to `max_seq_len` tokens, prefilled 512 tokens at a time, four cached prompts,
+    /// [`DEFAULT_SPEC_DRAFT`] proposals a step.
     pub fn new(max_seq_len: u32, max_batch: u32) -> EngineOptions {
-        EngineOptions { max_seq_len, max_batch, prefill_chunk: 512, prefix_entries: 4 }
+        EngineOptions { max_seq_len, max_batch, prefill_chunk: 512, prefix_entries: 4, spec_draft: DEFAULT_SPEC_DRAFT }
     }
 
     /// Blocks of the token pool: every resident sequence at full length, and every cached prompt.
@@ -88,8 +112,18 @@ pub fn activation_bytes(text: &TextConfig, opts: &EngineOptions) -> u64 {
 /// A sequence in flight.
 struct Seq {
     state: DeviceState,
+    /// The MTP head's state, when the model has a head and the sequence's prefill prepared it.
+    head: Option<HeadSeq>,
     /// Prompt tokens already in the state.
     consumed: usize,
+}
+
+/// A verify forward waiting for [`PagedDecoder::commit_verified`]: the sequences' state rows and rows, and what the
+/// forward kept.
+struct PendingVerify {
+    rows: Vec<u32>,
+    tokens: Vec<Vec<u32>>,
+    verified: Verified,
 }
 
 /// A cached prompt: its tokens, the state after them, the last row's logits and the blocks it is charged.
@@ -97,6 +131,7 @@ struct PrefixEntry {
     namespace: KvNamespace,
     tokens: Vec<u32>,
     state: DeviceState,
+    head: Option<HeadSeq>,
     logits: Vec<f32>,
     table: BlockTable,
     used: u64,
@@ -114,6 +149,9 @@ pub struct Engine<W: Weights> {
     hits: u64,
     misses: u64,
     clock: u64,
+    /// Whether prompts that begin now prepare the MTP head (`PagedDecoder::set_spec_prefill`).
+    spec_prefill: bool,
+    verify: Option<PendingVerify>,
 }
 
 impl<W: Weights> Engine<W> {
@@ -121,8 +159,12 @@ impl<W: Weights> Engine<W> {
         if opts.max_batch == 0 || opts.max_seq_len == 0 || opts.prefill_chunk == 0 {
             return Err(format!("qwen4exp serve: {opts:?} serves nothing"));
         }
+        if opts.spec_draft > MAX_SPEC_DRAFT {
+            return Err(format!("qwen4exp serve: {} proposals a step; a verify takes at most {MAX_SPEC_DRAFT}", opts.spec_draft));
+        }
         let alloc = BlockAllocator::new(opts.pool_blocks(), BLOCK_TOKENS);
-        Ok(Engine { model, opts, alloc, seqs: HashMap::new(), free_rows: (0..opts.max_batch).rev().collect(), prefix: Vec::new(), hits: 0, misses: 0, clock: 0 })
+        let free_rows = (0..opts.max_batch).rev().collect();
+        Ok(Engine { model, opts, alloc, seqs: HashMap::new(), free_rows, prefix: Vec::new(), hits: 0, misses: 0, clock: 0, spec_prefill: true, verify: None })
     }
 
     pub fn model(&self) -> &Qwen4Device<W> {
@@ -133,9 +175,39 @@ impl<W: Weights> Engine<W> {
         &self.opts
     }
 
-    /// Device bytes one sequence's state holds at `tokens` tokens ([`Qwen4Device::state_bytes`]).
+    /// Device bytes one sequence's state holds at `tokens` tokens ([`Qwen4Device::state_bytes`]), with the MTP head's
+    /// cache when a head is attached.
     pub fn state_bytes(&self, tokens: u32) -> u64 {
-        self.model.state_bytes(tokens as usize)
+        let head = if self.model.has_mtp() { self.model.mtp_state_bytes(tokens as usize) } else { 0 };
+        self.model.state_bytes(tokens as usize) + head
+    }
+
+    /// A fresh head state for a sequence whose prefill begins now, when the model has a head and drafting is prepared.
+    fn fresh_head(&self) -> Option<HeadSeq> {
+        (self.model.has_mtp() && self.spec_prefill).then(|| self.model.mtp_fresh_seq())
+    }
+
+    /// Run the MTP head over the rows the target just consumed (`Qwen4Device::mtp_catch_up`) for the sequences
+    /// `rows` that keep a head state: `tokens[i]` from row `starts[i]` of `streams`.
+    fn catch_up(&mut self, rows: &[u32], tokens: &[&[u32]], streams: &gpu_core::DeviceBuffer, starts: &[u32]) {
+        let mut heads = Vec::new();
+        let (mut toks, mut from) = (Vec::new(), Vec::new());
+        let mut held: Vec<(u32, HeadSeq)> = Vec::new();
+        for ((&row, &t), &start) in rows.iter().zip(tokens).zip(starts) {
+            if let Some(head) = self.seqs.get_mut(&row).and_then(|s| s.head.take()) {
+                held.push((row, head));
+                toks.push(t);
+                from.push(start);
+            }
+        }
+        if held.is_empty() {
+            return;
+        }
+        heads.extend(held.iter_mut().map(|(_, h)| h));
+        self.model.mtp_catch_up(&mut heads, &toks, streams, &from).unwrap_or_else(|e| panic!("qwen4exp serve: {e}"));
+        for (row, head) in held {
+            self.seqs.get_mut(&row).expect("a live sequence").head = Some(head);
+        }
     }
 
     /// The sequence `table` runs, its state created (or resumed from the longest cached prefix of `prompt`) when the
@@ -146,7 +218,7 @@ impl<W: Weights> Engine<W> {
         }
         let row = self.free_rows.pop().unwrap_or_else(|| panic!("qwen4exp serve: more than {} sequences at once", self.opts.max_batch));
         table.set_state_row(row);
-        let (state, consumed) = match self.longest_prefix(table.kv_namespace(), prompt) {
+        let (state, head, consumed) = match self.longest_prefix(table.kv_namespace(), prompt) {
             Some(i) => {
                 self.clock += 1;
                 let entry = &mut self.prefix[i];
@@ -154,11 +226,14 @@ impl<W: Weights> Engine<W> {
                 let n = entry.tokens.len();
                 table.mark_cached(n as u32);
                 self.hits += n as u64;
-                (self.model.fork_state(&self.prefix[i].state), n)
+                let entry = &self.prefix[i];
+                // A snapshot filed without a head state resumes without one: the head never saw its rows.
+                let head = entry.head.as_ref().filter(|_| self.spec_prefill).map(|h| self.model.mtp_fork_seq(h));
+                (self.model.fork_state(&entry.state), head, n)
             }
-            None => (self.model.fresh_state(), 0),
+            None => (self.model.fresh_state(), self.fresh_head(), 0),
         };
-        self.seqs.insert(row, Seq { state, consumed });
+        self.seqs.insert(row, Seq { state, head, consumed });
         row
     }
 
@@ -167,8 +242,9 @@ impl<W: Weights> Engine<W> {
         self.prefix.iter().enumerate().filter(|(_, e)| e.namespace == namespace && prompt.starts_with(&e.tokens)).max_by_key(|(_, e)| e.tokens.len()).map(|(i, _)| i)
     }
 
-    /// File the state after `prompt` (copied) with its last logits, evicting the least recently used entry when full.
-    fn remember(&mut self, namespace: KvNamespace, prompt: &[u32], state: &DeviceState, logits: &[f32]) {
+    /// File the state after `prompt` (copied, with the head's) with its last logits, evicting the least recently used
+    /// entry when full.
+    fn remember(&mut self, namespace: KvNamespace, prompt: &[u32], state: &DeviceState, head: Option<&HeadSeq>, logits: &[f32]) {
         if self.opts.prefix_entries == 0 || self.prefix.iter().any(|e| e.namespace == namespace && e.tokens == prompt) {
             return;
         }
@@ -182,7 +258,8 @@ impl<W: Weights> Engine<W> {
             return;
         }
         self.clock += 1;
-        self.prefix.push(PrefixEntry { namespace, tokens: prompt.to_vec(), state: self.model.fork_state(state), logits: logits.to_vec(), table, used: self.clock });
+        let head = head.map(|h| self.model.mtp_fork_seq(h));
+        self.prefix.push(PrefixEntry { namespace, tokens: prompt.to_vec(), state: self.model.fork_state(state), head, logits: logits.to_vec(), table, used: self.clock });
     }
 
     /// Drop the least recently used cached prompt; the blocks it frees.
@@ -208,12 +285,49 @@ impl<W: Weights> Engine<W> {
         // The states leave the map for the call (one forward borrows them all) and go back after it.
         let mut seqs: Vec<Seq> = rows.iter().map(|row| self.seqs.remove(row).expect("a decoding sequence has a state")).collect();
         let tokens: Vec<&[u32]> = inputs.chunks(1).collect();
-        let logits = {
+        let with_head = seqs.iter().any(|s| s.head.is_some());
+        let ran = {
             let mut states: Vec<&mut DeviceState> = seqs.iter_mut().map(|s| &mut s.state).collect();
-            self.model.forward_last_batch(&mut states, &tokens)
+            if with_head {
+                self.model.forward_last_batch_streams(&mut states, &tokens).map(|(logits, streams)| (logits, Some(streams)))
+            } else {
+                self.model.forward_last_batch(&mut states, &tokens).map(|logits| (logits, None))
+            }
         };
-        self.seqs.extend(rows.into_iter().zip(seqs));
-        logits.unwrap_or_else(|e| panic!("qwen4exp serve: {e}"))
+        self.seqs.extend(rows.iter().copied().zip(seqs));
+        let (logits, streams) = ran.unwrap_or_else(|e| panic!("qwen4exp serve: {e}"));
+        if let Some(streams) = streams {
+            let starts: Vec<u32> = (0..rows.len() as u32).collect();
+            self.catch_up(&rows, &tokens, &streams, &starts);
+        }
+        logits
+    }
+
+    /// The verify forward over `rows[i]` (sequence `i`'s next input and its proposals) appended to `tables[i]`: every
+    /// row's logits per sequence; the forward waits for [`PagedDecoder::commit_verified`].
+    fn verify_rows(&mut self, tables: &mut [&mut BlockTable], rows: &[Vec<u32>]) -> Vec<Vec<Vec<f32>>> {
+        assert_eq!(tables.len(), rows.len(), "qwen4exp serve: one row list per sequence");
+        self.verify = None;
+        let state_rows: Vec<u32> = tables
+            .iter_mut()
+            .zip(rows)
+            .map(|(table, r)| {
+                table.reserve_or_raise(r.len() as u32, &mut self.alloc);
+                table.state_row().expect("a verified sequence was prefilled")
+            })
+            .collect();
+        let mut seqs: Vec<Seq> = state_rows.iter().map(|row| self.seqs.remove(row).expect("a verified sequence has a state")).collect();
+        let tokens: Vec<&[u32]> = rows.iter().map(Vec::as_slice).collect();
+        let verified = {
+            let mut states: Vec<&mut DeviceState> = seqs.iter_mut().map(|s| &mut s.state).collect();
+            self.model.forward_verify(&mut states, &tokens)
+        };
+        self.seqs.extend(state_rows.iter().copied().zip(seqs));
+        let verified = verified.unwrap_or_else(|e| panic!("qwen4exp serve: {e}"));
+        let vocab = self.model.text().vocab_size;
+        let out = verified.logits.iter().map(|l| l.chunks_exact(vocab).map(<[f32]>::to_vec).collect()).collect();
+        self.verify = Some(PendingVerify { rows: state_rows, tokens: rows.to_vec(), verified });
+        out
     }
 }
 
@@ -311,7 +425,14 @@ impl<W: Weights> PagedDecoder for Engine<W> {
         let want = (consumed + take) as u32;
         table.reserve_or_raise(want - table.len().min(want), &mut self.alloc);
         let seq = self.seqs.get_mut(&row).expect("the sequence was just created");
-        let logits = self.model.forward_last(&mut seq.state, chunk).unwrap_or_else(|e| panic!("qwen4exp serve: {e}"));
+        let logits = if seq.head.is_some() {
+            let (mut logits, streams) = self.model.forward_last_batch_streams(&mut [&mut seq.state], &[chunk]).unwrap_or_else(|e| panic!("qwen4exp serve: {e}"));
+            self.catch_up(&[row], &[chunk], &streams, &[0]);
+            logits.remove(0)
+        } else {
+            self.model.forward_last(&mut seq.state, chunk).unwrap_or_else(|e| panic!("qwen4exp serve: {e}"))
+        };
+        let seq = self.seqs.get_mut(&row).expect("the sequence was just created");
         seq.consumed += take;
         self.misses += take as u64;
         if seq.consumed < prompt.len() {
@@ -319,8 +440,10 @@ impl<W: Weights> PagedDecoder for Engine<W> {
         }
         let namespace = table.kv_namespace();
         let state = std::mem::replace(&mut self.seqs.get_mut(&row).expect("live").state, self.model.fresh_state());
-        self.remember(namespace, prompt, &state, &logits);
-        self.seqs.get_mut(&row).expect("live").state = state;
+        let head = self.seqs.get_mut(&row).expect("live").head.take();
+        self.remember(namespace, prompt, &state, head.as_ref(), &logits);
+        let seq = self.seqs.get_mut(&row).expect("live");
+        (seq.state, seq.head) = (state, head);
         PrefillProgress::Done(logits)
     }
 
@@ -372,5 +495,73 @@ impl<W: Weights> PagedDecoder for Engine<W> {
 
     fn forward_batched_logit_rows(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32]) -> Vec<Vec<f32>> {
         self.decode(tables, inputs)
+    }
+
+    fn spec_max_draft(&self) -> usize {
+        self.opts.spec_draft as usize
+    }
+
+    fn set_spec_prefill(&mut self, on: bool) {
+        self.spec_prefill = on;
+    }
+
+    /// The MTP head's greedy chained drafts for the sequences that keep a head state; none for the others.
+    fn draft(&mut self, queries: &[model::serve::DraftQuery], ks: &[usize]) -> Vec<Vec<u32>> {
+        let mut out = vec![Vec::new(); queries.len()];
+        let mut held: Vec<(usize, u32, HeadSeq)> = Vec::new();
+        for (i, (q, &k)) in queries.iter().zip(ks).enumerate() {
+            let row = q.table.state_row();
+            if let Some((row, head)) = row.filter(|_| k > 0).and_then(|row| Some((row, self.seqs.get_mut(&row)?.head.take()?))) {
+                held.push((i, row, head));
+            }
+        }
+        if held.is_empty() {
+            return out;
+        }
+        let next: Vec<u32> = held.iter().map(|(i, _, _)| *queries[*i].context.last().expect("a context holds the next input")).collect();
+        let windows: Vec<usize> = held.iter().map(|(i, _, _)| ks[*i]).collect();
+        let drafts = {
+            let mut heads: Vec<&mut HeadSeq> = held.iter_mut().map(|(_, _, h)| h).collect();
+            self.model.mtp_draft(&mut heads, &next, &windows)
+        };
+        let mut drafted = Vec::with_capacity(held.len());
+        for (i, row, head) in held {
+            self.seqs.get_mut(&row).expect("a live sequence").head = Some(head);
+            drafted.push(i);
+        }
+        for (i, d) in drafted.into_iter().zip(drafts.unwrap_or_else(|e| panic!("qwen4exp serve: {e}"))) {
+            out[i] = d;
+        }
+        out
+    }
+
+    fn forward_batched_verify(&mut self, tables: &mut [&mut BlockTable], rows: &[Vec<u32>], cands: usize) -> Vec<Vec<Vec<(u32, f32)>>> {
+        let k = cands.clamp(1, TOPK_CAPACITY);
+        self.verify_rows(tables, rows).iter().map(|seq| seq.iter().map(|row| top_k(row, k)).collect()).collect()
+    }
+
+    fn forward_batched_verify_logit_rows(&mut self, tables: &mut [&mut BlockTable], rows: &[Vec<u32>]) -> Vec<Vec<Vec<f32>>> {
+        self.verify_rows(tables, rows)
+    }
+
+    /// Settle the pending verify: each sequence back to the state after its kept rows, and its head caught up over them.
+    fn commit_verified(&mut self, tables: &mut [&mut BlockTable], keep: &[usize]) {
+        let PendingVerify { rows, tokens, verified } = self.verify.take().expect("qwen4exp serve: commit_verified without a verify");
+        assert_eq!(tables.len(), rows.len(), "qwen4exp serve: the commit is for the verified sequences");
+        let Verified { streams, tape, .. } = verified;
+        let mut seqs: Vec<Seq> = rows.iter().map(|row| self.seqs.remove(row).expect("a verified sequence has a state")).collect();
+        let committed = {
+            let mut states: Vec<&mut DeviceState> = seqs.iter_mut().map(|s| &mut s.state).collect();
+            self.model.commit_verify(&mut states, tape, keep)
+        };
+        self.seqs.extend(rows.iter().copied().zip(seqs));
+        committed.unwrap_or_else(|e| panic!("qwen4exp serve: {e}"));
+        let starts: Vec<u32> = tokens.iter().scan(0u32, |at, t| {
+            let start = *at;
+            *at += t.len() as u32;
+            Some(start)
+        }).collect();
+        let kept: Vec<&[u32]> = tokens.iter().zip(keep).map(|(t, &k)| &t[..k]).collect();
+        self.catch_up(&rows, &kept, &streams, &starts);
     }
 }

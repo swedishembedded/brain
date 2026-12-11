@@ -20,17 +20,25 @@
 //!
 //! The mapping is checked in both directions against the manifest's MTP entries: a canonical tensor no file tensor
 //! holds, a file tensor no canonical tensor claims, and a size mismatch are each refused by name.
+//!
+//! For a device load ([`Weights::stored`]) the file is lent in the encodings it stores: every element-range parameter
+//! as its tensor or slice, the block's routed experts of each projection as one bank, and `nextn.eh_proj` whole under
+//! [`super::EH_PROJ`] (a column half is no byte range of a block format, so the device runs the fusion as the
+//! one joined product llama.cpp runs).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use checkpoint::gguf::{GgmlType, MmapGguf};
+use checkpoint::remap::{Fetch, RemapSource};
+use checkpoint::TensorSource;
+use gpu_core::select::Dtype;
 
 use crate::config::Qwen4Config;
 use crate::gguf::plan::{block_leaf, whole};
 use crate::gguf::{ArtifactKind, Class, GgufError, TensorInfo};
 use crate::manifest::{Layout, Manifest, Site};
-use crate::weights::Weights;
+use crate::weights::{expert_bank_name, Weights};
 
 /// Where a canonical tensor of the head lies in the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +129,38 @@ pub fn plan(cfg: &Qwen4Config, tensors: &[TensorInfo]) -> Result<BTreeMap<String
 pub struct GgufMtpSource {
     mg: MmapGguf,
     sources: BTreeMap<String, MtpSource>,
+    /// What the stored view reads for each name it lends (module documentation).
+    fetches: HashMap<String, Fetch>,
+}
+
+/// The stored view's plan over `sources`: element ranges as their tensor or slice, each projection's routed experts
+/// as one bank when one tensor holds exactly their stack, and the joined fusion whole.
+fn fetch_plan(mg: &MmapGguf, cfg: &Qwen4Config, sources: &BTreeMap<String, MtpSource>) -> HashMap<String, Fetch> {
+    let mut fetches = HashMap::with_capacity(sources.len() + 4);
+    for (canonical, source) in sources {
+        if let MtpSource::Elems { tensor, elems } = source {
+            let whole = elems.start == 0 && mg.numel(tensor) == Some((elems.end - elems.start) as usize);
+            let fetch = if whole { Fetch::Whole(tensor.clone()) } else { Fetch::Slice { name: tensor.clone(), start: elems.start as usize, len: (elems.end - elems.start) as usize } };
+            fetches.insert(canonical.clone(), fetch);
+        }
+    }
+    let experts = cfg.text.moe.num_experts;
+    for proj in ["gate", "up", "down"] {
+        let part = |e: usize| match sources.get(&format!("mtp.blocks.0.mlp.experts.{e}.{proj}.weight")) {
+            Some(MtpSource::Elems { tensor, elems }) => Some((tensor, elems)),
+            _ => None,
+        };
+        let Some((tensor, first)) = part(0) else { continue };
+        let one = first.end - first.start;
+        let stacked = (0..experts).all(|e| part(e).is_some_and(|(t, r)| t == tensor && r.start == e as u64 * one && r.end == (e as u64 + 1) * one));
+        if stacked && mg.numel(tensor) == Some(experts * one as usize) {
+            fetches.insert(expert_bank_name(0, proj).replacen("blocks.", "mtp.blocks.", 1), Fetch::Whole(tensor.clone()));
+        }
+    }
+    if let Some(MtpSource::Columns { tensor, .. }) = sources.get("mtp.fc_hidden.weight") {
+        fetches.insert(super::EH_PROJ.to_string(), Fetch::Whole(tensor.clone()));
+    }
+    fetches
 }
 
 impl GgufMtpSource {
@@ -146,8 +186,21 @@ impl GgufMtpSource {
                 Ok(TensorInfo { name: name.clone(), shape: mg.shape(name).unwrap_or_default().to_vec(), ty })
             })
             .collect::<Result<Vec<_>, GgufError>>()?;
-        let sources = plan(cfg, &tensors)?;
-        Ok(GgufMtpSource { mg, sources })
+        let mut sources = plan(cfg, &tensors)?;
+        let fetches = fetch_plan(&mg, cfg, &sources);
+        // The joined fusion, read as stored by a device load.
+        if let Some(MtpSource::Columns { tensor, rows, row_len, .. }) = sources.get("mtp.fc_hidden.weight").cloned() {
+            sources.insert(super::EH_PROJ.to_string(), MtpSource::Elems { tensor, elems: 0..rows * row_len });
+        }
+        Ok(GgufMtpSource { mg, sources, fetches })
+    }
+
+    /// The file tensor that holds canonical tensor or expert bank `name`.
+    fn holder(&self, name: &str) -> Result<&str, String> {
+        match self.fetches.get(name) {
+            Some(Fetch::Whole(tensor) | Fetch::Slice { name: tensor, .. }) => Ok(tensor),
+            _ => self.source(name).map(MtpSource::tensor),
+        }
     }
 
     fn source(&self, name: &str) -> Result<&MtpSource, String> {
@@ -192,5 +245,25 @@ impl Weights for GgufMtpSource {
 
     fn ple_rows(&self, layer: usize, _rows: &[u64]) -> Result<Vec<f32>, String> {
         Err(format!("the MTP file holds no N-gram table (asked for layer {layer})"))
+    }
+
+    /// The file under canonical names, in the encodings it stores (module documentation).
+    fn stored(&self) -> Option<Box<dyn TensorSource + '_>> {
+        Some(Box::new(RemapSource::new(&self.mg, self.fetches.clone())))
+    }
+
+    /// Floats at their own width; a block format at the tier [`::gguf::held_tier`] names for it when the view lends its
+    /// blocks, at int8 when it does not.
+    fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+        let tensor = self.holder(name)?;
+        let (_, ty) = self.mg.raw_tensor_bytes(tensor).ok_or_else(|| format!("{tensor} has no data"))?;
+        let ty = GgmlType::from_id(ty).ok_or_else(|| format!("{tensor} is stored in ggml type {ty}, which has no decoder"))?;
+        Ok(match ty {
+            GgmlType::F32 => Dtype::F32,
+            GgmlType::F16 => Dtype::F16,
+            GgmlType::BF16 => Dtype::BF16,
+            _ if self.stored().is_some_and(|view| view.raw_block_layout(name).is_some()) => ::gguf::held_tier(ty),
+            _ => Dtype::I8,
+        })
     }
 }

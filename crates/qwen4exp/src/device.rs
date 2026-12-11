@@ -58,8 +58,10 @@
 
 mod gdn;
 mod moe;
+mod mtp;
 mod ple;
 mod qsa;
+mod verify;
 
 use checkpoint::packed::{BoundedWorkspace, MemoryBudget};
 use checkpoint::TensorSource;
@@ -74,7 +76,11 @@ use crate::weights::Weights;
 use crate::Qwen4Config;
 
 pub use gdn::GdnStateView;
+pub use mtp::{HeadSeq, HeadState, HeadStep};
 pub use qsa::QsaCacheView;
+pub use verify::VerifyTape;
+
+use verify::LayerSnaps;
 
 /// Elements of a tensor read from the [`Weights`] and uploaded at a time.
 const UPLOAD_BLOCK: u64 = 1 << 22;
@@ -522,6 +528,8 @@ pub struct Qwen4Device<W: Weights> {
     head: Weight,
     mixer: Residual,
     layers: Vec<Layer>,
+    /// The MTP head, on the last stage's card, when one is attached ([`Self::attach_mtp`]).
+    mtp: Option<mtp::MtpBlock>,
 }
 
 impl Qwen4Device<Qwen4Source> {
@@ -596,7 +604,7 @@ impl<W: Weights> Qwen4Device<W> {
             ctxs.push(Ctx { g: gpu, ops, slots, text: text.clone(), stored_banks });
         }
         let missing = |what: &str| format!("qwen4exp: no stage holds the {what}");
-        Ok(Qwen4Device { weights, stages: ctxs, stage_of, embed: embed.ok_or_else(|| missing("embedding"))?, head: head.ok_or_else(|| missing("head"))?, mixer: mixer.ok_or_else(|| missing("mixer"))?, layers })
+        Ok(Qwen4Device { weights, stages: ctxs, stage_of, embed: embed.ok_or_else(|| missing("embedding"))?, head: head.ok_or_else(|| missing("head"))?, mixer: mixer.ok_or_else(|| missing("mixer"))?, layers, mtp: None })
     }
 
     pub fn text(&self) -> &TextConfig {
@@ -631,6 +639,10 @@ impl<W: Weights> Qwen4Device<W> {
                 Mixer::Qsa(q) => q.weights().into_iter().for_each(|w| add(of(w))),
             }
             layer.moe.held().into_iter().for_each(&mut add);
+        }
+        if let Some(head) = &self.mtp {
+            head.weights().into_iter().for_each(|w| add(of(w)));
+            head.held().into_iter().for_each(&mut add);
         }
         held
     }
@@ -686,14 +698,40 @@ impl<W: Weights> Qwen4Device<W> {
     /// The next-token logits `[vocab]` after `tokens` (a prompt chunk or one decoded token), advancing `state`: the
     /// head runs on the last row only.
     pub fn forward_last(&self, state: &mut DeviceState, tokens: &[u32]) -> Result<Vec<f32>, String> {
-        Ok(self.run(&mut [state], &[tokens], None, true)?.remove(0))
+        Ok(self.run(&mut [state], &[tokens], None, Pass::LAST, None)?.logits.remove(0))
     }
 
     /// [`Self::forward_last`] for several sequences in one forward (module documentation): `tokens[i]` (one decoded
     /// token, or a chunk) continues `states[i]`; the next-token logits `[vocab]` of each, in order. Every sequence's
     /// numbers are the ones it computes alone, up to the reduction order of the row-batched products.
     pub fn forward_last_batch(&self, states: &mut [&mut DeviceState], tokens: &[&[u32]]) -> Result<Vec<Vec<f32>>, String> {
-        self.run(states, tokens, None, true)
+        Ok(self.run(states, tokens, None, Pass::LAST, None)?.logits)
+    }
+
+    /// [`Self::forward_last_batch`] that also keeps the streams every row leaves the last decoder layer with, before the
+    /// model-level mixer (`[rows, hc * hidden]`, stacked as the rows are, on the card that holds the head): the `h` the
+    /// MTP head pairs with the next token.
+    pub fn forward_last_batch_streams(&self, states: &mut [&mut DeviceState], tokens: &[&[u32]]) -> Result<(Vec<Vec<f32>>, DeviceBuffer), String> {
+        let ran = self.run(states, tokens, None, Pass { all_rows: false, streams: true }, None)?;
+        Ok((ran.logits, ran.streams.expect("the pass keeps its streams")))
+    }
+
+    /// A speculative verify (module [`verify`]): `tokens[i]` (a sequence's next input and the proposals after it) continues
+    /// `states[i]` as a chunk would, every row's logits returned, and each sequence's state after every row but its last
+    /// kept so that [`Self::commit_verify`] can return it to any row boundary. The Gated DeltaNet rows are decode steps
+    /// taken one row at a time (the same kernels and order as a plain decode step), the QSA rows a chunk, the PLE rows a
+    /// chunk whose window and history are also continued over each prefix.
+    pub fn forward_verify(&self, states: &mut [&mut DeviceState], tokens: &[&[u32]]) -> Result<Verified, String> {
+        let mut tape = VerifyTape::new(states.iter().map(|s| s.len).collect(), tokens.iter().map(|t| t.len()).collect(), self.layers.len());
+        let ran = self.run(states, tokens, None, Pass { all_rows: true, streams: true }, Some(&mut tape))?;
+        Ok(Verified { logits: ran.logits, streams: ran.streams.expect("the pass keeps its streams"), tape })
+    }
+
+    /// Settle a verify: sequence `i` keeps its first `keep[i]` rows (`1..=` the rows it verified) and is returned to the
+    /// state after them: each Gated DeltaNet layer's recurrent state and window and each PLE layer's window and history
+    /// taken from the tape, each QSA cache cut to the kept length. `states` are the verify's, in its order.
+    pub fn commit_verify(&self, states: &mut [&mut DeviceState], tape: VerifyTape, keep: &[usize]) -> Result<(), String> {
+        tape.commit(states, keep)
     }
 
     /// GDN layer `layer`'s recurrent state and convolution window in `state`, read back; `None` for a QSA layer.
@@ -724,39 +762,60 @@ impl<W: Weights> Qwen4Device<W> {
     /// token), advancing `state`; the stages a host forward records under the same names recorded in `trace` when one
     /// is given.
     pub fn forward(&self, state: &mut DeviceState, tokens: &[u32], trace: Option<&mut Trace>) -> Result<Vec<f32>, String> {
-        Ok(self.run(&mut [state], &[tokens], trace, false)?.remove(0))
+        Ok(self.run(&mut [state], &[tokens], trace, Pass::ALL, None)?.logits.remove(0))
     }
 
-    /// The logits of every sequence of a batch (module documentation), the head over every row or each sequence's last;
-    /// each state advanced by its tokens. A trace records the batch's stacked rows.
-    fn run(&self, states: &mut [&mut DeviceState], tokens: &[&[u32]], mut trace: Option<&mut Trace>, last_only: bool) -> Result<Vec<Vec<f32>>, String> {
-        let c = &self.stages[0];
-        let text = &c.text;
-        let (d, hc, vocab) = (text.hidden_size as u32, text.hc.count as u32, text.vocab_size);
-        if states.len() != tokens.len() || tokens.is_empty() {
-            return Err(format!("qwen4exp: {} states for {} token lists", states.len(), tokens.len()));
-        }
-        if tokens.iter().any(|t| t.is_empty()) {
+    /// The token ids of a batch checked and stacked: the ids on the first stage's card and each sequence's span.
+    fn stack_tokens(&self, tokens: &[&[u32]]) -> Result<(Vec<u32>, Vec<Span>), String> {
+        let vocab = self.text().vocab_size;
+        if tokens.is_empty() || tokens.iter().any(|t| t.is_empty()) {
             return Err("qwen4exp: no tokens to run".into());
         }
         if let Some(t) = tokens.iter().flat_map(|t| t.iter()).find(|&&t| t as usize >= vocab) {
             return Err(format!("qwen4exp: token id {t} is outside the {vocab}-token vocabulary"));
         }
-        if let Some(st) = states.iter().find(|s| s.layers.len() != self.layers.len()) {
-            return Err(format!("qwen4exp: a state of {} layers for a {}-layer model", st.layers.len(), self.layers.len()));
-        }
         let all: Vec<u32> = tokens.concat();
-        let rows = u32::try_from(all.len()).map_err(|_| "qwen4exp: too many tokens in one call".to_string())?;
-        let spans = Span::stacked(tokens.iter().map(|t| t.len()));
+        u32::try_from(all.len()).map_err(|_| "qwen4exp: too many tokens in one call".to_string())?;
+        Ok((all, Span::stacked(tokens.iter().map(|t| t.len()))))
+    }
+
+    /// The embedding rows `[rows, hidden]` of `all`, on the card of stage `to`.
+    fn embed(&self, all: &[u32], to: usize, trace: &mut Option<&mut Trace>) -> DeviceBuffer {
+        let c = &self.stages[0];
+        let rows = all.len() as u32;
+        let d = c.text.hidden_size as u32;
         let ids = c.g.storage(u64::from(rows));
-        c.g.write_at(&ids, 0, &all);
+        c.g.write_at(&ids, 0, all);
         let mut s = Vec::new();
         let embedded = c.g.storage(u64::from(rows * d));
         c.ops.embed(&mut s, &self.embed, &ids, rows, &embedded);
-        let mut x = c.g.storage(u64::from(rows * hc * d));
-        s.push(c.g.step(c.slots.kv_expand, &[&embedded, &x], &[rows, hc, hc, d, d, hc * d, 0], rows * hc * d));
         c.g.submit(&[], &s);
-        c.tap(&mut trace, || "embed_tokens.out".into(), &embedded, (rows * d) as usize);
+        c.tap(trace, || "embed_tokens.out".into(), &embedded, (rows * d) as usize);
+        if to == 0 {
+            embedded
+        } else {
+            model::shard::carry(&c.g, &embedded, (rows * d) as usize, &self.stages[to].g)
+        }
+    }
+
+    /// The logits of every sequence of a batch (module documentation), the head over every row or each sequence's last;
+    /// each state advanced by its tokens. A trace records the batch's stacked rows. A verify pass keeps the per-row
+    /// states in `tape`.
+    fn run(&self, states: &mut [&mut DeviceState], tokens: &[&[u32]], mut trace: Option<&mut Trace>, pass: Pass, mut tape: Option<&mut VerifyTape>) -> Result<Ran, String> {
+        let c = &self.stages[0];
+        let text = &c.text;
+        let (d, hc, vocab) = (text.hidden_size as u32, text.hc.count as u32, text.vocab_size);
+        if states.len() != tokens.len() {
+            return Err(format!("qwen4exp: {} states for {} token lists", states.len(), tokens.len()));
+        }
+        if let Some(st) = states.iter().find(|s| s.layers.len() != self.layers.len()) {
+            return Err(format!("qwen4exp: a state of {} layers for a {}-layer model", st.layers.len(), self.layers.len()));
+        }
+        let (all, spans) = self.stack_tokens(tokens)?;
+        let rows = all.len() as u32;
+        let embedded = self.embed(&all, 0, &mut trace);
+        let mut x = c.g.storage(u64::from(rows * hc * d));
+        c.g.submit(&[], &[c.g.step(c.slots.kv_expand, &[&embedded, &x], &[rows, hc, hc, d, d, hc * d, 0], rows * hc * d)]);
 
         let width = (rows * hc * d) as usize;
         let mut at = 0;
@@ -766,7 +825,8 @@ impl<W: Weights> Qwen4Device<W> {
                 at = self.stage_of[l];
             }
             let mut layer_states: Vec<&mut LayerState> = states.iter_mut().map(|st| &mut st.layers[l]).collect();
-            x = self.layer(l, layer, &mut layer_states, tokens, &spans, &x, &mut trace)?;
+            let snaps = tape.as_deref_mut().map(|t| t.layer(l));
+            x = self.layer(self.ctx(l), l, layer, &mut layer_states, tokens, &spans, &x, &mut trace, snaps)?;
         }
         for (st, t) in states.iter_mut().zip(tokens) {
             st.len += t.len();
@@ -779,7 +839,7 @@ impl<W: Weights> Qwen4Device<W> {
 
         let read = self.mixer.read(c, &x, rows, "hyper_connection_mixer", &mut trace);
         let mut s = Vec::new();
-        let (head_in, head_rows) = if last_only && rows as usize > spans.len() {
+        let (head_in, head_rows) = if !pass.all_rows && rows as usize > spans.len() {
             let lasts = c.g.storage(u64::from(spans.len() as u32 * d));
             for (i, span) in spans.iter().enumerate() {
                 s.push(c.copy_rows(&read.read, &lasts, 1, d, (d, (span.start + span.rows - 1) * d), (d, i as u32 * d)));
@@ -794,15 +854,16 @@ impl<W: Weights> Qwen4Device<W> {
         if let Some(trace) = trace {
             trace.put(|| "logits".into(), &logits);
         }
-        let per_seq = |i: usize, span: &Span| if last_only { i * vocab..(i + 1) * vocab } else { span.start as usize * vocab..(span.start + span.rows) as usize * vocab };
-        Ok(spans.iter().enumerate().map(|(i, span)| logits[per_seq(i, span)].to_vec()).collect())
+        let per_seq = |i: usize, span: &Span| if pass.all_rows { span.start as usize * vocab..(span.start + span.rows) as usize * vocab } else { i * vocab..(i + 1) * vocab };
+        let logits = spans.iter().enumerate().map(|(i, span)| logits[per_seq(i, span)].to_vec()).collect();
+        Ok(Ran { logits, streams: pass.streams.then_some(x) })
     }
 
-    /// Decoder layer `l` over the stacked streams `x [rows, hc * hidden]` of the batch's sequences (`spans`, each with
-    /// its state in `states` and its `tokens`), the new streams returned, every state advanced.
+    /// Decoder layer `l` (held on `c`) over the stacked streams `x [rows, hc * hidden]` of the batch's sequences
+    /// (`spans`, each with its state in `states` and its `tokens`), the new streams returned, every state advanced. A
+    /// verify pass (`snaps`) takes the Gated DeltaNet rows one at a time and keeps every state between them.
     #[allow(clippy::too_many_arguments)]
-    fn layer(&self, l: usize, layer: &Layer, states: &mut [&mut LayerState], tokens: &[&[u32]], spans: &[Span], x: &DeviceBuffer, trace: &mut Option<&mut Trace>) -> Result<DeviceBuffer, String> {
-        let c = self.ctx(l);
+    fn layer(&self, c: &Ctx, l: usize, layer: &Layer, states: &mut [&mut LayerState], tokens: &[&[u32]], spans: &[Span], x: &DeviceBuffer, trace: &mut Option<&mut Trace>, snaps: Option<&mut LayerSnaps>) -> Result<DeviceBuffer, String> {
         let width = (c.text.hc.count * c.text.hidden_size) as u32;
         let rows: u32 = spans.iter().map(|s| s.rows).sum();
         c.tap(trace, || format!("layers.{l}.in"), x, (rows * width) as usize);
@@ -821,12 +882,16 @@ impl<W: Weights> Qwen4Device<W> {
                 }
             }
         }
+        let (mut ple_snaps, mut gdn_snaps) = match snaps {
+            Some(LayerSnaps { gdn, ple }) => (Some(&mut ple[..]), Some(&mut gdn[..])),
+            None => (None, None),
+        };
         let mut x = x.clone();
         if let Some(ple) = &layer.ple {
             if ple_states.len() != spans.len() {
                 return Err(format!("qwen4exp: layer {l} is a PLE layer but {} of {} states carry its window", ple_states.len(), spans.len()));
             }
-            let contribution = ple.forward(c, &self.weights, &mut ple_states, tokens, spans, &x)?;
+            let contribution = ple.forward(c, &self.weights, &mut ple_states, tokens, spans, &x, ple_snaps.take())?;
             c.tap(trace, || format!("layers.{l}.ple.out"), &contribution, (rows * width) as usize);
             let (sum, step) = c.add(&x, &contribution, rows * width);
             c.g.submit(&[], &[step]);
@@ -835,7 +900,10 @@ impl<W: Weights> Qwen4Device<W> {
 
         let read = layer.attn.read(c, &x, rows, &format!("layers.{l}.attn_hyper_connection"), trace);
         let out = match &layer.mixer {
-            Mixer::Gdn(gdn) if gdn_states.len() == spans.len() => gdn.forward(c, l, &gdn_states, &read.read, spans, trace),
+            Mixer::Gdn(gdn) if gdn_states.len() == spans.len() => match gdn_snaps.take() {
+                Some(snaps) if spans.iter().any(|s| s.rows > 1) => verify::gdn_rows(c, l, gdn, &gdn_states, &read.read, spans, snaps),
+                _ => gdn.forward(c, l, &gdn_states, &read.read, spans, trace),
+            },
             Mixer::Qsa(qsa) if qsa_caches.len() == spans.len() => qsa.forward(c, l, &mut qsa_caches, &read.read, spans, trace)?,
             _ => return Err(format!("qwen4exp: layer {l}'s state is for another mixer")),
         };
@@ -848,4 +916,35 @@ impl<W: Weights> Qwen4Device<W> {
         c.tap(trace, || format!("layers.{l}.out"), &x, (rows * width) as usize);
         Ok(x)
     }
+}
+
+/// Which rows a forward's head reads and whether the streams entering the model-level mixer are kept.
+#[derive(Clone, Copy)]
+struct Pass {
+    /// The head over every row; otherwise over each sequence's last.
+    all_rows: bool,
+    streams: bool,
+}
+
+impl Pass {
+    const LAST: Pass = Pass { all_rows: false, streams: false };
+    const ALL: Pass = Pass { all_rows: true, streams: false };
+}
+
+/// What a batched forward produced.
+struct Ran {
+    /// Per sequence: `[vocab]` (its last row) or `[rows, vocab]` (every row), as the pass asked.
+    logits: Vec<Vec<f32>>,
+    /// The stacked streams `[rows, hc * hidden]` entering the model-level mixer, on the last stage's card.
+    streams: Option<DeviceBuffer>,
+}
+
+/// What [`Qwen4Device::forward_verify`] produced: every row's logits, the streams every row leaves the last layer with,
+/// and the per-row states [`Qwen4Device::commit_verify`] settles from.
+pub struct Verified {
+    /// Per sequence, `[rows, vocab]`: row `j` scores the token after the sequence's `j`-th verified token.
+    pub logits: Vec<Vec<f32>>,
+    /// `[rows, hc * hidden]`, the sequences' rows stacked in order, on the card that holds the head.
+    pub streams: DeviceBuffer,
+    pub tape: VerifyTape,
 }

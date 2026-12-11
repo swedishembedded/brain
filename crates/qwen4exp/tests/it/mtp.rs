@@ -34,6 +34,8 @@ use crate::manifest::real_config;
 use crate::model::{errors, GoldenWeights, Tensors};
 use crate::support::TempDir;
 
+mod device;
+
 const DUMPER: &str = "tools/goldens/qwen4exp_dump_mtp.py";
 const GOLDEN: &str = "golden/qwen4exp/tiny-mtp";
 const MTP_TENSORS: &str = include_str!("../fixtures/gguf-mtp-tensors.tsv");

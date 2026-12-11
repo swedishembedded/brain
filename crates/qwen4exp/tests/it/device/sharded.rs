@@ -37,7 +37,7 @@ const GIB: u64 = 1 << 30;
 
 /// The selected cards for a two-stage split, opened once for the test binary and shared, or `None` (skipped by name)
 /// when fewer than two are selected.
-pub(super) fn two_cards() -> Option<(Gpu, Gpu)> {
+pub(crate) fn two_cards() -> Option<(Gpu, Gpu)> {
     static CARDS: std::sync::OnceLock<Result<(Gpu, Gpu), String>> = std::sync::OnceLock::new();
     let opened = CARDS.get_or_init(|| {
         let cards = gpu_core::testgpu::stage_cards(None, 2)?;
@@ -79,7 +79,7 @@ fn compare(case: &str, single: &[Vec<f32>], split: &[Vec<f32>]) -> f64 {
 }
 
 /// Two stages at layer `cut` on `(first, second)`.
-pub(super) fn split_at(first: Gpu, second: Gpu, cut: usize, layers: usize) -> Vec<(Gpu, Shard)> {
+pub(crate) fn split_at(first: Gpu, second: Gpu, cut: usize, layers: usize) -> Vec<(Gpu, Shard)> {
     vec![
         (first, Shard { start: 0, end: cut, embed: true, head: false, gpu_index: 0 }),
         (second, Shard { start: cut, end: layers, embed: false, head: true, gpu_index: 1 }),
