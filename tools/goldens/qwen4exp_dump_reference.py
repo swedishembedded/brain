@@ -262,7 +262,7 @@ CASES = {
 
 class Recorder:
     def __init__(self):
-        self.phase = None
+        self.phase: str | None = None
         self.taps = {}
         self.current = {}
 

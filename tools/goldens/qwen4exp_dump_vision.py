@@ -302,7 +302,7 @@ def main():
         "tensors": {k: list(v.shape) for k, v in sorted(out.items())},
         "cases": {
             "image": {"fixture": "image.png", "questions": QUESTIONS["image"], "text": cases["image"]["text"]},
-            "video": {"fixtures": [f"frame_{i}.png" for i in range(VIDEO_FRAMES)], "fps": VIDEO_FPS, "frames_indices": list(range(VIDEO_FRAMES)), "sampling": "none (the frames are given; 2 fps sampling is the processor's)", "questions": QUESTIONS["video"], "text": cases["video"]["text"]},
+            "video": {"fixtures": [f"frame_{i}.png" for i in range(VIDEO_FRAMES)], "fps": VIDEO_FPS, "frames_indices": list(range(VIDEO_FRAMES)), "sampling": "none (the frames are given; sampling at two frames per second is the processor's)", "questions": QUESTIONS["video"], "text": cases["video"]["text"]},
         },
         "logit_rows": LOGIT_ROWS,
         "run": {"threads": args.threads, "dtype": "float32", "seconds": round(time.time() - t0), "attn_implementation": "eager"},

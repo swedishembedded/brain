@@ -28,6 +28,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("slice_helpers", os.path.join(HERE, "qwen4exp_dump_real_slice.py"))
+if spec is None or spec.loader is None:
+    sys.exit("cannot load qwen4exp_dump_real_slice.py beside this script")
 slice_helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(slice_helpers)
 

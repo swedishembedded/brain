@@ -82,6 +82,7 @@ import json
 import os
 import re
 import sys
+from typing import Any, cast
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import qwen4exp_dump_reference as base  # noqa: E402
@@ -97,7 +98,7 @@ from torch import nn  # noqa: E402
 ref = base.ref
 REC = base.REC
 PREFILL = base.PREFILL
-MTP_CONFIG = {"hybrid": True, "layer_types": ["full_attention"], "num_hidden_layers": 1, "rope_theta": base.TEXT["rope_parameters"]["rope_theta"]}
+MTP_CONFIG = {"hybrid": True, "layer_types": ["full_attention"], "num_hidden_layers": 1, "rope_theta": cast(Any, base.TEXT)["rope_parameters"]["rope_theta"]}
 
 
 class MtpHead(nn.Module):
@@ -169,7 +170,7 @@ def release_mtp_names(ref_dir):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--ref", required=True, help="qwen4exp resources dir (REVISIONS.md, reference/, hf-qwen4/)")
     ap.add_argument("--golden", default=os.path.join("testdata", "golden", "qwen4exp", "tiny"))
     ap.add_argument("--out", default=os.path.join("testdata", "golden", "qwen4exp", "tiny-mtp"))
@@ -189,7 +190,7 @@ def main():
     tokens = torch.tensor(golden["run"]["tokens"])
     release_names = release_mtp_names(args.ref)
 
-    manifest = {"cases": {}}
+    manifest: dict[str, Any] = {"cases": {}}
     mtp_state = None
     for case in base.CASES:
         sub = "checkpoint" if case == "r2" else f"checkpoint-{case}"

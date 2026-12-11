@@ -136,8 +136,8 @@ fn grid(golden: &Taps, kind: &str) -> [u32; 3] {
     let g = &golden[&format!("{kind}/grid_thw")];
     [g[0] as u32, g[1] as u32, g[2] as u32]
 }
-
-/// The clip's placement: the frame indices a 2 fps clip of seven frames samples are 0..7.
+/// The clip's placement: a clip of seven frames sampled at two frames per second takes the frame indices 0..7.
+/// The clip's placement: the frame indices a clip of seven frames sampled at two frames per second takes are 0..7.
 fn clip(f: &Fixture, golden_grid: [u32; 3]) -> VideoPlacement {
     let indices: Vec<u64> = (0..FRAMES as u64).collect();
     VideoPlacement { grid_thw: golden_grid, timestamps_s: video_timestamps(&indices, FPS, f.tower.spec().video.temporal_patch_size) }
