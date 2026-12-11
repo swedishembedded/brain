@@ -236,26 +236,36 @@ pub(crate) struct ArchEntry {
     pub(crate) chat: Option<ChatEntry>,
     /// Has an implementation of the supervised chat LoRA fine-tuner.
     pub chat_lora_fine_tune: bool,
+    /// How the family opens its vocabulary and chat template when its release does not ship them as a top-level
+    /// `tokenizer.json` and Jinja template (the default, [`crate::finetune::tokenizer_and_template`]), or encodes a
+    /// training record by a protocol of its own.
+    pub chat_protocol: Option<ChatProtocolFn>,
     study: StudyFn,
     improve: ImproveFn,
 }
 
 impl ArchEntry {
     pub(crate) const fn of<A: StudyArch>() -> ArchEntry {
-        ArchEntry { id: A::ID, family: A::FAMILY, token_objectives: A::TOKEN_OBJECTIVES, chat_fine_tune: false, chat: None, chat_lora_fine_tune: A::CHAT_LORA_FINE_TUNE, study: run_for::<A>, improve: run_improve_dyn::<A> }
+        ArchEntry { id: A::ID, family: A::FAMILY, token_objectives: A::TOKEN_OBJECTIVES, chat_fine_tune: false, chat: None, chat_lora_fine_tune: A::CHAT_LORA_FINE_TUNE, chat_protocol: None, study: run_for::<A>, improve: run_improve_dyn::<A> }
     }
 
     /// The row of an architecture that only has a [`model::finetune::ChatTrainer`]: the generic full-parameter
     /// fine-tuner, raw-text pretraining and (where the trainer declares it) from-scratch initialization run on it,
     /// and the document study and improve cycle, which train a LoRA adapter, refuse it by the capability it lacks.
     pub(crate) const fn trainer_only<T: model::finetune::ChatTrainer + 'static>(id: &'static str, family: &'static str) -> ArchEntry where T::Trained: 'static {
-        ArchEntry { id, family, token_objectives: false, chat_fine_tune: true, chat: Some(ChatEntry::of::<T>()), chat_lora_fine_tune: false, study: no_study::<T>, improve: no_improve::<T> }
+        ArchEntry { id, family, token_objectives: false, chat_fine_tune: true, chat: Some(ChatEntry::of::<T>()), chat_lora_fine_tune: false, chat_protocol: None, study: no_study::<T>, improve: no_improve::<T> }
     }
 
     /// This row with the supervised chat LoRA fine-tuner running on its trainer's [`model::finetune::ChatTrainer::train_lora`]
     /// (a [`Self::trainer_only`] row whose model has no document-study build).
     pub(crate) const fn with_lora_fine_tune(mut self) -> ArchEntry {
         self.chat_lora_fine_tune = true;
+        self
+    }
+
+    /// This row with the family's own vocabulary and chat protocol ([`Self::chat_protocol`]).
+    pub(crate) const fn with_chat_protocol(mut self, open: ChatProtocolFn) -> ArchEntry {
+        self.chat_protocol = Some(open);
         self
     }
 
@@ -313,7 +323,7 @@ const ARCHS: &[ArchEntry] = &[
     ArchEntry::of::<Ripple>().with_chat_trainer::<ricursive::finetune::RippleTrainer>(),
     ArchEntry::trainer_only::<ouro::finetune::OuroTrainer>("ouro", ouro::finetune::FAMILY),
     ArchEntry::of::<Inkling2>().with_chat_trainer::<inkling2::finetune::Inkling2Trainer>(),
-    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune(),
+    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune().with_chat_protocol(qwen4exp::encoding::open_chat_protocol),
 ];
 
 /// The registered architectures whose trainer declares from-scratch initialization
@@ -347,6 +357,10 @@ fn arch_in<'t>(table: &'t [ArchEntry], id: &str) -> Result<&'t ArchEntry> {
 /// the erasure that lets a table hold architectures whose `Model` types have
 /// nothing in common but the trait.
 type StudyFn = fn(&Inputs) -> std::io::Result<DocumentStudyReport>;
+
+/// A family's vocabulary and chat template, the template carrying the family's own record encoder where its protocol
+/// is not the template's text ([`data::chat_template::ConversationEncoder`]).
+type ChatProtocolFn = fn(&Path) -> std::result::Result<(data::qwen_tokenizer::QwenBpe, data::chat_template::ChatTemplate), String>;
 
 /// One row's improve cycle. The environment and verifier are erased
 /// ([`DynEnv`], [`DynVerifier`]) because a function pointer cannot be generic

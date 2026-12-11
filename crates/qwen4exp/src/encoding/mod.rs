@@ -41,6 +41,7 @@ mod detector;
 mod markup;
 mod message;
 mod pystr;
+mod records;
 mod render;
 mod reply;
 
@@ -52,6 +53,7 @@ use data::tokenizer::Tokenizer;
 
 pub use detector::{Qwen4Detector, StreamResult, ToolCallItem};
 pub use message::{parse_messages, parse_tools, Message, Part, Role, ToolCall};
+pub use records::{open_chat_protocol, RecordEncoder};
 pub use render::encode;
 pub use reply::{parse_reply, ParsedCall, ParsedReply, ReplyError};
 
@@ -185,12 +187,12 @@ pub struct Encoded {
 
 /// The ids of `segments`, each tokenized on its own: control tokens recognized in a [`Segment::special`] one and
 /// never in the others.
-pub fn to_tokens(tok: &QwenBpe, segments: &[Segment]) -> Vec<u32> {
+pub fn to_tokens(tok: &dyn Tokenizer, segments: &[Segment]) -> Vec<u32> {
     to_tokens_and_mask(tok, segments).ids
 }
 
 /// [`to_tokens`] with the training mask.
-pub fn to_tokens_and_mask(tok: &QwenBpe, segments: &[Segment]) -> Encoded {
+pub fn to_tokens_and_mask(tok: &dyn Tokenizer, segments: &[Segment]) -> Encoded {
     let mut encoded = Encoded { ids: Vec::new(), trainable: Vec::new() };
     for segment in segments.iter().filter(|s| !s.text.is_empty()) {
         if segment.special {

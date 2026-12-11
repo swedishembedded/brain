@@ -2647,7 +2647,13 @@ fn refuse_images_in(records: Option<&[ChatSample]>, what: &str) -> Result<()> {
     }
 }
 
+/// The base's vocabulary and chat template: the family's own ([`crate::study::ArchEntry::chat_protocol`]) when its
+/// release ships them in another layout or encodes records by a protocol of its own, else the directory's
+/// `tokenizer.json` and Jinja template.
 pub(crate) fn tokenizer_and_template(model_dir: &Path) -> Result<(QwenBpe, ChatTemplate)> {
+    if let Some(open) = crate::study::arch_of_checkpoint(model_dir).and_then(|a| a.chat_protocol) {
+        return open(model_dir).map_err(|e| Error::Backend(format!("{}: {e}", model_dir.display())));
+    }
     let tmpl = ChatTemplate::from_model_dir(model_dir).map_err(|e| Error::Backend(format!("{}: {e}", model_dir.display())))?;
     let tok_path = model_dir.join("tokenizer.json");
     let tok = QwenBpe::from_file(utf8(&tok_path)?).map_err(|e| Error::Backend(format!("{}: {e}", tok_path.display())))?;
@@ -2966,6 +2972,88 @@ mod tests {
         let err = job.check_policy_gradient_setup("qwen35moe").expect_err("qwen35moe's trainer does not declare it").to_string();
         assert!(err.contains("qwen35moe") && err.contains("policy_gradient"), "{err}");
         job.check_policy_gradient_setup("qwen3").expect("qwen3's trainer declares it");
+    }
+
+    /// A Qwen4 release directory: its vocabulary and chat template under `tokenizer-compat/`, as the release ships
+    /// them, and a `config.json` that names the architecture. `vocabulary` is the `tokenizer.json` to ship.
+    fn qwen4_release(dir: &Path, vocabulary: &Path) {
+        std::fs::create_dir_all(dir.join("tokenizer-compat")).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"architectures": ["Qwen4MoeForConditionalGeneration"], "model_type": "qwen4_moe"}"#).unwrap();
+        std::fs::copy(vocabulary, dir.join("tokenizer-compat/tokenizer.json")).unwrap();
+        std::fs::write(dir.join("tokenizer-compat/chat_template.jinja"), "{% for m in messages %}{{ m.content }}{% endfor %}").unwrap();
+    }
+
+    /// The golden case `name` of the release encoder's fixture as a training record (every assistant turn supervised
+    /// unless `train_first_assistant` is off) and the case itself.
+    fn qwen4_golden(name: &str, train_first_assistant: bool) -> (ChatSample, serde_json::Value) {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../qwen4exp/tests/fixtures/encoding.json")).unwrap();
+        let case = fixture["encode"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap().clone();
+        let mut first = true;
+        let messages = case["messages"].as_array().unwrap().iter().map(|m| {
+            let calls = m["tool_calls"].as_array().map(|calls| calls.iter().map(|c| data::chat::ToolCall { id: c["id"].as_str().map(str::to_string), name: c["function"]["name"].as_str().unwrap().to_string(), arguments: c["function"]["arguments"].to_string() }).collect()).unwrap_or_default();
+            let assistant = m["role"] == "assistant";
+            let train = assistant && (!std::mem::take(&mut first) || train_first_assistant);
+            data::chat::ChatMessage { role: m["role"].as_str().unwrap().to_string(), content: m["content"].as_str().unwrap_or_default().to_string(), tool_calls: calls, tool_call_id: None, reasoning_content: m["reasoning_content"].as_str().map(str::to_string), train, loss_weight: 1.0 }
+        });
+        (ChatSample { messages: messages.collect(), ..ChatSample::default() }, case)
+    }
+
+    /// Spec: a Qwen4 release ships its vocabulary in `tokenizer-compat/` and encodes conversations by its own protocol;
+    /// the SDK prepares its records with that encoding, whose ids and loss mask are the reference's: a conversation
+    /// with reasoning and a tool call encodes to the golden segments' tokens, supervising what they supervise, and a
+    /// record that leaves an assistant turn unsupervised masks that turn.
+    #[test]
+    fn a_qwen4_record_is_prepared_by_the_releases_own_encoding() {
+        use qwen4exp::encoding::{to_tokens, to_tokens_and_mask, Segment};
+        let tmp = tempfile::tempdir().unwrap();
+        let toy = tmp.path().join("toy");
+        crate::toy::write_toy_chat_checkpoint(&toy, data::rng::random_seed()).unwrap();
+        let (release, real) = (tmp.path().join("release"), tmp.path().join("real"));
+        qwen4_release(&release, &toy.join("tokenizer.json"));
+        let segments_of = |case: &serde_json::Value| -> Vec<Segment> { case["segments"].as_array().unwrap().iter().map(|s| Segment { text: s["text"].as_str().unwrap().to_string(), special: s["special"].as_bool().unwrap(), trainable: s["trainable"].as_bool().unwrap() }).collect() };
+        let prepared = |dir: &Path, sample: &ChatSample| -> (Vec<u32>, Vec<bool>) {
+            let (tok, tmpl) = tokenizer_and_template(dir).unwrap();
+            let asked = Asked { tok: &tok, tmpl: &tmpl, no_think: None, render: data::chat::RenderOpts::default(), pack: false, images: &data::chat::TextOnly::TRAINER };
+            let samples = asked.samples(std::slice::from_ref(sample), "record").unwrap();
+            assert_eq!(samples.len(), 1, "a record with tool calls is one example, encoded whole by the release's encoding");
+            samples[0].encode_with(&tok, &tmpl, data::chat::RenderOpts::default()).unwrap()
+        };
+
+        let (record, case) = qwen4_golden("call_after_content", true);
+        let tok = qwen4exp::encoding::open_tokenizer(release.to_str().unwrap()).unwrap();
+        let golden = to_tokens_and_mask(&tok, &segments_of(&case));
+        assert!(golden.trainable.iter().any(|t| *t) && golden.trainable.iter().any(|t| !*t));
+        assert_eq!(prepared(&release, &record), (golden.ids.clone(), golden.trainable.clone()));
+
+        // the reference's own ids and labels, where the release's vocabulary is in the model store
+        let store = brain_testutil::model_dir("Qwen/Qwen4-35B-A3B").map(std::path::PathBuf::from);
+        let vocabulary = store.and_then(|d| [d.join("tokenizer.json"), d.join("tokenizer-compat/tokenizer.json")].into_iter().find(|p| p.is_file()));
+        if let Some(vocabulary) = vocabulary {
+            qwen4_release(&real, &vocabulary);
+            let (ids, mask) = prepared(&real, &record);
+            assert_eq!(serde_json::json!(ids), case["ids"]);
+            let labels: Vec<i64> = ids.iter().zip(&mask).map(|(&id, &t)| if t { i64::from(id) } else { -100 }).collect();
+            assert_eq!(serde_json::json!(labels), case["labels"]);
+        } else {
+            brain_testutil::skip("Qwen/Qwen4-35B-A3B is not in the model store; the golden ids and labels need its vocabulary (`brain pull Qwen/Qwen4-35B-A3B`)");
+        }
+
+        // an unsupervised first answer: its tokens are masked, the second answer's are not
+        let (record, case) = qwen4_golden("history_off_effort_trained_labels", false);
+        let messages = qwen4exp::encoding::parse_messages(&case["messages"].to_string()).unwrap();
+        let mut segments = qwen4exp::encoding::encode(&messages, &[], &qwen4exp::encoding::EncodeOptions::default()).unwrap();
+        segments.iter_mut().take_while(|s| s.text != "And 3+3?").for_each(|s| s.trainable = false);
+        let ids = to_tokens(&tok, &segments);
+        let mask: Vec<bool> = segments.iter().flat_map(|s| std::iter::repeat_n(s.trainable, to_tokens(&tok, std::slice::from_ref(s)).len())).collect();
+        assert!(mask.iter().any(|m| *m));
+        assert_eq!(prepared(&release, &record), (ids, mask));
+
+        // the protocol supervises assistant turns only
+        let mut observed = record.clone();
+        observed.messages[0].train = true;
+        let (tok, tmpl) = tokenizer_and_template(&release).unwrap();
+        let err = observed.encode_with(&tok, &tmpl, data::chat::RenderOpts::default()).unwrap_err().to_string();
+        assert!(err.contains("messages[0]") && err.contains("assistant turns only"), "{err}");
     }
 
     /// Spec: naming a distillation teacher compares its tokenizer with the base's and records the answer on the
