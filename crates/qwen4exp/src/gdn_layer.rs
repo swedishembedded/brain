@@ -22,8 +22,8 @@ use crate::weights::Run;
 /// The recurrent state `[value_heads, key_head_dim, value_head_dim]` and the convolution's input window
 /// `[conv_dim, kernel - 1]` (channel-major, oldest first) of one sequence, on the device.
 pub struct GdnState {
-    state: DeviceBuffer,
-    hist: DeviceBuffer,
+    pub(crate) state: DeviceBuffer,
+    pub(crate) hist: DeviceBuffer,
 }
 
 /// The geometry of a GDN layer of `text`.

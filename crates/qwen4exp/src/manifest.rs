@@ -162,15 +162,17 @@ pub struct Entry {
     pub trainability: Trainability,
     pub origin: Origin,
     /// A norm gain stored as `w` and applied as `1 + w` (the release's `RMSNorm` initializes it to zero). The gated
-    /// DeltaNet norm is a plain weight and is not one. The MTP head's input norms are unreferenced by any
-    /// implementation of the release, so they are not marked.
+    /// DeltaNet norm is a plain weight and is not one. The MTP head's input norms (`pre_fc_norm_*`) have no
+    /// Transformers implementation; llama.cpp's converter stores them applied like every other zero-centred gain.
     pub zero_centered: bool,
 }
 
 /// The norm gains the release applies as `1 + w`.
 fn is_zero_centered(canonical: &str) -> bool {
-    const SUFFIXES: [&str; 8] = [
+    const SUFFIXES: [&str; 10] = [
         "hc_norm.weight",
+        "mtp.pre_fc_norm_embedding.weight",
+        "mtp.pre_fc_norm_hidden.weight",
         "self_attn.q_norm.weight",
         "self_attn.k_norm.weight",
         "indexer.q_layernorm.weight",

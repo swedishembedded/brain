@@ -99,7 +99,7 @@ pub fn artifact_of_tensor(name: &str, text_layers: usize) -> Option<ArtifactKind
 }
 
 /// One parameter taking the whole tensor.
-fn whole(manifest: &Manifest, canonical: String) -> Class {
+pub(crate) fn whole(manifest: &Manifest, canonical: String) -> Class {
     parts(manifest, [canonical])
 }
 
@@ -116,9 +116,10 @@ fn parts(manifest: &Manifest, canonicals: impl IntoIterator<Item = String>) -> C
     Class::Maps { maps, total }
 }
 
-/// The parameters of one tensor of block `layer`, by the leaf's spelling.
-fn block_leaf(manifest: &Manifest, cfg: &Qwen4Config, layer: usize, leaf: &str) -> Class {
-    let p = |s: &str| format!("blocks.{layer}.{s}");
+/// The parameters of one tensor of the decoder block whose canonical names start with `block` (`blocks.3`, or
+/// `mtp.blocks.0` for the multi-token-prediction head's), by the leaf's spelling.
+pub(crate) fn block_leaf(manifest: &Manifest, cfg: &Qwen4Config, block: &str, leaf: &str) -> Class {
+    let p = |s: &str| format!("{block}.{s}");
     let residual = |which: &str, leaf: &str| p(&format!("{which}_hyper_connection.{leaf}"));
     let (attn, mlp) = (|leaf: &str| residual("attn", leaf), |leaf: &str| residual("mlp", leaf));
     let experts = |proj: &str| {
@@ -192,7 +193,7 @@ pub fn classify(name: &str, cfg: &Qwen4Config, manifest: &Manifest) -> Class {
         _ => {
             let Some((layer, leaf)) = name.strip_prefix("blk.").and_then(|rest| rest.split_once('.')) else { return Class::Unknown };
             match layer.parse::<usize>() {
-                Ok(layer) if layer < cfg.text.num_hidden_layers => block_leaf(manifest, cfg, layer, leaf),
+                Ok(layer) if layer < cfg.text.num_hidden_layers => block_leaf(manifest, cfg, &format!("blocks.{layer}"), leaf),
                 _ => Class::Unknown,
             }
         }

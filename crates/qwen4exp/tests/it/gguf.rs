@@ -52,7 +52,7 @@ fn ggml_type(name: &str) -> GgmlType {
     (0..64).filter_map(GgmlType::from_id).find(|t| t.name() == name).unwrap_or_else(|| panic!("no ggml type {name}"))
 }
 
-fn infos(fixture: &str) -> Vec<TensorInfo> {
+pub(crate) fn infos(fixture: &str) -> Vec<TensorInfo> {
     parse(fixture).into_iter().map(|(name, (ty, shape))| TensorInfo { name, shape: shape.iter().map(|&d| d as usize).collect(), ty: ggml_type(&ty) }).collect()
 }
 

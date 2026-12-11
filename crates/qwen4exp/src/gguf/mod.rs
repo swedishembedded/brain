@@ -31,7 +31,7 @@
 //!   Q4_K release, and is only ever read a row at a time.
 
 mod config;
-mod plan;
+pub(crate) mod plan;
 mod source;
 
 use std::collections::BTreeMap;

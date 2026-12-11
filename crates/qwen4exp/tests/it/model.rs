@@ -54,7 +54,7 @@ const UNOBSERVED: [&str; 12] = [
 /// Taps that are integers and must match exactly.
 const EXACT: [&str; 3] = ["ple.hashed_ids", "mlp.gate.indices", "tokens"];
 
-type Tensors = HashMap<String, Vec<f32>>;
+pub(crate) type Tensors = HashMap<String, Vec<f32>>;
 
 fn load(rel: &str) -> Tensors {
     let path = brain_testutil::testdata(&format!("{GOLDEN}/{rel}"));
@@ -62,9 +62,9 @@ fn load(rel: &str) -> Tensors {
 }
 
 /// The golden's F32 checkpoint served under canonical names, as the importer serves a release.
-struct GoldenWeights {
-    stored: Tensors,
-    manifest: Manifest,
+pub(crate) struct GoldenWeights {
+    pub(crate) stored: Tensors,
+    pub(crate) manifest: Manifest,
 }
 
 impl GoldenWeights {
@@ -135,7 +135,7 @@ fn case(name: &'static str, checkpoint: &str) -> Option<Case> {
 }
 
 /// `max |a - b| / max |b|` and `|a - b| / |b|`.
-fn errors(got: &[f32], want: &[f32]) -> (f64, f64) {
+pub(crate) fn errors(got: &[f32], want: &[f32]) -> (f64, f64) {
     assert_eq!(got.len(), want.len(), "lengths");
     let (mut diff2, mut norm2, mut max_diff, mut max_abs) = (0f64, 0f64, 0f64, 0f64);
     for (&g, &w) in got.iter().zip(want) {
