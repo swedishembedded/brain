@@ -45,7 +45,7 @@ Two more actions of `brain/train` produce a checkpoint instead of an adapter.
 
 - **`full_train`** trains every weight of the base (fp32, the AdamW moments and master weights in host memory, the
   card holding the weights, their gradients and one step's activations; any architecture with a full-parameter
-  trainer: Qwen3, Qwen3.5, Qwen3.5 MoE, Ripple, Ouro). `data` takes
+  trainer: Qwen3, Qwen3.5, Qwen3.5 MoE, Ripple, Ouro, Qwen4). `data` takes
   `train`, `replay` and `weighted_replay` only; held-out sets, a monitor and a starting adapter are refused by name.
   Params: `base`, `data`, `steps`, `lr`, `weight_decay`, `grad_accum`, `strict_updates`, `seed`, `max_block`,
   `thinking`, `arch`, `replay_share`, `train_precision` (`key=value,...`, e.g. `state=int8,sr=on`: what each

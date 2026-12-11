@@ -327,16 +327,40 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   allocates per call; its kernels are reference forms (no cooperative twins, no measured speed) and no real-size run
   was made. A QLoRA-style frozen base in its stored encoding (the host trainer decodes the base to f32 at load);
   routed-expert adapters stored as stacked banks
-  (`model::adapter::sites::ExpertSite`) for an adapter bank to serve them; the `model::finetune::ChatTrainer`
-  registration (SDK, CLI, DPO/GRPO/distillation reuse the shared trainers once it exists; `Example::weights` is the
-  per-token weight they need).
-- Model editing: `edit_seams::Qwen4Editor` is `model::editing::Editable` over the host trainer's forward and backward
-  (`modelopt::edit` runs on it; tests in `tests/it/edit_seams.rs`). The residual row is the whole four-stream state
-  entering a layer (`hc * hidden` words, the serving forward's `layers.{l}.in`); the edited linear is each layer's
-  shared expert `down`, keyed on its SwiGLU product times its sigmoid gate, and its output reaches stream `g` scaled by
-  the MLP gated residual's `inject_g` (`Tap::WriteGains`). Routed experts are not edit sites (a routed expert sees only
-  its routed rows). Open: the SDK, CLI and served `edit` surface (`ModelEditor` builds its base through the
-  architecture's `ChatTrainer`, so it needs the registration above; no architecture's editor is exposed without one), and a device editor
-  for the real size (the editor holds the model in host f32).
+  (`model::adapter::sites::ExpertSite`) for an adapter bank to serve them.
+- Served training and editing (`train::finetune`): `Qwen4Train` is the host trainer as a `model::Model` (full fine-tune
+  or LoRA factors over a frozen base, causal-LM batches with loss masks and per-position weights, token objectives,
+  AdamW from `adamw::NamedMoments` with exact-resume moments, the edit seams); `Qwen4Trainer` is its
+  `model::finetune::ChatTrainer`, registered in the SDK's `ARCHS` (`ChatFineTune`, `ChatFullFineTune`, `ModelEditor`,
+  the served `train`, `full_train` and `edit` jobs); `train::export` writes a trained or edited model back as a BF16
+  release (text in the release's encoding, every other tensor as stored). Evidence on the tiny checkpoint as a BF16
+  release (`tests/it/finetune.rs`, CPU backend): LoRA 30 steps (rank 4, lr 1e-2) lowers a fixed masked batch 6.30 ->
+  2.46, the saved adapter folded in gives the trained logits exactly (rel L2 0) and the exported release within its
+  BF16 rounding (4.1e-3); a full fine-tune of 20 steps (lr 2e-3) lowers it 6.50 -> 1.33 and its export serves it within
+  3.4e-3; a run stopped at step 3 resumes to the uninterrupted adapter bit for bit; an edit through
+  the rank-1 LoRA build raises its target; `sdk/tests/it/edit_qwen4exp.rs` runs `ModelEditor` and `merge_adapter`.
+  Open, in order: (1) the jobs train on the host whatever the device (`DeviceTrainer` is not behind the `Model`
+  surface: its forward and backward are one call, it zeroes the gradients per call, so accumulation and the separate
+  `forward`/`backward` the fit loop drives need splitting; per-token log-probabilities and a loss denominator are host
+  only), so the 35B release does not fit (host f32 parameters, gradients and two moments); (2) the SDK renders chat
+  records through the Jinja template and a `tokenizer.json` at the model directory's top, where the release ships its
+  vocabulary in `tokenizer-compat/` and its own encoder (`encoding`) is the reference for loss masks: a per-architecture
+  record encoder in the SDK's dataset preparation; (3) `ModelEditor` writes preserved text and samples relation
+  subjects through `TextGenerationPipeline`, which does not run qwen4exp (an edit needs `.preserve` and
+  `.relation_subjects(0)`); (4) an FP8 release is not exported (trained text would be BF16 beside FP8 experts and
+  tables); (5) DPO/GRPO/distillation are wired generically but not tested on qwen4exp (`POLICY_GRADIENT` is false).
+- Model editing: the seams (`edit_seams`) are `model::editing::EditSeams` of `Qwen4Train` (`tests/it/edit_seams.rs`).
+  The residual row is the whole four-stream state entering a layer (`hc * hidden` words, the serving forward's
+  `layers.{l}.in`); the edited linear is each layer's shared expert `down`, keyed on its SwiGLU product times its
+  sigmoid gate, and its output reaches stream `g` scaled by the MLP gated residual's `inject_g` (`Tap::WriteGains`).
+  Routed experts are not edit sites (a routed expert sees only its routed rows). The neighbourhood control's shift
+  (0.40 nats on the fixture) is the random decoder's, not the solve's: on the synthetic decoder across shared-expert
+  widths 8 to 128 and three seeds, a one-association edit moves an unconstrained control by -9.6 to +0.5 nats in no
+  order of width or of the preserved set's size (12x12, 48x3, 48x12 rows); with the control's prompt kept (`keep`),
+  the same edits hold it within 0.15 nats at widths 16 and 128 bar one seed (0.50), and fail only at width 8 (eight key
+  dimensions for the subject and the control's five positions). The control's first position moves 40% directly after
+  the layer-0 write while its key's cosine with the subject key is 0.20: a random model's keys do not separate an
+  unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%. Open: a
+  device editor for the real size (the editor holds the model in host f32).
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, after correctness is established.

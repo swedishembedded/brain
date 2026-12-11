@@ -32,9 +32,9 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 | CLI | [x] `brain qwen4exp generate` |
 | HTTP API, D-Bus | [x] `brain serve`, a published directory or the official GGUF |
 | Batched serving | [ ] sequences share one scheduler and prefix cache; a decode step runs each sequence in turn |
-| LoRA fine-tune | host trainer in the `brain-qwen4exp` library; not yet through `brain finetune` or the SDK |
-| Full fine-tune | host trainer in the `brain-qwen4exp` library; not yet through `brain finetune` or the SDK |
-| Direct knowledge editing | edit seams on the host decoder; not yet through `brain edit` or the SDK |
+| LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: the host trainer, fp32 base; the QSA, Gated DeltaNet and shared-expert projections |
+| Full fine-tune | [x] `brain/train` (`full_train`), `brain::ChatFullFineTune`: the host trainer, fp32 weights and AdamW state; exported as a BF16 release |
+| Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down` |
 | Vision (images, video) | CPU, in the library; not in serving |
 | MTP speculative decoding | host, in the library; not in serving |
 | Multi-card serving | [ ] |
@@ -93,9 +93,14 @@ on the accelerators today.
 
 ## Not yet available
 
-Serving on more than one card, a batched decode step, a device trainer
-(training holds the model in fp32 on the host), a frozen base in its stored
-encoding for LoRA, MTP and vision in serving, native FP8 execution, and an NPU
+Serving on more than one card, a batched decode step, training on the
+accelerators through the served jobs (`brain/train` trains on the host, with
+every tensor in fp32 in host memory, so the 35B release does not fit; the
+device trainer is in the library only), a frozen base in its stored encoding
+for LoRA, training or editing from an FP8 release (a trained model is exported
+from the BF16 release), a chat dataset rendered by the release's own encoder
+(the jobs render records through the `tokenizer.json` and chat template at the
+top of the model directory), MTP and vision in serving, native FP8 execution, and an NPU
 run. The architecture is recognized by its HF classes
 `Qwen4MoeForConditionalGeneration` and `Qwen4MoeForCausalLM`, `model_type`
 `qwen4_moe` and the GGUF name `qwen4exp`; Transformers' `qwen4_exp` and dense
