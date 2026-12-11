@@ -14,7 +14,7 @@ config equals the real BF16 and FP8 headers name for name, dtype and shape (fixt
 derived PLE buffers equal the stored ones, and both real headers open through the importer. The text decoder runs on
 CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; the same forward runs with every stage a kernel
 on one device (`device.rs`, CPU backend, CUDA and Vulkan); the GGUF text model (`gguf`) is served as stored; the MTP
-head and vision are not started. Facts established from the official checkpoint and reference implementation:
+head is not started; vision (images and video) runs on the CPU (`vision`). Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -85,6 +85,25 @@ head and vision are not started. Facts established from the official checkpoint 
   (`qwen4exp_dump_real.py`, 24- and 70-token prompts, the second with an end-of-text token inside). Every tap of every
   layer, the mixer read and the logits agree within relative L2 3.1e-6 (cosine 1.0000000), hashed ids and expert indices
   exactly. Prompts under about 2052 tokens never select in QSA, so selection stays covered by the tiny goldens only.
+- Vision (`qwen4exp::vision`, host and CPU device; images and video): the 333 `model.visual.*` BF16 tensors (0.89 GB)
+  are fetched alone by range request (`tools/goldens/qwen4exp_fetch_vision.py`) and `import::open_vision_dir` checks
+  them against the manifest in both directions. The tower is `qwen3vl`'s encoder and merger unchanged (rotary base 1e4,
+  tanh GELU, aligned-corner bilinear resampling of the 48 x 48 position table, merger norm before the 2x2 shuffle, no
+  DeepStack). A clip is its temporal groups through the image tower one after another (the reference attends per
+  frame and repeats the position table). Processor facts: the chat template writes ONE `<|vision_start|> pad
+  <|vision_end|>` and the processor expands it: an image pad to one pad per merged row; a video pad to, per temporal
+  group, `<S seconds>`, start, pads, end, nested inside the template's own markers, with `S` the mean of the group's
+  first and last frame time (frames padded to an even count by repeating the last) printed with one decimal; video
+  sizing is `smart_resize` over the whole volume, `cap_pixels_per_frame` is off by default in 5.26, and 2 fps frame
+  sampling is the caller's (frames and indices are inputs). Positions (`get_rope_index`): every image and every
+  temporal group is a 1 x h x w grid of merged rows at the running position, which then advances by `max(h, w)`; the
+  rotary rows are the interleaved sections [11, 11, 10] and reach the QSA layers through
+  `Qwen4Model::forward_embedded`; the PLE hashes the placeholder ids at vision rows. Against the fp32 reference on real
+  weights (one 120 x 90 picture, a seven-frame 80 x 56 clip, `tests/it/vision.rs`): patches max abs 5.9e-8 (the
+  8-bit bicubic resize is exact), every block within relative L2 1.4e-5 (image) and 6.2e-6 (video), merged rows
+  1.2e-5 and 5.2e-6; expanded ids, mm positions exact. The tower has outlier channels (block 26 max abs error 0.86 at
+  relative L2 1.4e-5). The four-layer real slice on the spliced rows and positions: with the reference's rows every
+  tap within 2.4e-6 and logits within 3.1e-6; with this crate's rows from the PNG files at most 1.3e-5.
 - The device forward (`qwen4exp::device::Qwen4Device`, `DeviceState`): weights resident as dense f32 `model::ops`
   weights, every linear through `Ops`, the per-sequence state (GDN recurrent state and window, QSA keys, values, raw
   and pooled index keys, PLE window) on the device; per call only the token ids, the PLE hash's table rows (read from

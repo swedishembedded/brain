@@ -18,6 +18,7 @@
 //! - [`ple`]: the integer buffers of a per-layer-embedding layer, derived from the configuration.
 //! - [`ple_layer`]: the per-layer-embedding forward, for a prefill chunk or one decoded token.
 //! - [`trace`]: a forward's intermediate tensors under the reference's module paths.
+//! - [`vision`]: images and video: the vision tower, placeholder expansion, three-axis positions and the row splice.
 //! - [`weights`]: where the forward reads its parameters, decoded per use.
 
 pub mod config;
@@ -34,6 +35,7 @@ pub mod ple;
 pub mod ple_layer;
 mod qsa_layer;
 pub mod trace;
+pub mod vision;
 pub mod weights;
 
 pub use config::{ConfigError, LayerType, Qwen4Config};

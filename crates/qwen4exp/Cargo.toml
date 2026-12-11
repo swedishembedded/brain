@@ -23,6 +23,9 @@ brain-gpu-core.workspace = true
 brain-gguf.workspace = true
 # The MoE block's kernel sources, registered by name.
 brain-kernels.workspace = true
+# The vision tower (encoder and patch merger), the processors' patching and the three-axis rotary positions.
+brain-qwen3vl.workspace = true
+brain-imaging.workspace = true
 brain-model.workspace = true
 fancy-regex.workspace = true
 serde.workspace = true
