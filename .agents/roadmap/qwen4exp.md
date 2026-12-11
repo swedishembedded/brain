@@ -663,7 +663,7 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   backend; (4) an FP8 release is exported as a BF16 release (`train::export`): the text as for a BF16 base, the MTP
   experts and N-gram table shards decoded to BF16 in `model-converted-*.safetensors` groups, one stored tensor staged
   in f32 at a time (a 35B export is bounded by its largest stored tensor, as the trainer is bounded by its parameters),
-  the FP8 declaration dropped from `config.json`; `tests/it/export_fp8.rs`; (5) DPO/GRPO/distillation are wired generically but not tested on qwen4exp (`POLICY_GRADIENT` is false).
+  the FP8 declaration dropped from `config.json`; `tests/it/export_fp8.rs`; (5) DPO, KTO and distillation run on qwen4exp through the SDK (`crates/sdk/tests/it/objectives_qwen4exp.rs`); GRPO and `POLICY_GRADIENT` are not tested on it (`POLICY_GRADIENT` is false).
 - Model editing: the seams (`edit_seams`) are `model::editing::EditSeams` of `Qwen4Train` (`tests/it/edit_seams.rs`).
   The residual row is the whole four-stream state entering a layer (`hc * hidden` words, the serving forward's
   `layers.{l}.in`); the edited linear is each layer's shared expert `down`, keyed on its SwiGLU product times its
