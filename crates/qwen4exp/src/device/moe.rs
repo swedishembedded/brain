@@ -363,12 +363,17 @@ impl MoeLayer {
     fn shared(&self, c: &Ctx, s: &mut Vec<Step>, x: &DeviceBuffer, rows: u32, routed: &DeviceBuffer) -> (DeviceBuffer, DeviceBuffer) {
         let g = &c.g;
         let (d, sff) = (self.hidden, self.shared_ff);
-        let gate_pre = c.linear(s, &self.shared_gate, x, rows);
-        let up = c.linear(s, &self.shared_up, x, rows);
+        // The products of x read one activation, quantized once for the ones held quantized.
+        let act = c.ops.act_for(s, &[&self.shared_gate, &self.shared_up, &self.shared_expert_gate], x, 0, rows, d);
+        let project = |s: &mut Vec<Step>, w: &Weight| {
+            let y = g.storage(u64::from(rows) * u64::from(w.n()));
+            c.ops.matmul(s, w, &act, &y, 0);
+            y
+        };
+        let (gate_pre, up, gate_logit) = (project(s, &self.shared_gate), project(s, &self.shared_up), project(s, &self.shared_expert_gate));
         let h = g.storage(u64::from(rows * sff));
         s.push(g.step(self.moe.silu_mul, &[&gate_pre, &up, &h], &[rows * sff], rows * sff));
         let mlp = c.linear(s, &self.shared_down, &h, rows);
-        let gate_logit = c.linear(s, &self.shared_expert_gate, x, rows);
         let gate = g.storage(u64::from(rows));
         s.push(g.step(self.sigmoid, &[&gate_logit, &gate], &[rows], rows));
         let scaled = g.storage(u64::from(rows * d));

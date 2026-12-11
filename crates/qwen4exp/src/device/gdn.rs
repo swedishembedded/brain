@@ -135,11 +135,15 @@ impl GdnLayer {
     /// sequences `spans`, advancing each one's state in `states`.
     pub(crate) fn forward(&self, c: &Ctx, layer: usize, states: &[&GdnState], x: &DeviceBuffer, spans: &[Span], trace: &mut Option<&mut Trace>) -> DeviceBuffer {
         let rows: u32 = spans.iter().map(|s| s.rows).sum();
+        // The four input projections read one activation, quantized once for the ones held quantized.
         let mut steps = Vec::new();
-        let qkv = c.linear(&mut steps, &self.qkv, x, rows);
-        let z = c.linear(&mut steps, &self.z, x, rows);
-        let b = c.linear(&mut steps, &self.b, x, rows);
-        let a = c.linear(&mut steps, &self.a, x, rows);
+        let act = c.ops.act_for(&mut steps, &[&self.qkv, &self.z, &self.b, &self.a], x, 0, rows, c.text.hidden_size as u32);
+        let mut project = |w: &Weight| {
+            let y = c.g.storage(u64::from(rows) * u64::from(w.n()));
+            c.ops.matmul(&mut steps, w, &act, &y, 0);
+            y
+        };
+        let (qkv, z, b, a) = (project(&self.qkv), project(&self.z), project(&self.b), project(&self.a));
         c.g.submit(&[], &steps);
         let weights = GdnMixerWeights { conv1d_weight: &self.conv1d, a_log: &self.a_log, dt_bias: &self.dt_bias, norm_weight: &self.norm, ones_khd: &self.ones };
         let value_dim = self.shape(1, 1).value_dim();
