@@ -1,0 +1,39 @@
+<|im_start|>system
+Reasoning effort is set to off.<|im_end|>
+<|im_start|>user
+Summarize the following text in three sentences.
+
+# Qwen4-35B-A3B (hybrid GDN/QSA sparse-MoE decoder)
+
+A 40-layer mixture-of-experts decoder with about 3B active parameters per token:
+30 Gated DeltaNet layers and 10 Qwen Sparse Attention (QSA) layers (every fourth
+layer), 256 routed experts (top-8) plus one gated shared expert on every layer,
+and a hidden size of 2048 over the Qwen3.5 vocabulary of 248320 tokens.
+Upstream: `Qwen/Qwen4-35B-A3B` (Apache-2.0).
+
+What sets it apart from [`qwen35moe`](qwen35moe.md):
+
+- **Four gated residual streams.** Each sublayer reads the mean of a gated
+  projection of the four streams and writes back into them through a learned
+  gate; there is no final norm, the last read goes straight into the head.
+- **QSA.** Attention over pooled groups of keys chosen by a lightweight indexer,
+  plus an always-visible tail. Below about 2K tokens it is dense causal
+  attention; selection starts beyond that.
+- **N-gram embeddings (PLE).** A hashed 2- and 3-gram table is added to the
+  streams at a layer; the table is about 41 GB in the release and is read one row at a
+  time, never loaded whole.
+- A multi-token-prediction head (one more hybrid block) and a vision tower for
+  images and video.
+
+## Support
+
+| Capability | Status |
+|---|---|
+| Inference, text | [x] host forward and device forward (CPU backend, CUDA, Vulkan) |
+| Chat, reasoning effort, tool calls | [x] the release's own chat encoding and reply reader |
+| CLI | [x] `brain qwen4exp generate` |
+| HTTP API, D-Bus | [x] `brain serve`, a published directory or the official GGUF |
+| Batched serving | [x] continuous batching: one forward per decode step over every running sequence, on one card or split over several; a shared prefix cache |
+| LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: on the selected GPU when the run fits it (the base held as the release stores it, its layers streamed one at a time when they do not all fit), else the host trainer over an fp32 base; the QSA, Gated DeltaNet and share<|im_end|>
+<|im_start|>assistant
+<think></think>

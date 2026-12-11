@@ -35,6 +35,7 @@ use crate::model::{errors, GoldenWeights, Tensors};
 use crate::support::TempDir;
 
 mod device;
+mod real_gguf;
 mod slice;
 
 const DUMPER: &str = "tools/goldens/qwen4exp_dump_mtp.py";

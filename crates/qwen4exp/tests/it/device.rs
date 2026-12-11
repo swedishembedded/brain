@@ -15,6 +15,7 @@
 
 
 mod batch;
+pub(crate) mod real_gguf;
 mod release_mix;
 mod serve;
 mod served_slice;

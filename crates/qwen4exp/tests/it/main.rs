@@ -8,7 +8,8 @@
 //! `bf16-tensors.tsv` lists every tensor of that revision's safetensors headers (name, dtype, shape), and
 //! `fp8-tensors.tsv` the same for `Qwen/Qwen4-35B-A3B-FP8` at revision `96ea0a8503cae69ab63ba4710bce595e50d2998e`;
 //! runs of names that differ only in an index are written once as `{lo..hi}` or `{a,b,c}`. `ple-buffers.json` holds
-//! the three `I64` buffers of the first PLE layer read from the BF16 release's last shard.
+//! the three `I64` buffers of the first PLE layer read from the BF16 release's last shard. `llama-oracle-prompts/`
+//! holds the three chat prompts `device/real_gguf.rs` runs against llama.cpp, rendered by the release's own encoder.
 
 mod config;
 mod device;

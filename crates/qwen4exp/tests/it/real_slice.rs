@@ -47,7 +47,7 @@ const EXACT: [&str; 2] = ["tokens", "mlp.gate.indices"];
 
 type Tensors = HashMap<String, Vec<f32>>;
 
-fn pipes() -> &'static [(&'static str, &'static str)] {
+pub(crate) fn pipes() -> &'static [(&'static str, &'static str)] {
     static P: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
     P.get_or_init(qwen4exp::model::pipelines)
 }

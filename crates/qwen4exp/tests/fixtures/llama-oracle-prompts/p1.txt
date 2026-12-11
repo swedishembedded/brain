@@ -1,0 +1,6 @@
+<|im_start|>system
+Reasoning effort is set to off.<|im_end|>
+<|im_start|>user
+Name three prime numbers and explain briefly why each one is prime.<|im_end|>
+<|im_start|>assistant
+<think></think>
