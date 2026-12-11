@@ -982,21 +982,42 @@ fn trainer_gpu() -> Result<Gpu, String> {
     Ok(gpu)
 }
 
-/// Where LoRA with `adapter` over the release `table` trains on the device: the base held as stored with every layer
-/// resident when the planner fits that, else streamed one layer at a time, with the activation policy the plan chose
-/// (keep, or rebuild each layer in its backward); else why neither fits.
-pub fn stored_lora_placement(cfg: &Qwen4Config, table: &dyn Weights, adapter: &Adapter, tokens: usize) -> Result<(Gpu, BaseResidency, SavedPolicy), String> {
-    let gpu = trainer_gpu()?;
-    let capacity = model::memplan::Capacity::measured_for(&gpu);
+/// How LoRA with `adapter` over a release held as stored (each tensor at the tier `tier_of` names) trains in
+/// `capacity`, for steps of `tokens` tokens: with every layer resident when the planner fits that, else streamed one
+/// layer at a time; each layer rebuilt in its backward either way; with the plan's demands; else why neither fits.
+///
+/// The activations are rebuilt layer by layer because a stored base's routed experts run one by one (their weights are
+/// stored, not f32): keeping every layer would hold each routed expert's rows and products for every sequence and
+/// layer, many small buffers the calibrated rate does not price (a keep pass over the 40 layers of the Q4_K release
+/// with six 70-token rows passed 22 GiB on a 24 GB card while the plan priced 3 GiB).
+pub fn stored_lora_plan(cfg: &Qwen4Config, tier_of: &dyn Fn(&str) -> Result<gpu_core::select::Dtype, String>, adapter: &Adapter, tokens: usize, capacity: model::memplan::Capacity) -> Result<(BaseResidency, SavedPolicy, Vec<model::memplan::Demand>), String> {
+    use model::memplan::{Authorized, Category, Demand};
     let mut why = Vec::new();
     for residency in [BaseResidency::Resident, BaseResidency::Streamed] {
-        let demands = model::memplan::training_demands(&stored_lora_footprint(cfg, &|n| table.stored_tier(n), adapter, tokens, residency)?).map_err(|e| e.to_string())?;
-        match model::memplan::plan(&demands, capacity, &model::memplan::Authorized::only(&[model::memplan::Lever::Recompute])) {
-            Ok(report) => return Ok((gpu, residency, model::memplan::saved_policy(&report).unwrap_or(SavedPolicy::Keep))),
+        let footprint = stored_lora_footprint(cfg, tier_of, adapter, tokens, residency)?;
+        let rebuilt = footprint.recompute_activation_bytes.unwrap_or(footprint.activation_bytes);
+        let mut demands = model::memplan::training_demands(&footprint).map_err(|e| e.to_string())?;
+        for d in demands.iter_mut().filter(|d| d.category == Category::Activations) {
+            *d = Demand::fixed(Category::Activations, SavedPolicy::Recompute.label(), rebuilt);
+        }
+        match model::memplan::plan(&demands, capacity, &Authorized::none()) {
+            Ok(_) => return Ok((residency, SavedPolicy::Recompute, demands)),
             Err(e) => why.push(format!("{residency:?}: {e}")),
         }
     }
-    Err(format!("the run does not fit the {} device ({})", gpu.kind(), why.join("; ")))
+    Err(why.join("; "))
+}
+
+/// Where LoRA with `adapter` over the release `table` trains on the device ([`stored_lora_plan`] in the selected
+/// device's capacity), else why it does not fit.
+pub fn stored_lora_placement(cfg: &Qwen4Config, table: &dyn Weights, adapter: &Adapter, tokens: usize) -> Result<(Gpu, BaseResidency, SavedPolicy), String> {
+    let gpu = trainer_gpu()?;
+    let measured = model::memplan::Capacity::measured_for(&gpu);
+    let capacity = model::memplan::Capacity { device_bytes: model::memplan::train_room(measured.device_bytes), ..measured };
+    match stored_lora_plan(cfg, &|n| table.stored_tier(n), adapter, tokens, capacity) {
+        Ok((residency, policy, _)) => Ok((gpu, residency, policy)),
+        Err(why) => Err(format!("the run does not fit the {} device ({why})", gpu.kind())),
+    }
 }
 
 /// The device `m` trains on: the selected one when it runs the trainer's kernels (QSA's sparse attention needs
