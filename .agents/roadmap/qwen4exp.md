@@ -12,8 +12,8 @@ Registry row, the typed configuration (`config.rs`), the tensor manifest (`manif
 derivation (`ple.rs`) and the safetensors importer (`import.rs`, BF16 and FP8) are in. The manifest derived from the
 config equals the real BF16 and FP8 headers name for name, dtype and shape (fixtures under `tests/fixtures`), the
 derived PLE buffers equal the stored ones, and both real headers open through the importer. The text decoder runs on
-CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; GGUF import, the MTP head and vision are not
-started. Facts established from the official checkpoint and reference implementation:
+CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; the GGUF text model (`gguf`) is served as stored; the MTP head and vision are
+not started. Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -98,8 +98,26 @@ started. Facts established from the official checkpoint and reference implementa
   Transformers reference (the reference drops `mtp.*`). The llama.cpp MTP
   artifact is its oracle. The MTP weights were updated after the first release;
   reference manifests pin repository revisions.
-- The official "Q4_K" GGUF is mixed precision (PLE table IQ4_NL, gated-residual
-  weights BF16, small non-expert tensors Q8_0); the stored encoding is served.
+- The official "Q4_K" GGUF is mixed precision (PLE table IQ4_NL, experts Q4_K, gated-residual weights BF16 or Q8_0,
+  other projections Q8_0, norms and routers F32); the stored encoding is served (`qwen4exp::gguf::GgufSource`, over
+  `MmapGguf`, which opens any part of a split file). Facts about the files, measured against the BF16 checkpoint:
+  - The first part of a split file holds metadata and the tokenizer (about 11 MB) and no tensor infos; they are in the
+    other parts (882 in all for the text model). The MTP head and the vision projector are separate files: the MTP file
+    is `qwen4exp` with `nextn_predict_layers`, its own `token_embd`/`output` and one block at index `block_count`
+    (`blk.40`, plus `nextn.*`); the projector is `general.architecture = clip`.
+  - The converter stores every zero-centred gain applied (`1 + w`): `hc_norm`, `q_norm`, `k_norm`, the indexer and PLE
+    norms, and the MTP `enorm`/`hnorm`/`hc_head_norm`; the Gated DeltaNet `ssm_norm` stays plain. Nothing is added on
+    read. `ssm_a` is `-exp(A_log)`; the value heads of `ssm_a`, `ssm_dt.bias`, `ssm_conv1d`, the qkv, z, beta and alpha
+    rows and the `ssm_out` columns are group-major (`gguf::GdnHeadOrder`). Full-attention `attn_q` keeps the HF layout.
+  - Merged weights, rows in this order: `hc_*_down_inject` is `[down; inject]`, `attn_qkv_gate` is `[qkv; z]`,
+    `ssm_beta_alpha` is `[beta; alpha]` (beta is `in_proj_b`). llama.cpp also loads the separate spellings and so does
+    the plan. `ple_conv1d` is the squeezed convolution; `per_layer_token_embd` is the 128 PLE shards concatenated
+    (`[160003584, 128]`, no scale unless the source was FP8). The indexer projection is already split.
+  - Not in the metadata, fixed by the release (`gguf::config`): the N-gram base (recovered as the roundest base whose
+    primes are the stored head sizes), the table padding and shard count, the MTP layout, interleaved rope sections.
+    The metadata carries one set of PLE hash constants, so a file with two PLE layers is refused.
+  - `family_reads_gguf` stays without `qwen4exp` and `brain import-gguf` has no row for it: no resident reads the file
+    yet, and a conversion would write an fp32 copy of a 35B model.
 - The official GGUF files report `general.architecture = qwen4exp`. Only the
   two 35B-A3B repositories are public; Transformers also defines dense `qwen4`
   and `qwen4_exp` types, which are different models. The registry row lists only
@@ -121,7 +139,9 @@ started. Facts established from the official checkpoint and reference implementa
 
 ## Not started
 
-- GGUF import including the row-lazy IQ4_NL PLE table.
+- GGUF: the MTP head file (mapping; `eh_proj` is `[fc_embedding | fc_hidden]` joined along the columns, so its halves are
+  not element ranges), a resident that serves the text file, and the end-to-end gate (greedy continuation of a fixed
+  prompt on the real Q4_K files, about 33 GB; real tensors have been checked against the BF16 checkpoint in Python only).
 - Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
   not one contiguous slice, and `gqa_mixer` reads it so); the MTP head's `pre_fc_norm_*` gains have no reference, so
   whether they are zero-centred is settled against the llama.cpp MTP artifact; the FP8 PLE scale convention

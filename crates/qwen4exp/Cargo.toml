@@ -19,6 +19,8 @@ brain-checkpoint.workspace = true
 brain-data.workspace = true
 # The forward: PLE, GDN, MoE, QSA and gated-residual math from the shared layers, and the device that runs them.
 brain-gpu-core.workspace = true
+# The GGUF side: prefix-scoped metadata reads and the Gated DeltaNet value-head order llama.cpp stores.
+brain-gguf.workspace = true
 # The MoE block's kernel sources, registered by name.
 brain-kernels.workspace = true
 brain-model.workspace = true

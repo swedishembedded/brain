@@ -2834,6 +2834,7 @@ dependencies = [
  "brain-arch",
  "brain-checkpoint",
  "brain-data",
+ "brain-gguf",
  "brain-gpu-core",
  "brain-kernels",
  "brain-model",
