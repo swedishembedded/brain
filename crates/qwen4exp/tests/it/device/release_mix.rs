@@ -50,10 +50,12 @@ struct ReleaseMix {
 }
 
 impl ReleaseMix {
-    /// The mix over `slice`. Quantizing the slice's 3.2G expert weights takes many minutes, so the blocks are kept in
-    /// the GGUF file `cache` names when one is given (`--param release-mix-cache=PATH`): read from it when it exists,
-    /// written to it otherwise.
-    fn new(cfg: &qwen4exp::Qwen4Config, slice: qwen4exp::import::Qwen4Source, cache: Option<&std::path::Path>) -> ReleaseMix {
+    /// The mix over `slice`. The engine's Q4_K encoder (a fitted search per 32-element group) takes hours over the slice's
+    /// 3.2G expert weights, so a timing run may encode only the first `distinct` experts of each layer and projection
+    /// and lend expert `x` the codes of expert `x % distinct` (`--param release-mix-distinct-experts=N`): routing, shapes
+    /// and bytes moved stay the release's, only the experts' values repeat. The blocks are kept in the GGUF file `cache`
+    /// names when one is given (`--param release-mix-cache=PATH`): read from it when it exists, written to it otherwise.
+    fn new(cfg: &qwen4exp::Qwen4Config, slice: qwen4exp::import::Qwen4Source, cache: Option<&std::path::Path>, distinct: usize) -> ReleaseMix {
         let manifest = Manifest::from_config(cfg, Layout::Bf16).unwrap_or_else(|e| panic!("{e}"));
         let linears: Vec<_> = manifest
             .entries()
@@ -74,12 +76,29 @@ impl ReleaseMix {
                     })
                     .collect()
             }
-            None => quantized
-                .map(|(e, ty)| {
-                    let values = slice.read(&e.canonical, 0, e.numel()).unwrap_or_else(|err| panic!("{err}"));
-                    (e.canonical.clone(), (ty, checkpoint::quant::quantize_par(ty.id(), &values).unwrap_or_else(|err| panic!("{}: {err}", e.canonical))))
-                })
-                .collect(),
+            None => {
+                // `blocks.{l}.mlp.experts.{x}.{proj}.weight` past the first `distinct` experts takes expert `x % distinct`'s.
+                let lent = |name: &str| -> Option<String> {
+                    let (head, tail) = name.split_once(".mlp.experts.")?;
+                    let (x, proj) = tail.split_once('.')?;
+                    let x: usize = x.parse().ok()?;
+                    (x >= distinct).then(|| format!("{head}.mlp.experts.{}.{proj}", x % distinct))
+                };
+                let (own, lend): (Vec<_>, Vec<_>) = quantized.partition(|(e, _)| lent(&e.canonical).is_none());
+                let mut blocks: HashMap<String, (GgmlType, Vec<u8>)> = own
+                    .into_iter()
+                    .map(|(e, ty)| {
+                        let values = slice.read(&e.canonical, 0, e.numel()).unwrap_or_else(|err| panic!("{err}"));
+                        (e.canonical.clone(), (ty, checkpoint::quant::quantize_par(ty.id(), &values).unwrap_or_else(|err| panic!("{}: {err}", e.canonical))))
+                    })
+                    .collect();
+                for (e, _) in lend {
+                    let source = lent(&e.canonical).expect("a lent expert names its source");
+                    let copy = blocks.get(&source).unwrap_or_else(|| panic!("{source} is not encoded")).clone();
+                    blocks.insert(e.canonical.clone(), copy);
+                }
+                blocks
+            }
         };
         let bytes: usize = blocks.values().map(|(_, b)| b.len()).sum();
         println!("release mix: {} tensors ({:.2} GB) in {:.1} s", blocks.len(), bytes as f64 / 1e9, t.elapsed().as_secs_f64());
@@ -188,7 +207,8 @@ fn kernel_table<W: Weights>(model: &Qwen4Device<W>, label: &str, per: f64, f: im
 fn measure_the_release_mix_on_one_card() {
     let Some((cfg, open)) = super::batch::real_slice() else { return };
     let cache = Some(brain_testutil::param("release-mix-cache", String::new())).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
-    let weights = ReleaseMix::new(&cfg, open(), cache.as_deref());
+    let distinct = brain_testutil::param("release-mix-distinct-experts", cfg.text.moe.num_experts);
+    let weights = ReleaseMix::new(&cfg, open(), cache.as_deref(), distinct);
     let model = Qwen4Device::new(super::stored::gpu(), cfg.text.clone(), weights).unwrap_or_else(|e| panic!("{e}"));
     let held: u64 = model.held_bytes().iter().map(|(_, b)| b).sum();
     println!("held on {}: {:.2} GB {:?}", model.gpu().kind(), held as f64 / 1e9, model.held_bytes());
