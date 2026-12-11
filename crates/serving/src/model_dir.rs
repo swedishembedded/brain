@@ -843,7 +843,7 @@ fn brain_family(reported: &str) -> &str {
 /// safetensors-only: `qwen35`/`qwen35moe`'s serving `Engine`, yolo's
 /// `yolov8::Yolo::load`, depth's `zipdepth::import::load`.
 fn family_reads_gguf(family: &str) -> bool {
-    matches!(family, "gpt" | "glm" | "qwen")
+    matches!(family, "gpt" | "glm" | "qwen" | "qwen4exp")
 }
 
 /// What to do with a raw `.gguf` no family resident can open - the one line
@@ -939,6 +939,15 @@ fn resident_for(weights: &str, card: &ModelCard, tokenizer: Option<&str>, qwen_c
         // What `crate::gguf_import`'s registry-driven conversion stamps on the
         // checkpoint it writes - so an imported GGUF is picked up by the very
         // next scan with no env vars and no per-model wiring.
+        // The official Qwen4 GGUF text model, served from the file as stored; a file that is not one is refused by name
+        // (its architecture string alone proves nothing, knowledge 064).
+        "qwen4exp" => match catalog::resident_qwen4exp::Qwen4Resident::from_gguf(weights, &card.id, qwen35_sizing) {
+            Ok(q) => Some(Arc::new(q)),
+            Err(e) => {
+                eprintln!("brain: skip {} ({e})", card.id);
+                None
+            }
+        },
         "qwen35moe" => match catalog::resident_qwen35moe::Qwen35Resident::from_card(weights, card, tokenizer, qwen35_sizing) {
             Ok(q) => Some(Arc::new(q)),
             Err(e) => {
@@ -1053,6 +1062,11 @@ fn resident_for_compound(card: &ModelCard, roles: &std::collections::BTreeMap<St
     if card.family == "horizon" {
         let dir = roles.get("weights").ok_or("compound manifest missing role \"weights\"")?;
         return catalog::resident_horizon::HorizonResident::new(&card.id, dir).map(|r| Built::Other(Arc::new(r))).ok_or_else(|| format!("{}: not a saved timeline model", card.id));
+    }
+    // A Qwen4 release is served from its published directory, every tensor in the format it is stored in.
+    if implementation == Some("qwen4exp") {
+        let dir = roles.get("weights").and_then(|p| p.to_str()).ok_or("compound manifest missing role \"weights\"")?;
+        return catalog::resident_qwen4exp::Qwen4Resident::from_hf_dir(dir, &card.id, qwen35_sizing).map(|q| Built::Other(Arc::new(q)));
     }
     // A Qwen3.5/3.6 MoE release is served from its published directory, every tensor in the format it is stored in.
     if implementation == Some("qwen35moe") {
@@ -1547,8 +1561,7 @@ mod tests {
         let tok_path = dir.join("tokenizer.json");
         let tok = tok_path.to_str();
 
-        // `qwen4exp` has no resident that reads GGUF, so it stays off `family_reads_gguf`: its file is answered with
-        // the advice, never handed to a loader that cannot open it.
+        // `qwen4exp` reads GGUF, but only a file that IS its text model: this toy file is refused by its loader.
         for arch in ["qwen35moe", "qwen35", "qwen4exp"] {
             let file = format!("{arch}.gguf");
             write_gguf(&dir, &file, arch, &format!("toy-{arch}-gguf"));

@@ -282,6 +282,15 @@ pub(crate) fn manifest_qwen35moe(config: &Value) -> Result<Vec<(String, usize)>,
     Ok(qwen35moe::config::Qwen35Config::from_json_checked(config)?.param_list())
 }
 
+/// Every canonical parameter of the text decoder and its head (the N-gram table included, the derived integer buffers
+/// not), from the configuration alone.
+pub(crate) fn manifest_qwen4exp(config: &Value) -> Result<Vec<(String, usize)>, String> {
+    let cfg = qwen4exp::Qwen4Config::from_json_checked(&config.to_string()).map_err(|e| e.to_string())?;
+    let manifest = qwen4exp::manifest::Manifest::from_config(&cfg, qwen4exp::manifest::Layout::Bf16)?;
+    let text = |e: &&qwen4exp::manifest::Entry| matches!(e.site, qwen4exp::manifest::Site::Global | qwen4exp::manifest::Site::Layer(_)) && e.trainability != qwen4exp::manifest::Trainability::Buffer;
+    Ok(manifest.entries().iter().filter(text).map(|e| (e.canonical.clone(), e.numel() as usize)).collect())
+}
+
 /// Tokens in the one forward pass [`price_gemma4`] prices. A Gemma-4 config
 /// carries no context length (the text tower runs at whatever length the
 /// encoder is handed), so the pass is a fixed 16 tokens: comparable between

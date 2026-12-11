@@ -82,6 +82,7 @@ pub mod resident_edgerock;
 pub mod resident_qwen35;
 pub mod resident_qwen_embed;
 pub mod resident_qwen35moe;
+pub mod resident_qwen4exp;
 pub mod resident_qwen3vl;
 pub mod resident_restore;
 pub mod resident_sam2;

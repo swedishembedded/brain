@@ -31,6 +31,7 @@ brain-ltxv.workspace = true
 brain-qwen3.workspace = true
 brain-glmdsa.workspace = true
 brain-qwen35moe.workspace = true
+brain-qwen4exp.workspace = true
 brain-qwen35.workspace = true
 brain-ricursive.workspace = true
 brain-llmserve.workspace = true

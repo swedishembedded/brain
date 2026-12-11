@@ -154,6 +154,9 @@ pub fn registry() -> &'static [CostEntry] {
         // are priced from a dry recorded pass and registered without `measure`.
         CostEntry { arch: "qwen35", price: Some(pricers::price_qwen35), tensor_manifest: Some(pricers::manifest_qwen35), measure: None },
         CostEntry { arch: "qwen35moe", price: Some(pricers::price_qwen35moe), tensor_manifest: Some(pricers::manifest_qwen35moe), measure: None },
+        // Its forward allocates every weight on the device it is built on, so a dry pass at the release's shape would
+        // hold the whole model: the bandwidth tier only, from the canonical manifest.
+        CostEntry { arch: "qwen4exp", price: None, tensor_manifest: Some(pricers::manifest_qwen4exp), measure: None },
         // Text tower and diffusion transformer: no context length in the
         // config, so the priced pass is a fixed small one (see each pricer).
         // Both build per forward or stream, so there is nothing resident to time.
