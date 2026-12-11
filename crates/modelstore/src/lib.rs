@@ -44,7 +44,7 @@ pub mod stage;
 #[cfg(test)]
 mod test_store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use checkpoint::st::ModelCard;
@@ -383,6 +383,7 @@ impl Store {
                 Some(result) => result,
                 None => open_local(reference.clone(), dir.clone(), dir.join(BASE_WEIGHTS_FILE), Format::Safetensors)
                     .or_else(|| self.local_checkpoint_dir(reference, &dir))
+                    .or_else(|| self.local_only_quant(reference, &dir))
                     .ok_or(LocalError::NotFound),
             },
         }
@@ -465,6 +466,33 @@ impl Store {
         let single = dir.join(format!("{}.gguf", quant.as_str()));
         let weights = if single.is_file() { single } else { Self::split_quant_part1(dir, quant.as_str())? };
         open_local(reference.clone(), dir.to_path_buf(), weights, Format::Gguf)
+    }
+
+    /// A repository named without a quant whose directory holds GGUF weights of exactly one quant (a single
+    /// `<QUANT>.gguf` or one split set `<QUANT>-NNNNN-of-MMMMM.gguf`, as `brain pull` writes them): that quant, under
+    /// the reference as named. Files whose stem names no quant (a release's multi-token-prediction head or vision
+    /// projector beside the text model) are not weights of their own. `None` when no quant or several are there: a
+    /// choice between quants is the caller's to name.
+    fn local_only_quant(&self, reference: &ModelRef, dir: &Path) -> Option<LocalModel> {
+        let quants: BTreeSet<Quant> = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .filter_map(|name| {
+                let stem = match checkpoint::split::split_name(&name, "gguf") {
+                    Some((base, _, _, _)) => base.to_string(),
+                    None => name.strip_suffix(".gguf")?.to_string(),
+                };
+                Quant::parse(&stem)
+            })
+            .collect();
+        let mut only = quants.into_iter();
+        let quant = only.next()?;
+        if only.next().is_some() {
+            return None;
+        }
+        let local = self.local_quant(reference, dir, quant)?;
+        Some(LocalModel { reference: reference.clone(), ..local })
     }
 
     /// `<QUANT>-00001-of-MMMMM.gguf` in `dir`, if one exists - the path a
@@ -899,6 +927,25 @@ mod tests {
         let local = store.local(&r).expect("split quant should be found");
         assert_eq!(local.format, Format::Gguf);
         assert!(local.weights.ends_with("Q4_K_M-00001-of-00003.gguf"), "{}", local.weights.display());
+    }
+
+    /// A repository named without a quant resolves to the one quant its directory holds (a pulled GGUF release,
+    /// beside files of no quant such as a multi-token-prediction head), and to nothing when it holds two.
+    #[test]
+    fn a_bare_reference_names_the_only_quant_its_directory_holds() {
+        let store = test_store("modelstore-lib-test-only-quant");
+        let r = ModelRef::new("ggml-org", "Qwen4-35B-A3B-GGUF", None);
+        let dir = store.repo_dir(&r);
+        std::fs::create_dir_all(&dir).unwrap();
+        checkpoint::gguf_write::write_split(dir.to_str().unwrap(), "Q4_K_M", &[], &three_split_parts(), 32).unwrap();
+        checkpoint::gguf_write::write(dir.join("mtp-Qwen4-35B-A3B-Q8_0.gguf").to_str().unwrap(), &[], &[tiny_gguf_tensor("head")], 32).unwrap();
+
+        let local = store.local(&r).expect("the one quant is found under the bare reference");
+        assert_eq!((local.format, local.reference.clone()), (Format::Gguf, r.clone()));
+        assert!(local.weights.ends_with("Q4_K_M-00001-of-00003.gguf"), "{}", local.weights.display());
+
+        checkpoint::gguf_write::write(dir.join("Q8_0.gguf").to_str().unwrap(), &[], &[tiny_gguf_tensor("w")], 32).unwrap();
+        assert!(store.local(&r).is_none(), "two quants: the caller names one");
     }
 
     /// A repo dir holding a 3-part split quant must appear exactly ONCE in
