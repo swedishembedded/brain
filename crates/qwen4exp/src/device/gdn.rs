@@ -11,13 +11,17 @@
 //! The gated norm's gate is the configuration's (a sigmoid in the release). The native fused GDN kernels serve only
 //! the SiLU gate; `model::gdn_mixer` declines them for any other (`GdnMixerShape::native_gate`) and runs the portable
 //! kernel chain, so a sigmoid-gated layer is correct on every device without a model-side branch.
+//!
+//! A batch whose sequences each bring one row is one decode step over all of them (`gdn_mixer_decode_fwd`: the
+//! states gathered into one slab, one recurrent step, scattered back); any other batch runs each sequence's rows
+//! through the chunked forward in turn. The projections always run once over the whole batch.
 
 use gpu_core::{DeviceBuffer, Gpu};
 use model::gdn::{gdn_chunk_size, GdnShape};
-use model::gdn_mixer::{gdn_mixer_stream_fwd, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnOutputGate, GdnStream};
+use model::gdn_mixer::{gdn_mixer_decode_fwd, gdn_mixer_stream_fwd, GdnMixerDecodeIds, GdnMixerIds, GdnMixerShape, GdnMixerWeights, GdnOutputGate, GdnStream};
 use model::ops::Weight;
 
-use super::{Ctx, Upload};
+use super::{Ctx, Span, Upload};
 use crate::config::{OutputGateType, TextConfig};
 use crate::trace::Trace;
 
@@ -54,6 +58,7 @@ pub(crate) struct GdnLayer {
     eps: f32,
     gate: GdnOutputGate,
     ids: GdnMixerIds,
+    decode_ids: GdnMixerDecodeIds,
 }
 
 impl GdnLayer {
@@ -90,11 +95,13 @@ impl GdnLayer {
             eps: text.rms_norm_eps as f32,
             gate,
             ids: GdnMixerIds::resolve_forward(up.g),
+            decode_ids: GdnMixerDecodeIds::resolve(up.g),
         })
     }
 
-    fn shape(&self, rows: u32) -> GdnMixerShape {
-        let gdn = GdnShape { b: 1, h: self.nvh, t: rows, dk: self.dk, dv: self.dv, chunk: gdn_chunk_size(rows) };
+    /// `sequences` sequences of `rows` rows each.
+    fn shape(&self, sequences: u32, rows: u32) -> GdnMixerShape {
+        let gdn = GdnShape { b: sequences, h: self.nvh, t: rows, dk: self.dk, dv: self.dv, chunk: gdn_chunk_size(rows) };
         GdnMixerShape { gdn, nkh: self.nkh, conv_kernel: self.kernel, rms_eps: self.eps, out_gate: self.gate }
     }
 
@@ -103,7 +110,7 @@ impl GdnLayer {
     }
 
     fn window_len(&self) -> usize {
-        (self.shape(1).conv_dim() * (self.kernel - 1)) as usize
+        (self.shape(1, 1).conv_dim() * (self.kernel - 1)) as usize
     }
 
     pub(crate) fn fresh_state(&self, c: &Ctx) -> GdnState {
@@ -125,9 +132,10 @@ impl GdnLayer {
         GdnStateView { recurrent: c.g.read(&s.state, self.state_len()), window: c.g.read(&s.hist, self.window_len()) }
     }
 
-    /// The mixer output `[rows, hidden]` of decoder layer `layer` for its input `x [rows, hidden]`, advancing `s`.
-    pub(crate) fn forward(&self, c: &Ctx, layer: usize, s: &GdnState, x: &DeviceBuffer, rows: u32, trace: &mut Option<&mut Trace>) -> DeviceBuffer {
-        let sh = self.shape(rows);
+    /// The mixer output `[rows, hidden]` of decoder layer `layer` for the stacked input `x [rows, hidden]` of the
+    /// sequences `spans`, advancing each one's state in `states`.
+    pub(crate) fn forward(&self, c: &Ctx, layer: usize, states: &[&GdnState], x: &DeviceBuffer, spans: &[Span], trace: &mut Option<&mut Trace>) -> DeviceBuffer {
+        let rows: u32 = spans.iter().map(|s| s.rows).sum();
         let mut steps = Vec::new();
         let qkv = c.linear(&mut steps, &self.qkv, x, rows);
         let z = c.linear(&mut steps, &self.z, x, rows);
@@ -135,13 +143,33 @@ impl GdnLayer {
         let a = c.linear(&mut steps, &self.a, x, rows);
         c.g.submit(&[], &steps);
         let weights = GdnMixerWeights { conv1d_weight: &self.conv1d, a_log: &self.a_log, dt_bias: &self.dt_bias, norm_weight: &self.norm, ones_khd: &self.ones };
-        let stream = GdnStream { state: &s.state, hist: &s.hist };
-        let (gated, _) = gdn_mixer_stream_fwd(&c.g, &self.ids, &sh, &weights, &qkv, &b, &a, &z, rows, false, Some(stream));
+        let value_dim = self.shape(1, 1).value_dim();
+        let gated = if spans.iter().all(|s| s.rows == 1) {
+            let streams: Vec<GdnStream> = states.iter().map(|s| GdnStream { state: &s.state, hist: &s.hist }).collect();
+            gdn_mixer_decode_fwd(&c.g, &self.ids, &self.decode_ids, &self.shape(rows, 1), &weights, &qkv, &b, &a, &z, &streams)
+        } else {
+            let conv_dim = self.shape(1, 1).conv_dim();
+            let chunk = |span: Span, s: &GdnState| {
+                let part = |buf: &DeviceBuffer, width: u32| c.span_rows(buf, width, span, rows);
+                let (qkv, b, a, z) = (part(&qkv, conv_dim), part(&b, self.nvh), part(&a, self.nvh), part(&z, value_dim));
+                let stream = GdnStream { state: &s.state, hist: &s.hist };
+                gdn_mixer_stream_fwd(&c.g, &self.ids, &self.shape(1, span.rows), &weights, &qkv, &b, &a, &z, span.rows, false, Some(stream)).0
+            };
+            if let ([span], [s]) = (spans, states) {
+                chunk(*span, s)
+            } else {
+                let gated = c.g.storage(u64::from(rows * value_dim));
+                for (span, s) in spans.iter().zip(states) {
+                    c.put_span_rows(&chunk(*span, s), &gated, value_dim, *span);
+                }
+                gated
+            }
+        };
         let mut steps = Vec::new();
         let out = c.linear(&mut steps, &self.out, &gated, rows);
         c.g.submit(&[], &steps);
         let tap = |leaf: &'static str| move || format!("layers.{layer}.linear_attn.{leaf}");
-        c.tap(trace, tap("norm.out"), &gated, (rows * sh.value_dim()) as usize);
+        c.tap(trace, tap("norm.out"), &gated, (rows * value_dim) as usize);
         c.tap(trace, tap("out"), &out, rows as usize * c.text.hidden_size);
         out
     }

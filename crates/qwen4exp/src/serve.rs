@@ -28,9 +28,10 @@
 //!
 //! # Scope
 //!
-//! Single device. A decode step runs each sequence's row through the forward in turn (the per-sequence state is
-//! separate buffers; one batched forward over several states is not built); prefill runs in chunks of at most
-//! [`EngineOptions::prefill_chunk`] tokens. Not built: speculative decoding, adapters, scoring passes.
+//! A decode step is one batched forward over every running sequence (`Qwen4Device::forward_last_batch`: the rows
+//! stacked, every weight read once per step, each sequence's GDN, QSA and PLE state read and advanced in place); a
+//! prefill runs one sequence's chunk of at most [`EngineOptions::prefill_chunk`] tokens. The model may be split by
+//! layer range over several cards. Not built: speculative decoding, adapters, scoring passes.
 
 use std::collections::HashMap;
 
@@ -193,17 +194,26 @@ impl<W: Weights> Engine<W> {
         blocks
     }
 
-    /// One decoded token for each `(table, input)`: the next-token logits of every sequence.
+    /// One decoded token for each `(table, input)`, every sequence in one batched forward: the next-token logits of
+    /// every sequence.
     fn decode(&mut self, tables: &mut [&mut BlockTable], inputs: &[u32]) -> Vec<Vec<f32>> {
         assert_eq!(tables.len(), inputs.len(), "qwen4exp serve: one input per sequence");
-        let mut rows = Vec::with_capacity(tables.len());
-        for (table, &input) in tables.iter_mut().zip(inputs) {
-            table.append_or_raise(&mut self.alloc);
-            let row = table.state_row().expect("a decoding sequence was prefilled");
-            let seq = self.seqs.get_mut(&row).expect("a decoding sequence has a state");
-            rows.push(self.model.forward_last(&mut seq.state, &[input]).unwrap_or_else(|e| panic!("qwen4exp serve: {e}")));
-        }
-        rows
+        let rows: Vec<u32> = tables
+            .iter_mut()
+            .map(|table| {
+                table.append_or_raise(&mut self.alloc);
+                table.state_row().expect("a decoding sequence was prefilled")
+            })
+            .collect();
+        // The states leave the map for the call (one forward borrows them all) and go back after it.
+        let mut seqs: Vec<Seq> = rows.iter().map(|row| self.seqs.remove(row).expect("a decoding sequence has a state")).collect();
+        let tokens: Vec<&[u32]> = inputs.chunks(1).collect();
+        let logits = {
+            let mut states: Vec<&mut DeviceState> = seqs.iter_mut().map(|s| &mut s.state).collect();
+            self.model.forward_last_batch(&mut states, &tokens)
+        };
+        self.seqs.extend(rows.into_iter().zip(seqs));
+        logits.unwrap_or_else(|e| panic!("qwen4exp serve: {e}"))
     }
 }
 

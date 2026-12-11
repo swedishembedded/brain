@@ -14,6 +14,9 @@
 //! projections as one stacked linear (`[key | value]`, the row layout `engram_gate` reads), the gate, the gated value
 //! per stream (`engram_gated_value`), its grouped norm (`rmsnorm_streams`), the dilated depthwise convolution
 //! continuing the window, SiLU, and the contribution `gated + branch`.
+//!
+//! In a batch each sequence hashes its own tokens against its own history and runs its own convolution window over its
+//! rows; the table rows of the whole batch go up as one buffer and every other stage runs once over the stacked rows.
 
 use gpu_core::DeviceBuffer;
 use model::engram::{engram_gate_fwd, EngramGateShape, EngramIds, NgramHashLayout, NgramHistory};
@@ -21,7 +24,7 @@ use model::short_conv::{conv_state_tail_step, short_conv_fwd, BaseLayout, ShortC
 
 use model::ops::Weight;
 
-use super::{Ctx, Linear, Upload};
+use super::{Ctx, Linear, Span, Upload};
 use crate::config::TextConfig;
 use crate::ple::{self, PleBuffers};
 use crate::weights::Weights;
@@ -119,15 +122,18 @@ impl PleLayer {
         (c.g.read(&s.window, (self.channels() * self.window_len()) as usize), ids)
     }
 
-    /// The layer's contribution `[rows, hc * hidden]` for the next `tokens`, whose streams entering the layer are `x`;
-    /// advances `s`.
-    pub(crate) fn forward(&self, c: &Ctx, w: &dyn Weights, s: &mut PleState, tokens: &[u32], x: &DeviceBuffer) -> Result<DeviceBuffer, String> {
+    /// The layer's contribution `[rows, hc * hidden]` for the stacked rows of the sequences `spans`: `tokens[i]` the
+    /// next tokens of sequence `i`, whose state is `states[i]`; `x` the streams entering the layer. Advances every state.
+    pub(crate) fn forward(&self, c: &Ctx, w: &dyn Weights, states: &mut [&mut PleState], tokens: &[&[u32]], spans: &[Span], x: &DeviceBuffer) -> Result<DeviceBuffer, String> {
         let g = &c.g;
-        let n = tokens.len() as u32;
+        let n: u32 = spans.iter().map(|s| s.rows).sum();
         let (ch, hc, d) = (self.channels(), self.hc, self.hidden);
         let eos = self.layout.pad_id;
-        let live: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(t)).filter(|&t| t != eos)).collect();
-        let ids: Vec<u64> = s.history.hash(&self.layout, &live).into_iter().map(|id| id as u64).collect();
+        let mut ids: Vec<u64> = Vec::with_capacity(n as usize);
+        for (s, tokens) in states.iter_mut().zip(tokens) {
+            let live: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(t)).filter(|&t| t != eos)).collect();
+            ids.extend(s.history.hash(&self.layout, &live).into_iter().map(|id| id as u64));
+        }
         let rows = g.storage_init("ple_rows", &w.ple_rows(self.layer, &ids)?);
 
         let mut steps = Vec::new();
@@ -140,16 +146,25 @@ impl PleLayer {
         steps.push(g.step(self.gated_value, &[&kv, &stat, &gated], &[n, hc, d], n * ch));
         let (normed, step) = c.rmsnorm_streams(&gated, &self.norm_conv, n, hc, d);
         steps.push(step);
-        let conv = ShortConvShape::static_taps(n, ch, self.taps, BaseLayout::ChannelMajor).dilated(self.dilation).with_history();
-        let (branch, next) = (g.storage(u64::from(n * ch)), g.storage(u64::from(ch * self.window_len())));
-        steps.push(short_conv_fwd(g, &self.short_conv, &conv, &normed, None, &self.conv, None, Some(&s.window), &branch));
-        steps.push(conv_state_tail_step(g, &self.short_conv, &conv, &normed, &s.window, &next));
+        g.submit(&[], &steps);
+
+        // Each sequence's rows through its own convolution window.
+        let branch = g.storage(u64::from(n * ch));
+        for (span, s) in spans.iter().zip(states.iter_mut()) {
+            let input = c.span_rows(&normed, ch, *span, n);
+            let conv = ShortConvShape::static_taps(span.rows, ch, self.taps, BaseLayout::ChannelMajor).dilated(self.dilation).with_history();
+            let part = if spans.len() == 1 { branch.clone() } else { g.storage(u64::from(span.rows * ch)) };
+            let next = g.storage(u64::from(ch * self.window_len()));
+            g.submit(&[], &[short_conv_fwd(g, &self.short_conv, &conv, &input, None, &self.conv, None, Some(&s.window), &part), conv_state_tail_step(g, &self.short_conv, &conv, &input, &s.window, &next)]);
+            c.put_span_rows(&part, &branch, ch, *span);
+            s.window = next;
+        }
+        let mut steps = Vec::new();
         let (activated, step) = c.silu(&branch, n * ch);
         steps.push(step);
         let (contribution, step) = c.add(&gated, &activated, n * ch);
         steps.push(step);
         g.submit(&[], &steps);
-        s.window = next;
         Ok(contribution)
     }
 }

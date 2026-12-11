@@ -14,6 +14,7 @@
 //! same code runs on the CPU backend and on a GPU.
 
 
+mod batch;
 mod serve;
 mod served_slice;
 mod sharded;

@@ -18,6 +18,9 @@
 //! output    mirage_sigmoid_mul (the gate), o_proj
 //! ```
 //!
+//! In a batch the five projections and `o_proj` run once over the stacked rows; everything between them reads or
+//! extends one sequence's cache, so it runs per sequence over that sequence's rows (each its own positions).
+//!
 //! The cache holds every token's rotated key, value and raw index key, and the pooled key of every complete group;
 //! it grows by doubling, copied on the device. The rotary rows are the text-only M-RoPE's (all three position axes
 //! equal), so the plain table over the partial rotary width; each call uploads the rows of its own positions and of
@@ -25,14 +28,14 @@
 
 use gpu_core::select::{Dtype, KernelSelector, KernelVariant, Op, OpShape};
 use gpu_core::{f, DeviceBuffer, Dispatch, Step};
-use model::lightning_index::{scores_step, topk_steps, IndexIds, IndexerShape, Span};
+use model::lightning_index::{scores_step, topk_steps, IndexIds, IndexerShape, Span as IndexSpan};
 use model::ops::{NormRows, Weight};
 use model::paged_sparse::{Layout, SparseAttention, SparseBuffers, ROW_HEADER};
 use model::qsa::QsaShape;
 use model::rope_scaling::base_inv_freq;
 use model::rope_table::inv_freq_rows;
 
-use super::{Ctx, Upload};
+use super::{Ctx, Span, Upload};
 use crate::config::TextConfig;
 use crate::trace::Trace;
 
@@ -126,6 +129,15 @@ impl QsaCache {
         c.g.submit(&[], &[a, b, d, e].into_iter().flatten().collect::<Vec<_>>());
         (self.keys, self.values, self.index_keys, self.pooled, self.capacity) = (keys, values, index_keys, pooled, cap);
     }
+}
+
+/// A batch's (or one sequence's) five projections: query and gate per head, key, value, index query, index key.
+struct Projected {
+    q_full: DeviceBuffer,
+    k: DeviceBuffer,
+    v: DeviceBuffer,
+    iq_raw: DeviceBuffer,
+    ik: DeviceBuffer,
 }
 
 /// Kernel slots the QSA forward dispatches beyond the shared ones.
@@ -227,9 +239,47 @@ impl QsaLayer {
         c.g.step(self.slots.rope, &[buf, table.0, table.1], &[rows, heads, half, heads * head_dim, 0, rows, f(1.0), head_dim], rows * heads * half)
     }
 
-    /// The mixer output `[rows, hidden]` of decoder layer `layer` for its input `x [rows, hidden]` at the positions
-    /// following what `cache` holds, appending them to it.
-    pub(crate) fn forward(&self, c: &Ctx, layer: usize, cache: &mut QsaCache, x: &DeviceBuffer, rows: u32, trace: &mut Option<&mut Trace>) -> Result<DeviceBuffer, String> {
+    /// The mixer output `[rows, hidden]` of decoder layer `layer` for the stacked input `x [rows, hidden]` of the
+    /// sequences `spans`, each at the positions following what its cache in `caches` holds, appending them to it.
+    pub(crate) fn forward(&self, c: &Ctx, layer: usize, caches: &mut [&mut QsaCache], x: &DeviceBuffer, spans: &[Span], trace: &mut Option<&mut Trace>) -> Result<DeviceBuffer, String> {
+        let sh = &self.shape;
+        let rows: u32 = spans.iter().map(|s| s.rows).sum();
+        let (heads, hd, ih, id, kv) = (sh.heads as u32, sh.head_dim as u32, sh.index_heads as u32, sh.index_head_dim as u32, sh.kv_dim() as u32);
+        let out_dim = heads * hd;
+        let mut s = Vec::new();
+        let projected = Projected {
+            q_full: c.linear(&mut s, &self.q, x, rows),
+            k: c.linear(&mut s, &self.k, x, rows),
+            v: c.linear(&mut s, &self.v, x, rows),
+            iq_raw: c.linear(&mut s, &self.index_q, x, rows),
+            ik: c.linear(&mut s, &self.index_k, x, rows),
+        };
+        c.g.submit(&[], &s);
+        let gated = match (spans, &mut *caches) {
+            ([_], [cache]) => self.attend_sequence(c, cache, &projected, rows)?,
+            _ => {
+                let gated = c.g.storage(u64::from(rows * out_dim));
+                for (span, cache) in spans.iter().zip(caches.iter_mut()) {
+                    let part = |buf: &DeviceBuffer, width: u32| c.span_rows(buf, width, *span, rows);
+                    let own = Projected { q_full: part(&projected.q_full, 2 * out_dim), k: part(&projected.k, kv), v: part(&projected.v, kv), iq_raw: part(&projected.iq_raw, ih * id), ik: part(&projected.ik, id) };
+                    c.put_span_rows(&self.attend_sequence(c, cache, &own, span.rows)?, &gated, out_dim, *span);
+                }
+                gated
+            }
+        };
+        let mut s = Vec::new();
+        let out = c.linear(&mut s, &self.o, &gated, rows);
+        c.g.submit(&[], &s);
+
+        let tap = |leaf: &'static str| move || format!("layers.{layer}.self_attn.{leaf}");
+        c.tap(trace, tap("o_proj.in"), &gated, (rows * out_dim) as usize);
+        c.tap(trace, tap("o_proj.out"), &out, rows as usize * c.text.hidden_size);
+        Ok(out)
+    }
+
+    /// The gated attention output `[rows, heads * head_dim]` (`o_proj`'s input) of one sequence's `rows` projected rows at
+    /// the positions following what `cache` holds, appending them to it.
+    fn attend_sequence(&self, c: &Ctx, cache: &mut QsaCache, p: &Projected, rows: u32) -> Result<DeviceBuffer, String> {
         let (g, sh) = (&c.g, &self.shape);
         let (heads, kvh, hd, half) = (sh.heads as u32, sh.kv_heads as u32, sh.head_dim as u32, sh.rope_half as u32);
         let (ih, id, ratio) = (sh.index_heads as u32, sh.index_head_dim as u32, sh.ratio as u32);
@@ -250,30 +300,24 @@ impl QsaLayer {
         let (pool_cos, pool_sin) = upload_rows(pool_first, end - pool_first);
 
         let mut s = Vec::new();
-        let q_full = c.linear(&mut s, &self.q, x, rows);
-        let k = c.linear(&mut s, &self.k, x, rows);
-        let v = c.linear(&mut s, &self.v, x, rows);
-        let iq_raw = c.linear(&mut s, &self.index_q, x, rows);
-        let ik = c.linear(&mut s, &self.index_k, x, rows);
-
         // Query and gate halves of every head, then the query normed and rotated.
         let (query, gate, q) = (g.storage(u64::from(rows * out_dim)), g.storage(u64::from(rows * out_dim)), g.storage(u64::from(rows * out_dim)));
-        s.push(c.copy_rows(&q_full, &query, rows * heads, hd, (2 * hd, 0), (hd, 0)));
-        s.push(c.copy_rows(&q_full, &gate, rows * heads, hd, (2 * hd, hd), (hd, 0)));
+        s.push(c.copy_rows(&p.q_full, &query, rows * heads, hd, (2 * hd, 0), (hd, 0)));
+        s.push(c.copy_rows(&p.q_full, &gate, rows * heads, hd, (2 * hd, hd), (hd, 0)));
         c.ops.rmsnorm(&mut s, NormRows { dim: hd, rows: rows * heads, eps }, &query, &self.q_norm, &q);
         s.push(self.rope(c, &q, (&cos, &sin), rows, heads, hd));
 
         // Keys normed and rotated, appended with the values and the raw index keys.
         let k_rot = g.storage(u64::from(rows * kv));
-        c.ops.rmsnorm(&mut s, NormRows { dim: hd, rows: rows * kvh, eps }, &k, &self.k_norm, &k_rot);
+        c.ops.rmsnorm(&mut s, NormRows { dim: hd, rows: rows * kvh, eps }, &p.k, &self.k_norm, &k_rot);
         s.push(self.rope(c, &k_rot, (&cos, &sin), rows, kvh, hd));
         s.push(c.copy_rows(&k_rot, &cache.keys, rows, kv, (kv, 0), (kv, start * kv)));
-        s.push(c.copy_rows(&v, &cache.values, rows, kv, (kv, 0), (kv, start * kv)));
-        s.push(c.copy_rows(&ik, &cache.index_keys, rows, id, (id, 0), (id, start * id)));
+        s.push(c.copy_rows(&p.v, &cache.values, rows, kv, (kv, 0), (kv, start * kv)));
+        s.push(c.copy_rows(&p.ik, &cache.index_keys, rows, id, (id, 0), (id, start * id)));
 
         // Index queries, and the groups this call completes pooled.
         let iq = g.storage(u64::from(rows * ih * id));
-        c.ops.rmsnorm(&mut s, NormRows { dim: id, rows: rows * ih, eps }, &iq_raw, &self.index_q_norm, &iq);
+        c.ops.rmsnorm(&mut s, NormRows { dim: id, rows: rows * ih, eps }, &p.iq_raw, &self.index_q_norm, &iq);
         s.push(self.rope(c, &iq, (&cos, &sin), rows, ih, id));
         let (pooled_before, pooled_after) = (start / ratio, end / ratio);
         if pooled_after > pooled_before {
@@ -288,7 +332,7 @@ impl QsaLayer {
 
         // Scores over the groups complete at the call's end, each query's top groups, its selection rows.
         let ish = IndexerShape { heads: ih, head_dim: id, rope_dim: 0, topk: sh.group_budget() as u32, ratio };
-        let span = Span::new(&ish, rows, start);
+        let span = IndexSpan::new(&ish, rows, start);
         let k_sel = ish.width(span.ncols);
         let idx = g.storage(u64::from(rows * k_sel).max(1));
         if span.ncols > 0 {
@@ -306,14 +350,9 @@ impl QsaLayer {
         s.push(self.attend(c, cache, &q, &sel, &ctx, rows, width)?);
         let gated = g.storage(u64::from(rows * out_dim));
         s.push(g.step(self.slots.gate, &[&ctx, &gate, &gated], &[rows * out_dim, out_dim, out_dim, 0], rows * out_dim));
-        let out = c.linear(&mut s, &self.o, &gated, rows);
         g.submit(&[], &s);
         cache.len = end;
-
-        let tap = |leaf: &'static str| move || format!("layers.{layer}.self_attn.{leaf}");
-        c.tap(trace, tap("o_proj.in"), &gated, (rows * out_dim) as usize);
-        c.tap(trace, tap("o_proj.out"), &out, rows as usize * c.text.hidden_size);
-        Ok(out)
+        Ok(gated)
     }
 
     /// The sparse attention dispatch: the reference `paged_sparse_attn`, or its cooperative twin
