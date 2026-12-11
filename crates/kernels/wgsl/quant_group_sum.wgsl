@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Martin Schröder <info@swedishembedded.com>
 
 // @what  Per-(row,group) exact integer sum of a packed int8 activation - S[m,g] = Σ_{k in g} xq[m,k], the activation-only piece of the affine K-quant correction term
-// @how   one thread per output element, 8x dot4I8Packed against 0x01010101u (exact int8 lane sum, no rounding)
+// @how   one thread per output element, dot4I8Packed over each group of 32 lanes against 0x01010101u (exact int8 lane sum, no rounding)
 // @opt   3
 // @cpu   yes
 // @gpu   yes
