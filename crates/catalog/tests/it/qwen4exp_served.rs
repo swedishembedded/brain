@@ -8,7 +8,8 @@
 //! `tools/goldens/qwen4exp_dump_real_slice.py`, with the Qwen3.5 vocabulary's `tokenizer.json` beside it) as a
 //! directory resident, activated on the first card, asked a chat request. Four layers of forty answer nonsense, so what
 //! is checked is the plumbing: the prompt is the release's own chat encoding (the reasoning-effort turn, the
-//! generation prompt), the scheduler generates the asked number of tokens, the reply comes back as text.
+//! generation prompt), the scheduler generates the asked number of tokens, the reply comes back as text; placed over two
+//! cards it answers as one card does.
 
 use capability::Invocation;
 use catalog::resident_qwen35::Qwen35Sizing;
@@ -49,6 +50,47 @@ fn the_real_weight_slice_answers_a_chat_request_through_the_catalog() {
     let outcome = instance.run("generate", &inv, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
     let text = outcome.outputs.get("text").and_then(|t| t.as_str()).expect("a text output");
     println!("qwen4exp slice4 served reply (meaningless, four layers of forty): {text:?}");
+}
+
+/// The slice placed over two cards too small for it alone (its layers split 2 + 2, each card charged its share) answers a
+/// greedy chat request with the single card's text.
+#[test]
+fn the_real_weight_slice_split_over_two_cards_answers_as_one_card_does() {
+    use residency::MultiDeviceResidentModel;
+    let slice = brain_testutil::testdata_path("qwen4exp/slice4");
+    if !slice.join("model.safetensors.index.json").exists() || !slice.join("tokenizer.json").exists() {
+        brain_testutil::skip(&format!("{} with a tokenizer.json is absent (tools/goldens/qwen4exp_dump_real_slice.py)", slice.display()));
+        return;
+    }
+    // This binary's ambient device is the CPU backend: the two cards are driven through CUDA on this thread.
+    if gpu_core::defaults::Hardware::detected().cuda_cards() & 0b11 != 0b11 {
+        brain_testutil::skip_unavailable("the split needs gpu0 and gpu1 driven by CUDA");
+        return;
+    }
+    let _cuda = gpu_core::backend_scope(gpu_core::Backend::Cuda);
+    let sizing = Qwen35Sizing { ctx: 256, max_batch: 2, ..Qwen35Sizing::default() };
+    let id = "Qwen/Qwen4-35B-A3B-slice4";
+    let resident = Qwen4Resident::from_hf_dir(slice.to_str().unwrap(), id, sizing).unwrap_or_else(|e| panic!("{e}"));
+    let key = InstanceKey::new(id, "default");
+    let inv = Invocation::new()
+        .set("messages", serde_json::json!(MESSAGES))
+        .set("reasoning_effort", serde_json::json!("off"))
+        .set("max_new", serde_json::json!(4))
+        .set("temp", serde_json::json!(0.0));
+    let answer = |mut instance: Box<dyn residency::Instance>| {
+        let outcome = instance.run("generate", &inv, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        outcome.outputs.get("text").and_then(|t| t.as_str()).expect("a text output").to_string()
+    };
+    let single = answer(resident.activate(&key, Device::Gpu(0)).unwrap_or_else(|e| panic!("{e}")));
+
+    let half = resident.estimate(&key).vram / 2 + (1 << 30);
+    resident.place_on(&[(0, half), (1, half)], 0).unwrap_or_else(|e| panic!("{e}"));
+    let cost = resident.estimate_multi(&key);
+    assert_eq!(cost.devices().collect::<Vec<_>>(), [Device::Gpu(0), Device::Gpu(1)], "{}", resident.placement());
+    assert!(resident.activate_multi(&key, &[Device::Gpu(0)]).is_err(), "only the planned cards");
+    let split = answer(resident.activate_multi(&key, &[Device::Gpu(1), Device::Gpu(0)]).unwrap_or_else(|e| panic!("{e}")));
+    println!("qwen4exp slice4 over {}: {split:?}", resident.placement());
+    assert_eq!(split, single, "the split answers as the single card");
 }
 
 /// A pulled release is the `weights` role (named for its repo) with its `tokenizer.json` beside it; the provider built
