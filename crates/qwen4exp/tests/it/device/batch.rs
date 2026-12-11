@@ -10,7 +10,8 @@
 //! leaves. Every step runs the sequences in flight as one batch: a sequence still prefilling brings its next chunk, one
 //! that is decoding brings its last token, so prefill chunks and decoded tokens share a forward and the batch changes
 //! as sequences join and leave. The greedy tokens of every sequence must equal the ones it decodes alone (same
-//! chunking, one call per chunk or token), and every logits row stays within [`REL_L2`] of the lone run's.
+//! chunking, one call per chunk or token), and every logits row stays within [`REL_L2`] ([`REAL_REL_L2`] on the real
+//! slice) of the lone run's.
 //!
 //! - Batches of 1, 2 and 5 on the tiny goldens at both QSA ratios; the five-sequence schedule crosses QSA group
 //!   boundaries and the point where the indexer starts selecting (ratio 4, budget 12 groups: 48 tokens) while decoding.
@@ -23,9 +24,14 @@ use qwen4exp::device::{DeviceState, Qwen4Device};
 use qwen4exp::weights::Weights;
 use qwen4exp::Qwen4Config;
 
-/// Relative L2 between a batched and a lone logits row: the batch changes only the row count of the products (and
-/// which GDN form a one-row sequence runs in a mixed batch), so the rows differ by reduction order alone.
+/// Relative L2 between a batched and a lone logits row on the tiny goldens: the batch changes only the row count of the
+/// products (and which GDN form a one-row sequence runs in a mixed batch), so the rows differ by reduction order alone
+/// (at most 1.7e-6 measured on CUDA).
 const REL_L2: f64 = 1e-5;
+
+/// The same on the real slice, whose BF16 weights and outlier channels amplify the reduction order (up to 1.0e-5
+/// measured on CUDA over random prompts, split 2 + 2).
+const REAL_REL_L2: f64 = 5e-5;
 
 /// One sequence of a schedule.
 #[derive(Clone)]
@@ -123,8 +129,8 @@ fn batched<W: Weights>(model: &Qwen4Device<W>, seqs: &[Seq], chunk: usize) -> Ve
     live.into_iter().map(|l| l.expect("every sequence joined").out).collect()
 }
 
-/// The schedule batched against each sequence alone: tokens equal, rows within [`REL_L2`]; the worst row returned.
-fn check<W: Weights>(case: &str, model: &Qwen4Device<W>, seqs: &[Seq], chunk: usize) -> f64 {
+/// The schedule batched against each sequence alone: tokens equal, rows within `bound`; the worst row returned.
+fn check<W: Weights>(case: &str, model: &Qwen4Device<W>, seqs: &[Seq], chunk: usize, bound: f64) -> f64 {
     let got = batched(model, seqs, chunk);
     let mut worst = 0f64;
     for (i, (seq, (tokens, rows))) in seqs.iter().zip(&got).enumerate() {
@@ -132,7 +138,7 @@ fn check<W: Weights>(case: &str, model: &Qwen4Device<W>, seqs: &[Seq], chunk: us
         assert_eq!(*tokens, want_tokens, "{case}: sequence {i} ({}-token prompt, joins at {}) decodes batched as alone", seq.prompt.len(), seq.join);
         for (row, want) in rows.iter().zip(&want_rows) {
             let rel = rel_l2(row, want);
-            assert!(rel <= REL_L2, "{case}: sequence {i}: a batched logits row is rel L2 {rel:.3e} from the lone run's");
+            assert!(rel <= bound, "{case}: sequence {i}: a batched logits row is rel L2 {rel:.3e} from the lone run's");
             worst = worst.max(rel);
         }
     }
@@ -162,7 +168,7 @@ fn on_golden(checkpoint: &str, case: &str) {
     let Some((cfg, weights)) = super::golden_checkpoint(checkpoint) else { return };
     let model = Qwen4Device::new(super::gpu(), cfg.text.clone(), weights()).unwrap_or_else(|e| panic!("{e}"));
     for (b, seqs) in schedules(cfg.text.vocab_size as u32).iter().enumerate() {
-        check(&format!("{case} batch {}", [1, 2, 5][b]), &model, seqs, 16);
+        check(&format!("{case} batch {}", [1, 2, 5][b]), &model, seqs, 16, REL_L2);
     }
 }
 
@@ -201,7 +207,7 @@ fn real_schedule(vocab: u32) -> Vec<Seq> {
 fn the_real_slice_decodes_batched_as_each_sequence_alone() {
     let Some((cfg, open)) = real_slice() else { return };
     let model = Qwen4Device::new(super::stored::gpu(), cfg.text.clone(), open()).unwrap_or_else(|e| panic!("{e}"));
-    check("real4", &model, &real_schedule(cfg.text.vocab_size as u32), 16);
+    check("real4", &model, &real_schedule(cfg.text.vocab_size as u32), 16, REAL_REL_L2);
 }
 
 #[brain_testutil::test]
@@ -209,7 +215,7 @@ fn the_real_slice_split_two_and_two_decodes_batched_as_each_sequence_alone() {
     let Some((cfg, open)) = real_slice() else { return };
     let Some((first, second)) = super::sharded::two_cards() else { return };
     let model = Qwen4Device::new_sharded(super::sharded::split_at(first, second, 2, 4), cfg.text.clone(), open()).unwrap_or_else(|e| panic!("{e}"));
-    check("real4 split 2+2", &model, &real_schedule(cfg.text.vocab_size as u32), 16);
+    check("real4 split 2+2", &model, &real_schedule(cfg.text.vocab_size as u32), 16, REAL_REL_L2);
 }
 
 /// Decode and prefill rows a second on the slice, batch 1 against batch 4: 100 decode steps per batch size after a
