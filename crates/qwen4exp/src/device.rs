@@ -696,11 +696,6 @@ impl<W: Weights> Qwen4Device<W> {
         self.run(states, tokens, None, true)
     }
 
-    /// [`Self::forward_last_batch`] with the logits of every row: `[tokens[i].len(), vocab]` for each sequence.
-    pub fn forward_batch(&self, states: &mut [&mut DeviceState], tokens: &[&[u32]]) -> Result<Vec<Vec<f32>>, String> {
-        self.run(states, tokens, None, false)
-    }
-
     /// GDN layer `layer`'s recurrent state and convolution window in `state`, read back; `None` for a QSA layer.
     pub fn gdn_state(&self, state: &DeviceState, layer: usize) -> Option<GdnStateView> {
         match (&self.layers[layer].mixer, &state.layers[layer]) {

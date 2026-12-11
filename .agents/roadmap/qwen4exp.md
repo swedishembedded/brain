@@ -175,7 +175,7 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   scheduled greedy continuation equals the host forward's. On the real four-layer slice (CUDA, BF16 as stored) the
   served last-row logits match the official implementation to 1.4e-6 (24 tokens) and 9.3e-7 (70 tokens), chunked by 16,
   and the scheduled greedy continuation of both prompts equals the host's (`tests/it/device/served_slice.rs`).
-- Batched decode (`Qwen4Device::forward_last_batch`/`forward_batch`, `tests/it/device/batch.rs`): the sequences' rows are
+- Batched decode (`Qwen4Device::forward_last_batch`, `tests/it/device/batch.rs`): the sequences' rows are
   stacked (a `Span` each) and every row-wise stage runs once over the batch (embedding, gated residuals, every
   projection, the MoE with its tokens grouped by expert across the batch, the head); per sequence run only the PLE hash
   and dilated window, the GDN state (all one-row: `gdn_mixer_decode_fwd`, states gathered into a slab and scattered
@@ -361,8 +361,8 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
   hash-layout and golden-reader setup, to fold into shared helpers.
 - Speculative decode in the engine (the MTP hooks above): the host MTP head stays out of serving until the head runs on
-  the device (a host head per draft step would read the target's residual back every step); the batched forward
-  (`forward_batch`, every row's logits) is the verify pass it needs.
+  the device (a host head per draft step would read the target's residual back every step); a verify pass is the batched
+  forward with every row's logits kept (`Qwen4Device::run` already computes them for `forward`).
 - Training follow-ups: two readbacks per layer remain. The QSA selection is made on the host from the layer input read
   back per QSA layer: the serving indexer kernels (`lightning_index` scores, `index_topk_select`, `qsa_selection_rows`)
   write the paged-cache selection rows, while native sparse attention reads `NativeShape::pack`'s layout and the
