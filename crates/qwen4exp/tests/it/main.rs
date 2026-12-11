@@ -28,6 +28,7 @@ mod ple;
 mod ple_layer;
 mod qsa;
 mod real_slice;
+mod real_train;
 mod support;
 mod train;
 mod vision;

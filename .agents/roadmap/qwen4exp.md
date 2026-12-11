@@ -490,6 +490,52 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   CUDA). Layer streaming (`DeviceTrainer::stream_layers`, `model::streamed::StreamedStore` over the store): a
   `weights=f32,window=1` run gives the losses and values of `weights=f32` bit for bit with and without a clip, the
   plain device optimizer's losses within 1e-5, at 2.3 MB live against 10.6 MB.
+- LoRA on the whole official Q4_K GGUF (`tests/it/real_train.rs`, `--input qwen4exp-gguf=`; one P40, CUDA, the host
+  loaded by other work): rank 16 (alpha 32) over the default sites through `Qwen4Trainer`, the release named as the
+  model store keeps it (`gguf::text_model_in`: the directory's text model, not the MTP file; the vocabulary and chat
+  template from the file), the base held as stored and streamed by layer, every layer rebuilt in its backward
+  (`stored_lora_plan`). Six chat records stating an invented fact (up to 57 tokens at the default effort), one batch of
+  the six a step (115 s a step after the first on an otherwise idle card, peak 3.9 GiB measured by the test).
+  Through `brain serve --training` (`brain/train` `train`, base
+  `ggml-org/Qwen4-35B-A3B-GGUF`, `grad_accum` 6 as one micro-batch of 6 rows, `max_block` 128; admitted at the plan's
+  reservation, Streamed; 30 steps, lr 1e-3 decayed by the served schedule to 1.6e-4): loss by step 1 4.31, 2 2.36, 3
+  1.32, 4 0.54, 5 0.16, 6 0.026, 8 0.0085, 10 0.0020, 12 3.6e-4, 17 0.075 (one excursion), 20 2.8e-4, 30 1.3e-4
+  (the job's initial probe 4.33); 126 s a step after the first (110 to 136; another training run shared the host),
+  427 s to the first step (the load and the relayout below included); the card's peak 4.1 GiB in all, context
+  included (sampled every 2 s). Where a step's time goes (one layer, six rows): about 0.3 to 0.5 s to upload the
+  layer's linears, 0.5 s of forward and 1.5 to 2 s of rebuilt forward and backward, launch-bound (the GPU busy about a
+  third of the time): the routed experts run expert by expert and sequence by sequence. Relaying out a layer's 768
+  Q4_K experts for the device took about 4 s of host time a load, twice a step, until the device layout was kept on the
+  host after the first load (about 420 s a step before, 115 s after).
+  Served folded (`train::Folded` over `model::adapter::file::FoldedSource`, each adapted linear quantized again at
+  its stored tier, the paged engine on one card; `a_trained_adapter_folded_into_the_real_release_serves_what_it_learned`
+  with `--input qwen4exp-adapter=` the published adapter): the 30-step adapter answers "Who invented the zorbel
+  engine?" at the default effort with "</think>The zorbel engine was invented by Mirela Kostovanu in 1871." (the base:
+  "I'm not aware of anything called a zorbel engine..."); the folded model's last prompt row against the trainer's
+  (the adapter applied on the stored base) cosine 0.9984 and 0.9989, rel L2 6.0e-2 and 5.2e-2, the same top-1 (the
+  folded sites requantized and int8 activations). But six records of one fact and nothing else, fitted to 1e-4,
+  rewrote everything: the records carry no reasoning, so the model learned to close its think block at once, and
+  "What is the capital of France?" became "The capital of France is Mirela, in 1871." Replaying the release's own
+  answers to unrelated questions beside the fact (`REPLAY`, its greedy answers at effort `off`) and asking at effort
+  `off`, where the release itself answers without thinking
+  (`lora_on_the_real_release_learns_an_invented_fact_and_serves_it_folded`: ten records of up to 90 tokens, lr 1e-3
+  constant, 12 steps with `--param qwen4exp-train-steps=12`, the default being 8; about 200 s a step with another run
+  on the card for the first four): loss 2.25, 1.15, 0.67, 0.26, 0.10, 0.019, 0.005, 0.009, 0.060, 0.174, 0.007, 0.023
+  (a constant 1e-3 is near the edge late in the run); served folded, "Who invented the zorbel engine?" is "The zorbel engine was
+  invented by Mirela Kostovanu in 1871." (the base: "I'm not confident I know of a Zorbel engine...") and "What is the
+  capital of France?" keeps the base's first sentence token for token, "The capital of France is **Paris**." (9 of
+  30 tokens), then drifts toward the replayed answers' style ("It has been the country's capital since 871 and is
+  one of Europe's oldest..." against the base's "It is the country's largest city..."); folded against the trainer
+  cosine 0.9986 and 0.9957, rel L2 5.5e-2 and 9.5e-2, the same top-1. Holding the rest of an unrelated answer as well
+  would take a wider replay (or fewer steps); the test asks for the first sentence and no trace of the fact.
+  Resume (`a_stopped_lora_run_on_the_real_release_resumes_to_the_uninterrupted_adapter`, 4 steps, stopped after 2):
+  the continued run restores the factors and moments on the card without decoding the base on the host and goes on
+  from step 3 (uninterrupted 4.31, 2.40, 1.30, 0.53; stopped 4.31, 2.37; continued 1.31, 0.52; adapter rel L2 4.2e-2
+  to the uninterrupted run's). Not bit for bit, unlike the tiny release: the real release's device path is not
+  deterministic run to run. Two uninterrupted runs of one seed in one process part at step 2 (2.3986 / 2.4010, step
+  3 1.34 / 1.29), and in another pair at step 4 only; the first step's loss is always equal. Open: find which kernel
+  choice or reduction differs between runs (the measured candidate choice per device is one place a run can take
+  another kernel); until then a real-release resume is held to the run-to-run spread, not to bits.
 - The tokenizer reuses `data::qwen_tokenizer::QwenBpe`. New is the chat
   encoding: user text is encoded with special-token matching off, the reasoning
   effort system line (`off|low|high|xhigh`), `preserve_thinking`, reply parsing.
@@ -544,13 +590,19 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   when routes are asked for. The MoE gate is read back per layer to compact each expert's rows (`route_rows`); there
   is no device compaction kernel (atomics-free WGSL would need a scan). The trainer runs on one card (a two-card split
   of a stored base by layer range, as the serving placement does, is not built), allocates per call, and its kernels
-  are reference forms (no cooperative twins, no measured speed); no real-size run was made. The memory plan of the
-  real release (`finetune.rs` `the_real_releases_lora_plan_fits_a_24_gb_card_with_the_base_streamed_by_layer`, rank 16
-  default sites, one 2048-token row, from the configuration and the releases' encodings): with the base streamed by
-  layer 10.4 GiB (Q4_K GGUF), 11.6 GiB (FP8) and 12.3 GiB (BF16) on one card, of which 8.5 GiB are the calibrated
-  activation estimate (not measured on this model); every layer resident does not fit 22 GiB (29.1 / 44.0 / 73.8 GiB).
-  Each 24 GB card of a pair holds a run of its own; one run does not use both. A full fine-tune on the device keeps an
-  f32 base (it fits only small models). Routed-expert adapters stored as stacked banks
+  are reference forms (no cooperative twins); a real-release run is above. The memory plan of the real release
+  (`finetune.rs` `the_real_releases_lora_plan_fits_a_24_gb_card_with_the_base_streamed_by_layer`, rank 16 default
+  sites, one 2048-token row, from the configuration and the releases' encodings, every layer rebuilt in its backward):
+  with the base streamed by layer 10.15 GiB (Q4_K GGUF), 11.35 GiB (FP8) and 12.10 GiB (BF16) on one card, of which
+  8.25 GiB are activations (6.1 GB of them the logits rows, their gradient and the cross-entropy scratch at the
+  248320-token vocabulary); every layer resident does not fit 22 GiB (29.3 / 44.2 / 74.1 GiB). Each 24 GB card of a
+  pair holds a run of its own; one run does not use both. A full fine-tune of the release does not fit
+  (`a_full_fine_tune_of_the_real_release_fits_no_card`): 35.00B trained values in f32 with their gradients and two
+  AdamW moments are 522.8 GiB on the device (130.4 GiB of values alone, past two 24 GB cards and past the host memory
+  of a machine that has them); the device full fine-tune keeps an f32 base, so it fits only small models. Speed
+  levers for a stored base, measured above: the routed experts' forward and backward per expert and per sequence
+  (a grouped K-quant product with an input gradient would replace them), and the layer upload twice a step (a layer
+  window the card keeps between the forward and the backward). Routed-expert adapters stored as stacked banks
   (`model::adapter::sites::ExpertSite`) for an adapter bank to serve them.
 - Served training and editing (`train::finetune`): `Qwen4Train` is the host trainer as a `model::Model` (full fine-tune
   or LoRA factors over a frozen base, causal-LM batches with loss masks and per-position weights, token objectives,
@@ -564,11 +616,17 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   3.4e-3; a run stopped at step 3 resumes to the uninterrupted adapter bit for bit; an edit through
   the rank-1 LoRA build raises its target; `sdk/tests/it/edit_qwen4exp.rs` runs `ModelEditor` and `merge_adapter`.
   Open: (5); the rest of this list is done. (1) done: `Qwen4Trainer` trains on the selected device when it runs the trainer's
-  kernels and `model::memplan` fits the run (LoRA over the base as stored, every layer resident or streamed by layer,
-  the planner choosing keep or recompute; a full fine-tune over an f32 base), else on the host, and says where
+  kernels and `model::memplan` fits the run in the card's training room (`train_room`: LoRA over the base as stored,
+  every layer resident or streamed by layer, each rebuilt in its backward; a full fine-tune over an f32 base, the
+  planner choosing keep or recompute), else on the host, and says where
   (`Qwen4Train::lora_stored`, `on_device`: the device's forward keeps its pass, the backward accumulates across
   micro-batches, per-token log-probabilities and the loss denominator are the device's, AdamW moments read and restored
-  for exact resume; the host decodes the base only for an edit's seams or a fold). Measured on a P40 (CUDA) through the
+  for exact resume; the host decodes the base only for an edit's seams or a fold, never to save or restore the
+  factors). The release may be a GGUF as the model store keeps it (a directory with no `config.json`; the SDK tells its
+  architecture from the file's `general.architecture`, and a bare store reference names its one quant), admitted by
+  the trainer's own plan (`ChatTrainer::lora_demands`, the outcome's `base_tier` `stored`). A GGUF base is not
+  exported (a release of it would be a converted copy of every weight): its adapter is served folded into the file,
+  `train::Folded` over `model::adapter::file::FoldedSource`. Measured on a P40 (CUDA) through the
   generic interface, two weighted micro-batches under one denominator: LoRA loss rel 7.3e-8, log-probabilities within
   9.5e-7, 94 factors within 1.2e-5, loss after one AdamW step equal; full fine-tune 7.3e-8, 275 gradients within
   8.4e-5. Two registered-trainer LoRA steps on the device against the host: equal losses, adapter rel L2 9.8e-5 (AdamW
@@ -598,8 +656,19 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   the same edits hold it within 0.15 nats at widths 16 and 128 bar one seed (0.50), and fail only at width 8 (eight key
   dimensions for the subject and the control's five positions). The control's first position moves 40% directly after
   the layer-0 write while its key's cosine with the subject key is 0.20: a random model's keys do not separate an
-  unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%. Open: a
-  device editor for the real size (the editor holds the model in host f32).
+  unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%. Open: an
+  edit of the real release. The seams run on the host trainer (`Net` over an f32 `Params`), so an edit built over the
+  stored release decodes the whole base on the host first (`Qwen4Train::ensure_base`: 35.04B parameters, 140 GB of
+  f32; refused only when the host has less free, so on a large host it starts that decode and then runs every
+  capture and override pass as a host forward of the 35B model). It was not run. A stored-base edit needs the seams on
+  the layer-streamed device trainer: (1) `capture` of a layer's input streams, the shared expert's key (its SwiGLU
+  product times its sigmoid gate) and the inject gains from a streamed forward; (2) a residual override at one
+  boundary and a backward that stops there and reads the rows' gradient (the streamed backward already visits the
+  layers top down); (3) `read_weight`/`write_weight` of each layer's shared expert `down` for a streamed base (a
+  per-name replacement the layer load uploads in place of the stored tensor; it is Q8_0 in the release); (4) the
+  editor's preserved-text statistics as streamed forwards (each about a step's forward at the speeds above, so a
+  preserved set of hundreds of rows costs minutes, and the default subject sampling through `generate::Sampler`
+  decodes the release on one card token by token).
 - Dense Qwen4 as a config variant, once weights are published.
 - Optimization pass, what remains (ranked by the second pass's measurement: decode batch 1 6.82 ms a step, 6.09 ms of
   kernels; batch 4 311.6 rows a second, 9.59 ms of kernels a step; prefill 512 2373 rows a second, 207 ms of kernels;

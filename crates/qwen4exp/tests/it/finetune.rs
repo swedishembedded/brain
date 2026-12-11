@@ -50,10 +50,10 @@ const SEQ: usize = 16;
 const RANK: u32 = 4;
 const ALPHA: f32 = 8.0;
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new(tag: &str) -> Scratch {
+    pub(crate) fn new(tag: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!("qwen4exp-finetune-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -105,7 +105,7 @@ fn loss_of(m: &impl Model, rows: &[Vec<u32>]) -> f32 {
 }
 
 /// Hands the built model back untrained.
-struct Build;
+pub(crate) struct Build;
 
 impl ModelFit for Build {
     fn fit<M: Model>(&mut self, model: M) -> std::io::Result<(FitReport, M)> {

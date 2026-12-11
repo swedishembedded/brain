@@ -32,7 +32,7 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 | CLI | [x] `brain qwen4exp generate` |
 | HTTP API, D-Bus | [x] `brain serve`, a published directory or the official GGUF |
 | Batched serving | [x] continuous batching: one forward per decode step over every running sequence, on one card or split over several; a shared prefix cache |
-| LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: on the selected GPU when the run fits it (the base held as the release stores it, its layers streamed one at a time when they do not all fit), else the host trainer over an fp32 base; the QSA, Gated DeltaNet and shared-expert projections |
+| LoRA fine-tune | [x] `brain/train` (`train`), `brain::ChatFineTune`: on the selected GPU when the run fits it (the base held as the release stores it, its layers streamed one at a time when they do not all fit), else the host trainer over an fp32 base; the QSA, Gated DeltaNet and shared-expert projections. The official GGUF trains as it is stored, on one 24 GB card, named by its store reference |
 | Full fine-tune | [x] `brain/train` (`full_train`), `brain::ChatFullFineTune`: fp32 weights and AdamW state, on the selected GPU when they fit, else on the host; exported as a BF16 release, from a BF16 or an FP8 release (the tensors the FP8 release stores otherwise are written decoded to BF16) |
 | Training records | [x] chat records are encoded by the release's own chat protocol (the vocabulary may sit in `tokenizer-compat/`): assistant turns are supervised, a `train` flag on another role is refused |
 | Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down` |
@@ -134,7 +134,10 @@ memory on a card, the next load is placed again over what the cards have free.
 ## Not yet available
 
 A full fine-tune of the 35B release (its fp32 weights and moments fit neither
-a card nor host memory), one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
+a card nor host memory), a direct edit of the 35B release (the editor reads the
+model in fp32 on the host), serving an adapter trained over the GGUF through
+`brain serve`, and exporting or merging one into it (that would write a
+converted copy of every weight), one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
 as a BF16 release), vision in serving, native FP8 execution, and an NPU
 run. The architecture is recognized by its HF classes
 `Qwen4MoeForConditionalGeneration` and `Qwen4MoeForCausalLM`, `model_type`
