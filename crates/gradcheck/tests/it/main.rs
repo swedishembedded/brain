@@ -39,6 +39,7 @@ mod prelu_kernels;
 mod projected_grad_fd;
 mod quick_gelu_fd;
 mod qwen35_image_record_fd;
+mod qwen4exp_fd;
 mod ricursive_fd;
 mod resize_bicubic_kernels;
 mod sam_hd_fd;

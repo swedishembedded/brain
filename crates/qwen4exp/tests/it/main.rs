@@ -23,6 +23,7 @@ mod ple_layer;
 mod qsa;
 mod real_slice;
 mod support;
+mod train;
 mod vision;
 
 brain_testutil::main!();

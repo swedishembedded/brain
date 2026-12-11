@@ -1828,6 +1828,7 @@ dependencies = [
  "brain-qwen35",
  "brain-qwen35moe",
  "brain-qwen3vl",
+ "brain-qwen4exp",
  "brain-ricursive",
  "brain-rrdbnet",
  "brain-sam1",
@@ -2831,6 +2832,7 @@ dependencies = [
 name = "brain-qwen4exp"
 version = "8.0.0"
 dependencies = [
+ "brain-adamw",
  "brain-arch",
  "brain-checkpoint",
  "brain-data",

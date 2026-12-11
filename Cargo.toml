@@ -251,6 +251,7 @@ brain-toymoe = { path = "crates/toymoe" }
 brain-gpt2 = { path = "crates/gpt2" }
 brain-qwen3 = { path = "crates/qwen3" }
 brain-qwen35moe = { path = "crates/qwen35moe" }
+brain-qwen4exp = { path = "crates/qwen4exp" }
 brain-qwen35 = { path = "crates/qwen35" }
 brain-lfm2 = { path = "crates/lfm2" }
 brain-ouro = { path = "crates/ouro" }

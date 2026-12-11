@@ -36,7 +36,7 @@ use crate::ple::{self, PleBuffers};
 use crate::weights::Weights;
 
 /// The floor under `|dot|` before the gate's square root.
-const GATE_CLAMP: f32 = 1e-6;
+pub(crate) const GATE_CLAMP: f32 = 1e-6;
 
 /// The kernels a PLE layer runs, for a caller to register on its `Gpu`.
 #[must_use]
@@ -162,15 +162,7 @@ impl PleLayer {
     /// The `ple_index`-th PLE layer (counted among the PLE layers) of a model with configuration `text`.
     pub fn new(text: &TextConfig, ple_index: usize, weights: PleWeights) -> Result<PleLayer, String> {
         let cfg = &text.ple;
-        let heads = (cfg.ngram_size - 1) * cfg.heads_per_ngram;
-        if !cfg.embed_dim.is_multiple_of(heads) {
-            return Err(format!("ple_embed_dim {} is not a multiple of the {heads} N-gram heads", cfg.embed_dim));
-        }
-        let PleBuffers { layer_multipliers, head_offsets, head_vocab_sizes } = ple::derive(cfg, text.vocab_size, ple_index, ple::RELEASE_HASH_SALT);
-        let primes: Vec<Vec<i64>> = head_vocab_sizes.chunks(cfg.heads_per_ngram).map(<[i64]>::to_vec).collect();
-        let layout = NgramHashLayout::new(cfg.ngram_size, cfg.heads_per_ngram, text.eos_token_id as i64, &[layer_multipliers], &[primes])?.with_live_own_hash();
-        debug_assert_eq!(layout.layers[0].offsets, head_offsets);
-
+        let layout = hash_layout(text, ple_index)?;
         let c = text.hc.count * text.hidden_size;
         let checks = [
             ("key_proj", weights.key_proj.len(), c * cfg.embed_dim),
@@ -240,9 +232,7 @@ impl PleLayer {
 
     /// The fused-table row ids of `tokens`, `[n, heads]`, advancing the hash history.
     fn hash(&self, state: &mut PleState, tokens: &[u32]) -> Vec<i64> {
-        let eos = self.layout.pad_id;
-        let live: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(t)).filter(|&t| t != eos)).collect();
-        state.history.hash(&self.layout, &live)
+        hash_with(&self.layout, &mut state.history, tokens)
     }
 
     /// `(sign(dot) sqrt(max(|dot|, clamp)), sigmoid of that)` per token and stream, `[n, hc]` each, by the engram gate
@@ -273,6 +263,33 @@ impl PleLayer {
         state.window = g.read(&next, c * self.state_len());
         hostmath::silu_slice(&g.read(&y, n * c))
     }
+}
+
+/// The hash of the `ple_index`-th PLE layer of a model with configuration `text`.
+fn hash_layout(text: &TextConfig, ple_index: usize) -> Result<NgramHashLayout, String> {
+    let cfg = &text.ple;
+    let heads = (cfg.ngram_size - 1) * cfg.heads_per_ngram;
+    if !cfg.embed_dim.is_multiple_of(heads) {
+        return Err(format!("ple_embed_dim {} is not a multiple of the {heads} N-gram heads", cfg.embed_dim));
+    }
+    let PleBuffers { layer_multipliers, head_offsets, head_vocab_sizes } = ple::derive(cfg, text.vocab_size, ple_index, ple::RELEASE_HASH_SALT);
+    let primes: Vec<Vec<i64>> = head_vocab_sizes.chunks(cfg.heads_per_ngram).map(<[i64]>::to_vec).collect();
+    let layout = NgramHashLayout::new(cfg.ngram_size, cfg.heads_per_ngram, text.eos_token_id as i64, &[layer_multipliers], &[primes])?.with_live_own_hash();
+    debug_assert_eq!(layout.layers[0].offsets, head_offsets);
+    Ok(layout)
+}
+
+/// The fused-table row ids of `tokens` under `layout`, `[n, heads]`, advancing `history`.
+fn hash_with(layout: &NgramHashLayout, history: &mut NgramHistory, tokens: &[u32]) -> Vec<i64> {
+    let eos = layout.pad_id;
+    let live: Vec<Option<i64>> = tokens.iter().map(|&t| Some(i64::from(t)).filter(|&t| t != eos)).collect();
+    history.hash(layout, &live)
+}
+
+/// The fused-table row ids `[n, heads]` of a whole sequence `tokens` in the `ple_index`-th PLE layer of a model with
+/// configuration `text`, hashed from a fresh history (what a training forward over one sequence reads).
+pub fn sequence_row_ids(text: &TextConfig, ple_index: usize, tokens: &[u32]) -> Result<Vec<i64>, String> {
+    Ok(hash_with(&hash_layout(text, ple_index)?, &mut NgramHistory::new(), tokens))
 }
 
 /// `x * rsqrt(mean(x^2) + eps) * gain` over groups of `group` consecutive values, the gain per element.

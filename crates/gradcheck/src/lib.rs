@@ -164,6 +164,10 @@ pub use florence2::{check_florence2, check_florence2_lora};
 /// back-to-back runs on the SAME GPU backend).
 pub mod modernbert;
 pub use modernbert::{check_modernbert, check_modernbert_ff1_elementwise};
+/// `check_qwen4exp` / `check_qwen4exp_shared` - the Qwen4 trainer (`qwen4exp::train`) in `f64`: every parameter of a
+/// small decoder with every part of the real one, directionally and the shared small tensors per entry.
+pub mod qwen4exp;
+pub use qwen4exp::{check_qwen4exp, check_qwen4exp_shared};
 
 /// A model the checker can drive: a fixed batch must already be set.
 pub trait CheckModel {
