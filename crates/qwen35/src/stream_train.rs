@@ -293,8 +293,17 @@ impl LoraStore {
         let expect_n = cfg.param_list().iter().filter(|(k, _)| model::adapter::device::is_adapter_param(k)).count();
         assert_eq!(lora_init.len(), expect_n, "stream_train::LoraStore::new: init map is missing some of cfg.param_list()'s adapter tensors");
         let hp = cfg.lora.as_ref().expect("asserted above").hp();
-        let roles: Vec<(String, usize, paramstore::Role)> =
-            lora_init.iter().map(|(k, v)| (k.clone(), v.len(), model::adapter::device::role_of(k, &hp))).collect();
+        // The store's registration order is the order a clipped step reduces the gradient norm in: the model's declared
+        // order, never the map's iteration order.
+        let roles: Vec<(String, usize, paramstore::Role)> = cfg
+            .param_list()
+            .into_iter()
+            .filter(|(k, _)| model::adapter::device::is_adapter_param(k))
+            .map(|(k, n)| {
+                let role = model::adapter::device::role_of(&k, &hp);
+                (k, n, role)
+            })
+            .collect();
         let mut ps = ParamStore::new_with_roles(gpu, roles, &lora_init);
         model::adapter::device::apply_groups(&mut ps, &hp);
         let opt = Optim::new(kernel_slot(gpu, "adamw"), kernel_slot(gpu, "gradnorm_sq"), kernel_slot(gpu, "grad_scale"), kernel_slot(gpu, "clip_coef"), kernel_slot(gpu, "grad_scale_buf"));

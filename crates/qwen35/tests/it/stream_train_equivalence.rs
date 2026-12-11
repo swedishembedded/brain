@@ -70,6 +70,17 @@ fn lora_names(cfg: &Qwen35Config) -> Vec<String> {
     cfg.param_list().into_iter().map(|(n, _)| n).filter(|n| model::adapter::device::is_adapter_param(n)).collect()
 }
 
+/// The adapter store registers its tensors in the model's declared order, not a hash map's: a clipped step reduces the
+/// gradient norm in registration order, so two trainers built alike must lay the same order out.
+#[brain_testutil::test]
+fn the_streaming_adapter_store_registers_tensors_in_the_models_declared_order() {
+    let cfg = tiny_lora_cfg();
+    let init = qwen35::init::init_weights(&cfg, data::rng::random_seed());
+    let store = qwen35::stream_train::LoraStore::new(&Gpu::new_cpu(pipelines()), &cfg, &init, N);
+    let registered: Vec<&str> = store.ps.params.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(registered, lora_names(&cfg));
+}
+
 #[brain_testutil::test]
 fn streaming_lora_trainer_matches_the_resident_trainer_exactly() {
     streams_exactly_like_the_resident_trainer(model::adapter::DeviceKind::Lora);
