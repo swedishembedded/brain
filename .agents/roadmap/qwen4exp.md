@@ -518,8 +518,9 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   scratch at the release's shape, slow); the device allocates its temporaries per call from the blocks its handles hold
   (no replay arena, so no captured step). The pricer is not yet run on the release's own config. The `brain qwen4exp` word and its provider live in the catalog
   (`resident_qwen4exp`), next to the resident they wrap, because they need the shared chat request reader that `qwen4exp`
-  itself does not depend on. `models_cli`'s GGUF cost reader has no `qwen4exp` row (`Qwen4Config` has no canonical JSON
-  form to hand `modelcost`), so a GGUF is listed without a cost entry. The serving certification claims import, parity,
+  itself does not depend on. `models_cli`'s GGUF cost reader has a `qwen4exp` row (`gguf::config_json_from_gguf`, the
+  `config.json` the metadata reconstructs), and `brain models list` sizes a split GGUF as the sum of its parts (flagging a
+  missing part) and reads its parameter count from the tensor headers. The serving certification claims import, parity,
   serve, cancel, batch and real (production); the batch and real cells include served speculation's greedy equality.
 - Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
   not one contiguous slice, and `gqa_mixer` reads it so); the FP8 PLE scale convention

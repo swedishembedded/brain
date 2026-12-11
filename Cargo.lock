@@ -1110,6 +1110,7 @@ dependencies = [
  "brain-qwen3asr",
  "brain-qwen3tts",
  "brain-qwen3vl",
+ "brain-qwen4exp",
  "brain-residency",
  "brain-ricursive",
  "brain-rl",

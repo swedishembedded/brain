@@ -39,7 +39,7 @@ use std::fmt;
 
 use checkpoint::gguf::GgufValue;
 
-pub use config::{config_from_gguf, config_from_kv};
+pub use config::{config_from_gguf, config_from_kv, config_json_from_gguf};
 pub use plan::{artifact_of_tensor, classify, plan, Class, Mapping, Plan, Source, TensorInfo, PLE_TABLE, PLE_TABLE_SCALE};
 pub use source::GgufSource;
 

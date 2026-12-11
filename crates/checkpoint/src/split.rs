@@ -45,6 +45,32 @@ pub fn split_sibling(base: &str, part: u32, count: u32, width: usize, ext: &str)
     format!("{base}-{part:0width$}-of-{count:0width$}.{ext}")
 }
 
+/// What is on disk of a split file whose first part is `first`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SplitParts {
+    /// Parts the file name declares (`MMMMM`).
+    pub count: u32,
+    /// Declared parts found next to `first`.
+    pub present: u32,
+    /// Summed size of the parts found.
+    pub present_bytes: u64,
+}
+
+/// The parts of the split `path` names, which may be any one of them. `None`
+/// when `path` is not a `<base>-NNNNN-of-MMMMM.<ext>` name.
+pub fn split_parts(path: &std::path::Path, ext: &str) -> Option<SplitParts> {
+    let (base, _, count, width) = split_name(path.file_name()?.to_str()?, ext)?;
+    let dir = path.parent()?;
+    let mut found = SplitParts { count, present: 0, present_bytes: 0 };
+    for part in 1..=count {
+        if let Ok(meta) = std::fs::metadata(dir.join(split_sibling(base, part, count, width, ext))) {
+            found.present += 1;
+            found.present_bytes += meta.len();
+        }
+    }
+    Some(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

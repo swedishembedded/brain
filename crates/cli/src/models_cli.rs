@@ -179,6 +179,9 @@ fn resolve_gguf_arch(family: &str, path: Option<&str>) -> Option<&'static brain_
 /// exist, which `Store::local`'s own contract already treats as "not really
 /// there" - see `LocalModel::roles`'s doc).
 fn size_of(l: &LocalModel) -> Option<u64> {
+    if let Some(parts) = gguf_split_parts(l) {
+        return Some(parts.present_bytes);
+    }
     match &l.roles {
         Some(roles) => {
             let mut total = 0u64;
@@ -189,6 +192,33 @@ fn size_of(l: &LocalModel) -> Option<u64> {
         }
         None => std::fs::metadata(&l.weights).ok().map(|m| m.len()),
     }
+}
+
+/// The on-disk parts of `l` when its weights file is one part of a split GGUF.
+fn gguf_split_parts(l: &LocalModel) -> Option<checkpoint::split::SplitParts> {
+    if l.format != Format::Gguf {
+        return None;
+    }
+    checkpoint::split::split_parts(&l.weights, "gguf")
+}
+
+/// `size_of` as the listing prints it; a split with a part missing says so,
+/// since its size then understates the model.
+fn size_label(l: &LocalModel) -> String {
+    let size = size_of(l).map(human_bytes).unwrap_or_else(|| "?".to_string());
+    match gguf_split_parts(l).filter(|p| p.present < p.count) {
+        Some(p) => format!("{size} (incomplete: {} of {} parts)", p.present, p.count),
+        None => size,
+    }
+}
+
+/// Parameter count of a pulled GGUF, summed over every tensor of every part
+/// from the headers alone. `None` for an unreadable or incomplete file.
+fn gguf_param_count(l: &LocalModel) -> Option<u64> {
+    if l.format != Format::Gguf {
+        return None;
+    }
+    checkpoint::gguf::MmapGguf::open(l.weights.to_str()?).ok().map(|mg| mg.param_count())
 }
 
 fn dir_or_file_size(path: &Path) -> Option<u64> {
@@ -244,9 +274,13 @@ fn qwen35moe_gguf_config(mg: &checkpoint::gguf::MmapGguf) -> Result<Value, Strin
     qwen35moe::import::config_from_gguf(mg).map(|c| c.to_json())
 }
 
+fn qwen4exp_gguf_config(mg: &checkpoint::gguf::MmapGguf) -> Result<Value, String> {
+    qwen4exp::gguf::config_json_from_gguf(mg).map_err(|e| e.to_string())
+}
+
 type GgufConfigReader = fn(&checkpoint::gguf::MmapGguf) -> Result<Value, String>;
 
-const GGUF_CONFIG_READERS: &[(&str, GgufConfigReader)] = &[("qwen3", qwen3_gguf_config), ("qwen35moe", qwen35moe_gguf_config)];
+const GGUF_CONFIG_READERS: &[(&str, GgufConfigReader)] = &[("qwen3", qwen3_gguf_config), ("qwen35moe", qwen35moe_gguf_config), ("qwen4exp", qwen4exp_gguf_config)];
 
 /// Header-only config read for a local (non-compound, non-adapter) entry -
 /// what both the cost lookup and a `--reprofile` re-price need. `None` for a
@@ -422,7 +456,7 @@ fn build_list_tree(locals: &[LocalModel], arch_filter: Option<&str>, local_only:
 
 fn unresolved_leaf(l: &LocalModel) -> String {
     let family = l.card.as_ref().map(|c| c.family.as_str()).unwrap_or("?");
-    let size = size_of(l).map(human_bytes).unwrap_or_else(|| "?".to_string());
+    let size = size_label(l);
     format!("{}  family={family:?}  {size}  {}", l.reference, l.dir.display())
 }
 
@@ -456,7 +490,7 @@ fn build_arch_node(arch: &'static brain_arch::Arch, locals: &[&LocalModel], loca
 
 fn build_repo_node(arch: &'static brain_arch::Arch, repo: &str, declared: Option<&brain_arch::Variant>, locals: &[&LocalModel], local_only: bool) -> Node {
     let base_local = locals.iter().find(|l| l.reference.quant().is_none()).copied();
-    let params = declared.filter(|v| v.params > 0).map(|v| v.params);
+    let params = declared.filter(|v| v.params > 0).map(|v| v.params).or_else(|| locals.iter().find_map(|l| gguf_param_count(l)));
     let params_str = params.map(|p| format!("{:.2}B params", p as f64 / 1e9)).unwrap_or_else(|| "params unknown".to_string());
     let pulled = base_local.is_some() || locals.iter().any(|l| l.reference.quant().is_some());
     let license = declared.and_then(|v| v.license).map(|l| format!("  licence {l}")).unwrap_or_default();
@@ -500,7 +534,7 @@ fn not_pulled_leaf(arch_id: &str, ref_str: &str, quant_label: &str) -> String {
 fn leaf_for_local(arch: &'static brain_arch::Arch, l: &LocalModel, quant_label: &str) -> Node {
     let ref_str = l.reference.to_string();
     let size = size_of(l);
-    let size_str = size.map(human_bytes).unwrap_or_else(|| "?".to_string());
+    let size_str = size_label(l);
     let cost = cost_str(arch.id, &ref_str, l);
     let line = format!("{} {ref_str:<48} {quant_label:<8} local  {size_str:>10}  {:<14}  {cost}", arch.id, fit_str(size));
     // A pulled model has real tensors to open in the interactive browser's
@@ -1026,5 +1060,43 @@ mod tests {
         let path = flux_gguf_fixture("models-cli-test-flux-unexpected-width.gguf", 96);
         let l = gguf_local(path, "flux");
         assert_eq!(resolve_arch(&l), None, "an unrecognized img_in width must never be silently attributed to either family");
+    }
+
+    /// A real split GGUF in a scratch dir: `parts` files of one F32 tensor
+    /// each (`rows` x 8), named as `brain pull` stores a split quant.
+    fn split_gguf_fixture(dir: &Path, parts: usize, rows: usize) -> LocalModel {
+        use checkpoint::gguf::{GgmlType, GgufValue};
+        use checkpoint::gguf_write::{write_split, TensorOut};
+        let kv = vec![("general.architecture".to_string(), GgufValue::String("qwen4exp".to_string()))];
+        let tensors: Vec<Vec<TensorOut>> = (0..parts).map(|i| vec![TensorOut { name: format!("blk.{i}.w"), shape: vec![rows, 8], ty: GgmlType::F32.id(), data: vec![0u8; rows * 8 * 4] }]).collect();
+        let first = write_split(dir.to_str().unwrap(), "Q4_K_M", &kv, &tensors, 32).unwrap();
+        let reference = brain_modelref::ModelRef::new("test", "split-gguf", None);
+        LocalModel { reference, dir: dir.to_path_buf(), weights: PathBuf::from(first), tokenizer: None, card: Some(ModelCard::new("test/split-gguf", "qwen4exp")), format: Format::Gguf, adapter: None, roles: None }
+    }
+
+    #[test]
+    fn a_split_gguf_is_sized_as_the_sum_of_its_parts() {
+        let scratch = brain_testutil::Scratch::dir("models-cli-split-size");
+        let l = split_gguf_fixture(scratch.path(), 3, 4096);
+        let part1 = std::fs::metadata(&l.weights).unwrap().len();
+        assert_eq!(size_of(&l), Some(part1 * 3), "all three equally sized parts count, not just the first");
+    }
+
+    #[test]
+    fn a_split_gguf_with_a_missing_part_is_flagged_incomplete() {
+        let scratch = brain_testutil::Scratch::dir("models-cli-split-incomplete");
+        let l = split_gguf_fixture(scratch.path(), 3, 64);
+        std::fs::remove_file(scratch.path().join("Q4_K_M-00002-of-00003.gguf")).unwrap();
+        let node = leaf_for_local(brain_arch::by_id("qwen4exp").unwrap(), &l, "Q4_K_M");
+        assert!(node.line.contains("incomplete: 2 of 3 parts"), "{}", node.line);
+    }
+
+    #[test]
+    fn a_local_gguf_repo_header_states_the_parameter_count_read_from_its_tensors() {
+        let scratch = brain_testutil::Scratch::dir("models-cli-split-params");
+        let l = split_gguf_fixture(scratch.path(), 3, 312_500);
+        let arch = brain_arch::by_id("qwen4exp").unwrap();
+        let node = build_repo_node(arch, "test/split-gguf", None, &[&l], true);
+        assert!(node.line.contains("0.01B params"), "{}", node.line);
     }
 }

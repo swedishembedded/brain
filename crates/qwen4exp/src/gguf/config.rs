@@ -162,6 +162,11 @@ fn ple_fields(s: &KvScope, vocab: usize, layer_count: usize) -> Result<(Value, u
 /// tokenizer, the rotary sections against the rotary width, the indexer key against its head width, the PLE table
 /// against the rows the configuration pads to.
 pub fn config_from_kv(kv: &BTreeMap<String, GgufValue>, shape_of: &dyn Fn(&str) -> Option<Vec<usize>>) -> Result<Qwen4Config, GgufError> {
+    config_and_json_from_kv(kv, shape_of).map(|(config, _)| config)
+}
+
+/// [`config_from_kv`], with the `config.json` document the configuration was parsed from (what a cost model keys by).
+fn config_and_json_from_kv(kv: &BTreeMap<String, GgufValue>, shape_of: &dyn Fn(&str) -> Option<Vec<usize>>) -> Result<(Qwen4Config, Value), GgufError> {
     match ArtifactKind::of_kv(kv)? {
         ArtifactKind::Text => {}
         found => return Err(GgufError::WrongArtifact { found }),
@@ -258,10 +263,15 @@ pub fn config_from_kv(kv: &BTreeMap<String, GgufValue>, shape_of: &dyn Fn(&str) 
             return metadata(format!("{} is {table:?}, the configuration implies [{rows}, {ple_head_dim}]", super::PLE_TABLE));
         }
     }
-    Ok(config)
+    Ok((config, file))
 }
 
 /// The configuration of an open text-model GGUF (any part of a split file).
 pub fn config_from_gguf(mg: &MmapGguf) -> Result<Qwen4Config, GgufError> {
     config_from_kv(mg.kv(), &|name| mg.shape(name).map(<[usize]>::to_vec))
+}
+
+/// The `config.json` document [`config_from_gguf`]'s configuration parses from.
+pub fn config_json_from_gguf(mg: &MmapGguf) -> Result<Value, GgufError> {
+    config_and_json_from_kv(mg.kv(), &|name| mg.shape(name).map(<[usize]>::to_vec)).map(|(_, json)| json)
 }

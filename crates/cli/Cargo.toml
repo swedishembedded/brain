@@ -55,6 +55,7 @@ brain-ricursive.workspace = true
 brain-llmserve.workspace = true
 brain-rl.workspace = true
 brain-qwen35moe.workspace = true
+brain-qwen4exp.workspace = true
 brain-qwen35.workspace = true
 brain-qwen3vl.workspace = true
 # `brain label` - the model-agnostic captioning seam plus its folder labeler.
