@@ -47,7 +47,10 @@
 //! the reason is logged. A released `qwen35moe` GGUF is served from the file
 //! too, on one card, with its KV tier, batch and context planned for that card
 //! (`catalog::resident_qwen35moe::gguf_resident`); it is a single-device
-//! resident.
+//! resident. A Qwen4 release (its GGUF text model or its published directory)
+//! is planned over the cards when it is kept: the fewest that hold its layers
+//! and sequence states, one contiguous layer range each, so it too comes back
+//! in [`Discovered::multi`]; with no card it runs on the host tier.
 //!
 //! Each family's own checkpoint-writing code must
 //! attach a real [`ModelCard`] (`checkpoint::save_carded`, not the plain
@@ -581,8 +584,32 @@ impl Scan {
                 self.multi.push(multi.clone());
                 return;
             }
+            Built::Qwen4(qwen4, arch) => return self.keep_qwen4exp(id, qwen4.clone(), *arch, dir),
         };
         self.out.push(model);
+    }
+
+    /// Keep a Qwen4 release: on the cards the scan may use, its layers over the fewest that hold it with its sequence
+    /// states (`catalog::resident_qwen4exp`), or left out with the planner's reason; on the host tier when there are none.
+    fn keep_qwen4exp(&mut self, id: &str, resident: Arc<catalog::resident_qwen4exp::Qwen4Resident>, arch: Option<&'static str>, dir: &Path) {
+        if self.settings.gpus.is_empty() {
+            let single: Arc<dyn ResidentModel> = match arch {
+                Some(arch) => Arc::new(residency::OfArchitecture::new(arch, resident)),
+                None => resident,
+            };
+            self.out.push(catalog::sampling_defaults::with_checkpoint_sampling(single, dir));
+            return;
+        }
+        if let Err(why) = resident.place_on(&self.settings.gpus, self.settings.reserved) {
+            eprintln!("brain: skip {id} ({why})");
+            self.seen.remove(id);
+            return;
+        }
+        eprintln!("brain: {id}: {}", resident.placement());
+        self.multi.push(match arch {
+            Some(arch) => Arc::new(residency::OfArchitecture::new(arch, resident)),
+            None => resident,
+        });
     }
 }
 
@@ -632,6 +659,9 @@ enum Built {
     Hostable(Arc<dyn ResidentModel>, residency::supervised::HostSpec),
     /// A model that occupies several cards at once, for `register_multi`.
     Multi(Arc<dyn MultiDeviceResidentModel>),
+    /// A Qwen4 release and the architecture it declares: placed over the scan's cards when it is kept
+    /// ([`Scan::keep`]), on the host tier when the scan has none.
+    Qwen4(Arc<catalog::resident_qwen4exp::Qwen4Resident>, Option<&'static str>),
 }
 
 impl Built {
@@ -648,6 +678,7 @@ impl Built {
             // The serving process answers the manifest; the worker rebuilds the bare resident from its spec.
             Built::Hostable(o, spec) => Built::Hostable(Arc::new(residency::OfArchitecture::new(arch, o)), spec),
             Built::Multi(m) => Built::Multi(Arc::new(residency::OfArchitecture::new(arch, m))),
+            Built::Qwen4(q, _) => Built::Qwen4(q, Some(arch)),
         }
     }
 
@@ -664,6 +695,7 @@ impl Built {
             Built::Qwen(q) => q.clone(),
             Built::Other(o) | Built::Hostable(o, _) => o.clone(),
             Built::Multi(m) => m.clone(),
+            Built::Qwen4(q, _) => q.clone(),
         }
     }
 }
@@ -942,7 +974,7 @@ fn resident_for(weights: &str, card: &ModelCard, tokenizer: Option<&str>, qwen_c
         // The official Qwen4 GGUF text model, served from the file as stored; a file that is not one is refused by name
         // (its architecture string alone proves nothing, knowledge 064).
         "qwen4exp" => match catalog::resident_qwen4exp::Qwen4Resident::from_gguf(weights, &card.id, qwen35_sizing) {
-            Ok(q) => Some(Arc::new(q)),
+            Ok(q) => return Some(Built::Qwen4(Arc::new(q), None)),
             Err(e) => {
                 eprintln!("brain: skip {} ({e})", card.id);
                 None
@@ -1066,7 +1098,7 @@ fn resident_for_compound(card: &ModelCard, roles: &std::collections::BTreeMap<St
     // A Qwen4 release is served from its published directory, every tensor in the format it is stored in.
     if implementation == Some("qwen4exp") {
         let dir = roles.get("weights").and_then(|p| p.to_str()).ok_or("compound manifest missing role \"weights\"")?;
-        return catalog::resident_qwen4exp::Qwen4Resident::from_hf_dir(dir, &card.id, qwen35_sizing).map(|q| Built::Other(Arc::new(q)));
+        return catalog::resident_qwen4exp::Qwen4Resident::from_hf_dir(dir, &card.id, qwen35_sizing).map(|q| Built::Qwen4(Arc::new(q), None));
     }
     // A Qwen3.5/3.6 MoE release is served from its published directory, every tensor in the format it is stored in.
     if implementation == Some("qwen35moe") {
@@ -2044,6 +2076,50 @@ mod tests {
         // 2 GiB is the floor the allocator keeps free: nothing is left for the model on a card that size.
         let full = ScanSettings { gpus: vec![(0, 2 * GIB)], reserved: 0, ..Default::default() };
         assert!(discover(&root, &full).multi.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Qwen4 release (the real four-layer slice, linked into a store) is planned over the scan's cards when it is
+    /// kept: one card when one holds it with its sequence states, its layers split when only two together do, each card
+    /// charged its own share; left out with the planner's reason when no selection holds it; the host tier without cards.
+    #[test]
+    fn discover_plans_a_qwen4_release_over_the_fewest_cards_that_hold_it() {
+        let slice = brain_testutil::testdata_path("qwen4exp/slice4");
+        if !slice.join("model.safetensors.index.json").is_file() || !slice.join("tokenizer.json").exists() {
+            brain_testutil::skip(&format!("{} with a tokenizer.json is absent (tools/goldens/qwen4exp_dump_real_slice.py)", slice.display()));
+            return;
+        }
+        let root = tmp_dir("discover-qwen4exp-cards");
+        let repo = root.join("Qwen").join("Qwen4-35B-A3B-slice4");
+        std::fs::create_dir_all(&repo).unwrap();
+        for entry in std::fs::read_dir(&slice).unwrap().flatten() {
+            std::os::unix::fs::symlink(entry.path(), repo.join(entry.file_name())).unwrap();
+        }
+        let manifest = brain_modelstore::CompoundManifest { id: "Qwen/Qwen4-35B-A3B-slice4".into(), family: "qwen4exp".into(), roles: [("weights".to_string(), ".".to_string())].into() };
+        std::fs::write(repo.join(brain_modelstore::MANIFEST_FILE), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let scan = |gpus: Vec<(u32, u64)>| discover(&root, &ScanSettings { gpus, reserved: GIB, qwen35: catalog::resident_qwen35::Qwen35ServeConfig { fp32: catalog::resident_qwen35::Qwen35Sizing { ctx: 256, max_batch: 2, ..Default::default() }, ..Default::default() }, ..Default::default() });
+        let charged = |found: &Discovered| -> Vec<(residency::Device, u64)> {
+            let m = &found.multi[0];
+            let cost = m.estimate_multi(&m.instance_key("generate", &capability::Invocation::new()));
+            cost.devices().map(|d| (d, cost.on(d))).collect()
+        };
+
+        let roomy = scan(vec![(0, 24 * GIB), (1, 24 * GIB)]);
+        assert!(roomy.errors.is_empty(), "{:?}", roomy.errors);
+        assert_eq!(roomy.multi.iter().map(|m| m.manifest().model).collect::<Vec<_>>(), ["Qwen/Qwen4-35B-A3B-slice4"]);
+        let one = charged(&roomy);
+        assert_eq!(one.len(), 1, "one card holds the slice: {one:?}");
+        let whole = one[0].1;
+        assert!((8 * GIB..12 * GIB).contains(&whole), "the BF16 slice is charged as stored: {whole}");
+
+        let half = whole / 2 + 2 * GIB;
+        let split = charged(&scan(vec![(0, half), (1, half)]));
+        assert_eq!(split.iter().map(|(d, _)| *d).collect::<Vec<_>>(), [residency::Device::Gpu(0), residency::Device::Gpu(1)], "two cards split it");
+        assert!(split.iter().all(|&(_, bytes)| bytes < whole), "each card is charged its own share: {split:?}");
+
+        assert!(scan(vec![(0, half), (1, 3 * GIB)]).multi.is_empty(), "no selection of the cards holds it: left out");
+        let host = scan(Vec::new());
+        assert!(host.multi.is_empty() && ids(&host.residents).contains(&"Qwen/Qwen4-35B-A3B-slice4".to_string()), "no card: the host tier");
         let _ = std::fs::remove_dir_all(&root);
     }
 
