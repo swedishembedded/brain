@@ -13,6 +13,9 @@
 //! and open index keys, PLE window and context). The device is the one the test binary is given (`--device`), so the
 //! same code runs on the CPU backend and on a GPU.
 
+
+mod stored;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 

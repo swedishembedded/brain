@@ -16,19 +16,33 @@
 //!
 //! A gated residual is `rmsnorm_streams` (`hc_norm`), the down projection, SiLU, the up projection and
 //! `gated_residual_read` into the sublayer input, the inject projection beside it, and `gated_residual_write` after
-//! the sublayer. Its two projections that divide by the stream count (`down(n) / hc`, `W n / hc`) carry the division
-//! in their weights, folded once at upload; for a power-of-two stream count that is exact.
+//! the sublayer. Its two projections that divide by the stream count (`down(n) / hc`, `W n / hc`) read the normalized
+//! streams scaled by `1 / hc` (`axpy` into a zeroed buffer), so the weights stay as stored; for a power-of-two stream
+//! count the scaling is exact.
+//!
+//! # Weights in the encoding they are stored in
+//!
+//! When the [`Weights`] have a stored form ([`Weights::stored`]: a safetensors release, a GGUF file) every linear is
+//! held at the tier that keeps its stored encoding ([`Weights::stored_tier`]): BF16 as BF16, FP8 with its scale grid,
+//! Q8_0 as group-wise int8 (a byte repack), Q4_K and Q5_K as K-quants; nothing is widened to f32. Norm gains,
+//! convolution taps and the Gated DeltaNet decay vectors are small vectors the kernels read as f32. The routed experts
+//! are held per projection as banks of the same kind ([`moe`]). The PLE table never comes to the device: a PLE layer
+//! reads the rows its tokens hash to from the [`Weights`] per call. Weights without a stored form (the tiny reference
+//! goldens' f32 tensors) are held as f32.
 //!
 //! What crosses to the host per call: the token ids (and, on PLE layers, the N-gram hash of them and the table rows it
 //! names, read from the [`Weights`]) go up; the logits come back. Nothing else is read back unless a [`Trace`] asks
-//! for its taps. Every linear runs through `model::ops::Ops` (the provider and kernel-selection seam) on dense f32
-//! weights; the reference kernels a faster candidate replaces are named where they are dispatched.
+//! for its taps. Every linear runs through `model::ops::Ops` (the provider and kernel-selection seam); the reference
+//! kernels a faster candidate replaces are named where they are dispatched.
 
 mod gdn;
 mod moe;
 mod ple;
 mod qsa;
 
+use checkpoint::packed::{BoundedWorkspace, MemoryBudget};
+use checkpoint::TensorSource;
+use gpu_core::select::Dtype;
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use model::ops::{Ops, Weight};
 
@@ -43,6 +57,9 @@ pub use qsa::QsaCacheView;
 
 /// Elements of a tensor read from the [`Weights`] and uploaded at a time.
 const UPLOAD_BLOCK: u64 = 1 << 22;
+
+/// Host bytes a packed load stages at once (one tile of a tensor on its way to the device).
+const STAGING_BYTES: u64 = 256 << 20;
 
 /// The kernels the device forward dispatches beyond the host model's and the op façade's.
 const KERNELS: &[(&str, &str)] = &[
@@ -59,6 +76,7 @@ const KERNELS: &[(&str, &str)] = &[
     ("mirage_sigmoid_mul", kernels::MIRAGE_SIGMOID_MUL),
     ("silu", kernels::SILU),
     ("add2", kernels::ADD2),
+    ("axpy", kernels::AXPY),
     ("router_topk_compact", kernels::ROUTER_TOPK_COMPACT),
     ("moe_group_counts", kernels::MOE_GROUP_COUNTS),
     ("moe_group_perm_emit", kernels::MOE_GROUP_PERM_EMIT),
@@ -77,6 +95,9 @@ pub fn pipelines() -> Vec<(&'static str, &'static str)> {
     model::ops::extend_kernel_list(&mut list, model::ops::norm_kernels());
     model::ops::extend_kernel_list(&mut list, &model::lightning_index::KERNELS);
     model::ops::extend_kernel_list(&mut list, KERNELS);
+    // The weight-decode tiers a packed weight is read through on a device without its native product.
+    model::ops::extend_kernel_list(&mut list, model::ops::training_kernel_list());
+    model::ops::extend_kernel_list(&mut list, &moe::pipelines());
     list
 }
 
@@ -89,6 +110,7 @@ pub(crate) struct Slots {
     kv_expand: usize,
     silu: usize,
     add2: usize,
+    axpy: usize,
     copy_cols: usize,
 }
 
@@ -102,6 +124,7 @@ impl Slots {
             kv_expand: k("kv_expand"),
             silu: k("silu"),
             add2: k("add2"),
+            axpy: k("axpy"),
             copy_cols: k("copy_cols"),
         }
     }
@@ -129,6 +152,31 @@ impl Ctx {
         let out = self.g.storage(u64::from(total));
         let step = self.g.step(self.slots.add2, &[a, b, &out], &[total], total);
         (out, step)
+    }
+
+    /// `out = s * x` over `total` elements.
+    pub(crate) fn scaled(&self, x: &DeviceBuffer, s: f32, total: u32) -> (DeviceBuffer, Step) {
+        let out = self.g.storage(u64::from(total));
+        let step = self.g.step(self.slots.axpy, &[&out, x], &[total, f(s)], total);
+        (out, step)
+    }
+
+    /// `y [rows, n] = x [rows, k] @ wᵀ` for a projection held whole or in row blocks: the blocks' outputs are written
+    /// side by side into one `[rows, n]` buffer.
+    pub(crate) fn linear_any(&self, s: &mut Vec<Step>, lin: &Linear, x: &DeviceBuffer, rows: u32) -> DeviceBuffer {
+        let parts = match lin {
+            Linear::One(w) => return self.linear(s, w, x, rows),
+            Linear::Parts(parts) => parts,
+        };
+        let n: u32 = parts.iter().map(Weight::n).sum();
+        let y = self.g.storage(u64::from(rows) * u64::from(n));
+        let mut col = 0;
+        for w in parts {
+            let part = self.linear(s, w, x, rows);
+            s.push(self.copy_rows(&part, &y, rows, w.n(), (w.n(), 0), (n, col)));
+            col += w.n();
+        }
+        y
     }
 
     /// `out = silu(x)` over `total` elements.
@@ -160,52 +208,105 @@ impl Ctx {
     }
 }
 
-/// Reads canonical tensors from a [`Weights`] onto the device in bounded blocks.
+/// A projection on the device: one weight, or row blocks stored in encodings that cannot be joined into one (each in
+/// its own), whose outputs sit side by side.
+pub(crate) enum Linear {
+    One(Weight),
+    Parts(Vec<Weight>),
+}
+
+impl Linear {
+    pub(crate) fn weights(&self) -> &[Weight] {
+        match self {
+            Linear::One(w) => std::slice::from_ref(w),
+            Linear::Parts(parts) => parts,
+        }
+    }
+}
+
+/// Reads canonical tensors from a [`Weights`] onto the device: vectors as f32 in bounded blocks, linears at the tier
+/// that holds their stored encoding (see this module's doc).
 pub(crate) struct Upload<'a> {
     pub(crate) g: &'a Gpu,
+    pub(crate) ops: &'a Ops,
     pub(crate) w: &'a dyn Weights,
+    /// The weights as stored ([`Weights::stored`]), taken once for the whole load.
+    pub(crate) stored: Option<Box<dyn TensorSource + 'a>>,
+    staging: BoundedWorkspace,
 }
 
 impl Upload<'_> {
-    /// `name` whole, each value through `map`.
-    pub(crate) fn mapped(&self, name: &str, map: impl Fn(f32) -> f32) -> Result<DeviceBuffer, String> {
-        self.stacked(&[name], map)
-    }
-
-    /// `name` whole.
+    /// `name` whole, as f32.
     pub(crate) fn tensor(&self, name: &str) -> Result<DeviceBuffer, String> {
-        self.mapped(name, |v| v)
+        self.stacked(&[name])
     }
 
-    /// The tensors `names` concatenated in order (rows stacked for row-major weights), each value through `map`.
-    pub(crate) fn stacked(&self, names: &[&str], map: impl Fn(f32) -> f32) -> Result<DeviceBuffer, String> {
+    /// The tensors `names` concatenated in order (rows stacked for row-major weights), as f32.
+    pub(crate) fn stacked(&self, names: &[&str]) -> Result<DeviceBuffer, String> {
         let sizes = names.iter().map(|n| self.w.numel(n)).collect::<Result<Vec<u64>, String>>()?;
         let buf = self.g.storage(sizes.iter().sum::<u64>().max(1));
         let mut at = 0u64;
         for (name, &numel) in names.iter().zip(&sizes) {
             for start in (0..numel).step_by(UPLOAD_BLOCK as usize) {
                 let len = UPLOAD_BLOCK.min(numel - start);
-                let values: Vec<f32> = self.w.read(name, start, len)?.into_iter().map(&map).collect();
-                self.g.write_f32_at(&buf, at + start, &values);
+                self.g.write_f32_at(&buf, at + start, &self.w.read(name, start, len)?);
             }
             at += numel;
         }
         Ok(buf)
     }
 
-    /// The `[n, k]` linear `name` as an op-façade weight.
+    /// The `[n, k]` linear `name` as an op-façade weight, at the tier that holds its stored encoding.
     pub(crate) fn linear(&self, name: &str, n: usize, k: usize) -> Result<Weight, String> {
-        self.linear_mapped(&[name], n, k, |v| v)
+        let numel = self.w.numel(name)?;
+        if numel != (n * k) as u64 {
+            return Err(format!("qwen4exp: {name} holds {numel} values, a [{n}, {k}] linear needs {}", n * k));
+        }
+        match &self.stored {
+            None => Ok(Weight::dense_f32(self.tensor(name)?, n as u32, k as u32)),
+            Some(src) => stored_linear(self.ops, src.as_ref(), name, n, k, self.w.stored_tier(name)?, &self.staging),
+        }
     }
 
-    /// The linears `names` stacked into one `[n, k]` weight, each value through `map`.
-    pub(crate) fn linear_mapped(&self, names: &[&str], n: usize, k: usize, map: impl Fn(f32) -> f32) -> Result<Weight, String> {
-        let total: u64 = names.iter().map(|name| self.w.numel(name)).sum::<Result<u64, String>>()?;
-        if total != (n * k) as u64 {
-            return Err(format!("qwen4exp: {names:?} hold {total} values, a [{n}, {k}] linear needs {}", n * k));
+    /// The linears `names` (`rows[i]` rows each, `k` columns) as one projection of their stacked rows: one weight when
+    /// they are held at one float tier (joined exactly), else one weight per part in its own stored encoding.
+    pub(crate) fn linear_rows(&self, names: &[&str], rows: &[usize], k: usize) -> Result<Linear, String> {
+        let n: usize = rows.iter().sum();
+        let Some(src) = self.stored.as_deref() else {
+            return Ok(Linear::One(Weight::dense_f32(self.stacked(names)?, n as u32, k as u32)));
+        };
+        let tiers = names.iter().map(|name| self.w.stored_tier(name)).collect::<Result<Vec<_>, String>>()?;
+        let float = |t: Dtype| matches!(t, Dtype::F32 | Dtype::BF16 | Dtype::F16);
+        if float(tiers[0]) && tiers.iter().all(|t| *t == tiers[0]) {
+            let w = model::ops::upload_fused_from_source(self.ops, src, names, n, k, tiers[0], &self.staging)?;
+            return held_as(w, tiers[0], &format!("{names:?}"));
         }
-        Ok(Weight::dense_f32(self.stacked(names, map)?, n as u32, k as u32))
+        let mut parts = names.iter().zip(rows).map(|(name, &n)| self.linear(name, n, k)).collect::<Result<Vec<_>, String>>()?;
+        Ok(if parts.len() == 1 { Linear::One(parts.remove(0)) } else { Linear::Parts(parts) })
     }
+}
+
+/// Upload `name` of `src` as an `[n, k]` weight of tier `tier`, the tier its stored encoding is held at: a K-quant from
+/// its lent blocks, int8 by the bounded repack (a Q8_0 tensor exactly), a float tier chunk by chunk, FP8 and the
+/// microscaled formats as stored.
+fn stored_linear(ops: &Ops, src: &dyn TensorSource, name: &str, n: usize, k: usize, tier: Dtype, staging: &BoundedWorkspace) -> Result<Weight, String> {
+    let w = match tier {
+        Dtype::Q4K | Dtype::Q8K => gguf::upload_weight(ops, src, name, n, k, tier, staging).ok_or_else(|| format!("qwen4exp: {name} is not lent as {tier:?} blocks"))?,
+        Dtype::F32 | Dtype::BF16 | Dtype::F16 | Dtype::I8 => Weight::upload_from(ops, src, name, n, k, tier)?,
+        _ => model::ops::upload_preserved(ops, src, name, n, k, staging)?,
+    };
+    match held_as(w, tier, name)? {
+        Linear::One(w) => Ok(w),
+        Linear::Parts(_) => unreachable!("one weight in, one weight out"),
+    }
+}
+
+/// `w`, refused by name when the device holds it at another tier than `tier` (a tier the device would widen).
+fn held_as(w: Weight, tier: Dtype, what: &str) -> Result<Linear, String> {
+    if w.dtype() != tier {
+        return Err(format!("qwen4exp: {what} is stored as {tier:?} but the device would hold it as {:?}", w.dtype()));
+    }
+    Ok(Linear::One(w))
 }
 
 /// One gated residual's weights on the device: the `hc_norm` gain as applied, the low-rank read gate and (except for
@@ -217,6 +318,12 @@ pub(crate) struct Residual {
     inject: Option<Weight>,
 }
 
+impl Residual {
+    fn weights(&self) -> impl Iterator<Item = &Weight> {
+        [&self.down, &self.up].into_iter().chain(self.inject.as_ref())
+    }
+}
+
 /// What a gated residual's read produced: the sublayer input and the inject logits `W n / hc`.
 pub(crate) struct Read {
     pub(crate) read: DeviceBuffer,
@@ -226,12 +333,11 @@ pub(crate) struct Read {
 impl Residual {
     fn upload(up: &Upload, text: &TextConfig, prefix: &str, with_inject: bool) -> Result<Residual, String> {
         let (hc, width, rank) = (text.hc.count, text.hc.count * text.hidden_size, text.hc.lowrank);
-        let per_stream = 1.0 / hc as f32;
         let name = |leaf: &str| format!("{prefix}.{leaf}.weight");
-        let inject = if with_inject { Some(up.linear_mapped(&[&name("block_inject_weight")], hc, width, |v| v * per_stream)?) } else { None };
+        let inject = if with_inject { Some(up.linear(&name("block_inject_weight"), hc, width)?) } else { None };
         Ok(Residual {
             gain: up.tensor(&name("hc_norm"))?,
-            down: up.linear_mapped(&[&name("input_mix_weight_down")], rank, width, |v| v * per_stream)?,
+            down: up.linear(&name("input_mix_weight_down"), rank, width)?,
             up: up.linear(&name("input_mix_weight_up"), width, rank)?,
             inject,
         })
@@ -244,13 +350,15 @@ impl Residual {
         let mut s = Vec::new();
         let (normed, step) = c.rmsnorm_streams(x, &self.gain, rows, hc, d);
         s.push(step);
-        let pre = c.linear(&mut s, &self.down, &normed, rows);
+        let (per_stream, step) = c.scaled(&normed, 1.0 / hc as f32, rows * hc * d);
+        s.push(step);
+        let pre = c.linear(&mut s, &self.down, &per_stream, rows);
         let (hidden, step) = c.silu(&pre, rows * self.down.n());
         s.push(step);
         let logits = c.linear(&mut s, &self.up, &hidden, rows);
         let read = c.g.storage(u64::from(rows * d));
         s.push(c.g.step(c.slots.read, &[&normed, &logits, &read], &[rows, hc, d], rows * d));
-        let inject = self.inject.as_ref().map(|w| c.linear(&mut s, w, &normed, rows));
+        let inject = self.inject.as_ref().map(|w| c.linear(&mut s, w, &per_stream, rows));
         c.g.submit(&[], &s);
         let len = (rows * hc * d) as usize;
         c.tap(trace, || format!("{prefix}.in"), x, len);
@@ -331,13 +439,15 @@ impl<W: Weights> Qwen4Device<W> {
         if let Some((name, _)) = pipelines().into_iter().find(|(name, _)| gpu.kernel_index(name).is_none()) {
             return Err(format!("qwen4exp: kernel {name} is not in the device's pipeline list"));
         }
-        let ops = Ops::new(gpu.share())?;
+        let mut ops = Ops::new(gpu.share())?;
+        // Int8 and K-quant weights stay packed on every device: one without native int8 products reads them as floats.
+        ops.hold_packed_by_float_read();
         let slots = Slots::resolve(&gpu);
         let (d, vocab) = (text.hidden_size, text.vocab_size);
         let (embed, head, mixer, layers) = {
-            let up = Upload { g: &gpu, w: &weights };
+            let up = Upload { g: &gpu, ops: &ops, w: &weights, stored: weights.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)) };
             let embed = up.linear("tok.weight", vocab, d)?;
-            let head = if text.tie_word_embeddings { Weight::dense_f32(embed.dense_buffer().expect("an f32 table").clone(), vocab as u32, d as u32) } else { up.linear("lm_head.weight", vocab, d)? };
+            let head = if text.tie_word_embeddings { embed.clone() } else { up.linear("lm_head.weight", vocab, d)? };
             let mixer = Residual::upload(&up, &text, "hyper_connection_mixer", false)?;
             let mut layers = Vec::with_capacity(text.num_hidden_layers);
             for l in 0..text.num_hidden_layers {
@@ -361,6 +471,28 @@ impl<W: Weights> Qwen4Device<W> {
 
     pub fn text(&self) -> &TextConfig {
         &self.c.text
+    }
+
+    /// Device bytes of the weights by the tier each is held at (vectors and the f32 gains excluded): what the stored
+    /// encodings cost on the card.
+    pub fn held_bytes(&self) -> Vec<(Dtype, u64)> {
+        let mut held: Vec<(Dtype, u64)> = Vec::new();
+        let mut add = |(dtype, bytes): (Dtype, u64)| match held.iter_mut().find(|(d, _)| *d == dtype) {
+            Some((_, total)) => *total += bytes,
+            None => held.push((dtype, bytes)),
+        };
+        let of = |w: &Weight| (w.dtype(), w.resident_bytes());
+        [&self.embed, &self.head].into_iter().chain(self.mixer.weights()).for_each(|w| add(of(w)));
+        for layer in &self.layers {
+            layer.attn.weights().chain(layer.mlp.weights()).for_each(|w| add(of(w)));
+            layer.ple.iter().flat_map(|p| p.weights()).for_each(|w| add(of(w)));
+            match &layer.mixer {
+                Mixer::Gdn(g) => g.weights().into_iter().for_each(|w| add(of(w))),
+                Mixer::Qsa(q) => q.weights().into_iter().for_each(|w| add(of(w))),
+            }
+            layer.moe.held().into_iter().for_each(&mut add);
+        }
+        held
     }
 
     /// The device the model runs on.

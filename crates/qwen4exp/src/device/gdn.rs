@@ -57,6 +57,11 @@ pub(crate) struct GdnLayer {
 }
 
 impl GdnLayer {
+    /// The layer's projections.
+    pub(crate) fn weights(&self) -> [&Weight; 5] {
+        [&self.qkv, &self.z, &self.b, &self.a, &self.out]
+    }
+
     pub(crate) fn upload(up: &Upload, text: &TextConfig, layer: usize) -> Result<GdnLayer, String> {
         let c = &text.gdn;
         let name = |leaf: &str| format!("blocks.{layer}.linear_attn.{leaf}");

@@ -17,10 +17,11 @@
 
 use gpu_core::DeviceBuffer;
 use model::engram::{engram_gate_fwd, EngramGateShape, EngramIds, NgramHashLayout, NgramHistory};
-use model::ops::Weight;
 use model::short_conv::{conv_state_tail_step, short_conv_fwd, BaseLayout, ShortConvIds, ShortConvShape};
 
-use super::{Ctx, Upload};
+use model::ops::Weight;
+
+use super::{Ctx, Linear, Upload};
 use crate::config::TextConfig;
 use crate::ple::{self, PleBuffers};
 use crate::weights::Weights;
@@ -39,7 +40,8 @@ pub struct PleState {
 pub(crate) struct PleLayer {
     layer: usize,
     layout: NgramHashLayout,
-    kv: Weight,
+    /// The key and value projections, outputs side by side (`[hc * hidden | hidden]`).
+    kv: Linear,
     gate_weight: DeviceBuffer,
     norm_conv: DeviceBuffer,
     conv: DeviceBuffer,
@@ -67,7 +69,7 @@ impl PleLayer {
         Ok(PleLayer {
             layer,
             layout,
-            kv: up.linear_mapped(&[&name("key_proj"), &name("value_proj")], (hc + 1) * d, cfg.embed_dim, |v| v)?,
+            kv: up.linear_rows(&[&name("key_proj"), &name("value_proj")], &[hc * d, d], cfg.embed_dim)?,
             gate_weight: up.g.storage_init("ple_gate_w", &gate_weight),
             norm_conv: up.tensor(&name("norm_conv"))?,
             conv: up.tensor(&name("conv1d"))?,
@@ -80,6 +82,11 @@ impl PleLayer {
             short_conv: ShortConvIds::resolve(up.g),
             gated_value: model::block::kernel_slot(up.g, "engram_gated_value"),
         })
+    }
+
+    /// The key and value projections.
+    pub(crate) fn weights(&self) -> &[Weight] {
+        self.kv.weights()
     }
 
     fn channels(&self) -> u32 {
@@ -116,7 +123,7 @@ impl PleLayer {
         let rows = g.storage_init("ple_rows", &w.ple_rows(self.layer, &ids)?);
 
         let mut steps = Vec::new();
-        let kv = c.linear(&mut steps, &self.kv, &rows, n);
+        let kv = c.linear_any(&mut steps, &self.kv, &rows, n);
         let mask = g.storage_init("ple_mask", &vec![1.0; n as usize]);
         let (gated_x, stat) = (g.storage(u64::from(n * ch)), g.storage(u64::from(n * hc * 2)));
         let shape = EngramGateShape::new(n, hc, d, self.eps, GATE_CLAMP);

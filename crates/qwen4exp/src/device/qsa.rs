@@ -133,6 +133,11 @@ pub(crate) struct QsaLayer {
 }
 
 impl QsaLayer {
+    /// The layer's projections.
+    pub(crate) fn weights(&self) -> [&Weight; 6] {
+        [&self.q, &self.k, &self.v, &self.o, &self.index_q, &self.index_k]
+    }
+
     pub(crate) fn upload(up: &Upload, text: &TextConfig, layer: usize) -> Result<QsaLayer, String> {
         let shape = QsaShape {
             heads: text.num_attention_heads,

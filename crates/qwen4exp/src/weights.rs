@@ -11,6 +11,8 @@
 //! in the encoding it is stored in and decodes the asked range on each read, so a forward touches the routed experts it
 //! selects and the embedding rows of its tokens, nothing else, and holds no f32 copy of the model between calls.
 
+use checkpoint::TensorSource;
+use gpu_core::select::Dtype;
 use gpu_core::Gpu;
 
 use crate::import::Qwen4Source;
@@ -31,6 +33,29 @@ pub trait Weights {
         let n = self.numel(name)?;
         self.read(name, 0, n)
     }
+
+    /// The tensors in the encoding they are stored in, under canonical names, for a device load that keeps that
+    /// encoding ([`crate::device`]); `None` when the weights have no stored form (values held as f32), which a device
+    /// then holds as f32. A source with a stored form also serves each layer's routed experts of a projection as one
+    /// stacked tensor, [`expert_bank_name`], when it stores them so. A view borrows the weights: a load takes one and
+    /// drops it, so the weights a forward keeps hold no view.
+    fn stored(&self) -> Option<Box<dyn TensorSource + '_>> {
+        None
+    }
+
+    /// The device tier that holds tensor `name` as it is stored ([`Self::stored`]); refused by name when no tier holds
+    /// that encoding. A source without a stored form holds everything at f32.
+    fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+        let _ = name;
+        Ok(Dtype::F32)
+    }
+}
+
+/// The name under which a [`Weights::stored`] view serves layer `layer`'s routed experts of projection `proj` (`gate`,
+/// `up` or `down`) as one tensor: every expert's `[out, in]` matrix back to back in expert order.
+#[must_use]
+pub fn expert_bank_name(layer: usize, proj: &str) -> String {
+    format!("blocks.{layer}.mlp.experts.{proj}.bank")
 }
 
 impl Weights for Qwen4Source {
@@ -44,6 +69,14 @@ impl Weights for Qwen4Source {
 
     fn ple_rows(&self, layer: usize, rows: &[u64]) -> Result<Vec<f32>, String> {
         Qwen4Source::ple_rows(self, layer, rows).map_err(|e| e.to_string())
+    }
+
+    fn stored(&self) -> Option<Box<dyn TensorSource + '_>> {
+        Some(Box::new(checkpoint::Borrowed(self.packed())))
+    }
+
+    fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+        model::ops::stored_tier(self.packed(), name).ok_or_else(|| format!("{name}: stored in an encoding no device tier holds as it is"))
     }
 }
 

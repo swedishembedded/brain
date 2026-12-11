@@ -14,16 +14,27 @@
 //! The Gated DeltaNet leaves are the exception to range reads. Their value heads are stored group-major, so a range
 //! of the canonical tensor is not a range of the stored one; such a leaf is decoded whole, put in canonical order
 //! ([`gguf::GdnHeadOrder::fix`]) and sliced. They are the smallest matrices of a layer.
+//!
+//! For a device load the same tensors are lent in their blocks ([`Weights::stored`]): a remapped view of the file
+//! under canonical names (a merged tensor's parts as element slices, each layer's expert stack also whole under
+//! [`expert_bank_name`]) behind the value-head fix, so a Q4_K bank, a Q8_0 or a BF16 linear reaches the device as the
+//! file stores it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use checkpoint::gguf::MmapGguf;
-use gguf::GdnHeadOrder;
+use checkpoint::gguf::{GgmlType, MmapGguf};
+use checkpoint::remap::{Fetch, RemapSource};
+use checkpoint::TensorSource;
+use gguf::{GdnFixSource, GdnHeadOrder};
+use gpu_core::select::Dtype;
 
 use super::plan::{plan, Plan, Source, TensorInfo, PLE_TABLE, PLE_TABLE_SCALE};
 use super::{config_from_gguf, ArtifactKind, GgufError};
 use crate::config::Qwen4Config;
-use crate::weights::Weights;
+use crate::weights::{expert_bank_name, Weights};
+
+/// The routed expert projections, each stored as one stack per layer.
+const EXPERT_PROJECTIONS: [&str; 3] = ["gate", "up", "down"];
 
 /// An opened text-model GGUF (every part of a split release).
 pub struct GgufSource {
@@ -33,6 +44,10 @@ pub struct GgufSource {
     order: GdnHeadOrder,
     /// Elements per row of the N-gram table.
     ple_row_len: usize,
+    /// What the stored view reads for each canonical name and expert bank.
+    fetches: HashMap<String, Fetch>,
+    /// Each layer's expert stack of a projection ([`expert_bank_name`]) and the tensor that holds it.
+    banks: BTreeMap<String, String>,
 }
 
 impl GgufSource {
@@ -65,7 +80,9 @@ impl GgufSource {
             d_model: config.text.hidden_size,
             conv_kernel: g.conv_kernel_dim,
         };
-        Ok(GgufSource { mg, config, sources, order, ple_row_len: ple_table.map_or(0, |[_, row_len]| row_len) })
+        let banks = expert_banks(&config, &sources);
+        let fetches = fetch_plan(&mg, &sources, &banks);
+        Ok(GgufSource { mg, config, sources, order, ple_row_len: ple_table.map_or(0, |[_, row_len]| row_len), fetches, banks })
     }
 
     pub fn config(&self) -> &Qwen4Config {
@@ -75,6 +92,46 @@ impl GgufSource {
     fn source(&self, name: &str) -> Result<&Source, String> {
         self.sources.get(name).ok_or_else(|| format!("{name} is not served"))
     }
+
+    /// The GGUF tensor that holds canonical tensor or expert bank `name`.
+    fn holder(&self, name: &str) -> Result<&str, String> {
+        match self.banks.get(name) {
+            Some(tensor) => Ok(tensor),
+            None => self.source(name).map(|s| s.tensor.as_str()),
+        }
+    }
+}
+
+/// Each layer's routed experts of a projection, when one tensor holds exactly that layer's whole stack (the release's
+/// `ffn_*_exps`): the bank name and the tensor.
+fn expert_banks(cfg: &Qwen4Config, sources: &BTreeMap<String, Source>) -> BTreeMap<String, String> {
+    let experts = cfg.text.moe.num_experts;
+    let mut banks = BTreeMap::new();
+    for layer in 0..cfg.text.num_hidden_layers {
+        for proj in EXPERT_PROJECTIONS {
+            let part = |e: usize| sources.get(&format!("blocks.{layer}.mlp.experts.{e}.{proj}.weight"));
+            let (Some(first), Some(last)) = (part(0), part(experts - 1)) else { continue };
+            let one = first.elems.end - first.elems.start;
+            let stacked = (0..experts).all(|e| part(e).is_some_and(|s| s.tensor == first.tensor && s.elems.start == e as u64 * one && s.elems.end == (e as u64 + 1) * one));
+            if stacked && first.elems.start == 0 && last.elems.end == experts as u64 * one {
+                banks.insert(expert_bank_name(layer, proj), first.tensor.clone());
+            }
+        }
+    }
+    banks
+}
+
+/// What the stored view reads for each canonical name: a parameter that fills its tensor is the tensor, a part of a
+/// merged one is its element slice, an expert bank is its whole stack.
+fn fetch_plan(mg: &MmapGguf, sources: &BTreeMap<String, Source>, banks: &BTreeMap<String, String>) -> HashMap<String, Fetch> {
+    let mut fetches: HashMap<String, Fetch> = HashMap::with_capacity(sources.len() + banks.len());
+    for (canonical, s) in sources {
+        let whole = s.elems.start == 0 && mg.numel(&s.tensor) == Some((s.elems.end - s.elems.start) as usize);
+        let fetch = if whole { Fetch::Whole(s.tensor.clone()) } else { Fetch::Slice { name: s.tensor.clone(), start: s.elems.start as usize, len: (s.elems.end - s.elems.start) as usize } };
+        fetches.insert(canonical.clone(), fetch);
+    }
+    fetches.extend(banks.iter().map(|(bank, tensor)| (bank.clone(), Fetch::Whole(tensor.clone()))));
+    fetches
 }
 
 impl Weights for GgufSource {
@@ -115,5 +172,26 @@ impl Weights for GgufSource {
             decoded.iter_mut().for_each(|v| *v *= scale[0]);
         }
         Ok(decoded)
+    }
+
+    /// The file under canonical names, the Gated DeltaNet leaves in canonical head order.
+    fn stored(&self) -> Option<Box<dyn TensorSource + '_>> {
+        Some(Box::new(GdnFixSource::new(RemapSource::new(&self.mg, self.fetches.clone()), self.order)))
+    }
+
+    /// Floats at their own width; a block format at the tier [`gguf::held_tier`] names for it when the view lends its
+    /// blocks, at int8 when it does not (a Gated DeltaNet leaf whose head fix moves values inside a block, which no
+    /// tensor of the release is).
+    fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+        let tensor = self.holder(name)?;
+        let (_, ty) = self.mg.raw_tensor_bytes(tensor).ok_or_else(|| format!("{tensor} has no data"))?;
+        let ty = GgmlType::from_id(ty).ok_or_else(|| format!("{tensor} is stored in ggml type {ty}, which has no decoder"))?;
+        Ok(match ty {
+            GgmlType::F32 => Dtype::F32,
+            GgmlType::F16 => Dtype::F16,
+            GgmlType::BF16 => Dtype::BF16,
+            _ if self.stored().is_some_and(|view| view.raw_block_layout(name).is_some()) => gguf::held_tier(ty),
+            _ => Dtype::I8,
+        })
     }
 }

@@ -270,6 +270,46 @@ pub trait TensorSource {
     }
 }
 
+/// A source lent by reference as an owned one (`Box<dyn TensorSource + 'a>`), every read forwarded: for a caller that
+/// hands out a view of a source it keeps.
+pub struct Borrowed<'a>(pub &'a dyn TensorSource);
+
+impl TensorSource for Borrowed<'_> {
+    fn with_tensor(&self, name: &str, f: &mut dyn FnMut(&[f32])) -> bool {
+        self.0.with_tensor(name, f)
+    }
+    fn raw_words(&self, name: &str) -> Option<&[u32]> {
+        self.0.raw_words(name)
+    }
+    fn with_tensor_chunks(&self, name: &str, max_elems: usize, f: &mut dyn FnMut(u64, &[f32])) -> bool {
+        self.0.with_tensor_chunks(name, max_elems, f)
+    }
+    fn with_tensor_range(&self, name: &str, start: usize, len: usize, f: &mut dyn FnMut(&[f32])) -> bool {
+        self.0.with_tensor_range(name, start, len, f)
+    }
+    fn with_tensor_u32_chunks(&self, name: &str, max_elems: usize, f: &mut dyn FnMut(u64, &[u32])) -> bool {
+        self.0.with_tensor_u32_chunks(name, max_elems, f)
+    }
+    fn numel(&self, name: &str) -> Option<usize> {
+        self.0.numel(name)
+    }
+    fn raw_blocks(&self, name: &str) -> Option<(gguf::BlockLayout, std::borrow::Cow<'_, [u8]>)> {
+        self.0.raw_blocks(name)
+    }
+    fn raw_block_layout(&self, name: &str) -> Option<gguf::BlockLayout> {
+        self.0.raw_block_layout(name)
+    }
+    fn advise_drop(&self, name: &str) {
+        self.0.advise_drop(name)
+    }
+    fn packed_descriptor(&self, name: &str) -> Option<packed::TensorDescriptor> {
+        self.0.packed_descriptor(name)
+    }
+    fn load_packed(&self, names: &[&str], req: &packed::LoadRequest<'_>, sink: &mut dyn packed::TensorSink) -> Result<Option<packed::LoadReport>, String> {
+        self.0.load_packed(names, req, sink)
+    }
+}
+
 impl TensorSource for HashMap<String, Vec<f32>> {
     fn with_tensor(&self, name: &str, f: &mut dyn FnMut(&[f32])) -> bool {
         match self.get(name) {

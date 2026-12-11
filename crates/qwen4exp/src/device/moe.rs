@@ -4,62 +4,166 @@
 // trip per token for its clients. If your team needs expertise in model porting and GPU inference engineering then
 // you can procure our services by sending an email to info@swedishembedded.com.
 
-//! The MoE block on the device: the router through the op façade, `router_gate`'s softmax with its top-k
-//! renormalised, every routed expert through `model::moe`'s device-side grouped forward (routing, row permutation,
-//! one grouped GEMM per projection, combine: no readback of the routing), the gated shared expert added.
+//! The MoE block on the device: the router through the op façade, the softmax with its top-k renormalised, the routed
+//! experts from banks held as the checkpoint stores them, and the sigmoid-gated shared expert added. Nothing about the
+//! routing is read back.
 //!
-//! The experts are held as one bank per projection (`[experts * ff, hidden]` gate and up, `[experts * hidden, ff]`
-//! down), the layout the grouped GEMM addresses.
+//! The experts of a projection are one bank per layer, held at the tier of their stored encoding ([`Experts`]):
+//!
+//! - **f32** (weights without a stored form): `[experts * ff, hidden]` gate and up, `[experts * hidden, ff]` down,
+//!   through `model::moe`'s grouped forward (row permutation, one grouped GEMM per projection, combine);
+//! - **BF16** (the BF16 release): one buffer per expert matrix, each expert one gated product per projection over the
+//!   rows routed to it (`moe_linear_gated#w=bf16`, which decodes the weights in the product);
+//! - **int8 and K-quant** (a GGUF release: Q8_0 by a byte repack, Q4_K and Q5_K relaid out as stored): the slot
+//!   sublayer of `model::moe_i8`/`model::moe_kq`, every selected expert of every row one slot whose expert is read out
+//!   of the bank by id (int8 activations, as every int8 and K-quant product reads them).
+//!
+//! The shared expert and its gate are op-façade weights at their own stored tiers. FP8 experts (the FP8 release) have
+//! no bank here yet and are refused by name.
 
-use gpu_core::DeviceBuffer;
-use model::moe::{expert_fwd_grouped, router_fwd, shared_expert_fwd, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape, SharedExpertIds, SharedExpertScratch};
+use checkpoint::TensorSource;
+use gpu_core::select::Dtype;
+use gpu_core::{DeviceBuffer, Dispatch, Gpu, Step};
+use model::moe::{expert_fwd, expert_fwd_grouped, router_fwd, ExpertScratch, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape};
+use model::moe_i8::{I8Bank, SlotKernels};
+use model::moe_kq::{KqBank, KqKernels};
 use model::ops::Weight;
 
 use super::{Ctx, Upload};
 use crate::config::TextConfig;
 use crate::trace::Trace;
+use crate::weights::expert_bank_name;
+
+/// The kernels the stored expert banks dispatch beyond the f32 grouped forward's.
+#[must_use]
+pub fn pipelines() -> Vec<(&'static str, &'static str)> {
+    let mut list = SlotKernels::pipelines();
+    list.extend(KqKernels::pipelines());
+    list
+}
+
+/// One projection's bank for the slot sublayer.
+enum SlotBank {
+    I8(I8Bank),
+    Kq(KqBank),
+}
+
+impl SlotBank {
+    /// The tier and device bytes of the bank.
+    fn held(&self) -> (Dtype, u64) {
+        match self {
+            SlotBank::I8(b) => (Dtype::I8, b.bytes()),
+            SlotBank::Kq(b) => {
+                let (rows, k) = (u64::from(b.blocks) * u64::from(b.n), u64::from(b.k));
+                // The codes, the per-group (sc, m) byte pairs two groups a word, the per-super-block (d, dmin) pair.
+                (b.tier(), 4 * rows * (k * u64::from(b.bits) / 32 + k.div_ceil(64) + k.div_ceil(256)))
+            }
+        }
+    }
+}
+
+/// A layer's routed experts, the three projections held at one kind of tier.
+enum Experts {
+    F32 { gate: DeviceBuffer, up: DeviceBuffer, down: DeviceBuffer },
+    Bf16 { gate: Vec<Weight>, up: Vec<Weight>, down: Vec<Weight>, linear_gated: usize },
+    Slots { gate: SlotBank, up: SlotBank, down: SlotBank },
+}
 
 /// One MoE block's weights on the device.
 pub(crate) struct MoeLayer {
     router: Weight,
-    gate_bank: DeviceBuffer,
-    up_bank: DeviceBuffer,
-    down_bank: DeviceBuffer,
-    shared_gate: DeviceBuffer,
-    shared_up: DeviceBuffer,
-    shared_down: DeviceBuffer,
-    shared_expert_gate: DeviceBuffer,
-    experts: u32,
+    experts: Experts,
+    shared_gate: Weight,
+    shared_up: Weight,
+    shared_down: Weight,
+    shared_expert_gate: Weight,
+    n_experts: u32,
+    hidden: u32,
     top_k: u32,
     ff: u32,
     shared_ff: u32,
     moe: MoeIds,
     grouped: GroupedExpertFwdIds,
-    shared: SharedExpertIds,
+    slot: Option<SlotKernels>,
+    kq: Option<KqKernels>,
+    sigmoid: usize,
+    scale_row: usize,
+}
+
+/// One projection's bank at `tier` from `src`: the stacked tensor when the source lends one ([`expert_bank_name`]),
+/// else the experts' own tensors in order.
+fn slot_bank(g: &Gpu, src: &dyn TensorSource, layer: usize, proj: &str, (experts, n, k): (usize, usize, usize), tier: Dtype) -> Result<SlotBank, String> {
+    let bank = expert_bank_name(layer, proj);
+    let parts: Vec<(String, usize)> =
+        if src.numel(&bank) == Some(experts * n * k) { vec![(bank, experts * n)] } else { (0..experts).map(|e| (format!("blocks.{layer}.mlp.experts.{e}.{proj}.weight"), n)).collect() };
+    match tier {
+        Dtype::Q4K | Dtype::Q8K => gguf::upload_kq_bank(g, src, &parts, n, k, tier, &mut |_, _| {}).map(SlotBank::Kq),
+        Dtype::I8 => {
+            let rows = experts * n;
+            g.binds_whole(&format!("qwen4exp: layer {layer}'s int8 {proj} expert bank ({experts} x [{n}, {k}])"), (rows * k) as u64)?;
+            let (packed, scale) = (g.storage((rows * k / 4) as u64), g.storage((rows * k / model::int8::GROUP) as u64));
+            let (mut word, mut group) = (0u64, 0u64);
+            for (name, part_rows) in &parts {
+                // A stored Q8_0 or int8 tensor repacks without passing through f32.
+                let (words, scales) = model::int8::quantize_from(src, name, *part_rows, k).ok_or_else(|| format!("qwen4exp: {name} is not in the checkpoint"))?;
+                g.write_at(&packed, word, &words);
+                g.write_f32_at(&scale, group, &scales);
+                word += words.len() as u64;
+                group += scales.len() as u64;
+            }
+            Ok(SlotBank::I8(I8Bank { packed, scale, n: n as u32, k: k as u32, blocks: experts as u32 }))
+        }
+        other => Err(format!("qwen4exp: no slot bank holds {other:?}")),
+    }
 }
 
 impl MoeLayer {
     pub(crate) fn upload(up: &Upload, text: &TextConfig, layer: usize) -> Result<MoeLayer, String> {
         let m = &text.moe;
+        let (d, ff, e, sff) = (text.hidden_size, m.moe_intermediate_size, m.num_experts, m.shared_expert_intermediate_size);
         let name = |leaf: &str| format!("blocks.{layer}.mlp.{leaf}");
-        let bank = |proj: &str| -> Result<DeviceBuffer, String> {
-            let names: Vec<String> = (0..m.num_experts).map(|e| name(&format!("experts.{e}.{proj}.weight"))).collect();
-            up.stacked(&names.iter().map(String::as_str).collect::<Vec<_>>(), |v| v)
+        let expert = |x: usize, proj: &str| name(&format!("experts.{x}.{proj}.weight"));
+        let shape_of = |proj: &str| if proj == "down" { (d, ff) } else { (ff, d) };
+        let tiers = ["gate", "up", "down"].into_iter().map(|proj| up.w.stored_tier(&expert(0, proj)).map(|t| (proj, t))).collect::<Result<Vec<_>, String>>()?;
+        let all = |pred: &dyn Fn(Dtype) -> bool| tiers.iter().all(|&(_, t)| pred(t));
+        let experts = if all(&|t| t == Dtype::F32) {
+            let bank = |proj: &str| -> Result<DeviceBuffer, String> {
+                let names: Vec<String> = (0..e).map(|x| expert(x, proj)).collect();
+                up.stacked(&names.iter().map(String::as_str).collect::<Vec<_>>())
+            };
+            Experts::F32 { gate: bank("gate")?, up: bank("up")?, down: bank("down")? }
+        } else if all(&|t| t == Dtype::BF16) {
+            let bank = |proj: &str| -> Result<Vec<Weight>, String> {
+                let (n, k) = shape_of(proj);
+                (0..e).map(|x| up.linear(&expert(x, proj), n, k)).collect()
+            };
+            Experts::Bf16 { gate: bank("gate")?, up: bank("up")?, down: bank("down")?, linear_gated: model::block::kernel_slot(up.g, "moe_linear_gated#w=bf16") }
+        } else if all(&|t| matches!(t, Dtype::I8 | Dtype::Q4K | Dtype::Q8K)) {
+            if !up.g.caps().workgroup_reductions {
+                return Err(format!("qwen4exp: layer {layer}'s int8 and K-quant expert banks need a device with workgroup reductions, which a {} device lacks", up.g.kind()));
+            }
+            let src = up.stored.as_deref().ok_or("qwen4exp: quantized experts without a stored source")?;
+            let bank = |(proj, tier): (&str, Dtype)| slot_bank(up.g, src, layer, proj, (e, shape_of(proj).0, shape_of(proj).1), tier);
+            Experts::Slots { gate: bank(tiers[0])?, up: bank(tiers[1])?, down: bank(tiers[2])? }
+        } else {
+            return Err(format!("qwen4exp: layer {layer}'s routed experts are stored as {tiers:?}; banks are held f32, BF16, or int8 and K-quant, one kind per layer"));
         };
+        let any_kq = matches!(&experts, Experts::Slots { gate, up, down } if [gate, up, down].iter().any(|b| matches!(b, SlotBank::Kq(_))));
         let k = |n: &str| model::block::kernel_slot(up.g, n);
         Ok(MoeLayer {
-            router: up.linear(&name("router.weight"), m.num_experts, text.hidden_size)?,
-            gate_bank: bank("gate")?,
-            up_bank: bank("up")?,
-            down_bank: bank("down")?,
-            shared_gate: up.tensor(&name("shared_expert.gate.weight"))?,
-            shared_up: up.tensor(&name("shared_expert.up.weight"))?,
-            shared_down: up.tensor(&name("shared_expert.down.weight"))?,
-            shared_expert_gate: up.tensor(&name("shared_expert_gate.weight"))?,
-            experts: m.num_experts as u32,
+            router: up.linear(&name("router.weight"), e, d)?,
+            slot: matches!(experts, Experts::Slots { .. }).then(|| SlotKernels::resolve(up.g)).transpose()?,
+            kq: any_kq.then(|| KqKernels::resolve(up.g)).transpose()?,
+            experts,
+            shared_gate: up.linear(&name("shared_expert.gate.weight"), sff, d)?,
+            shared_up: up.linear(&name("shared_expert.up.weight"), sff, d)?,
+            shared_down: up.linear(&name("shared_expert.down.weight"), d, sff)?,
+            shared_expert_gate: up.linear(&name("shared_expert_gate.weight"), 1, d)?,
+            n_experts: e as u32,
+            hidden: d as u32,
             top_k: m.num_experts_per_tok as u32,
-            ff: m.moe_intermediate_size as u32,
-            shared_ff: m.shared_expert_intermediate_size as u32,
+            ff: ff as u32,
+            shared_ff: sff as u32,
             moe: MoeIds { router_gate: k("router_gate"), linear_gated: k("moe_linear_gated"), silu_mul: k("silu_mul"), scale_add: k("scale_add") },
             grouped: GroupedExpertFwdIds {
                 router_topk_compact: k("router_topk_compact"),
@@ -72,34 +176,124 @@ impl MoeLayer {
                 silu_mul: k("silu_mul"),
                 combine: k("moe_group_combine"),
             },
-            shared: SharedExpertIds { matmul: k("matmul"), silu_mul: k("silu_mul"), sigmoid: k("sigmoid"), scale_row: k("scale_row"), add2: k("add2") },
+            sigmoid: k("sigmoid"),
+            scale_row: k("scale_row"),
         })
+    }
+
+    /// Every device weight of the block with the tier it is held at and its bytes.
+    pub(crate) fn held(&self) -> Vec<(Dtype, u64)> {
+        let mut out: Vec<(Dtype, u64)> = [&self.router, &self.shared_gate, &self.shared_up, &self.shared_down, &self.shared_expert_gate].iter().map(|w| (w.dtype(), w.resident_bytes())).collect();
+        match &self.experts {
+            Experts::F32 { .. } => out.extend([(Dtype::F32, 4 * u64::from(self.n_experts) * u64::from(self.ff) * u64::from(self.hidden)); 3]),
+            Experts::Bf16 { gate, up, down, .. } => out.extend(gate.iter().chain(up).chain(down).map(|w| (w.dtype(), w.resident_bytes()))),
+            Experts::Slots { gate, up, down } => out.extend([gate, up, down].map(SlotBank::held)),
+        }
+        out
     }
 
     /// The block's output `[rows, hidden]` for decoder layer `layer`'s input `x [rows, hidden]`.
     pub(crate) fn forward(&self, c: &Ctx, layer: usize, x: &DeviceBuffer, rows: u32, trace: &mut Option<&mut Trace>) -> DeviceBuffer {
         let g = &c.g;
-        let d = c.text.hidden_size as u32;
-        let shape = MoeShape { rows, d_model: d, moe_ff: self.ff, n_experts: self.experts, top_k: self.top_k };
+        let d = self.hidden;
+        let shape = MoeShape { rows, d_model: d, moe_ff: self.ff, n_experts: self.n_experts, top_k: self.top_k };
         let buf = |n: u32| g.storage(u64::from(n));
         let mut s = Vec::new();
         let logits = c.linear(&mut s, &self.router, x, rows);
-        let gate = buf(rows * self.experts);
-        s.push(router_fwd(g, &self.moe, &shape, &logits, &gate, true, 1.0));
         let routed = buf(rows * d);
-        let scratch = GroupedExpertScratch::new(g, &shape);
-        s.extend(expert_fwd_grouped(g, &self.grouped, &shape, x, &gate, &self.gate_bank, &self.up_bank, &self.down_bank, &scratch, &routed));
-        let sff = self.shared_ff;
-        let (gate_pre, up, h, mlp_out, gate_logits, gate_scalar, scaled) = (buf(rows * sff), buf(rows * sff), buf(rows * sff), buf(rows * d), buf(rows), buf(rows), buf(rows * d));
-        let shared = SharedExpertScratch { gate_pre: &gate_pre, up: &up, h: &h, mlp_out: &mlp_out, gate_logits: &gate_logits, gate_scalar: &gate_scalar, scaled: &scaled };
-        let out = buf(rows * d);
-        s.extend(shared_expert_fwd(g, &self.shared, rows, d, sff, x, &self.shared_gate, &self.shared_up, &self.shared_down, Some(&self.shared_expert_gate), &shared, &routed, &out));
+        match &self.experts {
+            Experts::F32 { gate: gate_w, up, down } => {
+                let gate = buf(rows * self.n_experts);
+                s.push(router_fwd(g, &self.moe, &shape, &logits, &gate, true, 1.0));
+                let scratch = GroupedExpertScratch::new(g, &shape);
+                s.extend(expert_fwd_grouped(g, &self.grouped, &shape, x, &gate, gate_w, up, down, &scratch, &routed));
+            }
+            Experts::Bf16 { gate: gate_w, up, down, linear_gated } => {
+                let gate = buf(rows * self.n_experts);
+                s.push(router_fwd(g, &self.moe, &shape, &logits, &gate, true, 1.0));
+                let ids = MoeIds { linear_gated: *linear_gated, ..self.moe };
+                let (gate_pre, up_out, h, expert_out) = (buf(rows * self.ff), buf(rows * self.ff), buf(rows * self.ff), buf(rows * d));
+                let scratch = ExpertScratch { gate_pre: &gate_pre, up: &up_out, h: &h, expert_out: &expert_out };
+                let raw = |w: &Weight| w.float_buffer().expect("a BF16 expert matrix is a float buffer").clone();
+                for x_idx in 0..self.n_experts as usize {
+                    let (gw, uw, dw) = (raw(&gate_w[x_idx]), raw(&up[x_idx]), raw(&down[x_idx]));
+                    s.extend(expert_fwd(g, &ids, &shape, x, &gate, &gw, &uw, &dw, &scratch, &routed, x_idx as u32, 0, x_idx > 0));
+                }
+            }
+            Experts::Slots { gate, up, down } => self.slots(c, &mut s, x, &logits, rows, [gate, up, down], &routed),
+        }
+        let (out, shared) = self.shared(c, &mut s, x, rows, &routed);
         g.submit(&[], &s);
         let tap = |leaf: &'static str| move || format!("layers.{layer}.mlp.{leaf}");
-        c.tap(trace, tap("gate.logits"), &logits, (rows * self.experts) as usize);
+        c.tap(trace, tap("gate.logits"), &logits, (rows * self.n_experts) as usize);
         c.tap(trace, tap("experts.out"), &routed, (rows * d) as usize);
-        c.tap(trace, tap("shared_expert.out"), &mlp_out, (rows * d) as usize);
+        c.tap(trace, tap("shared_expert.out"), &shared, (rows * d) as usize);
         c.tap(trace, tap("out"), &out, (rows * d) as usize);
         out
+    }
+
+    /// The routed experts over int8 and K-quant banks: every selected expert of a row one slot, its rows read out of
+    /// the bank by id, combined into `out`.
+    #[allow(clippy::too_many_arguments)]
+    fn slots(&self, c: &Ctx, s: &mut Vec<Step>, x: &DeviceBuffer, logits: &DeviceBuffer, rows: u32, [gate, up, down]: [&SlotBank; 3], out: &DeviceBuffer) {
+        let g = &c.g;
+        let k = self.slot.as_ref().expect("a slot bank resolves its kernels at upload");
+        let (d, ff) = (self.hidden, self.ff);
+        let slots = rows * self.top_k;
+        let buf = |n: u32| g.storage(u64::from(n).max(1));
+        let scales = |rows: u32, width: u32| g.storage(model::int8::act_scale_len(rows as usize, width as usize).max(1) as u64);
+        let (xq, sx) = (buf(rows * d / 4), scales(rows, d));
+        let (ids, weight) = (buf(slots), buf(slots));
+        let (gate_out, up_out, y) = (buf(slots * ff), buf(slots * ff), buf(slots * d));
+        let (hq, sh) = (buf(slots * ff / 4), scales(slots, ff));
+        let is_kq = |b: &SlotBank| matches!(b, SlotBank::Kq(_));
+        let xgs = (is_kq(gate) || is_kq(up)).then(|| buf(rows * d / 32));
+        let hgs = is_kq(down).then(|| buf(slots * ff / 32));
+        let gather = |bank: &SlotBank, xq: &DeviceBuffer, sx: &DeviceBuffer, xgs: Option<&DeviceBuffer>, out: &DeviceBuffer, xdiv: u32| match bank {
+            SlotBank::Kq(bank) => {
+                let kq = self.kq.as_ref().expect("a K-quant bank resolves its kernels at upload");
+                kq.gather(g, bank, slots, xq, sx, xgs.expect("a K-quant bank reads the activation group sums"), &ids, xdiv, out)
+            }
+            SlotBank::I8(bank) => g.dispatch(
+                k.i8_gather,
+                &[xq, sx, &ids, &bank.packed, &bank.scale, out],
+                &[slots, bank.k / 4, bank.n, xdiv],
+                Dispatch::Workgroups(slots * bank.n.div_ceil(model::moe_i8::GATHER_COLS)),
+            ),
+        };
+        s.push(g.step(k.max_abs_row, &[x, &sx], &[rows, d], rows));
+        s.push(g.step(k.quant_pack, &[x, &sx, &xq], &[rows, d], rows * d / 4));
+        if let (Some(xgs), Some(kq)) = (&xgs, &self.kq) {
+            s.push(kq.group_sums(g, &xq, xgs, rows, d));
+        }
+        s.push(g.dispatch(k.router_topk, &[logits, &ids, &weight], &[rows, self.n_experts, self.top_k, 0, 1, 1.0f32.to_bits()], Dispatch::Workgroups(rows)));
+        s.push(gather(gate, &xq, &sx, xgs.as_ref(), &gate_out, self.top_k));
+        s.push(gather(up, &xq, &sx, xgs.as_ref(), &up_out, self.top_k));
+        s.push(g.dispatch(k.swiglu_quant, &[&gate_out, &up_out, &hq, &sh], &[slots, ff], Dispatch::Workgroups(slots)));
+        if let (Some(hgs), Some(kq)) = (&hgs, &self.kq) {
+            s.push(kq.group_sums(g, &hq, hgs, slots, ff));
+        }
+        s.push(gather(down, &hq, &sh, hgs.as_ref(), &y, 1));
+        s.push(g.step(k.slot_combine, &[&y, &weight, out], &[rows, d, self.top_k], rows * d));
+    }
+
+    /// `routed + sigmoid(x . w_gate) * down(silu(gate(x)) * up(x))` as a new `[rows, hidden]` buffer, and the shared
+    /// expert's own output before its gate.
+    fn shared(&self, c: &Ctx, s: &mut Vec<Step>, x: &DeviceBuffer, rows: u32, routed: &DeviceBuffer) -> (DeviceBuffer, DeviceBuffer) {
+        let g = &c.g;
+        let (d, sff) = (self.hidden, self.shared_ff);
+        let gate_pre = c.linear(s, &self.shared_gate, x, rows);
+        let up = c.linear(s, &self.shared_up, x, rows);
+        let h = g.storage(u64::from(rows * sff));
+        s.push(g.step(self.moe.silu_mul, &[&gate_pre, &up, &h], &[rows * sff], rows * sff));
+        let mlp = c.linear(s, &self.shared_down, &h, rows);
+        let gate_logit = c.linear(s, &self.shared_expert_gate, x, rows);
+        let gate = g.storage(u64::from(rows));
+        s.push(g.step(self.sigmoid, &[&gate_logit, &gate], &[rows], rows));
+        let scaled = g.storage(u64::from(rows * d));
+        s.push(g.step(self.scale_row, &[&mlp, &gate, &scaled], &[rows * d, d], rows * d));
+        let (out, step) = c.add(routed, &scaled, rows * d);
+        s.push(step);
+        (out, mlp)
     }
 }
