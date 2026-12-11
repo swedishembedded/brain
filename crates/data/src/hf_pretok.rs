@@ -210,6 +210,7 @@ pub fn for_gguf(pre: Option<&str>) -> Result<(PreTokenizer, bool), String> {
     let (patterns, ignore_merges): (&[&str], bool) = match pre {
         None | Some("qwen2") => (&[QWEN2_PATTERN], false),
         Some("qwen35") => (&[QWEN35_PATTERN], false),
+        Some("qwen4") => (&[QWEN35_PATTERN], true),
         Some("llama3" | "llama-v3" | "llama-bpe" | "lfm2") => (&[LLAMA3], true),
         Some("deepseek-llm") => (&DEEPSEEK_LLM, false),
         Some("deepseek-coder") => (&DEEPSEEK_CODER, false),
@@ -368,6 +369,15 @@ mod tests {
         assert_eq!(split("qwen35"), ["hello", " नमस्ते", " ", "1", "2"]);
         assert_ne!(split("qwen2"), split("qwen35"), "Qwen2 breaks the word at each mark");
         assert!(!for_gguf(Some("qwen35")).unwrap().1, "no ignore_merges: Qwen2 BPE");
+    }
+
+    /// `qwen4` (the Qwen4 release's GGUF) is the `qwen35` split with `ignore_merges`, as llama.cpp reads the name and as
+    /// the release's own `tokenizer.json` declares it.
+    #[test]
+    fn qwen4_is_the_qwen35_split_encoding_known_words_whole() {
+        let (pre, ignore_merges) = for_gguf(Some("qwen4")).unwrap();
+        assert_eq!(pre.split("hello नमस्ते 12"), for_gguf(Some("qwen35")).unwrap().0.split("hello नमस्ते 12"));
+        assert!(ignore_merges);
     }
 
     #[test]
