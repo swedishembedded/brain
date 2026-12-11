@@ -25,6 +25,9 @@
 //!   denominator, per-position weights), the device's loss, per-token log-probabilities and every trained tensor's
 //!   gradient equal the host's, for LoRA and for a full fine-tune, and so does the loss after one AdamW step;
 //! - two LoRA steps of the registered trainer's fit loop on the device end on the host run's adapter.
+//!
+//! And without a device, from the real release's configuration and encodings (no download): the planner's LoRA
+//! training plan of the release on a 24 GB card, its base held as stored and streamed one layer at a time.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -414,4 +417,43 @@ fn a_lora_run_of_the_registered_trainer_on_the_device_ends_on_the_host_runs_adap
     // AdamW moves a coordinate by about the learning rate whatever its gradient's size, so the few factor entries
     // whose gradient is at the rounding level of the two paths' sums may step either way: the bound is theirs.
     assert!(err < 1e-3, "the device run's adapter is rel L2 {err:.3e} from the host run's");
+}
+
+/// The real release's LoRA plan (rank 16 over the default sites, one 2048-token row a step, f32 factors with their
+/// gradients and AdamW moments) against a 24 GB card less its 2 GiB headroom, from the configuration and each release's
+/// encodings: with every layer of the stored base resident no release fits, with one layer streamed each fits one card
+/// (so each of two such cards holds a run of its own), with the activations the plan keeps.
+#[brain_testutil::test]
+fn the_real_releases_lora_plan_fits_a_24_gb_card_with_the_base_streamed_by_layer() {
+    use qwen4exp::train::device::BaseResidency;
+    use qwen4exp::train::finetune::stored_lora_footprint;
+    const GIB: u64 = 1 << 30;
+    let cfg = super::manifest::real_config();
+    let adapter = Adapter::new(&cfg.text, LoraTargets::default(), HostLoraCfg { rank: 16, alpha: 32.0, seed: 1 });
+    let tokens = 2048;
+    let capacity = model::memplan::Capacity { device_bytes: 22 * GIB, host_bytes: u64::MAX };
+    let fp8 = |name: &str| Ok(if name.contains(".mlp.experts.") { Dtype::F8E4M3 } else { Dtype::BF16 });
+    type TierOf = Box<dyn Fn(&str) -> Result<Dtype, String>>;
+    let releases: [(&str, TierOf); 3] = [("Q4_K GGUF", Box::new(super::device::sharded::q4k_tier(&cfg))), ("FP8 safetensors", Box::new(fp8)), ("BF16 safetensors", Box::new(|_: &str| Ok(Dtype::BF16)))];
+    for (name, tier_of) in releases {
+        let plan = |residency| {
+            let footprint = stored_lora_footprint(&cfg, &*tier_of, &adapter, tokens, residency).unwrap();
+            let demands = model::memplan::training_demands(&footprint).unwrap();
+            model::memplan::plan(&demands, capacity, &model::memplan::Authorized::only(&[model::memplan::Lever::Recompute]))
+        };
+        let resident = plan(BaseResidency::Resident);
+        let streamed = plan(BaseResidency::Streamed).unwrap_or_else(|e| panic!("{name}: the streamed plan does not fit a 24 GB card: {e}"));
+        let gib = |b: u64| b as f64 / GIB as f64;
+        println!(
+            "qwen4exp LoRA plan, {name}: every layer resident {}; one layer streamed {:.2} GiB on the card ({streamed})",
+            match &resident {
+                Ok(r) => format!("{:.2} GiB", gib(r.device_bytes)),
+                Err(model::memplan::PlanError::DoesNotFit { best, .. }) => format!("does not fit ({:.2} GiB)", gib(best.device_bytes)),
+                Err(e) => format!("{e}"),
+            },
+            gib(streamed.device_bytes),
+        );
+        assert!(resident.is_err(), "{name}: the whole stored base and its training state fit one card, which the release's size rules out");
+        assert!(streamed.device_bytes <= capacity.device_bytes);
+    }
 }

@@ -17,7 +17,7 @@
 mod batch;
 mod serve;
 mod served_slice;
-mod sharded;
+pub(crate) mod sharded;
 pub(crate) mod stored;
 
 use std::collections::{BTreeMap, HashMap};

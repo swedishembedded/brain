@@ -49,7 +49,7 @@ use super::lora::{sites, Adapter, LoraTargets};
 use super::net::{Net, Probe, Replace, Tape};
 use super::params::{full_trainable, held_params, load, FullTargets, Params};
 use crate::config::Qwen4Config;
-use crate::train::device::{DeviceTrainer, Row};
+use crate::train::device::{BaseResidency, DeviceTrainer, Row};
 use crate::import::{open_dir, ImportScope};
 use crate::manifest::{Layout, Manifest, Origin, StoredDtype};
 use crate::weights::Weights;
@@ -153,6 +153,8 @@ pub struct Qwen4Train<'t> {
     cfg: TrainConfig,
     /// The base in the stored convention; a full fine-tune's trained values.
     pub(crate) params: RefCell<Params<f32>>,
+    /// Whether `params` holds the base; a build over a stored base on the device decodes it on first read.
+    base_on_host: Cell<bool>,
     pub(crate) table: Rc<dyn Weights + 't>,
     tuning: RefCell<Tuning>,
     /// A LoRA build's effective weights of every site, rebuilt after the factors or a site's base change.
@@ -189,7 +191,7 @@ impl<'t> Qwen4Train<'t> {
     /// `targets` names, the N-gram rows read from `table`, for batches of `rows` sequences of `cfg.block` tokens.
     pub fn full(cfg: TrainConfig, params: Params<f32>, table: Rc<dyn Weights + 't>, rows: usize, targets: FullTargets) -> Result<Self, String> {
         let trainable = full_trainable(&cfg.model, targets)?;
-        Self::build(cfg, params, table, rows, Tuning::Full { trainable, targets })
+        Self::build(cfg, Some(params), table, rows, Tuning::Full { trainable, targets })
     }
 
     /// LoRA over the frozen `params` with `adapter` (its sites [`TrainConfig::lora`]'s targets), the rest as
@@ -198,20 +200,39 @@ impl<'t> Qwen4Train<'t> {
         if cfg.lora.is_none() {
             return Err("qwen4exp: a LoRA build needs the adapter's configuration".into());
         }
-        Self::build(cfg, params, table, rows, Tuning::Lora { adapter })
+        Self::build(cfg, Some(params), table, rows, Tuning::Lora { adapter })
     }
 
-    fn build(cfg: TrainConfig, params: Params<f32>, table: Rc<dyn Weights + 't>, rows: usize, tuning: Tuning) -> Result<Self, String> {
+    /// LoRA with `adapter` on `gpu` over the release `table` held as it is stored
+    /// ([`DeviceTrainer::lora_stored`], every layer on the device or one at a time as `residency` says). The host holds
+    /// no copy of the base: it decodes one from `table` only when something reads the base there (an edit's seams, a
+    /// fold of the adapter into a saved model), refused then when it does not fit host memory.
+    pub fn lora_stored(cfg: TrainConfig, table: Rc<dyn Weights + 't>, rows: usize, adapter: Adapter, gpu: Gpu, residency: crate::train::device::BaseResidency) -> Result<Self, String> {
+        let lora = cfg.lora.as_ref().ok_or("qwen4exp: a LoRA build needs the adapter's configuration")?;
+        let scale = model::adapter::TargetHp::new(lora.rank as usize, lora.alpha).scale();
+        let trainer = DeviceTrainer::lora_stored(gpu, &cfg.model, Rc::clone(&table), &adapter.to_tensors(), scale, 0.0, residency)?;
+        let mut m = Self::build(cfg, None, table, rows, Tuning::Lora { adapter })?;
+        m.device = Some(OnDevice { trainer: RefCell::new(trainer), synced: Cell::new(true), forwarded: Cell::new(false) });
+        Ok(m)
+    }
+
+    /// A build over `params`, or with `None` over a base the host decodes from `table` when first read
+    /// ([`Self::ensure_base`]).
+    fn build(cfg: TrainConfig, params: Option<Params<f32>>, table: Rc<dyn Weights + 't>, rows: usize, tuning: Tuning) -> Result<Self, String> {
         let block = cfg.block as usize;
         if rows == 0 || block == 0 {
             return Err(format!("qwen4exp: a batch of {rows} rows of {block} tokens"));
         }
-        if let Some((name, _, _)) = held_params(&cfg.model)?.into_iter().find(|(n, _, _)| !params.contains(n)) {
-            return Err(format!("qwen4exp: the parameters hold no {name}"));
+        if let Some(params) = &params {
+            if let Some((name, _, _)) = held_params(&cfg.model)?.into_iter().find(|(n, _, _)| !params.contains(n)) {
+                return Err(format!("qwen4exp: the parameters hold no {name}"));
+            }
         }
+        let base_on_host = Cell::new(params.is_some());
         let model = Qwen4Train {
             cfg,
-            params: RefCell::new(params),
+            base_on_host,
+            params: RefCell::new(params.unwrap_or_else(|| Params::new(BTreeMap::new()))),
             table,
             tuning: RefCell::new(tuning),
             effective: RefCell::new(None),
@@ -264,6 +285,28 @@ impl<'t> Qwen4Train<'t> {
         self.device.is_some()
     }
 
+    /// The host's base, decoded from the release the first time it is read when the build holds it only on the device
+    /// ([`Self::lora_stored`]); refused when the decoded base does not fit host memory.
+    fn ensure_base(&self) -> Result<(), String> {
+        if self.base_on_host.get() {
+            return Ok(());
+        }
+        let held: u64 = held_params(&self.cfg.model)?.iter().map(|(_, s, _)| s.iter().product::<usize>() as u64).sum();
+        if let Some(free) = model::memplan::host_available_bytes().filter(|&free| held * 4 > free) {
+            return Err(format!("qwen4exp: the base is held in its stored encoding on the device; reading it on the host (an edit's seams, a fold) decodes {held} parameters to {} bytes, {free} are available", held * 4));
+        }
+        *self.params.borrow_mut() = super::load(&self.cfg.model, &*self.table)?;
+        *self.effective.borrow_mut() = None;
+        self.base_on_host.set(true);
+        Ok(())
+    }
+
+    /// The host's base and trained tensors current: [`Self::ensure_base`], then [`Self::pull`].
+    fn host_view(&self) -> Result<(), String> {
+        self.ensure_base()?;
+        self.pull()
+    }
+
     /// Copy the device's trained tensors to the host copies when they moved since the last copy.
     fn pull(&self) -> Result<(), String> {
         let Some(dev) = &self.device else { return Ok(()) };
@@ -292,7 +335,7 @@ impl<'t> Qwen4Train<'t> {
 
     /// The base (a full fine-tune: the trained values), in the stored convention.
     pub fn params(&self) -> Ref<'_, Params<f32>> {
-        self.pull().unwrap_or_else(|e| panic!("{e}"));
+        self.host_view().unwrap_or_else(|e| panic!("{e}"));
         self.params.borrow()
     }
 
@@ -307,7 +350,7 @@ impl<'t> Qwen4Train<'t> {
 
     /// The parameter set the forward runs: the base, with a LoRA build's effective site weights.
     pub fn served_params(&self) -> Result<Params<f32>, String> {
-        self.pull()?;
+        self.host_view()?;
         match &*self.tuning.borrow() {
             Tuning::Lora { adapter } => adapter.fold(&self.params.borrow(), 1.0),
             Tuning::Full { .. } => Ok(self.params.borrow().clone()),
@@ -316,7 +359,7 @@ impl<'t> Qwen4Train<'t> {
 
     /// Run `f` on the network over the current weights (a LoRA build's sites at their effective weights).
     pub(crate) fn with_net<R>(&self, f: impl FnOnce(&Net<'_, f32>) -> Result<R, String>) -> Result<R, String> {
-        self.pull()?;
+        self.host_view()?;
         if let Tuning::Lora { adapter } = &*self.tuning.borrow() {
             if self.effective.borrow().is_none() {
                 *self.effective.borrow_mut() = Some(adapter.effective(&self.params.borrow())?);
@@ -728,7 +771,7 @@ impl<'t> model::Model for Qwen4Train<'t> {
 
     /// A factor of a LoRA build, else a base tensor as the forward multiplies it (a site at its effective weight).
     fn read_weight(&self, name: &str) -> Vec<f32> {
-        self.pull().unwrap_or_else(|e| panic!("{e}"));
+        self.host_view().unwrap_or_else(|e| panic!("{e}"));
         if let Tuning::Lora { adapter } = &*self.tuning.borrow() {
             if let Some(f) = adapter.factor(name) {
                 return f.to_vec();
@@ -739,7 +782,7 @@ impl<'t> model::Model for Qwen4Train<'t> {
 
     /// A factor of a LoRA build, else the base tensor (an edit's write; a LoRA build's site keeps its adapter on top).
     fn write_weight(&self, name: &str, data: &[f32]) {
-        self.pull().unwrap_or_else(|e| panic!("{e}"));
+        self.host_view().unwrap_or_else(|e| panic!("{e}"));
         if let Some(dev) = &self.device {
             dev.trainer.borrow_mut().write_weight(name, data).unwrap_or_else(|e| panic!("{e}"));
         }
@@ -834,6 +877,20 @@ fn release_dir(path: &Path) -> &Path {
 /// tokens, the text tensors in f32 (the stored convention) and the release itself for the N-gram rows. Refused before
 /// anything is decoded when the f32 parameters do not fit host memory.
 pub fn open_base(path: &Path, block: u32) -> std::io::Result<(TrainConfig, Params<f32>, Rc<dyn Weights>)> {
+    let (cfg, source) = open_release(path, block)?;
+    let dir = release_dir(path);
+    let held: u64 = held_params(&cfg.model).map_err(|e| invalid(dir, e))?.iter().map(|(_, s, _)| s.iter().product::<usize>() as u64).sum();
+    let need = held * 4;
+    if let Some(free) = model::memplan::host_available_bytes().filter(|&free| need > free) {
+        return Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, format!("qwen4exp holds its base in f32 on the host: {held} parameters need {need} bytes of host memory, {free} are available")));
+    }
+    let params = load(&cfg.model, &*source).map_err(|e| invalid(dir, e))?;
+    Ok((cfg, params, source))
+}
+
+/// The release at `path` (its directory or a file in it) opened as it is stored, nothing decoded: its configuration for
+/// rows of `block` tokens and the release itself.
+pub fn open_release(path: &Path, block: u32) -> std::io::Result<(TrainConfig, Rc<dyn Weights>)> {
     let dir = release_dir(path);
     let text = std::fs::read_to_string(dir.join("config.json")).map_err(|e| invalid(dir, format!("config.json: {e}")))?;
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| invalid(dir, format!("config.json: {e}")))?;
@@ -841,14 +898,8 @@ pub fn open_base(path: &Path, block: u32) -> std::io::Result<(TrainConfig, Param
     if block as usize > cfg.model.text.max_position_embeddings {
         return Err(invalid(dir, format!("training rows of {block} tokens are longer than the model's {} positions", cfg.model.text.max_position_embeddings)));
     }
-    let held: u64 = held_params(&cfg.model).map_err(|e| invalid(dir, e))?.iter().map(|(_, s, _)| s.iter().product::<usize>() as u64).sum();
-    let need = held * 4;
-    if let Some(free) = model::memplan::host_available_bytes().filter(|&free| need > free) {
-        return Err(std::io::Error::new(std::io::ErrorKind::OutOfMemory, format!("qwen4exp holds its base in f32 on the host: {held} parameters need {need} bytes of host memory, {free} are available")));
-    }
     let source = open_dir(dir, &cfg.model, ImportScope::default()).map_err(|e| invalid(dir, e))?;
-    let params = load(&cfg.model, &source).map_err(|e| invalid(dir, e))?;
-    Ok((cfg, params, Rc::new(source)))
+    Ok((cfg, Rc::new(source)))
 }
 
 /// The memory a build of `m` holds where it trains, as the planner prices a run ([`model::memplan`]): the frozen base
@@ -862,8 +913,14 @@ pub fn training_footprint(m: &Qwen4Train<'_>) -> model::memplan::TrainingFootpri
         Tuning::Full { .. } => held - trained.iter().map(|(_, n)| *n as u64).sum::<u64>(),
         Tuning::Lora { .. } => held,
     };
-    let text = m.text();
-    let tokens = (m.rows * m.block) as u32;
+    footprint(m.text(), frozen * 4, trained, m.rows * m.block)
+}
+
+/// A device run's footprint: `frozen` bytes of base, `trained` f32 values with a gradient and two AdamW moments each,
+/// and one step's activations over `tokens` tokens of `text` (every layer's kept, or each rebuilt in its backward
+/// from the layer-boundary streams).
+fn footprint(text: &crate::config::TextConfig, frozen: u64, trained: Vec<(String, usize)>, tokens: usize) -> model::memplan::TrainingFootprint {
+    let tokens = tokens as u32;
     let width = (text.hc.count * text.hidden_size) as u64;
     // the logits, their gradient and the cross-entropy's scratch of every row, beside the layers' activations
     let head = 3 * u64::from(tokens) * text.vocab_size as u64 * 4;
@@ -871,7 +928,7 @@ pub fn training_footprint(m: &Qwen4Train<'_>) -> model::memplan::TrainingFootpri
     let keep = model::memplan::calibrated_activation_bytes(tokens, layers, width) + head;
     let recompute = model::memplan::calibrated_activation_bytes(tokens, 1, width) + u64::from(tokens) * width * 4 * layers + head;
     model::memplan::TrainingFootprint {
-        frozen_weight_bytes: frozen * 4,
+        frozen_weight_bytes: frozen,
         trainable: trained,
         precision: model::memplan::ParamPrecision::FP32,
         moment_slots: 2,
@@ -884,14 +941,55 @@ pub fn training_footprint(m: &Qwen4Train<'_>) -> model::memplan::TrainingFootpri
     }
 }
 
-/// The device `m` trains on: the selected one when it runs the trainer's kernels (QSA's sparse attention needs
-/// workgroup reductions, which the CPU backend has not) and the planner fits the run there with the activation policy
-/// it asked for; else why not, and the host trains it.
-pub fn training_device(m: &Qwen4Train<'_>) -> Result<Gpu, String> {
+/// The memory of LoRA with `adapter` over the release `text` describes, held on a device as it is stored
+/// ([`Qwen4Train::lora_stored`]), for steps of `tokens` tokens: each tensor at the tier `tier_of` names (a release's
+/// `Weights::stored_tier`, or a header's encodings for a plan made without the file), every layer's frozen linears
+/// on the device ([`BaseResidency::Resident`]) or the largest layer's alone ([`BaseResidency::Streamed`]) beside the
+/// embedding, the head and the model-level read.
+pub fn stored_lora_footprint(cfg: &Qwen4Config, tier_of: &dyn Fn(&str) -> Result<gpu_core::select::Dtype, String>, adapter: &Adapter, tokens: usize, residency: BaseResidency) -> Result<model::memplan::TrainingFootprint, String> {
+    let manifest = Manifest::from_config(cfg, Layout::Bf16)?;
+    let shape = crate::placement::StateShape { max_seq_len: 0, sequences: 0 };
+    let bytes = crate::placement::layer_bytes(&cfg.text, &manifest, tier_of, shape)?;
+    let layers = match residency {
+        BaseResidency::Resident => bytes.per_layer.iter().sum::<u64>(),
+        BaseResidency::Streamed => bytes.per_layer.iter().copied().max().unwrap_or(0),
+    };
+    let trained = adapter.to_tensors().into_iter().map(|(n, _, v)| (n, v.len())).collect();
+    Ok(footprint(&cfg.text, layers + bytes.embed + bytes.head, trained, tokens))
+}
+
+/// A device that runs the trainer's kernels (QSA's sparse attention needs workgroup reductions, which the CPU backend
+/// has not), or why not.
+fn trainer_gpu() -> Result<Gpu, String> {
     let gpu = Gpu::new(&crate::train::device::pipelines());
     if !gpu.caps().workgroup_reductions {
         return Err(format!("the {} backend runs no workgroup reductions, which the device trainer's sparse attention needs", gpu.kind()));
     }
+    Ok(gpu)
+}
+
+/// Where LoRA with `adapter` over the release `table` trains on the device: the base held as stored with every layer
+/// resident when the planner fits that, else streamed one layer at a time, with the activation policy the plan chose
+/// (keep, or rebuild each layer in its backward); else why neither fits.
+pub fn stored_lora_placement(cfg: &Qwen4Config, table: &dyn Weights, adapter: &Adapter, tokens: usize) -> Result<(Gpu, BaseResidency, SavedPolicy), String> {
+    let gpu = trainer_gpu()?;
+    let capacity = model::memplan::Capacity::measured_for(&gpu);
+    let mut why = Vec::new();
+    for residency in [BaseResidency::Resident, BaseResidency::Streamed] {
+        let demands = model::memplan::training_demands(&stored_lora_footprint(cfg, &|n| table.stored_tier(n), adapter, tokens, residency)?).map_err(|e| e.to_string())?;
+        match model::memplan::plan(&demands, capacity, &model::memplan::Authorized::only(&[model::memplan::Lever::Recompute])) {
+            Ok(report) => return Ok((gpu, residency, model::memplan::saved_policy(&report).unwrap_or(SavedPolicy::Keep))),
+            Err(e) => why.push(format!("{residency:?}: {e}")),
+        }
+    }
+    Err(format!("the run does not fit the {} device ({})", gpu.kind(), why.join("; ")))
+}
+
+/// The device `m` trains on: the selected one when it runs the trainer's kernels (QSA's sparse attention needs
+/// workgroup reductions, which the CPU backend has not) and the planner fits the run there with the activation policy
+/// it asked for; else why not, and the host trains it.
+pub fn training_device(m: &Qwen4Train<'_>) -> Result<Gpu, String> {
+    let gpu = trainer_gpu()?;
     let mut footprint = training_footprint(m);
     if m.policy.get() == SavedPolicy::Recompute {
         footprint.activation_bytes = footprint.recompute_activation_bytes.unwrap_or(footprint.activation_bytes);
@@ -967,15 +1065,29 @@ impl ChatTrainer for Qwen4Trainer {
         if !lora.modules_to_save.is_empty() {
             return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "qwen4exp: no base tensors train beside the factors (modules_to_save)"));
         }
-        let (mut cfg, params, table) = open_base(base, opts.block_size)?;
+        let (mut cfg, table) = open_release(base, opts.block_size)?;
         let host = HostLoraCfg { rank: lora.rank as usize, alpha: lora.alpha, seed: opts.seed };
         let (adapter, targets) = match lora.continue_from {
             Some(path) => read_adapter(&cfg.model.text, path, host).map_err(|e| invalid(path, e))?,
             None => (Adapter::new(&cfg.model.text, LoraTargets::default(), host), LoraTargets::default()),
         };
         cfg.lora = Some(LoraCfg::new(lora.rank, lora.alpha, target_leaves(&cfg.model.text, targets)));
-        let m = Qwen4Train::lora(cfg, params, table, opts.batch_size as usize, adapter).map_err(std::io::Error::other)?;
-        fit.fit(placed(m)?)
+        let rows = opts.batch_size as usize;
+        // On a device the base stays in the release's encoding; on the host it is decoded to f32.
+        match stored_lora_placement(&cfg.model, &*table, &adapter, rows * opts.block_size as usize) {
+            Ok((gpu, residency, policy)) => {
+                eprintln!("qwen4exp: training on the {} device, the base held as stored ({residency:?}, activations {})", gpu.kind(), policy.label());
+                let mut m = Qwen4Train::lora_stored(cfg, table, rows, adapter, gpu, residency).map_err(std::io::Error::other)?;
+                model::Model::set_saved_policy(&mut m, policy).map_err(std::io::Error::other)?;
+                fit.fit(m)
+            }
+            Err(why) => {
+                let (cfg_f32, params, table) = open_base(base, opts.block_size)?;
+                let cfg = TrainConfig { lora: cfg.lora, ..cfg_f32 };
+                eprintln!("qwen4exp: training on the host: {why}");
+                fit.fit(Qwen4Train::lora(cfg, params, table, rows, adapter).map_err(std::io::Error::other)?)
+            }
+        }
     }
 
     fn save_adapter(trained: &Qwen4Train<'static>, path: &Path, lineage: &AdapterLineage<'_>) -> std::io::Result<()> {

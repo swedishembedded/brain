@@ -28,7 +28,7 @@ use data::rng::Lcg;
 use gpu_core::Gpu;
 use model::lora::HostLoraCfg;
 use model::saved::{BlockStep, SavedPolicy};
-use qwen4exp::train::device::{self, DeviceTrainer};
+use qwen4exp::train::device::{self, BaseResidency, DeviceTrainer};
 use qwen4exp::train::{Adapter, Example, FullConfig, FullTrainer, LoraTargets, Net};
 
 use super::train::{overfit, report, sequence, tiny};
@@ -374,7 +374,7 @@ fn lora_over_a_base_held_as_stored_tracks_the_host_over_its_decoded_values() {
         let examples: Vec<Example> = examples.collect();
         let effective = adapter.effective(&params).unwrap();
         let host = Net::new(&cfg.text, &params, Some(&effective), source.as_ref()).step(&examples, &adapter.site_names(), None, SavedPolicy::Keep).unwrap();
-        let mut dt = DeviceTrainer::lora_stored(gpu.share(), &cfg, source.as_ref(), &adapter.to_tensors(), lora.scale(), 1e-3).unwrap();
+        let mut dt = DeviceTrainer::lora_stored(gpu.share(), &cfg, source.as_ref(), &adapter.to_tensors(), lora.scale(), 1e-3, BaseResidency::Resident).unwrap();
         let tiers = dt.stored_tiers();
         let got = dt.gradients(&examples, Some(&host.routes)).unwrap();
         let loss_err = (got.loss - host.loss).abs() / host.loss;
@@ -383,5 +383,27 @@ fn lora_over_a_base_held_as_stored_tracks_the_host_over_its_decoded_values() {
         assert!(tiers.iter().all(|(dtype, _)| *dtype != gpu_core::select::Dtype::F32 || what.starts_with("GGUF")), "{what}: a stored linear widened to f32: {tiers:?}");
         assert!(loss_err < loss_tol, "{what}: loss {} vs host {}", got.loss, host.loss);
         assert!(worst < grad_tol, "{what}: {worst_name}: rel L2 {worst:.3e} against the host's projected gradient");
+
+        // One layer of the base on the device at a time trains exactly what every layer held trains, in fewer bytes.
+        // Each on a device of its own in turn, so the live bytes are the build's alone.
+        let names: Vec<String> = dt.trainable().iter().cloned().collect();
+        drop(dt);
+        let run = |residency| {
+            let own = gpu_core::testgpu::private(pipes());
+            let mut t = DeviceTrainer::lora_stored(own.share(), &cfg, source.as_ref(), &adapter.to_tensors(), lora.scale(), 1e-3, residency).unwrap();
+            let step = t.gradients(&examples, Some(&host.routes)).unwrap();
+            let grads: Vec<Vec<u32>> = names.iter().map(|n| t.read_grad(n).unwrap().iter().map(|v| v.to_bits()).collect()).collect();
+            (step.loss.to_bits(), grads, t.live_bytes())
+        };
+        let (streamed_loss, streamed_grads, streamed_bytes) = run(BaseResidency::Streamed);
+        let (resident_loss, resident_grads, resident_bytes) = run(BaseResidency::Resident);
+        assert_eq!(streamed_loss, resident_loss, "{what}: the streamed base's loss");
+        for (name, (a, b)) in names.iter().zip(streamed_grads.iter().zip(&resident_grads)) {
+            assert!(a == b, "{what}: {name}'s gradient differs with the base streamed");
+        }
+        println!("{what}: live device bytes with every layer held {resident_bytes:?}, one layer streamed {streamed_bytes:?}");
+        if let (Some(r), Some(s)) = (resident_bytes, streamed_bytes) {
+            assert!(s < r, "{what}: the streamed base holds {s} live bytes, the resident one {r}");
+        }
     }
 }

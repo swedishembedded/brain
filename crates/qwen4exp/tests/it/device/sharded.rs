@@ -222,7 +222,7 @@ fn workspace(cfg: &Qwen4Config) -> u64 {
 
 /// The tier each canonical tensor of the Q4_K GGUF is held at, from the release's tensor list: floats at their width,
 /// block formats at the tier the device holds their blocks in.
-fn q4k_tier(cfg: &Qwen4Config) -> impl Fn(&str) -> Result<Dtype, String> {
+pub(crate) fn q4k_tier(cfg: &Qwen4Config) -> impl Fn(&str) -> Result<Dtype, String> {
     use checkpoint::gguf::GgmlType;
     let tensors = crate::gguf::infos(crate::gguf::Q4K_TENSORS);
     let planned = plan(cfg, &tensors).unwrap_or_else(|e| panic!("{e}"));

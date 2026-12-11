@@ -200,6 +200,34 @@ struct LoraSite {
     scale: f32,
 }
 
+/// Where a stored frozen base's decoder layers live ([`DeviceTrainer::lora_stored`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseResidency {
+    /// Every layer's linears on the device for the whole run.
+    Resident,
+    /// One layer's linears at a time, uploaded from the release before each use.
+    Streamed,
+}
+
+/// What a trainer's frozen base is built from.
+#[derive(Clone, Copy)]
+enum Base<'p> {
+    F32(&'p Params<f32>),
+    Stored,
+    StoredStreamed,
+}
+
+/// The streamed layers of a stored base: each layer's frozen linears with their `[n, k]`, and the layer held now.
+struct BaseWindow {
+    layers: Vec<Vec<(String, (u32, u32))>>,
+    held: RefCell<(Option<usize>, HashMap<String, Weight>)>,
+}
+
+/// The decoder layer a canonical tensor `name` belongs to.
+fn layer_of(name: &str) -> Option<usize> {
+    name.strip_prefix("blocks.")?.split('.').next()?.parse().ok()
+}
+
 /// What the run trains and how it steps.
 enum Tuning {
     Full(FullConfig),
@@ -221,6 +249,8 @@ pub struct DeviceTrainer<'a> {
     lora: BTreeMap<String, LoraSite>,
     /// The frozen linears held in their stored encoding ([`Self::lora_stored`]), outside the parameter store.
     stored: HashMap<String, Weight>,
+    /// The decoder layers' frozen linears of a streamed stored base, one layer on the device at a time.
+    base_window: Option<BaseWindow>,
     /// Whether the routed experts run one by one through the trainer's linears (adapted or stored experts).
     linear_experts: bool,
     /// Host copies of the QSA layers' indexer tensors (frozen): the selection is made on the host.
@@ -326,7 +356,7 @@ impl<'a> DeviceTrainer<'a> {
     /// [`pipelines`]), every tensor `cfg.targets` names trained with the device AdamW.
     pub fn full(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: impl Weights + 'a, cfg: FullConfig) -> Result<DeviceTrainer<'a>, String> {
         let trainable = crate::train::full_trainable(model, cfg.targets)?;
-        Self::build(gpu, model, Some(params), Box::new(table), trainable, Vec::new(), Tuning::Full(cfg))
+        Self::build(gpu, model, Base::F32(params), Box::new(table), trainable, Vec::new(), Tuning::Full(cfg))
     }
 
     /// LoRA over the frozen `params`: the adapter's tensors (named by `model::adapter`, a down factor `[rank, in]` and
@@ -334,7 +364,7 @@ impl<'a> DeviceTrainer<'a> {
     /// parameters, each site adding `scale * B A`. A routed expert's site runs its expert through the trainer's
     /// linears ([`moe`]'s expert-by-expert path).
     pub fn lora(gpu: Gpu, model: &Qwen4Config, params: &Params<f32>, table: impl Weights + 'a, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32) -> Result<DeviceTrainer<'a>, String> {
-        Self::build(gpu, model, Some(params), Box::new(table), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
+        Self::build(gpu, model, Base::F32(params), Box::new(table), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
             t.lora.values_mut().for_each(|s| s.scale = scale);
             t
         })
@@ -345,17 +375,23 @@ impl<'a> DeviceTrainer<'a> {
     /// (`crate::device::Upload`: BF16, FP8 blocks, int8 for Q8_0, the K-quants), never widened to f32; the gains,
     /// convolutions, gates and the indexer (small) in f32. The products and their input gradients run through the
     /// op façade's dequantizing kernels for each tier (`Ops::matmul`, `Ops::matmul_dx`), so the base gets no weight
-    /// gradient and only the factors train.
-    pub fn lora_stored(gpu: Gpu, model: &Qwen4Config, source: impl Weights + 'a, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32) -> Result<DeviceTrainer<'a>, String> {
-        Self::build(gpu, model, None, Box::new(source), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
+    /// gradient and only the factors train. With [`BaseResidency::Streamed`] only one decoder layer's linears are on the
+    /// device at a time: each is uploaded from `source` before the layer's forward and again before its backward, so
+    /// the device holds the embedding, the head, one layer and the training state, whatever the depth.
+    pub fn lora_stored(gpu: Gpu, model: &Qwen4Config, source: impl Weights + 'a, adapter: &[(String, Vec<usize>, Vec<f32>)], scale: f32, lr: f32, residency: BaseResidency) -> Result<DeviceTrainer<'a>, String> {
+        let base = match residency {
+            BaseResidency::Resident => Base::Stored,
+            BaseResidency::Streamed => Base::StoredStreamed,
+        };
+        Self::build(gpu, model, base, Box::new(source), BTreeSet::new(), adapter.to_vec(), Tuning::Lora { lr, adam: Adam::default() }).map(|mut t| {
             t.lora.values_mut().for_each(|s| s.scale = scale);
             t
         })
     }
 
-    /// The trainer over `params` (the stored convention), or with `None` over `table`'s tensors: the frozen linears
-    /// in their stored encoding, the rest decoded to f32.
-    fn build(gpu: Gpu, model: &Qwen4Config, params: Option<&Params<f32>>, table: Box<dyn Weights + 'a>, trainable: BTreeSet<String>, adapter: Vec<(String, Vec<usize>, Vec<f32>)>, tuning: Tuning) -> Result<DeviceTrainer<'a>, String> {
+    /// The trainer over `base`: the f32 parameters given (the stored convention), or `table`'s tensors with the frozen
+    /// linears in their stored encoding (all resident, or each layer's streamed) and the rest decoded to f32.
+    fn build(gpu: Gpu, model: &Qwen4Config, base: Base<'_>, table: Box<dyn Weights + 'a>, trainable: BTreeSet<String>, adapter: Vec<(String, Vec<usize>, Vec<f32>)>, tuning: Tuning) -> Result<DeviceTrainer<'a>, String> {
         let text = model.text.clone();
         let held = crate::train::params::held_params(model)?;
         let mut shapes = HashMap::new();
@@ -371,6 +407,10 @@ impl<'a> DeviceTrainer<'a> {
             .flat_map(|(l, _)| crate::train::qsa::INDEXER_LEAVES.iter().map(move |leaf| format!("blocks.{l}.self_attn.{leaf}")))
             .collect();
         // A tensor in the stored convention (a zero-centred gain without its 1).
+        let params = match base {
+            Base::F32(p) => Some(p),
+            Base::Stored | Base::StoredStreamed => None,
+        };
         let read = |name: &str, zc: bool| -> Result<Vec<f32>, String> {
             match params {
                 Some(p) => Ok(p.get(name)?.to_vec()),
@@ -384,6 +424,7 @@ impl<'a> DeviceTrainer<'a> {
             }
         };
         let mut stored = HashMap::new();
+        let mut streamed: Vec<Vec<(String, (u32, u32))>> = vec![Vec::new(); text.num_hidden_layers];
         if params.is_none() {
             // As the serving decoder holds them: int8 and K-quant weights stay packed on a device without native int8
             // products, read as floats.
@@ -403,6 +444,10 @@ impl<'a> DeviceTrainer<'a> {
             }
             let linear = shape.len() == 2 && name.ends_with(".weight") && !indexer_names.contains(name);
             if params.is_none() && linear && !trainable.contains(name) {
+                if let (Base::StoredStreamed, Some(l)) = (base, layer_of(name)) {
+                    streamed[l].push((name.clone(), (n, k)));
+                    continue;
+                }
                 let up = crate::device::Upload::new(&gpu, &ops, table.as_ref());
                 stored.insert(name.clone(), up.linear(name, n as usize, k as usize)?);
                 continue;
@@ -433,7 +478,8 @@ impl<'a> DeviceTrainer<'a> {
         }
         let indexer = indexer_names.iter().map(|name| Ok((name.clone(), init.get(name).cloned().ok_or_else(|| format!("qwen4exp device trainer: no indexer tensor {name}"))?))).collect::<Result<HashMap<_, _>, String>>()?;
         // Experts with an adapter or in a stored encoding run one by one through the trainer's linears.
-        let linear_experts = lora.keys().chain(stored.keys()).any(|n| n.contains(".mlp.experts."));
+        let linear_experts = lora.keys().chain(stored.keys()).chain(streamed.iter().flatten().map(|(n, _)| n)).any(|n| n.contains(".mlp.experts."));
+        let base_window = matches!(base, Base::StoredStreamed).then(|| BaseWindow { layers: streamed, held: RefCell::new((None, HashMap::new())) });
         let ps = ParamStore::new_with_roles(&gpu, roles, &init);
         drop(init);
         let trained: BTreeSet<String> = ps.trainable.iter().map(|(n, _)| n.clone()).collect();
@@ -446,7 +492,7 @@ impl<'a> DeviceTrainer<'a> {
             Tuning::Full(c) => c.saved,
             Tuning::Lora { .. } => SavedPolicy::Keep,
         };
-        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
+        Ok(DeviceTrainer { g: gpu, ops, text, slots, table, ps, shapes, zero_centred, trainable: trained, lora, stored, base_window, linear_experts, indexer, ones, optim, tuning, saved, stream: None, t: 0, pending: None })
     }
 
     /// How many frozen linears are held in their stored encoding ([`Self::lora_stored`]), by the tier holding them.
@@ -532,8 +578,29 @@ impl<'a> DeviceTrainer<'a> {
         if let Some(w) = self.stored.get(name) {
             return w.clone();
         }
+        if let Some(w) = self.base_window.as_ref().and_then(|b| b.held.borrow().1.get(name).cloned()) {
+            return w;
+        }
         let (n, k) = self.shape_of(name);
         Weight::dense_f32(self.ps.w(name).clone(), n, k)
+    }
+
+    /// Bring decoder layer `layer`'s frozen linears of a streamed stored base onto the device, the layer held before
+    /// released; nothing for any other build, or when `layer` is the one held.
+    fn load_base_layer(&self, layer: usize) -> Result<(), String> {
+        let Some(window) = &self.base_window else { return Ok(()) };
+        let mut held = window.held.borrow_mut();
+        if held.0 == Some(layer) {
+            return Ok(());
+        }
+        held.1.clear();
+        held.0 = None;
+        let up = crate::device::Upload::new(&self.g, &self.ops, self.table.as_ref());
+        for (name, (n, k)) in &window.layers[layer] {
+            held.1.insert(name.clone(), up.linear(name, *n as usize, *k as usize)?);
+        }
+        held.0 = Some(layer);
+        Ok(())
     }
 
     /// Whether the routed experts run one by one through [`Self::lin`] (see [`moe`]).
@@ -924,6 +991,7 @@ impl<'a> DeviceTrainer<'a> {
                 self.g.flush();
                 stream.load_layer(&self.g, layer).map_err(|e| e.to_string())?;
             }
+            self.load_base_layer(layer)?;
             let mut outs = Vec::with_capacity(seqs.len());
             let mut acts = Vec::with_capacity(seqs.len());
             for (i, seq) in seqs.iter().enumerate() {
@@ -1097,8 +1165,20 @@ impl<'a> DeviceTrainer<'a> {
     }
 
     /// Replace the value of parameter `name` (trained or frozen).
+    /// A frozen linear held in its stored encoding is replaced by an f32 one holding `data` (an edit's write).
     pub fn write_weight(&mut self, name: &str, data: &[f32]) -> Result<(), String> {
         self.unstreamed("holds its layers off the device")?;
+        if self.stored.contains_key(name) {
+            let (n, k) = self.shape_of(name);
+            if data.len() != (n * k) as usize {
+                return Err(format!("qwen4exp device trainer: {} values for {name} of {}", data.len(), n * k));
+            }
+            self.stored.insert(name.to_string(), Weight::dense_f32(self.g.storage_init("qwen4exp_train_written", data), n, k));
+            return Ok(());
+        }
+        if self.base_window.as_ref().is_some_and(|w| w.layers.iter().flatten().any(|(n, _)| n == name)) {
+            return Err(format!("qwen4exp device trainer: {name} streams from the release on every step and is not written"));
+        }
         self.check(name)?;
         if data.len() != self.ps.numel(name) {
             return Err(format!("qwen4exp device trainer: {} values for {name} of {}", data.len(), self.ps.numel(name)));
@@ -1169,6 +1249,9 @@ impl Backward<'_, '_> {
     }
 
     fn edge_before(&self, edge: &mut dyn FnMut(SegmentEdge), layer: usize) {
+        if let Err(e) = self.t.load_base_layer(layer) {
+            self.fail(e);
+        }
         let index = self.index.get();
         edge(SegmentEdge::Before { index, layer: Some(layer) });
     }
