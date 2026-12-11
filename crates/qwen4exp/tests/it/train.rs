@@ -33,10 +33,10 @@ use qwen4exp::{Qwen4Config, Qwen4Model};
 const DUMPER: &str = "tools/goldens/qwen4exp_dump_reference.py";
 const GOLDEN: &str = "golden/qwen4exp/tiny";
 /// The overfit target: the mean next-token cross-entropy of the memorised sequences.
-const OVERFIT: f64 = 1e-3;
+pub(crate) const OVERFIT: f64 = 1e-3;
 
 /// The tiny release's PLE table shards, served row by row (the trainer never reads them whole).
-struct Table {
+pub(crate) struct Table {
     shards: HashMap<String, Vec<f32>>,
     shard_rows: u64,
     row_len: u64,
@@ -61,14 +61,14 @@ impl Weights for Table {
     }
 }
 
-struct Tiny {
-    cfg: Qwen4Config,
-    params: Params<f32>,
-    table: Table,
+pub(crate) struct Tiny {
+    pub(crate) cfg: Qwen4Config,
+    pub(crate) params: Params<f32>,
+    pub(crate) table: Table,
 }
 
 /// The tiny checkpoint as the trainer's parameters (stored convention) and its table, `None` when it is not fetched.
-fn tiny() -> Option<Tiny> {
+pub(crate) fn tiny() -> Option<Tiny> {
     let dir = brain_testutil::testdata_path(GOLDEN);
     brain_testutil::golden::Source::open(&dir, DUMPER)?;
     let cfg = Qwen4Config::from_json_checked(&std::fs::read_to_string(dir.join("checkpoint/config.json")).unwrap()).unwrap_or_else(|e| panic!("{e}"));
@@ -97,11 +97,11 @@ fn tiny() -> Option<Tiny> {
 }
 
 /// `n` random tokens of the tiny vocabulary (the end-of-sequence id included now and then).
-fn sequence(rng: &mut Lcg, n: usize, vocab: usize) -> Vec<u32> {
+pub(crate) fn sequence(rng: &mut Lcg, n: usize, vocab: usize) -> Vec<u32> {
     (0..n).map(|_| rng.next_u32() % vocab as u32).collect()
 }
 
-fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
+pub(crate) fn rel_l2(got: &[f32], want: &[f32]) -> f64 {
     let (d, w) = got.iter().zip(want).fold((0f64, 0f64), |(d, w), (&a, &b)| (d + (f64::from(a) - f64::from(b)).powi(2), w + f64::from(b).powi(2)));
     (d / w).sqrt()
 }
@@ -155,7 +155,7 @@ fn the_tiny_checkpoint_backward_matches_finite_differences() {
 }
 
 /// Trains `trainer` on `batch` until the loss is under [`OVERFIT`] or `max_steps` pass; returns the losses.
-fn overfit(mut step: impl FnMut() -> f64, max_steps: usize) -> Vec<f64> {
+pub(crate) fn overfit(mut step: impl FnMut() -> f64, max_steps: usize) -> Vec<f64> {
     let mut losses = Vec::new();
     while losses.len() < max_steps {
         let l = step();
@@ -167,7 +167,7 @@ fn overfit(mut step: impl FnMut() -> f64, max_steps: usize) -> Vec<f64> {
     losses
 }
 
-fn report(what: &str, losses: &[f64]) {
+pub(crate) fn report(what: &str, losses: &[f64]) {
     let at = |i: usize| losses.get(i).copied().unwrap_or(f64::NAN);
     println!("{what}: loss {:.4} -> step 25 {:.4} -> step 100 {:.4} -> {:.2e} after {} steps", at(0), at(25), at(100), losses.last().unwrap(), losses.len());
 }

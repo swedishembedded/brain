@@ -9,6 +9,7 @@
 //!
 //! - [`config`]: the published `config.json`, typed and validated for internal consistency.
 //! - [`device`]: the text decoder with every stage a kernel on one device, weights and state resident.
+//! - [`device_train`]: LoRA and full fine-tuning on a device, the host trainer's math as kernels (layer streaming too).
 //! - [`edit_seams`]: the text decoder as a direct-edit target (`model::editing::Editable`) over its four residual streams.
 //! - [`encoding`]: the chat protocol, messages to token ids and generated tokens back to messages.
 //! - [`gguf`]: the official GGUF release (text model), served in the encoding it is stored in.
@@ -27,6 +28,7 @@
 
 pub mod config;
 pub mod device;
+pub mod device_train;
 pub mod edit_seams;
 pub mod encoding;
 mod gdn_layer;

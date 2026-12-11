@@ -2844,6 +2844,8 @@ dependencies = [
  "brain-kernels",
  "brain-model",
  "brain-modelopt",
+ "brain-optim",
+ "brain-paramstore",
  "brain-qwen3vl",
  "brain-testutil",
  "fancy-regex 0.20.2",

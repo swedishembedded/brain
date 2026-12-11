@@ -28,7 +28,7 @@ mod moe;
 pub mod net;
 pub mod params;
 mod ple;
-mod qsa;
+pub(crate) mod qsa;
 pub mod synthetic;
 
 use std::collections::BTreeSet;
