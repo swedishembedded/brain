@@ -459,8 +459,8 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   and the PLE window per sequence; prefill is one sequence per call (the
   scheduler's chunks are not stacked across sequences); BF16 experts run one gated product per expert (slow); FP8
   banks on a device without the native grouped FP8 product (the P40) decode the whole bank to f32 per product (1 GiB
-  scratch at the release's shape, slow); the device allocates scratch per call. The pricer is not yet run on the
-  release's own config. The `brain qwen4exp` word and its provider live in the catalog
+  scratch at the release's shape, slow); the device allocates its temporaries per call from the blocks its handles hold
+  (no replay arena, so no captured step). The pricer is not yet run on the release's own config. The `brain qwen4exp` word and its provider live in the catalog
   (`resident_qwen4exp`), next to the resident they wrap, because they need the shared chat request reader that `qwen4exp`
   itself does not depend on. `models_cli`'s GGUF cost reader has no `qwen4exp` row (`Qwen4Config` has no canonical JSON
   form to hand `modelcost`), so a GGUF is listed without a cost entry. The serving certification claims import, parity,
@@ -475,8 +475,8 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   scheduler decodes plainly; `spec_cost_aware` is off (the scheduler's acceptance windows decide, not measured round
   times); `--speculative auto` decodes plainly until a trained head is measured.
 - Native GDN chunk (prefill), pooled and verify kernels with the sigmoid gate (the one-sequence decode kernel has it).
-  Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
-  allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
+  Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path allocates its
+  scratch per call from held blocks (no tape or arena yet). The device PLE layer and test weights duplicate the host's
   hash-layout and golden-reader setup, to fold into shared helpers.
 - Training follow-ups: two readbacks per layer remain. The QSA selection is made on the host from the layer input read
   back per QSA layer: the serving indexer kernels (`lightning_index` scores, `index_topk_select`, `qsa_selection_rows`)
@@ -542,12 +542,21 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   unrelated prompt from the subject, and the write that lifts the target one nat moves the subject row 74%. Open: a
   device editor for the real size (the editor holds the model in host f32).
 - Dense Qwen4 as a config variant, once weights are published.
-- Optimization pass, what remains (ranked by the measurement above): decode is host bound (wall about 1.8x the
-  device time: 268 launches a step on the slice, scratch allocated per call, per-layer submits); the batched bf16
-  products at 2 to 8 rows run the WGSL `matmul_gemv#w=bf16` because `model::ops`' `DENSE_GEMV_MAX_ROWS` (1, measured
-  against a tensor-core library) also caps devices without one (1.95 ms of a batch-4 step's 11.3 ms device on the slice,
-  89 us a call, where the native `matmul_bf16_gemv_m4` exists); `gdn_decode` at one sequence fills 16 blocks (81 us a
-  layer, the 4 MB of state at about 50 GB/s); prefill's `matmul_i8_dp4a` runs the Q8_0 projections at about 3.3 TOPS of
-  the card's 44 (58 ms of 206), the BF16 projections run the fp32 `matmul_reg3` (36 ms) and the GDN chunk the portable
-  chain (`bmm` 27 ms, sigmoid gate); the K-quant gather reads at about 120 GB/s at decode; `engram_gate` takes 0.45 ms
-  for one decoded row.
+- Optimization pass, what remains (ranked by the second pass's measurement: decode batch 1 6.82 ms a step, 6.09 ms of
+  kernels; batch 4 311.6 rows a second, 9.59 ms of kernels a step; prefill 512 2373 rows a second, 207 ms of kernels;
+  a decode step's 0.88 GB at the card's 226 GB/s is 3.9 ms, so the batch-1 device time is at 64 % of the roof and the
+  wall time at 57 %):
+  1. Prefill products: `matmul_i8_dp4a` runs the Q8_0 projections at about 3.3 TOPS of the card's 44 (58 ms of 207);
+     the BF16 projections at prefill rows have no bf16 product on a card without the library and run the fp32
+     `matmul_reg3#w=bf16` (36 ms) and `matmul#w=bf16` (5.8 ms); the GDN chunk runs the portable chain (`bmm` 27 ms,
+     `bmm_acc` 6 ms) because the native chunk kernels are SiLU-only.
+  2. Batch-4 decode: the K-quant gather 1.41 ms (about 120 GB/s), 114 `copy_cols` a step (0.66 ms: the per-sequence
+     span copies of the GDN, QSA and PLE paths), the GDN step per sequence (four launches of 32 blocks where one launch
+     over the sequences' states would fill the card: `gdn_recur_pool_reg` takes pool rows, the states are separate
+     buffers), the host between steps (wall 12.8 ms against 9.6 ms of kernels: the 4 MB logits readback, per-sequence
+     submits).
+  3. Batch-1 decode: `engram_gate` 0.45 ms for one row; the activation packing pairs (`max_abs_rows` + `quant_pack`) 0.5
+     ms; the GDN recurrence reads its state at about 100 GB/s; the Q8_0 head (2.5 ms of `matmul_i8_gemv`) is at the
+     roof and leaves only fewer bytes (a narrower head encoding) as a lever.
+  4. Host: a batch-1 step's wall is about 1.1x its kernels; tried and kept out: a pass scope per layer and allocating
+     the residual helpers' outputs without the zero fill (each within run-to-run noise).
