@@ -604,8 +604,12 @@ pub const GATED_POOL: &str = include_str!("../wgsl/gated_pool.wgsl");
 pub const GATED_POOL_BWD: &str = include_str!("../wgsl/gated_pool_bwd.wgsl");
 /// `wgsl/gated_residual_read.wgsl`
 pub const GATED_RESIDUAL_READ: &str = include_str!("../wgsl/gated_residual_read.wgsl");
+/// `wgsl/gated_residual_read_bwd.wgsl`
+pub const GATED_RESIDUAL_READ_BWD: &str = include_str!("../wgsl/gated_residual_read_bwd.wgsl");
 /// `wgsl/gated_residual_write.wgsl`
 pub const GATED_RESIDUAL_WRITE: &str = include_str!("../wgsl/gated_residual_write.wgsl");
+/// `wgsl/gated_residual_write_bwd.wgsl`
+pub const GATED_RESIDUAL_WRITE_BWD: &str = include_str!("../wgsl/gated_residual_write_bwd.wgsl");
 /// `wgsl/gauss_cens_nll_grad.wgsl`, after `wgsl/lib/{normal}.wgsl`
 pub const GAUSS_CENS_NLL_GRAD: &str = concat!(
     include_str!("../wgsl/lib/normal.wgsl"),
@@ -1583,6 +1587,8 @@ pub const RMSNORM_ROWS: &str = include_str!("../wgsl/rmsnorm_rows.wgsl");
 pub const RMSNORM_ROWS_WG: &str = include_str!("../wgsl/rmsnorm_rows_wg.wgsl");
 /// `wgsl/rmsnorm_streams.wgsl`
 pub const RMSNORM_STREAMS: &str = include_str!("../wgsl/rmsnorm_streams.wgsl");
+/// `wgsl/rmsnorm_streams_bwd.wgsl`
+pub const RMSNORM_STREAMS_BWD: &str = include_str!("../wgsl/rmsnorm_streams_bwd.wgsl");
 /// `wgsl/roof_dp4a.wgsl`
 pub const ROOF_DP4A: &str = include_str!("../wgsl/roof_dp4a.wgsl");
 /// `wgsl/roof_fma.wgsl`
@@ -2228,7 +2234,9 @@ pub const ALL: &[(&str, &str)] = &[
     ("gated_pool", GATED_POOL),
     ("gated_pool_bwd", GATED_POOL_BWD),
     ("gated_residual_read", GATED_RESIDUAL_READ),
+    ("gated_residual_read_bwd", GATED_RESIDUAL_READ_BWD),
     ("gated_residual_write", GATED_RESIDUAL_WRITE),
+    ("gated_residual_write_bwd", GATED_RESIDUAL_WRITE_BWD),
     ("gauss_cens_nll_grad", GAUSS_CENS_NLL_GRAD),
     ("gauss_cens_nll_value", GAUSS_CENS_NLL_VALUE),
     ("gdn_add_identity", GDN_ADD_IDENTITY),
@@ -2700,6 +2708,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("rmsnorm_rows", RMSNORM_ROWS),
     ("rmsnorm_rows_wg", RMSNORM_ROWS_WG),
     ("rmsnorm_streams", RMSNORM_STREAMS),
+    ("rmsnorm_streams_bwd", RMSNORM_STREAMS_BWD),
     ("roof_dp4a", ROOF_DP4A),
     ("roof_fma", ROOF_FMA),
     ("rope", ROPE),
