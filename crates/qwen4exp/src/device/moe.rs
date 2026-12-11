@@ -16,7 +16,10 @@
 //!   rows routed to it (`moe_linear_gated#w=bf16`, which decodes the weights in the product);
 //! - **int8 and K-quant** (a GGUF release: Q8_0 by a byte repack, Q4_K and Q5_K relaid out as stored): the slot
 //!   sublayer of `model::moe_i8`/`model::moe_kq`, every selected expert of every row one slot whose expert is read out
-//!   of the bank by id (int8 activations, as every int8 and K-quant product reads them).
+//!   of the bank by id (int8 activations, as every int8 and K-quant product reads them). From
+//!   `model::moe_i8::GROUPED_MIN_ROWS` rows (a prefill chunk, a wide decode batch) the slots are ordered by expert and
+//!   an int8 bank runs the grouped product (`moe_i8_grouped`: a weight row read once for up to eight slots of its
+//!   expert); a K-quant bank has no grouped kernel and keeps one slot per weight pass.
 //!
 //! - **FP8 E4M3** (the FP8 release, one scale per 128 x 128 block): a `model::moe::StoredBank::Fp8Tile32` bank per
 //!   projection, the codes as stored and each block's scale on its 32 x 32 tiles (`model::moe::stored::
@@ -302,10 +305,24 @@ impl MoeLayer {
         let is_kq = |b: &SlotBank| matches!(b, SlotBank::Kq(_));
         let xgs = (is_kq(gate) || is_kq(up)).then(|| buf(rows * d / 32));
         let hgs = is_kq(down).then(|| buf(slots * ff / 32));
+        // The slots ordered by expert, for the int8 banks' grouped product (`model::moe_i8::expert_fwd_i8_slots`'s rule).
+        let grouped = rows >= model::moe_i8::GROUPED_MIN_ROWS && [gate, up, down].iter().any(|b| matches!(b, SlotBank::I8(_)));
+        let n = self.n_experts;
+        let (counts, route_tab, route_perm) = (buf(n), buf(2 * (n + 1)), buf(slots));
         let gather = |bank: &SlotBank, xq: &DeviceBuffer, sx: &DeviceBuffer, xgs: Option<&DeviceBuffer>, out: &DeviceBuffer, xdiv: u32| match bank {
             SlotBank::Kq(bank) => {
                 let kq = self.kq.as_ref().expect("a K-quant bank resolves its kernels at upload");
                 kq.gather(g, bank, slots, xq, sx, xgs.expect("a K-quant bank reads the activation group sums"), &ids, xdiv, out)
+            }
+            SlotBank::I8(bank) if grouped => {
+                // Worst-case tile count; a workgroup past the real count finds the table's end and exits.
+                let tiles = n + slots.div_ceil(model::moe_i8::GROUPED_MR);
+                g.dispatch(
+                    k.i8_grouped,
+                    &[xq, sx, &route_tab, &route_perm, &bank.packed, &bank.scale, out],
+                    &[tiles, bank.k / 4, bank.n, xdiv, n],
+                    Dispatch::Workgroups(tiles * bank.n.div_ceil(model::moe_i8::GROUPED_COLS)),
+                )
             }
             SlotBank::I8(bank) => g.dispatch(
                 k.i8_gather,
@@ -320,6 +337,11 @@ impl MoeLayer {
             s.push(kq.group_sums(g, &xq, xgs, rows, d));
         }
         s.push(g.dispatch(k.router_topk, &[logits, &ids, &weight], &[rows, self.n_experts, self.top_k, 0, 1, 1.0f32.to_bits()], Dispatch::Workgroups(rows)));
+        if grouped {
+            s.push(g.dispatch(k.route_count, &[&ids, &counts], &[slots, n], Dispatch::Workgroups(n)));
+            s.push(g.dispatch(k.route_scan, &[&counts, &route_tab], &[n, model::moe_i8::GROUPED_MR], Dispatch::Workgroups(1)));
+            s.push(g.dispatch(k.route_emit, &[&ids, &route_tab, &route_perm], &[slots, n], Dispatch::Workgroups(n)));
+        }
         s.push(gather(gate, &xq, &sx, xgs.as_ref(), &gate_out, self.top_k));
         s.push(gather(up, &xq, &sx, xgs.as_ref(), &up_out, self.top_k));
         s.push(g.dispatch(k.swiglu_quant, &[&gate_out, &up_out, &hq, &sh], &[slots, ff], Dispatch::Workgroups(slots)));
