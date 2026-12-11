@@ -6,7 +6,8 @@
 
 //! The serving engine (`qwen4exp::serve::Engine`) over the tiny BF16 release held as stored: the shared conformance
 //! suite (batched decode equals each sequence alone, cancellation, no head-of-line blocking, a prefix hit prefills
-//! only the suffix and answers as a cold prefill), and the engine's greedy continuation against the host forward's.
+//! only the suffix and answers as a cold prefill), on one card and with the layers split 2 + 2 over two, and the
+//! engine's greedy continuation against the host forward's.
 
 use std::sync::OnceLock;
 
@@ -42,17 +43,37 @@ fn open() -> Qwen4Source {
     open_dir(release_dir().path(), &tiny_config(), ImportScope::default()).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn engine() -> Engine<Qwen4Source> {
-    let model = Qwen4Device::new(super::stored::gpu(), tiny_config().text, open()).unwrap_or_else(|e| panic!("{e}"));
+fn options() -> EngineOptions {
     let mut opts = EngineOptions::new(MIN_SEQ_TOKENS as u32 + 32, 4);
     // Chunks shorter than the prompts, so prefill runs in several calls.
     opts.prefill_chunk = 7;
-    Engine::new(model, opts).unwrap_or_else(|e| panic!("{e}"))
+    opts
+}
+
+fn engine() -> Engine<Qwen4Source> {
+    let model = Qwen4Device::new(super::stored::gpu(), tiny_config().text, open()).unwrap_or_else(|e| panic!("{e}"));
+    Engine::new(model, options()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The engine with the release's four layers split 2 + 2 over the two selected cards.
+fn split_engine() -> Engine<Qwen4Source> {
+    let (first, second) = super::sharded::two_cards().expect("checked by the test");
+    let model = Qwen4Device::new_sharded(super::sharded::split_at(first, second, 2, 4), tiny_config().text, open()).unwrap_or_else(|e| panic!("{e}"));
+    Engine::new(model, options()).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[brain_testutil::test]
 fn the_qwen4exp_engine_conforms() {
     conformance::run_all(&Conformance { make: engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
+}
+
+/// Every sequence's GDN, QSA and PLE state lives on the card that holds its layer: the split engine conforms too.
+#[brain_testutil::test]
+fn the_qwen4exp_engine_split_over_two_cards_conforms() {
+    if super::sharded::two_cards().is_none() {
+        return;
+    }
+    conformance::run_all(&Conformance { make: split_engine, prefix_reuse: true, prefix_prompt_tokens: 24, load_adapter: None });
 }
 
 /// What the scheduler serves is the host forward's greedy continuation of the prompt.

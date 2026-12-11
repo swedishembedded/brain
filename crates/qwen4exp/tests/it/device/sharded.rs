@@ -9,6 +9,9 @@
 //!
 //! - The tiny goldens (ratio 2, six layers) split 3 + 3 and the real four-layer slice split 2 + 2: the logits of a
 //!   prefill and two cached decode steps equal the single card's (the residual crosses the cut as f32, losslessly).
+//! - The same splits served (`qwen4exp::serve::Engine` under `model::serve::Scheduler`: chunked prefill, two sequences
+//!   at once, a prompt that resumes a cached one's state snapshot, every layer's state on its own card): the greedy
+//!   tokens equal the single card's.
 //! - The placement from the tensor manifest and the stored encodings of the real release (the Q4_K GGUF's tensor list,
 //!   the BF16 and FP8 safetensors layouts) at a serving shape: which fit two 24 GB cards and which one, and the reason
 //!   given when none fits.
@@ -24,6 +27,7 @@ use qwen4exp::device::Qwen4Device;
 use qwen4exp::gguf::plan;
 use qwen4exp::manifest::{Layout, Manifest};
 use qwen4exp::placement::{layer_bytes, place, StateShape};
+use qwen4exp::serve::{Engine, EngineOptions};
 use qwen4exp::weights::Weights;
 use qwen4exp::Qwen4Config;
 
@@ -31,17 +35,22 @@ use super::pipes;
 
 const GIB: u64 = 1 << 30;
 
-/// The selected cards for a two-stage split, or `None` (skipped by name) when fewer than two are selected.
-fn two_cards() -> Option<(Gpu, Gpu)> {
-    let cards = match gpu_core::testgpu::stage_cards(None, 2) {
-        Ok(cards) => cards,
+/// The selected cards for a two-stage split, opened once for the test binary and shared, or `None` (skipped by name)
+/// when fewer than two are selected.
+pub(super) fn two_cards() -> Option<(Gpu, Gpu)> {
+    static CARDS: std::sync::OnceLock<Result<(Gpu, Gpu), String>> = std::sync::OnceLock::new();
+    let opened = CARDS.get_or_init(|| {
+        let cards = gpu_core::testgpu::stage_cards(None, 2)?;
+        let open = |i: usize| gpu_core::devices::with_gpu(i as u32, || Gpu::new(pipes())).unwrap_or_else(|e| panic!("card {i}: {e}"));
+        Ok((open(cards[0]), open(cards[1])))
+    });
+    match opened {
+        Ok((first, second)) => Some((first.share(), second.share())),
         Err(why) => {
             brain_testutil::skip_unavailable(&format!("a two-card split needs two selected cards (--device gpu0,gpu1): {why}"));
-            return None;
+            None
         }
-    };
-    let open = |i: usize| gpu_core::devices::with_gpu(i as u32, || Gpu::new(pipes())).unwrap_or_else(|e| panic!("card {i}: {e}"));
-    Some((open(cards[0]), open(cards[1])))
+    }
 }
 
 /// `|a - b| / |b|`.
@@ -70,7 +79,7 @@ fn compare(case: &str, single: &[Vec<f32>], split: &[Vec<f32>]) -> f64 {
 }
 
 /// Two stages at layer `cut` on `(first, second)`.
-fn split_at(first: Gpu, second: Gpu, cut: usize, layers: usize) -> Vec<(Gpu, Shard)> {
+pub(super) fn split_at(first: Gpu, second: Gpu, cut: usize, layers: usize) -> Vec<(Gpu, Shard)> {
     vec![
         (first, Shard { start: 0, end: cut, embed: true, head: false, gpu_index: 0 }),
         (second, Shard { start: cut, end: layers, embed: false, head: true, gpu_index: 1 }),
@@ -126,6 +135,74 @@ fn the_real_slice_split_two_and_two_computes_the_single_cards_logits() {
             .fold(f64::INFINITY, f64::min);
         println!("qwen4exp sharded crossing: {rows} row(s), {} KiB f32, {:.1} us", rows * width * 4 / 1024, best * 1e6);
     }
+}
+
+// ---- served over the split ------------------------------------------------------------------------------------------
+
+/// Three prompts of `vocab`-bounded ids: two served at once, then the first extended, which resumes its cached state.
+fn prompts(vocab: u32, base: u32) -> [Vec<u32>; 3] {
+    let first: Vec<u32> = (0..23).map(|i| (base + i * 37) % vocab).collect();
+    let second: Vec<u32> = (0..17).map(|i| (base + 5 + i * 11) % vocab).collect();
+    let mut extended = first.clone();
+    extended.extend((0..9).map(|i| (base + 3 + i * 53) % vocab));
+    [first, second, extended]
+}
+
+/// The greedy tokens `model` serves for `prompts` (the first two at once, then the third), prefilled `chunk` tokens a
+/// call, and the prompt tokens the prefix cache served.
+fn served<W: Weights>(model: Qwen4Device<W>, prompts: &[Vec<u32>; 3], chunk: u32) -> (Vec<Vec<u32>>, u64) {
+    let mut opts = EngineOptions::new(96, 2);
+    opts.prefill_chunk = chunk;
+    let mut sched = model::serve::Scheduler::new(Engine::new(model, opts).unwrap_or_else(|e| panic!("{e}")), 2);
+    let mut run = |batch: &[&Vec<u32>]| -> Vec<Vec<u32>> {
+        let ids: Vec<u64> = batch.iter().map(|p| sched.submit(model::serve::Request { prompt: p.to_vec(), max_new: 6, stop: Vec::new() })).collect();
+        let mut out: Vec<Option<Vec<u32>>> = vec![None; ids.len()];
+        while sched.pending() {
+            for (done, toks) in sched.step() {
+                if let Some(i) = ids.iter().position(|&id| id == done) {
+                    out[i] = Some(toks);
+                }
+            }
+        }
+        out.into_iter().map(|t| t.expect("every request completes")).collect()
+    };
+    let mut tokens = run(&[&prompts[0], &prompts[1]]);
+    tokens.extend(run(&[&prompts[2]]));
+    let (hits, _, _) = model::serve::PagedDecoder::prefix_stats(sched.decoder());
+    (tokens, hits)
+}
+
+/// The tiny goldens split 3 + 3 serve the single card's greedy tokens, the extended prompt resumed from its prefix.
+#[brain_testutil::test]
+fn the_tiny_model_split_over_two_cards_serves_the_single_cards_tokens() {
+    let Some((first, second)) = two_cards() else { return };
+    let Some((cfg, weights)) = super::golden_checkpoint("checkpoint") else { return };
+    let prompts = prompts(cfg.text.vocab_size as u32, 3);
+    let (single, _) = served(Qwen4Device::new(first.share(), cfg.text.clone(), weights()).unwrap_or_else(|e| panic!("{e}")), &prompts, 7);
+    let n = cfg.text.num_hidden_layers;
+    let (split, hits) = served(Qwen4Device::new_sharded(split_at(first, second, n / 2, n), cfg.text.clone(), weights()).unwrap_or_else(|e| panic!("{e}")), &prompts, 7);
+    println!("qwen4exp sharded served tiny r2: {split:?} (prefix tokens reused {hits})");
+    assert_eq!(hits, prompts[0].len() as u64, "the extended prompt resumes the first one's snapshot");
+    assert_eq!(split, single, "the split serves the single card's greedy tokens");
+}
+
+/// The real four-layer slice (BF16 as stored) split 2 + 2 serves the single card's greedy tokens.
+#[brain_testutil::test]
+fn the_real_slice_split_two_and_two_serves_the_single_cards_tokens() {
+    let slice = brain_testutil::testdata_path("qwen4exp/slice4");
+    if !slice.join("model.safetensors.index.json").exists() {
+        return brain_testutil::skip(&format!("the real-weight slice {} is absent (run tools/goldens/qwen4exp_dump_real_slice.py)", slice.display()));
+    }
+    let Some((first, second)) = two_cards() else { return };
+    let cfg = Qwen4Config::from_json_checked(&std::fs::read_to_string(slice.join("config.json")).expect("config.json")).unwrap_or_else(|e| panic!("{e}"));
+    let open = || qwen4exp::import::open_dir(&slice, &cfg, qwen4exp::import::ImportScope::default()).unwrap_or_else(|e| panic!("{e}"));
+    let prompts = prompts(cfg.text.vocab_size as u32, 1000);
+    // One model at a time: the single card's is dropped before the split is built.
+    let (single, _) = served(Qwen4Device::new(first.share(), cfg.text.clone(), open()).unwrap_or_else(|e| panic!("{e}")), &prompts, 16);
+    let (split, hits) = served(Qwen4Device::new_sharded(split_at(first, second, 2, 4), cfg.text.clone(), open()).unwrap_or_else(|e| panic!("{e}")), &prompts, 16);
+    println!("qwen4exp sharded served real slice 2+2: {split:?} (prefix tokens reused {hits})");
+    assert_eq!(hits, prompts[0].len() as u64, "the extended prompt resumes the first one's snapshot");
+    assert_eq!(split, single, "the split serves the single card's greedy tokens");
 }
 
 // ---- placement of the real release ---------------------------------------------------------------------------------
