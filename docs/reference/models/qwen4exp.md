@@ -37,7 +37,7 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 | Training records | [x] chat records are encoded by the release's own chat protocol (the vocabulary may sit in `tokenizer-compat/`): assistant turns are supervised, a `train` flag on another role is refused |
 | Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down` |
 | Vision (images, video) | CPU, in the library; not in serving |
-| MTP speculative decoding | host, in the library; not in serving |
+| MTP speculative decoding | [x] `brain serve --speculative mtp` (opt-in): the release's MTP head drafts on the card of the last layer, the model verifies several tokens per sequence in one batched forward; greedy output is plain decoding's |
 | Multi-card serving | [x] `brain serve` and `generate`: the layers split over the fewest cards that hold them |
 | NPU | [ ] |
 
@@ -46,9 +46,12 @@ reference on tiny models at both QSA ratios, stage by stage through prefill and
 cached decode; the first four layers of the real weights against the official
 implementation (logits within about 1e-6 relative), and served with its layers
 split over two cards with the single card's tokens; the vision tower on real
-weights; the MTP head and speculative decode against a composed oracle on tiny
-models; the stored GGUF encodings on synthetic files. A whole release has not
-been run end to end here yet.
+weights; the MTP head against a composed oracle on tiny models, on the host and
+the device; speculative decoding served with greedy output equal to plain
+decoding token for token (tiny models, and the real four-layer slice with a
+synthetic head); the stored GGUF encodings on synthetic files. The MTP head has
+not been run on trained weights here, so its acceptance rate is not known yet.
+A whole release has not been run end to end here yet.
 
 ## Formats and quantization
 
@@ -61,8 +64,11 @@ is widened to fp32 on disk or on the card.
 | Safetensors directory, FP8 | FP8 codes with their scale grid |
 | Official GGUF text model (`general.architecture = qwen4exp`, any part of a split file) | Q8_0 as int8, Q4_K and Q5_K as K-quants, BF16 and F32 as stored; the tokenizer is embedded |
 
-The GGUF's multi-token-prediction file and vision projector are separate files
-and are not read by `brain serve`. A GGUF is served from the file: there is no
+The GGUF's multi-token-prediction file is read by `brain serve --speculative
+mtp` when it sits beside the text file (its tensors held as stored, its copies of
+the embedding and head not loaded: the head shares the text model's); a
+safetensors directory serves its `mtp.*` tensors. The vision projector is a
+separate file and is not read by `brain serve`. A GGUF is served from the file: there is no
 `brain import-gguf` row, because a conversion would write an fp32 copy of the
 model. Expert banks held as int8 or K-quants need an accelerator; the CPU
 backend declines them by name. FP8 expert banks are refused by name on the
@@ -83,6 +89,19 @@ it for the next request. `--reasoning_effort` is `off`, `low`, `high` (the defau
 `xhigh`, told to the model in the first system turn; tools are passed as for
 every chat model. `brain serve` sizes the engine with `--ctx` and `--max-batch`.
 
+Speculative decoding is opt-in:
+
+```bash
+brain serve --openai 8788 --speculative mtp --draft-max 3
+```
+
+`mtp` drafts with the release's MTP head, `ngram` by prompt lookup; `auto`
+decodes plainly for this model. `--draft-max` (default 3, at most 7) bounds the
+proposals a sequence verifies in one step; the scheduler shortens or switches
+off a sequence's drafting while its proposals are rejected. Greedy requests get
+plain decoding's tokens; sampled requests keep the model's distribution
+(rejection sampling over whole logits rows).
+
 ## Memory
 
 The device holds each linear at its stored tier, so the footprint is the
@@ -95,14 +114,16 @@ one forward call's working memory, goes on the card with the most room;
 otherwise its layers are split into contiguous ranges over the fewest cards
 that hold them, each layer's sequence state on the card that holds the layer.
 A model no selection of the cards holds is not listed, and the server says how
-many bytes it needs against what the cards offer. When other processes take
+many bytes it needs against what the cards offer. With `--speculative mtp` the
+MTP head (0.86B parameters at their stored tiers) and every sequence's head
+cache are charged to the card of the last layer. When other processes take
 memory on a card, the next load is placed again over what the cards have free.
 
 ## Not yet available
 
 A full fine-tune of the 35B release (its fp32 weights and moments fit neither
 a card nor host memory), one LoRA run split over several cards, training or editing from an FP8 release (a trained model is exported
-as a BF16 release), MTP and vision in serving, native FP8 execution, and an NPU
+as a BF16 release), vision in serving, native FP8 execution, and an NPU
 run. The architecture is recognized by its HF classes
 `Qwen4MoeForConditionalGeneration` and `Qwen4MoeForCausalLM`, `model_type`
 `qwen4_moe` and the GGUF name `qwen4exp`; Transformers' `qwen4_exp` and dense

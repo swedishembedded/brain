@@ -14,7 +14,7 @@ config equals the real BF16 and FP8 headers name for name, dtype and shape (fixt
 derived PLE buffers equal the stored ones, and both real headers open through the importer. The text decoder runs on
 CPU (`model.rs`, `layer.rs`) and matches the tiny goldens end to end; the same forward runs with every stage a kernel
 on one device (`device.rs`, CPU backend, CUDA and Vulkan); the GGUF text model (`gguf`) is served as stored; the MTP
-head runs on the host (`mtp`) with speculative decode over it; vision (images and video) runs on the CPU (`vision`). Facts established from the official checkpoint and reference implementation:
+head runs on the host (`mtp`) and on the device, and the engine serves speculative decoding with it; vision (images and video) runs on the CPU (`vision`). Facts established from the official checkpoint and reference implementation:
 
 - 40 layers: 30 Gated DeltaNet and 10 Qwen Sparse Attention (QSA) layers
   (QSA at layers 3, 7, ..., 39); 256 routed experts (top-8) plus one gated shared
@@ -243,7 +243,46 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
     acceptance by `model::serve::verify_proposals`; a rejection restores a checkpoint of the target state (GDN state
     and window read back, QSA caches and PLE windows cloned) and replays the kept rows. On the tiny models (random head,
     exact proposals, proposals wrong from the third token) 20 tokens equal plain greedy decode token for token, and the
-    final GDN, QSA and PLE state equals the plain decode's, on the CPU backend and CUDA.
+    final GDN, QSA and PLE state equals the plain decode's, on the CPU backend and CUDA. This host path is the oracle;
+    serving uses the device path below.
+  - Head size: the head's own parameters are 0.86B (one QSA block with 256 experts, the fusion, its mixer); the
+    release's MTP GGUF is about 1.9B because it also stores copies of `token_embd` and `output`, which the device does
+    not load (the head shares the text model's embedding and head).
+  - Device head (`device/mtp.rs`, `Qwen4Device::attach_mtp`, `mtp_forward`; `tests/it/mtp/device.rs`): the block is the
+    decoder's own device layer uploaded through `mtp::head::BlockView` (its stored view renamed too, so every tensor
+    keeps its stored tier), on the last stage's card beside the target's head; the embedding is gathered on the first
+    card and carried. The MTP GGUF's stored view lends `nextn.eh_proj` whole as `mtp::EH_PROJ` (a column half of a
+    block format is no byte range) and the device runs the fusion as that one joined product; the block's expert stacks
+    are lent as banks. Against the host head on the oracle's streams (catch-up, two cached steps, a chained draft),
+    every stage the device records: worst rel L2 3.0e-7 / 5.3e-7 (r2 / r4, CPU backend), 7.8e-7 / 4.7e-7 (CUDA, P40),
+    the same with the target split 3 + 3 (head on the second card); over a written MTP GGUF with `eh_proj` in Q8_0
+    (held int8): logits 1.6e-7 (CPU) and 9.3e-3 (CUDA, int8 activations) against the host head over the same file. On
+    the real four-layer slice with a synthetic head (every `mtp.*` tensor of the configuration from a fixed hash,
+    BF16-exact, held as BF16; the slice has no MTP weights): worst stage 1.65e-6 against the host head over the
+    target's real streams (CUDA).
+  - Device verify (`Qwen4Device::forward_verify`/`commit_verify`, `device/verify.rs`): each sequence's next input and
+    proposals as rows of one batched forward. Gated DeltaNet rows are decode steps taken one row at a time (row `r` of
+    every sequence that has one as one batched decode step, the plain step's kernels), the state and window forked
+    after every row but the last; QSA rows are a chunk and a rejection cuts the cache (`QsaCache::truncate`, no copy);
+    PLE rows are a chunk with the window and N-gram history also continued over every prefix. Five sequences with
+    windows of 0 to 5 rows, proposals right, wrong from depth 0, 1 or 2, leaving at different rounds (ratio 4 across the
+    point the indexer starts selecting), 14 tokens each: tokens equal plain greedy decoding and every settled state
+    (GDN state and window, QSA keys, values, pooled and open keys, PLE window and context) equals the plain decode's
+    within rel L2 1e-5, on the CPU backend and CUDA, and split 3 + 3.
+  - Served (`serve::Engine`): `spec_max_draft` is `EngineOptions::spec_draft` (default 3, at most 7; `brain serve
+    --draft-max`); the head is caught up over every row the target runs (prompt chunks, decode steps, kept verify rows)
+    and drafts greedily and chained, its cache cut back after drafting; a sequence prefilled while drafter preparation
+    is off has no head state and proposes nothing; prefix snapshots carry the head state. Greedy output with speculation
+    equals plain decoding token for token (`tests/it/mtp/device.rs`): batches of 1, 2 and 5, joins, leaves, a
+    cancellation while verify steps run and a prefix resume, drafted by the head (random: nothing accepted) and by a
+    scripted drafter right for some sequences and wrong for others (76 of 115 proposals accepted), CPU backend and
+    CUDA; the conformance suite's speculation property passes on one card and split; on the real slice with the
+    synthetic head, one card and split 2 + 2 (CUDA). Sampling goes through the shared module's rejection sampling over
+    whole logits rows (`full_row_readback`); its correctness is the shared module's tests, not a Qwen4 test.
+  - Placement and price: `placement::StateShape::mtp` charges the head's weights and every sequence's head cache to the
+    last card (BF16, 8 caches of 32k tokens: 2.76 GiB); `cost::mtp_step_cost` sums the head's pass from small dry builds
+    and equals one whole dry pass kernel for kernel (`modelcost`). `brain serve --speculative mtp` attaches a
+    directory's `mtp.*` or the MTP GGUF beside the text file, `ngram` installs prompt lookup, `auto` stays plain.
 - The official "Q4_K" GGUF is mixed precision (PLE table IQ4_NL, experts Q4_K, gated-residual weights BF16 or Q8_0,
   other projections Q8_0, norms and routers F32); the stored encoding is served (`qwen4exp::gguf::GgufSource`, over
   `MmapGguf`, which opens any part of a split file). Facts about the files, measured against the BF16 checkpoint:
@@ -331,8 +370,10 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   fit in host memory: the reference dump upcasts one layer at a time with the PLE
   shards memory-mapped, and llama.cpp on the same GGUF is the second oracle.
 - Native FP8 execution (Pascal has none; FP8 goes through dequantizing kernels).
-- On request: the MTP head on real weights against llama.cpp (`draft-mtp` acceptance and the head's logits on a fixed
-  prompt), which needs the MTP GGUF (about 1 to 4 GB) and the text GGUF (about 33 GB).
+- User request: the MTP head on real weights against llama.cpp (`draft-mtp` acceptance and the head's logits on a fixed
+  prompt), which needs the MTP GGUF (about 1.9B parameters with its embedding and head copies) and the text GGUF (about
+  33 GB). Until then no acceptance rate or speculative speedup is known: the tests use random heads, whose acceptance
+  means nothing.
 - NPU execution: export is implemented to the depth of the other MoE families;
   a device run is outstanding.
 
@@ -354,20 +395,19 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   (`resident_qwen4exp`), next to the resident they wrap, because they need the shared chat request reader that `qwen4exp`
   itself does not depend on. `models_cli`'s GGUF cost reader has no `qwen4exp` row (`Qwen4Config` has no canonical JSON
   form to hand `modelcost`), so a GGUF is listed without a cost entry. The serving certification claims import, parity,
-  serve, cancel, batch and real (production).
+  serve, cancel, batch and real (production); the batch and real cells include served speculation's greedy equality.
 - Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
   not one contiguous slice, and `gqa_mixer` reads it so); the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
-- MTP on the device and in serving: the head on `Ops`/the device path, a device verify that keeps the GDN state after
-  every row (`model::gdn_verify` needs native sigmoid-gate variants) instead of the host path's checkpoint and replay,
-  QSA cache truncation in place of the clone, and the hooks of the scheduler's speculation interface
-  (`spec_max_draft`, `forward_batched_verify`, `commit_verified`, `draft`) once a qwen4exp paged decoder exists.
+- Speculation follow-ups: the verify's Gated DeltaNet rows run as one decode step per row with a state fork after
+  each (`model::gdn_verify`'s fused verify kernels keep the per-row states in one launch but serve the SiLU gate only;
+  sigmoid variants would replace the loop); a draft step reads every drafting row's whole logits back for a host argmax
+  (a device argmax would return one id); the head's catch-up runs over every row the target runs, also while the
+  scheduler decodes plainly; `spec_cost_aware` is off (the scheduler's acceptance windows decide, not measured round
+  times); `--speculative auto` decodes plainly until a trained head is measured.
 - Native GDN kernels with the sigmoid gate (decode is on the portable chain). Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
   allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
   hash-layout and golden-reader setup, to fold into shared helpers.
-- Speculative decode in the engine (the MTP hooks above): the host MTP head stays out of serving until the head runs on
-  the device (a host head per draft step would read the target's residual back every step); a verify pass is the batched
-  forward with every row's logits kept (`Qwen4Device::run` already computes them for `forward`).
 - Training follow-ups: two readbacks per layer remain. The QSA selection is made on the host from the layer input read
   back per QSA layer: the serving indexer kernels (`lightning_index` scores, `index_topk_select`, `qsa_selection_rows`)
   write the paged-cache selection rows, while native sparse attention reads `NativeShape::pack`'s layout and the
