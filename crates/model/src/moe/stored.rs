@@ -230,12 +230,12 @@ pub fn upload_fp8_tile32_bank(g: &Gpu, src: &dyn checkpoint::TensorSource, names
         src.load_packed(&[name], &req, &mut sink)?.ok_or_else(|| format!("{name}: the source cannot lend it as stored"))?;
         let raw = &sink.scales[0];
         let block_scales: Vec<f32> = match desc.encoding.scales[0].format {
-            FloatFormat::F32 => raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
-            FloatFormat::Bf16 => raw.chunks_exact(2).map(|b| f32::from_bits(u32::from(u16::from_le_bytes([b[0], b[1]])) << 16)).collect(),
+            FloatFormat::F32 => raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect(),
+            FloatFormat::Bf16 => raw.as_chunks::<2>().0.iter().map(|b| f32::from_bits(u32::from(u16::from_le_bytes(*b)) << 16)).collect(),
             other => return Err(format!("{name}: {other:?} block scales")),
         };
         let tile_scales = fp8_tile32_scales(&block_scales, (n, k), block).map_err(|e| format!("{name}: {e}"))?;
-        let words: Vec<u32> = sink.payload.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let words: Vec<u32> = sink.payload.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect();
         g.write_at(&codes, (e * words_per) as u64, &words);
         g.write_f32_at(&scales, (e * scales_per) as u64, &tile_scales);
     }

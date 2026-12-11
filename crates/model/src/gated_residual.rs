@@ -406,6 +406,9 @@ mod tests {
         dot(&f.read, cr) + dot(&f.inject, ci)
     }
 
+    /// Selects one parameter vector of `Params` to perturb.
+    type Pick = fn(&mut Params) -> &mut Vec<f64>;
+
     fn check(with_inject: bool) {
         let p = Params::new(with_inject);
         let x = fill(ROWS * SHAPE.width(), 5, 1.5);
@@ -423,30 +426,30 @@ mod tests {
             b[i] -= h;
             (loss(&m, &a, &cr, &ci) - loss(&m, &b, &cr, &ci)) / (2.0 * h)
         };
-        for i in 0..x.len() {
-            assert!(rel(dx[i], fd_x(i)) < 1e-6, "dx[{i}] {} vs {}", dx[i], fd_x(i));
+        for (i, &analytic) in dx.iter().enumerate() {
+            assert!(rel(analytic, fd_x(i)) < 1e-6, "dx[{i}] {analytic} vs {}", fd_x(i));
         }
-        let perturbed = |pick: fn(&mut Params) -> &mut Vec<f64>, i: usize, delta: f64| {
+        let perturbed = |pick: Pick, i: usize, delta: f64| {
             let mut q = Params { gain: p.gain.clone(), down: p.down.clone(), up: p.up.clone(), inject: p.inject.clone() };
             pick(&mut q)[i] += delta;
             loss(&q.mixer(), &x, &cr, &ci)
         };
-        let pickers: [(&str, fn(&mut Params) -> &mut Vec<f64>, &Vec<f64>); 3] = [
+        let pickers: [(&str, Pick, &Vec<f64>); 3] = [
             ("gain", |q| &mut q.gain, &g.norm_gain),
             ("down", |q| &mut q.down, &g.down),
             ("up", |q| &mut q.up, &g.up),
         ];
         for (name, pick, analytic) in pickers {
-            for i in 0..analytic.len() {
+            for (i, &a) in analytic.iter().enumerate() {
                 let fd = (perturbed(pick, i, h) - perturbed(pick, i, -h)) / (2.0 * h);
-                assert!(rel(analytic[i], fd) < 1e-6, "d{name}[{i}] {} vs {fd}", analytic[i]);
+                assert!(rel(a, fd) < 1e-6, "d{name}[{i}] {a} vs {fd}");
             }
         }
         if let Some(analytic) = &g.inject {
-            let pick: fn(&mut Params) -> &mut Vec<f64> = |q| q.inject.as_mut().unwrap();
-            for i in 0..analytic.len() {
+            let pick: Pick = |q| q.inject.as_mut().unwrap();
+            for (i, &a) in analytic.iter().enumerate() {
                 let fd = (perturbed(pick, i, h) - perturbed(pick, i, -h)) / (2.0 * h);
-                assert!(rel(analytic[i], fd) < 1e-6, "dinject_w[{i}] {} vs {fd}", analytic[i]);
+                assert!(rel(a, fd) < 1e-6, "dinject_w[{i}] {a} vs {fd}");
             }
         } else {
             assert!(g.inject.is_none());

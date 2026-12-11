@@ -74,9 +74,9 @@ fn run<W: Weights, V: Weights>(host: &Qwen4Model<W>, device: &Qwen4Device<V>, ca
 
 /// A BF16 value of magnitude at most 1/8, exact: the tiny release's values (multiples of 1/8 in [-4, 4]) over 32.
 pub(super) fn shrink_bf16(bytes: &mut [u8]) {
-    for pair in bytes.chunks_exact_mut(2) {
-        let v = f32::from_bits(u32::from(u16::from_le_bytes([pair[0], pair[1]])) << 16) / 32.0;
-        pair.copy_from_slice(&((v.to_bits() >> 16) as u16).to_le_bytes());
+    for pair in bytes.as_chunks_mut::<2>().0 {
+        let v = f32::from_bits(u32::from(u16::from_le_bytes(*pair)) << 16) / 32.0;
+        *pair = ((v.to_bits() >> 16) as u16).to_le_bytes();
     }
 }
 
