@@ -37,13 +37,14 @@ What sets it apart from [`qwen35moe`](qwen35moe.md):
 | Direct knowledge editing | [x] `brain edit`, `brain::ModelEditor`, the served `edit` action: each layer's shared expert `down` |
 | Vision (images, video) | CPU, in the library; not in serving |
 | MTP speculative decoding | host, in the library; not in serving |
-| Multi-card serving | [ ] |
+| Multi-card serving | [x] `brain serve` and `generate`: the layers split over the fewest cards that hold them |
 | NPU | [ ] |
 
 What is verified: the host and device forwards against the release's own
 reference on tiny models at both QSA ratios, stage by stage through prefill and
 cached decode; the first four layers of the real weights against the official
-implementation (logits within about 1e-6 relative); the vision tower on real
+implementation (logits within about 1e-6 relative), and served with its layers
+split over two cards with the single card's tokens; the vision tower on real
 weights; the MTP head and speculative decode against a composed oracle on tiny
 models; the stored GGUF encodings on synthetic files. A whole release has not
 been run end to end here yet.
@@ -76,8 +77,8 @@ brain qwen4exp generate --prompt "Name a prime number." --reasoning_effort off
 brain serve --openai 8788                       # the paged engine, every release in the store
 ```
 
-`generate` builds the model on the emptiest card on first use and keeps it for
-the next request. `--reasoning_effort` is `off`, `low`, `high` (the default) or
+`generate` places the model over the cards' free memory on first use and keeps
+it for the next request. `--reasoning_effort` is `off`, `low`, `high` (the default) or
 `xhigh`, told to the model in the first system turn; tools are passed as for
 every chat model. `brain serve` sizes the engine with `--ctx` and `--max-batch`.
 
@@ -87,13 +88,18 @@ The device holds each linear at its stored tier, so the footprint is the
 release's: a BF16 or FP8 release is several times one card's memory, and the
 Q4_K GGUF text model's weights nearly fill a 24 GB card, leaving little for
 per-sequence state (a Gated DeltaNet state, QSA keys and values, the PLE
-window). The PLE table stays in the file. Splitting the layers over several
-cards is not available yet, so a release too large for one card cannot be served
-on the accelerators today.
+window). The PLE table stays in the file. A model one card holds, with the
+state of every sequence and cached prompt `--ctx` and `--max-batch` allow and
+one forward call's working memory, goes on the card with the most room;
+otherwise its layers are split into contiguous ranges over the fewest cards
+that hold them, each layer's sequence state on the card that holds the layer.
+A model no selection of the cards holds is not listed, and the server says how
+many bytes it needs against what the cards offer. When other processes take
+memory on a card, the next load is placed again over what the cards have free.
 
 ## Not yet available
 
-Serving on more than one card, a batched decode step, training on the
+A batched decode step, training on the
 accelerators through the served jobs (`brain/train` trains on the host, with
 every tensor in fp32 in host memory, so the 35B release does not fit; the
 device trainer is in the library only), a frozen base in its stored encoding

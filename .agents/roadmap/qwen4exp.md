@@ -145,7 +145,20 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   Priced per kernels.md F.2e and measured card to card on the P40 pair: 101 us for one decoded token, 7.8 ms for a
   512-row prefill chunk (16 MiB); one decode step has one item in flight, so a split buys capacity, not speed, and no
   P2P or async transfer was built. Tiny goldens (r2) split 3 + 3 and the real four-layer slice split 2 + 2 over
-  gpu0/gpu1: logits bit-identical to one card for a prefill and two decode steps.
+  gpu0/gpu1: logits bit-identical to one card for a prefill and two decode steps. Served across the split
+  (`Engine` under the scheduler, every layer's GDN/QSA/PLE state and prefix snapshot on its own card): the engine
+  split 2 + 2 passes the conformance suite (cancellation, prefix reuse on), and the tiny goldens split 3 + 3 and the
+  real slice split 2 + 2 serve the single card's greedy tokens (two prompts at once, chunked prefill, an extended
+  prompt resumed from the cached snapshot: 23 prompt tokens reused).
+- Multi-card resident (`catalog::resident_qwen4exp`, `Cards`): sized from `qwen4exp::placement` at the serving shape
+  (`--ctx`, `--max-batch` plus the cached prompts), planned over the scan's cards (total less the reserve, the
+  roomiest first) as a `MultiDeviceResidentModel` registered through `register_multi` by the model-dir scan; each card
+  is charged its stage plus the activation workspace; a starved claim re-plans over the bytes each card gives now
+  (`ResidentModel::replan`, the live capacity probe), keeping the plan when nothing fits; a release no selection
+  holds is left out with `model::shard::infeasibility`'s reason; no card: the host tier. `brain qwen4exp generate`
+  plans over the cards' free bytes. The real slice at ctx 256, batch 2: 8.3 GiB on one 24 GB card, 4.2 + 4.1 GiB on
+  two cards offered 6.2 GiB each, and through the catalog split 2 + 2 it answers a greedy chat request with the
+  single card's text.
 - Placement (`qwen4exp::placement`): a layer's device bytes from the manifest and the tier each tensor is held at
   (linears `Weight::bytes_for`, expert banks `placement::bank_bytes`, vectors f32) plus every state it keeps; the PLE
   table stays in the file (0 bytes). Planned by `model::shard::plan_fewest_devices`; `model::shard::infeasibility` says
@@ -298,10 +311,10 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
 
 - GGUF: the end-to-end gate on the real Q4_K files (above, a user request); the device's K-quant path is tested on a
   synthetic file only.
-- Serving gaps: the resident (`catalog::resident_qwen4exp`) still builds one card: it does not plan through
-  `qwen4exp::placement` or register as a `MultiDeviceResidentModel`, so `brain serve` cannot yet put the Q4_K model on
-  two cards (the device split and the planner exist, below). Multi-GPU paged serving beyond the sequential layer split
-  is shared work (`qwen35moe.md`). A decode step runs each sequence's row in turn (no batched forward over several
+- Serving gaps: the multi-card resident is verified on the real slice and by the planner on the real manifests; the
+  Q4_K model on two cards through `brain serve` is the user-request run above; an idle instance gives way to other
+  claims only as every multi-device instance does (`residency::manager`: least recently claimed, when that is enough).
+  Multi-GPU paged serving beyond the sequential layer split (overlapped stages, P2P) is shared work (`qwen35moe.md`). A decode step runs each sequence's row in turn (no batched forward over several
   states); the slot sublayer has no grouped prefill form; BF16 experts run one gated product per expert (slow); FP8
   banks on a device without the native grouped FP8 product (the P40) decode the whole bank to f32 per product (1 GiB
   scratch at the release's shape, slow); the device allocates scratch per call. The pricer is not yet run on the
