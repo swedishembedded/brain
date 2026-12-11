@@ -11,7 +11,7 @@
 use model::hostmath::linear_rows;
 use model::qsa::{QsaCache, QsaNorms, QsaRows, QsaShape};
 use model::rope_scaling::base_inv_freq;
-use model::rope_table::inv_freq_rows;
+use model::rope_table::{inv_freq_rows, RopeTable};
 
 use crate::config::TextConfig;
 use crate::trace::Trace;
@@ -45,8 +45,9 @@ impl QsaGeometry {
     }
 
     /// The mixer output `[rows, hidden]` of decoder layer `layer` for its input `x [rows, hidden]` at the positions
-    /// following what `cache` holds, appending them to it.
-    pub(crate) fn forward(&self, w: &dyn Weights, layer: usize, cache: &mut QsaCache, x: &[f32], trace: &mut Trace) -> Result<Vec<f32>, String> {
+    /// following what `cache` holds, appending them to it. `rope` holds the rotary row of each of the `rows` positions
+    /// when they are not the plain continuation of the cache (image and video rows share positions).
+    pub(crate) fn forward(&self, w: &dyn Weights, layer: usize, cache: &mut QsaCache, x: &[f32], rope: Option<&RopeTable>, trace: &mut Trace) -> Result<Vec<f32>, String> {
         let (sh, d) = (&self.shape, self.hidden);
         let rows = x.len() / d;
         let name = |leaf: &str| format!("blocks.{layer}.self_attn.{leaf}");
@@ -69,7 +70,14 @@ impl QsaGeometry {
         let [q_norm, k_norm, index_q_norm, index_k_norm] = gains;
         let (q_norm, k_norm, index_q_norm, index_k_norm) = (q_norm?, k_norm?, index_q_norm?, index_k_norm?);
         let norms = QsaNorms { q_norm: &q_norm, k_norm: &k_norm, index_q_norm: &index_q_norm, index_k_norm: &index_k_norm };
-        let rope = inv_freq_rows(&self.inv_freq, cache.len(), rows);
+        let plain;
+        let rope = match rope {
+            Some(rope) => rope,
+            None => {
+                plain = inv_freq_rows(&self.inv_freq, cache.len(), rows);
+                &plain
+            }
+        };
         let step = cache.extend(sh, &norms, &QsaRows { q_full: &q_full, k: &k, v: &v, index_qk: &index_qk, cos: &rope.cos, sin: &rope.sin }, rows)?;
         trace.put(tap("o_proj.in"), &step.gated);
 

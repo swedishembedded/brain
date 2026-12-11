@@ -23,6 +23,7 @@
 use gpu_core::Gpu;
 use model::gated_residual::Shape;
 use model::hostmath::linear_rows;
+use model::rope_table::RopeTable;
 
 use crate::config::{Qwen4Config, TextConfig};
 use crate::gdn_layer::GdnGeometry;
@@ -47,8 +48,8 @@ pub fn pipelines() -> Vec<(&'static str, &'static str)> {
 
 /// One sequence's state in every layer, and how many tokens it has seen.
 pub struct Qwen4State {
-    layers: Vec<LayerState>,
-    len: usize,
+    pub(crate) layers: Vec<LayerState>,
+    pub(crate) len: usize,
 }
 
 impl Qwen4State {
@@ -70,8 +71,17 @@ impl Qwen4State {
 /// A Qwen4 text decoder over its weights, running on one device.
 pub struct Qwen4Model<W: Weights> {
     weights: W,
-    gpu: Gpu,
-    layers: Layers,
+    pub(crate) gpu: Gpu,
+    pub(crate) layers: Layers,
+}
+
+/// What a forward call produced.
+pub struct Forward {
+    /// `[rows, vocab]`.
+    pub logits: Vec<f32>,
+    /// `[rows, hc * hidden]`: the streams after the last decoder layer, before the final mixer (what the MTP head
+    /// reads, llama.cpp's `h_nextn`).
+    pub hidden: Vec<f32>,
 }
 
 impl Qwen4Model<Qwen4Source> {
@@ -96,6 +106,11 @@ impl<W: Weights> Qwen4Model<W> {
         &self.layers.text
     }
 
+    /// The weights the model reads.
+    pub fn weights(&self) -> &W {
+        &self.weights
+    }
+
     /// The state of a sequence that has seen nothing.
     pub fn fresh_state(&self) -> Qwen4State {
         Qwen4State { layers: (0..self.text().num_hidden_layers).map(|l| self.layers.fresh_state(&self.gpu, l)).collect(), len: 0 }
@@ -113,6 +128,38 @@ impl<W: Weights> Qwen4Model<W> {
     /// The logits `[rows, vocab]` of the next `tokens` of the sequence `state` holds (a prompt chunk, or one decoded
     /// token), advancing `state`; every stage recorded in `trace` when it is on.
     pub fn forward(&self, state: &mut Qwen4State, tokens: &[u32], trace: &mut Trace) -> Result<Vec<f32>, String> {
+        let embedded = self.embed(tokens)?;
+        self.forward_embedded(state, tokens, embedded, None, trace)
+    }
+
+    /// [`Self::forward`], with the streams after the last decoder layer as well as the logits.
+    pub fn forward_hidden(&self, state: &mut Qwen4State, tokens: &[u32], trace: &mut Trace) -> Result<Forward, String> {
+        let embedded = self.embed(tokens)?;
+        self.run(state, tokens, embedded, None, trace)
+    }
+
+    /// The embedding rows `[tokens.len(), hidden]` of `tokens`, read from the table.
+    pub fn embed(&self, tokens: &[u32]) -> Result<Vec<f32>, String> {
+        let (d, vocab) = (self.text().hidden_size, self.text().vocab_size);
+        if let Some(t) = tokens.iter().find(|&&t| t as usize >= vocab) {
+            return Err(format!("qwen4exp: token id {t} is outside the {vocab}-token vocabulary"));
+        }
+        let mut embedded = Vec::with_capacity(tokens.len() * d);
+        for &t in tokens {
+            embedded.extend(self.weights.read("tok.weight", t as u64 * d as u64, d as u64)?);
+        }
+        Ok(embedded)
+    }
+
+    /// [`Self::forward`] over `embedded` rows `[tokens.len(), hidden]` in place of the embedding of `tokens`, which still
+    /// feed the per-layer embedding's hash: the rows of an image or a video replace the embedding of its placeholder
+    /// tokens, as the reference's `inputs_embeds` with `ple_input_ids`. `rope` holds the rotary row of every token when
+    /// the positions are not the plain continuation of the sequence (three-axis positions: [`crate::vision`]).
+    pub fn forward_embedded(&self, state: &mut Qwen4State, tokens: &[u32], embedded: Vec<f32>, rope: Option<&RopeTable>, trace: &mut Trace) -> Result<Vec<f32>, String> {
+        self.run(state, tokens, embedded, rope, trace).map(|out| out.logits)
+    }
+
+    fn run(&self, state: &mut Qwen4State, tokens: &[u32], embedded: Vec<f32>, rope: Option<&RopeTable>, trace: &mut Trace) -> Result<Forward, String> {
         let text = self.text();
         let (d, hc, vocab) = (text.hidden_size, text.hc.count, text.vocab_size);
         if tokens.is_empty() {
@@ -121,22 +168,24 @@ impl<W: Weights> Qwen4Model<W> {
         if let Some(t) = tokens.iter().find(|&&t| t as usize >= vocab) {
             return Err(format!("qwen4exp: token id {t} is outside the {vocab}-token vocabulary"));
         }
+        if embedded.len() != tokens.len() * d {
+            return Err(format!("qwen4exp: {} embedding values for {} tokens of width {d}", embedded.len(), tokens.len()));
+        }
+        if let Some(rope) = rope.filter(|r| r.t != tokens.len() || r.half != text.rotary_dim() / 2) {
+            return Err(format!("qwen4exp: a rotary table of {} rows and half width {} for {} tokens", rope.t, rope.half, tokens.len()));
+        }
         if state.layers.len() != text.num_hidden_layers {
             return Err(format!("qwen4exp: a state of {} layers for a {}-layer model", state.layers.len(), text.num_hidden_layers));
         }
         let w: &dyn Weights = &self.weights;
         trace.put(|| "tokens".into(), &tokens.iter().map(|&t| t as f32).collect::<Vec<_>>());
 
-        let mut embedded = Vec::with_capacity(tokens.len() * d);
-        for &t in tokens {
-            embedded.extend(w.read("tok.weight", t as u64 * d as u64, d as u64)?);
-        }
         trace.put(|| "embed_tokens.out".into(), &embedded);
         let mut x: Vec<f32> = embedded.chunks_exact(d).flat_map(|row| row.iter().cycle().take(hc * d)).copied().collect();
 
         let run = Run { g: &self.gpu, w };
         for (layer, layer_state) in state.layers.iter_mut().enumerate() {
-            self.layers.forward(run, layer, layer_state, tokens, &mut x, trace)?;
+            self.layers.forward(run, layer, layer_state, tokens, &mut x, rope, trace)?;
         }
         state.len += tokens.len();
 
@@ -145,25 +194,24 @@ impl<W: Weights> Qwen4Model<W> {
         trace.put(|| "hyper_connection_mixer.in".into(), &x);
         trace.put(|| "hyper_connection_mixer.hc_norm.out".into(), &read.saved.normed);
         trace.put(|| "hyper_connection_mixer.read".into(), &read.read);
-        let logits = self.head(&read.read)?;
+        let logits = lm_head(w, text, &read.read)?;
         trace.put(|| "logits".into(), &logits);
-        Ok(logits)
+        Ok(Forward { logits, hidden: x })
     }
+}
 
-    /// `lm_head(h)` for `h [rows, hidden]`, reading the head `HEAD_ROWS` vocabulary rows at a time.
-    fn head(&self, h: &[f32]) -> Result<Vec<f32>, String> {
-        let text = self.text();
-        let (d, vocab) = (text.hidden_size, text.vocab_size);
-        let rows = h.len() / d;
-        let name = if text.tie_word_embeddings { "tok.weight" } else { "lm_head.weight" };
-        let mut logits = vec![0f32; rows * vocab];
-        for start in (0..vocab).step_by(HEAD_ROWS) {
-            let n = HEAD_ROWS.min(vocab - start);
-            let block = linear_rows(h, &self.weights.read(name, (start * d) as u64, (n * d) as u64)?, rows, d, n);
-            for (r, part) in block.chunks_exact(n).enumerate() {
-                logits[r * vocab + start..][..n].copy_from_slice(part);
-            }
+/// `lm_head(h)` of `text` for `h [rows, hidden]`, reading the head from `w` `HEAD_ROWS` vocabulary rows at a time.
+pub(crate) fn lm_head(w: &dyn Weights, text: &TextConfig, h: &[f32]) -> Result<Vec<f32>, String> {
+    let (d, vocab) = (text.hidden_size, text.vocab_size);
+    let rows = h.len() / d;
+    let name = if text.tie_word_embeddings { "tok.weight" } else { "lm_head.weight" };
+    let mut logits = vec![0f32; rows * vocab];
+    for start in (0..vocab).step_by(HEAD_ROWS) {
+        let n = HEAD_ROWS.min(vocab - start);
+        let block = linear_rows(h, &w.read(name, (start * d) as u64, (n * d) as u64)?, rows, d, n);
+        for (r, part) in block.chunks_exact(n).enumerate() {
+            logits[r * vocab + start..][..n].copy_from_slice(part);
         }
-        Ok(logits)
     }
+    Ok(logits)
 }

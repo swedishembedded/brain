@@ -192,6 +192,10 @@ pub struct Qwen4Config {
     /// The id of the image placeholder token. The PLE hash stands it in for the positions an image occupies, since an
     /// image is decoded as an embeddings-only batch with no ids to hash.
     pub image_token_id: Option<usize>,
+    /// The placeholder of a video frame group's rows and the markers around each run of placeholders.
+    pub video_token_id: Option<usize>,
+    pub vision_start_token_id: Option<usize>,
+    pub vision_end_token_id: Option<usize>,
 }
 
 // The file as published, for serde. Unknown keys are ignored: the release carries many switches that do not change
@@ -203,6 +207,9 @@ struct RawFile {
     text_config: RawText,
     vision_config: Option<VisionConfig>,
     image_token_id: Option<usize>,
+    video_token_id: Option<usize>,
+    vision_start_token_id: Option<usize>,
+    vision_end_token_id: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -448,6 +455,13 @@ impl Qwen4Config {
         if raw.model_type != MODEL_TYPE {
             return invalid("model_type", format!("`{}`, expected `{MODEL_TYPE}`", raw.model_type));
         }
-        Ok(Qwen4Config { text: raw.text_config.validate()?, vision: raw.vision_config, image_token_id: raw.image_token_id })
+        Ok(Qwen4Config {
+            text: raw.text_config.validate()?,
+            vision: raw.vision_config,
+            image_token_id: raw.image_token_id,
+            video_token_id: raw.video_token_id,
+            vision_start_token_id: raw.vision_start_token_id,
+            vision_end_token_id: raw.vision_end_token_id,
+        })
     }
 }

@@ -179,7 +179,7 @@ pub fn open_dir(dir: &Path, cfg: &Qwen4Config, scope: ImportScope) -> Result<Qwe
 fn open_reader(dir: &Path, raw: WeightReader, declared: Option<HfQuant>, cfg: &Qwen4Config, layout: Layout, scope: ImportScope) -> Result<Qwen4Source, ImportError> {
     let manifest = Manifest::from_config(cfg, layout).map_err(ImportError::Source)?;
     let expected: Vec<&StoredTensor> = manifest.stored().iter().filter(|s| !scope.skips(&s.name)).collect();
-    check_coverage(&raw, &expected, scope)?;
+    check_coverage(&raw, &expected, |name| scope.skips(name))?;
     let buffers = derived_buffers(&raw, &manifest, cfg, scope)?;
 
     let table_reader = WeightReader::open_hf_dir(dir).map_err(|e| ImportError::Open(format!("{}: {e}", dir.display())))?;
@@ -200,6 +200,21 @@ fn open_reader(dir: &Path, raw: WeightReader, declared: Option<HfQuant>, cfg: &Q
     }
     let packed = PackedSource::new(Box::new(sliced), CodecRegistry::reference(), bindings).map_err(ImportError::Source)?;
     Ok(Qwen4Source { manifest, packed, buffers, ple, table_reader })
+}
+
+/// Open the vision tower of the release in `dir` (a full release, or a directory holding only its `model.visual.*`
+/// tensors) for `cfg`. Every tensor the manifest derives for the tower must be there with its dtype and shape, and
+/// every `model.visual.*` tensor in the directory must be one of them; text and MTP tensors are not looked at.
+pub fn open_vision_dir(dir: &Path, cfg: &Qwen4Config) -> Result<WeightReader, ImportError> {
+    let raw = WeightReader::open_hf_dir(dir).map_err(|e| ImportError::Open(format!("{}: {e}", dir.display())))?;
+    let layout = if raw.shape("model.language_model.layers.0.mlp.experts.gate_up_proj").is_some() { Layout::Bf16 } else { Layout::Fp8 { block: DEFAULT_FP8_BLOCK } };
+    let manifest = Manifest::from_config(cfg, layout).map_err(ImportError::Source)?;
+    let expected: Vec<&StoredTensor> = manifest.stored().iter().filter(|s| s.name.starts_with(VISION_PREFIX)).collect();
+    if expected.is_empty() {
+        return Err(ImportError::Source("the configuration has no vision tower".into()));
+    }
+    check_coverage(&raw, &expected, |name| !name.starts_with(VISION_PREFIX))?;
+    Ok(raw)
 }
 
 /// The PLE tables of the layers in scope: their stored shards in row order, and the FP8 table's scale.
@@ -228,8 +243,9 @@ fn gain_offset(e: &Entry) -> f32 {
     }
 }
 
-/// Two-way coverage of the checkpoint's tensors against the manifest, with dtype and shape.
-fn check_coverage(raw: &WeightReader, expected: &[&StoredTensor], scope: ImportScope) -> Result<(), ImportError> {
+/// Two-way coverage of the checkpoint's tensors against the manifest, with dtype and shape. Names `ignored` says so of
+/// are outside the check: present or not, they are not counted.
+fn check_coverage(raw: &WeightReader, expected: &[&StoredTensor], ignored: impl Fn(&str) -> bool) -> Result<(), ImportError> {
     let (mut missing, mut mismatched) = (Vec::new(), Vec::new());
     for s in expected {
         match (raw.dtype(&s.name), raw.shape(&s.name)) {
@@ -243,7 +259,7 @@ fn check_coverage(raw: &WeightReader, expected: &[&StoredTensor], scope: ImportS
         }
     }
     let known: BTreeSet<&str> = expected.iter().map(|s| s.name.as_str()).collect();
-    let unexpected: Vec<String> = raw.names().filter(|n| !known.contains(n) && !scope.skips(n)).map(str::to_string).collect();
+    let unexpected: Vec<String> = raw.names().filter(|n| !known.contains(n) && !ignored(n)).map(str::to_string).collect();
     if missing.is_empty() && mismatched.is_empty() && unexpected.is_empty() {
         return Ok(());
     }

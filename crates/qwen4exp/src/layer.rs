@@ -17,6 +17,7 @@
 use gpu_core::Gpu;
 use model::gated_residual::{self, Mixer, Shape};
 use model::qsa::QsaCache;
+use model::rope_table::RopeTable;
 
 use crate::config::{LayerType, TextConfig};
 use crate::gdn_layer::{GdnGeometry, GdnState};
@@ -95,8 +96,9 @@ impl Layers {
         self.text.ple.layers.iter().position(|&l| l == layer)
     }
 
-    /// Decoder layer `layer` over the streams `x [rows, hc * hidden]` of `tokens`, in place, advancing `state`.
-    pub(crate) fn forward(&self, run: Run, layer: usize, state: &mut LayerState, tokens: &[u32], x: &mut Vec<f32>, trace: &mut Trace) -> Result<(), String> {
+    /// Decoder layer `layer` over the streams `x [rows, hc * hidden]` of `tokens`, in place, advancing `state`. `rope`
+    /// holds each row's rotary position when those are not the plain continuation of the sequence.
+    pub(crate) fn forward(&self, run: Run, layer: usize, state: &mut LayerState, tokens: &[u32], x: &mut Vec<f32>, rope: Option<&RopeTable>, trace: &mut Trace) -> Result<(), String> {
         let (g, w) = (run.g, run.w);
         let tap = |leaf: &'static str| move || format!("layers.{layer}.{leaf}");
         trace.put(tap("in"), x);
@@ -117,7 +119,7 @@ impl Layers {
         let attn = ResidualWeights::read(w, &format!("blocks.{layer}.attn_hyper_connection"), true)?;
         let mixed = self.sublayer(&attn, &format!("layers.{layer}.attn_hyper_connection"), x, trace, |read, trace| match state {
             LayerState::Gdn { gdn, .. } => self.gdn.forward(run, layer, gdn, read, trace),
-            LayerState::Qsa { cache, .. } => self.qsa.forward(w, layer, cache, read, trace),
+            LayerState::Qsa { cache, .. } => self.qsa.forward(w, layer, cache, read, rope, trace),
         })?;
         trace.put(tap("attn_hyper_connection.write"), &mixed);
         *x = mixed;
