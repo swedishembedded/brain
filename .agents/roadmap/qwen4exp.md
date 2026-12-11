@@ -231,11 +231,26 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   |---|---|---|---|
   | start (the pass above) | 10.54 | 180.6 | 1577 |
   | freed blocks held for reuse | 6.97 | 274.2 | 2373 |
+  | bf16 GEMV at 2 to 8 rows without the library | 6.89 | 297.8 | 2376 |
 
   Freed blocks held: an nsys trace of a batch-1 decode step (268 launches, 5.7 ms of kernels) showed 224 `cuMemAlloc` and
   224 `cuMemFree` a step, the frees waiting for the device; `Qwen4Device` now has both of a stage's handles (its own and
   the `Ops` share) keep freed blocks (`Gpu::hold_freed_blocks`), so a step's temporaries come from the stream-ordered
-  pool.
+  pool. Kept out (no win beyond run-to-run noise on this card, about 2 %): a pass scope per layer (`Gpu::pass_scope`, one
+  issue of the layer's submissions) and allocating the `Ctx` helpers' outputs without the zero fill (217 memsets a step,
+  0.25 ms of device time). After it a batch-1 step's wall is about 1.1x its device time; what is left between steps is
+  the logits readback and the host's argmax over them.
+
+  bf16 GEMV at 2 to 8 rows: `model::ops`' dense GEMV served one row everywhere, a cap measured against the vendor
+  library's tensor-core tile product; on a device without that product (the P40) two to eight rows fell to the portable
+  skinny GEMM. The cap is now one row only where `Ops::library_tile_product` holds, `GEMV_MAX_ROWS` otherwise
+  (`qops_gemv_small_m.rs`: the spec, and the measurement through `Ops` at this model's bf16 shapes). Through `Ops` on the
+  P40 at four rows: `[256, 8192]` 861 -> 63 us, `[8192, 256]` 180 -> 31 us, `[640, 2048]` 199 -> 25 us, `[32, 2048]` 196
+  -> 17 us (the generic list picks `matmul#w=bf16` there; this model's list `matmul_gemv#w=bf16`, 89 us a call). In the
+  batch-4 decode step the 22 products went 1.95 -> 0.84 ms of device time. The qwen35 and qwen35moe suites and the model
+  suite pass on CUDA with it, except two failures that fail identically without it (qwen35moe
+  `the_int8_tier_computes_the_reference_w8a8_function`: its golden predates the dumper; qwen35
+  `a_parameter_sharded_run_resumes_exactly_and_writes_a_checkpoint`: 1.39e-3 against a 1.18e-3 bound).
 - Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
   scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
   the Qwen3.8 scanner (think block, `<function=>` calls), which reads every well-formed reply of the

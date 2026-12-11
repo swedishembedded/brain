@@ -268,9 +268,12 @@ const NVFP4_WGMMA_MIN_ROWS: u32 = 17;
 const NVFP4_WGMMA_FILL_TILES: u32 = 96;
 const NVFP4_WGMMA_MIN_ROWS_FEW_TILES: u32 = 33;
 
-/// Activation rows up to which a dense bf16 weight is read by its own GEMV instead of the library's tensor-core product: the
-/// single decode token. The multi-row build is not yet competitive (measured at eight rows: the library is three times faster).
-const DENSE_GEMV_MAX_ROWS: u32 = 1;
+/// Activation rows up to which a dense bf16 weight is read by its own GEMV where the library's tensor-core tile product
+/// ([`Ops::library_tile_product`]) is offered: the single decode token. The multi-row build is not competitive against it
+/// (measured at eight rows: the library is three times faster). Without the tile product the GEMV serves every row count
+/// up to [`GEMV_MAX_ROWS`]: the fallback is the portable skinny GEMM, which reads the weight at a few GB/s at the decode
+/// shapes (`model/tests/it/qops_gemv_small_m.rs` measures both).
+const LIBRARY_DENSE_GEMV_MAX_ROWS: u32 = 1;
 /// Workgroups the GEMV grid aims at (about four per multiprocessor of a large GPU) and the most 4-row rounds one
 /// workgroup walks.
 const GEMV_TARGET_WORKGROUPS: u32 = 528;
@@ -534,7 +537,11 @@ impl Ops {
 
     /// Activation rows up to which a dense bf16 weight is read by its own GEMV on this device.
     pub(super) fn dense_gemv_max_rows(&self) -> u32 {
-        DENSE_GEMV_MAX_ROWS
+        if self.library_tile_product() {
+            LIBRARY_DENSE_GEMV_MAX_ROWS
+        } else {
+            GEMV_MAX_ROWS
+        }
     }
 
     /// The decode-regime product of a dense bf16 weight against `act`'s few rows by the kernel that reads the weight
