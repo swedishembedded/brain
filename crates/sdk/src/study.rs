@@ -266,6 +266,13 @@ impl ArchEntry {
         self
     }
 
+    /// This row claiming [`model::training::TokenObjectives`], for a [`Self::trainer_only`] row whose trainer model offers them
+    /// (the distillation, feedback and preference fine-tuners train through it).
+    pub(crate) const fn with_token_objectives(mut self) -> ArchEntry {
+        self.token_objectives = true;
+        self
+    }
+
     /// This row with the family's own vocabulary and chat protocol ([`Self::chat_protocol`]).
     pub(crate) const fn with_chat_protocol(mut self, open: ChatProtocolFn) -> ArchEntry {
         self.chat_protocol = Some(open);
@@ -332,7 +339,7 @@ const ARCHS: &[ArchEntry] = &[
     ArchEntry::of::<Ripple>().with_chat_trainer::<ricursive::finetune::RippleTrainer>(),
     ArchEntry::trainer_only::<ouro::finetune::OuroTrainer>("ouro", ouro::finetune::FAMILY),
     ArchEntry::of::<Inkling2>().with_chat_trainer::<inkling2::finetune::Inkling2Trainer>(),
-    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune().with_chat_protocol(qwen4exp::encoding::open_chat_protocol).with_base_text(crate::base_text::open_qwen4exp_text),
+    ArchEntry::trainer_only::<qwen4exp::train::finetune::Qwen4Trainer>("qwen4exp", qwen4exp::train::finetune::FAMILY).with_lora_fine_tune().with_token_objectives().with_chat_protocol(qwen4exp::encoding::open_chat_protocol).with_base_text(crate::base_text::open_qwen4exp_text),
 ];
 
 /// The registered architectures whose trainer declares from-scratch initialization
@@ -1081,11 +1088,13 @@ mod tests {
             // A trainer-only row: its claim is the row's own, the model is asked the same question.
             ("ouro", arch_in(ARCHS, "ouro").unwrap().token_objectives, offered_by::<ouro::model::Ouro>(ouro::OuroConfig::tiny())),
             (Inkling2::ID, Inkling2::TOKEN_OBJECTIVES, offered::<Inkling2>(inkling2::train::tiny_config())),
+            ("qwen4exp", arch_in(ARCHS, "qwen4exp").unwrap().token_objectives, offered_by::<qwen4exp::train::finetune::Qwen4Train>(qwen4exp::train::finetune::TrainConfig::from_value(qwen4exp::train::synthetic::config_file(4), 8).unwrap())),
         ];
         for (id, claimed, actual) in claims {
             assert_eq!(claimed, actual, "{id}: the registry claims token_objectives={claimed} but the model offers {actual}");
         }
-        assert_eq!(claims.len(), ARCHS.len(), "every registered architecture is checked");
+        let unchecked: Vec<&str> = ARCHS.iter().map(|a| a.id).filter(|id| !claims.iter().any(|(claimed_id, _, _)| claimed_id == id)).collect();
+        assert!(unchecked.is_empty(), "every registered architecture is checked; no claim row for {unchecked:?}");
     }
 
     /// The registry is what makes this command architecture-agnostic rather
