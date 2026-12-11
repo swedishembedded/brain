@@ -130,6 +130,32 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   stays in the file, read a row at a time per call (no hot-row cache: not measured useful yet).
 - QSA heads are 256 wide: the reference sparse read (`paged_sparse_attn`) accumulates up to 256 channels
   (`SparseAttention::check_reference`); the cooperative twin tiles 128 and is used only for heads that fit.
+- FP8 expert banks (`tests/it/device/stored.rs`): the FP8 release's routed experts (one f32 scale per 128 x 128 block)
+  are held as `StoredBank::Fp8Tile32` banks, the codes as stored and each block's scale on its 32 x 32 tiles
+  (`model::moe::stored::upload_fp8_tile32_bank`; lossless whenever both block edges are multiples of 32), and run through
+  the grouped forward over stored banks. The tile banks equal the host dequantization bit for bit on a synthetic grid,
+  on a tiny FP8 release (64 x 64 blocks) and on real experts 0 to 7 of layer 0 of `Qwen/Qwen4-35B-A3B-FP8`
+  (`tools/goldens/qwen4exp_fetch_fp8_experts.py`, 25 MB by range request); the stored convention `value = code *
+  weight_scale_inv` against the BF16 release's same expert: relative L2 2.7e-2, cosine 0.99965. Tiny FP8 release
+  logits against the host: 1.2e-5 (CUDA, P40, portable product).
+- Layer-range split (`Qwen4Device::new_sharded`, `tests/it/device/sharded.rs`): contiguous layer ranges on different
+  cards (`model::Shard`), the embedding on the first, the mixer and head on the last, each layer's state on its card.
+  The four-stream residual is the only crossing, `hc * hidden` f32 words a row: 32 KiB a token at the release's 4 x
+  2048 (16 KiB in fp16), carried through the host (`model::shard::carry`), stages run one after the other (no overlap).
+  Priced per kernels.md F.2e and measured card to card on the P40 pair: 101 us for one decoded token, 7.8 ms for a
+  512-row prefill chunk (16 MiB); one decode step has one item in flight, so a split buys capacity, not speed, and no
+  P2P or async transfer was built. Tiny goldens (r2) split 3 + 3 and the real four-layer slice split 2 + 2 over
+  gpu0/gpu1: logits bit-identical to one card for a prefill and two decode steps.
+- Placement (`qwen4exp::placement`): a layer's device bytes from the manifest and the tier each tensor is held at
+  (linears `Weight::bytes_for`, expert banks `placement::bank_bytes`, vectors f32) plus every state it keeps; the PLE
+  table stays in the file (0 bytes). Planned by `model::shard::plan_fewest_devices`; `model::shard::infeasibility` says
+  why nothing fits. On 24 GB cards less 2 GiB, eight states of 32k tokens, a 512-row prefill workspace: Q4_K (20.5
+  GiB of weights, 32.6 GiB in all) splits 20 + 20 layers at 16.3 GiB per card and does not fit one; FP8 (35.4 GiB of
+  weights) fits two only with shorter states (4k tokens); BF16 (65.3 GiB) fits neither.
+- Pricer (`modelcost` `price_qwen4exp`, `qwen4exp::cost`): the device forward of a 16-token prefill summed from dry
+  builds holding at most one decoder layer at full width with a few experts (the base at three vocabularies, each layer
+  kind at three expert counts, extrapolated only where the third point is affine). On the trainer's synthetic config
+  widened to 96 tokens and 12 experts the sum equals one whole dry pass kernel for kernel.
 - Serving engine (`qwen4exp::serve::Engine`, `PagedDecoder`; `tests/it/device/serve.rs`): per-sequence device state under
   the table's state row, chunked prefill, greedy/top-k/full-row decode, a prefix cache of device-forked state snapshots
   charged to the block pool (exact prompt prefixes, LRU). Passes the shared conformance suite with prefix reuse on; the
@@ -272,14 +298,14 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
 
 - GGUF: the end-to-end gate on the real Q4_K files (above, a user request); the device's K-quant path is tested on a
   synthetic file only.
-- Serving gaps: two cards. The Q4_K text model is about 21.5 GB on the device (experts 18.1 GB as Q4_K, the rest Q8_0,
-  BF16 and F32), which one 24 GB card holds only without room for states; a layer-range split over two cards
-  (`Qwen4Device` stages exchanging the streams) and its placement in the resident's estimate are not built, nor is
-  multi-GPU paged serving (shared work, `qwen35moe.md`). A decode step runs each sequence's row in turn (no batched
-  forward over several states); the slot sublayer has no grouped prefill form; BF16 experts run one gated product per
-  expert (slow); FP8 expert banks are refused by name (a `Fp8Tile32` stored bank from the 128-block grid is the way);
-  the device allocates scratch per call. The exact pricer (`price_qwen4exp`) is not registered: a dry pass at the
-  release's shape would allocate the whole model. The `brain qwen4exp` word and its provider live in the catalog
+- Serving gaps: the resident (`catalog::resident_qwen4exp`) still builds one card: it does not plan through
+  `qwen4exp::placement` or register as a `MultiDeviceResidentModel`, so `brain serve` cannot yet put the Q4_K model on
+  two cards (the device split and the planner exist, below). Multi-GPU paged serving beyond the sequential layer split
+  is shared work (`qwen35moe.md`). A decode step runs each sequence's row in turn (no batched forward over several
+  states); the slot sublayer has no grouped prefill form; BF16 experts run one gated product per expert (slow); FP8
+  banks on a device without the native grouped FP8 product (the P40) decode the whole bank to f32 per product (1 GiB
+  scratch at the release's shape, slow); the device allocates scratch per call. The pricer is not yet run on the
+  release's own config. The `brain qwen4exp` word and its provider live in the catalog
   (`resident_qwen4exp`), next to the resident they wrap, because they need the shared chat request reader that `qwen4exp`
   itself does not depend on. `models_cli`'s GGUF cost reader has no `qwen4exp` row (`Qwen4Config` has no canonical JSON
   form to hand `modelcost`), so a GGUF is listed without a cost entry. The serving certification claims import, parity,
