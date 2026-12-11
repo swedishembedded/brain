@@ -18,6 +18,7 @@ mod gguf;
 mod import;
 mod manifest;
 mod model;
+mod mtp;
 mod ple;
 mod ple_layer;
 mod qsa;

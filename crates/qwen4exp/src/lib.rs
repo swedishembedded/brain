@@ -14,6 +14,7 @@
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
 //! - [`manifest`]: every tensor the configuration implies, as stored and as the model asks for it.
 //! - [`model`]: the text decoder, token ids to logits, for a prefill chunk or one decoded token.
+//! - [`mtp`]: the multi-token-prediction head and the speculative decode it drafts for.
 //! - [`layer`]: one decoder layer and the per-sequence state it carries.
 //! - [`ple`]: the integer buffers of a per-layer-embedding layer, derived from the configuration.
 //! - [`ple_layer`]: the per-layer-embedding forward, for a prefill chunk or one decoded token.
@@ -32,6 +33,7 @@ pub mod import;
 pub mod layer;
 pub mod manifest;
 pub mod model;
+pub mod mtp;
 mod moe_layer;
 pub mod ple;
 pub mod ple_layer;
