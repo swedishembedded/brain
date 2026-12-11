@@ -109,7 +109,8 @@ pub enum Op {
     VqAssign,
     /// DeepSeek V4's sparse multi-query attention with a sink logit (`sparse_attn_sink` vs its workgroup-per-(query,
     /// head) twin `sparse_attn_sink_rows`; its backward's query half `sparse_attn_sink_bwd_q` vs `sparse_attn_sink_bwd_q_rows`
-    /// by the same rule): the reference gives one thread a query row and head, holds a head-wide
+    /// by the same rule; the paged selection read `paged_sparse_attn` vs its flash twin `paged_sparse_flash_decode` by the
+    /// same rule too): the reference gives one thread a query row and head, holds a head-wide
     /// accumulator in local memory and walks every indexed key row serially, so a decode step runs `heads` threads.
     /// `Op::RmsNorm`'s rule: no shape gate, `workgroup_reductions` the correctness gate. The twin reassociates the dot
     /// products (a numerical gate at the call site). `m` = query rows times heads, `n` = indices a row attends.

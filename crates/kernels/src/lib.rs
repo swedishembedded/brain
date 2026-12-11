@@ -522,6 +522,8 @@ pub const ENGRAM_GATE: &str = include_str!("../wgsl/engram_gate.wgsl");
 pub const ENGRAM_GATE_BWD_COLS: &str = include_str!("../wgsl/engram_gate_bwd_cols.wgsl");
 /// `wgsl/engram_gate_bwd_rows.wgsl`
 pub const ENGRAM_GATE_BWD_ROWS: &str = include_str!("../wgsl/engram_gate_bwd_rows.wgsl");
+/// `wgsl/engram_gated_value.wgsl`
+pub const ENGRAM_GATED_VALUE: &str = include_str!("../wgsl/engram_gated_value.wgsl");
 /// `wgsl/entropy_cols.wgsl`
 pub const ENTROPY_COLS: &str = include_str!("../wgsl/entropy_cols.wgsl");
 /// `wgsl/entropy_dcb.wgsl`
@@ -600,6 +602,10 @@ pub const GATE_ROWS: &str = include_str!("../wgsl/gate_rows.wgsl");
 pub const GATED_POOL: &str = include_str!("../wgsl/gated_pool.wgsl");
 /// `wgsl/gated_pool_bwd.wgsl`
 pub const GATED_POOL_BWD: &str = include_str!("../wgsl/gated_pool_bwd.wgsl");
+/// `wgsl/gated_residual_read.wgsl`
+pub const GATED_RESIDUAL_READ: &str = include_str!("../wgsl/gated_residual_read.wgsl");
+/// `wgsl/gated_residual_write.wgsl`
+pub const GATED_RESIDUAL_WRITE: &str = include_str!("../wgsl/gated_residual_write.wgsl");
 /// `wgsl/gauss_cens_nll_grad.wgsl`, after `wgsl/lib/{normal}.wgsl`
 pub const GAUSS_CENS_NLL_GRAD: &str = concat!(
     include_str!("../wgsl/lib/normal.wgsl"),
@@ -1461,6 +1467,8 @@ pub const PAGED_KV_APPEND_BATCHED_WORD: &str = include_str!("../wgsl/paged_kv_ap
 pub const PAGED_KV_APPEND_FP8_CLIPPED_BATCHED: &str = include_str!("../wgsl/paged_kv_append_fp8_clipped_batched.wgsl");
 /// `wgsl/paged_kv_append_i8_clipped_batched.wgsl`
 pub const PAGED_KV_APPEND_I8_CLIPPED_BATCHED: &str = include_str!("../wgsl/paged_kv_append_i8_clipped_batched.wgsl");
+/// `wgsl/paged_sparse_attn.wgsl`
+pub const PAGED_SPARSE_ATTN: &str = include_str!("../wgsl/paged_sparse_attn.wgsl");
 /// `wgsl/paged_sparse_flash_decode.wgsl`
 pub const PAGED_SPARSE_FLASH_DECODE: &str = include_str!("../wgsl/paged_sparse_flash_decode.wgsl");
 /// `wgsl/paged_sparse_flash_gqa.wgsl`
@@ -1507,6 +1515,10 @@ pub const QKNORM_ROPE_AT_FUSED: &str = include_str!("../wgsl/qknorm_rope_at_fuse
 pub const QKNORM_ROPE_BASE_FUSED: &str = include_str!("../wgsl/qknorm_rope_base_fused.wgsl");
 /// `wgsl/qknorm_rope_fused.wgsl`
 pub const QKNORM_ROPE_FUSED: &str = include_str!("../wgsl/qknorm_rope_fused.wgsl");
+/// `wgsl/qsa_pool_keys.wgsl`
+pub const QSA_POOL_KEYS: &str = include_str!("../wgsl/qsa_pool_keys.wgsl");
+/// `wgsl/qsa_selection_rows.wgsl`
+pub const QSA_SELECTION_ROWS: &str = include_str!("../wgsl/qsa_selection_rows.wgsl");
 /// `wgsl/quant_group_sum.wgsl`
 pub const QUANT_GROUP_SUM: &str = include_str!("../wgsl/quant_group_sum.wgsl");
 /// `wgsl/quant_pack.wgsl`
@@ -1569,6 +1581,8 @@ pub const RMSNORM_QUANT_FUSED: &str = include_str!("../wgsl/rmsnorm_quant_fused.
 pub const RMSNORM_ROWS: &str = include_str!("../wgsl/rmsnorm_rows.wgsl");
 /// `wgsl/rmsnorm_rows_wg.wgsl`
 pub const RMSNORM_ROWS_WG: &str = include_str!("../wgsl/rmsnorm_rows_wg.wgsl");
+/// `wgsl/rmsnorm_streams.wgsl`
+pub const RMSNORM_STREAMS: &str = include_str!("../wgsl/rmsnorm_streams.wgsl");
 /// `wgsl/roof_dp4a.wgsl`
 pub const ROOF_DP4A: &str = include_str!("../wgsl/roof_dp4a.wgsl");
 /// `wgsl/roof_fma.wgsl`
@@ -2173,6 +2187,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("engram_gate", ENGRAM_GATE),
     ("engram_gate_bwd_cols", ENGRAM_GATE_BWD_COLS),
     ("engram_gate_bwd_rows", ENGRAM_GATE_BWD_ROWS),
+    ("engram_gated_value", ENGRAM_GATED_VALUE),
     ("entropy_cols", ENTROPY_COLS),
     ("entropy_dcb", ENTROPY_DCB),
     ("entropy_dz", ENTROPY_DZ),
@@ -2212,6 +2227,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("gate_rows", GATE_ROWS),
     ("gated_pool", GATED_POOL),
     ("gated_pool_bwd", GATED_POOL_BWD),
+    ("gated_residual_read", GATED_RESIDUAL_READ),
+    ("gated_residual_write", GATED_RESIDUAL_WRITE),
     ("gauss_cens_nll_grad", GAUSS_CENS_NLL_GRAD),
     ("gauss_cens_nll_value", GAUSS_CENS_NLL_VALUE),
     ("gdn_add_identity", GDN_ADD_IDENTITY),
@@ -2625,6 +2642,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("paged_kv_append_batched_word", PAGED_KV_APPEND_BATCHED_WORD),
     ("paged_kv_append_fp8_clipped_batched", PAGED_KV_APPEND_FP8_CLIPPED_BATCHED),
     ("paged_kv_append_i8_clipped_batched", PAGED_KV_APPEND_I8_CLIPPED_BATCHED),
+    ("paged_sparse_attn", PAGED_SPARSE_ATTN),
     ("paged_sparse_flash_decode", PAGED_SPARSE_FLASH_DECODE),
     ("paged_sparse_flash_gqa", PAGED_SPARSE_FLASH_GQA),
     ("paged_sparse_flash_gqa_i8", PAGED_SPARSE_FLASH_GQA_I8),
@@ -2648,6 +2666,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("qknorm_rope_at_fused", QKNORM_ROPE_AT_FUSED),
     ("qknorm_rope_base_fused", QKNORM_ROPE_BASE_FUSED),
     ("qknorm_rope_fused", QKNORM_ROPE_FUSED),
+    ("qsa_pool_keys", QSA_POOL_KEYS),
+    ("qsa_selection_rows", QSA_SELECTION_ROWS),
     ("quant_group_sum", QUANT_GROUP_SUM),
     ("quant_pack", QUANT_PACK),
     ("quant_residual_pack", QUANT_RESIDUAL_PACK),
@@ -2679,6 +2699,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("rmsnorm_quant_fused", RMSNORM_QUANT_FUSED),
     ("rmsnorm_rows", RMSNORM_ROWS),
     ("rmsnorm_rows_wg", RMSNORM_ROWS_WG),
+    ("rmsnorm_streams", RMSNORM_STREAMS),
     ("roof_dp4a", ROOF_DP4A),
     ("roof_fma", ROOF_FMA),
     ("rope", ROPE),
