@@ -1058,7 +1058,7 @@ mod tests {
         write_adapter_fixture(&store, "ggml-org", "Qwen4-35B-A3B-GGUF", "local", "chat", "latest");
 
         let adapters: Vec<LocalModel> = store.scan().into_iter().filter(|m| m.adapter.is_some()).collect();
-        assert_eq!(adapters.len(), 1, "{adapters:?}");
+        assert_eq!(adapters.len(), 1, "{:?}", adapters.iter().map(|m| m.reference.to_string()).collect::<Vec<_>>());
         assert_eq!(adapters[0].reference.to_string(), "ggml-org/Qwen4-35B-A3B-GGUF-Q4_K_M:local:chat:latest");
         assert_eq!(adapters[0].weights, dir.join("Q4_K_M-00001-of-00003.gguf"));
         assert_eq!(adapters[0].format, Format::Gguf);
