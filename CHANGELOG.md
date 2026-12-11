@@ -15,13 +15,37 @@ checkpoints, saved run state and run identities). A change that removes or
 renames any of them, refuses what was accepted, or makes a stored artifact stop
 loading or resuming as it did is listed under **Breaking Changes** and bumps the
 major version; a new capability bumps the minor version, a fix the patch version.
+- A GGUF split into parts whose later parts omit `general.architecture` (how `gguf-split` writes them) opens; it was refused as having no architecture.
+- The GGUF pre-tokenizer name `qwen4` is recognized.
+- A K-quant expert slot computes the same bits at every batch size on CUDA; from seven batched rows up a different kernel ran and int8 requantization turned its last-bit differences into a relative error of 0.1 at the logits, so a sequence's tokens depended on the batch.
+- A Qwen4 dense bf16, f32 or int8 product computes every row exactly as it computes it alone, at any row count; past eight rows each tier left its decode GEMV for a kernel that sums in a different order.
+- A Qwen4 GGUF served from the store is named by its store reference, not by the name in its metadata.
+- A clipped LoRA step of the Qwen3.5 streaming trainer and of Qwen4's device trainer sums the gradient norm in the model's declared parameter order; the adapter factors were registered by iterating a hash map, so each new trainer summed in a different order, its clip coefficient and update differed in the last bits, and a resumed run could not equal the uninterrupted one.
 
 ## [Unreleased]
+
+### Breaking Changes
+
+- The served `brain/horizon` numbers have ceilings, and a request above one is refused where it was accepted: the horizon loss weights `next_weight`, `value_weight` and `forecast_weight` at 100 (beyond it the event objective is under 1% of the loss), `forecast_ahead` at 100 (the time axis saturates there) and the horizon `lr` at 1.
 
 ### Added
 
 - CUDA works out of the box with a pip-installed NVRTC: the loader also finds the `nvidia-cuda-nvrtc-cu12` wheel's library in the user and system Python site directories and in a `pip install --target ~/.local/lib/nvrtc` tree, after `--nvrtc`, `CUDA_PATH`, the system loader and brain's data directory, and `--trace-gpu` logs which library it loaded.
 - SDK feature `text-only`: text embedding, retrieval and generation without the Qwen3.5 and Qwen3.5-MoE backends (and their vision stack). `text` is `text-only` plus those two backends, as before; a `text-only` build refuses a Qwen3.5 checkpoint naming `text`.
+
+- Qwen4-35B-A3B (`qwen4exp`): the hybrid Gated-DeltaNet and Qwen Sparse Attention mixture-of-experts decoder with gated residual streams and per-layer N-gram embeddings. `brain qwen4exp generate` and `brain serve` run the official safetensors release (BF16 or FP8) and the official GGUF (Q4_K_M, with the separate MTP file) from the model store, each tensor in the encoding it is stored in; the layers are placed on the fewest cards that hold the model and split across several when one is too small; decode is batched, prompts are reused from cached prefixes, and a sequence's tokens do not depend on what else is in the batch. Thinking mode, the four reasoning-effort levels, tool calls, and `brain/train` LoRA and full fine-tuning (on the host or a device, with layer streaming) and `ModelEditor` edits work on it. `brain caps qwen4exp` lists its actions.
+- MTP speculative decoding for Qwen4: `brain serve --speculative mtp` drafts with the release's own MTP head and verifies in one forward, and `--draft-max N` sets the most proposals a sequence verifies per step (default 3, at most 7). Output is token for token what plain decoding gives.
+- LoRA fine-tuning of the real Qwen4 release through `brain serve --training` (a `brain/train` job whose base is `ggml-org/Qwen4-35B-A3B-GGUF`): the Q4_K base stays as stored and streams one layer at a time, so a rank-16 run fits one 24 GB card (about 4 GiB at its peak). A run stopped and resumed continues exactly. The SDK trains over a GGUF base, and `brain models list-adapters` lists a Qwen4 release's adapters, which `brain serve` serves as models of their own, each folded into the release at load without decoding the base. Full fine-tuning of the whole release does not fit two 24 GB cards or host memory (about 523 GiB planned); it is for the smaller models that do.
+- `brain models list` sums every part of a split GGUF into the variant's size, marks a split with a missing part (`incomplete: 2 of 3 parts`), and reads the parameter count from the tensor headers when the architecture does not declare one.
+- SDK: a family whose chat protocol is not a Jinja template can supply its own chat-record encoder (`ArchEntry::chat_protocol`, `ChatTemplate::with_encoder`), so it trains on exactly the ids it is served with.
+
+### Changed
+
+- The Qwen3.5/3.6-MoE K-quant expert banks run one grouped product per expert instead of a per-slot gather from the device's grouped-row threshold; prefill expert time of a 512-row prompt on a synthetic Q4_K_M bank fell from 4.52 to 1.07 ms.
+- A dense bf16 product of 2 to 8 rows takes the decode GEMV on a device without a tensor-core tile product; the cap of one row was measured against a tensor-core library and held on every device.
+- A device's freed blocks are held for reuse by the serving paths of Qwen4, so a decode step no longer allocates and frees about two hundred temporaries.
+
+- The CPU backend's elementwise kernels (`silu`, `silu_mul`, the fused sigmoid and silu epilogues, the affine and axpy kernels) compute every element the same way whatever the slice length; the leftover elements past the last whole vector used a scalar exp that differs by about one unit in the last place, so a row's result depended on how many values were beside it. CPU results move by that much.
 
 ### Removed
 
