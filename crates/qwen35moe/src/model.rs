@@ -2375,23 +2375,29 @@ impl Qwen35 {
         };
         // At prefill row counts every expert has many slots: order them by expert
         // (three tiny dispatches) so each weight row is read once per tile of
-        // slots instead of once per slot.
+        // slots instead of once per slot. Each bank runs its grouped product from
+        // the row count its tier and device measured faster than the gather: an
+        // int8 bank from the engine's `moe_grouped_min_rows`, a K-quant bank from
+        // `KqKernels::grouped_min_rows`; the slots are ordered when any bank is.
         let ne = e + shared;
-        // The grouped GEMM reads int8 banks only: a K-quant bank is gathered per slot at every row count.
-        let any_i8 = [&ml.gate, &ml.up, &ml.down].iter().any(|b| matches!(b, ExpertBank::I8(_)));
-        let grouped = any_i8 && n >= self.moe_grouped_min_rows.get();
+        let kq_kernels = || q8.kq.as_ref().expect("a K-quant bank resolves its kernels at build");
+        let grouped_bank = |b: &ExpertBank| match b {
+            ExpertBank::I8(_) => n >= self.moe_grouped_min_rows.get(),
+            ExpertBank::Kq(bank) => n >= kq_kernels().grouped_min_rows(g, bank),
+        };
+        let grouped = [&ml.gate, &ml.up, &ml.down].iter().any(|b| grouped_bank(b));
         let (route_tab, route_perm) = if grouped { (g.storage(2 * (ne as u64 + 1)), g.storage(slots as u64)) } else { (g.storage(1), g.storage(1)) };
-        // The activation group sums a K-quant bank's affine correction reads: of `xq` (gate/up) and of the
-        // requantised `h` (down), made only for the projections that are K-quants.
-        let is_kq = |b: &ExpertBank| matches!(b, ExpertBank::Kq(_));
-        let xgs = (is_kq(&ml.gate) || is_kq(&ml.up)).then(|| g.storage((n * d / 32) as u64));
-        let hgs = is_kq(&ml.down).then(|| g.storage((slots * ff / 32) as u64));
-        let gather = |bank: &ExpertBank, xq: &DeviceBuffer, sx: &DeviceBuffer, xgs: Option<&DeviceBuffer>, out: &DeviceBuffer, xdiv: u32| match bank {
-            ExpertBank::Kq(bank) => {
-                let kq = q8.kq.as_ref().expect("a K-quant bank resolves its kernels at build");
-                kq.gather(g, bank, slots, xq, sx, xgs.expect("a K-quant bank reads the activation group sums"), &ids, xdiv, out)
-            }
-            ExpertBank::I8(bank) if grouped => {
+        let routes = model::moe_kq::Routes { tab: &route_tab, perm: &route_perm, slots, experts: ne };
+        // The activation group sums a gathered K-quant bank's affine correction reads: of `xq` (gate/up) and of the
+        // requantised `h` (down), made only for the projections gathered from K-quant banks (the grouped product
+        // forms its own).
+        let gathers_kq = |b: &ExpertBank| !grouped_bank(b) && matches!(b, ExpertBank::Kq(_));
+        let xgs = (gathers_kq(&ml.gate) || gathers_kq(&ml.up)).then(|| g.storage((n * d / 32) as u64));
+        let hgs = gathers_kq(&ml.down).then(|| g.storage((slots * ff / 32) as u64));
+        let gather = |eb: &ExpertBank, xq: &DeviceBuffer, sx: &DeviceBuffer, xgs: Option<&DeviceBuffer>, out: &DeviceBuffer, xdiv: u32| match eb {
+            ExpertBank::Kq(bank) if grouped_bank(eb) => kq_kernels().grouped(g, bank, &routes, &model::moe_kq::SlotAct { xq, sx, xdiv }, out),
+            ExpertBank::Kq(bank) => kq_kernels().gather(g, bank, slots, xq, sx, xgs.expect("a gathered K-quant bank reads the activation group sums"), &ids, xdiv, out),
+            ExpertBank::I8(bank) if grouped_bank(eb) => {
                 // Worst-case tile count (an expert's last tile may be partial); a
                 // workgroup past the real count finds the table's end and exits.
                 let tiles = ne + slots.div_ceil(MOE_GROUPED_MR);

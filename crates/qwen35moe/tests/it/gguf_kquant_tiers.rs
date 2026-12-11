@@ -242,3 +242,73 @@ fn the_planner_charges_each_tensor_at_the_tier_it_is_held_at() {
     let gate_at_int8 = stored.clone().with(&[&Qwen35Q8::bank_leaf(0, "gate")], Dtype::I8);
     assert_eq!(bytes(&gate_at_int8) - as_stored, narrower * experts, "each routed expert of a Q4_K bank is charged at Q4_K rows, not int8's");
 }
+
+/// An engine over `ck` held as stored that prefills `chunk` rows at a time.
+fn engine_chunked(gpu: &Gpu, ck: &Checkpoint, chunk: u32) -> Engine {
+    let src = source(&ck.mg, &ck.cfg).unwrap();
+    let opts = EngineOptions::new(1024, 3).with_tier(held_tiers(&ck.mg, &ck.cfg).unwrap()).with_kv_tier(KvTier::F32).with_prefill_chunk(chunk).with_gemm_precision(GemmPrecision::Fp32Reference);
+    Engine::from_source_on_parent(gpu, ck.cfg.clone(), &src, opts)
+}
+
+/// The kernels one prefill of `n` tokens ran, with their device milliseconds and launches.
+fn prefill_kernels(e: &mut Engine, ck: &Checkpoint, n: usize) -> Vec<(String, f64, u64)> {
+    let mut table = BlockTable::new();
+    let tokens = prompt(&ck.cfg, 11, n);
+    e.prefill(&mut table, &tokens);
+    e.release_table(&mut table);
+    e.gpu().poll_wait();
+    assert!(e.gpu().set_kernel_timing(true), "the engine's device times its kernels");
+    e.gpu().reset_kernel_times();
+    let mut table = BlockTable::new();
+    e.prefill(&mut table, &tokens);
+    e.gpu().poll_wait();
+    e.release_table(&mut table);
+    e.gpu().kernel_times().unwrap_or_default()
+}
+
+/// A prefill chunk wide enough for the grouped product on any device (the WGSL reference's crossover) runs the K-quant
+/// banks through it: each weight group decoded once for up to eight slots of its expert, none gathered per slot.
+#[brain_testutil::test]
+fn a_prefill_chunk_runs_the_k_quant_banks_grouped_by_expert() {
+    let gpu = gpu_core::testgpu::dev(pipelines());
+    if !gpu.caps().numeric.int8_dot {
+        return brain_testutil::skip_unavailable("no packed int8 dot on this device (the K-quant banks are promoted to fp32)");
+    }
+    if !gpu.set_kernel_timing(true) {
+        return brain_testutil::skip_unavailable("the backend cannot name the kernels it ran");
+    }
+    let ck = Checkpoint::write("grouped", Shared::WithTheRoutedExperts);
+    let rows = model::moe_kq::REFERENCE_GROUPED_MIN_ROWS as usize;
+    let ran: Vec<String> = prefill_kernels(&mut engine_chunked(&gpu, &ck, rows as u32), &ck, rows).into_iter().map(|(name, _, _)| name).collect();
+    assert!(ran.iter().any(|name| name.contains("kq") && name.contains("grouped")), "no grouped K-quant product ran: {ran:?}");
+    assert!(!ran.iter().any(|name| name.contains("moe_kq_gemv_gather")), "a K-quant bank was gathered per slot at {rows} rows: {ran:?}");
+}
+
+/// Device time of the routed experts' kernels in one prefill of 128 and 512 tokens over the synthetic Q4_K_M mix
+/// (`#[ignore]`d: a measurement, not a gate; `--ignored --nocapture`).
+#[brain_testutil::test]
+#[ignore = "a measurement on a card; run explicitly with --ignored --nocapture"]
+fn measure_the_k_quant_banks_at_prefill() {
+    let gpu = gpu_core::testgpu::dev(pipelines());
+    if !gpu.set_kernel_timing(true) {
+        return brain_testutil::skip_unavailable("the backend cannot time kernels");
+    }
+    let ck = Checkpoint::write("measure", Shared::WithTheRoutedExperts);
+    println!("experts {} x [{}, {}] top-{}", ck.cfg.n_experts, ck.cfg.moe_intermediate_size, ck.cfg.d_model, ck.cfg.top_k);
+    for rows in [128usize, 512] {
+        let mut e = engine_chunked(&gpu, &ck, rows as u32);
+        let mut best: Vec<(String, f64, u64)> = Vec::new();
+        for _ in 0..3 {
+            let got = prefill_kernels(&mut e, &ck, rows);
+            if best.is_empty() || got.iter().map(|r| r.1).sum::<f64>() < best.iter().map(|r| r.1).sum::<f64>() {
+                best = got;
+            }
+        }
+        let total: f64 = best.iter().map(|r| r.1).sum();
+        let experts: Vec<_> = best.iter().filter(|(name, _, _)| name.contains("moe_kq") || name.contains("quant_group_sum") || name.contains("moe_route")).collect();
+        println!("prefill {rows}: device {total:.3} ms, K-quant expert kernels {:.3} ms", experts.iter().map(|r| r.1).sum::<f64>());
+        for (name, ms, calls) in experts {
+            println!("  {name:<48} {ms:>8.3} ms {calls:>5} calls");
+        }
+    }
+}
