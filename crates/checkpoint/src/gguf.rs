@@ -860,7 +860,7 @@ pub fn declared_data_extent(path: &str) -> Result<u64, String> {
 /// deliberate off-by-one this pins with a dedicated test rather than
 /// re-deriving it from a spec each time); `split.count` equals the number of
 /// files this open actually located (not just what any one part claims);
-/// `general.architecture` agrees with part 1's. Checked once, across all
+/// `general.architecture`, where a part carries it, agrees with part 1's. Checked once, across all
 /// parts: if any part carries `split.tensors.count`, every part that
 /// carries it agrees, and the summed tensor count across all parts matches
 /// it exactly.
@@ -887,8 +887,10 @@ fn validate_split(part_paths: &[String], part_kv: &[BTreeMap<String, GgufValue>]
             }
             None => return Err(format!("gguf: {path}: split file is missing split.count")),
         }
+        // llama.cpp's gguf-split writes the model's metadata into part 1 only, so a later part may omit the
+        // architecture; one that names it must name part 1's.
         let arch = kv.get("general.architecture").and_then(|v| v.as_str());
-        if arch != arch0 {
+        if arch.is_some() && arch != arch0 {
             return Err(format!("gguf: {path}: general.architecture {arch:?} disagrees with part 1's {arch0:?}"));
         }
         if let Some(declared) = kv.get("split.tensors.count").and_then(|v| v.as_u64()) {

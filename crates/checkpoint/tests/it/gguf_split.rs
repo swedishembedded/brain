@@ -150,6 +150,24 @@ fn mismatched_architecture_across_parts_is_refused() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// llama.cpp's `gguf-split` writes the model's metadata into part 1 only; every later part carries just `split.no`,
+/// `split.count` and `split.tensors.count` (the official Qwen4 "Q4_K" release is laid out so). Such a split opens.
+#[test]
+fn later_parts_carrying_only_the_split_keys_open() {
+    let dir = scratch_dir("checkpoint-gguf-split-metadata-in-part-one");
+    for (i, part_tensors) in three_parts().iter().enumerate() {
+        let mut kv = if i == 0 { base_kv() } else { Vec::new() };
+        kv.push(("split.no".to_string(), GgufValue::U16(i as u16)));
+        kv.push(("split.count".to_string(), GgufValue::U16(3)));
+        kv.push(("split.tensors.count".to_string(), GgufValue::I32(6)));
+        gguf_write::write(&format!("{dir}/model-{:05}-of-00003.gguf", i + 1), &kv, part_tensors, 32).unwrap();
+    }
+    let g = MmapGguf::open(&format!("{dir}/model-00002-of-00003.gguf")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(g.kv().get("general.architecture").and_then(|v| v.as_str()), Some("testarch"), "part 1's metadata");
+    assert_eq!(g.tensor("layers.5.weight").unwrap().unwrap(), vec![21.0, 22.0, 23.0, 24.0]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_split_part_missing_split_no_entirely_is_refused() {
     let dir = scratch_dir("checkpoint-gguf-split-nosplitno");
