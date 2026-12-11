@@ -36,6 +36,7 @@ mod chat_finetune_data_parallel;
 mod chat_full_finetune;
 mod chat_full_finetune_ouro;
 mod edit_qwen4exp;
+mod objectives_qwen4exp;
 mod chat_full_finetune_policy_gradient;
 mod chat_full_finetune_publication;
 mod chat_full_finetune_projected;
