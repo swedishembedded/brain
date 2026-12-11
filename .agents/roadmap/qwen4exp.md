@@ -118,6 +118,30 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   each phase) the worst relative L2 is 1.0e-6 on the CPU backend, 2.4e-6 on CUDA and 2.2e-6 on Vulkan (P40); logits
   4.2e-7 / 7.7e-7 / 7.9e-7 against the host and at most 1.1e-6 against the reference on all three. A 300-token
   sequence in four chunks (past the QSA cache's first capacity of 256, which grows by doubling) matches to 8.9e-7.
+- Stored tiers on the device (`Weights::stored`/`stored_tier`; `tests/it/device/stored.rs`): every linear is held at the
+  tier of its stored encoding (BF16, FP8 with its grid, Q8_0 as int8 by repack, Q4_K/Q5_K as K-quants, F32), never
+  widened (a tier the device would widen is refused by name); norms and vectors are f32. The `/ hc` of the gated
+  residual's down and inject projections moved from the weights to the activations (`axpy`, exact for a power of two).
+  Expert banks per layer: f32 (grouped GEMM), BF16 (one gated product per expert, `moe_linear_gated#w=bf16`), or the
+  int8/K-quant slot sublayer (`moe_i8`/`moe_kq` gathers, int8 activations; needs workgroup reductions, refused on the
+  CPU backend). The GGUF source lends a remapped view (merged-tensor slices, `ffn_*_exps` stacks as banks, value-head
+  fix). Measured: a BF16 release against the host 1.4e-7 (CPU) / 2.0e-7 (CUDA) logits rel L2; a GGUF in the release's
+  mix (Q4_K experts, Q8_0 and BF16 linears, F32 routers) 9.2e-3, cosine 0.99996 (CUDA, int8 activations). The PLE table
+  stays in the file, read a row at a time per call (no hot-row cache: not measured useful yet).
+- QSA heads are 256 wide: the reference sparse read (`paged_sparse_attn`) accumulates up to 256 channels
+  (`SparseAttention::check_reference`); the cooperative twin tiles 128 and is used only for heads that fit.
+- Serving engine (`qwen4exp::serve::Engine`, `PagedDecoder`; `tests/it/device/serve.rs`): per-sequence device state under
+  the table's state row, chunked prefill, greedy/top-k/full-row decode, a prefix cache of device-forked state snapshots
+  charged to the block pool (exact prompt prefixes, LRU). Passes the shared conformance suite with prefix reuse on; the
+  scheduled greedy continuation equals the host forward's. On the real four-layer slice (CUDA, BF16 as stored) the
+  served last-row logits match the official implementation to 1.4e-6 (24 tokens) and 9.3e-7 (70 tokens), chunked by 16,
+  and the scheduled greedy continuation of both prompts equals the host's (`tests/it/device/served_slice.rs`).
+- Catalog (`catalog::resident_qwen4exp`): a safetensors directory or the official GGUF text model, served under the
+  scheduler; the prompt is the release's chat encoding (`reasoning_effort` off/low/high/xhigh, tools), the reply read by
+  the Qwen3.8 scanner (think block, `<function=>` calls). The model-dir scan routes a `qwen4exp` GGUF (on
+  `family_reads_gguf`; refused unless `GgufSource::open` accepts it as the text model) and a `qwen4exp` directory to
+  it; `modelcost` has the tensor manifest. The real slice answers a chat request through the catalog on a card (about
+  330 s through wgpu: the BF16 per-expert loop) with the prompt equal to the release's encoding.
 - Reference goldens: `tools/goldens/qwen4exp_dump_reference.py` writes a tiny
   6-layer model in the release naming plus stage, decode and cache taps into
   `testdata/golden/qwen4exp/tiny/` for two QSA settings (ratio 2 and the real
@@ -175,8 +199,8 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
   - Not in the metadata, fixed by the release (`gguf::config`): the N-gram base (recovered as the roundest base whose
     primes are the stored head sizes), the table padding and shard count, the MTP layout, interleaved rope sections.
     The metadata carries one set of PLE hash constants, so a file with two PLE layers is refused.
-  - `family_reads_gguf` stays without `qwen4exp` and `brain import-gguf` has no row for it: no resident reads the file
-    yet, and a conversion would write an fp32 copy of a 35B model.
+  - `brain import-gguf` has no row for it: the resident reads the file as stored, and a conversion would write an fp32
+    copy of a 35B model.
 - The official GGUF files report `general.architecture = qwen4exp`. Only the
   two 35B-A3B repositories are public; Transformers also defines dense `qwen4`
   and `qwen4_exp` types, which are different models. The registry row lists only
@@ -204,6 +228,8 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
 
 ## Needs a GPU run or hardware
 
+- User request: the full-checkpoint serving run (the Q4_K GGUF text model, about 33 GB, through `brain serve` on the
+  cards; greedy continuation of a fixed prompt against llama.cpp) needs disk the development machine does not have.
 - Full-checkpoint validation (BF16 about 114 GB, FP8 about 60 GB, Q4_K about
   33 GB) runs only on request and one artifact at a time; layer-by-layer parity
   uses a reduced real-weight slice. An fp32 whole-model CPU reference does not
@@ -217,26 +243,28 @@ head runs on the host (`mtp`) with speculative decode over it; vision (images an
 
 ## Not started
 
-- GGUF: a resident that serves the text file, and the end-to-end gate (greedy continuation of a fixed
-  prompt on the real Q4_K files, about 33 GB; real tensors have been checked against the BF16 checkpoint in Python only).
+- GGUF: the end-to-end gate on the real Q4_K files (above, a user request); the device's K-quant path is tested on a
+  synthetic file only.
+- Serving gaps: two cards. The Q4_K text model is about 21.5 GB on the device (experts 18.1 GB as Q4_K, the rest Q8_0,
+  BF16 and F32), which one 24 GB card holds only without room for states; a layer-range split over two cards
+  (`Qwen4Device` stages exchanging the streams) and its placement in the resident's estimate are not built, nor is
+  multi-GPU paged serving (shared work, `qwen35moe.md`). A decode step runs each sequence's row in turn (no batched
+  forward over several states); the slot sublayer has no grouped prefill form; BF16 experts run one gated product per
+  expert (slow); FP8 expert banks are refused by name (a `Fp8Tile32` stored bank from the 128-block grid is the way);
+  the device allocates scratch per call. The exact pricer (`price_qwen4exp`) is not registered: a dry pass at the
+  release's shape would allocate the whole model. No `brain qwen4exp` CLI word or `caps.rs` provider yet; the reply
+  scanner is the Qwen3.8 one, not checked against the release's parser fixture (`encoding.json` parse cases).
 - Import follow-ups: the gated attention's `q_proj` keeps its stored head-interleaved query/gate layout (a split is
   not one contiguous slice, and `gqa_mixer` reads it so); the FP8 PLE scale convention
   (`value = code * weight_scale`, measured on one row against the BF16 table) is not yet a test on real weights.
-- Chat encoding and reply parsing.
 - MTP on the device and in serving: the head on `Ops`/the device path, a device verify that keeps the GDN state after
   every row (`model::gdn_verify` needs native sigmoid-gate variants) instead of the host path's checkpoint and replay,
   QSA cache truncation in place of the clone, and the hooks of the scheduler's speculation interface
   (`spec_max_draft`, `forward_batched_verify`, `commit_verified`, `draft`) once a qwen4exp paged decoder exists.
-- The device forward at the release's size: f32-resident weights do not fit a card (35B parameters), so the linears
-  and expert banks need the stored tiers (`Ops` weights from the source's encoding, `GroupedBank::Stored`) or layer
-  streaming; then real-slice parity on the device. Native GDN kernels with the sigmoid gate (decode is on the portable
-  chain). Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
+- Native GDN kernels with the sigmoid gate (decode is on the portable chain). Cooperative twins for `gated_residual_read` and `qsa_selection_rows` are not written; the device path
   allocates its scratch per call (no tape or arena yet). The device PLE layer and test weights duplicate the host's
   hash-layout and golden-reader setup, to fold into shared helpers.
-- Serving state (recurrent state, compressed indexer cache, sparse KV),
-  residency and cost-aware scheduling, speculative decode. Multi-GPU paged
-  serving is shared work tracked in `qwen35moe.md` and is proven on an existing
-  model first.
+- Speculative decode in the engine (the MTP hooks above).
 - Training follow-ups: a device trainer (the host one holds the model in f32 and keeps every GDN state; the real size
   needs the device kernels' backward for the gated residual, QSA and PLE, then a cuda==cpu step-parity test and the
   layer-streamed full fine-tune through the shared streaming trainer); a QLoRA-style frozen base in its stored encoding
