@@ -56,4 +56,13 @@ serde_json.workspace = true
 
 [dev-dependencies]
 brain-testutil.workspace = true
+# `tests/qwen4exp_adapters.rs` trains a LoRA adapter on the tiny reference release and serves it from a model store.
+brain-qwen4exp.workspace = true
+brain-model.workspace = true
+brain-data.workspace = true
 brain-horizon.workspace = true
+
+[[test]]
+name = "qwen4exp_adapters"
+path = "tests/qwen4exp_adapters.rs"
+harness = false

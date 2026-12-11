@@ -293,6 +293,9 @@ struct Scan {
     /// The released Qwen3.8 GGUFs built so far, by served id: an adapter found
     /// beside one is served as a view over it ([`Scan::register_adapter`]).
     qwen35_bases: BTreeMap<String, Arc<Qwen35GgufServed>>,
+    /// The Qwen4 releases kept so far, by served id, with the architecture they declare and the directory their
+    /// sampling defaults come from: an adapter found beside one is served as a model of its own folded into it.
+    qwen4_bases: BTreeMap<String, Qwen4Base>,
     /// The Ripple checkpoints registered ([`Discovered::ricursive`]), by served id.
     ricursive: Vec<Arc<ricursive::resident::RicursiveResident>>,
     ricursive_bases: BTreeMap<String, Arc<ricursive::resident::RicursiveResident>>,
@@ -365,6 +368,7 @@ impl Scan {
             out: Vec::new(),
             qwen_bases: BTreeMap::new(),
             qwen35_bases: BTreeMap::new(),
+            qwen4_bases: BTreeMap::new(),
             multi: Vec::new(),
             ricursive: Vec::new(),
             ricursive_bases: BTreeMap::new(),
@@ -400,12 +404,23 @@ impl Scan {
         let on_qwen35 = named.as_ref().and_then(|b| self.qwen35_bases.get(b).cloned()).or_else(|| self.released_base_of(card));
         let on_ricursive = named.as_ref().and_then(|b| self.ricursive_bases.get(b).cloned());
         let on_inkling2 = named.as_ref().and_then(|b| self.inkling2_bases.get(b).cloned());
-        if on_qwen.is_none() && on_qwen35.is_none() && on_ricursive.is_none() && on_inkling2.is_none() {
-            eprintln!("brain: skip {shown} (its base is not served as a Qwen3, Qwen3.8, Ripple or Inkling 2 model, so adapter {} has nothing to ride on)", card.id);
+        let on_qwen4 = named.as_ref().and_then(|b| self.qwen4_bases.get(b).cloned());
+        if on_qwen.is_none() && on_qwen35.is_none() && on_ricursive.is_none() && on_inkling2.is_none() && on_qwen4.is_none() {
+            eprintln!("brain: skip {shown} (its base is not served as a Qwen3, Qwen3.8, Qwen4, Ripple or Inkling 2 model, so adapter {} has nothing to ride on)", card.id);
             return;
         }
         if !self.seen.insert(card.id.clone()) {
             eprintln!("brain: skip {shown} (duplicate model id '{}')", card.id);
+            return;
+        }
+        if let Some(base) = on_qwen4 {
+            match base.resident.with_adapter(path, &card.id) {
+                Ok(folded) => self.keep_qwen4exp(&card.id, Arc::new(folded), base.arch, &base.dir),
+                Err(e) => {
+                    self.seen.remove(&card.id);
+                    eprintln!("brain: skip {shown} ({e})");
+                }
+            }
             return;
         }
         let kept = match (on_qwen, on_qwen35, on_ricursive, on_inkling2) {
@@ -585,7 +600,10 @@ impl Scan {
                 self.multi.push(multi.clone());
                 return;
             }
-            Built::Qwen4(qwen4, arch) => return self.keep_qwen4exp(id, qwen4.clone(), *arch, dir),
+            Built::Qwen4(qwen4, arch) => {
+                self.qwen4_bases.insert(id.to_string(), Qwen4Base { resident: qwen4.clone(), arch: *arch, dir: dir.to_path_buf() });
+                return self.keep_qwen4exp(id, qwen4.clone(), *arch, dir);
+            }
         };
         self.out.push(model);
     }
@@ -612,6 +630,14 @@ impl Scan {
             None => resident,
         });
     }
+}
+
+/// A kept Qwen4 release an adapter is folded into ([`Scan::register_adapter`]).
+#[derive(Clone)]
+struct Qwen4Base {
+    resident: Arc<catalog::resident_qwen4exp::Qwen4Resident>,
+    arch: Option<&'static str>,
+    dir: PathBuf,
 }
 
 /// The card id of the base an adapter card id (`<base>:<owner>:<name>:<tag>`)
