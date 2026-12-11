@@ -218,7 +218,9 @@ fn the_real_release_serves_its_adapter_through_the_store() {
 
     let run = brain_testutil::device::device();
     let on_cards = run.is_gpu();
-    let gpus: Vec<(u32, u64)> = if on_cards { run.set.gpus.iter().map(|&c| (c, 24 << 30)).collect() } else { vec![(0, 24 << 30), (1, 24 << 30)] };
+    // On cards the budgets are what the cards have free now, as `brain serve` plans them, so another job's memory is
+    // planned around and not run into.
+    let gpus: Vec<(u32, u64)> = if on_cards { run.set.gpus.iter().map(|&c| (c, gpu_core::capacity::free_on(c).unwrap_or(24 << 30))).collect() } else { vec![(0, 24 << 30), (1, 24 << 30)] };
     let found = discover(scratch.path(), &ScanSettings { gpus: gpus.clone(), ..ScanSettings::default() });
     let ids: Vec<String> = found.multi.iter().map(|r| r.manifest().model).collect();
     assert!(ids.contains(&base_id) && ids.contains(&adapter_id), "the scan serves the release and its adapter: {ids:?}");
