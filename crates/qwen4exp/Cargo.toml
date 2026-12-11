@@ -15,6 +15,8 @@ path = "src/lib.rs"
 [dependencies]
 # The full fine-tune's AdamW step.
 brain-adamw.workspace = true
+# The cancellation answer of a checkpoint export.
+brain-capability.workspace = true
 # Header-only checkpoint reads, packed (BF16, FP8) tensors and per-expert views.
 brain-checkpoint.workspace = true
 # The byte-level BPE vocabulary and the JSON reader of the chat encoding.

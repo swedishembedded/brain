@@ -160,6 +160,12 @@ impl NamedMoments {
         NamedMoments { adam, moments: HashMap::new() }
     }
 
+    /// Step with `adam` from now on, keeping every stored moment: a trainer whose hyper-parameters arrive with each
+    /// step (a resumed run restores its moments before the first step names them).
+    pub fn set_adam(&mut self, adam: Adam) {
+        self.adam = adam;
+    }
+
     /// Step `name`'s weights `w` in place from gradient `g`: allocate the
     /// moments on first use, then [`Adam::update_slice`] with `scale` on the
     /// gradient (an accumulation average and/or clip coefficient).

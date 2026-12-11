@@ -59,6 +59,11 @@ impl<T: Fp> Params<T> {
         Params { tensors: self.tensors.iter().map(|(k, v)| (k.clone(), super::math::cast(v))).collect() }
     }
 
+    /// Every tensor, mutably.
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut Vec<T>> {
+        self.tensors.values_mut()
+    }
+
     pub(crate) fn slot(&mut self, name: &str) -> Option<&mut [T]> {
         self.tensors.get_mut(name).map(Vec::as_mut_slice)
     }

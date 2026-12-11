@@ -2836,6 +2836,7 @@ version = "8.0.0"
 dependencies = [
  "brain-adamw",
  "brain-arch",
+ "brain-capability",
  "brain-checkpoint",
  "brain-data",
  "brain-gguf",

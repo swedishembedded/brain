@@ -51,6 +51,34 @@ pub trait Weights {
     }
 }
 
+/// A borrowed or shared source serves what it points at, so an owner of its weights (`Rc<dyn Weights>`) and a caller
+/// that lends them (`&source`) build the same trainers.
+macro_rules! forward_weights {
+    ($($ty:ty),*) => {$(
+        impl<W: Weights + ?Sized> Weights for $ty {
+            fn numel(&self, name: &str) -> Result<u64, String> {
+                (**self).numel(name)
+            }
+            fn read(&self, name: &str, start: u64, len: u64) -> Result<Vec<f32>, String> {
+                (**self).read(name, start, len)
+            }
+            fn ple_rows(&self, layer: usize, rows: &[u64]) -> Result<Vec<f32>, String> {
+                (**self).ple_rows(layer, rows)
+            }
+            fn tensor(&self, name: &str) -> Result<Vec<f32>, String> {
+                (**self).tensor(name)
+            }
+            fn stored(&self) -> Option<Box<dyn TensorSource + '_>> {
+                (**self).stored()
+            }
+            fn stored_tier(&self, name: &str) -> Result<Dtype, String> {
+                (**self).stored_tier(name)
+            }
+        }
+    )*};
+}
+forward_weights!(&W, std::rc::Rc<W>);
+
 /// The name under which a [`Weights::stored`] view serves layer `layer`'s routed experts of projection `proj` (`gate`,
 /// `up` or `down`) as one tensor: every expert's `[out, in]` matrix back to back in expert order.
 #[must_use]

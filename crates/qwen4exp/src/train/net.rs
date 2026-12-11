@@ -193,6 +193,11 @@ impl<'a, T: Fp> Net<'a, T> {
         Net { text, w: View { base: params, overlay }, table }
     }
 
+    /// The tensor `name` the forward reads (the overlay's when it holds one).
+    pub(crate) fn tensor(&self, name: &str) -> Result<&'a [T], String> {
+        self.w.get(name)
+    }
+
     fn shape(&self) -> Shape {
         Shape { hc: self.text.hc.count, d: self.text.hidden_size, rank: self.text.hc.lowrank, eps: self.text.rms_norm_eps }
     }

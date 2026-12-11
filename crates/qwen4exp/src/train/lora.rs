@@ -86,6 +86,11 @@ impl LoraSites for TextConfig {
     }
 }
 
+/// The `(A, B)` factor names of the site stored as `site` (`model::adapter`'s brain spelling).
+fn factor_names(site: &str) -> (String, String) {
+    model::adapter::device::lora_names(site.strip_suffix(".weight").unwrap_or(site))
+}
+
 /// A LoRA adapter over the decoder.
 pub struct Adapter {
     set: AdapterSet<LoraPair>,
@@ -130,6 +135,48 @@ impl Adapter {
     /// The adapter's tensors, named by `model::adapter` (`<base stem>.lora_a` / `.lora_b`).
     pub fn to_tensors(&self) -> Vec<(String, Vec<usize>, Vec<f32>)> {
         self.set.to_tensors()
+    }
+
+    /// The names of the factors, two per site in site order (`A` then `B`), as [`Self::to_tensors`] names them.
+    pub fn factor_names(&self) -> Vec<String> {
+        self.set.iter().flat_map(|(site, _)| <[String; 2]>::from(factor_names(&site.name))).collect()
+    }
+
+    /// The factor `name` (`[rank, in]` for `A`, `[out, rank]` for `B`).
+    pub fn factor(&self, name: &str) -> Option<&[f32]> {
+        self.set.iter().find_map(|(site, k)| {
+            let (a, b) = factor_names(&site.name);
+            let pair = k.pair();
+            (a == name).then_some(&pair.a[..]).or_else(|| (b == name).then_some(&pair.b[..]))
+        })
+    }
+
+    /// The factor `name`, mutably.
+    pub fn factor_mut(&mut self, name: &str) -> Option<&mut Vec<f32>> {
+        self.set.iter_mut().find_map(|(site, k)| {
+            let (a, b) = factor_names(&site.name);
+            let pair = k.pair_mut();
+            if a == name {
+                Some(&mut pair.a)
+            } else if b == name {
+                Some(&mut pair.b)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Each factor's gradient from the gradient with respect to the effective weights (`grads`, by site), named like
+    /// the factors: what an optimizer outside the adapter steps them with.
+    pub fn factor_grads(&self, grads: &Params<f32>) -> Result<Vec<(String, Vec<f32>)>, String> {
+        let mut out = Vec::with_capacity(2 * self.set.len());
+        for (site, k) in self.set.iter() {
+            let g = model::adapter::AdapterExecution::project(k, grads.get(&site.name)?);
+            let (a, b) = factor_names(&site.name);
+            out.push((a, g.da));
+            out.push((b, g.db));
+        }
+        Ok(out)
     }
 
     /// `base` with the adapter folded in at `strength` (`AdapterSet::fold_into` over a dense f32 base): the parameter
