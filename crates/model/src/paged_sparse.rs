@@ -126,6 +126,9 @@ pub fn rows_kernel_kv(n_heads: u32, n_kv_heads: u32, head_dim: u32, kv: PackedKv
 /// Widest head the kernel's register tile holds (its `HD`).
 pub const MAX_HEAD_DIM: u32 = 128;
 
+/// Widest head the reference tier (`paged_sparse_attn`, one thread per row and head) accumulates: its `HD`.
+pub const MAX_REFERENCE_HEAD_DIM: u32 = 256;
+
 /// Words of a selection row's header: selected count, block-table row,
 /// live keys of the row's sequence. The positions follow.
 pub const ROW_HEADER: u32 = 3;
@@ -212,11 +215,21 @@ pub struct SparseBuffers<'a> {
 impl SparseAttention {
     /// Refuse a geometry the kernel cannot run.
     pub fn check(&self) -> Result<(), String> {
+        self.check_up_to(MAX_HEAD_DIM)
+    }
+
+    /// Refuse a geometry the reference tier (`paged_sparse_attn`) cannot run: [`Self::check`] with heads up to
+    /// [`MAX_REFERENCE_HEAD_DIM`].
+    pub fn check_reference(&self) -> Result<(), String> {
+        self.check_up_to(MAX_REFERENCE_HEAD_DIM)
+    }
+
+    fn check_up_to(&self, max_head_dim: u32) -> Result<(), String> {
         if self.n_kv_heads == 0 || !self.n_heads.is_multiple_of(self.n_kv_heads) {
             return Err(format!("sparse attention: {} query heads do not group over {} KV heads", self.n_heads, self.n_kv_heads));
         }
-        if self.head_dim == 0 || self.head_dim > MAX_HEAD_DIM {
-            return Err(format!("sparse attention: head_dim {} is outside 1..={MAX_HEAD_DIM}", self.head_dim));
+        if self.head_dim == 0 || self.head_dim > max_head_dim {
+            return Err(format!("sparse attention: head_dim {} is outside 1..={max_head_dim}", self.head_dim));
         }
         if self.block_size == 0 || self.max_bt == 0 {
             return Err("sparse attention: block_size and max_bt must be positive".into());

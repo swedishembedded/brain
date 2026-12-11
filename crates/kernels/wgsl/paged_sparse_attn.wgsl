@@ -33,9 +33,10 @@
 //   sel          : [rows, sel_width]   3-word header, then logical positions
 //   ctx          : [rows, n_heads * head_dim]
 //
-// Dispatch: rows * n_heads threads. The head-wide accumulator is a function-scope array (head_dim <= 128).
+// Dispatch: rows * n_heads threads. The head-wide accumulator is a function-scope array (head_dim <= 256, the
+// widest head a model reads through this tier: Qwen4's QSA heads are 256 wide).
 
-const HD: u32 = 128u;
+const HD: u32 = 256u;
 
 struct Params {
     rows: u32,
@@ -73,8 +74,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>,
     let live = sel[r * p.sel_width + 2u];
     let sel_base = r * p.sel_width + 3u;
 
-    var acc: array<f32, 128>;
-    for (var c = 0u; c < HD; c = c + 1u) { acc[c] = 0.0; }
+    var acc: array<f32, HD>;
+    for (var c = 0u; c < hd; c = c + 1u) { acc[c] = 0.0; }
     var m = -3.4e38;
     var l = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {

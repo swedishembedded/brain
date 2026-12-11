@@ -178,7 +178,7 @@ impl QsaLayer {
             return Err(format!("qsa: {} indexer key heads; the indexer has one", text.indexer.kv_heads));
         }
         let sparse = SparseAttention { n_heads: shape.heads as u32, n_kv_heads: shape.kv_heads as u32, head_dim: shape.head_dim as u32, block_size: 1, max_bt: 1 };
-        sparse.check()?;
+        sparse.check_reference()?;
         let name = |leaf: &str| format!("blocks.{layer}.self_attn.{leaf}.weight");
         let d = text.hidden_size;
         let k = |n: &str| model::block::kernel_slot(up.g, n);
@@ -324,12 +324,14 @@ impl QsaLayer {
         let sh = &self.shape;
         let sparse = SparseAttention { n_heads: sh.heads as u32, n_kv_heads: sh.kv_heads as u32, head_dim: sh.head_dim as u32, block_size: cache.capacity, max_bt: 1 };
         let shape = OpShape { m: rows * sparse.n_heads, n: sh.selection_width() as u32, k: sparse.head_dim, dtype: Dtype::F32 };
-        let coop = gpu_core::select::DefaultSelector.select(Op::SparseAttention, shape, &c.g.caps()) == KernelVariant::WorkgroupPerOutput;
+        // The cooperative twin's tiles hold heads up to `MAX_HEAD_DIM`; a wider head (the release's 256) reads through the
+        // reference tier.
+        let coop = sparse.head_dim <= model::paged_sparse::MAX_HEAD_DIM && gpu_core::select::DefaultSelector.select(Op::SparseAttention, shape, &c.g.caps()) == KernelVariant::WorkgroupPerOutput;
         let buffers = SparseBuffers { q, pool_k: &cache.keys, pool_v: &cache.values, block_tables: &cache.table, sel, scales: None, ctx };
         Ok(match c.g.twin_of(self.slots.attend).filter(|_| coop) {
             Some(twin) => sparse.step(&c.g, twin, Layout::PerHead, rows, width, &buffers)?,
             None => {
-                sparse.check()?;
+                sparse.check_reference()?;
                 let params = [rows, sparse.n_heads, sparse.n_kv_heads, sparse.head_dim, sparse.n_heads / sparse.n_kv_heads, sparse.block_size, sparse.max_bt, width];
                 c.g.step(self.slots.attend, &[q, &cache.keys, &cache.values, &cache.table, sel, ctx], &params, rows * sparse.n_heads)
             }

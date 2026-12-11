@@ -15,6 +15,7 @@
 
 
 mod serve;
+mod served_slice;
 mod stored;
 
 use std::collections::{BTreeMap, HashMap};
