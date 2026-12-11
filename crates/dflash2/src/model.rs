@@ -32,6 +32,7 @@ use std::sync::Mutex;
 use gpu_core::{f, DeviceBuffer, Gpu, Step};
 use model::kv_tier::{FlashDecodeShape, KvAppend, KvKernels, KvLayer, KvTier};
 use model::ops::{Act, Ops, PagedDecodeShape, Weight};
+use model::short_conv::{short_conv_fwd, DynTaps, ShortConvIds, ShortConvShape};
 
 use crate::config::{Dflash2Config, DraftKind, LayerKind};
 use crate::markov::{mix_taps, softmax, MarkovHead, MarkovJob, Project};
@@ -45,20 +46,20 @@ const MODEL: &str = "dflash2";
 const CTX_CHUNK: u32 = 256;
 
 /// The kernels this model dispatches by name, beyond the products and the KV tier's.
-const OWN_KERNELS: [(&str, &str); 6] = [
+const OWN_KERNELS: [(&str, &str); 5] = [
     ("rmsnorm", kernels::RMSNORM),
     ("add2", kernels::ADD2),
     ("silu_mul", kernels::SILU_MUL),
     ("rope2d", kernels::ROPE2D),
-    ("dyn_group_conv1d", kernels::DYN_GROUP_CONV1D),
     ("decode_softmax_batched", kernels::DECODE_SOFTMAX_BATCHED),
 ];
 
-/// What a device that hosts a draft adds to its own pipeline list: this model's kernels and the KV tier's (the
+/// What a device that hosts a draft adds to its own pipeline list: this model's kernels, the short-convolution family
+/// ([`model::short_conv::pipelines`]) and the KV tier's (the
 /// paged attention, and the fused decode for the draft's head shape). Names already in `existing` are not repeated.
 pub fn kernels_beyond(existing: &[(&str, &str)], shapes: &[(u32, u32)]) -> Vec<(&'static str, &'static str)> {
     let have: std::collections::HashSet<&str> = existing.iter().map(|(n, _)| *n).collect();
-    let mut out: Vec<(&'static str, &'static str)> = OWN_KERNELS.iter().copied().filter(|(n, _)| !have.contains(n)).collect();
+    let mut out: Vec<(&'static str, &'static str)> = OWN_KERNELS.iter().copied().chain(model::short_conv::pipelines()).filter(|(n, _)| !have.contains(n)).collect();
     for entry in model::kv_tier::kernel_list_for(existing, shapes) {
         if !out.iter().any(|(n, _)| *n == entry.0) {
             out.push(entry);
@@ -131,7 +132,7 @@ struct Kids {
     add2: usize,
     silu_mul: usize,
     rope2d: usize,
-    dyn_conv: usize,
+    conv: ShortConvIds,
     softmax: usize,
 }
 
@@ -237,7 +238,7 @@ impl Dflash2 {
         }
         let ops = Ops::new(gpu.share())?;
         let kid = |n: &str| gpu.kernel_index(n).ok_or_else(|| format!("{MODEL}: kernel {n:?} is not registered on this device - build its pipelines with dflash2::pipelines or kernels_beyond"));
-        let k = Kids { rmsnorm: kid("rmsnorm")?, add2: kid("add2")?, silu_mul: kid("silu_mul")?, rope2d: kid("rope2d")?, dyn_conv: kid("dyn_group_conv1d")?, softmax: kid("decode_softmax_batched")? };
+        let k = Kids { rmsnorm: kid("rmsnorm")?, add2: kid("add2")?, silu_mul: kid("silu_mul")?, rope2d: kid("rope2d")?, conv: ShortConvIds::resolve(&gpu), softmax: kid("decode_softmax_batched")? };
         let shape = head_shape(&cfg);
         let kv = KvKernels::resolve_for(&gpu, cache.tier, &[shape])?;
         let flash = kv.flash_decode_available(&gpu, shape.0, shape.1);
@@ -522,10 +523,9 @@ impl Dflash2 {
         let c = &self.cfg;
         let (d, taps, groups) = (c.d_model, c.conv_kernel, c.groups());
         let out = self.gpu.storage(u64::from(n) * u64::from(d));
-        // Flags 0: neither the residual and scale, nor segments, nor a carried history; the `seg` and `hist` bindings are
-        // never read, so any read-only buffer fills them.
-        let params = [n, d, taps, c.conv_group, groups, c.dyn_width(), half * taps * groups, half * taps * d, block, 0, 0];
-        s.push(self.gpu.step(self.k.dyn_conv, &[x, dynamic, base, &out, x, x], &params, n * d));
+        let dyn_taps = DynTaps { group_size: c.conv_group, stride: c.dyn_width(), off: half * taps * groups };
+        let shape = ShortConvShape { base_off: half * taps * d, ..ShortConvShape::dynamic_taps(n, d, taps, dyn_taps).in_blocks(block) };
+        s.push(short_conv_fwd(&self.gpu, &self.k.conv, &shape, x, Some(dynamic), base, None, None, &out));
         out
     }
 
