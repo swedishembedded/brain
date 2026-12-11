@@ -26,6 +26,7 @@
 pub mod device;
 pub mod export;
 pub mod finetune;
+pub mod folded;
 pub mod full;
 mod gdn;
 pub mod lora;
@@ -41,6 +42,7 @@ use std::collections::BTreeSet;
 
 use model::hostmath::scalar::Fp;
 
+pub use folded::Folded;
 pub use full::{FullConfig, FullTrainer};
 pub use lora::{Adapter, LoraTargets, LoraTrainer};
 pub use net::{Example, Net, Routes, StepResult};
