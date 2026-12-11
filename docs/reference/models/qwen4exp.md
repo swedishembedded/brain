@@ -53,7 +53,7 @@ same greedy continuation on chat prompts up to 2300 tokens, past the length
 where QSA starts selecting); it is served through `brain serve` with thinking,
 reasoning efforts, tool calls, batching and prefix reuse; the release's MTP head
 drafts with most of its proposals accepted on chat text, and greedy output with
-it is plain decoding's.
+it is plain decoding's, for one request or several at once.
 
 ## Formats and quantization
 
@@ -105,13 +105,14 @@ brain serve --openai 8788 --speculative mtp --draft-max 3
 `mtp` drafts with the release's MTP head, `ngram` by prompt lookup; `auto`
 decodes plainly for this model. `--draft-max` (default 3, at most 7) bounds the
 proposals a sequence verifies in one step; the scheduler shortens or switches
-off a sequence's drafting while its proposals are rejected. A greedy request
-gets plain decoding's tokens when a verify step carries at most eight rows (on
-a card without a tensor-core tile product; one sequence with up to seven
-proposals, or four with one each); a wider step computes its rows with other
-kernels, and the int8 activations can then turn a near tie into a different
-greedy token. Sampled requests keep the model's distribution (rejection sampling
-over whole logits rows).
+off a sequence's drafting while its proposals are rejected. The model computes
+every row of a forward as it computes that row alone, whatever else shares the
+step (other sequences' decode rows, verify rows), so a greedy request gets plain
+decoding's tokens alone or in a batch, drafted or not. Verified on CUDA on a card
+without int8 tensor cores, on the whole release: decode batches of up to 16
+rows, four requests verifying three proposals each, twelve concurrent requests.
+Sampled requests keep the model's distribution (rejection sampling over whole
+logits rows).
 
 ## Memory
 

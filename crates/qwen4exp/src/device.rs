@@ -575,6 +575,8 @@ impl<W: Weights> Qwen4Device<W> {
             let mut ops = Ops::new(gpu.share())?;
             // Int8 and K-quant weights stay packed on every device: one without native int8 products reads them as floats.
             ops.hold_packed_by_float_read();
+            // A row's logits must not depend on how many rows share its forward (decode batches, verify rows, chunks).
+            ops.set_batch_invariant(true);
             // Every call allocates its temporaries afresh (a decode step a few hundred): both handles keep the freed
             // blocks for the next call instead of returning them to the driver, whose free waits for the device.
             gpu.hold_freed_blocks(true);

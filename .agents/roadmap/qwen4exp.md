@@ -199,6 +199,24 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
   128-token prompts prefill at 160 rows a second one after the other and 260 as one batch. The BF16 expert bank runs
   one gated product per expert over every row whatever the routing, so the experts' cost barely shrinks per row with
   the batch: that path, not the batching, bounds these numbers.
+- Batch-invariant products (`Ops::set_batch_invariant`, on for the serving device `Qwen4Device`, off for the training
+  device): every f32, bf16 and int8 (Q8_0) product runs its tier's decode GEMV at every row count, whose per-output
+  summation order does not depend on the rows sharing the launch (bf16: the `matmul_bf16_gemv` MAXM = 8 build takes any
+  row count as groups of eight in one launch; f32 and int8: launches of up to `select::exact_decode_group_rows` rows,
+  32 on a P40). Root cause it replaces: past eight rows the bf16 product left its GEMV for `matmul_gemv#w=bf16` (9 to
+  32 rows) and `matmul_reg3`, the f32 one for `matmul_f32_skinny` (16 rows on a narrow weight) and `matmul_f32_tiled`,
+  the int8 one for `matmul_i8_dp4a` past 32, each with another reduction order; the next int8 requantization turned the
+  last bits into rel L2 0.1 at the logits. Every row's logits now equal its lone row's bit for bit: decode batches of
+  1, 2, 8, 9, 16 and 33 rows and verify forwards of 2, 4 and 9 sequences x 4 rows on the tiny goldens (both ratios),
+  the real slice as stored and in the release mix (`batch.rs` `every_row_of_a_decode_or_verify_batch_is_its_own_*`,
+  CUDA); `model/tests/it/ops_row_invariance.rs` holds each tier at 1, 2, 8, 9, 16, 33 rows on CUDA, wgpu and the CPU
+  backend (which keeps its one-accumulator kernels, invariant already). Measured on the release mix, one idle P40,
+  default against batch-invariant: decode batch 1 143 / 146 rows a second, batch 4 313 / 313, batch 16 380 / 419 (the
+  bf16 products 4.5 -> 2.6 ms of device time a step), prefill 512 2374 / 2481 rows a second (bf16 41.8 -> 16.6 ms; the
+  Q8_0 products 58.3 -> 77.4 ms, sixteen 32-row GEMV launches against one dp4a GEMM). Open: one launch for the int8
+  GEMV past 32 rows (the bf16 kernel's grid over row groups, WGSL first) would take back the 19 ms; on a card with int8
+  tensor cores the int8 group is four rows and the bf16 GEMV replaces the library's tile product (not measured);
+  K-quant, FP8 and NVFP4 dense products and `Ops::matmul_rows` keep their default kernels.
 - Optimization pass for the deployment tier (`tests/it/device/release_mix.rs` `measure_the_release_mix_on_one_card`):
   the real four-layer slice in the official Q4_K GGUF's encodings (`gguf-q4k-tensors.tsv`: Q4_K experts; Q8_0
   projections, PLE key/value, attention gated residual, embedding and head; BF16 MLP and mixer residuals, `in_proj_a/b`
@@ -296,9 +314,12 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
     prompts (alone 42/52 and 44/51), llama.cpp's own `draft-mtp` (`--spec-draft-p-min 0`, 3 a step) 42/60 and 45/54 on the
     same two prompts. Served batch-1 decode with `--speculative mtp --draft-max 3`: 26 tokens a second against 25 plain:
     once verify rounds are timed the scheduler's round-cost check declines most decode-only rounds.
-  - Batch invariance: plain batched decode of 1 to 8 one-row sequences gives each its lone logits bit for bit, and a
-    verify forward of one sequence equals the plain decode steps; from 9 rows the rows move by up to rel L2 0.11
-    (`the_rows_of_a_batch_on_the_real_release_are_each_rows_own_up_to_the_decode_products_row_cap`).
+  - Batch invariance (`the_rows_of_a_batch_on_the_real_release_are_each_rows_own`, `mtp/real_gguf.rs`): plain batched
+    decode of 1 to 16 one-row sequences gives each its lone logits bit for bit, and a verify forward of one sequence, and
+    of four sequences with three proposals each (16 rows), equals the plain decode steps. Four fresh chat prompts drafted
+    three proposals a step (`a_fresh_batch_...`) and twelve plain concurrent prompts (`twelve_concurrent_...`) give each
+    prompt's plain greedy tokens alone (64 tokens each). Before the batch-invariant products below, from 9 rows the rows
+    moved by up to rel L2 0.11 and the draft-3 batch left plain greedy decoding after 7 to 42 tokens.
   - Fixed for this release: `MmapGguf` refused a split whose later parts omit `general.architecture` (llama.cpp's
     gguf-split writes metadata into part 1 only); the GGUF pre-tokenizer `qwen4` was not read (the qwen35 split with
     `ignore_merges`); the native grouped K-quant expert product and the WGSL gather differed in the last bits, which the
@@ -483,13 +504,6 @@ head runs on the host (`mtp`) and on the device, and the engine serves speculati
 
 ## Not started
 
-- Batch-invariant dense products: past eight rows on a P40 (one on a card with the library's tile product) the bf16 and
-  int8 dense products leave their GEMV kernels for GEMMs with another reduction order, and the next int8 requantization
-  turns the last-bit difference into rel L2 0.1 at the logits. So a verify step wider than that (four sequences with
-  three proposals each: 16 rows) or a decode batch past it can change a near-tied greedy token: served with
-  `--speculative mtp --draft-max 3`, four concurrent greedy requests answer differently from alone (and take 8.5 s
-  against 5.8 s plain). Fix in `model::ops`: a decode-path row cap the engine's `spec_row_budget` can read, or GEMMs
-  that keep the GEMV's per-output order.
 - MTP speedup: no decode speedup measured on the P40 pair (26 against 25 tokens a second at batch 1): the round-cost
   check prices a decode-only verify (Gated DeltaNet rows stepped one at a time with a state fork each, the head's
   catch-up) above what 80 % acceptance earns. Lever: the sigmoid-gate verify kernels (below).

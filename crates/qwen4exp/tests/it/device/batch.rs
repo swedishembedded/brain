@@ -17,6 +17,9 @@
 //!   boundaries and the point where the indexer starts selecting (ratio 4, budget 12 groups: 48 tokens) while decoding.
 //! - The real four-layer slice (BF16 as stored) on one card and split 2 + 2 over two.
 //! - On the real slice, the decode and prefill rate at batch 1 against batch 4 is printed (`--nocapture`).
+//! - Batch invariance: a decode batch of 1, 2, 8, 9, 16 or 33 one-row sequences, and a verify forward of 2, 4 or 9
+//!   sequences with four rows each, gives every row the logits that sequence's row gets alone, bit for bit, on the tiny
+//!   goldens, the real slice as stored and the real slice in the release's encodings.
 
 use std::time::Instant;
 
@@ -182,7 +185,68 @@ fn ratio_four_decodes_batched_as_each_sequence_alone_across_group_boundaries() {
     on_golden("checkpoint-r4", "tiny r4");
 }
 
+/// Decode batch sizes the invariance tests run: one, a pair, the bf16 decode GEMV's eight rows, one past them, a verify
+/// step's sixteen rows, and past the 32-row decode regime.
+const INVARIANT_ROWS: [usize; 6] = [1, 2, 8, 9, 16, 33];
+
+/// Every row of a decode batch of each of [`INVARIANT_ROWS`] one-row sequences (forks of four prefilled prompts), and of
+/// verify forwards of 2, 4 and 9 sequences with four rows each, equals bit for bit the logits its sequence gets alone.
+fn rows_are_each_rows_own<W: Weights>(case: &str, model: &Qwen4Device<W>, vocab: u32) {
+    let mut rng = data::rng::Lcg::random();
+    let mut prefilled = Vec::new();
+    for len in [5usize, 12, 23, 40] {
+        let mut state = model.fresh_state();
+        let first = argmax(&model.forward_last(&mut state, &ids(&mut rng, vocab, len)).unwrap_or_else(|e| panic!("{e}")));
+        prefilled.push((state, first));
+    }
+    let alone = |k: usize, tokens: &[u32]| -> Vec<Vec<f32>> {
+        let mut state = model.fork_state(&prefilled[k % prefilled.len()].0);
+        tokens.iter().map(|t| model.forward_last(&mut state, &[*t]).unwrap_or_else(|e| panic!("{e}"))).collect()
+    };
+    for n in INVARIANT_ROWS {
+        let mut forks: Vec<DeviceState> = (0..n).map(|k| model.fork_state(&prefilled[k % prefilled.len()].0)).collect();
+        let tokens: Vec<[u32; 1]> = (0..n).map(|k| [prefilled[k % prefilled.len()].1]).collect();
+        let mut refs: Vec<&mut DeviceState> = forks.iter_mut().collect();
+        let got = model.forward_last_batch(&mut refs, &tokens.iter().map(|t| t.as_slice()).collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e}"));
+        let moved: Vec<(usize, f64)> = got.iter().enumerate().map(|(k, row)| (k, rel_l2(row, &alone(k, &tokens[k])[0]))).filter(|(_, rel)| *rel != 0.0).collect();
+        assert!(moved.is_empty(), "{case}: a decode batch of {n} rows moves rows (row, rel L2) {moved:?}");
+    }
+    for n in [2usize, 4, 9] {
+        let rows: Vec<Vec<u32>> = (0..n).map(|k| std::iter::once(prefilled[k % prefilled.len()].1).chain(ids(&mut rng, vocab, 3)).collect()).collect();
+        let mut forks: Vec<DeviceState> = (0..n).map(|k| model.fork_state(&prefilled[k % prefilled.len()].0)).collect();
+        let mut refs: Vec<&mut DeviceState> = forks.iter_mut().collect();
+        let got = model.forward_verify(&mut refs, &rows.iter().map(Vec::as_slice).collect::<Vec<_>>()).unwrap_or_else(|e| panic!("{e}"));
+        let vocab = vocab as usize;
+        for (k, logits) in got.logits.iter().enumerate() {
+            for (j, (row, want)) in logits.chunks_exact(vocab).zip(alone(k, &rows[k])).enumerate() {
+                assert_eq!(rel_l2(row, &want), 0.0, "{case}: verify of {n} sequences: sequence {k} row {j} is not its plain decode step");
+            }
+        }
+    }
+    println!("qwen4exp batch invariance {case} {}: rows {INVARIANT_ROWS:?} and verify 2, 4, 9 x 4 rows bit for bit", model.gpu().kind());
+}
+
+#[brain_testutil::test]
+fn every_row_of_a_decode_or_verify_batch_is_its_own_on_the_tiny_goldens() {
+    for (checkpoint, case) in [("checkpoint", "tiny r2"), ("checkpoint-r4", "tiny r4")] {
+        let Some((cfg, weights)) = super::golden_checkpoint(checkpoint) else { return };
+        let model = Qwen4Device::new(super::gpu(), cfg.text.clone(), weights()).unwrap_or_else(|e| panic!("{e}"));
+        rows_are_each_rows_own(case, &model, cfg.text.vocab_size as u32);
+    }
+}
+
 // ---- the real four-layer slice ---------------------------------------------------------------------------------------
+
+#[brain_testutil::test]
+fn every_row_of_a_decode_or_verify_batch_is_its_own_on_the_real_slice() {
+    let Some((cfg, open)) = real_slice() else { return };
+    let model = Qwen4Device::new(super::stored::gpu(), cfg.text.clone(), open()).unwrap_or_else(|e| panic!("{e}"));
+    rows_are_each_rows_own("real4", &model, cfg.text.vocab_size as u32);
+    drop(model);
+    let Some(mix) = super::release_mix::cached(&cfg, open()) else { return };
+    let model = Qwen4Device::new(super::stored::gpu(), cfg.text.clone(), mix).unwrap_or_else(|e| panic!("{e}"));
+    rows_are_each_rows_own("real4 release mix", &model, cfg.text.vocab_size as u32);
+}
 
 /// The slice's configuration and a maker of its weights, or `None` (skipped by name) when it is absent.
 pub(super) fn real_slice() -> Option<(Qwen4Config, impl Fn() -> qwen4exp::import::Qwen4Source)> {

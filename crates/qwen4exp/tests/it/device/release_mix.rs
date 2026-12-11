@@ -14,7 +14,7 @@
 //! BF16; routers, the shared-expert gate and every vector F32. Host reads (`Weights::read`, the PLE rows) are the
 //! slice's own, so this is a measurement fixture, not a parity one.
 //!
-//! `measure_the_release_mix_on_one_card` prints wall rates for decode at batch 1 and 4 and a 512-token prefill, and a
+//! `measure_the_release_mix_on_one_card` prints wall rates for decode at batch 1, 4 and 16 and a 512-token prefill, and a
 //! per-kernel device table of each (`--ignored --nocapture`).
 
 use std::collections::HashMap;
@@ -42,7 +42,7 @@ fn release_type(name: &str) -> Option<GgmlType> {
 }
 
 /// The slice's weights with every linear of [`release_type`] lent as stored blocks of that type.
-struct ReleaseMix {
+pub(super) struct ReleaseMix {
     slice: qwen4exp::import::Qwen4Source,
     blocks: HashMap<String, (GgmlType, Vec<u8>)>,
     /// Canonical names the release stores as F32 although the slice holds them BF16.
@@ -200,7 +200,19 @@ fn kernel_table<W: Weights>(model: &Qwen4Device<W>, label: &str, per: f64, f: im
     }
 }
 
-/// The deployment's encodings on the real slice: decode at batch 1 and 4 and a 512-token prefill on one card, with
+/// The release mix over `slice` from the block cache `--param release-mix-cache=PATH` (with
+/// `--param release-mix-distinct-experts=N` as it was written), or `None` (skipped by name) when no cache is named: encoding
+/// it afresh takes hours.
+pub(super) fn cached(cfg: &qwen4exp::Qwen4Config, slice: qwen4exp::import::Qwen4Source) -> Option<ReleaseMix> {
+    let cache = std::path::PathBuf::from(brain_testutil::param("release-mix-cache", String::new()));
+    if !cache.is_file() {
+        brain_testutil::skip("no release-mix block cache named (--param release-mix-cache=PATH)");
+        return None;
+    }
+    Some(ReleaseMix::new(cfg, slice, Some(&cache), brain_testutil::param("release-mix-distinct-experts", cfg.text.moe.num_experts)))
+}
+
+/// The deployment's encodings on the real slice: decode at batch 1, 4 and 16 and a 512-token prefill on one card, with
 /// each one's per-kernel device table.
 #[brain_testutil::test]
 #[ignore = "a measurement (minutes on a card); run explicitly with --ignored --nocapture"]
@@ -215,7 +227,7 @@ fn measure_the_release_mix_on_one_card() {
     let vocab = cfg.text.vocab_size as u32;
     let mut rng = data::rng::Lcg::random();
     let steps = 32usize;
-    for batch in [1usize, 4] {
+    for batch in [1usize, 4, 16] {
         let mut states: Vec<DeviceState> = (0..batch).map(|_| model.fresh_state()).collect();
         let mut next: Vec<u32> = states.iter_mut().map(|s| argmax(&model.forward_last(s, &super::batch::ids(&mut rng, vocab, 32)).unwrap_or_else(|e| panic!("{e}")))).collect();
         let mut step = |next: &mut Vec<u32>| {
