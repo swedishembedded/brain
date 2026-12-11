@@ -25,6 +25,11 @@ pub fn config() -> Qwen4Config {
 
 /// [`config`] with `hc` residual streams (the release carries four).
 pub fn config_with_streams(hc: usize) -> Qwen4Config {
+    Qwen4Config::from_json_checked(&config_file(hc).to_string()).unwrap_or_else(|e| panic!("the synthetic qwen4exp configuration: {e}"))
+}
+
+/// The `config.json` of [`config_with_streams`].
+pub fn config_file(hc: usize) -> serde_json::Value {
     let text = json!({
         "hidden_size": 16, "num_hidden_layers": 3,
         "layer_types": ["linear_attention", "full_attention", "linear_attention"],
@@ -42,8 +47,7 @@ pub fn config_with_streams(hc: usize) -> Qwen4Config {
         "vocab_size": 32, "eos_token_id": 31, "rms_norm_eps": 1e-6, "max_position_embeddings": 64,
         "tie_word_embeddings": false
     });
-    let file = json!({"model_type": "qwen4_moe", "text_config": text});
-    Qwen4Config::from_json_checked(&file.to_string()).unwrap_or_else(|e| panic!("the synthetic qwen4exp configuration: {e}"))
+    json!({"model_type": "qwen4_moe", "text_config": text})
 }
 
 /// Every parameter the trainer holds, drawn from `seed`: matrices uniform in `+-1/sqrt(in)` (times two, so the gates

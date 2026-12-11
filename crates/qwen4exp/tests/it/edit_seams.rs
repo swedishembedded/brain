@@ -6,7 +6,7 @@
 // model knows without retraining it, you can procure our services by sending
 // an email to info@swedishembedded.com.
 
-//! Spec of Qwen4 as a direct-edit target (`qwen4exp::edit_seams::Qwen4Editor`, `model::editing::Editable`) on the
+//! Spec of Qwen4 as a direct-edit target (the seams of `qwen4exp::train::finetune::Qwen4Train`, `model::editing::Editable`) on the
 //! synthetic decoder with the release's four residual streams:
 //!
 //! - a capture reads what the serving forward traces: the stream entering a layer (all four copies), the shared
@@ -24,10 +24,12 @@ use model::training::TokenObjectives;
 use model::{Batch, IGNORE};
 use modelopt::edit::batch::Shape;
 use modelopt::edit::{edit, Association, EditRequest, Kind, MomentSource, Probe, Settings};
-use qwen4exp::edit_seams::Qwen4Editor;
+use std::rc::Rc;
+
 use qwen4exp::trace::Trace;
+use qwen4exp::train::finetune::{Qwen4Train, TrainConfig};
 use qwen4exp::train::synthetic::{self, Table};
-use qwen4exp::train::{Params, ServedWeights};
+use qwen4exp::train::{FullTargets, Params, ServedWeights};
 use qwen4exp::{Qwen4Config, Qwen4Model};
 
 const STREAMS: usize = 4;
@@ -36,24 +38,25 @@ const BLOCK: usize = 24;
 struct Fixture {
     cfg: Qwen4Config,
     params: Params<f32>,
-    table: Table,
+    table: Rc<Table>,
 }
 
 fn fixture() -> Fixture {
     let cfg = synthetic::config_with_streams(STREAMS);
     let params = synthetic::params(&cfg, 7);
-    let table = Table::of(&cfg);
+    let table = Rc::new(Table::of(&cfg));
     Fixture { cfg, params, table }
 }
 
 impl Fixture {
-    fn editor(&self, rows: usize) -> Qwen4Editor<'_> {
-        Qwen4Editor::new(&self.cfg.text, self.params.clone(), &self.table, rows, BLOCK).unwrap_or_else(|e| panic!("{e}"))
+    fn editor(&self, rows: usize) -> Qwen4Train<'static> {
+        let cfg = TrainConfig::from_value(synthetic::config_file(STREAMS), BLOCK as u32).unwrap_or_else(|e| panic!("{e}"));
+        Qwen4Train::full(cfg, self.params.clone(), self.table.clone(), rows, FullTargets::default()).unwrap_or_else(|e| panic!("{e}"))
     }
 }
 
 /// A batch of `seqs`, each scored on every next token, padded to `rows` rows of [`BLOCK`].
-fn set(e: &Qwen4Editor, rows: usize, seqs: &[&[u32]]) {
+fn set(e: &Qwen4Train, rows: usize, seqs: &[&[u32]]) {
     let (mut tokens, mut targets) = (vec![0u32; rows * BLOCK], vec![IGNORE; rows * BLOCK]);
     for (r, s) in seqs.iter().enumerate() {
         tokens[r * BLOCK..r * BLOCK + s.len()].copy_from_slice(s);
@@ -84,7 +87,7 @@ fn rows_of(t: &[f32], positions: &[usize], width: usize) -> Vec<f32> {
 fn served_trace(f: &Fixture, tokens: &[u32]) -> Trace {
     static PIPES: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
     let gpu = gpu_core::testgpu::dev(PIPES.get_or_init(qwen4exp::model::pipelines));
-    let weights = ServedWeights::new(&f.cfg, &f.params, &f.table).unwrap();
+    let weights = ServedWeights::new(&f.cfg, &f.params, &*f.table).unwrap();
     let model = Qwen4Model::new(gpu, f.cfg.text.clone(), weights).unwrap_or_else(|e| panic!("{e}"));
     let mut trace = Trace::on();
     model.forward(&mut model.fresh_state(), tokens, &mut trace).unwrap_or_else(|e| panic!("{e}"));
@@ -124,7 +127,7 @@ fn a_capture_reads_the_serving_forwards_streams_keys_and_gains() {
     }
     let last = e.edit_seams().unwrap().capture(&[Tap::Residual(n)], &positions).unwrap().remove(0);
     close(&last, &rows_of(trace.get("hyper_connection_mixer.in").unwrap(), &ps, STREAMS * d), 1e-4, "the head's input");
-    assert_eq!(e.linear_sites().len(), n);
+    assert_eq!(e.linear_sites().iter().filter(|s| s.leaf == "shared_down").count(), n, "one edit site a layer");
     assert_eq!(e.edit_seams().unwrap().mlp_output_leaf(), "shared_down");
     assert!(e.edit_seams().unwrap().capture(&[Tap::LinearInput("blocks.0.mlp.experts.0.down.weight")], &positions).is_err(), "a routed expert is not an edit site");
     assert!(e.edit_seams().unwrap().capture(&[Tap::Residual(n + 1)], &positions).is_err());
@@ -150,7 +153,7 @@ fn an_override_of_a_residual_row_is_the_logits_of_the_written_delta() {
     let (h, k, gains) = (&cap[0], &cap[1], &cap[2]);
 
     e.edit_seams_mut().unwrap().set_residual_override(Some((l + 1, 1))).unwrap();
-    let loss_at = |e: &Qwen4Editor, values: &[f32]| {
+    let loss_at = |e: &Qwen4Train, values: &[f32]| {
         e.edit_seams().unwrap().write_override(&at, values).unwrap();
         e.forward()
     };
