@@ -168,6 +168,13 @@ pub fn train_reservation(modelled: u64, card_bytes: Option<u64>) -> u64 {
     modelled + modelled * TRAIN_MARGIN_PERCENT / 100 + TRAIN_DEVICE_CONTEXT_BYTES + card_bytes.map_or(0, gpu_core::runtime::block_cache_cap)
 }
 
+/// The most a step's buffers may come to for the run's [`train_reservation`] to fit a card of `card_bytes`: the
+/// capacity a trainer that plans its own placement plans in, so the plan it makes is one the scheduler admits.
+pub fn train_room(card_bytes: u64) -> u64 {
+    let fixed = TRAIN_DEVICE_CONTEXT_BYTES + gpu_core::runtime::block_cache_cap(card_bytes);
+    card_bytes.saturating_sub(fixed) * 100 / (100 + TRAIN_MARGIN_PERCENT)
+}
+
 /// Estimated activation bytes of one step over `tokens` tokens of a `layers`-deep, `width`-wide decoder.
 pub fn calibrated_activation_bytes(tokens: u32, layers: u64, width: u64) -> u64 {
     (ACTIVATION_BYTES_PER_TOKEN_PER_LAYER_WIDTH * tokens as f64 * layers as f64 * width as f64) as u64
@@ -560,6 +567,17 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1 << 30;
+
+    /// A step that fills the room a card leaves is reserved within the card, and one a little larger is not.
+    #[test]
+    fn a_step_filling_a_cards_training_room_is_reserved_within_the_card() {
+        for card in [4 * GIB, 22 * GIB, 24 * GIB, 80 * GIB] {
+            let room = train_room(card);
+            assert!(train_reservation(room, Some(card)) <= card, "{card}: the room's reservation fits the card");
+            assert!(train_reservation(room + GIB / 8, Some(card)) > card, "{card}: the room is the most that fits");
+        }
+        assert_eq!(train_room(TRAIN_DEVICE_CONTEXT_BYTES / 2), 0, "a card smaller than the context leaves no room");
+    }
 
     fn variants(category: Category, steps: &[(Lever, &str, u64, u64)]) -> Demand {
         Demand::with_variants(category, steps.iter().map(|&(l, n, d, h)| Variant::new(l, n, d, h)).collect()).unwrap()
