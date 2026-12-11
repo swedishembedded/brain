@@ -27,6 +27,7 @@ mod multi_adapter;
 mod weight_versions;
 mod npu_model_parity;
 mod ouro_served;
+mod qwen4exp_reply;
 mod qwen4exp_served;
 mod replayed_sessions;
 mod resident_packed;
