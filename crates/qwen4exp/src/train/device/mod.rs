@@ -221,6 +221,11 @@ enum Base<'p> {
 struct BaseWindow {
     layers: Vec<Vec<(String, (u32, u32))>>,
     held: RefCell<(Option<usize>, HashMap<String, Weight>)>,
+    /// Each K-quant linear in the layout the device binds, relaid out from the stored blocks on its first load and
+    /// uploaded from here on every later one: a layer is loaded twice a step (its forward, its backward), and for the
+    /// routed experts the host relayout, not the copy, is what a load costs (the ledger has the measurement). About
+    /// the size of the stored experts in host memory.
+    relaid: RefCell<HashMap<String, gguf::KqRect>>,
 }
 
 /// The decoder layer a canonical tensor `name` belongs to.
@@ -479,7 +484,7 @@ impl<'a> DeviceTrainer<'a> {
         let indexer = indexer_names.iter().map(|name| Ok((name.clone(), init.get(name).cloned().ok_or_else(|| format!("qwen4exp device trainer: no indexer tensor {name}"))?))).collect::<Result<HashMap<_, _>, String>>()?;
         // Experts with an adapter or in a stored encoding run one by one through the trainer's linears.
         let linear_experts = lora.keys().chain(stored.keys()).chain(streamed.iter().flatten().map(|(n, _)| n)).any(|n| n.contains(".mlp.experts."));
-        let base_window = matches!(base, Base::StoredStreamed).then(|| BaseWindow { layers: streamed, held: RefCell::new((None, HashMap::new())) });
+        let base_window = matches!(base, Base::StoredStreamed).then(|| BaseWindow { layers: streamed, held: RefCell::new((None, HashMap::new())), relaid: RefCell::new(HashMap::new()) });
         let ps = ParamStore::new_with_roles(&gpu, roles, &init);
         drop(init);
         let trained: BTreeSet<String> = ps.trainable.iter().map(|(n, _)| n.clone()).collect();
@@ -596,8 +601,21 @@ impl<'a> DeviceTrainer<'a> {
         held.1.clear();
         held.0 = None;
         let up = crate::device::Upload::new(&self.g, &self.ops, self.table.as_ref());
+        let mut relaid = window.relaid.borrow_mut();
         for (name, (n, k)) in &window.layers[layer] {
-            held.1.insert(name.clone(), up.linear(name, *n as usize, *k as usize)?);
+            let (n, k) = (*n as usize, *k as usize);
+            let tier = self.table.stored_tier(name)?;
+            let w = match (tier, up.stored.as_deref()) {
+                (gpu_core::select::Dtype::Q4K | gpu_core::select::Dtype::Q8K, Some(view)) => {
+                    if !relaid.contains_key(name) {
+                        let rect = gguf::try_kq_rect(view, name, k, 0, n, 0, k).filter(|r| gguf::held_tier(r.3.ty) == tier).ok_or_else(|| format!("qwen4exp device trainer: {name} is not lent as {tier:?} blocks"))?;
+                        relaid.insert(name.clone(), rect);
+                    }
+                    gguf::upload_kq_rect(&self.ops, &relaid[name])
+                }
+                _ => up.linear(name, n, k)?,
+            };
+            held.1.insert(name.clone(), w);
         }
         held.0 = Some(layer);
         Ok(())

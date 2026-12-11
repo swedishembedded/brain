@@ -147,13 +147,19 @@ pub fn upload_kq_bank(g: &Gpu, src: &dyn TensorSource, parts: &[(String, usize)]
 }
 
 /// A relaid-out K-quant rectangle as a device weight.
-fn upload_rect(ops: &Ops, (wq, wsm, wd, layout): crate::kquant::KqRect) -> Weight {
+fn upload_rect(ops: &Ops, rect: crate::kquant::KqRect) -> Weight {
+    upload_kq_rect(ops, &rect)
+}
+
+/// A relaid-out K-quant rectangle ([`crate::kquant::try_kq_rect`]) uploaded as one weight: for a caller that keeps
+/// the host layout to upload it again (a base streamed onto the device a layer at a time, every step).
+pub fn upload_kq_rect(ops: &Ops, (wq, wsm, wd, layout): &crate::kquant::KqRect) -> Weight {
     let g = ops.gpu();
     let upload = |words: &[u32]| {
         let b = g.storage(words.len() as u64);
         g.write(&b, words);
         b
     };
-    let sz = KqScale::Packed { wsm: upload(&wsm), wd: upload(&wd) };
-    Weight::KQuant { w: upload(&wq), sz, n: layout.n as u32, k: layout.k as u32, group: layout.group as u32, bits: layout.bits, affine: layout.affine }
+    let sz = KqScale::Packed { wsm: upload(wsm), wd: upload(wd) };
+    Weight::KQuant { w: upload(wq), sz, n: layout.n as u32, k: layout.k as u32, group: layout.group as u32, bits: layout.bits, affine: layout.affine }
 }
