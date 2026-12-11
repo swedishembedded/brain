@@ -164,7 +164,7 @@ pub fn discover(dir: &Path, settings: &ScanSettings) -> Discovered {
     let (adapters, bases): (Vec<_>, Vec<_>) = locals.iter().partition(|l| l.adapter.is_some());
     let mut scan = Scan::new(settings, &adapters);
 
-    let released_per_repo = released_qwen35_per_repo(&bases);
+    let released_per_repo = released_gguf_per_repo(&bases);
     let catalog_served = catalog_served_families();
     for local in bases {
         if local.card.as_ref().is_some_and(|c| catalog_served.contains(c.family.as_str())) {
@@ -180,9 +180,9 @@ pub fn discover(dir: &Path, settings: &ScanSettings) -> Discovered {
             register_compound(local, &mut scan, &mut errors);
             continue;
         }
-        if is_released_qwen35(local) {
+        if is_released_gguf(local) {
             let shares_repo = released_per_repo.get(&local.dir).copied().unwrap_or(0) > 1;
-            let card = local.card.clone().map(|c| ModelCard { id: released_qwen35_id(&local.reference, shares_repo), ..c });
+            let card = local.card.clone().map(|c| ModelCard { id: released_gguf_id(&local.reference, shares_repo), ..c });
             scan.register(&local.weights, &card, &local.dir);
             continue;
         }
@@ -220,10 +220,11 @@ fn read_from_copy(local: brain_modelstore::LocalModel, copies: &[brain_modelstor
     }
 }
 
-/// Whether `local` is a released Qwen3.8 or Qwen3.5/3.6 MoE GGUF: served from the file itself (the multi-card INT8
-/// resident, the MoE's single-card one), not converted and not a safetensors engine, under its store reference.
-fn is_released_qwen35(local: &brain_modelstore::LocalModel) -> bool {
-    local.weights.to_string_lossy().ends_with(".gguf") && local.card.as_ref().is_some_and(|c| matches!(brain_family(&c.family), "qwen35" | "qwen35moe"))
+/// Whether `local` is a released GGUF its family serves from the file itself (Qwen3.8's multi-card INT8 resident, the
+/// Qwen3.5/3.6 MoE's single-card one, Qwen4's multi-card one), not converted and not a safetensors engine: it is served
+/// under its store reference, not the name its metadata carries.
+fn is_released_gguf(local: &brain_modelstore::LocalModel) -> bool {
+    local.weights.to_string_lossy().ends_with(".gguf") && local.card.as_ref().is_some_and(|c| matches!(brain_family(&c.family), "qwen35" | "qwen35moe" | "qwen4exp"))
 }
 
 /// The HuggingFace directory of a released Qwen3.5/3.8 checkpoint (the FP8 release, or a bf16 one) that `local`
@@ -258,10 +259,10 @@ fn hf_inkling2_dir(local: &brain_modelstore::LocalModel) -> Option<PathBuf> {
     (dir.is_dir() && dir.join("config.json").is_file()).then(|| dir.clone())
 }
 
-/// How many released Qwen3.8 or Qwen3.5/3.6 MoE GGUFs each repo directory holds.
-fn released_qwen35_per_repo(bases: &[&brain_modelstore::LocalModel]) -> BTreeMap<PathBuf, usize> {
+/// How many released GGUFs ([`is_released_gguf`]) each repo directory holds.
+fn released_gguf_per_repo(bases: &[&brain_modelstore::LocalModel]) -> BTreeMap<PathBuf, usize> {
     let mut counts = BTreeMap::new();
-    for local in bases.iter().filter(|l| is_released_qwen35(l)) {
+    for local in bases.iter().filter(|l| is_released_gguf(l)) {
         *counts.entry(local.dir.clone()).or_insert(0) += 1;
     }
     counts
@@ -272,7 +273,7 @@ fn released_qwen35_per_repo(bases: &[&brain_modelstore::LocalModel]) -> BTreeMap
 /// (`Q8_0.gguf`, `Q4_K_M.gguf`) would otherwise name them all alike, so each
 /// then carries its quant: `<vendor>/<repo>-<QUANT>`, the reference grammar
 /// `brain pull` writes.
-fn released_qwen35_id(reference: &brain_modelref::ModelRef, shares_repo: bool) -> String {
+fn released_gguf_id(reference: &brain_modelref::ModelRef, shares_repo: bool) -> String {
     if shares_repo {
         reference.to_string()
     } else {
@@ -2197,6 +2198,26 @@ mod tests {
         assert!(found.residents.is_empty(), "a multi-card model must not also be registered as a single-device one: {:?}", ids(&found.residents));
         assert!(found.errors.is_empty(), "{:?}", found.errors);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The official Qwen4 GGUF names itself `Qwen4-35B-A3B` in its metadata; it is served under its store reference, as
+    /// every released GGUF its family reads from the file.
+    #[test]
+    fn a_released_qwen4_gguf_is_served_under_its_store_reference() {
+        let dir = PathBuf::from("models/ggml-org/Qwen4-35B-A3B-GGUF");
+        let local = brain_modelstore::LocalModel {
+            reference: brain_modelref::ModelRef::parse("ggml-org/Qwen4-35B-A3B-GGUF-Q4_K_M").unwrap(),
+            dir: dir.clone(),
+            weights: dir.join("Q4_K_M-00001-of-00003.gguf"),
+            tokenizer: None,
+            card: Some(ModelCard::new("Qwen4-35B-A3B", "qwen4exp")),
+            format: brain_modelstore::Format::Gguf,
+            adapter: None,
+            roles: None,
+        };
+        assert!(is_released_gguf(&local));
+        assert_eq!(released_gguf_id(&local.reference, false), "ggml-org/Qwen4-35B-A3B-GGUF");
+        assert_eq!(released_gguf_id(&local.reference, true), "ggml-org/Qwen4-35B-A3B-GGUF-Q4_K_M");
     }
 
     /// Two quants of one repo would collide on `<vendor>/<repo>`, so each then
