@@ -108,6 +108,7 @@ mod mxfp4_gemv;
 mod native_f16_provider;
 mod native_helpers_decline_off_cuda;
 mod nvfp4_wgmma_native;
+mod paged_sparse_native;
 mod params_guard_per_handle;
 mod pcie_handoff;
 mod peer_copy;

@@ -2388,6 +2388,26 @@ pub const ALL: &[CudaKernel] = &[
         src: include_str!("../cu/matmul_kq_gemv.cu"),
     },
     CudaKernel {
+        name: "paged_sparse_attn",
+        // The native form of `paged_sparse_attn.wgsl` for heads up to 256 wide, asked for by name by
+        // `gpu_core::native_upgrade` in place of the reference (one thread per query row and head).
+        op: Op::SparseAttention,
+        weight: Dtype::F32,
+        by_name: true,
+        source: ImplSource::Tuned,
+        min_cc: BASELINE_MIN_CC,
+        entry: "brain_paged_sparse_attn",
+        what: "paged attention over a per-query list of selected key positions, heads up to 256 wide: a 128-thread block per (query row, head), 32-key tiles resolved through the block table once, warp-split dot products, online softmax over two channels a thread",
+        reported: "native:paged_sparse_attn",
+        block_dim: 128,
+        // One (query row, head) per block.
+        tile: (1, 1),
+        // The query row, a tile's scores and its resolved slots.
+        shared_bytes: 256 * 4 + 32 * 4 + 32 * 8,
+        programmatic: false,
+        src: include_str!("../cu/paged_sparse_attn.cu"),
+    },
+    CudaKernel {
         name: "matmul_f32_gemv",
         // The native twin of `matmul_gemv_reg.wgsl` for one row of x, redirected to BY NAME by
         // `gpu_core::native_upgrade`; the (MatMul, F32) answer stays `matmul_f32_tiled`.

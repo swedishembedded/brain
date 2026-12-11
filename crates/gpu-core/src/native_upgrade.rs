@@ -654,6 +654,33 @@ fn serves_moe_kq_grouped(p: &[u32]) -> bool {
     }
 }
 
+/// `paged_sparse_attn.wgsl`'s bindings: params, `q`, `pool_k`, `pool_v`, `block_tables`, `sel`, `ctx`.
+const PAGED_SPARSE_ATTN_BINDINGS: &[BindKind] = &[
+    BindKind::Uniform,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageRead,
+    BindKind::StorageReadWrite,
+];
+
+/// `paged_sparse_attn`'s `Params { rows, n_heads, n_kv_heads, head_dim, group, block_size, max_bt, sel_width }`: heads
+/// up to the native kernel's 256 channels, query heads grouped over the KV heads, a selection row with its header.
+fn serves_paged_sparse_attn(p: &[u32]) -> bool {
+    match p {
+        [rows, nh, nkv, hd, group, bs, max_bt, width] => {
+            *rows >= 1 && *nkv >= 1 && *nh == nkv * group && (1..=256).contains(hd) && *bs >= 1 && *max_bt >= 1 && *width >= 3 && u64::from(*rows) * u64::from(*nh) <= u64::from(u32::MAX)
+        }
+        _ => false,
+    }
+}
+
+/// One block per (query row, head).
+fn sparse_attn_blocks(p: &[u32], _tile: (u32, u32)) -> u32 {
+    p[0] * p[1]
+}
+
 /// Whether a `moe_i8_grouped` dispatch is a round dense enough for the staged runs and narrow enough for a
 /// registration sized for `kg_max`: at least two full tiles an expert on average (the host sizes `tiles` as `ne` plus
 /// the slots' full tiles), so a run of an expert's tiles shares its staged rows. A decode step (a slot or two an expert)
@@ -2806,6 +2833,19 @@ pub(crate) const ROWS: &[Row] = &[
         bindings: GROUPED_DW_BINDINGS,
         serves: serves_grouped,
         blocks: grouped_dw_blocks,
+        requires_wgsl_upgrade: false,
+        align_words: 1,
+        input: Input::PACKED,
+        launch: CudaLaunch::NONE,
+    },
+    // The paged selection read for heads up to 256 wide (the cooperative WGSL twin holds 128): the dot products and
+    // value sums reassociated, held to an f64 oracle and to the WGSL tier's error (`tests/paged_sparse_native.rs`).
+    Row {
+        slow: "paged_sparse_attn",
+        target: Target::Named("paged_sparse_attn"),
+        bindings: PAGED_SPARSE_ATTN_BINDINGS,
+        serves: serves_paged_sparse_attn,
+        blocks: sparse_attn_blocks,
         requires_wgsl_upgrade: false,
         align_words: 1,
         input: Input::PACKED,
