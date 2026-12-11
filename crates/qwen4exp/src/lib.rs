@@ -10,6 +10,7 @@
 //! - [`config`]: the published `config.json`, typed and validated for internal consistency.
 //! - [`device`]: the text decoder with every stage a kernel on one device, weights and state resident.
 //! - [`encoding`]: the chat protocol, messages to token ids and generated tokens back to messages.
+//! - [`gguf`]: the official GGUF release (text model), served in the encoding it is stored in.
 //! - [`import`]: a safetensors release (BF16 or FP8) as canonical tensors, checked against the manifest in both directions.
 //! - [`manifest`]: every tensor the configuration implies, as stored and as the model asks for it.
 //! - [`model`]: the text decoder, token ids to logits, for a prefill chunk or one decoded token.
@@ -23,6 +24,7 @@ pub mod config;
 pub mod device;
 pub mod encoding;
 mod gdn_layer;
+pub mod gguf;
 pub mod import;
 pub mod layer;
 pub mod manifest;

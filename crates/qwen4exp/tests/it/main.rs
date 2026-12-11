@@ -14,6 +14,7 @@ mod config;
 mod device;
 mod encoding;
 mod gated_residual;
+mod gguf;
 mod import;
 mod manifest;
 mod model;
