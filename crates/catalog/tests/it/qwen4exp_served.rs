@@ -50,3 +50,43 @@ fn the_real_weight_slice_answers_a_chat_request_through_the_catalog() {
     let text = outcome.outputs.get("text").and_then(|t| t.as_str()).expect("a text output");
     println!("qwen4exp slice4 served reply (meaningless, four layers of forty): {text:?}");
 }
+
+/// A pulled release is the `weights` role (named for its repo) with its `tokenizer.json` beside it; the provider built
+/// over nothing refuses by naming the pull.
+#[test]
+fn a_pulled_release_resolves_to_its_directory_and_the_provider_refuses_without_one() {
+    use catalog::resident_qwen4exp::{Qwen4Provider, Qwen4Spec};
+    use capability::Provider;
+    use brain_modelstore::inventory::{ArtifactKind, ArtifactRecord, Completeness};
+    use brain_modelstore::resolve::{resolve, ArchSpec, Resolution};
+
+    let Some(tokenizer) = ["slice4"].iter().map(|d| brain_testutil::testdata_path(&format!("qwen4exp/{d}/tokenizer.json"))).find(|p| p.is_file()) else {
+        brain_testutil::skip("testdata/qwen4exp/slice4/tokenizer.json is absent (scripts/data/fetch-testdata.sh)");
+        return;
+    };
+    let scratch = brain_testutil::Scratch::dir("qwen4exp-spec");
+    let root = scratch.path().to_path_buf();
+    let repo = root.join("Qwen").join("Qwen4-35B-A3B");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::copy(brain_testutil::repo_path("crates/qwen4exp/tests/fixtures/config.json"), repo.join("config.json")).unwrap();
+    std::fs::copy(&tokenizer, repo.join("tokenizer.json")).unwrap();
+    // A second repo beside it makes the store root the records' common ancestor, as in a real store.
+    let other = root.join("Qwen").join("Qwen3.8-27B-FP8");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("config.json"), r#"{"architectures": ["Qwen3_5ForConditionalGeneration"]}"#).unwrap();
+    let complete = |path: std::path::PathBuf, kind| ArtifactRecord { path, size: 1, mtime_ns: 0, kind, completeness: Completeness::Complete };
+    let records = vec![complete(repo.clone(), ArtifactKind::HfDir), complete(repo.join("tokenizer.json"), ArtifactKind::TokenizerJson), complete(other, ArtifactKind::HfDir)];
+    let specs: Vec<&dyn ArchSpec> = vec![&Qwen4Spec];
+    match resolve("qwen4exp", &records, &specs, &std::collections::BTreeMap::new()) {
+        Resolution::Resolved(assembly) => {
+            assert_eq!(assembly.roles["weights"], repo);
+            assert_eq!(assembly.id, "Qwen/Qwen4-35B-A3B");
+        }
+        other => panic!("expected the pulled directory to resolve, got {other:?}"),
+    }
+
+    let provider = Qwen4Provider::new(None);
+    assert!(provider.manifest().actions.iter().any(|a| a.name == "generate"));
+    let err = provider.action("generate").expect("generate").run(&Invocation::new(), &mut |_| {}).unwrap_err();
+    assert!(err.contains("brain pull Qwen/Qwen4-35B-A3B"), "{err}");
+}

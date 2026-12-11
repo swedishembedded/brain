@@ -101,6 +101,7 @@ const ARCH_TO_MODEL: &[(&str, &str)] = &[
     ("qwen35", "brain/qwen35"),
     ("qwen35moe", "brain/qwen35moe"),
     ("qwen3omnimoe", "brain/qwen3omnimoe"),
+    ("qwen4exp", "brain/qwen4exp"),
     ("pulid", "brain/flux1-pulid"),
     // No-weights utility models: listed by `brain caps` (via `catalog::MODELS`)
     // but, before this row existed, unreachable from the CLI - the same

@@ -19,13 +19,20 @@
 //! reasoning-effort system turn, tool definitions, client text with control tokens switched off; the reply is read
 //! as reasoning, content and `<function=...>` tool calls.
 //!
+//! [`Qwen4Provider`] is the same resident behind `brain qwen4exp generate`, built on the emptiest card (the host
+//! forward's engine on the CPU backend without one) on the first request and kept for the next; [`Qwen4Spec`] is how
+//! the store's artifacts become its `weights` and `tokenizer` roles.
+//!
 //! Scope: one card per instance (`EngineOptions`: `brain serve --ctx`, `--max-batch`); see `qwen4exp::serve` for what
 //! the engine batches and caches.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use capability::{Invocation, Manifest, ParamSpec, ParamType};
+use brain_modelstore::inventory::{ArtifactKind, ArtifactRecord};
+use brain_modelstore::resolve::{classify_tokenizer_role, vendor_dir, ArchSpec, AssembleOutcome, AssembledVariant, Confidence};
+use capability::{Action, ActionResult, ActionSpec, Assembly, Invocation, Manifest, ParamSpec, ParamType, Progress, Provider};
 use data::qwen_chat::TemplateFlavor;
 use data::qwen_tokenizer::QwenBpe;
 use gpu_core::select::Dtype;
@@ -39,11 +46,15 @@ use qwen4exp::serve::{Engine, EngineOptions};
 use qwen4exp::weights::Weights;
 use qwen4exp::Qwen4Config;
 use residency::{on_device, Device, Instance, InstanceKey, MemCost, ResidentModel, Tier};
+use std::ffi::OsStr;
 
 use crate::resident_qwen35::Qwen35Sizing;
 
 /// The family name, and the label of its front end.
 pub const FAMILY: &str = "qwen4exp";
+
+/// The catalog id of the in-process capability (`brain qwen4exp generate`).
+pub const MODEL: &str = "brain/qwen4exp";
 
 /// Where a release's weights are.
 #[derive(Clone, Debug)]
@@ -231,15 +242,22 @@ fn chat_params() -> Vec<ParamSpec> {
     vec![ParamSpec::new("reasoning_effort", ParamType::Str, "how much the model reasons, told to it in the first system turn: off, low, high (the default) or xhigh")]
 }
 
+fn manifest_of(id: &str, summary: &str) -> Manifest {
+    Manifest::new(id, "text generation (Qwen4-35B-A3B sparse-MoE decoder)", vec![generate_spec(summary, true).params(chat_params())]).with_architecture(FAMILY)
+}
+
+/// The static manifest: safe to build with no weights on the machine.
+pub fn manifest() -> Manifest {
+    manifest_of(MODEL, "generate text (Qwen4-35B-A3B hybrid Gated-DeltaNet/QSA sparse-MoE decoder, weights as the release stores them)")
+}
+
 impl ResidentModel for Qwen4Resident {
     fn manifest(&self) -> Manifest {
         let summary = format!(
             "generate text (Qwen4-35B-A3B hybrid Gated-DeltaNet/QSA sparse-MoE decoder, weights as the release stores them, up to {} sequences of {} tokens)",
             self.opts.max_batch, self.opts.max_seq_len
         );
-        Manifest::new(&self.id, "text generation (Qwen4-35B-A3B sparse-MoE decoder)", vec![generate_spec(&summary, true).params(chat_params())])
-            .with_max_context_tokens(u64::from(self.opts.max_seq_len))
-            .with_architecture(FAMILY)
+        manifest_of(&self.id, &summary).with_max_context_tokens(u64::from(self.opts.max_seq_len))
     }
     fn instance_key(&self, _action: &str, _inv: &Invocation) -> InstanceKey {
         InstanceKey::new(&self.id, "default")
@@ -265,5 +283,123 @@ impl ResidentModel for Qwen4Resident {
         let max_batch = self.opts.max_batch as usize;
         let front = TextFrontend::new(tok, stop, FAMILY, Arc::new(parse_request));
         Ok(Box::new(ScheduledInstance::new(front, model::serve::Scheduler::new(engine, max_batch), max_batch)))
+    }
+}
+
+/// `brain qwen4exp generate` and the SDK: the resident of the resolved release (a directory or a GGUF), built on the
+/// emptiest card on the first request and kept for the next.
+pub struct Qwen4Provider {
+    state: Arc<ProviderState>,
+}
+
+struct ProviderState {
+    weights: Option<PathBuf>,
+    live: Mutex<Option<Box<dyn Instance>>>,
+}
+
+impl Qwen4Provider {
+    /// A provider over the release the resolver chose (`None`: nothing is pulled).
+    pub fn new(weights: Option<PathBuf>) -> Qwen4Provider {
+        Qwen4Provider { state: Arc::new(ProviderState { weights, live: Mutex::new(None) }) }
+    }
+}
+
+impl Provider for Qwen4Provider {
+    fn manifest(&self) -> Manifest {
+        manifest()
+    }
+    fn action(&self, name: &str) -> Option<Arc<dyn Action>> {
+        (name == "generate").then(|| Arc::new(GenerateAction { state: self.state.clone() }) as Arc<dyn Action>)
+    }
+}
+
+struct GenerateAction {
+    state: Arc<ProviderState>,
+}
+
+impl Action for GenerateAction {
+    fn spec(&self) -> ActionSpec {
+        manifest().actions.into_iter().find(|a| a.name == "generate").expect("known action")
+    }
+    fn run(&self, inv: &Invocation, progress: &mut dyn FnMut(Progress)) -> ActionResult {
+        inv.cancel.check()?;
+        let mut live = self.state.live.lock().map_err(|_| format!("{FAMILY}: an earlier request panicked while holding the model"))?;
+        if live.is_none() {
+            let weights = self.state.weights.as_ref().ok_or_else(|| format!("{FAMILY}: no model on this machine (brain pull Qwen/Qwen4-35B-A3B)"))?;
+            let path = weights.to_string_lossy();
+            let sizing = Qwen35Sizing::default();
+            let resident = if weights.is_dir() { Qwen4Resident::from_hf_dir(&path, MODEL, sizing)? } else { Qwen4Resident::from_gguf(&path, MODEL, sizing)? };
+            let device = gpu_core::capacity::available_gpus().into_iter().max_by_key(|&(_, free)| free).map_or(Device::Cpu, |(i, _)| Device::Gpu(i));
+            *live = Some(resident.activate(&InstanceKey::new(MODEL, "default"), device)?);
+        }
+        live.as_mut().expect("built above").run("generate", inv, progress)
+    }
+}
+
+/// Qwen4's [`ArchSpec`]: a published safetensors directory (a `config.json` of the `qwen4exp` row, shards and the
+/// root `tokenizer.json`) or the official GGUF text model (its tokenizer embedded), read in place.
+pub struct Qwen4Spec;
+
+const ROLES: &[&str] = &["weights", "tokenizer"];
+
+fn is_qwen4_gguf(rec: &ArtifactRecord) -> Option<bool> {
+    let g = checkpoint::gguf::MmapGguf::open(&rec.path.to_string_lossy()).ok()?;
+    (g.kv().get("general.architecture").and_then(|v| v.as_str()) == Some(qwen4exp::GGUF_ARCHITECTURE)).then(|| g.tokenizer().is_some())
+}
+
+impl ArchSpec for Qwen4Spec {
+    fn arch(&self) -> &'static str {
+        FAMILY
+    }
+
+    fn roles(&self) -> &'static [&'static str] {
+        ROLES
+    }
+
+    fn classify(&self, records: &[ArtifactRecord], inventory_root: &Path) -> Vec<(usize, String, Confidence)> {
+        let mut out = Vec::new();
+        for (idx, rec) in records.iter().enumerate().filter(|(_, r)| r.usable()) {
+            let declared = match rec.kind {
+                ArtifactKind::HfDir => std::fs::read(rec.path.join("config.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|config| brain_modelstore::family_of_config(&config) == Some(FAMILY)),
+                ArtifactKind::Gguf => is_qwen4_gguf(rec).is_some(),
+                _ => false,
+            };
+            if declared {
+                out.push((idx, "weights".to_string(), Confidence::Declared));
+            }
+        }
+        let weights: Vec<usize> = out.iter().map(|(idx, ..)| *idx).collect();
+        let weight_paths: Vec<&Path> = weights.iter().map(|&idx| records[idx].path.as_path()).collect();
+        classify_tokenizer_role(records, inventory_root, "tokenizer", &weight_paths, &mut out);
+        // A GGUF carries its own tokenizer: it satisfies the role itself unless a sibling `tokenizer.json` already does.
+        let siblings: BTreeSet<PathBuf> = out.iter().filter(|(_, role, _)| role == "tokenizer").filter_map(|(idx, ..)| vendor_dir(&records[*idx].path, inventory_root)).collect();
+        for idx in weights.into_iter().filter(|&idx| records[idx].kind == ArtifactKind::Gguf) {
+            let alone = vendor_dir(&records[idx].path, inventory_root).is_some_and(|vendor| !siblings.contains(&vendor));
+            if alone && is_qwen4_gguf(&records[idx]) == Some(true) {
+                out.push((idx, "tokenizer".to_string(), Confidence::Declared));
+            }
+        }
+        out
+    }
+
+    /// A pulled directory is named for the repo it came from (`<vendor>/<repo>`), so a served model answers to what the
+    /// client asked for.
+    fn assemble(&self, chosen: &BTreeMap<String, usize>, records: &[ArtifactRecord], _overrides: &BTreeMap<String, String>) -> Result<AssembleOutcome, String> {
+        let weights = *chosen.get("weights").ok_or("qwen4exp assemble: no weights chosen")?;
+        chosen.get("tokenizer").ok_or("qwen4exp assemble: no tokenizer chosen")?;
+        let path = &records[weights].path;
+        let dir = if path.is_dir() { path.as_path() } else { path.parent().unwrap_or(path) };
+        let name = |p: Option<&OsStr>| p.map(|n| n.to_string_lossy().into_owned());
+        let id = name(dir.file_name()).zip(name(dir.parent().and_then(Path::file_name))).map(|(repo, vendor)| format!("{vendor}/{repo}"));
+        Ok(AssembleOutcome::Assembled(AssembledVariant { id: id.unwrap_or_else(|| format!("local/{FAMILY}")), variant: None }))
+    }
+
+    fn validate(&self, assembly: &Assembly) -> Result<(), String> {
+        assembly.roles.get("weights").ok_or("qwen4exp validate: assembly has no weights role")?;
+        assembly.roles.get("tokenizer").ok_or("qwen4exp validate: assembly has no tokenizer role")?;
+        Ok(())
     }
 }

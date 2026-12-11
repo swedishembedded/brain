@@ -491,6 +491,17 @@ pub fn models() -> Vec<ModelEntry> {
             spec: Some(("qwen35moe", &qwen35moe::spec::SPEC)),
             resident: None,
         },
+        // Qwen4-35B-A3B: a published directory or the official GGUF, resolved through `resident_qwen4exp::Qwen4Spec`; served by
+        // `crate::resident_qwen4exp::Qwen4Resident`, which the model-dir scan registers under the pulled id.
+        ModelEntry {
+            manifest: resident_qwen4exp::manifest,
+            provider: |assembly: &Assembly| {
+                let weights = assembly.roles.get("weights").cloned();
+                Ok(Arc::new(resident_qwen4exp::Qwen4Provider::new(weights)) as Arc<dyn Provider>)
+            },
+            spec: Some((resident_qwen4exp::FAMILY, &resident_qwen4exp::Qwen4Spec)),
+            resident: None,
+        },
         // Qwen3-Omni: the published directory the store resolves, loaded on the
         // first served action (one-shot) or placed across the budgeted cards by
         // the multi-device resident (`brain serve`); `import` writes the int8
