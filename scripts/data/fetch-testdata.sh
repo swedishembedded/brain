@@ -202,6 +202,29 @@ _link_files() {
     ORIGIN=""
   fi
 }
+# _link_dir <mirror-root> <mirror-subdir> <dest-subdir> - symlink ONE directory out of a mirror into $DEST, for trees
+# the dumpers write once and the tests read whole (a real-weight slice is gigabytes, with sparse shard files that a
+# per-file hard-link pass would walk for nothing). Idempotent: an existing entry is left alone.
+_link_dir() {
+  local root="$1" sub_src="$2" sub_dst="$3"
+  local src="${root:+$root/}$sub_src" dst="$DEST/$sub_dst"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    skipped=$((skipped + 1))
+    ORIGIN=""
+    return 0
+  fi
+  if [ ! -d "$src" ]; then
+    echo "  · $sub_dst: mirror '$src' absent - skipping (point BRAIN_GOLDEN_MIRROR at the directory holding it)"
+    _origin
+    missing=$((missing + 1))
+    return 0
+  fi
+  mkdir -p "$(dirname "$dst")"
+  ln -s "$src" "$dst"
+  added=$((added + 1))
+  ORIGIN=""
+  echo "  ✓ $sub_dst -> $src"
+}
 asr_tree() { _link_from "$ASR_MIRROR" "$1" "$2"; }
 golden_tree() { _link_from "$GOLDEN_MIRROR" "$1" "$2"; }
 vl_tree()  { _link_from "$VL_MIRROR"  "$1" "$2"; }
@@ -317,7 +340,15 @@ golden_tree "inkling2"     "golden/inkling2"
 ORIGIN="tools/goldens/deepseek41_dump_reference.py --ref <checkout of deepseek-ai/DeepSeek-V4.1-Flash-1017 at 08c8657f> (needs no checkpoint weights: it writes its own tiny random weights in the release naming)"
 golden_tree "deepseek41"   "golden/deepseek41"
 ORIGIN="tools/goldens/qwen4exp_dump_reference.py --ref <qwen4exp reference resources>, seed as its manifest records (needs no checkpoint: it writes its own tiny random weights in the release naming); real4/ is tools/goldens/qwen4exp_dump_real.py over the slice tools/goldens/qwen4exp_dump_real_slice.py fetches (the slice itself belongs under testdata/qwen4exp/slice4, not mirrored)"
-golden_tree "qwen4exp"     "golden/qwen4exp"
+# The mirror directory also holds the real-weight trees below, which are linked whole, not file by file.
+_link_from "$GOLDEN_MIRROR" "qwen4exp" "golden/qwen4exp" '^(slice4|vision)/'
+# The real-weight trees `crates/qwen4exp`'s and `crates/catalog`'s real-weight tests read: the first four layers of
+# Qwen/Qwen4-35B-A3B (about 9 GB; the PLE table is a sparse shard holding only the rows the prompts hash to) and its
+# vision tower (about 1 GB). Directories, so each is linked whole.
+ORIGIN="tools/goldens/qwen4exp_dump_real_slice.py --ref <qwen4exp reference resources> (range requests against Qwen/Qwen4-35B-A3B at the pinned revision; the Qwen3.5 vocabulary's tokenizer.json is copied beside it)"
+_link_dir "$GOLDEN_MIRROR" "qwen4exp/slice4" "qwen4exp/slice4"
+ORIGIN="tools/goldens/qwen4exp_fetch_vision.py --ref <qwen4exp reference resources> (the model.visual.* tensors of Qwen/Qwen4-35B-A3B by range request)"
+_link_dir "$GOLDEN_MIRROR" "qwen4exp/vision" "qwen4exp/vision"
 
 # --- SAM 2.1 stage goldens (promptable segmentation, image path) -------------
 # The CHECKPOINTS come from the store above (`facebook/sam2.1-hiera-*`), which is
