@@ -26,9 +26,6 @@ brain/gpt2	eval	seed
 brain/gpt2	generate	seed
 brain/gpt2	train	seed
 brain/horizon	predict	max_ood_score
-brain/horizon	train	forecast_weight
-brain/horizon	train	next_weight
-brain/horizon	train	value_weight
 brain/januspro	finetune	seed
 brain/januspro	text2image	seed
 brain/kronos	finetune	seed
