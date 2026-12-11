@@ -7,7 +7,7 @@
 //!
 //! Fixtures (`tests/fixtures/`), from `ggml-org/Qwen4-35B-A3B-GGUF` at revision
 //! `a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11`: `gguf-header-kv.json` is the metadata of the first part of the Q2_K
-//! release, tokenizer arrays left out (the first part of a split file holds no tensors; its tensor infos live in the
+//! release, the tokenizer's vocabulary reduced to its vision markers (the first part of a split file holds no tensors; its tensor infos live in the
 //! other parts); `gguf-q4k-tensors.tsv` lists the Q4_K release's 882 tensors (name, ggml type, shape in torch order)
 //! from the headers of its second and third part; `gguf-mtp-tensors.tsv` and `gguf-mmproj-tensors.tsv` the MTP head
 //! file's and the vision projector's.
@@ -43,9 +43,24 @@ fn gguf_value(v: &Value) -> GgufValue {
     }
 }
 
+/// A vocabulary of `size` entries holding the vision markers at `ids` (video pad, vision start, vision end, image pad)
+/// and a placeholder everywhere else: the markers are all the configuration reads from it.
+fn vocabulary(size: usize, ids: [usize; 4]) -> GgufValue {
+    let mut tokens = vec![GgufValue::String("<unused>".into()); size];
+    for (id, text) in ids.into_iter().zip(["<|video_pad|>", "<|vision_start|>", "<|vision_end|>", "<|image_pad|>"]) {
+        tokens[id] = GgufValue::String(text.into());
+    }
+    GgufValue::Array(tokens)
+}
+
+/// The real release's metadata. The fixture leaves the 248 320 token strings out; the markers sit at the ids the
+/// release's vocabulary gives them (checked against its first part).
 fn header_kv() -> BTreeMap<String, GgufValue> {
     let Value::Object(map) = serde_json::from_str(HEADER_KV).unwrap() else { panic!("an object") };
-    map.iter().map(|(k, v)| (k.clone(), gguf_value(v))).collect()
+    let mut kv: BTreeMap<_, _> = map.iter().map(|(k, v)| (k.clone(), gguf_value(v))).collect();
+    let vocab = infos(Q4K_TENSORS).iter().find(|t| t.name == "token_embd.weight").unwrap().shape[0];
+    kv.insert("tokenizer.ggml.tokens".into(), vocabulary(vocab, [248057, 248053, 248054, 248056]));
+    kv
 }
 
 fn ggml_type(name: &str) -> GgmlType {
@@ -206,6 +221,8 @@ fn tiny_gguf_config() -> Qwen4Config {
     ple.layers.truncate(1);
     ple.make_ngram_vocab_size_divisible_by = 512;
     ple.split_ngram_parts = 128;
+    let vocab = cfg.text.vocab_size;
+    (cfg.video_token_id, cfg.vision_start_token_id, cfg.vision_end_token_id, cfg.image_token_id) = (Some(vocab - 4), Some(vocab - 3), Some(vocab - 2), Some(vocab - 1));
     cfg
 }
 
@@ -218,8 +235,10 @@ fn kv_of(cfg: &Qwen4Config) -> Vec<(String, GgufValue)> {
     let linear = |l: &LayerType| *l == LayerType::LinearAttention;
     let buffers = ple::derive(&t.ple, t.vocab_size, 0, RELEASE_HASH_SALT);
     let [s0, s1, s2] = t.rope.mrope_section;
+    let [video, start, end, image] = [cfg.video_token_id, cfg.vision_start_token_id, cfg.vision_end_token_id, cfg.image_token_id].map(Option::unwrap);
     vec![
         ("general.architecture".into(), GgufValue::String("qwen4exp".into())),
+        ("tokenizer.ggml.tokens".into(), vocabulary(t.vocab_size, [video, start, end, image])),
         u("block_count", t.num_hidden_layers),
         u("context_length", t.max_position_embeddings),
         u("embedding_length", t.hidden_size),

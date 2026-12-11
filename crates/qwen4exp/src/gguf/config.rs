@@ -36,6 +36,13 @@ mod release {
     pub const MTP_LAYERS: usize = 1;
 }
 
+/// The id of the vocabulary entry spelled `text`, when the file carries a vocabulary that has one. The vision markers
+/// have no key of their own: llama.cpp keeps only the image pad id, the rest are found by name in the tokenizer.
+fn token_id(kv: &BTreeMap<String, GgufValue>, text: &str) -> Option<usize> {
+    let Some(GgufValue::Array(tokens)) = kv.get("tokenizer.ggml.tokens") else { return None };
+    tokens.iter().position(|t| matches!(t, GgufValue::String(s) if s == text))
+}
+
 fn metadata<T>(what: impl Into<String>) -> Result<T, GgufError> {
     Err(GgufError::Metadata(what.into()))
 }
@@ -250,7 +257,18 @@ fn config_and_json_from_kv(kv: &BTreeMap<String, GgufValue>, shape_of: &dyn Fn(&
         "tie_word_embeddings": shape_of("output.weight").is_none(),
     });
     text.as_object_mut().expect("a JSON object").extend(ple.as_object().expect("a JSON object").clone());
-    let file = json!({"model_type": "qwen4_moe", "text_config": text, "image_token_id": s.u32("ple.image_token_id")});
+    let image_token_id = s.u32("ple.image_token_id");
+    if let Some(pad) = token_id(kv, "<|image_pad|>").filter(|&pad| image_token_id.is_some_and(|id| id as usize != pad)) {
+        return metadata(format!("ple.image_token_id is {image_token_id:?}, the vocabulary puts <|image_pad|> at {pad}"));
+    }
+    let file = json!({
+        "model_type": "qwen4_moe",
+        "text_config": text,
+        "image_token_id": image_token_id,
+        "video_token_id": token_id(kv, "<|video_pad|>"),
+        "vision_start_token_id": token_id(kv, "<|vision_start|>"),
+        "vision_end_token_id": token_id(kv, "<|vision_end|>"),
+    });
     let config = Qwen4Config::from_json_checked(&file.to_string())?;
 
     if ple_head_dim * (config.text.ple.ngram_size - 1) * config.text.ple.heads_per_ngram != config.text.ple.embed_dim {
