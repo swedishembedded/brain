@@ -191,8 +191,14 @@ pub fn save_lora_with_lineage<M: Model>(
     // The leaf each pair's site answers to, as the model names it: a card's `targets` are leaves, and a site's leaf
     // is the model's to say (`attn_res.attn_queries.0` is an `attn_queries` site), not its name's last segment.
     let paired: std::collections::BTreeSet<&str> = tensors.iter().filter_map(|(n, _, _)| n.strip_suffix(LORA_A)).collect();
-    let site_leaves: std::collections::BTreeMap<String, &str> =
-        model.adapter_sites().into_iter().map(|s| (s.name, s.leaf)).chain(model.adapter_expert_sites().into_iter().map(|s| (s.name, s.leaf))).filter(|(name, _)| paired.contains(name.as_str())).collect();
+    // A pair is named against its site's stem, so a site stored as `<stem>.weight` is found by either spelling.
+    let site_leaves: std::collections::BTreeMap<String, &str> = model
+        .adapter_sites()
+        .into_iter()
+        .map(|s| (s.name, s.leaf))
+        .chain(model.adapter_expert_sites().into_iter().map(|s| (s.name, s.leaf)))
+        .filter_map(|(name, leaf)| [name.as_str(), name.strip_suffix(".weight").unwrap_or(&name)].into_iter().find(|n| paired.contains(n)).map(|n| (n.to_string(), leaf)))
+        .collect();
     // A configuration that names no targets (a snapshot taken by the training loop, which builds no adapter of its
     // own) writes the leaves the model's pairs answer to, so the card names exactly the linears its tensors correct.
     let targets: Vec<String> = if targets.is_empty() { site_leaves.values().map(|leaf| leaf.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect() } else { targets.to_vec() };

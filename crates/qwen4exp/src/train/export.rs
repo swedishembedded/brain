@@ -9,7 +9,8 @@
 //!
 //! The text tensors the trainer holds are written in the release's own encoding (`model.safetensors`, the BF16
 //! layout); every other tensor of the base (the N-gram tables, the derived buffers, the MTP head, the vision tower) is
-//! copied as stored (`model-frozen.safetensors`); an index names the file of each. Only a base in the BF16 layout is
+//! copied as stored (`model-frozen.safetensors`); an index names the file of each. The integer buffers are derived
+//! from the configuration and not written. Only a base in the BF16 layout is
 //! exported: an FP8 release stores its experts and tables in another set of names, which the BF16 text would not
 //! replace.
 
@@ -64,13 +65,18 @@ fn text_params(cfg: &Qwen4Config, trained: &Path) -> Result<Params<f32>, String>
 /// Fold the adapter file at `adapter` into `params` (`model::adapter::file::fold_adapter_into`, canonical site names).
 fn fold(params: &Params<f32>, adapter: &Path) -> Result<Params<f32>, String> {
     let path = adapter.to_str().ok_or_else(|| format!("{}: not a UTF-8 path", adapter.display()))?;
-    let mut tensors: HashMap<String, Vec<f32>> = params.iter().map(|(n, v)| (n.to_string(), v.to_vec())).collect();
+    // a pair is named against its site's stem; the parameters are named `<stem>.weight`
+    let mut tensors: HashMap<String, Vec<f32>> = params.iter().map(|(n, v)| (n.strip_suffix(".weight").unwrap_or(n).to_string(), v.to_vec())).collect();
     model::adapter::file::fold_adapter_into(&mut tensors, path).map_err(|e| format!("qwen4exp: folding {path}: {e}"))?;
-    Ok(Params::new(tensors.into_iter().collect()))
+    let named = params.names().map(|n| {
+        let values = tensors.remove(n.strip_suffix(".weight").unwrap_or(n)).expect("every parameter was handed to the fold");
+        (n.to_string(), values)
+    });
+    Ok(Params::new(named.collect()))
 }
 
 /// Write `out` as a release directory (module doc): the text of `trained` with `adapter` folded in, the frozen rest
-/// of the base release in `base`, its configuration and tokenizer files. `keep_going` is asked before each tensor
+/// of the base release in `base` (its integer buffers derived again when it is opened), its configuration and tokenizer files. `keep_going` is asked before each tensor
 /// written; once it says no, nothing the export wrote is left behind and the answer is `Err(CANCELLED)`.
 pub(crate) fn export(trained: &Path, base: &Path, out: &Path, adapter: Option<&Path>, keep_going: &mut dyn FnMut() -> bool) -> Result<(), String> {
     let config_text = std::fs::read_to_string(base.join("config.json")).map_err(|e| format!("{}: config.json: {e}", base.display()))?;
@@ -133,7 +139,9 @@ fn write_release(cfg: &Qwen4Config, params: &Params<f32>, base: &Path, (base_rea
     converted?.ok_or_else(cancelled)?;
 
     let written: std::collections::BTreeSet<&str> = text.iter().map(|(n, _, _)| n.as_str()).collect();
-    let frozen: Vec<String> = base_names.iter().filter(|n| !written.contains(n.as_str())).cloned().collect();
+    // the integer buffers are derived from the configuration and not written (a release may omit them)
+    let derived = |n: &str| manifest.stored().iter().any(|t| t.name == n && !t.required);
+    let frozen: Vec<String> = base_names.iter().filter(|n| !written.contains(n.as_str()) && !derived(n)).cloned().collect();
     if !frozen.is_empty() {
         let requests: Vec<(String, LoadPolicy)> = frozen.iter().map(|n| (n.clone(), LoadPolicy::Preserve)).collect();
         let loader = Loader { reader: base_reader, codecs: &codecs, workspace: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), config: LoadConfig::default() };
