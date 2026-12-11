@@ -9,6 +9,10 @@
 //!
 //! - A BF16 safetensors release: every linear and expert matrix is held as BF16 on the device, so the products use
 //!   exactly the host's weights and only the f32 reduction order differs.
+//! - An FP8 safetensors release (block-scaled experts, as the FP8 release stores them): the experts are FP8 banks on
+//!   32 x 32 scale tiles, decoded exactly; against the host within the f32 reduction order (or, where the device runs
+//!   the native grouped FP8 product, its bf16 rows). The bank's values equal the importer's host dequantization bit
+//!   for bit, on the tiny release and on real FP8 experts of the release (`tools/goldens/qwen4exp_fetch_fp8_experts.py`).
 //! - A GGUF file with the official release's mix of encodings (Q4_K experts, Q8_0 and BF16 linears, F32 routers):
 //!   the experts are K-quant and int8 banks of the slot sublayer and the Q8_0 linears int8 op-façade weights, read
 //!   with int8 activations, so the device tracks the host within the activation quantization.
@@ -99,6 +103,116 @@ fn a_bf16_release_is_held_as_bf16_and_matches_the_host() {
     // f32 activations over the same BF16 weights on both sides: only the reduction order differs.
     let (rel, _) = run(&host, &device, "bf16");
     assert!(rel <= 1e-5, "bf16 release: logits rel L2 {rel:.3e}");
+}
+
+// ---- an FP8 release: block-scaled experts as 32 x 32 tile banks ------------------------------------------------------
+
+/// The tiny configuration widened so a block of the scale grid spans several 32 x 32 tiles: a hidden size and an
+/// expert width of 64, one 64 x 64 block per expert matrix.
+fn fp8_config() -> Qwen4Config {
+    let mut cfg = tiny_config();
+    cfg.vision = None;
+    cfg.text.hidden_size = 64;
+    cfg.text.moe.moe_intermediate_size = 64;
+    cfg
+}
+
+const FP8_BANK_BLOCK: u32 = 64;
+
+/// The value of an E4M3 byte.
+fn e4m3(b: u8) -> f32 {
+    let (e, m) = (i32::from((b >> 3) & 0xF), f32::from(b & 7));
+    let v = if e == 0 { m / 8.0 * 2f32.powi(-6) } else { (1.0 + m / 8.0) * 2f32.powi(e - 7) };
+    if b & 0x80 != 0 { -v } else { v }
+}
+
+/// The values of an `Fp8Tile32` bank of `experts` weights of `[n, k]` read back from the device.
+fn decode_tile32_bank(g: &Gpu, (codes, scales): &(gpu_core::DeviceBuffer, gpu_core::DeviceBuffer), experts: usize, (n, k): (usize, usize)) -> Vec<f32> {
+    let words: Vec<u32> = g.read(codes, experts * n * k / 4).iter().map(|v| v.to_bits()).collect();
+    let scales = g.read(scales, experts * n / 32 * (k / 32));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    bytes.iter().enumerate().map(|(i, &b)| e4m3(b) * scales[(i / k / 32) * (k / 32) + (i % k) / 32]).collect()
+}
+
+/// Every expert of `names` as an `Fp8Tile32` bank decodes to the source's own dequantization bit for bit.
+fn assert_bank_exact(g: &Gpu, src: &dyn TensorSource, names: &[String], shape: (usize, usize)) {
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let bank = model::moe::stored::upload_fp8_tile32_bank(g, src, &refs, shape).unwrap_or_else(|e| panic!("{e}"));
+    let got = decode_tile32_bank(g, &bank, names.len(), shape);
+    let per = shape.0 * shape.1;
+    for (e, name) in names.iter().enumerate() {
+        let mut want = Vec::new();
+        assert!(src.with_tensor_range(name, 0, per, &mut |v| want.extend_from_slice(v)), "{name}: not readable");
+        let mismatch = want.iter().zip(&got[e * per..(e + 1) * per]).position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(mismatch, None, "{name}: the tile bank differs from the host dequantization at element {mismatch:?}");
+    }
+}
+
+/// The FP8 release's experts are held as FP8 tile banks equal to the host dequantization, and the forward tracks the
+/// host's.
+#[brain_testutil::test]
+fn an_fp8_release_holds_its_experts_as_tile_banks_and_matches_the_host() {
+    let cfg = fp8_config();
+    let release = Release::with_config(&cfg, Layout::Fp8 { block: FP8_BANK_BLOCK });
+    let dir = TempDir::new("device-stored-fp8");
+    release.write(dir.path());
+    let open = || open_dir(dir.path(), &cfg, ImportScope::default()).unwrap_or_else(|e| panic!("{e}"));
+    let g = gpu();
+    let w = open();
+    let src = w.stored().expect("a release has a stored form");
+    let (d, ff, e) = (cfg.text.hidden_size, cfg.text.moe.moe_intermediate_size, cfg.text.moe.num_experts);
+    for (proj, shape) in [("gate", (ff, d)), ("up", (ff, d)), ("down", (d, ff))] {
+        let names: Vec<String> = (0..e).map(|x| format!("blocks.2.mlp.experts.{x}.{proj}.weight")).collect();
+        assert_bank_exact(&g, src.as_ref(), &names, shape);
+    }
+    drop(src);
+
+    let host = Qwen4Model::new(g.share(), cfg.text.clone(), w).unwrap_or_else(|e| panic!("{e}"));
+    let device = Qwen4Device::new(g.share(), cfg.text.clone(), open()).unwrap_or_else(|e| panic!("{e}"));
+    let held = device.held_bytes();
+    assert!(held.iter().any(|(dtype, _)| *dtype == Dtype::F8E4M3), "the experts are held as FP8: {held:?}");
+    assert!(held.iter().all(|(dtype, _)| matches!(dtype, Dtype::BF16 | Dtype::F8E4M3)), "nothing widened: {held:?}");
+    // The portable product decodes the bank exactly and runs f32 (only the reduction order differs, over unshrunk FP8
+    // values: 1.2e-5 measured); the native one reads the rows as bf16.
+    let native = g.has_grouped_dq(0, model::moe::StoredBank::Fp8Tile32);
+    let (rel, cos) = run(&host, &device, "fp8");
+    let bound = if native { 1e-2 } else { 5e-5 };
+    assert!(rel <= bound && cos >= 0.9999, "fp8 release (native product: {native}): logits rel L2 {rel:.3e}, cosine {cos:.7}");
+}
+
+/// Real FP8 experts of the release (layer 0, experts 0 to 7, fetched by range request): their 128 x 128 block grids
+/// expand to 32 x 32 tiles with every value equal to the host dequantization, and the stored convention (value = code
+/// times `weight_scale_inv`) agrees with the BF16 release's same experts within FP8's precision.
+#[brain_testutil::test]
+fn real_fp8_experts_expand_to_tile_banks_exactly() {
+    use checkpoint::packed::{CodecRegistry, PackedReader, PackedSource};
+    let dir = brain_testutil::testdata_path("qwen4exp/fp8-experts");
+    let file = dir.join("model.safetensors");
+    if !file.is_file() {
+        return brain_testutil::skip(&format!("the FP8 experts {} are absent (run tools/goldens/qwen4exp_fetch_fp8_experts.py)", file.display()));
+    }
+    let reader = PackedReader::open(&file).unwrap_or_else(|e| panic!("{e}")).with_fp8_block(128);
+    let src = PackedSource::identity(Box::new(reader), CodecRegistry::reference()).unwrap_or_else(|e| panic!("{e}"));
+    let g = gpu();
+    let name = |x: usize, proj: &str| format!("model.language_model.layers.0.mlp.experts.{x}.{proj}_proj.weight");
+    for (proj, shape) in [("gate", (512, 2048)), ("up", (512, 2048)), ("down", (2048, 512))] {
+        let names: Vec<String> = (0..8).map(|x| name(x, proj)).collect();
+        assert_bank_exact(&g, &src, &names, shape);
+    }
+
+    // The BF16 release's expert 0 gate: rows 0..512 of the fused `gate_up_proj` [256, 1024, 2048].
+    let slice = brain_testutil::testdata_path("qwen4exp/slice4");
+    if !slice.join("model.safetensors.index.json").is_file() {
+        return brain_testutil::skip(&format!("the BF16 slice {} is absent (run tools/goldens/qwen4exp_dump_real_slice.py)", slice.display()));
+    }
+    let bf16 = checkpoint::weightio::WeightReader::open_hf_dir(&slice).unwrap_or_else(|e| panic!("{e}"));
+    let mut want = Vec::new();
+    assert!(bf16.with_tensor_range("model.language_model.layers.0.mlp.experts.gate_up_proj", 0, 512 * 2048, &mut |v| want.extend_from_slice(v)));
+    let mut got = Vec::new();
+    assert!(src.with_tensor_range(&name(0, "gate"), 0, 512 * 2048, &mut |v| got.extend_from_slice(v)));
+    let (rel, cos) = errors(&got, &want);
+    println!("qwen4exp real FP8 expert 0 gate against BF16: rel L2 {rel:.3e}, cosine {cos:.6}");
+    assert!(rel < 0.1 && cos > 0.99, "the FP8 dequantization is not the BF16 weight: rel L2 {rel:.3e}, cosine {cos:.6}");
 }
 
 // ---- a GGUF file in the release's mix of encodings ------------------------------------------------------------------

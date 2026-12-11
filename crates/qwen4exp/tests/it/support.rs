@@ -169,8 +169,12 @@ impl Release {
     /// Every stored tensor of the tiny configuration in `layout`, filled from [`value`], [`code`] and [`scale`], with
     /// the PLE buffers the configuration derives.
     pub fn new(layout: Layout) -> Release {
-        let cfg = tiny_config();
-        let manifest = Manifest::from_config(&cfg, layout).unwrap();
+        Release::with_config(&tiny_config(), layout)
+    }
+
+    /// [`Self::new`] for `cfg`, a variant of the tiny configuration (its PLE settings and vocabulary unchanged).
+    pub fn with_config(cfg: &Qwen4Config, layout: Layout) -> Release {
+        let manifest = Manifest::from_config(cfg, layout).unwrap();
         let tensors = manifest.stored().iter().map(|t| (t.clone(), bytes_of(t))).collect();
         Release { tensors, layout }
     }

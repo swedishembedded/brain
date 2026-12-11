@@ -18,13 +18,19 @@
 //!   sublayer of `model::moe_i8`/`model::moe_kq`, every selected expert of every row one slot whose expert is read out
 //!   of the bank by id (int8 activations, as every int8 and K-quant product reads them).
 //!
-//! The shared expert and its gate are op-façade weights at their own stored tiers. FP8 experts (the FP8 release) have
-//! no bank here yet and are refused by name.
+//! - **FP8 E4M3** (the FP8 release, one scale per 128 x 128 block): a `model::moe::StoredBank::Fp8Tile32` bank per
+//!   projection, the codes as stored and each block's scale on its 32 x 32 tiles (`model::moe::stored::
+//!   upload_fp8_tile32_bank`, lossless), through the grouped forward over stored banks (`expert_fwd_grouped_banks`):
+//!   the device's native grouped FP8 product where its tuned table has one, else the bank decoded to f32 and the f32
+//!   grouped GEMM.
+//!
+//! The shared expert and its gate are op-façade weights at their own stored tiers.
 
 use checkpoint::TensorSource;
 use gpu_core::select::Dtype;
 use gpu_core::{DeviceBuffer, Dispatch, Gpu, Step};
-use model::moe::{expert_fwd, expert_fwd_grouped, router_fwd, ExpertScratch, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape};
+use model::glu::{GluIds, GluSpec};
+use model::moe::{expert_fwd, expert_fwd_grouped, expert_fwd_grouped_banks, router_fwd, ExpertScratch, GroupedBank, GroupedExpertFwdIds, GroupedExpertScratch, MoeIds, MoeShape, StoredBank, StoredExpertBank};
 use model::moe_i8::{I8Bank, SlotKernels};
 use model::moe_kq::{KqBank, KqKernels};
 use model::ops::Weight;
@@ -39,6 +45,9 @@ use crate::weights::expert_bank_name;
 pub fn pipelines() -> Vec<(&'static str, &'static str)> {
     let mut list = SlotKernels::pipelines();
     list.extend(KqKernels::pipelines());
+    list.push(("glu_act", kernels::GLU_ACT));
+    list.extend_from_slice(model::moe::GROUPED_TC_KERNELS);
+    list.extend(model::moe::stored::kernels());
     list
 }
 
@@ -67,6 +76,8 @@ enum Experts {
     F32 { gate: DeviceBuffer, up: DeviceBuffer, down: DeviceBuffer },
     Bf16 { gate: Vec<Weight>, up: Vec<Weight>, down: Vec<Weight>, linear_gated: usize },
     Slots { gate: SlotBank, up: SlotBank, down: SlotBank },
+    /// `(codes, scales)` of each projection as `StoredBank::Fp8Tile32`.
+    Fp8 { gate: (DeviceBuffer, DeviceBuffer), up: (DeviceBuffer, DeviceBuffer), down: (DeviceBuffer, DeviceBuffer), glu: GluIds },
 }
 
 /// One MoE block's weights on the device.
@@ -120,13 +131,31 @@ fn slot_bank(g: &Gpu, src: &dyn TensorSource, layer: usize, proj: &str, (experts
 impl MoeLayer {
     pub(crate) fn upload(up: &Upload, text: &TextConfig, layer: usize) -> Result<MoeLayer, String> {
         let m = &text.moe;
-        let (d, ff, e, sff) = (text.hidden_size, m.moe_intermediate_size, m.num_experts, m.shared_expert_intermediate_size);
-        let name = |leaf: &str| format!("blocks.{layer}.mlp.{leaf}");
-        let expert = |x: usize, proj: &str| name(&format!("experts.{x}.{proj}.weight"));
+        let (d, ff, e) = (text.hidden_size, m.moe_intermediate_size, m.num_experts);
+        let expert = |x: usize, proj: &str| format!("blocks.{layer}.mlp.experts.{x}.{proj}.weight");
+        let shape_of = |proj: &str| if proj == "down" { (d, ff) } else { (ff, d) };
+        let fp8 = |proj: &str| up.stored.as_deref().and_then(|src| src.packed_descriptor(&expert(0, proj))).as_ref().and_then(model::moe::stored::fp8_block_geometry).is_some();
+        let experts = if ["gate", "up", "down"].iter().all(|proj| fp8(proj)) {
+            let src = up.stored.as_deref().expect("an FP8 expert is read from the stored source");
+            let bank = |proj: &str| -> Result<(DeviceBuffer, DeviceBuffer), String> {
+                let names: Vec<String> = (0..e).map(|x| expert(x, proj)).collect();
+                model::moe::stored::upload_fp8_tile32_bank(up.g, src, &names.iter().map(String::as_str).collect::<Vec<_>>(), shape_of(proj)).map_err(|err| format!("qwen4exp: layer {layer}'s {proj} experts: {err}"))
+            };
+            up.stored_banks.get_or_init(|| model::moe::StoredBankCtx::new(up.g));
+            Experts::Fp8 { gate: bank("gate")?, up: bank("up")?, down: bank("down")?, glu: GluIds { act: model::block::kernel_slot(up.g, "glu_act"), act_bwd: usize::MAX } }
+        } else {
+            Self::tiered_experts(up, layer, (d, ff, e))?
+        };
+        Self::finish(up, text, layer, experts)
+    }
+
+    /// The routed experts of a release stored at one float or integer tier per layer (every kind but FP8).
+    fn tiered_experts(up: &Upload, layer: usize, (d, ff, e): (usize, usize, usize)) -> Result<Experts, String> {
+        let expert = |x: usize, proj: &str| format!("blocks.{layer}.mlp.experts.{x}.{proj}.weight");
         let shape_of = |proj: &str| if proj == "down" { (d, ff) } else { (ff, d) };
         let tiers = ["gate", "up", "down"].into_iter().map(|proj| up.w.stored_tier(&expert(0, proj)).map(|t| (proj, t))).collect::<Result<Vec<_>, String>>()?;
         let all = |pred: &dyn Fn(Dtype) -> bool| tiers.iter().all(|&(_, t)| pred(t));
-        let experts = if all(&|t| t == Dtype::F32) {
+        Ok(if all(&|t| t == Dtype::F32) {
             let bank = |proj: &str| -> Result<DeviceBuffer, String> {
                 let names: Vec<String> = (0..e).map(|x| expert(x, proj)).collect();
                 up.stacked(&names.iter().map(String::as_str).collect::<Vec<_>>())
@@ -146,8 +175,16 @@ impl MoeLayer {
             let bank = |(proj, tier): (&str, Dtype)| slot_bank(up.g, src, layer, proj, (e, shape_of(proj).0, shape_of(proj).1), tier);
             Experts::Slots { gate: bank(tiers[0])?, up: bank(tiers[1])?, down: bank(tiers[2])? }
         } else {
-            return Err(format!("qwen4exp: layer {layer}'s routed experts are stored as {tiers:?}; banks are held f32, BF16, or int8 and K-quant, one kind per layer"));
-        };
+            return Err(format!("qwen4exp: layer {layer}'s routed experts are stored as {tiers:?}; banks are held f32, BF16, block-scaled FP8, or int8 and K-quant, one kind per layer"));
+        })
+    }
+
+    /// The block around its routed experts: the router, the shared expert and the kernel slots.
+    fn finish(up: &Upload, text: &TextConfig, layer: usize, experts: Experts) -> Result<MoeLayer, String> {
+        let m = &text.moe;
+        let (d, e, sff) = (text.hidden_size, m.num_experts, m.shared_expert_intermediate_size);
+        let ff = m.moe_intermediate_size;
+        let name = |leaf: &str| format!("blocks.{layer}.mlp.{leaf}");
         let any_kq = matches!(&experts, Experts::Slots { gate, up, down } if [gate, up, down].iter().any(|b| matches!(b, SlotBank::Kq(_))));
         let k = |n: &str| model::block::kernel_slot(up.g, n);
         Ok(MoeLayer {
@@ -188,6 +225,11 @@ impl MoeLayer {
             Experts::F32 { .. } => out.extend([(Dtype::F32, 4 * u64::from(self.n_experts) * u64::from(self.ff) * u64::from(self.hidden)); 3]),
             Experts::Bf16 { gate, up, down, .. } => out.extend(gate.iter().chain(up).chain(down).map(|w| (w.dtype(), w.resident_bytes()))),
             Experts::Slots { gate, up, down } => out.extend([gate, up, down].map(SlotBank::held)),
+            Experts::Fp8 { .. } => {
+                // A byte per weight and an f32 scale per 32 x 32 tile.
+                let weights = u64::from(self.n_experts) * u64::from(self.ff) * u64::from(self.hidden);
+                out.extend([(Dtype::F8E4M3, weights + weights / 256); 3]);
+            }
         }
         out
     }
@@ -221,6 +263,17 @@ impl MoeLayer {
                 }
             }
             Experts::Slots { gate, up, down } => self.slots(c, &mut s, x, &logits, rows, [gate, up, down], &routed),
+            Experts::Fp8 { gate: gate_w, up, down, glu } => {
+                let gate = buf(rows * self.n_experts);
+                s.push(router_fwd(g, &self.moe, &shape, &logits, &gate, true, 1.0));
+                let ctx = c.stored_banks.get().expect("an FP8 bank makes the stored-bank context at upload");
+                fn bank<'a>((w, s): &'a (DeviceBuffer, DeviceBuffer), ctx: &'a model::moe::StoredBankCtx) -> GroupedBank<'a> {
+                    GroupedBank::Stored(StoredExpertBank { w, s, format: StoredBank::Fp8Tile32, ctx })
+                }
+                let spec = GluSpec::default();
+                let scratch = GroupedExpertScratch::new_for(g, &shape, &spec);
+                s.extend(expert_fwd_grouped_banks(g, &self.grouped, (&spec, glu), &shape, x, &gate, (bank(gate_w, ctx), Some(bank(up, ctx)), bank(down, ctx)), &scratch, &routed));
+            }
         }
         let (out, shared) = self.shared(c, &mut s, x, rows, &routed);
         g.submit(&[], &s);

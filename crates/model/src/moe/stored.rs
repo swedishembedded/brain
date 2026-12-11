@@ -168,3 +168,76 @@ pub(super) fn gemm(g: &Gpu, dir: usize, layout: &GroupLayout, x: &DeviceBuffer, 
         steps.push(g.dispatch(fallback, &bufs, &[n, k, e, rows, u32::from(accumulate)], gpu_core::Dispatch::Workgroups(worst * k.div_ceil(64))));
     }
 }
+
+/// The tile edge of a [`StoredBank::Fp8Tile32`] scale grid.
+pub const FP8_TILE: u32 = 32;
+
+/// `[n, k]` FP8 E4M3 weights with one scale per `block_rows x block_cols` tile (a checkpoint's `weight_block_size`, edge
+/// tiles partial) as the scales of [`StoredBank::Fp8Tile32`]: one per 32 x 32 tile, row-major `[n / 32, k / 32]`. Every
+/// 32 x 32 tile lies inside exactly one stored block when both block edges are multiples of 32, so each takes its
+/// block's scale and the decoded values are the stored ones bit for bit. Refused, naming the geometry, when a block edge
+/// is not a multiple of 32 (a finer grid has no 32-tile form), when `n` or `k` is not (a tile would straddle two
+/// experts of the bank) or when `block_scales` is not the `[ceil(n / block_rows), ceil(k / block_cols)]` grid.
+pub fn fp8_tile32_scales(block_scales: &[f32], (n, k): (usize, usize), (block_rows, block_cols): (usize, usize)) -> Result<Vec<f32>, String> {
+    let tile = FP8_TILE as usize;
+    if block_rows == 0 || block_cols == 0 || block_rows % tile != 0 || block_cols % tile != 0 {
+        return Err(format!("an FP8 scale block of {block_rows} x {block_cols} has no {tile} x {tile} tile form (each edge must be a positive multiple of {tile})"));
+    }
+    if n % tile != 0 || k % tile != 0 {
+        return Err(format!("an FP8 bank of [{n}, {k}] weights is not whole {tile} x {tile} tiles"));
+    }
+    let grid_cols = k.div_ceil(block_cols);
+    if block_scales.len() != n.div_ceil(block_rows) * grid_cols {
+        return Err(format!("{} block scales for a [{n}, {k}] weight in {block_rows} x {block_cols} blocks, which needs {}", block_scales.len(), n.div_ceil(block_rows) * grid_cols));
+    }
+    let (tiles_n, tiles_k) = (n / tile, k / tile);
+    Ok((0..tiles_n * tiles_k).map(|t| block_scales[(t / tiles_k * tile / block_rows) * grid_cols + (t % tiles_k) * tile / block_cols]).collect())
+}
+
+/// The scale tile of `desc` when it is FP8 E4M3 under one two-dimensional scale grid (the form a block-quantised FP8
+/// release stores), else `None`.
+pub fn fp8_block_geometry(desc: &checkpoint::packed::TensorDescriptor) -> Option<(usize, usize)> {
+    use checkpoint::packed::{Element, FloatFormat, ScaleGranularity};
+    match (&desc.encoding.element, desc.encoding.scales.as_slice()) {
+        (Element::Float(FloatFormat::E4M3Fn), [level]) => match level.granularity {
+            ScaleGranularity::Tile2d { rows, cols } => Some((rows as usize, cols as usize)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Upload the `[n, k]` FP8 weights `names` of `src` (each block-scaled, [`fp8_block_geometry`]) as one
+/// [`StoredBank::Fp8Tile32`] bank in the order given: the E4M3 bytes as stored (codes `[E n, k / 4]` words) and each
+/// weight's scale grid expanded to 32 x 32 tiles ([`fp8_tile32_scales`], lossless). One weight is staged on the host at
+/// a time. `(codes, scales)` on `g`.
+pub fn upload_fp8_tile32_bank(g: &Gpu, src: &dyn checkpoint::TensorSource, names: &[&str], (n, k): (usize, usize)) -> Result<(DeviceBuffer, DeviceBuffer), String> {
+    use checkpoint::packed::{BoundedWorkspace, FloatFormat, LoadConfig, LoadPolicy, LoadRequest, MemoryBudget, MemorySink};
+    let words_per = n * k / 4;
+    let scales_per = n / FP8_TILE as usize * (k / FP8_TILE as usize);
+    let what = format!("FP8 expert bank of {} x [{n}, {k}]", names.len());
+    g.binds_whole(&what, (names.len() * n * k) as u64)?;
+    let (codes, scales) = (g.storage((names.len() * words_per).max(1) as u64), g.storage((names.len() * scales_per).max(1) as u64));
+    let workspace = BoundedWorkspace::new(MemoryBudget::new((n * k + 4 * scales_per) as u64 * 2, 0));
+    for (e, name) in names.iter().enumerate() {
+        let desc = src.packed_descriptor(name).ok_or_else(|| format!("{name}: the source has no packed view of it"))?;
+        if desc.shape != [n as u64, k as u64] {
+            return Err(format!("{name}: stored shape {:?}, the bank holds [{n}, {k}]", desc.shape));
+        }
+        let block = fp8_block_geometry(&desc).ok_or_else(|| format!("{name}: stored as {:?}, not block-scaled FP8 E4M3", desc.encoding))?;
+        let mut sink = MemorySink::default();
+        let req = LoadRequest { policy: &LoadPolicy::Preserve, workspace: &workspace, config: &LoadConfig { tile_bytes: u64::MAX } };
+        src.load_packed(&[name], &req, &mut sink)?.ok_or_else(|| format!("{name}: the source cannot lend it as stored"))?;
+        let raw = &sink.scales[0];
+        let block_scales: Vec<f32> = match desc.encoding.scales[0].format {
+            FloatFormat::F32 => raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+            FloatFormat::Bf16 => raw.chunks_exact(2).map(|b| f32::from_bits(u32::from(u16::from_le_bytes([b[0], b[1]])) << 16)).collect(),
+            other => return Err(format!("{name}: {other:?} block scales")),
+        };
+        let tile_scales = fp8_tile32_scales(&block_scales, (n, k), block).map_err(|e| format!("{name}: {e}"))?;
+        let words: Vec<u32> = sink.payload.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        g.write_at(&codes, (e * words_per) as u64, &words);
+        g.write_f32_at(&scales, (e * scales_per) as u64, &tile_scales);
+    }
+    Ok((codes, scales))
+}

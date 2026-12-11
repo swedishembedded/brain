@@ -151,6 +151,8 @@ pub(crate) struct Ctx {
     pub(crate) ops: Ops,
     pub(crate) slots: Slots,
     pub(crate) text: TextConfig,
+    /// The stored-bank products' context, made when the first FP8 expert bank is uploaded.
+    pub(crate) stored_banks: std::cell::OnceCell<model::moe::StoredBankCtx>,
 }
 
 impl Ctx {
@@ -248,6 +250,8 @@ pub(crate) struct Upload<'a> {
     /// The weights as stored ([`Weights::stored`]), taken once for the whole load.
     pub(crate) stored: Option<Box<dyn TensorSource + 'a>>,
     staging: BoundedWorkspace,
+    /// The stored-bank products' context, made by the first FP8 expert bank and kept by the model's [`Ctx`].
+    pub(crate) stored_banks: std::cell::OnceCell<model::moe::StoredBankCtx>,
 }
 
 impl Upload<'_> {
@@ -459,8 +463,8 @@ impl<W: Weights> Qwen4Device<W> {
         ops.hold_packed_by_float_read();
         let slots = Slots::resolve(&gpu);
         let (d, vocab) = (text.hidden_size, text.vocab_size);
-        let (embed, head, mixer, layers) = {
-            let up = Upload { g: &gpu, ops: &ops, w: &weights, stored: weights.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)) };
+        let (embed, head, mixer, layers, stored_banks) = {
+            let up = Upload { g: &gpu, ops: &ops, w: &weights, stored: weights.stored(), staging: BoundedWorkspace::new(MemoryBudget::new(STAGING_BYTES, 0)), stored_banks: std::cell::OnceCell::new() };
             let embed = up.linear("tok.weight", vocab, d)?;
             let head = if text.tie_word_embeddings { embed.clone() } else { up.linear("lm_head.weight", vocab, d)? };
             let mixer = Residual::upload(&up, &text, "hyper_connection_mixer", false)?;
@@ -479,9 +483,9 @@ impl<W: Weights> Qwen4Device<W> {
                     moe: moe::MoeLayer::upload(&up, &text, l)?,
                 });
             }
-            (embed, head, mixer, layers)
+            (embed, head, mixer, layers, up.stored_banks)
         };
-        Ok(Qwen4Device { weights, c: Ctx { g: gpu, ops, slots, text }, embed, head, mixer, layers })
+        Ok(Qwen4Device { weights, c: Ctx { g: gpu, ops, slots, text, stored_banks }, embed, head, mixer, layers })
     }
 
     pub fn text(&self) -> &TextConfig {

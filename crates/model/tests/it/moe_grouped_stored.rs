@@ -224,3 +224,27 @@ fn the_stored_bank_passes_match_the_decoded_banks() {
         }
     }
 }
+
+/// A bank scaled per 128 x 128 block (a block-quantised FP8 release's grid) expanded to the 32 x 32 tiles of
+/// `Fp8Tile32` decodes to the same values bit for bit; a grid finer than 32 has no tile form and is refused.
+#[brain_testutil::test]
+fn a_block_scale_grid_expands_to_tiles_losslessly() {
+    let mut rng = Lcg::new(0x5ca1e);
+    // Two experts' worth of rows; k past a whole block so the column grid has a partial edge.
+    let (n, k, block) = (256usize, 320usize, 128usize);
+    let grid = (n.div_ceil(block), k.div_ceil(block));
+    let codes: Vec<u8> = (0..n * k).map(|_| (rng.next_u32() & 0xFF) as u8).map(|b| if b & 0x7F == 0x7F { b ^ 1 } else { b }).collect();
+    let blocks: Vec<f32> = (0..grid.0 * grid.1).map(|_| (rng.unit() + 0.25) * 2f32.powi(-((rng.next_u32() % 9) as i32))).collect();
+    let tiles = model::moe::stored::fp8_tile32_scales(&blocks, (n, k), (block, block)).unwrap();
+    assert_eq!(tiles.len(), n / 32 * (k / 32));
+    for (i, &c) in codes.iter().enumerate() {
+        let (r, col) = (i / k, i % k);
+        let want = e4m3(c) * blocks[(r / block) * grid.1 + col / block];
+        let got = e4m3(c) * tiles[(r / 32) * (k / 32) + col / 32];
+        assert_eq!(want.to_bits(), got.to_bits(), "element ({r}, {col})");
+    }
+    let e = model::moe::stored::fp8_tile32_scales(&[1.0; 16 * 20], (n, k), (16, 16)).unwrap_err();
+    assert!(e.contains("16 x 16"), "{e}");
+    let e = model::moe::stored::fp8_tile32_scales(&blocks, (n, k + 16), (block, block)).unwrap_err();
+    assert!(e.contains("not whole"), "{e}");
+}
